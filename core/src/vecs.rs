@@ -59,6 +59,9 @@ fn is_op(b: &Ir, i: &Inst) -> bool {
     matches!(i.op, op::CALL | op::CALLG) && b.extra[i.b as usize] & SIMDC != 0
 }
 /// `Vecs::points` for `b`, in which `uses` says of an instruction whether it is AVX.
+///  A loop that is entered without it tidies up each time round, also in a program that is only for processors with
+/// AVX. That is not in vain as long as 16 bytes are done with SSE: with something left in the high halves each of those
+/// waits for what was in its register before (a search in ripgrep took 1.6 times as long, 27 Dec 2026).
 fn points(b: &Ir, uses: impl Fn(&Inst) -> bool, out: &mut Vec<u8>) {
     let n = b.insts.len();
     out.clear();

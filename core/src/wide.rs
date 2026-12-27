@@ -552,7 +552,7 @@ impl Fx<'_> {
                 }
             } else {
                 let m = self.imm(n as i64 & 63);
-                let top = if n & 63 == 0 { h } else { self.bin(op::SHR, ht, h, m) };
+                let top = if n.kind() == 0 { h } else { self.bin(op::SHR, ht, h, m) };
                 if n > 63 {
                     (
                         top,
@@ -931,6 +931,7 @@ impl Fx<'_> {
         let new = Fx::new(self.g);
         let mut old = std::mem::replace(self, new);
         std::mem::swap(&mut self.x, &mut old.x);
+        self.x.again();
         (self.nolazy, self.deferred) = l;
         self.wides = w;
         // Why the body is read stays the same.

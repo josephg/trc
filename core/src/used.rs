@@ -2,6 +2,7 @@
 //! import is used if its name occurs where it can be seen, or a name that a trait gives. So one may be missed whose
 //! name also means something else, but none is reported that is used. Nothing is said of what others can see, and of
 //! `*` only if there is nothing to import.
+use crate::lex::Token;
 use crate::{
     glob::*,
     lex::{k, kw, s},
@@ -190,16 +191,16 @@ impl Scan<'_> {
     fn modules_of(&mut self, a: u32, b: u32) {
         let g = self.g;
         for q in a..b {
-            if g.tok(q) == kw(s::MOD) && g.tok(q + 1) & 63 == k::IDENT {
-                self.modules.insert(g.tok(q + 1) >> 6);
+            if g.tok(q) == kw(s::MOD) && g.tok(q + 1).kind() == k::IDENT {
+                self.modules.insert(g.tok(q + 1).payload());
             }
         }
     }
     fn expansions(&mut self, a: u32, b: u32) {
         for q in a..b {
             let t = self.g.tok(q);
-            if matches!(t & 63, k::IDENT | k::MACID) {
-                self.made.insert(t >> 6);
+            if matches!(t.kind(), k::IDENT | k::MACID) {
+                self.made.insert(t.payload());
             }
         }
     }
@@ -215,12 +216,8 @@ impl Scan<'_> {
                 around.pop();
             }
             let t = g.tok(q);
-            match t & 63 {
-                k::GAP => {
-                    q += t >> 6;
-                    continue;
-                }
-                k::HASH if g.tok(q + 1) & 63 == k::LB => {
+            match t.kind() {
+                k::HASH if g.tok(q + 1).kind() == k::LB => {
                     if let Some(e) = crate::lint::cut_out(g, q, around.last().unwrap().1) {
                         q = e.max(q + 1);
                         continue;
@@ -232,20 +229,20 @@ impl Scan<'_> {
                 }
                 k::LC => around.push((q, close(g, q))),
                 k::IDENT | k::MACID => {
-                    self.name(t >> 6, q);
-                    if t & 63 == k::MACID && g.tok(q + 1) == k::BANG {
+                    self.name(t.payload(), q);
+                    if t.kind() == k::MACID && g.tok(q + 1) == k::BANG {
                         let p = crate::collect::call_group(g, q);
-                        if matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
+                        if matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
                             inside = inside.max(close(g, p));
                         }
                     }
                 }
                 k::STR => self.text(t, q),
-                k::KW if t >> 6 == s::USE && q >= inside && g.item_at(q) => {
+                k::KW if t.payload() == s::USE && q >= inside && g.item_at(q) => {
                     q = self.import(q, *around.last().unwrap());
                     continue;
                 }
-                k::KW if t >> 6 == s::EXTERN && g.tok(q + 1) == kw(s::CRATE) && q >= inside => {
+                k::KW if t.payload() == s::EXTERN && g.tok(q + 1) == kw(s::CRATE) && q >= inside => {
                     q = self.extern_crate(q, *around.last().unwrap(), around.len() == 1);
                     continue;
                 }
@@ -257,21 +254,21 @@ impl Scan<'_> {
     /// Reads the `extern crate` at `q`. Returns where it ends.
     fn extern_crate(&mut self, q: u32, (from, to): (u32, u32), outer: bool) -> u32 {
         let g = self.g;
-        let old = g.tok(q + 2) >> 6;
+        let old = g.tok(q + 2).payload();
         let renamed = g.tok(q + 3) == kw(s::AS);
-        let name = if renamed { g.tok(q + 4) >> 6 } else { old };
+        let name = if renamed { g.tok(q + 4).payload() } else { old };
         let mut at = q;
         let mut public = g.tok(q - 1) == kw(s::PUB);
         if public {
             at = q - 1;
-        } else if g.tok(q - 1) & 63 == k::RP {
+        } else if g.tok(q - 1).kind() == k::RP {
             let o = crate::lint::open(g, q - 1);
             if g.tok(o - 1) == kw(s::PUB) {
                 at = o - 1;
                 public = false;
             }
         }
-        let attributes = g.tok(at - 1) & 63 == k::RB;
+        let attributes = g.tok(at - 1).kind() == k::RB;
         let macros = attributes && crate::collect::item_attr(g, q, "macro_use").is_some();
         let root = outer && g.cut(q).is_none_or(|c| c.file.at == 0);
         self.crates
@@ -284,13 +281,13 @@ impl Scan<'_> {
         let before = g.tok(q - 2);
         // `super::x` and `m::x` may be an import of that module.
         let first = prev != k::DOT
-            && (prev & 63 != k::PATH
-                || !matches!(before & 63, k::IDENT | k::GT)
-                || before & 63 == k::IDENT && self.modules.contains(&(before >> 6)));
+            && (prev.kind() != k::PATH
+                || !matches!(before.kind(), k::IDENT | k::GT)
+                || before.kind() == k::IDENT && self.modules.contains(&before.payload()));
         let list = if first { &mut self.first } else { &mut self.other };
         list.entry(n).or_default().push(q);
         // This macro calls a method.
-        if g.tok(q) & 63 == k::MACID && matches!(g.name(n), "write" | "writeln") {
+        if g.tok(q).kind() == k::MACID && matches!(g.name(n), "write" | "writeln") {
             if let Some(f) = g.syms.find("write_fmt") {
                 self.other.entry(f).or_default().push(q);
             }
@@ -299,7 +296,7 @@ impl Scan<'_> {
     /// What `{x}` names in a text that a macro may read.
     fn text(&mut self, t: u32, q: u32) {
         let g = self.g;
-        let b = crate::lex::str_bytes(g.lit(t >> 6), 0);
+        let b = crate::lex::str_bytes(g.lit(t.payload()), 0);
         for (i, _) in b.iter().enumerate().filter(|x| *x.1 == b'{') {
             let n = b[i + 1..]
                 .iter()
@@ -320,7 +317,7 @@ impl Scan<'_> {
     fn import(&mut self, q: u32, (from, to): (u32, u32)) -> u32 {
         let g = self.g;
         let mut a = q - 1;
-        let limited = g.tok(a) & 63 == k::RP;
+        let limited = g.tok(a).kind() == k::RP;
         if limited {
             a = crate::lint::open(g, a) - 1;
         }
@@ -338,8 +335,8 @@ impl Scan<'_> {
         {
             p += 2;
         }
-        if g.tok(p) & 63 == k::IDENT && (p == start || g.tok(p + 1) == k::PATH) {
-            self.first.entry(g.tok(p) >> 6).or_default().push(p);
+        if g.tok(p).kind() == k::IDENT && (p == start || g.tok(p + 1) == k::PATH) {
+            self.first.entry(g.tok(p).payload()).or_default().push(p);
         }
         let stars = self.stars.len();
         let end = self.tree(q + 1, 0, &mut leaves);
@@ -356,11 +353,11 @@ impl Scan<'_> {
         let (mut named, mut of) = (0, 0);
         loop {
             let t = g.tok(q);
-            match t & 63 {
+            match t.kind() {
                 k::IDENT | k::KW if t != kw(s::AS) => {
-                    text += g.name(t >> 6);
+                    text += g.name(t.payload());
                     if t != kw(s::SELF) || q != at {
-                        (of, last) = (last, t >> 6);
+                        (of, last) = (last, t.payload());
                     }
                     named = q;
                 }
@@ -380,7 +377,7 @@ impl Scan<'_> {
                     let mut p = q + 1;
                     while p < end {
                         p = self.tree(p, last, leaves);
-                        if g.tok(p) & 63 == k::COMMA {
+                        if g.tok(p).kind() == k::COMMA {
                             p += 1;
                         }
                     }
@@ -392,7 +389,7 @@ impl Scan<'_> {
         }
         let old = last;
         if g.tok(q) == kw(s::AS) {
-            last = g.tok(q + 1) >> 6;
+            last = g.tok(q + 1).payload();
             text = format!("{text} as {}", g.name(last));
             q += 2;
         }
@@ -450,7 +447,7 @@ impl Scan<'_> {
         let g = self.g;
         let word = |n: u32| [0, s::CRATE, s::SELF, s::SUPER].contains(&n);
         // The module it is in, which is also in a file of its own.
-        let home = if g.tok(i.from) & 63 == k::LC {
+        let home = if g.tok(i.from).kind() == k::LC {
             g.tok(i.from - 1)
         } else {
             g.cut(i.from).map_or(0, |c| g.tok(c.file.at))
@@ -596,9 +593,9 @@ impl Scan<'_> {
         };
         let mut idle = vec![];
         for &(a, b, c) in &attributes {
-            let listed: Vec<u32> = (a + 1..b).filter(|q| g.tok(*q) & 63 == k::IDENT).collect();
+            let listed: Vec<u32> = (a + 1..b).filter(|q| g.tok(*q).kind() == k::IDENT).collect();
             if !listed.is_empty() {
-                idle.extend(listed.into_iter().filter(|q| !used(g.tok(*q) >> 6)));
+                idle.extend(listed.into_iter().filter(|q| !used(g.tok(*q).payload())));
                 continue;
             }
             let krate = g.outside(*g.root, c.old);

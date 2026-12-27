@@ -10,7 +10,7 @@ use crate::{
 
 /// The file that `q` is in, as far as it is read: other files are not known yet.
 fn around(g: &G, q: u32) -> (u32, u32) {
-    let ends = |i: &u32| *i == 0 || g.tok(*i) & 63 == k::EOF;
+    let ends = |i: &u32| *i == 0 || g.tok(*i).kind() == k::EOF;
     ((0..q).rev().find(ends).unwrap(), (q..).find(ends).unwrap())
 }
 /// The bit of the trait of the library that a `use` in this file gives the name in the `derive` at `q`.
@@ -20,31 +20,33 @@ pub fn renamed_derive(g: &G, q: u32) -> Option<u32> {
     let i = (from + 3..to).find(|&i| {
         g.tok(i) == g.tok(q)
             && g.tok(i - 1) == kw(s::AS)
-            && g.tok(i - 2) & 63 == k::IDENT
-            && (g.tok(i - 3) & 63 == k::LC || matches!(g.tok(i - 3), k::PATH | k::COMMA) || g.tok(i - 3) == kw(s::USE))
+            && g.tok(i - 2).kind() == k::IDENT
+            && (g.tok(i - 3).kind() == k::LC
+                || matches!(g.tok(i - 3), k::PATH | k::COMMA)
+                || g.tok(i - 3) == kw(s::USE))
     })?;
-    derive_bit(g, g.tok(i - 2) >> 6)
+    derive_bit(g, g.tok(i - 2).payload())
 }
 /// Says what is wrong with the entry of a `derive` at `q`.
 #[cold]
 fn no_derive(g: &G, q: u32) -> ! {
     let t = g.tok(q);
-    if t & 63 == k::STR {
+    if t.kind() == k::STR {
         fail(q, "expected path to a trait, found literal");
     }
-    if t & 63 == k::LP {
+    if t.kind() == k::LP {
         fail(q, "traits in `#[derive(...)]` don't accept arguments");
     }
     if t == k::EQ {
         fail(q, "traits in `#[derive(...)]` don't accept values");
     }
-    if t & 63 == k::KW {
-        fail(q, format!("expected identifier, found keyword `{}`", g.name(t >> 6)));
+    if t.kind() == k::KW {
+        fail(q, format!("expected identifier, found keyword `{}`", g.name(t.payload())));
     }
-    if t & 63 != k::IDENT {
+    if t.kind() != k::IDENT {
         fail(q, "expected identifier");
     }
-    let name = g.name(t >> 6);
+    let name = g.name(t.payload());
     let (from, to) = around(g, q);
     let written = |after: u32| (from + 1..to).any(|i| i != q && g.tok(i) == t && g.tok(i - 1) == after);
     if let Some(f) = [
@@ -62,12 +64,12 @@ fn no_derive(g: &G, q: u32) -> ! {
         fail(q, "unsupported derive");
     }
     if g.tok(q - 1) == k::PATH
-        && matches!(g.name(g.tok(q - 2) >> 6), "core" | "std")
+        && matches!(g.name(g.tok(q - 2).payload()), "core" | "std")
         && g.tok(q - 3) != k::PATH
         && !DERIVES.iter().any(|x| x.0 == name)
         && !matches!(name, "Clone" | "Copy")
     {
-        fail(q, format!("cannot find derive macro `{name}` in `{}`", g.name(g.tok(q - 2) >> 6)));
+        fail(q, format!("cannot find derive macro `{name}` in `{}`", g.name(g.tok(q - 2).payload())));
     }
     // Another name for one that we have, perhaps, or one of another crate.
     if DERIVES.iter().any(|x| x.0 == name)
@@ -136,7 +138,7 @@ pub fn inner(g: &G, p: u32) -> (u32, u32) {
 /// which `#![..]` may mean anything.
 #[inline]
 pub fn hollow(g: &G, q: u32) -> bool {
-    g.tok(q) & 63 == k::LC
+    g.tok(q).kind() == k::LC
         && g.tok(q + 1) == k::HASH
         && g.tok(q + 2) == k::BANG
         && g.tok(q - 1) != k::BANG
@@ -145,9 +147,9 @@ pub fn hollow(g: &G, q: u32) -> bool {
 #[cold]
 fn hollow1(g: &G, mut q: u32) -> bool {
     let mut r = false;
-    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB {
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2).kind() == k::LB {
         cuts(g, q + 3, &mut r);
-        q += (g.tok(q + 2) >> 6) + 3;
+        q += g.tok(q + 2).payload() + 3;
     }
     r
 }
@@ -157,12 +159,12 @@ fn cuts(g: &G, a: u32, r: &mut bool) {
         return;
     }
     if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) {
-        if g.tok(a + 1) & 63 == k::LP && plain(g, a + 2, first_in(g, a + 1)) {
+        if g.tok(a + 1).kind() == k::LP && plain(g, a + 2, first_in(g, a + 1)) {
             each_cfg_attr(g, a, |a, _| cuts(g, a, r));
         }
     } else if g.tok(a) == tok(k::IDENT, s::CFG)
-        && g.tok(a + 1) & 63 == k::LP
-        && plain(g, a + 1, a + 1 + (g.tok(a + 1) >> 6))
+        && g.tok(a + 1).kind() == k::LP
+        && plain(g, a + 1, a + 1 + g.tok(a + 1).payload())
     {
         *r |= !g.cfg_ahead(&mut (a + 2));
     }
@@ -170,23 +172,23 @@ fn cuts(g: &G, a: u32, r: &mut bool) {
 // Not in a macro's rule or in the arguments of `quote!`.
 fn plain(g: &G, a: u32, e: u32) -> bool {
     (a..e).all(|q| {
-        matches!(g.tok(q) & 63, k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)
+        matches!(g.tok(q).kind(), k::IDENT | k::KW | k::LP | k::RP | k::EQ | k::COMMA | k::STR | k::NTO | k::NTC)
     })
 }
 // Where the first of what is in the parentheses at `a` ends.
 fn first_in(g: &G, a: u32) -> u32 {
-    let (mut q, e) = (a + 1, a + (g.tok(a) >> 6));
+    let (mut q, e) = (a + 1, a + g.tok(a).payload());
     while q < e && g.tok(q) != k::COMMA {
-        q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1;
+        q += if opens(g.tok(q)) { g.tok(q).payload() } else { 0 } + 1;
     }
     q
 }
 /// If the attributes at `q` cut out what is behind them: where that begins.
 pub fn cut_from(g: &G, mut q: u32) -> Option<u32> {
     let mut r = false;
-    while g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB {
+    while g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB {
         cuts(g, q + 2, &mut r);
-        q += (g.tok(q + 1) >> 6) + 2;
+        q += g.tok(q + 1).payload() + 2;
     }
     r.then_some(q)
 }
@@ -195,21 +197,25 @@ pub fn cut_from(g: &G, mut q: u32) -> Option<u32> {
 #[cold]
 pub fn cut_out(g: &G, first: u32, end: u32) -> Option<u32> {
     let q = cut_from(g, first)?;
-    // A statement that ends with its block.
     let t = g.tok(q);
-    if (t & 63 == k::LC
-        || t & 63 == k::KW && matches!(t >> 6, s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE))
-        && matches!(g.tok(first - 1) & 63, k::LC | k::RC | k::SEMI)
+    if t == k::FATARROW {
+        // `#[cfg(..)] => { .. }` is something that a macro is given.
+        return None;
+    }
+    // A statement that ends with its block.
+    if (t.kind() == k::LC
+        || t.kind() == k::KW && matches!(t.payload(), s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE))
+        && matches!(g.tok(first - 1).kind(), k::LC | k::RC | k::SEMI)
     {
         let e = g.stmt_end(q);
         if g.tok(e) == k::SEMI {
             return Some(e + 1);
         }
-        if g.tok(e) & 63 == k::RC || g.tok(e - 1) & 63 == k::RC && g.tok(e) != k::COMMA {
+        if g.tok(e).kind() == k::RC || g.tok(e - 1).kind() == k::RC && g.tok(e) != k::COMMA {
             return Some(e);
         }
     }
-    if matches!(g.tok(first - 1) & 63, k::LC | k::RC | k::SEMI) && g.item_at(q) {
+    if matches!(g.tok(first - 1).kind(), k::LC | k::RC | k::SEMI) && g.item_at(q) {
         return guard(|| g.skip_stmt(q, end)).ok();
     }
     // Up to the first comma that is not one between arguments of a type, or the `>` of generic parameters. A `<` may
@@ -218,31 +224,31 @@ pub fn cut_out(g: &G, first: u32, end: u32) -> Option<u32> {
     let (mut a, mut d) = (q, 0);
     while a < end && !closes(g.tok(a)) {
         let n = g.tok(a + 1);
-        match g.tok(a) & 63 {
+        match g.tok(a).kind() {
             k::COMMA
                 if d <= 0
                     || a + 1 == end
                     || closes(n)
-                    || matches!(n & 63, k::HASH | k::DOT2)
+                    || matches!(n.kind(), k::HASH | k::DOT2)
                     || n == kw(s::PUB)
-                    || n & 63 == k::IDENT && g.tok(a + 2) == k::COLON =>
+                    || n.kind() == k::IDENT && g.tok(a + 2) == k::COLON =>
             {
                 return Some(a + 1)
             }
             k::FATARROW => return Some(g.skip_arm(q, end)),
             k::SEMI => break,
-            k::LP | k::LB | k::LC | k::NTO => a += g.tok(a) >> 6,
+            k::LP | k::LB | k::LC | k::NTO => a += g.tok(a).payload(),
             k::LT => d += 1,
             k::SHL => d += 2,
-            k::GT if d <= 0 && matches!(g.tok(first - 1) & 63, k::LT | k::COMMA) => return Some(a),
+            k::GT if d <= 0 && matches!(g.tok(first - 1).kind(), k::LT | k::COMMA) => return Some(a),
             k::GT => d -= 1,
             k::SHR => d -= 2,
             _ => {}
         }
         a += 1;
     }
-    if matches!(g.tok(first - 1) & 63, k::LP | k::LB | k::COMMA)
-        || g.tok(q) & 63 == k::IDENT && g.tok(q + 1) == k::COLON
+    if matches!(g.tok(first - 1).kind(), k::LP | k::LB | k::COMMA)
+        || g.tok(q).kind() == k::IDENT && g.tok(q + 1) == k::COLON
     {
         return Some(a);
     }
@@ -263,14 +269,14 @@ pub fn unknown(g: &G, mut p: u32, place: u32) {
         }
         let mut r = place;
         attr(g, a, e, &mut r);
-        let n = g.name(g.tok(a) >> 6);
+        let n = g.name(g.tok(a).payload());
         if r & PROC != 0 && (g.tok(a + 1) == k::PATH || !g.mac.helpers.iter().any(|h| h == n)) {
             fail(a, format!("cannot find attribute `{n}` in this scope"));
         }
     }
     while g.tok(p) == k::HASH {
         let a = p + 1 + (g.tok(p + 1) == k::BANG) as u32;
-        let e = a + (g.tok(a) >> 6);
+        let e = a + g.tok(a).payload();
         one(g, a + 1, e, place);
         p = e + 1;
     }
@@ -284,8 +290,8 @@ pub fn no_plain_derive(g: &G, a: u32, e: u32) -> bool {
 #[cold]
 #[inline(never)]
 pub fn twin(g: &G, a: u32) -> bool {
-    g.tok(a + 1) != k::PATH && g.tok(a) & 63 == k::IDENT && {
-        let n = g.name(g.tok(a) >> 6);
+    g.tok(a + 1) != k::PATH && g.tok(a).kind() == k::IDENT && {
+        let n = g.name(g.tok(a).payload());
         !matches!(n, "test" | "bench" | "test_case" | "derive") && g.mac.attrs.iter().any(|x| x == n)
     }
 }
@@ -294,10 +300,10 @@ fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
     let first = p;
     while g.tok(p) == k::HASH && (g.tok(p + 1) == k::BANG) as u32 == n - 1 {
         p += n;
-        if g.tok(p) & 63 != k::LB {
+        if g.tok(p).kind() != k::LB {
             fail(p, "expected `[`");
         }
-        let end = p + (g.tok(p) >> 6);
+        let end = p + g.tok(p).payload();
         let old = r;
         attr(g, p + 1, end, &mut r);
         if n == 2 {
@@ -317,8 +323,8 @@ fn unstable_inner(g: &G, first: u32, a: u32, proc: bool) {
         q += 2;
     }
     let name = |q: u32| {
-        if g.tok(q) & 63 == k::IDENT {
-            g.name(g.tok(q) >> 6)
+        if g.tok(q).kind() == k::IDENT {
+            g.name(g.tok(q).payload())
         } else {
             ""
         }
@@ -332,7 +338,7 @@ fn unstable_inner(g: &G, first: u32, a: u32, proc: bool) {
         if g.tok(p + 3) == tok(k::IDENT, s::CFG) && !g.cfg_ahead(&mut (p + 5)) {
             return;
         }
-        p += 3 + (g.tok(p + 2) >> 6);
+        p += 3 + g.tok(p + 2).payload();
     }
     fail(
         a,
@@ -345,13 +351,13 @@ fn unstable_inner(g: &G, first: u32, a: u32, proc: bool) {
 }
 /// The attribute at `p`, which ends before `end`.
 pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
-    if g.tok(p) & 63 != k::IDENT {
+    if g.tok(p).kind() != k::IDENT {
         if *r & OFF == 0 {
             attr::other(g, p, end, r);
         }
         return;
     }
-    attr_as(g, p, end, r, g.tok(p) >> 6)
+    attr_as(g, p, end, r, g.tok(p).payload())
 }
 /// The same for one that stands for `sym`.
 pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
@@ -360,7 +366,7 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
     }
     match sym {
         s::REPR | s::INLINE if *r & attr::HELPER != 0 && !crate::inside() => {
-            crate::attrform::check(g, p, end, g.name(g.tok(p) >> 6), true)
+            crate::attrform::check(g, p, end, g.name(g.tok(p).payload()), true)
         }
         s::REPR if g.tok(p - 2) == k::BANG && !crate::inside() => {
             attr::refuse(g, end, p, "`repr` attribute cannot be used here: it belongs before a struct, enum or union")
@@ -388,7 +394,7 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
         s::DOC => {
             if *r & OFF == 0
                 && !crate::inside()
-                && !(g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR && p + 3 == end)
+                && !(g.tok(p + 1) == k::EQ && g.tok(p + 2).kind() == k::STR && p + 3 == end)
             {
                 crate::attrform::doc(g, p, end);
             }
@@ -399,7 +405,7 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
             }
         }
         s::MUST_USE if p + 1 == end => {}
-        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2) & 63 == k::STR => lang(g, p, end, r),
+        s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2).kind() == k::STR => lang(g, p, end, r),
         s::FR_PATH => {
             if *r & OFF == 0 {
                 path_lit(g, p, end);
@@ -412,7 +418,7 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
             *r |= USED;
         }
         s::MACRO_EXPORT => macro_export(g, p, end, r),
-        s::DERIVE | s::DERIVE_CONST if g.tok(p + 1) & 63 != k::LP || p + 1 == end => attr::malformed(g, p, end),
+        s::DERIVE | s::DERIVE_CONST if g.tok(p + 1).kind() != k::LP || p + 1 == end => attr::malformed(g, p, end),
         s::DERIVE if g.tok(p - 2) == k::BANG => fail(p, "`derive` attribute cannot be used at crate level"),
         s::DERIVE | s::DERIVE_CONST => derive(g, p, end, r),
         // What is behind a `cfg` that does not hold is not looked at.
@@ -429,11 +435,11 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
 /// What `inline(always)` or `inline(never)` at `p` means.
 fn inline_word(g: &G, p: u32, end: u32) -> Option<u32> {
     let one = p + 4 == end || p + 5 == end && g.tok(p + 3) == k::COMMA;
-    if g.tok(p + 1) & 63 != k::LP || !one {
+    if g.tok(p + 1).kind() != k::LP || !one {
         return None;
     }
-    match g.name(g.tok(p + 2) >> 6) {
-        "always" => Some(HINT),
+    match g.name(g.tok(p + 2).payload()) {
+        "always" => Some(HINT | crate::attr::EAGER),
         "never" => Some(NEVER),
         _ => None,
     }
@@ -447,7 +453,7 @@ fn lang(g: &G, p: u32, end: u32, r: &mut u32) {
             return;
         }
     }
-    let l = str_bytes(g.lit(g.tok(p + 2) >> 6), 0);
+    let l = str_bytes(g.lit(g.tok(p + 2).payload()), 0);
     // `eq` there is `PartialEq`, see `attr::other`.
     if crate::inside() && l == b"eq" {
         return;
@@ -462,11 +468,11 @@ fn macro_export(g: &G, p: u32, end: u32, r: &mut u32) {
     if p + 1 == end {
         return;
     }
-    let group = g.tok(p + 1) & 63 == k::LP;
+    let group = g.tok(p + 1).kind() == k::LP;
     if !group {
         attr::malformed(g, p, end);
     }
-    let inner = group && g.name(g.tok(p + 2) >> 6) == "local_inner_macros";
+    let inner = group && g.name(g.tok(p + 2).payload()) == "local_inner_macros";
     if inner {
         *r |= LOCAL_INNER;
     }
@@ -481,12 +487,12 @@ fn macro_export(g: &G, p: u32, end: u32, r: &mut u32) {
 }
 /// `cfg(..)` or `cfg_attr(.., ..)` at `p`.
 fn conditional(g: &G, p: u32, r: &mut u32) {
-    if g.tok(p + 1) & 63 != k::LP {
+    if g.tok(p + 1).kind() != k::LP {
         fail(p + 1, "expected `(`");
     }
-    let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
+    let (mut q, e) = (p + 2, p + 1 + g.tok(p + 1).payload());
     let on = g.cfg(&mut q);
-    if g.tok(p) >> 6 == s::CFG {
+    if g.tok(p).payload() == s::CFG {
         if q != e {
             fail(q, "malformed `cfg`: it takes one predicate, such as `any(a, b)` or `all(a, b)`");
         }
@@ -535,10 +541,10 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
             }
             continue;
         }
-        if g.tok(q) & 63 == k::IDENT && g.tok(q - 1) & 63 == k::IDENT {
-            fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q) >> 6)));
+        if g.tok(q).kind() == k::IDENT && g.tok(q - 1).kind() == k::IDENT {
+            fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q).payload())));
         }
-        if *g.mac.procs && matches!(g.tok(q) & 63, k::IDENT | k::MACID) && g.tok(q + 1) == k::BANG {
+        if *g.mac.procs && matches!(g.tok(q).kind(), k::IDENT | k::MACID) && g.tok(q + 1) == k::BANG {
             *r |= PROC;
             q += 1;
             continue;
@@ -549,13 +555,13 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
                 Some((e, m))
                     if BY_PATH
                         .iter()
-                        .any(|x| x.1 == g.name(g.tok(e) >> 6) && (x.0 == m || m.starts_with("prelude::"))) =>
+                        .any(|x| x.1 == g.name(g.tok(e).payload()) && (x.0 == m || m.starts_with("prelude::"))) =>
                 {
                     (q, lib) = (e, true)
                 }
                 _ if *g.mac.procs => {
                     *r |= PROC;
-                    while g.tok(q + 1) & 63 != k::COMMA && q + 2 < end {
+                    while g.tok(q + 1).kind() != k::COMMA && q + 2 < end {
                         q += 1;
                     }
                     continue;
@@ -569,10 +575,10 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
             }
         }
         let t = g.tok(q);
-        let bit = match (t & 63 == k::IDENT).then(|| derive_bit(g, t >> 6)).flatten() {
+        let bit = match (t.kind() == k::IDENT).then(|| derive_bit(g, t.payload())).flatten() {
             Some(i) => i,
-            None if t & 63 == k::IDENT && g.name(t >> 6) == "ConstParamTy" => continue,
-            None if *g.mac.procs && t & 63 == k::IDENT => {
+            None if t.kind() == k::IDENT && g.name(t.payload()) == "ConstParamTy" => continue,
+            None if *g.mac.procs && t.kind() == k::IDENT => {
                 *r |= PROC;
                 continue;
             }
@@ -584,14 +590,14 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
             continue;
         }
         if *r >> bit & 1 != 0 {
-            fail(q, format!("conflicting implementations of trait `{}`", g.name(t >> 6)));
+            fail(q, format!("conflicting implementations of trait `{}`", g.name(t.payload())));
         }
         *r |= 1 << bit;
     }
 }
 /// `f(start, end)` for the attributes in the `cfg_attr` at `p`, if they hold.
 pub fn each_cfg_attr(g: &G, p: u32, mut f: impl FnMut(u32, u32)) {
-    let (mut q, e) = (p + 2, p + 1 + (g.tok(p + 1) >> 6));
+    let (mut q, e) = (p + 2, p + 1 + g.tok(p + 1).payload());
     if !g.cfg_ahead(&mut q) {
         return;
     }
@@ -599,7 +605,7 @@ pub fn each_cfg_attr(g: &G, p: u32, mut f: impl FnMut(u32, u32)) {
         let a = q + 1;
         q = a;
         while q < e && g.tok(q) != k::COMMA {
-            q += if opens(g.tok(q)) { g.tok(q) >> 6 } else { 0 } + 1;
+            q += if opens(g.tok(q)) { g.tok(q).payload() } else { 0 } + 1;
         }
         f(a, q);
     }
@@ -608,19 +614,19 @@ pub fn each_cfg_attr(g: &G, p: u32, mut f: impl FnMut(u32, u32)) {
 /// The literal of `path = ".."` at `p`.
 fn path_lit(g: &G, p: u32, end: u32) -> u32 {
     let mut q = p + 2;
-    while g.tok(q) & 63 == k::NTO {
+    while g.tok(q).kind() == k::NTO {
         q += 1;
     }
-    if g.tok(p + 1) != k::EQ || g.tok(q) & 63 != k::STR || q >= end {
+    if g.tok(p + 1) != k::EQ || g.tok(q).kind() != k::STR || q >= end {
         fail(p, "malformed `path` attribute input");
     }
-    g.tok(q) >> 6
+    g.tok(q).payload()
 }
 /// The first `path` among the attributes at `p..end`, also in a `cfg_attr`: symbol, or `NONE`.
 #[cold]
 pub fn path_attr(g: &G, mut p: u32, end: u32) -> u32 {
     fn one(g: &G, p: u32, end: u32) -> u32 {
-        match g.tok(p) >> 6 {
+        match g.tok(p).payload() {
             s::FR_PATH => path_lit(g, p, end),
             s::CFG_ATTR => {
                 let mut r = NONE;
@@ -636,7 +642,7 @@ pub fn path_attr(g: &G, mut p: u32, end: u32) -> u32 {
     }
     while p < end && g.tok(p) == k::HASH {
         p += (g.tok(p + 1) == k::BANG) as u32;
-        let e = p + 1 + (g.tok(p + 1) >> 6);
+        let e = p + 1 + g.tok(p + 1).payload();
         let r = one(g, p + 2, e);
         if r != NONE {
             return r;

@@ -1,5 +1,6 @@
 //! What rustc writes: names of types and parameters, and texts that depend on what is wrong. Only for errors.
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 
 /// `tyname` writes a type parameter as its number between these, as it does not know the names. Those come from the
@@ -58,7 +59,7 @@ fn unnamed_params(g: &G, open: u32) -> Vec<String> {
         let place = crate::report::Stretch::of(g, q, crate::marks::Extent::Type, "")?;
         Some(String::from_utf8_lossy(&g.src[place.start..place.end]).into_owned())
     };
-    (open..open + (g.tok(open) >> 6))
+    (open..open + g.tok(open).payload())
         .filter(|q| g.tok(*q) == kw(s::IMPL))
         .map(|q| guard(|| text(q)).ok().flatten().unwrap_or("impl Trait".into()))
         .collect()
@@ -74,10 +75,10 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
     };
     // Up to the end of the braces, or the `;` before any.
     let end = |mut q: u32| loop {
-        match g.tok(q) & 63 {
-            k::LC => break q + (g.tok(q) >> 6),
+        match g.tok(q).kind() {
+            k::LC => break q + g.tok(q).payload(),
             k::SEMI | k::EOF | k::RC => break q,
-            k::LP | k::LB => q += (g.tok(q) >> 6) + 1,
+            k::LP | k::LB => q += g.tok(q).payload() + 1,
             _ => q += 1,
         }
     };
@@ -278,7 +279,7 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
         d::ALIAS => "type alias",
         d::FN => kind_of_fn(&g.fns[di(x)]),
         d::CONST if g.consts[di(x)].kind != 0 => "static",
-        d::CONST if g.consts[di(x)].igt != 0 || g.consts[di(x)].tr != 0 => "associated constant",
+        d::CONST if g.consts[di(x)].igt != 0 || !g.consts[di(x)].home.is_own() => "associated constant",
         d::CONST => "constant",
         d::CTOR if g.adts[di(x)].kind == 1 => "tuple struct constructor",
         d::CTOR => "unit struct",
@@ -292,7 +293,7 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
 pub fn kind_of_fn(f: &Func) -> &'static str {
     if f.has_self {
         "method"
-    } else if f.self_ty != NONE || f.tr != 0 {
+    } else if f.self_ty != NONE || !f.home.is_own() {
         "associated function"
     } else {
         "function"
@@ -312,9 +313,9 @@ pub fn private(g: &G, m: u32, sym: u32, x: Def, tok: u32) -> CompileError {
 pub fn const_context(g: &G, at: u32, in_fn: bool) -> &'static str {
     let around = (g.base.consts as usize..g.consts.len()).map(|i| &g.consts[i]).filter(|c| {
         let mut end = c.tok;
-        while !matches!(g.tok(end) & 63, k::SEMI | k::EOF) {
-            end += if matches!(g.tok(end) & 63, k::LP | k::LB | k::LC) {
-                g.tok(end) >> 6
+        while !matches!(g.tok(end).kind(), k::SEMI | k::EOF) {
+            end += if matches!(g.tok(end).kind(), k::LP | k::LB | k::LC) {
+                g.tok(end).payload()
             } else {
                 0
             } + 1;
@@ -361,17 +362,17 @@ pub fn param_names(g: &G, gt: u32) -> Vec<String> {
         if g.tok(q) == kw(s::CONST) {
             continue;
         }
-        if matches!(g.tok(q) & 63, k::LIFE | k::IDENT) {
+        if matches!(g.tok(q).kind(), k::LIFE | k::IDENT) {
             names.push(g.tok_text(g.tok(q)));
         }
         // To the next one, over bounds and defaults.
         let mut depth = 0;
         while q < end && !(depth == 0 && g.tok(q) == k::COMMA) {
-            match g.tok(q) & 63 {
+            match g.tok(q).kind() {
                 k::LT => depth += 1,
                 k::GT => depth -= 1,
                 k::SHR => depth -= 2,
-                k::LP | k::LB | k::LC => q += g.tok(q) >> 6,
+                k::LP | k::LB | k::LC => q += g.tok(q).payload(),
                 _ => {}
             }
             q += 1;
@@ -402,7 +403,7 @@ pub fn lifetimes(g: &G, lt: u32) -> u32 {
     let from = lt & !GC;
     let begins = |q: u32| matches!(g.tok(q - 1), k::LT | k::COMMA);
     (from + 1..g.skip_angles(from))
-        .filter(|q| g.tok(*q) & 63 == k::LIFE && begins(*q))
+        .filter(|q| g.tok(*q).kind() == k::LIFE && begins(*q))
         .count() as u32
 }
 
@@ -422,19 +423,19 @@ pub fn without_params(text: &str) -> String {
 #[cold]
 pub fn token(g: &G, q: u32) -> String {
     let t = g.tok(q);
-    if matches!(t & 63, k::EOF | k::GAP) {
+    if matches!(t.kind(), k::EOF) {
         return "`<eof>`".into();
     }
-    if t & 63 == k::NTO {
+    if t.kind() == k::NTO {
         let mut text = String::new();
-        g.write_text(q + 1, q + (t >> 6), &mut text);
+        g.write_text(q + 1, q + t.payload(), &mut text);
         return format!("`{text}`");
     }
     let text = g.tok_text(t);
-    match t & 63 {
+    match t.kind() {
         k::KW if t == kw(s::UNDERSCORE) => "reserved identifier `_`".into(),
-        k::KW if t >> 6 < s::NPRE => format!("keyword `{text}`"),
-        k::STR if g.lit(t >> 6)[0] == b'/' => "doc comment".into(),
+        k::KW if t.payload() < s::NPRE => format!("keyword `{text}`"),
+        k::STR if g.lit(t.payload())[0] == b'/' => "doc comment".into(),
         _ => format!("`{text}`"),
     }
 }
@@ -450,7 +451,7 @@ pub fn with_found(g: &G, msg: &str, q: u32) -> String {
         || !["expression", "identifier", "type", "pattern", "item"].contains(&&msg[9..])
             && !msg.ends_with('`')
             && !msg.starts_with("expected one of `");
-    if complete || matches!(g.tok(q) & 63, k::NTO | k::NTC) {
+    if complete || matches!(g.tok(q).kind(), k::NTO | k::NTC) {
         return msg.into();
     }
     let msg = match behind_expression(g, msg, q) {
@@ -471,7 +472,7 @@ fn behind_expression(g: &G, msg: &str, q: u32) -> Option<String> {
         _ => return None,
     };
     let last = g.tok(q - 1);
-    let more: &[&str] = match last & 63 {
+    let more: &[&str] = match last.kind() {
         k::IDENT => &["`!`", "`.`", "`::`", "`?`", "`{`"],
         k::INT | k::INTBIG | k::FLOAT | k::STR | k::CHAR | k::BYTE | k::BSTR | k::RP | k::RB => &["`.`", "`?`"],
         _ => return None,
@@ -490,8 +491,8 @@ fn after_let(g: &G, mut q: u32) -> bool {
         q -= 1;
         match g.tok(q) {
             t if t == kw(s::LET) => return true,
-            t if matches!(t & 63, k::SEMI | k::LC | k::RC | k::EOF) => return false,
-            t if matches!(t & 63, k::RP | k::RB) => q = crate::lint::open(g, q),
+            t if matches!(t.kind(), k::SEMI | k::LC | k::RC | k::EOF) => return false,
+            t if matches!(t.kind(), k::RP | k::RB) => q = crate::lint::open(g, q),
             _ => {}
         }
     }

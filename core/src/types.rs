@@ -83,6 +83,8 @@ pub enum Tk {
     Val(Ty, u32, u32),
     Dyn(u32, Ty, Ty),
 }
+// SAFETY: `Prim`, as it is the first of a `repr(u32)`.
+unsafe impl crate::zeroed::Zeroed for Tk {}
 
 /// What is written before the type below a pointer of each kind.
 pub const POINTERS: [&str; 5] = ["", "&", "&mut ", "*const ", "*mut "];
@@ -257,22 +259,6 @@ impl G {
     #[inline]
     pub fn plain(&self, t: Ty) -> bool {
         self.gp(t & BASE) & 65 == 0
-    }
-    /// Forgets what the walk of tokens `l` has put into lists: they are lexed again and will be elsewhere. Only that
-    /// walk (`Collect` without `x`) sees a wrong cut. All else it finds is in its `Chunk`s, which are thrown away:
-    /// names, exports, `#[path]`, the files of `mod x;`. Those are read, and `files.late`, `files.dirs`, `vispaths`,
-    /// `bare`, `exports` are filled, once the cuts are right; `lifes`, `lifeq`, `lates`, `noisy`, `dynuse` come from
-    /// later passes. Flags (`unions`, `packed`, `syms.macs`) may be set for nothing: they only make us look. A file of
-    /// `mod x;` goes the same way, one out of a macro or of `include!` is never cut.
-    #[cold]
-    pub fn unnote(&self, l: std::ops::Range<u32>) {
-        self.dflts.lock().unwrap().retain(|q| !l.contains(q));
-        self.tests.lock().unwrap().retain(|x| !l.contains(&x.0));
-        self.libs.lock().unwrap().retain(|x| !l.contains(&x.0));
-        self.mac.needs.lock().unwrap().retain(|x| !l.contains(&x.0));
-        self.definers.lock().unwrap().retain(|q| !l.contains(q));
-        self.weaks.lock().unwrap().retain(|q| !l.contains(q));
-        self.marks.lock().unwrap().retain(|x| !l.contains(&x.0));
     }
     /// Does an associated type occur in this (global) type?
     #[inline]
@@ -475,7 +461,7 @@ impl G {
         if b.tr & BIND != 0 {
             let it = b.tr & !BIND;
             let a = self.own_split(it, self.pair(b.args).0).0;
-            self.trargs(self.atys[it as usize].tr, &a)[0]
+            self.trargs(self.trait_of(it), &a)[0]
         } else {
             self.trargs(b.tr, &b.args)[0]
         }
@@ -504,9 +490,9 @@ impl G {
         }
     }
     /// The arguments of trait reference `args`, `Self` first.
-    pub fn trargs(&self, tr: u32, args: &Ty) -> &[Ty] {
+    pub fn trargs<'a>(&'a self, tr: u32, args: &'a Ty) -> &'a [Ty] {
         if self.traits[tr as usize].np == 1 {
-            return unsafe { std::slice::from_raw_parts(args, 1) };
+            return std::slice::from_ref(args);
         }
         let Tk::Tuple(a, n) = self.tys[*args as usize] else {
             unreachable!()
@@ -703,8 +689,8 @@ impl G {
                 };
                 format!(
                     "<{} as {}>::{}{own}",
-                    self.tyname(self.trargs(x.tr, &a)[0]),
-                    self.name_of_trait(x.tr, &a),
+                    self.tyname(self.trargs(x.of.expect_trait(), &a)[0]),
+                    self.name_of_trait(x.of.expect_trait(), &a),
                     self.name(x.name)
                 )
             }

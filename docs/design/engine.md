@@ -44,6 +44,24 @@ Each body is read once, *as its own crate*, with the borrow check: by the check 
 
 An error in a body is told by the check of its crate alone. Who else needs that body fails with `Stop::Elsewhere`, which says nothing and does not stop that check.
 
+### Where the bodies are kept
+
+A body is made once, by whoever needs it first, read very often, and replaced only between builds. **[M]** `experiments/shared_slots`, on leaf (Ryzen, 16 cores) with nothing else running, 27 December 2026: ns per read of one of 100,000 bodies at random, least of 7; "same few" is one of 64 with 8 threads.
+
+| | 1 thread | 8 | 16 | same few | bytes a place |
+|---|---|---|---|---|---|
+| raw pointers | 7.2 | 4.9 | 7.9 | 1.3 | 8 |
+| **`OnceLock` in a flat table, with who makes it** | 6.4 | 6.7 | 8.4 | 0.4 | 24 |
+| the same in pages of 1,024, old versions chained | 12.9 | 15.0 | 15.0 | 3.2 | 40 |
+| `slotmap`, filled before and not changed | 14.4 | 22.2 | 7.8 | 1.2 | |
+| versions in the key as in `slotmap`, flat | 27.9 | 30.6 | 61.4 | 3.6 | 24 |
+| `arc-swap`, borrowed | 40.5 | 44.2 | 23.7 | 8.5 | |
+| `parking_lot::RwLock` for each | 11.5 | 20.8 | 36.6 | 166 | |
+| 64 mutexes with maps of `Arc` | 53.3 | 83.7 | 142 | 61 | |
+| `slotmap` behind one `RwLock` | 24.2 | 199 | 582 | 187 | |
+
+A few ns are noise. What follows: the slot owns the body and all others borrow it. No lock, no counted reference and no version in the key for what is read this often; that nobody reads a body while it is replaced is for `&mut` to prove.
+
 ## Machine code
 
 `instances::reach` starts at the roots of a program and makes what they lead to. An instance that another program has made is there (`G::made`, `pbatch`). A thread fills a buffer and seals it, after 256 KB or when it runs out of work; from then on others may read it.

@@ -85,7 +85,7 @@ impl Shape {
             return Some(Labelled { tok: name, extent: Extent::Token, label });
         };
         let name = crate::attr::variant_at(g, a, variant - a.variants);
-        let has_fields = is_whole && matches!(g.tok(name + 1) & 63, k::LP | k::LC);
+        let has_fields = is_whole && matches!(g.tok(name + 1).kind(), k::LP | k::LC);
         let end = if has_fields { g.behind_tree(name + 1) } else { name + 1 };
         Some(Labelled { tok: name, extent: Extent::UpTo(end), label })
     }
@@ -125,10 +125,10 @@ fn bindings(g: &G, at: u32) -> &'static str {
     loop {
         q -= 1;
         let word = g.tok(q);
-        match word & 63 {
+        match word.kind() {
             k::RP | k::RB | k::RC => q = crate::attr::open_of(g, q),
             k::LP if crate::around::own_fns(g).any(|f| f.sig == q) => return "function parameters",
-            k::LC | k::SEMI | k::EOF | k::GAP | k::FATARROW => return "match bindings",
+            k::LC | k::SEMI | k::EOF | k::FATARROW => return "match bindings",
             _ if word == kw(s::LET) => return "let bindings",
             _ if word == kw(s::FOR) => return "for bindings",
             _ => {}
@@ -138,9 +138,9 @@ fn bindings(g: &G, at: u32) -> &'static str {
 
 /// What is written between the brackets at `open`, part by part.
 fn written(g: &G, open: u32) -> Vec<String> {
-    let parts = crate::recover::list(g, open + 1, open + (g.tok(open) >> 6));
+    let parts = crate::recover::list(g, open + 1, open + g.tok(open).payload());
     let text = |start: u32| {
-        let end = crate::recover::part_end(g, start, open + (g.tok(open) >> 6)) - 1;
+        let end = crate::recover::part_end(g, start, open + g.tok(open).payload()) - 1;
         let to = g.offset(end) + g.text_len(end);
         String::from_utf8_lossy(&g.src[g.offset(start)..to]).into_owned()
     };
@@ -158,9 +158,9 @@ impl Fx<'_> {
             fail(start, format!("expected tuple struct or tuple variant, found `{path}`"));
         };
         let kind = shape.name_of_kind();
-        let close = open + (g.tok(open) >> 6);
+        let close = open + g.tok(open).payload();
         let is_known = start < crate::X0 && g.old_spot(start).is_none();
-        if g.tok(open) & 63 != k::LP {
+        if g.tok(open).kind() != k::LP {
             let msg = format!("tuple variant `{path}` written as struct variant");
             let mut e = CompileError::new(start, msg).with_code(769);
             if is_known {
@@ -212,7 +212,7 @@ impl Fx<'_> {
     fn with_names(&self, shape: &Shape, from: u32, close: u32) -> Remark {
         let g = self.g;
         let names = shape.field_names(g);
-        let has_list = g.tok(from) & 63 == k::LP;
+        let has_list = g.tok(from).kind() == k::LP;
         let given = if has_list { written(g, from) } else { vec![] };
         let named = |(i, name): (usize, &&str)| match given.get(i) {
             Some(pattern) if pattern == name => name.to_string(),
@@ -322,7 +322,7 @@ impl Fx<'_> {
         } else {
             format!("{{ {} }}", names.join(", "))
         };
-        let edit = if g.tok(end) & 63 == k::LP {
+        let edit = if g.tok(end).kind() == k::LP {
             replaced(end, g.behind_tree(end), format!(" {list}"))
         } else {
             Edit::behind(end - 1, format!(" {list}"))
@@ -349,7 +349,7 @@ impl Fx<'_> {
         let of_fields = g.fields.slice(shape.fields as usize, shape.count as usize);
         let types: Vec<String> = of_fields.iter().map(|field| format!("/* {} */", self.tn(field.ty))).collect();
         let name = g.tok_text(g.tok(open - 1));
-        let end = open + (g.tok(open) >> 6) + 1;
+        let end = open + g.tok(open).payload() + 1;
         let way = vec![replaced(open - 1, end, format!("{name}({})", types.join(", ")))];
         let text = format!("`{owner}` is a {}, use the appropriate syntax", shape.name_of_kind());
         e.remark(help(text, way, Applicability::HasPlaceholders))
@@ -375,7 +375,7 @@ impl Fx<'_> {
             "a"
         };
         let e = e.note(format!("{article} {kind} named `{path}` exists in another namespace"));
-        let is_called = g.tok(end) & 63 == k::LP;
+        let is_called = g.tok(end).kind() == k::LP;
         let in_pattern = e.has_code("E0532");
         let is_open = |shape: &Shape| shape.kind == 0 && kind != "union" && g.mine(g.adts[shape.adt as usize].tok);
         let Some(shape) = Shape::of(g, def).filter(is_open) else {
@@ -435,13 +435,13 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn unit_called(&self, ty: Ty, start: u32, open: u32) {
         let g = self.g;
-        if g.tok(open - 1) & 63 != k::IDENT || start >= crate::X0 || g.old_spot(start).is_some() {
+        if g.tok(open - 1).kind() != k::IDENT || start >= crate::X0 || g.old_spot(start).is_some() {
             return;
         }
         if (start..open).any(|q| super::say::not_path(g.tok(q))) {
             return;
         }
-        let name = g.tok(open - 1) >> 6;
+        let name = g.tok(open - 1).payload();
         let Some(adt) = self.adt_of(self.sh(ty)) else { return };
         let a = &g.adts[adt as usize];
         let variant = (a.variants..a.variants + a.nvariants).find(|v| g.variants[*v as usize].name == name);
@@ -454,7 +454,7 @@ impl Fx<'_> {
             return;
         };
         let path = self.path_text(start, open);
-        let close = open + (g.tok(open) >> 6);
+        let close = open + g.tok(open).payload();
         let kind = if shape.variant.is_some() {
             "enum variant"
         } else {

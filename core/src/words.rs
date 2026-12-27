@@ -1,4 +1,5 @@
 //! Lints that are read from the tokens alone, as they stand in the files: only if something asks for one, see lint.rs.
+use crate::lex::Token;
 use crate::{
     collect,
     glob::*,
@@ -120,14 +121,10 @@ fn crates(g: &G, files: &[(u32, u32)]) -> HashSet<u32> {
     let mut q = a;
     while q < b {
         let t = g.tok(q);
-        if t & 63 == k::GAP {
-            q += t >> 6;
-            continue;
+        if t == kw(s::EXTERN) && g.tok(q + 1) == kw(s::CRATE) && g.tok(q + 3).kind() == k::SEMI {
+            l.insert(g.tok(q + 2).payload());
         }
-        if t == kw(s::EXTERN) && g.tok(q + 1) == kw(s::CRATE) && g.tok(q + 3) & 63 == k::SEMI {
-            l.insert(g.tok(q + 2) >> 6);
-        }
-        q = if matches!(t & 63, k::LP | k::LB | k::LC) {
+        q = if matches!(t.kind(), k::LP | k::LB | k::LC) {
             close(g, q)
         } else {
             q
@@ -153,13 +150,9 @@ impl Reader<'_> {
             }
             let (t, n) = (g.tok(q), g.tok(q + 1));
             self.spell(q, around.last().copied());
-            match t & 63 {
-                k::GAP => {
-                    q += t >> 6;
-                    continue;
-                }
-                k::HASH if n & 63 == k::LB || n == k::BANG && g.tok(q + 2) & 63 == k::LB => {
-                    if n & 63 == k::LB {
+            match t.kind() {
+                k::HASH if n.kind() == k::LB || n == k::BANG && g.tok(q + 2).kind() == k::LB => {
+                    if n.kind() == k::LB {
                         if let Some(e) = cut_out(g, q, around.last().copied().unwrap_or(b)) {
                             q = e.max(q + 1);
                             continue;
@@ -175,12 +168,12 @@ impl Reader<'_> {
                 }
                 k::LP | k::LB | k::LC => around.push(close(g, q)),
                 k::IDENT | k::MACID | k::LIFE => {
-                    if self.void == Some(t >> 6) {
+                    if self.void == Some(t.payload()) {
                         self.void_returned(q);
                     }
                     self.keyword(q, old, q < given);
                 }
-                k::PATH if old == "2015" && g.tok(q + 1) & 63 == k::IDENT => self.absolute(q, q + 1),
+                k::PATH if old == "2015" && g.tok(q + 1).kind() == k::IDENT => self.absolute(q, q + 1),
                 k::KW => {
                     self.word(q, old);
                     if t == kw(s::EXTERN) && q >= given {
@@ -190,12 +183,12 @@ impl Reader<'_> {
                 _ => {}
             }
             // The text of a macro is only looked at for keywords.
-            if t & 63 == k::MACID && t >> 6 == s::MACRO_RULES && n == k::BANG {
+            if t.kind() == k::MACID && t.payload() == s::MACRO_RULES && n == k::BANG {
                 let body = collect::call_group(g, q);
                 let e = close(g, body);
                 self.defined.push(q + 2);
                 for p in q + 2..e {
-                    if matches!(g.tok(p) & 63, k::IDENT | k::MACID | k::LIFE) {
+                    if matches!(g.tok(p).kind(), k::IDENT | k::MACID | k::LIFE) {
                         self.keyword(p, old, true);
                     }
                 }
@@ -213,9 +206,9 @@ impl Reader<'_> {
                     }
                 }
                 q = e;
-            } else if t & 63 == k::MACID && n == k::BANG {
+            } else if t.kind() == k::MACID && n == k::BANG {
                 let p = collect::call_group(g, q);
-                if matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
+                if matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
                     given = given.max(close(g, p));
                 }
             }
@@ -225,13 +218,13 @@ impl Reader<'_> {
     fn word(&mut self, q: u32, old: &str) {
         let g = self.g;
         let n = g.tok(q + 1);
-        match g.tok(q) >> 6 {
-            s::FN if n & 63 == k::IDENT && g.tok(q + 2) == k::LT => self.lifetimes(q + 2, q, true),
+        match g.tok(q).payload() {
+            s::FN if n.kind() == k::IDENT && g.tok(q + 2) == k::LT => self.lifetimes(q + 2, q, true),
             s::IMPL if n == k::LT && g.item_at(q) => self.lifetimes(q + 1, q, false),
             s::FOR if n == k::LT => self.of_pointer(q + 1),
             s::ASYNC if g.lint.wants(l::closure_returning_async_block) => self.block_of_closure(q),
             s::USE if old == "2015" && g.item_at(q) => {
-                if n & 63 == k::LC {
+                if n.kind() == k::LC {
                     let (mut p, e) = (q + 2, close(g, q + 1));
                     while p < e {
                         self.absolute(p, p);
@@ -250,13 +243,13 @@ impl Reader<'_> {
         let g = self.g;
         let is_pat = g.tok(q) == odd::DOLLAR
             && g.tok(q + 2) == k::COLON
-            && g.tok(q + 3) & 63 == k::IDENT
-            && g.name(g.tok(q + 3) >> 6) == "pat";
+            && g.tok(q + 3).kind() == k::IDENT
+            && g.name(g.tok(q + 3).payload()) == "pat";
         if !is_pat {
             return false;
         }
         let mut p = q + 4;
-        while p < end && g.tok(p) & 63 == k::RP {
+        while p < end && g.tok(p).kind() == k::RP {
             p += 1;
             if matches!(g.tok(p), k::PLUS | k::STAR | odd::QUEST) {
                 p += 1;
@@ -272,11 +265,11 @@ impl Reader<'_> {
         if n == kw(s::CRATE) {
             return;
         }
-        if n & 63 != k::STR {
+        if n.kind() != k::STR {
             self.say(q, l::missing_abi, "`extern` declarations without an explicit ABI are deprecated".into());
         }
-        let block = if n & 63 == k::STR { q + 2 } else { q + 1 };
-        if g.tok(block) & 63 == k::LC && g.tok(q - 1) != kw(s::UNSAFE) && old != "2024" {
+        let block = if n.kind() == k::STR { q + 2 } else { q + 1 };
+        if g.tok(block).kind() == k::LC && g.tok(q - 1) != kw(s::UNSAFE) && old != "2024" {
             self.say(q, l::missing_unsafe_on_extern, "extern blocks should be unsafe".into());
         }
     }
@@ -288,8 +281,8 @@ impl Reader<'_> {
         let (e, end) = (angles(g, q), extent(g, item, u32::MAX));
         // Where the head of an impl ends, or the parameters of a fn: only there an unnamed one would do.
         let mut head = e;
-        while !matches!(g.tok(head) & 63, k::LC | k::SEMI | k::EOF | k::ARROW) && g.tok(head) != kw(s::WHERE) {
-            if of_fn && g.tok(head) & 63 == k::LP {
+        while !matches!(g.tok(head).kind(), k::LC | k::SEMI | k::EOF | k::ARROW) && g.tok(head) != kw(s::WHERE) {
+            if of_fn && g.tok(head).kind() == k::LP {
                 head = close(g, head) + 1;
                 break;
             }
@@ -302,17 +295,17 @@ impl Reader<'_> {
         let g = self.g;
         let e = angles(g, q);
         let mut p = e;
-        while g.tok(p) == kw(s::UNSAFE) || g.tok(p) == kw(s::EXTERN) || g.tok(p) & 63 == k::STR {
+        while g.tok(p) == kw(s::UNSAFE) || g.tok(p) == kw(s::EXTERN) || g.tok(p).kind() == k::STR {
             p += 1;
         }
-        if g.tok(p) != kw(s::FN) || g.tok(p + 1) & 63 != k::LP {
+        if g.tok(p) != kw(s::FN) || g.tok(p + 1).kind() != k::LP {
             return;
         }
         let head = close(g, p + 1) + 1;
         let mut end = head;
         if g.tok(head) == k::ARROW {
-            while !matches!(g.tok(end) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::EQ | k::EOF) {
-                end = if matches!(g.tok(end) & 63, k::LP | k::LB) {
+            while !matches!(g.tok(end).kind(), k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::EQ | k::EOF) {
+                end = if matches!(g.tok(end).kind(), k::LP | k::LB) {
                     close(g, end)
                 } else {
                     end
@@ -330,13 +323,13 @@ impl Reader<'_> {
                 p = close(g, p + 1) + 1;
             }
             let t = g.tok(p);
-            if t & 63 == k::LIFE && !g.name(t >> 6).trim_start_matches('\'').starts_with('_') {
+            if t.kind() == k::LIFE && !g.name(t.payload()).trim_start_matches('\'').starts_with('_') {
                 let uses: Vec<u32> = (q + 1..end).filter(|i| *i != p && g.tok(*i) == t).collect();
                 // One in `impl Trait` has to have a name.
                 let named = uses.len() == 1
                     && (e..uses[0]).any(|i| g.tok(i) == kw(s::IMPL))
                     && !g.feature("anonymous_lifetime_in_impl_trait");
-                let name = format!("'{}", g.name(t >> 6).trim_start_matches('\''));
+                let name = format!("'{}", g.name(t.payload()).trim_start_matches('\''));
                 let bound = g.tok(p + 1) == k::COLON;
                 if uses.is_empty() && !bound {
                     self.say(p, l::unused_lifetimes, format!("lifetime parameter `{name}` never used"));
@@ -354,7 +347,7 @@ impl Reader<'_> {
     fn keyword(&mut self, q: u32, old: &str, within: bool) {
         let g = self.g;
         let t = g.tok(q);
-        let n = g.name(t >> 6).trim_start_matches('\'');
+        let n = g.name(t.payload()).trim_start_matches('\'');
         let (lint, year) = match n {
             "async" | "await" | "try" | "dyn" if old == "2015" => (l::keyword_idents_2018, "2018"),
             "gen" if old != "2024" => (l::keyword_idents_2024, "2024"),
@@ -362,9 +355,9 @@ impl Reader<'_> {
         };
         // In front of a trait it is one already.
         let is_type = n == "dyn"
-            && (matches!(g.tok(q + 1) & 63, k::IDENT | k::PATH | k::LIFE | k::LP) || g.tok(q + 1) == kw(s::FOR));
+            && (matches!(g.tok(q + 1).kind(), k::IDENT | k::PATH | k::LIFE | k::LP) || g.tok(q + 1) == kw(s::FOR));
         // `$gen` is no use of the word, and `'r#gen` one that stays.
-        let raw = if t & 63 == k::LIFE {
+        let raw = if t.kind() == k::LIFE {
             g.src[g.offset(q)..].starts_with(b"'r#")
         } else {
             g.is_raw(q)
@@ -379,14 +372,14 @@ impl Reader<'_> {
         let g = self.g;
         let t = g.tok(q);
         // What is before `::` belongs to the path.
-        if at < q && matches!(g.tok(at - 1) & 63, k::IDENT | k::GT | k::SHR)
+        if at < q && matches!(g.tok(at - 1).kind(), k::IDENT | k::GT | k::SHR)
             || at < q
                 && matches!(g.tok(at - 1), x if x == kw(s::CRATE) || x == kw(s::SELF) || x == kw(s::SUPER)
                     || x == kw(s::SELFTY))
         {
             return;
         }
-        if t & 63 != k::IDENT && t != k::STAR || t & 63 == k::IDENT && self.crates.contains(&(t >> 6)) {
+        if t.kind() != k::IDENT && t != k::STAR || t.kind() == k::IDENT && self.crates.contains(&t.payload()) {
             return;
         }
         self.say(
@@ -403,10 +396,10 @@ impl Reader<'_> {
         let inner = g.tok(q + 1) == k::BANG;
         let at = q + 1 + inner as u32;
         let e = close(g, at);
-        if g.tok(at + 1) & 63 != k::IDENT {
+        if g.tok(at + 1).kind() != k::IDENT {
             return;
         }
-        let n = g.name(g.tok(at + 1) >> 6);
+        let n = g.name(g.tok(at + 1).payload());
         if n == "doc" {
             self.doc_attribute(at + 2, inner && root);
         }
@@ -425,7 +418,7 @@ impl Reader<'_> {
         if matches!(n, "allow" | "expect" | "warn" | "deny" | "forbid") {
             self.level_attribute(q, at + 2, n, inner && root);
         }
-        if n == "repr" && g.tok(at + 2) & 63 == k::LP && g.tok(at + 3) & 63 == k::RP {
+        if n == "repr" && g.tok(at + 2).kind() == k::LP && g.tok(at + 3).kind() == k::RP {
             self.say(q, l::unused_attributes, "unused attribute".into());
         }
         if n == "doc" {
@@ -448,7 +441,7 @@ impl Reader<'_> {
             }
             return;
         }
-        if n == "cfg_attr" && g.tok(e - 1) & 63 == k::RP && g.tok(e - 2) == k::COMMA {
+        if n == "cfg_attr" && g.tok(e - 1).kind() == k::RP && g.tok(e - 2) == k::COMMA {
             let first = g.skip_field(at + 3, e - 1);
             if first >= e - 1 {
                 self.say(q, l::unused_attributes, "`#[cfg_attr]` does not expand to any attributes".into());
@@ -459,10 +452,10 @@ impl Reader<'_> {
         }
         // What it is of.
         let mut p = e + 1;
-        while g.tok(p) == k::HASH && g.tok(p + 1) & 63 == k::LB {
+        while g.tok(p) == k::HASH && g.tok(p + 1).kind() == k::LB {
             p = close(g, p + 1) + 1;
         }
-        while g.tok(p) & 63 == k::KW && matches!(g.tok(p) >> 6, s::PUB | s::UNSAFE | s::ASYNC) {
+        while g.tok(p).kind() == k::KW && matches!(g.tok(p).payload(), s::PUB | s::UNSAFE | s::ASYNC) {
             p += 1;
         }
         let t = g.tok(p);
@@ -474,7 +467,7 @@ impl Reader<'_> {
         {
             return self.say(q, l::unused_attributes, "`#[inline]` is ignored on externally exported functions".into());
         }
-        let on = if t & 63 == k::MACID && t >> 6 == s::MACRO_RULES && matches!(n, "path" | "macro_use") {
+        let on = if t.kind() == k::MACID && t.payload() == s::MACRO_RULES && matches!(n, "path" | "macro_use") {
             "macro defs"
         } else if n == "cold" && t == kw(s::STRUCT) {
             "structs"
@@ -492,7 +485,7 @@ impl Reader<'_> {
     /// The attributes of one item that end before `q`, the last first: where the bracket of each opens.
     fn before(&self, mut q: u32) -> Vec<u32> {
         let (g, inner, mut l) = (self.g, self.g.tok(q + 1) == k::BANG, vec![]);
-        while g.tok(q - 1) & 63 == k::RB {
+        while g.tok(q - 1).kind() == k::RB {
             let at = open(g, q - 1);
             let hash = at - 1 - inner as u32;
             if g.tok(hash) != k::HASH || inner && g.tok(at - 1) != k::BANG {
@@ -521,22 +514,22 @@ impl Reader<'_> {
     /// Does the fn at `q` have an attribute that gives it a symbol of its own?
     fn has_symbol(&self, mut q: u32) -> bool {
         let g = self.g;
-        while g.tok(q - 1) & 63 != k::RB {
-            if matches!(g.tok(q - 1) & 63, k::SEMI | k::RC | k::LC | k::GAP | k::EOF) {
+        while g.tok(q - 1).kind() != k::RB {
+            if matches!(g.tok(q - 1).kind(), k::SEMI | k::RC | k::LC | k::EOF) {
                 return false;
             }
             q -= 1;
         }
         self.before(q).into_iter().any(|a| match self.named(a) {
             Some("no_mangle" | "export_name") => true,
-            Some("linkage") => g.tok(a + 3) & 63 == k::STR && g.lit_str(a + 3).trim_matches('"') == "external",
+            Some("linkage") => g.tok(a + 3).kind() == k::STR && g.lit_str(a + 3).trim_matches('"') == "external",
             _ => false,
         })
     }
     /// `#[allow(..)]` at `q`, with its list at `list`; `krate`: it is one of the whole crate.
     fn level_attribute(&mut self, q: u32, list: u32, n: &str, krate: bool) {
         let g = self.g;
-        if g.tok(list) & 63 != k::LP {
+        if g.tok(list).kind() != k::LP {
             return;
         }
         let end = close(g, list);
@@ -550,13 +543,13 @@ impl Reader<'_> {
             matches!(
                 g.name_at(*q),
                 Some("non_ascii_idents" | "uncommon_codepoints" | "confusable_idents" | "mixed_script_confusables")
-            ) && matches!(g.tok(*q - 1) & 63, k::LP | k::COMMA)
+            ) && matches!(g.tok(*q - 1).kind(), k::LP | k::COMMA)
         };
         if let Some(p) = (list + 1..end).find(of_crate) {
             self.say(
                 p,
                 l::unused_attributes,
-                format!("{n}({}) is ignored unless specified at crate level", g.name(g.tok(p) >> 6)),
+                format!("{n}({}) is ignored unless specified at crate level", g.name(g.tok(p).payload())),
             );
         }
     }
@@ -587,12 +580,12 @@ impl Reader<'_> {
         let (mut q, end, mut l) = (at + 3, close(g, at), vec![]);
         while q + 2 < end {
             if g.name_at(q) == Some("alias") {
-                let z = if g.tok(q + 1) & 63 == k::LP {
+                let z = if g.tok(q + 1).kind() == k::LP {
                     close(g, q + 1)
                 } else {
                     q + 3
                 };
-                l.extend((q + 2..z).filter(|p| g.tok(*p) & 63 == k::STR));
+                l.extend((q + 2..z).filter(|p| g.tok(*p).kind() == k::STR));
                 q = z;
             }
             q += 1;
@@ -600,24 +593,24 @@ impl Reader<'_> {
         l
     }
     fn without_body(&self, mut q: u32) -> bool {
-        while !matches!(self.g.tok(q) & 63, k::SEMI | k::LC | k::EOF) {
-            q = if matches!(self.g.tok(q) & 63, k::LP | k::LB) {
+        while !matches!(self.g.tok(q).kind(), k::SEMI | k::LC | k::EOF) {
+            q = if matches!(self.g.tok(q).kind(), k::LP | k::LB) {
                 close(self.g, q)
             } else {
                 q
             } + 1;
         }
-        self.g.tok(q) & 63 == k::SEMI
+        self.g.tok(q).kind() == k::SEMI
     }
     fn in_trait(&self, mut q: u32) -> bool {
         // To the brace around, and what stands before it.
-        while self.g.tok(q) & 63 != k::LC && self.g.tok(q) & 63 != k::EOF {
+        while self.g.tok(q).kind() != k::LC && self.g.tok(q).kind() != k::EOF {
             q -= 1;
-            if matches!(self.g.tok(q) & 63, k::RC | k::RP | k::RB) {
+            if matches!(self.g.tok(q).kind(), k::RC | k::RP | k::RB) {
                 q = open(self.g, q) - 1;
             }
         }
-        while !matches!(self.g.tok(q - 1) & 63, k::SEMI | k::RC | k::RB | k::LC | k::EOF) {
+        while !matches!(self.g.tok(q - 1).kind(), k::SEMI | k::RC | k::RB | k::LC | k::EOF) {
             q -= 1;
             if self.g.tok(q) == kw(s::TRAIT) {
                 return true;
@@ -634,19 +627,19 @@ impl Reader<'_> {
         for (a, b) in regions(g, true) {
             for q in a..b {
                 let t = g.tok(q);
-                if !matches!(t & 63, k::IDENT | k::MACID) {
+                if !matches!(t.kind(), k::IDENT | k::MACID) {
                     continue;
                 }
-                *names.entry(t >> 6).or_default() += 1;
+                *names.entry(t.payload()).or_default() += 1;
             }
         }
         let defined = std::mem::take(&mut self.defined);
         let mut times: HashMap<u32, u32> = HashMap::new();
         for q in &defined {
-            *times.entry(g.tok(*q) >> 6).or_default() += 1;
+            *times.entry(g.tok(*q).payload()).or_default() += 1;
         }
         for q in defined {
-            let n = g.tok(q) >> 6;
+            let n = g.tok(q).payload();
             if names.get(&n) != times.get(&n)
                 || g.name(n).starts_with('_')
                 || collect::item_attr(g, q - 2, "macro_export").is_some()

@@ -36,8 +36,8 @@ fn definitions(g: &G, names: &[u32]) -> Vec<(u32, u32)> {
     let mut list = vec![];
     for &q in names {
         let open = collect::call_group(g, q - 2);
-        let name = g.tok(q) >> 6;
-        if g.tok(q) & 63 == k::IDENT
+        let name = g.tok(q).payload();
+        if g.tok(q).kind() == k::IDENT
             && opens(g.tok(open))
             && !g.name(name).starts_with('_')
             && collect::item_attr(g, q - 2, "macro_export").is_none()
@@ -71,19 +71,19 @@ fn calls(g: &G, all: &mut [Defined]) {
         // `given`: the end of what the last macro is given, where attributes may belong to anything.
         let (mut q, mut given) = (a, a);
         while q < b {
-            if context(g, q) {
+            if context(g, q, b) {
                 q += 2;
                 continue;
             }
             let t = g.tok(q);
-            if t == k::HASH && q < X0 && q >= given && g.tok(q + 1) & 63 == k::LB {
+            if t == k::HASH && q < X0 && q >= given && g.tok(q + 1).kind() == k::LB {
                 if let Some(e) = cut_out(g, q, b) {
                     q = e.max(q + 1);
                     continue;
                 }
             }
-            if t & 63 != k::MACID || g.tok(q + 1) != k::BANG {
-                q += if t & 63 == k::GAP { (t >> 6).max(1) } else { 1 };
+            if t.kind() != k::MACID || g.tok(q + 1) != k::BANG {
+                q += 1;
                 continue;
             }
             let open = collect::call_group(g, q);
@@ -92,13 +92,13 @@ fn calls(g: &G, all: &mut [Defined]) {
                 continue;
             }
             // What is in rules is no call yet.
-            if t >> 6 == s::MACRO_RULES {
+            if t.payload() == s::MACRO_RULES {
                 q = close(g, open) + 1;
                 continue;
             }
             let end = close(g, open);
             given = given.max(end);
-            for d in all.iter_mut().filter(|d| d.macro_.name == t >> 6) {
+            for d in all.iter_mut().filter(|d| d.macro_.name == t.payload()) {
                 let taken = d
                     .macro_
                     .arms

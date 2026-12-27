@@ -1,6 +1,7 @@
 //! Which placeholder of a text like that of `println` is for a value that cannot be formatted.
 use crate::fail::{Applicability, Edit, InText, Remark};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, str_bytes};
 use crate::marks::Extent;
 
@@ -91,10 +92,10 @@ struct Text<'g> {
 
 impl Text<'_> {
     fn new(g: &G, token: u32) -> Option<Text<'_>> {
-        if g.tok(token) & 63 != k::STR || g.src.get(g.offset(token)).is_none_or(|c| !matches!(c, b'"' | b'r')) {
+        if g.tok(token).kind() != k::STR || g.src.get(g.offset(token)).is_none_or(|c| !matches!(c, b'"' | b'r')) {
             return None;
         }
-        let value = String::from_utf8_lossy(&str_bytes(g.lit(g.tok(token) >> 6), 0)).to_string();
+        let value = String::from_utf8_lossy(&str_bytes(g.lit(g.tok(token).payload()), 0)).to_string();
         let value: Vec<char> = value.chars().collect();
         Some(Text { g, token, all: placeholders(&value), value })
     }
@@ -277,7 +278,7 @@ pub fn of_field(g: &G, tk: u32, open: usize, starts: &[u32]) {
         let changed = format!("{}{number}{}", source(start, place.start), source(place.end, end));
         let mut help = text.instead(changed, "consider using a positional formatting argument instead");
         let mut last_token = text.token;
-        while !matches!(g.tok(last_token + 1) & 63, k::RP | k::RB | k::RC) {
+        while !matches!(g.tok(last_token + 1).kind(), k::RP | k::RB | k::RC) {
             last_token = g.behind_tree(last_token + 1) - 1;
         }
         help.ways[0].push(Edit::behind(last_token, format!(", {path}")));
@@ -296,9 +297,9 @@ pub fn of_field(g: &G, tk: u32, open: usize, starts: &[u32]) {
 #[cold]
 pub fn no_text(g: &G, tk: u32, end: u32) {
     let is_call = (tk..end)
-        .take_while(|q| matches!(g.tok(*q) & 63, k::IDENT | k::PATH | k::KW | k::MACID))
+        .take_while(|q| matches!(g.tok(*q).kind(), k::IDENT | k::PATH | k::KW | k::MACID))
         .last()
-        .is_some_and(|last| g.tok(last) & 63 == k::MACID);
+        .is_some_and(|last| g.tok(last).kind() == k::MACID);
     if is_call {
         return;
     }
@@ -394,8 +395,8 @@ fn unused_in(text: &Text, starts: &[u32], used: &[bool], named: &[usize]) -> Opt
     // `println!("{x}", x)`
     let name_of = |i: &usize| {
         let q = g.srcpos(starts[*i]);
-        let is_name = g.tok(q) & 63 == k::IDENT && matches!(g.tok(q + 1) & 63, k::COMMA | k::RP | k::RB | k::RC);
-        is_name.then(|| g.name(g.tok(q) >> 6))
+        let is_name = g.tok(q).kind() == k::IDENT && matches!(g.tok(q + 1).kind(), k::COMMA | k::RP | k::RB | k::RC);
+        is_name.then(|| g.name(g.tok(q).payload()))
     };
     let is_named_in = |i: &&usize| name_of(i).is_some_and(|name| text.all.iter().any(|x| x.name == name));
     let double: Vec<usize> = idle
@@ -471,21 +472,21 @@ fn unused_in(text: &Text, starts: &[u32], used: &[bool], named: &[usize]) -> Opt
 fn text_for(g: &G, q: u32) -> Option<(u32, usize, Option<String>)> {
     let mut open = q - 1;
     while !crate::mac::opens(g.tok(open)) {
-        open = match g.tok(open) & 63 {
+        open = match g.tok(open).kind() {
             k::RP | k::RB | k::RC | k::NTC => crate::attr::open_of(g, open) - 1,
-            k::SEMI | k::EOF | k::GAP => return None,
+            k::SEMI | k::EOF => return None,
             _ => open - 1,
         };
     }
-    let is_macro = g.tok(open - 1) == k::BANG || g.tok(open - 1) & 63 == k::MACID;
+    let is_macro = g.tok(open - 1) == k::BANG || g.tok(open - 1).kind() == k::MACID;
     if !is_macro {
         return None;
     }
-    let starts = crate::spans::list(g, open + 1, open + (g.tok(open) >> 6));
-    let name = (g.tok(q - 1) == k::EQ).then(|| g.name(g.tok(q - 2) >> 6).to_string());
+    let starts = crate::spans::list(g, open + 1, open + g.tok(open).payload());
+    let name = (g.tok(q - 1) == k::EQ).then(|| g.name(g.tok(q - 2).payload()).to_string());
     let start = if name.is_some() { q - 2 } else { q };
     let this = starts.iter().position(|x| *x == start)?;
-    let is_text = |x: &u32| g.tok(*x) & 63 == k::STR && matches!(g.tok(*x + 1), k::COMMA);
+    let is_text = |x: &u32| g.tok(*x).kind() == k::STR && matches!(g.tok(*x + 1), k::COMMA);
     let text = starts[..this].iter().position(is_text)?;
     Some((starts[text], this - text - 1, name))
 }
@@ -500,9 +501,9 @@ pub fn explain(g: &G, tok: u32, tr: u32, mut e: CompileError) -> CompileError {
         return e;
     }
     let source = g.srcpos(tok);
-    let is_inline = g.tok(source) & 63 == k::STR && g.tok(tok) & 63 == k::IDENT;
+    let is_inline = g.tok(source).kind() == k::STR && g.tok(tok).kind() == k::IDENT;
     let found = if is_inline {
-        Some((source, usize::MAX, Some(g.name(g.tok(tok) >> 6).to_string())))
+        Some((source, usize::MAX, Some(g.name(g.tok(tok).payload()).to_string())))
     } else {
         guard(|| text_for(g, source)).ok().flatten()
     };

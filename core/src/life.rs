@@ -1,5 +1,6 @@
 //! Names of lifetimes, and where they may be left out. They mean nothing to the rest of the compiler, so this reads the
 //! text of each header once more.
+use crate::lex::Token;
 use crate::wording::wrong_count;
 use crate::{
     glob::*,
@@ -39,7 +40,7 @@ struct W<'a> {
 }
 
 fn closes(t: u32) -> i32 {
-    match t & 63 {
+    match t.kind() {
         k::GT | k::GE => 1,
         k::SHR | k::SHREQ => 2,
         _ => 0,
@@ -59,7 +60,7 @@ impl W<'_> {
             p -= 1;
             let t = self.t(p);
             d += closes(t);
-            d -= match t & 63 {
+            d -= match t.kind() {
                 k::LT => 1,
                 k::SHL => 2,
                 _ => 0,
@@ -74,7 +75,7 @@ impl W<'_> {
         let mut d = 0;
         while q < b {
             let t = self.t(q);
-            match t & 63 {
+            match t.kind() {
                 k::LT => d += 1,
                 k::SHL => d += 2,
                 k::GT | k::SHR | k::GE | k::SHREQ => {
@@ -86,7 +87,7 @@ impl W<'_> {
                 k::COMMA | k::SEMI | k::EQ | k::LC | k::RP | k::RB | k::RC | k::EOF if d == 0 => return q,
                 k::PLUS if d == 0 && !plus => return q,
                 k::KW if d == 0 && t == kw(s::WHERE) => return q,
-                k::LP | k::LB | k::LC => q += t >> 6,
+                k::LP | k::LB | k::LC => q += t.payload(),
                 _ => {}
             }
             q += 1;
@@ -96,13 +97,13 @@ impl W<'_> {
     /// Where there is a `:` in `q..e`, not within brackets.
     fn colon(&self, mut q: u32, e: u32) -> Option<u32> {
         while q < e {
-            match self.t(q) & 63 {
+            match self.t(q).kind() {
                 k::COLON => return Some(q),
                 k::LT => {
                     q = self.g.skip_angles(q);
                     continue;
                 }
-                k::LP | k::LB | k::LC => q += self.t(q) >> 6,
+                k::LP | k::LB | k::LC => q += self.t(q).payload(),
                 _ => {}
             }
             q += 1;
@@ -152,23 +153,23 @@ impl W<'_> {
         // Types may be named like others that have lifetimes.
         let end = self.heads(q, |p, _| {
             let t = self.t(p);
-            if t & 63 == k::LIFE || t & 63 == k::IDENT && self.long[(t >> 12) as usize] >> (t >> 6 & 63) & 1 != 0 {
+            if t.kind() == k::LIFE || t.kind() == k::IDENT && self.long[(t >> 12) as usize] >> (t >> 6 & 63) & 1 != 0 {
                 l.push(p);
             }
         });
         for p in l {
             let t = self.t(p);
-            if t & 63 == k::LIFE {
-                self.declare(t >> 6, p);
+            if t.kind() == k::LIFE {
+                self.declare(t.payload(), p);
             } else {
-                self.names.push(TYPE | t >> 6);
+                self.names.push(TYPE | t.payload());
             }
         }
         end
     }
     /// How many lifetimes the type or trait has whose path ends at `q`.
     fn lifes(&self, q: u32) -> u32 {
-        let sym = self.t(q) >> 6;
+        let sym = self.t(q).payload();
         if self.long[sym as usize / 64] >> (sym % 64) & 1 == 0 {
             0
         } else {
@@ -182,7 +183,7 @@ impl W<'_> {
             return Some(0);
         }
         let mut n = 0;
-        self.heads(p, |p, _| n += (self.t(p) & 63 == k::LIFE) as u32);
+        self.heads(p, |p, _| n += (self.t(p).kind() == k::LIFE) as u32);
         Some(n)
     }
     /// The list of the parameters of `x`, if there are lifetimes in it.
@@ -197,15 +198,15 @@ impl W<'_> {
     }
     /// What the path that ends at `q` names, if it is certain.
     fn meant(&self, q: u32) -> Option<Def> {
-        let (g, sym) = (self.g, self.t(q) >> 6);
+        let (g, sym) = (self.g, self.t(q).payload());
         let mut p = q;
-        while self.t(p - 1) == k::PATH && matches!(self.t(p - 2) & 63, k::IDENT | k::KW) {
+        while self.t(p - 1) == k::PATH && matches!(self.t(p - 2).kind(), k::IDENT | k::KW) {
             p -= 2;
         }
         if self.t(p - 1) == k::PATH || p == q && self.names.contains(&(TYPE | sym)) {
             return None;
         }
-        let mut x = match self.t(p) >> 6 {
+        let mut x = match self.t(p).payload() {
             s::SELFTY => return None,
             s::CRATE => mkdef(d::MOD, *g.root),
             n if self.t(p - 1) == k::PATH => g.colons(self.module, p, n, 0),
@@ -224,14 +225,14 @@ impl W<'_> {
                 return None;
             }
             p += 2;
-            x = g.lookup(di(x) as u32, self.t(p) >> 6, 0);
+            x = g.lookup(di(x) as u32, self.t(p).payload(), 0);
         }
         Some(x)
     }
     /// The path that ends at `q` has the arguments at `i`: are there as many lifetimes as it takes?
     fn count(&self, q: u32, i: u32) {
         let mut n = 0;
-        let e = self.heads(i, |p, _| n += (self.t(p) & 63 == k::LIFE) as u32);
+        let e = self.heads(i, |p, _| n += (self.t(p).kind() == k::LIFE) as u32);
         if matches!(self.t(e), k::EQ | k::COLON) {
             return;
         } // `Item<'a> = T`
@@ -264,7 +265,7 @@ impl W<'_> {
     /// The parameters in the group at `q`: is there one lifetime that those left out in the result can stand for?
     /// `sure`: a parameter always has a pattern.
     fn params(&mut self, q: u32, sure: bool) -> bool {
-        let (g, end) = (self.g, q + (self.t(q) >> 6));
+        let (g, end) = (self.g, q + self.t(q).payload());
         // `None`: no lifetime so far; else whether there is one only.
         let (mut r, mut own, mut p, mut first) = (None, false, q + 1, true);
         while p < end {
@@ -278,7 +279,7 @@ impl W<'_> {
                 let by = self.t(i) == k::AND;
                 if by {
                     i += 1;
-                    if self.t(i) & 63 == k::LIFE {
+                    if self.t(i).kind() == k::LIFE {
                         i += 1;
                     }
                 }
@@ -304,8 +305,8 @@ impl W<'_> {
             first = false;
             if sure {
                 while self.t(p) != k::COLON {
-                    if matches!(self.t(p) & 63, k::LP | k::LB | k::LC) {
-                        p += self.t(p) >> 6;
+                    if matches!(self.t(p).kind(), k::LP | k::LB | k::LC) {
+                        p += self.t(p).payload();
                     }
                     p += 1;
                     if p >= end {
@@ -336,16 +337,16 @@ impl W<'_> {
             }
             let mut i = q + 1;
             let mut l1 = u32::MAX - q;
-            if self.t(i) & 63 == k::LIFE {
-                if self.t(i) >> 6 != s::UNDERSCORE {
-                    l1 = self.t(i) >> 6;
+            if self.t(i).kind() == k::LIFE {
+                if self.t(i).payload() != s::UNDERSCORE {
+                    l1 = self.t(i).payload();
                 }
                 i += 1;
             }
             let end = self.ext(i, b, false);
             if !(i..end).any(|i| {
                 self.t(i) == kw(s::SELFTY)
-                    || self.t(i) & 63 == k::IDENT && self.t(i) >> 6 == self.me && self.t(i + 1) != k::PATH
+                    || self.t(i).kind() == k::IDENT && self.t(i).payload() == self.me && self.t(i + 1) != k::PATH
             }) {
                 continue;
             }
@@ -379,7 +380,7 @@ impl W<'_> {
         self.asyn = asyn;
         let unnamed = self.cand.iter().any(|c| *c > u32::MAX / 2);
         self.cand = c;
-        let q = q + (self.t(q) >> 6) + 1;
+        let q = q + self.t(q).payload() + 1;
         if self.t(q) != k::ARROW {
             return q;
         }
@@ -434,23 +435,26 @@ impl W<'_> {
         let mut q = a;
         while q < b {
             let t = self.t(q);
-            match t & 63 {
+            match t.kind() {
                 k::HASH => {
                     q += 1;
-                    q += self.t(q) >> 6;
+                    q += self.t(q).payload();
                 }
                 k::AND | k::ANDAND => {
                     if t == k::ANDAND {
                         self.left(q, m, 0);
                     }
-                    if self.t(q + 1) & 63 != k::LIFE {
+                    if self.t(q + 1).kind() != k::LIFE {
                         self.left(q, m, 0);
                     }
                 }
                 k::LIFE => {
-                    let n = t >> 6;
-                    if self.t(q + 1) & 63 == k::LIFE {
-                        fail(q + 1, format!("expected one of `+` or `,`, found `'{}`", g.name(self.t(q + 1) >> 6)));
+                    let n = t.payload();
+                    if self.t(q + 1).kind() == k::LIFE {
+                        fail(
+                            q + 1,
+                            format!("expected one of `+` or `,`, found `'{}`", g.name(self.t(q + 1).payload())),
+                        );
                     }
                     if n == s::UNDERSCORE {
                         self.left(q, m, 0);
@@ -463,28 +467,28 @@ impl W<'_> {
                     }
                 }
                 k::LB => {
-                    let end = q + (t >> 6);
+                    let end = q + t.payload();
                     let mut i = q + 1;
                     while i < end && self.t(i) != k::SEMI {
-                        if matches!(self.t(i) & 63, k::LP | k::LB | k::LC) {
-                            i += self.t(i) >> 6;
+                        if matches!(self.t(i).kind(), k::LP | k::LB | k::LC) {
+                            i += self.t(i).payload();
                         }
                         i += 1;
                     }
                     self.scan(q + 1, i, m);
                     q = end;
                 }
-                k::LC => q += t >> 6,
+                k::LC => q += t.payload(),
                 k::MACID => {
                     q += 1;
-                    if matches!(self.t(q + 1) & 63, k::LP | k::LB | k::LC) {
-                        q += 1 + (self.t(q + 1) >> 6);
+                    if matches!(self.t(q + 1).kind(), k::LP | k::LB | k::LC) {
+                        q += 1 + self.t(q + 1).payload();
                     }
                 }
                 k::KW
                     if t == kw(s::FOR)
                         && self.t(q + 1) == k::LT
-                        && (self.t(q + 2) & 63 == k::LIFE || matches!(self.t(q + 2), k::GT | k::HASH)) =>
+                        && (self.t(q + 2).kind() == k::LIFE || matches!(self.t(q + 2), k::GT | k::HASH)) =>
                 {
                     let n = self.names.len();
                     let p = self.list(q + 1);
@@ -494,12 +498,12 @@ impl W<'_> {
                         e = self.ext(p, b, true);
                         let mut i = c;
                         while i < e {
-                            match self.t(i) & 63 {
+                            match self.t(i).kind() {
                                 k::LT => {
                                     i = g.skip_angles(i);
                                     continue;
                                 }
-                                k::LP | k::LB | k::LC => i += self.t(i) >> 6,
+                                k::LP | k::LB | k::LC => i += self.t(i).payload(),
                                 k::KW
                                     if self.t(i) == kw(s::FOR)
                                         && n != self.names.len()
@@ -546,7 +550,7 @@ impl W<'_> {
                         self.deduced(a, q);
                     }
                 }
-                k::KW if t == kw(s::FN) && self.t(q + 1) & 63 == k::LP => {
+                k::KW if t == kw(s::FN) && self.t(q + 1).kind() == k::LP => {
                     q = self.nested(q + 1, b, m);
                     continue;
                 }
@@ -556,7 +560,7 @@ impl W<'_> {
                 }
                 k::IDENT => {
                     let n = self.t(q + 1);
-                    if n & 63 == k::LP {
+                    if n.kind() == k::LP {
                         q = self.nested(q + 1, b, m);
                         continue;
                     }
@@ -564,7 +568,7 @@ impl W<'_> {
                     if q + 1 >= b || !matches!(n, k::COLON | k::PATH | k::EQ) || n == k::PATH && self.t(q + 2) == k::LT
                     {
                         let i = if n == k::PATH { q + 2 } else { q + 1 };
-                        if self.t(i) == k::LT && self.t(i + 1) & 63 == k::LIFE {
+                        if self.t(i) == k::LT && self.t(i + 1).kind() == k::LIFE {
                             self.count(q, i);
                         } else {
                             let c = self.lifes(q);
@@ -583,7 +587,7 @@ impl W<'_> {
     fn one_bound(&self, mut q: u32, b: u32) -> bool {
         let mut one = false;
         while q < b {
-            if self.t(q) & 63 == k::LIFE {
+            if self.t(q).kind() == k::LIFE {
                 if one {
                     fail(q, "only a single explicit lifetime bound is permitted");
                 }
@@ -607,7 +611,7 @@ impl W<'_> {
                 return;
             }
             let t = self.t(p);
-            match t & 63 {
+            match t.kind() {
                 k::LT if d == 0 => break,
                 k::LT => d -= 1,
                 k::SHL => d -= 2,
@@ -624,7 +628,7 @@ impl W<'_> {
             p -= 1;
         }
         let owner = if self.t(p - 1) == k::PATH { p - 2 } else { p - 1 };
-        if self.t(owner) & 63 != k::IDENT {
+        if self.t(owner).kind() != k::IDENT {
             return;
         }
         // The trait itself may say it.
@@ -642,14 +646,14 @@ impl W<'_> {
             return;
         }
         // `Item<'a> = dyn ..`
-        let own = bound && (self.back(q - 1)..q).any(|q| self.t(q) & 63 == k::LIFE);
+        let own = bound && (self.back(q - 1)..q).any(|q| self.t(q).kind() == k::LIFE);
         let Some(list) = self.list_of(x).filter(|l| *l != 0 || own) else {
             return;
         };
         let unclear = bound || {
             let (mut lifes, mut types) = (0, vec![]);
             self.heads(list, |p, e| {
-                if self.t(p) & 63 == k::LIFE {
+                if self.t(p).kind() == k::LIFE {
                     lifes += 1
                 } else {
                     types.push((p, e))
@@ -657,7 +661,7 @@ impl W<'_> {
             });
             let given = {
                 let mut n = 0;
-                self.heads(p, |p, _| n += (self.t(p) & 63 == k::LIFE) as usize);
+                self.heads(p, |p, _| n += (self.t(p).kind() == k::LIFE) as usize);
                 n
             };
             let Some(&(p, e)) = types.get(commas - given.min(commas)) else {
@@ -666,7 +670,7 @@ impl W<'_> {
             let mut l: Vec<u32> = (p + 1..e)
                 .filter(|q| matches!(self.t(q - 1), k::COLON | k::PLUS))
                 .map(|q| self.t(q))
-                .filter(|t| t & 63 == k::LIFE)
+                .filter(|t| t.kind() == k::LIFE)
                 .collect();
             l.sort_unstable();
             l.dedup();
@@ -680,8 +684,8 @@ impl W<'_> {
     fn says(&self, tr: u32) -> bool {
         let x = &self.g.traits[tr as usize];
         let mut e = x.tok;
-        while !matches!(self.t(e) & 63, k::LC | k::SEMI | k::EOF) {
-            if self.t(e) & 63 == k::LIFE {
+        while !matches!(self.t(e).kind(), k::LC | k::SEMI | k::EOF) {
+            if self.t(e).kind() == k::LIFE {
                 return true;
             }
             e += 1;
@@ -718,7 +722,7 @@ impl W<'_> {
                 let Some((at, _, name)) = outputs.iter().find(|(a, b, _)| (*a..*b).any(|q| self.t(q) == life)) else {
                     continue;
                 };
-                let life = self.g.name(life >> 6);
+                let life = self.g.name(life.payload());
                 if is_fn {
                     fail(
                         *at,
@@ -732,7 +736,7 @@ impl W<'_> {
                     *at
                 } else {
                     let mut p = *at - 2;
-                    while self.t(p) >> 6 != *name || self.t(p) & 63 != k::IDENT {
+                    while self.t(p).payload() != *name || self.t(p).kind() != k::IDENT {
                         p -= 1;
                     }
                     p
@@ -761,9 +765,9 @@ impl W<'_> {
         while q < e {
             let t = self.t(q);
             is_fn |= t == kw(s::FN);
-            match t & 63 {
+            match t.kind() {
                 k::LP => {
-                    let close = q + (t >> 6);
+                    let close = q + t.payload();
                     inputs.push((q + 1, close));
                     if self.t(close + 1) == k::ARROW {
                         outputs.push((close + 2, e, 0));
@@ -777,9 +781,9 @@ impl W<'_> {
                         if self.t(p) == k::LT {
                             p = self.g.skip_angles(p);
                         }
-                        if self.t(a) & 63 == k::IDENT && self.t(p) == k::EQ {
+                        if self.t(a).kind() == k::IDENT && self.t(p) == k::EQ {
                             inputs.push((a, p));
-                            outputs.push((p + 1, b, self.t(a) >> 6));
+                            outputs.push((p + 1, b, self.t(a).payload()));
                         } else {
                             inputs.push((a, b));
                         }
@@ -798,7 +802,7 @@ impl W<'_> {
             if self.t(q) == life {
                 return true;
             }
-            if self.t(q) == k::LT && !(self.t(q - 1) & 63 == k::IDENT || self.t(q - 1) == k::PATH) {
+            if self.t(q) == k::LT && !(self.t(q - 1).kind() == k::IDENT || self.t(q - 1) == k::PATH) {
                 q = self.g.skip_angles(q);
                 continue;
             }
@@ -820,18 +824,18 @@ impl W<'_> {
     fn func(&mut self, f: &Func) {
         let g = self.g;
         if f.nb > 1 && self.repeats(f.b0, f.nb as u32) {
-            let pe = f.sig + (self.t(f.sig) >> 6);
+            let pe = f.sig + self.t(f.sig).payload();
             self.unclear(self.back(f.sig), g.find_where(pe), if f.body != 0 { f.body } else { self.semi(pe) });
         }
         let a = self.back(f.sig);
-        let pe = f.sig + (self.t(f.sig) >> 6);
+        let pe = f.sig + self.t(f.sig).payload();
         let end = if f.body != 0 { f.body } else { self.semi(pe) };
         // Most need no more than one look.
         let (mut q, mut some, mut life) = (a, false, false);
         loop {
             let t = self.t(q);
             let out = q < f.sig || q > pe;
-            match t & 63 {
+            match t.kind() {
                 k::LIFE => {
                     life = true;
                     break;
@@ -862,7 +866,7 @@ impl W<'_> {
             self.generics(a);
         }
         self.asyn = f.asyn;
-        let ok = self.params(f.sig, f.body != 0 || f.tr != 0 || f.cabi);
+        let ok = self.params(f.sig, f.body != 0 || !f.home.is_own() || f.cabi);
         self.asyn = false;
         let w = match g.find_where(pe) {
             0 => end,
@@ -874,7 +878,7 @@ impl W<'_> {
     }
     /// The fields in the group at `q`.
     fn fields(&mut self, q: u32) {
-        let (g, end) = (self.g, q + (self.t(q) >> 6));
+        let (g, end) = (self.g, q + self.t(q).payload());
         let mut p = q + 1;
         while p < end {
             p = g.present(p, end, |q| g.skip_field(q, end));
@@ -905,7 +909,7 @@ impl W<'_> {
         if !a.is_enum() {
             if a.kind != 2 {
                 self.fields(a.tok);
-                let q = a.tok + (self.t(a.tok) >> 6) + 1;
+                let q = a.tok + self.t(a.tok).payload() + 1;
                 if self.t(q) == kw(s::WHERE) {
                     let e = self.semi(q);
                     self.scan(q + 1, e, M::Bound);
@@ -913,7 +917,7 @@ impl W<'_> {
             }
             return;
         }
-        let (mut p, end) = (a.tok + 1, a.tok + (self.t(a.tok) >> 6));
+        let (mut p, end) = (a.tok + 1, a.tok + self.t(a.tok).payload());
         while p < end {
             if self.t(p) == k::HASH {
                 let (q, r) = crate::collect::variant_attrs(g, p);
@@ -925,9 +929,9 @@ impl W<'_> {
                 continue;
             }
             p += 1;
-            if matches!(self.t(p) & 63, k::LP | k::LC) {
+            if matches!(self.t(p).kind(), k::LP | k::LC) {
                 self.fields(p);
-                p += (self.t(p) >> 6) + 1;
+                p += self.t(p).payload() + 1;
             }
             if self.t(p) == k::EQ {
                 p = g.skip_expr(p + 1);
@@ -937,8 +941,8 @@ impl W<'_> {
     }
     fn semi(&self, mut q: u32) -> u32 {
         while !matches!(self.t(q), k::SEMI | k::EOF) {
-            if matches!(self.t(q) & 63, k::LP | k::LB | k::LC) {
-                q += self.t(q) >> 6;
+            if matches!(self.t(q).kind(), k::LP | k::LB | k::LC) {
+                q += self.t(q).payload();
             }
             q += 1;
         }
@@ -969,8 +973,8 @@ impl W<'_> {
         while self.t(q + 1) == k::PATH {
             q += 2;
         }
-        if self.t(q) & 63 == k::IDENT {
-            self.me = self.t(q) >> 6;
+        if self.t(q).kind() == k::IDENT {
+            self.me = self.t(q).payload();
         }
     }
     /// The header, and the associated types.
@@ -987,9 +991,9 @@ impl W<'_> {
         }
         if self.t(e) == kw(s::WHERE) {
             let mut b = e + 1;
-            while self.t(b) & 63 != k::LC {
+            while self.t(b).kind() != k::LC {
                 b = self.ext(b, u32::MAX, true) + 1;
-                if self.t(b - 1) & 63 == k::LC {
+                if self.t(b - 1).kind() == k::LC {
                     b -= 1;
                 }
             }
@@ -1016,14 +1020,14 @@ impl W<'_> {
         let g = self.g;
         let mut l = vec![];
         self.heads(im.lt.max(im.gt & !GC), |p, _| {
-            if self.t(p) & 63 == k::LIFE {
+            if self.t(p).kind() == k::LIFE {
                 l.push(p);
             }
         });
         let mut q = im.ty_tok;
         while q < e {
             // `<T as Trait<'a>>::X` says nothing.
-            if self.t(q) == k::LT && !(self.t(q - 1) & 63 == k::IDENT || self.t(q - 1) == k::PATH) {
+            if self.t(q) == k::LT && !(self.t(q - 1).kind() == k::IDENT || self.t(q - 1) == k::PATH) {
                 q = g.skip_angles(q);
                 continue;
             }
@@ -1032,7 +1036,7 @@ impl W<'_> {
         }
         // `X = &'a T` in the bounds: more than rustc takes, which looks whether the rest is known.
         let mut b = im.lt.max(im.gt & !GC);
-        while !l.is_empty() && self.t(b) & 63 != k::LC {
+        while !l.is_empty() && self.t(b).kind() != k::LC {
             if self.t(b) == k::EQ {
                 let e = self.ext(b + 1, u32::MAX, false);
                 while b < e {
@@ -1056,7 +1060,7 @@ impl W<'_> {
                             format!(
                                 "the lifetime parameter `'{}` is not constrained by the impl trait, self type, or \
                                 predicates",
-                                g.name(self.t(q) >> 6)
+                                g.name(self.t(q).payload())
                             ),
                         );
                     }
@@ -1068,7 +1072,7 @@ impl W<'_> {
         let g = self.g;
         self.generics(x.lt.max(x.gt & !GC));
         let mut e = x.tok;
-        while self.t(e) & 63 != if x.is_alias() { k::SEMI } else { k::LC } {
+        while self.t(e).kind() != if x.is_alias() { k::SEMI } else { k::LC } {
             e = self.ext(e + 1, u32::MAX, true);
         }
         self.scan(x.tok, e, M::Bound);
@@ -1106,7 +1110,7 @@ impl W<'_> {
                 if self.t(b) == kw(s::FOR) {
                     b = self.binder(b, &mut names);
                 }
-                if self.t(b) & 63 == k::LIFE || b >= end {
+                if self.t(b).kind() == k::LIFE || b >= end {
                     continue;
                 }
                 let all: Vec<u32> = (a..c + 1)
@@ -1120,7 +1124,7 @@ impl W<'_> {
                             .map_or(t, |i| tok(k::LIFE, (1 << 25) + i as u32))
                     })
                     .collect();
-                let bare: Vec<u32> = all.iter().map(|t| if t & 63 == k::LIFE { k::LIFE } else { *t }).collect();
+                let bare: Vec<u32> = all.iter().map(|t| if t.kind() == k::LIFE { k::LIFE } else { *t }).collect();
                 if let Some(x) = seen.iter().find(|x| x.2 == bare && x.1 != all) {
                     wrong(
                         self.g,
@@ -1133,7 +1137,7 @@ impl W<'_> {
         };
         if self.t(lt) == k::LT {
             self.heads(lt, |p, _| {
-                if self.t(p) & 63 == k::IDENT && self.t(p + 1) == k::COLON {
+                if self.t(p).kind() == k::IDENT && self.t(p + 1) == k::COLON {
                     add(p, p + 1, self.ext(p + 2, u32::MAX, true), &[]);
                 }
             });
@@ -1142,7 +1146,7 @@ impl W<'_> {
             return;
         }
         let mut p = wh + 1;
-        while p < end && !matches!(self.t(p) & 63, k::LC | k::SEMI | k::EOF) {
+        while p < end && !matches!(self.t(p).kind(), k::LC | k::SEMI | k::EOF) {
             let e = self.ext(p, end, true);
             let mut names = vec![];
             let a = if self.t(p) == kw(s::FOR) && self.t(p + 1) == k::LT {
@@ -1151,7 +1155,7 @@ impl W<'_> {
                 p
             };
             if let Some(c) = self.colon(a, e) {
-                if self.t(a) & 63 != k::LIFE {
+                if self.t(a).kind() != k::LIFE {
                     add(a, c, e, &names);
                 }
             }
@@ -1164,14 +1168,14 @@ impl W<'_> {
     /// Behind the `for<..>` at `q`, whose lifetimes come to `names`.
     fn binder(&self, q: u32, names: &mut Vec<u32>) -> u32 {
         let e = self.g.skip_angles(q + 1);
-        names.extend((q + 2..e).map(|q| self.t(q)).filter(|t| t & 63 == k::LIFE));
+        names.extend((q + 2..e).map(|q| self.t(q)).filter(|t| t.kind() == k::LIFE));
         e
     }
     /// How many of the lifetimes of `f` are known before its arguments are, and how many it has.
     fn early(&self, f: &Func) -> (usize, usize) {
         let g = self.g;
-        let life = |q: u32| self.t(q) & 63 == k::LIFE;
-        let (a, pe) = (self.back(f.sig), f.sig + (self.t(f.sig) >> 6));
+        let life = |q: u32| self.t(q).kind() == k::LIFE;
+        let (a, pe) = (self.back(f.sig), f.sig + self.t(f.sig).payload());
         let end = if f.body != 0 { f.body } else { self.semi(pe) };
         let wh = match g.find_where(pe) {
             0 => end,
@@ -1193,7 +1197,7 @@ impl W<'_> {
         while q < pe {
             if self.t(q) == kw(s::IMPL) {
                 let e = self.ext(q + 1, pe, true);
-                bound.extend((q..e).map(|q| self.t(q)).filter(|t| t & 63 == k::LIFE));
+                bound.extend((q..e).map(|q| self.t(q)).filter(|t| t.kind() == k::LIFE));
                 q = e;
             } else {
                 q += 1;
@@ -1212,7 +1216,7 @@ impl W<'_> {
 }
 #[cold]
 fn undeclared(g: &G, q: u32) {
-    wrong(g, q, format!("use of undeclared lifetime name `'{}`", g.name(g.tok(q) >> 6)))
+    wrong(g, q, format!("use of undeclared lifetime name `'{}`", g.name(g.tok(q).payload())))
 }
 /// An error at `q` that says nothing about the lifetimes behind it.
 #[cold]
@@ -1239,7 +1243,7 @@ pub fn long_names(g: &G, own: bool) -> Vec<u32> {
             .map(|a| a.name),
     );
     let alias = part(8, g.base.aliases, g.aliases.len()).map(|i| &g.aliases[i]);
-    l.extend(alias.filter(|a| a.lt != 0).map(|a| g.tok(a.lt - 1) >> 6));
+    l.extend(alias.filter(|a| a.lt != 0).map(|a| g.tok(a.lt - 1).payload()));
     l.extend(
         part(9, g.base.traits, g.traits.len())
             .map(|i| &g.traits[i])
@@ -1296,7 +1300,7 @@ pub fn of_type(g: &G, x: Def, i: u32) {
     let count = |q: u32| {
         let mut n = 0;
         if q != 0 {
-            w.heads(q, |p, _| n += (w.t(p) & 63 == k::LIFE) as u32);
+            w.heads(q, |p, _| n += (w.t(p).kind() == k::LIFE) as u32);
         }
         n
     };
@@ -1308,7 +1312,7 @@ pub fn of_type(g: &G, x: Def, i: u32) {
 /// Does fn `f` take the lifetimes in the list at `i`, of which there are some? In a path none can be given if some are
 /// known only from the arguments.
 pub fn given(g: &G, f: &Func, i: u32, method: bool) {
-    if f.import != 0 || g.tok(f.sig) & 63 != k::LP {
+    if f.import != 0 || g.tok(f.sig).kind() != k::LP {
         return;
     }
     let w = W {
@@ -1325,18 +1329,18 @@ pub fn given(g: &G, f: &Func, i: u32, method: bool) {
         asyn: false,
         left: vec![],
     };
-    let life = |q: u32| w.t(q) & 63 == k::LIFE;
-    let pe = f.sig + (w.t(f.sig) >> 6);
+    let life = |q: u32| w.t(q).kind() == k::LIFE;
+    let pe = f.sig + w.t(f.sig).payload();
     let (early, all) = w.early(f);
     let (mut some, mut plain, mut q) = (early != all, true, f.sig + 1);
     while q < pe {
         let t = w.t(q);
-        if w.t(q + 1) & 63 == k::LP && (t & 63 == k::IDENT || t == kw(s::FN)) {
-            q += 2 + (w.t(q + 1) >> 6);
+        if w.t(q + 1).kind() == k::LP && (t.kind() == k::IDENT || t == kw(s::FN)) {
+            q += 2 + w.t(q + 1).payload();
             continue;
         }
-        some |= matches!(t, k::AND | k::ANDAND) && !life(q + 1) || t & 63 == k::LIFE && t >> 6 == s::UNDERSCORE;
-        plain &= t & 63 != k::IDENT && t & 63 != k::NTO;
+        some |= matches!(t, k::AND | k::ANDAND) && !life(q + 1) || t.kind() == k::LIFE && t.payload() == s::UNDERSCORE;
+        plain &= t.kind() != k::IDENT && t.kind() != k::NTO;
         q += 1;
     }
     let mut n = 0;
@@ -1364,9 +1368,9 @@ pub fn given(g: &G, f: &Func, i: u32, method: bool) {
 pub fn same_early(g: &G, tf: &Func, f: &Func) {
     let lists = |f: &Func| {
         let q = f.gt & !GC;
-        matches!(g.tok(f.sig - 1), k::GT | k::SHR) && (q == 0 || g.tok(q + 1) & 63 == k::LIFE)
+        matches!(g.tok(f.sig - 1), k::GT | k::SHR) && (q == 0 || g.tok(q + 1).kind() == k::LIFE)
     };
-    if !lists(tf) && !lists(f) || f.derived() || g.tok(tf.sig) & 63 != k::LP {
+    if !lists(tf) && !lists(f) || f.derived() || g.tok(tf.sig).kind() != k::LP {
         return;
     }
     different_early(g, tf, f)
@@ -1454,7 +1458,7 @@ pub fn check(g: &G) {
     }
     for i in fns {
         let f = &g.fns[*i as usize];
-        if f.tr & IMPLF != 0 && !f.derived() && f.sig != 0 {
+        if f.home.is_impl() && !f.derived() && f.sig != 0 {
             crate::outlive::method(g, f);
         }
     }
@@ -1486,7 +1490,7 @@ pub fn check(g: &G) {
         if x.self_ty != NONE {
             owned = true;
             cset[*i as usize / 64] |= 1 << (i % 64);
-        } else if x.tr == 0 {
+        } else if x.home.is_own() {
             w.module = x.module;
             w.konst(x.tok, M::Any);
         }
@@ -1581,14 +1585,14 @@ pub fn bodies(g: &G) {
     for q in l {
         // The innermost body around it.
         let mut i = fns.partition_point(|f| f.0 < q);
-        while i > 0 && fns[i - 1].0 + (g.tok(fns[i - 1].0) >> 6) < q {
+        while i > 0 && fns[i - 1].0 + g.tok(fns[i - 1].0).payload() < q {
             i -= 1;
         }
         if i == 0 {
             continue;
         }
         let (b, f) = fns[i - 1];
-        if g.tok(q) & 63 == k::LP {
+        if g.tok(q).kind() == k::LP {
             w.module = g.fns[f].module;
             w.nested(q, u32::MAX, M::Any);
             continue;
@@ -1596,7 +1600,7 @@ pub fn bodies(g: &G) {
         let n = g.tok(q);
         // Any list of parameters since then may be of a `for` or an item there.
         let named = |a: u32, b: u32| {
-            (a..b).any(|p| g.tok(p) == n && (matches!(g.tok(p - 1), k::LT | k::COMMA) || g.tok(p - 1) & 63 == k::RB))
+            (a..b).any(|p| g.tok(p) == n && (matches!(g.tok(p - 1), k::LT | k::COMMA) || g.tok(p - 1).kind() == k::RB))
         };
         let im = of.get(&f).copied().unwrap_or(0);
         let sig = g.fns[f].sig;
@@ -1610,7 +1614,7 @@ pub fn bodies(g: &G) {
                 w.names.clear();
                 let from = w.list(lt);
                 if q >= from {
-                    w.unnamed_inputs(0, from, w.ext(from, b + (g.tok(b) >> 6), false));
+                    w.unnamed_inputs(0, from, w.ext(from, b + g.tok(b).payload(), false));
                 }
                 w.names.clear();
             }
@@ -1645,26 +1649,26 @@ impl W<'_> {
         let mut q = a;
         while q < b {
             let t = self.t(q);
-            match t & 63 {
+            match t.kind() {
                 k::AND | k::ANDAND => {
                     if t == k::ANDAND {
                         l.push(Place { at: q, way: Way::Elided, name: 0 });
                     }
-                    if self.t(q + 1) & 63 != k::LIFE {
+                    if self.t(q + 1).kind() != k::LIFE {
                         l.push(Place { at: q, way: Way::Elided, name: 0 });
                     }
                 }
-                k::LIFE if t >> 6 == s::UNDERSCORE => l.push(Place { at: q, way: Way::Elided, name: 0 }),
-                k::LIFE => l.push(Place { at: q, way: Way::Named, name: t >> 6 }),
-                k::LP if matches!(self.t(q - 1) & 63, k::IDENT | k::KW) => {
-                    q += (t >> 6) + 1;
+                k::LIFE if t.payload() == s::UNDERSCORE => l.push(Place { at: q, way: Way::Elided, name: 0 }),
+                k::LIFE => l.push(Place { at: q, way: Way::Named, name: t.payload() }),
+                k::LP if matches!(self.t(q - 1).kind(), k::IDENT | k::KW) => {
+                    q += t.payload() + 1;
                     if self.t(q) == k::ARROW {
                         q = self.ext(q + 1, b, false);
                     }
                     continue;
                 }
                 k::IDENT if self.t(q + 1) != k::PATH && !matches!(self.t(q + 1), k::EQ | k::COLON | k::BANG) => {
-                    let given = self.t(q + 1) == k::LT && self.t(q + 2) & 63 == k::LIFE;
+                    let given = self.t(q + 1) == k::LT && self.t(q + 2).kind() == k::LIFE;
                     if !given {
                         for _ in 0..self.lifes(q) {
                             l.push(Place { at: q, way: Way::Hidden, name: 0 });
@@ -1680,7 +1684,7 @@ impl W<'_> {
     /// The lifetimes in the parameters of the fn whose `(` is at `q`, and which of them those left out in the result
     /// are: all with its name, or the one at a place.
     fn inputs(&self, q: u32) -> (Vec<Place>, Option<Place>) {
-        let end = q + (self.t(q) >> 6);
+        let end = q + self.t(q).payload();
         let (mut all, mut of_self, mut p) = (vec![], None, q + 1);
         while p < end {
             let e = self.g.skip_field(p, end);
@@ -1705,7 +1709,7 @@ impl W<'_> {
     }
     /// What the signature of `f` writes in different ways: where, and the message.
     fn hidden(&mut self, f: &Func) -> Vec<u32> {
-        let pe = f.sig + (self.t(f.sig) >> 6);
+        let pe = f.sig + self.t(f.sig).payload();
         self.module = f.module;
         self.names.clear();
         let a = self.back(f.sig);
@@ -1719,7 +1723,7 @@ impl W<'_> {
         l.into_iter().filter(|x| x.way == Way::Hidden).map(|x| x.at).collect()
     }
     fn mismatched(&mut self, f: &Func) -> Vec<(u32, String)> {
-        let pe = f.sig + (self.t(f.sig) >> 6);
+        let pe = f.sig + self.t(f.sig).payload();
         if self.t(pe + 1) != k::ARROW {
             return vec![];
         }
@@ -1793,7 +1797,7 @@ pub fn hidden(g: &G) -> Vec<u32> {
     let mut l = vec![];
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
-        if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig) & 63 != k::LP {
+        if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig).kind() != k::LP {
             continue;
         }
         l.extend(crate::glob::guard(|| w.hidden(f)).unwrap_or_default());
@@ -1820,7 +1824,7 @@ pub fn mismatched(g: &G) -> Vec<(u32, String)> {
     let mut l = vec![];
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
-        if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig) & 63 != k::LP {
+        if f.import != 0 || f.derived() || f.sig == 0 || g.tok(f.sig).kind() != k::LP {
             continue;
         }
         // Anything wrong in it is told elsewhere.

@@ -1,6 +1,6 @@
 //! Enters what the walks have found in the tables of `G`: each list gets a stretch of its table, each name an entry in
-//! `Names`. In parallel.
-use crate::{attr, collect::*, glob::*, lex::*, mac::*, par, util::all_used, walk::INNER};
+//! `Names`.
+use crate::{attr, collect::*, glob::*, lex::*, mac::*, walk::INNER};
 use std::sync::atomic::Ordering::*;
 
 /// Where the numbers in a piece start, by table.
@@ -147,13 +147,13 @@ fn shape(g: &G, x: &Func) -> String {
             .generics(x.gt, |_, q| if g.tok(q - 1) == kw(s::CONST) { c += 1 } else { ty += 1 })
             .1;
     }
-    let end = q + (g.tok(q) >> 6);
+    let end = q + g.tok(q).payload();
     let (mut n, mut i) = (0, q + 1);
     let mut d = 0;
     while i < end {
         let t = g.tok(i);
-        match t & 63 {
-            k::LP | k::LB | k::LC => i += t >> 6,
+        match t.kind() {
+            k::LP | k::LB | k::LC => i += t.payload(),
             k::LT => d += 1,
             k::GT => d -= 1,
             k::SHR => d -= 2,
@@ -165,18 +165,18 @@ fn shape(g: &G, x: &Func) -> String {
             i += 1;
         }
     }
-    let r = g.tok(end + 1) == k::ARROW && !(g.tok(end + 2) & 63 == k::LP && g.tok(end + 2) >> 6 == 1);
+    let r = g.tok(end + 1) == k::ARROW && !(g.tok(end + 2).kind() == k::LP && g.tok(end + 2).payload() == 1);
     format!("{}{ty}{c}{n}{}", if x.unsaf { 'u' } else { 's' }, r as u8)
 }
 /// Is fn `x` of a program, which has a body, an intrinsic of core?
 fn is_known(g: &G, x: &Func) -> bool {
     let n = g.name(x.name);
     let mut q = x.sig;
-    while g.tok(q) & 63 != k::IDENT || g.name(g.tok(q) >> 6) != "rustc_intrinsic" {
+    while g.tok(q).kind() != k::IDENT || g.name(g.tok(q).payload()) != "rustc_intrinsic" {
         q -= 1;
     }
     // `#[rustc_intrinsic(llvm = "..")]` is one of LLVM, whatever its name: its body it is.
-    g.tok(q + 1) & 63 != k::LP
+    g.tok(q + 1).kind() != k::LP
         && include_str!("intrinsics.txt")
             .lines()
             .any(|l| l.split(' ').skip(1).any(|w| w == n) && l[..5] == shape(g, x))
@@ -188,7 +188,7 @@ fn declared(g: &G, x: &Func) {
     if !g.feature("intrinsics") {
         let at = (1..x.sig)
             .rev()
-            .find(|q| g.tok(*q) & 63 == k::IDENT && g.name(g.tok(*q) >> 6) == "rustc_intrinsic")
+            .find(|q| g.tok(*q).kind() == k::IDENT && g.name(g.tok(*q).payload()) == "rustc_intrinsic")
             .unwrap_or(x.sig);
         fail(
             at,
@@ -227,7 +227,7 @@ pub fn decls(g: &G, p: &Piece, mods: &Mods) {
             *g.mac.decls.get_mut() = true;
         }
         g.names.get_mut().reserve(1);
-        g.mac.paths.set(m.name as usize, 1);
+        g.mac.paths.publish(m.name as usize, 1);
         if !g.names.at(at, MACSYM | m.name).define(0, mkdef(d::MACRO, g.mac.add(m)), vis) {
             fail(tok, format!("the name `{}` is defined multiple times", g.name(m.name)));
         }
@@ -235,7 +235,7 @@ pub fn decls(g: &G, p: &Piece, mods: &Mods) {
 }
 /// Gives the items of `list`, pairs of a chunk and a piece, their numbers and enters them in the tables. Returns the
 /// holes left.
-pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> Vec<Hole> {
+pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     if list.iter().any(|p| !p.1.cuts.is_empty()) {
         g.mac.cut.lock().unwrap().extend(list.iter().flat_map(|p| &p.1.cuts));
     }
@@ -246,7 +246,6 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> V
     // Other crates may be making types: those of this list lie together all the same.
     let types: usize = list.iter().map(|x| x.1.adts.len()).sum();
     b.ty = unsafe { g.tys.alloc(types).offset_from(g.tys.raw()) } as u32;
-    let first_type = b.ty as usize;
     let mut names = 0;
     let bases: Vec<Base> = list
         .iter()
@@ -269,17 +268,15 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> V
             note_own(g, p, &mods[expansions]);
         }
     }
-    let slots = g.names.get_mut().reserve(names);
-    let mem = b.lengthen(g, slots, first_type);
+    g.names.get_mut().reserve(names);
+    b.lengthen(g);
     if b.ty >= LOCAL - 1 {
         fail(0, "too many types");
     }
-    let threads = threads.min(names / 256 + 1);
-    all_used(threads, &mem);
-    let r = par::map(threads, list.len(), |_| (), |_, i| guard(|| put(g, &list[i].1, &bases[i], &mods[list[i].0])));
-    let bad: Vec<(u32, u32)> = r
-        .into_iter()
-        .flat_map(|r| r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e))))
+    let bad: Vec<(u32, u32)> = list
+        .iter()
+        .zip(&bases)
+        .flat_map(|((i, piece), base)| put(g, piece, base, &mods[*i]))
         .collect();
     if !bad.is_empty() {
         twice(g, list, &bases, mods, &bad);
@@ -290,7 +287,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods], threads: usize) -> V
     intrinsics(g);
     // The lists of trait items by name.
     for i in t0..b.titems {
-        g.list_item(g.titems[i as usize].next, i);
+        g.list_item(g.titems[i as usize].name, i);
     }
     list.iter()
         .filter_map(|p| p.1.hole.filter(|_| p.0 == expansions).map(|h| Hole { order: NONE, ..h }))
@@ -330,10 +327,10 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         g.traits
             .set(i as usize, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: 2, ..t });
         for f in t.f0..t.f0 + t.nf {
-            g.fns.at(f as usize).tr -= i - to;
+            g.fns.at(f as usize).home = Home::Trait(to).into();
         }
         for a in t.t0..t.t0 + t.nt {
-            g.atys.at(a as usize).tr = to;
+            g.atys.at(a as usize).of = Giver::Trait(to).into();
         }
         g.names.get_mut().reserve(t.nf as usize + t.nt as usize);
         // `Output` has a fixed number too.
@@ -354,10 +351,10 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             if to == FNONCE && dk(x.def) == d::ATYPE {
                 x.def = mkdef(d::ATYPE, OUTPUT);
             }
-            g.names.set(TROWN | to, x.next, (dk(x.def) != d::ATYPE) as usize, x.def);
+            g.names.set(TROWN | to, x.name, (dk(x.def) != d::ATYPE) as usize, x.def);
             // `drop` is only entered in programs where something has one, see `signatures`.
             if to == DROP {
-                x.next = s::DERIVE;
+                x.name = s::DERIVE;
             }
         }
     }
@@ -389,14 +386,14 @@ impl Placed<'_> {
     fn module(&self, m: u32) -> u32 {
         self.mods.get(self.g, m, 0)
     }
-    /// What an item of trait `tr` - 1 of the piece has from that, if not 0: the trait + 1, the type `Self`, the list
-    /// of parameters and their number. Items of a trait have its parameters, `Self` first.
-    fn of_trait(&self, tr: u32) -> (u32, Ty, u32, u32) {
+    /// What an item of trait `tr` - 1 of the piece has from that, if not 0: the trait, the type `Self`, the list of
+    /// parameters and their number. Items of a trait have its parameters, `Self` first.
+    fn of_trait(&self, tr: u32) -> (HomeBits, Ty, u32, u32) {
         if tr == 0 {
-            (0, NONE, 0, 0)
+            (HomeBits::OWN, NONE, 0, 0)
         } else {
             let t = &self.p.traits[tr as usize - 1];
-            (tr + self.b.traits, t::PARAM0, t.gt, t.np)
+            (Home::Trait(tr - 1 + self.b.traits).into(), t::PARAM0, t.gt, t.np)
         }
     }
     fn fns(&self) {
@@ -405,9 +402,9 @@ impl Placed<'_> {
         let mut declared = (0, 0);
         for (i, x) in p.fns.iter().enumerate() {
             let c = x.tr & CDEF != 0;
-            let (tr, self_ty, igt, _) =
+            let (home, self_ty, igt, _) =
                 self.of_trait(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF | WIN));
-            let cabi = c || tr == 0 && x.body == 0 && x.tr & RUST == 0;
+            let cabi = c || home.is_own() && x.body == 0 && x.tr & RUST == 0;
             let abi = if cabi { g.fn_abi(x.sig, x.body, declared) } else { 0 };
             if cabi && x.body == 0 {
                 declared = (x.sig, abi);
@@ -419,7 +416,7 @@ impl Placed<'_> {
                 item_attr(g, word, n).is_some()
             };
             let new = staged && x.sig != 0 && (!has("stable") || has("rustc_const_unstable"));
-            if feat && tr != 0 {
+            if feat && !home.is_own() {
                 fail(
                     crate::attr::attr_of(g, x.sig - 1, "target_feature"),
                     "cannot be applied to safe trait method: `#[target_feature(..)]`",
@@ -463,7 +460,7 @@ impl Placed<'_> {
                     import: 0,
                     igt,
                     gt: x.gt,
-                    tr,
+                    home,
                     b0: 0,
                     nb: 0,
                     nig: 0,
@@ -504,7 +501,7 @@ impl Placed<'_> {
     fn consts(&self) {
         let Placed { g, p, b, .. } = *self;
         for (i, x) in p.consts.iter().enumerate() {
-            let (tr, self_ty, igt, np) = self.of_trait(x.tr);
+            let (home, self_ty, igt, np) = self.of_trait(x.tr);
             g.consts.set(
                 b.consts as usize + i,
                 Konst {
@@ -522,7 +519,7 @@ impl Placed<'_> {
                     scalar: false,
                     holds: 0,
                     igt,
-                    tr,
+                    home,
                     np,
                     b0: 0,
                     nb: 0,
@@ -578,13 +575,13 @@ impl Placed<'_> {
             );
         }
         for (i, x) in p.atys.iter().enumerate() {
-            g.atys.set(b.atys as usize + i, AType { tr: x.tr + b.traits, ..*x });
+            g.atys.set(b.atys as usize + i, AType { of: b.giver(x.of), ..*x });
         }
         for (i, x) in p.titems.iter().enumerate() {
             let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, x.tr + b.traits);
-            g.titems.set(b.titems as usize + i, TItem { def, tr, next: x.next, n: 0 });
-            if !g.names.at(TROWN | tr, x.next).define((dk(def) != d::ATYPE) as usize, def, 0) {
-                self.bad.push((TROWN | tr, x.next));
+            g.titems.set(b.titems as usize + i, TItem { def, tr, name: x.name, n: 0 });
+            if !g.names.at(TROWN | tr, x.name).define((dk(def) != d::ATYPE) as usize, def, 0) {
+                self.bad.push((TROWN | tr, x.name));
             }
         }
     }
@@ -703,28 +700,28 @@ impl Base {
         self.imports += p.imports.len() as u32;
         self.steps += p.steps.len() as u32;
     }
-    /// Makes the tables as long as this, and lists the new memory, with `slots`.
-    fn lengthen(&self, g: &G, slots: (*mut u8, usize), first_type: usize) -> [(*mut u8, usize); 15] {
-        [
-            g.fns.lengthen(self.fns as usize),
-            g.consts.lengthen(self.consts as usize),
-            g.adts.lengthen(self.adts as usize),
-            (g.tys.spot(first_type) as *mut u8, (self.ty as usize - first_type) * std::mem::size_of::<Tk>()),
-            g.variants.lengthen(self.variants as usize),
-            g.aliases.lengthen(self.aliases as usize),
-            g.traits.lengthen(self.traits as usize),
-            g.atys.lengthen(self.atys as usize),
-            g.titems.lengthen(self.titems as usize),
-            g.impls.lengthen(self.impls as usize),
-            g.timpls.lengthen(self.timpls as usize),
-            g.assoc.lengthen(self.assoc as usize),
-            g.imports.lengthen(self.imports as usize),
-            g.steps.lengthen(self.steps as usize),
-            slots,
-        ]
+    /// Makes the tables as long as this.
+    fn lengthen(&self, g: &G) {
+        g.fns.set_len(self.fns as usize);
+        g.consts.set_len(self.consts as usize);
+        g.adts.set_len(self.adts as usize);
+        g.variants.set_len(self.variants as usize);
+        g.aliases.set_len(self.aliases as usize);
+        g.traits.set_len(self.traits as usize);
+        g.atys.set_len(self.atys as usize);
+        g.titems.set_len(self.titems as usize);
+        g.impls.set_len(self.impls as usize);
+        g.timpls.set_len(self.timpls as usize);
+        g.assoc.set_len(self.assoc as usize);
+        g.imports.set_len(self.imports as usize);
+        g.steps.set_len(self.steps as usize);
     }
     /// The final number of a definition in a list of associated items; those of types are tokens.
     #[inline]
+    /// Whose an associated type is: a chunk knows only those of its own traits.
+    fn giver(&self, x: GiverBits) -> GiverBits {
+        x.as_trait().map_or(x, |tr| Giver::Trait(tr + self.traits).into())
+    }
     fn item(&self, x: Def) -> Def {
         x + match dk(x) {
             d::FN => self.fns,
@@ -771,19 +768,19 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
             let v = g.variants[(b.variants + i) as usize];
             let a = &g.adts[v.adt as usize];
             let (mut q, mut at) = (a.tok + 1, a.tok);
-            while g.tok(q) & 63 != k::RC {
+            while g.tok(q).kind() != k::RC {
                 let t = g.tok(q);
                 if t == tok(k::IDENT, v.name) {
                     at = q;
                 }
-                q += if opens(t) { t >> 6 } else { 0 } + 1;
+                q += if opens(t) { t.payload() } else { 0 } + 1;
             }
             all.push(((TYOWN | a.ty, v.name, 1), mkdef(d::VARIANT, b.variants + i), at));
         }
         for x in &p.titems {
             let y = b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 };
             all.push((
-                (TROWN | x.tr + b.traits, x.next, (dk(y) != d::ATYPE) as usize),
+                (TROWN | x.tr + b.traits, x.name, (dk(y) != d::ATYPE) as usize),
                 y,
                 match dk(y) {
                     d::FN => g.fns[di(y)].sig,
@@ -812,7 +809,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
     twice.dedup();
     for (_, q, sym) in twice {
         // rustc shows the whole head, with `pub`.
-        let is_word = g.tok(q - 1) & 63 == k::KW;
+        let is_word = g.tok(q - 1).kind() == k::KW;
         let q = if is_word { crate::attr::head_of(g, q) } else { q };
         g.fault(CompileError::new(q, format!("the name `{}` is defined multiple times", g.name(sym))));
     }

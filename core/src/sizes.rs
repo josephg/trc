@@ -49,8 +49,8 @@ fn in_head(g: &G, tk: u32, is_it: impl Fn(u32) -> bool) -> Option<u32> {
 /// Is `(.., name, ..)` at `q`, a tuple of which `name` is not the last part?
 #[cold]
 fn is_tuple(g: &G, q: u32, name: &str) -> bool {
-    let end = q + (g.tok(q) >> 6);
-    g.tok(q) & 63 == k::LP
+    let end = q + g.tok(q).payload();
+    g.tok(q).kind() == k::LP
         && crate::spans::list(g, q + 1, end)
             .iter()
             .any(|p| g.tok(*p + 1) == k::COMMA && *p + 2 < end && g.tok_text(g.tok(*p)) == name)
@@ -59,7 +59,7 @@ fn is_tuple(g: &G, q: u32, name: &str) -> bool {
 /// Is `S<.., name, ..>` of struct `adt` at `q`?
 #[cold]
 pub fn is_application(g: &G, q: u32, adt: u32, name: &str) -> bool {
-    let is_name = g.tok(q) & 63 == k::IDENT && g.tok(q) >> 6 == g.adts[adt as usize].name;
+    let is_name = g.tok(q).kind() == k::IDENT && g.tok(q).payload() == g.adts[adt as usize].name;
     if !is_name || g.tok(q + 1) != k::LT {
         return false;
     }
@@ -71,7 +71,7 @@ pub fn is_application(g: &G, q: u32, adt: u32, name: &str) -> bool {
 /// The first argument of the call of `f` that ends with the `)` at `close` whose type has the parameter `param`.
 #[cold]
 pub fn argument_with(g: &G, f: u32, param: u32, close: u32) -> Option<u32> {
-    if g.tok(close) & 63 != k::RP || f >= g.fns.len() as u32 {
+    if g.tok(close).kind() != k::RP || f >= g.fns.len() as u32 {
         return None;
     }
     let fun = &g.fns[f as usize];
@@ -374,7 +374,7 @@ impl Fx<'_> {
         for (i, f) in g.fns.slice(0, g.fns.len()).iter().enumerate().skip(g.base.fns as usize) {
             let l = g.bounds.slice(f.b0 as usize, f.nb as usize);
             // Those of the impl or trait are looked at there.
-            let own = if f.tr == 0 { f.nib as usize } else { 0 };
+            let own = if f.home.is_own() { f.nib as usize } else { 0 };
             if f.derived() || !l[own..].iter().any(|b| self.has_args(b) || self.of_bound(b).is_some()) {
                 continue;
             }
@@ -417,12 +417,12 @@ impl Fx<'_> {
         if fun.igt == 0 || crate::inside() || fun.derived() {
             return 0;
         }
-        if fun.tr & IMPLF != 0 {
-            return g.timpls[(fun.tr & !IMPLF) as usize].rlx_said();
+        if fun.home.is_impl() {
+            return g.timpls[fun.home.expect_impl() as usize].rlx_said();
         }
         // The fns of an impl come one after the other.
         if self.rlx_impl.0 != fun.igt {
-            let mask = if fun.tr == 0 {
+            let mask = if fun.home.is_own() {
                 self.open_params(&mut vec![], fun.igt, 0)
             } else {
                 0

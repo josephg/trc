@@ -91,10 +91,10 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn left_to_bounds(&mut self, it: u32, a: Ty) -> Option<(TImpl, u32, Ty)> {
         let g = self.g;
-        let tr = g.atys[it as usize].tr;
         if g.opaque(it) || g.atys[it as usize].np != 0 {
             return None;
         }
+        let tr = g.trait_of(it);
         let Pick::Impl(i, gv) = self.select(tr, a, 1) else {
             return None;
         };
@@ -244,14 +244,14 @@ impl<'g> Fx<'g> {
     /// there is of a type `T` of its own, as `Some` is? That is one type, so it has one lifetime, and not any.
     fn one_lifetime(&mut self, im: &TImpl, args: Ty, b: &Bound, q: u32) -> bool {
         let g = self.g;
-        let named = |q: &u32| g.tok(*q) & 63 == k::LP && g.tok(*q - 1) & 63 == k::IDENT;
+        let named = |q: &u32| g.tok(*q).kind() == k::LP && g.tok(*q - 1).kind() == k::IDENT;
         // Where the bound ends at the latest.
-        let ends = |q: &u32| matches!(g.tok(*q) & 63, k::COMMA | k::GT | k::LC | k::SEMI | k::EOF);
+        let ends = |q: &u32| matches!(g.tok(*q).kind(), k::COMMA | k::GT | k::LC | k::SEMI | k::EOF);
         let Some(open) = (q..).take_while(|q| !ends(q)).find(named) else {
             return false;
         };
         // `Fn(&'a A)` is about `'a`.
-        if (open..open + (g.tok(open) >> 6)).any(|q| g.tok(q) & 63 == k::LIFE) {
+        if (open..open + g.tok(open).payload()).any(|q| g.tok(q).kind() == k::LIFE) {
             return false;
         }
         let (_, wanted) = g.pair(b.args);
@@ -337,7 +337,7 @@ impl<'g> Fx<'g> {
                 g.tok(*q) == name
                     && g.tok(q + 1) == k::LT
                     && (q + 2..g.skip_angles(q + 1))
-                        .any(|i| g.tok(i) & 63 == k::LIFE && same.contains(&(g.tok(i) >> 6)))
+                        .any(|i| g.tok(i).kind() == k::LIFE && same.contains(&g.tok(i).payload()))
             };
             let Some(q) = (head..end).chain(g.impl_start(im.tok)..head).find(with_one) else {
                 continue;
@@ -368,7 +368,7 @@ impl<'g> Fx<'g> {
             }
             let x = self.g.atys[it as usize];
             let whole = self.pair(args).0;
-            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.tr, whole) {
+            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.of.expect_trait(), whole) {
                 return true;
             }
         }
@@ -471,7 +471,7 @@ impl<'g> Fx<'g> {
 
 /// Does the list of an argument end at `t`?
 fn ends(t: u32) -> bool {
-    matches!(t & 63, k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ | k::RP | k::RB | k::RC | k::LC | k::SEMI | k::EOF)
+    matches!(t.kind(), k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ | k::RP | k::RB | k::RC | k::LC | k::SEMI | k::EOF)
 }
 
 impl G {
@@ -481,12 +481,12 @@ impl G {
         if tk == NONE {
             return true;
         }
-        while !matches!(self.tok(q) & 63, k::SEMI | k::LC | k::RC | k::EOF) && self.tok(q) != kw(s::FN) {
+        while !matches!(self.tok(q).kind(), k::SEMI | k::LC | k::RC | k::EOF) && self.tok(q) != kw(s::FN) {
             q -= 1;
         }
         self.tok(q) != kw(s::FN)
             || (crate::lint::begins(self, tk)..=tk)
-                .any(|i| self.tok(i) >> 6 == self.tok(q + 1) >> 6 && self.tok(i) & 63 == k::IDENT)
+                .any(|i| self.tok(i).payload() == self.tok(q + 1).payload() && self.tok(i).kind() == k::IDENT)
     }
     /// Has impl `im`, which fits `args`, a bound with `for<..>` that no impl proves for all lifetimes?
     #[cold]
@@ -535,11 +535,16 @@ impl G {
             }
             if t == kw(s::FOR) && self.tok(q + 1) == k::LT {
                 let end = self.skip_angles(q + 1);
-                names.extend((q + 2..end).map(|i| self.tok(i)).filter(|t| t & 63 == k::LIFE).map(|t| t >> 6));
+                names.extend(
+                    (q + 2..end)
+                        .map(|i| self.tok(i))
+                        .filter(|t| t.kind() == k::LIFE)
+                        .map(|t| t.payload()),
+                );
                 q = end;
                 continue;
             }
-            if matches!(t & 63, k::SEMI | k::EOF) {
+            if matches!(t.kind(), k::SEMI | k::EOF) {
                 return None;
             }
             q += 1;
@@ -560,13 +565,13 @@ impl G {
         if self.tok(q) == k::LT {
             q = self.skip_angles(q);
         }
-        while !matches!(self.tok(q) & 63, k::LT | k::LC | k::SEMI | k::EOF) && self.tok(q) != kw(s::FOR) {
+        while !matches!(self.tok(q).kind(), k::LT | k::LC | k::SEMI | k::EOF) && self.tok(q) != kw(s::FOR) {
             q += 1;
         }
         if self.tok(q) != k::LT {
             return None;
         }
-        let end = (q..).find(|i| matches!(self.tok(*i) & 63, k::LC | k::SEMI | k::EOF))?;
+        let end = (q..).find(|i| matches!(self.tok(*i).kind(), k::LC | k::SEMI | k::EOF))?;
         Some((q + 1, end))
     }
     /// Compares the arguments of a trait at `a`, where the lifetimes `names` may be any, with those of an impl at `b`.
@@ -576,28 +581,28 @@ impl G {
         let (mut met, mut inside) = (vec![], vec![]);
         loop {
             let (x, y) = (self.tok(a), self.tok(b));
-            if matches!(x & 63, k::EOF | k::SEMI) || matches!(y & 63, k::EOF | k::SEMI) {
+            if matches!(x.kind(), k::EOF | k::SEMI) || matches!(y.kind(), k::EOF | k::SEMI) {
                 break;
             }
-            if x & 63 == k::LIFE {
-                if y & 63 == k::LIFE {
-                    if names.contains(&(x >> 6)) {
-                        if y >> 6 == s::STATIC {
+            if x.kind() == k::LIFE {
+                if y.kind() == k::LIFE {
+                    if names.contains(&x.payload()) {
+                        if y.payload() == s::STATIC {
                             return None;
                         }
-                        met.push(y >> 6);
+                        met.push(y.payload());
                     }
                     b += 1;
                 }
                 a += 1;
-            } else if x & 63 == k::IDENT && ends(self.tok(a + 1)) {
+            } else if x.kind() == k::IDENT && ends(self.tok(a + 1)) {
                 let end = self.argument_end(b);
                 inside.push(b..end);
                 (a, b) = (a + 1, end);
             } else if x == y {
-                if matches!(x & 63, k::GT | k::SHR)
-                    && self.tok(a + 1) & 63 != k::COMMA
-                    && !matches!(self.tok(a + 1) & 63, k::GT | k::SHR)
+                if matches!(x.kind(), k::GT | k::SHR)
+                    && self.tok(a + 1).kind() != k::COMMA
+                    && !matches!(self.tok(a + 1).kind(), k::GT | k::SHR)
                 {
                     break;
                 }
@@ -609,15 +614,15 @@ impl G {
         let named = inside
             .into_iter()
             .flatten()
-            .any(|q| self.tok(q) & 63 == k::LIFE && met.contains(&(self.tok(q) >> 6)));
+            .any(|q| self.tok(q).kind() == k::LIFE && met.contains(&self.tok(q).payload()));
         (!named).then_some(met)
     }
     /// The end of the generic argument at `q`.
     fn argument_end(&self, mut q: u32) -> u32 {
         while !ends(self.tok(q)) {
-            match self.tok(q) & 63 {
+            match self.tok(q).kind() {
                 k::LT => q = self.skip_angles(q),
-                k::LP | k::LB => q += (self.tok(q) >> 6) + 1,
+                k::LP | k::LB => q += self.tok(q).payload() + 1,
                 _ => q += 1,
             }
         }
@@ -625,8 +630,8 @@ impl G {
     }
     /// Is the type of a fn pointer written in the statement around `q`, before that?
     fn near_fn_type(&self, mut q: u32) -> bool {
-        while !matches!(self.tok(q) & 63, k::SEMI | k::LC | k::RC | k::EOF) {
-            if self.tok(q) == kw(s::FN) && self.tok(q + 1) & 63 == k::LP {
+        while !matches!(self.tok(q).kind(), k::SEMI | k::LC | k::RC | k::EOF) {
+            if self.tok(q) == kw(s::FN) && self.tok(q + 1).kind() == k::LP {
                 return true;
             }
             q -= 1;
@@ -639,7 +644,7 @@ impl G {
             .filter(|q| self.tok(*q) == kw(s::FOR) && self.tok(q + 1) == k::LT)
             .any(|q| {
                 let mut q = self.skip_angles(q + 1);
-                while self.tok(q) == kw(s::UNSAFE) || self.tok(q) == kw(s::EXTERN) || self.tok(q) & 63 == k::STR {
+                while self.tok(q) == kw(s::UNSAFE) || self.tok(q) == kw(s::EXTERN) || self.tok(q).kind() == k::STR {
                     q += 1;
                 }
                 self.tok(q) == kw(s::FN)
@@ -657,9 +662,9 @@ impl G {
             while q > 0 && self.tok(q) != kw(word) {
                 q -= 1;
             }
-            self.tok(q + 2) == k::LT && self.tok(q + 3) & 63 == k::LIFE && q + 3 < end
+            self.tok(q + 2) == k::LT && self.tok(q + 3).kind() == k::LIFE && q + 3 < end
         };
-        first(x.tok, s::TYPE) || first(self.traits[x.tr as usize].tok, s::TRAIT)
+        first(x.tok, s::TYPE) || first(self.traits[x.of.expect_trait() as usize].tok, s::TRAIT)
     }
     /// Is there no `?Sized` among the bounds that begin at `q`?
     fn never_relaxed(&self, mut q: u32) -> bool {
@@ -668,9 +673,9 @@ impl G {
                 return false;
             }
             while !ends(self.tok(q)) && self.tok(q) != k::PLUS {
-                match self.tok(q) & 63 {
+                match self.tok(q).kind() {
                     k::LT => q = self.skip_angles(q),
-                    k::LP | k::LB => q += (self.tok(q) >> 6) + 1,
+                    k::LP | k::LB => q += self.tok(q).payload() + 1,
                     _ => q += 1,
                 }
             }

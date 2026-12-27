@@ -1,5 +1,6 @@
 //! What is declared, once names are known: types in signatures, fields, bounds and impls, and whether all of that is
 //! allowed. `signatures` does it in order; bodies come after that, in `instances.rs` and `fx.rs`.
+use crate::lex::Token;
 use crate::{
     attr, attrform, cabi, ceval, collect,
     derives::{copies, copy_fields, derived_bounds, derived_fields, derives},
@@ -9,12 +10,10 @@ use crate::{
     impls::{coercions, for_proj, impl_types, inherent_impl, link_impl, plain_heads, trait_impl},
     inside, lex, life, mac,
     overlaps::{cands, overlaps, twins},
-    par::{self, par},
     structs::{discs, drop_bounds, finite, laid, occur, occur_lifetimes, packed_tail, unions},
     subt,
 };
-use std::sync::atomic::{AtomicUsize, Ordering::*};
-use std::sync::Mutex;
+use std::sync::atomic::Ordering::*;
 
 /// Resolves some signatures and publishes their parameter lists. Returns the deferred ones.
 pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + Clone, lazy: bool) -> Vec<usize> {
@@ -62,53 +61,14 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = usize> + C
     late
 }
 
-/// Resolves function signatures in parallel. Aliases are resolved up front, one after the other; whatever needs a
-/// constant evaluated is put aside and done serially, because evaluation memoises into shared tables.
-fn fn_signatures(g: &'static G, fx: &mut Fx, threads: usize) {
-    let n = g.fns.len().min(*g.dfn0 as usize);
-    let first = g.base.fns as usize;
-    let threads = threads.min((n - first) / 512 + 1);
+/// Reads the signatures of all fns. Aliases come first; whatever needs a constant evaluated comes last, as that may ask
+/// for signatures.
+fn fn_signatures(g: &'static G, fx: &mut Fx) {
+    let own = g.base.fns as usize..g.fns.len().min(*g.dfn0 as usize);
     fx.resolve_aliases();
     subt(" aliases");
-    if threads == 1 {
-        let l = sig_batch(g, fx, first..n, true);
-        return late_signatures(g, fx, l);
-    }
-    let next = AtomicUsize::new(first);
-    let late: Mutex<Vec<usize>> = Mutex::new(vec![]);
-    let errs: Mutex<Vec<CompileError>> = Mutex::new(vec![]);
-    par(threads, |_| {
-        let mut fx = Fx::new(g);
-        let mut mine = vec![];
-        loop {
-            let s = next.fetch_add(256, Relaxed);
-            if s >= n {
-                break;
-            }
-            match guard(|| sig_batch(g, &mut fx, s..(s + 256).min(n), true)) {
-                Ok(l) => mine.extend(l),
-                Err(mut e) => {
-                    g.blame(&mut e);
-                    errs.lock().unwrap().push(e);
-                }
-            }
-        }
-        late.lock().unwrap().extend(mine);
-    });
-    subt(" par");
-    if let Some(e) = errs
-        .into_inner()
-        .unwrap()
-        .into_iter()
-        .min_by_key(|e| (g.order(e.tok), e.msg.clone()))
-    {
-        std::panic::resume_unwind(Box::new(e));
-    }
-    let mut late = late.into_inner().unwrap();
-    late.sort_unstable();
-    let nlate = late.len();
+    let late = sig_batch(g, fx, own, true);
     late_signatures(g, fx, late);
-    subt(&format!(" late({nlate})"));
 }
 
 /// Those with constants. Each is finished before the next begins, as such a constant may read signatures too, also one
@@ -147,13 +107,11 @@ pub fn trait_bounds(g: &G, i: usize) {
             if mods(t) != 0 || t & LOCAL != 0 {
                 return false;
             }
-            let (tr, x) = (g.atys[a as usize].tr, g.own_split(a, x).0);
+            let (of, x) = (g.atys[a as usize].of, g.own_split(a, x).0);
             if (t0.t0..t0.t0 + t0.nt).contains(&a) {
                 return n > 0 && x == me;
             }
-            if tr & OPAQUE != 0 {
-                return false;
-            }
+            let Some(tr) = of.as_trait() else { return false };
             n += 1;
             t = g.trargs(tr, &x)[0];
         }
@@ -208,7 +166,7 @@ pub fn trait_bounds(g: &G, i: usize) {
             b0: x.b0,
             nb: x.nb,
             items: 0,
-            next: 0,
+            head: HEAD | g.head(t::PARAM0),
             tok: t.tok,
             neg: false,
             part: false,
@@ -322,10 +280,10 @@ fn traits(g: &'static G) {
 /// Is there a `=` before the `;` that ends the const whose `:` is at `q`?
 pub fn has_init(g: &G, mut q: u32) -> bool {
     loop {
-        match g.tok(q) & 63 {
+        match g.tok(q).kind() {
             lex::k::EQ | lex::k::GE | lex::k::SHREQ => return true,
             lex::k::SEMI => return false,
-            lex::k::LP | lex::k::LB => q += g.tok(q) >> 6,
+            lex::k::LP | lex::k::LB => q += g.tok(q).payload(),
             _ => {}
         }
         q += 1;
@@ -632,58 +590,31 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
     }
 }
 
-/// `f(fx, i, out)` for all `i < n`, by several threads in batches of `N`, each with a list `out`; these in order. What
-/// needs a constant evaluated or an alias resolved (`Fx::deferred`: `f` must then write nothing) is done afterwards by
-/// one thread, because that memoises into shared tables; `before` gets the numbers of these first.
-fn each<R: Send>(
+/// `f(fx, i, out)` for all `i < n`. What needs a constant evaluated or an alias resolved (`Fx::deferred`: `f` must then
+/// write nothing) comes after the others; `before` gets the numbers of these first.
+fn each<R>(
     g: &'static G,
     fx: &mut Fx,
-    threads: usize,
     n: usize,
-    f: impl Fn(&mut fx::Fx, usize, &mut Vec<R>) + Sync,
+    f: impl Fn(&mut fx::Fx, usize, &mut Vec<R>),
     before: impl FnOnce(&[usize]),
 ) -> Vec<R> {
-    const N: usize = 128;
-    let l = par::map(
-        threads.min(n / (4 * N) + 1),
-        n.div_ceil(N),
-        |_| Fx::new(g),
-        |fx, b| {
-            let (mut out, mut late) = (vec![], vec![]);
-            let (mut i, end) = (b * N, n.min((b + 1) * N));
-            while i < end {
-                let r = guard(|| {
-                    while i < end {
-                        (fx.nolazy, fx.deferred) = (true, false);
-                        f(fx, i, &mut out);
-                        if fx.deferred {
-                            late.push(i);
-                        }
-                        i += 1;
-                    }
-                });
-                // What went wrong after a wrong guess does not count.
-                if let Err(e) = r {
-                    let d = fx.deferred;
-                    *fx = Fx::new(g);
-                    if !d {
-                        return Err(e);
-                    }
-                    late.push(i);
-                    i += 1;
-                }
-            }
-            Ok((out, late))
-        },
-    );
     let (mut out, mut late) = (vec![], vec![]);
-    for r in l {
-        match r {
-            Ok((o, l)) => {
-                out.extend(o);
-                late.extend(l);
+    let mut own = Fx::new(g);
+    for i in 0..n {
+        let r = guard(|| {
+            (own.nolazy, own.deferred) = (true, false);
+            f(&mut own, i, &mut out);
+        });
+        if own.deferred {
+            late.push(i);
+        }
+        if let Err(e) = r {
+            // What went wrong after a wrong guess does not count.
+            if !own.deferred {
+                e.raise();
             }
-            Err(e) => std::panic::resume_unwind(Box::new(e)),
+            own = Fx::new(g);
         }
     }
     fx.nolazy = false;
@@ -700,11 +631,12 @@ fn each<R: Send>(
 fn big_signatures(g: &G, lib: bool) {
     use lex::{k, kw, s};
     let exports: Vec<u32> = g.exports.lock().unwrap().iter().map(|e| e.0).collect();
-    let public = |sig: u32| (sig.saturating_sub(7)..sig).any(|q| g.tok(q) == kw(s::PUB) && g.tok(q + 1) & 63 != k::LP);
+    let public =
+        |sig: u32| (sig.saturating_sub(7)..sig).any(|q| g.tok(q) == kw(s::PUB) && g.tok(q + 1).kind() != k::LP);
     let last = g.crates.last().map_or(0, |c| c.tok);
     for i in g.base.fns as usize..g.fns.len() {
         let f = &g.fns[i];
-        if f.body == 0 || f.np != 0 || f.tr != 0 || f.self_ty != NONE || f.derived() || f.sig < last {
+        if f.body == 0 || f.np != 0 || !f.home.is_own() || f.self_ty != NONE || f.derived() || f.sig < last {
             continue;
         }
         let named = || {
@@ -746,14 +678,17 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 /// 7. constants and statics, lifetimes.
 ///
 /// `G::ready` says how far this is, for those who ask from within a constant. `lib`: there is no `main`.
-pub fn signatures(g: &'static G, threads: usize, lib: bool) {
+pub fn signatures(g: &'static G, lib: bool) {
     let mut fx = Fx::new(g);
     let own_traits = g.traits.len() as u32 > NBT;
+    let impls = g.impls.slice(0, g.impls.len());
+    // Before the bounds of traits, in which there may be constants that call what these have.
+    let mut known = vec![];
     if own_traits {
+        plain_impls(g, &mut fx, impls, &mut known);
         traits(g);
     }
-    let impls = g.impls.slice(0, g.impls.len());
-    let same_names = impl_headers(g, &mut fx, impls, threads);
+    let same_names = impl_headers(g, &mut fx, impls, known);
     let first_derived = g.timpls.len();
     if g.core.0 != 0 {
         subt(" headers");
@@ -784,7 +719,7 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
     subt("impls");
 
     fields(g, first_derived);
-    layouts(g, threads, lib);
+    layouts(g);
     *g.ready.get_mut() = 3;
     for a in own_adts(g) {
         g.alone(|| {
@@ -799,7 +734,7 @@ pub fn signatures(g: &'static G, threads: usize, lib: bool) {
 
     let mut fx = Fx::new(g);
     g.alone(|| collect::within_check(g));
-    fn_signatures(g, &mut fx, threads);
+    fn_signatures(g, &mut fx);
     if g.bigs.load(Relaxed) {
         g.alone(|| big_signatures(g, lib));
     }
@@ -858,8 +793,31 @@ fn own_consts(g: &G) -> &[Konst] {
     g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)
 }
 
-/// Reads the headers of all impls. Returns the items of one name in inherent impls that may be for the same type.
-fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl], threads: usize) -> Vec<(Def, Def, u32)> {
+/// Is it an `impl S {`, whose header needs nothing but the names of types?
+fn is_plain(g: &G, im: &Impl) -> bool {
+    im.for_tok == 0
+        && (im.gt, im.lt) == (0, 0)
+        && g.tok(im.ty_tok).kind() == lex::k::IDENT
+        && g.tok(im.ty_tok + 1).kind() == lex::k::LC
+}
+/// Reads the headers of these; what they have goes to `known`.
+fn plain_impls(g: &'static G, fx: &mut Fx, impls: &[Impl], known: &mut Vec<(Ty, u32, Def)>) {
+    for (i, im) in impls.iter().enumerate().filter(|x| is_plain(g, x.1)) {
+        let before = known.len();
+        fx.lf = 0;
+        if fx.reading(|fx| inherent_impl(g, fx, im, known)).is_none() {
+            known.truncate(before);
+            g.lose_impl(i);
+        } else if fx.lf != 0 {
+            g.note_life(LifeIn::Impl, i);
+        }
+    }
+}
+
+/// Reads the headers of all impls, but those that `plain_impls` has read if there are own traits, whose items are in
+/// `known`. Returns the items of one name in inherent impls that may be for the same type.
+fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl], known: Vec<(Ty, u32, Def)>) -> Vec<(Def, Def, u32)> {
+    let is_known = |im: &Impl| g.traits.len() as u32 > NBT && is_plain(g, im);
     let link = |i: usize| {
         let im = &impls[i];
         if im.for_tok != 0 && !g.lost_impl(i) && !for_proj(g, im) {
@@ -867,13 +825,16 @@ fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl], threads: usize) -> V
         }
     };
     let deferred = std::cell::RefCell::new(vec![]);
-    let clash = each(
+    let mut clash = known;
+    clash.extend(each(
         g,
         fx,
-        threads,
         impls.len(),
         |fx, i, clash| {
             let im = &impls[i];
+            if is_known(im) {
+                return;
+            }
             let before = clash.len();
             let read = fx.reading(|fx| {
                 fx.lf = 0;
@@ -906,7 +867,7 @@ fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl], threads: usize) -> V
                 }
             }
         },
-    );
+    ));
     let twins = fx.alone(|fx| cands(g, fx, &clash)).unwrap_or_default();
     for i in deferred.into_inner() {
         link(i);
@@ -923,7 +884,12 @@ fn what_drops(g: &G) {
         *g.mayd.get_mut() = true;
     }
     if *g.dr && !g.base.dr {
-        let drop = TItem { def: mkdef(d::FN, g.traits[DROP as usize].f0), tr: DROP, next: 0, n: 0 };
+        let drop = TItem {
+            def: mkdef(d::FN, g.traits[DROP as usize].f0),
+            tr: DROP,
+            name: lex::s::FDROP,
+            n: 0,
+        };
         g.list_item(lex::s::FDROP, g.titems.push(drop));
     }
 }
@@ -1024,9 +990,7 @@ fn fields(g: &'static G, first_derived: usize) {
 }
 
 /// Lays all structs and enums out.
-fn layouts(g: &'static G, threads: usize, lib: bool) {
-    /// So many a thread takes at once.
-    const FEW: usize = 32;
+fn layouts(g: &'static G) {
     let (first, n) = (g.base.adts as usize, own_adts(g).len());
     // One with an opaque type in it that a fn defines is laid out when that is known.
     let waits = |i: usize, a: &Adt| {
@@ -1047,33 +1011,19 @@ fn layouts(g: &'static G, threads: usize, lib: bool) {
     // The bounds of such a type without parameters never hold.
     let vain =
         |a: &Adt| a.wh != 0 && a.np == 0 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| g.hasj(f.ty));
-    // Those of a library go to its file, so their order matters.
-    let threads = if lib { 1 } else { threads.min(n / 64 + 1) };
-    let results = par::map(
-        threads,
-        n.div_ceil(FEW),
-        |_| (),
-        |_, k| {
-            guard(|| {
-                for i in first + k * FEW..first + n.min((k + 1) * FEW) {
-                    let a = &g.adts[i];
-                    let lay = || {
-                        if waits(i, a) || vain(a) {
-                            return;
-                        }
-                        if a.np == 0 {
-                            laid(g, a.ty);
-                        } else if a.is_enum() {
-                            g.discs(i as u32);
-                        }
-                    };
-                    g.alone(|| placed(a.tok, lay));
-                }
-            })
-        },
-    );
-    for r in results {
-        r.unwrap_or_else(|e| std::panic::resume_unwind(Box::new(e)));
+    for i in first..first + n {
+        let a = &g.adts[i];
+        let lay = || {
+            if waits(i, a) || vain(a) {
+                return;
+            }
+            if a.np == 0 {
+                laid(g, a.ty);
+            } else if a.is_enum() {
+                g.discs(i as u32);
+            }
+        };
+        g.alone(|| placed(a.tok, lay));
     }
     if g.aliased.load(Relaxed) {
         g.unlaid(&g.later.lock().unwrap());
@@ -1087,8 +1037,8 @@ fn check_impls(g: &'static G, fx: &mut Fx, first_derived: usize, traits: bool) {
     if traits {
         for i in g.base.atys as usize..g.atys.len() {
             let x = &g.atys[i];
-            if x.hid != 0 && x.tr & OPAQUE == 0 && x.name != lex::s::IMPL {
-                fx.alone(|fx| default_types(g, fx, x.tr));
+            if x.hid != 0 && !x.of.is_opaque() && x.name != lex::s::IMPL {
+                fx.alone(|fx| default_types(g, fx, x.of.expect_trait()));
             }
         }
     }
@@ -1131,7 +1081,7 @@ fn check_types(g: &'static G, fx: &mut Fx, traits: bool) {
         for i in g.base.timpls as usize..g.timpls.len() {
             let im = &g.timpls[i];
             if im.nb != 0 {
-                g.alone(|| g.no_cycle(im));
+                g.alone(|| placed(im.tok, || g.no_cycle(im)));
             }
         }
     }
@@ -1152,18 +1102,22 @@ fn check_flat_bounds(g: &'static G, fx: &mut Fx) {
     let mut flats = std::mem::take(&mut *g.flats.lock().unwrap());
     flats.sort_by_key(|x| x.0);
     for (at, b) in flats {
-        fx.reset();
-        let args = fx.nz(b.args);
-        if g.holds(b.tr, args, 0) {
-            continue;
-        }
-        if b.tr & BIND != 0 {
-            let (x, t) = g.pair(b.args);
-            let of = g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x)));
-            fail(at, format!("type mismatch resolving `{of} == {}`", g.tyname(t)));
-        }
-        g.unmet(at, b.tr, args).raise();
+        fx.alone(|fx| placed(at, || check_flat_bound(g, fx, at, b)));
     }
+}
+
+fn check_flat_bound(g: &'static G, fx: &mut Fx, at: u32, b: Bound) {
+    fx.reset();
+    let args = fx.nz(b.args);
+    if g.holds(b.tr, args, 0) {
+        return;
+    }
+    if b.tr & BIND != 0 {
+        let (x, t) = g.pair(b.args);
+        let of = g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x)));
+        fail(at, format!("type mismatch resolving `{of} == {}`", g.tyname(t)));
+    }
+    g.unmet(at, b.tr, args).raise();
 }
 
 /// Evaluates the constants and statics, and checks them. `needs_std`: see `entry::check`.

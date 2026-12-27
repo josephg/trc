@@ -5,6 +5,7 @@
 use crate::fx::Fx;
 use crate::glob::{t, Ty, G, LOCAL};
 use crate::ir::{fold, op, ri, rk, Ref, ADDR, BIG, IMM, LOC, MEM, NOREF, TMP};
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 
 /// Such an operation: instruction `at`, written at token `q`, of `a` and `b`, which hold `x` and `y`; `a` is `NOREF` if
@@ -267,21 +268,21 @@ impl Fx<'_> {
 /// The operation that ends at `z` is of `vars` variables. Is it written without a call, whose result rustc does not
 /// know, and what they are set to as well? `right`: only the right operand matters.
 fn told(g: &G, z: u32, vars: usize, right: bool) -> bool {
-    let mut from = if g.tok(z) & 63 == k::RB {
+    let mut from = if g.tok(z).kind() == k::RB {
         crate::lint::open(g, z) + 1
     } else {
         crate::lint::begins(g, z)
     };
     let divides = |q: &u32| {
-        matches!(g.tok(*q) & 63, k::SLASH | k::PCT | k::SHL | k::SHR | k::DIVEQ | k::REMEQ | k::SHLEQ | k::SHREQ)
+        matches!(g.tok(*q).kind(), k::SLASH | k::PCT | k::SHL | k::SHR | k::DIVEQ | k::REMEQ | k::SHLEQ | k::SHREQ)
     };
     if right {
         from = (from..z).rev().find(divides).map_or(from, |q| q + 1);
     }
-    if (from..z).any(|q| g.tok(q + 1) & 63 == k::LP && matches!(g.tok(q) & 63, k::IDENT | k::GT | k::BANG)) {
+    if (from..z).any(|q| g.tok(q + 1).kind() == k::LP && matches!(g.tok(q).kind(), k::IDENT | k::GT | k::BANG)) {
         return false;
     }
-    let mut names: Vec<u32> = (from..=z).map(|q| g.tok(q)).filter(|t| t & 63 == k::IDENT).collect();
+    let mut names: Vec<u32> = (from..=z).map(|q| g.tok(q)).filter(|t| t.kind() == k::IDENT).collect();
     names.sort_unstable();
     names.dedup();
     let mut found = 0;
@@ -299,7 +300,7 @@ fn declared(g: &G, mut q: u32, n: u32) -> Option<u32> {
     loop {
         q -= 1;
         let t = g.tok(q);
-        if t == kw(s::FN) || matches!(t & 63, k::EOF | k::GAP) {
+        if t == kw(s::FN) || matches!(t.kind(), k::EOF) {
             return None;
         }
         if t == n && (g.tok(q - 1) == kw(s::LET) || g.tok(q - 1) == kw(s::MUT) && g.tok(q - 2) == kw(s::LET)) {
@@ -312,11 +313,11 @@ fn calls(g: &G, mut q: u32) -> bool {
     let mut depth = 0;
     loop {
         let t = g.tok(q);
-        match t & 63 {
+        match t.kind() {
             k::LP | k::LB | k::LC => {
                 let before = g.tok(q - 1);
-                if t & 63 == k::LP && matches!(before & 63, k::IDENT | k::GT | k::RP)
-                    || before == k::BANG && g.tok(q - 2) >> 6 != s::CFG
+                if t.kind() == k::LP && matches!(before.kind(), k::IDENT | k::GT | k::RP)
+                    || before == k::BANG && g.tok(q - 2).payload() != s::CFG
                 {
                     return true;
                 }
@@ -329,7 +330,7 @@ fn calls(g: &G, mut q: u32) -> bool {
                 depth -= 1;
             }
             k::SEMI if depth == 0 => return false,
-            k::EOF | k::GAP => return true,
+            k::EOF => return true,
             _ => {}
         }
         q += 1;

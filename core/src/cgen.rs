@@ -96,22 +96,22 @@ impl Fx<'_> {
             return None;
         }
         let t = self.g.tok(q);
-        match t & 63 {
+        match t.kind() {
             // `{ { N } }` is an operation with one.
-            k::LC if self.g.tok(q + 1) & 63 == k::LC => None,
-            k::NTO => self.bare(q + 1).filter(|r| r.2 == q + (t >> 6)).map(|r| (r.0, r.1, r.2 + 1)),
+            k::LC if self.g.tok(q + 1).kind() == k::LC => None,
+            k::NTO => self.bare(q + 1).filter(|r| r.2 == q + t.payload()).map(|r| (r.0, r.1, r.2 + 1)),
             k::LC => {
-                let end = q + (t >> 6);
+                let end = q + t.payload();
                 let q = self.nothing(q + 1, end);
                 self.bare(q)
                     .filter(|r| self.nothing(r.2, end) == end)
                     .map(|r| (r.0, r.1, end + 1))
             }
-            k::IDENT => self.cpar(t >> 6).map(|(a, b)| (a, b, q + 1)),
+            k::IDENT => self.cpar(t.payload()).map(|(a, b)| (a, b, q + 1)),
             // A macro may give the parameter.
             k::MACID => {
                 let (s, e, after) = self.expand_early(q);
-                if s == e || self.g.tok(s) & 63 == k::LC && self.g.tok(q - 1) & 63 == k::LC {
+                if s == e || self.g.tok(s).kind() == k::LC && self.g.tok(q - 1).kind() == k::LC {
                     return None;
                 }
                 self.bare(s).filter(|r| r.2 == e).map(|r| (r.0, r.1, after))
@@ -132,7 +132,7 @@ impl Fx<'_> {
     }
     /// The position behind the calls at `q..end` that make nothing.
     fn nothing(&mut self, mut q: u32, end: u32) -> u32 {
-        while q < end && self.g.tok(q) & 63 == k::MACID {
+        while q < end && self.g.tok(q).kind() == k::MACID {
             let (s, e, after) = self.expand_early(q);
             if self.nothing(s, e) != e {
                 break;
@@ -147,7 +147,7 @@ impl Fx<'_> {
     pub(super) fn cpar_ty(&mut self, q: u32) -> Ty {
         if self.cparq.contains(&q) {
             self.cparq.clear();
-            fail(q, format!("cycle detected when computing the type of `{}`", self.g.name(self.g.tok(q) >> 6)));
+            fail(q, format!("cycle detected when computing the type of `{}`", self.g.name(self.g.tok(q).payload())));
         }
         self.cparq.push(q);
         let p = std::mem::replace(&mut self.p, q + 1);
@@ -334,7 +334,7 @@ impl Fx<'_> {
         M >> (t & 63) & 1 != 0
             || t == kw(s::TRUE)
             || t == kw(s::FALSE)
-            || t & 63 == k::NTO && matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK)
+            || t.kind() == k::NTO && matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK)
     }
     /// The type that is argument `i` of `of`, as far as that is known: an item whose parameters have types.
     fn carg_ty(&mut self, of: Def, i: usize) -> Ty {
@@ -379,8 +379,8 @@ impl Fx<'_> {
         if self.nolazy {
             self.deferred = true;
             self.eat(k::MINUS);
-            self.p += if matches!(self.t() & 63, k::LC | k::NTO) {
-                self.t() >> 6
+            self.p += if matches!(self.t().kind(), k::LC | k::NTO) {
+                self.t().payload()
             } else {
                 0
             } + 1;
@@ -396,7 +396,7 @@ impl Fx<'_> {
     pub(super) fn carg_expr(&mut self, of: Def, i: usize) -> Ty {
         self.cargs = true;
         if let Some((ty, _, end)) = self.bare(self.p) {
-            if matches!(self.g.tok(end) & 63, k::COMMA | k::RP) {
+            if matches!(self.g.tok(end).kind(), k::COMMA | k::RP) {
                 self.p = end;
                 return ty;
             }
@@ -446,6 +446,7 @@ impl Fx<'_> {
         let inner = std::mem::replace(&mut self.inner, true);
         // In a borrowed constant a length is still a constant of its own: what fails there is an error.
         let prom = std::mem::replace(&mut self.prom, false);
+        let repeats = std::mem::take(&mut self.repeats);
         // Neither parameters nor variables may be used.
         let psc = std::mem::take(&mut self.psc);
         // What a path around it has so far.
@@ -465,7 +466,8 @@ impl Fx<'_> {
             l.block = block;
         }
         let ty = self.norm(e.ty(), false);
-        if (p..self.p).any(|q| self.g.tok(q) & 63 == k::LIFE || self.g.tok(q) == kw(s::SELFTY)) {
+        let names_generic = |q: u32| self.g.tok(q).kind() == k::LIFE || self.g.tok(q) == kw(s::SELFTY);
+        if !repeats && (p..self.p).any(names_generic) {
             self.no_generics(p);
         }
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
@@ -539,18 +541,18 @@ impl Fx<'_> {
         let l = q + 1..self.p;
         let names = l.clone().any(|i| {
             let t = self.g.tok(i);
-            t & 63 == k::IDENT && self.psc.iter().any(|x| x.0 == t >> 6)
+            t.kind() == k::IDENT && self.psc.iter().any(|x| x.0 == t.payload())
         });
         if l.clone().any(|i| {
             let t = self.g.tok(i);
-            matches!(t & 63, k::MACID | k::NTO)
+            matches!(t.kind(), k::MACID | k::NTO)
                 || names && (matches!(t, k::OR | k::OROR) || own.iter().any(|x| t == kw(*x)))
         }) {
             return;
         }
         for i in l {
             let t = self.g.tok(i);
-            if t & 63 != k::IDENT || !self.psc.iter().any(|x| x.0 == t >> 6) || i == q + 1 && i + 1 == self.p {
+            if t.kind() != k::IDENT || !self.psc.iter().any(|x| x.0 == t.payload()) || i == q + 1 && i + 1 == self.p {
                 continue;
             }
             // Not a field, a segment of a path or the name of an argument.
@@ -574,7 +576,7 @@ impl Fx<'_> {
         let of = self.sh(of);
         let fits = match self.t() {
             t if t == kw(s::TRUE) || t == kw(s::FALSE) => of == t::BOOL,
-            t => match t & 63 {
+            t => match t.kind() {
                 k::INT | k::INTBIG => is_int(of),
                 k::CHAR => of == t::CHAR,
                 k::BYTE => of == t::U8,
@@ -593,7 +595,10 @@ impl Fx<'_> {
             fail(q, format!("cannot apply unary operator `-` to type `{}`", self.tn(of)));
         }
         // What it is, and whether it fits, is seen by reading it.
-        if matches!(self.t() & 63, k::INT | k::INTBIG | k::IDENT) && of & LOCAL == 0 && !self.of_lib() && self.g.own(q)
+        if matches!(self.t().kind(), k::INT | k::INTBIG | k::IDENT)
+            && of & LOCAL == 0
+            && !self.of_lib()
+            && self.g.own(q)
         {
             let end = std::mem::replace(&mut self.p, q);
             self.const_num(of, true);
@@ -620,9 +625,9 @@ impl Fx<'_> {
         }
         for q in p..self.p {
             let t = g.tok(q);
-            if t & 63 == k::LIFE
-                && t >> 6 != s::STATIC
-                && t >> 6 != s::UNDERSCORE
+            if t.kind() == k::LIFE
+                && t.payload() != s::STATIC
+                && t.payload() != s::UNDERSCORE
                 && g.tok(q + 1) != k::COLON
                 && !matches!(g.tok(q - 1), t if t == kw(s::BREAK) || t == kw(s::CONTINUE))
             {
@@ -636,7 +641,7 @@ impl Fx<'_> {
                 let open = || {
                     let default_of = (1..p)
                         .rev()
-                        .take_while(|q| g.tok(*q) & 63 != k::SEMI)
+                        .take_while(|q| g.tok(*q).kind() != k::SEMI)
                         .find(|q| g.tok(*q) == kw(s::CONST));
                     let of_generic = |q: u32| matches!(g.tok(q - 1), k::LT | k::COMMA);
                     if g.tok(p - 1) == k::EQ && default_of.is_some_and(of_generic) {
@@ -648,7 +653,7 @@ impl Fx<'_> {
                 };
                 let e = crate::attrform::around(g, p);
                 let mut a = e;
-                while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) {
+                while a > 1 && !matches!(g.tok(a - 1).kind(), k::LC | k::RC | k::SEMI | k::EOF | k::RB) {
                     a -= 1;
                 }
                 // The type alone: a trait before it may have lifetimes that it does not.
@@ -658,7 +663,7 @@ impl Fx<'_> {
                 if a >= e {
                     // The `Self` of a trait is a parameter of it.
                     let mut a = e;
-                    while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF) {
+                    while a > 1 && !matches!(g.tok(a - 1).kind(), k::LC | k::RC | k::SEMI | k::EOF) {
                         a -= 1;
                     }
                     if (a..e).any(|i| g.tok(i) == kw(s::TRAIT)) {
@@ -667,7 +672,7 @@ impl Fx<'_> {
                     open();
                     // Of a type, whose own parameters count.
                     let mut a = e;
-                    while a > 1 && !matches!(g.tok(a - 1) & 63, k::LC | k::RC | k::SEMI | k::EOF | k::RB) {
+                    while a > 1 && !matches!(g.tok(a - 1).kind(), k::LC | k::RC | k::SEMI | k::EOF | k::RB) {
                         a -= 1;
                     }
                     if let Some(i) = (a..e).find(|i| g.tok(*i) == k::LT) {
@@ -687,7 +692,7 @@ impl Fx<'_> {
                 if let Some(i) = (a..to).find(|i| g.tok(*i) == kw(s::FOR) && g.tok(*i + 1) != k::LT) {
                     a = i + 1;
                 }
-                if (a..to).any(|i| g.tok(i) & 63 == k::LIFE && g.tok(i) >> 6 != s::STATIC) {
+                if (a..to).any(|i| g.tok(i).kind() == k::LIFE && g.tok(i).payload() != s::STATIC) {
                     fail(q, "generic `Self` types are currently not permitted in anonymous constants");
                 }
             }
@@ -697,19 +702,19 @@ impl Fx<'_> {
     #[cold]
     fn shut_hole(&self) -> bool {
         let mut q = self.p;
-        while self.g.tok(q) & 63 == k::LP {
+        while self.g.tok(q).kind() == k::LP {
             q += 1;
         }
-        self.g.tok(q) == kw(s::UNDERSCORE) && self.g.tok(q + 1) & 63 == k::RP
+        self.g.tok(q) == kw(s::UNDERSCORE) && self.g.tok(q + 1).kind() == k::RP
     }
     pub fn const_usize(&mut self) -> u32 {
         let t = self.t();
-        if t & 63 == k::INT && self.peek(1) == k::RB {
+        if t.kind() == k::INT && self.peek(1) == k::RB {
             self.p += 1;
-            return t >> 6;
+            return t.payload();
         }
         if let Some((n, ty, end)) = self.bare(self.p) {
-            if self.g.tok(end) & 63 == k::RB {
+            if self.g.tok(end).kind() == k::RB {
                 if ty != t::USIZE && ty != ANYT {
                     self.param_of_other_type(self.p, n, t::USIZE);
                 }
@@ -718,15 +723,15 @@ impl Fx<'_> {
             }
             self.err("generic parameters may not be used in const operations");
         }
-        if self.holes && self.inbody && (t == kw(s::UNDERSCORE) || t & 63 == k::LP && self.shut_hole()) {
-            self.p += 1 + if t & 63 == k::LP { t >> 6 } else { 0 };
+        if self.holes && self.inbody && (t == kw(s::UNDERSCORE) || t.kind() == k::LP && self.shut_hole()) {
+            self.p += 1 + if t.kind() == k::LP { t.payload() } else { 0 };
             return LEN | self.newvar(false);
         }
         if self.nolazy {
             self.deferred = true;
-            while self.t() & 63 != k::RB {
-                if matches!(self.t() & 63, k::LP | k::LB | k::LC) {
-                    self.p += self.t() >> 6;
+            while self.t().kind() != k::RB {
+                if matches!(self.t().kind(), k::LP | k::LB | k::LC) {
+                    self.p += self.t().payload();
                 }
                 self.p += 1;
             }

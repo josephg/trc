@@ -328,18 +328,19 @@ impl G {
         // Those of the trait come first, and then as one tuple those of the fn itself.
         let x = &self.atys[it as usize];
         if x.np == 0 {
-            return self.trargs(x.tr, &a).to_vec();
+            return self.trargs(x.of.expect_trait(), &a).to_vec();
         }
         let l = self.tuple_of(a);
-        [self.trargs(x.tr, &l[0]), &list(l[1])].concat()
+        [self.trargs(x.of.expect_trait(), &l[0]), &list(l[1])].concat()
     }
     /// The fn in whose result the `impl Trait` numbered `it` is.
     pub fn fn_that_hides(&self, it: u32) -> Option<u32> {
         let x = &self.atys[it as usize];
-        if self.opaque(it) {
-            return Some(x.tr & !OPAQUE);
-        }
-        let t = &self.traits[x.tr as usize];
+        let t = match x.of.get() {
+            Giver::Fn(f) => return Some(f),
+            Giver::Alias => return None,
+            Giver::Trait(tr) => &self.traits[tr as usize],
+        };
         (t.f0..t.f0 + t.nf)
             .filter(|i| self.fns[*i as usize].sig < x.tok)
             .max_by_key(|i| self.fns[*i as usize].sig)
@@ -352,7 +353,7 @@ impl G {
         if self.atys[it as usize].np != 0 && !self.is_hidden(it) {
             return 0;
         }
-        let l = self.trargs(self.atys[it as usize].tr, &a);
+        let l = self.trargs(self.trait_of(it), &a);
         let holds = l[0] & BASE < LOCAL
             && match (self.deref(l[0]), self.tys[(l[0] & BASE) as usize]) {
                 (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
@@ -392,7 +393,7 @@ impl G {
         if self.is_hidden(it) {
             return 0;
         }
-        self.lifes_of(self.traits[self.atys[it as usize].tr as usize].lt).len() as u32
+        self.lifes_of(self.traits[self.trait_of(it) as usize].lt).len() as u32
     }
     /// Where the `<` of its list is, or 0: `AType::gt` tells only of one with types in it.
     pub fn own_life_list(&self, it: u32) -> u32 {
@@ -746,12 +747,12 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn slot_ref(&mut self, named: bool) {
         let r = self.slot(if named {
-            self.g.tok(self.p - 1) >> 6
+            self.g.tok(self.p - 1).payload()
         } else {
             s::UNDERSCORE
         });
         let mut q = self.p + (self.t() == kw(s::MUT)) as u32;
-        while self.g.tok(q) & 63 == k::LP {
+        while self.g.tok(q).kind() == k::LP {
             q += 1;
         }
         self.slo.near = r.map(|(k, i)| (q, k, i));
@@ -759,7 +760,7 @@ impl<'g> Fx<'g> {
     /// `+ 'a` of an object: before the cursor.
     #[cold]
     pub(super) fn slot_bound(&mut self) {
-        let name = self.g.tok(self.p - 1) >> 6;
+        let name = self.g.tok(self.p - 1).payload();
         let r = self.bound_by(name);
         if self.slo.rec.is_some() {
             self.record_bound(r, name);
@@ -912,7 +913,7 @@ impl<'g> Fx<'g> {
     fn read_sig(&mut self, fun: &Func) -> Option<Ty> {
         let g = self.g;
         (self.p, self.module, self.self_ty) = (fun.sig, fun.module, fun.self_ty);
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         // Those that stand for parameters would have to be made again.
         if (self.p..end).any(|q| g.tok(q) == kw(s::IMPL)) {
             return None;
@@ -921,8 +922,8 @@ impl<'g> Fx<'g> {
         if fun.igt | fun.gt != 0 || tr {
             self.generics(fun.igt, fun.gt, tr);
         }
-        if fun.igt | fun.gt | fun.tr != 0 {
-            self.scope_item(fun.tr);
+        if fun.igt | fun.gt != 0 || !fun.home.is_own() {
+            self.scope_item(fun.home);
             (self.kb, self.pl) = ((fun.b0, fun.nb as u32), fun.gt);
         }
         self.wh = fun.sig;
@@ -949,10 +950,14 @@ impl<'g> Fx<'g> {
             let q = self.p;
             if n == 0 && fun.has_self {
                 let amp = self.eat(k::AND);
-                let named = amp && self.t() & 63 == k::LIFE;
+                let named = amp && self.t().kind() == k::LIFE;
                 self.p += named as u32;
                 if amp {
-                    own = self.slot(if named { g.tok(self.p - 1) >> 6 } else { s::UNDERSCORE });
+                    own = self.slot(if named {
+                        g.tok(self.p - 1).payload()
+                    } else {
+                        s::UNDERSCORE
+                    });
                 }
                 self.eat(kw(s::MUT));
                 if !self.eat(kw(s::SELF)) {

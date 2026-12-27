@@ -321,6 +321,22 @@ impl Fx<'_> {
             _ => "_".into(),
         }
     }
+    /// The `;` that keeps the block that has just ended from giving a `want`.
+    fn given_up_for(&self, want: Ty, is: Ty) -> Option<u32> {
+        if is != t::UNIT {
+            return None;
+        }
+        let ends_here = |x: &&(u32, Ty)| x.0 + 1 == self.p || x.0 + 2 == self.p;
+        let (semicolon, ty) = *self.given_up.iter().rev().find(ends_here)?;
+        let ty = self.norm(ty, false);
+        let fits = ty == want
+            || match self.lk(ty) {
+                Lt::IntVar => is_int(want),
+                Lt::FloatVar => is_float(want),
+                _ => false,
+            };
+        fits.then_some(semicolon)
+    }
     /// The error of a value at `at` that is an `is` and should be a `want`.
     #[cold]
     pub(super) fn unlike(&self, at: u32, want: Ty, is: Ty) -> CompileError {
@@ -328,6 +344,10 @@ impl Fx<'_> {
         let e = CompileError::new(at, "mismatched types")
             .label(self.mismatch_label(want, is))
             .wanting(self.tn(want));
+        let e = match self.given_up_for(want, is) {
+            Some(semicolon) => e.beside(semicolon, Extent::Token, "help: remove this semicolon to return this value"),
+            None => e,
+        };
         let below_same =
             matches!((self.outline(want), self.outline(is)), (Shape::Ref(a, _), Shape::Ref(b, _)) if a == b);
         if self.is_simple(want) && self.is_simple(is) && !below_same {

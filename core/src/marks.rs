@@ -3,6 +3,7 @@
 use crate::codes::ByText;
 use crate::fail::Remark;
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::spans;
 
@@ -138,17 +139,17 @@ fn behind_meta(text: &[u8], mut at: usize) -> usize {
     at
 }
 
-/// Does `a` or `b` of `for _ in a..b {` begin at `q`? The `{` belongs to neither then.
-fn is_looped_over(g: &G, q: u32) -> bool {
+/// Does `a` or `b` of `for _ in a..b {` or `if a == b {` begin at `q`? The `{` belongs to neither then.
+fn is_before_block(g: &G, q: u32) -> bool {
     let ends =
-        |t: u32| t & 63 == k::KW || crate::mac::opens(t) || matches!(t & 63, k::SEMI | k::RC | k::COMMA | k::EOF);
+        |t: u32| t.kind() == k::KW || crate::mac::opens(t) || matches!(t.kind(), k::SEMI | k::RC | k::COMMA | k::EOF);
     let first = (q.saturating_sub(12)..q).rev().find(|p| ends(g.tok(*p)));
-    first.is_some_and(|p| g.tok(p) == kw(s::IN))
+    first.is_some_and(|p| [s::IN, s::IF, s::WHILE, s::MATCH].iter().any(|word| g.tok(p) == kw(*word)))
 }
 
 /// The token behind it.
 pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
-    if matches!(extent, Extent::Expr | Extent::Thing) && is_looped_over(g, q) {
+    if matches!(extent, Extent::Expr | Extent::Thing) && is_before_block(g, q) {
         return behind(g, q, Extent::Scrutinee, msg);
     }
     match extent {
@@ -175,14 +176,14 @@ pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
         Extent::Definition => behind_definition(g, q),
         Extent::Import => {
             let mut p = q + 1;
-            while g.tok(p) == k::PATH && matches!(g.tok(p + 1) & 63, k::IDENT | k::KW | k::STAR | k::MACID) {
+            while g.tok(p) == k::PATH && matches!(g.tok(p + 1).kind(), k::IDENT | k::KW | k::STAR | k::MACID) {
                 p += 2;
             }
             p + if g.tok(p) == kw(s::AS) { 2 } else { 0 }
         }
         Extent::Closure => {
             let mut p = q;
-            while g.tok(p) & 63 == k::KW {
+            while g.tok(p).kind() == k::KW {
                 p += 1;
             }
             if g.tok(p) == k::OR {
@@ -195,7 +196,7 @@ pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
         }
         Extent::Parameter => {
             let mut p = q;
-            while !matches!(g.tok(p) & 63, k::COMMA | k::RP) {
+            while !matches!(g.tok(p).kind(), k::COMMA | k::RP) {
                 p = if g.tok(p) == k::LT {
                     g.skip_angles(p)
                 } else {
@@ -206,7 +207,7 @@ pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
         }
         Extent::Scrutinee => {
             let mut p = g.behind_tree(q);
-            let ends = |t: u32| matches!(t & 63, k::LC | k::SEMI | k::ANDAND | k::EOF | k::GAP) || t == kw(s::ELSE);
+            let ends = |t: u32| matches!(t.kind(), k::LC | k::SEMI | k::ANDAND | k::EOF) || t == kw(s::ELSE);
             while !ends(g.tok(p)) {
                 p = g.behind_tree(p);
             }
@@ -242,8 +243,8 @@ fn behind_named(g: &G, q: u32, msg: &str) -> u32 {
 fn behind_thing(g: &G, q: u32) -> u32 {
     let before = g.tok(q - 1);
     let words = [s::AS, s::FOR, s::IMPL, s::DYN];
-    let of_type = matches!(before & 63, k::COLON | k::LT | k::ARROW) || words.iter().any(|word| before == kw(*word));
-    if before == k::DOT || crate::fx::prec(g.tok(q) & 63) != 0 && spans::ends_operand(before) {
+    let of_type = matches!(before.kind(), k::COLON | k::LT | k::ARROW) || words.iter().any(|word| before == kw(*word));
+    if before == k::DOT || crate::fx::prec(g.tok(q).kind()) != 0 && spans::ends_operand(before) {
         q + 1
     } else if of_type {
         g.skip_ty(q)
@@ -261,10 +262,10 @@ fn behind_place(g: &G, mut q: u32) -> u32 {
     }
     q = g.behind_tree(q);
     loop {
-        let field = g.tok(q) == k::DOT && !matches!(g.tok(q + 2) & 63, k::LP | k::PATH);
+        let field = g.tok(q) == k::DOT && !matches!(g.tok(q + 2).kind(), k::LP | k::PATH);
         if field {
             q += 2;
-        } else if g.tok(q) & 63 == k::LB {
+        } else if g.tok(q).kind() == k::LB {
             q = g.behind_tree(q);
         } else {
             return q;
@@ -274,7 +275,7 @@ fn behind_place(g: &G, mut q: u32) -> u32 {
 
 fn behind_definition(g: &G, q: u32) -> u32 {
     let mut p = q;
-    while g.tok(p) == kw(s::PUB) || g.tok(p) & 63 == k::LP {
+    while g.tok(p) == kw(s::PUB) || g.tok(p).kind() == k::LP {
         p = g.behind_tree(p);
     }
     let is = |words: &[u32]| words.iter().any(|word| g.tok(p) == kw(*word));
@@ -285,7 +286,7 @@ fn behind_definition(g: &G, q: u32) -> u32 {
         return behind_name(g, p);
     }
     if is(&[s::CONST, s::STATIC, s::TYPE]) && g.tok(p + 1) != kw(s::FN) {
-        while !matches!(g.tok(p) & 63, k::EQ | k::LC | k::SEMI | k::EOF | k::GAP) {
+        while !matches!(g.tok(p).kind(), k::EQ | k::LC | k::SEMI | k::EOF) {
             p = if g.tok(p) == k::LT {
                 g.skip_angles(p)
             } else {
@@ -298,14 +299,14 @@ fn behind_definition(g: &G, q: u32) -> u32 {
 }
 
 fn behind_head(g: &G, mut q: u32) -> u32 {
-    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF | k::GAP) && g.tok(q) != kw(s::WHERE) {
+    while !matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) && g.tok(q) != kw(s::WHERE) {
         q = g.behind_tree(q);
     }
     q
 }
 
 fn behind_name(g: &G, mut q: u32) -> u32 {
-    while g.tok(q) & 63 == k::KW || g.tok(q) & 63 == k::STR || g.tok(q) & 63 == k::LP {
+    while g.tok(q).kind() == k::KW || g.tok(q).kind() == k::STR || g.tok(q).kind() == k::LP {
         q = g.behind_tree(q);
     }
     if g.tok(q + 1) == k::LT {

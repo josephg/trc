@@ -36,7 +36,7 @@ impl Fx<'_> {
     pub(super) fn promoted(&mut self, want: Ty) -> E {
         self.bhd = 1;
         let e = if !self.whole
-            && matches!(self.t() & 63, k::INT | k::CHAR | k::BYTE)
+            && matches!(self.t().kind(), k::INT | k::CHAR | k::BYTE)
             && !matches!(self.peek(1), k::DOT | k::LB)
         {
             self.unary::<false>(want, ND)
@@ -130,27 +130,29 @@ impl Fx<'_> {
         let g = self.g;
         // Most have a variable in them. What is behind them is far away.
         let t = g.tok(q + 1);
-        if t & 63 == k::IDENT && self.scope.get((t >> 6) as usize).is_some_and(|v| *v != 0) && g.tok(q + 2) != k::PATH
+        if t.kind() == k::IDENT
+            && self.scope.get(t.payload() as usize).is_some_and(|v| *v != 0)
+            && g.tok(q + 2) != k::PATH
             || t == kw(s::SELF) && g.tok(q + 2) != k::PATH
             || self.cmode
         {
             return None;
         }
-        let e = q + (g.tok(q) >> 6) + 1;
+        let e = q + g.tok(q).payload() + 1;
         // What is written to is no constant.
-        if g.tok(e) & 63 == k::LB && g.tok(e + (g.tok(e) >> 6) + 1).wrapping_sub(k::EQ) <= k::OREQ - k::EQ {
+        if g.tok(e).kind() == k::LB && g.tok(e + g.tok(e).payload() + 1).wrapping_sub(k::EQ) <= k::OREQ - k::EQ {
             return None;
         }
         // `&*Align([1, 2])`: `deref` borrows the operand, and nobody can write to it as nothing follows.
-        if self.lent_star == self.p && !matches!(g.tok(e) & 63, k::DOT | k::LB | k::LP) {
+        if self.lent_star == self.p && !matches!(g.tok(e).kind(), k::DOT | k::LB | k::LP) {
             let held = self.held_prim();
             if held.is_some() {
                 self.lent_star = NONE;
             }
             return held;
         }
-        if matches!(g.tok(e) & 63, k::DOT | k::LB)
-            && (g.tok(e) & 63 != k::DOT || matches!(g.tok(e + 2) & 63, k::LP | k::PATH | k::DOT))
+        if matches!(g.tok(e).kind(), k::DOT | k::LB)
+            && (g.tok(e).kind() != k::DOT || matches!(g.tok(e + 2).kind(), k::LP | k::PATH | k::DOT))
             && self.mutp != self.p
         {
             self.held_prim()
@@ -209,7 +211,7 @@ impl Fx<'_> {
     }
     #[inline]
     pub(super) fn held_path(&mut self, tk: u32, d: &mut (Def, Def)) -> Option<E> {
-        match self.t() & 63 {
+        match self.t().kind() {
             k::DOT if dk(d.1) == d::CONST => self.held_path1(tk, d, false),
             k::LP if matches!(dk(d.1), d::CTOR | d::VARIANT) => self.held_path1(tk, d, true),
             k::LC if !self.nostruct => self.held_path1(tk, d, true),
@@ -220,7 +222,7 @@ impl Fx<'_> {
     pub(super) fn held_all(&mut self, t: u32) -> Option<E> {
         if self.cmode
             || !matches!(
-                self.t() & 63,
+                self.t().kind(),
                 k::INT
                     ..=k::BSTR
                         | k::LP
@@ -236,14 +238,14 @@ impl Fx<'_> {
                         | k::PATH
                         | k::SHL
             )
-            || self.t() & 63 == k::IDENT
-                && self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0)
+            || self.t().kind() == k::IDENT
+                && self.scope.get(self.t().payload() as usize).is_some_and(|v| *v != 0)
                 && self.peek(1) != k::PATH
         {
             return None;
         }
         let p = self.p;
-        let ends = |s: &Self, q: &u32| s.g.tok(*q) & 63 == t || t == k::SEMI && s.g.tok(*q) == kw(s::ELSE);
+        let ends = |s: &Self, q: &u32| s.g.tok(*q).kind() == t || t == k::SEMI && s.g.tok(*q) == kw(s::ELSE);
         self.unsure = false;
         let one = self.ahead(|s| s.prom_unary(p));
         let end = match one {
@@ -253,7 +255,7 @@ impl Fx<'_> {
         self.p = p;
         let q = end.filter(|q| ends(self, q))?;
         if t == k::LC && self.g.tok(p - 1) == kw(s::MATCH) {
-            if !self.refs(q + 1, q + (self.g.tok(q) >> 6)) {
+            if !self.refs(q + 1, q + self.g.tok(q).payload()) {
                 return None;
             }
         }
@@ -350,9 +352,9 @@ impl Fx<'_> {
     /// May the operand of `&` at the cursor be promoted?
     #[inline]
     pub(super) fn promotable(&mut self) -> bool {
-        match self.t() & 63 {
+        match self.t().kind() {
             k::IDENT | k::KW
-                if self.scope.get((self.t() >> 6) as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH =>
+                if self.scope.get(self.t().payload() as usize).is_some_and(|v| *v != 0) && self.peek(1) != k::PATH =>
             {
                 false
             }
@@ -388,13 +390,13 @@ impl Fx<'_> {
     fn in_const(&mut self, mut q: u32) -> bool {
         let g = self.g;
         let mut open = 0;
-        while matches!(g.tok(q) & 63, k::LP | k::NTO) {
+        while matches!(g.tok(q).kind(), k::LP | k::NTO) {
             (q, open) = (q + 1, open + 1);
         }
         let end = self.tl.consts.iter().rev().find(|c| c.0 == q).map(|c| c.1);
         q = match end {
             Some(end) => end,
-            None if open > 0 && g.tok(q) & 63 == k::LB => {
+            None if open > 0 && g.tok(q).kind() == k::LB => {
                 let p = self.p;
                 self.unsure = false;
                 let r = self.ahead(|s| s.prom_primary(q));
@@ -406,15 +408,17 @@ impl Fx<'_> {
             None => return false,
         };
         loop {
-            q = match g.tok(q) & 63 {
+            q = match g.tok(q).kind() {
                 k::RP | k::NTC if open > 0 => {
                     open -= 1;
                     q + 1
                 }
                 // A method makes something else.
-                k::DOT if matches!(g.tok(q + 2) & 63, k::LP | k::PATH) || g.tok(q + 1) == kw(s::AWAIT) => return false,
+                k::DOT if matches!(g.tok(q + 2).kind(), k::LP | k::PATH) || g.tok(q + 1) == kw(s::AWAIT) => {
+                    return false
+                }
                 k::DOT => q + 2,
-                k::LB => q + (g.tok(q) >> 6) + 1,
+                k::LB => q + g.tok(q).payload() + 1,
                 k::LP => return false,
                 _ => return open == 0,
             };
@@ -440,12 +444,12 @@ impl Fx<'_> {
     /// The same; `None` if it is not known.
     pub(super) fn lasts_or_not(&mut self, q: u32, m: bool) -> Option<bool> {
         let t = self.g.tok(q);
-        if t & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.in_const(q) {
+        if t.kind() == k::LB && self.g.tok(q + 1).kind() == k::RB || !m && self.in_const(q) {
             return Some(true);
         }
         // An own `Deref` lends what it is called on: `(*CONST).f()`, `&*Tuple(&CONST)`.
         let (mut inner, mut groups) = (q, 0);
-        while matches!(self.g.tok(inner) & 63, k::LP | k::NTO) {
+        while matches!(self.g.tok(inner).kind(), k::LP | k::NTO) {
             (inner, groups) = (inner + 1, groups + 1);
         }
         if self.g.tok(inner) == k::STAR && !m {
@@ -454,14 +458,14 @@ impl Fx<'_> {
         let p = self.p;
         self.unsure = false;
         // `[x; 0]` has nothing in it either, whatever `x` is.
-        let signs = matches!(t & 63, k::MINUS | k::BANG | k::AND | k::ANDAND);
+        let signs = matches!(t.kind(), k::MINUS | k::BANG | k::AND | k::ANDAND);
         let end = if m {
             None
         } else {
             self.ahead(|s| if signs { s.prom_unary(q) } else { s.prom_primary(q) })
         };
         let r = end.is_some_and(|end| !self.called_behind(end, p))
-            || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
+            || t.kind() == k::LB && self.prom_len(q, q + t.payload() + 1) == Some(0);
         self.p = p;
         // The next `&` would take it for its own.
         let unsure = std::mem::take(&mut self.unsure);
@@ -476,7 +480,8 @@ impl Fx<'_> {
         self.p = p;
         let unsure = std::mem::take(&mut self.unsure);
         let lasts = end.is_some_and(|end| {
-            (end..end + groups).all(|q| matches!(g.tok(q) & 63, k::RP | k::NTC)) && !self.called_behind(end + groups, p)
+            (end..end + groups).all(|q| matches!(g.tok(q).kind(), k::RP | k::NTC))
+                && !self.called_behind(end + groups, p)
         });
         // A constant with a value that `prom_unary` knows nothing of.
         let lasts = lasts || self.in_const(q);
@@ -487,13 +492,13 @@ impl Fx<'_> {
     fn called_behind(&self, mut q: u32, p: u32) -> bool {
         let g = self.g;
         while q < p {
-            q = match g.tok(q) & 63 {
-                k::DOT if g.tok(q + 1) & 63 == k::IDENT && matches!(g.tok(q + 2) & 63, k::LP | k::PATH) => {
+            q = match g.tok(q).kind() {
+                k::DOT if g.tok(q + 1).kind() == k::IDENT && matches!(g.tok(q + 2).kind(), k::LP | k::PATH) => {
                     let own = q + 2 == p || g.tok(q + 2) == k::PATH && g.skip_angles(q + 3) == p;
                     return !own;
                 }
                 k::DOT => q + 2,
-                k::LB => q + (g.tok(q) >> 6) + 1,
+                k::LB => q + g.tok(q).payload() + 1,
                 k::LP => return true,
                 _ => return false,
             };
@@ -537,7 +542,7 @@ impl Fx<'_> {
         let Some(mut e) = end.filter(|_| !self.unsure || plain(self)) else {
             return false;
         };
-        while g.tok(e) == k::DOT && !matches!(g.tok(e + 2) & 63, k::LP | k::PATH) {
+        while g.tok(e) == k::DOT && !matches!(g.tok(e + 2).kind(), k::LP | k::PATH) {
             e += 2;
         }
         g.tok(e) == k::DOT
@@ -557,7 +562,7 @@ impl Fx<'_> {
     fn prom_unary(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
         let p = q;
-        let mut q = match g.tok(q) & 63 {
+        let mut q = match g.tok(q).kind() {
             // Attributes on an argument that a macro passes on.
             k::HASH => {
                 let after = self.prom_there(q);
@@ -574,10 +579,10 @@ impl Fx<'_> {
         };
         let mut first = true;
         loop {
-            q = match g.tok(q) & 63 {
+            q = match g.tok(q).kind() {
                 k::DOT
-                    if matches!(g.tok(q + 1) & 63, k::INT | k::FLOAT)
-                        || g.tok(q + 1) & 63 == k::IDENT && !matches!(g.tok(q + 2) & 63, k::LP | k::PATH) =>
+                    if matches!(g.tok(q + 1).kind(), k::INT | k::FLOAT)
+                        || g.tok(q + 1).kind() == k::IDENT && !matches!(g.tok(q + 2).kind(), k::LP | k::PATH) =>
                 {
                     self.pt = self.prom_field(self.pt, g.tok(q + 1));
                     q + 2
@@ -594,11 +599,11 @@ impl Fx<'_> {
                         }
                     };
                     let n = if first { self.prom_len(p, q).or(n) } else { n };
-                    let end = q + (g.tok(q) >> 6);
+                    let end = q + g.tok(q).payload();
                     // It must be known to be within.
-                    let lit = g.tok(q + 1) & 63 == k::INT && q + 2 == end;
+                    let lit = g.tok(q + 1).kind() == k::INT && q + 2 == end;
                     let i = if lit {
-                        (g.tok(q + 1) >> 6) as i128
+                        g.tok(q + 1).payload() as i128
                     } else {
                         let known = self.prom_val(q + 1).filter(|e| e.0 == end);
                         if known.is_none() {
@@ -626,14 +631,14 @@ impl Fx<'_> {
     fn prom_lent_on(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
         let mut to = q + 1;
-        while matches!(g.tok(to) & 63, k::LP | k::NTO) {
+        while matches!(g.tok(to).kind(), k::LP | k::NTO) {
             to += 1;
         }
-        if !matches!(g.tok(to) & 63, k::AND | k::STR) {
+        if !matches!(g.tok(to).kind(), k::AND | k::STR) {
             return None;
         }
         let (mut amp, mut groups) = (q - 1, 0);
-        while matches!(g.tok(amp) & 63, k::LP | k::NTO) {
+        while matches!(g.tok(amp).kind(), k::LP | k::NTO) {
             (amp, groups) = (amp - 1, groups + 1);
         }
         if !matches!(g.tok(amp), k::AND | k::ANDAND) {
@@ -641,13 +646,13 @@ impl Fx<'_> {
         }
         let end = self.prom_unary(q + 1)?;
         self.pt = t::NEVER;
-        let whole = (end..end + groups).all(|q| matches!(g.tok(q) & 63, k::RP | k::NTC));
+        let whole = (end..end + groups).all(|q| matches!(g.tok(q).kind(), k::RP | k::NTC));
         (whole && g.tok(end + groups) != k::DOT).then_some(end)
     }
     /// Is the operand of the single `&` in front of the cursor a `*x`, maybe in parentheses?
     fn lends_on(&self) -> bool {
         let mut q = self.p;
-        while matches!(self.g.tok(q) & 63, k::LP | k::NTO) {
+        while matches!(self.g.tok(q).kind(), k::LP | k::NTO) {
             q += 1;
         }
         self.g.tok(q) == k::STAR && self.g.tok(self.p - 1) != k::ANDAND
@@ -659,7 +664,7 @@ impl Fx<'_> {
     /// The type of field `f`, a name, number or two numbers, of `t`, also behind a reference.
     fn prom_field(&mut self, t: Ty, f: u32) -> Ty {
         let g = self.g;
-        if f & 63 == k::FLOAT {
+        if f.kind() == k::FLOAT {
             let l = g.tok_text(f);
             return l
                 .split('.')
@@ -674,14 +679,14 @@ impl Fx<'_> {
             t = self.sh(i);
         }
         let r = match self.lk_any(t) {
-            Lt::Tuple(s, n) if f & 63 == k::INT && f >> 6 < n => self.telem(t, s, f >> 6),
+            Lt::Tuple(s, n) if f.kind() == k::INT && f.payload() < n => self.telem(t, s, f.payload()),
             _ => {
                 let Some(a) = self.adt_of(t) else { return t::NEVER };
                 let (i, l) = self.prom_fields(a);
-                let Some(x) = (if f & 63 == k::INT {
-                    l.get((f >> 6) as usize)
+                let Some(x) = (if f.kind() == k::INT {
+                    l.get(f.payload() as usize)
                 } else {
-                    l.iter().find(|x| x.name == f >> 6)
+                    l.iter().find(|x| x.name == f.payload())
                 }) else {
                     return t::NEVER;
                 };
@@ -707,7 +712,7 @@ impl Fx<'_> {
     fn prom_len(&mut self, p: u32, q: u32) -> Option<u32> {
         let g = self.g;
         let (t, end) = (g.tok(p), q - 1);
-        if t & 63 != k::LB || p + (t >> 6) != end {
+        if t.kind() != k::LB || p + t.payload() != end {
             return None;
         }
         let (mut n, mut i, mut last) = (0, p + 1, k::COMMA);
@@ -723,8 +728,8 @@ impl Fx<'_> {
                     .and_then(|e| u32::try_from(e.1).ok());
             }
             n += (last == k::COMMA) as u32;
-            i += if matches!(last & 63, k::LP | k::LB | k::LC | k::NTO) {
-                (last >> 6) + 1
+            i += if matches!(last.kind(), k::LP | k::LB | k::LC | k::NTO) {
+                last.payload() + 1
             } else {
                 1
             };
@@ -738,8 +743,8 @@ impl Fx<'_> {
         if !range(q) {
             return Some(q);
         }
-        let e = if matches!(g.tok(q + 1) & 63, k::RP | k::RB | k::RC | k::NTC | k::COMMA | k::SEMI | k::EOF)
-            || self.nostruct && g.tok(q + 1) & 63 == k::LC
+        let e = if matches!(g.tok(q + 1).kind(), k::RP | k::RB | k::RC | k::NTC | k::COMMA | k::SEMI | k::EOF)
+            || self.nostruct && g.tok(q + 1).kind() == k::LC
         {
             Some(q + 1)
         } else {
@@ -752,7 +757,7 @@ impl Fx<'_> {
         let g = self.g;
         let binary = |t: u32| {
             matches!(
-                t & 63,
+                t.kind(),
                 k::PLUS
                     | k::MINUS
                     | k::STAR
@@ -802,7 +807,7 @@ impl Fx<'_> {
     }
     /// Does a closure stand here, maybe in parentheses?
     fn closure_at(&self, mut q: u32) -> bool {
-        while self.g.tok(q) & 63 == k::LP {
+        while self.g.tok(q).kind() == k::LP {
             q += 1;
         }
         if self.g.tok(q) == kw(s::MOVE) {
@@ -837,19 +842,21 @@ impl Fx<'_> {
     fn prom_val(&mut self, q: u32) -> Option<(u32, i128)> {
         let g = self.g;
         let t = g.tok(q);
-        match t & 63 {
+        match t.kind() {
             k::LP | k::NTO => {
-                let end = q + (t >> 6);
+                let end = q + t.payload();
                 return self.prom_val(q + 1).filter(|e| e.0 == end).map(|e| (end + 1, e.1));
             }
-            k::INT => return Some((q + 1, (t >> 6) as i128)),
-            k::INTBIG => return int_lit(g.lit(t >> 6), 0).map(|(v, _)| (q + 1, v as i128)),
-            k::MINUS if matches!(g.tok(q + 1) & 63, k::INT | k::INTBIG) => {
+            k::INT => return Some((q + 1, t.payload() as i128)),
+            k::INTBIG => return int_lit(g.lit(t.payload()), 0).map(|(v, _)| (q + 1, v as i128)),
+            k::MINUS if matches!(g.tok(q + 1).kind(), k::INT | k::INTBIG) => {
                 return self.prom_val(q + 1).map(|e| (e.0, -e.1))
             }
             k::MACID => return self.val_mac(q),
             _ if !crate::mac::path_start(t)
-                || matches!(t & 63, k::IDENT | k::KW) && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH =>
+                || matches!(t.kind(), k::IDENT | k::KW)
+                    && self.var_at(q, t.payload()) != 0
+                    && g.tok(q + 1) != k::PATH =>
             {
                 return None
             }
@@ -920,7 +927,7 @@ impl Fx<'_> {
             return false;
         };
         // Something may bind closer.
-        if v == 0 || matches!(self.g.tok(e) & 63, k::DOT | k::LB | k::LP) || self.g.tok(e) == kw(s::AS) {
+        if v == 0 || matches!(self.g.tok(e).kind(), k::DOT | k::LB | k::LP) || self.g.tok(e) == kw(s::AS) {
             return false;
         }
         if v != -1 {
@@ -959,7 +966,11 @@ impl Fx<'_> {
     }
     /// A block of constants, of which the last is its value.
     fn prom_block(&mut self, q: u32) -> Option<u32> {
-        let end = q + (self.g.tok(q) >> 6);
+        let end = q + self.g.tok(q).payload();
+        // An item: a `#[derive]` of it was dealt with when that was read.
+        if self.g.tok(q + 1).kind() == k::HASH {
+            return None;
+        }
         let ns = std::mem::replace(&mut self.nostruct, false);
         let mut e = self.prom_expr(q + 1);
         while let Some(q) = e.filter(|q| self.g.tok(*q) == k::SEMI) {
@@ -995,8 +1006,8 @@ impl Fx<'_> {
     fn prom_closure(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
         let after = |q: u32| {
-            q + if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) {
-                g.tok(q) >> 6
+            q + if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC | k::NTO) {
+                g.tok(q).payload()
             } else {
                 0
             } + 1
@@ -1005,7 +1016,7 @@ impl Fx<'_> {
         let mut e = from + 1;
         if g.tok(from) == k::OR {
             while g.tok(e) != k::OR {
-                if g.tok(e) & 63 == k::EOF {
+                if g.tok(e).kind() == k::EOF {
                     return None;
                 }
                 e = after(e);
@@ -1013,7 +1024,7 @@ impl Fx<'_> {
             e += 1;
         }
         let params = from..e;
-        while !matches!(g.tok(e) & 63, k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::NTC | k::EOF) {
+        while !matches!(g.tok(e).kind(), k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::NTC | k::EOF) {
             e = if g.tok(e) == k::PATH && g.tok(e + 1) == k::LT {
                 g.skip_angles(e + 1)
             } else {
@@ -1022,9 +1033,9 @@ impl Fx<'_> {
         }
         let own = |n: u32| params.clone().any(|q| g.tok(q) == tok(k::IDENT, n));
         // A name in a text with `{name}` counts, too.
-        let taken = |s: &Self, q: u32| match g.tok(q) & 63 {
+        let taken = |s: &Self, q: u32| match g.tok(q).kind() {
             k::IDENT | k::KW => {
-                let n = g.tok(q) >> 6;
+                let n = g.tok(q).payload();
                 g.tok(q - 1) != k::DOT && g.tok(q + 1) != k::PATH && s.var_at(q, n) != 0 && !own(n)
             }
             k::STR => g.lit_str(q).split('{').skip(1).any(|x| {
@@ -1044,12 +1055,12 @@ impl Fx<'_> {
     fn prom_primary(&mut self, q: u32) -> Option<u32> {
         let g = self.g;
         let t = g.tok(q);
-        let end = q + (t >> 6);
-        match t & 63 {
+        let end = q + t.payload();
+        match t.kind() {
             k::OR | k::OROR => self.prom_closure(q),
-            k::KW if t >> 6 == s::MOVE && matches!(g.tok(q + 1), k::OR | k::OROR) => self.prom_closure(q),
+            k::KW if t.payload() == s::MOVE && matches!(g.tok(q + 1), k::OR | k::OROR) => self.prom_closure(q),
             k::INT..=k::BYTE => {
-                self.pt = match t & 63 {
+                self.pt = match t.kind() {
                     k::FLOAT => t::F64,
                     k::CHAR => t::CHAR,
                     _ => t::I32,
@@ -1057,38 +1068,38 @@ impl Fx<'_> {
                 Some(q + 1)
             }
             k::LC => self.prom_block(q),
-            k::KW if t >> 6 == s::SUPER && g.tok(q + 1) != k::PATH => None, // `super let`
-            k::KW if t >> 6 == s::UNSAFE && g.tok(q + 1) & 63 == k::LC => self.prom_block(q + 1),
+            k::KW if t.payload() == s::SUPER && g.tok(q + 1) != k::PATH => None, // `super let`
+            k::KW if t.payload() == s::UNSAFE && g.tok(q + 1).kind() == k::LC => self.prom_block(q + 1),
             // Whatever is in it. What type it has is not known yet, but what the borrow depends on is seen later.
-            k::KW if t >> 6 == s::CONST && g.tok(q + 1) & 63 == k::LC => {
+            k::KW if t.payload() == s::CONST && g.tok(q + 1).kind() == k::LC => {
                 let e = self.prom_block(q + 1);
                 if e.is_none() {
                     (self.unsure, self.pt) = (true, t::NEVER);
-                    return Some(q + 2 + (g.tok(q + 1) >> 6));
+                    return Some(q + 2 + g.tok(q + 1).payload());
                 }
                 e
             }
             // These choose nothing.
-            k::KW if t >> 6 == s::LOOP && g.tok(q + 1) & 63 == k::LC && g.tok(q + 2) == kw(s::BREAK) => {
-                let end = q + 1 + (g.tok(q + 1) >> 6);
+            k::KW if t.payload() == s::LOOP && g.tok(q + 1).kind() == k::LC && g.tok(q + 2) == kw(s::BREAK) => {
+                let end = q + 1 + g.tok(q + 1).payload();
                 self.prom_expr(q + 3)
                     .filter(|e| *e + (g.tok(*e) == k::SEMI) as u32 == end)
                     .map(|_| end + 1)
             }
-            k::KW if t >> 6 == s::MATCH => {
+            k::KW if t.payload() == s::MATCH => {
                 let ns = std::mem::replace(&mut self.nostruct, true);
                 let e = self.prom_expr(q + 1);
                 self.nostruct = ns;
                 let q = e.filter(|e| {
-                    g.tok(*e) & 63 == k::LC && g.tok(*e + 1) == kw(s::UNDERSCORE) && g.tok(*e + 2) == k::FATARROW
+                    g.tok(*e).kind() == k::LC && g.tok(*e + 1) == kw(s::UNDERSCORE) && g.tok(*e + 2) == k::FATARROW
                 })?;
-                let end = q + (g.tok(q) >> 6);
+                let end = q + g.tok(q).payload();
                 self.prom_expr(q + 3)
                     .filter(|e| *e + (g.tok(*e) == k::COMMA) as u32 == end)
                     .map(|_| end + 1)
             }
             // An item in a block.
-            k::MACID if t >> 6 == s::MACRO_RULES => None,
+            k::MACID if t.payload() == s::MACRO_RULES => None,
             k::MACID => self.prom_mac(q),
             k::STR | k::BSTR => {
                 self.pt = t::NEVER;
@@ -1097,7 +1108,7 @@ impl Fx<'_> {
             k::LP | k::NTO => {
                 let mut l = vec![];
                 let e = self.prom_list(q + 1, end, &mut l);
-                if t & 63 == k::LP && (l.len() != 1 || g.tok(end - 1) == k::COMMA) {
+                if t.kind() == k::LP && (l.len() != 1 || g.tok(end - 1) == k::COMMA) {
                     self.pt = self.tuple(&l);
                 }
                 e
@@ -1128,12 +1139,12 @@ impl Fx<'_> {
                 }
                 Some(end + 1)
             }
-            k::KW if matches!(t >> 6, s::TRUE | s::FALSE) => {
+            k::KW if matches!(t.payload(), s::TRUE | s::FALSE) => {
                 self.pt = t::BOOL;
                 Some(q + 1)
             }
             _ if crate::mac::path_start(t) => {
-                if matches!(t & 63, k::IDENT | k::KW) && self.var_at(q, t >> 6) != 0 && g.tok(q + 1) != k::PATH {
+                if matches!(t.kind(), k::IDENT | k::KW) && self.var_at(q, t.payload()) != 0 && g.tok(q + 1) != k::PATH {
                     return None;
                 }
                 self.p = q;
@@ -1143,7 +1154,7 @@ impl Fx<'_> {
                         self.pt = self.sh(ty);
                         return Some(self.p);
                     }
-                    P::SizeOf(_) if g.tok(self.p) & 63 == k::LP && g.tok(self.p + 1) == k::RP => {
+                    P::SizeOf(_) if g.tok(self.p).kind() == k::LP && g.tok(self.p + 1) == k::RP => {
                         self.pt = t::USIZE;
                         return Some(self.p + 2);
                     }
@@ -1152,7 +1163,7 @@ impl Fx<'_> {
                 };
                 let (q, u) = (self.p, g.tok(self.p));
                 // `S { .. }` is the struct, also if there is a fn or a const of that name.
-                let vd = if u & 63 == k::LC
+                let vd = if u.kind() == k::LC
                     && !self.nostruct
                     && matches!(dk(vd), d::FN | d::CONST)
                     && matches!(dk(td), d::TYPE | d::ALIAS)
@@ -1169,10 +1180,9 @@ impl Fx<'_> {
                         self.tq.clear();
                         return None;
                     }
-                    self.pt = if c.np == 0 {
-                        crate::ceval::need(g, di(vd));
-                        c.ty
-                    } else if c.ty != 0 && c.ty < t::NPRIM {
+                    // Until then its type may just be written, by a thread for another crate.
+                    crate::ceval::need(g, di(vd));
+                    self.pt = if c.np == 0 || c.ty < t::NPRIM {
                         c.ty
                     } else {
                         let ty = self.const_args(di(vd), own, q).1;
@@ -1184,7 +1194,7 @@ impl Fx<'_> {
                     return (c.ty != 0 && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0))
                         .then_some(q);
                 }
-                let (td, vd) = if u & 63 == k::LC && !self.nostruct {
+                let (td, vd) = if u.kind() == k::LC && !self.nostruct {
                     (self.unalias(td), braced(td, vd))
                 } else {
                     (0, vd)
@@ -1193,7 +1203,7 @@ impl Fx<'_> {
                 self.pt = t::NEVER;
                 let adt = match dk(vd) {
                     // Those that rustc marks as `rustc_promotable`.
-                    d::FN if u & 63 == k::LP && g.tok(q + 1) != k::RP && g.in_core(g.fns[di(vd)].module) => {
+                    d::FN if u.kind() == k::LP && g.tok(q + 1) != k::RP && g.in_core(g.fns[di(vd)].module) => {
                         self.targs.clear();
                         self.tq.clear();
                         let f = &g.fns[di(vd)];
@@ -1203,9 +1213,9 @@ impl Fx<'_> {
                         {
                             return None;
                         }
-                        return self.prom_list(q + 1, q + (u >> 6), &mut vec![]);
+                        return self.prom_list(q + 1, q + u.payload(), &mut vec![]);
                     }
-                    d::FN if u & 63 == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => {
+                    d::FN if u.kind() == k::LP && g.tok(q + 1) == k::RP && g.in_core(g.fns[di(vd)].module) => {
                         self.targs.clear();
                         self.tq.clear();
                         self.pt = match g.name(g.fns[di(vd)].name) {
@@ -1218,7 +1228,7 @@ impl Fx<'_> {
                     }
                     // As it says itself: only a library may.
                     d::FN
-                        if u & 63 == k::LP
+                        if u.kind() == k::LP
                             && g.tok(q + 1) == k::RP
                             && g.fns[di(vd)].sig != 0
                             && self.marked_promotable(di(vd)) =>
@@ -1229,12 +1239,12 @@ impl Fx<'_> {
                         return Some(q + 2);
                     }
                     // A unit struct may have a `Fn` trait, or a `Deref` to a fn, and so may the enum of a unit variant.
-                    d::CTOR if u & 63 == k::LP && g.adts[di(vd)].kind == 2 => return self.no_path(),
-                    d::VARIANT if u & 63 == k::LP && g.variants[di(vd)].kind == 2 => return self.no_path(),
+                    d::CTOR if u.kind() == k::LP && g.adts[di(vd)].kind == 2 => return self.no_path(),
+                    d::VARIANT if u.kind() == k::LP && g.variants[di(vd)].kind == 2 => return self.no_path(),
                     d::VARIANT => g.variants[di(vd)].adt,
                     d::CTOR => di(vd) as u32,
                     // What an opaque type stands for is not known to constants.
-                    d::FN if u & 63 != k::LP => {
+                    d::FN if u.kind() != k::LP => {
                         let _: Option<()> = self.no_path();
                         return (g.fns[di(vd)].opaques == 0).then_some(q);
                     }
@@ -1249,9 +1259,9 @@ impl Fx<'_> {
                     self.tq.clear();
                     return None;
                 }
-                let end = q + (u >> 6);
+                let end = q + u.payload();
                 let mut l = vec![];
-                let kind = dk(vd) == d::CTOR || u & 63 == k::LC;
+                let kind = dk(vd) == d::CTOR || u.kind() == k::LC;
                 // Its own arguments are found from what is in it.
                 let me = if g.adts[adt as usize].np == 0 {
                     g.adts[adt as usize].ty
@@ -1262,7 +1272,7 @@ impl Fx<'_> {
                 };
                 self.targs.clear();
                 self.tq.clear();
-                let r = match u & 63 {
+                let r = match u.kind() {
                     k::LP => {
                         let r = self.prom_list(q + 1, end, &mut l);
                         if me & LOCAL != 0 {
@@ -1443,7 +1453,7 @@ impl Fx<'_> {
             holds: 0,
             import: 0,
             igt: 0,
-            tr: 0,
+            home: HomeBits::OWN,
             np,
             b0: 0,
             nb: 0,

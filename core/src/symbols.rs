@@ -227,7 +227,7 @@ impl<'a> Writer<'a> {
             return self.module(m);
         };
         let x = &g.fns[f as usize];
-        if x.tr == 0 && x.self_ty == NONE {
+        if x.home.is_own() && x.self_ty == NONE {
             self.item(x.module, x.name);
         } else if let Some(tr) = x.of_trait() {
             let t = &g.traits[tr as usize];
@@ -238,8 +238,8 @@ impl<'a> Writer<'a> {
             let old = std::mem::replace(&mut self.blank, true);
             self.put("<");
             self.ty(x.self_ty, &NOTHING);
-            if x.tr != 0 {
-                let im = &g.timpls[(x.tr & !IMPLF) as usize];
+            if !x.home.is_own() {
+                let im = &g.timpls[x.home.expect_impl() as usize];
                 let t = &g.traits[im.tr as usize];
                 self.put(" as ");
                 self.item(t.module, t.name);
@@ -268,7 +268,7 @@ impl<'a> Writer<'a> {
         }
         let i = t.as_instance().unwrap() as usize;
         let x = self.g.insts[i];
-        if self.g.lines && i < self.g.pbatch.len() {
+        if self.g.lines && i < self.g.base.insts as usize {
             if let Some(n) = self.g.ready_name(x.f, x.args) {
                 return self.out.extend(n);
             }
@@ -355,12 +355,12 @@ impl<'a> Writer<'a> {
         let x = &g.fns[f as usize];
         let (a, b) = l.split_at((x.nig as usize).min(l.len()));
         let own_env = Env { args: a, up: Some(env) };
-        if x.tr != 0 {
-            let own = x.tr & IMPLF == 0;
+        if !x.home.is_own() {
+            let own = !x.home.is_impl();
             let tr = if own {
-                x.tr - 1
+                x.home.expect_trait()
             } else {
-                g.timpls[(x.tr & !IMPLF) as usize].tr
+                g.timpls[x.home.expect_impl() as usize].tr
             };
             let t = &g.traits[tr as usize];
             self.put("<");
@@ -376,7 +376,7 @@ impl<'a> Writer<'a> {
             let (l, env) = if own {
                 (a, env)
             } else {
-                (g.trargs(tr, &g.timpls[(x.tr & !IMPLF) as usize].args), &own_env)
+                (g.trargs(tr, &g.timpls[x.home.expect_impl() as usize].args), &own_env)
             };
             if l.len() > 1 && !(l[l.len() - 1] == l[0] && self.by_self(t.gt)) {
                 self.put("<");

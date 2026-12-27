@@ -10,6 +10,8 @@
         --keep        leaves all folders of what is built
         --unchecked   with -C borrowck=no, results in files of their own: what the borrow checker rejects may be wrong code too
                       ends with an error if one of them could not be compared, for example because the disk is full
+        --engine COMPILER  after that builds each program once more, with one process of COMPILER for all its crates (tools/oneprocess.py),
+                      and runs the tests and commands with ITS programs; not with -O. The result has a line of its own: right, wrong or not tried
     tools/apps.py show [COMPILER] [-O] [--unchecked] [-v]  the table of the last results, the failures by their cause, and where the
                       time went; results that are not from COMPILER are named as such and counted apart
     tools/apps.py table [-O]             writes them into tests/apps-results.tsv: causes, with who has them, and programs
@@ -47,11 +49,13 @@ import subprocess
 import sys
 import time
 import tomllib
+import traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APPS = os.path.abspath(os.environ.get("APPS", f"{ROOT}/target/apps"))
 os.environ.update(CARGO_HOME=f"{APPS}/cargo", DERUST_CACHE=f"{APPS}/std")
 import cratetests  # reads both
+import oneprocess
 
 LIST = f"{ROOT}/tests/apps.txt"
 TABLE = f"{ROOT}/tests/apps-results.tsv"
@@ -61,7 +65,11 @@ SEPARATOR = " $ "
 UNCHECKED = "-C borrowck=no"
 FREE = 70 << 30  # so many bytes stay free on the disk
 BUILD_SECONDS = 1800
-ONE_SECONDS = 2 * 3600
+OUR_SECONDS = 300  # a build of ours: the longest takes a minute, and one that hangs must not hold up the machine
+ONE_SECONDS = 3600
+SHORT_SECONDS = 300  # enough for most programs, and `busy` lets what is as short as that fill gaps
+# A crate may take our compiler so many times the processor time of the last run, or of rustc if there was none, but always these seconds.
+TIMES, LEAST = 3, 10
 JOBS = "8"
 CALL = '"$DERUST" $DERUST_FLAGS "$@"'
 WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
@@ -69,10 +77,13 @@ WRAPPER = cratetests.WRAPPER.replace('"$DERUST" "$@"', CALL)
 TIMED = WRAPPER.replace(f"exec {CALL}", f"""crate="$CARGO_PKG_NAME $CARGO_PKG_VERSION $CARGO_CRATE_NAME"
 case " $* " in *" --test "*) crate="$crate (tests)";; esac
 TIMEFORMAT="%U $crate"
+while IFS=$'\t' read -r seconds name; do
+    [ "$name" != "$crate" ] || ulimit -S -t "$seconds"
+done < "$DERUST_TIMES.limits"
 {{ time {CALL} 2>&3; }} 3>&2 2>> "$DERUST_TIMES"
 code=$?
 [ $code -le 128 ] || kill -$((code - 128)) $$
-exit $code""")
+{oneprocess.NOTES}exit $code""").replace("#!/bin/bash\n", "#!/bin/bash\nunset DERUST_WORLD  # a build script of the engine calls this too\n", 1)
 # For `why`: what failed can be called again, by `again`.
 KEEPER = WRAPPER.replace(f"exec {CALL}", CALL + ''' && exit
 code=$?
@@ -177,6 +188,8 @@ class Built(cratetests.Project):
         self.done = {}  # what `build` gave, by the flags
         self.time = collections.Counter()  # seconds, by what they were for
         self.crates = {}  # processor time of the compiler for each crate, of the first build
+        self.calls = None  # a folder for notes of the calls of the compiler, see tools/oneprocess.py
+        self.limits = {}  # {crate: seconds of processor time that its compilation may take}
 
     @contextlib.contextmanager
     def timed(self, what):
@@ -186,30 +199,47 @@ class Built(cratetests.Project):
         finally:
             self.time[what] += time.time() - started
 
-    def cargo(self, *arguments):
-        """Its exit code, output and messages. `fetch` has the network, and all else the sandbox."""
+    def outside(self):
+        """The environment of cargo in the sandbox."""
         scratch = f"{self.directory}/tmp"
         os.makedirs(scratch, exist_ok=True)
         # With -O our compiler checks its intermediate code: a rule that is broken there is wrong code.
         checked = {"VERIFY": "1"} if "--release" in self.options and self.compiler != "rustc" else {}
-        environment = {**self.environment, **checked, "DERUST_FLAGS": self.flags, "DERUST_TIMES": f"{self.target}.times", "CARGO_HOME": cratetests.CARGO_HOME, "RUSTUP_HOME": cratetests.RUSTUP_HOME}
+        return {**self.environment, **checked, "DERUST_FLAGS": self.flags, "DERUST_TIMES": f"{self.target}.times", "CARGO_HOME": cratetests.CARGO_HOME, "RUSTUP_HOME": cratetests.RUSTUP_HOME,
+                "HOME": scratch, "TMPDIR": scratch, "PATH": f"{cratetests.toolchain()}/bin:{self.environment['PATH']}"}
+
+    def sandboxed(self, command):
+        readable = [cratetests.CARGO_HOME, cratetests.CACHE, *([os.path.dirname(self.compiler)] if self.compiler != "rustc" else [])]
+        return cratetests.sandboxed(command, self.directory, readable)
+
+    def cargo(self, *arguments):
+        """Its exit code, output and messages. `fetch` has the network, and all else the sandbox."""
+        environment = self.outside()
+        if self.calls and not self.flags:
+            os.makedirs(self.calls, exist_ok=True)
+            environment["DERUST_CALLS"] = self.calls
+        with open(f"{self.target}.times.limits", "w") as f:
+            f.writelines(f"{seconds}\t{crate}\n" for crate, seconds in self.limits.items())
+        limit = BUILD_SECONDS if self.compiler == "rustc" or arguments[0] == "fetch" else OUR_SECONDS
         command = ["cargo", *arguments]
         if arguments[0] == "fetch":
-            environment["CARGO_NET_OFFLINE"] = "false"
+            environment.update({name: os.environ[name] for name in ("HOME", "PATH")}, CARGO_NET_OFFLINE="false")
+            environment.pop("TMPDIR")
         else:
-            environment.update(HOME=scratch, TMPDIR=scratch, PATH=f"{cratetests.toolchain()}/bin:{environment['PATH']}")
-            readable = [cratetests.CARGO_HOME, cratetests.CACHE]
-            readable += [os.path.dirname(self.compiler)] if self.compiler != "rustc" else []
-            command = cratetests.sandboxed(command, self.directory, readable)
+            command = self.sandboxed(command)
+        return self.ends(command, environment, limit)
+
+    def ends(self, command, environment, limit):
+        """Runs it for `limit` seconds at most: its exit code, output and messages."""
         cargo = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                                  cwd=self.sources, env=environment, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            out, said = cargo.communicate(timeout=BUILD_SECONDS)
+            out, said = cargo.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             note_what_runs(cargo.pid, f"{APPS}/hangs.txt")
             os.killpg(cargo.pid, signal.SIGKILL)
             out, _ = cargo.communicate()
-            return 1, out, f"error: more than {BUILD_SECONDS} s"
+            return 1, out, f"error: more than {limit} s"
         return cargo.returncode, out, said
 
     def build(self):
@@ -240,7 +270,8 @@ class Built(cratetests.Project):
         # A compiler that dies has no message of its own.
         # 70: a panic that it catches, see DERUST_STRICT.
         for crash in re.findall(r"error: could not compile (`[^`]+`[^\n]*)\n\nCaused by:\n[^\n]*\((signal[^)]*|exit status: 70)\)", said):
-            self.errors.setdefault(crash[0], f"error: the compiler dies: {crash[1]}")
+            stopped = "signal: 24" in crash[1]  # SIGXCPU, by `limits`
+            self.errors.setdefault(crash[0], "error: stopped, it took too long" if stopped else f"error: the compiler dies: {crash[1]}")
         # What stops before there is a message for cargo, as with options that are not supported.
         for line in re.findall(r"^error(?:\[E\d+\])?: (?!could not compile|build failed|aborting due).*", said, re.M):
             self.errors.setdefault("compiler", line[:300])
@@ -388,12 +419,92 @@ def own_errors(theirs, ours):
     return {target: error for target, error in ours.errors.items() if target not in theirs.errors}
 
 
+def limit_of(seconds):
+    return min(OUR_SECONDS, max(LEAST, round(TIMES * seconds)))
+
+
+def time_to_keep(seconds, known, failed):
+    """What counts for the next run: not the time of a compilation that was stopped, nor the short one of a crate with an error."""
+    if known is None:
+        return seconds
+    if seconds >= limit_of(known) - 1:
+        return known
+    return max(seconds, known) if failed else seconds
+
+
+class Engine(Built):
+    """The same app, built from the plan of `ours` in one process."""
+
+    def __init__(self, app, args, ours):
+        use_images_of(args.engine_key)
+        super().__init__(app, ours.directory, args.engine, args)
+        self.ours, self.target = ours, f"{ours.directory}/engine"
+
+    def build_now(self):
+        old = self.ours
+        calls, self.dropped = oneprocess.make_plan(old.calls, old.outside(), old.target, self.target, f"{self.directory}/plan")
+        self.count = len(calls)
+        limit = min(OUR_SECONDS, max(LEAST, round(TIMES * old.time["build"])))
+        with self.timed("build"):
+            code, out, said = self.ends(self.sandboxed([self.compiler, "x.rs", f"-j{JOBS}"]), {**self.outside(), "DERUST_WORLD": f"{self.directory}/plan"}, limit)
+        self.said = said + out
+        self.why = None if code == 0 and "panicked at" not in self.said else self.said if code != 0 and self.said.startswith("error: more than") else oneprocess.cause(self.said)
+        oneprocess.link_programs(calls, old.target, self.target)
+        moved = {target: program.replace(f"{old.target}/", f"{self.target}/") for target, program in old.build()[0].items()}
+        planned = {call.file().replace(f"{old.target}/", f"{self.target}/") for call in calls if not call.runs}
+        return {target: program for target, program in moved.items() if program in planned}, {}
+
+
+def failing_tests(engine, target, program):
+    """What the engine's program gives for the tests that pass with the program of the wrapper, each looked at again by itself."""
+    ours = engine.ours
+    wanted = cratetests.passed(ours.tests(ours.build()[0][target])[0])
+    found, code, output = engine.tests(program)
+    failures = []
+    for test in [test for test in wanted if found.get(test) != "ok"][: cratetests.MANY]:
+        good, said = engine.one_test(program, test)
+        if not good and ours.one_test(ours.build()[0][target], test)[0]:
+            failures.append([target, test, said[-1500:]])
+    if code not in (0, 101) and not failures and ours.tests(ours.build()[0][target])[1] in (0, 101):
+        failures.append([target, "(the whole program)", f"exit {code}\n{output[-1500:]}"])
+    return len(wanted), failures
+
+
+def try_engine(app, args, ours):
+    """What the engine makes of all that the wrapper has built: right, wrong or not tried, and why."""
+    result = {"compiler": args.engine_key}
+    if args.O or ours.flags:
+        return {**result, "verdict": "not tried", "why": "-O" if args.O else "--unchecked"}
+    engine = Engine(app, args, ours)
+    try:
+        programs, _ = engine.build()
+    except oneprocess.NotTried as reason:
+        return {**result, "verdict": "not tried", "why": str(reason)}
+    except Exception as problem:  # of these scripts: it must not cost the result of the wrapper
+        return {**result, "verdict": "not tried", "why": f"no plan: {problem!r}", "said": traceback.format_exc()[-3000:]}
+    result.update(calls=engine.count, left_out=engine.dropped, seconds=[round(ours.time["build"], 1), round(engine.time["build"], 1)])
+    if engine.why:
+        return {**result, "verdict": "wrong", "why": engine.why, "said": engine.said[-3000:]}
+    missing = [target for target, program in programs.items() if not os.path.exists(program)]
+    if missing:
+        return {**result, "verdict": "wrong", "why": f"it says nothing, but does not make {missing[0]}"}
+    tests, failures = 0, []
+    for target, program in programs.items():
+        count, failed = failing_tests(engine, target, program)
+        tests, failures = tests + count, failures + failed
+    # A program that the wrapper has not built is not there on either side.
+    runs = compare_runs(app, ours, engine)
+    why = "a test fails" if failures else "a command says something else" if runs else ""
+    return {**result, "verdict": "wrong" if why else "right", "why": why, "tests": tests, "failures": failures, "runs": runs}
+
+
 def compare(app, args, directory):
     """The result for one app, as it goes into its file."""
     if not cratetests.unpack(f"{app.name}-{app.version}", f"{directory}/source"):
         return {"verdict": "out", "why": "not fetched"}
     theirs, ours = Built(app, directory, "rustc", args), Built(app, directory, args.compiler, args)
     ours.flags = UNCHECKED if args.unchecked else ""
+    ours.calls = f"{directory}/calls" if args.engine and not args.O else None
     kept = read_kept(app, args)
     if kept:
         with open(f"{directory}/source/Cargo.lock", "w") as f:
@@ -401,6 +512,9 @@ def compare(app, args, directory):
     problem = theirs.resolve()
     if problem:
         return {"verdict": "out", "why": problem}
+    # What the crates took last time; a compilation that was stopped says nothing about that.
+    known = {**(kept["crates"] if kept else {}), **(read_result(app, args) or {}).get("crates", {})}
+    ours.limits = {crate: limit_of(seconds) for crate, seconds in known.items()}
     before = {}
     try:
         if not kept:
@@ -411,10 +525,14 @@ def compare(app, args, directory):
         result = compare_both(app, args, theirs, ours)
         crates = theirs.crates
     result["slow crates"] = {name: [crates[name], seconds] for name, seconds in ours.crates.items() if name in crates and is_slow(crates[name], seconds)}
+    result["crates"] = {name: time_to_keep(seconds, known.get(name), result.get("missing")) for name, seconds in ours.crates.items()}
     # `seconds`: the two builds, for the table. That of rustc may be an old one.
     result["seconds"] = [round(before.get("build", theirs.time["build"])), round(ours.time["build"])]
     result["kept"] = bool(before)
     result["time"] = {f"{name}, {what}": round(seconds, 1) for name, project in (("rustc", theirs), ("derust", ours)) for what, seconds in project.time.items()}
+    if args.engine:
+        ours.flags = UNCHECKED if args.unchecked else ""  # `compare_both` may have built without borrowck last
+        result["engine"] = try_engine(app, args, ours)
     return result
 
 
@@ -461,6 +579,8 @@ def builds_itself(app, missing):
 
 def one(args):
     """Compares one app and writes its result. The folder of what is built goes; the sources of what fails stay."""
+    use_images_of(args.key)
+    set_engine(args)
     app = read_app(args.line)
     waited = round(time.time() - float(os.environ.get(ASKED, time.time())), 1)
     directory = f"{APPS}/work/{app.name}{'-O' if args.O else ''}"
@@ -480,8 +600,19 @@ def one(args):
             shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
 
 
+def use_images_of(key):
+    """Each compiler has a folder of its own: one folder keeps only the images of the last few, and others may be at work beside us."""
+    cratetests.CACHE = os.environ["DERUST_CACHE"] = f"{APPS}/std/{key}"
+
+
 def make_images(compiler):
     """Makes all images of the library now: in the sandbox nothing can be written there."""
+    use_images_of(key_of(compiler))
+    os.makedirs(cratetests.CACHE, exist_ok=True)
+    os.utime(cratetests.CACHE)
+    for folder in os.scandir(f"{APPS}/std"):
+        if time.time() - folder.stat().st_mtime > 2 * 86400:
+            shutil.rmtree(folder.path)
     subprocess.run([compiler, "--make-std", cratetests.HOST], check=True, stdin=subprocess.DEVNULL)
 
 
@@ -511,6 +642,7 @@ def again(args):
     """Compiles the crates that failed in `why` once more, without cargo and what it builds before them. `args.crates`: only these."""
     directory = f"{APPS}/work/why-{args.name}"
     compiler = os.path.abspath(args.compiler)
+    use_images_of(key_of(compiler))
     environment = {"PATH": f"{cratetests.toolchain()}/bin:/usr/bin:/bin", "HOME": f"{directory}/tmp", "TMPDIR": f"{directory}/tmp", "DERUST": compiler, "DERUST_CACHE": cratetests.CACHE}
     for name in sorted(os.listdir(f"{directory}/failed")):
         crate = name.rsplit("-", 1)[0]
@@ -542,7 +674,7 @@ def read_result(app, args):
 def is_done(app, args):
     """Is there a result for this very line? What rustc does not build stays out with every compiler."""
     known = None if args.fresh else read_result(app, args)
-    return bool(known) and known["app"] == line_of(app) and (known["verdict"] == "out" or known["compiler"] == args.key)
+    return bool(known) and known["app"] == line_of(app) and (known["verdict"] == "out" or known["compiler"] == args.key and (not args.engine or known.get("engine", {}).get("compiler") == args.engine_key))
 
 
 def start(app, args):
@@ -552,16 +684,25 @@ def start(app, args):
     version, said = fetch(app.name, f"={app.version}")
     if not version:
         return said.strip()[-300:]
-    command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *(["-O"] if args.O else []), *(["--keep"] if args.keep else []), *(["--fresh"] if args.fresh else []), *(["--unchecked"] if args.unchecked else [])]
-    if os.path.exists(BUSY):
-        command = [BUSY, "timeout", str(ONE_SECONDS), *command]
-    done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "LATER": "1", ASKED: str(time.time())})
+    command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *(["-O"] if args.O else []), *(["--keep"] if args.keep else []), *(["--fresh"] if args.fresh else []), *(["--unchecked"] if args.unchecked else []), *(["--engine", args.engine] if args.engine else [])]
+    environment = {**os.environ, "CORES": JOBS, "LATER": os.environ.get("LATER", "1")}
+    for seconds in (SHORT_SECONDS, ONE_SECONDS) if os.path.exists(BUSY) else (None,):
+        limited = [BUSY, "timeout", str(seconds), *command] if seconds else command
+        done = subprocess.run(limited, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={**environment, ASKED: str(time.time())})
+        if done.returncode != 124:
+            break
     return "" if done.returncode == 0 else f"apps.py ends with {done.returncode}: {(done.stdout + done.stderr)[-600:]}"
 
 
 def key_of(compiler):
     with open(compiler, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()[:12]
+
+
+def set_engine(args):
+    if args.engine:
+        args.engine = os.path.abspath(args.engine)
+        args.engine_key = key_of(args.engine)
 
 
 def is_old(result, args):
@@ -572,6 +713,7 @@ def is_old(result, args):
 def run(args):
     args.compiler = os.path.abspath(args.compiler)
     args.key = key_of(args.compiler)
+    set_engine(args)
     for folder in ("work", "results", "rustc", "cargo"):
         os.makedirs(f"{APPS}/{folder}", exist_ok=True)
     lock = open(f"{APPS}/lock", "w")
@@ -579,7 +721,10 @@ def run(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit(f"apps.py: another run is at work in {APPS}")
-    make_images(args.compiler)
+    for compiler in {args.compiler, args.engine or args.compiler}:
+        make_images(compiler)
+    if args.engine:
+        oneprocess.make_images(args.engine, f"{APPS}/work/engine-images")
     apps = [app for app in read_list() if not args.names or app.name in args.names]
     wanted = [app for app in apps if args.again or not is_done(app, args)]
     print(f"{len(wanted)} of {len(apps)} to do", flush=True)
@@ -601,6 +746,8 @@ def summary(app, result):
     checked = len(result["missing"]) - len(result.get("missing without borrowck", []))
     more = f", {checked} only without borrowck" if checked else ""
     more += f", {len(result['runs'])} commands differ" if result["runs"] else ""
+    if "engine" in result:
+        more += f", engine: {result['engine']['verdict']}" + (f" ({result['engine']['seconds'][1]} s)" if "seconds" in result["engine"] else "")
     return f"{result['verdict']:6}{app.name:24}{app.version:12}{built:4} of {result['targets']:4} targets {result['good']:5} of {result['tests']:5} tests {result['seconds'][0]:5} s {result['seconds'][1]:5} s{more}"
 
 
@@ -637,6 +784,31 @@ def print_blockers(failing, count):
     print("\nprograms  only this  crate with an error")
     for crate, programs in blocked.most_common(count):
         print(f"{programs:8} {alone[crate]:10}  {crate}")
+
+
+def print_engine(results):
+    """What the engine made of the programs, and its failures by cause."""
+    tried = [result for result in results if "engine" in result]
+    if not tried:
+        return
+    counts, groups = collections.Counter(result["engine"]["verdict"] for result in tried), collections.defaultdict(list)
+    for result in tried:
+        engine, name = result["engine"], read_app(result["app"]).name
+        if engine["verdict"] != "right":
+            places = [f"{name}: {target}: {test}" for target, test, _ in engine.get("failures", [])] + [f"{name}: {run['command']}" for run in engine.get("runs", [])]
+            groups[engine["verdict"], cause(engine["why"])] += places or [name]
+        for left_out in engine.get("left_out", []):
+            groups["left out", cause(left_out)].append(f"{name}: {left_out}")
+    print("\nthe engine, one process for all crates: " + ", ".join(f"{count} {verdict}" for verdict, count in counts.most_common()))
+    for (verdict, what), places in sorted(groups.items(), key=lambda x: -len(x[1])):
+        print(f"\n{len(places)}: {verdict}: {what}")
+        for place in places[:6]:
+            print(f"      {place[:150]}")
+    right = [result["engine"]["seconds"] for result in tried if result["engine"]["verdict"] == "right"]
+    if right:
+        mute = sum(result["engine"]["verdict"] == "right" and not result["engine"]["tests"] and SEPARATOR not in result["app"] for result in tried)
+        print(f"\n{sum(result['engine'].get('tests', 0) for result in tried)} tests ran with its programs; {mute} of those that are right have neither tests nor commands, so they are only built")
+        print(f"\nbuilds of those that are right: {sum(x[0] for x in right):.0f} s with a process for each crate, {sum(x[1] for x in right):.0f} s with one for all")
 
 
 def read_owners():
@@ -733,6 +905,7 @@ def show_results(args):
         for place in places[: None if args.verbose else 6]:
             print(f"      {place[:150]}")
     print_blockers(failing, None if args.verbose else 40)
+    print_engine(results)
     print_times(results)
     print("\n" + ", ".join(f"{count} {verdict}" for verdict, count in counts.most_common()))
 
@@ -764,6 +937,7 @@ def parse():
     for each in (running, single):
         each.add_argument("--keep", action="store_true")
         each.add_argument("--fresh", action="store_true")
+        each.add_argument("--engine")
     for each in (running, showing, writing, single):
         each.add_argument("-O", action="store_true")
         each.add_argument("--unchecked", action="store_true")

@@ -1,6 +1,7 @@
 //! What rustc says of a token that cannot stand where it does, if that is a mistake it knows: `a++`, `x or y`, a word
 //! that is missing before an item. Looked up once the error is certain.
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::spans::{ends_operand, in_body};
 use crate::wording::token;
@@ -16,11 +17,11 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
         return None;
     }
     let (word, next, before) = (g.tok(q), g.tok(q + 1), g.tok(q - 1));
-    if word == kw(s::ELSE) && before & 63 == k::RC {
+    if word == kw(s::ELSE) && before.kind() == k::RC {
         return Some((format!("`{}...else` loops are not supported", loop_before(g, q)?), q));
     }
     let found = match expected? {
-        "one of `,` or `)`" if word == k::COLON && before & 63 == k::RP && !in_body(g, q) => {
+        "one of `,` or `)`" if word == k::COLON && before.kind() == k::RP && !in_body(g, q) => {
             ("patterns aren't allowed in methods without bodies", crate::attr::open_of(g, q - 1))
         }
         "expression" => match (word, next) {
@@ -65,17 +66,17 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
 }
 
 fn is_word(g: &G, q: u32, word: &str) -> bool {
-    g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == word
+    g.tok(q).kind() == k::IDENT && g.name(g.tok(q).payload()) == word
 }
 
 /// Is `q` in the arguments of a macro that takes a text with `{}`?
 fn in_format(g: &G, q: u32) -> bool {
     let mut p = q - 1;
-    while !matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
-        if matches!(g.tok(p) & 63, k::EOF | k::GAP | k::SEMI) || p < 3 {
+    while !matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
+        if matches!(g.tok(p).kind(), k::EOF | k::SEMI) || p < 3 {
             return false;
         }
-        p = if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
+        p = if matches!(g.tok(p).kind(), k::RP | k::RB | k::RC | k::NTC) {
             crate::attr::open_of(g, p)
         } else {
             p
@@ -83,7 +84,7 @@ fn in_format(g: &G, q: u32) -> bool {
     }
     let name = if g.tok(p - 1) == k::BANG { p - 2 } else { p - 1 };
     let formats = ["panic", "print", "println", "eprint", "eprintln", "format", "write", "writeln", "todo"];
-    matches!(g.tok(name) & 63, k::IDENT | k::MACID) && formats.contains(&g.name(g.tok(name) >> 6))
+    matches!(g.tok(name).kind(), k::IDENT | k::MACID) && formats.contains(&g.name(g.tok(name).payload()))
 }
 
 /// Which loop ends before the `else` at `q`?
@@ -95,8 +96,8 @@ fn loop_before(g: &G, q: u32) -> Option<&'static str> {
             word if word == kw(s::FOR) => return Some("for"),
             word if word == kw(s::WHILE) => return Some("while"),
             word if word == kw(s::LOOP) => return Some("loop"),
-            word if matches!(word & 63, k::SEMI | k::LC | k::RC | k::EOF | k::GAP) => return None,
-            word if matches!(word & 63, k::RP | k::RB | k::NTC) => p = crate::attr::open_of(g, p),
+            word if matches!(word.kind(), k::SEMI | k::LC | k::RC | k::EOF) => return None,
+            word if matches!(word.kind(), k::RP | k::RB | k::NTC) => p = crate::attr::open_of(g, p),
             _ => {}
         }
     }
@@ -107,16 +108,16 @@ fn no_item(g: &G, mut q: u32) -> Option<(String, u32)> {
     if g.tok(q) == kw(s::PUB) {
         q += 1;
     }
-    if g.tok(q) & 63 == k::LP && g.tok(q - 1) == kw(s::PUB) {
+    if g.tok(q).kind() == k::LP && g.tok(q - 1) == kw(s::PUB) {
         return Some(("incorrect visibility restriction".into(), q + 1));
     }
-    if g.tok(q) == kw(s::CONST) && g.tok(q + 1) & 63 == k::LC {
+    if g.tok(q) == kw(s::CONST) && g.tok(q + 1).kind() == k::LC {
         return Some(("const block items are experimental".into(), q));
     }
-    if g.tok(q) & 63 != k::IDENT {
+    if g.tok(q).kind() != k::IDENT {
         return None;
     }
-    let name = g.name(g.tok(q) >> 6);
+    let name = g.name(g.tok(q).payload());
     let keywords = ["fn", "struct", "enum", "static", "const", "mod", "use", "trait", "impl", "type", "pub", "unsafe"];
     if let Some(keyword) = keywords.iter().find(|word| name.eq_ignore_ascii_case(word)) {
         return Some((format!("keyword `{keyword}` is written in the wrong case"), q));
@@ -126,7 +127,7 @@ fn no_item(g: &G, mut q: u32) -> Option<(String, u32)> {
         return Some((format!("missing {what}"), q - public as u32));
     }
     let behind = g.tok(q + 1);
-    let complete = matches!(behind, k::BANG | k::PATH) || behind & 63 == k::EOF;
+    let complete = matches!(behind, k::BANG | k::PATH) || behind.kind() == k::EOF;
     (!complete).then(|| (format!("expected one of `!` or `::`, found {}", token(g, q + 1)), q + 1))
 }
 
@@ -138,14 +139,14 @@ fn missing_word(g: &G, q: u32, public: bool) -> Option<&'static str> {
         p = g.skip_angles(p);
     }
     let either = "`fn` or `struct` for function or struct definition";
-    match g.tok(p) & 63 {
-        k::LC if g.tok(p + 1) & 63 == k::RC => Some("`enum` or `struct` for enum or struct definition"),
+    match g.tok(p).kind() {
+        k::LC if g.tok(p + 1).kind() == k::RC => Some("`enum` or `struct` for enum or struct definition"),
         k::LC if (2..4).any(|i| g.tok(p + i) == k::COLON) => Some("`struct` for struct definition"),
         k::LC => Some("`enum` for enum definition"),
         k::LP => {
             let method = (p + 1..p + 4).any(|q| g.tok(q) == kw(s::SELF));
-            let behind = g.tok(p + (g.tok(p) >> 6) + 1);
-            Some(match behind & 63 {
+            let behind = g.tok(p + g.tok(p).payload() + 1);
+            Some(match behind.kind() {
                 k::ARROW | k::LC if method => "`fn` for method definition",
                 k::ARROW | k::LC => "`fn` for function definition",
                 k::SEMI if public => "`struct` for struct definition",
@@ -236,12 +237,12 @@ pub fn item_with(g: &G, q: u32) -> &'static str {
     loop {
         p -= 1;
         let word = g.tok(p);
-        match word & 63 {
+        match word.kind() {
             k::RP | k::RB | k::RC | k::NTC => p = crate::attr::open_of(g, p),
             k::ARROW => result = true,
             // Out of the parameters of a `Fn(_)` or of the fn itself.
             k::LP => (result, list) = (false, p),
-            k::EOF | k::GAP => return "functions",
+            k::EOF => return "functions",
             _ => {}
         }
         if p < 2 {
@@ -249,7 +250,7 @@ pub fn item_with(g: &G, q: u32) -> &'static str {
         }
         let inside = |fns: &'static str, method: &'static str| if in_impl(g, p) { method } else { fns };
         match word {
-            _ if word == kw(s::FN) && g.tok(p + 1) & 63 == k::IDENT => {
+            _ if word == kw(s::FN) && g.tok(p + 1).kind() == k::IDENT => {
                 let method = (list + 1..list + 5).any(|q| g.tok(q) == kw(s::SELF));
                 return match () {
                     _ if result => "return types",
@@ -257,7 +258,7 @@ pub fn item_with(g: &G, q: u32) -> &'static str {
                     _ => inside("functions", "associated functions"),
                 };
             }
-            _ if word == kw(s::CONST) && g.tok(p + 1) & 63 != k::LC => {
+            _ if word == kw(s::CONST) && g.tok(p + 1).kind() != k::LC => {
                 return inside("constants", "associated constants");
             }
             _ if word == kw(s::STATIC) => return "static variables",
@@ -274,11 +275,11 @@ pub fn item_with(g: &G, q: u32) -> &'static str {
 /// Is `q` in the brackets of an impl or a trait?
 fn in_impl(g: &G, q: u32) -> bool {
     let mut p = q - 1;
-    while g.tok(p) & 63 != k::LC {
-        if p < 2 || matches!(g.tok(p) & 63, k::EOF | k::GAP) {
+    while g.tok(p).kind() != k::LC {
+        if p < 2 || matches!(g.tok(p).kind(), k::EOF) {
             return false;
         }
-        if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
+        if matches!(g.tok(p).kind(), k::RP | k::RB | k::RC | k::NTC) {
             p = crate::attr::open_of(g, p);
         }
         p -= 1;
@@ -293,8 +294,8 @@ pub fn unbound(g: &G, q: u32) -> Option<(String, u32)> {
     let mut start = q;
     loop {
         let word = g.tok(start - 1);
-        match word & 63 {
-            k::COMMA | k::SEMI | k::LC | k::LP | k::LB | k::FATARROW | k::EOF | k::GAP => break,
+        match word.kind() {
+            k::COMMA | k::SEMI | k::LC | k::LP | k::LB | k::FATARROW | k::EOF => break,
             k::COLON => break,
             k::RC if g.tok(crate::attr::open_of(g, start - 1) - 1) == k::FATARROW => break,
             k::RP | k::RB | k::RC | k::NTC => start = crate::attr::open_of(g, start - 1),
@@ -306,18 +307,18 @@ pub fn unbound(g: &G, q: u32) -> Option<(String, u32)> {
     let (mut p, mut depth) = (start, 0);
     loop {
         let word = g.tok(p);
-        match word & 63 {
+        match word.kind() {
             k::LP | k::LB | k::LC => depth += 1,
             k::RP | k::RB | k::RC if depth == 0 => break,
             k::RP | k::RB | k::RC => depth -= 1,
             k::OR if depth == 0 => alternatives.push((p + 1, vec![])),
-            k::FATARROW | k::EQ | k::SEMI | k::EOF | k::GAP => break,
+            k::FATARROW | k::EQ | k::SEMI | k::EOF => break,
             k::COMMA if depth == 0 => break,
             k::KW if word == kw(s::IF) || word == kw(s::IN) => break,
-            k::IDENT if g.name(word >> 6).starts_with(|c: char| c.is_lowercase() || c == '_') => {
-                let field = matches!(g.tok(p + 1) & 63, k::COLON | k::LP | k::LC | k::BANG);
+            k::IDENT if g.name(word.payload()).starts_with(|c: char| c.is_lowercase() || c == '_') => {
+                let field = matches!(g.tok(p + 1).kind(), k::COLON | k::LP | k::LC | k::BANG);
                 if !field && g.tok(p + 1) != k::PATH && g.tok(p - 1) != k::PATH {
-                    alternatives.last_mut()?.1.push(word >> 6);
+                    alternatives.last_mut()?.1.push(word.payload());
                 }
             }
             _ => {}

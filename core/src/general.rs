@@ -3,6 +3,7 @@
 //! a *placeholder*, one that nothing is known of. The impl, and those that it needs in turn, say in relations what it
 //! would have to be.
 use super::{graph::*, lifetimes::*, regions::*, trail::*, *};
+use crate::lex::Token;
 use std::collections::HashMap;
 
 /// The placeholder `p` of a bound with the trait `tr`. What was there before it cannot name it; `back`: those of them
@@ -22,7 +23,8 @@ pub(super) struct Asked {
 /// So deep may an impl need others.
 const DEEP: u32 = 6;
 
-fn bound(x: u32) -> bool {
+/// Does a bound bind it, `for<'x>`?
+pub(super) fn bound(x: u32) -> bool {
     x > BOUND && x != UNKNOWN
 }
 /// Does the type bind the lifetime itself, as `fn(&u8)`? Then it is none that the type has to outlive anything with,
@@ -70,7 +72,7 @@ impl Fx<'_> {
     fn binds_lives(&self, mut q: u32) -> bool {
         loop {
             match self.g.tok(q) {
-                t if matches!(t & 63, k::LC | k::SEMI | k::EOF) => return false,
+                t if matches!(t.kind(), k::LC | k::SEMI | k::EOF) => return false,
                 t if t == kw(s::FOR) && self.g.tok(q + 1) == k::LT => return true,
                 _ => q += 1,
             }
@@ -166,13 +168,13 @@ impl Maker<'_, '_> {
             Err(_) if g.hasp(args) => None,
             x => self.fx.heard(x).flatten(),
         }
-        .and_then(|x| Some((x.im.checked_sub(1).filter(|i| *i < g.timpls.len() as u32)?, x.iargs)));
+        .map(|x| (x.im, x.iargs));
         let Some((im, iargs)) = found else {
             return if a.lifes.len() + a.of.len() > 1
                 && (!here.asks.iter().any(|x| x.who == a.of[0].ty && x.tr == a.tr)
                     || !self.known_otherwise(a.of[0].ty, a.tr))
             {
-                self.by_ask(s, here, a.tr, &a.lifes, &a.of, tk)
+                self.by_ask(s, here, a.tr, &a.lifes, &a.of, tk);
             };
         };
         let Some(head) = self.fx.known_needs(im) else {
@@ -293,7 +295,15 @@ impl Maker<'_, '_> {
                     let ret = ask.and_then(|a| Some((&a.items.first()?.1, *a.sugar.last()?)));
                     let ret = ret.map(|(p, t)| (p, self.fx.nz_or(t)));
                     let ret = ret.and_then(|(p, t)| self.asked(s, p, t, own, parts, args));
-                    self.takes_these(s, &to, of.split_off(1).into_iter().map(Some).collect(), ret, false, tk);
+                    self.takes_these(
+                        s,
+                        &to,
+                        of.split_off(1).into_iter().map(Some).collect(),
+                        ret,
+                        false,
+                        depth > 0,
+                        tk,
+                    );
                 }
                 continue;
             }
@@ -335,7 +345,7 @@ impl Maker<'_, '_> {
     }
     /// Is such a fn called in this body, or one made a pointer?
     pub(super) fn asks_any_here(&mut self) -> bool {
-        self.fx.tl.reified
+        !self.fx.tl.pointed.is_empty()
             || (0..self.fx.tl.calls.len()).any(|i| {
                 let (f, gv) = (self.fx.tl.calls[i].f, self.fx.tl.calls[i].gv);
                 f != NONE && (self.asks_any(f) || self.fx.takes_fn(f, gv))

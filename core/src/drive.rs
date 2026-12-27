@@ -1,6 +1,7 @@
 //! What is compiled on what: `drive` finds the images of the crates that this one may use, makes one with all of them
 //! if there is none (`stand`), and calls `compile` as often as it takes: a crate may turn out to need more than was
 //! there at first (`Stop::Again`, `Stop::More`).
+use crate::lex::Token;
 use crate::{
     arm64, cg, compile,
     glob::{self, *},
@@ -147,10 +148,10 @@ pub fn named(g: &G) -> bool {
         for w in l.windows(3) {
             if w[0] == kw(s::EXTERN)
                 && w[1] == kw(s::CRATE)
-                && w[2] & 63 == k::IDENT
-                && g.krate(*g.root, w[2] >> 6) == 0
+                && w[2].kind() == k::IDENT
+                && g.krate(*g.root, w[2].payload()) == 0
             {
-                realstd::want(g.name(w[2] >> 6));
+                realstd::want(g.name(w[2].payload()));
             }
         }
     }

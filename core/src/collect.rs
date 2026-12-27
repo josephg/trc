@@ -1,10 +1,13 @@
 //! From tokens to tables: finds all items, gives them numbers and enters their names. Design: docs/design/collect.md.
 //!
-//! 1. `walk`: whoever lexed a chunk lists the items in it, with numbers that count from its start. In parallel.
+//! One thread does all of this; only files are read, lexed and walked (1) by several.
+//!
+//! 1. `walk`: whoever lexed a file lists the items in it, in chunks that end at each `mod x;`, with numbers that count
+//!    from the start of the chunk.
 //! 2. `collect` puts the chunks in a row, which settles modules and, in `scopes`, the textual scopes of macros. Short
 //!    and serial.
-//! 3. `expand`: calls of macros between items, each a small walk of its own. In parallel.
-//! 4. `enter`: copies the lists into the tables of `G`, now that all numbers are known, and enters names. In parallel.
+//! 3. `expand`: calls of macros between items, each a small walk of its own.
+//! 4. `enter`: copies the lists into the tables of `G`, now that all numbers are known, and enters names.
 //! 5. `imports::resolve`. What waited for a macro that is imported goes through 3 and 4 afterwards.
 //!
 //! | Module | What is there |
@@ -63,7 +66,7 @@ fn no_std(g: &G) {
 }
 
 /// Enters all items of the crate, given what the walks of its chunks have found.
-pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
+pub fn collect(g: &G, mut chunks: Vec<Chunk>) {
     let macros = g.syms.macs.load(Relaxed);
     if macros {
         in_bodies(g, &mut chunks);
@@ -91,11 +94,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         vec![]
     };
     mods.push(Mods::default());
-    let filled = if macros {
-        scopes(g, &chunks, &mods, threads)
-    } else {
-        vec![]
-    };
+    let filled = if macros { scopes(g, &chunks, &mods) } else { vec![] };
     crate::subt(" macros");
     // The pieces in the order of the source, those of expansions with the last entry of `mods`.
     let mut filled = filled.into_iter();
@@ -109,7 +108,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
             }
         }
     }
-    let late = enter(g, &list, &mods, threads);
+    let late = enter(g, &list, &mods);
     g.mac.entered.store(true, Relaxed);
     if !crate::inside() && g.crates.last().unwrap().edition == "2015" && !crate::attrform::coreless(g) {
         old_root(g, root);
@@ -121,7 +120,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
         }
     }
     crate::subt(" enter");
-    rounds(g, late, &mods, files, threads);
+    rounds(g, late, &mods, files);
     find_main(g);
     passed(g);
     if *g.mac.procs {
@@ -181,13 +180,13 @@ fn files_of(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<(u32, u32)> {
     files
 }
 /// Resolves imports, and what waits for macros by path (`late`), which in turn may make items and imports.
-fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>, threads: usize) {
+fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>) {
     let mut im = imports::Imports::default();
     let mut walked = 0;
     let mut walk = (*g.mac.procs).then(|| crate::order::Walk::new(g, files));
     loop {
         *g.mac.awaited.get_mut() = late.iter().filter_map(|h| Some((h.m, waiting_name(g, h.p)?))).collect();
-        im.resolve(g, late.is_empty(), threads);
+        im.resolve(g, late.is_empty());
         if !g.syms.macs.load(Relaxed) {
             break;
         }
@@ -198,11 +197,8 @@ fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>, thr
             walked += t.elapsed().as_micros() as u64;
         }
         let old: Vec<u32> = late.iter().map(|h| h.p).collect();
-        let list: Vec<_> = expand_late(g, &late, threads)
-            .into_iter()
-            .map(|p| (mods.len() - 1, p))
-            .collect();
-        late = enter(g, &list, mods, threads);
+        let list: Vec<_> = expand_late(g, &late).into_iter().map(|p| (mods.len() - 1, p)).collect();
+        late = enter(g, &list, mods);
         // When nothing changes any more there is one more round, with `last`, in which nothing may wait.
         if !any && late.iter().map(|h| h.p).eq(old) && (late.is_empty() || g.mac.last.swap(true, Relaxed)) {
             break;
@@ -224,22 +220,22 @@ fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>, thr
 fn waiting_name(g: &G, p: u32) -> Option<u32> {
     let mut q = p;
     while g.tok(q) == k::HASH {
-        q += 2 + (g.tok(q + 1) >> 6);
+        q += 2 + g.tok(q + 1).payload();
     }
     if g.tok(q) == kw(s::PUB) {
         q += 1;
-        if g.tok(q) & 63 == k::LP {
-            q += (g.tok(q) >> 6) + 1;
+        if g.tok(q).kind() == k::LP {
+            q += g.tok(q).payload() + 1;
         }
     }
     let names = [s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::FN, s::CONST, s::STATIC, s::MOD];
-    let named = names.iter().any(|n| g.tok(q) == kw(*n)) && g.tok(q + 1) & 63 == k::IDENT;
-    named.then(|| g.tok(q + 1) >> 6)
+    let named = names.iter().any(|n| g.tok(q) == kw(*n)) && g.tok(q + 1).kind() == k::IDENT;
+    named.then(|| g.tok(q + 1).payload())
 }
 /// Expands the holes `late` as far as their macros are known by now, and enters the macros that this defines.
-fn expand_late(g: &G, late: &[Hole], threads: usize) -> Vec<Piece> {
+fn expand_late(g: &G, late: &[Hole]) -> Vec<Piece> {
     let (new, nfiles) = (g.mac.mark(), g.files.late.lock().unwrap().len());
-    let filled = expand(g, late, threads);
+    let filled = expand(g, late);
     let mut files: Vec<(u32, u32)> = g.files.late.lock().unwrap()[nfiles..]
         .iter()
         .map(|c| (c.base, c.base + c.n))
@@ -273,12 +269,12 @@ fn not_found(g: &G, h: &Hole) {
     (x.module, x.scope) = (h.m, Some(h.scope));
     let mut q = h.p;
     loop {
-        while g.tok(q) & 63 != k::MACID {
+        while g.tok(q).kind() != k::MACID {
             q += 1;
         }
         if at_mac(g, h.p)
-            || g.tok(q) & 63 == k::EOF
-            || g.tok(q) >> 6 != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null()
+            || g.tok(q).kind() == k::EOF
+            || g.tok(q).payload() != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_null()
         {
             x.missing(q);
         }
@@ -319,7 +315,7 @@ fn find_main(g: &G) {
             nig: 0,
             nib: 0,
             np: 0,
-            tr: 0,
+            home: HomeBits::OWN,
             has_self: false,
             sized: false,
             ..m
@@ -373,10 +369,10 @@ pub fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
     let mut l = macros_of(g, di(x) as u32);
     // `#[macro_use(a, b)]` takes these only.
     if let Some(only) = attr::uses(g, first, start) {
-        if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q) >> 6)) {
+        if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q).payload())) {
             fail(*q, "imported macro not found");
         }
-        l.retain(|x| only.iter().any(|q| x.0 == MACSYM | g.tok(*q) >> 6));
+        l.retain(|x| only.iter().any(|q| x.0 == MACSYM | g.tok(*q).payload()));
     }
     g.names.get_mut().reserve(l.len());
     for (s, x, _) in l {
@@ -386,7 +382,7 @@ pub fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
 }
 pub fn export(g: &G, name: u32, id: u32, at: u32) {
     g.names.get_mut().reserve(1);
-    g.mac.paths.set(name as usize, 1);
+    g.mac.paths.publish(name as usize, 1);
     if !g.names.at(*g.root, MACSYM | name).define(0, mkdef(d::MACRO, id), 0) {
         let open = g.mac_of(id as usize).open;
         fail(if open == 0 { at } else { open - 1 }, format!("the name `{}` is defined multiple times", g.name(name)));

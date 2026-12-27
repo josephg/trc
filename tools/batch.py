@@ -34,11 +34,12 @@ import subprocess
 import sys
 import time
 
+import idiom
 import triage
 
 HOST = os.environ.get("DERUST_HOST", "leaf")
 REMOTE_ROOT = "src/derust"
-SOURCE_DIRS = ["core", "tests", "tools", "docs", "bench"]
+SOURCE_DIRS = ["core", "tests", "tools", "docs", "experiments", "bench"]
 MAX_NEW_FILES = 400
 COUNTS_LINE = re.compile(r"^COUNTS = .*$", re.M)
 CONFLICT_MARK = re.compile(r"^(<<<<<<<|>>>>>>>) ", re.M)
@@ -54,7 +55,7 @@ echo $$ > target/check.pid
 export RUSTUP_AUTO_INSTALL=0
 export CARGO_HOME=$root/target/cargo-home
 export TMPDIR=$root/target/tmp
-export JOBS=12
+export JOBS=12 CORES=24 # check.py: four steps at once with half of JOBS each
 # A batch that lands goes before what else runs there.
 export TURN_WEIGHT=1000
 "$root/busy" timeout 3600 tools/check.sh
@@ -285,13 +286,28 @@ def finish_merge(batch, commit, text, most_new_files=MAX_NEW_FILES):
     if not text:
         raise Failed("a text for the merge commit is missing")
     refuse_strange_files(tree, most_new_files)
+    refuse_old_forms(commit)
     settle_test_counts(tree)
     show_conflicts(tree)
     set_test_counts(tree)
-    git("add", "core", "tests", "tools", "docs", cwd=tree)
+    git("add", "core", "tests", "tools", "docs", "experiments", cwd=tree)
     warn_without_tests(tree)
     git("commit", "-m", with_trailer(text), cwd=tree)
     note(f"batch {batch.number}: + {commit} {text} = {batch.commit}")
+
+
+def refuse_old_forms(commit):
+    """No branch brings more of what the refactoring takes out: numbers with a hidden meaning, raw pointers and so on."""
+    base = git("merge-base", "main", commit).strip()
+    grown = idiom.new(base, commit)
+    if not grown or git("rev-parse", commit) == git("rev-parse", "main"):
+        return
+    for kind, (n, lines) in grown.items():
+        print(f"{n} more of {kind}: {idiom.KINDS[kind][1]}", *lines[:6], sep="\n    ")
+    why = idiom.reason(base, commit) + [x for x in [os.environ.get("OLD_FORMS")] if x]
+    if not why:
+        raise Failed(f"{commit} has more of the old forms than main; see tools/idiom.py --new")
+    print("allowed:", *why)
 
 
 def lacks_test(changed):
@@ -471,8 +487,8 @@ def start_check_script(batch):
     directory = check_directory(batch)
     run("bash", "-c", ". tools/host.sh; host=$1; put_locks", "batch", HOST, cwd=tree)
     on_host('mkdir -p "$HOME/src/derust/$1"', directory)
-    sources = ["core", "tools", "tests", "docs"]
-    run("rsync", "-a", "--delete", "--exclude", "target", *sources, f"{HOST}:{REMOTE_ROOT}/{directory}/", cwd=tree)
+    sources = [".cargo", "core", "tools", "tests", "docs", "bench/runtime"]
+    run("rsync", "-aR", "--delete", "--exclude", "target", *sources, f"{HOST}:{REMOTE_ROOT}/{directory}/", cwd=tree)
     out = open(batch.file("check.txt"), "w")
     process = subprocess.Popen(["ssh", HOST, "bash", "-s", "--", directory],
                                stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT, text=True)

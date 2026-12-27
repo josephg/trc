@@ -19,6 +19,16 @@ What the user decided, and how the tools and machines work. Everything else is l
 - On the Mac: `tools/memguard.py` running, `ulimit -t` for test programs, few heavy jobs at once. `tools/macspace.py` removes old builds below cargo target folders after 12 hours.
 - No `rm -rf` on a path from a variable that may be empty.
 
+## Data in the compiler
+A number that says nothing of what it is has been behind many of our bugs. So, in new code and where you change old code:
+- **A token** is taken apart with `t.kind()` and `t.payload()`, not with `& 63` and `>> 6`.
+- **A number that may be of several tables** is an enum, as `Giver` and `Home` in keys.rs. If its size matters, the packed form is private to that file. No new flags in numbers, no new "+ 1, or 0", no new mark such as `NONE`: `Option` says it.
+- **Looking back among tokens** goes by `G::back` (back.rs), which ends at the beginning of a file or an expansion.
+- **What belongs to one body, statement or trial** goes into a struct that is made and dropped with it, not into a field that somebody has to reset.
+- **Prefer the plain form**: a `Vec` in a struct with named fields, ranges and slices, and one fn that checks what must hold. `unsafe` only where a safe form was measured and is slower, or in a small structure with tests of its own.
+
+`python3 tools/idiom.py` counts the old forms.
+
 ## Useful to know
 - `DERUST_STRICT=1` makes a crash of the compiler end it with code 70 instead of being caught.
 - `tests/asserts.sh` builds a compiler that checks each index into a table.

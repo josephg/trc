@@ -49,31 +49,23 @@ pub fn first(g: &G) -> Option<CompileError> {
         .collect();
     cuts.retain(|c| c.file.rank.load(Relaxed) != RUNTIME && !c.file.path.starts_with('<'));
     cuts.sort_by_key(|c| (c.file.rank.load(Relaxed), c.base));
-    // A long file is in pieces with room between them: a `GAP` at the end of each leads to the next.
-    let goes_on = |c: u32, next: u32| {
-        let t = g.tok(c);
-        t & 63 == k::GAP && c + (t >> 6) == next
-    };
-    cuts.chunk_by(|a, b| std::ptr::eq(a.file, b.file) && goes_on(a.base + a.n, b.base))
-        .find_map(|pieces| {
-            let (start, last) = (pieces[0].base, pieces[pieces.len() - 1]);
-            let end = (last.base..last.base + last.n)
-                .find(|q| g.tok(*q) & 63 == k::EOF)
-                .unwrap_or(last.base + last.n);
-            let mut x = Skim::<true> {
-                g,
-                half: false,
-                eq: false,
-                halfo: false,
-                cmp: false,
-                groups: 0,
-                lets: false,
-                cut: false,
-            };
-            guard(|| x.items(start, end, Around::Module))
-                .err()
-                .filter(|e| e.tok != 0 && !e.msg.starts_with("internal"))
-        })
+    cuts.into_iter().find_map(|c| {
+        let (start, end) = (c.base, c.base + c.n);
+        let end = (start..end).find(|q| g.tok(*q).kind() == k::EOF).unwrap_or(end);
+        let mut x = Skim::<true> {
+            g,
+            half: false,
+            eq: false,
+            halfo: false,
+            cmp: false,
+            groups: 0,
+            lets: false,
+            cut: false,
+        };
+        guard(|| x.items(start, end, Around::Module))
+            .err()
+            .filter(|e| e.tok != 0 && !e.msg.starts_with("internal"))
+    })
 }
 
 impl G {
@@ -81,7 +73,7 @@ impl G {
     #[cold]
     pub fn cut_stmt(&self, q: u32, end: u32) -> u32 {
         if self.reads_cut(q) && self.tok(q) != k::SEMI && !self.features() {
-            known(self, || cut(self).statement(q, end));
+            known(|| cut(self).statement(q, end));
         }
         self.skip_stmt(q, end)
     }
@@ -91,12 +83,12 @@ impl G {
         if !self.reads_cut(q) || self.features() {
             return;
         }
-        let end = q + (self.tok(q) >> 6);
+        let end = q + self.tok(q).payload();
         let whole = |r: Result<u32, CompileError>| r.is_ok_and(|e| e == end);
         if whole(guard(|| cut(self).ty(q + 1, true))) || whole(guard(|| cut(self).pat(q + 1, true))) {
             return;
         }
-        known(self, || cut(self).inside(q, In::Block));
+        known(|| cut(self).inside(q, In::Block));
     }
     /// The fragment of `kind` at `q`, which a macro takes and does not use.
     #[cold]
@@ -104,7 +96,7 @@ impl G {
         if self.features() {
             return;
         }
-        known(self, || {
+        known(|| {
             let mut x = cut(self);
             let q = x.attrs(q);
             match kind {
@@ -137,14 +129,14 @@ impl G {
         l
     }
     pub fn check_cut(&self, (q, around): (u32, Around)) {
-        known(self, || cut(self).one_item(q, around));
+        known(|| cut(self).one_item(q, around));
     }
 }
 /// The list of parameters at `<` does not end: fails where it should, if that is in the head of an item.
 #[cold]
 pub fn unclosed_params(g: &G, open: u32) {
     let items = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE, s::UNION];
-    if open > 2 && (g.tok(open - 1) == kw(s::IMPL) || items.iter().any(|word| g.tok(open - 2) >> 6 == *word)) {
+    if open > 2 && (g.tok(open - 1) == kw(s::IMPL) || items.iter().any(|word| g.tok(open - 2).payload() == *word)) {
         cut(g).params(open);
     }
 }
@@ -160,12 +152,10 @@ fn cut(g: &G) -> Skim<'_, true> {
         cut: true,
     }
 }
-/// Without the errors that say that something is not known here, or that a long file goes on in another piece in the
-/// middle of an item.
-fn known<T>(g: &G, f: impl FnOnce() -> T) {
-    let gap = |e: &CompileError| (e.tok..e.tok + 3).any(|q| g.tok(q) & 63 == k::GAP);
+/// Without the errors that say that something is not known here.
+fn known<T>(f: impl FnOnce() -> T) {
     if let Err(e) = guard(f) {
-        if e.tok != 0 && !gap(&e) && !e.msg.starts_with("internal") {
+        if e.tok != 0 && !e.msg.starts_with("internal") {
             std::panic::resume_unwind(Box::new(e));
         }
     }
@@ -210,7 +200,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         follow::missing(self.g, q, ended, ends).raise()
     }
     fn close(&self, q: u32) -> u32 {
-        q + (self.g.tok(q) >> 6)
+        q + self.g.tok(q).payload()
     }
     /// Is `q` on another line than the token before it?
     fn new_line(&self, q: u32) -> bool {
@@ -254,7 +244,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             In::FnTypes => self.list(a, end, Ended::Type, "`)`", |x, q| x.fn_type_param(q)),
             In::Pats => {
-                let close = if self.t(q) & 63 == k::LB { "`]`" } else { "`)`" };
+                let close = if self.t(q).kind() == k::LB { "`]`" } else { "`)`" };
                 self.list(a, end, Ended::Pattern, close, |x, q| x.pat(q, true));
             }
             In::FieldPats => self.list(a, end, Ended::Whole, "`}`", |x, q| x.field_pat(q)),
@@ -386,7 +376,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.is(q, s::MUT) {
             q += 1;
         }
-        if (matches!(self.t(q) & 63, k::IDENT) || self.is(q, s::UNDERSCORE) || self.is(q, s::SELF))
+        if (matches!(self.t(q).kind(), k::IDENT) || self.is(q, s::UNDERSCORE) || self.is(q, s::SELF))
             && self.t(q + 1) == k::COLON
         {
             q += 2;
@@ -402,7 +392,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// `[a::b]`, `[a = c]` or `[a(..)]` at `q`: what follows the path.
     pub fn attribute(&self, q: u32) {
         let (mut p, end) = (q + 1, self.close(q));
-        let is_word = |p: u32| matches!(self.t(p) & 63, k::IDENT | k::KW);
+        let is_word = |p: u32| matches!(self.t(p).kind(), k::IDENT | k::KW);
         if !is_word(p) || self.is(p, s::UNSAFE) {
             return;
         }
@@ -410,7 +400,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             p += 2;
         }
         p += 1;
-        match self.t(p) & 63 {
+        match self.t(p).kind() {
             _ if p == end => {}
             k::LP | k::LB | k::LC => {
                 let behind = self.group(p);
@@ -431,7 +421,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(q) == k::DOT2 {
             return q + 1;
         }
-        if self.t(q + 1) == k::COLON && matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG) {
+        if self.t(q + 1) == k::COLON && matches!(self.t(q).kind(), k::IDENT | k::INT | k::INTBIG) {
             return self.pat(q + 2, true);
         }
         if self.is(q, s::BOX) {
@@ -443,7 +433,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.is(q, s::MUT) {
             q += 1;
         }
-        if self.t(q) & 63 != k::IDENT {
+        if self.t(q).kind() != k::IDENT {
             self.wrong(q, "identifier");
         }
         q += 1;
@@ -470,10 +460,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
                 return;
             }
-            if !matches!(self.t(q) & 63, k::IDENT | k::INT | k::INTBIG) {
+            if !matches!(self.t(q).kind(), k::IDENT | k::INT | k::INTBIG) {
                 self.wrong(q, "identifier");
             }
-            let named = self.t(q) & 63 == k::IDENT;
+            let named = self.t(q).kind() == k::IDENT;
             q += 1;
             let has_value = self.t(q) == k::COLON;
             if has_value {
@@ -577,7 +567,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if t == kw(s::DO) {
             self.unstable(q, "`do yeet` expression");
         }
-        if t == kw(s::FOR) && u == k::LT || t == kw(s::MOVE) && u & 63 == k::LP || t == kw(s::TRY) && u & 63 != k::LC {
+        if t == kw(s::FOR) && u == k::LT
+            || t == kw(s::MOVE) && u.kind() == k::LP
+            || t == kw(s::TRY) && u.kind() != k::LC
+        {
             give_up();
         }
         if t == tok(k::IDENT, s::BUILTIN) && u == k::HASH {
@@ -602,7 +595,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if t == kw(s::UNSAFE) && u == k::LT {
             self.unstable(q, "unsafe binder type");
         }
-        if t == kw(s::TYPEOF) || t & 63 == k::LP && u == k::DOT2 {
+        if t == kw(s::TYPEOF) || t.kind() == k::LP && u == k::DOT2 {
             give_up();
         }
     }
@@ -620,7 +613,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
 
     fn inner_attrs(&self, mut q: u32) -> u32 {
-        while self.t(q) == k::HASH && self.t(q + 1) == k::BANG && self.t(q + 2) & 63 == k::LB {
+        while self.t(q) == k::HASH && self.t(q + 1) == k::BANG && self.t(q + 2).kind() == k::LB {
             q = self.group(q + 2);
         }
         q
@@ -628,7 +621,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     fn block(&mut self, a: u32, end: u32) {
         let mut q = self.inner_attrs(a);
         // `{ field: value }` and `{ 1, 2 }`
-        if self.t(q) & 63 == k::IDENT && self.t(q + 1) == k::COLON {
+        if self.t(q).kind() == k::IDENT && self.t(q + 1) == k::COLON {
             let e = self.expr(q + 2, false);
             if e == end || self.t(e) == k::COMMA {
                 fail(a - 1, "struct literal body without path");
@@ -661,8 +654,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 Ended::Value => self.missing_dot(q, e).raise(),
                 Ended::Type => {
                     let colon = (from..q).find(|p| self.t(*p) == k::COLON).unwrap_or(from);
-                    let name = match self.t(colon - 1) & 63 {
-                        k::IDENT => format!("`{}`", self.g.name(self.t(colon - 1) >> 6)),
+                    let name = match self.t(colon - 1).kind() {
+                        k::IDENT => format!("`{}`", self.g.name(self.t(colon - 1).payload())),
                         _ => "the binding".into(),
                     };
                     e.beside(colon, Extent::Token, format!("while parsing the type for {name}"))
@@ -680,7 +673,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             return (Ended::Value, &["`;`", "`}`"]);
         }
         let mut q = self.pat(q + 1, true);
-        let is_name = self.t(q - 1) & 63 == k::IDENT;
+        let is_name = self.t(q - 1).kind() == k::IDENT;
         let has_type = self.t(q) == k::COLON;
         if has_type {
             q = self.ty(q + 1, true);
@@ -698,11 +691,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// The statement at `q` ends there without a `;`. If something new begins behind it, that is told at its end.
     fn no_semicolon(&self, q: u32, ended: Ended, ends: &[&'static str]) -> CompileError {
         let t = self.t(q);
-        let begins = begins_expr(t) && !matches!(t & 63, k::HASH)
-            || t & 63 == k::HASH && self.t(q + 1) & 63 == k::LB
+        let begins = begins_expr(t) && !matches!(t.kind(), k::HASH)
+            || t.kind() == k::HASH && self.t(q + 1).kind() == k::LB
             || self.item_at(q)
-            || t & 63 == k::RC;
-        let goes_on = |t: u32| t & 63 == k::RC || begins_expr(t) && t != k::COLON;
+            || t.kind() == k::RC;
+        let goes_on = |t: u32| t.kind() == k::RC || begins_expr(t) && t != k::COLON;
         if t == k::COLON && self.new_line(q + 1) && goes_on(self.t(q + 1)) {
             return CompileError::new(q, "statements are terminated with a semicolon")
                 .unlabelled()
@@ -726,12 +719,12 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     fn missing_dot(&self, q: u32, e: CompileError) -> CompileError {
         let (last, word) = (self.t(q - 1), self.t(q));
         let is_word = word == kw(s::AWAIT)
-            || word & 63 == k::IDENT && !self.g.name(word >> 6).starts_with(|c: char| c.is_uppercase());
-        let has_value = last == kw(s::AWAIT) || matches!(last & 63, k::IDENT | k::RP) || last == odd::QUEST;
+            || word.kind() == k::IDENT && !self.g.name(word.payload()).starts_with(|c: char| c.is_uppercase());
+        let has_value = last == kw(s::AWAIT) || matches!(last.kind(), k::IDENT | k::RP) || last == odd::QUEST;
         if !is_word || !has_value {
             return e;
         }
-        let what = match self.t(q + 1) & 63 {
+        let what = match self.t(q + 1).kind() {
             k::LP => "you might have meant to write a method call",
             _ if matches!(self.t(q + 1), k::SEMI | k::DOT | odd::QUEST) => {
                 "you might have meant to write a field access"
@@ -759,12 +752,12 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             return (self.one_item(q, Around::Module), true);
         }
         self.macro_rules_without_bang(q);
-        if matches!(self.t(q) & 63, k::IDENT | k::MACID | k::PATH) || path_kw(self.t(q)) {
+        if matches!(self.t(q).kind(), k::IDENT | k::MACID | k::PATH) || path_kw(self.t(q)) {
             let p = self.path(q, false);
-            if self.g.tok(p - 1) & 63 == k::IDENT && self.t(p) == k::BANG && self.t(p + 1) & 63 == k::IDENT {
+            if self.g.tok(p - 1).kind() == k::IDENT && self.t(p) == k::BANG && self.t(p + 1).kind() == k::IDENT {
                 self.wrong(p + 1, "one of `(`, `[`, or `{`");
             }
-            if self.g.tok(p - 1) & 63 == k::MACID && self.t(p) == k::BANG && self.t(p + 1) & 63 == k::LC {
+            if self.g.tok(p - 1).kind() == k::MACID && self.t(p) == k::BANG && self.t(p + 1).kind() == k::LC {
                 let e = self.group(p + 1);
                 if self.t(e) != k::DOT && self.t(e) != odd::QUEST {
                     return (e, true);
@@ -799,13 +792,13 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// Does an item begin at `q`, behind its attributes?
     fn item_at(&self, q: u32) -> bool {
         let (t, u) = (self.t(q), self.t(q + 1));
-        if t & 63 == k::MACID {
-            return t >> 6 == s::MACRO_RULES && self.t(q + 2) & 63 == k::IDENT;
+        if t.kind() == k::MACID {
+            return t.payload() == s::MACRO_RULES && self.t(q + 2).kind() == k::IDENT;
         }
         let item = |t: u32| {
-            t & 63 == k::KW
+            t.kind() == k::KW
                 && matches!(
-                    t >> 6,
+                    t.payload(),
                     s::FN
                         | s::UNSAFE
                         | s::EXTERN
@@ -818,24 +811,24 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                         | s::MOD
                 )
         };
-        if t & 63 == k::IDENT {
-            let name = self.g.name(t >> 6);
-            return t == UNI && u & 63 == k::IDENT
+        if t.kind() == k::IDENT {
+            let name = self.g.name(t.payload());
+            return t == UNI && u.kind() == k::IDENT
                 || self.g.gen_fn(q)
                 || matches!(name, "safe" | "default") && item(u)
                 || name == "auto" && u == kw(s::TRAIT);
         }
-        if t & 63 != k::KW {
+        if t.kind() != k::KW {
             return false;
         }
-        match t >> 6 {
+        match t.payload() {
             s::PUB | s::FN | s::STRUCT | s::ENUM | s::MOD | s::USE | s::TYPE | s::TRAIT | s::IMPL | s::EXTERN => true,
             s::STATIC => !matches!(u, k::OR | k::OROR) && u != kw(s::MOVE),
-            s::MACRO => u & 63 == k::IDENT,
-            s::UNSAFE => u & 63 != k::LC,
+            s::MACRO => u.kind() == k::IDENT,
+            s::UNSAFE => u.kind() != k::LC,
             s::ASYNC => u == kw(s::FN) || u == kw(s::UNSAFE) || u == GENI && self.g.gen_fn(q + 1),
             s::CONST => {
-                u & 63 != k::LC
+                u.kind() != k::LC
                     && !matches!(u, k::OR | k::OROR)
                     && u != kw(s::MOVE)
                     && !(u == kw(s::ASYNC) && self.t(q + 2) != kw(s::FN) && self.t(q + 2) != kw(s::UNSAFE))
@@ -844,18 +837,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
     }
     fn items(&mut self, mut q: u32, end: u32, around: Around) {
-        let open = q - 1;
+        // A crate and the file of a module have no bracket.
+        let open = (around != Around::Module).then(|| q - 1);
         q = self.inner_attrs(q);
         while q < end {
-            // The file goes on in another piece. Only the items of modules may be in several.
-            if self.t(q) & 63 == k::GAP {
-                q = self.group(q) - 1;
-                continue;
-            }
             self.diff_marker(q);
             // An error of its own, that is told later.
             if self.t(q) == k::SEMI {
-                if around != Around::Module {
+                if let Some(open) = open {
                     definitions::non_item(self.g, open, q).raise();
                 }
                 q += 1;
@@ -867,15 +856,15 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 fail(from, "expected item after attributes");
             }
             let start = q;
-            q = guard(|| self.one_item(q, around)).unwrap_or_else(|e| match around {
-                Around::Module if e.tok == start && e.msg.starts_with("expected item, found") => e
+            q = guard(|| self.one_item(q, around)).unwrap_or_else(|e| match open {
+                None if e.tok == start && e.msg.starts_with("expected item, found") => e
                     .note(
                         "for a full list of items that can appear in modules, see \
                          <https://doc.rust-lang.org/reference/items.html>",
                     )
                     .raise(),
-                Around::Module => e.raise(),
-                _ if e.tok == start && e.msg.starts_with("expected item, found") => {
+                None => e.raise(),
+                Some(open) if e.tok == start && e.msg.starts_with("expected item, found") => {
                     definitions::non_item(self.g, open, start).raise()
                 }
                 _ => self.in_list(start, end, e).raise(),
@@ -909,7 +898,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let mut q = self.vis(from);
         let t = self.t(q);
         self.no_default(q);
-        if matches!(t & 63, k::MACID | k::PATH) || t & 63 == k::IDENT && self.t(q + 1) == k::PATH || path_kw(t) {
+        if matches!(t.kind(), k::MACID | k::PATH) || t.kind() == k::IDENT && self.t(q + 1) == k::PATH || path_kw(t) {
             return self.item_call(q);
         }
         if !self.item_at(q) {
@@ -922,26 +911,27 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let start = q;
         loop {
             let (t, u) = (self.t(q), self.t(q + 1));
-            let word =
-                t & 63 == k::IDENT && matches!(self.g.name(t >> 6), "safe" | "default" | "auto") && u & 63 == k::KW;
+            let word = t.kind() == k::IDENT
+                && matches!(self.g.name(t.payload()), "safe" | "default" | "auto")
+                && u.kind() == k::KW;
             if word || t == kw(s::UNSAFE) || t == kw(s::ASYNC) || t == GENI && self.g.gen_fn(q) {
                 q += 1;
                 continue;
             }
             if t == kw(s::CONST)
                 && (u == GENI && self.g.gen_fn(q + 1)
-                    || u & 63 == k::KW
-                        && matches!(u >> 6, s::FN | s::UNSAFE | s::ASYNC | s::EXTERN | s::TRAIT | s::IMPL))
+                    || u.kind() == k::KW
+                        && matches!(u.payload(), s::FN | s::UNSAFE | s::ASYNC | s::EXTERN | s::TRAIT | s::IMPL))
             {
                 q += 1;
                 continue;
             }
             if t == kw(s::EXTERN) {
                 q += 1;
-                if self.t(q) & 63 == k::STR {
+                if self.t(q).kind() == k::STR {
                     q = self.behind(q, self.t(q));
                 }
-                if self.t(q) & 63 == k::LC {
+                if self.t(q).kind() == k::LC {
                     if around != Around::Module {
                         self.belongs(start, s::EXTERN, around);
                     }
@@ -953,10 +943,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             break;
         }
         let t = self.t(q);
-        if t & 63 != k::KW && t != UNI {
+        if t.kind() != k::KW && t != UNI {
             self.wrong(q, if q > start { "`fn`" } else { "item" });
         }
-        let end = match t >> 6 {
+        let end = match t.payload() {
             s::FN => self.function(q + 1, around),
             s::STRUCT | s::UNION => self.structure(q + 1),
             s::ENUM => self.enumeration(q + 1),
@@ -971,10 +961,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             s::IMPL => self.implementation(q + 1),
             s::MACRO => {
                 let mut q = self.name(q + 1);
-                if self.t(q) & 63 == k::LP {
+                if self.t(q).kind() == k::LP {
                     q = self.group(q);
                 }
-                if self.t(q) & 63 != k::LC {
+                if self.t(q).kind() != k::LC {
                     self.wrong(q, "one of `(` or `{`");
                 }
                 self.group(q)
@@ -982,17 +972,17 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             _ => self.wrong(q, "item"),
         };
         // The rest of it has to be right first.
-        self.belongs(q, t >> 6, around);
+        self.belongs(q, t.payload(), around);
         end
     }
     /// Only some items may be `default`.
     fn no_default(&self, q: u32) {
         let (t, u) = (self.t(q), self.t(q + 1));
-        if t & 63 != k::IDENT || self.g.name(t >> 6) != "default" {
+        if t.kind() != k::IDENT || self.g.name(t.payload()) != "default" {
             return;
         }
-        let what = match u & 63 {
-            k::KW => match u >> 6 {
+        let what = match u.kind() {
+            k::KW => match u.payload() {
                 s::USE => "a `use` import",
                 s::STATIC => "a static item",
                 s::MOD => "a module",
@@ -1002,7 +992,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 s::EXTERN if self.is(q + 2, s::CRATE) => "an extern crate",
                 _ => return,
             },
-            _ if u == UNI && self.t(q + 2) & 63 == k::IDENT => "a union",
+            _ if u == UNI && self.t(q + 2).kind() == k::IDENT => "a union",
             _ => return,
         };
         fail(q, format!("{what} cannot be `default`"));
@@ -1044,14 +1034,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if t == kw(s::FINAL) {
             self.unstable(q, "`final` on trait functions");
         }
-        if t & 63 == k::IDENT && matches!(u & 63, k::IDENT | k::KW | k::PATH) {
+        if t.kind() == k::IDENT && matches!(u.kind(), k::IDENT | k::KW | k::PATH) {
             self.macro_rules_without_bang(q);
             give_up();
         }
-        if t & 63 != k::IDENT {
+        if t.kind() != k::IDENT {
             self.wrong(q, "item");
         }
-        if u & 63 == k::LP {
+        if u.kind() == k::LP {
             fail(q, "missing `fn` for function definition");
         }
         self.macro_rules_without_bang(q);
@@ -1059,8 +1049,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     /// Fails if `macro_rules name {` is at `q`.
     fn macro_rules_without_bang(&self, q: u32) {
-        let is_word = self.t(q) & 63 == k::IDENT && self.g.name(self.t(q) >> 6) == "macro_rules";
-        if !is_word || self.t(q + 1) & 63 != k::IDENT || !opens(self.t(q + 2)) {
+        let is_word = self.t(q).kind() == k::IDENT && self.g.name(self.t(q).payload()) == "macro_rules";
+        if !is_word || self.t(q + 1).kind() != k::IDENT || !opens(self.t(q + 2)) {
             return;
         }
         CompileError::new(q, "expected `!` after `macro_rules`")
@@ -1076,19 +1066,19 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     fn item_call(&mut self, q: u32) -> u32 {
         let start = q;
         let mut q = self.path(q, false);
-        if self.g.tok(q - 1) & 63 != k::MACID {
+        if self.g.tok(q - 1).kind() != k::MACID {
             self.wrong(q, "one of `!` or `::`");
         }
         q += 1;
-        if self.t(q) & 63 == k::IDENT && self.g.tok(start) == tok(k::MACID, s::MACRO_RULES) {
+        if self.t(q).kind() == k::IDENT && self.g.tok(start) == tok(k::MACID, s::MACRO_RULES) {
             q += 1;
         }
-        if !matches!(self.t(q) & 63, k::LP | k::LB | k::LC) {
+        if !matches!(self.t(q).kind(), k::LP | k::LB | k::LC) {
             self.wrong(q, "one of `(`, `[`, or `{`");
         }
         let open = q;
         q = self.group(q);
-        if self.t(open) & 63 == k::LC {
+        if self.t(open).kind() == k::LC {
             q
         } else if self.t(q) == k::SEMI {
             q + 1
@@ -1108,13 +1098,13 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         q + 1
     }
     fn name(&self, q: u32) -> u32 {
-        if !matches!(self.t(q) & 63, k::IDENT | k::MACID) {
+        if !matches!(self.t(q).kind(), k::IDENT | k::MACID) {
             self.wrong(q, "identifier");
         }
         q + 1
     }
     fn extern_crate(&mut self, q: u32) -> u32 {
-        if !self.is(q, s::SELF) && self.t(q) & 63 != k::IDENT {
+        if !self.is(q, s::SELF) && self.t(q).kind() != k::IDENT {
             self.wrong(q, "identifier");
         }
         let mut q = q + 1;
@@ -1133,7 +1123,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(q) == k::SEMI {
             return q + 1;
         }
-        if self.t(q) & 63 != k::LC {
+        if self.t(q).kind() != k::LC {
             self.no_semicolon(q, Ended::Whole, &["`;`", "`{`"]).raise();
         }
         self.items(q + 1, self.close(q), Around::Module);
@@ -1148,12 +1138,12 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if t == k::STAR {
                 return q + 1;
             }
-            if t & 63 == k::LC {
+            if t.kind() == k::LC {
                 let end = self.close(q);
                 self.list(q + 1, end, Ended::Import, "`}`", |x, q| x.use_tree(q));
                 return end + 1;
             }
-            if t & 63 != k::IDENT && !path_kw(t) {
+            if t.kind() != k::IDENT && !path_kw(t) {
                 self.wrong(q, "identifier");
             }
             q += 1;
@@ -1184,12 +1174,12 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         while !matches!(self.t(q), k::GT | k::SHR | k::GE | k::SHREQ) {
             q = self.attrs(q);
             let (t, start) = (self.t(q), q);
-            if t & 63 == k::LIFE {
+            if t.kind() == k::LIFE {
                 self.life(q);
                 q += 1;
                 if self.t(q) == k::COLON {
                     q += 1;
-                    while self.t(q) & 63 == k::LIFE {
+                    while self.t(q).kind() == k::LIFE {
                         q += 1;
                         if self.t(q) != k::PLUS {
                             break;
@@ -1203,7 +1193,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 if self.t(q) == k::EQ {
                     q = self.const_arg(q + 1);
                 }
-            } else if t & 63 == k::IDENT {
+            } else if t.kind() == k::IDENT {
                 q += 1;
                 if self.t(q) == k::COLON {
                     q = self.bounds_or_none(q + 1);
@@ -1225,7 +1215,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// The parameter at `start` ends before `q`, where there is neither `,` nor `>`.
     #[cold]
     fn after_param(&self, start: u32, q: u32) -> ! {
-        let kind = self.t(start) & 63;
+        let kind = self.t(start).kind();
         let is_const = self.t(start) == kw(s::CONST);
         let has_default = (start..q).any(|at| self.t(at) == k::EQ);
         let has_bounds = !is_const && !has_default && self.t(start + 1) == k::COLON;
@@ -1240,11 +1230,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             self.wrong(q, &format!("one of `!`, `(`, `,`, `=`, `>`, {bound}"));
         }
         let is_path = !is_bare && kind != k::LIFE && !(is_const && has_default);
-        let (ends_in_name, ends_in_args) = (is_path && last & 63 == k::IDENT, is_path && last == k::GT);
+        let (ends_in_name, ends_in_args) = (is_path && last.kind() == k::IDENT, is_path && last == k::GT);
         // `Fn(A)`, and what it gives.
         let ends_in_inputs = has_bounds && kind != k::LIFE && last == k::RP;
         let is_result = has_bounds && ends_in_name && self.t(q - 2) == k::ARROW;
-        let is_pointer = ends_in_name && matches!(self.t(q - 2) & 63, k::AND | k::LIFE);
+        let is_pointer = ends_in_name && matches!(self.t(q - 2).kind(), k::AND | k::LIFE);
         let next = [
             ("`!`", (!has_bounds || is_result) && (ends_in_name || ends_in_args)),
             ("`(`", ends_in_name),
@@ -1262,7 +1252,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     fn const_arg(&mut self, q: u32) -> u32 {
         let t = self.t(q);
-        match t & 63 {
+        match t.kind() {
             k::LC => self.body(q),
             k::MINUS => q + 2,
             k::INT..=k::BSTR => self.behind(q, t),
@@ -1273,10 +1263,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// The value of an associated type or constant.
     pub fn const_arg_or_type(&mut self, q: u32) -> u32 {
         let t = self.t(q);
-        if t & 63 == k::LIFE {
+        if t.kind() == k::LIFE {
             fail(q, "lifetimes are not permitted in this context");
         }
-        if literal(t) || matches!(t & 63, k::LC | k::MINUS) {
+        if literal(t) || matches!(t.kind(), k::LC | k::MINUS) {
             if self.cut {
                 self.unstable(q, "the value of an associated constant as a bound");
             }
@@ -1294,12 +1284,17 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     pub fn modifier(&self, q: u32) -> bool {
         let t = self.t(q);
-        t == odd::TILDE || t == kw(s::CONST) || t == kw(s::ASYNC) || t & 63 == k::LB || t == kw(s::USE) || t == k::BANG
+        t == odd::TILDE
+            || t == kw(s::CONST)
+            || t == kw(s::ASYNC)
+            || t.kind() == k::LB
+            || t == kw(s::USE)
+            || t == k::BANG
     }
     /// A bound, with what may stand before the trait.
     pub fn deep_bound(&mut self, mut q: u32) -> u32 {
         let from = q;
-        if self.t(q) & 63 == k::LP {
+        if self.t(q).kind() == k::LP {
             let e = self.bounds(q + 1);
             if e != self.close(q) {
                 self.wrong(e, "`)`");
@@ -1314,7 +1309,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             q = self.params(q + 1);
         }
         let mut konst = false;
-        if self.t(q) & 63 == k::LB && self.is(q + 1, s::CONST) {
+        if self.t(q).kind() == k::LB && self.is(q + 1, s::CONST) {
             konst = true;
             q = self.group(q);
         }
@@ -1332,7 +1327,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             q += 1;
         }
         if matches!(self.t(q), odd::QUEST | k::BANG) {
-            if self.t(q + 1) & 63 == k::LIFE {
+            if self.t(q + 1).kind() == k::LIFE {
                 fail(q, "`?` may only modify trait bounds, not lifetime bounds");
             }
             if binder {
@@ -1357,9 +1352,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let mut q = q + 1;
         loop {
             let t = self.t(q);
-            if t & 63 == k::LIFE {
+            if t.kind() == k::LIFE {
                 q = self.want(q + 1, k::COLON, "`:`");
-                while self.t(q) & 63 == k::LIFE {
+                while self.t(q).kind() == k::LIFE {
                     q += 1;
                     if self.t(q) != k::PLUS {
                         break;
@@ -1369,7 +1364,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             } else if t == k::HASH {
                 self.unstable(q, "attributes in `where` clauses");
             } else if begins_type(t) {
-                if tuple && t & 63 == k::LP && self.t(self.group(q)) == k::SEMI {
+                if tuple && t.kind() == k::LP && self.t(self.group(q)) == k::SEMI {
                     fail(start, "where clauses are not allowed before tuple struct bodies");
                 }
                 if self.is(q, s::FOR) {
@@ -1392,7 +1387,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     fn function(&mut self, q: u32, around: Around) -> u32 {
         let name = q;
         let q = self.generics(self.name(q));
-        if self.t(q) & 63 != k::LP {
+        if self.t(q).kind() != k::LP {
             self.wrong(q, "one of `(` or `<`");
         }
         // Before 2018 the parameters of a trait's fn need no names.
@@ -1413,14 +1408,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(q) == k::SEMI {
             return q + 1;
         }
-        if self.t(q) & 63 != k::LC {
+        if self.t(q).kind() != k::LC {
             let e = if matches!(around, Around::Trait | Around::Extern) {
                 ends.push("`;`");
                 self.no_semicolon(q, ended, &ends)
             } else {
                 follow::missing(self.g, q, ended, &ends)
             };
-            if self.t(q) & 63 == k::RC && e.tok == q {
+            if self.t(q).kind() == k::RC && e.tok == q {
                 e.beside(name, Extent::Token, "while parsing this `fn`").raise();
             }
             e.raise();
@@ -1432,10 +1427,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let mut p = q;
         if self.t(p) == k::AND {
             p += 1;
-            if self.t(p) & 63 == k::LIFE {
+            if self.t(p).kind() == k::LIFE {
                 p += 1;
             }
-            if self.t(p) & 63 == k::IDENT && (self.is(p + 1, s::CONST) || self.is(p + 1, s::MUT)) {
+            if self.t(p).kind() == k::IDENT && (self.is(p + 1, s::CONST) || self.is(p + 1, s::MUT)) {
                 give_up();
             }
         }
@@ -1452,7 +1447,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT {
             return q + 2;
         }
-        if self.is(q, s::CONST) && self.t(q + 1) & 63 == k::IDENT {
+        if self.is(q, s::CONST) && self.t(q + 1).kind() == k::IDENT {
             fail(q, "function arg const generics are experimental");
         }
         if types {
@@ -1460,7 +1455,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             while matches!(self.t(p), k::AND | k::ANDAND) || self.is(p, s::MUT) {
                 p += 1;
             }
-            if !(matches!(self.t(p) & 63, k::IDENT) || self.is(p, s::UNDERSCORE)) || self.t(p + 1) != k::COLON {
+            if !(matches!(self.t(p).kind(), k::IDENT) || self.is(p, s::UNDERSCORE)) || self.t(p + 1) != k::COLON {
                 let end = self.ty(q, true);
                 if matches!(self.t(end), k::COMMA | k::RP) {
                     return end;
@@ -1484,7 +1479,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let name = q;
         let q = self.generics(self.name(q));
         let q = self.wheres(q, true);
-        match self.t(q) & 63 {
+        match self.t(q).kind() {
             k::SEMI => q + 1,
             k::LC => {
                 self.field_types(name, q);
@@ -1533,7 +1528,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     /// What is at `q`, behind the visibility at `start`, is not an item, where a field or a variant should be.
     fn no_nested_item(&mut self, kind: &str, start: u32, q: u32) {
-        if self.t(q) & 63 != k::KW {
+        if self.t(q).kind() != k::KW {
             return;
         }
         let g = self.g;
@@ -1545,7 +1540,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     /// The fields at `q` of the struct or variant `name`.
     fn field_types(&mut self, name: u32, q: u32) {
         // That is no keyword.
-        let is_union = self.t(name - 1) & 63 == k::IDENT;
+        let is_union = self.t(name - 1).kind() == k::IDENT;
         let kind = if is_union { "union" } else { "struct" };
         let end = self.close(q);
         let mut q = q + 1;
@@ -1587,7 +1582,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let name = q;
         let q = self.generics(self.name(q));
         let q = self.wheres(q, false);
-        if self.t(q) & 63 != k::LC {
+        if self.t(q).kind() != k::LC {
             self.wrong(q, "one of `<`, `where`, or `{`");
         }
         let variants = guard(|| self.list(q + 1, self.close(q), Ended::Variant, "`}`", |x, q| x.variant(q)));
@@ -1601,12 +1596,12 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let start = self.attrs(q);
         let q = self.vis(start);
         self.no_nested_item("enum", start, q);
-        if self.t(q) & 63 == k::MACID {
+        if self.t(q).kind() == k::MACID {
             give_up();
         }
         let name = q;
         let mut q = self.name(q);
-        match self.t(q) & 63 {
+        match self.t(q).kind() {
             k::LC => {
                 self.field_types(name, q);
                 q = self.group(q);
@@ -1627,7 +1622,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let mut q = self.generics(self.name(q));
         let mut ended = Ended::Whole;
         let mut ends = vec!["`:`", "`=`", "`where`"];
-        if self.t(q - 1) & 63 == k::IDENT {
+        if self.t(q - 1).kind() == k::IDENT {
             ends.push("`<`");
         }
         if self.t(q) == k::COLON {
@@ -1658,7 +1653,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             self.name(q);
         }
         q += 1;
-        if self.t(q) & 63 == k::LP {
+        if self.t(q).kind() == k::LP {
             fail(start, "missing `fn` for function definition");
         }
         if self.t(q) == k::LT {
@@ -1688,7 +1683,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             give_up();
         }
         q = self.wheres(q, false);
-        if self.t(q) & 63 != k::LC {
+        if self.t(q).kind() != k::LC {
             self.wrong(q, "one of `:`, `<`, `=`, `where`, or `{`");
         }
         self.items(q + 1, self.close(q), Around::Trait);
@@ -1699,13 +1694,13 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let generic = self.t(q) == k::LT
             && (matches!(t, k::GT | k::HASH)
                 || t == kw(s::CONST)
-                || matches!(t & 63, k::LIFE | k::IDENT) && matches!(u, k::GT | k::COMMA | k::COLON | k::EQ));
+                || matches!(t.kind(), k::LIFE | k::IDENT) && matches!(u, k::GT | k::COMMA | k::COLON | k::EQ));
         let mut q = if generic { self.params(q) } else { q };
         if self.is(q, s::CONST) {
             q += 1;
         }
         // `impl(crate) trait`
-        if self.t(q) & 63 == k::LP && self.t(self.group(q)) & 63 == k::KW {
+        if self.t(q).kind() == k::LP && self.t(self.group(q)).kind() == k::KW {
             give_up();
         }
         // `!` is also a type.
@@ -1728,7 +1723,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             fail(q, "missing `for` in a trait impl");
         }
         q = self.wheres(q, false);
-        if self.t(q) & 63 != k::LC {
+        if self.t(q).kind() != k::LC {
             self.wrong(q, "one of `for`, `where`, or `{`");
         }
         self.items(q + 1, self.close(q), Around::Impl);

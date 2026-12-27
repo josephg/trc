@@ -4,7 +4,7 @@
     tools/ready.py list                   what is waiting
     tools/landing.py merge [NAME..]       merges what is waiting (all, or these) into the newest batch
     tools/landing.py quick                the usual way: two minutes of tests, then the newest batch is on main, and the next one is open
-    tools/landing.py --mac hourly         everything over what is on main: all tests, tests/ui, this Mac, compile time, fuzzers, FreeBSD.
+    tools/landing.py --mac full           everything over what is on main: all tests, tests/ui, this Mac, compile time, fuzzers, FreeBSD.
                                           Says what got worse since the last time; that is mended first
     tools/landing.py go                   checks the newest batch on Linux, lands it, and does what follows:
                                           next batch, compile time, fuzzers, tidying up
@@ -58,11 +58,15 @@ def logged(target, name, command, cwd, **environment):
 
 
 def check_everywhere(target, on_mac):
-    """tools/check.sh and tests/ui on Linux and, if asked for, tools/maccheck.py here at the same time. The first that fails ends the other."""
+    """tools/check.sh and tests/ui on Linux and, if asked for, tools/maccheck.py here at the same time. Before a landing the first that
+    fails ends the other; over what is on main already both go on to their end, as each may find something."""
     linux = together.Command("Linux", ["python3", "-u", "tools/batch.py", "--batch", str(target.number), "check", *(["--landed"] if batch.is_landed(target.number) else [])], target.file("linux.txt"), target.tree)
     if not on_mac:
         return together.run([linux], on_end=show_end) is None
     mac = together.Command("Mac", ["python3", "-u", "tools/maccheck.py"], target.file("mac.txt"), target.tree)
+    if batch.is_landed(target.number):
+        with ThreadPoolExecutor(2) as both:
+            return not any(list(both.map(lambda command: together.run([command], on_end=show_end), [linux, mac])))
     failed = together.run([linux, mac], on_end=show_end)
     if failed is mac and linux.process.returncode < 0:
         batch.stop_check(target)
@@ -116,11 +120,11 @@ def follow(landed, before, on_mac, report=()):
         print("\n".join("      " + x[:220] for x in lines[-40 if name == "compile time" else -3:]))
 
 
-# ---- small merges, and everything once an hour ----
+# ---- small merges, and everything a few times a day ----
 
 # What finds most in two minutes: programs that must run for each target and with -O, wrong ones that must be rejected, a program in
 # two crates, real crates, and what is not slower than its length. A part of a name is enough.
-BEST = "linux,wasm-O,realtests,split,loans,invariants,rejected,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go"
+BEST = "linux,wasm-O,realtests,split,loans,invariants,rejected,bigtree,realcrates,growth,lists,format,latefuzz-g,tempfuzz,regfuzz,second-go,trees,warnings,procmac,all-errors,messages,crates,arms,program-cost,projects"
 LAST_FULL = os.path.join(batch.STATE_DIR, "last-full.txt")
 
 
@@ -139,7 +143,7 @@ def quick(args):
     batch.next_batch(args)
 
 
-def hourly(args):
+def full(args):
     """The tree of the batch that landed last has what is on main, and nobody changes it any more."""
     newest = batch.Batch(max(n for n in batch.batch_numbers() if batch.is_landed(n)))
     before = ready.read(LAST_FULL).strip() or "main~1"
@@ -148,7 +152,7 @@ def hourly(args):
         return print("nothing is new")
     args.landed = True
     passed = check_everywhere(newest, args.mac)
-    lost = batch.lost_tests(newest) if os.path.exists(newest.file(batch.UI)) else ["tests/ui gave no result"]
+    lost = batch.lost_tests(newest) if os.path.exists(newest.file("baseline-" + batch.UI)) else ["tests/ui gave no result"]
     if not lost:
         batch.renew_baselines(newest)
     follow(newest, before, args.mac)
@@ -233,7 +237,7 @@ def main():
     going.add_argument("--skip-check", action="store_true", help="if exactly this commit has passed already")
     going.set_defaults(function=go)
     commands.add_parser("quick").set_defaults(function=quick)
-    commands.add_parser("hourly").set_defaults(function=hourly)
+    commands.add_parser("full").set_defaults(function=full)
     following = commands.add_parser("after")
     following.add_argument("before", metavar="BEFORE")
     following.set_defaults(function=after)

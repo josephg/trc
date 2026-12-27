@@ -56,10 +56,19 @@ pub fn instances<C: Gen>(
             }
             if i < len {
                 // Several at a time while there are plenty: most instances are tiny.
-                let k = ((len - i) / (2 * n)).clamp(1, MOST);
+                let mixed = matches!(g.body_order, crate::bodies::Order::Mixed(_));
+                let k = if mixed {
+                    len - i
+                } else {
+                    ((len - i) / (2 * n)).clamp(1, MOST)
+                };
                 if next.compare_exchange(i, i + k, SeqCst, SeqCst).is_ok() {
-                    for i in i..i + k {
-                        out.set(i, w.batch(i, number, errs));
+                    if mixed {
+                        let mut l: Vec<usize> = (i..i + k).collect();
+                        g.body_order.mix(&mut l);
+                        l.into_iter().for_each(|i| out.set(i, w.batch(i, number, errs)));
+                    } else {
+                        (i..i + k).for_each(|i| out.set(i, w.batch(i, number, errs)));
                     }
                 }
                 busy.fetch_sub(1, SeqCst);
@@ -144,6 +153,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
     let mut first = vec![];
     let l: Vec<u32> = roots.iter().filter_map(|r| instance_behind(g, *r)).collect();
     follow(&l, &mut first);
+    g.body_order.mix(&mut first);
     add(first);
     let used: Mutex<Vec<usize>> = Mutex::new(vec![]);
     let work = |me: usize| {
@@ -212,7 +222,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
                     });
                     let p = *place.get_or_insert_with(|| g.codes.place());
                     let b = x.batch(i as usize, p - g.old.parts.len(), errs);
-                    g.pbatch.set(i as usize, b);
+                    g.pbatch.put(i as usize, b);
                     let calls = if b.end_fn == u32::MAX {
                         vec![]
                     } else {
@@ -239,6 +249,7 @@ pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize,
             let (first, n) = unsafe { ((*m).first, (*m).n) };
             let mut new = vec![];
             follow(g.calls.slice(first as usize, n as usize), &mut new);
+            g.body_order.mix(&mut new);
             // Some for others, if they have nothing.
             if new.len() > 1 && todo.lock().unwrap().is_empty() {
                 add(new.split_off(1));
@@ -271,9 +282,8 @@ fn instance_behind(g: &G, code: CodeRef) -> Option<u32> {
         return Some(i);
     }
     let mut f = code.as_fn()?;
-    let x = &g.fns[f as usize];
-    if x.body == 0 && x.import & crate::attr::OWN != 0 {
-        f = x.import & !crate::attr::OWN;
+    if g.fns[f as usize].body == 0 {
+        f = g.meant(f).unwrap_or(f);
     }
     (g.fns[f as usize].body != 0).then(|| g.instance(f, t::UNIT, 0))
 }
@@ -433,6 +443,8 @@ impl<C: Gen> Worker<C> {
             let f = fn_around(g, ins.f);
             f != NOWN && g.in_lib(g.fns[f as usize].module)
         };
+        // What the image of the library has, or would have, is for any processor, whatever that of the program is.
+        c.for_any(!g.old.making && g.of_image(i) && in_lib());
         let mut better = all || g.libopt && g.opt.has(opt::LIB) && in_lib();
         if better {
             let x = inl.get_or_insert_with(|| inline::Inl::new(g));
@@ -461,7 +473,7 @@ impl<C: Gen> Worker<C> {
             c.depth(ins.depth);
             depends(k.lib);
             if g.old.making {
-                let big = inline::Inl::is_big(k) && k.lib & pre::DEPENDS == 0;
+                let big = inline::Inl::is_big(g, ins.f, k) && k.lib & pre::DEPENDS == 0;
                 let is_own = inl.as_ref().is_some_and(|x| x.is_own(ins.f, k));
                 note(if big { pre::BIG } else { 0 } | if is_own { pre::OWN } else { 0 });
             }
@@ -663,6 +675,9 @@ pub fn wide_ir<'g>(g: &'g G, f: u32, thunk: bool, fx: &mut fx::Fx<'g>) -> *const
         .entry(if thunk { f | 1 << 31 } else { f })
         .or_default()
         .clone();
+    if let (None, Some(owner)) = (slot.now(), crate::project::other_owner(g, f)) {
+        return image::at_home(|| fx::with_kept(owner, true, |fx| wide_ir(owner, f, thunk, fx)));
+    }
     filled(
         g,
         f,
@@ -725,14 +740,13 @@ pub fn body_slot(g: &G, f: u32) -> &Slot {
 /// The IR of generic fn `f` of another crate, which is made by whoever asks first. The others wait.
 pub fn dep_body<'g>(g: &'g G, f: u32, fx: &mut fx::Fx<'g>) -> *const ir::Kept {
     let slot = body_slot(g, f);
-    // One of another crate of a project is read as that crate does, which checks it: nobody will do that later.
-    if g.win.no != 0 && f >= g.win.first_row() {
+    // One of another crate of a project is read as that crate does, which checks it: nobody will do that later. The
+    // same for the library: what is made for a body, such as the constants in it, belongs to the crate that reads it.
+    if g.win.no != 0 {
         if let Some(k) = slot.now() {
             return k as *const ir::Kept;
         }
-        let no = crate::shared::crate_of_row(f);
-        if no != g.win.no {
-            let owner = crate::project::table_of(no);
+        if let Some(owner) = crate::project::other_owner(g, f) {
             // What is wrong in it is for that crate to tell.
             let read = guard(|| image::at_home(|| fx::with_kept(owner, true, |fx| dep_body(owner, f, fx))));
             return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
@@ -771,6 +785,9 @@ impl G {
             if let Some(k) = g.old_ir(pre::CLOIR, c) {
                 return (c, k);
             }
+        }
+        if let Some(owner) = crate::project::other_owner(g, f) {
+            return image::at_home(|| owner.wide_clo(f, n, &mut None));
         }
         // That of the image is not right for this program.
         let slot = g.wbodies.lock().unwrap().entry(f | 3 << 30).or_default().clone();
@@ -817,6 +834,9 @@ impl G {
         if x.own == NOWN {
             fail(x.tok, "internal compiler error: a closure of a constant of the library is not in its image");
         }
+        if let Some(owner) = crate::project::other_owner(g, x.own) {
+            return image::at_home(|| owner.clo_ir(c, &mut None));
+        }
         let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
         dep_body(g, x.own, fx);
         // The body may have been there without being read.
@@ -834,7 +854,7 @@ pub fn seen(g: &G) -> bool {
     g.atys.len() <= g.base.atys as usize
         || !(g.base.fns as usize..g.fns.len()).any(|f| {
             let x = &g.fns[f];
-            x.opaques != 0 && x.tr & IMPLF != 0 && g.timpls[(x.tr & !IMPLF) as usize].tr < g.base.traits
+            x.opaques != 0 && x.home.is_impl() && g.timpls[x.home.expect_impl() as usize].tr < g.base.traits
         })
 }
 
@@ -901,16 +921,16 @@ pub fn ask_own(g: &G, it: u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let x = g.atys[it as usize];
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
-    if g.hid_of(it) != 0 || it < g.base.atys && x.tr & !OPAQUE != fx::opaque::NOFN {
+    if g.hid_of(it) != 0 || it < g.base.atys && x.of.get() != Giver::Alias {
         return;
     }
-    if !*g.sigs && x.tr & !OPAQUE == fx::opaque::NOFN {
+    if !*g.sigs && x.of.get() == Giver::Alias {
         return;
     }
     let _none = pre::Reading::none();
     let gen = glob::GENERIC.replace(false);
-    let f = x.tr & !OPAQUE;
-    let r = if f != fx::opaque::NOFN {
+    let f = x.of.as_fn();
+    let r = if let Some(f) = f {
         // One that was made before: each new one takes room for expansions of macros.
         fx::with_kept(g, true, |fx| {
             let r = crate::layouts::apart(|| image::within(g, *g.root, || own_body(g, f, fx)));
@@ -935,7 +955,7 @@ pub fn ask_own(g: &G, it: u32) {
     if let Err(e) = r {
         std::panic::resume_unwind(Box::new(e));
     }
-    if f != fx::opaque::NOFN && g.hid_of(it) == 0 {
+    if f.is_some() && g.hid_of(it) == 0 {
         same_opaque(g, it);
     }
 }
@@ -947,7 +967,7 @@ fn same_opaque(g: &G, it: u32) {
     let tok = g.atys[it as usize].tok;
     let known = (g.base.atys as usize..g.atys.len())
         .map(|i| &g.atys[i])
-        .find(|x| x.tok == tok && x.tr & OPAQUE != 0 && x.hid != 0)
+        .find(|x| x.tok == tok && x.of.is_opaque() && x.hid != 0)
         .map(|x| (x.hid, x.end));
     if let Some((hid, end)) = known {
         g.set_end(it, end);

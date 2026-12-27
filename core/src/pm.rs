@@ -191,7 +191,7 @@ pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
                 )));
                 g.mac.defs.push(x.def());
                 g.names.set(m, crate::mac::MACSYM | sym, 0, mkdef(d::MACRO, g.mac.add(x)));
-                g.mac.paths.set(sym as usize, 1);
+                g.mac.paths.publish(sym as usize, 1);
             }
             m
         })
@@ -730,8 +730,8 @@ fn code(g: &G, k: &mut Kid, l: &[u32], first: u32) -> Coded {
 fn raw(g: &G, q: u32) -> bool {
     let r = if q < X0 { q } else { g.sidew(q) };
     r < X0
-        && g.tok(r) >> 6 == g.tok(q) >> 6
-        && matches!(g.tok(r) & 63, k::IDENT | k::MACID)
+        && g.tok(r).payload() == g.tok(q).payload()
+        && matches!(g.tok(r).kind(), k::IDENT | k::MACID)
         && g.src[g.offset(r)..].starts_with(b"r#")
 }
 /// The same for `n` tokens: `at` gives them with their spans, `text` those of literals, `apart` says whether something
@@ -756,14 +756,14 @@ fn coded(
             c.t.push(w);
             c.s.push(s);
         };
-        match t & 63 {
+        match t.kind() {
             k::IDENT | k::KW | k::MACID => {
-                let y = t >> 6;
-                let raw = t & 63 != k::KW && (y < NKW && !old_name(g, y) || raw(i));
+                let y = t.payload();
+                let raw = t.kind() != k::KW && (y < NKW && !old_name(g, y) || raw(i));
                 put(if raw { W_RAW } else { W_IDENT }
                     | k.text(
                         y,
-                        if t & 63 == k::KW {
+                        if t.kind() == k::KW {
                             t
                         } else if y < NKW {
                             kw(y)
@@ -780,15 +780,15 @@ fn coded(
                     ) << 3);
             }
             k::LIFE => {
-                let y = t >> 6;
+                let y = t.payload();
                 put(W_JOINT | (b'\'' as u32) << 3);
                 put(W_IDENT | k.text(y, if y < NKW { kw(y) } else { tok(k::IDENT, y) }, || g.name(y).into()) << 3);
             }
             k::INT..=k::BSTR => {
                 let end = i + 1 < n && at(i + 1).0 == odd::SUFFIX;
                 // Those with a symbol always have the same text.
-                let x = if !end && matches!(t & 63, k::STR | k::BSTR | k::FLOAT | k::INTBIG) {
-                    k.text(t >> 6, 0, || text(i))
+                let x = if !end && matches!(t.kind(), k::STR | k::BSTR | k::FLOAT | k::INTBIG) {
+                    k.text(t.payload(), 0, || text(i))
                 } else {
                     let mut o = text(i);
                     if end {
@@ -805,26 +805,26 @@ fn coded(
                 c.s.push(s);
             }
             k::RP..=k::RC | k::NTC => {
-                put(W_CLOSE | delim(t) << 3 | if t & 63 == k::NTC { ((t >> 6) + 1) << 5 } else { 0 });
+                put(W_CLOSE | delim(t) << 3 | if t.kind() == k::NTC { (t.payload() + 1) << 5 } else { 0 });
                 if let Some(o) = open.pop() {
                     c.t[o] |= ((c.t.len() - 1 - o) as u32) << 5;
                 }
             }
-            k::GAP | k::EOF => {}
+            k::EOF => {}
             _ => {
-                let p: &str = if t & 63 == k::ODD {
+                let p: &str = if t.kind() == k::ODD {
                     match t {
                         odd::DOLLAR => "$",
                         odd::QUEST => "?",
                         _ => "~",
                     }
                 } else {
-                    PTEXT[(t & 63) as usize - k::LP as usize]
+                    PTEXT[t.kind() as usize - k::LP as usize]
                 };
                 let next = i + 1 < n
                     && {
                         let u = at(i + 1).0;
-                        (k::COMMA..=k::BANG).contains(&(u & 63)) || u & 63 == k::ODD
+                        (k::COMMA..=k::BANG).contains(&u.kind()) || u.kind() == k::ODD
                     }
                     && near
                     && !parted(p, at(i + 1).0);
@@ -841,18 +841,18 @@ use crate::mac::PTEXT;
 /// Would the operator `p` and the token `next` be other tokens if they were written together, as `:` and `::`? Then
 /// whoever wrote them, or a macro that made them, kept them apart.
 fn parted(p: &str, next: u32) -> bool {
-    if next & 63 == k::ODD || p.len() == 3 {
+    if next.kind() == k::ODD || p.len() == 3 {
         return false;
     }
     let l: Vec<u8> = p
         .bytes()
-        .chain(PTEXT[(next & 63) as usize - k::LP as usize].bytes())
+        .chain(PTEXT[next.kind() as usize - k::LP as usize].bytes())
         .take(3)
         .collect();
     glue(&l).is_some_and(|(_, n)| n > p.len())
 }
 fn delim(t: u32) -> u32 {
-    match t & 63 {
+    match t.kind() {
         k::LP | k::RP => 0,
         k::LC | k::RC => 1,
         k::LB | k::RB => 2,
@@ -985,7 +985,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                         return bad("`'` without a name behind it");
                     };
                     let t = ident(g, k, y >> 3, false)?;
-                    put(tok(k::LIFE, t >> 6));
+                    put(tok(k::LIFE, t.payload()));
                     i += 1;
                     continue;
                 }
@@ -1025,7 +1025,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
 }
 /// Is token `t` the `$crate` of some crate?
 pub fn is_crate(g: &G, t: u32) -> bool {
-    t & 63 == k::KW && g.name(t >> 6).is_empty()
+    t.kind() == k::KW && g.name(t.payload()).is_empty()
 }
 /// Is the keyword `y` a name like others in this crate?
 fn old_name(g: &G, y: u32) -> bool {
@@ -1075,9 +1075,9 @@ fn literal(g: &G, t: &str) -> Result<Vec<u32>, String> {
     let n = (l.first() == Some(&k::MINUS)) as usize;
     let lit = |t: u32| {
         if n == 1 {
-            matches!(t & 63, k::INT | k::INTBIG | k::FLOAT)
+            matches!(t.kind(), k::INT | k::INTBIG | k::FLOAT)
         } else {
-            matches!(t & 63, k::INT..=k::BSTR)
+            matches!(t.kind(), k::INT..=k::BSTR)
         }
     };
     let end = n + 1 + (l.last() == Some(&odd::SUFFIX)) as usize;
@@ -1298,11 +1298,11 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
                     let (q, whole) = (of(s), s & !WHOLE < SITES);
                     let p = g.srcpos(q);
                     let mut n = p;
-                    while g.tok(n) & 63 != k::MACID && g.tok(n + 1) == k::PATH || g.tok(n) == k::PATH {
+                    while g.tok(n).kind() != k::MACID && g.tok(n + 1) == k::PATH || g.tok(n) == k::PATH {
                         n += 1;
                     }
                     if (whole || g.tok(q) != g.tok(p))
-                        && g.tok(n) & 63 == k::MACID
+                        && g.tok(n).kind() == k::MACID
                         && g.tok(n + 1) == k::BANG
                         && crate::mac::opens(g.tok(n + 2))
                     {
@@ -1317,7 +1317,7 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
                     Some(c) => {
                         let (at, t) = (g.offset(p), g.tok(last));
                         let e = if whole && crate::mac::opens(t) {
-                            g.offset(last + (t >> 6)) + 1
+                            g.offset(last + t.payload()) + 1
                         } else {
                             g.offset(last) + g.raw_len(last)
                         };

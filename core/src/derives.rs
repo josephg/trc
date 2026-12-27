@@ -1,4 +1,5 @@
 //! `#[derive(..)]`: the impls it stands for, and whether the fields have what is derived.
+use crate::lex::Token;
 use crate::{
     attr, fx,
     glob::{self, *},
@@ -111,7 +112,7 @@ pub fn derives(g: &'static G) {
                     import: 1,
                     igt: a.gt,
                     gt: 0,
-                    tr: IMPLF | id,
+                    home: Home::Impl(id).into(),
                     b0,
                     nb: b.len() as u16,
                     nig: a.np as u16,
@@ -149,7 +150,7 @@ pub fn derives(g: &'static G) {
                 b0,
                 nb: nb as u32,
                 items: g.iitems.extend(&items),
-                next: 0,
+                head,
                 tok: a.tok,
                 neg: false,
                 part: false,
@@ -286,11 +287,11 @@ pub fn derived_bounds(g: &'static G, from: usize) {
 fn derived_const(g: &G, a: &glob::Adt, name: &str) -> bool {
     use lex::k;
     let mut q = a.tok - 1;
-    while q > 1 && !matches!(g.tok(q) & 63, k::RC | k::SEMI | k::EOF) {
+    while q > 1 && !matches!(g.tok(q).kind(), k::RC | k::SEMI | k::EOF) {
         q -= 1;
         if g.tok(q) == lex::tok(k::IDENT, lex::s::DERIVE_CONST) {
-            return (q + 2..q + 1 + (g.tok(q + 1) >> 6))
-                .any(|i| g.tok(i) & 63 == k::IDENT && g.name(g.tok(i) >> 6) == name);
+            return (q + 2..q + 1 + g.tok(q + 1).payload())
+                .any(|i| g.tok(i).kind() == k::IDENT && g.name(g.tok(i).payload()) == name);
         }
     }
     false
@@ -335,7 +336,7 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: usize) {
                 if konst
                     && g.adt(t).is_some()
                     && g.select(im.tr, if np == 1 { t } else { g.intern_tuple(&[t, t]) }, 0)
-                        .is_some_and(|x| x.im as usize <= g.timpls.len() && !g.timpls[x.im as usize - 1].konst)
+                        .is_some_and(|x| !g.timpls[x.im as usize].konst)
                 {
                     fail(
                         a.tok - 1,
@@ -467,7 +468,7 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
 pub fn not_copy(g: &G, at: u32, why: &str) -> CompileError {
     // The type of an impl, or the name of a type that derives it.
     let place = (at..at + 64)
-        .take_while(|q| g.tok(*q) & 63 != lex::k::LC)
+        .take_while(|q| g.tok(*q).kind() != lex::k::LC)
         .find(|q| g.tok(*q) == lex::kw(lex::s::FOR))
         .map_or(at, |q| q + 1);
     CompileError::new(place, "the trait `Copy` cannot be implemented for this type")

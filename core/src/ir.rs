@@ -411,6 +411,140 @@ pub struct Ir<'a> {
     pub cost: u32,
     pub picks: u32,
 }
+/// A list of a stored body: its own, or one in the file of an image, which is there for good.
+type List<T> = std::borrow::Cow<'static, [T]>;
+/// A finished body, which stays: see `slot.rs`. The buffers in which it was built stay with the body pass, already
+/// grown, for the next one. Its instances read it with their own `ltres` and `params`, as an `Ir`.
+#[derive(Clone)]
+pub struct Stored {
+    insts: List<Inst>,
+    extra: List<u32>,
+    locals: List<Local>,
+    labels: List<Lab>,
+    loops: List<LoopRange>,
+    bigs: List<i64>,
+    params: List<u32>,
+    ltres: List<u32>,
+    bigcross: List<(u32, u32)>,
+    gcalls: List<(u32, u32, u32)>,
+    paths: List<Path>,
+    hops: List<(u32, u32)>,
+    at: List<At>,
+    due: List<(u32, u32)>,
+    nodes: List<Node>,
+    open: List<u32>,
+    /// Most have none.
+    notes: Option<Box<Notes>>,
+    sret: u32,
+    ret: crate::glob::Ty,
+    ncalls: u32,
+    max_args: u32,
+    ndrops: u32,
+    unsorted: bool,
+    deadb: bool,
+    cabi: bool,
+    win: bool,
+    track: bool,
+    stop: u8,
+    def: u32,
+    lib: u8,
+    late: bool,
+    stops: bool,
+    info: u32,
+    frame: u32,
+    cost: u32,
+    picks: u32,
+}
+impl Stored {
+    /// As code generation reads it.
+    pub fn ir(&self) -> Ir<'_> {
+        Ir {
+            insts: &self.insts,
+            extra: &self.extra,
+            locals: &self.locals,
+            labels: &self.labels,
+            loops: &self.loops,
+            bigs: &self.bigs,
+            params: &self.params,
+            ltres: &self.ltres,
+            bigcross: &self.bigcross,
+            gcalls: &self.gcalls,
+            paths: &self.paths,
+            hops: &self.hops,
+            at: &self.at,
+            due: &self.due,
+            nodes: &self.nodes,
+            open: &self.open,
+            gargs: &[],
+            notes: self.notes.as_deref().unwrap_or(&NO_NOTES),
+            sret: self.sret,
+            ret: self.ret,
+            ncalls: self.ncalls,
+            max_args: self.max_args,
+            ndrops: self.ndrops,
+            unsorted: self.unsorted,
+            deadb: self.deadb,
+            cabi: self.cabi,
+            win: self.win,
+            track: self.track,
+            stop: self.stop,
+            def: self.def,
+            lib: self.lib,
+            late: self.late,
+            stops: self.stops,
+            info: self.info,
+            frame: self.frame,
+            cost: self.cost,
+            picks: self.picks,
+        }
+    }
+}
+impl Body {
+    /// A copy of what is finished here.
+    pub fn stored(&self) -> Stored {
+        fn own<T: Copy>(l: &[T]) -> List<T> {
+            l.to_vec().into()
+        }
+        Stored {
+            insts: own(&self.insts),
+            extra: own(&self.extra),
+            locals: own(&self.locals),
+            labels: own(&self.labels),
+            loops: own(&self.loops),
+            bigs: own(&self.bigs),
+            params: own(&self.params),
+            ltres: own(&self.ltres),
+            bigcross: own(&self.bigcross),
+            gcalls: own(&self.gcalls),
+            paths: own(&self.paths),
+            hops: own(&self.hops),
+            at: own(&self.at),
+            due: own(&self.due),
+            nodes: own(&self.nodes),
+            open: own(&self.open.borrow()),
+            notes: (!self.notes.lines.is_empty()).then(|| Box::new(self.notes.clone())),
+            sret: self.sret,
+            ret: self.ret,
+            ncalls: self.ncalls,
+            max_args: self.max_args,
+            ndrops: self.ndrops,
+            unsorted: self.unsorted,
+            deadb: self.deadb,
+            cabi: self.cabi,
+            win: self.win,
+            track: self.track,
+            stop: self.stop,
+            def: self.def,
+            lib: self.lib,
+            late: self.late,
+            stops: self.stops,
+            info: self.info,
+            frame: self.frame,
+            cost: self.cost,
+            picks: self.picks,
+        }
+    }
+}
 pub type Kept = Ir<'static>;
 impl Ir<'_> {
     /// What is about left of `cost` where all parameters that decide something are constants, as the orders of
@@ -1396,5 +1530,42 @@ pub fn fold(o: u8, a: i64, b: i64, k: u8) -> Option<i64> {
         Some(v)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a_body() -> Body {
+        let mut b = Body {
+            bigs: vec![1 << 40, 7],
+            params: vec![3, 4],
+            sret: 5,
+            stop: 2,
+            late: true,
+            ..Body::default()
+        };
+        b.open.get_mut().push(9);
+        b.hops.push((1, 2));
+        b
+    }
+    #[test]
+    fn a_stored_body_is_what_was_built() {
+        let mut b = a_body();
+        let stored = b.stored();
+        // The buffers go on to the next body.
+        b.clear();
+        let k = stored.ir();
+        assert_eq!((k.bigs, k.params, k.open, k.hops), (&[1 << 40, 7][..], &[3, 4][..], &[9][..], &[(1, 2)][..]));
+        assert_eq!((k.sret, k.stop, k.late, k.insts.len(), k.notes.lines.len()), (5, 2, true, 0, 0));
+    }
+    #[test]
+    fn it_lies_in_an_image_as_it_is() {
+        let (mut out, mut told) = (vec![], vec![]);
+        let at = a_body().stored().ir().pack(&mut out, &mut told, 0) as usize;
+        let k = Ir::unpack(&out.leak()[at..], None);
+        assert_eq!((k.bigs, k.params, k.open, k.hops), (&[1 << 40, 7][..], &[3, 4][..], &[9][..], &[(1, 2)][..]));
+        assert_eq!((k.sret, k.stop, k.late), (5, 2, true));
     }
 }

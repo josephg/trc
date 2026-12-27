@@ -4,33 +4,9 @@ use crate::{glob::*, lex::*, target::Arch};
 
 /// A letter for the processor, the name, `-` or the feature of the language that it needs, and those that come with it.
 static TABLE: &str = include_str!("target_features.txt");
-/// Some processors with what they have.
-const CPUS: &[(&str, &str)] = &[
-    ("x x86-64", ""),
-    ("x x86-64-v2", "cmpxchg16b popcnt sse4.2 lahfsahf"),
-    ("x x86-64-v3", "cmpxchg16b popcnt lahfsahf avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave"),
-    (
-        "x x86-64-v4",
-        "cmpxchg16b popcnt lahfsahf avx2 bmi1 bmi2 f16c fma lzcnt movbe xsave avx512bw avx512cd avx512dq \
-        avx512vl",
-    ),
-    ("a generic", ""),
-    ("x generic", ""),
-    ("w generic", ""),
-    ("w mvp", ""),
-    (
-        "a apple-m1",
-        "aes crc dit dotprod dpb dpb2 fcma fhm flagm fp16 frintts jsconv lor lse neon paca pacg pan pmuv3 \
-        ras rcpc rcpc2 rdm sb sha2 sha3 ssbs vh",
-    ),
-    ("a apple-m2", LATER_M),
-    ("a apple-m3", LATER_M),
-    ("a apple-m4", LATER_M),
-];
-/// As `rustc --print cfg -C target-cpu=apple-m2` says, and the same for the two after it.
-const LATER_M: &str =
-    "aes bf16 bti crc dit dotprod dpb dpb2 fcma fhm flagm fp16 frintts i8mm jsconv lor lse neon paca pacg pan pmuv3 \
-        ras rcpc rcpc2 rdm sb sha2 sha3 ssbs vh";
+/// Processors with what they have, made by tools/cpus.py from what rustc says: a letter for the machine, the name, the
+/// features. `x86-64-v3+` and its kin are ours: a level of the psABI with what the machines of it have besides.
+static CPUS: &str = include_str!("cpus.txt");
 
 /// What of the features the code generator itself makes use of, where nobody asked for an instruction: `G::isa`. That a
 /// processor has them is said by `-C target-cpu` or `-C target-feature`.
@@ -94,10 +70,12 @@ pub fn chosen(a: Arch, base: &str, cpu: &str, l: &[&str]) -> Result<Vec<String>,
             add(a, n, &mut r);
         }
     } else if !cpu.is_empty() {
-        let Some(c) = CPUS.iter().find(|c| c.0.strip_prefix(letter(a)) == Some(cpu)) else {
-            return Err(format!("unsupported: `-C target-cpu={cpu}`"));
+        let Some(has) = cpus(a).find_map(|(name, has)| (name == cpu).then_some(has)) else {
+            return Err(format!(
+                "unsupported: `-C target-cpu={cpu}`; `--print target-cpus` lists those that there are"
+            ));
         };
-        for n in c.1.split_whitespace() {
+        for n in has.split_whitespace() {
             add(a, n, &mut r);
         }
     }
@@ -128,6 +106,27 @@ pub fn chosen(a: Arch, base: &str, cpu: &str, l: &[&str]) -> Result<Vec<String>,
     }
     r.sort();
     Ok(r)
+}
+/// Names of processors, with their features.
+fn cpus(a: Arch) -> impl Iterator<Item = (&'static str, &'static str)> {
+    CPUS.lines()
+        .filter_map(move |l| l.strip_prefix(letter(a)))
+        .map(|l| l.split_once(' ').unwrap_or((l, "")))
+        .chain((a != Arch::Arm64).then_some(("generic", "")))
+        .chain((a == Arch::Wasm32).then_some(("mvp", "")))
+}
+/// What `--print target-cpus` says.
+pub fn processors(a: Arch) -> String {
+    let mut l: Vec<&str> = cpus(a).map(|c| c.0).collect();
+    l.sort_unstable();
+    l.dedup();
+    let native = if a == crate::target::host().arch {
+        "    native          - Select the CPU of the current host.\n"
+    } else {
+        ""
+    };
+    let names: String = l.iter().map(|n| format!("    {n}\n")).collect();
+    format!("Available CPUs for this target:\n{native}{names}\n")
 }
 /// What `--print target-features` says for the target of this name, or nothing if its processor is unknown. We have no
 /// names of LLVM's own.
@@ -224,14 +223,14 @@ fn host() -> Vec<&'static str> {
 fn names(g: &G, p: u32, end: u32, f: &mut dyn FnMut(u32, &str)) {
     let mut q = p + 2;
     while q + 1 < end {
-        if g.tok(q) & 63 != k::IDENT
-            || g.name(g.tok(q) >> 6) != "enable"
+        if g.tok(q).kind() != k::IDENT
+            || g.name(g.tok(q).payload()) != "enable"
             || g.tok(q + 1) != k::EQ
-            || g.tok(q + 2) & 63 != k::STR
+            || g.tok(q + 2).kind() != k::STR
         {
             return crate::attr::malformed(g, p, end);
         }
-        let s = str_bytes(g.lit(g.tok(q + 2) >> 6), 0);
+        let s = str_bytes(g.lit(g.tok(q + 2).payload()), 0);
         for n in String::from_utf8_lossy(&s).split(',') {
             f(q + 2, n);
         }
@@ -258,7 +257,13 @@ impl G {
     /// See `Fx::level`.
     #[cold]
     pub fn level(&self, f: u32) -> u32 {
-        let mut l: Vec<String> = self.features.clone();
+        // A body of the library is the same from its image and read anew, whatever the processor of the program.
+        let of_library = f != u32::MAX && self.in_lib(self.fns[f as usize].module);
+        let mut l: Vec<String> = if of_library {
+            self.target.base.split_whitespace().map(String::from).collect()
+        } else {
+            self.features.clone()
+        };
         if f != u32::MAX {
             self.features_of(&self.fns[f as usize], &mut l);
         }
@@ -281,11 +286,11 @@ impl G {
     fn features_of(&self, f: &Func, l: &mut Vec<String>) {
         // Back over the attributes, to where the item before ends.
         let mut p = self.fn_start(f);
-        while p > 1 && self.tok(p - 1) & 63 == k::RB {
+        while p > 1 && self.tok(p - 1).kind() == k::RB {
             let (mut q, mut d) = (p - 1, 1);
             while d != 0 && q > 0 {
                 q -= 1;
-                match self.tok(q) & 63 {
+                match self.tok(q).kind() {
                     k::RB => d += 1,
                     k::LB => d -= 1,
                     _ => {}
@@ -297,7 +302,7 @@ impl G {
             p = q - 1;
         }
         crate::attr::each(self, p, f.sig, &mut |p, end| {
-            if self.name(self.tok(p) >> 6) == "target_feature" {
+            if self.name(self.tok(p).payload()) == "target_feature" {
                 names(self, p, end, &mut |_, n| add(self.target.arch, n, l));
             }
         });

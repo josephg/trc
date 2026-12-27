@@ -20,15 +20,15 @@ pub const CASTED: u8 = 242;
 /// Where the path of the call begins whose arguments begin at `from`.
 fn callee(g: &G, from: u32) -> u32 {
     let mut q = from - 1;
-    while g.tok(q - 1) == k::PATH && matches!(g.tok(q - 2) & 63, k::IDENT | k::KW) {
+    while g.tok(q - 1) == k::PATH && matches!(g.tok(q - 2).kind(), k::IDENT | k::KW) {
         q -= 2;
     }
     q
 }
 /// Is the call at `q`, which ends at `end`, all that an arm of a `match` does, with an argument that does something?
 fn is_arm(g: &G, q: u32, from: u32, end: u32) -> bool {
-    let acts = (from + 1..end).any(|q| matches!(g.tok(q) & 63, k::LP | k::LC | k::MACID | k::EQ..=k::OREQ));
-    acts && g.tok(q - 1) == k::FATARROW && matches!(g.tok(end + 1) & 63, k::COMMA | k::RC)
+    let acts = (from + 1..end).any(|q| matches!(g.tok(q).kind(), k::LP | k::LC | k::MACID | k::EQ..=k::OREQ));
+    acts && g.tok(q - 1) == k::FATARROW && matches!(g.tok(end + 1).kind(), k::COMMA | k::RC)
 }
 /// Is the version of Rust in `#[deprecated(since = "..")]` still to come?
 fn to_come(since: &str) -> bool {
@@ -44,7 +44,7 @@ fn deprecated_items(g: &G) -> Vec<(u32, u32, u32)> {
     let mut items = vec![];
     for (a, b) in regions(g, false) {
         for q in a..b {
-            if g.tok(q) == k::HASH && g.tok(q + 1) & 63 == k::LB && g.name_at(q + 2) == Some("deprecated") {
+            if g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB && g.name_at(q + 2) == Some("deprecated") {
                 items.push((q, close(g, q + 1), extent(g, q, b)));
             }
         }
@@ -54,19 +54,19 @@ fn deprecated_items(g: &G) -> Vec<(u32, u32, u32)> {
 }
 /// Does the expression that ends at `z` give a new value? Not a variable, a field, an element or a literal.
 fn is_temporary(g: &G, z: u32) -> bool {
-    let a = match g.tok(z) & 63 {
+    let a = match g.tok(z).kind() {
         k::RP | k::RB | k::RC => open(g, z),
         _ => return false,
     };
-    match g.tok(z) & 63 {
+    match g.tok(z).kind() {
         k::RP => {
-            let called = matches!(g.tok(a - 1) & 63, k::IDENT | k::GT | k::SHR | k::BANG);
+            let called = matches!(g.tok(a - 1).kind(), k::IDENT | k::GT | k::SHR | k::BANG);
             if called {
                 return true;
             }
             // In parentheses: an operator with two operands, or what is the last thing in it.
             let first = g.tok(a + 1);
-            if matches!(first & 63, k::AND | k::ANDAND | k::STAR | k::BANG | k::MINUS) {
+            if matches!(first.kind(), k::AND | k::ANDAND | k::STAR | k::BANG | k::MINUS) {
                 return false;
             }
             let mut q = a + 1;
@@ -74,7 +74,7 @@ fn is_temporary(g: &G, z: u32) -> bool {
                 if g.tok(q) == k::PLUS {
                     return true;
                 }
-                q = if matches!(g.tok(q) & 63, k::LP | k::LB | k::LC) {
+                q = if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC) {
                     close(g, q)
                 } else {
                     q
@@ -83,7 +83,7 @@ fn is_temporary(g: &G, z: u32) -> bool {
             is_temporary(g, z - 1)
         }
         // `vec![..]`, but no array and no element.
-        k::RB => g.tok(a - 1) == k::BANG && g.name(g.tok(a - 2) >> 6) == "vec",
+        k::RB => g.tok(a - 1) == k::BANG && g.name(g.tok(a - 2).payload()) == "vec",
         _ => g.tok(a - 1) != kw(s::CONST),
     }
 }
@@ -91,9 +91,9 @@ fn is_temporary(g: &G, z: u32) -> bool {
 fn in_argument(g: &G, mut q: u32) -> bool {
     loop {
         q -= 1;
-        match g.tok(q) & 63 {
+        match g.tok(q).kind() {
             k::RP | k::RB | k::RC => q = open(g, q),
-            k::LP if matches!(g.tok(q - 1) & 63, k::IDENT | k::GT | k::SHR | k::RP) => return true,
+            k::LP if matches!(g.tok(q - 1).kind(), k::IDENT | k::GT | k::SHR | k::RP) => return true,
             // Only the last expression of a block belongs to what is around it.
             k::LC => {
                 let e = close(g, q);
@@ -102,14 +102,14 @@ fn in_argument(g: &G, mut q: u32) -> bool {
                     if g.tok(p) == k::SEMI {
                         return false;
                     }
-                    p = if matches!(g.tok(p) & 63, k::LP | k::LB | k::LC) {
+                    p = if matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
                         close(g, p)
                     } else {
                         p
                     } + 1;
                 }
             }
-            k::EOF | k::GAP => return false,
+            k::EOF => return false,
             _ => {}
         }
         if q == 0 {
@@ -121,7 +121,7 @@ impl G {
     /// The identifier at `q`.
     pub fn name_at(&self, q: u32) -> Option<&str> {
         let t = self.tok(q);
-        (t & 63 == k::IDENT).then(|| self.name(t >> 6))
+        (t.kind() == k::IDENT).then(|| self.name(t.payload()))
     }
     /// The attribute that makes what is at `q` deprecated: that of the innermost item around it which has one.
     fn deprecated_by(&self, q: u32) -> Option<(u32, u32)> {
@@ -140,7 +140,7 @@ fn note_of(g: &G, own: Option<(u32, u32)>, by_item: Option<(u32, u32)>, lib: boo
     let (a, b) = own.or(by_item)?;
     let text = |name: &str| {
         (a..b)
-            .find(|q| g.name_at(*q) == Some(name) && g.tok(q + 1) == k::EQ && g.tok(q + 2) & 63 == k::STR)
+            .find(|q| g.name_at(*q) == Some(name) && g.tok(q + 1) == k::EQ && g.tok(q + 2).kind() == k::STR)
             .map(|q| g.lit_str(q + 2).trim_matches('"').to_string())
     };
     if lib && text("since").is_some_and(|s| to_come(&s)) || by_item.is_some() && by_item == g.deprecated_by(q) {
@@ -161,11 +161,11 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn advise_call(&mut self, f: usize, fun: &Func, gv: u32) {
         let (g, end) = (self.g, self.p - 1);
-        if g.tok(end) & 63 != k::RP || !self.listens(end) {
+        if g.tok(end).kind() != k::RP || !self.listens(end) {
             return;
         }
         let from = open(g, end);
-        if fun.has_self && g.tok(from - 2) == k::DOT && fun.tr & crate::glob::IMPLF == 0 {
+        if fun.has_self && g.tok(from - 2) == k::DOT && !fun.home.is_impl() {
             if let Some(l) = &mut self.lnt {
                 l.methods.push((from - 1, fun.of_trait().unwrap_or(NONE)));
             }
@@ -184,13 +184,13 @@ impl Fx<'_> {
         }
         let module = g.name(g.modules[fun.module as usize].name);
         match g.name(fun.name) {
-            name @ ("drop" | "forget") if module == "mem" && fun.tr == 0 && !fun.has_self => {
+            name @ ("drop" | "forget") if module == "mem" && fun.home.is_own() && !fun.has_self => {
                 let q = callee(g, from);
                 if !is_arm(g, q, from, end) {
                     self.sures.push((q, GIVEN, self.ltl[gv as usize], (name == "forget") as i64, 0));
                 }
             }
-            "map" if fun.tr != 0 && fun.np >= 3 && module == "iterator" && g.tok(end + 1) == k::SEMI => {
+            "map" if !fun.home.is_own() && fun.np >= 3 && module == "iterator" && g.tok(end + 1) == k::SEMI => {
                 let q = begins(g, end);
                 if g.tok(q) != kw(s::LET) && g.tok(q) != kw(s::RETURN) && !assigns(g, q, end) {
                     self.sures.push((q, MAPPED, self.ltl[gv as usize + 1], 0, 0));
@@ -260,7 +260,7 @@ impl Fx<'_> {
     /// `Box::new(x).len()`: a reference to `x` does.
     fn boxed_in_vain(&mut self, fun: &Func, from: u32, gv: u32) {
         let g = self.g;
-        if g.tok(from - 2) != k::DOT || g.tok(from - 3) & 63 != k::RP {
+        if g.tok(from - 2) != k::DOT || g.tok(from - 3).kind() != k::RP {
             return;
         }
         let a = open(g, from - 3);
@@ -284,9 +284,9 @@ impl Fx<'_> {
     fn deprecated(&mut self, f: usize, fun: &Func, from: u32) {
         let g = self.g;
         // `let f = old; f()`: told where it is named.
-        if g.tok(from - 1) & 63 == k::IDENT
+        if g.tok(from - 1).kind() == k::IDENT
             && !matches!(g.tok(from - 2), k::PATH | k::DOT)
-            && self.var_at(from - 1, g.tok(from - 1) >> 6) != 0
+            && self.var_at(from - 1, g.tok(from - 1).payload()) != 0
         {
             return;
         }
@@ -301,7 +301,7 @@ impl Fx<'_> {
         };
         let what = if fun.has_self {
             "method"
-        } else if fun.tr != 0 || fun.self_ty != NONE {
+        } else if !fun.home.is_own() || fun.self_ty != NONE {
             "associated function"
         } else {
             "function"
@@ -396,7 +396,7 @@ impl Fx<'_> {
             let upcast = to <= MUTREF && old != new && self.is_object(old) && self.is_object(new);
             if upcast {
                 let end = g.skip_ty(at + 1);
-                if g.tok(end) & 63 == k::RP && g.tok(end + 1) == k::DOT {
+                if g.tok(end).kind() == k::RP && g.tok(end + 1) == k::DOT {
                     return;
                 }
             }
@@ -430,10 +430,11 @@ impl Fx<'_> {
         while g.tok(p) == kw(s::REF) || g.tok(p) == kw(s::MUT) {
             p += 1;
         }
-        let same = g.tok(p) == g.tok(q) && g.tok(q) & 63 == k::IDENT && matches!(g.tok(p + 1) & 63, k::COMMA | k::RC);
+        let same =
+            g.tok(p) == g.tok(q) && g.tok(q).kind() == k::IDENT && matches!(g.tok(p + 1).kind(), k::COMMA | k::RC);
         // Without `ref` or `mut` it may be a constant.
         let binds = || {
-            let n = g.tok(q) >> 6;
+            let n = g.tok(q).payload();
             p > q + 2
                 || g.marks_of(n) & 1 == 0
                 || !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT)
@@ -443,7 +444,7 @@ impl Fx<'_> {
                 g,
                 q,
                 l::non_shorthand_field_patterns,
-                format!("the `{}:` in this pattern is redundant", g.name(g.tok(q) >> 6)),
+                format!("the `{}:` in this pattern is redundant", g.name(g.tok(q).payload())),
             );
         }
     }

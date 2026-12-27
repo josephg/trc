@@ -19,6 +19,32 @@ impl Drop for Nest {
         self.0.set(self.0.get() - 1);
     }
 }
+/// What `follows` and `type_by_impl` ask of the impls, with the parameters in scope.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Goal {
+    /// Do these arguments have this trait?
+    Holds(u32, Ty),
+    /// What is this associated type of these arguments, with these of its own?
+    Is(u32, Ty, Ty),
+}
+/// The goals that this thread asks for, each needed by the one before, and the answers found on the way. Each goal
+/// needs several others, and these mostly the same ones in turn: without this a question can take for ever, as that for
+/// `impl<T: Deref> Tr for T where T::Target: Tr`, which goes on until it is given up.
+#[derive(Default)]
+struct Asked {
+    /// The bounds in scope, by their place, and whether opaque types are known: the answers are for these.
+    under: (usize, usize, bool),
+    goals: Vec<Goal>,
+    /// The answers, each for goals that are asked as deep as this or deeper.
+    known: std::collections::HashMap<Goal, (Option<Ty>, u32), Bh>,
+    /// The first of `goals` on which an answer depends that was given because the goal needs itself: that is not kept.
+    /// `usize::MAX`: none was given.
+    first: usize,
+    /// Was one given up because it was too deep? Asked less deep it may have another answer.
+    is_cut: bool,
+}
+thread_local!(static ASKED: std::cell::RefCell<Asked> = std::cell::RefCell::default());
+
 /// The bounds that this thread looks for impls for, each needed by the one before, the first of them on which an answer
 /// that is not final depends, and how many of these there were.
 struct Goals {
@@ -113,6 +139,8 @@ impl Drop for Above {
     }
 }
 
+/// `Sel::im`: it holds because of what the type is, as for a `dyn` type, and by no impl.
+const VIRT: u32 = u32::MAX;
 impl G {
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool {
@@ -250,6 +278,64 @@ impl G {
                 true
             }
     }
+    /// `find()`, the answer to `goal` under `env`, or what it was before. What needs itself does not hold. `depth`: how
+    /// many others this is for, as `find` counts them.
+    pub fn asked_once(&self, goal: Goal, env: &[Bound], depth: u32, find: impl FnOnce() -> Option<Ty>) -> Option<Ty> {
+        let under = (env.as_ptr() as usize, env.len(), shown());
+        /// Another question, asked in the middle of one: that goes on behind it.
+        struct Around(Option<Asked>);
+        impl Drop for Around {
+            fn drop(&mut self) {
+                if let Some(old) = self.0.take() {
+                    let new = ASKED.replace(old);
+                    ASKED.with_borrow_mut(|x| x.is_cut |= new.is_cut);
+                }
+            }
+        }
+        let is_other = ASKED.with_borrow(|x| !x.goals.is_empty() && x.under != under);
+        let _around = Around(is_other.then(|| ASKED.take()));
+        let known = ASKED.with_borrow_mut(|x| {
+            if x.goals.is_empty() {
+                (x.under, x.first, x.is_cut) = (under, usize::MAX, false);
+                x.known.clear();
+            } else if let Some(known) = x.known.get(&goal).filter(|known| known.1 <= depth) {
+                return Some(known.0);
+            } else if let Some(at) = x.goals.iter().position(|y| *y == goal) {
+                x.first = x.first.min(at);
+                return Some(None);
+            }
+            x.goals.push(goal);
+            None
+        });
+        if let Some(known) = known {
+            return known;
+        }
+        /// Also after an error.
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                ASKED.with_borrow_mut(|x| x.goals.pop());
+            }
+        }
+        let done = Done;
+        let answer = find();
+        drop(done);
+        ASKED.with_borrow_mut(|x| {
+            let depends = x.first < x.goals.len();
+            if !depends {
+                x.first = usize::MAX;
+            }
+            if !depends || answer.is_some() {
+                x.known.insert(goal, (answer, if x.is_cut { depth } else { 0 }));
+            }
+        });
+        answer
+    }
+    /// A goal is given up because it is too deep.
+    #[cold]
+    pub fn cut_short(&self) {
+        ASKED.with_borrow_mut(|x| x.is_cut = true);
+    }
     /// Does `args: tr` follow from `env`, also with parameters in the types? Says no when that takes inference.
     pub fn follows(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
         let args = if self.hasj(args) { self.told(args, env) } else { args };
@@ -284,13 +370,24 @@ impl G {
         if self.hasc(args) && !self.unread(args) && self.flows(tr, args).is_some() {
             return true;
         }
-        if depth > 32 || tr > CLONE && tr <= FN {
+        if tr > CLONE && tr <= FN {
+            return false;
+        }
+        if depth > 32 {
+            self.cut_short();
             return false;
         }
         if self.is_auto(tr) {
             let n = LEFT.with_borrow(|l| l.len());
             return self.auto(tr, args, env, &|_| None, &mut vec![]) == 2 && n == LEFT.with_borrow(|l| l.len());
         }
+        self.asked_once(Goal::Holds(tr, args), env, depth, || {
+            self.follows_by_impl(tr, args, env, depth).then_some(args)
+        })
+        .is_some()
+    }
+    /// The last part of `follows`: what associated types say, `derive`, and the impls.
+    fn follows_by_impl(&self, tr: u32, args: Ty, env: &[Bound], depth: u32) -> bool {
         if let (0, Tk::Proj(it, whole)) = (mods(args), self.tys[(args & BASE) as usize]) {
             if self.item_says(it, whole, tr, args) {
                 return true;
@@ -442,7 +539,7 @@ impl G {
                 let mut b = vec![NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if !self.matr(im.args, t, &mut b, im.rlx) {
-                    c = self.next_impl(im.next);
+                    c = self.next_impl(c);
                     continue;
                 }
                 // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer
@@ -481,7 +578,7 @@ impl G {
                     }
                     r = r.max(x);
                 }
-                c = self.next_impl(im.next);
+                c = self.next_impl(c);
             }
             // For fn pointers core has one of `Unpin`, for `fn(*const T)`, and one for `*const T` with a pattern.
             if any
@@ -714,12 +811,10 @@ impl G {
         false
     }
     /// The impl that proves `args: tr` for concrete types, if any.
-    pub fn select(&self, tr: u32, args: Ty, depth: u32) -> Option<Sel> {
-        let s = self.sel(tr, args, depth);
-        if s.im != 0 && s.im != VIRT {
-            Some(Sel { iargs: self.known(s.iargs), ..s })
-        } else {
-            None
+    pub fn select(&self, tr: u32, args: Ty, depth: u32) -> Option<Chosen> {
+        match self.sel(tr, args, depth) {
+            Sel { im: 0 | VIRT, .. } => None,
+            s => Some(Chosen { im: s.im - 1, iargs: self.known(s.iargs), args }),
         }
     }
     #[inline]
@@ -809,8 +904,8 @@ impl G {
     /// The definition of item `k` of the trait that the impl selected by `s` has or inherits, 0 if none, and the
     /// arguments of the impl that it is in.
     #[inline]
-    pub fn slot(&self, s: &Sel, k: u32) -> (Def, Ty) {
-        let im = &self.timpls[s.im as usize - 1];
+    pub fn slot(&self, s: &Chosen, k: u32) -> (Def, Ty) {
+        let im = &self.timpls[s.im as usize];
         let v = self.iitems[(im.items + k) as usize];
         if v != 0 || im.par == 0 {
             return (v, s.iargs);
@@ -819,7 +914,7 @@ impl G {
     }
     #[cold]
     #[inline(never)]
-    fn inherited(&self, im: &TImpl, s: &Sel, k: u32) -> (Def, Ty) {
+    fn inherited(&self, im: &TImpl, s: &Chosen, k: u32) -> (Def, Ty) {
         let (p, v) = self.climb(im.par, k);
         if v == 0 {
             return (0, s.iargs);
@@ -845,6 +940,11 @@ impl G {
                 let t = &self.traits[im.tr as usize];
                 self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0
             }
+    }
+    /// Is this thread in the middle of a search for the impl for `args: tr`?
+    #[cold]
+    pub fn is_sought(&self, tr: u32, args: Ty) -> bool {
+        GOALS.with_borrow(|x| x.l.contains(&(tr, args)))
     }
     /// A wrong object type may be why.
     #[cold]
@@ -944,7 +1044,7 @@ impl G {
     #[cold]
     pub fn any_pointee(&self, f: &Func) -> bool {
         let said = |mut q: u32, end: u32| {
-            while q < end && !(end == u32::MAX && matches!(self.tok(q) & 63, k::LC | k::SEMI | k::EOF)) {
+            while q < end && !(end == u32::MAX && matches!(self.tok(q).kind(), k::LC | k::SEMI | k::EOF)) {
                 if self.tok(q) == tok(k::IDENT, crate::lex::s::POINTEE_SIZED) {
                     return true;
                 }
@@ -958,7 +1058,7 @@ impl G {
                 let q = q & !GC;
                 said(q, self.skip_angles(q))
             }
-        }) || f.sig != 0 && said(f.sig + (self.tok(f.sig) >> 6) + 1, u32::MAX)
+        }) || f.sig != 0 && said(f.sig + self.tok(f.sig).payload() + 1, u32::MAX)
             || of != 0 && said(of, u32::MAX)
     }
     /// Does one of these bounds say that `t` is `Sized`?
@@ -1020,7 +1120,7 @@ impl G {
             unreachable!()
         };
         let l = self.tylist.slice(a as usize, n as usize);
-        let tr = self.fns[f as usize].tr - 1;
+        let tr = self.fns[f as usize].home.expect_trait();
         let t = self.traits[tr as usize];
         let f = if f == FCLONE { t.f0 } else { f };
         let (own, rest) = l.split_at(t.np as usize);
@@ -1073,10 +1173,10 @@ impl G {
     /// The definition, with its arguments, of const `c` applied to `args`.
     pub fn resolve_const(&self, c: u32, args: Ty) -> (u32, Ty) {
         let k = &self.consts[c as usize];
-        if k.tr == 0 || k.tr & IMPLF != 0 {
+        if k.home.as_trait().is_none() {
             return (c, args);
         }
-        let tr = k.tr - 1;
+        let tr = k.home.expect_trait();
         let Tk::Tuple(a, _) = self.tys[args as usize] else {
             unreachable!()
         };

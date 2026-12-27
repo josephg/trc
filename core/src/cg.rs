@@ -142,6 +142,8 @@ pub trait Gen: Send + Sync + Sized {
     fn absorb(&mut self, o: Self) -> [u32; 4];
     /// Instantiation depth of what is compiled next.
     fn depth(&mut self, d: u32);
+    /// Is what is compiled next for any processor, and not only for that of the program (`G::isa`)?
+    fn for_any(&mut self, _: bool) {}
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32);
     fn glue(&mut self, g: &G, t: Ty);
     /// See `FMOVED`.
@@ -352,6 +354,10 @@ pub trait Emit: Sized {
     fn place(&mut self, b: &Ir, at: u32, n: usize, ptr: Ref, sret: Ref);
     fn call_to(&mut self, g: &G, target: CodeRef);
     fn call_reg(&mut self, r: u32);
+    /// Makes the call `i` of a routine of the runtime (`routines::FLOOR` and so on) as an instruction, if there is one.
+    fn short_routine(&mut self, _: &Ir, _i: usize, _routine: u32) -> bool {
+        false
+    }
     fn result(&mut self, b: &Ir, i: usize);
     /// Emits only the code in the call of `asm_` whose operands are at `x` of `b.extra`. Returns where that begins.
     fn blob(&mut self, _: &G, _: &Ir, _: usize) -> usize {
@@ -433,6 +439,9 @@ pub struct Cg<I> {
     /// The last call with `SIMDC` that left a vector in the first register: which, the end of its code, and where it
     /// wrote it.
     pub vlast: (usize, usize, Ref),
+    /// x86-64: the call that takes the vector at this place, and not what the comparison before it would have made of
+    /// it. See `only_signs`.
+    pub signs: Option<(usize, Ref)>,
     pub vecs: crate::vecs::Vecs,
     pub home: Vec<i32>, // per local: register, or !frame offset; i32::MAX if unused
     pub kinds: Vec<u8>,
@@ -490,6 +499,8 @@ pub struct Cg<I> {
 
     /// See `features::isa`.
     pub isa_bits: u32,
+    /// See `Gen::for_any`.
+    any: bool,
     /// See `pre::quiet`.
     quiet: bool,
     pub insts: crate::neon::Rows,
@@ -509,6 +520,8 @@ pub struct Cg<I> {
     pub vregs: Option<u32>,             // a call of a variadic fn: how many vector registers it uses
     isa: std::marker::PhantomData<I>,
 }
+/// Up to so many bytes of vectors are copied without a loop.
+const WIDE_COPY: u32 = 256;
 impl<I: Send + Sync> Gen for Cg<I>
 where
     Cg<I>: Emit,
@@ -519,6 +532,7 @@ where
             win: false,
             out_align: 16,
             vlast: (0, 0, NOREF),
+            signs: None,
             vecs: Default::default(),
             insts: Default::default(),
             modes: false,
@@ -569,6 +583,7 @@ where
             fl: vec![],
             icache: vec![(0, 0, CodeRef::NONE); 1024],
             isa_bits: 0,
+            any: false,
             quiet: false,
             busy: 0,
             depth: 0,
@@ -635,6 +650,9 @@ where
     }
     fn stats(&self) -> &Stats {
         &self.stats
+    }
+    fn for_any(&mut self, any: bool) {
+        self.any = any;
     }
     fn depth(&mut self, d: u32) {
         self.depth = d;
@@ -1502,7 +1520,7 @@ where
         mem
     }
     pub fn go(&mut self, g: &G, b: &Ir, is_main: bool) {
-        self.isa_bits = g.isa;
+        self.isa_bits = if self.any { 0 } else { g.isa };
         self.uses.clear();
         self.uses.extend(b.insts.iter().map(|i| i.uses));
         let mem = self.homes(g, b);
@@ -1907,6 +1925,13 @@ where
                     } else if ins.x & WHOLE != 0 && l.size == 32 && self.vecs.safe(i) {
                         self.vec_mem(false, 0, 32, s, so + x[3] as i32);
                         self.vec_mem(true, 0, 32, d, d0 + x[1] as i32);
+                    } else if l.align() >= 32 && l.size % 32 == 0 && l.size <= WIDE_COPY && self.vecs.safe(i) {
+                        // Vectors of 32 bytes, which are read as such: after writes of 16 the processor waits long for
+                        // both halves.
+                        for at in (0..l.size as i32).step_by(32) {
+                            self.vec_mem(false, 0, 32, s, so + x[3] as i32 + at);
+                            self.vec_mem(true, 0, 32, d, d0 + x[1] as i32 + at);
+                        }
                     } else {
                         self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size);
                     }
@@ -2285,6 +2310,12 @@ where
     pub fn call(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let x = ins.b as usize;
+        if ins.a & GENF != 0 {
+            let f = b.gcalls[(ins.a & !GENF) as usize].0;
+            if (FRT..NBF).contains(&f) && self.short_routine(b, i, f - FRT) {
+                return;
+            }
+        }
         let mut n = (b.extra[x] & NARGS) as usize;
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;

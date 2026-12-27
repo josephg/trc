@@ -34,12 +34,12 @@ impl Fx<'_> {
             // `<T>::name`
             let q = g.skip_angles(start) + 1;
             let ty = self.sh(self.pty);
-            if g.tok(q) & 63 == k::IDENT && ty != NONE {
-                self.none_in_type(ty, crate::wording::kind_of(g, ty), q, g.name(g.tok(q) >> 6), what);
+            if g.tok(q).kind() == k::IDENT && ty != NONE {
+                self.none_in_type(ty, crate::wording::kind_of(g, ty), q, g.name(g.tok(q).payload()), what);
             }
         }
         let mut q = start + (g.tok(start) == k::PATH) as u32;
-        let word = |q: u32| matches!(g.tok(q) & 63, k::IDENT | k::MACID | k::KW);
+        let word = |q: u32| matches!(g.tok(q).kind(), k::IDENT | k::MACID | k::KW);
         if !word(q) {
             fail(start, format!("cannot find {what} `{}` in this scope", g.name(self.last_name(start))));
         }
@@ -47,7 +47,7 @@ impl Fx<'_> {
         let mut parent = 0;
         loop {
             let last = !(g.tok(q + 1) == k::PATH && word(q + 2));
-            let name = g.name(g.tok(q) >> 6);
+            let name = g.name(g.tok(q).payload());
             if last || found == 0 {
                 // `name::<T>::other`
                 let has_more =
@@ -66,7 +66,7 @@ impl Fx<'_> {
                     d::MOD if g.modules[di(parent)].parent == 0 && self.starts_with_crate(start) => {
                         "the crate root".to_string()
                     }
-                    _ => format!("`{}`", g.name(g.tok(q - 2) >> 6)),
+                    _ => format!("`{}`", g.name(g.tok(q - 2).payload())),
                 };
                 CompileError::new(q, format!("cannot find `{name}` in {place}"))
                     .with_code(433)
@@ -74,7 +74,7 @@ impl Fx<'_> {
             }
             parent = found;
             q += 2;
-            found = self.step_into(parent, g.tok(q) >> 6);
+            found = self.step_into(parent, g.tok(q).payload());
         }
     }
     /// Fails: `found`, which the path from `start` leads to, has generic arguments and a name behind them, but is no
@@ -124,7 +124,7 @@ impl Fx<'_> {
     fn first_of_path(&self, q: u32) -> Def {
         let g = self.g;
         let module = |m: u32| mkdef(d::MOD, m);
-        match g.tok(q) >> 6 {
+        match g.tok(q).payload() {
             s::CRATE => module(*g.root),
             s::SELF => module(self.outer_module(self.module)),
             s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
@@ -142,13 +142,13 @@ impl Fx<'_> {
     pub(super) fn path_as_type(&self, start: u32, end: u32) -> Def {
         let first = start + (self.g.tok(start) == k::PATH) as u32;
         let rest = (first + 2..end).step_by(2);
-        rest.fold(self.first_of_path(first), |found, q| self.step_into(found, self.g.tok(q) >> 6))
+        rest.fold(self.first_of_path(first), |found, q| self.step_into(found, self.g.tok(q).payload()))
     }
     /// Fails: `Self` at `q` is used as a value or as a pattern with parentheses, and has braces or variants.
     #[cold]
     pub(super) fn no_constructor_of_self(&self, q: u32) -> ! {
         let g = self.g;
-        if g.tok(q + 1) == k::PATH && g.tok(q + 2) & 63 == k::LT {
+        if g.tok(q + 1) == k::PATH && g.tok(q + 2).kind() == k::LT {
             // `Self::<u8>(1)`: this name has its arguments.
             CompileError::new(q + 3, "type arguments are not allowed on self constructor")
                 .with_code(109)
@@ -156,7 +156,7 @@ impl Fx<'_> {
                 .beside(q, crate::marks::Extent::Token, "not allowed on self constructor")
                 .raise();
         }
-        let is_called = g.tok(q + 1) & 63 == k::LP;
+        let is_called = g.tok(q + 1).kind() == k::LP;
         let end = if is_called { g.behind_tree(q + 1) } else { q + 1 };
         let msg = "the `Self` constructor can only be used with tuple or unit structs";
         let e = CompileError::new(q, msg).unlabelled().marking(crate::marks::Extent::UpTo(end));
@@ -216,13 +216,13 @@ impl Fx<'_> {
             None => {
                 let msg = format!("cannot find {what} `{name}` in this scope");
                 let of_types = self.first_of_path(q);
-                let of_types = if dk(of_types) == d::MOD && of_types != self.scoped(self.module, self.g.tok(q) >> 6, 0)
-                {
-                    // A crate that nothing has brought into scope.
-                    0
-                } else {
-                    of_types
-                };
+                let of_types =
+                    if dk(of_types) == d::MOD && of_types != self.scoped(self.module, self.g.tok(q).payload(), 0) {
+                        // A crate that nothing has brought into scope.
+                        0
+                    } else {
+                        of_types
+                    };
                 let code = code_of(what, of_types != 0);
                 let e = CompileError::new(q, msg).with_code(code);
                 if code == 423 {
@@ -240,11 +240,11 @@ impl Fx<'_> {
             d::MOD => {
                 let m = di(parent);
                 let hidden = (0..2)
-                    .map(|ns| g.lookup_vis(m as u32, g.tok(q) >> 6, ns, self.module))
+                    .map(|ns| g.lookup_vis(m as u32, g.tok(q).payload(), ns, self.module))
                     .find(|x| x.0 != 0 && !g.is_visible(x.1, self.module))
                     .map(|x| x.0);
                 if let Some(hidden) = hidden {
-                    crate::wording::private(g, m as u32, g.tok(q) >> 6, hidden, q).raise();
+                    crate::wording::private(g, m as u32, g.tok(q).payload(), hidden, q).raise();
                 }
                 let path = self.path_text(self.path_begin(q), q - 1);
                 let place = match g.modules[m].parent {
@@ -252,7 +252,7 @@ impl Fx<'_> {
                     0 => format!("crate `{path}`"),
                     _ => format!("module `{path}`"),
                 };
-                let of_types = g.lookup(m as u32, g.tok(q) >> 6, 0);
+                let of_types = g.lookup(m as u32, g.tok(q).payload(), 0);
                 let code = code_of(what, of_types != 0);
                 let e = CompileError::new(q, format!("cannot find {what} `{name}` in {place}")).with_code(code);
                 if code == 423 {
@@ -294,7 +294,7 @@ impl Fx<'_> {
     fn none_in_type(&mut self, ty: Ty, kind: &str, q: u32, name: &str, what: &str) -> ! {
         let g = self.g;
         let text = match self.adt_of(ty) {
-            Some(a) if g.adts[a as usize].is_enum() && g.tok(q + 1) & 63 == k::LC && what.ends_with("type") => {
+            Some(a) if g.adts[a as usize].is_enum() && g.tok(q + 1).kind() == k::LC && what.ends_with("type") => {
                 format!("no variant named `{name}` found for enum `{}`", self.open_name(ty))
             }
             Some(a) if g.adts[a as usize].is_enum() => format!(
@@ -351,8 +351,8 @@ impl Fx<'_> {
         while p > 2 {
             p -= 1;
             let word = g.tok(p);
-            match word & 63 {
-                k::EOF | k::GAP => return None,
+            match word.kind() {
+                k::EOF => return None,
                 k::SEMI => sibling = true,
                 k::LC => (sibling, left_block) = (false, true),
                 k::RP if !sibling && self.is_params(crate::attr::open_of(g, p)) => {
@@ -395,7 +395,7 @@ impl Fx<'_> {
             return false;
         }
         let mut q = p - 1;
-        while !matches!(g.tok(q) & 63, k::LC | k::RC | k::SEMI | k::LP | k::EOF | k::GAP) && q > 2 {
+        while !matches!(g.tok(q).kind(), k::LC | k::RC | k::SEMI | k::LP | k::EOF) && q > 2 {
             if g.tok(q) == k::LT {
                 let heads = [s::FN, s::STRUCT, s::ENUM, s::TRAIT, s::TYPE];
                 return g.tok(q - 1) == kw(s::IMPL) || heads.iter().any(|head| g.tok(q - 2) == kw(*head));
@@ -409,12 +409,12 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn nothing_tells(&self, q: u32) -> ! {
         let g = self.g;
-        if g.tok(q) & 63 == k::RP && g.tok(crate::attr::open_of(g, q) - 1) & 63 == k::IDENT {
+        if g.tok(q).kind() == k::RP && g.tok(crate::attr::open_of(g, q) - 1).kind() == k::IDENT {
             let name = crate::attr::open_of(g, q) - 1;
             let start = crate::spans::path_start(g, name);
             let mut owner = if start < name { self.first_of_path(start) } else { 0 };
             for p in (start + 2..name).step_by(2) {
-                owner = self.step_into(owner, g.tok(p) >> 6);
+                owner = self.step_into(owner, g.tok(p).payload());
             }
             if dk(owner) == d::TRAIT {
                 let msg = "cannot call associated function on trait without specifying the corresponding `impl` type";
@@ -427,16 +427,16 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn no_label(&self, q: u32) -> ! {
         let g = self.g;
-        let name = g.name(g.tok(q) >> 6);
+        let name = g.name(g.tok(q).payload());
         let mut p = if q < crate::X0 { q } else { 0 }; // A macro does not see the labels around it.
-        while !matches!(g.tok(p) & 63, k::EOF | k::GAP) && g.tok(p) != kw(s::FN) && p > 2 {
+        while !matches!(g.tok(p).kind(), k::EOF) && g.tok(p) != kw(s::FN) && p > 2 {
             p -= 1;
             if g.tok(p) == g.tok(q) && g.tok(p + 1) == k::COLON {
                 CompileError::new(q, format!("use of unreachable label `'{name}`"))
                     .with_code(767)
                     .raise();
             }
-            if matches!(g.tok(p) & 63, k::RP | k::RB | k::RC | k::NTC) {
+            if matches!(g.tok(p).kind(), k::RP | k::RB | k::RC | k::NTC) {
                 p = crate::attr::open_of(g, p);
             }
         }

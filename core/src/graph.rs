@@ -1,6 +1,7 @@
 //! From the trail of a body (`trail.rs`) to a graph of blocks, as rustc's MIR is one, whose statements use, move,
 //! borrow or set places. `borrowck.rs` checks it.
 use super::{trail::*, *};
+use crate::lex::Token;
 use crate::util::Buckets;
 
 type HashMap<K, V> = std::collections::HashMap<K, V, crate::glob::Bh>;
@@ -1279,7 +1280,7 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Closure => {
                 let gr = std::mem::replace(&mut self.w.gr, Graph::new(n, e.x));
-                self.w.gr.keeps = self.w.gr.mv && self.g.tok(tk) == kw(s::ASYNC) && self.g.tok(tk + 2) & 63 == k::LC;
+                self.w.gr.keeps = self.w.gr.mv && self.g.tok(tk) == kw(s::ASYNC) && self.g.tok(tk + 2).kind() == k::LC;
                 self.w.outs.push(Out {
                     gr,
                     cur: std::mem::take(&mut self.w.cur),

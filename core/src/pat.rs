@@ -165,8 +165,8 @@ impl Fx<'_> {
         let mut alts = false;
         loop {
             let t = self.g.tok(q);
-            match t & 63 {
-                k::LP | k::LB | k::LC | k::NTO => q += t >> 6,
+            match t.kind() {
+                k::LP | k::LB | k::LC | k::NTO => q += t.payload(),
                 k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => {
                     q = self.g.skip_angles(q + 1);
                     continue;
@@ -270,8 +270,8 @@ impl Fx<'_> {
         let mut l = vec![q];
         while q < to {
             let t = self.g.tok(q);
-            match t & 63 {
-                k::LP | k::LB | k::LC | k::NTO => q += t >> 6,
+            match t.kind() {
+                k::LP | k::LB | k::LC | k::NTO => q += t.payload(),
                 k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => {
                     q = self.g.skip_angles(q + 1);
                     continue;
@@ -290,7 +290,7 @@ impl Fx<'_> {
     /// guard that fails is asked again for the next. `inner`: the tokens are those in a group.
     pub(super) fn ambiguous(&mut self, a: u32, b: u32, inner: bool) -> bool {
         // What a macro makes is not known yet.
-        if self.macs && (a..b).any(|q| self.g.tok(q) & 63 == k::MACID) {
+        if self.macs && (a..b).any(|q| self.g.tok(q).kind() == k::MACID) {
             return true;
         }
         if !(a..b).any(|q| self.g.tok(q) == k::OR) {
@@ -311,8 +311,8 @@ impl Fx<'_> {
                 return true;
             }
             while q < end {
-                let n = self.g.tok(q) >> 6;
-                if matches!(self.g.tok(q) & 63, k::LP | k::LB | k::LC | k::NTO) {
+                let n = self.g.tok(q).payload();
+                if matches!(self.g.tok(q).kind(), k::LP | k::LB | k::LC | k::NTO) {
                     if self.ambiguous(q + 1, q + n, true) {
                         return true;
                     }
@@ -329,23 +329,23 @@ impl Fx<'_> {
         let mut seen = vec![];
         for &q in l {
             let t = self.g.tok(q);
-            let one = |s: &Self, q: u32| matches!(s.g.tok(q) & 63, k::OR | k::COMMA | k::RP | k::RB | k::RC | k::NTC);
-            let x = match t & 63 {
+            let one = |s: &Self, q: u32| matches!(s.g.tok(q).kind(), k::OR | k::COMMA | k::RP | k::RB | k::RC | k::NTC);
+            let x = match t.kind() {
                 k::INT | k::INTBIG | k::CHAR | k::BYTE if one(self, q + 1) => (1, t),
-                k::MINUS if self.g.tok(q + 1) & 63 == k::INT && one(self, q + 2) => (2, self.g.tok(q + 1)),
+                k::MINUS if self.g.tok(q + 1).kind() == k::INT && one(self, q + 2) => (2, self.g.tok(q + 1)),
                 k::KW if t == kw(s::TRUE) || t == kw(s::FALSE) => (1, t),
                 k::IDENT | k::KW
-                    if t & 63 == k::IDENT
-                        || matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) =>
+                    if t.kind() == k::IDENT
+                        || matches!(t.payload(), s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..) =>
                 {
                     let p = std::mem::replace(&mut self.p, q);
-                    let i = Some((t >> 6) as usize).filter(|i| i < &*self.g.nsym);
+                    let i = Some(t.payload() as usize).filter(|i| i < &*self.g.nsym);
                     let v = i.map_or(0, |i| std::mem::replace(&mut self.scope[i], 0));
                     let r = self.path();
                     if let Some(i) = i {
                         self.scope[i] = v;
                     }
-                    let nx = self.g.tok(std::mem::replace(&mut self.p, p)) & 63;
+                    let nx = self.g.tok(std::mem::replace(&mut self.p, p)).kind();
                     match r {
                         P::Def(td, vd) => match if nx == k::LC { braced(td, vd) } else { vd } {
                             x if dk(x) == d::VARIANT => (3, x),
@@ -393,8 +393,9 @@ impl Fx<'_> {
         }
     }
     fn patlit1(&mut self, ty: Ty) -> i128 {
-        if matches!(self.t() & 63, k::IDENT | k::LT | k::SHL | k::PATH)
-            || self.t() & 63 == k::KW && matches!(self.t() >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..)
+        if matches!(self.t().kind(), k::IDENT | k::LT | k::SHL | k::PATH)
+            || self.t().kind() == k::KW
+                && matches!(self.t().payload(), s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..)
         {
             let q = self.p;
             match self.path() {
@@ -462,7 +463,7 @@ impl Fx<'_> {
         if neg {
             self.neg = self.p;
         }
-        if !matches!(self.t() & 63, k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE)
+        if !matches!(self.t().kind(), k::INT | k::INTBIG | k::FLOAT | k::CHAR | k::BYTE)
             && self.t() != kw(s::TRUE)
             && self.t() != kw(s::FALSE)
         {
@@ -523,8 +524,8 @@ impl Fx<'_> {
         let (mut q, mut n) = (self.p, 1);
         while q < end {
             let t = self.g.tok(q);
-            match t & 63 {
-                k::LP | k::LB | k::LC => q += t >> 6,
+            match t.kind() {
+                k::LP | k::LB | k::LC => q += t.payload(),
                 k::DOT2 => self.err("type annotations needed"),
                 k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => {
                     q = self.g.skip_angles(q + 1);
@@ -621,7 +622,7 @@ impl Fx<'_> {
             self.deep();
         }
         let t = self.t();
-        match t & 63 {
+        match t.kind() {
             k::KW if t == kw(s::UNDERSCORE) => {
                 self.p += 1;
             }
@@ -644,35 +645,38 @@ impl Fx<'_> {
             }
             k::IDENT
                 if self.peek(1) == k::AT && {
-                    self.no_shadow(self.p, t >> 6);
+                    self.no_shadow(self.p, t.payload());
                     false
                 } => {}
             k::IDENT
                 if {
                     let n = self.peek(1);
-                    n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2
-                } && (self.g.marks_of(t >> 6) & 1 == 0
+                    n != k::PATH && !(n.kind() == k::LP || n.kind() == k::LC) && n != k::DOT2EQ && n != k::DOT2
+                } && (self.g.marks_of(t.payload()) & 1 == 0
                     || !matches!(
                         dk(self.scoped(
                             if self.p >= self.sited {
-                                self.g
-                                    .near(self.p, if self.home == NONE { self.module } else { self.home }, t >> 6)
+                                self.g.near(
+                                    self.p,
+                                    if self.home == NONE { self.module } else { self.home },
+                                    t.payload(),
+                                )
                             } else {
                                 self.module
                             },
-                            t >> 6,
+                            t.payload(),
                             1
                         )),
                         d::CONST | d::CTOR | d::VARIANT
                     )) =>
             {
-                if self.g.marks_of(t >> 6) & 1 != 0 && self.cpar(t >> 6).is_some() {
+                if self.g.marks_of(t.payload()) & 1 != 0 && self.cpar(t.payload()).is_some() {
                     self.err("const parameters cannot be referenced in patterns");
                 }
-                if self.g.marks_of(t >> 6) & 1 != 0 && mode == 0 && self.peek(1) != k::AT {
-                    self.like_variant(e.ty(), t >> 6);
+                if self.g.marks_of(t.payload()) & 1 != 0 && mode == 0 && self.peek(1) != k::AT {
+                    self.like_variant(e.ty(), t.payload());
                 }
-                let n = self.bsym(self.p, t >> 6);
+                let n = self.bsym(self.p, t.payload());
                 self.p += 1;
                 self.at_pat(n, e, mode, mode, fl);
             }
@@ -699,9 +703,9 @@ impl Fx<'_> {
                 self.pat1(e, 0, fl);
                 if q < crate::load::X0
                     && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ) && self.g.tok(q + 1) != k::DOT)
-                    && !matches!(self.g.tok(q) & 63, k::LP | k::LB | k::NTO | k::MACID)
-                    && self.g.tok(self.p - 1) & 63 != k::RP
-                    && self.g.tok(self.p - 1) & 63 != k::RC
+                    && !matches!(self.g.tok(q).kind(), k::LP | k::LB | k::NTO | k::MACID)
+                    && self.g.tok(self.p - 1).kind() != k::RP
+                    && self.g.tok(self.p - 1).kind() != k::RC
                     && self.g.tok(q + 1) != k::AT
                 {
                     fail(q, "the range pattern here has ambiguous interpretation");
@@ -709,12 +713,13 @@ impl Fx<'_> {
             }
             k::LB => self.slice_pat(e, mode, fl),
             // What recover.rs puts in the place of a wrong one.
-            k::LC if self.telling => self.p += (t >> 6) + 1,
+            k::LC if self.telling => self.p += t.payload() + 1,
             k::LP => {
-                let end = self.p + (t >> 6);
+                let end = self.p + t.payload();
                 let q = self.p + 1;
                 // `(m!())` is no tuple
-                let mut tup = q == end || matches!(self.g.tok(q) & 63, k::DOT2 | k::NTO) && self.rest_at(q, false) != 0;
+                let mut tup =
+                    q == end || matches!(self.g.tok(q).kind(), k::DOT2 | k::NTO) && self.rest_at(q, false) != 0;
                 tup = tup || self.has_comma(q, end);
                 self.p += 1;
                 if !tup {
@@ -752,7 +757,7 @@ impl Fx<'_> {
                             self.no_tuple(q - 1, end, e.ty(), Some(n));
                         }
                         let et = self.telem(e.ty(), s0, i);
-                        if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR {
+                        if self.t() == kw(s::UNDERSCORE) && self.peek(1).kind() != k::OR {
                             self.p += 1;
                         } else {
                             let x = self.sub(p, o, e.ty(), i, et);
@@ -780,9 +785,9 @@ impl Fx<'_> {
                 self.p += 1;
             }
             k::IDENT | k::KW | k::LT | k::SHL | k::NTO | k::PATH
-                if match t & 63 {
+                if match t.kind() {
                     k::PATH => !self.at_mac_path(),
-                    k::KW => matches!(t >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..),
+                    k::KW => matches!(t.payload(), s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..),
                     k::NTO => self.nt_kind() == fr::PATH,
                     _ => true,
                 } =>
@@ -796,7 +801,7 @@ impl Fx<'_> {
                     P::Par(..) => fail(start, "const parameters cannot be referenced in patterns"),
                     _ => self.not_pat(start),
                 };
-                let nx = self.t() & 63;
+                let nx = self.t().kind();
                 if vd == 0 && td == 0 || matches!(nx, k::DOT2 | k::DOT2EQ) {
                     let (e, _) = self.strip(e, mode);
                     self.p = start;
@@ -872,7 +877,7 @@ impl Fx<'_> {
                     }
                 }
                 if nx == k::LC {
-                    self.open_rest(x, self.p + (self.t() >> 6));
+                    self.open_rest(x, self.p + self.t().payload());
                 } else {
                     self.open_ctor(x);
                 }
@@ -882,11 +887,11 @@ impl Fx<'_> {
                     }
                     return;
                 }
-                let end = self.p + (self.t() >> 6);
+                let end = self.p + self.t().payload();
                 self.p += 1;
                 let uni = kind == 0 && dk(x) != d::VARIANT && self.g.adts[di(x)].repr & crate::attr::UNION != 0;
                 if nx == k::LP && kind != 1
-                    || nx == k::LC && kind == 1 && !matches!(self.t() & 63, k::INT | k::RC) && self.t() != k::DOT2
+                    || nx == k::LC && kind == 1 && !matches!(self.t().kind(), k::INT | k::RC) && self.t() != k::DOT2
                 {
                     self.wrong_kind_of_pattern(self.p - 1, x);
                 }
@@ -925,7 +930,7 @@ impl Fx<'_> {
                             self.miscounted_pattern(fields, n, end);
                         }
                         self.see_field(&self.g.fields[(fields + cnt) as usize], self.field_tok());
-                        if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR {
+                        if self.t() == kw(s::UNDERSCORE) && self.peek(1).kind() != k::OR {
                             self.p += 1;
                         } else {
                             let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt);
@@ -950,14 +955,14 @@ impl Fx<'_> {
                             }
                         }
                         let nt = self.t();
-                        let i = if nt & 63 == k::INT {
-                            (nt >> 6).min(n)
+                        let i = if nt.kind() == k::INT {
+                            nt.payload().min(n)
                         } else {
                             self.g
                                 .fields
                                 .slice(fields as usize, n as usize)
                                 .iter()
-                                .position(|f| f.name == nt >> 6 && nt & 63 == k::IDENT)
+                                .position(|f| f.name == nt.payload() && nt.kind() == k::IDENT)
                                 .map_or(n, |x| x as u32)
                         };
                         if i >= n {
@@ -972,7 +977,8 @@ impl Fx<'_> {
                             && !self.uns
                             && (short
                                 || !(self.p + 2..end).all(|q| {
-                                    matches!(self.g.tok(q) & 63, k::OR | k::COMMA) || self.g.tok(q) == kw(s::UNDERSCORE)
+                                    matches!(self.g.tok(q).kind(), k::OR | k::COMMA)
+                                        || self.g.tok(q) == kw(s::UNDERSCORE)
                                 }))
                         {
                             self.risky(UREAD, self.p);
@@ -983,9 +989,9 @@ impl Fx<'_> {
                         if self.tl_on {
                             self.tl.part(trail::El::Field(fields + i));
                         }
-                        if short && (q != self.p || self.binds(nt >> 6)) {
+                        if short && (q != self.p || self.binds(nt.payload())) {
                             if q != self.p {
-                                self.no_shadow(self.p, nt >> 6);
+                                self.no_shadow(self.p, nt.payload());
                             }
                             let m = if self.g.tok(q) == kw(s::REF) {
                                 if self.g.tok(q + 1) == kw(s::MUT) {
@@ -998,7 +1004,7 @@ impl Fx<'_> {
                             } else {
                                 mode
                             };
-                            let n = self.bsym(self.p, nt >> 6);
+                            let n = self.bsym(self.p, nt.payload());
                             self.p += 1;
                             self.bindname(n, fe, m);
                         } else {
@@ -1029,20 +1035,20 @@ impl Fx<'_> {
             }
             k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => {
                 let q = self.p + 1;
-                if matches!(self.g.tok(q + (t >> 6)), k::DOT2 | k::DOT2EQ)
-                    && !matches!(self.g.tok(q) & 63, k::LP | k::LB)
+                if matches!(self.g.tok(q + t.payload()), k::DOT2 | k::DOT2EQ)
+                    && !matches!(self.g.tok(q).kind(), k::LP | k::LB)
                 {
                     let (e, _) = self.strip(e, mode);
                     return self.range_or_lit(e, fl);
                 }
-                if self.nt_kind() != fr::LITERAL && self.g.tok(self.call_at(q)) & 63 == k::MACID {
+                if self.nt_kind() != fr::LITERAL && self.g.tok(self.call_at(q)).kind() == k::MACID {
                     self.mac_literal(q);
                     return self.inside(|s| s.mac_pat(e, mode, fl));
                 }
-                if matches!(self.g.tok(q) & 63, k::IDENT | k::LP | k::LB) && self.nt_kind() != fr::LITERAL {
+                if matches!(self.g.tok(q).kind(), k::IDENT | k::LP | k::LB) && self.nt_kind() != fr::LITERAL {
                     fail(q, "arbitrary expressions aren't allowed in patterns");
                 }
-                if matches!(self.g.tok(q) & 63, k::STR | k::BSTR) {
+                if matches!(self.g.tok(q).kind(), k::STR | k::BSTR) {
                     return self.str_pat(e, q, fl);
                 }
                 let (e, _) = self.strip(e, mode);
@@ -1052,7 +1058,7 @@ impl Fx<'_> {
             k::MACID | k::NTO | k::PATH => self.mac_pat(e, mode, fl),
             k::BANG => self.err("`!` patterns are experimental"),
             _ => {
-                if t & 63 == k::KW {
+                if t.kind() == k::KW {
                     self.keyword(t);
                 }
                 let (e, _) = self.strip(e, mode);
@@ -1062,13 +1068,13 @@ impl Fx<'_> {
     }
     /// Fails if `t` is a keyword that no pattern begins with.
     fn keyword(&self, t: u32) {
-        if matches!(t >> 6, s::TRUE | s::FALSE) || t == kw(s::CONST) && self.peek(1) & 63 == k::LC {
+        if matches!(t.payload(), s::TRUE | s::FALSE) || t == kw(s::CONST) && self.peek(1).kind() == k::LC {
             return;
         }
-        if t == kw(s::CONST) && self.peek(1) & 63 == k::IDENT && self.peek(2) == k::COLON {
+        if t == kw(s::CONST) && self.peek(1).kind() == k::IDENT && self.peek(2) == k::COLON {
             self.err("function arg const generics are experimental");
         }
-        let name = self.g.name(t >> 6);
+        let name = self.g.name(t.payload());
         let reserved = matches!(
             name,
             "abstract"
@@ -1089,8 +1095,8 @@ impl Fx<'_> {
     /// Fails: a literal, range or path at the cursor for a value of type `ty`, which is no number.
     #[cold]
     fn no_number(&mut self, ty: Ty) -> ! {
-        let name = matches!(self.t() & 63, k::IDENT | k::PATH | k::LT)
-            || self.t() & 63 == k::KW && !matches!(self.t() >> 6, s::TRUE | s::FALSE);
+        let name = matches!(self.t().kind(), k::IDENT | k::PATH | k::LT)
+            || self.t().kind() == k::KW && !matches!(self.t().payload(), s::TRUE | s::FALSE);
         if name {
             self.not_found(self.p, "unit struct, unit variant or constant");
         }
@@ -1116,7 +1122,7 @@ impl Fx<'_> {
     }
     /// A literal or path to a constant: its value. The end of a range, or a pattern of its own.
     fn patval(&mut self, ty: Ty) -> i128 {
-        if self.t() & 63 == k::NTO {
+        if self.t().kind() == k::NTO {
             return self.inside(|s| s.patval(ty));
         }
         if self.p >= crate::X0 && self.at_mac_path() {
@@ -1171,11 +1177,11 @@ impl Fx<'_> {
             t
         };
         let u = self.t();
-        let ends = matches!(u & 63, k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO)
-            && u & 63 != k::KW
-            || u & 63 == k::MACID && self.p >= crate::X0
-            || u & 63 == k::KW
-                && matches!(u >> 6, s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE | s::NPRE..);
+        let ends = matches!(u.kind(), k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO)
+            && u.kind() != k::KW
+            || u.kind() == k::MACID && self.p >= crate::X0
+            || u.kind() == k::KW
+                && matches!(u.payload(), s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::TRUE | s::FALSE | s::NPRE..);
         if !from && !ends {
             fail(start, "`..` patterns are not allowed here");
         }
@@ -1293,15 +1299,15 @@ impl Fx<'_> {
     /// assigned to.
     #[inline]
     pub(super) fn rest_at(&mut self, q: u32, set: bool) -> u32 {
-        match self.g.tok(q) & 63 {
+        match self.g.tok(q).kind() {
             k::MACID => self.mac_rest(q, set),
             k::IDENT | k::KW | k::PATH
-                if self.g.tok(q + 1) == k::PATH && self.g.tok(self.call_at(q)) & 63 == k::MACID =>
+                if self.g.tok(q + 1) == k::PATH && self.g.tok(self.call_at(q)).kind() == k::MACID =>
             {
                 self.mac_rest(q, set)
             }
-            k::DOT2 if matches!(self.g.tok(q + 1) & 63, k::COMMA | k::RP | k::RB | k::RC) => 1,
-            k::NTO if self.g.tok(q + 1) == k::DOT2 && self.g.tok(q + 2) & 63 == k::NTC => {
+            k::DOT2 if matches!(self.g.tok(q + 1).kind(), k::COMMA | k::RP | k::RB | k::RC) => 1,
+            k::NTO if self.g.tok(q + 1) == k::DOT2 && self.g.tok(q + 2).kind() == k::NTC => {
                 self.rest_kind(q, set);
                 3
             }
@@ -1335,16 +1341,16 @@ impl Fx<'_> {
         self.d.el.0 = NOREF;
         let (e, mode) = self.strip(e, mode);
         let open = self.p;
-        let end = open + (self.t() >> 6);
+        let end = open + self.t().payload();
         self.p += 1;
         let l = self.parts(end);
         // `..`, `x @ ..`, maybe out of a macro.
         let bare = |s: &mut Self, (mut a, mut b): (u32, u32)| loop {
-            let t = s.g.tok(s.call_at(a)) & 63;
+            let t = s.g.tok(s.call_at(a)).kind();
             if t == k::NTO && a + 3 == b && s.g.tok(a + 1) == k::DOT2 {
                 s.rest_kind(a, false);
             }
-            if t == k::NTO && a + (s.g.tok(a) >> 6) + 1 == b {
+            if t == k::NTO && a + s.g.tok(a).payload() + 1 == b {
                 (a, b) = (a + 1, b - 1);
             } else if t == k::MACID {
                 let x = s.mac_ahead(a);
@@ -1506,7 +1512,7 @@ impl Fx<'_> {
                 self.tl.pp = pp0;
             } else {
                 self.p = x.0;
-                if self.t() == kw(s::UNDERSCORE) && self.peek(1) & 63 != k::OR {
+                if self.t() == kw(s::UNDERSCORE) && self.peek(1).kind() != k::OR {
                     self.p += 1;
                 } else {
                     let j = if after { l.len() - i } else { i } as u32;
@@ -1572,9 +1578,9 @@ impl Fx<'_> {
             self.tl_look();
         }
         let t = self.g.tok(q);
-        let b = str_bytes(self.g.lit(t >> 6), 0);
+        let b = str_bytes(self.g.lit(t.payload()), 0);
         self.learn(e.ty());
-        let want = if t & 63 == k::STR {
+        let want = if t.kind() == k::STR {
             t::STR
         } else {
             let slice = mods(self.sh(e.ty())) != 0 && {
@@ -1592,14 +1598,14 @@ impl Fx<'_> {
         self.must(ty, want);
         self.p = q;
         self.p += 1;
-        if self.t() & 63 == k::NTC {
+        if self.t().kind() == k::NTC {
             self.p += 1;
         }
         if matches!(self.t(), k::DOT2 | k::DOT2EQ) {
             fail(q, "only `char` and numeric types are allowed in range patterns");
         }
         let e = if self.incl { self.leaf(e) } else { e };
-        self.bytes_pat(e.typed(want), &b, t & 63 == k::STR, fl);
+        self.bytes_pat(e.typed(want), &b, t.kind() == k::STR, fl);
     }
     /// Is what the reference `e` points to, a `str`, `[u8]` or array, `b`?
     fn bytes_pat(&mut self, e: E, b: &[u8], text: bool, fl: u32) {
@@ -1702,12 +1708,11 @@ impl Fx<'_> {
         }
         if !self.conc(a) {
             // From an impl for all types it may still be the same for each.
-            let tr = g.consts[c].tr;
-            let open = tr != 0 && tr & IMPLF == 0 && {
+            let open = g.consts[c].home.as_trait().is_none_or(|tr| {
                 let me = g.tuple_of(a)[0];
-                !self.env.iter().any(|b| b.tr == tr - 1 && self.trself(b.tr, b.args) == me)
-            };
-            if let (true, Some(i)) = (open || tr == 0 || tr & IMPLF != 0, crate::ceval::for_all(g, c as u32, a)) {
+                !self.env.iter().any(|b| b.tr == tr && self.trself(b.tr, b.args) == me)
+            });
+            if let (true, Some(i)) = (open, crate::ceval::for_all(g, c as u32, a)) {
                 let x = &g.kinsts[i as usize];
                 return (
                     ty,
@@ -1742,7 +1747,7 @@ impl Fx<'_> {
     fn other_eq(&self, ty: Ty, tok: u32) -> bool {
         let g = self.g;
         g.select(self.lang(La::EQ), g.intern_tuple(&[ty, ty]), 0)
-            .is_some_and(|x| x.im as usize <= g.timpls.len() && g.timpls[x.im as usize - 1].tok != tok)
+            .is_some_and(|x| g.timpls[x.im as usize].tok != tok)
     }
     /// Is `e`, of the concrete type `ty`, the value `c`?
     fn cpat(&mut self, e: E, ty: Ty, c: Cv, fl: u32, tk: u32) {

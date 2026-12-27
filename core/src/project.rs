@@ -6,6 +6,7 @@
 //! the program is the call itself. `DERUST_WORLD` names a file with a whole build: each line begins with `L` for a
 //! library, `P` for a program or `R` for one to run (a build script), and which lines have to be done before it.
 use crate::{
+    bodies::Order,
     drive::{self, Job, Stop},
     glob::*,
     image::{self, Free, Image},
@@ -170,6 +171,23 @@ static CRATE: [OnceLock<&'static G>; shared::CRATES] = [const { OnceLock::new() 
 pub fn table_of(no: u16) -> &'static G {
     CRATE[no as usize].get().expect("a crate that is not there yet")
 }
+/// Who reads the bodies of the crate with window `no`: that crate, or for 0, the library, the empty one that stands on
+/// it.
+pub fn owner(no: u16) -> &'static G {
+    match no {
+        0 => GROUND.get().expect("the library comes first"),
+        no => table_of(no),
+    }
+}
+/// The crate that has row `i` of a table of items, if that is not `g`. Bodies are read and constants built as that one:
+/// what is made for them, such as the constants within, gets rows of the crate that reads, and all programs share it.
+pub fn other_owner(g: &G, i: u32) -> Option<&'static G> {
+    if g.win.no == 0 {
+        return None;
+    }
+    let no = shared::crate_of_row(i);
+    (no != g.win.no).then(|| owner(no))
+}
 /// An empty crate that stands on the library: all others begin with what it has.
 static GROUND: OnceLock<&'static G> = OnceLock::new();
 unsafe impl Sync for Left {}
@@ -205,6 +223,13 @@ fn settle(g: &'static G) {
     let next = &g.mac.xnext.0;
     next.store(next.load(Relaxed).next_multiple_of(1 << shared::PIECE), Relaxed);
     let _ = GROUND.set(g);
+    let _ = DECLARED.set(g.all_declared());
+}
+/// The fns and statics that the library only declares, found once: rows of its constants are written while bodies are
+/// read, and no program has to look at them all.
+static DECLARED: OnceLock<[Vec<u32>; 2]> = OnceLock::new();
+pub fn ground_declared() -> &'static [Vec<u32>; 2] {
+    DECLARED.get().expect("the library comes first")
 }
 /// How many rows the longest table of the ground has.
 fn longest(g: &G) -> usize {
@@ -226,7 +251,7 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.paths = old.mac.paths.shared();
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
-    same! { tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at
+    same! { impl_links item_links tys tylist gp lay appoff offs lxi lxs shapes clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at
     arena made calls objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos kmap cbodies cnums objlock strs vtabs fnobjs lists codes cells unsure paths recs
@@ -548,6 +573,8 @@ struct Project {
     /// Which call makes the library at this path, without its ending.
     makers: HashMap<String, usize>,
     threads: usize,
+    /// `-Z body-order`, for all crates.
+    order: Order,
     /// About how much text each reads.
     sizes: Vec<usize>,
     /// The first of the windows that each call has now, and the one that it was done with, or 0.
@@ -588,7 +615,12 @@ impl Project {
     fn compile(&self, i: usize, lib: bool) -> Result<(), Stop> {
         let c = &self.all[i];
         // Libraries come side by side, each on one thread; the program has all.
-        let own = opts::Opts { threads: if lib { 1 } else { self.threads }, time: self.time, ..c.o.clone() };
+        let own = opts::Opts {
+            threads: if lib { 1 } else { self.threads },
+            time: self.time,
+            body_order: self.order,
+            ..c.o.clone()
+        };
         let fails = |e: String| {
             opts::error(&e, "");
             Stop::Failed
@@ -972,7 +1004,11 @@ impl Project {
         }
     }
     fn ask(&'static self, i: usize) {
-        par::task((par::FIRST, self.way.lock().unwrap()[i]), move || self.front(i));
+        let way = match self.order {
+            Order::Mixed(seed) => util::mix((seed as u64) << 32 | i as u64 + 1, 0x9E37_79B9_7F4A_7C15) as usize >> 8,
+            _ => self.way.lock().unwrap()[i],
+        };
+        par::task((par::FIRST, way), move || self.front(i));
     }
     /// Reads crate `i`, or compiles it if it is a program.
     fn front(&'static self, i: usize) {
@@ -1163,6 +1199,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     }
     let done = all.iter().map(|_| AtomicU16::new(0)).collect();
     Ok(Project {
+        order: o.body_order,
         time: o.time,
         threads: if o.threads == 0 { par::cores() } else { o.threads },
         users: Mutex::new(vec![vec![]; all.len()]),
@@ -1220,7 +1257,7 @@ fn memory(g: &G) {
         g.$f.cap() * std::mem::size_of_val(unsafe { &*g.$f.raw() })),
         stringify!($f).into()));)* } }
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
-    tylist gp lay appoff offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at made calls objcode }
+    impl_links item_links    tylist gp lay appoff offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at made calls objcode }
     out.push((page(g.arena.raw() as usize, g.arena.len() * 8), "arena (bodies)".into()));
     let toks = g.toks as usize;
     let end = g.mac.xnext.0.load(Relaxed);

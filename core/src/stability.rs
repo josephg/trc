@@ -102,9 +102,9 @@ pub fn file_begin(g: &G, q: u32) -> Option<u32> {
 }
 /// `#![name(..)]` of the file that begins at `q`.
 pub fn inner_attr(g: &G, mut q: u32, name: &str) -> Option<(u32, u32)> {
-    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2) & 63 == k::LB {
-        let end = q + 2 + (g.tok(q + 2) >> 6);
-        if g.tok(q + 3) & 63 == k::IDENT && g.name(g.tok(q + 3) >> 6) == name {
+    while g.tok(q) == k::HASH && g.tok(q + 1) == k::BANG && g.tok(q + 2).kind() == k::LB {
+        let end = q + 2 + g.tok(q + 2).payload();
+        if g.tok(q + 3).kind() == k::IDENT && g.name(g.tok(q + 3).payload()) == name {
             return Some((q + 3, end));
         }
         q = end + 1;
@@ -113,17 +113,17 @@ pub fn inner_attr(g: &G, mut q: u32, name: &str) -> Option<(u32, u32)> {
 }
 /// Where the variant `name` of the enum whose name is at `q` is.
 fn variant_at(g: &G, mut q: u32, name: u32) -> Option<u32> {
-    while g.tok(q) & 63 != k::LC {
+    while g.tok(q).kind() != k::LC {
         q += 1;
     }
-    let end = q + (g.tok(q) >> 6);
+    let end = q + g.tok(q).payload();
     q += 1;
     while q < end {
         let t = g.tok(q);
-        if t == tok(k::IDENT, name) && matches!(g.tok(q - 1) & 63, k::LC | k::COMMA | k::RB) {
+        if t == tok(k::IDENT, name) && matches!(g.tok(q - 1).kind(), k::LC | k::COMMA | k::RB) {
             return Some(q);
         }
-        q += if opens(t) { t >> 6 } else { 0 } + 1;
+        q += if opens(t) { t.payload() } else { 0 } + 1;
     }
     None
 }
@@ -158,8 +158,8 @@ pub fn by_hand(g: &G, q: u32) -> bool {
 }
 /// The feature that the attribute at `at` names.
 fn feature_at(g: &G, at: (u32, u32)) -> String {
-    (at.0..at.1).find(|q| g.tok(*q) & 63 == k::STR).map_or(String::new(), |q| {
-        String::from_utf8_lossy(&crate::lex::str_bytes(g.lit(g.tok(q) >> 6), 0)).into_owned()
+    (at.0..at.1).find(|q| g.tok(*q).kind() == k::STR).map_or(String::new(), |q| {
+        String::from_utf8_lossy(&crate::lex::str_bytes(g.lit(g.tok(q).payload()), 0)).into_owned()
     })
 }
 /// Rejects the use at `q` of `x`, an item of a library, if it needs a feature that this crate does not have.
@@ -183,8 +183,8 @@ pub fn one_of(g: &G, tr: u32) -> Option<Vec<u32>> {
     let (a, end) = item_attr(g, def_at(g, mkdef(d::TRAIT, tr))?, "rustc_must_implement_one_of")?;
     Some(
         (a + 2..end - 1)
-            .filter(|q| g.tok(*q) & 63 == k::IDENT)
-            .map(|q| g.tok(q) >> 6)
+            .filter(|q| g.tok(*q).kind() == k::IDENT)
+            .map(|q| g.tok(q).payload())
             .collect(),
     )
 }
@@ -225,7 +225,7 @@ fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     }
     let Some((q, end)) = at else { return false };
     let on = |x: u32| {
-        let n = crate::lex::str_bytes(g.lit(g.tok(x + 2) >> 6), 0);
+        let n = crate::lex::str_bytes(g.lit(g.tok(x + 2).payload()), 0);
         if own {
             g.mac.named.lock().unwrap().iter().any(|f| g.name(*f).as_bytes() == n)
         } else {
@@ -234,9 +234,9 @@ fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     };
     let mut l = (q + 2..end)
         .filter(|x| {
-            g.tok(*x) & 63 == k::IDENT
-                && matches!(g.name(g.tok(*x) >> 6), "feature" | "implied_by")
-                && g.tok(*x + 2) & 63 == k::STR
+            g.tok(*x).kind() == k::IDENT
+                && matches!(g.name(g.tok(*x).payload()), "feature" | "implied_by")
+                && g.tok(*x + 2).kind() == k::STR
         })
         .peekable();
     l.peek().is_some() && !l.any(on)
@@ -249,7 +249,7 @@ pub fn fn_attr(g: &G, f: u32, name: &str) -> Option<(u32, u32)> {
 /// The same for the item whose keyword is at `q`.
 #[cold]
 pub fn item_attr(g: &G, q: u32, name: &str) -> Option<(u32, u32)> {
-    find_attr(g, q, |a| g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == name)
+    find_attr(g, q, |a| g.tok(a).kind() == k::IDENT && g.name(g.tok(a).payload()) == name)
 }
 /// The same for a path that ends in `name`, as `::core::prelude::v1::derive`.
 pub fn item_attr_path(g: &G, q: u32, name: &str) -> Option<(u32, u32)> {
@@ -257,52 +257,18 @@ pub fn item_attr_path(g: &G, q: u32, name: &str) -> Option<(u32, u32)> {
         while g.tok(a) == k::PATH || g.tok(a + 1) == k::PATH {
             a += 1;
         }
-        g.tok(a) & 63 == k::IDENT && g.name(g.tok(a) >> 6) == name
+        g.tok(a).kind() == k::IDENT && g.name(g.tok(a).payload()) == name
     })
 }
 /// The attribute of the item at `q` for whose first token `is` holds, and its end.
-fn find_attr(g: &G, mut q: u32, is: impl Fn(u32) -> bool) -> Option<(u32, u32)> {
+fn find_attr(g: &G, q: u32, is: impl Fn(u32) -> bool) -> Option<(u32, u32)> {
     let head = |t: u32| {
-        t & 63 == k::STR || t & 63 == k::KW && matches!(t >> 6, s::EXTERN | s::UNSAFE | s::CONST | s::ASYNC | s::PUB)
+        t.kind() == k::STR
+            || t.kind() == k::KW && matches!(t.payload(), s::EXTERN | s::UNSAFE | s::CONST | s::ASYNC | s::PUB)
     };
-    loop {
-        if head(g.tok(q - 1)) {
-            q -= 1;
-            continue;
-        }
-        // `pub(crate)`
-        if g.tok(q - 1) & 63 != k::RP {
-            break;
-        }
-        let mut a = q - 2;
-        while a > 1 && !matches!(g.tok(a) & 63, k::LP | k::SEMI | k::RC) {
-            a -= 1;
-        }
-        if g.tok(a) & 63 != k::LP || g.tok(a - 1) != kw(s::PUB) {
-            break;
-        }
-        q = a - 1;
-    }
-    while g.tok(q - 1) & 63 == k::RB {
-        let (end, mut d) = (q - 1, 0);
-        loop {
-            q -= 1;
-            match g.tok(q) & 63 {
-                k::RB => d += 1,
-                k::LB => d -= 1,
-                _ => {}
-            }
-            if d == 0 {
-                break;
-            }
-        }
-        if g.tok(q - 1) != k::HASH {
-            return None;
-        }
-        if is(q + 1) {
-            return Some((q + 1, end));
-        }
-        q -= 1;
-    }
-    None
+    let mut before = g.back(q);
+    while before.step_if(head) || before.restricted_pub() {}
+    std::iter::from_fn(|| before.attribute())
+        .map(|(open, end)| (open + 1, end))
+        .find(|a| is(a.0))
 }

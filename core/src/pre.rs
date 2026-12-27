@@ -302,9 +302,18 @@ impl G {
     pub fn keys_of(&self, tag: u32) -> impl Iterator<Item = &[u32; 5]> {
         self.old.keys.iter().filter(move |k| k[0] == tag)
     }
+    /// Object `i`, of the image or another crate, is `x` in this program. For those who write files.
+    pub fn change_object(&self, i: usize, x: Obj) {
+        self.changed_objs.get_mut().insert(i as u32, Box::new(x));
+    }
     /// Object `i`.
     #[inline]
     pub fn ob(&self, i: usize) -> &Obj {
+        if !self.changed_objs.is_empty() {
+            if let Some(x) = self.changed_objs.get(&(i as u32)) {
+                return x;
+            }
+        }
         let p = unsafe { AtomicPtr::from_ptr(self.objs.spot(i) as *mut *mut Obj) }.load(Acquire);
         if p.is_null() {
             self.old_ob(i)
@@ -412,7 +421,11 @@ impl G {
         }
         let k = next(CON);
         if let Some(i) = self.made(k).or_else(|| self.made_now(k)) {
-            *self.consts.at(i as usize) = c;
+            let x = self.consts.at(i as usize);
+            // Each of the ways to read a body has numbers of its own, and nobody reads one twice the same way, but
+            // where the first time did not end.
+            debug_assert!(x.state != 2, "a constant that others may use is written again");
+            *x = c;
             return i;
         }
         let i = self.consts.extend(&[c]);
@@ -860,8 +873,8 @@ pub fn make<C: crate::cg::Gen + 'static>(
             match &*g.module_path(x.module) {
                 "std::backtrace_rs::symbolize::gimli" => g.name(x.name) != "fmt",
                 "std::backtrace_rs::symbolize" => {
-                    x.tr & IMPLF != 0
-                        && g.name(g.traits[g.timpls[(x.tr & !IMPLF) as usize].tr as usize].name) == "Display"
+                    x.home.is_impl()
+                        && g.name(g.traits[g.timpls[x.home.expect_impl() as usize].tr as usize].name) == "Display"
                 }
                 _ => false,
             }

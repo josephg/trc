@@ -3,6 +3,7 @@
 //! Apache-2.0). Only for errors.
 use crate::fail::{Applicability, Edit, Labelled, Remark};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 use crate::typenames::Kind;
@@ -77,7 +78,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
         ..Remark::default()
     }];
     let mut start = tok;
-    while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2) & 63, k::IDENT | k::KW) {
+    while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2).kind(), k::IDENT | k::KW) {
         start -= 2;
     }
     if start != tok {
@@ -126,12 +127,12 @@ pub fn kind(g: &G, def: Def) -> &'static str {
 pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
     let mut open = crate::around::opener(g, tok);
     let mut found = None;
-    while found.is_none() && !matches!(g.tok(open) & 63, k::EOF | k::GAP) {
-        if block && g.tok(open) & 63 == k::LC {
+    while found.is_none() && !matches!(g.tok(open).kind(), k::EOF) {
+        if block && g.tok(open).kind() == k::LC {
             let is_it = |m: &usize| g.modules[*m].block && g.modules[*m].tok == open;
             found = (*g.root as usize..g.modules.len()).find(is_it).map(|m| m as u32);
         }
-        if found.is_none() && g.tok(open) & 63 == k::LC && g.tok(open - 2) == kw(s::MOD) {
+        if found.is_none() && g.tok(open).kind() == k::LC && g.tok(open - 2) == kw(s::MOD) {
             found = g.all(&g.modules).find(|m| g.modules[*m].tok == open - 1).map(|m| m as u32);
         }
         open = crate::around::opener(g, open);
@@ -147,8 +148,8 @@ pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
 /// Before which token a `use` is written: the first one that is there, or the first item.
 fn place_of_use(g: &G, module: u32, tok: u32) -> u32 {
     let mut open = crate::around::opener(g, tok);
-    while !matches!(g.tok(open) & 63, k::EOF | k::GAP) {
-        if g.tok(open) & 63 == k::LC && g.tok(open - 2) == kw(s::MOD) && g.modules[module as usize].tok == open - 1 {
+    while !matches!(g.tok(open).kind(), k::EOF) {
+        if g.tok(open).kind() == k::LC && g.tok(open - 2) == kw(s::MOD) && g.modules[module as usize].tok == open - 1 {
             break;
         }
         open = crate::around::opener(g, open);
@@ -158,7 +159,7 @@ fn place_of_use(g: &G, module: u32, tok: u32) -> u32 {
         first = g.behind_tree(first + 2);
     }
     let mut item = first;
-    while !matches!(g.tok(item) & 63, k::EOF | k::GAP | k::RC) {
+    while !matches!(g.tok(item).kind(), k::EOF | k::RC) {
         if g.tok(keyword(g, item)) == kw(s::USE) {
             return item;
         }
@@ -174,7 +175,7 @@ fn keyword(g: &G, item: u32) -> u32 {
         head = g.behind_tree(head + 1);
     }
     match g.tok(head) == kw(s::PUB) {
-        true if g.tok(head + 1) & 63 == k::LP => g.behind_tree(head + 1),
+        true if g.tok(head + 1).kind() == k::LP => g.behind_tree(head + 1),
         true => head + 1,
         false => head,
     }
@@ -318,7 +319,8 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
 }
 
 fn is_hidden(g: &G, def: Def) -> bool {
-    let has = |at: (u32, u32)| (at.0..at.1).any(|q| g.tok(q) & 63 == k::IDENT && g.name(g.tok(q) >> 6) == "hidden");
+    let has =
+        |at: (u32, u32)| (at.0..at.1).any(|q| g.tok(q).kind() == k::IDENT && g.name(g.tok(q).payload()) == "hidden");
     let Some(q) = stability::def_at(g, def) else {
         return false;
     };

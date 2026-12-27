@@ -12,7 +12,7 @@ No text of a crate is kept in the repository. Crates that the registry, $CARGO_H
   --warnings  which places does only derust warn of, or only rustc, among the lints that derust has?
   -O         with optimisations, and derust checks its intermediate code (VERIFY=1): a rule that is broken there is wrong code, which nobody sees otherwise
   --trees [N]  crates that need others, up to N (6) in all, built by cargo with COMPILER, also build scripts and proc macros; rustc only answers cargo's
-             questions. tests/realtrees.txt lists them; with --list and rustc it is made anew. Takes minutes: cargo runs once per tree
+             questions. Those that cargo cannot have here, as they were yanked, are named and do not count. tests/realtrees.txt lists them; with --list and rustc it is made anew. Takes minutes: cargo runs once per tree
   --run      compiling is not enough: runs the examples in the documentation and the files in tests/ of the crates that compile, and compares with rustc.
              Counts only those that rustc compiles and that end well there
 """
@@ -183,11 +183,14 @@ def trees(cc, tmp, jobs, verbose, new, update, names, most):
         open(TREES, 'w').write('# Real crates that need others, as cargo builds them, and whether it does with derust: see tools/realcrates.py --trees.\n' + ''.join(f'{n} {v} no\n' for n, v in good))
         print(f'{len(good)} of them compile'); return
     old = {(n, v): s for n, v, s in (x.split() for x in open(TREES) if x[0] != '#')}
-    good, seen, bad = {}, set(), {}
+    good, seen, bad, absent = {}, set(), {}, []
     for x in sorted(old):
         if names and x[0] not in names: continue
         if x[0] in ONLY_ON_MAC and sys.platform != 'darwin': continue
         r = cargo(project(*x), 'build', '--keep-going', '-j', str(jobs), '--target', host)
+        # A version that was yanked, or a crate that is not in the registry: cargo stops before it asks for a compiler.
+        if r[0] and re.search(r'(?m)^error: (failed to select a version|no matching package|failed to download)', r[2]):
+            absent.append(('-'.join(x), 'yanked' if 'is yanked' in r[2] else 'not in the registry')); continue
         good[x] = r[0] == 0
         seen |= set(re.findall(r'(?m)^\s*Compiling (\S+ v\S+)', r[2]))
         # The message of a crate comes before cargo's own about it, but those of several may mix; the path tells.
@@ -201,10 +204,11 @@ def trees(cc, tmp, jobs, verbose, new, update, names, most):
         for k, n in collections.Counter(re.sub(r'`[^`]*`', '`_`', e[0]) for e in bad.values()).most_common(15): print(f'{n:4}  {k}')
     for x, ok in good.items():
         if ok != (old[x] == 'ok'): print(('better: ' if ok else 'WORSE: ') + x[0])
+    if absent: print('cargo cannot have them here: ' + ', '.join(f'{x} ({why})' for x, why in absent))
     seen = {x for x in seen if not x.startswith('zz-root ')}
     print(f'trees of real crates: {sum(good.values())} of {len(good)} build; {len(seen) - len(bad)} of the {len(seen)} crates that cargo came to')
     if update: open(TREES, 'w').write('# Real crates that need others, as cargo builds them, and whether it does with derust: see tools/realcrates.py --trees.\n' + ''.join(f'{n} {v} {("ok" if good[n, v] else "no") if (n, v) in good else s}\n' for (n, v), s in sorted(old.items())))
-    return any(old[x] == 'ok' and not ok for x, ok in good.items())
+    return not good or any(old[x] == 'ok' and not ok for x, ok in good.items())
 
 def programs(d, name):
     """What the crate in `d` has to run: where it is, and its text."""

@@ -1,6 +1,7 @@
 //! Why an error or a warning of a lint is told: the notes that rustc writes below it.
 use crate::fail::{Labelled, Remark};
 use crate::glob::*;
+use crate::lex::Token;
 use crate::lint::{members, ALLOW, DENY, FORBID, FORCE, NAMES, SAID, WARN};
 use crate::marks::Extent;
 
@@ -33,7 +34,7 @@ pub fn explained(g: &G, e: CompileError, l: u8, lvl: u8, cause: Cause) -> Compil
         Cause::Attribute(at) => {
             let place = Labelled { tok: at, extent: Extent::Path, label: String::new() };
             let e = e.remark(Remark { places: vec![place], ..note("the lint level is defined here".into()) });
-            let given = g.name(g.tok(at) >> 6);
+            let given = g.name(g.tok(at).payload());
             if members(given).len() == 1 && given != "warnings" {
                 return e;
             }

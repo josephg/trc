@@ -1,0 +1,19 @@
+#head
+#![allow(warnings)]
+fn main() {}
+#end
+ok: #2021 fn f() { let x=format_args!("{}",1); println!("{}",x); }
+ok: #2021 fn f() { let x=format_args!("{} {}",1,"a"); println!("{}",x); }
+ok: #2021 const C:u8=1; fn f() { let x=format_args!("{}",C); println!("{}",x); }
+ok: #2021 const C:u8=1; fn f() { let x=format_args!("{}",C.clone()); println!("{}",x); }
+ok: #2021 macro_rules! m{()=>{1}} fn f() { let x=format_args!("{}",m!()); println!("{}",x); }
+ok: #2021 fn id<T>(t:T)->T{t} fn f() { let x=id(format_args!("{}",1)); println!("{}",x); }
+ok: #2021 fn id<T>(t:T)->T{t} fn f() { println!("{}",id(format_args!("{}",1))); println!("{}",format_args!("{}",String::new())); }
+ok: #2021 fn g(a:std::fmt::Arguments)->String{a.to_string()} fn f() { let x=g(format_args!("{}",1)); let y=format!("{x}{}",g(format_args!("{x}"))); }
+ok: #2021 fn f()->String { match format_args!("{}",1) { a=>a.to_string() } }
+ok: #2021 fn f() { let x=match format_args!("{}",1) { a=>a }; println!("{}",x); }
+ok: #2021 fn f() { let x={format_args!("{}",1)}; println!("{}",x); }
+ok: #2021 fn f(c:bool) { let x=if c {format_args!("{}",1)} else {format_args!("b")}; println!("{}",x); }
+ok: #2021 macro_rules! m{()=>{1}} fn id<T>(t:T)->T{t} fn f() { let x=id(format_args!("{}",m!())); println!("{}",x); }
+E0716,E0716 BUT E0716: #2021 macro_rules! m{()=>{String::new()}} fn id<T>(t:T)->T{t} fn f() { let x=id(format_args!("{}",m!())); println!("{}",x); }
+E0308: #2021 macro_rules! m{($e:expr)=>{{#[derive(Debug)] struct A(u8); A($e)}}} fn f() { println!("{:?} {:?}",m!(1),m!(m!(2))); }

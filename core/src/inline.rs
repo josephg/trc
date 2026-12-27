@@ -19,6 +19,8 @@ pub mod select;
 
 /// Marks where a loop starts and ends: `a` = 1 or 2.
 const MARK: u8 = op::NOP;
+/// How far `lanes_named` looks back.
+const NEAR_COPY: usize = 16;
 /// How many places `values` leaves before a loop without another in it, and how many of them it may use for what is
 /// computed there; `finish` takes all or none.
 const ROOM: usize = 8;
@@ -33,7 +35,11 @@ pub const HINTED: usize = 100;
 const FEW: usize = 40;
 /// The same on wasm: `HINTED` makes programs a tenth larger there and not faster.
 const WASM: usize = 60;
-/// No limit is above it.
+/// The same with `#[inline(always)]`, and how much memory such a one may bring. Generic code on vectors, as that of
+/// memchr and aho-corasick, is made of these, and has its vectors in registers only if it is one fn.
+const EAGER: usize = 500;
+const EAGER_FRAME: u32 = 4096;
+/// No limit is above it, but for `EAGER`.
 const MOST: usize = 128;
 const LARGE: usize = 4000;
 const DEEP: u32 = 12;
@@ -53,6 +59,12 @@ pub const NEVER: u8 = 2;
 pub const OUT: u8 = 4;
 /// Of core: a lint is about its calls, see denied.rs.
 pub const LOOK: u8 = 8;
+/// With `HINT_`: `#[inline(always)]`. (16 is `collect::NEWFN`.)
+pub const ALWAYS: u8 = 32;
+/// Has `f` limits of its own for `#[inline(always)]`? Not on wasm, where programs are to be small.
+fn has_always(g: &G, f: u32) -> bool {
+    g.pw == 8 && f != NONE && f & CLOF == 0 && f >= NBF && g.fns[f as usize].inl & ALWAYS != 0
+}
 /// `Ir::info`: its only `RET` is at its end.
 pub const SINGLE: u32 = 1;
 /// It may write to memory that is not its own, or what it calls.
@@ -750,7 +762,7 @@ impl Inl {
             {
                 return None;
             }
-            if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit.max(HINTED) as u32 {
+            if !x.derived() && g.tok(x.body) >> 6 > 8 * self.limit(f).max(HINTED) as u32 {
                 return None;
             }
             let p = g.gbodies.read(f);
@@ -828,8 +840,15 @@ impl Inl {
         let g = self.g;
         self.first.get_or_insert_with(|| crate::fx::Fx::new(g)).relaxed_of(f as usize)
     }
+    /// Has `f` `#[inline(always)]`, and is it to be done here?
+    fn eager(&self, f: u32) -> bool {
+        !self.few && has_always(self.g, f)
+    }
     fn limit(&self, f: u32) -> usize {
         let g = self.g;
+        if self.eager(f) {
+            return EAGER.max(self.limit);
+        }
         if f & CLOF != 0 || g.win.no != 0 || f < g.base.fns || f >= *g.dfn0 || g.fns[f as usize].inl & HINT_ != 0 {
             let h = if g.pw != 4 {
                 HINTED
@@ -1105,8 +1124,13 @@ impl Inl {
         CIRCLE
     }
     /// See `pre::BIG`.
-    pub fn is_big(k: &Kept) -> bool {
-        k.least() as usize > MOST || k.frame > FRAME
+    pub fn is_big(g: &G, f: u32, k: &Kept) -> bool {
+        let (most, frame) = if has_always(g, f) {
+            (EAGER.max(MOST), EAGER_FRAME)
+        } else {
+            (MOST, FRAME)
+        };
+        k.least() as usize > most || k.frame > frame
     }
     /// See `pre::OWN`.
     pub fn is_own(&self, f: u32, k: &Kept) -> bool {
@@ -2495,19 +2519,6 @@ impl Inl {
         }
         Some((m, if l == NONE { g.intern_tuple(&[]) } else { l }))
     }
-    /// Is `f` a routine of the runtime that is one instruction here? What of `un` that does.
-    fn rounds(&self, f: u32) -> Option<u32> {
-        if f < FRT || f >= NBF || self.g.isa & crate::features::isa::SSE41 == 0 {
-            return None;
-        }
-        match f - FRT {
-            crate::routines::FLOOR => Some(un::FLOOR),
-            crate::routines::CEIL => Some(un::CEIL),
-            crate::routines::TRUNC => Some(un::TRUNC),
-            crate::routines::RINT => Some(un::RINT),
-            _ => None,
-        }
-    }
     /// The call at `n`; its result, which has an offset only if it is an address.
     fn call(&mut self, b: &Ir, w: &Walk, n: usize, ty: Ty, depth: u32, told: Option<At>) -> ((Ref, u32), (Ref, u32)) {
         let g = self.g;
@@ -2580,18 +2591,11 @@ impl Inl {
                         None => None,
                     }
                 }
-                // Rounding, for which the processor of the program has an instruction, though that of the library,
-                // whose body this may be, has none.
-                Some((f, _)) if self.rounds(f).is_some() => {
-                    let a = self.m(b, w, b.extra[x + 2]);
-                    self.u(a);
-                    return ((self.put(op::UN, 0, t::F64, a, self.rounds(f).unwrap()), 0), none);
-                }
                 // Nothing in it needs that.
                 Some((FDROPM, t)) if !g.needs_drop(g.tuple_of(t)[0]) => return (none, none),
                 Some((f, _)) if f < NBF && f != FCLONE => None,
                 Some((f, t)) => match self.target(f, t) {
-                    None if g.fns[f as usize].tr == CLONE + 1 => {
+                    None if g.fns[f as usize].home.as_trait() == Some(CLONE) => {
                         // `clone`
                         let ta = word(g, g.tuple_of(t)[0]);
                         if na == 1 && !g.fn_virt(f, t) && g.flat(g.tuple_of(t)[0]) && !g.is_fat(ta) {
@@ -2689,7 +2693,14 @@ impl Inl {
     fn fits(&self, f: u32, k: &Kept, least: bool, told: bool) -> bool {
         (if least { k.least() } else { k.cost }) as usize <= self.limit(f)
             && (k.at.is_empty() || !k.track || told)
-            && (k.frame == 0 || k.frame <= FRAME && self.s.frame + k.frame <= 4 * FRAME)
+            && (k.frame == 0 || {
+                let (one, all) = if self.eager(f) {
+                    (EAGER_FRAME, 2 * EAGER_FRAME)
+                } else {
+                    (FRAME, 4 * FRAME)
+                };
+                k.frame <= one && self.s.frame + k.frame <= all
+            })
     }
     /// The closure that is behind a `dyn` type, if `v` is the vtable of one.
     #[cold]
@@ -2944,7 +2955,7 @@ impl Inl {
         let g = self.g;
         if g.is_box(t) {
             let s = g.select(g.lang[La::BOXDROP as usize], t, 0)?;
-            return Some((di(g.iitems[g.timpls[s.im as usize - 1].items as usize]) as u32, s.iargs));
+            return Some((di(g.iitems[g.timpls[s.im as usize].items as usize]) as u32, s.iargs));
         }
         let a = g.adt(t)?;
         let f = di(g.iitems[g.timpls[a.drop as usize - 1].items as usize]) as u32;
@@ -6494,7 +6505,11 @@ impl Inl {
 
             self.selects(wraps);
         }
-        if self.s.maybe {
+        if self.s.vecs {
+            self.lanes_named();
+        }
+        // Constants of the vector fns of core come as arguments, and most are only looked at by the generator.
+        if self.s.maybe || self.s.vecs {
             self.unread();
         }
         self.finish(b);
@@ -6640,6 +6655,48 @@ impl Inl {
         let m = module(g.core.0, "intrinsics_")?;
         let l = module(m, "loops")?;
         Some((func(module(m, "bytes")?, "memset")?, [func(l, "copy_up")?, func(l, "copy_up2")?, func(l, "fill_up")?]))
+    }
+    /// `simd_shuffle` gets the constant that says which lanes, and not a copy of it in memory: it is never read while
+    /// the program runs. The copy is the last thing that was written there, in the same block.
+    #[inline(never)]
+    fn lanes_named(&mut self) {
+        let (g, s) = (self.g, &mut *self.s);
+        for k in 0..s.ins.len() {
+            let i = s.ins[k];
+            if !matches!(i.op, op::CALL | op::CALLG)
+                || s.extra[i.b as usize] & SIMDC == 0
+                || s.extra[i.b as usize] & NARGS != 3
+            {
+                continue;
+            }
+            let f = if i.a & GENF == 0 {
+                i.a
+            } else {
+                s.gcalls[(i.a & !GENF) as usize].0
+            };
+            let at = i.b as usize + 4;
+            let from = s.extra[at];
+            if f & CLOF != 0 || g.name(g.fns[f as usize].name) != "simd_shuffle" || rk(from) != ADDR {
+                continue;
+            }
+            // Only over what surely writes elsewhere.
+            let copy = (0..k).rev().map(|j| s.ins[j]).take(NEAR_COPY).find_map(|c| match c.op {
+                op::COPY if s.extra[c.a as usize] == from => Some(Some(c)),
+                op::COPY if rk(s.extra[c.a as usize]) == ADDR => None,
+                op::ACADDR | op::NOP => None,
+                _ => Some(None),
+            });
+            let Some(Some(c)) = copy else { continue };
+            let e = &s.extra[c.a as usize..];
+            let (o, of, p) = (e[1], e[2], e[3]);
+            if (o, p) != (0, 0) || !(rk(of) == OBJ || rk(of) == TMP && s.ins[ri(of)].op == op::ACADDR) {
+                continue;
+            }
+            if rk(of) == TMP {
+                s.to[ri(of)] += 1;
+            }
+            s.extra[at] = of;
+        }
     }
     /// Writes to a local in memory that nobody reads go, and what they copied from may then be unread too. An address
     /// that is a value somewhere counts as a reader; `esc` does not tell, since it stays when that is gone.

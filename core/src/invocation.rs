@@ -4,6 +4,7 @@ use crate::around::opener;
 use crate::fail::Labelled;
 use crate::glob::*;
 use crate::lex::k;
+use crate::lex::Token;
 use crate::marks::Extent;
 
 /// What is shown beside the token `at` of a macro's definition. `call`: the outermost macro that was called.
@@ -14,7 +15,7 @@ pub fn beside(g: &G, at: u32, call: u32) -> Vec<Labelled> {
         return vec![];
     };
     let mut start = call;
-    while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2) & 63, k::IDENT | k::KW) {
+    while g.tok(start - 1) == k::PATH && matches!(g.tok(start - 2).kind(), k::IDENT | k::KW) {
         start -= 2;
     }
     let own_name = g.tok_text(g.tok(definition + 2));
@@ -38,10 +39,10 @@ pub fn call_around(g: &G, tok: u32) -> u32 {
     let mut open = tok;
     while name_of_call(g, tok).is_none() {
         open = opener(g, open);
-        if matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+        if matches!(g.tok(open).kind(), k::EOF) {
             return tok;
         }
-        let is_name = |q: u32| matches!(g.tok(q) & 63, k::IDENT | k::MACID | k::KW);
+        let is_name = |q: u32| matches!(g.tok(q).kind(), k::IDENT | k::MACID | k::KW);
         if g.tok(open - 1) == k::BANG && is_name(open - 2) {
             return open - 2;
         }
@@ -61,7 +62,7 @@ fn name_of_call(g: &G, call: u32) -> Option<String> {
 /// The `macro_rules` around `at`.
 fn definition_around(g: &G, at: u32) -> Option<u32> {
     let mut open = opener(g, at);
-    while !matches!(g.tok(open) & 63, k::EOF | k::GAP) {
+    while !matches!(g.tok(open).kind(), k::EOF) {
         if g.tok(open - 2) == k::BANG && g.tok_text(g.tok(open - 3)) == "macro_rules" {
             return Some(open - 3);
         }
