@@ -39,7 +39,7 @@ export sha tool run only n jobs; trap 'rm -f $TMPDIR/$run.sh' EXIT
 left=$(python3 -c "print(int(float('$min') * 60))")
 while [ $left -gt 0 ]; do
   n=$((left < 120 ? left : 120)); left=$((left - n)); r=0
-  touch bin/$sha bin/$tool; CORES=$jobs $D/busy bash $TMPDIR/$run.sh || r=$?; [ $r != 3 ] || exit 1; [ $r = 0 ] || echo "a round ended with $r"
+  touch bin/$sha bin/$tool; LATER=1 CORES=$jobs $D/busy bash $TMPDIR/$run.sh || r=$?; [ $r != 3 ] || exit 1; [ $r = 0 ] || echo "a round ended with $r"
 done
 r=0; f --report || r=$?
 exec 7>&- 8>&-; ls -dt bin/* | tail -n +7 | while read -r x; do (flock -n 9 || exit 0; rm -rf "$x" "use/${x#bin/}") 9> "use/${x#bin/}"; done # the last few commits stay

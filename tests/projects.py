@@ -97,6 +97,38 @@ PROJECTS = {
         )
         for i in range(4)
     ],
+    # Each crate has its own checks for overflow: its fns have them wherever they are called, but for those that are made in the program, generic or `#[inline]`. What they say is what rustc makes them say.
+    "own_checks": [
+        *(
+            (
+                f"checks_{on}",
+                "lib",
+                [],
+                "#[inline(never)] pub fn plain(x: u8) -> u8 { x + 255 }\n#[inline(never)] pub fn wide(x: u128) -> u128 { x + !0 }\n#[inline(never)] pub fn negated(x: i128) -> i128 { -x }\n"
+                "pub fn any<T: Into<u8>>(x: T) -> u8 { x.into() + 255 }\n#[inline] pub fn small(x: u8) -> u8 { x + 255 }\npub fn closure(x: u8) -> u8 { [x].iter().map(|x| x + 255).sum() }",
+                None,
+                ["-C", f"overflow-checks={on}"],
+            )
+            for on in ("on", "off")
+        ),
+        *(
+            (
+                f"calls_{on}",
+                "bin",
+                ["checks_on", "checks_off"],
+                "use std::panic::catch_unwind as c;\nfn main() { std::panic::set_hook(Box::new(|_| ()));\n"
+                + "".join(
+                    f'println!("{{}}{{}}{{}}{{}}{{}}{{}}", c(|| {k}::plain(1)).is_ok() as u8, c(|| {k}::wide(1)).is_ok() as u8, c(|| {k}::negated(i128::MIN)).is_ok() as u8, c(|| {k}::any(1)).is_ok() as u8, '
+                    f"c(|| {k}::small(1)).is_ok() as u8, c(|| {k}::closure(1)).is_ok() as u8);\n"
+                    for k in ("checks_on", "checks_off")
+                )
+                + "}",
+                {"on": "000000\n111111", "off": "000110\n111111"}[on],
+                ["-C", f"overflow-checks={on}"],
+            )
+            for on in ("on", "off")
+        ),
+    ],
     # The only impl of a trait is for all types: a constant from it can be a pattern. The impls of a library were counted twice.
     "only_impl": [
         (
@@ -442,10 +474,17 @@ def edited(derust, name, crates, threads):
         (at / "plan").write_text(plan(crates, at))
         write_files(name, at)
         env = {**os.environ, "DERUST_WORLD": str(at / "plan"), "DERUST_STAY": "1"}
-        with subprocess.Popen([derust, "x.rs", threads], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+        said = open(at / "said", "w+")
+        with subprocess.Popen([derust, "x.rs", threads], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=said, text=True) as p:
             clock = threading.Timer(60, p.kill)
             clock.start()
-            bad = [] if p.stdout.readline().startswith("built 0 ") else [f"{name}, staying: the first build fails"]
+
+            def built(which):
+                """Why that build failed, if it did."""
+                answer = p.stdout.readline().strip()
+                return [] if answer.startswith("built 0 ") else [f"{name}, staying: {which} fails: {answer or 'no answer'}; {(at / 'said').read_text()[-500:]}"]
+
+            bad = built("the first build")
             file = at / (crate if "." in crate else f"{crate}.rs")
             text = file.read_text()
             assert old in text
@@ -454,8 +493,7 @@ def edited(derust, name, crates, threads):
             for _ in range(2):  # The second time there is nothing to do.
                 p.stdin.write("build\n")
                 p.stdin.flush()
-                if not bad and not p.stdout.readline().startswith("built 0 "):
-                    bad.append(f"{name}, staying: the build after an edit fails")
+                bad = bad or built("the build after an edit")
             p.stdin.close()
             p.wait()
             clock.cancel()
@@ -464,6 +502,48 @@ def edited(derust, name, crates, threads):
             if out != right:
                 bad.append(f"{name}, after an edit: {program} says {out!r}, not {right!r}")
         return bad
+
+
+def stays(derust, threads):
+    """What a process that stays has to see besides edits: a program that is gone, a file that a module could be in as well, another plan."""
+    crates = [("m", "lib", [], "pub mod part;", None), ("says", "bin", ["m"], 'fn main() { println!("{}", m::part::N); }', "1")]
+    bad = []
+    with tempfile.TemporaryDirectory() as d:
+        at = Path(d)
+        (at / "plan").write_text(plan(crates, at))
+        (at / "part.rs").write_text("pub const N: u8 = 1;")
+        env = {**os.environ, "DERUST_WORLD": str(at / "plan"), "DERUST_STAY": "1"}
+        with subprocess.Popen([derust, "x.rs", threads], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as p:
+            clock = threading.Timer(60, p.kill)
+            clock.start()
+
+            def expect(what, code, ask=True):
+                if ask:
+                    p.stdin.write("build\n")
+                    p.stdin.flush()
+                answer = p.stdout.readline().split()
+                if answer[:2] != ["built", str(code)]:
+                    bad.append(f"staying, {what}: {' '.join(answer)!r}, not {code}")
+
+            expect("the first build", 0, ask=False)
+            (at / "says-says").unlink()
+            expect("the program was gone", 0)
+            if not (at / "says-says").exists():
+                bad.append("staying: a program that was gone is not made again")
+            (at / "part").mkdir()
+            (at / "part" / "mod.rs").write_text("pub const N: u8 = 2;")
+            expect("two files for a module", 1)
+            (at / "part.rs").unlink()
+            expect("the other one alone", 0)
+            says = subprocess.run([at / "says-says"], capture_output=True, text=True).stdout.strip()
+            if says != "2":
+                bad.append(f"staying, after a module moved: says {says!r}, not '2'")
+            (at / "plan").write_text(plan(crates[:1], at))
+            expect("another plan", 75)
+            p.stdin.close()
+            p.wait()
+            clock.cancel()
+    return bad
 
 
 def run_plan(derust, file, times, threads):
@@ -500,6 +580,7 @@ def main():
         bad = [b for p in args.plan for b in run_plan(args.derust, p, args.times, threads)]
     else:
         bad = [b for name, crates in PROJECTS.items() for b in run(args.derust, name, crates, args.times, threads)]
+        bad += stays(args.derust, threads)
     for b in bad[:12]:
         print("BAD", b)
     print(f"projects: {len(args.plan or PROJECTS)} projects {args.times} times, {len(bad)} bad")

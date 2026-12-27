@@ -52,7 +52,8 @@ pub struct Graph {
     pub order: Vec<u32>,
     /// A closure with `move`.
     pub mv: bool,
-    /// The body of an `async move` block: what it captures ends with it.
+    /// The body of an `async move` block, or of a `move` closure of which only `FnOnce` is asked: what it captures ends
+    /// with it.
     pub keeps: bool,
     /// The body of an `async` closure: it takes the parameters of that, and borrows the rest.
     pub asy: bool,
@@ -194,6 +195,8 @@ pub struct Work {
     /// Around the event: per guard how many closures it is in, what else it must leave alone, from where in `held` on,
     /// and of which `match` it is.
     guards: Vec<(usize, usize, u32)>,
+    /// How much there was of `brief` when each began.
+    guard_briefs: Vec<usize>,
     held: Vec<(u32, Held)>,
     /// What the guards of a `match` must leave alone as its arms look at it.
     looked: HashMap<u32, Vec<(u32, Held)>>,
@@ -211,6 +214,9 @@ pub struct Work {
     scope: Vec<u32>,
     /// The same of `Trail::brief`.
     brief: Vec<Brief>,
+    /// At which event each of those ends first. The variables from .. to, and at which event they end.
+    ends: HashMap<u32, u32>,
+    dead_at: Vec<(u32, u32, u32)>,
     /// There is something in it.
     pub used: bool,
 }
@@ -294,6 +300,9 @@ impl<'a, 'g> Maker<'a, 'g> {
                 let n = self.root(self.fx.tl.params[i].1);
                 self.w.scope.push(n);
             }
+        }
+        if self.notes {
+            self.ends_of_all(&l);
         }
         for (i, e) in l.iter().enumerate() {
             if self.notes && matches!(e.k, K::Match | K::Arm | K::Fails | K::Scrut) {
@@ -523,31 +532,64 @@ impl<'a, 'g> Maker<'a, 'g> {
         }
         self.start(n);
     }
+    /// Finds `Work::ends` and `Work::dead_at`.
+    fn ends_of_all(&mut self, l: &[Ev]) {
+        self.w.ends.clear();
+        self.w.dead_at.clear();
+        if self.fx.tl.brief.is_empty() {
+            return;
+        }
+        for (i, e) in l.iter().enumerate().filter(|(_, e)| e.k == K::Dead) {
+            if e.x == 0 {
+                self.w.dead_at.push((e.node, e.ty, i as u32));
+            } else {
+                for n in &self.fx.tl.brief[e.node as usize..e.ty as usize] {
+                    // What a condition keeps ends with the branch behind it, and for the other ways once more.
+                    self.w.ends.entry(*n).or_insert(i as u32);
+                }
+            }
+        }
+    }
+    /// Does the value `n` without a name end before the variable `var` on a way that leaves both? The order is that of
+    /// the ways that go on, and the trail has it also where nothing does: such a value ends with its statement, but in
+    /// the last expression of a block before edition 2024 only with what is around the block.
+    fn ends_before(&self, n: u32, var: u32) -> bool {
+        let dead = self.w.dead_at.iter().find(|x| (x.0..x.1).contains(&var));
+        // A parameter outlives all of them.
+        let Some(&(.., dead)) = dead else { return true };
+        self.w.ends.get(&n).is_some_and(|end| *end < dead)
+    }
     /// The way from here leaves the block in which the variables from number `n` on are; `all`: the fn.
     fn leaves(&mut self, tk: u32, n: usize, brief: usize, all: bool) {
         if !self.notes {
             return;
         }
         // The last one that began ends first, also between variables and values without a name.
-        let mut left = self.w.brief.len();
+        let mut left: Vec<(u32, u32)> = self.w.brief[brief.min(self.w.brief.len())..]
+            .iter()
+            .map(|b| (b.node, b.after))
+            .collect();
         for i in (n..self.w.scope.len()).rev() {
-            while left > brief && self.w.brief[left - 1].after as usize > i {
-                left -= 1;
-                self.push(tk, Do::Dead, self.w.brief[left].node);
-            }
             let x = self.w.scope[i];
+            for j in (0..left.len()).rev() {
+                let (node, after) = left[j];
+                if after as usize > i && self.ends_before(node, x) {
+                    left.remove(j);
+                    self.push(tk, Do::Dead, node);
+                }
+            }
             if (all || !self.fx.tl.kept.contains(&x)) && !self.fx.tl.forever.contains(&x) {
                 self.push(tk, Do::Dead, x);
             }
         }
-        for i in (brief..left).rev() {
-            self.push(tk, Do::Dead, self.w.brief[i].node);
+        for (node, _) in left.into_iter().rev() {
+            self.push(tk, Do::Dead, node);
         }
         if all && self.w.gr.keeps {
             self.captured_end(tk);
         }
     }
-    /// What an `async move` block has captured ends with it.
+    /// What it has captured ends with a body that `keeps` it.
     fn captured_end(&mut self, tk: u32) {
         let mut l: Vec<u32> = vec![];
         for x in self.w.gr.sts.iter().filter(|x| matches!(x.what, Do::Ref | Do::Mut)) {
@@ -1194,6 +1236,7 @@ impl<'a, 'g> Maker<'a, 'g> {
                 }
             }
             K::Guard => {
+                self.w.guard_briefs.push(self.w.brief.len());
                 self.guard();
                 self.note_hold(tk, i, n);
             }
@@ -1202,7 +1245,16 @@ impl<'a, 'g> Maker<'a, 'g> {
                 if let Some((_, from, _)) = self.w.guards.pop() {
                     self.w.held.truncate(from);
                 }
-                let (yes, no) = self.ends(i, e);
+                let (yes, mut no) = self.ends(i, e);
+                // What an `if let` in it keeps ends with the arm, or where the guard fails.
+                let from = self.w.guard_briefs.pop().unwrap_or(0);
+                if self.notes && self.w.brief.len() > from && !no.is_empty() {
+                    self.next_from(&no);
+                    for j in (from..self.w.brief.len()).rev() {
+                        self.push(tk, Do::Dead, self.w.brief[j].node);
+                    }
+                    no = vec![self.w.cur];
+                }
                 // A guard may have moved what the arms test: they look again.
                 if let Some(f) = self.w.frames.last_mut() {
                     f.from.extend(no);
@@ -1269,7 +1321,8 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Closure => {
                 let gr = std::mem::replace(&mut self.w.gr, Graph::new(n, e.x));
-                self.w.gr.keeps = self.w.gr.mv && self.g.tok(tk) == kw(s::ASYNC) && self.g.tok(tk + 2).kind() == k::LC;
+                let is_async = self.g.tok(tk) == kw(s::ASYNC) && self.g.tok(tk + 2).kind() == k::LC;
+                self.w.gr.keeps = self.w.gr.mv && (is_async || self.fx.tl.once.contains(&n));
                 self.w.outs.push(Out {
                     gr,
                     cur: std::mem::take(&mut self.w.cur),
@@ -1297,8 +1350,10 @@ impl<'a, 'g> Maker<'a, 'g> {
             }
             K::Give | K::Lend | K::Call | K::Told | K::Item => {
                 if self.notes {
-                    if e.k == K::Lend {
-                        self.begins(e.ty);
+                    match e.k {
+                        K::Lend => self.begins(e.ty),
+                        K::Give if n != NONE => self.begins(n),
+                        _ => {}
                     }
                     self.push(tk, Do::Note, i);
                 }

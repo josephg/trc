@@ -61,7 +61,7 @@ E0597: fn f() { let x=id({ let a=1; &a }); }
 E0597: fn f() { let x=({ let a=1; &a },1); }
 E0597: fn f() { let x=[{ let a=1; &a }]; }
 E0597: fn f() { let x=[{ let a=1; &a };2]; }
-ok BUT E0597: fn f() { let x=[{ let a=1; &a };0]; }
+ok: fn f() { let x=[{ let a=1; &a };0]; }
 E0597: fn f() { let x=T(&2,{ let a=1; &a }); }
 E0597: fn f() { let x=G{a:{ let a=1; &a }}; }
 E0597: fn f() { let G{a}=G{a:{ let a=1; &a }}; }

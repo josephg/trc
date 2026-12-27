@@ -1,0 +1,197 @@
+#head
+#![allow(warnings)]
+use std::{cell::*, sync::*, rc::Rc};
+fn id<T>(t: T) -> T { t } fn use_<T>(_: T) {} fn t() -> String { String::new() }
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+impl<'a> D<'a> { fn get(&self) -> &'a u8 { self.0 } fn by(&self) -> &u8 { self.0 } fn on(&self) -> D<'_> { D(self.0) } fn n(&self) -> u8 { 0 } }
+struct N<'a>(&'a u8); impl<'a> N<'a> { fn by(&self) -> &u8 { self.0 } fn n(&self) -> u8 { 0 } }
+struct S { a: String, b: String } fn d(x: &u8) -> D<'_> { D(x) } fn c() -> bool { true }
+fn main() {}
+#end
+# What is moved, set and changed, in loops, arms, closures and parts of values, and which variable ends first.
+ok: fn f() { let (a,b); a=1u8; b=d(&a); }
+E0597: fn f() { let (b,a); a=1u8; b=d(&a); }
+E0597: fn f() { let b; let a=1u8; b=d(&a); }
+ok: fn f() { let b; let a=1u8; b=N(&a); }
+ok: fn f() { let a=1u8; let b; b=d(&a); }
+E0597: fn f() { let mut b=d(&1); let a=1u8; b=d(&a); }
+ok: fn f() { let mut b=vec![]; let a=1u8; b.push(&a); }
+E0597: fn f() { let mut b=vec![]; let a=1u8; b.push(d(&a)); }
+ok: fn f() { let mut b=vec![]; let a=1u8; b.push(N(&a)); }
+ok: fn f() { let mut b=None; let a=1u8; b=Some(d(&a)); b=None; }
+ok: fn f() { let mut b=None; let a=1u8; b=Some(d(&a)); drop(b); }
+ok: fn f() { let mut b=Some(d(&1)); let a=1u8; if c() { b=Some(d(&a)); } std::mem::forget(b); }
+ok: fn g(x:u8,y:D) {} fn f() { let a=1u8; g(a,d(&a)) }
+ok: fn f(a:u8) { let b=d(&a); }
+ok: fn f(mut b:Vec<&u8>,a:u8) { }
+E0597: fn f<'a>(mut b:Vec<&'a u8>,a:&'a u8) { let x=1u8; b.push(&x); }
+ok: fn f() { let z=|a:u8| { let b=d(&a); }; }
+ok: fn f() { struct T<'a>{x:u8,y:Option<&'a u8>} let mut t=T{x:1,y:None}; t.y=Some(&t.x); }
+E0597: fn f() { struct T<'a>{x:u8,y:Option<D<'a>>} let mut t=T{x:1,y:None}; t.y=Some(d(&t.x)); }
+ok: fn f() { let mut t=(1u8,None); t.1=Some(&t.0); }
+E0597: fn f() { let mut t=(1u8,None); t.1=Some(d(&t.0)); }
+ok: fn f() { let a=1u8; let a=d(&a); }
+ok: fn f() { let a=1u8; let b=d(&a); let a=2; }
+ok: fn f() { let a=t(); let b=&a; let a=t(); use_(b); }
+ok: fn f() { match d(&1).get() { x=>use_(x) } }
+ok: fn f() { match d(&1).by() { x=>use_(x) } }
+E0716: fn f() { let x=match d(&1).by() { x=>x }; use_(x); }
+ok: fn f() { let x=match d(&1).by() { x=>*x }; use_(x); }
+ok: fn f() { let x=match d(&1) { D(x)=>*x }; }
+ok: fn f() { let x=match &d(&1) { D(x)=>*x }; use_(x); }
+ok: fn f() { let x=match N(&1) { N(x)=>x }; use_(x); }
+ok: fn f() { let x=match t() { ref s=>s.len() }; }
+E0716: fn f() { let x=match t() { ref s=>s }; use_(x); }
+ok: fn f() { let x=match t() { s=>s }; use_(x); }
+E0716: fn f() { let x=match &t() { s=>s }; use_(x); }
+ok: fn f() { let x=match (t(),1) { (s,_)=>s }; use_(x); }
+E0716: fn f() { let x=if let s=&t() { s } else { return }; use_(x); }
+ok: fn f() { let x=if let Some(s)=Some(&t()) { s.len() } else { 0 }; }
+E0716: fn f() { let x=if let Some(s)=Some(&t()) { s } else { return }; use_(x); }
+ok: fn f() { let Some(s)=Some(&t()) else { return }; use_(s); }
+ok: fn f() { let Some(s)=Some(&t()) else { return }; }
+ok: fn f() { let Some(s)=Some(t()) else { return }; use_(s); }
+ok: fn f() { let mut a=1u8; let Some(x)=Some(d(&a).n()) else { a=2; return }; a=3; }
+ok: fn f() { let mut a=Some(1u8); let Some(x)=a.as_ref() else { a=None; return }; use_(x); }
+E0506: fn f() { let mut a=Some(1u8); let Some(x)=a.as_ref() else { return }; a=None; use_(x); }
+ok: fn f() { let mut a=Some(1u8); let Some(ref mut x)=a else { a=None; return }; *x=2; }
+E0506: fn f() { let mut a=1u8; a=*d(&a).get(); }
+E0506: fn f() { let mut a=1u8; a=d(&a).n(); }
+E0506: fn f() { let mut a=1u8; a+=d(&a).n(); }
+ok: fn f() { let mut a=[1u8]; a[0]=a[0]+1; }
+ok: fn f() { let mut a=vec![1u8]; a[0]=a[0]+1; }
+E0502: fn f() { let mut a=vec![1usize]; let i=0; a[a[i]]=1; }
+ok: fn f() { let mut a=vec![1usize]; a[0]+=a[0]; }
+E0502: fn f() { let mut a=vec![1usize]; let x=&mut a[0]; *x=a[0]; }
+ok: fn f() { let mut a=vec![1usize]; a.push(a.len()); }
+E0502: fn f() { let mut a=vec![1usize]; a[..].swap(0,a.len()); }
+E0502: fn f() { let mut a=vec![1usize]; Vec::push(&mut a,a.len()); }
+ok: fn f() { let mut a=t(); a=a+"x"; }
+ok: fn f() { let mut a=t(); (a,_)=(a,1); }
+ok: fn f() { let mut a=t(); let b=a; a=b; use_(a); }
+ok: fn f() { let (mut a,mut b)=(1,2); (a,b)=(b,a); }
+ok: fn f() { let mut a=[1,2]; (a[0],a[1])=(a[1],a[0]); }
+ok: fn f() { let s=S{a:t(),b:t()}; let S{a,..}=s; use_(s.b); }
+E0382: fn f() { let s=S{a:t(),b:t()}; let S{a,..}=s; use_(s.a); }
+E0382: fn f() { let s=S{a:t(),b:t()}; let S{a,..}=s; use_(s); }
+ok: fn f() { let s=S{a:t(),b:t()}; let S{ref a,b}=s; use_(a); }
+ok: fn f() { let mut s=S{a:t(),b:t()}; use_(s.a); s.a=t(); use_(s); }
+ok: fn f() { let s=S{a:t(),b:t()}; let r=S{a:t(),..s}; use_(s.a); }
+E0382: fn f() { let s=S{a:t(),b:t()}; let r=S{a:t(),..s}; use_(s.b); }
+ok: fn f() { let s=S{a:t(),b:t()}; let r=S{a:s.a,..s}; }
+ok: fn f() { let s=S{a:t(),b:t()}; let S{..}=s; use_(s); }
+ok: fn f() { let s=S{a:t(),b:t()}; let _=s; use_(s); }
+ok: fn f() { let s=S{a:t(),b:t()}; let S{a:_,b}=s; use_(s.a); }
+ok: fn f() { let s=S{a:t(),b:t()}; match s { S{a,..} if a.len()==1=>{} _=>{} } use_(s.b); }
+E0382: fn f() { let s=S{a:t(),b:t()}; match s { S{a,..} if a.len()==1=>{} _=>{} } use_(s.a); }
+E0382: fn f() { let s=Some(t()); if let Some(x)=s {} use_(s); }
+ok: fn f() { let s=Some(t()); if let Some(_)=s {} use_(s); }
+ok: fn f() { let s=Some(t()); if let Some(ref x)=s {} use_(s); }
+E0382: fn f() { let s=Some(t()); while let Some(x)=s {} }
+ok: fn f() { let s=(t(),t()); let (x,_)=s; let (_,y)=s; }
+E0382: fn f() { let s=(t(),t()); let x=s.0; let y=&s.1; let z=&s; }
+ok: fn f() { let b=Box::new((t(),t())); let x=b.0; use_(b.1); }
+E0382: fn f() { let b=Box::new((t(),t())); let x=b.0; use_(b); }
+E0507: fn f() { let b=Rc::new((t(),t())); let x=b.0; }
+E0507: fn f() { let v=vec![t()]; let x=v[0]; }
+E0508: fn f() { let v=[t()]; let x=v[0]; }
+E0382: fn f() { let v=[t(),t()]; let [x,_]=v; use_(v); }
+ok: fn f() { let v=[t(),t()]; let [x,_]=v; let [_,y]=v; }
+E0508 BUT E0507: fn f() { let v=&[t(),t()]; let [x,_]=v; let [y,_]=*v; }
+E0382: fn f() { let a=t(); loop { use_(a); } }
+ok: fn f() { let a=t(); loop { use_(a); break } }
+ok: fn f() { let mut a=t(); loop { use_(a); a=t(); } }
+E0382: fn f() { let mut a=t(); loop { use_(a); if c() { continue } a=t(); } }
+ok: fn f() { let a=t(); for _ in 0..2 { if c() { use_(a); break } } }
+ok: fn f() { let a=t(); for _ in 0..2 { if c() { use_(a); return } } use_(1); }
+ok: fn f() { let a=t(); 'x: loop { loop { use_(a); break 'x } } }
+E0382: fn f() { let a=t(); 'x: loop { loop { use_(a); break } } }
+ok: fn f() { let a; loop { if c() { a=1; break } } use_(a); }
+E0384: fn f() { let a; loop { a=1; if c() { break } } }
+E0381: fn f() { let a; while c() { a=1; break } use_(a); }
+ok: fn f() { let a; if c() { a=1 } else { a=2 } use_(a); }
+E0381: fn f() { let a; if c() { a=1 } use_(a); }
+ok: fn f() { let a; match c() { true=>a=1, false=>return } use_(a); }
+E0381: fn f() { let a:u8; let z=||a; }
+E0381: fn f() { let a:u8; let z=&a; }
+E0382: fn f() { let a=t(); let z=move||a.len(); use_(a); }
+E0382: fn f() { let a=t(); let z=||use_(a); z(); z(); }
+E0505: fn f() { let a=t(); let z=||a.len(); drop(a); z(); }
+E0502: fn f() { let mut a=t(); let mut z=||a.push('x'); a.len(); z(); }
+ok: fn f() { let mut a=t(); let z=||a.push('x'); }
+E0596: fn f() { let mut a=t(); let z=||a.push('x'); z(); }
+E0373 BUT E0597: fn f()->impl Fn()->usize { let a=t(); ||a.len() }
+ok: fn f()->impl Fn()->usize { let a=t(); move||a.len() }
+ok: fn f() { let s=S{a:t(),b:t()}; let z=||use_(s.a); use_(s.b); }
+E0382: fn f() { let s=S{a:t(),b:t()}; let z=||use_(s.a); use_(s); }
+ok: fn f() { let mut s=S{a:t(),b:t()}; let z=||s.a.len(); s.b=t(); z(); }
+E0506: fn f() { let mut s=S{a:t(),b:t()}; let z=||s.a.len(); s.a=t(); z(); }
+E0382: fn f() { let a=t(); use_((a,a)); }
+ok: fn f() { let a=t(); use_((a.len(),a)); }
+E0382: fn f() { let a=t(); use_((a,a.len())); }
+E0505: fn f() { let a=t(); use_((&a,a)); }
+ok: fn f() { let a=t(); use_([a.clone(),a]); }
+E0382: fn f() { let a=t(); use_({a}); use_(a); }
+E0382: fn f() { let a=t(); if c() { use_(a) } use_(a); }
+ok: fn f() { let a=t(); if c() { use_(a) } else { use_(a) } }
+E0382: fn f() { let a=t(); c() && { use_(a); true }; use_(a); }
+E0382: fn f() { let a=t(); let b=a; let c=a; }
+ok: fn f() { let a=1; let b=a; let c=a; }
+E0382: fn f() { let a=&mut 1; let b=a; *a=1; }
+ok: fn f() { let a=&mut 1; let b:&mut u8=a; *a=1; }
+ok: fn f() { let a=&mut 1; let b=&mut *a; *a=1; }
+ok: fn f() { let a=&mut 1; { let b=&mut *a; } *a=1; }
+E0382: fn f() { let a=&mut 1; use_(a); *a=1; }
+ok: fn f() { let a=&mut 1u8; fn g(x:&mut u8){} g(a); *a=1; }
+ok: fn f() { let mut a=1u8; println!("{}",d(&a).n()); a=2; }
+E0506: fn f()->Option<()> { let mut a=Some(1u8); let x=a.as_ref()?; a=None; use_(x); None }
+ok: fn f()->Option<()> { let mut a=Some(1u8); let x=*a.as_ref()?; a=None; None }
+E0597: #2021 fn f()->Option<u8> { let a=RefCell::new(Some(1u8)); *a.borrow() }
+ok: fn f()->Option<u8> { let a=RefCell::new(Some(1u8)); *a.borrow() }
+E0597: #2021 fn f()->Option<u8> { let a=RefCell::new(Some(1u8)); Some((*a.borrow())?) }
+ok: fn f()->Option<u8> { let a=RefCell::new(Some(1u8)); Some((*a.borrow())?) }
+ok: fn f()->Option<u8> { let a=RefCell::new(Some(1u8)); let x=(*a.borrow())?; Some(x) }
+E0597: #2021 fn f()->Result<u8,()> { let a=RefCell::new(1u8); Ok(*a.borrow()) }
+ok: fn f()->Result<u8,()> { let a=RefCell::new(1u8); Ok(*a.borrow()) }
+E0597: #2021 fn f()->Result<u8,()> { let a=RefCell::new(1u8); return Ok(*a.borrow()) }
+ok: fn f()->Result<u8,()> { let a=RefCell::new(1u8); return Ok(*a.borrow()) }
+E0597: #2021 fn f()->Result<u8,()> { let a=RefCell::new(1u8); Err(())? ; Ok(*a.borrow()) }
+ok: fn f()->Result<u8,()> { let a=RefCell::new(1u8); Err(())? ; Ok(*a.borrow()) }
+ok: fn f()->usize { let a=1u8; if d(&a).n()==1 { 1 } else { return d(&a).n() as usize } }
+E0597: #2021 fn f()->usize { let a=1u8; match d(&a).n() { 1=>1, _=>2 } }
+ok: fn f()->usize { let a=1u8; match d(&a).n() { 1=>1, _=>2 } }
+E0597: #2021 fn f()->usize { let a=1u8; if let 1=d(&a).n() { 1 } else { 2 } }
+ok: fn f()->usize { let a=1u8; if let 1=d(&a).n() { 1 } else { 2 } }
+ok: fn f()->usize { let a=1u8; while let 1=d(&a).n() { } 1 }
+ok: fn f() { let a=1u8; while let 1=d(&a).n() { } }
+ok: fn f() { let a=1u8; for _ in 0..d(&a).n() { } }
+ok: fn f() { let a=1u8; for _ in Some(d(&a)) { } }
+E0597: #2021 fn f() { let a=1u8; match d(&a) { _=>{} } }
+ok: fn f() { let a=1u8; match d(&a) { _=>{} } }
+ok: fn f() { let a=1u8; match d(&a) { _=>{} }; }
+E0597: #2021 fn f() { let a=1u8; if let _=d(&a) {} }
+ok: fn f() { let a=1u8; if let _=d(&a) {} }
+ok: fn f() { let a=1u8; let _=d(&a); }
+ok: fn f() { let a=1u8; d(&a); }
+ok: fn f()->u8 { let a=1u8; let b=d(&a); b.n() }
+ok: fn f()->u8 { let a=1u8; { let b=d(&a); b.n() } }
+ok: fn f(x:&RefCell<u8>)->u8 { *x.borrow() }
+ok: fn f(x:RefCell<u8>)->u8 { *x.borrow() }
+ok: fn f(x:RefCell<u8>)->u8 { return *x.borrow() }
+ok: fn f(x:RefCell<u8>)->u8 { let y=1; return *x.borrow() }
+ok: fn f() { let z=|x:RefCell<u8>| *x.borrow(); }
+E0597: #2021 fn f() { let z=|| { let x=RefCell::new(1u8); return *x.borrow() }; }
+ok: fn f() { let z=|| { let x=RefCell::new(1u8); return *x.borrow() }; }
+ok: fn f() { let z=|| { let x=RefCell::new(1u8); return *x.borrow(); }; }
+E0597: #2021 async fn f()->u8 { let x=RefCell::new(1u8); return *x.borrow() }
+ok: async fn f()->u8 { let x=RefCell::new(1u8); return *x.borrow() }
+ok: async fn f(x:RefCell<u8>)->u8 { *x.borrow() }
+E0597: fn f() { let x=[{ let a=1u8; &a };1]; }
+E0382: fn f() { let a=t(); let x=[a;0]; use_(a); }
+ok: fn f() { let a=t(); let x=[&a;0]; drop(a); use_(x); }
+E0505: fn f() { let a=t(); let x=[&a;2]; drop(a); use_(x); }
+ok: fn f() { let mut x=[&1u8;0]; let a=1u8; x=[&a;0]; drop(a); use_(x); }
+ok: fn f() { const N:usize=0; let x=[{ let a=1u8; &a };N]; use_(x); }
+ok: fn f() { let x=[d(&1);0]; }
+ok: fn f() { let a=1u8; let x=[d(&a);0]; use_(x); }
+ok: fn f()->[&'static u8;0] { let a=1u8; [&a;0] }
