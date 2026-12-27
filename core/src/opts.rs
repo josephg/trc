@@ -909,6 +909,10 @@ pub fn parse(args: &[String]) -> Opts {
             match codegen("borrowck").as_str() {
                 "" | "yes" | "on" | "nll" | "full" => crate::fx::borrowck::CHECK,
                 "no" | "off" => 0,
+                "both" => {
+                    crate::fx::said::BOTH.store(true, std::sync::atomic::Ordering::Relaxed);
+                    crate::fx::borrowck::CHECK
+                }
                 "show" => crate::fx::borrowck::SHOW,
                 "trail" => crate::fx::borrowck::TRAIL,
                 v => bad(format!("`-C borrowck={v}`: yes, no, nll, full, show or trail")),

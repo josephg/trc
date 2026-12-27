@@ -14,6 +14,8 @@ pub enum Life {
     LeftOut,
     /// Of an object that names none: what is around it says it.
     Object,
+    /// The one of this number that the header of an impl leaves out.
+    Header(u32),
 }
 /// One node of a tree; a type is followed by what is in it.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -32,6 +34,8 @@ pub enum Of {
     /// A reference, tuple, slice, struct ..: in the order of the text.
     Parts,
     This,
+    /// That number of the parameters of an alias.
+    Param(u32),
     Alias(u32),
     /// An associated type, by its number.
     Item(u32),
@@ -43,12 +47,19 @@ pub enum Of {
 #[derive(Default)]
 pub struct Writer {
     pub on: bool,
+    /// Are trees written at all? `on` is off while something else is read.
+    pub wanted: bool,
+    /// Does a parameter have a node, as in an alias?
+    pub params: bool,
     pub nodes: Vec<Node>,
     /// Does the type that is read have a node that says something? And what it is.
     lively: bool,
     of: Option<Of>,
 }
 impl Writer {
+    pub fn writing(params: bool) -> Self {
+        Writer { on: true, wanted: true, params, ..Default::default() }
+    }
     #[inline]
     pub fn life(&mut self, x: Life) {
         self.nodes.push(Node::Life(x));
@@ -64,14 +75,14 @@ impl Fx<'_> {
     /// The type at the cursor, with its tree.
     #[inline(never)]
     pub(super) fn ty_said(&mut self) -> Ty {
+        self.a_node(|fx| if fx.marking { fx.ty_marked() } else { fx.ty_unsized1() })
+    }
+    /// What `f` reads is one type.
+    pub(super) fn a_node(&mut self, f: impl FnOnce(&mut Self) -> Ty) -> Ty {
         let at = self.trees.nodes.len();
         self.trees.nodes.push(Node::Nothing);
         let (was, of) = (std::mem::take(&mut self.trees.lively), self.trees.of.take());
-        let r = if self.marking {
-            self.ty_marked()
-        } else {
-            self.ty_unsized1()
-        };
+        let r = f(self);
         let w = &mut self.trees;
         if w.lively {
             let nodes = (w.nodes.len() - at) as u32;
@@ -100,43 +111,17 @@ impl Fx<'_> {
     }
     /// Begins to write trees, of which the first `from` nodes are of others.
     pub fn write_said(&mut self) -> usize {
-        (self.trees.on, self.trees.lively, self.trees.of) = (true, false, None);
+        let on = self.g.bck != 0;
+        (self.trees.on, self.trees.wanted, self.trees.lively, self.trees.of) = (on, on, false, None);
         self.trees.nodes.len()
     }
     /// They end: without a lifetime nothing of them stays.
     pub fn end_said(&mut self, from: usize) {
-        self.trees.on = false;
-        if std::env::var("TREES").is_ok() && self.p < crate::X0 {
-            self.show_said(from);
-        }
+        (self.trees.on, self.trees.wanted) = (false, false);
         if self.trees.nodes[from..].iter().all(|x| *x == Node::Nothing) {
             self.trees.nodes.truncate(from);
         }
     }
-    #[cold]
-    fn show_said(&self, from: usize) {
-        let mut l = String::new();
-        let mut ends = vec![];
-        for (i, x) in self.trees.nodes.iter().enumerate().skip(from) {
-            while ends.last() == Some(&i) {
-                ends.pop();
-                l.push_str("] ");
-            }
-            match x {
-                Node::Nothing => l.push_str(". "),
-                Node::Type { of, nodes } => {
-                    ends.push(i + *nodes as usize);
-                    l.push_str(&match of {
-                        Of::Alias(_) => "alias[".into(),
-                        Of::Item(it) => format!("{}[", self.g.name(self.g.atys[*it as usize].name)),
-                        of => format!("{of:?}["),
-                    });
-                }
-                Node::Life(Life::Named(n)) => l.push_str(&format!("'{} ", self.g.name(*n))),
-                Node::Life(x) => l.push_str(&format!("{x:?} ")),
-            }
-        }
-        l.push_str(&"] ".repeat(ends.len()));
-        eprintln!("TREE {l}");
-    }
 }
+/// `-C borrowck=both`: signatures are read in both ways, and it is told where these differ.
+pub static BOTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

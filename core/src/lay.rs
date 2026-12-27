@@ -1,0 +1,447 @@
+//! From what the text of a type says (said.rs) to the lifetimes in the places of the type as it is: an alias, `Self`
+//! and an associated type are replaced by what they stand for, by going into their trees, never by reading a text
+//! again.
+use super::{
+    lifetimes::{own_lifes, own_list, slot, Pat, Sig, Slot, BOUND, STATIC, UNKNOWN},
+    said::{Life, Node, Of, Writer},
+    *,
+};
+use crate::lex::Token;
+use std::rc::Rc;
+
+/// The tree of one type among the nodes of an item.
+#[derive(Clone)]
+pub(super) struct Tree {
+    nodes: Rc<[Node]>,
+    from: usize,
+}
+impl Tree {
+    fn node(&self) -> Option<Node> {
+        self.nodes.get(self.from).copied()
+    }
+    /// What stands behind it.
+    fn next(&self) -> Tree {
+        let n = match self.node() {
+            Some(Node::Type { nodes, .. }) => nodes as usize,
+            _ => 1,
+        };
+        Tree { nodes: self.nodes.clone(), from: self.from + n }
+    }
+    /// What is in it: lifetimes and types, in the order of the text.
+    fn parts(&self) -> (Vec<Life>, Vec<Tree>) {
+        let Some(Node::Type { nodes, .. }) = self.node() else {
+            return (vec![], vec![]);
+        };
+        let end = self.from + nodes as usize;
+        let mut at = Tree { nodes: self.nodes.clone(), from: self.from + 1 };
+        let (mut lifes, mut types) = (vec![], vec![]);
+        while at.from < end {
+            match at.node() {
+                Some(Node::Life(x)) => lifes.push(x),
+                _ => types.push(at.clone()),
+            }
+            at = at.next();
+        }
+        (lifes, types)
+    }
+}
+/// What a lifetime in a tree stands for.
+#[derive(Clone, Copy, Debug)]
+struct Region {
+    life: Life,
+    is: u32,
+}
+/// What the names in a tree mean.
+struct Scope<'a> {
+    lifes: Vec<Region>,
+    /// What an alias is given for its parameters: a tree, and what the names in that mean.
+    types: Vec<(Tree, &'a Scope<'a>)>,
+    /// Around a `for<..>` or a pointer to a fn.
+    around: Option<&'a Scope<'a>>,
+    /// One that is left out is bound by the type itself.
+    binds: bool,
+}
+impl Scope<'_> {
+    fn of(lifes: Vec<Region>) -> Self {
+        Scope { lifes, types: vec![], around: None, binds: false }
+    }
+}
+/// What a signature is laid out with.
+struct Laying {
+    /// How many lifetimes have a number.
+    n: u32,
+    /// Those of the parameters, each once, for the one that the result leaves out.
+    inputs: Vec<u32>,
+    /// What that means, once the result is read.
+    result: Option<Option<u32>>,
+    /// The type that the impl around it is for.
+    this: Option<(Tree, Vec<Region>)>,
+}
+/// Why a type cannot be laid out yet.
+type Gap = &'static str;
+/// The trees of a signature.
+pub struct SigTrees {
+    params: Vec<Tree>,
+    ret: Option<Tree>,
+}
+/// An alias: its tree, and the names of its lifetimes in their order.
+pub(super) type AliasTree = (Tree, Vec<u32>);
+
+impl Fx<'_> {
+    /// Reads what `f` reads with its trees: each type is one.
+    fn trees_of(&mut self, params: bool, f: impl FnOnce(&mut Self) -> Option<()>) -> Option<Vec<Tree>> {
+        self.trees = Writer::writing(params);
+        let r = guard(|| f(self)).unwrap_or_else(|e| {
+            eprintln!("BOTH while reading: {} at {}", e.msg, self.g.tok_text(self.t()));
+            None
+        });
+        let nodes: Rc<[Node]> = std::mem::take(&mut self.trees).nodes.into();
+        r?;
+        let mut l = vec![];
+        let mut at = Tree { nodes, from: 0 };
+        while at.node().is_some() {
+            l.push(at.clone());
+            at = at.next();
+        }
+        Some(l)
+    }
+    /// The parameters and the result of fn `f`.
+    fn sig_trees(&mut self, f: u32) -> Option<SigTrees> {
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        let mut with_result = false;
+        let mut l = self
+            .read_in(fun.module, |fx| {
+                fx.enter_fn(fun);
+                fx.trees_of(false, |fx| {
+                    let end = fx.p + fx.t().payload();
+                    fx.p += 1;
+                    let mut first = fun.has_self;
+                    while fx.p < end {
+                        if fx.t() == k::HASH {
+                            fx.param_attrs(end);
+                            continue;
+                        }
+                        if fx.t() == k::DOT2 {
+                            break;
+                        }
+                        if std::mem::take(&mut first) {
+                            fx.self_tree();
+                        } else {
+                            if g.colon(fx.p, end) {
+                                fx.skip_to(k::COLON);
+                                fx.p += 1;
+                            }
+                            fx.ty_unsized();
+                        }
+                        if !fx.eat(k::COMMA) && fx.p != end {
+                            eprintln!("BOTH stops at {}", fx.g.tok_text(fx.t()));
+                            return None;
+                        }
+                    }
+                    fx.p = end + 1;
+                    if fx.t() == k::ARROW {
+                        with_result = true;
+                        fx.p += 1;
+                        fx.ty_unsized();
+                    }
+                    Some(())
+                })
+            })
+            .flatten()?;
+        let ret = if with_result { l.pop() } else { None };
+        Some(SigTrees { params: l, ret })
+    }
+    /// `&'a mut self`, `self: T`.
+    fn self_tree(&mut self) {
+        let refers = self.t() == k::AND;
+        if refers {
+            self.a_node(|fx| {
+                fx.p += 1;
+                if fx.t().kind() == k::LIFE {
+                    fx.life();
+                } else {
+                    fx.trees.life(Life::LeftOut);
+                }
+                fx.eat(kw(s::MUT));
+                fx.a_node(|fx| {
+                    fx.p += 1;
+                    fx.trees.is(Of::This);
+                    t::UNIT
+                })
+            });
+            return;
+        }
+        self.eat(kw(s::MUT));
+        self.p += 1;
+        if self.eat(k::COLON) {
+            self.ty_unsized();
+        } else {
+            self.a_node(|fx| {
+                fx.trees.is(Of::This);
+                t::UNIT
+            });
+        }
+    }
+    fn alias_tree(&mut self, a: u32) -> Option<Rc<AliasTree>> {
+        if let Some(x) = self.tl.known.alias_trees.get(&a) {
+            return x.clone();
+        }
+        let x = self.g.aliases[a as usize];
+        let l = self
+            .read_in(x.module, |fx| {
+                fx.reset();
+                (fx.p, fx.module, fx.pl) = (x.tok, x.module, x.gt);
+                fx.generics(x.gt & !GC, 0, false);
+                fx.trees_of(true, |fx| {
+                    fx.ty_unsized();
+                    Some(())
+                })
+            })
+            .flatten();
+        let names = if x.lt == 0 { vec![] } else { own_lifes(self.g, x.lt) };
+        let r = l.and_then(|mut l| Some(Rc::new((l.pop()?, names))));
+        self.tl.known.alias_trees.insert(a, r.clone());
+        r
+    }
+    /// The tree of what impl `im` is for, in which each lifetime that is left out has a number.
+    fn this_tree(&mut self, im: usize) -> Option<Tree> {
+        let g = self.g;
+        let x = g.impl_at(im);
+        self.read_in(x.module, |fx| {
+            fx.reset();
+            fx.module = x.module;
+            if x.gt != 0 {
+                fx.generics(x.gt, 0, false);
+            }
+            fx.p = if x.for_tok != 0 { x.for_tok + 1 } else { x.ty_tok };
+            let l = fx.trees_of(false, |fx| {
+                fx.ty_unsized();
+                Some(())
+            })?;
+            let mut nodes = l.first()?.nodes.to_vec();
+            let mut n = 0;
+            for x in &mut nodes {
+                if *x == Node::Life(Life::LeftOut) {
+                    *x = Node::Life(Life::Header(n));
+                    n += 1;
+                }
+            }
+            Some(Tree { nodes: nodes.into(), from: 0 })
+        })
+        .flatten()
+    }
+    fn region_of(&mut self, x: Life, scope: &Scope, w: &mut Laying) -> u32 {
+        let mut at = Some(scope);
+        let mut own = true;
+        let r = match x {
+            Life::Static => STATIC,
+            Life::LeftOut if scope.binds => return BOUND,
+            Life::LeftOut => match w.result {
+                Some(r) => return r.unwrap_or(UNKNOWN),
+                None => {
+                    w.n += 1;
+                    w.n
+                }
+            },
+            Life::Object => return UNKNOWN,
+            Life::Named(_) | Life::Header(_) => loop {
+                let Some(s) = at else { break UNKNOWN };
+                if let Some(r) = s.lifes.iter().find(|r| r.life == x) {
+                    break r.is;
+                }
+                own = false;
+                at = s.around;
+            },
+        };
+        let _ = own;
+        if w.result.is_none() && r < BOUND && !w.inputs.contains(&r) {
+            w.inputs.push(r);
+        }
+        r
+    }
+    /// Puts the lifetimes of the type `t`, whose text is `tree`, behind those in `out`.
+    fn lay(&mut self, t: Ty, tree: &Tree, scope: &Scope, w: &mut Laying, out: &mut Pat) -> Result<(), Gap> {
+        let g = self.g;
+        let Some(Node::Type { of, .. }) = tree.node() else {
+            let from = out.l.len();
+            self.unknown(t, &mut out.l, &mut out.tys);
+            return if out.l[from..].contains(&UNKNOWN) {
+                Err("places without a word")
+            } else {
+                Ok(())
+            };
+        };
+        let (lifes, types) = tree.parts();
+        match of {
+            Of::Param(i) => match scope.types.get(i as usize) {
+                Some((tree, scope)) => self.lay(t, &tree.clone(), scope, w, out),
+                None => Err("parameter"),
+            },
+            Of::Parts => {
+                let o = self.opened(t);
+                if o.open {
+                    return Err("parts of an open type");
+                }
+                if lifes.len() != o.n as usize {
+                    // `&&T` is one node.
+                    return Err("number of lifetimes");
+                }
+                for x in lifes {
+                    let r = self.region_of(x, scope, w);
+                    out.l.push(r);
+                }
+                if types.len() > o.parts.len() {
+                    return Err("number of types");
+                }
+                for (i, t) in o.parts.iter().enumerate() {
+                    if let Some(tree) = types.get(i) {
+                        self.lay(*t, tree, scope, w, out)?;
+                        continue;
+                    }
+                    let from = out.l.len();
+                    self.unknown(*t, &mut out.l, &mut out.tys);
+                    if out.l[from..].contains(&UNKNOWN) {
+                        return Err("default with places");
+                    }
+                }
+                Ok(())
+            }
+            Of::Alias(a) => {
+                let Some(alias) = self.alias_tree(a) else {
+                    return Err("alias not read");
+                };
+                let given: Vec<u32> = lifes.iter().map(|x| self.region_of(*x, scope, w)).collect();
+                let lifes = alias.1.iter().zip(given);
+                let lifes = lifes.map(|(name, is)| Region { life: Life::Named(*name), is }).collect();
+                let types = types.into_iter().map(|x| (x, scope)).collect();
+                self.lay(t, &alias.0, &Scope { lifes, types, around: None, binds: false }, w, out)
+            }
+            Of::This => match w.this.clone() {
+                Some((tree, lifes)) => self.lay(t, &tree, &Scope::of(lifes), w, out),
+                None => {
+                    self.unknown(t, &mut out.l, &mut out.tys);
+                    Ok(())
+                }
+            },
+            Of::Pointer => {
+                let Tk::FnPtr(e, _) = (if mods(t) == 0 { g.tys[t as usize] } else { Tk::Prim }) else {
+                    return Err("no pointer");
+                };
+                let bound = |x: &Life| Region { life: *x, is: BOUND };
+                let inner = Scope {
+                    lifes: lifes.iter().map(bound).collect(),
+                    types: vec![],
+                    around: Some(scope),
+                    binds: true,
+                };
+                let l = g.tuple_of(e).to_vec();
+                for (t, tree) in l.iter().zip(&types) {
+                    self.lay(*t, tree, &inner, w, out)?;
+                }
+                Ok(())
+            }
+            Of::Item(_) => Err("associated type"),
+            Of::Object => Err("object"),
+            Of::Hidden => Err("impl Trait"),
+        }
+    }
+    /// The lifetimes in the parameters and the result of fn `f`, from their trees.
+    fn laid_sig(&mut self, f: u32) -> Result<(Vec<Pat>, Pat), Gap> {
+        let g = self.g;
+        let fun = &g.fns[f as usize];
+        let trees = self.sig_trees(f).ok_or("signature not read")?;
+        let im = (fun.imp as usize).checked_sub(1);
+        let mut w = Laying { n: 0, inputs: vec![], result: None, this: None };
+        let mut names = vec![];
+        let own = match im {
+            Some(i) => g.impl_at(i).lt,
+            None => fun.of_trait().map_or(0, |tr| g.traits[tr].lt),
+        };
+        let mine = if fun.gt != 0 { fun.gt } else { own_list(g, fun.sig) };
+        for list in [own, mine & !GC] {
+            if list != 0 {
+                names.extend(own_lifes(g, list));
+            }
+        }
+        let mut lifes: Vec<Region> = vec![];
+        for name in names {
+            w.n += 1;
+            lifes.push(Region { life: Life::Named(name), is: w.n });
+        }
+        if let Some(im) = im {
+            let tree = self.this_tree(im).ok_or("header not read")?;
+            let mut own = lifes.clone();
+            for x in tree.nodes.iter() {
+                if let Node::Life(life @ Life::Header(_)) = *x {
+                    w.n += 1;
+                    own.push(Region { life, is: w.n });
+                }
+            }
+            w.this = Some((tree, own));
+        }
+        let scope = Scope::of(lifes);
+        let types = g.tylist.slice(fun.params as usize, fun.nparams as usize).to_vec();
+        let mut params = vec![];
+        for (t, tree) in types.iter().zip(&trees.params) {
+            let mut p = Pat::default();
+            self.lay(*t, tree, &scope, &mut w, &mut p)?;
+            params.push(p);
+        }
+        if params.len() != types.len() {
+            return Err("number of parameters");
+        }
+        // Of `&self` the result has its lifetime, of others the only one there is.
+        let of_self = params.first().filter(|_| fun.has_self).and_then(|p| {
+            let refers = matches!(trees.params[0].parts().0[..], [_]) && matches!(types[0], t if mods(t) != 0);
+            refers.then(|| p.l[0])
+        });
+        w.result = Some(of_self.or(if let [x] = w.inputs[..] { Some(x) } else { None }));
+        let mut ret = Pat::default();
+        match &trees.ret {
+            Some(tree) if !fun.asyn => self.lay(fun.ret, tree, &scope, &mut w, &mut ret)?,
+            Some(_) => return Err("async"),
+            None => {}
+        }
+        Ok((params, ret))
+    }
+    /// Is the signature of fn `f` that was read by its text, `old`, the same as the one from its trees?
+    #[cold]
+    pub(super) fn compare_sig(&mut self, f: u32, old: &Sig) {
+        let name = self.g.name(self.g.fns[f as usize].name).to_string();
+        let new = guard(|| self.laid_sig(f));
+        let (params, ret) = match new {
+            Ok(Ok(x)) => x,
+            Ok(Err(gap)) => return eprintln!("BOTH gap {gap}: {name}"),
+            Err(e) => return eprintln!("BOTH error {}: {name}", e.msg),
+        };
+        // The numbers may be others, but one for one.
+        let mut to: Vec<(u32, u32)> = vec![];
+        let mut same = |a: &Pat, b: &Pat| {
+            a.l.len() == b.l.len()
+                && a.l.iter().zip(&b.l).all(|(x, y)| match (slot(*x), slot(*y)) {
+                    (Slot::Region(x), Slot::Region(y)) if x != STATIC && x < BOUND && y != STATIC && y < BOUND => {
+                        let known = to.iter().find(|p| p.0 == x || p.1 == y).copied();
+                        known.unwrap_or_else(|| {
+                            to.push((x, y));
+                            (x, y)
+                        }) == (x, y)
+                    }
+                    // Which of its own the type binds the type says as well.
+                    (Slot::Region(x), Slot::Region(y)) => x == y || is_bound(x) && is_bound(y),
+                    (x, y) => format!("{x:?}") == format!("{y:?}"),
+                })
+        };
+        let olds = old.params.iter().chain([&old.ret]);
+        let ok = params.len() == old.params.len() && params.iter().chain([&ret]).zip(olds).all(|(a, b)| same(a, b));
+        if ok {
+            eprintln!("BOTH same: {name}");
+        } else {
+            let l = |p: &[Pat], r: &Pat| p.iter().chain([r]).map(|p| p.l.clone()).collect::<Vec<_>>();
+            eprintln!("BOTH differs: {name}: old {:?} new {:?}", l(&old.params, &old.ret), l(&params, &ret));
+        }
+    }
+}
+fn is_bound(x: u32) -> bool {
+    x >= BOUND && x != UNKNOWN
+}

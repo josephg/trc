@@ -321,6 +321,7 @@ pub struct Known {
     pub(super) plain_fns: HashMap<u32, Option<matching::Plain>>,
     fields: HashMap<u32, Option<Rc<Fields>>>,
     aliases: HashMap<usize, Option<Rc<(Pat, Vec<(u32, u32)>)>>>,
+    pub(super) alias_trees: HashMap<u32, Option<Rc<lay::AliasTree>>>,
     /// What stands for a parameter of an ADT that is left out.
     defaults: HashMap<(u32, u32), Option<Rc<Pat>>>,
     /// The same of a trait.
@@ -2331,7 +2332,7 @@ impl Fx<'_> {
         r
     }
     /// The names that the signature of `fun` may use.
-    fn enter_fn(&mut self, fun: &Func) {
+    pub(super) fn enter_fn(&mut self, fun: &Func) {
         self.reset();
         (self.p, self.module, self.self_ty) = (fun.sig, fun.module, fun.self_ty);
         let tr = fun.of_trait().is_some();
@@ -2519,6 +2520,11 @@ impl Fx<'_> {
             self.read_in(fun.module, |fx| fx.read_lifetimes(fun, im)).flatten().map(Rc::new)
         };
         self.tl.known.sigs.insert(f, r.clone());
+        if said::BOTH.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(old) = &r {
+                self.compare_sig(f, old);
+            }
+        }
         r
     }
     /// What the bounds of the impl say, for the signature `r` of a fn in it. It was read for another one.

@@ -46,6 +46,8 @@ pub mod operands;
 #[path = "question_mark.rs"]
 pub mod question_mark;
 use operands::{ASSIGNS, SIGNS};
+#[path = "lay.rs"]
+mod lay;
 #[path = "resting.rs"]
 mod resting;
 #[path = "said.rs"]
@@ -3594,6 +3596,13 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn assoc_ty(&mut self, ty: Ty, sym: u32, kwself: bool, tk: u32) -> Ty {
         let ty = self.sh(ty);
+        // Bounds are read to find it, which are not of this type.
+        let saying = std::mem::take(&mut self.trees.on);
+        let r = self.assoc_ty1(ty, sym, kwself, tk);
+        self.trees.on = saying;
+        r
+    }
+    fn assoc_ty1(&mut self, ty: Ty, sym: u32, kwself: bool, tk: u32) -> Ty {
         let marking = std::mem::take(&mut self.slo.own_args);
         let mut l: Vec<(u32, Ty)> = vec![];
         if self.dfl.0 != 0 {
@@ -3642,7 +3651,7 @@ impl<'g> Fx<'g> {
                 let a = self.own_args(it, a, tk);
                 let r = self.proj(it, a, tk);
                 self.slo.projected = Some((it, a));
-                if self.trees.on {
+                if self.trees.wanted {
                     self.trees.is(said::Of::Item(it));
                 }
                 self.nominal_ty = false;
@@ -9016,6 +9025,7 @@ impl<'g> Fx<'g> {
             .chain(names.iter().zip(l.iter()).map(|(n, t)| (n.0, *t, n.1 as Ty)))
             .collect();
         let psc = std::mem::replace(&mut self.psc, psc);
+        let saying = std::mem::take(&mut self.trees.on);
         let save = (self.p, self.module, self.self_ty, self.half, self.halfo);
         (self.module, self.self_ty, self.half, self.halfo) = (module, NONE, false, false);
         let dfl = std::mem::replace(&mut self.dfl, (gt, 0));
@@ -9034,6 +9044,7 @@ impl<'g> Fx<'g> {
             l.push(t);
         }
         (self.marking, self.slo.rec) = marks;
+        self.trees.on = saying;
         self.dfl = dfl;
         (self.p, self.module, self.self_ty, self.half, self.halfo) = save;
         self.psc = psc;
@@ -23195,6 +23206,12 @@ impl<'g> Fx<'g> {
     }
     /// The object that a pointer leads to.
     fn dyn_behind(&mut self) -> Ty {
+        if self.trees.on {
+            return self.a_node(Self::dyn_behind1);
+        }
+        self.dyn_behind1()
+    }
+    fn dyn_behind1(&mut self) -> Ty {
         if !self.marking {
             return self.dyn_ty(true);
         }
@@ -23449,7 +23466,11 @@ impl<'g> Fx<'g> {
                                 }
                                 self.cargs = true;
                             }
-                            return x.1;
+                            let r = x.1;
+                            if self.trees.on && self.trees.params {
+                                self.trees.is(said::Of::Param(r.wrapping_sub(t::PARAM0)));
+                            }
+                            return r;
                         }
                     }
                     if sym == s::SELFTY && self.self_ty != NONE {
