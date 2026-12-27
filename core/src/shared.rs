@@ -12,7 +12,7 @@
 //! A compilation alone is number 0, which owns all, and pays a comparison here and there.
 use crate::{glob::*, util::*};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 
 /// One value for all crates of a process that need it.
@@ -410,15 +410,76 @@ impl Codes {
         unsafe { std::slice::from_raw_parts(self.list::<C>(), self.n.load(Acquire)) }
     }
 }
-/// What is known of the code of an instance: its state, and once it is made what it refers to.
-#[derive(Clone, Copy)]
-pub struct Made {
-    /// 0: nobody has begun, 1: it is being made, 2: its batch and `calls` are there.
-    pub state: u32,
-    pub first: u32,
-    pub n: u32,
+/// How far the code of an instance is.
+pub enum Stage {
+    Nobody,
+    Making,
+    /// Its batch is there, and what it refers to: this part of `G::calls`.
+    Made(std::ops::Range<usize>),
 }
-crate::zeroed! { Made { state first n } }
+/// The stage of each instance. Many threads ask and tell: each is one word, so that nobody sees half of what is told.
+pub struct Stages(VArr<u64>);
+impl Stages {
+    const MAKING: u64 = 1;
+    const MADE: u64 = 2;
+    /// `rows`: all 0.
+    pub fn over(rows: VArr<u64>) -> Stages {
+        Stages(rows)
+    }
+    /// The same stages, for another program.
+    pub fn shared(&self) -> Stages {
+        Stages(self.0.shared())
+    }
+    /// The stages of as many instances, with nothing begun.
+    pub fn another(&self) -> Stages {
+        Stages(VArr::new(self.0.cap()))
+    }
+    fn at(&self, i: u32) -> &AtomicU64 {
+        assert!((i as usize) < self.0.cap(), "an instance without a stage");
+        // SAFETY: there is room for it, which was 0 before, and nobody but the fns here reads or writes it.
+        unsafe { AtomicU64::from_ptr(self.0.spot(i as usize)) }
+    }
+    fn read(word: u64) -> Stage {
+        match word {
+            0 => Stage::Nobody,
+            Self::MAKING => Stage::Making,
+            _ => {
+                let first = (word >> 34) as usize;
+                Stage::Made(first..first + (word >> 2) as u32 as usize)
+            }
+        }
+    }
+    pub fn of(&self, i: u32) -> Stage {
+        Self::read(self.at(i).load(SeqCst))
+    }
+    /// The stage that it had. If that is `Nobody` the caller makes it now.
+    pub fn begin(&self, i: u32) -> Stage {
+        let was = self.at(i).compare_exchange(0, Self::MAKING, SeqCst, SeqCst);
+        Self::read(was.unwrap_or_else(|word| word))
+    }
+    /// `calls`: where `G::calls` has what the code refers to.
+    pub fn end(&self, i: u32, calls: std::ops::Range<usize>) {
+        assert!(calls.end <= 1 << 30);
+        let word = (calls.start as u64) << 34 | (calls.len() as u64) << 2 | Self::MADE;
+        self.at(i).store(word, SeqCst);
+    }
+    /// The code is not right any more.
+    pub fn forget(&self, i: u32) {
+        self.at(i).store(0, SeqCst);
+    }
+}
+#[test]
+fn a_stage_is_told_as_a_whole() {
+    let l = Stages::over(VArr::new(8));
+    assert!(matches!(l.of(3), Stage::Nobody) && matches!(l.begin(3), Stage::Nobody));
+    assert!(matches!(l.begin(3), Stage::Making) && matches!(l.of(4), Stage::Nobody));
+    for r in [0..0, 7..7, 5..9, (1 << 30) - 1..1 << 30, 0..1 << 30] {
+        l.shared().end(3, r.clone());
+        assert!(matches!(l.of(3), Stage::Made(x) if x == r) && matches!(l.begin(3), Stage::Made(x) if x == r));
+    }
+    l.forget(3);
+    assert!(matches!(l.of(3), Stage::Nobody) && matches!(l.another().of(3), Stage::Nobody));
+}
 
 /// Which fns and closures have taken in the body of which others, or have looked at it to say that they do not.
 pub struct Taken {

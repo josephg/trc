@@ -568,7 +568,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         orders: o.given.clone(),
         only_lib: job.only_lib,
         codes: Default::default(),
-        made: fresh(job, if project::on() { 1 << 26 } else { 1 }),
+        made: shared::Stages::over(fresh(job, if project::on() { 1 << 26 } else { 1 })),
         calls: fresh(job, if project::on() { 1 << 30 } else { 1 }),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
         numbers: Default::default(),

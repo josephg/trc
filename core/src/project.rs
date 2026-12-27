@@ -234,7 +234,7 @@ impl Way {
 pub struct Code {
     way: Way,
     codes: shared::One<shared::Codes>,
-    pub made: VArr<shared::Made>,
+    pub made: shared::Stages,
     calls: VArr<u32>,
     batches: VArr<crate::link::Batch>,
     pub taken: shared::One<shared::Taken>,
@@ -265,7 +265,7 @@ impl Code {
         let code: &Code = Box::leak(Box::new(Code {
             way,
             codes: shared::One::new(Default::default()),
-            made: VArr::new(old.made.cap()),
+            made: old.made.another(),
             calls: VArr::new(old.calls.cap()),
             batches: VArr::new(old.pbatch.cap()),
             taken: shared::One::new(Default::default()),
@@ -1373,7 +1373,7 @@ fn memory(g: &G) {
         g.$f.cap() * std::mem::size_of_val(unsafe { &*g.$f.raw() })),
         stringify!($f).into()));)* } }
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
-    impl_links item_links    tylist gp lay appoff offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at made calls objcode }
+    impl_links item_links    tylist gp lay appoff offs lxi lxs clos tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
     out.push((page(g.arena.raw() as usize, g.arena.len() * 8), "arena (bodies)".into()));
     let toks = g.toks as usize;
     let end = g.mac.xnext.0.load(Relaxed);
