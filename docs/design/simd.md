@@ -23,7 +23,7 @@ The first try, core with core_arch in it and our compiler as it was, stopped at 
 ## Types
 `#[repr(simd)] struct V([T; N])`, one field, an array of numbers or pointers; E0075, E0076, E0077 as rustc. Size: that of the array, rounded up to a power of two. Alignment: the size.
 **A vector is an aggregate**: it lives in memory, and travels between our fns by address, as every struct of more than 16 bytes; rustc's own ABI passes vectors by reference too. So nothing in the
-type checker, in moves, in drops, in layouts of others, or in the three backends changes. What it costs: a load and a store around each operation. Registers for them can come with the pass that splits structs.
+type checker, in moves, in drops, in layouts of others, or in the three backends changes. What it costs: a load and a store around each operation. Registers come last, see below.
 For `extern "C"`: arm64 v0 to v7, x86-64 xmm; no crate we have does it. By value an error, "unsupported", until one does.
 
 ## Operations
@@ -37,6 +37,17 @@ Three layers. Each works without the next.
 3. **Calls of small fns of core_arch** become their instruction at once: `vaddq_u8(a, b)` is a call of a fn whose body is one `VEC` on its parameters. That is for the inliner.
 
 `simd_shuffle` has its lanes as a constant, which may depend on the instance (`vextq_u8::<N>`). The instruction names the constant; the backend evaluates it for the instance, as `FILL` does already, puts it into read-only data as bytes and makes a table lookup (`tbl`, `pshufb`, `i8x16.shuffle`).
+
+### Registers (`vecs.rs`, switch `vectors`)
+For the passes a vector stays an aggregate in memory. Just before code is made of a fn, locals of 16 bytes (x86-64: 32 too) whose address goes nowhere but into operations and copies get a vector register besides their place in the frame:
+exact liveness over the finished IR, then colours by use, most used first; xmm8 to xmm15 and v16 to v31, less what floats have. Operations still work in the first registers, so there is a move before and after, which processors do for free.
+What needs the value in memory (a part is read or written, no line in the table, `asm!`) gets it: written before, read again after. So no operation has to know of this. All these registers are lost in a call, so what lives on is saved around it, and who
+lives over many calls and is used little stays in memory.
+**AVX.** A fn that takes in the body of an AVX2 fn need not be allowed AVX itself: there may be `is_x86_feature_detected!` around it. The generic code of memchr and aho-corasick is the other way around: AVX all over and not a word of it in the attributes. So
+attributes say nothing. A register of 32 bytes is only used where AVX was used already on every way there, or will be whatever comes (`points`). `vzeroupper` stands where a fn ends or calls, and where a way with AVX meets one without; not after each operation.
+A `memcpy` of 32 bytes into or out of a vector (`_mm256_loadu_si256` is one) is a copy.
+Found by tools/vecfuzz.py: many vectors at once against rustc, and a run that is told that there is no AVX, watched instruction by instruction.
+[Measured 2026-12-27, 210 MB counted with AVX2 as memchr does it, cycles] 447 M before, 58 M now, rustc 38 M.
 
 LLVM's names have no bodies in Rust but where an operand is a constant of the instance (shifts by `N`, lanes of `ld2lane`) or where the processor has nothing. A name that neither the table nor lib/simd.rs has is an error where code is made for a call of it
 ("unsupported: `llvm.aarch64...`"), not where it is declared: so core_arch compiles whole, and only who uses such a one sees it.
@@ -75,4 +86,4 @@ Tests: tools/neontest.py (each NEON fn with random operands), tools/asmtest.py (
 `global_asm!`: a fn for each name of `.globl`. The first has the code of the text, the others jump into that (x86-64; on arm64 each has all of it).
 Sections (`asm::sections`): what `.pushsection` puts into one that is loaded becomes a static, for an `extern` one of the same name. Notes for tools are left out: SystemTap does not see the probes of `usdt`.
 wasm: `core::arch::wasm32` with simd128 and relaxed-simd, without atomics, and `core::simd`; v128.rs makes the instructions (273 fns compared with rustc by `tools/neontest.py -w`). What has 32 bytes there (the narrowing ones, wide `Simd`) is the Rust of lib/simd.rs.
-AVX-512: 4,123 fns compared with rustc (`tools/simdfuzz.py --avx512`, on a machine that has it), all that are stable but VP2INTERSECT. Gathers, scatters, compress, expand and masked loads and stores have programs of their own (tools/gathertest.py), at the edge of memory that cannot be touched; simdfuzz.py runs them each time. avx512.txt, from tools/simdtab_avx512.py, has LLVM's names and `simd_*` with 64 bytes; it is read only by a compilation that asks for one of them. Comparisons go through a vector, as `simd_eq` has one as its result. The assembler: asm_avx.rs. To do: AVX512-FP16 and BF16, VP2INTERSECT in a test, AVX-VNNI and its kin, SHA-512, SM3, SM4 and Key Locker (they compile, and are an error where they are called; `is_x86_feature_detected!` says no to them, so that programs take their other way: `NO_CODE` in tools/realcore.py); vectors in registers; `label` in `asm!`, symbols in `global_asm!`; f16 in portable-simd and in NEON.
+AVX-512: 4,123 fns compared with rustc (`tools/simdfuzz.py --avx512`, on a machine that has it), all that are stable but VP2INTERSECT. Gathers, scatters, compress, expand and masked loads and stores have programs of their own (tools/gathertest.py), at the edge of memory that cannot be touched; simdfuzz.py runs them each time. avx512.txt, from tools/simdtab_avx512.py, has LLVM's names and `simd_*` with 64 bytes; it is read only by a compilation that asks for one of them. Comparisons go through a vector, as `simd_eq` has one as its result. The assembler: asm_avx.rs. To do: AVX512-FP16 and BF16, VP2INTERSECT in a test, AVX-VNNI and its kin, SHA-512, SM3, SM4 and Key Locker (they compile, and are an error where they are called; `is_x86_feature_detected!` says no to them, so that programs take their other way: `NO_CODE` in tools/realcore.py); `label` in `asm!`, symbols in `global_asm!`; f16 in portable-simd and in NEON.

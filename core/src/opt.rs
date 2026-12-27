@@ -35,6 +35,7 @@ const TABLE: &[(&str, Level)] = &[
     ("select", Level::Quick),
     ("fills", Level::Quick),
     ("place", Level::Quick),
+    ("vectors", Level::Quick),
 ];
 /// Temporaries that wait across jumps and calls stay in float registers if they are floats.
 pub const FLOATS: u32 = 1;
@@ -65,6 +66,8 @@ pub const SELECT: u32 = 2048;
 pub const FILLS: u32 = 4096;
 /// Small loops lie within one line of the cache, see `nudge.rs`.
 pub const PLACE: u32 = 8192;
+/// Values of vector types live in registers, see `vecs.rs`.
+pub const VECTORS: u32 = 16384;
 /// All of that for bodies of the library that the program makes the code of, also without `-O`. Not in the table: `all`
 /// does not mean it.
 pub const LIB: u32 = 1 << 30;
@@ -73,7 +76,8 @@ pub const SMALL: u32 = 1 << 29;
 /// Without the checks for overflow; not in the table, since it changes what a program does.
 pub const WRAP: u32 = 1 << 31;
 const _: () = assert!(crate::attr::apart(&[
-    FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, PLACE, LIB, WRAP, SMALL
+    FLOATS, DIV, ARRAYS, INLINE, SPLIT, VALUES, CSE, JUMPS, LOOPS, MODES, DROPS, SELECT, FILLS, PLACE, VECTORS, LIB,
+    WRAP, SMALL
 ]));
 
 #[derive(Clone, Copy)]
