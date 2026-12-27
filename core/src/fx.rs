@@ -23291,11 +23291,7 @@ impl<'g> Fx<'g> {
                         self.slots_left_out(lt);
                     }
                 }
-                if self.marking
-                    && dk(cur) == d::ALIAS
-                    && self.slo.rec.is_some()
-                    && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE)
-                {
+                if self.marking && dk(cur) == d::ALIAS && !(self.at_lt(0) && self.peek(1) & 63 == k::LIFE) {
                     let lt = self.g.aliases[di(cur)].lt;
                     self.slots_left_out(lt);
                 }

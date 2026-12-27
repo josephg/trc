@@ -1866,7 +1866,9 @@ impl Fx<'_> {
     fn own_by_bounds(&mut self, im: u32, own: &mut [u32], parts: &[Option<Vec<u32>>], params: &[Ty], depth: u32) {
         let g = self.g;
         let Some(needs) = self.known_needs(im) else { return };
-        for ask in needs.asks.iter().filter(|a| !a.items.is_empty()) {
+        // No impl says what `F: Fn(A) -> B` gives, and its types stand elsewhere: see `Ask::sugar`.
+        let told = |a: &&Ask| !a.items.is_empty() && !(FNONCE..=FN).contains(&a.tr);
+        for ask in needs.asks.iter().filter(told) {
             let (Slot::Param(i), of) = (slot(ask.who.wrapping_sub(t::PARAM0) | PARAM), &g.traits[ask.tr as usize])
             else {
                 continue;
@@ -1886,7 +1888,7 @@ impl Fx<'_> {
             let lifes: Vec<u32> = ask
                 .lifes
                 .iter()
-                .map(|x| own.get(*x as usize - 1).copied().unwrap_or(UNKNOWN))
+                .map(|x| own.get((*x as usize).wrapping_sub(1)).copied().unwrap_or(UNKNOWN))
                 .collect();
             for it in of.t0..of.t0 + of.nt {
                 let Some((_, p)) = ask.items.iter().find(|x| x.0 == g.atys[it as usize].name) else {
@@ -3317,7 +3319,7 @@ impl Fx<'_> {
                             }
                             // `<T as Tr>::Item: 'a` is said of what that is, if it is known.
                             Some(Ok(t)) => {
-                                types.push((guard(|| self.nz(t)).unwrap_or(t), to));
+                                types.push((self.nz_or(t), to));
                                 if item(t) {
                                     self.params_live(t, to, types);
                                 }
@@ -3408,7 +3410,7 @@ impl Fx<'_> {
         (self.p, self.half, self.halfo, self.marking) = (at, half.0, half.1, marking);
         let t = t.filter(|t| g.tok(end) == k::COLON && *t & LOCAL == 0)?;
         if self.life_slots(t) == 0 {
-            let is = guard(|| self.nz(t)).unwrap_or(t);
+            let is = self.nz_or(t);
             // `<Ph<&'a T> as Tr>::Item` may be read as what it is.
             let region = |x: &u32| matches!(slot(*x), Slot::Region(x) if x != UNKNOWN);
             let told = |p: &Pat| !p.of.is_empty() || p.l.iter().any(region);
@@ -3779,7 +3781,8 @@ impl Fx<'_> {
             return;
         }
         if mods(t) != 0 {
-            if let ([y], true) = (own, !matches!(own, [BOUND])) {
+            // In a pointer to a fn that binds it nothing is asked of it.
+            if let [y] = own.iter().filter(|x| **x < BOUND || **x == UNKNOWN).collect::<Vec<_>>()[..] {
                 all(parts[0], *y);
                 if parts[0].iter().any(|x| matches!(slot(*x), Slot::Proj(_))) {
                     self.params_live(o.parts[0], *y, types);
@@ -3849,7 +3852,16 @@ impl Fx<'_> {
         self.cut_env(0);
         u.unwrap_or(t)
     }
+    /// `t` as it is known here, or as it stands if that takes a bound that is not in force here.
+    pub(super) fn nz_or(&mut self, t: Ty) -> Ty {
+        let deep = self.projd;
+        guard(|| self.nz(t)).unwrap_or_else(|_| {
+            self.projd = deep;
+            t
+        })
+    }
     fn known_in_scope(&mut self, t: Ty) -> Ty {
+        let deep = self.projd;
         // Outside of bodies it would be left as it stands.
         let (inbody, waiting) = (std::mem::replace(&mut self.inbody, true), self.pending.len());
         // Mostly its bound is one of another fn, and cannot be proved here: that is no error, which would cost much
@@ -3859,7 +3871,7 @@ impl Fx<'_> {
             .ok()
             .filter(|_| self.missed == 1)
             .map_or(t, |u| self.norm(u, false));
-        (self.inbody, self.missed) = (inbody, missed);
+        (self.inbody, self.missed, self.projd) = (inbody, missed, deep);
         self.pending.truncate(waiting);
         u
     }
@@ -4363,7 +4375,7 @@ impl Fx<'_> {
                 let mut below = asks.iter().filter(|x| x.who == of[0]);
                 below.find_map(|x| self.above_with(x, tr, Some(&of[1..]), 0))
             });
-            let ask = ask.or_else(|| guard(|| self.declared_among(asks, of[0])).ok()?.iter().find(same).cloned());
+            let ask = ask.or_else(|| self.declared_among(asks, of[0]).iter().find(same).cloned());
             let Some(ask) = ask else { continue };
             let args = ask.args.iter().flat_map(super::regions::regions_of);
             for (x, y) in p.l[from..to].iter_mut().zip(ask.lifes.iter().copied().chain(args)) {

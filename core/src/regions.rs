@@ -1450,10 +1450,19 @@ impl Maker<'_, '_> {
             return s.lose([a.ty, NONE]);
         };
         let Some(b) = self.said_beside(&p, &a) else {
-            s.lose([NONE; 2]);
+            // `let f: for<'a> fn(<_ as Tr<'a>>::Of)` names no lifetime but its own, so it asks nothing.
+            if regions_of(&p).iter().any(|x| *x < BOUND) {
+                s.lose([a.ty, NONE]);
+            }
             return;
         };
-        let b = s.written(b);
+        let mut b = s.written(b);
+        // `let f: for<'a> fn(<T as Tr<'a>>::Of)`: the type does not say that it binds this one, so the place holds a
+        // pointer that takes one lifetime: that asks more of those who call it, never less.
+        let open = |(x, y): (&u32, &u32)| *x < BOUND && is_own(*y);
+        if a.l.iter().zip(b.l.iter()).filter(|x| open(*x)).count() == 1 {
+            b.l = a.l.iter().zip(b.l.iter()).map(|x| if open(x) { *x.0 } else { *x.1 }).collect();
+        }
         // `let (ref y, _): (&'a u8, u8) = (&22, 1);`: what is taken out of a value without a name has the lifetimes
         // that are told.
         let own = e.x == 0
@@ -4586,7 +4595,7 @@ impl Maker<'_, '_> {
         let around = self.given.replace(sig.clone());
         let mut part = |me: &mut Self, p: &Pat, i: usize| {
             let t = *up.sugar.get(i)?;
-            let t = guard(|| me.fx.nz(t)).unwrap_or(t);
+            let t = me.fx.nz_or(t);
             me.asked(s, p, t, own, parts, args)
         };
         let params: Vec<_> = up.args.iter().enumerate().map(|(i, p)| part(self, p, i)).collect();
@@ -5084,11 +5093,7 @@ impl Maker<'_, '_> {
             }
             let l = g.trargs(FNONCE, &of);
             if l[0] == t && mods(l[1]) == 0 && matches!(g.tys[l[1] as usize], Tk::Tuple(..)) {
-                return g
-                    .tuple_of(l[1])
-                    .iter()
-                    .map(|t| guard(|| self.fx.nz(*t)).unwrap_or(*t))
-                    .collect();
+                return g.tuple_of(l[1]).iter().map(|t| self.fx.nz_or(*t)).collect();
             }
         }
         vec![]
@@ -5181,7 +5186,7 @@ impl Maker<'_, '_> {
             // many lifetimes.
             let mut types = self.asks_of(f.ty);
             if types.is_empty() {
-                types = ask.sugar.iter().map(|t| guard(|| self.fx.nz(*t)).unwrap_or(*t)).collect();
+                types = ask.sugar.iter().map(|t| self.fx.nz_or(*t)).collect();
             }
             let mut own: HashMap<u32, u32> = HashMap::default();
             let mut now = |me: &mut Self, s: &mut Lives, p: &Pat, ty: Ty| {

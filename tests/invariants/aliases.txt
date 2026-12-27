@@ -1,0 +1,38 @@
+#head
+#![allow(warnings)] use std::{cell::Cell,rc::Rc,marker::PhantomData};
+struct Pb<'a>(Cell<&'a u8>,PhantomData<fn(&'a u8)->&'a u8>); type Ps<'a>=&'a Pb<'a>; type Pt<'a,'b>=&'a Pb<'b>; type Pf=fn(Ps)->bool;
+fn nb<'a>(x:&'a u8)->Pb<'a>{todo!()} fn pi(c:&u8,peek:fn(Ps)->bool)->bool{ let b=nb(c); peek(&b) } fn pk(i:Ps)->bool{true} fn pt(i:Pt)->bool{true}
+fn p2(c:&u8,peek:fn(Pt)->bool)->bool{ let b=nb(c); peek(&b) } fn p3(c:&u8,peek:Pf)->bool{ let b=nb(c); peek(&b) } fn ps(i:&'static Pb<'static>)->bool{true}
+fn main() {}
+#end
+ok: #2021 fn f(c:&u8) { pi(c,pk); }
+ok: #2021 fn f(c:&u8) { pi(c,pt); }
+ok: #2021 fn f(c:&u8) { p2(c,pt); }
+E0308: #2021 fn f(c:&u8) { p2(c,pk); }
+ok: #2021 fn f(c:&u8) { p3(c,pk); }
+ok: #2021 fn f(c:&u8) { p3(c,pt); }
+ok: #2021 fn f(c:&u8) { fn peek(i:Ps)->bool{true} pi(c,peek); }
+E0308: #2021 fn f(c:&u8) { pi(c,ps); }
+ok: #2021 fn f(c:&u8,p:fn(Ps)->bool) { pi(c,p); }
+ok: #2021 fn f(c:&u8,p:fn(Pt)->bool) { pi(c,p); }
+E0308 BUT ok: #2021 fn f(c:&u8,p:fn(Ps)->bool) { p2(c,p); }
+ok: #2021 fn f(c:&u8,p:Pf) { pi(c,p); p3(c,p); }
+ok: #2021 fn f(c:&u8) { pi(c,|i|true); pi(c,|i|i.0.get()==&1); }
+ok: #2021 fn f(c:&u8) { let p:fn(Ps)->bool=pk; pi(c,p); }
+ok: #2021 struct Q{p:fn(Ps)->bool} fn f(c:&u8,q:&Q) { pi(c,q.p); let b=nb(c); (q.p)(&b); }
+ok: #2021 fn f(c:&u8,q:Option<fn(Ps)->bool>) { pi(c,q.unwrap()); }
+ok: #2021 fn f(c:&u8,q:fn(fn(Ps)->bool)) { q(pk); }
+ok: #2021 fn f(c:&u8,q:impl Fn(Ps)->bool) { let b=nb(c); q(&b); }
+ok: #2021 fn f(c:&u8,q:&dyn Fn(Ps)->bool) { let b=nb(c); q(&b); }
+E0597,E0597: #2021 fn i2(i:Ps)->Ps{i} fn f() { let r={let v=1u8; let b=nb(&v); i2(&b).0.get()}; drop(r); }
+ok: #2021 fn i2(i:Ps)->Ps{i} fn f() { let v=1u8; let b=nb(&v); i2(&b).0.get(); }
+ok: #2021 fn i3(i:&Ps)->u8{1} fn f() { let v=1u8; let b=nb(&v); i3(&&b); }
+ok: #2021 fn i4(i:Ps,j:Ps) {} fn f() { let v=1u8; let b=nb(&v); { let w=1u8; let c=nb(&w); i4(&b,&c); } i4(&b,&b); }
+E0597,E0597: #2021 fn i5(i:Ps)->&u8{i.0.get()} fn f() { let r={let v=1u8; let b=nb(&v); i5(&b)}; drop(r); }
+ok: #2021 fn f() { use std::any::TypeId; assert!(TypeId::of::<fn(Ps)>()==TypeId::of::<for<'a> fn(&'a Pb<'a>)>()); }
+ok: #2021 fn f() { let p:fn(Pt)=|i|(); let q:fn(Ps)=p; }
+E0308: #2021 fn f() { let p:fn(Ps)=|i|(); let q:fn(Pt)=p; }
+E0428: #2021 type Pg=fn(Pt)->bool; fn p2(b:Pt,peek:Pg)->bool{ peek(b) }
+E0106: #2021 type Pi=fn(Pt)->&u8; fn f() {}
+ok: #2021 trait Si{type Item; fn get(&self)->Option<&Self::Item>;} struct Ow<I,F>(Option<F>,Option<I>); impl<I,F:FnOnce()->I> Si for Ow<I,F>{type Item=I; fn get(&self)->Option<&I>{self.1.as_ref()}} fn ow<I,F:FnOnce()->I>(o:&Ow<I,F>)->Option<&<Ow<I,F> as Si>::Item>{o.get()} fn f() { ow(&Ow(Some(||1u8),None)); }
+ok: #2021 trait Lif<'a>{type A;} fn gi<T:for<'a> Lif<'a>>()->for<'a> fn(<T as Lif<'a>>::A){|_|{}} fn f<T:for<'a> Lif<'a>>() { let f:for<'a> fn(<_ as Lif<'a>>::A)=gi::<T>(); }

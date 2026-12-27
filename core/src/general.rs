@@ -291,7 +291,7 @@ impl Maker<'_, '_> {
                 if let Some(to) = (depth > 0).then(|| self.callee(s, of[0].ty, of[0].l.to_vec())).flatten() {
                     let ask = asks.iter().find(|a| a.who == me && a.tr == b.tr);
                     let ret = ask.and_then(|a| Some((&a.items.first()?.1, *a.sugar.last()?)));
-                    let ret = ret.map(|(p, t)| (p, guard(|| self.fx.nz(t)).unwrap_or(t)));
+                    let ret = ret.map(|(p, t)| (p, self.fx.nz_or(t)));
                     let ret = ret.and_then(|(p, t)| self.asked(s, p, t, own, parts, args));
                     self.takes_these(s, &to, of.split_off(1).into_iter().map(Some).collect(), ret, false, tk);
                 }
