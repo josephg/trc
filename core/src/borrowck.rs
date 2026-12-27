@@ -99,11 +99,8 @@ impl Fx<'_> {
 impl Maker<'_, '_> {
     /// The error of the body called `name`, if there is one.
     fn verdict(&mut self, name: u32) -> Option<Error> {
-        let straight = self.straight();
         let vain = self.g.lint.may_want(crate::lint::l::unused_mut) && self.maybe_vain_mut();
-        if !straight || vain || self.g.bck >= SHOW {
-            self.read();
-        }
+        self.read();
         if self.g.bck >= SHOW {
             self.report(name);
         }
@@ -117,14 +114,7 @@ impl Maker<'_, '_> {
                 self.w.done[i] = gr;
             }
         }
-        let error = self.check(straight);
-        if straight && error.is_some() && self.w.done.is_empty() {
-            self.read();
-            if let Some(e) = self.not_understood() {
-                return Some(e);
-            }
-        }
-        error
+        self.check()
     }
     /// Something in the body that the checker cannot read. It is an error, as nothing passes unchecked.
     fn not_understood(&self) -> Option<Error> {
@@ -193,7 +183,7 @@ impl Maker<'_, '_> {
         Some(e)
     }
     /// The first error in the order of the text.
-    fn check(&mut self, straight: bool) -> Option<Error> {
+    fn check(&mut self) -> Option<Error> {
         let mut l: Vec<Error> = std::mem::take(&mut self.w.early)
             .into_iter()
             .map(|(tk, msg)| Error { tk, msg, of: NONE })
@@ -203,18 +193,6 @@ impl Maker<'_, '_> {
             self.moved(&gr, &mut l);
             self.changed(&gr, &mut l);
             self.w.done[i] = gr;
-        }
-        if self.g.bck >= SHOW {
-            eprintln!(
-                "  {}",
-                if !straight {
-                    "in branches"
-                } else if l.is_empty() {
-                    "straight"
-                } else {
-                    "WRONG: straight"
-                }
-            );
         }
         // rustc looks at all lifetimes first.
         let mut borrowed = self.borrowed();

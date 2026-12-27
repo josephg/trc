@@ -374,14 +374,6 @@ impl Fx<'_> {
         }
         self.sures.push((at, CASTED, from, to.bits() as i64, 0));
     }
-    fn is_object(&self, ty: Ty) -> bool {
-        mods(ty) == 0
-            && if ty.is_local() {
-                matches!(self.lk(ty), Lt::Dyn(..))
-            } else {
-                matches!(self.g.itself(ty), Some(Tk::Dyn(..)))
-            }
-    }
     /// Would the value at `at` become a `to` by itself, also without the cast?
     fn settle_cast(&mut self, at: u32, from: Ty, to: Ty) {
         let g = self.g;
