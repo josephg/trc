@@ -19913,6 +19913,10 @@ impl<'g> Fx<'g> {
         };
         let e = self.block(w, ND);
         if self.sh(e.ty()) == t::NEVER {
+            // `try { x? }`, where `x` has no value: its own is one that is never there.
+            if w != Ty::NONE && self.is_var(w) {
+                self.divs.push(w);
+            }
             return e;
         }
         if good(self).is_none() {
