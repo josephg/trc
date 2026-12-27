@@ -312,7 +312,7 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
         d::ALIAS => g.aliases[i].module,
         d::TRAIT => g.traits[TraitId::new(i)].module,
         d::FN => g.fns[i].module,
-        d::CONST => g.consts[i].module,
+        d::CONST => g.consts[ConstId::new(i)].module,
         d::VARIANT => g.adts[g.variants[i].adt as usize].module,
         _ => return None,
     })

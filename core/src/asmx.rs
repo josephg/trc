@@ -723,7 +723,7 @@ impl Fx<'_> {
                     relocs: vec![],
                     align: align.max(g.pw),
                     cst: false,
-                    own: NONE,
+                    own: None,
                     var: true,
                     val: false,
                 })
@@ -749,7 +749,7 @@ impl Fx<'_> {
             relocs: vec![],
             align: 4,
             cst: false,
-            own: NONE,
+            own: None,
             var: false,
             val: false,
         });

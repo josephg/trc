@@ -1253,7 +1253,8 @@ pub fn later(g: &G, lib: bool) {
                 }
             }
             "thread_local" => {
-                let Some(c) = (g.base.consts as usize..g.consts.len())
+                let Some(c) = g
+                    .own_consts()
                     .filter(|i| g.consts[*i].tok > end)
                     .min_by_key(|i| g.consts[*i].tok)
                 else {
@@ -1271,7 +1272,7 @@ pub fn later(g: &G, lib: bool) {
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|x| x.0 == c as u32 | OWN && x.1 == ALLOCATOR)
+                    .any(|x| x.0 == c.bits() | OWN && x.1 == ALLOCATOR)
                 {
                     fail(crate::attr::head_of(g, g.consts[c].tok - 1), "allocators cannot be `#[thread_local]`");
                 }
@@ -1290,7 +1291,8 @@ pub fn later(g: &G, lib: bool) {
                 no_core(g);
             }
             "linkage" => {
-                let Some(c) = (g.base.consts as usize..g.consts.len())
+                let Some(c) = g
+                    .own_consts()
                     .map(|i| &g.consts[i])
                     .filter(|c| c.tok > end)
                     .min_by_key(|c| c.tok)

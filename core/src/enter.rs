@@ -489,7 +489,7 @@ impl Placed<'_> {
             p.exports
                 .iter()
                 .filter(|x| early(x))
-                .map(|x| ((x.0 & !attr::OWN) + b.consts, x.1)),
+                .map(|x| (ConstId::at((x.0 & !attr::OWN) + b.consts), x.1)),
         );
         g.exports.lock().unwrap().extend(
             p.exports
@@ -503,7 +503,7 @@ impl Placed<'_> {
         for (i, x) in p.consts.iter().enumerate() {
             let (home, self_ty, igt, np) = self.of_trait(x.tr);
             g.consts.set(
-                b.consts as usize + i,
+                ConstId::at(b.consts + i as u32),
                 Konst {
                     name: x.name,
                     module: self.module(x.module),
@@ -568,7 +568,7 @@ impl Placed<'_> {
                 Trait {
                     module: self.module(x.module),
                     f0: x.f0 + b.fns,
-                    c0: x.c0 + b.consts,
+                    c0: x.c0.nth(b.consts),
                     t0: x.t0 + b.atys,
                     ..*x
                 },
@@ -791,7 +791,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
                 y,
                 match dk(y) {
                     d::FN => g.fns[di(y)].sig,
-                    d::CONST => g.consts[di(y)].tok,
+                    d::CONST => g.consts[ConstId::of(y)].tok,
                     _ => g.atys[di(y)].tok,
                 } - 1,
             ));

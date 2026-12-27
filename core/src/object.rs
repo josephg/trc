@@ -933,7 +933,7 @@ impl G {
             relocs,
             align: self.pw,
             cst: false,
-            own: NONE,
+            own: None,
             var: false,
             val: false,
         });

@@ -193,7 +193,7 @@ pub fn arrays(g: &G, b: &mut Body) {
             relocs: m.relocs,
             align: lay.align(),
             cst: true,
-            own: NONE,
+            own: None,
             var: false,
             val: true,
         });

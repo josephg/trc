@@ -8,7 +8,7 @@ use std::rc::Rc;
 /// the value; `at`: the place that a pattern compares it with.
 #[derive(Clone, Copy)]
 pub struct Named {
-    pub c: u32,
+    pub c: ConstId,
     pub from: u32,
     pub to: u32,
     pub args: Ty,
@@ -25,7 +25,7 @@ impl Fx<'_> {
     /// place `at`.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_constant(&mut self, c: usize, from: u32, args: Ty, ty: Ty, at: u32) {
+    pub(super) fn tl_constant(&mut self, c: ConstId, from: u32, args: Ty, ty: Ty, at: u32) {
         let g = self.g;
         let k = &g.consts[c];
         if k.kind != 0 || k.home.is_own() && k.self_ty == NONE {
@@ -44,7 +44,7 @@ impl Fx<'_> {
         let node = self.tl.root(trail::El::Temp, ty);
         // It is there for ever.
         self.tl.kept.push(node);
-        self.tl.named.push(Named { c: c as u32, from, to: self.p, args, node, at });
+        self.tl.named.push(Named { c, from, to: self.p, args, node, at });
         let i = self.tl.named.len() as u32 - 1;
         self.tl.put(K::Told, CONSTANT, from, node, i);
         if at == NONE && self.life_slots(ty) != 0 {
@@ -52,20 +52,20 @@ impl Fx<'_> {
         }
     }
     /// The lifetimes of constant `c`: `Self` is the parameter if it is of an impl.
-    fn known_const(&mut self, c: u32) -> Option<Rc<Sig>> {
+    fn known_const(&mut self, c: ConstId) -> Option<Rc<Sig>> {
         if let Some(x) = self.tl.known.consts.get(&c) {
             return x.clone();
         }
         let r = self
-            .read_in(self.g.consts[c as usize].module, |fx| fx.read_const(c))
+            .read_in(self.g.consts[c].module, |fx| fx.read_const(c))
             .flatten()
             .map(Rc::new);
         self.tl.known.consts.insert(c, r.clone());
         r
     }
-    fn read_const(&mut self, c: u32) -> Option<Sig> {
+    fn read_const(&mut self, c: ConstId) -> Option<Sig> {
         let g = self.g;
-        let k = g.consts[c as usize];
+        let k = g.consts[c];
         if k.tok == 0 || g.tok(k.tok) != k::COLON {
             return None;
         }
@@ -111,17 +111,17 @@ impl Fx<'_> {
 }
 impl G {
     /// Which impl is constant `c` in, as `G::impl_at` counts?
-    fn impl_of_const(&self, c: u32) -> Option<usize> {
+    fn impl_of_const(&self, c: ConstId) -> Option<usize> {
         if c >= self.base.consts {
             return self
                 .impls
                 .slice(0, self.impls.len())
                 .iter()
-                .position(|x| self.items(x).iter().any(|i| i.1 == mkdef(d::CONST, c)))
+                .position(|x| self.items(x).iter().any(|i| i.1 == c.def()))
                 .map(|i| i + self.base.impls as usize);
         }
         // Those of other crates have no list of what is in them, but their text.
-        let tok = self.consts[c as usize].tok;
+        let tok = self.consts[c].tok;
         let (i, x) = self
             .all(&self.lib_impls)
             .map(|i| (i, &self.lib_impls[i]))
@@ -138,7 +138,7 @@ impl Maker<'_, '_> {
     /// What a use of a constant asks for, and which lifetimes its value has.
     pub(super) fn constant(&mut self, s: &mut Lives, here: &Sig, i: u32, tk: u32) {
         let u = self.fx.tl.named[i as usize];
-        let k = self.g.consts[u.c as usize];
+        let k = self.g.consts[u.c];
         let whole = if k.np == 0 { NONE } else { self.full(u.args) };
         if k.np != 0 && whole == NONE {
             return s.lose([NONE; 2]);
@@ -203,7 +203,7 @@ impl Maker<'_, '_> {
     /// A constant that a trait declares: the lifetimes of the trait that the text says, and what the impl or the bound
     /// for these types takes.
     fn of_trait(&mut self, s: &mut Lives, here: &Sig, u: &Named, sig: &Sig, own: &[u32], of: &[Full], tk: u32) {
-        let tr = self.g.consts[u.c as usize].home.expect_trait();
+        let tr = self.g.consts[u.c].home.expect_trait();
         let names = own_lifes(self.g, self.g.traits[tr].lt);
         let lifes: Vec<u32> = names
             .iter()

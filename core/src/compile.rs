@@ -368,7 +368,14 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         errs.tell(g)?;
         clock.mark("code");
         // Those of crates that this program does not stand on are for others.
-        let cells = g.cells.lock().unwrap().iter().copied().filter(|x| g.sees_item(x.1)).collect();
+        let cells = g
+            .cells
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|x| g.sees_item(x.1.bits()))
+            .collect();
         *g.own_cells.lock().unwrap() = cells;
         connect_statics(g);
         let mut missing = vec![];
@@ -824,7 +831,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
             relocs: vec![],
             align: 1,
             cst: false,
-            own: NONE,
+            own: None,
             var: false,
             val: false,
         })));
@@ -963,7 +970,7 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
     let n = |l: usize| l as u32;
     let base = image::Base {
         fns: n(g.fns.len()),
-        consts: n(g.consts.len()),
+        consts: ConstId::at(n(g.consts.len())),
         adts: n(g.adts.len()),
         aliases: n(g.aliases.len()),
         traits: TraitId::at(n(g.traits.len())),
@@ -1219,8 +1226,8 @@ fn connect_statics(g: &G) {
         return;
     }
     g.cells_here().lock().unwrap().retain(|&(cell, c)| {
-        let own = g.meant(c | crate::attr::OWN).map(|own| g.consts[own as usize].obj);
-        let in_asm = || statics.get(g.link_name_of(&g.consts[c as usize])).copied();
+        let own = g.meant_static(c).map(|own| g.consts[own].obj);
+        let in_asm = || statics.get(g.link_name_of(&g.consts[c])).copied();
         let Some(object) = own.or_else(in_asm) else { return true };
         let pointer = Obj {
             unset: vec![],
@@ -1228,7 +1235,7 @@ fn connect_statics(g: &G) {
             relocs: vec![(0, object, 0)],
             align: g.pw,
             cst: false,
-            own: c,
+            own: Some(c),
             var: true,
             val: false,
         };
@@ -1501,7 +1508,7 @@ fn builtin(g: &G) {
         np: 1,
         f0: 0,
         nf: 0,
-        c0: 0,
+        c0: ConstId::at(0),
         nc: 0,
         t0: 0,
         nt: 0,
