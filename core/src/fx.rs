@@ -2086,6 +2086,9 @@ impl<'g> Fx<'g> {
             }
         };
         let (va, vb) = (var(self, a), var(self, b));
+        // The newer variable leads to the older one. The other way round the type of a `match` with a thousand arms,
+        // each a number of its own, would be behind a thousand variables.
+        let (a, b) = if va != 0 && va == vb && a < b { (b, a) } else { (a, b) };
         // A type cannot hold itself.
         if (va == 2 && vb == 0 && b & LOCAL != 0 && self.occurs(a, b))
             || (vb == 2 && va == 0 && a & LOCAL != 0 && self.occurs(b, a))
