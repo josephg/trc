@@ -9,12 +9,14 @@ pub mod allocate;
 pub mod allocated;
 pub mod build;
 pub mod choice;
+pub mod copy;
 pub mod division;
 pub mod entity;
 pub mod func;
 pub mod graph;
 pub mod interp;
 pub mod known;
+pub mod loops;
 pub mod memory;
 pub mod place;
 pub mod ranges;
@@ -30,8 +32,11 @@ pub fn optimise(f: &func::Func) -> func::Func {
     let f = values::simplify(f);
     let f = memory::promote(&f);
     let f = tail::to_loops(&f).unwrap_or(f);
+    let f = values::simplify(&f);
     let f = known::reuse(&known::reuse(&f));
-    let f = ranges::decide(&f);
+    let f = loops::shape(&ranges::decide(&f));
+    let f = ranges::decide(&known::reuse(&f));
     let f = choice::choose(&f);
-    switch::tables(values::align(&known::reuse(&f)))
+    let f = known::reuse(&f);
+    switch::tables(values::align(&f))
 }

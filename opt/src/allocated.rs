@@ -50,6 +50,13 @@ pub fn check(m: &impl Machine, a: &Allocation) -> Vec<String> {
         }
     }
     let mut wrong = vec![];
+    // Moves on a way are done where it begins, or where it ends: nobody else may leave there, or come there.
+    let ways = |n: usize| blocks.iter().flat_map(|b| &b.next).filter(|to| **to == n).count();
+    for (from, to) in a.between.keys() {
+        if blocks[*from].next.len() > 1 && ways(*to) > 1 {
+            wrong.push(format!("the way from block {from} to {to} has no place for its moves"));
+        }
+    }
     for (n, s) in at_start.into_iter().enumerate() {
         if let Some(mut s) = s {
             block(m, a, n, &mut s, &mut wrong);

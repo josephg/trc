@@ -1103,7 +1103,8 @@ impl Selector<'_> {
                     }
                 };
                 let goals: Vec<Goal> = l.iter().map(|e| goal_of(self, e)).collect();
-                let rest = goal_of(self, rest);
+                // That for all others is reached from here, and not by the table: moves of registers on it are other ones.
+                let rest = self.way(b, rest, number, pieces);
                 let from = self.get(*v);
                 let group = std::mem::take(&mut self.group);
                 let to = self.general();

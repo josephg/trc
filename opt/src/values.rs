@@ -411,10 +411,58 @@ fn always(f: &Func, g: &Graph) -> HashMap<Value, Value> {
             }
         }
         if !changed {
-            is.retain(|p, v| p != v);
-            return is;
+            break;
         }
     }
+    // While that was going on, one may have been taken for its own because another was not what it is now. Of those that are left,
+    // some have only one other value on all their ways.
+    let of = |v: Value, is: &HashMap<Value, Value>| {
+        let mut v = v;
+        while let Some(&x) = is.get(&v).filter(|x| **x != v) {
+            v = x;
+        }
+        v
+    };
+    // Some may name each other in a circle: then nothing is known of the one where it closes.
+    for &p in &g
+        .order
+        .iter()
+        .flat_map(|b| &f.blocks[*b].parameters)
+        .copied()
+        .collect::<Vec<_>>()
+    {
+        let mut seen = HashSet::from([p]);
+        let mut v = p;
+        while let Some(&x) = is.get(&v).filter(|x| **x != v) {
+            if !seen.insert(x) {
+                is.insert(v, v);
+                break;
+            }
+            v = x;
+        }
+    }
+    let mut changed = true;
+    while std::mem::take(&mut changed) {
+        for &b in g.order.iter().filter(|b| **b != f.entry()) {
+            for (n, &p) in f.blocks[b].parameters.iter().enumerate() {
+                if is.get(&p) != Some(&p) {
+                    continue;
+                }
+                let edges = g.before[b]
+                    .iter()
+                    .flat_map(|from| f.blocks[*from].end.edges().filter(|e| e.to == b));
+                let mut others = edges.map(|e| of(e.arguments[n], &is)).filter(|v| *v != p);
+                if let Some(first) = others.next() {
+                    if others.all(|v| v == first) {
+                        is.insert(p, first);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    let all: Vec<Value> = is.keys().copied().collect();
+    all.into_iter().filter(|p| of(*p, &is) != *p).map(|p| (p, of(p, &is))).collect()
 }
 /// Which values somebody reads in the end.
 fn wanted(f: &Func, g: &Graph, known: &HashMap<Value, Value>) -> Table<Value, bool> {

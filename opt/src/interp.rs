@@ -1,6 +1,6 @@
 //! Runs a body, slowly and exactly. It is the measure for all stages: before and after one a body has to do the same.
 use crate::{entity::Table, func::*};
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
 /// How a run ended.
 #[derive(Clone, PartialEq, Debug)]
@@ -33,6 +33,8 @@ struct Run<'a> {
     slots: Table<Slot, u64>,
     /// Parameters and results; what only computes is computed when asked for.
     held: HashMap<Value, u64>,
+    /// What was computed from `held` since that changed.
+    computed: RefCell<HashMap<Value, u64>>,
 }
 /// Runs `f` with `arguments` for `steps` blocks and steps at most.
 pub fn run(f: &Func, arguments: &[u64], world: &mut World, mut steps: usize) -> Outcome {
@@ -43,7 +45,14 @@ pub fn run(f: &Func, arguments: &[u64], world: &mut World, mut steps: usize) -> 
         let _: Slot = slots.push(FRAME + size);
         size += s.bytes as u64;
     }
-    let mut r = Run { f, world, frame: vec![0; size as usize], slots, held: HashMap::new() };
+    let mut r = Run {
+        f,
+        world,
+        frame: vec![0; size as usize],
+        slots,
+        held: HashMap::new(),
+        computed: RefCell::default(),
+    };
     let mut block = f.entry();
     let mut passed = arguments.to_vec();
     loop {
@@ -52,7 +61,7 @@ pub fn run(f: &Func, arguments: &[u64], world: &mut World, mut steps: usize) -> 
             return Outcome::Wrong(format!("{block:?} takes another number of values"));
         }
         for (&p, &v) in data.parameters.iter().zip(&passed) {
-            r.held.insert(p, v & f.type_of(p).mask());
+            r.hold(p, v & f.type_of(p).mask());
         }
         for step in &data.steps {
             steps = match steps.checked_sub(1) {
@@ -87,6 +96,18 @@ pub fn run(f: &Func, arguments: &[u64], world: &mut World, mut steps: usize) -> 
 }
 impl Run<'_> {
     fn value(&self, v: Value) -> u64 {
+        if let Some(&n) = self.computed.borrow().get(&v) {
+            return n;
+        }
+        let n = self.value_of(v);
+        self.computed.borrow_mut().insert(v, n);
+        n
+    }
+    fn hold(&mut self, v: Value, n: u64) {
+        self.held.insert(v, n);
+        self.computed.get_mut().clear();
+    }
+    fn value_of(&self, v: Value) -> u64 {
         match self.f.values[v].def {
             Def::Pure(p) => {
                 let t = p.operands().next().map_or(Type::I64, |a| self.f.type_of(a));
@@ -184,7 +205,7 @@ impl Run<'_> {
             }
         }
         for (&r, v) in step.results.iter().zip(results) {
-            self.held.insert(r, v);
+            self.hold(r, v);
         }
         Ok(())
     }

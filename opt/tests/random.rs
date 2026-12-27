@@ -7,6 +7,7 @@ use derust_opt::{
     graph::Graph,
     interp::{run, Outcome, World, MEMORY},
     known::reuse,
+    loops::shape,
     memory::promote,
     place::place,
     ranges::decide,
@@ -112,8 +113,10 @@ fn stages_change_nothing() {
         check("simplify again", seed, &values, &end);
         let decided = decide(&end);
         check("decide", seed, &end, &decided);
-        let chosen = choose(&decided);
-        check("choose", seed, &decided, &chosen);
+        let shaped = shape(&decided);
+        check("shape", seed, &decided, &shaped);
+        let chosen = choose(&shaped);
+        check("choose", seed, &shaped, &chosen);
         let once = reuse(&chosen);
         check("reuse", seed, &chosen, &once);
         let end = reuse(&once);
