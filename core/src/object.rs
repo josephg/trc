@@ -95,7 +95,7 @@ impl G {
         self.supers(&mut out);
         let l = self.tuple_of(l);
         for (i, v) in items.iter().zip(&l[l.len() - items.len()..]) {
-            let tr = self.atys[*i as usize].tr;
+            let tr = self.trait_of(*i);
             let l: Vec<Bound> = out
                 .iter()
                 .filter(|b| b.tr == tr)
@@ -339,7 +339,7 @@ impl G {
         if self.bounds.slice(x.b0 as usize, x.nb.max(x.ns) as usize).iter().any(|b| {
             let a = if b.tr & BIND != 0 { self.pair(b.args).0 } else { b.args };
             let tr = if b.tr & BIND != 0 {
-                self.atys[(b.tr & !BIND) as usize].tr
+                self.trait_of(b.tr & !BIND)
             } else {
                 b.tr
             };
@@ -421,7 +421,7 @@ impl G {
                 let (a, v) = self.pair(b.args);
                 self.names_self(tr, v, true)
                     || self
-                        .trargs(self.atys[(b.tr & !BIND) as usize].tr, &a)
+                        .trargs(self.trait_of(b.tr & !BIND), &a)
                         .iter()
                         .any(|t| self.names_self(tr, *t, true))
             }) {
@@ -458,7 +458,7 @@ impl G {
             return false;
         }
         if let Tk::Proj(it, a) = self.tys[t as usize] {
-            let of = self.atys[it as usize].tr;
+            let of = self.trait_of(it);
             if projs {
                 let np = self.traits[tr as usize].np;
                 let mut l = vec![Bound {
@@ -540,7 +540,7 @@ impl G {
                     (b.args, None)
                 };
                 let of = if b.tr & BIND != 0 {
-                    self.atys[(b.tr & !BIND) as usize].tr
+                    self.trait_of(b.tr & !BIND)
                 } else {
                     b.tr
                 };
@@ -1156,7 +1156,7 @@ impl Fx<'_> {
             };
             out.push(b);
             for (i, v) in items.iter().zip(&l[n..]) {
-                let a = self.sup_args(b, g.atys[*i as usize].tr).unwrap();
+                let a = self.sup_args(b, g.trait_of(*i)).unwrap();
                 let args = self.tuple(&[a, *v]);
                 out.push(Bound { tr: BIND | i, args });
             }

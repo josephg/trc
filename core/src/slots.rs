@@ -328,18 +328,19 @@ impl G {
         // Those of the trait come first, and then as one tuple those of the fn itself.
         let x = &self.atys[it as usize];
         if x.np == 0 {
-            return self.trargs(x.tr, &a).to_vec();
+            return self.trargs(x.of.expect_trait(), &a).to_vec();
         }
         let l = self.tuple_of(a);
-        [self.trargs(x.tr, &l[0]), &list(l[1])].concat()
+        [self.trargs(x.of.expect_trait(), &l[0]), &list(l[1])].concat()
     }
     /// The fn in whose result the `impl Trait` numbered `it` is.
     pub fn fn_that_hides(&self, it: u32) -> Option<u32> {
         let x = &self.atys[it as usize];
-        if self.opaque(it) {
-            return Some(x.tr & !OPAQUE);
-        }
-        let t = &self.traits[x.tr as usize];
+        let t = match x.of.get() {
+            Giver::Fn(f) => return Some(f),
+            Giver::Alias => return None,
+            Giver::Trait(tr) => &self.traits[tr as usize],
+        };
         (t.f0..t.f0 + t.nf)
             .filter(|i| self.fns[*i as usize].sig < x.tok)
             .max_by_key(|i| self.fns[*i as usize].sig)
@@ -352,7 +353,7 @@ impl G {
         if self.atys[it as usize].np != 0 && !self.is_hidden(it) {
             return 0;
         }
-        let l = self.trargs(self.atys[it as usize].tr, &a);
+        let l = self.trargs(self.trait_of(it), &a);
         let holds = l[0] & BASE < LOCAL
             && match (self.deref(l[0]), self.tys[(l[0] & BASE) as usize]) {
                 (_, Tk::Proj(it, a)) if mods(l[0]) == 0 => {
@@ -392,7 +393,7 @@ impl G {
         if self.is_hidden(it) {
             return 0;
         }
-        self.lifes_of(self.traits[self.atys[it as usize].tr as usize].lt).len() as u32
+        self.lifes_of(self.traits[self.trait_of(it) as usize].lt).len() as u32
     }
     /// Where the `<` of its list is, or 0: `AType::gt` tells only of one with types in it.
     pub fn own_life_list(&self, it: u32) -> u32 {

@@ -227,7 +227,7 @@ impl Fx<'_> {
         } else {
             vec![]
         };
-        let of_trait = match g.traits[a.tr as usize].lt {
+        let of_trait = match g.traits[a.of.expect_trait() as usize].lt {
             0 => vec![],
             lt => own_lifes(g, lt),
         };

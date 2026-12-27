@@ -330,7 +330,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             g.fns.at(f as usize).tr -= i - to;
         }
         for a in t.t0..t.t0 + t.nt {
-            g.atys.at(a as usize).tr = to;
+            g.atys.at(a as usize).of = Giver::Trait(to).into();
         }
         g.names.get_mut().reserve(t.nf as usize + t.nt as usize);
         // `Output` has a fixed number too.
@@ -575,7 +575,7 @@ impl Placed<'_> {
             );
         }
         for (i, x) in p.atys.iter().enumerate() {
-            g.atys.set(b.atys as usize + i, AType { tr: x.tr + b.traits, ..*x });
+            g.atys.set(b.atys as usize + i, AType { of: b.giver(x.of), ..*x });
         }
         for (i, x) in p.titems.iter().enumerate() {
             let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, x.tr + b.traits);
@@ -718,6 +718,10 @@ impl Base {
     }
     /// The final number of a definition in a list of associated items; those of types are tokens.
     #[inline]
+    /// Whose an associated type is: a chunk knows only those of its own traits.
+    fn giver(&self, x: GiverBits) -> GiverBits {
+        x.as_trait().map_or(x, |tr| Giver::Trait(tr + self.traits).into())
+    }
     fn item(&self, x: Def) -> Def {
         x + match dk(x) {
             d::FN => self.fns,

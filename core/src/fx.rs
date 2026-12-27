@@ -3839,7 +3839,7 @@ impl<'g> Fx<'g> {
             self.missed = 2;
             return self.g.intern(Tk::Proj(it, a));
         }
-        let (whole, tr) = (a, self.g.atys[it as usize].tr);
+        let (whole, tr) = (a, self.g.trait_of(it));
         let a = self.own_split(it, a).0;
         // A bound that never holds may say so where it names a lifetime.
         let named = self
@@ -4094,11 +4094,7 @@ impl<'g> Fx<'g> {
         if f.sig == 0 || f.self_ty == NONE || !bounds.iter().any(|b| b.tr == tr) {
             return;
         }
-        let real = if tr & BIND == 0 {
-            tr
-        } else {
-            g.atys[(tr & !BIND) as usize].tr
-        };
+        let real = if tr & BIND == 0 { tr } else { g.trait_of(tr & !BIND) };
         if let Some(at) = crate::spans::own_bound(g, sig, g.traits[real as usize].name, &self.tn(me)) {
             CompileError::new(at, "impl has stricter requirements than trait")
                 .with_code(276)
@@ -4210,7 +4206,7 @@ impl<'g> Fx<'g> {
     /// `None`: inference must get further first.
     fn try_proj(&mut self, it: u32, a: Ty, tk: u32) -> Option<Ty> {
         let g = self.g;
-        let tr = g.atys[it as usize].tr;
+        let tr = g.trait_of(it);
         if self.projd > 256 {
             fail(tk, format!("overflow evaluating the requirement `{}`", g.brname(tr, a)));
         }
@@ -4678,9 +4674,9 @@ impl<'g> Fx<'g> {
             let x = &g.atys[it as usize];
             let (a, o) = g.own_split(it, a);
             let l = if o == t::UNIT {
-                g.trargs(x.tr, &a).to_vec()
+                g.trargs(x.of.expect_trait(), &a).to_vec()
             } else {
-                [g.trargs(x.tr, &a), g.tuple_of(o)].concat()
+                [g.trargs(x.of.expect_trait(), &a), g.tuple_of(o)].concat()
             };
             let old = std::mem::replace(&mut self.said, true);
             // First what its associated types are: supertraits may name them, and so on without end if they are not
@@ -5064,7 +5060,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             let it = tr & !BIND;
-            if g.atys[it as usize].tr != im.tr {
+            if !g.atys[it as usize].of.is_trait(im.tr) {
                 continue;
             }
             let (a, t) = self.pair(a);
@@ -5493,7 +5489,7 @@ impl<'g> Fx<'g> {
             for r in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {
                 // What a trait says of its own associated types is implied too.
                 if let Tk::Proj(it, a) = g.tys[(g.bself(r) & BASE) as usize] {
-                    if g.atys[it as usize].tr == b.tr && self.own_split(it, a).0 == me {
+                    if g.atys[it as usize].of.is_trait(b.tr) && self.own_split(it, a).0 == me {
                         continue;
                     }
                 }
@@ -5524,7 +5520,7 @@ impl<'g> Fx<'g> {
                 if let Tk::Proj(it, a) = self.g.tys[t as usize] {
                     if !self.g.opaque(it) {
                         let args = self.g.own_split(it, a).0;
-                        self.oblige(self.g.atys[it as usize].tr, args, tk);
+                        self.oblige(self.g.trait_of(it), args, tk);
                     }
                 }
             }
@@ -6422,10 +6418,10 @@ impl<'g> Fx<'g> {
     fn other_result(&self, it: u32, args: Ty, wanted: &str, is: &str) -> String {
         let g = self.g;
         let x = &g.atys[it as usize];
-        let me = self.sh(self.trself(x.tr, args));
+        let me = self.sh(self.trself(x.of.expect_trait(), args));
         let mut name = crate::typenames::for_label(g, || self.tn(me));
-        if x.tr < g.base.traits {
-            match (g.name(g.traits[x.tr as usize].name), g.name(x.name)) {
+        if x.of.expect_trait() < g.base.traits {
+            match (g.name(g.traits[x.of.expect_trait() as usize].name), g.name(x.name)) {
                 ("FnOnce", "Output") => {
                     if let (0, true, Tk::FnDef(f, _)) = (mods(me), me & LOCAL == 0, g.tys[(me & BASE) as usize]) {
                         name = g.name(g.fns[f as usize].name).into();
@@ -6449,11 +6445,11 @@ impl<'g> Fx<'g> {
     #[cold]
     fn projection(&self, it: u32, args: Ty) -> String {
         let x = &self.g.atys[it as usize];
-        let (of, name) = (self.g.name(self.g.traits[x.tr as usize].name), self.g.name(x.name));
+        let (of, name) = (self.g.name(self.g.traits[x.of.expect_trait() as usize].name), self.g.name(x.name));
         if args & LOCAL == 0 {
             return self.g.tyname(self.g.intern(Tk::Proj(it, args)));
         }
-        format!("<{} as {of}>::{name}", self.tn(self.trself(x.tr, args)))
+        format!("<{} as {of}>::{name}", self.tn(self.trself(x.of.expect_trait(), args)))
     }
     /// Proves a bound, unifying it with what proves it; false if inference must get further first.
     fn prove(&mut self, tr: u32, args: Ty, tk: u32) -> bool {
@@ -7199,7 +7195,7 @@ impl<'g> Fx<'g> {
                     on(tr, args)
                 } else {
                     let (a, y) = g.pair(args);
-                    g.intern_tuple(&[on(g.atys[(tr & !BIND) as usize].tr, a), y])
+                    g.intern_tuple(&[on(g.trait_of(tr & !BIND), a), y])
                 };
                 // Within its bounds the associated type is that one.
                 let args = g.swap(args, g.intern(Tk::Proj(it, im.args)), v);
@@ -7284,7 +7280,7 @@ impl<'g> Fx<'g> {
             self.given_item = if is == NONE || mods(is) != 0 {
                 NONE
             } else if let Tk::Proj(it, _) = g.tys[is as usize] {
-                if g.atys[it as usize].tr == im.tr {
+                if g.atys[it as usize].of.is_trait(im.tr) {
                     it
                 } else {
                     NONE
@@ -7308,7 +7304,7 @@ impl<'g> Fx<'g> {
             };
             self.piece_at(im.tok, place, |fx| {
                 match of {
-                    Tk::Proj(it, _) if g.atys[it as usize].tr == im.tr => {
+                    Tk::Proj(it, _) if g.atys[it as usize].of.is_trait(im.tr) => {
                         fx.prove_item(b.tr, a, im, it);
                     }
                     _ => {
@@ -8082,7 +8078,7 @@ impl<'g> Fx<'g> {
             // Of one in another only the inner one is asked for: the outer one has no type to be of without it.
             if let Tk::Proj(it, a) = g.tys[(t & BASE) as usize] {
                 if !self.asks(a) {
-                    let (own, tr) = (self.own_split(it, a).0, g.atys[it as usize].tr);
+                    let (own, tr) = (self.own_split(it, a).0, g.trait_of(it));
                     let a = self.inst(own, gv as u32);
                     ok = ok && self.may(tr, a, 0);
                     continue;

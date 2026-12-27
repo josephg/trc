@@ -34,7 +34,7 @@
 //!   `Reloc::target` is that or an object, and says in its upper 2 bits what is meant, see `cg::RelocTarget`;
 //! - `Instance::f`: a fn, `CLOF` and a closure (`closure_in`), or below `NBF` one that the compiler makes, as `FDROP`;
 //! - `Func::tr`: the trait that declares it + 1 (`Func::of_trait`), or `IMPLF` and an index in `timpls`;
-//! - `Bound::tr`: a trait, or `BIND` and an associated type; `AType::tr`: a trait, or `OPAQUE` and a fn;
+//! - `Bound::tr`: a trait, or `BIND` and an associated type;
 //! - `vis`: a module, with `LEAK` or without;
 //! - owners in `Names`: a module, `TYOWN` and a type, `TROWN` and a trait; see there for `BLOCK`, `HEAD`, `SCOPE`,
 //!   `EXT`.
@@ -45,7 +45,9 @@
 //! needsdrop.rs, calls.rs (how values are passed), insts.rs (instances and code), assoc.rs (associated types),
 //! traits.rs (which impl it is), lookup.rs (names and what is visible), heads.rs (generics in the text), ids.rs (the
 //! hash tables), builtin.rs (what the compiler knows by number), fail.rs (errors).
-pub use crate::{builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, layouts::*, lookup::*, traits::*, types::*};
+pub use crate::{
+    builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
+};
 use crate::{layout::*, lex::*, mac::*, util::*};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32};
@@ -311,8 +313,6 @@ pub const IMPLF: u32 = 1 << 31;
 pub const ODD: u8 = 4;
 /// In `G::patsym`: a name of our core that leads to types that need drop.
 pub const DROPS: u8 = 128;
-/// In `AType::tr`.
-pub const OPAQUE: u32 = 1 << 31;
 /// `Bound::tr` of `Trait<Item = Type>`: BIND | item, with `args` the tuple (trait reference, type).
 pub const BIND: u32 = 1 << 30;
 /// In `Instance::f`: a closure.
@@ -402,13 +402,13 @@ impl Trait {
     }
 }
 /// Associated type of a trait, with the bounds on it.
-/// Also an opaque type, the `impl Trait` in the result of a fn: `tr` is OPAQUE | fn, `tok` where it is, `name` the one
+/// Also an opaque type, the `impl Trait` in the result of a fn: `of` says of which, `tok` where it is, `name` the one
 /// before it in the same result, + 1, and `hid` the type that the body returns, + 1, once that is checked, or of an
 /// item of a trait its default, see `Fx::default_type`. Its arguments are the tuple of all parameters of the fn.
 #[derive(Clone, Copy)]
 pub struct AType {
     pub name: u32,
-    pub tr: u32,
+    pub of: GiverBits,
     pub tok: u32, // after the name
     pub b0: u32,
     pub nb: u32,

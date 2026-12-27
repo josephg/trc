@@ -1521,7 +1521,7 @@ fn builtin(g: &G) {
         d::ATYPE,
         g.atys.push(AType {
             name: lex::s::OUTPUT,
-            tr: FNONCE,
+            of: Giver::Trait(FNONCE).into(),
             tok: 0,
             b0: 0,
             nb: 0,

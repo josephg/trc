@@ -345,7 +345,7 @@ impl G {
         for bound in bounds.iter().filter(|bound| bound.tr < OPQ && bound.tr & BIND != 0) {
             let of = &self.atys[(bound.tr & !BIND) as usize];
             let value = self.tyname(self.subst(self.pair(bound.args).1, &args));
-            if let Some(name) = names.iter_mut().find(|name| name.0 == of.tr) {
+            if let Some(name) = names.iter_mut().find(|name| of.of.is_trait(name.0)) {
                 name.2.push(format!("{} = {value}", self.name(of.name)));
             }
         }
