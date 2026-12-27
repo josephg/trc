@@ -359,8 +359,13 @@ class Project:
         """Runs one test by itself: did it pass, and what did it say?"""
         arguments = [] if test == "(main)" else [test, "--exact"]
         code, out, err = self.run(program, *arguments, seconds=max(ALONE_SECONDS, self.allowed.get(program, 0)))
+        if test != "(main)" and re.search(r"(?m)^running 0 tests$", out):
+            return False, NOT_THERE
         passed = code == 0 and (test == "(main)" or re.search(r"(?m)^test .*\.\.\. ok", out))
         return bool(passed), f"{how_it_ended(code)}\n{out[-1500:]}{err[-1500:]}"
+
+
+NOT_THERE = "does not exist in this build: a `cfg` or the build script of the crate left it out"
 
 
 def how_it_ended(code):
@@ -493,11 +498,16 @@ def compare(crate, args, directory):
     """Runs the tests of `crate` with both. `good`: tests that pass with both; `all`: those that pass with rustc."""
     if not unpack(crate, f"{directory}/source"):
         return Result(crate, 0, 0, [], {"cargo": "not in the registry"})
-    theirs = Project(crate, directory, "rustc", args)
+    theirs, ours = Project(crate, directory, "rustc", args), Project(crate, directory, args.compiler, args)
+    # derust is for x86-64-v3 with two features more if nobody says otherwise. A crate that asks which instructions are certain is another one with others, and may have
+    # other tests. Both are told, as cargo names files by the flags, and the examples in the documentation go by the names.
+    if HOST.startswith("x86_64") and not theirs.wasm and "target-cpu" not in theirs.environment["RUSTFLAGS"]:
+        for project in (theirs, ours):
+            project.environment["RUSTFLAGS"] += " -C target-cpu=x86-64-v3 -C target-feature=+aes,+pclmulqdq"
     problem = theirs.resolve()
     if problem:
         return Result(crate, 0, 0, [], {"cargo": problem})
-    both = Comparison(theirs, Project(crate, directory, args.compiler, args))
+    both = Comparison(theirs, ours)
     ends = []
     if args.compiler != "rustc" and both.count:
         both.run_ours()
@@ -561,8 +571,10 @@ def show(result, verbose):
         print(f"  without {', '.join(result.dropped)}: these are not here, and only tests or optional parts need them")
     if result.good < result.all:
         for target, test, said in result.failures:
-            print(f"  FAILS: {target}: {test}")
-            if verbose:
+            print(f"  {'NOT THERE' if said == NOT_THERE else 'FAILS'}: {target}: {test}")
+            if said == NOT_THERE:
+                print(f"      {said}")
+            elif verbose:
                 print("\n".join("      " + x[:200] for x in said.splitlines()[-14:]))
     if verbose and not result.all:
         for target, error in list(result.errors.items())[:4]:
