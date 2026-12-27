@@ -519,7 +519,7 @@ fn custom(g: &G, f: &Func) {
     if !f.unsaf {
         fail(
             f.sig,
-            if f.body == 0 && f.tr == 0 {
+            if f.body == 0 && f.home.is_own() {
                 "foreign functions with the \"custom\" ABI cannot be safe"
             } else {
                 "functions with the \"custom\" ABI must be unsafe"

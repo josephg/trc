@@ -315,7 +315,7 @@ fn find_main(g: &G) {
             nig: 0,
             nib: 0,
             np: 0,
-            tr: 0,
+            home: HomeBits::OWN,
             has_self: false,
             sized: false,
             ..m

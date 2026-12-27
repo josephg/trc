@@ -42,19 +42,19 @@ fn reason(g: &G, from: u32, wanted: &str) -> Reasons {
     if let Some(name) = fn_without_value(g, from) {
         return marked(name, Extent::Token, "implicitly returns `()` as its body has no tail or `return` expression");
     }
+    if let Some(reasons) = of_branches(g, from, wanted) {
+        return reasons;
+    }
     if let Some(reasons) = of_pattern(g, from, wanted) {
         return reasons;
     }
     if let Some(reasons) = of_places(g, from, wanted).or_else(|| of_place(g, from)) {
         return reasons;
     }
+    if let Some(result) = type_of_result(g, from) {
+        return marked(result, Extent::Type, format!("expected `{wanted}` because of return type"));
+    }
     let value = Value::around(g, from);
-    if let Some(result) = value.result_of_fn(g) {
-        return marked(result, Extent::Type, format!("expected `{wanted}` because of return type"));
-    }
-    if let Some(result) = value.block.and_then(|open| result_of_closure(g, open)) {
-        return marked(result, Extent::Type, format!("expected `{wanted}` because of return type"));
-    }
     let before = value.from - 1;
     match g.tok(before) {
         k::EQ => match type_given(g, before) {
@@ -69,6 +69,70 @@ fn reason(g: &G, from: u32, wanted: &str) -> Reasons {
         }
         _ => argument_of_call(g, &value).unwrap_or_default(),
     }
+}
+
+/// The value at `from` is one of a `match` or an `else`, and only the values before it say that it has to be a
+/// `wanted`.
+fn of_branches(g: &G, from: u32, wanted: &str) -> Option<Reasons> {
+    // Of a branch with a block it is the last value in there. One that leaves has no type.
+    let value_of = |start: u32| {
+        let value = if g.tok(start).kind() == k::LC {
+            crate::fx::opaque::last_value(g, start)
+        } else {
+            start
+        };
+        let word = g.tok(value);
+        let leaves = [s::RETURN, s::BREAK, s::CONTINUE].iter().any(|x| word == kw(*x))
+            || word.kind() == k::MACID
+                && matches!(g.name(word.payload()), "panic" | "todo" | "unimplemented" | "unreachable")
+            || word.kind() == k::RC;
+        let is_given_up = g.tok(start).kind() == k::LC && g.tok(start + g.tok(start).payload() - 1) == k::SEMI;
+        (!leaves && !is_given_up).then_some(value)
+    };
+    let said = |tok: u32, label: String| Labelled { tok, extent: Extent::Expr, label };
+    if spans::is_free_arm(g, from) {
+        let arrow = if g.tok(from - 1).kind() == k::LC {
+            from - 2
+        } else {
+            from - 1
+        };
+        let open = opener(g, arrow);
+        let mut before = vec![];
+        let mut q = open + 1;
+        while q < arrow {
+            if g.tok(q) == k::FATARROW {
+                before.extend(value_of(q + 1));
+            }
+            q = g.behind_tree(q);
+        }
+        let start = open - 1 - spans::head_words(g, open).iter().position(|word| *word == kw(s::MATCH))? as u32;
+        let label = "`match` arms have incompatible types".into();
+        let mut beside = vec![Labelled { tok: start, extent: Extent::UpTo(open), label }];
+        if before.len() > 4 {
+            let label = format!("this and all prior arms are found to be of type `{wanted}`");
+            beside.push(said(*before.last()?, label));
+        } else {
+            let label = format!("this is found to be of type `{wanted}`");
+            beside.extend(before.iter().map(|value| said(*value, label.clone())));
+        }
+        return Some(Reasons { beside, ..Reasons::default() });
+    }
+    if spans::is_free_else(g, from) {
+        let otherwise = if g.tok(from - 1) == kw(s::ELSE) {
+            from - 1
+        } else {
+            opener(g, from) - 1
+        };
+        if g.tok(otherwise) != kw(s::ELSE) {
+            return None;
+        }
+        let before = value_of(attr::open_of(g, otherwise - 1))?;
+        return Some(Reasons {
+            beside: vec![said(before, "expected because of this".into())],
+            ..Reasons::default()
+        });
+    }
+    None
 }
 
 /// The type behind `->` of the closure whose body begins at `open`.
@@ -322,7 +386,7 @@ impl Callee {
             }
             let kind = if f.has_self {
                 "method"
-            } else if f.self_ty != NONE || f.tr != 0 {
+            } else if f.self_ty != NONE || !f.home.is_own() {
                 "associated function"
             } else {
                 "function"
@@ -347,17 +411,14 @@ pub struct Value {
     from: u32,
     /// The token behind it.
     to: u32,
-    /// The `{` of the block it is the tail of, before that was made the value itself.
-    block: Option<u32>,
 }
 
 impl Value {
     /// The value at `from`, or the blocks around it that end with it.
     pub fn around(g: &G, from: u32) -> Value {
-        let mut value = Value { from, to: g.skip_expr(from), block: None };
+        let mut value = Value { from, to: crate::marks::behind(g, from, Extent::Expr, "") };
         while g.tok(value.to).kind() == k::RC {
             let open = attr::open_of(g, value.to);
-            value.block = Some(open);
             let word = g.tok(open - 1);
             let begins = matches!(word.kind(), k::EQ | k::LC | k::RC | k::SEMI | k::FATARROW | k::LP | k::COMMA);
             let is_value = word == kw(s::UNSAFE) || begins;
@@ -369,17 +430,63 @@ impl Value {
         }
         value
     }
-    /// The type that the fn gives according to its head, if this is what it gives: behind `return` or as its tail.
-    fn result_of_fn(&self, g: &G) -> Option<u32> {
-        let returned = g.tok(self.from - 1) == kw(s::RETURN);
-        let is_tail = |f: &Func| self.block == Some(f.body);
-        let is_around = |f: &Func| (f.body..f.body + g.tok(f.body).payload()).contains(&self.from);
-        let f = (g.base.fns as usize..g.fns.len())
-            .map(|i| &g.fns[i])
-            .filter(|f| f.body != 0 && if returned { is_around(f) } else { is_tail(f) })
-            .max_by_key(|f| f.body)?;
+}
+
+/// The type behind the `->` of the fn or closure around, if the value at `from` is what that gives: behind `return`, as
+/// its tail, or in a branch of that.
+fn type_of_result(g: &G, from: u32) -> Option<u32> {
+    let result_of = |f: &Func| {
         let arrow = f.sig + g.tok(f.sig).payload() + 1;
         (g.tok(arrow) == k::ARROW).then_some(arrow + 1)
+    };
+    let (mut from, mut to) = (from, crate::marks::behind(g, from, Extent::Expr, ""));
+    loop {
+        if g.tok(from - 1) == kw(s::RETURN) {
+            let is_around = |f: &&Func| f.body != 0 && (f.body..f.body + g.tok(f.body).payload()).contains(&from);
+            return result_of(own_fns(g).filter(is_around).max_by_key(|f| f.body)?);
+        }
+        if g.tok(from - 1) == k::FATARROW {
+            (from, to) = crate::recover::match_of_arm(g, from)?;
+            continue;
+        }
+        if g.tok(to).kind() != k::RC {
+            return None;
+        }
+        let open = attr::open_of(g, to);
+        if let Some(f) = own_fns(g).find(|f| f.body == open) {
+            return result_of(f);
+        }
+        if let Some(result) = result_of_closure(g, open) {
+            return Some(result);
+        }
+        let word = g.tok(open - 1);
+        if word == kw(s::UNSAFE) {
+            (from, to) = (open - 1, to + 1);
+        } else if matches!(word.kind(), k::EQ | k::LC | k::RC | k::SEMI | k::FATARROW | k::LP | k::COMMA) {
+            (from, to) = (open, to + 1);
+        } else {
+            from = start_of_if(g, open)?;
+            to = g.skip_expr(from);
+        }
+    }
+}
+
+/// The first `if` of the chain with the block at `open`.
+fn start_of_if(g: &G, mut open: u32) -> Option<u32> {
+    loop {
+        if g.tok(open - 1) != kw(s::ELSE) {
+            let words = spans::head_words(g, open);
+            let start = open - 1 - words.iter().position(|word| *word == kw(s::IF))? as u32;
+            if g.tok(start - 1) != kw(s::ELSE) {
+                return Some(start);
+            }
+            open = start;
+        }
+        // The block before the `else`, if this is none of a `let`.
+        if g.tok(open - 2).kind() != k::RC {
+            return None;
+        }
+        open = attr::open_of(g, open - 2);
     }
 }
 

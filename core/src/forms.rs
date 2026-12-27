@@ -261,12 +261,8 @@ impl<'a> Reader<'a> {
         let text = g.lit_str(q);
         let place = g.cut(q).map(|c| (c.file, g.offset(q)));
         for (at, m) in misused(&text, names) {
-            g.lint.placed.lock().unwrap().push((
-                q,
-                l::malformed_diagnostic_format_literals,
-                m,
-                place.map(|(f, o)| (f, o + at)),
-            ));
+            g.lint
+                .note_placed((q, l::malformed_diagnostic_format_literals, m, place.map(|(f, o)| (f, o + at))));
         }
     }
 }

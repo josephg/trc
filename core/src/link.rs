@@ -371,7 +371,7 @@ pub fn externs(g: &G, o: &Order, all: bool) -> Vec<u32> {
 #[inline]
 fn is_extern(g: &G, f: u32) -> bool {
     let f = &g.fns[f as usize];
-    f.body == 0 && f.tr == 0
+    f.body == 0 && f.home.is_own()
 }
 
 impl G {

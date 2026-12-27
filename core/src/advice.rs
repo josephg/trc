@@ -165,7 +165,7 @@ impl Fx<'_> {
             return;
         }
         let from = open(g, end);
-        if fun.has_self && g.tok(from - 2) == k::DOT && fun.tr & crate::glob::IMPLF == 0 {
+        if fun.has_self && g.tok(from - 2) == k::DOT && !fun.home.is_impl() {
             if let Some(l) = &mut self.lnt {
                 l.methods.push((from - 1, fun.of_trait().unwrap_or(NONE)));
             }
@@ -184,13 +184,13 @@ impl Fx<'_> {
         }
         let module = g.name(g.modules[fun.module as usize].name);
         match g.name(fun.name) {
-            name @ ("drop" | "forget") if module == "mem" && fun.tr == 0 && !fun.has_self => {
+            name @ ("drop" | "forget") if module == "mem" && fun.home.is_own() && !fun.has_self => {
                 let q = callee(g, from);
                 if !is_arm(g, q, from, end) {
                     self.sures.push((q, GIVEN, self.ltl[gv as usize], (name == "forget") as i64, 0));
                 }
             }
-            "map" if fun.tr != 0 && fun.np >= 3 && module == "iterator" && g.tok(end + 1) == k::SEMI => {
+            "map" if !fun.home.is_own() && fun.np >= 3 && module == "iterator" && g.tok(end + 1) == k::SEMI => {
                 let q = begins(g, end);
                 if g.tok(q) != kw(s::LET) && g.tok(q) != kw(s::RETURN) && !assigns(g, q, end) {
                     self.sures.push((q, MAPPED, self.ltl[gv as usize + 1], 0, 0));
@@ -301,7 +301,7 @@ impl Fx<'_> {
         };
         let what = if fun.has_self {
             "method"
-        } else if fun.tr != 0 || fun.self_ty != NONE {
+        } else if !fun.home.is_own() || fun.self_ty != NONE {
             "associated function"
         } else {
             "function"

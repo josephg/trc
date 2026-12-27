@@ -139,17 +139,17 @@ fn behind_meta(text: &[u8], mut at: usize) -> usize {
     at
 }
 
-/// Does `a` or `b` of `for _ in a..b {` begin at `q`? The `{` belongs to neither then.
-fn is_looped_over(g: &G, q: u32) -> bool {
+/// Does `a` or `b` of `for _ in a..b {` or `if a == b {` begin at `q`? The `{` belongs to neither then.
+fn is_before_block(g: &G, q: u32) -> bool {
     let ends =
         |t: u32| t.kind() == k::KW || crate::mac::opens(t) || matches!(t.kind(), k::SEMI | k::RC | k::COMMA | k::EOF);
     let first = (q.saturating_sub(12)..q).rev().find(|p| ends(g.tok(*p)));
-    first.is_some_and(|p| g.tok(p) == kw(s::IN))
+    first.is_some_and(|p| [s::IN, s::IF, s::WHILE, s::MATCH].iter().any(|word| g.tok(p) == kw(*word)))
 }
 
 /// The token behind it.
 pub fn behind(g: &G, q: u32, extent: Extent, msg: &str) -> u32 {
-    if matches!(extent, Extent::Expr | Extent::Thing) && is_looped_over(g, q) {
+    if matches!(extent, Extent::Expr | Extent::Thing) && is_before_block(g, q) {
         return behind(g, q, Extent::Scrutinee, msg);
     }
     match extent {

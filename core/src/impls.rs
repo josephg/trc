@@ -366,11 +366,11 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
                     let track = declared.track;
                     let f = g.fns.at(di(x));
                     f.track |= track;
-                    (f.self_ty, f.igt, f.b0, f.nb, f.tr) = (ty, im.gt, b0, nb as u16, IMPLF | im.id);
+                    (f.self_ty, f.igt, f.b0, f.nb, f.home) = (ty, im.gt, b0, nb as u16, Home::Impl(im.id).into());
                 }
                 d::CONST => {
                     let c = g.consts.at(di(x));
-                    (c.self_ty, c.igt, c.b0, c.nb, c.tr, c.np) = (ty, im.gt, b0, nb, IMPLF | im.id, np);
+                    (c.self_ty, c.igt, c.b0, c.nb, c.home, c.np) = (ty, im.gt, b0, nb, Home::Impl(im.id).into(), np);
                 }
                 _ => {}
             }

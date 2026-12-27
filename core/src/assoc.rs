@@ -7,7 +7,7 @@ impl G {
     /// Is that a type of a trait like `Pointee`, which does not wait for impls?
     #[cold]
     pub fn metadata(&self, it: u32) -> bool {
-        self.innate(self.atys[it as usize].tr).is_some()
+        self.innate(self.trait_of(it)).is_some()
     }
     #[inline]
     /// The fn of trait `t` that has the `impl Trait` for which `x` stands; a type may also be called `r#impl`.
@@ -23,7 +23,7 @@ impl G {
         if x.hid == 0 || x.name == s::IMPL {
             return 0;
         }
-        let mut l = self.trargs(x.tr, &args).to_vec();
+        let mut l = self.trargs(self.trait_of(it), &args).to_vec();
         l.extend((0..x.np).map(|i| t::PARAM0 + np + i));
         self.subst(x.hid - 1, &l) + 1
     }
@@ -60,7 +60,7 @@ impl G {
             return Some(self.known(r - 1));
         }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        let (tr, whole) = (self.atys[it as usize].tr, args);
+        let (tr, whole) = (self.trait_of(it), args);
         let args = self.own_split(it, args).0;
         if DEPTH.get() > self.deep() {
             self.too_deep(tr, args);
@@ -161,14 +161,20 @@ impl G {
     /// stands for.
     pub fn defined(&self, it: u32) -> u32 {
         let x = &self.atys[it as usize];
-        if x.name == crate::lex::s::IMPL && x.tr & OPAQUE == 0 && x.hid != 0 {
+        if x.name == crate::lex::s::IMPL && !x.of.is_opaque() && x.hid != 0 {
             x.hid - 1
         } else {
             it
         }
     }
+    /// The trait of associated type `it`. Who may have an opaque type asks `AType::of`.
+    #[inline]
+    #[track_caller]
+    pub fn trait_of(&self, it: u32) -> u32 {
+        self.atys[it as usize].of.expect_trait()
+    }
     pub fn opaque(&self, it: u32) -> bool {
-        self.atys[it as usize].tr & OPAQUE != 0
+        self.atys[it as usize].of.is_opaque()
     }
     /// `t`, with opaque types replaced by what they are if this thread may know. All that is memoised while bodies were
     /// checked may have some.
@@ -225,7 +231,7 @@ impl G {
         if DEPTH.get() > 100 {
             fail(x.tok, "cannot resolve opaque type");
         }
-        let f = x.tr & !OPAQUE;
+        let f = x.of.as_fn().unwrap_or(NONE);
         // That of another crate is found when it is needed. Of this one all bodies have been checked, unless
         // `find_tail` asks while one is read: a body is always read as by one who does not know what is behind opaque
         // types.
@@ -320,7 +326,7 @@ impl G {
                 Tk::Proj(it, a) => {
                     walk(g, a, on, done);
                     let x = &g.atys[it as usize];
-                    if x.tr & OPAQUE == 0 || it < g.base.atys || done[(it - g.base.atys) as usize] {
+                    if !x.of.is_opaque() || it < g.base.atys || done[(it - g.base.atys) as usize] {
                         return;
                     }
                     if on.contains(&it) {
@@ -383,7 +389,7 @@ impl G {
         if *self.ready == 1 && self.hasj(args) {
             return self.intern(Tk::Proj(it, args));
         }
-        self.unmet(0, self.atys[it as usize].tr, self.own_split(it, args).0).raise()
+        self.unmet(0, self.trait_of(it), self.own_split(it, args).0).raise()
     }
     /// The arguments of the trait in those of associated type `it`, and its own if it has any (else `()`), see gat.rs.
     #[inline]
@@ -487,7 +493,7 @@ impl G {
             let (f, l) = self.pair(a);
             return self.called_with(f, l).map(|x| x.1);
         }
-        if a & LOCAL != 0 || !self.hasc(a) || self.unread(a) || self.flows(self.atys[it as usize].tr, a).is_none() {
+        if a & LOCAL != 0 || !self.hasc(a) || self.unread(a) || self.flows(self.trait_of(it), a).is_none() {
             return None;
         }
         self.try_proj(it, a)
@@ -518,7 +524,7 @@ impl G {
     /// The associated type `it` of `a` if that is an `impl Iterator<Item = u8>`, which says so.
     #[cold]
     fn opaque_says(&self, it: u32, a: Ty) -> Option<Ty> {
-        let me = self.trargs(self.atys[it as usize].tr, &a)[0];
+        let me = self.trargs(self.trait_of(it), &a)[0];
         let Tk::Proj(o, own) = self.tys[(me & BASE) as usize] else {
             return None;
         };
@@ -588,7 +594,7 @@ impl G {
         if self.opaque(it) {
             return None;
         }
-        let me = self.trargs(self.atys[it as usize].tr, &a)[0];
+        let me = self.trargs(self.trait_of(it), &a)[0];
         let (0, Tk::Proj(of, whole)) = (mods(me), self.tys[(me & BASE) as usize]) else {
             return None;
         };
@@ -597,7 +603,7 @@ impl G {
         }
         let x = &self.atys[of as usize];
         let (args, own) = self.own_split(of, whole);
-        let mut l = self.trargs(x.tr, &args).to_vec();
+        let mut l = self.trargs(self.trait_of(of), &args).to_vec();
         if own != t::UNIT {
             l.extend(self.tuple_of(own));
         }
@@ -634,7 +640,7 @@ impl G {
     }
     /// The last part of `type_by_impl`: `it` of `a` with the arguments `own`, by the impls.
     fn type_by_impl_of(&self, it: u32, a: Ty, own: Ty, env: &[Bound], depth: u32) -> Option<Ty> {
-        let tr = self.atys[it as usize].tr;
+        let tr = self.trait_of(it);
         // `<M::Data as Yokeable>::Output`
         let mut within = a;
         for _ in 0..16 {
@@ -728,7 +734,7 @@ impl G {
             }
         } else {
             let (a, own) = self.own_split(it, whole);
-            let mut l = self.trargs(x.tr, &a).to_vec();
+            let mut l = self.trargs(self.trait_of(it), &a).to_vec();
             if own != t::UNIT {
                 l.extend(self.tuple_of(own));
             }

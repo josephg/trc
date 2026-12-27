@@ -847,7 +847,7 @@ pub fn seen(g: &G) -> bool {
     g.atys.len() <= g.base.atys as usize
         || !(g.base.fns as usize..g.fns.len()).any(|f| {
             let x = &g.fns[f];
-            x.opaques != 0 && x.tr & IMPLF != 0 && g.timpls[(x.tr & !IMPLF) as usize].tr < g.base.traits
+            x.opaques != 0 && x.home.is_impl() && g.timpls[x.home.expect_impl() as usize].tr < g.base.traits
         })
 }
 
@@ -914,16 +914,16 @@ pub fn ask_own(g: &G, it: u32) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let x = g.atys[it as usize];
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
-    if g.hid_of(it) != 0 || it < g.base.atys && x.tr & !OPAQUE != fx::opaque::NOFN {
+    if g.hid_of(it) != 0 || it < g.base.atys && x.of.get() != Giver::Alias {
         return;
     }
-    if !*g.sigs && x.tr & !OPAQUE == fx::opaque::NOFN {
+    if !*g.sigs && x.of.get() == Giver::Alias {
         return;
     }
     let _none = pre::Reading::none();
     let gen = glob::GENERIC.replace(false);
-    let f = x.tr & !OPAQUE;
-    let r = if f != fx::opaque::NOFN {
+    let f = x.of.as_fn();
+    let r = if let Some(f) = f {
         // One that was made before: each new one takes room for expansions of macros.
         fx::with_kept(g, true, |fx| {
             let r = crate::layouts::apart(|| image::within(g, *g.root, || own_body(g, f, fx)));
@@ -948,7 +948,7 @@ pub fn ask_own(g: &G, it: u32) {
     if let Err(e) = r {
         std::panic::resume_unwind(Box::new(e));
     }
-    if f != fx::opaque::NOFN && g.hid_of(it) == 0 {
+    if f.is_some() && g.hid_of(it) == 0 {
         same_opaque(g, it);
     }
 }
@@ -960,7 +960,7 @@ fn same_opaque(g: &G, it: u32) {
     let tok = g.atys[it as usize].tok;
     let known = (g.base.atys as usize..g.atys.len())
         .map(|i| &g.atys[i])
-        .find(|x| x.tok == tok && x.tr & OPAQUE != 0 && x.hid != 0)
+        .find(|x| x.tok == tok && x.of.is_opaque() && x.hid != 0)
         .map(|x| (x.hid, x.end));
     if let Some((hid, end)) = known {
         g.set_end(it, end);

@@ -327,10 +327,10 @@ fn adopt(g: &G, i0: u32, t0: u32) {
         g.traits
             .set(i as usize, Trait { lang: 0, nf: 0, nc: 0, nt: 0, ns: 0, na: 0, nb: 0, state: 2, ..t });
         for f in t.f0..t.f0 + t.nf {
-            g.fns.at(f as usize).tr -= i - to;
+            g.fns.at(f as usize).home = Home::Trait(to).into();
         }
         for a in t.t0..t.t0 + t.nt {
-            g.atys.at(a as usize).tr = to;
+            g.atys.at(a as usize).of = Giver::Trait(to).into();
         }
         g.names.get_mut().reserve(t.nf as usize + t.nt as usize);
         // `Output` has a fixed number too.
@@ -386,14 +386,14 @@ impl Placed<'_> {
     fn module(&self, m: u32) -> u32 {
         self.mods.get(self.g, m, 0)
     }
-    /// What an item of trait `tr` - 1 of the piece has from that, if not 0: the trait + 1, the type `Self`, the list
-    /// of parameters and their number. Items of a trait have its parameters, `Self` first.
-    fn of_trait(&self, tr: u32) -> (u32, Ty, u32, u32) {
+    /// What an item of trait `tr` - 1 of the piece has from that, if not 0: the trait, the type `Self`, the list of
+    /// parameters and their number. Items of a trait have its parameters, `Self` first.
+    fn of_trait(&self, tr: u32) -> (HomeBits, Ty, u32, u32) {
         if tr == 0 {
-            (0, NONE, 0, 0)
+            (HomeBits::OWN, NONE, 0, 0)
         } else {
             let t = &self.p.traits[tr as usize - 1];
-            (tr + self.b.traits, t::PARAM0, t.gt, t.np)
+            (Home::Trait(tr - 1 + self.b.traits).into(), t::PARAM0, t.gt, t.np)
         }
     }
     fn fns(&self) {
@@ -402,9 +402,9 @@ impl Placed<'_> {
         let mut declared = (0, 0);
         for (i, x) in p.fns.iter().enumerate() {
             let c = x.tr & CDEF != 0;
-            let (tr, self_ty, igt, _) =
+            let (home, self_ty, igt, _) =
                 self.of_trait(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF | WIN));
-            let cabi = c || tr == 0 && x.body == 0 && x.tr & RUST == 0;
+            let cabi = c || home.is_own() && x.body == 0 && x.tr & RUST == 0;
             let abi = if cabi { g.fn_abi(x.sig, x.body, declared) } else { 0 };
             if cabi && x.body == 0 {
                 declared = (x.sig, abi);
@@ -416,7 +416,7 @@ impl Placed<'_> {
                 item_attr(g, word, n).is_some()
             };
             let new = staged && x.sig != 0 && (!has("stable") || has("rustc_const_unstable"));
-            if feat && tr != 0 {
+            if feat && !home.is_own() {
                 fail(
                     crate::attr::attr_of(g, x.sig - 1, "target_feature"),
                     "cannot be applied to safe trait method: `#[target_feature(..)]`",
@@ -460,7 +460,7 @@ impl Placed<'_> {
                     import: 0,
                     igt,
                     gt: x.gt,
-                    tr,
+                    home,
                     b0: 0,
                     nb: 0,
                     nig: 0,
@@ -501,7 +501,7 @@ impl Placed<'_> {
     fn consts(&self) {
         let Placed { g, p, b, .. } = *self;
         for (i, x) in p.consts.iter().enumerate() {
-            let (tr, self_ty, igt, np) = self.of_trait(x.tr);
+            let (home, self_ty, igt, np) = self.of_trait(x.tr);
             g.consts.set(
                 b.consts as usize + i,
                 Konst {
@@ -519,7 +519,7 @@ impl Placed<'_> {
                     scalar: false,
                     holds: 0,
                     igt,
-                    tr,
+                    home,
                     np,
                     b0: 0,
                     nb: 0,
@@ -575,7 +575,7 @@ impl Placed<'_> {
             );
         }
         for (i, x) in p.atys.iter().enumerate() {
-            g.atys.set(b.atys as usize + i, AType { tr: x.tr + b.traits, ..*x });
+            g.atys.set(b.atys as usize + i, AType { of: b.giver(x.of), ..*x });
         }
         for (i, x) in p.titems.iter().enumerate() {
             let (def, tr) = (b.item(x.def) + if dk(x.def) == d::ATYPE { b.atys } else { 0 }, x.tr + b.traits);
@@ -718,6 +718,10 @@ impl Base {
     }
     /// The final number of a definition in a list of associated items; those of types are tokens.
     #[inline]
+    /// Whose an associated type is: a chunk knows only those of its own traits.
+    fn giver(&self, x: GiverBits) -> GiverBits {
+        x.as_trait().map_or(x, |tr| Giver::Trait(tr + self.traits).into())
+    }
     fn item(&self, x: Def) -> Def {
         x + match dk(x) {
             d::FN => self.fns,

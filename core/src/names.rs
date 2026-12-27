@@ -360,8 +360,8 @@ impl G {
                 self.long(self.subst(t, a), &Life::default())
             }
         };
-        if x.tr != 0 && x.tr & IMPLF == 0 {
-            let t = &self.traits[x.tr as usize - 1];
+        if x.home.as_trait().is_some() {
+            let t = &self.traits[x.home.expect_trait() as usize];
             let p = self.item_path(t.module, t.tok, t.name);
             return if a.is_empty() {
                 format!("{p}::{n}")
@@ -369,8 +369,8 @@ impl G {
                 format!("<{} as {p}{}>::{n}{}", self.long(a[0], &Life::default()), show(&a[1..]), show(b))
             };
         }
-        if x.tr != 0 {
-            let i = &self.timpls[(x.tr & !IMPLF) as usize];
+        if !x.home.is_own() {
+            let i = &self.timpls[x.home.expect_impl() as usize];
             let t = &self.traits[i.tr as usize];
             return format!("<{} as {}>::{n}{}", of(x.self_ty), self.item_path(t.module, t.tok, t.name), show(b));
         }

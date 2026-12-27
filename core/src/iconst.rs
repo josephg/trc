@@ -1453,7 +1453,7 @@ impl Fx<'_> {
             holds: 0,
             import: 0,
             igt: 0,
-            tr: 0,
+            home: HomeBits::OWN,
             np,
             b0: 0,
             nb: 0,

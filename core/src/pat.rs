@@ -1708,12 +1708,11 @@ impl Fx<'_> {
         }
         if !self.conc(a) {
             // From an impl for all types it may still be the same for each.
-            let tr = g.consts[c].tr;
-            let open = tr != 0 && tr & IMPLF == 0 && {
+            let open = g.consts[c].home.as_trait().is_none_or(|tr| {
                 let me = g.tuple_of(a)[0];
-                !self.env.iter().any(|b| b.tr == tr - 1 && self.trself(b.tr, b.args) == me)
-            };
-            if let (true, Some(i)) = (open || tr == 0 || tr & IMPLF != 0, crate::ceval::for_all(g, c as u32, a)) {
+                !self.env.iter().any(|b| b.tr == tr && self.trself(b.tr, b.args) == me)
+            });
+            if let (true, Some(i)) = (open, crate::ceval::for_all(g, c as u32, a)) {
                 let x = &g.kinsts[i as usize];
                 return (
                     ty,

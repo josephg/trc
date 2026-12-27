@@ -1129,6 +1129,7 @@ fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'stat
     }
     // What opaque types are is forgotten: these bodies are read again.
     *g.reading.lock().unwrap() = Default::default();
+    g.lint.forget_bodies();
     g.lates.lock().unwrap().clear();
     lib
 }
@@ -1528,7 +1529,7 @@ fn builtin(g: &G) {
         d::ATYPE,
         g.atys.push(AType {
             name: lex::s::OUTPUT,
-            tr: FNONCE,
+            of: Giver::Trait(FNONCE).into(),
             tok: 0,
             b0: 0,
             nb: 0,
@@ -1558,7 +1559,7 @@ fn builtin(g: &G) {
             import: 0,
             igt: 0,
             gt: 0,
-            tr: CLONE + 1,
+            home: Home::Trait(CLONE).into(),
             b0: 0,
             nb: 0,
             nig: 1,
@@ -1589,19 +1590,26 @@ fn builtin(g: &G) {
     );
     g.names.set(TROWN | CLONE, lex::s::FCLONE, 1, x);
     for _ in FCALL..FDROP {
-        g.fns
-            .push(Func { name: 0, tr: FN + 1, nparams: 0, np: 1, sized: false, ..g.fns[FCLONE as usize] });
+        g.fns.push(Func {
+            name: 0,
+            home: Home::Trait(FN).into(),
+            nparams: 0,
+            np: 1,
+            sized: false,
+            ..g.fns[FCLONE as usize]
+        });
     }
     g.fns.push(Func {
         name: lex::s::FDROP,
-        tr: DROP + 1,
+        home: Home::Trait(DROP).into(),
         params: g.tylist.push(t::PARAM0 | MUTREF << 24),
         ret: t::UNIT,
         ..g.fns[FCLONE as usize]
     });
     g.names.set(TROWN | DROP, lex::s::FDROP, 1, mkdef(d::FN, FDROP));
     for _ in FMOVED..NBF {
-        g.fns.push(Func { name: 0, tr: 0, nparams: 0, ..g.fns[FCLONE as usize] });
+        g.fns
+            .push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE as usize] });
     }
     g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, name: lex::s::FCLONE, n: 0 }));
 }
