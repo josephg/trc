@@ -88,6 +88,9 @@ def report(file):
         places[re.sub(r"^panicked at ", "", crash)[:200]].append(command)
     for place, commands in sorted(places.items(), key=lambda x: -len(x[1])):
         print(f"{len(commands):5}  {place}\n       {commands[0][:400]}")
+        sources = {next((w for w in command.split() if w.endswith(".rs")), command[:100]) for command in commands}
+        if len(sources) > 1:
+            print("       in", ", ".join(sorted(sources)[:20]))
     return sum(len(x) for x in places.values())
 
 
