@@ -7470,8 +7470,10 @@ impl<'g> Fx<'g> {
                     fx.demand_supers(b.tr, args, im.tok);
                 });
             }
-            if x.np != 0 {
-                self.nz(g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize] - 1);
+            // 0: the impl does not give it, or it is wrong there, which is told.
+            let given = g.iitems[(im.items + t.nf + t.nc + it - t.t0) as usize];
+            if x.np != 0 && given != 0 {
+                self.nz(given - 1);
             }
             self.cut_env(e);
             self.seenp.truncate(s);
@@ -14550,7 +14552,8 @@ impl<'g> Fx<'g> {
             self.note_taken(f, skip, gv);
         }
         let ns = std::mem::replace(&mut self.nostruct, false);
-        self.counted = (self.p, fun.nparams - skip | (fun.vari as u32) << 31);
+        // One whose signature is wrong has no parameters, not even the `self` that is left out here.
+        self.counted = (self.p, fun.nparams.saturating_sub(skip) | (fun.vari as u32) << 31);
         let gt = |t: u32| matches!(t, k::GT | k::SHR);
         let said = if self.tl_on
             && (gt(g.tok(self.p - 1))

@@ -2,7 +2,7 @@
 """precompiled.py [--target T] [-j N] COMPILER FILE.. [-- FLAG..]: compiles every program twice, with the code of the library that is in its image and without
 (--no-precompiled), and compares the bytes; and that with it one thread makes the same as eight. A program that is wrong must be so both ways, with the same message.
 A compiler that ends by a signal, with another code than 0 and 1 or not at all is a failure, also if it does so every time.
-A test may be a directory with a main.rs, and may say `// flags: ..`, or `// other bytes without images: REASON`. Design: docs/design/precompiled.md."""
+A test may be a directory with a main.rs, and may say `// flags: ..`, `// edition: ..`, or `// other bytes without images: REASON`. Design: docs/design/precompiled.md."""
 import os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
@@ -20,6 +20,8 @@ def one(f):
     text = open(src, errors='replace').read()
     m = re.search(r'^// flags: (.*)', text, re.M)
     flags = (m[1].split() if m else []) + extra
+    edition = re.search(r'^// edition: *(\d+)', text, re.M)
+    if edition: flags += ['--edition', edition[1]]
     out, res = os.path.join(tmp.name, re.sub(r'\W', '_', f)), []
     ways = [['-j8'], ['--no-precompiled', '-j8'], ['-j1']]
     # Lines within macros of the library only its image knows exactly: they are left out of the first comparison.
