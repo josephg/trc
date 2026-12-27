@@ -665,7 +665,7 @@ impl Maker<'_, '_> {
         !l.is_empty() || self.has_opaque(t)
     }
     fn has_opaque(&self, t: Ty) -> bool {
-        matches!(self.g.tys[t.base()], Tk::Proj(it, _) if self.g.is_hidden(it))
+        matches!(self.g.kind(t), Tk::Proj(it, _) if self.g.is_hidden(it))
             || self.g.opened(t).parts.into_iter().any(|t| self.has_opaque(t))
     }
     /// The value at `n`, behind a pointer, is copied, or that copy is used: only the lifetimes in it matter from then

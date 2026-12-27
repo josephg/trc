@@ -65,7 +65,7 @@ impl Fx<'_> {
     }
     fn read_const(&mut self, c: ConstId) -> Option<Sig> {
         let g = self.g;
-        let k = g.consts[c];
+        let k = g.consts[c].clone();
         if k.tok == 0 || g.tok(k.tok) != k::COLON {
             return None;
         }
@@ -147,7 +147,7 @@ impl Maker<'_, '_> {
     /// What a use of a constant asks for, and which lifetimes its value has.
     pub(super) fn constant(&mut self, s: &mut Lives, here: &Sig, i: u32, tk: u32) {
         let u = self.fx.tl.named[i as usize];
-        let k = self.g.consts[u.c];
+        let k = self.g.consts[u.c].clone();
         let whole = if k.np == 0 { Ty::NONE } else { self.full(u.args) };
         if k.np != 0 && whole == Ty::NONE {
             return s.lose([Ty::NONE; 2]);

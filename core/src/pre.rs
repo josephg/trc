@@ -11,7 +11,7 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{
-    atomic::{AtomicPtr, AtomicU32, Ordering::*},
+    atomic::{AtomicU32, Ordering::*},
     Mutex,
 };
 
@@ -310,12 +310,7 @@ impl G {
                 return x;
             }
         }
-        let p = unsafe { AtomicPtr::from_ptr(self.objs.spot(i) as *mut *mut Obj) }.load(Acquire);
-        if p.is_null() {
-            self.old_ob(i)
-        } else {
-            unsafe { &*p }
-        }
+        self.objs.row(i).get().unwrap_or_else(|| self.old_ob(i))
     }
     #[cold]
     #[inline(never)]
@@ -324,7 +319,7 @@ impl G {
         fn part<T>(l: &'static [T], x: (u32, u32)) -> Vec<T> {
             lent(&l[x.0 as usize..(x.0 + x.1) as usize])
         }
-        let n = Box::into_raw(Box::new(Obj {
+        let new = Box::leak(Box::new(Obj {
             bytes: part(o.bytes, h.bytes),
             relocs: part(o.relocs, h.relocs),
             unset: part(o.unset, h.unset),
@@ -334,15 +329,7 @@ impl G {
             own: (h.own != NONE).then(|| ConstId::at(h.own)),
             val: h.flags & 4 != 0,
         }));
-        match unsafe { AtomicPtr::from_ptr(self.objs.spot(i) as *mut *mut Obj) }.compare_exchange(
-            std::ptr::null_mut(),
-            n,
-            AcqRel,
-            Acquire,
-        ) {
-            Ok(_) => unsafe { &*n },
-            Err(p) => unsafe { &*p },
-        }
+        self.objs.row(i).get_or_set(new)
     }
     fn old_head(&self, i: usize) -> (&Part, &Head) {
         let p = self.old.parts.iter().rfind(|p| p.from[0] as usize <= i).unwrap();
@@ -355,7 +342,7 @@ impl G {
     /// Object with a key of its own.
     pub fn new_obj(&self, o: Obj) -> u32 {
         let _g = self.objlock.lock().unwrap();
-        self.objs.push(Box::into_raw(Box::new(o)))
+        self.objs.push(ToldRef::new(Some(Box::leak(Box::new(o)))))
     }
     pub fn obj(&self, o: Obj) -> u32 {
         if READ.get().0 == 0 {
@@ -390,7 +377,7 @@ impl G {
     }
     pub fn new_clo(&self, c: Clo) -> CloId {
         if READ.get().0 == 0 {
-            return self.clos.extend(&[c]);
+            return self.clos.add(c);
         }
         let k = loop {
             let k = next(CLO);
@@ -403,7 +390,7 @@ impl G {
             }
             return i;
         };
-        let i = self.clos.extend(&[c]);
+        let i = self.clos.add(c);
         if self.old.making {
             self.old.made.lock().unwrap().insert(k, i.bits());
         }
@@ -413,7 +400,7 @@ impl G {
     /// values.
     pub fn new_const(&self, c: Konst) -> ConstId {
         if READ.get().0 == 0 || c.np == 0 {
-            return self.consts.extend(&[c]);
+            return self.consts.add(c);
         }
         let k = next(CON);
         if let Some(i) = self.made(k).or_else(|| self.made_now(k)) {
@@ -421,11 +408,11 @@ impl G {
             let x = self.consts.at(i);
             // Each of the ways to read a body has numbers of its own, and nobody reads one twice the same way, but
             // where the first time did not end.
-            debug_assert!(x.state != ValueIs::Known, "a constant that others may use is written again");
+            debug_assert!(x.state.get() != ValueIs::Known, "a constant that others may use is written again");
             *x = c;
             return i;
         }
-        let i = self.consts.extend(&[c]);
+        let i = self.consts.add(c);
         if self.old.making {
             self.old.made.lock().unwrap().insert(k, i.bits());
         }
@@ -446,7 +433,7 @@ impl G {
             } else {
                 i
             };
-            o < self.base.insts && self.insts[o as usize].depth & STRICT == 0 || odd
+            o < self.base.insts && self.inst(o as usize).depth & STRICT == 0 || odd
         });
     }
     /// The fn that instance `f` is of, or that its closure is in.
@@ -470,14 +457,14 @@ impl G {
     #[cold]
     #[inline(never)]
     fn odd_inst(&self, i: u32) -> bool {
-        self.is_odd(self.insts[i as usize].f) == Some(true) || self.old.second.lock().unwrap().1.contains(&i)
+        self.is_odd(self.inst(i as usize).f) == Some(true) || self.old.second.lock().unwrap().1.contains(&i)
     }
     /// In place of `i`, the one that code of such a crate calls. What the image has is without the checks, or there
     /// twice.
     #[cold]
     #[inline(never)]
     pub fn odd_one(&self, i: u32, depth: u32) -> u32 {
-        let x = self.insts[i as usize];
+        let x = self.inst(i as usize);
         if self.ub && i < self.base.insts
             || !self
                 .fn_behind(x.f)
@@ -517,7 +504,7 @@ impl G {
     fn doubles(&self, from: usize, have: std::ops::Range<usize>, asks: &mut Vec<bool>, relocs: &[Reloc]) {
         let n = self.insts.len();
         let on = |i: usize| {
-            let x = &self.insts[i];
+            let x = self.inst(i);
             x.f >= NBF.into()
                 && if x.f.is_closure() {
                     x.args != t::UNIT && !self.tuple_of(x.args).is_empty()
@@ -569,14 +556,14 @@ impl G {
         }
     }
     fn other_of(&self, i: usize, k: u32) {
-        let x = self.insts[i];
+        let x = self.inst(i);
         let j = self.push_inst(x.f, x.args, 0);
         self.old.made.lock().unwrap().insert([k, i as u32, 0, 0], j);
     }
     /// Can the program not use the code of instance `i` of the image?
     #[inline]
     pub fn unfit(&self, i: u32) -> bool {
-        self.insts[i as usize].depth & self.old.mask.load(Relaxed) != 0
+        self.inst(i as usize).depth & self.old.mask.load(Relaxed) != 0
     }
     /// In place of instance `i` of the image, whose code cannot be used: one that is compiled here.
     #[cold]
@@ -589,7 +576,7 @@ impl G {
                 j
             };
         }
-        let x = self.insts[i as usize];
+        let x = self.inst(i as usize);
         // What alloc declares stays itself, but may have another body now.
         let mut l = self.old.again.lock().unwrap();
         if let Some(j) = l.0.get(&i) {
@@ -603,7 +590,7 @@ impl G {
         j
     }
     pub fn again_of(&self, i: u32) -> Option<u32> {
-        if !self.symbols && self.insts[i as usize].depth & NAMES != 0 {
+        if !self.symbols && self.inst(i as usize).depth & NAMES != 0 {
             return self.made([MUTE, i, 0, 0]);
         }
         if !self.old.some.load(Acquire) {
@@ -625,7 +612,7 @@ impl G {
                         .unwrap()
                         .1
                         .get(&i)
-                        .is_some_and(|o| self.galloc.load(Relaxed) == 0 || self.insts[*o as usize].depth & GALLOC == 0))
+                        .is_some_and(|o| self.galloc.load(Relaxed) == 0 || self.inst(*o as usize).depth & GALLOC == 0))
     }
     /// The code `target` as the image names it.
     pub fn as_named(&self, target: CodeRef) -> CodeRef {
@@ -644,9 +631,9 @@ impl G {
     /// short: it has less taken in. So may one without messages.
     pub fn noted(&self, f: CallableBits, args: Ty) -> u32 {
         self.peek(f, args).filter(|i| *i < self.base.insts).map_or(0, |i| {
-            let d = self.insts[i as usize].depth;
+            let d = self.inst(i as usize).depth;
             if d & (LAX | STRICT) != 0 {
-                self.insts[self.twin(i) as usize].depth
+                self.inst(self.twin(i) as usize).depth
             } else {
                 d
             }
@@ -668,7 +655,7 @@ impl G {
         }
         let k = crate::ir::Ir::unpack(&p.ir[at as usize..], self.lines.then(|| list(p.raw.lines[0])));
         // The value of a constant is always checked.
-        if kind != CONSTIR && k.lib & DEPENDS != 0 && mask & CHECKS != 0 {
+        if kind != CONSTIR && k.lib & DEPENDS != 0 && (mask & CHECKS != 0 || crate::project::other_checks()) {
             return None;
         }
         // Two threads may do the same: either will do.
@@ -698,7 +685,7 @@ impl G {
         }
         let n = crate::ir::Ir::flat_of(&p.ir[at..]);
         let k = crate::ir::Ir::unpack(&p.ir[at - n..], self.lines.then(|| list(p.raw.lines[0])));
-        if k.lib & DEPENDS != 0 && mask & CHECKS != 0 {
+        if k.lib & DEPENDS != 0 && (mask & CHECKS != 0 || crate::project::other_checks()) {
             return None;
         }
         Some((n != 0).then(|| self.stays(k)))
@@ -957,7 +944,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
     crate::subt("instances");
     errs.extend(more);
     if crate::inside() && g.ub {
-        let mut asks: Vec<bool> = (0..i0).map(|i| g.insts[i].depth & LAX != 0).collect();
+        let mut asks: Vec<bool> = (0..i0).map(|i| g.inst(i).depth & LAX != 0).collect();
         let (mut from, mut have, mut strict) = (i0, 0..0, vec![]);
         loop {
             let n = g.insts.len();
@@ -1023,7 +1010,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
             if i < nf {
                 g.body(FnId::at(from[1] + i as u32))
             } else if i < nf + nc {
-                g.clos[CloId::at(from[2]).nth((i - nf) as u32)].kept
+                g.clos[CloId::at(from[2]).nth((i - nf) as u32)].kept.get()
             } else {
                 second(i - nf - nc)
             }
@@ -1077,8 +1064,8 @@ pub fn make<C: crate::cg::Gen + 'static>(
         fns.extend((0..nf).map(|i| one(kept(i), i)));
         clos.extend((0..nc).map(|i| one(kept(nf + i), nf + i)));
         consts.extend((from[3] as usize..g.consts.len()).map(|c| ConstId::at(c as u32)).map(|c| {
-            if g.consts[c].state == ValueIs::Known && g.consts[c].np != 0 {
-                one(g.kbodies.raw_get(c), usize::MAX)
+            if g.consts[c].state.get() == ValueIs::Known && g.consts[c].np != 0 {
+                one(g.kbodies.row(c).get(), usize::MAX)
             } else {
                 0
             }
@@ -1108,13 +1095,15 @@ pub fn make<C: crate::cg::Gen + 'static>(
             .is_some_and(|x| matches!(x.code.get(), FnCode::Alloc(_)))
     };
     for i in i0..n {
-        let x = g.insts.at(i);
-        x.depth = ALL | g.pbatch[i].has_failed() as u32 * FAILED | galloc(x.f) as u32 * GALLOC;
+        let x = &g.insts[i];
+        x.depth
+            .set(ALL | g.pbatch[i].has_failed() as u32 * FAILED | galloc(x.f.get()) as u32 * GALLOC);
         let b = g.pbatch.at(i);
         (b.first_fn, b.end_fn) = (FnId::at(0), FnId::at(0));
     }
     for (i, f) in g.old.notes.lock().unwrap().iter() {
-        g.insts.at(*i as usize).depth |= f;
+        let noted = &g.insts[*i as usize].depth;
+        noted.set(noted.get() | f);
     }
     let (parts, rec, files) = c.sites().raw();
     let (sigs, isigs) = c.raw_sigs();

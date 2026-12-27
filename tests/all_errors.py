@@ -32,13 +32,14 @@ OTHER_JSON = {
     "methods_and_bounds.rs",
 }
 sys.path.insert(0, str(HERE.parent / "tools"))
+import borrowcheck  # noqa: E402
 import json_messages  # noqa: E402
 import messages  # noqa: E402
 import rustversion  # noqa: E402
 
 
-# DERUST_BORROWCK=no tests all else: what tests/needs_borrowck.txt names has errors that only the borrow checker tells.
-WITHOUT = set((HERE / "needs_borrowck.txt").read_text().splitlines()) if os.environ.get("DERUST_BORROWCK") == "no" else set()
+# Where the borrow checker is off: what tests/needs_borrowck.txt names has errors that only it tells.
+WITHOUT = set() if borrowcheck.ON else set((HERE / "needs_borrowck.txt").read_text().splitlines())
 
 
 def said(command, source, directory):

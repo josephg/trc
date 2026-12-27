@@ -37,6 +37,52 @@ PROJECTS = {
             for i in range(1, 9)
         ),
     ],
+    # A fn with the ABI of Rust that is declared in one place and defined in another: each call of it led nowhere if both were in the program.
+    "declared": [
+        (
+            "asks",
+            "lib",
+            [],
+            'extern "Rust" { fn answer(x: u64) -> u64; fn turned(x: (u64, u64, u64), s: &str) -> (u64, u64, u64); }\n'
+            'pub fn ask() -> String { unsafe { format!("{} {:?}", answer(1), turned((1, 2, 3), "abc")) } }',
+            None,
+        ),
+        *(
+            (
+                f"d{i}",
+                "bin",
+                ["asks"],
+                f"#[no_mangle] fn answer(x: u64) -> u64 {{ x + {i} }}\n#[no_mangle] fn turned(x: (u64, u64, u64), s: &str) -> (u64, u64, u64) {{ (x.2, x.1 + s.len() as u64, x.0) }}\n"
+                'mod own { extern "Rust" { pub fn answer(x: u64) -> u64; pub fn turned(x: (u64, u64, u64), s: &str) -> (u64, u64, u64); } }\n'
+                'fn main() { println!("{} {} {:?}", asks::ask(), unsafe { own::answer(5) }, unsafe { own::turned((4, 5, 6), "") }); }',
+                f"{i + 1} (3, 5, 1) {i + 5} (6, 5, 4)",
+            )
+            for i in range(2)
+        ),
+    ],
+    # What the library does with too large numbers is for each program to say, also where it asks for that itself, as `pow`.
+    "overflow": [
+        (
+            f"o{i}",
+            "bin",
+            [],
+            'fn main() { let x = std::hint::black_box(200u8); let r = std::panic::catch_unwind(|| (x.pow(3), [x, 100].iter().sum::<u8>())); println!("{:?}", r.ok()); }',
+            ["None", "Some((0, 44))"][i % 2],
+            ["-C", f"overflow-checks={'off' if i % 2 else 'on'}"],
+        )
+        for i in range(4)
+    ],
+    # The only impl of a trait is for all types: a constant from it can be a pattern. The impls of a library were counted twice.
+    "only_impl": [
+        (
+            "tag",
+            "lib",
+            [],
+            "pub trait Tag { const TAG: usize; }\nimpl<T> Tag for T { const TAG: usize = 10; }\npub fn tagged<T>(a: usize) -> bool { matches!(a, <T as Tag>::TAG) }",
+            None,
+        ),
+        ("asks_tag", "bin", ["tag"], 'fn main() { println!("{} {}", tag::tagged::<u8>(10), tag::tagged::<u8>(1)); }', "true false"),
+    ],
     # Many crates at once enter items and impls in the same lists, and ask for them.
     "lists": [
         ("base", "lib", [], "pub trait Shown { fn shown(&self) -> u32; fn len(&self) -> u32 { self.shown() } }", None),

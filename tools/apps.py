@@ -61,7 +61,7 @@ os.environ.update(CARGO_HOME=f"{APPS}/cargo", DERUST_CACHE=f"{APPS}/std")
 import cratetests  # reads both
 import oneprocess
 
-LIST = f"{ROOT}/tests/apps.txt"
+LIST = os.environ.get("APPS_LIST", f"{ROOT}/tests/apps.txt")  # another one: a set that whoever works on the compiler has not seen
 TABLE = f"{ROOT}/tests/apps-results.tsv"
 HEAD = "# Programs and libraries that tools/apps.py builds: see there.\n"
 BUSY = os.path.expanduser("~/src/derust/busy")
@@ -270,11 +270,11 @@ class Built(cratetests.Project):
         """Also tells what is at work, for who looks at the job on the page of the queue."""
         side = "engine" if isinstance(self, Engine) else "rustc" if self.compiler == "rustc" else "derust"
         print(f"{time.strftime('%H:%M:%S')} {side}: {what} {name}", flush=True)
-        started = time.time()
+        started = cratetests.clock()
         try:
             yield
         finally:
-            self.time[what] += time.time() - started
+            self.time[what] += cratetests.clock() - started
 
     def outside(self):
         """The environment of cargo in the sandbox."""
@@ -313,7 +313,7 @@ class Built(cratetests.Project):
         watch = Watch(self.crate, cargo.pid)
         watch.start()
         try:
-            out, said = cargo.communicate(timeout=limit)
+            out, said = cratetests.communicate(cargo, limit)
         except subprocess.TimeoutExpired:
             note_what_runs(cargo.pid, f"{APPS}/hangs.txt")
             pid = busiest(cargo.pid)
@@ -403,8 +403,7 @@ class Built(cratetests.Project):
         environment = {"PATH": f"{folder}:{folder}/examples:/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch, "LANG": "C.UTF-8", "TERM": "dumb"}
         try:
             with self.timed("commands", command):
-                done = subprocess.run(cratetests.sandboxed(["bash", "-c", command], self.directory), capture_output=True, text=True, errors="replace",
-                                      cwd=self.sources, env=environment, timeout=cratetests.RUN_SECONDS, stdin=subprocess.DEVNULL, preexec_fn=cratetests.limits)
+                done = cratetests.run_limited(cratetests.sandboxed(["bash", "-c", command], self.directory), cratetests.RUN_SECONDS, cwd=self.sources, env=environment, preexec_fn=cratetests.limits)
         except subprocess.TimeoutExpired:
             return "no end", "", ""
         return done.returncode, done.stdout, done.stderr[-1500:]
@@ -913,7 +912,7 @@ def stop(sig, _):
 def job(args, todo, tell):
     """One job of the queue, in the line like all others: who jumps it again and again keeps out those that cannot (28 December 2026). Calls `tell` for each program that is done, and returns their number."""
     command = [sys.executable, os.path.abspath(__file__), "some", args.compiler, todo, args.key, *options(args)]
-    environment = {**os.environ, "CORES": JOBS, ASKED: str(time.time())}
+    environment = {**os.environ, "CORES": JOBS, "LATER": "1", "TURN_YIELDS": "1", ASKED: str(time.time())}
     at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment,
                                preexec_fn=end_with_parent if sys.platform == "linux" else None)
     jobs.add(at_work)

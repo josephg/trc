@@ -89,6 +89,11 @@ impl G {
     pub fn lines_wanted(&self) -> bool {
         self.lines || self.loud
     }
+    /// What the crates have left that this one stands on. It is not among them itself, although `sees` has it: after
+    /// its signatures it has left something, too, and its bodies are checked later.
+    pub fn left_below(&self) -> impl Iterator<Item = &'static Left> + '_ {
+        self.sees.list.iter().filter(|c| **c != self.win.no).filter_map(|c| left(*c))
+    }
     /// What the crate has left that has the token at `q`, if it is another one of this project.
     #[inline]
     pub fn left_by(&self, q: u32) -> Option<&'static Left> {
@@ -343,7 +348,7 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.paths = old.mac.paths.shared();
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
-    same! { impl_links item_links tys tylist natures lay found offs lxi lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
+    same! { impl_links item_links tys tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
     arena objcode }
     macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
     one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
@@ -470,11 +475,11 @@ pub fn finish(g: &'static G, id: u64) {
         declared: g.own_declared(),
         aliases: g.own_traits().filter(|t| g.traits[*t].is_alias()).collect(),
         long: crate::life::long_names(g, true),
-        foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, e)).collect(),
+        foreign: g.names.new_ones().filter_map(|e| crate::order::foreign(g, &e)).collect(),
         by_trait: shared::by_trait(g, g.base.timpls.row(), g.timpls.len()),
         flags: flags(g),
     };
-    shared::publish_names(no, g.names.memory());
+    shared::publish_names(no, g.names.own());
     begun(g);
     let _ = LEFT[no as usize].set(l);
 }
@@ -1272,6 +1277,12 @@ impl Project {
     }
 }
 
+/// Does a program of the project have other checks for overflow and the like than the image of the library? All
+/// programs share what is read of its bodies, so none may be one that the image has for its own checks.
+static OTHER_CHECKS: AtomicBool = AtomicBool::new(false);
+pub fn other_checks() -> bool {
+    OTHER_CHECKS.load(Relaxed)
+}
 /// Reads the library and divides the tables.
 fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     // What parts of the library anybody names is below all crates.
@@ -1305,6 +1316,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     let (on, std, _) = drive::stand(&blank)?;
     let on = on.ok_or("a project needs the library")?;
     ON.store(true, Relaxed);
+    let other = |c: &Call| c.kind == Kind::Program && crate::compile::has_other_checks(&c.o, on.bare());
+    OTHER_CHECKS.store(all.iter().any(other), Relaxed);
     let ground = opts::Opts {
         input: "<ground>".into(),
         name: "<ground>".into(),

@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 4640, 'tests': 1846, 'wasm': 1827}
+COUNTS = {'rejects': 4652, 'tests': 1854, 'wasm': 1835}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -291,6 +291,7 @@ class Steps:
         self.add("slow-constants", f"python3 tests/slow_constants.py {self.compiler}")
         self.add("many-crates", f"python3 tests/many_crates.py {self.compiler}")
         self.add("makers", f"python3 tests/makers.py {self.compiler}")
+        self.add("both-ways", f"python3 tests/both_ways.py {self.compiler}")
 
     def libraries(self):
         """Programs of several crates, and every test once more as a library with a program on top."""

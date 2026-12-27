@@ -10,6 +10,8 @@ and with -C borrowck=full, which takes none of them, and the errors are compared
 import collections, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
+import borrowcheck
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -35,6 +37,7 @@ def flags(path):
 
 
 def main():
+    borrowcheck.or_not_run()
     args = sys.argv[1:]
     jobs = int(args.pop(args.index("-j") + 1)) if "-j" in args else 4
     args = [a for a in args if a != "-j"]

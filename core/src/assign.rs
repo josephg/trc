@@ -236,7 +236,7 @@ impl Fx<'_> {
                     let t = if l.is_empty() {
                         t::UNIT
                     } else {
-                        self.newlt(Lt::Tuple(s, l.len() as u32))
+                        self.newlt(Lt::Tuple(Elems::own(s, l.len() as u32)))
                     };
                     self.unify(e.ty(), t);
                 }
@@ -248,7 +248,7 @@ impl Fx<'_> {
                 self.learn(e.ty());
                 let e = e.typed(self.sh(e.ty()));
                 let (n, known) = match self.lk_any(e.ty()) {
-                    Lt::Tuple(_, n) if t.kind() == k::LP => (n, true),
+                    Lt::Tuple(l) if t.kind() == k::LP => (l.len(), true),
                     Lt::Array(_, n) if t.kind() == k::LB => {
                         (self.known_len(n, l.len() as u32, rest.is_none(), self.p), true)
                     }
@@ -326,8 +326,8 @@ impl Fx<'_> {
                         i as u32
                     };
                     let x = match self.lk(e.ty()) {
-                        Lt::Tuple(s, _) => {
-                            let t = self.telem(e.ty(), s, i);
+                        Lt::Tuple(s) => {
+                            let t = self.telem(s, i);
                             self.sub(p, o, e.ty(), i, t)
                         }
                         Lt::Array(..) if !own.is_empty() => own[i as usize],

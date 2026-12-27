@@ -220,7 +220,7 @@ impl Walk {
                         self.todo.push(Item::Fn(f.into(), s.iargs));
                     }
                 }
-                if let Tk::Array(e, _) | Tk::Slice(e) = g.tys[t] {
+                if let Some(Tk::Array(e, _) | Tk::Slice(e)) = g.itself(t) {
                     self.todo.push(Item::Drop(e));
                 }
                 if g.is_box(t) {
@@ -244,7 +244,7 @@ impl Walk {
             }
             Item::Const(c, a) => {
                 let k = crate::ceval::inst(g, c, a);
-                let o = g.kinsts[k as usize].obj;
+                let o = g.kinsts[k as usize].obj.get();
                 if o != 0 {
                     self.object(o);
                 }
@@ -275,14 +275,14 @@ impl Walk {
         }
         let code = g.fnobjs.lock().unwrap().0.iter().find(|x| x.0 == o).map(|x| x.1);
         if let Some(c) = code {
-            match c.as_instance().map(|i| g.insts[i as usize]) {
+            match c.as_instance().map(|i| g.inst(i as usize)) {
                 Some(x) if x.f.as_fn().is_some_and(|f| f < NBF) => self.made(x.f.expect_fn().into(), x.args),
                 Some(x) => self.todo.push(Item::Fn(x.f, x.args)),
                 None => self.todo.push(Item::Fn(c.as_fn().unwrap().into(), t::UNIT)),
             }
             return;
         }
-        let l: Vec<u32> = unsafe { &*g.objs[o as usize] }.relocs.iter().map(|r| r.1).collect();
+        let l: Vec<u32> = g.ob(o as usize).relocs.iter().map(|r| r.1).collect();
         for o in l {
             self.object(o);
         }
@@ -290,10 +290,10 @@ impl Walk {
     /// Is something of the program in this type, so that a fn of a library with it may name constants of the program?
     fn own(&self, t: Ty) -> bool {
         let g = self.g;
-        match g.tys[t.base()] {
+        match g.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) => a >= g.base.adts,
-            Tk::App(a, s, n) => a >= g.base.adts || g.tylist.slice(s as usize, n as usize).iter().any(|t| self.own(*t)),
-            Tk::Tuple(s, n) => g.tylist.slice(s as usize, n as usize).iter().any(|t| self.own(*t)),
+            Tk::App(a, s) => a >= g.base.adts || g.list(s).iter().any(|t| self.own(*t)),
+            Tk::Tuple(s) => g.list(s).iter().any(|t| self.own(*t)),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::Dyn(_, e, _) => self.own(e),
             Tk::FnDef(f, a) => f >= g.base.fns || self.own(a),
             Tk::Closure(c, a) => c >= g.base.clos || self.own(a),

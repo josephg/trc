@@ -403,7 +403,7 @@ impl Ready {
         let mut share = w.share;
         // All instances have a name too, and these are put in order.
         for i in from..g.insts.len() {
-            let x = &g.insts[i];
+            let x = g.inst(i);
             if g.pbatch[i].start < g.pbatch[i].end {
                 share.fns.of((x.f, x.args));
             }
@@ -640,7 +640,7 @@ impl G {
             if self.coro(u).is_some() {
                 return r;
             }
-            if let Tk::Array(e, n) = self.tys[u] {
+            if let Some(Tk::Array(e, n)) = self.itself(u) {
                 if n != Len::of(1) {
                     return r;
                 }
@@ -675,7 +675,7 @@ impl G {
         loop {
             let to = mods(t) != 0;
             let is_mut = to && self.deref(t).0 == MUTREF;
-            if !to && !matches!(self.tys[t], Tk::FnDef(..) | Tk::FnPtr(_, _)) {
+            if !to && !matches!(self.itself(t), Some(Tk::FnDef(..) | Tk::FnPtr(_, _))) {
                 return r;
             }
             if let Some(s) = if to {

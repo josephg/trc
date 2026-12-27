@@ -21,7 +21,7 @@
 //! | `kinsts` constants likewise        | `KInst`    | `kmap` |
 //! | `clos` closures                    | `Clo`      | `Tk::Closure`, `Instance::f` |
 //! | `objs` bytes in the program        | `Obj`      | `obj` (0: none), `Obj::relocs`, `Reloc::target` with `ROBJ` |
-//! | `tylist` lists of types            | `Ty`       | `Tk::Tuple` and `App`: start and length |
+//! | `tylist` lists of types            | `Ty`       | `Tk::Tuple` and `App`: a `List` |
 //!
 //! Two more are places and not rows: a token (`tok`, `sig`, `body`, `gt`: a position in `toks`, 0 is none), and a
 //! symbol (`name`, `sym`: a name in `syms`).
@@ -46,10 +46,17 @@
 //! needsdrop.rs, calls.rs (how values are passed), insts.rs (instances and code), assoc.rs (associated types),
 //! traits.rs (which impl it is), lookup.rs (names and what is visible), heads.rs (generics in the text), ids.rs (the
 //! hash tables), builtin.rs (what the compiler knows by number), fail.rs (errors).
+pub use crate::told::{Told, ToldRef};
 pub use crate::{
     builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
 };
-use crate::{column::Column, layout::*, lex::*, mac::*, util::*};
+use crate::{
+    column::{ByType, Column},
+    layout::*,
+    lex::*,
+    mac::*,
+    util::*,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8};
 use std::sync::Mutex;
@@ -257,7 +264,7 @@ crate::zeroed_by! {
     DiscIs = DiscIs::Unknown;
 }
 /// How far the value of a `Konst` is, or with parameters its IR. Others may be waiting for it: in ceval.rs it is
-/// written and read as an atomic number, see `ceval::state`.
+/// told to other threads: what the rest of the row says is there with `Known`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum ValueIs {
@@ -358,8 +365,7 @@ pub struct Adt {
     pub vis: u32,
     /// Where in `G::tylist` the types like `T::A` in its fields are, and how many: a derived `Copy` or `Clone` needs
     /// these to have it, too, see `derives::asks`.
-    pub asks: u32,
-    pub nasks: u32,
+    pub asks: List,
 }
 impl Adt {
     /// The type of the discriminant, if `#[repr(..)]` says one.
@@ -397,8 +403,7 @@ impl Adt {
             forever: false,
             drop: Maybe::NONE,
             vis: 0,
-            asks: 0,
-            nasks: 0,
+            asks: List::EMPTY,
         }
     }
     #[inline(always)]
@@ -448,8 +453,7 @@ pub struct Func {
     pub self_ty: Ty,
     pub sig: u32,
     pub code: FnCodeBits,
-    pub params: u32,
-    pub nparams: u32,
+    pub params: List,
     pub ret: Ty,
     pub igt: u32,
     pub gt: u32, // generics of the impl and of the fn: token of `<`, or 0
@@ -515,7 +519,7 @@ pub const DROPS: u8 = 128;
 impl Func {
     /// How many parameters it has behind the first `skip`. One whose signature is wrong has none, not even a `self`.
     pub fn params_behind(&self, skip: u32) -> u32 {
-        self.nparams.saturating_sub(skip)
+        self.params.len().saturating_sub(skip)
     }
     /// Is it in no impl for a type, but free or in a trait?
     pub fn has_no_type(&self) -> bool {
@@ -621,7 +625,7 @@ impl Trait {
 /// Associated type of a trait, with the bounds on it. Also an opaque type, the `impl Trait` in the result of a fn: `of`
 /// says of which, `tok` where it is and `name` the one before it in the same result, + 1. Its arguments are the tuple
 /// of all parameters of the fn.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct AType {
     pub name: u32, // or, of an opaque type, a link: `before`
     pub of: GiverBits,
@@ -630,13 +634,13 @@ pub struct AType {
     pub nb: u32,
     /// Of an opaque type the one that the body returns, once that is checked; while bodies are read see `G::hid_of`. Of
     /// an item of a trait its default, see `Fx::default_type`.
-    pub hid: Maybe<Ty>,
+    pub hid: Told<Option<Ty>>,
     /// Of the item that an `impl Trait` in the result of a trait's fn stands for: the opaque type that the body of that
     /// fn defines, see `G::defined`.
     pub defines: Maybe<ATyId>,
     /// Of an `impl Trait + ?Sized`: what values of it end in, as `G::size_end` says it. Unlike `hid` it is kept
     /// for other crates, so that nobody has to read the body to know what a pointer to it has.
-    pub end: Maybe<Ty>,
+    pub end: Told<Option<Ty>>,
 
     /// `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs
     pub gt: u32,
@@ -651,6 +655,11 @@ pub struct AType {
     pub alias: Maybe<AliasId>,
 }
 impl AType {
+    /// Has it types or constants as parameters, and are there bounds on them? See `Fx::own_where`.
+    #[inline]
+    pub fn asks_of_own(&self) -> bool {
+        self.np != 0 && self.nw != 0
+    }
     /// Of an opaque type: the one before it in the result of the same fn.
     #[inline]
     pub fn before(&self) -> Option<ATyId> {
@@ -719,22 +728,21 @@ pub struct Sel {
     pub im: ProofBits,
     pub iargs: Ty,
 }
-/// A closure expression. Types are in terms of the parameters of the fn it is in. `caps`: `ncaps` types in `tylist`.
+/// A closure expression. Types are in terms of the parameters of the fn it is in. `caps`: those of its captures.
 /// `params` is a tuple. Complete once that fn has been checked.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Clo {
     /// In the source: the memory of what macros make is used again for the next body.
     pub tok: u32,
     pub st: u32, // `CORO`: the field with its state, behind the captures
-    pub caps: u32,
-    pub inner: (u32, u32), // `CORO`: what is there at some `.await`, in `tylist`
-    pub at: u32, // and for each field behind the state the only state that needs it, or `NONE`: in `G::states`
-    pub real: u32, // the same with what a captured reference points to: `caps` has `&()` for it
-    pub ncaps: u32,
+    pub caps: List,
+    pub inner: List, // `CORO`: what is there at some `.await`
+    pub at: u32,     // and for each field behind the state the only state that needs it, or `NONE`: in `G::states`
+    pub real: List,  // the same with what a captured reference points to: `caps` has `&()` for it
     pub kind: CloKind,
     pub params: Ty,
     pub ret: Ty,
-    pub kept: Option<&'static crate::ir::Kept>,
+    pub kept: ToldRef<crate::ir::Kept>,
     pub konst: bool,      // `const || ..`
     pub up: Maybe<CloId>, // the closure around it
     pub asy: bool,        // the future of an `async` closure
@@ -812,14 +820,21 @@ pub struct Instance {
     pub args: Ty,
     pub depth: u32,
 }
-#[derive(Clone, Copy)]
+/// An `Instance` in `G::insts`. Whoever has its number may be looking while another thread still fills it: `depth` is
+/// told last, + 1, see `G::inst_at`. In images it is what is noted of it, see pre.rs.
+pub struct InstRow {
+    pub f: Told<CallableBits>,
+    pub args: Told<Ty>,
+    pub depth: Told<u32>,
+}
+#[derive(Clone)]
 pub struct Konst {
     pub name: u32,
     pub module: u32,
     pub self_ty: Ty,
     pub tok: u32, // at `:`
     pub ty: Ty,
-    pub state: ValueIs,
+    pub state: Told<ValueIs>,
     pub kind: ConstKind,
     pub unsaf: bool,
     pub val: i64,
@@ -840,7 +855,7 @@ pub struct Konst {
     pub tls: bool,
 }
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct KInst {
     pub c: ConstId,
     pub args: Ty,
@@ -848,7 +863,7 @@ pub struct KInst {
     pub over: bool, // promoted, but an operator overflows: its place panics
     pub holds: u8,
     pub val: i64,
-    pub obj: u32,
+    pub obj: Told<u32>,
 }
 #[derive(Clone, Copy)]
 pub struct Alias {
@@ -931,6 +946,7 @@ impl Obj {
     }
 }
 /// Static data object (string, static, promoted constant).
+#[derive(Clone)]
 pub struct Obj {
     pub bytes: Vec<u8>,
     pub unset: Vec<(u32, u32)>,       // from, to: which of them are not set, in order
@@ -1080,16 +1096,16 @@ pub struct G {
     pub timpls: VArr<TImpl, TImplId>,
     /// By impl of a trait the next one in its list, + 1. A column of its own: in a project other crates enter theirs
     /// while a row is read. Only `G::list_impl` writes it, and `G::next_impl` reads it.
-    pub impl_links: VArr<u32, TImplId>,
+    pub impl_links: VArr<Told<u32>, TImplId>,
     pub iitems: VArr<ImplItem>,
     /// Where the value of an associated type in an impl is, a token: such a `Def` has its number here, as positions
     /// have more bits than there is room for.
     pub type_at: VArr<u32>,
     /// Per symbol: list of the trait items with that name in `titems` (index + 1).
-    pub tsym: VArr<u32>,
+    pub tsym: VArr<Told<u32>>,
     pub titems: VArr<TItem>,
     /// The same for trait items of one name: `G::list_item`, `G::next_item`.
-    pub item_links: VArr<u32>,
+    pub item_links: VArr<Told<u32>>,
     pub cands: VArr<Cand>,
     pub crowds: crate::crowd::Crowds,
     /// See `Fx::at_rest`; `Order`, in bodies.rs.
@@ -1097,23 +1113,23 @@ pub struct G {
     pub body_order: crate::bodies::Order,
     /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up; 2
     /// = an inherent impl of core on a type that is not a struct or enum has it.
-    pub patsym: VArr<u8>,
+    pub patsym: VArr<Told<u8>>,
 
     // ---- Types, and what is known of each: these are indexed by its base, as `tys`.
     pub tys: Hot<Tk, Ty>,
     pub tylist: Hot<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: what is in it.
-    pub natures: VArr<Nature, Ty>,
-    pub lay: VArr<u64, Ty>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
+    pub natures: ByType<Told<Nature>>,
+    pub lay: ByType<Told<Layout>>, // computed on demand by any worker
     /// Per type, by what it is: of an `App`, a tuple or a closure with a layout where the offsets of its fields begin
     /// in `offs`, see `G::first_offset`; of a `Proj` what it was found to be, see `G::projected`.
-    pub found: VArr<u32, Ty>,
+    pub found: ByType<Told<u32>>,
     pub offs: VArr<u32>,
     /// See `Clo::at`.
     pub states: VArr<u32>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
-    pub lxi: VArr<u32, Ty>,
+    pub lxi: ByType<Told<u32>>,
     pub lxs: VArr<LxKept>,
     /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue`,
     /// `cells` and `flat`. One atomic byte; workers that race write the same.
@@ -1123,9 +1139,9 @@ pub struct G {
     /// See `G::tail`; 0: not asked yet.
     pub tails: Column<AtomicU8>,
     /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`.
-    pub dtarget: [VArr<u64, Ty>; 2],
+    pub dtarget: [ByType<Told<Option<(CodeRef, u32)>>>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
-    pub dynb: VArr<u64, Ty>,
+    pub dynb: ByType<ToldRef<Box<[Bound]>>>,
     /// The shapes of `dyn` types, see object.rs.
     pub shapes: VArr<u32>,
     pub shapemap: crate::shared::One<Mutex<HashMap<Vec<u32>, u32>>>,
@@ -1134,7 +1150,7 @@ pub struct G {
     pub dynuse: Mutex<(bool, Vec<(u32, u32)>, std::collections::HashSet<u32>)>,
 
     // ---- Instances, the bodies of fns, and memoised answers.
-    pub insts: VArr<Instance>,
+    pub insts: VArr<InstRow>,
     pub instmap: crate::shared::One<Ids<16>>,
     /// The code of each instance, by its number.
     pub pbatch: Phase<VArr<crate::link::Batch>>,
@@ -1162,14 +1178,14 @@ pub struct G {
     // ---- Constants, and the objects with their bytes.
     pub kinsts: VArr<KInst>,
     pub kmap: crate::shared::One<Ids>,
-    pub kbodies: VArr<Option<&'static crate::ir::Kept>, ConstId>,
+    pub kbodies: VArr<ToldRef<crate::ir::Kept>, ConstId>,
     /// The IR of `const fn`s that constants have called.
     pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(CallableBits, bool), &'static crate::ir::Kept>>>,
     /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
     pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(ConstId, Vec<i64>), u32>>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
     pub declared: Mutex<Vec<ConstId>>,
-    pub objs: VArr<*const Obj>,
+    pub objs: VArr<ToldRef<Obj>>,
     pub objlock: crate::shared::One<Mutex<()>>,
     pub strs: crate::shared::One<Mutex<HashMap<(u32, bool), u32, Bh>>>,
     pub vtabs: crate::shared::One<Mutex<HashMap<(Ty, Option<Asks>, Ty), u32>>>,
@@ -1436,12 +1452,12 @@ crate::zeroed! {
     Glob { target vis next }
     Field { name ty off vis }
     Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh
-        b0 nb forever drop vis asks nasks }
+        b0 nb forever drop vis asks }
     Variant { name adt disc fields nfields tok kind state dflt open }
-    Func { name module self_ty sig code params nparams ret igt gt home b0 nb nig nib np has_self sized cabi win vari
+    Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp forever still gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-    Clo { tok st caps inner at real ncaps kind params ret kept konst up asy within sibling lends lent }
+    Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
@@ -1452,7 +1468,7 @@ crate::zeroed! {
     Cand { def next }
     Bound { tr args }
     Sel { tr args im iargs }
-    Instance { f args depth }
+    InstRow { f args depth }
     Import { module up sym tok name vis flags }
     Step { up sym tok }
 }

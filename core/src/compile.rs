@@ -3,6 +3,7 @@ use crate::{
     bodies::Bodies,
     cg::{self, Gen},
     collect,
+    column::ByType,
     column::Column,
     crowd,
     decls::signatures,
@@ -312,12 +313,7 @@ fn program<C: Gen + 'static>(
         return Err(Stop::More);
     }
     all_there(g)?;
-    let warnings = lints(g, &errs);
-    let r = errs.tell(g);
-    for e in &warnings {
-        tell(g, "warning", e);
-    }
-    r?;
+    tell_all(g, &errs)?;
     clock.mark("bodies");
     put_together::<C>(g, o, threads, clock)
 }
@@ -406,6 +402,11 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         }
         roots = missing.into_iter().map(CodeRef::of_instance).collect();
     };
+    // Constants without a value count also where only code names them that is never made.
+    if *g.strict {
+        errs.list().extend(mention::walk(g, false));
+        errs.tell(g)?;
+    }
     let cgs = g.codes.all::<C>();
     reached_errors(g, cgs, &order, &places)?;
     let (p, n) = told(g, guard(|| C::link(g, cgs, &[], &places, order, threads)))?;
@@ -421,6 +422,11 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     Ok(())
 }
 
+/// Has a program with these options other checks than an image that is `bare`, for overflow or of `ub_checks()`?
+pub fn has_other_checks(o: &opts::Opts, bare: bool) -> bool {
+    o.opt.has(opt::WRAP) != bare || (o.asserts && !o.routines) == bare
+}
+
 /// Checks the bodies of a library of a project, whose signatures are known.
 pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
     let errs = Errors::default();
@@ -428,7 +434,17 @@ pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) ->
     let bodies = Bodies::<C>::compile(g, &only, &Size::of(g), threads, false, &errs);
     bodies.check_rest(&only);
     all_there(g)?;
-    errs.tell(g)
+    tell_all(g, &errs)
+}
+
+/// The errors and what the lints have found, once all bodies of the crate are checked.
+fn tell_all(g: &'static G, errs: &Errors) -> Result<(), Stop> {
+    let warnings = lints(g, errs);
+    let r = errs.tell(g);
+    for e in &warnings {
+        tell(g, "warning", e);
+    }
+    r
 }
 
 /// `e` ends the reading of the declarations. A lenient go is the last one; before it this error is not told yet.
@@ -537,7 +553,7 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
 }
 
 /// A table with room for `cap` rows. In a project only the first crate has it: `project::tables` gives others that one.
-fn fresh<T: Copy + crate::zeroed::Zeroed, K>(job: &Job, cap: usize) -> VArr<T, K> {
+fn fresh<T: crate::zeroed::Zeroed, K>(job: &Job, cap: usize) -> VArr<T, K> {
     VArr::new(if job.prev.is_some() { 1 } else { cap })
 }
 
@@ -656,19 +672,19 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         lintat: Default::default(),
         docmacs: Default::default(),
         lint: Phase::new(lint::Lints::of(job.win.no, &o.given.lints)),
-        lay: fresh(job, LOCAL as usize),
+        lay: job.prev.map_or_else(ByType::new, |old| old.lay.shared()),
         tylist: Hot(fresh(job, cap * 2)),
         tymap: Default::default(),
-        natures: fresh(job, LOCAL as usize),
-        found: fresh(job, LOCAL as usize),
+        natures: job.prev.map_or_else(ByType::new, |old| old.natures.shared()),
+        found: job.prev.map_or_else(ByType::new, |old| old.found.shared()),
         offs: fresh(job, 1 << 26),
         states: fresh(job, 1 << 26),
         shapes: fresh(job, 1 << 24),
         dynuse: Default::default(),
-        dynb: VArr::new(LOCAL as usize),
+        dynb: ByType::new(),
         shapemap: Default::default(),
         vtabs: Default::default(),
-        lxi: fresh(job, LOCAL as usize),
+        lxi: job.prev.map_or_else(ByType::new, |old| old.lxi.shared()),
         lxs: fresh(job, LOCAL as usize),
         insts: fresh(job, 1 << 26),
         instmap: Default::default(),
@@ -764,7 +780,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         hc: Phase::new(false),
         stands: Phase::new(vec![]),
         nds: Column::new(LOCAL as usize),
-        dtarget: [VArr::new(LOCAL as usize), VArr::new(LOCAL as usize)],
+        dtarget: [ByType::new(), ByType::new()],
         objs: fresh(job, 1 << 24),
         objlock: Default::default(),
         strs: Default::default(),
@@ -857,7 +873,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     }
     *g.base.get_mut() = first_own(g, job, at);
     if g.objs.len() == 0 {
-        g.objs.push(Box::into_raw(Box::new(Obj {
+        g.objs.push(ToldRef::new(Some(Box::leak(Box::new(Obj {
             unset: vec![],
             bytes: vec![],
             relocs: vec![],
@@ -866,7 +882,7 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
             own: None,
             var: false,
             val: false,
-        })));
+        })))));
     }
 
     g.old.get_mut().making = plan.making;
@@ -875,7 +891,11 @@ fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
     }
     // No code of an image fits if the program is made otherwise.
     let bare = job.base.as_ref().is_some_and(|b| b.bare());
-    if g.opt.has(opt::WRAP) != bare || g.ub == bare {
+    if if plan.making {
+        g.opt.has(opt::WRAP) != bare || g.ub == bare
+    } else {
+        has_other_checks(o, bare)
+    } {
         g.old.mask.fetch_or(pre::CHECKS, Relaxed);
     }
     if !o.pre || !o.loud {
@@ -1465,7 +1485,7 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
                     r.at - s,
                     if let cg::RelocTarget::Code(code) = r.refers_to() {
                         let place = if let Some(i) = code.as_instance() {
-                            let name = routines::NAMES[routine_of(g.insts[i as usize].f).unwrap() as usize];
+                            let name = routines::NAMES[routine_of(g.inst(i as usize).f).unwrap() as usize];
                             l.iter().position(|x| g.name(g.fns[*x].name)[3..] == *name)
                         } else {
                             l.iter().position(|x| Some(*x) == code.as_fn())
@@ -1502,7 +1522,7 @@ fn builtin(g: &G) {
     g.names.get_mut().reserve(16);
     for _ in 0..t::NPRIM {
         g.tys.push(Tk::Prim);
-        g.natures.push(Nature::NONE);
+        g.natures.push(Told::new(Nature::NONE));
     }
     for (sz, kd) in [
         (0, 0),
@@ -1528,12 +1548,12 @@ fn builtin(g: &G) {
         (16, 0),
     ] {
         g.lay
-            .push(Layout { size: sz, lg: sz.max(1).trailing_zeros() as u8, kind: kd }.pack());
+            .push(Told::new(Layout { size: sz, lg: sz.max(1).trailing_zeros() as u8, kind: kd }));
     }
     for i in 0..t::NPARAM {
         g.tys.push(Tk::Param(i));
-        g.natures.push(Nature::PARAM);
-        g.lay.push(Layout { size: u32::MAX, lg: 0, kind: 0 }.pack());
+        g.natures.push(Told::new(Nature::PARAM));
+        g.lay.push(Told::new(UNSET));
     }
     g.modules.push(Module::default());
     // `trait Clone { fn clone(&self) -> Self; } trait Copy: Clone {}`
@@ -1582,9 +1602,9 @@ fn builtin(g: &G) {
             tok: 0,
             b0: 0,
             nb: 0,
-            hid: Maybe::NONE,
+            hid: Told::new(None),
             defines: Maybe::NONE,
-            end: Maybe::NONE,
+            end: Told::new(None),
             gt: 0,
             np: 0,
             w0: 0,
@@ -1604,8 +1624,7 @@ fn builtin(g: &G) {
             self_ty: t::PARAM0,
             sig: 0,
             code: FnCodeBits::NONE,
-            params: g.tylist.push(t::PARAM0.with_pointer(REF)),
-            nparams: 1,
+            params: g.add_list(&[t::PARAM0.with_pointer(REF)]),
             ret: t::PARAM0,
             igt: 0,
             gt: 0,
@@ -1643,7 +1662,7 @@ fn builtin(g: &G) {
         g.fns.push(Func {
             name: 0,
             home: Home::Trait(FN).into(),
-            nparams: 0,
+            params: List::EMPTY,
             np: 1,
             sized: false,
             ..g.fns[FCLONE]
@@ -1652,13 +1671,14 @@ fn builtin(g: &G) {
     g.fns.push(Func {
         name: lex::s::FDROP,
         home: Home::Trait(DROP).into(),
-        params: g.tylist.push(t::PARAM0.with_pointer(MUTREF)),
+        params: g.add_list(&[t::PARAM0.with_pointer(MUTREF)]),
         ret: t::UNIT,
         ..g.fns[FCLONE]
     });
     g.names.set(Owner::of_trait(DROP), lex::s::FDROP, 1, FDROP.def());
     for _ in FMOVED.bits()..NBF.bits() {
-        g.fns.push(Func { name: 0, home: HomeBits::OWN, nparams: 0, ..g.fns[FCLONE] });
+        g.fns
+            .push(Func { name: 0, home: HomeBits::OWN, params: List::EMPTY, ..g.fns[FCLONE] });
     }
     g.list_item(lex::s::FCLONE, g.titems.push(TItem { def: x, tr: CLONE, name: lex::s::FCLONE, n: 0 }));
 }

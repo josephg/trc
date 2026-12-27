@@ -168,11 +168,11 @@ impl Fx<'_> {
             way
         };
         let key = match self.lk_any(self.sh(me)) {
-            Lt::App(_, from, _) => self.sh(self.telem(self.sh(me), from, 0)),
+            Lt::App(_, from) => self.sh(self.telem(from, 0)),
             _ => Ty::NONE,
         };
         let by = match self.lk_any(self.sh(args)) {
-            Lt::Tuple(from, 2) => self.sh(self.telem(self.sh(args), from, 1)),
+            Lt::Tuple(from) if from.len() == 2 => self.sh(self.telem(from, 1)),
             _ => Ty::NONE,
         };
         let mut ways = vec![];

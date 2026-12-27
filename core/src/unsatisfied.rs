@@ -163,10 +163,10 @@ impl Fx<'_> {
     /// The type of the impl, for the arguments that are known by now.
     fn type_of(&self, asker: &Asker) -> String {
         let g = self.g;
-        let Tk::App(adt, first, count) = g.tys[asker.of.base()] else {
+        let Tk::App(adt, first) = g.kind(asker.of) else {
             return crate::wording::replace_params(&g.tyname(asker.of), |i| self.tn(self.arg_of(asker, i)));
         };
-        let of_impl = g.tylist.slice(first as usize, count as usize);
+        let of_impl = g.list(first);
         let args: Vec<Ty> = of_impl
             .iter()
             .map(|ty| match ty.param_number() {
@@ -185,8 +185,8 @@ impl Fx<'_> {
     fn arguments_text(&self, tr: TraitId, a: Ty) -> String {
         let (g, me) = (self.g, self.trself(tr, a));
         let others: Vec<Ty> = match self.lk_any(self.sh(a)) {
-            Lt::Tuple(first, n) if g.traits[tr].np > 1 => {
-                (1..n).map(|i| self.norm(self.telem(self.sh(a), first, i), false)).collect()
+            Lt::Tuple(first) if g.traits[tr].np > 1 => {
+                (1..first.len()).map(|i| self.norm(self.telem(first, i), false)).collect()
             }
             _ => vec![],
         };
@@ -265,7 +265,7 @@ impl Fx<'_> {
             let gv = fx.arguments_for(f, me);
             let mut parts = vec![f.ret];
             while let Some(part) = parts.pop().filter(|_| lacks.is_empty()) {
-                if let Tk::Proj(item, args) = g.tys[part.base()] {
+                if let Tk::Proj(item, args) = g.kind(part) {
                     let (tr, args) = (g.trait_of(item), fx.own_split(item, args).0);
                     let args = fx.inst(args, gv);
                     if !fx.may(tr.into(), args, 0) {
@@ -299,13 +299,13 @@ impl Fx<'_> {
         // What is derived of these two is in no list.
         let adt = self.adt_of(me).filter(|_| mods(me) == 0).map(|a| &g.adts[a]);
         if let Some(adt) = adt.filter(|adt| tr <= CLONE && adt.derive >> tr.bits() & 1 != 0) {
-            let Lt::App(_, arguments, count) = self.lk(me) else {
+            let Lt::App(_, arguments) = self.lk(me) else {
                 return;
             };
             let place = derived_at(g, adt, tr);
             let params = type_params(g, adt.gt & !GC);
-            for i in 0..count {
-                let argument = self.telem(me, arguments, i);
+            for i in 0..arguments.len() {
+                let argument = self.telem(arguments, i);
                 if self.applies(tr, argument, false) || self.applies(tr, argument, true) {
                     continue;
                 }
