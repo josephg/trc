@@ -2,7 +2,7 @@
 """tools/turn.py is ~/src/derust/quiet and ~/src/derust/busy on the machine for checks and timings: see tools/host.sh.
 busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `cargo build`, which others wait for; first come first served. Who is first starts when as many cores
   are free as it uses (and 12 GB of memory, unless nothing else runs), and gets these and no others: `nproc` says so to it. If there are too few for it, others that fit go ahead, but only until it has waited for 5 minutes, and never before a FIRST one.
-  CORES=N busy CMD: so many. Else by CMD: `-j N` or JOBS=N, 8 for cargo, 8 to 16 for quick.py, and 4 for what is not known (`cores_of`). CMD finds the number in CORES.
+  CORES=N busy CMD: so many. Else by CMD: `-j N` or JOBS=N, 8 for cargo (3 for our compiler with --release), 8 to 16 for quick.py, and 4 for what is not known (`cores_of`). CMD finds the number in CORES.
   LATER=1 busy CMD: behind all that is not `later` (fuzzers for long runs). FIRST=1 busy CMD: in front of all others, for what lands on main.
   Who has waited for 10 minutes, LATER or not, stands among the builds, by the time it came: before those that came after it.
 quiet CMD: a timing, alone on the machine; its ticket is in target/timings until it has the machine, and only the first there tries for it. (LATER=1: behind the other timings.)
@@ -49,8 +49,11 @@ def cores_of(args):
         return max(said)
     if "apps.py" in names:
         return 8
-    if "cargo" in names:  # our compiler with -O takes one core nearly all the time, others and its dev build more
-        return number(get("CARGO_BUILD_JOBS")) or 8
+    if "cargo" in names:
+        # Our compiler with -O takes one core nearly all the time, for it is one crate and one unit. (And 3 to 4 GB of memory.) Others have many crates.
+        manifest = (after("--manifest-path") or ["Cargo.toml"])[0]
+        ours = b'name = "derust"' in read(manifest) and "--release" in words and "codegen-units" not in " ".join(words)
+        return number(get("CARGO_BUILD_JOBS")) or (3 if ours else 8)
     if "upstream.py" in names:
         return 16
     return number(get("JOBS")) or 4
