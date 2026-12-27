@@ -2,6 +2,7 @@
 
 **A draft to argue with, 27 December 2026.** No code of it exists. It answers three questions: which optimisations we want, what software can hold all of them, and how `quick` stays as fast as it is.
 [M] measured here, [P] from a paper, [G] a guess. Numbers without another source are from the report on an optimising mode (docs/research/o3.md, branch `o3`) and docs/design/inline.md.
+**Two machines:** *simbox* is a Ryzen 5800X (Zen 3), *leaf* a Ryzen 7950X (Zen 4). All of the report was measured on simbox. Ratios on one do not hold for the other, so each table says where it is from.
 
 ## In short
 - **A second pipeline, only for `max`**, that begins where `quick` hands a finished body to the code generator. `quick` keeps its code and its form of a body.
@@ -23,19 +24,19 @@
 | Code is made from one instruction at a time | Loads into operations, `vpalignr`, shifts by constants: a special case each |
 | A local has one register or none, for its whole life | Larger bodies get slower, so the inliner has to stay timid |
 
-**What we tried tells the same.** regalloc2 behind the old form gave 4 % fewer instructions, where 15 % was the bar [M]. Vectors in registers, SSE in the form of AVX, wider copies: each was a patch at a place of its own, and ripgrep's `-ci` is still 6 times as slow as rustc's [M].
+**What we tried tells the same.** regalloc2 behind the old form gave 4 % fewer instructions, where 15 % was the bar [M]. Vectors in registers, SSE in the form of AVX, wider copies: each was a patch at a place of its own, and ripgrep's `-ci` is still 6 times as slow as rustc's [M, leaf].
 
-**What is not wrong with `quick`.** On two small scalar loops, written for this document, it is as fast as LLVM. Per element, rustc `-O3` and derust, both for v3 [M, Zen 4]:
+**What is not wrong with `quick`.** On two small scalar loops, written for this document, it is as fast as LLVM. Per element, rustc `-O3` and derust, both for v3 [M, leaf]:
 
 | | Instructions | Cycles |
 |---|---|---|
 | A struct with an array of 2 and a counter, changed by a method | 4.4 and 13.1 | 3.96 and 4.01 |
 | `out[i] ^= a[at[i]]` with checks | 10.6 and 16.2 | 3.30 and **2.55** |
 
-On the 40 programs of the report it takes 1.51 times LLVM's cycles, so these two are the good end. But a wide processor hides much: fewer instructions are not the aim, and `max` has to be measured in cycles. What it is for: values that `quick` leaves in memory, loops around loops, large bodies, and vectors.
+On the 40 programs of the report it takes 1.51 times LLVM's cycles [simbox], so these two are the good end. But a wide processor hides much: fewer instructions are not the aim, and `max` has to be measured in cycles. What it is for: values that `quick` leaves in memory, loops around loops, large bodies, and vectors.
 
 ## 2. The optimisations, and what each asks of the design
-"LLVM" is how much slower our 40 programs get if LLVM leaves it out [M]. "`quick`": has it, has some of it, or does not.
+"LLVM" is how much slower our 40 programs get if LLVM leaves it out [M, simbox]. "`quick`": has it, has some of it, or does not.
 
 | Optimisation | `quick` | LLVM | Needs | Makes possible |
 |---|---|---|---|---|
@@ -66,7 +67,7 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles, so these two
 
 **Left out on purpose** (LLVM loses nothing without them here): a scheduler, constant propagation as a pass of its own, loop unswitching, strength reduction [M]; full equality saturation [P].
 
-**Is the list right?** LLVM can say: `-O3` with every pass switched off that no row stands for, 45 of them. 23 programs of bench/runtime, 3 seeds, alone on leaf (Zen 4), all for plain x86-64, 27 Dec 2026 [M]:
+**Is the list right?** LLVM can say: `-O3` with every pass switched off that no row stands for, 45 of them. 23 programs of bench/runtime, 3 seeds, alone on **leaf**, all for plain x86-64, 27 Dec 2026 [M]:
 
 | LLVM with | Cycles | Instructions |
 |---|---|---|
@@ -184,7 +185,7 @@ This is a condition, not a hope.
 | 0 | Budget step for `quick`; the measuring set: 40 programs, ripgrep's four searches, a few applications, in cycles | it repeats to 1 % |
 | 1 | **Thin slice**, x86-64: build, 3, 4, simple selection, regalloc2, for fns without drops, unwinding aside | the fns it covers take **10 % fewer cycles** than with `quick`, ripgrep's `-ci` loop has at most 60 instructions, and `quick` is within its budget |
 | 2 | Calls that unwind, drops; coverage | 95 % of the instructions executed in the measuring set are in fns that `max` made |
-| 3 | Inliner with the cost after simplifying; facts about references | 1.51 to 1.25 times LLVM [G] |
+| 3 | Inliner with the cost after simplifying; facts about references | 1.51 to 1.25 times LLVM, on simbox [G] |
 | 4 | Loops: checks ahead, unrolling; patterns for instructions | to 1.10 [G] |
 | 5 | Vectors; arm64 | to 1.0 [G] |
 
