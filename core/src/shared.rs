@@ -407,6 +407,7 @@ pub struct Made {
     pub first: u32,
     pub n: u32,
 }
+crate::zeroed! { Made { state first n } }
 
 /// Which fns and closures have taken in the body of which others, or have looked at it to say that they do not.
 pub struct Taken {

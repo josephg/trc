@@ -139,6 +139,8 @@ impl Drop for Above {
     }
 }
 
+/// `Sel::im`: it holds because of what the type is, as for a `dyn` type, and by no impl.
+const VIRT: u32 = u32::MAX;
 impl G {
     /// Is concrete type `t` an instance of `p`? Binds the parameters of `p` in `b`.
     fn mat(&self, p: Ty, t: Ty, b: &mut [Ty]) -> bool {
@@ -809,12 +811,10 @@ impl G {
         false
     }
     /// The impl that proves `args: tr` for concrete types, if any.
-    pub fn select(&self, tr: u32, args: Ty, depth: u32) -> Option<Sel> {
-        let s = self.sel(tr, args, depth);
-        if s.im != 0 && s.im != VIRT {
-            Some(Sel { iargs: self.known(s.iargs), ..s })
-        } else {
-            None
+    pub fn select(&self, tr: u32, args: Ty, depth: u32) -> Option<Chosen> {
+        match self.sel(tr, args, depth) {
+            Sel { im: 0 | VIRT, .. } => None,
+            s => Some(Chosen { im: s.im - 1, iargs: self.known(s.iargs), args }),
         }
     }
     #[inline]
@@ -904,8 +904,8 @@ impl G {
     /// The definition of item `k` of the trait that the impl selected by `s` has or inherits, 0 if none, and the
     /// arguments of the impl that it is in.
     #[inline]
-    pub fn slot(&self, s: &Sel, k: u32) -> (Def, Ty) {
-        let im = &self.timpls[s.im as usize - 1];
+    pub fn slot(&self, s: &Chosen, k: u32) -> (Def, Ty) {
+        let im = &self.timpls[s.im as usize];
         let v = self.iitems[(im.items + k) as usize];
         if v != 0 || im.par == 0 {
             return (v, s.iargs);
@@ -914,7 +914,7 @@ impl G {
     }
     #[cold]
     #[inline(never)]
-    fn inherited(&self, im: &TImpl, s: &Sel, k: u32) -> (Def, Ty) {
+    fn inherited(&self, im: &TImpl, s: &Chosen, k: u32) -> (Def, Ty) {
         let (p, v) = self.climb(im.par, k);
         if v == 0 {
             return (0, s.iargs);
@@ -940,6 +940,11 @@ impl G {
                 let t = &self.traits[im.tr as usize];
                 self.iitems[(im.items + t.nf + t.nc + t.nt + k) as usize] != 0
             }
+    }
+    /// Is this thread in the middle of a search for the impl for `args: tr`?
+    #[cold]
+    pub fn is_sought(&self, tr: u32, args: Ty) -> bool {
+        GOALS.with_borrow(|x| x.l.contains(&(tr, args)))
     }
     /// A wrong object type may be why.
     #[cold]

@@ -16,7 +16,7 @@
 //! | `atys` associated and opaque types | `AType`    | `Def`, `Tk::Proj` |
 //! | `bounds`                           | `Bound`    | `b0` and `nb` of an item: a run |
 //! | `impls`, of any kind, in the text  | `Impl`     | `Func::imp` (+ 1), by `G::impl_at` |
-//! | `timpls`, of traits                | `TImpl`    | `Impl::id`, `Sel::im` (+ 1), `Func::home`            |
+//! | `timpls`, of traits                | `TImpl`    | `Impl::id`, `Chosen::im`, `Func::home`               |
 //! | `insts` fns for certain types      | `Instance` | `CodeRef`, index of `pbatch` |
 //! | `kinsts` constants likewise        | `KInst`    | `kmap` |
 //! | `clos` closures                    | `Clo`      | `Tk::Closure`, `Instance::f` with `CLOF` |
@@ -47,9 +47,9 @@
 pub use crate::{
     builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
 };
-use crate::{layout::*, lex::*, mac::*, util::*};
+use crate::{column::Column, layout::*, lex::*, mac::*, util::*};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8};
 use std::sync::Mutex;
 
 /// In the token of a generic parameter list: there is a `const` in it.
@@ -462,9 +462,17 @@ pub struct TItem {
     pub name: u32,
     pub n: u32, // how many there are from here on
 }
-/// `Sel::im`: it holds for a `dyn` type because that is what it is.
-pub const VIRT: u32 = u32::MAX;
-/// Memoised `G::select` for concrete types: impl + 1 and its arguments (a tuple).
+/// The impl that proves something of concrete types, and its arguments (a tuple), see `G::select`.
+#[derive(Clone, Copy)]
+pub struct Chosen {
+    /// In `G::timpls`.
+    pub im: u32,
+    pub iargs: Ty,
+    /// What it is for: the arguments of the trait.
+    pub args: Ty,
+}
+/// Memoised: what is known of `args: tr`. Only traits.rs reads it, others ask `G::select`. `im`: 0 if it does not hold,
+/// `VIRT` if it does without an impl, else that one + 1.
 #[derive(Clone, Copy)]
 pub struct Sel {
     pub tr: u32,
@@ -801,8 +809,8 @@ pub struct G {
     pub patsym: VArr<u8>,
 
     // ---- Types, and what is known of each: these have the index of its base in `tys`.
-    pub tys: VArr<Tk>,
-    pub tylist: VArr<Ty>,
+    pub tys: Hot<Tk>,
+    pub tylist: Hot<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
     /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`. Once bit 2 is set, 3 and 4 say if it is
     /// `Copy`, `Clone`. Bit 5: contains a `Proj`. Bit 6: contains a closure. Bit 7: contains a struct or enum that is
@@ -817,11 +825,11 @@ pub struct G {
     pub lxs: VArr<LxKept>,
     /// Per type: `nd` + 1, or 0 if not known yet, in the lowest two bits; above them the same for `has_glue`,
     /// `cells` and `flat`. One atomic byte; workers that race write the same.
-    pub nds: VArr<u8>,
+    pub nds: Column<AtomicU8>,
     /// The same for `inner`.
-    pub inners: VArr<u32>,
+    pub inners: Column<AtomicU32>,
     /// See `G::tail`; 0: not asked yet.
-    pub tails: VArr<u8>,
+    pub tails: Column<AtomicU8>,
     /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`.
     pub dtarget: [VArr<u64>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
@@ -1123,4 +1131,29 @@ impl G {
             _ => None,
         }
     }
+}
+crate::zeroed! {
+    Module { block veiled bare name tok parent globs open }
+    Glob { target vis next }
+    Field { name ty off vis }
+    Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh
+        b0 nb forever drop vis asks nasks }
+    Variant { name adt disc fields nfields tok kind state dflt open }
+    Func { name module self_ty sig body params nparams ret import igt gt home b0 nb nig nib np has_self sized cabi win vari
+        unsaf asyn inner konst track anon opaques intr inl imp forever still gives abi vis feat }
+    Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
+    Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth lends }
+    Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
+    Alias { module tok ty state gt lt np bad dy }
+    Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
+    AType { name of tok b0 nb hid end gt np w0 nw rlx sized al }
+    TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
+    KInst { c args scalar over holds val obj }
+    TItem { def tr name n }
+    Cand { def next }
+    Bound { tr args }
+    Sel { tr args im iargs }
+    Instance { f args depth }
+    Import { module up sym tok name vis flags }
+    Step { up sym tok }
 }

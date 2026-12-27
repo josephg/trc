@@ -4,8 +4,8 @@ Runs on that machine, for 127.0.0.1 alone; tools/queueview.sh starts it and open
 import http.server, json, os, re, shutil, sys, time
 
 DIR = os.environ.get("DERUST_LOCKS") or os.path.expanduser("~/src/derust/target")
-# As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row.
-DRAIN, ROW = int(os.environ.get("QUIET_DRAINS") or 1200), int(os.environ.get("QUIET_ROW") or 2700)
+# As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row, and until short jobs start all the same.
+DRAIN, ROW, FILL = (int(os.environ.get("QUIET_" + n) or d) for n, d in (("DRAINS", 1200), ("ROW", 2700), ("FILL", 300)))
 NAMES = [("engine", r"engine-work|derust-engine"), ("opt", r"o3|opt"), ("optimiser and fuzzers", r"bugs|apps"), ("borrow checker", r"bck.*|borrow.*"),
          ("messages", r"json1.*|upstream"), ("threads", r"threads"), ("idiom", r"idiom"), ("landing and hourly run", r"next.*|builds")]
 
@@ -47,10 +47,10 @@ def shorten(command):
     return re.sub(r"(?<!\S)\S*/(?=[^/\s])", "", command)
 
 
-def job(kind, folder, command, name="", ticket="", **more):
+def job(kind, folder, command, name="", ticket="", cores="", **more):
     build = re.search(r"\bcargo (\+\S+ )?build\b", command)
     label = "timing alone" if kind == "quiet" else "build" if build else "busy"
-    return dict(kind=label, who=whose(name, folder, command, ticket), short=shorten(command), command=command, folder=folder, **more)
+    return dict(kind=label, who=whose(name, folder, command, ticket), short=shorten(command), command=command, folder=folder, cores=int(cores) if cores.isdigit() else 0, **more)
 
 
 def born(pid):
@@ -98,9 +98,9 @@ def logged():
     started, done = {}, []
     for line in read(DIR + "/queue.log").splitlines()[-1000:]:
         part = line.split("\t")
-        if len(part) == 8 and part[2].isdigit():
-            ticket, kind, start, end, code, name, folder, command = part
-            record = job(kind, folder, command, name, ticket, arrived=arrival(ticket), start=int(start), end=int(end or 0), code=code)
+        if len(part) in (8, 9, 10) and part[2].isdigit():
+            ticket, kind, start, end, code, name, folder, command, cores, cpu = (part + ["", ""])[:10]
+            record = job(kind, folder, command, name, ticket, cores, arrived=arrival(ticket), start=int(start), end=int(end or 0), code=code, cpu=int(cpu or 0))
             if end:
                 started.pop(ticket, None)
                 done.append(record)
@@ -141,7 +141,7 @@ def phase(now, running, timings, done):
     if timings and (in_row or min(came) + DRAIN <= now):
         lines = [[f"for {timings[0]['who']}, {timings[0]['short']}, which waits for ", {"since": timings[0]["arrived"]}]]
         if running:
-            lines.append([f"{len(running)} running job{'s' * (len(running) > 1)} must end first, no other starts; the longest is {running[0]['who']}, {running[0]['short']}, for ", {"since": running[0]["start"]}])
+            lines.append([f"{len(running)} running job{'s' * (len(running) > 1)} must end first, {'only short ones start meanwhile' if not in_row and now - min(came) - DRAIN >= FILL else 'no other starts'}; the longest is {running[0]['who']}, {running[0]['short']}, for ", {"since": running[0]["start"]}])
         if timings[1:]:
             lines.append([f"then {len(timings) - 1} more: " + "; ".join(f"{t['who']}, {t['short']}" for t in timings[1:])])
         return "Draining for benchmarks", lines
@@ -160,7 +160,7 @@ def state():
             if pid in alive:
                 s = alive[pid]
                 rank = "later" if ticket.startswith("z") else "first: lands on main" if folder == "queue" and ticket.startswith("00") else ""
-                found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, arrived=arrival(ticket), note=rank, pid=pid))
+                found.append(job(s["kind"], s["folder"], s["command"], s["name"], ticket, read(f"{DIR}/{folder}/{ticket}"), arrived=arrival(ticket), note=rank, pid=pid))
     for pid, s in alive.items():
         if pid in waiting_pids or not holds(pid, "machine.lock"):
             continue
@@ -180,19 +180,21 @@ def state():
     if old:  # begun with the turn.sh from before 27 December 2026
         lines[-1:] = ([] if lines[-1:] == [["no benchmark is waiting"]] else lines[-1:]) + [[f"{len(old)} benchmark{'s wait' if len(old) > 1 else ' waits'} by the old rule, which has no 20 minutes"]]
     memory = {k: int(v) / 1048576 for k, v in re.findall(r"(\w+):\s+(\d+) kB", read("/proc/meminfo"))}
-    places = int(read(DIR + "/places").strip() or 3)
-    used = sum(r["kind"] != "timing alone" for r in running)
+    cores = os.cpu_count()
+    used = min(cores, sum(r["cores"] for r in running))
+    first = next((w for w in waiting if w["cores"]), None)
     why = ""
     if title in ("Running tests", "Idle") and waiting + timings:
-        if used and timings and holds(timings[0]["pid"], "gate.lock"):
+        if running and timings and holds(timings[0]["pid"], "gate.lock"):
             why = "A benchmark holds new jobs back for a minute, in case the machine gets free."
-        elif used >= places:
-            why = f"All {places} places are taken."
-        elif places > 3 and memory["MemAvailable"] < 12:
+        elif first and first["cores"] > cores - used:
+            why = f"The first in line needs {first['cores']} cores, {cores - used} of {cores} are free. "
+            why += "Others that fit go ahead until it has waited for 5 minutes." if now - first["arrived"] < FILL else f"All wait for that, and it for {running[0]['who']}, {running[0]['short'][:60]}." if running else ""
+        elif running and memory["MemAvailable"] < 12:
             why = "Less than 12 GB of memory are free. Nothing new starts until there are."
     disks = {d: shutil.disk_usage(d).free / 2**30 for d in ("/scratch", "/home") if os.path.isdir(d)}
-    return dict(now=now, host=os.uname().nodename, title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, places=places, used=used,
-                load=os.getloadavg()[0], cores=os.cpu_count(), free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, done=done[:30])
+    return dict(now=now, host=os.uname().nodename, title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, cores=cores, used=used,
+                load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, done=done[:30])
 
 
 PAGE = """<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Queue</title><style>
@@ -212,7 +214,7 @@ function show(id, jobs, times) {
   if (!jobs.length) add(box, "div", "nothing", "dim")
   for (const j of jobs) {
     const key = id + j.arrived + j.command, row = add(box, "div", "", open.has(key) ? "job open" : "job")
-    add(add(row, "div", j.who), "small", j.kind + (j.note ? ", " + j.note : ""))
+    add(add(row, "div", j.who), "small", j.kind + (j.cores && j.kind != "timing alone" ? ", " + j.cores + (j.cores > 1 ? " cores" : " core") : "") + (j.note ? ", " + j.note : ""))
     const code = add(row, "code", open.has(key) ? j.command + "\\n" + j.folder : j.short); code.title = j.command + "\\n" + j.folder
     const [big, small, bad] = times(j), t = add(row, "div", big, bad ? "time bad" : "time"); add(t, "small", small)
     row.onclick = () => { if (String(getSelection())) return; open.has(key) ? open.delete(key) : open.add(key); draw() }
@@ -234,11 +236,11 @@ setInterval(head, 1000)
 const waited = j => "waited " + span(j.start - j.arrived)
 function draw() {
   $("host").textContent = "Queue of " + s.host; document.title = s.title + " - " + s.host; head()
-  $("machine").textContent = `${s.used} of ${s.places} places used, load ${s.load.toFixed(1)} on ${s.cores} threads, ${s.free.toFixed(0)} of ${s.memory.toFixed(0)} GB memory free, ` + Object.entries(s.disks).map(([d, g]) => `${d} ${g.toFixed(0)} GB free`).join(", ")
+  $("machine").textContent = `${s.used} of ${s.cores} cores in use, load ${s.load.toFixed(1)}, ${s.free.toFixed(0)} of ${s.memory.toFixed(0)} GB memory free, ` + Object.entries(s.disks).map(([d, g]) => `${d} ${g.toFixed(0)} GB free`).join(", ")
   $("r").textContent = `Running (${s.running.length})`; $("w").textContent = `Waiting (${s.waiting.length})`; $("why").textContent = s.why
   show("running", s.running, j => ["runs " + span(s.now - j.start), waited(j)])
   show("waiting", s.waiting, j => ["waits " + span(s.now - j.arrived), ""])
-  show("done", s.done, j => [j.end ? "ran " + span(j.end - j.start) : "end not known", (j.code == "killed" ? "killed, " : j.code != "0" ? "exit code " + j.code + ", " : "") + waited(j) + (j.end ? ", ended " + new Date(j.end * 1000).toTimeString().slice(0, 5) : ""), j.code != "0"])
+  show("done", s.done, j => [j.end ? "ran " + span(j.end - j.start) : "end not known", (j.code == "killed" ? "killed, " : j.code != "0" ? "exit code " + j.code + ", " : "") + waited(j) + (j.cpu ? ", used " + (j.cpu / Math.max(1, j.end - j.start)).toFixed(1) + " cores" : "") + (j.end ? ", ended " + new Date(j.end * 1000).toTimeString().slice(0, 5) : ""), j.code != "0"])
 }
 async function tick() {
   try { s = await (await fetch("state", { signal: AbortSignal.timeout(8000) })).json(); got = performance.now(); if (!String(getSelection())) draw() }

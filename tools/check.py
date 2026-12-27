@@ -38,7 +38,7 @@ FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
 # A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
-COUNTS = {'rejects': 4610, 'tests': 1818, 'wasm': 1799}
+COUNTS = {'rejects': 4613, 'tests': 1823, 'wasm': 1804}
 
 ASSERTS = "-O -C debug-assertions=on"
 PLAIN = "-O -C debug-assertions=off"
@@ -433,7 +433,7 @@ REMOTE = """
 root=$HOME/src/derust; cd "$root/$1" || exit 1; shift
 mkdir -p target "$root/target/tmp"; [ -e target/bench ] || ln -s "$root/target/bench" target/bench
 touch core/src/main.rs
-export RUSTUP_AUTO_INSTALL=0 CARGO_HOME=$root/target/cargo-home TMPDIR=$root/target/tmp JOBS=12
+export RUSTUP_AUTO_INSTALL=0 CARGO_HOME=$root/target/cargo-home TMPDIR=$root/target/tmp JOBS=12 CORES=24 # four steps at once with half of JOBS each
 "$root/busy" timeout 3600 tools/check.sh --hashes target/hashes "$@"
 result=$?
 [ $result != 124 ] || echo "FAIL: the check ran out of time (one hour)"

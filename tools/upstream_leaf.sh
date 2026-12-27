@@ -22,7 +22,7 @@ if [ -d "$src" ]; then
   mv "$src/core/target/release/derust" bin/derust-$sha
   rm -r "${src:?}"
 fi
-$cores systemd-run --user --scope -q -p MemoryMax=20G -p MemorySwapMax=0 -p OOMPolicy=continue timeout 900 python3 $tool/tools/upstream.py --rust rust-$tests --tmp tmp/$tool --cc bin/derust-$sha "$@"
+CORES=16 $cores systemd-run --user --scope -q -p MemoryMax=20G -p MemorySwapMax=0 -p OOMPolicy=continue timeout 900 python3 $tool/tools/upstream.py --rust rust-$tests --tmp tmp/$tool --cc bin/derust-$sha "$@"
 R
 if [ "$RESULTS" ]; then scp -q "$host:$U/tmp/$tool.json" "$RESULTS"; ssh $host "rm ~/$U/tmp/$tool.json"; fi
 case " $* " in *" --update "*) rsync -a "$host:$U/$tool/tests/upstream/" tests/upstream/;; esac

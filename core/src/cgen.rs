@@ -446,6 +446,7 @@ impl Fx<'_> {
         let inner = std::mem::replace(&mut self.inner, true);
         // In a borrowed constant a length is still a constant of its own: what fails there is an error.
         let prom = std::mem::replace(&mut self.prom, false);
+        let repeats = std::mem::take(&mut self.repeats);
         // Neither parameters nor variables may be used.
         let psc = std::mem::take(&mut self.psc);
         // What a path around it has so far.
@@ -465,7 +466,8 @@ impl Fx<'_> {
             l.block = block;
         }
         let ty = self.norm(e.ty(), false);
-        if (p..self.p).any(|q| self.g.tok(q).kind() == k::LIFE || self.g.tok(q) == kw(s::SELFTY)) {
+        let names_generic = |q: u32| self.g.tok(q).kind() == k::LIFE || self.g.tok(q) == kw(s::SELFTY);
+        if !repeats && (p..self.p).any(names_generic) {
             self.no_generics(p);
         }
         let int = ty & LOCAL != 0 && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);

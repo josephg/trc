@@ -197,8 +197,12 @@ pub fn cut_from(g: &G, mut q: u32) -> Option<u32> {
 #[cold]
 pub fn cut_out(g: &G, first: u32, end: u32) -> Option<u32> {
     let q = cut_from(g, first)?;
-    // A statement that ends with its block.
     let t = g.tok(q);
+    if t == k::FATARROW {
+        // `#[cfg(..)] => { .. }` is something that a macro is given.
+        return None;
+    }
+    // A statement that ends with its block.
     if (t.kind() == k::LC
         || t.kind() == k::KW && matches!(t.payload(), s::IF | s::MATCH | s::WHILE | s::FOR | s::LOOP | s::UNSAFE))
         && matches!(g.tok(first - 1).kind(), k::LC | k::RC | k::SEMI)

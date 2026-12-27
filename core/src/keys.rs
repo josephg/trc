@@ -160,3 +160,6 @@ impl From<Home> for HomeBits {
         HomeBits(bits)
     }
 }
+// SAFETY: trait 0, and `Own`.
+unsafe impl crate::zeroed::Zeroed for GiverBits {}
+unsafe impl crate::zeroed::Zeroed for HomeBits {}
