@@ -237,6 +237,11 @@ impl Fx<'_> {
                     };
                     self.unify(e.ty(), t);
                 }
+                if t & 63 == k::LB && rest.is_none() && self.is_var(e.ty()) {
+                    let element = self.newvar(false);
+                    let array = self.newlt(Lt::Array(element, l.len() as u32));
+                    self.unify(e.ty(), array);
+                }
                 self.learn(e.ty());
                 let e = e.typed(self.sh(e.ty()));
                 let (n, known) = match self.lk_any(e.ty()) {
@@ -253,7 +258,7 @@ impl Fx<'_> {
                 };
                 if !known {
                     if self.is_var(e.ty()) {
-                        self.err("type annotations needed");
+                        fail(tk, "type annotations needed");
                     }
                     if t & 63 == k::LP {
                         self.no_tuple(tk, end, e.ty(), None);
