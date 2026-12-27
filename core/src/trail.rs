@@ -516,7 +516,12 @@ impl Trail {
     /// A `let`, whose initialiser was `init`, takes apart a value by a pattern that borrows it, and so keeps it.
     pub fn kept_by_let(&mut self, init: (u32, u32)) {
         let n = self.sc.node;
-        if self.forever.contains(&self.nodes[n as usize].root) {
+        let root = self.nodes[n as usize].root;
+        // A part of a variable ends with that.
+        if self.nodes[root as usize].el != El::Value {
+            return;
+        }
+        if self.forever.contains(&root) {
             self.keeper = Some(init);
             return;
         }

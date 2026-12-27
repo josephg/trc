@@ -186,3 +186,12 @@ ok: fn f() { let z=|| { let x=RefCell::new(1u8); return *x.borrow(); }; }
 E0597: #2021 async fn f()->u8 { let x=RefCell::new(1u8); return *x.borrow() }
 ok: async fn f()->u8 { let x=RefCell::new(1u8); return *x.borrow() }
 ok: async fn f(x:RefCell<u8>)->u8 { *x.borrow() }
+E0597: fn f() { let x=[{ let a=1u8; &a };1]; }
+E0382: fn f() { let a=t(); let x=[a;0]; use_(a); }
+ok: fn f() { let a=t(); let x=[&a;0]; drop(a); use_(x); }
+E0505: fn f() { let a=t(); let x=[&a;2]; drop(a); use_(x); }
+ok: fn f() { let mut x=[&1u8;0]; let a=1u8; x=[&a;0]; drop(a); use_(x); }
+ok: fn f() { const N:usize=0; let x=[{ let a=1u8; &a };N]; use_(x); }
+ok: fn f() { let x=[d(&1);0]; }
+ok: fn f() { let a=1u8; let x=[d(&a);0]; use_(x); }
+ok: fn f()->[&'static u8;0] { let a=1u8; [&a;0] }

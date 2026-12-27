@@ -70,6 +70,17 @@ ok: fn f()->&'static u8 { &{1} }
 ok: fn f()->&'static u8 { &(1+1) }
 ok: fn f()->&'static u8 { &(1/1) }
 E0515: fn f()->&'static u8 { &id(1) }
+ok: fn f() { let s=S{a:t(),b:t()}; let p=&s.a; { let S{ref b,..}=s; use_(b); } use_(p); }
+ok: fn f() { let s=S{a:t(),b:t()}; let p=&s.a; if c() { let ref b=s.b; use_(b); } use_(p); }
+ok: fn f() { let s=S{a:t(),b:t()}; let p; { let ref b=s.b; p=b; } use_(p); }
+ok: fn f() { let mut s=S{a:t(),b:t()}; let p; { let ref mut b=s.b; p=b; } use_(p); use_(s); }
+ok: fn f() { let s=Rc::new(S{a:t(),b:t()}); let p; { let ref b=s.b; p=b; } use_(p); }
+ok: fn f() { let s=&S{a:t(),b:t()}; let p; { let ref b=s.b; p=b; } use_(p); }
+E0716: fn f() { let p; { let ref b=Rc::new(S{a:t(),b:t()}).b; p=b; } use_(p); }
+E0716: fn f() { let p; { let ref b=S{a:t(),b:t()}.b; p=b; } use_(p); }
+ok: fn f() { let ref b=Rc::new(S{a:t(),b:t()}).b; use_(b); }
+E0716: fn f() { let p; { let (ref a,_)=(t(),1); p=a; } use_(p); }
+E0716: fn f() { let p; loop { let ref a=t(); p=a; break } use_(p); }
 ok: fn f() { let ref mut a=1; *a=2; }
 ok: fn f() { let ref mut a=t(); a.push('x'); }
 ok: fn f() { let (ref mut a,_)=(1,2); *a=2; }
