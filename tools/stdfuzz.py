@@ -651,7 +651,7 @@ def compare(options, seed):
             error = first_error(theirs[2])
             if ours[0] != 0:
                 return 'rejected', error
-            if error[6:11] in borrowcheck.CODES and not borrowcheck.ON:
+            if borrowcheck.alone_tells(theirs[2]):
                 return 'unchecked', error
             return 'later' if error[6:11] in LATER else 'LAX', error
         if ours[0] != 0:
