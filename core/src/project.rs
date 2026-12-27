@@ -223,6 +223,13 @@ fn settle(g: &'static G) {
     let next = &g.mac.xnext.0;
     next.store(next.load(Relaxed).next_multiple_of(1 << shared::PIECE), Relaxed);
     let _ = GROUND.set(g);
+    let _ = DECLARED.set(g.all_declared());
+}
+/// The fns and statics that the library only declares, found once: rows of its constants are written while bodies are
+/// read, and no program has to look at them all.
+static DECLARED: OnceLock<[Vec<u32>; 2]> = OnceLock::new();
+pub fn ground_declared() -> &'static [Vec<u32>; 2] {
+    DECLARED.get().expect("the library comes first")
 }
 /// How many rows the longest table of the ground has.
 fn longest(g: &G) -> usize {

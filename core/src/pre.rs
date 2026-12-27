@@ -414,27 +414,25 @@ impl G {
         i
     }
     /// A constant in the body of a fn. The same one again has the same number, so that it has the same instances and
-    /// values. And is it there already, with its type and its IR in an image? Then others may be using it, and nobody
-    /// writes to it.
-    pub fn new_const(&self, c: Konst) -> (u32, bool) {
+    /// values.
+    pub fn new_const(&self, c: Konst) -> u32 {
         if READ.get().0 == 0 || c.np == 0 {
-            return (self.consts.extend(&[c]), false);
+            return self.consts.extend(&[c]);
         }
         let k = next(CON);
-        if let Some(i) = self.made(k) {
-            let x = &self.consts[i as usize];
-            if (x.tok, x.np, x.module) == (c.tok, c.np, c.module) && self.old_ir(CONSTIR, i).is_some() {
-                return (i, true);
-            }
-        } else if let Some(i) = self.made_now(k) {
-            *self.consts.at(i as usize) = c;
-            return (i, false);
+        if let Some(i) = self.made(k).or_else(|| self.made_now(k)) {
+            let x = self.consts.at(i as usize);
+            // Each of the ways to read a body has numbers of its own, and nobody reads one twice the same way, but
+            // where the first time did not end.
+            debug_assert!(x.state != 2, "a constant that others may use is written again");
+            *x = c;
+            return i;
         }
         let i = self.consts.extend(&[c]);
         if self.old.making {
             self.old.made.lock().unwrap().insert(k, i);
         }
-        (i, false)
+        i
     }
     /// Instance `i` is to be made: is it the library's own code? That calls what is without checks of `ub_checks()`,
     /// and has none.
