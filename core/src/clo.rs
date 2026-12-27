@@ -742,13 +742,12 @@ impl Fx<'_> {
     }
     /// Makes a fn pointer of a fn item or a closure without captures.
     pub(super) fn reify(&mut self, e: E) -> E {
-        self.reify_as(e, NONE)
+        self.reify_as(e, true)
     }
-    /// `want`: the type that the pointer is to have. If nothing says that, it matters which lifetimes it binds.
-    fn reify_as(&mut self, e: E, want: Ty) -> E {
-        let (mut mark, told) = (0, want == NONE);
+    /// `told`: nothing else says what type the pointer has, so it matters which lifetimes it binds.
+    fn reify_as(&mut self, e: E, told: bool) -> E {
+        let mut mark = 0;
         let (_, p, r) = self.callable(e.ty()).unwrap();
-        let types = if self.tl_on { self.elems(p) } else { vec![] };
         // What a struct of one field makes may have no size.
         if self.unsized_(r) {
             self.no_size(r, self.p - 1);
@@ -784,11 +783,7 @@ impl Fx<'_> {
             mark = self.closure_mark(self.sh(e.ty()));
         }
         let l = self.tuple(&l);
-        let ptr = self.mkfnptr(l, mark);
-        if let (true, Lt::FnDef(f, a)) = (self.tl_on, self.lk_any(e.ty())) {
-            self.tl_reified(f, a, &types, r, if told { ptr } else { want });
-        }
-        E::new(ptr, S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
+        E::new(self.mkfnptr(l, mark), S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()))))
     }
     /// The mark of a pointer to a closure, as `sig_mark` for a fn: the lifetimes that are left out in the types it
     /// gives its parameters, as in `|x: &u8|`.
@@ -882,7 +877,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn coerce_fn(&mut self, e: E, w: Ty, f: Ty) -> E {
         if let Lt::FnPtr(a, _) = self.lk_any(w) {
-            let r = if self.is_code(f) { self.reify_as(e, w) } else { e };
+            let r = if self.is_code(f) { self.reify_as(e, false) } else { e };
             if let Lt::FnPtr(b, mark) = self.lk_any(r.ty()) {
                 // Safe ones go where unsafe ones may be.
                 let (a, mut b) = (self.elems(a), self.elems(b));
@@ -2254,11 +2249,6 @@ impl Fx<'_> {
                             trail::ALONE
                         },
                     ));
-                    // What the closure is for says its types, but a lifetime that is written here holds as well.
-                    let named = |q: u32| g.tok(q) & 63 == k::LIFE && g.tok(q) >> 6 != s::UNDERSCORE;
-                    if !free && g.tok(q + 1) == k::COLON && (q + 2..g.skip_ty(q + 2)).any(named) {
-                        s.tl.told(s.tl.nodes.len() as u32 - 1, q + 2);
-                    }
                 }
             } else {
                 s.bind_base = s.undo.len();
@@ -2467,8 +2457,7 @@ impl Fx<'_> {
         let ends = if self.tl_on {
             {
                 let at = self.last_token();
-                let own = self.tl.own;
-                self.tl.put(trail::K::ClosureEnd, 0, at, own, NONE);
+                self.tl.put(trail::K::ClosureEnd, 0, at, NONE, NONE);
             }
             self.tl.l.len() - 1
         } else {

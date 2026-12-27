@@ -141,72 +141,6 @@ impl Fx<'_> {
             }
         })
     }
-    /// Is fn `f`, with the types from `gv` on, given a fn, a pointer to one, a closure or a `dyn Fn` that may take only
-    /// certain lifetimes, where a bound like `F: Fn(&u8)` asks for one that takes any?
-    pub(super) fn takes_fn(&self, f: u32, gv: u32) -> bool {
-        let g = self.g;
-        let fun = &g.fns[f as usize];
-        // Also `F: FnMut(Self::Item)`: what that is may have some.
-        let asks = |b: &Bound| (FNONCE..=FN).contains(&b.tr) && (g.life_slots(b.args) != 0 || g.hasj(b.args));
-        let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
-        // Another trait may have an `impl<F: Fn(&u8)> Handler for F`, or ask for that itself.
-        let other = |b: &Bound| b.tr & BIND == 0 && !(FNONCE..=FN).contains(&b.tr) && !g.is_auto(b.tr);
-        let other = bounds.iter().any(other) || fun.of_trait().is_some_and(|tr| !(FNONCE..=FN).contains(&tr));
-        if !other && !bounds.iter().any(asks) {
-            return false;
-        }
-        (0..fun.np as u32).any(|i| {
-            let mut t = self.sh(self.ltl.get((gv + i) as usize).copied().unwrap_or(NONE));
-            if other && self.has_code(t, 0) {
-                return true;
-            }
-            // `&F` and `Box<F>` can be called as `F` can.
-            for _ in 0..8 {
-                if t == NONE {
-                    return false;
-                }
-                t = if mods(t) != 0 {
-                    self.sh(self.der(t).1)
-                } else if let (Lt::App(_, s, _), true) = (self.lk_any(t), self.adt_of(t) == Some(self.lang(La::BOX))) {
-                    self.sh(self.telem(t, s, 0))
-                } else {
-                    break;
-                };
-            }
-            if t & LOCAL != 0 && self.is_var(t) {
-                return false;
-            }
-            match self.lk_any(t) {
-                Lt::FnPtr(..) | Lt::Dyn(..) => self.life_slots(t) != 0,
-                Lt::FnDef(..) => true,
-                // `F: Fn(&'a u8)`
-                _ => {
-                    self.is_param(t)
-                        && self.env.iter().any(|b| {
-                            b.tr & BIND == 0 && b.args & LOCAL == 0 && asks(b) && g.trargs(b.tr, &b.args)[0] == t
-                        })
-                }
-            }
-        })
-    }
-    /// Is there a fn or a pointer to one in the type?
-    fn has_code(&self, t: Ty, depth: u32) -> bool {
-        let t = self.sh(t);
-        if t == NONE || t < super::t::NPRIM || depth > 4 {
-            return depth > 4;
-        }
-        if mods(t) != 0 {
-            return self.has_code(self.der(t).1, depth + 1);
-        }
-        match self.lk_any(t) {
-            Lt::FnDef(..) => true,
-            Lt::FnPtr(..) => self.life_slots(t) != 0,
-            Lt::App(_, s, n) => (0..n).any(|i| self.has_code(self.telem(t, s, i), depth + 1)),
-            Lt::Tuple(s, n) => (0..n).any(|i| self.has_code(self.telem(t, s, i), depth + 1)),
-            Lt::Array(t, _) | Lt::Slice(t) => self.has_code(t, depth + 1),
-            _ => false,
-        }
-    }
     /// Does fn `f` ask nothing of the lifetimes of its arguments, and say so itself?
     pub(super) fn asks_little(&mut self, f: usize) -> bool {
         match self.tl.known.little.get(f) {
@@ -317,7 +251,7 @@ impl Maker<'_, '_> {
             return false;
         }
         let fun = &g.fns[self.fx.cur as usize];
-        if self.fx.tl.clos != 0 || fun.opaques != 0 || self.binds {
+        if self.fx.tl.clos != 0 || fun.opaques != 0 {
             return false;
         }
         let params = g.tylist.slice(fun.params as usize, fun.nparams as usize);
@@ -464,24 +398,6 @@ impl Maker<'_, '_> {
                     _ => false,
                 }
     }
-    /// Does a value go where the type binds other lifetimes, as a `fn(&'static u8)` for a `for<'x> fn(&'x u8)`?
-    pub(super) fn binds_others(&self, e: &Ev) -> bool {
-        if e.k == K::Item && e.x == REIFIED {
-            return true;
-        }
-        if e.k != K::Give {
-            return false;
-        }
-        let to = if e.node != NONE {
-            self.ty(e.node)
-        } else if self.fx.cur != NONE {
-            self.g.fns[self.fx.cur as usize].ret
-        } else {
-            NONE
-        };
-        let from = self.ty(e.ty);
-        from != to && (self.about(from) | self.about(to)) & MARKED != 0
-    }
     /// Does the event ask neither for `'static` nor for a lifetime by its name? `generic`: the fn has parameters.
     #[inline]
     pub(super) fn asks_not(&mut self, e: &Ev, generic: bool) -> bool {
@@ -498,9 +414,6 @@ impl Maker<'_, '_> {
             K::Call => {
                 let c = self.fx.tl.calls[e.node as usize];
                 if c.said != 0 || c.f != NONE && self.asks_any(c.f) {
-                    return false;
-                }
-                if c.f != NONE && self.fx.takes_fn(c.f, c.gv) {
                     return false;
                 }
                 // Those of a trait may be known from a bound.
