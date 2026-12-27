@@ -1,5 +1,6 @@
 # Where LLVM's numbers are wrong. Made by hand; each line has its source behind the #:
-#   measured     on a Zen 4 with tools/micro.py and tools/measure.py, December 2026
+#   measured     on leaf, a Zen 4, with tools/micro.py and tools/measure.py, December 2026
+#   simbox       the same on simbox, a Ryzen 7 5800X, Zen 3
 #   Tables       Agner Fog, instruction_tables.pdf
 #   58455        AMD's table of latencies for Zen 5, beside its Software Optimization Guide 58455
 # Processors, then what counts for all names behind it: uops=N; latency=N, or one for each result; units=NAME*CYCLES,..;
@@ -37,9 +38,10 @@ znver4,znver5 units=Zn4ALU0123*1 ADC64rr ADC32rr ADC64ri8 ADC32ri8 ADC64ri32 ADC
 znver4,znver5 units=Zn4ALU03*1 SETCCr # measured, Tables
 znver4,znver5 uops=1 latency=1 units=Zn4ALU0123*1 TZCNT64rr TZCNT32rr TZCNT64rm TZCNT32rm BSF64rr BSF32rr BSR64rr BSR32rr # measured, Tables
 znver4,znver5 uops=1 latency=1 units=Zn4ALU0123*1 LEA64r LEA64_32r # measured, Tables; not with base, index and offset
-znver4,znver5 latency=3,4 units=Zn4ALU1*1 MUL64r MUL64m MUL32r MUL32m # measured, Tables: the high half is one later; one per cycle
+znver4,znver5 latency=3,4 units=Zn4ALU1*1 MUL64r MUL64m # measured, Tables: the high half is one later; one per cycle
 znver4,znver5 units=Zn4Store*1,Zn4AGU012*1 MOV64mr MOV32mr MOV16mr MOV8mr MOV64mi32 MOV32mi MOV16mi MOV8mi # measured, [Zen 4] 2.12: two per cycle, if they are side by side
 znver2,znver3,znver4,znver5 latency=0 units=- NOOP NOOPL NOOPW NOOPQ NOOPLr NOOPQr NOOPWr # Tables: no unit
+znver4,znver5 latency=3 units=Zn4ALU1*2 MUL32r MUL32m # measured, tests/snippets.s: mul-32
 # These depend on the numbers that are divided; here for small ones.
 znver4,znver5 latency=10 units=Zn4ALU0*6 DIV32r IDIV32r # Tables, measured
 znver4,znver5 latency=11 units=Zn4ALU0*7 DIV64r IDIV64r # Tables, measured
@@ -78,6 +80,17 @@ znver4,znver5 uops=48 units=Zn4FP0*12 VPSCATTERDQZmr VPSCATTERQDZmr VPSCATTERQQZ
 znver3 units=Zn3ALU0123*1 ADD64ri32 ADD32ri ADD64i32 ADD32i32 ADD8ri ADD8i8 SUB64ri32 SUB32ri SUB64i32 SUB32i32 SUB8ri SUB8i8 AND64ri32 AND32ri AND64i32 AND32i32 AND8ri AND8i8 OR64ri32 OR32ri OR64i32 OR32i32 OR8ri OR8i8 XOR64ri32 XOR32ri XOR64i32 XOR32i32 XOR8ri XOR8i8 CMP64ri32 CMP32ri CMP64i32 CMP32i32 CMP8ri CMP8i8 MOV32ri MOV64ri32 MOV64ri MOV8ri MOV16ri ADC64rr ADC32rr ADC64ri8 ADC32ri8 ADC64ri32 ADC32ri SBB64rr SBB32rr SBB64ri8 SBB32ri8 SBB64ri32 SBB32ri # Tables
 znver3 units=Zn3Store*1,Zn3AGU012*1 MOV64mr MOV32mr MOV16mr MOV8mr MOV64mi32 MOV32mi MOV16mi MOV8mi # Tables
 znver3 units=Zn3ALU0123*1,Zn3Store*1 ADD64mr ADD64mi8 ADD64mi32 ADD32mr ADD32mi8 ADD32mi SUB64mr SUB64mi8 SUB64mi32 SUB32mr SUB32mi8 SUB32mi AND64mr AND64mi8 AND64mi32 AND32mr AND32mi8 AND32mi OR64mr OR64mi8 OR64mi32 OR32mr OR32mi8 OR32mi XOR64mr XOR64mi8 XOR64mi32 XOR32mr XOR32mi8 XOR32mi # Tables
+znver3 uops=1 latency=1 units=Zn3ALU0123*1 LEA64r LEA64_32r # Tables, simbox; not with base, index and offset
+znver3 units=Zn3ALU03*1 SETCCr # Tables, simbox
+znver3 latency=3,4 units=Zn3ALU1*1 MUL64r MUL64m # Tables, simbox
+znver3 latency=3 units=Zn3ALU1*2 MUL32r MUL32m # simbox, tests/snippets.s: mul-32
+znver3 latency=3 MOVDI2PDIrr VMOVDI2PDIrr MOV64toPQIrr VMOV64toPQIrr MOVPDI2DIrr VMOVPDI2DIrr MOVPQIto64rr VMOVPQIto64rr # simbox: 6 for both ways
+znver3 latency=5 VPMOVMSKBYrr VPMOVMSKBrr PMOVMSKBrr # simbox, with the way back
+znver3 latency=6 VPTESTrr VPTESTYrr PTESTrr # simbox, with setcc and the way back
+znver3 latency=6 CVTSI2SDrr_Int CVTSI642SDrr_Int VCVTSI2SDrr_Int VCVTSI642SDrr_Int # simbox, with the way back
+znver3 latency=7 CVTTSD2SI64rr_Int VCVTTSD2SI64rr_Int CVTTSD2SIrr_Int VCVTTSD2SIrr_Int # simbox, with the way back
+znver3 latency=3 VPBROADCASTBYrr VPBROADCASTWYrr # simbox
+znver3 latency=8 VPERMDYrr VPERMPSYrr # Tables, simbox
 znver3 units=Zn3FPVMisc0123*1 MOVSDrr VMOVSDrr MOVSSrr VMOVSSrr # Tables
 znver2 units=Zn2ALU*1 ADC64rr ADC32rr ADC64ri8 ADC32ri8 SBB64rr SBB32rr SBB64ri8 SBB32ri8 BSWAP32r BSWAP64r # Tables
 znver2 uops=3 latency=4 units=Zn2FPU12*2 VPERMQYri VPERMPDYri VPERMQYmi VPERMPDYmi # Tables

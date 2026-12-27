@@ -2,7 +2,8 @@
 //! - [Agner] Agner Fog, microarchitecture.pdf; [Tables] his instruction_tables.pdf: https://www.agner.org/optimize/
 //! - [Intel] Optimization Reference Manual, vol. 1, 248966-051
 //! - [Zen 4], [Zen 5] AMD's Software Optimization Guides 57647 and 58455
-//! - [measured] on a Zen 4 with tools/measure.py, December 2026
+//! - [measured] on leaf, a Zen 4, with tools/measure.py, December 2026
+//! - [Zen 3 measured] the same on simbox, a Ryzen 7 5800X
 
 use crate::decode::{Inst, Operand};
 use crate::forms::OperandForm;
@@ -78,7 +79,11 @@ pub enum Dirty {
     /// It keeps the high half, so it waits for what was in the register.
     Merge,
     /// The high halves are saved, and restored before the next instruction with VEX.
-    Transition { cycles: u32 },
+    Transition {
+        cycles: u32,
+        /// Also by an instruction of SSE that only reads vectors.
+        by_stores: bool,
+    },
 }
 
 /// Which pairs of an instruction and a conditional jump are one operation.
@@ -151,7 +156,7 @@ pub static PROCESSORS: [Extra; 8] = [
             mirrors: false,
         },
         // [Agner] 10 and 9.12, [Intel] table 15-3.
-        dirty: Dirty::Transition { cycles: 70 },
+        dirty: Dirty::Transition { cycles: 70, by_stores: true },
         fusion: Fusion::Intel { with_memory: true },
         moves: Moves { integer: true, vector: true }, // [Agner] 10.8
         complex_address: 0,
@@ -249,20 +254,21 @@ pub static PROCESSORS: [Extra; 8] = [
     Extra {
         name: "znver3",
         model: "znver3",
-        // [Tables] mov 3 and 3 to 4; xmm 5 and 4; ymm 5 and 5. [Agner] 23.17: 10 more; 23.18 mirrors nothing.
+        // [Tables] mov 3 and 3 to 4; xmm 5 and 4; ymm 5 and 5. [Zen 3 measured]: 12 more if it is not in one write, and integers
+        // are mirrored, although [Agner] 23.18 says that Zen 3 does not.
         forwarding: Forwarding {
             write: Cycles { integer: 3, vector: 5, wide: 5 },
             read: Cycles { integer: 4, vector: 4, wide: 5 },
-            blocked: 10,
-            mirrors: false,
+            blocked: 13,
+            mirrors: true,
         },
-        dirty: Dirty::Transition { cycles: 130 }, // [Agner] 23.11
+        dirty: Dirty::Transition { cycles: 130, by_stores: false }, // [Agner] 23.11; [Zen 3 measured]: 130.5
         fusion: Fusion::Zen,
         moves: Moves { integer: true, vector: true },
         complex_address: 1,
         front_end: None,
         loads: None,
-        writes: CacheWrites::AsInLlvm,
+        writes: CacheWrites::Pairs, // [Zen 3 measured]
         joins_nops: false,
         jumps_with_result: Some("Zn3ALU03"),
         files: None,
@@ -312,7 +318,9 @@ pub static PROCESSORS: [Extra; 8] = [
 ];
 
 impl Extra {
-    /// The unit that jumps need if they are taken.
+    /// The unit that all jumps need.
+    pub const JUMPS: &'static str = "jumps";
+    /// The one that they need besides if they are taken.
     pub const TAKEN_JUMPS: &'static str = "taken jumps";
     pub const VECTOR_LOADS: &'static str = "vector-loads";
     pub const LOADS: &'static str = "loads";
@@ -358,7 +366,11 @@ impl Extra {
         // [Agner] 11.12, 12.9, 24.15 and 25.15: one per cycle, and two on Zen 5.
         let units = if self.name == "znver5" { 2 } else { 1 };
         let loads = self.loads.map(|x| (Extra::LOADS, x));
-        for (name, units) in [(Extra::TAKEN_JUMPS, units), (Extra::CACHE_WRITE, 1)].into_iter().chain(loads) {
+        // [Agner] 10.7, 24.15 and 25.15: two per cycle in all, and three on Zen 5.
+        for (name, units) in [(Extra::JUMPS, units + 1), (Extra::TAKEN_JUMPS, units), (Extra::CACHE_WRITE, 1)]
+            .into_iter()
+            .chain(loads)
+        {
             let name = name.to_string();
             model
                 .resources

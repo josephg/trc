@@ -108,6 +108,9 @@ impl<'a> Program<'a> {
                 None => corrected(inst, model),
             };
             if let Ok(what) = &mut what {
+                if jump.is_some() || inst.form.is_branch {
+                    *what = what.clone().with_unit(model.unit(Extra::JUMPS));
+                }
                 let jumps_back =
                     |x: &Inst| x.form.is_branch && (!x.is_conditional_jump() || x.target() == Some(insts[0].address));
                 if jump.into_iter().chain([inst]).any(jumps_back) {
@@ -218,8 +221,8 @@ fn adjust(what: &mut Description, inst: &Inst, extra: &Extra) {
         // It moves 512 bits in two halves ([Zen 4] 2.12), so everything for the memory twice.
         what.resources.iter_mut().for_each(|x| x.1.cycles *= 2);
     }
-    if name == "VZEROUPPER" && extra.name.starts_with("znver") {
-        what.ends_group = true; // [measured], tests/snippets.s, mixed-cleaned
+    if name == "VZEROUPPER" && extra.name == "znver4" {
+        what.ends_group = true; // [measured], tests/snippets.s, mixed-cleaned; not so on Zen 3
     }
     // Which flags: the processors keep the carry apart ([Agner] 24.13).
     let starts = |some: &[&str]| some.iter().any(|x| name.starts_with(x));
@@ -347,7 +350,8 @@ fn look_the_same(write: Option<&Place>, read: Option<&Place>) -> bool {
     !has_index(write) && !has_index(read) || write.map(form) == read.map(form)
 }
 
-/// How far a write is from the last one for both to go into the cache in one cycle.
+/// How far a write is from the last one for both to go into the cache in one cycle. That it begins right behind it is not needed:
+/// measured with loops of real programs on Zen 3 and Zen 4.
 const SIDE_BY_SIDE: i64 = 32;
 
 /// The entries of the pipeline, in the order of the program.
@@ -442,8 +446,15 @@ impl Arrivals<'_> {
                     self.open = Some((span.clone(), data));
                 }
             }
-            self.writes
-                .add(span, Writer { inst: item.insts.start, id: WriteId { seq, index }, data, place: inst.place().copied() });
+            self.writes.add(
+                span,
+                Writer {
+                    inst: item.insts.start,
+                    id: WriteId { seq, index },
+                    data,
+                    place: inst.place().copied(),
+                },
+            );
         }
     }
 
@@ -494,8 +505,9 @@ impl Arrivals<'_> {
         let is_new = matches!(form.encoding, Encoding::Vex | Encoding::Evex);
         let touches = || inst.registers().into_iter().any(|x| matches!(x, Reg::Vec(..)));
         let any = self.vectors.dirty.iter().flatten().next().copied();
-        if let (Dirty::Transition { cycles }, Some(dirtier), true) = (extra.dirty, any, touches()) {
-            if is_new == self.vectors.are_saved {
+        if let (Dirty::Transition { cycles, by_stores }, Some(dirtier), true) = (extra.dirty, any, touches()) {
+            let writes = || inst.explicit_defs().any(|x| matches!(x.1, Some(Reg::Vec(..))));
+            if is_new == self.vectors.are_saved && (is_new || by_stores || writes()) {
                 self.vectors.are_saved = !is_new;
                 arrival.blocks = cycles;
                 self.note(Finding::Transition { inst: at, dirty_by: dirtier.inst });

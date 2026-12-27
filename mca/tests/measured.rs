@@ -1,4 +1,5 @@
-//! Against what a Zen 4 took, measured with tools/measure.c: tests/zen4.txt, made by `tools/measure.py table`.
+//! Against what a Zen 3 and a Zen 4 took, each only against its own: tests/zen3.txt and tests/zen4.txt say which machines they were.
+//! Made with tools/measure.c and `tools/measure.py table`.
 //! The limits are a little above what is reached, so that a change for the worse shows.
 
 use mca::decode::decode_all;
@@ -25,21 +26,31 @@ fn loops(text: &str) -> Vec<Loop<'_>> {
     text.lines().filter(|x| !x.starts_with('#')).filter_map(read).collect()
 }
 
-#[test]
-fn near_what_was_measured() {
+/// `mean`: the largest mean error, `near`: how many have to be within a tenth.
+fn check(name: &str, text: &str, mean: f64, near: f64) {
     let forms = Forms::read();
-    let processor = Processor::new("znver4", false).expect("it is known");
-    let loops = loops(include_str!("zen4.txt"));
+    let processor = Processor::new(name, false).expect("it is known");
     let mut errors = vec![];
-    for one in &loops {
+    for one in loops(text) {
         let (insts, failure) = decode_all(&forms, &one.code, 0);
         assert_eq!(failure, None, "{}", one.name);
         let found = estimate(&insts, &processor, 200).expect("it has all of these").cycles();
         errors.push((found - one.measured).abs() / one.measured);
     }
-    let mean = errors.iter().sum::<f64>() / errors.len() as f64;
-    let near = errors.iter().filter(|x| **x <= 0.1).count() as f64 / errors.len() as f64;
-    assert!(loops.len() > 150, "only {} loops", loops.len());
-    assert!(mean < 0.08, "mean error {mean:.3}");
-    assert!(near > 0.8, "{near:.3} of them within a tenth");
+    let count = errors.len() as f64;
+    let found_mean = errors.iter().sum::<f64>() / count;
+    let found_near = errors.iter().filter(|x| **x <= 0.1).count() as f64 / count;
+    assert!(count > 150.0, "only {count} loops");
+    assert!(found_mean < mean, "{name}: mean error {found_mean:.3}");
+    assert!(found_near > near, "{name}: {found_near:.3} of them within a tenth");
+}
+
+#[test]
+fn near_zen3() {
+    check("znver3", include_str!("zen3.txt"), 0.055, 0.8);
+}
+
+#[test]
+fn near_zen4() {
+    check("znver4", include_str!("zen4.txt"), 0.055, 0.8);
 }

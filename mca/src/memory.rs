@@ -60,6 +60,7 @@ impl Span {
         self.may_compare(other) && self.start <= other.start && other.end() <= self.end()
     }
 
+    /// They begin so near to each other.
     pub fn is_near(&self, other: &Span, distance: i64) -> bool {
         self.may_compare(other) && (self.start - other.start).abs() < distance
     }
