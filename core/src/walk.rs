@@ -1028,7 +1028,10 @@ impl<'g> Collect<'g> {
             definitions::no_visibility(g, h.start, definitions::OF_FOREIGN);
         }
         if !uns && g.edition_of(h.at - 1) >= "2024" {
-            fail(h.at - 1, "extern blocks must be unsafe");
+            CompileError::new(h.at - 1, "extern blocks must be unsafe")
+                .label("help: needs `unsafe` before the extern keyword: `unsafe`")
+                .marking(crate::marks::Extent::Item)
+                .raise();
         }
         if h.first != h.start && g.target.arch == crate::target::Arch::Wasm32 {
             self.from = attr::import_module(g, h.first, h.start);
