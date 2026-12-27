@@ -246,6 +246,8 @@ impl Code {
     fn of(old: &G, new: &G) -> &'static Code {
         let mut all = CODE.lock().unwrap();
         if all.is_empty() {
+            // No program has made code yet: these are the rows of the image, which are there without being counted.
+            old.pbatch.set_len(old.pbatch.len().max(old.base.insts as usize));
             all.push(Box::leak(Box::new(Code {
                 way: Way::of(old),
                 codes: old.codes,
