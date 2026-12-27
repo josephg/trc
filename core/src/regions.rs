@@ -3612,9 +3612,10 @@ impl Maker<'_, '_> {
             .flat_map(|n| n.asks.iter().chain(&n.whole))
             .find(|a| a.tr == tr && a.who == types[0] && a.types == types[1..]);
         let Some(ask) = ask else { return (vec![], pats) };
+        let who = self.bound_whole(ask);
         for (p, is) in pats
             .iter_mut()
-            .zip(std::iter::once(ask.said.as_ref()).chain(ask.args.iter().map(Some)))
+            .zip(std::iter::once(who.as_ref()).chain(ask.args.iter().map(Some)))
         {
             if let Some(is) = is {
                 *p = is.clone();
@@ -3896,6 +3897,23 @@ impl Maker<'_, '_> {
         }
         // Those of `I: for<'a> Tr<'a, Item = &'a u8>` are others here, and then again what they were.
         let mut any = vec![];
+        // Also the one of `for<'a> &'a T: Tr<Item = &'a u8>`.
+        let of = of.map(|mut of| {
+            for x in &mut of {
+                let mut one = |y: &u32| {
+                    if *y <= BOUND || *y == UNKNOWN {
+                        return *y;
+                    }
+                    let known = any.iter().find(|a: &&(u32, u32)| a.0 == *y).map(|a| a.1);
+                    known.unwrap_or_else(|| {
+                        any.push((*y, s.fresh()));
+                        any.last().unwrap().1
+                    })
+                };
+                x.l = x.l.iter().map(&mut one).collect();
+            }
+            of
+        });
         let lifes = said
             .filter(|(a, _)| a.tr == g.atys[it as usize].tr)
             .map_or(vec![], |(a, _)| a.lifes.clone());
