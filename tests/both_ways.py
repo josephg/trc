@@ -25,7 +25,6 @@ KNOWN = {
     "realstd/backtrace_stripped": "a fn twice in the list",
     # Other words, another order, addresses.
     "reject_gaps/opaque_alias_pair_meets": "",
-    "run_freebsd/01_system": "",
 }
 # The same for wasm: other words where a fn of C is not there, or something else is wrong first.
 KNOWN_ON_WASM = {
