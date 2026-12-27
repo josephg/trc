@@ -1710,7 +1710,10 @@ impl Fx<'_> {
             // From an impl for all types it may still be the same for each.
             let open = g.consts[c].home.as_trait().is_none_or(|tr| {
                 let me = g.tuple_of(a)[0];
-                !self.env.iter().any(|b| b.tr == tr && self.trself(b.tr, b.args) == me)
+                !self
+                    .env
+                    .iter()
+                    .any(|b| b.tr == tr && self.trself(b.tr.expect_trait(), b.args) == me)
             });
             if let (true, Some(i)) = (open, crate::ceval::for_all(g, c as u32, a)) {
                 let x = &g.kinsts[i as usize];
@@ -1746,7 +1749,7 @@ impl Fx<'_> {
     #[cold]
     fn other_eq(&self, ty: Ty, tok: u32) -> bool {
         let g = self.g;
-        g.select(self.lang(La::EQ), g.intern_tuple(&[ty, ty]), 0)
+        g.select(self.lang_tr(La::EQ), g.intern_tuple(&[ty, ty]), 0)
             .is_some_and(|x| g.timpls[x.im as usize].tok != tok)
     }
     /// Is `e`, of the concrete type `ty`, the value `c`?
@@ -1871,7 +1874,7 @@ impl Fx<'_> {
                 let ai = self.adt_of(ty).unwrap();
                 let a = g.adts[ai as usize];
                 // A `==` by hand may do anything.
-                if (a.der & 1 == 0 && !g.holds(self.lang(La::STRUCTEQ), ty, 0)
+                if (a.der & 1 == 0 && !g.holds(self.lang_tr(La::STRUCTEQ).into(), ty, 0)
                     || a.der & 1 != 0 && a.np != 0 && ty & LOCAL == 0 && self.other_eq(ty, a.tok))
                     && (ai == 0 || ai != g.lang[La::PATTERN as usize])
                 {
@@ -1972,10 +1975,9 @@ impl Fx<'_> {
         match g.tys[ty as usize] {
             Tk::Array(e, _) | Tk::Slice(e) => self.matchable(e),
             Tk::Tuple(a, n) => g.tylist.slice(a as usize, n as usize).iter().all(|t| self.matchable(*t)),
-            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
-                let eq = self.lang(La::EQ);
-                eq != 0 && g.holds(eq, self.intern_tuple(&[ty, ty]), 0)
-            }
+            Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => self
+                .lang_trait(La::EQ)
+                .is_some_and(|eq| g.holds(eq.into(), self.intern_tuple(&[ty, ty]), 0)),
             _ => true,
         }
     }

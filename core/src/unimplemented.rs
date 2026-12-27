@@ -110,8 +110,8 @@ const WORDS: &[Words] = &[
 impl G {
     /// The first line where type `me` does not implement trait `tr` with the other arguments `args`, all as text.
     #[cold]
-    pub fn unmet_text(&self, tr: u32, me: &str, args: &[String]) -> String {
-        let t = &self.traits[tr as usize];
+    pub fn unmet_text(&self, tr: TraitId, me: &str, args: &[String]) -> String {
+        let t = &self.traits[tr];
         let name = self.name(t.name);
         if let Some(words) = self.words_of(t) {
             return words.message.replace("{0}", me).replace("{1}", args.first().map_or(me, |x| x));
@@ -122,7 +122,7 @@ impl G {
         if matches!(tr, FN | FNMUT | FNONCE) {
             return format!("expected `{name}{}` signature, found `{me}`", of_call(args));
         }
-        let (name, args) = (self.trimmed_path(mkdef(d::TRAIT, tr)), crate::wording::listed(&args));
+        let (name, args) = (self.trimmed_path(mkdef(d::TRAIT, tr.bits())), crate::wording::listed(&args));
         format!("the trait bound `{me}: {name}{args}` is not satisfied")
     }
 }
@@ -194,7 +194,7 @@ fn filled(g: &G, t: &Trait, text: &str, me: &str, args: &[String]) -> String {
 /// What stands beside the place, and the explanation below. `derives`: is a `#[derive]` proposed?
 #[cold]
 pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
-    let of = &g.traits[unmet.tr as usize];
+    let of = &g.traits[unmet.tr];
     if of.is(crate::builtin::La::TRANSMUTE) {
         // marks.txt says what is in the way of a safe `transmute`.
         return Derived::default();
@@ -325,7 +325,7 @@ fn is_path(name: &str) -> bool {
 }
 
 fn notes(g: &G, unmet: &Unmet, derives: bool) -> Vec<Remark> {
-    let of = &g.traits[unmet.tr as usize];
+    let of = &g.traits[unmet.tr];
     let name = &unmet.name;
     let text = match g.name(of.name) {
         _ if !g.in_lib(of.module) => g.own_words(of, "note").map(|text| filled(g, of, &text, name, &unmet.args)),

@@ -310,7 +310,7 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
         d::TYPE => g.adt(i as Ty)?.module,
         d::CTOR => g.adts[i].module,
         d::ALIAS => g.aliases[i].module,
-        d::TRAIT => g.traits[i].module,
+        d::TRAIT => g.traits[TraitId::new(i)].module,
         d::FN => g.fns[i].module,
         d::CONST => g.consts[i].module,
         d::VARIANT => g.adts[g.variants[i].adt as usize].module,
@@ -485,7 +485,7 @@ pub fn each_foreign_name(g: &G, add: &mut dyn FnMut(Kind, u32, Def)) {
 /// The same for what the trait or enum `of` holds.
 fn each_name_in(g: &G, of: Def, add: &mut dyn FnMut(Kind, u32, Def)) {
     if dk(of) == d::TRAIT {
-        let of = &g.traits[di(of)];
+        let of = &g.traits[TraitId::at(di(of) as u32)];
         for i in of.f0..of.f0 + of.nf {
             add(Kind::Value, g.fns[i as usize].name, mkdef(d::FN, i));
         }

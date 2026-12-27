@@ -37,11 +37,11 @@ enum Operator {
 
 impl Fx<'_> {
     /// The trait of the operator `sign`.
-    fn trait_of_sign(&self, sign: u32) -> Option<u32> {
-        let at = |from: u32, list: &[La]| list.get(sign.checked_sub(from)? as usize).map(|la| self.lang(*la));
+    fn trait_of_sign(&self, sign: u32) -> Option<TraitId> {
+        let at = |from: u32, list: &[La]| list.get(sign.checked_sub(from)? as usize).map(|la| self.lang_tr(*la));
         match sign {
-            k::EQEQ | k::NE => Some(self.lang(La::EQ)),
-            k::LT | k::GT | k::LE | k::GE => Some(self.lang(La::PARTIAL_ORD)),
+            k::EQEQ | k::NE => Some(self.lang_tr(La::EQ)),
+            k::LT | k::GT | k::LE | k::GE => Some(self.lang_tr(La::PARTIAL_ORD)),
             _ if (k::MULEQ..=k::OREQ).contains(&sign) => at(k::MULEQ, &ASSIGNS),
             _ => at(k::STAR, &SIGNS),
         }
@@ -259,13 +259,13 @@ impl Fx<'_> {
             whole
         };
         let slice_index = g.all(&g.traits).find(|i| g.name(g.traits[*i].name) == "SliceIndex");
-        let of_index = |tr: usize| crate::fail::Unmet {
-            tr: tr as u32,
+        let of_index = |tr: TraitId| crate::fail::Unmet {
+            tr,
             of: "SliceIndex".into(),
             me: (index & LOCAL == 0).then_some(index),
             name: name.clone(),
             args: vec![taken.clone()],
-            asked: tr as u32,
+            asked: tr,
             is_formatted: false,
         };
         let implementers = slice_index.and_then(|tr| crate::implementers::remark(g, &of_index(tr)));
@@ -376,11 +376,11 @@ impl Fx<'_> {
 /// `e`, which says that the operator at `sign` does not take values of the types `left` and `right`: with those
 /// beside them, and what could be done.
 #[cold]
-pub fn beside_operator(g: &G, e: CompileError, sign: u32, tr: u32, left: &str, right: &str) -> CompileError {
+pub fn beside_operator(g: &G, e: CompileError, sign: u32, tr: TraitId, left: &str, right: &str) -> CompileError {
     guard(|| with_operands(g, e.clone(), sign, tr, left, right)).unwrap_or(e)
 }
 
-fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: u32, left: &str, right: &str) -> CompileError {
+fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: TraitId, left: &str, right: &str) -> CompileError {
     if sign >= crate::X0 || !crate::spans::ends_operand(g.tok(sign - 1)) {
         return e;
     }
@@ -423,7 +423,7 @@ fn with_operands(g: &G, mut e: CompileError, sign: u32, tr: u32, left: &str, rig
     let Some(a) = (g.base.adts as usize..g.adts.len()).map(|i| &g.adts[i]).find(is_own) else {
         return e;
     };
-    let name = g.name(g.traits[tr as usize].name);
+    let name = g.name(g.traits[tr].name);
     let of_other = if left == right {
         String::new()
     } else {

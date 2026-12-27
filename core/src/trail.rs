@@ -311,7 +311,7 @@ pub struct Trail {
     /// The closures of which `FnMut` is asked where they stand, and no more.
     pub changing: Vec<u32>,
     /// What is asked of the next closure: `FNONCE`, `FNMUT`, `FN` or `NONE`.
-    pub asked_kind: u32,
+    pub asked_kind: Option<TraitId>,
     /// Does nothing say what the parameters of the next closure are?
     pub free: bool,
     /// The arguments read so far of the calls around the cursor, one call after the other.
@@ -358,7 +358,7 @@ impl Trail {
         self.once.clear();
         self.flows.clear();
         self.changing.clear();
-        self.asked_kind = NONE;
+        self.asked_kind = None;
         self.given.clear();
         self.indices.clear();
         self.by = NONE;
@@ -1798,7 +1798,7 @@ impl Fx<'_> {
             self.ltl.extend([into, err]);
             let at = self.tl.given.len();
             self.tl.given.push(from);
-            self.tl_called(self.g.traits[self.lang(La::CFROM) as usize].f0 as usize, gv, at, tk, into, 0);
+            self.tl_called(self.g.traits[self.lang_tr(La::CFROM)].f0 as usize, gv, at, tk, into, 0);
         }
         let whole = self.tl.root(El::Temp, to);
         let part = self.tl.step(whole, field, into);
@@ -1813,12 +1813,12 @@ impl Fx<'_> {
     /// take what the other one holds.
     #[cold]
     #[inline(never)]
-    pub(super) fn tl_operator(&mut self, tr: u32, gv: u32, from: usize, tk: u32, ret: Ty) {
+    pub(super) fn tl_operator(&mut self, tr: TraitId, gv: u32, from: usize, tk: u32, ret: Ty) {
         let none = self.tl.given[from..].iter().all(|n| *n == NONE);
         if none {
             return self.tl.given.truncate(from);
         }
-        self.tl_called(self.g.traits[tr as usize].f0 as usize, gv, from, tk, ret, 0);
+        self.tl_called(self.g.traits[tr].f0 as usize, gv, from, tk, ret, 0);
     }
     /// A fn, whose arguments are those from `from` on, uses the pointers among them only while it runs. If they were
     /// made for it, and nothing between that and the call could conflict with them, they need not be written: this

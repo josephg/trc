@@ -84,7 +84,7 @@ fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<usize>) {
 }
 
 /// Resolves supertraits and other bounds of trait `i`, and those on its associated types.
-pub fn trait_bounds(g: &G, i: usize) {
+pub fn trait_bounds(g: &G, i: TraitId) {
     let g: &'static G = unsafe { &*(g as *const G) };
     let t = *g.traits.at(i);
     if t.state != 0 {
@@ -94,9 +94,9 @@ pub fn trait_bounds(g: &G, i: usize) {
     let mut fx = ceval::evaluator(g);
     (fx.rlx, fx.szd, fx.sized) = (0, 0, false);
     fx.implied.clear();
-    fx.enter_trait(i as u32, &t);
+    fx.enter_trait(i, &t);
     let mut l = vec![];
-    let (t0, me) = (t, fx.identity(i as u32));
+    let (t0, me) = (t, fx.identity(i));
     fx.super_bounds(t.tok, &mut l);
     if fx.rlx & 1 != 0 && fx.relaxes && !g.in_core(t.module) {
         fail(t.tok, "relaxed bounds are not permitted in the bounds of a trait or trait alias");
@@ -127,7 +127,7 @@ pub fn trait_bounds(g: &G, i: usize) {
     if t.is_alias() {
         imp.append(&mut rest);
     }
-    if imp.iter().any(|b| b.tr == i as u32) {
+    if imp.iter().any(|b| b.tr == i) {
         fail(
             t.tok,
             format!(
@@ -164,7 +164,7 @@ pub fn trait_bounds(g: &G, i: usize) {
         let x = *x;
         let rlx = (fx.rlx & !fx.szd) & !1 | !x.sized as u64;
         let id = g.timpls.push(TImpl {
-            tr: i as u32,
+            tr: i,
             args: me,
             np: t.np,
             b0: x.b0,
@@ -179,7 +179,7 @@ pub fn trait_bounds(g: &G, i: usize) {
             dfl: false,
             par: 0,
         });
-        g.list_impl(i as u32, HEAD | g.head(t::PARAM0), id);
+        g.list_impl(i, HEAD | g.head(t::PARAM0), id);
         return ceval::done(fx);
     }
     let (b0, nb) = (x.b0 + na, x.nb - na);
@@ -197,7 +197,7 @@ pub fn trait_bounds(g: &G, i: usize) {
             continue;
         }
         if x.np != 0 || g.tok(x.tok) != lex::k::SEMI {
-            fx.gat_decl(i as u32, a);
+            fx.gat_decl(i, a);
         }
         if own.iter().any(|x| x.0 == a) {
             let x = g.atys.at(a as usize);
@@ -211,26 +211,26 @@ pub fn trait_bounds(g: &G, i: usize) {
 
 /// Do the supertraits of trait `at`, as far as they are read, lead to `i`? The first trait of the cycle; `min` is that
 /// of the way so far.
-fn sup_cycle(g: &G, i: usize, at: usize, min: usize, seen: &mut Vec<u32>) -> Option<usize> {
+fn sup_cycle(g: &G, i: TraitId, at: TraitId, min: TraitId, seen: &mut Vec<TraitId>) -> Option<TraitId> {
     let t = g.traits[at];
     g.bounds
         .slice(t.b0 as usize, t.ns as usize)
         .iter()
-        .filter(|b| b.tr & BIND == 0)
-        .find_map(|b| {
-            if b.tr as usize == i {
+        .filter_map(|b| b.tr.as_trait())
+        .find_map(|tr| {
+            if tr == i {
                 return Some(min);
             }
-            if seen.contains(&b.tr) {
+            if seen.contains(&tr) {
                 return None;
             }
-            seen.push(b.tr);
-            sup_cycle(g, i, b.tr as usize, min.min(b.tr as usize), seen)
+            seen.push(tr);
+            sup_cycle(g, i, tr, min.min(tr), seen)
         })
 }
 
 /// Reads the bounds of trait `i`, unless that is done or under way.
-pub fn read_trait(g: &G, i: usize) {
+pub fn read_trait(g: &G, i: TraitId) {
     if g.reading(|| trait_bounds(g, i)).is_none() {
         g.lose_trait(i);
     }
@@ -238,31 +238,31 @@ pub fn read_trait(g: &G, i: usize) {
 
 fn traits(g: &'static G) {
     if g.core.0 == *g.root {
-        for i in 0..NBT as usize {
-            trait_bounds(g, i);
+        for i in 0..NBT.bits() {
+            trait_bounds(g, TraitId::at(i));
         }
     }
-    for i in g.base.traits as usize..g.traits.len() {
+    for i in g.own_traits() {
         read_trait(g, i);
     }
     // Objects of these ask for something, see `Fx::wf_object`.
-    let own = g.traits.slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize);
+    let own = g.traits.slice(g.base.traits, g.own_traits().len());
     let names_item = |t: &Trait| {
         let sup = g.bounds.slice(t.b0 as usize, t.ns as usize);
-        t.np > 1 && sup.iter().any(|b| b.tr & BIND != 0 && g.hasj(b.args))
+        t.np > 1 && sup.iter().any(|b| !b.tr.is_trait() && g.hasj(b.args))
     };
     if own.iter().any(names_item) {
         *g.adtb.get_mut() = true;
         g.wfs.store(true, Relaxed);
     }
-    fn all(g: &G, i: u32, at: u32, l: &mut Vec<(u32, u32)>) {
-        let t = &g.traits[at as usize];
+    fn all(g: &G, i: TraitId, at: TraitId, l: &mut Vec<(TraitId, TraitId)>) {
+        let t = &g.traits[at];
         for b in g.bounds.slice(t.b0 as usize, t.ns as usize) {
-            if b.tr & BIND == 0 {
-                if g.traits[b.tr as usize].is_alias() {
-                    all(g, i, b.tr, l);
+            if let Some(tr) = b.tr.as_trait() {
+                if g.traits[tr].is_alias() {
+                    all(g, i, tr, l);
                 } else {
-                    l.push((b.tr, i));
+                    l.push((tr, i));
                 }
             }
         }
@@ -274,13 +274,12 @@ fn traits(g: &'static G) {
         .filter_map(|c| crate::project::left(*c))
         .flat_map(|l| &l.aliases);
     let library = if g.win.no == 0 {
-        g.base.traits as usize
+        g.base.traits.row()
     } else {
         crate::shared::ground_len(9)
     };
-    let own = g.base.traits as usize..g.traits.len();
-    for i in (0..library).chain(own).map(|i| i as u32).chain(below.copied()) {
-        if g.traits[i as usize].is_alias() {
+    for i in (0..library).map(TraitId::new).chain(g.own_traits()).chain(below.copied()) {
+        if g.traits[i].is_alias() {
             all(g, i, i, g.stands.get_mut());
         }
     }
@@ -301,13 +300,13 @@ pub fn has_init(g: &G, mut q: u32) -> bool {
 
 /// Rejects items of traits that need `Self` to be `Sized` where it may not be; for bodies see `Fx::check_unsized`.
 fn self_by_value(g: &G) {
-    for i in g.base.traits as usize..g.traits.len() {
+    for i in g.own_traits() {
         g.alone(|| {
             let t = g.traits[i];
             if t.nt != 0 && !inside() {
                 fx::gat::lent_by_self(g, i);
             }
-            if g.self_sized(i as u32) || g.in_core(t.module) {
+            if g.self_sized(i) || g.in_core(t.module) {
                 return;
             }
             let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
@@ -334,7 +333,7 @@ fn self_by_value(g: &G) {
 
 /// Checks the defaults of associated types: what their traits ask of the types must hold for them, whatever `Self` is.
 #[cold]
-fn default_types(g: &'static G, fx: &mut Fx, tr: u32) {
+fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
     /// `t` with `new` in the place of `old`, as one of the types in a trait reference.
     fn put(g: &G, t: Ty, old: Ty, new: Ty) -> Ty {
         if t == old {
@@ -351,7 +350,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: u32) {
             _ => t,
         }
     }
-    let t = g.traits[tr as usize];
+    let t = g.traits[tr];
     for it in t.t0..t.t0 + t.nt {
         let x = g.atys[it as usize];
         if x.hid == 0 || x.name == lex::s::IMPL {
@@ -395,14 +394,11 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         mods(t) == 0 && matches!(g.tys[t as usize], Tk::Proj(i, _) if i >= g.base.atys)
     };
     let more = full
-        || g.traits
-            .slice(g.base.traits as usize, g.traits.len() - g.base.traits as usize)
-            .iter()
-            .any(ask)
+        || g.traits.slice(g.base.traits, g.own_traits().len()).iter().any(ask)
         || g.bounds
             .slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize)
             .iter()
-            .any(|b| b.tr & BIND == 0 && (ask(&g.traits[b.tr as usize]) || knot(b) || g.hasj(b.args)));
+            .any(|b| b.tr.is_trait() && (ask(&g.traits[b.tr.expect_trait()]) || knot(b) || g.hasj(b.args)));
     let j = |t: &Ty| *t != NONE && g.hasj(*t);
     let own = g.all(&g.atys).map(|i| &g.atys[i]).any(|x| x.sized || x.nw != 0);
     for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) {
@@ -505,7 +501,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
         }
     }
     if more {
-        for i in g.base.traits as usize..g.traits.len() {
+        for i in g.own_traits() {
             fx.alone(|fx| {
                 let t = &g.traits[i];
                 if t.nb == 0 && !(t.t0..t.t0 + t.nt).any(|a| g.atys[a as usize].nb != 0) {
@@ -517,7 +513,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
                     0,
                     || t.tok - 1,
                     || {
-                        fx.assume_self(i as u32);
+                        fx.assume_self(i);
                         fx.assume_all(g.bounds.slice(t.b0 as usize, t.nb as usize));
                     },
                 );
@@ -540,7 +536,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
             if m.neg || !(full || more && m.nb != 0) || g.incoherent(m.tr) {
                 return;
             }
-            let t = g.traits[m.tr as usize];
+            let t = g.traits[m.tr];
             fx.enter_wf_impl(&m);
             fx.wf_bounds(m.b0, m.nb, m.tok);
             if !full {
@@ -689,7 +685,7 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 /// `G::ready` says how far this is, for those who ask from within a constant. `lib`: there is no `main`.
 pub fn signatures(g: &'static G, lib: bool) {
     let mut fx = Fx::new(g);
-    let own_traits = g.traits.len() as u32 > NBT;
+    let own_traits = g.traits.len() > NBT.row();
     let impls = g.impls.slice(0, g.impls.len());
     if own_traits {
         traits(g);
@@ -937,12 +933,7 @@ fn what_drops(g: &G) {
         *g.mayd.get_mut() = true;
     }
     if *g.dr && !g.base.dr {
-        let drop = TItem {
-            def: mkdef(d::FN, g.traits[DROP as usize].f0),
-            tr: DROP,
-            name: lex::s::FDROP,
-            n: 0,
-        };
+        let drop = TItem { def: mkdef(d::FN, g.traits[DROP].f0), tr: DROP, name: lex::s::FDROP, n: 0 };
         g.list_item(lex::s::FDROP, g.titems.push(drop));
     }
 }
@@ -1165,12 +1156,12 @@ fn check_flat_bound(g: &'static G, fx: &mut Fx, at: u32, b: Bound) {
     if g.holds(b.tr, args, 0) {
         return;
     }
-    if b.tr & BIND != 0 {
+    if !b.tr.is_trait() {
         let (x, t) = g.pair(b.args);
-        let of = g.tyname(g.intern(Tk::Proj(b.tr & !BIND, x)));
+        let of = g.tyname(g.intern(Tk::Proj(b.tr.expect_item(), x)));
         fail(at, format!("type mismatch resolving `{of} == {}`", g.tyname(t)));
     }
-    g.unmet(Written::at(at), b.tr, args).raise();
+    g.unmet(Written::at(at), b.tr.expect_trait(), args).raise();
 }
 
 /// Evaluates the constants and statics, and checks them. `needs_std`: see `entry::check`.
@@ -1195,16 +1186,16 @@ fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: boo
     for &(c, n) in g.exports.lock().unwrap().iter() {
         if n == attr::ALLOCATOR && c & !attr::OWN >= g.base.consts {
             let c = &g.consts[(c & !attr::OWN) as usize];
-            let tr = g.galloc_fn(0).map_or(0, |x| x.0);
-            if !g.holds(tr, c.ty, 0) {
+            let tr = g.galloc_fn(0).map_or(COPY, |x| x.0);
+            if !g.holds(tr.into(), c.ty, 0) {
                 g.unmet(Written::at(c.tok + 1), tr, c.ty).raise();
             }
         }
     }
     if g.core.0 != 0 {
-        let sync = g.lang[La::SYNC as usize];
+        let sync = g.lang_tr(La::SYNC);
         for c in own_consts(g) {
-            if c.kind == 1 && !c.tls && has_init(g, c.tok) && !g.holds(sync, c.ty, 0) {
+            if c.kind == 1 && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty, 0) {
                 let msg = format!("`{}` cannot be shared between threads safely", g.tyname(c.ty));
                 g.fault(CompileError::new(c.tok + 1, msg));
             }

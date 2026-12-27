@@ -215,7 +215,7 @@ fn moved(old: Ty, new: Ty, of: Opens, at: &mut (u32, u32), out: &mut Vec<(u32, u
 }
 /// The parts of a pointer or, of trait `tr`, an object with the content `l`: what a mark calls each, its type, and how
 /// many slots come before that.
-fn mark_parts(l: &[Ty], tr: u32, lifes: u32, list: &dyn Fn(Ty) -> Vec<Ty>) -> Vec<(u32, Ty, u32)> {
+fn mark_parts(l: &[Ty], tr: Option<TraitId>, lifes: u32, list: &dyn Fn(Ty) -> Vec<Ty>) -> Vec<(u32, Ty, u32)> {
     let args = |l: &[Ty], r: Option<&Ty>| {
         l.iter()
             .enumerate()
@@ -223,11 +223,11 @@ fn mark_parts(l: &[Ty], tr: u32, lifes: u32, list: &dyn Fn(Ty) -> Vec<Ty>) -> Ve
             .chain(r.map(|t| (RET, *t, 0)))
             .collect()
     };
-    if tr == NONE {
+    if tr.is_none() {
         let n = marks(l).0;
         return args(&l[..n], l.get(n));
     }
-    if matches!(tr, FN | FNMUT | FNONCE) && !l.is_empty() {
+    if tr.is_some_and(is_fn_trait) && !l.is_empty() {
         return args(&list(l[0]), l.get(1));
     }
     // They stand one behind the other.
@@ -258,7 +258,7 @@ impl G {
             *types += (e != NONE) as u32;
             if m != 0 {
                 let (tr, lifes) = if d == NONE {
-                    (NONE, 0)
+                    (None, 0)
                 } else {
                     (self.shape(d).0, self.object_lifes(d))
                 };
@@ -268,7 +268,7 @@ impl G {
                 for (i, t, before) in mark_parts(self.tuple_of(e), tr, lifes, &|t| self.tuple_of(t).to_vec()) {
                     if !from.iter().any(|x: &(u32, u32)| x.0 == i) {
                         from.push((i, next));
-                        if i == 0 && tr != NONE {
+                        if i == 0 && tr.is_some() {
                             next += before;
                         }
                     }
@@ -362,7 +362,7 @@ impl G {
         let t = match x.of.get() {
             Giver::Fn(f) => return Some(f),
             Giver::Alias => return None,
-            Giver::Trait(tr) => &self.traits[tr as usize],
+            Giver::Trait(tr) => &self.traits[tr],
         };
         (t.f0..t.f0 + t.nf)
             .filter(|i| self.fns[*i as usize].sig < x.tok)
@@ -399,8 +399,8 @@ impl G {
         self.bounds
             .slice(x.b0 as usize, x.nb as usize)
             .iter()
-            .filter(|b| b.tr & BIND != 0)
-            .map(|b| (b.tr & !BIND, self.tuple_of(b.args)[1]))
+            .filter(|b| !b.tr.is_trait())
+            .map(|b| (b.tr.expect_item(), self.tuple_of(b.args)[1]))
     }
     /// How many lifetimes the associated type `it` has as parameters.
     pub fn own_life_count(&self, it: u32) -> u32 {
@@ -416,7 +416,7 @@ impl G {
         if self.is_hidden(it) {
             return 0;
         }
-        self.lifes_of(self.traits[self.trait_of(it) as usize].lt).len() as u32
+        self.lifes_of(self.traits[self.trait_of(it)].lt).len() as u32
     }
     /// Where the `<` of its list is, or 0: `AType::gt` tells only of one with types in it.
     pub fn own_life_list(&self, it: u32) -> u32 {
@@ -436,19 +436,14 @@ impl G {
         }
     }
     fn object_lifes(&self, d: u32) -> u32 {
-        let tr = self.shape(d).0;
-        if tr == NONE {
-            0
-        } else {
-            self.lifes_of(self.traits[tr as usize].lt).len() as u32
-        }
+        self.shape(d).0.map_or(0, |tr| self.lifes_of(self.traits[tr].lt).len() as u32)
     }
     /// The mark `m` of a pointer or an object with the content `old`, for `new` where types have come in for
     /// parameters: what is behind them has other places now. `tr`: the trait of the object, `list`: the types in a
     /// tuple.
     fn mark_moved(&self, m: Ty, old: Ty, new: Ty, d: u32, of: Opens, list: &dyn Fn(Ty) -> Vec<Ty>) -> Ty {
         let (tr, lifes) = if d == NONE {
-            (NONE, 0)
+            (None, 0)
         } else {
             (self.shape(d).0, self.object_lifes(d))
         };
@@ -792,12 +787,12 @@ impl<'g> Fx<'g> {
     /// The object that ends at the cursor is of trait `tr`. What this asks of all its types comes before what is around
     /// the object: a `&'a dyn Any` is to one that lives for ever.
     #[cold]
-    pub(super) fn object_lives(&mut self, tr: u32) {
+    pub(super) fn object_lives(&mut self, tr: TraitId) {
         if !self.slo.binders.last().unwrap().near {
             return;
         }
-        if self.g.traits[tr as usize].state == 0 {
-            crate::decls::trait_bounds(self.g, tr as usize);
+        if self.g.traits[tr].state == 0 {
+            crate::decls::trait_bounds(self.g, tr);
         }
         if self.trait_lives(tr, 0) != 0 {
             self.mark_own(None);
