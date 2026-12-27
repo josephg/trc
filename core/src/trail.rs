@@ -1446,8 +1446,14 @@ impl Fx<'_> {
         if mods(self.sh(way[0].1)) != 0 {
             return false;
         }
+        // It is told of what an own `Deref` is called on.
+        let mut of = recv;
+        while matches!(self.g.tok(of) & 63, k::LP | k::NTO | k::STAR) {
+            of += 1;
+        }
+        let by_deref = self.g.tok(of - 1) == k::STAR && of > recv;
         if let Some(p) = &mut self.tl.pend {
-            p.tk = recv;
+            p.tk = if by_deref { of } else { recv };
         }
         let direct = way.iter().all(|x| x.0 != El::Deref);
         direct && way.len() > 1 && !self.cmode && self.lasts_or_not(recv, m) == Some(false)
