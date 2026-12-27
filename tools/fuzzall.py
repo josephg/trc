@@ -60,7 +60,7 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
   + [('loanfuzz --nll', 'P/loanfuzz.py --cc CC -n N -s S --tmp TMP --nll', 5, counts(['valid', 'both reject'], ['FALSE']))] \
   + [('mutfuzz', 'P/mutfuzz.py CC P/../tests/run/*.rs -j 1 -n N -s S', 60, mutations)] \
   + [('simdfuzz', 'P/simdfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 100, OKBAD)] \
-  + [('vecfuzz', 'P/vecfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 6, OKBAD)] \
+  + [('vecfuzz', 'P/vecfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 6, OKBAD), ('vecfuzz --wasm', 'P/vecfuzz.py --cc CC -j 1 -n N -s S --tmp TMP --wasm', 6, OKBAD)] \
   + [('abifuzz', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, OKBAD), ('abifuzz --win', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --win', 20, OKBAD), ('abifuzz --vectors', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --vectors', 20, OKBAD), ('abifuzz --vectors --win', 'P/abifuzz.py --cc CC -j 1 -n N -s S --tmp TMP --vectors --win', 20, OKBAD), ('patfuzz', 'P/patfuzz.py --cc CC -j 1 -n N -s S', 2, pat), ('promfuzz', 'P/promfuzz.py CC -j 1 -n N -s S', 3000, PROM), ('litfuzz', 'P/litfuzz.py CC -j 1 -n N -s S', 5, lit),
      ('lexfuzz', 'P/lexfuzz.py CC -j 1 -n N -s S', 100, LEX), ('pmfuzz', 'P/pmfuzz.py CC -j 1 -n N --seed S', 60, BADOF), ('damage', 'P/../tests/damage.py CC N S', 100, BADOF)]
 # Each mode whose programs run is there for wasm too, with a tenth of the time: with the option that the fuzzer has for it, or with a compiler, and a rustc, whose programs are scripts that call wasmtime.
