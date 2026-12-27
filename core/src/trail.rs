@@ -1492,8 +1492,14 @@ impl Fx<'_> {
         } else {
             let (is, t) = (self.sh(self.tl.nodes[n as usize].ty), self.sh(to));
             array = is != t && matches!(self.lk_any(is), Lt::Array(..)) && matches!(self.lk_any(t), Lt::Slice(_));
+            let (mut n, mut is) = (n, is);
             if is != t && !array {
-                return;
+                // It was cast since, to a type without lifetimes: `(Box::new([1]) as Box<[_]>).into_iter()`.
+                let tk = self.tl.val_tk;
+                let cast = self.tl.root(El::Temp, t);
+                self.tl.put(Give, 1, tk, cast, n);
+                self.tl.made(cast, tk);
+                (n, is) = (cast, t);
             }
             let ty = self.ptr_to(is, by);
             self.tl.point(n, self.tl.val_tk, ty);

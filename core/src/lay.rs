@@ -64,6 +64,9 @@ struct Scope<'a> {
     here: bool,
 }
 impl<'a> Scope<'a> {
+    fn outermost(&self) -> &Self {
+        self.around.map_or(self, |x| x.outermost())
+    }
     /// The one with parameters around it.
     fn with_given(&self) -> Option<(&Self, &Given<'a>)> {
         let mut at = self;
@@ -819,8 +822,11 @@ impl Fx<'_> {
             Of::Hidden => {
                 let from = out.l.len();
                 self.unknown(t, &mut out.l, &mut out.tys);
-                if let Some((alias, _)) = scope.with_given().filter(|x| x.1.is_alias) {
-                    let is = self.captured(t, alias, w);
+                let by_fn = matches!(g.kind(t), Tk::Proj(it, _) if g.fn_that_hides(it).is_some());
+                let alias = scope.with_given().filter(|x| x.1.is_alias).map(|x| x.0);
+                // `type Item = impl Tr` of an impl: that captures the lifetimes of the impl.
+                if let Some(around) = alias.or_else(|| Some(scope.outermost()).filter(|_| !by_fn)) {
+                    let is = self.captured(t, around, w);
                     out.l[from..].iter_mut().filter(|x| **x == UNKNOWN).for_each(|x| *x = is);
                 }
                 Ok(())
