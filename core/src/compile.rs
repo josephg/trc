@@ -114,10 +114,11 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     let o = job.o;
     let mut clock = Clock::new();
     let at = match job.prev {
-        Some(_) => image::Free { text: job.win.text.0, toks: job.win.toks.0 },
+        // Among those of all, in the order in which they are read.
+        Some(_) => image::Free::default(),
         None => job.base.as_ref().map_or(image::Free::default(), |b| b.free()),
     };
-    let (src, len) = read(&job, at)?;
+    let (src, len, at) = read(&job, at)?;
     if len < util::MUCH {
         util::huge_pages(false);
     }
@@ -342,7 +343,7 @@ fn all_there(g: &G) -> Result<(), Stop> {
 }
 
 /// The text of the first file, in its place among the tables, and its length.
-fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize), Stop> {
+fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free), Stop> {
     let (input, room) = (&job.o.input[..], load::MADE + mac::TEXT);
     if let Some(old) = job.prev {
         // Among the text of all.
@@ -350,12 +351,16 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize), Stop> {
             opts::error(&format!("{input}: {e}"), "");
             Stop::Failed
         })?;
-        if at.text + t.len() + util::PAGE > job.win.text.1 {
-            opts::error(&format!("{input}: file too large"), "");
-            return Err(Stop::Failed);
-        }
+        let at = guard(|| image::Free {
+            text: shared::take_text(t.len() + load::PAD),
+            toks: shared::take_tokens(job.win.no, t.len() + load::PAD + load::GAPS),
+        })
+        .map_err(|e| {
+            opts::error(&format!("{input}: {}", e.msg), "");
+            Stop::Failed
+        })?;
         unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), old.src.as_ptr().add(at.text) as *mut u8, t.len()) };
-        return Ok((old.src, t.len()));
+        return Ok((old.src, t.len(), at));
     }
     let r = match &job.given {
         Some(l) => Ok(util::copied(l[input], at.text, room)),
@@ -364,7 +369,7 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize), Stop> {
             Some(t) => t.map(|t| util::copied(t, at.text, room)),
         },
     };
-    r.map_err(|e| {
+    r.map(|(src, len)| (src, len, at)).map_err(|e| {
         opts::error(&format!("{input}: {e}"), "");
         Stop::Failed
     })
@@ -427,7 +432,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         toks,
         syms: Phase::new(lex::Syms::new(len, nsym)),
         path: o.input.clone(),
-        files: load::Files::new(at, len, (job.win.no != 0).then_some(job.win)),
+        files: load::Files::new(at, len),
         vispaths: Default::default(),
         lifes: Default::default(),
         lifeq: Default::default(),

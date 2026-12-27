@@ -10,7 +10,7 @@
 //! handed out in pieces, each of one crate.
 //!
 //! A compilation alone is number 0, which owns all, and pays a comparison here and there.
-use crate::{glob::*, load::X0, util::*};
+use crate::{glob::*, util::*};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
@@ -53,7 +53,7 @@ pub const CRATES: usize = 4096;
 pub const TABLES: usize = 24;
 /// Which crate has these rows, in units of `1 << STEP`. 0: the library, or nobody.
 static ROWS: [AtomicU16; ITEMS >> STEP] = [const { AtomicU16::new(0) }; ITEMS >> STEP];
-/// Expansions are given out by this many tokens.
+/// Room for tokens, of files and of expansions, is given out by this many, as a power of two.
 pub const PIECE: usize = 12;
 static PIECES: [AtomicU16; 1 << (30 - PIECE)] = [const { AtomicU16::new(0) }; 1 << (30 - PIECE)];
 
@@ -73,9 +73,6 @@ static NAMES: [(AtomicPtr<NameSlot>, AtomicUsize); CRATES] =
 pub struct Window {
     pub no: u16,
     pub rows: (u32, u32),
-    /// The text of its files, and their tokens.
-    pub text: (usize, usize),
-    pub toks: (usize, usize),
 }
 impl Window {
     /// Takes possession of the rows.
@@ -106,7 +103,8 @@ pub fn crate_of_row(i: u32) -> u16 {
 }
 #[inline(always)]
 pub fn crate_of_piece(q: u32) -> u16 {
-    PIECES[q as usize >> PIECE].load(Relaxed)
+    // `NONE` is nobody's.
+    PIECES.get(q as usize >> PIECE).map_or(0, |p| p.load(Relaxed))
 }
 /// Notes that crate `no` has the expansions from `at` on.
 pub fn note_pieces(no: u16, at: usize, size: usize) {
@@ -184,6 +182,11 @@ impl G {
         };
         parts.into_iter().flat_map(|p| p.0..p.1)
     }
+    /// The macros of other crates that this one can see.
+    pub fn macs_below(&self) -> impl Iterator<Item = usize> + Clone + '_ {
+        let n = self.base.macs as usize;
+        self.all(&self.mac.defs).filter(move |i| *i < n)
+    }
     /// The first impl in the list that begins with `c` (number + 1) that this crate sees, or 0.
     #[inline(always)]
     pub fn next_impl(&self, mut c: u32) -> u32 {
@@ -207,7 +210,7 @@ impl G {
     }
     /// The crate that has the token at `q`, by its number here; only in a project.
     pub fn crate_of_token(&self, q: u32) -> u16 {
-        crate_of_token(&self.sees.list, q)
+        crate_of_piece(q)
     }
     /// All impls of trait `tr`, by number.
     pub fn impls_of(&self, tr: u32) -> Vec<u32> {
@@ -236,17 +239,29 @@ pub fn by_trait(g: &G, a: usize, b: usize) -> Vec<(u32, u32)> {
     l.sort_unstable();
     l
 }
-/// Which of the crates in `l`, in the order of their text, has the token at `q`? 0: the library.
-pub fn crate_of_token(l: &[u16], q: u32) -> u16 {
-    if q >= X0 {
-        return crate_of_piece(q);
+/// Where the text of the next file goes, and its tokens: all crates of a project take from this.
+pub fn space() -> [One<AtomicUsize>; 2] {
+    static SPACE: std::sync::OnceLock<[One<AtomicUsize>; 2]> = std::sync::OnceLock::new();
+    *SPACE.get_or_init(Default::default)
+}
+/// Takes `n` places for tokens of files, whole pieces, for crate `no`.
+pub fn take_tokens(no: u16, n: usize) -> usize {
+    let n = n.next_multiple_of(1 << PIECE);
+    let at = space()[1].fetch_add(n, Relaxed);
+    if at + n > crate::load::TOKS {
+        fail(0, "too much source text");
     }
-    let i = l.partition_point(|c| crate_window(*c).toks.0 <= q as usize);
-    if i == 0 {
-        0
-    } else {
-        l[i - 1]
+    note_pieces(no, at, n);
+    at
+}
+/// The same for text, which need not be told apart.
+pub fn take_text(n: usize) -> usize {
+    let n = n.next_multiple_of(4096);
+    let at = space()[0].fetch_add(n, Relaxed);
+    if at + n > crate::load::MADE {
+        fail(0, "too much source text");
     }
+    at
 }
 static WINDOWS: std::sync::OnceLock<Vec<Window>> = std::sync::OnceLock::new();
 /// The windows of all crates, by number; that of number 0 is the library.

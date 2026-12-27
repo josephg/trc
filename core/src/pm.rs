@@ -252,7 +252,7 @@ impl G {
     #[cold]
     pub fn note_foreign(&self) {
         *self.mac.shadow.get_mut() |= HIDDEN.load(Relaxed);
-        for i in 0..self.mac.defs.len() {
+        for i in self.all(&self.mac.defs) {
             let d = self.mac.defs[i];
             if !d.native.foreign() {
                 continue;

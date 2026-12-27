@@ -1063,7 +1063,7 @@ pub fn doc_macros(g: &G) {
     let l = std::mem::take(&mut *g.docmacs.lock().unwrap());
     let known = |n: u32| {
         matches!(g.name(n), "include_str" | "concat" | "stringify" | "env")
-            || (0..g.mac.list.len()).any(|i| g.mac_of(i).name == n)
+            || g.all(&g.mac.list).any(|i| g.mac_of(i).name == n)
             || (0..g.imports.len()).any(|i| g.imports[i].name == n)
     };
     let named = |n: u32, (a, b): (u32, u32)| {

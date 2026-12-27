@@ -123,7 +123,7 @@ pub struct Left {
     pub log: (&'static [(u32, u32)], &'static [(u32, u32)]),
     pub made: Vec<(u32, u32, u32)>,
     renamed: Vec<(u32, u32)>,
-    files: Option<One<Libs>>,
+    pub files: Option<One<Libs>>,
     pub by_trait: Vec<(u32, u32)>,
     flags: [bool; 8],
 }
@@ -257,9 +257,8 @@ pub fn enter(old: &G, new: &G, base: &Image) {
     let renamed = new.mac.renamed.get_mut();
     renamed.extend(old.mac.renamed.iter().copied());
     renamed.extend(below().flat_map(|x| x.renamed.iter().copied()));
-    let files = new.files.old.get_mut();
-    files.extend(old.files.old.iter().copied());
-    files.extend(below().filter_map(|x| x.files));
+    new.files.old.get_mut().extend(old.files.old.iter().copied());
+    new.files.others.get_mut().extend(below().filter_map(|x| x.files));
     let crates = new.crates.get_mut();
     crates.extend(old.crates[..old.crates.len() - 1].iter().cloned());
     crates.extend(below().map(|x| x.krate.clone()));
@@ -300,7 +299,22 @@ struct Call {
 
 fn calls(path: &str) -> Vec<Call> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    text.lines().map(|l| call(l.split('\x1f'))).collect()
+    // What one call says of directories holds for all: the paths in them are unlike anyway.
+    let mut dirs = std::mem::take(&mut *image::DIRS.lock().unwrap());
+    let l = text
+        .lines()
+        .map(|l| {
+            let c = call(l.split('\x1f'));
+            for d in std::mem::take(&mut *image::DIRS.lock().unwrap()) {
+                if !dirs.contains(&d) {
+                    dirs.push(d);
+                }
+            }
+            c
+        })
+        .collect();
+    *image::DIRS.lock().unwrap() = dirs;
+    l
 }
 fn call<'a>(parts: impl Iterator<Item = &'a str>) -> Call {
     let (mut env, mut args) = (Env::default(), vec![]);
@@ -314,6 +328,25 @@ fn call<'a>(parts: impl Iterator<Item = &'a str>) -> Call {
     Call { o: opts::parse(args.leak()), env: Box::leak(Box::new(env)) }
 }
 
+/// The same for what call `c` may read: the package, without what has programs of its own.
+fn text_of(c: &Call) -> usize {
+    let root = real(Some(c.env), &c.o.input);
+    let Some(dir) = root.parent() else { return 0 };
+    let around = match c.env.vars.get("CARGO_MANIFEST_DIR").map(std::path::Path::new) {
+        Some(m) if dir != m && dir.starts_with(m) => std::fs::read_dir(m)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p != dir && p.is_dir())
+            .filter(|p| !p.file_name().is_some_and(|n| ["tests", "benches", "examples", "target", ".git"].iter().any(|x| n == *x)))
+            .map(|p| text_in(&p))
+            .sum(),
+        _ => 0,
+    };
+    let made = c.env.vars.get("OUT_DIR").map_or(0, |d| text_in(std::path::Path::new(d)));
+    text_in(dir) + around + made
+}
 /// Bytes of all `.rs` files in and below `dir`.
 fn text_in(dir: &std::path::Path) -> usize {
     let Ok(l) = std::fs::read_dir(dir) else { return 0 };
@@ -343,12 +376,7 @@ const GOES: usize = 3;
 fn divide(g: &G, all: &[Call]) -> Result<Vec<Window>, String> {
     let sizes: Vec<usize> = all
         .iter()
-        .map(|c| {
-            let root = real(Some(c.env), &c.o.input);
-            let own = root.parent().map_or(0, text_in);
-            let out = c.env.vars.get("OUT_DIR").map_or(0, |d| text_in(std::path::Path::new(d)));
-            own + out + (64 << 10)
-        })
+        .map(|c| text_of(c) + (64 << 10))
         .collect();
     let total: usize = sizes.iter().sum();
     const LEAST: usize = 8192;
@@ -360,28 +388,22 @@ fn divide(g: &G, all: &[Call]) -> Result<Vec<Window>, String> {
         return Err(format!("the project is too big for one process: {} crates", all.len()));
     }
     let free = place(g);
-    let (mut text, mut toks) = (free.text, free.toks);
+    let [text, toks] = shared::space();
+    text.store(free.text, Relaxed);
+    toks.store(free.toks.next_multiple_of(1 << shared::PIECE), Relaxed);
     let mut l = vec![Window::default()];
     for n in &sizes {
-        let n = n.next_multiple_of(util::PAGE);
         for _ in 0..GOES {
             let end = row + shared::rows(LEAST + n * share / 1000);
             let no = l.len() as u16;
-            l.push(Window { no, rows: (row as u32, end as u32), text: (text, text + n), toks: (toks, toks + n) });
+            l.push(Window { no, rows: (row as u32, end as u32) });
             row = end;
         }
-        (text, toks) = (text + n, toks + n);
-    }
-    if text > load::MADE || toks > load::TOKS {
-        return Err(format!("the project is too big for one process: {} MB of source text", total >> 20));
     }
     Ok(l)
 }
-/// Where the text and the tokens of the next crate may go.
-pub fn place(g: &G) -> Free {
-    if g.win.no != 0 {
-        return Free { text: g.win.text.0, toks: g.win.toks.0 };
-    }
+/// Where the text and the tokens of the first crate may go, behind those of the library.
+fn place(g: &G) -> Free {
     let last = |f: &dyn Fn(&load::Cut) -> usize| g.files.all().iter().map(|c| f(c)).max().unwrap_or(0);
     let text = last(&|c| c.e + load::PAD);
     let toks = last(&|c| (c.base + c.n) as usize + 2);
@@ -455,7 +477,12 @@ impl Project {
                     let _ = self.done[i].set(no);
                     return Ok(());
                 }
-                Err(Stop::Lenient) => lenient = true,
+                Err(Stop::Lenient) => {
+                    if std::env::var_os("TREE_SAY").is_some() {
+                        eprintln!("project: `{}` has an error in a declaration: all of it again", c.o.name);
+                    }
+                    lenient = true
+                }
                 Err(Stop::Again) => assets = load::WANTED.with_borrow_mut(std::mem::take),
                 Err(e) => return Err(e),
             }

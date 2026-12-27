@@ -202,7 +202,10 @@ impl<'g> Walk<'g> {
         if native != Native::No
             || open == 0
             || crate::mac::in_prelude(open)
-            || open < if open >= crate::load::X0 { lib.xtok } else { lib.tok }
+            || match g.win.no {
+                0 => open < if open >= crate::load::X0 { lib.xtok } else { lib.tok },
+                _ => crate::shared::crate_of_piece(open) == 0,
+            }
         {
             return None;
         }
@@ -216,7 +219,8 @@ impl<'g> Walk<'g> {
     /// Before a round: there may be new files, macros and imports.
     fn leads(&mut self) {
         let g = self.g;
-        for i in self.known..g.mac.list.len() {
+        let known = self.known;
+        for i in g.all(&g.mac.list).filter(|i| *i >= known) {
             self.left.push((
                 i,
                 if i < g.mac.defs.len() {
@@ -226,7 +230,7 @@ impl<'g> Walk<'g> {
                 },
             ));
         }
-        for d in (self.known..g.mac.defs.len()).map(|i| &g.mac.defs[i]) {
+        for d in g.all(&g.mac.defs).filter(|i| *i >= known).map(|i| &g.mac.defs[i]) {
             if d.native.foreign() {
                 set(&mut self.names, d.name);
             }

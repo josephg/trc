@@ -209,7 +209,7 @@ impl Route {
         let row = match owner >> 30 {
             // A block with items: whose it is says its token.
             0 if owner == 0 && sym & BLOCK != 0 => {
-                return match crate::shared::crate_of_token(&self.sees, sym & !BLOCK) {
+                return match crate::shared::crate_of_piece(sym & !BLOCK) {
                     0 => Err(()),
                     c if c == self.own => Ok(None),
                     c => {
@@ -224,6 +224,16 @@ impl Route {
             1 => owner & !TROWN,
             _ => match self.tys[(owner & !TYOWN) as usize] {
                 Tk::Struct(a) | Tk::Enum(a) => a,
+                // Items of `dyn Trait`, by the crate of the trait: few ask for these.
+                Tk::Dyn(..) => {
+                    return self
+                        .sees
+                        .iter()
+                        .map(|c| crate::shared::names_of(*c))
+                        .find_map(|(p, mask)| if p.is_null() { None } else { Names::seek(p, mask, owner, sym) })
+                        .map(Some)
+                        .ok_or(())
+                }
                 _ => return Err(()),
             },
         };

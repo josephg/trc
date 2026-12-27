@@ -78,7 +78,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>, threads: usize) {
     let root = *g.root;
     let mut mods = number_modules(g, &chunks);
     if macros {
-        *g.mac.decls.get_mut() = (0..g.base.macs as usize).any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at));
+        *g.mac.decls.get_mut() = g.macs_below().any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at));
     }
     for m in chunks.iter().flat_map(|c| &c.marks) {
         if let Mark::Uses(sym, first, start) = m {

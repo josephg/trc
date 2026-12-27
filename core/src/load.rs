@@ -21,7 +21,7 @@ use std::sync::{
 };
 
 /// Tokens of files and of `PRELUDE` lie below this position; behind it what macros make.
-pub const X0: u32 = 1 << 27;
+pub const X0: u32 = 1 << 28;
 /// The same for text: literals that macros make lie behind this offset. There are some three to five bytes for a token,
 /// and only positions of tokens have to fit in 28 bits.
 pub const MADE: usize = 1 << 29;
@@ -33,7 +33,7 @@ pub const RUNTIME: u32 = u32::MAX - 1;
 pub const PAD: usize = 256;
 /// More than there are chunks in a file: the tokens of each start one further from its bytes than those of the one
 /// before.
-const GAPS: usize = 1024;
+pub const GAPS: usize = 1024;
 /// What a thread takes of text and of token space at a time, and in a large crate, where that pays for huge pages.
 const PIECE: usize = 256 << 10;
 const BIG: usize = 2 << 20;
@@ -170,8 +170,8 @@ pub struct Files {
     pub old: Phase<Vec<crate::shared::One<Libs>>>,
     /// See `WANTED`.
     pub wanted: Mutex<Vec<String>>,
-    /// Where the space for text and that for tokens end, for this crate.
-    ends: (usize, usize),
+    /// The same of the other crates of a project, `old` has only those of the library.
+    pub others: Phase<Vec<crate::shared::One<Libs>>>,
     /// Those of this crate, sorted by `base`. `late`: of files that macros name.
     pub cuts: Phase<Vec<&'static Cut>>,
     pub late: Mutex<Vec<&'static Cut>>,
@@ -228,7 +228,7 @@ impl Room {
     /// thread is lost.
     fn piece(g: &G, n: usize) -> usize {
         if g.win.no != 0 {
-            return n.next_multiple_of(4096);
+            return n.max(64 << 10).next_multiple_of(4096);
         }
         let taken = g.files.text.load(Relaxed);
         let least = if taken > *g.files.large && taken < X0 as usize / 2 {
@@ -246,7 +246,7 @@ impl Room {
     }
     fn text(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        let s = Room::take(&g.files.text, n, g.files.ends.0);
+        let s = if g.win.no != 0 { crate::shared::take_text(n) } else { Room::take(&g.files.text, n, MADE) };
         // If nobody else took any since, the rest of the last piece is not lost.
         if s != self.e {
             self.s = s;
@@ -258,7 +258,11 @@ impl Room {
     }
     fn toks(&mut self, g: &G, n: usize) {
         let n = Room::piece(g, n);
-        let t = Room::take(&g.files.toks, n, g.files.ends.1);
+        let t = if g.win.no != 0 {
+            crate::shared::take_tokens(g.win.no, n)
+        } else {
+            Room::take(&g.files.toks, n, TOKS)
+        };
         if t != self.te {
             self.t = t;
         }
@@ -993,14 +997,14 @@ impl File {
 }
 impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
-    pub fn new(at: crate::image::Free, len: usize, win: Option<crate::shared::Window>) -> Files {
+    pub fn new(at: crate::image::Free, len: usize) -> Files {
         let end = |at: usize| (at + len + PAD + GAPS).next_multiple_of(crate::util::PAGE);
         Files {
             text: end(at.text).into(),
             toks: end(at.toks).into(),
             old: Phase::new(vec![]),
             wanted: Default::default(),
-            ends: win.map_or((MADE, TOKS), |w| (w.text.1, w.toks.1)),
+            others: Phase::new(vec![]),
             cuts: Phase::new(vec![]),
             late: Default::default(),
             room: Default::default(),
@@ -1024,7 +1028,7 @@ impl Files {
                 r[*i] = (path, q);
             }
         };
-        for o in self.old.iter() {
+        for o in self.old.iter().chain(self.others.iter()) {
             for c in o.l.cuts {
                 let f = c[4] as usize;
                 set(o.l.files[f][1] as usize, o.l.path(f), c[2] as u32);
@@ -1053,7 +1057,7 @@ impl Files {
             .iter()
             .chain(self.late.lock().unwrap().iter())
             .copied()
-            .chain(self.old.iter().flat_map(|o| o.all()))
+            .chain(self.old.iter().chain(self.others.iter()).flat_map(|o| o.all()))
             .collect();
         l.sort_by_key(|c| c.base);
         l
@@ -1062,6 +1066,12 @@ impl Files {
     /// it.
     fn last(&self, q: u32, before: bool) -> Option<&'static Cut> {
         let is = |b: u32| if before { b < q } else { b <= q };
+        // Pieces of the crates of a project lie in no order.
+        let of = crate::shared::crate_of_piece(q - before as u32);
+        if let Some(o) = crate::project::left(of).and_then(|l| l.files) {
+            let i = o.l.cuts.partition_point(|c| is(c[2] as u32));
+            return Some(o.cut(i.checked_sub(1)?));
+        }
         let i = self.cuts.partition_point(|c| is(c.base));
         if i != 0 {
             return Some(self.cuts[i - 1]);
@@ -1218,7 +1228,12 @@ pub fn load(
             }
             for (id, file, p) in l {
                 let r = guard(|| {
-                    let base = Room::take(&g.files.toks, file.e - p + GAPS, g.files.ends.1);
+                    let n = file.e - p + GAPS;
+                    let base = if g.win.no != 0 {
+                        crate::shared::take_tokens(g.win.no, n)
+                    } else {
+                        Room::take(&g.files.toks, n, TOKS)
+                    };
                     if more {
                         *threads = (*threads).max(8.min(1 + (file.e - p) / (32 << 10)));
                     }
@@ -1386,6 +1401,7 @@ impl G {
                 .files
                 .old
                 .iter()
+                .chain(self.files.others.iter())
                 .filter(|o| self.crate_at(o.l.cuts[0][2] as u32).root == k)
                 .flat_map(|o| o.all())
                 .find(|c| is(&c))

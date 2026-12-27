@@ -6010,7 +6010,7 @@ impl G {
         let found = known.map_or_else(|| crate::wording::with_found(self, &e.msg, q), |known| known.0);
         let written = std::mem::replace(&mut e.msg, found);
         // What is missing at the end of a line, or of the file, is behind what is there.
-        if q < X0 && q > 1 && q >= self.base.tok + 2 {
+        if q < X0 && q > 1 && q >= self.base.tok + 2 && self.mine(q - 2) {
             let more = matches!(self.tok(q) & 63, k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
             let ends = self.tok(q) & 63 == k::EOF
                 || !more
@@ -6732,7 +6732,7 @@ impl G {
         .unwrap_or(0)
     }
     pub fn mine(&self, q: u32) -> bool {
-        if q >= X0 && self.win.no != 0 {
+        if self.win.no != 0 {
             return crate::shared::crate_of_piece(q) == self.win.no;
         }
         q >= if q >= X0 { self.base.xtok } else { self.base.tok }
@@ -7121,7 +7121,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
                 let mut h = macs
                     .log
                     .iter()
-                    .filter(|l| l.0 <= tk && l.0 >= if tk >= X0 { g.base.xtok } else { g.base.tok })
+                    .filter(|l| l.0 <= tk && (l.0 >= X0) == (tk >= X0) && g.mine(l.0))
                     .max_by_key(|l| l.0)
                     .map_or(0, |l| l.1);
                 while h != 0 {

@@ -660,7 +660,9 @@ pub fn passed(g: &G) {
 /// Takes the entries without a name out of the way: each derive of a foreign macro has one, and most define no macro.
 #[cold]
 pub fn shorten(g: &G) {
-    for i in 0..g.mac.scopes.len() as u32 {
+    // Others have done that with theirs.
+    let first = if g.win.no == 0 { 0 } else { g.win.rows.0 };
+    for i in first..g.mac.scopes.len() as u32 {
         let to = Scope::real(g, g.mac.scopes[i as usize].2);
         g.mac.scopes.at(i as usize).2 = to;
     }
