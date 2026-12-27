@@ -54,7 +54,7 @@ impl Fx<'_> {
                     Some((adt.def(), at as u32))
                 });
             let (owner, param) = of_type.unwrap_or((mkdef(d::FN, f.bits()), i));
-            self.origins.push(Origin { var, owner, param, tok: self.p });
+            self.room.origins.push(Origin { var, owner, param, tok: self.room.p });
         }
     }
     /// The same for a struct or variant of type `adt`, whose name is before the cursor.
@@ -62,7 +62,9 @@ impl Fx<'_> {
     pub(super) fn note_origins_of_type(&mut self, adt: AdtId, from: u32, n: u32) {
         for i in 0..n {
             let var = self.ltl[(from + i) as usize];
-            self.origins.push(Origin { var, owner: adt.def(), param: i, tok: self.p - 1 });
+            self.room
+                .origins
+                .push(Origin { var, owner: adt.def(), param: i, tok: self.room.p - 1 });
         }
     }
 

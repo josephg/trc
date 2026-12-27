@@ -10,7 +10,9 @@ use super::*;
 /// the names are given.
 macro_rules! left_over {
     ($fx:ident; rest { $($rest:ident: $value:expr),* $(,)? } empty { $($empty:ident)* } other { $($other:ident)* }) => {{
-        let Fx { $($rest,)* $($empty,)* $($other: _,)* } = $fx;
+        // Nor may there be more that borrows.
+        let Fx { g: _, readers: _, x: _, room } = $fx;
+        let Room { $($rest,)* $($empty,)* $($other: _,)* } = &**room;
         $(if *$rest != $value {
             return Some(stringify!($rest));
         })*
@@ -74,8 +76,8 @@ impl Fx<'_> {
             other {
                 // Set once.
                 names // Tables, room that is used again, and what is the same for the whole crate.
-                trees g macs theirs sited home up readers scope pls tycache ncache notes scratch npool pool reached low leaning
-                foreign fuel sigb sigf x hy
+                trees macs theirs sited home up scope pls tycache ncache notes scratch npool pool reached low leaning
+                foreign fuel sigb sigf hy
                 // Given before `reset` or set at the start of each body, or read only after something else says so.
                 pointed_at p huge module self_ty b base_of telling results given_types let_types given_up taken right_operand origins watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds stars
                 refcasts nulls puts_off deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst castv

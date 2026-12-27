@@ -125,7 +125,7 @@ impl<'g> Fx<'g> {
         self.x.reset();
         if self.hy.len() > 1 << 12 {
             self.hy.clear();
-            self.scope.truncate(self.g.nsym.peek() + 1);
+            self.room.scope.truncate(self.g.nsym.peek() + 1);
         }
     }
 
@@ -563,7 +563,7 @@ impl<'g> Fx<'g> {
         let slot = self.g.nsym.peek();
         self.x.live = self.scope[slot];
         let (l, after) = self.x.local(self.p, self.undo.len() as u32 + 1, self.cx.len() as u32);
-        self.undo.push((slot as u32, self.scope[slot]));
+        self.room.undo.push((slot as u32, self.room.scope[slot]));
         self.scope[slot] = l;
         self.p = after;
     }

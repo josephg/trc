@@ -82,7 +82,7 @@ impl<'g> Fx<'g> {
                         self.trees.is(said::Of::Bind(n));
                         self.trees.end(node);
                     }
-                    self.binds.push((n, Ty::NONE, own, self.p));
+                    self.room.binds.push((n, Ty::NONE, own, self.room.p));
                     self.skip_bounds();
                     if !self.eat(k::COMMA) {
                         break;
@@ -1683,7 +1683,7 @@ impl<'g> Fx<'g> {
             P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
         if self.tl_on && dk(def.1) == d::CONST && !self.g.consts[ConstId::of(def.1)].kind.is_static() {
-            self.tl.consts.push((tk, self.p));
+            self.room.tl.consts.push((tk, self.room.p));
         }
         if let Some(e) = self.held_path(tk, &mut def) {
             return e;

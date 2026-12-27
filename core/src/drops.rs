@@ -429,9 +429,14 @@ impl Fx<'_> {
     fn new_path(&mut self, par: u32, fld: u32, ty: Ty, at: (Ref, u32)) -> u32 {
         let q = self.b.paths.len() as u32;
         self.b.paths.push(Path { par, fld, ty });
-        self.d
-            .kids
-            .push((NONE, if par == NONE { NONE } else { self.d.kids[par as usize].0 }));
+        self.room.d.kids.push((
+            NONE,
+            if par == NONE {
+                NONE
+            } else {
+                self.room.d.kids[par as usize].0
+            },
+        ));
         if par != NONE {
             self.d.kids[par as usize].0 = q;
         }
@@ -467,8 +472,8 @@ impl Fx<'_> {
     }
     #[cold]
     fn child_wide(&mut self, par: u32, fld: u32, ty: Ty, at: (Ref, u32)) -> u32 {
-        let (kids, paths) = (&self.d.kids, &self.b.paths);
-        let l = self.d.wide.entry(par).or_insert_with(|| {
+        let (kids, paths) = (&self.room.d.kids, &self.room.b.paths);
+        let l = self.room.d.wide.entry(par).or_insert_with(|| {
             std::iter::successors(Some(kids[par as usize].0), |q| Some(kids[*q as usize].1).filter(|q| *q != NONE))
                 .map(|q| (paths[q as usize].fld, q))
                 .collect()
@@ -781,7 +786,7 @@ impl Fx<'_> {
         self.d.plain = plain;
         if !equal {
             self.d.seen.truncate(same);
-            self.d.seen.extend_from_slice(&self.d.sch[same..]);
+            self.room.d.seen.extend_from_slice(&self.room.d.sch[same..]);
         }
         let n = self.due();
         self.d.sch.same = n;
@@ -872,7 +877,7 @@ impl Fx<'_> {
             t.1 = keep.len() as u32;
         }
         (self.d.keep, self.d.tops) = (keep, tops);
-        let top = self.d.chain.set(&mut self.b.nodes, base, &ns);
+        let top = self.room.d.chain.set(&mut self.room.b.nodes, base, &ns);
         self.due_at(i, top);
         self.d.bufs = (l, ns);
     }
@@ -1117,7 +1122,7 @@ impl Fx<'_> {
     /// An expression begins here whose temporaries go when it ends. Gives what is to be put back then.
     #[inline]
     pub(super) fn term(&mut self, end: u32) -> Term {
-        std::mem::replace(&mut self.d.term, Term { st: self.p, end, cur: 0, close: 0, dot: 0 })
+        std::mem::replace(&mut self.room.d.term, Term { st: self.room.p, end, cur: 0, close: 0, dot: 0 })
     }
     /// An operand is there. Those of `Drops::term` itself, not of what is in it, live in the same scope as its
     /// temporaries: what comes last is dropped first. That is a call, or what is made of fields or elements; for
@@ -1375,16 +1380,16 @@ impl Fx<'_> {
         if self.kctx {
             self.name_temp(p);
         }
-        self.d.sch.push(Sch {
+        self.room.d.sch.push(Sch {
             ty: e.ty(),
             p,
             off: 0,
             path,
-            lim: if ext { self.d.lim } else { u32::MAX },
-            tail: if lab { self.d.out.1 } else { self.d.tail },
+            lim: if ext { self.room.d.lim } else { u32::MAX },
+            tail: if lab { self.room.d.out.1 } else { self.room.d.tail },
             own: Own::Value,
             cond,
-            out: if lab && !ext { self.d.out.0 } else { 0 },
+            out: if lab && !ext { self.room.d.out.0 } else { 0 },
         });
         E::new(e.ty(), L(p, 0))
     }
@@ -1573,7 +1578,7 @@ impl Fx<'_> {
     /// longer.
     fn outlives(&mut self, first: u32) {
         if self.coro.out != Ty::NONE {
-            self.coro.kept.extend(first..self.b.locals.len() as u32);
+            self.room.coro.kept.extend(first..self.room.b.locals.len() as u32);
         }
     }
     /// The block is over.
@@ -2014,7 +2019,7 @@ impl Fx<'_> {
             })
             .collect();
         let (strict, mut ghost, mut ghosts) = (self.g.strict.peek(), false, Vec::<u32>::new());
-        let b = &mut self.b;
+        let b = &mut self.room.b;
         let mut inner = vec![false; np];
         for q in 0..np {
             let p = b.paths[q].par;
@@ -2047,7 +2052,7 @@ impl Fx<'_> {
         let w = np.div_ceil(64);
         // With many paths, flags may have to speak for what is there (`budget`); then the state also tells of which
         // paths the flag says nothing.
-        let much = np > FEW && self.coro.out == Ty::NONE;
+        let much = np > FEW && self.room.coro.out == Ty::NONE;
         let sw = if much { 3 * w } else { 2 * w };
         // Parts of each path, in the order made: parents come first.
         let (mut first, mut next) = (vec![NONE; np], vec![NONE; np]);
@@ -2145,7 +2150,7 @@ impl Fx<'_> {
         } else {
             vec![]
         };
-        let b = &mut self.b;
+        let b = &mut self.room.b;
         let known = |b: &Body, mut q: u32| {
             while b.paths[q as usize].par != NONE {
                 q = b.paths[q as usize].par;
@@ -2287,7 +2292,7 @@ impl Fx<'_> {
                     };
                     // Parameters of an `async fn` are parts of what the future holds, which is due below them: one more
                     // or less of them is a change there.
-                    let asy = self.coro.out != Ty::NONE;
+                    let asy = self.room.coro.out != Ty::NONE;
                     let around = |q: u32, lowest: &[u32]| {
                         let (mut q, mut k) = (q, usize::MAX);
                         while q != NONE {

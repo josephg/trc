@@ -11,7 +11,7 @@ impl<'g> Fx<'g> {
             } else if self.is_code(code) && self.tl.val == NONE && self.tl.pend.is_none() {
                 // Its type has no lifetimes, but `impl Fn(&u8)` asks which it takes.
                 let n = self.tl.root(trail::El::Temp, code);
-                self.tl.made(n, self.p - 1);
+                self.room.tl.made(n, self.room.p - 1);
             }
             let at = self.last_token();
             self.tl_coerce(self.ret);
@@ -168,7 +168,7 @@ impl<'g> Fx<'g> {
         if !odd {
             return;
         }
-        self.unlike.push((m.at, w, f, self.p));
+        self.room.unlike.push((m.at, w, f, self.room.p));
         *e = E::new(w, self.poison(w));
     }
     /// The branches of the `if` at `at` are all read: was there one for `widens_later`, and none that is an object?
@@ -370,7 +370,7 @@ impl<'g> Fx<'g> {
         let e = self.block(w.unwrap_or(Ty::NONE), ND);
         if self.sh(e.ty()) == t::NEVER {
             // `try { x? }`, where `x` has no value: its own is one that is never there.
-            self.divs.extend(w.filter(|w| self.is_var(*w)));
+            self.room.divs.extend(w.filter(|w| self.is_var(*w)));
             return e;
         }
         if good(self).is_none() {
@@ -522,7 +522,7 @@ impl<'g> Fx<'g> {
             self.d.scr = m;
             let f = self.unless(e);
             if self.tl_on && self.t() == k::ANDAND {
-                self.tl.fails(self.p);
+                self.room.tl.fails(self.room.p);
             }
             if self.t() == k::ANDAND {
                 self.let_chain_on(start, false, m, vec![(f, m)])
@@ -556,7 +556,7 @@ impl<'g> Fx<'g> {
             self.tl_val(e);
             self.tl_scrut(e.ty(), eq + 1, false);
             self.tl_scrut_ends(e.ty());
-            self.tl.fails(self.p);
+            self.room.tl.fails(self.room.p);
         }
         self.d.temps = self.due();
         if self.lnt.is_some() {
@@ -633,7 +633,10 @@ impl<'g> Fx<'g> {
                     fail(self.p - 1, "let chains are only allowed in Rust 2024 or later");
                 }
                 if self.tl_on && !guard {
-                    self.tl.chained.push((self.undo.len(), self.tl.brief.len() as u32));
+                    self.room
+                        .tl
+                        .chained
+                        .push((self.room.undo.len(), self.room.tl.brief.len() as u32));
                 }
                 let f = self.let_cond();
                 l.push((f, self.d.scr));
@@ -652,7 +655,7 @@ impl<'g> Fx<'g> {
                 }
                 l.push((self.unless(e), n));
                 if self.tl_on {
-                    self.tl.fails(self.p);
+                    self.room.tl.fails(self.room.p);
                 }
             }
             self.div = div;
@@ -803,7 +806,7 @@ impl<'g> Fx<'g> {
             let y24 = self.y24(self.p);
             let b1 = if y24 { b } else { self.tl.brief.len() as u32 };
             if self.tl_on {
-                self.tl.forks(trail::K::If, self.p);
+                self.room.tl.forks(trail::K::If, self.room.p);
             }
             if std::mem::take(&mut self.div) {
                 cond_ends |= div.is_none();
@@ -837,7 +840,7 @@ impl<'g> Fx<'g> {
             }
             if self.tl_on {
                 ifs += 1;
-                self.tl.put(trail::K::Arm, 0, self.p, 0, 0);
+                self.room.tl.put(trail::K::Arm, 0, self.room.p, 0, 0);
             }
             if !std::mem::take(&mut self.div) || !has_else {
                 div = div.or(Some(false));
@@ -907,7 +910,7 @@ impl<'g> Fx<'g> {
         self.d.tail = tail;
         if self.tl_on {
             for _ in 0..ifs {
-                self.tl.put(trail::K::Join, 0, self.p, 0, 0);
+                self.room.tl.put(trail::K::Join, 0, self.room.p, 0, 0);
             }
         }
         self.div = old | div.unwrap_or(self.div);
@@ -1059,7 +1062,7 @@ impl<'g> Fx<'g> {
             self.tl_val(e);
             self.tl_scrut(e.ty(), on, false);
             self.tl_scrut_ends(e.ty());
-            self.tl.put(trail::K::Match, 0, self.p, 0, 0);
+            self.room.tl.put(trail::K::Match, 0, self.room.p, 0, 0);
             self.tl.sc
         } else {
             trail::Sc::default()
@@ -1149,7 +1152,7 @@ impl<'g> Fx<'g> {
                 let mut n = usize::MAX;
                 let (mut at, mut choice) = (self.p, vec![]);
                 if self.tl_on {
-                    self.tl.put(trail::K::Alts, 1, self.p, 0, 0);
+                    self.room.tl.put(trail::K::Alts, 1, self.room.p, 0, 0);
                 }
                 loop {
                     let next = self.label();
@@ -1199,7 +1202,7 @@ impl<'g> Fx<'g> {
                     }
                     self.p = q;
                     if self.tl_on {
-                        self.tl.put(trail::K::Alt, 1, self.p, 0, 0);
+                        self.room.tl.put(trail::K::Alt, 1, self.room.p, 0, 0);
                         self.tl_back(sc);
                     }
                     self.jmp(ok);
@@ -1210,7 +1213,7 @@ impl<'g> Fx<'g> {
                     self.not_variant(next);
                 }
                 if self.tl_on {
-                    self.tl.put(trail::K::AltEnd, 1, self.p, 0, 0);
+                    self.room.tl.put(trail::K::AltEnd, 1, self.room.p, 0, 0);
                 }
                 self.bind(ok);
                 if self.lnt.is_some() && self.pn.len() > k1 {
@@ -1299,7 +1302,7 @@ impl<'g> Fx<'g> {
             }
             self.pop_scope(mark);
             if self.tl_on {
-                self.tl.put(trail::K::Arm, 0, self.p, 0, 0);
+                self.room.tl.put(trail::K::Arm, 0, self.room.p, 0, 0);
             }
             if !self.eat(k::COMMA)
                 && !blk
@@ -1327,7 +1330,7 @@ impl<'g> Fx<'g> {
             if self.tl.l.last().is_some_and(|e| e.k == trail::K::Arm) {
                 self.tl.l.pop();
             }
-            self.tl.put(trail::K::Join, 0, self.p, 0, 0);
+            self.room.tl.put(trail::K::Join, 0, self.room.p, 0, 0);
         }
         if !self.dead {
             if valid {
@@ -1495,7 +1498,7 @@ impl<'g> Fx<'g> {
             Some(x) => x.1,
             None => {
                 let l = self.newlocal(t::USIZE, 0);
-                self.lent.push((i, l, self.vars[i as usize]));
+                self.room.lent.push((i, l, self.room.vars[i as usize]));
                 l
             }
         };
@@ -1538,11 +1541,11 @@ impl<'g> Fx<'g> {
             let from = self.tl.at();
             let hold = self.tl.holds.len() as u32;
             self.tl.holds.push(vec![]);
-            self.tl.put(trail::K::Guard, 0, self.p, hold, self.tl.guard_of);
+            self.room.tl.put(trail::K::Guard, 0, self.room.p, hold, self.room.tl.guard_of);
             self.tl.fork = NONE;
             let f = self.guard0();
             let x = std::mem::replace(&mut self.tl.fork, NONE) != NONE;
-            self.tl.put(trail::K::GuardEnd, x as u8, self.p, hold, from);
+            self.room.tl.put(trail::K::GuardEnd, x as u8, self.room.p, hold, from);
             return f;
         }
         self.guard0()
@@ -1715,7 +1718,7 @@ impl<'g> Fx<'g> {
         let b = self.cx[i].brk;
         self.jmp(b);
         if self.tl_on {
-            self.tl.put(trail::K::Break, whole as u8, self.p, i as u32, 0);
+            self.room.tl.put(trail::K::Break, whole as u8, self.room.p, i as u32, 0);
         }
         self.cx[i].broken |= !self.div;
         self.div = true;
@@ -1736,7 +1739,7 @@ impl<'g> Fx<'g> {
         let brk = self.label();
         let m = self.merge(want, dst);
         if self.tl_on {
-            self.tl.put(trail::K::Block, 0, self.p, 0, 0);
+            self.room.tl.put(trail::K::Block, 0, self.room.p, 0, 0);
         }
         self.cx.push(LoopCx {
             node: NONE,
@@ -1757,7 +1760,7 @@ impl<'g> Fx<'g> {
         });
         self.break_(self.cx.len() - 1, true);
         if self.tl_on {
-            self.tl.put(trail::K::Exit, 0, self.p, 0, 0);
+            self.room.tl.put(trail::K::Exit, 0, self.room.p, 0, 0);
         }
         let c = self.cx.pop().unwrap();
         (self.dead, self.ghost) = (true, false);
@@ -1824,9 +1827,9 @@ impl<'g> Fx<'g> {
         };
         if self.tl_on {
             let n = self.tl.nodes.len() as u32;
-            self.tl.put(trail::K::Loop, 0, self.p, n, 0);
+            self.room.tl.put(trail::K::Loop, 0, self.room.p, n, 0);
         }
-        self.cx.push(LoopCx {
+        self.room.cx.push(LoopCx {
             node: NONE,
             cond: false,
             due: self.due(),
@@ -1851,7 +1854,7 @@ impl<'g> Fx<'g> {
         self.b.loops[id].calls = self.b.ncalls;
         if self.tl_on {
             let l = !self.cx.last().unwrap().is_loop;
-            self.tl.put(trail::K::Back, l as u8, self.p, 0, 0);
+            self.room.tl.put(trail::K::Back, l as u8, self.room.p, 0, 0);
         }
         self.cx.pop().unwrap()
     }
@@ -1916,7 +1919,7 @@ impl<'g> Fx<'g> {
             let (b, chained) = (self.tl.brief.len() as u32, self.tl.chained.len());
             let f = self.cond();
             if self.tl_on {
-                self.tl.forks(trail::K::While, self.p);
+                self.room.tl.forks(trail::K::While, self.room.p);
             }
             self.cx.last_mut().unwrap().cond = false;
             let brk = self.cx.last().unwrap().brk;

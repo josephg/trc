@@ -773,7 +773,7 @@ impl crate::fx::Fx<'_> {
     /// An `unsafe` block at the cursor.
     #[cold]
     pub fn noted_unsafe(&mut self, want: Ty, dst: crate::fx::Dst) -> crate::fx::E {
-        let old = self.lnt.as_mut().unwrap().enter(self.p - 1);
+        let old = self.room.lnt.as_mut().unwrap().enter(self.room.p - 1);
         // Also in an `unsafe fn`, what needs the block says so.
         let uns = std::mem::replace(&mut self.uns, false);
         let e = self.block(want, dst);

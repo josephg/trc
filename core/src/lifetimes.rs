@@ -1025,7 +1025,7 @@ impl Fx<'_> {
                 e.raise();
             }
             let at = self.g.srcpos(e.tok);
-            self.tl.known.unread.push((
+            self.room.tl.known.unread.push((
                 by,
                 format!("{} ({}:{})", e.msg, self.g.cut(at).map_or("", |c| c.file.path), self.g.place(at).0),
             ))

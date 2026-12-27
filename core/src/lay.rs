@@ -1197,7 +1197,7 @@ impl Fx<'_> {
         } else {
             t
         };
-        let c = self.slo.rec.as_mut().unwrap();
+        let c = self.room.slo.rec.as_mut().unwrap();
         if t != is && !t.is_local() && item_of(self.g, t) && c.items.iter().all(|x| x.0 != t) {
             c.items.push((t, is));
         }

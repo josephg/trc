@@ -190,7 +190,7 @@ impl Fx<'_> {
         }
         let or = self.pnote(pn::OR, Ty::NONE, 0, 0);
         if self.tl_on {
-            self.tl.put(trail::K::Alts, 0, self.p, 0, 0);
+            self.room.tl.put(trail::K::Alts, 0, self.room.p, 0, 0);
         }
         let ok = self.label();
         let tagc = self.tagc;
@@ -224,7 +224,7 @@ impl Fx<'_> {
             k += 1;
             if self.eat(k::OR) {
                 if self.tl_on {
-                    self.tl.put(trail::K::Alt, 0, self.p, 0, 0);
+                    self.room.tl.put(trail::K::Alt, 0, self.room.p, 0, 0);
                 }
                 self.jmp(ok);
                 self.bind(next);
@@ -242,7 +242,7 @@ impl Fx<'_> {
             self.again.truncate(r0);
         }
         if self.tl_on {
-            self.tl.put(trail::K::AltEnd, 0, self.p, 0, 0);
+            self.room.tl.put(trail::K::AltEnd, 0, self.room.p, 0, 0);
         }
         self.bind(ok);
         self.noted(or);
@@ -471,7 +471,7 @@ impl Fx<'_> {
         }
         let e = self.primary(ty, ND);
         if neg {
-            self.negs.push((e.ty(), self.p - 1));
+            self.room.negs.push((e.ty(), self.room.p - 1));
         }
         if neg && self.wide(e.ty()) {
             return self.wneg(e, true);
@@ -2107,10 +2107,10 @@ impl Fx<'_> {
     /// Notes the node of a pattern; its parts follow it, then `noted`. What matches everything has none.
     #[inline]
     pub(super) fn pnote(&mut self, k: u8, ty: Ty, a: i128, b: i128) -> usize {
-        if let Some(l) = &mut self.lnt {
-            l.node(self.pn.len(), self.p);
+        if let Some(l) = &mut self.room.lnt {
+            l.node(self.room.pn.len(), self.room.p);
         }
-        self.pn.push(Pn { k, x: 0, len: 1, fi: self.pfi, ty, a, b });
+        self.room.pn.push(Pn { k, x: 0, len: 1, fi: self.room.pfi, ty, a, b });
         self.pn.len() - 1
     }
     #[inline]

@@ -819,7 +819,7 @@ impl<'g> Fx<'g> {
                     if let Some(p) = im.par.get().filter(|_| v.is_none()) {
                         let (p, w) = g.climb(p, k);
                         (im, v, gv) = (g.timpls[p], w, self.ltl.len() as u32);
-                        self.ltl.resize(self.ltl.len() + im.np as usize, Ty::NONE);
+                        self.room.ltl.resize(self.room.ltl.len() + im.np as usize, Ty::NONE);
                         let old = self.mrlx.replace(im.rlx);
                         self.mat(im.args, ta, gv);
                         self.mrlx = old;
@@ -1686,7 +1686,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn is_for(&mut self, b: &TImpl, t: Ty, rlx: u64) -> bool {
         let gv = self.ltl.len() as u32;
-        self.ltl.resize(self.ltl.len() + b.np as usize, Ty::NONE);
+        self.room.ltl.resize(self.room.ltl.len() + b.np as usize, Ty::NONE);
         let old = self.mrlx.replace(b.rlx);
         let fits = self.mat(b.args, t, gv) != Answer::No;
         self.mrlx = old;
@@ -2222,7 +2222,7 @@ impl<'g> Fx<'g> {
             let mut l = g.impls_for(tr.expect_trait(), h, || self.second(tr.expect_trait(), args));
             while let Some((c, im)) = l.next(g) {
                 let (gv, lv) = (self.ltl.len() as u32, self.lt.len());
-                self.ltl.resize(self.ltl.len() + im.np as usize, Ty::NONE);
+                self.room.ltl.resize(self.room.ltl.len() + im.np as usize, Ty::NONE);
                 let old = self.mrlx.replace(im.rlx);
                 let mut ok = self.mat(im.args, args, gv) != Answer::No;
                 self.mrlx = old;
@@ -3189,7 +3189,7 @@ impl<'g> Fx<'g> {
     /// May `ty` be the type `st` of an impl?
     pub(super) fn may_be(&mut self, st: Ty, ty: Ty) -> bool {
         let gv = self.ltl.len() as u32;
-        self.ltl.resize(self.ltl.len() + t::params() as usize, Ty::NONE);
+        self.room.ltl.resize(self.room.ltl.len() + t::params() as usize, Ty::NONE);
         // Whether the impl says `?Sized` is asked where the call is settled.
         let old = self.mrlx.replace(u64::MAX);
         let ok = self.mat(st, ty, gv) != Answer::No;

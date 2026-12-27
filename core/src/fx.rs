@@ -1627,7 +1627,7 @@ impl<'g> Fx<'g> {
     }
     pub fn reset(&mut self) {
         // Bodies of core may have used `d` before one of a crate that does not.
-        let used = std::mem::replace(&mut self.bdr, self.g.mayd.peek());
+        let used = std::mem::replace(&mut self.room.bdr, self.g.mayd.peek());
         self.dr = self.bdr;
         self.unw = self.bdr && self.g.unwinds;
         self.derefs = (0, 0); // by places, which expansions in another body have as well

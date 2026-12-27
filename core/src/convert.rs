@@ -488,7 +488,7 @@ impl<'g> Fx<'g> {
         }
         if var {
             self.narrow_(from);
-            self.later.push((from, self.p - 1, 1));
+            self.room.later.push((from, self.room.p - 1, 1));
         }
         let r = self.s(e);
         // As with integers, a literal takes the target type.
@@ -677,7 +677,7 @@ impl<'g> Fx<'g> {
             }
             // `null() as *const u8`: that of `null` is the same if nothing else says what it is.
             if kf >= CPTR && kt >= CPTR && i_f.is_local() && self.is_var(i_f) && !self.is_var(it) {
-                self.anys.push((from, to, self.p - 1));
+                self.room.anys.push((from, to, self.room.p - 1));
             }
             if self.is_open_ptr(from)
                 && !self.is_open_ptr(to)
@@ -686,7 +686,7 @@ impl<'g> Fx<'g> {
                 && kt >= CPTR
             {
                 if self.is_var(it) {
-                    self.anys.push((from, to, self.p - 1));
+                    self.room.anys.push((from, to, self.room.p - 1));
                 }
                 let F(a, _) = self.unpack(e).v() else { unreachable!() };
                 return E::new(to, S(a));
@@ -830,7 +830,7 @@ impl<'g> Fx<'g> {
             let n = self.newvar(true);
             self.lt[at(n)] = *o;
             self.lt[at(*v)] = Lt::Link(n);
-            self.numeq.push((*v, n, self.p - 1, (e.ty(), to)));
+            self.room.numeq.push((*v, n, self.room.p - 1, (e.ty(), to)));
         }
         let r = self.cast(e, to);
         for (v, o) in l.iter().zip(&old) {
@@ -906,7 +906,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn cast_any(&mut self, e: E, from: Ty, to: Ty) -> Option<E> {
-        self.anys.push((from, to, self.p - 1));
+        self.room.anys.push((from, to, self.room.p - 1));
         let i = self.der(from).1;
         if self.cls(to) != Cls::Fat || mods(i) != 0 {
             return None;
@@ -1085,7 +1085,7 @@ impl<'g> Fx<'g> {
         if num {
             self.unify(ty, want);
             if self.sh(e.ty()) == t::CHAR {
-                self.later.push((ty, self.p - 1, 2));
+                self.room.later.push((ty, self.room.p - 1, 2));
                 let r = self.s(e);
                 return E::new(ty, S(self.e1(op::CAST, ty, r, t::CHAR.bits())));
             }
@@ -1139,9 +1139,9 @@ impl<'g> Fx<'g> {
         }
         self.narrow_(ty);
         if raw {
-            self.anys.push((from, ty, self.p - 1));
+            self.room.anys.push((from, ty, self.room.p - 1));
         } else {
-            self.later.push((ty, self.p - 1, 2 + (from != t::BOOL) as u8));
+            self.room.later.push((ty, self.room.p - 1, 2 + (from != t::BOOL) as u8));
         }
         let r = self.s(e);
         E::new(ty, S(self.e1(op::CAST, ty, r, from.bits())))
@@ -1169,7 +1169,7 @@ impl<'g> Fx<'g> {
             self.unify(ty, to);
             return self.cast(e, ty);
         }
-        self.casts.push((self.sh(ty), at, from));
+        self.room.casts.push((self.sh(ty), at, from));
         let x = self.poison(ty);
         E::new(ty, x)
     }

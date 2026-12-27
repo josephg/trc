@@ -109,7 +109,9 @@ impl Fx<'_> {
     fn odd(&mut self, op: u8, ty: Ty, a: Ref, b: Ref, x: i64, y: i64) {
         let q = self.p - 1;
         if self.doubts_here(q) {
-            self.odds.push(Odd { at: self.b.insts.len() as u32, q, op, ty, a, b, x, y });
+            self.room
+                .odds
+                .push(Odd { at: self.room.b.insts.len() as u32, q, op, ty, a, b, x, y });
         }
     }
     /// The body is complete whose operations are in `odds` from `from` on: those that fail for certain go to `sures`.

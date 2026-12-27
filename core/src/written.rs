@@ -683,11 +683,12 @@ impl<'g> Fx<'g> {
                 if t == k::PATH {
                 } else if self.t() != k::PATH {
                     if !self.psc.is_empty() {
-                        if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym).filter(|x| {
-                            x.2 == cgen::NO_CONST || !matches!(dk(self.first(self.module, sym, 0)), d::TYPE | d::ALIAS)
+                        if let Some(x) = self.room.psc.iter().rev().find(|x| x.0 == sym).filter(|x| {
+                            x.2 == cgen::NO_CONST
+                                || !matches!(dk(self.first(self.room.module, sym, 0)), d::TYPE | d::ALIAS)
                         }) {
                             if x.2 != cgen::NO_CONST {
-                                if self.argat != start || !matches!(self.t(), k::COMMA | k::GT | k::SHR) {
+                                if self.room.argat != start || !matches!(self.t(), k::COMMA | k::GT | k::SHR) {
                                     fail(
                                         start,
                                         format!(
@@ -696,7 +697,7 @@ impl<'g> Fx<'g> {
                                         ),
                                     );
                                 }
-                                self.cargs = true;
+                                self.room.cargs = true;
                             }
                             let r = x.1;
                             if self.trees.on && self.trees.params {

@@ -420,7 +420,7 @@ impl Fx<'_> {
             let ends = kind == CloKind::Gen || kind == CloKind::AsyncGen;
             if ends {
                 s.coro.none = s.label();
-                s.b.labels[s.coro.none as usize].refs = 1;
+                s.room.b.labels[s.room.coro.none as usize].refs = 1;
             }
             let simple = asy.is_none() && !kind.is_coroutine();
             let e = if simple {
@@ -795,8 +795,9 @@ impl Fx<'_> {
             self.coro.held.push((at, e.ty(), if none { Unit } else { e.v() }));
         }
         // What a poll gave has nothing in it here.
-        self.coro.held.extend(
-            self.d
+        self.room.coro.held.extend(
+            self.room
+                .d
                 .owed()
                 .filter(|(_, v)| !matches!(*v, L(p, _) | M(p, _) if p == but))
                 .map(|(t, v)| (at, t, v)),
@@ -2050,7 +2051,7 @@ impl Fx<'_> {
     /// Calls `f` for the future that this body is.
     #[cold]
     pub(super) fn lent_call(&mut self, f: FnId) {
-        self.coro.own.push(self.b.gargs.len() as u32);
+        self.room.coro.own.push(self.room.b.gargs.len() as u32);
         self.meta_call(f, t::UNIT, &[mk(LOC, 0)], t::UNIT);
     }
     /// Room for the closure in the future of type `t` at `p`: the address of where the closure was, the type of the
