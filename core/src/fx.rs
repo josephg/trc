@@ -12169,7 +12169,8 @@ impl<'g> Fx<'g> {
                 if self.tl_on {
                     self.tl.point(if raw { NONE } else { n }, amp, r.ty());
                     if !raw && self.tl.passes(n) && !self.lasting(q, m) {
-                        if if DR { ext } else { self.tl_extended(amp) } {
+                        // `Drops::ext` knows nothing of an operator that follows.
+                        if (!DR || ext) && self.tl_extended(amp) {
                             self.tl.lasts(n)
                         } else {
                             self.tl.passing(n)

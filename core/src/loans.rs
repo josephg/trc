@@ -227,9 +227,9 @@ impl Maker<'_, '_> {
             .filter(|x| matches!(x.what, Do::Mut | Do::Set | Do::Move) && !self.behind_raw(x.node))
             .filter_map(|x| outer(x.node))
             .collect();
-        // With `move` it has them all: by `&` only if it is an `Fn`. That an `FnMut` was asked for is not known here.
+        // With `move` it has them all: by `&` only if it is an `Fn`.
         if gr.mv {
-            if !l.is_empty() || self.fx.tl.once.contains(&gr.id) {
+            if !l.is_empty() || self.fx.tl.once.contains(&gr.id) || self.fx.tl.changing.contains(&gr.id) {
                 return None;
             }
         } else {

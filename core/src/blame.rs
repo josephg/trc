@@ -980,7 +980,11 @@ impl Maker<'_, '_> {
             return (e.tk, format!("cannot return {what} {whose}"));
         }
         if brief {
-            return (at.tk, "temporary value dropped while borrowed".into());
+            // A pattern borrows the value that it is for.
+            let of_pattern = (at.k == K::Bind)
+                .then(|| crate::spans::matched_value(self.fx.g, at.tk))
+                .flatten();
+            return (of_pattern.unwrap_or(at.tk), "temporary value dropped while borrowed".into());
         }
         (at.tk, format!("`{}` does not live long enough", self.name_of(l.of)))
     }

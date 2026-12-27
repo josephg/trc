@@ -444,15 +444,35 @@ impl Fx<'_> {
         self.unsure = false;
         // `[x; 0]` has nothing in it either, whatever `x` is.
         let signs = matches!(t & 63, k::MINUS | k::BANG | k::AND | k::ANDAND);
-        let r = !m
-            && self
-                .ahead(|s| if signs { s.prom_unary(q) } else { s.prom_primary(q) })
-                .is_some()
+        let end = if m {
+            None
+        } else {
+            self.ahead(|s| if signs { s.prom_unary(q) } else { s.prom_primary(q) })
+        };
+        let r = end.is_some_and(|end| !self.called_behind(end, p))
             || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
         self.p = p;
         // The next `&` would take it for its own.
         let unsure = std::mem::take(&mut self.unsure);
         (r || !unsure).then_some(r)
+    }
+    /// Is something called in what follows the constant that ends at `q`, as in `1.clone()` and `(|| 1)()`? Not the
+    /// method whose name was read last, before the cursor `p`: the constant is what that borrows.
+    fn called_behind(&self, mut q: u32, p: u32) -> bool {
+        let g = self.g;
+        while q < p {
+            q = match g.tok(q) & 63 {
+                k::DOT if g.tok(q + 1) & 63 == k::IDENT && matches!(g.tok(q + 2) & 63, k::LP | k::PATH) => {
+                    let own = q + 2 == p || g.tok(q + 2) == k::PATH && g.skip_angles(q + 3) == p;
+                    return !own;
+                }
+                k::DOT => q + 2,
+                k::LB => q + (g.tok(q) >> 6) + 1,
+                k::LP => return true,
+                _ => return false,
+            };
+        }
+        false
     }
     /// Does the value of the operand that begins at `q`, of type `ty` and without lifetimes, end with its statement
     /// when a method borrows it? A constant does not.
@@ -683,8 +703,6 @@ impl Fx<'_> {
                     | k::GT
                     | k::LE
                     | k::GE
-                    | k::ANDAND
-                    | k::OROR
             )
         };
         let mut lhs = q;
