@@ -2,7 +2,11 @@
 //! prints the body): every value is made before it is used and on every way there, uses, ranges and labels are right,
 //! and types are known. Locals that are read and never set are no fault: the payload of a value that is always `None`
 //! is one.
-use crate::{glob::*, inline::each_ref, ir::*};
+use crate::inline::{
+    each_ref, kept_from_registers,
+    select::{IF, UNLESS},
+};
+use crate::{glob::*, ir::*};
 
 pub static ON: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| cfg!(debug_assertions) || std::env::var_os("VERIFY").is_some());
@@ -65,6 +69,23 @@ pub fn verify(g: &G, b: &Ir, what: &str) {
             op::NOP => {}
             _ if dead => wrong.push(format!("%{p}: behind a jump")),
             _ => {}
+        }
+        // A choice is made of jumps again where the body is taken in: first all for yes, then all for no.
+        if i.op == op::SET && i.x != 0 {
+            let before = if p == 0 { op::NOP } else { b.insts[p - 1].op };
+            let is_first = before == op::WHEN;
+            if !is_first && (before != op::SET || b.insts[p - 1].x == 0) {
+                wrong.push(format!("%{p}: depends on a test that is not before it"));
+            }
+            if !is_first && i.x == IF && b.insts[p - 1].x == UNLESS {
+                wrong.push(format!("%{p}: is for yes, behind one for no"));
+            }
+        }
+        if i.op == op::CALLG && is(i.ty) {
+            let e = &b.extra[i.b as usize..];
+            if e[1] != NOREF && rk(e[1]) != ADDR && kept_from_registers(g, e, res(g, b.ltres, i.ty)) {
+                wrong.push(format!("%{p}: its result goes from registers to what is no local"));
+            }
         }
         made[p] = cur;
         while li < b.loops.len() && b.loops[li].start as usize <= p {
