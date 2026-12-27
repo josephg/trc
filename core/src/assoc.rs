@@ -410,12 +410,13 @@ impl G {
     /// Position of a trait's fn, const or type among the items of an impl.
     pub fn iitem(&self, x: Def, tr: u32) -> u32 {
         let t = &self.traits[tr as usize];
-        di(x) as u32
-            - match dk(x) {
-                d::FN => t.f0,
-                d::CONST => t.c0.wrapping_sub(t.nf),
-                _ => t.t0.wrapping_sub(t.nf + t.nc),
-            }
+        let i = di(x) as u32;
+        // The fns are first, then the constants, then the types.
+        match dk(x) {
+            d::FN => i - t.f0,
+            d::CONST => i - t.c0 + t.nf,
+            _ => i - t.t0 + t.nf + t.nc,
+        }
     }
     /// The first parameter of an impl that is settled neither by its header `args`, nor by what its bounds say about
     /// those that are.

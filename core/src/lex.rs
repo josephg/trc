@@ -101,6 +101,12 @@ pub const ITEMS: u64 = 1 << s::UNION
     | 1 << s::TRAIT
     | 1 << s::TYPE
     | 1 << s::USE;
+/// Is keyword `t`, or `union`, one of `words`, given as bits? The `$crate` of a macro is a keyword too, but with a
+/// number above all these.
+#[inline]
+pub fn is_among(t: u32, words: u64) -> bool {
+    t.payload() < 64 && words >> t.payload() & 1 != 0
+}
 /// Is `t` among the last 15 keywords, as all in `ITEMS` are, or `union`? For many tokens at once, so in one step:
 /// identifiers and keywords differ in the lowest bit after the subtraction.
 #[inline]

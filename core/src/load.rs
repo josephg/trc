@@ -903,8 +903,8 @@ impl Files {
     /// it.
     fn last(&self, q: u32, before: bool) -> Option<&'static Cut> {
         let is = |b: u32| if before { b < q } else { b <= q };
-        // Pieces of the crates of a project lie in no order.
-        let of = crate::shared::crate_of_piece(q - before as u32);
+        // None is before the first token. Pieces of the crates of a project lie in no order.
+        let of = crate::shared::crate_of_piece(q.checked_sub(before as u32)?);
         if let Some(o) = crate::project::left(of).and_then(|l| l.files) {
             let i = o.l.cuts.partition_point(|c| is(c[2] as u32));
             return Some(o.cut(i.checked_sub(1)?));
