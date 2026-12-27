@@ -82,7 +82,8 @@ On the 40 programs of the report it takes 1.51 times LLVM's cycles [simbox], so 
   `tailcallelim` brings `recurse` from 1.38 to 1.02, `function-attrs` brings `grid` from 1.14 to 1.02, `shrink-wrap` brings `recurse` to 1.13 and `list` from 1.17 to 1.09. They are rows 3a and 16 now.
 - Step 1 alone could take **a fifth** of the cycles of `quick` away, if it were as good as LLVM's. The bar of 10 % asks for half of that.
 - Vectors are worth 3 % here, what step 4 adds (loops, jumps, order of blocks) about 13 %. So loops come before vectors.
-- These are 23 small programs of ours. The 16 of others, and real applications, are still to come.
+- **All 40 programs say the same,** on **simbox**, 2 seeds: our list 1.04 (0.97 to 1.11), without vectors 1.08, step 1 1.25, `quick` 1.51. The 16 of others alone: about 1.05, 1.11, 1.30 and 1.48. (The list there is the one before rows 3a and 16 were completed.)
+- **Two programs want more.** `fannkuch` takes 1.78 times as long with our list (`indvars` is part of it, measured before), `matmul-plb` 1.78 without vectors. Real applications are still to come.
 
 **What the table says about the design**
 1. Rows 4, 6, 8, 9, 10 all ask "is this the same value, and does it hold here?". One form should answer that once: values set once, and blocks that know which lies before which.
