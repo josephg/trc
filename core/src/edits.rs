@@ -306,7 +306,7 @@ pub fn forget(g: &'static G, edit: &Edit) {
         let stale = code.taken.with(changed.iter().copied());
         for i in g.base.insts..g.insts.len() as u32 {
             if stale.contains(&g.insts[i as usize].f) {
-                code.made.at(i as usize).state = 0;
+                code.made.set(i as usize, crate::shared::Made { state: 0, first: 0, n: 0 });
             }
         }
         code.done.iter().for_each(|d| d.forget(&stale));

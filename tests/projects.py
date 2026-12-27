@@ -7,6 +7,8 @@ import random
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 # Per project its crates: name, "lib" or "bin", what it needs, its text, what the program has to print, and maybe more options.
@@ -155,6 +157,12 @@ PROJECTS = {
 }
 
 
+# What is edited while the compiler stays: the crate, the text and what comes in its place, and what each program says then. Code that was made in any way is made anew.
+EDITS = {
+    "ways": ("b", 'Told("sorts")', 'Told("sorted")', {**{f"u{i}": "sorted true\nitem item true" for i in range(4)}, **{f"a{i}": "item" for i in range(4)}}),
+}
+
+
 def plan(crates, at):
     """The text of the plan for `DERUST_WORLD`, the crates written to `at`."""
     lines, number = [], {c[0]: i for i, c in enumerate(crates)}
@@ -231,7 +239,39 @@ def run(derust, name, crates, times, threads):
         at = Path(d)
         (at / "plan").write_text(plan(crates, at))
         programs = [(at / f"{c[0]}-{c[0]}", c[4]) for c in crates if c[1] == "bin"]
-        return rounds(derust, name, at, programs, times, threads)
+        bad = rounds(derust, name, at, programs, times, threads)
+    return bad + (edited(derust, name, crates, threads) if name in EDITS else [])
+
+
+def edited(derust, name, crates, threads):
+    """Builds, edits, and builds again in the same process."""
+    crate, old, new, says = EDITS[name]
+    with tempfile.TemporaryDirectory() as d:
+        at = Path(d)
+        (at / "plan").write_text(plan(crates, at))
+        env = {**os.environ, "DERUST_WORLD": str(at / "plan"), "DERUST_STAY": "1"}
+        with subprocess.Popen([derust, "x.rs", threads], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+            clock = threading.Timer(60, p.kill)
+            clock.start()
+            bad = [] if p.stdout.readline().startswith("built 0 ") else [f"{name}, staying: the first build fails"]
+            file = at / f"{crate}.rs"
+            text = file.read_text()
+            assert old in text
+            time.sleep(0.05)  # A file that was changed just before it was read is read again.
+            file.write_text(text.replace(old, new))
+            for _ in range(2):  # The second time there is nothing to do.
+                p.stdin.write("build\n")
+                p.stdin.flush()
+                if not bad and not p.stdout.readline().startswith("built 0 "):
+                    bad.append(f"{name}, staying: the build after an edit fails")
+            p.stdin.close()
+            p.wait()
+            clock.cancel()
+        for program, right in says.items() if not bad else []:
+            out = subprocess.run([at / f"{program}-{program}"], capture_output=True, text=True, timeout=10).stdout.strip()
+            if out != right:
+                bad.append(f"{name}, after an edit: {program} says {out!r}, not {right!r}")
+        return bad
 
 
 def run_plan(derust, file, times, threads):
