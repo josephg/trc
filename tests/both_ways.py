@@ -35,8 +35,15 @@ KNOWN_ON_WASM = {
     "run_libc/extern_statics": "",
     "run_libc/unreached_externs": "",
     "run_libc/unused_extern": "",
+    "run_libc/variadic": "",
     "run_libc/variadic_newtypes": "",
+    "run_libc/variadic_ptr": "",
     "run_linux/01_static_part": "",
+    # An error that a project does not tell: the module is not valid.
+    "run_libc/unsafe_ctx": "a fn of C with another signature than in the library",
+    # Another error of the two comes first.
+    "run_linux/asm_align": "",
+    "run_linux/asm_many_names": "",
 }
 
 
