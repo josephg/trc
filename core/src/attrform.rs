@@ -1005,7 +1005,7 @@ pub fn doc(g: &G, p: u32, end: u32) {
 fn text_exists(g: &G, q: u32) {
     if is_str(g, q + 3) {
         let name = String::from_utf8_lossy(&text(g, q + 3)).into_owned();
-        if let Err(e) = std::fs::metadata(g.beside(q, &name)) {
+        if let Err(e) = std::fs::metadata(crate::project::real(g.env, &g.beside(q, &name))) {
             fail(q, format!("couldn't read `{name}`: {e}"));
         }
         return;
@@ -1014,7 +1014,7 @@ fn text_exists(g: &G, q: u32) {
     if plain_text(g, q + 3, &mut name) != Some(q + 2 + g.tok(q + 2).payload()) {
         return;
     }
-    match std::fs::read(g.beside(q, &name)) {
+    match std::fs::read(crate::project::real(g.env, &g.beside(q, &name))) {
         Err(e) => fail(q, format!("couldn't read `{name}`: {e}")),
         Ok(b) => {
             if std::str::from_utf8(&b).is_err() {
