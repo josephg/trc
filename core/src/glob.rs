@@ -837,7 +837,7 @@ pub struct G {
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<*const crate::ir::Kept>,
     /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
-    pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<std::sync::OnceLock<usize>>>>>,
+    pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<crate::waits::Slot>>>>,
     /// The closures of second bodies: (fn, number there).
     pub wclos: crate::shared::One<Mutex<HashMap<(u32, u32), u32>>>,
     pub done: crate::shared::One<[crate::inline::Done; 4]>,
@@ -855,7 +855,6 @@ pub struct G {
     // ---- Constants, and the objects with their bytes.
     pub kinsts: VArr<KInst>,
     pub kmap: crate::shared::One<Ids>,
-    pub klock: crate::shared::One<Mutex<()>>,
     pub kbodies: VArr<*const crate::ir::Kept>,
     /// The IR of `const fn`s that constants have called.
     pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(u32, bool), usize>>>,
@@ -967,13 +966,8 @@ pub struct G {
     pub kdefs: Mutex<Vec<(u32, u32)>>,
     /// The impls of other crates for opaque types of aliases.
     pub oimpls: Mutex<Vec<u32>>,
-    /// The bodies that define opaque types, with the thread that reads each now, and which one a thread waits for.
-    pub reading: crate::shared::One<
-        Mutex<(
-            std::collections::HashMap<u32, Option<std::thread::ThreadId>>,
-            std::collections::HashMap<std::thread::ThreadId, u32>,
-        )>,
-    >,
+    /// The bodies that define opaque types, with the thread that reads each now (`waits::me`), or none once it is read.
+    pub reading: crate::shared::One<Mutex<HashMap<u32, Option<u32>>>>,
     /// Bodies to be read once more when all others are read, see `opaque::AGAIN`.
     pub put_off: Mutex<Vec<u32>>,
     /// Auto traits of types in which there are opaque ones, asked for in bodies: token, trait, type, bounds in scope.

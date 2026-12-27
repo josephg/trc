@@ -1015,8 +1015,8 @@ pub fn make<C: crate::cg::Gen + 'static>(
                 .lock()
                 .unwrap()
                 .get(&(from[1] + i as u32))
-                .and_then(|k| k.get())
-                .map_or(std::ptr::null(), |k| *k as *const crate::ir::Kept)
+                .and_then(|k| k.now())
+                .map_or(std::ptr::null(), |k| k as *const crate::ir::Kept)
         };
         let kept = |i: usize| {
             if i < nf {

@@ -1,6 +1,7 @@
 //! What associated types and opaque types (`impl Trait`) are, by impls, by bounds in scope, or by the compiler's own
 //! rules.
 use crate::{attr, glob::*, lex::*};
+use std::sync::atomic::{AtomicU32, Ordering::*};
 
 impl G {
     /// Is that a type of a trait like `Pointee`, which does not wait for impls?
@@ -189,6 +190,28 @@ impl G {
             t
         }
     }
+    /// `AType::hid` of an opaque type, while bodies are read: another thread may just be telling it.
+    pub fn hid_of(&self, it: u32) -> u32 {
+        self.hidden_in(it).load(Acquire)
+    }
+    pub fn set_hid(&self, it: u32, hid: u32) {
+        self.hidden_in(it).store(hid, Release);
+    }
+    /// The same for `AType::end`.
+    pub fn end_of_opaque(&self, it: u32) -> u32 {
+        self.end_in(it).load(Acquire)
+    }
+    pub fn set_end(&self, it: u32, end: u32) {
+        self.end_in(it).store(end, Release);
+    }
+    fn end_in(&self, it: u32) -> &AtomicU32 {
+        // SAFETY: the row stays where it is.
+        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it as usize)).end) }
+    }
+    fn hidden_in(&self, it: u32) -> &AtomicU32 {
+        // SAFETY: the row stays where it is.
+        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it as usize)).hid) }
+    }
     /// The type behind an opaque type with known arguments.
     #[cold]
     pub fn reveal(&self, it: u32, a: Ty) -> Ty {
@@ -210,17 +233,17 @@ impl G {
             if f < self.base.fns {
                 crate::instances::ask_body(self, f);
             }
-            if x.hid == 0 {
+            if self.hid_of(it) == 0 {
                 crate::instances::ask_own(self, it);
             }
         });
-        if self.atys[it as usize].hid == 0 {
+        let hidden = self.hid_of(it);
+        if hidden == 0 {
             fail(x.tok, "cannot resolve opaque type");
         }
         let level = Nest::on(&DEPTH);
         // It is kept for all, so with nothing opaque in it.
-        let hidden = self.atys[it as usize].hid - 1;
-        let r = crate::glob::showing(true, || self.subst(hidden, self.tuple_of(self.known(a))));
+        let r = crate::glob::showing(true, || self.subst(hidden - 1, self.tuple_of(self.known(a))));
         drop(level);
         self.appoff.publish(p as usize, r + 1);
         r

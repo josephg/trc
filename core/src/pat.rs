@@ -566,7 +566,7 @@ impl Fx<'_> {
     /// same in every program, and that of a project whichever crates were read before: for it only this place counts.
     #[inline(always)]
     pub(super) fn binds(&mut self, n: u32) -> bool {
-        self.g.patsym.raw_get(n) & 1 == 0 || self.no_const(n)
+        self.g.marks_of(n) & 1 == 0 || self.no_const(n)
     }
     #[cold]
     #[inline(never)]
@@ -575,7 +575,7 @@ impl Fx<'_> {
             && !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT)
     }
     fn no_shadow(&mut self, q: u32, n: u32) {
-        if self.g.patsym.raw_get(n) & 1 != 0 {
+        if self.g.marks_of(n) & 1 != 0 {
             let def = self.scoped(self.module, n, 1);
             if matches!(dk(def), d::CONST | d::CTOR | d::VARIANT) {
                 self.cannot_shadow(q, def);
@@ -651,7 +651,7 @@ impl Fx<'_> {
                 if {
                     let n = self.peek(1);
                     n != k::PATH && !(n & 63 == k::LP || n & 63 == k::LC) && n != k::DOT2EQ && n != k::DOT2
-                } && (self.g.patsym.raw_get(t >> 6) & 1 == 0
+                } && (self.g.marks_of(t >> 6) & 1 == 0
                     || !matches!(
                         dk(self.scoped(
                             if self.p >= self.sited {
@@ -666,10 +666,10 @@ impl Fx<'_> {
                         d::CONST | d::CTOR | d::VARIANT
                     )) =>
             {
-                if self.g.patsym.raw_get(t >> 6) & 1 != 0 && self.cpar(t >> 6).is_some() {
+                if self.g.marks_of(t >> 6) & 1 != 0 && self.cpar(t >> 6).is_some() {
                     self.err("const parameters cannot be referenced in patterns");
                 }
-                if self.g.patsym.raw_get(t >> 6) & 1 != 0 && mode == 0 && self.peek(1) != k::AT {
+                if self.g.marks_of(t >> 6) & 1 != 0 && mode == 0 && self.peek(1) != k::AT {
                     self.like_variant(e.ty(), t >> 6);
                 }
                 let n = self.bsym(self.p, t >> 6);

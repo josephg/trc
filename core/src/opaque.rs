@@ -970,10 +970,11 @@ impl Fx<'_> {
             if x.al != 0 && self.cur != u32::MAX && (x.hid == 0 || x.tr == OPAQUE | NOFN) {
                 x.tr = OPAQUE | self.cur;
             }
+            // Before the type itself: who finds that finds this, too.
             if self.g.is_relaxed_opaque(x.tok) {
-                x.end = self.g.size_end(t) + 1;
+                self.g.set_end(it, self.g.size_end(t) + 1);
             }
-            x.hid = t + 1;
+            self.g.set_hid(it, t + 1);
         }
     }
     /// Only `Sized` and lifetimes, of which nothing is kept?
@@ -1493,7 +1494,7 @@ impl G {
     /// Is what opaque type `it` is told by a constant, and stays when a library is written? A number is not evaluated
     /// again, others are. Closures get other numbers then.
     pub fn told_by_const(&self, it: u32) -> bool {
-        let hidden = self.atys[it as usize].hid;
+        let hidden = self.hid_of(it);
         hidden != 0 && !self.clo_in(hidden - 1, 0) && self.kdefs.lock().unwrap().iter().any(|x| x.1 == it)
     }
     /// Fails for an opaque type of an alias that nothing defines.
@@ -1580,7 +1581,7 @@ pub fn ends(g: &G) {
     // Of fns that call each other the first may have to wait for the others.
     for _ in 0..2 {
         for &it in &lacking {
-            if g.atys[it as usize].end == 0 {
+            if g.end_of_opaque(it) == 0 {
                 let _ = guard(|| crate::instances::ask_own(g, it));
             }
         }

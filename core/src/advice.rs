@@ -435,7 +435,7 @@ impl Fx<'_> {
         let binds = || {
             let n = g.tok(q) >> 6;
             p > q + 2
-                || g.patsym.raw_get(n) & 1 == 0
+                || g.marks_of(n) & 1 == 0
                 || !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT)
         };
         if same && q < X0 && binds() && self.listens(q) {
