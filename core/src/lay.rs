@@ -2222,12 +2222,16 @@ impl Fx<'_> {
             }));
             let scope = Scope::of(lifes);
             let mut l = vec![];
-            for x in hidden.iter().flat_map(|x| &x.demands) {
-                if let Demand::Is(is) = x {
-                    l.extend(fx.lay_is(is, &scope, &mut w)?);
+            for x in hidden.into_iter().flat_map(|x| x.demands) {
+                let Demand::Is(mut is) = x else { continue };
+                let own = g.item_types(it).filter(|_| is.whose.ty == ITSELF).collect::<Vec<_>>();
+                // `impl Tr<Item = (&'a u8, impl Up)>`: the tree does not say which one the inner is.
+                for (item, ty) in own {
+                    is.items.iter_mut().filter(|x| x.0 == item).for_each(|x| x.1 = ty);
                 }
+                l.extend(fx.lay_is(&is, &scope, &mut w)?);
             }
-            // `impl Tr<Item = impl Up>`: the tree does not say which one the inner is.
+            // Where the tree of the inner one has fewer places than it has.
             for (item, ty) in g.item_types(it) {
                 let named = l.iter_mut().filter(|a| a.who == ITSELF).flat_map(|a| &mut a.items);
                 for (_, p) in named.filter(|x| x.0 == g.atys[item].name && x.1.l.len() != fx.entries(ty)) {
