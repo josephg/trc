@@ -45,10 +45,14 @@ pub fn read(g: &G) -> Vec<(u32, u8, String)> {
 }
 /// A pointer to a C fn that has a name.
 fn alias(g: &G, a: &Alias) -> Option<(u32, u8, String)> {
-    if a.ty == Ty::NONE || a.ty == t::UNIT || !g.mine(a.tok) || !g.lint.wants(l::improper_ctypes_definitions) {
+    if a.ty.peek() == Ty::NONE
+        || a.ty.peek() == t::UNIT
+        || !g.mine(a.tok)
+        || !g.lint.wants(l::improper_ctypes_definitions)
+    {
         return None;
     }
-    pointers(g, a.ty)
+    pointers(g, a.ty.peek())
         .map(|n| (a.tok, l::improper_ctypes_definitions, format!("`extern` fn uses type `{n}`, which is not FFI-safe")))
 }
 /// `t`, if it is an `Option` or the like of a pointer to a parameter of `f` that may have no size: it may be a wide
@@ -91,12 +95,12 @@ fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
     None
 }
 fn foreign_static(g: &G, c: &Konst) -> Option<(u32, u8, String)> {
-    if c.import.get() != Some(External::Declared) || c.ty == Ty::NONE || !g.lint.wants(l::improper_ctypes) {
+    if c.import.get() != Some(External::Declared) || c.ty.peek() == Ty::NONE || !g.lint.wants(l::improper_ctypes) {
         return None;
     }
     let mut x = Types { g, own: false, seen: vec![] };
-    let r = x.of(c.ty);
-    x.name(r, c.ty)
+    let r = x.of(c.ty.peek());
+    x.name(r, c.ty.peek())
         .map(|n| (c.tok + 1, l::improper_ctypes, format!("`extern` block uses type `{n}`, which is not FFI-safe")))
 }
 fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
@@ -334,9 +338,9 @@ impl Types<'_> {
         let field = |i: u32| g.subst(g.fields[i as usize].ty, args);
         let empty = |x: Ty| mods(x) == 0 && g.plain(x) && !g.no_size(x) && g.layout(x).size == 0;
         let (one, other) = if v[0].nfields == 1 && !empty(field(v[0].fields)) {
-            (v[0], v[1])
+            (&v[0], &v[1])
         } else if v[1].nfields == 1 {
-            (v[1], v[0])
+            (&v[1], &v[0])
         } else {
             return None;
         };

@@ -399,7 +399,7 @@ impl Fx<'_> {
         if let Some(x) = self.tl.known.alias_trees.get(&a) {
             return x.clone();
         }
-        let x = self.g.aliases[a];
+        let x = &self.g.aliases[a];
         let l = self
             .read_in(x.module, |fx| {
                 fx.reset();
@@ -2159,7 +2159,7 @@ impl Fx<'_> {
         if let Some(x) = self.tl.known.aliases.get(&a) {
             return x.clone();
         }
-        let x = self.g.aliases[a];
+        let x = &self.g.aliases[a];
         let names = if x.lt == 0 { vec![] } else { own_lifes(self.g, x.lt) };
         let p = self.type_in_alias(a, x.tok);
         let r = p.map(|p| Rc::new((p, names.into_iter().zip(0..).collect())));
@@ -2168,7 +2168,7 @@ impl Fx<'_> {
     }
     pub(super) fn type_in_alias(&mut self, a: AliasId, q: u32) -> Option<Pat> {
         let g = self.g;
-        let x = g.aliases[a];
+        let x = &g.aliases[a];
         let laid = self.read_in(x.module, |fx| {
             fx.reset();
             (fx.module, fx.pl) = (x.module, x.gt);

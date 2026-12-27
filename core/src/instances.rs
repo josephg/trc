@@ -99,7 +99,7 @@ const OBJECT: u32 = 1 << 31;
 /// is sealed when this is done. Whoever has nothing to do helps.
 pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize, errs: &Errors) {
     const SEEN: [usize; 2] = [1 << 26, 1 << 24];
-    let seen = SEEN.map(crate::util::Lent::<std::sync::atomic::AtomicU8>::new);
+    let seen = SEEN.map(crate::memory::Lent::<std::sync::atomic::AtomicU8>::new);
     let is_new = |set: usize, i: u32| {
         let at = &seen[set][i as usize];
         at.load(Relaxed) == 0 && at.swap(1, Relaxed) == 0
@@ -560,7 +560,7 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'st
 /// captures.
 fn wide_closure(g: &'static G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'static>>) -> &'static ir::Kept {
     let x = g.clos[c].clone();
-    let CloIn::Fn(_, nth) = x.within.get() else {
+    let CloIn::Fn(_, nth) = x.within.peek().get() else {
         unreachable!("a closure of a fn doesn't say which it is")
     };
     let (wide, kept) = g.wide_clo(f, nth, fx);
@@ -571,17 +571,20 @@ fn wide_closure(g: &'static G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'
             let l = g.layout(g.subst(*t, l));
             (l.size, l.lg)
         };
-        let types = g.list(c.caps);
+        let types = g.list(c.caps.peek());
         types.iter().map(size).collect::<Vec<_>>()
     };
     // Fields that share their room, too.
     let whole = |c: CloId| {
         let t = g.intern(Tk::Closure(c, args));
         let l = g.layout(t);
-        let places: Vec<_> = (0..g.clos[c].caps.len()).map(|i| g.field_off(t, i)).collect();
+        let places: Vec<_> = (0..g.clos[c].caps.peek().len()).map(|i| g.field_off(t, i)).collect();
         (l.size, l.lg, places)
     };
-    if x.kind != y.kind || captures(&x) != captures(&y) || x.at != y.at && whole(c) != whole(wide) {
+    if x.kind.peek() != y.kind.peek()
+        || captures(&x) != captures(&y)
+        || x.at.peek() != y.at.peek() && whole(c) != whole(wide)
+    {
         fail(x.tok, "unsupported: this closure with a type that has no size");
     }
     kept
@@ -725,8 +728,7 @@ fn unless_error(r: Result<&'static ir::Kept, CompileError>, fx: &mut fx::Fx) -> 
 
 /// Where the IR of fn `f` goes, if whoever asks first makes it.
 pub fn body_slot(g: &G, f: FnId) -> &Slot<ir::Kept> {
-    // SAFETY: `g` stays, and the word is there as long as it, 0 at first. Nobody else reads or writes `gbodies`.
-    unsafe { Slot::at(g.gbodies.spot(f)) }
+    g.gbodies.row(f)
 }
 
 /// Is `f` one of the four fns by which all memory is asked for, and has this program of a project an allocator of its
@@ -765,7 +767,6 @@ pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept
         // One with hidden types is read as its own crate does, so that these are the same for all.
         if g.fns[f].opaques.is_some() {
             let g: &'static G = g.forever();
-            let fx: &mut fx::Fx<'static> = unsafe { std::mem::transmute(&mut *fx) };
             if let Err(e) = own_body(g, f, fx) {
                 fx.anew();
                 std::panic::resume_unwind(Box::new(e));
@@ -822,7 +823,7 @@ impl G {
         let of_image = || {
             CloId::at(0)
                 .run(self.base.clos.bits())
-                .find(|c| self.clos[*c].within.get() == CloIn::Fn(f, n))
+                .find(|c| self.clos[*c].within.peek().get() == CloIn::Fn(f, n))
         };
         let now = self.first_clos.lock().unwrap().get(&(f, n)).copied();
         now.or_else(of_image)
@@ -845,14 +846,14 @@ impl G {
             return Some(k);
         }
         let g: &'static G = self.forever();
-        if let CloIn::Const(within) = x.within.get() {
+        if let CloIn::Const(within) = x.within.peek().get() {
             ceval::closure(self, within, c);
             return self.clo_kept(c);
         }
         // Whoever owns the fn has given its body, so also what is in it: that one may take from the image what a
         // program with other options may not. Of second bodies only those of the library have closures in an image.
         let there = |owner: &'static G| image::at_home(|| owner.clo_ir(c, &mut None));
-        let Some(own) = x.within.as_fn() else {
+        let Some(own) = x.within.peek().as_fn() else {
             if g.in_project() && g.win.no != 0 {
                 return there(crate::project::owner(0));
             }
@@ -945,15 +946,15 @@ pub fn ask_own(g: &G, it: ATyId) {
     let g: &'static G = g.forever();
     let x = g.atys[it].clone();
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
-    if g.atys[it].hid.get().is_some() || it < g.base.atys && x.of.get() != Giver::Alias {
+    if g.atys[it].hid.get().is_some() || it < g.base.atys && x.of.peek().get() != Giver::Alias {
         return;
     }
-    if !g.sigs.peek() && x.of.get() == Giver::Alias {
+    if !g.sigs.peek() && x.of.peek().get() == Giver::Alias {
         return;
     }
     let _none = pre::Reading::none();
     let gen = glob::GENERIC.replace(false);
-    let f = x.of.as_fn();
+    let f = x.of.peek().as_fn();
     let r = if let Some(f) = f {
         // One that was made before: each new one takes room for expansions of macros.
         fx::with_kept(g, true, |fx| {
@@ -992,7 +993,7 @@ fn same_opaque(g: &G, it: ATyId) {
     let known = g
         .own_atys()
         .map(|i| &g.atys[i])
-        .find(|x| x.tok == tok && x.of.is_opaque() && x.hid.get().is_some())
+        .find(|x| x.tok == tok && x.of.peek().is_opaque() && x.hid.get().is_some())
         .map(|x| (x.hid.get(), x.end.get()));
     if let Some((hid, end)) = known {
         g.atys[it].end.set(end);

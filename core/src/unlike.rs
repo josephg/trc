@@ -94,7 +94,7 @@ impl G {
             }
             Tk::Closure(c, _) => {
                 let of = &self.clos[c];
-                match of.kind {
+                match of.kind.peek() {
                     CloKind::Unread => add(of.tok, "closure", Extent::Closure),
                     CloKind::Async if !of.asy => add(of.tok, "`async` block", Extent::Scrutinee),
                     _ => {}
@@ -150,7 +150,7 @@ impl G {
             Tk::FnDef(f, _) => self.kind_of_item(f),
             Tk::FnPtr(..) => "fn pointer",
             Tk::Dyn(..) => "trait object",
-            Tk::Closure(c, _) => match self.clos[c].kind {
+            Tk::Closure(c, _) => match self.clos[c].kind.peek() {
                 CloKind::Async => "`async` block",
                 CloKind::Gen => "`gen` block",
                 CloKind::AsyncGen => "`async gen` block",
@@ -170,7 +170,7 @@ impl G {
         match self.tys[ty] {
             Tk::FnDef(f, _) => self.kind_of_item(f).into(),
             Tk::FnPtr(..) => "fn pointer".into(),
-            Tk::Closure(c, _) => match self.clos[c].kind {
+            Tk::Closure(c, _) => match self.clos[c].kind.peek() {
                 CloKind::Async => "`async` block",
                 CloKind::Gen => "`gen` block",
                 CloKind::AsyncGen => "`async gen` block",
@@ -279,7 +279,7 @@ impl Fx<'_> {
         if !crate::typenames::has_room() {
             return "_".into();
         }
-        match self.lt[ty.local_number() as usize] {
+        match self.lt.at(ty.local_number() as usize) {
             Lt::IntVar => "{integer}".into(),
             Lt::FloatVar => "{float}".into(),
             Lt::Tuple(l) if l.len() == 1 => format!("({},)", names(l)),
@@ -432,7 +432,7 @@ impl Fx<'_> {
             return self.g.outline(ty);
         }
         let types = |l: Elems| self.telems(l).collect();
-        match self.lt[ty.local_number() as usize] {
+        match self.lt.at(ty.local_number() as usize) {
             Lt::IntVar | Lt::FloatVar => Shape::Prim,
             Lt::Tuple(first) => Shape::Tuple(types(first)),
             Lt::App(adt, first) => Shape::Adt(adt, types(first)),
@@ -448,7 +448,7 @@ impl Fx<'_> {
         if !ty.is_local() || ty == Ty::NONE {
             return self.g.prefix(ty);
         }
-        match self.lt[ty.local_number() as usize] {
+        match self.lt.at(ty.local_number() as usize) {
             Lt::Tuple(l) if l.is_empty() => "unit type",
             Lt::Tuple(..) => "tuple",
             Lt::Array(..) => "array",
@@ -547,7 +547,7 @@ impl Fx<'_> {
             return self.g.kind_of_type(ty);
         }
         if !is_ptr(ty) {
-            match self.lt[ty.local_number() as usize] {
+            match self.lt.at(ty.local_number() as usize) {
                 Lt::IntVar => return "integer".into(),
                 Lt::FloatVar => return "floating-point number".into(),
                 Lt::FnDef(f, _) => return self.g.kind_of_item(f).into(),

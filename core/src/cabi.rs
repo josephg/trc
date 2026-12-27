@@ -84,8 +84,8 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
         }
         Tk::Closure(c, a) => {
             let c = &g.clos[c];
-            for i in 0..c.caps.len() {
-                leaves(g, g.subst(g.list(c.caps)[i as usize], g.tuple_of(a)), off + g.field_off(t, i) as u32, f);
+            for i in 0..c.caps.peek().len() {
+                leaves(g, g.subst(g.list(c.caps.peek())[i as usize], g.tuple_of(a)), off + g.field_off(t, i) as u32, f);
             }
         }
         _ => {

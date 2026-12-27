@@ -1299,7 +1299,7 @@ impl<'g> Fx<'g> {
                 self.err("field bound multiple times in the pattern");
             }
             seen.push(i);
-            let f = self.g.fields[(fields + i) as usize];
+            let f = &self.g.fields[(fields + i) as usize];
             self.see_field(&f, self.p);
             let t = self.let_alts(dr, alt, old);
             let want = self.inst(f.ty, gv);

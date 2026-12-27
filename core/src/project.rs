@@ -71,16 +71,19 @@ pub fn real(env: Option<&Env>, p: &str) -> std::path::PathBuf {
 }
 
 impl Left {
-    /// There are more places at which a scope of macros begins, in the text of a file. While this and the next one run
-    /// nothing else may.
+    /// Where a scope of macros begins in the text of files, and which.
+    pub fn macro_scopes(&self) -> &'static [(u32, u32)] {
+        self.log.0.get().expect("set by `finish`")
+    }
+    /// There are more of those. While this and the next one run nothing else may.
     pub fn more_scopes(&'static self, l: &[(u32, u32)]) {
-        let at = &raw const self.log.0 as *mut &'static [(u32, u32)];
-        unsafe { at.write([self.log.0, l].concat().leak()) };
+        let all = [self.macro_scopes(), l].concat();
+        self.log.0.set(Box::leak(Box::new(&*all.leak())));
     }
     /// Another stretch of source.
     pub fn more_files(&'static self, c: &'static load::Cut) {
         if let Some(l) = &self.files {
-            unsafe { (&raw const **l as *mut Libs).write(l.and(c)) };
+            l.add(c);
         }
     }
 }
@@ -150,7 +153,7 @@ pub struct Left {
     oimpls: Vec<TImplId>,
     kdefs: Vec<(ConstId, ATyId)>,
     binders: Vec<(Bound, u32)>,
-    pub log: (&'static [(u32, u32)], &'static [(u32, u32)]),
+    pub log: (ToldRef<&'static [(u32, u32)]>, &'static [(u32, u32)]),
     pub made: Vec<(u32, u32, u32)>,
     renamed: Vec<(u32, u32)>,
     pub files: Option<One<Libs>>,
@@ -196,8 +199,6 @@ pub fn other_owner(g: &G, i: impl Key) -> Option<&'static G> {
 }
 /// An empty crate that stands on the library: all others begin with what it has.
 static GROUND: OnceLock<&'static G> = OnceLock::new();
-unsafe impl Sync for Left {}
-unsafe impl Send for Left {}
 
 fn flags(g: &G) -> [bool; 8] {
     [
@@ -469,7 +470,12 @@ pub fn finish(g: &'static G, id: u64) {
         oimpls: g.oimpls.lock().unwrap().iter().filter(|x| own(x.bits())).copied().collect(),
         kdefs: g.kdefs.lock().unwrap().iter().filter(|x| own(x.0.bits())).copied().collect(),
         binders: g.binders.lock().unwrap().iter().filter(|x| g.mine(x.1)).copied().collect(),
-        log: g.mac.logs.last().copied().unwrap(),
+        log: g
+            .mac
+            .logs
+            .last()
+            .map(|l| (ToldRef::new(Some(Box::leak(Box::new(l.0)))), l.1))
+            .unwrap(),
         made: g.mac.made.clone(),
         renamed: g.mac.renamed.iter().filter(|x| x.1 == g.root.peek()).copied().collect(),
         files: g.files.old.last().copied().filter(|l| g.mine(l.first())),
@@ -651,7 +657,10 @@ fn place(g: &G) -> Free {
     let last = |f: &dyn Fn(&load::Cut) -> usize| g.files.all().iter().map(|c| f(c)).max().unwrap_or(0);
     let text = last(&|c| c.e + load::PAD);
     let toks = last(&|c| (c.base + c.n) as usize + 2);
-    Free { text: text.next_multiple_of(util::PAGE), toks: toks.next_multiple_of(util::PAGE) }
+    Free {
+        text: text.next_multiple_of(crate::memory::PAGE),
+        toks: toks.next_multiple_of(crate::memory::PAGE),
+    }
 }
 
 /// The path of a library without its ending: cargo names the one with only the metadata or the whole.
@@ -990,7 +999,7 @@ impl Project {
     /// The files of call `i` that have another text now, with that; nothing for one that cannot be read.
     fn changed(&self, i: usize) -> Vec<(usize, Option<Vec<u8>>)> {
         self.note_late_files(i);
-        let src = GROUND.get().unwrap().src.as_ptr();
+        let src = GROUND.get().unwrap().src;
         let mut out = vec![];
         for (k, f) in self.files[i].lock().unwrap().iter_mut().enumerate() {
             let now = stamp(&f.path);
@@ -1001,7 +1010,7 @@ impl Project {
                 out.push((k, None));
                 continue;
             };
-            let old = unsafe { std::slice::from_raw_parts(src.add(f.text.0), f.text.1 - f.text.0) };
+            let old = &src[f.text.0..f.text.1];
             // The place in the tables is without a byte order mark.
             if new.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&new) != old {
                 out.push((k, Some(new)));
@@ -1441,7 +1450,7 @@ fn library_of_closures(g: &G, args: Ty) -> Option<&'static G> {
     let mut found = None;
     g.walk(args, &mut |t| {
         if let Tk::Closure(c, _) = g.tys[t.base()] {
-            found = g.clos[c].within.as_fn().and_then(|f| library_of(g, f));
+            found = g.clos[c].within.peek().as_fn().and_then(|f| library_of(g, f));
         }
         found.is_some()
     });
@@ -1594,6 +1603,7 @@ pub fn lists() -> One<Lists> {
 /// With `PROJECT_MEMORY=1`: how much memory each table has, and what else is large.
 #[cfg(target_os = "linux")]
 fn memory(g: &G) {
+    use crate::{memory::Stretch, system};
     use load::X0;
     let text = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
     let (mut l, mut at): (Vec<(usize, usize, usize)>, _) = (vec![], (0, 0));
@@ -1606,37 +1616,26 @@ fn memory(g: &G) {
             l.push((at.0, at.1, n.trim().trim_end_matches(" kB").trim().parse().unwrap_or(0)));
         }
     }
-    let page = |a: usize, n: usize| -> usize {
-        // Pages of a part of a mapping: asked one by one.
-        extern "C" {
-            fn mincore(a: *mut u8, n: usize, v: *mut u8) -> i32;
-        }
-        let (s, e) = (a & !4095, (a + n).next_multiple_of(4096));
-        let mut v = vec![0u8; (e - s) / 4096];
-        unsafe { mincore(s as *mut u8, e - s, v.as_mut_ptr()) };
-        v.iter().filter(|x| **x & 1 != 0).count() * 4
-    };
+    let kb = |l: Stretch| system::pages_there(l) * 4;
     let all: usize = l.iter().map(|x| x.2).sum();
     let mut out: Vec<(usize, String)> = vec![];
-    macro_rules! tables { ($($f:ident)*) => { $(out.push((page(g.$f.raw() as usize,
-        g.$f.cap() * std::mem::size_of_val(unsafe { &*g.$f.raw() })),
-        stringify!($f).into()));)* } }
+    macro_rules! tables { ($($f:ident)*) => { $(out.push((kb(g.$f.memory(g.$f.cap())), stringify!($f).into()));)* } }
     tables! { modules globs adts variants fields fns consts aliases traits atys titems timpls iitems bounds cands lib_impls tys
     impl_links item_links    tylist natures lay found offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
-    out.push((page(g.arena.raw() as usize, g.arena.len() * 8), "arena (bodies)".into()));
-    let toks = g.toks as usize;
-    let end = g.mac.xnext.0.load(Relaxed);
-    out.push((page(toks, X0 as usize * 4), "tokens of files".into()));
-    out.push((page(toks + X0 as usize * 4, (end - X0 as usize) * 4), "expansions".into()));
-    out.push((page(unsafe { g.side.add(X0 as usize) } as usize, (end - X0 as usize) * 4), "sides".into()));
-    if !g.sources.is_null() {
-        out.push((page(*g.sources as usize, (end - X0 as usize) * 4), "sources".into()));
+    out.push((kb(g.arena.memory(g.arena.len())), "arena (bodies)".into()));
+    let toks = g.toks.memory();
+    let own = (g.mac.xnext.0.load(Relaxed) - X0 as usize) * 4;
+    out.push((kb(toks.cut(0, X0 as usize * 4)), "tokens of files".into()));
+    out.push((kb(toks.cut(X0 as usize * 4, own)), "expansions".into()));
+    out.push((kb(g.side.behind(X0 as usize).memory().cut(0, own)), "sides".into()));
+    if !g.sources.is_empty() {
+        out.push((kb(g.sources.memory().cut(0, own)), "sources".into()));
     }
     if !g.syms.places.1.is_empty() {
-        out.push((page(g.syms.places.1.as_ptr() as usize, X0 as usize * 4), "places".into()));
+        out.push((kb(Stretch::of_atoms(g.syms.places.1)), "places".into()));
     }
-    out.push((page(g.src.as_ptr() as usize, load::MADE), "text".into()));
-    out.push((page(g.syms.blocks.as_ptr() as usize, load::MADE / 16), "blocks".into()));
+    out.push((kb(g.src.memory().cut(0, load::MADE)), "text".into()));
+    out.push((kb(Stretch::of_atoms(g.syms.blocks).cut(0, load::MADE / 16)), "blocks".into()));
     out.sort();
     let known: usize = out.iter().map(|x| x.0).sum();
     eprintln!("memory: {} MB, of these known {} MB; {} mappings", all >> 10, known >> 10, l.len());

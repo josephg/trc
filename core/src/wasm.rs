@@ -5,11 +5,13 @@
 //! they have an address. Blocks and loops are recovered from the order of the labels, see `nest`. Everything is LEB128
 //! of minimal size, except what only the linker knows, which has a fixed size, so that code can be made in parallel and
 //! does not depend on who makes it.
+use crate::plain::Written;
 use crate::{
     cabi::{callee, classify, sig_of, By, CSig, Pass},
     cg::*,
     glob::*,
     ir::*,
+    memory::Stretch,
     places::pn,
 };
 use std::sync::Mutex;
@@ -197,6 +199,22 @@ pub fn od(r: Ref, ty: u8) -> Opd {
 /// An address: wasm local plus offset.
 type At = (u32, i32);
 
+/// Where the code of a fn begins, and its signature.
+#[derive(Clone, Copy)]
+pub struct FnStart {
+    pub at: u32,
+    /// It lies in images: all of it is written.
+    gap: u32,
+    pub sig: Sig,
+}
+crate::plain! {
+    FnStart { at gap sig }
+}
+impl FnStart {
+    fn new(at: u32, sig: Sig) -> FnStart {
+        FnStart { at, gap: 0, sig }
+    }
+}
 pub struct Wasm {
     /// Do panics say what and where? The instruction being compiled; the wasm local with the place of the caller, or
     /// `NONE`.
@@ -205,14 +223,14 @@ pub struct Wasm {
     place: u32,
     code: Code,
     sites: crate::places::Sites,
-    relocs: Vec<Reloc>,
+    relocs: Written<Reloc>,
     stats: Stats,
     depth: u32,
     icache: Vec<(CallableBits, u32, CodeRef)>,
     /// See `pre::quiet`.
     quiet: bool,
-    pub fns: Vec<(u32, Sig)>,
-    pub isigs: Vec<Sig>,
+    pub fns: Written<FnStart>,
+    pub isigs: Written<Sig>,
     tmp: Vec<Tmp>,
     pub st: Vec<u32>,
     uses: Vec<u8>,
@@ -290,14 +308,14 @@ impl Gen for Wasm {
             cur: 0,
             place: NONE,
             code: Code::new(cap, sure),
-            relocs: vec![],
+            relocs: Default::default(),
             sites: Default::default(),
             stats: Stats::default(),
             depth: 0,
             icache: vec![(FCLONE.into(), 0, CodeRef::NONE); 1024],
             quiet: false,
-            fns: vec![],
-            isigs: vec![],
+            fns: Default::default(),
+            isigs: Default::default(),
             tmp: vec![],
             st: vec![],
             uses: vec![],
@@ -340,14 +358,14 @@ impl Gen for Wasm {
         }
     }
     fn old(r: &crate::pre::Raw) -> Self {
-        use crate::pre::{lent, list};
+        use crate::pre::list;
         let mut x = Self::new(0, 0);
         (x.code, x.relocs, x.sites, x.fns, x.isigs) = (
             Code::old(r.code),
-            lent(list(r.relocs)),
+            list(r.relocs).into(),
             crate::places::Sites::lent(r),
-            lent(list(r.sigs)),
-            lent(list(r.isigs)),
+            list(r.sigs).into(),
+            list(r.isigs).into(),
         );
         x
     }
@@ -357,14 +375,20 @@ impl Gen for Wasm {
     fn code(&self) -> &Code {
         &self.code
     }
-    fn relocs(&self) -> &Vec<Reloc> {
+    fn relocs(&self) -> &[Reloc] {
         &self.relocs
     }
     fn sites(&self) -> &crate::places::Sites {
         &self.sites
     }
     fn unw(&self) -> &crate::unwind::Unw {
-        const { &crate::unwind::Unw { frs: vec![], rows: vec![], rel: vec![] } }
+        const {
+            &crate::unwind::Unw {
+                frs: Written::Borrowed(&[]),
+                rows: Written::Borrowed(&[]),
+                rel: Written::Borrowed(&[]),
+            }
+        }
     }
     fn stats(&self) -> &Stats {
         &self.stats
@@ -375,18 +399,18 @@ impl Gen for Wasm {
             .iter()
             .map(|s| {
                 self.isigs.iter().position(|x| x == s).unwrap_or_else(|| {
-                    self.isigs.push(*s);
+                    self.isigs.to_mut().push(*s);
                     self.isigs.len() - 1
                 }) as u32
             })
             .collect();
-        for r in &mut o.relocs {
+        for r in o.relocs.to_mut() {
             if r.target >> 29 == RSIG >> 29 {
                 r.target = RSIG | by[(r.target & ((1 << 29) - 1)) as usize];
             }
         }
-        let l = crate::cg::absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, o.relocs, &o.sites));
-        self.fns.extend(o.fns.into_iter().map(|(at, s)| (at + l[0], s)));
+        let l = crate::cg::absorb(&mut self.code, &mut self.relocs, &mut self.sites, (&o.code, &o.relocs, &o.sites));
+        self.fns.to_mut().extend(o.fns.iter().map(|f| FnStart::new(f.at + l[0], f.sig)));
         l
     }
     fn depth(&mut self, d: u32) {
@@ -405,7 +429,7 @@ impl Gen for Wasm {
         fnpos: &crate::util::VArr<crate::link::FnPlace, FnId>,
         o: crate::link::Order,
         threads: usize,
-    ) -> (*mut u8, usize) {
+    ) -> Stretch {
         crate::wasmlink::link(g, cgs, batches, fnpos, o, threads)
     }
     fn func(&mut self, g: &G, b: &Ir, _: bool) -> (u32, u32) {
@@ -814,18 +838,18 @@ impl Gen for Wasm {
     }
     fn routine(&mut self, g: &G, n: u32) {
         let (n0, r0) = (self.code.n as u32, self.relocs.len());
-        let sig = append(g, n, &mut self.code, &mut self.relocs, self.depth);
+        let sig = append(g, n, &mut self.code, self.relocs.to_mut(), self.depth);
         if matches!(n, crate::routines::PANIC | crate::routines::REMI) {
-            for r in &mut self.relocs[r0..] {
+            for r in &mut self.relocs.to_mut()[r0..] {
                 if r.target == RPANIC {
                     r.target = OVER.bits();
                 }
             }
         }
-        self.fns.push((n0, sig));
+        self.fns.to_mut().push(FnStart::new(n0, sig));
     }
     fn sig_at(&self, at: u32) -> u64 {
-        self.fns[self.fns.partition_point(|f| f.0 < at)].1
+        self.fns[self.fns.partition_point(|f| f.at < at)].sig
     }
     fn clone_glue(&mut self, g: &G, t: Ty) {
         let n0 = self.begin();
@@ -1151,7 +1175,7 @@ impl Wasm {
         }
     }
     fn rel(&mut self, target: u32, n: usize) {
-        self.relocs.push(Reloc { at: self.code.n as u32, target });
+        self.relocs.to_mut().push(Reloc { at: self.code.n as u32, target });
         self.code.n += n;
     }
     fn bl(&mut self, target: CodeRef) {
@@ -1340,11 +1364,11 @@ impl Wasm {
             self.op(0x7f - t);
         }
         self.groups = groups;
-        for r in &mut self.relocs[r0..] {
+        for r in &mut self.relocs.to_mut()[r0..] {
             r.at = r.at + h as u32 - GAP as u32;
         }
         self.code.n = n0 + h + body;
-        self.fns.push((n0 as u32, sig));
+        self.fns.to_mut().push(FnStart::new(n0 as u32, sig));
         self.stats.insts += insts;
         self.stats.bytes += self.code.n - n0;
     }
@@ -3153,7 +3177,7 @@ impl Wasm {
                 0
             };
             let s = self.isigs.iter().position(|x| *x == sig).unwrap_or_else(|| {
-                self.isigs.push(sig);
+                self.isigs.to_mut().push(sig);
                 self.isigs.len() - 1
             });
             self.op(0x11);
@@ -3322,7 +3346,7 @@ impl Wasm {
             _ if (g.is_dyn(t) || g.is_box(t) || f != FPTR && g.is_c(t)) && g.callable(me).is_some() => {
                 (self.callee(g, FSHIM.into(), g.intern_tuple(&[me])), (NOREF, 0), 0)
             }
-            Tk::Closure(c, args) if g.clos[c].caps.len() != 0 => {
+            Tk::Closure(c, args) if g.clos[c].caps.peek().len() != 0 => {
                 if d != 0 {
                     self.fl[0].2 = g.pk;
                 }

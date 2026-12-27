@@ -5,11 +5,6 @@ use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::sync::OnceLock;
 
-extern "C" {
-    fn fcntl(f: i32, what: i32, ...) -> i32;
-}
-const SET_FLAGS: i32 = 2;
-
 /// What `CARGO_MAKEFLAGS` says for this process, with room for `most` jobs in all its scripts together, besides one in
 /// each. `None` if the system has no pipe for that: then the scripts go without.
 pub fn flags(most: usize) -> Option<&'static str> {
@@ -19,8 +14,7 @@ pub fn flags(most: usize) -> Option<&'static str> {
         // It has room for 4096 bytes at least.
         to.write_all(&vec![b'+'; most.saturating_sub(1).min(1024)]).ok()?;
         let (read, write) = (from.as_raw_fd(), to.as_raw_fd());
-        // SAFETY: both are open; without flags they stay so in the programs that are started.
-        if unsafe { fcntl(read, SET_FLAGS, 0) | fcntl(write, SET_FLAGS, 0) } != 0 {
+        if !(crate::system::inherited(&from) && crate::system::inherited(&to)) {
             return None;
         }
         // For as long as this process lives.

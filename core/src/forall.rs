@@ -371,7 +371,7 @@ impl<'g> Fx<'g> {
             }
             let x = self.g.atys[it].clone();
             let whole = self.pair(args).0;
-            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.of.expect_trait().into(), whole) {
+            if !self.g.opaque(it) && x.np == 0 && self.by_trait(x.of.peek().expect_trait().into(), whole) {
                 return true;
             }
         }
@@ -668,7 +668,7 @@ impl G {
             }
             self.tok(q + 2) == k::LT && self.tok(q + 3).kind() == k::LIFE && q + 3 < end
         };
-        first(x.tok, s::TYPE) || first(self.traits[x.of.expect_trait()].tok, s::TRAIT)
+        first(x.tok, s::TYPE) || first(self.traits[x.of.peek().expect_trait()].tok, s::TRAIT)
     }
     /// Is there no `?Sized` among the bounds that begin at `q`?
     fn never_relaxed(&self, mut q: u32) -> bool {

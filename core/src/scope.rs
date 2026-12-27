@@ -185,7 +185,7 @@ impl<'g> Fx<'g> {
         self.g.sees(
             match dk(x) {
                 d::FN => self.g.fns[FnId::of(x)].vis,
-                d::CONST => self.g.consts[ConstId::of(x)].vis,
+                d::CONST => self.g.consts[ConstId::of(x)].vis.peek(),
                 _ => 0,
             } & !LEAK,
             self.module,

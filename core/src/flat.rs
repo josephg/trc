@@ -149,6 +149,7 @@ impl Flat {
             loopid: 0,
             depth,
             flags: 0,
+            gap: [0; 2],
         });
         mk(LOC, l)
     }

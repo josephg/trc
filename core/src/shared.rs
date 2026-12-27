@@ -10,6 +10,7 @@
 //! handed out in pieces, each of one crate.
 //!
 //! A compilation alone is number 0, which owns all, and pays a comparison here and there.
+use crate::memory::{kept_rows, reserve, Stretch};
 use crate::{glob::*, util::*};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
@@ -61,9 +62,7 @@ static PIECES: [AtomicU16; 1 << (30 - PIECE)] = [const { AtomicU16::new(0) }; 1 
 /// How long the part of each crate is in each table, `ends[crate * TABLES + table]`: the number of the last row + 1.
 fn ends() -> &'static [AtomicUsize] {
     static ENDS: std::sync::OnceLock<&'static [AtomicUsize]> = std::sync::OnceLock::new();
-    ENDS.get_or_init(|| unsafe {
-        std::slice::from_raw_parts(reserve_kept(CRATES * TABLES * 8) as *const AtomicUsize, CRATES * TABLES)
-    })
+    ENDS.get_or_init(|| kept_rows(CRATES * TABLES))
 }
 /// The table of names of a crate that is done.
 static NAMES: [ToldRef<Table>; CRATES] = [const { ToldRef::NOTHING }; CRATES];
@@ -96,6 +95,7 @@ impl Window {
         if v.cap() < self.rows.1 as usize {
             fail(0, "the program is too big: a table has no room for one more crate");
         }
+        // SAFETY: `claim` gives these rows to this crate only.
         unsafe { v.part(&ends()[self.no as usize * TABLES + table as usize], self.rows.1 as usize, table) }
     }
 }
@@ -331,18 +331,16 @@ pub fn take_text(n: usize) -> usize {
     }
     at
 }
-/// The windows of all crates, by number; that of number 0 is the library. Memory that is not written is 0.
-fn windows() -> *mut Window {
-    static LIST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *LIST.get_or_init(|| reserve_kept(CRATES * std::mem::size_of::<Window>()) as usize) as *mut Window
-}
+/// The windows of all crates, by number; that of number 0 is the library.
+static WINDOWS: [ToldRef<Window>; CRATES] = [const { ToldRef::NOTHING }; CRATES];
 /// Adds the window number `w.no`, which nobody has asked for yet.
 pub fn add_window(w: Window) {
-    unsafe { windows().add(w.no as usize).write(w) };
+    WINDOWS[w.no as usize].set(Box::leak(Box::new(w)));
 }
 #[inline]
 pub fn crate_window(no: u16) -> &'static Window {
-    unsafe { &*windows().add(no as usize) }
+    static NOTHING: Window = Window { no: 0, rows: (0, 0), first: 0 };
+    WINDOWS[no as usize].get().unwrap_or(&NOTHING)
 }
 /// How many rows the longest part of a table has that crate `no` has filled; 0 for none.
 pub fn rows_used(no: u16) -> usize {
@@ -398,7 +396,7 @@ impl Codes {
         if p != 0 {
             return p as *mut C;
         }
-        let new = reserve(BUFFERS * std::mem::size_of::<C>()) as usize;
+        let new = reserve(BUFFERS * std::mem::size_of::<C>()).start() as usize;
         match self.list.compare_exchange(0, new, AcqRel, Acquire) {
             Ok(_) => new as *mut C,
             Err(p) => p as *mut C,
@@ -418,6 +416,7 @@ impl Codes {
     }
     pub fn seal<C: crate::cg::Gen>(&self, i: usize, mut c: C) {
         c.settle();
+        // SAFETY: the caller got place `i` from `place`, for which there is room, and nobody looks at it yet.
         unsafe { self.list::<C>().add(i).write(c) };
         self.sealed[i].store(true, Release);
     }
@@ -426,6 +425,7 @@ impl Codes {
     }
     /// All of them. Only those that are sealed may be looked at.
     pub fn all<C>(&self) -> &'static [C] {
+        // SAFETY: there is room for so many. As the caller says, one that is not sealed is not looked at.
         unsafe { std::slice::from_raw_parts(self.list::<C>(), self.n.load(Acquire)) }
     }
 }
@@ -532,18 +532,15 @@ impl Taken {
 }
 
 /// Keeps a piece of machine code as long as the process lives.
-pub fn keep_code(b: &[u8]) -> *mut u8 {
-    static AT: std::sync::OnceLock<(usize, AtomicUsize)> = std::sync::OnceLock::new();
+pub fn keep_code(b: &[u8]) -> Stretch {
+    static AT: std::sync::OnceLock<(Stretch, AtomicUsize)> = std::sync::OnceLock::new();
     const ROOM: usize = 4 << 30;
-    let (p, at) = AT.get_or_init(|| (reserve(ROOM) as usize, AtomicUsize::new(0)));
+    let (all, at) = AT.get_or_init(|| (reserve(ROOM), AtomicUsize::new(0)));
     let n = b.len().next_multiple_of(64);
     let i = at.fetch_add(n, Relaxed);
     if i + n > ROOM {
         fail(0, "the project is too big: too much machine code");
     }
-    unsafe {
-        let to = (p + i) as *mut u8;
-        std::ptr::copy_nonoverlapping(b.as_ptr(), to, b.len());
-        to
-    }
+    all.put(i, b);
+    all.cut(i, b.len())
 }

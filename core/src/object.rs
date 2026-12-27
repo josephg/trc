@@ -2,6 +2,7 @@
 //! types, _)`. The shape says which trait, which of its associated types are given and which auto traits are there;
 //! `types` is a tuple of the trait's arguments behind `Self` and then the associated types.
 use super::*;
+use crate::plain::{bytes, list};
 /// With a shape: it is named in an alias, see `see_shape`.
 const IN_ALIAS: u32 = 1 << 31;
 
@@ -32,7 +33,7 @@ impl G {
         let n = self.shapes[d + 1] as usize;
         let tr = self.shapes[d];
         let autos = self.shapes.slice(d + 3 + n, self.shapes[d + 2 + n] as usize);
-        ((tr != NONE).then(|| TraitId::at(tr)), ATyId::slice(self.shapes.slice(d + 2, n)), TraitId::slice(autos))
+        ((tr != NONE).then(|| TraitId::at(tr)), list(bytes(self.shapes.slice(d + 2, n))), list(bytes(autos)))
     }
     pub fn mkshape(&self, tr: Option<TraitId>, items: &[ATyId], autos: &[TraitId]) -> u32 {
         let mut l = vec![tr.map_or(NONE, TraitId::bits), items.len() as u32];
@@ -462,7 +463,7 @@ impl G {
         }
         if let Some(Tk::Proj(it, a)) = self.itself(t) {
             // Of an opaque type only what it is applied to can be `Self`.
-            if let (true, Some(of)) = (projs, self.atys[it].of.as_trait()) {
+            if let (true, Some(of)) = (projs, self.atys[it].of.peek().as_trait()) {
                 let np = self.traits[tr].np;
                 let mut l = vec![Bound {
                     tr: tr.into(),
@@ -604,8 +605,7 @@ impl G {
         let items = self.shape(d).1;
         x.t0.run(x.nt).filter(move |i| items.contains(i)).flat_map(move |i| {
             let y = self.atys[i].clone();
-            let l: &'static [Bound] = unsafe { std::mem::transmute(self.bounds.slice(y.b0 as usize, y.nb as usize)) };
-            l
+            self.forever().bounds.slice(y.b0 as usize, y.nb as usize)
         })
     }
     /// Do the associated types of an object, for which `args: tr` holds, satisfy the bounds that the trait has for
@@ -782,8 +782,8 @@ impl G {
         }
         let direct = mods(t) == 0
             && matches!(self.itself(t), Some(Tk::Closure(c, _))
-                if { let c = &self.clos[c]; c.caps.len() != 0
-                    && (!once || c.kind == CloKind::FnOnce || !self.needs_drop(t) && !c.is_lending()) });
+                if { let c = &self.clos[c]; c.caps.peek().len() != 0
+                    && (!once || c.kind.peek() == CloKind::FnOnce || !self.needs_drop(t) && !c.is_lending()) });
         if direct {
             return self.code_of(t, depth);
         }

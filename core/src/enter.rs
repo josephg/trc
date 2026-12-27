@@ -245,7 +245,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     let mut b = Base::end(g);
     // Other crates may be making types: those of this list lie together all the same.
     let types: usize = list.iter().map(|x| x.1.adts.len()).sum();
-    b.ty = unsafe { g.tys.alloc(types).offset_from(g.tys.raw()) } as u32;
+    b.ty = g.tys.claim(types).bits();
     let mut names = 0;
     let bases: Vec<Base> = list
         .iter()
@@ -342,7 +342,7 @@ fn adopt(g: &G, i0: u32, t0: u32) {
             g.fns.at(f).home = Home::Trait(to).into();
         }
         for a in t.t0.run(t.nt) {
-            g.atys.at(a).of = Giver::Trait(to).into();
+            g.atys[a].of.set(Giver::Trait(to).into());
         }
         g.names.get_mut().reserve(t.nf as usize + t.nt as usize);
         // `Output` has a fixed number too.
@@ -527,7 +527,7 @@ impl Placed<'_> {
                     } else {
                         ExternalBits::NONE
                     },
-                    ty: Ty::NONE,
+                    ty: Told::new(Ty::NONE),
                     state: Told::new(ValueIs::Unknown),
                     kind: match x.kind & 3 {
                         0 => ConstKind::Const,
@@ -535,16 +535,16 @@ impl Placed<'_> {
                         _ => ConstKind::StaticMut,
                     },
                     unsaf: x.kind & 3 == 2 || x.kind & 12 == 4,
-                    val: (x.kind & (WEAK | 4) == WEAK | 4) as i64,
-                    obj: 0,
-                    scalar: false,
-                    holds: 0,
+                    val: Told::new((x.kind & (WEAK | 4) == WEAK | 4) as i64),
+                    obj: Told::new(0),
+                    scalar: Told::new(false),
+                    holds: Told::new(0),
                     igt,
                     home,
                     np,
                     b0: 0,
                     nb: 0,
-                    vis: 0,
+                    vis: Told::new(0),
                     tls: x.kind & (WEAK | 4) == WEAK,
                 },
             );
@@ -565,7 +565,7 @@ impl Placed<'_> {
         }
         for (i, x) in p.variants.iter().enumerate() {
             g.variants
-                .set(b.variants as usize + i, Variant { adt: AdtId::at(b.adts + x.adt.bits()), ..*x });
+                .set(b.variants as usize + i, Variant { adt: AdtId::at(b.adts + x.adt.bits()), ..x.clone() });
             if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
@@ -579,7 +579,7 @@ impl Placed<'_> {
         }
         for (i, x) in p.aliases.iter().enumerate() {
             g.aliases
-                .set(AliasId::at(b.aliases + i as u32), Alias { module: self.module(x.module), ..*x });
+                .set(AliasId::at(b.aliases + i as u32), Alias { module: self.module(x.module), ..x.clone() });
         }
     }
     fn traits(&mut self) {
@@ -598,7 +598,7 @@ impl Placed<'_> {
         }
         for (i, x) in p.atys.iter().enumerate() {
             g.atys
-                .set(ATyId::at(b.atys + i as u32), AType { of: b.giver(x.of), ..x.clone() });
+                .set(ATyId::at(b.atys + i as u32), AType { of: Told::new(b.giver(x.of.peek())), ..x.clone() });
         }
         for (i, x) in p.titems.iter().enumerate() {
             let (def, tr) =
@@ -796,7 +796,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         }
         for i in 0..p.variants.len() as u32 {
             // The last such name that is not within brackets.
-            let v = g.variants[(b.variants + i) as usize];
+            let v = &g.variants[(b.variants + i) as usize];
             let a = &g.adts[v.adt];
             let (mut q, mut at) = (a.tok + 1, a.tok);
             while g.tok(q).kind() != k::RC {

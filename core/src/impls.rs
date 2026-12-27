@@ -654,7 +654,7 @@ pub fn reveal_impls(g: &'static G) {
 /// Enters trait impl `im` in the list of the trait and the outermost constructor of its `Self`, which `trait_impl` has
 /// left in `next`.
 pub fn link_impl(g: &G, im: &Impl) {
-    let x = g.timpls.at(im.id);
+    let x = &g.timpls[im.id];
     // Nothing implements a trait unless something says so, but for auto traits.
     if im.neg && !g.is_auto(x.tr) || im.part {
         return;
@@ -1086,7 +1086,8 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
             (f.b0, f.nb, f.nib) = (b0, nb, nb);
         } else if dk(x) == d::CONST {
             let c = g.consts.at(ConstId::of(x));
-            (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis);
+            (c.self_ty, c.igt, c.np, c.b0, c.nb) = (ty, im.gt, np, b0, nb as u32);
+            c.vis.set(vis);
             g.mark(n, 1);
         } else {
             fail(g.type_at[di(x)], "associated types are only allowed in impls of traits");

@@ -11,6 +11,7 @@
 //!   `.dSYM` beside it.
 //! - `__LINKEDIT`, for the loader: which pointers it has to fill in, the names of imports; the table of symbols; the
 //!   signature.
+use crate::memory::Stretch;
 use crate::{cg::*, glob::*, link::*, objs::*, par::par, undefined, unwind::*, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
@@ -432,7 +433,7 @@ const CODE_DIRECTORY: usize = 88;
 /// Signs the image, whose signature is to be at `at`: hashes all pages in front of that. The system only runs signed
 /// programs; this signature says nothing about who made it. `text_size`: of the segment with the code; `uuid`: where
 /// that is, which has to be in the first page.
-fn sign(img: &Img, at: usize, text_size: usize, uuid: usize, threads: usize) {
+fn sign(img: Stretch, at: usize, text_size: usize, uuid: usize, threads: usize) {
     let pages = at.div_ceil(PAGE);
     let hashes = at + SIGNATURE_HEAD;
     let size = SIGNATURE_HEAD + pages * 32;
@@ -453,8 +454,7 @@ fn sign(img: &Img, at: usize, text_size: usize, uuid: usize, threads: usize) {
     words(&[0, 0, 0, text_size as u32, 0, 1]);
     bytes.extend(IDENTIFIER);
     debug_assert_eq!(bytes.len(), SIGNATURE_HEAD);
-    // SAFETY, here and below: there is room for the signature behind `at`, and no two threads hash the same page.
-    let put = |at: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(at), b.len()) };
+    let put = |at: usize, b: &[u8]| img.put(at, b);
     put(at, &bytes);
 
     // SAFETY: every arm64 Mac has the instructions for this, and on other CPUs it looks first.
@@ -462,7 +462,7 @@ fn sign(img: &Img, at: usize, text_size: usize, uuid: usize, threads: usize) {
         unsafe { crate::sha::sha256_lanes(pages) }
     }
     // Two pages at a time where that is possible: a CPU can work on both together. Says whether it did two.
-    let page = |i: usize| unsafe { std::slice::from_raw_parts(img.0.add(i * PAGE), PAGE.min(at - i * PAGE)) };
+    let page = |i: usize| img.part(i * PAGE, PAGE.min(at - i * PAGE));
     let hash = |i: usize| {
         if i + 1 < pages && page(i + 1).len() == PAGE {
             put(hashes + i * 32, sha256([page(i), page(i + 1)]).as_flattened());
@@ -484,7 +484,7 @@ fn sign(img: &Img, at: usize, text_size: usize, uuid: usize, threads: usize) {
 
     // The UUID is derived from the hashes of the pages, so it is the same for the same program. It is in the first
     // page, which is hashed again.
-    let all = unsafe { std::slice::from_raw_parts(img.0.add(hashes), pages * 32) };
+    let all = img.part(hashes, pages * 32);
     put(uuid, &sha256([all])[0][..16]);
     put(hashes, &sha256([page(0)])[0]);
 }
@@ -492,7 +492,7 @@ fn sign(img: &Img, at: usize, text_size: usize, uuid: usize, threads: usize) {
 /// Lays out, relocates, hashes and returns the finished image as (pointer, length). First it is found out what the
 /// program needs from elsewhere, for the number of imports decides where everything is. Then the tables are made that
 /// say where things are, and at last all is written into the image, the code by several threads.
-pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order, threads: usize) -> (*mut u8, usize) {
+pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order, threads: usize) -> Stretch {
     let code_objects = std::mem::take(&mut o.code_objects);
     let (tries, core_panics, unwinds) = (o.tries, o.core_panics, o.unwinds);
 
@@ -778,9 +778,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     // ---- From here on all is written. First the load commands.
 
     let site = Site::new(cgs, batches, bases, total, threads);
-    let img = Img(site.img.0);
-    // SAFETY: all offsets are below `total`.
-    let put = |at: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(at), b.len()) };
+    let img = site.img;
+    let put = |at: usize, b: &[u8]| img.put(at, b);
     let put_code = |asm: Asm| {
         for (i, x) in asm.code.iter().enumerate() {
             put(asm.at + i * 4, &x.to_le_bytes());
@@ -948,7 +947,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     for (at, n) in &numbers {
         put(*at, &n.to_le_bytes());
     }
-    c_objects.put(img.0, &ours, &|i| stub_of(i) as i64, &|i| pointer_to(i) as i64);
+    c_objects.put(img, &ours, &|i| stub_of(i) as i64, &|i| pointer_to(i) as i64);
     for (at, value) in &slots {
         put(*at, &value.to_le_bytes());
     }
@@ -958,49 +957,46 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
 
     each_batch(threads, bases, |i| {
         let b = &batches[i];
-        let begin = site.copy(cgs, b, i, bases[i]);
+        site.copy(cgs, b, i, bases[i]);
         for r in b.relocs(cgs) {
             let offset = (r.at - b.start) as usize;
             let at = bases[i] + offset;
-            // SAFETY: the offset is within the batch, for which there is room in the image, and only this thread
-            // writes it. Whoever takes an address has made two instructions for it, `adrp` and `add`.
-            unsafe {
-                let field = begin.add(offset) as *mut u32;
-                let put_address = |to: usize| {
-                    *field |= page(at, to as u64);
-                    *field.add(1) |= low(to) << 10;
-                };
-                match r.refers_to() {
-                    RelocTarget::Code(x) => *field |= jump(at, code(x)),
-                    RelocTarget::Address(x) => put_address(code(x)),
-                    RelocTarget::Object(x) => match number(object_at[x]) {
-                        None => put_address(object_at[x] as usize),
-                        // `movz r, n` and a `nop`: it is a power of two, so all its bits are in one half.
-                        Some(n) => {
-                            let n = n as u32;
-                            let high = (n >> 16 != 0) as u32;
-                            *field = 0xd280_0000 | *field & 31 | high << 21 | (n >> (16 * high)) << 5;
-                            *field.add(1) = 0xd503_201f;
-                        }
-                    },
-                    RelocTarget::Routine(k) => {
-                        let to = match k {
-                            ROUTINE_PANIC => routines.report,
-                            ROUTINE_LOCATE => routines.report + REPORT_CODE / 2,
-                            _ => routines.wrappers + TRY,
-                        };
-                        *field |= jump(at, to);
+            // Whoever takes an address has made two instructions for it, `adrp` and `add`.
+            let or = |at: usize, bits: u32| img.put_word(at, img.word(at) | bits);
+            let put_address = |to: usize| {
+                or(at, page(at, to as u64));
+                or(at + 4, low(to) << 10);
+            };
+            match r.refers_to() {
+                RelocTarget::Code(x) => or(at, jump(at, code(x))),
+                RelocTarget::Address(x) => put_address(code(x)),
+                RelocTarget::Object(x) => match number(object_at[x]) {
+                    None => put_address(object_at[x] as usize),
+                    // `movz r, n` and a `nop`: it is a power of two, so all its bits are in one half.
+                    Some(n) => {
+                        let n = n as u32;
+                        let high = (n >> 16 != 0) as u32;
+                        img.put_word(at, 0xd280_0000 | img.word(at) & 31 | high << 21 | (n >> (16 * high)) << 5);
+                        img.put_word(at + 4, 0xd503_201f);
                     }
+                },
+                RelocTarget::Routine(k) => {
+                    let to = match k {
+                        ROUTINE_PANIC => routines.report,
+                        ROUTINE_LOCATE => routines.report + REPORT_CODE / 2,
+                        _ => routines.wrappers + TRY,
+                    };
+                    or(at, jump(at, to));
                 }
             }
         }
     });
 
     if let Some(l) = &lines {
-        l.write(&img, file_end, threads);
+        l.write(img, file_end, threads);
     }
     if let Some(s) = &symbols {
-        s.write(&img, symbols_at, symbol_names_at, threads, |x, name| {
+        s.write(img, symbols_at, symbol_names_at, threads, |x, name| {
             // A local symbol in the first section: the name, what it is, the section, two bytes 0, the address.
             let mut e = [0u8; SYMBOL];
             e[..4].copy_from_slice(&name.to_le_bytes());
@@ -1010,6 +1006,6 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
         });
     }
     // Last, as it hashes all of this.
-    sign(&img, signature_at, data, uuid_at, threads);
-    (img.0, total)
+    sign(img, signature_at, data, uuid_at, threads);
+    img
 }

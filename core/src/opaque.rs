@@ -114,7 +114,7 @@ impl Fx<'_> {
             let ali = at & ALI != 0;
             let it = g.atys.add(AType {
                 name: if ali { 0 } else { self.chain.1.bits() },
-                of: if ali { Giver::Alias } else { Giver::Fn(self.chain.0) }.into(),
+                of: Told::new(if ali { Giver::Alias } else { Giver::Fn(self.chain.0) }.into()),
                 tok: start,
                 b0: 0,
                 nb: 0,
@@ -201,7 +201,7 @@ impl Fx<'_> {
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| Ty::param(i)).collect();
         let it = g.atys.add(AType {
             name: self.chain.1.bits(),
-            of: Giver::Fn(self.chain.0).into(),
+            of: Told::new(Giver::Fn(self.chain.0).into()),
             tok: tk,
             b0: 0,
             nb: 0,
@@ -297,7 +297,7 @@ impl Fx<'_> {
                 let l = g.intern_tuple(&l);
                 for it in t.t0.run(t.nt) {
                     let d = g.defined(it);
-                    if d != it && g.atys[d].of.get() == Giver::Fn(t.f0.nth(k)) {
+                    if d != it && g.atys[d].of.peek().get() == Giver::Fn(t.f0.nth(k)) {
                         g.iitems.set(slot(it), ImplItem::of_ty(g.intern(Tk::Proj(d, l))));
                     }
                 }
@@ -689,7 +689,7 @@ impl Fx<'_> {
             .all(&self.g.atys)
             .filter(|i| {
                 let x = &self.g.atys[*i];
-                x.of.is_opaque() && x.stands.is_open()
+                x.of.peek().is_opaque() && x.stands.is_open()
             })
             .collect();
         (self.hides, self.bare) = (true, true);
@@ -879,7 +879,7 @@ impl Fx<'_> {
                 // A part of another type that nothing tells, unless it is that of what never returns.
                 let me = self.sh(v);
                 if !self.divs.iter().any(|d| self.sh(*d) == me)
-                    && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if *t == me)) || {
+                    && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if t == me)) || {
                         let r = self.g.fns[self.cur.unwrap()].ret;
                         mods(r) != 0
                             || !matches!(self.g.itself(r), Some(Tk::Proj(it, _)) if self.g.defined(it) == self.hid[i].0)
@@ -1019,7 +1019,7 @@ impl Fx<'_> {
     /// The body that was just checked is the one to be compiled: tells all what its opaque types are.
     pub fn publish(&self) {
         for (i, &(it, t)) in self.hidt.iter().enumerate() {
-            let x = self.g.atys.at(it);
+            let x = &self.g.atys[it];
             // With other arguments in the same body.
             if x.stands != StandsBits::RESULT && self.hidt[..i].iter().any(|h| h.0 == it && h.1 != t) {
                 self.unlike_before();
@@ -1027,15 +1027,14 @@ impl Fx<'_> {
             // The same body, read again, has closures with other numbers.
             if x.stands != StandsBits::RESULT
                 && x.hid.get().is_some_and(|before| before != t)
-                && x.of.as_fn() != self.cur
+                && x.of.peek().as_fn() != self.cur
             {
                 self.unlike_before();
             }
-            if let Some(cur) = self
-                .cur
-                .filter(|_| x.stands != StandsBits::RESULT && (x.hid.get().is_none() || x.of.get() == Giver::Alias))
-            {
-                x.of = Giver::Fn(cur).into();
+            if let Some(cur) = self.cur.filter(|_| {
+                x.stands != StandsBits::RESULT && (x.hid.get().is_none() || x.of.peek().get() == Giver::Alias)
+            }) {
+                x.of.set(Giver::Fn(cur).into());
             }
             // Before the type itself: who finds that finds this, too.
             if self.g.may_lack_opaque(it) {
@@ -1058,7 +1057,7 @@ pub fn check(g: &G, fx: &mut Fx) {
     }
     for it in g.own_atys() {
         let x = g.atys[it].clone();
-        let Some(hidden) = x.hid.get().filter(|_| x.of.is_opaque()) else {
+        let Some(hidden) = x.hid.get().filter(|_| x.of.peek().is_opaque()) else {
             continue;
         };
         if x.stands == StandsBits::ALIAS && x.alias.is_none() && !g.hasp(hidden) {
@@ -1071,7 +1070,7 @@ pub fn check(g: &G, fx: &mut Fx) {
         };
         fx.enter_wf(b0, nb, None, x.tok);
         // rustc tells it where the fn gives the value, if a fn does.
-        let place = match x.of.as_fn().map(|f| g.fns[f].body()) {
+        let place = match x.of.peek().as_fn().map(|f| g.fns[f].body()) {
             Some(body) if body != 0 => last_value(g, body),
             _ => x.tok,
         };
@@ -1080,7 +1079,7 @@ pub fn check(g: &G, fx: &mut Fx) {
         let mut l = vec![];
         g.closures_in(hidden, &mut l);
         for (c, a) in &l {
-            let Some(f) = g.clos[*c].within.as_fn() else {
+            let Some(f) = g.clos[*c].within.peek().as_fn() else {
                 continue;
             };
             let f = g.fns[f];
@@ -1231,7 +1230,7 @@ pub fn link(g: &G, fx: &mut Fx) {
         }
         let i = g.atys.add(AType {
             name: g.fns[f].opaques.bits(),
-            of: Giver::Fn(f).into(),
+            of: Told::new(Giver::Fn(f).into()),
             tok: g.atys[it].tok,
             b0: 0,
             nb: 0,
@@ -1248,9 +1247,9 @@ pub fn link(g: &G, fx: &mut Fx) {
             alias: Maybe::NONE,
         });
         g.fns.at(f).opaques = Some(i).into();
-        let x = g.atys.at(it);
-        if x.of.get() == Giver::Alias {
-            x.of = Giver::Fn(f).into();
+        let x = &g.atys[it];
+        if x.of.peek().get() == Giver::Alias {
+            x.of.set(Giver::Fn(f).into());
         }
     };
     let addk = |c: ConstId, it: ATyId| {
@@ -1344,12 +1343,12 @@ pub fn link(g: &G, fx: &mut Fx) {
     }
     for it in types {
         let x = g.atys[it].clone();
-        if !x.of.is_opaque() || !x.stands.is_open() {
+        if !x.of.peek().is_opaque() || !x.stands.is_open() {
             continue;
         }
         if let Some(alias) = x.alias.get() {
             // What the alias asks of its arguments.
-            let al = g.aliases[alias];
+            let al = &g.aliases[alias];
             fx.reset();
             fx.used = true;
             fx.pl = al.gt;
@@ -1460,7 +1459,7 @@ pub fn link(g: &G, fx: &mut Fx) {
         if dummy.is_none() {
             dummy = Some(g.atys.add(AType {
                 name: 0,
-                of: Giver::Alias.into(),
+                of: Told::new(Giver::Alias.into()),
                 tok: 0,
                 b0: 0,
                 nb: 0,
@@ -1573,7 +1572,7 @@ impl G {
         }
         for it in self.own_atys() {
             let x = &self.atys[it];
-            if x.of.is_opaque() && x.stands.is_open() && x.hid.get().is_none() {
+            if x.of.peek().is_opaque() && x.stands.is_open() && x.hid.get().is_none() {
                 fail(x.tok, "unconstrained opaque type");
             }
         }

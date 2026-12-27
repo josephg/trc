@@ -329,7 +329,7 @@ impl Drops {
         };
         for i in 0..g.consts.len() {
             let c = &g.consts[ConstId::new(i)];
-            if self.within(c.ty) && !(c.self_ty == Ty::NONE && hidden(c.module, c.name)) {
+            if self.within(c.ty.peek()) && !(c.self_ty == Ty::NONE && hidden(c.module, c.name)) {
                 mark_drops(g, c.name, "const", show);
             }
         }
@@ -364,9 +364,9 @@ impl Drops {
                 && g.open(vis)
                 && match dk(x) {
                     d::TYPE => self.within(x.ty()),
-                    d::ALIAS => self.within(g.aliases[AliasId::of(x)].ty),
+                    d::ALIAS => self.within(g.aliases[AliasId::of(x)].ty.peek()),
                     d::FN => g.fns[FnId::of(x)].gives,
-                    d::CONST => self.within(g.consts[ConstId::of(x)].ty),
+                    d::CONST => self.within(g.consts[ConstId::of(x)].ty.peek()),
                     _ => false,
                 }
         };

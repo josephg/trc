@@ -1,8 +1,9 @@
 //! Tables with something for each type: `ByType`, as long as `G::tys`, and `Column`, one small value that several
 //! threads may ask for and write.
 use crate::{
+    memory::rows,
     types::{Ty, LOCAL},
-    util::{rows, VArr},
+    util::VArr,
     zeroed::Zeroed,
 };
 use std::ops::Index;
@@ -41,8 +42,7 @@ impl<T: Zeroed> ByType<T> {
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn row(&self, t: Ty) -> &T {
         debug_assert!(t.is_row(), "no row of a table by type: {t:?}");
-        // SAFETY: `new` made room for `LOCAL` rows, and one that is not written is all 0, a value of `T`.
-        unsafe { &*self.0.raw().add((t.bits() & (LOCAL - 1)) as usize) }
+        self.0.row(t)
     }
 }
 impl<T> std::ops::Deref for ByType<T> {

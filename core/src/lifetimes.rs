@@ -660,7 +660,7 @@ impl Fx<'_> {
         if depth > ITEMS_DEEP || x.np as usize != more.len() {
             return None;
         }
-        let (im, mut params) = self.chosen(x.of.expect_trait(), self.args_of_trait(types))?;
+        let (im, mut params) = self.chosen(x.of.peek().expect_trait(), self.args_of_trait(types))?;
         let head = self.known_head(im)?;
         let mut own = vec![UNKNOWN; head.n as usize];
         let mut parts: Vec<Option<Vec<u32>>> = params.iter().map(|t| (self.entries(*t) == 0).then(Vec::new)).collect();
@@ -1083,7 +1083,7 @@ impl Fx<'_> {
     }
     /// What stands behind the `=` of parameter `i` of alias `a`, if there is one.
     fn alias_default(&mut self, a: AliasId, i: u32) -> Option<Pat> {
-        let x = self.g.aliases[a];
+        let x = &self.g.aliases[a];
         let q = if x.gt & !GC == 0 {
             return None;
         } else {
@@ -2077,7 +2077,7 @@ impl Fx<'_> {
         let mut p = a.tok + 1;
         for v in a.variants..a.variants + a.nvariants {
             p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
-            let v = g.variants[v as usize];
+            let v = &g.variants[v as usize];
             self.each_in(p, v.kind, f)?;
             if v.kind != Form::Unit {
                 p += g.tok(p).payload() + 1;

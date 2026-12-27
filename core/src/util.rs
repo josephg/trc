@@ -1,456 +1,14 @@
-//! Memory primitives. Everything large lives in reserved virtual memory: arrays never move, never
-//! copy on growth, and only pay for the pages they touch.
-use crate::{keys::Key, zeroed::Zeroed};
+//! Tables of the compiler (`VArr`), which never move and pay only for the pages that they touch, and small helpers.
+use crate::{
+    keys::Key,
+    memory::{reserve, reserve_sure, Stretch},
+    zeroed::Zeroed,
+};
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::ops::{Deref, Index};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
-
-extern "C" {
-    fn mmap(a: *mut c_void, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut c_void;
-}
-
-/// Each table of the compiler asks for a reservation, about seventy in all: they are cut from one, so the system is
-/// asked once. Without huge pages: most tables stay small, and where these are the default the first write to each
-/// would clear one.
-pub fn reserve(bytes: usize) -> *mut u8 {
-    const ALL: usize = 32 << 30;
-    static LOCK: Spin = Spin::new();
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    static END: AtomicUsize = AtomicUsize::new(0);
-    // What is smaller than this is there to be used.
-    // In a project hundreds of crates ask, and each mapping makes all faults and the end of the process slower.
-    let least = if crate::project::on() { 0 } else { 64 << 20 };
-    if !(least..=ALL / 8).contains(&bytes) {
-        let p = reserve_one(bytes);
-        MAPS.add(p as usize, bytes);
-        return p;
-    }
-    let _held = LOCK.lock();
-    let n = bytes.next_multiple_of(PAGE);
-    if END.load(Relaxed) - NEXT.load(Relaxed) < n {
-        let p = reserve_one(ALL) as usize;
-        NEXT.store(p, Relaxed);
-        END.store(p + ALL, Relaxed);
-    }
-    let p = NEXT.fetch_add(n, Relaxed);
-    MAPS.add(p | CUT, n);
-    p as *mut u8
-}
-/// PRIVATE|ANON|NORESERVE; FreeBSD reserves nothing and has NOCORE.
-fn flags_of_reservation() -> i32 {
-    if cfg!(target_os = "macos") {
-        0x1002 | 0x40
-    } else if cfg!(target_os = "freebsd") {
-        0x1002 | 0x20000
-    } else {
-        0x22 | 0x4000
-    }
-}
-fn reserve_one(bytes: usize) -> *mut u8 {
-    let p = unsafe { mmap(std::ptr::null_mut(), bytes.max(1), 3, flags_of_reservation(), -1, 0) };
-    assert!(p as isize != -1, "mmap of {bytes} bytes failed");
-    // A crash should not write all of this to a core file. And where all get huge pages without asking, threads that
-    // write to the same new one at once would each clear one, and throw away all but one.
-    if bytes >= 64 << 20 {
-        hint(p as usize, bytes, Hint::NoDump);
-        hint(p as usize, bytes, Hint::SmallPages);
-    }
-    p as *mut u8
-}
-
-/// No page is larger.
-pub const PAGE: usize = 1 << 16;
-/// Zeroing one huge page costs about as much as this many bytes' worth of faults on small ones.
-const SMALL: usize = 256 << 10;
-#[cfg(target_os = "linux")]
-extern "C" {
-    fn madvise(a: *mut c_void, l: usize, advice: i32) -> i32;
-}
-/// What Linux may do with pages: all of these leave alone what is in memory.
-#[derive(Clone, Copy)]
-#[repr(i32)]
-enum Hint {
-    HugePages = 14,  // MADV_HUGEPAGE
-    SmallPages = 15, // MADV_NOHUGEPAGE
-    NoDump = 16,     // MADV_DONTDUMP
-    /// It will be written at once.
-    Written = 23, // MADV_POPULATE_WRITE
-}
-/// Only a hint: failure is fine, and other systems are not told.
-#[inline]
-fn hint(p: usize, n: usize, what: Hint) {
-    #[cfg(target_os = "linux")]
-    // SAFETY: whatever memory that is, no byte of it changes, and what is not mapped is an error.
-    unsafe {
-        madvise(p as *mut c_void, n, what as i32);
-    }
-    let _ = (p, n, what);
-}
-pub const HUGE: usize = 2 << 20;
-/// So much source pays for huge pages.
-pub const MUCH: usize = 2 << 20;
-/// Huge pages, or none. Where Linux gives them to everybody, the first byte of each large table costs one: a small
-/// program clears more memory than it uses.
-pub fn huge_pages(on: bool) {
-    #[cfg(target_os = "linux")]
-    {
-        extern "C" {
-            fn prctl(o: i32, ...) -> i32;
-        }
-        unsafe {
-            prctl(41, !on as u64, 0u64, 0u64, 0u64);
-        }
-    } // PR_SET_THP_DISABLE; may fail
-    let _ = on;
-}
-/// This thread will soon write about these bytes of a reservation. On Linux one call gets all the pages, instead of a
-/// fault for each.
-#[inline]
-pub fn soon_used(p: *mut u8, bytes: usize) {
-    #[cfg(target_os = "linux")]
-    {
-        let s = p as usize & !4095;
-        hint(s, (p as usize + bytes).next_multiple_of(4096) - s, Hint::Written);
-    }
-    let _ = (p, bytes);
-}
-/// One thread will fill these `n` bytes, front to back. On Linux it gets the pages at once, huge ones where a whole one
-/// fits.
-pub fn will_fill(p: *mut u8, n: usize) {
-    #[cfg(target_os = "linux")]
-    if n >= HUGE {
-        let s = (p as usize).next_multiple_of(HUGE);
-        hint(s, (p as usize + n - s) & !(HUGE - 1), Hint::HugePages);
-        return;
-    }
-    soon_used(p, n);
-}
-/// Writes `b` to a new file. On Linux in pieces that it reads before: the kernel copies a page with one instruction,
-/// which on x86-64 waits for line after line if they are not in the cache of this core. Here the processor asks for
-/// many at once, which saves a third.
-pub fn write_all(f: &mut std::fs::File, b: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    if cfg!(not(all(target_os = "linux", target_arch = "x86_64"))) {
-        return f.write_all(b);
-    }
-    b.chunks(128 << 10).try_for_each(|b| {
-        for l in b.chunks(64) {
-            std::hint::black_box(l[0]);
-        }
-        f.write_all(b)
-    })
-}
-/// Several threads will write all of these stretches of memory, each of them everywhere. On Linux they first get the
-/// pages, each thread its own part: faults of several threads close to each other wait for one another, and on a huge
-/// page each clears one and all but one are thrown away.
-pub fn all_used(threads: usize, l: &[(*mut u8, usize)]) {
-    if cfg!(target_os = "linux") && threads > 1 {
-        let mut parts = vec![];
-        for &(p, n) in l {
-            let (mut s, e) = (p as usize, p as usize + n);
-            let (a, b) = (s.next_multiple_of(HUGE), e & !(HUGE - 1));
-            if a < b {
-                hint(a, b - a, Hint::HugePages);
-            }
-            while s < e {
-                let t = e.min((s + 1).next_multiple_of(HUGE));
-                parts.push((s, t));
-                s = t;
-            }
-        }
-        crate::par::map(threads, parts.len(), |_| (), |_, i| soon_used(parts[i].0 as *mut u8, parts[i].1 - parts[i].0));
-    }
-}
-/// Like `reserve`, for memory filled front to back, of which about the first `sure` bytes will certainly be written.
-/// Linux backs it with huge pages: one fault per 2 MB instead of 512. If it is not known whether enough gets used to
-/// pay for one, the first `SMALL` bytes stay on small pages. (Advising more than gets used costs more than it saves.)
-pub fn reserve_sure(bytes: usize, sure: usize) -> *mut u8 {
-    reserve_more(0, bytes, sure, 0)
-}
-/// The same with `more` bytes behind it that will hardly ever be used, and `front` before it, a multiple of `PAGE`,
-/// that something else fills. Returns the start of all.
-pub fn reserve_more(front: usize, bytes: usize, sure: usize, more: usize) -> *mut u8 {
-    #[cfg(target_os = "linux")]
-    {
-        let small = if sure >= 2 * SMALL { 0 } else { SMALL };
-        if bytes >= HUGE + small {
-            let n = if sure >= HUGE { sure } else { bytes - small } & !(HUGE - 1);
-            let all = reserve(front + bytes + more + HUGE);
-            let skipped = (all as usize + front + small).next_multiple_of(HUGE) - (all as usize + front + small);
-            hint(all as usize + skipped + front + small, n, Hint::HugePages);
-            return all.wrapping_add(skipped);
-        }
-    }
-    let _ = sure;
-    reserve(front + bytes + more)
-}
-
-/// Maps a file read-only at offset `at`, a multiple of `PAGE`, of `size` bytes, of which the rest reads as zeros and
-/// can be written to from the next multiple of `PAGE` on. Pages are faulted in by whoever touches them first, which
-/// moves the cost of reading into the parallel lexer. The file must not be truncated while the compiler runs. Returns
-/// all of it and the length of the file.
-pub fn map_file(path: &str, at: usize, size: usize) -> std::io::Result<(&'static [u8], usize)> {
-    use std::os::fd::AsRawFd;
-    let f = std::fs::File::open(path)?;
-    let md = f.metadata()?;
-    if !md.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
-    }
-    let len = md.len() as usize;
-    if at + len + PAGE > size {
-        return Err(std::io::Error::other("file too large"));
-    }
-    let p = reserve(size + HUGE);
-    let p = unsafe { p.add(p.align_offset(HUGE)) };
-    if len != 0 {
-        // PROT_READ, MAP_PRIVATE | MAP_FIXED (over our own reservation)
-        let q = unsafe { mmap(p.add(at) as *mut c_void, len, 1, 2 | 0x10, f.as_raw_fd(), 0) };
-        if q as isize == -1 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    Ok((unsafe { std::slice::from_raw_parts(p, size) }, len))
-}
-
-/// The same for text that is in memory.
-pub fn copied(t: &[u8], at: usize, size: usize) -> (&'static [u8], usize) {
-    let p = reserve(size + HUGE);
-    unsafe {
-        let p = p.add(p.align_offset(HUGE));
-        std::ptr::copy_nonoverlapping(t.as_ptr(), p.add(at), t.len());
-        (std::slice::from_raw_parts(p, size), t.len())
-    }
-}
-/// `n` bytes of a file from `at` on, to read.
-pub fn map_shared(f: &std::fs::File, at: u64, n: usize) -> std::io::Result<&'static [u8]> {
-    use std::os::fd::AsRawFd;
-    let p = unsafe { mmap(std::ptr::null_mut(), n, 1, 2, f.as_raw_fd(), at as i64) };
-    if p as isize == -1 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
-}
-/// Asks for as many open files as the system lets a process have: at first that may be 256 on the Mac, 1024 on Linux.
-#[cold]
-pub fn allow_files() {
-    extern "C" {
-        fn getrlimit(what: i32, l: *mut [u64; 2]) -> i32;
-        fn setrlimit(what: i32, l: *const [u64; 2]) -> i32;
-    }
-    let files = if cfg!(target_os = "linux") { 7 } else { 8 }; // `RLIMIT_NOFILE`
-    let mut l = [0; 2];
-    unsafe {
-        if getrlimit(files, &mut l) == 0 {
-            // The Mac refuses more than its `OPEN_MAX`.
-            let most = if cfg!(target_os = "macos") { 10240 } else { u64::MAX };
-            l[0] = l[0].max(l[1].min(most));
-            setrlimit(files, &l);
-        }
-    }
-}
-/// Mapped memory, the start and length of each piece. What finds no room is not in it.
-struct Pieces<const N: usize> {
-    list: [(AtomicUsize, AtomicUsize); N],
-    taken: AtomicUsize,
-}
-impl<const N: usize> Pieces<N> {
-    const fn new() -> Self {
-        let list = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; N];
-        Pieces { list, taken: AtomicUsize::new(0) }
-    }
-    fn add(&self, p: usize, n: usize) {
-        if let Some(m) = self.list.get(self.taken.fetch_add(1, Relaxed)) {
-            m.0.store(p, Relaxed);
-            m.1.store(n, Release);
-        }
-    }
-    fn len(&self) -> usize {
-        self.taken.load(Acquire).min(N)
-    }
-}
-/// Memory that is lent for a while in a process that stays: by size, the pieces that nobody has now. They are all 0.
-static LENT: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<usize>>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
-/// At least so many bytes, all 0, for as long as `hand_back` does not get them. Few sizes, so that pieces fit again.
-pub fn lend(bytes: usize) -> *mut u8 {
-    let n = bytes.max(1 << 20).next_power_of_two();
-    let old = LENT.lock().unwrap().get_mut(&n).and_then(|l| l.pop());
-    old.map_or_else(|| reserve(n), |p| p as *mut u8)
-}
-/// The same as `hand_back` for memory that is all 0 again: its pages stay, so that the next one has no faults.
-pub fn hand_back_clean(p: *mut u8, bytes: usize) {
-    let n = bytes.max(1 << 20).next_power_of_two();
-    LENT.lock().unwrap().entry(n).or_default().push(p as usize);
-}
-/// Returns what `lend` has given for `bytes`. Nobody may use it any more.
-pub fn hand_back(p: *mut u8, bytes: usize) {
-    let n = bytes.max(1 << 20).next_power_of_two();
-    // Else it stays as it is, and is not used again.
-    if empty(p, n) {
-        LENT.lock().unwrap().entry(n).or_default().push(p as usize);
-    }
-}
-/// So many rows, all 0 at first, for as long as the process runs. What has never been touched takes no memory.
-pub fn rows<T: Zeroed>(n: usize) -> &'static [T] {
-    const { assert!(!std::mem::needs_drop::<T>() && std::mem::align_of::<T>() <= PAGE) };
-    let p = reserve(n * std::mem::size_of::<T>()) as *const T;
-    // SAFETY: new memory of the system is all 0, a value of `T`, begins at a page, and nobody else has it.
-    unsafe { std::slice::from_raw_parts(p, n) }
-}
-/// Rows, all 0 at first, whose memory is lent and goes back when this is dropped.
-pub struct Lent<T: Zeroed> {
-    rows: *mut T,
-    n: usize,
-}
-// SAFETY: it is as a `Box<[T]>`.
-unsafe impl<T: Zeroed + Sync> Sync for Lent<T> {}
-impl<T: Zeroed> Lent<T> {
-    pub fn new(n: usize) -> Self {
-        const { assert!(!std::mem::needs_drop::<T>() && std::mem::align_of::<T>() <= PAGE) };
-        Lent { rows: lend(n * std::mem::size_of::<T>()) as *mut T, n }
-    }
-}
-impl<T: Zeroed> Deref for Lent<T> {
-    type Target = [T];
-    #[inline(always)]
-    fn deref(&self) -> &[T] {
-        // SAFETY: `lend` gave so much, all 0, which is a value of `T`, and nobody else has it until `drop`.
-        unsafe { std::slice::from_raw_parts(self.rows, self.n) }
-    }
-}
-impl<T: Zeroed> Drop for Lent<T> {
-    fn drop(&mut self) {
-        hand_back(self.rows as *mut u8, self.n * std::mem::size_of::<T>());
-    }
-}
-/// Gives back the memory of a reservation, but not its addresses. What is read there next is 0, if this worked.
-fn empty(p: *mut u8, n: usize) -> bool {
-    #[cfg(target_os = "linux")]
-    return unsafe { madvise(p as *mut c_void, n, 4) == 0 }; // MADV_DONTNEED
-                                                            // New pages in the same place.
-    #[cfg(not(target_os = "linux"))]
-    return unsafe { mmap(p as *mut c_void, n, 3, 0x1002 | 0x40 | 0x10, -1, 0) as usize == p as usize };
-}
-/// What was reserved, for `give_back`. All of it has room: Linux allows a process no more than 65530
-/// mappings. The part that is not used costs nothing.
-static MAPS: Pieces<65536> = Pieces::new();
-/// Memory that does not belong to one compilation, see `give_back`.
-pub fn reserve_kept(bytes: usize) -> *mut u8 {
-    let p = reserve_one(bytes);
-    MAPS.add(p as usize | KEPT, bytes);
-    p
-}
-/// In the place where memory starts: it stays.
-const KEPT: usize = 1;
-/// The same: it is a part of one of the mappings that `reserve` cuts tables from.
-const CUT: usize = 2;
-/// How many pieces of `MAPS` there are.
-pub fn maps() -> usize {
-    MAPS.len()
-}
-/// Gives back the memory of a compilation that is over, and whose tables nobody has a pointer to: all that was reserved
-/// since `maps` returned `from`. No other thread may work now.
-pub fn give_back(from: usize) {
-    extern "C" {
-        fn munmap(p: *mut c_void, n: usize) -> i32;
-    }
-    let mut to = from;
-    for m in &MAPS.list[from..maps()] {
-        let (p, n) = (m.0.load(Relaxed), m.1.load(Relaxed));
-        if p & KEPT == 0 {
-            let start = p & !CUT;
-            LENT.lock()
-                .unwrap()
-                .values_mut()
-                .for_each(|l| l.retain(|x| !(start..start + n).contains(x)));
-            if p & CUT != 0 {
-                // Its addresses stay ours, so nothing else gets there: who still reads or writes there crashes.
-                let flags = flags_of_reservation() | 0x10; // MAP_FIXED
-                let p = unsafe { mmap(start as *mut c_void, n, 0, flags, -1, 0) };
-                assert!(p as usize == start, "cannot give back {n} bytes");
-            } else {
-                unsafe {
-                    munmap(start as *mut c_void, n);
-                }
-            }
-            continue;
-        }
-        (MAPS.list[to].0.store(p, Relaxed), MAPS.list[to].1.store(n, Relaxed));
-        to += 1;
-    }
-    MAPS.taken.store(to, Release);
-}
-/// Does something small on a thread of its own, which nobody waits for.
-pub fn aside(f: impl FnOnce() + Send + 'static) {
-    let _ = std::thread::Builder::new().stack_size(64 << 10).spawn(f);
-}
-/// Says why the program ends if a page of a mapped file cannot be had. On tmpfs that happens also for a hole that is
-/// only read, if no memory is left for it.
-#[cfg(target_os = "linux")]
-pub fn no_page() {
-    extern "C" {
-        fn signal(s: i32, f: extern "C" fn(i32)) -> usize;
-        fn write(f: i32, p: *const u8, n: usize) -> isize;
-        fn _exit(c: i32) -> !;
-    }
-    extern "C" fn tell(_: i32) {
-        let t = "error: cannot read a page of a file: it has become shorter, or its disk, or the memory for temporary \
-            files, is full\n";
-        static SAID: AtomicUsize = AtomicUsize::new(0);
-        while SAID.swap(1, Relaxed) != 0 {
-            std::hint::spin_loop();
-        }
-        unsafe {
-            write(2, t.as_ptr(), t.len());
-            _exit(1)
-        }
-    }
-    unsafe {
-        signal(7, tell);
-    } // SIGBUS
-}
-/// Makes room for many open files, as each crate that a program stands on is one. To be called before there is a second
-/// thread: from then on the kernel waits for all processors when its table of 64 has to grow, 10 to 30 ms.
-#[cfg(target_os = "linux")]
-pub fn many_files() {
-    extern "C" {
-        fn fcntl(f: i32, what: i32, ...) -> i32;
-        fn close(f: i32) -> i32;
-    }
-    const DUPFD: i32 = 0;
-    let f = unsafe { fcntl(2, DUPFD, 500) };
-    if f >= 0 {
-        unsafe { close(f) };
-    }
-}
-/// Gives back the place on the disk for these parts of a file (start, length), which were not written. Only macOS has
-/// to be told; and whether it does it does not matter.
-pub fn punch(_f: &std::fs::File, _l: &[(usize, usize)]) {
-    #[cfg(target_os = "macos")]
-    for &(at, n) in _l {
-        use std::os::fd::AsRawFd;
-        extern "C" {
-            fn fcntl(f: i32, cmd: i32, ...) -> i32;
-        }
-        // F_PUNCHHOLE: two words of 32 bits that are zero, start, length.
-        unsafe {
-            fcntl(_f.as_raw_fd(), 99, &[0, at as i64, n as i64] as *const [i64; 3]);
-        }
-    }
-}
-/// Puts them at `p`, over a reservation. What is written there does not get into the file.
-pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let p = unsafe { mmap(p as *mut c_void, n, 3, 2 | 0x10, f.as_raw_fd(), at as i64) };
-    if p as isize == -1 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
 
 /// Append-only array with a stable address. `push` needs external synchronisation; reads of published elements are
 /// free. The length sits in front of the elements: it changes while other threads read the pointers here, which must
@@ -459,7 +17,9 @@ pub struct VArr<T, K = usize> {
     ptr: *mut T,
     cap: usize,
     /// How many there are: before the first one, or where the crate that has this part counts, see shared.rs.
-    n: *const AtomicUsize,
+    n: &'static AtomicUsize,
+    /// Where it lies, with what is before the first row.
+    all: Stretch,
     /// See `shared::TABLES`.
     pub table: u8,
     key: PhantomData<fn(K)>,
@@ -500,8 +60,9 @@ impl Drop for Held<'_> {
         self.0 .0.store(false, Release);
     }
 }
-unsafe impl<T, K> Sync for VArr<T, K> {}
-unsafe impl<T, K> Send for VArr<T, K> {}
+// SAFETY: rows that threads may share and send. Only `at` gives a row to be changed, and only between the phases.
+unsafe impl<T: Send + Sync, K> Sync for VArr<T, K> {}
+unsafe impl<T: Send + Sync, K> Send for VArr<T, K> {}
 /// Macros can make any amount of code of a few lines.
 #[cold]
 #[inline(never)]
@@ -515,13 +76,14 @@ fn behind(i: usize, cap: usize) -> ! {
     panic!("row {i} is behind a table with room for {cap}")
 }
 impl<T: Zeroed, K> VArr<T, K> {
-    fn at_front(p: *mut u8, cap: usize) -> Self {
+    fn at_front(all: Stretch, cap: usize) -> Self {
         const { assert!(!std::mem::needs_drop::<T>(), "nobody drops the rows of a table") };
         const { assert!(std::mem::align_of::<T>() <= FRONT) };
         VArr {
-            ptr: unsafe { p.add(FRONT) } as *mut T,
+            ptr: all.start().wrapping_add(FRONT) as *mut T,
             cap,
-            n: p as *const AtomicUsize,
+            n: &crate::memory::all(all.cut(0, std::mem::size_of::<usize>()))[0],
+            all,
             table: 0,
             key: PhantomData,
         }
@@ -566,12 +128,9 @@ impl<T, K: Key> VArr<T, K> {
         if n >= self.cap {
             full();
         }
+        // SAFETY: there is room, and nobody looks at the row before the number below says that it is there.
         unsafe { self.ptr.add(n).write(v) };
-        if cfg!(debug_assertions) {
-            assert_eq!(self.count().swap(n + 1, AcqRel), n, "two threads push to one table");
-        } else {
-            self.count().store(n + 1, Release);
-        }
+        assert_eq!(self.count().swap(n + 1, AcqRel), n, "two threads push to one table");
         K::new(n)
     }
     /// Appends a row. Several threads may do so, or `extend`, as long as nobody uses `push`.
@@ -588,13 +147,16 @@ impl<T, K: Key> VArr<T, K> {
     /// Appends a run of elements. Safe to call from several threads as long as nobody uses `push`.
     pub fn extend(&self, v: &[T]) -> K::New
     where
-        T: Copy,
+        T: Clone,
     {
         let n = self.count().fetch_add(v.len(), AcqRel);
-        if n + v.len() > self.cap {
+        if v.len() > self.cap.saturating_sub(n) {
             full();
         }
-        unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.ptr.add(n), v.len()) };
+        for (i, x) in v.iter().enumerate() {
+            // SAFETY: there is room, and no other thread has these numbers.
+            unsafe { self.ptr.add(n + i).write(x.clone()) };
+        }
         K::new(n)
     }
     /// Claims `n` consecutive rows, which are all 0, to be filled by the caller. Thread-safe like `extend`.
@@ -605,26 +167,43 @@ impl<T, K: Key> VArr<T, K> {
         }
         K::new(i)
     }
-    /// The same for those who write them there.
-    pub fn alloc(&self, n: usize) -> *mut T {
+    /// The same for a thread that has them alone.
+    #[allow(clippy::mut_from_ref)]
+    pub fn room(&self, n: usize) -> &'static mut [T]
+    where
+        T: Zeroed,
+    {
         let i = self.count().fetch_add(n, AcqRel);
         if i + n > self.cap {
             full();
         }
-        unsafe { self.ptr.add(i) }
+        // SAFETY: there is room, all 0, a value of `T`; nobody else has these numbers, and a table stays.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.add(i), n) }
+    }
+    /// The memory of the first `n` rows, with what is before them.
+    pub fn memory(&self, n: usize) -> Stretch {
+        self.all.cut(0, FRONT + n * std::mem::size_of::<T>())
     }
     #[inline]
     pub fn set(&self, i: K, v: T) {
         let i = i.row();
-        debug_assert!(i < self.cap);
+        if i >= self.cap {
+            behind(i, self.cap);
+        }
+        // SAFETY: there is room for it.
         unsafe { self.ptr.add(i).write(v) }
     }
+    /// A row to be changed: only between the phases, where this thread is the only one. What is written while others
+    /// may look is a `Told` in the row.
     #[inline]
     #[allow(clippy::mut_from_ref)]
     #[track_caller]
     pub fn at(&self, i: K) -> &mut T {
+        assert!(!crate::par::is_among(), "a row of a table is changed while others may read it");
         let i = i.row();
         self.has(i);
+        // SAFETY: the row is there, and no other thread is at work. That this one has no other reference to it is up to
+        // the caller: a phase takes one row, changes it and lets it go.
         unsafe { &mut *self.ptr.add(i) }
     }
     #[inline]
@@ -635,6 +214,7 @@ impl<T, K: Key> VArr<T, K> {
         if s > self.cap || n > self.cap - s {
             behind(s.saturating_add(n), self.cap);
         }
+        // SAFETY: there is room for so many, and what is not written is all 0, a value of `T`.
         unsafe { std::slice::from_raw_parts(self.ptr.add(s), n) }
     }
     pub fn set_len(&self, n: usize) {
@@ -649,16 +229,6 @@ impl<T, K: Key> VArr<T, K> {
         self.set(i, v);
         self.count().fetch_max(i.row() + 1, AcqRel);
     }
-    /// Where entry `i` is, for what is read and written in some other way.
-    #[inline]
-    pub fn spot(&self, i: K) -> *mut T {
-        let i = i.row();
-        debug_assert!(i < self.cap, "{i} is behind a table for {}", self.cap);
-        unsafe { self.ptr.add(i) }
-    }
-    pub fn raw(&self) -> *mut T {
-        self.ptr
-    }
 }
 impl<T, K> VArr<T, K> {
     pub fn cap(&self) -> usize {
@@ -668,7 +238,7 @@ impl<T, K> VArr<T, K> {
     /// # Safety
     /// No two may write the same rows.
     pub unsafe fn part(&self, n: &'static AtomicUsize, cap: usize, table: u8) -> Self {
-        VArr { ptr: self.ptr, cap, n, table, key: PhantomData }
+        VArr { ptr: self.ptr, all: self.all, cap, n, table, key: PhantomData }
     }
     /// The same table, with all that is and will be in it.
     pub fn shared(&self) -> Self {
@@ -689,7 +259,7 @@ impl<T, K> VArr<T, K> {
     }
     #[inline]
     fn count(&self) -> &AtomicUsize {
-        unsafe { &*self.n }
+        self.n
     }
 }
 impl<T, K: Key> Index<K> for VArr<T, K> {
@@ -699,6 +269,7 @@ impl<T, K: Key> Index<K> for VArr<T, K> {
     fn index(&self, i: K) -> &T {
         let i = i.row();
         self.has(i);
+        // SAFETY: there is room for it, see `has`.
         unsafe { &*self.ptr.add(i) }
     }
 }
@@ -823,7 +394,7 @@ pub fn retain_from<T: Copy>(l: &mut Vec<T>, from: u32, mut keep: impl FnMut(&T) 
 #[derive(Default)]
 pub struct Phase<T>(UnsafeCell<T>);
 // SAFETY: `get_mut` is refused where other threads may be reading.
-unsafe impl<T> Sync for Phase<T> {}
+unsafe impl<T: Send + Sync> Sync for Phase<T> {}
 impl<T> Phase<T> {
     pub const fn new(v: T) -> Self {
         Phase(UnsafeCell::new(v))
@@ -841,6 +412,7 @@ impl<T> Deref for Phase<T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &T {
+        // SAFETY: `get_mut` gives the only other reference, and not while several threads are at work.
         unsafe { &*self.0.get() }
     }
 }

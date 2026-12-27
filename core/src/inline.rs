@@ -2584,7 +2584,7 @@ impl Inl {
                         // its future takes it along
                         Tk::Closure(..) if d == 0 && g.lends(t) => None,
                         Tk::Closure(c, a) => {
-                            skip = Some(if g.clos[c].caps.len() != 0 { d } else { NONE });
+                            skip = Some(if g.clos[c].caps.peek().len() != 0 { d } else { NONE });
                             Some((CallableBits::closure(c), a))
                         }
                         Tk::FnDef(f, a) => {
@@ -2617,7 +2617,7 @@ impl Inl {
                     match self.behind(v, g.tuple_of(t)[0]) {
                         Some((c, a)) => {
                             meta = true;
-                            skip = Some(if g.clos[c].caps.len() != 0 { 0 } else { NONE });
+                            skip = Some(if g.clos[c].caps.peek().len() != 0 { 0 } else { NONE });
                             Some((CallableBits::closure(c), a))
                         }
                         None => None,
@@ -7017,6 +7017,7 @@ impl Inl {
                     } else {
                         y.flags
                     },
+                    gap: [0; 2],
                 });
             }
             (locals[l].reads & !NUM) as usize
@@ -7209,6 +7210,7 @@ impl Inl {
                                 loopid: 0,
                                 depth: d,
                                 flags: 0,
+                                gap: [0; 2],
                             });
                             if l >= HINT as u32 {
                                 o.bigcross.push((t as u32, l));

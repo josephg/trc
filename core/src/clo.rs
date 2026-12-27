@@ -2582,27 +2582,27 @@ impl Fx<'_> {
         (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own) = was;
         let id = g.new_clo(Clo {
             tok: g.srcpos(tk),
-            konst: g.tok(tk) == kw(s::CONST),
-            st: 0,
-            inner: List::EMPTY,
-            at: 0,
-            caps: List::EMPTY,
-            real: List::EMPTY,
-            kind: if coro { self.coro.kind } else { CloKind::Unread },
-            params: t::UNIT,
-            ret: t::UNIT,
+            konst: Told::new(g.tok(tk) == kw(s::CONST)).peek(),
+            st: Told::new(0),
+            inner: Told::new(List::EMPTY),
+            at: Told::new(0),
+            caps: Told::new(List::EMPTY),
+            real: Told::new(List::EMPTY),
+            kind: Told::new(if coro { self.coro.kind } else { CloKind::Unread }),
+            params: Told::new(t::UNIT),
+            ret: Told::new(t::UNIT),
             kept: ToldRef::new(None),
-            within: CloInBits::OTHER,
-            up: Maybe::NONE,
+            within: Told::new(CloInBits::OTHER),
+            up: Told::new(None),
             asy: coro && self.coro.asy,
-            sibling: 0,
-            lends: false,
-            lent: Maybe::NONE,
+            sibling: Told::new(0),
+            lends: Told::new(false),
+            lent: Told::new(None),
         });
         for p in &self.pclos[n0..] {
-            let c = g.clos.at(p.id);
-            if c.up.is_none() {
-                c.up = Some(id).into();
+            let c = &g.clos[p.id];
+            if c.up.peek().is_none() {
+                c.up.set(Some(id));
             }
         }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| Ty::param(i)).collect();
@@ -2728,7 +2728,7 @@ impl Fx<'_> {
             self.p = end;
             self.land(s0);
             if coro {
-                g.clos.at(id).st = items.len() as u32;
+                g.clos[id].st.set(items.len() as u32);
                 let q = self.addr(ds.p, ds.off);
                 let f = self.e1(op::FIELD, ty, q, items.len() as u32);
                 let z = self.imm(0);
@@ -3779,7 +3779,7 @@ impl Fx<'_> {
         if self.wide {
             let nth = self.pclos.len() as u32;
             if let Some(first) = self.cur.and_then(|f| self.g.nth_closure(f, nth)) {
-                kind = self.g.clos[first].kind.call().unwrap_or(kind);
+                kind = self.g.clos[first].kind.peek().call().unwrap_or(kind);
             }
         }
         if self.dr {
@@ -4394,15 +4394,16 @@ impl Fx<'_> {
                 continue;
             }
             if !self.wide {
-                let up = g.clos[c.id].up;
-                let x = g.clos.at(c.id);
-                x.sibling = l[..n].iter().filter(|c| g.clos[c.id].up == up).count() as u32;
-                x.within = match (self.cur, crate::pre::Reading::of()) {
+                let x = &g.clos[c.id];
+                let up = x.up.peek();
+                x.sibling
+                    .set(l[..n].iter().filter(|c| g.clos[c.id].up.peek() == up).count() as u32);
+                let within = match (self.cur, crate::pre::Reading::of()) {
                     (Some(f), _) => CloIn::Fn(f, n as u32),
                     (None, Some(c)) => CloIn::Const(c),
                     (None, None) => CloIn::Other,
-                }
-                .into();
+                };
+                x.within.set(within.into());
             }
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
@@ -4413,17 +4414,20 @@ impl Fx<'_> {
                 fail(c.tok, "closure/coroutine type that references itself");
             }
             let caps0 = g.add_list(&caps);
-            let x = g.clos.at(c.id);
+            let x = &g.clos[c.id];
             if c.kind.is_block() {
-                x.inner = g.add_list(&real[x.st as usize..]);
-                x.at = g.states.extend(&c.at);
+                x.inner.set(g.add_list(&real[x.st.peek() as usize..]));
+                x.at.set(g.states.extend(&c.at));
             }
-            x.lends = c.lends == Lends::Kept;
+            x.lends.set(c.lends == Lends::Kept);
             if let Lends::Keeps(closure) = c.lends {
-                x.lent = Some(closure).into();
+                x.lent.set(Some(closure));
             }
-            (x.caps, x.kind, x.params, x.ret) = (caps0, c.kind, params, ret);
-            x.real = if real == caps { caps0 } else { g.add_list(&real) };
+            x.caps.set(caps0);
+            x.params.set(params);
+            x.ret.set(ret);
+            x.real.set(if real == caps { caps0 } else { g.add_list(&real) });
+            x.kind.set(c.kind);
         }
         if let Some(cur) = self.cur.filter(|f| !self.wide && g.fns[*f].np != 0 && !l.is_empty()) {
             let of = l.iter().enumerate().map(|(n, c)| ((cur, n as u32), c.id));

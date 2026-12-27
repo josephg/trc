@@ -2760,7 +2760,7 @@ impl G {
             let Some(c) = f.as_static() else {
                 fail(x.tok - 1, "unsupported: this names a fn of the program");
             };
-            if x.val == 1 {
+            if x.val.peek() == 1 {
                 fail(x.tok - 1, "unsupported: `extern_weak` for a static of the program");
             }
             let (old, same) = (self.import_of(id.into()), External::Same(c.into()));
