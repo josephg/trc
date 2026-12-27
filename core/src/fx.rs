@@ -4251,9 +4251,9 @@ impl<'g> Fx<'g> {
             self.wrong_kind(tr, self.trself(tr, a), tk);
         }
         let me = self.trself(tr, a);
-        if tr == self.lang_tr(La::EQ) && sign.is_none() && self.cur.is_some_and(|f| g.fns[f].derived()) {
-            let msg = format!("binary operation `==` cannot be applied to type `{}`", self.tn(me));
-            CompileError::new(tk, msg).with_code(369).raise();
+        let is_derived = self.cur.is_some_and(|f| g.fns[f].derived());
+        if tr == self.lang_tr(La::EQ) && sign.is_none() && is_derived && !self.implements_any(tr, me) {
+            crate::wording::no_operator(g, tk, tr, "==", &self.tn(me), &[]).raise();
         }
         let index = |i: usize| match self.lk_any(self.sh(a)) {
             Lt::Tuple(from) if from.len() == 2 => Some(self.telem(from, i as u32)),
@@ -4354,6 +4354,14 @@ impl<'g> Fx<'g> {
         }
         if let Some(sign) = sign.filter(|_| !self.implements_any(tr, me)) {
             crate::wording::no_operator(g, tk, tr, &sign, &self.tn(me), &others).raise();
+        }
+        // `Vec<u8> == Vec<&str>`: it is `u8` that can't be compared.
+        let settled = self.norm(a, true);
+        if compares && !settled.is_local() {
+            let env: Vec<Bound> = self.env.iter().filter(|b| !b.args.is_local()).copied().collect();
+            if g.lacks_within(tr, settled, &env) {
+                g.unmet_for(Written::at(tk), tr, settled, vec![], &env).raise();
+            }
         }
         let e = self.with_impls(g.unmet_error(Written::at(tk), tr, &self.tn(me), &others));
         let known = self.norm(me, false);
@@ -4459,8 +4467,42 @@ impl<'g> Fx<'g> {
                                 || self.is_tuple_like(inner, own_inner)
                                 || head(inner) == self.adt_of(own_inner).map_or(own_inner, |a| g.adts[a].ty)
                         }
+                        && self.parts_implement(tr, im, inner, if mods(ty) != 0 { own_inner } else { ty })
                 }
             })
+    }
+    /// Fails if `ty`, a field of a type that derives `PartialEq`, can be compared with nothing: rustc finds that in the
+    /// `==` that the derive makes. In an enum references are compared.
+    #[cold]
+    pub fn compared_by_derive(&self, ty: Ty, is_enum: bool, tk: u32) {
+        let tr = self.lang_tr(La::EQ);
+        if !self.implements_any(tr, ty) {
+            let name = format!("{}{}", if is_enum { "&" } else { "" }, self.tn(ty));
+            crate::wording::no_operator(self.g, tk, tr, "==", &name, &[]).raise();
+        }
+    }
+    /// `own` is like the type `of` that impl `im` of `tr` is for. Do its parts have an impl of the trait where that one
+    /// asks for it?
+    fn parts_implement(&self, tr: TraitId, im: &TImpl, of: Ty, own: Ty) -> bool {
+        let g = self.g;
+        let parts_of_impl: Vec<Ty> = match g.kind(of) {
+            Tk::Tuple(parts) | Tk::App(_, parts) => g.list(parts).to_vec(),
+            Tk::Array(part, _) | Tk::Slice(part) => vec![part],
+            _ => return true,
+        };
+        let parts: Vec<Ty> = match self.lk_any(own) {
+            Lt::Tuple(parts) | Lt::App(_, parts) => self.telems(parts).collect(),
+            Lt::Array(part, _) | Lt::Slice(part) => vec![part],
+            _ => return true,
+        };
+        let bounds = g.bounds.slice(im.b0 as usize, im.nb as usize);
+        let asks = |part: Ty| bounds.iter().any(|b| b.tr == tr && g.bself(b) == part);
+        let mut both = parts_of_impl.into_iter().zip(parts);
+        both.all(|(part, own)| {
+            // `impl PartialEq<ByteStr> for Vec<u8>` is for none but that.
+            let is_other = !g.hasp(part) && !own.is_local() && part != own;
+            !is_other && (!asks(part) || self.implements_any(tr, own))
+        })
     }
     /// Is `own` a tuple of as many as the type `of` of an impl is?
     fn is_tuple_like(&self, of: Ty, own: Ty) -> bool {

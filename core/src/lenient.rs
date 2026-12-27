@@ -511,7 +511,7 @@ impl G {
         self.leave_out(&mut all, |e, all| {
             let before = all.iter().take_while(|x| !std::ptr::eq(*x, e));
             let other = |x: &CompileError| x.msg != e.msg && !(x.has_code("E0277") && e.has_code("E0277"));
-            before.into_iter().any(|x| e.tok != 0 && x.tok == e.tok && other(x))
+            before.into_iter().any(|x| e.tok != 0 && x.tok == e.tok && other(x)) && !self.is_of_derive(e)
         });
         // `dyn Trait` without a trait, as that is wrong.
         self.leave_out(&mut all, |e, all| {
@@ -525,7 +525,7 @@ impl G {
         for im in own.iter().filter(|im| incoherent.contains(&im.tr)) {
             let (from, to) = self.declaration(im.tok);
             let of_head = |e: &CompileError| OF_HEADS.iter().any(|code| e.has_code(code));
-            self.leave_out(&mut all, |e, _| !of_head(e) && (from..to).contains(&e.tok));
+            self.leave_out(&mut all, |e, _| !of_head(e) && (from..to).contains(&e.tok) && !self.is_of_derive(e));
         }
         crate::imports::told_together(self, &mut all);
         // All constants in a circle say so, and each step that comes to a bound without an end.
@@ -550,6 +550,13 @@ impl G {
         all.iter().any(of_head)
     }
     /// Leaves out the bounds that are not met because of something else that is told, or are told already.
+    /// Is it told of a field that what a `derive` makes calls something for? It does so for each field and each trait.
+    fn is_of_derive(&self, e: &CompileError) -> bool {
+        let asked = e.more.as_ref().and_then(|more| more.unmet.as_ref()).map(|unmet| unmet.asked);
+        let compared = e.has_code("E0369").then(|| TraitId::at(self.lang[La::EQ as usize]));
+        let is_of = |tr| unless_wrong(|| crate::requires::deriving(self, e.tok, tr)).flatten().is_some();
+        asked.or(compared).is_some_and(is_of)
+    }
     fn leave_out_bounds(&self, all: &mut Vec<CompileError>) {
         let bound = |e: &CompileError| e.has_code("E0277");
         // Of the fields of a type, or the head of a fn, each condition is looked at once; an impl has several parts.
@@ -561,16 +568,24 @@ impl G {
         let is_impl = |e: &CompileError| is_of(e, s::IMPL);
         // Each parameter needs a size.
         let is_parameter = |e: &CompileError| e.msg.starts_with("the size for values of type ") && is_of(e, s::FN);
-        // What a `derive` makes calls something for each field.
-        let is_derived = |e: &CompileError| {
-            let asked = e.more.as_ref().and_then(|more| more.unmet.as_ref()).map(|unmet| unmet.asked);
-            asked.is_some_and(|tr| unless_wrong(|| crate::requires::deriving(self, e.tok, tr)).flatten().is_some())
+        let is_derived = |e: &CompileError| self.is_of_derive(e);
+        // For these it makes one call, or one check, for all fields.
+        let is_once = |e: &CompileError| {
+            let Some(tr) = e.more.as_ref().and_then(|more| Some(more.unmet.as_ref()?.asked)) else {
+                return false;
+            };
+            let has_copy = || {
+                unless_wrong(|| crate::requires::deriving(self, e.tok, COPY))
+                    .flatten()
+                    .is_some()
+            };
+            matches!(self.name(self.traits[tr].name), "Debug" | "Eq") || tr == CLONE && has_copy()
         };
         self.leave_out(all, |e, all| {
             bound(e)
                 && !is_impl(e)
                 && !is_parameter(e)
-                && !is_derived(e)
+                && (!is_derived(e) || is_once(e))
                 && self.is_behind(e, all, &|x| x.msg == e.msg && !is_impl(x))
         });
         let causes = ["E0072", "E0119", "E0184", "E0204", "E0275", "E0391"];

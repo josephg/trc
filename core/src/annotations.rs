@@ -515,6 +515,15 @@ impl Fx<'_> {
             return e;
         }
         let is_open = |ob: &&Ob| {
+            // What an expansion asks for comes behind that a type is not known at all.
+            let is_made = ob.tk.token().is_none_or(|tok| {
+                tok >= crate::X0
+                    || g.tok(tok) == odd::QUEST
+                    || crate::invocation::name_of_call(g, crate::invocation::call_around(g, tok)).is_some()
+            });
+            if is_made {
+                return false;
+            }
             let tr = ob.tr.as_trait().filter(|tr| self.tells_types(*tr));
             tr.is_some() && self.unsolved_in(self.norm(ob.args, false)).is_some()
         };

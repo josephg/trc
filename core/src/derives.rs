@@ -1,5 +1,6 @@
 //! `#[derive(..)]`: the impls it stands for, and whether the fields have what is derived.
 use crate::lex::Token;
+use crate::marks::Extent;
 use crate::{
     attr, fx,
     glob::{self, *},
@@ -344,6 +345,9 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: TImplId) {
                     );
                 }
                 fx.piece(|fx| {
+                    if g.lenient.on && im.tr == g.lang_tr(La::EQ) {
+                        fx.compared_by_derive(t, a.is_enum(), a.tok - 1);
+                    }
                     fx.demand(im.tr.into(), if np == 1 { t } else { g.intern_tuple(&[t, t]) }, a.tok - 1);
                     if a.repr & attr::PACKED != 0 && im.tr != g.lang_tr(La::DEFAULT) {
                         fx.demand(COPY.into(), t, a.tok - 1);
@@ -399,11 +403,15 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
                 &[]
             };
             fx.enter_wf(im.b0, im.nb, None, im.tok);
-            for f in g.fields.slice(a.f0 as usize, a.nf as usize) {
+            let mut lacking = vec![];
+            for (number, f) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().enumerate() {
                 let t = fx.nz(g.subst(f.ty, l));
                 if fx.builtin(COPY, t) != Answer::Yes {
-                    not_copy(g, im.tok, &format!("a field is `{}`, which is not `Copy`", g.tyname(t))).raise();
+                    lacking.push(number);
                 }
+            }
+            if !lacking.is_empty() {
+                fields_not_copy(g, a, im.tok, &lacking).raise();
             }
         });
     }
@@ -448,8 +456,10 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
                     });
                 }
                 fx.assume_all(&l);
-                let mut lacks_copy = None;
+                let mut lacking = vec![];
+                let mut number = 0;
                 attr::each_field(g, a, false, |f| {
+                    number += 1;
                     if easy(f.ty, d) {
                         return;
                     }
@@ -462,16 +472,35 @@ pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
                         });
                     }
                     if fx.builtin(tr, t) != Answer::Yes {
-                        lacks_copy.get_or_insert(t);
+                        lacking.push(number - 1);
                     }
                 });
                 // That is said once, of the type.
-                if let Some(t) = lacks_copy {
-                    not_copy(g, a.tok - 1, &format!("a field is `{}`, which is not `Copy`", g.tyname(t))).raise();
+                if !lacking.is_empty() {
+                    fields_not_copy(g, a, a.tok - 1, &lacking).raise();
                 }
             }
         });
     }
+}
+
+/// `Copy` cannot be implemented for `adt`, as the fields with these numbers have it not. `at` is in the head of the
+/// impl, or of the type if it is derived.
+#[cold]
+fn fields_not_copy(g: &G, adt: &Adt, at: u32, lacking: &[usize]) -> CompileError {
+    let mut error = not_copy(g, at, "");
+    let fields = crate::fail::unless_wrong(|| crate::sizeless::written_fields(g, adt)).unwrap_or_default();
+    if at == adt.tok - 1 {
+        error.tok = attr::name_at(g, adt);
+        let derive = attr::derive_at(g, error.tok, g.traits[COPY].name);
+        error = error
+            .marking(Extent::Token)
+            .beside(derive, Extent::Token, "in this derive macro expansion");
+    }
+    for field in lacking.iter().filter_map(|number| fields.get(*number)) {
+        error = error.beside(field.tok, field.extent, "this field does not implement `Copy`");
+    }
+    error
 }
 
 /// The error where `Copy` cannot be implemented by the impl, or derived for the type, with token `at` in its head.
