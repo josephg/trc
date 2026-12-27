@@ -978,6 +978,7 @@ fn fields(g: &'static G, first_derived: usize) {
     g.alone(|| occur(g));
     g.alone(|| finite(g));
     subt("fields");
+    crate::derives::asks(g);
     if first_derived != g.timpls.len() {
         g.alone(|| derived_bounds(g, first_derived));
     }

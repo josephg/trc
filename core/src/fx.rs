@@ -6139,6 +6139,14 @@ impl<'g> Fx<'g> {
             }
         }
     }
+    /// Is `tr` derived for `t`, and needs more than that its arguments have it?
+    #[inline]
+    fn asks_items(&self, tr: u32, t: Ty) -> bool {
+        self.adt_of(t).is_some_and(|a| {
+            let a = &self.g.adts[a as usize];
+            a.nasks != 0 && a.derive >> tr & 1 != 0
+        })
+    }
     /// `G::by_hand` with inference variables.
     fn by_hand(&self, tr: u32, t: Ty) -> bool {
         let Some(a) = self.adt_of(t) else { return false };
@@ -6158,15 +6166,19 @@ impl<'g> Fx<'g> {
         if mods(t) != 0 {
             return (self.der(t).0 != MUTREF) as u8 * 2;
         }
-        if *self.g.hc && self.by_hand(tr, t) {
+        let by_hand = *self.g.hc && self.by_hand(tr, t);
+        if by_hand || self.asks_items(tr, t) {
             let t = self.norm(t, false);
-            return if t & LOCAL != 0 {
-                1
-            } else if self.g.unread(t) {
-                self.by_closures(tr, t)
-            } else {
-                self.g.follows(tr, t, &self.env, 0) as u8 * 2
-            };
+            if t & LOCAL != 0 {
+                return 1;
+            }
+            if !self.g.unread(t) {
+                return self.g.follows(tr, t, &self.env, 0) as u8 * 2;
+            }
+            if by_hand {
+                return self.by_closures(tr, t);
+            }
+            // What a closure that is still being read makes items of is not known yet. Who looks for moves asks again.
         }
         let list = |s: u32, n: u32| (0..n).map(|i| self.builtin(tr, self.telem(t, s, i))).min().unwrap_or(2);
         match self.lk(t) {

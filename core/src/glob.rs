@@ -157,6 +157,10 @@ pub struct Adt {
     pub forever: bool, // `'static` is in the text of its fields, or an alias with lifetimes: known with these
     pub drop: u32,     // its impl of `Drop` + 1, or 0
     pub vis: u32,
+    /// Where in `G::tylist` the types like `T::A` in its fields are, and how many: a derived `Copy` or `Clone` needs
+    /// these to have it, too, see `derives::asks`.
+    pub asks: u32,
+    pub nasks: u32,
 }
 impl Adt {
     /// `struct name;`, in the crate that is first of all.
@@ -189,6 +193,8 @@ impl Adt {
             forever: false,
             drop: 0,
             vis: 0,
+            asks: 0,
+            nasks: 0,
         }
     }
     #[inline(always)]
