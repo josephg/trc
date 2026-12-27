@@ -256,7 +256,7 @@ fn own_vis(g: &G, x: Def) -> Option<u32> {
             (m.parent, m.name)
         }
         d::TRAIT => {
-            let t = &g.traits[di(x)];
+            let t = &g.traits[TraitId::at(di(x) as u32)];
             (t.module, t.name)
         }
         d::TYPE => {
@@ -399,14 +399,14 @@ impl Open {
             } else {
                 v
             };
-            if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(di(x) as u32) && !g.in_core(im.module) {
+            if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(TraitId::at(di(x) as u32)) && !g.in_core(im.module) {
                 g.needs(im.tok, crate::mac::FNSTATIC);
             }
             if ns == 0 && dk(x) == d::TRAIT {
                 let e = g.names.at(im.module, SCOPE | di(x) as u32);
                 e.widen(g, 0, x, v);
                 // Under another name than its own: see `G::outrun`.
-                if im.name != g.traits[di(x)].name {
+                if im.name != g.traits[TraitId::at(di(x) as u32)].name {
                     e.widen(g, 1, x, v);
                 }
             }
@@ -1052,7 +1052,7 @@ fn item_tok(g: &G, x: Def, m: u32) -> u32 {
         d::ALIAS => (g.aliases[i].tok, g.aliases[i].module),
         d::FN => (g.fns[i].sig - 1, g.fns[i].module),
         d::CONST => (g.consts[i].tok - 1, g.consts[i].module),
-        d::TRAIT => (g.traits[i].tok, g.traits[i].module),
+        d::TRAIT => (g.traits[TraitId::new(i)].tok, g.traits[TraitId::new(i)].module),
         _ => (0, 0),
     };
     if of == m && q != 0 {

@@ -432,7 +432,7 @@ pub struct Facts {
     /// Where the name of a fn is that is called, and the fn; or that of a variable, and `NONE`.
     called: Vec<(u32, u32)>,
     /// Where a method is named, and the trait it was found in, or `NONE`.
-    pub methods: Vec<(u32, u32)>,
+    pub methods: Vec<(u32, Option<TraitId>)>,
     /// A union is made by a field of this name, and has others.
     pub filled: Vec<(u32, u32)>,
     pub at: Vec<u32>,
@@ -713,7 +713,7 @@ impl crate::fx::Fx<'_> {
             Tk::Array(e, n) if n != 0 => self.needs_use(e, true).map(|n| format!("array{s} of {n}")),
             Tk::Closure(..) if g.coro(t).is_none() => Some(format!("closure{s}")),
             Tk::Closure(c, _) => {
-                let tr = g.lang[crate::glob::G::flow_tr(g.clos[c as usize].kind) as usize];
+                let tr = g.lang_tr(crate::glob::G::flow_tr(g.clos[c as usize].kind)).into();
                 self.trait_to_use(&[Bound { tr, args: t }])
                     .map(|n| format!("implementer{s} of `{n}`"))
             }
@@ -723,8 +723,8 @@ impl crate::fx::Fx<'_> {
                 g.supers(&mut l);
                 // Not what holds for the associated types of its trait.
                 l.retain(|b| {
-                    b.tr & BIND == 0 && {
-                        let me = g.trargs(b.tr, &b.args)[0];
+                    b.tr.is_trait() && {
+                        let me = g.trargs(b.tr.expect_trait(), &b.args)[0];
                         mods(me) == 0 && !matches!(g.tys[me as usize], Tk::Proj(other, _) if other != it)
                     }
                 });
@@ -740,8 +740,8 @@ impl crate::fx::Fx<'_> {
     /// The first trait in `bounds` that is `#[must_use]`.
     fn trait_to_use(&self, bounds: &[Bound]) -> Option<&str> {
         let g = self.g;
-        bounds.iter().filter(|b| b.tr & BIND == 0).find_map(|b| {
-            let x = &g.traits[b.tr as usize];
+        bounds.iter().filter(|b| b.tr.is_trait()).find_map(|b| {
+            let x = &g.traits[b.tr.expect_trait()];
             let mut q = x.tok;
             while q > 1 && g.tok(q) != kw(s::TRAIT) {
                 q -= 1;
@@ -1657,7 +1657,7 @@ fn asked(g: &'static G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
         t.read(a, b);
     }
     found.append(&mut t.found);
-    let [fields, filled, methods, called] = bodies(g, found);
+    let (fields, filled, methods, called) = bodies(g, found);
     if WORDS.iter().any(|x| lint.wants(*x)) {
         found.extend(crate::words::read(g));
     }
@@ -1919,13 +1919,9 @@ fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collec
                 crate::decls::trait_bounds(g, i);
             }
             let t = &g.traits[i];
-            for b in g
-                .bounds
-                .slice(t.b0 as usize, t.nb as usize)
-                .iter()
-                .filter(|b| b.tr & crate::glob::BIND == 0)
-            {
-                let up = g.traits[b.tr as usize].name;
+            let bounds = g.bounds.slice(t.b0 as usize, t.nb as usize);
+            for up in bounds.iter().filter_map(|b| b.tr.as_trait()) {
+                let up = g.traits[up].name;
                 if names.insert(up) {
                     open.push(up);
                 }
@@ -1967,7 +1963,7 @@ impl crate::fx::Fx<'_> {
             return;
         }
         let public = |module: u32, name: u32| g.open(g.names.get(module, name).tvis);
-        let of = &g.traits[im.tr as usize];
+        let of = &g.traits[im.tr];
         let lint = if public(of.module, of.name)
             && self.adt_of(g.trargs(im.tr, &im.args)[0]).is_none_or(|a| {
                 let a = &g.adts[a as usize];
@@ -1985,8 +1981,10 @@ impl crate::fx::Fx<'_> {
         );
     }
 }
+/// What the bodies name, see `Facts`: fields, those that are only filled, methods with their traits, fns.
+type NamedThere = (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, Option<TraitId>)>, Vec<(u32, u32)>);
 /// From the facts about bodies.
-fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
+fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> NamedThere {
     let f = std::mem::take(&mut *g.lint.facts.lock().unwrap());
     let naked = g.nakeds.lock().unwrap().clone();
     // A naked fn has its parameters in registers, and cannot name them.
@@ -2059,7 +2057,7 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> [Vec<(u32, u32)>; 4] {
             found.push((q, l::unreachable_code, m.into()));
         }
     }
-    [f.fields, f.filled, f.methods, f.called]
+    (f.fields, f.filled, f.methods, f.called)
 }
 /// Is the `return` at `q` an argument of a macro that prints or formats? The rest of that is not reached.
 fn in_format(g: &G, q: u32) -> bool {

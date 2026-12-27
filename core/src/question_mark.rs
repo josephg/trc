@@ -11,17 +11,17 @@ const CONVERSION: &str =
     "the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait";
 
 /// Is the token at `tok` such a `?`, and trait `tr` none of those that make it one?
-pub fn converts(g: &G, tok: u32, tr: u32) -> bool {
+pub fn converts(g: &G, tok: u32, tr: TraitId) -> bool {
     g.tok(tok) == odd::QUEST
-        && tr != g.lang[La::TRY as usize]
-        && !matches!(g.name(g.traits[tr as usize].name), "FromResidual" | "Residual")
+        && tr != g.lang_tr(La::TRY)
+        && !matches!(g.name(g.traits[tr].name), "FromResidual" | "Residual")
 }
 
 /// The first line where `?` at `tok` needs `bound`, an `Error: Trait` that does not hold.
 #[cold]
-pub fn message(g: &G, site: Written, tr: u32, me: &str, bound: &str) -> Option<String> {
+pub fn message(g: &G, site: Written, tr: TraitId, me: &str, bound: &str) -> Option<String> {
     site.token().filter(|tok| converts(g, *tok, tr))?;
-    Some(if tr == g.lang[La::CFROM as usize] {
+    Some(if tr == g.lang_tr(La::CFROM) {
         format!("`?` couldn't convert the error to `{me}`")
     } else {
         format!("`?` couldn't convert the error: `{bound}` is not satisfied")
@@ -36,7 +36,7 @@ pub fn reasons(g: &G, tok: u32, unmet: &Unmet) -> (Vec<Labelled>, Vec<Remark>) {
     }
     let args = crate::wording::listed(&unmet.args);
     let bound = format!("{}{args}", unmet.of);
-    let is_from = unmet.tr == g.lang[La::CFROM as usize];
+    let is_from = unmet.tr == g.lang_tr(La::CFROM);
     let label = if is_from {
         format!("expected `{}` because of this", unmet.name)
     } else {
@@ -214,7 +214,7 @@ impl Fx<'_> {
         if !converts(g, tok, unmet.tr) {
             return e;
         }
-        let is_from = unmet.tr == g.lang[La::CFROM as usize];
+        let is_from = unmet.tr == g.lang_tr(La::CFROM);
         let error = if is_from {
             unmet.args[0].clone()
         } else {

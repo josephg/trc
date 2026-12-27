@@ -729,7 +729,13 @@ impl G {
     pub fn to_image(&self) -> [Vec<u8>; 11] {
         let mut l: Vec<(Key, u32)> = self.old.made.lock().unwrap().iter().map(|(k, i)| (*k, *i)).collect();
         l.extend(self.strs.lock().unwrap().iter().map(|(k, o)| ([STR, k.0, k.1 as u32, 0], *o)));
-        l.extend(self.vtabs.lock().unwrap().iter().map(|(k, o)| ([VTABLE, k.0, k.1, k.2], *o)));
+        l.extend(
+            self.vtabs
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(k, o)| ([VTABLE, k.0, k.1.map_or(NONE, crate::keys::Asks::bits), k.2], *o)),
+        );
         l.extend(
             self.paths
                 .lock()
@@ -870,8 +876,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
             match &*g.module_path(x.module) {
                 "std::backtrace_rs::symbolize::gimli" => g.name(x.name) != "fmt",
                 "std::backtrace_rs::symbolize" => {
-                    x.home.is_impl()
-                        && g.name(g.traits[g.timpls[x.home.expect_impl() as usize].tr as usize].name) == "Display"
+                    x.home.is_impl() && g.name(g.traits[g.timpls[x.home.expect_impl() as usize].tr].name) == "Display"
                 }
                 _ => false,
             }

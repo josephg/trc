@@ -2923,7 +2923,7 @@ impl Inl {
     fn own_drop(&self, t: Ty) -> Option<(u32, Ty)> {
         let g = self.g;
         if g.is_box(t) {
-            let s = g.select(g.lang[La::BOXDROP as usize], t, 0)?;
+            let s = g.select(g.lang_tr(La::BOXDROP), t, 0)?;
             return Some((di(g.iitems[g.timpls[s.im as usize].items as usize]) as u32, s.iargs));
         }
         let a = g.adt(t)?;

@@ -1,9 +1,10 @@
 //! Memory primitives. Everything large lives in reserved virtual memory: arrays never move, never
 //! copy on growth, and only pay for the pages they touch.
-use crate::zeroed::Zeroed;
+use crate::{keys::Key, zeroed::Zeroed};
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::marker::PhantomData;
 use std::ops::{Deref, Index};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
 
@@ -620,13 +621,14 @@ pub fn map_over(p: *mut u8, f: &std::fs::File, at: u64, n: usize) -> std::io::Re
 /// Append-only array with a stable address. `push` needs external synchronisation; reads of published elements are
 /// free. The length sits in front of the elements: it changes while other threads read the pointers here, which must
 /// not share its cache line.
-pub struct VArr<T> {
+pub struct VArr<T, K = usize> {
     ptr: *mut T,
     cap: usize,
     /// How many there are: before the first one, or where the crate that has this part counts, see shared.rs.
     n: *const AtomicUsize,
     /// See `shared::TABLES`.
     pub table: u8,
+    key: PhantomData<fn(K)>,
 }
 /// Keeps a value that several threads write away from its neighbours.
 #[repr(align(128))]
@@ -672,8 +674,8 @@ impl<T> std::ops::DerefMut for Held<'_, T> {
         unsafe { &mut *self.0 .1.get() }
     }
 }
-unsafe impl<T> Sync for VArr<T> {}
-unsafe impl<T> Send for VArr<T> {}
+unsafe impl<T, K> Sync for VArr<T, K> {}
+unsafe impl<T, K> Send for VArr<T, K> {}
 /// Macros can make any amount of code of a few lines.
 #[cold]
 #[inline(never)]
@@ -686,7 +688,7 @@ fn full() -> ! {
 fn behind(i: usize, cap: usize) -> ! {
     panic!("row {i} is behind a table with room for {cap}")
 }
-impl<T: Copy + Zeroed> VArr<T> {
+impl<T: Copy + Zeroed, K> VArr<T, K> {
     fn at_front(p: *mut u8, cap: usize) -> Self {
         const { assert!(std::mem::align_of::<T>() <= FRONT) };
         VArr {
@@ -694,6 +696,7 @@ impl<T: Copy + Zeroed> VArr<T> {
             cap,
             n: p as *const AtomicUsize,
             table: 0,
+            key: PhantomData,
         }
     }
     /// For arrays that are filled front to back and may get large.
@@ -704,13 +707,13 @@ impl<T: Copy + Zeroed> VArr<T> {
         Self::at_front(reserve(cap * std::mem::size_of::<T>() + FRONT), cap)
     }
 }
-impl<T: Copy> VArr<T> {
+impl<T: Copy, K: Key> VArr<T, K> {
     #[inline]
     pub fn len(&self) -> usize {
         self.count().load(Acquire)
     }
     #[inline]
-    pub fn push(&self, v: T) -> u32 {
+    pub fn push(&self, v: T) -> K::New {
         let n = self.count().load(Relaxed);
         if n >= self.cap {
             full();
@@ -721,16 +724,16 @@ impl<T: Copy> VArr<T> {
         } else {
             self.count().store(n + 1, Release);
         }
-        n as u32
+        K::new(n)
     }
     /// Appends a run of elements. Safe to call from several threads as long as nobody uses `push`.
-    pub fn extend(&self, v: &[T]) -> u32 {
+    pub fn extend(&self, v: &[T]) -> K::New {
         let n = self.count().fetch_add(v.len(), AcqRel);
         if n + v.len() > self.cap {
             full();
         }
         unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.ptr.add(n), v.len()) };
-        n as u32
+        K::new(n)
     }
     /// Claims `n` consecutive elements, to be written by the caller. Thread-safe like `extend`.
     pub fn alloc(&self, n: usize) -> *mut T {
@@ -741,20 +744,23 @@ impl<T: Copy> VArr<T> {
         unsafe { self.ptr.add(i) }
     }
     #[inline]
-    pub fn set(&self, i: usize, v: T) {
+    pub fn set(&self, i: K, v: T) {
+        let i = i.row();
         debug_assert!(i < self.cap);
         unsafe { self.ptr.add(i).write(v) }
     }
     #[inline]
     #[allow(clippy::mut_from_ref)]
     #[track_caller]
-    pub fn at(&self, i: usize) -> &mut T {
+    pub fn at(&self, i: K) -> &mut T {
+        let i = i.row();
         self.has(i);
         unsafe { &mut *self.ptr.add(i) }
     }
     #[inline]
     #[track_caller]
-    pub fn slice(&self, s: usize, n: usize) -> &[T] {
+    pub fn slice(&self, s: K, n: usize) -> &[T] {
+        let s = s.row();
         debug_assert!(s + n <= self.len());
         if s > self.cap || n > self.cap - s {
             behind(s.saturating_add(n), self.cap);
@@ -765,15 +771,11 @@ impl<T: Copy> VArr<T> {
         assert!(n <= self.cap);
         self.count().store(n, Release)
     }
-    #[inline]
-    pub fn raw_get(&self, i: u32) -> T {
-        debug_assert!((i as usize) < self.cap);
-        unsafe { *self.ptr.add(i as usize) }
-    }
     /// `set` for values that other threads look for without a lock: they see (with `read`) the whole value, and all
     /// that was written before it.
     #[inline]
-    pub fn publish(&self, i: usize, v: T) {
+    pub fn publish(&self, i: K, v: T) {
+        let i = i.row();
         debug_assert!(i < self.cap);
         const { assert!(std::mem::align_of::<T>() == std::mem::size_of::<T>()) };
         unsafe {
@@ -787,9 +789,26 @@ impl<T: Copy> VArr<T> {
     }
     /// `set` for a table that is filled in any order, a row for each of another one. It is as long as its last row.
     #[inline]
-    pub fn put(&self, i: usize, v: T) {
+    pub fn put(&self, i: K, v: T) {
         self.set(i, v);
-        self.count().fetch_max(i + 1, AcqRel);
+        self.count().fetch_max(i.row() + 1, AcqRel);
+    }
+    /// Where entry `i` is, for what is read and written in some other way.
+    #[inline]
+    pub fn spot(&self, i: K) -> *mut T {
+        let i = i.row();
+        debug_assert!(i < self.cap, "{i} is behind a table for {}", self.cap);
+        unsafe { self.ptr.add(i) }
+    }
+    pub fn raw(&self) -> *mut T {
+        self.ptr
+    }
+}
+impl<T: Copy> VArr<T> {
+    #[inline]
+    pub fn raw_get(&self, i: u32) -> T {
+        debug_assert!((i as usize) < self.cap);
+        unsafe { *self.ptr.add(i as usize) }
     }
     #[inline]
     pub fn read(&self, i: u32) -> T {
@@ -804,17 +823,8 @@ impl<T: Copy> VArr<T> {
             }
         }
     }
-    /// Where entry `i` is, for what is read and written in some other way.
-    #[inline]
-    pub fn spot(&self, i: usize) -> *mut T {
-        debug_assert!(i < self.cap, "{i} is behind a table for {}", self.cap);
-        unsafe { self.ptr.add(i) }
-    }
-    pub fn raw(&self) -> *mut T {
-        self.ptr
-    }
 }
-impl<T> VArr<T> {
+impl<T, K> VArr<T, K> {
     pub fn cap(&self) -> usize {
         self.cap
     }
@@ -822,7 +832,7 @@ impl<T> VArr<T> {
     /// # Safety
     /// No two may write the same rows.
     pub unsafe fn part(&self, n: &'static AtomicUsize, cap: usize, table: u8) -> Self {
-        VArr { ptr: self.ptr, cap, n, table }
+        VArr { ptr: self.ptr, cap, n, table, key: PhantomData }
     }
     /// The same table, with all that is and will be in it.
     pub fn shared(&self) -> Self {
@@ -846,11 +856,12 @@ impl<T> VArr<T> {
         unsafe { &*self.n }
     }
 }
-impl<T> Index<usize> for VArr<T> {
+impl<T, K: Key> Index<K> for VArr<T, K> {
     type Output = T;
     #[inline]
     #[track_caller]
-    fn index(&self, i: usize) -> &T {
+    fn index(&self, i: K) -> &T {
+        let i = i.row();
         self.has(i);
         unsafe { &*self.ptr.add(i) }
     }

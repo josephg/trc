@@ -36,8 +36,7 @@ impl Fx<'_> {
             Home::Impl(im) => Some(g.timpls[im as usize].tr),
             Home::Trait(tr) => Some(tr),
         };
-        let lives =
-            of.is_some_and(|t| g.traits[t as usize].lt != 0) || k.self_ty != NONE && self.life_slots(k.self_ty) != 0;
+        let lives = of.is_some_and(|t| g.traits[t].lt != 0) || k.self_ty != NONE && self.life_slots(k.self_ty) != 0;
         if !lives && self.tl_named(from) == 0 {
             return;
         }
@@ -84,7 +83,7 @@ impl Fx<'_> {
                 (x.lt, x.lt.max(x.gt & !GC), g.find_where(x.for_tok.max(x.ty_tok)))
             }
             None => {
-                let x = &g.traits[k.home.expect_trait() as usize];
+                let x = &g.traits[k.home.expect_trait()];
                 (x.lt, x.lt, g.find_where(x.tok))
             }
         };
@@ -205,7 +204,7 @@ impl Maker<'_, '_> {
     /// for these types takes.
     fn of_trait(&mut self, s: &mut Lives, here: &Sig, u: &Named, sig: &Sig, own: &[u32], of: &[Full], tk: u32) {
         let tr = self.g.consts[u.c as usize].home.expect_trait();
-        let names = own_lifes(self.g, self.g.traits[tr as usize].lt);
+        let names = own_lifes(self.g, self.g.traits[tr].lt);
         let lifes: Vec<u32> = names
             .iter()
             .map(|n| sig.names.iter().find(|x| x.0 == *n).map_or(UNKNOWN, |x| own[x.1 as usize - 1]))

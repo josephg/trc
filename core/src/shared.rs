@@ -97,7 +97,7 @@ impl Window {
         }
     }
     /// Table `v`, seen by this crate: its own rows go into its window. The names are those of `Window::of`.
-    pub fn of<T>(&self, v: &VArr<T>, table: u8) -> VArr<T> {
+    pub fn of<T, K>(&self, v: &VArr<T, K>, table: u8) -> VArr<T, K> {
         debug_assert!((table as usize) < TABLES && table != 0);
         if v.cap() < self.rows.1 as usize {
             fail(0, "the program is too big: a table has no room for one more crate");
@@ -208,7 +208,7 @@ impl G {
         }
     }
     /// The numbers of all rows of `v` that there are for this crate.
-    pub fn all<T: Copy>(&self, v: &VArr<T>) -> impl Iterator<Item = usize> + Clone + '_ {
+    pub fn all<T: Copy, K: Key + 'static>(&self, v: &VArr<T, K>) -> impl Iterator<Item = K> + Clone + '_ {
         let parts: Vec<(usize, usize)> = if self.win.no == 0 || v.table == 0 {
             vec![(0, v.len())]
         } else {
@@ -218,7 +218,7 @@ impl G {
                 .chain(self.sees.list.iter().map(|c| (first(*c), of(*c as usize))))
                 .collect()
         };
-        parts.into_iter().flat_map(|p| p.0..p.1)
+        parts.into_iter().flat_map(|p| (p.0..p.1).map(K::of_row))
     }
     /// The macros of other crates that this one can see.
     pub fn macs_below(&self) -> impl Iterator<Item = usize> + Clone + '_ {
@@ -257,15 +257,15 @@ impl G {
     }
     /// The first impl of `tr` for kind of type `h` (without `HEAD`), + 1, or 0.
     #[inline]
-    pub fn first_impl(&self, tr: u32, h: u32) -> u32 {
-        self.seen_impl(self.names.listed(TROWN | tr, HEAD | h).1)
+    pub fn first_impl(&self, tr: TraitId, h: u32) -> u32 {
+        self.seen_impl(self.names.listed(TROWN | tr.bits(), HEAD | h).1)
     }
     /// The crate that has the token at `q`, by its number here; only in a project.
     pub fn crate_of_token(&self, q: u32) -> u16 {
         crate_of_piece(q)
     }
     /// All impls of trait `tr`, by number.
-    pub fn impls_of(&self, tr: u32) -> Vec<u32> {
+    pub fn impls_of(&self, tr: TraitId) -> Vec<u32> {
         let own = (self.base.timpls as usize..self.timpls.len())
             .filter(|i| self.timpls[*i].tr == tr)
             .map(|i| i as u32);
@@ -273,8 +273,8 @@ impl G {
         if self.win.no == 0 {
             l.extend((0..self.base.timpls).filter(|i| self.timpls[*i as usize].tr == tr));
         } else {
-            static LIBRARY: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
-            let of = |x: &[(u32, u32)]| {
+            static LIBRARY: std::sync::OnceLock<Vec<(TraitId, u32)>> = std::sync::OnceLock::new();
+            let of = |x: &[(TraitId, u32)]| {
                 let s = x.partition_point(|y| y.0 < tr);
                 x[s..].iter().take_while(|y| y.0 == tr).map(|y| y.1).collect::<Vec<_>>()
             };
@@ -288,7 +288,7 @@ impl G {
     }
 }
 /// The impls from `a` up to `b`, each with its trait, in the order of these.
-pub fn by_trait(g: &G, a: usize, b: usize) -> Vec<(u32, u32)> {
+pub fn by_trait(g: &G, a: usize, b: usize) -> Vec<(TraitId, u32)> {
     let mut l: Vec<_> = (a..b).map(|i| (g.timpls[i].tr, i as u32)).collect();
     l.sort_unstable();
     l

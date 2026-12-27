@@ -333,7 +333,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         let g = self.g;
         let f = &g.fns[f as usize];
         g.bounds.slice(f.b0 as usize, f.nb as usize).iter().all(|b| {
-            if b.tr & BIND != 0 || g.hasp(b.args) && !g.hasj(b.args) {
+            if !b.tr.is_trait() || g.hasp(b.args) && !g.hasj(b.args) {
                 return true;
             }
             let args = g.subst(b.args, &[]);

@@ -58,7 +58,7 @@ impl Fx<'_> {
             }
             return a;
         }
-        self.fit(x.gt, g.traits[x.of.expect_trait() as usize].module, &mut l, tk);
+        self.fit(x.gt, g.traits[x.of.expect_trait()].module, &mut l, tk);
         self.own_sized(&x, &l, tk, at);
         let own = self.tuple(&l);
         let r = self.tuple(&[a, own]);
@@ -112,7 +112,7 @@ impl Fx<'_> {
             self.open_own(
                 x.gt,
                 self.g.bounds.slice(x.w0 as usize, x.nw as usize),
-                self.g.traits[x.of.expect_trait() as usize].np,
+                self.g.traits[x.of.expect_trait()].np,
             )
         }
     }
@@ -194,7 +194,7 @@ impl Fx<'_> {
             } else {
                 self.elems(a)
             }
-        } else if self.g.traits[self.g.trait_of(it) as usize].np == 1 {
+        } else if self.g.traits[self.g.trait_of(it)].np == 1 {
             vec![a]
         } else {
             self.elems(a)
@@ -243,7 +243,7 @@ impl Fx<'_> {
             wrong_count(tk, "associated type", name, "generic", (np, np), l.len() as u32).raise();
         }
         let x = self.g.atys[it as usize];
-        self.fit(x.gt, self.g.traits[x.of.expect_trait() as usize].module, &mut l, tk);
+        self.fit(x.gt, self.g.traits[x.of.expect_trait()].module, &mut l, tk);
         self.own_sized(&x, &l, tk, self.p);
         let own = self.tuple(&l);
         self.tuple(&[a, own])
@@ -373,9 +373,9 @@ impl Fx<'_> {
     }
     /// Reads the parameters and bounds of associated type `a` of trait `i`, whose parameters are in scope.
     #[cold]
-    pub fn gat_decl(&mut self, i: u32, a: u32) {
+    pub fn gat_decl(&mut self, i: TraitId, a: u32) {
         let g = self.g;
-        let (t, x) = (g.traits[i as usize], g.atys[a as usize]);
+        let (t, x) = (g.traits[i], g.atys[a as usize]);
         self.enter_trait(i, &t);
         let (n, m) = self.generics(t.gt, x.gt, true);
         self.gat = x.gt;
@@ -458,7 +458,7 @@ impl Fx<'_> {
             );
         }
         if (gt | x.gt) & GC != 0
-            && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.of.expect_trait() as usize].module)
+            && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.of.expect_trait()].module)
         {
             fail(at - 1, format!("type `{}` has an incompatible generic parameter for its trait", g.name(x.name)));
         }
@@ -485,7 +485,7 @@ impl Fx<'_> {
         self.p = p;
         for i in 0..64 {
             if self.szd >> i & 1 != 0 {
-                l.push(Bound { tr: g.lang[La::TSIZED as usize], args: t::PARAM0 + i });
+                l.push(Bound { tr: g.lang_tr(La::TSIZED).into(), args: t::PARAM0 + i });
             }
         }
         let open = if gt == 0 {
@@ -519,7 +519,7 @@ impl Fx<'_> {
             .filter(|w| (w.0, w.1) == (id, it))
             .flat_map(|w| w.2.clone())
             .collect();
-        let sized = g.lang[La::TSIZED as usize];
+        let sized = g.lang_tr(La::TSIZED);
         // What the trait says must follow from what the item of the impl says itself and its parameters.
         let (e, s) = (self.env.len(), self.seenp.len());
         self.assume_all(&own);
@@ -583,7 +583,7 @@ impl Fx<'_> {
 /// A type with a lifetime that methods only give away as `Self::Item<'l>` of a `&'l self` must have `where Self: 'a`,
 /// as rustc asks; see `check_gat_where_clauses` there. What is not plain from the text is accepted.
 #[cold]
-pub fn lent_by_self(g: &G, i: usize) {
+pub fn lent_by_self(g: &G, i: TraitId) {
     let t = &g.traits[i];
     // One bound of the trait on a lifetime may give it already.
     let mut q = t.tok;
