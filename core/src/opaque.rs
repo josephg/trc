@@ -971,7 +971,7 @@ impl Fx<'_> {
                 x.tr = OPAQUE | self.cur;
             }
             // Before the type itself: who finds that finds this, too.
-            if self.g.is_relaxed_opaque(x.tok) {
+            if self.g.may_lack_opaque(it) {
                 self.g.set_end(it, self.g.size_end(t) + 1);
             }
             self.g.set_hid(it, t + 1);
@@ -1576,7 +1576,7 @@ impl Fx<'_> {
 /// + ?Sized` in it. What is wrong with a body is told when all are read.
 pub fn ends(g: &G) {
     let lacking: Vec<u32> = (g.base.atys..g.atys.len() as u32)
-        .filter(|&it| g.opaque(it) && g.atys[it as usize].tok != 0 && g.is_relaxed_opaque(g.atys[it as usize].tok))
+        .filter(|&it| g.opaque(it) && g.atys[it as usize].tok != 0 && g.may_lack_opaque(it))
         .collect();
     // Of fns that call each other the first may have to wait for the others.
     for _ in 0..2 {

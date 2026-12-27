@@ -2350,9 +2350,7 @@ impl<'g> Fx<'g> {
             Lt::Slice(_) | Lt::Dyn(..) => true,
             Lt::Var => self.late_var(b & (LOCAL - 1), false),
             // Its arguments are not known yet, and it may be one of these.
-            Lt::Opq(it, _) if self.g.is_relaxed_opaque(self.g.atys[it as usize].tok) => {
-                self.late_var(b & (LOCAL - 1), false)
-            }
+            Lt::Opq(it, _) if self.g.may_lack_opaque(it) => self.late_var(b & (LOCAL - 1), false),
             Lt::App(d, ..) if self.g.adts[d as usize].tail != t::UNIT => {
                 let e = self.end_var(b);
                 mods(e) == 0
@@ -2405,9 +2403,7 @@ impl<'g> Fx<'g> {
         if b & LOCAL != 0 {
             return match self.lt[(b & (LOCAL - 1)) as usize] {
                 Lt::Var => self.late_var(b & (LOCAL - 1), true),
-                Lt::Opq(it, _) if self.g.is_relaxed_opaque(self.g.atys[it as usize].tok) => {
-                    self.late_var(b & (LOCAL - 1), true)
-                }
+                Lt::Opq(it, _) if self.g.may_lack_opaque(it) => self.late_var(b & (LOCAL - 1), true),
                 Lt::App(..) => {
                     let e = self.end_var(b);
                     e != t::UNIT && mods(e) == 0 && self.open_base(e)
