@@ -39,6 +39,13 @@ pub fn here() -> usize {
     let x = 0u8;
     &raw const x as usize
 }
+/// The system gives no more threads now: all goes on with those that there are, as each piece of work is done by the
+/// caller if nobody else takes it. Said once, as it explains why a build is slow.
+#[cold]
+fn is_short_of_threads(e: std::io::Error) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| eprintln!("note: cannot start another thread, so there are fewer at work: {e}"));
+}
 /// Starts worker `i`, which starts numbers `2 i` and `2 i + 1` below `n`: the caller has better things to do.
 fn spawn(i: usize, n: usize) {
     let r = Builder::new().stack_size(64 << 20).spawn(move || {
@@ -49,8 +56,7 @@ fn spawn(i: usize, n: usize) {
         work(&SEATS[i], i)
     });
     if let Err(e) = r {
-        eprintln!("error: cannot start a thread: {e}");
-        std::process::exit(1);
+        is_short_of_threads(e);
     }
 }
 fn work(seat: &'static Seat, i: usize) -> ! {
@@ -58,13 +64,12 @@ fn work(seat: &'static Seat, i: usize) -> ! {
                             // `SeqCst` here and in `par`: either that sees the handle and wakes us, or we see its job.
     seat.thread.store(&mut me, SeqCst);
     loop {
-        let job = seat.job.load(SeqCst);
+        let job = seat.job.swap(null_mut(), SeqCst);
         if job.is_null() {
             park();
             continue;
         }
-        seat.job.store(null_mut(), Relaxed);
-        // The job is there until `left` says that all are done.
+        // Whoever has taken it from the seat does it, and the job is there until `left` says that all are done.
         let job = unsafe { &*job };
         if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (job.run)(i))) {
             *job.panic.lock().unwrap() = Some(e);
@@ -151,7 +156,14 @@ pub fn par(n: usize, f: impl Fn(usize) + Sync) {
             t.unpark();
         }
     }
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(0)));
+    let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(0)));
+    // What nobody has begun yet is done here: that thread is late, or there is none.
+    for (i, s) in SEATS.iter().enumerate().take(n).skip(1) {
+        if !s.job.swap(null_mut(), SeqCst).is_null() {
+            r = r.and(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(i))));
+            job.left.fetch_sub(1, AcqRel);
+        }
+    }
     let patience = Patience::new();
     while job.left.load(Acquire) != 0 {
         std::thread::park_timeout(Patience::NAP);
@@ -274,16 +286,18 @@ pub fn task(urgent: (u8, usize), run: impl FnOnce() + Send + 'static) {
 /// more: one that ended would still clean up when the process gives its memory back.
 pub fn pool(n: usize) {
     static THERE: AtomicUsize = AtomicUsize::new(1);
-    for _ in THERE.fetch_max(n.min(MAX), Relaxed)..n.min(MAX) {
+    while THERE.load(Relaxed) < n.min(MAX) {
         let r = Builder::new().stack_size(256 << 20).spawn(|| {
             low(256 << 20);
             IS_POOLED.set(true);
             serve(true)
         });
         if let Err(e) = r {
-            eprintln!("error: cannot start a thread: {e}");
-            std::process::exit(1);
+            // The next build tries again.
+            is_short_of_threads(e);
+            break;
         }
+        THERE.fetch_add(1, Relaxed);
     }
     IS_POOLED.set(true);
     serve(false);
