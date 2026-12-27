@@ -69,6 +69,12 @@ pub(super) fn other_length(open: u32, n: u32, given: u32, has_rest: bool) -> ! {
     let msg = format!("pattern requires {least}{} but array has {n}", elements(given));
     CompileError::new(open, msg).label(label).raise()
 }
+/// The second `..` in a pattern is at `at`.
+#[cold]
+pub(super) fn second_rest(at: u32, in_tuple: bool) -> ! {
+    let kind = if in_tuple { "tuple" } else { "slice" };
+    fail(at, format!("`..` can only be used once per {kind} pattern"))
+}
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
         self.bound_at = self.p - 1;
@@ -1309,7 +1315,7 @@ impl Fx<'_> {
     #[inline(never)]
     fn skip_rest(&mut self, r: u32, i: u32, n: u32, end: u32, rest: &mut bool) -> u32 {
         if std::mem::replace(rest, true) {
-            self.err("`..` can only be used once per tuple pattern");
+            second_rest(self.p, true);
         }
         self.p += r;
         if !self.eat(k::COMMA) || self.p == end {
@@ -1317,6 +1323,9 @@ impl Fx<'_> {
         }
         let l = self.parts(end).into_iter().filter(|x| !(self.g.tok(x.0) == k::HASH)).count() as u32;
         if i + l > n {
+            if let Some(second) = self.parts(end).into_iter().find(|part| self.rest_at(part.0, false) != 0) {
+                second_rest(second.0, true);
+            }
             return NONE;
         }
         n - l
@@ -1359,7 +1368,7 @@ impl Fx<'_> {
                 fail(a, "`X..` patterns in slices are experimental");
             }
             if rest.is_some() {
-                fail(a, "`..` can only be used once per slice pattern");
+                second_rest(a, false);
             }
             rest = Some(i);
         }

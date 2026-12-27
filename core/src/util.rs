@@ -778,35 +778,53 @@ impl<T> Index<usize> for VArr<T> {
 pub struct Buckets {
     /// Of each bucket the last entry + 1.
     last: Vec<u32>,
-    /// Of each entry its bucket, and the entry + 1 before it there.
+    /// Of each entry its key, mixed, and the entry + 1 before it in its bucket.
     before: Vec<(u32, u32)>,
 }
 impl Buckets {
-    const N: usize = 256;
     #[inline]
-    fn bucket(key: (u32, u32)) -> usize {
-        let mixed = key.0.wrapping_mul(0x9e37_79b1) ^ key.1.wrapping_mul(0x85eb_ca6b);
-        (mixed >> 24) as usize
+    fn mixed(key: (u32, u32)) -> u32 {
+        key.0.wrapping_mul(0x9e37_79b1) ^ key.1.wrapping_mul(0x85eb_ca6b)
+    }
+    /// The number of buckets is a power of two, at least 256.
+    #[inline]
+    fn bucket(&self, mixed: u32) -> usize {
+        (mixed >> (32 - self.last.len().trailing_zeros())) as usize
     }
     /// The next entry of the list has this key.
     pub fn push(&mut self, key: (u32, u32)) {
-        if self.last.is_empty() {
-            self.last.resize(Self::N, 0);
+        if self.before.len() >= 4 * self.last.len() {
+            self.grow();
         }
-        let of = Self::bucket(key);
-        self.before.push((of as u32, self.last[of]));
+        let mixed = Self::mixed(key);
+        let of = self.bucket(mixed);
+        self.before.push((mixed, self.last[of]));
         self.last[of] = self.before.len() as u32;
+    }
+    #[cold]
+    fn grow(&mut self) {
+        let n = (8 * self.last.len()).max(256);
+        self.last.clear();
+        self.last.resize(n, 0);
+        for i in 0..self.before.len() {
+            let of = self.bucket(self.before[i].0);
+            self.before[i].1 = std::mem::replace(&mut self.last[of], i as u32 + 1);
+        }
     }
     pub fn truncate(&mut self, n: usize) {
         while self.before.len() > n {
-            let (of, before) = self.before.pop().unwrap();
-            self.last[of as usize] = before;
+            let (mixed, before) = self.before.pop().unwrap();
+            let of = self.bucket(mixed);
+            self.last[of] = before;
         }
     }
     /// The last entry that may have this key and for which `is_it` holds.
     #[inline]
     pub fn find(&self, key: (u32, u32), is_it: impl Fn(usize) -> bool) -> Option<usize> {
-        let mut next = *self.last.get(Self::bucket(key))?;
+        if self.last.is_empty() {
+            return None;
+        }
+        let mut next = self.last[self.bucket(Self::mixed(key))];
         while next != 0 {
             let i = next as usize - 1;
             if is_it(i) {
@@ -816,6 +834,58 @@ impl Buckets {
         }
         None
     }
+}
+
+/// For `N` lists of notes about instructions, from which those about instruction `n` and later are taken out time and
+/// again: how much of each list need not be looked at, as it was before that only about earlier ones.
+pub struct Settled<const N: usize> {
+    /// The first so many notes of each list are about instructions below the first number.
+    marks: Vec<(u32, [u32; N])>,
+}
+impl<const N: usize> Default for Settled<N> {
+    fn default() -> Self {
+        Settled { marks: vec![] }
+    }
+}
+impl<const N: usize> Settled<N> {
+    /// From where on to look for notes about instruction `n` and later.
+    pub fn before(&mut self, n: u32) -> [u32; N] {
+        while self.marks.last().is_some_and(|m| m.0 > n) {
+            self.marks.pop();
+        }
+        self.marks.last().map_or([0; N], |m| m.1)
+    }
+    /// All notes in the lists, which are so long, are about instructions below `n`: the last that `before` was asked
+    /// for.
+    pub fn set(&mut self, n: u32, lens: [usize; N]) {
+        let lens = lens.map(|x| x as u32);
+        match self.marks.last_mut() {
+            Some(m) if m.0 == n => m.1 = lens,
+            _ => self.marks.push((n, lens)),
+        }
+    }
+    /// List `k` has a new note at `i`, not at its end.
+    pub fn inserted(&mut self, k: usize, i: usize) {
+        for m in &mut self.marks {
+            m.1[k] = m.1[k].min(i as u32);
+        }
+    }
+    pub fn clear(&mut self) {
+        self.marks.clear();
+    }
+}
+/// Keeps of the entries from number `from` on those that `keep` holds for.
+pub fn retain_from<T: Copy>(l: &mut Vec<T>, from: u32, mut keep: impl FnMut(&T) -> bool) {
+    let mut to = from as usize;
+    // Only so often, or it would be as slow as looking at all of them.
+    debug_assert!(l.len() > 1000 || l[..to].iter().all(&mut keep));
+    for i in to..l.len() {
+        if keep(&l[i]) {
+            l[to] = l[i];
+            to += 1;
+        }
+    }
+    l.truncate(to);
 }
 
 /// Phase-disciplined shared cell: written only in serial phases.

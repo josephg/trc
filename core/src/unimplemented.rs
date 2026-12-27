@@ -121,11 +121,7 @@ impl G {
         if matches!(tr, FN | FNMUT | FNONCE) {
             return format!("expected `{name}{}` signature, found `{me}`", of_call(args));
         }
-        let args = if args.is_empty() {
-            String::new()
-        } else {
-            format!("<{}>", args.join(", "))
-        };
+        let args = crate::wording::listed(&args);
         format!("the trait bound `{me}: {name}{args}` is not satisfied")
     }
 }
@@ -221,10 +217,8 @@ pub fn explained(g: &G, unmet: &Unmet, tok: u32, derives: bool) -> Derived {
     };
     let listed = if matches!(unmet.tr, FN | FNMUT | FNONCE) {
         of_call(&args)
-    } else if args.is_empty() {
-        String::new()
     } else {
-        format!("<{}>", args.join(", "))
+        crate::wording::listed(&args)
     };
     let why = format!("the trait `{wanted}{listed}` is not implemented for `{name}`");
     let definition = definition(g, unmet).filter(|_| !derives);

@@ -39,7 +39,9 @@ impl Fx<'_> {
         }
         let bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize);
         let some = |b: &&Bound| b.tr & BIND == 0 && !(FNONCE..=FN).contains(&b.tr);
-        let takes = |b: &Bound| g.traits[b.tr as usize].np > 1 || g.traits[b.tr as usize].lt != 0;
+        // Also `for<'a> &'a T: Tr`.
+        let takes =
+            |b: &Bound| g.traits[b.tr as usize].np > 1 || g.traits[b.tr as usize].lt != 0 || g.life_slots(b.args) != 0;
         let r = bounds
             .iter()
             .filter(some)
@@ -239,7 +241,7 @@ impl Maker<'_, '_> {
             self.general_at(s, here, Asked { tr: b.tr, lifes, of }, tk, depth);
         }
     }
-    /// `T::Of<'a>` in `for<'a> T::Of<'a>: Tr<'a>`, if `me` is that.
+    /// `T::Of<'a>` in `for<'a> T::Of<'a>: Tr<'a>`, and `&'a T` in `for<'a> &'a T: Tr`, if `me` is that.
     fn item_bound(
         &mut self,
         s: &mut Lives,
@@ -252,7 +254,8 @@ impl Maker<'_, '_> {
     ) -> Option<Full> {
         let own_lives = mods(me) == 0
             && matches!(self.g.tys[(me & BASE) as usize], Tk::Proj(it, _) if self.g.own_life_count(it) != 0);
-        let ask = asks.iter().find(|a| own_lives && a.who == me && a.tr == tr)?;
+        let any = |a: &Ask| a.own.iter().any(|x| *x > BOUND && *x != UNKNOWN);
+        let ask = asks.iter().find(|a| a.who == me && a.tr == tr && (own_lives || any(a)))?;
         let p = self.bound_whole(ask)?;
         self.asked(s, &p, me, own, parts, args)
     }
@@ -281,6 +284,9 @@ impl Maker<'_, '_> {
     /// The errors.
     pub(super) fn too_narrow(&self, s: &Lives, n: u32) -> Vec<(u32, String)> {
         let what = |tr: u32| {
+            if tr == NONE {
+                return "mismatched types".into();
+            }
             format!("implementation of `{}` is not general enough", self.g.name(self.g.traits[tr as usize].name))
         };
         let mut l: Vec<(u32, String)> = s.narrow.iter().map(|x| (x.1, what(x.0))).collect();

@@ -11,7 +11,7 @@ use crate::{
 pub const DOUBLED: u8 = 241;
 
 impl Fx<'_> {
-    /// The name of a field, just read, is one of the struct or union whose `Adt::tok` is `adt`.
+    /// The name of a field, just read, is one of the struct or union whose `Adt::tok` is `adt`; `NONE`: of a tuple.
     #[cold]
     pub(super) fn saw_field(&mut self, adt: u32) {
         let Some(q) = self.g.given(self.p - 1) else { return };

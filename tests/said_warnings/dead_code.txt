@@ -12,6 +12,12 @@ warning: method `unused_m` is never used
 6 | ...per() } fn dflt_helper(&self) -> String { String::new() } fn unused_m(&self) {} }
   |                                                                 ^^^^^^^^
 
+warning: field `0` is never read
+  --> dead_code.rs:13:16
+   |
+13 | enum En { X, Y(u8) } impl En { fn from_u8(x: u8) -> En { if x == 0 { En::X } else { En::Y(x) } } }
+   |                ^^
+
 warning: function `b` is never used
   --> dead_code.rs:14:30
    |
@@ -42,6 +48,18 @@ warning: method `special` is never used
 16 | struct G<T>(T); impl<T> G<T> { fn get(&self) -> &T { &self.0 } fn set(&mut self, t: T) { self.0 = t } } impl G<u8> { fn special(&sel...
    |                                                                                                                         ^^^^^^^
 
-warning: 7 warnings emitted
+warning: fields `msg`, `line`, and `col` are never read
+  --> dead_code.rs:20:28
+   |
+20 | mod told { pub struct At { msg: u8, line: u8, col: u8 } pub fn at(line: u8, col: u8, msg: u8) -> At { At { msg: msg, line: line, col...
+   |                            ^^^
+
+warning: field `b` is never read
+  --> dead_code.rs:21:25
+   |
+21 | pub struct Two { a: u8, b: u8, c: u8 } pub fn two(t: Two) -> u8 { let Two { a, b: _, c } = t; a + c } pub fn make() -> Two { Two { a...
+   |                         ^
+
+warning: 10 warnings emitted
 
 exit 0

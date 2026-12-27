@@ -1302,14 +1302,32 @@ pub fn unfolded(o: u8, a: i64, b: i64, k: u8, ty: &str) -> String {
             format!("`{v}_{ty}`")
         }
     };
-    let (x, y) = (value(a), value(b));
+    let is_negated = o == op::NEG || o == op::SUB && signed && a == 0 && b < 0;
+    failure(o, b == 0, is_negated, (value(a), value(b)), b)
+}
+/// The same for operands of 128 bits.
+#[cold]
+pub fn unfolded128(o: u8, a: u128, b: u128, signed: bool) -> String {
+    let value = |v: u128| match (signed, v) {
+        (true, v) if v as i128 == i128::MAX => "`i128::MAX`".into(),
+        (true, v) if v as i128 == i128::MIN => "`i128::MIN`".into(),
+        (true, v) => format!("`{}_i128`", v as i128),
+        (false, u128::MAX) => "`u128::MAX`".into(),
+        (false, v) => format!("`{v}_u128`"),
+    };
+    let is_negated = o == op::SUB && signed && a == 0 && (b as i128) < 0;
+    failure(o, b == 0, is_negated, (value(a), value(b)), b as i64)
+}
+/// Why operation `o` of `x` and `y` fails. `by_zero`: `y` is 0. `shift`: how far is shifted, if it is.
+#[cold]
+fn failure(o: u8, by_zero: bool, is_negated: bool, (x, y): (String, String), shift: i64) -> String {
     match o {
-        op::DIV if b == 0 => format!("attempt to divide {x} by zero"),
-        op::REM if b == 0 => format!("attempt to calculate the remainder of {x} with a divisor of zero"),
-        op::SUB if signed && a == 0 && b < 0 => format!("attempt to negate {y}, which would overflow"),
+        op::DIV if by_zero => format!("attempt to divide {x} by zero"),
+        op::REM if by_zero => format!("attempt to calculate the remainder of {x} with a divisor of zero"),
         op::NEG => format!("attempt to negate {x}, which would overflow"),
-        op::SHL => format!("attempt to shift left by `{b}`, which would overflow"),
-        op::SHR => format!("attempt to shift right by `{b}`, which would overflow"),
+        _ if is_negated => format!("attempt to negate {y}, which would overflow"),
+        op::SHL => format!("attempt to shift left by `{shift}`, which would overflow"),
+        op::SHR => format!("attempt to shift right by `{shift}`, which would overflow"),
         _ => {
             let sign = match o {
                 op::MUL => "*",

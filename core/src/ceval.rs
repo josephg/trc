@@ -462,6 +462,7 @@ pub fn eval(g: &G, c: usize) {
     if fx.tl_on {
         fx.check_trail(fx.g.consts[c].name);
     }
+    fx.const_drops(kc.tok);
     fx.publish();
     if kc.import != 0 {
         state(g, c).store(2, Release);
@@ -1675,6 +1676,7 @@ pub fn build(g: &G, c: usize) {
         if fx.tl_on {
             fx.check_trail(fx.g.consts[c].name);
         }
+        fx.const_drops(kc.tok);
         fx.store_init(kc.ty);
         g.kbodies.set(c, fx.b.keep(g));
     } else if kc.tr == 0 || kc.tr & IMPLF != 0 || g.tok(fx.p) != k::SEMI {

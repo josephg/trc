@@ -3,7 +3,7 @@
 //! happens, and `elab` works out from the finished IR what is left at each `DROP`: all, nothing, or what a flag says.
 //! See docs/design/drop.md. In a crate without an impl of `Drop` (`Fx::dr`), nothing of this ever happens.
 use super::*;
-use crate::util::Buckets;
+use crate::util::{retain_from, Buckets, Settled};
 fn root_of(b: &Body, mut q: u32) -> u32 {
     while b.paths[q as usize].par != NONE {
         q = b.paths[q as usize].par;
@@ -220,6 +220,10 @@ pub struct Drops {
     // of paths with many parts: these by their fields
     wide: std::collections::HashMap<u32, std::collections::HashMap<u32, u32>>,
     at: Vec<(Ref, u32)>, // per path: a place it was seen at
+    /// The paths whose place `at` was set to one that an instruction makes.
+    placed: Vec<u32>,
+    /// Of `boxes`, `through` and `placed`, for `trim_paths`.
+    settled: Settled<3>,
     pend: Vec<Pend>,
     moves: u32,
     /// A type was still open when a value of it moved: maybe it is one that is only copied.
@@ -325,6 +329,8 @@ impl Fx<'_> {
         d.kids.clear();
         d.wide.clear();
         d.at.clear();
+        d.placed.clear();
+        d.settled.clear();
         d.pend.clear();
         d.roots.clear();
         d.chains.clear();
@@ -422,8 +428,20 @@ impl Fx<'_> {
         if par != NONE {
             self.d.kids[par as usize].0 = q;
         }
-        self.d.at.push(at);
+        self.d.at.push((NOREF, 0));
+        self.seen_at(q, at);
         q
+    }
+    /// The path `q` is at this place, if none is known.
+    #[inline]
+    fn seen_at(&mut self, q: u32, at: (Ref, u32)) {
+        let known = &mut self.d.at[q as usize];
+        if known.0 == NOREF {
+            *known = at;
+            if rk(at.0) == TMP {
+                self.d.placed.push(q);
+            }
+        }
     }
     fn child(&mut self, par: u32, fld: u32, ty: Ty, at: (Ref, u32)) -> u32 {
         let (mut q, mut n) = (self.d.kids[par as usize].0, 0);
@@ -433,10 +451,7 @@ impl Fx<'_> {
             }
             n += 1;
             if self.b.paths[q as usize].fld == fld {
-                let a = &mut self.d.at[q as usize];
-                if a.0 == NOREF {
-                    *a = at;
-                }
+                self.seen_at(q, at);
                 return q;
             }
             q = self.d.kids[q as usize].1;
@@ -452,10 +467,7 @@ impl Fx<'_> {
                 .collect()
         });
         if let Some(&q) = l.get(&fld) {
-            let a = &mut self.d.at[q as usize];
-            if a.0 == NOREF {
-                *a = at;
-            }
+            self.seen_at(q, at);
             return q;
         }
         l.insert(fld, paths.len() as u32);
@@ -544,13 +556,19 @@ impl Fx<'_> {
     }
     /// Instructions from `n` on are gone.
     pub(super) fn trim_paths(&mut self, n: u32) {
-        self.d.boxes.retain(|q| rk(*q) != TMP || (ri(*q) as u32) < n);
-        self.d.through.retain(|q| (ri(*q) as u32) < n);
-        for a in &mut self.d.at {
-            if rk(a.0) == TMP && ri(a.0) as u32 >= n {
-                a.0 = NOREF;
+        let Drops { boxes, through, at, placed, settled, .. } = &mut self.d;
+        let [first_box, first_through, first_placed] = settled.before(n);
+        retain_from(boxes, first_box, |q| rk(*q) != TMP || (ri(*q) as u32) < n);
+        retain_from(through, first_through, |q| (ri(*q) as u32) < n);
+        retain_from(placed, first_placed, |q| {
+            let place = &mut at[*q as usize].0;
+            let stays = rk(*place) == TMP && (ri(*place) as u32) < n;
+            if !stays && rk(*place) == TMP {
+                *place = NOREF;
             }
-        }
+            stays
+        });
+        settled.set(n, [boxes.len(), through.len(), placed.len()]);
     }
     fn ev(&mut self, o: u8, a: u32, b: u32) {
         if !self.dead || self.ghost {
@@ -1339,6 +1357,9 @@ impl Fx<'_> {
         if cond {
             self.d.moves += 1;
         }
+        if self.kctx {
+            self.name_temp(p);
+        }
         self.d.sch.push(Sch {
             ty: e.ty(),
             p,
@@ -1755,9 +1776,7 @@ impl Fx<'_> {
         let q = match self.d.roots.iter().find(|r| r.0 == i) {
             Some(r) => {
                 let q = r.1;
-                if self.d.at[q as usize].0 == NOREF {
-                    self.d.at[q as usize] = (p, o);
-                }
+                self.seen_at(q, (p, o));
                 q
             }
             None => {

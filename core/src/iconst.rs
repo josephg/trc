@@ -19,9 +19,13 @@ impl Fx<'_> {
         self.p += 1;
         let want = if self.unsized_(want) { NONE } else { want };
         let (longer, from) = (self.tl.longer.len(), self.tl.nodes.len());
-        let e = self.apart(want, false);
-        // What its value borrows is there for ever, as that of a constant.
+        // What its value borrows is there for ever, as that of a constant: its end is an initialiser.
         if self.tl_on {
+            self.tl.texts.push(trail::Text::new(self.p, 0, self.x.depth));
+        }
+        let e = self.apart(want, false);
+        if self.tl_on {
+            self.tl.texts.pop();
             self.tl.lasting(longer, from);
         }
         if let L(..) = e.v() {
@@ -356,8 +360,11 @@ impl Fx<'_> {
             {
                 false
             }
+            // `&*x` is `x` again, a place and no value: only a pointer to that can be promoted.
+            k::STAR | k::LP | k::NTO if self.lends_on() => false,
             k::INT..=k::BSTR
             | k::MACID
+            | k::STAR
             | k::LP
             | k::LB
             | k::LC
@@ -396,6 +403,7 @@ impl Fx<'_> {
                 self.unsure = false;
                 let r = self.ahead(|s| s.prom_primary(q));
                 self.p = p;
+                self.unsure = false;
                 let Some(end) = r else { return false };
                 end
             }
@@ -431,21 +439,70 @@ impl Fx<'_> {
     }
     /// Is what the operand of `&` at `q` begins with there for ever, as in `&[][..]`, `&CONST[i]` and `&mut []`?
     pub(super) fn lasting(&mut self, q: u32, m: bool) -> bool {
+        self.lasts_or_not(q, m) == Some(true)
+    }
+    /// The same; `None` if it is not known.
+    pub(super) fn lasts_or_not(&mut self, q: u32, m: bool) -> Option<bool> {
         let t = self.g.tok(q);
         if t & 63 == k::LB && self.g.tok(q + 1) & 63 == k::RB || !m && self.in_const(q) {
-            return true;
+            return Some(true);
+        }
+        // An own `Deref` lends what it is called on: `(*CONST).f()`, `&*Tuple(&CONST)`.
+        let (mut inner, mut groups) = (q, 0);
+        while matches!(self.g.tok(inner) & 63, k::LP | k::NTO) {
+            (inner, groups) = (inner + 1, groups + 1);
+        }
+        if self.g.tok(inner) == k::STAR && !m {
+            return self.lent_lasts(inner + 1, groups);
         }
         let p = self.p;
         self.unsure = false;
         // `[x; 0]` has nothing in it either, whatever `x` is.
         let signs = matches!(t & 63, k::MINUS | k::BANG | k::AND | k::ANDAND);
-        let r = !m
-            && self
-                .ahead(|s| if signs { s.prom_unary(q) } else { s.prom_primary(q) })
-                .is_some()
+        let end = if m {
+            None
+        } else {
+            self.ahead(|s| if signs { s.prom_unary(q) } else { s.prom_primary(q) })
+        };
+        let r = end.is_some_and(|end| !self.called_behind(end, p))
             || t & 63 == k::LB && self.prom_len(q, q + (t >> 6) + 1) == Some(0);
         self.p = p;
-        r
+        // The next `&` would take it for its own.
+        let unsure = std::mem::take(&mut self.unsure);
+        (r || !unsure).then_some(r)
+    }
+    /// The same for what a `*` is of, at `q`, in so many `groups` that have nothing else.
+    fn lent_lasts(&mut self, q: u32, groups: u32) -> Option<bool> {
+        let g = self.g;
+        let p = self.p;
+        self.unsure = false;
+        let end = self.ahead(|s| s.prom_unary(q));
+        self.p = p;
+        let unsure = std::mem::take(&mut self.unsure);
+        let lasts = end.is_some_and(|end| {
+            (end..end + groups).all(|q| matches!(g.tok(q) & 63, k::RP | k::NTC)) && !self.called_behind(end + groups, p)
+        });
+        // A constant with a value that `prom_unary` knows nothing of.
+        let lasts = lasts || self.in_const(q);
+        (lasts || !unsure).then_some(lasts)
+    }
+    /// Is something called in what follows the constant that ends at `q`, as in `1.clone()` and `(|| 1)()`? Not the
+    /// method whose name was read last, before the cursor `p`: the constant is what that borrows.
+    fn called_behind(&self, mut q: u32, p: u32) -> bool {
+        let g = self.g;
+        while q < p {
+            q = match g.tok(q) & 63 {
+                k::DOT if g.tok(q + 1) & 63 == k::IDENT && matches!(g.tok(q + 2) & 63, k::LP | k::PATH) => {
+                    let own = q + 2 == p || g.tok(q + 2) == k::PATH && g.skip_angles(q + 3) == p;
+                    return !own;
+                }
+                k::DOT => q + 2,
+                k::LB => q + (g.tok(q) >> 6) + 1,
+                k::LP => return true,
+                _ => return false,
+            };
+        }
+        false
     }
     /// Does the value of the operand that begins at `q`, of type `ty` and without lifetimes, end with its statement
     /// when a method borrows it? A constant does not.
@@ -461,19 +518,27 @@ impl Fx<'_> {
         {
             return false;
         }
-        !self.lasting(q, m) && !self.unsure
+        self.lasts_or_not(q, m) == Some(false)
     }
-    /// Is the operand that begins at `q` a constant that is promoted, and the method that is called at the cursor the
-    /// first of it?
+    /// Is the operand that begins at `q`, of type `ty`, a constant that is promoted, and the method that is called at
+    /// the cursor the first of it?
     #[cold]
     #[inline(never)]
-    pub(super) fn lasting_recv(&mut self, q: u32) -> bool {
+    pub(super) fn lasting_recv(&mut self, q: u32, ty: Ty) -> bool {
         let g = self.g;
         let p = self.p;
         self.unsure = false;
         let end = self.ahead(|s| s.prom_primary(q));
         self.p = p;
-        let Some(mut e) = end.filter(|_| !self.unsure) else {
+        // Whatever is in a `const { .. }`: only its type could be against it.
+        let plain = |me: &mut Self| {
+            let mut ty = me.sh(ty);
+            while let Lt::Array(el, _) = me.lk_any(ty) {
+                ty = me.sh(el);
+            }
+            matches!(me.lk_any(ty), Lt::IntVar | Lt::FloatVar) || ty & LOCAL == 0 && !me.nd(ty) && !me.g.cells(ty)
+        };
+        let Some(mut e) = end.filter(|_| !self.unsure || plain(self)) else {
             return false;
         };
         while g.tok(e) == k::DOT && !matches!(g.tok(e + 2) & 63, k::LP | k::PATH) {
@@ -508,6 +573,7 @@ impl Fx<'_> {
                 self.pt = t::NEVER;
                 return e.filter(|_| !self.unsure);
             }
+            k::STAR => return self.prom_lent_on(q),
             _ => self.prom_primary(q)?,
         };
         let mut first = true;
@@ -538,7 +604,14 @@ impl Fx<'_> {
                     let i = if lit {
                         (g.tok(q + 1) >> 6) as i128
                     } else {
-                        self.prom_val(q + 1).filter(|e| e.0 == end)?.1
+                        let known = self.prom_val(q + 1).filter(|e| e.0 == end);
+                        if known.is_none() {
+                            // For rustc this may be a constant: it works out `[1, 2][0 + 1]`, and `CONST[i]` always is
+                            // one.
+                            let of_const = first && crate::mac::path_start(g.tok(p));
+                            self.unsure |= of_const || self.prom_expr(q + 1) == Some(end);
+                        }
+                        known?.1
                     };
                     if n.map_or(!lit, |n| i as u128 >= n as u128) {
                         return None;
@@ -551,6 +624,37 @@ impl Fx<'_> {
             };
             first = false;
         }
+    }
+    /// The `*` at `q` of a constant pointer, where all that is done with it is to lend it on: `&*&1`, `&&(*"a")`. A
+    /// value that is read through a pointer is not promoted.
+    fn prom_lent_on(&mut self, q: u32) -> Option<u32> {
+        let g = self.g;
+        let mut to = q + 1;
+        while matches!(g.tok(to) & 63, k::LP | k::NTO) {
+            to += 1;
+        }
+        if !matches!(g.tok(to) & 63, k::AND | k::STR) {
+            return None;
+        }
+        let (mut amp, mut groups) = (q - 1, 0);
+        while matches!(g.tok(amp) & 63, k::LP | k::NTO) {
+            (amp, groups) = (amp - 1, groups + 1);
+        }
+        if !matches!(g.tok(amp), k::AND | k::ANDAND) {
+            return None;
+        }
+        let end = self.prom_unary(q + 1)?;
+        self.pt = t::NEVER;
+        let whole = (end..end + groups).all(|q| matches!(g.tok(q) & 63, k::RP | k::NTC));
+        (whole && g.tok(end + groups) != k::DOT).then_some(end)
+    }
+    /// Is the operand of the single `&` in front of the cursor a `*x`, maybe in parentheses?
+    fn lends_on(&self) -> bool {
+        let mut q = self.p;
+        while matches!(self.g.tok(q) & 63, k::LP | k::NTO) {
+            q += 1;
+        }
+        self.g.tok(q) == k::STAR && self.g.tok(self.p - 1) != k::ANDAND
     }
     /// Has the last operand the type of a number, a `bool` or a `char`?
     fn number(&self) -> bool {
@@ -669,8 +773,6 @@ impl Fx<'_> {
                     | k::GT
                     | k::LE
                     | k::GE
-                    | k::ANDAND
-                    | k::OROR
             )
         };
         let mut lhs = q;

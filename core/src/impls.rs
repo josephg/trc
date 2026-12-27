@@ -185,6 +185,7 @@ pub fn trait_impl(g: &'static G, fx: &mut Fx, im: &Impl) {
     items.extend(marks.iter().flatten());
 
     fx.rlx &= !fx.szd;
+    fx.sized_bounds(&bounds, 0, im.ty_tok);
     if fx.rlx != 0 {
         let l = g.trargs(tr, &args);
         for t in l {
@@ -951,6 +952,7 @@ pub fn inherent_impl(g: &'static G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty,
         unconstrained(g, im.gt, i);
     }
     fx.rlx &= !fx.szd;
+    fx.sized_bounds(&l, 0, im.ty_tok);
     if fx.rlx != 0 {
         fx.sized_args(ty, &l, im.ty_tok, false);
     }

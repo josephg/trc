@@ -856,7 +856,11 @@ impl G {
             return vec![self.tok(head + 1) >> 6];
         }
         let from = if self.tok(head + 1) == k::LT {
-            self.skip_angles(head + 1)
+            // Without its end the names are not known.
+            match guard(|| self.skip_angles(head + 1)) {
+                Ok(end) => end,
+                Err(_) => return vec![],
+            }
         } else {
             head + 1
         };

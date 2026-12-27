@@ -299,7 +299,8 @@ impl<'g> Fx<'g> {
         let gv = self.ltl.len() as u32;
         let e = self.call_op(at, tr, &[a, b], base);
         if self.tl_on {
-            self.tl_operator(tr, gv, given, at, e.ty());
+            // What is wrong with the call is told of all of `a += &a`.
+            self.tl_operator(tr, gv, given, crate::spans::operand_start(self.g, at), e.ty());
         }
         Self::unit()
     }

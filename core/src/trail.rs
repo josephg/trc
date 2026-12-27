@@ -290,8 +290,10 @@ pub struct Trail {
     pub once: Vec<u32>,
     /// The closures that are coroutines. Such a one gives to a pair: what it yields, and what it returns.
     pub flows: Vec<u32>,
-    /// Is the next closure such a one?
-    pub only: bool,
+    /// The closures of which `FnMut` is asked where they stand, and no more.
+    pub changing: Vec<u32>,
+    /// What is asked of the next closure: `FNONCE`, `FNMUT`, `FN` or `NONE`.
+    pub asked_kind: u32,
     /// Does nothing say what the parameters of the next closure are?
     pub free: bool,
     /// The arguments read so far of the calls around the cursor, one call after the other.
@@ -333,7 +335,8 @@ impl Trail {
         self.written.clear();
         self.once.clear();
         self.flows.clear();
-        self.only = false;
+        self.changing.clear();
+        self.asked_kind = NONE;
         self.given.clear();
         self.indices.clear();
         self.by = NONE;
@@ -993,10 +996,10 @@ impl Fx<'_> {
         self.unsized_(to) && !self.unsized_(x) || (own.is_some() || self.is_param(x)) && self.adt_of(to) != own
     }
     /// Does the `let` that is being read keep the operand of the `&` at `amp`? That is its initialiser, or a part of
-    /// one: a field, an element, the end of a block.
+    /// one: a field, an element, the end of a block. The cursor is behind that operand.
     #[cold]
     pub(super) fn tl_extended(&mut self, amp: u32) -> bool {
-        self.is_part(self.tl.texts.len(), amp)
+        !works_on(self.g.tok(self.p)) && self.is_part(self.tl.texts.len(), amp)
     }
     /// The same for the first `n` of `Trail::texts`, where `amp` is in the last of these. If that is an expansion, its
     /// call has to be a part of the text around it. Only a `&` asks for that, once: most macros have none.
@@ -1026,28 +1029,38 @@ impl Fx<'_> {
         }
         if way.first().is_none_or(|w| w.at > amp) {
             way.clear();
-            way.push(Group { open: 0, at: start, end: NONE, statement: false });
+            way.push(Group { open: 0, at: start, end: NONE, ..Group::default() });
         }
         for depth in 1.. {
             // Up to the group that `amp` is in.
             let mut p = way[depth - 1].at;
             let is_group = |p: u32| matches!(g.tok(p) & 63, k::LP | k::LB | k::LC);
             while p < amp && !(is_group(p) && amp <= p + (g.tok(p) >> 6)) {
-                p += if is_group(p) { (g.tok(p) >> 6) + 1 } else { 1 };
+                p = way[depth - 1].pass(g, p, (depth == 1).then_some(start));
             }
-            way[depth - 1].at = p;
+            let element = &mut way[depth - 1];
+            element.at = p;
+            if element.works || element.condition && (p >= amp || g.tok(p) & 63 != k::LC) {
+                return false;
+            }
             if p >= amp {
                 break;
             }
             // An argument of a call is not a part, a field of a tuple struct is.
             let by = g.tok(p - 1);
             let calls = || match by & 63 {
-                k::GT => true,
+                k::GT | k::SHR => crate::attr::start_of_arguments(g, p - 1, g.tok(p))
+                    .is_none_or(|open| !names_tuple(g, open - 2, open - 1)),
                 k::IDENT => !names_tuple(g, p - 1, p),
                 k::RP => !names_tuple(g, crate::lint::open(g, p - 1) + 1, p - 1),
                 _ => false,
             };
             if g.tok(p) & 63 == k::LP && p > start && calls() {
+                return false;
+            }
+            // Nor is an operand, or what a method is called on.
+            let behind = p + (g.tok(p) >> 6) + 1;
+            if works_on_group(g, behind, depth == 1) {
                 return false;
             }
             if way.get(depth).is_none_or(|w| w.open != p || w.at > amp) {
@@ -1057,7 +1070,14 @@ impl Fx<'_> {
                 way[depth] = part_with(g, p, way[depth].at, amp);
             }
             if way[depth].statement {
-                break;
+                return false;
+            }
+            // Of `&(&x).0` the `x` is, but not of `&(&x, 1).0`, whose other parts nobody needs.
+            let taken =
+                g.tok(behind) == k::DOT || g.tok(behind) & 63 == k::LB && (depth == 1 || g.tok(p) & 63 != k::LC);
+            let alone = way[depth].first && way[depth].end == behind - 1 && g.tok(p) & 63 == k::LP;
+            if taken && !(alone && p > start && matches!(g.tok(p - 1), k::AND | k::ANDAND)) {
+                return false;
             }
         }
         true
@@ -1136,6 +1156,17 @@ impl Fx<'_> {
         let (n, tk) = (self.tl.root(El::Temp, w), self.tl.val_tk);
         self.tl.put(Give, 1, tk, n, from);
         self.tl.made(n, tk);
+    }
+    /// `&raw const place` and `&raw mut place`, which are of type `w`: the pointer keeps the lifetimes in the place.
+    pub(super) fn tl_raw_lent(&mut self, place: u32, amp: u32, w: Ty) {
+        let ty = self.sh(self.der(w).1);
+        self.tl.val = NONE;
+        if ty < t::NPRIM || ty == NONE || ty & LOCAL != 0 || self.g.life_slots(ty) == 0 {
+            return;
+        }
+        let r = self.ptr_to(ty, if self.der(w).0 == MPTR { MUTREF } else { REF });
+        self.tl.point(place, amp, r);
+        self.tl_raw(w);
     }
     /// Nobody uses the value read last. If it is a struct, the bounds of that must hold all the same.
     pub(super) fn tl_unused(&mut self) {
@@ -1364,8 +1395,10 @@ impl Fx<'_> {
             && (self.tl.val == NONE || !self.nd(was.ty()) && !self.tl.calls.last().is_some_and(|c| c.to == self.tl.val))
         {
             let recv = self.tl.recv;
-            let (brief, came) = (recv != NONE && self.ends_soon(recv, was.ty(), by == MUTREF), self.tl_came());
-            if brief || came || self.nd(was.ty()) && !self.lasts(by) {
+            let brief = recv != NONE && self.ends_soon(recv, was.ty(), by == MUTREF);
+            // In `(&f()).g()` the call gave what the pointer read last leads to, not the receiver.
+            let came = self.tl_came() && (self.tl.val == NONE || mods(self.sh(was.ty())) == 0);
+            if brief || came || self.nd(was.ty()) && !self.lasts(by, was.ty()) {
                 let tk = if came && !(recv < self.tl.came.1 && self.g.tok(recv) & 63 == k::LP) {
                     self.tl.came.1
                 } else if recv != NONE {
@@ -1426,11 +1459,17 @@ impl Fx<'_> {
         if mods(self.sh(way[0].1)) != 0 {
             return false;
         }
+        // It is told of what an own `Deref` is called on.
+        let mut of = recv;
+        while matches!(self.g.tok(of) & 63, k::LP | k::NTO | k::STAR) {
+            of += 1;
+        }
+        let by_deref = self.g.tok(of - 1) == k::STAR && of > recv;
         if let Some(p) = &mut self.tl.pend {
-            p.tk = recv;
+            p.tk = if by_deref { of } else { recv };
         }
         let direct = way.iter().all(|x| x.0 != El::Deref);
-        direct && way.len() > 1 && !self.cmode && !self.lasting(recv, m) && !self.unsure
+        direct && way.len() > 1 && !self.cmode && self.lasts_or_not(recv, m) == Some(false)
     }
     /// The outer `&` of the `&&` at `amp`, of type `ty`: it borrows the pointer that was read last, which has no name.
     #[cold]
@@ -1438,7 +1477,7 @@ impl Fx<'_> {
         let n = self.tl.here();
         self.tl.point(n, amp, ty);
         if self.tl.passes(n) && !self.lasting(amp + 1, false) {
-            if ext.unwrap_or_else(|| self.tl_extended(amp)) {
+            if ext != Some(false) && self.tl_extended(amp) {
                 self.tl.lasts(n)
             } else {
                 self.tl.passing(n)
@@ -1448,8 +1487,8 @@ impl Fx<'_> {
     /// Is the receiver a constant that is there for ever? Its type may need drop where this value does not, as `None`
     /// of an `Option<String>`.
     #[cold]
-    fn lasts(&mut self, by: u32) -> bool {
-        by == REF && self.tl.recv != NONE && self.lasting_recv(self.tl.recv)
+    fn lasts(&mut self, by: u32, ty: Ty) -> bool {
+        by == REF && self.tl.recv != NONE && self.lasting_recv(self.tl.recv, ty)
     }
     /// Is what the method whose name was read last is called of the result of a call of which nothing was noted?
     fn tl_came(&self) -> bool {
@@ -1461,7 +1500,7 @@ impl Fx<'_> {
         let n = self.tl.val;
         // Constants and what is made of them are there for ever.
         let made = by == MUTREF
-            || self.nd(was) && !self.lasts(by)
+            || self.nd(was) && !self.lasts(by, was)
             || self.tl_came()
             || self.tl.calls.last().is_some_and(|c| {
                 c.to == n
@@ -1485,7 +1524,7 @@ impl Fx<'_> {
         }
         // Nothing is in a `[]`, which is there for ever.
         let empty = matches!(self.lk_any(self.tl.nodes[n as usize].ty), Lt::Array(_, 0));
-        if !empty && (made || array && !self.lasts(by) || self.tl.holds_local(n)) {
+        if !empty && (made || array && !self.lasts(by, was) || self.tl.holds_local(n)) {
             if let Some(e) = self.tl.l.last().filter(|e| e.k == Lend) {
                 let of = e.ty;
                 self.tl.passing(of);
@@ -1969,6 +2008,10 @@ impl Fx<'_> {
         if mode != 0 {
             let r = self.tl.nodes[pp as usize].root;
             self.tl.nodes[r as usize].lent = true;
+            // A value without a name that nothing keeps ends with the statement, and then this pointer to it is bad.
+            if self.tl.nodes[r as usize].el == El::Value && !sc.param {
+                self.tl_scrut_ends_too(r);
+            }
         }
         let all = pp == sc.node && mode == 0 && !matches!(self.tl.nodes[pp as usize].el, El::Value);
         self.tl
@@ -2032,6 +2075,15 @@ impl Fx<'_> {
             && !self.tl.kept.contains(&n)
         {
             self.tl.brief.push(n);
+        }
+    }
+    /// The same for `n`, one that needs no drop: this is said only if a pattern borrows it.
+    #[cold]
+    fn tl_scrut_ends_too(&mut self, n: u32) {
+        let tl = &mut *self.tl;
+        let kept = tl.nodes[n as usize].way & LASTS != 0 && tl.longer.iter().any(|x| x.0 == n);
+        if !kept && tl.quiet == 0 && ![&tl.forever, &tl.brief, &tl.kept].iter().any(|l| l.contains(&n)) {
+            tl.brief.push(n);
         }
     }
     /// The next pattern is for that again.
@@ -2113,6 +2165,7 @@ impl Text {
     }
 }
 /// A group on the way to an `&`, and the element, the field, the arm or the end of a block in it that has the `&`.
+#[derive(Default)]
 struct Group {
     open: u32,
     /// Where the element begins, or later: no group between there and here has the `&`.
@@ -2120,6 +2173,54 @@ struct Group {
     end: u32,
     /// It is not an element but a statement.
     statement: bool,
+    /// It is the first one.
+    first: bool,
+    /// Of the tokens of the element before `at`: are they those of an `if`, `match` or `while` in front of its block?
+    condition: bool,
+    /// Has one of them made what follows an operand, the right side of an assignment or what a `break` gives?
+    works: bool,
+}
+impl Group {
+    /// The token at `p`, or the group that begins there, is no more than in front of the `&`. Gives what follows it.
+    /// `start`: that of the text, if there is no other group around this one.
+    fn pass(&mut self, g: &G, p: u32, start: Option<u32>) -> u32 {
+        let t = g.tok(p);
+        let before = if start == Some(p) { k::SEMI } else { g.tok(p - 1) };
+        match t & 63 {
+            k::LP | k::LB | k::LC => {
+                self.condition &= t & 63 != k::LC;
+                return p + (t >> 6) + 1;
+            }
+            k::LT if before == k::PATH => return g.skip_angles(p),
+            k::COMMA | k::SEMI | k::FATARROW | k::COLON => (self.condition, self.works) = (false, false),
+            k::KW if [s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| t == kw(*w)) => self.condition = true,
+            _ if self.condition => {}
+            k::KW => self.works |= t == kw(s::BREAK) || t == kw(s::RETURN),
+            k::BANG => self.works |= before & 63 != k::MACID,
+            k::EQ | k::MINUS => self.works = true,
+            // At the begin of a statement `*` is no operator, nor is `&`.
+            k::AND | k::ANDAND | k::STAR | k::OR | k::OROR if before & 63 == k::RC && start.is_none() => {}
+            k::AND | k::ANDAND | k::STAR => self.works |= crate::spans::ends_operand(before),
+            _ => self.works |= works_on(t) && t != odd::QUEST || (k::MULEQ..=k::OREQ).contains(&t),
+        }
+        p + 1
+    }
+}
+/// Is `t` an operator that makes a new value of the operand in front of it?
+fn works_on(t: u32) -> bool {
+    use k::*;
+    matches!(
+        t & 63,
+        PLUS | MINUS | STAR | SLASH | PCT | AND | OR | XOR | SHL | SHR | EQEQ | NE | LT | GT | LE | GE | ANDAND | OROR
+    ) || t == odd::QUEST
+}
+/// The same for a group that ends before `q`, where a method may follow, too. `whole`: no other group is around it.
+fn works_on_group(g: &G, q: u32, whole: bool) -> bool {
+    let method = g.tok(q) == k::DOT && matches!(g.tok(q + 2) & 63, k::LP | k::PATH);
+    let after_block = g.tok(q - 1) & 63 == k::RC && !whole;
+    // Behind the block of a statement these begin the next one.
+    let begins = after_block && matches!(g.tok(q) & 63, k::MINUS | k::STAR | k::AND | k::ANDAND | k::OR | k::OROR);
+    method || works_on(g.tok(q)) && !begins
 }
 /// Is `p..end` a path that by its name leads to a tuple struct or variant, as `Some`?
 pub(super) fn names_tuple(g: &G, p: u32, end: u32) -> bool {
@@ -2142,6 +2243,11 @@ fn part_with(g: &G, open: u32, mut p: u32, amp: u32) -> Group {
                 }
                 p = end;
             }
+            // `Ok::<_, ()>(..)`
+            k::LT if g.tok(p - 1) == k::PATH => {
+                p = g.skip_angles(p);
+                continue;
+            }
             k::COMMA | k::SEMI | k::FATARROW | k::COLON => at = p + 1,
             _ => {}
         }
@@ -2149,10 +2255,18 @@ fn part_with(g: &G, open: u32, mut p: u32, amp: u32) -> Group {
     }
     let mut end = p;
     while !matches!(g.tok(end) & 63, k::RP | k::RB | k::RC | k::COMMA | k::EOF | k::SEMI) {
-        end += match g.tok(end) & 63 {
-            k::LP | k::LB | k::LC => (g.tok(end) >> 6) + 1,
-            _ => 1,
+        end = match g.tok(end) & 63 {
+            k::LP | k::LB | k::LC => end + (g.tok(end) >> 6) + 1,
+            k::LT if g.tok(end - 1) == k::PATH => g.skip_angles(end),
+            _ => end + 1,
         };
     }
-    Group { open, at, end, statement: g.tok(end) & 63 == k::SEMI }
+    Group {
+        open,
+        at,
+        end,
+        statement: g.tok(end) & 63 == k::SEMI,
+        first: at == open + 1,
+        ..Group::default()
+    }
 }

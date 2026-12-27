@@ -52,6 +52,9 @@ pub struct Graph {
     pub keeps: bool,
     /// The body of an `async` closure: it takes the parameters of that, and borrows the rest.
     pub asy: bool,
+    /// The blocks from which the flow never gets to the end of the body: a call that does not return, a loop without
+    /// `break`.
+    pub lost: Vec<u32>,
     /// What it changes behind a pointer that it captures: whether it may is told in it, not where it stands.
     pub behind: Vec<u32>,
 }
@@ -75,6 +78,7 @@ impl Graph {
     fn anew(mut self) -> Self {
         self.sts.clear();
         self.blocks.clear();
+        self.lost.clear();
         self.edges.clear();
         self.order.clear();
         self.behind.clear();
@@ -778,7 +782,13 @@ impl<'a, 'g> Maker<'a, 'g> {
     fn event(&mut self, i: u32, e: Ev) {
         let (tk, n) = (e.tk, e.node);
         match e.k {
-            K::Use => self.take(tk, n),
+            K::Use => {
+                self.take(tk, n);
+                // Behind an own `Deref` that is a use of what this is called on. The copy is noted, too.
+                if self.notes && self.nodes[n as usize].over && self.nodes[n as usize].way & LIVING != 0 {
+                    self.push(tk, Do::Note, i);
+                }
+            }
             K::Look => self.act(tk, Do::Copy, n),
             K::Test => {
                 if !self.again(n) {
@@ -839,6 +849,9 @@ impl<'a, 'g> Maker<'a, 'g> {
             K::Ends => {
                 let t = self.full(e.ty);
                 if t != NONE && self.fx.valueless(t) {
+                    if !self.w.dead {
+                        self.w.gr.lost.push(self.w.cur);
+                    }
                     self.w.dead = true;
                 }
             }
@@ -1016,6 +1029,9 @@ impl<'a, 'g> Maker<'a, 'g> {
                     return self.gap(tk, "the end of no loop");
                 };
                 self.jump(f.head);
+                if e.x == 0 && !self.w.gr.edges.iter().any(|x| x.1 == f.end) {
+                    self.w.gr.lost.push(f.head);
+                }
                 if e.x != 0 && !f.left && self.w.gr.blocks[f.head as usize].seen {
                     self.edge(f.head, f.end);
                 }

@@ -1,0 +1,53 @@
+warning: struct `Y` is never constructed
+ --> given_by_pub_use.rs:3:34
+  |
+3 | mod a { pub struct X; pub struct Y; pub fn low() {} pub mod in_a { pub fn deep() {} } }
+  |                                  ^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `low` is never used
+ --> given_by_pub_use.rs:3:44
+  |
+3 | mod a { pub struct X; pub struct Y; pub fn low() {} pub mod in_a { pub fn deep() {} } }
+  |                                            ^^^
+
+warning: function `deep` is never used
+ --> given_by_pub_use.rs:3:75
+  |
+3 | mod a { pub struct X; pub struct Y; pub fn low() {} pub mod in_a { pub fn deep() {} } }
+  |                                                                           ^^^^
+
+warning: function `low_e` is never used
+ --> given_by_pub_use.rs:6:48
+  |
+6 | mod e { pub mod f { pub fn low_f() {} } pub fn low_e() {} }
+  |                                                ^^^^^
+
+warning: struct `U` is never constructed
+ --> given_by_pub_use.rs:7:60
+  |
+7 | mod h { pub struct V { pub w: W } pub struct W; pub struct U; impl W { pub fn m(&self) {} } impl U { pub fn n(&self) {} } }
+  |                                                            ^
+
+warning: method `n` is never used
+ --> given_by_pub_use.rs:7:109
+  |
+7 | mod h { pub struct V { pub w: W } pub struct W; pub struct U; impl W { pub fn m(&self) {} } impl U { pub fn n(&self) {} } }
+  |                                                                                                             ^
+
+warning: struct `Lost` is never constructed
+  --> given_by_pub_use.rs:12:97
+   |
+12 | mod x { pub use self::y::{give, Kept}; pub mod y { pub fn give() {} pub struct Kept; pub struct Lost; } pub mod z { pub use super::y...
+   |                                                                                                 ^^^^
+
+warning: function `not_v` is never used
+  --> given_by_pub_use.rs:14:61
+   |
+14 | mod u { pub use self::v::*; mod v { pub fn in_v() {} pub fn not_v() {} } } pub fn w() { u::in_v() }
+   |                                                             ^^^^^
+
+warning: 8 warnings emitted
+
+exit 0
