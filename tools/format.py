@@ -325,11 +325,9 @@ def conditions(line, parts):
 
 def rustfmt(text, name):
     command = ["rustfmt", "--edition", "2021", "--config-path", CONFIG]
-    # The tests choose the toolchain of the Rust that we follow, and so may the machine; that may be without rustfmt.
+    # The tests choose the toolchain of the Rust that we follow, which may be without rustfmt.
     environment = {name: value for name, value in os.environ.items() if name != "RUSTUP_TOOLCHAIN"}
     done = subprocess.run(command, input=text, capture_output=True, text=True, env=environment)
-    if done.returncode != 0 and "is not installed for the toolchain" in done.stderr:
-        done = subprocess.run(command, input=text, capture_output=True, text=True, env={**environment, "RUSTUP_TOOLCHAIN": "stable"})
     if done.returncode != 0:
         raise SystemExit(f"format.py: {name}: rustfmt fails\n{done.stderr[:3000]}")
     return done.stdout
