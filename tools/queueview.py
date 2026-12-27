@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A page to watch the queue of the machine for tests (tools/turn.py): what runs, what waits and why, what is done.
 Runs on that machine, for 127.0.0.1 alone; tools/queueview.sh starts it and opens the way to it. queueview.py [PORT]"""
-import http.server, json, os, re, shutil, sys, time, urllib.parse
+import http.server, json, os, re, shutil, sys, threading, time, urllib.parse
 
 DIR = os.environ.get("DERUST_LOCKS") or os.path.expanduser("~/src/derust/target")
 # As in tools/turn.py: seconds until a timing that waits stops the others, and those that timings have in a row, and until short jobs start all the same.
@@ -9,7 +9,7 @@ DRAIN, ROW, FILL = (int(os.environ.get("QUIET_" + n) or d) for n, d in (("DRAINS
 HOME = os.path.realpath(os.path.expanduser("~/src/derust"))
 SAID = "/scratch/derust/output" if os.path.isdir("/scratch/derust") and not os.environ.get("DERUST_LOCKS") else DIR + "/output"  # as in tools/turn.py
 END = 60000  # bytes of an output that are shown first
-runs_seen = {}  # process -> a run over many programs, for a day after its end
+RUNS = DIR + "/queueview.runs.json"  # runs over many programs, for a day after their end, also when this server starts again
 NAMES = [("engine", r"engine-work|derust-engine"), ("opt", r"o3|opt"), ("optimiser and fuzzers", r"bugs|apps"), ("borrow checker", r"bck.*|borrow.*"),
          ("messages", r"json1.*|upstream"), ("threads", r"threads"), ("idiom", r"idiom"), ("landing and hourly run", r"next.*|builds")]
 
@@ -118,20 +118,43 @@ def logged():
     return started, done
 
 
-def many():
-    """Runs of tools/apps.py over many programs: no jobs themselves, they start one for each. Found by their process, and what they say by where it writes to."""
-    now = time.time()
+def runs_seen():
+    try:
+        return json.loads(read(RUNS) or "{}")
+    except ValueError:
+        return {}
+
+
+def note_runs():
+    """Finds runs of tools/apps.py over many programs: no jobs themselves, they start jobs. They are known by their process, and what they say by where it writes to."""
+    now, runs = time.time(), runs_seen()
+    known = {key: run for key, run in runs.items() if now - run["seen"] < 86400}
     for pid in filter(str.isdigit, os.listdir("/proc")):
         args = read(f"/proc/{pid}/cmdline").split("\0")[:-1]
         at = next((i for i, a in enumerate(args[:3]) if os.path.basename(a) == "apps.py"), 0)
         if at and args[at + 1 : at + 2] == ["run"] and os.path.basename(args[0]).startswith("python3"):
-            file, began = link(f"/proc/{pid}/fd/1"), born(pid)[0]
-            runs_seen.setdefault((pid, round(began / 10)), dict(id="run" + pid, file=file, start=began, folder=link(f"/proc/{pid}/cwd"), command=" ".join(args[at:]), name=given_name(pid)))["seen"] = now
-    found = []
-    for key, run in list(runs_seen.items()):
-        if now - run["seen"] > 86400:
-            del runs_seen[key]
-            continue
+            began, folder = born(pid)[0], link(f"/proc/{pid}/cwd")
+            key = next((k for k, run in known.items() if run["id"] == "run" + pid and abs(run["start"] - began) < 5), f"{pid} {began:.0f}")
+            known.setdefault(key, dict(id="run" + pid, file=link(f"/proc/{pid}/fd/1"), start=began, folder=folder, command=" ".join(args[at:]), name=given_name(pid)))
+            # The same work, however many jobs do it: compiler and mode.
+            compilers = [os.path.realpath(os.path.join(folder, a)) if "/" in a else a for a in args[at + 2 :]]
+            known[key]["work"] = " ".join(a for i, a in enumerate(compilers) if a not in ("-j", "--keep", "--again") and compilers[i - 1] != "-j")
+            known[key]["seen"] = now
+    with noting:
+        with open(RUNS + ".new", "w") as f:
+            json.dump(known, f)
+        os.replace(RUNS + ".new", RUNS)
+    return known
+
+
+noting = threading.Lock()
+
+
+def many():
+    """Those runs that are at work, and those that have ended, as finished jobs."""
+    now, alive, ended = time.time(), [], []
+    runs = sorted(note_runs().values(), key=lambda run: run["start"])
+    for i, run in enumerate(runs):
         text = read(run["file"]) if allowed(run["file"]) else ""
         total = re.search(r"^(\d+) of \d+ to do$", text, re.M)
         lines = [line for line in text[total.end() if total else 0 :].splitlines() if re.match(r"(ok|fails|out) +\S+ +\d|\S+: apps\.py ends", line)]
@@ -140,9 +163,18 @@ def many():
             for what in [line.split()[0] if re.match("ok|fails|out", line) else "not compared", *re.findall(r"engine: (right|wrong|not tried)", line)]:
                 what = "engine " + what if what in ("right", "wrong", "not tried") else what
                 counts[what] = counts.get(what, 0) + 1
-        alive = now - run["seen"] < 5
-        found.append(dict(run, alive=alive, total=int(total[1]) if total else 0, done=len(lines), counts=counts, short=shorten(run["command"]), who=whose(run["name"], run["folder"], run["command"], "")))
-    return sorted(found, key=lambda run: (not run["alive"], -run["start"]))
+        done, of = len(lines), int(total[1]) if total else 0
+        shown = dict(run, total=of, done=done, counts=counts, short=shorten(run["command"]), who=whose(run["name"], run["folder"], run["command"], ""), kind="many programs", cores=0, arrived=run["start"], cpu=0)
+        if now - run["seen"] < 5:
+            alive.append(shown)
+            continue
+        later = next((other for other in runs[i + 1 :] if other["work"] == run["work"]), None)
+        whole = total and done >= of
+        said = [line[3:] for line in text.splitlines()[-3:] if line.startswith("-- ")]  # what somebody wrote who ended it, or the run itself
+        how = f"all {of} done" if whole else ("failed" if "Traceback" in text[-3000:] else "stopped") + f" at {done} of {of}" + "".join(": " + line for line in said)
+        wrote = os.path.getmtime(run["file"]) if os.path.isfile(run["file"]) else 0
+        ended.append(dict(shown, end=max(run["seen"], wrote), code="0" if whole else "stopped", how=how, next=later["id"] if later else ""))
+    return alive, ended
 
 
 def allowed(file):
@@ -155,7 +187,7 @@ def output(name, since, inode):
     if re.fullmatch(r"z?\d+\.\d+", name):
         file = f"{SAID}/{name}.log"
     else:
-        file = next((run["file"] for run in runs_seen.values() if run["id"] == name), "")
+        file = next((run["file"] for run in runs_seen().values() if run["id"] == name), "")
     if not file or not allowed(file) or not os.path.isfile(file):
         return dict(text="", missing=True)
     with open(file, "rb") as f:
@@ -239,6 +271,8 @@ def state():
     done += [dict(record, end=0, code="killed") for record in started.values()]  # kill -9 leaves no second line
     done.sort(key=lambda r: r["end"] or r["start"], reverse=True)
     title, lines = phase(now, running, timings, done)
+    runs, ended = many()
+    done = sorted(done[:40] + ended, key=lambda r: r["end"] or r["start"], reverse=True)
     old = pausing + [w for w in waiting if w["kind"] == "timing alone"]
     if old:  # begun with the turn.sh from before 27 December 2026
         lines[-1:] = ([] if lines[-1:] == [["no benchmark is waiting"]] else lines[-1:]) + [[f"{len(old)} benchmark{'s wait' if len(old) > 1 else ' waits'} by the old rule, which has no 20 minutes"]]
@@ -256,8 +290,8 @@ def state():
         elif running and memory["MemAvailable"] < 12:
             why = "Less than 12 GB of memory are free. Nothing new starts until there are."
     disks = {d: shutil.disk_usage(d).free / 2**30 for d in ("/scratch", "/home") if os.path.isdir(d)}
-    return dict(now=now, host=os.uname().nodename, many=many(), title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, cores=cores, used=used,
-                load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, done=done[:30])
+    return dict(now=now, host=os.uname().nodename, many=runs, title=title, lines=lines, running=running, waiting=timings + waiting + pausing, why=why, cores=cores, used=used,
+                load=os.getloadavg()[0], free=memory["MemAvailable"], memory=memory["MemTotal"], disks=disks, done=done)
 
 
 PAGE = """<!DOCTYPE html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Queue</title><style>
@@ -270,6 +304,7 @@ body { font: 15px/1.45 system-ui, sans-serif; max-width: 1000px; margin: 1.2em a
 dialog { width: min(1100px, 96vw); height: 92vh; max-width: none; max-height: none; box-sizing: border-box; border: 1px solid var(--line); border-radius: 8px; padding: 0 } dialog[open] { display: flex; flex-direction: column } dialog::backdrop { background: #0008 }
 #top { padding: .7em 1em; border-bottom: 1px solid var(--line); overflow-wrap: anywhere } #top button { float: right; font: inherit; margin-left: 1em } #what { max-height: 6em; overflow: auto; font: 12px/1.4 ui-monospace, monospace; color: var(--dim) }
 #text { outline: none; flex: 1; overflow: auto; margin: 0; padding: .7em 1em; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+.time a { font-size: 13px; text-decoration: underline }
 .time { text-align: right; font-variant-numeric: tabular-nums } @media (max-width: 700px) { .job { grid-template-columns: 1fr auto } .job code { grid-column: 1 / 3; grid-row: 2 } }
 </style><div id="host" class="dim">Queue</div><h1 id="title"></h1><div id="lines"></div><div id="machine" class="dim"></div><h2 id="m"></h2><div id="many"></div><h2 id="r"></h2><div id="running"></div><h2 id="w"></h2><div id="why"></div><div id="waiting"></div>
 <h2>Last finished</h2><div id="done"></div>
@@ -286,6 +321,10 @@ function show(id, jobs, times) {
     add(row, "code", j.short).title = j.command + "\\n" + j.folder
     const [big, small, bad] = times(j), t = add(row, "div", big, bad ? "time bad" : "time"); add(t, "small", small)
     row.onclick = () => { if (!String(getSelection())) look(j) }
+    if (j.next) {
+      const to = [...s.many, ...s.done].find(x => x.id == j.next)
+      if (to) add(t, "a", "goes on as " + to.short).onclick = e => { e.stopPropagation(); look(to) }
+    }
     if (id == "many" && j.total) add(add(row, "div", "", "bar"), "i", "").style.width = 100 * j.done / j.total + "%"
   }
 }
@@ -308,11 +347,11 @@ function draw() {
   $("machine").textContent = `${s.used} of ${s.cores} cores in use, load ${s.load.toFixed(1)}, ${s.free.toFixed(0)} of ${s.memory.toFixed(0)} GB memory free, ` + Object.entries(s.disks).map(([d, g]) => `${d} ${g.toFixed(0)} GB free`).join(", ")
   $("r").textContent = `Running (${s.running.length})`; $("w").textContent = `Waiting (${s.waiting.length})`; $("why").textContent = s.why
   $("m").textContent = s.many.length ? "Runs over many programs" : ""
-  show("many", s.many, j => [`${j.done} of ${j.total || "?"}`, (j.alive ? "for " + span(s.now - j.start) + (left(j) && ", " + left(j)) : j.done < j.total ? "has stopped" : "complete") + ", " + Object.entries(j.counts).map(([k, n]) => n + " " + k).join(", "), !j.alive && j.done < j.total])
+  show("many", s.many, j => [`${j.done} of ${j.total || "?"}`, "for " + span(s.now - j.start) + (left(j) && ", " + left(j)) + ", " + Object.entries(j.counts).map(([k, n]) => n + " " + k).join(", ")])
   if (!s.many.length) $("many").textContent = ""
   show("running", s.running, j => ["runs " + span(s.now - j.start), waited(j)])
   show("waiting", s.waiting, j => ["waits " + span(s.now - j.arrived), ""])
-  show("done", s.done, j => [j.end ? "ran " + span(j.end - j.start) : "end not known", (j.code == "killed" ? "killed, " : j.code != "0" ? "exit code " + j.code + ", " : "") + waited(j) + (j.cpu ? ", used " + (j.cpu / Math.max(1, j.end - j.start)).toFixed(1) + " cores" : "") + (j.end ? ", ended " + new Date(j.end * 1000).toTimeString().slice(0, 5) : ""), j.code != "0"])
+  show("done", s.done, j => [j.end ? "ran " + span(j.end - j.start) : "end not known", (j.how ? j.how : j.code == "killed" ? "killed, " : j.code != "0" ? "exit code " + j.code + ", " : "") + (j.how ? "" : waited(j)) + (j.cpu ? ", used " + (j.cpu / Math.max(1, j.end - j.start)).toFixed(1) + " cores" : "") + (j.end ? ", ended " + new Date(j.end * 1000).toTimeString().slice(0, 5) : ""), j.code != "0"])
 }
 // The output of one job. It follows the end, unless one has scrolled up.
 let seen, next, inode, failed
@@ -324,7 +363,7 @@ function look(j) {
 async function follow() {
   const j = seen
   if (!$("one").open || !j) return
-  const now_ = s && [...s.many, ...s.running, ...s.waiting, ...s.done].find(x => x.id == j.id), ended = now_ && (now_.code || now_.alive === false)
+  const now_ = s && [...s.many, ...s.running, ...s.waiting, ...s.done].find(x => x.id == j.id), ended = now_ && now_.code
   try {
     const o = j.id ? await (await fetch(`output?id=${j.id}&since=${next}&inode=${inode}`, { signal: AbortSignal.timeout(8000) })).json() : { missing: true }
     if (j != seen) return
@@ -336,14 +375,14 @@ async function follow() {
       if (t.textContent.length > 2e6) t.textContent = t.textContent.slice(-1e6)
       if (end || o.first) t.scrollTop = t.scrollHeight
       next = o.next; inode = o.inode
-      $("how").textContent = (ended ? "has ended" + (now_.code && now_.code != "0" ? ", exit code " + now_.code : "") : "runs") + (t.textContent ? "" : ", has said nothing yet")
+      $("how").textContent = (ended ? "has ended" + (now_.how ? ": " + now_.how : now_.code != "0" ? ", exit code " + now_.code : "") : "runs") + (t.textContent ? "" : ", has said nothing yet")
     }
   } catch (e) { $("how").textContent = "no answer" }
   clearTimeout(failed); failed = setTimeout(follow, ended ? 5000 : 1000)
 }
 $("one").onclose = () => history.replaceState(null, "", " ")
 $("one").onclick = e => { if (e.target == $("one")) $("one").close() }
-const left = j => j.alive && j.done && j.done < j.total ? "about " + span((s.now - j.start) / j.done * (j.total - j.done)) + " more (a guess)" : ""
+const left = j => j.done && j.done < j.total ? "about " + span((s.now - j.start) / j.done * (j.total - j.done)) + " more (a guess)" : ""
 async function tick() {
   try { s = await (await fetch("state", { signal: AbortSignal.timeout(8000) })).json(); got = performance.now(); if (location.hash && !$("one").open) { const j = [...s.many, ...s.running, ...s.waiting, ...s.done].find(x => x.id && "#" + x.id == location.hash); if (j) look(j) } if (!String(getSelection())) draw() }
   catch (e) { s = null; $("title").textContent = "No connection"; $("lines").textContent = ""; $("machine").textContent = "No answer. Is the tunnel open? tools/queueview.sh opens it again." }
@@ -351,6 +390,16 @@ async function tick() {
 }
 tick()
 </script></html>"""
+
+
+def watch():
+    """Also runs that begin and end while nobody looks at the page are noticed."""
+    while True:
+        try:
+            note_runs()
+        except OSError:
+            pass
+        time.sleep(60)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -378,4 +427,5 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=watch, daemon=True).start()
     http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1]) if len(sys.argv) > 1 else 8123), Handler).serve_forever()
