@@ -3017,6 +3017,9 @@ impl<'g> Fx<'g> {
                         self.err("`for<...>` may only modify trait bounds, not lifetime bounds");
                     }
                     self.life();
+                    if self.trees.on {
+                        self.trees.lasts();
+                    }
                     if self.marking {
                         self.slot_bound();
                     }
@@ -3652,7 +3655,7 @@ impl<'g> Fx<'g> {
                 let r = self.proj(it, a, tk);
                 self.slo.projected = Some((it, a));
                 if self.trees.wanted {
-                    self.trees.is(said::Of::Item(it));
+                    self.trees.is(said::Of::Item { it, args: a });
                 }
                 self.nominal_ty = false;
                 r
@@ -16917,7 +16920,7 @@ impl<'g> Fx<'g> {
         let r = self.proj(di(e) as u32, a, tk);
         self.trees.on = saying;
         if saying {
-            self.trees.is(said::Of::Item(di(e) as u32));
+            self.trees.is(said::Of::Item { it: di(e) as u32, args: a });
         }
         self.slo.projected = Some((di(e) as u32, a));
         // A bound may have been read on the way.

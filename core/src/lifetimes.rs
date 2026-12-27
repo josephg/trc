@@ -1814,7 +1814,7 @@ impl Fx<'_> {
     /// What the associated type `it` is for a trait with these arguments, of which each has a list as in `Pat::l`.
     /// `lent` and `more`: the lifetimes and the types of the item itself.
     #[allow(clippy::too_many_arguments)]
-    fn by_impl(
+    pub(super) fn by_impl(
         &mut self,
         it: u32,
         types: &[Ty],
@@ -2527,6 +2527,12 @@ impl Fx<'_> {
         }
         r
     }
+    /// What `f` gives, where `tys` are the open types that are there already; and these, with those that came.
+    pub(super) fn with_types<R>(&mut self, tys: Vec<Ty>, f: impl FnOnce(&mut Self) -> R) -> (R, Vec<Ty>) {
+        self.slo.rec.as_mut().unwrap().tys = tys;
+        let r = f(self);
+        (r, std::mem::take(&mut self.slo.rec.as_mut().unwrap().tys))
+    }
     /// What the bounds of the impl say, for the signature `r` of a fn in it. It was read for another one.
     fn bounds_of_part(&mut self, r: &mut Sig) {
         let (whose, lasting, items) = self.with_part(|p, own| {
@@ -3155,7 +3161,7 @@ impl Fx<'_> {
         }
     }
     /// The lifetimes of the references in the type `t` of `self` that lead to something with the type `me` in it.
-    fn refs_to_self(&self, t: Ty, l: &[u32], me: Ty, out: &mut Vec<u32>) {
+    pub(super) fn refs_to_self(&self, t: Ty, l: &[u32], me: Ty, out: &mut Vec<u32>) {
         let o = self.opened(t);
         if o.open {
             return;

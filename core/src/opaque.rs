@@ -44,6 +44,10 @@ impl Fx<'_> {
     pub(super) fn impl_ty(&mut self, start: u32) -> Ty {
         if self.trees.on {
             self.trees.is(said::Of::Hidden);
+            if self.trees.alone {
+                self.p = self.g.skip_ty(start);
+                return t::UNIT;
+            }
         }
         if self.slo.rec.is_some() {
             return self.impl_known(start);

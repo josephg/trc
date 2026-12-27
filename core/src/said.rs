@@ -28,6 +28,8 @@ pub enum Node {
         nodes: u32,
     },
     Life(Life),
+    /// `+ 'a` of an object.
+    Lasts(Life),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Of {
@@ -37,8 +39,11 @@ pub enum Of {
     /// That number of the parameters of an alias.
     Param(u32),
     Alias(u32),
-    /// An associated type, by its number.
-    Item(u32),
+    /// An associated type, and what its trait is given, as in `Tk::Proj`.
+    Item {
+        it: u32,
+        args: Ty,
+    },
     Object,
     Pointer,
     Hidden,
@@ -51,6 +56,8 @@ pub struct Writer {
     pub wanted: bool,
     /// Does a parameter have a node, as in an alias?
     pub params: bool,
+    /// Only the trees are read: the types are known.
+    pub alone: bool,
     pub nodes: Vec<Node>,
     /// Does the type that is read have a node that says something? And what it is.
     lively: bool,
@@ -58,12 +65,20 @@ pub struct Writer {
 }
 impl Writer {
     pub fn writing(params: bool) -> Self {
-        Writer { on: true, wanted: true, params, ..Default::default() }
+        Writer { on: true, wanted: true, params, alone: true, ..Default::default() }
     }
     #[inline]
     pub fn life(&mut self, x: Life) {
         self.nodes.push(Node::Life(x));
         self.lively = true;
+    }
+    /// The lifetime that was read last is that of the object.
+    pub fn lasts(&mut self) {
+        if let Some(x @ Node::Life(_)) = self.nodes.last_mut() {
+            if let Node::Life(life) = *x {
+                *x = Node::Lasts(life);
+            }
+        }
     }
     #[inline]
     pub fn is(&mut self, of: Of) {
