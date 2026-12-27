@@ -495,7 +495,7 @@ impl Maker<'_, '_> {
             if ty == Ty::NONE {
                 continue;
             }
-            let mut l = self.said(p, ty).or_else(|| self.said_by_items(s, p, ty));
+            let mut l = self.said_or_looked_up(s, p, ty);
             if l.is_none() && self.names_hidden(i) {
                 // `type A = impl Tr` in the fn that defines it.
                 l = Some(self.new_lives(s, ty));
@@ -550,6 +550,14 @@ impl Maker<'_, '_> {
     fn stay(&self, p: &Pat, ty: Ty) -> bool {
         p.tys.iter().all(|t| self.g.opened(*t).n == 0 || type_in(self.g, ty, *t))
     }
+    /// `said`, or what is found where it says nothing: of `C::Result` the bound `C: Tr<Self::Item>` may say more.
+    fn said_or_looked_up(&mut self, s: &mut Lives, p: &Pat, ty: Ty) -> Option<Full> {
+        let said = self.said(p, ty);
+        if said.as_ref().is_some_and(|x| !x.l.contains(&UNKNOWN)) {
+            return said;
+        }
+        self.said_by_items(s, p, ty).or(said)
+    }
     /// The same where associated types with lifetimes are known here: `ty` is `(A::Of<'a>, B::Of<'a>)`, and `p` says
     /// `Self::Of<'a>`.
     fn said_by_items(&mut self, s: &mut Lives, p: &Pat, ty: Ty) -> Option<Full> {
@@ -558,17 +566,25 @@ impl Maker<'_, '_> {
         }
         // All stand for themselves.
         const MOST: u32 = 64;
-        let of = p.of.iter().flat_map(|x| x.args.iter().flat_map(|p| &p.l).chain(&x.lifes));
-        let last = p.l.iter().chain(of).filter_map(|x| match slot(*x) {
+        let last = p.l.iter().filter_map(|x| match slot(*x) {
             Slot::Region(x) if x < BOUND => Some(x),
             _ => None,
         });
-        let own: Vec<u32> = (1..=last.max().unwrap_or(0)).collect();
+        // A bound may name one that the text does not.
+        let of_fn = s.sig.as_ref().map_or(0, |x| x.n);
+        let own: Vec<u32> = (1..=last.max().unwrap_or(0).max(of_fn)).collect();
         let args: Vec<Ty> = (0..MOST).map(|i| Ty::param(i)).collect();
         let lost = s.lost.len();
+        // It is the signature of the fn itself: what that asks holds.
+        let around = std::mem::replace(&mut self.given, s.sig.clone());
         let l = self.put_in(s, p, &own, &[&[][..]; MOST as usize], &args);
+        self.given = around;
         s.lost.truncate(lost);
-        let l = l.filter(|l| l.len() as u32 == self.slots(ty) && !l.contains(&UNKNOWN))?;
+        let l = l.filter(|l| !l.contains(&UNKNOWN))?;
+        // The list is that of what is known of the type: `C::Result` with a `C: Tr<Self::Item>` in an impl that says
+        // what `Item` is.
+        let mut known = std::iter::once(ty).chain(self.known_as(ty, &args));
+        let ty = known.find(|t| l.len() as u32 == self.slots(*t))?;
         Some(Full { ty, l: l.into() })
     }
     /// The same where an associated type was read as one that is not known, `Self::Error` of a `Self` with lifetimes,
@@ -765,12 +781,17 @@ impl Maker<'_, '_> {
             // `Option<&Self::Out>` is an `Option<&T>` here.
             let known = *s.result.get_or_insert_with(|| self.fx.nz(ret));
             let b = match self.said(&sig.ret, ret) {
-                Some(b) if b.l.len() as u32 == self.slots(known) && self.stay(&sig.ret, known) => {
+                Some(b)
+                    if b.l.len() as u32 == self.slots(known)
+                        && self.stay(&sig.ret, known)
+                        && (sig.ret.tys.is_empty() || !b.l.contains(&UNKNOWN)) =>
+                {
                     Some(Full { ty: known, ..b })
                 }
                 b => {
                     let known = self
                         .said_of_items(&sig.ret, known)
+                        .filter(|x| !x.l.contains(&UNKNOWN))
                         .or_else(|| self.said_by_items(s, &sig.ret, known));
                     known.or(b)
                 }
@@ -1108,7 +1129,7 @@ impl Maker<'_, '_> {
         self.item_of(s, it, ask, &[of])
     }
     fn said_or_known(&mut self, s: &mut Lives, p: &Pat, ty: Ty) -> Option<Full> {
-        self.said(p, ty).or_else(|| self.said_by_items(s, p, ty))
+        self.said_or_looked_up(s, p, ty)
     }
     /// The associated type `it` of `of[0]`, for the bound `ask`.
     fn item_of(&mut self, s: &mut Lives, it: ATyId, ask: &Ask, of: &[Full]) -> Option<Full> {
@@ -1617,20 +1638,18 @@ impl Maker<'_, '_> {
                     let n = self.g.opened(t).n as usize;
                     let gat: Option<Vec<u32>> = p.l.get(at..at + n)?.iter().map(|x| region(*x)).collect();
                     at += n;
-                    l.extend(self.projected(s, t, &gat?, p.of.iter().find(|x| x.ty == t), own, parts, args)?);
+                    l.extend(self.projected(s, t, &gat?, own, parts, args)?);
                 }
             }
         }
         Some(l)
     }
-    /// The slots of the associated type `t` of an item, for these arguments. `gat`: its own lifetimes. `of`: what is
-    /// written of it.
+    /// The slots of the associated type `t` of an item, for these arguments. `gat`: those that it has there.
     fn projected(
         &mut self,
         s: &mut Lives,
         t: Ty,
         gat: &[u32],
-        of_it: Option<&Of>,
         own: &[u32],
         parts: &[&[u32]],
         args: &[Ty],
@@ -1670,8 +1689,8 @@ impl Maker<'_, '_> {
         let g = self.g;
         let same = |x: &Ask| x.who == of[0] && x.tr == tr && given_these(g, x, &of[1..]);
         let mut ask = sig.as_ref().and_then(|c| c.asks.iter().find(|x| same(x))).cloned();
-        // `Self::Item` in `trait Sub<'a>: Tr<'a>`.
-        if ask.is_none() && !self.g.lifes_of(self.g.traits[tr].lt).is_empty() {
+        // `Self::Item` in `trait Sub<'a>: Tr<'a>`, `C::Result` with `C: Sub<&'a u8>`.
+        if ask.is_none() && (self.g.trait_life_count(it) != 0 || of.len() > 1) {
             ask = sig
                 .iter()
                 .flat_map(|c| &c.asks)
@@ -1697,11 +1716,9 @@ impl Maker<'_, '_> {
             any.push((x, s.fresh()));
             any.last().unwrap().1
         };
-        let mut lifes: Vec<u32> = of_it
-            .map(|x| &x.lifes)
-            .filter(|l| !l.is_empty())
-            .or(ask.as_ref().map(|a| &a.lifes))
-            .map_or(vec![], |l| l.iter().map(region).map(|x| one(s, x)).collect());
+        let mut lifes: Vec<u32> = ask
+            .as_ref()
+            .map_or(vec![], |a| a.lifes.iter().map(region).map(|x| one(s, x)).collect());
         // What the slots say of them, if nothing else does.
         lifes.resize(self.g.trait_life_count(it) as usize, UNKNOWN);
         let slots = gat.get(self.g.own_life_count(it) as usize..).unwrap_or(&[]);
@@ -1723,26 +1740,22 @@ impl Maker<'_, '_> {
             s.lost.remove(at);
             return Some(l);
         }
-        // What the text says of `&'a T` in `<&'a T as Tr>::Item<'b>` stands behind its own lifetimes.
+        // Behind these stand the lifetimes in each type that the trait and the item are given. What is not known there
+        // the bound says.
         let around = self.g.own_life_count(it) + self.g.trait_life_count(it);
-        let caught = gat.get(around as usize..).unwrap_or(&[]);
-        let mut caught = caught.iter().filter(|_| of_it.is_none()).copied();
+        let mut behind = gat.get(around as usize..).unwrap_or(&[]);
         for (i, t) in of.into_iter().chain(more).enumerate() {
-            let mut p = Pat::default();
-            if let Some(x) = of_it.and_then(|x| x.args.get(i)) {
-                p = x.clone();
-            } else {
-                match ask.as_ref().and_then(|a| a.args.get(i.wrapping_sub(1))) {
-                    Some(x) if !x.l.iter().any(|x| *x > BOUND && x & PARAM == 0) => p = x.clone(),
-                    _ => self.fx.unknown(t, &mut p.l, &mut p.tys),
-                }
-            }
-            let (Some(ty), Some(mut x)) = (self.known_as(t, args), self.put_in(s, &p, own, parts, args)) else {
+            let (p, with) = self.fx.in_slots(t, &mut behind, own);
+            let Some(ty) = self.known_as(t, args) else { return none };
+            // The bound first: to look up `Self::Item` without its lifetimes would be undecided.
+            let said = ask.as_ref().filter(|_| with[own.len()..].contains(&UNKNOWN));
+            let said = said.and_then(|a| a.args.get(i.wrapping_sub(1)));
+            let said = said.filter(|p| !p.l.iter().any(|x| *x > BOUND && x & PARAM == 0));
+            let said = said.cloned().and_then(|p| self.put_in(s, &p, own, parts, args));
+            let said = said.filter(|l| l.len() == self.slots(ty) as usize);
+            let Some(x) = said.or_else(|| self.put_in(s, &p, &with, parts, args)) else {
                 return none;
             };
-            for x in x.iter_mut().filter(|x| **x == UNKNOWN) {
-                *x = caught.next().unwrap_or(UNKNOWN);
-            }
             l.push(Full { ty, l: x.into_iter().map(|x| one(s, x)).collect() });
         }
         // It is still not known what it is. An impl may say that `<&&T as Tr>::Of` is `<&T as Tr>::Of`.
@@ -4348,8 +4361,13 @@ impl Maker<'_, '_> {
     ) {
         let g = self.g;
         let whole = |me: &mut Self, s: &mut Lives, t: Ty| {
-            let mut p = Pat { of: sig.of.clone(), ..Default::default() };
+            let mut p = Pat::default();
             me.fx.unknown(t, &mut p.l, &mut p.tys);
+            // `where Rest<'a, T>: Tr` says which lifetimes it has.
+            let open = p.l.iter().filter(|x| **x == UNKNOWN).count();
+            if let Some(a) = sig.whole.iter().find(|a| a.who == t && a.own.len() == open) {
+                p.l.iter_mut().filter(|x| **x == UNKNOWN).zip(&a.own).for_each(|(x, y)| *x = *y);
+            }
             me.asked(s, &p, t, own, parts, args)
         };
         if b.tr.is_trait() {
@@ -5171,7 +5189,6 @@ impl Maker<'_, '_> {
                     })
                     .collect(),
                 tys: p.tys.clone(),
-                of: p.of.clone(),
             };
             if one[0] == UNKNOWN && p.l.contains(&1) {
                 s.lose([f.ty, t]);
@@ -5729,7 +5746,7 @@ impl Maker<'_, '_> {
             }
             // `<T as Id>::This` is `T` by the impl for any `T`, but an `impl Id<This = &'a u8>` says itself what it is.
             if mods(t) == 0 && matches!(self.g.tys[t], Tk::Proj(..)) {
-                let l = self.projected(s, t, &[], None, own, parts, args)?;
+                let l = self.projected(s, t, &[], own, parts, args)?;
                 return Some(Full { ty, l: l.into() });
             }
             s.lose([t, ty]);

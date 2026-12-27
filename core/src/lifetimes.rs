@@ -18,32 +18,11 @@ pub const PERHAPS: u32 = 1 << 29;
 pub const PARAM: u32 = 1 << 31;
 pub const PROJ: u32 = 3 << 30;
 
-/// The lifetimes of a type in terms of the lifetimes and types that an item has as parameters. `of`: what is said of
-/// projections in `tys`, as these have no slots for it.
+/// The lifetimes of a type in terms of the lifetimes and types that an item has as parameters.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Pat {
     pub l: Vec<u32>,
     pub tys: Vec<Ty>,
-    pub of: Vec<Of>,
-}
-/// The projection `ty` is written `<Q as Tr<'a, X>>::Item`: the lifetimes that the trait has there, and what is said of
-/// `Q` and `X`.
-#[derive(Clone, PartialEq, Debug)]
-pub struct Of {
-    pub ty: Ty,
-    pub lifes: Vec<u32>,
-    pub args: Vec<Pat>,
-}
-impl Of {
-    /// Two that differ for one type cannot be told apart later.
-    fn forget(&mut self) {
-        self.lifes.fill(UNKNOWN);
-        for x in self.args.iter_mut().flat_map(|p| &mut p.l) {
-            if matches!(slot(*x), Slot::Region(_)) {
-                *x = UNKNOWN;
-            }
-        }
-    }
 }
 /// Puts `p` behind `l`, a list with the types `tys`.
 pub(super) fn put_behind(l: &mut Vec<u32>, tys: &mut Vec<Ty>, p: &Pat) {
@@ -53,7 +32,7 @@ pub(super) fn put_behind(l: &mut Vec<u32>, tys: &mut Vec<Ty>, p: &Pat) {
 }
 /// The list `l`, which is about the types `tys` with what `of` says of them, by itself: two that say the same are
 /// equal.
-pub(super) fn alone(mut l: Vec<u32>, of_types: &[Ty], of: &[Of]) -> Pat {
+pub(super) fn alone(mut l: Vec<u32>, of_types: &[Ty]) -> Pat {
     let mut tys = vec![];
     for x in &mut l {
         let Slot::Proj(i) = slot(*x) else { continue };
@@ -64,31 +43,24 @@ pub(super) fn alone(mut l: Vec<u32>, of_types: &[Ty], of: &[Of]) -> Pat {
         });
         *x = PROJ | i as u32;
     }
-    let of = of.iter().filter(|x| tys.contains(&x.ty)).cloned().collect();
-    Pat { l, tys, of }
-}
-pub(super) fn say_of(l: &mut Vec<Of>, x: Of) {
-    match l.iter_mut().find(|y| y.ty == x.ty) {
-        Some(y) => {
-            if *y != x {
-                y.forget();
-            }
-        }
-        None => l.push(x),
-    }
+    Pat { l, tys }
 }
 impl Pat {
+    /// Each associated type in it that stays: where its slots begin, behind that place, and which type it is.
+    fn items(&self) -> impl Iterator<Item = (&Pat, usize, u32)> {
+        self.l.iter().enumerate().filter_map(move |(i, x)| match slot(*x) {
+            Slot::Proj(j) => Some((self, i, j)),
+            _ => None,
+        })
+    }
     /// Puts `p` behind it, with what that says of its types.
     pub(super) fn add(&mut self, p: &Pat) {
         put_behind(&mut self.l, &mut self.tys, p);
-        for x in &p.of {
-            say_of(&mut self.of, x.clone());
-        }
     }
 }
 /// `p` with `l` for its parameters from number `first` on.
 fn with_params(p: &Pat, first: u32, l: &[Pat]) -> Pat {
-    let mut r = Pat { l: vec![], tys: p.tys.clone(), of: p.of.clone() };
+    let mut r = Pat { l: vec![], tys: p.tys.clone() };
     for x in &p.l {
         let is = match slot(*x) {
             Slot::Param(i) => i.checked_sub(first).and_then(|i| l.get(i as usize)),
@@ -97,7 +69,6 @@ fn with_params(p: &Pat, first: u32, l: &[Pat]) -> Pat {
         match is {
             Some(is) => {
                 put_behind(&mut r.l, &mut r.tys, is);
-                r.of.extend(is.of.iter().filter(|x| !p.of.iter().any(|y| y.ty == x.ty)).cloned());
             }
             None => r.l.push(*x),
         }
@@ -153,8 +124,6 @@ pub struct Sig {
     pub out: Option<Pat>,
     /// Of the `impl Trait` in its result.
     pub hides: Option<Hides>,
-    /// What the text says of projections, wherever that is: `where Rest<'a, T>: Tr`.
-    pub of: Vec<Of>,
     /// `T::Item<'a>: 'b`: the type, its lifetimes, and `'b`.
     pub lasting: Vec<(Ty, Vec<u32>, u32)>,
 }
@@ -283,7 +252,6 @@ enum ObjectLasts {
 pub struct Record {
     /// As in `Pat`, see `with_types`.
     tys: Vec<Ty>,
-    of: Vec<Of>,
     /// The impl that it is in.
     pub(super) item: Option<usize>,
     /// Associated types of the impl itself, which stay as they are in signatures with type parameters, and what they
@@ -415,7 +383,6 @@ impl Fx<'_> {
         let mut l = vec![];
         let c = self.slo.rec.as_mut().unwrap();
         put_behind(&mut l, &mut c.tys, p);
-        p.of.iter().for_each(|x| say_of(&mut c.of, x.clone()));
         l
     }
     /// Behind the `=` of parameter `i` in the list at `gt`.
@@ -619,6 +586,19 @@ impl Fx<'_> {
             self.unknown(t, l, tys);
         }
     }
+    /// The type `t` in the slots of an associated type, where the first of `slots` are its lifetimes: these are taken
+    /// from there and get numbers behind the lifetimes `own`, to which they are added. So an associated type in `t`
+    /// has them already when it is looked up.
+    pub(super) fn in_slots(&self, t: Ty, slots: &mut &[u32], own: &[u32]) -> (Pat, Vec<u32>) {
+        let mut p = Pat::default();
+        self.unknown(t, &mut p.l, &mut p.tys);
+        let mut own = own.to_vec();
+        for x in p.l.iter_mut().filter(|x| **x == UNKNOWN) {
+            own.push(slots.split_off_first().copied().unwrap_or(UNKNOWN));
+            *x = own.len() as u32;
+        }
+        (p, own)
+    }
     /// Which impl it is may be up to the bounds here.
     pub(super) fn assume_own(&mut self) {
         if self.env.is_empty() && self.kb.1 != 0 {
@@ -730,10 +710,7 @@ impl Fx<'_> {
         // Those of `type Of<'a>` stand behind those of the impl.
         let of_impl = own.len() as u32;
         own.extend(lent);
-        let args =
-            p.of.iter_mut()
-                .flat_map(|o| o.lifes.iter_mut().chain(o.args.iter_mut().flat_map(|a| &mut a.l)));
-        for x in p.l.iter_mut().chain(args) {
+        for x in &mut p.l {
             if (1..=lent.len() as u32).contains(&x.wrapping_sub(BOUND)) {
                 *x = of_impl + (*x - BOUND);
             }
@@ -932,35 +909,21 @@ impl Fx<'_> {
                         self.unknown(now, &mut q.l, &mut q.tys);
                         r.extend(self.said_here(&q));
                     }
-                    let said = p.of.iter().find(|x| x.ty == p.tys[i as usize]);
                     let (a, more) = self.item_args(it, a);
                     let of_trait = g.trargs(g.trait_of(it), &a).to_vec();
                     let n = of_trait.len();
-                    let (mut types, mut pats) = (vec![], vec![]);
-                    for (i, t) in of_trait.into_iter().chain(more).enumerate() {
-                        let mut q = Pat::default();
-                        match said.and_then(|x| x.args.get(i)) {
-                            Some(x) => q = x.clone(),
-                            None => self.unknown(t, &mut q.l, &mut q.tys),
-                        }
-                        pats.push(self.put_types(&q, own, parts, params, depth + 1)?);
-                        types.push(self.nz(g.subst(t, params)));
-                    }
-                    // The lifetimes of its trait: what is written of them, else what the slots say.
-                    let mut lifes: Vec<u32> = said.map_or(Some(vec![]), |x| x.lifes.iter().map(life).collect())?;
-                    lifes.resize(g.trait_life_count(it) as usize, UNKNOWN);
-                    for (x, y) in lifes.iter_mut().zip(around).filter(|(x, _)| **x == UNKNOWN) {
-                        *x = *y;
-                    }
                     if stays {
-                        // `<Ph<&'a T> as Tr>::Item`: a body may know which impl it is.
-                        let same = matches!(g.tys[now.base()], Tk::Proj(x, _) if mods(now) == 0 && x == it);
-                        if same && pats.iter().flatten().any(|x| matches!(slot(*x), Slot::Region(_))) {
-                            let c = self.slo.rec.as_mut().unwrap();
-                            let args = pats.into_iter().map(|l| alone(l, &c.tys, &c.of)).collect();
-                            say_of(&mut c.of, Of { ty: now, lifes, args });
-                        }
                         continue;
+                    }
+                    // Its slots: those of its trait, and those in each type that this is given.
+                    let (lifes, mut around) = around.split_at((g.trait_life_count(it) as usize).min(around.len()));
+                    let mut lifes = lifes.to_vec();
+                    lifes.resize(g.trait_life_count(it) as usize, UNKNOWN);
+                    let (mut types, mut pats) = (vec![], vec![]);
+                    for t in of_trait.into_iter().chain(more) {
+                        let (q, own) = self.in_slots(t, &mut around, own);
+                        pats.push(self.put_types(&q, &own, parts, params, depth + 1)?);
+                        types.push(self.nz(g.subst(t, params)));
                     }
                     // `<T::S as Us<T>>::Am<'n>`: its own lifetimes, those of the trait, and those in the types.
                     let o = self.g.opened(now);
@@ -1219,10 +1182,10 @@ impl Fx<'_> {
     /// put to them.
     pub(super) fn with_types<R>(&mut self, p: &mut Pat, f: impl FnOnce(&mut Self) -> R) -> R {
         let c = self.slo.rec.as_mut().unwrap();
-        (c.tys, c.of) = (std::mem::take(&mut p.tys), std::mem::take(&mut p.of));
+        c.tys = std::mem::take(&mut p.tys);
         let r = f(self);
         let c = self.slo.rec.as_mut().unwrap();
-        (p.tys, p.of) = (std::mem::take(&mut c.tys), std::mem::take(&mut c.of));
+        p.tys = std::mem::take(&mut c.tys);
         r
     }
     /// What follows from all that is written in the signature `r` of `fun`, whose own list is at `list` and its `where`
@@ -2035,7 +1998,7 @@ impl Fx<'_> {
         if r.l.len() != a.nf as usize {
             return None;
         }
-        if r.l.iter().any(|p| !p.of.is_empty()) {
+        if r.l.iter().any(|p| !p.tys.is_empty()) {
             self.asked_by_traits(&mut r);
         }
         r.items = self.slo.rec.as_ref().unwrap().items.clone();
@@ -2067,65 +2030,39 @@ impl Fx<'_> {
     fn asked_by_traits(&mut self, r: &mut Fields) {
         let g = self.g;
         let (mut outlives, mut types) = (vec![], vec![]);
-        for of in r.l.iter().flat_map(|p| &p.of) {
-            let Tk::Proj(it, _) = g.tys[of.ty.base()] else {
+        for (p, i, j) in r.l.iter().flat_map(|p| p.items()) {
+            let t = p.tys[j as usize];
+            let Tk::Proj(it, a) = g.tys[t.base()] else {
                 continue;
             };
             let known = |x: u32| matches!(slot(x), Slot::Region(x) if x < BOUND);
+            let from = i + 1 + g.own_life_count(it) as usize;
+            let (of_trait, _) = self.item_args(it, a);
+            let types_of = g.trargs(g.trait_of(it), &of_trait).to_vec();
             for (t, x) in self.lasting_params(g.trait_of(it)).into_iter().filter(|x| x.1 < BOUND) {
                 let to = if x == STATIC {
-                    Some(&STATIC)
+                    STATIC
                 } else {
-                    of.lifes.get(x as usize - 1)
+                    p.l.get(from + x as usize - 1).copied().unwrap_or(UNKNOWN)
                 };
-                let (Some(&to), Some(p)) = (to.filter(|x| known(**x)), of.args.get(t.param_number() as usize)) else {
+                let Some(number) = t.param_row().filter(|i| known(to) && (*i as usize) < types_of.len()) else {
                     continue;
                 };
-                for x in &p.l {
-                    match slot(*x) {
-                        Slot::Param(i) => types.push((Ty::param(i), to)),
-                        Slot::Region(x) if x != STATIC && x < BOUND => outlives.push((x, to)),
-                        _ => {}
-                    }
-                }
+                let (before, rest) = types_of.split_at(number as usize);
+                let slots = |l: &[Ty]| l.iter().map(|t| self.life_slots(*t) as usize).sum::<usize>();
+                let at = from + g.trait_life_count(it) as usize + slots(before);
+                let lifes = p.l.get(at..at + slots(&rest[..1])).unwrap_or(&[]);
+                outlives.extend(lifes.iter().filter(|x| known(**x) && **x != STATIC).map(|x| (*x, to)));
+                let mut q = Pat::default();
+                self.unknown(rest[0], &mut q.l, &mut q.tys);
+                types.extend(q.l.iter().filter_map(|x| match slot(*x) {
+                    Slot::Param(i) => Some((Ty::param(i), to)),
+                    _ => None,
+                }));
             }
         }
         r.outlives.extend(outlives);
         r.types.extend(types);
-    }
-    /// `p` with what these bounds say of the associated types in it, of which the text says nothing else.
-    pub(super) fn said_by_bounds(&mut self, mut p: Pat, asks: &[Ask]) -> Pat {
-        let g = self.g;
-        for t in p.tys.clone() {
-            let (0, Tk::Proj(it, a)) = (mods(t), g.tys[t.base()]) else {
-                continue;
-            };
-            if g.atys[it].np != 0 || g.is_hidden(it) || p.of.iter().any(|x| x.ty == t) {
-                continue;
-            }
-            let tr = g.trait_of(it);
-            let types = g.trargs(tr, &a).to_vec();
-            let says = |fx: &mut Self, a: &Ask| match a.tr == tr {
-                true => Some(a.clone()).filter(|a| super::regions::given_these(g, a, &types[1..])),
-                false => fx.above_with(a, tr, Some(&types[1..]), 0),
-            };
-            let Some(ask) = asks.iter().filter(|a| a.who == types[0]).find_map(|a| says(self, a)) else {
-                continue;
-            };
-            // With a `for<'x>` it is any.
-            if ask
-                .lifes
-                .iter()
-                .chain(ask.args.iter().flat_map(|p| &p.l))
-                .any(|x| matches!(slot(*x), Slot::Region(BOUND..)))
-            {
-                continue;
-            }
-            let mut me = Pat::default();
-            self.unknown(types[0], &mut me.l, &mut me.tys);
-            p.of.push(Of { ty: t, lifes: ask.lifes, args: std::iter::once(me).chain(ask.args).collect() });
-        }
-        p
     }
     /// Goes over the fields of `id`, of an enum those of each variant: `f` reads the type at the cursor.
     pub(super) fn each_field(&mut self, id: AdtId, f: &mut dyn FnMut(&mut Self)) -> Option<()> {
