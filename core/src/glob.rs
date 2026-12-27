@@ -281,6 +281,20 @@ pub enum AliasIs {
 crate::zeroed_by! {
     AliasIs = AliasIs::Unread;
 }
+/// May values of a struct or enum travel as one of its fields, and why? See `G::inner`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Thin {
+    No,
+    /// `repr(transparent)`
+    Transparent,
+    /// An enum like `Option`: one variant may have a value that is never null, the other nothing.
+    LikeOption,
+    Box,
+}
+crate::zeroed_by! {
+    Thin = Thin::No;
+}
 /// How the fields of a struct, a union or a variant are written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -323,9 +337,9 @@ pub struct Adt {
     pub fields: u32,
     pub nfields: u32,
     pub kind: Form,
-    pub thin: u8, // may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner`
+    pub thin: Thin,
     pub state: FieldsAre,
-    pub lang: u8,   // index in `LANGS` + 1
+    pub lang: LangBits,
     pub der: u8,    // per `DERIVES`
     pub derive: u8, // bit per builtin trait: derived; from `HAND` on: implemented by hand
     pub repr: u32,  // see `attr::repr`
@@ -364,9 +378,9 @@ impl Adt {
             fields: 0,
             nfields: 0,
             kind: Form::Unit,
-            thin: 0,
+            thin: Thin::No,
             state: FieldsAre::Unread,
-            lang: 0,
+            lang: LangBits::NONE,
             der: 0,
             derive: 0,
             repr: 0,
@@ -393,7 +407,7 @@ impl Adt {
     }
     #[inline(always)]
     pub fn is(&self, lang: La) -> bool {
-        self.lang == lang as u8 + 1
+        self.lang.is(lang)
     }
 }
 /// What `G::note_life` is told about, each with the table that the number is of.
@@ -548,7 +562,7 @@ impl Func {
 /// supertraits, then others.
 #[derive(Clone, Copy)]
 pub struct Trait {
-    pub lang: u8,
+    pub lang: LangBits,
     pub name: u32,
     pub module: u32,
     pub gt: u32,
@@ -576,7 +590,7 @@ pub struct Trait {
 impl Trait {
     #[inline(always)]
     pub fn is(&self, lang: La) -> bool {
-        self.lang == lang as u8 + 1
+        self.lang.is(lang)
     }
     /// `trait A = B;`
     #[inline(always)]
@@ -604,10 +618,9 @@ impl Trait {
         self.spec & 8 != 0
     }
 }
-/// Associated type of a trait, with the bounds on it.
-/// Also an opaque type, the `impl Trait` in the result of a fn: `of` says of which, `tok` where it is, `name` the one
-/// before it in the same result, + 1, and `hid` the type that the body returns, + 1, once that is checked, or of an
-/// item of a trait its default, see `Fx::default_type`. Its arguments are the tuple of all parameters of the fn.
+/// Associated type of a trait, with the bounds on it. Also an opaque type, the `impl Trait` in the result of a fn: `of`
+/// says of which, `tok` where it is and `name` the one before it in the same result, + 1. Its arguments are the tuple
+/// of all parameters of the fn.
 #[derive(Clone, Copy)]
 pub struct AType {
     pub name: u32, // or, of an opaque type, a link: `before`
@@ -615,10 +628,15 @@ pub struct AType {
     pub tok: u32, // after the name
     pub b0: u32,
     pub nb: u32,
-    pub hid: u32, // see `hidden`, `defined`
-    /// Of an `impl Trait + ?Sized`: what values of it end in, + 1, as `G::size_end` says it. Unlike `hid` it is kept
+    /// Of an opaque type the one that the body returns, once that is checked; while bodies are read see `G::hid_of`. Of
+    /// an item of a trait its default, see `Fx::default_type`.
+    pub hid: Maybe<Ty>,
+    /// Of the item that an `impl Trait` in the result of a trait's fn stands for: the opaque type that the body of that
+    /// fn defines, see `G::defined`.
+    pub defines: Maybe<ATyId>,
+    /// Of an `impl Trait + ?Sized`: what values of it end in, as `G::size_end` says it. Unlike `hid` it is kept
     /// for other crates, so that nobody has to read the body to know what a pointer to it has.
-    pub end: u32,
+    pub end: Maybe<Ty>,
 
     /// `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs
     pub gt: u32,
@@ -628,14 +646,11 @@ pub struct AType {
     pub rlx: bool,   // `?Sized`
     pub sized: bool, // `where Self: Sized`
     pub stands: StandsBits,
+    /// With `Stands::Alias`: that alias, if it has parameters. `w0` and `nw` are what it asks of these, see
+    /// `opaque::link`.
+    pub alias: Maybe<AliasId>,
 }
 impl AType {
-    /// What `hid` says, but for the `impl Trait` of a trait's fn: see `G::defined`. The default of an associated type,
-    /// or the type behind an opaque one.
-    #[inline]
-    pub fn hidden_type(&self) -> Option<Ty> {
-        Maybe::of_bits(self.hid).get()
-    }
     /// Of an opaque type: the one before it in the result of the same fn.
     #[inline]
     pub fn before(&self) -> Option<ATyId> {
@@ -723,9 +738,8 @@ pub struct Clo {
     pub konst: bool,      // `const || ..`
     pub up: Maybe<CloId>, // the closure around it
     pub asy: bool,        // the future of an `async` closure
-    pub own: Maybe<FnId>, // the fn it is in; none in a second body
-    pub nth: u32,         // of the closures there; without a fn the constant it is in, or `NONE`
-    pub sibling: u32,     // how many of those before it are in the same closure, or in none like it: a part of its name
+    pub within: CloInBits,
+    pub sibling: u32, // how many of those before it are in the same closure, or in none like it: a part of its name
 
     /// Of an `async` closure: does its future refer to what it holds?
     pub lends: bool,
@@ -1089,13 +1103,12 @@ pub struct G {
     pub tys: Hot<Tk, Ty>,
     pub tylist: Hot<Ty>,
     pub tymap: crate::shared::One<Ids<16>>,
-    /// Per type: bit 0 if a generic parameter occurs in it, bit 1: see `canon`. Once bit 2 is set, 3 and 4 say if it is
-    /// `Copy`, `Clone`. Bit 5: contains a `Proj`. Bit 6: contains a closure. Bit 7: contains a struct or enum that is
-    /// not visible in the whole crate.
-    pub gp: VArr<u8, Ty>,
+    /// Per type: what is in it.
+    pub natures: VArr<Nature, Ty>,
     pub lay: VArr<u64, Ty>, // `Layout::pack`; computed on demand by any worker: only `publish` and `read`
-    /// Per `App` type with a layout: start of its field offsets in `offs`.
-    pub appoff: VArr<u32, Ty>,
+    /// Per type, by what it is: of an `App`, a tuple or a closure with a layout where the offsets of its fields begin
+    /// in `offs`, see `G::first_offset`; of a `Proj` what it was found to be, see `G::projected`.
+    pub found: VArr<u32, Ty>,
     pub offs: VArr<u32>,
     /// Per type, once it has a layout, `publish`ed before that: place in `lxs`, + 1, if there is something to say.
     pub lxi: VArr<u32, Ty>,
@@ -1424,11 +1437,11 @@ crate::zeroed! {
     Func { name module self_ty sig code params nparams ret igt gt home b0 nb nig nib np has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp forever still gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-    Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth sibling lends lent }
+    Clo { tok st caps inner at real ncaps kind params ret kept konst up asy within sibling lends lent }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
-    AType { name of tok b0 nb hid end gt np w0 nw rlx sized stands }
+    AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized stands alias }
     TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
     KInst { c args scalar over holds val obj }
     TItem { def tr name n }

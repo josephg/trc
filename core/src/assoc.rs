@@ -20,7 +20,7 @@ impl G {
     /// not say it, if it has a default.
     pub fn default_type(&self, it: ATyId, args: Ty, np: u32) -> ImplItem {
         let x = &self.atys[it];
-        let Some(default) = x.hidden_type().filter(|_| x.name != s::IMPL) else {
+        let Some(default) = x.hid.get() else {
             return ImplItem::NONE;
         };
         let mut l = self.trargs(self.trait_of(it), &args).to_vec();
@@ -54,11 +54,21 @@ impl G {
         }
         q + 1
     }
+    /// What `try_proj` or `reveal` has found `p` to be, a `Tk::Proj`.
+    #[inline]
+    fn projected(&self, p: Ty) -> Option<Ty> {
+        debug_assert!(matches!(self.tys[p], Tk::Proj(..)));
+        Maybe::of_bits(self.found.read(p)).get()
+    }
+    #[inline]
+    fn keep_projected(&self, p: Ty, is: Ty) {
+        debug_assert!(matches!(self.tys[p], Tk::Proj(..)));
+        self.found.publish(p, Maybe::from(Some(is)).bits());
+    }
     /// Associated type `it` of concrete trait reference `args`, if there is an impl.
     pub fn try_proj(&self, it: ATyId, args: Ty) -> Option<Ty> {
         let p = self.intern(Tk::Proj(it, args));
-        // Memoised here.
-        if let Some(r) = Maybe::of_bits(self.appoff.read(p)).get() {
+        if let Some(r) = self.projected(p) {
             return Some(self.known(r));
         }
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
@@ -73,7 +83,7 @@ impl G {
                 if q != a {
                     return None;
                 }
-                self.appoff.publish(p, Maybe::from(Some(r)).bits());
+                self.keep_projected(p, r);
                 return Some(self.known(r));
             }
         }
@@ -86,12 +96,12 @@ impl G {
                     None
                 }
             })?;
-            self.appoff.publish(p, Maybe::from(Some(r)).bits());
+            self.keep_projected(p, r);
             return Some(self.known(r));
         }
         if let Some(l) = self.innate(tr) {
             let r = self.innate_type(l, args);
-            self.appoff.publish(p, Maybe::from(Some(r)).bits());
+            self.keep_projected(p, r);
             return Some(self.known(r));
         }
         let level = Nest::on(&DEPTH);
@@ -99,7 +109,7 @@ impl G {
             let x = &self.clos[c];
             let r = self.subst(self.flow_ty(x.kind, x.ret, tr, it), self.tuple_of(a));
             drop(level);
-            self.appoff.publish(p, Maybe::from(Some(r)).bits());
+            self.keep_projected(p, r);
             return Some(self.known(r));
         }
         let s = self.select(tr, args, 0);
@@ -126,7 +136,7 @@ impl G {
         drop(level);
         // Nor is it noted if a part of it stays as it is.
         if *self.ready != 1 || !self.hasj(r) {
-            self.appoff.publish(p, Maybe::from(Some(r)).bits());
+            self.keep_projected(p, r);
         }
         Some(self.known(r))
     }
@@ -162,12 +172,7 @@ impl G {
     /// The opaque type that the body of a trait's fn defines, for the associated type `it` that an `impl` in its result
     /// stands for.
     pub fn defined(&self, it: ATyId) -> ATyId {
-        let x = &self.atys[it];
-        if x.name == crate::lex::s::IMPL && !x.of.is_opaque() {
-            Maybe::of_bits(x.hid).get().unwrap_or(it)
-        } else {
-            it
-        }
+        self.atys[it].defines.get().unwrap_or(it)
     }
     /// The trait of associated type `it`. Who may have an opaque type asks `AType::of`.
     #[inline]
@@ -199,33 +204,33 @@ impl G {
         }
     }
     /// `AType::hid` of an opaque type, while bodies are read: another thread may just be telling it.
-    pub fn hid_of(&self, it: ATyId) -> u32 {
-        self.hidden_in(it).load(Acquire)
+    pub fn hid_of(&self, it: ATyId) -> Maybe<Ty> {
+        Maybe::of_bits(self.hidden_in(it).load(Acquire))
     }
-    pub fn set_hid(&self, it: ATyId, hid: u32) {
-        self.hidden_in(it).store(hid, Release);
+    pub fn set_hid(&self, it: ATyId, hid: Maybe<Ty>) {
+        self.hidden_in(it).store(hid.bits(), Release);
     }
     /// The same for `AType::end`.
-    pub fn end_of_opaque(&self, it: ATyId) -> u32 {
-        self.end_in(it).load(Acquire)
+    pub fn end_of_opaque(&self, it: ATyId) -> Maybe<Ty> {
+        Maybe::of_bits(self.end_in(it).load(Acquire))
     }
-    pub fn set_end(&self, it: ATyId, end: u32) {
-        self.end_in(it).store(end, Release);
+    pub fn set_end(&self, it: ATyId, end: Maybe<Ty>) {
+        self.end_in(it).store(end.bits(), Release);
     }
     fn end_in(&self, it: ATyId) -> &AtomicU32 {
         // SAFETY: the row stays where it is.
-        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it)).end) }
+        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it)).end as *mut u32) }
     }
     fn hidden_in(&self, it: ATyId) -> &AtomicU32 {
         // SAFETY: the row stays where it is.
-        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it)).hid) }
+        unsafe { AtomicU32::from_ptr(&raw mut (*self.atys.spot(it)).hid as *mut u32) }
     }
     /// The type behind an opaque type with known arguments.
     #[cold]
     pub fn reveal(&self, it: ATyId, a: Ty) -> Ty {
         thread_local!(static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let p = self.intern(Tk::Proj(it, a));
-        if let Some(r) = Maybe::of_bits(self.appoff.read(p)).get() {
+        if let Some(r) = self.projected(p) {
             return r;
         }
         let x = &self.atys[it];
@@ -240,18 +245,18 @@ impl G {
             if let Some(f) = f.filter(|f| *f < self.base.fns) {
                 crate::instances::ask_body(self, f);
             }
-            if self.hid_of(it) == 0 {
+            if self.hid_of(it).is_none() {
                 crate::instances::ask_own(self, it);
             }
         });
-        let Some(hidden) = Maybe::of_bits(self.hid_of(it)).get() else {
+        let Some(hidden) = self.hid_of(it).get() else {
             fail(x.tok, "cannot resolve opaque type")
         };
         let level = Nest::on(&DEPTH);
         // It is kept for all, so with nothing opaque in it.
         let r = crate::glob::showing(true, || self.subst(hidden, self.tuple_of(self.known(a))));
         drop(level);
-        self.appoff.publish(p, Maybe::from(Some(r)).bits());
+        self.keep_projected(p, r);
         r
     }
     /// Is a value of an opaque type of this crate in one of type `t`?
@@ -332,7 +337,7 @@ impl G {
                     if on.contains(&it) {
                         fail(
                             x.tok,
-                            if x.hidden_type().is_some_and(|t| g.coro(t).is_some()) {
+                            if x.hid.get().is_some_and(|t| g.coro(t).is_some()) {
                                 "recursion in an async fn requires boxing"
                             } else {
                                 "cannot resolve opaque type"
@@ -340,7 +345,7 @@ impl G {
                         );
                     }
                     on.push(it);
-                    if let Some(t) = x.hidden_type() {
+                    if let Some(t) = x.hid.get() {
                         walk(g, t, on, done);
                     }
                     on.pop();
@@ -865,21 +870,18 @@ impl G {
     /// `args` of trait `tr`, if its type is a coroutine that has the trait of itself.
     #[inline]
     pub fn flows(&self, tr: TraitId, args: Ty) -> Option<(CloId, Ty)> {
-        if self.traits[tr].lang == 0 {
+        if self.traits[tr].lang.is_none() {
             None
         } else {
             self.flows1(tr, args)
         }
     }
     fn flows1(&self, tr: TraitId, args: Ty) -> Option<(CloId, Ty)> {
-        let l = self.traits[tr].lang;
-        if ![La::FUTURE, La::ITERATOR, La::FUSED, La::COROUTINE, La::AITER]
-            .iter()
-            .any(|x| *x as u8 + 1 == l)
-        {
+        let l = self.traits[tr].lang.get()?;
+        if !matches!(l, La::FUTURE | La::ITERATOR | La::FUSED | La::COROUTINE | La::AITER) {
             return None;
         }
-        let (me, arg) = if l == La::COROUTINE as u8 + 1 {
+        let (me, arg) = if l == La::COROUTINE {
             self.pair(args)
         } else {
             (args, Ty::NONE)
@@ -887,8 +889,8 @@ impl G {
         let (c, a) = self.coro(me)?;
         let x = &self.clos[c];
         let of = Self::flow_tr(x.kind);
-        (of as u8 + 1 == l && (arg == Ty::NONE || self.subst(self.pair(x.params).1, self.tuple_of(a)) == arg)
-            || of == La::ITERATOR && l == La::FUSED as u8 + 1)
+        (of == l && (arg == Ty::NONE || self.subst(self.pair(x.params).1, self.tuple_of(a)) == arg)
+            || of == La::ITERATOR && l == La::FUSED)
             .then_some((c, a))
     }
     /// The associated type `it` of trait `tr` for one of `kind` with `Clo::ret`.

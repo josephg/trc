@@ -359,7 +359,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
     let t = g.traits[tr];
     for it in t.t0.run(t.nt) {
         let x = g.atys[it];
-        let Some(new) = x.hidden_type().filter(|_| x.name != lex::s::IMPL) else {
+        let Some(new) = x.hid.get() else {
             continue;
         };
         // Behind the `=`.
@@ -1085,7 +1085,7 @@ fn check_impls(g: &'static G, fx: &mut Fx, first_derived: TImplId, traits: bool)
     if traits {
         for i in g.own_atys() {
             let x = &g.atys[i];
-            if x.hid != 0 && !x.of.is_opaque() && x.name != lex::s::IMPL {
+            if x.hid.is_some() && !x.of.is_opaque() {
                 fx.alone(|fx| default_types(g, fx, x.of.expect_trait()));
             }
         }

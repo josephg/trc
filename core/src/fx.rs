@@ -2370,7 +2370,7 @@ impl<'g> Fx<'g> {
             };
             a
         };
-        if self.g.adts[a].thin == 0 || !t.is_local() && self.g.own_inner(t) {
+        if self.g.adts[a].thin == Thin::No || !t.is_local() && self.g.own_inner(t) {
             return t;
         }
         // It may be known by now.
@@ -3132,8 +3132,6 @@ impl<'g> Fx<'g> {
                         hr |= (tk..self.p).any(|q| matches!(self.g.tok(q).kind(), k::AND | k::ANDAND | k::LIFE));
                     }
                     let sized = self.g.traits[b.tr.expect_trait()].is(La::TSIZED);
-                    const PSZ: u8 = La::PSIZED as u8;
-                    const MSZ: u8 = La::MSIZED as u8;
                     if part {
                         self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment");
                     }
@@ -3143,7 +3141,7 @@ impl<'g> Fx<'g> {
                         if me == t::NEVER || !me.is_param() {
                             out.push(b);
                         }
-                    } else if matches!(self.g.traits[b.tr.expect_trait()].lang.wrapping_sub(1), PSZ | MSZ) {
+                    } else if matches!(self.g.traits[b.tr.expect_trait()].lang.get(), Some(La::PSIZED | La::MSIZED)) {
                         let i = me.param_number();
                         if i < t::NPARAM {
                             self.rlx |= 1u64.checked_shl(i).unwrap_or(0);
@@ -4022,11 +4020,8 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn flows(&mut self, tr: TraitId, args: Ty) -> Option<(CloKind, Ty, Ty)> {
-        let l = self.g.traits[tr].lang;
-        if ![La::FUTURE, La::ITERATOR, La::FUSED, La::COROUTINE, La::AITER]
-            .iter()
-            .any(|x| *x as u8 + 1 == l)
-        {
+        let l = self.g.traits[tr].lang.get()?;
+        if !matches!(l, La::FUTURE | La::ITERATOR | La::FUSED | La::COROUTINE | La::AITER) {
             return None;
         }
         let me = self.trself(tr, args);
@@ -4042,8 +4037,8 @@ impl<'g> Fx<'g> {
             let x = self.clo_of(me);
             (x.kind, x.params, x.ret)
         };
-        let of = G::flow_tr(kind) as u8 + 1;
-        if of != l && !(kind == CloKind::Gen && l == La::FUSED as u8 + 1) {
+        let of = G::flow_tr(kind);
+        if of != l && !(kind == CloKind::Gen && l == La::FUSED) {
             return None;
         }
         Some((
@@ -5945,7 +5940,7 @@ impl<'g> Fx<'g> {
         self.reset();
         self.inbody = true;
         // As for fns of an image: the same code whatever the program has.
-        if crate::pre::Reading::of() != NONE {
+        if crate::pre::Reading::of().is_some() {
             self.drops_on();
         }
         (self.p, self.module, self.self_ty, self.inner) = (c.tok, c.module, c.self_ty, true);
@@ -6120,7 +6115,7 @@ impl<'g> Fx<'g> {
         if n != 0 {
             return if n == 1 { hit } else { Pick::Maybe };
         }
-        if g.traits[tr].lang != 0 && mods(me) == 0 && !me.is_local() {
+        if g.traits[tr].lang.is_some() && mods(me) == 0 && !me.is_local() {
             if let Some((kind, r, _)) = self.flows(tr, args) {
                 return if kind.is_coroutine() && {
                     let l = self.pair(args).1;
@@ -14990,6 +14985,9 @@ impl<'g> Fx<'g> {
         {
             self.const_stable(f);
         }
+        if self.kctx && fun.konst && f >= self.g.base.fns && self.g.feat(crate::mac::STAGED) && !self.of_lib() {
+            self.const_exposed(f);
+        }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
         if fun.np != 0 {
             let mut obliged = obliged;
@@ -15349,6 +15347,23 @@ impl<'g> Fx<'g> {
             return;
         }
         fail(self.p - 1, format!("`{}` is not yet stable as a const fn", self.g.name(self.g.fns[f].name)));
+    }
+    /// In a crate that has `staged_api`: rejects a call of fn `f`, which is `const` only with a feature, in one that
+    /// says of itself that it is so without. That this crate has the feature does not help those who call that one.
+    #[cold]
+    #[inline(never)]
+    fn const_exposed(&self, f: FnId) {
+        let Some(caller) = self.cur.filter(|_| !self.past()) else {
+            return;
+        };
+        if let Some(feature) = crate::collect::exposes(self.g, caller, f) {
+            fail(
+                self.p - 1,
+                format!(
+                    "const function that might be (indirectly) exposed to stable cannot use `#[feature({feature})]`"
+                ),
+            );
+        }
     }
     /// Is the impl of `tr` for `args` not `const`?
     fn plain_impl(&mut self, tr: TraitId, args: Ty) -> bool {
@@ -24122,7 +24137,7 @@ impl<'g> Fx<'g> {
         }
         fun.nparams = n as u32;
         fun.params = base as u32;
-        let hid = |t: &Ty| !t.is_local() && g.gp(t.base()) & 128 != 0;
+        let hid = |t: &Ty| !t.is_local() && g.nature(t.base()).has_any(Nature::HIDDEN);
         if hid(&fun.ret) || out[base..].iter().any(hid) {
             self.leak(fun, &out[base..]);
         }
@@ -25185,7 +25200,7 @@ impl<'g> Fx<'g> {
         let mut own = None;
         for c in &self.b.gcalls {
             for t in &self.b.gargs[c.1 as usize..(c.1 + c.2) as usize] {
-                if self.g.gp(t.base()) & 128 != 0 {
+                if self.g.nature(t.base()).has_any(Nature::HIDDEN) {
                     self.see_arg(*t, c);
                 }
             }
