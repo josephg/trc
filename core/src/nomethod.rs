@@ -1738,7 +1738,7 @@ impl Fx<'_> {
             around::declared_param(g, missing.tok, &crate::wording::with_names(g, &missing.of, missing.tok))
         } else {
             let adt = self.adt_of(missing.ty).filter(|_| mods(missing.ty) == 0);
-            let place = adt.and_then(|a| importable::place_of(g, mkdef(d::TYPE, g.adts[a].ty.bits()), String::new()));
+            let place = adt.and_then(|a| importable::place_of(g, g.adts[a].ty.def(), String::new()));
             place.filter(|place| g.own(place.tok))
         };
         let own = own.map(|place| {
@@ -1759,7 +1759,7 @@ impl Fx<'_> {
         if !self.is_type_param(missing.ty) {
             for need in lacks.iter().flat_map(needs) {
                 let def = match (need.adt, need.object) {
-                    (Some(a), _) => mkdef(d::TYPE, g.adts[a].ty.bits()),
+                    (Some(a), _) => g.adts[a].ty.def(),
                     (None, Some(tr)) => mkdef(d::TRAIT, tr.bits()),
                     _ => continue,
                 };

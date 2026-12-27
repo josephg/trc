@@ -49,7 +49,8 @@ impl Key for Ty {
     }
     #[inline(always)]
     fn of_row(row: usize) -> Ty {
-        Ty::at(row as u32)
+        // `Maybe` holds any type this way.
+        Ty::of_bits(row as u32)
     }
     #[inline(always)]
     fn row(self) -> usize {
@@ -487,7 +488,7 @@ impl ImplItem {
     #[inline(always)]
     pub fn ty(self) -> Ty {
         debug_assert!(self.0 != 0);
-        Ty::at(self.0 - 1)
+        Ty::of_bits(self.0 - 1)
     }
 }
 impl From<Def> for ImplItem {

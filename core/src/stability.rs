@@ -50,7 +50,7 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
     let q = match dk(x) {
         d::FN => back(g.fns[FnId::new(i)].sig, s::FN),
         d::TYPE => {
-            let a = g.adt(Ty::at(i as u32))?;
+            let a = g.adt(x.ty())?;
             if a.tok == 0 {
                 return None;
             }

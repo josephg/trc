@@ -1048,7 +1048,7 @@ fn item_tok(g: &G, x: Def, m: u32) -> u32 {
     let i = di(x);
     let (q, of) = match dk(x) {
         d::MOD => (g.modules[i].tok, g.modules[i].parent),
-        d::TYPE => g.adt(Ty::at(i as u32)).map_or((0, 0), |a| (a.tok - 1, a.module)),
+        d::TYPE => g.adt(x.ty()).map_or((0, 0), |a| (a.tok - 1, a.module)),
         d::CTOR => (g.adts[AdtId::of(x)].tok - 1, g.adts[AdtId::of(x)].module),
         d::ALIAS => (g.aliases[AliasId::of(x)].tok, g.aliases[AliasId::of(x)].module),
         d::FN => (g.fns[FnId::new(i)].sig - 1, g.fns[FnId::new(i)].module),

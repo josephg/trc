@@ -830,7 +830,8 @@ impl<T, K: Key> Index<K> for VArr<T, K> {
 }
 /// A table whose reads are not checked, but with debug assertions. By choice, and only for two: `G::tys` and
 /// `G::tylist` make half of all reads of tables, and to check them, too, costs about as much as all others together.
-/// They are to be checked by what a `Ty` is, once it is a type of its own.
+/// Not yet is it the type of the index that makes sure: a `Ty` with a pointer, a local one or `Ty::NONE` reads far
+/// outside of the table.
 #[repr(transparent)]
 pub struct Hot<T, K = usize>(pub VArr<T, K>);
 impl<T, K> Deref for Hot<T, K> {

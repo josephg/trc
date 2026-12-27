@@ -175,9 +175,11 @@ pub const POINTERS: [&str; 5] = ["", "&", "&mut ", "*const ", "*mut "];
 impl Ty {
     /// No type: nothing is expected, or it is not known.
     pub const NONE: Ty = Ty(u32::MAX);
-    /// Row `row` of `G::tys`.
+    /// Row `row` of `G::tys`. A whole type, perhaps a pointer, that lies in a word is `of_bits`.
     #[inline(always)]
+    #[cfg_attr(debug_assertions, track_caller)]
     pub const fn at(row: u32) -> Ty {
+        debug_assert!(row < LOCAL, "no row of the table of types");
         Ty(row)
     }
     /// Generic parameter `i`.
