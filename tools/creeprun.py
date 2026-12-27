@@ -12,13 +12,14 @@ import sys
 import tempfile
 import time
 
+import manyfiles
 import realcost
 
 PAUSE = 0.03  # s. With all cores busy the processor lowers its clock, and what starts at once pays for the run before
 MOST = 1.05  # more instructions than that times those of BASE are too many
 UNSURE = 0.05  # two layouts of the same code differ by up to that in time
-FILES = ["empty", "r100", "r1m", "n100"]
-FEWER_RUNS = {"r1m": 3}  # a third of the runs
+PROGRAMS = ["empty", *manyfiles.SMALL, *manyfiles.LARGE]
+FEWER_RUNS = dict.fromkeys(manyfiles.LARGE, 3)  # a third of the runs
 # Threads make the image of the library, so its tables are in another order each time. What an empty program needs differs by up to 5 % between
 # two images of the same compiler, hence it is measured with several. The least of four is good to 1 %.
 IMAGES = 4
@@ -63,7 +64,7 @@ class Report:
             print(f"GREW {name}: {change(new, old)} instructions{grew}")
 
 
-# ---- one file, one call of the compiler ----
+# ---- one crate, one call of the compiler ----
 
 
 def with_image(cache):
@@ -74,7 +75,7 @@ def with_image(cache):
 def compile_file(compiler, file, jobs, out, cache):
     """Milliseconds of each phase and in all, as the compiler tells them, and instructions."""
     time.sleep(PAUSE)
-    command = ["taskset", "-c", CORES[jobs], compiler, file, "-o", out, "-j", str(jobs), "--time"]
+    command = ["taskset", "-c", CORES[jobs], compiler, "--edition", "2021", file, "-o", out, "-j", str(jobs), "--time", "-C", "borrowck=no"]
     said, instructions, _ = counted(command, env=with_image(cache))
     phases = {name: float(ms) for name, ms in re.findall(r"(\w+) ([\d.]+)", said.split("| ")[0])}
     phases["total"] = float(re.search(r"total ([\d.]+)", said)[1])
@@ -119,13 +120,13 @@ def files(compilers, runs, report):
         # A compiler that is new here first makes the image of the library, once, and says so.
         for compiler in compilers:
             subprocess.run([compiler, empty, "-o", f"{folder}/out"], check=True)
-        for name in FILES:
+        for name in PROGRAMS:
             if name == "empty":
                 images = [fresh_images(compiler, empty, folder, i) for i, compiler in enumerate(compilers)]
                 path, times = empty, max(3, runs // IMAGES)
             else:
                 images = [[None] for _ in compilers]
-                path, times = f"target/bench/{name}.rs", max(3, runs // FEWER_RUNS.get(name, 1))
+                path, times = manyfiles.tree(name), max(3, runs // FEWER_RUNS.get(name, 1))
             for jobs in CORES:
                 old, new = least(compilers, path, jobs, times, f"{folder}/out", images)
                 report.times(f"{name} -j{jobs}", old["total"], new["total"])
