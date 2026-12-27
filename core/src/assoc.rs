@@ -143,7 +143,7 @@ impl G {
             .any(|i| self.tok(i) == kw(crate::lex::s::TYPE) && self.tok(i + 1) == tok(k::IDENT, x.name));
         // The `impl` in the result of a fn: that is missing.
         let gone = (0..t.nf)
-            .find(|k| hidden && self.iitems[(im.items + k) as usize].is_none() && self.fns[t.f0.nth(*k)].body == 0)
+            .find(|k| hidden && self.iitems[(im.items + k) as usize].is_none() && !self.fns[t.f0.nth(*k)].has_body())
             .map(|k| self.fns[t.f0.nth(k)].name);
         let gone = if hidden {
             gone

@@ -89,7 +89,7 @@ fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
     None
 }
 fn foreign_static(g: &G, c: &Konst) -> Option<(u32, u8, String)> {
-    if c.import & attr::EXT == 0 || c.ty == NONE || !g.lint.wants(l::improper_ctypes) {
+    if c.import.get() != Some(External::Declared) || c.ty == NONE || !g.lint.wants(l::improper_ctypes) {
         return None;
     }
     let mut x = Types { g, own: false, seen: vec![] };
@@ -102,7 +102,7 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     if f.sig == 0 || g.tok(f.sig).kind() != k::LP {
         return found;
     }
-    let own = f.body != 0 || !f.home.is_own();
+    let own = f.has_body() || !f.home.is_own();
     let (lint, what) = if own {
         (l::improper_ctypes_definitions, "fn")
     } else {

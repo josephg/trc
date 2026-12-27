@@ -914,8 +914,7 @@ impl<'g> Fx<'g> {
     pub(super) fn sig_mark(&self, f: FnId) -> Ty {
         let fun = &self.g.fns[f];
         if fun.sig == 0
-            || fun.derived()
-            || fun.import != 0
+            || !fun.is_written()
             || self.g.life_slots(
                 self.g
                     .intern_tuple(self.g.tylist.slice(fun.params as usize, fun.nparams as usize)),
@@ -1001,7 +1000,7 @@ impl<'g> Fx<'g> {
         }
         self.p = end + 1;
         let known = self.slo.binders.last().unwrap().n;
-        if self.t() == k::ARROW && !fun.asyn && !(end..fun.body.max(end)).any(|q| g.tok(q) == kw(s::IMPL)) {
+        if self.t() == k::ARROW && !fun.asyn && !(end..fun.body().max(end)).any(|q| g.tok(q) == kw(s::IMPL)) {
             self.p += 1;
             self.slot_out();
             // In a method it is the one of `&self`.

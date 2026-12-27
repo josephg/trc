@@ -1298,7 +1298,7 @@ pub fn later(g: &G, lib: bool) {
                 else {
                     continue;
                 };
-                if place(g, p, end) != 5 || c.import == 0 {
+                if place(g, p, end) != 5 || c.import.is_none() {
                     continue;
                 }
                 if g.tok(c.tok - 2) == kw(s::MUT) {
@@ -1438,7 +1438,7 @@ fn one_of(g: &G, p: u32, end: u32) {
             let Some(k) = (0..t.nf).find(|k| g.fns[t.f0.nth(*k)].name == g.tok(*q).payload()) else {
                 fail(*q, "function not found in this trait")
             };
-            if g.fns[t.f0.nth(k)].body == 0 {
+            if !g.fns[t.f0.nth(k)].has_body() {
                 fail(g.fns[t.f0.nth(k)].sig, "function doesn't have a default implementation");
             }
             k

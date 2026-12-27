@@ -84,7 +84,7 @@ pub fn symbols(
                 let own = |f: FnId| {
                     let x = &g.fns[f];
                     let (batch, at) = fnpos[f].batch()?;
-                    (x.body != 0 && x.np == 0 && batch as usize == k).then(|| (base + at - b.start, f))
+                    (x.has_body() && x.np == 0 && batch as usize == k).then(|| (base + at - b.start, f))
                 };
                 fns.clear();
                 fns.extend(b.fns().filter_map(own));

@@ -185,13 +185,13 @@ impl G {
             };
             return owner + &turbofish(name, own);
         }
-        if f.derived() && f.import == 2 {
-            let adt = match dk(f.constructs()) {
-                d::VARIANT => self.variants[di(f.constructs())].adt,
-                _ => AdtId::of(f.constructs()),
+        if let Some(made) = f.constructs() {
+            let adt = match dk(made) {
+                d::VARIANT => self.variants[di(made)].adt,
+                _ => AdtId::of(made),
             };
             let owner = turbofish(&self.trimmed_path(mkdef(d::TYPE, self.adts[adt].ty)), args);
-            return if dk(f.constructs()) == d::VARIANT {
+            return if dk(made) == d::VARIANT {
                 format!("{owner}::{name}")
             } else {
                 owner

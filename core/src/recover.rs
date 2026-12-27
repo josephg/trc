@@ -61,7 +61,7 @@ struct Left<'g> {
 /// All errors of fn `f`, in which `first` was found, in the order of the text.
 #[cold]
 pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
-    let body = g.fns[f].body;
+    let body = g.fns[f].body();
     let mut found: Vec<CompileError> = vec![];
     if body == 0 || body >= crate::X0 || g.tok(body).kind() != k::LC {
         return vec![first];

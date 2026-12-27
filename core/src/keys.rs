@@ -107,8 +107,7 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident $(= $kind:ident)?)*) => { $
             self.0 as usize
         }
     }
-    // SAFETY: row 0.
-    unsafe impl crate::zeroed::Zeroed for $key {}
+    crate::zeroed_by! { $key = $key(0); }
 )* } }
 keys! {
     /// A row of `G::traits`.
@@ -168,7 +167,7 @@ impl<K> Default for Maybe<K> {
         Maybe(0, std::marker::PhantomData)
     }
 }
-// SAFETY: none.
+// SAFETY: a `u32`, and nothing. `zeroed_by!` can't say it for every `K`.
 unsafe impl<K> crate::zeroed::Zeroed for Maybe<K> {}
 
 /// What a bound asks of its arguments.
@@ -273,8 +272,9 @@ impl PartialEq<TraitId> for Asks {
         self.0 == tr.0
     }
 }
-// SAFETY: trait 0.
-unsafe impl crate::zeroed::Zeroed for Asks {}
+crate::zeroed_by! {
+    Asks = Asks(0);
+}
 
 /// Whose an associated or opaque type is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -476,13 +476,238 @@ impl From<Def> for ImplItem {
         ImplItem(x.bits())
     }
 }
-// SAFETY: `NONE`.
-unsafe impl crate::zeroed::Zeroed for ImplItem {}
-// SAFETY: trait 0, and `Own`.
-unsafe impl crate::zeroed::Zeroed for GiverBits {}
-unsafe impl crate::zeroed::Zeroed for HomeBits {}
-// SAFETY: `None`.
-unsafe impl crate::zeroed::Zeroed for ProofBits {}
+crate::zeroed_by! {
+    ImplItem = ImplItem::NONE;
+    GiverBits = GiverBits(0);
+    HomeBits = HomeBits::OWN;
+    ProofBits = ProofBits::NONE;
+}
+
+/// What a fn or static of an `extern` block is for this program.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum External {
+    /// Something from outside, under its own name.
+    Declared,
+    /// The same, under the name in this literal.
+    Named(u32),
+    /// This fn or static of the program.
+    Same(LinkedBits),
+}
+impl External {
+    const NAMED: u32 = 1 << 30;
+    const SAME: u32 = 1 << 31;
+    /// With the literal `lit`, where `u32::MAX` (`NONE`) stands for the own name.
+    pub fn named(lit: u32) -> External {
+        if lit == u32::MAX {
+            External::Declared
+        } else {
+            External::Named(lit)
+        }
+    }
+    /// For images. There it is one of a fn.
+    pub fn bits(self) -> u32 {
+        match self {
+            External::Declared => 0,
+            External::Named(lit) => Self::NAMED | lit,
+            External::Same(x) => Self::SAME | x.as_fn().expect("it is one of a fn").bits(),
+        }
+    }
+    pub fn of_bits(bits: u32) -> External {
+        match bits {
+            0 => External::Declared,
+            x if x & Self::SAME != 0 => External::Same(FnId(x & !Self::SAME).into()),
+            x => External::Named(x & !Self::NAMED),
+        }
+    }
+}
+/// `Konst::import`, in 4 bytes: `None`, or what a static from an `extern` block is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct ExternalBits(u32);
+impl ExternalBits {
+    pub const NONE: ExternalBits = ExternalBits(0);
+    const DECLARED: u32 = 1 << 29;
+    pub fn get(self) -> Option<External> {
+        match self.0 {
+            0 => None,
+            Self::DECLARED => Some(External::Declared),
+            x if x & External::SAME != 0 => Some(External::Same(ConstId(x & !External::SAME).into())),
+            x => Some(External::Named(x & !External::NAMED)),
+        }
+    }
+    #[inline(always)]
+    pub fn is_some(self) -> bool {
+        self.0 != 0
+    }
+    #[inline(always)]
+    pub fn is_none(self) -> bool {
+        self.0 == 0
+    }
+}
+impl From<External> for ExternalBits {
+    fn from(x: External) -> Self {
+        ExternalBits(match x {
+            External::Declared => Self::DECLARED,
+            External::Named(lit) => External::NAMED | lit,
+            External::Same(x) => External::SAME | x.expect_static().bits(),
+        })
+    }
+}
+/// Who gives a fn its body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FnCode {
+    /// Nobody: one that a trait asks for, or one of an `extern` block that comes from outside under its own name.
+    None,
+    /// The text: this is the token of the `{`.
+    Text(u32),
+    /// A `derive`. It has no text, its struct or enum is that of `Func::self_ty`, which trait it is says `Func::name`.
+    Derived,
+    /// It makes this struct or variant of its fields.
+    Constructor(Def),
+    /// The compiler makes what the program begins with: `main` of tests and macros, or what calls the `main` of the
+    /// program. Its place, or 0 as long as that is not known.
+    Start(u32),
+    /// Nobody, as there was an error in it: its text is not to be looked at again.
+    Lost,
+    /// Alloc declares it, and it does nothing.
+    NoAlloc,
+    /// Alloc declares it: this one of the four fns of the global allocator.
+    Alloc(u32),
+    /// From outside, under the name in this literal.
+    Named(u32),
+    /// Only declared, but it is this fn of the program.
+    Same(FnId),
+    /// The compiler makes instructions of a call.
+    Intrinsic,
+    /// The same for one that LLVM has, with the literal of its name there.
+    Llvm(u32),
+}
+/// `FnCode` in 8 bytes, all of which have a value: images have them. All bits 0 is `None`. The kinds are in an order
+/// that makes each question below one comparison: loops over all fns ask them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct FnCodeBits {
+    kind: u32,
+    of: u32,
+}
+impl FnCodeBits {
+    pub const NONE: FnCodeBits = FnCodeBits { kind: 0, of: 0 };
+    const TEXT: u32 = 1;
+    const DERIVED: u32 = 2;
+    const CONSTRUCTOR: u32 = 3;
+    const START: u32 = 4;
+    const NO_ALLOC: u32 = 5;
+    const ALLOC: u32 = 6;
+    /// Those from here on have no body.
+    const LOST: u32 = 7;
+    const START_LATER: u32 = 12;
+    const NAMED: u32 = 8;
+    const SAME: u32 = 9;
+    const INTRINSIC: u32 = 10;
+    const LLVM: u32 = 11;
+    #[inline]
+    pub fn get(self) -> FnCode {
+        let of = self.of;
+        match self.kind {
+            Self::TEXT => FnCode::Text(of),
+            Self::DERIVED => FnCode::Derived,
+            Self::CONSTRUCTOR => FnCode::Constructor(Def::of_bits(of)),
+            Self::START | Self::START_LATER => FnCode::Start(of),
+            Self::NO_ALLOC => FnCode::NoAlloc,
+            Self::ALLOC => FnCode::Alloc(of),
+            Self::LOST => FnCode::Lost,
+            Self::NAMED => FnCode::Named(of),
+            Self::SAME => FnCode::Same(FnId(of)),
+            Self::INTRINSIC => FnCode::Intrinsic,
+            Self::LLVM => FnCode::Llvm(of),
+            _ => FnCode::None,
+        }
+    }
+    /// The token of the `{`, for one that has a text.
+    #[inline(always)]
+    pub fn text(self) -> Option<u32> {
+        (self.kind == Self::TEXT).then_some(self.of)
+    }
+    #[inline(always)]
+    pub fn is_text(self) -> bool {
+        self.kind == Self::TEXT
+    }
+    /// Has it a body, whoever makes that?
+    #[inline(always)]
+    pub fn has_body(self) -> bool {
+        self.kind.wrapping_sub(Self::TEXT) < Self::LOST - Self::TEXT
+    }
+    /// Is it one with a body that the compiler makes?
+    #[inline(always)]
+    pub fn is_made(self) -> bool {
+        self.kind.wrapping_sub(Self::DERIVED) < Self::LOST - Self::DERIVED
+    }
+    /// `None` or `Text`: is what there is to know of it in the text?
+    #[inline(always)]
+    pub fn is_written(self) -> bool {
+        self.kind <= Self::TEXT
+    }
+    /// One of those that alloc declares and the compiler makes?
+    #[inline(always)]
+    pub fn is_of_alloc(self) -> bool {
+        self.kind.wrapping_sub(Self::NO_ALLOC) <= Self::ALLOC - Self::NO_ALLOC
+    }
+    /// `Same`, `Intrinsic` or `Llvm`: is it declared, but nothing from outside?
+    #[inline(always)]
+    pub fn is_ours(self) -> bool {
+        self.kind.wrapping_sub(Self::SAME) <= Self::LLVM - Self::SAME
+    }
+    /// The fn of this program that it is, although it is only declared.
+    #[inline(always)]
+    pub fn same(self) -> Option<FnId> {
+        (self.kind == Self::SAME).then_some(FnId(self.of))
+    }
+}
+impl From<FnCode> for FnCodeBits {
+    fn from(x: FnCode) -> Self {
+        let (kind, of) = match x {
+            FnCode::None => (0, 0),
+            FnCode::Text(at) => (Self::TEXT, at),
+            FnCode::Derived => (Self::DERIVED, 0),
+            FnCode::Constructor(x) => (Self::CONSTRUCTOR, x.bits()),
+            FnCode::Start(0) => (Self::START_LATER, 0),
+            FnCode::Start(at) => (Self::START, at),
+            FnCode::Lost => (Self::LOST, 0),
+            FnCode::NoAlloc => (Self::NO_ALLOC, 0),
+            FnCode::Alloc(which) => (Self::ALLOC, which),
+            FnCode::Named(lit) => (Self::NAMED, lit),
+            FnCode::Same(f) => (Self::SAME, f.0),
+            FnCode::Intrinsic => (Self::INTRINSIC, 0),
+            FnCode::Llvm(lit) => (Self::LLVM, lit),
+        };
+        let bits = FnCodeBits { kind, of };
+        debug_assert!(bits.get() == x);
+        bits
+    }
+}
+impl FnCode {
+    /// What one without a body is for the linker.
+    pub fn external(self) -> External {
+        match self {
+            FnCode::Named(lit) => External::Named(lit),
+            FnCode::Same(f) => External::Same(f.into()),
+            _ => External::Declared,
+        }
+    }
+}
+impl From<External> for FnCode {
+    fn from(x: External) -> Self {
+        match x {
+            External::Declared => FnCode::None,
+            External::Named(lit) => FnCode::Named(lit),
+            External::Same(x) => FnCode::Same(x.as_fn().expect("a fn is a static")),
+        }
+    }
+}
+crate::zeroed_by! {
+    ExternalBits = ExternalBits::NONE;
+    FnCodeBits = FnCodeBits::NONE;
+}
 
 /// Where the `impl Trait` stands that an opaque type is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -537,8 +762,9 @@ impl From<Stands> for StandsBits {
         bits
     }
 }
-// SAFETY: `Result`.
-unsafe impl crate::zeroed::Zeroed for StandsBits {}
+crate::zeroed_by! {
+    StandsBits = StandsBits::RESULT;
+}
 
 /// Why something has a trait.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -643,8 +869,9 @@ impl PartialEq<FnId> for CallableBits {
         self.0 == f.0
     }
 }
-// SAFETY: fn 0.
-unsafe impl crate::zeroed::Zeroed for CallableBits {}
+crate::zeroed_by! {
+    CallableBits = CallableBits(0);
+}
 
 /// What a linker knows by a name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

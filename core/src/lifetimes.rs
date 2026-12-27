@@ -2580,7 +2580,7 @@ impl Fx<'_> {
             return x.clone();
         }
         let fun = &self.g.fns[f];
-        let r = if fun.derived() && fun.import == 2 {
+        let r = if fun.constructs().is_some() {
             self.ctor_sig(f)
         } else if fun.sig == 0 || fun.derived() {
             None
@@ -4609,8 +4609,8 @@ impl Fx<'_> {
         let fun = &g.fns[f];
         let id = self.adt_of(fun.ret)?;
         let fields = self.known_fields(id)?;
-        let first = if dk(fun.constructs()) == d::VARIANT {
-            g.variants[di(fun.constructs())].fields
+        let first = if dk(fun.constructs().unwrap()) == d::VARIANT {
+            g.variants[di(fun.constructs().unwrap())].fields
         } else {
             g.adts[id].fields
         } - g.adt(fun.ret)?.f0;

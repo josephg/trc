@@ -515,7 +515,7 @@ impl Fx<'_> {
     /// Was all of the body read when nothing told the type?
     fn is_at_end(&self) -> bool {
         let g = self.g;
-        let body = self.cur.map_or(0, |f| g.fns[f].body);
+        let body = self.cur.map_or(0, |f| g.fns[f].body());
         body == 0 || self.p >= body + g.tok(body).payload()
     }
     /// The word `const` of parameter `param`, if that is one of a constant.

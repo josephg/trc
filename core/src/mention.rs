@@ -138,7 +138,7 @@ fn own_call(g: &G, f: CallableBits) -> u32 {
     let Some(f) = f.as_fn() else { return g.ftok(f) };
     let fun = &g.fns[f];
     let called = |q: u32| g.tok(q) == tok(k::IDENT, fun.name) && matches!(g.tok(q + 1).kind(), k::LP | k::PATH);
-    (fun.body..fun.body + g.tok(fun.body).payload())
+    (fun.body()..fun.body() + g.tok(fun.body()).payload())
         .find(|q| called(*q))
         .unwrap_or(fun.sig)
 }
@@ -176,7 +176,7 @@ pub fn main(g: &'static G) -> Option<CompileError> {
         .unwrap()
         .iter()
         .filter_map(|x| x.0.as_fn())
-        .filter(|f| *f >= g.base.fns && g.fns[*f].body != 0)
+        .filter(|f| *f >= g.base.fns && g.fns[*f].has_body())
         .map(|f| Item::Fn(f.into(), t::UNIT))
         .collect();
     l.extend(g.main.map(|f| Item::Fn(f.into(), t::UNIT)));
@@ -360,7 +360,7 @@ impl Walk {
         }
         let b = match f.get() {
             Callable::Closure(c) => g.clo_ir(c, &mut self.fx),
-            Callable::Fn(f) if g.fns[f].body == 0 => return,
+            Callable::Fn(f) if !g.fns[f].has_body() => return,
             Callable::Fn(f) => {
                 Some(crate::instances::dep_body(g, f, self.fx.get_or_insert_with(|| crate::fx::Fx::new(g))))
             }
