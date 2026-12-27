@@ -708,7 +708,12 @@ pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: usize) {
             continue;
         }
         fx.p = di(x) as u32;
-        let it = di(g.names.get(TROWN | ti.tr, n).ty) as u32;
+        // One that the trait does not have was told: as number 0 it would get the place of an item of another impl.
+        let of_trait = g.names.get(TROWN | ti.tr, n).ty;
+        if dk(of_trait) != d::ATYPE {
+            continue;
+        }
+        let it = di(of_trait) as u32;
         fx.same_lifetimes(it);
         let plain = g.tok(fx.p) == lex::k::EQ && g.atys[it as usize].np == 0;
         if plain {

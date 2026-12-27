@@ -182,6 +182,57 @@ fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
     }
 }
 
+/// Finds `Adt::asks` of the types that derive `Copy` or `Clone`. There are no impls for these, that would have them as
+/// bounds.
+pub fn asks(g: &'static G) {
+    for i in g.base.adts as usize..g.adts.len() {
+        let a = g.adts[i];
+        if a.np == 0 || a.derive & 3 == 0 {
+            continue;
+        }
+        g.alone(|| {
+            let mut l: Vec<Ty> = vec![];
+            for (k, f) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().enumerate() {
+                let mut told = None;
+                projs(g, f.ty, &mut |t| {
+                    if !l.contains(&t) && *told.get_or_insert_with(|| attr::names_types_of(g, &a, k as u32)) {
+                        l.push(t);
+                    }
+                });
+            }
+            if !l.is_empty() {
+                let x = g.adts.at(i);
+                (x.asks, x.nasks) = (g.tylist.extend(&l), l.len() as u32);
+            }
+        });
+    }
+}
+thread_local!(static DEEP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+impl G {
+    /// Has all that a derived impl of `tr` for `t` asks for beside the type parameters? See `Adt::asks`.
+    #[cold]
+    pub fn asked_held(&self, tr: u32, t: Ty, env: &[Bound], depth: u32) -> bool {
+        let Tk::App(d, a, n) = self.tys[t as usize] else {
+            return true;
+        };
+        let (x, args) = (&self.adts[d as usize], self.tylist.slice(a as usize, n as usize));
+        // A type may come back to itself this way.
+        if DEEP.get() > 64 {
+            return true;
+        }
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                DEEP.set(DEEP.get() - 1);
+            }
+        }
+        DEEP.set(DEEP.get() + 1);
+        let _back = Back;
+        let l = self.tylist.slice(x.asks as usize, x.nasks as usize);
+        l.iter().all(|t| self.follows(tr, self.subst(*t, args), env, depth + 1))
+    }
+}
+
 /// A derived impl has the bounds of its struct or enum too, and one for each projection in the type of a field.
 pub fn derived_bounds(g: &'static G, from: usize) {
     for i in from..g.timpls.len() {
