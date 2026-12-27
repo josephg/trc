@@ -115,7 +115,7 @@ impl G {
     /// The fields of the struct or enum `whole` of this program that are of the type `part`.
     fn fields_of(&self, whole: Ty, part: Ty, adt: &Adt) -> Vec<Labelled> {
         let args = match self.tys[whole.base()] {
-            Tk::App(_, from, n) => self.tylist.slice(from as usize, n as usize),
+            Tk::App(_, args) => self.list(args),
             _ => &[],
         };
         let fields = self.fields.slice(adt.f0 as usize, adt.nf as usize).iter();
@@ -414,11 +414,7 @@ fn has_within(g: &G, ty: Ty, part: Ty) -> bool {
         return has_within(g, g.deref(ty).1, part);
     }
     match g.tys[ty] {
-        Tk::App(_, from, n) | Tk::Tuple(from, n) => g
-            .tylist
-            .slice(from as usize, n as usize)
-            .iter()
-            .any(|ty| has_within(g, *ty, part)),
+        Tk::App(_, args) | Tk::Tuple(args) => g.list(args).iter().any(|ty| has_within(g, *ty, part)),
         Tk::Slice(of) | Tk::Array(of, _) => has_within(g, of, part),
         _ => false,
     }
@@ -453,13 +449,13 @@ fn next_part(g: &G, value: u32, whole: Ty, part: Ty) -> Option<Inner> {
     };
     let elements = |open: u32| spans::list(g, open + 1, open + g.tok(open).payload());
     match g.tys[whole] {
-        Tk::Tuple(from, n) if g.tok(value).kind() == k::LP => {
-            let types = g.tylist.slice(from as usize, n as usize);
+        Tk::Tuple(types) if g.tok(value).kind() == k::LP => {
+            let types = g.list(types);
             let index = only(types)?;
             Some(Inner { value: *elements(value).get(index)?, ty: types[index] })
         }
-        Tk::App(adt, from, n) => {
-            let args = g.tylist.slice(from as usize, n as usize);
+        Tk::App(adt, args) => {
+            let args = g.list(args);
             let index = only(args)?;
             let open = spans::bracket_behind_path(g, value);
             let name = (value..open).rev().find(|q| g.tok(*q).kind() == k::IDENT)?;
