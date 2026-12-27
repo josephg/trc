@@ -1,0 +1,59 @@
+#head
+#![allow(warnings)]
+use std::{cell::*, sync::*, rc::Rc};
+fn id<T>(t: T) -> T { t } fn use_<T>(_: T) {} fn t() -> String { String::new() }
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+impl<'a> D<'a> { fn get(&self) -> &'a u8 { self.0 } fn by(&self) -> &u8 { self.0 } fn on(&self) -> D<'_> { D(self.0) } fn n(&self) -> u8 { 0 } }
+struct N<'a>(&'a u8); impl<'a> N<'a> { fn by(&self) -> &u8 { self.0 } fn n(&self) -> u8 { 0 } }
+struct S { a: String, b: String } fn d(x: &u8) -> D<'_> { D(x) } fn c() -> bool { true }
+fn main() {}
+#end
+# `&CONST` is there for ever if nothing in its value may change or is dropped. Where we take more than rustc, its value holds nothing of the kind, though the expression that gives it might.
+ok: static X:&Vec<u8>=&Vec::new(); fn f() {}
+ok: const X:&Vec<u8>=&Vec::new(); fn f() {}
+ok: const K:Option<Cell<u8>> =None; fn f()->&'static Option<Cell<u8>> { &K }
+E0515: const K:Option<Cell<u8>> =Some(Cell::new(1)); fn f()->&'static Option<Cell<u8>> { &K }
+ok: const K:Option<Cell<u8>> ={ let mut x=None; x }; fn f()->&'static Option<Cell<u8>> { &K }
+E0515 BUT ok: const K:Option<Cell<u8>> ={ let mut x=None; if false { x=Some(Cell::new(1)) } x }; fn f()->&'static Option<Cell<u8>> { &K }
+ok: const K:Option<String> =None; fn f()->&'static Option<String> { &K }
+E0515: const K:Option<String> =Some(String::new()); fn f()->&'static Option<String> { &K }
+E0515: const K:String =String::new(); fn f()->&'static String { &K }
+ok: const K:(u8,Option<Cell<u8>>) =(1,None); fn f()->&'static u8 { &K.0 }
+E0515: const K:(u8,Option<Cell<u8>>) =(1,Some(Cell::new(1))); fn f()->&'static u8 { &K.0 }
+E0515 BUT ok: const fn k()->Option<Cell<u8>>{None} const K:Option<Cell<u8>> =k(); fn f()->&'static Option<Cell<u8>> { &K }
+E0515 BUT ok: const K:Option<Cell<u8>> =match 1 { 1=>None,_=>Some(Cell::new(1)) }; fn f()->&'static Option<Cell<u8>> { &K }
+E0515 BUT ok: const K:Option<Cell<u8>> =if true {None} else {Some(Cell::new(1))}; fn f()->&'static Option<Cell<u8>> { &K }
+ok: const K:Option<Cell<u8>> ={ let x=Some(Cell::new(1)); None }; fn f()->&'static Option<Cell<u8>> { &K }
+E0515 BUT ok: const K:Option<Cell<u8>> ={ let mut x=Some(Cell::new(1)); x=None; x }; fn f()->&'static Option<Cell<u8>> { &K }
+E0515: trait T{const C:Self;} fn f<X:T>()->&'static X { &X::C }
+E0515: trait T{const C:Self;} fn f<X:T+Copy>()->&'static X { &X::C }
+ok: trait T{const C:u8;} fn f<X:T>()->&'static u8 { &X::C }
+E0515: trait T{const C:Option<Cell<u8>>;} fn f<X:T>()->&'static Option<Cell<u8>> { &X::C }
+E0515: trait T{const C:Option<Cell<u8>> =None;} fn f<X:T>()->&'static Option<Cell<u8>> { &X::C }
+E0515: trait T{const C:Option<Cell<u8>> =None;} impl T for u8{} fn f()->&'static Option<Cell<u8>> { &u8::C }
+E0515: trait T{const C:Option<Cell<u8>>;} impl T for u8{const C:Option<Cell<u8>> =None;} fn f()->&'static Option<Cell<u8>> { &u8::C }
+ok: struct G<X>(X); impl<X> G<X>{const N:Option<X> =None; fn f()->&'static Option<X> where X:'static { &Self::N }}
+ok: struct G<X>(X); impl<X> G<X>{const N:Option<Cell<X>> =None; fn f()->&'static Option<Cell<X>> where X:'static { &Self::N }}
+E0515: struct G<X>(X); impl<X> G<X>{const N:Vec<X> =Vec::new(); fn f()->&'static Vec<X> where X:'static { &Self::N }}
+E0515: struct G<X>(X); impl<X> G<X>{const N:Vec<X> =Vec::new();} fn f()->&'static Vec<u8> { &G::<u8>::N }
+ok: struct G<X>(X); impl<X> G<X>{const N:Option<X> =None;} fn f()->&'static Option<String> { &G::<String>::N }
+ok: struct G<X>(X); impl<X> G<X>{const N:(u8,Option<X>) =(1,None);} fn f()->&'static u8 { &G::<String>::N.0 }
+ok: const K:[Cell<u8>;0]=[]; fn f()->&'static [Cell<u8>;0] { &K }
+ok: const K:[Option<Cell<u8>>;2]=[None,None]; fn f()->&'static [Option<Cell<u8>>;2] { &K }
+E0515: const K:[Option<Cell<u8>>;2]=[None,Some(Cell::new(1))]; fn f()->&'static Option<Cell<u8>> { &K[0] }
+ok: const K:Vec<u8> =Vec::new(); fn f() { let r=&K; use_(r); }
+E0716: const K:Vec<u8> =Vec::new(); fn f() { let r=id(&K); use_(r); }
+ok: const K:&Vec<u8> =&Vec::new(); fn f()->&'static Vec<u8> { K }
+ok: const K:Option<Vec<u8>> =None; fn f() { let r=id(&K); use_(r); }
+ok: fn f()->&'static Option<Vec<u8>> { &None }
+E0515: fn f()->&'static Vec<u8> { &Vec::new() }
+E0515: fn f()->&'static Option<Cell<u8>> { &Some(Cell::new(1)) }
+E0515: fn f()->&'static str { &*String::new() }
+E0515: const S:String=String::new(); fn f()->&'static str { &*S }
+E0515 BUT E0716: const S:String=String::new(); fn f()->&'static str { &S }
+E0515: const S:String=String::new(); fn f()->&'static str { S.as_str() }
+ok: const S:&str="a"; fn f()->&'static str { &*S }
+ok: const S:&str="a"; fn f()->&'static &'static str { &S }
+E0515: const V:Vec<u8> =Vec::new(); fn f()->&'static [u8] { &V[..] }
+ok: const V:[u8;2]=[1,2]; fn f()->&'static [u8] { &V[..] }
+ok: const V:[u8;2]=[1,2]; fn f()->&'static [u8] { &V }

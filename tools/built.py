@@ -77,7 +77,6 @@ def build(source, profile, folder, inside):
     if not inside and os.path.exists(BUSY):
         command = [BUSY, *command]
         environment.setdefault("TURN_NAME", f"compiler {os.path.basename(folder)}")
-        environment["FIRST"] = "1"  # short, and others wait for it
     done = subprocess.run(command, cwd=f"{source}/core", env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     if done.returncode != 0:
         sys.exit(f"{done.stdout[-6000:]}\nbuilt.py: it does not compile")

@@ -1,0 +1,35 @@
+#head
+#![allow(warnings)]
+use std::{cell::*, sync::*, rc::Rc};
+fn id<T>(t: T) -> T { t } fn use_<T>(_: T) {} fn t() -> String { String::new() }
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+impl<'a> D<'a> { fn get(&self) -> &'a u8 { self.0 } fn by(&self) -> &u8 { self.0 } fn on(&self) -> D<'_> { D(self.0) } fn n(&self) -> u8 { 0 } }
+struct N<'a>(&'a u8); impl<'a> N<'a> { fn by(&self) -> &u8 { self.0 } fn n(&self) -> u8 { 0 } }
+struct S { a: String, b: String } fn d(x: &u8) -> D<'_> { D(x) } fn c() -> bool { true }
+fn main() {}
+#end
+# The bounds of a slice are looked at before the next index is read, which then may not change where it is; an own `Index` borrows before.
+E0510: fn f(mut x:&[&[u8]],y:&'static [&'static [u8]])->u8 { x[1][{x=y;0}] }
+ok: fn f(mut x:&[&[u8]],y:&'static [&'static [u8]])->u8 { x[{x=y;0}][1] }
+ok: fn f(mut x:&[&[u8];1],y:&'static [&'static [u8];1])->u8 { x[0][{x=y;0}] }
+E0510: fn f(mut x:&[[u8;2]],y:&'static [[u8;2]])->u8 { x[1][{x=y;0}] }
+E0510: fn f(mut x:&[&[u8;2]],y:&'static [&'static [u8;2]])->u8 { x[1][{x=y;0}] }
+E0510,lifetime-may-not-live-long-enough BUT E0510: fn f(mut x:&mut [&mut [u8]],y:&'static mut [&'static mut [u8]]) { x[1][{x=y;0}]=1 }
+E0506: fn f() { let mut v=vec![1u8]; v[{v=vec![];0}]; }
+E0506: fn f() { let mut v=vec![vec![1u8]]; v[0][{v=vec![];0}]; }
+ok: fn f() { let mut v=[1u8]; v[{v=[2];0}]; }
+ok: fn f() { let mut v=[[1u8]]; v[0][{v=[[2]];0}]; }
+ok: fn f() { let mut v=[[1u8]]; let mut i=0; v[i][{i=1;0}]; }
+ok: fn f(mut x:&[[u8;2]],mut i:usize)->u8 { x[i][{i=0;0}] }
+E0510: fn f(mut x:&mut [[u8;2]]) { x[1][{x=&mut [];0}]=1 }
+E0510: fn f(mut x:&mut [[u8;2]]) { x[1][{x=&mut [];0}]+=1 }
+E0510: fn f(mut x:&[[u8;2]]) { let r=&x[1][{x=&[];0}]; }
+ok: fn f(mut x:&[&[u8]]) { let r=&x[1][{x[0];0}]; }
+ok: fn f(mut x:&mut [&mut [u8]]) { let r=&x[1][{x[0]=&mut [];0}]; }
+E0510: fn f(mut x:Box<[[u8;2]]>) { x[1][{x=Box::new([]);0}]; }
+E0510: fn f(mut x:&mut Box<[[u8;2]]>) { x[1][{*x=Box::new([]);0}]; }
+E0510: fn f(mut x:&[[u8;2]]) { x[0][(x=&[],0).1]; }
+E0510: fn f(mut x:&[[u8;2]],g:fn(&mut &[[u8;2]])->usize) { x[0][g(&mut x)]; }
+ok: fn f(mut x:&[[u8;2]]) { x[0][{let y=&x;0}]; }
+E0510: fn f(mut x:&[[[u8;2];2]]) { x[0][{x=&[];0}][1]; }
+E0510: fn f(mut x:&[[[u8;2];2]]) { x[0][1][{x=&[];0}]; }

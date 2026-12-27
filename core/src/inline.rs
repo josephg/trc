@@ -998,6 +998,7 @@ impl Inl {
             self.endless |= self.path.iter().filter(|x| x.0 == f).count() >= 30;
             return Finished::NotYet;
         }
+        let mut patience = None;
         loop {
             match slot.now() {
                 Finished::NotYet => {
@@ -1008,6 +1009,8 @@ impl Inl {
                 Finished::Making => {
                     if self.path.is_empty() {
                         std::thread::yield_now();
+                        let since = patience.get_or_insert_with(crate::waits::Patience::new);
+                        since.spent(|| "the finished body of a fn".into());
                     } else {
                         break;
                     }
@@ -1190,7 +1193,8 @@ impl Inl {
     pub fn alone(&mut self, f: CallableBits, t: Ty) -> Option<&'static Kept> {
         self.start(f);
         self.alone = Some((f, if t == self.empty { t::UNIT } else { t }));
-        self.callee(f, t)
+        // Not `callee`: nothing takes it in here, so what `s` still knows of the body before does not matter.
+        self.callee0(f, t)
     }
     fn start(&mut self, root: CallableBits) {
         self.begin_other();

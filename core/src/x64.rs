@@ -1919,7 +1919,7 @@ impl Emit for Cg<X64> {
                 }
                 self.fin(b, i, d);
             }
-            op::DIV | op::REM => self.div(b, i, k, b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::DIV)),
+            op::DIV | op::REM => self.div(b, i, k, b.lib & crate::pre::OPT != 0 || self.opt(g).has(crate::opt::DIV)),
             op::SHL | op::SHR => {
                 let bits = 8u32 << (k & 3);
                 let o = if ins.op == op::SHL {

@@ -1683,7 +1683,7 @@ impl<'g> Fx<'g> {
             P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
         if self.tl_on && dk(def.1) == d::CONST && !self.g.consts[ConstId::of(def.1)].kind.is_static() {
-            self.tl.consts.push((tk, self.p));
+            self.tl.consts.push((tk, self.p, ConstId::of(def.1)));
         }
         if let Some(e) = self.held_path(tk, &mut def) {
             return e;

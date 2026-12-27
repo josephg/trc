@@ -27,23 +27,12 @@ KNOWN = {
     "realstd/backtrace_stripped": "a fn twice in the list",
     # Other words, another order, addresses.
     "reject_gaps/opaque_alias_pair_meets": "",
-    "run_freebsd/01_system": "",
 }
-# The same for wasm: fns of C that are not there, or have another signature. A project does not say who names them.
+# The same for wasm: other words where a fn of C is not there, or something else is wrong first.
 KNOWN_ON_WASM = {
-    "run_libc/01_div_sort": "",
-    "run_libc/extern_statics": "",
-    "run_libc/unreached_externs": "",
-    "run_libc/unused_extern": "",
-    "run_libc/variadic": "",
-    "run_libc/variadic_newtypes": "",
-    "run_libc/variadic_ptr": "",
-    "run_linux/01_static_part": "",
-    # An error that a project does not tell: the module is not valid.
-    "run_libc/unsafe_ctx": "a fn of C with another signature than in the library",
-    # Another error of the two comes first.
-    "run_linux/asm_align": "",
-    "run_linux/asm_many_names": "",
+    "run_libc/extern_statics": "one error of two",
+    "run_linux/asm_align": "the `asm!` is told, alone the signature of a fn in it",
+    "run_linux/asm_many_names": "the same",
 }
 
 

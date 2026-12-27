@@ -328,8 +328,13 @@ impl Fx<'_> {
     /// all programs of a project share. Smaller numbers have one instruction for both, which is settled when code is
     /// made.
     fn is_for_programs(&self) -> bool {
-        use crate::pre::{DEPENDS, NOCHK};
-        crate::project::on() && self.one_way.is_none() && !self.cmode && self.b.lib & (DEPENDS | NOCHK) == DEPENDS
+        use crate::pre::{CHECKED, DEPENDS, NOCHK};
+        let is_shared = self.b.lib & DEPENDS != 0 || self.g.only_lib && crate::project::mixed_checks();
+        crate::project::on()
+            && self.one_way.is_none()
+            && !self.cmode
+            && is_shared
+            && self.b.lib & (NOCHK | CHECKED) == 0
     }
     /// `l o r` with checks and without, one behind the other, and a branch for the program to choose.
     #[cold]

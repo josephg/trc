@@ -1,0 +1,54 @@
+#head
+#![allow(warnings)]
+use std::{cell::*, sync::*, rc::Rc};
+fn id<T>(t: T) -> T { t } fn use_<T>(_: T) {} fn t() -> String { String::new() }
+struct D<'a>(&'a u8); impl<'a> Drop for D<'a> { fn drop(&mut self) {} }
+impl<'a> D<'a> { fn get(&self) -> &'a u8 { self.0 } fn by(&self) -> &u8 { self.0 } fn on(&self) -> D<'_> { D(self.0) } fn n(&self) -> u8 { 0 } }
+struct N<'a>(&'a u8); impl<'a> N<'a> { fn by(&self) -> &u8 { self.0 } fn n(&self) -> u8 { 0 } }
+struct S { a: String, b: String } fn d(x: &u8) -> D<'_> { D(x) } fn c() -> bool { true }
+fn main() {}
+fn once<R>(f:impl FnOnce()->R)->R { f() } fn many<R>(f:impl Fn()->R)->R { f() } fn mu<R>(mut f:impl FnMut()->R)->R { f() } fn on<F:FnOnce()->R,R>(f:F)->F { f }
+#end
+# What a `move` closure of which only `FnOnce` is asked has captured ends with its body.
+E0515: fn f() { let x=t(); on(move||&x)(); }
+ok: fn f() { let x=t(); once(move||x); }
+ok: fn f() { let x=t(); once(move||x.len()); }
+ok: fn f() { let x=t(); once(move||x.as_str().len()); }
+E0515: fn f() { let x=t(); let s:&str=once(move||x.as_str()); }
+ok: fn f() { let x=t(); let s=once(||x.as_str()); }
+E0515: fn f() { let x=t(); once(move||&x); }
+lifetime-may-not-live-long-enough: fn f() { let x=t(); many(move||&x); }
+captured-variable-cannot-escape-FnMut-closure-body BUT lifetime-may-not-live-long-enough: fn f() { let x=t(); mu(move||&x); }
+lifetime-may-not-live-long-enough: fn f() { let x=t(); let f=move||&x; f(); }
+ok: fn f() { let x=&t(); once(move||x); }
+ok: fn f() { let x=&t(); once(move||&x[..]); }
+E0515: fn f() { let x=&t(); once(move||&x); }
+E0515: fn f() { let mut x=t(); once(move||&mut x); }
+ok: fn f() { let mut x=t(); once(move||{ x.push('a'); }); }
+ok: fn f() { let mut x=t(); let r=&mut x; once(move||{ r.push('a'); r }); }
+ok: fn f() { let mut x=t(); let r=&mut x; once(move||{ &mut *r }); }
+E0515: fn f() { let x=(t(),1); once(move||&x.0); }
+ok: fn f() { let x=(t(),1); once(move||x.0); }
+ok: fn f() { let x=t(); once(move||{ let y=&x; y.len() }); }
+E0515: fn f() { let x=1u8; once(move||&x); }
+ok: fn f() { let x=1u8; once(||&x); }
+E0515: fn f() { let x=vec![1u8]; once(move||x.iter()); }
+ok: fn f() { let x=vec![1u8]; once(move||x.into_iter()); }
+ok: fn f() { let x=vec![1u8]; once(move||x.iter().map(|x|*x).collect::<Vec<_>>()); }
+E0515: fn f() { let x=vec![1u8]; once(move||x.iter().max()); }
+ok: fn f() { let x=vec![1u8]; once(move||x.iter().max().copied()); }
+ok: fn f() { let x=t(); once(move||once(||x.len())); }
+E0373 BUT E0597: fn f() { let x=t(); once(move||once(||&x)); }
+ok: fn f() { let x=t(); once(move||move||x.len()); }
+E0373: fn f() { let x=t(); once(move|| ||x.len()); }
+ok: fn f() { let x=t(); std::thread::spawn(move||x.len()); }
+ok: fn f() { let x=t(); std::thread::spawn(move||{ let y=&x; loop { use_(y) } }); }
+ok: fn f() { let x=Mutex::new(1u8); once(move||*x.lock().unwrap()); }
+ok: fn f() { let x=Mutex::new(1u8); once(move||{ let g=x.lock().unwrap(); *g }); }
+ok: fn f() { let x=RefCell::new(1u8); once(move||*x.borrow()); }
+ok: fn f() { let x=RefCell::new(1u8); once(move||return *x.borrow()); }
+ok: fn f() { let x=&1u8; let y=t(); once(move||{ let z=&y; x }); }
+ok: fn f() { let x=t(); once(move||if x.len()==1 { return 1 } else { 2 }); }
+ok: fn f() { let x=t(); let y=Some(on(move||{ x.len(); })); }
+ok: fn f() { let x=t(); once(move||Some(&x).map(|s|s.len())); }
+E0515: fn f() { let x=t(); once(move||Some(&x)); }
