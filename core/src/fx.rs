@@ -14094,7 +14094,7 @@ impl<'g> Fx<'g> {
                     }
                 }
                 match self.t().kind() {
-                    k::RP | k::RB | k::RC | k::EOF => return,
+                    k::RP | k::RB | k::RC | k::EOF => return self.g.cut_elem(q, self.p),
                     k::COMMA => {
                         self.p += 1;
                         break;
@@ -14104,6 +14104,7 @@ impl<'g> Fx<'g> {
                     _ => self.p += 1,
                 }
             }
+            self.g.cut_elem(q, self.p);
         }
     }
 
@@ -20624,7 +20625,7 @@ impl<'g> Fx<'g> {
                     self.p = crate::collect::inner(self.g, self.p).0;
                     continue;
                 }
-                self.p = self.g.present(self.p, end, |q| self.g.skip_arm(q, end));
+                self.p = self.g.present(self.p, end, |q| self.g.cut_arm(q, end));
                 continue;
             }
             let f = self.label();
