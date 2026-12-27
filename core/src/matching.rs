@@ -56,7 +56,7 @@ impl Fx<'_> {
             return;
         }
         let g = self.g;
-        if self.fits_plainly(f, tf) {
+        if self.fits_plainly(f, tf) || self.says_the_same(f, tf) {
             return;
         }
         match self.held_against(|m| m.fits(fun, f, tf)) {

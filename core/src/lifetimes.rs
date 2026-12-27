@@ -373,6 +373,7 @@ pub struct Known {
     /// What the other reading knows, while both run: see `Fx::by_trees`.
     pub(super) others: Option<Box<Known>>,
     pub(super) laid: HashMap<TImplId, Option<Rc<Needs>>>,
+    pub(super) sig_trees: HashMap<FnId, Option<Rc<lay::SigTrees>>>,
     pub(super) laid_headers: HashMap<usize, Option<Rc<lay::HeaderLaid>>>,
     pub(super) header_trees: HashMap<usize, Option<Rc<lay::HeaderTrees>>>,
     /// What stands for a parameter of an ADT that is left out.
