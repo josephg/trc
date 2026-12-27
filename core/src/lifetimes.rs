@@ -4352,6 +4352,7 @@ impl Fx<'_> {
                 fx.number_in_order();
                 let mut asks = vec![];
                 fx.read_bounds(&[(a.tok, Some(Ty::NONE))], &mut vec![], &mut vec![], Some(&mut asks));
+                fx.fill_in_trait(a.of.expect_trait(), &mut asks);
                 asks
             })
         }
@@ -4435,6 +4436,7 @@ impl Fx<'_> {
                     &mut vec![],
                     Some(&mut asks),
                 );
+                fx.fill_in_trait(tr, &mut asks);
                 asks.retain(|a| a.who == t::PARAM0 && a.own.is_empty());
                 asks
             })
@@ -4442,6 +4444,28 @@ impl Fx<'_> {
         );
         self.tl.known.supers.insert(tr, r.clone());
         r
+    }
+    /// In `trait Tr<'a, I: In<'a>>: Up<I::To>` only the list of the trait says which lifetime is in `I::To`.
+    fn fill_in_trait(&mut self, tr: TraitId, asks: &mut [Ask]) {
+        let open = |a: &Ask| {
+            a.args
+                .iter()
+                .chain(a.items.iter().map(|x| &x.1))
+                .any(|p| p.l.contains(&UNKNOWN))
+        };
+        if !asks.iter().any(open) {
+            return;
+        }
+        let x = &self.g.traits[tr];
+        let mut known = vec![];
+        let heads = [(x.lt.max(x.gt & !GC), None), (self.g.find_where(x.tok), None)];
+        self.read_bounds(&heads, &mut vec![], &mut vec![], Some(&mut known));
+        for p in asks
+            .iter_mut()
+            .flat_map(|a| a.args.iter_mut().chain(a.items.iter_mut().map(|x| &mut x.1)))
+        {
+            self.fill_by_bounds(p, &known);
+        }
     }
     /// What the bound `a` says of the trait `tr`, which its own trait or one above that asks for.
     pub(super) fn above(&mut self, a: &Ask, tr: TraitId, depth: u32) -> Option<Ask> {
