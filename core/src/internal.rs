@@ -12,8 +12,9 @@ const CODE: i32 = 70;
 
 /// The program has an error that is known, and will be told.
 static ERRORS: AtomicBool = AtomicBool::new(false);
-/// The crashes since then, each once.
+/// The crashes since then, each once, and what the compiler could not decide, as it says itself.
 static CRASHES: Mutex<Vec<String>> = Mutex::new(vec![]);
+static UNDECIDED: Mutex<Vec<String>> = Mutex::new(vec![]);
 
 /// From now on a crash takes the place of no error.
 pub fn errors_are_known() {
@@ -68,7 +69,11 @@ pub fn listen() {
         }
         let crash = format!("{text}, at {place}");
         if ERRORS.load(Relaxed) {
-            return remember(crash);
+            let mut crashes = CRASHES.lock().unwrap_or_else(|e| e.into_inner());
+            if !crashes.contains(&crash) {
+                crashes.push(crash);
+            }
+            return;
         }
         tell(panic);
         let command = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
@@ -103,30 +108,36 @@ fn fill_stack(below: &[u64; 64]) -> u64 {
 /// The compiler could not find something out, and errors that are known go before that. It is told behind them. What
 /// `guard` has made of a crash is known already, with its place.
 #[cold]
-pub fn remember(crash: String) {
-    let said = crash
+pub fn remember(undecided: String) {
+    let said = undecided
         .strip_prefix(crate::fail::INTERNAL)
-        .map_or(&crash[..], |said| said.trim_start_matches(": "));
-    let mut crashes = CRASHES.lock().unwrap_or_else(|e| e.into_inner());
-    if !crashes.iter().any(|known| known.starts_with(said)) {
-        crashes.push(said.into());
+        .map_or(&undecided[..], |said| said.trim_start_matches(": "));
+    let is_crash = |known: &String| known.starts_with(said);
+    if CRASHES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(is_crash) {
+        return;
+    }
+    let mut all = UNDECIDED.lock().unwrap_or_else(|e| e.into_inner());
+    if !all.iter().any(|known| known == said) {
+        all.push(said.into());
     }
 }
 
-/// What the crashes are told with, one line for each.
-const BESIDE: &str = "the compiler crashed while it looked for other errors: ";
-
-/// All errors have been told, and the compiler would end with `code`. Tells the crashes; with them it does not end
-/// well.
+/// All errors have been told, and the compiler would end with `code`. Tells the crashes, one line for each, and what
+/// was not decided; with crashes it does not end well.
 pub fn tell(code: i32) -> i32 {
-    let mut crashes = CRASHES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    crashes.sort();
-    for crash in &crashes {
-        crate::opts::last_error(&format!("{BESIDE}{crash}, build {}", env!("DERUST_ID")));
-    }
-    if crashes.is_empty() || code != 0 {
-        code
-    } else {
+    let told = |list: &Mutex<Vec<String>>, what: &str| {
+        let mut all = list.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        all.sort();
+        for text in &all {
+            crate::opts::last_error(&format!("{what}: {text}, build {}", env!("DERUST_ID")));
+        }
+        !all.is_empty()
+    };
+    let crashed = told(&CRASHES, "the compiler crashed while it looked for other errors");
+    told(&UNDECIDED, "the compiler could not decide something while it looked for other errors");
+    if crashed && code == 0 {
         CODE
+    } else {
+        code
     }
 }
