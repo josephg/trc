@@ -343,6 +343,8 @@ struct State {
     nots: bool,
     /// The branches that `values` made, in order.
     brs: Vec<u32>,
+    /// The last branch that `values` made.
+    behind: Behind,
     /// See `select.rs`: arithmetic has no checks.
     wraps: bool,
     snaps: Vec<(u32, Ref)>,
@@ -597,6 +599,12 @@ struct Fact {
     v: i64,
     not: bool,
     at: u32,
+}
+/// `facts` of them were there before the branch at `branch`, and hold on both of its ways.
+#[derive(Clone, Copy, Default)]
+struct Behind {
+    branch: u32,
+    facts: usize,
 }
 impl Default for Fact {
     fn default() -> Self {
@@ -5187,6 +5195,7 @@ impl Inl {
     fn branch(&mut self, c: Ref, yes: bool, l: u32) {
         self.jump_to(l);
         self.u(c);
+        self.s.behind = Behind { branch: self.s.ins.len() as u32, facts: self.s.facts.len() };
         self.s.brs.push(self.s.ins.len() as u32);
         self.put(if yes { op::BRT } else { op::BRF }, 0, 0, c, l);
         // Nobody else gets here, so memory is as it was.
@@ -5241,10 +5250,14 @@ impl Inl {
         self.s.jumps[l as usize].n -= 1;
         self.s.dead = false;
         let (t, f) = (self.fact(x.a, x.op == op::BRT), self.fact(x.a, x.op == op::BRF));
-        // What was known behind the branch is so at the other label now.
-        if self.s.facts.last().is_some_and(|q| q.r == f.r && q.not == f.not && q.v == f.v) {
-            self.s.facts.pop();
-        }
+        // What was known behind the branch, from its test or of what came there, is so at the other label now.
+        let before = if self.s.behind.branch == at[1] as u32 {
+            self.s.behind.facts
+        } else {
+            0
+        };
+        self.s.facts.truncate(before);
+        self.s.behind = Behind { branch: at[0] as u32, facts: before };
         if t.r != NOREF {
             self.s.facts.push(t);
             let j = &mut self.s.jumps[y.a as usize];
@@ -5940,6 +5953,7 @@ impl Inl {
         s.after.clear();
         s.aft = NONE;
         s.facts.clear();
+        s.behind = Behind::default();
         s.snaps.clear();
         s.jumps.clear();
         s.jumps.resize(s.refs.len(), Jump::default());
