@@ -4,7 +4,7 @@
 use crate::{cg::*, glob::*, ir::*, places::*};
 use derust_opt::{
     entity::Key,
-    func::{Note, Symbol},
+    func::{Note, Slot, Symbol},
     x64::encode::{Goes, Output},
 };
 use std::{
@@ -100,8 +100,23 @@ where
 pub struct Named {
     /// `Reloc::target`.
     pub symbols: Vec<u32>,
-    /// `Site::i`.
-    pub notes: Vec<u32>,
+    pub notes: Vec<Noted>,
+    /// Locals that a panic may ask for, with their places.
+    pub seen: Vec<(usize, Slot)>,
+}
+/// What there is to say about a call.
+pub struct Noted {
+    /// `Site::i`, if its place is told.
+    pub site: Option<u32>,
+    /// The node that is due if it panics, or `NONE`.
+    pub due: u32,
+    pub piece: Option<Piece>,
+}
+/// Part of a `DROP` in pieces, at that instruction.
+#[derive(Clone, Copy)]
+pub struct Piece {
+    pub drop: usize,
+    pub number: usize,
 }
 fn put<I: Send + Sync>(cg: &mut Cg<I>, g: &G, b: &Ir, o: Output, named: &Named) -> (u32, u32)
 where
@@ -122,11 +137,9 @@ where
     cg.start = at;
     cg.sites.raw.clear();
     let arg = |n| Opnd::Reg(<Cg<I> as Emit>::arg(n));
-    let sites = o.notes.iter().map(|(place, n)| Site {
-        at: at + *place as u32,
-        i: named.notes[Note::index(*n)],
-        x: arg(0),
-        y: arg(1),
+    let sites = o.notes.iter().filter_map(|(place, n)| {
+        let i = named.notes[Note::index(*n)].site?;
+        Some(Site { at: at + *place as u32, i, x: arg(0), y: arg(1) })
     });
     cg.sites.raw.extend(sites);
     if !cg.sites.raw.is_empty() || b.track {
@@ -135,6 +148,18 @@ where
     } else {
         cg.sites.none(at);
     }
-    cg.unw.note(at, NONE);
+    let calls = o
+        .notes
+        .iter()
+        .map(|(place, n)| (at + *place as u32, &named.notes[Note::index(*n)]));
+    let homes = named.seen.iter().map(|(l, s)| (*l, o.slots[*s]));
+    // Which of rbx, rbp, r12 to r15 it has pushed, in that order, and how much lies below them.
+    let pushed = o.kept.iter().map(|r| match r.0 {
+        3 => 1,
+        5 => 2,
+        n => 4 << (n - 12),
+    });
+    let word = pushed.sum::<u32>() | o.frame / 8 << 7;
+    cg.unwinds(g, b, at, word, homes, calls);
     (at, cg.code.n as u32)
 }

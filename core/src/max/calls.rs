@@ -1,10 +1,10 @@
 //! Calls of our own convention and of that of C, as far as only general registers have a part in it.
 use super::{
     translate::{behind, holds, there, Held, Res, Translator},
-    NotYet,
+    NotYet, Piece,
 };
 use crate::{cabi, cg::*, glob::*, ir::*, places::*};
-use derust_opt::func::{Callee, Effect, Place, Pure, Type, Unary, Value};
+use derust_opt::func::{Callee, Effect, Note, Place, Pure, Slot, Type, Unary, Value};
 
 /// Are its parameters and its result numbers and addresses in general registers or on the stack?
 pub fn only_numbers(s: &cabi::CSig) -> Res<()> {
@@ -64,11 +64,13 @@ where
         };
         (to, if kind & 3 < 2 { kind } else { 0 })
     }
-    pub fn call_glue(&mut self, target: CodeRef, p: Place) {
+    /// Calls something that drops the value at `p`. `piece`: see `note`.
+    pub fn call_glue(&mut self, target: CodeRef, p: Place, piece: Option<Piece>) {
         let v = self.address(p);
         let (to, _) = self.refer(target);
         let callee = Callee::Symbol(self.symbol(to));
-        self.step(Effect::Call { callee, arguments: vec![v], room: None, results: vec![], note: None });
+        let note = self.note(None, piece);
+        self.call_of(callee, vec![v], note);
     }
     /// Does the place of call `i` of `target` have to be told?
     fn tells(&self, i: usize, target: CodeRef) -> bool {
@@ -227,9 +229,11 @@ where
         } else {
             self.callee(i)
         };
-        let note = self.tells(i, goal.target).then(|| self.note(i as u32));
+        let site = self.tells(i, goal.target).then_some(i as u32);
+        let note = self.note(site, None);
+        let seen = self.seen_by(note);
         if let Some(s) = signature {
-            return self.call_c(i, &s, &goal, rt, note);
+            return self.call_c(i, &s, &goal, rt, note, seen);
         }
         let fl = std::mem::take(&mut self.cg.fl);
         let mut arguments: Vec<Value> = fl.iter().map(|o| self.operand(*o, None)).collect();
@@ -274,7 +278,7 @@ where
                 (Callee::Symbol(self.symbol(to)), small)
             }
         };
-        let r = self.step(Effect::Call { callee, arguments, room, results, note });
+        let r = self.step(Effect::Call { callee, arguments, room, results, note, seen });
         let Some(&v) = r.first() else { return Ok(()) };
         let v = if small != 0 { self.extend(v, small) } else { v };
         if is_generic {
@@ -297,7 +301,8 @@ where
         (parameters, ret, fixed, is_windows): &cabi::CFn,
         goal: &Goal,
         rt: Ty,
-        note: Option<derust_opt::func::Note>,
+        note: Option<Note>,
+        seen: Vec<Slot>,
     ) -> Res<()> {
         let (g, b) = (self.g, self.b);
         let ins = b.insts[i];
@@ -349,7 +354,7 @@ where
         };
         // How many vector registers a call with `...` uses is in al, where our own convention has the address of a result.
         let room = (*fixed != NONE).then(|| self.number(Type::I64, 0));
-        let r = self.step(Effect::Call { callee, arguments, room, results, note });
+        let r = self.step(Effect::Call { callee, arguments, room, results, note, seen });
         let Some(&v) = r.first() else { return Ok(()) };
         let v = self.extend(v, kind);
         if b.extra[ins.b as usize] & GRET == 0 {

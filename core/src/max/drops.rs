@@ -1,5 +1,8 @@
 //! Drops of values, also of such of which something is moved away. As `Cg::open`.
-use super::translate::{behind, there, Home, Res, Translator};
+use super::{
+    translate::{behind, there, Home, Res, Translator},
+    Piece,
+};
 use crate::{cg::*, glob::*, ir::*};
 use derust_opt::func::{Compare, Place, Value};
 
@@ -9,10 +12,11 @@ where
 {
     /// Is drop flag `l` set? `None`: there is none, the value is there.
     fn flag(&mut self, l: u32) -> Option<Value> {
-        let Home::Variable(x, t) = self.homes[l as usize] else {
+        if let Home::Nowhere = self.homes[l as usize] {
             return None;
-        };
-        let (v, zero) = (self.to.read(self.at, x), self.number(t, 0));
+        }
+        let v = self.local(l as usize);
+        let zero = self.number(self.type_of(v), 0);
         Some(self.compare(Compare::NotEqual, v, zero))
     }
     /// Does what `f` does only if `c`, or in any case.
@@ -22,9 +26,9 @@ where
             None => f(self),
         }
     }
-    fn call_drop(&mut self, t: Ty, p: Place, align: u8) {
+    fn call_drop(&mut self, t: Ty, p: Place, align: u8, piece: Option<Piece>) {
         let (target, at) = self.g.drop_at(t, align, self.cg.depth + 1);
-        self.call_glue(target, behind(p, at as i32));
+        self.call_glue(target, behind(p, at as i32), piece);
     }
     pub fn drop_value(&mut self, ins: Inst) -> Res<()> {
         let (g, b) = (self.g, self.b);
@@ -38,13 +42,21 @@ where
             let x = ins.b as usize;
             let l = &b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize];
             let states: Vec<(u32, u32)> = l.chunks(2).map(|c| (c[0], c[1])).collect();
-            return self.open(&states, 0, t, p, align);
+            // For an unwinder the pieces are counted: when one panics, those behind it are due.
+            self.piece = self.g.unwind.then_some(Piece { drop: self.now, number: 0 });
+            self.open(&states, 0, t, p, align)?;
+            self.piece = None;
+            return Ok(());
         }
         let c = if ins.x & DF_FLAG != 0 { self.flag(ins.b) } else { None };
         self.perhaps(c, |s| {
-            s.call_drop(t, p, align);
+            s.call_drop(t, p, align, None);
             Ok(())
         })
+    }
+    fn next_piece(&mut self) -> Option<Piece> {
+        let next = self.piece.map(|p| Piece { number: p.number + 1, ..p });
+        std::mem::replace(&mut self.piece, next)
     }
     /// The parts of the value at `p` that are still there, as `states` says: `q` is the number of the value itself there.
     fn open(&mut self, states: &[(u32, u32)], q: usize, t: Ty, p: Place, align: u8) -> Res<()> {
@@ -59,8 +71,9 @@ where
                 return Ok(());
             }
             let c = if own != ST_LIVE { self.flag(own) } else { None };
+            let piece = self.next_piece();
             return self.perhaps(c, |s| {
-                s.call_drop(t, p, align);
+                s.call_drop(t, p, align, piece);
                 Ok(())
             });
         }
@@ -71,12 +84,14 @@ where
             let inside = self.load(KPTR, behind(p, g.box_ptr(t)));
             self.open(states, q + 1, g.boxed(t), there(inside), u8::MAX)?;
             let c = if own != ST_LIVE { self.flag(own) } else { None };
+            let piece = self.next_piece();
+            let allocator = g.box_alloc(t).map(|a| (a, self.next_piece()));
             return self.perhaps(c, |s| {
                 let depth = s.cg.depth + 1;
                 let target = g.own_drop(g.adt(t).expect("a box is a struct"), t, depth);
-                s.call_glue(target, p);
-                if let Some((at, allocator)) = g.box_alloc(t) {
-                    s.call_drop(allocator, behind(p, at), u8::MAX);
+                s.call_glue(target, p, piece);
+                if let Some(((at, allocator), piece)) = allocator {
+                    s.call_drop(allocator, behind(p, at), u8::MAX, piece);
                 }
                 Ok(())
             });

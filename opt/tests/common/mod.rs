@@ -268,6 +268,11 @@ impl Maker {
                             let s = self.r.of(&self.slots);
                             arguments.push(self.b.pure(Pure::SlotAddress(s, 0)));
                         }
+                        let seen = if self.r.below(3) == 0 {
+                            vec![self.r.of(&self.slots)]
+                        } else {
+                            vec![]
+                        };
                         // The fourth takes nine.
                         let callee = Callee::Symbol(if arguments.len() > 3 {
                             derust_opt::entity::Key::new(3)
@@ -276,7 +281,7 @@ impl Maker {
                         });
                         let v = self.b.f.step(
                             self.at,
-                            Effect::Call { callee, arguments, room: None, results: vec![Type::I32], note: None },
+                            Effect::Call { callee, arguments, room: None, results: vec![Type::I32], note: None, seen },
                         )[0];
                         self.set(v);
                     }

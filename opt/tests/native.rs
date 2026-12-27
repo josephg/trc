@@ -163,12 +163,13 @@ fn check(p: &Place, name: &str, seed: u64, f: &Func) {
     p.put(f);
     for n in 0..4 {
         let mut r = Random((seed * 8 + n) | 1);
-        let mut world = World { memory: (0..320).map(|_| r.next() as u8).collect(), calls: vec![] };
+        let mut world = World { memory: (0..320).map(|_| r.next() as u8).collect(), calls: vec![], seen: vec![] };
         let mut native = world.clone();
         let odd = [0, 1, 2, 255, 1 << 31, u64::MAX];
         let mut l: Vec<u64> = (0..18).map(|_| if r.below(3) == 0 { r.of(&odd) } else { r.next() }).collect();
         l.push(MEMORY);
         let should = run(f, &l, &mut world, 200_000);
+        world.seen.clear(); // nobody looks there in the machine code
         let (end, results) = p.run(&l, &mut native);
         let is = match end {
             0 => {

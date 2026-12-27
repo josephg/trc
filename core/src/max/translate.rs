@@ -1,7 +1,7 @@
 //! From our own instructions to the form of `opt/`.
 //!
 //! In here a value of 8 or 16 bits is held in 32, extended as its type says, as our own generator does it.
-use super::{Named, NotYet};
+use super::{Named, NotYet, Noted, Piece};
 use crate::{cabi, cg::*, glob::*, ir::*, layouts::Is, places::*};
 use derust_opt::{
     build::{Builder, Variable},
@@ -21,8 +21,8 @@ where
     if b.lib & crate::pre::NAKED != 0 || b.win {
         return Err(NotYet("naked, or as on Windows"));
     }
-    if g.unwind {
-        return Err(NotYet("unwinding"));
+    if g.unwind && b.stop != 0 {
+        return Err(NotYet("a fn that catches panics"));
     }
     if g.lines {
         return Err(NotYet("line numbers for a debugger"));
@@ -48,8 +48,12 @@ where
         symbols: HashMap::new(),
         second: None,
         now: 0,
+        piece: None,
+        due: 0,
+        seen: vec![],
     };
     t.all()?;
+    t.named.seen = std::mem::take(&mut t.seen);
     Ok((t.to.finish(), t.named))
 }
 
@@ -91,6 +95,12 @@ pub struct Translator<'a, I> {
     pub second: Option<Value>,
     /// The instruction that is translated.
     pub now: usize,
+    /// The next piece of a value that is dropped in pieces.
+    pub piece: Option<Piece>,
+    /// How many of `Ir::due` are for it or those before.
+    due: usize,
+    /// The locals that a panic may want to have, with their places in the frame.
+    pub seen: Vec<(usize, o::Slot)>,
 }
 
 /// The type that holds a value of kind `k`.
@@ -188,7 +198,7 @@ where
             Held::Nothing => self.number(Type::I64, 0),
         }
     }
-    fn local(&mut self, l: usize) -> Value {
+    pub fn local(&mut self, l: usize) -> Value {
         match self.homes[l] {
             Home::Variable(x, _) => self.to.read(self.at, x),
             Home::Memory(p) => {
@@ -352,9 +362,35 @@ where
         let l = &self.b.at;
         l.binary_search_by_key(&(i as u32), |a| a.i).ok().map(|k| l[k].what())
     }
-    pub fn note(&mut self, site: u32) -> o::Note {
-        self.named.notes.push(site);
-        o::Note::new(self.named.notes.len() - 1)
+    /// What there is to say about a call: that its place is told, as `site` says, and what is due if it panics. `piece`: it drops
+    /// that one of the pieces of a value, after which the others are due.
+    pub fn note(&mut self, site: Option<u32>, piece: Option<Piece>) -> Option<o::Note> {
+        let due = self
+            .due
+            .checked_sub(1)
+            .filter(|_| self.g.unwind)
+            .map_or(NONE, |k| self.b.due[k].1);
+        if site.is_none() && due == NONE && piece.is_none() {
+            return None;
+        }
+        self.named.notes.push(Noted { site, due, piece });
+        Some(o::Note::new(self.named.notes.len() - 1))
+    }
+    /// The places that a call names for that note.
+    pub fn seen_by(&self, note: Option<o::Note>) -> Vec<o::Slot> {
+        let is_due = |n: o::Note| {
+            let n = &self.named.notes[n.index()];
+            n.due != NONE || n.piece.is_some()
+        };
+        if self.g.unwind && note.is_some_and(is_due) {
+            self.seen.iter().map(|x| x.1).collect()
+        } else {
+            vec![]
+        }
+    }
+    pub fn call_of(&mut self, callee: Callee, arguments: Vec<Value>, note: Option<o::Note>) {
+        let seen = self.seen_by(note);
+        self.step(Effect::Call { callee, arguments, room: None, results: vec![], note, seen });
     }
     /// A panic if `bad`. `x` and `y`: what the message may tell.
     fn check(&mut self, bad: Value, by_zero: bool, x: Value, y: Value) {
@@ -372,8 +408,8 @@ where
     fn panics(&mut self, site: Option<u32>, l: &[Value]) {
         let arguments = l.iter().map(|v| self.turn(*v, Type::I64)).collect();
         let callee = Callee::Symbol(self.symbol(RPANIC));
-        let note = site.map(|s| self.note(s));
-        self.step(Effect::Call { callee, arguments, room: None, results: vec![], note });
+        let note = self.note(site, None);
+        self.call_of(callee, arguments, note);
         self.end(End::Unreachable);
     }
 
@@ -980,8 +1016,43 @@ where
         }
         kept
     }
+    /// Which locals a panic asks for.
+    fn asked(&self) -> Vec<bool> {
+        let b = self.b;
+        let mut l = vec![false; b.locals.len()];
+        if !self.g.unwind {
+            return l;
+        }
+        let mut place = |r: Ref| match rk(r) {
+            ADDR | LOC => l[ri(r)] = true,
+            TMP if r != NOREF && b.insts[ri(r)].x & CROSS != 0 => l[cross(b, ri(r))] = true,
+            _ => {}
+        };
+        let flags_of = |x: usize| {
+            let l = &b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize];
+            l.chunks(2)
+                .map(|c| c[1])
+                .filter(|f| *f != ST_LIVE && *f != ST_DEAD)
+                .map(|f| mk(LOC, f))
+                .collect::<Vec<_>>()
+        };
+        for n in b.nodes {
+            place(if n.x & N_ENV != 0 { mk(LOC, 0) } else { n.p });
+            match n.x & 255 {
+                x if x == DF_FLAG as u32 => place(mk(LOC, n.b)),
+                x if x == DF_OPEN as u32 => flags_of(n.b as usize).into_iter().for_each(&mut place),
+                _ => {}
+            }
+        }
+        for i in b.insts.iter().filter(|i| i.op == op::DROP && i.x & DF_OPEN != 0) {
+            place(i.a);
+            flags_of(i.b as usize).into_iter().for_each(&mut place);
+        }
+        l
+    }
     fn find_homes(&mut self) -> Res<()> {
         let (g, b) = (self.g, self.b);
+        let asked = self.asked();
         self.cg.kinds.clear();
         self.cg.kinds.resize(b.locals.len(), KPTR);
         let kept = self.untyped();
@@ -1004,12 +1075,15 @@ where
                 self.cg.kinds[i] = lay.kind;
             }
             if l.flags & DFLAG != 0 {
-                if t.is_none_or(|t| g.needs_drop(t)) {
+                self.cg.kinds[i] = 8;
+                if asked[i] && t.is_none_or(|t| g.needs_drop(t)) {
+                    self.homes[i] = Home::Memory(self.frame(1, 1, Some(i)));
+                } else if t.is_none_or(|t| g.needs_drop(t)) {
                     self.homes[i] = Home::Variable(self.to.variable(Type::I32), Type::I32);
                 }
                 continue;
             }
-            if l.flags & MEM == 0 && pair.is_none() {
+            if l.flags & MEM == 0 && pair.is_none() && !asked[i] {
                 let t = if t.is_none() {
                     kept[i].unwrap_or(Type::I64)
                 } else {
@@ -1027,18 +1101,28 @@ where
                 self.homes[i] = Home::Memory(behind(p, 8));
                 continue;
             }
-            let room = bytes + if is_pair { 8 } else { 0 } + if align > 16 { align - 16 } else { 0 };
-            let slot = self.to.f.slots.push(o::SlotData { bytes: room, align: align.min(16) });
-            let mut base = self.pure(Pure::SlotAddress(slot, 0));
-            if align > 16 {
-                let (more, mask) = (self.number(Type::I64, align as i64 - 16), self.number(Type::I64, -(align as i64)));
-                base = self.binary(Binary::Add, base, more);
-                base = self.binary(Binary::And, base, mask);
+            let room = bytes + if is_pair { 8 } else { 0 };
+            if asked[i] && align > 16 {
+                return Err(NotYet("something to drop that is aligned to more than 16"));
             }
-            self.homes[i] = Home::Memory(there(base));
-            pair = is_pair.then_some((there(base), bytes));
+            let p = self.frame(room, align, asked[i].then_some(i));
+            self.homes[i] = Home::Memory(p);
+            pair = is_pair.then_some((p, bytes));
         }
         Ok(())
+    }
+    /// A new place in the frame, for local `of` if a panic asks for that.
+    fn frame(&mut self, bytes: u32, align: u32, of: Option<usize>) -> o::Place {
+        let more = if align > 16 { align - 16 } else { 0 };
+        let slot = self.to.f.slots.push(o::SlotData { bytes: bytes + more, align: align.min(16) });
+        self.seen.extend(of.map(|l| (l, slot)));
+        let mut base = self.pure(Pure::SlotAddress(slot, 0));
+        if align > 16 {
+            let (more, mask) = (self.number(Type::I64, more as i64), self.number(Type::I64, -(align as i64)));
+            base = self.binary(Binary::Add, base, more);
+            base = self.binary(Binary::And, base, mask);
+        }
+        there(base)
     }
     /// How each parameter reaches its local.
     fn begin(&mut self) -> Res<()> {
@@ -1205,7 +1289,7 @@ where
     fn all(&mut self) -> Res<()> {
         self.begin()?;
         for (i, l) in self.b.locals.iter().enumerate() {
-            if let (true, Home::Variable(..)) = (l.flags & DFLAG != 0 && l.depth != 0, self.homes[i]) {
+            if l.flags & DFLAG != 0 && l.depth != 0 {
                 let v = self.number(Type::I32, (l.depth != 1) as i64);
                 self.set_local(i, v);
             }
@@ -1213,6 +1297,9 @@ where
         let mut i = 0;
         while i < self.b.insts.len() {
             self.now = i;
+            while self.b.due.get(self.due).is_some_and(|d| d.0 as usize <= i) {
+                self.due += 1;
+            }
             if !self.is_dead || self.b.insts[i].op == op::LABEL {
                 i = self.instruction(i)?;
             }
@@ -1366,10 +1453,8 @@ where
                     &b.extra[ins.a as usize..(ins.a + ins.b) as usize]
                 };
                 for l in l {
-                    if let Home::Variable(..) = self.homes[*l as usize] {
-                        let v = self.number(Type::I32, (ins.x != 0) as i64);
-                        self.set_local(*l as usize, v);
-                    }
+                    let v = self.number(Type::I32, (ins.x != 0) as i64);
+                    self.set_local(*l as usize, v);
                 }
             }
             op::CHKIDX | op::CHKLE | op::CHKNE => {

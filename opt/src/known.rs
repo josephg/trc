@@ -1,6 +1,6 @@
 //! What a load gives, if that is known: it was stored or loaded before, and nobody can have written there since. Then the load goes.
 use crate::{entity::Table, func::*, graph::Graph, values::simplify_with};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// `value` is in memory at `place`.
 #[derive(Clone, Copy, Debug)]
@@ -152,6 +152,8 @@ pub fn reuse(f: &Func) -> Func {
     }
     let mut at_end: Table<Block, Vec<Fact>> = Table::filled(f.blocks.len(), vec![]);
     let mut known: HashMap<Value, Value> = HashMap::new();
+    // Stores of what is there already.
+    let mut idle: HashSet<(Block, usize)> = HashSet::new();
     for &b in &m.graph.order {
         let mut facts = match m.graph.above(b) {
             None => vec![],
@@ -164,7 +166,13 @@ pub fn reuse(f: &Func) -> Func {
                 l
             }
         };
-        for s in &f.blocks[b].steps {
+        for (n, s) in f.blocks[b].steps.iter().enumerate() {
+            if let Effect::Store(p, v) = &s.effect {
+                if facts.iter().any(|x| x.place == *p && x.value == *v) {
+                    idle.insert((b, n));
+                    continue;
+                }
+            }
             // What is copied is known in the new place, too.
             let mut copied = vec![];
             if let Effect::Copy { to, from, bytes } = &s.effect {
@@ -198,5 +206,5 @@ pub fn reuse(f: &Func) -> Func {
         }
         at_end[b] = facts;
     }
-    simplify_with(f, &known)
+    simplify_with(f, &known, &idle)
 }

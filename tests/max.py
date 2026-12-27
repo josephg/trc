@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""tests/max.py COMPILER [FILE..]: each program through the generator of `quick` and through the pipeline of `max`; both have to do the same.
+"""tests/max.py COMPILER [--abort] [FILE..]: each program through the generator of `quick` and through the pipeline of `max`; both have to do the same.
 
-Without files: all of tests/run*. Says which differ, and what the pipeline still hands back. For x86-64."""
+Without files: all of tests/run* and tests/unwind. Says which differ, and what the pipeline still hands back. For x86-64."""
 import collections
 import concurrent.futures
 import glob
@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-COMMON = ["-O", "-C", "panic=abort", "--edition", "2021", "-A", "warnings"]
+COMMON = ["-O", "--edition", "2021", "-A", "warnings"]
 WAYS = {"quick": [], "max": ["-C", "opt=+pipeline"]}
 # What differs from run to run: addresses, thread ids, times, folders.
 CHANGES = re.compile(rb"0x[0-9a-f]+|\(\d+\)|[0-9.]+(?:ms|us|s)\b|/[^ ]*/")
@@ -38,7 +38,9 @@ def compare(compiler, path):
     did, said = {}, ""
     with tempfile.TemporaryDirectory(prefix="max") as folder:
         for way, words in WAYS.items():
-            program = f"{folder}/{way}"
+            # The same name both ways, as a program may tell it.
+            os.mkdir(f"{folder}/{way}")
+            program = f"{folder}/{way}/program"
             code, _, errors = run([compiler, *COMMON, *words, path, "-o", program], folder)
             if code != 0:
                 did[way] = ("compile", code, errors[-600:] if way == "max" else b"")
@@ -51,8 +53,11 @@ def compare(compiler, path):
 
 
 def main():
+    if "--abort" in sys.argv:
+        sys.argv.remove("--abort")
+        COMMON.extend(["-C", "panic=abort"])
     compiler, files = os.path.abspath(sys.argv[1]), [os.path.abspath(f) for f in sys.argv[2:]]
-    files = files or sorted(os.path.abspath(f) for f in glob.glob("tests/run*/*.rs"))
+    files = files or sorted(os.path.abspath(f) for f in glob.glob("tests/run*/*.rs") + glob.glob("tests/unwind/*.rs"))
     different, unmade, made = 0, 0, [0, 0]
     back = collections.defaultdict(lambda: [0, 0])
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", "8"))) as pool:

@@ -23,6 +23,11 @@ pub struct Output {
     pub notes: Vec<(usize, Note)>,
     /// How far above the stack pointer the return address is.
     pub above: u32,
+    /// How far above it each place in the frame is.
+    pub slots: Table<Slot, u32>,
+    /// The registers that it keeps for its caller, in the order in which they are pushed, and how much of the frame is below them.
+    pub kept: Vec<Register>,
+    pub frame: u32,
 }
 
 /// What the last field of an instruction names.
@@ -58,7 +63,7 @@ pub fn encode(f: &Func, code: &Code, a: &Allocation) -> Output {
         });
     }
     let above = e.frame + 8 * e.kept.len() as u32;
-    Output { above, ..join(parts) }
+    Output { above, slots: e.slots, kept: e.kept, frame: e.frame, ..join(parts) }
 }
 /// A jump at the end of a block: with a condition, or without.
 type Jump = (Option<Condition>, Goal);

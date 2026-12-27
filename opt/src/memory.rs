@@ -194,6 +194,12 @@ pub fn promote(old: &Func) -> Func {
             variables.insert((*s, *at), b.variable(*t));
         }
     }
+    // What a panic may read has to be there when something is called, and has its place for that.
+    for s in g.order.iter().flat_map(|o| &old.blocks[*o].steps) {
+        if let Effect::Call { seen, .. } = &s.effect {
+            seen.iter().for_each(|s| b.f.slots[*s].bytes = old.slots[*s].bytes);
+        }
+    }
     let place_of: HashMap<Block, Block> = g.order.iter().map(|o| (*o, b.f.block())).collect();
     for &o in &g.order {
         for &p in &old.blocks[o].parameters {
@@ -242,6 +248,15 @@ pub fn promote(old: &Func) -> Func {
                     }
                 }
                 e => {
+                    if let Effect::Call { seen, .. } = e {
+                        for s in seen.iter().filter(|s| parts.contains_key(s)) {
+                            let base = b.f.pure(Pure::SlotAddress(*s, 0));
+                            for at in parts[s].keys() {
+                                let v = b.read(to_block, variables[&(*s, *at)]);
+                                b.f.step(to_block, Effect::Store(Place { base, offset: *at }, v));
+                            }
+                        }
+                    }
                     let e = names.effect(old, &mut b.f, e);
                     for (&r, n) in s.results.iter().zip(b.f.step(to_block, e)) {
                         names.set(r, n);

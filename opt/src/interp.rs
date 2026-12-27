@@ -17,6 +17,8 @@ pub enum Outcome {
 pub struct World {
     pub memory: Vec<u8>,
     pub calls: Vec<(Callee, Vec<u64>)>,
+    /// What each call would have found in the places that it names, had it panicked.
+    pub seen: Vec<Vec<u8>>,
 }
 /// Where `World::memory` begins, and where the frame does.
 pub const MEMORY: u64 = 0x1000;
@@ -157,8 +159,12 @@ impl Run<'_> {
                 let t = self.f.type_of(*a);
                 results.push(divide(*o, t, self.value(*a), self.value(*b)).ok_or("a division that fails")?);
             }
-            Effect::Call { callee, arguments, room, results: types, .. } => {
+            Effect::Call { callee, arguments, room, results: types, seen, .. } => {
                 let mut l: Vec<u64> = arguments.iter().map(|v| self.value(*v)).collect();
+                for s in seen {
+                    let b = self.bytes(self.slots[*s], self.f.slots[*s].bytes)?.to_vec();
+                    self.world.seen.push(b);
+                }
                 l.extend(room.map(|v| self.value(v)));
                 if let Callee::Address(v) = callee {
                     l.insert(0, self.value(*v));

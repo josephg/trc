@@ -276,6 +276,8 @@ pub enum Effect {
         room: Option<Value>,
         results: Vec<Type>,
         note: Option<Note>,
+        /// If it panics, somebody reads what is in these, in the frame. Nobody else gets their addresses by that.
+        seen: Vec<Slot>,
     },
 }
 impl Effect {

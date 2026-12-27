@@ -2647,6 +2647,54 @@ where
         r
     }
     // ---- what a panic drops
+    /// Notes how to unwind the code from `at` on, which `max` has made: its frame, where those locals are in it that a panic may ask
+    /// for, and what is due at each call.
+    pub fn unwinds<'a>(
+        &mut self,
+        g: &G,
+        b: &Ir,
+        at: u32,
+        word: u32,
+        homes: impl Iterator<Item = (usize, u32)>,
+        calls: impl Iterator<Item = (u32, &'a crate::max::Noted)>,
+    ) {
+        self.unw.note(at, word);
+        if !g.unwind || b.nodes.is_empty() && !b.insts.iter().any(|i| i.op == op::DROP) {
+            return;
+        }
+        self.home.clear();
+        self.home.resize(b.locals.len(), i32::MAX);
+        for (l, place) in homes {
+            self.home[l] = !(place as i32);
+        }
+        (self.rows, self.steps) = (vec![], vec![]);
+        self.nodes.clear();
+        self.nodes.resize(b.nodes.len(), NONE - 1);
+        for (end, call) in calls {
+            let mut due = self.node(g, b, call.due);
+            if let Some(p) = call.piece {
+                self.now = due;
+                let ins = b.insts[p.drop];
+                let x = ins.b as usize;
+                let l = &b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize];
+                let states: Vec<(u32, u32)> = l.chunks(2).map(|c| (c[0], c[1])).collect();
+                let align = if ins.x & DF_PACK != 0 { 0 } else { u8::MAX };
+                let place = self.held(b, ins.a, 0);
+                let slot = (place.off.len() > 1).then(|| place.off[0]);
+                let off = *place.off.last().expect("a place has an offset");
+                self.apart(g, b, &states, res(g, b.ltres, ins.ty), slot, off, align);
+                // The last of the list is due while the first is dropped.
+                due = self.left[self.left.len() - 1 - p.number];
+            }
+            // The unwinder asks for the byte before the end of the call.
+            self.rows.push((end - 1, due));
+            self.rows.push((end, NONE));
+        }
+        self.rows.dedup_by_key(|r| r.1);
+        if word != NONE && !self.rows.is_empty() {
+            self.wrote(g, b.stop, at);
+        }
+    }
     /// From here on node or step `d` is due.
     pub fn row(&mut self, d: u32) {
         if self.rows.last().map_or(NONE, |r| r.1) != d {

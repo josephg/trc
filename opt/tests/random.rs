@@ -19,7 +19,7 @@ use common::{body, Random};
 
 fn result(f: &Func, seed: u64) -> (Outcome, World) {
     let mut r = Random(seed | 1);
-    let mut world = World { memory: (0..128).map(|_| r.next() as u8).collect(), calls: vec![] };
+    let mut world = World { memory: (0..128).map(|_| r.next() as u8).collect(), calls: vec![], seen: vec![] };
     let odd = [0, 1, 2, 255, 1 << 31, u64::MAX];
     let mut l: Vec<u64> = (0..18).map(|_| if r.below(3) == 0 { r.of(&odd) } else { r.next() }).collect();
     l.push(MEMORY);

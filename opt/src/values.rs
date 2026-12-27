@@ -2,7 +2,7 @@
 //! [`simplify`] writes a whole body anew by it, and leaves out what nobody reads, ways that nobody takes, and parameters that
 //! are the same however one comes.
 use crate::{division, entity::Table, func::*, graph::Graph, interp};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// `p`, or something simpler that is the same.
 pub fn make(f: &mut Func, p: Pure) -> Value {
@@ -339,10 +339,11 @@ fn wanted(f: &Func, g: &Graph, known: &HashMap<Value, Value>) -> Table<Value, bo
 
 /// The same body, simpler.
 pub fn simplify(old: &Func) -> Func {
-    simplify_with(old, &HashMap::new())
+    simplify_with(old, &HashMap::new(), &HashSet::new())
 }
 /// `known`: what results of steps are, values that are there before them.
-pub fn simplify_with(old: &Func, known: &HashMap<Value, Value>) -> Func {
+/// `idle`: steps that can go.
+pub fn simplify_with(old: &Func, known: &HashMap<Value, Value>, idle: &HashSet<(Block, usize)>) -> Func {
     let g = Graph::of(old);
     let (always, wanted) = (always(old, &g), wanted(old, &g, known));
     let mut new = Func::default();
@@ -378,8 +379,8 @@ pub fn simplify_with(old: &Func, known: &HashMap<Value, Value>) -> Func {
                 names.set(p, n);
             }
         }
-        for s in &old.blocks[b].steps {
-            if s.effect.is_idle() && !s.results.iter().any(|r| wanted[*r]) {
+        for (n, s) in old.blocks[b].steps.iter().enumerate() {
+            if s.effect.is_idle() && !s.results.iter().any(|r| wanted[*r]) || idle.contains(&(b, n)) {
                 continue;
             }
             if let [r] = s.results[..] {
