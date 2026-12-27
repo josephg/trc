@@ -3,6 +3,9 @@ name = "derust"
 version = "0.1.0"
 edition = "2021"
 
+[dependencies]
+regalloc2 = "0.15"
+
 [workspace]
 
 [profile.release]

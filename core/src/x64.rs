@@ -637,6 +637,9 @@ impl Cg<X64> {
     }
     /// Does something still need register `r`, though the operands of this instruction are read?
     fn used(&self, r: u32) -> bool {
+        if self.regs.on {
+            return self.regs.lost >> r & 1 == 0;
+        }
         if self.leaf && self.extra >> r & 1 == 0 {
             self.busy >> r & 1 != 0
         } else {
@@ -1117,6 +1120,23 @@ impl Emit for Cg<X64> {
                 self.pop(t);
             }
         }
+    }
+    const REGS: bool = true;
+    const ALL: u64 = 0xffff & !(1 << A | 1 << B | 1 << RSP) | 0x3fff << 34;
+    fn two_address(&self, o: u8, float: bool) -> bool {
+        if float {
+            !self.can(isa::AVX) && matches!(o, op::ADD | op::SUB | op::MUL | op::DIV | op::NEG)
+        } else {
+            // A sum without a check is one `lea`.
+            matches!(o, op::ADD | op::SUB | op::WSUB | op::AND | op::OR | op::XOR | op::NOT | op::NEG | op::WNEG)
+        }
+    }
+    fn shift_register(&self) -> Option<u32> {
+        (!self.can(isa::BMI2)).then_some(RCX)
+    }
+    fn destroys(&self, o: u8) -> u64 {
+        let rdx = matches!(o, op::MUL | op::DIV | op::REM | op::UMULH | op::ASTORE..=op::ACAS);
+        (rdx as u64) << RDX
     }
     const VECS: bool = true;
     fn vec_mem(&mut self, store: bool, r: u32, bytes: u32, n: u32, off: i32) {
@@ -1875,10 +1895,14 @@ impl Emit for Cg<X64> {
         let (mut q, mut moved) = (0, 0u32);
         for j in 0..n.min(6) {
             let (a, o, k) = get(self, j);
-            if rk(a) != TMP || b.insts[ri(a)].x & CROSS != 0 {
-                continue;
-            }
-            let l = self.loc[ri(a)];
+            let l = match crate::regs::local_of(b, a) {
+                // Without `regs.rs` no local is in a register of an argument, if there are calls.
+                Some(m) if self.regs.on && (0..32).contains(&self.home[m]) => {
+                    Loc { k: Lk::Reg, own: false, r: self.home[m] as u8, off: 0 }
+                }
+                None if rk(a) == TMP => self.loc[ri(a)],
+                _ => continue,
+            };
             if !matches!(l.k, Lk::Reg | Lk::Addr) || Self::ARGS >> l.r & 1 == 0 {
                 continue;
             }
@@ -1924,7 +1948,9 @@ impl Emit for Cg<X64> {
             let (a, o, k) = get(self, j);
             let d = Self::arg(j);
             if moved >> j & 1 != 0 {
-                self.done(ri(a));
+                if rk(a) == TMP {
+                    self.done(ri(a));
+                }
             } else if k != 0 {
                 let (n, off) = self.base(b, a, d);
                 self.piece(k, d, n, off + o);
@@ -1984,6 +2010,13 @@ impl Emit for Cg<X64> {
     }
     fn result(&mut self, b: &Ir, i: usize) {
         let ins = b.insts[i];
+        if self.regs.on {
+            // The first word stays in rax until `Cg::behind`; the moves before that may need rdx.
+            if b.insts.get(i + 1).is_some_and(|n| n.op == op::RET2 && n.uses != 0) {
+                self.mov(32, RDX);
+            }
+            return;
+        }
         if ins.x & CROSS != 0 {
             let h = self.home[cross(b, i)];
             if h < 0 {

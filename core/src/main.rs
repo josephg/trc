@@ -110,6 +110,7 @@ mod pm;
 mod pre;
 mod realstd;
 mod reflect;
+mod regs;
 mod traits;
 mod typenames;
 mod types;

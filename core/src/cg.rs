@@ -340,6 +340,22 @@ pub trait Emit: Sized {
     }
     /// 16 bytes, all read before the first is written.
     fn copy16(&mut self, d: u32, doff: i32, s: u32, soff: i32);
+    /// Can `regs.rs` give out its registers?
+    const REGS: bool = false;
+    /// All that a value may be in.
+    const ALL: u64 = 0;
+    /// Does the operation `o` leave its result where the first operand was?
+    fn two_address(&self, _o: u8, _float: bool) -> bool {
+        false
+    }
+    /// The only register from which a number of bits to shift by is read.
+    fn shift_register(&self) -> Option<u32> {
+        None
+    }
+    /// Registers that the operation uses besides `A` and `B`.
+    fn destroys(&self, _o: u8) -> u64 {
+        0
+    }
     /// Has it what `vecs.rs` needs: these three?
     const VECS: bool;
     /// Between the vector register `r` and [n + off].
@@ -411,6 +427,7 @@ pub struct Cg<I> {
     /// wrote it.
     pub vlast: (usize, usize, Ref),
     pub vecs: crate::vecs::Vecs,
+    pub regs: crate::regs::Regs,
     pub home: Vec<i32>, // per local: register, or !frame offset; i32::MAX if unused
     pub kinds: Vec<u8>,
     pub loc: Vec<Loc>,
@@ -497,6 +514,7 @@ where
             out_align: 16,
             vlast: (0, 0, NOREF),
             vecs: Default::default(),
+            regs: Default::default(),
             insts: Default::default(),
             modes: false,
             extra: 0,
@@ -639,6 +657,8 @@ where
         (self.out, self.out_align) = (0, 16);
         self.more = 0;
         self.nudge.pads.clear();
+        self.regs.plan = None;
+        self.regs.wanted = Self::REGS && g.opt.has(crate::opt::REGS);
         loop {
             self.overflow = false;
             self.spill_cap = cap;
@@ -971,6 +991,9 @@ where
 {
     // ---- operand access
     pub fn alloc(&mut self, id: u32) -> u32 {
+        if self.regs.on {
+            return self.regs.to;
+        }
         let mut ts = self.temps();
         if self.free & ts == 0 {
             let x = self.free & self.extra;
@@ -1027,13 +1050,16 @@ where
     }
     #[inline]
     pub fn release(&mut self, r: u32) {
-        if 1 << r & (self.temps() | Self::FTEMPS | Self::ARGS | self.extra) != 0 {
+        if !self.regs.on && 1 << r & (self.temps() | Self::FTEMPS | Self::ARGS | self.extra) != 0 {
             self.free |= 1 << r;
         }
     }
     /// Consumes one use of temporary `t`.
     #[inline]
     pub fn done(&mut self, t: usize) {
+        if self.regs.on {
+            return;
+        }
         let u = &mut self.uses[t];
         if *u == 255 {
             return;
@@ -1136,6 +1162,10 @@ where
     }
     /// `dst` and `fin` for a float.
     pub fn fdst(&mut self, b: &Ir, i: usize) -> u32 {
+        if self.regs.on {
+            self.loc[i] = Loc { k: Lk::Reg, own: false, r: self.regs.to as u8, off: 0 };
+            return self.regs.to;
+        }
         let x = b.insts[i].x;
         if x & CROSS != 0 {
             let h = self.home[cross(b, i)];
@@ -1153,7 +1183,7 @@ where
         r
     }
     pub fn ffin(&mut self, b: &Ir, i: usize, r: u32) {
-        if b.insts[i].x & CROSS != 0 {
+        if !self.regs.on && b.insts[i].x & CROSS != 0 {
             let h = self.home[cross(b, i)];
             if h < 0 {
                 self.mem(true, KPTR, r, Self::SP, !h);
@@ -1202,7 +1232,7 @@ where
     /// `same`: only by its own size and without an offset.
     pub fn scaled(&mut self, g: &G, b: &Ir, i: usize, sz: u32, same: bool) -> bool {
         let ins = b.insts[i];
-        if ins.uses != 1 || ins.x & CROSS != 0 || !matches!(sz, 1 | 2 | 4 | 8) {
+        if self.regs.on || ins.uses != 1 || ins.x & CROSS != 0 || !matches!(sz, 1 | 2 | 4 | 8) {
             return false;
         }
         let Some(&n) = b.insts.get(i + 1) else { return false };
@@ -1262,6 +1292,10 @@ where
     /// Picks the register for the result of instruction `i`.
     #[inline]
     pub fn dst(&mut self, b: &Ir, i: usize) -> u32 {
+        if self.regs.on {
+            self.loc[i] = Loc { k: Lk::Reg, own: false, r: self.regs.to as u8, off: 0 };
+            return self.regs.to;
+        }
         let x = b.insts[i].x;
         if x & CROSS != 0 {
             let h = self.home[cross(b, i)];
@@ -1295,7 +1329,7 @@ where
     /// Completes a result: stores values whose home is in the frame.
     #[inline]
     pub fn fin(&mut self, b: &Ir, i: usize, r: u32) {
-        if b.insts[i].x & CROSS != 0 {
+        if !self.regs.on && b.insts[i].x & CROSS != 0 {
             let l = cross(b, i);
             let h = self.home[l];
             if h < 0 {
@@ -1304,6 +1338,10 @@ where
         }
     }
     pub fn label(b: &Ir, mut l: u32) -> u32 {
+        // One of `Cg::branch_both`.
+        if l as usize >= b.labels.len() {
+            return l;
+        }
         while b.labels[l as usize].alias != 0 {
             l = b.labels[l as usize].alias;
         }
@@ -1359,7 +1397,9 @@ where
                 pair = l.flags & PAIR != 0;
                 continue;
             }
-            self.keys.push((l.start, i as u32));
+            if !self.regs.wanted {
+                self.keys.push((l.start, i as u32));
+            }
         }
         mem = (mem + 7) & !7;
         let (leaf, held) = if self.over() {
@@ -1387,6 +1427,7 @@ where
                 if leaf && i < Self::NARG {
                     avail &= !(1 << Self::arg(i));
                     if p >> 30 == PM_REG
+                        && !self.regs.wanted
                         && self.kinds[p as usize] & FL == 0
                         && self.home[p as usize] == i32::MAX
                         && b.locals[p as usize].end != 0
@@ -1479,7 +1520,31 @@ where
         self.isa_bits = g.isa;
         self.uses.clear();
         self.uses.extend(b.insts.iter().map(|i| i.uses));
-        let mem = self.homes(g, b);
+        self.regs.on = false;
+        let mut mem = self.homes(g, b);
+        if self.regs.wanted {
+            self.vectors(g, b);
+            self.modes = true;
+            let taken = self
+                .vecs
+                .all
+                .iter()
+                .filter(|v| v.1 != NONE)
+                .fold(0u64, |s, v| s | 1 << (32 + v.1));
+            let free = Self::ALL & !self.busy & !taken;
+            if self.regs.plan.is_none() {
+                self.regs.plan = crate::regs::plan(self, g, b, free, Self::CALLEE);
+            }
+            if let Some(p) = &self.regs.plan {
+                self.regs.base = mem;
+                self.regs.on = true;
+                mem += 8 * p.slots;
+                self.saved |= p.used & Self::CALLEE;
+            } else {
+                self.regs.wanted = false;
+                mem = self.homes(g, b);
+            }
+        }
         self.spill_base = mem;
         self.nspill = 0;
         self.slots_free.clear();
@@ -1488,25 +1553,22 @@ where
         if b.win {
             self.frame += crate::cabi::WIN_ROOM;
         }
-        self.vecs.of.clear();
-        self.vecs.avx = false;
-        if Self::VECS && !b.win && (b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::VECTORS)) {
-            let free = (Self::FLOCALS & !self.busy) >> 32;
-            self.vecs.plan(g, b, &self.home, free as u32);
+        if !self.regs.on {
+            self.vectors(g, b);
         }
         let vecs = !self.vecs.of.is_empty();
         self.modes = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::MODES);
         self.nudge.on = b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::PLACE);
         self.nudge.backs.clear();
         self.nudge.done = 0;
-        self.extra = if !self.modes || b.cabi {
+        self.extra = if self.regs.on || !self.modes || b.cabi {
             0
         } else if self.leaf {
             Self::EXTRA & !self.busy
         } else {
             Self::EXTRA
         };
-        for _ in 0..self.more {
+        for _ in 0..if self.regs.on { 0 } else { self.more } {
             let m = Self::CALLEE & !self.saved & !self.busy;
             if m == 0 {
                 break;
@@ -1544,6 +1606,9 @@ where
         }
         if b.cabi {
             self.c_params(g, b);
+        } else if self.regs.on {
+            self.frame_addresses();
+            self.first_step(g, b);
         } else {
             self.params(g, b);
         }
@@ -1567,8 +1632,20 @@ where
         let new = |k: usize| b.notes.lines.get(k).map_or(usize::MAX, |l| l.i as usize);
         let (mut nd, mut nl) = (0, 0);
         let mut next = at(0).min(new(0));
+        let mut before = usize::MAX;
         while i < n {
             let ins = &b.insts[i];
+            if self.regs.on {
+                if before != usize::MAX {
+                    let from = self.regs.from;
+                    self.behind(before, from);
+                    before = usize::MAX;
+                }
+                if ins.op == op::LABEL && !self.into_label(i) {
+                    i = self.skip(b, i);
+                    continue;
+                }
+            }
             if next <= i {
                 if at(nd) <= i {
                     while at(nd) <= i {
@@ -1590,6 +1667,13 @@ where
             if self.vecs.clean(i) {
                 self.vec_end();
             }
+            if self.regs.on && ins.op != op::LABEL {
+                before = i;
+                if !self.before(i) && !matches!(ins.op, op::ACONST | op::ACADDR) {
+                    i += 1;
+                    continue;
+                }
+            }
             let step = if vecs { self.vecs.step(i) } else { None };
             if let Some(s) = step {
                 self.vec_sync(true, s.out);
@@ -1602,6 +1686,10 @@ where
                         self.pad(l);
                     }
                     self.labpos[l as usize] = self.code.n as u32;
+                    if self.regs.on {
+                        self.before(i);
+                        before = i;
+                    }
                 }
                 op::JMP => {
                     if !(i + 1 < n
@@ -1787,14 +1875,26 @@ where
                 op::RET2 => {
                     if ins.uses != 0 {
                         let r = self.dst(b, i);
-                        self.mov(r, Self::R1);
+                        let from = if self.regs.on { 32 } else { Self::R1 };
+                        self.mov(r, from);
                         self.fin(b, i, r);
                     }
                 }
+                op::BRT | op::BRF if self.regs.on => self.branch_both(g, b, i),
                 op::BRT | op::BRF => self.branch(g, b, *ins),
                 op::WHEN => {
                     i = self.when(g, b, i);
                     continue;
+                }
+                op::SET if self.regs.on => {
+                    let to = self.regs.to;
+                    match b.cval(ins.b) {
+                        Some(v) => self.movi(to, v),
+                        _ => {
+                            let r = self.reg(b, ins.b, to);
+                            self.mov(to, r);
+                        }
+                    }
                 }
                 op::SET => {
                     let l = ins.a as usize;
@@ -1944,6 +2044,10 @@ where
             }
             i += 1;
         }
+        if self.regs.on && before != usize::MAX {
+            let from = self.regs.from;
+            self.behind(before, from);
+        }
         // Epilogue.
         let end = self.code.n as u32;
         for j in 0..self.rets.len() {
@@ -1999,6 +2103,16 @@ where
                 t = miss;
             }
             self.patch(at as usize, t);
+        }
+    }
+    /// Which vectors get a register.
+    fn vectors(&mut self, g: &G, b: &Ir) {
+        self.vecs.of.clear();
+        self.vecs.all.clear();
+        self.vecs.avx = false;
+        if Self::VECS && !b.win && (b.lib & crate::pre::OPT != 0 || g.opt.has(crate::opt::VECTORS)) {
+            let free = (Self::FLOCALS & !self.busy) >> 32;
+            self.vecs.plan(g, b, &self.home, free as u32);
         }
     }
     /// Notes a call that ends here.
@@ -2162,6 +2276,9 @@ where
     }
     #[inline]
     pub fn clob(&mut self, i: usize, h: u32) {
+        if self.regs.on {
+            return;
+        }
         if self.lazy >> h & 1 != 0 {
             self.unlazy(i, h);
         }
@@ -2200,7 +2317,7 @@ where
             };
         let (n, o) = self.base(b, x, Self::A);
         let hint = ins.x & HINT;
-        if ins.x & CROSS == 0 && hint < HLOC {
+        if !self.regs.on && ins.x & CROSS == 0 && hint < HLOC {
             if n == Self::SP {
                 self.loc[i] = Loc { k: Lk::Addr, own: false, r: Self::SP as u8, off: o + off };
                 return;
@@ -2265,6 +2382,7 @@ where
     pub fn call(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let x = ins.b as usize;
+        self.regs.from = Self::A;
         let mut n = (b.extra[x] & NARGS) as usize;
         let mut sret = b.extra[x + 1];
         let typed = ins.op == op::CALLG;
@@ -2441,6 +2559,10 @@ where
             return self.c_result(r);
         }
         let fl = c && rt != t::NEVER && g.layout(rt).kind & FL != 0; // the result is in the first vector register
+        if fl && b.extra[x] & GRET == 0 && self.regs.on {
+            self.regs.from = 32;
+            return;
+        }
         if fl && b.extra[x] & GRET == 0 {
             if ins.x & CROSS != 0 {
                 self.ffin(b, i, 32);
