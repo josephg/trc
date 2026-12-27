@@ -143,6 +143,8 @@ pub struct Form {
     pub rounding: bool,
     pub lock: bool,
     pub rep: bool,
+    /// It needs the prefix for addresses of 32 bits.
+    pub short_address: bool,
     /// By what a displacement of one byte is multiplied.
     pub displacement_scale: u8,
     /// Of `operands`, how many are results. They come first.
@@ -269,6 +271,7 @@ fn parse(line: &str) -> Option<Form> {
         rounding: has("rc"),
         lock: has("lock"),
         rep: has("rep"),
+        short_address: has("a32"),
         displacement_scale: match attributes.split(',').find_map(|x| x.strip_prefix("disp")) {
             Some(scale) => scale.parse().ok()?,
             None => 1,

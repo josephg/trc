@@ -465,6 +465,10 @@ impl Head {
             Prefix::F3 => legacy.f3,
             Prefix::F2 => legacy.f2,
         };
+        // 41 90 exchanges eax and r8d.
+        if form.short_address && !legacy.address || form.name == "NOOP" && self.high.rm != 0 {
+            return None;
+        }
         if !prefix_fits || form.lock && !legacy.lock || form.rep && !legacy.f3 && !legacy.f2 {
             return None;
         }

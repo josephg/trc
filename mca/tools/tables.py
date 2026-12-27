@@ -73,7 +73,7 @@ def register_class(name, records):
 class Shape:
     """Which operand is where in the encoding: what is left of the registers, in order."""
 
-    def __init__(self, form, has_vvvv):
+    def __init__(self, form, has_vvvv, results):
         vvvv = ["vvvv"] if has_vvvv else []
         self.modrm, self.registers = "-", []
         if form in (40, 24):
@@ -81,7 +81,7 @@ class Shape:
         elif form in (41, 25):
             self.modrm, self.registers = "rm"[form == 25], ["reg", *vvvv, "rm", "last"]
         elif form in (42, 26):
-            self.modrm, self.registers = "rm"[form == 26], ["reg", "rm", "vvvv"]
+            self.modrm, self.registers = "rm"[form == 26], ["reg", *(["vvvv", "rm"] if results == 2 else ["rm", "vvvv"])]  # Gathers.
         elif form in (43, 27):
             self.modrm, self.registers = "rm"[form == 27], ["reg", "vvvv", "last", "rm"]
         elif form in (44, 28):
@@ -107,7 +107,7 @@ class Shape:
 
 def operands(record, records):
     """As mca/src/forms.rs reads them, in LLVM's order, and how many LLVM counts."""
-    shape = Shape(number(record["FormBits"]), record["hasVEX_4V"])
+    shape = Shape(number(record["FormBits"]), record["hasVEX_4V"], len(record["OutOperandList"]["args"]))
     immediate = record["ImmT"]["def"]
     tied = dict(re.findall(r"\$(\w+) = \$(\w+)", record["Constraints"]))
     tied |= {b: a for a, b in tied.items()}
@@ -130,7 +130,8 @@ def operands(record, records):
             if shape.next() != "rm":
                 raise Unknown("memory out of place")
             index = inner[2][0]["def"]
-            part = f"mem:{bytes_}" + (f"/{register_class(index, records)}" if index.startswith("VR") else "")
+            # With a vector as index it is many places.
+            part = f"mem:?/{register_class(index, records)}" if index.startswith("VR") else f"mem:{bytes_}"
         elif kind.startswith("srcidx") or kind.startswith("dstidx"):
             part = ("rsi" if kind.startswith("srcidx") else "rdi") + f":{int(kind[6:]) // 8}"
         elif kind.startswith("offset64_"):
@@ -146,7 +147,8 @@ def operands(record, records):
         elif immediate == "Imm8Reg":
             raise Unknown("number beside a register in the last byte")
         elif immediate in IMMEDIATES:
-            part = f"imm:{IMMEDIATES[immediate]}"
+            is_second = any(x.startswith("imm:") for x in parts)
+            part = "imm:1" if is_second and number(record["FormBits"]) == 7 else f"imm:{IMMEDIATES[immediate]}"
         else:
             raise Unknown(f"{kind} without a number")
         names[name] = len(parts)
@@ -182,6 +184,7 @@ def write_instructions(records, info):
             "wig": record["IgnoresW"], "w": record["hasREX_W"], "lig": record["ignoresVEX_L"], "256": record["hasVEX_L"],
             "512": record["hasEVEX_L2"], "o16": size == 1, "o32": size == 2, "k": record["hasEVEX_K"], "z": record["hasEVEX_Z"],
             "b": record["hasEVEX_B"], "rc": record["hasEVEX_RC"], "lock": record["hasLockPrefix"], "rep": record["hasREPPrefix"],
+            "a32": number(record["AdSizeBits"]) == 2,
             f"disp{scale}": scale > 1}.items() if holds]
         registers = lambda key: ",".join(x["def"] for x in record[key] if x["def"] not in SKIPPED_REGISTERS) or "-"
         what = "".join(letter for flag, letter in (("MayLoad", "l"), ("MayStore", "s"), ("Call", "c"), ("Return", "r"), ("Branch", "j")) if flag in flags)

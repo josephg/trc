@@ -119,6 +119,11 @@ impl<'a> Pipeline<'a> {
         self.trace
     }
 
+    /// How much it takes of the reorder buffer: at least one entry, and never more than there are.
+    fn entries(&self, what: &Description) -> u32 {
+        what.uops.min(self.model.reorder_buffer).max(1)
+    }
+
     fn start_cycle(&mut self) {
         self.retire();
         self.dispatched_uops = 0;
@@ -170,7 +175,7 @@ impl<'a> Pipeline<'a> {
             for index in 0..what.writes.len() {
                 self.registers.retire_write(&self.window, WriteId { seq, index });
             }
-            self.reorder_free += what.uops.min(self.model.reorder_buffer);
+            self.reorder_free += self.entries(&what);
             self.window.retire();
             self.trace.times[seq.0 as usize].retired = self.trace.cycles;
             retired += 1;
@@ -179,7 +184,7 @@ impl<'a> Pipeline<'a> {
 
     /// Why it cannot be taken in in this cycle, if there were slots for it.
     fn stall(&self, what: &Description) -> Option<Stall> {
-        if self.reorder_free < what.uops.min(self.model.reorder_buffer) {
+        if self.reorder_free < self.entries(what) {
             Some(Stall::ReorderBuffer)
         } else if !self.registers.has_room(what.writes.iter().filter_map(|x| x.register)) {
             Some(Stall::Registers)
@@ -239,7 +244,7 @@ impl<'a> Pipeline<'a> {
         for index in 0..what.writes.len() {
             self.registers.add_write(&mut self.window, WriteId { seq, index });
         }
-        self.reorder_free -= what.uops.min(self.model.reorder_buffer);
+        self.reorder_free -= self.entries(&what);
         self.window.get_mut(seq).dispatch();
         if is_eliminated {
             let instruction = self.window.get_mut(seq);

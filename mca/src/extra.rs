@@ -6,9 +6,10 @@
 
 use crate::decode::{Inst, Operand};
 use crate::forms::OperandForm;
-use crate::model::{File, FileClass, Model, RegisterKind};
+use crate::model::{Class, File, FileClass, Model, RegisterKind, Resource, ResourceId};
 use crate::registers::{Part, Reg, Width};
 use crate::tables::llvm_model;
+use std::rc::Rc;
 
 /// How many cycles it takes from the start of a write until a read has its data.
 #[derive(Clone, Copy, Debug)]
@@ -239,7 +240,54 @@ impl Extra {
                 file(files.vector, vec![class(RegisterKind::Vector(Width::Zmm), self.moves.vector)]),
             ];
         }
+        if self.name == "znver5" {
+            become_zen5(&mut model);
+        }
         model
+    }
+}
+
+/// LLVM 20 takes Zen 4 for Zen 5. What is known of the difference: wider everywhere, and quicker additions.
+/// What this does not have: `lea` of three parts as two operations, the shared third operand of the vector units.
+fn become_zen5(model: &mut Model) {
+    model.dispatch = 8; // [Zen 5] 2.10
+    model.reorder_buffer = 448; // [Zen 5] 2.10.3
+    model.retire = Some(8); // [Zen 5] 2.10.3
+    model.stores = Some(104); // [Zen 5] 2.12
+    model.register_files[0].size = 384; // [Zen 5] 2.11
+    model.register_files[1].size = 240; // [Zen 5] 2.10.3
+    let named = |model: &Model, name: &str| {
+        ResourceId(model.resources.iter().position(|x| x.name == name).expect("Zen 4 has it"))
+    };
+    let mut add = |name: &str, groups: &[&str]| {
+        let id = ResourceId(model.resources.len());
+        let parent = None;
+        model.resources.push(Resource { name: name.to_string(), units: 1, parent, buffer: None, members: vec![] });
+        for group in groups {
+            let group = named(model, group);
+            model.resources[group.0].members.push(id);
+        }
+    };
+    // [Zen 5] 2.10.2: six units for integers, three of them multiply, three shift; four for addresses.
+    add("Zn5ALU4", &["Zn4ALU0123", "Zn4ALU12", "Zn4Int"]);
+    add("Zn5ALU5", &["Zn4ALU0123", "Zn4Int"]);
+    add("Zn5AGU3", &["Zn4AGU012", "Zn4Int"]);
+    // [Zen 5] 2.12: four loads per cycle, at most two of them vectors.
+    for name in ["Zn4LSU", "Zn4Load"] {
+        let at = named(model, name);
+        model.resources[at.0].units = 4;
+    }
+    // The manual does not say how much the schedulers for integers hold, so that is as in Zen 4.
+    let vectors = named(model, "Zn4FP");
+    model.resources[vectors.0].buffer = Some(3 * 38); // [Zen 5] 2.11
+    let adders = named(model, "Zn4FPFAdd01");
+    for class in model.classes.values_mut() {
+        let Class::Plain(costs) = class else { continue };
+        if costs.needs.iter().any(|x| x.resource == adders) {
+            // [Agner] 25.9: 2 cycles, and 3 on Zen 4.
+            let costs = Rc::make_mut(costs);
+            costs.latencies.iter_mut().filter(|x| matches!(x.cycles, 3 | 10 | 11)).for_each(|x| x.cycles -= 1);
+        }
     }
 }
 
