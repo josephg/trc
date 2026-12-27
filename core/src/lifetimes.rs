@@ -273,7 +273,7 @@ pub struct Record {
     /// A bound is read: its own lifetimes have numbers.
     bound: bool,
     /// The `Item: ..` in the bound that was read last: the name, and where the `:` is.
-    items_bound: Vec<(u32, u32)>,
+    items_bound: Vec<(u32, u32, Vec<u32>)>,
     /// What was given to the alias that was read last.
     pub alias_args: Vec<Ty>,
     /// The `impl Trait` of the parameters: where they are, and which parameters they are.
@@ -3528,13 +3528,13 @@ impl Fx<'_> {
         }
         let x = &g.traits[a.tr as usize];
         let types: Vec<Ty> = std::iter::once(a.who).chain(a.types.iter().copied()).collect();
-        for (name, colon) in std::mem::take(&mut self.slo.rec.as_mut().unwrap().items_bound) {
+        for (name, colon, own) in std::mem::take(&mut self.slo.rec.as_mut().unwrap().items_bound) {
             let Some(it) = (x.t0..x.t0 + x.nt).find(|i| g.atys[*i as usize].name == name) else {
                 continue;
             };
             let of = g.intern(Tk::Proj(it, self.args_of_trait(&types)));
             // Which lifetimes there are in `<&'a T as Tr>::Item` is not kept.
-            if self.life_slots(of) != 0 {
+            if self.life_slots(of) as usize != own.len() {
                 continue;
             }
             let end = self.arg_end(colon);
@@ -3542,7 +3542,9 @@ impl Fx<'_> {
             while q < end {
                 if let Some(a) = self.read_ask_for(fors, q + 1, of) {
                     self.bounds_of_items(fors, &a, asks);
-                    asks.push(a);
+                    asks.push(Ask { own: own.clone(), ..a });
+                } else if let (false, Some(tr)) = (own.is_empty(), self.trait_at(q + 1)) {
+                    asks.push(Ask { own: own.clone(), ..Ask::plain(of, tr) });
                 }
                 q = self.next_bound(q + 1, end);
             }
@@ -3661,10 +3663,22 @@ impl Fx<'_> {
                 }
             } else if self.t() & 63 == k::IDENT && (self.peek(1) == k::COLON || self.gat_bind().is_some()) {
                 // `Deref<Target: Unpin>` says nothing of its lifetimes; see `bounds_of_items`.
-                if self.peek(1) == k::COLON {
-                    let at = (self.t() >> 6, self.p + 1);
-                    self.slo.rec.as_mut().unwrap().items_bound.push(at);
-                }
+                let name = self.t() >> 6;
+                let bound = if self.peek(1) == k::COLON {
+                    Some((name, self.p + 1, vec![]))
+                } else {
+                    // `Of<'a>: Tr`
+                    let colon = self.gat_bind().filter(|q| g.tok(*q) == k::COLON);
+                    colon.map(|q| {
+                        let own = (self.p..q).filter(|q| g.tok(*q) & 63 == k::LIFE).map(|q| {
+                            let name = g.tok(q) >> 6;
+                            let to = self.bound_by(name);
+                            self.slo.rec.as_ref().unwrap().region(to, name)
+                        });
+                        (name, q, own.collect())
+                    })
+                };
+                self.slo.rec.as_mut().unwrap().items_bound.extend(bound);
                 self.p = self.arg_end(self.p);
             } else if consts.get(r.args.len()) == Some(&true) && !(self.t() & 63 == k::IDENT && self.peek(1) == k::EQ) {
                 self.p = self.arg_end(self.p);
