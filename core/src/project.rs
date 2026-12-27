@@ -719,7 +719,7 @@ impl Project {
             Stop::Failed
         };
         let (mut libs, procs) = self.externs(i).map_err(fails)?;
-        let (mut assets, mut lenient) = (vec![], false);
+        let (mut assets, mut lenient): (Vec<String>, bool) = (vec![], false);
         let began = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |t| t.as_nanos());
@@ -745,7 +745,7 @@ impl Project {
                 externs,
                 procs: procs.clone(),
                 given: None,
-                assets: std::mem::take(&mut assets),
+                assets: assets.clone(),
                 drops: true,
                 lenient,
                 prev: GROUND.get().copied(),
@@ -778,7 +778,23 @@ impl Project {
                     }
                     lenient = true
                 }
-                Err(Stop::Again) => assets = load::WANTED.with_borrow_mut(std::mem::take),
+                // Those of the goes before are needed as well. While each go finds more, it is not in vain.
+                Err(Stop::Again) => {
+                    let known = assets.len();
+                    let wanted = load::WANTED.with_borrow_mut(std::mem::take);
+                    if Self::says() {
+                        eprintln!("files that {} finds to be needed: {wanted:?}", c.o.name);
+                    }
+                    assets.extend(
+                        wanted
+                            .into_iter()
+                            .filter(|name| !assets[..known].contains(name))
+                            .collect::<Vec<_>>(),
+                    );
+                    if assets.len() > known {
+                        continue;
+                    }
+                }
                 // Impls of crates that it never names were in its way.
                 Err(Stop::More) => {
                     let spare = drive::SPARE.take();
