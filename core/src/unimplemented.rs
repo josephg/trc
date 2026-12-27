@@ -353,7 +353,8 @@ fn notes(g: &G, unmet: &Unmet, derives: bool) -> Vec<Remark> {
             Some(format!("add `#[derive(Debug)]` to `{name}` or manually `impl Debug for {name}`"))
         }
         "Sync" => lock_instead(name),
-        "IntoIterator" | "Iterator" => range_instead(name),
+        "IntoIterator" => range_instead(name),
+        "Iterator" if g.name(g.traits[unmet.asked].name) == "IntoIterator" => range_instead(name),
         "Step" => Some(
             "`Range` only implements `Iterator` for select types in the standard library, particularly integers; to see \
              the full list of types, see the documentation for the unstable `Step` trait"

@@ -601,8 +601,8 @@ token|expect(while_true) incompatible with previous forbid|overruled by previous
 token|expected `*` after struct name, found `*`|expected `{0}` after struct name
 place|expected `*` or `*`, found `*`|expected `{0}` or `{1}`
 thing|expected `*` signature, found `*`|expected `{0}` signature, found `{1}`
-token|expected `*` to be a future that resolves to `*`, but it resolves to `*`|expected `{1}`, found `{2}`
-token|expected `*` to be an iterator that yields `*`, but it yields `*`|expected `{1}`, found `{2}`
+thing|expected `*` to be a future that resolves to `*`, but it resolves to `*`|expected `{1}`, found `{2}`
+thing|expected `*` to be an iterator that yields `*`, but it yields `*`|expected `{1}`, found `{2}`
 token|expected `*`, `*`, `*` or `*` after a label|expected `{0}`, `{1}`, `{2}` or `{3}` after a label
 token|expected `*`, `*`, `*`, or `*` after struct name, found keyword `*`|expected `{0}`, `{1}`, `{2}`, or `{3}` after struct name
 token|expected `*`, found `*`|expected `{0}`

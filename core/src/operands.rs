@@ -421,7 +421,6 @@ impl Fx<'_> {
             args: vec![taken.clone()],
             asked: tr,
             is_formatted: false,
-            cast: None,
             within: None,
             borrowed: None,
             chain: vec![],

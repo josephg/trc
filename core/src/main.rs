@@ -118,6 +118,7 @@ mod objs;
 mod opt;
 mod opts;
 mod order;
+mod other_type;
 mod outlive;
 mod par;
 mod placeholders;

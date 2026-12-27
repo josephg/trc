@@ -222,7 +222,6 @@ impl G {
             args: args.to_vec(),
             asked: tr,
             is_formatted: false,
-            cast: None,
             within: None,
             borrowed: None,
             chain: vec![],

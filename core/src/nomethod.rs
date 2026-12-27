@@ -1838,7 +1838,9 @@ impl Fx<'_> {
             .find(|known| known.name == word)
             .map(|known| known.on);
         let is_same = |ty: Ty| self.norm(ty, false) == is;
-        if !is_clone || self.norm(self.der(is).1, false) != want || !receiver.is_some_and(is_same) {
+        // The rest of a struct is compared with it otherwise, and nothing is said of that.
+        let is_rest = || matches!(g.tok(spans::primary_start(g, word - 1) - 1), k::DOT2);
+        if !is_clone || self.norm(self.der(is).1, false) != want || !receiver.is_some_and(is_same) || is_rest() {
             return error;
         }
         let (of, found) = (self.tn(want), self.tn(is));

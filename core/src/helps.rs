@@ -354,7 +354,6 @@ pub fn restricted_operand(g: &G, tok: u32, tr: TraitId, name: &str) -> Option<Re
             args,
             asked: tr,
             is_formatted: false,
-            cast: None,
             within: None,
             borrowed: None,
             chain: vec![],

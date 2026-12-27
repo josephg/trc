@@ -997,6 +997,8 @@ struct Skim<'g, const DEEP: bool> {
     groups: u32, // that `inside` was called for
     lets: bool,  // a `let` may follow: this is a condition
     cut: bool,   // what is read is cut out by a `cfg`
+    /// What is not Rust in the blocks so far, if one goes on behind it.
+    broken: Option<Vec<syntax::Broken>>,
 }
 fn skim(g: &G) -> Skim<'_, false> {
     Skim {
@@ -1008,6 +1010,7 @@ fn skim(g: &G) -> Skim<'_, false> {
         groups: 0,
         lets: false,
         cut: false,
+        broken: None,
     }
 }
 impl<const DEEP: bool> Skim<'_, DEEP> {
@@ -1134,7 +1137,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                             && !self.is(q, s::YIELD)
                             && !(DEEP && path_kw(self.t(q)))
                         {
-                            fail(q, "expected field or method name");
+                            fail(q, format!("unexpected token: {}", crate::wording::token(self.g, q)));
                         }
                         q += 1 + (self.t(q).kind() == k::FLOAT && self.t(q + 1).kind() == k::INT) as u32;
                         if self.t(q) == k::PATH {

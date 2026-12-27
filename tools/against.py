@@ -19,6 +19,7 @@ import subprocess
 import sys
 
 import built
+import rusttests
 
 PLACE = "/scratch/derust/against"
 STORE = "/scratch/derust/built/upstream"
@@ -33,6 +34,18 @@ def git(*words):
     return subprocess.run(["git", *words], capture_output=True, text=True, check=True).stdout.strip()
 
 
+def send_tests():
+    """rustc's tests, in a folder on the machine for tests that is named by their version. They are sent once."""
+    folder = f"{PLACE}/rustc-{rusttests.VERSION}"
+    if subprocess.run(["ssh", built.HOST, f"test -d {folder}"], check=False).returncode != 0:
+        here = subprocess.run([sys.executable, "tools/rusttests.py"], capture_output=True, text=True, check=True).stdout.strip()
+        new = f"{folder}.new.{os.getpid()}"
+        pack = subprocess.Popen(["tar", "c", "-C", here, "."], stdout=subprocess.PIPE, env={**os.environ, "COPYFILE_DISABLE": "1"})
+        command = f"mkdir -p {new} && tar x -C {new} 2>/dev/null && {{ test -d {folder} || mv {new} {folder}; }}"
+        subprocess.run(["ssh", built.HOST, command], stdin=pack.stdout, check=True)
+    return folder
+
+
 def send_and_run(commit, main):
     os.chdir(git("rev-parse", "--show-toplevel"))
     commit = git("rev-parse", "--short=8", commit + "^{commit}")
@@ -45,7 +58,7 @@ def send_and_run(commit, main):
     subprocess.run(["ssh", built.HOST, f"mkdir -p {place} && tar x -C {place}"], stdin=archive.stdout, check=True)
     # COMMIT may be older than this file.
     subprocess.run(["scp", "-q", os.path.abspath(__file__), f"{built.HOST}:{place}/tools/"], check=True)
-    call = ["python3", "tools/against.py", "--there", ours, theirs, base]
+    call = ["python3", "tools/against.py", "--there", ours, theirs, base, send_tests()]
     print(f"{commit} against {base}", flush=True)
     try:
         return subprocess.run(["ssh", built.HOST, f"cd {place} && {shlex.join(call)}"], stdin=subprocess.DEVNULL).returncode
@@ -64,10 +77,10 @@ def judges():
     return digest.hexdigest()[:8]
 
 
-def run_tests(compiler, baseline, *more):
+def run_tests(compiler, baseline, tests, *more):
     """What tools/upstream.py says."""
     command = [built.BUSY, "timeout", str(SECONDS), "python3", "-W", "ignore", "tools/upstream.py", "--cc", compiler]
-    command += ["--suite", "ui", "-j", "8", "--tmp", os.path.abspath("run"), "--baseline", baseline, *more]
+    command += ["--suite", "ui", "--rust", tests, "-j", "8", "--tmp", os.path.abspath("run"), "--baseline", baseline, *more]
     cache = "cache-" + hashlib.sha256(compiler.encode()).hexdigest()[:8]
     environment = {"CORES": "8", "TURN_NAME": "tests/ui", **os.environ, "DERUST_CACHE": os.path.abspath(cache)}
     done = subprocess.run(command, env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
@@ -76,7 +89,7 @@ def run_tests(compiler, baseline, *more):
     return done.stdout
 
 
-def of_main(compiler, base):
+def of_main(compiler, base, tests):
     """The folder with what main says."""
     folder = f"{STORE}/{base}-{judges()}"
     os.makedirs(STORE, exist_ok=True)
@@ -85,7 +98,7 @@ def of_main(compiler, base):
         if not os.path.exists(folder):
             new = f"{folder}.new.{os.getpid()}"
             os.makedirs(new)
-            run_tests(compiler, new, "--update")
+            run_tests(compiler, new, tests, "--update")
             os.rename(new, folder)
         os.utime(folder)
     old = sorted((d for d in glob.glob(f"{STORE}/*-*") if os.path.isdir(d) and ".new." not in d), key=os.path.getmtime)
@@ -94,8 +107,8 @@ def of_main(compiler, base):
     return folder
 
 
-def compare(ours, theirs, base):
-    said = run_tests(ours, of_main(theirs, base)).split("\n")
+def compare(ours, theirs, base, tests):
+    said = run_tests(ours, of_main(theirs, base, tests), tests).split("\n")
     print(*(row for row in said if row.startswith("  messages of ")), sep="\n")
     begins = next((i for i, row in enumerate(said) if LISTS.match(row)), len(said))
     print(*said[begins:], sep="\n")
@@ -105,7 +118,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("commit", nargs="?", default="HEAD")
     parser.add_argument("--main", default="main")
-    parser.add_argument("--there", nargs=3, metavar=("OURS", "THEIRS", "BASE"), help=argparse.SUPPRESS)
+    parser.add_argument("--there", nargs=4, metavar=("OURS", "THEIRS", "BASE", "TESTS"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.there:
         compare(*args.there)

@@ -27,6 +27,10 @@ pub struct More {
     pub wanted: Option<String>,
     /// Of a type that does not implement a trait.
     pub unmet: Option<Unmet>,
+    /// Of an associated type that is another one than a bound says.
+    pub other_type: Option<crate::other_type::OtherType>,
+    /// From which type to which the value is to be cast.
+    pub cast: Option<(String, String)>,
     /// Where the mark begins, if that is not where the error is: recover.rs knows an error by its place.
     pub begins: Option<u32>,
     /// How much is marked.
@@ -72,8 +76,6 @@ pub struct Unmet {
     pub asked: TraitId,
     /// The value is an argument of a macro like `println`, for a placeholder in its text.
     pub is_formatted: bool,
-    /// From which type to which the value is to be cast.
-    pub cast: Option<(String, String)>,
     /// The type that holds one of the type that lacks the trait.
     pub within: Option<String>,
     /// What before the value would make it one that has the trait: `&` or `&mut `.

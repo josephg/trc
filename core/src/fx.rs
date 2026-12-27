@@ -1,6 +1,7 @@
 //! The fused body pass: parse + name lookup + inference + type check + IR generation in one forward
 //! walk over the tokens. There is no AST; the few constructs whose evaluation order differs from
 //! source order rewind the token cursor instead.
+use crate::other_type::OtherType;
 use crate::{
     crowd::Named,
     glob::*,
@@ -3066,6 +3067,9 @@ impl<'g> Fx<'g> {
             self.relaxed_opaque(me);
         }
         if self.g.tok(self.p - 1) != tok(k::IDENT, s::SIZED) {
+            // That there is no such trait comes first.
+            self.p = q;
+            self.trait_ref(me);
             fail(q, "bound modifier `?` can only be applied to `Sized`");
         }
     }
@@ -6793,11 +6797,17 @@ impl<'g> Fx<'g> {
             };
             if !self.unify(r, t) {
                 self.guessed(args, r);
+                let mut unlike = self.unlike(tk, t, r);
                 let (t, r) = (self.tn(t), self.tn(r));
-                CompileError::new(tk, self.other_result(tr.expect_item(), x, &t, &r))
-                    .with_code(271)
-                    .label(format!("expected `{t}`, found `{r}`"))
-                    .raise();
+                let item = tr.expect_item();
+                let other = if self.conc(x) {
+                    OtherType::of_concrete(g, item, x, &t)
+                } else {
+                    OtherType::unplaced(item, &t)
+                };
+                let resolving = format!("{} == {t}", self.projection(item, x));
+                unlike.msg = self.other_result(item, x, &t, &r);
+                unlike.with_code(271).with_other_type(other, &resolving).raise();
             }
             return true;
         }
