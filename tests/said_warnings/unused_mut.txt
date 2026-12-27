@@ -132,7 +132,7 @@ warning: variable does not need to be mutable
   --> unused_mut.rs:25:55
    |
 25 | macro_rules! make { ($n:ident) => { fn $n() { let mut x = 1; println!("{x}"); } } } make!(made);
-   |                                                       ^
+   |                                                       ^                             ----------- in this macro invocation
 
 warning: variable does not need to be mutable
   --> unused_mut.rs:26:71

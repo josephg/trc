@@ -11331,8 +11331,9 @@ impl<'g> Fx<'g> {
             self.note_value(r);
         }
         r = self.rv(r);
-        if t == k::EQ && r.ty() != lty {
-            self.assigned_value = self.p;
+        if t == k::EQ {
+            // Of the same type, too: a reference is lent on there.
+            self.assigned_value = if r.ty() != lty { self.p } else { 0 };
             r = self.coerce(r, lty);
             self.assigned_value = 0;
         }
