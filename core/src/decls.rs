@@ -681,11 +681,14 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 pub fn signatures(g: &'static G, lib: bool) {
     let mut fx = Fx::new(g);
     let own_traits = g.traits.len() as u32 > NBT;
+    let impls = g.impls.slice(0, g.impls.len());
+    // Before the bounds of traits, in which there may be constants that call what these have.
+    let mut known = vec![];
     if own_traits {
+        plain_impls(g, &mut fx, impls, &mut known);
         traits(g);
     }
-    let impls = g.impls.slice(0, g.impls.len());
-    let same_names = impl_headers(g, &mut fx, impls);
+    let same_names = impl_headers(g, &mut fx, impls, known);
     let first_derived = g.timpls.len();
     if g.core.0 != 0 {
         subt(" headers");
@@ -790,8 +793,31 @@ fn own_consts(g: &G) -> &[Konst] {
     g.consts.slice(g.base.consts as usize, g.consts.len() - g.base.consts as usize)
 }
 
-/// Reads the headers of all impls. Returns the items of one name in inherent impls that may be for the same type.
-fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl]) -> Vec<(Def, Def, u32)> {
+/// Is it an `impl S {`, whose header needs nothing but the names of types?
+fn is_plain(g: &G, im: &Impl) -> bool {
+    im.for_tok == 0
+        && (im.gt, im.lt) == (0, 0)
+        && g.tok(im.ty_tok).kind() == lex::k::IDENT
+        && g.tok(im.ty_tok + 1).kind() == lex::k::LC
+}
+/// Reads the headers of these; what they have goes to `known`.
+fn plain_impls(g: &'static G, fx: &mut Fx, impls: &[Impl], known: &mut Vec<(Ty, u32, Def)>) {
+    for (i, im) in impls.iter().enumerate().filter(|x| is_plain(g, x.1)) {
+        let before = known.len();
+        fx.lf = 0;
+        if fx.reading(|fx| inherent_impl(g, fx, im, known)).is_none() {
+            known.truncate(before);
+            g.lose_impl(i);
+        } else if fx.lf != 0 {
+            g.note_life(LifeIn::Impl, i);
+        }
+    }
+}
+
+/// Reads the headers of all impls, but those that `plain_impls` has read if there are own traits, whose items are in
+/// `known`. Returns the items of one name in inherent impls that may be for the same type.
+fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl], known: Vec<(Ty, u32, Def)>) -> Vec<(Def, Def, u32)> {
+    let is_known = |im: &Impl| g.traits.len() as u32 > NBT && is_plain(g, im);
     let link = |i: usize| {
         let im = &impls[i];
         if im.for_tok != 0 && !g.lost_impl(i) && !for_proj(g, im) {
@@ -799,12 +825,16 @@ fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl]) -> Vec<(Def, Def, u3
         }
     };
     let deferred = std::cell::RefCell::new(vec![]);
-    let clash = each(
+    let mut clash = known;
+    clash.extend(each(
         g,
         fx,
         impls.len(),
         |fx, i, clash| {
             let im = &impls[i];
+            if is_known(im) {
+                return;
+            }
             let before = clash.len();
             let read = fx.reading(|fx| {
                 fx.lf = 0;
@@ -837,7 +867,7 @@ fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl]) -> Vec<(Def, Def, u3
                 }
             }
         },
-    );
+    ));
     let twins = fx.alone(|fx| cands(g, fx, &clash)).unwrap_or_default();
     for i in deferred.into_inner() {
         link(i);
