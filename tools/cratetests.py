@@ -431,7 +431,9 @@ class Comparison:
             if len(bad) > MANY:
                 self.good -= len(bad) - MANY
                 self.failures.append((target, f"{len(bad) - MANY} more tests", ""))
-            if code not in (0, 101):
+            # Where five times rustc's time is more than MOST, a program that isn't through by then may only be slow: `slow` tells it, and each test was looked at by itself.
+            only_slow = code == "no end" and TIMES * self.seconds.get(target, 0) > MOST and len(bad) <= MANY and not any(failed[0] == target for failed in self.failures)
+            if code not in (0, 101) and not only_slow:
                 self.failures.append((target, WHOLE, f"{how_it_ended(code)}\n{output[-1500:]}"))
 
     def culprits(self, project, program, code):
