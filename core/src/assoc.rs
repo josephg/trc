@@ -36,10 +36,10 @@ impl G {
             return if f != 0 { self.fns[di(f)].sig } else { im.tok };
         }
         let mut q = im.tok;
-        while self.tok(q) & 63 != k::LC {
+        while self.tok(q).kind() != k::LC {
             q += 1;
         }
-        let end = q + (self.tok(q) >> 6);
+        let end = q + self.tok(q).payload();
         while q < end && (self.tok(q) != kw(s::TYPE) || self.tok(q + 1) != tok(k::IDENT, x.name)) {
             q += 1;
         }
@@ -134,10 +134,10 @@ impl G {
         let (x, t) = (&self.atys[it as usize], &self.traits[im.tr as usize]);
         let hidden = x.name == crate::lex::s::IMPL;
         let mut q = im.tok;
-        while !matches!(self.tok(q) & 63, k::LC | k::EOF) {
+        while !matches!(self.tok(q).kind(), k::LC | k::EOF) {
             q += 1;
         }
-        let says = (q..q + (self.tok(q) >> 6))
+        let says = (q..q + self.tok(q).payload())
             .any(|i| self.tok(i) == kw(crate::lex::s::TYPE) && self.tok(i + 1) == tok(k::IDENT, x.name));
         // The `impl` in the result of a fn: that is missing.
         let gone = (0..t.nf)

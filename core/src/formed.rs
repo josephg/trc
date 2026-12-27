@@ -2,6 +2,7 @@
 //! = &'a T` for any `T`. What a type asks is `Fx::implied`. In a field rustc adds what is missing by itself, but not
 //! that something lives for ever.
 use super::{lifetimes::*, regions::outlived, *};
+use crate::lex::Token;
 use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
     Mutex,
@@ -205,14 +206,14 @@ impl Fx<'_> {
             return vec![];
         };
         let names = own_lifes(g, lt);
-        let parts = if g.tok(q) & 63 == k::LP {
-            q + 1..q + (g.tok(q) >> 6)
+        let parts = if g.tok(q).kind() == k::LP {
+            q + 1..q + g.tok(q).payload()
         } else {
             q..q + 1
         };
         parts
-            .filter(|q| g.tok(*q) == k::AND && g.tok(q + 1) & 63 == k::LIFE && g.tok(q + 2) == kw(s::SELFTY))
-            .filter_map(|q| names.iter().position(|n| *n == g.tok(q + 1) >> 6))
+            .filter(|q| g.tok(*q) == k::AND && g.tok(q + 1).kind() == k::LIFE && g.tok(q + 2) == kw(s::SELFTY))
+            .filter_map(|q| names.iter().position(|n| *n == g.tok(q + 1).payload()))
             .collect()
     }
     /// How long the trait says that its type `a` lives: `type Of<'x>: 'x`. `own`: the names of its lifetimes in the
@@ -232,14 +233,14 @@ impl Fx<'_> {
         };
         let mut p = a.tok;
         let (mut l, mut deep) = (vec![], 0);
-        while !matches!(g.tok(p) & 63, k::SEMI | k::EOF) && g.tok(p) != k::EQ && g.tok(p) != kw(s::WHERE) {
+        while !matches!(g.tok(p).kind(), k::SEMI | k::EOF) && g.tok(p) != k::EQ && g.tok(p) != kw(s::WHERE) {
             match g.tok(p) {
                 k::LT => deep += 1,
                 k::SHL => deep += 2,
                 k::GT => deep -= 1,
                 k::SHR => deep -= 2,
-                t if t & 63 == k::LIFE && deep == 0 && matches!(g.tok(p - 1), k::COLON | k::PLUS) => {
-                    let name = t >> 6;
+                t if t.kind() == k::LIFE && deep == 0 && matches!(g.tok(p - 1), k::COLON | k::PLUS) => {
+                    let name = t.payload();
                     if name == s::STATIC {
                         l.push(STATIC);
                     }
@@ -252,7 +253,7 @@ impl Fx<'_> {
                         l.push(*x);
                     }
                 }
-                t if matches!(t & 63, k::LP | k::LB) => p += t >> 6,
+                t if matches!(t.kind(), k::LP | k::LB) => p += t.payload(),
                 _ => {}
             }
             p += 1;

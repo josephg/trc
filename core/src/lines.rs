@@ -2,6 +2,7 @@
 //! them which line of which file an instruction comes from, and which fns were taken in there. A body has notes of that
 //! (`Ir::lines`), the code generators make rows of them (`Lines`), an image keeps those of its code, and the linkers
 //! write them as DWARF.
+use crate::lex::Token;
 use crate::{
     cg::Gen,
     fx::Fx,
@@ -220,9 +221,11 @@ impl Known {
             if f.body == 0 {
                 return None;
             }
-            let at = (f.body..f.body + (g.tok(f.body) >> 6)).rev().find(|q| {
+            let at = (f.body..f.body + g.tok(f.body).payload()).rev().find(|q| {
                 let t = g.tok(*q);
-                matches!(t & 63, k::IDENT | k::MACID) && g.tok(*q + 1) != k::EQ && names.contains(&g.name(t >> 6))
+                matches!(t.kind(), k::IDENT | k::MACID)
+                    && g.tok(*q + 1) != k::EQ
+                    && names.contains(&g.name(t.payload()))
             });
             // An image does not say from where a macro has a token: it is the next one like it in the text of that.
             let at = at.map(|q| {
@@ -606,7 +609,7 @@ impl G {
                 .iter()
                 .rev()
                 .take(32)
-                .find(|x| at <= x.0 + (self.tok(x.0) >> 6))
+                .find(|x| at <= x.0 + self.tok(x.0).payload())
                 .map(|x| x.1)
         };
         find(own).or_else(|| self.old.parts.iter().find_map(|p| find(crate::pre::list(p.raw.lines[3]))))
@@ -692,7 +695,7 @@ impl G {
     /// Where the expression begins that is called at `p`, where the arguments are.
     #[cold]
     pub fn callee_start(&self, p: u32) -> u32 {
-        let closes = |t: u32| matches!(t & 63, k::RP | k::RB | k::RC | k::NTC);
+        let closes = |t: u32| matches!(t.kind(), k::RP | k::RB | k::RC | k::NTC);
         let mut q = p - 1;
         loop {
             if closes(self.tok(q)) {
@@ -707,13 +710,13 @@ impl G {
                     if depth == 0 {
                         break;
                     }
-                    if matches!(t & 63, k::EOF) {
+                    if matches!(t.kind(), k::EOF) {
                         return p - 1;
                     }
                     q -= 1;
                 }
                 let t = self.tok(q - 1);
-                if t & 63 != k::IDENT && !closes(t) && t != odd::QUEST {
+                if t.kind() != k::IDENT && !closes(t) && t != odd::QUEST {
                     return q;
                 }
                 q -= 1;
@@ -724,7 +727,7 @@ impl G {
                     k::DOT => q -= 2,
                     k::PATH => {
                         q -= 1;
-                        if self.tok(q - 1) & 63 != k::IDENT && self.tok(q - 1) & 63 != k::KW {
+                        if self.tok(q - 1).kind() != k::IDENT && self.tok(q - 1).kind() != k::KW {
                             return q;
                         }
                         q -= 1;
@@ -800,7 +803,7 @@ impl G {
     /// and not where it was given. Then this is where what follows stands.
     fn led_by(&self, q: u32) -> Option<u32> {
         let (a, b) = (self.source_of(q), self.source_of(q + 1));
-        (b > 2 && a + 1 != b && b < X0 && self.tok(b - 2) == odd::DOLLAR && self.tok(b - 1) & 63 == k::IDENT)
+        (b > 2 && a + 1 != b && b < X0 && self.tok(b - 2) == odd::DOLLAR && self.tok(b - 1).kind() == k::IDENT)
             .then_some(b)
     }
     /// Where the code of the token `q` is said to come from. As with rustc that is not always the place that a panic
@@ -849,10 +852,10 @@ impl G {
         }
         // A macro is called at the start of its path.
         let mut q = q;
-        if self.tok(q) & 63 == k::MACID {
-            while self.tok(q - 1) & 63 == k::PATH {
+        if self.tok(q).kind() == k::MACID {
+            while self.tok(q - 1).kind() == k::PATH {
                 q -= 1;
-                if matches!(self.tok(q - 1) & 63, k::IDENT | k::KW) {
+                if matches!(self.tok(q - 1).kind(), k::IDENT | k::KW) {
                     q -= 1;
                 }
             }

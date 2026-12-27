@@ -1,5 +1,6 @@
 //! The lints `improper_ctypes` and `improper_ctypes_definitions`: types of which C knows nothing in the signatures of C
 //! fns. Only read if something asks for it, see lint.rs. In doubt a type is one that C knows.
+use crate::lex::Token;
 use crate::{
     attr,
     glob::*,
@@ -72,11 +73,11 @@ fn maybe_wide(g: &G, f: &Func, t: Ty) -> Option<String> {
     }
     let name = names.get(i as usize)?;
     let mut q = f.gt & !GC;
-    while !matches!(g.tok(q) & 63, k::LC | k::SEMI | k::EOF) {
+    while !matches!(g.tok(q).kind(), k::LC | k::SEMI | k::EOF) {
         if g.tok(q) == odd::QUEST && g.tok(q + 1) == tok(k::IDENT, s::SIZED) {
             // Back over other bounds to `T:`.
             let mut p = q;
-            while !matches!(g.tok(p) & 63, k::COLON | k::LP | k::SEMI) {
+            while !matches!(g.tok(p).kind(), k::COLON | k::LP | k::SEMI) {
                 p -= 1;
             }
             if g.tok(p - 1) == tok(k::IDENT, *name) {
@@ -98,7 +99,7 @@ fn foreign_static(g: &G, c: &Konst) -> Option<(u32, u8, String)> {
 }
 fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
     let mut found = vec![];
-    if f.sig == 0 || g.tok(f.sig) & 63 != k::LP {
+    if f.sig == 0 || g.tok(f.sig).kind() != k::LP {
         return found;
     }
     let own = f.body != 0 || f.tr != 0;
@@ -148,14 +149,14 @@ fn signature(g: &G, f: &Func) -> Vec<(u32, u8, String)> {
         c.of(f.ret)
     };
     if let Some(x) = c.name(r, f.ret) {
-        let e = f.sig + (g.tok(f.sig) >> 6) + 1;
+        let e = f.sig + g.tok(f.sig).payload() + 1;
         said(if g.tok(e) == k::ARROW { e + 1 } else { f.sig }, x);
     }
     found
 }
 /// The type of the `n`th parameter, `self` included.
 fn place(g: &G, f: &Func, n: usize) -> u32 {
-    let (mut q, end) = (f.sig + 1, f.sig + (g.tok(f.sig) >> 6));
+    let (mut q, end) = (f.sig + 1, f.sig + g.tok(f.sig).payload());
     for _ in 0..n {
         if q < end {
             q = g.skip_field(q, end);

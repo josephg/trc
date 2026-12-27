@@ -412,7 +412,7 @@ impl G {
             && f < *self.dfn0
             && f != *self.main
             && x.inl & (crate::inline::NEVER | crate::inline::OUT) == 0
-            && self.tok(x.body) >> 6
+            && self.tok(x.body).payload()
                 <= if x.inl != 0 {
                     8 * crate::inline::HINTED as u32
                 } else {

@@ -147,13 +147,13 @@ fn shape(g: &G, x: &Func) -> String {
             .generics(x.gt, |_, q| if g.tok(q - 1) == kw(s::CONST) { c += 1 } else { ty += 1 })
             .1;
     }
-    let end = q + (g.tok(q) >> 6);
+    let end = q + g.tok(q).payload();
     let (mut n, mut i) = (0, q + 1);
     let mut d = 0;
     while i < end {
         let t = g.tok(i);
-        match t & 63 {
-            k::LP | k::LB | k::LC => i += t >> 6,
+        match t.kind() {
+            k::LP | k::LB | k::LC => i += t.payload(),
             k::LT => d += 1,
             k::GT => d -= 1,
             k::SHR => d -= 2,
@@ -165,18 +165,18 @@ fn shape(g: &G, x: &Func) -> String {
             i += 1;
         }
     }
-    let r = g.tok(end + 1) == k::ARROW && !(g.tok(end + 2) & 63 == k::LP && g.tok(end + 2) >> 6 == 1);
+    let r = g.tok(end + 1) == k::ARROW && !(g.tok(end + 2).kind() == k::LP && g.tok(end + 2).payload() == 1);
     format!("{}{ty}{c}{n}{}", if x.unsaf { 'u' } else { 's' }, r as u8)
 }
 /// Is fn `x` of a program, which has a body, an intrinsic of core?
 fn is_known(g: &G, x: &Func) -> bool {
     let n = g.name(x.name);
     let mut q = x.sig;
-    while g.tok(q) & 63 != k::IDENT || g.name(g.tok(q) >> 6) != "rustc_intrinsic" {
+    while g.tok(q).kind() != k::IDENT || g.name(g.tok(q).payload()) != "rustc_intrinsic" {
         q -= 1;
     }
     // `#[rustc_intrinsic(llvm = "..")]` is one of LLVM, whatever its name: its body it is.
-    g.tok(q + 1) & 63 != k::LP
+    g.tok(q + 1).kind() != k::LP
         && include_str!("intrinsics.txt")
             .lines()
             .any(|l| l.split(' ').skip(1).any(|w| w == n) && l[..5] == shape(g, x))
@@ -188,7 +188,7 @@ fn declared(g: &G, x: &Func) {
     if !g.feature("intrinsics") {
         let at = (1..x.sig)
             .rev()
-            .find(|q| g.tok(*q) & 63 == k::IDENT && g.name(g.tok(*q) >> 6) == "rustc_intrinsic")
+            .find(|q| g.tok(*q).kind() == k::IDENT && g.name(g.tok(*q).payload()) == "rustc_intrinsic")
             .unwrap_or(x.sig);
         fail(
             at,
@@ -764,12 +764,12 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
             let v = g.variants[(b.variants + i) as usize];
             let a = &g.adts[v.adt as usize];
             let (mut q, mut at) = (a.tok + 1, a.tok);
-            while g.tok(q) & 63 != k::RC {
+            while g.tok(q).kind() != k::RC {
                 let t = g.tok(q);
                 if t == tok(k::IDENT, v.name) {
                     at = q;
                 }
-                q += if opens(t) { t >> 6 } else { 0 } + 1;
+                q += if opens(t) { t.payload() } else { 0 } + 1;
             }
             all.push(((TYOWN | a.ty, v.name, 1), mkdef(d::VARIANT, b.variants + i), at));
         }
@@ -805,7 +805,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
     twice.dedup();
     for (_, q, sym) in twice {
         // rustc shows the whole head, with `pub`.
-        let is_word = g.tok(q - 1) & 63 == k::KW;
+        let is_word = g.tok(q - 1).kind() == k::KW;
         let q = if is_word { crate::attr::head_of(g, q) } else { q };
         g.fault(CompileError::new(q, format!("the name `{}` is defined multiple times", g.name(sym))));
     }

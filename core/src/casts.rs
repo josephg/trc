@@ -119,7 +119,7 @@ impl Fx<'_> {
         let g = self.g;
         // By then a number without a type has the usual one.
         let name = |ty: Ty| self.tn(ty).replace("{integer}", "i32").replace("{float}", "f64");
-        let is_literal = place.is_some_and(|p| p.word == start + 1) && matches!(g.tok(start) & 63, k::STR | k::BSTR);
+        let is_literal = place.is_some_and(|p| p.word == start + 1) && matches!(g.tok(start).kind(), k::STR | k::BSTR);
         let (mut a, b) = (name(from), name(to));
         if is_literal {
             a = a.replacen('&', "&'static ", 1);

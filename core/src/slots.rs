@@ -746,12 +746,12 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn slot_ref(&mut self, named: bool) {
         let r = self.slot(if named {
-            self.g.tok(self.p - 1) >> 6
+            self.g.tok(self.p - 1).payload()
         } else {
             s::UNDERSCORE
         });
         let mut q = self.p + (self.t() == kw(s::MUT)) as u32;
-        while self.g.tok(q) & 63 == k::LP {
+        while self.g.tok(q).kind() == k::LP {
             q += 1;
         }
         self.slo.near = r.map(|(k, i)| (q, k, i));
@@ -759,7 +759,7 @@ impl<'g> Fx<'g> {
     /// `+ 'a` of an object: before the cursor.
     #[cold]
     pub(super) fn slot_bound(&mut self) {
-        let name = self.g.tok(self.p - 1) >> 6;
+        let name = self.g.tok(self.p - 1).payload();
         let r = self.bound_by(name);
         if self.slo.rec.is_some() {
             self.record_bound(r, name);
@@ -912,7 +912,7 @@ impl<'g> Fx<'g> {
     fn read_sig(&mut self, fun: &Func) -> Option<Ty> {
         let g = self.g;
         (self.p, self.module, self.self_ty) = (fun.sig, fun.module, fun.self_ty);
-        let end = self.p + (self.t() >> 6);
+        let end = self.p + self.t().payload();
         // Those that stand for parameters would have to be made again.
         if (self.p..end).any(|q| g.tok(q) == kw(s::IMPL)) {
             return None;
@@ -949,10 +949,14 @@ impl<'g> Fx<'g> {
             let q = self.p;
             if n == 0 && fun.has_self {
                 let amp = self.eat(k::AND);
-                let named = amp && self.t() & 63 == k::LIFE;
+                let named = amp && self.t().kind() == k::LIFE;
                 self.p += named as u32;
                 if amp {
-                    own = self.slot(if named { g.tok(self.p - 1) >> 6 } else { s::UNDERSCORE });
+                    own = self.slot(if named {
+                        g.tok(self.p - 1).payload()
+                    } else {
+                        s::UNDERSCORE
+                    });
                 }
                 self.eat(kw(s::MUT));
                 if !self.eat(kw(s::SELF)) {

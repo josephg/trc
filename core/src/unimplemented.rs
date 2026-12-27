@@ -4,6 +4,7 @@
 use crate::fail::{Labelled, Remark, Unmet};
 use crate::glob::*;
 use crate::labels::Derived;
+use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::marks::Extent;
 use crate::wording::{param_names, with_names, PARAM};
@@ -138,28 +139,28 @@ impl G {
         }
         let head = (1..t.tok).rev().find(|q| self.tok(*q) == kw(s::TRAIT))?;
         let mut start = head;
-        while matches!(self.tok(start - 1) & 63, k::KW | k::IDENT | k::RP) {
-            start = if self.tok(start - 1) & 63 == k::RP {
+        while matches!(self.tok(start - 1).kind(), k::KW | k::IDENT | k::RP) {
+            start = if self.tok(start - 1).kind() == k::RP {
                 crate::lint::open(self, start - 1)
             } else {
                 start - 1
             };
         }
-        while self.tok(start - 1) & 63 == k::RB {
+        while self.tok(start - 1).kind() == k::RB {
             let from = crate::lint::open(self, start - 1);
-            let names = |q: u32, name: &str| self.tok(q) & 63 == k::IDENT && self.name(self.tok(q) >> 6) == name;
+            let names = |q: u32, name: &str| self.tok(q).kind() == k::IDENT && self.name(self.tok(q).payload()) == name;
             let is = (from..start).any(|q| names(q, "on_unimplemented") || names(q, "rustc_on_unimplemented"));
             // Not one within `on(..)`, which is for some types.
             let mut q = from + 1;
             let mut depth = 0;
             while is && q + 2 < start {
-                match self.tok(q) & 63 {
-                    k::LP if depth == 1 => q += self.tok(q) >> 6,
+                match self.tok(q).kind() {
+                    k::LP if depth == 1 => q += self.tok(q).payload(),
                     k::LP => depth += 1,
                     _ => {}
                 }
-                if names(q, what) && self.tok(q + 1) == k::EQ && self.tok(q + 2) & 63 == k::STR {
-                    let text = crate::lex::str_bytes(self.lit(self.tok(q + 2) >> 6), 0);
+                if names(q, what) && self.tok(q + 1) == k::EQ && self.tok(q + 2).kind() == k::STR {
+                    let text = crate::lex::str_bytes(self.lit(self.tok(q + 2).payload()), 0);
                     return Some(String::from_utf8_lossy(&text).into());
                 }
                 q += 1;
