@@ -54,7 +54,7 @@ impl Fx<'_> {
         if t.is_prim() || t.is_local() || mods(t) != 0 {
             return self.tl_about(t);
         }
-        let old = self.tl.known.about.borrow().get(t as usize);
+        let old = self.tl.known.about.borrow().get(t.bits() as usize);
         if old != 0 {
             old
         } else {
@@ -66,8 +66,8 @@ impl Fx<'_> {
     fn tl_about_new(&self, t: Ty) -> u32 {
         let o = self.g.opened(t);
         let own = match self.g.tys[t] {
-            Tk::Dyn(_, _, m) => OBJECT | if m != 0 { MARKED } else { 0 },
-            Tk::FnPtr(_, m) if m != 0 => MARKED,
+            Tk::Dyn(_, _, m) => OBJECT | if m != t::UNMARKED { MARKED } else { 0 },
+            Tk::FnPtr(_, m) if m != t::UNMARKED => MARKED,
             Tk::Proj(it, _) if self.g.is_hidden(it) => HIDDEN,
             Tk::Param(_) => OPEN,
             Tk::Closure(..) | Tk::Proj(..) => OPEN | HIDDEN,
@@ -79,7 +79,7 @@ impl Fx<'_> {
             let x = self.tl_about(t);
             r = r + (x >> COUNT << COUNT) | x & ((1 << COUNT) - 1) & !OWN;
         }
-        *self.tl.known.about.borrow_mut().at(t as usize) = r;
+        *self.tl.known.about.borrow_mut().at(t.bits() as usize) = r;
         r
     }
     /// Is there a `'static` from token `q` up to the body?
@@ -199,7 +199,7 @@ impl Fx<'_> {
     /// Is there a fn or a pointer to one in the type?
     fn has_code(&self, t: Ty, depth: u32) -> bool {
         let t = self.sh(t);
-        if t == Ty::NONE || t < super::t::NPRIM || depth > 4 {
+        if t == Ty::NONE || t.is_prim() || depth > 4 {
             return depth > 4;
         }
         if mods(t) != 0 {
@@ -415,7 +415,7 @@ impl Maker<'_, '_> {
         self.variances(t, CO, &mut l);
         let r = l.iter().all(|v| *v == CO);
         if mods(t) == 0 {
-            *self.fx.tl.known.about.borrow_mut().at(t as usize) |= VARIES | if r { SHRINKS } else { 0 };
+            *self.fx.tl.known.about.borrow_mut().at(t.bits() as usize) |= VARIES | if r { SHRINKS } else { 0 };
         }
         r
     }
@@ -458,7 +458,7 @@ impl Maker<'_, '_> {
         (1..sig.n).all(|b| {
             !to[b as usize]
                 || (1..sig.n).all(|a| a == b || known[a as usize][b as usize])
-                    && (0..fun.np as u32).all(|i| self.lives(sig, &known, t::PARAM0 + i, b))
+                    && (0..fun.np as u32).all(|i| self.lives(sig, &known, Ty::param(i), b))
         })
     }
     /// Does the place `x`, of whose type `of` is known, ask for `'static`?
@@ -618,7 +618,8 @@ impl Maker<'_, '_> {
                         !is_fn_trait(a.tr) && a.lifes.iter().chain(&a.own).chain(args).any(any)
                     };
                     s.params.iter().any(|p| p.l.contains(&STATIC))
-                        || s.outlives.iter().chain(&s.types).any(|x| x.1 == STATIC)
+                        || s.outlives.iter().any(|x| x.1 == STATIC)
+                        || s.types.iter().any(|x| x.1 == STATIC)
                         // `where &'a T: Tr` may hold only for one that lives for ever.
                         || !s.whole.is_empty()
                         || s.asks.iter().any(for_all)

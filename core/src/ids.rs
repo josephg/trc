@@ -191,7 +191,7 @@ impl Owner {
     /// pointers.
     #[inline(always)]
     pub const fn of_type(t: Ty) -> Owner {
-        Owner(Self::TYPE | t)
+        Owner(Self::TYPE | t.bits())
     }
     /// The items of a trait and, under `HEAD | G::head`, its impls (index + 1).
     #[inline(always)]
@@ -277,7 +277,7 @@ impl Route {
             0 => owner,
             1 if sym & HEAD != 0 && sym < 2 * HEAD => return self.lists.impls.here(of, sym).map(Some).ok_or(()),
             1 => owner & !Owner::TRAIT,
-            _ => match self.tys[owner & !Owner::TYPE] {
+            _ => match self.tys[Ty::at(owner & !Owner::TYPE)] {
                 Tk::Struct(a) | Tk::Enum(a) => a.bits(),
                 // Items of `dyn Trait`, by the crate of the trait: few ask for these.
                 Tk::Dyn(..) => {

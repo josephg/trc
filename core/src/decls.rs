@@ -359,10 +359,9 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
     let t = g.traits[tr];
     for it in t.t0.run(t.nt) {
         let x = g.atys[it];
-        if x.hid == 0 || x.name == lex::s::IMPL {
+        let Some(new) = x.hidden_type().filter(|_| x.name != lex::s::IMPL) else {
             continue;
-        }
-        let new = x.hid - 1;
+        };
         // Behind the `=`.
         let at = g.skip_eq(x.tok).map_or(x.tok - 1, |q| q + 1);
         fx.enter_wf(0, 0, None, at);
@@ -372,7 +371,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
             fx.identity(tr)
         } else {
             fx.assume_all(g.bounds.slice(x.w0 as usize, x.nw as usize));
-            let own: Vec<Ty> = (0..x.np as u32).map(|i| t::PARAM0 + t.np as u32 + i).collect();
+            let own: Vec<Ty> = (0..x.np as u32).map(|i| Ty::param(t.np as u32 + i)).collect();
             g.intern_tuple(&[fx.identity(tr), g.intern_tuple(&own)])
         };
         let me = g.intern(Tk::Proj(it, args));

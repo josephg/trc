@@ -1965,24 +1965,24 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                         "u128" => t::U128,
                         "i128" => t::I128,
                         "u8" => t::U8,
-                        "u16" => t::U8 + 1,
-                        "u32" => t::U8 + 2,
-                        "u64" => t::U8 + 3,
+                        "u16" => t::U16,
+                        "u32" => t::U32,
+                        "u64" => t::U64,
                         "usize" => t::USIZE,
                         "i8" => t::I8,
-                        "i16" => t::I8 + 1,
+                        "i16" => t::I16,
                         "i32" => t::I32,
-                        "i64" => t::I8 + 3,
+                        "i64" => t::I64,
                         "isize" => t::ISIZE,
                         _ => fail(at, "unrecognized representation hint"),
                     };
                     if !en {
                         fail(at, "attribute should be applied to an enum");
                     }
-                    if r >> INT != 0 && r >> INT != x {
+                    if r >> INT != 0 && r >> INT != x.bits() {
                         fail(at, "conflicting representation hints");
                     }
-                    r |= x << INT;
+                    r |= x.bits() << INT;
                 }
             }
             if q < end - 1 {
@@ -2912,7 +2912,7 @@ impl G {
             .map(|c| c.root);
         m.and_then(|m| self.syms.find("TokenStream").map(|n| self.lookup(m, n, 0)))
             .filter(|x| dk(*x) == d::TYPE)
-            .map_or(Ty::NONE, |x| di(x) as Ty)
+            .map_or(Ty::NONE, |x| x.ty())
     }
     /// The macros that this crate of macros has, in the order of the source.
     pub fn mac_fns(&self) -> Vec<MacFn> {

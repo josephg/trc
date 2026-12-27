@@ -225,10 +225,7 @@ impl Maker<'_, '_> {
             s.edge(at(*x), at(*y), tk, Why::Predicate);
         }
         for (t, y) in head.types.iter().filter(|x| x.1 & PERHAPS == 0) {
-            if let Some((t, l)) = t
-                .checked_sub(t::PARAM0)
-                .and_then(|i| params.get(i as usize).zip(parts.get(i as usize)))
-            {
+            if let Some((t, l)) = t.param_row().and_then(|i| params.get(i as usize).zip(parts.get(i as usize))) {
                 self.all_outlive(s, *t, l, at(*y), tk, Why::Predicate);
             }
         }
@@ -255,7 +252,7 @@ impl Maker<'_, '_> {
             let mut types = g.trargs(b.tr.expect_trait(), &b.args).to_vec();
             let me = types.remove(0);
             let who = me
-                .checked_sub(t::PARAM0)
+                .param_row()
                 .map(|i| i as usize)
                 .and_then(|i| Some(Full { ty: *args.get(i)?, l: (*parts.get(i)?).into() }))
                 .or_else(|| self.item_bound(s, b.tr.expect_trait(), me, asks, own, parts, args));

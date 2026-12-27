@@ -564,7 +564,7 @@ impl Maker<'_, '_> {
             _ => None,
         });
         let own: Vec<u32> = (1..=last.max().unwrap_or(0)).collect();
-        let args: Vec<Ty> = (0..MOST).map(|i| t::PARAM0 + i).collect();
+        let args: Vec<Ty> = (0..MOST).map(|i| Ty::param(i)).collect();
         let lost = s.lost.len();
         let l = self.put_in(s, p, &own, &[&[][..]; MOST as usize], &args);
         s.lost.truncate(lost);
@@ -946,7 +946,7 @@ impl Maker<'_, '_> {
         let mut from = at + g.hidden_slots(it) as usize;
         for (i, t) in g.hidden_args(it, args).into_iter().enumerate() {
             let n = self.slots(t) as usize;
-            let own = t::PARAM0 + i as u32;
+            let own = Ty::param(i as u32);
             // As rustc's `live_args_for_alias_params_inner`: also a bound that names both.
             let lives = sig
                 .types
@@ -3892,7 +3892,7 @@ impl Maker<'_, '_> {
                 .slice(self.g.fns[c.f.unwrap()].params as usize, self.g.fns[c.f.unwrap()].nparams as usize);
             let at = types.iter().position(|t| {
                 let mut has = false;
-                self.all_params(*t, &mut |i| has |= t::PARAM0 + i == ask.who);
+                self.all_params(*t, &mut |i| has |= Ty::param(i) == ask.who);
                 has
             });
             let at = at
@@ -4650,10 +4650,10 @@ impl Maker<'_, '_> {
         if !b.tr.is_trait() {
             return true;
         }
-        let Some(&is) = args.get((ask.who - t::PARAM0) as usize) else {
+        let Some(&is) = args.get(ask.who.param_number() as usize) else {
             return true;
         };
-        let of = parts.get((ask.who - t::PARAM0) as usize).map_or(vec![], |l| l.to_vec());
+        let of = parts.get(ask.who.param_number() as usize).map_or(vec![], |l| l.to_vec());
         let Some(to) = self.callee(s, is, of) else {
             return true;
         };
@@ -4706,7 +4706,7 @@ impl Maker<'_, '_> {
             return;
         }
         let who = self.g.trargs(b.tr.expect_trait(), &b.args)[0];
-        let Some(i) = who.checked_sub(t::PARAM0).filter(|i| (*i as usize) < args.len()) else {
+        let Some(i) = who.param_row().filter(|i| (*i as usize) < args.len()) else {
             return;
         };
         let of = parts.get(i as usize).map_or(vec![], |l| l.to_vec());
@@ -5498,7 +5498,7 @@ impl Maker<'_, '_> {
         s.cur = s.open.last().map_or(0, |c| c.own);
         c.types.sort();
         c.types.dedup();
-        let ty = self.full(e.ty);
+        let ty = self.full(Ty::of_bits(e.ty));
         self.during_call(s, &c, ty);
         c.ty = ty;
         self.held(s, c.ret);
@@ -5819,7 +5819,7 @@ impl Maker<'_, '_> {
     }
     /// Does a bound that holds here say how long the type lives? Nothing is asked of a constant.
     fn by_env(&mut self, t: Ty) -> bool {
-        if self.fx.psc.iter().any(|x| x.1 == t && x.2 != 0) {
+        if self.fx.psc.iter().any(|x| x.1 == t && x.2 != cgen::NO_CONST) {
             return true;
         }
         for i in 0..self.fx.env.len() {

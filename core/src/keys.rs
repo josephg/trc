@@ -36,24 +36,24 @@ impl Key for usize {
         self
     }
 }
-/// Of the tables that have something for each type. As long as a `Ty` is a u32, this is said of any u32.
+/// Of the tables that have something for each type: a row, so neither local nor a pointer.
 impl Key for Ty {
     type New = Ty;
     #[inline(always)]
     fn new(row: usize) -> Ty {
-        row as Ty
+        Ty::at(row as u32)
     }
     #[inline(always)]
     fn row_of(new: Ty) -> usize {
-        new as usize
+        new.bits() as usize
     }
     #[inline(always)]
     fn of_row(row: usize) -> Ty {
-        row as Ty
+        Ty::at(row as u32)
     }
     #[inline(always)]
     fn row(self) -> usize {
-        self as usize
+        self.bits() as usize
     }
 }
 /// Types of keys, in 4 bytes. They have an order, which is that of the rows, but nothing can be added to one.
@@ -467,7 +467,7 @@ impl ImplItem {
     pub const DEFAULT: ImplItem = ImplItem(1);
     #[inline(always)]
     pub fn of_ty(t: Ty) -> ImplItem {
-        ImplItem(t + 1)
+        ImplItem(t.bits() + 1)
     }
     #[inline(always)]
     pub fn is_none(self) -> bool {
@@ -487,7 +487,7 @@ impl ImplItem {
     #[inline(always)]
     pub fn ty(self) -> Ty {
         debug_assert!(self.0 != 0);
-        self.0 - 1
+        Ty::at(self.0 - 1)
     }
 }
 impl From<Def> for ImplItem {

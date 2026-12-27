@@ -856,7 +856,7 @@ impl Fx<'_> {
                 .insts
                 .get(ri(r))
                 .filter(|k| rk(r) == TMP && k.op == op::FNADDR)
-                .and_then(|k| match g.tys[k.b.base()] {
+                .and_then(|k| match g.tys[Ty::of_bits(k.b).base()] {
                     Tk::FnDef(f, _) => Some(f),
                     _ => None,
                 })

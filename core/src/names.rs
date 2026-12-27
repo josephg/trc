@@ -11,8 +11,8 @@ impl G {
         let b = self.long(t, &Life::default()).into_bytes();
         let n = b.len();
         (
-            *self.paths.lock().unwrap().entry(1 << 40 | t as u64).or_insert_with(|| {
-                if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t, 0]) {
+            *self.paths.lock().unwrap().entry(1 << 40 | t.bits() as u64).or_insert_with(|| {
+                if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t.bits(), 0]) {
                     o
                 } else {
                     self.new_obj(Obj {

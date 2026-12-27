@@ -88,7 +88,7 @@ pub fn lang_items(g: &G) {
         };
         l[la as usize] = match dk(x) {
             d::TRAIT => di(x) as u32,
-            d::TYPE => adt_no(g, di(x) as u32).map_or(0, AdtId::bits),
+            d::TYPE => adt_no(g, x.ty()).map_or(0, AdtId::bits),
             _ => 0,
         };
     }
@@ -363,7 +363,7 @@ impl Drops {
             x.is_some()
                 && g.open(vis)
                 && match dk(x) {
-                    d::TYPE => self.within(di(x) as u32),
+                    d::TYPE => self.within(x.ty()),
                     d::ALIAS => self.within(g.aliases[AliasId::of(x)].ty),
                     d::FN => g.fns[FnId::of(x)].gives,
                     d::CONST => self.within(g.consts[ConstId::of(x)].ty),

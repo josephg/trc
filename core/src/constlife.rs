@@ -148,8 +148,8 @@ impl Maker<'_, '_> {
     pub(super) fn constant(&mut self, s: &mut Lives, here: &Sig, i: u32, tk: u32) {
         let u = self.fx.tl.named[i as usize];
         let k = self.g.consts[u.c];
-        let whole = if k.np == 0 { NONE } else { self.full(u.args) };
-        if k.np != 0 && whole == NONE {
+        let whole = if k.np == 0 { Ty::NONE } else { self.full(u.args) };
+        if k.np != 0 && whole == Ty::NONE {
             return s.lose([Ty::NONE; 2]);
         }
         let args: Vec<Ty> = if k.np == 0 {

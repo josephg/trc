@@ -13,24 +13,24 @@ pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
         return;
     }
     // From the parameters of the impl to those of the type.
-    let mut to = vec![NONE; im.np as usize];
+    let mut to = vec![Ty::NONE; im.np as usize];
     if let Tk::App(_, s, n) = g.tys[im.args] {
         for (i, t) in g.tylist.slice(s as usize, n as usize).iter().enumerate() {
-            to[(t - t::PARAM0) as usize] = t::PARAM0 + i as u32;
+            to[t.param_number() as usize] = Ty::param(i as u32);
         }
     }
     let l = g.bounds.slice(im.b0 as usize, im.nb as usize);
     // Those that the type does not have are what a bound says.
-    while to.contains(&NONE) {
-        let n = to.iter().filter(|t| **t == NONE).count();
+    while to.contains(&Ty::NONE) {
+        let n = to.iter().filter(|t| **t == Ty::NONE).count();
         for b in l.iter().filter(|b| b.tr.as_item().is_some()) {
             let (x, t) = g.pair(b.args);
             let t = t.param_number() as usize;
-            if t < to.len() && to[t] == NONE && !g.mentions(x, &|i| to[i as usize] == NONE) {
+            if t < to.len() && to[t] == Ty::NONE && !g.mentions(x, &|i| to[i as usize] == Ty::NONE) {
                 to[t] = g.intern(Tk::Proj(b.tr.expect_item(), g.subst(x, &to)));
             }
         }
-        if n == to.iter().filter(|t| **t == NONE).count() {
+        if n == to.iter().filter(|t| **t == Ty::NONE).count() {
             return;
         }
     }
@@ -466,7 +466,7 @@ pub fn discs(g: &G, a: &Adt) {
     if l.windows(2).any(|w| w[0] == w[1]) {
         let all: Vec<i64> = vs.iter().map(|v| v.disc).collect();
         same_discs(g, a, &all, |disc| {
-            if a.repr >> attr::INT == t::U64 || a.repr >> attr::INT == t::USIZE {
+            if matches!(a.int_type(), Some(t::U64 | t::USIZE)) {
                 (disc as u64).to_string()
             } else {
                 disc.to_string()
@@ -530,7 +530,7 @@ fn wide_discs(g: &G, a: &Adt) {
         if w[0].1 == w[1].1 {
             let all: Vec<i128> = (a.variants..a.variants + a.nvariants).map(|v| g.disc128(v as usize)).collect();
             same_discs(g, a, &all, |disc| {
-                if a.repr >> attr::INT == t::U128 {
+                if a.int_type() == Some(t::U128) {
                     (disc as u128).to_string()
                 } else {
                     disc.to_string()

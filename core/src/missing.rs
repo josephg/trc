@@ -74,7 +74,7 @@ impl Fx<'_> {
                     self.no_member_of(parent, q, name, what);
                 }
                 if dk(parent) == d::TYPE {
-                    self.no_type_in(di(parent) as Ty, q, name);
+                    self.no_type_in(parent.ty(), q, name);
                 }
                 let place = match dk(parent) {
                     d::MOD if g.modules[di(parent)].parent == 0 && self.starts_with_crate(start) => {
@@ -143,7 +143,7 @@ impl Fx<'_> {
             s::SELF => module(self.outer_module(self.module)),
             s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
             s::SELFTY if self.self_ty != Ty::NONE => {
-                self.adt_of(self.self_ty).map_or(Def::NONE, |a| mkdef(d::TYPE, g.adts[a].ty))
+                self.adt_of(self.self_ty).map_or(Def::NONE, |a| g.adts[a].ty.def())
             }
             sym => match self.scoped(self.module, sym, 0) {
                 Def::NONE if prim(sym).is_some() => prim(sym),
@@ -320,7 +320,7 @@ impl Fx<'_> {
                 .with_code(223)
                 .raise();
         }
-        let ty = di(owner) as Ty;
+        let ty = owner.ty();
         if g.tok(q - 1) == k::PATH && g.tok(q - 2) == kw(s::SELFTY) {
             let ty = self.self_ty;
             self.none_in_type(ty, self.tn(ty), q, what);

@@ -288,7 +288,7 @@ impl Fx<'_> {
         if runs.iter().any(|r| r.1.wrapping_sub(r.0) & all == all) {
             return e;
         }
-        let u = t::U8 + lg as u32;
+        let u = t::U8.nth(lg as u32);
         let (e, x) = match e.v() {
             V::S(v) if g.layout(to).size == 1 << lg => (e, self.retype(v, to, u)),
             V::S(_) => {

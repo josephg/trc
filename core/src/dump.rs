@@ -2,7 +2,7 @@
 //! alignment of a type; for the others only the place and the arguments are checked, and the error says that they are
 //! not supported.
 use crate::attr::{malformed, placed, refuse, stays, ADTS, CONST, FNS, IMPL, STATIC, TRAIT, TYPE};
-use crate::glob::{fail, guard, show, CompileError, Ty, TyAsks, G};
+use crate::glob::{fail, guard, show, CompileError, Ty, G};
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::mac::RUSTC;

@@ -83,7 +83,7 @@ impl G {
     /// The instance of generic fn `f` for the tuple type `args`.
     pub fn instance(&self, f: CallableBits, args: Ty, depth: u32) -> u32 {
         let i = self.instmap.get(
-            mix((f.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15),
+            mix((f.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15),
             |i| {
                 let x = &self.insts[i as usize];
                 (x.f, x.args) == (f, args)
@@ -116,7 +116,7 @@ impl G {
     /// Its number, if there is one.
     pub fn peek(&self, f: CallableBits, args: Ty) -> Option<u32> {
         self.instmap
-            .find(mix((f.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15), |i| {
+            .find(mix((f.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15), |i| {
                 let x = &self.insts[i as usize];
                 (x.f, x.args) == (f, args)
             })
@@ -317,7 +317,7 @@ impl G {
                 let ret = if a.np == 0 {
                     a.ty
                 } else {
-                    self.intern_app(ai, &(0..a.np).map(|i| t::PARAM0 + i).collect::<Vec<_>>())
+                    self.intern_app(ai, &(0..a.np).map(|i| Ty::param(i)).collect::<Vec<_>>())
                 };
                 // Others may be walking over the table, up to its length: the row has to be there first. Nobody else
                 // adds rows once bodies are read, and here only one at a time does.

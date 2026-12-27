@@ -44,7 +44,7 @@ impl G {
         let Tk::Val(_, l, _) = self.tys[how] else {
             return false;
         };
-        let l = self.tuple_of(l);
+        let l = self.tuple_of(Ty::of_bits(l));
         let is = |i: usize| self.num(l[i]) != 0;
         self.reads_as(src, dst, Assume { align: is(0), lives: is(1), safe: is(2), valid: is(3) }, &mut vec![])
     }

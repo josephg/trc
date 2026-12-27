@@ -80,7 +80,7 @@ impl Fx<'_> {
             return;
         }
         let from = open(g, end);
-        let ty = if fun.np == 0 { NONE } else { self.ltl[gv as usize] };
+        let ty = if fun.np == 0 { Ty::NONE } else { self.ltl[gv as usize] };
         // The number of pointers that may not be null.
         let ptrs = match g.name(fun.name) {
             "drop" | "drop_in_place" => {

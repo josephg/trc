@@ -77,7 +77,15 @@ impl Goals {
                 GOALS.with_borrow_mut(|x| x.n = 0);
                 g.too_deep(tr, args);
             }
-            return (Sel { tr, args, im: if yes { ProofBits::ITSELF } else { ProofBits::NONE }, iargs: 0 }, false);
+            return (
+                Sel {
+                    tr,
+                    args,
+                    im: if yes { ProofBits::ITSELF } else { ProofBits::NONE },
+                    iargs: t::UNIT,
+                },
+                false,
+            );
         }
         let out = Out;
         let r = f();
@@ -437,10 +445,10 @@ impl G {
         [self.head(self.trargs(tr, &args)[0]), ANY].into_iter().any(|h| {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
             while let Some((_, im)) = l.next(self) {
-                let mut b = vec![NONE; im.np as usize];
+                let mut b = vec![Ty::NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if self.matr(im.args, args, &mut b, im.rlx)
-                    && (!b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, depth))
+                    && (!b.contains(&Ty::NONE) || self.bind_rest(l, &mut b, im.rlx, env, depth))
                     && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1))
                 {
                     return true;
@@ -537,7 +545,7 @@ impl G {
             let mut r = Answer::No;
             while let Some(c) = next {
                 let im = self.timpls[c];
-                let mut b = vec![NONE; im.np as usize];
+                let mut b = vec![Ty::NONE; im.np as usize];
                 let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
                 if !self.matr(im.args, t, &mut b, im.rlx) {
                     next = self.next_impl(c);
@@ -547,7 +555,7 @@ impl G {
                 // would be kept. `Fx` does it, see `LEFT`.
                 if !im.neg
                     && l.iter().any(|x| is_fn_trait(x.tr) || x.tr == Asks::item(OUTPUT))
-                    && b.iter().any(|t| *t != NONE && self.unread(*t))
+                    && b.iter().any(|t| *t != Ty::NONE && self.unread(*t))
                 {
                     LEFT.with_borrow_mut(|l| {
                         if !l.contains(&(tr, t)) {
@@ -555,7 +563,7 @@ impl G {
                         }
                     });
                     r = Answer::Yes;
-                } else if !b.contains(&NONE) || self.bind_rest(l, &mut b, im.rlx, env, 0) {
+                } else if !b.contains(&Ty::NONE) || self.bind_rest(l, &mut b, im.rlx, env, 0) {
                     let x = if im.neg {
                         Answer::No
                     } else {
@@ -642,7 +650,7 @@ impl G {
                     return Answer::Yes;
                 }
                 // Of one that names an opaque type, once it is known what that is.
-                let own: Vec<Ty> = (0..t::params()).map(|i| t::PARAM0 + i).collect();
+                let own: Vec<Ty> = (0..t::params()).map(|i| Ty::param(i)).collect();
                 let real = if shown() { self.subst(t, &own) } else { t };
                 if real != t {
                     self.auto(tr, real, env, caps, seen)
@@ -739,7 +747,7 @@ impl G {
     }
     /// The same for a type without parameters, remembered.
     fn auto_held(&self, tr: TraitId, t: Ty) -> bool {
-        let h = mix((tr.bits() as u64) << 32 | t as u64, 0x9E37_79B9_7F4A_7C15);
+        let h = mix((tr.bits() as u64) << 32 | t.bits() as u64, 0x9E37_79B9_7F4A_7C15);
         let eq = |i: u32| {
             let x = &self.sels[i as usize];
             (x.tr, x.args) == (tr, t)
@@ -753,7 +761,8 @@ impl G {
             GRANTED.set(was);
             // That is all that is asked of it, not by which impl.
             let im = if held { ProofBits::ITSELF } else { ProofBits::NONE };
-            self.selmap.add(h, eq, || self.sels.push(Sel { tr, args: t, im, iargs: 0 }))
+            self.selmap
+                .add(h, eq, || self.sels.push(Sel { tr, args: t, im, iargs: t::UNIT }))
         });
         self.sels[i as usize].im.is_some()
     }
@@ -879,7 +888,7 @@ impl G {
     }
     #[inline]
     fn sel(&self, tr: TraitId, args: Ty, depth: u32) -> Sel {
-        let h = mix((tr.bits() as u64) << 32 | args as u64, 0x9E37_79B9_7F4A_7C15);
+        let h = mix((tr.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15);
         let eq = |i: u32| {
             let x = &self.sels[i as usize];
             (x.tr, x.args) == (tr, args)
@@ -919,7 +928,7 @@ impl G {
     /// The arguments with which impl `im` is one for `args`.
     #[inline]
     pub fn fit(&self, im: &TImpl, args: Ty, depth: u32) -> Option<Vec<Ty>> {
-        let mut b = vec![NONE; im.np as usize];
+        let mut b = vec![Ty::NONE; im.np as usize];
         // An associated type, also one in the header, is there only if the other bounds hold.
         let holds = |b: &[Ty], assoc: bool| {
             self.bounds
@@ -929,7 +938,7 @@ impl G {
                 .all(|x| self.holds(x.tr, self.subst(x.args, b), depth + 1))
         };
         (self.matr(im.args, args, &mut b, im.rlx)
-            && (!b.contains(&NONE)
+            && (!b.contains(&Ty::NONE)
                 || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, im.rlx, &[], depth))
             && (!self.hasj(im.args)
                 || holds(&b, false)
@@ -945,7 +954,7 @@ impl G {
         // A constant in a type may ask before `inherit` has looked at the impls.
         let fits = |a: TImplId, b: TImplId| {
             let (a, b) = (&self.timpls[a], &self.timpls[b]);
-            self.matr(b.args, a.args, &mut vec![NONE; b.np as usize], b.rlx)
+            self.matr(b.args, a.args, &mut vec![Ty::NONE; b.np as usize], b.rlx)
         };
         if self.feat(crate::mac::SPECIAL)
             && self.timpls[c].par.get().is_none()
@@ -1025,7 +1034,7 @@ impl G {
             self.too_deep(tr, args);
         }
         let h = self.head(self.trargs(tr, &args)[0]);
-        let mut r = Sel { tr, args, im: ProofBits::NONE, iargs: 0 };
+        let mut r = Sel { tr, args, im: ProofBits::NONE, iargs: t::UNIT };
         if self.virt(tr, args) && self.dyn_types(tr, args, depth)
             || self.traits[tr].is(La::UNSIZE) && self.unsizes(args)
             || self.traits[tr].is(La::TRANSMUTE) && self.transmutes(args)

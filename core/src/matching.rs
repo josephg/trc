@@ -254,7 +254,7 @@ impl Maker<'_, '_> {
             ..Default::default()
         }));
         let header: Vec<u32> = (1..needs.head.n).collect();
-        let params: Vec<Ty> = (0..np).map(|i| t::PARAM0 + i).collect();
+        let params: Vec<Ty> = (0..np).map(|i| Ty::param(i)).collect();
         let none: Vec<&[u32]> = vec![&[]; params.len()];
 
         // Of the impl's own item: those of the header are what they are there.
@@ -304,12 +304,12 @@ impl Maker<'_, '_> {
             .extend(theirs.outlives.iter().map(|(a, b)| (at(&given, *a), later(&given, *b))));
         for (t, b) in &theirs.types {
             let b = later(&given, *b);
-            let Some(i) = t.checked_sub(t::PARAM0).map(|i| i as usize).filter(|i| *i < args.len()) else {
+            let Some(i) = t.param_row().map(|i| i as usize).filter(|i| *i < args.len()) else {
                 here.types.push((*t, b));
                 continue;
             };
             here.outlives.extend(parts[i].l.iter().filter(|x| **x < BOUND).map(|x| (*x, b)));
-            self.all_params(args[i], &mut |i| here.types.push((t::PARAM0 + i, b)));
+            self.all_params(args[i], &mut |i| here.types.push((Ty::param(i), b)));
         }
         Some(Frame { here: Rc::new(here), s, params, own, given, args, parts })
     }

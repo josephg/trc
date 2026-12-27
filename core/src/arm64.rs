@@ -1134,7 +1134,7 @@ impl Emit for Cg<Arm64> {
                 return;
             }
             op::CAST => {
-                let (from, to) = (self.k(g, b, y), self.k(g, b, ins.ty));
+                let (from, to) = (self.k(g, b, Ty::of_bits(y)), self.k(g, b, ins.ty));
                 if (from | to) & FL != 0 {
                     return self.fcast(b, i, from, to);
                 }

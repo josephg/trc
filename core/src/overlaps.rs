@@ -115,7 +115,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
                 one(c);
             }
             // An associated type may be any type.
-            if g.is_proj(head(&a)) && !a.neg {
+            if g.is_proj(Ty::at(head(&a))) && !a.neg {
                 for j in g.impls_of(a.tr).into_iter() {
                     if j != i && !g.timpls[j].neg {
                         one(j);

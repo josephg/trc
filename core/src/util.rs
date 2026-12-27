@@ -1004,17 +1004,17 @@ impl<T> Deref for Phase<T> {
 
 /// Equality of short lists, without a call of `memcmp`.
 #[inline]
-pub fn same(a: &[u32], b: &[u32]) -> bool {
+pub fn same<T: PartialEq>(a: &[T], b: &[T]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y)
 }
-/// A list of types that is rarely long: up to 8 without an allocation.
-pub struct Few {
+/// A list, mostly of types, that is rarely long: up to 8 without an allocation.
+pub struct Few<T> {
     n: usize,
     /// The first `n` are set, if there are not more than fit.
-    a: [std::mem::MaybeUninit<u32>; 8],
-    v: Vec<u32>,
+    a: [std::mem::MaybeUninit<T>; 8],
+    v: Vec<T>,
 }
-impl Few {
+impl<T: Copy> Few<T> {
     /// An empty list, to be filled where it is: types are made of others all the time, and to clear and move this for
     /// each took 2 % of a compilation.
     #[inline(always)]
@@ -1023,14 +1023,14 @@ impl Few {
     }
     /// Adds `f(i)` for each `i` in `s..s + n`.
     #[inline]
-    pub fn fill(&mut self, s: u32, n: u32, mut f: impl FnMut(u32) -> u32) -> &[u32] {
+    pub fn fill(&mut self, s: u32, n: u32, mut f: impl FnMut(u32) -> T) -> &[T] {
         for i in s..s + n {
             self.push(f(i));
         }
         self
     }
     #[inline]
-    pub fn push(&mut self, x: u32) {
+    pub fn push(&mut self, x: T) {
         if self.n < 8 {
             self.a[self.n].write(x);
         } else {
@@ -1042,12 +1042,12 @@ impl Few {
         self.n += 1;
     }
 }
-impl Deref for Few {
-    type Target = [u32];
+impl<T> Deref for Few<T> {
+    type Target = [T];
     #[inline]
-    fn deref(&self) -> &[u32] {
+    fn deref(&self) -> &[T] {
         if self.n <= 8 {
-            unsafe { std::slice::from_raw_parts(self.a.as_ptr() as *const u32, self.n) }
+            unsafe { std::slice::from_raw_parts(self.a.as_ptr() as *const T, self.n) }
         } else {
             &self.v
         }

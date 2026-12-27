@@ -861,7 +861,7 @@ impl Fx<'_> {
         let mut b = std::mem::take(&mut self.b);
         // Of `let x;` the type may be known by now.
         for l in &mut b.locals {
-            if l.ty != NONE && l.ty.is_local() {
+            if l.ty != Ty::NONE && l.ty.is_local() {
                 l.ty = self.sh(l.ty);
             }
         }
@@ -925,7 +925,7 @@ impl Fx<'_> {
         let inreg = |b: &Body, l: usize| b.locals[l].flags & MEM == 0 || b.locals[l].flags & DFLAG != 0;
         for l in &mut b.locals {
             if l.flags & DFLAG != 0 {
-                l.ty = NONE;
+                l.ty = Ty::NONE;
             }
         }
         let reg = |b: &Body, r: Ref| {
@@ -1112,7 +1112,7 @@ impl Fx<'_> {
             let t = b.locals[i].ty;
             tys.push(if b.locals[i].flags & DFLAG != 0 {
                 t::BOOL
-            } else if t == NONE {
+            } else if t == Ty::NONE {
                 kept[i]
             } else {
                 t
@@ -1309,7 +1309,7 @@ impl Fx<'_> {
                     }
                     tys.push(if b.locals[i].flags & PAIR != 0 {
                         two
-                    } else if b.locals[i].ty == NONE {
+                    } else if b.locals[i].ty == Ty::NONE {
                         t::USIZE
                     } else {
                         b.locals[i].ty

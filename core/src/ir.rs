@@ -1,7 +1,7 @@
 //! Per-function linear IR. 16-byte instructions; operands are tagged refs so locals, constants and
 //! addresses never need instructions of their own.
 use crate::{
-    glob::{TyAsks, FL, KF16, KF32},
+    glob::{t, Ty, FL, KF16, KF32},
     keys::CallableBits,
     lines::{Notes, NO_NOTES},
 };
@@ -139,7 +139,7 @@ pub struct Inst {
     pub op: u8,
     pub uses: u8,
     pub x: u16,
-    pub ty: u32,
+    pub ty: Ty,
     pub a: u32,
     pub b: u32,
 }
@@ -178,7 +178,7 @@ pub const OWNED: u8 = 32; // the address of an argument, which is the callee's
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Local {
-    pub ty: u32,
+    pub ty: Ty,
     pub start: u32,
     pub end: u32,
     pub weight: u32,
@@ -274,7 +274,7 @@ pub struct Lab {
 pub struct Path {
     pub par: u32,
     pub fld: u32,
-    pub ty: u32,
+    pub ty: Ty,
 }
 
 /// What message a panic of instruction `i` has (`crate::places::k`), and the token whose place it tells.
@@ -301,7 +301,7 @@ impl At {
 /// says where, with `N_VIA`. `N_STATE`, always the last: that field, its state, becomes `PANICKED`.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Node {
-    pub ty: u32,
+    pub ty: Ty,
     pub p: Ref,
     pub off: u32,
     pub x: u32,
@@ -328,7 +328,7 @@ pub struct Body {
     pub bigs: Vec<i64>,
     pub params: Vec<u32>,
     pub sret: u32,
-    pub ret: crate::glob::Ty,
+    pub ret: Ty,
     pub ncalls: u32,
     pub unsorted: bool,
     /// Of a fn with `#[track_caller]`.
@@ -356,13 +356,13 @@ pub struct Body {
     /// `Func::win`.
     pub win: bool,
     pub cabi: bool, // `extern "C"`: `params` has the local of each parameter that is not `()`, in memory for aggregates
-    pub ltres: Vec<u32>,
-    slots: Vec<u32>,
+    pub ltres: Vec<Ty>,
+    slots: Vec<Ty>,
     pub bigcross: Vec<(u32, u32)>,
     /// Calls of generic fns: (fn, first type argument in `gargs`, count) or, in a kept body, (fn, tuple type of the
     /// arguments, `TUPLE`).
     pub gcalls: Vec<(CallableBits, u32, u32)>,
-    pub gargs: Vec<u32>,
+    pub gargs: Vec<Ty>,
     /// Where execution continues instead of (.0): from the end of one deferred argument to the next in the order
     /// written.
     pub hops: Vec<(u32, u32)>,
@@ -377,7 +377,7 @@ pub struct Body {
     pub outs: Vec<Out>,
     pub far: Far,
     /// See `Ir::open`.
-    pub open: std::cell::RefCell<Vec<u32>>,
+    pub open: std::cell::RefCell<Vec<Ty>>,
     /// Array literals that may be constant, see `arrays.rs`.
     pub arrs: Vec<crate::arrays::Arr>,
     /// Values whose moves are tracked, the path + 1 of each local that is one, and how many of `ncalls` are `DROP`s.
@@ -399,10 +399,10 @@ pub struct Ir<'a> {
     pub loops: &'a [LoopRange],
     pub bigs: &'a [i64],
     pub params: &'a [u32],
-    pub ltres: &'a [u32],
+    pub ltres: &'a [Ty],
     pub bigcross: &'a [(u32, u32)],
     pub gcalls: &'a [(CallableBits, u32, u32)],
-    pub gargs: &'a [u32],
+    pub gargs: &'a [Ty],
     pub paths: &'a [Path],
     pub hops: &'a [(u32, u32)],
     pub at: &'a [At],
@@ -411,9 +411,9 @@ pub struct Ir<'a> {
     pub nodes: &'a [Node],
     /// Associated types to which this body, a first one, has pointers, which it takes for thin: see `Fx::wide`.
     /// In a second body: types of values that it passes on as having no size.
-    pub open: &'a [u32],
+    pub open: &'a [Ty],
     pub sret: u32,
-    pub ret: crate::glob::Ty,
+    pub ret: Ty,
     pub ncalls: u32,
     pub max_args: u32,
     pub ndrops: u32,
@@ -445,7 +445,7 @@ pub struct Stored {
     loops: List<LoopRange>,
     bigs: List<i64>,
     params: List<u32>,
-    ltres: List<u32>,
+    ltres: List<Ty>,
     bigcross: List<(u32, u32)>,
     gcalls: List<(CallableBits, u32, u32)>,
     paths: List<Path>,
@@ -453,11 +453,11 @@ pub struct Stored {
     at: List<At>,
     due: List<(u32, u32)>,
     nodes: List<Node>,
-    open: List<u32>,
+    open: List<Ty>,
     /// Most have none.
     notes: Option<Box<Notes>>,
     sret: u32,
-    ret: crate::glob::Ty,
+    ret: Ty,
     ncalls: u32,
     max_args: u32,
     ndrops: u32,
@@ -593,7 +593,7 @@ fn words<T>(v: &[T]) -> usize {
 /// What an instance has of its own (see `Kept`); reused between instances.
 #[derive(Default)]
 pub struct Own {
-    ltres: Vec<u32>,
+    ltres: Vec<Ty>,
     params: Vec<u32>,
 }
 impl Body {
@@ -639,11 +639,11 @@ impl Body {
     /// Replaces inferred types by what they are, and moves every type that depends on generic parameters to a new
     /// `ltres`, one entry per distinct type without its outer pointers. So an instance substitutes only what it needs.
     fn slot_types(&mut self, g: &crate::glob::G) {
-        use crate::glob::{mods, res, Len, Ty, LOCAL};
+        use crate::glob::{mods, res, Len, Ty};
         let old = std::mem::take(&mut self.ltres);
         let mut new = std::mem::take(&mut self.slots);
         new.clear();
-        let mut memo = [(0u32, 0u32); 32]; // direct-mapped: type -> its entry
+        let mut memo = [(t::UNIT, 0u32); 32]; // direct-mapped: type -> its entry
         let mut slot = |t: &mut Ty| {
             if *t == Ty::NONE {
                 return;
@@ -656,7 +656,7 @@ impl Body {
                 return;
             }
             let b = t.base();
-            let m = &mut memo[(b & 31) as usize];
+            let m = &mut memo[(b.bits() & 31) as usize];
             if m.0 != b {
                 *m = (
                     b,
@@ -666,18 +666,22 @@ impl Body {
                     }) as u32,
                 );
             }
-            *t = LOCAL | m.1 | mods(*t) << 24;
+            *t = Ty::local(m.1).with_pointer(mods(*t));
         };
         for i in &mut self.insts {
             slot(&mut i.ty);
             if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) {
-                slot(&mut i.b);
+                let mut t = Ty::of_bits(i.b);
+                slot(&mut t);
+                i.b = t.bits();
             }
             if i.op == op::CALLG {
                 let x = i.b as usize;
                 let n = (self.extra[x] & NARGS) as usize;
-                for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] {
-                    slot(t);
+                for x in &mut self.extra[x + 2 + n..x + 2 + 2 * n] {
+                    let mut t = Ty::of_bits(*x);
+                    slot(&mut t);
+                    *x = t.bits();
                 }
             }
             if i.op == op::FILL {
@@ -704,29 +708,33 @@ impl Body {
         for c in &mut self.gcalls {
             let mut t = g.intern_tuple(&self.gargs[c.1 as usize..(c.1 + c.2) as usize]);
             slot(&mut t);
-            *c = (c.0, t, TUPLE);
+            *c = (c.0, t.bits(), TUPLE);
         }
         (self.ltres, self.slots) = (new, old);
     }
     /// For the body of a closure, whose inferred types are in the table of the fn it is in: makes all types global.
     pub fn settle(&mut self, g: &crate::glob::G) {
-        use crate::glob::{res, Len, NONE};
+        use crate::glob::{res, Len};
         let lt = std::mem::take(&mut self.ltres);
-        let f = |t: &mut u32| {
-            if t.is_local() && *t != NONE {
+        let f = |t: &mut Ty| {
+            if t.is_local() && *t != Ty::NONE {
                 *t = res(g, &lt, *t);
             }
         };
         for i in &mut self.insts {
             f(&mut i.ty);
             if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) {
-                f(&mut i.b);
+                let mut t = Ty::of_bits(i.b);
+                f(&mut t);
+                i.b = t.bits();
             }
             if i.op == op::CALLG {
                 let x = i.b as usize;
                 let n = (self.extra[x] & NARGS) as usize;
-                for t in &mut self.extra[x + 2 + n..x + 2 + 2 * n] {
-                    f(t);
+                for x in &mut self.extra[x + 2 + n..x + 2 + 2 * n] {
+                    let mut t = Ty::of_bits(*x);
+                    f(&mut t);
+                    *x = t.bits();
                 }
             }
             if i.op == op::FILL {
@@ -871,7 +879,7 @@ impl Body {
         self.shared.clear();
         self.arrs.clear();
         self.sret = NOREF;
-        self.ret = 0;
+        self.ret = t::UNIT;
         self.ncalls = 0;
         self.unsorted = false;
         self.deadb = false;
@@ -939,7 +947,7 @@ impl Body {
 struct Packed {
     n: [u32; 16],
     sret: u32,
-    ret: u32,
+    ret: Ty,
     ncalls: u32,
     max_args: u32,
     ndrops: u32,
@@ -1189,13 +1197,13 @@ impl<'a> Ir<'a> {
                 }
             }
         };
-        let ty = |t: u32| {
-            if t == u32::MAX {
+        let ty = |t: Ty| {
+            if t == Ty::NONE {
                 "?".into()
             } else {
                 let t = res(g, self.ltres, t);
                 if t.is_local() {
-                    format!("?{t:x}")
+                    format!("?{:x}", t.bits())
                 } else {
                     g.tyname(t)
                 }
@@ -1222,7 +1230,7 @@ impl<'a> Ir<'a> {
                                 g.name(g.fns[c.0.expect_fn()].name).to_string()
                             },
                             if c.2 == TUPLE {
-                                ty(c.1)
+                                ty(Ty::of_bits(c.1))
                             } else {
                                 self.gargs[c.1 as usize..(c.1 + c.2) as usize]
                                     .iter()
@@ -1240,7 +1248,7 @@ impl<'a> Ir<'a> {
                             .iter()
                             .enumerate()
                             .map(|(j, a)| if x.op == op::CALLG && e[2 + k + j] != u32::MAX {
-                                format!("{}:{}", r(*a), ty(e[2 + k + j]))
+                                format!("{}:{}", r(*a), ty(Ty::of_bits(e[2 + k + j])))
                             } else {
                                 r(*a)
                             })
@@ -1258,7 +1266,7 @@ impl<'a> Ir<'a> {
                 op::PADD => format!(" {} + {}", r(x.a), x.b),
                 op::ISVAR | op::DISC | op::SETVAR => format!(" {} v{}", r(x.a), x.b),
                 op::FIELD => format!(" {} .{}", r(x.a), x.b),
-                op::CAST => format!(" {} from {}", r(x.a), ty(x.b)),
+                op::CAST => format!(" {} from {}", r(x.a), ty(Ty::of_bits(x.b))),
                 op::SET => format!(" l{} = {}", x.a, r(x.b)),
                 op::COPY => {
                     let e = &self.extra[x.a as usize..];
@@ -1301,7 +1309,11 @@ impl<'a> Ir<'a> {
                 op::NOP if i.x == DEADB => on = true,
                 op::LABEL | op::JMP | op::RET | op::RETG | op::TRAP => on = false,
                 op::ACONST | op::ACADDR if on => {
-                    crate::ceval::inst(g, crate::keys::ConstId::at(i.a), crate::glob::res(g, self.ltres, i.b));
+                    crate::ceval::inst(
+                        g,
+                        crate::keys::ConstId::at(i.a),
+                        crate::glob::res(g, self.ltres, Ty::of_bits(i.b)),
+                    );
                 }
                 _ => {}
             }
@@ -1316,7 +1328,7 @@ impl<'a> Ir<'a> {
     }
     /// The instance of this generic body for `args`. All types that depend on parameters sit in `ltres` (see `keep`),
     /// so nothing else needs a look: codegen resolves them as it does inferred types.
-    pub fn instance(&self, g: &crate::glob::G, targs: crate::glob::Ty, own: &'a mut Own) -> Ir<'a> {
+    pub fn instance(&self, g: &crate::glob::G, targs: Ty, own: &'a mut Own) -> Ir<'a> {
         use crate::glob::{mods, res, Tk};
         let Tk::Tuple(a, n) = g.tys[targs] else { unreachable!() };
         let args = g.tylist.slice(a as usize, n as usize);

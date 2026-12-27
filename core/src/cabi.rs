@@ -444,7 +444,7 @@ pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
     let (f, s, n) = b.gcalls[(c & !GENF) as usize];
     let f = f.expect_fn();
     let l = if n == TUPLE {
-        g.tuple_of(res(g, b.ltres, s))
+        g.tuple_of(res(g, b.ltres, Ty::of_bits(s)))
     } else {
         &b.gargs[s as usize..(s + n) as usize]
     };

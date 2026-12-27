@@ -416,7 +416,7 @@ impl Fx<'_> {
         self.reset();
         self.module = x.module;
         let ti = (x.for_tok != 0).then(|| &g.timpls[x.id]);
-        self.enter_impl(x, ti.map(|t| t.tr), ti.map_or(0, |t| t.args));
+        self.enter_impl(x, ti.map(|t| t.tr), ti.map_or(t::UNIT, |t| t.args));
         if let Some(t) = ti {
             self.kb = (t.b0, t.nb);
         }
@@ -484,11 +484,11 @@ impl Fx<'_> {
             list
         } else {
             g.generics(list, |name, at| {
-                let t = t::PARAM0 + self.psc.len() as u32;
+                let t = Ty::param(self.psc.len() as u32);
                 let c = if g.tok(at - 1) == kw(s::CONST) {
                     self.cpar_ty(at)
                 } else {
-                    0
+                    cgen::NO_CONST
                 };
                 self.psc.push((name, t, c));
             });
@@ -761,7 +761,7 @@ impl Fx<'_> {
         for (i, part) in parts.iter().enumerate() {
             if let Some(tree) = types.get(i) {
                 let object = match adt.filter(|_| self.object_of(*part).is_some()) {
-                    Some(_) => self.object_of_part(mkdef(d::TYPE, t), i as u32, own),
+                    Some(_) => self.object_of_part(mkdef(d::TYPE, t.bits()), i as u32, own),
                     None => within,
                 };
                 self.lay(*part, tree, scope, object, w, out)?;

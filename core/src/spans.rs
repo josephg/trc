@@ -598,7 +598,7 @@ pub fn arguments_with_bound(g: &G, open: u32, tr: TraitId) -> Vec<u32> {
     let is_method = f.has_self && g.tok(open - 1).kind() == k::IDENT && g.tok(open - 2) == k::DOT;
     let params = g.tylist.slice(f.params as usize, f.nparams as usize);
     let args = list(g, open + 1, open + g.tok(open).payload());
-    let is_it = |ty: Ty| bounded(g, f, Some(tr.into())).is_some_and(|param| ty == t::PARAM0 + param);
+    let is_it = |ty: Ty| bounded(g, f, Some(tr.into())).is_some_and(|param| ty == Ty::param(param));
     let taken = params.iter().skip(is_method as usize).zip(args);
     taken.filter(|(ty, _)| is_it(**ty)).map(|(_, arg)| arg).collect()
 }

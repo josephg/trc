@@ -108,7 +108,7 @@ impl Fx<'_> {
         let g = self.g;
         let is_open = |t: Ty| {
             if t.is_param() {
-                t - t::PARAM0 < 64 && self.rlx >> (t - t::PARAM0) & 1 != 0 && !g.asks_size(t, l)
+                t.param_number() < 64 && self.rlx >> t.param_number() & 1 != 0 && !g.asks_size(t, l)
             } else {
                 g.open_proj(t) && !g.proj_size(t, l)
             }
@@ -259,7 +259,7 @@ impl Fx<'_> {
     pub fn open_head(&self, tr: TraitId, args: &[Ty], l: &[Bound], tk: u32) {
         let g = self.g;
         let t = &g.traits[tr];
-        let is = |t: &Ty| t.param_number() < 64 && self.rlx >> (*t - t::PARAM0) & 1 != 0 && !g.asks_size(*t, l);
+        let is = |t: &Ty| t.param_number() < 64 && self.rlx >> t.param_number() & 1 != 0 && !g.asks_size(*t, l);
         if t.tok == 0 || !args.iter().any(is) {
             return;
         }
@@ -285,7 +285,7 @@ impl Fx<'_> {
         while mods(end) == 0 && g.tail_type(end) != t::UNIT {
             end = g.tail_type(end);
         }
-        if !g.atys[it].rlx && end.param_number() < 64 && self.rlx >> (end - t::PARAM0) & 1 != 0 && !g.asks_size(end, l)
+        if !g.atys[it].rlx && end.param_number() < 64 && self.rlx >> end.param_number() & 1 != 0 && !g.asks_size(end, l)
         {
             self.no_size(ty, self.p - 1);
         }
@@ -396,7 +396,7 @@ impl Fx<'_> {
         while mods(inner) != 0 {
             inner = g.deref(inner).1;
         }
-        (inner >= t::PARAM0 + t::NPARAM && g.hasp(inner)).then_some(ty)
+        (inner >= Ty::param(t::NPARAM) && g.hasp(inner)).then_some(ty)
     }
     /// Are there arguments in bound `b`, not only references or numbers, that may have no size?
     fn has_args(&self, b: &Bound) -> bool {

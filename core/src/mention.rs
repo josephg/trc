@@ -51,14 +51,14 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
             op::NOP if i.x == DEADD && on => out.push(Item::Drop(ty(i.ty))),
             op::JMP | op::RET | op::RETG | op::TRAP => on = false,
             _ if !on => {}
-            op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(i.b))),
-            op::FNADDR if i.a == 0 => match g.tys[ty(i.b)] {
+            op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(Ty::of_bits(i.b)))),
+            op::FNADDR if i.a == 0 => match g.tys[ty(Ty::of_bits(i.b))] {
                 Tk::FnDef(f, a) => out.push(Item::Fn(f.into(), a)),
                 Tk::Closure(c, a) => out.push(Item::Fn(CallableBits::closure(c), a)),
                 _ => {}
             },
             op::FNADDR if i.a == 1 => {
-                let (t, o) = g.pair(ty(i.b));
+                let (t, o) = g.pair(ty(Ty::of_bits(i.b)));
                 out.push(Item::Table(t, o));
             }
             op::DROP => out.push(Item::Drop(ty(i.ty))),
@@ -71,7 +71,7 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
                 out.push(Item::Fn(
                     f,
                     if n == TUPLE {
-                        ty(s)
+                        ty(Ty::of_bits(s))
                     } else {
                         let l: Vec<Ty> = b.gargs[s as usize..(s + n) as usize].iter().map(|t| ty(*t)).collect();
                         g.intern_tuple(&l)
@@ -87,7 +87,7 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
 pub fn values(g: &G, b: &Ir) {
     for i in b.insts {
         if matches!(i.op, op::ACONST | op::ACADDR) {
-            crate::ceval::inst(g, ConstId::at(i.a), res(g, b.ltres, i.b));
+            crate::ceval::inst(g, ConstId::at(i.a), res(g, b.ltres, Ty::of_bits(i.b)));
         }
     }
 }
@@ -112,7 +112,7 @@ pub fn endless(g: &G, raw: &Kept, b: &Ir, f: CallableBits) {
                 op::CALL | op::CALLG if on && i.a & GENF != 0 => {
                     let c = b.gcalls[(i.a & !GENF) as usize];
                     if c.0 == f && c.2 == TUPLE {
-                        out.push(res(g, b.ltres, c.1));
+                        out.push(res(g, b.ltres, Ty::of_bits(c.1)));
                     }
                 }
                 _ => {}

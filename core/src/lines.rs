@@ -526,7 +526,7 @@ impl Lines {
             return None;
         }
         let l: Vec<Ty> = if n == TUPLE {
-            g.tuple_of(res(g, b.ltres, s)).to_vec()
+            g.tuple_of(res(g, b.ltres, Ty::of_bits(s))).to_vec()
         } else {
             b.gargs[s as usize..(s + n) as usize]
                 .iter()

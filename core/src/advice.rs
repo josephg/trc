@@ -372,7 +372,7 @@ impl Fx<'_> {
         if !(g.lint.wants(l::trivial_casts) || g.lint.wants(l::trivial_numeric_casts)) || g.old.making || !g.mine(at) {
             return;
         }
-        self.sures.push((at, CASTED, from, to as i64, 0));
+        self.sures.push((at, CASTED, from, to.bits() as i64, 0));
     }
     fn is_object(&self, ty: Ty) -> bool {
         mods(ty) == 0
@@ -504,8 +504,8 @@ impl Fx<'_> {
                     format!("for loop over {what}. This is more readably written as an `if let` statement"),
                 );
             }
-            CASTED => self.settle_cast(q, ty, x as Ty),
-            habits::DOUBLED => self.settle_double(q, ty, x as Ty),
+            CASTED => self.settle_cast(q, ty, Ty::of_bits(x as u32)),
+            habits::DOUBLED => self.settle_double(q, ty, Ty::of_bits(x as u32)),
             _ => {
                 if ty == t::UNIT {
                     denied::found(g, q, l::map_unit_fn, "`Iterator::map` call that discard the iterator's values");

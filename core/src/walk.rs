@@ -1470,12 +1470,12 @@ impl<'g> Collect<'g> {
         self.o.aliases.push(Alias {
             module: self.m,
             tok: self.p,
-            ty: 0,
+            ty: t::UNIT,
             state: AliasIs::Unread,
             gt,
             lt,
             np,
-            bad: 0,
+            bad: t::UNIT,
             dy: false,
         });
         self.define(name, mkdef(d::ALIAS, id), Def::NONE, h.vis, h.at);

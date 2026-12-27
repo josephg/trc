@@ -729,7 +729,7 @@ impl G {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(k, o)| ([VTABLE, k.0, k.1.map_or(NONE, crate::keys::Asks::bits), k.2], *o)),
+                .map(|(k, o)| ([VTABLE, k.0.bits(), k.1.map_or(NONE, crate::keys::Asks::bits), k.2.bits()], *o)),
         );
         l.extend(
             self.paths

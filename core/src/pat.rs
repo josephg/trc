@@ -820,7 +820,7 @@ impl Fx<'_> {
                 let vd = if nx == k::LC { braced(td, vd) } else { vd };
                 let td = self.unalias(td);
                 let x = if nx == k::LC && dk(vd) != d::VARIANT {
-                    match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[di(td) as Ty]) {
+                    match (dk(td) == d::TYPE && di(td) >= t::NPRIM as usize).then(|| self.g.tys[td.ty()]) {
                         Some(Tk::Struct(a)) => a.def(),
                         _ => fail(start, "expected struct pattern"),
                     }
@@ -1570,7 +1570,7 @@ impl Fx<'_> {
             let lg = (b.len() - i).min(8).ilog2();
             let mut x = [0; 8];
             x[..1 << lg].copy_from_slice(&b[i..i + (1 << lg)]);
-            let ty = t::U8 + lg;
+            let ty = t::U8.nth(lg);
             let v = self.load(ty, p, i as u32);
             let k = self.imm(i64::from_le_bytes(x));
             self.test(op::EQ, ty, v, k, fl);
@@ -1599,7 +1599,8 @@ impl Fx<'_> {
             } else {
                 self.intern(Tk::Array(t::U8, Len::of(b.len() as u32)))
             }
-        } | REF << 24;
+        }
+        .with_pointer(REF);
         let ty = self.sh(e.ty());
         self.must(ty, want);
         self.p = q;
@@ -1722,7 +1723,7 @@ impl Fx<'_> {
         let mut params = vec![];
         g.params_in(args, &mut params);
         for param in params {
-            let name = crate::wording::with_names(g, &g.tyname(t::PARAM0 + param), tk);
+            let name = crate::wording::with_names(g, &g.tyname(Ty::param(param)), tk);
             if let Some(place) = crate::around::declared_param(g, tk, &name) {
                 error = error.beside(place.tok, place.extent, "constant depends on this generic parameter");
             }

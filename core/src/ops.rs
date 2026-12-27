@@ -684,7 +684,7 @@ impl<'g> Fx<'g> {
             return true;
         }
         if let Some(a) = self.adt_of(t) {
-            return self.g.first_impl(tr, self.g.adts[a].ty).is_some();
+            return self.g.first_impl(tr, self.g.adts[a].ty.bits()).is_some();
         }
         if matches!(self.lk_any(t), Lt::Opq(..)) {
             self.know(t);
@@ -1719,12 +1719,8 @@ impl<'g> Fx<'g> {
                 }
                 if fi == NONE {
                     let (x, tt) = s.disc_at(ty, a.0, a.1);
-                    let to = if ad.repr >> crate::attr::INT != 0 {
-                        ad.repr >> crate::attr::INT
-                    } else {
-                        t::ISIZE
-                    };
-                    let c = s.e1(op::CAST, to, x, tt);
+                    let to = ad.int_type().unwrap_or(t::ISIZE);
+                    let c = s.e1(op::CAST, to, x, tt.bits());
                     let e = s.temp(E::new(to, S(c)));
                     let L(p, _) = e.v() else { unreachable!() };
                     hash(s, to, S(p));

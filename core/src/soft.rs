@@ -5,7 +5,7 @@ use super::*;
 use crate::ir::fcast;
 
 pub const fn is_soft(t: Ty) -> bool {
-    t.wrapping_sub(t::F16) <= 1
+    matches!(t, t::F16 | t::F128)
 }
 /// Digits of the mantissa with the one that is not stored, and bits of the exponent.
 pub const HALF: (u32, u32) = (11, 5);
