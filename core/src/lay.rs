@@ -1481,6 +1481,11 @@ impl Fx<'_> {
         });
         laid.unwrap_or(Err("not laid out")).map_err(str::to_string)
     }
+    fn ask_in_words(&self, a: &Ask) -> String {
+        let g = self.g;
+        let types: Vec<String> = a.types.iter().chain(&a.sugar).map(|t| self.tn(*t)).collect();
+        format!("{}: {}<{}>", self.tn(a.who), g.name(g.traits[a.tr].name), types.join(", "))
+    }
     fn name_of_impl(&self, im: u32) -> String {
         let (g, ti) = (self.g, &self.g.timpls[im as usize]);
         format!("{} for {}", g.name(g.traits[ti.tr].name), self.tn(g.trargs(ti.tr, &ti.args)[0]))
@@ -1506,7 +1511,7 @@ impl Fx<'_> {
         let mut same = Same::default();
         same.head(&name, &new.head, &old.head);
         let olds: Vec<&Ask> = old.asks.iter().chain(&old.whole).collect();
-        same.asks(&name, new.asks.iter().chain(&new.whole).collect(), &olds);
+        same.asks(&name, new.asks.iter().chain(&new.whole).collect(), &olds, |a| self.ask_in_words(a));
         self.compare_lives(&name, &same, (&new.outlives, &old.outlives), (&new.types, &old.types));
     }
     fn compare_lives(
@@ -1571,13 +1576,21 @@ impl Fx<'_> {
             eprintln!("BOTH same: {name}");
         } else {
             let l = |p: &[Pat]| p.iter().map(|p| p.l.clone()).collect::<Vec<_>>();
-            eprintln!("BOTH differs: {name}: old {:?} new {:?}", l(&olds), l(&news));
+            let tys = |p: &[Pat]| {
+                p.iter()
+                    .flat_map(|p| &p.tys)
+                    .map(|t| self.tn(*t))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let (a, b) = (tys(&olds), tys(&news));
+            eprintln!("BOTH differs: {name}: old {:?} new {:?} with {a} new {b}", l(&olds), l(&news));
         }
         let ofs = |l: &[Pat]| l.iter().flat_map(|p| p.of.clone()).collect::<Vec<_>>();
         same.ofs(&name, "of", &ofs(&news), &ofs(&olds));
         same.ofs(&name, "whose", &new.of, &old.of);
         let asks = |x: &Sig| x.asks.iter().chain(&x.whole).cloned().collect::<Vec<Ask>>();
-        same.asks(&name, asks(&new).iter().collect(), &asks(old).iter().collect::<Vec<_>>());
+        same.asks(&name, asks(&new).iter().collect(), &asks(old).iter().collect::<Vec<_>>(), |a| self.ask_in_words(a));
         self.compare_lives(&name, &same, (&new.outlives, &old.outlives), (&new.types, &old.types));
         let one = |x: &Option<Ask>| x.iter().cloned().collect::<Vec<Ask>>();
         let header = match (&one(&new.of_impl)[..], &one(&old.of_impl)[..]) {
@@ -1678,7 +1691,8 @@ impl Same {
             eprintln!("BOTH {what} more: {name}: {b:?}");
         }
     }
-    fn asks(&mut self, name: &str, mut left: Vec<&Ask>, olds: &[&Ask]) {
+    /// `tell`: the demand in words.
+    fn asks(&mut self, name: &str, mut left: Vec<&Ask>, olds: &[&Ask], tell: impl Fn(&Ask) -> String) {
         for a in olds {
             let found = left.iter().position(|b| self.ask(b, a));
             let near = || left.iter().find(|b| b.who == a.who && b.tr == a.tr);
@@ -1687,11 +1701,11 @@ impl Same {
                     left.remove(i);
                     eprintln!("BOTH same ask: {name}");
                 }
-                None => eprintln!("BOTH ask differs: {name}: old {a:?} new {:?}", near()),
+                None => eprintln!("BOTH ask differs: {name}: {}: old {a:?} new {:?}", tell(a), near()),
             }
         }
         for a in left {
-            eprintln!("BOTH ask more: {name}: {a:?}");
+            eprintln!("BOTH ask more: {name}: {}: {a:?}", tell(a));
         }
     }
     fn old(&self, x: u32) -> u32 {
