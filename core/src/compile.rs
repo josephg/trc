@@ -7,7 +7,7 @@ use crate::{
     column::Column,
     crowd,
     decls::signatures,
-    drive::{lacking, named, superfluous, test_named, Job, Stop, DROPS},
+    drive::{changed_by_unnamed, lacking, named, superfluous, test_named, Job, Stop, DROPS},
     fx,
     glob::*,
     image::{self, Crate},
@@ -233,7 +233,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         return Err(Stop::Again);
     }
     let warnings = lints(g, &errs);
-    if !errs.none() && superfluous(g, o, &errs.list()) {
+    if !errs.none() && superfluous(g, o, &errs.list()) || errs.none() && !o.lib && changed_by_unnamed(g, o) {
         return Err(Stop::More);
     }
     let r = errs.tell(g);
@@ -309,7 +309,7 @@ fn program<C: Gen + 'static>(
     let only = opts::Opts { bin: String::new(), ..o.clone() };
     let bodies = Bodies::<C>::compile(g, &only, size, threads, false, &errs);
     bodies.check_rest(o);
-    if !errs.none() && superfluous(g, o, &errs.list()) {
+    if !errs.none() && superfluous(g, o, &errs.list()) || errs.none() && !o.lib && changed_by_unnamed(g, o) {
         return Err(Stop::More);
     }
     all_there(g)?;
@@ -606,6 +606,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         allocs: Default::default(),
         pbatch: Phase::new(fresh(job, 1 << 26)),
         firsts: Default::default(),
+        named_crates: Default::default(),
         old: Phase::new(pre::Old::default()),
         libopt: o.libopt,
         bck: if plan.making { 0 } else { o.bck },
@@ -1146,8 +1147,9 @@ fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
         link::check_static_libs(g);
     }
     if !o.lib {
-        g.has_static
-            .put(!link::native_libs(g, &|_| Some(String::new())).archives.is_empty());
+        // One that is not there is told when the program is put together: if nobody names its crate, nobody needs it.
+        let native = guard(|| link::native_libs(g, &|_| Some(String::new())));
+        g.has_static.put(native.is_ok_and(|native| !native.archives.is_empty()));
     }
     g.nsym.put(g.syms.count());
     g.dfn0.put(FnId::new(g.fns.len()));

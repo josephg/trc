@@ -579,7 +579,24 @@ impl G {
     /// The crate `sym` among those that the crate of `m` was given: such a name hides one of the prelude.
     #[cold]
     pub fn other_crate(&self, m: u32, sym: u32) -> Def {
-        self.names.get(self.crate_of(m), EXT | sym).ty
+        self.crate_given(self.crate_of(m), sym)
+    }
+    /// The crate that the one with this `root` was given as `sym`, and notes that this one is named.
+    fn crate_given(&self, root: u32, sym: u32) -> Def {
+        let r = self.names.get(root, EXT | sym).ty;
+        if dk(r) == d::MOD && root == self.root.peek() {
+            let named = |l: &std::collections::BTreeSet<u32>| l.contains(&(di(r) as u32));
+            if !named(&self.named_crates.read().unwrap()) {
+                self.named_crates.write().unwrap().insert(di(r) as u32);
+            }
+        }
+        r
+    }
+    /// Has this crate looked for the one that it was given as `name`?
+    pub fn was_named(&self, name: &str) -> bool {
+        let r = |sym| self.names.get(self.root.peek(), EXT | sym).ty;
+        let named = self.named_crates.read().unwrap();
+        self.syms.find(name).is_some_and(|sym| named.contains(&(di(r(sym)) as u32)))
     }
     /// What the prelude has for module `m` as `sym`.
     #[inline]
@@ -751,7 +768,7 @@ impl G {
     /// What `extern crate sym` finds in the crate of module `m`.
     pub fn krate(&self, m: u32, sym: u32) -> Def {
         let root = self.crate_of(m);
-        match self.names.get(root, EXT | sym).ty {
+        match self.crate_given(root, sym) {
             Def::NONE => self.no_prelude(root, sym).unwrap_or_else(|| self.names.get(0, sym).ty),
             r => r,
         }
@@ -766,7 +783,7 @@ impl G {
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     #[inline(never)]
     pub fn outside(&self, m: u32, sym: u32) -> Def {
-        match self.names.get(self.crate_of(m), EXT | sym).ty {
+        match self.crate_given(self.crate_of(m), sym) {
             Def::NONE
                 if sym == crate::lex::s::STD
                     && self.unseen.name
