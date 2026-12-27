@@ -63,10 +63,10 @@ warning: method `m` is never used
    |        ^
 
 warning: missing documentation for a function
-  --> in_dead_items.rs:40:8
+  --> in_dead_items.rs:40:1
    |
 40 | pub fn live() {
-   |        ^^^^
+   | ^^^^^^^^^^^^^
 
 warning: function `never` is never used
   --> in_dead_items.rs:41:8
@@ -81,16 +81,16 @@ warning: function `deeper` is never used
    |            ^^^^^^
 
 warning: missing documentation for a trait
-  --> in_dead_items.rs:47:11
+  --> in_dead_items.rs:47:1
    |
 47 | pub trait Told {
-   |           ^^^^
+   | ^^^^^^^^^^^^^^
 
 warning: missing documentation for a method
-  --> in_dead_items.rs:48:8
+  --> in_dead_items.rs:48:5
    |
 48 |     fn method(&self);
-   |        ^^^^^^
+   |     ^^^^^^^^^^^^^^^^^
 
 warning: missing documentation for an associated function
   --> in_dead_items.rs:49:8
@@ -99,16 +99,16 @@ warning: missing documentation for an associated function
    |        ^^^^^^^^
 
 warning: missing documentation for an associated constant
-  --> in_dead_items.rs:50:11
+  --> in_dead_items.rs:50:5
    |
 50 |     const K: u8;
-   |           ^
+   |     ^^^^^^^^^^^
 
 warning: missing documentation for an associated type
-  --> in_dead_items.rs:51:10
+  --> in_dead_items.rs:51:5
    |
 51 |     type Of;
-   |          ^^
+   |     ^^^^^^^
 
 warning: 18 warnings emitted
 

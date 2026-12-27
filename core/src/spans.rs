@@ -43,8 +43,17 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     if starts(&["attempt to ", "index out of bounds"]) {
         return operation_start(g, q);
     }
+    if starts(&["`main` has invalid return type"]) && g.tok(g.behind_tree(q)) == k::ARROW {
+        return g.behind_tree(q) + 1;
+    }
+    if starts(&["the `?` operator can only be applied"]) && g.tok(q) == odd::QUEST {
+        return primary_start(g, q + 1);
+    }
     if crate::codes::of(msg) == Some("E0271") || crate::codes::of(msg) == Some("E0277") {
-        return argument(g, q, None);
+        return crate::sizeless::place(g, msg, argument(g, q, None));
+    }
+    if crate::codes::of(msg) == Some("E0308") {
+        return value_start(g, q);
     }
     if starts(&["cannot move out of"]) && !msg.ends_with("because it is borrowed") {
         return matched_value(g, q).unwrap_or(q);
@@ -62,7 +71,90 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
     if in_path || (unstable || msg.ends_with("defined multiple times")) && in_use(g, q) {
         return path_start(g, q);
     }
-    q
+    let of_threads = [" cannot be sent between threads safely", " cannot be shared between threads safely"];
+    if of_threads.iter().any(|end| msg.ends_with(end)) {
+        return argument(g, q, None);
+    }
+    crate::marks::of(without_lint(msg)).map_or(q, |(extent, _)| start_for(g, extent, q))
+}
+
+/// A lint has its name behind its text until it is told: `text [name]`.
+fn without_lint(msg: &str) -> &str {
+    let is_name = |name: &str| name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+    let parts = msg.strip_suffix(']').and_then(|rest| rest.rsplit_once(" ["));
+    parts.filter(|(_, name)| is_name(name)).map_or(msg, |(text, _)| text)
+}
+
+/// Where a mark of this extent begins, if the error is at `q`: that may be the name of an item, or the token behind a
+/// value.
+fn start_for(g: &G, extent: Extent, q: u32) -> u32 {
+    let before = g.tok(q - 1);
+    match extent {
+        Extent::Attribute => attribute_around(g, q).unwrap_or(q),
+        Extent::DefinitionAround => item_start(g, q),
+        Extent::Path if g.tok(q).kind() == k::IDENT => path_start(g, q),
+        Extent::Parameter => element_start(g, q),
+        Extent::Type if before == odd::QUEST => q - 1,
+        // The end of a range.
+        Extent::Pattern if matches!(before, k::DOT2 | k::DOT2EQ) && ends_operand(g.tok(q - 2)) => q - 2,
+        Extent::Expr => {
+            let token = g.tok(q);
+            let is_sign = token.kind() == token && crate::fx::prec(token) != 0 && ends_operand(before);
+            if is_sign {
+                left_operand(g, q)
+            } else if token.kind() == k::RP {
+                primary_start(g, q + 1)
+            } else if matches!(token.kind(), k::LC | k::SEMI | k::COMMA | k::RC) && ends_operand(before) {
+                crate::attr::start_of(g, q)
+            } else {
+                q
+            }
+        }
+        _ => q,
+    }
+}
+
+/// The `#` of the attribute that the token at `q` is in.
+fn attribute_around(g: &G, q: u32) -> Option<u32> {
+    if g.tok(q) == k::HASH {
+        return Some(q);
+    }
+    let mut open = q;
+    loop {
+        open = crate::around::opener(g, open);
+        match g.tok(open).kind() {
+            k::LB if g.tok(open - 1) == k::HASH => return Some(open - 1),
+            k::LB if g.tok(open - 1) == k::BANG && g.tok(open - 2) == k::HASH => return Some(open - 2),
+            k::LB | k::LP => {}
+            _ => return None,
+        }
+    }
+}
+
+/// The first token of the item whose name, or another token of its head, is at `q`, behind its attributes.
+fn item_start(g: &G, q: u32) -> u32 {
+    let mut start = q;
+    loop {
+        match g.tok(start - 1).kind() {
+            k::SEMI | k::RC | k::LC | k::EOF => return start,
+            k::RB if matches!(g.tok(open_of(g, start - 1) - 1), k::HASH | k::BANG) => return start,
+            k::RP | k::RB => start = open_of(g, start - 1),
+            _ => start -= 1,
+        }
+    }
+}
+
+/// Where the element begins of the list between `<` and `>` that the token at `q` is in.
+fn element_start(g: &G, q: u32) -> u32 {
+    let mut start = q;
+    loop {
+        match g.tok(start - 1) {
+            k::COMMA | k::LT | k::EOF => return start,
+            closes if matches!(closes.kind(), k::RP | k::RB | k::RC) => start = open_of(g, start - 1),
+            opens if crate::mac::opens(opens) => return start,
+            _ => start -= 1,
+        }
+    }
 }
 
 /// Where the evaluation of a constant failed: a call or operation, or if only its name is known all of its value.
@@ -170,7 +262,7 @@ pub fn matched_value(g: &G, q: u32) -> Option<u32> {
 }
 
 /// The first word of the impl that has token `q` in its head.
-fn impl_start(g: &G, q: u32) -> u32 {
+pub fn impl_start(g: &G, q: u32) -> u32 {
     let mut p = q;
     while g.tok(p) != kw(s::IMPL) {
         if matches!(g.tok(p).kind(), k::SEMI | k::LC | k::RC | k::EOF) || p == 0 {
@@ -459,7 +551,7 @@ fn binary_start(g: &G, right: u32) -> u32 {
 /// What is wrong with a call whose `)` is at `q` is wrong with one argument, or with what `f::<T>()` says that a
 /// parameter is: that whose type has the bound with trait `tr`, or if that is `NONE` any bound. Else with the fn.
 #[cold]
-pub fn argument(g: &G, mut q: u32, tr: Option<Asks>) -> u32 {
+pub fn argument(g: &G, q: u32, tr: Option<Asks>) -> u32 {
     if q > 0 && g.tok(q - 1) == kw(s::FOR) {
         // The pattern of a loop stands for what it goes over.
         let word = unless_wrong(|| g.skip_alts(q)).unwrap_or(q);
@@ -467,9 +559,25 @@ pub fn argument(g: &G, mut q: u32, tr: Option<Asks>) -> u32 {
             return word + 1;
         }
     }
+    let is_behind = matches!(g.tok(q).kind(), k::SEMI | k::COMMA | k::RC) && g.tok(q - 1).kind() == k::RP;
+    let mut q = if is_behind { q - 1 } else { q };
     // The parameters of a fn itself.
     if g.tok(q).kind() == k::LP && g.tok(generics_of(g, q) - 2) == kw(s::FN) {
-        return q;
+        let result = g.behind_tree(q) + 1;
+        let is_of_main =
+            tr.is_some_and(|tr| trait_name(g, Some(tr)) != 0 && g.name(trait_name(g, Some(tr))) == "Termination");
+        return if is_of_main && g.tok(result - 1) == k::ARROW {
+            result
+        } else {
+            q
+        };
+    }
+    // `<A as Trait>::B` as a type.
+    if g.tok(q).kind() == k::IDENT && g.tok(q - 1) == k::PATH && matches!(g.tok(q - 2), k::GT | k::SHR) {
+        let start = path_with_types(g, q);
+        if g.tok(start) == k::LT && matches!(g.tok(start - 1), k::COLON | k::ARROW) {
+            return start;
+        }
     }
     if g.tok(q).kind() == k::LP && ends_operand(g.tok(q - 1)) {
         q += g.tok(q).payload();
@@ -514,14 +622,17 @@ pub fn argument(g: &G, mut q: u32, tr: Option<Asks>) -> u32 {
     let start = if method { name } else { path_start(g, name) };
     let called = crate::around::called_fn(g, open);
     if let Some(f) = called.or_else(|| the_fn(g, g.tok(name).payload())) {
-        // `Trait::f(..)` or `Type::f(..)`: whether the type has the trait of the fn itself.
-        if !method
+        // `Trait::f(..)` or `Type::f(..)`: whether the type has the trait of the fn itself. That type is the first
+        // parameter of the fn, so it is that of the argument that tells it.
+        let is_of_trait = !method
             && f.home.as_trait().is_some_and(|of| Some(of.into()) == tr)
-            && matches!(g.tok(start).kind(), k::IDENT | k::KW)
-        {
+            && matches!(g.tok(start).kind(), k::IDENT | k::KW);
+        let names_type = is_of_trait && name > start && g.tok(name - 2).payload() != trait_name(g, tr);
+        if names_type {
             return start;
         }
-        if let Some(param) = bounded(g, f, tr) {
+        let param = if is_of_trait { Some(0) } else { bounded(g, f, tr) };
+        if let Some(param) = param {
             let skip = (method && f.has_self) as usize;
             let with: Vec<usize> = (0..f.params.len() as usize)
                 .filter(|i| g.mentions(g.list(f.params)[*i], &|p| p == param))
@@ -538,11 +649,18 @@ pub fn argument(g: &G, mut q: u32, tr: Option<Asks>) -> u32 {
                 }
             }
             match with[..] {
+                // Only what the call gives is of the type: all of it is marked.
+                [] if !method => return start,
                 [] => {}
                 // Of what a method is called on the name of the method is marked.
                 [number] => return number.checked_sub(skip).map_or(name, |i| args.get(i).copied().unwrap_or(q)),
                 _ => return start,
             }
+        }
+    }
+    if let Some(value) = field_with_bound(g, name, tr).filter(|_| !method) {
+        if let Some(argument) = args.get(value) {
+            return *argument;
         }
     }
     if args.len() == 1 && !turbofish {
@@ -568,9 +686,16 @@ pub fn extent_of_callee(g: &G, start: u32, tr: TraitId) -> Option<Extent> {
     if f.home.as_trait() == Some(tr) {
         let name = (start..open).rev().find(|q| g.tok(*q) == tok(k::IDENT, f.name))?;
         let is_type = name > start && g.tok(name - 2).payload() != g.traits[tr].name;
-        return is_type.then_some(Extent::UpTo(name - 1));
+        if is_type {
+            return Some(Extent::UpTo(name - 1));
+        }
     }
-    let param = bounded(g, f, Some(tr.into()))?;
+    let is_of_trait = f.home.as_trait() == Some(tr);
+    let param = if is_of_trait {
+        0
+    } else {
+        bounded(g, f, Some(tr.into()))?
+    };
     let params = g.list(f.params);
     let count = params.iter().filter(|ty| g.mentions(**ty, &|p| p == param)).count();
     (count > 1).then_some(Extent::Callee)
@@ -717,6 +842,31 @@ fn bounded_in(g: &G, bounds: &[Bound], tr: Option<Asks>) -> Option<u32> {
         }
     }
     param
+}
+
+/// Which field of the struct or variant `name` has the type parameter that asks for `tr`.
+fn field_with_bound(g: &G, name: u32, tr: Option<Asks>) -> Option<usize> {
+    let (adt, (from, count)) = fields_named(g, g.tok(name).payload())?;
+    let param = bounded_in(g, g.bounds.slice(adt.b0 as usize, adt.nb as usize), tr)?;
+    let fields = g.fields.slice(from as usize, count as usize);
+    fields.iter().position(|field| g.mentions(field.ty, &|p| p == param))
+}
+
+/// Where the value begins that ends before `end`, with the signs before it, as in `&mut a.b`.
+pub fn value_before(g: &G, end: u32) -> u32 {
+    let mut start = primary_start(g, end);
+    loop {
+        let sign = start - 1 - u32::from(g.tok(start - 1) == kw(s::MUT));
+        if !matches!(g.tok(sign), k::AND | k::STAR | k::MINUS | k::BANG) || ends_operand(g.tok(sign - 1)) {
+            return start;
+        }
+        start = sign;
+    }
+}
+
+/// The name of `tr`, if that is a trait, as in a token.
+fn trait_name(g: &G, tr: Option<Asks>) -> u32 {
+    tr.and_then(Asks::as_trait).map_or(0, |tr| g.traits[tr].name)
 }
 
 /// `T` of `<T as Trait>::f(`, whose bracket is at `open`; else the `)` of that.
@@ -904,6 +1054,61 @@ pub fn own_bound(g: &G, sig: u32, name: u32, param: &str) -> Option<u32> {
         g.tok_text(g.tok(p - 1)) == param
     };
     bounds.iter().copied().find(of_param).or(bounds.first().copied())
+}
+
+/// Generic argument `index`, lifetimes not counted, of the first list of arguments in the path or type at `q`.
+#[cold]
+pub fn generic_argument(g: &G, mut q: u32, index: usize) -> Option<u32> {
+    if g.tok(q) == k::LT {
+        // `<A as Trait<..>>::B`
+        q = end_of_type(g, q + 1);
+        if g.tok(q) != kw(s::AS) {
+            return None;
+        }
+    }
+    // Whatever is there now: the first token of a type that is wrong is no longer the name.
+    q += 1;
+    while matches!(g.tok(q).kind(), k::IDENT | k::KW) || g.tok(q) == k::PATH {
+        q += 1;
+    }
+    if g.tok(q) != k::LT {
+        return None;
+    }
+    let given = list(g, q + 1, g.skip_angles(q) - 1);
+    let mut given = given.into_iter().filter(|q| g.tok(*q).kind() != k::LIFE);
+    given.nth(index)
+}
+
+/// The token behind the type at `q`. If that is wrong itself its first token is no longer there, but the others are.
+#[cold]
+pub fn end_of_type(g: &G, q: u32) -> u32 {
+    let behind_name = || {
+        let mut end = g.behind_tree(q);
+        while g.tok(end) == k::PATH && g.tok(end + 1).kind() == k::IDENT {
+            end += 2;
+        }
+        if g.tok(end) == k::LT {
+            end = g.skip_angles(end);
+        }
+        end
+    };
+    let gone = odd::wrongs(g.tok(q));
+    if gone != 0 {
+        return q + gone;
+    }
+    unless_wrong(|| g.skip_ty(q)).unwrap_or_else(behind_name)
+}
+
+/// Where the value begins that an error has at `q`, which may be the `)` of `()`, or what is behind a `break`.
+#[cold]
+fn value_start(g: &G, q: u32) -> u32 {
+    let is_unit = g.tok(q).kind() == k::RP && g.tok(q - 1).kind() == k::LP;
+    let ends = matches!(g.tok(q), k::SEMI | k::COMMA) || g.tok(q).kind() == k::RC;
+    if is_unit || ends && g.tok(q - 1) == kw(s::BREAK) {
+        q - 1
+    } else {
+        q
+    }
 }
 
 /// The first token of the item whose `{` is at `open`, behind its attributes.

@@ -138,6 +138,7 @@ mod shared;
 mod simdcheck;
 mod similar;
 mod similar_macros;
+mod sizeless;
 mod spans;
 mod spelling;
 mod sse;

@@ -1300,6 +1300,25 @@ impl Fx<'_> {
             mods(t) == 0 && matches!(self.lk(t), Lt::Dyn(..))
         }
     }
+    /// Asks for `b`, so that the value before the cursor, a `from`, can become a `to`. If it does not hold the whole
+    /// value is marked, and what it was to become is said.
+    #[cold]
+    fn oblige_for_cast(&mut self, b: Bound, from: Ty, to: Ty) {
+        let last = self.p.saturating_sub(1);
+        let Err(mut error) = guard(|| self.oblige(b.tr, b.args, Written::at(last))) else {
+            return;
+        };
+        if !error.has_code("E0277") && !error.has_code("E0271") {
+            // That a closure is of another kind is told of the closure.
+            error.raise();
+        }
+        let more = error.more.get_or_insert_default();
+        more.begins = Some(crate::spans::value_before(self.g, self.p));
+        if let Some(unmet) = more.unmet.as_mut() {
+            unmet.cast = Some(crate::typenames::telling(|| (self.tn(from), self.tn(to))));
+        }
+        error.raise()
+    }
     /// The pointer `e` to `f` as one of type `w`, to `dyn` type `o`.
     #[cold]
     #[inline(never)]
@@ -1378,7 +1397,11 @@ impl Fx<'_> {
             self.no_size(f, crate::attr::start_of(g, self.p));
         }
         for b in self.dyn_parts(o, f) {
-            self.oblige(b.tr, b.args, Written::at(tk));
+            if self.telling {
+                self.oblige_for_cast(b, e.ty(), w);
+            } else {
+                self.oblige(b.tr, b.args, Written::at(tk));
+            }
         }
         let p = self.s(e);
         let l = self.tuple(&[f, o]);

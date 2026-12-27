@@ -1802,11 +1802,54 @@ pub fn inst(g: &G, c: ConstId, args: Ty) -> u32 {
         return i;
     }
     let depth = ACTIVE.with(|a| a.borrow().len());
-    let i = inst1(g, c, args, h, depth);
+    let i = crate::fail::explained(|| inst1(g, c, args, h, depth), |error| with_instance(g, c, args, error));
     if depth == 0 && DUE.replace(false) {
         later(g);
     }
     i
+}
+/// `error` came up in the evaluation of `c` for `args`: if it is in the text of that, it is told which one it was.
+#[cold]
+fn with_instance(g: &G, c: ConstId, args: Ty, error: CompileError) -> CompileError {
+    let of = &g.consts[c];
+    let is_said = error.more.as_ref().is_some_and(|more| !more.label.is_empty());
+    if args == Ty::NONE {
+        // One without arguments is found by its text.
+        return error;
+    }
+    let given = g.tuple_of(args);
+    if is_said || given.is_empty() || !error.has_code("E0080") || !g.own(of.tok) {
+        return error;
+    }
+    let end = crate::fail::unless_wrong(|| g.skip_item(crate::attr::head_of(g, of.tok - 1)));
+    if !end.is_some_and(|end| (of.tok..end).contains(&error.tok)) {
+        return error;
+    }
+    let (tr, of_trait) = if let Some(tr) = of.home.as_trait() {
+        (Some(tr), given.to_vec())
+    } else if of.home.is_impl() {
+        let im = &g.timpls[of.home.expect_impl()];
+        let types = g.trargs(im.tr, &im.args).iter();
+        (Some(im.tr), types.map(|ty| g.subst(*ty, given)).collect())
+    } else if of.self_ty == Ty::NONE {
+        // `const { .. }` in a fn with parameters: it has no name.
+        return error;
+    } else {
+        (None, vec![g.subst(of.self_ty, given)])
+    };
+    let name = crate::typenames::telling(|| {
+        let me = g.tyname(of_trait[0]);
+        let Some(tr) = tr else {
+            return match me.split_once('<') {
+                Some((name, arguments)) => format!("{name}::<{arguments}"),
+                None => me,
+            };
+        };
+        let written = g.written_args(tr, of_trait[0], &of_trait[1..]);
+        let names: Vec<String> = written.iter().map(|ty| g.tyname(*ty)).collect();
+        format!("<{me} as {}{}>", g.name(g.traits[tr].name), crate::wording::listed(&names))
+    });
+    error.label(format!("evaluation of `{name}::{}` failed here", g.name(of.name)))
 }
 fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
     let _none = crate::pre::Reading::none();

@@ -1509,6 +1509,8 @@ impl<'g> Fx<'g> {
         if self.lang_trait(La::TRY).is_none() || !self.may(tr.into(), ty, 0) {
             CompileError::new(tk, "the `?` operator can only be applied to values that implement `Try`")
                 .label(format!("the `?` operator cannot be applied to type `{}`", self.tn(ty)))
+                .marking(crate::marks::Extent::UpTo(tk + 1))
+                .help(format!("the nightly-only, unstable trait `Try` is not implemented for `{}`", self.tn(ty)))
                 .raise();
         }
         let (from, res) = self.residuals(tr);

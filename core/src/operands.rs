@@ -411,6 +411,7 @@ impl Fx<'_> {
             args: vec![taken.clone()],
             asked: tr,
             is_formatted: false,
+            cast: None,
         };
         let implementers = slice_index.and_then(|tr| crate::implementers::remark(g, &of_index(tr)));
         if let Some(implementers) = implementers {
