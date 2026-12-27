@@ -242,6 +242,11 @@ def phase(now, running, timings, done):
     """What the machine is at: a title, and lines of text in which {"left": TIME} counts down to a time and {"since": TIME} up from it."""
     first, last = (int(n) for n in (read(DIR + "/timings.last").split() + ["0", "0"])[:2])
     at_work = next((r for r in running if r["kind"] == "timing alone"), None)
+    later = []
+    if first and now - first < ROW:
+        # As `in_row` in tools/turn.py: a round has those that were in line when it began.
+        later = [t for t in timings if int(t["arrived"]) > first] if at_work else []
+        timings = [t for t in timings if t not in later]
     if at_work:
         if last or first > at_work["start"] + 2:
             first = at_work["start"]  # one of the older turn.sh, which does not note it
@@ -257,9 +262,11 @@ def phase(now, running, timings, done):
             lines.append(["tests run again in ", {"left": first + ROW}, " at the latest, or when the benchmark that runs then has ended"])
         else:
             lines.append(["tests run again when it has ended"])
+        if later:
+            lines.append([f"{len(later)} more came later and wait{'s' * (len(later) == 1)} for the next round, 20 minutes after this one at the earliest"])
         return "Running benchmarks", lines + ([["probably in about ", {"left": free}, " (a guess, by earlier runs and time limits)"]] if free is not None else [])
     came = [max(t["arrived"], last) for t in timings]
-    in_row = first and now - first < ROW and any(not last or t["arrived"] < last + 1 for t in timings)
+    in_row = first and now - first < ROW and any(int(t["arrived"]) <= first for t in timings)
     if timings and (in_row or min(came) + DRAIN <= now):
         lines = [[f"for {timings[0]['who']}, {timings[0]['short']}, which waits for ", {"since": timings[0]["arrived"]}]]
         if running:

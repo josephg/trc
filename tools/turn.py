@@ -10,7 +10,8 @@ busy CMD: each has a ticket in target/queue, TIME.PID, with a 0 in front for `ca
   Who has waited for 10 minutes, LATER or not, stands among the builds, by the time it came: before those that came after it.
 quiet CMD: a timing, alone on the machine; its ticket is in target/timings until it has the machine, and only the first there tries for it. (LATER=1: behind the other timings.)
   It takes the machine when it is free, and holds nobody back for the first 20 minutes.
-  When one has waited for 20 minutes, no busy job starts any more, of whatever kind; those that run go on to their end. Then all timings in line run one after the other, also those that come before the last has ended.
+  When one has waited for 20 minutes, no busy job starts any more, of whatever kind; those that run go on to their end. Then all timings that are in line when the first of them begins run one after the other.
+  One that comes later waits for the next round: that begins 20 minutes after the end of this one at the earliest, or when the machine is free by itself.
   After 45 minutes of that no further one begins and the others get a turn: the timings that are left wait as if they had just come.
 Nobody has to clear any of this away: it follows from the tickets of living processes, from locks, and from times (target/timings.last: when the timings in a row began, and when the last one ended, 0 while it runs).
 busy or quiet within a job of either runs CMD at once, in the place that the job has: it would wait for others who wait for it. Only quiet within busy is an error, as it would not be alone.
@@ -201,29 +202,29 @@ def last(mend=False):
     return began, ended
 
 
-def in_row(at, began, ended):
-    """Is a timing that came at that time one of those in a row?"""
-    return began and time.time() - began < ROW and (not ended or at <= ended)
+def in_row(at, began):
+    """Is a timing that came at that time one of those in a row? Those that were in line when the first of them began."""
+    return began and time.time() - began < ROW and at <= began
 
 
 def drains():
     """May no busy job start, because a timing has waited for long enough or is one of those in a row?"""
     began, ended = last()
     tickets = [came(t) for t in living(DIR + "/timings", ("quiet",))]
-    return any(in_row(at, began, ended) or time.time() - max(at, ended) >= DRAIN for at in tickets)
+    return any(in_row(at, began) or time.time() - max(at, ended) >= DRAIN for at in tickets)
 
 
 def draining_since():
     """When that began, or now if it is for one of those in a row."""
     began, ended = last()
     tickets = [came(t) for t in living(DIR + "/timings", ("quiet",))]
-    return time.time() if not tickets or any(in_row(at, began, ended) for at in tickets) else max(min(tickets), ended) + DRAIN
+    return time.time() if not tickets or any(in_row(at, began) for at in tickets) else max(min(tickets), ended) + DRAIN
 
 
 def rest():
-    """Have the timings in a row had their time, just now?"""
+    """Has a round of timings ended just now?"""
     began, ended = last()
-    return began and time.time() - began >= ROW and time.time() - ended < BACK
+    return began and time.time() - ended < BACK
 
 
 seen = []  # (time, processor time of the machine that was not idle until then), of the last seconds
@@ -345,11 +346,11 @@ def start_quiet(held):
     held.append(machine)
     if machine is None:
         return False
-    # It has the machine, and gives it back if the timings in a row have had their time and others wait.
+    # It has the machine, and gives it back if a round has just ended, to which it did not belong, and others wait.
     began, ended = last(mend=True)
     if not drains() and rest() and living(DIR + "/queue", ("busy", "quiet")):
         return False
-    note(began if in_row(came(os.path.basename(TICKET)), began, ended) else int(time.time()), 0)
+    note(began if in_row(came(os.path.basename(TICKET)), began) else int(time.time()), 0)
     return True
 
 
