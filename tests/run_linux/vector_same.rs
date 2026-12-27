@@ -31,6 +31,27 @@ unsafe fn nibbles(l: &[u8]) -> u64 {
     }
     h
 }
+/// Tables of vectors that are passed by value, one within a larger struct, and one that changes after the copy.
+#[derive(Clone, Copy)] struct Table { l: [[__m256i; 2]; 3], n: u32 }
+#[derive(Clone, Copy)] struct Large { before: u8, l: [__m256i; 9], after: u8 }
+#[target_feature(enable = "avx2")]
+#[inline(never)]
+unsafe fn tables(x: __m256i, l: &[u8]) -> [u64; 4] {
+    let one = |t: Table, x: __m256i| t.l.iter().fold(x, |x, p| _mm256_xor_si256(_mm256_shuffle_epi8(p[0], x), _mm256_add_epi8(p[1], x)));
+    let mut t = Table { l: std::array::from_fn(|i| [_mm256_set1_epi8(i as i8), _mm256_add_epi8(x, _mm256_set1_epi8(i as i8))]), n: 5 };
+    let (mut h, first) = (x, t);
+    for c in l.chunks_exact(32).take(20) {
+        h = _mm256_xor_si256(one(t, h), _mm256_loadu_si256(c.as_ptr().cast()));
+        t.l[1][0] = h;
+        t.n += 1;
+    }
+    let mut g = Large { before: 1, l: [x; 9], after: 2 };
+    let old = g;
+    g.l[8] = h; g.l[0] = _mm256_set1_epi8(1); g.after = 9;
+    let two = [old, g];
+    let sum = two.iter().fold(x, |s, g| g.l.iter().fold(s, |s, v| _mm256_add_epi8(_mm256_slli_epi16::<1>(s), *v)));
+    [show(h), show(one(first, x)), show(sum), (t.n + first.n) as u64 + two[0].before as u64 + two[0].after as u64 * 100 + two[1].after as u64 * 1000]
+}
 /// AVX only on one of the ways: before the question nothing may be AVX.
 fn maybe(x: [u8; 32], ask: bool) -> u64 {
     let s: __m128i = unsafe { _mm_set1_epi8(x[0] as i8) };
@@ -42,7 +63,7 @@ pub fn main() {
     let l: Vec<u8> = (0..4096u32).map(|i| (i * i >> 3) as u8).collect();
     println!("{:x?}", unsafe { old(std::mem::transmute(*x.first_chunk::<16>().unwrap()), b(9)) });
     println!("{:x} ", maybe(x, false));
-    if is_x86_feature_detected!("avx2") { println!("{:x?} {:x} {:x}", unsafe { masks(std::mem::transmute(x), b(200)) }, unsafe { nibbles(&l) }, maybe(x, true)); }
+    if is_x86_feature_detected!("avx2") { println!("{:x?} {:x} {:x} {:x?}", unsafe { masks(std::mem::transmute(x), b(200)) }, unsafe { nibbles(&l) }, maybe(x, true), unsafe { tables(std::mem::transmute(x), &l) }); }
 }
 }
 fn main() {

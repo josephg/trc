@@ -520,6 +520,8 @@ pub struct Cg<I> {
     pub vregs: Option<u32>,             // a call of a variadic fn: how many vector registers it uses
     isa: std::marker::PhantomData<I>,
 }
+/// Up to so many bytes of vectors are copied without a loop.
+const WIDE_COPY: u32 = 256;
 impl<I: Send + Sync> Gen for Cg<I>
 where
     Cg<I>: Emit,
@@ -1924,6 +1926,13 @@ where
                     } else if ins.x & WHOLE != 0 && l.size == 32 && self.vecs.safe(i) {
                         self.vec_mem(false, 0, 32, s, so + x[3] as i32);
                         self.vec_mem(true, 0, 32, d, d0 + x[1] as i32);
+                    } else if l.align() >= 32 && l.size % 32 == 0 && l.size <= WIDE_COPY && self.vecs.safe(i) {
+                        // Vectors of 32 bytes, which are read as such: after writes of 16 the processor waits long for
+                        // both halves.
+                        for at in (0..l.size as i32).step_by(32) {
+                            self.vec_mem(false, 0, 32, s, so + x[3] as i32 + at);
+                            self.vec_mem(true, 0, 32, d, d0 + x[1] as i32 + at);
+                        }
                     } else {
                         self.copy(d, d0 + x[1] as i32, s, so + x[3] as i32, l.size);
                     }
