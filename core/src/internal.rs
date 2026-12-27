@@ -75,6 +75,9 @@ pub fn listen() {
             }
             return;
         }
+        // Another thread may crash, too: it waits here for the end, as two messages at once would be torn.
+        static TELLING: Mutex<()> = Mutex::new(());
+        let _alone = TELLING.lock().unwrap_or_else(|e| e.into_inner());
         tell(panic);
         let command = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
         eprintln!("error: internal compiler error: {crash}, build {}\n    {command}", env!("DERUST_ID"));
