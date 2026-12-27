@@ -437,7 +437,7 @@ def try_batch(args):
 def check(args):
     batch = chosen_batch(args)
     batch.need_clean()
-    if not is_ancestor("main", batch.branch):
+    if not args.landed and not is_ancestor("main", batch.branch):
         raise Failed("main has commits that are not in the batch, so it could not land: tools/batch.py add main TEXT")
     commit = batch.commit
     note(f"batch {batch.number}: check of {commit} begins")
@@ -542,15 +542,20 @@ def land(args):
     if len(lost) > args.accept_worse and not args.anyway:
         raise Failed(f"{len(lost)} tests of rustc got worse, {args.accept_worse} were expected; if that is right: --accept-worse {len(lost)}\n  "
                      + "\n  ".join(lost[:20]))
+    merge_into_main(batch)
+    note(f"batch {batch.number}: LANDED as {batch.commit}; tests/ui {ui_result(batch)}")
+    renew_baselines(batch)
+    git("branch", "--force", "next", "main", cwd=ROOT)
+    print("what follows a landing is done by tools/landing.py go")
+
+
+def merge_into_main(batch):
     if git("branch", "--show-current", cwd=ROOT) != "main":
         raise Failed(f"{ROOT} does not have main checked out")
     if git("status", "--porcelain", "--untracked-files=no", cwd=ROOT):
         raise Failed(f"{ROOT} has changes")
     git("merge", "--ff-only", batch.branch, cwd=ROOT)
-    note(f"batch {batch.number}: LANDED as {batch.commit}; tests/ui {ui_result(batch)}")
-    renew_baselines(batch)
     git("branch", "--force", "next", "main", cwd=ROOT)
-    print("what follows a landing is done by tools/landing.py go")
 
 
 def next_batch(args):
@@ -578,6 +583,8 @@ def arguments():
     for name, function in simple.items():
         command = commands.add_parser(name)
         command.set_defaults(function=function)
+        if name == "check":
+            command.add_argument("--landed", action="store_true", help="it is on main already, which may have gone on")
         if name == "land":
             command.add_argument("--accept-worse", type=int, default=0, metavar="N", help="so many tests of rustc may get worse")
             command.add_argument("--anyway", metavar="REASON", help="land although the check failed or did not see the newest commits; what is broken gets mended next")
