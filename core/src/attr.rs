@@ -2224,16 +2224,6 @@ impl G {
             _ => None,
         }
     }
-    /// Fails if an item with a word of its head at `at` gives the linker its own name, which has other letters than
-    /// ASCII. One in `#[export_name]` may.
-    #[inline]
-    fn plain_symbol(&self, name: &str, lit: u32, at: u32) {
-        if lit == NONE && !name.is_ascii() {
-            CompileError::new(head_of(self, at), "`#[no_mangle]` requires ASCII identifier")
-                .with_code(754)
-                .raise();
-        }
-    }
     fn linked(&self, name: u32, lit: u32) -> &str {
         if lit == NONE {
             return self.name(name);
@@ -2609,7 +2599,6 @@ impl G {
                         names.entry(n).or_insert(linked);
                         continue;
                     }
-                    self.plain_symbol(n, lit, x.tok - 1);
                     if n == "main" && !self.feat(crate::mac::NOMAIN)
                         || names.insert(n, linked).is_some() && !self.codeless
                     {
@@ -2648,7 +2637,6 @@ impl G {
                     names.entry(n).or_insert(linked);
                     continue;
                 }
-                self.plain_symbol(n, lit, x.sig);
                 if n == "main" && !self.feat(crate::mac::NOMAIN)
                     || names.insert(n, linked).is_some() && (lit == HANDLER || !self.codeless)
                 {
