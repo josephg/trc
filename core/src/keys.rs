@@ -1,12 +1,15 @@
 //! What the numbers in the tables of `G` stand for, as types. One that may be a row of several tables is an enum; where
 //! it lies in a table it has a packed form, which nobody sees outside of here.
 
+use crate::glob::{d, di, dk, mkdef, Def};
+
 /// What a table is indexed by: its own type of key, so that no table is read with the number of something else, or
 /// `usize` for those that have none yet. For fns that are about rows of any table, such as `shared::crate_of_row`.
 pub trait Key: Copy {
     /// What a new row is told by.
     type New;
     fn new(row: usize) -> Self::New;
+    fn row_of(new: Self::New) -> usize;
     /// The key of a row that is there.
     fn of_row(row: usize) -> Self;
     fn row(self) -> usize;
@@ -18,6 +21,10 @@ impl Key for usize {
         row as u32
     }
     #[inline(always)]
+    fn row_of(new: u32) -> usize {
+        new as usize
+    }
+    #[inline(always)]
     fn of_row(row: usize) -> usize {
         row
     }
@@ -27,7 +34,7 @@ impl Key for usize {
     }
 }
 /// Types of keys, in 4 bytes. They have an order, which is that of the rows, but nothing can be added to one.
-macro_rules! keys { ($($(#[$about:meta])* $key:ident)*) => { $(
+macro_rules! keys { ($($(#[$about:meta])* $key:ident $kind:ident)*) => { $(
     $(#[$about])*
     #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     #[repr(transparent)]
@@ -44,10 +51,30 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident)*) => { $(
             // SAFETY: `repr(transparent)`.
             unsafe { std::slice::from_raw_parts(l.as_ptr().cast(), l.len()) }
         }
-        /// For images, hashes and `Def`.
+        /// For images, hashes and bit sets.
         #[inline(always)]
         pub const fn bits(self) -> u32 {
             self.0
+        }
+        /// The row `n` behind this one: rows of what belongs together lie so.
+        #[inline(always)]
+        pub fn nth(self, n: u32) -> Self {
+            $key(self.0 + n)
+        }
+        /// This row and those behind it, `n` in all.
+        #[inline(always)]
+        pub fn run(self, n: u32) -> impl DoubleEndedIterator<Item = Self> + ExactSizeIterator + Clone + use<> {
+            (self.0..self.0 + n).map($key)
+        }
+        /// The item `x`, which is known to be one of these.
+        #[inline(always)]
+        pub fn of(x: Def) -> Self {
+            debug_assert_eq!(dk(x), d::$kind);
+            $key(di(x) as u32)
+        }
+        #[inline(always)]
+        pub fn def(self) -> Def {
+            mkdef(d::$kind, self.0)
         }
     }
     impl Key for $key {
@@ -55,6 +82,10 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident)*) => { $(
         #[inline(always)]
         fn new(row: usize) -> $key {
             $key(row as u32)
+        }
+        #[inline(always)]
+        fn row_of(new: $key) -> usize {
+            new.row()
         }
         #[inline(always)]
         fn of_row(row: usize) -> $key {
@@ -70,7 +101,9 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident)*) => { $(
 )* } }
 keys! {
     /// A row of `G::traits`.
-    TraitId
+    TraitId TRAIT
+    /// A row of `G::consts`: a constant or a static.
+    ConstId CONST
 }
 /// What a bound asks of its arguments.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

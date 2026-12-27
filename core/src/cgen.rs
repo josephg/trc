@@ -73,7 +73,7 @@ impl Fx<'_> {
         if n < LEN {
             self.imm(n as i64)
         } else {
-            self.raw(op::ACONST, 0, t::USIZE, crate::ceval::CPAR, n & !LEN)
+            self.raw(op::ACONST, 0, t::USIZE, crate::ceval::CPAR.bits(), n & !LEN)
         }
     }
     /// What const parameter `sym` stands for, and its type.

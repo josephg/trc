@@ -804,16 +804,18 @@ impl<T: Copy, K: Key> VArr<T, K> {
         self.ptr
     }
 }
-impl<T: Copy> VArr<T> {
+impl<T: Copy, K: Key> VArr<T, K> {
     #[inline]
-    pub fn raw_get(&self, i: u32) -> T {
-        debug_assert!((i as usize) < self.cap);
-        unsafe { *self.ptr.add(i as usize) }
+    pub fn raw_get(&self, i: K::New) -> T {
+        let i = K::row_of(i);
+        debug_assert!(i < self.cap);
+        unsafe { *self.ptr.add(i) }
     }
     #[inline]
-    pub fn read(&self, i: u32) -> T {
-        debug_assert!((i as usize) < self.cap);
-        let p = unsafe { self.ptr.add(i as usize) };
+    pub fn read(&self, i: K::New) -> T {
+        let i = K::row_of(i);
+        debug_assert!(i < self.cap);
+        let p = unsafe { self.ptr.add(i) };
         unsafe {
             match std::mem::size_of::<T>() {
                 1 => std::mem::transmute_copy(&(*(p as *const AtomicU8)).load(Acquire)),

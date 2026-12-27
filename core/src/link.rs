@@ -344,7 +344,7 @@ pub fn check_static_libs(g: &G) {
 /// The address of fn or static `f` of ours, an export that a C library asks for.
 pub fn own_address(g: &G, f: u32, fnpos: &VArr<FnPlace>, code: &dyn Fn(CodeRef) -> usize, object_at: &[u64]) -> i64 {
     let at = if f & OWN != 0 {
-        let at = object_at[g.consts[(f & !OWN) as usize].obj as usize];
+        let at = object_at[g.consts[ConstId::at(f & !OWN)].obj as usize];
         number(at).unwrap_or(at) as usize
     } else if f < g.base.fns && fnpos[f as usize].batch().is_some() {
         // Of another crate, and never made for this program.
@@ -380,7 +380,7 @@ fn is_extern(g: &G, f: u32) -> bool {
 
 impl G {
     /// The cells of this program: linking drops those that it does not need, which others may.
-    pub fn cells_here(&self) -> &std::sync::Mutex<Vec<(u32, u32)>> {
+    pub fn cells_here(&self) -> &std::sync::Mutex<Vec<(u32, ConstId)>> {
         if self.win.no == 0 {
             &self.cells
         } else {
@@ -483,14 +483,14 @@ pub fn extern_statics<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Ve
     if cells.is_empty() {
         return vec![];
     }
-    let static_of: crate::HashMap<u32, u32, Bh> = cells.iter().copied().collect();
+    let static_of: crate::HashMap<u32, ConstId, Bh> = cells.iter().copied().collect();
     let mut found: Vec<(usize, usize)> = vec![];
     let mut add = |object: u32| {
         let Some(&c) = static_of.get(&object) else { return };
         if found.iter().any(|x| x.0 == object as usize) {
             return;
         }
-        let name = g.link_name_of(&g.consts[c as usize]);
+        let name = g.link_name_of(&g.consts[c]);
         found.push((object as usize, number_in(names, name)));
     };
     for b in &o.batches {
@@ -511,7 +511,7 @@ pub fn extern_statics<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Ve
 /// The imports that a program can do without: all but the first `strong` that only statics of `G::weaks` are for.
 pub fn weak_imports(g: &G, statics: &[(usize, usize)], strong: usize) -> Vec<usize> {
     let cells = g.cells_here().lock().unwrap();
-    let is_weak = |object: usize| cells.iter().any(|x| x.0 as usize == object && g.consts[x.1 as usize].val != 0);
+    let is_weak = |object: usize| cells.iter().any(|x| x.0 as usize == object && g.consts[x.1].val != 0);
     statics
         .iter()
         .map(|x| x.1)
@@ -552,8 +552,8 @@ pub fn drop_dead_imports<C: Gen>(
             || name.ends_with('@')
             || g.target.os == "macos" && name.starts_with("_Unwind_")
     };
-    let cell_exists = |x: &(u32, u32)| {
-        let c = &g.consts[x.1 as usize];
+    let cell_exists = |x: &(u32, ConstId)| {
+        let c = &g.consts[x.1];
         exists(c.module, g.link_name_of(c))
     };
     let fn_exists = |f: &u32| {
@@ -564,7 +564,7 @@ pub fn drop_dead_imports<C: Gen>(
         return;
     }
 
-    let cells: HashMap<u32, u32, Bh> = g.cells_here().lock().unwrap().iter().copied().collect();
+    let cells: HashMap<u32, ConstId, Bh> = g.cells_here().lock().unwrap().iter().copied().collect();
     let to_extern = |f: u32| RelocTarget::Code(CodeRef::of_fn(f));
     let to_cell = |c: u32| RelocTarget::Object(c as usize);
     let mut left: HashSet<RelocTarget, Bh> = externs
@@ -608,7 +608,7 @@ pub fn drop_dead_imports<C: Gen>(
 pub fn first_reached<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace>, want: &[CodeRef]) -> Option<CodeRef> {
     let mut todo: Vec<RelocTarget> = g.roots().into_iter().map(|f| RelocTarget::Code(CodeRef::of_fn(f))).collect();
     todo.extend(
-        (g.base.consts as usize..g.consts.len())
+        g.own_consts()
             .map(|i| &g.consts[i])
             .filter(|k| k.kind != 0 && k.obj != 0)
             .map(|k| RelocTarget::Object(k.obj as usize)),
@@ -877,7 +877,7 @@ pub fn order<C: Gen>(
     }
     for s in sections(g) {
         for c in s.members {
-            w.reach(g.consts[c as usize].obj as usize);
+            w.reach(g.consts[c].obj as usize);
         }
         w.follow_objects();
     }
@@ -921,13 +921,13 @@ pub fn order<C: Gen>(
                 asked.add(g, g.link_name(&g.fns[f as usize]));
             }
             for (_, c) in g.cells_here().lock().unwrap().iter() {
-                asked.add(g, g.link_name_of(&g.consts[*c as usize]));
+                asked.add(g, g.link_name_of(&g.consts[*c]));
             }
             let (now, later) = exports.into_iter().partition(|f| asked.names.contains(g.exported_name(*f)));
             exports = later;
             for f in now {
                 if f & OWN != 0 {
-                    w.reach(g.consts[(f & !OWN) as usize].obj as usize);
+                    w.reach(g.consts[ConstId::at(f & !OWN)].obj as usize);
                     w.follow_objects();
                 } else if let Where::Instance(i) = fnpos[f as usize].get() {
                     w.add(CodeRef::of_instance(i));
@@ -1165,12 +1165,8 @@ impl Walk<'_> {
                 continue;
             }
             // Else it may be a static of a C library.
-            let c = g.ob(o).own;
-            if c != NONE
-                && g.consts[c as usize].import != 0
-                && g.consts[c as usize].val != crate::attr::AT_BOUND
-                && g.ob(o).relocs.is_empty()
-            {
+            let declared = |c: &ConstId| g.consts[*c].import != 0 && g.consts[*c].val != crate::attr::AT_BOUND;
+            if let Some(c) = g.ob(o).own.filter(|c| declared(c) && g.ob(o).relocs.is_empty()) {
                 g.cells_here().lock().unwrap().push((o as u32, c));
             }
         }
@@ -1179,13 +1175,10 @@ impl Walk<'_> {
     /// The static of this program that object `o` of the image stands for.
     fn own_static(&self, o: usize) -> Option<u32> {
         let g = self.g;
-        let c = g.ob(o).own;
-        if c == NONE {
-            return None;
-        }
-        let to = g.consts[g.meant(c | OWN)? as usize].obj;
+        let c = g.ob(o).own?;
+        let to = g.consts[g.meant_static(c)?].obj;
         if (to as usize) < self.first_own {
-            fail(g.consts[c as usize].tok, "unsupported: a static that the library declares and has");
+            fail(g.consts[c].tok, "unsupported: a static that the library declares and has");
         }
         Some(to)
     }
@@ -1211,7 +1204,7 @@ fn replace(g: &G, o: usize, bytes: Vec<u8>, relocs: Vec<(u32, u32, u32)>) {
 pub struct Section {
     name: String,
     bounds: Vec<(u32, bool)>,
-    pub members: Vec<u32>,
+    pub members: Vec<ConstId>,
 }
 
 impl Section {
@@ -1219,7 +1212,7 @@ impl Section {
     fn objects(&self, g: &G) -> Vec<usize> {
         self.members
             .iter()
-            .map(|c| g.consts[*c as usize].obj as usize)
+            .map(|c| g.consts[*c].obj as usize)
             .filter(|o| *o != 0)
             .collect()
     }
@@ -1231,7 +1224,7 @@ pub fn sections(g: &G) -> Vec<Section> {
     let firsts = g.firsts.lock().unwrap();
     let mut sections: Vec<Section> = vec![];
     for &(c, _) in firsts.iter().filter(|x| x.1 == BOUND) {
-        let k = &g.consts[c as usize];
+        let k = &g.consts[c];
         let (name, is_end) = bound(g, g.link_name_of(k)).unwrap();
         let i = sections.iter().position(|s| s.name == name).unwrap_or_else(|| {
             sections.push(Section { name, bounds: vec![], members: vec![] });
@@ -1253,7 +1246,7 @@ pub fn sections(g: &G) -> Vec<Section> {
     // As a linker has them, see `Fx::before_main`.
     for s in &mut sections {
         s.members
-            .sort_by_key(|&c| (std::cmp::Reverse(g.crate_of(g.consts[c as usize].module)), c));
+            .sort_by_key(|&c| (std::cmp::Reverse(g.crate_of(g.consts[c].module)), c));
     }
     sections
 }
@@ -1326,8 +1319,8 @@ pub fn show_all<C: Gen>(g: &G, cgs: &[C], o: &Order, fnpos: &VArr<FnPlace>, own:
         let x = g.ob(i);
         let its_code = code_of.get(&(i as u32)).map(|t| show(RelocTarget::Code(*t)));
         let refs: String = x.relocs.iter().map(|r| format!(" o{}", r.1)).chain(its_code).collect();
-        let name = if x.own != NONE {
-            g.name(g.consts[x.own as usize].name).to_string()
+        let name = if let Some(own) = x.own {
+            g.name(g.consts[own].name).to_string()
         } else {
             let shown = |b: &u8| if (32..127).contains(b) { *b as char } else { '.' };
             x.bytes.iter().take(40).map(shown).collect()
@@ -1644,7 +1637,7 @@ pub fn equal_constants(g: &G, objects: impl Iterator<Item = usize>) -> Vec<(usiz
     let mut seen = crate::HashMap::<u64, usize, Bh>::default();
     for i in objects {
         let o = g.ob(i);
-        if !o.val || o.var || o.own != NONE || o.bytes.is_empty() || o.bytes.len() > 256 {
+        if !o.val || o.var || o.own.is_some() || o.bytes.is_empty() || o.bytes.len() > 256 {
             continue;
         }
         match seen.entry(Bh::default().hash_one((&o.bytes, &o.relocs, o.align))) {
@@ -1668,7 +1661,7 @@ pub fn thread_statics(g: &G, o: &Order) -> Vec<usize> {
         .chain(o.literals.iter().copied())
         .filter(|i| {
             let o = g.ob(*i);
-            o.own != NONE && g.consts[o.own as usize].tls && !o.bytes.is_empty()
+            o.own.is_some_and(|own| g.consts[own].tls) && !o.bytes.is_empty()
         })
         .collect()
 }
