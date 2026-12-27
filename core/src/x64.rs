@@ -1232,8 +1232,8 @@ impl Emit for Cg<X64> {
                 3 => (0x7e0f, 0xd60f, F3, P16),
                 _ => (0x6e0f, 0x7e0f, P16, P16),
             };
-            c.rm(f, load, 0, s, soff + at);
-            c.rm(g, store, 0, d, doff + at);
+            c.xm(f, load, 0, s, soff + at);
+            c.xm(g, store, 0, d, doff + at);
         };
         let n = size as i32;
         if (16..=32).contains(&n) {
