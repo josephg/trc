@@ -419,19 +419,13 @@ impl<'a> Writer<'a> {
         }
     }
     /// How many closures come before closure `c` in what is around it.
-    fn number(&self, c: u32) -> usize {
-        let g = self.g;
-        let x = &g.clos[c as usize];
-        if x.nth == 0 || x.own == NOWN {
-            return 0;
+    fn number(&self, c: u32) -> u32 {
+        let x = &self.g.clos[c as usize];
+        if x.own == NOWN {
+            0
+        } else {
+            x.sibling
         }
-        // Those of one fn are close to each other.
-        let before = (0..c)
-            .rev()
-            .take(1 << 12)
-            .map(|i| &g.clos[i as usize])
-            .filter(|y| y.own == x.own && y.nth < x.nth);
-        before.take(x.nth as usize).filter(|y| y.up == x.up).count()
     }
     /// Has the last of the parameters at `gt`, which belong to a trait, the default `Self`?
     fn by_self(&self, gt: u32) -> bool {

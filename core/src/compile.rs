@@ -639,6 +639,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         instmap: Default::default(),
         gbodies: fresh(job, cap),
         wclos: Default::default(),
+        first_clos: Default::default(),
         wbodies: Default::default(),
         arena: if job.prev.is_some() {
             VArr::new(1)

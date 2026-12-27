@@ -2496,6 +2496,7 @@ impl Fx<'_> {
             up: NONE,
             asy: coro && self.coro.asy,
             nth: 0,
+            sibling: 0,
             lends: 0,
         });
         for p in &self.pclos[n0..] {
@@ -3638,13 +3639,8 @@ impl Fx<'_> {
         // move of the reference.
         if self.wide {
             let nth = self.pclos.len() as u32;
-            if let Some(x) = self
-                .g
-                .all(&self.g.clos)
-                .map(|i| &self.g.clos[i])
-                .find(|x| x.own == self.cur && x.nth == nth)
-            {
-                kind = x.kind;
+            if let Some(c) = self.g.nth_closure(self.cur, nth) {
+                kind = self.g.clos[c as usize].kind;
             }
         }
         if self.dr {
@@ -4246,7 +4242,9 @@ impl Fx<'_> {
                 continue;
             }
             if !self.wide {
+                let up = g.clos[c.id as usize].up;
                 let x = g.clos.at(c.id as usize);
+                x.sibling = l[..n].iter().filter(|c| g.clos[c.id as usize].up == up).count() as u32;
                 (x.own, x.nth) = (
                     self.cur,
                     if self.cur == NOWN {
@@ -4271,6 +4269,10 @@ impl Fx<'_> {
             x.lends = if c.lends == NONE { 0 } else { c.lends };
             (x.caps, x.ncaps, x.kind, x.params, x.ret) = (caps0, caps.len() as u32, c.kind, params, ret);
             x.real = if real == caps { caps0 } else { g.tylist.extend(&real) };
+        }
+        if !self.wide && self.cur != NOWN && g.fns[self.cur as usize].np != 0 && !l.is_empty() {
+            let of = l.iter().enumerate().map(|(n, c)| ((self.cur, n as u32), c.id));
+            g.first_clos.lock().unwrap().extend(of);
         }
         for c in &mut l {
             std::mem::swap(&mut self.b, &mut c.body);

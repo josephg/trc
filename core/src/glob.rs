@@ -496,11 +496,12 @@ pub struct Clo {
     pub params: Ty,
     pub ret: Ty,
     pub kept: Option<&'static crate::ir::Kept>,
-    pub konst: bool, // `const || ..`
-    pub up: u32,     // the closure around it, or `NONE`
-    pub asy: bool,   // the future of an `async` closure
-    pub own: u32,    // the fn it is in, `NOWN` in a second body
-    pub nth: u32,    // of the closures there
+    pub konst: bool,  // `const || ..`
+    pub up: u32,      // the closure around it, or `NONE`
+    pub asy: bool,    // the future of an `async` closure
+    pub own: u32,     // the fn it is in, `NOWN` in a second body
+    pub nth: u32,     // of the closures there
+    pub sibling: u32, // how many of those before it are in the same closure, or in none like it: a part of its name
     // of an `async` closure: does its future refer to what it holds? Of the future: that closure + 1, for which there
     // is room behind the fields (`G::room`)
     pub lends: u32,
@@ -853,6 +854,8 @@ pub struct G {
     pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<crate::waits::Slot<crate::ir::Kept>>>>>,
     /// The closures of second bodies: (fn, number there).
     pub wclos: crate::shared::One<Mutex<HashMap<(u32, u32), u32>>>,
+    /// The closures of first bodies, of those fns that may have a second one. For those of the image see `nth_closure`.
+    pub first_clos: crate::shared::One<Mutex<HashMap<(u32, u32), u32>>>,
     pub done: crate::shared::One<[crate::inline::Done; 4]>,
     pub arena: VArr<u64>,
     pub sels: VArr<Sel>,
@@ -1142,7 +1145,7 @@ crate::zeroed! {
     Func { name module self_ty sig body params nparams ret import igt gt home b0 nb nig nib np has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp forever still gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-    Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth lends }
+    Clo { tok st caps inner at real ncaps kind params ret kept konst up asy own nth sibling lends }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
