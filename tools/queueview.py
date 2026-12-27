@@ -98,9 +98,9 @@ def logged():
     started, done = {}, []
     for line in read(DIR + "/queue.log").splitlines()[-1000:]:
         part = line.split("\t")
-        if len(part) in (8, 9) and part[2].isdigit():
-            ticket, kind, start, end, code, name, folder, command, *cores = part
-            record = job(kind, folder, command, name, ticket, *cores, arrived=arrival(ticket), start=int(start), end=int(end or 0), code=code)
+        if len(part) in (8, 9, 10) and part[2].isdigit():
+            ticket, kind, start, end, code, name, folder, command, cores, cpu = (part + ["", ""])[:10]
+            record = job(kind, folder, command, name, ticket, cores, arrived=arrival(ticket), start=int(start), end=int(end or 0), code=code, cpu=int(cpu or 0))
             if end:
                 started.pop(ticket, None)
                 done.append(record)
@@ -188,7 +188,7 @@ def state():
         if running and timings and holds(timings[0]["pid"], "gate.lock"):
             why = "A benchmark holds new jobs back for a minute, in case the machine gets free."
         elif first and first["cores"] > cores - used:
-            why = f"The first in line needs {first['cores']} cores, {cores - used} of {cores} are free."
+            why = f"The first in line needs {first['cores']} cores, {cores - used} of {cores} are free. Others that fit go ahead until it has waited for 5 minutes."
         elif running and memory["MemAvailable"] < 12:
             why = "Less than 12 GB of memory are free. Nothing new starts until there are."
     disks = {d: shutil.disk_usage(d).free / 2**30 for d in ("/scratch", "/home") if os.path.isdir(d)}
@@ -239,7 +239,7 @@ function draw() {
   $("r").textContent = `Running (${s.running.length})`; $("w").textContent = `Waiting (${s.waiting.length})`; $("why").textContent = s.why
   show("running", s.running, j => ["runs " + span(s.now - j.start), waited(j)])
   show("waiting", s.waiting, j => ["waits " + span(s.now - j.arrived), ""])
-  show("done", s.done, j => [j.end ? "ran " + span(j.end - j.start) : "end not known", (j.code == "killed" ? "killed, " : j.code != "0" ? "exit code " + j.code + ", " : "") + waited(j) + (j.end ? ", ended " + new Date(j.end * 1000).toTimeString().slice(0, 5) : ""), j.code != "0"])
+  show("done", s.done, j => [j.end ? "ran " + span(j.end - j.start) : "end not known", (j.code == "killed" ? "killed, " : j.code != "0" ? "exit code " + j.code + ", " : "") + waited(j) + (j.cpu ? ", used " + (j.cpu / Math.max(1, j.end - j.start)).toFixed(1) + " cores" : "") + (j.end ? ", ended " + new Date(j.end * 1000).toTimeString().slice(0, 5) : ""), j.code != "0"])
 }
 async function tick() {
   try { s = await (await fetch("state", { signal: AbortSignal.timeout(8000) })).json(); got = performance.now(); if (!String(getSelection())) draw() }

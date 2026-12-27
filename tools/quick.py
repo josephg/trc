@@ -52,9 +52,9 @@ def git(*arguments):
 
 
 def cores_for(only):
-    """How many cores to ask for: 4 for each step, 16 for one with all programs. The build of the compiler wants some, too."""
+    """How many cores to ask for: 4 for each step, 16 at most, or all 32 for what lands. All steps with 32 use 12 of them on average, and take 200 s."""
     parts = [p for p in only.split(",") if p]
-    return min(32, max(8, sum(16 if p.startswith("linux") else 4 for p in parts))) if parts else 32
+    return 32 if os.environ.get("FIRST") else min(16, max(8, 4 * len(parts))) if parts else 16
 
 
 def send_and_run(commit, only, jobs):
