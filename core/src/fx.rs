@@ -757,6 +757,8 @@ pub struct Fx<'g> {
     binat: u32,
     // operators on a type not known yet, see `late_op`: where the last one is; the end of each, and where it is
     binops: Vec<(u32, u32)>,
+    /// The types of parameters of closures that nothing tells before the body: each was made as a variable.
+    untold: Vec<Ty>,
     pub(crate) casts: Vec<(Ty, u32, Ty)>,
     // see `late_cast`: variables, where they are and what is cast (or `NONE`); what they turned out to be there
     castv: Vec<(u32, Ty)>,
@@ -1172,6 +1174,7 @@ impl<'g> Fx<'g> {
             asked: Default::default(),
             binat: 0,
             binops: vec![],
+            untold: vec![],
             casts: vec![],
             castv: vec![],
             fatv: vec![],
@@ -1870,6 +1873,7 @@ impl<'g> Fx<'g> {
         self.unlike.clear();
         self.trans.clear();
         self.binops.clear();
+        self.untold.clear();
         self.pn.clear();
         self.chk.clear();
         self.iconsts.clear();
@@ -10774,7 +10778,9 @@ impl<'g> Fx<'g> {
     fn arith(&mut self, tk: u32, l: E, r: E, t0: u32) -> E {
         let o = (tk - k::STAR) as u8;
         self.hzv(l.v(), t0);
-        if l.ty().is_local() && self.is_var(l.ty()) {
+        if l.ty().is_local() && self.is_var(l.ty())
+            || self.is_untold(r.ty()) && self.is_number(l.ty()) && !self.wide(l.ty())
+        {
             return self.open_op(o, l, r);
         }
         if o == op::SHL || o == op::SHR {
@@ -12397,6 +12403,9 @@ impl<'g> Fx<'g> {
                         self.guess = true;
                     }
                     let r = self.rv(r);
+                    if !self.castv.is_empty() {
+                        self.told_op(at | RIGHT, r.ty());
+                    }
                     if DR && own {
                         self.land(m0);
                     }

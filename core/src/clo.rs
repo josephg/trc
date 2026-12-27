@@ -1021,6 +1021,25 @@ impl Fx<'_> {
         self.casts.push((x, at, Ty::NONE));
         self.unify(r, out)
     }
+    /// The same for the right operand of a number.
+    #[cold]
+    fn late_right(&mut self, o: u8, x: Ty, y: Ty, out: Ty, tk: u32) -> bool {
+        let traits = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
+        let Some(&(_, at)) = self.binops.iter().rev().find(|b| b.0 == tk) else {
+            return false;
+        };
+        let Some(tr) = traits.get(o as usize).and_then(|t| self.lang_trait(*t)) else {
+            return false;
+        };
+        let args = self.tuple(&[x, y]);
+        self.fuel = FUEL;
+        if !self.may(tr.into(), args, 0) {
+            return false;
+        }
+        let r = self.item_ty(Bound { tr: tr.into(), args }, s::OUTPUT, tk);
+        self.casts.push((y, at | RIGHT, Ty::NONE));
+        self.unify(r, out)
+    }
     /// The left operand of the operator at `at`, if an earlier reading of the body has found its type.
     #[cold]
     pub(super) fn told_op(&mut self, at: u32, t: Ty) {
@@ -1038,7 +1057,16 @@ impl Fx<'_> {
     pub(super) fn compares_late(&mut self, o: u8, l: Ty, r: Ty) -> bool {
         self.on() && self.is_var(r) && self.is_number(l) && self.others_compare(o, l) && !self.learn(r)
     }
-    fn is_number(&self, t: Ty) -> bool {
+    /// Is it the type of a parameter of a closure, `|x|`, that nothing has told so far? A number may be added to a `T`
+    /// or a `&T`: as in rustc it says nothing of that then.
+    #[inline]
+    pub(super) fn is_untold(&self, t: Ty) -> bool {
+        !self.untold.is_empty() && self.is_var(t) && {
+            let t = self.sh(t);
+            self.on() && self.untold.iter().any(|v| self.sh(*v) == t)
+        }
+    }
+    pub(super) fn is_number(&self, t: Ty) -> bool {
         let t = self.sh(t);
         is_int(t) || is_float(t) || self.open_number(t)
     }
@@ -1084,6 +1112,16 @@ impl Fx<'_> {
                     self.casts.push((y, at | RIGHT, Ty::NONE));
                     return true;
                 }
+            }
+        }
+        // One of 128 bits is in two registers, which an open type is not.
+        if o < op::EQ && self.is_number(x) && !self.wide(x) {
+            if self.is_untold(y) {
+                return false;
+            }
+            // `9 - y` where `y` turns out to be a `&i32`: the body is read once more.
+            if self.on() && !self.is_var(y) && !self.prim(y) && self.late_right(o, x, y, l[2], tk) {
+                return true;
             }
         }
         if x.is_local()
@@ -1986,7 +2024,11 @@ impl Fx<'_> {
                             }
                             e
                         }
-                        None => self.newvar(false),
+                        None => {
+                            let v = self.newvar(false);
+                            self.untold.push(v);
+                            v
+                        }
                     }
                 };
                 if self.unsized_(t) {
