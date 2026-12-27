@@ -457,6 +457,8 @@ pub struct Cg<I> {
     pub stats: Stats,
     pub fl: Vec<(Ref, i32, u8)>, // flattened arguments of a generic call: operand, or address + offset with a load kind
 
+    /// See `features::isa`.
+    pub isa_bits: u32,
     /// See `pre::quiet`.
     quiet: bool,
     pub insts: crate::neon::Rows,
@@ -534,6 +536,7 @@ where
             stats: Stats::default(),
             fl: vec![],
             icache: vec![(0, 0, CodeRef::NONE); 1024],
+            isa_bits: 0,
             quiet: false,
             busy: 0,
             depth: 0,
@@ -1464,6 +1467,7 @@ where
         mem
     }
     pub fn go(&mut self, g: &G, b: &Ir, is_main: bool) {
+        self.isa_bits = g.isa;
         self.uses.clear();
         self.uses.extend(b.insts.iter().map(|i| i.uses));
         let mem = self.homes(g, b);

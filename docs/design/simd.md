@@ -44,7 +44,7 @@ LLVM's names have no bodies in Rust but where an operand is a constant of the in
 ## `#[target_feature]`
 - Names must be known for the target (E0658 for unstable ones). `+` what a feature implies (`avx2`: `avx`, `sse4.2`, ..).
 - A safe fn with features may be called without `unsafe` from fns that have at least the same (E0133 otherwise), also from closures in these; it is no `Fn` and turns into an `unsafe fn` pointer only. Not on `main`, nor on methods of safe traits.
-- `-C target-feature=+x,-y` and `target-cpu` set what `cfg(target_feature)` says. The code we make does not depend on them: a `VEC` may be of any extension, as its fn says who may call it.
+- `-C target-feature=+x,-y` and `target-cpu` set what `cfg(target_feature)` says, and which instructions ordinary code may have (`features::isa`, tests/cpus.py). A `VEC` may be of any extension, as its fn says who may call it.
 - `is_aarch64_feature_detected!` and `is_x86_feature_detected!` are macros of `std_detect` and come with the real std: `sysctlbyname`, `getauxval`, or `cpuid`, which is `asm!`.
 
 ## Cost for programs without

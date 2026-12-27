@@ -37,3 +37,4 @@ quick crash python3 tests/crash.py {cc}
 quick steps-of-check python3 tools/check.py --list
 quick format python3 tools/format.py --check
 quick foreign-reach python3 tests/foreign_reach.py {cc}
+quick cpus python3 tests/cpus.py {cc}
