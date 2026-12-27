@@ -1184,9 +1184,17 @@ where
                 (PM_REG, _) => self.set_local(l, v),
                 (PM_LO, Home::Memory(m)) => self.store(k, v, m),
                 (PM_HI, Home::Memory(m)) => self.store(KPTR, v, behind(m, 8)),
-                (_, Home::Memory(m)) => {
-                    let n = g.layout(res(g, b.ltres, b.locals[l].ty)).size;
-                    self.copy(m, there(v), n);
+                // What comes by its address is ours: whoever calls has made a copy, if somebody still needs it.
+                (_, Home::Memory(_)) => {
+                    self.homes[l] = Home::Memory(there(v));
+                    if let Some(k) = self.seen.iter().position(|x| x.0 == l) {
+                        // For a panic it is enough to know where it lies.
+                        let slot = self.seen[k].1;
+                        self.seen[k].2 = NONE;
+                        self.to.f.slots[slot] = o::SlotData { bytes: 8, align: 8 };
+                        let place = self.pure(Pure::SlotAddress(slot, 0));
+                        self.step(Effect::Store(there(place), v));
+                    }
                 }
                 _ => return Err(NotYet("a parameter that is not in memory")),
             }

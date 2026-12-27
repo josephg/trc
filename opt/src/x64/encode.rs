@@ -69,6 +69,7 @@ pub fn encode(f: &Func, code: &Code, a: &Allocation) -> Output {
 /// A jump at the end of a block: with a condition, or without.
 type Jump = (Option<Condition>, Goal);
 /// A block, with places counted from its beginning.
+#[derive(Clone)]
 struct Part {
     bytes: Vec<u8>,
     relocations: Vec<Relocation>,
@@ -77,21 +78,95 @@ struct Part {
     /// It ends with a jump by a table of these, whose distance belongs at that place.
     table: Option<(usize, Vec<Goal>)>,
 }
-/// Jumps go at once where they end up, and none goes to what comes next anyway.
-fn straighten(parts: &mut [Part]) {
+/// Where each jump ends up that leads to blocks that only jump on.
+fn ends(parts: &[Part]) -> Vec<Goal> {
     let only_jumps = |p: &Part| match p.jumps[..] {
         [(None, to)] if p.bytes.is_empty() => Some(to),
         _ => None,
     };
-    let to: Vec<Goal> = (0..parts.len())
-        .map(|mut n| {
-            // One that jumps to itself does so for ever, and stays.
-            for _ in 0..parts.len() {
-                n = only_jumps(&parts[n]).unwrap_or(n);
+    let end = |mut n| {
+        // One that jumps to itself does so for ever, and stays.
+        for _ in 0..parts.len() {
+            match only_jumps(&parts[n]) {
+                Some(to) if to != n => n = to,
+                _ => break,
             }
-            n
-        })
-        .collect();
+        }
+        n
+    };
+    (0..parts.len()).map(end).collect()
+}
+/// Many ways that lead to the same jump by a table, as in the loop of an interpreter, get one of their own each: what comes next depends
+/// on where one comes from, and the processor foresees that better if the jumps lie apart.
+fn repeat_choices(parts: &mut Vec<Part>) {
+    /// From so many ways on, up to so many, and of so many bytes at most.
+    const WAYS: std::ops::RangeInclusive<usize> = 3..=32;
+    const BYTES: usize = 140;
+    const LONG: usize = 64;
+    const STEPS: usize = 6;
+    let to = ends(parts);
+    let is_plain = |n: usize| parts[n].notes.is_empty();
+    // What is to be there several times: the block that ends with the table, or one that asks something and then goes there, and those
+    // behind it.
+    let mut chains: Vec<Vec<usize>> = vec![];
+    for a in (0..parts.len()).filter(|n| to[*n] == *n) {
+        let Some((None, t)) = parts[a].jumps.last() else {
+            continue;
+        };
+        if parts[*t].table.is_none() || !is_plain(a) || a == *t {
+            continue;
+        }
+        chains.push(vec![a, *t]);
+    }
+    // And those before, one by one: what only moves something, or asks whether it goes on.
+    let mut done = 0;
+    while let Some(c) = chains.get(done).filter(|_| chains.len() < LONG).cloned() {
+        done += 1;
+        let leads = |l: &usize| {
+            to[*l] == *l && !c.contains(l) && is_plain(*l) && parts[*l].jumps.iter().any(|j| to[j.1] == c[0])
+        };
+        if c.len() < STEPS {
+            chains.extend((0..parts.len()).filter(leads).map(|l| [&[l][..], &c].concat()));
+        }
+    }
+    chains.retain(|c| c.iter().map(|n| parts[*n].bytes.len()).sum::<usize>() <= BYTES);
+    let mut wanted: Vec<Option<&Vec<usize>>> = vec![None; parts.len()];
+    for c in &chains {
+        let comes = |x: &usize| {
+            !c.contains(x) && to[*x] == *x && matches!(parts[*x].jumps.last(), Some((None, g)) if to[*g] == c[0])
+        };
+        let from: Vec<usize> = (0..parts.len()).filter(comes).collect();
+        if WAYS.contains(&from.len()) {
+            from.into_iter().for_each(|x| wanted[x] = Some(c));
+        }
+    }
+    if wanted.iter().all(|w| w.is_none()) {
+        return;
+    }
+    // Copies lie right behind who comes there; so all numbers change.
+    let mut number = vec![];
+    let mut next = 0;
+    for w in &wanted {
+        number.push(next);
+        next += 1 + w.map_or(0, |c| c.len());
+    }
+    let mut all: Vec<Part> = vec![];
+    for (x, w) in wanted.iter().enumerate() {
+        for (k, n) in std::iter::once(&x).chain(w.iter().copied().flatten()).enumerate() {
+            let mut p = parts[*n].clone();
+            // Where this copy goes on is the next one, which comes right behind it.
+            let next = w.and_then(|c| c.get(k)).map(|next| (*next, all.len() + 1));
+            let goes = |g: usize| next.filter(|x| to[g] == x.0).map_or(number[g], |x| x.1);
+            p.jumps.iter_mut().for_each(|j| j.1 = goes(j.1));
+            p.table.iter_mut().flat_map(|t| &mut t.1).for_each(|g| *g = number[*g]);
+            all.push(p);
+        }
+    }
+    *parts = all;
+}
+/// Jumps go at once where they end up, and none goes to what comes next anyway.
+fn straighten(parts: &mut [Part]) {
+    let to = ends(parts);
     // Nobody comes to those any more, but for the entry.
     let is_left: Vec<bool> = (0..parts.len()).map(|n| n == 0 || to[n] == n).collect();
     for n in 0..parts.len() {
@@ -122,6 +197,7 @@ fn straighten(parts: &mut [Part]) {
 }
 /// Puts the blocks behind each other, each jump as short as it can be.
 fn join(mut parts: Vec<Part>) -> Output {
+    repeat_choices(&mut parts);
     straighten(&mut parts);
     let mut long: Vec<Vec<bool>> = parts.iter().map(|p| vec![false; p.jumps.len()]).collect();
     let size = |j: &Jump, long: bool| match (long, j.0) {
@@ -270,6 +346,7 @@ impl<'a> Encoder<'a> {
         let mut skip = false;
         for i in b.from..b.to {
             if std::mem::take(&mut skip) {
+                self.moves(self.a.behind.get(&i).map_or(&[], |l| l));
                 continue;
             }
             let a = self.a;
@@ -287,6 +364,7 @@ impl<'a> Encoder<'a> {
             }
             self.instruction(i);
             self.moves(a.out_of.get(&i).map_or(&[], |l| l));
+            self.moves(a.behind.get(&i).map_or(&[], |l| l));
         }
     }
     /// If `i` is a copy to which the next one adds something, both in one.
@@ -301,7 +379,9 @@ impl<'a> Encoder<'a> {
         let (Where::Register(d), Where::Register(a)) = (self.place(i, 0), self.place(i, 1)) else {
             return false;
         };
-        let is_between = self.a.before.contains_key(&(i + 1)) || self.a.into.contains_key(&(i + 1));
+        let is_between = self.a.behind.contains_key(&i)
+            || self.a.before.contains_key(&(i + 1))
+            || self.a.into.contains_key(&(i + 1));
         if to != sum || d == a || is_float(d) || is_between || self.place(i + 1, 0) != Where::Register(d) {
             return false;
         }

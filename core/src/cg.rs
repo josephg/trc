@@ -521,6 +521,8 @@ pub struct Cg<I> {
     pub any: bool,
     /// See `Gen::named`.
     pub me: CodeRef,
+    /// Of a body that `max` has made: locals in memory that are not in the frame, but at the address that is in their place there.
+    elsewhere: Vec<usize>,
     /// See `pre::quiet`.
     quiet: bool,
     pub insts: crate::neon::Rows,
@@ -605,6 +607,7 @@ where
             isa_bits: 0,
             any: false,
             me: CodeRef::NONE,
+            elsewhere: vec![],
             quiet: false,
             busy: 0,
             depth: 0,
@@ -2663,7 +2666,7 @@ where
         b: &Ir,
         at: u32,
         word: u32,
-        homes: impl Iterator<Item = (usize, u32)>,
+        homes: impl Iterator<Item = (usize, u32, bool)>,
         calls: impl Iterator<Item = (u32, &'a crate::max::Noted, Option<i32>)>,
     ) {
         self.unw.note(at, word);
@@ -2672,8 +2675,10 @@ where
         }
         self.home.clear();
         self.home.resize(b.locals.len(), i32::MAX);
-        for (l, place) in homes {
+        self.elsewhere.clear();
+        for (l, place, is_address) in homes {
             self.home[l] = !(place as i32);
+            self.elsewhere.extend(is_address.then_some(l));
         }
         (self.rows, self.steps) = (vec![], vec![]);
         self.nodes.clear();
@@ -2705,6 +2710,7 @@ where
         if word != NONE && !self.rows.is_empty() {
             self.wrote(g, b.stop, at);
         }
+        self.elsewhere.clear();
     }
     /// From here on node or step `d` is due.
     pub fn row(&mut self, d: u32) {
@@ -2799,6 +2805,7 @@ where
     /// Where `p + off` is while something is being called, see `Fx::findable`.
     fn held(&self, b: &Ir, p: Ref, off: i32) -> Seat {
         let l = match rk(p) {
+            ADDR if self.elsewhere.contains(&ri(p)) => return Seat { r: NONE, off: vec![!self.home[ri(p)], off] },
             ADDR => return Seat { r: NONE, off: vec![!self.home[ri(p)] + off] },
             LOC => ri(p),
             TMP => cross(b, ri(p)),

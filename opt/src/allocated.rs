@@ -93,6 +93,21 @@ fn block(m: &impl Machine, a: &Allocation, n: usize, s: &mut State, wrong: &mut 
         for r in m.lost(i).iter().chain(m.lost_early(i)) {
             s.remove(&Place::Register(*r));
         }
+        if let Some((from, to)) = m.moves(i) {
+            // Wherever the one is, the other is now, too.
+            for l in s.values_mut() {
+                l.remove(&to);
+                if l.contains(&from) {
+                    l.insert(to);
+                }
+            }
+            if a.places[&(i, 0)] != a.places[&(i, 1)] {
+                s.insert(place(a.places[&(i, 0)]), BTreeSet::from([from, to]));
+            }
+            moved(s, a.out_of.get(&i));
+            moved(s, a.behind.get(&i));
+            continue;
+        }
         for (k, o) in l.iter().enumerate().filter(|x| x.1.role != Role::Read) {
             s.values_mut().for_each(|l| {
                 l.remove(&o.value);
@@ -100,5 +115,6 @@ fn block(m: &impl Machine, a: &Allocation, n: usize, s: &mut State, wrong: &mut 
             s.insert(place(a.places[&(i, k)]), BTreeSet::from([o.value]));
         }
         moved(s, a.out_of.get(&i));
+        moved(s, a.behind.get(&i));
     }
 }

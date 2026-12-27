@@ -101,7 +101,7 @@ pub struct Named {
     /// `Reloc::target`.
     pub symbols: Vec<u32>,
     pub notes: Vec<Noted>,
-    /// Locals that a panic may ask for, with their places.
+    /// Locals that a panic may ask for, with their places: at that offset in the slot, or if this is `NONE`, the slot has the address.
     pub seen: Vec<(usize, Slot, u32)>,
 }
 /// What there is to say about a call.
@@ -155,11 +155,8 @@ where
         let saved = n.piece.and_then(|p| p.at).map(|s| o.slots[s] as i32);
         (at + *place as u32, n, saved)
     });
-    let homes = named
-        .seen
-        .iter()
-        .filter(|x| x.0 != usize::MAX)
-        .map(|(l, s, at)| (*l, o.slots[*s] + at));
+    let homes = named.seen.iter().filter(|x| x.0 != usize::MAX);
+    let homes = homes.map(|(l, s, at)| (*l, o.slots[*s] + if *at == NONE { 0 } else { *at }, *at == NONE));
     // Which of rbx, rbp, r12 to r15 it has pushed, in that order, and how much lies below them.
     let pushed = o.kept.iter().map(|r| match r.0 {
         3 => 1,
