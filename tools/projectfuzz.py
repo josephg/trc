@@ -26,6 +26,7 @@ from pathlib import Path
 import rustversion  # rustc of the version that we follow
 
 THREADS = "-j8"
+SHARED = "dylib" if sys.platform == "darwin" else "so"
 SECONDS = 120  # for one build in one process; a run of a program has 10
 
 # What all others need: a record of what was dropped and when, and whether a panic may happen.
@@ -45,6 +46,23 @@ unsafe impl std::alloc::GlobalAlloc for Counts {
 }
 unsafe extern "C" { fn who_am_i() -> u64; }
 pub fn who() -> u64 { unsafe { who_am_i() } }
+"""
+
+# Macros that are programs themselves: one of each kind. What they make depends on the number of tokens, which all compilers count in the same way.
+MACROS = """
+extern crate proc_macro;
+use proc_macro::{TokenStream, TokenTree};
+static USED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[proc_macro] pub fn count(x: TokenStream) -> TokenStream { USED.fetch_add(1, std::sync::atomic::Ordering::SeqCst); format!("({}u64 + CONSTANT)", x.into_iter().count()).parse().unwrap() }
+#[proc_macro_derive(Tokens, attributes(tokens))] pub fn tokens(x: TokenStream) -> TokenStream {
+    let all: Vec<TokenTree> = x.into_iter().collect();
+    let at = all.iter().position(|t| t.to_string() == "struct").unwrap();
+    format!("impl {} {{ pub fn tokens(&self) -> u64 {{ {} }} }}", all[at + 1], all.len()).parse().unwrap()
+}
+#[proc_macro_attribute] pub fn beside(name: TokenStream, item: TokenStream) -> TokenStream {
+    let made: TokenStream = format!("pub fn {name}(x: u64) -> u64 {{ x.rotate_left(CONSTANT % 60) }}").parse().unwrap();
+    item.into_iter().chain(made).collect()
+}
 """
 
 
@@ -181,6 +199,15 @@ def options(l, inner):
 pub mod other {{ #[inline(always)] pub fn first() -> char {{ module_path!().chars().next().unwrap_or(' ') }} }}"""
 
 
+def derived(l, inner):
+    return f"""#[derive(mac::Tokens, Clone, Debug)] pub struct Counted {{ #[tokens] pub a: u64, pub b: [u8; {l.constant % 5}] }}
+#[mac::beside(beside_{l.constant % 7})] pub fn derived(x: u64) -> u64 {{
+    let c = Counted {{ a: x, b: Default::default() }};
+    let y = c.clone().a ^ c.tokens().wrapping_mul(mac::count!(a b [c d] {l.constant})) ^ beside_{l.constant % 7}(x);
+    y{summed(inner('y'))}
+}}"""
+
+
 SMALL = ("u8", "u16", "u32")
 PARTS = {
     "plain": (plain, lambda c, p, a: c.choice([f"{p}::plain({a})", f"[1, {a}].map({p}::plain)[1]", f"{p}::K"])),
@@ -194,6 +221,7 @@ PARTS = {
     "files": (files, lambda c, p, a: f"{p}::read::<{c.choice(SMALL)}>({a})"),
     "script": (script, lambda c, p, a: f"{p}::built({a})"),
     "foreign": (foreign, lambda c, p, a: f"{p}::foreign({a})"),
+    "derived": (derived, lambda c, p, a: c.choice([f"{p}::derived({a})", f"{p}::Counted {{ a: {a}, b: Default::default() }}.tokens()"])),
     "options": (options, lambda c, p, a: c.choice([f"{p}::options({a})", f"{p}::other::first() as u64"])),
 }
 
@@ -216,6 +244,11 @@ class Project:
         base = Library(0, "base", 1, "2021", [], [], [], 0)
         self.files["src/base.rs"] = BASE
         self.numbers = {base: self.library(base, [])}
+        self.macros = Library(-1, "mac", 1, "2021", [], [], [], chance.randrange(1, 999))
+        if "derived" not in without:
+            self.files["src/mac.rs"] = MACROS.replace("CONSTANT", str(self.macros.constant))
+            words = self.words("mac", "mac", "2021", "proc-macro", [])
+            self.numbers[self.macros] = self.add(Call("P", "mac", [], [*words, "--extern", "proc_macro"]))
         parts = [p for p in PARTS if p not in without]
         libraries = [base]
         for i in range(1, chance.choice([3, 5, 8, 12, 20, 30]) + 1):
@@ -270,7 +303,7 @@ class Project:
         ending = "rmeta" if kind == "lib" else "rlib"
         words = ["--crate-name", name, f"--edition={edition}", f"@TOP@/src/{id}.rs", "--crate-type", kind, "--out-dir", "@OUT@", "--emit=metadata,link" if kind == "lib" else "--emit=link"]
         words += ["-C", f"metadata={id}", "-C", f"extra-filename=-{id}", "--cap-lints", "allow", "-L", "dependency=@OUT@", "-L", "native=@TOP@/c"]
-        return words + [w for alias, l in needs for w in ("--extern", f"{alias}=@OUT@/lib{l.name}-{l.id if l.number else 'base'}.{ending}")]
+        return words + [w for alias, l in needs for w in ("--extern", f"{alias}=@OUT@/lib{l.name}-{l.id if l.number > 0 else l.name}.{ending if l.number >= 0 else SHARED}")]
 
     def all_below(self, needs):
         found = set()
@@ -284,6 +317,8 @@ class Project:
 
     def library(self, l, extra):
         base = [] if l.number == 0 else [("base", next(iter(self.numbers)))]
+        if "derived" in l.parts:
+            base.append(("mac", self.macros))
         l.needs = base + l.needs
         id = l.id if l.number else "base"
         environment = {"OUT_DIR": f"@OUT@/out_{l.id}"} if extra else {}
@@ -329,7 +364,7 @@ class Project:
         self.add(Call("P", name, lib.needs, [*words, "--test"], lib.environment))
 
     def programs(self):
-        return [c.name for c in self.calls if c.kind == "P" and not c.name.startswith("build_")]
+        return [c.name for c in self.calls if c.kind == "P" and c.name != "mac" and not c.name.startswith("build_")]
 
     def copy(self):
         other = Project.__new__(Project)
