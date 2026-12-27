@@ -369,6 +369,8 @@ pub struct Known {
     pub(super) alias_trees: HashMap<u32, Option<Rc<lay::AliasTree>>>,
     /// The reader takes what impls say from trees, and what that is.
     pub(super) by_trees: bool,
+    /// What the other reading knows, while both run: see `Fx::by_trees`.
+    pub(super) others: Option<Box<Known>>,
     pub(super) laid: HashMap<u32, Option<Rc<Needs>>>,
     pub(super) header_trees: HashMap<usize, Option<Rc<lay::HeaderTrees>>>,
     /// What stands for a parameter of an ADT that is left out.

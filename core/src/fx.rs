@@ -3080,6 +3080,7 @@ impl<'g> Fx<'g> {
                     }
                     self.p += 1;
                 }
+                k::KW if self.t() == kw(s::USE) && self.trees.alone => self.p = self.g.skip_angles(self.p + 1),
                 k::KW if self.t() == kw(s::USE) => self.use_list(),
                 k::IDENT | k::KW | k::NTO | k::PATH if self.t() != kw(s::WHERE) => {
                     let tk = self.p;

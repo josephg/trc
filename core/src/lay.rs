@@ -398,8 +398,8 @@ impl Fx<'_> {
         let mut nodes = l.first()?.nodes.to_vec();
         let mut left_out = 0;
         for x in &mut nodes {
-            if *x == Node::Life(Life::LeftOut) {
-                *x = Node::Life(Life::Header(left_out));
+            if let Node::Life(life @ Life::LeftOut) | Node::Lasts(life @ Life::LeftOut) = x {
+                *life = Life::Header(left_out);
                 left_out += 1;
             }
         }
@@ -1027,7 +1027,10 @@ impl Fx<'_> {
             let mut p = Pat::default();
             let future = g.tys[(fun.ret & BASE) as usize];
             let gives = match future {
-                Tk::Proj(it, a) => g.item_types(it).next().map(|x| self.type_of_hidden(x.1, a)),
+                Tk::Proj(it, a) => {
+                    let args = g.hidden_args(it, a);
+                    g.item_types(it).next().map(|x| self.nz_or(g.subst(x.1, &args)))
+                }
                 _ => None,
             };
             if let Some(tree) = &trees.ret {
@@ -1048,10 +1051,13 @@ impl Fx<'_> {
             Life::Named(name) => Some((name, r.is)),
             _ => None,
         });
-        let left_out = w
-            .result
-            .flatten()
-            .map(|x| if x == STATIC { Input::Static } else { Input::Own(x - 1) });
+        let left_out = w.result.flatten().filter(|_| trees.ret.is_some()).map(|x| {
+            if x == STATIC {
+                Input::Static
+            } else {
+                Input::Own(x - 1)
+            }
+        });
         let mut me = None;
         if let Some((header, lifes)) = w.this.clone() {
             let mut p = Pat::default();
@@ -1115,14 +1121,6 @@ impl Fx<'_> {
         let mine = if fun.gt != 0 { fun.gt } else { own_list(g, fun.sig) };
         let wh = g.find_where(fun.sig + g.tok(fun.sig).payload() + 1);
         Ok(self.finish_sig(fun, r, mine & !GC, wh))
-    }
-    /// The type `t` in the bounds of an `impl Trait` whose arguments are `a`.
-    fn type_of_hidden(&self, t: Ty, a: Ty) -> Ty {
-        let g = self.g;
-        if a == t::UNIT || !g.hasp(t) {
-            return t;
-        }
-        g.subst(t, g.tuple_of(a))
     }
     /// What the bounds of each `impl Trait` in the result say of lifetimes.
     fn lay_hides(&mut self, l: &[Hidden], scope: &Scope, w: &mut Laying) -> Result<Option<Hides>, Gap> {
@@ -1310,6 +1308,11 @@ impl Fx<'_> {
                 }
                 Demand::Is(is) => {
                     let (ask, of) = self.lay_is(is, scope, w)?;
+                    if self.trait_lives(is.tr, 0) == 1 && is.whose.names.is_empty() && !item_of(self.g, is.whose.ty) {
+                        let (p, _) = self.lay_whose(&is.whose, scope, w)?;
+                        let own = regions_in(&p).into_iter().filter(|x| *x != STATIC && *x < BOUND);
+                        r.outlives.extend(own.map(|x| (x, STATIC)));
+                    }
                     r.asks.extend(ask);
                     r.of.extend(of);
                 }
@@ -1438,9 +1441,16 @@ impl Fx<'_> {
     }
     /// `read_in`, where what is known of impls comes from trees.
     fn by_trees<R>(&mut self, m: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        let was = std::mem::replace(&mut self.tl.known.by_trees, true);
+        if self.tl.known.by_trees {
+            return self.read_in(m, f);
+        }
+        // What one reading has kept is of no use to the other: the numbers of the lifetimes may differ.
+        let mut own = self.tl.known.others.take().unwrap_or_default();
+        own.by_trees = true;
+        let olds = std::mem::replace(&mut self.tl.known, *own);
         let r = self.read_in(m, f);
-        self.tl.known.by_trees = was;
+        let own = std::mem::replace(&mut self.tl.known, olds);
+        self.tl.known.others = Some(Box::new(own));
         r
     }
     /// `known_needs` from trees.
@@ -1611,7 +1621,8 @@ impl Fx<'_> {
                 .map(|h| (h.all, h.uses, set(&h.may, same), set(&h.outlives, same), set(&h.items, same)))
         };
         let late = |x: &Sig, same: &Same| {
-            let l: Vec<u32> = (0..x.n).filter(|i| x.late[*i as usize]).collect();
+            let there = regions_of_sig(x);
+            let l: Vec<u32> = there.into_iter().filter(|i| x.late.get(*i as usize) == Some(&true)).collect();
             set(&l, same)
         };
         let left_out = |x: &Option<Input>, same: &Same| match x {
@@ -1626,7 +1637,9 @@ impl Fx<'_> {
                 eprintln!("BOTH {what} differs: {name}: old {a} new {b}");
             }
         };
-        tell("header", format!("{}", old.of_impl.is_some()), format!("{}", header && old.of_impl.is_some()));
+        if !header {
+            eprintln!("BOTH header differs: {name}: old {:?} new {:?}", old.of_impl, new.of_impl);
+        }
         tell("hides", format!("{:?}", hides(&old.hides, &nobody)), format!("{:?}", hides(&new.hides, &same)));
         tell("late", format!("{:?}", late(old, &nobody)), format!("{:?}", late(&new, &same)));
         tell(
@@ -1642,6 +1655,19 @@ impl Fx<'_> {
         };
         tell("lasting", format!("{:?}", lasting(old, &nobody)), format!("{:?}", lasting(&new, &same)));
     }
+}
+/// The lifetimes in the types of a signature.
+fn regions_of_sig(x: &Sig) -> Vec<u32> {
+    let mut l: Vec<u32> = x
+        .params
+        .iter()
+        .chain([&x.ret])
+        .flat_map(regions_in)
+        .filter(|x| *x < BOUND)
+        .collect();
+    l.sort();
+    l.dedup();
+    l
 }
 /// The numbers of one reading may be others than those of the other one, but one for one.
 #[derive(Default)]
