@@ -302,65 +302,6 @@ impl Fx<'_> {
         self.tl.known.sig_trees.insert(f, r.clone());
         r
     }
-    /// Does fn `f` of an impl say of lifetimes what the fn `tf` of the trait does, word for word but for the names?
-    /// Then it fits. Their types have been compared.
-    pub(super) fn says_the_same(&mut self, f: FnId, tf: FnId) -> bool {
-        let g = self.g;
-        let (mine, theirs) = (&g.fns[f], &g.fns[tf]);
-        let (Some(im), Some(tr)) = (mine.home.as_impl(), theirs.of_trait()) else {
-            return false;
-        };
-        let (Some(a), Some(b)) = (self.sig_trees(f), self.sig_trees(tf)) else {
-            return false;
-        };
-        let Some(header) = self.header_trees(mine.imp as usize - 1) else {
-            return false;
-        };
-        if mine.asyn || theirs.asyn || !a.hidden.is_empty() || !b.hidden.is_empty() || a.params.len() != b.params.len()
-        {
-            return false;
-        }
-        let names = |f: &Func| {
-            let list = if f.gt != 0 { f.gt & !GC } else { own_list(g, f.sig) };
-            if list == 0 {
-                vec![]
-            } else {
-                own_lifes(g, list)
-            }
-        };
-        let (my_names, their_names) = (names(mine), names(theirs));
-        let of_trait = if g.traits[tr].lt == 0 {
-            vec![]
-        } else {
-            own_lifes(g, g.traits[tr].lt)
-        };
-        let given = header.of_trait.as_ref().map_or(vec![], |t| t.parts().0);
-        if my_names.len() != their_names.len() || of_trait.len() != given.len() {
-            return false;
-        }
-        let count = g.traits[tr].np as u32 - 1;
-        let mine_own = OwnTrait { tr, lifes: given.clone(), types: count };
-        let theirs_own = OwnTrait { tr, lifes: of_trait.iter().map(|n| Life::Named(*n)).collect(), types: count };
-        let lifes = of_trait.into_iter().zip(given);
-        let lifes = lifes
-            .chain(their_names.into_iter().zip(my_names.into_iter().map(Life::Named)))
-            .collect();
-        let mut types = g.trargs(tr, &g.timpls[im].args).to_vec();
-        types.extend((mine.nig..mine.np).map(|i| Ty::param(i as u32)));
-        let x = Renamed { lifes, types, mine: mine_own, theirs: theirs_own };
-        let list = |f: &Func| g.list(f.params);
-        // A type in which no lifetime can stand says nothing, however it is written.
-        let bare = |t: Ty| self.life_slots(t) == 0 && !g.hasj(t);
-        let mut params = a.params.iter().zip(&b.params).zip(list(mine));
-        let ret = match (&a.ret, &b.ret) {
-            _ if bare(mine.ret) => true,
-            (Some(a), Some(b)) => x.tree(g, a, b),
-            (a, b) => a.is_none() && b.is_none(),
-        };
-        ret && params.all(|((a, b), t)| bare(*t) || x.tree(g, a, b))
-            // It may ask for less.
-            && a.demands.iter().all(|a| b.demands.iter().any(|b| x.demand(g, a, b)))
-    }
     fn read_sig_trees(&mut self, f: FnId) -> Option<SigTrees> {
         let g = self.g;
         let (mut demands, mut of_trait, mut hidden) = (vec![], vec![], vec![]);
@@ -904,7 +845,7 @@ impl Fx<'_> {
         let adt = self.adt_of(t).filter(|_| mods(t) == 0);
         for (i, part) in parts.iter().enumerate() {
             if let Some(tree) = types.get(i) {
-                let object = match adt.filter(|_| self.object_of(*part).is_some()) {
+                let object = match adt.filter(|_| self.is_object(*part)) {
                     Some(a) => self.object_of_part(g.adts[a].ty.def(), i as u32, own, w.unsaid),
                     None => within,
                 };
@@ -1004,9 +945,10 @@ impl Fx<'_> {
         }
         // What the trait is given, and then its associated types by their numbers.
         let one = o.parts.first().copied().unwrap_or(t::UNIT);
-        let mut parts = g.tuple_of(one).to_vec();
-        let items = match g.kind(t) {
-            Tk::Dyn(d, ..) => g.shape(d).1.to_vec(),
+        // In a body a part of it may still be open.
+        let mut parts: Vec<Ty> = self.opened(one).parts.into_iter().collect();
+        let items = match self.lk(self.sh(t)) {
+            Lt::Dyn(d, ..) => g.shape(d).1.to_vec(),
             _ => return Err("object without a shape"),
         };
         let gives = parts.split_off(parts.len().checked_sub(items.len()).ok_or("items of an object")?);
@@ -1026,7 +968,7 @@ impl Fx<'_> {
         let around = std::mem::take(&mut w.takes);
         if calls {
             let takes = parts.first().ok_or("object of a closure")?;
-            parts = g.tuple_of(*takes).to_vec();
+            parts = self.opened(*takes).parts.into_iter().collect();
         }
         for t in parts {
             match given.next() {
@@ -1108,7 +1050,7 @@ impl Fx<'_> {
             let said = given.as_ref().and_then(|a| a.args.get(i.checked_sub(1)?));
             match (trees[..own_types].get(i), said) {
                 (Some(tree), _) => {
-                    let object = match i.checked_sub(1).filter(|_| self.object_of(*t).is_some()) {
+                    let object = match i.checked_sub(1).filter(|_| self.is_object(*t)) {
                         Some(i) => self.object_of_part(mkdef(d::TRAIT, tr.bits()), i as u32, &regions, w.unsaid),
                         None => STATIC,
                     };
@@ -1799,7 +1741,7 @@ impl Fx<'_> {
             let mut p = Pat::default();
             match given.next() {
                 Some(tree) => {
-                    let object = if self.object_of(*t).is_some() {
+                    let object = if self.is_object(*t) {
                         self.object_of_part(mkdef(d::TRAIT, x.tr.bits()), r.args.len() as u32, &r.lifes, w.unsaid)
                     } else {
                         STATIC
@@ -1915,101 +1857,6 @@ fn heads(g: &G, fun: &Func, end: u32) -> ([u32; 2], [u32; 2]) {
         [x.lt.max(x.gt & !GC), g.find_where(x.tok)]
     });
     ([mine & !GC, g.find_where(end + 1)], of_trait)
-}
-/// A signature of a trait against one of an impl: what stands for the lifetimes and types of the trait there.
-struct Renamed {
-    /// Those of the trait and of its fn, and what each is in the impl's.
-    lifes: Vec<(u32, Life)>,
-    types: Vec<Ty>,
-    /// The trait, as the impl's header names it, and as it names itself.
-    mine: OwnTrait,
-    theirs: OwnTrait,
-}
-struct OwnTrait {
-    tr: TraitId,
-    lifes: Vec<Life>,
-    /// How many types it is given beside `Self`.
-    types: u32,
-}
-impl Renamed {
-    fn life(&self, x: Life) -> Life {
-        match x {
-            Life::Named(n) => self.lifes.iter().find(|y| y.0 == n).map_or(x, |y| y.1),
-            _ => x,
-        }
-    }
-    /// Does the tree `a` of the impl say what `b` does in the trait?
-    fn tree(&self, g: &G, a: &Tree, b: &Tree) -> bool {
-        let (x, y) = match (a.node(), b.node()) {
-            (Some(Node::Type { of: x, .. }), Some(Node::Type { of: y, .. })) => (x, y),
-            (x, y) => return x == y,
-        };
-        let ty = |t: Ty| if g.hasp(t) { g.subst(t, &self.types) } else { t };
-        let same = match (x, y) {
-            (Of::Item { it: x, args }, Of::Item { it: y, args: theirs }) => {
-                if x != y || args != ty(theirs) {
-                    return false;
-                }
-                // `Self::Item`, or `<Self as Tr<'a, X>>::Item` with what the header gives `Tr`.
-                if self.of_self(g, a, &self.mine) && self.of_self(g, b, &self.theirs) {
-                    return true;
-                }
-                true
-            }
-            (Of::Alias { it: x, args }, Of::Alias { it: y, args: theirs }) => x == y && args == ty(theirs),
-            _ => x == y,
-        };
-        let ((lifes, types), (their_lifes, their_types)) = (a.parts(), b.parts());
-        same && lifes.len() == their_lifes.len()
-            && types.len() == their_types.len()
-            && a.lasts() == b.lasts().map(|x| self.life(x))
-            && lifes.iter().zip(their_lifes).all(|(x, y)| *x == self.life(y))
-            && types.iter().zip(&their_types).all(|(x, y)| self.tree(g, x, y))
-    }
-    /// Is it an associated type of `Self` by its trait `own`, whether that is written or not?
-    fn of_self(&self, g: &G, x: &Tree, own: &OwnTrait) -> bool {
-        let Some(Node::Type { of: Of::Item { it, .. }, .. }) = x.node() else {
-            return false;
-        };
-        let (lifes, types) = x.parts();
-        let me = |x: &Tree| matches!(x.node(), Some(Node::Type { of: Of::This, .. }));
-        g.trait_of(it) == own.tr
-            && g.own_life_count(it) == 0
-            && g.atys[it].np == 0
-            && (lifes.is_empty() && types.is_empty()
-                || lifes == own.lifes && types.len() == 1 && own.types == 0 && me(&types[0]))
-    }
-    fn whose(&self, g: &G, a: &Whose, b: &Whose) -> bool {
-        let trees = match (&a.tree, &b.tree) {
-            (None, None) => true,
-            (Some(a), Some(b)) => self.tree(g, a, b),
-            _ => false,
-        };
-        trees && a.names == b.names && a.ty == g.subst(b.ty, &self.types)
-    }
-    fn demand(&self, g: &G, a: &Demand, b: &Demand) -> bool {
-        match (a, b) {
-            (Demand::Outlives { long: a, short: x }, Demand::Outlives { long: b, short: y }) => {
-                *a == self.life(*b) && *x == self.life(*y)
-            }
-            (Demand::Lasts { whose: a, life: x }, Demand::Lasts { whose: b, life: y }) => {
-                *x == self.life(*y) && self.whose(g, a, b)
-            }
-            (Demand::Is(a), Demand::Is(b)) => {
-                a.tr == b.tr
-                    && a.calls == b.calls
-                    && self.whose(g, &a.whose, &b.whose)
-                    && a.args == g.subst(b.args, &self.types)
-                    && a.items.len() == b.items.len()
-                    && a.items
-                        .iter()
-                        .zip(&b.items)
-                        .all(|(x, y)| x.0 == y.0 && x.1 == g.subst(y.1, &self.types))
-                    && self.tree(g, &a.tree, &b.tree)
-            }
-            _ => false,
-        }
-    }
 }
 /// The header of a trait in its own terms: its lifetimes have the first numbers, `Self` is its first parameter.
 #[derive(Default)]

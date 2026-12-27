@@ -11,7 +11,7 @@ No text of a crate is kept in the repository. Crates that the registry, $CARGO_H
   --rust-src DIR  for derust: where the source of the real library is, if not with the rustc at hand
   --warnings  which places does only derust warn of, or only rustc, among the lints that derust has?
   -O         with optimisations, and derust checks its intermediate code (VERIFY=1): a rule that is broken there is wrong code, which nobody sees otherwise
-  --full     with all bodies checked by the whole borrow checker, none cleared by a quick path (-C borrowck=full)
+  --borrowck with the borrow checker, which must be on (DERUST_BORROWCK=yes)
   --trees [N]  crates that need others, up to N (6) in all, built by cargo with COMPILER, also build scripts and proc macros; rustc only answers cargo's
              questions. Those that cargo cannot have here, as they were yanked, are named and do not count. tests/realtrees.txt lists them; with --list and rustc it is made anew. Takes minutes: cargo runs once per tree
   --run      compiling is not enough: runs the examples in the documentation and the files in tests/ of the crates that compile, and compares with rustc.
@@ -273,9 +273,8 @@ def main():
     def flag(x):
         if x in a: a.remove(x); return True
         return False
-    if flag('--full'):
+    if flag('--borrowck'):
         borrowcheck.or_not_run()
-        REAL.extend(['-C', 'borrowck=full'])
     verbose, update, new, runs, warn = flag('-v'), flag('--update'), flag('--list'), flag('--run'), flag('--warnings')
     jobs = 4
     if '-j' in a: i = a.index('-j'); jobs = int(a[i + 1]); del a[i:i + 2]

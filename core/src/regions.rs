@@ -400,10 +400,6 @@ impl Maker<'_, '_> {
     /// The errors about lifetimes that come from outside.
     pub fn outlives(&mut self) -> Vec<(u32, String)> {
         let Some(f) = self.fx.cur else { return vec![] };
-        let calm = self.calm();
-        if calm && self.g.bck < borrowck::SHOW {
-            return vec![];
-        }
         let Some(sig) = self.fx.known_sig(f) else {
             if self.fx.has_text(f) {
                 fail(self.g.fns[f].sig, "the lifetimes in this signature are not known");
@@ -423,18 +419,6 @@ impl Maker<'_, '_> {
         let params = std::mem::take(&mut self.fx.tl.params);
         let r = self.unproven(&s, &sig, &params);
         self.fx.tl.params = params;
-        if self.g.bck >= borrowck::SHOW {
-            eprintln!(
-                "  {}",
-                if !calm {
-                    "looked at"
-                } else if r.is_empty() {
-                    "calm"
-                } else {
-                    "WRONG: calm"
-                }
-            );
-        }
         r
     }
     /// All relations between the lifetimes of the body, whose signature is `sig`.
@@ -1064,6 +1048,10 @@ impl Maker<'_, '_> {
         };
         let Some(by) = g.fn_that_hides(me) else { return };
         for ask in self.fx.asks_at(me, by, sig) {
+            // What is said of an `impl Trait` within this one is asked of what that hides, below.
+            if !of_itself(g, ask.who) {
+                continue;
+            }
             // Those of a `for<'a>`, and what closures take and give, are asked for elsewhere.
             let lists = ask.args.iter().chain(ask.items.iter().map(|x| &x.1));
             let any = |x: &u32| *x >= BOUND && *x != UNKNOWN;
@@ -1110,9 +1098,13 @@ impl Maker<'_, '_> {
                 if from.ty != to.ty {
                     to = self.item_by_bound(s, &to).unwrap_or(to);
                 }
-                match self.seen_beside(&from, &to, &mut vec![], &mut vec![]) {
+                let mut within = vec![];
+                match self.seen_beside(&from, &to, &mut within, &mut vec![]) {
                     Some(l) => self.relate(s, &from, &Full { ty: from.ty, l: l.into() }, INV, tk, Why::Return),
                     None => s.lose([from.ty, to.ty]),
+                }
+                for (part, hidden) in within {
+                    self.keeps_word(s, sig, hidden, &part, tk);
                 }
             }
         }
@@ -6174,4 +6166,11 @@ fn variances(g: &G, t: Ty, var: u8, params: bool, of: &mut dyn FnMut(AdtId) -> R
             }
         }
     }
+}
+/// Is `who`, which the bounds of an `impl Trait` are about, that itself or an item of it?
+fn of_itself(g: &G, mut who: Ty) -> bool {
+    while let Tk::Proj(_, of) = g.kind(who) {
+        who = of;
+    }
+    who == ITSELF
 }

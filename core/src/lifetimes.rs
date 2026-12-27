@@ -291,8 +291,6 @@ pub struct Known {
     pub forever: HashMap<u32, bool>,
     sigs: HashMap<FnId, Option<Rc<Sig>>>,
 
-    /// Of fns of traits: see `Fx::plain_kind`.
-    pub(super) plain_fns: HashMap<FnId, Option<matching::Plain>>,
     fields: HashMap<AdtId, Option<Rc<Fields>>>,
     pub(super) aliases: HashMap<AliasId, Option<Rc<(Pat, Vec<(u32, u32)>)>>>,
     pub(super) alias_trees: HashMap<AliasId, Option<Rc<lay::AliasTree>>>,
@@ -411,6 +409,17 @@ impl Fx<'_> {
             if deep == 0 && matches!(g.tok(q - 1), k::EQ | k::GE | k::SHREQ) {
                 return Some(q);
             }
+        }
+    }
+    /// Is it an object, if only one of traits as `Send`, for which `object_of` has none?
+    pub(super) fn is_object(&self, t: Ty) -> bool {
+        if t == Ty::NONE || mods(t) != 0 {
+            return false;
+        }
+        if t.is_local() {
+            matches!(self.lk(t), Lt::Dyn(..))
+        } else {
+            matches!(self.g.itself(t), Some(Tk::Dyn(..)))
         }
     }
     /// The trait of an object.
