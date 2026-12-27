@@ -1182,7 +1182,7 @@ impl<'g> Collect<'g> {
                 nfields: 0,
                 tok,
                 kind,
-                state: 0,
+                state: DiscIs::Unknown,
                 dflt,
                 open: r & attr::INERT != 0,
             });
@@ -1357,7 +1357,7 @@ impl<'g> Collect<'g> {
             ns: 0,
             na: 0,
             nb: 0,
-            state: 0,
+            state: BoundsAre::Unread,
             sized: false,
             auto: h.auto || flags >> 16 == La::FNPTR as u32 + 1,
             uns: h.uns,
@@ -1454,9 +1454,17 @@ impl<'g> Collect<'g> {
         let (gt, np) = self.skip_generics();
         self.want_eq(end);
         let id = self.o.aliases.len() as u32;
-        self.o
-            .aliases
-            .push(Alias { module: self.m, tok: self.p, ty: 0, state: 0, gt, lt, np, bad: 0, dy: false });
+        self.o.aliases.push(Alias {
+            module: self.m,
+            tok: self.p,
+            ty: 0,
+            state: AliasIs::Unread,
+            gt,
+            lt,
+            np,
+            bad: 0,
+            dy: false,
+        });
         self.define(name, mkdef(d::ALIAS, id), Def::NONE, h.vis, h.at);
         let q = self.p;
         self.skip_to_semi();

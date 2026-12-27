@@ -408,7 +408,7 @@ impl<'g> Fx<'g> {
         let mut fit = own
             .into_iter()
             .map(|b| self.pair(b).0)
-            .filter(|x| self.same(*x, a) != 0)
+            .filter(|x| self.same(*x, a) != Answer::No)
             .collect::<Vec<_>>();
         fit.dedup();
         if let [x] = fit[..] {
@@ -453,7 +453,7 @@ impl<'g> Fx<'g> {
     fn solves(&mut self, a: Ty, b: Ty) -> bool {
         let open = |s: &Self| s.lt.iter().filter(|x| matches!(x, Lt::Link(_))).count();
         let old = open(self);
-        self.same(a, b) == 1 && self.unify(a, b) && open(self) > old
+        self.same(a, b) == Answer::Maybe && self.unify(a, b) && open(self) > old
     }
     /// `f`, an opaque type, is to become `dyn`: does it say that it has a size?
     #[cold]

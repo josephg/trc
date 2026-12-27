@@ -202,7 +202,7 @@ impl Fx<'_> {
         if l.iter().any(|(a, b)| {
             b.tr == tr && (*a || !always) && {
                 let t = self.nz(b.args);
-                self.same(t, args) != 0
+                self.same(t, args) != Answer::No
             }
         }) {
             return true;

@@ -177,6 +177,95 @@ pub struct Field {
     pub off: u32,
     pub vis: u32, // module in which it is visible, `LEAK`
 }
+/// What can be said of types that are not known to their end. The order counts: the least of several is what is said of
+/// all together.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Answer {
+    No,
+    /// That depends on what is not known yet, or on parameters.
+    Maybe,
+    Yes,
+}
+impl Answer {
+    /// `Yes` or `No`.
+    #[inline(always)]
+    pub fn sure(yes: bool) -> Answer {
+        if yes {
+            Answer::Yes
+        } else {
+            Answer::No
+        }
+    }
+    /// `Maybe` or `No`.
+    #[inline(always)]
+    pub fn maybe(may: bool) -> Answer {
+        if may {
+            Answer::Maybe
+        } else {
+            Answer::No
+        }
+    }
+}
+/// How far the list of fields of an `Adt` is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum FieldsAre {
+    Unread,
+    Reading,
+    Read,
+}
+// SAFETY: `Unread`.
+unsafe impl crate::zeroed::Zeroed for FieldsAre {}
+/// How far the bounds of a `Trait` are, those on its associated types, too.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum BoundsAre {
+    Unread,
+    Reading,
+    Read,
+}
+// SAFETY: `Unread`.
+unsafe impl crate::zeroed::Zeroed for BoundsAre {}
+/// How far `Variant::disc` is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum DiscIs {
+    Unknown,
+    Evaluating,
+    Known,
+    /// Of 128 bits: `disc` is the type that stands for the number.
+    KnownWide,
+}
+impl DiscIs {
+    pub fn is_known(self) -> bool {
+        matches!(self, DiscIs::Known | DiscIs::KnownWide)
+    }
+}
+// SAFETY: `Unknown`.
+unsafe impl crate::zeroed::Zeroed for DiscIs {}
+/// How far the value of a `Konst` is, or with parameters its IR. Others may be waiting for it: in ceval.rs it is
+/// written and read as an atomic number, see `ceval::state`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum ValueIs {
+    Unknown,
+    Evaluating,
+    Known,
+}
+// SAFETY: `Unknown`.
+unsafe impl crate::zeroed::Zeroed for ValueIs {}
+/// How far an `Alias` is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum AliasIs {
+    Unread,
+    Reading,
+    Read,
+    /// It has an error that is told only where the alias is used, as by rustc.
+    NotWellFormed,
+}
+// SAFETY: `Unread`.
+unsafe impl crate::zeroed::Zeroed for AliasIs {}
 /// How the fields of a struct, a union or a variant are written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -218,11 +307,11 @@ pub struct Adt {
     pub nfields: u32,
     pub kind: Form,
     pub thin: u8, // may travel as a field of it: 1 `repr(transparent)`, 2 like `Option`, 3 `Box`, see `G::inner`
-    pub state: u8, // of the list of fields: 0 not read, 1 being read, 2 there
-    pub lang: u8, // index in `LANGS` + 1
-    pub der: u8,  // per `DERIVES`
+    pub state: FieldsAre,
+    pub lang: u8,   // index in `LANGS` + 1
+    pub der: u8,    // per `DERIVES`
     pub derive: u8, // bit per builtin trait: derived; from `HAND` on: implemented by hand
-    pub repr: u32, // see `attr::repr`
+    pub repr: u32,  // see `attr::repr`
     pub variants: u32,
     pub nvariants: u32,
     pub gt: u32, // token of `<`, or 0
@@ -254,7 +343,7 @@ impl Adt {
             nfields: 0,
             kind: Form::Unit,
             thin: 0,
-            state: 0,
+            state: FieldsAre::Unread,
             lang: 0,
             der: 0,
             derive: 0,
@@ -312,7 +401,7 @@ pub struct Variant {
     pub kind: Form,
     // of `disc`: 0 not known, 1 being evaluated, 2 known, 3 known and of 128 bits: `disc` is the type that stands for
     // the number
-    pub state: u8,
+    pub state: DiscIs,
     pub dflt: bool, // that of `derive(Default)`
     pub open: bool, // `#[non_exhaustive]`
 }
@@ -435,7 +524,7 @@ pub struct Trait {
     pub ns: u32,
     pub na: u32, // `ns` and those on associated types in these, `A<X: B>`
     pub nb: u32,
-    pub state: u8,   // bounds: 0 unread, 1 being read, 2 known
+    pub state: BoundsAre,
     pub sized: bool, // `Self: Sized` is written
     pub auto: bool,  // the type decides, without an impl: `auto trait`, and `FnPtr`
     pub uns: bool,   // `unsafe trait`
@@ -569,7 +658,7 @@ pub struct Sel {
     pub iargs: Ty,
 }
 /// A closure expression. Types are in terms of the parameters of the fn it is in. `caps`: `ncaps` types in `tylist`.
-/// `params` is a tuple. `kind`: 1 `FnOnce` only, 2 `FnMut` too, 3 `Fn` too. Complete once that fn has been checked.
+/// `params` is a tuple. Complete once that fn has been checked.
 #[derive(Clone, Copy)]
 pub struct Clo {
     /// In the source: the memory of what macros make is used again for the next body.
@@ -580,7 +669,7 @@ pub struct Clo {
     pub at: u32,           // and for each field behind the state the only state that needs it, or `NONE`
     pub real: u32,         // the same with what a captured reference points to: `caps` has `&()` for it
     pub ncaps: u32,
-    pub kind: u8,
+    pub kind: CloKind,
     pub params: Ty,
     pub ret: Ty,
     pub kept: Option<&'static crate::ir::Kept>,
@@ -602,15 +691,58 @@ impl Clo {
         self.lends || self.lent.is_some()
     }
 }
-/// `Clo::kind` of an async block, which is no closure: `caps` has the captures, the state, and what lives across an
-/// `.await`. `ret`: the value.
-pub const CORO: u8 = 9;
-/// Others of the kind: a `gen` block, `async gen`, a `#[coroutine]` closure, for which `Clo::ret` has what it yields
-/// and returns, and one that is `static`.
-pub const GENR: u8 = 10;
-pub const AGEN: u8 = 11;
-pub const COR: u8 = 12;
-pub const SCOR: u8 = 13;
+/// What a row of `G::clos` is. The order counts: closures, blocks, coroutines.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[repr(u8)]
+pub enum CloKind {
+    /// A closure of a body that has not been checked to its end.
+    Unread,
+    FnOnce,
+    FnMut,
+    Fn,
+    /// An async block, which is no closure: `Clo::caps` has the captures, the state, and what lives across an `.await`.
+    /// `Clo::ret`: the value.
+    Async,
+    /// A `gen` block.
+    Gen,
+    AsyncGen,
+    /// A `#[coroutine]` closure, for which `Clo::ret` has what it yields and returns.
+    Coroutine,
+    /// One that is `static`.
+    StaticCoroutine,
+}
+impl CloKind {
+    /// Is it no closure, but something that is resumed?
+    #[inline(always)]
+    pub fn is_block(self) -> bool {
+        self >= CloKind::Async
+    }
+    #[inline(always)]
+    pub fn is_coroutine(self) -> bool {
+        self >= CloKind::Coroutine
+    }
+    /// How it is called, if it is a closure of which that is known.
+    #[inline(always)]
+    pub fn call(self) -> Option<CallBy> {
+        match self {
+            CloKind::FnOnce => Some(CallBy::FnOnce),
+            CloKind::FnMut => Some(CallBy::FnMut),
+            CloKind::Fn => Some(CallBy::Fn),
+            _ => None,
+        }
+    }
+}
+impl From<CallBy> for CloKind {
+    fn from(x: CallBy) -> Self {
+        match x {
+            CallBy::FnOnce => CloKind::FnOnce,
+            CallBy::FnMut => CloKind::FnMut,
+            CallBy::Fn => CloKind::Fn,
+        }
+    }
+}
+// SAFETY: `Unread`.
+unsafe impl crate::zeroed::Zeroed for CloKind {}
 /// A monomorphic instance of a generic fn; `args` is a tuple type.
 #[derive(Clone, Copy)]
 pub struct Instance {
@@ -625,7 +757,7 @@ pub struct Konst {
     pub self_ty: Ty,
     pub tok: u32, // at `:`
     pub ty: Ty,
-    pub state: u8, // 1: being evaluated, 3: its body is being read, 2: done
+    pub state: ValueIs,
     pub kind: ConstKind,
     pub unsaf: bool,
     pub val: i64,
@@ -661,7 +793,7 @@ pub struct Alias {
     pub module: u32,
     pub tok: u32,
     pub ty: Ty, // over its parameters
-    pub state: u8,
+    pub state: AliasIs,
     pub gt: u32, // token of `<`, or 0
     pub lt: u32,
     pub np: u32,
