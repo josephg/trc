@@ -1055,7 +1055,7 @@ def summary(app, result):
     more += f", {len(result['not compared'])} commands not compared" if result.get("not compared") else ""
     more += f", without {len(result['dropped'])} dependencies" if result.get("dropped") else ""
     if "engine" in result:
-        more += f", engine: {result['engine']['verdict']}" + (f" ({result['engine']['seconds'][1]} s)" if "seconds" in result["engine"] else "")
+        more += f", engine: {result['engine']['verdict']}" + (" in what the wrapper has built" if built < result["targets"] and result["engine"]["verdict"] == "right" else "") + (f" ({result['engine']['seconds'][1]} s)" if "seconds" in result["engine"] else "")
         more += f", engine: {told_unsteady(result['engine']['unsteady'])}" if result["engine"].get("unsteady") else ""
     return f"{result['verdict']:6}{app.name:24}{app.version:12}{built:4} of {result['targets']:4} targets {result['good']:5} of {result['tests']:5} tests {result['seconds'][0]:5} s {result['seconds'][1]:5} s{more}"
 
