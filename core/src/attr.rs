@@ -2454,14 +2454,20 @@ impl G {
         ]
     }
     /// Those of all crates; in a project a library connects only its own, as others are for a program to connect.
-    fn declared_in(&self, which: usize) -> Vec<usize> {
-        if self.win.no == 0 {
-            return if which == 0 {
-                (0..self.fns.len()).collect()
-            } else {
-                (0..self.consts.len()).collect()
-            };
-        }
+    fn declared_in(&self, which: usize) -> impl Iterator<Item = usize> + Clone {
+        // Without a project all that there are, more than a hundred thousand: no list of them.
+        let all = match (self.win.no, which) {
+            (0, 0) => self.fns.len(),
+            (0, _) => self.consts.len(),
+            _ => 0,
+        };
+        (0..all).chain(if self.win.no == 0 {
+            vec![]
+        } else {
+            self.declared_here(which)
+        })
+    }
+    fn declared_here(&self, which: usize) -> Vec<usize> {
         let mut l = vec![];
         if !self.only_lib {
             l.extend(crate::project::ground_declared()[which].iter().map(|i| *i as usize));
@@ -2520,14 +2526,12 @@ impl G {
         // A program that declares nothing either: only the names that the library declares are looked up.
         let plain = known
             && !fns
-                .iter()
-                .copied()
+                .clone()
                 .filter(|i| *i >= lib.0 as usize)
                 .map(FnId::new)
                 .any(|f| Some(f) != *self.start && is_open(&self.fns[f]))
             && !consts
-                .iter()
-                .copied()
+                .clone()
                 .filter(|i| *i >= lib.1 as usize)
                 .any(|i| self.consts[ConstId::new(i)].import.is_some());
         let l = if plain { &self.old.named } else { &*l };
@@ -2665,8 +2669,7 @@ impl G {
             .iter()
             .map(|x| (x.0 as usize, Some(&x.1)))
             .chain(
-                fns.iter()
-                    .copied()
+                fns.clone()
                     .filter(|i| *i < nf && (!known || *i >= lib.0 as usize))
                     .map(|i| (i, None)),
             )
@@ -2734,7 +2737,7 @@ impl G {
                 self.old.mask.fetch_or(crate::pre::ALL, Relaxed);
             }
         }
-        for i in consts.iter().copied().filter(|i| *i < nc && (!known || *i >= lib.1 as usize)) {
+        for i in consts.clone().filter(|i| *i < nc && (!known || *i >= lib.1 as usize)) {
             let id = ConstId::new(i);
             let x = &self.consts[id];
             if x.import.is_none() {
