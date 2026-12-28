@@ -463,8 +463,6 @@ impl Placed<'_> {
                     anon: false,
                     opaques: Maybe::NONE,
                     imp: 0,
-                    forever: false,
-                    still: false,
                     gives: false,
                     inl: x.inl | if new { NEWFN } else { 0 },
                     intr: if x.tr & INTRF != 0 {

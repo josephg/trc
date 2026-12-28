@@ -159,7 +159,6 @@ impl<'g> Fx<'g> {
             self.said_life();
         }
         self.lf |= 1;
-        self.forever |= self.t().payload() == s::STATIC;
         self.g.life(self.p);
         if self.inbody && self.t().payload() >= crate::lex::NKW {
             self.g.lifes.lock().unwrap().push(self.p);
@@ -557,7 +556,6 @@ impl<'g> Fx<'g> {
                 if t.kind() == k::LIFE {
                     while self.t().kind() == k::LIFE || self.t() == k::PLUS {
                         self.lf |= 1;
-                        self.forever |= self.t() == tok(k::LIFE, s::STATIC);
                         self.p += 1;
                     }
                 } else {
@@ -651,7 +649,6 @@ impl<'g> Fx<'g> {
                 }
                 while matches!(self.t().kind(), k::LIFE | k::COLON | k::PLUS) {
                     self.lf |= 1;
-                    self.forever |= self.t() == tok(k::LIFE, s::STATIC);
                     self.p += 1;
                 }
             } else {

@@ -1467,7 +1467,7 @@ fn read_fields(g: &G, adt: AdtId) {
     if a.gt != 0 {
         fx.enter_adt(&a);
     }
-    (fx.lf, fx.forever) = (0, false);
+    fx.lf = 0;
     let mut list = |mut p: u32, kind: Form| -> (u32, u32) {
         let first = l.len();
         if kind == Form::Unit {
@@ -1575,7 +1575,6 @@ fn read_fields(g: &G, adt: AdtId) {
     if fx.lf != 0 || a.lt != 0 {
         g.note_life(LifeIn::Adt, adt.row());
     }
-    x.forever = fx.forever;
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
     x.fields += f0;

@@ -1694,8 +1694,6 @@ fn builtin(g: &G) {
             anon: false,
             opaques: Maybe::NONE,
             imp: 0,
-            forever: false,
-            still: false,
             gives: false,
             abi: 0,
             intr: 0,
