@@ -1,0 +1,625 @@
+//! Types as a body writes them. Signatures come from the tables.
+
+use crate::index::Tape;
+use crate::solve::Solver;
+use crate::token::{Kind, Literal, Symbol};
+use crate::types::{length, AssocId, IntTy, Ty, TyKind, D};
+use crate::world::{Def, Generics, Question, ScopeId, Space, TraitId};
+use traits::term::K;
+
+pub struct TyParser<'a, 'w> {
+    pub sol: &'a mut Solver<'w>,
+    pub scope: ScopeId,
+    pub tape: &'a Tape,
+    /// The next token.
+    pub at: usize,
+    /// The first half of the `>>` or `<<` at `at` is used up.
+    pub half: bool,
+    /// In an expression, what is left out altogether is not told by defaults.
+    pub in_expr: bool,
+    /// Lifetimes that a `for<..>` or a `fn` type around this has named, innermost last; and those left out in a `fn`
+    /// type.
+    binders: Vec<Vec<Symbol>>,
+}
+
+type Res<T> = Result<T, String>;
+
+impl<'a, 'w> TyParser<'a, 'w> {
+    pub fn new(sol: &'a mut Solver<'w>, scope: ScopeId, tape: &'a Tape, at: u32) -> Self {
+        TyParser {
+            sol,
+            scope,
+            tape,
+            at: at as usize,
+            half: false,
+            in_expr: false,
+            binders: Vec::new(),
+        }
+    }
+
+    pub fn peek(&self) -> Kind {
+        self.peek_at(0)
+    }
+    fn peek_at(&self, ahead: usize) -> Kind {
+        self.tape.toks.get(self.at + ahead).map_or(Kind::End, |t| t.kind)
+    }
+    pub fn eat(&mut self, kind: Kind) -> bool {
+        let found = self.peek() == kind;
+        self.at += usize::from(found);
+        found
+    }
+    pub fn expect(&mut self, kind: Kind) -> Res<()> {
+        if self.eat(kind) {
+            Ok(())
+        } else {
+            Err(format!("{kind:?} expected, found {:?}", self.peek()))
+        }
+    }
+    pub fn ident(&mut self) -> Res<Symbol> {
+        let sym = self.tape.toks.get(self.at).map(|t| t.sym);
+        self.expect(Kind::Ident)?;
+        Ok(sym.expect("a token"))
+    }
+    /// One `<`, also if it is the half of `<<`.
+    fn open_angle(&mut self) -> bool {
+        match self.peek() {
+            Kind::Shl if !self.half => self.half = true,
+            Kind::Shl | Kind::Lt => {
+                self.half = false;
+                self.at += 1;
+            }
+            _ => return false,
+        }
+        true
+    }
+    /// One `>`, also if it is the half of `>>`.
+    pub fn close_angle(&mut self) -> Res<()> {
+        match self.peek() {
+            Kind::Shr if !self.half => self.half = true,
+            Kind::Shr | Kind::Gt => {
+                self.half = false;
+                self.at += 1;
+            }
+            other => return Err(format!("`>` expected, found {other:?}")),
+        }
+        Ok(())
+    }
+    fn at_close_angle(&self) -> bool {
+        matches!(self.peek(), Kind::Gt | Kind::Shr)
+    }
+
+    /// The lifetime here, or none: free ones are erased.
+    fn lifetime(&mut self) -> Ty {
+        let erased = self.sol.ty.plain.erased;
+        let name = if self.peek() == Kind::Lifetime {
+            self.at += 1;
+            Some(self.tape.toks[self.at - 1].sym)
+        } else {
+            None
+        };
+        let left_out = name.is_none_or(|n| self.sol.world.text(n) == "'_");
+        let mut found = None;
+        if left_out {
+            // In a `fn` type each one that is left out is bound by it.
+            if let Some(binder) = self.binders.last_mut() {
+                binder.push(Symbol(u32::MAX));
+                found = Some((0, binder.len() - 1));
+            }
+        } else {
+            for (depth, binder) in self.binders.iter().rev().enumerate() {
+                if let Some(i) = binder.iter().position(|n| Some(*n) == name) {
+                    found = Some((depth, i));
+                    break;
+                }
+            }
+        }
+        match found {
+            Some((depth, i)) => self.sol.ty.mk(K::Bound(depth as u16, i as u16), &[]),
+            None => erased,
+        }
+    }
+
+    pub fn ty(&mut self) -> Res<Ty> {
+        match self.peek() {
+            Kind::OpenNone => {
+                self.at += 1;
+                let ty = self.ty()?;
+                self.expect(Kind::CloseNone)?;
+                Ok(ty)
+            }
+            Kind::Underscore => {
+                self.at += 1;
+                Ok(self.sol.ty.var())
+            }
+            Kind::Not => {
+                self.at += 1;
+                Ok(self.sol.ty.plain.never)
+            }
+            Kind::And | Kind::AndAnd => {
+                let double = self.peek() == Kind::AndAnd;
+                self.at += 1;
+                let outer = if double { Some(self.lifetime_left_out()) } else { None };
+                let life = self.lifetime();
+                let mutable = self.eat(Kind::Mut);
+                let to = self.ty()?;
+                let ty = self.sol.ty.mk(K::Ref(mutable), &[life, to]);
+                Ok(match outer {
+                    Some(life) => self.sol.ty.mk(K::Ref(false), &[life, ty]),
+                    None => ty,
+                })
+            }
+            Kind::Star => {
+                self.at += 1;
+                let mutable = self.eat(Kind::Mut);
+                if !mutable {
+                    self.expect(Kind::Const)?
+                }
+                let to = self.ty()?;
+                Ok(self.sol.ty.mk(K::Ptr(mutable), &[to]))
+            }
+            Kind::OpenParen => {
+                self.at += 1;
+                let mut tys = Vec::new();
+                let mut comma = true;
+                while self.peek() != Kind::CloseParen {
+                    tys.push(self.ty()?);
+                    comma = self.eat(Kind::Comma);
+                    if !comma {
+                        break;
+                    }
+                }
+                self.expect(Kind::CloseParen)?;
+                if tys.len() == 1 && !comma {
+                    return Ok(tys[0]);
+                }
+                Ok(self.sol.ty.make_tuple(&tys))
+            }
+            Kind::OpenBracket => {
+                self.at += 1;
+                let of = self.ty()?;
+                let ty = if self.eat(Kind::Semi) {
+                    let len = self.constant()?;
+                    self.sol.ty.mk(K::Array, &[of, len])
+                } else {
+                    self.sol.ty.mk(K::Slice, &[of])
+                };
+                self.expect(Kind::CloseBracket)?;
+                Ok(ty)
+            }
+            Kind::For => {
+                let names = self.for_lifetimes()?;
+                if !matches!(self.peek(), Kind::Fn | Kind::Unsafe | Kind::Extern) {
+                    return Err("`for` before a trait".into());
+                }
+                self.fn_ptr(names)
+            }
+            Kind::Fn | Kind::Unsafe | Kind::Extern => self.fn_ptr(Vec::new()),
+            Kind::Dyn => {
+                self.at += 1;
+                let mut parts = Vec::new();
+                let mut autos = Vec::new();
+                loop {
+                    let paren = self.eat(Kind::OpenParen);
+                    if !self.eat(Kind::Lifetime) {
+                        let names = self.for_lifetimes()?;
+                        self.binders.push(names);
+                        let read = self.trait_ref(None);
+                        let count = self.binders.pop().expect("pushed").len() as u16;
+                        let (of, args, assocs) = read?;
+                        if self.sol.world.w.traits[&D(of.0)].auto {
+                            autos.push(self.sol.ty.mk(K::DynAuto(D(of.0)), &[]))
+                        } else {
+                            parts.push(self.sol.ty.mk(K::DynTrait(D(of.0), count), &args[1..]));
+                            for (assoc, trait_args, ty) in assocs {
+                                let mut kids = trait_args[1..].to_vec();
+                                kids.push(ty);
+                                parts.push(self.sol.ty.mk(K::DynProj(D(assoc.0), count), &kids));
+                            }
+                        }
+                    }
+                    if paren {
+                        self.expect(Kind::CloseParen)?
+                    }
+                    if !self.eat(Kind::Plus) {
+                        break;
+                    }
+                }
+                // rustc's order: by the item's own hash; the tables' types have it so.
+                autos.sort_by_key(|t| {
+                    if let K::DynAuto(d) = self.sol.ty.a.ts.k(*t) {
+                        self.sol.world.defs[d.0 as usize].hash
+                    } else {
+                        0
+                    }
+                });
+                let mut kids = vec![self.sol.ty.plain.erased];
+                kids.extend(parts);
+                kids.extend(autos);
+                Ok(self.sol.ty.mk(K::Dyn, &kids))
+            }
+            Kind::Lt | Kind::Shl => {
+                self.open_angle();
+                let self_ty = self.ty()?;
+                let ty = if self.eat(Kind::As) {
+                    let (of, args, _) = self.trait_ref(Some(self_ty))?;
+                    self.close_angle()?;
+                    self.expect(Kind::PathSep)?;
+                    let name = self.ident()?;
+                    self.assoc(of, &args, name)?
+                } else {
+                    self.close_angle()?;
+                    self_ty
+                };
+                self.assoc_after(ty)
+            }
+            Kind::SelfType | Kind::Ident | Kind::Crate | Kind::Super | Kind::SelfValue | Kind::PathSep => self.path(),
+            other => Err(format!("no type starts with {other:?}")),
+        }
+    }
+    /// `<T>` or `<T as Trait<..>>`, with the brackets.
+    #[allow(clippy::type_complexity)]
+    pub fn qualified(&mut self) -> Res<(Ty, Option<(TraitId, Vec<Ty>)>)> {
+        self.open_angle();
+        let ty = self.ty()?;
+        let of = if self.eat(Kind::As) {
+            let (of, args, _) = self.trait_ref(Some(ty))?;
+            Some((of, args))
+        } else {
+            None
+        };
+        self.close_angle()?;
+        Ok((ty, of))
+    }
+    fn lifetime_left_out(&mut self) -> Ty {
+        match self.binders.last_mut() {
+            Some(binder) => {
+                binder.push(Symbol(u32::MAX));
+                let i = binder.len() as u16 - 1;
+                self.sol.ty.mk(K::Bound(0, i), &[])
+            }
+            None => self.sol.ty.plain.erased,
+        }
+    }
+
+    fn fn_ptr(&mut self, names: Vec<Symbol>) -> Res<Ty> {
+        let safe = !self.eat(Kind::Unsafe);
+        let mut abi = "Rust".to_string();
+        if self.eat(Kind::Extern) {
+            abi = "C".into();
+            if self.peek() == Kind::Str {
+                if let Literal::Str(name) = self.sol.world.symbols.literal(self.tape.toks[self.at].sym) {
+                    abi = name.replace(' ', "_")
+                }
+                self.at += 1;
+            }
+        }
+        self.expect(Kind::Fn)?;
+        self.expect(Kind::OpenParen)?;
+        self.binders.push(names);
+        let mut read = || -> Res<Vec<Ty>> {
+            let mut tys = Vec::new();
+            while self.peek() != Kind::CloseParen {
+                if matches!(self.peek(), Kind::Ident | Kind::Underscore) && self.peek_at(1) == Kind::Colon {
+                    self.at += 2
+                }
+                tys.push(self.ty()?);
+                if !self.eat(Kind::Comma) {
+                    break;
+                }
+            }
+            self.expect(Kind::CloseParen)?;
+            tys.push(self.result()?);
+            Ok(tys)
+        };
+        let tys = read();
+        let count = self.binders.pop().expect("pushed").len();
+        let how = self.sol.world.global().text(&format!("{},0,{abi}", u8::from(safe)));
+        Ok(self.sol.ty.mk(K::FnPtr(how, count as u16), &tys?))
+    }
+
+    /// `-> ty`, or `()`.
+    pub fn result(&mut self) -> Res<Ty> {
+        if self.eat(Kind::Arrow) {
+            self.ty()
+        } else {
+            Ok(self.sol.ty.plain.unit)
+        }
+    }
+
+    fn for_lifetimes(&mut self) -> Res<Vec<Symbol>> {
+        let mut names = Vec::new();
+        if self.eat(Kind::For) {
+            self.expect(Kind::Lt)?;
+            while matches!(self.peek(), Kind::Lifetime | Kind::Comma) {
+                if self.peek() == Kind::Lifetime {
+                    names.push(self.tape.toks[self.at].sym)
+                }
+                self.at += 1;
+            }
+            self.close_angle()?;
+        }
+        Ok(names)
+    }
+
+    fn ask(&mut self, space: Space, name: Symbol) -> Option<Def> {
+        self.sol.ask(Question::Name(self.scope, space, name));
+        self.sol.world.name(self.scope, space, name)
+    }
+
+    /// The length of an array, or a constant as an argument.
+    pub fn constant(&mut self) -> Res<Ty> {
+        let tok = self.tape.toks[self.at];
+        let world = self.sol.world;
+        let g = world.global();
+        match self.peek() {
+            Kind::Int => {
+                self.at += 1;
+                let &Literal::Int(n, _) = world.symbols.literal(tok.sym) else {
+                    return Err("no number".into());
+                };
+                Ok(length(world, n as u64))
+            }
+            Kind::True | Kind::False => {
+                self.at += 1;
+                Ok(g.mk(K::Value(g.text(if tok.kind == Kind::True { "1/1" } else { "0/1" })), &[world.prims[0]]))
+            }
+            Kind::Underscore => {
+                self.at += 1;
+                Ok(self.sol.ty.const_var())
+            }
+            Kind::Ident if !matches!(self.peek_at(1), Kind::PathSep) => match self.ask(Space::Values, tok.sym) {
+                Some(Def::ConstParam(n)) => {
+                    self.at += 1;
+                    Ok(self.sol.ty.mk(K::Param(n), &[]))
+                }
+                _ => Err("a constant that must be worked out".into()),
+            },
+            Kind::OpenBrace if self.peek_at(2) == Kind::CloseBrace => {
+                self.at += 1;
+                let ty = self.constant()?;
+                self.expect(Kind::CloseBrace)?;
+                Ok(ty)
+            }
+            _ => Err("a constant that must be worked out".into()),
+        }
+    }
+
+    fn path(&mut self) -> Res<Ty> {
+        self.eat(Kind::PathSep);
+        let first = self.tape.toks[self.at];
+        self.at += 1;
+        let mut name = first.sym;
+        let mut def = self.ask(Space::Types, first.sym);
+        while let Some(Def::Module(module)) = def {
+            self.expect(Kind::PathSep)?;
+            name = self.tape.toks[self.at].sym;
+            self.at += 1;
+            self.sol.ask(Question::Within(module, Space::Types, name));
+            def = self.sol.world.within(module, Space::Types, name);
+        }
+        match def {
+            Some(Def::Param(n)) => {
+                let ty = self.sol.ty.mk(K::Param(n), &[]);
+                self.assoc_after(ty)
+            }
+            Some(Def::Type(ty)) => {
+                let ty = self.sol.normal(ty);
+                self.assoc_after(ty)
+            }
+            Some(Def::Adt(adt)) => {
+                let generics = &self.sol.adt(adt).generics;
+                let args = self.generic_args(generics, 0)?;
+                let args = self.fill_up(D(adt.0), generics, args, 0)?;
+                let ty = self.sol.ty.mk(K::Adt(D(adt.0)), &args);
+                self.assoc_after(ty)
+            }
+            Some(Def::Alias(d)) => {
+                let alias = &self.sol.world.aliases[&d];
+                let args = self.generic_args(&alias.generics, 0)?;
+                let args = self.fill_up(d, &alias.generics, args, 0)?;
+                let args = self.sol.ty.make_list(&args);
+                let ty = self.sol.inst(alias.ty, args);
+                self.assoc_after(ty)
+            }
+            Some(_) => Err(format!("`{}` is not a type", self.sol.world.text(name))),
+            None => Err(format!("no type `{}`", self.sol.world.text(name))),
+        }
+    }
+
+    /// `T::Name`: the trait is that of a bound of `T`, or of the impl that this is in.
+    fn assoc_after(&mut self, ty: Ty) -> Res<Ty> {
+        if self.peek() != Kind::PathSep || self.peek_at(1) != Kind::Ident {
+            return Ok(ty);
+        }
+        // `T::name(..)` and `T::NAME` are no types: the path goes on for whoever asked.
+        let name = self.tape.toks[self.at + 1].sym;
+        let Some(is) = self.assoc_of(ty, name) else {
+            return Ok(ty);
+        };
+        self.at += 2;
+        self.assoc_after(is)
+    }
+    pub fn assoc_of(&mut self, ty: Ty, name: Symbol) -> Option<Ty> {
+        for (of, goal) in self.sol.bounds_on(ty) {
+            if let Some((assoc, _)) = self.sol.world.trait_(of).assocs.iter().find(|a| a.0 == name).map(|a| (a.1, ())) {
+                let args = self.sol.ty.kids(goal);
+                return Some(self.sol.norm(assoc, args));
+            }
+        }
+        // `Self::Name` in an impl: the trait is known by the scope.
+        let trait_ref = self.sol.own_trait?;
+        let (assoc, pattern) = self.sol.world.assoc_named(trait_ref.0, name)?;
+        if self.sol.ty.a.ts.kid(trait_ref.1, 0) != ty {
+            return None;
+        }
+        let args = self.sol.ty.kids(trait_ref.1);
+        let goal = self.sol.plain_inst(pattern, args);
+        let args = self.sol.ty.kids(goal);
+        Some(self.sol.norm(assoc, args))
+    }
+
+    fn assoc(&mut self, of: TraitId, args: &[Ty], name: Symbol) -> Res<Ty> {
+        let (assoc, pattern) = self.sol.world.assoc_named(of, name).ok_or("no such associated type")?;
+        let args = self.sol.ty.make_list(args);
+        let goal = self.sol.plain_inst(pattern, args);
+        // Its own parameters: lifetimes, and what is written.
+        let mut all = self.sol.ty.a.ts.kids(goal).to_vec();
+        let kinds = self.sol.world.w.assocs[&D(assoc.0)].kinds.clone();
+        let own = Generics { kinds, outer: all.len(), unnamed: 0 };
+        let written = self.generic_args(&own, all.len())?;
+        all.extend(written);
+        while all.len() < own.kinds.len() {
+            let var = self.sol.ty.var_for(own.kinds[all.len()]);
+            all.push(var);
+        }
+        let args = self.sol.ty.make_list(&all);
+        Ok(self.sol.norm(assoc, args))
+    }
+
+    /// `<A, B>` or `::<A, B>`, if it is there, for the parameters from `from` on: with a place for each lifetime.
+    pub fn generic_args(&mut self, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
+        let kinds = &generics.kinds[from.min(generics.kinds.len())..generics.kinds.len() - generics.unnamed];
+        let mut args = Vec::new();
+        if self.peek() == Kind::PathSep && matches!(self.peek_at(1), Kind::Lt | Kind::Shl) {
+            self.at += 1
+        }
+        if !self.open_angle() {
+            return Ok(args);
+        }
+        while !self.at_close_angle() {
+            if self.peek() == Kind::Lifetime {
+                let life = self.lifetime();
+                // One that belongs to a call counts for nothing here.
+                if kinds.get(args.len()) == Some(&b'r') {
+                    args.push(life)
+                }
+            } else {
+                while kinds.get(args.len()) == Some(&b'r') {
+                    args.push(self.sol.ty.plain.erased)
+                }
+                let arg = if kinds.get(args.len()) == Some(&b'c') {
+                    self.constant()?
+                } else {
+                    self.ty()?
+                };
+                args.push(arg);
+            }
+            if !self.eat(Kind::Comma) {
+                break;
+            }
+        }
+        self.close_angle()?;
+        Ok(args)
+    }
+
+    /// Adds defaults, or holes, for arguments that were left out. `args` begin with parameter `from`.
+    pub fn fill_up(&mut self, of: D, generics: &Generics, mut args: Vec<Ty>, from: usize) -> Res<Vec<Ty>> {
+        let kinds = &generics.kinds[from..generics.kinds.len() - generics.unnamed];
+        if args.len() > kinds.len() {
+            return Err("too many type arguments".into());
+        }
+        let written = !args.is_empty();
+        while args.len() < kinds.len() {
+            let default = self.sol.world.defaults.get(&(of, (from + args.len()) as u32)).copied();
+            let ty = match default {
+                Some(ty) if written || !self.in_expr => {
+                    let list = self.sol.ty.make_list(&args);
+                    self.sol.inst(ty, list)
+                }
+                _ => match kinds[args.len()] {
+                    b'r' => self.lifetime_left_out(),
+                    kind => self.sol.ty.var_for(kind),
+                },
+            };
+            args.push(ty);
+        }
+        Ok(args)
+    }
+
+    /// `Trait<A, Name = B>` or `Fn(A) -> B`: the trait, its arguments with `Self` first, and what was said of its
+    /// associated types, each with the arguments of the trait that has it.
+    #[allow(clippy::type_complexity)]
+    pub fn trait_ref(&mut self, self_ty: Option<Ty>) -> Res<(TraitId, Vec<Ty>, Vec<(AssocId, Vec<Ty>, Ty)>)> {
+        self.eat(Kind::PathSep);
+        let name = self.tape.toks[self.at].sym;
+        self.at += 1;
+        let mut def = self.ask(Space::Types, name);
+        while let Some(Def::Module(module)) = def {
+            self.expect(Kind::PathSep)?;
+            let name = self.tape.toks[self.at].sym;
+            self.at += 1;
+            self.sol.ask(Question::Within(module, Space::Types, name));
+            def = self.sol.world.within(module, Space::Types, name);
+        }
+        let Some(Def::Trait(of)) = def else {
+            return Err(format!("no trait `{}`", self.sol.world.text(name)));
+        };
+        let placeholder = self_ty.unwrap_or(self.sol.ty.plain.erased);
+        let generics = &self.sol.trait_(of).generics;
+        let mut args = vec![placeholder];
+        let mut assocs = Vec::new();
+        if self.eat(Kind::OpenParen) {
+            let mut params = Vec::new();
+            while self.peek() != Kind::CloseParen {
+                params.push(self.ty()?);
+                if !self.eat(Kind::Comma) {
+                    break;
+                }
+            }
+            self.expect(Kind::CloseParen)?;
+            args.push(self.sol.ty.make_tuple(&params));
+            let ret = self.result()?;
+            let output = self.sol.trait_assoc(self.sol.world.lang.fn_once, 0);
+            assocs.push((output, args.clone(), ret));
+        } else if self.open_angle() {
+            let mut named = Vec::new();
+            while !self.at_close_angle() {
+                if self.peek() == Kind::Ident && self.peek_at(1) == Kind::Eq {
+                    let name = self.ident()?;
+                    self.at += 1;
+                    named.push((name, self.ty()?));
+                } else if self.peek() == Kind::Lifetime {
+                    let life = self.lifetime();
+                    if generics.kinds.get(args.len()) == Some(&b'r') {
+                        args.push(life)
+                    }
+                } else {
+                    while generics.kinds.get(args.len()) == Some(&b'r') {
+                        args.push(self.sol.ty.plain.erased)
+                    }
+                    args.push(if generics.kinds.get(args.len()) == Some(&b'c') {
+                        self.constant()?
+                    } else {
+                        self.ty()?
+                    });
+                }
+                if !self.eat(Kind::Comma) {
+                    break;
+                }
+            }
+            self.close_angle()?;
+            args = self.fill_up(D(of.0), generics, args, 0)?;
+            for (name, ty) in named {
+                let (assoc, pattern) = self.sol.world.assoc_named(of, name).ok_or("no such associated type")?;
+                let list = self.sol.ty.make_list(&args);
+                let goal = self.sol.plain_inst(pattern, list);
+                assocs.push((assoc, self.sol.ty.a.ts.kids(goal).to_vec(), ty));
+            }
+        }
+        let args = self.fill_up(D(of.0), generics, args, 0)?;
+        Ok((of, args, assocs))
+    }
+
+    /// A plain type by its name, without a table.
+    pub fn plain_named(&self, name: &str) -> Option<Ty> {
+        let world = self.sol.world;
+        IntTy::from_name(name).map(|int| world.plain_int(int)).or_else(|| match name {
+            "bool" => Some(world.prims[0]),
+            "char" => Some(world.prims[1]),
+            _ => None,
+        })
+    }
+    pub fn kind(&self, ty: Ty) -> TyKind {
+        self.sol.ty.kind(ty)
+    }
+}

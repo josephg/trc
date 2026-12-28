@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""On leaf, through the queue: builds the reader of bodies from this work tree and judges it.
+
+    judge.py                the 11 crates against rustc's facts and against the instructions that the lab writes
+    judge.py --quick        the same for three small crates
+    judge.py --count        also the instructions of the processor for each body, beside those of the build NAME (--beside NAME)
+    judge.py --keep NAME    keeps the build under this name
+
+The lab is designs/joined-tuned. What it said and wrote lies in /scratch/derust/tuned, its data in /scratch/derust/joined/out.
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CORE = os.path.dirname(os.path.dirname(HERE))
+DATA = "/scratch/derust/joined/out"
+LAB = "/scratch/derust/tuned"
+LAB_BUILD = "s13"
+OUT = "/scratch/derust/core-body"
+CRATES = """bstr@1.12.1 hashbrown@0.17.2 serde_json@1.0.157 itertools@0.15.0 time@0.3.55 rayon@1.12.0 clap_builder@4.6.7 serde_core@1.0.230
+regex_automata@0.4.19 syn@3.0.12 tokio@1.54.1""".split()
+QUICK = ["bstr@1.12.1", "hashbrown@0.17.2", "serde_json@1.0.157"]
+BODIES, RIGHT = 22_463, 21_671
+# The comparison leaves some facts out on purpose, so a change of one of them is not found.
+SPOILT = 498
+
+
+def sources():
+    """All files that the build reads, and a hash of them."""
+    found = [f"{CORE}/Cargo.toml", f"{CORE}/Cargo.lock"]
+    for part in ("body", "traits"):
+        for folder, inner, names in os.walk(f"{CORE}/{part}"):
+            inner[:] = [x for x in inner if x != "target"]
+            found += [f"{folder}/{x}" for x in names if x.endswith((".rs", ".toml"))]
+    digest = hashlib.sha256()
+    for path in sorted(found):
+        digest.update(os.path.relpath(path, CORE).encode() + b"\0" + open(path, "rb").read())
+    return len(found), digest.hexdigest()[:16]
+
+
+def build():
+    target = f"{OUT}/target"
+    command = ["cargo", "build", "--release", "-q", "-p", "derust-body-lab", "--target-dir", target]
+    environment = dict(os.environ, RUSTFLAGS="-Ctarget-cpu=znver3 -Awarnings")
+    subprocess.run(command, cwd=CORE, env=environment, check=True)
+    return f"{target}/release/derust-body-lab"
+
+
+def run(binary, *args):
+    done = subprocess.run([binary, DATA, *args], capture_output=True, text=True, errors="replace")
+    if done.returncode:
+        sys.exit(f"judge.py: {' '.join(args)} ends with {done.returncode}\n{done.stderr[-2000:]}")
+    return done.stdout
+
+
+def read(path):
+    with open(path, errors="replace") as f:
+        return f.read()
+
+
+def bodies_of(said):
+    """By body, what the reader said of it, without places in the reader's own code."""
+    text = re.split(r"^\S+: \d+ of ", said, maxsplit=1, flags=re.M)[0]
+    return [re.sub(r"^    panic .*", "    panic", x, flags=re.M) for x in re.split(r"\n(?!    )", text)]
+
+
+def judge(binary, crate):
+    """Bodies, those that are right, faults that `spoil` found of those it made, and what differs from the lab."""
+    said = run(binary, crate, "check", "--show", "1000000")
+    right, total = map(int, re.search(r"^\S+: (\d+) of (\d+) right", said, re.M).groups())
+    spoilt = run(binary, crate, "spoil")
+    missed, _ = map(int, re.search(r"^\S+: (\d+) of (\d+) right", spoilt, re.M).groups())
+    differ = []
+    theirs = set(bodies_of(read(f"{LAB}/said/{LAB_BUILD}/{crate}--tree")))
+    differ += [f"said: {x}" for x in bodies_of(said) if x not in theirs]
+    code = run(binary, crate, "code").splitlines()
+    old = read(f"{LAB}/code/{LAB_BUILD}/{crate}").splitlines()
+    differ += [f"code: {a}\n   lab {b}" for a, b in zip(code, old) if a != b]
+    if len(code) != len(old):
+        differ.append(f"code of {len(code)} bodies, of the lab {len(old)}")
+    return crate, total, right, missed, len(code), differ
+
+
+def count(binary, crate):
+    """Instructions of the processor for one body, all bodies of the crate, with the answers to questions known."""
+    command = ["perf", "stat", "-x,", "-e", "instructions:u", binary, DATA, crate, "count"]
+    totals = []
+    # `--tree`: the first build kept, `imported`, has the reader without a tree as well.
+    for rounds in ("1", "4"):
+        done = subprocess.run([*command, rounds, "--tree"], capture_output=True, text=True)
+        totals.append(int(done.stderr.strip().splitlines()[-1].split(",")[0]))
+    bodies = len(read(f"{LAB}/code/{LAB_BUILD}/{crate}").splitlines())
+    return (totals[1] - totals[0]) / 3 / bodies
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--quick", action="store_true")
+    parser.add_argument("--count", action="store_true")
+    parser.add_argument("--beside", default="imported")
+    parser.add_argument("--keep")
+    args = parser.parse_args()
+    crates = QUICK if args.quick else CRATES
+    files, digest = sources()
+    print(f"built from {CORE}: {files} files, hash {digest}")
+    binary = build()
+    if args.keep:
+        os.makedirs(f"{OUT}/bin", exist_ok=True)
+        shutil.copy2(binary, f"{OUT}/bin/{args.keep}")
+    at_once = int(os.environ.get("CORES", 2))
+    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+        results = list(pool.map(lambda x: judge(binary, x), crates))
+    bodies, right, missed, written, differ = 0, 0, 0, 0, []
+    for crate, total, good, unseen, code, other in results:
+        print(f"  {crate:24} {good:6} of {total:6} right, {unseen:4} spoilt facts not found, {code:6} compared with the lab, {len(other)} differ")
+        bodies, right, missed, written, differ = bodies + total, right + good, missed + unseen, written + code, differ + other
+    print(f"{right} of {bodies} bodies right; of {bodies} spoilt ones {missed} not found; instructions of {written} compared, {len(differ)} differ")
+    for text in differ[:20]:
+        print(text[:600])
+    if args.count:
+        for crate in ("serde_json@1.0.157", "regex_automata@0.4.19", "syn@3.0.12", "rayon@1.12.0", "clap_builder@4.6.7"):
+            new, old = count(binary, crate), count(f"{OUT}/bin/{args.beside}", crate)
+            print(f"  {crate:24} {new:8.0f} instructions a body, {args.beside} {old:8.0f}: {100 * (new / old - 1):+.1f} %")
+    enough = args.quick or bodies >= BODIES and right >= RIGHT and written >= BODIES and missed <= SPOILT
+    if not enough:
+        print(f"too few: wanted are {RIGHT} right of {BODIES}, and at most {SPOILT} spoilt ones not found")
+    return 1 if differ or not enough else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

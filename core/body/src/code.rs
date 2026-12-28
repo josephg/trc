@@ -1,0 +1,373 @@
+//! What a lab gives for a body: instructions of 16 bytes, and what goes with them.
+//!
+//! It is what a code generator would read next. It has no text and no type variables. The interpreter runs it and
+//! refuses what a code generator would get wrong: a value used twice, a drop of what was moved, a value that is lost.
+
+use crate::token::Symbol;
+use crate::types::{Ty, Tys};
+use crate::world::{ConstId, FnId, ImplId, Question};
+
+id!(
+    /// A closure of this body, by its place in `Code::fns`; 0 is the body itself and no closure.
+    ClosureId,
+    LocalId,
+    PlaceId,
+    ConstIx,
+    LabelId,
+    DropId,
+    CalleeId,
+    JoinId,
+);
+
+/// A variable or temporary of the body or of one of its closures.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Local {
+    pub ty: Ty,
+    /// Whose it is: `fns[owner]`. Its parameters come first, in order, and are the first locals of that owner.
+    pub owner: ClosureId,
+    pub name: Option<Symbol>,
+}
+
+/// A local and a way into it. A closure names a variable of the function around it by the same place as that function
+/// does; its captures say where the value really is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Place {
+    pub local: LocalId,
+    /// Range in `Code::projs`.
+    pub from: u32,
+    pub len: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Proj {
+    /// Also through a `Box`.
+    Deref,
+    /// Of a tuple, a struct or, with its variant, an enum. `variant` is 0 for others.
+    Field { variant: u32, field: u32 },
+    /// The operand is a `usize`, checked before by `Op::Bounds`.
+    Index(Operand),
+    /// For patterns on arrays and slices. `from_end`: counted from behind, the last one is 1.
+    At { index: u32, from_end: bool },
+    /// `[a, rest @ .., b]`: without `from` elements in front and `to` at the end.
+    Sub { from: u32, to: u32 },
+}
+
+/// What an instruction works on; 32 bits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Operand(u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum View {
+    /// The result of that instruction of the same function. Each result with something to drop is used exactly once.
+    Value(u32),
+    Copy(PlaceId),
+    /// The place is empty afterwards.
+    Move(PlaceId),
+    Const(ConstIx),
+}
+
+impl Operand {
+    pub fn value(inst: usize) -> Operand {
+        Operand(inst as u32)
+    }
+    pub fn copy(place: PlaceId) -> Operand {
+        Operand(1 << 30 | place.0)
+    }
+    pub fn moved(place: PlaceId) -> Operand {
+        Operand(2 << 30 | place.0)
+    }
+    pub fn constant(at: ConstIx) -> Operand {
+        Operand(3 << 30 | at.0)
+    }
+    pub fn view(self) -> View {
+        let n = self.0 & ((1 << 30) - 1);
+        match self.0 >> 30 {
+            0 => View::Value(n),
+            1 => View::Copy(PlaceId(n)),
+            2 => View::Move(PlaceId(n)),
+            _ => View::Const(ConstIx(n)),
+        }
+    }
+    /// For the fields `a` and `b` of an instruction.
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+    pub fn of_bits(bits: u32) -> Operand {
+        Operand(bits)
+    }
+}
+
+impl std::fmt::Debug for Operand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.view().fmt(f)
+    }
+}
+
+/// `ty` is the type of the result; where there is none, it is not looked at. `a` and `b` as said at each `Op`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Inst {
+    pub op: Op,
+    pub flags: u8,
+    pub n: u16,
+    pub ty: Ty,
+    pub a: u32,
+    pub b: u32,
+}
+
+const _: () = assert!(size_of::<Inst>() == 16);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Op {
+    /// Nothing.
+    Nop,
+    /// Result: operand `a`, read at this moment.
+    Use,
+    /// Result: `a` op `b`, both integers, `bool` or `char`. `flags`: a `BinOp`. Panics as Rust does with checks on.
+    Bin,
+    /// Result: `-a` (`flags` 0) or `!a` (1).
+    Un,
+    /// Result: `a as ty`, between integers, `bool`, `char` and `u8`. An enum without fields: `Variant`, then `Cast`.
+    Cast,
+    /// Result: operand `a` as `ty`. `flags`: a `Coercion`.
+    Coerce,
+    /// Result: a reference to place `a`. `flags`: a `Borrow`.
+    Borrow,
+    /// Result: tuple, array, struct or enum of type `ty`; variant `n`, operands `lists[a..a + b]`, in order of the
+    /// fields.
+    Make,
+    /// Result: `[operand a; b]`, `b` at most 2^32 - 1. The operand is `Copy`, or `b` is 1, or it is a constant.
+    Repeat,
+    /// Result: the closure `ty`; it takes its captures now, as `fns[closure].captures` says.
+    Closure,
+    /// Result: what callee `b` returns for the operands `lists[a..a + n]`.
+    Call,
+    /// Result, a `u32`: the number of the variant that is in place `a`.
+    Variant,
+    /// Result, a `usize`: how many elements the array or slice in place `a` has.
+    Len,
+    /// Panics if operand `b`, a `usize`, is no index of the array or slice in place `a`.
+    Bounds,
+    /// Writes operand `b` to place `a`. What was there is not dropped: it must be moved, dropped or never set.
+    Store,
+    /// Like `Store`, to the place of join `a`; what `joins` says of this instruction is done to operand `b` before.
+    Join,
+    /// Drops what is in place `a`. `flags`: a `DropState`; `n` and `b`: length and start of the parts in `parts`.
+    Drop,
+    /// Result, a value of type `Arguments`: format string `b` with references to the arguments, `lists[a..a + n]`.
+    Format,
+    /// Goes to label `a`.
+    Jump,
+    /// Goes to label `b` if operand `a` is false.
+    Unless,
+    /// Goes to `cases[b..b + n]` by operand `a`, an integer, `bool` or `char`; for more than 65,535 cases, use several.
+    /// If none fits, goes on.
+    Switch,
+    /// Drops from `a` (0: nothing, else `DropId` + 1) up to where label `b` stands in the chain, and goes there.
+    Exit,
+    /// Drops from `b` (as for `Exit`) all of the chain, then returns operand `a`, which was read before the drops.
+    Return,
+    /// Is never reached.
+    Unreachable,
+}
+
+macro_rules! byte_enum {
+    ($($(#[$doc:meta])* $name:ident { $($(#[$d:meta])* $case:ident),* $(,)? })*) => { $(
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[repr(u8)]
+        pub enum $name { $($(#[$d])* $case),* }
+        impl $name {
+            pub fn of_byte(byte: u8) -> Option<$name> { [$($name::$case),*].get(byte as usize).copied() }
+        }
+    )* };
+}
+
+byte_enum! {
+    BinOp { Add, Sub, Mul, Div, Rem, BitAnd, BitOr, BitXor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge }
+    Coercion {
+        /// `&[T; n]` to `&[T]`, `&T` to `&dyn Trait`; the same for `&mut` and `Box`.
+        Unsize,
+        /// The name of a function to a function pointer.
+        FnPointer,
+        /// A closure without captures to a function pointer.
+        ClosurePointer,
+        /// `*mut T` to `*const T`.
+        ConstPointer,
+        /// `fn` to `unsafe fn`.
+        UnsafePointer,
+    }
+    Borrow {
+        Shared,
+        Mut,
+        /// By autoref or `op=`: until the call it only reads.
+        TwoPhase,
+        /// `&raw const`, and what a coercion to a raw pointer does.
+        RawConst,
+        RawMut,
+    }
+    /// What is known of a place when it is dropped. The interpreter knows better, and stops if this is wrong.
+    DropState {
+        /// It is there.
+        Full,
+        /// It is gone: there is nothing to do.
+        Empty,
+        /// Only a flag at run time can tell. Always right, but costs the flag.
+        Flag,
+        /// Partly gone: `parts` says it for places within it. A part that is not named is there. So it is also for a
+        /// `Box` of which the content was moved out: `*b` is `Empty`, and the box itself is still freed.
+        Parts,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Part {
+    pub place: PlaceId,
+    pub state: DropState,
+}
+
+/// One value that a scope drops. Exits and panics follow `next` outwards, and share what they have in common.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DropNode {
+    pub next: Option<DropId>,
+    pub place: PlaceId,
+    pub state: DropState,
+    /// Range in `Code::parts`.
+    pub parts: (u32, u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Label {
+    /// Number of the instruction.
+    pub at: u32,
+    /// What is still to be dropped there, so where an `Exit` to it stops.
+    pub chain: Option<DropId>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Const {
+    /// Integers of all types (sign-extended), `bool`, `char`. It must fit the type, so `-128i8` is one constant and no
+    /// `Un` of 128.
+    Int(u128),
+    /// By its text.
+    Float(Symbol),
+    Str(Symbol),
+    /// Of a type without content: `()`, the name of a function, a struct without fields, a closure without captures.
+    Empty,
+    Item(ConstId, Tys),
+    /// A constant parameter.
+    Param(Ty),
+    /// What `format_args!` makes, without operands.
+    Format,
+    /// `&[1, 2]` and the like, which live for ever: a reference to another constant.
+    Ref(ConstIx),
+    /// Tuple, array, struct or variant of constants.
+    Tree {
+        variant: u32,
+        parts: Vec<ConstIx>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Callee {
+    /// `args`: all type arguments, those of the impl or trait first.
+    /// `by`: for a function of a trait, the impl that was found, if one was. The interpreter checks it.
+    Fn { id: FnId, args: Tys, by: Option<ImplId> },
+    /// The first operand is a function pointer, or a value of the type of a function's name.
+    Value,
+    /// The first operand is a closure or something that is `Fn`, by the reference that the trait's function wants
+    /// (`&`, `&mut` or by value); then the arguments one by one. `args` of the trait: `[Self, (A, B)]`.
+    Closure { of: FnId, args: Tys },
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Join {
+    pub place: PlaceId,
+    /// Values that come from an instruction before `.0`, and from none of an earlier entry, get this coercion to the
+    /// type of the place. So a type that changes at a later arm costs one entry, not one per arm.
+    ///
+    /// A change that is no `Coercion` (`if c { &s } else { "a" }` dereferences the earlier arm, by a call for a
+    /// `String`) is written with what is there anyway: the earlier arms store to a place of their own type and go to a
+    /// label of their own; once the change is known, that label is put before instructions that convert and store.
+    /// For the elements of an array, `FnCode::order` puts such instructions where they run.
+    pub changes: Vec<(u32, Coercion)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum By {
+    Ref,
+    Mut,
+    Move,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Capture {
+    pub place: PlaceId,
+    pub by: By,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClosureKind {
+    Fn,
+    FnMut,
+    FnOnce,
+}
+
+/// The code of the body itself or of one closure.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct FnCode {
+    pub insts: Vec<Inst>,
+    /// For each instruction, the token of the body that it comes from. Messages of a panic and a debugger need it.
+    pub at: Vec<u32>,
+    /// How the instructions follow each other, as ranges; empty: as they stand. Labels and `unwind` count as they
+    /// stand. A label belongs to the range that has its instruction, so a range that ends with a label ends with a
+    /// `Nop`.
+    pub order: Vec<(u32, u32)>,
+    pub labels: Vec<Label>,
+    pub drops: Vec<DropNode>,
+    pub parts: Vec<Part>,
+    /// From this instruction on (as they stand), a panic starts to drop here. Sorted; before the first entry, nothing.
+    pub unwind: Vec<(u32, Option<DropId>)>,
+    /// How many of its locals are parameters.
+    pub params: u32,
+    /// For closures.
+    pub kind: Option<ClosureKind>,
+    /// What is left of values captured by `Move` when a closure that is called by value ends, is dropped by the caller.
+    pub captures: Vec<Capture>,
+    /// The types in the closure's signature: parameters, then the result. Empty for the body itself.
+    pub signature: Vec<Ty>,
+}
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Code {
+    /// The body, then its closures.
+    pub fns: Vec<FnCode>,
+    pub locals: Vec<Local>,
+    pub places: Vec<Place>,
+    pub projs: Vec<Proj>,
+    pub consts: Vec<(Ty, Const)>,
+    pub callees: Vec<Callee>,
+    pub joins: Vec<Join>,
+    pub lists: Vec<Operand>,
+    pub cases: Vec<(u128, LabelId)>,
+    /// The type arguments of callees and constants: their `Tys` are ranges of this list.
+    pub tys: Vec<Ty>,
+}
+
+/// An error, as data. The code is rustc's; 0 if it has none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Error {
+    pub code: u16,
+    /// The token that the message points at, by its place in the text.
+    pub at: u32,
+}
+
+/// The whole answer for one body.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Checked {
+    /// `None` if and only if there are errors.
+    pub code: Option<Code>,
+    pub errors: Vec<Error>,
+    /// Everything that was asked and counted, in any order, without doubles.
+    pub deps: Vec<Question>,
+}

@@ -1,0 +1,542 @@
+//! Names with `::`, and what they are as values.
+
+use crate::check::*;
+use crate::code::Const;
+use crate::code::*;
+use crate::coerce::Source;
+use crate::emit::*;
+use crate::solve::Tri;
+use crate::token::{Kind, Symbol, Tok};
+use crate::types::{Ty, TyKind, Tys, D};
+use crate::world::*;
+use traits::term::K;
+use traits::world::head;
+
+#[derive(Clone, Debug)]
+pub enum Path0 {
+    /// Said before.
+    Error,
+    /// A name that means nothing, not said yet.
+    Missing,
+    Local(LocalId),
+    Def(Def, PathArgs),
+    /// An item of a type or trait, found by its name. `own`: where its type arguments stand, or `NONE`.
+    Member {
+        self_ty: Ty,
+        of: Option<(TraitId, Tys)>,
+        name: Tok,
+        own: u32,
+    },
+}
+/// Type arguments: those of the type, if it was written with a type; and where those behind the last name stand.
+#[derive(Clone, Copy, Debug)]
+pub struct PathArgs {
+    pub of_type: Option<Tys>,
+    pub own: u32,
+}
+
+impl Check<'_, '_> {
+    /// Passes over `::<..>`, whose parameters are known only when the name is.
+    pub fn pass_args(&mut self) -> u32 {
+        if self.peek() != Kind::PathSep || !matches!(self.peek_at(1), Kind::Lt | Kind::Shl) {
+            return NONE;
+        }
+        let at = self.at;
+        self.jump(self.s.tape.angle_end(at + 1));
+        at
+    }
+    fn lookup(&mut self, module: Option<D>, space: Space, name: Symbol) -> Option<Def> {
+        match module {
+            None => self.item_named(space, name),
+            Some(module) => {
+                self.sol.ask(Question::Within(module, space, name));
+                self.world.within(module, space, name)
+            }
+        }
+    }
+
+    pub fn read_path(&mut self) -> Path0 {
+        let start = self.at;
+        if matches!(self.peek(), Kind::Lt | Kind::Shl) {
+            let (ty, of) = self.with_types(|p| p.qualified());
+            self.expect(Kind::PathSep);
+            let Some((of, args)) = of else {
+                return self.path_after(ty);
+            };
+            let args = self.sol.ty.make_list(&args);
+            let name = self.tok();
+            self.next();
+            if self.peek() == Kind::PathSep
+                && self.peek_at(1) == Kind::Ident
+                && let Some((assoc, pattern)) = self.world.assoc_named(of, name.sym)
+            {
+                let goal = self.sol.plain_inst(pattern, args);
+                let args = self.sol.ty.kids(goal);
+                let ty = self.sol.norm(assoc, args);
+                self.flush();
+                self.next();
+                return self.path_after(ty);
+            }
+            let own = self.pass_args();
+            return Path0::Member { self_ty: ty, of: Some((of, args)), name, own };
+        }
+        self.eat(Kind::PathSep);
+        let mut module = None;
+        loop {
+            let tok = self.tok();
+            self.next();
+            let behind = if self.peek() == Kind::PathSep && matches!(self.peek_at(1), Kind::Lt | Kind::Shl) {
+                self.s.tape.angle_end(self.at + 1)
+            } else {
+                self.at
+            };
+            let last = self.s.tape.kind(behind) != Kind::PathSep;
+            let types = !last || self.s.tape.kind(behind) == Kind::OpenBrace && !self.no_struct;
+            if last
+                && !types
+                && module.is_none()
+                && let Some(local) = self.local_named(tok)
+            {
+                return Path0::Local(local);
+            }
+            let mut def = self.lookup(module, if types { Space::Types } else { Space::Values }, tok.sym);
+            // A unit struct or variant before a block, or a name of a struct where a pattern stands.
+            if def.is_none() && last {
+                def = self.lookup(module, if types { Space::Values } else { Space::Types }, tok.sym)
+            }
+            if last {
+                return match def {
+                    Some(Def::Type(ty)) => {
+                        let ty = self.sol.normal(ty);
+                        self.adt_def(ty)
+                    }
+                    Some(Def::SelfCtor(ty)) => self.adt_def(ty),
+                    Some(Def::Alias(_)) => {
+                        self.jump(start);
+                        let ty = self.with_types(|p| {
+                            p.in_expr = true;
+                            p.ty()
+                        });
+                        self.adt_def(ty)
+                    }
+                    Some(def) => {
+                        let own = self.pass_args();
+                        Path0::Def(def, PathArgs { of_type: None, own })
+                    }
+                    None => Path0::Missing,
+                };
+            }
+            match def {
+                Some(Def::Module(d)) => {
+                    self.expect(Kind::PathSep);
+                    module = Some(d);
+                }
+                Some(Def::Trait(of)) => {
+                    let world = self.world;
+                    let generics = &world.trait_(of).generics;
+                    let written = self.with_types(|p| p.generic_args(generics, 1));
+                    let mut args = vec![self.sol.ty.var()];
+                    args.extend(written);
+                    while args.len() < generics.kinds.len() {
+                        args.push(self.sol.ty.var_for(generics.kinds[args.len()]))
+                    }
+                    let (self_ty, args) = (args[0], self.sol.ty.make_list(&args));
+                    self.expect(Kind::PathSep);
+                    let name = self.tok();
+                    self.next();
+                    let own = self.pass_args();
+                    return Path0::Member { self_ty, of: Some((of, args)), name, own };
+                }
+                Some(Def::Adt(adt)) => {
+                    let world = self.world;
+                    self.sol.ask(Question::Adt(adt));
+                    let generics = &world.adt(adt).generics;
+                    let args = self.with_types(|p| {
+                        p.in_expr = true;
+                        let args = p.generic_args(generics, 0)?;
+                        p.fill_up(D(adt.0), generics, args, 0)
+                    });
+                    let ty = self.sol.ty.mk(K::Adt(D(adt.0)), &args);
+                    self.expect(Kind::PathSep);
+                    return self.path_after(ty);
+                }
+                Some(Def::Alias(d)) => {
+                    let world = self.world;
+                    let alias = &world.aliases[&d];
+                    let args = self.with_types(|p| {
+                        p.in_expr = true;
+                        let args = p.generic_args(&alias.generics, 0)?;
+                        p.fill_up(d, &alias.generics, args, 0)
+                    });
+                    let args = self.sol.ty.make_list(&args);
+                    let ty = self.sol.inst(alias.ty, args);
+                    self.flush();
+                    self.expect(Kind::PathSep);
+                    return self.path_after(ty);
+                }
+                Some(Def::Type(ty)) => {
+                    let ty = self.sol.normal(ty);
+                    self.flush();
+                    self.expect(Kind::PathSep);
+                    return self.path_after(ty);
+                }
+                Some(Def::Param(n)) => {
+                    let ty = self.sol.ty.mk(K::Param(n), &[]);
+                    self.expect(Kind::PathSep);
+                    return self.path_after(ty);
+                }
+                _ => {
+                    self.error(433, start);
+                    while self.eat(Kind::PathSep) {
+                        if matches!(self.peek(), Kind::Lt | Kind::Shl) {
+                            self.jump(self.s.tape.angle_end(self.at))
+                        } else {
+                            self.next()
+                        }
+                    }
+                    return Path0::Error;
+                }
+            }
+        }
+    }
+    fn adt_def(&mut self, ty: Ty) -> Path0 {
+        let ty = self.sol.ty.shallow(ty);
+        let TyKind::Adt(adt, args) = self.sol.ty.kind(ty) else {
+            return Path0::Missing;
+        };
+        self.flush();
+        Path0::Def(Def::Adt(adt), PathArgs { of_type: Some(args), own: NONE })
+    }
+    /// Behind `Type::`.
+    fn path_after(&mut self, mut ty: Ty) -> Path0 {
+        loop {
+            let name = self.tok();
+            self.next();
+            if let TyKind::Adt(adt, args) = self.sol.ty.kind(ty) {
+                let item = self.sol.adt(adt);
+                if item.is_enum
+                    && let Some(variant) = item.variants.iter().position(|v| v.name == name.sym)
+                {
+                    // Arguments behind the variant are those of the enum.
+                    let own = self.pass_args();
+                    let args = if own == NONE {
+                        args
+                    } else {
+                        self.args_at(own, &item.generics, 0)
+                    };
+                    return Path0::Def(Def::Variant(adt, variant as u32), PathArgs { of_type: Some(args), own: NONE });
+                }
+            }
+            if self.peek() == Kind::PathSep && self.peek_at(1) == Kind::Ident {
+                let is = self.with_types(|p| p.assoc_of(ty, name.sym).ok_or("no such associated type".into()));
+                self.next();
+                ty = is;
+                continue;
+            }
+            let own = self.pass_args();
+            return Path0::Member { self_ty: ty, of: None, name, own };
+        }
+    }
+
+    /// The arguments that stand at `own`, for the parameters from `from` on; what is left out is a variable.
+    pub fn args_at(&mut self, own: u32, generics: &Generics, from: usize) -> Tys {
+        let back = self.at;
+        self.jump(own);
+        let mut args = self.with_types(|p| p.generic_args(generics, from));
+        self.jump(back);
+        while from + args.len() < generics.kinds.len() {
+            args.push(self.sol.ty.var_for(generics.kinds[from + args.len()]))
+        }
+        self.sol.ty.make_list(&args)
+    }
+
+    /// What `Type::name` or `Trait::name` means: the item, and the arguments known from that.
+    pub fn member(
+        &mut self,
+        self_ty: Ty,
+        of: Option<(TraitId, Tys)>,
+        name: Tok,
+        at: u32,
+    ) -> Option<(Member, Source, Option<Ty>)> {
+        let in_trait = |item: &Trait| {
+            item.fns
+                .iter()
+                .find(|f| f.0 == name.sym)
+                .map(|f| Member::Fn(f.1))
+                .or_else(|| item.consts.iter().find(|c| c.0 == name.sym).map(|c| Member::Const(c.1)))
+        };
+        if let Some((of, args)) = of {
+            for (sup, pattern) in &self.sol.trait_(of).supers {
+                let Some(found) = in_trait(self.world.trait_(*sup)) else {
+                    continue;
+                };
+                let goal = self.sol.plain_inst(*pattern, args);
+                let args = self.sol.ty.kids(goal);
+                return Some((found, Source::Known(args), None));
+            }
+            self.error(576, at);
+            return None;
+        }
+        let ty = self.settle_if_open(self_ty);
+        if self.sol.ty.kind(ty) == TyKind::Error {
+            return None;
+        }
+        if self.sol.ty.is_open(ty) {
+            self.error(282, at);
+            return None;
+        }
+        if let Some(head) = head(&self.sol.ty.a.ts, ty) {
+            self.sol.ask(Question::Inherent(head, name.sym));
+            let world = self.world;
+            for &found in world.inherent(head, name.sym) {
+                let container = match found {
+                    Member::Fn(id) => self.sol.func(id).container,
+                    Member::Const(id) => self.sol.const_(id).container,
+                };
+                let Container::Impl(imp) = container else { continue };
+                let item = &world.inherents[&D(imp.0)];
+                if !self.sol.ty.fits(item.self_ty, ty) {
+                    continue;
+                }
+                let trial = self.sol.trial();
+                let first = self.sol.s.fresh.len();
+                let args = self.sol.ty.vars_for(&item.generics.kinds);
+                let own = self.sol.inst(item.self_ty, args);
+                let fits = self.sol.ty.unify(own, ty) && {
+                    self.sol.need(&item.needs, args);
+                    self.sol.eval(first) != Tri::No
+                };
+                self.sol.undo(trial);
+                if fits {
+                    return Some((found, Source::Impl, Some(ty)));
+                }
+            }
+        }
+        for (of, goal) in self.sol.bounds_on(ty) {
+            if let Some(found) = in_trait(self.world.trait_(of)) {
+                let args = self.sol.ty.kids(goal);
+                return Some((found, Source::Known(args), None));
+            }
+        }
+        if matches!(self.sol.ty.kind(ty), TyKind::Dyn(..)) {
+            for (id, args) in self.sol.dyn_members(ty, name.sym) {
+                return Some((Member::Fn(id), Source::Known(args), None));
+            }
+        }
+        let scope = self.scope_id();
+        self.sol.ask(Question::TraitsWith(scope, name.sym));
+        let mut found = None;
+        let world = self.world;
+        for &of in world.traits_with(scope, name.sym) {
+            let item = self.sol.trait_(of);
+            let Some(is) = in_trait(item) else { continue };
+            let mut args = vec![ty];
+            while args.len() < item.generics.kinds.len() {
+                args.push(self.sol.ty.var_for(item.generics.kinds[args.len()]))
+            }
+            let args = self.sol.ty.make_list(&args);
+            if self.sol.holds(of, args) == Tri::No {
+                continue;
+            }
+            if found.is_some() {
+                self.error(34, at);
+                return None;
+            }
+            found = Some((is, Source::Known(args), None));
+        }
+        if found.is_none() {
+            self.error(599, at)
+        }
+        found
+    }
+    /// The constant that `Type::NAME` is, with the arguments of its impl or trait.
+    pub fn member_const(&mut self, self_ty: Ty, of: Option<(TraitId, Tys)>, name: Tok) -> Option<(ConstId, Tys)> {
+        let (Member::Const(id), source, known) = self.member(self_ty, of, name, self.at - 1)? else {
+            return None;
+        };
+        Some((id, self.const_args(id, source, known)))
+    }
+    fn const_args(&mut self, id: ConstId, source: Source, known: Option<Ty>) -> Tys {
+        let item = self.sol.const_(id);
+        match (item.container, source) {
+            (Container::Trait(of), Source::Known(args)) => {
+                let kinds = &item.generics.kinds;
+                let mut all = self.sol.ty.list(args).to_vec();
+                while all.len() < kinds.len() {
+                    all.push(self.sol.ty.var_for(kinds[all.len()]))
+                }
+                self.need_trait(of, args, None);
+                self.sol.ty.make_list(&all)
+            }
+            (Container::Impl(imp), _) => {
+                let args = self.sol.ty.vars_for(&item.generics.kinds);
+                if let Some(ty) = known {
+                    let own = self.sol.inst(self.world.inherents[&D(imp.0)].self_ty, args);
+                    self.sol.ty.unify(own, ty);
+                    self.flush();
+                }
+                args
+            }
+            _ => Tys::NONE,
+        }
+    }
+
+    /// All type arguments of a function: `of` tells those of its impl or trait, those at `own` were written.
+    pub fn fn_args(&mut self, id: FnId, of: Source, self_ty: Option<Ty>, own: u32, _: u32) -> Tys {
+        let func = self.sol.func(id);
+        let mut args = self.sol.method_args(id, of);
+        if own != NONE {
+            let outer = if matches!(func.container, Container::Constructor(..)) {
+                0
+            } else {
+                func.generics.outer
+            };
+            let written = self.args_at(own, &func.generics, outer);
+            let mut all = self.sol.ty.list(args).to_vec();
+            for i in 0..written.len {
+                all[outer + i as usize] = self.sol.ty.item(written, i)
+            }
+            args = self.sol.ty.make_list(&all);
+        }
+        if let (Some(ty), Container::Impl(imp)) = (self_ty, func.container) {
+            let own = self.sol.inst(self.world.inherents[&D(imp.0)].self_ty, args);
+            self.sol.ty.unify(own, ty);
+        }
+        args
+    }
+    /// What the function demands. The first of a trait's function is that of the trait itself: the callee wants its
+    /// impl.
+    pub fn need_fn(&mut self, id: FnId, args: Tys, callee: Option<u32>) {
+        self.flush();
+        let func = self.sol.func(id);
+        let here = self.here();
+        self.sol.need_fn(func, args, here, callee);
+    }
+
+    /// The function that a path names, with its arguments. `None`: it is no function, or an error.
+    pub fn path_fn(&mut self, path: &Path0, at: u32) -> Option<(FnId, Tys)> {
+        let (id, args) = match path {
+            Path0::Def(Def::Fn(id), args) => return Some((*id, self.fn_args(*id, Source::Trait, None, args.own, at))),
+            Path0::Def(Def::Adt(adt), args) => (self.sol.adt(*adt).variants[0].constructor?, args),
+            Path0::Def(Def::Variant(adt, variant), args) => {
+                (self.sol.adt(*adt).variants[*variant as usize].constructor?, args)
+            }
+            Path0::Member { self_ty, of, name, own } => {
+                let (Member::Fn(id), source, known) = self.member(*self_ty, *of, *name, at)? else {
+                    return None;
+                };
+                return Some((id, self.fn_args(id, source, known, *own, at)));
+            }
+            _ => return None,
+        };
+        Some((
+            id,
+            match args.of_type {
+                Some(args) => args,
+                None => self.fn_args(id, Source::Trait, None, args.own, at),
+            },
+        ))
+    }
+
+    /// What a path is as a value.
+    pub fn path_val(&mut self, path: Path0, at: u32) -> Val {
+        match &path {
+            Path0::Error => return self.error_val(),
+            Path0::Missing => {
+                self.error(425, at);
+                return Val { place: true, ..self.error_val() };
+            }
+            Path0::Local(local) => return Val { place: true, ..self.local_val(*local) },
+            Path0::Def(Def::Const(id), _) => return self.const_val(*id, Tys::NONE),
+            Path0::Def(Def::ConstParam(n), _) => {
+                let ty = self
+                    .world
+                    .body(self.body)
+                    .const_params
+                    .iter()
+                    .find(|c| c.0 == *n)
+                    .map_or(self.sol.ty.plain.error, |c| c.1);
+                let param = self.sol.ty.mk(K::Param(*n), &[]);
+                let op = self.constant(ty, Const::Param(param));
+                return self.val(ty, Is::Op(op));
+            }
+            Path0::Def(def @ (Def::Adt(_) | Def::Variant(..)), args) => {
+                let (adt, variant) = match *def {
+                    Def::Variant(adt, n) => (adt, n),
+                    Def::Adt(adt) => (adt, 0),
+                    _ => unreachable!("one of both"),
+                };
+                let item = self.sol.adt(adt);
+                let shape = item.variants.get(variant as usize).map_or(Shape::Named, |v| v.shape);
+                if shape == Shape::Unit && (!item.is_enum || matches!(def, Def::Variant(..))) {
+                    let tys = match args.of_type {
+                        Some(tys) => tys,
+                        None if args.own != NONE => self.args_at(args.own, &item.generics, 0),
+                        None => self.sol.ty.vars_for(&item.generics.kinds),
+                    };
+                    let ty = self.sol.ty.make(TyKind::Adt(adt, tys));
+                    if self.sol.has_drop(adt) {
+                        let inst = self.emit(Op::Make, 0, variant as u16, ty, 0, 0);
+                        return self.value(ty, inst);
+                    }
+                    let op = self.constant(
+                        ty,
+                        if item.is_enum {
+                            Const::Tree { variant, parts: Vec::new() }
+                        } else {
+                            Const::Empty
+                        },
+                    );
+                    return self.val(ty, Is::Op(op));
+                }
+                if shape != Shape::Tuple {
+                    self.error(if matches!(def, Def::Variant(..)) { 533 } else { 423 }, at);
+                    return self.error_val();
+                }
+            }
+            Path0::Def(Def::Fn(_), _) => {}
+            Path0::Member { self_ty, of, name, own } => {
+                let Some((found, source, known)) = self.member(*self_ty, *of, *name, at) else {
+                    return self.error_val();
+                };
+                return match found {
+                    Member::Const(id) => {
+                        let args = self.const_args(id, source, known);
+                        self.const_val(id, args)
+                    }
+                    Member::Fn(id) => {
+                        let args = self.fn_args(id, source, known, *own, at);
+                        self.fn_val(id, args)
+                    }
+                };
+            }
+            Path0::Def(..) => {
+                self.error(423, at);
+                return self.error_val();
+            }
+        }
+        let Some((id, args)) = self.path_fn(&path, at) else {
+            return self.error_val();
+        };
+        self.fn_val(id, args)
+    }
+    fn fn_val(&mut self, id: FnId, args: Tys) -> Val {
+        self.need_fn(id, args, None);
+        let ty = self.sol.ty.make(TyKind::FnDef(id, args));
+        let op = self.constant(ty, Const::Empty);
+        self.val(ty, Is::Op(op))
+    }
+    fn const_val(&mut self, id: ConstId, args: Tys) -> Val {
+        let item = self.sol.const_(id);
+        let ty = self.sol.inst(item.ty, args);
+        self.flush();
+        if item.is_static {
+            // Its address is a constant; it is a place like any other.
+            let by_ref = self.sol.ty.make_ref(false, ty);
+            let op = self.constant(by_ref, Const::Item(id, args));
+            return Val { place: true, ..self.val(ty, Is::Behind(op)) };
+        }
+        let op = self.constant(ty, Const::Item(id, args));
+        self.val(ty, Is::Op(op))
+    }
+}
