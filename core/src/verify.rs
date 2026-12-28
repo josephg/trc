@@ -1,6 +1,7 @@
 //! What holds of a body behind each step that makes or changes one, and the checker of it. It runs in builds with debug
 //! assertions, and with `VERIFY` in the environment (the fuzzers set it; 2: it also prints the body; see `tell` for
-//! more), and names the step that broke a rule. Without it such a fault makes wrong code without a word, and mostly somewhere else.
+//! more), and names the step that broke a rule. Without it such a fault makes wrong code without a word, and mostly
+//! somewhere else.
 //!
 //! `Rule` is the contract: whoever writes instructions keeps to all of it, and whoever reads them relies on nothing
 //! else. A pass that relies on a new rule adds it there. What today's reader of bodies does not keep to stands apart,
@@ -107,8 +108,8 @@ impl Rule {
     const ALL: &[Rule] = {
         use Rule::*;
         &[
-            Numbers, Kinds, Types, Order, Values, EveryWay, Reached, Labels, Forward, Loops, Crossing, Ranges, Memory, Uses,
-            LastChange, Second, Tests, Choices, Room, Overlaps, Results, Floats, Places, Due,
+            Numbers, Kinds, Types, Order, Values, EveryWay, Reached, Labels, Forward, Loops, Crossing, Ranges, Memory,
+            Uses, LastChange, Second, Tests, Choices, Room, Overlaps, Results, Floats, Places, Due,
         ]
     };
     /// Does it hold behind `step`, whoever wrote the body?
@@ -161,7 +162,8 @@ impl Types for Of<'_> {
     }
     fn size(&self, t: Ty) -> Option<u64> {
         let (g, t) = (self.g, self.resolved(t));
-        (self.is_concrete && t != Ty::NONE && !t.is_local() && !g.hasp(t) && !g.no_size(t)).then(|| g.layout(t).size as u64)
+        (self.is_concrete && t != Ty::NONE && !t.is_local() && !g.hasp(t) && !g.no_size(t))
+            .then(|| g.layout(t).size as u64)
     }
     fn is_float(&self, t: Ty) -> bool {
         self.size(t).is_some() && self.g.layout(self.resolved(t)).kind & FL != 0
@@ -191,19 +193,23 @@ enum Habit {
     NotesOfPaths,
     /// A label or an instruction counts a jump or a use that is gone. A register is kept too long for that.
     CountsTooMany,
+    /// A jump to a label that stands for another one is not counted there if it comes after that is known. Whoever
+    /// reads counts of a body from here must not take 1 for "only one way leads here".
+    CountsTooFew,
     /// A local gets into memory when its address is taken, and is named as if it were in a register before and behind.
     /// The generators ask where it is.
     NamedInMemory,
     /// Arguments that are closures are read last, but come into effect in the order in which they are written: jumps
     /// lead back and forth between them, see `Body::hops`.
     ArgumentsOutOfOrder,
-    /// What a coroutine begins with jumps to where it goes on, also into loops.
+    /// What a coroutine begins with jumps to where it goes on, also into loops. For wasm, which cannot, it jumps to the
+    /// start of the loop, and that on: then what is used in the loop has been set before it, and only for that round.
     GoesOnInLoops,
     /// It also sets the locals that values live in, so that another instruction has made the value than the one that is
     /// named. All ways there lead by one that has.
     MadeAgain,
-    /// It does so in front of the code, and changes its state behind it: ranges of locals do not count these places.
-    /// Nothing there has a register of a local but what is set for the same state.
+    /// It does so in front of the code, and what becomes a field takes more instructions than before: ranges of locals
+    /// do not count these places. No other local begins there, so none has got the register meanwhile.
     PlacesAdded,
     /// And the locals that this sets do not say when they change. `Inl::give` and `Inl::moves` believe what they say.
     ChangesUnsaid,
@@ -213,6 +219,18 @@ struct Fault {
     rule: Rule,
     what: String,
     habit: Option<Habit>,
+}
+impl Fault {
+    /// Is it none behind `step`, as today's reader of bodies does so?
+    fn is_known_behind(&self, step: Step) -> bool {
+        match (self.habit, step) {
+            (None, _) => false,
+            // Its first walks still have that.
+            (Some(Habit::LastTest), Step::Walk(_)) => true,
+            (_, Step::Walk(_) | Step::Optimised) => false,
+            _ => true,
+        }
+    }
 }
 /// What the checks have found.
 #[derive(Default)]
@@ -232,13 +250,7 @@ pub fn verify(g: &G, b: &Ir, step: Step, sized: bool) {
     let is_optimised = matches!(step, Step::Walk(_) | Step::Optimised);
     let is_concrete = is_optimised || step == Step::Given;
     let mut wrong = faults(&Of { g, types: b.ltres, is_concrete }, b, step, sized);
-    // Of these the first walks of the optimiser know, too.
-    let is_known = |x: &Fault| match x.habit {
-        None => false,
-        Some(Habit::LastTest) => step != Step::Optimised,
-        Some(_) => !is_optimised,
-    };
-    wrong.retain(|x| !is_known(x));
+    wrong.retain(|x| !x.is_known_behind(step));
     if !wrong.is_empty() {
         tell(wrong, step, |wrong| b.dump(g, wrong));
     }
@@ -254,7 +266,8 @@ impl crate::fx::Fx<'_> {
     /// Checks the body that is being made, in builds that do.
     #[inline]
     pub fn verify(&self, step: Step) {
-        if *ON {
+        // One that is only read to find more errors has parts left out, and never becomes code.
+        if *ON && !self.telling && !self.g.lenient.on {
             verify(self.g, &self.b.ir(), step, false);
         }
     }
@@ -376,7 +389,11 @@ impl Flow {
         }
         if now.is_some() {
             // Only with a type for its result can it be asked whether that has a value.
-            let is_call = b.insts.iter().rfind(|i| i.op() != op::NOP).is_some_and(|i| i.op().row().does == Does::Calls);
+            let is_call = b
+                .insts
+                .iter()
+                .rfind(|i| i.op() != op::NOP)
+                .is_some_and(|i| i.op().row().does == Does::Calls);
             let is_so = is_call || step != Step::Given;
             wrong.push_unless(Habit::NoEnd, is_so, (Rule::Reached, "the code has no end".into()));
         }
@@ -432,7 +449,8 @@ fn numbers(b: &Ir, step: Step, wrong: &mut Faults) {
             return wrong(0, format!("L{l} stands for no label"));
         }
     }
-    let is_type = |t: Ty| step == Step::States || t == Ty::NONE || !t.is_local() || (t.local_number() as usize) < b.ltres.len();
+    let is_type =
+        |t: Ty| step == Step::States || t == Ty::NONE || !t.is_local() || (t.local_number() as usize) < b.ltres.len();
     for (p, i) in b.insts.iter().enumerate() {
         let is_there = |l: u32| (l as usize) < b.locals.len();
         let extra = |from: u32, n: usize| b.extra.get(from as usize..).is_some_and(|e| e.len() >= n);
@@ -520,7 +538,9 @@ impl Nest {
                 while open != 0 && range(open).end <= p {
                     open = nest.around[open as usize];
                 }
-                let Some(l) = next.next_if(|l| range(*l).start <= p) else { break };
+                let Some(l) = next.next_if(|l| range(*l).start <= p) else {
+                    break;
+                };
                 nest.around[l as usize] = open;
                 open = l;
             }
@@ -565,6 +585,14 @@ impl Check<'_> {
         let locals = self.b.locals;
         locals[l].flags & (MEM | PAIR) != 0 || l > 0 && locals[l - 1].flags & PAIR != 0
     }
+    /// Is instruction `p`, where local `l` is not said to be, a place that a coroutine has added? See `PlacesAdded`.
+    fn is_added(&self, l: usize, p: usize) -> bool {
+        let end = self.b.locals[l].end as usize;
+        let begins = |(o, x): (usize, &Local)| {
+            x.end != 0 && !self.in_memory(o) && end < x.start as usize && x.start as usize <= p
+        };
+        self.b.stops && (p < end || !self.b.locals.iter().enumerate().any(begins))
+    }
     /// Is local `l` there at instruction `p`?
     fn is_there(&self, l: usize, p: usize) -> bool {
         let x = &self.b.locals[l];
@@ -599,7 +627,7 @@ impl Check<'_> {
                 let l = i.a as usize;
                 if !self.is_there(l, p) {
                     let what = format!("%{p}: l{l} does not reach here");
-                    wrong.push_unless(Habit::PlacesAdded, b.stops, (Rule::Ranges, what));
+                    wrong.push_unless(Habit::PlacesAdded, self.is_added(l, p), (Rule::Ranges, what));
                 }
                 if (b.locals[l].last_mod as usize) < p + 1 {
                     let last = b.locals[l].last_mod;
@@ -632,7 +660,10 @@ impl Check<'_> {
         }
         match made.crossing_local(t, b.bigcross) {
             Some(l) if !self.is_there(l as usize, p) || !self.is_there(l as usize, t) => {
-                wrong.push((Rule::Ranges, format!("%{p}: uses %{t}, whose local l{l} does not reach here")));
+                let l = l as usize;
+                let is_so = [p, t].iter().all(|at| self.is_there(l, *at) || self.is_added(l, *at));
+                let what = format!("%{p}: uses %{t}, whose local l{l} does not reach here");
+                wrong.push_unless(Habit::PlacesAdded, is_so, (Rule::Ranges, what));
             }
             Some(l) => self.to_the_end_of_loops(p, l as usize, wrong),
             None if (t as u32) < self.flow.kept_from[p] => {
@@ -641,14 +672,12 @@ impl Check<'_> {
             None => {}
         }
     }
-    /// Does each way to instruction `to` lead by one that sets local `l`, and does so behind instruction `from`? Only for
-    /// what is rare: it goes over all code.
+    /// Does each way to instruction `to` lead by one that sets local `l`, and does so behind instruction `from`? Only
+    /// for what is rare: it goes over all code.
     #[cold]
     fn is_set_between(&self, l: u32, from: usize, to: usize) -> bool {
         let b = self.b;
-        let sets = |p: usize, i: &Inst| {
-            i.op() == op::SET && i.a == l || i.crossing_local(p, b.bigcross) == Some(l)
-        };
+        let sets = |p: usize, i: &Inst| i.op() == op::SET && i.a == l || i.crossing_local(p, b.bigcross) == Some(l);
         // Of each label, whether all jumps to it come with the local set; at first it is hoped so.
         let mut comes = vec![true; b.labels.len()];
         loop {
@@ -678,10 +707,8 @@ impl Check<'_> {
     /// Instruction `p` uses local `l`, which is in no memory.
     fn local(&self, p: usize, l: usize, wrong: &mut Faults) {
         if !self.is_there(l, p) {
-            // That of the result, which it returns to.
-            let is_so = self.b.stops && self.b.insts[p].op().row().does == Does::Returns;
             let what = format!("%{p}: l{l} does not reach here");
-            wrong.push_unless(Habit::PlacesAdded, is_so, (Rule::Ranges, what));
+            wrong.push_unless(Habit::PlacesAdded, self.is_added(l, p), (Rule::Ranges, what));
         } else {
             self.to_the_end_of_loops(p, l, wrong);
         }
@@ -701,7 +728,9 @@ impl Check<'_> {
                 && !self.is_set_between(l as u32, o.start as usize, p)
         };
         if self.nest.around(p).any(cut) {
-            wrong.push((Rule::Ranges, format!("%{p}: l{l} does not reach to the end of the loop")));
+            let is_so = self.b.stops && self.types.word() == 4;
+            let what = format!("%{p}: l{l} does not reach to the end of the loop");
+            wrong.push_unless(Habit::GoesOnInLoops, is_so, (Rule::Ranges, what));
         }
     }
     fn labels(&self, wrong: &mut Faults) {
@@ -721,12 +750,20 @@ impl Check<'_> {
                 }
             }
         }
+        let mut stands_for = vec![false; b.labels.len()];
+        for l in (0..b.labels.len()).filter(|l| b.labels[*l].alias != 0) {
+            stands_for[root(b, l as u32)] = true;
+        }
         for (l, n) in refs.into_iter().enumerate().filter(|x| b.labels[x.0].alias == 0) {
             let told = b.labels[l].refs & !NOWAY;
             if n != told {
                 let what = format!("L{l}: {n} jumps, not {told}");
-                // It need not count those of dead code, either.
-                wrong.push_unless(Habit::CountsTooMany, told >= live[l], (Rule::Labels, what));
+                if told >= live[l] {
+                    // It need not count those of dead code, either.
+                    wrong.push_unless(Habit::CountsTooMany, true, (Rule::Labels, what));
+                } else {
+                    wrong.push_unless(Habit::CountsTooFew, stands_for[l], (Rule::Labels, what));
+                }
             }
             if n != 0 && place[l] == NONE {
                 let habit = if live[l] == 0 { Habit::DeadCode } else { Habit::LastTest };
@@ -748,7 +785,9 @@ impl Check<'_> {
             }
         }
         for (p, i) in b.insts.iter().enumerate() {
-            let Some(to) = target(b, i).map(|l| self.flow.place[l]).filter(|to| *to != NONE) else { continue };
+            let Some(to) = target(b, i).map(|l| self.flow.place[l]).filter(|to| *to != NONE) else {
+                continue;
+            };
             let is_outside = |l: u32| !(b.loops[l as usize].start..b.loops[l as usize].end).contains(&(p as u32));
             let enters = |l: u32| is_outside(l) && !self.is_start(l, to);
             if self.flow.of[p] != NONE && self.nest.around(to as usize).any(enters) {
@@ -815,7 +854,9 @@ impl Check<'_> {
             };
             match i.op() {
                 op::COPY => {
-                    let &[to, at, from, off] = &b.extra[i.a as usize..][..4] else { unreachable!() };
+                    let &[to, at, from, off] = &b.extra[i.a as usize..][..4] else {
+                        unreachable!()
+                    };
                     let Some(n) = types.size(i.ty) else { continue };
                     within(to, at, n);
                     within(from, off, n);
@@ -825,8 +866,12 @@ impl Check<'_> {
                     }
                 }
                 op::FILL => {
-                    let &[to, at, from, times] = &b.extra[i.a as usize..][..4] else { unreachable!() };
-                    let (Some(n), None) = (types.size(i.ty), Len::of_bits(times).ty()) else { continue };
+                    let &[to, at, from, times] = &b.extra[i.a as usize..][..4] else {
+                        unreachable!()
+                    };
+                    let (Some(n), None) = (types.size(i.ty), Len::of_bits(times).ty()) else {
+                        continue;
+                    };
                     within(to, at, n * times as u64);
                     if i.is_from_address() {
                         within(from, 0, n);
@@ -843,7 +888,8 @@ impl Check<'_> {
                         wrong.push((Rule::Results, format!("%{p}: its result goes to the place of an argument")));
                     }
                     if i.op() == op::CALLG && rk(e[1]) != ADDR && in_registers {
-                        wrong.push((Rule::Results, format!("%{p}: its result goes from registers to what is no local")));
+                        wrong
+                            .push((Rule::Results, format!("%{p}: its result goes from registers to what is no local")));
                     }
                 }
                 op::SET if rk(i.b) == TMP => {
@@ -871,7 +917,10 @@ impl Check<'_> {
         }
         for a in b.at {
             // What a `drop` panics with is not ours to tell.
-            if b.insts.get(a.i as usize).is_some_and(|i| !i.op().may_panic() || i.op() == op::DROP) {
+            if b.insts
+                .get(a.i as usize)
+                .is_some_and(|i| !i.op().may_panic() || i.op() == op::DROP)
+            {
                 wrong.push((Rule::Places, format!("%{}: has a place, but does not panic", a.i)));
             }
         }
@@ -887,7 +936,10 @@ impl Check<'_> {
                 match (ends.get(k as usize), from.get(k as usize)) {
                     (Some(true), _) => break,
                     (Some(false), Some(asked)) if *asked != first => from[k as usize] = first,
-                    _ => return wrong.push((Rule::Due, format!("what is due in a panic from node {first} on has no end"))),
+                    _ => {
+                        return wrong
+                            .push((Rule::Due, format!("what is due in a panic from node {first} on has no end")))
+                    }
                 }
                 k = b.nodes[k as usize].up;
             }
@@ -1061,6 +1113,15 @@ mod tests {
         b.insts[START] = Inst::new(op::INITP, t::UNIT, 0, 0);
         assert_eq!(broken(&b, Step::Read), []);
         assert_eq!(broken(&b, Step::Drops), [Rule::Kinds]);
+    }
+    #[test]
+    fn a_habit_of_the_reader_is_a_fault_of_the_optimiser() {
+        let mut b = sound();
+        b.insts[START] = Inst::new(op::WADD, t::USIZE, mk(LOC, N), mk(LOC, FROM));
+        let found = faults(&Plain, &b.ir(), Step::Finished, true);
+        let left = |step: Step| found.iter().filter(|x| !x.is_known_behind(step)).count();
+        assert_eq!((found.len(), found[0].rule), (1, Rule::Memory));
+        assert_eq!((left(Step::Finished), left(Step::Given), left(Step::Optimised)), (0, 0, 1));
     }
     #[test]
     fn the_step_is_named() {
