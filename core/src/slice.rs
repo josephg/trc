@@ -31,7 +31,9 @@ pub fn wanted(fx: &Fx, f: FnId) -> bool {
 macro_rules! switches { ($($name:ident $text:literal)*) => { $(
     pub static $name: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os($text).is_some());
 )* } }
-switches! { SAY "SLICE" DUMP "SLICE_DUMP" BY_0E "SLICE_BY_0E" ASKED "SLICE_ASKED" SUM "CORE_SUM" OLD "SLICE_OLD" WHERE "CORE_WHERE" }
+switches! { SAY "SLICE" DUMP "SLICE_DUMP" BY_0E "SLICE_BY_0E" ASKED "SLICE_ASKED" SUM "CORE_SUM" OLD "SLICE_OLD" WHERE "CORE_WHERE" EACH_BODY "CORE_EACH" }
+/// `CORE_EACH=1`: of each body in the order of the work how many tokens it has and what entering and checking took.
+pub static BODIES: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(vec![]);
 
 /// `CORE_SKIP=FILE`: fns that go to today's reader at once, as an earlier run was refused them. So no body is read twice,
 /// which a finished compiler never does. `CORE_REFUSED=FILE` writes such a list.
@@ -94,6 +96,10 @@ pub fn part(n: usize, ns: u64) {
     PARTS[n].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
 }
 pub fn sum() {
+    if *EACH_BODY {
+        let l: Vec<String> = BODIES.lock().unwrap().iter().map(|(n, ns)| format!("{n}:{ns}")).collect();
+        eprintln!("COREEACH {}", l.join(" "));
+    }
     if *SUM {
         let l = PARTS.iter().zip(NAMES).map(|(p, name)| {
             let n = p.load(std::sync::atomic::Ordering::Relaxed);
@@ -349,7 +355,11 @@ impl<'g> Fx<'g> {
     /// Reads and checks a body, which waits in `ahead` until `s_slice` lowers it.
     pub fn s_check(&mut self, f: FnId, ptys: &[Ty]) {
         let mut at = if *SUM { ticks() } else { 0 };
+        let begin = if *EACH_BODY { ticks() } else { 0 };
         let read = self.s_checked(f, ptys, &mut at);
+        if *EACH_BODY {
+            BODIES.lock().unwrap().push((self.g.tok(self.g.fns[f].body()).payload(), ticks() - begin));
+        }
         let (psc, env) = (std::mem::take(&mut self.psc), std::mem::take(&mut self.env));
         let before = Some(Prepared { psc, env, me: self.self_ty, ret: self.ret });
         self.ahead.ready.push_back(Waiting { f, read, before });
