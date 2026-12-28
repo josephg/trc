@@ -977,7 +977,13 @@ impl<'g> Fx<'g> {
             }
             LOp::Return => {
                 let mut e = self.s_operand(o, a)?;
-                if x.b != 0 && matches!(a.view(), View::Copy(_)) && matches!(e.v(), V::M(..)) {
+                // The drops may change it, or free the box that it is in.
+                let behind = match a.view() {
+                    View::Copy(_) => true,
+                    View::Move(q) => o.projs(o.code.places[q.index()]).contains(&lc::Proj::Deref),
+                    _ => false,
+                };
+                if x.b != 0 && behind && matches!(e.v(), V::M(..)) {
                     let d = self.memlocal(e.ty());
                     self.put(d, e);
                     e = E::new(e.ty(), V::M(d.p, 0));
