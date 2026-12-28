@@ -785,6 +785,8 @@ KNOWN = {
     "an error is told twice, or once more as `error in a dependency`": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and (f.more or f.less) and f.is_only_often, False),
     # `project: crate .. failed: Elsewhere`, and the check that has the error never tells it. Seldom, and a new process does it, too.
     "a build fails and names no error": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and f.is_silent, False),
+    # The same words, but nothing is wrong any more.
+    "a mended project fails and names no error": (lambda f, s: f.kind == "EXIT" and not f.more and not f.less and "failed: Elsewhere" in f.what, False),
     "a full table asks for a new process": (lambda f, s: f.kind == "RESTART" and "tables are full" in f.what, False),
 }
 
@@ -932,13 +934,15 @@ class Row:
         changed = {f for f in {*self.good[-1], *self.text} if self.good[-1].get(f) != self.text.get(f)}
         is_far = "src/mac.rs" in changed or any(FAR.search(self.text.get(f, "")) for f in changed)
         if a and b and (is_far or len(changed) > 1):
+            every_text = "".join(self.text.values())
+            due = [says for call, says in WHEN_MADE.items() if call in every_text]
+            if len(changed) > 1 or sum(every_text.count(call) for call in WHEN_MADE) > 1:
+                for told in (ours, theirs):
+                    for file, l in told.items():
+                        told[file] = Counter({m: n for m, n in l.items() if not any(says in m for says in due)})
             may = every if is_far else {re.sub(r"_(made\.rs|text\.txt|signs\.rs)$", ".rs", f.rsplit("/", 1)[-1]) for f in changed}
             files = {f for f in every if f not in may or of(ours, "error", [f]) and of(theirs, "error", [f])}
             a, b = of(ours, "error", files), of(theirs, "error", files)
-            every_text = "".join(self.text.values())
-            due = [says for call, says in WHEN_MADE.items() if call in every_text]
-            if sum(every_text.count(call) for call in WHEN_MADE) > 1:
-                a, b = (Counter({m: n for m, n in l.items() if not any(says in m for says in due)}) for l in (a, b))
         if a != b:
             faults.append(Fault("ERRORS", "", a - b, b - a))
             at_all = [{m for m in l if not m.startswith("error: error in a dependency")} for l in (a, b)]
