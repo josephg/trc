@@ -6,11 +6,13 @@
         --shard I/N   only each Nth project, from the Ith on (0/1)
         --keep        leaves the folder of each project: notes of cargo's calls, and the plan
         -v            all differences, not only the first ones
+        --command     also `COMPILER build` and the like, which must build what cargo builds with COMPILER; of tests/apps.txt the programs must print the same
 
 Cargo builds each project with a wrapper in the compiler's place that notes each call and what each build script prints. COMPILER compiles, as it is
 quick; if it cannot, rustc does. Then the planner gets what the scripts printed, and its calls have to be the same: arguments in the same order, but for
 `--extern` and `-L dependency=`; variables; folders. The hashes in names are our own. So each hash is replaced by a digest of the call that it stands for, on both sides:
-two calls are the same only if all that they need are, too.
+two calls are the same only if all that they need are, too. Where cargo cannot build a project here, as for want of a library of the system, the calls that it has made
+must be in the plan: `part`.
 
 Not compared, on purpose: how cargo wants its messages, its `--force-warn=unused_crate_dependencies`, where shared libraries and certificates
 are looked for, and the paths of cargo and rustdoc. Sources of others are built, so all runs without network and may write only in its folder."""
@@ -156,11 +158,14 @@ class Project:
                 f.write(WRAPPER)
             os.chmod(self.wrapper, 0o755)
             done = self.run(["cargo", *MODES[self.mode], "--locked", "--offline", "-j", JOBS, "--target-dir", self.target], real)
+            self.real, self.is_whole = real, done.returncode == 0  # the planner has to hear the same answers
             if done.returncode == 0:
-                self.real = real  # the planner has to hear the same answers
                 return noted(f"{self.folder}/calls", self.environment(real)), real
         errors = [line for line in done.stderr.splitlines() if line.startswith("error")]
-        raise Failed("cargo cannot build it: " + (errors or [done.stderr[-200:]])[0])
+        calls = noted(f"{self.folder}/calls", self.environment(real))
+        if not calls:
+            raise Failed("cargo cannot build it: " + (errors or [done.stderr[-200:]])[0])
+        return calls, f"rustc, in part: {(errors or [''])[0][:150]}"
 
     def plan(self, *more):
         done = self.run([self.planner, "--compiler", self.wrapper, *more, *MODES[self.mode], "-j", JOBS, "--target-dir", self.target], self.real)
@@ -171,7 +176,7 @@ class Project:
         return planned(done.stdout)
 
     def compare(self):
-        """(calls compared, differences, who compiled)"""
+        """(calls compared, differences, a note)"""
         theirs, real = self.of_cargo()
         runs = {}
         for call in theirs:
@@ -188,7 +193,30 @@ class Project:
             with open(f"{self.folder}/told/{i}", "w") as f:
                 f.write(text)
         ours = self.plan("--told", f"{self.folder}/told")
-        return len(theirs), differences(named(theirs), named(ours)), real
+        found = differences(named(theirs), named(ours))
+        if not self.is_whole:
+            found = [x for x in found if x[1] != [ONLY_PLAN]]
+        return len(theirs), found, "" if real == self.compiler else f" (compiled by {real})"
+
+    def built(self, commands):
+        """What is wrong with `COMPILER build`, after `compare`: lines."""
+        if self.real != self.compiler:
+            return None
+        done = self.run([self.compiler, *MODES[self.mode], "--locked", "--offline", "-j", JOBS, "--target-dir", f"{self.folder}/ours"], self.compiler)
+        if done.returncode != 0:
+            errors = [line for line in done.stderr.splitlines() if re.match(r"error|project:|thread", line)]
+            return [f"the command fails: {line}" for line in errors[:4] or [done.stderr[-300:]]]
+        wrong = []
+        profile = "release" if "--release" in MODES[self.mode] else "debug"
+        for command in commands if MODES[self.mode][0] == "build" else ():
+            said = []
+            for folder in (f"{self.target}/{profile}", f"{self.folder}/ours/derust/{profile}"):
+                env = {**self.environment("rustc"), "PATH": f"{folder}:/usr/bin:/bin", "TERM": "dumb"}
+                ran = subprocess.run(cratetests.sandboxed(["bash", "-c", command], self.folder), cwd=self.sources, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=120)
+                said.append((ran.returncode, ran.stdout))
+            if said[0] != said[1]:
+                wrong.append(f"other output of `{command}`: {said[0][0]} {said[0][1][-150:]!r}, and with the command {said[1][0]} {said[1][1][-150:]!r}")
+        return wrong
 
 
 def differences(theirs, ours):
@@ -209,23 +237,38 @@ def differences(theirs, ours):
             own = [f"- {line}" for line in a - b] + [f"+ {line}" for line in b - a]
             in_order = [[line for line in x if not line.startswith(ANY_ORDER)] for x in (lines, best)]
             found.append((title, own or [LATER if in_order[0] == in_order[1] else "the same words in another order"]))
-        found += [(title, ["only cargo has it"])] * len(old) + [(title, ["only the plan has it"])] * len(new)
+        found += [(title, ["only cargo has it"])] * len(old) + [(title, [ONLY_PLAN])] * len(new)
     return found
 
 
+ONLY_PLAN = "only the plan has it"
 LATER = "only what it needs differs"
 
 
 def one(name, mode, args):
     project = Project(name, mode, args)
     try:
-        count, found, real = project.compare()
+        count, found, note = project.compare()
+        if args.command:
+            wrong = project.built(COMMANDS.get(name, []))
+            note += " (command not tried)" if wrong is None else "" if wrong else " and the command"
+            found += [("the command", [line]) for line in wrong or []]
     except (Failed, subprocess.TimeoutExpired) as problem:
         return name, mode, None, str(problem)[:600], ""
     finally:
         if not args.keep:
             shutil.rmtree(project.folder, ignore_errors=True)
-    return name, mode, count, found, "" if real != "rustc" else " (compiled by rustc)"
+    return name, mode, count, found, note
+
+
+def commands_of_apps():
+    """{apps/NAME: its commands}"""
+    with open(f"{ROOT}/tests/apps.txt") as f:
+        lines = [line.strip().split(" $ ") for line in f if not line.startswith("#")]
+    return {f"apps/{first.split()[0]}": commands for first, *commands in lines}
+
+
+COMMANDS = commands_of_apps()
 
 
 def main():
@@ -235,6 +278,7 @@ def main():
     parser.add_argument("--modes", default=",".join(MODES))
     parser.add_argument("--shard", default="0/1")
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--command", action="store_true")
     parser.add_argument("-v", action="store_true")
     args = parser.parse_args()
     args.compiler = os.path.abspath(args.compiler)
