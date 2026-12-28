@@ -138,7 +138,7 @@ impl Fx<'_> {
     fn calls_itself(&self, i: &Inst, f: FnId) -> bool {
         let g = self.g;
         if i.op == op::DROP {
-            return i.x & crate::ir::DF_FLAG == 0
+            return !matches!(i.left(), crate::ir::Left::IfFlag(_))
                 && g.fns[f].home.as_impl().is_some_and(|im| g.timpls[im].tr == DROP)
                 && self.norm(i.ty, true) == g.fns[f].self_ty;
         }

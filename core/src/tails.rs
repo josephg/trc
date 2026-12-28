@@ -306,7 +306,7 @@ fn common(b: &Body, nodes: &[u32], o: Out, x: Out) -> Option<Common> {
                     break;
                 }
                 drops += 1;
-                if p.x & DF_OPEN != 0 {
+                if matches!(p.left(), Left::Parts(_)) {
                     let n = 1 + 2 * b.extra[p.b as usize];
                     if n != 1 + 2 * b.extra[q.b as usize] || list(p.b, n) != list(q.b, n) {
                         break;

@@ -276,9 +276,7 @@ pub mod intr {
     pub const ALOAD: u8 = 29;
     pub const ASTORE: u8 = 30;
     pub const AXCHG: u8 = 31;
-    pub const AADD: u8 = 32;
     pub const AAND: u8 = 33;
-    pub const AMAX: u8 = 36;
     pub const AUMAX: u8 = 38;
     pub const AUMIN: u8 = 39;
     pub const ACAS: u8 = 40;
@@ -286,11 +284,8 @@ pub mod intr {
     pub const FENCE: u8 = 42;
     pub const CFENCE: u8 = 43;
     pub const WADD: u8 = 44;
-    pub const WMUL: u8 = 46;
-    pub const UADD: u8 = 47;
     pub const UMUL: u8 = 49;
     pub const OFFSET: u8 = 50;
-    pub const ELEM: u8 = 51;
     pub const READ: u8 = 52;
     pub const TYPE_NAME: u8 = 53;
     pub const DISCR: u8 = 54;

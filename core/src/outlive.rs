@@ -267,39 +267,6 @@ impl Item {
         Item { at, end }
     }
 }
-/// How many `&` leave out their lifetime in the types of fn `f`, or `None` if its head writes a lifetime or is not
-/// plain. `method`: its `&self` does not count.
-pub fn refs_that_leave_out(g: &G, f: &Func, method: bool) -> Option<u32> {
-    let x = Item::func(g, f)?;
-    if (x.at..x.end).any(|q| is_life(g.tok(q))) {
-        return None;
-    }
-    let close = f.sig + g.tok(f.sig).payload();
-    let from = if method {
-        (f.sig..close).find(|q| g.tok(*q) == kw(s::SELF))?
-    } else {
-        f.sig
-    };
-    let end = (close..x.end).find(|q| g.tok(*q) == kw(s::WHERE)).unwrap_or(x.end);
-    let mut n = 0;
-    for q in from..end {
-        match g.tok(q) {
-            k::AND => n += 1,
-            k::ANDAND => n += 2,
-            // An attribute, or the length of an array, may have others.
-            k::HASH | k::SEMI => return None,
-            _ => {}
-        }
-    }
-    Some(n)
-}
-/// Is the first parameter of fn `f` a `self` or `&self` without a type?
-pub fn plain_self(g: &G, f: &Func) -> bool {
-    f.has_self
-        && (f.sig + 1..f.sig + 6)
-            .find(|q| g.tok(*q) == kw(s::SELF))
-            .is_some_and(|q| g.tok(q + 1) != k::COLON)
-}
 /// The bounds on lifetimes that the text of fn `f` has: the name that one is on, and where the lifetime is.
 #[cold]
 pub fn asks_of(g: &G, f: &Func) -> Vec<(u32, u32)> {

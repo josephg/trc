@@ -3437,11 +3437,6 @@ impl<'g> X<'g> {
         self.pos
     }
     #[inline]
-    pub fn used(&self) -> bool {
-        self.end != 0 || !self.locals.is_empty()
-    }
-
-    #[inline]
     fn set(&self, q: u32, t: u32, side: u32) {
         if self.lines {
             self.came(q, 0, 1);

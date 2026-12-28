@@ -137,32 +137,25 @@ fn check_rooms(insts: &[Inst], extra: &mut [u32], env: Ref, clo: Ty, n: u32, onl
         });
     }
 }
-/// The flags that a `DROP` asks.
-fn flags(x: Inst, extra: &[u32]) -> Vec<u32> {
-    if x.x & DF_FLAG != 0 {
-        return vec![x.b];
+/// The flags that a drop asks.
+fn flags(left: Left, extra: &[u32]) -> Vec<u32> {
+    match left {
+        Left::All => vec![],
+        Left::IfFlag(flag) => vec![flag],
+        Left::Parts(at) => parts_left(extra, at)
+            .into_iter()
+            .map(|s| s.1)
+            .filter(|s| *s < ST_LIVE)
+            .collect(),
     }
-    if x.x & DF_OPEN == 0 {
-        return vec![];
-    }
-    let o = x.b as usize;
-    extra[o + 1..][..2 * extra[o] as usize]
-        .chunks(2)
-        .map(|c| c[1])
-        .filter(|s| *s < ST_LIVE)
-        .collect()
 }
 /// What is left of path `q`, by `DROP` instruction `x` of the whole that it is a direct part of: the flags and the last
 /// operand of its own `DROP`, or `NONE` for nothing.
 fn part(b: &Body, x: Inst, extra: &mut Vec<u32>, q: u32) -> (u32, u32) {
-    if x.x & DF_OPEN == 0 {
+    let Left::Parts(at) = x.left() else {
         return (x.x as u32, x.b);
-    }
-    let o = x.b as usize;
-    let l: Vec<(u32, u32)> = extra[o + 1..][..2 * extra[o] as usize]
-        .chunks(2)
-        .map(|c| (c[0], c[1]))
-        .collect();
+    };
+    let l = parts_left(extra, at);
     let within = |mut p: u32| {
         while p != NONE && p != q {
             p = b.paths[p as usize].par;
@@ -903,20 +896,7 @@ impl Fx<'_> {
             own[ri(self.coro.room.p)] = true;
         }
         // Temporaries that cross blocks lie in locals too.
-        let cross = |b: &Body, i: usize| {
-            let x = b.insts[i].x;
-            if b.insts[i].op != op::STORE && b.insts[i].op != op::SETVAR && b.insts[i].op != op::DROP && x & CROSS != 0
-            {
-                let h = (x & HINT) as u32;
-                Some(if h != HINT as u32 {
-                    h
-                } else {
-                    b.bigcross.iter().find(|c| c.0 == i as u32).unwrap().1
-                } as usize)
-            } else {
-                None
-            }
-        };
+        let cross = |b: &Body, i: usize| b.insts[i].crossing_local(i, &b.bigcross).map(|l| l as usize);
         for i in 0..head as usize {
             if let Some(l) = cross(&b, i) {
                 own[l] = true;
@@ -958,11 +938,7 @@ impl Fx<'_> {
             .map(|x| {
                 let mut l = vec![x.p];
                 if x.x & N_TO == 0 {
-                    l.extend(
-                        flags(ins(op::DROP, 0, x.x as u16 & (DF_FLAG | DF_OPEN), t::UNIT, 0, x.b), &extra)
-                            .into_iter()
-                            .map(|f| mk(LOC, f)),
-                    );
+                    l.extend(flags(x.left(), &extra).into_iter().map(|f| mk(LOC, f)));
                 }
                 l
             })
@@ -1049,7 +1025,7 @@ impl Fx<'_> {
                     cut(&mut live, l);
                 }
                 if x.op == op::DROP {
-                    for l in flags(x, &extra) {
+                    for l in flags(x.left(), &extra) {
                         put(&mut live, l as usize);
                     }
                 }
@@ -1565,12 +1541,12 @@ impl Fx<'_> {
                 stubs.push(l);
                 l
             };
-            out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(k)));
+            out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(k)).for_branch());
             let c = out.len() as u32 - 1;
             out.push(ins(op::BRT, 0, 0, t::UNIT, c, l));
         }
         if flow == CloKind::Gen || flow == CloKind::AsyncGen {
-            out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(1)));
+            out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(1)).for_branch());
             let c = out.len() as u32 - 1;
             let l = label(&b, self.coro.none);
             out.push(ins(op::BRT, 0, 0, t::UNIT, c, l));
@@ -1582,7 +1558,7 @@ impl Fx<'_> {
             }
             let other = label_new(&mut b);
             if panicked {
-                out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(PANICKED)));
+                out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(PANICKED)).for_branch());
                 let c = out.len() as u32 - 1;
                 out.push(ins(op::BRF, 0, 0, t::UNIT, c, other));
                 b.locals[sl as usize].end = out.len() as u32;
@@ -1735,7 +1711,7 @@ impl Fx<'_> {
                 let go = label_new(&mut b);
                 let test = |out: &mut Vec<Inst>, b: &mut Body, op: u8, k: u32, l: u32| {
                     b.labels[l as usize].refs += 1;
-                    out.push(ins(op::EQ, 1, FUSED, sty, mk(LOC, sl), num(k)));
+                    out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(k)).for_branch());
                     let c = out.len() as u32 - 1;
                     out.push(ins(op, 0, 0, t::UNIT, c, l));
                 };

@@ -17,7 +17,6 @@ const MOST: usize = 4096;
 #[derive(Clone, Copy)]
 struct Assume {
     align: bool,
-    lives: bool,
     safe: bool,
     valid: bool,
 }
@@ -46,7 +45,7 @@ impl G {
         };
         let l = self.tuple_of(Ty::of_bits(l));
         let is = |i: usize| self.num(l[i]) != 0;
-        self.reads_as(src, dst, Assume { align: is(0), lives: is(1), safe: is(2), valid: is(3) }, &mut vec![])
+        self.reads_as(src, dst, Assume { align: is(0), safe: is(2), valid: is(3) }, &mut vec![])
     }
     fn reads_as(&self, src: Ty, dst: Ty, how: Assume, seen: &mut Vec<(Ty, Ty)>) -> bool {
         if seen.contains(&(src, dst)) {

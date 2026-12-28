@@ -44,7 +44,7 @@ pub fn allow_files() {
 pub fn no_page() {
     extern "C" {
         fn signal(s: i32, f: extern "C" fn(i32)) -> usize;
-        fn write(f: i32, p: *const u8, n: usize) -> isize;
+        fn write(f: i32, p: *const std::ffi::c_void, n: usize) -> isize;
         fn _exit(c: i32) -> !;
     }
     extern "C" fn tell(_: i32) {
@@ -56,7 +56,7 @@ pub fn no_page() {
         }
         // SAFETY: what a handler of a signal may call; the text is there.
         unsafe {
-            write(2, t.as_ptr(), t.len());
+            write(2, t.as_ptr().cast(), t.len());
             _exit(1)
         }
     }

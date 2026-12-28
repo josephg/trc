@@ -760,13 +760,13 @@ impl<'g> Fx<'g> {
         }
         let (t, v) = (self.norm(ty, false), di(x) as u32);
         if !self.conc(t) {
-            let (p, o) = if ds.off > 65535 {
+            let (p, o) = if ds.off > Inst::FAR {
                 (self.addr(ds.p, ds.off), 0)
             } else {
                 (ds.p, ds.off)
             };
             self.u(p);
-            self.raw(op::SETVAR, o as u16, t, p, v);
+            self.raw(op::SETVAR, Inst::at_offset(o), t, p, v);
             self.last_side = self.pos();
             return;
         }

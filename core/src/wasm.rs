@@ -541,7 +541,7 @@ impl Gen for Wasm {
                 op::BRT | op::BRF => {
                     let l = root(b, ins.b);
                     let no = ins.op == op::BRF;
-                    let no = if rk(ins.a) == TMP && b.insts[ri(ins.a)].x == FUSED {
+                    let no = if rk(ins.a) == TMP && b.insts[ri(ins.a)].goes() == Goes::Branch {
                         let c = b.insts[ri(ins.a)];
                         if c.op == op::ISVAR {
                             self.on_variant(g, b, c);
@@ -664,7 +664,7 @@ impl Gen for Wasm {
                         continue;
                     };
                     let at = self.at(b, ins.a);
-                    let o = at.1 + ins.x as i32 + o as i32;
+                    let o = at.1 + ins.offset() as i32 + o as i32;
                     self.get(at.0);
                     self.cons(wt(k), v);
                     self.mem(true, k, o);
@@ -687,7 +687,7 @@ impl Gen for Wasm {
                     let k = self.k(g, b, ins.ty);
                     // The address was often computed first.
                     let off = self.take(b, &[od(ins.a, I32), od(ins.b, wt(k))]);
-                    self.mem(true, k, off + ins.x as i32);
+                    self.mem(true, k, off + ins.offset() as i32);
                 }
                 op::COPY => {
                     let e = ins.a as usize;
@@ -742,7 +742,7 @@ impl Gen for Wasm {
                         if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) {
                             self.drop1(b, ins.b);
                         }
-                    } else if ins.x != FUSED {
+                    } else if ins.goes() != Goes::Branch {
                         self.value(g, b, i);
                     }
                 }
@@ -1481,7 +1481,7 @@ impl Wasm {
             let i = self.sq(p);
             let ins = b.insts[i];
             // Locals for values that live longer than temporaries do have no type of their own.
-            if ins.x & CROSS != 0 && ins.uses != 0 {
+            if ins.crosses() && ins.uses != 0 {
                 let l = cross(b, i);
                 if self.kinds[l] == 0 {
                     self.kinds[l] = self.made(g, b, i);
@@ -1974,7 +1974,7 @@ impl Wasm {
         g.layout(g.inner(t)).kind
     }
     fn is_tmp(b: &Ir, r: Ref) -> bool {
-        rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0
+        rk(r) == TMP && !b.insts[ri(r)].crosses()
     }
     pub fn pending(&self, b: &Ir, r: Ref) -> bool {
         Self::is_tmp(b, r) && self.tmp[ri(r)].k == Tk_::Stack
@@ -2030,7 +2030,7 @@ impl Wasm {
         let l = match rk(o.r) {
             TMP => {
                 let t = ri(o.r);
-                if b.insts[t].x & CROSS != 0 {
+                if b.insts[t].crosses() {
                     Some(cross(b, t))
                 } else {
                     let x = self.tmp[t];
@@ -2235,7 +2235,7 @@ impl Wasm {
     fn dup(&mut self, b: &Ir, r: Ref, ty: u8) -> u32 {
         if !self.pending(b, r) {
             let l = match rk(r) {
-                TMP if b.insts[ri(r)].x & CROSS != 0 => self.home[cross(b, ri(r))],
+                TMP if b.insts[ri(r)].crosses() => self.home[cross(b, ri(r))],
                 TMP => {
                     let x = self.tmp[ri(r)];
                     if x.k == Tk_::Local && x.off == 0 {
@@ -2303,7 +2303,7 @@ impl Wasm {
     /// The result of instruction `i` is on the stack, but for `off`.
     pub fn out(&mut self, b: &Ir, i: usize, ty: u8, mut off: i32) {
         let ins = b.insts[i];
-        if ins.x & CROSS != 0 && ins.uses != 0 {
+        if ins.crosses() && ins.uses != 0 {
             let h = self.home[cross(b, i)];
             if h == i32::MAX {
                 self.op(DROP_);
@@ -2348,7 +2348,7 @@ impl Wasm {
         } else {
             None
         };
-        if let (Some(o), 0) = (fo, ins.x & CROSS) {
+        if let Some(o) = fo.filter(|_| !ins.crosses()) {
             self.drop1(b, x);
             self.tmp[i] = Tmp { k: Tk_::Frame, ty: I32, own: false, n: 0, off: o + off };
             return;
@@ -2843,7 +2843,7 @@ impl Wasm {
     }
     fn wty(&self, b: &Ir, r: Ref) -> u8 {
         match rk(r) {
-            TMP if b.insts[ri(r)].x & CROSS != 0 => wt(self.kinds[cross(b, ri(r))]),
+            TMP if b.insts[ri(r)].crosses() => wt(self.kinds[cross(b, ri(r))]),
             TMP => self.tmp[ri(r)].ty,
             LOC => wt(self.kinds[ri(r)]),
             _ => I32,
@@ -3237,7 +3237,7 @@ impl Wasm {
             return 0;
         }
         // Two results, of which the second is on top.
-        let single = |s: &Self, i: usize| b.insts[i].x & CROSS == 0 && s.uses[i] == 1;
+        let single = |s: &Self, i: usize| !b.insts[i].crosses() && s.uses[i] == 1;
         if single(self, i + 1) && !single(self, i) {
             let l = self.local(I32);
             self.set(l);
@@ -3489,20 +3489,20 @@ impl Wasm {
     fn drop_value(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let t = res(g, b.ltres, ins.ty);
-        if !g.needs_drop(t) || ins.x & DF_ONCE != 0 && g.consumed(t) {
+        if !g.needs_drop(t) || ins.is_of_callee() && g.consumed(t) {
             return self.drop1(b, ins.a);
         }
         let at = self.at(b, ins.a);
-        let al = if ins.x & DF_PACK != 0 { 0 } else { u8::MAX };
-        if ins.x & DF_OPEN != 0 {
-            let x = ins.b as usize;
-            let st: Vec<(u32, u32)> = b.extra[x + 1..x + 1 + 2 * b.extra[x] as usize]
-                .chunks(2)
-                .map(|c| (c[0], c[1]))
-                .collect();
+        let al = if ins.may_be_unaligned() { 0 } else { u8::MAX };
+        if let Left::Parts(at_parts) = ins.left() {
+            let st = parts_left(b.extra, at_parts);
             return self.rest(g, b, &st, 0, t, at, al);
         }
-        self.drop_at(g, t, if ins.x & DF_FLAG != 0 { ins.b } else { ST_LIVE }, at, al);
+        let flag = match ins.left() {
+            Left::IfFlag(flag) => flag,
+            _ => ST_LIVE,
+        };
+        self.drop_at(g, t, flag, at, al);
     }
     /// Drops the value at `at`, if flag `f` is set or `ST_LIVE`.
     fn drop_at(&mut self, g: &G, t: Ty, f: u32, at: At, al: u8) {

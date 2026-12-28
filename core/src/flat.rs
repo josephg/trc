@@ -269,7 +269,7 @@ impl Flat {
                             }
                             Class::Fat => {
                                 self.put(op::STORE, 0, t::USIZE, f.sret, x);
-                                self.put(op::STORE, g.pw as u16, t::USIZE, f.sret, y);
+                                self.put(op::STORE, Inst::at_offset(g.pw), t::USIZE, f.sret, y);
                             }
                             _ => return None,
                         }
@@ -586,7 +586,7 @@ impl Flat {
                         let v = one(self)?;
                         self.put(op::STORE, 0, t::USIZE, d, v);
                         let v = one(self)?;
-                        self.put(op::STORE, g.pw as u16, t::USIZE, d, v);
+                        self.put(op::STORE, Inst::at_offset(g.pw), t::USIZE, d, v);
                     }
                     Class::One(t) => {
                         let v = one(self)?;

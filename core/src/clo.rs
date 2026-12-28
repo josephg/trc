@@ -3383,13 +3383,13 @@ impl Fx<'_> {
                 op::SETVAR => {
                     let m = at!(ins.a);
                     if m.0 != 0 {
-                        used!((m.0, m.1 + ins.x as u32, m.2), ins.ty, WRITE);
+                        used!((m.0, m.1 + ins.offset(), m.2), ins.ty, WRITE);
                     }
                 }
                 op::STORE => {
                     let m = at!(ins.a);
                     if m.0 != 0 {
-                        used!((m.0, m.1 + ins.x as u32, m.2), ins.ty, WRITE);
+                        used!((m.0, m.1 + ins.offset(), m.2), ins.ty, WRITE);
                     }
                     val!(ins.b);
                 }
