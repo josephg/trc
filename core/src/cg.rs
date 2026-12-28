@@ -458,6 +458,61 @@ pub struct Stats {
     pub reglocals: usize,
 }
 
+/// Where a local lives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lives {
+    /// Nobody reads it.
+    Nowhere,
+    Register(u32),
+    /// So far from the stack pointer.
+    Frame(i32),
+}
+/// `Lives` in 4 bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct LivesBits(i32);
+impl LivesBits {
+    pub const NOWHERE: LivesBits = LivesBits(i32::MAX);
+    #[inline(always)]
+    pub fn register(r: u32) -> LivesBits {
+        LivesBits(r as i32)
+    }
+    /// Below `LARGEST_FRAME`.
+    #[inline(always)]
+    pub fn frame(at: u32) -> LivesBits {
+        LivesBits(!(at as i32))
+    }
+    #[inline(always)]
+    pub fn get(self) -> Lives {
+        if self.0 < 0 {
+            Lives::Frame(!self.0)
+        } else if self.is_nowhere() {
+            Lives::Nowhere
+        } else {
+            Lives::Register(self.0 as u32)
+        }
+    }
+    #[inline(always)]
+    pub fn is_nowhere(self) -> bool {
+        self == Self::NOWHERE
+    }
+    #[inline(always)]
+    pub fn is_register(self) -> bool {
+        self.0 >= 0 && !self.is_nowhere()
+    }
+    #[inline(always)]
+    pub fn is_in_frame(self) -> bool {
+        self.0 < 0
+    }
+    /// Where it is in the frame, of a local that lives there.
+    #[inline(always)]
+    #[cfg_attr(debug_assertions, track_caller)]
+    pub fn in_frame(self) -> i32 {
+        debug_assert!(self.is_in_frame(), "a local that is not in the frame: {:?}", self.get());
+        !self.0
+    }
+}
+
 /// A comparison with 0 that was left out: the call `taker` gets the vector at `of` in place of what it would have made.
 pub struct Signs {
     pub taker: usize,
@@ -476,7 +531,7 @@ pub struct Cg<I> {
     /// while the code of an instruction is made.
     pub vex: bool,
     pub vecs: crate::vecs::Vecs,
-    pub home: Vec<i32>, // per local: register, or !frame offset; i32::MAX if unused
+    pub home: Vec<LivesBits>, // per local
     pub kinds: Vec<u8>,
     pub loc: Vec<Loc>,
     pub free: u64,
@@ -1191,7 +1246,7 @@ where
                 }
             }
             ADDR => {
-                let o = !self.home[ri(r)];
+                let o = self.home[ri(r)].in_frame();
                 self.addi(s, Self::SP, o as i64);
                 s
             }
@@ -1224,14 +1279,15 @@ where
     pub fn fdst(&mut self, b: &Ir, i: usize) -> u32 {
         let home = b.insts[i].goes();
         if b.insts[i].crosses() {
-            let h = self.home[cross(b, i)];
-            return if (32..64).contains(&h) { h as u32 } else { Self::FA };
+            return match self.home[cross(b, i)].get() {
+                Lives::Register(r) if r >= 32 => r,
+                _ => Self::FA,
+            };
         }
         if let Goes::Near(l) = home {
-            let r = self.home[l as usize];
-            if (32..64).contains(&r) {
+            if let Lives::Register(r @ 32..) = self.home[l as usize].get() {
                 self.loc[i] = Loc { k: Lk::Reg, own: false, r: r as u8, off: 0 };
-                return r as u32;
+                return r;
             }
         }
         let r = self.take(Self::FTEMPS, i as u32);
@@ -1240,31 +1296,34 @@ where
     }
     pub fn ffin(&mut self, b: &Ir, i: usize, r: u32) {
         if b.insts[i].crosses() {
-            let h = self.home[cross(b, i)];
-            if h < 0 {
-                self.mem(true, KPTR, r, Self::SP, !h);
-            } else if h != i32::MAX {
-                self.mov(h as u32, r);
-            }
+            self.to_home(cross(b, i), KPTR, r);
         }
     }
     #[inline]
     pub fn lreg(&mut self, l: usize, s: u32) -> u32 {
-        let h = self.home[l];
-        if h >= 0 {
-            if h == i32::MAX {
-                return if Self::HAS_ZR { Self::ZR } else { s };
+        match self.home[l].get() {
+            Lives::Register(r) => r,
+            Lives::Nowhere if Self::HAS_ZR => Self::ZR,
+            Lives::Nowhere => s,
+            Lives::Frame(at) => {
+                self.mem(false, self.kinds[l], s, Self::SP, at);
+                s
             }
-            h as u32
-        } else {
-            self.mem(false, self.kinds[l], s, Self::SP, !h);
-            s
+        }
+    }
+    /// Puts what is in register `r` where local `l` lives; `kind` is that of a store.
+    #[inline]
+    pub fn to_home(&mut self, l: usize, kind: u8, r: u32) {
+        match self.home[l].get() {
+            Lives::Frame(at) => self.mem(true, kind, r, Self::SP, at),
+            Lives::Register(h) => self.mov(h, r),
+            Lives::Nowhere => {}
         }
     }
     /// Base register and offset for a pointer operand, consuming it.
     pub fn base(&mut self, b: &Ir, r: Ref, s: u32) -> (u32, i32) {
         match rk(r) {
-            ADDR => (Self::SP, !self.home[ri(r)]),
+            ADDR => (Self::SP, self.home[ri(r)].in_frame()),
             TMP if !b.insts[ri(r)].crosses() && self.loc[ri(r)].k == Lk::Addr => {
                 let l = self.loc[ri(r)];
                 self.done(ri(r));
@@ -1301,8 +1360,8 @@ where
             op::STORE
                 if match rk(n.b) {
                     TMP if !b.insts[ri(n.b)].crosses() => ri(n.b) != i && self.loc[ri(n.b)].k == Lk::Reg,
-                    TMP => (0..i32::MAX).contains(&self.home[cross(b, ri(n.b))]),
-                    LOC => (0..i32::MAX).contains(&self.home[ri(n.b)]),
+                    TMP => self.home[cross(b, ri(n.b))].is_register(),
+                    LOC => self.home[ri(n.b)].is_register(),
                     IMM => Self::HAS_ZR && b.cval(n.b) == Some(0) || !Self::HAS_ZR,
                     _ => false,
                 } =>
@@ -1312,9 +1371,9 @@ where
             _ => return false,
         };
         let small = |s: &Self, r: Ref| match rk(r) {
-            LOC => (0..i32::MAX).contains(&s.home[ri(r)]),
+            LOC => s.home[ri(r)].is_register(),
             TMP if !b.insts[ri(r)].crosses() => s.loc[ri(r)].k != Lk::Slot,
-            TMP => (0..i32::MAX).contains(&s.home[cross(b, ri(r))]),
+            TMP => s.home[cross(b, ri(r))].is_register(),
             ADDR => true,
             _ => false,
         };
@@ -1350,19 +1409,17 @@ where
     pub fn dst(&mut self, b: &Ir, i: usize) -> u32 {
         let home = b.insts[i].goes();
         if b.insts[i].crosses() {
-            let h = self.home[cross(b, i)];
-            if h >= 0 && h != i32::MAX {
-                self.clob(i, h as u32);
-                return h as u32;
-            }
-            return Self::A;
+            let Lives::Register(r) = self.home[cross(b, i)].get() else {
+                return Self::A;
+            };
+            self.clob(i, r);
+            return r;
         }
         if let Goes::Near(l) = home {
-            let r = self.home[l as usize];
-            if r >= 0 && r != i32::MAX {
-                self.clob(i, r as u32);
+            if let Lives::Register(r) = self.home[l as usize].get() {
+                self.clob(i, r);
                 self.loc[i] = Loc { k: Lk::Reg, own: false, r: r as u8, off: 0 };
-                return r as u32;
+                return r;
             }
         } else if let Goes::Arg(n) = home {
             let r = Self::arg(n as usize);
@@ -1381,10 +1438,8 @@ where
     #[inline]
     pub fn fin(&mut self, b: &Ir, i: usize, r: u32) {
         if b.insts[i].crosses() {
-            let l = cross(b, i);
-            let h = self.home[l];
-            if h < 0 {
-                self.mem(true, KPTR, r, Self::SP, !h);
+            if let Lives::Frame(at) = self.home[cross(b, i)].get() {
+                self.mem(true, KPTR, r, Self::SP, at);
             }
         }
     }
@@ -1410,7 +1465,7 @@ where
         let n = b.locals.len();
         let quiet = leaf && b.ndrops != 0; // its only calls were drops, which turned out to do nothing
         self.home.clear();
-        self.home.resize(n, i32::MAX);
+        self.home.resize(n, LivesBits::NOWHERE);
         self.kinds.clear();
         self.kinds.resize(n, KPTR);
         self.keys.clear();
@@ -1442,9 +1497,9 @@ where
                 if at + sz as u64 > LARGEST_FRAME as u64 {
                     // Where it is does not matter then.
                     self.too_large = true;
-                    self.home[i] = !0;
+                    self.home[i] = LivesBits::frame(0);
                 } else {
-                    self.home[i] = !(at as i32);
+                    self.home[i] = LivesBits::frame(at as u32);
                     mem = at as u32 + sz;
                 }
                 pair = l.flags & PAIR != 0;
@@ -1479,10 +1534,10 @@ where
                     avail &= !(1 << Self::arg(i));
                     if p >> 30 == PM_REG
                         && self.kinds[p as usize] & FL == 0
-                        && self.home[p as usize] == i32::MAX
+                        && self.home[p as usize].is_nowhere()
                         && b.locals[p as usize].end != 0
                     {
-                        self.home[p as usize] = Self::arg(i) as i32;
+                        self.home[p as usize] = LivesBits::register(Self::arg(i));
                         self.busy |= 1 << Self::arg(i);
                     }
                 }
@@ -1490,7 +1545,7 @@ where
         }
         for ki in 0..self.keys.len() {
             let (start, i) = self.keys[ki];
-            if self.home[i as usize] != i32::MAX {
+            if !self.home[i as usize].is_nowhere() {
                 continue;
             }
             let mut l = b.locals[i as usize];
@@ -1545,17 +1600,17 @@ where
                 }
                 if v != 64 {
                     let o = act[v].1 as usize - 1;
-                    self.home[o] = !(mem as i32);
+                    self.home[o] = LivesBits::frame(mem);
                     got = v as u32;
                 } else {
-                    self.home[i as usize] = !(mem as i32);
+                    self.home[i as usize] = LivesBits::frame(mem);
                 }
                 mem += 8;
                 if v == 64 {
                     continue;
                 }
             }
-            self.home[i as usize] = got as i32;
+            self.home[i as usize] = LivesBits::register(got);
             self.busy |= 1 << got;
             act[got as usize] = (l.end + 1, i + 1);
             if callee >> got & 1 != 0 {
@@ -1903,22 +1958,24 @@ where
                 }
                 op::SET => {
                     let l = ins.a as usize;
-                    let h = self.home[l];
-                    if h == i32::MAX {
-                        if rk(ins.b) == TMP {
-                            self.reg(b, ins.b, Self::A);
+                    match self.home[l].get() {
+                        Lives::Nowhere => {
+                            if rk(ins.b) == TMP {
+                                self.reg(b, ins.b, Self::A);
+                            }
                         }
-                    } else if h < 0 {
-                        let r = self.reg(b, ins.b, Self::A);
-                        self.mem(true, self.kinds[l], r, Self::SP, !h);
-                    } else {
-                        let h = h as u32;
-                        self.clob(i, h);
-                        match b.cval(ins.b) {
-                            Some(v) => self.movi(h, v),
-                            _ => {
-                                let r = self.reg(b, ins.b, h);
-                                self.mov(h, r);
+                        Lives::Frame(at) => {
+                            let r = self.reg(b, ins.b, Self::A);
+                            self.mem(true, self.kinds[l], r, Self::SP, at);
+                        }
+                        Lives::Register(h) => {
+                            self.clob(i, h);
+                            match b.cval(ins.b) {
+                                Some(v) => self.movi(h, v),
+                                _ => {
+                                    let r = self.reg(b, ins.b, h);
+                                    self.mov(h, r);
+                                }
                             }
                         }
                     }
@@ -2175,36 +2232,31 @@ where
     /// Incoming register `r` of a parameter whose class was unknown in the generic body: spill to its local.
     pub fn param_mem(&mut self, g: &G, b: &Ir, p: u32, r: u32) {
         let l = (p & 0x3fff_ffff) as usize;
-        let h = self.home[l];
-        if h == i32::MAX {
+        if self.home[l].is_nowhere() {
             return;
         }
+        let at = self.home[l].in_frame();
         match p >> 30 {
             PM_LO => {
                 let t = g.inner(res(g, b.ltres, b.locals[l].ty));
                 let k = if g.is_fat(t) { KPTR } else { g.layout(t).kind };
-                self.mem(true, k, r, Self::SP, !h);
+                self.mem(true, k, r, Self::SP, at);
             }
-            PM_HI => self.mem(true, KPTR, r, Self::SP, !h + 8),
+            PM_HI => self.mem(true, KPTR, r, Self::SP, at + 8),
             _ => {
                 let n = g.layout(res(g, b.ltres, b.locals[l].ty)).size;
                 if r == Self::B {
                     self.mov(Self::A, Self::B);
-                    self.copy(Self::SP, !h, Self::A, 0, n);
+                    self.copy(Self::SP, at, Self::A, 0, n);
                 } else {
-                    self.copy(Self::SP, !h, r, 0, n);
+                    self.copy(Self::SP, at, r, 0, n);
                 }
             }
         }
     }
     pub fn params(&mut self, g: &G, b: &Ir) {
         if b.sret != NOREF {
-            let h = self.home[ri(b.sret)];
-            if h < 0 {
-                self.mem(true, KPTR, Self::SRET, Self::SP, !h);
-            } else if h != i32::MAX {
-                self.mov(h as u32, Self::SRET);
-            }
+            self.to_home(ri(b.sret), KPTR, Self::SRET);
         }
         // Register parameters first: homes never alias another incoming argument register.
         for (i, &p) in b.params.iter().enumerate().take(Self::NARG) {
@@ -2213,12 +2265,7 @@ where
                 self.param_mem(g, b, p, r);
                 continue;
             }
-            let h = self.home[p as usize];
-            if h < 0 {
-                self.mem(true, self.kinds[p as usize], r, Self::SP, !h);
-            } else if h != i32::MAX {
-                self.mov(h as u32, r);
-            }
+            self.to_home(p as usize, self.kinds[p as usize], r);
         }
         for (i, &p) in b.params.iter().enumerate().skip(Self::NARG) {
             let (up, off) = self.stack_param(i);
@@ -2227,14 +2274,13 @@ where
                 self.param_mem(g, b, p, Self::B);
                 continue;
             }
-            let h = self.home[p as usize];
-            if h == i32::MAX {
-                continue;
-            }
-            let r = if h < 0 { Self::A } else { h as u32 };
-            self.mem(false, KPTR, r, up, off);
-            if h < 0 {
-                self.mem(true, self.kinds[p as usize], r, Self::SP, !h);
+            match self.home[p as usize].get() {
+                Lives::Nowhere => {}
+                Lives::Register(r) => self.mem(false, KPTR, r, up, off),
+                Lives::Frame(at) => {
+                    self.mem(false, KPTR, Self::A, up, off);
+                    self.mem(true, self.kinds[p as usize], Self::A, Self::SP, at);
+                }
             }
         }
     }
@@ -2579,7 +2625,7 @@ where
             if k == 0 {
                 return;
             }
-            let h = !self.home[ri(sret)];
+            let h = self.home[ri(sret)].in_frame();
             self.mem(true, k, if fl { 32 } else { Self::R0 }, Self::SP, h);
             if fat {
                 self.mem(true, KPTR, Self::R1, Self::SP, h + 8);
@@ -2738,7 +2784,7 @@ where
                 } else {
                     let (f, o) = g.drop_target(t, self.depth + 1);
                     let flag = match n.left() {
-                        Left::IfFlag(flag) => Some(!self.home[flag as usize]),
+                        Left::IfFlag(flag) => Some(self.home[flag as usize].in_frame()),
                         _ => None,
                     };
                     up = self.step(Do::Drop(f), at.at(o as i32), flag, vec![], up);
@@ -2773,19 +2819,16 @@ where
     /// Where `p + off` is while something is being called, see `Fx::findable`.
     fn held(&self, b: &Ir, p: Ref, off: i32) -> Seat {
         let l = match rk(p) {
-            ADDR => return Seat { r: NONE, off: vec![!self.home[ri(p)] + off] },
+            ADDR => return Seat { r: NONE, off: vec![self.home[ri(p)].in_frame() + off] },
             LOC => ri(p),
             TMP => cross(b, ri(p)),
             _ => fail(0, "internal: a panic does not find what to drop"),
         };
-        let h = self.home[l];
-        if h < 0 {
-            return Seat { r: NONE, off: vec![!h, off] };
+        match self.home[l].get() {
+            Lives::Frame(at) => Seat { r: NONE, off: vec![at, off] },
+            Lives::Register(r) if Self::CALLEE >> r & 1 != 0 => Seat { r, off: vec![off] },
+            _ => fail(0, "internal: a panic does not find what to drop"),
         }
-        if h == i32::MAX || Self::CALLEE >> h & 1 == 0 {
-            fail(0, "internal: a panic does not find what to drop");
-        }
-        Seat { r: h as u32, off: vec![off] }
     }
     /// Where the value of a node is.
     fn spot(&self, g: &G, b: &Ir, n: &Node) -> Seat {
@@ -2821,7 +2864,7 @@ where
             return;
         }
         let kids = b.parts_of(st, q);
-        let flag = (own != ST_LIVE && own != ST_DEAD).then(|| !self.home[own as usize]);
+        let flag = (own != ST_LIVE && own != ST_DEAD).then(|| self.home[own as usize].in_frame());
         if kids.is_empty() {
             if own != ST_DEAD {
                 let (f, o) = g.drop_at(t, al, self.depth + 1);
@@ -2877,9 +2920,9 @@ where
     #[inline(never)]
     pub fn flags(&mut self, b: &Ir) {
         for (i, l) in b.locals.iter().enumerate() {
-            if l.flags & DFLAG != 0 && l.starts != Starts::UNASKED && self.home[i] != i32::MAX {
+            if l.flags & DFLAG != 0 && l.starts != Starts::UNASKED && !self.home[i].is_nowhere() {
                 let r = self.bit(l.starts == Starts::ON);
-                self.mem(true, 8, r, Self::SP, !self.home[i]);
+                self.mem(true, 8, r, Self::SP, self.home[i].in_frame());
             }
         }
     }
@@ -2893,11 +2936,11 @@ where
         let mut r = NONE;
         for &l in l {
             let h = self.home[l as usize];
-            if h != i32::MAX {
+            if !h.is_nowhere() {
                 if r == NONE {
                     r = self.bit(ins.flag_value());
                 }
-                self.mem(true, 8, r, Self::SP, !h);
+                self.mem(true, 8, r, Self::SP, h.in_frame());
             }
         }
     }
@@ -2921,8 +2964,8 @@ where
         if let Left::Parts(at_parts) = ins.left() {
             let st = parts_left(b.extra, at_parts);
             if rk(ins.a) == ADDR {
-                self.apart(g, b, &st, t, None, !self.home[ri(ins.a)], al);
-                return self.open(g, b, &st, 0, t, (None, !self.home[ri(ins.a)]), al);
+                self.apart(g, b, &st, t, None, self.home[ri(ins.a)].in_frame(), al);
+                return self.open(g, b, &st, 0, t, (None, self.home[ri(ins.a)].in_frame()), al);
             }
             // The address has to outlast several calls.
             let (n, off) = self.base(b, ins.a, Self::A);
@@ -2967,7 +3010,7 @@ where
     }
     /// Skips what follows, up to where the result gets patched to, unless the flag is set.
     pub fn if_flag(&mut self, l: u32) -> Option<usize> {
-        Some(self.unless_flag(!self.home[l as usize]))
+        Some(self.unless_flag(self.home[l as usize].in_frame()))
     }
     /// Drops what is left of the value of type `t` whose path is `st[q].0`, at `at`: the address in a slot, or the
     /// frame, plus an offset, which is aligned to `al`.
@@ -3102,7 +3145,7 @@ where
         while let Some(x) = b.insts.get(j).filter(|x| x.is_arm()) {
             let no = x.only_if() == OnlyIf::False;
             let (l, v) = (x.a as usize, b.cval(x.b));
-            let h = self.home[l];
+            let home = self.home[l];
             self.cur = j as u32;
             let s = match v {
                 Some(0) if Self::HAS_ZR => Self::ZR,
@@ -3112,30 +3155,29 @@ where
                 }
                 None => self.ireg(b, x.b, Self::B),
             };
-            if h != i32::MAX && is != Ok(no) {
-                if (0..32).contains(&h) {
-                    self.clob(j, h as u32);
-                }
-                let d = if (0..32).contains(&h) { h as u32 } else { Self::A };
+            if !home.is_nowhere() && is != Ok(no) {
+                let d = match home.get() {
+                    Lives::Register(r) if r < 32 => {
+                        self.clob(j, r);
+                        r
+                    }
+                    _ => Self::A,
+                };
                 match is {
                     Ok(_) => self.mov(d, s),
                     Err(cc) => {
                         if d == Self::A {
-                            if h < 0 {
-                                self.mem(false, self.kinds[l], d, Self::SP, !h);
-                            } else {
-                                self.mov(d, h as u32);
+                            match home.get() {
+                                Lives::Frame(at) => self.mem(false, self.kinds[l], d, Self::SP, at),
+                                Lives::Register(r) => self.mov(d, r),
+                                Lives::Nowhere => {}
                             }
                         }
                         self.pick(d, s, cc ^ no as u32);
                     }
                 }
                 if d == Self::A {
-                    if h < 0 {
-                        self.mem(true, self.kinds[l], d, Self::SP, !h);
-                    } else {
-                        self.mov(h as u32, d);
-                    }
+                    self.to_home(l, self.kinds[l], d);
                 }
             }
             j += 1;

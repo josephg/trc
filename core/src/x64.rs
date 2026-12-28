@@ -436,9 +436,10 @@ impl Cg<X64> {
         }
         // Not a temporary in a slot: that slot is free from here on, and the destination may spill into it.
         if rk(r) == LOC && k & 3 > 1 {
-            let h = self.home[ri(r)];
-            if h < 0 && self.kinds[ri(r)] & 3 >= k & 3 {
-                return Src::M(!h);
+            if let Lives::Frame(at) = self.home[ri(r)].get() {
+                if self.kinds[ri(r)] & 3 >= k & 3 {
+                    return Src::M(at);
+                }
             }
         }
         Src::R(self.reg(b, r, s))
@@ -2172,12 +2173,7 @@ impl Emit for Cg<X64> {
     fn result(&mut self, b: &Ir, i: usize) {
         let ins = b.insts[i];
         if ins.crosses() {
-            let h = self.home[cross(b, i)];
-            if h < 0 {
-                self.mem(true, KPTR, A, RSP, !h);
-            } else if h != i32::MAX {
-                self.mov(h as u32, A);
-            }
+            self.to_home(cross(b, i), KPTR, A);
         } else if ins.uses != 0 {
             // If rdx is still to be read, then no argument register.
             let d = if i + 1 < b.insts.len() && b.insts[i + 1].op() == op::RET2 {

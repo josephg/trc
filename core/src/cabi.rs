@@ -660,7 +660,7 @@ where
                 }
                 By::Bytes | By::Hfa(..) | By::Wide => {
                     let at = if rk(*sret) == ADDR {
-                        (None, !self.home[ri(*sret)])
+                        (None, self.home[ri(*sret)].in_frame())
                     } else {
                         let (n, off) = self.base(b, *sret, Self::A);
                         self.addi(Self::A, n, off as i64);
@@ -852,32 +852,30 @@ where
             } else {
                 Self::SRET
             };
-            let h = self.home[ri(b.sret)];
-            if h < 0 {
-                self.mem(true, KPTR, r, Self::SP, !h);
-            } else if h != i32::MAX {
-                self.mov(h as u32, r);
-            }
+            self.to_home(ri(b.sret), KPTR, r);
         }
         let (up, base) = self.stack_param(Self::NARG);
         if let Some(l) = rest {
-            let h = self.home[l as usize];
-            if h != i32::MAX {
+            let home = self.home[l as usize];
+            if !home.is_nowhere() {
                 // Where the arguments behind the parameters are on the stack. x86-64: that, how much of the registers
                 // is taken, and what is in all of them.
-                let r = if h < 0 { Self::A } else { h as u32 };
-                self.addi(r, up, (base + s.stack as i32) as i64);
-                if h < 0 {
-                    self.mem(true, KPTR, r, Self::SP, !h);
+                let from = (base + s.stack as i32) as i64;
+                if let Lives::Register(r) = home.get() {
+                    self.addi(r, up, from);
+                } else {
+                    self.addi(Self::A, up, from);
+                    self.mem(true, KPTR, Self::A, Self::SP, home.in_frame());
                 }
                 if g.target.arch == Arch::X64 {
+                    let at = home.in_frame();
                     self.movi(Self::A, s.regs as i64 * 8 | (48 + 16 * s.vregs as i64) << 32);
-                    self.mem(true, KPTR, Self::A, Self::SP, !h + 8);
+                    self.mem(true, KPTR, Self::A, Self::SP, at + 8);
                     for i in 0..6 {
-                        self.mem(true, KPTR, Self::arg(i), Self::SP, !h + 16 + 8 * i as i32);
+                        self.mem(true, KPTR, Self::arg(i), Self::SP, at + 16 + 8 * i as i32);
                     }
                     for i in 0..8 {
-                        self.mem(true, KF64, V + i, Self::SP, !h + 64 + 16 * i as i32);
+                        self.mem(true, KF64, V + i, Self::SP, at + 64 + 16 * i as i32);
                     }
                 }
             }
@@ -885,30 +883,32 @@ where
         // Vector registers first: the others copy with them.
         for on in 0..3 {
             for (a, &l) in s.args.iter().zip(named) {
-                let h = self.home[l as usize];
+                let home = self.home[l as usize];
                 let fl = match a.by {
                     By::Hfa(..) | By::Wide => true,
                     By::Val => a.lay.kind & FL != 0,
                     _ => a.sse != 0,
                 };
-                if a.by == By::None || h == i32::MAX || on != if a.reg == NONE { 2 } else { !fl as u32 } {
+                if a.by == By::None || home.is_nowhere() || on != if a.reg == NONE { 2 } else { !fl as u32 } {
                     continue;
                 }
                 let on = a.reg == NONE;
                 let off = base + a.off as i32;
                 match a.by {
-                    By::Bytes | By::Hfa(..) | By::Wide if on => self.copy(Self::SP, !h, up, off, a.lay.size),
+                    By::Bytes | By::Hfa(..) | By::Wide if on => {
+                        self.copy(Self::SP, home.in_frame(), up, off, a.lay.size)
+                    }
                     By::Bytes | By::Hfa(..) => a.parts(
                         |r| Self::arg(r as usize),
                         |r, o, z, k| {
                             if r >= V {
-                                self.cmem(true, k, r, Self::SP, !h + o);
+                                self.cmem(true, k, r, Self::SP, home.in_frame() + o);
                             } else {
-                                self.put(r, Self::SP, !h + o, z);
+                                self.put(r, Self::SP, home.in_frame() + o, z);
                             }
                         },
                     ),
-                    By::Wide => self.wide(true, a.lay.size.trailing_zeros() as u8, a.vreg, Self::SP, !h),
+                    By::Wide => self.wide(true, a.lay.size.trailing_zeros() as u8, a.vreg, Self::SP, home.in_frame()),
                     By::Ref => {
                         let r = if on {
                             self.mem(false, KPTR, Self::A, up, off);
@@ -916,12 +916,15 @@ where
                         } else {
                             Self::arg(a.reg as usize)
                         };
-                        self.copy(Self::SP, !h, r, 0, a.lay.size);
+                        self.copy(Self::SP, home.in_frame(), r, 0, a.lay.size);
                     }
                     _ => {
                         let k = a.lay.kind;
                         let r = if on {
-                            let r = if h < 0 { Self::A } else { h as u32 };
+                            let r = match home.get() {
+                                Lives::Register(r) => r,
+                                _ => Self::A,
+                            };
                             self.mem(false, k, r, up, off);
                             r
                         } else {
@@ -933,11 +936,7 @@ where
                                 r
                             }
                         };
-                        if h < 0 {
-                            self.mem(true, k, r, Self::SP, !h);
-                        } else {
-                            self.mov(h as u32, r);
-                        }
+                        self.to_home(l as usize, k, r);
                     }
                 }
             }

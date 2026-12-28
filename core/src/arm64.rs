@@ -1633,12 +1633,7 @@ impl Emit for Cg<Arm64> {
     fn result(&mut self, b: &Ir, i: usize) {
         let ins = b.insts[i];
         if ins.crosses() {
-            let h = self.home[cross(b, i)];
-            if h < 0 {
-                self.mem(true, KPTR, 0, SP, !h);
-            } else if h != i32::MAX {
-                self.mov(h as u32, 0);
-            }
+            self.to_home(cross(b, i), KPTR, 0);
         } else if ins.uses != 0 {
             self.free &= !1;
             self.owner[0] = i as u32;
