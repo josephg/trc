@@ -255,10 +255,6 @@ struct Item {
     end: u32,
 }
 impl Item {
-    fn func(g: &G, f: &Func) -> Option<Self> {
-        // Behind the name.
-        Some(Item { at: g.fn_word(f)? + 2, end: head_end(g, f.sig) })
-    }
     fn assoc(g: &G, at: u32) -> Self {
         let mut end = at;
         while !matches!(g.tok(end).kind(), k::SEMI | k::EOF) {
@@ -266,11 +262,6 @@ impl Item {
         }
         Item { at, end }
     }
-}
-/// The bounds on lifetimes that the text of fn `f` has: the name that one is on, and where the lifetime is.
-#[cold]
-pub fn asks_of(g: &G, f: &Func) -> Vec<(u32, u32)> {
-    Item::func(g, f).map_or(vec![], |x| asks(g, x.at, x.end, &mut false))
 }
 /// The associated type of impl `im` whose name is before `at`.
 #[cold]

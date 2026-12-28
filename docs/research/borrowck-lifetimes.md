@@ -1,5 +1,9 @@
 # Lifetimes of signatures and types (step 2 of the borrow checker)
 
+> **The first borrow checker, which this describes, was deleted on 28 December 2026**; a new one is designed. The last commit with it is tagged
+> `borrowck-first`. Of the files `lay.rs`, `lifetimes.rs`, `said.rs` and `slots.rs` are left, as far as they find out which lifetimes a
+> pointer to a fn or an object binds: that makes different types. The questions and rules here still hold for who builds the next one.
+
 A design, written before it is built. 25 December 2026. What is a guess says so.
 
 ## In short

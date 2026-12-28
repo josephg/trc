@@ -665,11 +665,10 @@ impl Fx<'_> {
         }
         let t = self.tn(ty);
         if elem {
-            return self.tell_later(self.moves_at(), format!("cannot move out of type `[{t}]`, a non-copy slice"));
+            fail(self.moves_at(), format!("cannot move out of type `[{t}]`, a non-copy slice"));
         }
         if ptr {
-            return self
-                .tell_later(self.moves_at(), format!("cannot move out of a value of type `{t}` behind a pointer"));
+            fail(self.moves_at(), format!("cannot move out of a value of type `{t}` behind a pointer"));
         }
         let o = ri(p) as u32;
         if let Some(c) = self
@@ -678,17 +677,8 @@ impl Fx<'_> {
             .map(|i| &self.g.consts[i])
             .find(|c| c.kind.is_static() && c.obj.peek() == o)
         {
-            self.tell_later(self.p, format!("cannot move out of static item `{}`", self.g.name(c.name)));
+            fail(self.p, format!("cannot move out of static item `{}`", self.g.name(c.name)));
         }
-    }
-    /// Tells of a wrong move once the body is read, if the borrow checker does not: that knows the names of places.
-    #[cold]
-    fn tell_later(&self, tok: u32, msg: String) {
-        let e = CompileError::new(tok, msg);
-        if !self.tl_on {
-            e.raise();
-        }
-        self.wrong_move.borrow_mut().get_or_insert(Box::new(e));
     }
     /// Has it a `drop` of its own that needs all of it? That of a box does not touch what is in it.
     fn solid(&self, t: Ty) -> bool {
@@ -700,11 +690,10 @@ impl Fx<'_> {
         while a != NONE {
             let x = self.b.paths[a as usize];
             if self.solid(self.sh(x.ty)) {
-                self.tell_later(
+                fail(
                     self.moves_at(),
                     format!("cannot move out of type `{}`, which implements the `Drop` trait", self.tn(x.ty)),
                 );
-                return;
             }
             a = x.par;
         }
@@ -1538,19 +1527,13 @@ impl Fx<'_> {
         self.p += 1;
         let (a, labs) = (self.due(), self.b.labels.len() as u32);
         let first = self.b.locals.len() as u32;
-        let node = self.tl.nodes.len() as u32;
-        let more = self.tl.longer.len();
         if !self.dr {
             self.let_::<false>();
-            self.tl.keep(node);
-            self.tl.longer_than_block(more, false);
             return self.outlives(first);
         }
         let (labs, lab) = (if ext { self.d.labs } else { labs }, under == LABT);
         self.d.sup = true;
         self.let_::<true>();
-        self.tl.keep(node);
-        self.tl.longer_than_block(more, ext);
         self.outlives(first);
         for i in a..self.due() {
             let mut s = self.d.sch[i];
@@ -1764,9 +1747,6 @@ impl Fx<'_> {
     }
     #[inline]
     pub(super) fn matched(&mut self, from: usize) {
-        if self.tl_on {
-            self.tl.pend = None;
-        }
         if self.pends() > from {
             self.commit(from);
             self.enter(from);
@@ -2600,7 +2580,7 @@ impl Fx<'_> {
                     if self.is_var(self.sh(ty)) {
                         fail(i & !(1 << 31), "type annotations needed");
                     }
-                    self.tell_later(i & !(1 << 31), "use of moved value".into());
+                    fail(i & !(1 << 31), "use of moved value");
                 }
                 continue;
             }

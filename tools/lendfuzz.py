@@ -22,6 +22,7 @@ import re
 import subprocess
 import tempfile
 
+import borrowcheck
 import rustversion  # rustc of the version that we follow
 
 FNS = 40
@@ -394,6 +395,7 @@ def main():
     p.add_argument("--tmp")
     p.add_argument("--only", choices=list(KINDS), default="all")
     a = p.parse_args()
+    borrowcheck.or_not_run()
     keep = a.tmp or tempfile.mkdtemp(prefix="lendfuzz")
     os.makedirs(keep, exist_ok=True)
     count = collections.Counter()

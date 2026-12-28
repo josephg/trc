@@ -194,7 +194,6 @@ impl<'g> Fx<'g> {
     }
     /// `DR`: the value of `dr`. The way from here to `primary` is the hottest, and the same without it.
     pub(super) fn expr1<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {
-        let ev0 = if self.tl_on { self.tl.at() as usize } else { usize::MAX };
         let (p0, n0, x0, bs, dead) = (self.p, self.pos(), self.b.extra.len(), self.block_start, self.dead);
         let d0 = if DR {
             (self.due(), self.recs(), self.b.ndrops)
@@ -206,7 +205,7 @@ impl<'g> Fx<'g> {
         if t.wrapping_sub(k::EQ) > k::OREQ - k::EQ {
             if (t == k::DOT2 || t == k::DOT2EQ) && self.on() {
                 if matches!(e.v(), Done) {
-                    let m = Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2, trail: ev0 };
+                    let m = Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2 };
                     e = self.start_again(&m);
                 }
                 self.range_from(&mut e, want);
@@ -229,17 +228,6 @@ impl<'g> Fx<'g> {
         if t != k::EQ && self.on() && !self.prim(lty) {
             return self.over_assign(t, e);
         }
-        let pl0 = if self.tl_on {
-            let p = self.tl.pend.take();
-            if clean {
-                p
-            } else {
-                self.tl.cut(ev0 as u32);
-                None
-            }
-        } else {
-            None
-        };
         let mut path = if DR { self.path_at(e) } else { NONE };
         if !clean && DR {
             self.forget(d0.0);
@@ -302,9 +290,6 @@ impl<'g> Fx<'g> {
             r = self.coerce(r, lty);
             self.assigned_value = 0;
         }
-        if self.tl_on {
-            self.tl.flush();
-        }
         // Only the value says what is there: `*p.cast() = 1u8`.
         let (lty, agg, var) = if lty.is_local() && t == k::EQ {
             let l = self.sh(lty);
@@ -332,11 +317,9 @@ impl<'g> Fx<'g> {
                     self.part(lty, p, o);
                 }
             }
-            let given = self.tl.val;
             let end = std::mem::replace(&mut self.p, p0);
             let e = self.binary1::<DR>(1, Ty::NONE, ND);
             self.p = end;
-            self.tl.val = given;
             if e.ty().is_local() {
                 let t = self.sh(e.ty());
                 if t.is_local() {
@@ -349,12 +332,6 @@ impl<'g> Fx<'g> {
             }
             e
         };
-        if self.tl_on {
-            if clean {
-                self.tl.pend = pl0;
-            }
-            self.tl.take_as(if t == k::EQ { trail::K::Set } else { trail::K::Change });
-        }
         let pl = self.own(pl);
         self.hzv(r.v(), t1);
         if t == k::EQ {
@@ -368,7 +345,7 @@ impl<'g> Fx<'g> {
         } else {
             if self.on() && !self.prim(r.ty()) {
                 // Not builtin after all: the place comes first. What is there so far is made again in that order.
-                self.rewind(&Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2, trail: ev0 });
+                self.rewind(&Mark { p: p0, n: n0, x: x0, bs, dead, due: d0.0, recs: d0.1, drops: d0.2 });
                 let e = self.binary1::<DR>(1, Ty::NONE, ND);
                 self.p = at;
                 self.st = p0;
@@ -429,11 +406,7 @@ impl<'g> Fx<'g> {
         }
     }
     fn binary1<const DR: bool>(&mut self, min: u8, want: Ty, dst: Dst) -> E {
-        let m = if DR {
-            (self.due(), self.tl.longer.len(), self.tl.brief.len())
-        } else {
-            (0, 0, self.tl.brief.len())
-        };
+        let m = if DR { self.due() } else { 0 };
         let st = self.p;
         let mut l = self.unary::<DR>(want, dst);
         if let Done = l.v() {
@@ -443,32 +416,16 @@ impl<'g> Fx<'g> {
         }
         self.binary_since::<DR>(l, min, want, m, st)
     }
-    /// `m`, `longer`, `brief`: `due` and how many there were of `Trail::longer` and `Trail::brief` when `l` began;
-    /// `st`: where.
-    pub(super) fn binary_since<const DR: bool>(
-        &mut self,
-        mut l: E,
-        min: u8,
-        want: Ty,
-        (m, longer, brief): (usize, usize, usize),
-        st: u32,
-    ) -> E {
-        let mut made = false;
+    /// `m`: `due` when `l` began; `st`: where.
+    pub(super) fn binary_since<const DR: bool>(&mut self, mut l: E, min: u8, want: Ty, m: usize, st: u32) -> E {
         loop {
-            if made && self.tl_on {
-                self.tl_made(l.ty());
-            }
             let t = self.t();
             if t == kw(s::AS) {
                 let at = self.p;
                 self.p += 1;
-                let from = if self.tl_on { self.tl.here() } else { NONE };
                 let ty = self.ty();
                 if mods(ty) != 0 && l.ty().is_local() {
                     self.address(at, l.ty());
-                }
-                if self.tl_on && mods(ty) != 0 && self.g.deref(ty).0 > MUTREF {
-                    self.tl_made_raw(from, at);
                 }
                 if self.lnt.is_some() {
                     self.advise_as(at, l.ty(), ty);
@@ -478,14 +435,7 @@ impl<'g> Fx<'g> {
                     continue;
                 }
                 l = if ty.is_local() {
-                    let from = self.sh(l.ty());
-                    let l = self.open_cast(l, ty, want, min);
-                    if self.tl_on && mods(ty) != 0 && mods(from) != 0 && self.der(from).0 > MUTREF {
-                        self.tl_cast(ty, 0, false);
-                    }
-                    l
-                } else if self.tl_on {
-                    self.cast_said(l, ty, at + 1)
+                    self.open_cast(l, ty, want, min)
                 } else if !ty.is_prim() && l.ty().is_local() {
                     self.cast_open(l, ty)
                 } else {
@@ -506,13 +456,9 @@ impl<'g> Fx<'g> {
                 return l;
             }
             self.p += 1;
-            made = true;
             if DR {
                 if self.due() > m {
                     self.unextend(m);
-                }
-                if self.tl.longer.len() > longer {
-                    self.tl.not_longer(longer);
                 }
                 // Nor does the right one's.
                 (self.d.ext, self.d.under) = (false, false);
@@ -561,32 +507,18 @@ impl<'g> Fx<'g> {
                     }
                     let div = self.div;
                     let lab = if pr == 2 { self.unless(l) } else { self.when(l) };
-                    if self.tl_on {
-                        // What the left side has made ends with it.
-                        if self.tl.brief.len() > brief {
-                            self.tl_past(brief as u32, true);
-                        }
-                        self.room.tl.put(trail::K::Logic, pr as u8, self.room.p, 0, 0);
-                    }
                     let old = if DR {
                         (std::mem::replace(&mut self.d.tail, m as u32), self.term(NONE))
                     } else {
                         Default::default()
                     };
-                    let b = self.tl.brief.len() as u32;
                     let mut r = self.binary1::<DR>(pr + 1, t::BOOL, ND);
-                    if self.tl_on {
-                        self.tl_past(b, true);
-                    }
                     if DR {
                         (self.d.tail, self.d.term) = old;
                     }
                     if DR && self.due() > m {
                         r = self.rv(r);
                         self.leave(m);
-                    }
-                    if self.tl_on {
-                        self.room.tl.put(trail::K::LogicEnd, 0, self.room.p, 0, 0);
                     }
                     let J(c, l1) = self.boolv(r) else { unreachable!() };
                     let (t, f) = self.jl[l1 as usize];
@@ -624,11 +556,6 @@ impl<'g> Fx<'g> {
                         l = self.over_cmp(t, l);
                         continue;
                     }
-                    let left = if self.tl_on {
-                        self.tl_left(true)
-                    } else {
-                        Default::default()
-                    };
                     // A place is only looked at if the type turns out to have a comparison of its own.
                     let held = matches!(l.v(), L(..)) && self.is_var(l.ty()) && !self.learn(l.ty());
                     if !held {
@@ -648,9 +575,6 @@ impl<'g> Fx<'g> {
                     }
                     let t0 = self.pos();
                     let r = self.binary1::<DR>(4, l.ty(), ND);
-                    if self.tl_on {
-                        self.tl_operands(left, at);
-                    }
                     if !self.found_types.is_empty() {
                         self.told_op(LateAt::Right(at), r.ty());
                     }
@@ -755,11 +679,6 @@ impl<'g> Fx<'g> {
                 }
                 _ => {
                     let at = self.p - 1;
-                    let left = if self.tl_on {
-                        self.tl_left(false)
-                    } else {
-                        Default::default()
-                    };
                     if !self.found_types.is_empty() {
                         self.told_op(LateAt::Left(at), l.ty());
                     }
@@ -773,11 +692,7 @@ impl<'g> Fx<'g> {
                         l = self.known_ref(l);
                     }
                     let own = self.on() && !self.prim(l.ty());
-                    let given = self.tl.given.len();
                     if own {
-                        if self.tl_on {
-                            self.tl.arg();
-                        }
                         l = self.over_left(l);
                     }
                     // Whatever ends the right side early drops the left one.
@@ -824,13 +739,8 @@ impl<'g> Fx<'g> {
                     self.st = st;
                     self.binat = at;
                     l = if own || self.on() && !self.prim(r.ty()) {
-                        self.over_bin((t, at), l, r, t0, given)
+                        self.over_bin((t, at), l, r, t0)
                     } else {
-                        if self.tl_on && waits {
-                            self.tl_arith(given, at);
-                        } else if self.tl_on {
-                            self.tl_operands(left, at);
-                        }
                         self.arith(t, l, r, t0)
                     };
                 }
@@ -846,7 +756,6 @@ impl<'g> Fx<'g> {
         if crate::par::here() < self.low {
             self.deep();
         }
-        self.tl.val = NONE;
         let t = self.t();
         match t.kind() {
             k::MINUS => {
@@ -878,9 +787,6 @@ impl<'g> Fx<'g> {
                 }
                 self.need_num(e.ty(), true);
                 self.negs.push((e.ty(), tk));
-                if self.tl_on {
-                    self.tl_made(e.ty());
-                }
                 if self.wide(e.ty()) {
                     let e = self.rv(e);
                     return self.wneg(e, lit);
@@ -927,14 +833,8 @@ impl<'g> Fx<'g> {
                 let e = self.unary::<DR>(hint, ND);
                 let e = self.pre(e);
                 self.as_wanted(e.ty(), want);
-                if self.tl_on {
-                    self.room.tl.not(self.room.p);
-                }
                 if self.sh(e.ty()) == t::NEVER {
                     return e;
-                }
-                if self.tl_on && !(self.on() && !self.prim(e.ty())) {
-                    self.tl_made(e.ty());
                 }
                 if self.sh(e.ty()) == t::BOOL {
                     let J(c, l) = self.boolv(e) else { unreachable!() };
@@ -993,7 +893,7 @@ impl<'g> Fx<'g> {
                     if DR {
                         self.d.extm = under;
                     }
-                    if promoted || lent && self.tl_on && self.lasting_const(tk0 + 1, ty) {
+                    if promoted {
                         self.lent_star = NONE;
                     }
                     self.st = tk0;
@@ -1025,9 +925,6 @@ impl<'g> Fx<'g> {
                     }
                 }
                 let raw = self.ub && self.der(ty).0 > MUTREF;
-                if self.tl_on && self.tl.pend.is_none() {
-                    self.tl.temp(tk0, ty);
-                }
                 let e = if self.incl && self.der(ty).0 > MUTREF {
                     self.raw_value(e)
                 } else {
@@ -1041,7 +938,6 @@ impl<'g> Fx<'g> {
                 }
             }
             k::AND | k::ANDAND => {
-                let amp = self.p;
                 self.p += 1;
                 // `&raw const place`
                 let raw = self.t().kind() == k::IDENT
@@ -1083,11 +979,6 @@ impl<'g> Fx<'g> {
                         return self.promoted2(want);
                     }
                     let q = self.p;
-                    if self.tl_on {
-                        // The value that was read before is not what is lent.
-                        self.tl.flush();
-                        self.tl.val = NONE;
-                    }
                     let e = self.promoted(iw);
                     let e = if iw != Ty::NONE && self.g.tok(q).kind() == k::LC {
                         self.block_tail(iw, e)
@@ -1095,25 +986,12 @@ impl<'g> Fx<'g> {
                         e
                     };
                     // What is promoted is no loan of a place that ends.
-                    let n = self.tl.here();
-                    if self.tl_on {
-                        self.tl.lent(trail::K::Ref, amp);
-                    }
                     let r = E::new(self.ptr_to(self.sh(e.ty()), REF), self.addr_of(e));
-                    if self.tl_on {
-                        self.tl.point(n, amp, r.ty());
-                    }
                     if t != k::ANDAND {
                         return r;
                     }
                     let v = self.addr_of(r);
                     let r = E::new(self.ptr_to(r.ty(), REF), v);
-                    if self.tl_on {
-                        // The inner pointer is promoted, too: this one leads to no place that ends.
-                        self.tl.flush();
-                        let n = self.tl.root(trail::El::Temp, r.ty());
-                        self.tl.made(n, amp);
-                    }
                     return r;
                 }
                 let ext = DR && (self.d.ext || self.d.under);
@@ -1138,28 +1016,6 @@ impl<'g> Fx<'g> {
                 } else {
                     e
                 };
-                let n = if self.tl_on && !raw {
-                    self.tl_placed(e.ty())
-                } else {
-                    NONE
-                };
-                let place = self.tl.pend.filter(|_| raw).map(|p| p.node);
-                if self.tl_on {
-                    self.tl_val(e);
-                    if self.sh(e.ty()) == t::NEVER {
-                        self.tl_ends(t::NEVER);
-                    }
-                    self.tl.lent(
-                        if m {
-                            trail::K::Mut
-                        } else if raw {
-                            trail::K::Look
-                        } else {
-                            trail::K::Ref
-                        },
-                        amp,
-                    );
-                }
                 if DR {
                     self.d.extm = ext;
                 }
@@ -1231,25 +1087,9 @@ impl<'g> Fx<'g> {
                     ),
                     v,
                 );
-                if self.tl_on {
-                    match place {
-                        Some(place) => self.tl_raw_lent(place, amp, r.ty()),
-                        None => self.tl.point(if raw { NONE } else { n }, amp, r.ty()),
-                    }
-                    if !raw && self.tl.passes(n) && !self.lasting(q, m) {
-                        if ext {
-                            self.tl.lasts(n)
-                        } else {
-                            self.tl.passing(n)
-                        }
-                    }
-                }
                 if t == k::ANDAND {
                     let v = self.addr_of(r);
                     r = E::new(self.ptr_to(r.ty(), REF), v);
-                    if self.tl_on {
-                        self.tl_twice(amp, r.ty(), ext);
-                    }
                 }
                 r
             }
@@ -1265,9 +1105,6 @@ impl<'g> Fx<'g> {
             {
                 self.p += 1;
                 let i = self.scope[t.payload() as usize] - 1;
-                if self.tl_on {
-                    self.tl_var(self.p - 1, i);
-                }
                 let x = self.vars[i as usize];
                 if DR {
                     self.d.extm = self.d.under;
@@ -1293,9 +1130,6 @@ impl<'g> Fx<'g> {
             _ => {
                 let st = self.p;
                 self.st = st;
-                if self.tl_on {
-                    self.tl.flush();
-                }
                 // No destination for a number or a pointer: this may be the left side of an operator that makes one of
                 // a struct.
                 let whole = want;
@@ -1518,7 +1352,7 @@ impl<'g> Fx<'g> {
         let call = end + 1;
         if g.tok(call).kind() != k::LP
             || self.follows(call + g.tok(call).payload() + 1)
-            || !trail::names_tuple(g, self.p + 1, end)
+            || !names_tuple(g, self.p + 1, end)
         {
             return false;
         }
@@ -1553,22 +1387,6 @@ impl<'g> Fx<'g> {
             }
         }
         false
-    }
-    /// Is there an `&` or a macro in the statement at `q`?
-    pub(super) fn may_borrow(&self, mut q: u32) -> bool {
-        // Where the groups end that are open.
-        let mut end = q;
-        loop {
-            let t = self.g.tok(q);
-            match t.kind() {
-                k::AND | k::ANDAND | k::MACID => return true,
-                k::LP | k::LB | k::LC | k::NTO => end = end.max(q + t.payload()),
-                k::SEMI if q >= end => return false,
-                k::EOF => return false,
-                _ => {}
-            }
-            q += 1;
-        }
     }
     /// Is all that follows at `q` fields and indices, up to an operator?
     #[cold]
@@ -1696,4 +1514,12 @@ impl<'g> Fx<'g> {
                     w == t::BOOL || self.on() && (!self.prim(w) || self.is_var(w))
                 })
     }
+}
+/// Is `p..end` a path that by its name leads to a tuple struct or variant, as `Some`?
+fn names_tuple(g: &G, p: u32, end: u32) -> bool {
+    let last = g.tok(end - 1);
+    p < end
+        && last.kind() == k::IDENT
+        && g.name(last.payload()).starts_with(char::is_uppercase)
+        && (p..end).all(|q| matches!(g.tok(q).kind(), k::IDENT | k::KW | k::PATH))
 }

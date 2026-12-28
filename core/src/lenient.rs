@@ -652,7 +652,7 @@ impl G {
     pub fn was_left_out(&self, msg: &str) -> bool {
         self.lenient.left_out.lock().unwrap().contains(msg)
     }
-    /// Is what the borrow checker says of the body of fn `f` in doubt, as its head is wrong?
+    /// Is what is said of moves and borrows in the body of fn `f` in doubt, as its head is wrong?
     #[cold]
     pub fn doubts_loans(&self, f: FnId, e: &CompileError, kept: &[CompileError]) -> bool {
         let of_loans = [

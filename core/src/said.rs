@@ -1,5 +1,6 @@
-//! What the text of a type says of lifetimes, written down as the type is read: see
-//! docs/research/borrowck-lifetimes.md. A type itself knows nothing of its lifetimes. Beside it stands a tree in the
+//! What the text of a type says of lifetimes, written down as the type is read. Only slots.rs asks for that, to find
+//! which lifetimes a pointer to a fn or an object binds, where the text names an alias or belongs to a closure. A type
+//! itself knows nothing of its lifetimes. Beside it stands a tree in the
 //! form of the text: an alias, `Self` and an associated type stay what is written there, and what they are is put in
 //! later.
 use super::*;
@@ -97,10 +98,6 @@ impl Tree {
     fn copy(&self, to: &mut Vec<Node>) {
         to.extend_from_slice(self.all());
     }
-    /// Is there a type like that in it?
-    pub(super) fn names(&self, f: impl Fn(Of) -> bool) -> bool {
-        self.all().iter().any(|x| matches!(x, Node::Type { of, .. } if f(*of)))
-    }
     /// The lifetime of an object that says so.
     pub(super) fn lasts(&self) -> Option<Life> {
         let Some(Node::Type { nodes, .. }) = self.node() else {
@@ -144,15 +141,7 @@ pub(super) struct Whose {
     /// The names of the `for<..>` before it.
     pub names: Vec<u32>,
 }
-/// A bound in a list or behind a `where`.
-pub(super) enum Demand {
-    /// `'a: 'b`
-    Outlives { long: Life, short: Life },
-    /// `T: 'a`
-    Lasts { whose: Whose, life: Life },
-    /// `T: Tr<'a, X, Item = Y>`
-    Is(Is),
-}
+/// A bound in a list or behind a `where`: `T: Tr<'a, X, Item = Y>`.
 pub(super) struct Is {
     /// Its names are those of the `for<..>` before the trait, too.
     pub whose: Whose,
@@ -166,12 +155,6 @@ pub(super) struct Is {
     /// The associated types that it names with an `=`, and what they are.
     pub items: Vec<(ATyId, Ty)>,
 }
-/// An `impl Trait` in a result: where it is, its bounds, and the lifetimes of its `use<..>`.
-pub(super) struct Hidden {
-    pub start: u32,
-    pub demands: Vec<Demand>,
-    pub uses: Option<Vec<Life>>,
-}
 /// The trees that are being read.
 #[derive(Default)]
 pub struct Writer {
@@ -184,12 +167,7 @@ pub struct Writer {
     pub alone: bool,
     pub nodes: Vec<Node>,
     /// The bounds, if these are wanted.
-    pub(super) demands: Option<Vec<Demand>>,
-    /// The result of a fn is read, where `impl Trait` is no parameter.
-    pub(super) gives: bool,
-    pub(super) hidden: Vec<Hidden>,
-    /// The bounds of one of these are read.
-    pub(super) hiding: bool,
+    pub(super) demands: Option<Vec<Is>>,
     /// Whose bounds are read next.
     pub(super) whose: Option<Whose>,
     /// The trait that was read last is given `(A, B) -> C`.
@@ -317,17 +295,6 @@ impl Fx<'_> {
             vec![]
         }
     }
-    /// `'a: 'b + 'c` from `q` to the cursor.
-    pub(super) fn demands_of_life(&mut self, q: u32) {
-        let g = self.g;
-        let Some(l) = &mut self.room.trees.demands else { return };
-        let mut lifes = (q..self.room.p)
-            .map(|q| g.tok(q))
-            .filter(|t| t.kind() == k::LIFE)
-            .map(|t| Life::called(t.payload()));
-        let Some(long) = lifes.next() else { return };
-        l.extend(lifes.map(|short| Demand::Outlives { long, short }));
-    }
     /// The type before the `:` of a `where`, `for<..>` included. The bounds behind it are told of it.
     pub(super) fn whose_bounds(&mut self, q: u32) -> Ty {
         if self.trees.demands.is_none() {
@@ -349,18 +316,6 @@ impl Fx<'_> {
     pub(super) fn whose_param(&mut self, ty: Ty) {
         if self.trees.demands.is_some() {
             self.trees.whose = Some(Whose { ty, tree: None, names: vec![] });
-        }
-    }
-    /// `ty: 'static` of a constant.
-    pub(super) fn demand_of_constant(&mut self, ty: Ty) {
-        if let Some(l) = &mut self.trees.demands {
-            l.push(Demand::Lasts { whose: Whose { ty, tree: None, names: vec![] }, life: Life::Static });
-        }
-    }
-    /// `whose: 'a`, where the lifetime was read last.
-    pub(super) fn demand_lasts(&mut self, whose: &Whose) {
-        if let (Some(Node::Life(life)), Some(l)) = (self.trees.nodes.pop(), &mut self.trees.demands) {
-            l.push(Demand::Lasts { whose: whose.clone(), life });
         }
     }
     /// The trait at the cursor, asked of `whose`; the `for<..>` before it is at `q`.

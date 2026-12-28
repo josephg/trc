@@ -1,5 +1,8 @@
 # The borrow checker
 
+> **The first borrow checker, which this describes, was deleted on 28 December 2026**; a new one is designed. The last commit with it is tagged
+> `borrowck-first`. The rules of rustc that are written down here still hold; the files are gone, but for the solver, which is in `solve/`.
+
 `-C borrowck=yes`, `no` (default while it is written anew, since 28 December 2026: nothing else has to wait for it then), `show` (says what was read, and what was not understood), `trail` (prints the trail of each body).
 Bodies of the library are never checked in a user's compilation; generic bodies are read once, before instances.
 

@@ -18,12 +18,7 @@ impl Fx<'_> {
     pub(super) fn inline_const(&mut self, want: Ty) -> E {
         self.p += 1;
         let want = if self.unsized_(want) { Ty::NONE } else { want };
-        let (longer, from) = (self.tl.longer.len(), self.tl.nodes.len());
-        // What its value borrows is there for ever, as that of a constant: its end is an initialiser.
         let e = self.apart(want, false);
-        if self.tl_on {
-            self.tl.lasting(longer, from);
-        }
         if let L(..) = e.v() {
             self.const_use(e, 3)
         } else {
@@ -94,20 +89,12 @@ impl Fx<'_> {
         } else {
             Ty::NONE
         };
-        let (at, longer, from) = (self.p, self.tl.longer.len(), self.tl.nodes.len());
-        self.tl.flush();
-        let events = self.tl.l.len();
         let e = self.apart(want, true);
-        let e = if let L(..) = e.v() { self.pre(e) } else { e };
-        // Both pointers lead to what is there for ever: nothing in the expression is a loan of a place that ends.
-        if self.tl_on {
-            self.tl.flush();
-            self.tl.l.truncate(events);
-            self.tl.lasting(longer, from);
-            let n = self.tl.root(super::trail::El::Temp, e.ty());
-            self.tl.made(n, at);
+        if let L(..) = e.v() {
+            self.pre(e)
+        } else {
+            e
         }
-        e
     }
     /// Is there a `ref`, and no `ref mut`, in the pattern `a..b`?
     pub(super) fn refs(&self, a: u32, b: u32) -> bool {
@@ -385,186 +372,6 @@ impl Fx<'_> {
             }
             _ => false,
         }
-    }
-    /// May all who borrow the constant `c` get the same one? Not if something in its value can change or is to be
-    /// dropped. Of a constant of a trait only its type is known.
-    fn can_be_shared(&mut self, c: ConstId) -> bool {
-        let g = self.g;
-        crate::ceval::need(g, c);
-        let k = &g.consts[c];
-        if k.np == 0 {
-            return k.scalar.peek() || k.holds.peek() == 0;
-        }
-        let of_trait = k.home.as_trait().is_some();
-        let drops = |a: &Adt| a.drop.is_some();
-        !(of_trait && (g.cells(k.ty.peek()) || self.nd(k.ty.peek())) || g.adt(k.ty.peek()).is_some_and(drops))
-    }
-    /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0`
-    /// and `T::LIST[1..]`? Or one of a list, `([1, 2][i])`?
-    fn in_const(&mut self, mut q: u32) -> bool {
-        let g = self.g;
-        let mut open = 0;
-        while matches!(g.tok(q).kind(), k::LP | k::NTO) {
-            (q, open) = (q + 1, open + 1);
-        }
-        let of = self.tl.consts.iter().rev().find(|c| c.0 == q).copied();
-        if of.is_some_and(|c| !self.can_be_shared(c.2)) {
-            return false;
-        }
-        q = match of.map(|c| c.1) {
-            Some(end) => end,
-            None if open > 0 && g.tok(q).kind() == k::LB => {
-                let p = self.p;
-                self.unsure = false;
-                let r = self.ahead(|s| s.prom_primary(q));
-                self.p = p;
-                self.unsure = false;
-                let Some(end) = r else { return false };
-                end
-            }
-            None => return false,
-        };
-        loop {
-            q = match g.tok(q).kind() {
-                k::RP | k::NTC if open > 0 => {
-                    open -= 1;
-                    q + 1
-                }
-                // A method makes something else.
-                k::DOT if matches!(g.tok(q + 2).kind(), k::LP | k::PATH) || g.tok(q + 1) == kw(s::AWAIT) => {
-                    return false
-                }
-                k::DOT => q + 2,
-                k::LB => q + g.tok(q).payload() + 1,
-                k::LP => return false,
-                _ => return open == 0,
-            };
-        }
-    }
-    /// Is the operand at `q`, of type `ty`, a constant that is there for ever when it is borrowed?
-    #[cold]
-    pub(super) fn lasting_const(&mut self, q: u32, ty: Ty) -> bool {
-        self.in_const(q) && !self.g.cells(ty) && !self.nd(ty)
-    }
-    /// Does rustc promote the value of a call of `f`, which has no arguments?
-    #[cold]
-    pub(super) fn promotable_fn(&self, f: FnId) -> bool {
-        let x = &self.g.fns[f];
-        self.g.in_core(x.module)
-            && matches!(self.g.name(x.name), "size_of" | "align_of" | "min_value" | "max_value" | "null" | "null_mut")
-            || x.sig != 0 && self.marked_promotable(f)
-    }
-    /// Is what the operand of `&` at `q` begins with there for ever, as in `&[][..]`, `&CONST[i]` and `&mut []`?
-    pub(super) fn lasting(&mut self, q: u32, m: bool) -> bool {
-        self.lasts_or_not(q, m) == Some(true)
-    }
-    /// The same; `None` if it is not known.
-    pub(super) fn lasts_or_not(&mut self, q: u32, m: bool) -> Option<bool> {
-        let t = self.g.tok(q);
-        if t.kind() == k::LB && self.g.tok(q + 1).kind() == k::RB || !m && self.in_const(q) {
-            return Some(true);
-        }
-        // An own `Deref` lends what it is called on: `(*CONST).f()`, `&*Tuple(&CONST)`.
-        let (mut inner, mut groups) = (q, 0);
-        while matches!(self.g.tok(inner).kind(), k::LP | k::NTO) {
-            (inner, groups) = (inner + 1, groups + 1);
-        }
-        if self.g.tok(inner) == k::STAR && !m {
-            return self.lent_lasts(inner + 1, groups);
-        }
-        let p = self.p;
-        self.unsure = false;
-        // `[x; 0]` has nothing in it either, whatever `x` is.
-        let signs = matches!(t.kind(), k::MINUS | k::BANG | k::AND | k::ANDAND);
-        let end = if m {
-            None
-        } else {
-            self.ahead(|s| if signs { s.prom_unary(q) } else { s.prom_primary(q) })
-        };
-        let r = end.is_some_and(|end| !self.called_behind(end, p))
-            || t.kind() == k::LB && self.prom_len(q, q + t.payload() + 1) == Some(0);
-        self.p = p;
-        // The next `&` would take it for its own.
-        let unsure = std::mem::take(&mut self.unsure);
-        (r || !unsure).then_some(r)
-    }
-    /// The same for what a `*` is of, at `q`, in so many `groups` that have nothing else.
-    fn lent_lasts(&mut self, q: u32, groups: u32) -> Option<bool> {
-        let g = self.g;
-        let p = self.p;
-        self.unsure = false;
-        let end = self.ahead(|s| s.prom_unary(q));
-        self.p = p;
-        let unsure = std::mem::take(&mut self.unsure);
-        let lasts = end.is_some_and(|end| {
-            (end..end + groups).all(|q| matches!(g.tok(q).kind(), k::RP | k::NTC))
-                && !self.called_behind(end + groups, p)
-        });
-        // A constant with a value that `prom_unary` knows nothing of.
-        let lasts = lasts || self.in_const(q);
-        (lasts || !unsure).then_some(lasts)
-    }
-    /// Is something called in what follows the constant that ends at `q`, as in `1.clone()` and `(|| 1)()`? Not the
-    /// method whose name was read last, before the cursor `p`: the constant is what that borrows.
-    fn called_behind(&self, mut q: u32, p: u32) -> bool {
-        let g = self.g;
-        while q < p {
-            q = match g.tok(q).kind() {
-                k::DOT if g.tok(q + 1).kind() == k::IDENT && matches!(g.tok(q + 2).kind(), k::LP | k::PATH) => {
-                    let own = q + 2 == p || g.tok(q + 2) == k::PATH && g.skip_angles(q + 3) == p;
-                    return !own;
-                }
-                k::DOT => q + 2,
-                k::LB => q + g.tok(q).payload() + 1,
-                k::LP => return true,
-                _ => return false,
-            };
-        }
-        false
-    }
-    /// Does the value of the operand that begins at `q`, of type `ty` and without lifetimes, end with its statement
-    /// when a method borrows it? A constant does not.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn ends_soon(&mut self, q: u32, ty: Ty, m: bool) -> bool {
-        let t = self.sh(ty);
-        if self.cmode
-            || t == t::NEVER
-            || mods(t) != 0
-            || self.is_var(t) && !matches!(self.lk_any(t), Lt::IntVar | Lt::FloatVar)
-            || self.life_slots(t) != 0
-        {
-            return false;
-        }
-        self.lasts_or_not(q, m) == Some(false)
-    }
-    /// Is the operand that begins at `q`, of type `ty`, a constant that is promoted, and the method that is called at
-    /// the cursor the first of it?
-    #[cold]
-    #[inline(never)]
-    pub(super) fn lasting_recv(&mut self, q: u32, ty: Ty) -> bool {
-        let g = self.g;
-        let p = self.p;
-        self.unsure = false;
-        let end = self.ahead(|s| s.prom_primary(q));
-        self.p = p;
-        // Whatever is in a `const { .. }`: only its type could be against it.
-        let plain = |me: &mut Self| {
-            let mut ty = me.sh(ty);
-            while let Lt::Array(el, _) = me.lk_any(ty) {
-                ty = me.sh(el);
-            }
-            matches!(me.lk_any(ty), Lt::IntVar | Lt::FloatVar) || !ty.is_local() && !me.nd(ty) && !me.g.cells(ty)
-        };
-        let Some(mut e) = end.filter(|_| !self.unsure || plain(self)) else {
-            return false;
-        };
-        while g.tok(e) == k::DOT && !matches!(g.tok(e + 2).kind(), k::LP | k::PATH) {
-            e += 2;
-        }
-        g.tok(e) == k::DOT
-            && (e + 2 == p
-                || g.tok(e + 2) == k::PATH && matches!(g.tok(e + 3), k::LT | k::SHL) && g.skip_angles(e + 3) == p)
     }
     /// Reads ahead with `f`. What that asks of types is asked again when it is read for good; here not all of them are
     /// found.
@@ -1384,7 +1191,7 @@ impl Fx<'_> {
             (self.cmode, self.kctx),
         ) = (0, 0, 0, false, false, one && flow.5, (true, true));
         (self.ret, self.rdst, self.gret, self.tagc, self.incl, self.fast, self.dr) =
-            (Ty::NONE, ND, NOREF, NOTAG, false, 0, self.bdr || self.tl_on && !one);
+            (Ty::NONE, ND, NOREF, NOTAG, false, 0, self.bdr);
         self.whalf.0 = NOREF;
         self.d.el.0 = NOREF;
         if self.dr {

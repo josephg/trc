@@ -722,21 +722,4 @@ impl<'g> Fx<'g> {
                     })
             })
     }
-    /// `t` with these types for the parameters. `NONE` if something in it stays open.
-    pub(crate) fn with_args(&mut self, t: Ty, args: &[Ty]) -> Ty {
-        let (gv, lv, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
-        let waiting = self.pending.len();
-        self.ltl.extend(args);
-        let t = self.inst(t, gv as u32);
-        let t = self.told_by_waiting(t);
-        let t = self.norm(t, true);
-        // Its variables are gone after this, and so are the bounds that wait for them.
-        let t = if t.is_local() { Ty::NONE } else { t };
-        self.pending.truncate(waiting);
-        self.ltl.truncate(gv);
-        self.cut_lt(lv);
-        self.cut_env(known.0);
-        self.seenp.truncate(known.1);
-        t
-    }
 }

@@ -553,7 +553,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
             }
             *r |= OVERLAP;
         }
-        // What a value drops may be gone already: the borrow checker asks.
+        // What a value drops may be gone already: only a borrow checker would ask.
         "may_dangle" => {
             if !lib {
                 g.needs(p, crate::mac::EYEPATCH);

@@ -2,7 +2,8 @@
 """tests/both_ways.py COMPILER [--every N] [--jobs N] [--target T] [FILE..]: programs of tests/ compiled in a process of their own and as a project (docs/design/engine.md).
 
 Each file is tried as a program, and as a library that an empty program stands on. Both ways have to end alike and say the same, and the programs to do the same.
-Without files those of FOLDERS, of which --every N takes each Nth."""
+Without files those of FOLDERS, of which --every N takes each Nth. What only a borrow checker rejects (needs_borrowck.txt) is not run, as derust has none for now:
+such a program is wrong, and may print anything."""
 import argparse
 import glob
 import os
@@ -20,6 +21,9 @@ SECONDS = 60
 KNOWN = {
     # An error that a project does not tell.
     "reject_gaps/const_dangling_unit": "a dangling reference to a value without a size, in a constant",
+    # A value that is used after it has moved is seen where drops are kept track of: in a project always, alone only if something in the crate may need one.
+    "reject_borrowck/fnonce": "alone it is accepted: nothing in it needs a drop",
+    "reject_borrowck/generic": "the same",
     # A library of a project is not read again once its declarations are known.
     "reject_gaps/syntax_first_after_types": "as a library: the errors beside one of syntax",
     # Programs that do something else.
@@ -28,6 +32,8 @@ KNOWN = {
     # Other words, another order, addresses.
     "reject_gaps/opaque_alias_pair_meets": "",
 }
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "needs_borrowck.txt")) as names:
+    NOT_RUN = set(names.read().split())
 # The same for wasm: other words where a fn of C is not there, or something else is wrong first.
 KNOWN_ON_WASM = {
     "run_libc/extern_statics": "one error of two",
@@ -55,10 +61,12 @@ def run(command, **more):
     return done.returncode, done.stdout.decode(errors="replace"), done.stderr.decode(errors="replace")
 
 
-def result(code, said, folder, program, runner):
+def result(code, said, folder, program, runner, is_run):
     """What can be compared: how the compiler ended, what it said, and what the program does."""
     does = None
-    if code == 0 and os.path.exists(program):
+    if code == 0 and os.path.exists(program) and not is_run:
+        does = "is there, but not run"
+    elif code == 0 and os.path.exists(program):
         ended, out, err = run([*runner, program], cwd=folder)
         # The number of a thread, and the places of code in a backtrace without names.
         err = re.sub(r"thread '(.*?)' \(\d+\)", r"thread '\1'", err)
@@ -80,8 +88,7 @@ def tried(compiler, file, library, target):
         with tempfile.TemporaryDirectory() as folder:
             name = re.sub(r"\W", "_", os.path.basename(file).removesuffix(".rs"))
             own = options(file)
-            # Programs that the borrow checker refuses do anything.
-            words = [*own, "-C", "borrowck=yes", *target, file, "--out-dir", folder, *(() if "--crate-name" in own else ("--crate-name", name))]
+            words = [*own, *target, file, "--out-dir", folder, *(() if "--crate-name" in own else ("--crate-name", name))]
             if library:
                 words += ["--crate-type", "lib", "--emit=metadata,link"]
             calls = [("L" if library else "P", words)]
@@ -96,7 +103,7 @@ def tried(compiler, file, library, target):
             else:
                 code, _, said = run([compiler, *words, "-j2"], env=env)
             wasm = any("wasm" in x for x in target)
-            both.append(result(code, said, folder, f"{folder}/{name}{'.wasm' if wasm else ''}", ["wasmtime"] if wasm else []))
+            both.append(result(code, said, folder, f"{folder}/{name}{'.wasm' if wasm else ''}", ["wasmtime"] if wasm else [], file not in NOT_RUN))
     return both
 
 
@@ -135,7 +142,7 @@ def main():
         for name, a, b in zip(("exit", "messages", "program"), alone, project):
             if a != b:
                 print(f"    {name} alone:      {str(a)[-args.long:]!r}\n    {name} in project: {str(b)[-args.long:]!r}")
-    print(f"both_ways: {len(cases)} cases, {len(known)} known to differ, {len(bad)} bad")
+    print(f"both_ways: {len(cases)} cases, {len(known)} known to differ, {len(bad)} bad; {len({x for x, _ in cases} & NOT_RUN)} programs that only a borrow checker rejects are compiled, but not run")
     sys.exit(bool(bad))
 
 

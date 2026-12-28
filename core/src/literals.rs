@@ -187,11 +187,6 @@ impl<'g> Fx<'g> {
             }
             k::STR => {
                 self.p += 1;
-                if self.tl_on {
-                    // Else `"abc".len()` in `a + "abc".len()` would be taken for one of `a`.
-                    self.tl.flush();
-                    self.tl.val = NONE;
-                }
                 let (o, n) = self.g.str_obj(t.payload());
                 E::new(t::STR.with_pointer(REF), F(mk(OBJ, o), self.imm(n as i64)))
             }
@@ -307,7 +302,6 @@ impl<'g> Fx<'g> {
                         }
                     }
                     self.nostruct = ns;
-                    self.tl.rest = NONE;
                     self.ret_(e);
                     self.div = true;
                     Self::never()
@@ -358,9 +352,6 @@ impl<'g> Fx<'g> {
                         let c = self.cx[i].cont;
                         self.jmp(c);
                         self.div = true;
-                        if self.tl_on {
-                            self.tl.put(trail::K::Continue, 0, tk, i as u32, 0);
-                        }
                         return Self::never();
                     }
                     self.break_(i, false);
@@ -1054,8 +1045,6 @@ impl<'g> Fx<'g> {
         }
         let (ds, v) = self.aggdst(ty, dst);
         self.tag(x, ds, ty);
-        let whole = self.tl_whole(tk, ty);
-        self.tl_ctor(whole, self.p - 1);
         let (s0, ext) = (self.due(), std::mem::take(&mut self.d.ext));
         let mut seen = 0u128;
         let mut cnt = 0;
@@ -1073,10 +1062,6 @@ impl<'g> Fx<'g> {
                 // What it borrows ends with the statement.
                 self.d.ext = false;
                 let b = self.expr(ty, ND);
-                if self.tl_on {
-                    let left = (0..n).filter(|i| *i >= 128 || seen >> i & 1 == 0).map(|i| fields + i);
-                    self.tl_base(whole, ty, left);
-                }
                 let b = if self.sh(b.ty()) == t::NEVER {
                     self.coerce(b, ty)
                 } else {
@@ -1172,7 +1157,6 @@ impl<'g> Fx<'g> {
                     self.part(fty, p, off);
                 }
             }
-            self.tl_part(whole, trail::El::Field(fields + i));
             if !self.eat(k::COMMA) && self.p != end {
                 self.err("expected `,` or `}`");
             }
@@ -1182,9 +1166,6 @@ impl<'g> Fx<'g> {
         }
         self.d.ext = false;
         self.land(s0);
-        if self.tl_on {
-            self.tl.flush();
-        }
         let uni = kind == Form::Named
             && n != 0
             && self.g.adts[self.adt_of(self.sh(ty)).unwrap()].repr & crate::attr::UNION != 0
@@ -1201,7 +1182,6 @@ impl<'g> Fx<'g> {
         }
         self.p += 1;
         self.nostruct = ns;
-        self.tl_done(whole, tk, ty);
         E::new(ty, v)
     }
     pub(super) fn paren(&mut self, want: Ty, dst: Dst) -> E {
@@ -1287,15 +1267,6 @@ impl<'g> Fx<'g> {
             let (ds, v) = self.aggdst(w, dst);
             let mut tys = vec![];
             let mut fix = vec![];
-            let (whole, first_val, start) = if self.tl_on {
-                (self.tl.root(trail::El::Temp, Ty::NONE), self.tl.here(), self.p)
-            } else {
-                (NONE, NONE, 0)
-            };
-            if first.is_some() && self.tl_on {
-                self.tl.flush();
-                self.tl.val = first_val;
-            }
             while self.p < end || first.is_some() {
                 if self.t() == k::HASH {
                     self.elem();
@@ -1348,7 +1319,6 @@ impl<'g> Fx<'g> {
                     }
                     tys.push(n);
                 }
-                self.tl_part(whole, trail::El::Field(trail::PART | i));
                 if self.p != end && !self.eat(k::COMMA) {
                     self.err("expected `,` or `)`");
                 }
@@ -1372,7 +1342,6 @@ impl<'g> Fx<'g> {
             for f in fix {
                 self.b.insts[f as usize].ty = ty;
             }
-            self.tl_done(whole, start, ty);
             if rk(ds.p) == ADDR && dst.p == NOREF {
                 self.b.locals[ri(ds.p)].ty = ty;
             }
@@ -1515,7 +1484,6 @@ impl<'g> Fx<'g> {
             s.array_(ty, dst, 0)
         };
         let (mut n, mut repeated) = (0u32, None);
-        let whole = self.tl_whole(end, Ty::NONE);
         while self.p < end {
             if self.t() == k::HASH {
                 self.elem();
@@ -1592,15 +1560,8 @@ impl<'g> Fx<'g> {
                 return again(self, f);
             }
             let e = if n != 0 && open && w != f && mods(w) != 0 && mods(f) != 0 {
-                if self.tl_on {
-                    self.tl_coerce(w);
-                    self.tl.flush();
-                }
                 let e = self.rv(e);
                 let r = self.coerce_refs(e, w, f);
-                if self.tl_on {
-                    self.tl.pend = None;
-                }
                 match r {
                     Some(e) => e,
                     // The elements before must become what this one is. Then all are made again, to be converted as
@@ -1631,20 +1592,12 @@ impl<'g> Fx<'g> {
                 let anew = self.made_anew(e0, self.p - 1);
                 let shut = self.p - 1;
                 let e = self.rv(e);
-                let before = self.tl.l.len();
-                self.tl_part(whole, trail::El::Index);
-                let given = before..self.tl.l.len();
                 let holes = std::mem::replace(&mut self.holes, true);
                 // rustc has always allowed a generic `Self` here, and tells whoever asks that it is no good.
                 self.repeats = true;
                 let cnt = self.const_usize();
                 self.repeats = false;
                 self.holes = holes;
-                if cnt.is_zero() {
-                    // `[x; 0]` has no element that `x` would become.
-                    let gives = self.tl.l[given].iter_mut().filter(|e| e.k == trail::K::Give);
-                    gives.for_each(|e| e.k = trail::K::Nothing);
-                }
                 if self.p != end {
                     self.err("expected `]`");
                 }
@@ -1684,7 +1637,6 @@ impl<'g> Fx<'g> {
                 break;
             }
             self.put(d, e);
-            self.tl_part(whole, trail::El::Index);
             if self.dr {
                 self.part(el, d.p, d.off);
             }
@@ -1709,7 +1661,6 @@ impl<'g> Fx<'g> {
         if dst.p == NOREF {
             self.b.locals[ri(ds.p)].ty = ty;
         }
-        self.tl_done(whole, mark.p, ty);
         let now = self.pos();
         if now - mark.n >= crate::arrays::FEW
             && !self.cmode

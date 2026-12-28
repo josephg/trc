@@ -106,7 +106,6 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
         let mut fx = Fx::new(g);
         fx.telling = true;
         fx.given_types = left.typed.iter().map(|x| (x.1, x.2)).collect();
-        // The borrow checker has nothing to say beside other errors.
         let read = guard(|| crate::typenames::telling(|| if round == 0 { fx.func(f) } else { fx.read_body(f) }));
         left.put_back();
         let Err(mut e) = read else { break };
@@ -174,8 +173,7 @@ pub fn all_errors(g: &G, f: FnId, first: CompileError) -> Vec<CompileError> {
         let of_part = if second_rest { group_around(g, e.tok) } else { e.tok };
         let part = left.next(body, of_part);
         if e.has_code("E0308") {
-            let matched = || Some(fx.tn(fx.taken_apart()?));
-            if let Some((value, extent, label)) = beside_pattern(g, body, e.tok, matched) {
+            if let Some((value, extent, label)) = beside_pattern(g, body, e.tok) {
                 e = e.beside(value, extent, label);
                 // Nothing else tells what it had to be.
                 let more = e.more.as_mut().unwrap();
@@ -315,7 +313,7 @@ fn one_of_each_value(g: &G, found: &mut Vec<CompileError>) {
     });
 }
 
-/// The use of a place that an error of the borrow checker is about.
+/// The use of a place that an error about its value or a borrow is about.
 struct Used {
     code: String,
     tok: u32,
@@ -547,7 +545,7 @@ fn stage(e: &CompileError) -> u8 {
         Some(code) if PATTERNS.contains(&&code[..]) => 2,
         Some(code) if BORROWS.contains(&&code[..]) => 3,
         None if e.msg.starts_with(NOT_STRUCTURAL) => 2,
-        None if e.msg.starts_with("lifetime may not live") || e.msg.starts_with("the borrow checker") => 3,
+        None if e.msg.starts_with("lifetime may not live") => 3,
         _ => 1,
     }
 }
@@ -906,8 +904,8 @@ fn flat(g: &G, from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
 }
 
 /// What rustc marks beside a wrong pattern at `q`, or a wrong part of one: the value that it is for, or what tells the
-/// type of that. `matched`: the name of this type.
-fn beside_pattern(g: &G, body: u32, q: u32, matched: impl FnOnce() -> Option<String>) -> Option<(u32, Extent, String)> {
+/// type of that.
+fn beside_pattern(g: &G, body: u32, q: u32) -> Option<(u32, Extent, String)> {
     if q <= body || q >= body + g.tok(body).payload() {
         return None;
     }
@@ -921,19 +919,7 @@ fn beside_pattern(g: &G, body: u32, q: u32, matched: impl FnOnce() -> Option<Str
     if q < start || q >= end {
         return None;
     }
-    if g.tok(end) == k::COLON {
-        return Some((end + 1, Extent::Type, "expected due to this".into()));
-    }
-    let value = match g.tok(end) {
-        k::FATARROW => match_of_arm(g, end + 1)?.0,
-        _ => end,
-    } + 1;
-    let what = if g.tok(end) == kw(s::IN) {
-        "this is an iterator with items of type"
-    } else {
-        "this expression has type"
-    };
-    Some((value, Extent::Scrutinee, format!("{what} `{}`", matched()?)))
+    (g.tok(end) == k::COLON).then(|| (end + 1, Extent::Type, "expected due to this".into()))
 }
 
 /// The pattern behind a `let` in a condition, or behind `for`, that has token `q`.

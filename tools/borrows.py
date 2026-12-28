@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 
+import borrowcheck
 import apps
 import cratetests
 
@@ -175,6 +176,7 @@ def main():
     parser.add_argument("--keep", action="store_true", help="the folder of what was built stays, $APPS/work/borrows-NAME")
     parser.add_argument("--one", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    borrowcheck.or_not_run()
     args.compiler = os.path.abspath(args.compiler)
     one(args) if args.one else show(args) if args.show else run(args)
 
