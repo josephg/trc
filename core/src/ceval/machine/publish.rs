@@ -8,14 +8,16 @@ impl Machine<'_> {
     }
     fn publish(&mut self, i: usize, into: Destination) -> u32 {
         let g = self.g;
-        let allocated = self.memory.get(i).map_or(Allocated::No, |m| m.allocated);
-        if allocated == Allocated::Yes {
-            self.bad("encountered `const_allocate` pointer in the final value that was not made global");
-        }
-        // The names of the initialiser itself are gone too, unless the value was built in place.
-        let is_gone = allocated == Allocated::Gone || allocated == Allocated::No && i != 0 && self.gone[i];
-        if i >= self.memory.len() || is_gone {
-            self.dangles();
+        // The locals of fns that were called are not even in the list any more.
+        let Some(allocated) = self.memory.get(i).map(|m| m.allocated) else { self.dangles() };
+        match allocated {
+            Allocated::Yes => {
+                self.bad("encountered `const_allocate` pointer in the final value that was not made global")
+            }
+            Allocated::Gone => self.dangles(),
+            // The names of the initialiser itself are gone too, unless the value was built in place.
+            Allocated::No if i != 0 && self.gone[i] => self.dangles(),
+            Allocated::No | Allocated::Global => {}
         }
         if let Some(o) = self.memory[i].published {
             return o;
