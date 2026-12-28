@@ -1,19 +1,32 @@
-//! "Is a subtype of". Types differ from their subtypes in lifetimes only, and these are left out here. What remains is
-//! where a type binds them: `for<'a> fn(&'a u8)` is a subtype of `fn(&'x u8)`, and two variables of which one becomes
-//! this and the other that must not be one variable.
+//! "Is a subtype of". Types differ from their subtypes in lifetimes only, and free ones are left out here. What remains
+//! is where a type binds them: `for<'a> fn(&'a u8)` is a subtype of `fn(&'x u8)` but not the other way round. So two
+//! variables of which one becomes this and the other that must not be one variable.
 //!
-//! - Two unbound variables wait.
+//! - Two unbound variables wait. They never become equal by themselves, also not at the end of a body.
 //! - As soon as one side is known, the other gets the same shape. Where that has unbound variables, it gets others, and
 //!   these wait in the same way; but where a type may not vary they are the same.
-//! - Two known types are compared part by part.
-//! - Whether one `for<..>` is general enough for the other is left to the borrow checker, as rustc does. Only a direct
-//!   coercion of a function pointer to another one looks at it while types are checked, which is not asked here.
-use super::{steps::Step, variables::Value, Asker, Pending};
+//! - Two known types are compared part by part. A `for<..>` that is not general enough is a no. rustc says so while it
+//!   checks types if one function pointer is coerced to another, and later, in the borrow checker, if they stand within
+//!   another type: the program is refused either way.
+use super::{steps::Step, Asker, Pending};
 use crate::{items::*, term::*};
 use rustc_hash::FxHashSet;
 
-/// What is compared: each pair of parts once.
-type Seen = FxHashSet<(Term, Term, u8)>;
+/// What comes up while two types are compared.
+#[derive(Default)]
+struct Relating {
+    /// Pairs of unbound variables that are still to be related.
+    goals: Vec<Term>,
+    /// Each pair of parts is compared once.
+    seen: FxHashSet<(Term, Term, u8)>,
+    /// Which lifetimes must live at least as long as which others, where one of them is bound by a `for<..>`.
+    outlives: Vec<Outlives>,
+}
+
+struct Outlives {
+    longer: Term,
+    shorter: Term,
+}
 
 impl<'w, I: Items> Asker<'w, I> {
     pub(super) fn step_subtype(&mut self, goal: Term, p: Pending) -> Step {
@@ -24,45 +37,64 @@ impl<'w, I: Items> Asker<'w, I> {
         if self.is_type_var(sub) && self.is_type_var(sup) {
             return Step::Wait(p.waiting(goal));
         }
-        let mut goals = vec![];
-        if !self.relate_in(sub, sup, Variance::Covariant, &mut goals, &mut Seen::default()) {
+        let mut relating = Relating::default();
+        // The lifetimes of the binders are of no interest afterwards.
+        let (levels, placeholders) = (self.for_lifetimes.levels.len(), self.for_lifetimes.placeholders);
+        let holds =
+            self.relate_in(sub, sup, Variance::Covariant, &mut relating) && self.are_general(&relating.outlives);
+        self.for_lifetimes.levels.truncate(levels);
+        self.for_lifetimes.placeholders = placeholders;
+        if !holds {
             return Step::No;
         }
-        if goals.is_empty() {
+        if relating.goals.is_empty() {
             return Step::Done;
         }
-        Step::More(goals.into_iter().map(|goal| p.nested(goal)).collect())
+        Step::More(relating.goals.into_iter().map(|goal| p.nested(goal)).collect())
     }
 
     /// `at`: how the two stand to each other. `Covariant`: `a` is the subtype.
-    fn relate_in(&mut self, a: Term, b: Term, at: Variance, goals: &mut Vec<Term>, seen: &mut Seen) -> bool {
+    fn relate_in(&mut self, a: Term, b: Term, at: Variance, relating: &mut Relating) -> bool {
         let (a, b) = (self.shallow(a), self.shallow(b));
-        if a == b || at == Variance::Bivariant || !seen.insert((a, b, at as u8)) {
+        if a == b || at == Variance::Bivariant || !relating.seen.insert((a, b, at as u8)) {
             return true;
         }
         let kinds = (self.terms.kind(a), self.terms.kind(b));
         if kinds.0.is_lifetime() && kinds.1.is_lifetime() {
+            // The longer one is the subtype.
+            if at != Variance::Contravariant {
+                relating.outlives.push(Outlives { longer: a, shorter: b });
+            }
+            if at != Variance::Covariant {
+                relating.outlives.push(Outlives { longer: b, shorter: a });
+            }
             return true;
         }
-        let flipped = Variance::Contravariant.within(at);
         match kinds {
-            (Kind::TypeVar(_), Kind::TypeVar(_)) => match at {
-                Variance::Covariant => goals.push(self.terms.make(Kind::Subtype, &[a, b])),
-                Variance::Contravariant => goals.push(self.terms.make(Kind::Subtype, &[b, a])),
-                Variance::Invariant | Variance::Bivariant => return self.unify(a, b),
-            },
-            (Kind::TypeVar(i), _) => return self.take_shape(i, a, b, at, goals),
-            (_, Kind::TypeVar(i)) => return self.take_shape(i, b, a, flipped, goals),
-            (Kind::FnPointer(header, m), Kind::FnPointer(other, n)) => {
-                return header == other && self.relate_under(a, m, b, n, at, goals, seen);
+            (Kind::TypeVar(_), Kind::TypeVar(_)) => {
+                let sides = match at {
+                    Variance::Covariant => [a, b],
+                    Variance::Contravariant => [b, a],
+                    Variance::Invariant | Variance::Bivariant => return self.unify(a, b),
+                };
+                relating.goals.push(self.terms.make(Kind::Subtype, &sides));
+                true
             }
-            (Kind::Dyn, Kind::Dyn) => return self.relate_dyn(a, b, goals, seen),
-            (x, y) if x == y && x.variable().is_none() => return self.relate_children(a, b, at, goals, seen),
-            _ => return self.unify(a, b),
+            (Kind::TypeVar(i), _) => self.take_shape(i, a, b, at, &mut relating.goals),
+            (_, Kind::TypeVar(i)) => {
+                let flipped = Variance::Contravariant.within(at);
+                self.take_shape(i, b, a, flipped, &mut relating.goals)
+            }
+            (Kind::FnPointer(header, m), Kind::FnPointer(other, n)) => {
+                header == other && self.relate_binders([a, b], [m, n], at, relating)
+            }
+            (Kind::DynTrait(c, m), Kind::DynTrait(d, n)) => c == d && self.relate_binders([a, b], [m, n], at, relating),
+            (Kind::DynAssoc(c, m), Kind::DynAssoc(d, n)) => c == d && self.relate_binders([a, b], [m, n], at, relating),
+            (x, y) if x == y && x.variable().is_none() => self.relate_children(a, b, at, relating),
+            _ => self.unify(a, b),
         }
-        true
     }
-    fn relate_children(&mut self, a: Term, b: Term, at: Variance, goals: &mut Vec<Term>, seen: &mut Seen) -> bool {
+    fn relate_children(&mut self, a: Term, b: Term, at: Variance, relating: &mut Relating) -> bool {
         let kind = self.terms.kind(a);
         let (of_a, of_b) = (self.children_of(a), self.children_of(b));
         let variances = self.variances_of(kind);
@@ -70,56 +102,82 @@ impl<'w, I: Items> Asker<'w, I> {
         len == of_b.len()
             && of_a.iter().zip(of_b.iter()).enumerate().all(|(i, (&x, &y))| {
                 let inner = Variance::of_child(kind, i, len, variances);
-                self.relate_in(x, y, at.within(inner), goals, seen)
+                // The parts of a `dyn` type vary by what their own `for<..>` binds.
+                let inner = if kind == Kind::Dyn { Variance::Covariant } else { inner };
+                self.relate_in(x, y, at.within(inner), relating)
             })
     }
+    /// Two terms that bind so many lifetimes themselves. For all lifetimes of the supertype there must be some of the
+    /// subtype with which it holds; where they may not vary, this must be so in both directions.
+    fn relate_binders(&mut self, [a, b]: [Term; 2], [m, n]: [u16; 2], at: Variance, relating: &mut Relating) -> bool {
+        if m == 0 && n == 0 {
+            return self.relate_children(a, b, at, relating);
+        }
+        let mut holds = true;
+        if at != Variance::Contravariant {
+            let general = self.open_for_all(b, n);
+            let some = self.open_for_some(a, m);
+            holds &= self.relate_children(some, general, at, relating);
+        }
+        if at != Variance::Covariant {
+            let general = self.open_for_all(a, m);
+            let some = self.open_for_some(b, n);
+            holds &= self.relate_children(general, some, at, relating);
+        }
+        holds
+    }
+    fn open_for_all(&mut self, term: Term, lifetimes: u16) -> Term {
+        let all = self.new_placeholders(lifetimes.into());
+        self.open_binder(term, &all)
+    }
+    fn open_for_some(&mut self, term: Term, lifetimes: u16) -> Term {
+        let some: Vec<Term> = (0..lifetimes).map(|_| self.lifetime_variable()).collect();
+        self.open_binder(term, &some)
+    }
+    /// A term that binds lifetimes itself, with these for them.
+    fn open_binder(&mut self, term: Term, with: &[Term]) -> Term {
+        if with.is_empty() {
+            return term;
+        }
+        self.terms.map_children(term, |terms, child| terms.open(child, with))
+    }
+    /// Whether nothing is demanded of a placeholder, which stands for any lifetime, that only some fulfil: that it
+    /// lives as long as another one, or as one from outside, about which nothing is known here.
+    fn are_general(&self, outlives: &[Outlives]) -> bool {
+        let placeholders = outlives.iter().filter_map(|o| match self.terms.kind(o.longer) {
+            Kind::Placeholder(p) => Some((o.longer, p)),
+            _ => None,
+        });
+        placeholders.into_iter().all(|(placeholder, p)| {
+            let mut reached = vec![placeholder];
+            let mut next = 0;
+            while let Some(&lifetime) = reached.get(next) {
+                next += 1;
+                let may_be = match self.terms.kind(lifetime) {
+                    Kind::Placeholder(other) => other == p,
+                    // One that was made later may be chosen to suit.
+                    Kind::LifetimeVar(i) => self.for_lifetimes.levels[i as usize] > p,
+                    _ => false,
+                };
+                if !may_be {
+                    return false;
+                }
+                for o in outlives.iter().filter(|o| o.longer == lifetime) {
+                    if !reached.contains(&o.shorter) {
+                        reached.push(o.shorter);
+                    }
+                }
+            }
+            true
+        })
+    }
+
     fn variances_of(&self, kind: Kind) -> &'w [Variance] {
         match kind {
             Kind::Adt(id) => self.items.adt(id).map_or(&[], |adt| &adt.variances),
             _ => &[],
         }
     }
-    /// The same under two binders with so many lifetimes: any may stand for them.
-    #[allow(clippy::too_many_arguments)]
-    fn relate_under(
-        &mut self,
-        a: Term,
-        m: u16,
-        b: Term,
-        n: u16,
-        at: Variance,
-        goals: &mut Vec<Term>,
-        seen: &mut Seen,
-    ) -> bool {
-        let (a, b) = (self.open_binder(a, m), self.open_binder(b, n));
-        a == b || self.relate_children(a, b, at, goals, seen)
-    }
-    /// A term that binds lifetimes itself, with some for them.
-    fn open_binder(&mut self, term: Term, lifetimes: u16) -> Term {
-        if lifetimes == 0 {
-            return term;
-        }
-        let some = self.some_lifetimes(lifetimes);
-        self.terms.map_children(term, |terms, child| terms.open(child, &some))
-    }
-    /// The traits must be the same, with the same arguments; what their `for<..>` binds may differ.
-    fn relate_dyn(&mut self, a: Term, b: Term, goals: &mut Vec<Term>, seen: &mut Seen) -> bool {
-        let (of_a, of_b) = (self.children_of(a), self.children_of(b));
-        of_a.len() == of_b.len()
-            && of_a[1..]
-                .iter()
-                .zip(&of_b[1..])
-                .all(|(&x, &y)| match (self.terms.kind(x), self.terms.kind(y)) {
-                    (Kind::DynTrait(c, m), Kind::DynTrait(d, n)) => {
-                        c == d && self.relate_under(x, m, y, n, Variance::Invariant, goals, seen)
-                    }
-                    (Kind::DynAssoc(c, m), Kind::DynAssoc(d, n)) => {
-                        c == d && self.relate_under(x, m, y, n, Variance::Invariant, goals, seen)
-                    }
-                    (x, y) => x == y,
-                })
-    }
-
     /// Binds a variable to the shape of a known type. `at`: how the variable stands to that type.
     fn take_shape(&mut self, i: u32, variable: Term, known: Term, at: Variance, goals: &mut Vec<Term>) -> bool {
         let known = self.resolve(known);
@@ -132,22 +190,23 @@ impl<'w, I: Items> Asker<'w, I> {
             if others.contains(&i) {
                 return false;
             }
-            self.shape_of(known, at, goals)
+            // The new variables can name what this one can.
+            let level = self.variables.level(i);
+            self.shape_of(known, at, level, goals)
         };
         self.unify(variable, shape)
     }
     /// The same type with new variables where it may vary. `at`: how the new type stands to the old one.
-    fn shape_of(&mut self, term: Term, at: Variance, goals: &mut Vec<Term>) -> Term {
+    fn shape_of(&mut self, term: Term, at: Variance, level: u32, goals: &mut Vec<Term>) -> Term {
         if !self.terms.has(term, Flags::VAR) {
             return term;
         }
         let kind = self.terms.kind(term);
-        if let Kind::TypeVar(i) = kind {
-            debug_assert!(matches!(self.variables.value(i), Value::Free(_)), "the term is resolved");
+        if let Kind::TypeVar(_) = kind {
             if !matches!(at, Variance::Covariant | Variance::Contravariant) {
                 return term;
             }
-            let new = self.variable(VarKind::Type);
+            let new = self.variable_at(VarKind::Type, level);
             let sides = if at == Variance::Covariant {
                 [new, term]
             } else {
@@ -164,7 +223,7 @@ impl<'w, I: Items> Asker<'w, I> {
         let mut new = Vec::with_capacity(old.len());
         for (i, &child) in old.iter().enumerate() {
             let inner = Variance::of_child(kind, i, old.len(), variances);
-            new.push(self.shape_of(child, at.within(inner), goals));
+            new.push(self.shape_of(child, at.within(inner), level, goals));
         }
         self.terms.make(kind, &new)
     }

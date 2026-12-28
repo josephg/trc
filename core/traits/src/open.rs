@@ -37,16 +37,29 @@ pub enum Related {
     Waits(QuestionId),
 }
 
-/// Where a list in `Open::links` goes on.
-type Link = Option<u32>;
+/// A question that waits for a variable, in the list of all that do.
+#[derive(Clone, Copy)]
+struct Link {
+    variable: u32,
+    id: QuestionId,
+    /// Where the one stands that was entered before this one.
+    before: Option<u32>,
+}
+
+/// How things stood when a try began.
+struct Before {
+    questions: usize,
+    links: usize,
+    too_deep: Option<QuestionId>,
+    is_trying: bool,
+}
 
 #[derive(Default)]
 pub struct Open {
     all: Vec<Waiting>,
-    /// By variable: the last entry in `links` of a question that waits for it.
-    under: Vec<Link>,
-    /// A question, and the entry before this one for the same variable.
-    links: Vec<(QuestionId, Link)>,
+    /// By variable: where in `links` the last question stands that waits for it.
+    under: Vec<Option<u32>>,
+    links: Vec<Link>,
     /// How many bindings have been looked at.
     seen: usize,
     ready: BinaryHeap<Reverse<QuestionId>>,
@@ -55,6 +68,7 @@ pub struct Open {
     too_deep: Option<QuestionId>,
     /// How often a question was tried.
     pub tries: u64,
+    is_trying: bool,
     variables: Vec<u32>,
 }
 
@@ -112,9 +126,17 @@ impl Open {
     }
 
     /// Demands that `sub` is a subtype of `sup`. If one of them is known, the other has the same shape from now on; two
-    /// open ones are not made one, but wait: see `join`. If it says no, nothing is bound.
+    /// open ones are not made one, but wait until one is known. If it says no, nothing is bound.
+    ///  At the end of a body rustc 1.101 does nothing special for two that are still open: when variables that `!` came
+    /// to have become `!`, and numbers `i32` and `f64`, it goes on with what waits (`run`), and what then waits still
+    /// is E0282.
     pub fn relate<I: Items>(&mut self, a: &mut Asker<I>, sub: Term, sup: Term, env: EnvId) -> Related {
-        let (sub, sup) = (a.resolve(sub), a.resolve(sup));
+        let (mut sub, mut sup) = (a.resolve(sub), a.resolve(sup));
+        // What waits may know one of them by now, as rustc finds out before it looks at a type that is open.
+        if (a.terms.has(sub, Flags::VAR) || a.terms.has(sup, Flags::VAR)) && !self.is_trying && self.has_news(a) {
+            self.run(a);
+            (sub, sup) = (a.resolve(sub), a.resolve(sup));
+        }
         if sub == sup {
             return Related::Holds;
         }
@@ -134,19 +156,45 @@ impl Open {
             }
         }
     }
-    /// At the end of a body, when nothing more will be known: types of which one is a subtype of the other, and both of
-    /// them still open, become one.
-    pub fn join<I: Items>(&mut self, a: &mut Asker<I>) {
-        self.run(a);
-        for i in 0..self.all.len() {
-            let Waiting { goal, verdict, .. } = self.all[i];
-            if verdict == Verdict::Maybe && a.terms.kind(goal) == Kind::Subtype {
-                let [sub, sup] = [0, 1].map(|side| a.terms.child(goal, side));
-                // Whether that can be is seen when the question is tried again.
-                a.trying_to(|a| a.unify(sub, sup));
-            }
+
+    // ---- trying
+
+    /// Does this and then takes back everything that it bound, and all questions that it asked. Questions that wait
+    /// must not be looked at meanwhile, so `run` refuses: it comes before the try, if a type is still open.
+    pub fn trying<I: Items, X>(&mut self, a: &mut Asker<I>, f: impl FnOnce(&mut Self, &mut Asker<I>) -> X) -> X {
+        let before = self.begin_try();
+        let result = a.trying(|a| f(self, a));
+        self.end_try(before, false);
+        result
+    }
+    /// Does this, and takes back everything that it bound and asked if it says no.
+    pub fn trying_to<I: Items>(&mut self, a: &mut Asker<I>, f: impl FnOnce(&mut Self, &mut Asker<I>) -> bool) -> bool {
+        let before = self.begin_try();
+        let holds = a.trying_to(|a| f(self, a));
+        self.end_try(before, holds);
+        holds
+    }
+    fn begin_try(&mut self) -> Before {
+        let before = Before {
+            questions: self.all.len(),
+            links: self.links.len(),
+            too_deep: self.too_deep,
+            is_trying: self.is_trying,
+        };
+        self.is_trying = true;
+        before
+    }
+    fn end_try(&mut self, before: Before, holds: bool) {
+        self.is_trying = before.is_trying;
+        if holds || self.all.len() == before.questions {
+            return;
         }
-        self.run(a);
+        for link in self.links.drain(before.links..).rev() {
+            self.under[link.variable as usize] = link.before;
+        }
+        self.all.truncate(before.questions);
+        self.ready.retain(|Reverse(id)| id.place() < before.questions);
+        self.too_deep = before.too_deep;
     }
 
     /// Whether anything was asked or bound since the last `run`.
@@ -156,6 +204,7 @@ impl Open {
     }
     /// Goes on with every question that something happened to, oldest first, until nothing moves.
     pub fn run<I: Items>(&mut self, a: &mut Asker<I>) {
+        assert!(!self.is_trying, "what is bound within a try may be taken back, so no question may rest on it");
         while self.too_deep.is_none() {
             while let Some(&variable) = a.bound().get(self.seen) {
                 self.seen += 1;
@@ -168,8 +217,8 @@ impl Open {
     /// A variable is bound. One that now stands for another is waited for no more: the questions wait for the other.
     fn wake(&mut self, variable: u32) {
         let mut next = self.under.get_mut(variable as usize).and_then(Option::take);
-        while let Some(link) = next {
-            let (id, before) = self.links[link as usize];
+        while let Some(place) = next {
+            let Link { id, before, .. } = self.links[place as usize];
             let waiting = &mut self.all[id.place()];
             if waiting.verdict == Verdict::Maybe && !waiting.is_ready {
                 waiting.is_ready = true;
@@ -222,29 +271,39 @@ impl Open {
     /// Notes the question under each of `variables`.
     fn wait(&mut self, id: QuestionId) {
         for variable in self.variables.drain(..) {
-            let variable = variable as usize;
-            if self.under.len() <= variable {
-                self.under.resize(variable + 1, None);
+            if self.under.len() <= variable as usize {
+                self.under.resize(variable as usize + 1, None);
             }
-            self.links.push((id, self.under[variable]));
-            self.under[variable] = Some(self.links.len() as u32 - 1);
+            let before = self.under[variable as usize].replace(self.links.len() as u32);
+            self.links.push(Link { variable, id, before });
         }
     }
 
-    /// The questions that wait for this unbound variable, as they stand, oldest first.
+    /// The questions that wait for this unbound variable, or for one that is a subtype or supertype of it, as they
+    /// stand, oldest first. What is expected of a closure is read from them.
     pub fn waiting_for<I: Items>(&mut self, a: &mut Asker<I>, variable: Term) -> Vec<Term> {
         self.run(a);
-        let Kind::TypeVar(i) = a.terms.kind(a.shallow(variable)) else {
-            return vec![];
-        };
+        let mut variables = vec![a.shallow(variable)];
         let mut found: Vec<QuestionId> = vec![];
-        let mut next = self.under.get(i as usize).copied().flatten();
-        while let Some(link) = next {
-            let (id, before) = self.links[link as usize];
-            if self.get(id).verdict == Verdict::Maybe && !found.contains(&id) {
-                found.push(id);
+        let mut next = 0;
+        while let Some(&variable) = variables.get(next) {
+            next += 1;
+            let Kind::TypeVar(i) = a.terms.kind(variable) else {
+                continue;
+            };
+            let mut place = self.under.get(i as usize).copied().flatten();
+            while let Some(link) = place.map(|place| self.links[place as usize]) {
+                place = link.before;
+                let question = self.get(link.id);
+                if question.verdict != Verdict::Maybe || found.contains(&link.id) {
+                    continue;
+                }
+                found.push(link.id);
+                if a.terms.kind(question.goal) == Kind::Subtype {
+                    let sides = [0, 1].map(|side| a.shallow(a.terms.child(question.goal, side)));
+                    variables.extend(sides.into_iter().filter(|side| !variables.contains(side)).collect::<Vec<_>>());
+                }
             }
-            next = before;
         }
         found.sort();
         found.into_iter().map(|id| a.resolve(self.get(id).goal)).collect()

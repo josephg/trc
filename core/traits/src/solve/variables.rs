@@ -74,6 +74,13 @@ impl Variables {
     pub fn value(&self, i: u32) -> Value {
         self.values[i as usize]
     }
+    /// Of an unbound variable: the placeholders below this number it can name.
+    pub fn level(&self, i: u32) -> u32 {
+        match self.value(i) {
+            Value::Free(level) => level,
+            Value::Is(_) => unreachable!("a variable is bound once"),
+        }
+    }
     pub fn set(&mut self, i: u32, value: Value) {
         self.trail.push((i, self.values[i as usize]));
         self.values[i as usize] = value;
@@ -153,8 +160,12 @@ pub(super) struct Saved {
 
 impl<I: Items> Asker<'_, I> {
     pub fn variable(&mut self, kind: VarKind) -> Term {
+        self.variable_at(kind, self.for_lifetimes.placeholders)
+    }
+    /// One that can name the placeholders below `level`.
+    pub(super) fn variable_at(&mut self, kind: VarKind, level: u32) -> Term {
         let i = self.variables.values.len() as u32;
-        self.variables.values.push(Value::Free(self.for_lifetimes.placeholders));
+        self.variables.values.push(Value::Free(level));
         self.variables.terms.get(&mut self.terms, kind, i, || match kind {
             VarKind::Type => Kind::TypeVar(i),
             VarKind::Integer => Kind::IntVar(i),

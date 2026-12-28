@@ -27,7 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(HERE)
 TARGET = os.environ.get("CARGO_TARGET_DIR", f"{CORE}/target")
 PROJECTS, PROGRAMS = ["out", "more-out", "third-out"], ["probes", "grown-out", "ui-out"]
-SMALL_TESTS = 20  # so many at least
+SMALL_TESTS = 25  # so many at least
 # What must have been compared at least: questions with both solvers, and pairs of impls.
 LEAST = {"questions": 4_000_000, "pairs": 100_000}
 

@@ -97,9 +97,7 @@ impl<I: Items> Asker<'_, I> {
         if node.outer > 0 {
             return false;
         }
-        let Value::Free(level) = self.variables.value(i) else {
-            unreachable!("a variable is bound once")
-        };
+        let level = self.variables.level(i);
         let (mut names_itself, mut names_later, mut younger) = (false, false, vec![]);
         if node.flags.any_of(NAMES) {
             self.terms.visit(term, &mut |t| {

@@ -402,7 +402,7 @@ fn play(events: &[Do]) -> bool {
             }
         }
     }
-    open.join(&mut body.asker);
+    open.run(&mut body.asker);
     open.all().iter().all(|question| question.verdict == Yes)
 }
 use Do::*;
@@ -451,19 +451,115 @@ fn a_supertype_is_known_at_once() {
     assert!(play(&[Sub("?x", "?y"), Sub("?y", "?z"), Sub("Vec<?a>", "?x"), Sub("u8", "?a"), Look("?z", "Vec<u8>")]));
 }
 
+/// Known types, each pair in both directions. rustc 1.101 accepts and refuses the same programs, `let y: B = x;` with
+/// `x: A`.
 #[test]
 fn subtypes_of_known_types() {
     let (general, special) = ("for<'a> fn(&'a u8)", "fn(&'static u8)");
-    assert!(play(&[Sub(general, special)]));
-    assert!(play(&[Sub("Vec<for<'a> fn(&'a u8)>", "Vec<fn(&'static u8)>")]));
-    assert!(play(&[Sub("Box<dyn for<'a> Fn<(&'a u8,)>>", "Box<dyn Fn<(&'static u8,)>>")]));
-    assert!(!play(&[Sub("Vec<u8>", "Vec<String>")]));
-    assert!(!play(&[Sub("fn(u8)", "fn(String)")]));
-    assert!(!play(&[Sub("dyn Error", "dyn Debug")]));
-    // The special one is known first: `y = special; x = general;` with `let y = x;`.
+    let one_way = [
+        (general, special),
+        ("Vec<for<'a> fn(&'a u8)>", "Vec<fn(&'static u8)>"),
+        ("Box<dyn for<'a> Fn<(&'a u8,)>>", "Box<dyn Fn<(&'static u8,)>>"),
+        ("fn(fn(&'static u8))", "fn(for<'a> fn(&'a u8))"),
+        ("for<'a, 'b> fn(&'a u8, &'b u8) -> &'a u8", "for<'a> fn(&'a u8, &'a u8) -> &'a u8"),
+        ("for<'a, 'b> fn(&mut &'a u8, &mut &'b u8)", "for<'a> fn(&mut &'a u8, &mut &'a u8)"),
+    ];
+    for (sub, sup) in one_way {
+        assert!(play(&[Sub(sub, sup)]), "{sub} is a subtype of {sup}");
+        assert!(!play(&[Sub(sup, sub)]), "{sup} is no subtype of {sub}");
+    }
+    let both_ways = [
+        ("u8", "u8"),
+        ("for<'a, 'b> fn(&'a u8, &'b u8)", "for<'a> fn(&'a u8, &'a u8)"),
+        ("for<'a, 'b> fn(&'a u8, &'b u8)", "for<'a, 'b> fn(&'b u8, &'a u8)"),
+    ];
+    for (one, other) in both_ways {
+        assert!(play(&[Sub(one, other)]) && play(&[Sub(other, one)]), "{one}, {other}");
+    }
+    let never = [
+        ("Vec<u8>", "Vec<String>"),
+        ("fn(u8)", "fn(String)"),
+        ("dyn Error", "dyn Debug"),
+        ("Cell<for<'a> fn(&'a u8)>", "Cell<fn(&'static u8)>"),
+        ("&mut for<'a> fn(&'a u8)", "&mut fn(&'static u8)"),
+        ("Cell<for<'a> fn(&'a u8, &'a u8)>", "Cell<for<'a, 'b> fn(&'a u8, &'b u8)>"),
+    ];
+    for (one, other) in never {
+        assert!(!play(&[Sub(one, other)]) && !play(&[Sub(other, one)]), "{one}, {other}");
+    }
+}
+
+/// With `let mut x = mk(); let mut y = x;`, which each of these programs begins with. rustc 1.101 says the same.
+#[test]
+fn the_order_of_what_becomes_known() {
+    let (general, special) = ("for<'a> fn(&'a u8)", "fn(&'static u8)");
+    // `y = special; x = general;`
     assert!(play(&[Sub("?x", "?y"), Sub(special, "?y"), Sub(general, "?x")]));
-    // `x = y; x = Some(y);` with `let y = x;`: a type that holds itself.
+    // `x = general; y = special;`: by then `y` is as general as `x`.
+    assert!(!play(&[Sub("?x", "?y"), Sub(general, "?x"), Sub(special, "?y")]));
+    // `x = y; x = Some(y);`: a type that holds itself.
     assert!(!play(&[Sub("?x", "?y"), Sub("?y", "?x"), Sub("Option<?y>", "?x")]));
+    // `x = Some(y);`
+    assert!(!play(&[Sub("?x", "?y"), Sub("Option<?y>", "?x")]));
+}
+
+#[test]
+fn two_open_sides_wait() {
+    on_deep_stack(|| {
+        let world = world("");
+        let mut body = world.body("");
+        let mut open = Open::default();
+        let (x, y, z) = (body.ty("?x"), body.ty("?y"), body.ty("?z"));
+        assert!(matches!(open.relate(&mut body.asker, x, y, body.env), Related::Waits(_)));
+        open.run(&mut body.asker);
+        // It costs nothing while other things become known.
+        let (steps, tries) = (body.asker.counts.steps, open.tries);
+        let string = body.ty("String");
+        assert!(body.asker.settle(z, string));
+        open.run(&mut body.asker);
+        assert_eq!((body.asker.counts.steps, open.tries), (steps, tries));
+        // They are two still, also when nothing more is asked: rustc 1.101 never makes them one.
+        assert_ne!(body.asker.shallow(x), body.asker.shallow(y));
+        // What waits for one is what is expected of the other as well.
+        let goal = body.goal("?y: Fn<(u8,)>");
+        open.add(&mut body.asker, goal, body.env);
+        assert_eq!(open.waiting_for(&mut body.asker, x).len(), 2);
+        // At the end of a body `!` came to one of them: then the other is `!` too.
+        let never = body.ty("!");
+        assert!(body.asker.settle(x, never));
+        open.run(&mut body.asker);
+        assert_eq!(body.show("?y"), "!");
+        assert_eq!(open.count_open(), 0);
+    });
+}
+
+#[test]
+fn what_is_related_in_a_try_is_taken_back() {
+    let world = world("");
+    let mut body = world.body("");
+    let mut open = Open::default();
+    let (x, y, z, vec) = (body.ty("?x"), body.ty("?y"), body.ty("?z"), body.ty("Vec<?z>"));
+    let env = body.env;
+    assert!(matches!(open.relate(&mut body.asker, x, y, env), Related::Waits(_)));
+    let goal = body.goal("?z: Clone");
+    open.trying(&mut body.asker, |open, asker| {
+        open.add(asker, goal, env);
+        assert!(matches!(open.relate(asker, y, z, env), Related::Waits(_)));
+        assert!(matches!(open.relate(asker, vec, x, env), Related::Waits(_)));
+        assert_ne!(asker.shallow(x), x);
+    });
+    assert_eq!((body.asker.shallow(x), body.asker.shallow(y), open.all().len()), (x, y, 1));
+    assert!(!open.has_news(&body.asker));
+    assert_eq!(open.waiting_for(&mut body.asker, z).len(), 0);
+    assert_eq!(open.waiting_for(&mut body.asker, y).len(), 1);
+    // One that succeeds stays, and the first question is still woken by it.
+    let string = body.ty("String");
+    assert!(
+        !open.trying_to(&mut body.asker, |open, asker| open.relate(asker, string, x, env) == Related::Holds && false)
+    );
+    assert!(open.trying_to(&mut body.asker, |open, asker| open.relate(asker, string, x, env) == Related::Holds));
+    open.run(&mut body.asker);
+    assert_eq!(body.show("?y"), "String");
 }
 
 /// What does not vary is the same variable: `Cell<T>` depends on `T` in both directions.
