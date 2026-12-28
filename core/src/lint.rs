@@ -8,6 +8,7 @@ use crate::{
     glob::*,
     lex::{k, kw, s, tok},
     load::X0,
+    opts::words::{Name, Words},
     side::Origin,
     why::{explained, Cause},
 };
@@ -363,21 +364,21 @@ pub fn late(g: &G) -> bool {
 }
 
 impl Said {
-    /// From the options and their values, in their order.
-    pub fn new(l: &[(&str, &str)]) -> Said {
+    /// What the options say, in their order.
+    pub fn new(words: &Words) -> Said {
         let mut r = Said::default();
-        for &(o, v) in l {
+        for (o, v) in words.in_order() {
             let lvl = match o {
-                "-A" | "--allow" => ALLOW,
-                "-W" | "--warn" => WARN,
-                "--force-warn" => FORCE,
-                "-D" | "--deny" => DENY,
-                "-F" | "--forbid" => FORBID,
-                "--warnings" => {
+                Name::Allow => ALLOW,
+                Name::Warn => WARN,
+                Name::ForceWarn => FORCE,
+                Name::Deny => DENY,
+                Name::Forbid => FORBID,
+                Name::Warnings => {
                     r.all = true;
                     continue;
                 }
-                "--cap-lints" => {
+                Name::CapLints => {
                     r.cap = match v {
                         "allow" => ALLOW,
                         "warn" => WARN,
