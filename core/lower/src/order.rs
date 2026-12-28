@@ -2,7 +2,7 @@
 //! for those to the beginning of a loop that they are in, and that a loop is only entered there. Nearly all code of the
 //! reader is so already; the rest is put in order block by block.
 
-use crate::target::Refused;
+use crate::target::{Refused, no};
 use derust_body::code::{Code, FnCode, Inst, Op};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -57,7 +57,7 @@ pub fn ends(op: Op) -> bool {
 }
 
 impl Order {
-    pub fn arrange(&mut self, code: &Code, fun: &FnCode) -> Result<(), Refused> {
+    pub fn arrange(&mut self, code: &Code, fun: &FnCode) -> Result<(), Box<Refused>> {
         let count = fun.insts.len() as u32;
         self.run.clear();
         self.go.clear();
@@ -127,7 +127,7 @@ impl Order {
 
     /// Loops stay in one piece, with what is not in them behind; else what stood first comes first.
     #[cold]
-    fn by_blocks(&mut self, code: &Code, fun: &FnCode) -> Result<(), Refused> {
+    fn by_blocks(&mut self, code: &Code, fun: &FnCode) -> Result<(), Box<Refused>> {
         let run = std::mem::take(&mut self.run);
         let blocks = Blocks::of(self, code, fun, &run);
         let count = blocks.list.len();
@@ -155,7 +155,7 @@ impl Order {
             }
             let enters = |block: usize| block != head && before[block].iter().any(|from| !is[*from]);
             if (0..count).any(|block| is[block] && (enters(block) || block == 0 && head != 0)) {
-                return Err(Refused::Loop);
+                return no(Refused::Loop);
             }
             let size = is.iter().filter(|is| **is).count();
             within.push((head, is, size));
@@ -339,6 +339,6 @@ mod tests {
             ],
             &[1, 2, 5],
         );
-        assert_eq!(Order::default().arrange(&Code::default(), &fun), Err(Refused::Loop));
+        assert_eq!(Order::default().arrange(&Code::default(), &fun), no(Refused::Loop));
     }
 }

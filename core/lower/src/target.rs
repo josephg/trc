@@ -34,6 +34,13 @@ pub enum Refused {
     Broken(&'static str),
 }
 
+/// An answer. A refusal is rare, so it takes little room.
+pub type Asked<T> = Result<T, Box<Refused>>;
+#[cold]
+pub(crate) fn no<T>(why: Refused) -> Asked<T> {
+    Err(Box::new(why))
+}
+
 /// Types that instructions name by themselves.
 #[derive(Clone, Copy, Debug)]
 pub struct Known {
@@ -105,25 +112,25 @@ pub trait Target {
     fn known(&self) -> Known;
     /// The compiler's type for a term within an item with these parameters (`r`, `t` or `c` for each). `None`: it is a
     /// lifetime.
-    fn ty(&mut self, term: Term, params: &[u8]) -> Result<Option<Ty>, Refused>;
+    fn ty(&mut self, term: Term, params: &[u8]) -> Asked<Option<Ty>>;
     /// What there is to know of a type.
-    fn row(&mut self, ty: Ty) -> Result<Row, Refused>;
+    fn row(&mut self, ty: Ty) -> Asked<Row>;
     /// What a pointer, box, array or slice leads to.
-    fn inner(&mut self, ty: Ty) -> Result<Ty, Refused>;
+    fn inner(&mut self, ty: Ty) -> Asked<Ty>;
     /// The fields of a struct, tuple or closure, or of that variant.
-    fn fields(&mut self, ty: Ty, variant: u32) -> Result<Vec<Field>, Refused>;
-    fn variants(&mut self, ty: Ty) -> Result<Vec<Variant>, Refused>;
-    fn callee(&mut self, id: FnId) -> Result<Callee, Refused>;
+    fn fields(&mut self, ty: Ty, variant: u32) -> Asked<Vec<Field>>;
+    fn variants(&mut self, ty: Ty) -> Asked<Vec<Variant>>;
+    fn callee(&mut self, id: FnId) -> Asked<Callee>;
     /// Which `Fn` trait this method is of.
     fn call_by(&mut self, method: FnId) -> CallBy;
     fn is_mut(&mut self, pointer: Ty) -> bool;
     /// The fn whose name has this type, and its arguments.
-    fn fn_named(&mut self, ty: Ty) -> Result<(Callee, Vec<Ty>), Refused>;
-    fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty) -> Result<Constants, Refused>;
-    fn float(&mut self, text: Symbol, ty: Ty) -> Result<i64, Refused>;
+    fn fn_named(&mut self, ty: Ty) -> Asked<(Callee, Vec<Ty>)>;
+    fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty) -> Asked<Constants>;
+    fn float(&mut self, text: Symbol, ty: Ty) -> Asked<i64>;
     /// An object with the bytes of this literal, and how many. `None`: a reference to an array, which says its length
     /// itself.
-    fn text(&mut self, text: Symbol) -> Result<(u32, Option<u32>), Refused>;
+    fn text(&mut self, text: Symbol) -> Asked<(u32, Option<u32>)>;
     /// An object of this type with these bytes, and the objects whose addresses stand in it.
     fn object(&mut self, ty: Ty, bytes: Vec<u8>, addresses: Vec<(u32, u32)>) -> u32;
     /// Size of a type whose layout is known.
@@ -132,10 +139,10 @@ pub trait Target {
     fn tuple(&mut self, of: &[Ty]) -> Ty;
     /// What `fmt::Arguments` consists of for this text: an object, and the arguments; without any, the object is the
     /// text itself, of so many bytes.
-    fn format(&mut self, text: Symbol, args: &[Ty]) -> Result<(u32, Result<Vec<FormatArg>, u32>), Refused>;
+    fn format(&mut self, text: Symbol, args: &[Ty]) -> Asked<(u32, Result<Vec<FormatArg>, u32>)>;
     /// An array of so many `fmt::Argument`.
     fn format_args(&mut self, count: u32) -> Ty;
     /// Before the closures of a body are written: gives each its type.
-    fn closures(&mut self, code: &Code, params: &[u8]) -> Result<(), Refused>;
+    fn closures(&mut self, code: &Code, params: &[u8]) -> Asked<()>;
     fn closure(&mut self, id: ClosureId) -> Ty;
 }

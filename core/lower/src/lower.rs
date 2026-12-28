@@ -6,7 +6,7 @@ use crate::order::Order;
 use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId, Rows};
-use crate::target::{Constants, Known, Refused, Target};
+use crate::target::{Constants, Known, Refused, Target, no};
 use crate::write::Writer;
 use derust_body::code::{
     BinOp, By, ClosureId, Code, Coercion, Const, ConstIx, DropState, FnCode, Inst, InstId, Op, Operand,
@@ -14,7 +14,7 @@ use derust_body::code::{
 };
 use derust_body::types::Ty as Term;
 
-pub type Res<T> = Result<T, Refused>;
+pub type Res<T> = Result<T, Box<Refused>>;
 
 /// What a thread keeps from body to body.
 #[derive(Default)]
@@ -161,7 +161,7 @@ impl<T: Target> Pass<'_, T> {
             self.go_on();
         }
         self.end_loops(u32::MAX);
-        if self.s.w.dead { Ok(()) } else { Err(Refused::Broken("a fn without an end")) }
+        if self.s.w.dead { Ok(()) } else { no(Refused::Broken("a fn without an end")) }
     }
 
     /// Parameters come as today's reader of bodies takes them.
@@ -210,7 +210,7 @@ impl<T: Target> Pass<'_, T> {
         let row = *self.s.rows.row(id);
         let w = &mut self.s.w;
         let spot = match row.class {
-            _ if matches!(row.form, Form::Slice | Form::Unsized) => return Err(Refused::Unsized),
+            _ if matches!(row.form, Form::Slice | Form::Unsized) => return no(Refused::Unsized),
             Class::Unit => Spot::Nothing,
             Class::One | Class::Two => {
                 let local = w.new_local(if row.class == Class::Two { self.k.usize_ } else { row.ty }, 0);
@@ -330,7 +330,7 @@ impl<T: Target> Pass<'_, T> {
                         Way::One(self.s.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.0))
                     }
                     Some(Coercion::ConstPointer | Coercion::UnsafePointer) => self.held(value.way, to, false),
-                    None => return Err(Refused::Broken("a coercion without a kind")),
+                    None => return no(Refused::Broken("a coercion without a kind")),
                 };
                 self.gives(way, to);
             }
@@ -345,7 +345,7 @@ impl<T: Target> Pass<'_, T> {
                         let is_unit = self.s.rows.row(place.row).ty == self.k.unit;
                         Way::One(self.s.w.number(if is_unit { 1 } else { 8 }))
                     }
-                    Spot::Registers(_) => return Err(Refused::Broken("a reference to a register")),
+                    Spot::Registers(_) => return no(Refused::Broken("a reference to a register")),
                 };
                 let way = self.held(way, row, false);
                 self.gives(way, row);
@@ -488,7 +488,7 @@ impl<T: Target> Pass<'_, T> {
             }
         }
         if row.packed {
-            return Err(Refused::Packed);
+            return no(Refused::Packed);
         }
         // The operands are read before the place is written, as it may be the one they come from.
         let mut parts = std::mem::take(&mut self.s.parts);
@@ -573,7 +573,7 @@ impl<T: Target> Pass<'_, T> {
                     Spot::At(at, offset) => Way::One(self.s.w.address(at, offset)),
                     Spot::Long(at, length) => Way::Two(at, length),
                     Spot::Nothing => Way::One(self.s.w.number(8)),
-                    Spot::Registers(_) => return Err(Refused::Broken("a reference to a register")),
+                    Spot::Registers(_) => return no(Refused::Broken("a reference to a register")),
                 };
                 Value { way, row: Some(part.row) }
             };
@@ -595,7 +595,7 @@ impl<T: Target> Pass<'_, T> {
         let way = match what {
             Const::Int(n) => {
                 if row.class != Class::One {
-                    return Err(Refused::WideNumber);
+                    return no(Refused::WideNumber);
                 }
                 Way::One(self.s.w.number(*n as i64))
             }
@@ -637,12 +637,12 @@ impl<T: Target> Pass<'_, T> {
             Const::Param(term) => {
                 let param = self.row_of(*term)?;
                 if row.class != Class::One {
-                    return Err(Refused::Constant("a parameter that is no scalar"));
+                    return no(Refused::Constant("a parameter that is no scalar"));
                 }
                 let param = self.s.rows.row(param).ty;
                 Way::One(self.s.w.raw(Out::ACONST, 0, row.ty, self.k.const_param, param.0))
             }
-            Const::Format => return Err(Refused::Constant("a format")),
+            Const::Format => return no(Refused::Constant("a format")),
             Const::Ref(inner) => self.lent_constant(*inner)?,
             Const::Tree { variant, parts } => return self.constant_tree(id, *variant, parts),
         };
@@ -683,7 +683,7 @@ impl<T: Target> Pass<'_, T> {
         }
         let row = *self.s.rows.row(id);
         if !row.laid {
-            return Err(Refused::Constant("a reference to one of a type that is open"));
+            return no(Refused::Constant("a reference to one of a type that is open"));
         }
         let mut bytes = vec![0; self.t.size(row.ty) as usize];
         let mut addresses = Vec::new();
@@ -713,10 +713,10 @@ impl<T: Target> Pass<'_, T> {
             }
             Const::Ref(inner) => {
                 let Way::One(r) = self.lent_constant(*inner)? else {
-                    return Err(Refused::Constant("a reference"));
+                    return no(Refused::Constant("a reference"));
                 };
                 if r.kind() != ir::Kind::Object {
-                    return Err(Refused::Constant("a reference to one that is not known yet"));
+                    return no(Refused::Constant("a reference to one that is not known yet"));
                 }
                 addresses.push((offset, r.n()));
             }
@@ -731,7 +731,7 @@ impl<T: Target> Pass<'_, T> {
                     self.bytes_of(*part, all, offset + at, addresses)?;
                 }
             }
-            _ => return Err(Refused::Constant("a reference to one with an item or a variant in it")),
+            _ => return no(Refused::Constant("a reference to one with an item or a variant in it")),
         }
         Ok(())
     }
@@ -755,7 +755,7 @@ impl<T: Target> Pass<'_, T> {
             Some(BinOp::Le) => Out::LE,
             Some(BinOp::Gt) => Out::GT,
             Some(BinOp::Ge) => Out::GE,
-            None => return Err(Refused::Broken("an operator without a kind")),
+            None => return no(Refused::Broken("an operator without a kind")),
         };
         let left = self.operand(a)?;
         let id = self.row_of(x.ty)?;
@@ -772,7 +772,7 @@ impl<T: Target> Pass<'_, T> {
         let row = *self.s.rows.row(left.row()?);
         let right = self.operand(b)?;
         if row.class == Class::Memory || self.s.rows.row(right.row()?).class == Class::Memory {
-            return Err(Refused::WideNumber);
+            return no(Refused::WideNumber);
         }
         if row.class == Class::Unit {
             let r = self.s.w.number(matches!(op, Out::EQ | Out::LE | Out::GE) as i64);
@@ -791,7 +791,7 @@ impl<T: Target> Pass<'_, T> {
             return Ok(self.s.w.number(n));
         }
         if op == Out::REM && scalar & FLOAT != 0 {
-            return Err(Refused::FloatRemainder);
+            return no(Refused::FloatRemainder);
         }
         if !op.is_checked() {
             return Ok(self.s.w.two(op, ty, left, right));
@@ -821,7 +821,7 @@ impl<T: Target> Pass<'_, T> {
             (Form::Pointer, Form::Pointer, Way::Two(at, length)) => {
                 return Ok(if to.class == Class::Two { Way::Two(at, length) } else { Way::One(at) });
             }
-            (Form::Pointer, Form::Pointer, _) if to.class == Class::Two => return Err(Refused::Cast),
+            (Form::Pointer, Form::Pointer, _) if to.class == Class::Two => return no(Refused::Cast),
             (Form::FnName | Form::Closure, ..) => {
                 let r = self.s.w.raw(Out::FNADDR, 0, self.k.usize_, 0, from.ty.0);
                 return Ok(Way::One(r));
@@ -829,7 +829,7 @@ impl<T: Target> Pass<'_, T> {
             _ => {}
         }
         if from.class != Class::One || to.class != Class::One {
-            return Err(if from.class == Class::Memory || to.class == Class::Memory {
+            return no(if from.class == Class::Memory || to.class == Class::Memory {
                 Refused::WideNumber
             } else {
                 Refused::Cast
@@ -848,12 +848,12 @@ impl<T: Target> Pass<'_, T> {
     fn unsize(&mut self, value: Value, to: RowId) -> Res<Way> {
         let from = value.row()?;
         if self.s.rows.row(from).form != Form::Pointer || self.s.rows.row(to).form != Form::Pointer {
-            return Err(Refused::Unsize);
+            return no(Refused::Unsize);
         }
         let (array, slice) = (self.s.rows.inner(self.t, from)?, self.s.rows.inner(self.t, to)?);
         let is_array = matches!(self.s.rows.row(array).form, Form::Array | Form::OpenArray);
         if !is_array || self.s.rows.row(slice).form != Form::Slice {
-            return Err(Refused::Unsize);
+            return no(Refused::Unsize);
         }
         let at = self.one(value)?;
         let length = self.length_of(array);
@@ -868,7 +868,7 @@ pub(crate) fn chain_of(bits: u32) -> Option<derust_body::code::DropId> {
     bits.checked_sub(1).map(derust_body::code::DropId)
 }
 pub(crate) fn state_of(byte: u8) -> Res<DropState> {
-    DropState::of_byte(byte).ok_or(Refused::Broken("a drop without a state"))
+    Ok(DropState::of_byte(byte).ok_or(Refused::Broken("a drop without a state"))?)
 }
 pub(crate) fn moved(operand: Operand) -> Option<PlaceId> {
     match operand.view() {

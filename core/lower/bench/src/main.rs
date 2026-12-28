@@ -53,7 +53,12 @@ fn lower_all(world: &World, all: &[Read], lowerer: &mut Lowerer, layouts: &mut L
 
 fn run(args: &[String]) {
     let (world, _) = load(Path::new(&args[0]), &args[1]).unwrap_or_else(|why| panic!("{}: {why}", args[1]));
-    std::panic::set_hook(Box::new(|_| {}));
+    let quiet = args[2] != "shape";
+    std::panic::set_hook(Box::new(move |why| {
+        if !quiet {
+            println!("{why}")
+        }
+    }));
     let number = |n: usize| args[n].parse::<usize>().expect("a number");
     match &*args[2] {
         "count" => {
@@ -110,6 +115,13 @@ fn shape(name: &str, world: &World) {
     let mut done = 0;
     for read in &all {
         memory_of(&read.code, &mut |what, size| *bytes.entry(what).or_default() += size);
+        let whole = AssertUnwindSafe(|| lowerer.lower(&mut layouts, wanted(world, read)).map(|_| ()));
+        if catch_unwind(whole).is_err() {
+            *refused.entry("PANIC".into()).or_default() += 1;
+            println!("PANIC in {}", world.w.name(world.bodies[read.body.index()].d));
+            lowerer = Lowerer::default();
+            continue;
+        }
         match lowerer.lower(&mut layouts, wanted(world, read)) {
             Ok(lowered) => {
                 done += 1;
@@ -118,7 +130,7 @@ fn shape(name: &str, world: &World) {
                 }
             }
             Err(why) => {
-                let why = match why {
+                let why = match *why {
                     Refused::Type(_) => "Type".to_string(),
                     why => format!("{why:?}"),
                 };

@@ -3,7 +3,7 @@
 use crate::ir::{self, Op as Out, Ref};
 use crate::lower::{Changed, FLOAT, Pass, Res};
 use crate::rows::{Class, Form, RowId, Tells};
-use crate::target::{Refused, Target};
+use crate::target::{Refused, Target, no};
 use derust_body::code::{Operand, Place as Named, PlaceId, Proj, View};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -40,7 +40,7 @@ pub(crate) struct Value {
 impl Value {
     pub const NONE: Value = Value { way: Way::Nothing, row: None };
     pub fn row(self) -> Res<RowId> {
-        self.row.ok_or(Refused::Broken("a value that is not there"))
+        Ok(self.row.ok_or(Refused::Broken("a value that is not there"))?)
     }
 }
 /// A local of the reader, and where it is, once it has begun.
@@ -82,7 +82,7 @@ impl<T: Target> Pass<'_, T> {
         }
         let row = *self.s.rows.row(id);
         let spot = match row.class {
-            _ if matches!(row.form, Form::Slice | Form::Unsized) => return Err(Refused::Unsized),
+            _ if matches!(row.form, Form::Slice | Form::Unsized) => return no(Refused::Unsized),
             Class::Memory => Spot::At(self.s.w.new_memory(row.ty), 0),
             Class::One | Class::Two if in_memory => Spot::At(self.s.w.new_memory(row.ty), 0),
             Class::One => Spot::Registers(self.s.w.new_local(row.ty, 0)),
@@ -184,19 +184,19 @@ impl<T: Target> Pass<'_, T> {
                 }
             }
             (Form::Pointer, _) => self.read(place).way,
-            _ => return Err(Refused::Broken("a way behind what is no pointer")),
+            _ => return no(Refused::Broken("a way behind what is no pointer")),
         };
         let spot = match way {
             Way::One(at) => Spot::At(at, 0),
             Way::Two(at, length) => Spot::Long(at, length),
-            _ => return Err(Refused::Broken("a pointer without a value")),
+            _ => return no(Refused::Broken("a pointer without a value")),
         };
         Ok(Place { spot, row })
     }
     pub fn field(&mut self, place: Place, variant: u32, n: u32) -> Res<Place> {
         let of = *self.s.rows.row(place.row);
         if of.packed {
-            return Err(Refused::Packed);
+            return no(Refused::Packed);
         }
         let part = self.s.rows.field(self.t, place.row, variant, n)?;
         let (class, form) = {
@@ -217,9 +217,9 @@ impl<T: Target> Pass<'_, T> {
                     Spot::At(at, part.offset)
                 }
             }
-            Spot::Long(..) => return Err(Refused::Unsized),
+            Spot::Long(..) => return no(Refused::Unsized),
             Spot::Nothing => Spot::Nothing,
-            Spot::Registers(_) => return Err(Refused::Broken("a field of what is in a register")),
+            Spot::Registers(_) => return no(Refused::Broken("a field of what is in a register")),
         };
         Ok(Place { spot, row: part.row })
     }
@@ -229,7 +229,7 @@ impl<T: Target> Pass<'_, T> {
             Spot::At(at, offset) => (at, offset),
             Spot::Long(at, _) => (at, 0),
             Spot::Nothing => return Ok(Place { spot: Spot::Nothing, row }),
-            Spot::Registers(_) => return Err(Refused::Broken("an element of what is in a register")),
+            Spot::Registers(_) => return no(Refused::Broken("an element of what is in a register")),
         };
         let of = self.s.rows.row(row).ty;
         let at = self.s.w.two(Out::ELEM, of, at, index);
@@ -240,7 +240,7 @@ impl<T: Target> Pass<'_, T> {
             Spot::Long(_, length) => Ok(length),
             _ => match self.s.rows.row(place.row).form {
                 Form::Array | Form::OpenArray => Ok(self.length_of(place.row)),
-                _ => Err(Refused::Broken("the length of what has none")),
+                _ => no(Refused::Broken("the length of what has none")),
             },
         }
     }
@@ -311,9 +311,9 @@ impl<T: Target> Pass<'_, T> {
         match value.way {
             Way::One(r) => Ok(r),
             Way::Nothing => Ok(self.s.w.number(0)),
-            Way::Variant(_) => Err(Refused::Broken("the number of a variant as a value")),
-            Way::Two(..) => Err(Refused::Broken("a pointer of two words as a number")),
-            Way::Memory(..) => Err(Refused::WideNumber),
+            Way::Variant(_) => no(Refused::Broken("the number of a variant as a value")),
+            Way::Two(..) => no(Refused::Broken("a pointer of two words as a number")),
+            Way::Memory(..) => no(Refused::WideNumber),
         }
     }
     /// The same value, but one that stays as it is if the variable changes that it was read from. `always`: also where
@@ -358,7 +358,7 @@ impl<T: Target> Pass<'_, T> {
             }
             (Spot::At(at, offset), Way::Memory(from, before)) => {
                 if class != Class::Memory {
-                    return Err(Refused::Broken("a scalar in memory"));
+                    return no(Refused::Broken("a scalar in memory"));
                 }
                 self.s.w.copy(ty, at, offset, from, before);
             }
@@ -367,7 +367,7 @@ impl<T: Target> Pass<'_, T> {
                 self.set(n, a);
                 self.set(n + 1, b);
             }
-            _ => return Err(Refused::Broken("a value that does not fit its place")),
+            _ => return no(Refused::Broken("a value that does not fit its place")),
         }
         Ok(())
     }
@@ -389,7 +389,7 @@ impl<T: Target> Pass<'_, T> {
         let place = self.place(PlaceId(x.a))?;
         let row = *self.s.rows.row(place.row);
         if row.form != Form::Enum {
-            return Err(Refused::Broken("a variant of what is no enum"));
+            return no(Refused::Broken("a variant of what is no enum"));
         }
         let r = match (place.spot, row.class) {
             (Spot::Nothing, _) | (_, Class::Unit) => self.s.w.number(0),
@@ -408,7 +408,7 @@ impl<T: Target> Pass<'_, T> {
                 }
             }
             (Spot::At(at, offset), _) => self.s.w.address(at, offset),
-            _ => return Err(Refused::Broken("a variant of what is in no memory")),
+            _ => return no(Refused::Broken("a variant of what is in no memory")),
         };
         self.s.values[self.inst as usize] = Value { way: Way::Variant(r), row: Some(place.row) };
         Ok(())

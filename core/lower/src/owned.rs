@@ -7,7 +7,7 @@ use crate::ir::{self, NONE, Node, Op as Out, Path, Ref, left};
 use crate::lower::{Pass, Res, moved, state_of};
 use crate::places::{Spot, Way};
 use crate::rows::{Form, RowId};
-use crate::target::{Refused, Target};
+use crate::target::{Refused, Target, no};
 use derust_body::code::{By, DropId, DropState, Inst, Op, Operand, PlaceId, Proj};
 
 /// `Path::field` of a root: it is there from the start.
@@ -248,7 +248,7 @@ impl<T: Target> Pass<'_, T> {
                         DropState::Full => Is::There,
                         DropState::Empty => Is::Gone,
                         DropState::Flag => Is::Asked,
-                        DropState::Parts => return Err(Refused::Broken("parts of a part")),
+                        DropState::Parts => return no(Refused::Broken("parts of a part")),
                     };
                     told.extend(self.paths_of(part.place, false)?.into_iter().map(|path| (path, is)));
                 }
@@ -256,7 +256,7 @@ impl<T: Target> Pass<'_, T> {
             }
         };
         let Some(path) = self.paths_of(place, false)?.first().copied() else {
-            return Err(Refused::Broken("a flag for what is behind a reference"));
+            return no(Refused::Broken("a flag for what is behind a reference"));
         };
         let mut list = vec![];
         self.walk(path, is, &told, &mut list);
@@ -305,7 +305,7 @@ impl<T: Target> Pass<'_, T> {
         match place.spot {
             Spot::At(at, offset) => self.s.w.drop_at(row.ty, at, offset, x, b),
             Spot::Nothing => {}
-            _ => return Err(Refused::Broken("a drop of what is in no memory")),
+            _ => return no(Refused::Broken("a drop of what is in no memory")),
         }
         self.is_moved(id)
     }
@@ -353,7 +353,7 @@ impl<T: Target> Pass<'_, T> {
         }
         while chain != to {
             let Some(id) = chain else {
-                return Err(Refused::Broken("a chain that does not get there"));
+                return no(Refused::Broken("a chain that does not get there"));
             };
             let node = self.fun.drops[id.index()];
             chain = node.next;

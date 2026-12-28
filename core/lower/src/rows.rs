@@ -1,7 +1,7 @@
 //! What is known of types, a row for each. Terms of the solver lead there by their number, without hashing.
 
 use crate::ir::Ty;
-use crate::target::{Callee, Refused, Target};
+use crate::target::{Callee, Refused, Target, no};
 use derust_body::items::FnId;
 use derust_body::types::Ty as Term;
 use rustc_hash::FxHashMap;
@@ -155,24 +155,24 @@ impl Rows {
     }
     /// The row of a term that is a type.
     #[inline]
-    pub fn of(&mut self, target: &mut impl Target, term: Term) -> Result<RowId, Refused> {
+    pub fn of(&mut self, target: &mut impl Target, term: Term) -> Result<RowId, Box<Refused>> {
         match self.by_term[self.now].get(term.0 as usize) {
             Some(row) if row.0 < RowId::LIFETIME.0 => Ok(*row),
-            _ => self.find(target, term)?.ok_or(Refused::Broken("a lifetime for a type")),
+            _ => Ok(self.find(target, term)?.ok_or(Refused::Broken("a lifetime for a type"))?),
         }
     }
     /// `None`: it is a lifetime.
     #[inline]
-    pub fn of_argument(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Refused> {
+    pub fn of_argument(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Box<Refused>> {
         match self.by_term[self.now].get(term.0 as usize) {
             Some(row) if row.0 < RowId::LIFETIME.0 => Ok(Some(*row)),
             _ => self.find(target, term),
         }
     }
     #[cold]
-    fn find(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Refused> {
+    fn find(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Box<Refused>> {
         if term.is_local() {
-            return Err(Refused::Broken("a type that is open"));
+            return no(Refused::Broken("a type that is open"));
         }
         let at = term.0 as usize;
         let table = &mut self.by_term[self.now];
@@ -190,7 +190,7 @@ impl Rows {
         self.by_term[self.now][at] = row;
         Ok(ty.map(|_| row))
     }
-    pub fn of_ty(&mut self, target: &mut impl Target, ty: Ty) -> Result<RowId, Refused> {
+    pub fn of_ty(&mut self, target: &mut impl Target, ty: Ty) -> Result<RowId, Box<Refused>> {
         if let Some(row) = self.by_ty.get(&ty) {
             return Ok(*row);
         }
@@ -202,7 +202,7 @@ impl Rows {
     }
     /// What a pointer, box, array or slice leads to.
     #[inline]
-    pub fn inner(&mut self, target: &mut impl Target, id: RowId) -> Result<RowId, Refused> {
+    pub fn inner(&mut self, target: &mut impl Target, id: RowId) -> Result<RowId, Box<Refused>> {
         let kept = &self.rows[id.0 as usize];
         if kept.inner != RowId::NOT_YET {
             return Ok(kept.inner);
@@ -213,7 +213,7 @@ impl Rows {
         Ok(inner)
     }
     #[inline]
-    pub fn field(&mut self, target: &mut impl Target, id: RowId, variant: u32, n: u32) -> Result<Part, Refused> {
+    pub fn field(&mut self, target: &mut impl Target, id: RowId, variant: u32, n: u32) -> Result<Part, Box<Refused>> {
         let kept = &self.rows[id.0 as usize];
         let first = match kept.fields.get(variant as usize) {
             Some(first) if *first != u32::MAX => *first,
@@ -230,7 +230,7 @@ impl Rows {
         Ok(Part { row, number, offset })
     }
     #[cold]
-    fn find_fields(&mut self, target: &mut impl Target, id: RowId, variant: u32) -> Result<u32, Refused> {
+    fn find_fields(&mut self, target: &mut impl Target, id: RowId, variant: u32) -> Result<u32, Box<Refused>> {
         let list = target.fields(self.row(id).ty, variant)?;
         let first = self.fields.len() as u32;
         self.fields.extend(list.into_iter().map(|field| KeptField {
@@ -247,15 +247,15 @@ impl Rows {
         Ok(first)
     }
     #[inline]
-    pub fn variant(&mut self, target: &mut impl Target, id: RowId, n: u32) -> Result<Variant, Refused> {
+    pub fn variant(&mut self, target: &mut impl Target, id: RowId, n: u32) -> Result<Variant, Box<Refused>> {
         let kept = &mut self.rows[id.0 as usize];
         if kept.variants.is_empty() {
             kept.variants = target.variants(kept.row.ty)?;
         }
-        kept.variants.get(n as usize).copied().ok_or(Refused::Broken("a variant that is not there"))
+        Ok(kept.variants.get(n as usize).copied().ok_or(Refused::Broken("a variant that is not there"))?)
     }
     #[inline]
-    pub fn callee(&mut self, target: &mut impl Target, id: FnId) -> Result<Callee, Refused> {
+    pub fn callee(&mut self, target: &mut impl Target, id: FnId) -> Result<Callee, Box<Refused>> {
         if let Some(Some(callee)) = self.callees.get(id.index()) {
             return Ok(*callee);
         }

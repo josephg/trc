@@ -32,7 +32,7 @@ struct Layout {
     size: u32,
     align: u32,
 }
-type Res<X> = Result<X, Refused>;
+type Res<X> = Result<X, Box<Refused>>;
 
 fn ty(term: T) -> Ty {
     Ty(term.0)
@@ -366,7 +366,7 @@ impl Target for Layouts<'_> {
     }
     fn variants(&mut self, of: Ty) -> Res<Vec<Variant>> {
         let t = term(of);
-        let K::Adt(d) = self.k(t) else { return Err(Refused::Broken("variants of what has none")) };
+        let K::Adt(d) = self.k(t) else { return Err(Refused::Broken("variants of what has none").into()) };
         let count = self.w.adt(AdtId(d.0)).variants.len() as u32;
         let niche = count == 2 && self.has_niche(t);
         let end = self.layout(t).map_or(0, |laid| laid.size.saturating_sub(laid.align));
@@ -404,7 +404,7 @@ impl Target for Layouts<'_> {
         }
     }
     fn fn_named(&mut self, of: Ty) -> Res<(Callee, Vec<Ty>)> {
-        let K::FnDef(d) = self.k(term(of)) else { return Err(Refused::Broken("a fn's name")) };
+        let K::FnDef(d) = self.k(term(of)) else { return Err(Refused::Broken("a fn's name").into()) };
         let callee = self.callee(FnId(d.0))?;
         let mut args = vec![];
         for kid in self.kids(term(of)) {
@@ -431,7 +431,7 @@ impl Target for Layouts<'_> {
         Ok(match w.symbols.literal(text) {
             Literal::Str(s) => (self.new_object(s.as_bytes()), Some(s.len() as u32)),
             Literal::ByteStr(s) => (self.new_object(s), None),
-            _ => return Err(Refused::Constant("a text of another kind")),
+            _ => return Err(Refused::Constant("a text of another kind").into()),
         })
     }
     fn object(&mut self, _: Ty, bytes: Vec<u8>, _: Vec<(u32, u32)>) -> u32 {
@@ -452,7 +452,7 @@ impl Target for Layouts<'_> {
         let w = self.w;
         let bytes = match w.symbols.literal(text) {
             Literal::Str(s) => s.as_bytes(),
-            _ => return Err(Refused::Constant("a format that is no text")),
+            _ => return Err(Refused::Constant("a format that is no text").into()),
         };
         let object = self.new_object(bytes);
         if args.is_empty() {

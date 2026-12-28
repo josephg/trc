@@ -4,7 +4,7 @@ use crate::ir::{self, Op as Out, Ref, Ty, goes, told};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId};
-use crate::target::{CallBy, FormatArg, Refused, Target};
+use crate::target::{CallBy, FormatArg, Refused, Target, no};
 use derust_body::code::{Callee, Inst, Operand, View};
 use derust_body::types::Tys;
 
@@ -97,7 +97,7 @@ impl<T: Target> Pass<'_, T> {
                 let ty = if row.passing == Passing::ByAddress { Ty::NONE } else { row.ty };
                 self.s.args.push((at, ty));
             }
-            Way::Variant(_) => return Err(Refused::Broken("a variant as an argument")),
+            Way::Variant(_) => return no(Refused::Broken("a variant as an argument")),
         }
         Ok(())
     }
@@ -187,7 +187,7 @@ impl<T: Target> Pass<'_, T> {
             id = self.s.rows.inner(self.t, id)?;
             let spot = match way {
                 Way::One(at) => Spot::At(at, 0),
-                _ => return Err(Refused::Callee("a call of an object")),
+                _ => return no(Refused::Callee("a call of an object")),
             };
             place = Place { spot, row: id };
             if self.s.rows.row(id).form == Form::Pointer {
@@ -257,7 +257,7 @@ impl<T: Target> Pass<'_, T> {
                 self.pinned = false;
                 Ok(())
             }
-            _ => Err(Refused::Callee("a call of what is no fn")),
+            _ => no(Refused::Callee("a call of what is no fn")),
         }
     }
 
@@ -295,7 +295,7 @@ impl<T: Target> Pass<'_, T> {
                 for (n, arg) in args.iter().enumerate() {
                     let offset = 16 * n as u32;
                     let FormatArg::Show { arg, by } = *arg else {
-                        return Err(Refused::Callee("a width among the arguments of a text"));
+                        return no(Refused::Callee("a width among the arguments of a text"));
                     };
                     let value = self.one(parts[arg as usize])?;
                     self.s.w.store(word, array, offset, value);
