@@ -1016,6 +1016,22 @@ struct Skim<'g, const DEEP: bool> {
     /// What is not Rust in the blocks so far, if one goes on behind it.
     broken: Option<Vec<syntax::Broken>>,
 }
+/// The expressions from `q` to `e`, which commas separate: the arguments of a macro of the library.
+pub fn arguments(g: &G, mut q: u32, e: u32) -> Vec<std::ops::Range<u32>> {
+    let mut found = vec![];
+    while q < e {
+        if g.tok(q) == k::COMMA {
+            fail(q, "expected expression, found `,`");
+        }
+        let to = skim(g).frag(fr::EXPR, q);
+        if to < e && g.tok(to) != k::COMMA {
+            fail(to, "expected token: `,`");
+        }
+        found.push(q..to);
+        q = to + 1;
+    }
+    found
+}
 fn skim(g: &G) -> Skim<'_, false> {
     Skim {
         g,
@@ -5399,14 +5415,9 @@ impl X<'_> {
             Native::Concat => {
                 self.depth += 1;
                 let mut b = vec![];
-                let mut q = s;
-                while q < e {
-                    q = self.piece(q, true, &mut b);
-                    if q < e {
-                        if g.tok(q) != k::COMMA {
-                            fail(q, "expected `,`");
-                        }
-                        q += 1;
+                for x in arguments(g, s, e) {
+                    if self.piece(x.start, true, &mut b) != x.end {
+                        fail(x.start, "expected a literal");
                     }
                 }
                 self.depth -= 1;
@@ -5488,6 +5499,9 @@ impl X<'_> {
             }
             Native::Env | Native::OptionEnv => {
                 let opt = matches!(n, Native::OptionEnv);
+                if !opt && !(1..3).contains(&arguments(g, s, e).len()) {
+                    fail(call, "`env!()` takes 1 or 2 arguments");
+                }
                 let mut b = vec![];
                 let mut q = self.piece(s, false, &mut b);
                 let v = String::from_utf8_lossy(&b).into_owned();
@@ -5932,10 +5946,7 @@ impl X<'_> {
             }
             return e + 1;
         }
-        if t.kind() == k::MACID
-            || matches!(t.kind(), k::IDENT | k::PATH) && g.tok(q + 1).kind() != k::COMMA
-            || t.kind() == k::KW && at_mac(g, q)
-        {
+        if t.kind() == k::MACID || matches!(t.kind(), k::IDENT | k::PATH | k::KW) && at_mac(g, q) {
             let (s, e, after) = self.call(q);
             self.depth += 1;
             if self.piece(s, any, out) != e {

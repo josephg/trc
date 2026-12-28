@@ -127,6 +127,7 @@ impl Fx<'_> {
                 nw: 0,
                 rlx: false,
                 sized: false,
+                has_size: false,
                 stands: if ali { self.stands.into() } else { StandsBits::RESULT },
                 alias: Maybe::NONE,
             });
@@ -162,6 +163,7 @@ impl Fx<'_> {
         }
         if let Some(it) = it {
             let x = g.atys.at(it);
+            x.has_size = !relaxed || g.asks_size(me, &l);
             (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
             if at & ALI == 0 {
                 if let Some(t) = g.fns[self.chain.0].of_trait() {
@@ -214,6 +216,7 @@ impl Fx<'_> {
             nw: 0,
             rlx: false,
             sized: false,
+            has_size: false,
             stands: StandsBits::RESULT,
             alias: Maybe::NONE,
         });
@@ -923,6 +926,13 @@ impl Fx<'_> {
             }
             let mut t = self.norm(v, true);
             self.own_type(it, t);
+            if self.g.atys[it].has_size {
+                let tk = self.g.atys[it].tok;
+                if self.lacking(t) {
+                    self.no_size(t, tk);
+                }
+                self.check_value(t, tk);
+            }
             if a != Ty::NONE {
                 let a = self.norm(a, true);
                 if t.is_local() {
@@ -1243,6 +1253,7 @@ pub fn link(g: &G, fx: &mut Fx) {
             nw: 0,
             rlx: false,
             sized: false,
+            has_size: false,
             stands: Stands::Defines(it).into(),
             alias: Maybe::NONE,
         });
@@ -1472,6 +1483,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 nw: 0,
                 rlx: false,
                 sized: false,
+                has_size: false,
                 stands: StandsBits::DEFINES_NONE,
                 alias: Maybe::NONE,
             }))

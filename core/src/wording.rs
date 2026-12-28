@@ -489,6 +489,7 @@ pub fn with_found(g: &G, msg: &str, q: u32) -> String {
     let complete = !msg.starts_with("expected ")
         || msg.contains(", found")
         || msg.starts_with("expected a closure")
+        || msg.starts_with("expected token: ")
         || msg.contains(" to ") && msg.contains(", but it ")
         || !["expression", "identifier", "type", "pattern", "item"].contains(&&msg[9..])
             && !msg.ends_with('`')
