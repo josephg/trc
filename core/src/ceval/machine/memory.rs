@@ -436,3 +436,44 @@ impl Machine<'_> {
 fn to_object(r: &(u32, u32, u32)) -> Pointer {
     Pointer { at: r.2 as i64, ..Pointer::start_of(Target::object(r.1)) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WORD: usize = 8;
+
+    fn block_with(p: Pointer, at: usize) -> Block {
+        let mut block = Block::new(24, 8);
+        block.add_pointer(at, p);
+        block
+    }
+    #[test]
+    fn a_pointer_whose_bytes_are_copied_is_whole_again() {
+        let p = Pointer { at: 5, ..Pointer::start_of(Target::object(3)) };
+        let mut block = Block::new(24, 8);
+        for i in (0..WORD).rev() {
+            assert!(block.pointer_at(8).is_none());
+            block.put_piece(8 + i, 1, p, i as u8, WORD);
+        }
+        assert!(block.pointer_at(8).is_some_and(|q| q.is_same(p)) && !block.has_pieces());
+        assert!(block.pointer_at(9).is_none() && !block.unset[8..16].contains(&true));
+    }
+    #[test]
+    fn what_is_written_into_a_pointer_leaves_pieces_of_it() {
+        let p = Pointer::start_of(Target::own(0));
+        let mut block = block_with(p, 8);
+        assert!(block.pointers_in(0, 8, WORD).is_empty() && block.pointers_in(16, 8, WORD).is_empty());
+        assert_eq!(block.pointers_in(15, 1, WORD), 0..1);
+        block.split(10, 2, WORD);
+        assert!(block.pointer_at(8).is_none() && block.piece(10, WORD).is_none());
+        assert!(block.piece(12, WORD).is_some_and(|(q, number)| q.is_same(p) && number == 4));
+        assert_eq!(block.pieces_in(8, 8).len(), 6);
+    }
+    #[test]
+    fn targets_are_packed_and_read_again() {
+        assert_eq!(Target::own(0).get(), Leads::Own(0));
+        assert_eq!(Target::object(0).get(), Leads::Object(0));
+        assert!(Target::own(7).rank() < Target::object(0).rank());
+    }
+}
