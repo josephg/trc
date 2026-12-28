@@ -16,6 +16,8 @@ os.environ.setdefault("DERUST_STRICT", "1")  # a crash that is caught is a crash
 CASES = [
     # Each crate has its own copy of an impl for an opaque type, and saw that of another: "multiple impls satisfy".
     (samebytes.case_of_crates, ("tests/crates/55_opaque_impls.rs", ["-g"], True)),
+    # The help below this error listed the copies, too.
+    (samebytes.case_of_crates, ("tests/crates_err/101_opaque_impl_is_not_for_what_is_behind.rs", ["-g"], True)),
 ]
 if sys.platform == "linux":
     # A static that the assembly of a crate defines was in a program that does not use it, if that crate had been read by then.

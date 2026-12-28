@@ -285,6 +285,10 @@ impl G {
     pub fn crate_of_token(&self, q: u32) -> u16 {
         crate_of_piece(q)
     }
+    /// All impls that this crate sees, as things are now, also those that are in no list.
+    pub fn all_impls(&self) -> impl Iterator<Item = TImplId> + Clone + '_ {
+        self.all(&self.timpls).filter(|i| self.sees_impl(*i))
+    }
     /// All impls of trait `tr`, by number.
     pub fn impls_of(&self, tr: TraitId) -> Vec<TImplId> {
         let own = self.own_timpls().filter(|i| self.timpls[*i].tr == tr);
@@ -303,6 +307,7 @@ impl G {
             }
         }
         l.extend(own);
+        l.retain(|i| self.sees_impl(*i));
         l
     }
 }

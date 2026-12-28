@@ -219,7 +219,7 @@ impl G {
     /// there are several or it says no.
     fn failing_bound(&self, tr: Asks, args: Ty, env: &[Bound]) -> Option<Option<Bound>> {
         let mut found = None;
-        for i in self.all(&self.timpls) {
+        for i in self.all_impls() {
             let im = &self.timpls[i];
             if im.tr != tr.expect_trait() || im.part {
                 continue;
