@@ -33,8 +33,7 @@ pub mod odd {
     pub const SUFFIX: u32 = tok(k::ODD, 4);
     /// A value that fits everywhere, in the place of a wrong part, see recover.rs.
     pub const ANYTHING: u32 = tok(k::ODD, 5);
-    /// `<-` and `...`, which are two tokens in the text: what `G::glued` tells the macros. The parser has no use for
-    /// them.
+    /// What `<-` and `...` are for macros, see `G::glued`.
     pub const LEFT_ARROW: u32 = tok(k::ODD, (1 << 26) - 1);
     pub const DOT3: u32 = tok(k::ODD, (1 << 26) - 2);
     /// The first of `n` tokens that stand for a type or bound of which nothing is known, see lenient.rs.
@@ -49,6 +48,15 @@ pub mod odd {
             0
         }
     }
+}
+
+/// The second halves of `<-` and `...`. These are single tokens for macros, but a type may have `<-1>`: so the lexer
+/// gives two tokens, of which the second one says whose half it is. It has the kind of a `-` and a `.` and stays what
+/// it is wherever it is copied.
+pub mod half {
+    use super::{k, tok};
+    pub const MINUS: u32 = tok(k::MINUS, 1);
+    pub const DOT: u32 = tok(k::DOT, 1);
 }
 
 macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel_case_types,
@@ -1363,9 +1371,8 @@ fn lex1<const POS: bool, const AT: bool>(
                         tail = st + 3;
                         seek!(st + 3);
                     } else if e == b'.' && c == b'.' {
-                        // `...`, see `G::glued`: what comes behind it does not begin with its last `.`.
                         push!(k::DOT2, st);
-                        push!(k::DOT, st + 2);
+                        push!(half::DOT, st + 2);
                         tail = st + 3;
                         seek!(st + 3);
                     } else {
@@ -1374,9 +1381,8 @@ fn lex1<const POS: bool, const AT: bool>(
                 } else if d == b'>' && (c == b'-' || c == b'=') {
                     two!(if c == b'-' { k::ARROW } else { k::FATARROW })
                 } else if c == b'<' && d == b'-' {
-                    // `<-`, the same: in `<->` there is no `->`.
                     push!(k::LT, st);
-                    push!(k::MINUS, st + 1);
+                    push!(half::MINUS, st + 1);
                     tail = st + 2;
                     seek!(st + 2);
                 } else {

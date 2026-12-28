@@ -611,7 +611,7 @@ pub fn force_inline(g: &G, p: u32, end: u32) {
         return;
     };
     let close = list + g.tok(list).payload();
-    let variadic = g.tok(close - 1) == k::DOT && g.tok(close - 2) == k::DOT2;
+    let variadic = g.tok(close - 1) == crate::lex::half::DOT && g.tok(close - 2) == k::DOT2;
     for (no, why) in
         [(has("rustc_no_mir_inline"), "#[rustc_no_mir_inline]"), (variadic, "C variadic"), (has("cold"), "cold")]
     {
