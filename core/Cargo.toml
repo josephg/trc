@@ -13,6 +13,8 @@ derust-plan = { path = "plan" }
 # The new reader of bodies and its solver, see src/door.rs.
 derust-body = { path = "body" }
 derust-traits = { path = "traits" }
+# Its instructions, see src/lowering.rs.
+derust-lower = { path = "lower" }
 rustc-hash = "2"
 # Short lists without an allocation, and without a line of `unsafe`: `util::Few`.
 tinyvec = { version = "=1.13.3", default-features = false, features = ["alloc"] }

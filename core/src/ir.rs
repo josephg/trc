@@ -100,6 +100,15 @@ impl Mode {
     /// For a `DROP` before `elab`.
     pub const OF_CALLEE: Mode = Mode(DF_ONCE);
     pub const UNALIGNED: Mode = Mode(DF_PACK);
+    /// As `core/lower` has it.
+    #[inline(always)]
+    pub const fn of_bits(bits: u16) -> Mode {
+        Mode(bits)
+    }
+    #[inline(always)]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
     /// For a `STORE` or `SETVAR` at so many bytes behind its address: whoever makes one adds what is more to that.
     #[inline(always)]
     #[track_caller]
@@ -414,6 +423,13 @@ impl Starts {
     pub const UNASKED: Starts = Starts(0);
     pub const OFF: Starts = Starts(1);
     pub const ON: Starts = Starts(2);
+    /// As `core/lower` has it.
+    pub const fn of_bits(bits: u8) -> Starts {
+        Starts(bits)
+    }
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
 }
 crate::plain_keys! {
     Starts: u8;
@@ -1905,3 +1921,63 @@ mod tests {
         assert_eq!((k.sret, k.stop, k.late), (5, 2, true));
     }
 }
+
+/// `core/lower` writes these instructions, and has their form a second time, as it can't use the compiler.
+const _: () = {
+    use crate::places::pn;
+    use derust_lower::ir::{self as other, goes, left, local, param, told, Node as OtherNode};
+    let halves = [
+        (goes::LOCAL, says::LOCAL),
+        (goes::BRANCH, says::BRANCH),
+        (goes::MOST, says::MOST),
+        (goes::ARG, says::ARG),
+        (goes::NEAR, says::NEAR),
+        (left::OF_CALLEE, DF_ONCE),
+        (left::IF_FLAG, DF_FLAG),
+        (left::PARTS, DF_OPEN),
+    ];
+    let bytes = [
+        (local::MEMORY, MEM),
+        (local::DROP_FLAG, DFLAG),
+        (local::OWNED, OWNED),
+        (local::OFF, Starts::OFF.bits()),
+        (local::ON, Starts::ON.bits()),
+    ];
+    let words = [
+        (left::DEAD, ST_DEAD),
+        (left::LIVE, ST_LIVE),
+        (local::TO_THE_END, TO_THE_END),
+        (other::RESULT_AT_ADDRESS, GRET),
+        (other::GENERIC, GENF),
+        (param::LOW, PM_LO << 30),
+        (param::HIGH, PM_HI << 30),
+        (param::BY_INSTANCE, PM_PTR << 30),
+        (OtherNode::FROM, N_FROM),
+        (OtherNode::TO, N_TO),
+        (told::OPERATOR, pn::OP),
+        (told::ADD, pn::ADD),
+        (told::SUB, pn::SUB),
+        (told::MULTIPLY, pn::MUL),
+        (told::NEGATE, pn::NEG),
+        (told::SHIFT_LEFT, pn::SHL),
+        (told::SHIFT_RIGHT, pn::SHR),
+        (told::DIVIDE_BY_ZERO, pn::DIV + pn::ZERO),
+        (told::REMAINDER_BY_ZERO, pn::REM + pn::ZERO),
+        (told::INDEX, pn::INDEX),
+        (told::CALL, pn::CALL),
+        (told::MAYBE_CALL, pn::MAY),
+        (other::Kind::Result as u32, TMP),
+        (other::Kind::Local as u32, LOC),
+        (other::Kind::Small as u32, IMM),
+        (other::Kind::Big as u32, BIG),
+        (other::Kind::Address as u32, ADDR),
+        (other::Kind::Object as u32, OBJ),
+    ];
+    let mut n = 0;
+    while n < words.len() {
+        assert!(words[n].0 == words[n].1);
+        assert!(n >= halves.len() || halves[n].0 == halves[n].1);
+        assert!(n >= bytes.len() || bytes[n].0 == bytes[n].1);
+        n += 1;
+    }
+};

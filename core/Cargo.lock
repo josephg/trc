@@ -7,6 +7,7 @@ name = "derust"
 version = "0.1.0"
 dependencies = [
  "derust-body",
+ "derust-lower",
  "derust-plan",
  "derust-traits",
  "rustc-hash",
@@ -43,6 +44,15 @@ name = "derust-facts-trial"
 version = "0.1.0"
 dependencies = [
  "derust-facts",
+]
+
+[[package]]
+name = "derust-lower"
+version = "0.1.0"
+dependencies = [
+ "derust-body",
+ "derust-traits",
+ "rustc-hash",
 ]
 
 [[package]]
