@@ -1,11 +1,14 @@
-//! Checks the bodies of one crate and compares them with rustc, or measures the time.
+//! Checks the bodies of one crate and compares them with rustc.
 //!
-//!     joined DIR CRATE check [--show N] [--only TEXT]
-//!     joined DIR CRATE spoil              one fact of rustc's changed in each body: all must be found wrong
-//!     joined DIR CRATE code               for each body a number made of all its instructions, with types by what they
+//!     derust-body-lab DIR CRATE check [--show N] [--only TEXT]
+//!     derust-body-lab DIR CRATE spoil              one fact of rustc's changed in each body: all must be found wrong
+//!     derust-body-lab DIR CRATE code               for each body a number made of all its instructions, with types by
+//!     what they
 //!     are: the same for two builds that write the same
-//!     joined DIR CRATE count ROUNDS       all bodies so many times, for `perf stat`
+//!     derust-body-lab DIR CRATE count ROUNDS       all bodies so many times, for `perf stat`
+//!     derust-body-lab DIR CRATE read LEAST FILE..       reads forms of Rust, for their syntax alone: see `forms.rs`
 mod compare;
+mod forms;
 mod load;
 mod world;
 
@@ -41,6 +44,10 @@ fn run(args: &[String]) {
         Ok(both) => both,
         Err(why) => return eprintln!("{}: {why}", args[1]),
     };
+    if args[2] == "read" {
+        let least = args[3].parse().expect("the least number of forms");
+        std::process::exit(i32::from(!forms::read(world, least, &args[4..])));
+    }
     let mut facts = 0;
     for (n, body) in said.iter_mut().enumerate() {
         facts += body.exprs.len() + body.binds.len() + body.calls.len() + body.closures.len();

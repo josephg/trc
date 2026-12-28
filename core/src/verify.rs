@@ -792,9 +792,25 @@ impl Check<'_> {
                 continue;
             };
             let is_outside = |l: u32| !(b.loops[l as usize].start..b.loops[l as usize].end).contains(&(p as u32));
-            let enters = |l: u32| is_outside(l) && !self.is_start(l, to);
-            if self.flow.of[p].is_some() && self.nest.around(to as usize).any(enters) {
-                wrong.push_unless(Habit::GoesOnInLoops, b.stops, (Rule::Loops, format!("%{p}: jumps into a loop")));
+            if self.flow.of[p].is_none() {
+                continue;
+            }
+            // One gets into a loop only by falling in: the optimiser takes each jump to where it starts for one from
+            // within. Who jumps there from elsewhere needs a label of its own before the loop. Coroutines for wasm do
+            // jump there, and once they are inlined nothing tells them from other code: so with words of 4 bytes only
+            // jumps into the middle are told.
+            if let Some(l) = self.nest.around(to as usize).find(|l| is_outside(*l)) {
+                let at_start = self.nest.around(to as usize).all(|l| !is_outside(l) || self.is_start(l, to));
+                if at_start && self.types.word() == 4 {
+                    continue;
+                }
+                let to = if self.is_start(l, to) {
+                    "to the start of"
+                } else {
+                    "into"
+                };
+                let what = format!("%{p}: jumps {to} a loop from outside");
+                wrong.push_unless(Habit::GoesOnInLoops, b.stops, (Rule::Loops, what));
             }
         }
     }
@@ -1105,6 +1121,14 @@ mod tests {
             (!found.contains(&rule)).then_some((rule, found))
         });
         assert_eq!(missed.collect::<Vec<_>>(), [], "rules that are broken, and what was found instead");
+    }
+    #[test]
+    fn a_loop_is_not_jumped_to_from_outside() {
+        let mut b = sound();
+        // Before the loop there is a jump to its label, which otherwise only the end of the loop jumps to.
+        b.insts[START] = Inst::new(op::JMP, t::UNIT, HEAD, 0);
+        b.labels[HEAD as usize].refs += 1;
+        assert_eq!(broken(&b, Step::Finished), [Rule::Loops]);
     }
     #[test]
     fn a_kind_that_is_early_is_none_before_its_step() {

@@ -228,7 +228,7 @@ pub fn lex(text: &str, base: u32, symbols: &mut Symbols, out: &mut Vec<Tok>) -> 
                     Kind::Char
                 }
                 None => {
-                    i += 1;
+                    i += if text[i..].starts_with("'r#") { 3 } else { 1 };
                     while i < bytes.len() && word(bytes[i]) {
                         i += 1
                     }

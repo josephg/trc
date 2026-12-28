@@ -1,0 +1,867 @@
+Hand-written cases. `lab cases` runs each as it stands, and again with every build cancelled after 0, 1, 2 .. facts.
+
+# an item keeps its number when lines come before it
+@write src/lib.rs
+pub fn a() { b(); }
+fn b() {}
+@build
+@write src/lib.rs
+// more
+
+fn new() {}
+pub fn a() { b(); }
+fn b() {}
+@build
+@expect item main::fn b at src/lib.rs:5
+@undo
+
+# line! follows its line, through a macro too
+@write src/lib.rs
+macro_rules! here { () => { line!() } }
+pub fn a() { line!(); }
+pub fn b() { here!(); }
+@build
+@write src/lib.rs
+
+macro_rules! here { () => { line!() } }
+pub fn a() { line!(); }
+pub fn b() { here!(); }
+@build
+@undo
+
+# a new name hides what a glob gave
+@write src/lib.rs
+mod x { pub fn f() {} pub struct S; }
+use x::*;
+pub fn a() { f(); }
+@build
+@expect code main::fn a<> 
+@expect calls main::mod x::fn f<>
+@write src/lib.rs
+mod x { pub fn f() {} pub struct S; }
+use x::*;
+pub fn a() { f(); }
+fn f() {}
+@build
+@expect calls main::fn f<>
+@absent calls main::mod x::fn f<>
+@undo
+
+# what was missed appears, and goes again
+@write src/lib.rs
+pub fn a() { x::f(); }
+mod x {}
+@build
+@expect error src/lib.rs:1 cannot find `f`
+@write src/lib.rs
+pub fn a() { x::f(); }
+mod x { pub fn f() {} }
+@build
+@absent error
+@undo
+@expect error src/lib.rs:1 cannot find `f`
+
+# two globs that hold each other up
+@write src/lib.rs
+pub mod a { pub use crate::b::*; pub use crate::c::*; }
+pub mod b { pub use crate::a::*; }
+pub mod c { pub fn f() {} }
+pub fn r() { b::f(); }
+@build
+@absent error
+@write src/lib.rs
+pub mod a { pub use crate::b::*; pub use crate::c::*; }
+pub mod b { pub use crate::a::*; }
+pub mod c { }
+pub fn r() { b::f(); }
+@build
+@expect cannot find `f`
+@undo
+
+# a glob whose way leads through names that a glob brings
+@write src/lib.rs
+use a::*;
+use inner::*;
+mod a { pub mod inner { pub fn f() {} } }
+pub fn r() { f(); }
+@build
+@absent error
+@write src/lib.rs
+use a::*;
+use inner::*;
+mod a { pub mod other { pub fn f() {} } }
+pub fn r() { f(); }
+@build
+@expect unresolved import `inner`
+@undo
+
+# two globs with different things of one name
+@write src/lib.rs
+mod x { pub struct S; }
+mod y { }
+use x::*; use y::*;
+pub fn r() { S { }; }
+@build
+@write src/lib.rs
+mod x { pub struct S; }
+mod y { pub struct S; }
+use x::*; use y::*;
+pub fn r() { S { }; }
+@build
+@expect ambiguous name `S`
+@undo
+
+# private things do not come through a glob
+@write src/lib.rs
+mod x { fn f() {} }
+use x::*;
+pub fn r() { f(); }
+@build
+@absent calls main::mod x::fn f<>
+@write src/lib.rs
+mod x { pub(crate) fn f() {} }
+use x::*;
+pub fn r() { f(); }
+@build
+@expect calls main::mod x::fn f<>
+@undo
+
+# a macro changes what it makes
+@write src/lib.rs
+macro_rules! m { ($n:ident) => { pub fn $n() { h(); } }; }
+m!(a);
+m!(b);
+fn h() {}
+@build
+@expect item main::fn a at src/lib.rs:2
+@write src/lib.rs
+macro_rules! m { ($n:ident) => { pub fn $n() { h(); } pub struct T; }; }
+m!(a);
+m!(b);
+fn h() {}
+@build
+@expect item main::struct T#1 at src/lib.rs:3
+@undo
+
+# a macro that makes a macro that makes a module in a file
+@write src/lib.rs
+macro_rules! outer { ($n:ident) => { macro_rules! inner { () => { pub mod $n; } } } }
+outer!(deep);
+inner!();
+pub fn r() { deep::f(); }
+@write src/deep.rs
+pub fn f() {}
+@build
+@absent error
+@write src/lib.rs
+macro_rules! outer { ($n:ident) => { macro_rules! inner { () => { pub mod other; } } } }
+outer!(deep);
+inner!();
+pub fn r() { deep::f(); }
+@write src/other.rs
+pub fn g() {}
+@build
+@expect cannot find `deep`
+@undo
+
+# a macro is in force only after its definition
+@write src/lib.rs
+macro_rules! m { () => { pub fn one() {} } }
+m!();
+macro_rules! m { () => { pub fn two() {} } }
+@build
+@expect item main::fn one
+@write src/lib.rs
+macro_rules! m { () => { pub fn one() {} } }
+macro_rules! m { () => { pub fn two() {} } }
+m!();
+@build
+@expect item main::fn two
+@absent item main::fn one
+@undo
+
+# a body moves to before the macro it calls
+@write src/lib.rs
+macro_rules! m { () => { 1 } }
+pub fn a() { m!(); }
+@build
+@absent error
+@write src/lib.rs
+pub fn a() { m!(); }
+macro_rules! m { () => { 1 } }
+@build
+@expect cannot find macro `m`
+@undo
+
+# a macro through a path that a glob gives; a nearer one appears
+@write src/lib.rs
+mod defs { macro_rules! m { () => { pub fn one() {} } } pub(crate) use m; }
+mod more { }
+mod u { use crate::defs::*; m!(); }
+@build
+@expect item main::mod u::fn one
+@write src/lib.rs
+mod defs { macro_rules! m { () => { pub fn one() {} } } pub(crate) use m; }
+mod more { }
+mod u { macro_rules! k { () => { pub fn two() {} } } use k as m; use crate::defs::*; m!(); }
+@build
+@expect item main::mod u::fn two
+@absent item main::mod u::fn one
+@undo
+
+# a macro whose own result would give it: nothing may hold itself up
+@write src/lib.rs
+mod a { pub(crate) use crate::d::m; }
+mod d { macro_rules! m { () => { pub(crate) use crate::d::m as again; } } pub(crate) use m; }
+use a::m;
+m!();
+again!();
+@build
+@absent error
+@write src/lib.rs
+mod a { }
+mod d { macro_rules! m { () => { pub(crate) use crate::d::m as again; } } }
+use again as m;
+m!();
+again!();
+@build
+@expect cannot find macro `again`
+@undo
+
+# no rule fits, and mended
+@write src/lib.rs
+macro_rules! m { (a) => { pub fn f() {} } }
+m!(a);
+@build
+@write src/lib.rs
+macro_rules! m { (a) => { pub fn f() {} } }
+m!(b);
+@build
+@expect no rules expected
+@undo
+
+# macros of a module with macro_use
+@write src/lib.rs
+#[macro_use]
+mod macros;
+mod x { m!(); }
+@write src/macros.rs
+macro_rules! m { () => { pub fn f() {} } }
+@build
+@expect item main::mod x::fn f
+@write src/lib.rs
+mod macros;
+mod x { m!(); }
+@build
+@expect cannot find macro `m`
+@undo
+
+# an exported macro of the crate below, with $crate
+@write lab.plan
+crate low low/lib.rs
+crate main src/lib.rs low=low
+@write low/lib.rs
+#[macro_export] macro_rules! m { () => { pub fn f() { $crate::g(); } } }
+pub fn g() {}
+@write src/lib.rs
+low::m!();
+@build
+@expect calls low::fn g<>
+@write low/lib.rs
+#[macro_export] macro_rules! m { () => { pub fn f() { $crate::h(); } } }
+pub fn g() {}
+@build
+@expect cannot find `h`
+@undo
+
+# a file comes, goes, and stands elsewhere
+@write src/lib.rs
+mod x;
+pub fn r() { x::f(); }
+@build
+@expect file not found for module
+@write src/x.rs
+pub fn f() {}
+@build
+@absent error
+@remove src/x.rs
+@write src/x/mod.rs
+pub fn f() {}
+@build
+@absent error
+@expect item main::mod x::fn f at src/x/mod.rs:1
+@undo
+
+# one file, two modules
+@write src/lib.rs
+#[path = "x.rs"] mod a;
+#[path = "x.rs"] mod b;
+pub fn r() { a::f(); b::f(); }
+@write src/x.rs
+pub fn f() {}
+@build
+@write src/x.rs
+pub fn f() { super::r(); }
+@build
+@undo
+
+# a new implementation, and nothing asks for it
+@write src/lib.rs
+pub struct A; pub struct B;
+pub trait Tr { fn f(); }
+impl Tr for A { fn f() {} }
+pub fn r() { A::f(); }
+@build
+@write src/lib.rs
+pub struct A; pub struct B;
+pub trait Tr { fn f(); }
+impl Tr for A { fn f() {} }
+impl Tr for B { fn f() {} }
+pub fn r() { A::f(); }
+@build
+@undo
+
+# a new implementation that was missed
+@write src/lib.rs
+pub struct A;
+pub trait Tr { fn f(); }
+pub fn r() { A::f(); }
+@build
+@write src/lib.rs
+pub struct A;
+pub trait Tr { fn f(); }
+impl Tr for A { fn f() { g(); } }
+fn g() {}
+pub fn r() { A::f(); }
+@build
+@expect calls main::impl ::fn f<>
+@undo
+
+# one for all types
+@write src/lib.rs
+pub struct A;
+pub trait Tr { fn f() {} }
+pub fn g<T>() { T::f(); }
+pub fn r() { g::<A>(); }
+@build
+@write src/lib.rs
+pub struct A;
+pub trait Tr { fn f() {} }
+impl<T> Tr for T {}
+pub fn g<T>() { T::f(); }
+pub fn r() { g::<A>(); }
+@build
+@expect calls main::trait Tr::fn f<main::struct A<>>
+@undo
+
+# an implementation through an alias that changes its mind
+@write src/lib.rs
+pub struct A; pub struct B;
+type X = A;
+pub trait Tr { fn f(); }
+impl Tr for X { fn f() {} }
+pub fn r() { A::f(); B::f(); }
+@build
+@write src/lib.rs
+pub struct A; pub struct B;
+type X = B;
+pub trait Tr { fn f(); }
+impl Tr for X { fn f() {} }
+pub fn r() { A::f(); B::f(); }
+@build
+@undo
+
+# a trait comes into scope
+@write src/lib.rs
+mod t { pub trait Tr { fn len(&self); } }
+pub fn r() { x.len(); }
+@build
+@write src/lib.rs
+mod t { pub trait Tr { fn len(&self); } }
+use t::Tr as _;
+pub fn r() { x.len(); }
+@build
+@expect .len (main::mod t::trait Tr::fn len)
+@undo
+
+# a changed signature
+@write src/lib.rs
+pub fn f<T>(t: T) {}
+pub fn r() { f::<u8>(1); }
+@build
+@write src/lib.rs
+pub fn f<T, U>(t: T, u: U) {}
+pub fn r() { f::<u8>(1); }
+@build
+@undo
+
+# a field changes: who makes one works again, who names it does not
+@write src/lib.rs
+pub struct S { a: u8 }
+pub fn makes() { S { a: 1 }; }
+pub fn names(s: S) { }
+@build
+@write src/lib.rs
+pub struct S { a: u16 }
+pub fn makes() { S { a: 1 }; }
+pub fn names(s: S) { }
+@build
+@undo
+
+# constants in a ring that comes and goes
+@write src/lib.rs
+pub const A: usize = B + C + D;
+pub const B: usize = 1;
+pub const C: usize = 2;
+pub const D: usize = 3;
+@build
+@expect main::const A = 6
+@write src/lib.rs
+pub const A: usize = B + C + D;
+pub const B: usize = A;
+pub const C: usize = 5;
+pub const D: usize = 6;
+@build
+@expect error src/lib.rs:1 cycle
+@expect error src/lib.rs:2 cycle
+@absent error src/lib.rs:3
+@write src/lib.rs
+pub const A: usize = 7;
+pub const B: usize = A;
+pub const C: usize = 5;
+pub const D: usize = 6;
+@build
+@expect main::const B = 7
+@absent error
+@undo
+
+# aliases in a ring
+@write src/lib.rs
+type A = Vec<B>; type B = [A; 2]; type C = A;
+pub fn f(c: C) {}
+@build
+@expect error src/lib.rs:1 cycle
+@write src/lib.rs
+type A = Vec<B>; type B = [u8; 2]; type C = A;
+pub fn f(c: C) {}
+@build
+@absent error
+@undo
+
+# a length through an alias through a constant
+@write src/lib.rs
+const N: usize = M * 2; const M: usize = 2;
+type A = [u8; N];
+pub fn f(a: A) {}
+@build
+@expect ([u8; 4])
+@write src/lib.rs
+const N: usize = M * 2; const M: usize = 3;
+type A = [u8; N];
+pub fn f(a: A) {}
+@build
+@expect ([u8; 6])
+@undo
+
+# functions that call each other, cut off
+@write src/lib.rs
+pub fn main() { a::<u8>(); }
+fn a<T>() { b::<T>(); }
+fn b<T>() { a::<T>(); }
+@build
+@expect code main::fn b<u8>
+@write src/lib.rs
+pub fn main() { }
+fn a<T>() { b::<T>(); }
+fn b<T>() { a::<T>(); }
+@build
+@absent code main::fn b<u8>
+@undo
+
+# an error in an instance counts only while something reaches it
+@write src/lib.rs
+pub fn p0() {}
+pub fn p1() {}
+pub fn p2() {}
+pub fn p3() {}
+pub fn p4() {}
+pub fn p5() {}
+pub fn p6() {}
+pub fn p7() {}
+pub fn p8() {}
+pub fn p9() {}
+pub fn p10() {}
+pub fn p11() {}
+pub fn p12() {}
+pub fn p13() {}
+pub fn p14() {}
+pub fn p15() {}
+pub fn p16() {}
+pub fn p17() {}
+pub fn p18() {}
+pub fn p19() {}
+pub fn p20() {}
+pub fn p21() {}
+pub fn p22() {}
+pub fn p23() {}
+pub fn p24() {}
+pub fn p25() {}
+pub fn p26() {}
+pub fn p27() {}
+pub fn p28() {}
+pub fn p29() {}
+pub fn p30() {}
+pub fn p31() {}
+pub fn p32() {}
+pub fn p33() {}
+pub fn p34() {}
+pub fn p35() {}
+pub fn p36() {}
+pub fn p37() {}
+pub fn p38() {}
+pub fn p39() {}
+pub fn main() { a::<u8>(); }
+fn a<T>() { b::<T>(); }
+fn b<T>() { a::<T>(); c::<T>(); }
+fn c<T>() { c::<Vec<T>>(); }
+@build
+@expect too deep `c`
+@write src/lib.rs
+pub fn main() { }
+pub fn p0() {}
+pub fn p1() {}
+pub fn p2() {}
+pub fn p3() {}
+pub fn p4() {}
+pub fn p5() {}
+pub fn p6() {}
+pub fn p7() {}
+pub fn p8() {}
+pub fn p9() {}
+pub fn p10() {}
+pub fn p11() {}
+pub fn p12() {}
+pub fn p13() {}
+pub fn p14() {}
+pub fn p15() {}
+pub fn p16() {}
+pub fn p17() {}
+pub fn p18() {}
+pub fn p19() {}
+pub fn p20() {}
+pub fn p21() {}
+pub fn p22() {}
+pub fn p23() {}
+pub fn p24() {}
+pub fn p25() {}
+pub fn p26() {}
+pub fn p27() {}
+pub fn p28() {}
+pub fn p29() {}
+pub fn p30() {}
+pub fn p31() {}
+pub fn p32() {}
+pub fn p33() {}
+pub fn p34() {}
+pub fn p35() {}
+pub fn p36() {}
+pub fn p37() {}
+pub fn p38() {}
+pub fn p39() {}
+fn a<T>() { b::<T>(); }
+fn b<T>() { a::<T>(); c::<T>(); }
+fn c<T>() { c::<Vec<T>>(); }
+@build
+@absent too deep
+@undo
+
+# cfg of the plan
+@write lab.plan
+crate main src/lib.rs
+cfg main feature="a"
+@write src/lib.rs
+#[cfg(feature = "a")] pub fn f() {}
+#[cfg(not(feature = "a"))] pub struct F;
+pub fn r() { f(); { #[cfg(feature = "a")] fn g() { nothing::x(); } } }
+@build
+@expect item main::fn f
+@write lab.plan
+crate main src/lib.rs
+@build
+@absent item main::fn f 
+@undo
+
+# a crate goes, and becomes one that is not known
+@write lab.plan
+crate low low/lib.rs
+crate main src/lib.rs low=low
+@write low/lib.rs
+pub struct S;
+pub fn f<T>() {}
+@write src/lib.rs
+use low::S;
+pub fn r(s: S) { low::f::<S>(); }
+@build
+@expect calls low::fn f<low::struct S<>>
+@write lab.plan
+crate main src/lib.rs low
+@build
+@absent low::fn f
+@undo
+
+# the environment, there and not there
+@write src/lib.rs
+pub fn a() { env!("HOME_OF_X"); include_str!("text.txt"); }
+@build
+@expect not defined
+@expect couldn't read
+@env HOME_OF_X 1
+@write src/text.txt
+one
+@build
+@absent error
+@write src/text.txt
+two
+@build
+@undo
+
+# brackets that do not match, and mended
+@write src/lib.rs
+pub fn a() { b(); }
+fn b() {}
+mod x;
+@write src/x.rs
+pub fn f() {}
+@build
+@write src/x.rs
+pub fn f() { (
+@build
+@expect error src/x.rs:1 unbalanced brackets
+@absent item
+@write src/x.rs
+pub fn f() { () }
+@build
+@absent error
+@undo
+
+# implementations, blocks and items in bodies
+@write src/lib.rs
+pub trait Tr { fn f(); }
+pub struct A;
+pub fn r() { { fn g() {} g(); impl Tr for A { fn f() {} } } g(); A::f(); }
+@build
+@write src/lib.rs
+pub trait Tr { fn f(); }
+pub struct A;
+pub fn r() { { fn h() {} g(); impl Tr for A { fn f() { h(); } } } g(); A::f(); }
+@build
+@undo
+
+# the same text twice, one of them goes
+@write src/lib.rs
+impl A { pub fn f() {} }
+impl A { pub fn f() {} }
+pub struct A;
+pub fn r() { A::f(); }
+@build
+@write src/lib.rs
+impl A { pub fn f() {} }
+pub struct A;
+pub fn r() { A::f(); }
+@build
+@undo
+
+# an item moves to another module
+@write src/lib.rs
+mod x { pub fn f() { g(); } fn g() {} }
+mod y { fn g() {} }
+pub use x::*; pub use y::*;
+pub fn r() { f(); }
+@build
+@write src/lib.rs
+mod x { fn g() {} }
+mod y { pub fn f() { g(); } fn g() {} }
+pub use x::*; pub use y::*;
+pub fn r() { f(); }
+@build
+@expect calls main::mod y::fn f<>
+@undo
+
+# a derived implementation
+@write src/lib.rs
+pub trait Show { fn show() {} }
+#[derive(Clone)] pub struct A;
+pub fn r() { A::show(); }
+@build
+@write src/lib.rs
+pub trait Show { fn show() {} }
+#[derive(Clone, Show)] pub struct A;
+pub fn r() { A::show(); }
+@build
+@expect calls main::trait Show::fn show<main::struct A<>>
+@undo
+
+# one call, two macros, and these change places
+@write src/lib.rs
+mod x { macro_rules! m { () => { use std::a; } } pub(crate) use m; }
+mod y { macro_rules! m { () => { use std::b; use std::c; } } pub(crate) use m; }
+use x::*; use y::*;
+m!();
+@build
+@expect ambiguous macro `m`
+@write src/lib.rs
+mod y { macro_rules! m { () => { use std::b; use std::c; } } pub(crate) use m; }
+mod x { macro_rules! m { () => { use std::a; } } pub(crate) use m; }
+use x::*; use y::*;
+m!();
+@build
+@undo
+
+# a header asks where it stands, and the answer changes
+@write src/lib.rs
+pub trait B { type C; } pub trait T { fn t() {} }
+pub struct X; pub struct Y; pub struct Z;
+impl B for X { type C = Y; }
+impl T for <X as B>::C {}
+pub fn r() { Y::t(); Z::t(); }
+@build
+@expect stands at main::struct Y<>
+@expect code main::fn r<> 
+@expect calls main::trait T::fn t<main::struct Y<>>
+@write src/lib.rs
+pub trait B { type C; } pub trait T { fn t() {} }
+pub struct X; pub struct Y; pub struct Z;
+impl B for X { type C = Z; }
+impl T for <X as B>::C {}
+pub fn r() { Y::t(); Z::t(); }
+@build
+@expect stands at main::struct Z<>
+@expect calls main::trait T::fn t<main::struct Z<>>
+@undo
+
+# headers that ask for headers, through three traits, whatever the order
+@write src/lib.rs
+pub trait B { type C; } pub trait D { type E; } pub trait T { fn t() {} }
+pub struct X; pub struct Y; pub struct Z; pub struct W;
+impl T for <Y as D>::E {}
+impl D for <X as B>::C { type E = Z; }
+impl B for X { type C = Y; }
+pub fn r() { Z::t(); W::t(); }
+@build
+@expect stands at main::struct Z<>
+@expect calls main::trait T::fn t<main::struct Z<>>
+@write src/lib.rs
+pub trait B { type C; } pub trait D { type E; } pub trait T { fn t() {} }
+pub struct X; pub struct Y; pub struct Z; pub struct W;
+impl T for <Y as D>::E {}
+impl D for <X as B>::C { type E = Z; }
+impl B for X { type C = W; }
+pub fn r() { Z::t(); W::t(); }
+@build
+@expect cannot find `E`
+@absent calls main::trait T
+@undo
+
+# a header that asks its own trait is wrong, and so is a ring of two; and mended
+@write src/lib.rs
+pub trait B { type C; fn b() {} } pub trait D { type E; }
+pub struct X; pub struct Y; pub struct Z;
+impl B for X { type C = Y; }
+impl D for <X as B>::C { type E = Z; }
+impl B for Y {}
+pub fn r() { Z::b(); }
+@build
+@absent cycle
+@write src/lib.rs
+pub trait B { type C; fn b() {} } pub trait D { type E; }
+pub struct X; pub struct Y; pub struct Z;
+impl B for X { type C = Y; }
+impl D for <X as B>::C { type E = Z; }
+impl B for <Y as D>::E {}
+pub fn r() { Z::b(); }
+@build
+@expect cycle for `C`
+@expect cycle for `E`
+@absent calls main::trait B
+@undo
+@write src/lib.rs
+pub trait B { type C; fn b() {} }
+pub struct X; pub struct Y;
+impl B for X { type C = Y; }
+impl B for <X as B>::C { type C = X; }
+pub fn r() { Y::b(); }
+@build
+@expect cycle for `C`
+@undo
+
+# what a header asked for is not there, comes, and is there twice
+@write src/lib.rs
+pub trait B { type C; } pub trait T { fn t() {} }
+pub struct X; pub struct Y; pub struct Z;
+impl T for <X as B>::C {}
+pub fn r() { Y::t(); }
+@build
+@expect cannot find `C`
+@write src/lib.rs
+pub trait B { type C; } pub trait T { fn t() {} }
+pub struct X; pub struct Y; pub struct Z;
+impl T for <X as B>::C {}
+impl<T> B for T { type C = Y; }
+pub fn r() { Y::t(); }
+@build
+@expect stands at main::struct Y<>
+@write src/lib.rs
+pub trait B { type C; } pub trait T { fn t() {} }
+pub struct X; pub struct Y; pub struct Z;
+impl T for <X as B>::C {}
+impl<T> B for T { type C = Y; }
+impl B for X { type C = Z; }
+pub fn r() { Y::t(); }
+@build
+@expect ambiguous name `C`
+@undo
+
+# a header begins and stops asking
+@write src/lib.rs
+pub trait B { type C; } pub trait T { fn t() {} }
+pub struct X; pub struct Y;
+impl B for X { type C = Y; }
+impl T for Y {}
+pub fn r() { Y::t(); }
+@build
+@absent stands at
+@write src/lib.rs
+pub trait B { type C; } pub trait T { fn t() {} }
+pub struct X; pub struct Y;
+impl B for X { type C = Y; }
+impl T for <X as B>::C {}
+pub fn r() { Y::t(); }
+@build
+@expect stands at main::struct Y<>
+@undo
+@write src/lib.rs
+pub trait B { type C; }
+pub struct X; pub struct Y;
+impl B for X { type C = Y; }
+impl <X as B>::C { pub fn own() {} }
+pub fn r() { Y::own(); }
+@build
+@expect no nominal type found for `C`
+
+# a header that asks changes in what does not matter to where it stands
+@write src/lib.rs
+pub trait B { type C; } pub trait T { fn t() {} }
+pub struct X; pub struct Y;
+impl B for X { type C = Y; }
+impl T for <X as B>::C { fn t() {} }
+pub fn r() { Y::t(); }
+@build
+@write src/lib.rs
+pub trait B { type C; } pub trait T { fn t() {} }
+pub struct X; pub struct Y;
+impl B for X { type C = Y; }
+impl T for <X as  B>::C where { fn t() {} }
+pub fn r() { Y::t(); }
+@build
+@expect stands at main::struct Y<>
+@undo

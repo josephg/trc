@@ -54,7 +54,16 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if self.eat(kind) {
             Ok(())
         } else {
-            Err(Wrong::Syntax.into())
+            Err(self.unexpected())
+        }
+    }
+    /// What is wrong if something else should stand here.
+    fn unexpected(&self) -> Problem {
+        match self.peek() {
+            // The type goes on, but nothing of that name was found in it.
+            Kind::PathSep => Wrong::NoSuchAssocType.into(),
+            Kind::Ge | Kind::ShrEq => Missing::EqBehindAngle.into(),
+            _ => Wrong::Syntax.into(),
         }
     }
     pub fn ident(&mut self) -> Res<Symbol> {
@@ -82,7 +91,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.half = false;
                 self.at += 1;
             }
-            _ => return Err(Wrong::Syntax.into()),
+            _ => return Err(self.unexpected()),
         }
         Ok(())
     }

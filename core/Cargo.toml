@@ -5,7 +5,7 @@ edition = "2021"
 
 [workspace]
 # Not used by the compiler yet; the others it depends on, so they need no line here.
-members = ["body", "body/lab", "body/lab/solver", "traits", "traits/world"]
+members = ["body", "body/lab", "body/lab/solver", "facts", "facts/trial", "traits", "traits/world"]
 
 [dependencies]
 # What `derust build` has to do, from Cargo.toml: a part of its own.

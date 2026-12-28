@@ -49,9 +49,15 @@ impl<W: Door> Check<'_, '_, W> {
             let last = self.s.tape.tok(to - 1);
             return first.kind == Kind::SelfType || self.sol.door.text(last.sym).starts_with(char::is_uppercase);
         }
-        self.local_named(first).is_none()
-            && matches!(self.item_named(Space::Types, first.sym), Some(Def::Adt(_) | Def::Alias(_) | Def::Type(_)))
-            || matches!(self.item_named(Space::Values, first.sym), Some(Def::Variant(..)))
+        if self.local_named(first).is_some() {
+            return false;
+        }
+        match (self.item_named(Space::Types, first.sym), self.item_named(Space::Values, first.sym)) {
+            (Some(Def::Adt(_) | Def::Alias(_) | Def::Type(_)), _) | (_, Some(Def::Variant(..))) => true,
+            // A name that means nothing is the error, not what it stands in.
+            (None, None) => true,
+            _ => false,
+        }
     }
     /// The struct or variant at the cursor, for a value of type `ty`: its variant, and the types of its fields.
     pub fn ctor_given(&mut self, ty: Ty) -> Option<(AdtId, u32, Vec<Ty>)> {
@@ -462,10 +468,14 @@ impl<W: Door> Check<'_, '_, W> {
             | Kind::Type
             | Kind::Static
             | Kind::Pub => !matches!(next, Kind::Or | Kind::OrOr),
-            Kind::Const | Kind::Unsafe | Kind::Extern => !matches!(next, Kind::OpenBrace),
+            Kind::Const | Kind::Unsafe => !matches!(next, Kind::OpenBrace | Kind::Or | Kind::OrOr | Kind::Move),
+            Kind::Extern => true,
             Kind::Async => next == Kind::Fn,
             Kind::Ident => {
-                next == Kind::Ident && matches!(self.sol.door.text(self.tok().sym), "union" | "auto" | "macro")
+                let word = self.text_here();
+                next == Kind::Ident && matches!(word, "union" | "macro")
+                    || next == Kind::Trait && word == "auto"
+                    || next == Kind::Fn && word == "gen"
             }
             _ => false,
         };
@@ -488,6 +498,8 @@ impl<W: Door> Check<'_, '_, W> {
                     break;
                 }
                 kind if kind.is_open() => at = self.s.tape.close(at) + 1,
+                // `S<{ N }>` in what stands before the body.
+                Kind::Lt | Kind::Shl if !to_semi => at = self.s.tape.angle_end(at),
                 _ => at += 1,
             }
         }
