@@ -664,6 +664,9 @@ impl<'g> Inl<'g> {
                 crate::instances::dep_body(g, f, fx)
             }
         };
+        if let Some(f) = g.fn_of(f) {
+            crate::wanted::note(g, f, crate::wanted::Why::Inline);
+        }
         // The text of a naked fn is all of its code.
         Some(p).filter(|p| p.lib & crate::pre::NAKED == 0)
     }

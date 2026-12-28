@@ -196,7 +196,60 @@ fn run(args: &[String]) {
                 }
             }
         }
-        _ => eprintln!("check, spoil, code or count"),
+        "shape" => shape(&args[1], &world, &said),
+        _ => eprintln!("check, spoil, code, count or shape"),
+    }
+}
+
+/// TRIAL 0h: how much there is in the code of a body, on average, by the kind of its instructions.
+fn shape(name: &str, world: &World, said: &[load::Said]) {
+    let mut n: BTreeMap<String, u64> = BTreeMap::new();
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut worker = Worker::new(world);
+    let mut sizes = vec![];
+    for body in world.bodies().filter(|b| said[b.index()].odd.is_empty()) {
+        let Ok(checked) = catch_unwind(AssertUnwindSafe(|| worker.check(body, None))) else {
+            worker = Worker::new(world);
+            continue;
+        };
+        let Verdict::Code(code) = checked.verdict else { continue };
+        let mut add = |what: &str, by: usize| *n.entry(what.into()).or_default() += by as u64;
+        add("* bodies", 1);
+        add("* generic", !world.body(body).generics.kinds.iter().all(|k| *k == b'r') as usize);
+        add("- closures", code.fns.len() - 1);
+        add("- locals", code.locals.len());
+        add("- places", code.places.len());
+        add("- places without a way", code.places.iter().filter(|p| p.len == 0).count());
+        add("- steps", code.projs.len());
+        add("- constants", code.consts.len());
+        add("- callees", code.callees.len());
+        add("- type arguments", code.tys.len());
+        add("- joins", code.joins.len());
+        add("- listed operands", code.lists.len());
+        add("- cases", code.cases.len());
+        let insts: usize = code.fns.iter().map(|f| f.insts.len()).sum();
+        sizes.push(insts);
+        add("- instructions", insts);
+        for f in &code.fns {
+            add("- drop nodes", f.drops.len());
+            add("- parts", f.parts.len());
+            add("- labels", f.labels.len());
+            add("- unwind", f.unwind.len());
+            add("- order", f.order.len());
+            for i in &f.insts {
+                add(&format!("{:?}", i.op), 1);
+            }
+            let states = f.drops.iter().map(|d| d.state).chain(f.insts.iter().filter(|i| i.op == derust_body::code::Op::Drop).filter_map(|i| derust_body::code::DropState::of_byte(i.flags)));
+            for s in states {
+                add(&format!("state {s:?}"), 1);
+            }
+        }
+    }
+    sizes.sort_unstable();
+    let bodies = n["* bodies"] as f64;
+    println!("SHAPE {name} median {} p90 {}", sizes[sizes.len() / 2], sizes[sizes.len() * 9 / 10]);
+    for (k, v) in n {
+        println!("SHAPE {name} {k} = {v} {:.3}", v as f64 / bodies);
     }
 }
 

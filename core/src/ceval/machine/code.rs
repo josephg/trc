@@ -98,6 +98,9 @@ impl Machine<'_> {
         if let Some(code) = self.codes.get(&(f, args)) {
             return code.clone();
         }
+        if let Some(f) = self.g.fn_of(f) {
+            crate::wanted::note(self.g, f, crate::wanted::Why::Constant);
+        }
         let code = Rc::new(if f.is_closure() {
             self.code_of_closure(f.expect_closure(), args)
         } else if f < NBF.into() {

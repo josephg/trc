@@ -102,6 +102,7 @@ impl<'g> Fx<'g> {
     }
     /// The same, but what is read next still counts as in a generic body, if this was one.
     pub fn read_body(&mut self, f: FnId) {
+        crate::wanted::note(self.g, f, crate::wanted::Why::Read);
         let _reading = if f < self.g.base.fns {
             Some(crate::pre::Reading::body(
                 f.bits(),
