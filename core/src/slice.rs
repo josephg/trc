@@ -34,10 +34,12 @@ macro_rules! switches { ($($name:ident $text:literal)*) => { $(
 switches! { SAY "SLICE" DUMP "SLICE_DUMP" BY_0E "SLICE_BY_0E" ASKED "SLICE_ASKED" SUM "CORE_SUM" OLD "SLICE_OLD" WHERE "CORE_WHERE" }
 
 /// `CORE_SUM=1`: what the parts take, summed over bodies and threads.
-pub static PARTS: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+pub static PARTS: [std::sync::atomic::AtomicU64; 20] = [const { std::sync::atomic::AtomicU64::new(0) }; 20];
 pub static TYPES: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
-pub const NAMES: [&str; 10] =
-    ["enter", "check", "lower", "copy", "finish", "given up", "read again", "bodies new", "bodies old", "types translated"];
+pub const NAMES: [&str; 20] = [
+    "enter", "check", "lower", "copy", "finish", "given up", "read again", "bodies new", "bodies old", "types translated",
+    "rows in enter", "rows in check", "rows in lower", "rows made", "door", "rows for types there", "", "", "", "",
+];
 pub fn part(n: usize, ns: u64) {
     PARTS[n].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
 }
@@ -45,11 +47,31 @@ pub fn sum() {
     if *SUM && is_on() {
         let l = PARTS.iter().zip(NAMES).map(|(p, name)| {
             let n = p.load(std::sync::atomic::Ordering::Relaxed);
-            if name.contains("bodies") || name.contains("types") { format!("{name} {n}") } else { format!("{name} {:.2} ms", n as f64 / 1e6) }
+            if name.contains("bodies") || name.contains("types") || name == "rows made" { format!("{name} {n}") } else { format!("{name} {:.2} ms", n as f64 / 1e6) }
         });
-        let l: Vec<String> = l.collect();
+        let l: Vec<String> = l.filter(|x| !x.starts_with(' ')).collect();
         eprintln!("CORESUM {}, different ones {}", l.join(", "), TYPES.lock().unwrap().as_ref().map_or(0, |t| t.len()));
     }
+}
+thread_local! {
+    /// Within how many rows that are being made this thread is, and in which part of the work.
+    static ROW: Cell<u32> = const { Cell::new(0) };
+    pub static WITHIN: Cell<usize> = const { Cell::new(0) };
+}
+/// Makes a row of the door: with `CORE_SUM` its time is counted, once for those that others are made for.
+pub fn row<T>(make: impl FnOnce() -> T) -> T {
+    if !*SUM {
+        return make();
+    }
+    let depth = ROW.replace(ROW.get() + 1);
+    let start = ticks();
+    let r = make();
+    if depth == 0 {
+        part(10 + WITHIN.get(), ticks() - start);
+    }
+    part(13, 1);
+    ROW.set(depth);
+    r
 }
 /// The time since `at`, which is now from here on.
 pub fn lap(at: &mut u64, n: usize) {
@@ -275,6 +297,7 @@ impl<'g> Fx<'g> {
         let mut at = if *SUM { ticks() } else { 0 };
         let body = self.s_body_of(f, ptys)?;
         lap(&mut at, 0);
+        WITHIN.set(1);
         let mut worker = self.reader.take().unwrap_or_else(|| {
             let mut worker = Box::new(Worker::new(g));
             worker.note_nothing();
@@ -282,6 +305,7 @@ impl<'g> Fx<'g> {
         });
         let checked = worker.check(body, None);
         lap(&mut at, 1);
+        WITHIN.set(2);
         let done = match &checked.verdict {
             lc::Verdict::Code(code) => {
                 LAB.set(code.fns.iter().map(|f| f.insts.len()).sum());
@@ -305,6 +329,7 @@ impl<'g> Fx<'g> {
         };
         drop(checked);
         lap(&mut at, 3);
+        WITHIN.set(0);
         self.reader = Some(worker);
         done
     }

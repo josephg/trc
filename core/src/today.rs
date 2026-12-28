@@ -33,7 +33,7 @@ impl<T> Rows<T> {
         Rows((0..n).map(|_| OnceLock::new()).collect())
     }
     fn get(&self, i: u32, make: impl FnOnce() -> T) -> &T {
-        self.0[i as usize].get_or_init(|| Box::new(make()))
+        self.0[i as usize].get_or_init(|| Box::new(crate::fx::slice::row(make)))
     }
 }
 /// The same by another key.
@@ -49,7 +49,7 @@ impl<K: Hash + Eq + Clone, T> Found<K, T> {
         let there = self.by.lock().unwrap().get(&key).copied();
         let i = there.unwrap_or_else(|| {
             // Not under the lock, as it may ask for others. Of two that make the same, one is not used.
-            let i = self.all.push(make());
+            let i = self.all.push(crate::fx::slice::row(make));
             *self.by.lock().unwrap().entry(key).or_insert(i)
         });
         self.all.get(i)
@@ -149,6 +149,13 @@ impl Today {
     fn new(g: &G) -> Today {
         let terms = Global::new();
         // The text of the crate, all of it: a body is a part of these tokens.
+        let say = |what: &str, at: &mut std::time::Instant| {
+            if std::env::var_os("CORE_TIME").is_some() {
+                eprintln!("CORE   {what} {:.2} ms", at.elapsed().as_secs_f64() * 1e3);
+            }
+            *at = std::time::Instant::now();
+        };
+        let mut at = std::time::Instant::now();
         let (mut symbols, mut toks) = (Symbols::default(), vec![]);
         for name in ASKED {
             symbols.intern(name);
@@ -172,6 +179,7 @@ impl Today {
                 to_new.insert(old, Symbol(n));
             }
         }
+        say("tokens and names, a second time", &mut at);
         let mut heads: HashMap<(u32, u32), Vec<TImplId>, Bh> = HashMap::default();
         let mut special = vec![false; g.traits.len()];
         for i in g.all_impls() {
@@ -189,14 +197,16 @@ impl Today {
             future: g.lang_trait(La::FUTURE).map(|t| ids::TraitId(t.bits())),
             dyn_metadata: Some(g.lang[La::DYNMETA as usize].peek()).filter(|n| *n != 0).map(ids::AdtId),
         };
+        say("list of all impls", &mut at);
         let body_lang = bi::Lang::by_path(|path| find_path(g, path)).unwrap_or_else(|p| {
             eprintln!("CORE no {p}");
             bi::Lang::by_path(|path| Some(find_path(g, path).unwrap_or(0))).unwrap()
         });
         let (nf, nc, nv, na, ni) =
             (g.fns.len() as u32, g.consts.len() as u32, g.variants.len() as u32, g.adts.len() as u32, g.timpls.len() as u32);
+        say("items of the language, by path", &mut at);
         let nt = g.traits.len();
-        Today {
+        let made = Today {
             envs: Envs::new(&terms, sized),
             terms,
             known: Known::tables(),
@@ -235,7 +245,9 @@ impl Today {
             in_scope: Found::new(),
             bodies: Rows::new(nf as usize),
             scopes: Rows::new(nf as usize),
-        }
+        };
+        say("empty tables", &mut at);
+        made
     }
     fn sym(&self, old: u32) -> Symbol {
         // One that the crate doesn't name is nobody's.
@@ -291,6 +303,7 @@ impl G {
         self.today.get_or_init(|| {
             let start = std::time::Instant::now();
             let t = Box::new(Today::new(self));
+            crate::fx::slice::part(14, start.elapsed().as_nanos() as u64);
             if std::env::var_os("CORE_TIME").is_some() {
                 eprintln!("CORE door {:.2} ms", start.elapsed().as_secs_f64() * 1e3);
             }
@@ -308,7 +321,7 @@ impl G {
         if let Some(there) = t.by_type.lock().unwrap().get(&ty) {
             return *there;
         }
-        let new = self.make_term(ty);
+        let new = crate::fx::slice::row(|| self.make_term(ty));
         t.by_type.lock().unwrap().insert(ty, new);
         new
     }

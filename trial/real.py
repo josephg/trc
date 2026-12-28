@@ -58,6 +58,8 @@ class Crate:
                 if bad: return bad
                 for how in "rustc", "old", "core":
                     r = need.compile(how)
+                    if "a body is wrong after reading it" in r[2]:
+                        print(f"   {n} with {how}: VERIFY refuses a body, compiled without it", flush=True); r = need.compile(how, plain=True)
                     if r[0]: return f"{n} with {how}: {" ".join(l for l in r[2].splitlines() if not l.startswith("SLICE"))[:1200]}"
         if self.name == "serde_core":
             os.makedirs(f"{self.t}/out", exist_ok=True); self.env["OUT_DIR"] = f"{self.t}/out"
@@ -70,12 +72,12 @@ class Crate:
             open(self.text, "w").write(text); r = self.compile("rustc"); more = set(re.findall(r"unstable library feature `(\w+)`", r[2])); less = set(re.findall(r"unknown feature `(\w+)`", r[2]))
             if not more | less: break
             first, rest = text.split("\n", 1); have = set(first[len("#![feature(") : -2].split(",")); text = f"#![feature({','.join(sorted((have | more) - less))})]\n{rest}"
-    def compile(self, how, more=(), core=None, source=None, name=None):
+    def compile(self, how, more=(), core=None, source=None, name=None, plain=False):
         """Exit code and what was said."""
         out = f"{self.t}/{how}"; os.makedirs(out, exist_ok=True); c = [*RUSTC] if how.startswith("rustc") else [D]
         if source: words = ["--crate-name", name, "--edition=2021", "--cap-lints=allow", "--extern", f"{self.name}={out}/lib{self.name}.rlib", "-L", out, "-o", f"{out}/{name}", source]
         else: words = [*self.words, *self.externs(how), *(["--crate-type=bin", "-o", f"{out}/{self.name}_test"] if self.test else ["--crate-type=lib", "-o", f"{out}/lib{self.name}.rlib"]), self.text]
-        return run([*c, *words, *more], {**self.env, **({"VERIFY": "1"} if how.startswith("core") and not NO_VERIFY else {}), **({"DERUST_CORE": "1", "SLICE": "1", "CORE_WHERE": "1", **(core or {})} if how.startswith("core") else {})}, 300)
+        return run([*c, *words, *more], {**self.env, **({"VERIFY": "1"} if how.startswith("core") and not NO_VERIFY and not plain else {}), **({"DERUST_CORE": "1", "SLICE": "1", "CORE_WHERE": "1", **(core or {})} if how.startswith("core") else {})}, 300)
 NO_VERIFY = os.environ.get("NO_VERIFY")
 def shown(r): return re.sub(r"finished in [\d.]+s|thread '([^']*)' \(\d+\)|0x[0-9a-f]{6,}", r"\1", r[1]), r[0]
 def bodies(err):

@@ -12,7 +12,7 @@ def call(crate, how, jobs, core, more=()):
     r = c.measured(["taskset", "-c", c.CORES[jobs], real.D, *w], None, e); phases = dict(re.findall(r"(\w+) ([\d.]+)", r["said"].splitlines()[-1].split("| ")[0]))
     return {"M": r["M"], "ms": r["ms"], "cpu ms": r["cpu ms"], **{k: float(v) for k, v in phases.items()}}, r["said"]
 def main():
-    rounds = int(sys.argv[1]); names = sys.argv[2:]; t = tempfile.mkdtemp(prefix="realtime"); os.makedirs(c.WORK); total = collections.defaultdict(lambda: [0, 0])
+    rounds = int(sys.argv[1]); names = sys.argv[2:]; t = tempfile.mkdtemp(prefix="realtime"); os.makedirs(c.WORK); total = collections.defaultdict(lambda: [0, 0]); sums = collections.defaultdict(collections.Counter)
     try:
         for n in names:
             crate = real.Crate(t, n); bad = crate.expand()
@@ -26,8 +26,14 @@ def main():
                 a, b = [{k: statistics.median(v) for k, v in got[x].items()} for x in (False, True)]
                 for k in ("bodies", "total", "ms", "cpu ms", "M"):
                     if k in a: total[j, k][0] += a[k]; total[j, k][1] += b[k]; low = min(got[False][k]), min(got[True][k]); print(f"   -j{j} {k:8} today {a[k]:9.2f}  new {b[k]:9.2f}  x {b[k] / a[k]:.3f}   (least of {rounds}: {low[0]:.2f} {low[1]:.2f})", flush=True)
-                for l in call(crate, "old", j, "sum")[1].splitlines():
-                    if l.startswith("CORE"): print(f"   -j{j} {l}")
+                parts = collections.defaultdict(list); order = []
+                for _ in range(5):
+                    for l in call(crate, "old", j, "sum")[1].splitlines():
+                        if not l.startswith("CORE"): continue
+                        for k, v in re.findall(r"([a-z][a-z, ]*?) ([\d.]+)(?: ms|,|$)", l.partition(" ")[2] if l.startswith("CORESUM") else l[4:].strip()): parts[k].append(float(v)); order += [k] if k not in order else []
+                m = {k: statistics.median(parts[k]) for k in order}; print(f"   -j{j} parts, summed over threads: " + ", ".join(f"{k} {v:g}" for k, v in m.items()))
+                for k, v in m.items(): sums[j][k] += v
         for (j, k), (a, b) in total.items(): print(f"all -j{j} {k:8} today {a:9.2f}  new {b:9.2f}  x {b / a:.3f}")
+        for j in sums: print(f"all -j{j} parts: " + ", ".join(f"{k} {v:.1f}" for k, v in sums[j].items()))
     finally: subprocess.run(["rm", "-rf", t, c.WORK])
 main()
