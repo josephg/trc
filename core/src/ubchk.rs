@@ -125,14 +125,14 @@ impl Fx<'_> {
                 return;
             }
             let i = &self.b.insts[ri(p)];
-            if !matches!(i.op, op::FIELD | op::PADD | op::ELEM) {
+            if !matches!(i.op(), op::FIELD | op::PADD | op::ELEM) {
                 return;
             }
             p = i.a;
         };
         while rk(p) == TMP {
             let i = &self.b.insts[ri(p)];
-            if i.op != op::PADD || i.b != 0 {
+            if i.op() != op::PADD || i.b != 0 {
                 break;
             }
             p = i.a;

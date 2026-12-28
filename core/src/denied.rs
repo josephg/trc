@@ -2,22 +2,7 @@
 //! without it does not pay. What is not certain is no
 //! finding: a false alarm is worse than none. The levels come from lint.rs.
 use super::*;
-use crate::lint::{close, l, open};
-
-/// In place of an operation in `Fx::sures`, for what is told only once the types are known; see also `lint::NULL`.
-const UNDROPPED: u8 = 254;
-const NO_ENUM: u8 = 253;
-const COUNTED: u8 = 252;
-const ZERO: u8 = 251;
-const LOCK: u8 = 250;
-const TO_MUT: u8 = 249;
-const TO_NULL: u8 = 248;
-/// A comparison with a number, for those who ask, see `limits`.
-const USELESS: u8 = 247;
-/// Whether `o` is one of these.
-pub fn special(o: u8) -> bool {
-    (habits::DOUBLED..=UNDROPPED).contains(&o)
-}
+use crate::lint::{close, l, open, Doubt};
 
 /// Notes a finding.
 #[cold]
@@ -84,15 +69,15 @@ impl Fx<'_> {
         // The number of pointers that may not be null.
         let ptrs = match g.name(fun.name) {
             "drop" | "drop_in_place" => {
-                self.sures.push((from - 1, UNDROPPED, ty, 0, 0));
+                self.sures.push((from - 1, Doubt::Undropped, ty, 0, 0));
                 0
             }
             "discriminant" => {
-                self.sures.push((from - 1, NO_ENUM, ty, 0, 0));
+                self.sures.push((from - 1, Doubt::NoEnum, ty, 0, 0));
                 0
             }
             "variant_count" => {
-                self.sures.push((end, COUNTED, ty, 0, 0));
+                self.sures.push((end, Doubt::Counted, ty, 0, 0));
                 0
             }
             "null" | "null_mut" => {
@@ -112,7 +97,7 @@ impl Fx<'_> {
             | "map_windows" => {
                 for i in 0..fun.np as u32 {
                     let t = self.ltl[(gv + i) as usize];
-                    self.sures.push((end, ZERO, t, 0, 0));
+                    self.sures.push((end, Doubt::Zero, t, 0, 0));
                 }
                 0
             }
@@ -135,7 +120,7 @@ impl Fx<'_> {
             }
             if self.is_null(a, z) {
                 self.sures
-                    .push((from - 1, TO_NULL, ty, g.name(fun.name).starts_with("from_raw") as i64, 0));
+                    .push((from - 1, Doubt::ToNull, ty, g.name(fun.name).starts_with("from_raw") as i64, 0));
                 break;
             }
             a = z + 1;
@@ -165,10 +150,9 @@ impl Fx<'_> {
         let p = self.g.first_param(fun);
         mods(p) != 0
             && matches!(self.g.kind(p), Tk::Slice(_))
-            && self
-                .args
-                .get(base + 1)
-                .is_none_or(|n| self.b.cval(n.0).is_some() || rk(n.0) == TMP && self.b.insts[ri(n.0)].op == op::ACONST)
+            && self.args.get(base + 1).is_none_or(|n| {
+                self.b.cval(n.0).is_some() || rk(n.0) == TMP && self.b.insts[ri(n.0)].op() == op::ACONST
+            })
     }
     /// The method whose arguments begin at `from` takes a reference to its receiver, where the program should say so:
     /// `(*p).len()`.
@@ -216,7 +200,7 @@ impl Fx<'_> {
         }
         let Some(c) = first_cast(g, q + 1, self.p) else { return };
         if let Some(x) = self.room.refcasts.iter().rev().find(|x| x.0 == c) {
-            self.room.sures.push((q, TO_MUT, x.1, lent as i64, 0));
+            self.room.sures.push((q, Doubt::ToMut, x.1, lent as i64, 0));
         }
     }
     /// A reference to `ty` becomes a raw pointer; the cursor is behind the cast.
@@ -232,7 +216,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn dropped_at_once(&mut self, q: u32, ty: Ty) {
         if self.listens(q) {
-            self.sures.push((q, LOCK, ty, 0, 0));
+            self.sures.push((q, Doubt::Lock, ty, 0, 0));
         }
     }
     /// The `static mut` whose path ends before the cursor is used: is a reference made to it, or to a field?
@@ -303,7 +287,7 @@ impl Fx<'_> {
         } else {
             return;
         };
-        self.sures.push((at, USELESS, ty, v.payload() as i64, t as i64));
+        self.sures.push((at, Doubt::Useless, ty, v.payload() as i64, t as i64));
     }
     #[cold]
     pub(super) fn static_lent(&self, q: u32, m: bool) {
@@ -316,20 +300,20 @@ impl Fx<'_> {
     }
     /// The types are known now: what `sures` has of the above.
     #[cold]
-    pub(crate) fn settle_denied(&mut self, q: u32, o: u8, ty: Ty, x: i64, y: i64) {
-        if o < USELESS {
+    pub(crate) fn settle_denied(&mut self, q: u32, o: Doubt, ty: Ty, x: i64, y: i64) {
+        if o.is_advice() {
             return self.settle_advice(q, o, ty, x);
         }
         let g = self.g;
         let ty = self.norm(ty, true);
         let says = |lint, m: &str| found(g, q, lint, m);
         match o {
-            UNDROPPED => {
+            Doubt::Undropped => {
                 if self.adt_of(ty).is_some_and(|a| g.is_lang(a, La::MANUALLY)) && self.builtin(COPY, ty) == Answer::No {
                     says(l::undropped_manually_drops, "the inner value of a `ManuallyDrop` is not dropped by this call")
                 }
             }
-            NO_ENUM | COUNTED => {
+            Doubt::NoEnum | Doubt::Counted => {
                 if self.conc(ty)
                     && !g.hasj(ty)
                     && !g.has_opaque(ty, 0)
@@ -337,7 +321,7 @@ impl Fx<'_> {
                 {
                     says(
                         l::enum_intrinsics_non_enums,
-                        if o == NO_ENUM {
+                        if o == Doubt::NoEnum {
                             "the return value of `mem::discriminant` is unspecified when called with a non-enum type"
                         } else {
                             "the return value of `mem::variant_count` is unspecified when called with a non-enum type"
@@ -345,12 +329,12 @@ impl Fx<'_> {
                     )
                 }
             }
-            ZERO => {
+            Doubt::Zero => {
                 if self.conc(ty) && matches!(g.kind(ty), Tk::Val(t::USIZE, 0, 0)) {
                     says(l::unconditional_panic, "this operation will panic at runtime")
                 }
             }
-            TO_NULL => {
+            Doubt::ToNull => {
                 if x != 0 || self.conc(ty) && !g.hasj(ty) && !g.no_size(ty) && g.layout(ty).size != 0 {
                     says(
                         l::invalid_null_arguments,
@@ -360,7 +344,7 @@ impl Fx<'_> {
                 }
             }
             // What is partly in cells is not told: rustc does.
-            TO_MUT => {
+            Doubt::ToMut => {
                 if mods(ty) != 0 || self.is_param(ty) || self.conc(ty) && !g.hasj(ty) && !g.cells(ty) {
                     says(
                         l::invalid_reference_casting,
@@ -373,7 +357,7 @@ impl Fx<'_> {
                     )
                 }
             }
-            USELESS => {
+            Doubt::Useless => {
                 let (min, max) = match ty {
                     t::U8 => (0, u8::MAX as i64),
                     t::U16 => (0, u16::MAX as i64),
@@ -393,7 +377,7 @@ impl Fx<'_> {
                     says(l::unused_comparisons, "comparison is useless due to type limits");
                 }
             }
-            _ => {
+            Doubt::Lock => {
                 if ty.is_local() {
                     fail(q, "type annotations needed");
                 }
@@ -427,6 +411,7 @@ impl Fx<'_> {
                     says(l::let_underscore_drop_guard, "non-binding let on a `DropGuard`");
                 }
             }
+            _ => unreachable!("{o:?} is told elsewhere"),
         }
     }
 }

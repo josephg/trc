@@ -117,7 +117,7 @@ impl Cg<Arm64> {
         let m = self.reg(b, y, B);
         self.w(rrr(0x6b00001f | sf(k), 0, n, m));
     }
-    fn cc(op_: u8, k: u8) -> u32 {
+    fn cc(op_: Op, k: u8) -> u32 {
         let s = k & 4 != 0;
         match op_ {
             op::EQ => EQ,
@@ -255,26 +255,26 @@ impl Cg<Arm64> {
     #[inline(never)]
     fn fvalue(&mut self, b: &Ir, i: usize, k: u8) {
         let ins = b.insts[i];
-        if ins.op == op::FCONST {
+        if ins.op() == op::FCONST {
             let v = b.cval(if k == KF32 { ins.b } else { ins.a }).unwrap();
             let d = self.fdst(b, i);
             self.movi(d, v);
             return self.ffin(b, i, d);
         }
-        if (op::EQ..=op::GE).contains(&ins.op) {
+        if ins.op().is_comparison() {
             self.fcmp(b, k, ins.a, ins.b);
             let d = self.dst(b, i);
-            self.w(0x1a9f07e0 | d | (Self::fcc(ins.op) ^ 1) << 12);
+            self.w(0x1a9f07e0 | d | (Self::fcc(ins.op()) ^ 1) << 12);
             return self.fin(b, i, d);
         }
-        if ins.op == op::BITS {
+        if ins.op() == op::BITS {
             let n = self.ireg(b, ins.a, A);
             let d = self.fdst(b, i);
             self.w(if k == KF32 { 0x1e270000 } else { 0x9e670000 } | n << 5 | d & 31);
             return self.ffin(b, i, d);
         }
         let n = self.freg(b, ins.a, Self::FA) & 31;
-        let w = match ins.op {
+        let w = match ins.op() {
             op::UN => {
                 [0x1e21c000, 0x1e20c000, 0x1e254000, 0x1e24c000, 0x1e25c000, 0x1e244000, 0x1e264000]
                     [(ins.b - un::SQRT) as usize]
@@ -289,7 +289,7 @@ impl Cg<Arm64> {
                         op::SUB => 0x1e203800,
                         op::MUL => 0x1e200800,
                         op::DIV => 0x1e201800,
-                        _ => unreachable!("op {o} of floats"),
+                        _ => unreachable!("op {o:?} of floats"),
                     },
                     0,
                     n,
@@ -341,7 +341,7 @@ impl Cg<Arm64> {
         self.fin(b, i, d);
     }
     /// The condition after `fcmp`; its opposite holds for NaN where it does not.
-    fn fcc(o: u8) -> u32 {
+    fn fcc(o: Op) -> u32 {
         match o {
             op::EQ => EQ,
             op::NE => NE,
@@ -426,7 +426,7 @@ impl Cg<Arm64> {
     fn div_by(&mut self, b: &Ir, i: usize, k: u8, v: i64) -> bool {
         let (ins, bits, sg) = (b.insts[i], 8u32 << (k & 3), k & 4 != 0);
         let (rem, d) = (
-            ins.op == op::REM,
+            ins.op() == op::REM,
             if sg {
                 v.unsigned_abs()
             } else {
@@ -742,24 +742,24 @@ impl Emit for Cg<Arm64> {
         self.to_label(b, l, 0x14000000);
     }
     fn branch(&mut self, g: &G, b: &Ir, ins: Inst) {
-        let t = ins.op == op::BRT;
+        let t = ins.op() == op::BRT;
         if rk(ins.a) == TMP && b.insts[ri(ins.a)].goes() == Goes::Branch {
             let c = b.insts[ri(ins.a)];
-            if c.op == op::ISVAR {
+            if c.op() == op::ISVAR {
                 return self.branch_variant(g, b, c, ins);
             }
             let k = self.k(g, b, c.ty);
             if k & FL != 0 {
                 self.fcmp(b, k, c.a, c.b);
-                return self.to_label(b, ins.b, 0x54000000 | Self::fcc(c.op) ^ !t as u32);
+                return self.to_label(b, ins.b, 0x54000000 | Self::fcc(c.op()) ^ !t as u32);
             }
             // Zero tests need no flags.
-            if b.cval(c.b) == Some(0) && c.op <= op::NE {
+            if b.cval(c.b) == Some(0) && matches!(c.op(), op::EQ | op::NE) {
                 let r = self.reg(b, c.a, A);
-                self.to_label(b, ins.b, 0x34000000 | sf(k) | (((c.op == op::NE) == t) as u32) << 24 | r);
+                self.to_label(b, ins.b, 0x34000000 | sf(k) | (((c.op() == op::NE) == t) as u32) << 24 | r);
             } else {
                 self.cmp(b, k, c.a, c.b);
-                let cc = Self::cc(c.op, k) ^ !t as u32;
+                let cc = Self::cc(c.op(), k) ^ !t as u32;
                 self.to_label(b, ins.b, 0x54000000 | cc);
             }
         } else {
@@ -775,12 +775,12 @@ impl Emit for Cg<Arm64> {
             return Err(NE);
         } // cmp w, #0
         let c = b.insts[ri(a)];
-        if c.op == op::ISVAR {
+        if c.op() == op::ISVAR {
             return self.on_variant(g, b, c);
         }
         let k = self.k(g, b, c.ty);
         self.cmp(b, k, c.a, c.b);
-        Err(Self::cc(c.op, k))
+        Err(Self::cc(c.op(), k))
     }
     fn pick(&mut self, d: u32, s: u32, cc: u32) {
         self.w(0x9a800000 | d | s << 5 | cc << 12 | d << 16);
@@ -846,7 +846,7 @@ impl Emit for Cg<Arm64> {
             }
         };
         self.opnds = (Opnd::Reg(n), y);
-        self.trap_if(match ins.op {
+        self.trap_if(match ins.op() {
             op::CHKIDX => HS,
             op::CHKLE => HI,
             _ => EQ,
@@ -1062,7 +1062,7 @@ impl Emit for Cg<Arm64> {
     fn value(&mut self, g: &G, b: &Ir, i: usize) {
         let mut ins = b.insts[i];
         let (x, y) = (ins.a, ins.b);
-        match ins.op {
+        match ins.op() {
             op::LOAD => {
                 let k = self.k(g, b, ins.ty);
                 let ix = self.ix.take();
@@ -1078,7 +1078,7 @@ impl Emit for Cg<Arm64> {
                 return;
             }
             op::PADD | op::FIELD => {
-                let off = if ins.op == op::PADD {
+                let off = if ins.op() == op::PADD {
                     y as i32
                 } else {
                     g.field_off(res(g, b.ltres, ins.ty), y) as i32
@@ -1180,19 +1180,19 @@ impl Emit for Cg<Arm64> {
         let sg = k & 4 != 0;
         let nochk = b.nochk(g);
         if nochk {
-            ins.op = wraps(ins.op);
+            ins.op = ins.op().wraps().into();
         }
-        match ins.op {
-            op::EQ..=op::GE => {
+        match ins.op() {
+            op::comparison!() => {
                 self.cmp(b, k, x, y);
                 let d = self.dst(b, i);
-                self.w(0x1a9f07e0 | d | (Self::cc(ins.op, k) ^ 1) << 12);
+                self.w(0x1a9f07e0 | d | (Self::cc(ins.op(), k) ^ 1) << 12);
                 self.fin(b, i, d);
             }
             op::ADD | op::SUB | op::WADD | op::WSUB | op::NEG | op::WNEG => {
-                let chk = matches!(ins.op, op::ADD | op::SUB | op::NEG);
-                let mut sub = matches!(ins.op, op::SUB | op::WSUB | op::NEG | op::WNEG);
-                let (mut x, mut y) = if matches!(ins.op, op::NEG | op::WNEG) {
+                let chk = matches!(ins.op(), op::ADD | op::SUB | op::NEG);
+                let mut sub = matches!(ins.op(), op::SUB | op::WSUB | op::NEG | op::WNEG);
+                let (mut x, mut y) = if matches!(ins.op(), op::NEG | op::WNEG) {
                     (mk(IMM, 0), x)
                 } else {
                     (x, y)
@@ -1263,15 +1263,15 @@ impl Emit for Cg<Arm64> {
                 let n = self.plain_at(b, x);
                 self.w(0x089ffc00 | ((k & 3) as u32) << 30 | n << 5 | m);
             }
-            op::AXCHG..=op::AMIN => {
+            op::exchange!() => {
                 let mut m = self.reg(b, y, B);
                 let n = self.plain_at(b, x);
-                if ins.op == op::AAND {
+                if ins.op() == op::AAND {
                     self.w(0x2a2003e0 | 1 << 31 | X8 | m << 16);
                     m = X8;
                 } // clears the others
                 let d = self.dst(b, i);
-                let o = match ins.op {
+                let o = match ins.op() {
                     op::AXCHG => 8,
                     op::AADD => 0,
                     op::AAND => 1,
@@ -1383,7 +1383,7 @@ impl Emit for Cg<Arm64> {
                 let n = self.reg(b, x, A);
                 let m = self.reg(b, y, B);
                 let d = self.dst(b, i);
-                if ins.op == op::WMUL {
+                if ins.op() == op::WMUL {
                     self.w(rrr(0x1b007c00 | s, d, n, m));
                     if small {
                         self.ext(d, d, k);
@@ -1411,7 +1411,7 @@ impl Emit for Cg<Arm64> {
                 self.fin(b, i, d);
             }
             op::DIV | op::REM => {
-                let rem = ins.op == op::REM;
+                let rem = ins.op() == op::REM;
                 let cy = b.cval(y);
                 if let (Some(v), false) = (cy, sg) {
                     if v > 0 && (v as u64).is_power_of_two() {
@@ -1481,7 +1481,7 @@ impl Emit for Cg<Arm64> {
                         let d = self.dst(b, i);
                         let w = if s != 0 { 64 } else { 32 };
                         let nn = if s != 0 { 1 << 22 } else { 0 };
-                        if ins.op == op::SHL {
+                        if ins.op() == op::SHL {
                             self.w(0x53000000 | s | nn | d | n << 5 | ((w - v) % w) << 16 | (w - 1 - v) << 10);
                             if small {
                                 self.ext(d, d, k);
@@ -1511,7 +1511,7 @@ impl Emit for Cg<Arm64> {
                 }
                 let d = self.dst(b, i);
                 self.w(rrr(
-                    if ins.op == op::SHL {
+                    if ins.op() == op::SHL {
                         0x1ac02000
                     } else if sg {
                         0x1ac02800
@@ -1522,7 +1522,7 @@ impl Emit for Cg<Arm64> {
                     n,
                     m,
                 ));
-                if small && ins.op == op::SHL {
+                if small && ins.op() == op::SHL {
                     self.ext(d, d, k);
                 }
                 self.fin(b, i, d);
@@ -1530,7 +1530,7 @@ impl Emit for Cg<Arm64> {
             op::AND | op::OR | op::XOR => {
                 let (x, y) = if b.cval(x).is_some() { (y, x) } else { (x, y) };
                 let n = self.reg(b, x, A);
-                let o = match ins.op {
+                let o = match ins.op() {
                     op::AND => 0u32,
                     op::OR => 1,
                     _ => 2,
@@ -1560,7 +1560,7 @@ impl Emit for Cg<Arm64> {
                 }
                 self.fin(b, i, d);
             }
-            _ => unreachable!("op {}", ins.op),
+            _ => unreachable!("op {:?}", ins.op()),
         }
     }
     fn place(&mut self, b: &Ir, at: u32, n: usize, _: Ref, _: Ref) {
@@ -1643,7 +1643,7 @@ impl Emit for Cg<Arm64> {
             self.free &= !1;
             self.owner[0] = i as u32;
             self.loc[i] = Loc { k: Lk::Reg, own: true, r: 0, off: 0 };
-            if i + 1 < b.insts.len() && b.insts[i + 1].op == op::RET2 {
+            if i + 1 < b.insts.len() && b.insts[i + 1].op() == op::RET2 {
                 self.free &= !2;
                 let r = self.alloc(i as u32);
                 self.mov(r, 0);

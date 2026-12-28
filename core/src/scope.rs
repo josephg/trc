@@ -216,7 +216,7 @@ impl<'g> Fx<'g> {
             .b
             .insts
             .iter()
-            .position(|x| matches!(x.op, op::CALL | op::CALLG) && x.a == i)
+            .position(|x| matches!(x.op(), op::CALL | op::CALLG) && x.a == i)
             .and_then(|i| self.b.at.iter().find(|a| a.i == i as u32));
         self.hidden_ty(a, at.map_or(self.p.saturating_sub(1), |a| a.tok))
     }

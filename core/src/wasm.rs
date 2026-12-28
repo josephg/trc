@@ -5,6 +5,7 @@
 //! they have an address. Blocks and loops are recovered from the order of the labels, see `nest`. Everything is LEB128
 //! of minimal size, except what only the linker knows, which has a fixed size, so that code can be made in parallel and
 //! does not depend on who makes it.
+use crate::op::Gives;
 use crate::plain::Written;
 use crate::{
     cabi::{callee, classify, sig_of, By, CSig, Pass},
@@ -514,7 +515,7 @@ impl Gen for Wasm {
                 p += 1;
                 continue;
             }
-            match ins.op {
+            match ins.op() {
                 op::LABEL => {
                     self.unpend();
                     let l = root(b, ins.a);
@@ -540,16 +541,16 @@ impl Gen for Wasm {
                 }
                 op::BRT | op::BRF => {
                     let l = root(b, ins.b);
-                    let no = ins.op == op::BRF;
+                    let no = ins.op() == op::BRF;
                     let no = if rk(ins.a) == TMP && b.insts[ri(ins.a)].goes() == Goes::Branch {
                         let c = b.insts[ri(ins.a)];
-                        if c.op == op::ISVAR {
+                        if c.op() == op::ISVAR {
                             self.on_variant(g, b, c);
                             no
                         } else {
                             let k = self.k(g, b, c.ty);
-                            let nan = k & FL != 0 && c.op > op::NE;
-                            self.cmp(b, k, if no && !nan { not(c.op) } else { c.op }, c.a, c.b);
+                            let nan = k & FL != 0 && !matches!(c.op(), op::EQ | op::NE);
+                            self.cmp(b, k, if no && !nan { c.op().negated() } else { c.op() }, c.a, c.b);
                             no && nan
                         }
                     } else {
@@ -602,7 +603,7 @@ impl Gen for Wasm {
                     continue;
                 }
                 op::RET | op::RETG => {
-                    if ins.op == op::RETG {
+                    if ins.op() == op::RETG {
                         let r = result(g, rt);
                         let c = if b.cabi { classify(g, &[], rt).ret.by } else { By::Val };
                         if let By::One(k) = c {
@@ -719,7 +720,7 @@ impl Gen for Wasm {
                     self.check(g, b, k, op::EQ, ins);
                 }
                 op::CHKIDX | op::CHKLE => {
-                    self.check(g, b, 10, if ins.op == op::CHKIDX { op::GE } else { op::GT }, ins);
+                    self.check(g, b, 10, if ins.op() == op::CHKIDX { op::GE } else { op::GT }, ins);
                 }
                 op::NOP | op::INITP | op::MOVEP | op::VARP | op::RET2 => {}
                 // Evaluated even if nobody uses it: that may fail.
@@ -731,15 +732,11 @@ impl Gen for Wasm {
                     }
                 }
                 _ => {
-                    if ins.uses == 0
-                        && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST
-                            | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS | op::WMUL..=op::GE
-                                | op::AND..=op::OR | op::NOT | op::SIZEOF | op::FNADDR)
-                    {
-                        if !matches!(ins.op, op::SIZEOF | op::FNADDR | op::FCONST) {
+                    if ins.uses == 0 && ins.op().only_gives() {
+                        if ins.op().reads_a() {
                             self.drop1(b, ins.a);
                         }
-                        if matches!(ins.op, op::ELEM | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) {
+                        if ins.op().reads_b() {
                             self.drop1(b, ins.b);
                         }
                     } else if ins.goes() != Goes::Branch {
@@ -987,16 +984,6 @@ fn opposite(o: u8) -> u8 {
         i => i - 6,
     }
 }
-fn not(o: u8) -> u8 {
-    match o {
-        op::EQ => op::NE,
-        op::NE => op::EQ,
-        op::LT => op::GE,
-        op::GE => op::LT,
-        op::GT => op::LE,
-        _ => op::GT,
-    }
-}
 /// Size of the header in front of a body, at most; the body is made after such a gap.
 const GAP: usize = 64;
 
@@ -1215,7 +1202,7 @@ impl Wasm {
             return self.bl(FAIL);
         }
         let ins = b.insts[self.cur as usize];
-        let k = if ins.op == op::CHKNE {
+        let k = if ins.op() == op::CHKNE {
             self.k(g, b, ins.ty)
         } else {
             g.pk
@@ -1252,7 +1239,7 @@ impl Wasm {
         self.bl(REPORT);
     }
     /// Panics if `o` holds of the operands of `ins`, of kind `k`.
-    fn check(&mut self, g: &G, b: &Ir, k: u8, o: u8, ins: Inst) {
+    fn check(&mut self, g: &G, b: &Ir, k: u8, o: Op, ins: Inst) {
         if !self.says {
             self.cmp(b, k, o, ins.a, ins.b);
             return self.br(BR_IF, NONE - 1);
@@ -1427,13 +1414,13 @@ impl Wasm {
     fn falls(&self, b: &Ir, p: usize, l: u32) -> bool {
         p + 1 < self.len(b) && {
             let x = b.insts[self.sq(p + 1)];
-            x.op == op::LABEL && root(b, x.a) == l
+            x.op() == op::LABEL && root(b, x.a) == l
         }
     }
     /// The next label.
     fn after(&self, b: &Ir, p: usize) -> usize {
         let mut j = p + 1;
-        while j < self.len(b) && b.insts[self.sq(j)].op != op::LABEL {
+        while j < self.len(b) && b.insts[self.sq(j)].op() != op::LABEL {
             j += 1;
         }
         j
@@ -1487,7 +1474,7 @@ impl Wasm {
                     self.kinds[l] = self.made(g, b, i);
                 }
             }
-            match ins.op {
+            match ins.op() {
                 op::SET => {
                     let l = ins.a as usize;
                     if self.kinds[l] == 0 {
@@ -1515,22 +1502,22 @@ impl Wasm {
                     bb = 2 * p as u32 + 2;
                 }
                 op::JMP | op::TRAP | op::RET | op::RETG => {
-                    if ins.op == op::JMP && !self.falls(b, p, root(b, ins.a)) {
+                    if ins.op() == op::JMP && !self.falls(b, p, root(b, ins.a)) {
                         jump(self, ins.a, p, bb);
                     }
-                    if ins.op == op::TRAP && (ins.a, ins.b) != (0, 1) {
+                    if ins.op() == op::TRAP && (ins.a, ins.b) != (0, 1) {
                         self.cold = !self.says;
                     }
-                    if ins.op == op::RET || ins.op == op::RETG {
+                    if ins.op() == op::RET || ins.op() == op::RETG {
                         self.rets += 1;
                     }
                     p = self.after(b, p);
-                    if ins.op == op::JMP {
+                    if ins.op() == op::JMP {
                         before = (p, root(b, ins.a));
                     }
                     continue;
                 }
-                op::MUL..=op::SHR | op::NEG | op::CHKIDX..=op::CHKNE => self.cold = !self.says,
+                o if o.row().does == op::Does::Checks => self.cold = !self.says,
                 op::ACADDR if !self.cold && !self.says => {
                     self.cold =
                         g.kinsts[crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, Ty::of_bits(ins.b)))].over
@@ -1693,19 +1680,8 @@ impl Wasm {
     /// The kind of what an instruction makes.
     fn made(&self, g: &G, b: &Ir, i: usize) -> u8 {
         let ins = b.insts[i];
-        match ins.op {
+        match ins.op() {
             op::SIZEOF if ins.a == intr::LANES as u32 => 3,
-            op::MUL..=op::WSUB
-            | op::NEG
-            | op::NOT
-            | op::WNEG
-            | op::CAST
-            | op::FCONST
-            | op::UN
-            | op::ROR
-            | op::BITS
-            | op::LOAD
-            | op::ACONST => self.k(g, b, ins.ty),
             op::CALL | op::CALLG => {
                 let t = res(g, b.ltres, ins.ty);
                 if mods(t) != 0 {
@@ -1714,9 +1690,12 @@ impl Wasm {
                     self.kt(g, t)
                 }
             }
-            op::EQ..=op::GE | op::ISVAR => 8,
-            op::DISC => 15,
-            _ => g.pk,
+            o => match o.gives() {
+                Gives::Own => self.k(g, b, ins.ty),
+                Gives::Bool => 8,
+                Gives::Discriminant => 15,
+                Gives::Word | Gives::Nothing => g.pk,
+            },
         }
     }
     fn homes(&mut self, g: &G, b: &Ir, rt: Ty) -> Sig {
@@ -2093,7 +2072,7 @@ impl Wasm {
     /// locals.
     fn ahead(&mut self, g: &G, b: &Ir, i: usize, k: usize) {
         let ins = b.insts[i];
-        let r = match ins.op {
+        let r = match ins.op() {
             op::SET => mk(ADDR, ins.a),
             op::CALL => {
                 let n = (b.extra[ins.b as usize] & NARGS) as usize;
@@ -2101,7 +2080,7 @@ impl Wasm {
             }
             _ => ins.a,
         };
-        let wait = matches!(ins.op, op::SET | op::STORE);
+        let wait = matches!(ins.op(), op::SET | op::STORE);
         let (mut off, mut ty) = (0, 255); // only a constant has a type here
         if Self::is_tmp(b, r) {
             let x = self.tmp[ri(r)];
@@ -2122,7 +2101,7 @@ impl Wasm {
             self.get(self.fp);
             off = !self.home[ri(r)];
         } else {
-            ty = if ins.op == op::SUB || ins.op == op::WSUB {
+            ty = if ins.op() == op::SUB || ins.op() == op::WSUB {
                 wt(self.k(g, b, ins.ty))
             } else {
                 I32
@@ -2355,7 +2334,7 @@ impl Wasm {
         let o = self.take(b, &[od(x, I32)]);
         self.out(b, i, I32, o + off);
     }
-    fn cmp(&mut self, b: &Ir, k: u8, o: u8, x: Ref, y: Ref) {
+    fn cmp(&mut self, b: &Ir, k: u8, o: Op, x: Ref, y: Ref) {
         let ty = wt(k);
         // In the order that keeps what is pending on the stack.
         let (x, y, o) = if self.swapped(b, x, y) {
@@ -2510,7 +2489,7 @@ impl Wasm {
     fn value(&mut self, g: &G, b: &Ir, i: usize) {
         let mut ins = b.insts[i];
         let (x, y) = (ins.a, ins.b);
-        match ins.op {
+        match ins.op() {
             op::PADD => return self.address(b, i, x, y as i32),
             op::FIELD => return self.address(b, i, x, g.field_off(res(g, b.ltres, ins.ty), y) as i32),
             op::ELEM => {
@@ -2559,7 +2538,7 @@ impl Wasm {
                     self.i32(1);
                     self.trap(g, b);
                 }
-                let ty = if ins.op == op::ACONST {
+                let ty = if ins.op() == op::ACONST {
                     let ty = wt(self.k(g, b, ins.ty));
                     self.cons(ty, g.kinsts[v].val);
                     ty
@@ -2595,9 +2574,9 @@ impl Wasm {
             _ => {}
         }
         let k = self.k(g, b, ins.ty);
-        if k & FL != 0 && !matches!(ins.op, op::LOAD | op::EQ..=op::GE)
-            || ins.op == op::CAST && self.k(g, b, Ty::of_bits(y)) & FL != 0
-            || ins.op == op::BITS
+        if k & FL != 0 && !matches!(ins.op(), op::LOAD | op::comparison!())
+            || ins.op() == op::CAST && self.k(g, b, Ty::of_bits(y)) & FL != 0
+            || ins.op() == op::BITS
         {
             return self.fvalue(g, b, i, k);
         }
@@ -2606,9 +2585,9 @@ impl Wasm {
         let bits = 8i64 << (k & 3);
         let nochk = b.nochk(g);
         if nochk {
-            ins.op = wraps(ins.op);
+            ins.op = ins.op().wraps().into();
         }
-        match ins.op {
+        match ins.op() {
             op::LOAD if self.in_local(x) => match self.home[ri(x)] {
                 i32::MAX => self.i32(0),
                 h => self.get(h as u32),
@@ -2632,8 +2611,8 @@ impl Wasm {
                     self.ext(k);
                 }
             }
-            op::EQ..=op::GE => {
-                self.cmp(b, k, ins.op, x, y);
+            op::comparison!() => {
+                self.cmp(b, k, ins.op(), x, y);
                 return self.out(b, i, I32, 0);
             }
             op::UN => {
@@ -2673,9 +2652,9 @@ impl Wasm {
                 self.get(l);
                 self.num(SUB, ty);
             }
-            op::ADD | op::SUB | op::MUL => self.checked(g, b, ins.op, k, x, y),
+            op::ADD | op::SUB | op::MUL => self.checked(g, b, ins.op(), k, x, y),
             op::WADD | op::WSUB | op::WMUL | op::AND | op::OR | op::XOR => {
-                let o = match ins.op {
+                let o = match ins.op() {
                     op::WADD => ADD,
                     op::WSUB => SUB,
                     op::WMUL => MUL,
@@ -2695,7 +2674,7 @@ impl Wasm {
                 }
             }
             op::DIV | op::REM => {
-                let o = if ins.op == op::DIV { DIV } else { REM } + u;
+                let o = if ins.op() == op::DIV { DIV } else { REM } + u;
                 match b.cval(y) {
                     Some(v) if v != 0 && !(sg && v == -1) => {
                         self.take2(b, x, y, ty);
@@ -2726,7 +2705,7 @@ impl Wasm {
                 }
             }
             _ => {
-                let o = if ins.op == op::SHL { SHL } else { SHR + u };
+                let o = if ins.op() == op::SHL { SHL } else { SHR + u };
                 match b.cval(y).map(|v| if nochk { v & (bits - 1) } else { v }) {
                     Some(v) if (0..bits).contains(&v) => {
                         self.take1(b, x, ty);
@@ -2771,7 +2750,7 @@ impl Wasm {
         let ins = b.insts[i];
         let (x, y, ty) = (ins.a, ins.b, wt(k));
         let o = (ty & 1) * 14; // from an operation of f32 to that of f64
-        match ins.op {
+        match ins.op() {
             op::FCONST => self.cons(ty, b.cval(if k == KF32 { y } else { x }).unwrap()),
             op::NEG => {
                 self.take1(b, x, ty);
@@ -2822,18 +2801,18 @@ impl Wasm {
                 }
             }
             _ => {
-                let (x, y) = if matches!(ins.op, op::ADD | op::MUL) && self.swapped(b, x, y) {
+                let (x, y) = if matches!(ins.op(), op::ADD | op::MUL) && self.swapped(b, x, y) {
                     (y, x)
                 } else {
                     (x, y)
                 };
                 self.take2(b, x, y, ty);
-                self.op(o + match ins.op {
+                self.op(o + match ins.op() {
                     op::ADD => 0x92,
                     op::SUB => 0x93,
                     op::MUL => 0x94,
                     op::DIV => 0x95,
-                    o => unreachable!("op {o} of floats"),
+                    o => unreachable!("op {o:?} of floats"),
                 });
             }
         }
@@ -2860,7 +2839,7 @@ impl Wasm {
         }
     }
     /// Sum, difference or product, or trap.
-    fn checked(&mut self, g: &G, b: &Ir, o: u8, k: u8, x: Ref, y: Ref) {
+    fn checked(&mut self, g: &G, b: &Ir, o: Op, k: u8, x: Ref, y: Ref) {
         let (ty, sg) = (wt(k), k & 4 != 0);
         let w = match o {
             op::ADD => ADD,
@@ -2995,7 +2974,7 @@ impl Wasm {
         let mut ops = std::mem::take(&mut self.ops);
         ops.clear();
         let (mut code, mut ptr) = (CodeRef::NONE, (NOREF, 0));
-        if ins.op == op::CALLG {
+        if ins.op() == op::CALLG {
             self.fl.clear();
             for j in 0..n {
                 let (a, t) = (b.extra[x + 2 + j], b.extra[x + 2 + n + j]);

@@ -19,7 +19,7 @@ pub const fn is_odd(t: Ty) -> bool {
     matches!(t, t::I128 | t::U128 | t::F128 | t::F16)
 }
 /// Folds an operation; `None` if it would panic. `sg`: signed.
-pub fn fold128(o: u8, a: u128, b: u128, sg: bool) -> Option<u128> {
+pub fn fold128(o: Op, a: u128, b: u128, sg: bool) -> Option<u128> {
     let (x, y) = (a as i128, b as i128);
     Some(match o {
         op::MUL => {
@@ -269,7 +269,7 @@ impl Fx<'_> {
         let e = self.wrt(UMULH, &[E::new(W, S(a)), E::new(W, S(b))], W);
         self.s(e)
     }
-    fn wbin(&mut self, o: u8, a: Ref, b: Ref) -> Ref {
+    fn wbin(&mut self, o: Op, a: Ref, b: Ref) -> Ref {
         // 0 is common: the upper half of what was a `u64`.
         match (o, self.b.cval(a), self.b.cval(b)) {
             (op::WMUL | op::AND, Some(0), _) => return a,
@@ -280,12 +280,12 @@ impl Fx<'_> {
         }
         self.bin(o, W, a, b)
     }
-    fn wsh(&mut self, o: u8, a: Ref, n: u32) -> Ref {
+    fn wsh(&mut self, o: Op, a: Ref, n: u32) -> Ref {
         let n = self.imm(n as i64);
         self.wbin(o, a, n)
     }
     /// An operator that wraps, or whose operands need no check.
-    fn wwrap(&mut self, o: u8, a: (Ref, Ref), b: (Ref, Ref)) -> (Ref, Ref) {
+    fn wwrap(&mut self, o: Op, a: (Ref, Ref), b: (Ref, Ref)) -> (Ref, Ref) {
         match o {
             op::WADD => {
                 let l = self.wbin(o, a.0, b.0);
@@ -337,7 +337,7 @@ impl Fx<'_> {
     }
     /// `l o r` with checks and without, one behind the other, and a branch for the program to choose.
     #[cold]
-    fn both_ways(&mut self, o: u8, l: E, r: E) -> E {
+    fn both_ways(&mut self, o: Op, l: E, r: E) -> E {
         let ty = self.sh(l.ty());
         // What both branches read has to be in variables.
         let (l, r) = (self.in_variables(l), self.in_variables(r));
@@ -375,8 +375,8 @@ impl Fx<'_> {
         E::new(ty, S(mk(LOC, l)))
     }
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
-    pub(super) fn warith(&mut self, o: u8, l: E, r: E) -> E {
-        let is_checked = crate::cg::wraps(o) != o || matches!(o, op::SHL | op::SHR);
+    pub(super) fn warith(&mut self, o: Op, l: E, r: E) -> E {
+        let is_checked = o.wraps() != o || matches!(o, op::SHL | op::SHR);
         if is_checked && self.is_for_programs() && self.sh(l.ty()) != t::F128 {
             return self.both_ways(o, l, r);
         }
@@ -386,7 +386,7 @@ impl Fx<'_> {
         if ty == t::F128 {
             return self.quad_op(o, l, r);
         }
-        let o = if self.nochk() { crate::cg::wraps(o) } else { o };
+        let o = if self.nochk() { o.wraps() } else { o };
         let sg = ty == t::I128;
         let a = self.halves(l);
         if o == op::SHL || o == op::SHR {
@@ -536,7 +536,7 @@ impl Fx<'_> {
         self.bin(op::OR, t::BOOL, hi, c)
     }
     /// A comparison: a `bool`.
-    pub(super) fn wcmp(&mut self, o: u8, l: E, r: E) -> Ref {
+    pub(super) fn wcmp(&mut self, o: Op, l: E, r: E) -> Ref {
         let sg = self.sh(l.ty()) == t::I128;
         let [l, r] = [l, r].map(|e| {
             if matches!(e.v(), M(..) | L(..) | F(..)) {
@@ -592,7 +592,7 @@ impl Fx<'_> {
             self.e1(op::CAST, W, v, ty.bits())
         }
     }
-    fn wshift(&mut self, o: u8, ty: Ty, (l, h): (Ref, Ref), n: Ref) -> E {
+    fn wshift(&mut self, o: Op, ty: Ty, (l, h): (Ref, Ref), n: Ref) -> E {
         let sg = ty == t::I128 && o == op::SHR;
         let n = if !self.nochk() {
             n
@@ -790,7 +790,7 @@ impl Fx<'_> {
         )
     }
     /// For a loop over a wide range: compares local `i` with what is at `end`; adds 1.
-    pub(super) fn wide_end(&mut self, o: u8, ty: Ty, i: u32, end: Ref) -> Ref {
+    pub(super) fn wide_end(&mut self, o: Op, ty: Ty, i: u32, end: Ref) -> Ref {
         self.wcmp(o, E::new(ty, M(mk(ADDR, i), 0)), E::new(ty, M(end, 0)))
     }
     pub(super) fn wide_step(&mut self, ty: Ty, i: u32) {

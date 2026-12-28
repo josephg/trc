@@ -105,7 +105,7 @@ impl<'g> Fx<'g> {
     pub(crate) fn lit(&self, r: Ref) -> Option<i64> {
         if rk(r) == TMP {
             let i = self.b.insts[ri(r)];
-            if i.op == op::CAST && i.b == t::I64.bits() {
+            if i.op() == op::CAST && i.b == t::I64.bits() {
                 return self.b.cval(i.a);
             }
         }
@@ -1667,7 +1667,7 @@ impl<'g> Fx<'g> {
             && !self.dead
             && {
                 let i = &self.b.insts[now as usize - 1];
-                i.op == op::STORE && matches!(rk(i.b), IMM | BIG | OBJ | TMP) || i.op == op::COPY
+                i.op() == op::STORE && matches!(rk(i.b), IMM | BIG | OBJ | TMP) || i.op() == op::COPY
             }
             && self.g.opt.has(crate::opt::ARRAYS)
         {
@@ -1682,7 +1682,7 @@ impl<'g> Fx<'g> {
     #[cold]
     fn unmade(&mut self, t0: u32, c0: usize) {
         for i in &mut self.b.insts[t0 as usize..] {
-            i.op = op::NOP;
+            i.op = op::NOP.into();
         }
         self.roots.retain(|r| ri(r.0) < t0 as usize);
         for c in &mut self.iconsts[c0..] {
@@ -1696,7 +1696,7 @@ impl<'g> Fx<'g> {
             return false;
         }
         let i = self.b.insts[t0 as usize];
-        if !matches!(i.op, op::CALL | op::CALLG) || i.a & GENF == 0 {
+        if !matches!(i.op(), op::CALL | op::CALLG) || i.a & GENF == 0 {
             return false;
         }
         let f = self.b.gcalls[(i.a & !GENF) as usize].0;
@@ -1706,7 +1706,7 @@ impl<'g> Fx<'g> {
             && self.adt_of(f.self_ty).is_some_and(|a| self.g.adts[a].is(La::MAYBE_UNINIT))
             && self.g.name(f.name) == "uninit";
         if is {
-            self.b.insts[t0 as usize].op = op::NOP;
+            self.b.insts[t0 as usize].op = op::NOP.into();
         }
         is
     }

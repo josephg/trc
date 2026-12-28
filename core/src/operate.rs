@@ -25,10 +25,10 @@ impl<'g> Fx<'g> {
             self.e1(op::CAST, ty, r, t::F64.bits())
         }
     }
-    pub(super) fn bin(&mut self, o: u8, ty: Ty, a: Ref, b: Ref) -> Ref {
+    pub(super) fn bin(&mut self, o: Op, ty: Ty, a: Ref, b: Ref) -> Ref {
         if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) {
             let mut kd = self.kind(ty);
-            if kd == 0 && (op::EQ..=op::GE).contains(&o) {
+            if kd == 0 && o.is_comparison() {
                 kd = 8 | 7;
             }
             if kd != 0 {
@@ -42,7 +42,7 @@ impl<'g> Fx<'g> {
                         } else {
                             y
                         };
-                        if let Some(v) = fold(crate::cg::wraps(o), x, y, kd) {
+                        if let Some(v) = fold(o.wraps(), x, y, kd) {
                             return self.imm(v);
                         }
                     }
@@ -54,14 +54,14 @@ impl<'g> Fx<'g> {
                 }
             }
             self.doubt(o, ty, x, y);
-        } else if o <= op::SHR && (!self.cmode || self.prom && ty.is_local()) {
+        } else if matches!(o, op::checked!()) && (!self.cmode || self.prom && ty.is_local()) {
             self.may_fail(o, ty, a, b);
         }
         if o == op::REM && !self.cmode && self.is_flo(ty) {
             return self.frem(ty, a, b);
         }
         let r = self.e2(o, ty, a, b);
-        if o <= op::SHR {
+        if matches!(o, op::checked!()) {
             self.tell(pn::OP);
         }
         r
@@ -86,7 +86,7 @@ impl<'g> Fx<'g> {
         self.rv(l)
     }
     pub(super) fn arith(&mut self, tk: u32, l: E, r: E, t0: u32) -> E {
-        let o = (tk - k::STAR) as u8;
+        let o = Op::of_token(tk);
         self.hzv(l.v(), t0);
         if l.ty().is_local() && self.is_var(l.ty())
             || self.is_untold(r.ty()) && self.is_number(l.ty()) && !self.wide(l.ty())
@@ -111,7 +111,7 @@ impl<'g> Fx<'g> {
                 self.no_operator_for(l.ty(), tk);
             }
             if !((o == op::AND || o == op::OR || o == op::XOR) && self.sh(l.ty()) == t::BOOL)
-                && self.need_num(l.ty(), o <= op::SUB)
+                && self.need_num(l.ty(), matches!(o, op::MUL | op::DIV | op::REM | op::ADD | op::SUB))
             {
                 let (a, b) = (self.s(l), self.s(r));
                 return E::new(t::F16, S(self.half_op(o, a, b)));
@@ -578,7 +578,7 @@ impl<'g> Fx<'g> {
                     if !self.found_types.is_empty() {
                         self.told_op(LateAt::Right(at), r.ty());
                     }
-                    let late = r.ty().is_local() && self.compares_late((t - k::EQEQ) as u8 + op::EQ, l.ty(), r.ty());
+                    let late = r.ty().is_local() && self.compares_late(Op::of_token(t), l.ty(), r.ty());
                     if self.lnt.is_some() {
                         self.limits(t, st, at, l.ty());
                     }
@@ -604,7 +604,7 @@ impl<'g> Fx<'g> {
                         let r = if mods(y) != 0 { self.rv(r) } else { self.at_place(r, y) };
                         self.hzv(l.v(), t0);
                         self.binat = at;
-                        l = self.for_op(at, |f| f.cmp_places((t - k::EQEQ) as u8 + op::EQ, l, r));
+                        l = self.for_op(at, |f| f.cmp_places(Op::of_token(t), l, r));
                         continue;
                     }
                     let r = if self.sh(r.ty()) == t::NEVER
@@ -624,14 +624,14 @@ impl<'g> Fx<'g> {
                         let r = self.rv(r);
                         self.hzv(l.v(), t0);
                         self.binat = at;
-                        l = self.open_op((t - k::EQEQ) as u8 + op::EQ, l, r);
+                        l = self.open_op(Op::of_token(t), l, r);
                         continue;
                     }
                     self.must_as_left(l.ty(), r.ty(), t);
                     let ty = self.sh(l.ty());
                     if is_odd(ty) {
                         self.hzv(l.v(), t0);
-                        let o = (t - k::EQEQ) as u8 + op::EQ;
+                        let o = Op::of_token(t);
                         l = E::new(
                             t::BOOL,
                             S(if ty == t::F16 {
@@ -651,7 +651,7 @@ impl<'g> Fx<'g> {
                         if self.kctx && !self.of_lib() {
                             self.err("pointers cannot be reliably compared during const eval");
                         }
-                        let o = (t - k::EQEQ) as u8 + op::EQ;
+                        let o = Op::of_token(t);
                         l = self.fat_cmp(o, l, r);
                         if PREC[self.t().kind() as usize] == 3 {
                             self.err("comparison operators cannot be chained");
@@ -672,7 +672,7 @@ impl<'g> Fx<'g> {
                     }
                     self.hzv(l.v(), t0);
                     let (a, b) = (self.s(l), self.s(r));
-                    l = E::new(t::BOOL, S(self.bin((t - k::EQEQ) as u8 + op::EQ, ty, a, b)));
+                    l = E::new(t::BOOL, S(self.bin(Op::of_token(t), ty, a, b)));
                     if PREC[self.t().kind() as usize] == 3 {
                         self.err("comparison operators cannot be chained");
                     }
@@ -1032,7 +1032,7 @@ impl<'g> Fx<'g> {
                         .b
                         .insts
                         .last_mut()
-                        .filter(|i| i.op == op::TRAP && i.trap() == Trap::NoValue)
+                        .filter(|i| i.op() == op::TRAP && i.trap() == Trap::NoValue)
                     {
                         *i = Inst::NOP;
                     }

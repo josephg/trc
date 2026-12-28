@@ -343,7 +343,7 @@ impl Fx<'_> {
         }
         true
     }
-    pub(super) fn test(&mut self, o: u8, ty: Ty, a: Ref, b: Ref, fail_: u32) {
+    pub(super) fn test(&mut self, o: Op, ty: Ty, a: Ref, b: Ref, fail_: u32) {
         let c = self.bin(o, ty, a, b);
         if fail_ != 0 {
             self.br(false, c, fail_);
@@ -365,7 +365,7 @@ impl Fx<'_> {
             k => k,
         }
     }
-    fn less(&self, ty: Ty, a: i128, b: i128, o: u8) -> bool {
+    fn less(&self, ty: Ty, a: i128, b: i128, o: Op) -> bool {
         if self.wide(ty) {
             soft::quads(o, a as u128, b as u128)
         } else {
@@ -423,12 +423,12 @@ impl Fx<'_> {
             let single = self.fkind(e.ty()) == KF32;
             let i = self.b.insts[ri(v)];
             // `-0.0` of a type that is not known yet.
-            let (i, sign) = if i.op == op::NEG && rk(i.a) == TMP {
+            let (i, sign) = if i.op() == op::NEG && rk(i.a) == TMP {
                 (self.b.insts[ri(i.a)], if single { 1 << 31 } else { i64::MIN })
             } else {
                 (i, 0)
             };
-            if i.op == op::FCONST {
+            if i.op() == op::FCONST {
                 return (self.b.cval(if single { i.b } else { i.a }).unwrap() ^ sign) as i128;
             }
         }
@@ -1177,7 +1177,7 @@ impl Fx<'_> {
             }
         };
         if fl_ {
-            let less = |a: i128, b: i128, o: u8| self.less(ty, a, b, o);
+            let less = |a: i128, b: i128, o: Op| self.less(ty, a, b, o);
             if let (Some(l), Some(h)) = (lo, hi) {
                 if t == k::DOT2 && !less(l, h, op::LT) {
                     self.no_range(ty, start, false);
@@ -1224,7 +1224,7 @@ impl Fx<'_> {
         let nd = self.pnote(k, ty, v, v);
         self.noted(nd);
     }
-    fn num_test(&mut self, o: u8, v: E, ty: Ty, n: i128, fl: u32) {
+    fn num_test(&mut self, o: Op, v: E, ty: Ty, n: i128, fl: u32) {
         if is_wide(ty) {
             let n = F(self.imm(n as i64), self.imm((n >> 64) as i64));
             let c = self.wcmp(o, v, E::new(ty, n));

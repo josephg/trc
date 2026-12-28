@@ -2,6 +2,7 @@
 //! of its type, whose fields are the captures, the state, and what lives across an `.await`. Which locals these are is
 //! read off the finished IR, which is then written out anew. See docs/design/async.md.
 use super::*;
+use crate::op::{Does, Gives};
 
 /// States: not begun, 1: done, a panic went through it, and from here on at the `.await`s.
 pub const PANICKED: u32 = 2;
@@ -11,91 +12,9 @@ pub(super) const DONE: u8 = 0;
 const GIVE: u8 = 1;
 const WAIT: u8 = 2;
 const STOP: u8 = 3;
-/// Calls `f` with each operand of instruction `x` that is a `Ref`, also those in `extra`.
-fn operands(x: &mut Inst, extra: &mut [u32], f: &mut dyn FnMut(&mut Ref)) {
-    match x.op {
-        op::MUL..=op::GE
-        | op::UMULH
-        | op::ROR
-        | op::CHKIDX..=op::CHKNE
-        | op::ASTORE..=op::AMIN
-        | op::ELEM
-        | op::PICK
-        | op::STORE => {
-            f(&mut x.a);
-            f(&mut x.b);
-        }
-        op::NEG
-        | op::NOT
-        | op::WNEG
-        | op::CAST
-        | op::LOAD
-        | op::PADD
-        | op::FIELD
-        | op::UN
-        | op::BITS
-        | op::ALOAD
-        | op::BRT
-        | op::BRF
-        | op::ISVAR
-        | op::DISC
-        | op::SETVAR
-        | op::DROP
-        | op::HIDE => f(&mut x.a),
-        op::RET | op::RETG => {
-            if x.a != NOREF {
-                f(&mut x.a);
-            }
-            if x.b != NOREF {
-                f(&mut x.b);
-            }
-        }
-        op::SET => f(&mut x.b),
-        op::COPY | op::FILL => {
-            let e = &mut extra[x.a as usize..];
-            f(&mut e[0]);
-            f(&mut e[2]);
-        }
-        op::CALL | op::CALLG => {
-            let e = &mut extra[x.b as usize..];
-            let n = (e[0] & NARGS) as usize;
-            if e[1] != NOREF {
-                f(&mut e[1]);
-            }
-            for r in &mut e[2..2 + n] {
-                f(r);
-            }
-        }
-        op::ACAS => {
-            f(&mut x.a);
-            let e = &mut extra[x.b as usize..];
-            f(&mut e[0]);
-            f(&mut e[1]);
-        }
-        op::RET2
-        | op::LABEL
-        | op::JMP
-        | op::SIZEOF
-        | op::ACONST
-        | op::ACADDR
-        | op::FNADDR
-        | op::THREAD
-        | op::TRAP
-        | op::NOP
-        | op::FCONST
-        | op::FENCE
-        | op::DSET
-        | op::YIELD
-        | op::INITP
-        | op::MOVEP
-        | op::VARP => {}
-        // A new one must be in a list here.
-        o => unreachable!("operands of {}", OPS[o as usize]),
-    }
-}
 /// The operand whose address, or one in the same value, `x` gives if it computes one.
 fn moves_address(x: Inst) -> Option<Ref> {
-    match x.op {
+    match x.op() {
         op::FIELD | op::PADD | op::ELEM | op::CAST | op::BITS => Some(x.a),
         op::ADD | op::SUB | op::WADD | op::WSUB => Some(x.a),
         // The address of a constant, or of a copy of it.
@@ -111,7 +30,7 @@ fn check_rooms(insts: &[Inst], extra: &mut [u32], env: Ref, clo: Ty, n: u32, onl
     let mut into = vec![NONE; insts.len()];
     for i in 0..insts.len() {
         let mut x = insts[i];
-        if x.op == op::FIELD && x.a == env && x.ty == clo && x.b > n {
+        if x.op() == op::FIELD && x.a == env && x.ty == clo && x.b > n {
             into[i] = x.b - n - 1;
             continue;
         }
@@ -119,7 +38,7 @@ fn check_rooms(insts: &[Inst], extra: &mut [u32], env: Ref, clo: Ty, n: u32, onl
             into[i] = into[ri(r)];
         }
         let mut one = NONE;
-        operands(&mut x, extra, &mut |r| {
+        x.each_ref(extra, |r| {
             let f = if rk(*r) == TMP { into[ri(*r)] } else { NONE };
             if f == NONE || only[f as usize] == NONE {
                 return;
@@ -128,8 +47,8 @@ fn check_rooms(insts: &[Inst], extra: &mut [u32], env: Ref, clo: Ty, n: u32, onl
                 fail(
                     0,
                     format!(
-                        "internal: fields {one} and {f} of a coroutine share their room, and `{}` names both",
-                        OPS[insts[i].op as usize]
+                        "internal: fields {one} and {f} of a coroutine share their room, and `{:?}` names both",
+                        insts[i].op()
                     ),
                 );
             }
@@ -175,12 +94,6 @@ fn part(b: &Body, x: Inst, extra: &mut Vec<u32>, q: u32) -> Option<Left> {
         ST_LIVE => Some(Left::All),
         f => Some(Left::IfFlag(f)),
     }
-}
-/// May a panic come out of it? As `Fx::may_unwind`.
-fn panics(o: u8) -> bool {
-    o <= op::SHR
-        || o >= op::CHKIDX && o <= op::CHKNE
-        || matches!(o, op::CALL | op::CALLG | op::DROP | op::NEG | op::TRAP)
 }
 type Bits = Vec<u64>;
 fn has(b: &[u64], i: usize) -> bool {
@@ -828,7 +741,7 @@ impl Fx<'_> {
         let at = |mut r: Ref| {
             while rk(r) == TMP {
                 let x = self.b.insts[ri(r)];
-                if !matches!(x.op, op::FIELD | op::PADD | op::ELEM) {
+                if !matches!(x.op(), op::FIELD | op::PADD | op::ELEM) {
                     break;
                 }
                 r = x.a;
@@ -856,7 +769,7 @@ impl Fx<'_> {
         // ---- blocks: they begin at labels, and behind what jumps
         let mut at = vec![NONE; b.labels.len()];
         for (i, x) in b.insts.iter().enumerate() {
-            if x.op == op::LABEL {
+            if x.op() == op::LABEL {
                 at[x.a as usize] = i as u32;
             }
         }
@@ -866,7 +779,7 @@ impl Fx<'_> {
             }
             l
         };
-        let ins = |op: u8, uses: u8, x: Mode, ty: Ty, a: u32, b: u32| Inst { op, uses, x, ty, a, b };
+        let ins = |op: Op, uses: u8, x: Mode, ty: Ty, a: u32, b: u32| Inst { op: op.into(), uses, x, ty, a, b };
         // These are there again each time.
         let mut own = vec![false; nl];
         own[0] = true;
@@ -910,13 +823,13 @@ impl Fx<'_> {
         let mut gone = vec![false; len];
         let mut dead = false;
         for (i, x) in b.insts.iter().enumerate() {
-            if x.op == op::LABEL {
+            if x.op() == op::LABEL {
                 dead = false;
             }
-            gone[i] = dead && x.op != op::NOP;
-            dead |= matches!(x.op, op::JMP | op::RET | op::RETG | op::TRAP);
+            gone[i] = dead && x.op() != op::NOP;
+            dead |= x.op().ends();
         }
-        let yields: Vec<usize> = (0..len).filter(|i| b.insts[*i].op == op::YIELD && !gone[*i]).collect();
+        let yields: Vec<usize> = (0..len).filter(|i| b.insts[*i].op() == op::YIELD && !gone[*i]).collect();
         let wide = bit && yields.len() > 120 || yields.len() > 250;
         self.coro.wide = wide;
         let sty = if wide { t::U16 } else { t::U8 };
@@ -940,7 +853,7 @@ impl Fx<'_> {
                 top = b.due[nd].1;
                 nd += 1;
             }
-            if !gone[i] && panics(b.insts[i].op) {
+            if !gone[i] && b.insts[i].op().may_panic() {
                 *a = top;
             }
         }
@@ -968,7 +881,7 @@ impl Fx<'_> {
                     continue;
                 }
                 let mut x = b.insts[i];
-                match x.op {
+                match x.op() {
                     op::JMP => {
                         live = inn[label(&b, x.a) as usize].clone();
                         continue;
@@ -1014,7 +927,7 @@ impl Fx<'_> {
                 if let Some(l) = cross(&b, i) {
                     cut(&mut live, l);
                 }
-                if x.op == op::DROP {
+                if x.op() == op::DROP {
                     for l in flags(x.left(), &extra) {
                         put(&mut live, l as usize);
                     }
@@ -1023,7 +936,7 @@ impl Fx<'_> {
                     due.go(ask[i], &b.nodes, &asks, |r| place(&b, r));
                     join(&mut live, &due.set);
                 }
-                operands(&mut x, &mut extra, &mut |r| match rk(*r) {
+                x.each_ref(&mut extra, |r| match rk(*r) {
                     TMP => {
                         if let Some(l) = cross(&b, ri(*r)) {
                             if !own[l] {
@@ -1047,23 +960,13 @@ impl Fx<'_> {
         for i in 0..len {
             if let Some(l) = cross(&b, i) {
                 let x = b.insts[i];
-                kept[l] = match x.op {
-                    op::MUL..=op::WSUB
-                    | op::NEG
-                    | op::NOT
-                    | op::WNEG
-                    | op::CAST
-                    | op::FCONST
-                    | op::UN
-                    | op::ROR
-                    | op::BITS
-                    | op::LOAD
-                    | op::ACONST
-                    | op::CALL
-                    | op::CALLG => x.ty,
-                    op::EQ..=op::GE | op::ISVAR => t::BOOL,
-                    op::DISC => t::I64,
-                    _ => t::USIZE,
+                kept[l] = match x.op().gives() {
+                    // For no reason but that it has always been so. It costs room, and nothing else.
+                    _ if x.op().row().does == Does::Syncs || x.op() == op::UMULH => t::USIZE,
+                    Gives::Own => x.ty,
+                    Gives::Bool => t::BOOL,
+                    Gives::Discriminant => t::I64,
+                    Gives::Word | Gives::Nothing => t::USIZE,
                 };
             }
         }
@@ -1109,17 +1012,17 @@ impl Fx<'_> {
                 continue;
             }
             let mut x = b.insts[i];
-            operands(&mut x, &mut extra, &mut |r| {
+            x.each_ref(&mut extra, |r| {
                 if matches!(rk(*r), ADDR | LOC) {
                     let f = &mut first[ri(*r)];
                     *f = (*f).min(i);
                 }
             });
-            if x.op == op::SET {
+            if x.op() == op::SET {
                 let f = &mut first[x.a as usize];
                 *f = (*f).min(i);
             }
-            let r = if matches!(x.op, op::SET | op::STORE) {
+            let r = if matches!(x.op(), op::SET | op::STORE) {
                 x.b
             } else if cross(&b, i).is_some() {
                 i as u32
@@ -1165,14 +1068,14 @@ impl Fx<'_> {
                     continue;
                 }
                 let mut x = b.insts[i];
-                match x.op {
+                match x.op() {
                     op::JMP => {
                         live = used[label(&b, x.a) as usize].clone();
                         continue;
                     }
                     op::RET | op::RETG | op::TRAP => live.fill(0),
                     op::BRT | op::BRF | op::YIELD => {
-                        let l = label(&b, if x.op == op::YIELD { x.a } else { x.b }) as usize;
+                        let l = label(&b, if x.op() == op::YIELD { x.a } else { x.b }) as usize;
                         for (a, b) in live.iter_mut().zip(&used[l]) {
                             *a |= b;
                         }
@@ -1187,11 +1090,11 @@ impl Fx<'_> {
                     }
                     _ => {}
                 }
-                let made = x.op != op::DROP;
-                if x.op == op::SET && first[x.a as usize] == i {
+                let made = x.op() != op::DROP;
+                if x.op() == op::SET && first[x.a as usize] == i {
                     cut(&mut live, x.a as usize);
                 }
-                operands(&mut x, &mut extra, &mut |r| {
+                x.each_ref(&mut extra, |r| {
                     if matches!(rk(*r), ADDR | LOC) {
                         let l = ri(*r);
                         let l = l - second(&b, l) as usize;
@@ -1205,14 +1108,14 @@ impl Fx<'_> {
                     }
                 });
                 // A pointer that may be fat is written whole each time, as a register is in the first reading.
-                let to = match x.op {
+                let to = match x.op() {
                     op::COPY if extra[x.a as usize + 1] == 0 => extra[x.a as usize],
                     op::CALL | op::CALLG => extra[x.b as usize + 1],
                     _ => NOREF,
                 };
                 if rk(to) == ADDR && open[ri(to)] {
                     let mut n = 0;
-                    operands(&mut x, &mut extra, &mut |r| n += (*r == to) as u32);
+                    x.each_ref(&mut extra, |r| n += (*r == to) as u32);
                     if n == 1 {
                         cut(&mut live, ri(to));
                     }
@@ -1356,11 +1259,11 @@ impl Fx<'_> {
                     continue;
                 }
                 let mut x = b.insts[i];
-                match x.op {
+                match x.op() {
                     op::JMP => live = used[label(&b, x.a) as usize].clone(),
                     op::RET | op::RETG | op::TRAP => live.fill(0),
                     op::BRT | op::BRF | op::YIELD => {
-                        let l = label(&b, if x.op == op::YIELD { x.a } else { x.b }) as usize;
+                        let l = label(&b, if x.op() == op::YIELD { x.a } else { x.b }) as usize;
                         for (a, b) in live.iter_mut().zip(&used[l]) {
                             *a |= b;
                         }
@@ -1374,11 +1277,11 @@ impl Fx<'_> {
                     cut(&mut lent, m.1);
                 }
                 let mut now: Bits = live.iter().zip(&lent).map(|(a, b)| a | b).collect();
-                if x.op == op::SET && which[x.a as usize] != usize::MAX {
+                if x.op() == op::SET && which[x.a as usize] != usize::MAX {
                     put(&mut now, which[x.a as usize]);
                 }
-                let made = x.op != op::DROP;
-                operands(&mut x, &mut extra, &mut |r| {
+                let made = x.op() != op::DROP;
+                x.each_ref(&mut extra, |r| {
                     if matches!(rk(*r), ADDR | LOC) {
                         let l = ri(*r);
                         let l = l - second(&b, l) as usize;
@@ -1396,7 +1299,7 @@ impl Fx<'_> {
                         put(&mut live, k);
                     }
                 });
-                if x.op == op::SET
+                if x.op() == op::SET
                     && first[x.a as usize] == i
                     && which[x.a as usize] != usize::MAX
                     && !second(&b, x.a as usize)
@@ -1437,7 +1340,7 @@ impl Fx<'_> {
             let mut loops: Vec<(u32, u32)> = vec![];
             for (j, x) in b.insts.iter().enumerate() {
                 if !gone[j] {
-                    if let Some(l) = match x.op {
+                    if let Some(l) = match x.op() {
                         op::JMP => Some(x.a),
                         op::BRT | op::BRF => Some(x.b),
                         _ => None,
@@ -1625,7 +1528,7 @@ impl Fx<'_> {
                 map[i] = begin[i];
                 continue;
             }
-            match x.op {
+            match x.op() {
                 op::YIELD => {
                     let to = label(&b, x.a);
                     for i in 0..nl {
@@ -1657,7 +1560,7 @@ impl Fx<'_> {
                 _ => {}
             }
             // What it holds goes one by one: as a whole it is dropped by this fn.
-            if x.op == op::DROP && x.ty == clo && x.a == env {
+            if x.op() == op::DROP && x.ty == clo && x.a == env {
                 (b.ncalls, b.ndrops) = (b.ncalls - 1, b.ndrops - 1);
                 map[i] = begin[i];
                 let mut l = self.kept_parts(&b, caps, x, &mut extra);
@@ -1677,14 +1580,14 @@ impl Fx<'_> {
             }
             // Of a call whose result has a type parameter's type, codegen wants the place to be a local.
             let mut after = None;
-            if x.op == op::CALLG && extra[x.b as usize] & GRET != 0 && field[ri(extra[x.b as usize + 1])] != NONE {
+            if x.op() == op::CALLG && extra[x.b as usize] & GRET != 0 && field[ri(extra[x.b as usize + 1])] != NONE {
                 let l = ri(extra[x.b as usize + 1]);
                 let t = b.locals.len() as u32;
                 b.locals.push(Local { start: out.len() as u32, ..b.locals[l] });
                 extra[x.b as usize + 1] = mk(ADDR, t);
                 after = Some((field[l], t, b.locals[l].ty));
             }
-            operands(&mut x, &mut extra, &mut |r| match rk(*r) {
+            x.each_ref(&mut extra, |r| match rk(*r) {
                 TMP => *r = map[ri(*r)],
                 ADDR | LOC if ri(*r) < nl && field[ri(*r)] != NONE && !inreg(&b, ri(*r)) => {
                     let addr = rk(*r) == ADDR;
@@ -1699,15 +1602,15 @@ impl Fx<'_> {
                 _ => {}
             });
             // A scalar in memory is set through its address.
-            if x.op == op::SET && field[x.a as usize] != NONE && !inreg(&b, x.a as usize) {
+            if x.op() == op::SET && field[x.a as usize] != NONE && !inreg(&b, x.a as usize) {
                 let p = place_of(&mut out, &b, x.a as usize, field[x.a as usize]);
                 x = ins(op::STORE, 0, Mode::NONE, b.locals[x.a as usize].ty, p, x.b);
             }
             map[i] = out.len() as u32;
             out.push(x);
-            if x.op == op::LABEL && via.iter().any(|v| v.0 == i as u32) {
+            if x.op() == op::LABEL && via.iter().any(|v| v.0 == i as u32) {
                 let go = label_new(&mut b);
-                let test = |out: &mut Vec<Inst>, b: &mut Body, op: u8, k: u32, l: u32| {
+                let test = |out: &mut Vec<Inst>, b: &mut Body, op: Op, k: u32, l: u32| {
                     b.labels[l as usize].refs += 1;
                     out.push(ins(op::EQ, 1, Mode::NONE, sty, mk(LOC, sl), num(k)).for_branch());
                     let c = out.len() as u32 - 1;

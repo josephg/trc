@@ -241,9 +241,13 @@ impl Fx<'_> {
                     Lt::FloatVar => "f64".to_string(),
                     _ => self.tn(operands[1]),
                 };
-                let is_comparison = (op::EQ..=op::GE).contains(&o);
+                let is_comparison = o.is_comparison();
                 let notes = if is_comparison {
-                    let name = if o <= op::NE { "PartialEq" } else { "PartialOrd" };
+                    let name = if matches!(o, op::EQ | op::NE) {
+                        "PartialEq"
+                    } else {
+                        "PartialOrd"
+                    };
                     vec![format!("the type must implement `{name}<{right}>`")]
                 } else {
                     let names = ["Mul", "Div", "Rem", "Add", "Sub", "Shl", "Shr", "BitAnd", "BitXor", "BitOr"];
