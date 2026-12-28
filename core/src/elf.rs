@@ -110,7 +110,7 @@ impl<'a, C: Gen> Program<'a, C> {
             + needs.versions.files.len()
             + is_freebsd as usize
             + needs.libs.len()
-            + 2 * needs.c_objects.calls[..3].iter().filter(|x| x.1 != 0).count();
+            + 2 * LISTS_OF_FNS.iter().filter(|x| needs.c_objects.list(x.0).size != 0).count();
         let report_size = needs.panics.as_ref().map_or(0, |p| p.size(REPORT_CODE));
         let routines = Routines::new(imports, report_size, needs.parts.len(), tries || core_panics);
 
@@ -141,7 +141,7 @@ impl<'a, C: Gen> Program<'a, C> {
                 page: PAGE,
                 descriptor: 0,
                 thread_statics: std::mem::take(&mut needs.thread_statics),
-                thread_of_c: (c_objects.calls[3].1, c_objects.tls),
+                thread_of_c: (c_objects.thread_size, c_objects.thread_align),
             },
         );
         if c_objects.align > PAGE {
@@ -151,10 +151,10 @@ impl<'a, C: Gen> Program<'a, C> {
             fail(0, "program too large");
         }
         let routines = routines.moved(at.extra);
-        c_objects.tb = align_up(routines.end, c_objects.align);
-        c_objects.db = at.data + align_up(pointers_end, c_objects.align);
+        c_objects.text_at = align_up(routines.end, c_objects.align);
+        c_objects.data_at = at.data + align_up(pointers_end, c_objects.align);
         // From here on with those of the program.
-        (c_objects.calls[3].1, c_objects.tls) = (at.thread.size, at.thread.align);
+        (c_objects.thread_size, c_objects.thread_align) = (at.thread.size, at.thread.align);
         if let Some(panics) = &mut needs.panics {
             panics.table.place(&at.bases, routines.report + REPORT_CODE);
         }

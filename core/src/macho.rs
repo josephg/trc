@@ -12,7 +12,7 @@
 //! - `__LINKEDIT`, for the loader: which pointers it has to fill in, the names of imports; the table of symbols; the
 //!   signature.
 use crate::memory::Stretch;
-use crate::{cg::*, glob::*, lines, link::*, symbols, unwind::*, util::*};
+use crate::{cg::*, glob::*, lines, link::*, objs::ListKind, symbols, unwind::*, util::*};
 use std::sync::atomic::Ordering::*;
 
 mod code;
@@ -162,7 +162,7 @@ impl<'a, C: Gen> Program<'a, C> {
                 page: PAGE,
                 descriptor: DESCRIPTOR,
                 thread_statics: std::mem::take(&mut needs.thread_statics),
-                thread_of_c: (c_objects.calls[3].1, c_objects.tls),
+                thread_of_c: (c_objects.thread_size, c_objects.thread_align),
             },
         );
         // The loader moves a program by any number of pages.
@@ -179,8 +179,8 @@ impl<'a, C: Gen> Program<'a, C> {
         let report = at.extra + imports * STUB;
         let wrappers = report + report_size;
         let routines = Routines { stubs: at.extra, report, wrappers, unwind_info: wrappers + WRAPPERS };
-        c_objects.tb = align_up(at.extra + routines_size, c_objects.align);
-        c_objects.db = at.data + align_up(pointers_end, c_objects.align);
+        c_objects.text_at = align_up(at.extra + routines_size, c_objects.align);
+        c_objects.data_at = at.data + align_up(pointers_end, c_objects.align);
         if let Some(panics) = &mut needs.panics {
             panics.table.place(&at.bases, routines.report + REPORT_CODE);
         }
@@ -336,12 +336,14 @@ impl<'a, C: Gen> Program<'a, C> {
             READ_WRITE,
             1 + self.more_sections as u32 + (self.more_sections != 0 && has_c_data) as u32,
         );
-        let [to_call, _, _, _, c_descriptors] = c_objects.calls;
-        let of_c = |(at, size): (usize, usize)| (c_objects.db + at, size);
+        let of_c = |kind: ListKind| {
+            let span = c_objects.list(kind);
+            (c_objects.data_at + span.at, span.size)
+        };
         let descriptors = (thread.descriptors, thread.objects.len() * DESCRIPTOR);
         let lists = [
-            ("__mod_init_func", of_c(to_call), 3, section::INIT_FUNCS),
-            ("__thread_vars", of_c(c_descriptors), 3, section::THREAD_VARS),
+            ("__mod_init_func", of_c(ListKind::AtStart), 3, section::INIT_FUNCS),
+            ("__thread_vars", of_c(ListKind::Descriptors), 3, section::THREAD_VARS),
             ("__thread_data", (thread.at, thread.size), thread.align.max(1).ilog2(), section::THREAD_DATA),
             ("__thread_vars", descriptors, 3, section::THREAD_VARS),
         ];
@@ -482,9 +484,9 @@ fn pointer_at(at: &Place, import: usize) -> usize {
 
 /// How many sections the data may have more: a list of fns, descriptors, what is copied and descriptors again.
 fn more_sections(needs: &Needs) -> usize {
-    let [to_call, _, _, c_thread, c_descriptors] = needs.c_objects.calls;
+    let of_c = |kind: ListKind| needs.c_objects.list(kind).size;
     let copied = needs.thread_statics.len();
-    [to_call.1, c_descriptors.1, c_thread.1 | copied, copied]
+    [of_c(ListKind::AtStart), of_c(ListKind::Descriptors), of_c(ListKind::Threads) | copied, copied]
         .iter()
         .filter(|x| **x != 0)
         .count()

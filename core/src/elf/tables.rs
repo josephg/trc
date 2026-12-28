@@ -175,6 +175,13 @@ fn symbols<C: Gen>(p: &Program<C>, strings: &mut Strings) -> Vec<u8> {
     table
 }
 
+/// The lists of fns for the loader, and what `.dynamic` calls them and their sizes.
+pub(super) const LISTS_OF_FNS: [(ListKind, u64, u64); 3] = [
+    (ListKind::AtStart, dt::INIT_ARRAY, dt::INIT_ARRAYSZ),
+    (ListKind::AtEnd, dt::FINI_ARRAY, dt::FINI_ARRAYSZ),
+    (ListKind::BeforeAll, dt::PREINIT_ARRAY, dt::PREINIT_ARRAYSZ),
+];
+
 /// The entries of `.dynamic` that name the libraries to load, and the lists of fns that C libraries want called.
 fn libraries<C: Gen>(p: &Program<C>, strings: &mut Strings) -> Vec<[u64; 2]> {
     let mut dynamic: Vec<[u64; 2]> = vec![];
@@ -184,16 +191,12 @@ fn libraries<C: Gen>(p: &Program<C>, strings: &mut Strings) -> Vec<[u64; 2]> {
     if !p.runpath.is_empty() {
         dynamic.push([dt::RUNPATH, strings.put(&p.runpath) as u64]);
     }
-    let lists = [
-        (dt::INIT_ARRAY, dt::INIT_ARRAYSZ),
-        (dt::FINI_ARRAY, dt::FINI_ARRAYSZ),
-        (dt::PREINIT_ARRAY, dt::PREINIT_ARRAYSZ),
-    ];
     let c_objects = &p.needs.c_objects;
-    for (&(at, size), (list, list_size)) in c_objects.calls.iter().zip(lists) {
-        if size != 0 {
-            dynamic.push([list, (c_objects.db + at) as u64]);
-            dynamic.push([list_size, size as u64]);
+    for (kind, list, list_size) in LISTS_OF_FNS {
+        let span = c_objects.list(kind);
+        if span.size != 0 {
+            dynamic.push([list, (c_objects.data_at + span.at) as u64]);
+            dynamic.push([list_size, span.size as u64]);
         }
     }
     dynamic
