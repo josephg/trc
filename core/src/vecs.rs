@@ -353,7 +353,7 @@ impl Vecs {
         let needs = |i: &Inst| is_op(b, i) && has_avx(b.extra[i.b as usize]);
         let takes = |i: &Inst| {
             if i.op == op::COPY {
-                return copies_wide(i.x & WHOLE != 0, g.layout(res(g, b.ltres, i.ty)));
+                return copies_wide(i.is_whole(), g.layout(res(g, b.ltres, i.ty)));
             }
             is_op(b, i) && {
                 let (params, ret, ..) = crate::cabi::callee(g, b, i.a);

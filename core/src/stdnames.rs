@@ -48,7 +48,7 @@ pub fn lang_items(g: &G) {
             _ => 0,
         };
     }
-    let l = g.lang.get_mut();
+    let l = &g.lang;
     // Fns, by name.
     for i in g.own_fns() {
         let f = &g.fns[i];
@@ -58,39 +58,39 @@ pub fn lang_items(g: &G) {
                 .strip_prefix("__")
                 .and_then(|n| LANGS.iter().position(|x| *x == n))
             {
-                l[k] = i.bits();
+                l[k].set(i.bits());
             }
         }
     }
     for i in (0..g.traits.len()).map(TraitId::new) {
         let t = &g.traits[i];
         if let Some(lang) = t.lang.get() {
-            l[lang as usize] = i.bits();
+            l[lang as usize].set(i.bits());
         }
     }
     for i in (0..g.adts.len()).map(AdtId::new) {
         let t = &g.adts[i];
         if let Some(lang) = t.lang.get() {
-            l[lang as usize] = i.bits();
+            l[lang as usize].set(i.bits());
         }
     }
     // Core has no attribute for these.
     let at = |m: u32, n: &str, ns| g.syms.find(n).map_or(Def::NONE, |s| g.lookup(m, s, ns));
     for (la, m, n) in BY_PATH {
-        if l[la as usize] != 0 {
+        if l[la as usize].peek() != 0 {
             continue;
         }
-        let m = at(g.core.0, m, 0);
+        let m = at(g.core.peek().0, m, 0);
         let x = if dk(m) == d::MOD {
             at(di(m) as u32, n, 0)
         } else {
             Def::NONE
         };
-        l[la as usize] = match dk(x) {
+        l[la as usize].set(match dk(x) {
             d::TRAIT => di(x) as u32,
             d::TYPE => adt_no(g, x.ty()).map_or(0, AdtId::bits),
             _ => 0,
-        };
+        });
     }
 }
 
@@ -180,7 +180,7 @@ impl<'g> Drops<'g> {
                 x.items[i] = g.opaque(ATyId::new(i));
             }
         }
-        let the_box = g.lang[La::BOX as usize] as usize;
+        let the_box = g.lang[La::BOX as usize].peek() as usize;
         if the_box != 0 {
             x.own[the_box] = true;
         }
@@ -378,8 +378,8 @@ impl<'g> Drops<'g> {
             }
         }
         for m in g.prels.iter().chain(g.prelc.iter()) {
-            if *m != NONE {
-                open[*m as usize] = true;
+            if m.peek() != NONE {
+                open[m.peek() as usize] = true;
             }
         }
         // The names that lead to such a type, each with a module that has it; and by module how it is called.
@@ -457,7 +457,7 @@ impl<'g> Drops<'g> {
 /// puts all they have into themselves.
 pub fn flat_preludes(g: &G) {
     let n = g.modules.len();
-    for p in *g.prels {
+    for p in g.prels.iter().map(|p| p.peek()) {
         let mut from = vec![p];
         let mut i = 0;
         while i < from.len() {

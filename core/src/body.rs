@@ -441,10 +441,10 @@ impl<'g> Fx<'g> {
         }
         self.unw = self.bdr && (g.unwind || g.unwinds && g.in_lib(fun.module));
         if g.unwinds && fun.cabi && !fun.derived() {
-            self.b.stop = if f.bits() == g.lang[La::UNWDROP as usize] {
+            self.b.stop = if f.bits() == g.lang[La::UNWDROP as usize].peek() {
                 crate::unwind::kind::DROP
             } else if !g.lets_out(fun)
-                && (!g.in_core(fun.module) || fun.module == g.fns[FnId::at(g.lang[La::UNWPERS as usize])].module)
+                && (!g.in_core(fun.module) || fun.module == g.fns[FnId::at(g.lang[La::UNWPERS as usize].peek())].module)
             {
                 crate::unwind::kind::ABORT
             } else {
@@ -458,7 +458,7 @@ impl<'g> Fx<'g> {
             }
             self.b.ret = t::UNIT;
             self.p = fun.body();
-            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
             self.dead = true;
             return self.finish();
         }
@@ -578,7 +578,7 @@ impl<'g> Fx<'g> {
         if !self.nd(t) {
             return true;
         }
-        let d = self.g.lang[La::DESTRUCT as usize];
+        let d = self.g.lang[La::DESTRUCT as usize].peek();
         if self.is_param(t) {
             return d != 0 && self.env.iter().any(|b| b.tr == TraitId::at(d) && self.sh(b.args) == t);
         }

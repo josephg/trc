@@ -1300,7 +1300,7 @@ impl Fx<'_> {
         let n = if self.is_flo(ty) && self.kind(ty) == 0 {
             let f = f64::from_bits(n as u64);
             let (a, b) = (self.imm(n as i64), self.imm((f as f32).to_bits() as i64));
-            self.raw(op::FCONST, 0, ty, a, b)
+            self.raw(op::FCONST, Mode::NONE, ty, a, b)
         } else {
             self.imm(n as i64)
         };

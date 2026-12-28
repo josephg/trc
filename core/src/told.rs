@@ -90,6 +90,7 @@ words! {
         const ALL: [DiscIs; 4] = [DiscIs::Unknown, DiscIs::Evaluating, DiscIs::Known, DiscIs::KnownWide];
         *ALL.get(b as usize).unwrap_or(&DiscIs::Unknown)
     };
+    (u32, u32): AtomicU64, x => (x.0 as u64) << 32 | x.1 as u64, b => ((b >> 32) as u32, b as u32);
     usize: AtomicU64, x => x as u64, b => b as usize;
     bool: AtomicU8, x => x as u8, b => b != 0;
     FnId: AtomicU32, x => x.bits(), b => FnId::at(b);
@@ -155,6 +156,12 @@ impl Told<u8> {
     }
 }
 /// What it is now.
+/// What a new row of a table has.
+impl<T: Word + Default> Default for Told<T> {
+    fn default() -> Self {
+        Told::new(T::default())
+    }
+}
 impl<T: Word> Clone for Told<T> {
     fn clone(&self) -> Self {
         Self::new(self.get())

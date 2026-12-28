@@ -49,7 +49,7 @@ impl Fx<'_> {
         }
         let to = far.last.last().unwrap().1;
         far.jumps.push((at, to));
-        self.raw(op::JMP, 0, t::UNIT, 0, 0);
+        self.raw(op::JMP, Mode::NONE, t::UNIT, 0, 0);
         self.dead = true;
         true
     }
@@ -211,21 +211,21 @@ impl Fx<'_> {
             } else {
                 let l = b.labels.len() as u32;
                 b.labels.push(Lab { refs: 0, alias: 0 });
-                b.insts[to as usize] = Inst { op: op::LABEL, uses: 0, x: 0, ty: t::UNIT, a: l, b: 0 };
+                b.insts[to as usize] = Inst::new(op::LABEL, t::UNIT, l, 0);
                 l
             };
             b.labels[l as usize].refs += 1;
             for i in c.from..=o.end {
                 leave_out(b, i as usize);
             }
-            b.insts[c.from as usize] = Inst { op: op::JMP, uses: 0, x: 0, ty: t::UNIT, a: l, b: 0 };
+            b.insts[c.from as usize] = Inst::new(op::JMP, t::UNIT, l, 0);
         }
     }
 }
 /// Room for a label, which stands before each drop on a way out.
 fn slot(b: &Body, i: u32) -> bool {
     let x = b.insts[i as usize];
-    x.op == op::NOP && x.x == 0
+    x.op == op::NOP && x.x == Mode::NONE
 }
 fn leave_out(b: &mut Body, i: usize) {
     let x = b.insts[i];
@@ -249,7 +249,7 @@ fn leave_out(b: &mut Body, i: usize) {
     if x.op == op::JMP {
         b.labels[x.a as usize].refs -= 1;
     }
-    b.insts[i] = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
+    b.insts[i] = Inst::NOP;
 }
 /// For each node the first one that says the same, with all that is due after it.
 fn alike(nodes: &[Node]) -> Vec<u32> {

@@ -148,7 +148,7 @@ pub fn unstable_item(g: &G, x: Def, p: u32) -> bool {
 /// Did the text of this crate write the token at `q`, not a macro of a library? Those may use what they like.
 #[cold]
 pub fn by_hand(g: &G, q: u32) -> bool {
-    if crate::inside() || g.core.1 == u32::MAX || !g.own(q) {
+    if crate::inside() || g.core.peek().1 == u32::MAX || !g.own(q) {
         return false;
     }
     let mut w = q;

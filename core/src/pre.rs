@@ -290,15 +290,13 @@ impl G {
     }
     /// Object `i`, of the image or another crate, is `x` in this program. For those who write files.
     pub fn change_object(&self, i: usize, x: Obj) {
-        self.changed_objs.get_mut().insert(i as u32, Box::new(x));
+        self.changed_objs.insert(i as u32, x);
     }
     /// Object `i`.
     #[inline]
     pub fn ob(&self, i: usize) -> &Obj {
-        if !self.changed_objs.is_empty() {
-            if let Some(x) = self.changed_objs.get(&(i as u32)) {
-                return x;
-            }
+        if let Some(x) = self.changed_objs.get(i as u32) {
+            return x;
         }
         self.objs.row(i).get().unwrap_or_else(|| self.old_ob(i))
     }

@@ -1438,7 +1438,7 @@ impl Fx<'_> {
         self.this_body(up.5);
         (self.incl, self.fast, self.vbase, self.dr, self.d) = (up.0, up.1, up.2, up.3, up.4);
         if over && !self.dead {
-            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
             self.tell(pn::EXPLICIT);
             self.dead = true;
         }
@@ -1479,7 +1479,7 @@ impl Fx<'_> {
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
         let l: Vec<Ty> = (0..np).map(|i| Ty::param(i)).collect();
         let a = self.intern_tuple(&l);
-        let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), a.bits());
+        let r = self.raw(op::ACADDR, Mode::NONE, t::USIZE, c.bits(), a.bits());
         self.roots.push((r, ty));
         E::new(ty, L(r, 0))
     }

@@ -697,7 +697,7 @@ impl Makers {
         let mut r = Makers { names: vec![false; g.syms.count()], any: false, local: vec![] };
         // A `macro_rules!` that its crate keeps to itself is not meant here; a `macro` may be, by its path.
         for m in g.macs_below().map(|i| &g.mac.defs[i]) {
-            if m.items && (m.exported || g.core.0 == 0 || m.path) {
+            if m.items && (m.exported || g.core.peek().0 == 0 || m.path) {
                 r.add(m.name);
             }
         }
@@ -761,7 +761,7 @@ impl Makers {
                 }
             }
         }
-        *g.mac.guess.get_mut() = guess;
+        g.mac.guess.tell(guess);
     }
     /// The macros of this crate with `$name!(..)` in their rules: any name that a call of one has may be that of a
     /// macro that makes items.
@@ -906,16 +906,18 @@ pub fn in_bodies(g: &G, chunks: &mut [Chunk]) {
     makers.spread(g, chunks);
     let any = makers.any;
     if any {
-        *g.mac.covers.get_mut() = imports(chunks)
-            .map(|i| i.name)
-            .filter(|n| makers.names.get(*n as usize) == Some(&true))
-            .collect();
+        g.mac.covers.tell(
+            imports(chunks)
+                .map(|i| i.name)
+                .filter(|n| makers.names.get(*n as usize) == Some(&true))
+                .collect(),
+        );
         makers.given(g, chunks);
     }
     if !any && chunks.iter().all(|c| c.calls.is_empty()) {
         return;
     }
-    *g.mac.items.get_mut() = makers.names;
+    g.mac.items.tell(makers.names);
     for i in 0..chunks.len() {
         let Some((end, start)) = chunks[i].args else { continue };
         let p = chunks[i].from.0;

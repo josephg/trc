@@ -91,7 +91,7 @@ fn data(g: &G, b: &Body, x: &Arr, size: usize) -> Option<Mem> {
             Some((mems.len() - 1, o))
         };
         match i.op {
-            op::NOP if i.x != DEADB => {}
+            op::NOP if i.note() != Note::DeadBranch => {}
             op::FCONST => {}
             op::FIELD => {
                 let t = known(i.ty)?;
@@ -200,9 +200,9 @@ pub fn arrays(g: &G, b: &mut Body) {
         let e = b.extra.len() as u32;
         b.extra.extend([x.to, x.off, mk(OBJ, o), 0]);
         for i in &mut b.insts[x.a as usize..x.b as usize] {
-            *i = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
+            *i = Inst::NOP;
         }
-        b.insts[x.a as usize] = Inst { op: op::COPY, uses: 0, x: 0, ty: t, a: e, b: 0 };
+        b.insts[x.a as usize] = Inst::new(op::COPY, t, e, 0);
         // `read_there` does nothing for so many, and then each one need not be looked for among all of them.
         if rk(x.to) == ADDR && x.off == 0 && whole.len() <= MOST && !whole.iter().any(|w| w.0 == ri(x.to) as u32) {
             let y = b.locals[ri(x.to)];
@@ -336,7 +336,7 @@ fn read_there(b: &mut Body, whole: &[(u32, u32)]) {
         if bad[k] {
             continue;
         }
-        b.insts[w.1 as usize] = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
+        b.insts[w.1 as usize] = Inst::NOP;
     }
     for n in first..b.insts.len() {
         let i = b.insts[n];

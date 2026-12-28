@@ -149,11 +149,10 @@ fn flags(left: Left, extra: &[u32]) -> Vec<u32> {
             .collect(),
     }
 }
-/// What is left of path `q`, by `DROP` instruction `x` of the whole that it is a direct part of: the flags and the last
-/// operand of its own `DROP`, or `NONE` for nothing.
-fn part(b: &Body, x: Inst, extra: &mut Vec<u32>, q: u32) -> (u32, u32) {
+/// What is left of path `q`, by `DROP` instruction `x` of the whole that it is a direct part of. `None`: nothing.
+fn part(b: &Body, x: Inst, extra: &mut Vec<u32>, q: u32) -> Option<Left> {
     let Left::Parts(at) = x.left() else {
-        return (x.x as u32, x.b);
+        return Some(x.left());
     };
     let l = parts_left(extra, at);
     let within = |mut p: u32| {
@@ -169,12 +168,12 @@ fn part(b: &Body, x: Inst, extra: &mut Vec<u32>, q: u32) -> (u32, u32) {
         for s in m {
             extra.extend([s.0, s.1]);
         }
-        return (DF_OPEN as u32, o);
+        return Some(Left::Parts(o));
     }
     match m.first().unwrap_or(&l[0]).1 {
-        ST_DEAD => (NONE, 0),
-        ST_LIVE => (0, NONE),
-        f => (DF_FLAG as u32, f),
+        ST_DEAD => None,
+        ST_LIVE => Some(Left::All),
+        f => Some(Left::IfFlag(f)),
     }
 }
 /// May a panic come out of it? As `Fx::may_unwind`.
@@ -386,7 +385,7 @@ impl Fx<'_> {
                 s.load(t::USIZE, p, o)
             };
             s.u(r);
-            s.raw(op::SET, 0, t::UNIT, 0, r);
+            s.raw(op::SET, Mode::NONE, t::UNIT, 0, r);
             s.use_local(0);
             // Who drops it gives no context; the others look at a bit of the state, see `states`.
             let c = if kind == CloKind::Async || kind == CloKind::AsyncGen {
@@ -395,7 +394,7 @@ impl Fx<'_> {
             } else {
                 let l = s.newlocal(t::USIZE, 0);
                 let one = s.imm(1);
-                s.raw(op::SET, 0, t::UNIT, l, one);
+                s.raw(op::SET, Mode::NONE, t::UNIT, l, one);
                 s.use_local(l as usize);
                 l
             };
@@ -647,7 +646,7 @@ impl Fx<'_> {
         if !self.dead {
             let to = if self.dr { resume } else { again };
             self.in_scope(to, ty, p);
-            self.raw(op::YIELD, 0, t::UNIT, to, 0);
+            self.raw(op::YIELD, Mode::NONE, t::UNIT, to, 0);
             self.unowing(|s| s.ready(WAIT, None));
         }
         self.div = div;
@@ -673,7 +672,7 @@ impl Fx<'_> {
         self.d.term = term;
         // As behind a call that does not return.
         if self.sh(vt) == t::NEVER {
-            self.raw(op::TRAP, 0, t::UNIT, 0, 1);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 1);
             (self.dead, self.div) = (true, true);
             return Self::never();
         }
@@ -717,7 +716,7 @@ impl Fx<'_> {
         if !self.dead {
             self.lref(resume);
             self.in_scope(resume, t::UNIT, NOREF);
-            self.raw(op::YIELD, 0, t::UNIT, resume, 0);
+            self.raw(op::YIELD, Mode::NONE, t::UNIT, resume, 0);
             self.unowing(|s| s.ready(GIVE, Some(e)));
             self.bind(resume);
             if self.dr {
@@ -884,7 +883,7 @@ impl Fx<'_> {
             }
             l
         };
-        let ins = |op: u8, uses: u8, x: u16, ty: Ty, a: u32, b: u32| Inst { op, uses, x, ty, a, b };
+        let ins = |op: u8, uses: u8, x: Mode, ty: Ty, a: u32, b: u32| Inst { op, uses, x, ty, a, b };
         // These are there again each time.
         let mut own = vec![false; nl];
         own[0] = true;
@@ -1486,14 +1485,14 @@ impl Fx<'_> {
             b.labels.len() as u32 - 1
         };
         let place = |out: &mut Vec<Inst>, f: u32| {
-            out.push(ins(op::FIELD, 1, 0, clo, env, f));
+            out.push(ins(op::FIELD, 1, Mode::NONE, clo, env, f));
             out.len() as u32 - 1
         };
         let pw = self.g.pw;
         let place_of = |out: &mut Vec<Inst>, b: &Body, l: usize, f: u32| {
             let p = place(out, f);
             if second(b, l) {
-                out.push(ins(op::PADD, 1, 0, t::UNIT, p, pw));
+                out.push(ins(op::PADD, 1, Mode::NONE, t::UNIT, p, pw));
             }
             out.len() as u32 - 1
         };
@@ -1505,21 +1504,21 @@ impl Fx<'_> {
             out.push(old[i]);
         }
         let f = place(&mut out, n);
-        out.push(ins(op::LOAD, 0, 0, sty, f, 0));
+        out.push(ins(op::LOAD, 0, Mode::NONE, sty, f, 0));
         let mut st = out.len() as u32 - 1;
         // A panic changes one byte of it only.
         if wide {
             let f = place(&mut out, n);
-            out.push(ins(op::STORE, 0, 0, sty, f, mk(IMM, PANICKED)));
+            out.push(ins(op::STORE, 0, Mode::NONE, sty, f, mk(IMM, PANICKED)));
         }
         if bit {
             let high = if wide { 1 << 15 } else { 1 << 7 };
             let c = ri(self.coro.cx);
             out[st as usize].uses = 2;
-            out.push(ins(op::LT, 1, 0, sty, st, mk(IMM, high)));
+            out.push(ins(op::LT, 1, Mode::NONE, sty, st, mk(IMM, high)));
             let i = out.len() as u32;
-            out.push(ins(op::SET, 0, 0, t::UNIT, c as u32, i - 1));
-            out.push(ins(op::AND, 0, 0, sty, st, mk(IMM, high - 1)));
+            out.push(ins(op::SET, 0, Mode::NONE, t::UNIT, c as u32, i - 1));
+            out.push(ins(op::AND, 0, Mode::NONE, sty, st, mk(IMM, high - 1)));
             st = i + 1;
         }
         let sl = b.locals.len() as u32;
@@ -1534,10 +1533,11 @@ impl Fx<'_> {
             loopid: 0,
             depth: 0,
             flags: 0,
-            gap: [0; 2],
+            starts: Starts::UNASKED,
+            gap: [0],
         });
         out[st as usize].uses = 1;
-        out.push(ins(op::SET, 0, 0, t::UNIT, sl, st));
+        out.push(ins(op::SET, 0, Mode::NONE, t::UNIT, sl, st));
         let num = |v: u32| mk(IMM, v);
         let mut stubs = vec![];
         let start = label_new(&mut b);
@@ -1549,15 +1549,15 @@ impl Fx<'_> {
                 stubs.push(l);
                 l
             };
-            out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(k)).for_branch());
+            out.push(ins(op::EQ, 1, Mode::NONE, sty, mk(LOC, sl), num(k)).for_branch());
             let c = out.len() as u32 - 1;
-            out.push(ins(op::BRT, 0, 0, t::UNIT, c, l));
+            out.push(ins(op::BRT, 0, Mode::NONE, t::UNIT, c, l));
         }
         if flow == CloKind::Gen || flow == CloKind::AsyncGen {
-            out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(1)).for_branch());
+            out.push(ins(op::EQ, 1, Mode::NONE, sty, mk(LOC, sl), num(1)).for_branch());
             let c = out.len() as u32 - 1;
             let l = label(&b, self.coro.none);
-            out.push(ins(op::BRT, 0, 0, t::UNIT, c, l));
+            out.push(ins(op::BRT, 0, Mode::NONE, t::UNIT, c, l));
         }
         b.locals[sl as usize].end = out.len() as u32;
         for panicked in [true, false] {
@@ -1566,9 +1566,9 @@ impl Fx<'_> {
             }
             let other = label_new(&mut b);
             if panicked {
-                out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(PANICKED)).for_branch());
+                out.push(ins(op::EQ, 1, Mode::NONE, sty, mk(LOC, sl), num(PANICKED)).for_branch());
                 let c = out.len() as u32 - 1;
-                out.push(ins(op::BRF, 0, 0, t::UNIT, c, other));
+                out.push(ins(op::BRF, 0, Mode::NONE, t::UNIT, c, other));
                 b.locals[sl as usize].end = out.len() as u32;
             }
             if self.g.loud {
@@ -1602,34 +1602,34 @@ impl Fx<'_> {
                         kind: crate::places::pn::TEXT,
                     },
                 );
-                out.push(ins(op::TRAP, 0, 0, t::UNIT, text, 0));
+                out.push(ins(op::TRAP, 0, Mode::NONE, t::UNIT, text, 0));
             } else {
-                out.push(ins(op::TRAP, 0, 0, t::UNIT, 0, 0));
+                out.push(ins(op::TRAP, 0, Mode::NONE, t::UNIT, 0, 0));
             }
             if panicked {
-                out.push(ins(op::LABEL, 0, 0, t::UNIT, other, 0));
+                out.push(ins(op::LABEL, 0, Mode::NONE, t::UNIT, other, 0));
             } else {
                 b.labels[other as usize].refs = 0;
             }
         }
         let first_state = out.len() as u32;
         for (k, &y) in yields.iter().enumerate() {
-            out.push(ins(op::LABEL, 0, 0, t::UNIT, stubs[k], 0));
+            out.push(ins(op::LABEL, 0, Mode::NONE, t::UNIT, stubs[k], 0));
             let to = label(&b, old[y].a);
             for i in 0..nl {
                 if has(&inn[to as usize], i) && inreg(&b, i) {
                     let p = place(&mut out, field[i]);
-                    out.push(ins(op::LOAD, 1, 0, tys[(field[i] - n - 1) as usize], p, 0));
+                    out.push(ins(op::LOAD, 1, Mode::NONE, tys[(field[i] - n - 1) as usize], p, 0));
                     let v = out.len() as u32 - 1;
-                    out.push(ins(op::SET, 0, 0, t::UNIT, i as u32, v));
+                    out.push(ins(op::SET, 0, Mode::NONE, t::UNIT, i as u32, v));
                     let l = &mut b.locals[i];
                     (l.start, l.call_s) = (l.start.min(head), u32::MAX);
                 }
             }
             b.labels[enter[k] as usize].refs += 1;
-            out.push(ins(op::JMP, 0, 0, t::UNIT, enter[k], 0));
+            out.push(ins(op::JMP, 0, Mode::NONE, t::UNIT, enter[k], 0));
         }
-        out.push(ins(op::LABEL, 0, 0, t::UNIT, start, 0));
+        out.push(ins(op::LABEL, 0, Mode::NONE, t::UNIT, start, 0));
         let mut k = BEGUN;
         // What it holds that is due from a new instruction on, which was made for that old one.
         let mut cuts: Vec<(u32, usize, Vec<Node>)> = vec![];
@@ -1648,11 +1648,18 @@ impl Fx<'_> {
                     for i in 0..nl {
                         if has(&inn[to as usize], i) && inreg(&b, i) {
                             let p = place(&mut out, field[i]);
-                            out.push(ins(op::STORE, 0, 0, tys[(field[i] - n - 1) as usize], p, mk(LOC, i as u32)));
+                            out.push(ins(
+                                op::STORE,
+                                0,
+                                Mode::NONE,
+                                tys[(field[i] - n - 1) as usize],
+                                p,
+                                mk(LOC, i as u32),
+                            ));
                         }
                     }
                     let p = place(&mut out, n);
-                    out.push(ins(op::STORE, 0, 0, sty, p, num(k)));
+                    out.push(ins(op::STORE, 0, Mode::NONE, sty, p, num(k)));
                     (k, stops) = (k + 1, true);
                     map[i] = out.len() as u32 - 1;
                     continue;
@@ -1660,7 +1667,7 @@ impl Fx<'_> {
                 op::RET | op::RETG => {
                     if !stops {
                         let p = place(&mut out, n);
-                        out.push(ins(op::STORE, 0, 0, sty, p, num(1)));
+                        out.push(ins(op::STORE, 0, Mode::NONE, sty, p, num(1)));
                     }
                     stops = false;
                 }
@@ -1677,7 +1684,7 @@ impl Fx<'_> {
                     if !b.nodes.is_empty() {
                         cuts.push((out.len() as u32, i, l.clone()));
                     }
-                    out.push(ins(op::DROP, 0, n.x as u16 & 255, n.ty, p, n.b));
+                    out.push(n.as_drop(p));
                     (b.ncalls, b.ndrops) = (b.ncalls + 1, b.ndrops + 1);
                     if l.is_empty() && !b.nodes.is_empty() {
                         cuts.push((out.len() as u32, i, vec![]));
@@ -1701,7 +1708,7 @@ impl Fx<'_> {
                     let l = ri(*r);
                     let mut p = place_of(&mut out, &b, l, field[l]);
                     if !addr {
-                        out.push(ins(op::LOAD, 1, 0, b.locals[l].ty, p, 0));
+                        out.push(ins(op::LOAD, 1, Mode::NONE, b.locals[l].ty, p, 0));
                         p = out.len() as u32 - 1;
                     }
                     *r = p;
@@ -1711,7 +1718,7 @@ impl Fx<'_> {
             // A scalar in memory is set through its address.
             if x.op == op::SET && field[x.a as usize] != NONE && !inreg(&b, x.a as usize) {
                 let p = place_of(&mut out, &b, x.a as usize, field[x.a as usize]);
-                x = ins(op::STORE, 0, 0, b.locals[x.a as usize].ty, p, x.b);
+                x = ins(op::STORE, 0, Mode::NONE, b.locals[x.a as usize].ty, p, x.b);
             }
             map[i] = out.len() as u32;
             out.push(x);
@@ -1719,9 +1726,9 @@ impl Fx<'_> {
                 let go = label_new(&mut b);
                 let test = |out: &mut Vec<Inst>, b: &mut Body, op: u8, k: u32, l: u32| {
                     b.labels[l as usize].refs += 1;
-                    out.push(ins(op::EQ, 1, 0, sty, mk(LOC, sl), num(k)).for_branch());
+                    out.push(ins(op::EQ, 1, Mode::NONE, sty, mk(LOC, sl), num(k)).for_branch());
                     let c = out.len() as u32 - 1;
-                    out.push(ins(op, 0, 0, t::UNIT, c, l));
+                    out.push(ins(op, 0, Mode::NONE, t::UNIT, c, l));
                 };
                 b.labels[go as usize].refs = 0;
                 test(&mut out, &mut b, op::BRT, 0, go);
@@ -1731,21 +1738,21 @@ impl Fx<'_> {
                         let no = label_new(&mut b);
                         b.labels[no as usize].refs = 0;
                         test(&mut out, &mut b, op::BRF, k, no);
-                        out.push(ins(op::SET, 0, 0, t::UNIT, sl, num(0)));
+                        out.push(ins(op::SET, 0, Mode::NONE, t::UNIT, sl, num(0)));
                         b.labels[l as usize].refs += 1;
-                        out.push(ins(op::JMP, 0, 0, t::UNIT, l, 0));
-                        out.push(ins(op::LABEL, 0, 0, t::UNIT, no, 0));
+                        out.push(ins(op::JMP, 0, Mode::NONE, t::UNIT, l, 0));
+                        out.push(ins(op::LABEL, 0, Mode::NONE, t::UNIT, no, 0));
                     } else {
                         test(&mut out, &mut b, op::BRT, k, l);
                     }
                 }
-                out.push(ins(op::LABEL, 0, 0, t::UNIT, go, 0));
+                out.push(ins(op::LABEL, 0, Mode::NONE, t::UNIT, go, 0));
             }
             if let Some((f, t, ty)) = after {
                 let p = place(&mut out, f);
                 let e = extra.len() as u32;
                 extra.extend([p, 0, mk(ADDR, t), 0]);
-                out.push(ins(op::COPY, 0, 0, ty, e, 0));
+                out.push(ins(op::COPY, 0, Mode::NONE, ty, e, 0));
             }
         }
         (map[len], begin[len]) = (out.len() as u32, out.len() as u32);
@@ -1764,7 +1771,7 @@ impl Fx<'_> {
                 continue;
             }
             (l.start, l.last_mod) = (to(l.start), to(l.last_mod));
-            if l.end != 0 && l.end != u32::MAX {
+            if l.end != 0 && l.end != TO_THE_END {
                 l.end = to(l.end);
             }
         }
@@ -1787,7 +1794,7 @@ impl Fx<'_> {
                     x.up = end;
                 }
                 if x.ty == clo && x.p == env {
-                    let mut l = self.kept_parts(&b, caps, ins(op::DROP, 0, x.x as u16, clo, env, x.b), &mut extra);
+                    let mut l = self.kept_parts(&b, caps, Node { ty: clo, ..x }.as_drop(env), &mut extra);
                     let up = x.up;
                     // The first of them goes here, in place of the whole.
                     x = if l.is_empty() {
@@ -1886,19 +1893,15 @@ impl Fx<'_> {
             if !self.nd(t) {
                 continue;
             }
-            let (how, arg) = match q {
+            let left = match q {
                 Some(q) => part(b, x, extra, q as u32),
-                None => (0, NONE),
+                None => Some(Left::All),
             };
-            if how != NONE {
-                l.push(Node {
-                    ty: t,
-                    p: mk(LOC, 0),
-                    off: 0,
-                    x: how | N_ENV | (k as u32) << 16,
-                    b: arg,
-                    up: NONE,
-                });
+            if let Some(left) = left {
+                let mut n = Node { ty: t, p: mk(LOC, 0), off: 0, x: 0, b: NONE, up: NONE };
+                n.set_left(left);
+                n.x |= N_ENV | (k as u32) << 16;
+                l.push(n);
             }
         }
         l

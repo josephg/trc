@@ -69,7 +69,7 @@ impl Fx<'_> {
             empty {
                 cheads kept ltl vars undo loopstack cx args hints opens asms again choice ends lents named temps reps anys
                 numeq raws good lent negs ptr_casts narrow dyns lits late pn chk unal pclos iconsts early roots cpin
-                marks later trans unsized_values named_values simds divs psc apb targs binops untold casts env cparq goals proofs hid hidt
+                marks later trans unsized_values named_values simds divs psc apb targs binops untold late_types env cparq goals proofs hid hidt
                 unlike defs aldyn held seenp unasked saids binds tried noted pending tq wrong_move moving
                 others need_size calls_told
             }
@@ -80,7 +80,7 @@ impl Fx<'_> {
                 foreign fuel sigb sigf hy
                 // Given before `reset` or set at the start of each body, or read only after something else says so.
                 pointed_at p huge module self_ty b base_of telling results given_types let_types given_up taken right_operand origins watching ret lt ltps tl_on nominal_ty exact slo tl safe strict lnt sures odds by_ref stars
-                refcasts nulls puts_off deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst castv
+                refcasts nulls puts_off deferred jl wides wat wnext fast dr bdr unw pk d cinit argin cargs rdst found_types
                 rems movev fatv wide cread unsz trial thunk openp relaxes mrlx opent own owna wh spec missed projs
                 projp bare known stands chain implied sized rlx rlx_read rlx_impl own_rlx szd lf forever risk loose ufld within
                 coro aout pt given_item unheld last_text whalf asked assigned_value

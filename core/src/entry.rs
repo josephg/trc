@@ -74,7 +74,7 @@ fn main_fn(g: &G) -> bool {
             fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
         }
     }
-    let needs_std = (!real || !matches!(g.unseen.std, 0 | NONE)) && g.lang[La::VALIST as usize] != 0;
+    let needs_std = (!real || !matches!(g.unseen.std, 0 | NONE)) && g.lang[La::VALIST as usize].peek() != 0;
     if real {
         start(g, Some(f.sig), g.target.os != "wasi");
         g.main.put(g.start.peek());

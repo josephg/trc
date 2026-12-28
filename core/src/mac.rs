@@ -10,7 +10,7 @@ use crate::side::{BodyOf, Context, Origin, Side};
 use crate::{
     glob::*,
     lex::*,
-    util::{Alone, Phase, VArr},
+    util::{Alone, Phase, SetOnce, VArr},
 };
 use std::cell::Cell;
 use std::ops::Deref;
@@ -678,11 +678,11 @@ pub struct Shared {
     /// crate.
 
     /// Names that an import gives and that a macro has which may make items.
-    pub covers: Phase<Vec<u32>>,
+    pub covers: SetOnce<Vec<u32>>,
     pub renamed: Phase<Vec<(u32, u32)>>,
-    pub items: Phase<Vec<bool>>,
+    pub items: SetOnce<Vec<bool>>,
     /// Those of `items` that are there only because nothing known defines them.
-    pub guess: Phase<Vec<bool>>,
+    pub guess: SetOnce<Vec<bool>>,
     /// More of them, out of the files that a macro has `mod x;` for. Are there any?
     pub more: std::sync::Mutex<Vec<u32>>,
     pub grown: std::sync::atomic::AtomicBool,
@@ -696,14 +696,14 @@ pub struct Shared {
     /// attributes, and of the helpers of their derives; those derives of the library that one of them has the name of,
     /// as bits.
     pub procs: Told<bool>,
-    pub attrs: Phase<Vec<String>>,
-    pub helpers: Phase<Vec<String>>,
+    pub attrs: SetOnce<Vec<String>>,
+    pub helpers: SetOnce<Vec<String>>,
     /// What attribute macros made, from .. to, of items with derives before them, and these: see `helped`.
     pub helped: std::sync::Mutex<Vec<(u32, u32, Vec<&'static Macro>)>>,
     pub shadow: Told<u32>,
     /// Items that wait for macros in or before them, by module and name. What a glob brings under such a name is
     /// not what is meant.
-    pub awaited: Phase<std::collections::HashSet<(u32, u32)>>,
+    pub awaited: std::sync::RwLock<std::collections::HashSet<(u32, u32)>>,
     /// Per symbol: 1 if some macro is imported or exported under this name.
     pub paths: VArr<Told<u8>>,
 }
@@ -725,7 +725,7 @@ impl Shared {
             spare: Default::default(),
             held: Default::default(),
             kept: Default::default(),
-            covers: Phase::new(vec![]),
+            covers: SetOnce::new(vec![]),
             renamed: Phase::new(vec![]),
             last: false.into(),
             entered: false.into(),
@@ -750,8 +750,8 @@ impl Shared {
             log: Phase::new(vec![]),
             passed: Default::default(),
             logs: Phase::new(vec![]),
-            items: Phase::new(vec![]),
-            guess: Phase::new(vec![]),
+            items: SetOnce::new(vec![]),
+            guess: SetOnce::new(vec![]),
             more: Default::default(),
             grown: false.into(),
             made: Phase::new(vec![]),
@@ -3903,12 +3903,12 @@ impl<'g> X<'g> {
             {
                 let own = || {
                     let x = g.names.get(0, g.tok(a).payload()).ty;
-                    x.is_none() || x == mkdef(d::MOD, g.core.0)
+                    x.is_none() || x == mkdef(d::MOD, g.core.peek().0)
                 };
                 if a + 2 == q
                     && (a != p && own() || {
                         let x = g.first(self.module, g.tok(a).payload(), 0);
-                        x.is_none() && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.0)
+                        x.is_none() && g.tok(a) != tok(k::IDENT, s::ALLOC) || x == mkdef(d::MOD, g.core.peek().0)
                     })
                 {
                     let m = core();
@@ -7049,7 +7049,7 @@ impl G {
     /// that.
     #[cold]
     pub fn needs(&self, q: u32, f: u64) {
-        if self.core.1 == u32::MAX || crate::inside() || !self.own(q) {
+        if self.core.peek().1 == u32::MAX || crate::inside() || !self.own(q) {
             return;
         }
         // The macros of a library may use what they like.
@@ -7548,9 +7548,9 @@ fn imports_of(g: &G, prel: bool) -> bool {
                 let mut x;
                 (x, v) = g.mac_at(di(cur) as u32, sym, im.module, tk);
                 if x.is_none()
-                    && g.core.0 != 0
-                    && di(cur) as u32 == g.core.0
-                    && !(crate::inside() && g.core.0 == g.root.peek())
+                    && g.core.peek().0 != 0
+                    && di(cur) as u32 == g.core.peek().0
+                    && !(crate::inside() && g.core.peek().0 == g.root.peek())
                 {
                     x = g.names.get(CORE, MACSYM | sym).ty;
                 }

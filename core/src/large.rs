@@ -125,7 +125,7 @@ impl Inl<'_> {
                     };
                     self.s.extra[e + 2] = v;
                     self.s.extra[e + 3] = k;
-                    self.s.ins[n] = Inst { op: op::FILL, x: 0, ty, ..i };
+                    self.s.ins[n] = Inst { op: op::FILL, x: Mode::NONE, ty, ..i };
                     Same::Fill(e as u32, ty)
                 }
                 Same::Obj(o, at) => {
@@ -181,7 +181,7 @@ impl Inl<'_> {
                         m.same = if e[1] != 0 {
                             Same::Else
                         } else if i.op == op::FILL {
-                            if i.x == 0
+                            if !i.is_from_address()
                                 && matches!(rk(e[2]), IMM | crate::ir::BIG)
                                 && e[2] != NOREF
                                 && g.layout(i.ty).size as u64 * e[3] as u64 == z as u64
@@ -251,7 +251,7 @@ impl Inl<'_> {
             return None;
         }
         let v = self.imm(v & 255);
-        self.copy(op::FILL, 0, t::U8, d, (v, c as u32));
+        self.copy(op::FILL, Mode::NONE, t::U8, d, (v, c as u32));
         Some(d)
     }
 }

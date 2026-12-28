@@ -625,7 +625,7 @@ impl<'g> Fx<'g> {
         if self.g.pw == 4 {
             if let S(a) = e.v() {
                 if matches!(rk(a), IMM | BIG) {
-                    let a = self.raw(op::CAST, 0, e.ty(), a, e.ty().bits());
+                    let a = self.raw(op::CAST, Mode::NONE, e.ty(), a, e.ty().bits());
                     e.set_v(S(a));
                 }
             }
@@ -1171,21 +1171,21 @@ impl<'g> Fx<'g> {
             let q = self.parens(q);
             self.line(q, i);
         }
-        let r = self.raw(if typed { op::CALLG } else { op::CALL }, 0, ret, target, x);
+        let r = self.raw(if typed { op::CALLG } else { op::CALL }, Mode::NONE, ret, target, x);
         self.b.ncalls += 1;
         self.last_call = r;
         self.last_side = self.pos();
         // Nothing comes back, so what follows is no panic, only a trap: else each such call would lead to all that
         // panics need.
         if ret == t::NEVER {
-            self.raw(op::TRAP, 0, t::UNIT, 0, 1);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 1);
             (self.dead, self.div) = (true, true);
             return Self::never();
         }
         let v = match c {
             Cls::Unit => Unit,
             Cls::Scalar => S(r),
-            Cls::Fat => F(r, self.raw(op::RET2, 0, t::USIZE, r, 0)),
+            Cls::Fat => F(r, self.raw(op::RET2, Mode::NONE, t::USIZE, r, 0)),
             Cls::Agg => res,
         };
         E::new(ret, v)
@@ -1310,7 +1310,7 @@ impl<'g> Fx<'g> {
     pub(crate) fn const_cmp(&mut self, tr: TraitId, a: Ty, b: Ty) {
         let g = self.g;
         let std = g.names.get(0, s::STD).ty;
-        if self.past() || !g.own(self.p) || self.of_lib() || dk(std) == d::MOD && di(std) as u32 == g.core.0 {
+        if self.past() || !g.own(self.p) || self.of_lib() || dk(std) == d::MOD && di(std) as u32 == g.core.peek().0 {
             return;
         }
         let args = self.tuple(&[a, b]);

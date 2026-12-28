@@ -490,7 +490,7 @@ impl G {
             return;
         }
         for i in 0..self.unwind_fns.len() {
-            let f = self.lang[La::UNWSTART as usize + i];
+            let f = self.lang[La::UNWSTART as usize + i].peek();
             if f != 0 {
                 self.unwind_fns[i].store(self.instance(FnId::at(f).into(), t::UNIT, 0), Relaxed);
             }

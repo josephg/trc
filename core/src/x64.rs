@@ -2294,9 +2294,9 @@ impl Emit for Cg<X64> {
             return;
         }
         // One of the size of a number that is in memory is loaded.
-        let mem = ins.x != 0 && matches!(l.size, 1 | 2 | 4 | 8);
+        let mem = ins.is_from_address() && matches!(l.size, 1 | 2 | 4 | 8);
         let kind = if mem { 8 | l.size.trailing_zeros() as u8 } else { l.kind };
-        if mem || l.kind != 0 && ins.x == 0 {
+        if mem || l.kind != 0 && !ins.is_from_address() {
             let bytes = (cnt as u64 * l.size as u64) as u32;
             if !mem && b.cval(val) == Some(0) {
                 self.xr(P16, 0xef0f, 0, 0);

@@ -344,7 +344,7 @@ impl Fx<'_> {
         let (l, r) = (self.in_variables(l), self.in_variables(r));
         let result = [self.newlocal(W, 0), self.newlocal(W, 0)];
         let (without, end) = (self.label(), self.label());
-        let checks = self.raw(op::SIZEOF, 0, t::U8, crate::builtin::intr::OFLOW as u32, 0);
+        let checks = self.raw(op::SIZEOF, Mode::NONE, t::U8, crate::builtin::intr::OFLOW as u32, 0);
         self.br(false, checks, without);
         for way in [Checks::With, Checks::Without] {
             self.one_way = Some(way);
@@ -848,7 +848,7 @@ impl Fx<'_> {
     /// Which reading of the body this is, for `wides`: one that expects nothing of operands (`strict`) has other
     /// variables, and so has one that knows from an earlier one what casts and operators are about.
     fn pass(&self) -> u32 {
-        (self.castv.len() as u32) << 1 | self.strict as u32
+        (self.found_types.len() as u32) << 1 | self.strict as u32
     }
     /// Starts again, and variable `i` is a `b` from the beginning.
     fn again_with(&mut self, i: u32, b: Ty) {

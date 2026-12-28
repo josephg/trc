@@ -328,7 +328,6 @@ fn program<C: Gen + 'static>(
 
 /// Some bodies of libraries have changed: puts program `g` together again, which has been compiled before.
 pub fn link_again<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
-    g.numbers.get_mut().clear();
     put_together::<C>(g, o, threads, Clock::new())
 }
 
@@ -603,10 +602,9 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         orders: o.given.clone(),
         only_lib: job.only_lib,
         codes: Default::default(),
-        made: Phase::new(shared::Stages::over(fresh(job, if project::on() { 1 << 26 } else { 1 }))),
-        calls: Phase::new(fresh(job, if project::on() { 1 << 30 } else { 1 })),
+        made: SetOnce::new(shared::Stages::over(fresh(job, if project::on() { 1 << 26 } else { 1 }))),
+        calls: SetOnce::new(fresh(job, if project::on() { 1 << 30 } else { 1 })),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
-        numbers: Default::default(),
         connected: Default::default(),
         changed_objs: Default::default(),
         taken: Default::default(),
@@ -615,7 +613,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         own_cells: Default::default(),
         late_drops: false.into(),
         allocs: Default::default(),
-        pbatch: Phase::new(fresh(job, 1 << 26)),
+        pbatch: SetOnce::new(fresh(job, 1 << 26)),
         firsts: Default::default(),
         named_crates: Default::default(),
         old: Phase::new(pre::Old::default()),
@@ -663,7 +661,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         own_allocs: Default::default(),
         customs: Default::default(),
         std: Default::default(),
-        unseen: Phase::new(Unseen { name: false, alloc: NONE, std: NONE }),
+        unseen: SetOnce::new(Unseen { name: false, alloc: NONE, std: NONE }),
         definers: Default::default(),
         aliased: Default::default(),
         kdefs: Default::default(),
@@ -769,10 +767,10 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         sigs: Told::new(false),
         core: Default::default(),
         prel: Told::new(0),
-        prelc: Phase::new([0; 4]),
-        prels: Phase::new([0; 4]),
+        prelc: Default::default(),
+        prels: Default::default(),
         intrm: Told::new(NONE),
-        lang: Phase::new([0; LANGS.len()]),
+        lang: std::array::from_fn(|_| Told::new(0)),
         dfn0: Told::new(FnId::at(u32::MAX)),
         adtb: Told::new(false),
         wfs: false.into(),
@@ -795,7 +793,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         unions: Default::default(),
         dflts: Default::default(),
         hc: Told::new(false),
-        stands: Phase::new(vec![]),
+        stands: SetOnce::new(vec![]),
         nds: Column::new(LOCAL as usize),
         dtarget: [ByType::new(), ByType::new()],
         objs: fresh(job, 1 << 24),
@@ -836,7 +834,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         recs: Default::default(),
         crates: Phase::new(vec![]),
         has_externs: Told::new(false),
-        e15: Phase::new((false, false)),
+        e15: SetOnce::new((false, false)),
         given: job.given.clone(),
         lenient: Lenient::new(job.lenient),
     };
@@ -859,7 +857,7 @@ fn symbols(g: &G, job: &Job) {
     }
     if let Some(old) = job.prev {
         // All write where the tokens of their own text and expansions are.
-        *g.sources.get_mut() = *old.sources;
+        g.sources.tell(*old.sources);
         return project::symbols(old, g);
     }
     // Before any name is seen: these have fixed numbers.
@@ -926,7 +924,7 @@ fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
     g.root.put(root);
     // Core is the first crate of all.
     if o.lib && o.name == "core" && job.base.is_none() {
-        *g.core.get_mut() = (root, u32::MAX);
+        g.core.set((root, u32::MAX));
         g.names.get_mut().reserve(1);
         g.names.set(0, lex::s::CORE, 0, mkdef(d::MOD, root));
     }
@@ -1029,8 +1027,8 @@ fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
             g.old.modules
         },
     );
-    *g.e15.get_mut() = (o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015"));
-    if job.base.is_some() && g.core.0 != 0 {
+    g.e15.tell((o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015")));
+    if job.base.is_some() && g.core.peek().0 != 0 {
         prelude_of(g, &o.edition);
     }
     if job.base.is_some() {
@@ -1122,9 +1120,9 @@ fn declare(g: &G, job: &Job, chunks: Vec<collect::Chunk>) {
     let o = job.o;
     subt("-");
     if g.syms.macs.load(Relaxed) || project::on() {
-        *g.side.get_mut() = g.toks.behind(lex::XMAX);
+        g.side.tell(g.toks.behind(lex::XMAX));
         if g.lines && g.sources.is_empty() {
-            *g.sources.get_mut() = Words::over(memory::rows(lex::XMAX - X0 as usize));
+            g.sources.tell(Words::over(memory::rows(lex::XMAX - X0 as usize)));
         }
         if !g.mac.core.peek() {
             let p = X0 as usize - mac::PTOKS;
@@ -1139,7 +1137,7 @@ fn declare(g: &G, job: &Job, chunks: Vec<collect::Chunk>) {
     collect::collect(g, chunks);
     #[cfg(debug_assertions)]
     g.check_places();
-    if g.core.0 == g.root.peek() {
+    if g.core.peek().0 == g.root.peek() {
         lang_items(g);
         subt("lang items");
     } else {
@@ -1147,7 +1145,7 @@ fn declare(g: &G, job: &Job, chunks: Vec<collect::Chunk>) {
     }
     // Files that macros name may have added some.
     g.nsym.put(g.syms.count());
-    *g.files.known.get_mut() = job.assets.clone();
+    g.files.known.tell(job.assets.clone());
     // In a project there is none: who needs a file in a body reads it then, also when a library is long done.
     g.files.kept.put(makes_image(job) && job.win.no == 0);
     g.assets();
@@ -1175,11 +1173,11 @@ fn own_lang_items(g: &G) {
         if !g.feat(mac::LANGI) {
             fail(tok, "the attribute `lang` is for the library only");
         }
-        let item = &mut g.lang.get_mut()[lang as usize];
-        if *item != 0 {
+        let item = &g.lang[lang as usize];
+        if item.peek() != 0 {
             fail(tok, "found duplicate lang item");
         }
-        *item = i;
+        item.set(i);
     }
 }
 
@@ -1190,7 +1188,7 @@ fn library<C: Gen + 'static>(g: &G, job: &Job, threads: usize) -> &'static mut [
     let libs = link::own_libs(g);
     let c = g.crates.get_mut().last_mut().unwrap();
     c.id = crate_id(g, c, &libs, &files);
-    if g.core.0 == g.root.peek() || g.all_of_std() {
+    if g.core.peek().0 == g.root.peek() || g.all_of_std() {
         names_that_drop(g);
     }
     if g.all_of_std() {

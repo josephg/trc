@@ -1044,24 +1044,22 @@ pub struct G {
     pub only_lib: bool,
     /// In a project: see `shared::Codes`. By instance, what is known of its code; what all of that refers to:
     /// instances, and objects with `OBJECT`; by object, the bits of the code that it stands for, + 1.
-    pub codes: Phase<crate::shared::One<crate::shared::Codes>>,
-    pub made: Phase<crate::shared::Stages>,
-    pub calls: Phase<VArr<u32>>,
+    pub codes: SetOnce<crate::shared::One<crate::shared::Codes>>,
+    pub made: SetOnce<crate::shared::Stages>,
+    pub calls: SetOnce<VArr<u32>>,
     pub objcode: VArr<u32>,
     /// Who has read whose body to make code, see `shared::Taken`; calls of `line!()` and `column!()`.
-    pub taken: Phase<crate::shared::One<crate::shared::Taken>>,
+    pub taken: SetOnce<crate::shared::One<crate::shared::Taken>>,
     pub lined: Mutex<Vec<u32>>,
     /// Objects that are a `Location`, with the token that it is of.
     pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
     /// The imports among the statics of this program, see `G::cells`.
     pub own_cells: Mutex<Vec<(u32, ConstId)>>,
-    /// By declared fn: the number of its import in this program.
-    pub numbers: Phase<HashMap<FnId, u32, Bh>>,
     /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::code` would say if only this program
     /// had the row. Of a project: see `G::connect`.
-    pub connected: Phase<HashMap<LinkedBits, External, Bh>>,
+    pub connected: SetOnce<HashMap<LinkedBits, External, Bh>>,
     /// Objects of others that are something else in this program, see `G::change_object`.
-    pub changed_objs: Phase<HashMap<u32, Box<Obj>, Bh>>,
+    pub changed_objs: Changed,
     /// See `Job::drops`: found too late.
     pub late_drops: AtomicBool,
     pub files: crate::load::Files,
@@ -1074,9 +1072,9 @@ pub struct G {
     pub nsym: Told<usize>,
     pub mac: Box<Shared>,
     /// Macros: tokens from position `X0` on are expansions, each with a word beside it. See side.rs.
-    pub side: Phase<Words>,
+    pub side: SetOnce<Words>,
     /// With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0.
-    pub sources: Phase<Words>,
+    pub sources: SetOnce<Words>,
 
     // ---- The tables of items. The map on top says what refers to them.
     pub modules: VArr<Module>,
@@ -1158,7 +1156,7 @@ pub struct G {
     pub insts: VArr<InstRow>,
     pub instmap: crate::shared::One<Ids<16>>,
     /// The code of each instance, by its number.
-    pub pbatch: Phase<VArr<crate::link::Batch>>,
+    pub pbatch: SetOnce<VArr<crate::link::Batch>>,
     pub clos: VArr<Clo, CloId>,
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<crate::waits::Slot<crate::ir::Kept>, FnId>,
@@ -1168,7 +1166,7 @@ pub struct G {
     pub wclos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
     /// The closures of first bodies, of those fns that may have a second one. For those of the image see `nth_closure`.
     pub first_clos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
-    pub done: Phase<crate::shared::One<[crate::inline::Done; 4]>>,
+    pub done: SetOnce<crate::shared::One<[crate::inline::Done; 4]>>,
     pub arena: VArr<u64>,
     pub sels: VArr<Sel>,
     pub selmap: Ids,
@@ -1213,18 +1211,18 @@ pub struct G {
     /// See pre.rs.
     pub old: Phase<crate::pre::Old>,
     /// Our core, if there is one: its module (or 0) and how many it has.
-    pub core: Phase<(u32, u32)>,
+    pub core: Told<(u32, u32)>,
     /// The module of its prelude.
     pub prel: Told<u32>,
     /// The preludes of core and of std, by edition, as bodies of other crates are compiled here too; the same if std
     /// is a part of core.
-    pub prelc: Phase<[u32; 4]>,
-    pub prels: Phase<[u32; 4]>,
+    pub prelc: [Told<u32>; 4],
+    pub prels: [Told<u32>; 4],
     /// What has a `lang` attribute, by `La`: an index in the table of its kind, or 0.
-    pub lang: Phase<[u32; LANGS.len()]>,
+    pub lang: [Told<u32>; LANGS.len()],
     /// `core::intrinsics`, which other crates may not use without its feature; else `NONE`.
     pub intrm: Told<u32>,
-    pub unseen: Phase<Unseen>,
+    pub unseen: SetOnce<Unseen>,
     /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
     pub others: Told<bool>,
     /// The modules up to here are of crates that say of their items what is unstable: the library, or all other crates.
@@ -1232,7 +1230,7 @@ pub struct G {
     /// Do crates before this one declare fns in `extern` blocks?
     pub has_externs: Told<bool>,
     /// Edition 2015, in which `use a::b` and `::a::b` start at the root: is this crate of it, and is any crate?
-    pub e15: Phase<(bool, bool)>,
+    pub e15: SetOnce<(bool, bool)>,
     /// Has this crate an `extern crate alloc`? Only then does it know the name.
     pub alloc: AtomicBool,
     /// Or one under any name? Then the methods in it are there.
@@ -1335,7 +1333,7 @@ pub struct G {
     pub selfj: Mutex<Vec<Def>>,
     pub headers: Mutex<crate::decls::HeadersOfImpls>,
     /// Traits and the aliases that stand for them.
-    pub stands: Phase<Vec<(TraitId, TraitId)>>,
+    pub stands: SetOnce<Vec<(TraitId, TraitId)>>,
     /// The attributes about lints: name and end.
     pub lintat: Mutex<Vec<(u32, u32)>>,
     /// The names of macros in `#[doc = name!()]`.
@@ -1419,6 +1417,26 @@ pub struct G {
     pub ready_lines: std::sync::OnceLock<Vec<crate::lines::Ready>>,
 }
 
+/// Objects by number that are something else in one program. Hardly any has some.
+#[derive(Default)]
+pub struct Changed {
+    any: AtomicBool,
+    objs: std::sync::RwLock<HashMap<u32, &'static Obj, Bh>>,
+}
+impl Changed {
+    /// From now on `i` is `x`. What somebody has got of it before stays as it was.
+    pub fn insert(&self, i: u32, x: Obj) {
+        self.objs.write().unwrap().insert(i, Box::leak(Box::new(x)));
+        self.any.store(true, std::sync::atomic::Ordering::Release);
+    }
+    #[inline]
+    pub fn get(&self, i: u32) -> Option<&'static Obj> {
+        if !self.any.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        self.objs.read().unwrap().get(&i).copied()
+    }
+}
 impl G {
     /// It is never given back while someone uses it, so it can be used for as long as the process runs.
     #[inline]

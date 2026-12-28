@@ -67,7 +67,7 @@ fn intrinsics(g: &G) {
         return;
     }
     // Also those that alloc and std declare for themselves.
-    let own = module_of(g, g.core.0, "intrinsics_");
+    let own = module_of(g, g.core.peek().0, "intrinsics_");
     // The fn with a body that has this name in module `m`.
     let with_body = |m: u32, name: u32| {
         let t = g.names.get(m, name).val;
@@ -281,7 +281,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     if !bad.is_empty() {
         twice(g, list, &bases, mods, &bad);
     }
-    if g.core.0 == g.root.peek() {
+    if g.core.peek().0 == g.root.peek() {
         adopt(g, i0, t0);
     }
     intrinsics(g);

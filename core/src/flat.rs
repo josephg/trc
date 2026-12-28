@@ -125,19 +125,19 @@ impl From<'_> {
     }
 }
 impl Flat {
-    fn put(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref {
+    fn put(&mut self, op: u8, x: Mode, ty: Ty, a: u32, b: u32) -> Ref {
         self.b.insts.push(Inst { op, uses: 1, x, ty, a, b });
         mk(TMP, self.b.insts.len() as u32 - 1)
     }
     fn copy(&mut self, ty: Ty, d: Ref, s: Ref) {
         let e = self.b.extra.len() as u32;
         self.b.extra.extend([d, 0, s, 0]);
-        self.put(op::COPY, 0, ty, e, 0);
+        self.put(op::COPY, Mode::NONE, ty, e, 0);
     }
     /// A local that gets `v` here and never changes.
     fn fresh(&mut self, ty: Ty, v: Ref, depth: u8) -> Ref {
         let l = self.b.locals.len() as u32;
-        self.put(op::SET, 0, t::UNIT, l, v);
+        self.put(op::SET, Mode::NONE, t::UNIT, l, v);
         self.b.locals.push(Local {
             ty,
             start: 0,
@@ -149,7 +149,8 @@ impl Flat {
             loopid: 0,
             depth,
             flags: 0,
-            gap: [0; 2],
+            starts: Starts::UNASKED,
+            gap: [0],
         });
         mk(LOC, l)
     }
@@ -223,7 +224,7 @@ impl Flat {
             let mut j = *i;
             j.ty = f.ty(g, i.ty);
             match i.op {
-                op::NOP if i.x != DEADB => continue,
+                op::NOP if i.note() != Note::DeadBranch => continue,
                 op::DSET | op::INITP | op::MOVEP | op::VARP => continue,
                 // Constants are looked for up to the next one of these: those of a callee are not meant.
                 op::NOP => unread = true,
@@ -251,10 +252,11 @@ impl Flat {
                                 self.copy(j.ty, f.sret, x);
                                 result
                             }
-                            Class::One(t) => (self.put(op::LOAD, 0, t, x, 0), NOREF),
-                            Class::Fat => {
-                                (self.put(op::LOAD, 0, t::USIZE, x, 0), self.put(op::LOAD, 0, t::USIZE, x, g.pw))
-                            }
+                            Class::One(t) => (self.put(op::LOAD, Mode::NONE, t, x, 0), NOREF),
+                            Class::Fat => (
+                                self.put(op::LOAD, Mode::NONE, t::USIZE, x, 0),
+                                self.put(op::LOAD, Mode::NONE, t::USIZE, x, g.pw),
+                            ),
                         };
                     } else if f.gret {
                         if x == NOREF {
@@ -265,11 +267,11 @@ impl Flat {
                         }
                         match class(g, self.rlx, f.ty(g, k.ret)) {
                             Class::One(t) => {
-                                self.put(op::STORE, 0, t, f.sret, x);
+                                self.put(op::STORE, Mode::NONE, t, f.sret, x);
                             }
                             Class::Fat => {
-                                self.put(op::STORE, 0, t::USIZE, f.sret, x);
-                                self.put(op::STORE, Inst::at_offset(g.pw), t::USIZE, f.sret, y);
+                                self.put(op::STORE, Mode::NONE, t::USIZE, f.sret, x);
+                                self.put(op::STORE, Mode::at_offset(g.pw), t::USIZE, f.sret, y);
                             }
                             _ => return None,
                         }
@@ -550,7 +552,7 @@ impl Flat {
             if y.flags & MEM == 0 && y.last_mod == 0 && !(g.pw == 4 && matches!(rk(v), IMM | BIG)) {
                 subs[l] = v;
             } else {
-                s.put(op::SET, 0, t::UNIT, l0 + l as u32, v);
+                s.put(op::SET, Mode::NONE, t::UNIT, l0 + l as u32, v);
                 if y.last_mod == 0 {
                     s.b.locals[l0 as usize + l].last_mod = s.b.insts.len() as u32;
                 }
@@ -573,7 +575,7 @@ impl Flat {
             let ty = self.b.locals[l0 as usize + l].ty;
             let mut one = |s: &mut Self| match args.next()? {
                 Arg::Val(r) => Some(r),
-                Arg::At(r, o, t) => Some(s.put(op::LOAD, 0, t, r, o)),
+                Arg::At(r, o, t) => Some(s.put(op::LOAD, Mode::NONE, t, r, o)),
                 Arg::Open(_) => None,
             };
             match p >> 30 {
@@ -584,13 +586,13 @@ impl Flat {
                 PM_PTR => match class(g, self.rlx, ty) {
                     Class::Fat => {
                         let v = one(self)?;
-                        self.put(op::STORE, 0, t::USIZE, d, v);
+                        self.put(op::STORE, Mode::NONE, t::USIZE, d, v);
                         let v = one(self)?;
-                        self.put(op::STORE, Inst::at_offset(g.pw), t::USIZE, d, v);
+                        self.put(op::STORE, Mode::at_offset(g.pw), t::USIZE, d, v);
                     }
                     Class::One(t) => {
                         let v = one(self)?;
-                        self.put(op::STORE, 0, t, d, v);
+                        self.put(op::STORE, Mode::NONE, t, d, v);
                     }
                     Class::Unit => {}
                     Class::Mem => {

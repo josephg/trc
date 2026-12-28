@@ -752,7 +752,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
 
     let mut externs = externs(g, &o, false);
     drop_dead_imports(g, cgs, &o, fnpos, &code_objects, &mut externs);
-    let (mut names, exit) = imports(g, &externs);
+    let (mut names, exit, import_numbers) = imports(g, &externs);
     let end_program = end_import(g, &mut names, exit);
     let strong = names.len();
     let statics = extern_statics(g, cgs, &o, &mut names);
@@ -837,6 +837,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
         &code_objects,
         fnpos,
         Shape {
+            numbers: &import_numbers,
             header: crate::macho::HEADER_ROOM,
             stub: STUB,
             extra: routines.end + room_for_c,
@@ -872,6 +873,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
         bases,
         batch_of: &p.batch_of,
         fnpos,
+        numbers: &import_numbers,
         stubs: routines.stubs,
         stub: STUB,
     };
@@ -1417,7 +1419,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                     within
                         + match f {
                             // Calls of imports go through the pointer at once, not through the stub.
-                            Some(f) if g.meant(f).is_none() => pointer_to(g.number_of(f)),
+                            Some(f) if g.meant(f).is_none() => pointer_to(import_numbers.of(f)),
                             // It was only declared when this code of an image was made, and is in the program after
                             // all.
                             Some(f) if f < g.base.fns || g.win.no != 0 => {

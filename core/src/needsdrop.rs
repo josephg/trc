@@ -258,7 +258,7 @@ impl G {
     }
     pub fn is_box(&self, t: Ty) -> bool {
         mods(t) == 0
-            && self.lang[La::BOX as usize] != 0
+            && self.lang[La::BOX as usize].peek() != 0
             && matches!(self.itself(t), Some(Tk::App(a, ..)) if self.is_lang(a, La::BOX))
     }
     /// What is in a box of type `t`.

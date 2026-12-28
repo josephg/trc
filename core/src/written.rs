@@ -1227,7 +1227,7 @@ impl<'g> Fx<'g> {
         if !matches!(abi, "C" | "C-unwind") && !self.g.nakeds.lock().unwrap().contains(&fun.body()) {
             self.err(format!("`...` is not supported for `extern \"{abi}\"` functions"));
         }
-        if self.g.lang[La::VALIST as usize] == 0 {
+        if self.g.lang[La::VALIST as usize].peek() == 0 {
             self.err("unsupported: C-variadic functions without the core of Rust");
         }
     }

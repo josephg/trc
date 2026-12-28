@@ -238,7 +238,7 @@ pub fn read_trait(g: &G, i: TraitId) {
 }
 
 fn traits(g: &G) {
-    if g.core.0 == g.root.peek() {
+    if g.core.peek().0 == g.root.peek() {
         for i in 0..NBT.bits() {
             trait_bounds(g, TraitId::at(i));
         }
@@ -274,11 +274,13 @@ fn traits(g: &G) {
     } else {
         crate::shared::ground_len(9)
     };
+    let mut stands = vec![];
     for i in (0..library).map(TraitId::new).chain(g.own_traits()).chain(below.copied()) {
         if g.traits[i].is_alias() {
-            all(g, i, i, g.stands.get_mut());
+            all(g, i, i, &mut stands);
         }
     }
+    g.stands.tell(stands);
 }
 
 /// Is there a `=` before the `;` that ends the const whose `:` is at `q`?
@@ -687,7 +689,7 @@ pub fn signatures(g: &G, lib: bool) {
     }
     let same_names = impl_headers(g, &mut fx, impls);
     let first_derived = TImplId::new(g.timpls.len());
-    if g.core.0 != 0 {
+    if g.core.peek().0 != 0 {
         subt(" headers");
         g.alone(|| derives(g));
         subt(" derives");
@@ -1127,7 +1129,7 @@ fn check_types(g: &G, fx: &mut Fx, traits: bool) {
             }
         }
     }
-    if g.lang[La::COERCE as usize] != 0 {
+    if g.lang[La::COERCE as usize].peek() != 0 {
         fx.alone(|fx| coercions(g, fx));
     }
     copy_fields(g, fx);
@@ -1192,7 +1194,7 @@ fn constants(g: &G, fx: &mut Fx, lib: bool, needs_std: bool, traits: bool) {
             }
         }
     }
-    if g.core.0 != 0 {
+    if g.core.peek().0 != 0 {
         let sync = g.lang_tr(La::SYNC);
         for c in own_consts(g) {
             if c.kind == ConstKind::Static && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty.peek(), 0) {

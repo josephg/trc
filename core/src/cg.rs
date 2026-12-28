@@ -1965,7 +1965,7 @@ where
                         continue;
                     }
                     let (d, d0) = self.base(b, x[0], Self::A);
-                    let whole = ins.x & WHOLE != 0;
+                    let whole = ins.is_whole();
                     let (d0, so) = (d0 + x[1] as i32, so + x[3] as i32);
                     if self.vecs.safe(i) && crate::vecs::copies_wide(whole, l) {
                         for at in (0..l.size as i32).step_by(32) {
@@ -2707,7 +2707,7 @@ where
                 self.fut = t;
                 let at = self.spot(g, b, &n);
                 up = self.step(Do::Store(at.clone(), 0), at, None, vec![], up);
-            } else if g.needs_drop(t) && n.x & N_TO == 0 && !(n.x == DF_ONCE as u32 && g.consumed(t)) {
+            } else if g.needs_drop(t) && n.x & N_TO == 0 && !(n.is_of_callee() && g.consumed(t)) {
                 let (at, x) = (self.spot(g, b, &n), n.x & 255);
                 if x == N_FROM {
                     let to = self.spot(g, b, &b.nodes[n.up as usize]);
@@ -2868,8 +2868,8 @@ where
     #[inline(never)]
     pub fn flags(&mut self, b: &Ir) {
         for (i, l) in b.locals.iter().enumerate() {
-            if l.flags & DFLAG != 0 && l.depth != 0 && self.home[i] != i32::MAX {
-                let r = self.bit(l.depth != 1);
+            if l.flags & DFLAG != 0 && l.starts != Starts::UNASKED && self.home[i] != i32::MAX {
+                let r = self.bit(l.starts == Starts::ON);
                 self.mem(true, 8, r, Self::SP, !self.home[i]);
             }
         }
@@ -2886,7 +2886,7 @@ where
             let h = self.home[l as usize];
             if h != i32::MAX {
                 if r == NONE {
-                    r = self.bit(ins.x != 0);
+                    r = self.bit(ins.flag_value());
                 }
                 self.mem(true, 8, r, Self::SP, !h);
             }
@@ -3090,8 +3090,8 @@ where
     fn when(&mut self, g: &G, b: &Ir, i: usize) -> usize {
         let is = self.test(g, b, b.insts[i].a);
         let mut j = i + 1;
-        while let Some(x) = b.insts.get(j).filter(|x| x.op == op::SET && x.x != 0) {
-            let no = x.x == crate::inline::select::UNLESS;
+        while let Some(x) = b.insts.get(j).filter(|x| x.is_arm()) {
+            let no = x.only_if() == OnlyIf::False;
             let (l, v) = (x.a as usize, b.cval(x.b));
             let h = self.home[l];
             self.cur = j as u32;

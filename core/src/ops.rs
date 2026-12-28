@@ -6,7 +6,7 @@ use super::*;
 impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn on(&self) -> bool {
-        self.g.core.0 != 0
+        self.g.core.peek().0 != 0
     }
     /// May this text call fns of traits in constants? What a library has was checked there, with its features.
     pub(super) fn ctraits(&self) -> bool {
@@ -21,7 +21,7 @@ impl<'g> Fx<'g> {
         }
     }
     pub(super) fn lang(&self, l: La) -> u32 {
-        self.g.lang[l as usize]
+        self.g.lang[l as usize].peek()
     }
     /// The struct or enum that is `l`, where the core is known to have it.
     pub(super) fn lang_adt(&self, l: La) -> AdtId {
@@ -577,8 +577,8 @@ impl<'g> Fx<'g> {
             r = self.deref(r);
         }
         if r.ty().is_local() {
-            if !self.castv.is_empty() {
-                self.told_op(self.binat | RIGHT, r.ty());
+            if !self.found_types.is_empty() {
+                self.told_op(LateAt::Right(self.binat), r.ty());
             }
             if self.compares_late(o, l.ty(), r.ty()) {
                 let (l, r) = (self.rv(l), self.rv(r));
@@ -1231,8 +1231,7 @@ impl<'g> Fx<'g> {
                 }
             }
         }
-        if let Some(x) = self.castv.iter().find(|x| x.0 == tk) {
-            let to = x.1;
+        if let Some(to) = self.found_type(LateAt::For(tk)) {
             self.unify(a.ty(), to);
         }
         let base = self.args.len();
@@ -1305,7 +1304,7 @@ impl<'g> Fx<'g> {
         if !t.is_local() {
             fail(tk, "type annotations needed");
         }
-        self.casts.push((t, tk, Ty::NONE));
+        self.late_types.push(LateType { ty: t, at: LateAt::For(tk), from: None });
         let m0 = self.due();
         let head = self.enter_loop(label, t::UNIT, ND, false);
         let mark = self.undo.len();
@@ -1690,7 +1689,7 @@ impl<'g> Fx<'g> {
         let l = LANGS
             .iter()
             .enumerate()
-            .position(|(i, _)| self.g.lang[i] == tr.bits() && i >= La::EQ as usize)
+            .position(|(i, _)| self.g.lang[i].peek() == tr.bits() && i >= La::EQ as usize)
             .unwrap() as u32;
         let one = |s: &mut Self, i: usize| {
             let e = s.deref(E::new(ptys[i], pls[i]));

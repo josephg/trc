@@ -1418,9 +1418,9 @@ impl<'g> Fx<'g> {
     fn const_late(&mut self, c: ConstId, a: Ty, ty: Ty) -> E {
         // Pointers, also those to fns, are relocated: not known as a number.
         if self.cls(ty) == Cls::Scalar && mods(self.sh(ty)) == 0 && !matches!(self.lk(self.sh(ty)), Lt::FnPtr(_, _)) {
-            return E::new(ty, S(self.raw(op::ACONST, 0, ty, c.bits(), a.bits())));
+            return E::new(ty, S(self.raw(op::ACONST, Mode::NONE, ty, c.bits(), a.bits())));
         }
-        let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), a.bits());
+        let r = self.raw(op::ACADDR, Mode::NONE, t::USIZE, c.bits(), a.bits());
         self.roots.push((r, ty));
         self.const_use(E::new(ty, L(r, 0)), 3)
     }
@@ -1502,9 +1502,9 @@ impl<'g> Fx<'g> {
             && mods(k.ty.peek()) == 0
             && !matches!(self.lk(k.ty.peek()), Lt::FnPtr(_, _))
         {
-            return E::new(k.ty.peek(), S(self.raw(op::ACONST, 0, k.ty.peek(), c.bits(), none.bits())));
+            return E::new(k.ty.peek(), S(self.raw(op::ACONST, Mode::NONE, k.ty.peek(), c.bits(), none.bits())));
         }
-        let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), none.bits());
+        let r = self.raw(op::ACADDR, Mode::NONE, t::USIZE, c.bits(), none.bits());
         self.roots.push((r, k.ty.peek()));
         self.const_use(E::new(k.ty.peek(), L(r, 0)), 3)
     }
@@ -1577,7 +1577,7 @@ impl<'g> Fx<'g> {
         if self.g.target.arch == crate::target::Arch::Wasm32 || y.size == 0 {
             return E::new(k.ty.peek(), L(p, 0));
         }
-        let p = self.raw(op::THREAD, 0, t::USIZE, p, NOREF);
+        let p = self.raw(op::THREAD, Mode::NONE, t::USIZE, p, NOREF);
         E::new(k.ty.peek(), L(p, 0))
     }
     /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.
@@ -1641,7 +1641,7 @@ impl<'g> Fx<'g> {
                     let n = self.g.about(0, ty);
                     self.imm(n)
                 } else {
-                    self.raw(op::SIZEOF, 0, ty, 0, 0)
+                    self.raw(op::SIZEOF, Mode::NONE, ty, 0, 0)
                 };
                 return E::new(t::USIZE, S(v));
             }
@@ -1676,13 +1676,15 @@ impl<'g> Fx<'g> {
             P::Def(a, b) => (a, b),
             P::Par(x, ty) if is_wide(ty) => {
                 let (a, b) = (
-                    self.raw(op::ACONST, 0, t::U64, crate::ceval::CPAR_LO.bits(), x.bits()),
-                    self.raw(op::ACONST, 0, t::U64, crate::ceval::CPAR_HI.bits(), x.bits()),
+                    self.raw(op::ACONST, Mode::NONE, t::U64, crate::ceval::CPAR_LO.bits(), x.bits()),
+                    self.raw(op::ACONST, Mode::NONE, t::U64, crate::ceval::CPAR_HI.bits(), x.bits()),
                 );
                 return self.wjoin(ty, a, b);
             }
             P::Par(x, ty) if !self.plain(ty) => return self.const_late(crate::ceval::CPAR, x, ty),
-            P::Par(x, ty) => return E::new(ty, S(self.raw(op::ACONST, 0, ty, crate::ceval::CPAR.bits(), x.bits()))),
+            P::Par(x, ty) => {
+                return E::new(ty, S(self.raw(op::ACONST, Mode::NONE, ty, crate::ceval::CPAR.bits(), x.bits())))
+            }
             P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
         if self.tl_on && dk(def.1) == d::CONST && !self.g.consts[ConstId::of(def.1)].kind.is_static() {

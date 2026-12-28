@@ -578,7 +578,7 @@ impl<'g> Fx<'g> {
             return E::new(ty, S(self.imm(if ty == t::F32 { b } else { a })));
         }
         let (a, b) = (self.imm(a), self.imm(b));
-        E::new(ty, S(self.raw(op::FCONST, 0, ty, a, b)))
+        E::new(ty, S(self.raw(op::FCONST, Mode::NONE, ty, a, b)))
     }
     /// The type is written at `q`.
     #[cold]
@@ -925,7 +925,7 @@ impl<'g> Fx<'g> {
             let ptr = self.sh(ptr);
             mods(ptr) != 0 && self.sh(self.der(ptr).1) == pointee
         };
-        self.anys.iter().any(|(_, to, _)| leads_there(*to)) || self.casts.iter().any(|(to, ..)| leads_there(*to))
+        self.anys.iter().any(|(_, to, _)| leads_there(*to)) || self.late_types.iter().any(|late| leads_there(late.ty))
     }
     /// What `p` of a cast `p as *mut _` points to, if `pointee` is this `_` and `p` is thin: where a `*mut dyn Trait`
     /// is wanted, the first may already be one or not, the value is the same.
@@ -968,9 +968,10 @@ impl<'g> Fx<'g> {
                 && self.cls(from) == Cls::Scalar
                 && self.cls(l) == Cls::Fat
                 && !matches!(self.lk_any(self.der(from).1), Lt::Array(..))
-                && !self.castv.iter().any(|x| x.0 == tk)
+                && !self.found_types.iter().any(|x| x.0.token() == tk)
             {
-                self.casts.push((to, tk, from));
+                self.late_types
+                    .push(LateType { ty: to, at: LateAt::Cast(tk), from: Some(from) });
                 continue;
             }
             if mods(l) == 0
@@ -1048,8 +1049,7 @@ impl<'g> Fx<'g> {
                 let (k, i) = self.der(ty);
                 if self.is_var(i) {
                     // `p as *mut _` that has turned out to be a `*mut dyn Trait`: `settle_anys`.
-                    if let Some(x) = self.castv.iter().find(|x| x.0 == self.p - 1) {
-                        let to = x.1;
+                    if let Some(to) = self.found_type(LateAt::Cast(self.p - 1)) {
                         self.unify(ty, to);
                         return self.cast(e, ty);
                     }
@@ -1198,12 +1198,13 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn late_cast(&mut self, e: E, ty: Ty) -> E {
         let (at, from) = (self.p - 1, self.sh(e.ty()));
-        if let Some(x) = self.castv.iter().find(|x| x.0 == at) {
-            let to = x.1;
+        if let Some(to) = self.found_type(LateAt::Cast(at)) {
             self.unify(ty, to);
             return self.cast(e, ty);
         }
-        self.room.casts.push((self.sh(ty), at, from));
+        let to = self.sh(ty);
+        self.late_types
+            .push(LateType { ty: to, at: LateAt::Cast(at), from: Some(from) });
         let x = self.poison(ty);
         E::new(ty, x)
     }
@@ -1225,24 +1226,29 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn late_cast_of(&mut self, e: E, ty: Ty) -> E {
         let (at, i) = (self.p - 1, self.sh(self.der(self.sh(e.ty())).1));
-        if let Some(x) = self.castv.iter().find(|x| x.0 == at) {
-            let is = x.1;
+        if let Some(is) = self.found_type(LateAt::CastFrom(at)) {
             self.unify(i, is);
             return self.cast(e, ty);
         }
-        self.casts.push((i, at, Ty::NONE));
+        self.late_types.push(LateType { ty: i, at: LateAt::CastFrom(at), from: None });
         let x = self.poison(ty);
         E::new(ty, x)
+    }
+    /// What an earlier reading of the body has found this type to be.
+    pub(super) fn found_type(&self, at: LateAt) -> Option<Ty> {
+        self.found_types.iter().find(|x| x.0 == at).map(|x| x.1)
     }
     /// The casts of `late_cast` whose types are known now, only for what follows from them: in `Box::new(W::new(1)) as
     /// _` the bounds of an impl may tell the other parameters of `W`.
     #[cold]
     #[inline(never)]
     pub(super) fn try_casts(&mut self) {
-        for i in 0..self.casts.len() {
-            let (v, at, from) = self.casts[i];
-            let to = self.norm(v, false);
-            if from == Ty::NONE || to.is_local() {
+        for i in 0..self.late_types.len() {
+            let LateType { ty, at: LateAt::Cast(at), from: Some(from) } = self.late_types[i] else {
+                continue;
+            };
+            let to = self.norm(ty, false);
+            if to.is_local() {
                 continue;
             }
             let p = std::mem::replace(&mut self.p, at + 1);

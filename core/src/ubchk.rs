@@ -202,7 +202,7 @@ impl Fx<'_> {
                 let n = al.trailing_zeros();
                 (self.imm(n as i64), self.imm((all as u64 >> n) as i64))
             } else {
-                let a = self.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0);
+                let a = self.raw(op::SIZEOF, Mode::NONE, ty, intr::ALIGN as u32, 0);
                 let (n, z) = (self.e1(op::UN, u, a, un::CTZ), self.imm(0));
                 let m = self.e2(op::WSUB, u, z, a);
                 (n, self.e2(op::ROR, u, m, n))
@@ -216,7 +216,7 @@ impl Fx<'_> {
             if none {
                 x = self.bin(op::OR, u, x, one);
             } else if !known && !borrow {
-                let (n, z) = (self.raw(op::SIZEOF, 0, ty, 0, 0), self.imm(0));
+                let (n, z) = (self.raw(op::SIZEOF, Mode::NONE, ty, 0, 0), self.imm(0));
                 let no = self.bin(op::EQ, t::USIZE, n, z);
                 x = self.e2(op::OR, u, x, no);
             }

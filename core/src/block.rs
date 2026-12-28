@@ -54,7 +54,7 @@ impl<'g> Fx<'g> {
                 let zero = self.imm(0);
                 let own = self.e2(op::WADD, t::USIZE, p, zero);
                 self.u(own);
-                self.raw(op::NOP, UNWRITABLE, t::USIZE, own, 0);
+                self.raw(op::NOP, Note::Unwritable.into(), t::USIZE, own, 0);
                 S(own)
             }
             _ => v,
@@ -1395,7 +1395,7 @@ impl<'g> Fx<'g> {
         self.div = div;
         // The type of `Err(..)?` is only `!` because nothing else would do.
         if !self.dead {
-            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
         }
         for (n, v) in names {
             self.scope[n as usize] = v;
