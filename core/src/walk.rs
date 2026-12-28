@@ -677,7 +677,8 @@ impl<'g> Collect<'g> {
             match self.t().kind() {
                 k::SEMI => break,
                 k::LP | k::LB | k::LC => self.skip_group(),
-                k::EOF => fail(q, NO_SEMI),
+                // Behind that is what others read.
+                k::EOF | k::RC => fail(q, NO_SEMI),
                 _ => self.p += 1,
             }
         }
@@ -2253,7 +2254,7 @@ impl<'g> Collect<'g> {
                     k::LC | k::LB | k::LP => self.skip_group(),
                     k::BANG => self.skip_call(),
                     k::SEMI if kind >= 2 => break,
-                    k::SEMI | k::EOF => self.no_body(sig),
+                    k::SEMI | k::EOF | k::RC => self.no_body(sig),
                     _ => self.p += 1,
                 }
             }
