@@ -361,7 +361,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             owns: false,
             no_struct: false,
         };
-        check.grow_symbols(0);
+        check.grow_symbols();
         check
     }
 
@@ -450,8 +450,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let size = self.s.tape.len();
         let from = self.s.tape.toks.len() as u32;
         self.sol.door.tokens(toks, &mut self.s.tape.toks);
-        self.grow_symbols(from as usize);
         self.s.tape.index(from as usize);
+        self.grow_symbols();
         let back = std::mem::replace(&mut self.at, from);
         let pat = self.read_pattern();
         let val = self.val(ty, Is::Place(Pl::of(local)));
@@ -459,19 +459,17 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.at = back;
         self.s.tape.truncate(size);
     }
-    /// Only names of variables are looked up in `latest`: numbers of literals may be large.
-    fn grow_symbols(&mut self, from: usize) {
-        let names = self.s.tape.toks[from..].iter().filter(|t| matches!(t.kind, Kind::Ident | Kind::SelfValue));
-        if let Some(most) = names.map(|t| t.sym.index()).max()
-            && self.s.latest.len() <= most
-        {
-            let more = (most + 1).next_power_of_two();
-            if from == 0 {
-                // No body has begun, so all in it is 0. As a new list, only pages with names that occur are touched.
-                self.s.latest = vec![0; more]
-            } else {
-                self.s.latest.resize(more, 0)
-            }
+    /// Makes room in `latest` for the names of all tokens that are indexed.
+    fn grow_symbols(&mut self) {
+        if self.s.latest.len() > self.s.tape.last_name {
+            return;
+        }
+        let more = (self.s.tape.last_name + 1).next_power_of_two();
+        if self.s.names.is_empty() {
+            // All in it is 0. As a new list, only pages with names that occur are touched.
+            self.s.latest = vec![0; more]
+        } else {
+            self.s.latest.resize(more, 0)
         }
     }
 

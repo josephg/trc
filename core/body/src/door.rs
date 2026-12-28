@@ -213,11 +213,13 @@ impl<'w, W: Door> Noted<'w, W> {
         &self.list
     }
 
-    #[inline]
+    #[inline(always)]
     fn note(&mut self, question: Question) {
-        if self.off {
-            return;
+        if !self.off {
+            self.note_on(question)
         }
+    }
+    fn note_on(&mut self, question: Question) {
         let first = match question {
             Question::Fn(id) => self.fns.first(id.0),
             Question::Adt(id) => self.adts.first(id.0),

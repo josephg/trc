@@ -251,7 +251,7 @@ impl Build<'_> {
     /// The end for a crate that is no program: `lib` is its image.
     fn write_checked(mut self, size: &Size, lib: &mut [u8]) -> Result<(), Stop> {
         self.clock.mark("bodies");
-        fx::slice::sum();
+        fx::slice::sum(self.g);
         let r = outputs(self.g, self.job.o, lib, &[]);
         self.clock.mark("write");
         if self.job.o.time {
@@ -285,7 +285,7 @@ impl Build<'_> {
         let mut cgs = std::mem::ManuallyDrop::new(workers.into_iter().map(|c| c.1).collect::<Vec<C>>());
         cgs.splice(0..0, g.old.parts.iter().map(|p| C::old(&p.raw)));
         self.clock.mark("bodies");
-        fx::slice::sum();
+        fx::slice::sum(self.g);
         if o.routines {
             show::routines(g, &cgs, batches, &places);
             return Ok(());

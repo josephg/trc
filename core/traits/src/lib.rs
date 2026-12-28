@@ -16,7 +16,7 @@ pub mod open;
 pub mod overlap;
 mod readers;
 pub mod reads;
-mod shared;
+pub mod shared;
 mod show;
 pub mod solve;
 pub mod tables;

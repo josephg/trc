@@ -20,11 +20,12 @@ use ns::heads::Bucket;
 use ns::ids;
 use ns::items::{self as si, LangAssoc, LangTrait, ParamKind, Scheme, Variance};
 use ns::known::{Known, Mode, Rules};
+use ns::shared::{Entered, SharedIds};
 use ns::solve::Asker;
 use ns::term::{FnHeader, Global, Kind, Mutability, Primitive, Term};
 use ns::terms::Terms;
 use std::collections::HashMap;
-use std::hash::Hash;
+use std::hash::{BuildHasher, Hash};
 use std::sync::{Mutex, OnceLock};
 
 /// Rows by number, each made once. A crate asks for few of the library's, so they lie in pages that are made when the
@@ -65,23 +66,25 @@ impl<T> Rows<T> {
         })
     }
 }
-/// The same by another key.
+/// The same by another key. Finding takes no lock.
 struct Found<K, T> {
-    by: Mutex<HashMap<K, u32, Bh>>,
-    all: Arena<T>,
+    ids: SharedIds,
+    all: Arena<(K, T)>,
 }
-impl<K: Hash + Eq + Clone, T> Found<K, T> {
+impl<K: Hash + Eq + Copy, T> Found<K, T> {
     fn new() -> Self {
-        Found { by: Mutex::default(), all: Arena::new(0) }
+        Found { ids: SharedIds::new(), all: Arena::new(0) }
     }
     fn get(&self, key: K, make: impl FnOnce() -> T) -> &T {
-        let there = self.by.lock().unwrap().get(&key).copied();
-        let i = there.unwrap_or_else(|| {
-            // Not under the lock, as it may ask for others. Of two that make the same, one is not used.
-            let i = self.all.push(crate::fx::slice::row(make));
-            *self.by.lock().unwrap().entry(key).or_insert(i)
+        let hash = Bh.hash_one(key);
+        let same = |i| self.all.get(i).0 == key;
+        let i = self.ids.find(hash, same).unwrap_or_else(|| {
+            // Not within `enter`, as it may ask for others. Of two that make the same, one is not used.
+            let i = self.all.push((key, crate::fx::slice::row(make)));
+            let (Entered::New(i) | Entered::There(i)) = self.ids.enter(hash, same, || i);
+            i
         });
-        self.all.get(i)
+        &self.all.get(i).1
     }
 }
 
@@ -118,7 +121,7 @@ pub struct Today {
     /// By trait: some impl of it is for some of the types of another one.
     special: Vec<bool>,
 
-    by_type: Mutex<HashMap<Ty, Term, Bh>>,
+    by_type: Found<Ty, Term>,
     dyns: Mutex<HashMap<Term, Ty, Bh>>,
     kinds: Rows<Vec<(u32, ParamKind)>>,
     straits: Rows<si::Trait>,
@@ -172,7 +175,8 @@ fn same(term: Term) -> Scheme {
 
 impl Today {
     fn new(g: &G) -> Today {
-        let terms = Global::new();
+        // By what crates have come to: about a term for each two tokens of its own.
+        let terms = Global::with_room(own_tokens(g) / 2 + (1 << 12));
         let say = |what: &str, at: &mut std::time::Instant| {
             if std::env::var_os("CORE_TIME").is_some() {
                 eprintln!("CORE   {what} {:.2} ms", at.elapsed().as_secs_f64() * 1e3);
@@ -218,7 +222,7 @@ impl Today {
             na,
             ni,
             special,
-            by_type: Mutex::default(),
+            by_type: Found::new(),
             dyns: Mutex::default(),
             kinds: Rows::from(na as usize, g.base.adts.bits()),
             straits: Rows::from(nt, g.base.traits.bits()),
@@ -246,6 +250,10 @@ impl Today {
     pub fn number_text(&self, n: u32) -> &str {
         self.numbers.get(n, || n.to_string())
     }
+    /// How many terms and answers there are.
+    pub fn sizes(&self) -> (u32, usize) {
+        (self.terms.len(), self.known.iter().map(Known::len).sum())
+    }
     pub fn dyn_type(&self, term: Term) -> Option<Ty> {
         self.dyns.lock().unwrap().get(&term).copied()
     }
@@ -254,6 +262,10 @@ impl Today {
         let v = id.0.checked_sub(self.nf)?;
         Some(if v < self.nv { mkdef(d::VARIANT, v) } else { g_ctor(g, v - self.nv) })
     }
+}
+/// How many tokens the crate has.
+pub fn own_tokens(g: &G) -> usize {
+    g.files.all().into_iter().filter(|c| c.base >= g.base.tok).map(|c| c.n as usize).sum()
 }
 /// Whether the solver may find this impl.
 fn is_listed(g: &G, im: &TImpl) -> bool {
@@ -312,15 +324,12 @@ impl G {
         if ty.is_param() && mods(ty) == 0 {
             return t.terms.make(Kind::Param(ty.param_number()), &[]);
         }
-        if let Some(there) = t.by_type.lock().unwrap().get(&ty) {
-            return *there;
-        }
-        if *crate::fx::slice::SUM && self.of_library(ty) {
-            crate::fx::slice::part(16, 1);
-        }
-        let new = crate::fx::slice::row(|| self.make_term(ty));
-        t.by_type.lock().unwrap().insert(ty, new);
-        new
+        *t.by_type.get(ty, || {
+            if *crate::fx::slice::SUM && self.of_library(ty) {
+                crate::fx::slice::part(16, 1);
+            }
+            self.make_term(ty)
+        })
     }
     /// Its row was there before this crate.
     fn of_library(&self, ty: Ty) -> bool {
@@ -529,13 +538,15 @@ impl G {
     /// With all that the traits in them demand of `Self`, also of its associated types.
     fn elaborated(&self, l: Vec<Scheme>) -> Vec<Scheme> {
         let w = &self.today().terms;
-        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
+        // Most have nothing above them.
+        let mut asker = None;
         let (mut all, mut next) = (l, 0);
         while let Some(goal) = all.get(next).map(|c| c.erased) {
             next += 1;
             let Kind::Trait(id) = w.kind(goal) else { continue };
             let args = w.children(goal);
             for c in &si::Items::trait_(self, id).expect("each has a row").supers {
+                let asker = asker.get_or_insert_with(|| Asker::new(self, Rules::Old, Mode::Check));
                 let c = same(asker.instantiate(*c, args));
                 if !all.contains(&c) {
                     all.push(c);

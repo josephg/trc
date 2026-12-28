@@ -8,7 +8,7 @@ use std::sync::{
     Mutex, OnceLock,
 };
 
-pub(crate) struct SharedIds {
+pub struct SharedIds {
     parts: Box<[Part]>,
 }
 
@@ -122,14 +122,30 @@ fn split(hash: u64) -> (usize, u32) {
 }
 
 /// What came of `SharedIds::enter`.
-pub(crate) enum Entered {
+pub enum Entered {
     New(u32),
     There(u32),
 }
 
+impl Default for SharedIds {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SharedIds {
+    const PARTS: usize = 64;
+
     pub fn new() -> Self {
-        SharedIds { parts: (0..64).map(|_| Part::default()).collect() }
+        Self::with_room(0)
+    }
+    /// Tables that need not grow before so many have come.
+    pub fn with_room(count: usize) -> Self {
+        // A part is at most half full, and some get more than others.
+        let places = (count / Self::PARTS * 5 / 2).max(Part::FIRST).next_power_of_two();
+        let top = (places / Part::FIRST).ilog2();
+        let part = || Part { top: AtomicU32::new(top), ..Part::default() };
+        SharedIds { parts: (0..Self::PARTS).map(|_| part()).collect() }
     }
 
     pub fn find(&self, hash: u64, same: impl FnMut(u32) -> bool) -> Option<u32> {
@@ -180,6 +196,10 @@ impl SharedIds {
 
     pub fn len(&self) -> usize {
         self.parts.iter().map(|p| *p.len.lock().unwrap() as usize).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn each(&self, mut f: impl FnMut(u32)) {

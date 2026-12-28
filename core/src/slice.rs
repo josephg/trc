@@ -100,7 +100,10 @@ pub const NAMES: [&str; 20] = [
 pub fn part(n: usize, ns: u64) {
     PARTS[n].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
 }
-pub fn sum() {
+pub fn sum(g: &G) {
+    if *SUM && is_on() {
+        eprintln!("CORESIZE terms {}, answers {}, tokens {}", g.today().sizes().0, g.today().sizes().1, crate::today::own_tokens(g));
+    }
     if *EACH_BODY {
         let l: Vec<String> = BODIES.lock().unwrap().iter().map(|(n, ns)| format!("{n}:{ns}")).collect();
         eprintln!("COREEACH {}", l.join(" "));
