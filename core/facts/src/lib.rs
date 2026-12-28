@@ -19,6 +19,10 @@
 //! **What always holds.** After a complete build every fact is clean, and a clean fact has read only clean facts. A
 //! build that is cancelled leaves facts that are not clean, and never a clean one that has read such a one.
 //!
+//! **A panic** while a fact is made ends the build as if it had been cancelled, and `Build::finish` hands it over. The
+//! fact stays due. The world has to bear that a `make` ends at any place: what it keeps of its own behind `&self`, it
+//! must not leave half done.
+//!
 //! **Numbers.** What was removed keeps its number until a build is complete. Then no old result is left, and all there
 //! is was made from what is there now, so the number can mean something new. The world must do the same with its own
 //! numbers: `Counts::is_complete`.
@@ -40,11 +44,12 @@ mod state;
 mod trial;
 mod waits;
 
-pub use close::Counts;
+pub use close::{Counts, Ended};
+pub use derust_holding::{holds, holds_nothing, Holds};
 pub use edit::{Build, Facts, Options};
-pub use ids::{FactId, Question};
-pub use round::{Asker, Stopped};
-pub use slots::Slots;
+pub use ids::{FactId, Held, Question};
+pub use round::{Asker, Panicked, Stopped};
+pub use slots::{Number, Slots};
 #[cfg(feature = "trial")]
 pub use trial::{Mistake, Trial};
 
@@ -60,17 +65,20 @@ pub enum Keeping {
     Owner,
     /// Those who read it. When the last one is gone, it goes too.
     Readers,
-    /// The roots. It lives as long as a root leads to it, through `World::leads_to`. Such facts may lead to each other
-    /// in a ring, so that counting would never free them.
+    /// The roots. It lives as long as a root leads to it, through what values name (`Held::Fact`). Such facts may lead
+    /// to each other in a ring, so that counting would never free them.
     Roots,
 }
 
 /// What the facts are about. While a round runs it is shared by all threads and must not change; answers may be kept
 /// in it that are the same whoever is first.
 pub trait World: Sized + Sync {
-    type Key: Clone + Eq + Hash + Debug + Send + Sync;
-    /// What a fact comes to, its errors included.
-    type Value: Send + Sync;
+    type Key: Clone + Eq + Hash + Debug + Send + Sync + Holds<Self::Shared>;
+    /// What a fact comes to, its errors included. The facts that it names are those that it needs without having read
+    /// them, all kept by `Keeping::Roots`: whom an instance calls.
+    type Value: Send + Sync + Holds<Held<Self::Shared>>;
+    /// What keys and values hold and the world counts, to free it: types.
+    type Shared;
     /// What a thread wants to remember of its round, for `count_new` and `sweep_new`: types that it was the first to
     /// name.
     type Notes: Default + Send;
@@ -82,15 +90,11 @@ pub trait World: Sized + Sync {
     fn has_errors(value: &Self::Value) -> bool;
 
     fn keeping(key: &Self::Key) -> Keeping;
-    /// The facts, all kept by `Keeping::Roots`, that this one needs without having read them: whom an instance calls.
-    fn leads_to(value: &Self::Value) -> &[FactId];
 
-    /// The world may count who holds something, to free it: types. A key counts from when the fact is known to the
-    /// counts, a value from when it was made. Only called once there are edits.
-    fn hold_key(&mut self, key: &Self::Key);
-    fn release_key(&mut self, key: &Self::Key);
-    fn hold_value(&mut self, value: &Self::Value);
-    fn release_value(&mut self, value: &Self::Value);
+    /// One more holds it. What a value holds counts from when it was made, and what a key holds if the roots keep the
+    /// fact, from when the fact is known to the counts. Only called once there are edits.
+    fn hold(&mut self, shared: Self::Shared);
+    fn release(&mut self, shared: Self::Shared);
     /// What a thread noted is new: before anything is held.
     fn count_new(&mut self, notes: &Self::Notes);
     /// The same after all is held. What nobody holds can go.

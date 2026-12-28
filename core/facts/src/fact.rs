@@ -1,5 +1,6 @@
 //! The table of facts.
 use crate::{ids::*, slots::Slots, state::*, Map, World};
+use derust_holding::Holds;
 use std::{
     hash::BuildHasher,
     sync::{atomic::AtomicBool, Mutex, OnceLock},
@@ -12,6 +13,17 @@ pub(crate) struct Made<W: World> {
     pub reads: Box<[Read]>,
     /// It asked for something that waited for it.
     pub saw_ring: bool,
+}
+impl<W: World> Made<W> {
+    /// The facts that this one leads to, as often as it names them.
+    pub fn leads_to(&self) -> Vec<FactId> {
+        let mut all = vec![];
+        self.value.each_held(&mut |held| match held {
+            Held::Fact(id) => all.push(id),
+            Held::Shared(_) => {}
+        });
+        all
+    }
 }
 pub(crate) struct Fact<W: World> {
     pub key: W::Key,
@@ -76,11 +88,11 @@ impl<W: World> Table<W> {
     }
     #[inline]
     pub fn get(&self, id: FactId) -> Option<&Fact<W>> {
-        self.slots.get(id.slot())
+        self.slots.get(id.number())
     }
     #[inline]
     pub fn get_mut(&mut self, id: FactId) -> Option<&mut Fact<W>> {
-        self.slots.get_mut(id.slot())
+        self.slots.get_mut(id.number())
     }
     /// One that must be there.
     pub fn fact(&mut self, id: FactId) -> &mut Fact<W> {
@@ -91,20 +103,24 @@ impl<W: World> Table<W> {
     }
     /// Removes the fact, which can be found by its key.
     pub fn take_keyed(&mut self, id: FactId) -> Option<Fact<W>> {
-        let fact = self.slots.take(id.slot())?;
+        let fact = self.slots.take(id.number())?;
         self.by_key[Self::shard(&fact.key)].get_mut().unwrap().remove(&fact.key);
         Some(fact)
     }
     /// Removes the fact of an owner.
     pub fn take(&mut self, id: FactId) {
-        self.slots.take(id.slot());
+        self.slots.take(id.number());
     }
     pub fn iter(&self) -> impl Iterator<Item = (FactId, &Fact<W>)> {
-        self.slots.iter().map(|(slot, fact)| (FactId::new(slot), fact))
+        self.slots.iter().map(|(number, fact)| (FactId::new(number), fact))
     }
-    /// All numbers that were ever given out.
-    pub fn numbers(&self) -> impl Iterator<Item = FactId> + use<W> {
-        (0..self.slots.end()).map(FactId::new)
+    /// For each fact that is there or was. Unlike `iter` it leaves the table free to be changed.
+    pub fn hints(&self) -> impl Iterator<Item = FactHint> + use<W> {
+        (0..self.slots.end()).map(FactHint)
+    }
+    /// Whoever has the number now.
+    pub fn hinted(&self, hint: FactHint) -> Option<FactId> {
+        Some(FactId::new(self.slots.number_at(hint.0)?))
     }
     pub fn len(&self) -> usize {
         self.slots.len()

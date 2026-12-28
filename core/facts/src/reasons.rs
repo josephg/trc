@@ -1,6 +1,7 @@
 //! Which instances live. They may call each other in rings, so counting who calls them would never free those. Each has
 //! a reason instead: a caller through which a root leads to it. Only who lost its reason is looked at.
-use crate::{fact::Made, ids::*, trial::Mistake, Facts, Set, World};
+use crate::{ids::*, trial::Mistake, Facts, Set, World};
+use derust_holding::Holds;
 
 #[derive(Default)]
 pub(crate) struct Life {
@@ -14,7 +15,7 @@ impl<W: World> Facts<W> {
     /// Where it leads to.
     pub(crate) fn callees(&self, id: FactId) -> Vec<FactId> {
         match self.table.get(id).and_then(|fact| fact.made()) {
-            Some(made) => W::leads_to(&made.value).to_vec(),
+            Some(made) => made.leads_to(),
             None => vec![],
         }
     }
@@ -39,33 +40,29 @@ impl<W: World> Facts<W> {
     }
     /// A new fact that roots keep.
     pub(crate) fn begin_life(&mut self, world: &mut W, id: FactId) {
-        world.hold_key(&self.table.fact(id).key);
+        self.table.fact(id).key.each_held(&mut |shared| world.hold(shared));
         self.edits.as_mut().unwrap().lives.insert(id, Life::default());
     }
-    pub(crate) fn add_calls(&mut self, caller: FactId, made: &Made<W>) {
-        for &callee in W::leads_to(&made.value) {
-            self.table.fact(callee).uses += 1;
-            self.life(callee).callers.push(caller);
-        }
+    pub(crate) fn add_call(&mut self, caller: FactId, callee: FactId) {
+        self.table.fact(callee).uses += 1;
+        self.life(callee).callers.push(caller);
     }
-    pub(crate) fn remove_calls(&mut self, caller: FactId, made: &Made<W>) {
-        for &callee in W::leads_to(&made.value) {
-            let Some(fact) = self.table.get_mut(callee) else {
-                continue;
-            };
-            fact.uses -= 1;
-            let life = self.life(callee);
-            let at = life
-                .callers
-                .iter()
-                .position(|c| *c == caller)
-                .expect("a caller that nobody knew of");
-            life.callers.swap_remove(at);
-            if life.reason == Some(caller) && !life.callers.contains(&caller) {
-                life.reason = None;
-            }
-            self.edits.as_mut().unwrap().suspects.insert(callee);
+    pub(crate) fn remove_call(&mut self, caller: FactId, callee: FactId) {
+        let Some(fact) = self.table.get_mut(callee) else {
+            return;
+        };
+        fact.uses -= 1;
+        let life = self.life(callee);
+        let at = life
+            .callers
+            .iter()
+            .position(|c| *c == caller)
+            .expect("a caller that nobody knew of");
+        life.callers.swap_remove(at);
+        if life.reason == Some(caller) && !life.callers.contains(&caller) {
+            life.reason = None;
         }
+        self.edits.as_mut().unwrap().suspects.insert(callee);
     }
     /// A reason for everything that the roots lead to. Whoever has none after it is a suspect.
     pub(crate) fn give_reasons(&mut self) {

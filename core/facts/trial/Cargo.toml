@@ -6,6 +6,7 @@ description = "The first user of derust-facts: a small language, a second implem
 publish = false
 
 [dependencies]
+derust-holding = { path = "../../holding" }
 derust-facts = { path = "..", features = ["trial"] }
 
 [lints.rust]
