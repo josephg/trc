@@ -231,7 +231,14 @@ pub struct Told {
 /// As in `places::pn`.
 pub mod told {
     pub const OPERATOR: u32 = 0;
+    pub const ADD: u32 = 1;
+    pub const SUB: u32 = 2;
+    pub const MULTIPLY: u32 = 3;
     pub const NEGATE: u32 = 4;
+    pub const SHIFT_LEFT: u32 = 5;
+    pub const SHIFT_RIGHT: u32 = 6;
+    pub const DIVIDE_BY_ZERO: u32 = 9;
+    pub const REMAINDER_BY_ZERO: u32 = 10;
     pub const INDEX: u32 = 12;
     /// No panic: a fn with `#[track_caller]` is called; or it may be one.
     pub const CALL: u32 = 24;

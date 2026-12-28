@@ -1,7 +1,7 @@
 //! What is known of types, a row for each. Terms of the solver lead there by their number, without hashing.
 
 use crate::ir::Ty;
-use crate::target::{Callee, Field, Refused, Target, no};
+use crate::target::{no, Callee, Field, Refused, Target};
 use derust_body::items::FnId;
 use derust_body::types::Ty as Term;
 use derust_traits::items::ParamKind;
@@ -45,6 +45,12 @@ pub enum Passing {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Form {
     Other,
+    /// An integer of 128 bits.
+    Wide {
+        signed: bool,
+    },
+    /// `f16` or `f128`: routines compute with them.
+    SoftFloat,
     Pointer,
     /// `offset`: where the pointer is in it.
     Box {
@@ -87,8 +93,16 @@ pub struct Row {
 pub enum Tells {
     Always,
     Never,
-    In { value: i64, count: u32 },
-    NotIn { value: i64, count: u32 },
+    /// More than one scalar tells it: an instruction asks, and another one writes.
+    Asked,
+    In {
+        value: i64,
+        count: u32,
+    },
+    NotIn {
+        value: i64,
+        count: u32,
+    },
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Variant {

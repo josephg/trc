@@ -1,17 +1,16 @@
 //! One pass over the code of a fn or closure, in the order of `order.rs`. What is below an instruction is in
 //! `places.rs`, `calls.rs`, `flow.rs` and `owned.rs`.
 
-use crate::ir::{self, Body, Op as Out, Ref, Ty, told};
+use crate::ir::{self, told, Body, Op as Out, Ref, Ty};
 use crate::order::Order;
 use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId, Rows};
-use crate::target::{Constants, Known, Refused, Target, no};
+use crate::target::{no, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
-    BinOp, By, ClosureId, Code, Coercion, Const, ConstIx, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
+    BinOp, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
 };
-use derust_body::items::ConstId;
 use derust_body::types::{Ty as Term, Tys, TysAt};
 use derust_traits::items::ParamKind;
 
@@ -64,6 +63,7 @@ pub struct Wanted<'a> {
     pub params: &'a [ParamKind],
     pub ret: Term,
     pub unwinds: bool,
+    pub overflow: Overflow,
 }
 
 impl Lowerer {
@@ -111,6 +111,8 @@ impl Lowerer {
             changed: Changed::No,
             chain: None,
             pinned: false,
+            overflow: wanted.overflow,
+            is_constant: false,
             t: target,
             s: &mut self.s,
             k: known,
@@ -153,6 +155,9 @@ pub(crate) struct Pass<'a, T> {
     pub chain: Option<Option<derust_body::code::DropId>>,
     /// `Writer::due` stands for something else for now.
     pub pinned: bool,
+    pub overflow: Overflow,
+    /// What is written is the value of a constant: numbers that do not fit are cut off.
+    pub is_constant: bool,
     pub t: &'a mut T,
     pub s: &'a mut State,
     pub w: Writer<'a>,
@@ -192,7 +197,11 @@ impl<'a, T: Target> Pass<'a, T> {
             self.go_on();
         }
         self.end_loops(u32::MAX);
-        if self.w.dead { Ok(()) } else { no(Refused::NoEnd) }
+        if self.w.dead {
+            Ok(())
+        } else {
+            no(Refused::NoEnd)
+        }
     }
 
     /// Parameters come as today's reader of bodies takes them.
@@ -342,7 +351,17 @@ impl<'a, T: Target> Pass<'a, T> {
             Op::Bin => self.binary(x, a, b)?,
             Op::Un => {
                 let value = self.operand(a)?;
-                let (row, r) = (value.row()?, self.one(value)?);
+                let row = value.row()?;
+                match self.s.rows.row(row).form {
+                    Form::Wide { signed } => {
+                        let way = self.unary_wide(x.flags == Inst::NOT, value, signed)?;
+                        self.gives(way, row);
+                        return Ok(());
+                    }
+                    Form::SoftFloat => return no(Refused::SoftFloat),
+                    _ => {}
+                }
+                let r = self.one(value)?;
                 let ty = self.s.rows.row(row).ty;
                 let r = if x.flags == Inst::NOT {
                     if ty == self.k.bool_ {
@@ -368,14 +387,11 @@ impl<'a, T: Target> Pass<'a, T> {
             Op::Coerce => {
                 let value = self.operand(a)?;
                 let to = self.row_of(x.ty)?;
-                let way = match Coercion::of_byte(x.flags) {
-                    Some(Coercion::Unsize) => self.unsize(value, to)?,
-                    Some(Coercion::FnPointer | Coercion::ClosurePointer) => {
-                        let of = self.s.rows.row(value.row()?).ty;
-                        Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.0))
-                    }
-                    Some(Coercion::ConstPointer | Coercion::UnsafePointer) => self.held(value.way, to, false),
-                    None => return no(Refused::NoSuchKind),
+                let coercion = Coercion::of_byte(x.flags).ok_or(Refused::NoSuchKind)?;
+                let way = self.coerced(coercion, value, to)?;
+                let way = match coercion {
+                    Coercion::ConstPointer | Coercion::UnsafePointer => self.held(way, to, false),
+                    _ => way,
                 };
                 self.gives(way, to);
             }
@@ -430,14 +446,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 let inst = self.inst;
                 if let Some((_, change)) = join.changes.iter().find(|(before, _)| inst < *before) {
                     let to = self.place(join.place)?.row;
-                    let way = match change {
-                        Coercion::Unsize => self.unsize(value, to)?,
-                        Coercion::FnPointer | Coercion::ClosurePointer => {
-                            let of = self.s.rows.row(value.row()?).ty;
-                            Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.0))
-                        }
-                        Coercion::ConstPointer | Coercion::UnsafePointer => value.way,
-                    };
+                    let way = self.coerced(*change, value, to)?;
                     value = Value { way, row: Some(to) };
                 }
                 self.store(join.place, value)?;
@@ -573,19 +582,27 @@ impl<'a, T: Target> Pass<'a, T> {
         let id = self.row_of(x.ty)?;
         let row = *self.s.rows.row(id);
         let value = self.operand(a)?;
-        if row.class == Class::Unit || value.way == Way::Nothing {
-            if row.class != Class::Unit {
-                let (at, offset) = self.room(id)?;
-                self.gives(Way::Memory(at, offset), id);
-                return Ok(());
-            }
+        if row.class == Class::Unit {
             self.gives(Way::Nothing, id);
             return Ok(());
         }
+        let way = if value.way == Way::Nothing {
+            let (at, offset) = self.room(id)?;
+            Way::Memory(at, offset)
+        } else {
+            self.repeated(id, value)?
+        };
+        self.gives(way, id);
+        Ok(())
+    }
+    /// An array with this value in each place.
+    pub fn repeated(&mut self, id: RowId, value: Value) -> Res<Way> {
+        let row = *self.s.rows.row(id);
         let inner = self.s.rows.inner(self.t, id)?;
         let ty = self.s.rows.row(inner).ty;
         let to = self.w.new_memory(row.ty);
         let (from, is_address) = match value.way {
+            Way::Nothing => return Ok(Way::Memory(to, 0)),
             Way::One(r) => (r, false),
             Way::Memory(at, offset) => (self.w.address(at, offset), true),
             _ => {
@@ -595,8 +612,7 @@ impl<'a, T: Target> Pass<'a, T> {
             }
         };
         self.w.fill(ty, to, from, is_address, row.count);
-        self.gives(Way::Memory(to, 0), id);
-        Ok(())
+        Ok(Way::Memory(to, 0))
     }
     fn make_closure(&mut self, x: Inst) -> Res<()> {
         let id = ClosureId(x.a);
@@ -630,198 +646,6 @@ impl<'a, T: Target> Pass<'a, T> {
         Ok(())
     }
 
-    // Constants.
-
-    pub fn constant(&mut self, at: ConstIx) -> Res<Value> {
-        let (ty, what) = &self.code.consts[at.index()];
-        let id = self.row_of(*ty)?;
-        let row = *self.s.rows.row(id);
-        let way = match what {
-            Const::Int(n) => {
-                if row.class != Class::One {
-                    return no(Refused::WideNumber);
-                }
-                Way::One(self.w.number(*n as i64))
-            }
-            Const::Float(text) => {
-                let bits = self.t.float(*text, row.ty)?;
-                Way::One(self.w.number(bits))
-            }
-            Const::Empty if row.class == Class::Memory => Way::Memory(self.w.new_memory(row.ty), 0),
-            Const::Empty => Way::Nothing,
-            Const::Str(text) => {
-                let (object, length) = self.t.text(*text)?;
-                match length {
-                    Some(length) => Way::Two(Ref::object(object), self.w.number(length as i64)),
-                    None => Way::One(Ref::object(object)),
-                }
-            }
-            Const::Item(item, args) => match self.item(*item, *args, row.ty)? {
-                Constants::Number(n) => Way::One(self.w.number(n)),
-                Constants::Object(object, offset) => {
-                    self.read(Place { spot: Spot::At(Ref::object(object), offset), row: id }).way
-                }
-                Constants::Static(object) => Way::One(Ref::object(object)),
-                Constants::Late(which, args) if row.class == Class::One && row.form == Form::Other => {
-                    Way::One(self.w.raw(Out::ACONST, 0, row.ty, which, args))
-                }
-                Constants::Late(which, args) => {
-                    let at = self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args);
-                    self.read(Place { spot: Spot::At(at, 0), row: id }).way
-                }
-            },
-            Const::Param(term) => {
-                let param = self.row_of(*term)?;
-                if row.class != Class::One {
-                    return no(Refused::ConstantParameter);
-                }
-                let param = self.s.rows.row(param).ty;
-                Way::One(self.w.raw(Out::ACONST, 0, row.ty, self.k.const_param, param.0))
-            }
-            Const::Format => return no(Refused::Literal),
-            Const::Ref(inner) => self.lent_constant(*inner)?,
-            Const::Tree { variant, parts } => return self.constant_tree(id, *variant, parts),
-            Const::Un { .. }
-            | Const::Bin { .. }
-            | Const::Cast(_)
-            | Const::Coerce { .. }
-            | Const::Repeat(_)
-            | Const::Call { .. }
-            | Const::Field { .. } => return no(Refused::ComputedConstant),
-        };
-        Ok(Value { way, row: Some(id) })
-    }
-    fn item(&mut self, id: ConstId, args: Tys, ty: Ty) -> Res<Constants> {
-        self.s.arg_types.clear();
-        for term in self.types_of(args) {
-            if let Some(row) = self.s.rows.of_argument(self.t, *term)? {
-                self.s.arg_types.push(self.s.rows.row(row).ty);
-            }
-        }
-        self.t.constant(id, &self.s.arg_types, ty)
-    }
-    #[inline(never)]
-    fn constant_tree(&mut self, id: RowId, variant: u32, parts: &[ConstIx]) -> Res<Value> {
-        let row = *self.s.rows.row(id);
-        let way = match row.class {
-            Class::Unit => Way::Nothing,
-            Class::Memory => {
-                let at = self.w.new_memory(row.ty);
-                for (n, part) in parts.iter().enumerate() {
-                    let value = self.constant(*part)?;
-                    self.put_part(id, variant, n as u32, (at, 0), value)?;
-                }
-                if row.form == Form::Enum {
-                    self.set_variant(id, variant, at, 0)?;
-                }
-                Way::Memory(at, 0)
-            }
-            _ => {
-                let variant = self.s.rows.variant(self.t, id, variant)?;
-                Way::One(self.w.number(variant.writes.ok_or(Refused::DoesNotFit)?))
-            }
-        };
-        Ok(Value { way, row: Some(id) })
-    }
-    /// The address of a constant that lives for ever.
-    #[inline(never)]
-    fn lent_constant(&mut self, at: ConstIx) -> Res<Way> {
-        let (ty, what) = &self.code.consts[at.index()];
-        let id = self.row_of(*ty)?;
-        if let Const::Item(..) = what
-            && let Way::Memory(at, offset) = self.constant(at)?.way
-        {
-            return Ok(Way::One(self.w.address(at, offset)));
-        }
-        let row = *self.s.rows.row(id);
-        if !row.laid {
-            return no(Refused::ReferenceToOpenConstant);
-        }
-        let mut bytes = vec![0; self.t.size(row.ty) as usize];
-        let mut addresses = Vec::new();
-        self.bytes_of(at, &mut bytes, 0, &mut addresses)?;
-        addresses.sort_unstable();
-        Ok(Way::One(Ref::object(self.t.object(row.ty, bytes, addresses))))
-    }
-    /// The value of a scalar that is computed of constants.
-    fn number_of(&mut self, at: ConstIx) -> Res<i64> {
-        let (ty, what) = &self.code.consts[at.index()];
-        let id = self.row_of(*ty)?;
-        let scalar = self.s.rows.row(id).scalar;
-        let computed = Refused::ReferenceToComputedConstant;
-        if self.s.rows.row(id).class != Class::One || scalar & FLOAT != 0 {
-            return no(computed);
-        }
-        let n = match what {
-            Const::Int(n) => *n as i64,
-            Const::Un { not: false, of } => self.number_of(*of)?.wrapping_neg(),
-            Const::Un { not: true, of } if self.s.rows.row(id).ty == self.k.bool_ => 1 - self.number_of(*of)?,
-            Const::Un { not: true, of } => !self.number_of(*of)?,
-            Const::Cast(of) => self.number_of(*of)?,
-            Const::Bin { op, sides } => {
-                let of = self.row_of(self.code.consts[sides[0].index()].0)?;
-                let scalar = self.s.rows.row(of).scalar;
-                let [a, b] = [self.number_of(sides[0])?, self.number_of(sides[1])?];
-                wrapping(operator_of(*op), a, b, scalar).ok_or(computed)?
-            }
-            _ => return no(computed),
-        };
-        Ok(wrapped(n, scalar))
-    }
-    fn bytes_of(&mut self, at: ConstIx, all: &mut [u8], offset: u32, addresses: &mut Vec<(u32, u32)>) -> Res<()> {
-        let (ty, what) = &self.code.consts[at.index()];
-        let id = self.row_of(*ty)?;
-        let row = *self.s.rows.row(id);
-        let size = self.t.size(row.ty) as usize;
-        let mut put = |at: u32, n: i64, size: usize| {
-            all[at as usize..][..size].copy_from_slice(&n.to_le_bytes()[..size]);
-        };
-        match what {
-            Const::Empty => {}
-            Const::Int(n) if size > 8 => all[offset as usize..][..size].copy_from_slice(&n.to_le_bytes()[..size]),
-            Const::Int(n) => put(offset, *n as i64, size),
-            Const::Float(text) => put(offset, self.t.float(*text, row.ty)?, size),
-            Const::Str(text) => {
-                let (object, length) = self.t.text(*text)?;
-                addresses.push((offset, object));
-                if let Some(length) = length {
-                    put(offset + 8, length as i64, 8);
-                }
-            }
-            Const::Ref(inner) => {
-                let Way::One(r) = self.lent_constant(*inner)? else {
-                    return no(Refused::ReferenceToOpenConstant);
-                };
-                if r.kind() != ir::Kind::Object {
-                    return no(Refused::ReferenceToOpenConstant);
-                }
-                addresses.push((offset, r.n()));
-            }
-            Const::Tree { variant, parts } if row.form != Form::Enum => {
-                for (n, part) in parts.iter().enumerate() {
-                    let at = if row.form == Form::Array {
-                        let inner = self.s.rows.inner(self.t, id)?;
-                        n as u32 * self.t.size(self.s.rows.row(inner).ty)
-                    } else {
-                        self.s.rows.field(self.t, id, *variant, n as u32)?.offset
-                    };
-                    self.bytes_of(*part, all, offset + at, addresses)?;
-                }
-            }
-            Const::Un { .. } | Const::Bin { .. } | Const::Cast(_) => {
-                let n = self.number_of(at)?;
-                put(offset, n, size);
-            }
-            Const::Item(item, args) => match self.item(*item, *args, row.ty)? {
-                Constants::Number(n) if size <= 8 => put(offset, n, size),
-                _ => return no(Refused::ReferenceToConstantWithItem),
-            },
-            _ => return no(Refused::ReferenceToConstantWithItem),
-        }
-        Ok(())
-    }
-
-    /// An operator on two scalars.
     fn binary(&mut self, x: Inst, a: Operand, b: Operand) -> Res<()> {
         let op = operator_of(BinOp::of_byte(x.flags).ok_or(Refused::NoSuchKind)?);
         let left = self.operand(a)?;
@@ -836,29 +660,35 @@ impl<'a, T: Target> Pass<'a, T> {
             self.gives(Way::One(is), id);
             return Ok(());
         }
-        let row = *self.s.rows.row(left.row()?);
         let right = self.operand(b)?;
-        if row.class == Class::Memory || self.s.rows.row(right.row()?).class == Class::Memory {
-            return no(Refused::WideNumber);
+        let way = self.operate(op, left, right)?;
+        self.gives(way, id);
+        Ok(())
+    }
+    /// An operator on two scalars, or on what has no content.
+    pub fn operate(&mut self, op: Out, left: Value, right: Value) -> Res<Way> {
+        let id = left.row()?;
+        let row = *self.s.rows.row(id);
+        match (row.form, self.s.rows.row(right.row()?).form) {
+            (Form::Wide { .. }, _) | (_, Form::Wide { .. }) => return self.binary_wide(op, left, right),
+            (Form::SoftFloat, _) => return no(Refused::SoftFloat),
+            _ => {}
         }
         if row.class == Class::Unit {
-            let r = self.w.number(matches!(op, Out::EQ | Out::LE | Out::GE) as i64);
-            self.gives(Way::One(r), id);
-            return Ok(());
+            return Ok(Way::One(self.w.number(matches!(op, Out::EQ | Out::LE | Out::GE) as i64)));
         }
         let (left, right) = (self.one(left)?, self.one(right)?);
-        let r = self.operator(op, row.ty, row.scalar, left, right)?;
-        self.gives(Way::One(r), id);
-        Ok(())
+        Ok(Way::One(if op == Out::REM && row.scalar & FLOAT != 0 {
+            self.float_remainder(row, id, left, right)?
+        } else {
+            self.operator(op, row.ty, row.scalar, left, right)?
+        }))
     }
     pub fn operator(&mut self, op: Out, ty: Ty, scalar: u8, left: Ref, right: Ref) -> Res<Ref> {
         if let (Some(a), Some(b)) = (self.w.known(left), self.w.known(right))
             && let Some(n) = folded(op, a, b, scalar)
         {
             return Ok(self.w.number(n));
-        }
-        if op == Out::REM && scalar & FLOAT != 0 {
-            return no(Refused::FloatRemainder);
         }
         if !op.is_checked() {
             return Ok(self.w.two(op, ty, left, right));
@@ -879,7 +709,8 @@ impl<'a, T: Target> Pass<'a, T> {
         self.w.two(Out::XOR, self.k.bool_, condition, one)
     }
 
-    fn cast(&mut self, value: Value, to: RowId) -> Res<Way> {
+    pub fn cast(&mut self, value: Value, to: RowId) -> Res<Way> {
+        let (id, value) = (to, self.discriminant(value)?);
         let (from, to) = (*self.s.rows.row(value.row()?), *self.s.rows.row(to));
         if from.ty == to.ty {
             return Ok(value.way);
@@ -894,17 +725,20 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             (Form::Pointer, Form::Pointer, _) if to.class == Class::Two => return no(Refused::Cast),
             (Form::FnName | Form::Closure, ..) => {
-                let r = self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, from.ty.0);
-                return Ok(Way::One(r));
+                let way = Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, from.ty.0));
+                if to.form != Form::Other && !matches!(to.form, Form::Wide { .. }) {
+                    return Ok(way);
+                }
+                // To an integer it goes as the address that it is.
+                let word = self.s.rows.of_ty(self.t, self.k.usize_)?;
+                return self.cast(Value { way, row: Some(word) }, id);
             }
+            (Form::SoftFloat, ..) | (_, Form::SoftFloat, _) => return no(Refused::SoftFloat),
+            (Form::Wide { .. }, ..) | (_, Form::Wide { .. }, _) => return self.cast_wide(value, id),
             _ => {}
         }
         if from.class != Class::One || to.class != Class::One {
-            return no(if from.class == Class::Memory || to.class == Class::Memory {
-                Refused::WideNumber
-            } else {
-                Refused::Cast
-            });
+            return no(Refused::Cast);
         }
         let r = self.one(value)?;
         let floats = (from.scalar | to.scalar) & FLOAT != 0;
@@ -918,6 +752,31 @@ impl<'a, T: Target> Pass<'a, T> {
         } else {
             self.w.one(Out::CAST, to.ty, r, from.ty.0)
         }))
+    }
+    pub fn coerced(&mut self, coercion: Coercion, value: Value, to: RowId) -> Res<Way> {
+        Ok(match coercion {
+            Coercion::Unsize => self.unsize(value, to)?,
+            Coercion::FnPointer | Coercion::ClosurePointer => {
+                let of = self.s.rows.row(value.row()?).ty;
+                Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.0))
+            }
+            Coercion::ConstPointer | Coercion::UnsafePointer => value.way,
+        })
+    }
+    /// The number that an enum without fields is as an integer.
+    fn discriminant(&mut self, value: Value) -> Res<Value> {
+        let id = value.row()?;
+        let row = *self.s.rows.row(id);
+        let way = match (value.way, row.class) {
+            (_, Class::Unit) if row.form == Form::Enum => {
+                let only = self.s.rows.variant(self.t, id, 0)?.writes.ok_or(Refused::NoSuchPart)?;
+                Way::One(self.w.number(only))
+            }
+            (Way::Variant(r), Class::One) => Way::One(r),
+            (Way::Variant(_), _) => return no(Refused::WideDiscriminant),
+            _ => return Ok(value),
+        };
+        Ok(Value { way, ..value })
     }
     /// `&[T; n]` as `&[T]`, `&T` as `&dyn Trait`, and the same in a `Box`.
     fn unsize(&mut self, value: Value, to: RowId) -> Res<Way> {
@@ -979,7 +838,7 @@ pub(crate) fn wrapped(n: i64, scalar: u8) -> i64 {
         ((n as u64) << unused >> unused) as i64
     }
 }
-fn operator_of(op: BinOp) -> Out {
+pub(crate) fn operator_of(op: BinOp) -> Out {
     match op {
         BinOp::Add => Out::ADD,
         BinOp::Sub => Out::SUB,
@@ -1000,7 +859,7 @@ fn operator_of(op: BinOp) -> Out {
     }
 }
 /// The same, but a number that does not fit is cut off: whoever computes it has panicked before.
-fn wrapping(op: Out, a: i64, b: i64, scalar: u8) -> Option<i64> {
+pub(crate) fn wrapping(op: Out, a: i64, b: i64, scalar: u8) -> Option<i64> {
     match op {
         Out::ADD => Some(a.wrapping_add(b)),
         Out::SUB => Some(a.wrapping_sub(b)),
@@ -1012,7 +871,7 @@ fn wrapping(op: Out, a: i64, b: i64, scalar: u8) -> Option<i64> {
     }
 }
 /// What an operator gives for two numbers, if that is no panic.
-fn folded(op: Out, a: i64, b: i64, scalar: u8) -> Option<i64> {
+pub(crate) fn folded(op: Out, a: i64, b: i64, scalar: u8) -> Option<i64> {
     if scalar & FLOAT != 0 || scalar == 0 {
         return None;
     }

@@ -11,6 +11,7 @@ use crate::problem::{Problem, Wrong};
 use crate::sem::compares;
 use crate::solve::Tri;
 use crate::token::Mark;
+use crate::told::Tell;
 use crate::types::{Ty, TyKind, Tys, TysAt};
 
 /// What a closure takes for one use of a variable.
@@ -73,7 +74,9 @@ impl<W: Door> Check<'_, '_, W> {
         self.close_types();
         for id in 0..self.s.done.len() {
             let mut done = self.s.done[id].take().expect("every function that was begun has ended");
+            let told = crate::told::in_running_order(&done);
             let mut code = std::mem::take(&mut done.code);
+            code.told = told;
             let pieces: Vec<_> = done.moved.iter().map(|m| m.insts).collect();
             code.closure = (id > 0).then(|| self.sol.s.closures[id].item);
             code.order = crate::drops::in_order(code.insts.len() as u32, &pieces);
@@ -497,6 +500,19 @@ impl<W: Door> Check<'_, '_, W> {
             }
             for of in &mut done.code.signature {
                 close(of)
+            }
+        }
+        for done in self.s.done.iter_mut().flatten() {
+            for (_, tell) in &mut done.telling.list {
+                if let Tell::Typed(_, ty)
+                | Tell::Valued(_, ty)
+                | Tell::ValuedAt(_, ty)
+                | Tell::Stated(ty)
+                | Tell::Result(ty)
+                | Tell::Named(_, _, ty) = tell
+                {
+                    close(ty)
+                }
             }
         }
         for local in &mut self.s.out.locals {

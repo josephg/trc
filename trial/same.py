@@ -10,7 +10,7 @@ for n in sys.argv[1:]:
     c.compile("old"); got = []
     for d in os.environ["OLD"], os.environ["NEW"]:
         out = f"{t}/new.rlib"
-        r = real.run([d, *c.words, *c.externs("old"), "--crate-type=lib", "-j", "1", "-o", out, c.text], {**c.env, "DERUST_CORE": "1", "SLICE": "1"}, 300)
+        r = real.run([d, *c.words, *c.externs("old"), "--crate-type=lib", "--reproducible", "-j", "1", "-o", out, c.text], {**c.env, "DERUST_CORE": "1", "SLICE": "1"}, 300)
         took, reasons, _ = real.bodies(r[2]); got.append((r[0], hashlib.sha256(open(out, "rb").read()).hexdigest()[:16] if not r[0] else "", took, sorted(reasons.items())))
         if r[0]: print(f"{n}: {d} ends with {r[0]}: " + " ".join(l for l in r[2].splitlines() if not l.startswith("SLICE"))[:500])
         else: os.remove(out)

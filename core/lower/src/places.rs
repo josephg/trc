@@ -1,9 +1,9 @@
 //! Where the value of a place is: in registers, or at an address and an offset.
 
 use crate::ir::{self, Op as Out, Ref};
-use crate::lower::{Changed, FLOAT, Pass, Res};
+use crate::lower::{Changed, Pass, Res, FLOAT};
 use crate::rows::{Class, Form, RowId, Tells};
-use crate::target::{Refused, Target, no};
+use crate::target::{no, Refused, Target};
 use derust_body::code::{Operand, Place as Named, PlaceId, Proj, View};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -351,7 +351,7 @@ impl<T: Target> Pass<'_, T> {
             Way::Nothing => Ok(self.w.number(0)),
             Way::Variant(_) => no(Refused::VariantAsValue),
             Way::Two(..) => no(Refused::NotAScalar),
-            Way::Memory(..) => no(Refused::WideNumber),
+            Way::Memory(..) => no(Refused::NotAScalar),
         }
     }
     /// The same value, but one that stays as it is if the variable changes that it was read from. `always`: also where
@@ -438,8 +438,10 @@ impl<T: Target> Pass<'_, T> {
             (Spot::At(at, offset), _) if row.laid => {
                 let first = self.s.rows.variant(self.t, place.row, 0)?;
                 // With one variant nothing tells it.
-                if matches!(first.tells, Tells::Always) {
+                if first.tells == Tells::Always {
                     self.w.number(0)
+                } else if first.tells == Tells::Asked {
+                    self.w.address(at, offset)
                 } else {
                     let (at, offset) = (at, offset + first.at);
                     self.w.load(self.k.ints[(first.kind & 7) as usize], at, offset)
@@ -455,7 +457,7 @@ impl<T: Target> Pass<'_, T> {
     pub fn is_variant(&mut self, id: RowId, r: Ref, n: u32) -> Res<Ref> {
         let row = *self.s.rows.row(id);
         let variant = self.s.rows.variant(self.t, id, n)?;
-        if !row.laid && row.class == Class::Memory {
+        if variant.tells == Tells::Asked || !row.laid && row.class == Class::Memory {
             return Ok(self.w.one(Out::ISVAR, row.ty, r, variant.number));
         }
         let ty = if row.class == Class::One {
@@ -468,6 +470,7 @@ impl<T: Target> Pass<'_, T> {
             Tells::Never => return Ok(self.w.number(0)),
             Tells::In { value, count } => (true, value, count),
             Tells::NotIn { value, count } => (false, value, count),
+            Tells::Asked => return no(Refused::NotInMemory),
         };
         let first = self.w.number(value);
         if count == 1 {
@@ -481,7 +484,7 @@ impl<T: Target> Pass<'_, T> {
     pub fn set_variant(&mut self, id: RowId, n: u32, at: Ref, offset: u32) -> Res<()> {
         let row = *self.s.rows.row(id);
         let variant = self.s.rows.variant(self.t, id, n)?;
-        if !row.laid {
+        if !row.laid || variant.tells == Tells::Asked {
             let (at, offset) = if offset > ir::FAR {
                 (self.w.address(at, offset), 0)
             } else {

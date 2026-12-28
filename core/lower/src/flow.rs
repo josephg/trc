@@ -2,7 +2,8 @@
 
 use crate::ir::Ref;
 use crate::lower::{Pass, Res};
-use crate::places::{Home, Way};
+use crate::places::{Home, Value, Way};
+use crate::rows::Form;
 use crate::target::Target;
 use derust_body::code::{By, Code, DropState, Inst, Op, Operand, Proj, View};
 
@@ -217,9 +218,19 @@ impl<T: Target> Pass<'_, T> {
     pub fn switch(&mut self, x: Inst, a: Operand) -> Res<()> {
         let value = self.operand(a)?;
         let row = *self.s.rows.row(value.row()?);
+        let wide = match row.form {
+            Form::Wide { .. } => Some(self.halves(value)?),
+            _ => None,
+        };
         for (n, label) in &self.code.cases[x.b as usize..][..x.n as usize] {
             let is: Ref = if let Way::Variant(r) = value.way {
                 self.is_variant(value.row()?, r, *n as u32)?
+            } else if let Some((low, high)) = wide {
+                let case = Value { way: self.wide_number(*n), ..value };
+                {
+                    let way = self.binary_wide(crate::ir::Op::EQ, Value { way: Way::Two(low, high), ..value }, case)?;
+                    self.one(Value { way, row: None })?
+                }
             } else {
                 let (r, n) = (self.one(value)?, self.w.number(*n as i64));
                 self.operator(crate::ir::Op::EQ, row.ty, row.scalar, r, n)?

@@ -2,7 +2,7 @@
 //! for those to the beginning of a loop that they are in, and that a loop is only entered there. Nearly all code of the
 //! reader is so already; the rest is put in order block by block.
 
-use crate::target::{Refused, no};
+use crate::target::{no, Refused};
 use derust_body::code::{Code, FnCode, Inst, Op};
 
 #[derive(Clone, Copy, PartialEq, Debug)]

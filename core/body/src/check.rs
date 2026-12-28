@@ -13,10 +13,12 @@ use crate::paths::{PathId, Paths};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Tok};
+use crate::told::{PathPart, Written};
 use crate::ty_parse::TyParser;
 use crate::types::{AssocId, Ty, TyKind, Tys};
 use crate::walk::Cx;
 use derust_traits::term::Kind as TermKind;
+use rustc_hash::FxHashMap;
 
 /// What the surroundings know of an expression's type. rustc: `Expectation`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -154,6 +156,14 @@ pub struct BodyState {
     /// How many names there were when each closure began.
     pub closure_names: Vec<u32>,
     pub nodes: crate::nodes::Nodes,
+    /// What was left out in the type that was read last.
+    pub holes_of_type: Vec<Ty>,
+    /// Types as they are written, until somebody comes to where they are used.
+    pub written: FxHashMap<Written, Ty>,
+    /// The same of the path that is read, by where each stands in it.
+    pub path_types: Vec<(PathPart, Ty)>,
+    /// Whether `FnCode::told` is wanted.
+    pub tells: bool,
     /// Emptied before each use.
     pub walk: crate::drops::Walk,
 }
@@ -190,6 +200,10 @@ impl BodyState {
             expected,
             closure_names,
             nodes,
+            holes_of_type,
+            written,
+            path_types,
+            tells,
             walk: _,
         } = self;
         for name in names.drain(..) {
@@ -213,6 +227,7 @@ impl BodyState {
         }
         f.clear();
         f.live = true;
+        f.telling.clear(*tells);
         done.push(None);
         ended.clear();
         overs.clear();
@@ -227,6 +242,9 @@ impl BodyState {
         expected.clear();
         closure_names.clear();
         nodes.clear();
+        holes_of_type.clear();
+        written.clear();
+        path_types.clear();
         lend_lists(f, spare_code);
     }
 }
@@ -236,6 +254,7 @@ impl BodyState {
         let mut f = self.spare.pop().unwrap_or_default();
         lend_lists(&mut f, &mut self.spare_code);
         (f.id, f.live) = (id, true);
+        f.telling.clear(self.tells);
         f
     }
     pub fn give_back(&mut self, mut f: Box<FnCx>) {
@@ -282,6 +301,9 @@ impl<'w, W: Door> Kept<'w, W> {
             reads: self.sol.ty.a.take_reads(),
             asked: self.sol.door.list(),
         }
+    }
+    pub fn tell(&mut self, on: bool) {
+        self.body.tells = on
     }
     pub fn note_nothing(&mut self) {
         self.sol.note(false)
@@ -349,14 +371,14 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     fn whole(&mut self) {
         let item = self.sol.door.body(self.body);
         // Types of the item itself speak of its own parameters, but its associated types may be known here.
-        let ret = self.sol.normal(item.ret);
+        let ret = self.sol.normal(item.ret.erased);
         let ret = self.sol.open_opaques(ret);
         if item.owner == Owner::Fn {
             self.s.f.code.params = item.params.len() as u32;
             self.open_scope();
             let (mut taken, mut pattern) = (Vec::new(), Vec::new());
             for param in &item.params {
-                let ty = self.sol.normal(param.ty);
+                let ty = self.sol.normal(param.ty.erased);
                 pattern.clear();
                 self.sol.door.tokens(&param.pattern, &mut pattern);
                 // `self` in any of its forms, a name, or `mut` and a name.
@@ -376,6 +398,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 taken.push((local, ty, name, &param.pattern));
             }
             for (local, ty, name, pattern) in taken {
+                self.begin_life(local, None);
                 if self.sol.drops(ty) != crate::solve::Tri::No {
                     self.schedule(local, true, None)
                 }
@@ -676,6 +699,20 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     pub fn read_ty(&mut self) -> Ty {
         self.with_types(|p| p.ty())
     }
+    /// The type once more, as it is written: see `TyParser::written`. It begins at `start` and has just been read.
+    pub fn as_written<T>(
+        &mut self,
+        start: u32,
+        read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Result<T, Problem>,
+    ) -> Option<T> {
+        let scope = self.scope_id();
+        let holes = self.s.holes_of_type.clone();
+        read(&mut TyParser::new(self.sol, scope, &self.s.tape, start).written(holes)).ok()
+    }
+    /// The same for a borrow checker: if one wants to know.
+    pub fn told_type(&mut self, start: u32) -> Option<Ty> {
+        self.tells_here().then(|| self.as_written(start, |p| p.ty())).flatten()
+    }
     pub fn with_types<T: TyLike>(&mut self, read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Result<T, Problem>) -> T {
         self.with_types_to(None, read)
     }
@@ -692,6 +729,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let at = parser.at as u32;
         match result {
             Ok(value) => {
+                self.s.holes_of_type = parser.holes;
                 self.flush();
                 self.jump(at);
                 value

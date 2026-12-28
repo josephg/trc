@@ -10,6 +10,7 @@ use crate::items::*;
 use crate::problem::Wrong;
 use crate::solve::Tri;
 use crate::token::{Kind, Symbol, Tok};
+use crate::told::{PathPart, PathTo};
 use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
 use derust_traits::term::Kind as TermKind;
@@ -64,6 +65,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     pub fn read_path(&mut self) -> Path0 {
         let start = self.at;
+        self.s.path_types.clear();
         if matches!(self.peek(), Kind::Lt | Kind::Shl) {
             return self.qualified_path();
         }
@@ -94,16 +96,14 @@ impl<W: Door> Check<'_, '_, W> {
             if last {
                 return self.last_of_path(def, start);
             }
-            // `char::from(x)` beside `use core::char`: what the module does not have, the type has.
             if module.is_none()
                 && let Some(Def::Module(within)) = def
-                && let Some(plain) = self.sol.primitive_named(tok.sym)
-                && self.peek() == Kind::PathSep
-                && let next = self.s.tape.tok(self.at + 1).sym
-                && self.sol.door.within(within, Space::Values, next).is_none()
-                && self.sol.door.within(within, Space::Types, next).is_none()
             {
-                return self.path_within(Some(Def::Type(plain)), start);
+                let behind = (self.peek_at(1) == Kind::Ident).then(|| self.s.tape.tok(self.at + 1).sym);
+                def = self
+                    .sol
+                    .plain_type(within, tok.sym, behind)
+                    .map_or(def, |plain| Some(Def::Type(plain)));
             }
             let Some(Def::Module(within)) = def else {
                 return self.path_within(def, start);
@@ -115,7 +115,17 @@ impl<W: Door> Check<'_, '_, W> {
     /// `<T as Trait<..>>::name`, `<T>::name`
     fn qualified_path(&mut self) -> Path0 {
         let end = self.s.tape.angle_end(self.at);
+        let start = self.at;
         let (ty, of) = self.with_types_to(Some(end), |p| p.qualified());
+        if self.tells_here()
+            && let Some((ty, of)) = self.as_written(start, |p| p.qualified())
+        {
+            self.s.path_types.push((PathPart::SelfType, ty));
+            let args = of.map_or(Vec::new(), |(_, args)| args);
+            self.s
+                .path_types
+                .extend((0..).zip(args).skip(1).map(|(n, ty)| (PathPart::OfTrait(n), ty)))
+        }
         self.expect(Kind::PathSep);
         let Some((of, args)) = of else {
             return self.path_after(ty);
@@ -141,7 +151,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn last_of_path(&mut self, def: Option<Def>, start: u32) -> Path0 {
         match def {
             Some(Def::Type(ty)) => {
-                let ty = self.sol.normal(ty);
+                let ty = self.sol.normal(ty.erased);
                 self.adt_def(ty)
             }
             Some(Def::SelfCtor(ty)) => self.adt_def(ty),
@@ -168,7 +178,9 @@ impl<W: Door> Check<'_, '_, W> {
         match def {
             Some(Def::Trait(of)) => {
                 let generics = &self.sol.door.trait_(of).generics;
+                let from = self.at;
                 let written = self.with_types(|p| p.generic_args(generics, 1));
+                self.tell_args(from, PathPart::OfTrait, generics, 1);
                 let mut args = vec![self.sol.ty.var()];
                 args.extend(written);
                 while args.len() < generics.kinds.len() {
@@ -203,13 +215,13 @@ impl<W: Door> Check<'_, '_, W> {
                     p.fill_up(Defaults::Alias(d), &alias.generics, args, 0)
                 });
                 let args = self.sol.ty.make_list(&args);
-                let ty = self.sol.inst(alias.ty, args);
+                let ty = self.sol.inst(alias.ty.erased, args);
                 self.flush();
                 self.expect(Kind::PathSep);
                 return self.path_after(ty);
             }
             Some(Def::Type(ty)) => {
-                let ty = self.sol.normal(ty);
+                let ty = self.sol.normal(ty.erased);
                 self.flush();
                 self.expect(Kind::PathSep);
                 return self.path_after(ty);
@@ -275,6 +287,7 @@ impl<W: Door> Check<'_, '_, W> {
         let back = self.at;
         self.jump(own);
         let mut args = self.with_types(|p| p.generic_args(generics, from));
+        self.tell_args(own, PathPart::Own, generics, from);
         self.jump(back);
         while from + args.len() < generics.kinds.len() {
             args.push(self.sol.ty.var_for(generics.kinds[from + args.len()]))
@@ -306,9 +319,9 @@ impl<W: Door> Check<'_, '_, W> {
         if self.sol.ty.kind(ty) == TyKind::Error {
             return None;
         }
+        // `<_>::default()`: only a trait in scope can have it.
         if self.sol.ty.is_open(ty) {
-            self.error(Wrong::TypeNotKnown, at);
-            return None;
+            return self.member_of_scope(ty, name, at);
         }
         if let Some(found) = self.inherent_member(ty, name) {
             return Some((found, Source::Impl, Some(ty)));
@@ -336,13 +349,13 @@ impl<W: Door> Check<'_, '_, W> {
                 };
                 let Container::Impl(imp) = container else { continue };
                 let item = self.sol.door.inherent_impl(imp);
-                if !self.sol.ty.fits(item.self_ty, ty) {
+                if !self.sol.ty.fits(item.self_ty.erased, ty) {
                     continue;
                 }
                 let fits = self.sol.trying(|sol| {
                     let first = sol.s.fresh.len();
                     let args = sol.ty.vars_for(&item.generics.kinds);
-                    let own = sol.inst(item.self_ty, args);
+                    let own = sol.inst(item.self_ty.erased, args);
                     sol.ty.unify(own, ty) && {
                         sol.need(&item.needs, args);
                         sol.eval(first) != Tri::No
@@ -403,7 +416,7 @@ impl<W: Door> Check<'_, '_, W> {
             (Container::Impl(imp), _) => {
                 let args = self.sol.ty.vars_for(&item.generics.kinds);
                 if let Some(ty) = known {
-                    let own = self.sol.door.inherent_impl(imp).self_ty;
+                    let own = self.sol.door.inherent_impl(imp).self_ty.erased;
                     let own = self.sol.inst(own, args);
                     self.sol.ty.unify(own, ty);
                     self.flush();
@@ -432,7 +445,7 @@ impl<W: Door> Check<'_, '_, W> {
             args = self.sol.ty.make_list(&all);
         }
         if let (Some(ty), Container::Impl(imp)) = (self_ty, func.container) {
-            let own = self.sol.door.inherent_impl(imp).self_ty;
+            let own = self.sol.door.inherent_impl(imp).self_ty.erased;
             let own = self.sol.inst(own, args);
             self.sol.ty.unify(own, ty);
         }
@@ -568,11 +581,12 @@ impl<W: Door> Check<'_, '_, W> {
         self.need_fn(id, args, None);
         let ty = self.sol.ty.make(TyKind::FnDef(id, args));
         let op = self.constant(ty, Const::Empty);
+        self.tell_path(PathTo::Value(op));
         self.val(ty, Is::Op(op))
     }
     fn const_val(&mut self, id: ConstId, args: Tys) -> Val {
         let item = self.sol.const_(id);
-        let ty = self.sol.inst(item.ty, args);
+        let ty = self.sol.inst(item.ty.erased, args);
         self.flush();
         if item.is_static {
             // Its address is a constant; it is a place like any other.
@@ -581,6 +595,7 @@ impl<W: Door> Check<'_, '_, W> {
             return Val { place: true, ..self.val(ty, Is::Behind(op)) };
         }
         let op = self.constant(ty, Const::Item(id, args));
+        self.tell_path(PathTo::Value(op));
         self.val(ty, Is::Op(op))
     }
 }

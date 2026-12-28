@@ -1,6 +1,6 @@
 //! What the pass asks of the compiler. All of it is cold: `Rows` keeps the answers.
 
-use crate::ir::Ty;
+use crate::ir::{Body, Op, Ty};
 use crate::rows::{Row, Variant};
 use derust_body::code::{ClosureId, Code};
 use derust_body::items::{ConstId, FnId};
@@ -13,10 +13,12 @@ use derust_traits::items::ParamKind;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Refused {
     // Not built yet.
-    /// Integers of 128 bits, `f16` and `f128`: routines do their work.
-    WideNumber,
-    /// The rest of a division of floats: a routine.
-    FloatRemainder,
+    /// `f16` and `f128`: routines do their work.
+    SoftFloat,
+    /// A field of a constant that is an enum: of which variant is not said, and it may be one that is not there.
+    FieldOfConstantEnum,
+    /// An enum with a discriminant of 128 bits as a number.
+    WideDiscriminant,
     /// To `dyn`, or to a struct that ends in something without a size.
     Unsize,
     /// A call by the table of an object.
@@ -27,7 +29,7 @@ pub enum Refused {
     Packed,
     /// A parameter or local whose type has no size.
     Unsized,
-    /// An intrinsic without a body.
+    /// An intrinsic for which core has no body.
     Intrinsic,
     /// A fn that is not Rust's.
     ForeignFn,
@@ -40,9 +42,6 @@ pub enum Refused {
     ConstantParameter,
     /// A constant that lies neither in an object nor in a register.
     ConstantElsewhere,
-    ReferenceToOpenConstant,
-    ReferenceToComputedConstant,
-    ReferenceToConstantWithItem,
     /// A panic has to drop something at an address that is worked out on some ways only.
     DropAtOpenAddress,
     // The code says what cannot be: a fault of the reader or of this pass.
@@ -76,6 +75,7 @@ pub struct Known {
     pub never: Ty,
     pub bool_: Ty,
     pub usize_: Ty,
+    pub isize_: Ty,
     pub floats: [Ty; 2],
     /// Of 1 to 8 bytes, without a sign and with one.
     pub ints: [Ty; 8],
@@ -83,10 +83,53 @@ pub struct Known {
     pub call_value: u32,
     pub call_pointer: u32,
     pub clone: u32,
-    /// What the body has for a constant parameter.
+    /// What the body has for a constant parameter; and for the low and the high word of a wide one.
     pub const_param: u32,
+    pub const_param_words: [u32; 2],
+    /// A type of 16 bytes for the arguments of routines.
+    pub wide: Ty,
+    /// By `Routine`.
+    pub routines: [u32; Routine::COUNT],
+    /// What a `SIZEOF` asks to know whether an instance has checks for overflow.
+    pub asks_overflow: u32,
+    /// The same for the size of a type.
+    pub asks_size: u32,
     /// By `CallBy`: what stands for it among type arguments.
     pub call_by: [Ty; 3],
+}
+
+/// What the runtime does with integers of 128 bits and floats.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Routine {
+    FloatRemainder,
+    /// These six panic if the result does not fit or the divisor is 0.
+    Multiply,
+    MultiplySigned,
+    Divide,
+    DivideSigned,
+    Remainder,
+    RemainderSigned,
+    ShiftLeft,
+    ShiftRight,
+    ShiftRightSigned,
+    ToDouble,
+    SignedToDouble,
+    ToSingle,
+    SignedToSingle,
+    DoubleTo,
+    DoubleToSigned,
+}
+impl Routine {
+    pub const COUNT: usize = Routine::DoubleToSigned as usize + 1;
+}
+
+/// Does an operator panic if its result does not fit?
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Overflow {
+    Checked,
+    Wraps,
+    /// Whoever makes the code of an instance says it.
+    ByInstance,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,6 +149,31 @@ pub struct Callee {
     pub is_clone: bool,
     /// A panic in it tells the place of the call: surely, or if the fn that is found for a trait says so.
     pub told: Option<u32>,
+    /// It may be written in place of a call.
+    pub intrinsic: Option<Intrinsic>,
+    /// There is something to call.
+    pub has_body: bool,
+    /// The type of its result comes before its type arguments.
+    pub takes_result: bool,
+}
+/// What a fn of core does, if it is a few instructions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Intrinsic {
+    /// What a `SIZEOF` with this number says of the type argument.
+    Asks(u32),
+    Transmute,
+    /// Of the enum behind a reference.
+    Discriminant,
+    /// The value behind a pointer.
+    Read,
+    /// A pointer so many elements further.
+    Offset,
+    /// Arithmetic that is never checked.
+    Wraps(Op),
+    /// Ends the program without a word.
+    Stop,
+    /// Nobody gets there.
+    Nowhere,
 }
 
 pub struct Field {
@@ -120,12 +188,18 @@ pub struct Field {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Constants {
     Number(i64),
+    /// Of 128 bits.
+    Wide(u128),
     /// Its value lies there.
     Object(u32, u32),
     /// It is known only in an instance: which, and for which arguments.
     Late(u32, u32),
     /// A static: its address.
     Static(u32),
+    /// Each thread has its own.
+    OfThread(u32),
+    /// A static of another program: its address lies there.
+    Slot(u32),
 }
 
 /// One word pair that `fmt::Arguments` gets: which argument, and the fn that shows it.
@@ -161,6 +235,9 @@ pub trait Target {
     /// The fn whose name has this type, and its arguments.
     fn fn_named(&mut self, ty: Ty) -> Asked<(Callee, Vec<Ty>)>;
     fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty) -> Asked<Constants>;
+    /// The value, of this type, that these instructions leave in their first local: an `Object`, or `Late` if it hangs
+    /// on the parameters of the body.
+    fn evaluate(&mut self, ty: Ty, body: &mut Body) -> Asked<Constants>;
     fn float(&mut self, text: Symbol, ty: Ty) -> Asked<i64>;
     /// An object with the bytes of this literal, and how many. `None`: a reference to an array, which says its length
     /// itself.

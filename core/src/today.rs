@@ -104,7 +104,7 @@ pub struct Today {
     body_lang: bi::Lang,
     sees: ids::Crates,
     numbers: Found<u32, String>,
-    defaults: Found<(Defaults, u32), Option<Term>>,
+    defaults: Found<(Defaults, u32), Option<Scheme>>,
     edition: u32,
 
     /// How many rows there were when the bodies began.
@@ -614,7 +614,7 @@ impl G {
                 let ty = x.ty();
                 match (mods(ty), self.tys[ty.base()]) {
                     (0, Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, _)) => BDef::Adt(ids::AdtId(a.bits())),
-                    _ => BDef::Type(self.term(ty)),
+                    _ => BDef::Type(same(self.term(ty))),
                 }
             }
             d::CTOR => BDef::Adt(ids::AdtId(di(x) as u32)),
@@ -642,7 +642,7 @@ impl G {
         let fun = &self.fns[f];
         let (open, patterns) = (fun.body(), self.param_patterns(fun.sig)?);
         let params: Vec<bi::Param> =
-            patterns.into_iter().zip(ptys).map(|(pattern, ty)| bi::Param { pattern, ty: self.term(*ty) }).collect();
+            patterns.into_iter().zip(ptys).map(|(pattern, ty)| bi::Param { pattern, ty: same(self.term(*ty)) }).collect();
         if params.len() != ptys.len() {
             return None;
         }
@@ -659,7 +659,7 @@ impl G {
         if me != Ty::NONE {
             let sym = text::name(s::SELFTY);
             let me = self.term(me);
-            scope.names.push((Space::Types, sym, BDef::Type(me)));
+            scope.names.push((Space::Types, sym, BDef::Type(same(me))));
             scope.names.push((Space::Values, sym, BDef::SelfCtor(me)));
         }
         if fun.inner {
@@ -691,8 +691,9 @@ impl G {
             scope: bi::ScopeId(f.bits()),
             toks: open..open + self.tok(open).payload() + 1,
             params,
-            ret: self.term(ret),
+            ret: same(self.term(ret)),
             env,
+            outlives: vec![],
             generics: bi::Generics { kinds, outer: fun.nig as usize, unnamed: 0 },
             own_trait,
             own: vec![],
@@ -1088,7 +1089,7 @@ impl G {
 }
 
 impl G {
-    fn make_default(&self, item: Defaults, param: u32) -> Option<Term> {
+    fn make_default(&self, item: Defaults, param: u32) -> Option<Scheme> {
         let (gt, module, me) = match item {
             Defaults::Adt(a) => {
                 let x = &self.adts[AdtId::at(a.0)];
@@ -1114,7 +1115,7 @@ impl G {
         let mut l: Vec<Ty> = (first..param).map(Ty::param).collect();
         let n = l.len();
         crate::fx::with_kept(self, false, |fx| fx.defaults(gt, module, me, &mut l));
-        l.get(n).map(|ty| self.term(*ty))
+        l.get(n).map(|ty| same(self.term(*ty)))
     }
 }
 
@@ -1241,7 +1242,7 @@ impl Door for G {
                 return bi::Func {
                     name: text::name(name),
                     generics: bi::Generics { kinds: own.generics.kinds.clone(), outer: 0, unnamed: 0 },
-                    params: own.variants[v as usize].fields.iter().map(|f| f.ty).collect(),
+                    params: own.variants[v as usize].fields.iter().map(|f| f.ty.erased).collect(),
                     ret: ty,
                     receiver: bi::Receiver::None,
                     container: bi::Container::Constructor(ids::AdtId(a.bits()), v),
@@ -1328,7 +1329,7 @@ impl Door for G {
                 .map(|(n, f)| bi::Field {
                     // Today's rows have no name for those of a tuple.
                     name: if is_tuple { text::number(n as u32) } else { text::name(f.name) },
-                    ty: self.term(f.ty),
+                    ty: same(self.term(f.ty)),
                     public: is_enum || own || f.vis.module() == ModId::TOP,
                 })
                 .collect()
@@ -1357,10 +1358,10 @@ impl Door for G {
                 }]
             };
             // For sure, if one of its variants has only what is so by itself.
-            let sure = |f: &bi::Field| match t.terms.kind(f.ty) {
+            let sure = |f: &bi::Field| match t.terms.kind(f.ty.erased) {
                 Kind::Primitive(p) => p != Primitive::Never,
                 Kind::Ref(_) | Kind::Pointer(_) | Kind::Slice | Kind::Dyn | Kind::FnPointer(..) => true,
-                _ => t.terms.children(f.ty).is_empty() && f.ty == t.terms.unit(),
+                _ => f.ty.erased == t.terms.unit(),
             };
             let inhabited = variants.iter().any(|v| v.fields.iter().all(sure));
             let needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &kinds);
@@ -1418,7 +1419,7 @@ impl Door for G {
                 Home::Own => (bi::Container::None, vec![]),
             };
             bi::Const {
-                ty: self.term(x.ty.peek()),
+                ty: same(self.term(x.ty.peek())),
                 generics: bi::Generics { kinds: Self::only_kinds(&kinds), outer: 0, unnamed: 0 },
                 is_static: x.kind.is_static(),
                 container,
@@ -1447,7 +1448,7 @@ impl Door for G {
         self.today().aliases.get(id.0, || {
             let x = &self.aliases[AliasId::at(id.0)];
             let kinds = Self::only_kinds(&self.listed_params(false, &[x.gt]));
-            bi::Alias { ty: self.term(x.ty.peek()), generics: bi::Generics { kinds, outer: 0, unnamed: 0 } }
+            bi::Alias { ty: same(self.term(x.ty.peek())), generics: bi::Generics { kinds, outer: 0, unnamed: 0 } }
         })
     }
     fn inherent_impl(&self, id: ids::ImplId) -> &bi::Inherent {
@@ -1465,14 +1466,15 @@ impl Door for G {
             let kinds = Self::only_kinds(&self.listed_params(false, &[igt]));
             let needs = self.needs_of(self.bounds.slice(b0, nb), &kinds);
             bi::Inherent {
-                self_ty: self.term(self_ty),
+                self_ty: same(self.term(self_ty)),
+                outlives: vec![],
                 needs,
                 krate: Self::crate_no(own),
                 generics: bi::Generics { kinds, outer: 0, unnamed: 0 },
             }
         })
     }
-    fn default_of(&self, item: Defaults, param: u32) -> Option<Term> {
+    fn default_of(&self, item: Defaults, param: u32) -> Option<Scheme> {
         *self.today().defaults.get((item, param), || self.make_default(item, param))
     }
     fn auto_trait_order(&self, id: ids::TraitId) -> u128 {

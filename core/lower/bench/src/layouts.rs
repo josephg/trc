@@ -53,12 +53,18 @@ impl<'w> Layouts<'w> {
             never: int(P::Never),
             bool_: int(P::Bool),
             usize_: int(P::Usize),
+            isize_: int(P::Isize),
             floats: [int(P::F32), int(P::F64)],
             ints: [P::U8, P::U16, P::U32, P::U64, P::I8, P::I16, P::I32, P::I64].map(int),
             call_value: NUMBERS,
             call_pointer: NUMBERS + 1,
             clone: NUMBERS + 2,
             const_param: NUMBERS + 3,
+            const_param_words: [NUMBERS + 4, NUMBERS + 5],
+            wide: int(P::U128),
+            routines: std::array::from_fn(|n| NUMBERS + 6 + n as u32),
+            asks_overflow: 1,
+            asks_size: 2,
             call_by: [P::U8, P::U16, P::U32].map(int),
         };
         Layouts {
@@ -93,8 +99,8 @@ impl<'w> Layouts<'w> {
                 // Hardly any struct ends so, and only by its own parameter or by a slice.
                 !adt.is_enum
                     && last.is_some_and(|last| {
-                        matches!(self.k(last), K::Param(_) | K::Slice | K::Primitive(P::Str)) && {
-                            let last = self.with(last, t);
+                        matches!(self.k(last.erased), K::Param(_) | K::Slice | K::Primitive(P::Str)) && {
+                            let last = self.with(last.erased, t);
                             last != t && matches!(self.k(last), K::Slice | K::Dyn | K::Primitive(P::Str))
                         }
                     })
@@ -129,7 +135,7 @@ impl<'w> Layouts<'w> {
             K::Adt(d) => {
                 let adt = &self.w.adts[&d];
                 let fields = adt.variants.get(variant as usize).map_or(&[][..], |v| &v.fields);
-                fields.iter().map(|field| self.with(field.ty, t)).collect()
+                fields.iter().map(|field| self.with(field.ty.erased, t)).collect()
             }
             _ => vec![],
         }
@@ -284,7 +290,12 @@ impl Target for Layouts<'_> {
                     P::F32 => set(Class::One, 16 | 8 | 2),
                     P::F64 => set(Class::One, 16 | 8 | 3),
                 }
-                if p == P::Str { Form::Unsized } else { Form::Other }
+                match p {
+                    P::Str => Form::Unsized,
+                    P::I128 | P::U128 => Form::Wide { signed: p == P::I128 },
+                    P::F16 | P::F128 => Form::SoftFloat,
+                    _ => Form::Other,
+                }
             }
             K::Ref(_) | K::Pointer(_) => {
                 let wide = laid.is_some_and(|laid| laid.size == 16);
@@ -417,6 +428,9 @@ impl Target for Layouts<'_> {
             generic: func.generics.kinds.iter().any(|kind| *kind != ParamKind::Lifetime),
             is_clone,
             told: in_trait.then_some(derust_lower::ir::told::MAYBE_CALL),
+            intrinsic: None,
+            has_body: true,
+            takes_result: false,
         })
     }
     fn call_by(&mut self, method: FnId) -> CallBy {
@@ -445,6 +459,10 @@ impl Target for Layouts<'_> {
         } else {
             Constants::Late(id.0, args[0].0)
         })
+    }
+    fn evaluate(&mut self, _: Ty, _: &mut derust_lower::Body) -> Res<Constants> {
+        self.objects += 1;
+        Ok(Constants::Object(self.objects, 0))
     }
     fn float(&mut self, text: Symbol, _: Ty) -> Res<i64> {
         let text = self.w.symbols.text(text).replace('_', "");

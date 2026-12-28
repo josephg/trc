@@ -8,8 +8,8 @@ use crate::layouts::Is;
 use crate::places::pn;
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Known, Lowerer, Passing, Refused, Row, Target, Tells,
-    Variant, Wanted,
+    CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
+    Refused, Routine, Row, Target, Tells, Variant, Wanted,
 };
 use derust_run_world::body::code as lc;
 use derust_run_world::body::items::{self as items_of, Container};
@@ -49,6 +49,35 @@ fn out(ty: Ty) -> li::Ty {
 fn back(ty: li::Ty) -> Ty {
     Ty::of_bits(ty.0)
 }
+/// In the order of `Routine`.
+const ROUTINES: [(Routine, u32); Routine::COUNT] = {
+    use crate::routines::*;
+    [
+        (Routine::FloatRemainder, FMOD),
+        (Routine::Multiply, MULU),
+        (Routine::MultiplySigned, MULI),
+        (Routine::Divide, DIVU),
+        (Routine::DivideSigned, DIVI),
+        (Routine::Remainder, REMU),
+        (Routine::RemainderSigned, REMI),
+        (Routine::ShiftLeft, SHL),
+        (Routine::ShiftRight, SHR),
+        (Routine::ShiftRightSigned, SAR),
+        (Routine::ToDouble, U2D),
+        (Routine::SignedToDouble, I2D),
+        (Routine::ToSingle, U2S),
+        (Routine::SignedToSingle, I2S),
+        (Routine::DoubleTo, D2U),
+        (Routine::DoubleToSigned, D2I),
+    ]
+};
+const _: () = {
+    let mut n = 0;
+    while n < ROUTINES.len() {
+        assert!(ROUTINES[n].0 as usize == n);
+        n += 1;
+    }
+};
 /// Kinds of scalars that take more than one load.
 const ODD: u8 = crate::layouts::BOTHW | crate::layouts::MIXW;
 
@@ -60,17 +89,79 @@ impl<'g> Asked<'_, 'g> {
         let g = self.fx.g;
         let fun = &g.fns[f];
         if fun.cabi || fun.vari {
+            WHY.set(g.name(fun.name).into());
             return Err(Refused::ForeignFn);
         }
         if fun.intr != 0 && !fun.has_body() {
-            return Err(Refused::Intrinsic);
+            if let Some(same) = fun.code.same().filter(|_| fun.intr == crate::builtin::intr::TWIN) {
+                return Ok(Callee { takes_result: true, ..self.callee_of(same)? });
+            }
+            // Its name leads to the body that core gives it here.
+            let def = g.names.get(fun.module, fun.name).val;
+            let body = (dk(def) == d::FN).then(|| FnId::of(def)).filter(|b| *b != f);
+            let body = body.filter(|b| g.fns[*b].has_body() && g.fns[*b].np == fun.np);
+            let intrinsic = self.intrinsic_of(fun.intr);
+            let Some(body) = body else {
+                WHY.set(g.name(fun.name).into());
+                intrinsic.ok_or(Refused::Intrinsic)?;
+                let (number, generic) = (f.bits(), fun.np != 0);
+                let is_clone = false;
+                return Ok(Callee {
+                    number,
+                    generic,
+                    is_clone,
+                    told: None,
+                    intrinsic,
+                    has_body: false,
+                    takes_result: false,
+                });
+            };
+            return self.callee_of(body);
         }
         let told = if !g.loud || !fun.track && fun.home.as_trait().is_none() {
             None
         } else {
-            Some(if fun.track { li::told::CALL } else { li::told::MAYBE_CALL })
+            Some(if fun.track {
+                li::told::CALL
+            } else {
+                li::told::MAYBE_CALL
+            })
         };
-        Ok(Callee { number: f.bits(), generic: fun.np != 0, is_clone: f == g.traits[CLONE].f0, told })
+        Ok(Callee {
+            number: f.bits(),
+            generic: fun.np != 0,
+            is_clone: f == g.traits[CLONE].f0,
+            told,
+            intrinsic: self.intrinsic_of(fun.intr),
+            has_body: true,
+            takes_result: false,
+        })
+    }
+    /// Those of which `core/lower` knows the instructions.
+    fn intrinsic_of(&self, number: u8) -> Option<Intrinsic> {
+        use crate::builtin::intr;
+        Some(match number {
+            intr::SIZE | intr::ALIGN | intr::NEEDS_DROP => Intrinsic::Asks(number as u32),
+            intr::TRANSMUTE => Intrinsic::Transmute,
+            intr::DISCR => Intrinsic::Discriminant,
+            intr::READ => Intrinsic::Read,
+            intr::OFFSET => Intrinsic::Offset,
+            intr::WADD..=intr::UMUL => {
+                Intrinsic::Wraps([li::Op::WADD, li::Op::WSUB, li::Op::WMUL][(number - intr::WADD) as usize % 3])
+            }
+            intr::HALT => Intrinsic::Stop,
+            intr::NOWHERE => Intrinsic::Nowhere,
+            _ => return None,
+        })
+    }
+    /// The value of a constant that lies in an object: that of a wide number may help the operators.
+    fn object_or_wide(&self, object: u32, offset: u32, ty: li::Ty) -> Constants {
+        let is_wide = matches!(back(ty), t::I128 | t::U128);
+        let of = self.fx.g.ob(object as usize);
+        match (of.number(offset, 8), of.number(offset + 8, 8)) {
+            (Some(low), Some(high)) if is_wide && of.cst => Constants::Wide(low as u128 | (high as u128) << 64),
+            _ => Constants::Object(object, offset),
+        }
     }
     fn closure_of(&self, ty: Ty) -> Option<&Clos> {
         self.clos.iter().skip(1).find(|c| c.ty == ty)
@@ -85,12 +176,18 @@ impl Target for Asked<'_, '_> {
             never: out(t::NEVER),
             bool_: out(t::BOOL),
             usize_: out(t::USIZE),
+            isize_: out(t::ISIZE),
             floats: [out(t::F32), out(t::F64)],
             ints: [ints[0], ints[1], ints[2], ints[3], signed[0], signed[1], signed[2], signed[3]],
             call_value: FCALL.bits(),
             call_pointer: FPTR.bits(),
             clone: FCLONE.bits(),
             const_param: crate::ceval::CPAR.bits(),
+            const_param_words: [crate::ceval::CPAR_LO.bits(), crate::ceval::CPAR_HI.bits()],
+            wide: out(t::U128),
+            routines: std::array::from_fn(|n| FRT.nth(ROUTINES[n].1).bits()),
+            asks_overflow: crate::builtin::intr::OFLOW as u32,
+            asks_size: crate::builtin::intr::SIZE as u32,
             call_by: [CallBy::FnOnce, CallBy::FnMut, CallBy::Fn].map(|by| out(by.tag())),
         }
     }
@@ -102,6 +199,20 @@ impl Target for Asked<'_, '_> {
     fn row(&mut self, ty: li::Ty) -> Res<Row> {
         let (g, ty) = (self.fx.g, back(ty));
         let fx = &*self.fx;
+        // A constant argument stands among types, but nothing is of it.
+        if mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Val(..))) {
+            return Ok(Row {
+                ty: out(ty),
+                form: Form::Other,
+                class: Class::Unit,
+                scalar: 0,
+                passing: Passing::Nothing,
+                laid: false,
+                packed: false,
+                drops: false,
+                count: 0,
+            });
+        }
         if *super::slice::SUM {
             super::slice::part(9, 1);
             super::slice::TYPES.lock().unwrap().get_or_insert_default().insert(ty.bits());
@@ -120,7 +231,11 @@ impl Target for Asked<'_, '_> {
             match g.itself(ty) {
                 Some(Tk::Array(_, n)) => {
                     count = n.bits();
-                    if n.number().is_some() { Form::Array } else { Form::OpenArray }
+                    if n.number().is_some() {
+                        Form::Array
+                    } else {
+                        Form::OpenArray
+                    }
                 }
                 Some(Tk::Slice(_)) => Form::Slice,
                 Some(Tk::Tuple(..)) => Form::Fields,
@@ -131,6 +246,8 @@ impl Target for Asked<'_, '_> {
                     Form::Closure
                 }
                 _ if fx.is_param(ty) => Form::Param,
+                _ if matches!(ty, t::I128 | t::U128) => Form::Wide { signed: ty == t::I128 },
+                _ if matches!(ty, t::F16 | t::F128) => Form::SoftFloat,
                 _ if g.no_size(ty) => Form::Unsized,
                 _ => match g.adt(ty) {
                     Some(a) => {
@@ -213,7 +330,11 @@ impl Target for Asked<'_, '_> {
         for n in 0..count {
             let id = first.nth(n);
             let of = g.fields[id].ty;
-            let of = if args.is_empty() { of } else { self.fx.nz(g.subst(of, &args)) };
+            let of = if args.is_empty() {
+                of
+            } else {
+                self.fx.nz(g.subst(of, &args))
+            };
             to.push(Field { ty: out(of), number: id.bits(), offset: offset(id.bits()) });
         }
         Ok(())
@@ -222,12 +343,23 @@ impl Target for Asked<'_, '_> {
         let (g, ty) = (self.fx.g, back(ty));
         let a = *g.adt(ty).ok_or(Refused::NoSuchPart)?;
         let (class, laid) = (self.fx.cls(ty), self.fx.conc(ty));
+        let is_odd = laid && class == Cls::Agg && {
+            let how = g.enc(ty);
+            how.wide || how.kind & ODD != 0
+        };
         let one = |n: u32| {
             let v = a.variants.nth(n);
             let open = Variant { number: v.bits(), tells: Tells::Never, at: 0, kind: 0, writes: None };
+            if is_odd {
+                return Ok(Variant { tells: Tells::Asked, ..open });
+            }
             if class == Cls::Scalar || class == Cls::Unit {
                 let value = g.disc(v);
-                let tells = if class == Cls::Unit { Tells::Always } else { Tells::In { value, count: 1 } };
+                let tells = if class == Cls::Unit {
+                    Tells::Always
+                } else {
+                    Tells::In { value, count: 1 }
+                };
                 return Ok(Variant { tells, kind: self.fx.kind(ty), writes: Some(value), ..open });
             }
             if !laid {
@@ -240,20 +372,18 @@ impl Target for Asked<'_, '_> {
                 Is::Out(at, kind, value, count) => (Tells::NotIn { value, count }, at, kind),
             };
             let writes = match g.says(ty, v) {
-                Some((.., Some(_))) => return Err(Refused::WideNumber),
-                Some((to, how, value, None)) => Some((to, how, value)),
+                Some((to, how, value, _)) => Some((to, how, value)),
                 None => None,
             };
-            if kind & ODD != 0 {
-                return Err(Refused::WideNumber);
-            }
             let (at, kind) = writes.map_or((at, kind), |(to, how, _)| (to, how));
             Ok(Variant { number: v.bits(), tells, at, kind, writes: writes.map(|w| w.2) })
         };
         let mut list = (0..a.nvariants).map(one).collect::<Res<Vec<_>>>()?;
         // Of one that is not said how it is told, too: all look at the same scalar.
         if let Some(known) = list.iter().find(|v| v.kind != 0).copied() {
-            list.iter_mut().filter(|v| v.kind == 0).for_each(|v| (v.at, v.kind) = (known.at, known.kind));
+            list.iter_mut()
+                .filter(|v| v.kind == 0)
+                .for_each(|v| (v.at, v.kind) = (known.at, known.kind));
         }
         Ok(list)
     }
@@ -276,7 +406,9 @@ impl Target for Asked<'_, '_> {
     }
     fn fn_named(&mut self, ty: li::Ty) -> Res<(Callee, Vec<li::Ty>)> {
         let g = self.fx.g;
-        let Some(Tk::FnDef(f, a)) = g.itself(back(ty)) else { return Err(Refused::NoSuchKind) };
+        let Some(Tk::FnDef(f, a)) = g.itself(back(ty)) else {
+            return Err(Refused::NoSuchKind);
+        };
         Ok((self.callee_of(f)?, g.tuple_of(a).iter().map(|ty| out(*ty)).collect()))
     }
     fn constant(&mut self, id: items_of::ConstId, args: &[li::Ty], ty: li::Ty) -> Res<Constants> {
@@ -292,8 +424,27 @@ impl Target for Asked<'_, '_> {
             let x = &g.kinsts[crate::ceval::inst(g, c, args)];
             return Ok(match x.number() {
                 Some(n) => Constants::Number(n),
-                None => Constants::Object(x.obj.get(), 0),
+                None => self.object_or_wide(x.obj.get(), 0, ty),
             });
+        }
+        let k = &g.consts[c];
+        if !k.kind.is_static() && !self.fx.incl {
+            crate::ceval::need(g, c);
+            return Ok(match k.number() {
+                Some(n) => Constants::Number(n),
+                None => self.object_or_wide(k.obj.peek(), 0, ty),
+            });
+        }
+        if k.import.is_some() {
+            crate::ceval::need(g, c);
+            if g.meant_static(c).is_none() && !k.tls && k.val.peek() == 0 {
+                return Ok(Constants::Slot(k.obj.peek()));
+            }
+        } else if k.tls && g.target.arch != crate::target::Arch::Wasm32 {
+            crate::ceval::need(g, c);
+            if g.layout(k.ty.peek()).size != 0 {
+                return Ok(Constants::OfThread(k.obj.peek()));
+            }
         }
         let before = self.fx.b.insts.len();
         // Whether it stands within `unsafe` is the checker's business.
@@ -303,7 +454,6 @@ impl Target for Asked<'_, '_> {
         if self.fx.b.insts.len() != before {
             return Err(Refused::ConstantElsewhere);
         }
-        let _ = ty;
         Ok(match e.v() {
             V::S(r) if !is_static => match self.fx.b.cval(r) {
                 Some(n) => Constants::Number(n),
@@ -311,9 +461,24 @@ impl Target for Asked<'_, '_> {
                 None => return Err(Refused::ConstantElsewhere),
             },
             V::L(p, 0) | V::M(p, 0) if rk(p) == OBJ && is_static => Constants::Static(ri(p) as u32),
-            V::L(p, off) | V::M(p, off) if rk(p) == OBJ && !is_static => Constants::Object(ri(p) as u32, off),
+            V::L(p, off) | V::M(p, off) if rk(p) == OBJ && !is_static => self.object_or_wide(ri(p) as u32, off, ty),
             V::Unit if !is_static => Constants::Number(0),
             _ => return Err(Refused::ConstantElsewhere),
+        })
+    }
+    fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body) -> Res<Constants> {
+        let np = self
+            .body
+            .generics
+            .kinds
+            .iter()
+            .filter(|kind| **kind != ParamKind::Lifetime)
+            .count() as u32;
+        let (c, args) = self.fx.const_of_lowered(np, back(ty), |b, tok| taken(b, body, tok));
+        Ok(if np == 0 {
+            Constants::Object(self.fx.g.consts[c].obj.peek(), 0)
+        } else {
+            Constants::Late(c.bits(), args.bits())
         })
     }
     fn float(&mut self, text: Symbol, ty: li::Ty) -> Res<i64> {
@@ -380,11 +545,23 @@ impl<'g> Fx<'g> {
     /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
     pub(super) fn s_lower(&mut self, w: &'g G, code: &lc::Code, body: &items_of::Body) -> super::slice::Res<()> {
         let mut at = if *super::slice::SUM { super::slice::ticks() } else { 0 };
-        let (unwinds, params, ret) = (self.unw, &*body.generics.kinds, body.ret);
+        let (unwinds, params, ret) = (self.unw, &*body.generics.kinds, body.ret.erased);
+        // The second reading, for arguments without a size: a pointer to a parameter, also one in a box, may be two
+        // words there, which `Row` can't say.
+        if self.wide {
+            return no("LOWER SecondReading");
+        }
         // It stays for all bodies: here each is read once, and a closure has a number that no other one gets.
         let mut lowerer = LOWERER.with(|l| l.take()).unwrap_or_default();
+        let overflow = if self.leaves_overflow_open() {
+            Overflow::ByInstance
+        } else if self.nochk() {
+            Overflow::Wraps
+        } else {
+            Overflow::Checked
+        };
         let mut asked = Asked { fx: self, w, body, clos: vec![], by_item: HashMap::new() };
-        let wanted = Wanted { code, params, ret, unwinds };
+        let wanted = Wanted { code, params, ret, unwinds, overflow };
         let done = if *super::slice::ASKED {
             let mut tally = Default::default();
             let done = lowerer.lower(&mut timed::Timed { target: asked, tally: &mut tally }, wanted);
@@ -409,6 +586,9 @@ impl<'g> Fx<'g> {
                 self.dead = true;
             }
             Err(Refused::Type) => return no(format!("LOWER type: {}", WHY.take())),
+            Err(why @ (Refused::Intrinsic | Refused::ForeignFn)) => {
+                return no(format!("LOWER {why:?} {}", WHY.take()));
+            }
             Err(why) => return no(format!("LOWER {why:?}")),
         }
         LOWERER.with(|l| l.set(Some(lowerer)));
@@ -447,7 +627,8 @@ fn taken(b: &mut Body, x: &mut li::Body, tok: u32) {
     b.labels.clear();
     b.labels.extend(x.labels.iter().map(|refs| Lab { refs: *refs, alias: 0 }));
     b.loops.clear();
-    b.loops.extend(x.loops.iter().map(|l| LoopRange { start: l.start, end: l.end, calls: l.calls }));
+    b.loops
+        .extend(x.loops.iter().map(|l| LoopRange { start: l.start, end: l.end, calls: l.calls }));
     b.bigs.clone_from(&x.bigs);
     b.params.clone_from(&x.params);
     b.bigcross.clone_from(&x.far);
@@ -461,8 +642,16 @@ fn taken(b: &mut Body, x: &mut li::Body, tok: u32) {
     let told = x.told.iter().filter(|at| at.kind != pn::MAY || !is_value(at.inst));
     b.at = told.map(|at| At { i: at.inst, tok, kind: at.kind }).collect();
     b.due.clone_from(&x.due);
-    b.nodes = x.nodes.iter().map(|n| Node { ty: ty(n.ty), p: n.at.0, off: n.offset, x: n.x, b: n.b, up: n.up }).collect();
-    b.paths = x.paths.iter().map(|p| Path { par: p.parent, fld: p.field, ty: ty(p.ty) }).collect();
+    b.nodes = x
+        .nodes
+        .iter()
+        .map(|n| Node { ty: ty(n.ty), p: n.at.0, off: n.offset, x: n.x, b: n.b, up: n.up })
+        .collect();
+    b.paths = x
+        .paths
+        .iter()
+        .map(|p| Path { par: p.parent, fld: p.field, ty: ty(p.ty) })
+        .collect();
     b.sret = x.result_at.map_or(NOREF, |r| r.0);
     b.ret = ty(x.ret);
     (b.ncalls, b.ndrops, b.max_args, b.unsorted) = (x.calls, x.drops, x.most_args, x.unsorted);

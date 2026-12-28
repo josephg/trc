@@ -6,7 +6,7 @@ use crate::token::{LiteralRead, Symbol, Tok};
 use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::env::{Env, Envs};
 use derust_traits::ids::Crates;
-use derust_traits::items::{FnItem, Items};
+use derust_traits::items::{FnItem, Items, Scheme};
 use derust_traits::term::Global;
 use rustc_hash::FxHashSet;
 
@@ -46,7 +46,7 @@ pub trait Door: Items {
     fn alias(&self, id: AliasId) -> &Alias;
     fn inherent_impl(&self, id: ImplId) -> &Inherent;
     /// What parameter `param` is if it is left out.
-    fn default_of(&self, item: Defaults, param: u32) -> Option<Ty>;
+    fn default_of(&self, item: Defaults, param: u32) -> Option<Scheme>;
     /// By this, the auto traits of a `dyn` type are sorted.
     fn auto_trait_order(&self, id: TraitId) -> u128;
 
@@ -223,7 +223,7 @@ impl<'w, W: Door> Noted<'w, W> {
             Question::InherentImpl(id) => self.inherent_impls.first(id.0),
             Question::OddMethod(name) => self.odd_methods.first(name.0),
             Question::Name(scope, space, name) if self.scope == Some(scope) => {
-                self.names.first(name.0 * 2 + space as u32)
+                self.names.first(name.0 * 3 + space as u32)
             }
             Question::TraitsWith(scope, name) if self.scope == Some(scope) => self.traits_with.first(name.0),
             Question::Inherent(head, name) => self.first_inherent(head, name),
@@ -312,7 +312,7 @@ impl<'w, W: Door> Noted<'w, W> {
         self.door.inherent_impl(id)
     }
     /// Belongs to the declaration of the item.
-    pub fn default_of(&mut self, item: Defaults, param: u32) -> Option<Ty> {
+    pub fn default_of(&mut self, item: Defaults, param: u32) -> Option<Scheme> {
         self.note(match item {
             Defaults::Adt(id) => Question::Adt(id),
             Defaults::Trait(id) => Question::Trait(id),

@@ -3,7 +3,7 @@ of SLICE. All of std is one file, which exists: loading it takes 0.3 s. Also `ru
 import os, re, resource, shutil, subprocess, tempfile, time
 H = os.path.dirname(os.path.abspath(__file__)); BODY = H + "/../core/body/lab"; V = "1.101.0"; TRIPLE = "x86_64-unknown-linux-gnu"
 DEV = f"/scratch/derust/joined/dev-{TRIPLE}/rustc-dev/lib/rustlib/{TRIPLE}/lib"
-FEATURES = "prelude_import,fmt_internals,fmt_helpers_for_derive,stmt_expr_attributes,libstd_sys_internals,rt,forced_keywords,panic_internals,derive_eq_internals,structural_match,core_intrinsics,derive_clone_copy_internals,print_internals,hint_must_use,liballoc_internals,rustc_attrs,coverage_attribute,panic_unwind,format_args_nl,super_let,derive_const,const_trait_impl,trivial_clone"
+FEATURES = "prelude_import,fmt_internals,fmt_helpers_for_derive,stmt_expr_attributes,libstd_sys_internals,rt,forced_keywords,panic_internals,derive_eq_internals,structural_match,core_intrinsics,derive_clone_copy_internals,print_internals,hint_must_use,liballoc_internals,rustc_attrs,coverage_attribute,panic_unwind,format_args_nl,super_let,derive_const,const_trait_impl,trivial_clone,thread_local"
 MOST = {}
 def run(c, e=None, t=60, cwd=None):
     """A program gets 2 GB of memory, a compiler 6 (looked at every few ms); each may write 400 MB. Who used how much is kept."""

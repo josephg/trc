@@ -17,6 +17,10 @@ pub struct Mixed {
     a: R,
     n: i32,
 }
+pub enum Either {
+    One(R),
+    Both(Two, i32),
+}
 pub fn eat<T>(value: T) {
     step()
 }
@@ -33,6 +37,15 @@ pub fn mixed() -> Mixed {
 pub struct Three(i32, i32, i32);
 pub mod plain {
     use super::*;
+    pub union Either32 {
+        a: i32,
+        b: u32,
+    }
+    pub fn one_field_of_a_union(n: i32) -> u32 {
+        let one = Either32 { a: n };
+        eat(Either32 { b: 1 });
+        unsafe { one.b }
+    }
     pub fn apart() -> i32 {
         let (mut x, mut y, mut z) = (0, 0, 0);
         Three(x, .., z) = Three(7, 8, 9);
@@ -214,6 +227,55 @@ pub mod drops {
         f();
         step();
     }
+    // A variable in each alternative, in a closure that gives away what it holds on one way only.
+    pub fn alternatives_in_closure() {
+        let r = make(1);
+        let f = || {
+            match Either::One(make(2)) {
+                Either::Both(Two { b: x, .. }, 1..=50) | Either::Both(Two { a: x, .. }, _) => {
+                    if 1 == 1 {
+                        eat(r);
+                    }
+                }
+                mut y => {}
+            }
+            step();
+        };
+        f();
+        step();
+    }
+    pub fn alternatives_second() {
+        let r = make(1);
+        let f = || {
+            match Either::Both(Two { a: make(2), b: make(3) }, 51) {
+                Either::Both(Two { b: x, .. }, 1..=50) | Either::Both(Two { a: x, .. }, _) => {
+                    if 1 == 1 {
+                        r;
+                    }
+                }
+                y => {}
+            }
+            make(4)
+        };
+        eat(f());
+        step();
+    }
+    pub fn alternatives_not_given() {
+        let r = make(1);
+        let f = || {
+            match Either::Both(Two { a: make(2), b: make(3) }, 5) {
+                Either::Both(Two { b: x, .. }, 1..=50) | Either::Both(Two { a: x, .. }, _) => {
+                    if 1 == 2 {
+                        r;
+                    }
+                }
+                y => {}
+            }
+            make(4)
+        };
+        eat(f());
+        step();
+    }
     pub fn not_called() {
         let r = make(1);
         let f = move || eat(r);
@@ -252,6 +314,33 @@ pub mod drops {
     }
     pub fn reborrowed_field() {
         let x = &*&(1, &make(1).0);
+        step();
+    }
+    // The condition has temporaries of its own, and a branch one that outlives them.
+    pub fn extended_in_branch() {
+        let x = if let Some(y) = Some(&make(1)) {
+            &make(2)
+        } else {
+            &make(3)
+        };
+        step();
+    }
+    pub fn extended_in_else() {
+        let x = if let Option::None = Some(&make(1)) {
+            &make(2)
+        } else {
+            &make(3)
+        };
+        step();
+    }
+    pub fn extended_behind_two() {
+        let x = if let Some(y) = Some(&make(1))
+            && let Option::None = Some(&make(2))
+        {
+            &make(3)
+        } else {
+            &make(4)
+        };
         step();
     }
     pub fn field_of_one() {

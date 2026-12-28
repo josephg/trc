@@ -4,11 +4,11 @@ use derust_body::door::{Defaults, Door};
 use derust_body::items::*;
 use derust_body::problem::Missing;
 use derust_body::token::{LiteralRead, Symbol, Symbols, Tok};
-use derust_body::types::{AssocId, OpaqueId, Ty};
+use derust_body::types::{AssocId, OpaqueId};
 use derust_traits::env::Envs;
 use derust_traits::heads::Bucket;
 use derust_traits::ids::{CoroutineId, Crates, Item};
-use derust_traits::items::{self, Items};
+use derust_traits::items::{self, Items, Scheme};
 use derust_traits::known::{Known, Mode, Rules};
 use derust_traits::term::Global;
 use derust_traits_world::ItemNumber;
@@ -49,7 +49,7 @@ pub struct World {
     /// the sake of what it leads to.
     pub odd_methods: FxHashSet<Symbol>,
     /// By item and parameter: what it is if it is left out.
-    pub defaults: FxHashMap<(ItemNumber, u32), Ty>,
+    pub defaults: FxHashMap<(ItemNumber, u32), Scheme>,
     pub edition: u32,
 }
 impl World {
@@ -154,7 +154,7 @@ impl Door for World {
     fn inherent_impl(&self, id: ImplId) -> &Inherent {
         &self.inherents[&id]
     }
-    fn default_of(&self, item: Defaults, param: u32) -> Option<Ty> {
+    fn default_of(&self, item: Defaults, param: u32) -> Option<Scheme> {
         let item = match item {
             Defaults::Adt(id) => Item::Adt(id),
             Defaults::Trait(id) => Item::Trait(id),

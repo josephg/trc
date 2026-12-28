@@ -59,6 +59,8 @@ pub struct World {
     sees: FxHashMap<Box<str>, Crates>,
     crate_names: FxHashMap<CrateId, Box<str>>,
     item_envs: FxHashMap<ItemNumber, EnvId>,
+    /// What these leave out: `T: 'a` and `'a: 'b`.
+    item_outlives: FxHashMap<ItemNumber, Vec<Scheme>>,
 
     /// Whether those who ask note what they read, as in a process that takes in edits.
     pub note_reads: bool,
@@ -101,6 +103,7 @@ impl World {
             sees: FxHashMap::default(),
             crate_names: FxHashMap::default(),
             item_envs: FxHashMap::default(),
+            item_outlives: FxHashMap::default(),
             note_reads: false,
         }
     }
@@ -122,6 +125,15 @@ impl World {
     pub fn hash_of(&self, item: ItemNumber) -> u128 {
         self.items[item.0 as usize].hash
     }
+    /// The name of a lifetime that only the signature of a function names.
+    pub fn name_of_lifetime(&self, lifetime: Term) -> Option<&str> {
+        let Kind::Named(n) = self.terms.kind(lifetime) else {
+            return None;
+        };
+        let text = self.terms.text_of(TextId(n.checked_sub(read::FIRST_LATE)?));
+        let (_, name) = text.split_once(':')?;
+        self.path(ItemNumber(name.parse().ok()?)).rsplit("::").next()
+    }
     /// A term as text, with the last parts of paths.
     pub fn show(&self, terms: &Terms, term: Term) -> String {
         terms.show(term, &|item| self.name(item))
@@ -129,6 +141,10 @@ impl World {
     /// The bounds in scope within an item.
     pub fn env_of(&self, item: ItemNumber) -> EnvId {
         self.item_envs.get(&item).copied().unwrap_or(Envs::EMPTY)
+    }
+    /// What an item demands of lifetimes, which is not among its bounds in scope.
+    pub fn outlives_of(&self, item: ItemNumber) -> &[Scheme] {
+        self.item_outlives.get(&item).map_or(&[], |all| all)
     }
     pub fn impl_ids(&self) -> impl Iterator<Item = ImplId> + '_ {
         (0..self.impls.len() as u32)

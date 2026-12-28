@@ -50,6 +50,12 @@ pub mod marker {
     }
     copies! { u8 i32 u32 u64 usize isize bool char f64 }
     impl<T: PointeeSized> Copy for &T {}
+    impl<T: PointeeSized> Copy for *const T {}
+    impl<T: PointeeSized> crate::clone::Clone for *const T {
+        fn clone(&self) -> Self {
+            *self
+        }
+    }
     impl<T: PointeeSized> crate::clone::Clone for &T {
         fn clone(&self) -> Self {
             *self
@@ -211,3 +217,4 @@ pub mod values {
 pub mod forever;
 pub mod names;
 pub mod programs;
+pub mod told;

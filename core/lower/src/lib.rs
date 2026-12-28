@@ -5,7 +5,9 @@
 #![forbid(unsafe_code)]
 
 mod calls;
+mod constants;
 mod flow;
+mod intrinsics;
 pub mod ir;
 mod lower;
 mod order;
@@ -13,9 +15,10 @@ mod owned;
 mod places;
 mod rows;
 mod target;
+mod wide;
 mod write;
 
 pub use ir::Body;
 pub use lower::{Lowered, Lowerer, Wanted};
 pub use rows::{Class, Form, Passing, Row, Tells, Variant};
-pub use target::{CallBy, Callee, Constants, Field, FormatArg, Known, Refused, Target};
+pub use target::{CallBy, Callee, Constants, Field, FormatArg, Intrinsic, Known, Overflow, Refused, Routine, Target};

@@ -1,7 +1,9 @@
 //! What `core/lower` costs for the real bodies of a crate, beside the reader that made their code.
 //!
-//!     derust-lower-bench DIR CRATE count READS LOWERS   for `perf stat`: all bodies read so many times, then lowered so
-//!                                                       many times. The code of each is kept, as it would be in a project
+//!     derust-lower-bench DIR CRATE count READS LOWERS   for `perf stat`: all bodies read so many times, then lowered
+//!     so
+//!                                                       many times. The code of each is kept, as it would be in a
+//!                                                       project
 //!     derust-lower-bench DIR CRATE time ROUNDS          ns a body: reading, the first lowering, each further one
 //!     derust-lower-bench DIR CRATE turn FILE            one line of JSON for a comparison with today's compiler: ns by
 //!                                                       length of the body; FILE says which bodies the lab has right
@@ -10,15 +12,15 @@ mod layouts;
 #[path = "../../trial/timed.rs"]
 mod timed;
 
-use derust_lower::{Body, Lowerer, Wanted};
-use derust_run_world::body::Worker;
+use derust_lower::{Body, Lowerer, Overflow, Wanted};
 use derust_run_world::body::code::{Code, Verdict};
 use derust_run_world::body::items::BodyId;
+use derust_run_world::body::Worker;
 use derust_run_world::load::load;
 use derust_run_world::world::World;
 use layouts::Layouts;
 use std::collections::BTreeMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::time::Instant;
 
@@ -49,7 +51,13 @@ fn read_all(world: &World) -> Vec<Read> {
 }
 fn wanted<'a>(world: &'a World, read: &'a Read) -> Wanted<'a> {
     let body = &world.bodies[read.body.index()];
-    Wanted { code: &read.code, params: &body.generics.kinds, ret: body.ret, unwinds: true }
+    Wanted {
+        code: &read.code,
+        params: &body.generics.kinds,
+        ret: body.ret.erased,
+        unwinds: true,
+        overflow: Overflow::Checked,
+    }
 }
 /// How many were not refused.
 fn lower_all(world: &World, all: &[Read], lowerer: &mut Lowerer, layouts: &mut Layouts) -> usize {
@@ -165,7 +173,8 @@ fn run(args: &[String]) {
                 let (ns, insts) = some.iter().fold((0, 0), |all, row| (all.0 + row.0, all.1 + row.1));
                 let (n, share) = (some.len().max(1) as f64, 100.0 * ns as f64 / sum as f64);
                 println!(
-                    "  from {from:4} instructions: {n:5} bodies, {:7.0} ns a body, {:5.1} an instruction, {share:4.1} % of all",
+                    "  from {from:4} instructions: {n:5} bodies, {:7.0} ns a body, {:5.1} an instruction, {share:4.1} \
+                        % of all",
                     ns as f64 / n,
                     ns as f64 / insts.max(1) as f64
                 );
@@ -221,9 +230,11 @@ fn turn(name: &str, world: &World, same: &Path) {
         let mut lower = |body: BodyId, code: &Code| {
             let Some(class) = class(body) else { return };
             let params = &world.bodies[body.index()].generics.kinds;
-            let ret = world.bodies[body.index()].ret;
+            let ret = world.bodies[body.index()].ret.erased;
             let start = Instant::now();
-            let is_done = lowerer.lower(&mut layouts, Wanted { code, params, ret, unwinds: true }).is_ok();
+            let is_done = lowerer
+                .lower(&mut layouts, Wanted { code, params, ret, unwinds: true, overflow: Overflow::Checked })
+                .is_ok();
             let took = start.elapsed().as_nanos() as u64;
             if is_done {
                 ns[class] += took.saturating_sub(clock);

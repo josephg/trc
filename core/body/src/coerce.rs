@@ -8,7 +8,7 @@ use crate::solve::{Solver, Tri};
 use crate::token::Symbol;
 use crate::types::{Ty, TyKind, Tys};
 use derust_traits::solve::Fit;
-use derust_traits::term::Kind as TermKind;
+use derust_traits::term::{FnHeader, Kind as TermKind};
 
 /// What is done to a value: so many dereferences, then a borrow, then a coercion.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -120,7 +120,7 @@ impl<W: Door> Solver<'_, W> {
             return Some(Adj::default());
         }
         if self.ty.is_open(a) {
-            return self.ty.try_unify(a, b).then(Adj::default);
+            return self.relate(a, b).then(Adj::default);
         }
         if !self.ty.is_open(b) {
             if let Some(adj) = self.unsize(ka, kb) {
@@ -150,7 +150,7 @@ impl<W: Door> Solver<'_, W> {
                         all.push(ret);
                         return self.fits_sig(&all, sig, Coercion::ClosurePointer);
                     }
-                    TyKind::FnPtr(own) if self.ty.a.terms.kind(a) != self.ty.a.terms.kind(b) => {
+                    TyKind::FnPtr(own) if self.becomes_unsafe(a, b) => {
                         let all = self.ty.list(own).to_vec();
                         return self.fits_sig(&all, sig, Coercion::UnsafePointer);
                     }
@@ -158,7 +158,7 @@ impl<W: Door> Solver<'_, W> {
                 }
             }
         }
-        self.ty.try_unify(a, b).then(Adj::default)
+        self.relate(a, b).then(Adj::default)
     }
 
     /// Parameters, then the result.
@@ -172,17 +172,28 @@ impl<W: Door> Solver<'_, W> {
     fn to_pointer(&mut self, a: Ty, ka: TyKind, b: Ty, mutable: bool, to: Ty) -> Option<Adj> {
         match ka {
             TyKind::Ref { mutable: from, to: inner } if from || !mutable => self
-                .ty
-                .try_unify(inner, to)
+                .points_to_subtype(mutable, inner, to)
                 .then_some(Adj { derefs: 1, auto: Some(mutable), raw: true, ..Adj::default() }),
             TyKind::Ptr { mutable: true, to: inner } if !mutable => self
-                .ty
-                .try_unify(inner, to)
+                .points_to_subtype(mutable, inner, to)
                 .then_some(Adj { last: Some(Coercion::ConstPointer), ..Adj::default() }),
-            _ => self.ty.try_unify(a, b).then(Adj::default),
+            _ => self.relate(a, b).then(Adj::default),
         }
     }
 
+    fn becomes_unsafe(&self, a: Ty, b: Ty) -> bool {
+        let is_safe = |ty| matches!(self.ty.a.terms.kind(ty), TermKind::FnPointer(FnHeader { safe: true, .. }, _));
+        is_safe(a) && !is_safe(b)
+    }
+    /// Whether a reference or pointer to the one type is a subtype of one to the other. What may be changed through it
+    /// has to be the very type.
+    fn points_to_subtype(&mut self, mutable: bool, inner: Ty, to: Ty) -> bool {
+        if mutable {
+            self.ty.try_unify(inner, to)
+        } else {
+            self.relate(inner, to)
+        }
+    }
     fn fits_sig(&mut self, all: &[Ty], sig: Tys, last: Coercion) -> Option<Adj> {
         // Lifetimes that the pointer's own `for` binds equal any.
         let erased = vec![self.ty.plain.erased; 64];
@@ -243,6 +254,8 @@ impl<W: Door> Solver<'_, W> {
             .iter()
             .zip(self.ty.list(y))
             .any(|(x, y)| match (self.ty.kind(*x), self.ty.kind(*y)) {
+                // rustc does not guess what an open type may become one of: it is taken for the very type.
+                (TyKind::Var(_), TyKind::Slice(_) | TyKind::Dyn(..)) if self.ty.is_open(*x) => false,
                 (_, TyKind::Slice(_) | TyKind::Dyn(..)) => true,
                 (TyKind::Adt(p, x), TyKind::Adt(q, y)) => p == q && self.unsizes_some(x, y),
                 (TyKind::Ref { to: x, .. }, TyKind::Ref { to: y, .. }) => {
@@ -260,6 +273,17 @@ impl<W: Door> Solver<'_, W> {
             (TyKind::Var(_), TyKind::Dyn(..)) if self.ty.is_open(x) => false,
             // rustc says so also of `dyn T` to itself.
             (TyKind::Dyn(p, _), TyKind::Dyn(q, _)) if p == q => self.ty.try_unify(x, y) || self.fewer_auto(x, y),
+            // A struct whose last field does that. The solver knows it.
+            (TyKind::Adt(p, a), TyKind::Adt(q, b)) if p == q && self.unsizes_some(a, b) => {
+                let args = self.ty.make_list(&[x, y]);
+                let of = self.lang.unsize;
+                let goal = self.goal(of, args);
+                let is = self.may(goal) != Tri::No;
+                if is {
+                    self.s.fresh.push(goal)
+                }
+                is
+            }
             (_, TyKind::Dyn(..)) => {
                 for i in 1..self.ty.a.terms.children(y).len() {
                     let part = self.ty.a.terms.child(y, i);
@@ -314,14 +338,14 @@ impl<W: Door> Solver<'_, W> {
     /// `&T` to `&U` by dereferences.
     fn reborrow(&mut self, a: Ty, ka: TyKind, b: Ty, mutable: bool, to: Ty) -> Option<Adj> {
         let TyKind::Ref { mutable: from, to: mut inner } = ka else {
-            return self.ty.try_unify(a, b).then(Adj::default);
+            return self.relate(a, b).then(Adj::default);
         };
         if mutable && !from {
             return None;
         }
         let mut derefs = 1;
         loop {
-            if self.ty.try_unify(inner, to) {
+            if self.points_to_subtype(mutable, inner, to) {
                 return Some(Adj { derefs, auto: Some(mutable), ..Adj::default() });
             }
             let first = self.s.fresh.len();
@@ -576,7 +600,7 @@ impl<W: Door> Solver<'_, W> {
         match (self.door.func(c.id).container, c.of) {
             (Container::Impl(id), _) => {
                 let of = self.door.inherent_impl(id);
-                let args = match self.ty.a.fit_type(of.self_ty, &of.generics.kinds, own) {
+                let args = match self.ty.a.fit_type(of.self_ty.erased, &of.generics.kinds, own) {
                     Fit::Args(args) => args,
                     Fit::No => return Some(None),
                     Fit::Unify => return None,
