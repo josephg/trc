@@ -355,11 +355,8 @@ pub fn tables(old: &G, new: &mut G) {
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
     same! { impl_links item_links tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
     arena objcode }
-    macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
-    one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
-    asm_statics located }
-    // Until `Code::choose`. No code is made before that.
-    (*new.codes.get_mut(), *new.taken.get_mut(), *new.done.get_mut()) = (*old.codes, *old.taken, *old.done);
+    new.lists = old.lists;
+    // Until `Code::choose`, as are `codes`, `taken` and `done`. No code is made before that.
     (*new.made.get_mut(), *new.calls.get_mut()) = (old.made.shared(), old.calls.shared());
     *new.pbatch.get_mut() = old.pbatch.shared();
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.

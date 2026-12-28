@@ -1,7 +1,7 @@
 //! Tables of the compiler (`VArr`), which never move and pay only for the pages that they touch, and small helpers.
 use crate::{
     keys::Key,
-    memory::{reserve, reserve_sure, Stretch},
+    memory::{reserve, reserve_sure, Lent, Stretch},
     zeroed::Zeroed,
 };
 use std::cell::UnsafeCell;
@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::{Deref, Index};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use std::sync::Arc;
 
 /// Append-only array with a stable address. `push` needs external synchronisation; reads of published elements are
 /// free. The length sits in front of the elements: it changes while other threads read the pointers here, which must
@@ -22,6 +23,8 @@ pub struct VArr<T, K = usize> {
     all: Stretch,
     /// See `shared::TABLES`.
     pub table: u8,
+    /// Its memory, if that goes back one day: with the last of all that see these rows.
+    room: Option<Arc<Lent<u8>>>,
     key: PhantomData<fn(K)>,
 }
 /// Keeps a value that several threads write away from its neighbours.
@@ -85,6 +88,7 @@ impl<T: Zeroed, K> VArr<T, K> {
             n: &crate::memory::all(all.cut(0, std::mem::size_of::<usize>()))[0],
             all,
             table: 0,
+            room: None,
             key: PhantomData,
         }
     }
@@ -94,6 +98,12 @@ impl<T: Zeroed, K> VArr<T, K> {
     }
     pub fn new(cap: usize) -> Self {
         Self::at_front(reserve(cap * std::mem::size_of::<T>() + FRONT), cap)
+    }
+    /// The same for a table that goes with the crate that has it: its memory is that of others then.
+    pub fn lent(cap: usize) -> Self {
+        let room = Lent::new(cap * std::mem::size_of::<T>() + FRONT);
+        let table = Self::at_front(room.stretch(), cap);
+        VArr { room: Some(Arc::new(room)), ..table }
     }
 }
 impl<T: Zeroed, K: Key> VArr<T, K> {
@@ -238,11 +248,19 @@ impl<T, K> VArr<T, K> {
     /// # Safety
     /// No two may write the same rows.
     pub unsafe fn part(&self, n: &'static AtomicUsize, cap: usize, table: u8) -> Self {
-        VArr { ptr: self.ptr, all: self.all, cap, n, table, key: PhantomData }
+        VArr {
+            ptr: self.ptr,
+            all: self.all,
+            cap,
+            n,
+            table,
+            room: self.room.clone(),
+            key: PhantomData,
+        }
     }
     /// The same table, with all that is and will be in it.
     pub fn shared(&self) -> Self {
-        VArr { ..*self }
+        VArr { room: self.room.clone(), ..*self }
     }
     /// Stops the compiler if there is no room for a row `i`: a number of something else, or with a flag still in it,
     /// must not give what lies behind the table. It is the room and not the length that counts, as that lies beside the
