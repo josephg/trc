@@ -44,7 +44,14 @@ enum Bitcode {
 }
 
 pub fn calls(s: &Setting) -> Result<Vec<Call>> {
-    let mut m = Making { s, hashes: HashMap::new(), lto: bitcode(s)?, linked: HashMap::new(), number: HashMap::new(), calls: vec![] };
+    let mut m = Making {
+        s,
+        hashes: HashMap::new(),
+        lto: bitcode(s)?,
+        linked: HashMap::new(),
+        number: HashMap::new(),
+        calls: vec![],
+    };
     for root in &s.graph.roots {
         m.call(*root)?;
     }
@@ -75,7 +82,11 @@ impl Making<'_> {
         }
         let unit = &self.s.graph[id];
         let package = self.s.packages.get(unit.package)?;
-        let mut call = if unit.mode == Mode::Run { self.run(id, &package)? } else { self.compile(id, &package)? };
+        let mut call = if unit.mode == Mode::Run {
+            self.run(id, &package)?
+        } else {
+            self.compile(id, &package)?
+        };
         needs.extend(call.hears.iter().map(|h| h.run()));
         call.needs = needs.into_iter().collect();
         self.calls.push(call);
@@ -128,7 +139,11 @@ impl Making<'_> {
     fn folder_of(&mut self, id: UnitId, package: &Package) -> Result<PathBuf> {
         let hash = self.hash(id)?;
         let unit = &self.s.graph[id];
-        Ok(self.place(unit.side).join("build").join(&package.name).join(format!("{hash:016x}/out")))
+        Ok(self
+            .place(unit.side)
+            .join("build")
+            .join(&package.name)
+            .join(format!("{hash:016x}/out")))
     }
     /// The end of the names of the files of a unit. A program and a library for C have just their names.
     fn extra(&mut self, id: UnitId, package: &Package) -> Result<String> {
@@ -210,7 +225,11 @@ impl Making<'_> {
         if unit.side == Side::Target && s.is_cross {
             // The same place for the host, as cargo has it.
             let hash = self.hash(id)?;
-            let there = self.place(Side::Host).join("build").join(&package.name).join(format!("{hash:016x}/out"));
+            let there = self
+                .place(Side::Host)
+                .join("build")
+                .join(&package.name)
+                .join(format!("{hash:016x}/out"));
             w.extend(["-L".into(), format!("dependency={}", there.display())]);
         }
         self.externs(&mut w, id, is_rlib)?;
@@ -256,7 +275,11 @@ impl Making<'_> {
         })
     }
     fn is_primary(&self, id: UnitId) -> bool {
-        self.s.graph.roots.iter().any(|r| self.s.graph[*r].package == self.s.graph[id].package)
+        self.s
+            .graph
+            .roots
+            .iter()
+            .any(|r| self.s.graph[*r].package == self.s.graph[id].package)
     }
     fn of_profile(&self, w: &mut Vec<String>, id: UnitId, p: &Profile) {
         if p.opt_level != "0" {
@@ -286,7 +309,8 @@ impl Making<'_> {
             }
         }
     }
-    /// The folders of the crates that those below a unit need: the compiler finds them there. What a macro needs is in it.
+    /// The folders of the crates that those below a unit need: the compiler finds them there. What a macro needs is in
+    /// it.
     fn indirect(&mut self, id: UnitId) -> Result<BTreeSet<PathBuf>> {
         let s = self.s;
         let near = |id: UnitId| s.graph.needs(id).iter().map(|n| n.unit);
@@ -329,10 +353,15 @@ impl Making<'_> {
             if !library.is_linkable() || theirs.mode == Mode::Run {
                 continue;
             }
-            let start = self.folder_of(n.unit, &package)?.join(format!("lib{}{}", library.crate_name(), self.extra(n.unit, &package)?));
+            let start = self.folder_of(n.unit, &package)?.join(format!(
+                "lib{}{}",
+                library.crate_name(),
+                self.extra(n.unit, &package)?
+            ));
             let start = start.to_string_lossy();
             let theirs_is_rlib = library.types.iter().all(|t| t.is_rlib());
-            let of_metadata = theirs.mode == Mode::Check || is_rlib && s.graph[id].mode == Mode::Build && theirs_is_rlib;
+            let of_metadata =
+                theirs.mode == Mode::Check || is_rlib && s.graph[id].mode == Mode::Build && theirs_is_rlib;
             let mut add = |ending: &str| w.extend(["--extern".into(), format!("{}={start}{ending}", n.name)]);
             if of_metadata {
                 add(".rmeta");
@@ -417,14 +446,27 @@ impl Making<'_> {
         // Where a script may find libraries that others have made.
         let own = self.place(unit.side);
         let mut l = vec![text(&own), text(&s.host.libraries)];
-        let name = if s.host.triple.contains("-apple-") { "DYLD_FALLBACK_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" };
+        let name = if s.host.triple.contains("-apple-") {
+            "DYLD_FALLBACK_LIBRARY_PATH"
+        } else {
+            "LD_LIBRARY_PATH"
+        };
         l.extend(std::env::var(name).ok());
         v.push((name.into(), l.join(":")));
 
         let mut hears = vec![];
-        for n in s.graph.needs(id).iter().map(|n| n.unit).filter(|n| s.graph[*n].mode == Mode::Run) {
+        for n in s
+            .graph
+            .needs(id)
+            .iter()
+            .map(|n| n.unit)
+            .filter(|n| s.graph[*n].mode == Mode::Run)
+        {
             let theirs = s.packages.get(s.graph[n].package)?;
-            let links = theirs.links.clone().ok_or_else(|| Error::Said(format!("{} has no `links`", theirs.title())))?;
+            let links = theirs
+                .links
+                .clone()
+                .ok_or_else(|| Error::Said(format!("{} has no `links`", theirs.title())))?;
             hears.push(Hears::Metadata { run: self.number[&n], links });
         }
         Ok(Call {
@@ -516,7 +558,11 @@ impl Making<'_> {
 }
 /// The ending of a shared library, which a macro is.
 fn shared_ending(host: &Target) -> &'static str {
-    if host.triple.contains("-apple-") { ".dylib" } else { ".so" }
+    if host.triple.contains("-apple-") {
+        ".dylib"
+    } else {
+        ".so"
+    }
 }
 /// Overflow is checked if assertions are, unless something else is said.
 fn checks(w: &mut Vec<String>, p: &Profile) {
@@ -551,7 +597,11 @@ fn needs_object(types: &[CrateType]) -> bool {
     types.iter().any(|t| !t.is_rlib())
 }
 fn with_object(types: &[CrateType]) -> Bitcode {
-    if types.iter().all(|t| *t == CrateType::Dylib) { Bitcode::No } else { Bitcode::Both }
+    if types.iter().all(|t| *t == CrateType::Dylib) {
+        Bitcode::No
+    } else {
+        Bitcode::Both
+    }
 }
 fn bitcode_of(s: &Setting, id: UnitId, above: Bitcode, found: &mut HashMap<UnitId, Bitcode>) -> Result<()> {
     let unit = &s.graph[id];

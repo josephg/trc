@@ -63,7 +63,10 @@ impl CrateType {
     }
     fn parse(text: &str) -> Result<CrateType> {
         use CrateType::*;
-        match [Lib, Rlib, Dylib, Cdylib, Staticlib, ProcMacro, Bin].into_iter().find(|t| t.name() == text) {
+        match [Lib, Rlib, Dylib, Cdylib, Staticlib, ProcMacro, Bin]
+            .into_iter()
+            .find(|t| t.name() == text)
+        {
             Some(t) => Ok(t),
             None => fail!("crate type `{text}` is not supported"),
         }
@@ -149,7 +152,11 @@ pub enum FeatureValue {
     /// `dep:x`
     Dependency(Rc<str>),
     /// `x/feature`, or `x?/feature`, which is weak: it does not turn `x` on.
-    Of { dependency: Rc<str>, feature: Rc<str>, is_weak: bool },
+    Of {
+        dependency: Rc<str>,
+        feature: Rc<str>,
+        is_weak: bool,
+    },
 }
 impl FeatureValue {
     pub fn parse(text: &str) -> FeatureValue {
@@ -277,7 +284,8 @@ impl Reader {
         }
         Ok(None)
     }
-    /// The package of the manifest at `path`, or `None` if that has only a workspace. `source`: of what is not a folder.
+    /// The package of the manifest at `path`, or `None` if that has only a workspace. `source`: of what is not a
+    /// folder.
     pub fn package(&mut self, path: &Path, source: Option<Source>) -> Result<Option<Package>> {
         let document = match &source {
             // Of these there are hundreds, and nobody asks for one again.
@@ -335,7 +343,9 @@ impl<'a> Manifest<'a> {
                 fail!("{}: `package.{key}` is not supported", path.display());
             }
         }
-        let Some(name) = package.text("name")? else { fail!("{}: `package.name` is missing", path.display()) };
+        let Some(name) = package.text("name")? else {
+            fail!("{}: `package.name` is missing", path.display())
+        };
         let version = match self.field(&package, "version")? {
             None => Version::new(0, 0, 0),
             Some(Value::Text(v)) => match v.trim().parse() {
@@ -466,7 +476,10 @@ impl<'a> Manifest<'a> {
                 let Some(table) = place.table(key)? else { continue };
                 for (name, item) in table.map {
                     let d = self.dependency(&table, name, item, kind, edition);
-                    l.push(Dependency { condition: condition.clone(), ..d.map_err(|e| e.of(format!("`{key}.{name}`")))? });
+                    l.push(Dependency {
+                        condition: condition.clone(),
+                        ..d.map_err(|e| e.of(format!("`{key}.{name}`")))?
+                    });
                 }
             }
         }
@@ -572,7 +585,8 @@ impl<'a> Manifest<'a> {
             })
             .collect();
         for d in dependencies.iter().filter(|d| d.is_optional && !said.contains(&d.name)) {
-            all.entry(d.name.clone()).or_insert_with(|| vec![FeatureValue::Dependency(d.name.clone())]);
+            all.entry(d.name.clone())
+                .or_insert_with(|| vec![FeatureValue::Dependency(d.name.clone())]);
         }
         Ok(all)
     }
@@ -580,7 +594,9 @@ impl<'a> Manifest<'a> {
     // ---- lints ----
 
     fn lints(&self) -> Result<Vec<String>> {
-        let Some(mut lints) = self.root.table("lints")? else { return Ok(vec![]) };
+        let Some(mut lints) = self.root.table("lints")? else {
+            return Ok(vec![]);
+        };
         if lints.truth("workspace").ok().flatten() == Some(true) {
             lints = self.inherited("lints")?;
         }
@@ -601,7 +617,11 @@ impl<'a> Manifest<'a> {
                 if !["forbid", "deny", "warn", "allow"].contains(&level) {
                     fail!("{}: `{level}` is no level for a lint", table.place(item));
                 }
-                let tool = if tool == "rust" { String::new() } else { format!("{tool}::") };
+                let tool = if tool == "rust" {
+                    String::new()
+                } else {
+                    format!("{tool}::")
+                };
                 l.push((priority, std::cmp::Reverse(name), format!("--{level}={tool}{name}")));
             }
         }
@@ -689,11 +709,16 @@ impl<'a> Manifest<'a> {
     }
     /// The files directly in `folder`, and `x/main.rs`: names and paths.
     fn found_in(&self, folder: &str) -> Vec<(String, String)> {
-        let Ok(entries) = std::fs::read_dir(self.folder.join(folder)) else { return vec![] };
+        let Ok(entries) = std::fs::read_dir(self.folder.join(folder)) else {
+            return vec![];
+        };
         let one = |e: std::fs::DirEntry| {
             let name = e.file_name().into_string().ok().filter(|n| !n.starts_with('.'))?;
             if e.file_type().is_ok_and(|t| t.is_dir()) {
-                e.path().join("main.rs").exists().then(|| (name.clone(), format!("{folder}/{name}/main.rs")))
+                e.path()
+                    .join("main.rs")
+                    .exists()
+                    .then(|| (name.clone(), format!("{folder}/{name}/main.rs")))
             } else {
                 let stem = name.strip_suffix(".rs")?.to_string();
                 Some((stem, format!("{folder}/{name}")))
@@ -717,7 +742,9 @@ impl<'a> Manifest<'a> {
         let tables = self.root.tables(key)?;
         let mut l = vec![];
         for t in &tables {
-            let Some(name) = t.text("name")? else { fail!("a `[[{key}]]` has no name") };
+            let Some(name) = t.text("name")? else {
+                fail!("a `[[{key}]]` has no name")
+            };
             let path = match t.text("path")? {
                 Some(p) => p.to_string(),
                 None => match found.iter().filter(|f| f.0 == name).collect::<Vec<_>>()[..] {

@@ -123,7 +123,8 @@ impl Maker<'_> {
     /// `roots`: packages and places of targets.
     pub fn graph(&self, roots: &[(PackageId, usize)], mode: Mode) -> Result<Graph> {
         let mut m = Making { maker: self, graph: Graph::default(), ids: HashMap::new(), done: HashSet::new() };
-        // All of these before what they need: the first that asks for a unit says whether its debug information was asked for.
+        // All of these before what they need: the first that asks for a unit says whether its debug information was
+        // asked for.
         let mut l = vec![];
         for (package, target) in roots {
             let p = self.packages.get(*package)?;
@@ -154,7 +155,14 @@ impl Maker<'_> {
     /// Units that turn out the same are made once: those for the host and for the target, if that is the same machine.
     fn shared(&self, old: Graph) -> Result<Graph> {
         let known: HashSet<Unit> = old.units.iter().cloned().collect();
-        let mut s = Sharing { maker: self, old: &old, known, new: Graph::default(), ids: HashMap::new(), done: HashMap::new() };
+        let mut s = Sharing {
+            maker: self,
+            old: &old,
+            known,
+            new: Graph::default(),
+            ids: HashMap::new(),
+            done: HashMap::new(),
+        };
         let roots: Vec<UnitId> = old.roots.iter().map(|r| s.unit(*r, false)).collect();
         s.new.roots = roots;
         s.new.roots.dedup();
@@ -175,7 +183,10 @@ impl Sharing<'_> {
         if let Some(found) = self.done.get(&id) {
             return *found;
         }
-        let needs: Vec<Need> = self.old.needs(id).iter()
+        let needs: Vec<Need> = self
+            .old
+            .needs(id)
+            .iter()
             .map(|n| Need { unit: self.unit(n.unit, n.whom.for_build), ..n.clone() })
             .collect();
         let mut unit = self.old[id].clone();
@@ -210,10 +221,24 @@ impl Sharing<'_> {
     }
 }
 impl Making<'_> {
-    fn unit(&mut self, id: PackageId, p: &Package, target: usize, whom: Whom, side: Side, mode: Mode) -> Result<UnitId> {
+    fn unit(
+        &mut self,
+        id: PackageId,
+        p: &Package,
+        target: usize,
+        whom: Whom,
+        side: Side,
+        mode: Mode,
+    ) -> Result<UnitId> {
         let m = self.maker;
-        let triple = if side == Side::Host { &m.host.triple } else { &m.target.triple };
-        let (profile, unasked) = m.profiles.of(p, m.packages.is_member(id), whom.for_build, whom.may_abort, triple)?;
+        let triple = if side == Side::Host {
+            &m.host.triple
+        } else {
+            &m.target.triple
+        };
+        let (profile, unasked) = m
+            .profiles
+            .of(p, m.packages.is_member(id), whom.for_build, whom.may_abort, triple)?;
         self.with(id, target, whom, side, mode, (profile, unasked))
     }
     fn with(
@@ -264,10 +289,16 @@ impl Making<'_> {
                 .collect();
             let Some(first) = deps.first() else { continue };
             let theirs = self.maker.packages.get(edge.to)?;
-            let Some(i) = theirs.targets.iter().position(|t| t.kind == TargetKind::Lib) else { continue };
+            let Some(i) = theirs.targets.iter().position(|t| t.kind == TargetKind::Lib) else {
+                continue;
+            };
             let library = &theirs.targets[i];
             let name = |d: &&crate::manifest::Dependency| {
-                if d.is_renamed { d.name.replace('-', "_") } else { library.crate_name() }
+                if d.is_renamed {
+                    d.name.replace('-', "_")
+                } else {
+                    library.crate_name()
+                }
             };
             if deps.iter().any(|d| name(d) != name(first)) {
                 fail!("{} depends on {} by different names", package.title(), theirs.title());
@@ -323,12 +354,20 @@ impl Making<'_> {
             may_abort: whom.may_abort && !is_for_host,
         };
         let side = if is_for_host { Side::Host } else { unit.side };
-        let mode = if unit.mode == Mode::Check && !is_for_host { Mode::Check } else { Mode::Build };
+        let mode = if unit.mode == Mode::Check && !is_for_host {
+            Mode::Check
+        } else {
+            Mode::Build
+        };
         let id = self.unit(package, theirs, i, whom, side, mode)?;
         Ok(Need { unit: id, whom, name, is_dev })
     }
     fn counts(&self, unit: &Unit, target: &Target, whom: Whom, d: &crate::manifest::Dependency) -> bool {
-        let runs_on = if unit.side == Side::Host { self.maker.host } else { self.maker.target };
+        let runs_on = if unit.side == Side::Host {
+            self.maker.host
+        } else {
+            self.maker.target
+        };
         (target.kind == TargetKind::Script) == (d.kind == DependencyKind::Build)
             && (d.kind != DependencyKind::Dev || target.kind == TargetKind::Example)
             && d.condition.as_ref().is_none_or(|c| c.holds(runs_on))
@@ -338,12 +377,23 @@ impl Making<'_> {
     fn connect_scripts(&mut self) -> Result<()> {
         let mut more = vec![];
         for (i, needs) in self.graph.needs.iter().enumerate() {
-            let Some(run) = self.graph.script(UnitId(i)) else { continue };
-            for n in needs.iter().filter(|n| !n.is_dev && self.graph[n.unit].package != self.graph.units[i].package) {
+            let Some(run) = self.graph.script(UnitId(i)) else {
+                continue;
+            };
+            for n in needs
+                .iter()
+                .filter(|n| !n.is_dev && self.graph[n.unit].package != self.graph.units[i].package)
+            {
                 let unit = &self.graph[n.unit];
                 let package = self.maker.packages.get(unit.package)?;
                 if package.links.is_some() && package.targets[unit.target].is_linkable() {
-                    more.extend(self.graph.needs(n.unit).iter().find(|m| self.graph[m.unit].mode == Mode::Run).map(|m| (run, m.clone())));
+                    more.extend(
+                        self.graph
+                            .needs(n.unit)
+                            .iter()
+                            .find(|m| self.graph[m.unit].mode == Mode::Run)
+                            .map(|m| (run, m.clone())),
+                    );
                 }
             }
         }

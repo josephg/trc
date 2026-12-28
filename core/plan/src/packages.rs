@@ -63,12 +63,16 @@ impl Packages {
             l.iter().copied().find(|id| fits(&entries[id.0 as usize].locked))
         };
         let (mut folders, mut members) = (HashMap::new(), vec![]);
-        let mut todo: VecDeque<(Rc<Package>, bool)> =
-            std::mem::take(&mut workspace.members).into_iter().map(|p| (Rc::new(p), true)).collect();
+        let mut todo: VecDeque<(Rc<Package>, bool)> = std::mem::take(&mut workspace.members)
+            .into_iter()
+            .map(|p| (Rc::new(p), true))
+            .collect();
         let mut seen: HashSet<PathBuf> = todo.iter().map(|t| t.0.root.clone()).collect();
         for folder in &workspace.patches {
             // A patch that nobody uses is not in the lock file.
-            let Some(package) = reader.package(&folder.join("Cargo.toml"), None)? else { continue };
+            let Some(package) = reader.package(&folder.join("Cargo.toml"), None)? else {
+                continue;
+            };
             if place(&entries, &package).is_some() && seen.insert(folder.clone()) {
                 todo.push_back((Rc::new(package), false));
             }
@@ -140,7 +144,9 @@ impl Packages {
             None => return old_lock(format!("the lock file has {} v{}, which is in no folder", l.name, l.version)),
         };
         let read = self.reader.borrow_mut().package(&path, Some(source))?;
-        let Some(package) = read else { fail!("`{}` has no package", path.display()) };
+        let Some(package) = read else {
+            fail!("`{}` has no package", path.display())
+        };
         Ok(entry.package.get_or_init(|| Rc::new(package)).clone())
     }
     fn missing<T>(&self, l: &Locked) -> Result<T> {
@@ -150,7 +156,12 @@ impl Packages {
     fn in_registry(&self, l: &Locked) -> Result<PathBuf> {
         let name = format!("{}-{}", l.name, l.version);
         // The mark says that it was unpacked to its end.
-        match self.registry.iter().map(|r| r.join(&name)).find(|p| p.join(".cargo-ok").exists()) {
+        match self
+            .registry
+            .iter()
+            .map(|r| r.join(&name))
+            .find(|p| p.join(".cargo-ok").exists())
+        {
             Some(p) => Ok(p.join("Cargo.toml")),
             None => self.missing(l),
         }
@@ -161,15 +172,23 @@ impl Packages {
         let url = url.split('?').next().unwrap_or(url).trim_end_matches('/');
         let name = url.trim_end_matches(".git").rsplit('/').next().unwrap_or("").to_lowercase();
         let folders = |p: &Path| -> Vec<PathBuf> {
-            std::fs::read_dir(p).map(|l| l.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+            std::fs::read_dir(p)
+                .map(|l| l.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default()
         };
         let called = |p: &Path| p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         let own = |p: &PathBuf| called(p).rsplit_once('-').is_some_and(|x| x.0.to_lowercase() == name);
-        let checkout = folders(&self.checkouts).into_iter().filter(own).flat_map(|p| folders(&p)).find(|p| {
-            let short = called(p);
-            short.len() >= 7 && commit.starts_with(&short) && p.join(".cargo-ok").exists()
-        });
-        let Some(checkout) = checkout else { return self.missing(l) };
+        let checkout = folders(&self.checkouts)
+            .into_iter()
+            .filter(own)
+            .flat_map(|p| folders(&p))
+            .find(|p| {
+                let short = called(p);
+                short.len() >= 7 && commit.starts_with(&short) && p.join(".cargo-ok").exists()
+            });
+        let Some(checkout) = checkout else {
+            return self.missing(l);
+        };
         let mut inside = self.inside.borrow_mut();
         let there = inside.entry(checkout.clone()).or_insert_with(|| {
             let mut found = HashMap::new();
@@ -204,15 +223,28 @@ impl Packages {
         for named in &entry.locked.dependencies {
             match self.meant(named) {
                 Some(to) => near.push(to),
-                None => return old_lock(format!("the lock file does not have {}, which {} needs", named.name, package.name)),
+                None => {
+                    return old_lock(format!(
+                        "the lock file does not have {}, which {} needs",
+                        named.name, package.name
+                    ))
+                }
             }
         }
         let mut l: Vec<Edge> = vec![];
-        for (i, d) in package.dependencies.iter().enumerate().filter(|x| counts(x.1.kind, entry.is_member)) {
+        for (i, d) in package
+            .dependencies
+            .iter()
+            .enumerate()
+            .filter(|x| counts(x.1.kind, entry.is_member))
+        {
             let Some(to) = self.chosen(d, &near) else {
                 // For members everything is locked, also what is not turned on.
                 if entry.is_member || !d.is_optional && package.is_local() {
-                    return old_lock(format!("the lock file does not have what {} wants of {}", package.name, d.package));
+                    return old_lock(format!(
+                        "the lock file does not have what {} wants of {}",
+                        package.name, d.package
+                    ));
                 }
                 continue;
             };
@@ -250,7 +282,10 @@ impl Packages {
             (Wants::Git, Some(s)) => s.starts_with("git+"),
             _ => false,
         };
-        near.iter().filter(fits).max_by_key(|id| (is_plain(id), &locked(id).version)).copied()
+        near.iter()
+            .filter(fits)
+            .max_by_key(|id| (is_plain(id), &locked(id).version))
+            .copied()
     }
 }
 
@@ -264,7 +299,10 @@ fn manifests_in(folder: &Path, found: &mut HashMap<String, Vec<PathBuf>>) {
             if let Some(n) = name {
                 found.entry(n).or_default().push(e.path());
             }
-        } else if e.file_type().is_ok_and(|t| t.is_dir()) && name != "target" && !name.to_string_lossy().starts_with('.') {
+        } else if e.file_type().is_ok_and(|t| t.is_dir())
+            && name != "target"
+            && !name.to_string_lossy().starts_with('.')
+        {
             manifests_in(&e.path(), found);
         }
     }
@@ -276,5 +314,12 @@ fn name_in(text: &str) -> Option<String> {
     lines
         .take_while(|l| !l.starts_with('['))
         .find_map(|l| l.strip_prefix("name")?.trim_start().strip_prefix('='))
-        .map(|v| v.trim().trim_start_matches(['"', '\'']).split(['"', '\'']).next().unwrap_or("").to_string())
+        .map(|v| {
+            v.trim()
+                .trim_start_matches(['"', '\''])
+                .split(['"', '\''])
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
 }

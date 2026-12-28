@@ -60,8 +60,15 @@ pub fn solve(
     with_dev: bool,
 ) -> Result<Features> {
     let found = Features { is_joined: resolver == Resolver::Joined, ..Default::default() };
-    let mut s =
-        Solver { packages, host, target, with_dev, found, done: Default::default(), weak: Default::default() };
+    let mut s = Solver {
+        packages,
+        host,
+        target,
+        with_dev,
+        found,
+        done: Default::default(),
+        weak: Default::default(),
+    };
     for (id, wish) in members {
         let package = packages.get(*id)?;
         let mut values = wish.features.clone();
@@ -114,11 +121,19 @@ impl Solver<'_> {
         match v {
             FeatureValue::Feature(f) => self.feature(id, whom, f),
             FeatureValue::Dependency(d) => self.dependency(id, whom, d),
-            FeatureValue::Of { dependency, feature, is_weak } => self.of_dependency(id, whom, dependency, feature, *is_weak),
+            FeatureValue::Of { dependency, feature, is_weak } => {
+                self.of_dependency(id, whom, dependency, feature, *is_weak)
+            }
         }
     }
     fn feature(&mut self, id: PackageId, whom: For, name: &Rc<str>) -> Result<()> {
-        if !self.found.features.entry(self.found.key(id, whom)).or_default().insert(name.clone()) {
+        if !self
+            .found
+            .features
+            .entry(self.found.key(id, whom))
+            .or_default()
+            .insert(name.clone())
+        {
             return Ok(());
         }
         let package = self.packages.get(id)?;
@@ -129,7 +144,11 @@ impl Solver<'_> {
     }
     /// Turns the optional dependency `name` on.
     fn dependency(&mut self, id: PackageId, whom: For, name: &Rc<str>) -> Result<()> {
-        self.found.dependencies.entry(self.found.key(id, whom)).or_default().insert(name.clone());
+        self.found
+            .dependencies
+            .entry(self.found.key(id, whom))
+            .or_default()
+            .insert(name.clone());
         let waiting = self.weak.remove(&(id, whom, name.clone())).unwrap_or_default();
         let package = self.packages.get(id)?;
         for (to, i, whom) in self.dependencies(&package, id, whom)? {
@@ -145,7 +164,14 @@ impl Solver<'_> {
         }
         Ok(())
     }
-    fn of_dependency(&mut self, id: PackageId, whom: For, name: &Rc<str>, feature: &Rc<str>, is_weak: bool) -> Result<()> {
+    fn of_dependency(
+        &mut self,
+        id: PackageId,
+        whom: For,
+        name: &Rc<str>,
+        feature: &Rc<str>,
+        is_weak: bool,
+    ) -> Result<()> {
         let package = self.packages.get(id)?;
         for (to, i, their) in self.dependencies(&package, id, whom)? {
             let d = &package.dependencies[i];
@@ -178,7 +204,11 @@ impl Solver<'_> {
                     continue;
                 }
                 let is_build = d.kind == DependencyKind::Build;
-                let runs_on = if is_build || whom == For::Build { self.host } else { self.target };
+                let runs_on = if is_build || whom == For::Build {
+                    self.host
+                } else {
+                    self.target
+                };
                 if d.condition.as_ref().is_some_and(|c| !c.holds(runs_on)) {
                     continue;
                 }

@@ -31,9 +31,21 @@ pub struct Told {
 }
 /// Keys that have a meaning also behind one colon; what else is there is metadata.
 const KEYS: [&str; 16] = [
-    "rustc-flags", "rustc-link-lib", "rustc-link-search", "rustc-link-arg-cdylib", "rustc-cdylib-link-arg",
-    "rustc-link-arg-bins", "rustc-link-arg-bin", "rustc-link-arg-tests", "rustc-link-arg-benches",
-    "rustc-link-arg-examples", "rustc-link-arg", "rustc-cfg", "rustc-check-cfg", "rustc-env", "warning",
+    "rustc-flags",
+    "rustc-link-lib",
+    "rustc-link-search",
+    "rustc-link-arg-cdylib",
+    "rustc-cdylib-link-arg",
+    "rustc-link-arg-bins",
+    "rustc-link-arg-bin",
+    "rustc-link-arg-tests",
+    "rustc-link-arg-benches",
+    "rustc-link-arg-examples",
+    "rustc-link-arg",
+    "rustc-cfg",
+    "rustc-check-cfg",
+    "rustc-env",
+    "warning",
     "rerun-if-changed",
 ];
 
@@ -70,7 +82,11 @@ impl Told {
                 let mut words = value.split_whitespace();
                 while let Some(word) = words.next() {
                     let (flag, rest) = word.split_at(2.min(word.len()));
-                    let rest = if rest.is_empty() { words.next().unwrap_or("") } else { rest };
+                    let rest = if rest.is_empty() {
+                        words.next().unwrap_or("")
+                    } else {
+                        rest
+                    };
                     match flag {
                         "-l" => self.libraries.push(rest.into()),
                         "-L" => self.path(rest, out),
@@ -120,7 +136,12 @@ impl Told {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hears {
     /// All, from the script of its own package. `libraries`: also `-l`.
-    Own { run: usize, libraries: bool, kind: TargetKind, name: String },
+    Own {
+        run: usize,
+        libraries: bool,
+        kind: TargetKind,
+        name: String,
+    },
     /// Where libraries are, from the script of a package below.
     Paths { run: usize },
     /// A script: the metadata of a package with this `links`.

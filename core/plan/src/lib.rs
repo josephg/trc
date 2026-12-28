@@ -1,8 +1,8 @@
 //! Which calls of the compiler a project needs, from its `Cargo.toml` and `Cargo.lock`, without starting cargo.
-//!
-//! Cargo is the judge: the calls are those that it makes. The modules follow the way of a plan: `options` (the command),
-//! `config`, `manifest` and `workspace` (what the user has written), `lock` and `packages` (what cargo has chosen),
-//! `features`, `profile`, `units` (what is to be done), `calls` (how), and `script` (what only build scripts know).
+//!  Cargo is the judge: the calls are those that it makes. The modules follow the way of a plan: `options` (the
+//! command), `config`, `manifest` and `workspace` (what the user has written), `lock` and `packages` (what cargo has
+//! chosen), `features`, `profile`, `units` (what is to be done), `calls` (how), and `script` (what only build scripts
+//! know).
 //!
 //! What is not supported is an error that names it. `designs/build/DESIGN.md` says what that is, and why.
 mod calls;
@@ -21,15 +21,15 @@ mod units;
 mod workspace;
 
 pub use config::Environment;
-pub use error::{Error, Result, Wanted};
-pub use manifest::TargetKind;
-pub use options::{Command, Options};
-pub use platform::{Cfg, Compiler};
 use error::fail;
+pub use error::{Error, Result, Wanted};
 use features::Wish;
+pub use manifest::TargetKind;
 use manifest::{FeatureValue, Package, Target};
 use options::Names;
+pub use options::{Command, Options};
 use packages::{PackageId, Packages};
+pub use platform::{Cfg, Compiler};
 use script::Hears;
 use std::path::{Path, PathBuf};
 use units::{Maker, Mode};
@@ -107,7 +107,11 @@ pub fn manifest(options: &Options, folder: &Path) -> Result<PathBuf> {
     match &options.manifest {
         Some(p) => {
             let p = manifest::normal(&folder.join(p));
-            if p.is_file() { Ok(p) } else { fail!("manifest path `{}` does not exist", p.display()) }
+            if p.is_file() {
+                Ok(p)
+            } else {
+                fail!("manifest path `{}` does not exist", p.display())
+            }
         }
         None => workspace::nearest_manifest(folder),
     }
@@ -137,7 +141,11 @@ pub fn plan(options: &Options, around: &Around) -> Result<Plan> {
         // Flags may depend on what the target is, and the other way round.
         let (cfg, libraries) = around.compiler.target(triple, &[])?;
         let flags = if with_flags { config.flags(&name, &cfg)? } else { vec![] };
-        let (cfg, libraries) = if flags.is_empty() { (cfg, libraries) } else { around.compiler.target(triple, &flags)? };
+        let (cfg, libraries) = if flags.is_empty() {
+            (cfg, libraries)
+        } else {
+            around.compiler.target(triple, &flags)?
+        };
         let (linker, runner) = (config.linker(&name, &cfg)?, config.runner(&name, &cfg)?);
         Ok(platform::Target { triple: name, cfg, libraries, flags, linker, runner })
     };
@@ -151,7 +159,11 @@ pub fn plan(options: &Options, around: &Around) -> Result<Plan> {
     let with_dev = options.only.as_ref().is_some_and(|o| o.examples != Names::None);
     let wishes = wishes(options, &workspace, &packages, &chosen)?;
     let features = features::solve(&packages, &wishes, workspace.resolver, (&host, &target), with_dev)?;
-    let mode = if options.command == Command::Check { Mode::Check } else { Mode::Build };
+    let mode = if options.command == Command::Check {
+        Mode::Check
+    } else {
+        Mode::Build
+    };
     let mut roots = vec![];
     for id in &chosen {
         for i in targets(options, &packages, &features, *id)? {
@@ -159,8 +171,14 @@ pub fn plan(options: &Options, around: &Around) -> Result<Plan> {
         }
     }
     let mut warnings = missing(options, &packages, &chosen, &roots)?;
-    let maker =
-        Maker { packages: &packages, features: &features, profiles: &profiles, host: &host, target: &target, is_cross: triple.is_some() };
+    let maker = Maker {
+        packages: &packages,
+        features: &features,
+        profiles: &profiles,
+        host: &host,
+        target: &target,
+        is_cross: triple.is_some(),
+    };
     let graph = maker.graph(&roots, mode)?;
     is_new_enough(&packages, &graph, &around.compiler)?;
 
@@ -256,11 +274,18 @@ fn wishes(
     let mut found = vec![false; asked.len()];
     let mut l = vec![];
     // Before the second resolver the features were those of the package in this folder, which counted always.
-    let current = packages.members.iter().position(|m| packages.get(*m).is_ok_and(|p| p.manifest == workspace.current));
+    let current = packages
+        .members
+        .iter()
+        .position(|m| packages.get(*m).is_ok_and(|p| p.manifest == workspace.current));
     let is_old = workspace.resolver == workspace::Resolver::Joined && !workspace.is_virtual;
     for (i, id) in packages.members.iter().enumerate() {
         if is_old && current == Some(i) {
-            let wish = Wish { features: asked.clone(), all: options.all_features, no_default: options.no_default_features };
+            let wish = Wish {
+                features: asked.clone(),
+                all: options.all_features,
+                no_default: options.no_default_features,
+            };
             found.fill(true);
             l.push((*id, wish));
             continue;
@@ -278,7 +303,9 @@ fn wishes(
         for (f, found) in asked.iter().zip(&mut found) {
             let own = match f {
                 FeatureValue::Feature(n) if has(n) => f.clone(),
-                FeatureValue::Of { dependency, .. } if p.dependencies.iter().any(|d| d.name == *dependency) => f.clone(),
+                FeatureValue::Of { dependency, .. } if p.dependencies.iter().any(|d| d.name == *dependency) => {
+                    f.clone()
+                }
                 FeatureValue::Of { dependency, feature, .. } if **dependency == *p.name && has(feature) => {
                     FeatureValue::Feature(feature.clone())
                 }
@@ -298,13 +325,18 @@ fn wishes(
 /// The targets of a member that the command is about, by their places.
 fn targets(options: &Options, packages: &Packages, features: &features::Features, id: PackageId) -> Result<Vec<usize>> {
     let p = packages.get(id)?;
-    let own: Vec<_> = [features::For::Program, features::For::Build].into_iter().flat_map(|w| features.of(id, w)).collect();
+    let own: Vec<_> = [features::For::Program, features::For::Build]
+        .into_iter()
+        .flat_map(|w| features.of(id, w))
+        .collect();
     let mut l = vec![];
     for (i, t) in p.targets.iter().enumerate() {
         let (is_wanted, by_name) = match (&options.only, t.kind) {
             (_, TargetKind::Script) => (false, false),
             (None, TargetKind::Lib) => (options.command != Command::Run, false),
-            (None, TargetKind::Bin) => (options.command != Command::Run || is_the_one(&p, t), options.command == Command::Run),
+            (None, TargetKind::Bin) => {
+                (options.command != Command::Run || is_the_one(&p, t), options.command == Command::Run)
+            }
             (None, TargetKind::Example) => (false, false),
             (Some(o), TargetKind::Lib) => (o.library, false),
             (Some(o), TargetKind::Bin) => of_names(&o.programs, &t.name),
@@ -313,12 +345,21 @@ fn targets(options: &Options, packages: &Packages, features: &features::Features
         if !is_wanted {
             continue;
         }
-        let missing: Vec<_> = t.required_features.iter().filter(|f| !has_feature(packages, features, id, &own, f)).collect();
+        let missing: Vec<_> = t
+            .required_features
+            .iter()
+            .filter(|f| !has_feature(packages, features, id, &own, f))
+            .collect();
         match (missing.is_empty(), by_name) {
             (true, _) => l.push(i),
             (false, false) => {}
-            (false, true) => fail!("`{}` of {} needs the features {}: `--features=\"{}\"`",
-                t.name, p.title(), t.required_features.join(", "), t.required_features.join(" ")),
+            (false, true) => fail!(
+                "`{}` of {} needs the features {}: `--features=\"{}\"`",
+                t.name,
+                p.title(),
+                t.required_features.join(", "),
+                t.required_features.join(" ")
+            ),
         }
     }
     Ok(l)
@@ -335,10 +376,18 @@ fn is_the_one(p: &Package, t: &Target) -> bool {
     p.default_run.as_ref().is_none_or(|n| *n == t.name)
 }
 /// `x`, or `dependency/x`.
-fn has_feature(packages: &Packages, features: &features::Features, id: PackageId, own: &[std::rc::Rc<str>], f: &str) -> bool {
+fn has_feature(
+    packages: &Packages,
+    features: &features::Features,
+    id: PackageId,
+    own: &[std::rc::Rc<str>],
+    f: &str,
+) -> bool {
     match FeatureValue::parse(f) {
         FeatureValue::Of { dependency, feature, .. } => {
-            let (Ok(p), Ok(edges)) = (packages.get(id), packages.edges(id)) else { return false };
+            let (Ok(p), Ok(edges)) = (packages.get(id), packages.edges(id)) else {
+                return false;
+            };
             edges.iter().any(|e| {
                 e.dependencies.iter().any(|i| p.dependencies[*i].name == dependency)
                     && features.of(e.to, features::For::Program).contains(&feature)
@@ -348,7 +397,12 @@ fn has_feature(packages: &Packages, features: &features::Features, id: PackageId
     }
 }
 /// Names that the command says and nobody has; and what `run` needs.
-fn missing(options: &Options, packages: &Packages, chosen: &[PackageId], roots: &[(PackageId, usize)]) -> Result<Vec<String>> {
+fn missing(
+    options: &Options,
+    packages: &Packages,
+    chosen: &[PackageId],
+    roots: &[(PackageId, usize)],
+) -> Result<Vec<String>> {
     if let Some(o) = &options.only {
         for (names, kind) in [(&o.programs, TargetKind::Bin), (&o.examples, TargetKind::Example)] {
             let Names::These(l) = names else { continue };
@@ -363,7 +417,11 @@ fn missing(options: &Options, packages: &Packages, chosen: &[PackageId], roots: 
                 }
             }
         }
-        if o.library && !roots.iter().any(|(id, i)| packages.get(*id).is_ok_and(|p| p.targets[*i].kind == TargetKind::Lib)) {
+        if o.library
+            && !roots
+                .iter()
+                .any(|(id, i)| packages.get(*id).is_ok_and(|p| p.targets[*i].kind == TargetKind::Lib))
+        {
             fail!("no library in the selected packages");
         }
     }
@@ -378,7 +436,11 @@ fn missing(options: &Options, packages: &Packages, chosen: &[PackageId], roots: 
         }
         fail!("which program is to run? Name it with `--bin`, or in `default-run`: {}", names.join(", "));
     }
-    Ok(if roots.is_empty() { vec!["there is nothing to build".into()] } else { vec![] })
+    Ok(if roots.is_empty() {
+        vec!["there is nothing to build".into()]
+    } else {
+        vec![]
+    })
 }
 /// Libraries for C are not made yet: told, as the user may wait for one.
 fn for_c(packages: &Packages, roots: &[(PackageId, usize)]) -> Result<Vec<String>> {
@@ -386,7 +448,12 @@ fn for_c(packages: &Packages, roots: &[(PackageId, usize)]) -> Result<Vec<String
     for (id, i) in roots {
         let p = packages.get(*id)?;
         let t = &p.targets[*i];
-        for x in t.types.iter().map(|t| t.name()).filter(|n| ["cdylib", "staticlib", "dylib"].contains(n)) {
+        for x in t
+            .types
+            .iter()
+            .map(|t| t.name())
+            .filter(|n| ["cdylib", "staticlib", "dylib"].contains(n))
+        {
             l.push(format!("the {x} of {} is not made: derust cannot do that yet", p.title()));
         }
     }
@@ -441,7 +508,11 @@ impl Call {
         l.extend(self.variables.iter().map(|(n, v)| format!("\x1e{n}={v}")));
         l.push(format!("\x1d{}", self.folder.display()));
         if !is_old {
-            l.extend(self.hears.iter().filter_map(|h| Some(format!("\x1c{}", h.with_run(number(h.run())?).text()))));
+            l.extend(
+                self.hears
+                    .iter()
+                    .filter_map(|h| Some(format!("\x1c{}", h.with_run(number(h.run())?).text()))),
+            );
         }
         // A line is a call, whatever a description has in it.
         l.join("\x1f").replace(['\r', '\n'], " ")

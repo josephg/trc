@@ -132,7 +132,9 @@ impl<'a> Table<'a> {
     }
     pub fn texts(&self, key: &str) -> Result<Option<Vec<String>>> {
         let Some(i) = self.either(key) else { return Ok(None) };
-        let Value::List(l) = &i.value else { return self.wrong(key, i, "a list of strings") };
+        let Value::List(l) = &i.value else {
+            return self.wrong(key, i, "a list of strings");
+        };
         let text = |i: &Item| match &i.value {
             Value::Text(s) => Ok(s.clone()),
             _ => self.wrong(key, i, "a list of strings"),
@@ -151,7 +153,9 @@ impl<'a> Table<'a> {
     /// All tables of `[[key]]`.
     pub fn tables(&self, key: &str) -> Result<Vec<Table<'a>>> {
         let Some(i) = self.either(key) else { return Ok(vec![]) };
-        let Value::List(l) = &i.value else { return self.wrong(key, i, "a list of tables") };
+        let Value::List(l) = &i.value else {
+            return self.wrong(key, i, "a list of tables");
+        };
         let table = |i: &'a Item| match &i.value {
             Value::Table(map) => Ok(Table { file: self.file, map, name: self.full(key) }),
             _ => self.wrong(key, i, "a list of tables"),

@@ -118,8 +118,12 @@ impl Engine {
         let told = std::fs::File::options().create(true).append(true).open("told")?;
         let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(told).spawn()?;
         let (to, from) = (child.stdin.take(), child.stdout.take());
-        let mut e =
-            Engine { child, to: to.expect("it was asked for"), from: BufReader::new(from.expect("this too")), key };
+        let mut e = Engine {
+            child,
+            to: to.expect("it was asked for"),
+            from: BufReader::new(from.expect("this too")),
+            key,
+        };
         let code = e.answer();
         Ok((e, code))
     }
@@ -132,7 +136,12 @@ impl Engine {
             }
             line.clear();
         }
-        self.child.wait().ok().and_then(|s| s.code()).filter(|c| *c != 0).unwrap_or(CRASH)
+        self.child
+            .wait()
+            .ok()
+            .and_then(|s| s.code())
+            .filter(|c| *c != 0)
+            .unwrap_or(CRASH)
     }
 }
 impl Drop for Engine {
@@ -148,7 +157,9 @@ const CRASH: i32 = 70;
 
 /// Is this process one that stays? Then it does not come back from here.
 pub fn serve() {
-    let Some(path) = std::env::var_os(KEEPER).map(PathBuf::from) else { return };
+    let Some(path) = std::env::var_os(KEEPER).map(PathBuf::from) else {
+        return;
+    };
     std::env::remove_var(KEEPER);
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
@@ -166,7 +177,9 @@ pub fn serve() {
         // Held until the end: no build begins meanwhile.
         let last = watched.lock().unwrap();
         // Another one may have come in its place, or the folder is gone.
-        if last.is_some_and(|t| t.elapsed() > IDLE || !Path::new("told").exists() && t.elapsed() > Duration::from_secs(30)) {
+        if last
+            .is_some_and(|t| t.elapsed() > IDLE || !Path::new("told").exists() && t.elapsed() > Duration::from_secs(30))
+        {
             let _ = std::fs::remove_file(&path);
             // The engine ends when nobody can write to it any more.
             std::process::exit(0);

@@ -70,8 +70,20 @@ pub struct Profiles {
     incremental: Option<bool>,
 }
 const KEYS: [&str; 14] = [
-    "opt-level", "lto", "codegen-units", "debug", "split-debuginfo", "debug-assertions", "overflow-checks", "rpath",
-    "incremental", "panic", "strip", "inherits", "package", "build-override",
+    "opt-level",
+    "lto",
+    "codegen-units",
+    "debug",
+    "split-debuginfo",
+    "debug-assertions",
+    "overflow-checks",
+    "rpath",
+    "incremental",
+    "panic",
+    "strip",
+    "inherits",
+    "package",
+    "build-override",
 ];
 
 fn lto(text: &str) -> Lto {
@@ -190,8 +202,17 @@ impl Layer {
                 packages.insert(name.to_string(), Settings::read(&table)?);
             }
         }
-        let for_build = t.table("build-override")?.map(|t| Settings::read(&t)).transpose()?.unwrap_or_default();
-        Ok(Layer { inherits: t.text("inherits")?.map(str::to_string), own: Settings::read(t)?, for_build, packages })
+        let for_build = t
+            .table("build-override")?
+            .map(|t| Settings::read(&t))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Layer {
+            inherits: t.text("inherits")?.map(str::to_string),
+            own: Settings::read(t)?,
+            for_build,
+            packages,
+        })
     }
     fn merge(&mut self, later: Layer) {
         self.inherits = later.inherits.or(self.inherits.take());
@@ -216,7 +237,8 @@ fn layer(name: &str, manifest: Option<&Table>, config: &Config) -> Result<Option
         add(Layer::read(t)?);
     }
     let own = Settings::with(|key| Ok(config.of_profile(name, key).map(str::to_string)))?;
-    let for_build = Settings::with(|key| Ok(config.of_profile(name, &format!("build-override-{key}")).map(str::to_string)))?;
+    let for_build =
+        Settings::with(|key| Ok(config.of_profile(name, &format!("build-override-{key}")).map(str::to_string)))?;
     let inherits = config.of_profile(name, "inherits").map(str::to_string);
     if KEYS.iter().any(|k| {
         config.of_profile(name, k).is_some() || config.of_profile(name, &format!("build-override-{k}")).is_some()
@@ -245,7 +267,10 @@ impl Profiles {
                 "bench" => Some("release"),
                 _ => None,
             };
-            let from = found.as_ref().and_then(|l| l.inherits.clone()).or(by_itself.map(str::to_string));
+            let from = found
+                .as_ref()
+                .and_then(|l| l.inherits.clone())
+                .or(by_itself.map(str::to_string));
             layers.extend(found);
             next = match from {
                 Some(n) => n,
@@ -326,7 +351,10 @@ pub fn names(spec: &str, package: &Package) -> Result<bool> {
     let v = &package.version;
     let fits = |text: &str| {
         let whole = v.to_string();
-        whole == text || whole.strip_prefix(text).is_some_and(|rest| rest.starts_with('.') && v.pre.is_empty())
+        whole == text
+            || whole
+                .strip_prefix(text)
+                .is_some_and(|rest| rest.starts_with('.') && v.pre.is_empty())
     };
     Ok(name == package.name && version.is_none_or(fits))
 }

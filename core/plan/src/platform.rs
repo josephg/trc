@@ -55,13 +55,17 @@ impl Compiler {
         let (Some(host), Some(release)) = (line("host: "), line("release: ")) else {
             fail!("`{} -vV` does not say what cargo needs to know", path.display())
         };
-        let version = release.parse().map_err(|e| Error::Said(format!("the compiler has version `{release}`: {e}")))?;
+        let version = release
+            .parse()
+            .map_err(|e| Error::Said(format!("the compiler has version `{release}`: {e}")))?;
         Ok(Compiler { path: path.into(), says, host, version })
     }
     /// The `cfg`s of `triple` with these flags, and where its libraries are. `None`: of the host.
     pub fn target(&self, triple: Option<&str>, flags: &[String]) -> Result<(Vec<Cfg>, PathBuf)> {
         let mut command = Command::new(&self.path);
-        command.args(["-", "--crate-name", "___", "--print=sysroot", "--print=cfg"]).args(flags);
+        command
+            .args(["-", "--crate-name", "___", "--print=sysroot", "--print=cfg"])
+            .args(flags);
         command.stdin(std::process::Stdio::null());
         if let Some(t) = triple {
             command.args(["--target", t]);
@@ -176,7 +180,9 @@ impl<'a> Words<'a> {
         Ok(l)
     }
     fn expression(&mut self) -> Result<Expression> {
-        let Some(Word::Name(name)) = self.next()? else { return self.wrong() };
+        let Some(Word::Name(name)) = self.next()? else {
+            return self.wrong();
+        };
         if ["all", "any", "not"].contains(&name) && self.is_next('(')? {
             let mut l = self.list()?;
             return match name {

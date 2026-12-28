@@ -49,7 +49,11 @@ fn expanded(root: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
         Err(e) => fail!("cannot read the pattern `{pattern}`: {e}"),
     };
     // A name that is not there has to be told, but a pattern may mean nothing.
-    Ok(if found.is_empty() && !pattern.contains(['*', '?', '[']) { vec![whole] } else { found })
+    Ok(if found.is_empty() && !pattern.contains(['*', '?', '[']) {
+        vec![whole]
+    } else {
+        found
+    })
 }
 
 pub fn read(reader: &mut Reader, current: PathBuf) -> Result<Workspace> {
@@ -89,7 +93,9 @@ pub fn read(reader: &mut Reader, current: PathBuf) -> Result<Workspace> {
             }
         }
         seen.insert(path.clone());
-        let Some(package) = reader.package(&path, None)? else { continue };
+        let Some(package) = reader.package(&path, None)? else {
+            continue;
+        };
         if table.is_some() {
             for d in &package.dependencies {
                 if let Wants::Path(folder) = &d.wants {
@@ -147,7 +153,9 @@ fn resolver(root: &Table, workspace: Option<&Table>, edition: Option<Edition>) -
 /// The folders of `[patch]`. What else that says is in the lock file.
 fn patches(root: &Table, folder: &Path) -> Result<Vec<PathBuf>> {
     let mut l = vec![];
-    let Some(patch) = root.table("patch")? else { return Ok(l) };
+    let Some(patch) = root.table("patch")? else {
+        return Ok(l);
+    };
     for (_, table) in patch.each_table()? {
         for name in table.map.keys() {
             if let Some(path) = table.table(name).ok().flatten().map(|t| t.text("path")).transpose()?.flatten() {

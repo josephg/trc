@@ -94,7 +94,11 @@ impl Options {
             // `--name=value`, `--name value`, `-nvalue` or `-n value`.
             let (name, given) = match word.split_once('=') {
                 Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
-                _ if word.starts_with('-') && !word.starts_with("--") && word.len() > 2 && "pjF".contains(&word[1..2]) => {
+                _ if word.starts_with('-')
+                    && !word.starts_with("--")
+                    && word.len() > 2
+                    && "pjF".contains(&word[1..2]) =>
+                {
                     (&word[..2], Some(word[2..].to_string()))
                 }
                 _ => (word.as_str(), None),
@@ -119,7 +123,8 @@ impl Options {
                 "--example" => o.only.get_or_insert_default().examples.add(value()?),
                 "--features" | "-F" => {
                     let v = value()?;
-                    o.features.extend(v.split([' ', ',']).filter(|w| !w.is_empty()).map(str::to_string));
+                    o.features
+                        .extend(v.split([' ', ',']).filter(|w| !w.is_empty()).map(str::to_string));
                 }
                 "--all-features" => o.all_features = true,
                 "--no-default-features" => o.no_default_features = true,

@@ -9,8 +9,8 @@ use crate::keeper::Wanted;
 use derust_plan::script::{heard, Hears, Told};
 use derust_plan::{Around, Call, Command, Compiler, Error, Kind, Options, Plan, Result};
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{self, Stdio};
@@ -90,9 +90,9 @@ impl Record {
                     files_in(Path::new(path), &mut l);
                     n.parse() == Ok(l.len())
                 }),
-                "variable" => rest.split_once('=').is_some_and(|(n, v)| {
-                    std::env::var(n).is_ok_and(|now| now.escape_default().to_string() == v)
-                }),
+                "variable" => rest
+                    .split_once('=')
+                    .is_some_and(|(n, v)| std::env::var(n).is_ok_and(|now| now.escape_default().to_string() == v)),
                 "unset" => std::env::var_os(rest).is_none(),
                 "says" => true,
                 _ => false,
@@ -125,9 +125,13 @@ fn option<'a>(c: &'a Call, name: &str) -> Option<&'a str> {
 }
 /// The folder of a call, which has `out`.
 fn place(c: &Call) -> &Path {
-    if c.kind == Kind::Run { &c.makes } else { c.makes.parent().unwrap_or(&c.makes) }
-        .parent()
-        .expect("a call has a folder of its own")
+    if c.kind == Kind::Run {
+        &c.makes
+    } else {
+        c.makes.parent().unwrap_or(&c.makes)
+    }
+    .parent()
+    .expect("a call has a folder of its own")
 }
 /// What the script has printed.
 fn output(c: &Call) -> PathBuf {
@@ -136,7 +140,8 @@ fn output(c: &Call) -> PathBuf {
 /// The rule for make that the compiler writes for a crate.
 fn rule(c: &Call) -> PathBuf {
     let name = option(c, "--crate-name").unwrap_or("");
-    c.makes.with_file_name(format!("{name}{}.d", option(c, "extra-filename").unwrap_or("")))
+    c.makes
+        .with_file_name(format!("{name}{}.d", option(c, "extra-filename").unwrap_or("")))
 }
 /// The files and variables that the compiler has read for a crate.
 fn read_by(c: &Call) -> Option<(Vec<PathBuf>, Vec<String>)> {
@@ -188,9 +193,16 @@ impl State {
         s
     }
     fn holds(&self, c: &Call) -> bool {
-        let Ok(record) = std::fs::read_to_string(place(c).join("record")) else { return false };
+        let Ok(record) = std::fs::read_to_string(place(c).join("record")) else {
+            return false;
+        };
         // A library is only in the memory of the process that made it: its record says that it was right.
-        let is_there = matches!(c.kind, Kind::Library) || if c.kind == Kind::Run { output(c).exists() } else { c.makes.exists() };
+        let is_there = matches!(c.kind, Kind::Library)
+            || if c.kind == Kind::Run {
+                output(c).exists()
+            } else {
+                c.makes.exists()
+            };
         is_there && says(&c.hears, &self.told).is_some_and(|s| record.starts_with(&s)) && Record::holds(&record)
     }
 }
@@ -248,7 +260,9 @@ impl Build {
         let exe = std::env::current_exe().or_else(|e| said(format!("cannot find this program: {e}")))?;
         let around = Around {
             folder,
-            environment: std::env::vars_os().filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?))).collect(),
+            environment: std::env::vars_os()
+                .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
+                .collect(),
             compiler: Compiler::ask(&exe)?,
             cargo: std::env::var_os("CARGO").map_or("cargo".into(), PathBuf::from),
             rustdoc: "rustdoc".into(),
@@ -306,10 +320,18 @@ impl Build {
             self.link()?;
             return Ok(0);
         }
-        let count = parts.iter().zip(&self.plan.calls).filter(|x| *x.0 == Part::Do && x.1.kind != Kind::Run).count();
+        let count = parts
+            .iter()
+            .zip(&self.plan.calls)
+            .filter(|x| *x.0 == Part::Do && x.1.kind != Kind::Run)
+            .count();
         self.tell("Building", &format!("{count} crates in one process"));
         for (c, _) in self.plan.calls.iter().zip(&parts).filter(|x| *x.1 == Part::Do) {
-            let folder = if c.kind == Kind::Run { &c.makes } else { c.makes.parent().unwrap_or(&c.makes) };
+            let folder = if c.kind == Kind::Run {
+                &c.makes
+            } else {
+                c.makes.parent().unwrap_or(&c.makes)
+            };
             cannot("make the folder", folder, std::fs::create_dir_all(folder))?;
             // It may be left half made. A library is only in memory, and good or not by its files.
             if c.kind != Kind::Library {
@@ -347,7 +369,12 @@ impl Build {
             let threads = self.options.jobs.unwrap_or(self.around.cores);
             let mut h = DefaultHasher::new();
             (&whole, &variables, threads, &self.around.compiler.says).hash(&mut h);
-            let mut fixed = self.plan.calls.iter().zip(&state.is_fresh).filter(|x| matches!(x.0.kind, Kind::Run | Kind::Macro));
+            let mut fixed = self
+                .plan
+                .calls
+                .iter()
+                .zip(&state.is_fresh)
+                .filter(|x| matches!(x.0.kind, Kind::Run | Kind::Macro));
             let r = crate::keeper::build(&Wanted {
                 folder: &self.plan.folder,
                 compiler: &self.around.compiler.path,
@@ -377,7 +404,11 @@ impl Build {
         cannot("write", &plan, std::fs::write(&plan, text))?;
         let mut command = process::Command::new(&self.around.compiler.path);
         command.args(["x.rs".to_string(), format!("-j{}", self.options.jobs.unwrap_or(self.around.cores))]);
-        command.env("DERUST_WORLD", plan).env_remove("RUSTFLAGS").stdin(Stdio::null()).stderr(Stdio::piped());
+        command
+            .env("DERUST_WORLD", plan)
+            .env_remove("RUSTFLAGS")
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped());
         let child = command.spawn();
         let mut child = child.or_else(|e| said(format!("cannot start the compiler: {e}")))?;
         let mut told = vec![];
@@ -410,7 +441,9 @@ impl Build {
             if *p != Part::Do || !is_made(c) {
                 continue;
             }
-            let Some(mut record) = says(&c.hears, &told).map(Record) else { continue };
+            let Some(mut record) = says(&c.hears, &told).map(Record) else {
+                continue;
+            };
             if c.kind == Kind::Run {
                 let Some(t) = told.get(&i) else { continue };
                 t.asked.iter().for_each(|v| record.variable(v));
@@ -422,7 +455,10 @@ impl Build {
                 }
             } else {
                 let Some((files, variables)) = read_by(c) else { continue };
-                variables.iter().filter(|v| !c.variables.iter().any(|x| x.0 == **v)).for_each(|v| record.variable(v));
+                variables
+                    .iter()
+                    .filter(|v| !c.variables.iter().any(|x| x.0 == **v))
+                    .for_each(|v| record.variable(v));
                 // What was downloaded nobody changes, but a script may have written a part of it.
                 let out = c.variables.iter().find(|v| v.0 == "OUT_DIR").map(|v| Path::new(&v.1));
                 for f in files.iter().filter(|f| c.is_local && !out.is_some_and(|o| f.starts_with(o))) {
@@ -473,7 +509,9 @@ impl Build {
 /// to all others, if there are any.
 fn show(told: &str) {
     let is_known = told.lines().any(|l| l.starts_with("error"));
-    let lines = told.split_inclusive('\n').filter(|l| !is_known || !l.starts_with("project: crate "));
+    let lines = told
+        .split_inclusive('\n')
+        .filter(|l| !is_known || !l.starts_with("project: crate "));
     eprint!("{}", lines.collect::<String>());
 }
 /// Lets cargo download what is missing, and choose versions if there are none.
@@ -487,7 +525,9 @@ fn fetch(options: &Options, around: &Around, wanted: &derust_plan::Wanted) -> Re
             command.args(["--target", &around.compiler.host]);
         }
     }
-    command.args(options.offline.then_some("--offline")).args(options.locked.then_some("--locked"));
+    command
+        .args(options.offline.then_some("--offline"))
+        .args(options.locked.then_some("--locked"));
     if !options.quiet {
         eprintln!("{:>12} cargo: {}", "Asking", wanted.why);
     }

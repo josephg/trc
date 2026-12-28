@@ -1,12 +1,11 @@
 //! Compiles a whole project in one process: libraries, macros, build scripts and programs, from a plan of all calls.
 //! docs/design/engine.md; how the crates share the tables is in shared.rs.
-//!
-//! `DERUST_TREE` names a file with one call a line, its arguments parted by 0x1f, each crate after those it needs; an
-//! argument that begins with 0x1e is a variable of the environment, one with 0x1d the directory. All are libraries;
-//! the program is the call itself. `DERUST_WORLD` names a file with a whole build: each line begins with `L` for a
-//! library, `P` for a program, `R` for one to run (a build script) or `O` for such a one whose output is still there, and which lines have to be done before it. An
-//! argument that begins with 0x1c says which build script's output counts for the call too, see `script.rs` in
-//! `plan/`: that is not known when the plan is made.
+//!  `DERUST_TREE` names a file with one call a line, its arguments parted by 0x1f, each crate after those it needs; an
+//! argument that begins with 0x1e is a variable of the environment, one with 0x1d the directory. All are libraries; the
+//! program is the call itself. `DERUST_WORLD` names a file with a whole build: each line begins with `L` for a library,
+//! `P` for a program, `R` for one to run (a build script) or `O` for such a one whose output is still there, and which
+//! lines have to be done before it. An argument that begins with 0x1c says which build script's output counts for the
+//! call too, see `script.rs` in `plan/`: that is not known when the plan is made.
 use crate::util::VArr;
 use crate::{
     bodies::Order,
@@ -1513,7 +1512,8 @@ impl Project {
         let g = self.table(i);
         let began = self.now();
         let known = self.known(i);
-        match caught(g.win.no, || drive::check(&g, &known.o, self.threads).and_then(|()| Self::note_read(&g, &known.o))) {
+        match caught(g.win.no, || drive::check(&g, &known.o, self.threads).and_then(|()| Self::note_read(&g, &known.o)))
+        {
             Ok(()) => self.ended[i].store(true, Relaxed),
             Err(e) => self.fail(i, e),
         }

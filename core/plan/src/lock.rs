@@ -32,7 +32,8 @@ impl Named {
     }
 }
 fn version(text: &str) -> Result<Version> {
-    text.parse().map_err(|e| Error::Said(format!("version `{text}` in Cargo.lock: {e}")))
+    text.parse()
+        .map_err(|e| Error::Said(format!("version `{text}` in Cargo.lock: {e}")))
 }
 
 pub fn read(path: &Path) -> Result<Vec<Locked>> {

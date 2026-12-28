@@ -21,8 +21,14 @@ pub struct Config {
 }
 /// What changes a build and is not done here. All else that is not read below says how things are fetched or shown,
 /// or is not known to a stable cargo either.
-const NOT_YET: [(&str, &str); 6] =
-    [("", "source"), ("", "patch"), ("", "paths"), ("", "include"), ("resolver", "lockfile-path"), ("build", "build-dir")];
+const NOT_YET: [(&str, &str); 6] = [
+    ("", "source"),
+    ("", "patch"),
+    ("", "paths"),
+    ("", "include"),
+    ("resolver", "lockfile-path"),
+    ("build", "build-dir"),
+];
 const OF_TARGET: [&str; 4] = ["linker", "runner", "rustflags", "rustdocflags"];
 
 impl Config {
@@ -32,7 +38,11 @@ impl Config {
             (_, Some(home)) => Path::new(home).join(".cargo"),
             _ => fail!("neither CARGO_HOME nor HOME is set"),
         };
-        let folders = here.ancestors().map(|a| a.join(".cargo")).filter(|f| *f != home).chain([home.clone()]);
+        let folders = here
+            .ancestors()
+            .map(|a| a.join(".cargo"))
+            .filter(|f| *f != home)
+            .chain([home.clone()]);
         let mut files = vec![];
         for folder in folders {
             // The name without an ending is the older one, and wins if both are there.
@@ -52,9 +62,17 @@ impl Config {
     /// Else the build would be another one than that of cargo.
     fn check(&self, file: &Document) -> Result<()> {
         for (table, key) in NOT_YET {
-            let place = if table.is_empty() { Some(file.root()) } else { file.root().table(table)? };
+            let place = if table.is_empty() {
+                Some(file.root())
+            } else {
+                file.root().table(table)?
+            };
             if let Some(item) = place.as_ref().and_then(|p| p.either(key)) {
-                fail!("{}: `{}` is not supported yet", file.root().place(item), [table, key].join(".").trim_matches('.'));
+                fail!(
+                    "{}: `{}` is not supported yet",
+                    file.root().place(item),
+                    [table, key].join(".").trim_matches('.')
+                );
             }
         }
         Ok(())
@@ -163,7 +181,12 @@ impl Config {
             return Ok(v.split('\x1f').filter(|w| !w.is_empty()).map(str::to_string).collect());
         }
         if let Some(v) = self.environment.get("RUSTFLAGS") {
-            return Ok(v.split(' ').map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect());
+            return Ok(v
+                .split(' ')
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect());
         }
         let mut l = self.words(&["target", triple], "rustflags")?;
         for condition in self.conditions(cfg)? {
@@ -219,7 +242,11 @@ impl Config {
                         let own = t.table(name)?.expect("it is there");
                         let value = own.text("value")?.unwrap_or("").to_string();
                         let is_path = own.truth("relative")? == Some(true);
-                        let value = if is_path { base(t.file).join(value).to_string_lossy().into_owned() } else { value };
+                        let value = if is_path {
+                            base(t.file).join(value).to_string_lossy().into_owned()
+                        } else {
+                            value
+                        };
                         (value, own.truth("force")? == Some(true))
                     }
                     _ => (t.text(name)?.unwrap_or("").to_string(), false),
