@@ -173,7 +173,13 @@ fn packs_what_it_reads() {
             assert_eq!(Side::read(side.pack()), side);
         }
     }
-    for home in [DefinedIn::Items, DefinedIn::Body(0), DefinedIn::Body(7), DefinedIn::Module(0), DefinedIn::Module(7)] {
+    for home in [
+        DefinedIn::Items,
+        DefinedIn::Body(0),
+        DefinedIn::Body(7),
+        DefinedIn::Module(ModId::TOP),
+        DefinedIn::Module(ModId::at(7)),
+    ] {
         assert_eq!(DefinedIn::read(home.pack()), home);
     }
 }

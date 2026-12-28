@@ -607,8 +607,8 @@ impl Entry {
 #[test]
 fn a_full_table_of_names_ends_the_search() {
     let names = Names::fixed(4);
-    let of = |i: u32| Owner::from(i);
-    let enter = |i: u32| guard(|| names.set(of(i), 7, 0, i.def()));
+    let of = |i: u32| Owner::from(ModId::at(i));
+    let enter = |i: u32| guard(|| names.set(of(i), 7, 0, ModId::at(i).def()));
     assert!((1..5).all(|i| enter(i).is_ok()) && enter(3).is_ok());
     assert!(enter(5).is_err_and(|e| e.msg.contains("too many impls")));
     assert!((1..5).all(|i| names.here(of(i), 7).is_some()) && names.here(of(5), 7).is_none());
