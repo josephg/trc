@@ -636,6 +636,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 self.begin_life(local, hold);
                 let place = self.place_id(Pl::of(local));
                 self.emit_store(ty, place, op);
+                self.s.holds[local.index()] = op;
                 self.project(Pl::of(local), Proj::Deref)
             }
         }

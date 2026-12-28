@@ -9,10 +9,48 @@
 //!
 //! A call is a constant if rustc has marked its function for this (`#[rustc_promotable]`, such as `size_of` and
 //! what `a..=b` calls).
+//!
+//! What rustc 1.101 looks at in `rustc_mir_transform/src/promote_consts.rs`, line by line, and what is done here. In
+//! brackets a function that runs it, in `lives/for_ever.rs` on the branch `core-body-programs`, or `small/forever.rs`.
+//!
+//! `validate_candidate`: which `&` it may be
+//! - of a temporary that is written once; no variable, no `if`: the same [`no::either`]
+//! - any part of it but through a `*`, and then all of it: the same [`of_second`, `element_at`, `by_pattern`]
+//! - nothing to drop in all of it, by its value: the same [`no_drop`; `lives/for_a_while.rs`]
+//!
+//! `validate_ref`
+//! - no cell in all of it, by its value: the same [`no_cell`, `no::beside_a_cell`]
+//! - `&mut` only of `[T; 0]`: the same [`empty`], but not for a part; the temporary then has no size
+//!
+//! `validate_rvalue`: how it was computed
+//! - copy, tuple, array, struct, variant, `[x; N]`: the same [`tuple`, `repeated`, `in_struct`]
+//! - a union: `UnionInConstant`
+//! - a closure of constants: the same [`closure`]; what one captures is a variable
+//! - the number of a variant: the same [`variant`, `variant_of_part`]
+//! - casts, but from an address to a number: the same [`cast`, `pointer`]; from address to address `PointerInConstant`
+//! - `-`, `!`, `+` and the like, also if they overflow, and comparisons, but of addresses: the same [`sum`,
+//!   `too_great`]
+//! - `/` and `%` by a known number, not 0, and not the least number by -1: the same [`divided`, `low_by_minus_one`];
+//!   with the name of a constant `DivisorByName`
+//! - `&` and `&*` of a reference: the same [`twice`, `slices`]
+//! - `&raw const *` of a reference, as a coercion makes it: `PointerInConstant`
+//!
+//! `validate_place`: a part of a temporary as an operand, `(1, 2).0 + 1`
+//! - a field, but of an enum or union: the same [`of_part`]
+//! - an element whose number is known: the same [`of_element`]; by the name of a constant `ElementOfConstant`
+//! - `*`, only of a static in a static: never
+//!
+//! `validate_operand`
+//! - constants: the same; but no static, outside of statics: `&&STATIC` lives for ever here, so more is accepted
+//!
+//! `validate_call`
+//! - functions with `#[rustc_promotable]`: the same [`range`]
+//! - in constants and statics every `const fn` that surely runs: NOT DONE. It is a temporary here, which is wrong if
+//!   the value of the constant refers to it.
 
 use crate::{
     check::Check,
-    code::{BinOp, Callee, Coercion, Const, ConstIx, Inst, Op, Operand, Proj, View},
+    code::{BinOp, Borrow, Callee, Coercion, Const, ConstIx, Inst, Op, Operand, Place, PlaceId, Proj, View},
     door::Door,
     emit::Pl,
     items::Container,
@@ -52,8 +90,9 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         }
         Some(at)
     }
-    /// The same for a field of a temporary: `&(1, 2).0`. The constant ends where an enum begins, as only the way
-    /// through a `match` tells which variant is there: so many steps from the end of `pl` are left for the program.
+    /// The same for a part of a temporary: `&(1, 2).0`. As in rustc, all of the temporary lives for ever, whichever
+    /// part is meant. The constant ends where only the running program knows the part: at a field of an enum, which is
+    /// there if the `match` has found the variant, and at `[i]`. So many steps from the end of `pl` are left for it.
     pub fn constant_field(&mut self, pl: Pl, tok: u32) -> Option<(ConstIx, u32)> {
         let held = self.s.holds[pl.local.index()];
         if held == Operand::NOTHING || pl.len == 0 {
@@ -81,14 +120,14 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         for i in pl.from..end {
             let proj = self.s.out.projs[i as usize];
             let ty = self.s.out.consts[at.index()].0;
-            if self.is_enum(ty) {
+            let field = match proj {
+                Proj::Field { field, .. } if self.is_product(ty) => Some(field),
+                Proj::Index(index) => self.element_number(at, index),
+                _ => None,
+            };
+            let Some(field) = field else {
                 let follows = self.s.out.projs[i as usize..end as usize].contains(&Proj::Deref);
                 return if follows { Err(Not::Constant) } else { Ok((at, end - i)) };
-            }
-            let field = match proj {
-                Proj::Field { field, .. } => field,
-                Proj::Index(index) if matches!(index.view(), View::Const(_)) => self.element_number(at, index)?,
-                _ => return Err(Not::Constant),
             };
             let ty = self.proj_ty(ty, proj);
             at = self.new_const(ty, Const::Field { of: at, field });
@@ -96,18 +135,24 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         Ok((at, 0))
     }
 
-    /// The number of an element. One that is not there panics, and is no constant.
-    fn element_number(&self, of: ConstIx, index: Operand) -> Result<u32, Not> {
+    /// A tuple or a struct, whose fields are all there.
+    fn is_product(&mut self, ty: Ty) -> bool {
+        match self.sol.ty.kind(ty) {
+            TyKind::Adt(adt, _) => !self.sol.adt(adt).is_enum && !self.sol.adt(adt).is_union,
+            kind => matches!(kind, TyKind::Tuple(_)),
+        }
+    }
+    /// The number of an element, if it is written there and there is such an element.
+    fn element_number(&self, of: ConstIx, index: Operand) -> Option<u32> {
         let View::Const(index) = index.view() else {
-            return Err(Not::Constant);
+            return None;
         };
         let TyKind::Array(_, len) = self.sol.ty.kind(self.s.out.consts[of.index()].0) else {
-            return Err(Not::Constant);
+            return None;
         };
         match (&self.s.out.consts[index.index()].1, self.sol.ty.len_of(len)) {
-            (Const::Int(n), Some(len)) if *n < len.into() => u32::try_from(*n).map_err(|_| Not::Constant),
-            (Const::Int(_), Some(_)) => Err(Not::Constant),
-            _ => Err(Not::Told(Missing::ElementOfConstant)),
+            (Const::Int(n), Some(len)) if *n < len.into() => u32::try_from(*n).ok(),
+            _ => None,
         }
     }
 
@@ -118,15 +163,26 @@ impl<'w, W: Door> Check<'_, 'w, W> {
 
     /// The constant that has this value. `spent`: the instructions that computed it.
     fn constant_of(&mut self, op: Operand, spent: &mut Vec<usize>) -> Result<ConstIx, Not> {
-        if let View::Const(at) = op.view() {
-            return Ok(at);
+        match op.view() {
+            View::Const(at) => return Ok(at),
+            View::Copy(place) | View::Move(place) => return self.constant_in(place),
+            View::Value(_) => {}
         }
         let at = op.inst().ok_or(Not::Constant)?.index();
         let inst = self.s.f.code.insts[at];
         let operand = Operand::of_bits(inst.a);
         let value = match inst.op {
             // `Use` is a cast whose type is told later, or one to the same type.
-            Op::Use | Op::Cast if !self.is_address(operand) => Const::Cast(self.constant_of(operand, spent)?),
+            Op::Use | Op::Cast => {
+                let of = self.constant_of(operand, spent)?;
+                match (self.is_address(self.s.out.consts[of.index()].0), inst.op) {
+                    (true, Op::Use) => return Ok(of),
+                    (true, _) if self.is_address(inst.ty) => return Err(Not::Told(Missing::PointerInConstant)),
+                    (true, _) => return Err(Not::Constant),
+                    (false, _) => Const::Cast(of),
+                }
+            }
+            Op::Borrow => return Err(self.borrowed_part(inst)),
             Op::Un => Const::Un { not: inst.flags == Inst::NOT, of: self.constant_of(operand, spent)? },
             Op::Bin => self.constant_bin(inst, spent)?,
             Op::Coerce => Const::Coerce {
@@ -138,12 +194,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             Op::Closure if self.takes_nothing(inst.ty) => Const::Empty,
             // The number of a variant, for `A::B as u8`: the cast takes the enum itself.
             Op::Variant => {
-                let place = self.s.out.places[inst.a as usize];
-                let held = self.s.holds[place.local.index()];
-                if held == Operand::NOTHING || place.len > 0 {
-                    return Err(Not::Constant);
-                }
-                return self.constant_of(held, &mut Vec::new());
+                return self.constant_in(PlaceId(inst.a));
             }
             Op::Call => match self.s.out.callees[inst.b as usize] {
                 Callee::Fn { id, args, .. } if self.sol.door.func(id).is_promotable => {
@@ -155,6 +206,49 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         };
         spent.push(at);
         Ok(self.new_const(inst.ty, value))
+    }
+    /// What stands in a temporary or a part of it: `(1, 2).0`.
+    fn constant_in(&mut self, place: PlaceId) -> Result<ConstIx, Not> {
+        let Place { local, from, len } = self.s.out.places[place.index()];
+        let held = self.s.holds[local.index()];
+        if held == Operand::NOTHING {
+            return Err(Not::Constant);
+        }
+        // Only `union_end` says of such a place what it holds: the one field that was written.
+        if self.s.loose[local.index()] {
+            self.constant_of(held, &mut Vec::new())?;
+            return Err(Not::Told(Missing::UnionInConstant));
+        }
+        // What made the temporary stays, as it is stored there.
+        let at = self.constant_of(held, &mut Vec::new())?;
+        match self.field_within(at, Pl { local, from, len, over: None })? {
+            (at, 0) => Ok(at),
+            (_, left) if self.is_by_name(self.s.out.projs[(from + len - left) as usize]) => {
+                Err(Not::Told(Missing::ElementOfConstant))
+            }
+            _ => Err(Not::Constant),
+        }
+    }
+    /// `[N]`: rustc looks whether there is such an element.
+    fn is_by_name(&self, proj: Proj) -> bool {
+        matches!(proj, Proj::Index(index) if matches!(index.view(), View::Const(at)
+            if matches!(self.s.out.consts[at.index()].1, Const::Item(..))))
+    }
+    /// Why a reference is no constant itself, though it may lead to one.
+    fn borrowed_part(&mut self, inst: Inst) -> Not {
+        let Place { local, from, len } = self.s.out.places[inst.a as usize];
+        let raw = matches!(Borrow::of_byte(inst.flags), Some(Borrow::RawConst | Borrow::RawMut));
+        let held = self.s.holds[local.index()];
+        if held == Operand::NOTHING || self.constant_of(held, &mut Vec::new()).is_err() {
+            return Not::Constant;
+        }
+        if raw {
+            return Not::Told(Missing::PointerInConstant);
+        }
+        if (from..from + len).any(|i| self.is_by_name(self.s.out.projs[i as usize])) {
+            return Not::Told(Missing::ElementOfConstant);
+        }
+        Not::Constant
     }
     fn constants_of(&mut self, from: u32, count: u32, spent: &mut Vec<usize>) -> Result<Vec<ConstIx>, Not> {
         let mut parts = Vec::with_capacity(count as usize);
@@ -172,12 +266,12 @@ impl<'w, W: Door> Check<'_, 'w, W> {
     fn constant_bin(&mut self, inst: Inst, spent: &mut Vec<usize>) -> Result<Const, Not> {
         let op = BinOp::of_byte(inst.flags).expect("an operator");
         let [lhs, rhs] = [inst.a, inst.b].map(Operand::of_bits);
-        if self.is_address(lhs) {
-            return Err(Not::Constant);
-        }
         // rustc looks at a divisor only if it is written as a constant.
         let written = matches!(rhs.view(), View::Const(_));
         let [lhs, rhs] = [self.constant_of(lhs, spent)?, self.constant_of(rhs, spent)?];
+        if self.is_address(self.s.out.consts[lhs.index()].0) {
+            return Err(Not::Constant);
+        }
         if matches!(op, BinOp::Div | BinOp::Rem) && !self.sol.ty.is_float(self.s.out.consts[lhs.index()].0) {
             self.divides(lhs, rhs, written)?
         }
@@ -191,7 +285,16 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         match value(rhs) {
             Some(0) => Err(Not::Constant),
             // The least number of a type divided by -1 is none of that type.
-            Some(-1) if value(lhs).is_none_or(|n| n <= i8::MIN.into()) => Err(Not::Constant),
+            Some(-1) => match (value(lhs), self.sol.ty.kind(self.s.out.consts[lhs.index()].0)) {
+                (Some(n), TyKind::Int(int)) if n > i128::MIN >> (128 - int.bits()) => Ok(()),
+                (Some(_), TyKind::Int(_)) => Err(Not::Constant),
+                (Some(n), _) if n > i8::MIN.into() => Ok(()),
+                (Some(_), _) => Err(Not::Told(Missing::DivisorByName)),
+                (None, _) if matches!(self.s.out.consts[lhs.index()].1, Const::Item(..)) => {
+                    Err(Not::Told(Missing::DivisorByName))
+                }
+                (None, _) => Err(Not::Constant),
+            },
             Some(_) => Ok(()),
             None if written && matches!(self.s.out.consts[rhs.index()].1, Const::Item(..)) => {
                 Err(Not::Told(Missing::DivisorByName))
@@ -200,12 +303,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         }
     }
     /// An address has no number before the program runs.
-    fn is_address(&self, op: Operand) -> bool {
-        let ty = match (op.view(), op.inst()) {
-            (View::Const(at), _) => self.s.out.consts[at.index()].0,
-            (_, Some(inst)) => self.s.f.code.insts[inst.index()].ty,
-            _ => return false,
-        };
+    fn is_address(&self, ty: Ty) -> bool {
         matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. } | TyKind::FnPtr(_) | TyKind::FnDef(..))
     }
     fn takes_nothing(&self, closure: Ty) -> bool {
@@ -224,8 +322,8 @@ impl<'w, W: Door> Check<'_, 'w, W> {
     /// `Err`: the door does not know a constant whose value has to tell.
     fn has(&mut self, at: ConstIx, what: Has) -> Result<bool, Missing> {
         let (ty, value) = self.s.out.consts[at.index()].clone();
-        // All of a temporary is dropped, whichever field is meant.
-        if let (Has::Drop, Const::Field { of, .. }) = (what, &value) {
+        // rustc looks at all of a temporary, whichever field is meant: all of it is dropped.
+        if let Const::Field { of, .. } = &value {
             return self.has(*of, what);
         }
         let by_type = match what {

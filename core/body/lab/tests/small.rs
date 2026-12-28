@@ -47,7 +47,7 @@ fn all_bodies_are_as_rustc_says() {
     // Those that only a value could tell are told apart below.
     let by_value = said.lines().filter(|l| l.contains("::forever::by_value::")).count() as u32;
     let missing = said.lines().filter(|l| l.contains("missing ItemHidesVariable")).count() as u32;
-    assert_eq!((right + by_value + missing, by_value, missing), (all, 2, 1), "{said}");
+    assert_eq!((right + by_value + missing, by_value, missing), (all, 5, 1), "{said}");
 }
 
 #[test]
@@ -79,9 +79,9 @@ fn what_lives_for_ever_is_a_constant() {
         let code = lines.next().expect("the code of it");
         let borrows = code.contains("op: Borrow");
         let (kind, right) = match name.split_once("::") {
-            // The whole enum is a constant, and its field is looked for where the `match` has found it.
-            Some(("yes", name)) if name.starts_with("field_of_") => {
-                (0, code.contains(", Ref(") && code.contains("Deref, Field"))
+            // The whole is a constant, and its part is looked for when the program runs.
+            Some(("yes", name)) if name.starts_with("field_of_") || name.starts_with("part_") => {
+                (0, code.contains(", Ref(") && code.contains("Deref, "))
             }
             Some(("yes", _)) => (0, code.contains(", Ref(") && !borrows),
             Some(("no", _)) => (1, borrows),
@@ -91,7 +91,7 @@ fn what_lives_for_ever_is_a_constant() {
         assert!(right, "{name}: {code}");
         counts[kind] += 1;
     }
-    assert_eq!(counts, [34, 13, 2], "functions of `yes`, `no` and `by_value`");
+    assert_eq!(counts, [43, 14, 5], "functions of `yes`, `no` and `by_value`");
 }
 
 /// `order.txt` is what rustc's programs do, so it says what is right. The instructions that `judge.py` accepts only

@@ -75,10 +75,14 @@ pub enum Missing {
     /// `&C`, where only the value of `C` tells whether it lives for ever: of its type, some values change behind a `&`
     /// or are dropped.
     ConstantByValue,
+    /// `&(&1 as *const i32)`, a constant that has an address in it which was made a raw pointer, or a cast of one.
+    PointerInConstant,
+    /// `&U { a: 1 }` of a union, a constant.
+    UnionInConstant,
+    /// `& &C[N]` and `&(2 * C[N])`, constants only if there is such an element.
+    ElementOfConstant,
     /// `&(1 / C)`, a constant only if `C` is not 0.
     DivisorByName,
-    /// `&C[N]`, a constant only if there is such an element.
-    ElementOfConstant,
     /// `E::A as _`, a number whose type only what follows tells.
     CastOfEnumToldLate,
     /// `if let` and `&& let` in the guard of an arm.

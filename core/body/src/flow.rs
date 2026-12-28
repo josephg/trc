@@ -1164,6 +1164,7 @@ impl<W: Door> Check<'_, '_, W> {
         let part = self.project(Pl::of(local), proj);
         let place = self.place_id(part);
         self.emit_store(ty, place, op);
+        self.s.holds[local.index()] = op;
         // It is read once, so it can be moved also if it could be copied.
         let whole = self.place_id(Pl::of(local));
         self.val(s.ty, Is::Op(Operand::moved(whole)))
