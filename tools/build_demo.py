@@ -13,7 +13,7 @@ begins without one. An edit changes a number in a body that runs or could run, e
 least of the rounds in seconds, then the memory of the process that stays. After each edit the program must still run and say the same as that of cargo.
 
 The projects are clones in $DEMO (/scratch/derust/build-demo), fetched before; `bigtree` is tests/bigtree, whose libraries are all of the registry, so that
-it has no edit in a library."""
+it has no edit in a library; ratatui is a workspace of libraries, without a program."""
 import argparse
 import collections
 import glob
@@ -38,7 +38,7 @@ PROJECTS = {
     "ripgrep": ("rg", ["--help"], {
         "an edit in the program": ("crates/core/main.rs", "fn main() -> ExitCode {", "fn main() -> ExitCode { std::hint::black_box(@);"),
         "an edit in a library": ("crates/globset/src/lib.rs", "    pub fn is_empty(&self) -> bool {", "    pub fn is_empty(&self) -> bool { std::hint::black_box(@);")}),
-    "starship": ("starship", ["--help"], {"an edit in the program": ("src/main.rs", "fn main() {", "fn main() { std::hint::black_box(@);")}),
+    "ratatui": (None, [], {"an edit in a library": ("ratatui-core/src/buffer/buffer.rs", "    pub fn reset(&mut self) {", "    pub fn reset(&mut self) { core::hint::black_box(@);")}),
 }
 WAYS = ["cargo + rustc", "cargo + derust", "derust build", "derust, no process"]
 
@@ -110,6 +110,8 @@ class Way:
         return sum(sizes)
 
     def says(self):
+        if not PROJECTS[self.name][0]:
+            return None
         done = subprocess.run([self.program, *PROJECTS[self.name][1]], cwd=self.sources, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
         return done.returncode, done.stdout
 
@@ -137,13 +139,6 @@ def demo(name, compiler, rounds):
                     if len(set(said.values())) != 1:
                         raise RuntimeError(f"{name}: the programs say different things: { {way: (code, len(out)) for way, (code, out) in said.items()} }")
             memory.append(ways[2].memory())
-        before = ways[2].memory()
-        what, (file, old, new) = next(iter(edits.items()))
-        for _ in range(10):
-            number += 1
-            ways[2].edit(file, old, new, number)
-            ways[2].build()
-        grown = (ways[2].memory() - before) / 10
     finally:
         for w in ways:
             w.stop()
@@ -152,7 +147,7 @@ def demo(name, compiler, rounds):
     for what in ["a clean build", "nothing to do", *edits]:
         cells = [times[what, way] for way in WAYS]
         print(f"{what:24}" + "".join(f"{f'{statistics.median(x):.3f} ({min(x):.3f})':>22}" for x in cells))
-    print(f"the process that stays: {statistics.median(memory):.0f} MB after a round, and {grown:.1f} MB more for each further edit in the program", flush=True)
+    print(f"the process that stays: {statistics.median(memory):.0f} MB after the edits of a round", flush=True)
 
 
 def main():
