@@ -1,6 +1,6 @@
 """Programs of the lab against rustc: output and exit code, with and without -O, and again with a panic at the n-th
 `tick()`. Fails if a program differs, or if fewer bodies than LEAST came from the new reader."""
-import os, glob, collections, tempfile, sys, world
+import json, os, glob, collections, tempfile, sys, world
 from world import run
 from concurrent.futures import ThreadPoolExecutor
 D = os.environ["DERUST"]; H = os.path.dirname(os.path.abspath(__file__)); T = tempfile.mkdtemp()
@@ -73,7 +73,9 @@ for k, (a, b, c) in kinds.items():
     print("   missing", b.most_common(20))
     for x in c[:SHOW]: print("   ", *x)
 for k, l in WHERE.items(): print("   old:", k, "in", *l[:6])
-wrong = sum(len(c) for _, _, c in kinds.values())
+wrong = sum(len(c) for _, _, c in kinds.values()); why = collections.Counter()
+for _, b, _ in kinds.values(): why += b
+print("SUM", json.dumps(dict(valid=len(files) - total["rustc refuses"], wrong=wrong, known=total["known"], new=total["bodies new"], old=total["bodies old"], why=why.most_common())))
 print("most memory in MB, output in MB, by whom:", world.MOST)
 print(f"RESULT programs {len(files)} wrong {wrong} bodies new {total['bodies new']} of {total['bodies new'] + total['bodies old']}, least {LEAST}")
 sys.exit(1 if wrong or not files or total["bodies new"] < LEAST else 0)

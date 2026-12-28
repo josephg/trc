@@ -117,6 +117,9 @@ pub struct Of<'a> {
     pub clos: Vec<Clos>,
     /// Of a closure that holds something: where that is, and its type.
     pub env: Option<(Ref, Ty)>,
+    /// By capture that a panic may have to drop: a local with its address, set at the beginning, as nodes are used on ways
+    /// that have nothing else in common.
+    pub held: Vec<Option<Ref>>,
     pub own: slice_own::Own,
     types: Types<'static>,
     /// By closure, its type.
@@ -154,6 +157,7 @@ impl<'a> Of<'a> {
             caps: clos[id as usize].caps.clone(),
             clos,
             env: None,
+            held: vec![],
             own: Default::default(),
             types: Types::new(w.global(), Params::of(&body.generics.kinds)),
             clos_ty,
@@ -344,6 +348,17 @@ impl<'g> Fx<'g> {
                     Home::Mem(d.p, d.off, ty)
                 }
             };
+        }
+        if let (Some((env, clo)), true) = (o.env, self.d.by_table) {
+            for (k, c) in fun.captures.iter().enumerate() {
+                let is_held = c.by == lc::By::Move && self.nd(o.caps[k]);
+                o.held.push(is_held.then(|| {
+                    let at = self.e1(op::FIELD, clo, env, k as u32);
+                    let l = self.newlocal(t::USIZE, 0);
+                    self.set(l, at);
+                    mk(LOC, l)
+                }));
+            }
         }
         for at in fun.labels.iter().map(|l| l.at).chain(go.values().copied()) {
             if !o.at_label.contains_key(&at) {

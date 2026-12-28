@@ -346,8 +346,22 @@ impl<'g> Fx<'g> {
             let ty = self.type_at(o, x.place)?;
             match if self.nd(ty) { self.left_at(o, x.place, x.state, x.parts)? } else { None } {
                 Some(left) => {
-                    self.begin_local(o, o.code.places[x.place.index()].local.index())?;
-                    let V::L(p, off) = self.place_of(o, x.place)?.v() else { return no("what is due is in no memory") };
+                    let place = o.code.places[x.place.index()];
+                    let (p, off) = if o.is_own(place.local.index()) {
+                        self.begin_local(o, place.local.index())?;
+                        let V::L(p, off) = self.place_of(o, x.place)?.v() else { return no("what is due is in no memory") };
+                        (p, off)
+                    } else {
+                        let (k, n) = o.captured(place)?;
+                        if n != place.len as usize {
+                            return no("a part of a capture is due");
+                        }
+                        (o.held[k].ok_or("a capture that nothing holds is due")?, 0)
+                    };
+                    // Else it would be set on the way to where it is first asked for, and not on others.
+                    if rk(p) == TMP {
+                        return no("the address of what is due is not known everywhere");
+                    }
                     self.push_node(ty, p, off, left, up)
                 }
                 None => up,
