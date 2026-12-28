@@ -1,0 +1,73 @@
+//! How the types of the world depend on their arguments. The files do not say it, so it is worked out from the fields,
+//! as rustc does.
+use crate::{by_item::ByItem, World};
+use derust_traits::{
+    ids::{AdtId, Item},
+    items::Variance,
+    term::*,
+};
+
+/// What two uses come to.
+fn both(a: Variance, b: Variance) -> Variance {
+    match (a, b) {
+        (Variance::Bivariant, _) => b,
+        (_, Variance::Bivariant) => a,
+        _ if a == b => a,
+        _ => Variance::Invariant,
+    }
+}
+
+impl World {
+    /// To be called when all files are read.
+    pub(crate) fn work_out_variances(&mut self) {
+        let mut found: ByItem<AdtId, Box<[Variance]>> = ByItem::default();
+        for (id, adt) in self.adts.iter() {
+            // These are so by decree.
+            let name = self.path(self.number_of(Item::Adt(id)));
+            let start = match name.rsplit("::").next() {
+                _ if adt.is_phantom => Variance::Covariant,
+                Some("UnsafeCell" | "UnsafePinned") if name.starts_with("core::") => Variance::Invariant,
+                // That of a world written as text.
+                _ if name == "UnsafeCell" => Variance::Invariant,
+                _ => Variance::Bivariant,
+            };
+            found.insert(id, vec![start; adt.params.len()].into());
+        }
+        loop {
+            let mut has_changed = false;
+            for (id, adt) in self.adts.iter() {
+                let mut mine = found.get(id).expect("entered above").clone();
+                for field in &adt.fields {
+                    self.note_uses(field.written, Variance::Covariant, &found, &mut mine);
+                }
+                let old = found.get_or_insert_with(id, Default::default);
+                has_changed |= *old != mine;
+                *old = mine;
+            }
+            if !has_changed {
+                break;
+            }
+        }
+        for (id, adt) in self.adts.iter_mut() {
+            adt.variances = std::mem::take(found.get_or_insert_with(id, Default::default));
+        }
+    }
+
+    fn note_uses(&self, term: Term, at: Variance, known: &ByItem<AdtId, Box<[Variance]>>, mine: &mut [Variance]) {
+        let kind = self.terms.kind(term);
+        if let Kind::Param(i) | Kind::Named(i) = kind {
+            if let Some(mine) = mine.get_mut(i as usize) {
+                *mine = both(*mine, at);
+            }
+        }
+        let of_adt = match kind {
+            Kind::Adt(id) => known.get(id).map_or(&[][..], |v| v),
+            _ => &[],
+        };
+        let children = self.terms.children(term);
+        for (i, &child) in children.iter().enumerate() {
+            let inner = Variance::of_child(kind, i, children.len(), of_adt);
+            self.note_uses(child, at.within(inner), known, mine);
+        }
+    }
+}

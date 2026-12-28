@@ -1,0 +1,256 @@
+//! What the solver asks about items, and in what form it wants the answers.
+use crate::{env::Envs, heads::Bucket, heads::Head, ids::*, known::Known, known::Mode, known::Rules, term::*};
+use rustc_hash::FxHashMap;
+
+/// All that the solver knows of the project comes through this.
+///
+/// - Answers do not change while `self` is lent. A row may be made when it is first asked for.
+/// - `None` says that there is no such thing.
+/// - All impls, traits and types of what a crate sees are there before anything of the crate is asked: an answer "no"
+///   rests on that.
+/// - The solver itself notes what it has read, see `Answer::reads`.
+pub trait Items: Sync {
+    /// The project's table of terms.
+    fn terms(&self) -> &Global;
+    fn envs(&self) -> &Envs;
+    /// The table of answers with the number `Known::index(rules, mode)`.
+    fn known(&self, rules: Rules, mode: Mode) -> &Known;
+
+    fn trait_(&self, id: TraitId) -> Option<&Trait>;
+    fn assoc(&self, id: AssocId) -> Option<&Assoc>;
+    fn adt(&self, id: AdtId) -> Option<&Adt>;
+    fn opaque(&self, id: OpaqueId) -> Option<&Opaque>;
+    fn signature(&self, id: FnId) -> Option<&FnItem>;
+    fn coroutine(&self, id: CoroutineId) -> Option<&Coroutine>;
+    fn impl_(&self, id: ImplId) -> &Impl;
+    /// The impls of a trait whose `Self` begins with this head; `None`: those for any type.
+    fn impls(&self, of: TraitId, head: Option<Head>) -> &Bucket;
+    /// Whether some impl of the trait specialises another.
+    fn has_special(&self, of: TraitId) -> bool;
+    fn lang(&self) -> &Lang;
+    /// For the question whether another crate may add an impl.
+    fn crate_of(&self, item: Item) -> CrateId;
+
+    /// For traces only: no answer depends on it.
+    fn name(&self, item: Item) -> String {
+        format!("{item:?}")
+    }
+}
+
+/// A term of a declaration, in which `Kind::Param` and `Kind::Named` stand for its parameters.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Scheme {
+    /// With `Erased` for every free lifetime.
+    pub erased: Term,
+    /// With the lifetimes as they are written.
+    pub written: Term,
+}
+
+/// The items that the solver itself has to find.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Lang {
+    pub sized: Option<TraitId>,
+    pub copy: Option<TraitId>,
+    pub future: Option<TraitId>,
+    /// `core::ptr::DynMetadata`.
+    pub dyn_metadata: Option<AdtId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ParamKind {
+    Lifetime,
+    Type,
+    Const,
+}
+
+/// A trait for which the compiler has rules of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LangTrait {
+    Sized,
+    MetaSized,
+    Copy,
+    Clone,
+    Fn(ClosureKind),
+    AsyncFn(ClosureKind),
+    AsyncFnKindHelper,
+    Future,
+    Iterator,
+    FusedIterator,
+    AsyncIterator,
+    Coroutine,
+    DiscriminantKind,
+    Pointee,
+    Tuple,
+    FnPtr,
+    Destruct,
+    Unsize,
+    /// `BikeshedGuaranteedNoDrop`.
+    NoDrop,
+    Transmute,
+    Field,
+    TryAsDyn,
+    Unpin,
+}
+
+/// How a closure may be called. One that is `Fn` is `FnMut` and `FnOnce` as well.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum ClosureKind {
+    Fn,
+    FnMut,
+    FnOnce,
+}
+
+/// An associated type of which the compiler itself knows the value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LangAssoc {
+    FnOnceOutput,
+    FutureOutput,
+    CoroutineYield,
+    CoroutineReturn,
+    Metadata,
+    Discriminant,
+    /// One of the traits for `async` closures.
+    OfAsyncFn,
+}
+
+#[derive(Debug, Default)]
+pub struct Trait {
+    pub is_auto: bool,
+    /// A question that comes up again within itself holds.
+    pub is_coinductive: bool,
+    /// `#[marker]`: its impls may overlap.
+    pub is_marker: bool,
+    /// The compiler implements it by looking at the type.
+    pub is_implicit: bool,
+    /// `#[fundamental]`: a new impl of it breaks others, so nobody may count on there being none.
+    pub is_fundamental: bool,
+    pub is_dyn_compatible: bool,
+    pub is_alias: bool,
+    pub lang: Option<LangTrait>,
+    /// `Self` first.
+    pub params: Box<[ParamKind]>,
+    /// The bounds that `Self` has, supertraits among them.
+    pub supers: Vec<Scheme>,
+    /// All bounds of the declaration.
+    pub clauses: Vec<Scheme>,
+    pub items: Vec<AssocId>,
+}
+
+#[derive(Debug)]
+pub struct Assoc {
+    pub of: TraitId,
+    pub lang: Option<LangAssoc>,
+    /// Not a constant.
+    pub is_type: bool,
+    /// Those of the trait, then its own.
+    pub params: Box<[ParamKind]>,
+    /// What its declaration promises about the type itself.
+    pub bounds: Vec<Scheme>,
+    /// What it promises about types within it.
+    pub inner_bounds: Vec<Scheme>,
+    /// What it demands of its arguments.
+    pub clauses: Vec<Scheme>,
+}
+
+/// How a type depends on one of its arguments.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Variance {
+    /// Not at all.
+    Bivariant,
+    Covariant,
+    Contravariant,
+    Invariant,
+}
+
+#[derive(Debug)]
+pub struct Adt {
+    pub is_struct: bool,
+    /// `PhantomData`.
+    pub is_phantom: bool,
+    pub is_manually_drop: bool,
+    pub has_unsafe_fields: bool,
+    /// `#[fundamental]`, like `Box`: for the question whose type it is, its first type argument counts as well.
+    pub is_fundamental: bool,
+    pub params: Box<[ParamKind]>,
+    /// By argument.
+    pub variances: Box<[Variance]>,
+    /// What must be `Sized` for it to be so.
+    pub sized: Option<Scheme>,
+    /// The same for `MetaSized`.
+    pub meta_sized: Option<Scheme>,
+    /// The type of its discriminant.
+    pub discriminant: Option<Term>,
+    /// The type of the last field, for a struct.
+    pub last: Option<Scheme>,
+    /// The types of the fields of all variants, each once.
+    pub fields: Vec<Scheme>,
+    pub clauses: Vec<Scheme>,
+}
+
+#[derive(Debug, Default)]
+pub struct Opaque {
+    /// The type behind it, if that is known.
+    pub hidden: Option<Scheme>,
+    /// What its declaration promises about the type itself.
+    pub bounds: Vec<Scheme>,
+    /// What it promises about types within it.
+    pub inner_bounds: Vec<Scheme>,
+    /// What it demands of its arguments.
+    pub clauses: Vec<Scheme>,
+}
+
+#[derive(Debug)]
+pub struct FnItem {
+    /// Whether its type has the traits `Fn`: it is safe and has no target features of its own.
+    pub is_callable: bool,
+    /// A function pointer.
+    pub signature: Scheme,
+    pub clauses: Vec<Scheme>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CoroutineKind {
+    Coroutine,
+    Async,
+    Gen,
+    AsyncGen,
+}
+
+#[derive(Debug)]
+pub struct Coroutine {
+    pub kind: CoroutineKind,
+    /// Not `static`: it is `Unpin`.
+    pub is_movable: bool,
+    /// The types that it keeps while it rests.
+    pub hidden: Vec<Scheme>,
+}
+
+#[derive(Debug)]
+pub struct Impl {
+    pub krate: CrateId,
+    pub of: TraitId,
+    /// `impl !Trait for ..`.
+    pub is_negative: bool,
+    /// `default impl`.
+    pub is_default: bool,
+    /// Its type can never be `Sized`, so that items may be left out.
+    pub is_for_unsized: bool,
+    pub params: Box<[ParamKind]>,
+    /// The goal that it proves.
+    pub head: Scheme,
+    pub clauses: Vec<Scheme>,
+    /// The impls that it specialises.
+    pub wider: Vec<ImplId>,
+    pub values: FxHashMap<AssocId, AssocValue>,
+}
+
+/// What an associated type or constant is for an impl.
+#[derive(Debug)]
+pub struct AssocValue {
+    /// `None`: it is missing, or a constant that is not worked out.
+    pub value: Option<Scheme>,
+    /// No narrower impl may say something else.
+    pub is_final: bool,
+    /// It stands in the impl itself, and not in the trait or in a wider impl.
+    pub is_own: bool,
+}
