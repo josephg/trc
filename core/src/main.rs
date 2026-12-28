@@ -39,8 +39,6 @@ mod finished;
 #[expect(unsafe_code)]
 mod ir;
 #[expect(unsafe_code)]
-mod keys;
-#[expect(unsafe_code)]
 mod lex;
 
 mod arm64;
@@ -131,6 +129,7 @@ mod jitter;
 mod jobs;
 mod json;
 mod keeps;
+mod keys;
 mod keywords;
 mod known;
 mod labels;
