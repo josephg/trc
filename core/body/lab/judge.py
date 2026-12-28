@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """On leaf, through the queue: builds the reader of bodies from this work tree and judges it.
 
-    judge.py                the 11 crates against rustc's facts, and whether the instructions are those of accepted.txt
+    judge.py                the 11 crates against rustc's facts, and whether the instructions are those of accepted.txt, also without
+                            notes and with all that is told to a borrow checker
     judge.py --quick        the same for three small crates
     judge.py --count        also the instructions of the processor for each body, beside those of the build NAME (--beside NAME)
     judge.py --asserts      with the checks of the reader's own state turned on
@@ -59,7 +60,7 @@ def build(asserts):
 def run(binary, *args):
     done = subprocess.run([binary, DATA, *args], capture_output=True, text=True, errors="replace")
     if done.returncode:
-        sys.exit(f"judge.py: {' '.join(args)} ends with {done.returncode}\n{done.stderr[-2000:]}")
+        sys.exit(f"judge.py: {' '.join(args)} ends with {done.returncode}\n{done.stdout[-2000:]}{done.stderr[-2000:]}")
     return done.stdout
 
 
@@ -107,6 +108,8 @@ def judge(binary, crate, accept):
         if not set(text.splitlines()) <= before and not (text.startswith("    missing") and name in refused):
             lab = next((x for n, x in theirs if n == name), "right")
             differ.append(f"said of {name}:\n{text}\n  the lab:\n{lab}")
+    # It fails if a body is not the same without notes, or by telling what a borrow checker wants, or if that is not whole.
+    run(binary, crate, "notes")
     code = run(binary, crate, "code").splitlines()
     flags, nodes = map(int, re.findall(r"\d+", code.pop()))
     text = "\n".join(code) + "\n"
