@@ -1,15 +1,15 @@
 #!/bin/bash
-# tools/routines.sh COMPILER [--check]: compiles core/rt/routines.rs for all targets and writes core/src/routines.rs, or checks that this is what it is.
+# tools/routines.sh COMPILER [--check]: compiles core/src/lib/routines.rs for all targets and writes core/src/routines.rs, or checks that this is what it is.
 # After a change of our calling convention or a new routine: build, run this, build again.
 cd "$(dirname "$0")/.."; o=$(mktemp)
-for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-unknown-unknown; do "$1" core/rt/routines.rs -o /dev/null --target $t -j 1 --routines || exit 1; done | python3 -c '
+for t in aarch64-apple-darwin x86_64-unknown-linux-gnu wasm32-unknown-unknown; do "$1" core/src/lib/routines.rs -o /dev/null --target $t -j 1 --routines || exit 1; done | python3 -c '
 import sys
 l = sys.stdin.read().split("\n"); i = 0; names = None; code = []
 while i < len(l) and l[i]:
     arch, n = map(int, l[i].split()); rows = [x.split(" ") for x in l[i + 1:i + 1 + n]]; i += 1 + n
     names = names or [r[0] for r in rows]; assert names == [r[0] for r in rows] and arch == len(code)
     code.append(rows)
-print("//! Made by tools/routines.sh from core/rt/routines.rs: the runtime that programs get if they need it. By `target::Arch` and number: code, signature on\n//! wasm, relocations (`NONE`: the panic routine).\n#![cfg_attr(rustfmt, rustfmt_skip)]\n#![allow(dead_code)] // some are only called by others\nuse crate::glob::NONE;")
+print("//! Made by tools/routines.sh from core/src/lib/routines.rs: the runtime that programs get if they need it. By `target::Arch` and number: code, signature on\n//! wasm, relocations (`NONE`: the panic routine).\n#![cfg_attr(rustfmt, rustfmt_skip)]\n#![allow(dead_code)] // some are only called by others\nuse crate::glob::NONE;")
 for i, n in enumerate(names): print(f"pub const {n[3:].upper()}: u32 = {i};")
 print(f"pub const N: u32 = {len(names)};")
 print("pub const NAMES: [&str; N as usize] = [" + ", ".join(f"\"{n[3:]}\"" for n in names) + "];")

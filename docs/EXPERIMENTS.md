@@ -865,7 +865,7 @@ What went wrong in it, for whoever writes the real one:
 **Floats** live in vector registers, numbered 32 to 63 in the same register sets as the integers, so the allocator needs no second copy of anything: a kind has a bit for "float", and a temporary asks for a register of its class.
 Literals are read by the `parse` of the standard library that the compiler is built with, which rounds exactly, once as `f64` and once as `f32`; 80,000 random ones, many next to the middle between two floats, are as in rustc (`tools/litfuzz.py`).
 
-**The runtime** is written in the language and compiled by the compiler itself (`core/rt/routines.rs`), and its machine code is a table in the compiler. A program gets the routines it calls, as instances. That needs no assembler, no second source per target, and
+**The runtime** is written in the language and compiled by the compiler itself (`core/src/lib/routines.rs`), and its machine code is a table in the compiler. A program gets the routines it calls, as instances. That needs no assembler, no second source per target, and
 constants use the compiler's own arithmetic for the same operations. The price: after a change of codegen the table must be made again, twice, until it stays.
 
 **`i128` and `u128`** are values in memory, like structs, that operators take apart into halves. `+`, `-`, comparisons, logic and shifts by constants are a few steps in place; `*`, `/`, `%`, other shifts and conversions from and to floats are routines. An integer
