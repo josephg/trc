@@ -229,7 +229,7 @@ pub fn need(g: &G, c: ConstId) {
     }
 }
 /// Evaluates or reads something as the crate `owner`, for `g`, who sees to the values of the statics that it declares.
-fn as_owner<R>(g: &G, owner: &'static G, f: impl FnOnce() -> R) -> R {
+fn as_owner<R>(g: &G, owner: &G, f: impl FnOnce() -> R) -> R {
     let r = crate::image::at_home(f);
     let declared = std::mem::take(&mut *owner.declared.lock().unwrap());
     g.declared.lock().unwrap().extend(declared);
@@ -239,7 +239,7 @@ fn as_owner<R>(g: &G, owner: &'static G, f: impl FnOnce() -> R) -> R {
 fn make(g: &G, c: ConstId) {
     outer(g, || {
         // One with parameters has IR, which all programs share.
-        if let (true, Some(owner)) = (g.consts[c].np != 0, crate::project::other_owner(g, c)) {
+        if let (true, Some(owner)) = (g.consts[c].np != 0, g.other_owner(c)) {
             // Whether code and IR of an image are right is for each crate to say. One that has taken a body from there
             // has to get the constants within it from there, too: they are in no text that could be read alone.
             if let Some(k) = g.old_ir(crate::pre::CONSTIR, c.bits()) {
@@ -2662,7 +2662,7 @@ impl Vm<'_> {
                 if !g.sigs.peek() {
                     early_sig(g, f);
                 }
-                if let Some(owner) = crate::project::other_owner(g, f) {
+                if let Some(owner) = g.other_owner(f) {
                     return as_owner(g, owner, || read_for_constants(owner, f, wide));
                 }
                 read_for_constants(g, f, wide)

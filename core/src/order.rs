@@ -190,12 +190,7 @@ impl<'g> Walk<'g> {
         let g = self.g;
         if g.win.no != 0 {
             // Each crate of a project has noted its own.
-            g.sees
-                .list
-                .iter()
-                .filter_map(|c| crate::project::left(*c))
-                .flat_map(|l| &l.foreign)
-                .for_each(|s| f(*s));
+            g.left_below().chain(g.left.get()).flat_map(|l| &l.foreign).for_each(|s| f(*s));
             return;
         }
         g.names

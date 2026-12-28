@@ -210,7 +210,7 @@ pub fn plan(g: &G, path: &str, text: &[u8]) -> Option<Plan> {
 }
 
 /// Puts what has changed in place.
-pub fn carry_out(g: &G, left: &'static Left, plan: Plan, edit: &mut Edit) {
+pub fn carry_out(g: &G, left: &Left, plan: Plan, edit: &mut Edit) {
     let Plan { old, new, same, fns, all } = plan;
     let to = |q: u32| {
         let i = same.partition_point(|x| x.0 <= q);

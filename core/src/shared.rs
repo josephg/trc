@@ -65,9 +65,6 @@ fn ends() -> &'static [AtomicUsize] {
         std::slice::from_raw_parts(reserve_kept(CRATES * TABLES * 8) as *const AtomicUsize, CRATES * TABLES)
     })
 }
-/// The table of names of a crate that is done.
-static NAMES: [ToldRef<Table>; CRATES] = [const { ToldRef::NOTHING }; CRATES];
-
 /// The part of the tables that a crate may fill. `no`: its number, 0 for a compilation alone.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Window {
@@ -118,14 +115,6 @@ pub fn note_pieces(no: u16, at: usize, size: usize) {
         PIECES[i].store(no, Relaxed);
     }
 }
-/// The names of crate `no` are there: from now on others may ask for them.
-pub fn publish_names(no: u16, names: Table) {
-    NAMES[no as usize].set(Box::leak(Box::new(names)));
-}
-pub fn names_of(no: u16) -> Option<Table> {
-    NAMES[no as usize].get().copied()
-}
-
 /// The place of the crate with each window among all of the project, by their names. Windows are given out as crates
 /// begin, which is another order each time: nothing that others can see may follow it.
 static RANKS: [AtomicU32; CRATES] = [const { AtomicU32::new(0) }; CRATES];
@@ -165,7 +154,7 @@ impl Sees {
         Sees { bits, list, place }
     }
     /// Where crate `no` is in `list`.
-    fn place(&self, no: u16) -> Option<usize> {
+    pub fn place(&self, no: u16) -> Option<usize> {
         self.place.get(no as usize).filter(|i| **i != u16::MAX).map(|i| *i as usize)
     }
     #[inline]

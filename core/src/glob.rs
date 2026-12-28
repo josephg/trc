@@ -59,7 +59,7 @@ use crate::{
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// In the token of a generic parameter list: there is a `const` in it.
 pub const GC: u32 = 1 << 31;
@@ -1033,6 +1033,15 @@ pub struct G {
     /// In a project: which part of the tables is its own, which others it sees, and the lists that all enter things in.
     pub win: crate::shared::Window,
     pub sees: Phase<crate::shared::Sees>,
+    /// In a project the crates that this one stands on, in the order of `sees`: as long as it is there, they are. No
+    /// crate holds one above it, so what an edit has replaced goes with the last crate that stood on it.
+    pub below: Vec<Arc<G>>,
+    /// The library, as an empty crate that stands on it: all others begin with what it has. Not for itself.
+    pub ground: Option<Arc<G>>,
+    /// Once its signatures are known.
+    pub left: std::sync::OnceLock<crate::project::Left>,
+    /// Of the ground: see `G::ground_declared`.
+    pub all_declared: std::sync::OnceLock<[Vec<u32>; 2]>,
     pub lists: Option<crate::shared::One<crate::shared::Lists>>,
     pub env: Option<&'static crate::project::Env>,
     pub orders: std::sync::Arc<crate::opts::Given>,
@@ -1418,12 +1427,6 @@ unsafe impl Sync for G {}
 unsafe impl Send for G {}
 
 impl G {
-    /// It is never given back while someone uses it, so it can be used for as long as the process runs.
-    #[inline]
-    /// All that a compilation knows, in its place for good.
-    pub fn in_place(self) -> &'static G {
-        Box::leak(Box::new(self))
-    }
     #[inline]
     pub fn tok(&self, i: u32) -> u32 {
         unsafe { *self.toks.add(i as usize) }

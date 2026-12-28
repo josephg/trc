@@ -26,8 +26,11 @@ pub struct Job<'a> {
     /// See lenient.rs.
     pub lenient: bool,
     /// In a project: the crate below all, its part of the tables, and its environment.
-    pub prev: Option<&'static G>,
+    pub prev: Option<Arc<G>>,
     pub win: crate::shared::Window,
+    /// The crates that it stands on, see `G::below`, and by their windows.
+    pub below: Vec<Arc<G>>,
+    pub sees: crate::shared::Sees,
     pub env: Option<&'static crate::project::Env>,
     /// See `G::debug`, if that is not what `o` says.
     pub debug: Option<bool>,
@@ -64,6 +67,8 @@ pub fn drive(o: &opts::Opts) -> i32 {
                 lenient: false,
                 prev: None,
                 win: Default::default(),
+                below: vec![],
+                sees: Default::default(),
                 env: None,
                 debug: None,
                 only_lib: false,
@@ -107,7 +112,7 @@ fn run(mut j: Job) -> Result<(), Stop> {
                 j.lenient = true;
                 crate::internal::errors_are_known();
             }
-            _ => return r,
+            _ => return r.map(|_| ()),
         }
         j.drops |= DROPS.replace(false);
         j.assets.extend(l);
@@ -275,7 +280,8 @@ pub enum Stop {
     More,
 }
 
-pub fn once(j: Job) -> Result<(), Stop> {
+/// The crate, for those of a project that stand on it.
+pub fn once(j: Job) -> Result<Arc<G>, Stop> {
     show(false);
     let r = once1(j);
     if !crate::project::on() {
@@ -285,7 +291,7 @@ pub fn once(j: Job) -> Result<(), Stop> {
 }
 
 /// Checks the bodies of `g`, a library of a project that has been read, and tells what is wrong in them.
-pub fn check(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+pub fn check(g: &G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
     match o.target.arch {
         target::Arch::Arm64 => compile::check::<cg::Cg<arm64::Arm64>>(g, o, threads),
         target::Arch::X64 => compile::check::<cg::Cg<x64::X64>>(g, o, threads),
@@ -294,7 +300,7 @@ pub fn check(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> 
 }
 
 /// See `compile::link_again`.
-pub fn link_again(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+pub fn link_again(g: &G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
     match o.target.arch {
         target::Arch::Arm64 => compile::link_again::<cg::Cg<arm64::Arm64>>(g, o, threads),
         target::Arch::X64 => compile::link_again::<cg::Cg<x64::X64>>(g, o, threads),
@@ -302,7 +308,7 @@ pub fn link_again(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), S
     }
 }
 
-fn once1(j: Job) -> Result<(), Stop> {
+fn once1(j: Job) -> Result<Arc<G>, Stop> {
     match j.o.target.arch {
         target::Arch::Arm64 => compile::<cg::Cg<arm64::Arm64>>(j),
         target::Arch::X64 => compile::<cg::Cg<x64::X64>>(j),
@@ -633,6 +639,8 @@ pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, 
                 lenient: false,
                 prev: None,
                 win: Default::default(),
+                below: vec![],
+                sees: Default::default(),
                 env: None,
                 debug: None,
                 only_lib: false,
