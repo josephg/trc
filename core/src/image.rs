@@ -1118,6 +1118,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         }
     };
     // Regions: what, where in it, content.
+    g.clean_types();
     let tables = tables(g, nsym);
     let sources = [g.src.memory(), g.toks.memory(), g.side.memory(), Stretch::of_atoms(g.syms.blocks)];
     let mut l: Vec<(u32, usize, &[u8])> = tables

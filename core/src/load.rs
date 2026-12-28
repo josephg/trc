@@ -183,6 +183,8 @@ pub struct Files {
     pub absent: Mutex<Vec<String>>,
     /// The same of the other crates of a project, `old` has only those of the library.
     pub others: Phase<Vec<crate::shared::One<Libs>>>,
+    /// The same by the window of their crate, in that order, and this one once it is done.
+    pub by_crate: Phase<Vec<(u16, crate::shared::One<Libs>)>>,
     /// Those of this crate, sorted by `base`. `late`: of files that macros name.
     pub cuts: Phase<Vec<&'static Cut>>,
     pub late: Mutex<Vec<&'static Cut>>,
@@ -838,6 +840,7 @@ impl Files {
     pub fn new(at: crate::image::Free, len: usize) -> Files {
         let end = |at: usize| (at + len + PAD).next_multiple_of(crate::memory::PAGE);
         Files {
+            by_crate: Default::default(),
             absent: Default::default(),
             text: end(at.text).into(),
             toks: end(at.toks).into(),
@@ -907,7 +910,8 @@ impl Files {
         let is = |b: u32| if before { b < q } else { b <= q };
         // None is before the first token. Pieces of the crates of a project lie in no order.
         let of = crate::shared::crate_of_piece(q.checked_sub(before as u32)?);
-        if let Some(o) = crate::project::left(of).and_then(|l| l.files) {
+        if let Ok(i) = self.by_crate.binary_search_by_key(&of, |x| x.0) {
+            let o = self.by_crate[i].1;
             let i = o.l.cuts.partition_point(|c| is(c[2] as u32));
             return Some(o.cut(i.checked_sub(1)?));
         }

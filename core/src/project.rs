@@ -77,12 +77,12 @@ impl Left {
         self.log.0.get().expect("set by `finish`")
     }
     /// There are more of those. While this and the next one run nothing else may.
-    pub fn more_scopes(&'static self, l: &[(u32, u32)]) {
+    pub fn more_scopes(&self, l: &[(u32, u32)]) {
         let all = [self.macro_scopes(), l].concat();
         self.log.0.set(Box::leak(Box::new(&*all.leak())));
     }
     /// Another stretch of source.
-    pub fn more_files(&'static self, c: &'static load::Cut) {
+    pub fn more_files(&self, c: &'static load::Cut) {
         if let Some(l) = &self.files {
             l.add(c);
         }
@@ -95,18 +95,18 @@ impl G {
     }
     /// What the crates have left that this one stands on. It is not among them itself, although `sees` has it: after
     /// its signatures it has left something, too, and its bodies are checked later.
-    pub fn left_below(&self) -> impl Iterator<Item = &'static Left> + '_ {
-        self.sees.list.iter().filter(|c| **c != self.win.no).filter_map(|c| left(*c))
+    pub fn left_below(&self) -> impl Iterator<Item = &Left> + '_ {
+        self.below.iter().filter_map(|c| c.left.get())
     }
     /// What the crate has left that has the token at `q`, if it is another one of this project.
     #[inline]
-    pub fn left_by(&self, q: u32) -> Option<&'static Left> {
+    pub fn left_by(&self, q: u32) -> Option<&Left> {
         if self.win.no == 0 {
             return None;
         }
         match self.crate_of_token(q) {
             no if no == self.win.no => None,
-            no => left(no),
+            no => self.left_of(no),
         }
     }
     /// The calls in bodies that were expanded to find the items they make, of the crate with the token at `p`.
@@ -117,7 +117,7 @@ impl G {
         }
         match self.left_by(p) {
             Some(l) => &l.made,
-            None => GROUND.get().map_or(&[], |g| &g.mac.made),
+            None => &self.ground_crate().mac.made,
         }
     }
     /// The space that expansions made for this crate have, from .. to.
@@ -171,35 +171,46 @@ pub struct Left {
     pub long: Vec<u32>,
     flags: [bool; 8],
 }
-static LEFT: [OnceLock<Left>; shared::CRATES] = [const { OnceLock::new() }; shared::CRATES];
-pub fn left(no: u16) -> Option<&'static Left> {
-    LEFT[no as usize].get()
-}
-/// All that the compiler knows of a crate that is read.
-static CRATE: [OnceLock<&'static G>; shared::CRATES] = [const { OnceLock::new() }; shared::CRATES];
-/// All that is known of the crate with window `no`, which has been read.
-pub fn table_of(no: u16) -> &'static G {
-    CRATE[no as usize].get().expect("a crate that is not there yet")
-}
-/// Who reads the bodies of the crate with window `no`: that crate, or for 0, the library, the empty one that stands on
-/// it.
-pub fn owner(no: u16) -> &'static G {
-    match no {
-        0 => GROUND.get().expect("the library comes first"),
-        no => table_of(no),
+impl G {
+    /// The crate with window `no`, if that is one of those below.
+    #[inline]
+    pub fn crate_below(&self, no: u16) -> Option<&G> {
+        // It is itself in `sees`, as the last one.
+        self.below.get(self.sees.place(no)?).map(|c| &**c)
+    }
+    /// What the crate with window `no` has left, this one or one below.
+    pub fn left_of(&self, no: u16) -> Option<&Left> {
+        if no == self.win.no {
+            Some(self)
+        } else {
+            self.crate_below(no)
+        }?
+        .left
+        .get()
+    }
+    /// The library, as the empty crate that stands on it. It reads the bodies of the library.
+    pub fn ground_crate(&self) -> &G {
+        self.ground.as_deref().unwrap_or(self)
+    }
+    /// The crate that has row `i` of a table of items, if that is not this one. Bodies are read and constants built as
+    /// that one: what is made for them, such as the constants within, gets rows of the crate that reads, and all
+    /// programs share it.
+    pub fn other_owner(&self, i: impl Key) -> Option<&G> {
+        if self.win.no == 0 {
+            return None;
+        }
+        match shared::crate_of_row(i.row() as u32) {
+            no if no == self.win.no => None,
+            0 => Some(self.ground_crate()),
+            no => Some(self.crate_below(no).expect("a crate that this one does not stand on")),
+        }
+    }
+    /// The fns and statics that the library only declares, found once: rows of its constants are written while bodies
+    /// are read, and no program has to look at them all.
+    pub fn ground_declared(&self) -> &[Vec<u32>; 2] {
+        self.ground_crate().all_declared.get().expect("the library comes first")
     }
 }
-/// The crate that has row `i` of a table of items, if that is not `g`. Bodies are read and constants built as that one:
-/// what is made for them, such as the constants within, gets rows of the crate that reads, and all programs share it.
-pub fn other_owner(g: &G, i: impl Key) -> Option<&'static G> {
-    if g.win.no == 0 {
-        return None;
-    }
-    let no = shared::crate_of_row(i.row() as u32);
-    (no != g.win.no).then(|| owner(no))
-}
-/// An empty crate that stands on the library: all others begin with what it has.
-static GROUND: OnceLock<&'static G> = OnceLock::new();
 
 fn flags(g: &G) -> [bool; 8] {
     [
@@ -256,7 +267,7 @@ impl Code {
     /// Program `g` of a project is about to make code, and all that decides how is known: from now on its tables for
     /// code are those of its way.
     pub fn choose(g: &G) {
-        let Some(ground) = GROUND.get().filter(|_| g.win.no != 0) else {
+        let Some(ground) = g.ground.as_deref() else {
             return;
         };
         // It is put together again.
@@ -318,7 +329,7 @@ macro_rules! windowed {
     };
 }
 /// The ground is there: nothing is added to what it has.
-fn settle(g: &'static G) {
+fn settle(g: &G) {
     macro_rules! lens { ($($n:literal $f:ident)*) => { $(shared::set_ground_len($n, g.$f.len());)* } }
     windowed! { lens }
     shared::set_ground_len(17, g.mac.defs.len());
@@ -327,14 +338,7 @@ fn settle(g: &'static G) {
     // Each piece of the space for expansions has one owner.
     let next = &g.mac.xnext.0;
     next.store(next.load(Relaxed).next_multiple_of(1 << shared::PIECE), Relaxed);
-    let _ = GROUND.set(g);
-    let _ = DECLARED.set(g.all_declared());
-}
-/// The fns and statics that the library only declares, found once: rows of its constants are written while bodies are
-/// read, and no program has to look at them all.
-static DECLARED: OnceLock<[Vec<u32>; 2]> = OnceLock::new();
-pub fn ground_declared() -> &'static [Vec<u32>; 2] {
-    DECLARED.get().expect("the library comes first")
+    let _ = g.all_declared.set(g.all_declared());
 }
 /// How many rows the longest table of the ground has.
 fn longest(g: &G) -> usize {
@@ -358,11 +362,8 @@ pub fn tables(old: &G, new: &mut G) {
     macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
     same! { impl_links item_links tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
     arena objcode }
-    macro_rules! one { ($($f:ident)*) => { $(new.$f = old.$f;)* } }
-    one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
-    asm_statics located }
-    // Until `Code::choose`. No code is made before that.
-    (new.codes, new.taken, new.done) = (SetOnce::new(*old.codes), SetOnce::new(*old.taken), SetOnce::new(*old.done));
+    new.lists = old.lists;
+    // Until `Code::choose`, as are `codes`, `taken` and `done`. No code is made before that.
     (new.made, new.calls) = (SetOnce::new(old.made.shared()), SetOnce::new(old.calls.shared()));
     new.pbatch = SetOnce::new(old.pbatch.shared());
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
@@ -382,13 +383,8 @@ pub fn symbols(old: &G, new: &G) {
 pub fn enter(old: &G, new: &G, base: &Image) {
     base.load_code(new);
     new.old.get_mut().share(&old.old);
-    let sees = &new.sees.list;
     let w = new.win.no;
-    let below = || {
-        sees.iter()
-            .filter(|c| **c != w)
-            .map(|c| LEFT[*c as usize].get().expect("a crate below is not done"))
-    };
+    let below = || new.below.iter().map(|c| c.left.get().expect("a crate below is not done"));
     new.names.get_mut().stand_among(
         &old.names,
         Route {
@@ -404,7 +400,8 @@ pub fn enter(old: &G, new: &G, base: &Image) {
                     vvis: 0,
                 })
                 .collect(),
-            sees: sees.iter().copied().filter(|c| *c != w).collect(),
+            sees: new.sees.clone(),
+            tables: new.below.iter().map(|c| c.names.own()).collect(),
         },
     );
     new.core.set(old.core.peek());
@@ -442,17 +439,16 @@ pub fn enter(old: &G, new: &G, base: &Image) {
     renamed.extend(below().flat_map(|x| x.renamed.iter().copied()));
     new.files.old.get_mut().extend(old.files.old.iter().copied());
     new.files.others.get_mut().extend(below().filter_map(|x| x.files));
+    let by_crate = new.files.by_crate.get_mut();
+    by_crate.extend(new.below.iter().filter_map(|c| Some((c.win.no, c.left.get()?.files?))));
+    by_crate.sort_by_key(|x| x.0);
     let crates = new.crates.get_mut();
     crates.extend(old.crates[..old.crates.len() - 1].iter().cloned());
     crates.extend(below().map(|x| x.krate.clone()));
 }
 
-/// `g` is a crate of a project that has been read.
-pub fn begun(g: &'static G) {
-    let _ = CRATE[g.win.no as usize].set(g);
-}
 /// The signatures of a library are known, and its macros: from now on others may use it.
-pub fn finish(g: &'static G, id: u64) {
+pub fn finish(g: &G, id: u64) {
     if g.win.no == 0 {
         return settle(g);
     }
@@ -496,9 +492,11 @@ pub fn finish(g: &'static G, id: u64) {
         by_trait: shared::by_trait(g, g.base.timpls.row(), g.timpls.len()),
         flags: flags(g),
     };
-    shared::publish_names(no, g.names.own());
-    begun(g);
-    let _ = LEFT[no as usize].set(l);
+    if let Some(files) = l.files {
+        g.files.by_crate.get_mut().push((no, files));
+        g.files.by_crate.get_mut().sort_by_key(|x| x.0);
+    }
+    let _ = g.left.set(l);
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -684,6 +682,11 @@ const AGAIN: i32 = 75;
 
 /// A project that is being compiled.
 struct Project {
+    /// See `G::ground`.
+    ground: Arc<G>,
+    /// What is known of each call's crate, once it was read. Nobody else but the crates above holds it: one that is
+    /// replaced goes when they are.
+    crates: Vec<Mutex<Option<Arc<G>>>>,
     /// `--time`
     time: bool,
     on: Arc<Image>,
@@ -753,13 +756,15 @@ impl Project {
             .map_or(0, |t| t.as_nanos());
         let (mut goes, mut first) = (0, None);
         while goes < GOES {
-            // All that these see, and they themselves.
-            let mut sees: Vec<u16> = vec![];
+            // All that these stand on, and they themselves.
+            let mut below: HashMap<u16, Arc<G>> = HashMap::new();
             let mut externs = vec![];
             for (n, k) in &libs {
                 let no = self.done[*k].load(Acquire);
                 assert!(no != 0, "a crate that is needed is not done");
-                sees.extend(&SEES[no as usize].get().unwrap().list);
+                let g = self.table(*k);
+                below.extend(g.below.iter().map(|c| (c.win.no, c.clone())));
+                below.insert(no, g);
                 externs.push((n.clone(), no as u64));
             }
             externs.extend(self.std.iter().filter(|x| !c.o.externs.iter().any(|e| e.0 == x.0)).cloned());
@@ -767,7 +772,8 @@ impl Project {
             let no = take_window(rows, first).map_err(fails)?;
             first = first.or(Some(no));
             shared::set_rank(no, self.ranks[i]);
-            let _ = SEES[no as usize].set(Sees::new(sees.clone(), no));
+            let sees = Sees::new(below.keys().copied().collect(), no);
+            let below = sees.list.iter().filter_map(|no| below.remove(no)).collect();
             let r = drive::once(Job {
                 o: &own,
                 base: Some(self.on.clone()),
@@ -777,20 +783,25 @@ impl Project {
                 assets: assets.clone(),
                 drops: true,
                 lenient,
-                prev: GROUND.get().copied(),
+                prev: Some(self.ground.clone()),
                 win: *shared::crate_window(no),
+                below,
+                sees,
                 env: Some(c.env),
                 debug: Some(c.debug),
                 only_lib: lib,
             });
             match r {
-                Ok(()) => {
+                Ok(g) => {
                     pm::end_of(&c.o.name, &c.o.metadata);
                     if Self::says() {
                         eprintln!("rows {} of {rows} for {} bytes: {}", shared::rows_used(no), self.sizes[i], c.o.name);
                     }
+                    self.note_files(i, &g, began);
+                    let old = self.crates[i].lock().unwrap().replace(g);
                     self.done[i].store(no, Release);
-                    self.note_files(i, CRATE[no as usize].get().unwrap(), began);
+                    // What only it has held goes with it, for which nobody has to wait.
+                    drop(old);
                     return Ok(());
                 }
                 // This one does not count: there is an end to it, as the rows are.
@@ -840,11 +851,6 @@ impl Project {
         Err(fails(format!("`{}` needs more files each time it is read", c.o.name)))
     }
 }
-static SEES: [OnceLock<Sees>; shared::CRATES] = [const { OnceLock::new() }; shared::CRATES];
-pub fn sees(no: u16) -> Sees {
-    SEES[no as usize].get().unwrap().clone()
-}
-
 /// Reads all libraries of the file, and compiles the program `o` with them.
 pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
     let parts = std::env::var(PARTS).unwrap_or_default();
@@ -879,7 +885,7 @@ pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
             let p: &'static Project = Box::leak(Box::new(p));
             let r = p.build(start);
             if std::env::var_os("PROJECT_MEMORY").is_some() {
-                memory(GROUND.get().unwrap());
+                memory(&p.ground);
             }
             if std::env::var_os("DERUST_STAY").is_some() {
                 return p.serve(r);
@@ -1008,7 +1014,7 @@ impl Project {
     /// The files of call `i` that have another text now, with that; nothing for one that cannot be read.
     fn changed(&self, i: usize) -> Vec<(usize, Option<Vec<u8>>)> {
         self.note_late_files(i);
-        let src = GROUND.get().unwrap().src;
+        let src = self.ground.src;
         let mut out = vec![];
         for (k, f) in self.files[i].lock().unwrap().iter_mut().enumerate() {
             let now = stamp(&f.path);
@@ -1047,19 +1053,19 @@ impl Project {
                     .into_iter()
                     .map(|f| f.path)
                     .find(|p| real(Some(self.all[i].env), p) == files[*k].path)?;
-                crate::edits::plan(g, name, text.as_ref()?)
+                crate::edits::plan(&g, name, text.as_ref()?)
             })
             .collect();
         let Some(plans) = plans else { return false };
         let mut edit = crate::edits::Edit::default();
         for ((k, _), p) in l.iter().zip(plans) {
             files[*k] = Stamp { path: std::mem::take(&mut files[*k].path), changed: 0, len: 0, text: p.text() };
-            crate::edits::carry_out(g, left(g.win.no).unwrap(), p, &mut edit);
+            crate::edits::carry_out(&g, g.left.get().unwrap(), p, &mut edit);
         }
-        let programs: Vec<&'static G> = programs.iter().map(|p| self.table(*p)).collect();
+        let programs: Vec<Arc<G>> = programs.iter().map(|p| self.table(*p)).collect();
         let names = g.syms.count();
         programs.iter().chain([&g]).for_each(|g| g.nsym.put(names));
-        crate::edits::forget(g, &edit);
+        crate::edits::forget(&g, &edit);
         self.fns[i].lock().unwrap().extend(edit.fns);
         true
     }
@@ -1181,7 +1187,7 @@ impl Project {
                         return last;
                     }
                 }
-                Ok("memory") => memory(GROUND.get().unwrap()),
+                Ok("memory") => memory(&self.ground),
                 _ => break,
             }
         }
@@ -1299,25 +1305,29 @@ impl Project {
         }
         Ok(())
     }
-    fn table(&self, i: usize) -> &'static G {
-        CRATE[self.done[i].load(Acquire) as usize].get().unwrap()
+    fn table(&self, i: usize) -> Arc<G> {
+        self.crates[i]
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("a crate that is needed is not done")
     }
     /// Checks those bodies of library `i` that have changed.
     fn check_some(&self, i: usize) -> Result<(), Stop> {
         let l = self.fns[i].lock().unwrap().clone();
-        crate::compile::check_some(self.table(i), &l)?;
+        crate::compile::check_some(&self.table(i), &l)?;
         // Else they are checked again the next time, whatever has changed then.
         self.fns[i].lock().unwrap().clear();
         Ok(())
     }
     fn link_again(&self, i: usize) -> Result<(), Stop> {
-        drive::link_again(self.table(i), &self.all[i].o, self.threads)
+        drive::link_again(&self.table(i), &self.all[i].o, self.threads)
     }
     /// Checks the bodies of crate `i`.
     fn check(&'static self, i: usize) {
-        let g = CRATE[self.done[i].load(Acquire) as usize].get().unwrap();
+        let g = self.table(i);
         let began = self.now();
-        match drive::check(g, &self.all[i].o, self.threads) {
+        match drive::check(&g, &self.all[i].o, self.threads) {
             Ok(()) => self.ended[i].store(true, Relaxed),
             Err(e) => self.fail(i, e),
         }
@@ -1445,14 +1455,14 @@ pub fn level_of(g: &G, ins: &Instance) -> Option<crate::opt::Opt> {
     (owner.opt != g.opt).then_some(owner.opt)
 }
 /// The library of the project that makes the code of `f`, if that has no parameters.
-fn library_of(g: &G, f: FnId) -> Option<&'static G> {
+fn library_of(g: &G, f: FnId) -> Option<&G> {
     if g.fns[f].np != 0 {
         return None;
     }
-    other_owner(g, f).filter(|owner| owner.win.no != 0)
+    g.other_owner(f).filter(|owner| owner.win.no != 0)
 }
 /// The library in one of whose fns without parameters a closure is that `args` has in it.
-fn library_of_closures(g: &G, args: Ty) -> Option<&'static G> {
+fn library_of_closures(g: &G, args: Ty) -> Option<&G> {
     if !g.nature(args.base()).has_any(crate::types::Nature::CLOSURE) {
         return None;
     }
@@ -1550,7 +1560,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         symbols,
         ..o.clone()
     };
-    drive::once(Job {
+    let ground = drive::once(Job {
         o: &ground,
         base: Some(on.clone()),
         externs: vec![],
@@ -1561,16 +1571,15 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         lenient: false,
         prev: None,
         win: Window::default(),
+        below: vec![],
+        sees: Default::default(),
         env: None,
         debug: None,
         only_lib: true,
     })
     .map_err(|_| "cannot read the library")?;
     let sizes = sizes(&all);
-    let rows = divide(GROUND.get().unwrap(), &sizes)
-        .into_iter()
-        .map(AtomicUsize::new)
-        .collect();
+    let rows = divide(&ground, &sizes).into_iter().map(AtomicUsize::new).collect();
     let mut makers = HashMap::new();
     for (i, c) in all.iter().enumerate() {
         for f in [&c.o.rlib, &c.o.rmeta] {
@@ -1581,6 +1590,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     }
     let done = all.iter().map(|_| AtomicU16::new(0)).collect();
     Ok(Project {
+        crates: all.iter().map(|_| Default::default()).collect(),
+        ground,
         ranks: ranks(&all),
         order: o.body_order,
         time: o.time,

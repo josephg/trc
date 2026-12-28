@@ -671,7 +671,7 @@ pub fn wide_ir<'g>(g: &'g G, f: FnId, thunk: bool, fx: &mut fx::Fx<'g>) -> &'sta
         .entry(f.bits() | (thunk as u32) << 31)
         .or_default()
         .clone();
-    if let (None, Some(owner)) = (slot.now(), crate::project::other_owner(g, f)) {
+    if let (None, Some(owner)) = (slot.now(), g.other_owner(f)) {
         return image::at_home(|| fx::with_kept(owner, true, |fx| wide_ir(owner, f, thunk, fx)));
     }
     filled(
@@ -759,7 +759,7 @@ pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept
         if let Some(k) = slot.now() {
             return k;
         }
-        if let Some(owner) = crate::project::other_owner(g, f) {
+        if let Some(owner) = g.other_owner(f) {
             // What is wrong in it is for that crate to tell.
             let read = guard(|| image::at_home(|| fx::with_kept(owner, true, |fx| dep_body(owner, f, fx))));
             return read.unwrap_or_else(|_| fail(0, ELSEWHERE));
@@ -793,7 +793,7 @@ impl G {
                 return (c, k);
             }
         }
-        if let Some(owner) = crate::project::other_owner(g, f) {
+        if let Some(owner) = g.other_owner(f) {
             return image::at_home(|| owner.wide_clo(f, n, &mut None));
         }
         // That of the image is not right for this program.
@@ -851,14 +851,14 @@ impl G {
         }
         // Whoever owns the fn has given its body, so also what is in it: that one may take from the image what a
         // program with other options may not. Of second bodies only those of the library have closures in an image.
-        let there = |owner: &'static G| image::at_home(|| owner.clo_ir(c, &mut None));
+        let there = |owner: &G| image::at_home(|| owner.clo_ir(c, &mut None));
         let Some(own) = x.within.peek().as_fn() else {
             if g.in_project() && g.win.no != 0 {
-                return there(crate::project::owner(0));
+                return there(self.ground_crate());
             }
             fail(x.tok, "internal compiler error: a closure of the library is neither in its image nor read again");
         };
-        if let Some(owner) = crate::project::other_owner(g, own) {
+        if let Some(owner) = g.other_owner(own) {
             return there(owner);
         }
         let fx = fx.get_or_insert_with(|| fx::Fx::new(g));

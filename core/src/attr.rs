@@ -2492,7 +2492,7 @@ impl G {
         }
         let mut l = vec![];
         if !self.only_lib {
-            l.extend(crate::project::ground_declared()[which].iter().map(|i| *i as usize));
+            l.extend(self.ground_declared()[which].iter().map(|i| *i as usize));
             l.extend(self.left_below().flat_map(|x| &x.declared[which]).map(|i| *i as usize));
         }
         l.extend(self.own_declared()[which].iter().map(|i| *i as usize));

@@ -302,7 +302,9 @@ pub struct Route {
     pub tys: crate::column::ByType<Tk>,
     /// `$crate` of each crate, a name in module 0.
     pub roots: Vec<NameSlot>,
-    pub sees: Vec<u16>,
+    pub sees: crate::shared::Sees,
+    /// The names of each crate below, in the order of `sees`.
+    pub tables: Vec<Table>,
 }
 impl Route {
     /// The entry of a name that is not of this crate, or whether the library has to be asked.
@@ -311,7 +313,8 @@ impl Route {
         let owner = of.0;
         let in_crate = |c: u16| {
             Some(
-                crate::shared::names_of(c)?
+                self.tables
+                    .get(self.sees.place(c)?)?
                     .seek(of.key(sym), Names::home(of.key(sym), sym))?
                     .read(),
             )
@@ -332,7 +335,7 @@ impl Route {
             _ => match self.tys[Ty::at(owner & !Owner::TYPE)] {
                 Tk::Struct(a) | Tk::Enum(a) => a.bits(),
                 // Items of `dyn Trait`, by the crate of the trait: few ask for these.
-                Tk::Dyn(..) => return self.sees.iter().find_map(|c| in_crate(*c)).map(Some).ok_or(()),
+                Tk::Dyn(..) => return self.sees.list.iter().find_map(|c| in_crate(*c)).map(Some).ok_or(()),
                 _ => return Err(()),
             },
         };
@@ -377,7 +380,7 @@ impl Names {
         self.old = library.old.clone();
         self.route = Some(route);
     }
-    /// The names that are new here, for `shared::publish_names`.
+    /// The names that are new here, for the crates above.
     pub fn own(&self) -> Table {
         self.table
     }
@@ -400,11 +403,7 @@ impl Names {
     }
     /// The same, but without tables that have only what is in modules before `root`.
     pub fn each_above(&self, root: u32, mut f: impl FnMut(&NameSlot)) {
-        let of_others = self
-            .route
-            .iter()
-            .flat_map(|r| &r.sees)
-            .filter_map(|c| crate::shared::names_of(*c));
+        let of_others = self.route.iter().flat_map(|r| &r.tables).copied();
         let of_images = self.old.iter().rev().filter(|o| o.1[0] > root).map(|o| o.0);
         for t in of_others.chain(of_images).chain([self.table]) {
             t.all().for_each(|e| f(&e));

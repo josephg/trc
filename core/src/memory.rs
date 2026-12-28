@@ -386,6 +386,10 @@ impl<T: Zeroed> Lent<T> {
         const { assert!(!std::mem::needs_drop::<T>() && std::mem::align_of::<T>() <= PAGE) };
         Lent(lend(n * std::mem::size_of::<T>()), PhantomData)
     }
+    /// Where it is. Only as long as this is there.
+    pub fn stretch(&self) -> Stretch {
+        self.0
+    }
 }
 impl<T: Zeroed> Deref for Lent<T> {
     type Target = [T];

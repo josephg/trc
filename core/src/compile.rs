@@ -26,6 +26,7 @@ use crate::{
     util::*,
 };
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -113,10 +114,10 @@ impl Clock {
 /// and make code of them (`bodies.rs`); make the instances that they ask for; link.
 ///
 /// Errors of a phase are told at its end, and the next one does not begin: it relies on what this one has found right.
-pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
+pub fn compile<C: Gen + 'static>(job: Job) -> Result<Arc<G>, Stop> {
     let o = job.o;
     let mut clock = Clock::new();
-    let at = match job.prev {
+    let at = match job.prev.as_deref() {
         // Among those of all, in the order in which they are read.
         Some(_) => image::Free::default(),
         None => job.base.as_ref().map_or(image::Free::default(), |b| b.free()),
@@ -126,23 +127,41 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         memory::huge_pages(false);
     }
     let plan = Plan::new(&job, len);
-    let mut threads = if plan.in_order { 1 } else { plan.threads };
+    let threads = if plan.in_order { 1 } else { plan.threads };
     par::start(plan.threads); // they can start while the tables are set up
     clock.mark("read");
 
-    let g = globals(&job, &plan, src, len, at);
+    let g = Arc::new(globals(&job, &plan, src, len, at));
+    if !project::on() {
+        // The process ends soon, which gives all back at once.
+        std::mem::forget(g.clone());
+    }
+    compile_in::<C>(&g, &job, plan, len, at, threads, clock)?;
+    Ok(g)
+}
+/// `compile` in the tables `g`, with the text read.
+fn compile_in<C: Gen + 'static>(
+    g: &G,
+    job: &Job,
+    plan: Plan,
+    len: usize,
+    at: image::Free,
+    mut threads: usize,
+    mut clock: Clock,
+) -> Result<(), Stop> {
+    let o = job.o;
     let stopped = |e: CompileError| stopped(g, e);
-    told(g, guard(|| symbols(g, &job)))?;
+    told(g, guard(|| symbols(g, job)))?;
     clock.mark("setup");
     subt("setup");
 
-    let enter = || guard(|| enter(g, &job, &plan, at));
+    let enter = || guard(|| enter(g, job, &plan, at));
     let runtime = if job.base.is_none() && inside() { RUNTIME } else { "" };
     let more = plan.free && !plan.in_order;
     let chunks = guard(|| load::load(g, enter, at, len, runtime, &mut threads, more)).and_then(|r| r);
     clock.mark("lex");
     subt("lex");
-    let r = chunks.and_then(|chunks| guard(|| declare(g, &job, chunks)));
+    let r = chunks.and_then(|chunks| guard(|| declare(g, job, chunks)));
     if r.is_err() && g.renamed() {
         return Err(Stop::Again);
     }
@@ -190,8 +209,8 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     }
 
     let mut lib: &mut [u8] = &mut [];
-    if makes_image(&job) {
-        lib = told(g, guard(|| library::<C>(g, &job, threads)))?;
+    if makes_image(job) {
+        lib = told(g, guard(|| library::<C>(g, job, threads)))?;
         clock.mark("image");
         // Upstream has checked its bodies, and what cannot be compiled is told where it is used. `PRE=1` checks them.
         if inside() && std::env::var_os("PRE").is_none() && !o.rlib.is_empty() {
@@ -302,14 +321,7 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
 
 /// The rest of the way of a program of a project. Its fns are instances like all others, and what other programs have
 /// made of the libraries is there already.
-fn program<C: Gen + 'static>(
-    g: &'static G,
-    o: &opts::Opts,
-    size: &Size,
-    threads: usize,
-    mut clock: Clock,
-) -> Result<(), Stop> {
-    project::begun(g);
+fn program<C: Gen + 'static>(g: &G, o: &opts::Opts, size: &Size, threads: usize, mut clock: Clock) -> Result<(), Stop> {
     let errs = Errors::default();
     let only = opts::Opts { bin: String::new(), ..o.clone() };
     let bodies = Bodies::<C>::compile(g, &only, size, threads, false, &errs);
@@ -533,7 +545,7 @@ fn all_there(g: &G) -> Result<(), Stop> {
 /// The text of the first file, in its place among the tables, and its length.
 fn read(job: &Job, at: image::Free) -> Result<(memory::Stretch, usize, image::Free), Stop> {
     let (input, room) = (&job.o.input[..], load::MADE + mac::TEXT);
-    if let Some(old) = job.prev {
+    if let Some(old) = job.prev.as_deref() {
         // Among the text of all, straight from the file.
         let fails = |e: String| {
             opts::error(&format!("{input}: {e}"), "");
@@ -565,18 +577,25 @@ fn read(job: &Job, at: image::Free) -> Result<(memory::Stretch, usize, image::Fr
     })
 }
 
+impl Job<'_> {
+    /// What all crates of a project have in common: that of the library, or for that itself the first one.
+    fn shared<T: Default>(&self, of: impl FnOnce(&G) -> shared::One<T>) -> shared::One<T> {
+        self.prev.as_deref().map_or_else(shared::One::default, of)
+    }
+}
+
 /// A table with room for `cap` rows. In a project only the first crate has it: `project::tables` gives others that one.
 fn fresh<T: crate::zeroed::Zeroed, K>(job: &Job, cap: usize) -> VArr<T, K> {
     VArr::new(if job.prev.is_some() { 1 } else { cap })
 }
 
 /// The tables of the crate, all of them empty.
-fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::Free) -> &'static G {
+fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::Free) -> G {
     let (o, target) = (job.o, job.o.target);
     // Typically 0.53 bytes of tokens per byte of source. Behind those of the root file is room for other files, the
     // macros of `core` and expansions.
     let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
-    let toks = if let Some(old) = job.prev {
+    let toks = if let Some(old) = job.prev.as_deref() {
         old.toks
     } else {
         // `own` and `room` together.
@@ -595,21 +614,25 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         sees: Phase::new(if job.win.no == 0 {
             Default::default()
         } else {
-            project::sees(job.win.no)
+            job.sees.clone()
         }),
+        below: job.below.clone(),
+        ground: job.prev.clone(),
+        left: Default::default(),
+        all_declared: Default::default(),
         lists: (project::on() && job.prev.is_none()).then(project::lists),
         env: job.env,
         orders: o.given.clone(),
         only_lib: job.only_lib,
-        codes: Default::default(),
+        codes: SetOnce::new(job.shared(|g| *g.codes)),
         made: SetOnce::new(shared::Stages::over(fresh(job, if project::on() { 1 << 26 } else { 1 }))),
         calls: SetOnce::new(fresh(job, if project::on() { 1 << 30 } else { 1 })),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
         connected: Default::default(),
         changed_objs: Default::default(),
-        taken: Default::default(),
+        taken: SetOnce::new(job.shared(|g| *g.taken)),
         lined: Default::default(),
-        located: Default::default(),
+        located: job.shared(|g| g.located),
         own_cells: Default::default(),
         late_drops: false.into(),
         allocs: Default::default(),
@@ -631,7 +654,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         } else {
             0
         },
-        done: Default::default(),
+        done: SetOnce::new(job.shared(|g| *g.done)),
         nakeds: Default::default(),
         gathered: Default::default(),
         gathers: Default::default(),
@@ -668,45 +691,45 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         uses: Default::default(),
         oimpls: Default::default(),
         dumps: Default::default(),
-        asm_statics: Default::default(),
+        asm_statics: job.shared(|g| g.asm_statics),
         entries: Default::default(),
         forced: Default::default(),
-        reading: Default::default(),
+        reading: job.shared(|g| g.reading),
         weaks: Default::default(),
         marks: Default::default(),
         later: Default::default(),
         bare: Default::default(),
         owned: Default::default(),
         ctors: Default::default(),
-        tys: job.prev.map_or_else(ByType::new, |old| old.tys.shared()),
+        tys: job.prev.as_deref().map_or_else(ByType::new, |old| old.tys.shared()),
         strict: Told::new(false),
         said: Default::default(),
-        unsure: Default::default(),
+        unsure: job.shared(|g| g.unsure),
         cmarks: Default::default(),
         stabs: Default::default(),
         lintat: Default::default(),
         docmacs: Default::default(),
         lint: Phase::new(lint::Lints::of(job.win.no, &o.given.lints)),
-        lay: job.prev.map_or_else(ByType::new, |old| old.lay.shared()),
+        lay: job.prev.as_deref().map_or_else(ByType::new, |old| old.lay.shared()),
         tylist: fresh(job, cap * 2),
-        tymap: Default::default(),
-        natures: job.prev.map_or_else(ByType::new, |old| old.natures.shared()),
-        found: job.prev.map_or_else(ByType::new, |old| old.found.shared()),
+        tymap: job.shared(|g| g.tymap),
+        natures: job.prev.as_deref().map_or_else(ByType::new, |old| old.natures.shared()),
+        found: job.prev.as_deref().map_or_else(ByType::new, |old| old.found.shared()),
         offs: fresh(job, 1 << 26),
         states: fresh(job, 1 << 26),
         shapes: fresh(job, 1 << 24),
         dynuse: Default::default(),
-        dynb: ByType::new(),
-        shapemap: Default::default(),
-        vtabs: Default::default(),
-        lxi: job.prev.map_or_else(ByType::new, |old| old.lxi.shared()),
+        dynb: ByType::lent(),
+        shapemap: job.shared(|g| g.shapemap),
+        vtabs: job.shared(|g| g.vtabs),
+        lxi: job.prev.as_deref().map_or_else(ByType::new, |old| old.lxi.shared()),
         lxs: fresh(job, LOCAL as usize),
         insts: fresh(job, 1 << 26),
-        instmap: Default::default(),
+        instmap: job.shared(|g| g.instmap),
         gbodies: fresh(job, cap),
-        wclos: Default::default(),
-        first_clos: Default::default(),
-        wbodies: Default::default(),
+        wclos: job.shared(|g| g.wclos),
+        first_clos: job.shared(|g| g.first_clos),
+        wbodies: job.shared(|g| g.wbodies),
         arena: if job.prev.is_some() {
             VArr::new(1)
         } else if plan.threads > 2 || plan.free {
@@ -728,7 +751,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         lates: Mutex::new(vec![]),
         put_off: Mutex::new(vec![]),
         seen: Default::default(),
-        fnobjs: Default::default(),
+        fnobjs: job.shared(|g| g.fnobjs),
         modules: fresh(job, cap),
         globs: fresh(job, cap),
         fields: fresh(job, cap),
@@ -737,11 +760,11 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         fns: fresh(job, cap),
         consts: fresh(job, cap),
         aliases: fresh(job, cap),
-        imports: VArr::new(cap),
-        steps: VArr::new(cap),
-        impls: VArr::new(cap),
+        imports: VArr::lent(cap),
+        steps: VArr::lent(cap),
+        impls: VArr::lent(cap),
         lib_impls: fresh(job, cap),
-        assoc: VArr::new(cap),
+        assoc: VArr::lent(cap),
         names: Phase::new(Names::new()),
         patsym: fresh(job, cap),
         odds: Default::default(),
@@ -775,14 +798,14 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         adtb: Told::new(false),
         wfs: false.into(),
         kinsts: fresh(job, 1 << 24),
-        kmap: Default::default(),
+        kmap: job.shared(|g| g.kmap),
         declared: Default::default(),
-        cells: Default::default(),
+        cells: job.shared(|g| g.cells),
         halt: false.into(),
-        cbodies: Default::default(),
-        cnums: Default::default(),
+        cbodies: job.shared(|g| g.cbodies),
+        cnums: job.shared(|g| g.cnums),
         kbodies: fresh(job, cap),
-        sels: VArr::new(1 << 26),
+        sels: VArr::lent(1 << 26),
         selmap: Default::default(),
         dr: Told::new(false),
         growing: Told::new(false),
@@ -795,10 +818,10 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         hc: Told::new(false),
         stands: SetOnce::new(vec![]),
         nds: Column::new(LOCAL as usize),
-        dtarget: [ByType::new(), ByType::new()],
+        dtarget: [ByType::lent(), ByType::lent()],
         objs: fresh(job, 1 << 24),
-        objlock: Default::default(),
-        strs: Default::default(),
+        objlock: job.shared(|g| g.objlock),
+        strs: job.shared(|g| g.strs),
         main: Told::new(None),
         start: Told::new(None),
         nstr0: Told::new(0),
@@ -830,18 +853,18 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         rt: o.routines,
         report: NONE.into(),
         lax: Default::default(),
-        paths: Default::default(),
-        recs: Default::default(),
+        paths: job.shared(|g| g.paths),
+        recs: job.shared(|g| g.recs),
         crates: Phase::new(vec![]),
         has_externs: Told::new(false),
         e15: SetOnce::new((false, false)),
         given: job.given.clone(),
         lenient: Lenient::new(job.lenient),
     };
-    if let Some(old) = job.prev {
+    if let Some(old) = job.prev.as_deref() {
         project::tables(old, &mut g);
     }
-    g.in_place()
+    g
 }
 
 /// The symbols that are there before the text is read.
@@ -855,7 +878,7 @@ fn symbols(g: &G, job: &Job) {
     if g.lines && job.prev.is_none() {
         g.syms.get_mut().places = (g.toks.address(), memory::rows(X0 as usize));
     }
-    if let Some(old) = job.prev {
+    if let Some(old) = job.prev.as_deref() {
         // All write where the tokens of their own text and expansions are.
         g.sources.tell(*old.sources);
         return project::symbols(old, g);
@@ -875,7 +898,7 @@ fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
     let o = job.o;
     match &job.base {
         None => builtin(g),
-        Some(b) if job.prev.is_some() => project::enter(job.prev.unwrap(), g, b),
+        Some(b) if job.prev.is_some() => project::enter(job.prev.as_deref().unwrap(), g, b),
         Some(b) => b.load(g).unwrap_or_else(|e| fail(0, format!("cannot read `{}`: {e}", b.path))),
     }
     let foreign = pm::enter(g, &job.procs);
@@ -1058,12 +1081,12 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
         tok: at.toks as u32,
         // In a project the pieces of a crate lie between those of others: `G::mine` knows which are its own.
         xtok: g.mac.mark(),
-        dr: match job.prev {
+        dr: match job.prev.as_deref() {
             Some(_) => g.mayd.peek(),
             None => job.base.as_ref().is_some_and(|b| b.drops()),
         },
     };
-    match job.prev {
+    match job.prev.as_deref() {
         None => base,
         // All crates of a project add to these tables at once: what is of the library is below its own numbers.
         Some(old) => {

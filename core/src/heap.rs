@@ -83,6 +83,10 @@ unsafe impl GlobalAlloc for Global {
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let n = size(l);
+        if cfg!(debug_assertions) {
+            // Who still reads it is not to find what was there.
+            p.write_bytes(0xde, l.size());
+        }
         if n > MAX {
             return System.dealloc(p, l);
         }

@@ -206,7 +206,7 @@ pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
 #[cold]
 pub fn reached_from(g: &G, id: u64) -> bool {
     // Each crate of a project has found that out for itself; their numbers are small.
-    if let Some(l) = u16::try_from(id).ok().filter(|_| g.win.no != 0).and_then(crate::project::left) {
+    if let Some(l) = u16::try_from(id).ok().filter(|_| g.win.no != 0).and_then(|no| g.left_of(no)) {
         return l.macros;
     }
     let mut due = vec![id];
