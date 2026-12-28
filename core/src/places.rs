@@ -237,7 +237,7 @@ impl Sites {
                 pn::MAY => pn::CALL,
                 k => k,
             };
-            self.rec.to_mut().push(kind as u8);
+            self.rec.to_mut().push(if kind == pn::COND { pn::TEXT } else { kind } as u8);
             var(self.rec.to_mut(), zig(l as i64 - line));
             var(self.rec.to_mut(), col as u64);
             (line, at) = (l as i64, s.at);
@@ -255,8 +255,9 @@ impl Sites {
                     var(self.rec.to_mut(), t.len() as u64);
                     self.rec.to_mut().extend(t);
                 }
+                // The whole message, as a text: it is what the panic has to carry, and has to stay.
                 pn::COND => {
-                    let mut t = String::new();
+                    let mut t = TEXTS[pn::COND as usize].to_string();
                     g.write_text(ins.a, ins.b, &mut t);
                     var(self.rec.to_mut(), t.len() as u64);
                     self.rec.to_mut().extend(t.as_bytes());
