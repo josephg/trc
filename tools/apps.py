@@ -313,7 +313,7 @@ class Built(cratetests.Project):
         watch = Watch(self.crate, cargo.pid)
         watch.start()
         try:
-            out, said = cratetests.communicate(cargo, limit)
+            out, said = cargo.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             note_what_runs(cargo.pid, f"{APPS}/hangs.txt")
             pid = busiest(cargo.pid)
