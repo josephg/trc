@@ -3497,7 +3497,8 @@ impl<'g> X<'g> {
             let q = self.start + i;
             let (mut w, context) = (self.g.marked_side(q), self.g.sidew(q) & !CTX);
             if w & CTX != 0 && context >= self.start && context < self.pos {
-                w += new - self.start;
+                // The new piece may lie in front of the old one.
+                w = w - self.start + new;
             }
             self.set(new + i, self.g.tok(q), w);
             if self.lines {
