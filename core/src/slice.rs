@@ -45,6 +45,19 @@ static REFUSED: std::sync::LazyLock<Option<std::sync::Mutex<std::fs::File>>> = s
     Some(std::sync::Mutex::new(file.expect("a file for the list of refused fns")))
 });
 
+/// See `Fx::s_ahead`.
+#[derive(Default)]
+pub struct Ahead {
+    /// In the order in which they will be asked for.
+    ready: std::collections::VecDeque<(FnId, Res<lc::Code>)>,
+    /// Bodies are only checked now.
+    pub now: bool,
+    spare: Vec<lc::Code>,
+}
+/// How many bodies are checked before they are lowered: `CORE_GROUP`.
+pub static GROUP: std::sync::LazyLock<usize> =
+    std::sync::LazyLock::new(|| std::env::var("CORE_GROUP").map_or(16, |n| n.parse().expect("a number")));
+
 /// The door is made ready, which is told apart in the times.
 pub fn ready() -> bool {
     is_on()
@@ -312,46 +325,82 @@ impl<'g> Fx<'g> {
     fn pp_is_plain(&self) -> bool {
         !self.wide && !self.thunk && !self.trial && !self.kctx
     }
-    pub fn s_slice(&mut self, f: FnId, ptys: &[Ty], _: &[V]) -> Res<()> {
-        let g = self.g;
+    /// Reads and checks a body, which waits in `ahead` until `s_slice` lowers it.
+    pub fn s_check(&mut self, f: FnId, ptys: &[Ty]) {
         let mut at = if *SUM { ticks() } else { 0 };
+        let read = self.s_checked(f, ptys, &mut at);
+        self.ahead.ready.push_back((f, read));
+    }
+    fn s_checked(&mut self, f: FnId, ptys: &[Ty], at: &mut u64) -> Res<lc::Code> {
+        let g = self.g;
         let body = self.s_body_of(f, ptys)?;
-        lap(&mut at, 0);
+        lap(at, 0);
         WITHIN.set(1);
         let mut worker = self.reader.take().unwrap_or_else(|| {
             let mut worker = Box::new(Worker::new(g));
             worker.note_nothing();
             worker
         });
-        let checked = worker.check(body, None);
-        lap(&mut at, 1);
-        WITHIN.set(2);
-        let done = match &checked.verdict {
-            lc::Verdict::Code(code) => {
-                LAB.set(code.fns.iter().map(|f| f.insts.len()).sum());
-                if *DUMP {
-                    dump_new(g, f, code);
-                }
-                // What today's reader notes while it reads is not wanted: this has a table of its own.
-                self.dr = false;
-                (self.d.by_table, self.d.table_top) = (self.unw, NONE);
-                self.d.table_keep.clear();
-                self.pclos.clear();
-                self.s_lower(g, code, Door::body(g, body))
-            }
+        let wrong = match worker.check(body, None).verdict {
+            lc::Verdict::Code(_) => None,
             lc::Verdict::Wrong(e) => {
                 let at = e.first().map_or(0, |e| e.at);
                 let text = &g.src[g.offset(at)..];
                 let text = String::from_utf8_lossy(&text[..text.len().min(70)]).replace('\n', " ");
-                no(format!("ERRORS {:?} at {text}", e.iter().map(|e| e.wrong).collect::<Vec<_>>()))
+                Some(format!("ERRORS {:?} at {text}", e.iter().map(|e| e.wrong).collect::<Vec<_>>()))
             }
-            lc::Verdict::Missing(what, _) => no(format!("core/body lacks {what:?}")),
+            lc::Verdict::Missing(what, _) => Some(format!("core/body lacks {what:?}")),
         };
-        drop(checked);
-        lap(&mut at, 3);
+        let code = match wrong {
+            Some(why) => no(why),
+            None => Ok(worker.take_code(self.ahead.spare.pop().unwrap_or_default())),
+        };
+        lap(at, 1);
         WITHIN.set(0);
         self.reader = Some(worker);
+        code
+    }
+    pub fn s_slice(&mut self, f: FnId, ptys: &[Ty]) -> Res<()> {
+        let g = self.g;
+        let ready = self.ahead.ready.iter().position(|x| x.0 == f).and_then(|n| self.ahead.ready.remove(n));
+        let read = match ready {
+            Some((_, read)) => read,
+            None => {
+                let mut at = if *SUM { ticks() } else { 0 };
+                self.s_checked(f, ptys, &mut at)
+            }
+        };
+        let code = read?;
+        let mut at = if *SUM { ticks() } else { 0 };
+        WITHIN.set(2);
+        LAB.set(code.fns.iter().map(|f| f.insts.len()).sum());
+        if *DUMP {
+            dump_new(g, f, &code);
+        }
+        // What today's reader notes while it reads is not wanted: this has a table of its own.
+        self.dr = false;
+        (self.d.by_table, self.d.table_top) = (self.unw, NONE);
+        self.d.table_keep.clear();
+        self.pclos.clear();
+        let done = self.s_lower(g, &code, Door::body(g, derust_run_world::body::items::BodyId(f.bits())));
+        self.ahead.spare.push(code);
+        lap(&mut at, 3);
+        WITHIN.set(0);
         done
+    }
+    /// Checks these bodies, so that lowering finds them ready. In groups, as each of the two has much code of its own:
+    /// taking turns for each body, they drive one another out of the cache.
+    pub fn s_ahead(&mut self, group: &[FnId]) {
+        self.ahead.ready.clear();
+        self.ahead.now = true;
+        for &f in group {
+            if wanted(self, f) && self.g.fns[f].opaques.is_none() && self.g.fns[f].has_body() {
+                crate::glob::GENERIC.set(self.g.fns[f].np != 0);
+                self.func1(f);
+                crate::glob::GENERIC.set(false);
+            }
+        }
+        self.ahead.now = false;
     }
     pub(super) fn lty(&mut self, o: &mut Of<'_, 'g>, t: T) -> Res<Ty> {
         o.types.of(&mut Here { fx: self, clos: &o.clos_ty }, t)

@@ -549,6 +549,8 @@ pub struct Fx<'g> {
     pub readers: Vec<Box<Fx<'g>>>,
     /// TRIAL: the reader of the new core.
     pub reader: Option<Box<derust_run_world::body::Worker<'g, G>>>,
+    /// TRIAL: bodies that are checked and wait to be lowered.
+    pub ahead: slice::Ahead,
     /// Expander of macros, and the symbols of variables bound by the body of one: (name, context) -> index in `scope`.
     pub x: Box<X<'g>>,
     pub room: Room,
@@ -1232,6 +1234,7 @@ impl<'g> Fx<'g> {
             g,
             readers: vec![],
             reader: None,
+            ahead: Default::default(),
             x: Box::new(X::of_evaluator(g)),
             room: Room {
                 one_way: None,

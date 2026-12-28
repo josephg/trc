@@ -253,8 +253,16 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         w.code.begin();
         b.worker = (number + self.g.old.parts.len()) as u32;
         b.begin(&w.code);
-        for f in b.fns() {
-            if self.g.fns[f].has_body() && !self.definers.contains(&f) {
+        let all: Vec<FnId> = b.fns().filter(|f| self.g.fns[*f].has_body() && !self.definers.contains(f)).collect();
+        let ahead = fx::slice::ready() && *fx::slice::GROUP > 1 && !alone;
+        for group in all.chunks(if ahead { *fx::slice::GROUP } else { usize::MAX }) {
+            if ahead {
+                // An error comes again when the body is read in its turn, and is told there.
+                if guard(|| w.fx.s_ahead(group)).is_err() {
+                    w.fx.anew();
+                }
+            }
+            for &f in group {
                 if alone {
                     w.fx.anew();
                 }

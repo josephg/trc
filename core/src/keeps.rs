@@ -26,7 +26,7 @@ struct Kept {
 }
 impl Kept {
     fn new(fx: Fx) -> Self {
-        let Fx { g, readers, reader: _, x, room } = fx;
+        let Fx { g, readers, reader: _, ahead: _, x, room } = fx;
         Kept {
             of: g.id,
             room,
@@ -38,7 +38,7 @@ impl Kept {
     fn used(self, g: &G) -> Fx<'_> {
         assert!(self.of == g.id, "an evaluator of another crate");
         let readers = self.readers.into_iter().map(|r| Box::new(r.used(g))).collect();
-        Fx { g, readers, reader: None, x: Box::new(X::with(g, self.x)), room: self.room }
+        Fx { g, readers, reader: None, ahead: Default::default(), x: Box::new(X::with(g, self.x)), room: self.room }
     }
 }
 /// In a project a thread works for one crate after the other: it keeps those for a few.

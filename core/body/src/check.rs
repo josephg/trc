@@ -305,6 +305,11 @@ impl<'w, W: Door> Kept<'w, W> {
     pub fn tell(&mut self, on: bool) {
         self.body.tells = on
     }
+    /// The code of the body that was read last, for as long as somebody wants it. The lists of `spare`, which nobody
+    /// reads any more, serve for the next one.
+    pub fn take_code(&mut self, spare: Code) -> Code {
+        std::mem::replace(&mut self.body.out, spare)
+    }
     pub fn note_nothing(&mut self) {
         self.sol.note(false)
     }

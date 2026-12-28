@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What whole crates cost: today's compiler and the same one with DERUST_CORE=1, by turns, each time in a new process. On simbox, with $DERUST:
-    real_time.py ROUNDS CRATE..
+    real_time.py ROUNDS CRATE..       CORE_GROUP=n: so many bodies are checked before they are lowered
 The text is expanded by rustc. Both make a library with instructions, without the borrow checker, lints capped. Before that each is compiled
 once with VERIFY and the bodies are counted; what the new core does not take goes to today's reader at once in the runs that are measured."""
 import collections, os, re, statistics, subprocess, sys, tempfile

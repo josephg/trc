@@ -333,7 +333,7 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    fn func1(&mut self, f: FnId) {
+    pub(super) fn func1(&mut self, f: FnId) {
         self.reset();
         crate::lint::OfBody::again();
         if self.g.lines {
@@ -446,8 +446,11 @@ impl<'g> Fx<'g> {
         }
         let pls = self.params(ptys, fret, fun.cabi);
         if slice::wanted(self, f) {
+            if self.ahead.now {
+                return self.s_check(f, ptys);
+            }
             let mut at = if *slice::SUM { slice::ticks() } else { 0 };
-            match self.s_slice(f, ptys, &pls) {
+            match self.s_slice(f, ptys) {
                 Ok(()) => {
                     self.pls = pls;
                     return slice::done(self, f);
