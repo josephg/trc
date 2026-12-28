@@ -1,0 +1,689 @@
+// Forms that rustc takes: written by forms.py.
+1;
+a.b.c(1, 2);
+f(|a, b| a + b);
+|a, b| a + b;
+|a: V<A, B>, c| -> M<A, B> { x };
+move |a, b| (a, b);
+|| {};
+x = |a, b| a;
+a::<A, B>(1);
+V::<A, B>::new();
+<V<A, B> as T<C, D>>::f(1);
+<A>::f();
+x as V;
+x as fn(A, B) -> C;
+x < y;
+x <= y && z;
+x as u8 >> 1;
+a << 2;
+(a, b).0;
+[a, b][0];
+S { a, b: 1, ..c };
+S {};
+return |a, b| a;
+return;
+break;
+continue;
+{ a } ;
+{ a };
+if a { b } else { c };
+if a { b } else if c { d } else { e };
+if let Some(x) = y { z };
+if let A { a, b } = c && d { e };
+match x { A { a, b } | C(a, b) => |x, y| x, _ if a < b => { 1 } _ => 2 };
+match S { _ => 1 };
+match x { _ => 1 }.foo();
+if a { b } else { c }.foo();
+match x { _ => 1 }?;
+while a < b { c };
+while let Some(x) = y { };
+for (a, b) in c..d { e };
+for x in 0..n { };
+'a: { break 'a 1 };
+unsafe { a };
+unsafe { a }.b;
+a?;
+a?.b?;
+-a;
+!a;
+*a = b;
+a += 1;
+a <<= 2;
+a >>= 2;
+a..b;
+..b;
+a..;
+..;
+a..=b;
+&a;
+&mut a;
+&&a;
+m!(a, b, c);
+m! { a, b };
+a::m!(x, y);
+m! { a }.foo();
+m! { a }?;
+crate::x;
+self.x;
+Self::X;
+Self { a };
+super::x();
+'a';
+"a, b";
+b"a";
+b'a';
+a.0.1;
+a.await;
+async { a };
+async move { a };
+const { a };
+const { 1 };
+a as V<A, B>;
+x as &'static str;
+x as *const u8;
+(|a, b| a)(1, 2);
+break 'a |a, b| c;
+f::<{ 1 }, A>();
+a::<-1, 2>();
+f(a)(b)[c].d::<E, F>();
+if (S { a: 1 }).a { };
+match (a, b) { (x, y) if let Some(z) = w => 1, _ => 2 };
+true;
+_ = a;
+(a, _) = b;
+A { a, .. } = b;
+[a, .., b] = c;
+x == y;
+x == |a, b| c;
+yield_(a);
+return a..b;
+&raw const a;
+unsafe { &raw mut a };
+a.b = |x, y| z;
+{ 1 } - 1;
+-{ 1 };
+*{ a } = 1;
+if a { } else { } ;
+({ a }) as V;
+x as V<A, B>;
+x as V<V<A, B>, C>;
+loop { };
+{ };
+loop { break |a, b| a };
+a.b::<fn(A, B) -> C>();
+a::<dyn Fn(A, B) -> C + D>();
+a::<T<X = Y>, Z>();
+a::<[u8; { N }]>();
+x as [u8; 3];
+a::<'a, B>();
+|&(a, b), ref c, mut d, _| e;
+|A { a, b }: A<X, Y>, [c, d]| e;
+|| -> V<A, B> { c };
+||| a | b;
+a || b;
+a | b;
+|a| |b, c| d;
+&|a, b| c;
+!|a, b| c;
+x.y(|a| b, |c, d| e).z;
+if let A | B = c { };
+if a == (S {}) { };
+while a.b(|x, y| z) { };
+for a in b.c(|x, y| { z }) { };
+match a { b @ 1..=5 | b @ -1 => {} c => (), };
+match a { };
+match a { x => {}, };
+match a { x => {} };
+match a { x => { } y => z, };
+match a { &x if y => {} &z => {} };
+match a { 'a'..='z' | '0' => 1, _ => 2 };
+{ a } 
+{ a }
+if a { b } else { c }
+if a { b } else if c { d } else { e }
+if let Some(x) = y { z }
+if let A { a, b } = c && d { e }
+match x { A { a, b } | C(a, b) => |x, y| x, _ if a < b => { 1 } _ => 2 }
+match S { _ => 1 }
+while a < b { c }
+while let Some(x) = y { }
+for (a, b) in c..d { e }
+for x in 0..n { }
+'a: { break 'a 1 }
+unsafe { a }
+if (S { a: 1 }).a { }
+match (a, b) { (x, y) if let Some(z) = w => 1, _ => 2 }
+unsafe { &raw mut a }
+{ 1 } - 1
+loop { }
+{ }
+loop { break |a, b| a }
+if let A | B = c { }
+if a == (S {}) { }
+while a.b(|x, y| z) { }
+for a in b.c(|x, y| { z }) { }
+match a { b @ 1..=5 | b @ -1 => {} c => (), }
+match a { }
+match a { x => {}, }
+match a { x => {} }
+match a { x => { } y => z, }
+match a { &x if y => {} &z => {} }
+match a { 'a'..='z' | '0' => 1, _ => 2 }
+m! { a, b }
+a::m! { a }
+let a;
+let a = 1;
+let a: V<A, B> = c;
+let (a, b) = c;
+let A { a, b } = c;
+let Some(x) = y else { return; };
+let Some(x) = y else { return };
+let a = |b, c| d;
+let a = { b };
+let a = if b { c } else { d };
+let a = b < c;
+let a: [u8; { 3 }] = b;
+let a = m! { x } ;
+let a = match b { _ => |x, y| z };
+let mut a = b;
+let &mut a = b;
+let a: fn(A, B) -> C = d;
+let a: &dyn Fn(A, B) = d;
+let _: V<{ 1 }> = a;
+let a = b as V<A, B>;
+fn f() {}
+fn f<A, B>(a: A, b: B) -> V<A, B> where A: T<B>, { a }
+fn f() where V<{ 1 }>: T { }
+fn f(a: V<{ 1 }>) -> V<{ N > 1 }> { a }
+fn f<const N: usize>() -> [u8; { N }] { [0; N] }
+const fn f() {}
+unsafe fn f() {}
+extern "C" fn f() {}
+unsafe extern "C" fn f() {}
+const unsafe extern "C" fn f() {}
+async fn f() {}
+pub fn f() {}
+pub(crate) fn f() {}
+pub(in crate::a) fn f() {}
+struct S;
+struct S {}
+struct S { a: V<A, B>, b: fn(A, B) -> C }
+struct S(A, V<A, B>);
+struct S<T>(T) where T: X<{ 1 }>;
+struct S<const N: usize = { 1 }>;
+struct S<T = V<{ 1 }>>(T);
+struct S<T>(T) where T: X, T: Y<{ 2 }>;
+struct S<T> where T: X, { a: T }
+enum E {}
+enum E { A, B(u8, V<A, B>), C { a: u8 }, D = 5 }
+enum E<T> where T: X, { A(T) }
+union U { a: u8, b: i8 }
+pub union U { a: u8 }
+impl A {}
+impl<T> A<T> { fn f() {} }
+impl A<{ 1 }> { fn f() {} }
+impl A<{ 1 }> for B<{ 2 }> {}
+impl<T, const N: usize> A<T, { N }> for [T; { N }] where T: X<{ 3 }>, { }
+unsafe impl A for B {}
+impl !A for B {}
+impl A for [u8; { 3 }] {}
+impl A for fn(B, C) -> D {}
+impl<T: Fn(A) -> B> C for T {}
+trait A {}
+pub trait A: B + C<{ 1 }> where D: E, { fn f(); const X: u8 = 1; type T; }
+unsafe trait A {}
+auto trait A {}
+trait A<T = B<{ 3 }>> {}
+trait A<T = u8>: B {}
+const A: u8 = 1;
+const A: V<{ 1 }> = V { a: { 1 } };
+const _: () = { fn f() {} };
+const A: usize = { 1 } + { 2 };
+static A: u8 = 1;
+static mut A: V<A, B> = { 1 };
+type A = B;
+type A<T> = V<T, { 1 }>;
+type A = [u8; { 1 }];
+use a::b;
+use a::{b, c::{d, e}};
+use a::*;
+pub use a::b as c;
+mod a {}
+mod a { mod b { fn f() {} } }
+pub mod a { }
+extern "C" {}
+unsafe extern "C" { fn f(); }
+extern "C" { fn f(a: u8, ...); static X: u8; }
+extern {}
+extern crate a;
+extern crate a as b;
+macro_rules! m { () => {} }
+macro_rules! m ( () => { 1 } );
+macro_rules! m [ () => {}; ];
+pub const fn f() -> u8 { 1 }
+extern fn f() {}
+m!(a, b);
+m![];
+crate::m!(x);
+1
+a.b.c(1, 2)
+f(|a, b| a + b)
+|a, b| a + b
+|a: V<A, B>, c| -> M<A, B> { x }
+move |a, b| (a, b)
+|| {}
+x = |a, b| a
+a::<A, B>(1)
+V::<A, B>::new()
+<V<A, B> as T<C, D>>::f(1)
+<A>::f()
+x as V
+x as fn(A, B) -> C
+x < y
+x <= y && z
+x as u8 >> 1
+a << 2
+(a, b).0
+[a, b][0]
+S { a, b: 1, ..c }
+S {}
+return |a, b| a
+return
+break
+continue
+match x { _ => 1 }.foo()
+if a { b } else { c }.foo()
+match x { _ => 1 }?
+unsafe { a }.b
+a?
+a?.b?
+-a
+!a
+*a = b
+a += 1
+a <<= 2
+a >>= 2
+a..b
+..b
+a..
+..
+a..=b
+&a
+&mut a
+&&a
+m!(a, b, c)
+a::m!(x, y)
+m! { a }.foo()
+m! { a }?
+crate::x
+self.x
+Self::X
+Self { a }
+super::x()
+'a'
+"a, b"
+b"a"
+b'a'
+a.0.1
+a.await
+async { a }
+async move { a }
+const { a }
+const { 1 }
+a as V<A, B>
+x as &'static str
+x as *const u8
+(|a, b| a)(1, 2)
+break 'a |a, b| c
+f::<{ 1 }, A>()
+a::<-1, 2>()
+f(a)(b)[c].d::<E, F>()
+true
+_ = a
+(a, _) = b
+A { a, .. } = b
+[a, .., b] = c
+x == y
+x == |a, b| c
+yield_(a)
+return a..b
+&raw const a
+a.b = |x, y| z
+-{ 1 }
+*{ a } = 1
+if a { } else { } 
+({ a }) as V
+x as V<A, B>
+x as V<V<A, B>, C>
+a.b::<fn(A, B) -> C>()
+a::<dyn Fn(A, B) -> C + D>()
+a::<T<X = Y>, Z>()
+a::<[u8; { N }]>()
+x as [u8; 3]
+a::<'a, B>()
+|&(a, b), ref c, mut d, _| e
+|A { a, b }: A<X, Y>, [c, d]| e
+|| -> V<A, B> { c }
+||| a | b
+a || b
+a | b
+|a| |b, c| d
+&|a, b| c
+!|a, b| c
+x.y(|a| b, |c, d| e).z
+if a && let Some(b) = c { }
+if let Some(a) = b && let Some(c) = d && e { }
+while a && let Some(b) = c { }
+a.0.0
+a.0 .0
+a.b.0.c()
+a[b][c].d
+a?.b?.c()?
+*a.b
+-a.b
+!a.b()
+&*a
+&mut *a
+&&mut a
+*&a
+**a
+- -a
+!!a
+(a)(b)
+a()(b)
+a.b()(c)
+(a.b)(c)
+[a, b,]
+(a,)
+a as u8 as u16
+a as *const _ as *mut B
+a as fn() -> B
+a as &dyn Fn(A) -> B
+a & b == c
+a | b & c ^ d
+a << b >> c
+a == b && c != d || e
+a = b = c
+a += b * c
+a = |b| c
+(a, b) = (c, d)
+[a, b] = c
+A { a: b, .. } = c
+A(a, _) = b
+(a.b, c[0]) = d
+((a, b), c) = d
+(.., a) = b
+a[b] += c
+*a += b
+a.b <<= c
+(a..b).c()
+return a
+break a
+continue 'a
+break 'a
+return return a
+|| return
+|a| break
+loop { break loop { } }
+'a: for b in c { }
+'a: while b { }
+'a: { break 'a }
+if a { } else if let B = c { } else { }
+match (a) { _ => { } }
+match a { b => { } c => { } }
+match a { _ if b => c, _ => d, }
+{ a }.b()
+(match a { _ => b }).c
+match a { _ => b }.c = d
+if a { b } else { c }.d()?
+loop { }.a
+-{ a }
+&{ a }
+a + { b }
+a + if b { c } else { d }
+|a, b: &C| -> D { e }
+|&a, &(b, c)| d
+|A { a, .. }| b
+|_| ()
+|mut a| a
+|a @ B(_)| c
+move || a
+|| || a
+|a| |b| c
+|| { a }
+|| -> A { b }
+|| async { a }
+A::<B>::c::<D>(e)
+A::<'a, B, 3>::c()
+<A as B>::C
+<A>::b::<C>(d)
+<[A]>::b(c)
+<&A>::b(c)
+<dyn A>::b(c)
+<A as B<C>>::D::<E>::f(g)
+<(A, B)>::c()
+<fn(A) -> B>::c()
+A::B { c, d: e, ..f }
+A::<B> { c }
+Self::A(b)
+Self(a)
+Self { a, ..b }
+crate::a::b(c)
+self::a(b)
+super::super::a(b)
+::a::b(c)
+a::b!{ c }
+a!(b).c
+a![b][c]
+a!{ b }
+a!(b)?
+"a"
+c"a"
+r"a"
+r#"a"#
+br"a"
+br#"a"#
+'\n'
+'\u{1f600}'
+"\x41"
+1u8
+1_000
+0xff_u8
+0b1
+0o7
+1.0
+1.
+1e3
+1e-3
+1.0f32
+1f64
+1_f32
+yield_
+union
+auto
+default
+raw
+safe
+a.await?
+a.await.b
+a.b.await
+async { a.await }
+async || a
+async move |a| b
+unsafe { a.b() }.c
+fn f() { } a
+a
+c
+impl A { fn b(&self) { } } c
+macro_rules! a { () => { } } a!()
+enum A { B } a
+a = b
+;
+match 3 { 1 => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 => a }
+match 3 { 2 => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 2 => a }
+match 3 { 1 => { a } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 => { a } }
+match 3 { 1 => { a }, 3 => 4, _ => 5 }
+match 3 { 1 if a => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 if a => b }
+match 3 { 1 if a < b => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 if a < b => c }
+match 3 { 1 if let Some(x) = a => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 if let Some(x) = a => c }
+match 3 { 1 if 3 => 4, _ => 5 }
+match 3 { c => d, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, c => d }
+match 3 { A { a, .. } => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, A { a, .. } => b }
+match 3 { A(a, b) => { c } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, A(a, b) => { c } }
+match 3 { A::<B, C>(a) => d, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, A::<B, C>(a) => d }
+match 3 { <A as B<C, D>>::E => f, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, <A as B<C, D>>::E => f }
+match 3 { 1..=5 => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1..=5 => a }
+match 3 { ..=5 => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, ..=5 => a }
+match 3 { -1 => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, -1 => a }
+match 3 { _ => if a { b } else { c } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => if a { b } else { c } }
+match 3 { _ => if a { b } else { c }, 3 => 4, _ => 5 }
+match 3 { _ => if a { b }, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => if a { b } }
+match 3 { _ => match a { b => c, } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => match a { b => c, } }
+match 3 { _ => match a { b => c }.d, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => match a { b => c }.d }
+match 3 { _ => { a }.b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => { a }.b }
+match 3 { _ => loop { } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => loop { } }
+match 3 { _ => { } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => { } }
+match 3 { _ => unsafe { a } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => unsafe { a } }
+match 3 { _ => unsafe { a }.b(), 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => unsafe { a }.b() }
+match 3 { _ => 'a: loop { } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => 'a: loop { } }
+match 3 { _ => 'a: { a } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => 'a: { a } }
+match 3 { _ => return, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => return }
+match 3 { _ => return a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => return a }
+match 3 { _ => break, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => break }
+match 3 { _ => a = b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => a = b }
+match 3 { _ => a += b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => a += b }
+match 3 { _ => a::<B, C>(), 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => a::<B, C>() }
+match 3 { _ => m!(a, b), 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => m!(a, b) }
+match 3 { _ => m! { a }, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => m! { a } }
+match 3 { _ => a as V<A, B>, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => a as V<A, B> }
+match 3 { _ => S { a, b }, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => S { a, b } }
+match 3 { _ => (a, b), 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => (a, b) }
+match 3 { &a => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, &a => b }
+match 3 { &mut (a, b) => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, &mut (a, b) => c }
+match 3 { ref a => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, ref a => b }
+match 3 { ref mut a => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, ref mut a => b }
+match 3 { (1, _) => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, (1, _) => a }
+match 3 { [a, .., b] => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, [a, .., b] => c }
+match 3 { m!(a, b) => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, m!(a, b) => c }
+match 3 { "a" => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, "a" => b }
+match 3 { 'a' => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 'a' => b }
+match 3 { a::B => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, a::B => c }
+match 3 { true => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, true => a }
+match 3 { | 1 | 2 => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, | 1 | 2 => a }
+match 3 { _ => x < y, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => x < y }
+match 3 { _ => while a { b } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => while a { b } }
+match 3 { _ => for a in b { c } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => for a in b { c } }
+match 3 { 1 | 2 => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 | 2 => a }
+match 3 { 1 => |a, b| a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 => |a, b| a }
+match 3 { 1 => move |a, b| { a }, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 => move |a, b| { a } }
+match 3 { 1 if |a, b| c => d, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 if |a, b| c => d }
+match 3 { a @ (1 | 2) => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, a @ (1 | 2) => b }
+match 3 { _ => |a: V<A, B>| -> V<A, B> { c }, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => |a: V<A, B>| -> V<A, B> { c } }
+match 3 { _ => a == |b, c| d, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => a == |b, c| d }
+match 3 { 1 if let Some(x) = a && b => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 if let Some(x) = a && b => c }
+match 3 { 1 if a && let Some(x) = b => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 if a && let Some(x) = b => c }
+match 3 { 1 if (let_ == 1) => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1 if (let_ == 1) => c }
+match 3 { A | B if c => {} 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, A | B if c => {} }
+match 3 { &(A | B) => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, &(A | B) => c }
+match 3 { (A | B, C) => d, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, (A | B, C) => d }
+match 3 { [A | B, ..] => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, [A | B, ..] => c }
+match 3 { A { a: B | C, .. } => d, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, A { a: B | C, .. } => d }
+match 3 { ref a @ B(_) => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, ref a @ B(_) => c }
+match 3 { mut a @ (1 | 2) => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, mut a @ (1 | 2) => b }
+match 3 { a @ 1.. => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, a @ 1.. => b }
+match 3 { 1.. => b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, 1.. => b }
+match 3 { A::B..=A::C => d, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, A::B..=A::C => d }
+match 3 { <A>::B => c, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, <A>::B => c }
+match 3 { -1.0..=1.0 => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, -1.0..=1.0 => a }
+match 3 { box_ => a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, box_ => a }
+match 3 { _ => 'a: while b { } 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => 'a: while b { } }
+match 3 { _ => const { 1 }, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => const { 1 } }
+match 3 { _ => async { 1 }, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => async { 1 } }
+match 3 { _ => &raw const a, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => &raw const a }
+match 3 { _ => .., 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => .. }
+match 3 { _ => a.., 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => a.. }
+match 3 { _ => break 'a b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => break 'a b }
+match 3 { _ => return a..b, 3 => 4, _ => 5 }
+match 3 { 3 => 4, _ => 5, _ => return a..b }

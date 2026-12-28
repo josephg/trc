@@ -763,7 +763,7 @@ fn inhabit(w: &traits::world::World, adts: &mut ByItem<Adt>) {
 }
 
 /// Attributes say nothing to a checker: what they configure out is gone already.
-fn without_attributes(toks: &mut Vec<derust_body::token::Tok>, from: usize) {
+pub fn without_attributes(toks: &mut Vec<derust_body::token::Tok>, from: usize) {
     let (mut read, mut write) = (from, from);
     while read < toks.len() {
         let kind = |i: usize| toks.get(i).map_or(Kind::End, |t| t.kind);

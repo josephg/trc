@@ -84,6 +84,12 @@ impl Tape {
         self.group.push(0);
     }
 
+    /// Takes the first half of a `||` away.
+    pub fn halve(&mut self, at: u32) {
+        let tok = &mut self.toks[at as usize];
+        (tok.kind, tok.at) = (Kind::Or, tok.at + 1);
+    }
+
     pub fn len(&self) -> (usize, usize) {
         (self.toks.len(), self.groups.len())
     }
@@ -145,6 +151,9 @@ impl Tape {
                 Kind::Shl => depth += 2,
                 Kind::Gt => depth -= 1,
                 Kind::Shr => depth -= 2,
+                // One more than belongs to the type: `S<T>= x`.
+                Kind::Ge => depth -= 1,
+                Kind::ShrEq => depth -= 2,
                 Kind::End => return at,
                 k if k.is_open() => at = self.close(at),
                 _ => {}
@@ -160,7 +169,10 @@ impl Tape {
     pub fn type_end(&self, mut at: u32) -> u32 {
         // `+` joins bounds, but `x as u8 + 1` is a sum.
         let bounds = matches!(self.kind(at), Kind::Dyn | Kind::Impl);
+        // A trait may have its arguments in brackets.
+        let mut of_trait = false;
         loop {
+            of_trait |= matches!(self.kind(at), Kind::Dyn | Kind::Impl);
             match self.kind(at) {
                 Kind::And
                 | Kind::AndAnd
@@ -174,6 +186,7 @@ impl Tape {
                 | Kind::Dyn
                 | Kind::Impl
                 | Kind::Fn
+                | Kind::For
                 | Kind::Not
                 | Kind::Arrow
                 | Kind::PathSep => at += 1,
@@ -187,8 +200,17 @@ impl Tape {
                 Kind::Lt | Kind::Shl => at = self.angle_end(at),
                 Kind::Ident | Kind::SelfType | Kind::Underscore | Kind::Crate | Kind::Super | Kind::SelfValue => {
                     at += 1;
+                    if self.kind(at) == Kind::Not && self.kind(at + 1).is_open() {
+                        return self.close(at + 1) + 1;
+                    }
                     if matches!(self.kind(at), Kind::Lt | Kind::Shl) {
                         at = self.angle_end(at)
+                    } else if of_trait && self.kind(at) == Kind::OpenParen {
+                        // `dyn Fn(A) -> B`
+                        at = self.close(at) + 1;
+                        if self.kind(at) == Kind::Arrow {
+                            continue;
+                        }
                     }
                     if !matches!(self.kind(at), Kind::PathSep | Kind::Plus) || self.kind(at) == Kind::Plus && !bounds {
                         return at;

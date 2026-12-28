@@ -17,7 +17,6 @@ macro_rules! id {
     )* };
 }
 
-mod check;
 /// The same for a number that may be absent: an `Option` of it needs no more room.
 macro_rules! id_or_none {
     ($($(#[$doc:meta])* $name:ident),* $(,)?) => { $(
@@ -34,6 +33,7 @@ macro_rules! id_or_none {
     )* };
 }
 
+mod check;
 pub mod code;
 mod coerce;
 pub mod door;
@@ -45,7 +45,6 @@ mod finish;
 mod flow;
 mod index;
 mod infer;
-
 pub mod items;
 mod nodes;
 mod parse;
@@ -66,6 +65,7 @@ use code::Checked;
 use door::Door;
 use facts::Facts;
 use items::BodyId;
+use problem::Problem;
 
 /// What a thread keeps from body to body.
 pub struct Worker<'w, W> {
@@ -79,6 +79,11 @@ impl<'w, W: Door> Worker<'w, W> {
     /// From here on a body does not say what it relied on.
     pub fn note_nothing(&mut self) {
         self.kept.note_nothing()
+    }
+    /// Everything that is wrong with a body or missing for it, with its place in the text, also what only follows from
+    /// something else.
+    pub fn problems(&mut self, body: BodyId) -> Vec<(Problem, u32)> {
+        check::Check::new(&mut self.kept, body, None).problems()
     }
     /// Reads a body. `facts`: where to write what is found of each expression, for a comparison with rustc.
     pub fn check(&mut self, body: BodyId, facts: Option<&mut Facts>) -> Checked {
