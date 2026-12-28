@@ -8,8 +8,10 @@ impl<'g> Fx<'g> {
         if al.state.peek() == AliasIs::NotWellFormed {
             let at = self.p - 1;
             al.state.set(AliasIs::Unread);
-            let e = guard(|| self.alias_ty(a));
-            fail(at, e.err().map_or("a type that is not well-formed".into(), |e| e.msg));
+            match guard(|| self.alias_ty(a)) {
+                Ok(_) => fail(at, "a type that is not well-formed"),
+                Err(e) => CompileError { is_of_run: e.is_of_run, ..CompileError::new(at, e.msg) }.raise(),
+            }
         }
         if al.state.peek() == AliasIs::Read {
             if al.bad.peek() != t::UNIT {
