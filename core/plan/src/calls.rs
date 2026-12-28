@@ -7,7 +7,7 @@ use crate::profile::{Lto, Profile, Strip};
 use crate::script::{variable_name, Hears};
 use crate::units::{Graph, Mode, Side, UnitId};
 use crate::{Call, Kind};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -124,27 +124,19 @@ impl Making<'_> {
             Side::Target => self.s.target,
         }
     }
-    /// The folder of a build script, or of one of its runs.
-    fn script_folder(&mut self, id: UnitId, name: &str) -> Result<PathBuf> {
+    /// Where a unit puts what it makes: each has a folder of its own.
+    fn folder_of(&mut self, id: UnitId, package: &Package) -> Result<PathBuf> {
         let hash = self.hash(id)?;
         let unit = &self.s.graph[id];
-        let side = if unit.mode == Mode::Run { unit.side } else { Side::Host };
-        Ok(self.place(side).join("build").join(format!("{name}-{hash:016x}")))
+        Ok(self.place(unit.side).join("build").join(&package.name).join(format!("{hash:016x}/out")))
     }
-    fn folder_of(&mut self, id: UnitId, package: &Package) -> Result<PathBuf> {
-        let unit = &self.s.graph[id];
-        Ok(match package.targets[unit.target].kind {
-            TargetKind::Script => self.script_folder(id, &package.name)?,
-            TargetKind::Example => self.place(unit.side).join("examples"),
-            _ => self.place(unit.side).join("deps"),
-        })
-    }
-    /// The end of the names of the files of a unit. A library for C that is made here has just its name.
+    /// The end of the names of the files of a unit. A program and a library for C have just their names.
     fn extra(&mut self, id: UnitId, package: &Package) -> Result<String> {
         let unit = &self.s.graph[id];
-        let types = &package.targets[unit.target].types;
-        let is_for_c = types.iter().any(|t| matches!(t, CrateType::Dylib | CrateType::Cdylib));
-        if is_for_c && package.is_local() && unit.mode != Mode::Check {
+        let target = &package.targets[unit.target];
+        let is_for_c = target.types.iter().any(|t| matches!(t, CrateType::Dylib | CrateType::Cdylib));
+        let is_program = target.kind == TargetKind::Script || target.is_program();
+        if unit.mode != Mode::Check && (is_for_c || is_program) {
             return Ok(String::new());
         }
         Ok(format!("-{:016x}", self.hash(id)?))
@@ -212,12 +204,14 @@ impl Making<'_> {
             Strip::Named(n) => code(&mut w, format!("strip={n}")),
             Strip::Default | Strip::None => {}
         }
-        let mut sides = vec![unit.side];
-        if unit.side == Side::Target && s.is_cross {
-            sides.push(Side::Host);
+        for folder in self.indirect(id)? {
+            w.extend(["-L".into(), format!("dependency={}", folder.display())]);
         }
-        for side in sides {
-            w.extend(["-L".into(), format!("dependency={}", self.place(side).join("deps").display())]);
+        if unit.side == Side::Target && s.is_cross {
+            // The same place for the host, as cargo has it.
+            let hash = self.hash(id)?;
+            let there = self.place(Side::Host).join("build").join(&package.name).join(format!("{hash:016x}/out"));
+            w.extend(["-L".into(), format!("dependency={}", there.display())]);
         }
         self.externs(&mut w, id, is_rlib)?;
         if target.is_macro {
@@ -237,7 +231,7 @@ impl Making<'_> {
             v.push(("CARGO_PRIMARY_PACKAGE".into(), "1".into()));
         }
         if let Some(run) = s.graph.script(id) {
-            v.push(("OUT_DIR".into(), self.out_dir(run, package)?.to_string_lossy().into_owned()));
+            v.push(("OUT_DIR".into(), self.folder_of(run, package)?.to_string_lossy().into_owned()));
         }
         let kind = match target.kind {
             _ if target.types == [CrateType::ProcMacro] => Kind::Macro,
@@ -292,6 +286,40 @@ impl Making<'_> {
             }
         }
     }
+    /// The folders of the crates that those below a unit need: the compiler finds them there. What a macro needs is in it.
+    fn indirect(&mut self, id: UnitId) -> Result<BTreeSet<PathBuf>> {
+        let s = self.s;
+        let near = |id: UnitId| s.graph.needs(id).iter().map(|n| n.unit);
+        let target = |id: UnitId| -> Result<(bool, bool)> {
+            let unit = &s.graph[id];
+            let package = s.packages.get(unit.package)?;
+            let t = &package.targets[unit.target];
+            Ok((t.kind == TargetKind::Script, t.types.contains(&CrateType::ProcMacro)))
+        };
+        let (mut found, mut seen, mut todo) = (HashSet::new(), HashSet::new(), vec![]);
+        for n in near(id) {
+            if !target(n)?.0 {
+                todo.push(n);
+            }
+        }
+        while let Some(n) = todo.pop() {
+            if !seen.insert(n) || target(n)?.1 {
+                continue;
+            }
+            for m in near(n) {
+                if !target(m)?.0 {
+                    found.insert(m);
+                    todo.push(m);
+                }
+            }
+        }
+        let mut folders = BTreeSet::new();
+        for n in found {
+            let package = s.packages.get(s.graph[n].package)?;
+            folders.insert(self.folder_of(n, &package)?);
+        }
+        Ok(folders)
+    }
     fn externs(&mut self, w: &mut Vec<String>, id: UnitId, is_rlib: bool) -> Result<()> {
         let s = self.s;
         for n in s.graph.needs(id) {
@@ -334,9 +362,6 @@ impl Making<'_> {
 
     // ---- build scripts ----
 
-    fn out_dir(&mut self, run: UnitId, package: &Package) -> Result<PathBuf> {
-        Ok(self.script_folder(run, &package.name)?.join("out"))
-    }
     fn run(&mut self, id: UnitId, package: &Package) -> Result<Call> {
         let s = self.s;
         let unit = &s.graph[id];
@@ -344,7 +369,7 @@ impl Making<'_> {
         let script = s.graph.needs(id).iter().map(|n| n.unit).find(|n| s.graph[*n].mode != Mode::Run);
         let program = self.file(script.expect("a script is compiled before it runs"))?;
         let platform = self.platform(unit.side).clone();
-        let out = self.out_dir(id, package)?;
+        let out = self.folder_of(id, package)?;
         let text = |p: &Path| p.to_string_lossy().into_owned();
         let mut v = self.variables(package);
         let mut add = |name: &str, value: String| v.push((name.into(), value));
@@ -391,7 +416,7 @@ impl Making<'_> {
         add("CARGO_ENCODED_RUSTFLAGS", platform.flags.join("\x1f"));
         // Where a script may find libraries that others have made.
         let own = self.place(unit.side);
-        let mut l = vec![text(&own), text(&own.join("deps")), text(&s.host.libraries)];
+        let mut l = vec![text(&own), text(&s.host.libraries)];
         let name = if s.host.triple.contains("-apple-") { "DYLD_FALLBACK_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" };
         l.extend(std::env::var(name).ok());
         v.push((name.into(), l.join(":")));
@@ -441,7 +466,7 @@ impl Making<'_> {
         }
         let s = self.s;
         let mut l: Vec<UnitId> = s.graph.script(id).into_iter().collect();
-        let mut seen: std::collections::HashSet<UnitId> = l.iter().copied().collect();
+        let mut seen: HashSet<UnitId> = l.iter().copied().collect();
         for n in s.graph.needs(id) {
             let unit = &s.graph[n.unit];
             let package = s.packages.get(unit.package)?;
