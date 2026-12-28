@@ -73,6 +73,21 @@ fn main() {
 }
 """
 
+# Three values that fit, which together don't: 4.29 GB is 104 bytes more than a number of 32 bits can say. Places in a frame are numbers of 32 bits with a sign. As with rustc such a fn compiles, and
+# overflows its stack when it is called, whichever that is. One that is not called does no harm.
+TOO_LARGE = """
+use std::{hint::black_box, mem::MaybeUninit};
+#[inline(never)]
+fn three() {
+    let a = MaybeUninit::<[u8; %d]>::uninit();
+    let b = MaybeUninit::<[u8; %d]>::uninit();
+    let c = MaybeUninit::<[u8; %d]>::uninit();
+    black_box((a.as_ptr(), b.as_ptr(), c.as_ptr()));
+}
+fn main() {
+    if std::env::args().count() > 1 { three(); }
+}
+"""
 
 REMOTE = os.environ.get("REMOTE")
 FREEBSD = any("freebsd" in arg for arg in sys.argv)
@@ -133,6 +148,15 @@ def main():
         code, err = run(program)
         if code != 0:
             bad.append(f"-O: large values that only go to the heap: code {code}, {err.strip()[-200:]!r}")
+        for size in [500_000_000, 1_000_000_000, 1_431_655_800]:
+            with open(source, "w") as f:
+                f.write(TOO_LARGE % (size, size, size))
+            for level in ["-Copt-level=0", "-Copt-level=3"]:
+                subprocess.run([compiler, source, "-o", program, *args, level], check=True)
+                send(program)
+                if run(program)[0] != 0:
+                    bad.append(f"a frame of 3 * {size} bytes that nobody needs does harm")
+                bad.append(check(program, f"3 * {size}", "main"))
     if REMOTE:
         remote(f"rm -f {THERE}", check=True)
     bad = [x for x in bad if x]
