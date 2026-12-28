@@ -627,7 +627,7 @@ pub fn no_main(g: &G) -> &'static str {
         .lock()
         .unwrap()
         .iter()
-        .any(|e| e.1 == attr::HANDLER && e.0 >= g.base.fns.into())
+        .any(|e| e.1 == crate::linknames::HANDLER && e.0 >= g.base.fns.into())
     {
         return "`#[panic_handler]` function required, but not found";
     }

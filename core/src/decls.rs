@@ -1185,7 +1185,7 @@ fn constants(g: &G, fx: &mut Fx, lib: bool, needs_std: bool, traits: bool) {
     // Not with the list locked: an error may be raised here.
     let exports = g.exports.lock().unwrap().clone();
     for (c, n) in exports {
-        if n == attr::ALLOCATOR && c.expect_static() >= g.base.consts {
+        if n == crate::linknames::ALLOCATOR && c.expect_static() >= g.base.consts {
             let c = &g.consts[c.expect_static()];
             let tr = g.galloc_fn(0).map_or(COPY, |x| x.0);
             if !g.holds(tr.into(), c.ty.peek(), 0) {
