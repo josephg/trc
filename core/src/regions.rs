@@ -3034,7 +3034,7 @@ impl Maker<'_, '_> {
                 return None;
             }
             let of = g.trargs(g.trait_of(it), &a)[0];
-            if of.is_row() && me.has_impls(of) {
+            if !of.is_local() && me.has_impls(of) {
                 me.item_by_impl(it, a)
             } else {
                 None
@@ -3043,12 +3043,12 @@ impl Maker<'_, '_> {
     }
     /// Is there such a bound here?
     fn shadows(&self) -> bool {
+        let of_fn = self.fx.cur.map(|f| &self.g.fns[f]);
+        of_fn.is_some_and(|f| self.shadow(f.b0, f.nb.into()))
+    }
+    pub(super) fn shadow(&self, b0: u32, nb: u32) -> bool {
         let g = self.g;
-        if self.fx.cur.is_none() {
-            return false;
-        }
-        let fun = &g.fns[self.fx.cur.unwrap()];
-        let mut bounds = g.bounds.slice(fun.b0 as usize, fun.nb as usize).iter();
+        let mut bounds = g.bounds.slice(b0 as usize, nb as usize).iter();
         bounds.any(|b| b.tr.is_trait() && self.has_impls(g.trargs(b.tr.expect_trait(), &b.args)[0]))
     }
     /// Is `t` a struct, a reference or the like, which only an impl gives a trait?
@@ -5904,9 +5904,14 @@ impl Maker<'_, '_> {
                 continue;
             }
             let of = self.full(b.args);
-            if of == Ty::NONE
-                || self.g.trargs(b.tr.expect_trait(), &of)[0] == t && self.fx.trait_lives(b.tr.expect_trait(), 0) != 0
-            {
+            if of == Ty::NONE {
+                return true;
+            }
+            // `Vec<T>: Any` says it of `T`, too.
+            let who = self.g.trargs(b.tr.expect_trait(), &of)[0];
+            let mut in_it = who == t;
+            self.all_open(who, &mut |x| in_it |= x == t);
+            if in_it && self.fx.trait_lives(b.tr.expect_trait(), 0) != 0 {
                 return true;
             }
         }

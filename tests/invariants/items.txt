@@ -163,3 +163,12 @@ ok: struct F<T:'static>(T) where Option<St<T>>:Clone;
 E0478: trait Su<'x,T>:'x{} struct F<'a,'b>(Box<dyn Su<'a,u8>+'b>);
 ok: trait Su<'x,T>:'x{} trait Sv<'y,'z,U>:Su<'z,U>{} struct F<'a,'b,'c:'b>(Box<dyn Sv<'a,'b,&'a u8>+'c>);
 E0478 BUT ok: trait Su<'x,T>:'x{} trait Sv<'y,'z,U>:Su<'z,U>{} struct F<'a,'b,'c:'a>(Box<dyn Sv<'a,'b,&'a u8>+'c>);
+# What real crates have
+ok BUT internal-compiler-error-the-borrow-checker-is-undecided-a: struct M<K>(K); struct H<K>(M<K>); trait N{type I;type J:Iterator<Item=Self::I>;} impl<'a,K> N for &'a M<K>{type I=(&'a K,&'a K);type J=J<'a,K>;} struct J<'a,K>(&'a K); impl<'a,K> Iterator for J<'a,K>{type Item=(&'a K,&'a K);fn next(&mut self)->Option<Self::Item>{None}} impl<'a,K> N for &'a H<K> where &'a M<K>:N{type I=<&'a M<K> as N>::I;type J=<&'a M<K> as N>::J;}
+ok: trait E:'static{type V;} struct On2<'w,T:E>(&'w mut T::V); trait Sy{type In;} trait Ob<T:E>:Sy<In=On2<'static,T>>{}
+E0310 BUT ok: trait E{type V;} struct On2<'w,T:E>(&'w mut T::V); trait Sy{type In;} trait Ob<T:E>:Sy<In=On2<'static,T>>{}
+ok: struct D<T,P,const M:usize>(T,P); type A<T,P=u8,const M:usize=0>=D<T,P,M>; struct F{a:A<String>}
+ok: struct D<T,P,const M:usize>(T,P); type A<T,P=u8,const M:usize=0>=D<T,P,M>; fn f(a:&A<String>)->&A<String>{let b:A<u8,u8,1>=D(1,2);a}
+ok: impl<T> P for Vec<T> where Vec<T>:std::any::Any {type I=St<T>;}
+E0310: impl<T> P for Vec<T> where Vec<T>:Copy {type I=St<T>;}
+ok: impl<'a> P for &'a u8 where Vec<&'a u8>:std::any::Any {type I=St<&'a u8>;}

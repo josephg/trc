@@ -113,23 +113,30 @@ impl Fx<'_> {
         let place = match x {
             Item::Adt(a) if g.adts[a].tok != 0 => {
                 self.enter_wf_adt(a);
-                self.known_here_by(|m| m.adt(a))
+                self.known_here_by((g.adts[a].b0, g.adts[a].nb), |m| m.adt(a))
             }
-            // One whose header has an error is not known, and nor is one that says of an item that it is itself.
             Item::Impl(i) if !self.is_broken(g.impl_at(i)) => {
                 self.enter_header(i);
-                self.known_here_by(|m| m.header(i))
+                let x = g.impl_at(i);
+                let bounds = if x.for_tok == 0 {
+                    (0, 0)
+                } else {
+                    (g.timpls[x.id].b0, g.timpls[x.id].nb)
+                };
+                self.known_here_by(bounds, |m| m.header(i))
             }
             Item::Trait(tr) if g.traits[tr].tok != 0 => {
                 self.enter_trait(tr, &g.traits[tr]);
                 self.assume_self(tr);
-                self.known_here_by(|m| m.trait_(tr))
+                let bounds = g.bounds.slice(g.traits[tr].b0 as usize, g.traits[tr].nb as usize);
+                self.assume_all(&bounds[g.traits[tr].ns as usize..]);
+                self.known_here_by((g.traits[tr].b0, g.traits[tr].nb), |m| m.trait_(tr))
             }
-            Item::Fn(f) if self.has_text(f) && g.fns[f].constructs().is_none() && !self.is_unread(&g.fns[f]) => {
+            Item::Fn(f) if self.is_written(f) && !self.is_unread(&g.fns[f]) => {
                 let fun = &g.fns[f];
                 self.enter_wf(0, 0, Some(fun), fun.sig);
                 self.module = fun.module;
-                self.known_here_by(|m| m.signature(f))
+                self.known_here_by((fun.b0, fun.nb.into()), |m| m.signature(f))
             }
             Item::Const(c) => {
                 let k = &g.consts[c];
@@ -140,17 +147,22 @@ impl Fx<'_> {
                     self.enter_wf(k.b0, k.nb, None, k.tok);
                 }
                 self.module = k.module;
-                self.known_here_by(|m| m.constant_type(c))
+                self.known_here_by((k.b0, k.nb), |m| m.constant_type(c))
             }
             _ => None,
         };
         place.map_or(vec![], |p| p.errs)
     }
-    /// The same for a fn: it does not have the parameters that it declares.
+    /// Not a constructor, nor what calls `main`.
+    fn is_written(&self, f: FnId) -> bool {
+        self.has_text(f) && !matches!(self.g.fns[f].code.get(), FnCode::Constructor(_) | FnCode::Start(_))
+    }
+    /// Did the text of this fn have an error? Then it does not have the parameters that it declares.
     fn is_unread(&self, fun: &Func) -> bool {
         let list = own_list(self.g, fun.sig);
         list != 0 && crate::internal::has_errors() && self.g.generics(list, |_, _| {}).0 > fun.np as u32
     }
+    /// Had the header of this impl one, or does it say of an item that it is itself? That is told elsewhere.
     fn is_broken(&self, x: &Impl) -> bool {
         let g = self.g;
         if x.for_tok == 0 {
@@ -185,8 +197,10 @@ impl Fx<'_> {
         }
         self.module = x.module;
     }
-    fn known_here_by(&mut self, f: impl FnOnce(&mut Maker) -> Option<Place>) -> Option<Place> {
+    /// Where these bounds hold.
+    fn known_here_by(&mut self, bounds: (u32, u32), f: impl FnOnce(&mut Maker) -> Option<Place>) -> Option<Place> {
         self.held_against(|m| {
+            m.shadowed = m.shadow(bounds.0, bounds.1);
             let r = f(m);
             m.answered(&Lives::given(1));
             r
@@ -253,19 +267,20 @@ impl Maker<'_, '_> {
             let a = match default {
                 Some(p) => {
                     let parts: Vec<&[u32]> = given.of.iter().map(|a| &a.l[..]).collect();
-                    let a = self.asked(&mut s, &p, *ty, &of.lifes, &parts, &types)?;
-                    let q = self.pattern_of(&a);
-                    let mut here = (*place.here).clone();
-                    self.fx.implied(a.ty, &q.l, &q.tys, &mut here.outlives, &mut here.types);
-                    (place.known, place.here) = (outlived(&here), Rc::new(here));
+                    let a = self.asked(&mut s, &p, *ty, &of.lifes, &parts, &types);
+                    if let Some(a) = &a {
+                        self.grant(&mut place, a);
+                    }
                     a
                 }
                 None => {
                     self.granted(&mut place, *ty, p);
                     self.type_at(&mut place, *ty, p, at);
-                    self.own_type(&mut s, p, *ty, &mut place)?
+                    self.own_type(&mut s, p, *ty, &mut place)
                 }
             };
+            self.answered(&s);
+            let Some(a) = a else { return Some(place) };
             given.of.push(a);
         }
         self.wheres(&mut place, (ti.b0, ti.nb), x.ty_tok);
@@ -372,11 +387,14 @@ impl Maker<'_, '_> {
     fn granted(&mut self, place: &mut Place, ty: Ty, p: &Pat) {
         let mut s = place.lives();
         if let Some(a) = self.own_type(&mut s, p, ty, place) {
-            let q = self.pattern_of(&a);
-            let mut here = (*place.here).clone();
-            self.fx.implied(a.ty, &q.l, &q.tys, &mut here.outlives, &mut here.types);
-            (place.known, place.here) = (outlived(&here), Rc::new(here));
+            self.grant(place, &a);
         }
+    }
+    fn grant(&mut self, place: &mut Place, a: &Full) {
+        let q = self.pattern_of(a);
+        let mut here = (*place.here).clone();
+        self.fx.implied(a.ty, &q.l, &q.tys, &mut here.outlives, &mut here.types);
+        (place.known, place.here) = (outlived(&here), Rc::new(here));
     }
     /// The type `ty` stands at `tk`. True if all holds that it asks.
     fn type_at(&mut self, place: &mut Place, ty: Ty, p: &Pat, tk: u32) -> bool {
@@ -425,10 +443,10 @@ impl Maker<'_, '_> {
                 let Some(x) = t.param_row().and_then(|i| args.get(i as usize)) else {
                     continue;
                 };
-                let y = if *y == STATIC {
-                    STATIC
-                } else {
-                    *own.get(*y as usize - 1)?
+                let y = match own.get((*y as usize).wrapping_sub(1)) {
+                    _ if *y == STATIC => STATIC,
+                    Some(y) => *y,
+                    None => continue,
                 };
                 let mut s = place.lives();
                 self.all_outlive(&mut s, x.ty, &x.l, y, tk, Why::Predicate);
@@ -556,6 +574,7 @@ impl Maker<'_, '_> {
                 }
                 let mut s = place.lives();
                 let Some(full) = self.own_type(&mut s, p, ty, place) else {
+                    self.answered(&s);
                     break;
                 };
                 all.push(full);
@@ -572,10 +591,11 @@ impl Maker<'_, '_> {
         let g = self.g;
         let t = &g.traits[x.tr];
         let sig = self.fx.sig_of_trait(x.tr);
-        if sig.n as usize != x.lifes.len() + 1 {
-            return;
-        }
         let mut s = place.lives();
+        if sig.n as usize != x.lifes.len() + 1 {
+            s.lose([x.of[0].ty, Ty::NONE]);
+            return self.answered(&s);
+        }
         let own = |y: u32| if y == STATIC { STATIC } else { x.lifes[y as usize - 1] };
         for (a, b) in sig.outlives.iter().filter(|x| x.0 < sig.n && x.1 < sig.n) {
             s.edge(own(*a), own(*b), tk, Why::Predicate);

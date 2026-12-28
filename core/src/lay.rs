@@ -729,7 +729,12 @@ impl Fx<'_> {
                 }
                 if types.len() > o.parts.len() {
                     let n = o.parts.len();
-                    self.not_laid(format!("`{}` is written with {} of {n} types", self.tn(t), types.len()));
+                    self.not_laid(format!(
+                        "`{}` is written with {} of {n} types at `{}`",
+                        self.tn(t),
+                        types.len(),
+                        g.tok_text(g.tok(self.p))
+                    ));
                     return Err("number of types");
                 }
                 let own: Vec<u32> = out.l[out.l.len() - o.n as usize..].to_vec();
@@ -749,8 +754,8 @@ impl Fx<'_> {
                 let lifes = lifes.map(|(name, is)| Region { life: Life::Named(*name), is }).collect();
                 let mut of: Vec<Ty> = g.tuple_of(args).iter().map(|t| self.type_in(*t, scope)).collect();
                 for x in alias.defaults.iter().skip(of.len()) {
-                    let (t, _) = x.as_ref().ok_or("parameter of an alias")?;
-                    of.push(g.subst(*t, &of));
+                    // That of a constant is not kept: it has no lifetimes.
+                    of.push(x.as_ref().map_or(cgen::NO_CONST, |(t, _)| g.subst(*t, &of)));
                 }
                 let given = Given {
                     trees: types.into_iter().map(|x| (x, scope)).collect(),
