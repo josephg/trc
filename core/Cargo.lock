@@ -43,6 +43,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "derust-traits"
+version = "0.1.0"
+dependencies = [
+ "hashbrown",
+ "rustc-hash",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
