@@ -68,6 +68,11 @@ pub struct Prepared {
     pub env: Vec<Bound>,
     pub me: Ty,
     pub ret: Ty,
+    /// The trait or the impl around it: `Fx::scope_item`.
+    pub used: bool,
+    pub own: (Option<TraitId>, Ty),
+    pub trown: Option<TraitId>,
+    pub saids: Vec<u32>,
 }
 impl Ahead {
     pub fn prepared(&mut self, f: FnId) -> Option<Prepared> {
@@ -79,7 +84,7 @@ impl Ahead {
 }
 /// How many bodies are checked before they are lowered: `CORE_GROUP`.
 pub static GROUP: std::sync::LazyLock<usize> =
-    std::sync::LazyLock::new(|| std::env::var("CORE_GROUP").map_or(16, |n| n.parse().expect("a number")));
+    std::sync::LazyLock::new(|| std::env::var("CORE_GROUP").map_or(64, |n| n.parse().expect("a number")));
 
 /// The door is made ready, which is told apart in the times.
 pub fn ready() -> bool {
@@ -361,7 +366,9 @@ impl<'g> Fx<'g> {
             BODIES.lock().unwrap().push((self.g.tok(self.g.fns[f].body()).payload(), ticks() - begin));
         }
         let (psc, env) = (std::mem::take(&mut self.psc), std::mem::take(&mut self.env));
-        let before = Some(Prepared { psc, env, me: self.self_ty, ret: self.ret });
+        let saids = std::mem::take(&mut self.saids);
+        let (used, own, trown) = (self.used, (self.own, self.owna), self.trown);
+        let before = Some(Prepared { psc, env, me: self.self_ty, ret: self.ret, used, own, trown, saids });
         self.ahead.ready.push_back(Waiting { f, read, before });
     }
     fn s_checked(&mut self, f: FnId, ptys: &[Ty], at: &mut u64) -> Res<lc::Code> {

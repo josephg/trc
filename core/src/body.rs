@@ -379,6 +379,7 @@ impl<'g> Fx<'g> {
         let mut nptys: Vec<Ty>;
         if let Some(before) = prepared {
             (self.psc, self.env, me, fret) = (before.psc, before.env, before.me, before.ret);
+            (self.used, (self.own, self.owna), self.trown, self.saids) = (before.used, before.own, before.trown, before.saids);
         } else if fun.np != 0 {
             fret = self.nz(fret);
             if ptys.iter().any(|t| g.hasj(*t)) {
