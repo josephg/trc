@@ -102,25 +102,30 @@ impl<T: Target> Pass<'_, T> {
         for at in named.from + done..named.from + named.len {
             let id = self.s.owned.rows[path as usize];
             let row = *self.s.rows.row(id);
-            (path) = match self.code.projs[at as usize] {
-                Proj::Deref if matches!(row.form, Form::Box { .. }) => {
-                    let content = self.s.rows.inner(self.t, id)?;
-                    self.part_of(path, CONTENT, content)
-                }
+            let (first, parts, part) = match self.code.projs[at as usize] {
+                Proj::Deref if matches!(row.form, Form::Box { .. }) => (CONTENT, 1, self.s.rows.inner(self.t, id)?),
                 Proj::Field { variant, field } => {
                     let part = self.s.rows.field(self.t, id, variant, field)?;
-                    self.part_of(path, part.number, part.row)
+                    (part.number, 1, part.row)
                 }
                 Proj::At { index, from_end } if row.form == Form::Array => {
-                    let element = self.s.rows.inner(self.t, id)?;
-                    self.part_of(path, if from_end { row.count - index } else { index }, element)
+                    let n = if from_end { row.count - index } else { index };
+                    (n, 1, self.s.rows.inner(self.t, id)?)
                 }
                 Proj::Sub { from, to } if row.form == Form::Array => {
-                    let element = self.s.rows.inner(self.t, id)?;
-                    return Ok((from..row.count - to).map(|n| self.part_of(path, n, element)).collect());
+                    (from, row.count - to - from, self.s.rows.inner(self.t, id)?)
                 }
                 _ => return Ok(vec![]),
             };
+            // What needs no drop is never gone, as a `u8` that a `move` closure copies out of a value with a `Drop` of
+            // its own. If it were a part here, only the parts of that value would be dropped.
+            if !self.s.rows.row(part).drops {
+                return Ok(vec![]);
+            }
+            if parts != 1 {
+                return Ok((first..first + parts).map(|n| self.part_of(path, n, part)).collect());
+            }
+            path = self.part_of(path, first, part);
         }
         Ok(vec![path])
     }
