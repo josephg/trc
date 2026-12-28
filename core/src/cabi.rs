@@ -52,6 +52,11 @@ const VEC: u8 = 0x80 | FL;
 fn bytes(k: u8) -> u32 {
     1 << if k & VEC == VEC { k & 7 } else { k & 3 }
 }
+/// Has `t` 128 bits as an integer, or as an enum without data, which travels as the integer of its discriminant?
+fn is_wide_integer(g: &G, t: Ty) -> bool {
+    let is_enum = |a: &Adt| a.is_enum() && a.nf == 0 && a.int_type().is_some_and(is_wide);
+    is_wide(t) || g.adt(t).is_some_and(is_enum)
+}
 /// The scalars in a value of type `t` at `off`. With floats, classes come from this: x86-64 one per 8 bytes, arm64 up
 /// to 4 equal ones (HFA).
 fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
@@ -66,7 +71,7 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
         f(off, g.pk);
         return f(off + g.pw, g.pk);
     }
-    if is_wide(t) {
+    if is_wide_integer(g, t) {
         f(off, HALF);
         return f(off + 8, HALF);
     }
@@ -211,7 +216,8 @@ pub fn classify_win(g: &G, params: &[Ty], ret: Ty) -> CSig {
         )
     };
     let (mut rb, rl) = by(ret);
-    if is_wide(g.c_inner(ret)) || g.vector(g.c_inner(ret)).is_some() {
+    let inner = g.c_inner(ret);
+    if is_wide_integer(g, inner) || g.vector(inner).is_some() {
         rb = By::Wide;
     }
     let first = (rb == By::Ref) as u32;

@@ -590,7 +590,8 @@ pub struct Trait {
     pub auto: bool,  // the type decides, without an impl: `auto trait`, and `FnPtr`
     pub uns: bool,   // `unsafe trait`
     pub konst: bool,
-    // 1 for `attr::MARK`, 2 for `ALWAYS`, 3: an alias, `trait A = B;`; or with 4 for `OVERLAP`, 8 for `COIND`
+    // 1 for `SpecializationMarker`, 2 for `SpecializationTrait`, 3: an alias, `trait A = B;`; or with 4 for `Marker`, 8
+    // for `Coinductive`
     pub spec: u8,
 }
 impl Trait {
@@ -603,12 +604,13 @@ impl Trait {
     pub fn is_alias(&self) -> bool {
         self.spec == 3
     }
-    /// Impls may specialize on it, and it has no items: `attr::MARK`.
+    /// Impls may specialize on it, and it has no items: `Attribute::SpecializationMarker`.
     #[inline(always)]
     pub fn is_mark(&self) -> bool {
         self.spec & 3 == 1
     }
-    /// The same, but it may have items, and `Fx::applies_always` looks at each impl of it: `attr::ALWAYS`.
+    /// The same, but it may have items, and `Fx::applies_always` looks at each impl of it:
+    /// `Attribute::SpecializationTrait`.
     #[inline(always)]
     pub fn is_always(&self) -> bool {
         self.spec & 3 == 2
@@ -618,7 +620,7 @@ impl Trait {
     pub fn may_overlap(&self) -> bool {
         self.spec & 4 != 0
     }
-    /// A type implements it also if that needs itself: `attr::COIND`.
+    /// A type implements it also if that needs itself: `Attribute::Coinductive`.
     #[inline(always)]
     pub fn is_coinductive(&self) -> bool {
         self.spec & 8 != 0
@@ -1068,8 +1070,8 @@ pub struct G {
     pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
     /// The imports among the statics of this program, see `G::cells`.
     pub own_cells: Mutex<Vec<(u32, ConstId)>>,
-    /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::code` would say if only this program
-    /// had the row. Of a project: see `G::connect`.
+    /// By declared fn, or static `| crate::linknames::OWN`, of any crate below: what `Func::code` would say if only
+    /// this program had the row. Of a project: see `G::connect`.
     pub connected: SetOnce<HashMap<LinkedBits, External, Bh>>,
     /// Objects of others that are something else in this program, see `G::change_object`.
     pub changed_objs: Changed,
@@ -1355,8 +1357,8 @@ pub struct G {
     /// What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since
     /// when, or that; where.
     pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
-    /// Attributes that `attrform::later` looks at, from the name to the end.
-    pub marks: Mutex<Vec<(u32, u32)>>,
+    /// Attributes that `attrform::later` looks at.
+    pub marks: Mutex<Vec<(crate::attributes::Late, crate::attributes::AttrText)>>,
     /// The parameter lists of fns with `#[rustc_force_inline]`.
     pub forced: Mutex<Vec<u32>>,
     /// Where the bodies of naked fns begin.
@@ -1402,9 +1404,6 @@ pub struct G {
     pub own_allocs: [std::sync::OnceLock<&'static crate::ir::Kept>; 4],
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(LinkedBits, u32)>>,
-    /// `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its
-    /// name, or null.
-    pub weaks: Mutex<Vec<u32>>,
     /// Declared intrinsics without a body, see `collect::intrinsics`.
     pub bare: Mutex<Vec<FnId>>,
     /// Were there some?
