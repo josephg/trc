@@ -1,7 +1,7 @@
 # Macros
 
-What the language has is in SPEC 11.6. Code: `mac.rs` (definitions, matching, writing expansions, built-in macros, macros as items),
-`fxmac.rs` (hygiene and calls in bodies, a part of `fx`), a few lines in `lex.rs`. Measurements: EXPERIMENTS 24.
+What the language has is in SPEC 11.6. Code: `mac.rs` and the folder `mac/`, whose files the top of `mac.rs` lists; `fxmac.rs` (hygiene and calls in bodies,
+a part of `fx`); a few lines in `lex.rs`. Where a token of an expansion is from: `side.rs`, `origins.rs`. Measurements: EXPERIMENTS 24.
 
 ## The choice
 **An expansion is a stretch of ordinary tokens at higher positions of the token array; a call moves the cursor there and back.**

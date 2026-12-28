@@ -50,3 +50,5 @@ quick forms python3 tests/forms.py {cc}
 quick vecfuzz python3 tools/vecfuzz.py --cc {cc} -n 16
 quick full-tables python3 tests/full_tables.py {cc} -j 4
 quick after-errors python3 tests/after_errors.py {cc} -j 4
+quick edits python3 tools/projectfuzz.py {cc} --only-edits --known -n 12 --edits 25 -j 4
+full skipcheck python3 tools/skipcheck.py {cc}

@@ -779,7 +779,8 @@ fn goes_first(g: &G, e: &CompileError, s: &CompileError) -> bool {
         return e.at.is_none();
     }
     // Who misses a `;` has read on up to the next one.
-    let reads_on = e.msg == mac::NO_SEMI || e.msg == "free function without a body" && s.msg.starts_with("expected ");
+    let reads_on =
+        e.msg == crate::blame::NO_SEMI || e.msg == "free function without a body" && s.msg.starts_with("expected ");
     line_of(g, e) != line_of(g, s) || e.code().is_some() || reads_on
 }
 
