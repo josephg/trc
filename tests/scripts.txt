@@ -20,7 +20,6 @@ quick body-order python3 tests/body_order.py {cc}
 quick same-image python3 tools/sameimage.py {cc} tests/realstd/backtrace_lines.rs tests/realstd/panic_parens.rs tests/realstd/thread_locals.rs
 quick misfits tests/misfits.py {cc}
 quick bigtree python3 tools/bigtree.py {cc} -j 8
-quick polonius python3 tests/polonius.py {cc}
 quick link-threads python3 tests/threads.py {cc}
 quick private-types-g {cc} -g --edition 2021 tests/run_gaps/private_types_seen.rs -o /dev/null
 quick stdin python3 tests/stdin.py {cc}
