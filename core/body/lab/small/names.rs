@@ -1,6 +1,7 @@
 //! What the functions of `verdicts.rs` speak of. The reader finds the names that some body here uses, so `all` uses
 //! each.
 use crate::clone::Clone;
+use crate::marker::{PhantomData, Sync};
 use crate::ops::deref::Deref;
 
 /// Leads to what is in it, as `Rc` does.
@@ -89,6 +90,21 @@ impl B for W<S> {
     }
 }
 
+// Types that would have themselves in them if `Cut` held a value and no pointer, which the test
+// `types_within_themselves_come_to_an_end` makes of it: rustc refuses such types where they are declared.
+pub struct Cut<T>(pub *const T);
+pub struct Itself(pub Cut<Itself>);
+pub struct One(pub Cut<Two>);
+pub struct Two(pub Cut<One>, pub Cut<One>);
+pub struct Grows<T>(pub PhantomData<T>, pub Cut<Grows<Grows<T>>>);
+pub struct Both<T>(pub PhantomData<T>, pub Cut<Both<(T, u8)>>, pub Cut<Both<(T, u16)>>);
+pub enum Sum {
+    More(Cut<Sum>),
+    End,
+}
+pub const END: Sum = Sum::End;
+pub fn shared<T: Sync>(value: T) {}
+
 pub fn all() {
     let p = P::new(1u8);
     p.own();
@@ -110,4 +126,10 @@ pub fn all() {
     let two: Two32 = Two32 { a: 1 };
     takes(any());
     takes_any(any());
+    let cut: Cut<u8> = any();
+    let (itself, one, two): (Itself, One, Two) = any();
+    let (grows, both): (Grows<u8>, Both<u8>) = any();
+    let sum: Sum = END;
+    let end = Sum::End;
+    shared(1u8);
 }

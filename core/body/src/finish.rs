@@ -56,7 +56,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             self.s.exhaust = exhaust;
         }
-        if !self.s.errors.is_empty() {
+        if self.is_refused() {
             return Some(self.refusal());
         }
         self.settle_late();
@@ -68,7 +68,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.copy_guards();
         self.settle_drops();
-        if !self.s.errors.is_empty() {
+        if self.is_refused() {
             return Some(self.refusal());
         }
         self.close_types();
@@ -87,6 +87,12 @@ impl<W: Door> Check<'_, '_, W> {
         None
     }
 
+    fn is_refused(&mut self) -> bool {
+        if self.sol.s.endless {
+            self.error(Missing::TypeWithinItself, 0)
+        }
+        !self.s.errors.is_empty()
+    }
     /// What is not known yet goes before errors: they may only follow from it.
     fn refusal(&mut self) -> Verdict<'static> {
         let mut errors = Vec::new();

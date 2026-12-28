@@ -4,6 +4,7 @@ use crate::check::Check;
 use crate::door::Door;
 use crate::items::AdtId;
 use crate::pat::{Lit, Pat, PatField, PatId, PatList, PatNode};
+use crate::solve::Within;
 use crate::types::{IntTy, Ty, TyKind};
 use std::collections::BTreeMap;
 
@@ -204,24 +205,38 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// No value of this type can be there.
-    fn is_empty(&mut self, ty: Ty, depth: u32) -> bool {
-        if depth > 8 {
-            return false;
-        }
+    fn is_empty(&mut self, ty: Ty) -> bool {
+        self.asked_within(|this, within| this.is_empty_within(ty, within))
+    }
+    fn variant_is_empty(&mut self, ty: Ty, variant: u32) -> bool {
+        self.asked_within(|this, within| this.variant_is_empty_within(ty, variant, within))
+    }
+    fn asked_within(&mut self, ask: impl FnOnce(&mut Self, &mut Within<bool>) -> bool) -> bool {
+        let mut within = Within::default();
+        let is = ask(self, &mut within);
+        self.sol.s.endless |= within.endless;
+        is
+    }
+    fn is_empty_within(&mut self, ty: Ty, within: &mut Within<bool>) -> bool {
         match self.sol.ty.kind(ty) {
             TyKind::Never => true,
-            TyKind::Tuple(tys) => (0..tys.len).any(|i| self.is_empty(self.sol.ty.item(tys, i), depth + 1)),
-            TyKind::Array(of, len) => self.sol.ty.len_of(len).is_some_and(|n| n > 0) && self.is_empty(of, depth + 1),
+            TyKind::Tuple(tys) => within.answer(ty, false, |within| {
+                (0..tys.len).any(|i| self.is_empty_within(self.sol.ty.item(tys, i), within))
+            }),
+            TyKind::Array(of, len) => {
+                self.sol.ty.len_of(len).is_some_and(|n| n > 0) && self.is_empty_within(of, within)
+            }
             TyKind::Adt(adt, _) if self.sol.adt(adt).inhabited => false,
             TyKind::Adt(adt, _) => {
                 let count = self.sol.adt(adt).variants.len();
-                (0..count).all(|n| self.variant_is_empty(ty, n as u32, depth))
+                within
+                    .answer(ty, false, |within| (0..count).all(|n| self.variant_is_empty_within(ty, n as u32, within)))
             }
             _ => false,
         }
     }
-    fn variant_is_empty(&mut self, ty: Ty, variant: u32, depth: u32) -> bool {
-        self.fields(ty, variant).into_iter().any(|ty| self.is_empty(ty, depth + 1))
+    fn variant_is_empty_within(&mut self, ty: Ty, variant: u32, within: &mut Within<bool>) -> bool {
+        self.fields(ty, variant).into_iter().any(|ty| self.is_empty_within(ty, within))
     }
     fn fields(&mut self, ty: Ty, variant: u32) -> Vec<Ty> {
         match self.sol.ty.kind(ty) {
@@ -243,7 +258,7 @@ impl<W: Door> Check<'_, '_, W> {
             flatten(row, &mut flat)
         }
         let rest = &tys[..tys.len() - 1];
-        if self.is_empty(ty, 0) {
+        if self.is_empty(ty) {
             return true;
         }
         if depth > 200 {
@@ -300,7 +315,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         for n in 0..self.sol.adt(adt).variants.len() as u32 {
-            if self.variant_is_empty(ty, n, 0) {
+            if self.variant_is_empty(ty, n) {
                 continue;
             }
             let fields = self.fields(ty, n);

@@ -10,9 +10,11 @@
 //!     derust-body-lab DIR CRATE lines REFUSED FILE..  what a borrow checker is told: see `lines.rs`
 //!     derust-body-lab DIR CRATE written LEAST      the types of `let` and `as` with their lifetimes, against rustc
 //!     derust-body-lab DIR CRATE verdicts FILE      functions that rustc takes or refuses: see `verdicts.rs`
+//!     derust-body-lab DIR CRATE ends SECONDS FILE  whether the reader comes to an end: see `ends.rs`
 //!     derust-body-lab DIR CRATE count ROUNDS [--no-notes]  all bodies so many times, for `perf stat`
 //!     derust-body-lab DIR CRATE read LEAST FILE..       reads forms of Rust, for their syntax alone: see `forms.rs`
 mod compare;
+mod ends;
 mod forms;
 mod growth;
 mod lines;
@@ -231,6 +233,11 @@ fn run(args: &[String]) {
         "verdicts" => {
             let text = std::fs::read_to_string(&args[3]).expect("the functions of `verdicts.rs`");
             std::process::exit(i32::from(!verdicts::compare(world, &text)))
+        }
+        "ends" => {
+            let limit = args[3].parse().expect("a number of seconds");
+            let text = std::fs::read_to_string(&args[4]).expect("the functions of `within.rs`");
+            std::process::exit(i32::from(!ends::all_end(world, &text, limit)))
         }
         "grow" => std::process::exit(i32::from(!growth::grow(world))),
         "count" => {

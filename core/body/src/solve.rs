@@ -76,6 +76,50 @@ enum What<'w> {
     Func(&'w Func, Tys),
 }
 
+/// How many types may lie within each other by value. rustc gives up at 128, if the crate does not say otherwise.
+const DEEPEST: u32 = 256;
+
+/// A question about a type that hangs on all that lies in it by value, as whether it needs a drop. Each type is asked
+/// once, however often it is there.
+///  A type that has itself in it has no size, which is an error where it is declared (E0072). It may also have larger
+/// and larger ones in it: `struct A<T>(A<A<T>>)`. Then the question has no answer, and the body is not read.
+pub struct Within<X> {
+    /// `None`: it is being asked.
+    known: FxHashMap<Ty, Option<X>>,
+    depth: u32,
+    pub endless: bool,
+}
+impl<X> Default for Within<X> {
+    fn default() -> Self {
+        Within { known: FxHashMap::default(), depth: 0, endless: false }
+    }
+}
+impl<X: Copy> Within<X> {
+    /// Asks `ty` by `ask`, unless its answer is known. `else_`: what is said if there is none.
+    pub fn answer(&mut self, ty: Ty, else_: X, ask: impl FnOnce(&mut Self) -> X) -> X {
+        match self.known.get(&ty) {
+            Some(Some(known)) => return *known,
+            Some(None) => self.endless = true,
+            None => self.endless |= self.depth == DEEPEST,
+        }
+        if self.endless {
+            return else_;
+        }
+        // The outermost is asked but once, or found one step further in.
+        let is_inner = self.depth > 0;
+        if is_inner {
+            self.known.insert(ty, None);
+        }
+        self.depth += 1;
+        let is = ask(self);
+        self.depth -= 1;
+        if is_inner {
+            self.known.insert(ty, Some(is));
+        }
+        is
+    }
+}
+
 /// What must hold in one body.
 #[derive(Default)]
 pub struct SolveState {
@@ -94,6 +138,8 @@ pub struct SolveState {
     /// did, as rustc's does, and leaves the refusal to the borrow checker.
     not_general: Vec<u32>,
     drops: FxHashMap<Ty, Tri>,
+    /// It has to do with a type that has itself in it: see `Within`.
+    pub endless: bool,
     pub methods: u64,
     /// See `Checked::unstable`.
     pub unstable: Vec<(Symbol, u32)>,
@@ -114,12 +160,14 @@ impl SolveState {
             errors,
             not_general,
             drops,
+            endless,
             methods,
             unstable,
             steps: _,
             candidates: _,
         } = self;
         *methods = 0;
+        *endless = false;
         toks.clear();
         callees.clear();
         impls.clear();
@@ -655,6 +703,12 @@ impl<'w, W: Door> Solver<'w, W> {
 
     /// Is there something to do when a value of this type is dropped?
     pub fn drops(&mut self, ty: Ty) -> Tri {
+        let mut within = Within::default();
+        let is = self.drops_within(ty, &mut within);
+        self.s.endless |= within.endless;
+        is
+    }
+    fn drops_within(&mut self, ty: Ty, within: &mut Within<Tri>) -> Tri {
         let ty = self.ty.shallow(ty);
         match self.ty.raw(ty) {
             TyKind::Var(_) => {
@@ -672,8 +726,11 @@ impl<'w, W: Door> Solver<'w, W> {
                     Tri::Yes
                 }
             }
-            TyKind::Tuple(tys) => self.any_drops((0..tys.len).map(|i| self.ty.item(tys, i)).collect()),
-            TyKind::Array(of, _) | TyKind::Slice(of) => self.drops(of),
+            TyKind::Tuple(tys) if tys.len == 0 => Tri::No,
+            TyKind::Tuple(tys) => within.answer(ty, Tri::No, |within| {
+                self.any_drops((0..tys.len).map(|i| self.ty.item(tys, i)).collect(), within)
+            }),
+            TyKind::Array(of, _) | TyKind::Slice(of) => self.drops_within(of, within),
             TyKind::Closure(d, tys) => {
                 let holds = self.ty.shallow(self.ty.item(tys, tys.len - 1));
                 if self.ty.is_open(holds) {
@@ -683,7 +740,7 @@ impl<'w, W: Door> Solver<'w, W> {
                         Tri::Maybe
                     };
                 }
-                self.drops(holds)
+                self.drops_within(holds, within)
             }
             TyKind::Adt(adt, tys) => {
                 let lang = self.lang;
@@ -714,8 +771,11 @@ impl<'w, W: Door> Solver<'w, W> {
                     }
                     // What fields wait for is of no interest here: a variable drops, perhaps.
                     self.s.fresh.truncate(first);
-                    self.any_drops(parts)
+                    within.answer(ty, Tri::No, |within| self.any_drops(parts, within))
                 };
+                if within.endless {
+                    return is;
+                }
                 if fixed && self.ty.a.terms.has(ty, HANGS_ON_BOUNDS) {
                     self.s.drops.insert(ty, is);
                 }
@@ -733,30 +793,39 @@ impl<'w, W: Door> Solver<'w, W> {
     }
     /// Can nothing in it be changed through a `&`? What is behind another reference does not count.
     pub fn is_frozen(&mut self, ty: Ty) -> bool {
+        let mut within = Within::default();
+        let is = self.frozen_within(ty, &mut within);
+        self.s.endless |= within.endless;
+        is
+    }
+    fn frozen_within(&mut self, ty: Ty, within: &mut Within<bool>) -> bool {
         let ty = self.ty.shallow(ty);
         match self.ty.raw(ty) {
             // A number whose type is not told yet is.
             TyKind::Var(_) => !self.ty.is_open(ty),
             TyKind::Dyn(..) | TyKind::Param(_) | TyKind::Assoc(..) | TyKind::Opaque(..) => false,
-            TyKind::Tuple(tys) => (0..tys.len).all(|i| self.is_frozen(self.ty.item(tys, i))),
-            TyKind::Array(of, _) | TyKind::Slice(of) => self.is_frozen(of),
+            TyKind::Tuple(tys) => within
+                .answer(ty, false, |within| (0..tys.len).all(|i| self.frozen_within(self.ty.item(tys, i), within))),
+            TyKind::Array(of, _) | TyKind::Slice(of) => self.frozen_within(of, within),
             TyKind::Closure(d, _) => self.closure(d).is_some_and(|c| !c.mentions),
             TyKind::Adt(adt, _) if adt == self.lang.phantom => true,
             TyKind::Adt(adt, _) if adt == self.lang.unsafe_cell => false,
             TyKind::Adt(adt, tys) => {
                 let item = self.adt(adt);
-                item.variants.iter().flat_map(|v| &v.fields).all(|field| {
-                    let ty = self.inst_only(field.ty.erased, tys);
-                    self.is_frozen(ty)
+                within.answer(ty, false, |within| {
+                    item.variants.iter().flat_map(|v| &v.fields).all(|field| {
+                        let ty = self.inst_only(field.ty.erased, tys);
+                        self.frozen_within(ty, within)
+                    })
                 })
             }
             _ => true,
         }
     }
-    fn any_drops(&mut self, tys: Vec<Ty>) -> Tri {
+    fn any_drops(&mut self, tys: Vec<Ty>, within: &mut Within<Tri>) -> Tri {
         let mut is = Tri::No;
         for ty in tys {
-            match self.drops(ty) {
+            match self.drops_within(ty, within) {
                 Tri::Yes => return Tri::Yes,
                 Tri::Maybe => is = Tri::Maybe,
                 Tri::No => {}

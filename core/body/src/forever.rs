@@ -17,7 +17,7 @@ use crate::{
     emit::Pl,
     items::Container,
     problem::Missing,
-    solve::Tri,
+    solve::{Tri, Within},
     types::{Ty, TyKind},
 };
 
@@ -270,21 +270,31 @@ impl<'w, W: Door> Check<'_, 'w, W> {
     }
     /// Whatever the value is: a struct has all of its fields, an enum those of one variant.
     fn always_has(&mut self, ty: Ty, what: Has) -> bool {
+        let mut within = Within::default();
+        let is = self.always_has_within(ty, what, &mut within);
+        self.sol.s.endless |= within.endless;
+        is
+    }
+    fn always_has_within(&mut self, ty: Ty, what: Has, within: &mut Within<bool>) -> bool {
         if self.has_itself(ty, what) {
             return true;
         }
         match self.sol.ty.kind(ty) {
             TyKind::Param(_) | TyKind::Assoc(..) | TyKind::Opaque(..) => true,
-            TyKind::Tuple(tys) => (0..tys.len).any(|i| self.always_has(self.sol.ty.item(tys, i), what)),
-            TyKind::Array(of, len) => self.sol.ty.len_of(len) != Some(0) && self.always_has(of, what),
+            TyKind::Tuple(tys) => within.answer(ty, true, |within| {
+                (0..tys.len).any(|i| self.always_has_within(self.sol.ty.item(tys, i), what, within))
+            }),
+            TyKind::Array(of, len) => self.sol.ty.len_of(len) != Some(0) && self.always_has_within(of, what, within),
             TyKind::Adt(adt, _) if adt == self.sol.lang.phantom => false,
             TyKind::Adt(adt, _) if adt == self.sol.lang.manually_drop && what == Has::Drop => false,
             TyKind::Adt(adt, tys) => {
                 let variants = &self.sol.adt(adt).variants;
-                variants.iter().all(|variant| {
-                    variant.fields.iter().any(|field| {
-                        let ty = self.sol.inst_only(field.ty.erased, tys);
-                        self.always_has(ty, what)
+                within.answer(ty, true, |within| {
+                    variants.iter().all(|variant| {
+                        variant.fields.iter().any(|field| {
+                            let ty = self.sol.inst_only(field.ty.erased, tys);
+                            self.always_has_within(ty, what, within)
+                        })
                     })
                 })
             }
