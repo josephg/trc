@@ -5,6 +5,7 @@
 The compilers take turns, each round in another order. All samples are kept; tools/compare.py judges them. What a compiler cannot build is
 no number but a line in `missing`: it must never look as if it were fast. Runs in ~/src/derust, all files are in target/speed."""
 import collections
+import glob
 import hashlib
 import json
 import os
@@ -22,7 +23,7 @@ import oneprocess
 
 HERE = os.path.abspath("target/speed")
 CARGO = f"{HERE}/cargo"
-WORK = f"{HERE}/work-{os.getpid()}"
+WORK = f"/dev/shm/derust-speed/{os.getpid()}"  # in memory: a call of 200 ms took 600 while the disk wrote what the one before had made
 PAUSE = 0.03  # s, see "The clock" in docs/EXPERIMENTS.md
 KEYS = {}  # {label: hash of the compiler}
 BORROWCK = {"": "no", " borrowck": "yes"}
@@ -56,7 +57,7 @@ GREX_EDITS = [
     ("body in a library", "strsim", "src/lib.rs", "pub fn levenshtein(a: &str, b: &str) -> usize {", "pub fn levenshtein(a: &str, b: &str) -> usize {\n    let _more = 1 + 1;", True),
     ("new fn in a library", "strsim", "src/lib.rs", "pub fn levenshtein(a: &str, b: &str) -> usize {", "pub fn new_one() -> u32 { 7 }\npub fn levenshtein(a: &str, b: &str) -> usize {", True),
 ]
-FILES = {"small": [("empty", 3), ("r100f", 12), ("n100l", 12)], "r1m": [("r1m", 5)], "n1ml": [("n1ml", 5)]}
+FILES = {"small": [("empty", 3), ("r100f", 12), ("n100l", 12)], "r1m": [("r1m", 4)], "n1ml": [("n1ml", 3)]}
 RUNTIME = [["find", "format", "grid", "hash", "iter", "list", "matmul", "modular"], ["nbody", "parse", "particles", "print", "recurse", "sha", "sieve", "sort"], ["trace", "vec_map", "vec_matrix", "vec_sort", "vec_tree", "vm"]]
 AGAIN = 75  # exit code of a process that stays when its tables are full
 
@@ -159,9 +160,9 @@ def calls_of_crates(label, compiler):
     for call in oneprocess.read_calls(notes, env):
         if not call.runs and call.library and call.name in CRATES:
             found.setdefault(call.name, []).append(call)
-    # Of two versions the newer.
-    version = lambda call: [int(x) for x in re.findall(r"\d+", call.environment["CARGO_PKG_VERSION"])]
-    newest = {name: max(calls, key=version) for name, calls in found.items()}
+    # Of two versions the newer, and if that is compiled twice the one with more features: the same for every compiler.
+    rank = lambda call: ([int(x) for x in re.findall(r"\d+", call.environment["CARGO_PKG_VERSION"])], [x for x in call.words if x.startswith("feature=")])
+    newest = {name: max(calls, key=lambda call: (rank(call)[0], len(rank(call)[1]), rank(call)[1])) for name, calls in found.items()}
     return {name: ([compiler, *elsewhere(call.words)], call.directory, dict(env, **call.environment)) for name, call in newest.items()}
 
 
@@ -192,7 +193,7 @@ def folder_of(program):
 
 def programs(samples, compilers, program):
     """`cargo build` from nothing: without -O, the same with the borrow checker, and with -O. Then the program runs."""
-    rounds = {"bigtree": 2, "miniserve-0.35.0": 2}.get(program, 3)
+    rounds = {"bigtree": 3, "miniserve-0.35.0": 3}.get(program, 5)
     for variant, options, borrowck in [("", [], "no"), (" borrowck", [], "yes"), (" -O", ["--release"], "no")]:
         name, places = f"{program}{variant}", {label: f"{WORK}/whole-{label}" for label in compilers}
 
@@ -416,17 +417,24 @@ def runtime(samples, compilers, option, chosen):
 
 
 def warm(compilers):
-    """The library's images are made before anything is timed: with -O and without, and several for the empty program."""
+    """The library's images are made before anything is timed: for programs and for macros, with -O and without, and several for the empty program."""
     empty = f"{WORK}/empty.rs"
     with open(empty, "w") as f:
         f.write("fn main() {}\n")
+    with open(f"{WORK}/macros.rs", "w") as f:
+        f.write("")
     for label, compiler in compilers.items():
         with open(compiler, "rb") as f:
             KEYS[label] = f"{hashlib.file_digest(f, 'sha256').hexdigest()[:12]}-{label}"
-        for cache in [cache_of(label), *(f"{cache_of(label)}-{i}" for i in range(IMAGES))]:
+        kinds = [[*option, *kind] for option in ([], ["-O"]) for kind in ([empty], ["--crate-type", "proc-macro", "--crate-name", "macros", f"{WORK}/macros.rs"])]
+        for cache, calls in [(cache_of(label), kinds), *((f"{cache_of(label)}-{i}", [[empty]]) for i in range(IMAGES))]:
+            if os.path.exists(f"{cache}/made"):
+                continue
             os.makedirs(cache, exist_ok=True)
-            for option in ([], ["-O"]) if cache == cache_of(label) else ([],):
-                subprocess.run([compiler, *option, empty, "-o", f"{WORK}/out"], env=dict(our(label), DERUST_CACHE=cache), stderr=subprocess.DEVNULL, check=True)
+            for words in calls:
+                subprocess.run([compiler, *words, "-o", f"{WORK}/out"], env=dict(our(label), DERUST_CACHE=cache), stderr=subprocess.DEVNULL, check=True)
+            with open(f"{cache}/made", "w"):
+                pass
 
 
 PROGRAMS = ["ripgrep-16.0.0", "fd-find-10.5.2", "grex-1.4.6", "just-1.60.0", "tokei-15.0.0", "miniserve-0.35.0", "bigtree"]
@@ -447,6 +455,9 @@ def main():
         return print("\n".join(JOBS))
     job, out = sys.argv[1], os.path.abspath(sys.argv[2])
     compilers = dict(x.split("=", 1) for x in sys.argv[3:])
+    for old in glob.glob(f"{os.path.dirname(WORK)}/*"):  # of a job that was killed
+        if not os.path.exists(f"/proc/{os.path.basename(old)}"):
+            shutil.rmtree(old)
     os.makedirs(WORK)
     os.chdir(f"{HERE}/tree")  # tools/manyfiles.py makes its programs below it, once
     samples = Samples()

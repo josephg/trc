@@ -66,7 +66,11 @@ def run_jobs(jobs, compilers):
         print(time.strftime("%H:%M:%S"), job, file=sys.stderr, flush=True)
         out = f"target/speed/{os.getpid()}.json"
         command = f"cd {THERE} && export TMPDIR=$PWD/target/tmp && TURN_NAME='compare {job}' ./quiet python3 target/speed/tree/tools/comparerun.py {job} {out} {words} >&2 && cat {out} && rm {out}"
-        done = subprocess.run(["ssh", HOST, command], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        for _ in range(2):
+            done = subprocess.run(["ssh", HOST, command], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            if done.returncode == 0:
+                break
+            print(f"{job} has failed: {done.stderr[-800:]}", file=sys.stderr, flush=True)
         if done.returncode != 0:
             found["missing"][job] = f"the job has failed: {done.stderr[-800:]}"
             continue
