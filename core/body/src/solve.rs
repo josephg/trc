@@ -684,7 +684,8 @@ impl<'w, W: Door> Solver<'w, W> {
                 if let Some(known) = self.marked(ty, Mark::Copy) {
                     return known;
                 }
-                // One that hangs on the bounds in scope is kept with the body, but not one that the body itself defines.
+                // One that hangs on the bounds in scope is kept with the body, but not one that the body itself
+                // defines.
                 let is_kept = !ty.is_local() && !self.ty.a.terms.has(ty, Flags::OPAQUE);
                 if is_kept && let Some(known) = self.s.copies.get(&ty) {
                     return *known;

@@ -145,8 +145,8 @@ impl<I: Items> Asker<'_, I> {
     }
 
     /// Whether what a term without variables comes to may be remembered for the body, and taken from there. Not within
-    /// a search, whose answer must have read all that it rests on itself, nor while nothing is noted; and not deeper down,
-    /// where what is known may be too deep.
+    /// a search, whose answer must have read all that it rests on itself, nor while nothing is noted; and not deeper
+    /// down, where what is known may be too deep.
     pub(super) fn may_remember_normal(&self, term: Term, depth: u16) -> bool {
         let is_plain = !term.is_local() && !self.terms.has(term, Flags::PLACEHOLDER.or(Flags::OPAQUE));
         let is_outermost =
