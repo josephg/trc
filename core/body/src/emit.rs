@@ -179,7 +179,7 @@ pub struct Moved {
 
 impl Moved {
     /// What stands at `from..to` runs at `at`.
-    fn new(at: Position, from: Position, to: Position) -> Moved {
+    pub fn new(at: Position, from: Position, to: Position) -> Moved {
         Moved {
             insts: Piece { at: at.inst, from: from.inst, to: to.inst },
             events: Piece { at: at.event, from: from.event, to: to.event },
@@ -292,6 +292,7 @@ impl FnCx {
             unwind,
             params,
             kind,
+            closure,
             captures,
             signature,
         } = code;
@@ -304,7 +305,7 @@ impl FnCx {
         unwind.clear();
         captures.clear();
         signature.clear();
-        (*params, *kind) = (0, None);
+        (*params, *kind, *closure) = (0, None, None);
         waits.clear();
         moves.clear();
         sched.clear();

@@ -50,6 +50,15 @@ fn cases() -> Vec<Case> {
                 body
             }),
         ),
+        case(
+            "alternatives with a guard",
+            Box::new(|n| {
+                // 100 for each match, any two of which fit some value.
+                let all: Vec<String> = (0..50).map(|i| format!("({i}, _) | (_, {i})")).collect();
+                let one = format!("match (1, 2) {{ {} if 1 == 2 => step(), _ => step() }}\n", all.join(" | "));
+                format!("{{ {} }}", one.repeat(n / 100))
+            }),
+        ),
         case("loops 5 deep", Box::new(|n| loops(n / 5, 5))),
         case("loops 20 deep", Box::new(|n| loops(n / 20, 20))),
     ]

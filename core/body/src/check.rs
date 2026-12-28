@@ -4,6 +4,7 @@ use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
 use crate::facts::{Facts, Span};
+use crate::guards::GuardCopy;
 use crate::index::Tape;
 use crate::items::*;
 use crate::nodes::NodeId;
@@ -113,7 +114,7 @@ pub struct Exhaust {
 pub struct BodyState {
     pub tape: Tape,
     /// By symbol: the place of its last name in `names`, plus one.
-    latest: Vec<u32>,
+    pub latest: Vec<u32>,
     names: Vec<Name>,
     /// Scopes of blocks that have items, with the number of names when each began.
     pub scopes: Vec<(ScopeId, u32)>,
@@ -121,6 +122,7 @@ pub struct BodyState {
     /// By local: its path, if it is dropped; and whether it is the place of a join.
     pub path: Vec<Option<PathId>>,
     pub loose: Vec<bool>,
+    pub guard_copies: Vec<GuardCopy>,
     /// Of each local: if it is a temporary, the value that was stored there.
     pub holds: Vec<Operand>,
     pub paths: Paths,
@@ -167,6 +169,7 @@ impl BodyState {
             out,
             path,
             loose,
+            guard_copies,
             holds,
             paths,
             f,
@@ -197,6 +200,7 @@ impl BodyState {
         clear_code(out);
         path.clear();
         loose.clear();
+        guard_copies.clear();
         holds.clear();
         paths.clear();
         for mut f in outer.drain(..).chain(done.drain(..).flatten()) {
@@ -578,8 +582,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     // Macros.
 
     /// `format_args!(..)` and `offset_of!(..)`, which are all that is left when macros are expanded. The cursor is at
-    /// the name.
-    pub fn builtin_macro(&mut self, start: u32) -> Val {
+    /// the name. `extend`: how long what the arguments refer to has to live, if longer than the statement.
+    pub fn builtin_macro(&mut self, start: u32, extend: Option<ScopeNo>) -> Val {
         while self.peek() != Kind::Not && self.peek() != Kind::End {
             self.next()
         }
@@ -602,8 +606,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let mut vals = Vec::new();
         self.inside(|this| {
             while this.eat(Kind::Comma) && this.at < close {
-                let val = this.tree_expr(Cx::NONE);
-                let by_ref = this.borrow(val, Borrow::Shared, None);
+                let val = this.tree_expr(Cx { extend, hold: extend, ..Cx::NONE });
+                let by_ref = this.borrow(val, Borrow::Shared, extend);
                 vals.push(val.ty);
                 this.hold(by_ref);
             }
