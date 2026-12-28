@@ -1560,6 +1560,15 @@ pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
 }
 /// Directories to look in for images that others stand on: `-L`.
 pub static DIRS: Mutex<Vec<String>> = Mutex::new(vec![]);
+/// Looks in these too from now on.
+pub fn look_in(more: &[String]) {
+    let mut dirs = DIRS.lock().unwrap();
+    for d in more {
+        if !dirs.contains(d) {
+            dirs.push(d.clone());
+        }
+    }
+}
 /// Those that are open, by their sum.
 static OPEN: Mutex<Vec<(u64, Arc<Image>)>> = Mutex::new(vec![]);
 /// Files are read again, as others may be there now.

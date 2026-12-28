@@ -6,6 +6,8 @@ edition = "2021"
 [workspace]
 
 [dependencies]
+# What `derust build` has to do, from Cargo.toml: a part of its own.
+derust-plan = { path = "plan" }
 # Short lists without an allocation, and without a line of `unsafe`: `util::Few`.
 tinyvec = { version = "=1.13.3", default-features = false, features = ["alloc"] }
 
