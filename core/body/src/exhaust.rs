@@ -2,6 +2,7 @@
 
 use crate::check::Check;
 use crate::door::Door;
+use crate::items::AdtId;
 use crate::pat::{Lit, Pat, PatField, PatId, PatList, PatNode};
 use crate::types::{IntTy, Ty, TyKind};
 use std::collections::BTreeMap;
@@ -197,121 +198,11 @@ impl<W: Door> Check<'_, '_, W> {
             }
             return self.covers(flat, rest.to_vec(), depth + 1);
         }
-        let with = |parts: &[Ty]| [rest, parts].concat();
         match self.sol.ty.kind(ty) {
             TyKind::Error => true,
-            TyKind::Adt(adt, _) if self.sol.adt(adt).is_enum => {
-                let mut by_variant: BTreeMap<u32, Vec<Vec<P>>> = BTreeMap::new();
-                let mut wild = Vec::new();
-                for mut row in flat {
-                    match row.pop() {
-                        Some(P::Variant(n, parts)) => {
-                            row.extend(parts);
-                            by_variant.entry(n).or_default().push(row);
-                        }
-                        _ => wild.push(row),
-                    }
-                }
-                for n in 0..self.sol.adt(adt).variants.len() as u32 {
-                    if self.variant_is_empty(ty, n, 0) {
-                        continue;
-                    }
-                    let fields = self.fields(ty, n);
-                    let mut rows = by_variant.remove(&n).unwrap_or_default();
-                    rows.extend(wild.iter().map(|row| [&row[..], &vec![P::Wild; fields.len()]].concat()));
-                    if !self.covers(rows, with(&fields), depth + 1) {
-                        return false;
-                    }
-                }
-                true
-            }
-            TyKind::Bool | TyKind::Char | TyKind::Int(_) => {
-                let (low, high) = self.ends(ty);
-                let span = |row: &Vec<P>| match row.last() {
-                    Some(P::Range(a, b)) => Some((*a, *b)),
-                    Some(P::Wild) => Some((low, high)),
-                    _ => None,
-                };
-                let mut spans: Vec<(i128, i128)> = flat.iter().filter_map(span).filter(|(a, b)| a <= b).collect();
-                // Nothing lies between the two halves of `char`.
-                let surrogates = matches!(self.sol.ty.kind(ty), TyKind::Char);
-                if surrogates {
-                    spans.push((0xD800, 0xDFFF))
-                }
-                spans.sort();
-                if rest.is_empty() {
-                    let mut next = low;
-                    for (a, b) in spans {
-                        if a > next {
-                            return false;
-                        }
-                        next = next.max(b + 1);
-                    }
-                    return next > high;
-                }
-                let mut cuts: Vec<i128> = spans.iter().flat_map(|(a, b)| [*a, *b + 1]).chain([low, high + 1]).collect();
-                cuts.sort();
-                cuts.dedup();
-                for pair in cuts.windows(2) {
-                    let (a, b) = (pair[0], pair[1] - 1);
-                    if surrogates && a >= 0xD800 && b <= 0xDFFF {
-                        continue;
-                    }
-                    let rows: Vec<Vec<P>> = flat
-                        .iter()
-                        .filter(|row| span(row).is_some_and(|(x, y)| x <= a && b <= y))
-                        .map(|row| row[..row.len() - 1].to_vec())
-                        .collect();
-                    if !self.covers(rows, rest.to_vec(), depth + 1) {
-                        return false;
-                    }
-                }
-                true
-            }
-            TyKind::Array(of, _) | TyKind::Slice(of) => {
-                let len = match self.sol.ty.kind(ty) {
-                    TyKind::Array(_, len) => self.sol.ty.len_of(len).map(|n| n as usize),
-                    _ => None,
-                };
-                let most = flat
-                    .iter()
-                    .map(|row| match row.last() {
-                        Some(P::Slice(a, b, _)) => a.len() + b.len(),
-                        _ => 0,
-                    })
-                    .max()
-                    .unwrap_or(0);
-                // Longer ones are all alike. Of an array only so much is looked at as patterns speak of.
-                let lens: Vec<usize> = match len {
-                    Some(len) => vec![len.min(most)],
-                    None => (0..=most + 1).collect(),
-                };
-                for len_now in lens {
-                    let alike = len.is_some() || len_now > most;
-                    let mut rows = Vec::new();
-                    for row in &flat {
-                        let (last, row) = row.split_last().expect("a column");
-                        let mut row = row.to_vec();
-                        match last {
-                            P::Wild => row.extend(vec![P::Wild; len_now]),
-                            P::Slice(a, b, dots)
-                                if a.len() + b.len() == len_now && (*dots || !alike || len.is_some())
-                                    || *dots && a.len() + b.len() < len_now =>
-                            {
-                                row.extend(a.iter().cloned());
-                                row.extend(vec![P::Wild; len_now - a.len() - b.len()]);
-                                row.extend(b.iter().cloned());
-                            }
-                            _ => continue,
-                        }
-                        rows.push(row);
-                    }
-                    if !self.covers(rows, with(&vec![of; len_now]), depth + 1) {
-                        return false;
-                    }
-                }
-                true
-            }
+            TyKind::Adt(adt, _) if self.sol.adt(adt).is_enum => self.covers_variants(adt, flat, ty, rest, depth),
+            TyKind::Bool | TyKind::Char | TyKind::Int(_) => self.covers_numbers(flat, ty, rest, depth),
+            TyKind::Array(..) | TyKind::Slice(_) => self.covers_slices(flat, ty, rest, depth),
             TyKind::Tuple(_) | TyKind::Adt(..) | TyKind::Ref { .. }
                 if flat.iter().any(|row| matches!(row.last(), Some(P::One(_)))) =>
             {
@@ -322,7 +213,7 @@ impl<W: Door> Check<'_, '_, W> {
                         _ => row.extend(vec![P::Wild; fields.len()]),
                     }
                 }
-                self.covers(flat, with(&fields), depth + 1)
+                self.covers(flat, [rest, &fields].concat(), depth + 1)
             }
             // Texts and the like: only what takes all of them counts.
             _ => {
@@ -337,6 +228,125 @@ impl<W: Door> Check<'_, '_, W> {
                 self.covers(rows, rest.to_vec(), depth + 1)
             }
         }
+    }
+    fn covers_variants(&mut self, adt: AdtId, flat: Vec<Vec<P>>, ty: Ty, rest: &[Ty], depth: u32) -> bool {
+        let mut by_variant: BTreeMap<u32, Vec<Vec<P>>> = BTreeMap::new();
+        let mut wild = Vec::new();
+        for mut row in flat {
+            match row.pop() {
+                Some(P::Variant(n, parts)) => {
+                    row.extend(parts);
+                    by_variant.entry(n).or_default().push(row);
+                }
+                _ => wild.push(row),
+            }
+        }
+        for n in 0..self.sol.adt(adt).variants.len() as u32 {
+            if self.variant_is_empty(ty, n, 0) {
+                continue;
+            }
+            let fields = self.fields(ty, n);
+            let mut rows = by_variant.remove(&n).unwrap_or_default();
+            rows.extend(wild.iter().map(|row| [&row[..], &vec![P::Wild; fields.len()]].concat()));
+            if !self.covers(rows, [rest, &fields].concat(), depth + 1) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Each range that the patterns tell apart.
+    fn covers_numbers(&mut self, flat: Vec<Vec<P>>, ty: Ty, rest: &[Ty], depth: u32) -> bool {
+        let (low, high) = self.ends(ty);
+        let span = |row: &Vec<P>| match row.last() {
+            Some(P::Range(a, b)) => Some((*a, *b)),
+            Some(P::Wild) => Some((low, high)),
+            _ => None,
+        };
+        let mut spans: Vec<(i128, i128)> = flat.iter().filter_map(span).filter(|(a, b)| a <= b).collect();
+        // Nothing lies between the two halves of `char`.
+        let surrogates = matches!(self.sol.ty.kind(ty), TyKind::Char);
+        if surrogates {
+            spans.push((0xD800, 0xDFFF))
+        }
+        spans.sort();
+        if rest.is_empty() {
+            let mut next = low;
+            for (a, b) in spans {
+                if a > next {
+                    return false;
+                }
+                next = next.max(b + 1);
+            }
+            return next > high;
+        }
+        let mut cuts: Vec<i128> = spans.iter().flat_map(|(a, b)| [*a, *b + 1]).chain([low, high + 1]).collect();
+        cuts.sort();
+        cuts.dedup();
+        for pair in cuts.windows(2) {
+            let (a, b) = (pair[0], pair[1] - 1);
+            if surrogates && a >= 0xD800 && b <= 0xDFFF {
+                continue;
+            }
+            let rows: Vec<Vec<P>> = flat
+                .iter()
+                .filter(|row| span(row).is_some_and(|(x, y)| x <= a && b <= y))
+                .map(|row| row[..row.len() - 1].to_vec())
+                .collect();
+            if !self.covers(rows, rest.to_vec(), depth + 1) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Each length that the patterns tell apart.
+    fn covers_slices(&mut self, flat: Vec<Vec<P>>, ty: Ty, rest: &[Ty], depth: u32) -> bool {
+        let (TyKind::Array(of, _) | TyKind::Slice(of)) = self.sol.ty.kind(ty) else {
+            unreachable!("only for these")
+        };
+        let len = match self.sol.ty.kind(ty) {
+            TyKind::Array(_, len) => self.sol.ty.len_of(len).map(|n| n as usize),
+            _ => None,
+        };
+        let most = flat
+            .iter()
+            .map(|row| match row.last() {
+                Some(P::Slice(a, b, _)) => a.len() + b.len(),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
+        // Longer ones are all alike. Of an array only so much is looked at as patterns speak of.
+        let lens: Vec<usize> = match len {
+            Some(len) => vec![len.min(most)],
+            None => (0..=most + 1).collect(),
+        };
+        for len_now in lens {
+            let alike = len.is_some() || len_now > most;
+            let mut rows = Vec::new();
+            for row in &flat {
+                let (last, row) = row.split_last().expect("a column");
+                let mut row = row.to_vec();
+                match last {
+                    P::Wild => row.extend(vec![P::Wild; len_now]),
+                    P::Slice(a, b, dots)
+                        if a.len() + b.len() == len_now && (*dots || !alike || len.is_some())
+                            || *dots && a.len() + b.len() < len_now =>
+                    {
+                        row.extend(a.iter().cloned());
+                        row.extend(vec![P::Wild; len_now - a.len() - b.len()]);
+                        row.extend(b.iter().cloned());
+                    }
+                    _ => continue,
+                }
+                rows.push(row);
+            }
+            if !self.covers(rows, [rest, &vec![of; len_now]].concat(), depth + 1) {
+                return false;
+            }
+        }
+        true
     }
 }
 

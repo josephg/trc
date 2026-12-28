@@ -13,6 +13,15 @@ use crate::solve::Tri;
 use crate::token::Mark;
 use crate::types::{Ty, TyKind, Tys};
 
+/// What a closure takes for one use of a variable.
+struct Taken {
+    local: LocalId,
+    way: Vec<Proj>,
+    by: By,
+    /// The kind that the closure has at least.
+    kind: ClosureKind,
+}
+
 impl<W: Door> Check<'_, '_, W> {
     pub fn finish(mut self) -> Checked {
         for (ty, tok) in std::mem::take(&mut self.s.repeats) {
@@ -89,7 +98,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let mut late = std::mem::take(&mut self.s.late);
         for item in &mut late {
-            let Late::Cast { f, inst, val, to, tok } = item else {
+            let Late::Cast(LateCast { f, inst, val, to, tok }) = item else {
                 continue;
             };
             let from = self.sol.ty.shallow(val.ty);
@@ -174,88 +183,12 @@ impl<W: Door> Check<'_, '_, W> {
         let mut found: Vec<(LocalId, Vec<(Vec<Proj>, By)>)> =
             done.mentions.iter().map(|local| (*local, Vec::new())).collect();
         for Use { place, how } in &done.uses {
-            let place = self.s.out.places[place.index()];
-            let types = self.place_types(place);
-            let mut way = self.s.out.projs[place.from as usize..][..place.len as usize].to_vec();
-            let mut by = match *how {
-                How::Read | How::Capture(By::Ref) => By::Ref,
-                How::Mut | How::Capture(By::Mut) => By::Mut,
-                How::Capture(By::Move) => {
-                    if self.sol.is_copy(types[way.len()]) == Tri::Yes {
-                        By::Ref
-                    } else {
-                        By::Move
-                    }
-                }
-                How::Value(ty) => {
-                    if self.sol.is_copy(ty) == Tri::Yes {
-                        By::Ref
-                    } else {
-                        By::Move
-                    }
-                }
-                How::Call(ty) => match self.closure_of(ty).and_then(|id| self.sol.s.closures[id.index()].kind) {
-                    Some(ClosureKind::FnMut) => By::Mut,
-                    Some(ClosureKind::FnOnce) => {
-                        if self.sol.is_copy(ty) == Tri::Yes {
-                            By::Ref
-                        } else {
-                            By::Move
-                        }
-                    }
-                    _ => By::Ref,
-                },
-            };
-            // Until edition 2021 a closure takes whole variables.
-            if self.sol.door.edition() < 2021 {
-                way.clear()
-            }
-            // An element is not taken alone: all of the array is.
-            if let Some(at) = way
-                .iter()
-                .position(|p| matches!(p, Proj::Index(_) | Proj::At { .. } | Proj::Sub { .. }))
-            {
-                way.truncate(at)
-            }
-            // Behind a shared reference, parts make no difference.
-            if let Some(at) = way.iter().rposition(|p| *p == Proj::Deref)
-                && matches!(self.sol.ty.kind(types[at]), TyKind::Ref { mutable: false, .. } | TyKind::Ptr { .. })
-            {
-                way.truncate(at + 1)
-            }
-            match by {
-                By::Move => kind = ClosureKind::FnOnce,
-                By::Mut => {
-                    if kind == ClosureKind::Fn {
-                        kind = ClosureKind::FnMut
-                    }
-                }
-                By::Ref => {}
-            }
-            if done.is_move {
-                by = By::Move
-            }
-            if by == By::Move {
-                if let Some(at) = way.iter().position(|p| *p == Proj::Deref) {
-                    way.truncate(at)
-                }
-                // Out of what has a `Drop` of its own nothing can be taken, but copied.
-                let copies = self.sol.is_copy(types[way.len()]) == Tri::Yes;
-                if !copies {
-                    for (i, ty) in types.iter().enumerate().take(way.len()) {
-                        if let TyKind::Adt(adt, _) = self.sol.ty.kind(*ty)
-                            && self.sol.has_drop(adt)
-                        {
-                            way.truncate(i);
-                            break;
-                        }
-                    }
-                }
-            }
-            let slot = match found.iter().position(|(local, _)| *local == place.local) {
+            let Taken { local, way, by, kind: least } = self.taken(*place, *how, done.is_move);
+            kind = kind.max(least);
+            let slot = match found.iter().position(|(other, _)| *other == local) {
                 Some(at) => at,
                 None => {
-                    found.push((place.local, Vec::new()));
+                    found.push((local, Vec::new()));
                     found.len() - 1
                 }
             };
@@ -316,6 +249,84 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.done[id.index()] = Some(done);
         kind
     }
+    /// What a use of a variable around a closure makes it take.
+    fn taken(&mut self, place: PlaceId, how: How, is_move: bool) -> Taken {
+        let place = self.s.out.places[place.index()];
+        let types = self.place_types(place);
+        let mut way = self.s.out.projs[place.from as usize..][..place.len as usize].to_vec();
+        let mut by = match how {
+            How::Read | How::Capture(By::Ref) => By::Ref,
+            How::Mut | How::Capture(By::Mut) => By::Mut,
+            How::Capture(By::Move) => {
+                if self.sol.is_copy(types[way.len()]) == Tri::Yes {
+                    By::Ref
+                } else {
+                    By::Move
+                }
+            }
+            How::Value(ty) => {
+                if self.sol.is_copy(ty) == Tri::Yes {
+                    By::Ref
+                } else {
+                    By::Move
+                }
+            }
+            How::Call(ty) => match self.closure_of(ty).and_then(|id| self.sol.s.closures[id.index()].kind) {
+                Some(ClosureKind::FnMut) => By::Mut,
+                Some(ClosureKind::FnOnce) => {
+                    if self.sol.is_copy(ty) == Tri::Yes {
+                        By::Ref
+                    } else {
+                        By::Move
+                    }
+                }
+                _ => By::Ref,
+            },
+        };
+        // Until edition 2021 a closure takes whole variables.
+        if self.sol.door.edition() < 2021 {
+            way.clear()
+        }
+        // An element is not taken alone: all of the array is.
+        if let Some(at) = way
+            .iter()
+            .position(|p| matches!(p, Proj::Index(_) | Proj::At { .. } | Proj::Sub { .. }))
+        {
+            way.truncate(at)
+        }
+        // Behind a shared reference, parts make no difference.
+        if let Some(at) = way.iter().rposition(|p| *p == Proj::Deref)
+            && matches!(self.sol.ty.kind(types[at]), TyKind::Ref { mutable: false, .. } | TyKind::Ptr { .. })
+        {
+            way.truncate(at + 1)
+        }
+        let kind = match by {
+            By::Move => ClosureKind::FnOnce,
+            By::Mut => ClosureKind::FnMut,
+            By::Ref => ClosureKind::Fn,
+        };
+        if is_move {
+            by = By::Move
+        }
+        if by == By::Move {
+            if let Some(at) = way.iter().position(|p| *p == Proj::Deref) {
+                way.truncate(at)
+            }
+            // Out of what has a `Drop` of its own nothing can be taken, but copied.
+            let copies = self.sol.is_copy(types[way.len()]) == Tri::Yes;
+            if !copies {
+                for (i, ty) in types.iter().enumerate().take(way.len()) {
+                    if let TyKind::Adt(adt, _) = self.sol.ty.kind(*ty)
+                        && self.sol.has_drop(adt)
+                    {
+                        way.truncate(i);
+                        break;
+                    }
+                }
+            }
+        }
+        Taken { local: place.local, way, by, kind }
+    }
 
     // Choices.
 
@@ -323,119 +334,131 @@ impl<W: Door> Check<'_, '_, W> {
         let mut late = std::mem::take(&mut self.s.late);
         for item in late.drain(..) {
             match item {
-                Late::Copy { f, inst, ty } => {
-                    if self.sol.is_copy(ty) == Tri::Yes {
-                        let inst = self.inst(f, inst);
-                        if let View::Move(place) = Operand::of_bits(inst.a).view() {
-                            inst.a = Operand::copy(place).bits()
-                        }
-                    }
-                }
-                Late::Cast { .. } => {}
-                Late::Bin { f, call, op, lhs, rhs, borrows, callee, fact, sides } => {
-                    if !self.is_scalar(lhs) || !self.is_scalar(rhs) {
-                        continue;
-                    }
-                    let list = self.inst(f, call).a as usize;
-                    let (a, b) = (self.s.out.lists[list], self.s.out.lists[list + 1]);
-                    if let Some((x, y)) = borrows
-                        && compares(op)
-                    {
-                        for (inst, ty) in [(x, lhs), (y, rhs)] {
-                            let inst = self.inst(f, inst);
-                            *inst =
-                                Inst { op: Op::Use, flags: 0, ty, a: Operand::copy(PlaceId(inst.a)).bits(), ..*inst };
-                        }
-                    }
-                    let inst = self.inst(f, call);
-                    *inst = Inst { op: Op::Bin, flags: op as u8, n: 0, a: a.bits(), b: b.bits(), ..*inst };
-                    self.forget_call(callee, fact);
-                    for side in sides {
-                        self.forget_adjust(side)
-                    }
-                }
-                Late::Assign { f, borrow, call, op, lhs, rhs, place, callee, fact, side, order } => {
-                    if !self.is_scalar(lhs) || !self.is_scalar(rhs) {
-                        continue;
-                    }
-                    let list = self.inst(f, call).a as usize;
-                    let right = self.s.out.lists[list + 1];
-                    self.inst(f, borrow).op = Op::Nop;
-                    let inst = self.inst(f, call);
-                    *inst = Inst {
-                        op: Op::Bin,
-                        flags: op as u8,
-                        n: 0,
-                        ty: lhs,
-                        a: Operand::copy(place).bits(),
-                        b: right.bits(),
-                    };
-                    let store = self.inst(f, InstId::new(call.index() + 1));
-                    *store = Inst {
-                        op: Op::Store,
-                        flags: 0,
-                        n: 0,
-                        ty: lhs,
-                        a: place.0,
-                        b: Operand::result(Some(call)).bits(),
-                    };
-                    if let (Some((at, from, to, head)), Some(done)) = (order, &mut self.s.done[f.index()]) {
-                        swap(&mut done.code, &mut done.moved, at, from, to, head)
-                    }
-                    self.forget_call(callee, fact);
-                    self.forget_adjust(side);
-                }
-                Late::Call { f, borrow, callee, ty, fact, expr } => {
-                    let kind = self.closure_of(ty).and_then(|id| self.sol.s.closures[id.index()].kind);
-                    let lang = self.sol.lang;
-                    let of = match kind {
-                        Some(ClosureKind::FnMut) => {
-                            let by_ref = self.sol.ty.make_ref(true, ty);
-                            let inst = self.inst(f, borrow);
-                            (inst.flags, inst.ty) = (Borrow::Mut as u8, by_ref);
-                            lang.fn_mut
-                        }
-                        Some(ClosureKind::FnOnce) => {
-                            let copy = self.sol.is_copy(ty) == Tri::Yes;
-                            let inst = self.inst(f, borrow);
-                            let place = PlaceId(inst.a);
-                            *inst = Inst {
-                                op: Op::Use,
-                                flags: 0,
-                                ty,
-                                a: if copy {
-                                    Operand::copy(place)
-                                } else {
-                                    Operand::moved(place)
-                                }
-                                .bits(),
-                                ..*inst
-                            };
-                            lang.fn_once
-                        }
-                        _ => continue,
-                    };
-                    let id = self.sol.trait_fn(of, 0);
-                    if let (Some(facts), Fact::Adjust(expr, n)) = (&mut self.facts, expr) {
-                        let list = &mut facts.exprs[expr.index()].2;
-                        if of == self.sol.lang.fn_mut {
-                            list[n as usize] = Adjust::RefMut
-                        } else {
-                            list.truncate(n as usize)
-                        }
-                    }
-                    if let Callee::Closure { of, .. } = &mut self.s.out.callees[callee.index()] {
-                        *of = id
-                    }
-                    if let Some(facts) = &mut self.facts
-                        && let Some(call) = fact.and_then(|fact| facts.calls.get_mut(fact.index()))
-                    {
-                        call.1 = id
-                    }
-                }
+                Late::Copy(late) => self.settle_copy(late),
+                // Settled before, as types may follow from it.
+                Late::Cast(_) => {}
+                Late::Bin(late) => self.settle_operator(late),
+                Late::Assign(late) => self.settle_assign(late),
+                Late::Call(late) => self.settle_closure_call(late),
             }
         }
         self.s.late = late;
+    }
+
+    fn settle_copy(&mut self, late: LateCopy) {
+        let LateCopy { f, inst, ty } = late;
+        if self.sol.is_copy(ty) == Tri::Yes {
+            let inst = self.inst(f, inst);
+            if let View::Move(place) = Operand::of_bits(inst.a).view() {
+                inst.a = Operand::copy(place).bits()
+            }
+        }
+    }
+
+    fn settle_operator(&mut self, late: LateBin) {
+        let LateBin { f, call, op, lhs, rhs, borrows, callee, fact, sides } = late;
+        if !self.is_scalar(lhs) || !self.is_scalar(rhs) {
+            return;
+        }
+        let list = self.inst(f, call).a as usize;
+        let (a, b) = (self.s.out.lists[list], self.s.out.lists[list + 1]);
+        if let Some((x, y)) = borrows
+            && compares(op)
+        {
+            for (inst, ty) in [(x, lhs), (y, rhs)] {
+                let inst = self.inst(f, inst);
+                *inst = Inst { op: Op::Use, flags: 0, ty, a: Operand::copy(PlaceId(inst.a)).bits(), ..*inst };
+            }
+        }
+        let inst = self.inst(f, call);
+        *inst = Inst { op: Op::Bin, flags: op as u8, n: 0, a: a.bits(), b: b.bits(), ..*inst };
+        self.forget_call(callee, fact);
+        for side in sides {
+            self.forget_adjust(side)
+        }
+    }
+
+    fn settle_assign(&mut self, late: LateAssign) {
+        let LateAssign { f, borrow, call, op, lhs, rhs, place, callee, fact, side, order } = late;
+        if !self.is_scalar(lhs) || !self.is_scalar(rhs) {
+            return;
+        }
+        let list = self.inst(f, call).a as usize;
+        let right = self.s.out.lists[list + 1];
+        self.inst(f, borrow).op = Op::Nop;
+        let inst = self.inst(f, call);
+        *inst = Inst {
+            op: Op::Bin,
+            flags: op as u8,
+            n: 0,
+            ty: lhs,
+            a: Operand::copy(place).bits(),
+            b: right.bits(),
+        };
+        let store = self.inst(f, InstId::new(call.index() + 1));
+        *store = Inst {
+            op: Op::Store,
+            flags: 0,
+            n: 0,
+            ty: lhs,
+            a: place.0,
+            b: Operand::result(Some(call)).bits(),
+        };
+        if let Some(done) = &mut self.s.done[f.index()] {
+            swap(&mut done.code, &mut done.moved, order)
+        }
+        self.forget_call(callee, fact);
+        self.forget_adjust(side);
+    }
+
+    fn settle_closure_call(&mut self, late: LateCall) {
+        let LateCall { f, borrow, callee, ty, fact, expr } = late;
+        let kind = self.closure_of(ty).and_then(|id| self.sol.s.closures[id.index()].kind);
+        let lang = self.sol.lang;
+        let of = match kind {
+            Some(ClosureKind::FnMut) => {
+                let by_ref = self.sol.ty.make_ref(true, ty);
+                let inst = self.inst(f, borrow);
+                (inst.flags, inst.ty) = (Borrow::Mut as u8, by_ref);
+                lang.fn_mut
+            }
+            Some(ClosureKind::FnOnce) => {
+                let copy = self.sol.is_copy(ty) == Tri::Yes;
+                let inst = self.inst(f, borrow);
+                let place = PlaceId(inst.a);
+                *inst = Inst {
+                    op: Op::Use,
+                    flags: 0,
+                    ty,
+                    a: if copy {
+                        Operand::copy(place)
+                    } else {
+                        Operand::moved(place)
+                    }
+                    .bits(),
+                    ..*inst
+                };
+                lang.fn_once
+            }
+            _ => return,
+        };
+        let id = self.sol.trait_fn(of, 0);
+        if let (Some(facts), Fact::Adjust(expr, n)) = (&mut self.facts, expr) {
+            let list = &mut facts.exprs[expr.index()].2;
+            if of == self.sol.lang.fn_mut {
+                list[n as usize] = Adjust::RefMut
+            } else {
+                list.truncate(n as usize)
+            }
+        }
+        if let Callee::Closure { of, .. } = &mut self.s.out.callees[callee.index()] {
+            *of = id
+        }
+        if let Some(facts) = &mut self.facts
+            && let Some(call) = fact.and_then(|fact| facts.calls.get_mut(fact.index()))
+        {
+            call.1 = id
+        }
     }
     fn forget_adjust(&mut self, side: Fact) {
         if let (Some(facts), Fact::Adjust(expr, n)) = (&mut self.facts, side) {

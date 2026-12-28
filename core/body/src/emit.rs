@@ -1,6 +1,6 @@
 //! Writing instructions: values, places, scopes, labels, and what is noted for later.
 
-use crate::check::{Check, Late};
+use crate::check::{Check, Late, LateCopy, Sides};
 use crate::code::*;
 use crate::coerce::Adj;
 use crate::door::Door;
@@ -583,7 +583,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 let op = self.emit_use(val.ty, Operand::moved(place));
                 // BACK: copy or move, of a type not yet known.
                 if let Some(inst) = op.inst() {
-                    self.s.late.push(Late::Copy { f: self.s.f.id, inst, ty: val.ty })
+                    self.s.late.push(Late::Copy(LateCopy { f: self.s.f.id, inst, ty: val.ty }))
                 }
                 op
             }
@@ -1282,7 +1282,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             return;
         }
         let head = self.head();
-        swap(&mut self.s.f.code, &mut self.s.f.moved, at, from, to, head);
+        swap(&mut self.s.f.code, &mut self.s.f.moved, Sides { lhs: at, rhs: from, end: to, head });
     }
 
     /// The same for a piece that leaves nothing behind.
@@ -1596,15 +1596,9 @@ impl Pl {
     }
 }
 
-/// The instructions `from..to` run before those of `at..from`. `head`: what is scheduled after both.
-pub fn swap(
-    code: &mut FnCode,
-    moved: &mut Vec<Moved>,
-    at: Position,
-    from: Position,
-    to: Position,
-    head: Option<DropId>,
-) {
+/// The right side runs before the left one.
+pub fn swap(code: &mut FnCode, moved: &mut Vec<Moved>, sides: Sides) {
+    let Sides { lhs: at, rhs: from, end: to, head } = sides;
     if at.inst == from.inst || from.inst == to.inst {
         return;
     }

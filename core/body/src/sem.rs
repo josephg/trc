@@ -32,6 +32,25 @@ pub struct Call {
     /// Errors of single arguments, which count for nothing if there are too many or too few.
     wrong: Vec<(Problem, u32)>,
 }
+impl Call {
+    /// With nothing before the arguments.
+    fn new(to: To, params: Tys, ret: Ty, first: u32) -> Call {
+        Call {
+            to,
+            params,
+            wants: params,
+            ret,
+            lead: 0,
+            given: 0,
+            first,
+            known: true,
+            method: false,
+            own: false,
+            wrong: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum To {
     Callee(CalleeId),
@@ -65,13 +84,16 @@ pub struct Indexed {
 
 pub enum Assigned {
     Wrong,
-    To {
-        pl: Pl,
-        ty: Ty,
-        at: Position,
-        from: Position,
-        op: Option<OpAssign>,
-    },
+    To { to: Target, op: Option<OpAssign> },
+}
+/// The left side.
+#[derive(Clone, Copy)]
+pub struct Target {
+    pl: Pl,
+    ty: Ty,
+    /// Where its code begins and ends.
+    at: Position,
+    from: Position,
 }
 pub struct OpAssign {
     side: Fact,
@@ -529,9 +551,17 @@ impl<W: Door> Check<'_, '_, W> {
         {
             // BACK: a call or built in, of types not yet known.
             if let Some(call) = call {
-                self.s
-                    .late
-                    .push(Late::Bin { f: self.s.f.id, call, op: b.op, lhs, rhs, borrows, callee, fact, sides })
+                self.s.late.push(Late::Bin(LateBin {
+                    f: self.s.f.id,
+                    call,
+                    op: b.op,
+                    lhs,
+                    rhs,
+                    borrows,
+                    callee,
+                    fact,
+                    sides,
+                }))
             }
         }
         self.value(out, Operand::result(call))
@@ -573,7 +603,7 @@ impl<W: Door> Check<'_, '_, W> {
         let Some(op) = op else {
             self.end_label();
             let from = self.position();
-            return (Assigned::To { pl, ty, at, from, op: None }, self.hint(ty));
+            return (Assigned::To { to: Target { pl, ty, at, from }, op: None }, self.hint(ty));
         };
         let mut info = OpAssign {
             side: Fact::None,
@@ -605,7 +635,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.end_label();
         let from = self.position();
-        (Assigned::To { pl, ty, at, from, op: Some(info) }, want)
+        (Assigned::To { to: Target { pl, ty, at, from }, op: Some(info) }, want)
     }
     fn assign_callee(&mut self, op: BinOp, args: Tys) -> CalleeId {
         let of = op_trait(&self.sol.lang, op, true);
@@ -616,112 +646,128 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     pub fn assign_done(&mut self, to: Assigned, rhs: Val, first: u32) {
-        let Assigned::To { pl, ty, at, from, op } = to else {
+        let Assigned::To { to, op } = to else {
             return;
         };
-        let wrote = from.inst > at.inst;
-        let place = self.place_id(pl);
+        let place = self.place_id(to.pl);
         let Some(info) = op else {
-            let rhs = self.fit(rhs, ty, false);
-            let mut op = self.use_val(rhs);
-            let drops = self.sol.drops(ty) != Tri::No;
-            let mut held = None;
-            if wrote {
-                if drops {
-                    // What is on the left may panic after the right side is there.
-                    let temp = self.place(Val { ty, is: Is::Op(op), ..rhs }, None);
-                    held = Some(temp.local);
-                    op = Operand::moved(self.place_id(temp));
-                } else if matches!(op.view(), View::Copy(_) | View::Move(_)) {
-                    op = self.emit_use(ty, op);
-                }
-                self.move_code(at, from);
-            } else if drops && matches!(op.view(), View::Move(_)) {
-                // `x = f(x)` in one: what is moved is out of the way before the old value is dropped.
+            return self.assign_plain(to, place, rhs);
+        };
+        let rhs = Val { ty: self.settle_if_open(rhs.ty), ..rhs };
+        let to = Target { ty: self.sol.ty.shallow(to.ty), ..to };
+        match info.callee {
+            None => self.assign_number(to, place, info, rhs, first),
+            Some(callee) => self.assign_call(to, place, info, callee, rhs, first),
+        }
+    }
+    /// `lhs = rhs`
+    fn assign_plain(&mut self, to: Target, place: PlaceId, rhs: Val) {
+        let Target { pl, ty, at, from } = to;
+        let wrote = from.inst > at.inst;
+
+        let rhs = self.fit(rhs, ty, false);
+        let mut op = self.use_val(rhs);
+        let drops = self.sol.drops(ty) != Tri::No;
+        let mut held = None;
+        if wrote {
+            if drops {
+                // What is on the left may panic after the right side is there.
+                let temp = self.place(Val { ty, is: Is::Op(op), ..rhs }, None);
+                held = Some(temp.local);
+                op = Operand::moved(self.place_id(temp));
+            } else if matches!(op.view(), View::Copy(_) | View::Move(_)) {
                 op = self.emit_use(ty, op);
             }
-            self.note_use(pl, place, How::Mut);
-            self.drop_old(pl, place, ty);
-            self.emit_store(ty, place, op);
-            if let Some(path) = held.and_then(|local: LocalId| self.s.path[local.index()]) {
-                self.event(What::Empty(path))
-            }
-            self.now_full(pl, ty);
-            return;
-        };
-        let rhs_ty = self.settle_if_open(rhs.ty);
-        let ty = self.sol.ty.shallow(ty);
-        let mut rhs = Val { ty: rhs_ty, ..rhs };
-        if info.callee.is_none() {
-            if self.sol.ty.kind(rhs_ty) == TyKind::Never {
-                rhs = self.fit(rhs, ty, false)
-            }
-            if self.sol.ty.has_error(rhs.ty) {
-                return;
-            }
-            if self.built_in(info.op, ty, rhs.ty) {
-                let shifts = matches!(info.op, BinOp::Shl | BinOp::Shr);
-                if !shifts && !self.sol.ty.try_unify(rhs.ty, ty) {
-                    self.mismatch(rhs);
-                    self.error(Wrong::TraitNotThere, info.at);
-                }
-                let mut op = self.use_val(rhs);
-                if wrote {
-                    if matches!(op.view(), View::Copy(_) | View::Move(_)) {
-                        op = self.emit_use(rhs.ty, op)
-                    }
-                    self.move_code(at, from);
-                }
-                self.note_use(pl, place, How::Mut);
-                let inst = self.emit_bin(info.op, ty, Operand::copy(place), op);
-                self.emit_store(ty, place, inst);
-                return;
-            }
-            // A number, and something that is none: `x += &1`.
-            let of = op_trait(&self.sol.lang, info.op, true);
-            let args = self.sol.ty.make_list(&[ty, rhs.ty]);
-            if self.sol.holds(of, args) == Tri::No {
-                self.error(Wrong::TraitNotThere, info.at);
-                return;
-            }
-            let callee = self.assign_callee(info.op, args);
-            let (id, args) = self.callee_fn(callee);
-            let fact = self.fact_call(id, args, first, self.at - 1);
-            let side = self.fact_adjust(info.lhs_fact, crate::facts::Adjust::RefTwoPhase);
-            let op = self.use_val(rhs);
-            self.end_label();
-            let to = self.position();
-            let head = self.s.f.sched.last().map(|s| s.node);
-            let by_ref = self.val(ty, Is::Place(pl));
-            let by_ref = self.borrow(by_ref, Borrow::TwoPhase, None);
-            let Is::Op(lhs) = by_ref.is else {
-                unreachable!("a borrow is a value")
-            };
-            let list = self.list(&[lhs, op]);
-            let unit = self.sol.ty.plain.unit;
-            let call = self.emit_call(unit, callee, list, 2);
-            // BACK: the same for `op=`, where the order of both sides hangs on it.
-            if let (Some(borrow), Some(call)) = (lhs.inst(), call)
-                && self.sol.ty.open_var(rhs.ty).is_some()
-            {
-                self.emit_nop();
-                self.s.late.push(Late::Assign {
-                    f: self.s.f.id,
-                    borrow,
-                    call,
-                    op: info.op,
-                    lhs: ty,
-                    rhs: rhs.ty,
-                    place,
-                    callee,
-                    fact,
-                    side,
-                    order: Some((at, from, to, head)),
-                });
-            }
+            self.move_code(at, from);
+        } else if drops && matches!(op.view(), View::Move(_)) {
+            // `x = f(x)` in one: what is moved is out of the way before the old value is dropped.
+            op = self.emit_use(ty, op);
+        }
+        self.note_use(pl, place, How::Mut);
+        self.drop_old(pl, place, ty);
+        self.emit_store(ty, place, op);
+        if let Some(path) = held.and_then(|local: LocalId| self.s.path[local.index()]) {
+            self.event(What::Empty(path))
+        }
+        self.now_full(pl, ty);
+    }
+    /// `lhs += rhs` where the left side is a number: built in, if the right side is one, too.
+    fn assign_number(&mut self, to: Target, place: PlaceId, info: OpAssign, mut rhs: Val, first: u32) {
+        let Target { pl, ty, at, from } = to;
+        let wrote = from.inst > at.inst;
+        let rhs_ty = rhs.ty;
+
+        if self.sol.ty.kind(rhs_ty) == TyKind::Never {
+            rhs = self.fit(rhs, ty, false)
+        }
+        if self.sol.ty.has_error(rhs.ty) {
             return;
         }
-        let (want, callee) = (info.rhs.expect("made with the callee"), info.callee.expect("seen above"));
+        if self.built_in(info.op, ty, rhs.ty) {
+            let shifts = matches!(info.op, BinOp::Shl | BinOp::Shr);
+            if !shifts && !self.sol.ty.try_unify(rhs.ty, ty) {
+                self.mismatch(rhs);
+                self.error(Wrong::TraitNotThere, info.at);
+            }
+            let mut op = self.use_val(rhs);
+            if wrote {
+                if matches!(op.view(), View::Copy(_) | View::Move(_)) {
+                    op = self.emit_use(rhs.ty, op)
+                }
+                self.move_code(at, from);
+            }
+            self.note_use(pl, place, How::Mut);
+            let inst = self.emit_bin(info.op, ty, Operand::copy(place), op);
+            self.emit_store(ty, place, inst);
+            return;
+        }
+        // A number, and something that is none: `x += &1`.
+        let of = op_trait(&self.sol.lang, info.op, true);
+        let args = self.sol.ty.make_list(&[ty, rhs.ty]);
+        if self.sol.holds(of, args) == Tri::No {
+            self.error(Wrong::TraitNotThere, info.at);
+            return;
+        }
+        let callee = self.assign_callee(info.op, args);
+        let (id, args) = self.callee_fn(callee);
+        let fact = self.fact_call(id, args, first, self.at - 1);
+        let side = self.fact_adjust(info.lhs_fact, crate::facts::Adjust::RefTwoPhase);
+        let op = self.use_val(rhs);
+        self.end_label();
+        let to = self.position();
+        let head = self.s.f.sched.last().map(|s| s.node);
+        let by_ref = self.val(ty, Is::Place(pl));
+        let by_ref = self.borrow(by_ref, Borrow::TwoPhase, None);
+        let Is::Op(lhs) = by_ref.is else {
+            unreachable!("a borrow is a value")
+        };
+        let list = self.list(&[lhs, op]);
+        let unit = self.sol.ty.plain.unit;
+        let call = self.emit_call(unit, callee, list, 2);
+        // BACK: the same for `op=`, where the order of both sides hangs on it.
+        if let (Some(borrow), Some(call)) = (lhs.inst(), call)
+            && self.sol.ty.open_var(rhs.ty).is_some()
+        {
+            self.emit_nop();
+            self.s.late.push(Late::Assign(LateAssign {
+                f: self.s.f.id,
+                borrow,
+                call,
+                op: info.op,
+                lhs: ty,
+                rhs: rhs.ty,
+                place,
+                callee,
+                fact,
+                side,
+                order: Sides { lhs: at, rhs: from, end: to, head },
+            }));
+        }
+    }
+    /// `lhs += rhs` by the function of a trait.
+    fn assign_call(&mut self, to: Target, place: PlaceId, info: OpAssign, callee: CalleeId, rhs: Val, first: u32) {
+        let Target { ty, at, from, .. } = to;
+        let want = info.rhs.expect("made with the callee");
         let rhs = self.fit(rhs, want, false);
         self.hold(rhs);
         let (id, args) = self.callee_fn(callee);
@@ -743,7 +789,7 @@ impl<W: Door> Check<'_, '_, W> {
         {
             // Which side runs first is told with the type. There is room for the instruction that stores.
             self.emit_nop();
-            self.s.late.push(Late::Assign {
+            self.s.late.push(Late::Assign(LateAssign {
                 f: self.s.f.id,
                 borrow,
                 call,
@@ -754,8 +800,8 @@ impl<W: Door> Check<'_, '_, W> {
                 callee,
                 fact,
                 side: info.side,
-                order: Some((at, from, to, head)),
-            });
+                order: Sides { lhs: at, rhs: from, end: to, head },
+            }));
         }
     }
 
@@ -1012,19 +1058,7 @@ impl<W: Door> Check<'_, '_, W> {
                 To::Callee(callee)
             }
         };
-        Call {
-            to,
-            params,
-            wants,
-            ret,
-            lead: 0,
-            given: 0,
-            first,
-            known: true,
-            method: false,
-            own: false,
-            wrong: Vec::new(),
-        }
+        Call { wants, ..Call::new(to, params, ret, first) }
     }
 
     /// A call of a value: `f(..)` where `f` is a variable, a field, a closure.
@@ -1034,71 +1068,20 @@ impl<W: Door> Check<'_, '_, W> {
         let mut now = val;
         let none = self.sol.ty.make_list(&[]);
         let error = self.sol.ty.error();
-        let wrong = Call {
-            to: To::Wrong,
-            params: none,
-            wants: none,
-            ret: error,
-            lead: 0,
-            given: 0,
-            first,
-            known: false,
-            method: false,
-            own: false,
-            wrong: Vec::new(),
-        };
+        let wrong = Call { known: false, ..Call::new(To::Wrong, none, error, first) };
         for step in 0..32 {
             now.ty = self.settle_if_open(now.ty);
             match self.sol.ty.kind(now.ty) {
                 TyKind::Error | TyKind::Never => return wrong,
                 TyKind::FnDef(id, args) => return self.call_fn(id, args, Want::None, first, (first, last)),
-                TyKind::FnPtr(tys) => {
-                    let erased = vec![self.sol.ty.plain.erased; 64];
-                    let mut params: Vec<Ty> = self
-                        .sol
-                        .ty
-                        .list(tys)
-                        .to_vec()
-                        .into_iter()
-                        .map(|ty| self.sol.ty.a.ts.open(ty, &erased))
-                        .collect();
-                    let ret = params.pop().expect("a result");
-                    self.hold(now);
-                    let params = self.sol.ty.make_list(&params);
-                    let callee = self.new_callee(Callee::Value);
-                    return Call {
-                        to: To::Callee(callee),
-                        params,
-                        wants: params,
-                        ret,
-                        lead: 1,
-                        given: 0,
-                        first,
-                        known: true,
-                        method: false,
-                        own: false,
-                        wrong: Vec::new(),
-                    };
-                }
+                TyKind::FnPtr(tys) => return self.call_pointer(now, tys, first),
                 TyKind::Closure(d, _) if let Some(sig) = self.sol.closure(d) => {
                     let (params, ret) = (sig.params, sig.ret);
                     let TyKind::Tuple(tys) = self.sol.ty.kind(params) else {
                         return wrong;
                     };
                     let callee = self.call_closure(now, params, None, (first, last));
-                    return Call {
-                        to: To::Callee(callee),
-                        params: tys,
-                        wants: tys,
-                        ret,
-                        lead: 1,
-                        given: 0,
-                        first,
-                        known: true,
-                        method: true,
-                        own: false,
-                        wrong: Vec::new(),
-                    };
+                    return Call { lead: 1, method: true, ..Call::new(To::Callee(callee), tys, ret, first) };
                 }
                 TyKind::Ref { .. } if step == 0 => {}
                 _ if self.sol.ty.is_open(now.ty) => {
@@ -1106,44 +1089,8 @@ impl<W: Door> Check<'_, '_, W> {
                     return wrong;
                 }
                 _ => {
-                    let lang = self.sol.lang;
-                    for (of, kind) in [
-                        (lang.fn_, ClosureKind::Fn),
-                        (lang.fn_mut, ClosureKind::FnMut),
-                        (lang.fn_once, ClosureKind::FnOnce),
-                    ] {
-                        let params = self.sol.ty.var();
-                        let args = self.sol.ty.make_list(&[now.ty, params]);
-                        if self.sol.holds(of, args) == Tri::No {
-                            continue;
-                        }
-                        self.need_trait(of, args, None);
-                        self.sol.settle();
-                        if self.sol.ty.is_open(params) {
-                            let vars: Vec<Ty> = (0..count).map(|_| self.sol.ty.var()).collect();
-                            let tuple = self.sol.ty.make_tuple(&vars);
-                            self.sol.ty.unify(params, tuple);
-                        }
-                        let TyKind::Tuple(tys) = self.sol.ty.kind(params) else {
-                            return wrong;
-                        };
-                        let callee = self.call_closure(now, params, Some(kind), (first, last));
-                        let out = self.sol.trait_assoc(self.sol.lang.fn_once, 0);
-                        let ret = self.sol.norm(out, args);
-                        self.flush();
-                        return Call {
-                            to: To::Callee(callee),
-                            params: tys,
-                            wants: tys,
-                            ret,
-                            lead: 1,
-                            given: 0,
-                            first,
-                            known: true,
-                            method: true,
-                            own: false,
-                            wrong: Vec::new(),
-                        };
+                    if let Some(call) = self.call_by_trait(now, count, (first, last)) {
+                        return call;
                     }
                 }
             }
@@ -1155,6 +1102,52 @@ impl<W: Door> Check<'_, '_, W> {
         self.error(Wrong::NotCallable, first);
         wrong
     }
+    /// By `Fn`, `FnMut` or `FnOnce`, if the type has one of them.
+    fn call_by_trait(&mut self, val: Val, count: u32, span: (u32, u32)) -> Option<Call> {
+        let lang = self.sol.lang;
+        for (of, kind) in
+            [(lang.fn_, ClosureKind::Fn), (lang.fn_mut, ClosureKind::FnMut), (lang.fn_once, ClosureKind::FnOnce)]
+        {
+            let params = self.sol.ty.var();
+            let args = self.sol.ty.make_list(&[val.ty, params]);
+            if self.sol.holds(of, args) == Tri::No {
+                continue;
+            }
+            self.need_trait(of, args, None);
+            self.sol.settle();
+            if self.sol.ty.is_open(params) {
+                let vars: Vec<Ty> = (0..count).map(|_| self.sol.ty.var()).collect();
+                let tuple = self.sol.ty.make_tuple(&vars);
+                self.sol.ty.unify(params, tuple);
+            }
+            let TyKind::Tuple(tys) = self.sol.ty.kind(params) else {
+                return None;
+            };
+            let callee = self.call_closure(val, params, Some(kind), span);
+            let out = self.sol.trait_assoc(self.sol.lang.fn_once, 0);
+            let ret = self.sol.norm(out, args);
+            self.flush();
+            return Some(Call { lead: 1, method: true, ..Call::new(To::Callee(callee), tys, ret, span.0) });
+        }
+        None
+    }
+    fn call_pointer(&mut self, val: Val, tys: Tys, first: u32) -> Call {
+        let erased = vec![self.sol.ty.plain.erased; 64];
+        let mut params: Vec<Ty> = self
+            .sol
+            .ty
+            .list(tys)
+            .to_vec()
+            .into_iter()
+            .map(|ty| self.sol.ty.a.ts.open(ty, &erased))
+            .collect();
+        let ret = params.pop().expect("a result");
+        self.hold(val);
+        let params = self.sol.ty.make_list(&params);
+        let callee = self.new_callee(Callee::Value);
+        return Call { lead: 1, ..Call::new(To::Callee(callee), params, ret, first) };
+    }
+
     /// Writes how the closure itself is given: by `&`, `&mut` or value, by its kind.
     fn call_closure(&mut self, val: Val, params: Ty, kind: Option<ClosureKind>, span: (u32, u32)) -> CalleeId {
         let closure = self.closure_of(val.ty);
@@ -1205,7 +1198,7 @@ impl<W: Door> Check<'_, '_, W> {
                 if let Some(borrow) = borrow {
                     self.s
                         .late
-                        .push(Late::Call { f: self.s.f.id, borrow, callee, ty: val.ty, fact, expr })
+                        .push(Late::Call(LateCall { f: self.s.f.id, borrow, callee, ty: val.ty, fact, expr }))
                 }
                 if let Some(id) = closure {
                     self.called(pl, id)
@@ -1494,9 +1487,13 @@ impl<W: Door> Check<'_, '_, W> {
         let inst = self.emit_use(to, op);
         let tok = self.s.tape.tok(val.first).at;
         // BACK: a cast of an integer whose type is not yet known; rustc looks at them after the fallback.
-        self.s
-            .late
-            .push(Late::Cast { f: self.s.f.id, inst: inst.inst(), val: Val { is: Is::Op(op), ..val }, to, tok });
+        self.s.late.push(Late::Cast(LateCast {
+            f: self.s.f.id,
+            inst: inst.inst(),
+            val: Val { is: Is::Op(op), ..val },
+            to,
+            tok,
+        }));
         self.value(to, inst)
     }
     fn cast_scalar(&mut self, val: Val, to: Ty, _at: u32) -> Val {

@@ -538,244 +538,287 @@ impl<W: Door> Check<'_, '_, W> {
         let tok = node.tok;
         match node.pat {
             Pat::Wild | Pat::Rest | Pat::Error => {}
-            Pat::Bind { tok: name, by_ref, mutable, sub, .. } => {
-                if mode.is_some() && (by_ref.is_some() || mutable) {
-                    self.error_at(self.mode_problem(), tok)
-                }
-                let how = by_ref.or(mode);
-                let local_ty = match how {
-                    Some(mutable) => self.sol.ty.make_ref(mutable, ty),
-                    None => ty,
-                };
-                let local = match bound.iter_mut().find(|b| (b.tok.sym, b.tok.mark) == (name.sym, name.mark)) {
-                    // Another alternative of `|` has made it, or else it is there twice.
-                    Some(known) => {
-                        let local = known.local;
-                        if std::mem::replace(&mut known.here, true) {
-                            self.error_at(Wrong::NameTwiceInPattern, tok)
-                        }
-                        let first = self.s.out.locals[local.index()].ty;
-                        if !self.sol.ty.try_unify(first, local_ty) {
-                            self.error_at(Wrong::Mismatch, tok)
-                        }
-                        local
-                    }
-                    None => {
-                        let local = self.new_local(local_ty, Some(name.sym));
-                        bound.push(Bound { tok: name, local, here: true });
-                        self.fact_bind(name, local_ty);
-                        local
-                    }
-                };
-                self.s.pats[n].pat = Pat::Bind { tok: name, by_ref, mutable, sub, local, how };
-                if let Some(sub) = sub {
-                    self.type_pat(sub, ty, mode, bound)
-                }
-            }
+            Pat::Bind { .. } => self.type_bind(n, ty, mode, bound),
             Pat::Lit(lit) => self.same(lit.ty, ty, tok),
             Pat::Str(_) => self.same(self.sol.ty.plain.str_ref, ty, tok),
             Pat::Float(_, is) => self.same(is, ty, tok),
-            Pat::Bytes(sym) => {
-                // A slice if that is what it is matched with, else an array.
-                let u8_ty = self.sol.ty.int(crate::types::IntTy::U8);
-                let is_slice = matches!(self.sol.ty.kind(ty), TyKind::Ref { to, .. }
-                    if matches!(self.sol.ty.kind(to), TyKind::Slice(_)));
-                let of = if is_slice {
-                    self.sol.ty.make(TyKind::Slice(u8_ty))
-                } else {
-                    let Literal::ByteStr(bytes) = self.sol.door.literal_there(sym) else {
-                        unreachable!("lexed so")
-                    };
-                    self.sol.ty.make_array(u8_ty, bytes.len() as u64)
-                };
-                let is = self.sol.ty.make_ref(false, of);
-                self.same(is, ty, tok);
-            }
-            Pat::Range { from, to, .. } => {
-                for lit in [from, to].into_iter().flatten() {
-                    if self.sol.ty.is_int(lit.ty)
-                        || self.sol.ty.is_float(lit.ty)
-                        || self.sol.ty.kind(lit.ty) == TyKind::Char
-                    {
-                        self.same(lit.ty, ty, tok)
-                    } else {
-                        self.error_at(Wrong::RangeOfOthers, tok)
-                    }
-                }
-            }
+            Pat::Bytes(sym) => self.type_bytes(sym, tok, ty),
+            Pat::Range { from, to, .. } => self.type_range(from, to, tok, ty),
             Pat::Const(id, args) => {
                 let is = self.sol.const_(id).ty;
                 let is = self.sol.inst(is, args);
                 self.same(is, ty, tok);
             }
-            Pat::Ctor { adt, variant, subs, named, rest } => {
-                let item = self.sol.adt(adt);
-                let args = self.sol.ty.vars_for(&item.generics.kinds);
-                let whole = self.sol.ty.make(TyKind::Adt(adt, args));
-                let fits = self.sol.ty.try_unify(whole, ty);
-                if !fits {
-                    self.wrong_type(ty, tok)
+            Pat::Ctor { .. } => self.type_ctor(n, ty, mode, bound),
+            Pat::Tuple { subs } => self.type_tuple(subs, tok, ty, mode, bound),
+            Pat::Ref { mutable, sub } => self.type_ref(mutable, sub, tok, ty, mode, bound),
+            Pat::Slice { subs } => self.type_slice(subs, tok, ty, mode, bound),
+            Pat::Or { subs, .. } => self.type_or(subs, tok, ty, mode, bound),
+        }
+    }
+    fn type_bind(&mut self, n: PatId, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let PatNode { pat: Pat::Bind { tok: name, by_ref, mutable, sub, .. }, tok, .. } = self.s.pats[n] else {
+            unreachable!("only for these")
+        };
+        if mode.is_some() && (by_ref.is_some() || mutable) {
+            self.error_at(self.mode_problem(), tok)
+        }
+        let how = by_ref.or(mode);
+        let local_ty = match how {
+            Some(mutable) => self.sol.ty.make_ref(mutable, ty),
+            None => ty,
+        };
+        let local = match bound.iter_mut().find(|b| (b.tok.sym, b.tok.mark) == (name.sym, name.mark)) {
+            // Another alternative of `|` has made it, or else it is there twice.
+            Some(known) => {
+                let local = known.local;
+                if std::mem::replace(&mut known.here, true) {
+                    self.error_at(Wrong::NameTwiceInPattern, tok)
                 }
-                let fields = &item.variants[variant as usize].fields;
-                let all = self.subs(subs);
-                if named {
-                    let mut seen = vec![false; fields.len()];
-                    for &sub in &all {
-                        let name = self.s.pats[sub].field;
-                        let at = fields.iter().position(|f| name == PatField::Named(f.name));
-                        let field_ty = match at {
-                            Some(i) => {
-                                if std::mem::replace(&mut seen[i], true) {
-                                    self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub].tok)
-                                }
-                                self.s.pats[sub].field = PatField::At(i as u32);
-                                self.sol.inst(fields[i].ty, args)
-                            }
-                            None => {
-                                self.error_at(Wrong::NoSuchFieldInPattern, self.s.pats[sub].tok);
-                                self.sol.ty.error()
-                            }
-                        };
-                        self.type_pat(sub, field_ty, mode, bound);
-                    }
-                    // A field that is not there hides that others are missing.
-                    let unknown = all.iter().any(|sub| !matches!(self.s.pats[*sub].field, PatField::At(_)));
-                    if !rest && !unknown && seen.contains(&false) {
-                        self.error_at(Wrong::PatternLeavesOutField, tok)
-                    }
-                } else {
-                    let places = self.spread(&all, fields.len());
-                    let count = all.iter().filter(|s| !matches!(self.s.pats[**s].pat, Pat::Rest)).count();
-                    if places.is_none() && (count > 0 || !fields.is_empty()) {
-                        self.error_at(Wrong::PatternCount, tok)
-                    }
-                    for (i, &sub) in all.iter().enumerate() {
-                        let at = places.as_ref().map_or(PatField::None, |p| p[i]);
-                        let field_ty = match at {
-                            PatField::At(at) => self.sol.inst(fields[at as usize].ty, args),
-                            _ => self.sol.ty.error(),
-                        };
-                        self.s.pats[sub].field = at;
-                        self.type_pat(sub, field_ty, mode, bound);
-                    }
+                let first = self.s.out.locals[local.index()].ty;
+                if !self.sol.ty.try_unify(first, local_ty) {
+                    self.error_at(Wrong::Mismatch, tok)
                 }
-                self.flush();
+                local
             }
-            Pat::Tuple { subs } => {
-                let all = self.subs(subs);
-                if self.sol.ty.is_open(ty) && !all.iter().any(|s| matches!(self.s.pats[*s].pat, Pat::Rest)) {
-                    let parts: Vec<Ty> = all.iter().map(|_| self.sol.ty.var()).collect();
-                    let tuple = self.sol.ty.make_tuple(&parts);
-                    self.sol.ty.unify(ty, tuple);
-                }
-                let parts = match self.sol.ty.kind(ty) {
-                    TyKind::Tuple(tys) => Some(self.sol.ty.list(tys).to_vec()),
-                    _ => None,
-                };
-                let places = parts.as_ref().and_then(|parts| self.spread(&all, parts.len()));
-                if places.is_none() {
-                    self.wrong_type(ty, tok)
-                }
-                for (i, sub) in all.into_iter().enumerate() {
-                    let at = places.as_ref().map_or(PatField::None, |p| p[i]);
-                    let part = match (&parts, at) {
-                        (Some(parts), PatField::At(at)) => parts[at as usize],
-                        _ => self.sol.ty.error(),
-                    };
-                    self.s.pats[sub].field = at;
-                    self.type_pat(sub, part, mode, bound);
-                }
+            None => {
+                let local = self.new_local(local_ty, Some(name.sym));
+                bound.push(Bound { tok: name, local, here: true });
+                self.fact_bind(name, local_ty);
+                local
             }
-            Pat::Ref { mutable, sub } => {
-                if mode.is_some() {
-                    self.error_at(self.mode_problem(), tok)
-                }
-                if self.sol.ty.is_open(ty) {
-                    let to = self.sol.ty.var();
-                    let is = self.sol.ty.make_ref(mutable, to);
-                    self.sol.ty.unify(ty, is);
-                }
-                let to = match self.sol.ty.kind(ty) {
-                    TyKind::Ref { mutable: is, to } if is == mutable => to,
-                    _ => {
-                        self.wrong_type(ty, tok);
-                        self.sol.ty.error()
-                    }
-                };
-                self.type_pat(sub, to, None, bound);
-            }
-            Pat::Slice { subs } => {
-                let all = self.subs(subs);
-                let rest = all.iter().any(|s| self.is_rest(*s));
-                let count = all.len() as u64 - u64::from(rest);
-                let (of, len) = match self.sol.ty.kind(ty) {
-                    TyKind::Array(of, len) => (of, Some(len)),
-                    TyKind::Slice(of) => (of, None),
-                    TyKind::Error => (self.sol.ty.error(), None),
-                    _ => {
-                        self.error_at(
-                            if self.sol.ty.is_open(ty) {
-                                Wrong::TypeNotKnown
-                            } else {
-                                Wrong::SliceOfOthers
-                            },
-                            tok,
-                        );
-                        (self.sol.ty.error(), None)
-                    }
-                };
-                let len = len.map(|len| self.sol.ty.len_of(len).unwrap_or(count));
-                if let Some(len) = len
-                    && (count > len || !rest && count < len)
-                {
-                    self.error_at(if rest { Wrong::SliceTooShort } else { Wrong::SliceCount }, tok)
-                }
-                for sub in all {
-                    let part = if self.is_rest(sub) {
-                        match len {
-                            Some(len) => self.sol.ty.make_array(of, len.saturating_sub(count)),
-                            None => self.sol.ty.make(TyKind::Slice(of)),
-                        }
-                    } else {
-                        of
-                    };
-                    self.type_pat(sub, part, mode, bound);
-                }
-            }
-            Pat::Or { subs, .. } => {
-                let mut first: Option<Vec<(Tok, LocalId)>> = None;
-                let from = bound.len();
-                for sub in self.subs(subs) {
-                    // Each alternative binds the same names; those of the first are found by the others.
-                    let mut own: Vec<Bound> = bound[from..].iter().map(|b| Bound { here: false, ..*b }).collect();
-                    let had = own.len();
-                    self.type_pat(sub, ty, mode, &mut own);
-                    let mut names = Vec::new();
-                    self.names_of(sub, &mut names);
-                    match &first {
-                        None => first = Some(names),
-                        Some(first) => {
-                            let missing: Vec<u32> = first
-                                .iter()
-                                .filter(|(t, _)| !names.iter().any(|(u, _)| u.sym == t.sym))
-                                .map(|_| self.s.pats[sub].tok)
-                                .chain(
-                                    names
-                                        .iter()
-                                        .filter(|(t, _)| !first.iter().any(|(u, _)| u.sym == t.sym))
-                                        .map(|_| tok),
-                                )
-                                .collect();
-                            for at in missing {
-                                self.error_at(Wrong::NotInAllAlternatives, at)
-                            }
-                        }
-                    }
-                    bound.extend_from_slice(&own[had..]);
-                }
+        };
+        self.s.pats[n].pat = Pat::Bind { tok: name, by_ref, mutable, sub, local, how };
+        if let Some(sub) = sub {
+            self.type_pat(sub, ty, mode, bound)
+        }
+    }
+
+    fn type_bytes(&mut self, sym: Symbol, tok: u32, ty: Ty) {
+        // A slice if that is what it is matched with, else an array.
+        let u8_ty = self.sol.ty.int(crate::types::IntTy::U8);
+        let is_slice = matches!(self.sol.ty.kind(ty), TyKind::Ref { to, .. }
+                    if matches!(self.sol.ty.kind(to), TyKind::Slice(_)));
+        let of = if is_slice {
+            self.sol.ty.make(TyKind::Slice(u8_ty))
+        } else {
+            let Literal::ByteStr(bytes) = self.sol.door.literal_there(sym) else {
+                unreachable!("lexed so")
+            };
+            self.sol.ty.make_array(u8_ty, bytes.len() as u64)
+        };
+        let is = self.sol.ty.make_ref(false, of);
+        self.same(is, ty, tok);
+    }
+
+    fn type_range(&mut self, from: Option<Lit>, to: Option<Lit>, tok: u32, ty: Ty) {
+        for lit in [from, to].into_iter().flatten() {
+            if self.sol.ty.is_int(lit.ty) || self.sol.ty.is_float(lit.ty) || self.sol.ty.kind(lit.ty) == TyKind::Char {
+                self.same(lit.ty, ty, tok)
+            } else {
+                self.error_at(Wrong::RangeOfOthers, tok)
             }
         }
     }
+
+    fn type_ctor(&mut self, n: PatId, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let PatNode { pat: Pat::Ctor { adt, variant, subs, named, rest }, tok, .. } = self.s.pats[n] else {
+            unreachable!("only for these")
+        };
+        let item = self.sol.adt(adt);
+        let args = self.sol.ty.vars_for(&item.generics.kinds);
+        let whole = self.sol.ty.make(TyKind::Adt(adt, args));
+        let fits = self.sol.ty.try_unify(whole, ty);
+        if !fits {
+            self.wrong_type(ty, tok)
+        }
+        let fields = &item.variants[variant as usize].fields;
+        let all = self.subs(subs);
+        if named {
+            let seen = self.type_named(&all, fields, args, mode, bound);
+            // A field that is not there hides that others are missing.
+            let unknown = all.iter().any(|sub| !matches!(self.s.pats[*sub].field, PatField::At(_)));
+            if !rest && !unknown && seen.contains(&false) {
+                self.error_at(Wrong::PatternLeavesOutField, tok)
+            }
+        } else {
+            self.type_places(&all, fields, args, tok, mode, bound)
+        }
+        self.flush();
+    }
+    /// `{ name: pattern }`. Gives which fields are there.
+    fn type_named(
+        &mut self,
+        all: &[PatId],
+        fields: &[Field],
+        args: Tys,
+        mode: Option<bool>,
+        bound: &mut Vec<Bound>,
+    ) -> Vec<bool> {
+        let mut seen = vec![false; fields.len()];
+        for &sub in all {
+            let name = self.s.pats[sub].field;
+            let at = fields.iter().position(|f| name == PatField::Named(f.name));
+            let field_ty = match at {
+                Some(i) => {
+                    if std::mem::replace(&mut seen[i], true) {
+                        self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub].tok)
+                    }
+                    self.s.pats[sub].field = PatField::At(i as u32);
+                    self.sol.inst(fields[i].ty, args)
+                }
+                None => {
+                    self.error_at(Wrong::NoSuchFieldInPattern, self.s.pats[sub].tok);
+                    self.sol.ty.error()
+                }
+            };
+            self.type_pat(sub, field_ty, mode, bound);
+        }
+        seen
+    }
+    /// `(pattern, pattern)`
+    fn type_places(
+        &mut self,
+        all: &[PatId],
+        fields: &[Field],
+        args: Tys,
+        tok: u32,
+        mode: Option<bool>,
+        bound: &mut Vec<Bound>,
+    ) {
+        let places = self.spread(all, fields.len());
+        let count = all.iter().filter(|s| !matches!(self.s.pats[**s].pat, Pat::Rest)).count();
+        if places.is_none() && (count > 0 || !fields.is_empty()) {
+            self.error_at(Wrong::PatternCount, tok)
+        }
+        for (i, &sub) in all.iter().enumerate() {
+            let at = places.as_ref().map_or(PatField::None, |p| p[i]);
+            let field_ty = match at {
+                PatField::At(at) => self.sol.inst(fields[at as usize].ty, args),
+                _ => self.sol.ty.error(),
+            };
+            self.s.pats[sub].field = at;
+            self.type_pat(sub, field_ty, mode, bound);
+        }
+    }
+
+    fn type_tuple(&mut self, subs: PatList, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let all = self.subs(subs);
+        if self.sol.ty.is_open(ty) && !all.iter().any(|s| matches!(self.s.pats[*s].pat, Pat::Rest)) {
+            let parts: Vec<Ty> = all.iter().map(|_| self.sol.ty.var()).collect();
+            let tuple = self.sol.ty.make_tuple(&parts);
+            self.sol.ty.unify(ty, tuple);
+        }
+        let parts = match self.sol.ty.kind(ty) {
+            TyKind::Tuple(tys) => Some(self.sol.ty.list(tys).to_vec()),
+            _ => None,
+        };
+        let places = parts.as_ref().and_then(|parts| self.spread(&all, parts.len()));
+        if places.is_none() {
+            self.wrong_type(ty, tok)
+        }
+        for (i, sub) in all.into_iter().enumerate() {
+            let at = places.as_ref().map_or(PatField::None, |p| p[i]);
+            let part = match (&parts, at) {
+                (Some(parts), PatField::At(at)) => parts[at as usize],
+                _ => self.sol.ty.error(),
+            };
+            self.s.pats[sub].field = at;
+            self.type_pat(sub, part, mode, bound);
+        }
+    }
+
+    fn type_ref(&mut self, mutable: bool, sub: PatId, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        if mode.is_some() {
+            self.error_at(self.mode_problem(), tok)
+        }
+        if self.sol.ty.is_open(ty) {
+            let to = self.sol.ty.var();
+            let is = self.sol.ty.make_ref(mutable, to);
+            self.sol.ty.unify(ty, is);
+        }
+        let to = match self.sol.ty.kind(ty) {
+            TyKind::Ref { mutable: is, to } if is == mutable => to,
+            _ => {
+                self.wrong_type(ty, tok);
+                self.sol.ty.error()
+            }
+        };
+        self.type_pat(sub, to, None, bound);
+    }
+
+    fn type_slice(&mut self, subs: PatList, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let all = self.subs(subs);
+        let rest = all.iter().any(|s| self.is_rest(*s));
+        let count = all.len() as u64 - u64::from(rest);
+        let (of, len) = match self.sol.ty.kind(ty) {
+            TyKind::Array(of, len) => (of, Some(len)),
+            TyKind::Slice(of) => (of, None),
+            TyKind::Error => (self.sol.ty.error(), None),
+            _ => {
+                self.error_at(
+                    if self.sol.ty.is_open(ty) {
+                        Wrong::TypeNotKnown
+                    } else {
+                        Wrong::SliceOfOthers
+                    },
+                    tok,
+                );
+                (self.sol.ty.error(), None)
+            }
+        };
+        let len = len.map(|len| self.sol.ty.len_of(len).unwrap_or(count));
+        if let Some(len) = len
+            && (count > len || !rest && count < len)
+        {
+            self.error_at(if rest { Wrong::SliceTooShort } else { Wrong::SliceCount }, tok)
+        }
+        for sub in all {
+            let part = if self.is_rest(sub) {
+                match len {
+                    Some(len) => self.sol.ty.make_array(of, len.saturating_sub(count)),
+                    None => self.sol.ty.make(TyKind::Slice(of)),
+                }
+            } else {
+                of
+            };
+            self.type_pat(sub, part, mode, bound);
+        }
+    }
+
+    fn type_or(&mut self, subs: PatList, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let mut first: Option<Vec<(Tok, LocalId)>> = None;
+        let from = bound.len();
+        for sub in self.subs(subs) {
+            // Each alternative binds the same names; those of the first are found by the others.
+            let mut own: Vec<Bound> = bound[from..].iter().map(|b| Bound { here: false, ..*b }).collect();
+            let had = own.len();
+            self.type_pat(sub, ty, mode, &mut own);
+            let mut names = Vec::new();
+            self.names_of(sub, &mut names);
+            match &first {
+                None => first = Some(names),
+                Some(first) => {
+                    let missing: Vec<u32> = first
+                        .iter()
+                        .filter(|(t, _)| !names.iter().any(|(u, _)| u.sym == t.sym))
+                        .map(|_| self.s.pats[sub].tok)
+                        .chain(
+                            names
+                                .iter()
+                                .filter(|(t, _)| !first.iter().any(|(u, _)| u.sym == t.sym))
+                                .map(|_| tok),
+                        )
+                        .collect();
+                    for at in missing {
+                        self.error_at(Wrong::NotInAllAlternatives, at)
+                    }
+                }
+            }
+            bound.extend_from_slice(&own[had..]);
+        }
+    }
+
     pub fn is_rest(&self, n: PatId) -> bool {
         match self.s.pats[n].pat {
             Pat::Rest => true,
@@ -889,7 +932,7 @@ impl<W: Door> Check<'_, '_, W> {
         pl: Pl,
         fail: &mut LabelId,
         variant_of: &mut Option<Operand>,
-        mut retry: Option<&mut Retry>,
+        retry: Option<&mut Retry>,
     ) {
         let pl = self.behind(n, pl);
         let PatNode { pat, ty, .. } = self.s.pats[n];
@@ -922,101 +965,123 @@ impl<W: Door> Check<'_, '_, W> {
                 let value = self.constant(ty, Const::Item(id, args));
                 self.compare(BinOp::Eq, pl, value, ty, *fail);
             }
-            Pat::Bytes(sym) | Pat::Str(sym) => {
-                let str = self.sol.ty.plain.str;
-                let args = self.sol.ty.make_list(&[str, str]);
-                let of = self.sol.lang.eq;
-                let id = self.sol.trait_fn(of, 0);
-                let callee = self.new_callee(Callee::Fn { id, args, by: None });
-                self.need_trait(of, args, Some(callee));
-                let place = self.place_id(pl);
-                self.note_use(pl, place, How::Read);
-                let value = self.constant(self.sol.ty.plain.str_ref, Const::Str(sym));
-                let list = self.list(&[Operand::copy(place), value]);
-                let call = self.emit_call(self.sol.ty.plain.bool, callee, list, 2);
-                self.unless(Operand::result(call), *fail);
-            }
+            Pat::Bytes(sym) | Pat::Str(sym) => self.test_text(sym, pl, *fail),
             Pat::Ctor { adt, variant, subs, .. } => {
-                if self.sol.adt(adt).variants.len() > 1 {
-                    let u32_ty = self.sol.ty.int(crate::types::IntTy::U32);
-                    let is = match *variant_of {
-                        Some(is) => is,
-                        None => {
-                            let place = self.place_id(pl);
-                            self.note_use(pl, place, How::Read);
-                            self.emit_variant(place)
-                        }
-                    };
-                    if self.s.f.live {
-                        *variant_of = Some(is)
-                    }
-                    let value = self.constant(u32_ty, Const::Int(variant.into()));
-                    let fits = self.emit_bin(BinOp::Eq, self.sol.ty.plain.bool, is, value);
-                    self.unless(fits, *fail);
-                }
-                self.test_parts(n, subs, pl, fail, retry);
+                self.test_variant(adt, variant, pl, *fail, variant_of);
+                self.test_parts(n, subs, pl, fail, retry)
             }
             Pat::Tuple { subs } => self.test_parts(n, subs, pl, fail, retry),
             Pat::Ref { sub, .. } => {
                 let pl = self.project(pl, Proj::Deref);
                 self.test(sub, pl, fail, &mut None, retry);
             }
-            Pat::Slice { subs } => {
-                if let TyKind::Slice(_) = self.sol.ty.kind(ty) {
-                    let all = self.subs(subs);
-                    let rest = all.iter().any(|s| self.is_rest(*s));
-                    let count = all.len() as u64 - u64::from(rest);
-                    if count > 0 || !rest {
-                        let usize_ty = self.sol.ty.int(crate::types::IntTy::Usize);
-                        let place = self.place_id(pl);
-                        self.note_use(pl, place, How::Read);
-                        let len = self.emit_len(place);
-                        let value = self.constant(usize_ty, Const::Int(count.into()));
-                        let op = if rest { BinOp::Ge } else { BinOp::Eq };
-                        let fits = self.emit_bin(op, self.sol.ty.plain.bool, len, value);
-                        self.unless(fits, *fail);
-                    }
-                }
-                self.test_parts(n, subs, pl, fail, retry);
-            }
-            Pat::Or { subs, .. } => {
-                let which = (self.binds(n) || retry.is_some())
-                    .then(|| self.new_local(self.sol.ty.int(crate::types::IntTy::Usize), None));
-                self.s.pats[n].pat = Pat::Or { subs, which };
-                let fits = self.label();
-                let all = self.subs(subs);
-                let mut labels = Vec::new();
-                let live = self.s.f.live;
-                // Its state begins here, before the ways part.
-                let again = retry.is_some().then(|| self.label());
-                for (i, &sub) in all.iter().enumerate() {
-                    if retry.is_some() && i > 0 {
-                        // The guard comes back here, also if the first way always fits.
-                        labels.push(self.loop_head());
-                        self.s.f.live = live;
-                    }
-                    let mut next = if i + 1 == all.len() { *fail } else { self.label() };
-                    // The variant is read first, by the first one, so all may use it.
-                    self.test(sub, pl, &mut next, variant_of, retry.as_deref_mut());
-                    if let Some(which) = which {
-                        let ty = self.sol.ty.int(crate::types::IntTy::Usize);
-                        let place = self.place_id(Pl::of(which));
-                        let value = self.constant(ty, Const::Int(i as u128));
-                        self.emit_store(ty, place, value);
-                    }
-                    self.goto(fits);
-                    if i + 1 < all.len() {
-                        self.put(next)
-                    }
-                }
-                if let (Some(retry), Some(which), Some(label)) = (retry, which, again) {
-                    retry.choices.push(Choice { label, which, ways: labels, fail: *fail });
-                    *fail = label;
-                }
-                self.put(fits);
-            }
+            Pat::Slice { subs } => self.test_slice(n, subs, pl, fail, retry),
+            Pat::Or { subs, .. } => self.test_or(n, subs, pl, fail, variant_of, retry),
         }
     }
+    fn test_text(&mut self, sym: Symbol, pl: Pl, fail: LabelId) {
+        let str = self.sol.ty.plain.str;
+        let args = self.sol.ty.make_list(&[str, str]);
+        let of = self.sol.lang.eq;
+        let id = self.sol.trait_fn(of, 0);
+        let callee = self.new_callee(Callee::Fn { id, args, by: None });
+        self.need_trait(of, args, Some(callee));
+        let place = self.place_id(pl);
+        self.note_use(pl, place, How::Read);
+        let value = self.constant(self.sol.ty.plain.str_ref, Const::Str(sym));
+        let list = self.list(&[Operand::copy(place), value]);
+        let call = self.emit_call(self.sol.ty.plain.bool, callee, list, 2);
+        self.unless(Operand::result(call), fail);
+    }
+
+    /// Tests which variant it is, if there are several.
+    fn test_variant(&mut self, adt: AdtId, variant: u32, pl: Pl, fail: LabelId, variant_of: &mut Option<Operand>) {
+        if self.sol.adt(adt).variants.len() < 2 {
+            return;
+        }
+        let u32_ty = self.sol.ty.int(crate::types::IntTy::U32);
+        let is = match *variant_of {
+            Some(is) => is,
+            None => {
+                let place = self.place_id(pl);
+                self.note_use(pl, place, How::Read);
+                self.emit_variant(place)
+            }
+        };
+        if self.s.f.live {
+            *variant_of = Some(is)
+        }
+        let value = self.constant(u32_ty, Const::Int(variant.into()));
+        let fits = self.emit_bin(BinOp::Eq, self.sol.ty.plain.bool, is, value);
+        self.unless(fits, fail);
+    }
+
+    fn test_slice(&mut self, n: PatId, subs: PatList, pl: Pl, fail: &mut LabelId, retry: Option<&mut Retry>) {
+        let ty = self.s.pats[n].ty;
+        if let TyKind::Slice(_) = self.sol.ty.kind(ty) {
+            let all = self.subs(subs);
+            let rest = all.iter().any(|s| self.is_rest(*s));
+            let count = all.len() as u64 - u64::from(rest);
+            if count > 0 || !rest {
+                let usize_ty = self.sol.ty.int(crate::types::IntTy::Usize);
+                let place = self.place_id(pl);
+                self.note_use(pl, place, How::Read);
+                let len = self.emit_len(place);
+                let value = self.constant(usize_ty, Const::Int(count.into()));
+                let op = if rest { BinOp::Ge } else { BinOp::Eq };
+                let fits = self.emit_bin(op, self.sol.ty.plain.bool, len, value);
+                self.unless(fits, *fail);
+            }
+        }
+        self.test_parts(n, subs, pl, fail, retry);
+    }
+
+    /// One alternative after the other; the variant is read by the first.
+    fn test_or(
+        &mut self,
+        n: PatId,
+        subs: PatList,
+        pl: Pl,
+        fail: &mut LabelId,
+        variant_of: &mut Option<Operand>,
+        mut retry: Option<&mut Retry>,
+    ) {
+        let which = (self.binds(n) || retry.is_some())
+            .then(|| self.new_local(self.sol.ty.int(crate::types::IntTy::Usize), None));
+        self.s.pats[n].pat = Pat::Or { subs, which };
+        let fits = self.label();
+        let all = self.subs(subs);
+        let mut labels = Vec::new();
+        let live = self.s.f.live;
+        // Its state begins here, before the ways part.
+        let again = retry.is_some().then(|| self.label());
+        for (i, &sub) in all.iter().enumerate() {
+            if retry.is_some() && i > 0 {
+                // The guard comes back here, also if the first way always fits.
+                labels.push(self.loop_head());
+                self.s.f.live = live;
+            }
+            let mut next = if i + 1 == all.len() { *fail } else { self.label() };
+            // The variant is read first, by the first one, so all may use it.
+            self.test(sub, pl, &mut next, variant_of, retry.as_deref_mut());
+            if let Some(which) = which {
+                let ty = self.sol.ty.int(crate::types::IntTy::Usize);
+                let place = self.place_id(Pl::of(which));
+                let value = self.constant(ty, Const::Int(i as u128));
+                self.emit_store(ty, place, value);
+            }
+            self.goto(fits);
+            if i + 1 < all.len() {
+                self.put(next)
+            }
+        }
+        if let (Some(retry), Some(which), Some(label)) = (retry, which, again) {
+            retry.choices.push(Choice { label, which, ways: labels, fail: *fail });
+            *fail = label;
+        }
+        self.put(fits);
+    }
+
     fn test_parts(&mut self, n: PatId, subs: PatList, pl: Pl, fail: &mut LabelId, mut retry: Option<&mut Retry>) {
         let all = self.subs(subs);
         for (i, &sub) in all.iter().enumerate() {

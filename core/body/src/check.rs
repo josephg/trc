@@ -28,50 +28,69 @@ pub enum Want {
 
 /// What was written with a choice open.
 pub enum Late {
-    /// Instruction `Use` that moves, if the type is not `Copy`.
-    Copy { f: ClosureId, inst: InstId, ty: Ty },
-    Cast {
-        f: ClosureId,
-        inst: Option<InstId>,
-        val: Val,
-        to: Ty,
-        tok: u32,
-    },
-    /// A call that is built in if both are numbers. For a comparison, the two borrows.
-    Bin {
-        f: ClosureId,
-        call: InstId,
-        op: BinOp,
-        lhs: Ty,
-        rhs: Ty,
-        borrows: Option<(InstId, InstId)>,
-        callee: CalleeId,
-        fact: Option<CallFact>,
-        sides: [Fact; 2],
-    },
-    /// The same for `op=`: built in, the right side runs first, and the instruction behind the call stores.
-    Assign {
-        f: ClosureId,
-        borrow: InstId,
-        call: InstId,
-        op: BinOp,
-        lhs: Ty,
-        rhs: Ty,
-        place: PlaceId,
-        callee: CalleeId,
-        fact: Option<CallFact>,
-        side: Fact,
-        order: Option<(Position, Position, Position, Option<DropId>)>,
-    },
-    /// A call of a closure whose kind is not known.
-    Call {
-        f: ClosureId,
-        borrow: InstId,
-        callee: CalleeId,
-        ty: Ty,
-        fact: Option<CallFact>,
-        expr: Fact,
-    },
+    Copy(LateCopy),
+    Cast(LateCast),
+    Bin(LateBin),
+    Assign(LateAssign),
+    Call(LateCall),
+}
+
+/// Instruction `Use` that moves, if the type is not `Copy`.
+pub struct LateCopy {
+    pub f: ClosureId,
+    pub inst: InstId,
+    pub ty: Ty,
+}
+pub struct LateCast {
+    pub f: ClosureId,
+    pub inst: Option<InstId>,
+    pub val: Val,
+    pub to: Ty,
+    pub tok: u32,
+}
+/// A call that is built in if both are numbers.
+pub struct LateBin {
+    pub f: ClosureId,
+    pub call: InstId,
+    pub op: BinOp,
+    pub lhs: Ty,
+    pub rhs: Ty,
+    /// Of a comparison.
+    pub borrows: Option<(InstId, InstId)>,
+    pub callee: CalleeId,
+    pub fact: Option<CallFact>,
+    pub sides: [Fact; 2],
+}
+/// The same for `op=`: built in, the right side runs first, and the instruction behind the call stores.
+pub struct LateAssign {
+    pub f: ClosureId,
+    pub borrow: InstId,
+    pub call: InstId,
+    pub op: BinOp,
+    pub lhs: Ty,
+    pub rhs: Ty,
+    pub place: PlaceId,
+    pub callee: CalleeId,
+    pub fact: Option<CallFact>,
+    pub side: Fact,
+    pub order: Sides,
+}
+/// Where the code of both sides of an assignment stands, and what is scheduled behind it.
+#[derive(Clone, Copy)]
+pub struct Sides {
+    pub lhs: Position,
+    pub rhs: Position,
+    pub end: Position,
+    pub head: Option<DropId>,
+}
+/// A call of a closure whose kind is not known.
+pub struct LateCall {
+    pub f: ClosureId,
+    pub borrow: InstId,
+    pub callee: CalleeId,
+    pub ty: Ty,
+    pub fact: Option<CallFact>,
+    pub expr: Fact,
 }
 
 /// One pair of a name and what it stands for.

@@ -339,7 +339,8 @@ pub struct Capture {
     pub by: By,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// How often and how a closure may be called, the most freely first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum ClosureKind {
     Fn,
     FnMut,
