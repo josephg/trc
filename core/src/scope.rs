@@ -246,7 +246,7 @@ impl<'g> Fx<'g> {
                 g.name(f.name).to_string()
             };
             let mut adts = g.all(&g.adts).map(|i| &g.adts[i]);
-            let of = adts.find(|a| g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|x| std::ptr::eq(x, f)));
+            let of = adts.find(|a| g.fields.slice(a.f0, a.nf as usize).iter().any(|x| std::ptr::eq(x, f)));
             let of = of.map_or("type `_`".into(), |a| format!("{} `{}`", crate::wording::adt_kind(a), g.name(a.name)));
             fail(tk, format!("field `{name}` of {of} is private"));
         }

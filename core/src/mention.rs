@@ -244,7 +244,7 @@ impl Walk<'_> {
             }
             Item::Const(c, a) => {
                 let k = crate::ceval::inst(g, c, a);
-                let o = g.kinsts[k as usize].obj.get();
+                let o = g.kinsts[k].obj.get();
                 if o != 0 {
                     self.object(o);
                 }

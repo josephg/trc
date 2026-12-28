@@ -796,7 +796,7 @@ where
         }
         let (l, al) = (g.drop_fields(t), g.packed_to(t));
         // The steps for these fields, the first of them on top.
-        let due = |s: &mut Self, f: &[(u32, u32, Ty)], only: &Only, up: u32| {
+        let due = |s: &mut Self, f: &[(Option<VariantId>, u32, Ty)], only: &Only, up: u32| {
             f.iter().rev().fold(up, |up, x| {
                 let (target, o) = g.drop_at(x.2, al, s.depth + 1);
                 s.step(Do::Drop(target), own.at(g.field_off(t, x.1) as i32 + o as i32), None, only.clone(), up)
@@ -816,7 +816,7 @@ where
             self.bl(g, f);
             self.row(NONE);
         }
-        let fields = |s: &mut Self, f: &[(u32, u32, Ty)]| {
+        let fields = |s: &mut Self, f: &[(Option<VariantId>, u32, Ty)]| {
             // While field `i` is dropped, those behind it are due: `after[i]`, one chain for all of them.
             let mut after = vec![NONE; if rows { f.len() } else { 0 }];
             for i in (1..after.len()).rev() {
@@ -836,7 +836,7 @@ where
                 }
             }
         };
-        if l.is_empty() || l[0].0 != NONE {
+        if l.is_empty() || l[0].0.is_some() {
             if !l.is_empty() {
                 let e = g.enc(t);
                 if e.one == NONE {
@@ -844,7 +844,7 @@ where
                 }
             }
             for f in l.chunk_by(|x, y| x.0 == y.0) {
-                let is = g.is_variant(t, f[0].0);
+                let is = g.is_variant(t, f[0].0.unwrap());
                 if is == Is::Never {
                     continue;
                 }
@@ -997,8 +997,8 @@ where
             self.copy(to, 0, me, 0, g.layout(t).size);
             for f in g.clone_fields(t).chunk_by(|x, y| x.0 == y.0) {
                 let mut skip = None;
-                if f[0].0 != NONE {
-                    let is = g.is_variant(t, f[0].0);
+                if let Some(v) = f[0].0 {
+                    let is = g.is_variant(t, v);
                     if is == Is::Never {
                         continue;
                     }
@@ -1769,13 +1769,13 @@ where
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR => {
                     let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, Ty::of_bits(ins.b)));
-                    if g.kinsts[v as usize].over {
+                    if g.kinsts[v].over {
                         self.jump_cold();
                     }
                     if ins.uses != 0 {
                         let d = self.dst(b, i);
                         if ins.op == op::ACONST {
-                            self.movi(d, g.kinsts[v as usize].val);
+                            self.movi(d, g.kinsts[v].val);
                         } else {
                             let o = crate::ceval::obj(g, v);
                             self.objaddr(d, o);
@@ -1785,10 +1785,8 @@ where
                 }
                 op::PICK => {
                     let k = b.insts[ri(ins.a)];
-                    let own = g.kinsts
-                        [crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))) as usize]
-                        .holds
-                        != 0;
+                    let own =
+                        g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b)))].holds != 0;
                     let (x, y) = (self.reg(b, ins.a, Self::A), self.reg(b, ins.b, Self::B));
                     let d = self.dst(b, i);
                     self.mov(d, if own { y } else { x });
@@ -2851,9 +2849,9 @@ where
         }
     }
     /// `only`, and that the value at `at` is of variant `v`; `None` if it never is.
-    fn variant(g: &G, t: Ty, v: u32, at: &Seat, only: &Only) -> Option<Only> {
+    fn variant(g: &G, t: Ty, v: Option<VariantId>, at: &Seat, only: &Only) -> Option<Only> {
         let mut l = only.clone();
-        if v != NONE {
+        if let Some(v) = v {
             match g.is_variant(t, v) {
                 Is::Never => return None,
                 Is::Always => {}
@@ -3022,8 +3020,8 @@ where
                 continue;
             }
             let mut skip = None;
-            if f[0].0 != NONE {
-                let is = g.is_variant(t, f[0].0);
+            if let Some(v) = f[0].0 {
+                let is = g.is_variant(t, v);
                 if is == Is::Never {
                     continue;
                 }
@@ -3075,7 +3073,7 @@ where
     /// `ISVAR`: known for all values, or the condition.
     #[inline(never)]
     pub fn on_variant(&mut self, g: &G, b: &Ir, ins: Inst) -> Result<bool, u32> {
-        let is = g.is_variant(res(g, b.ltres, ins.ty), ins.b);
+        let is = g.is_variant(res(g, b.ltres, ins.ty), VariantId::at(ins.b));
         let (Is::In(o, k, v, n) | Is::Out(o, k, v, n)) = is else {
             self.drop1(b, ins.a);
             return Ok(is == Is::Always);
@@ -3160,7 +3158,7 @@ where
                 self.fin(b, i, d);
             }
             op::SETVAR => {
-                let Some((o, k, v, wide)) = g.says(t, ins.b) else {
+                let Some((o, k, v, wide)) = g.says(t, VariantId::at(ins.b)) else {
                     return self.drop1(b, ins.a);
                 };
                 let (n, off) = self.base(b, ins.a, Self::B);
@@ -3188,7 +3186,7 @@ where
                 if e.one != NONE {
                     self.drop1(b, ins.a);
                     let d = self.dst(b, i);
-                    self.movi(d, g.disc((g.adt(t).unwrap().variants + e.one) as usize));
+                    self.movi(d, g.disc(g.adt(t).unwrap().variants.nth(e.one)));
                     return self.fin(b, i, d);
                 }
                 let (n, off) = self.base(b, ins.a, Self::A);

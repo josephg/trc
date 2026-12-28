@@ -165,7 +165,7 @@ impl Fx<'_> {
                 return false;
             }
             let of = g.trargs(tr, &im.args)[0];
-            let mut bounds = g.bounds.slice(im.b0 as usize, im.nb as usize).iter();
+            let mut bounds = g.bounds.slice(im.b0, im.nb as usize).iter();
             mods(of) == 0
                 && matches!(g.itself(of), Some(Tk::Param(_)))
                 && bounds.all(|bound| {
@@ -340,15 +340,13 @@ impl Fx<'_> {
         if !self.explains() || tok >= crate::X0 {
             return error;
         }
-        let variants: Vec<&Variant> = (of.variants..of.variants + of.nvariants)
-            .map(|v| &g.variants[v as usize])
-            .collect();
+        let variants: Vec<&Variant> = of.variants.run(of.nvariants).map(|v| &g.variants[v]).collect();
         let names: Vec<&str> = variants.iter().map(|variant| g.name(variant.name)).collect();
         let Some(best) = best_match(&names, g.tok_text(g.tok(tok)).as_ref(), None) else {
             return error;
         };
         let variant = variants[names.iter().position(|name| *name == best).unwrap()];
-        let fields = (variant.fields..variant.fields + variant.nfields).map(|i| &g.fields[i as usize]);
+        let fields = variant.fields.run(variant.nfields).map(|i| &g.fields[i]);
         // What is behind the name changes as well.
         let is_value = !in_pattern && matches!(g.tok(tok + 1).kind(), k::SEMI | k::LP | k::LC);
         let end = if matches!(g.tok(tok + 1).kind(), k::LP | k::LC) {
@@ -395,7 +393,7 @@ impl Fx<'_> {
             return Some((0..s.len()).map(|i| (i.to_string(), self.telem(s, i))).collect());
         }
         let of = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| !of.is_enum())?;
-        let is_open = |i: &u32| g.sees(g.fields[(of.fields + i) as usize].vis & !LEAK, self.module);
+        let is_open = |i: &u32| g.sees(g.fields[of.fields.nth(*i)].vis & !LEAK, self.module);
         let open: Vec<u32> = (0..of.nfields).filter(is_open).collect();
         if open.is_empty() && of.nfields != 0 || of.nfields == 0 && of.kind != Form::Named {
             return None;
@@ -404,12 +402,12 @@ impl Fx<'_> {
             if of.kind == Form::Tuple {
                 i.to_string()
             } else {
-                g.name(g.fields[(of.fields + i) as usize].name).to_string()
+                g.name(g.fields[of.fields.nth(i)].name).to_string()
             }
         };
         Some(
             open.into_iter()
-                .map(|i| (name(i), self.type_of_field(ty, of.fields + i)))
+                .map(|i| (name(i), self.type_of_field(ty, of.fields.nth(i))))
                 .collect(),
         )
     }
@@ -533,7 +531,7 @@ impl Fx<'_> {
         &self,
         owner: &str,
         tok: u32,
-        fields: (u32, u32),
+        fields: (FieldId, u32),
         error: CompileError,
     ) -> CompileError {
         let g = self.g;
@@ -548,13 +546,13 @@ impl Fx<'_> {
         let is_free = |field: &&Field| !given.contains(&tok_of(field.name)) && g.sees(field.vis & !LEAK, self.module);
         let names: Vec<&str> = g
             .fields
-            .slice(fields.0 as usize, fields.1 as usize)
+            .slice(fields.0, fields.1 as usize)
             .iter()
             .filter(is_free)
             .map(|field| g.name(field.name))
             .collect();
         // Those of a tuple struct have no names.
-        if (fields.0..fields.0 + fields.1).any(|i| g.fields[i as usize].name == 0) {
+        if fields.0.run(fields.1).any(|i| g.fields[i].name == 0) {
             return self.tuple_with_names(owner, tok, fields.0, error);
         }
         if let Some(best) = field_like(&names, g.tok_text(g.tok(tok)).as_ref()) {
@@ -575,7 +573,7 @@ impl Fx<'_> {
         &self,
         owner: &str,
         tok: u32,
-        fields: (u32, u32),
+        fields: (FieldId, u32),
         error: CompileError,
     ) -> CompileError {
         let g = self.g;
@@ -588,7 +586,7 @@ impl Fx<'_> {
             .into_iter()
             .filter_map(named)
             .collect();
-        let all = g.fields.slice(fields.0 as usize, fields.1 as usize);
+        let all = g.fields.slice(fields.0, fields.1 as usize);
         let mut left = all.iter().filter(|field| !given.contains(&tok_of(field.name)));
         let (Some(only), None) = (left.next(), left.next()) else {
             return error;

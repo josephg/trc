@@ -81,14 +81,14 @@ impl Fx<'_> {
                 name: if ali { 0 } else { self.chain.1.bits() },
                 of: Told::new(if ali { Giver::Alias } else { Giver::Fn(self.chain.0) }.into()),
                 tok: start,
-                b0: 0,
+                b0: BoundId::default(),
                 nb: 0,
                 hid: Told::new(None),
                 defines: Maybe::NONE,
                 end: Told::new(None),
                 gt: 0,
                 np: 0,
-                w0: 0,
+                w0: BoundId::default(),
                 nw: 0,
                 rlx: false,
                 sized: false,
@@ -170,14 +170,14 @@ impl Fx<'_> {
             name: self.chain.1.bits(),
             of: Told::new(Giver::Fn(self.chain.0).into()),
             tok: tk,
-            b0: 0,
+            b0: BoundId::default(),
             nb: 0,
             hid: Told::new(None),
             defines: Maybe::NONE,
             end: Told::new(None),
             gt: 0,
             np: 0,
-            w0: 0,
+            w0: BoundId::default(),
             nw: 0,
             rlx: false,
             sized: false,
@@ -276,7 +276,7 @@ impl Fx<'_> {
             if f.np - f.nig != own {
                 self.check_impl_fn(&f);
             }
-            self.enter_wf(0, 0, Some(&f), f.sig);
+            self.enter_wf(BoundId::default(), 0, Some(&f), f.sig);
             let mut todo = vec![(tf.ret, self.nz(f.ret))];
             while let Some((p, v)) = todo.pop() {
                 if !g.hasj(p) {
@@ -297,7 +297,7 @@ impl Fx<'_> {
                         g.iitems.set(slot(it), ImplItem::of_ty(v));
                         let y = g.atys[it].clone();
                         // One within the bounds is what a type of that is.
-                        for b in g.bounds.slice(y.b0 as usize, y.nb as usize) {
+                        for b in g.bounds.slice(y.b0, y.nb as usize) {
                             if b.tr.is_trait() {
                                 continue;
                             }
@@ -468,7 +468,7 @@ impl Fx<'_> {
         };
         let x = &g.atys[it];
         let old = std::mem::replace(&mut self.said, true);
-        for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
+        for b in g.bounds.slice(x.b0, x.nb as usize) {
             let args = self.inst(b.args, gv);
             self.assume(Bound { tr: b.tr, args });
         }
@@ -482,7 +482,7 @@ impl Fx<'_> {
         let l = if t.np == 1 { vec![b.args] } else { self.elems(b.args) };
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);
-        for s in g.bounds.slice(t.b0 as usize, t.na as usize) {
+        for s in g.bounds.slice(t.b0, t.na as usize) {
             let args = self.inst(s.args, gv);
             self.assume(Bound { tr: s.tr, args });
         }
@@ -521,7 +521,7 @@ impl Fx<'_> {
                 continue;
             }
             let x = &g.atys[self.hid[i].0];
-            for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
+            for b in g.bounds.slice(x.b0, x.nb as usize) {
                 l.push((b.tr, self.inst(b.args, gv), x.tok));
             }
         }
@@ -628,7 +628,7 @@ impl Fx<'_> {
         let old = std::mem::replace(&mut self.hiding, true);
         let l: Vec<_> = g
             .bounds
-            .slice(x.b0 as usize, x.nb as usize)
+            .slice(x.b0, x.nb as usize)
             .iter()
             .map(|b| (b.tr, self.inst(b.args, gv)))
             .collect();
@@ -676,7 +676,7 @@ impl Fx<'_> {
             // They are for this one of several with the same arguments: `alias_var` takes the first.
             self.hid.swap(0, i);
             let old = std::mem::replace(&mut self.hiding, true);
-            for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
+            for b in g.bounds.slice(x.b0, x.nb as usize) {
                 let t = self.inst(b.args, gv);
                 l.push((b.tr, t));
             }
@@ -1058,12 +1058,8 @@ pub fn check(g: &G, fx: &mut Fx) {
                 continue;
             };
             let f = g.fns[f];
-            let mut asked: Vec<(Asks, Ty)> = g
-                .bounds
-                .slice(f.b0 as usize, f.nb as usize)
-                .iter()
-                .map(|b| (b.tr, b.args))
-                .collect();
+            let mut asked: Vec<(Asks, Ty)> =
+                g.bounds.slice(f.b0, f.nb as usize).iter().map(|b| (b.tr, b.args)).collect();
             if let Some(tr) = f.of_trait() {
                 asked.push((tr.into(), fx.identity(tr)));
             }
@@ -1076,7 +1072,7 @@ pub fn check(g: &G, fx: &mut Fx) {
             fx.finish();
             continue;
         }
-        for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
+        for b in g.bounds.slice(x.b0, x.nb as usize) {
             let old = crate::glob::show(true);
             let a = guard(|| g.subst(b.args, &id));
             crate::glob::show(old);
@@ -1207,14 +1203,14 @@ pub fn link(g: &G, fx: &mut Fx) {
             name: g.fns[f].opaques.bits(),
             of: Told::new(Giver::Fn(f).into()),
             tok: g.atys[it].tok,
-            b0: 0,
+            b0: BoundId::default(),
             nb: 0,
             hid: Told::new(None),
             defines: Maybe::NONE,
             end: Told::new(None),
             gt: 0,
             np: 0,
-            w0: 0,
+            w0: BoundId::default(),
             nw: 0,
             rlx: false,
             sized: false,
@@ -1398,7 +1394,7 @@ pub fn link(g: &G, fx: &mut Fx) {
                 continue;
             }
             let y = g.fns[f];
-            fx.enter_wf(0, 0, Some(&y), y.sig);
+            fx.enter_wf(BoundId::default(), 0, Some(&y), y.sig);
             let mut l = vec![];
             for t in g.list(y.params).iter().copied().chain([y.ret]) {
                 let t = fx.nz(t);
@@ -1437,14 +1433,14 @@ pub fn link(g: &G, fx: &mut Fx) {
                 name: 0,
                 of: Told::new(Giver::Alias.into()),
                 tok: 0,
-                b0: 0,
+                b0: BoundId::default(),
                 nb: 0,
                 hid: Told::new(None),
                 defines: Maybe::NONE,
                 end: Told::new(None),
                 gt: 0,
                 np: 0,
-                w0: 0,
+                w0: BoundId::default(),
                 nw: 0,
                 rlx: false,
                 sized: false,
@@ -1468,7 +1464,7 @@ impl G {
                 if self.opaque(it) && !out.contains(&it) && yes(it) {
                     out.push(it);
                     let x = self.atys[it].clone();
-                    for b in self.bounds.slice(x.b0 as usize, x.nb as usize) {
+                    for b in self.bounds.slice(x.b0, x.nb as usize) {
                         self.opaques_in(b.args, depth + 1, yes, out);
                     }
                 }

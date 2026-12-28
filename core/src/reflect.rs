@@ -143,7 +143,7 @@ impl G {
         self.no_lifes(&im)
             && self
                 .bounds
-                .slice(im.b0 as usize, im.nb as usize)
+                .slice(im.b0, im.nb as usize)
                 .iter()
                 .all(|b| self.always(b.tr, self.subst(b.args, l), depth + 1))
     }
@@ -163,7 +163,7 @@ impl G {
         if !self.each_once(im.args, &mut seen) {
             return false;
         }
-        for b in self.bounds.slice(im.b0 as usize, im.nb as usize) {
+        for b in self.bounds.slice(im.b0, im.nb as usize) {
             if !b.tr.is_trait() {
                 return false;
             }

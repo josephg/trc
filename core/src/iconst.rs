@@ -714,7 +714,7 @@ impl Fx<'_> {
                     if !self.conc(a) {
                         return self.no_path();
                     }
-                    let x = &g.kinsts[crate::ceval::inst(g, ConstId::of(v), a) as usize];
+                    let x = &g.kinsts[crate::ceval::inst(g, ConstId::of(v), a)];
                     if !x.scalar {
                         return self.no_path();
                     }
@@ -1059,8 +1059,10 @@ impl Fx<'_> {
                     }
                     // A unit struct may have a `Fn` trait, or a `Deref` to a fn, and so may the enum of a unit variant.
                     d::CTOR if u.kind() == k::LP && g.adts[AdtId::of(vd)].kind == Form::Unit => return self.no_path(),
-                    d::VARIANT if u.kind() == k::LP && g.variants[di(vd)].kind == Form::Unit => return self.no_path(),
-                    d::VARIANT => g.variants[di(vd)].adt,
+                    d::VARIANT if u.kind() == k::LP && g.variants[VariantId::of(vd)].kind == Form::Unit => {
+                        return self.no_path()
+                    }
+                    d::VARIANT => g.variants[VariantId::of(vd)].adt,
                     d::CTOR => AdtId::of(vd),
                     // What an opaque type stands for is not known to constants.
                     d::FN if u.kind() != k::LP => {
@@ -1278,7 +1280,7 @@ impl Fx<'_> {
             igt: 0,
             home: HomeBits::OWN,
             np,
-            b0: 0,
+            b0: BoundId::default(),
             nb: 0,
             vis: Told::new(0),
             tls: false,
@@ -1341,6 +1343,6 @@ impl<'g> Fx<'g> {
         let g = self.g;
         crate::ceval::fields(g, a);
         let a = &g.adts[a];
-        (a.np as u32, g.fields.slice(a.fields as usize, a.nfields as usize))
+        (a.np as u32, g.fields.slice(a.fields, a.nfields as usize))
     }
 }

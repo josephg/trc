@@ -134,11 +134,11 @@ impl Fx<'_> {
         let adt = g.adt(t).copied();
         let (mut all_known, mut unsure) = (true, false);
         // Per variant: how many fields take part, and the pointer among them.
-        let mut variants: Vec<(u32, u32, Option<(bool, Ty)>)> = vec![];
+        let mut variants: Vec<(Option<VariantId>, u32, Option<(bool, Ty)>)> = vec![];
         if let Some(a) = adt.filter(|a| a.is_enum()) {
-            variants.extend((a.variants..a.variants + a.nvariants).map(|v| (v, 0, None)));
+            variants.extend(a.variants.run(a.nvariants).map(|v| (Some(v), 0, None)));
         } else {
-            variants.push((NONE, 0, None));
+            variants.push((None, 0, None));
         }
         for (v, _, ft) in g.all_fields(t) {
             let one = variants.iter_mut().find(|x| x.0 == v).unwrap();

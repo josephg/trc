@@ -213,9 +213,9 @@ impl G {
             }
             return Some(l);
         }
-        let vs: Vec<u32> = match self.adt(t) {
-            Some(a) if a.is_enum() => (a.variants..a.variants + a.nvariants).collect(),
-            _ => vec![NONE],
+        let vs: Vec<Option<VariantId>> = match self.adt(t) {
+            Some(a) if a.is_enum() => a.variants.run(a.nvariants).map(Some).collect(),
+            _ => vec![None],
         };
         let mut all = vec![];
         for v in vs {
@@ -223,7 +223,7 @@ impl G {
             for f in fields.iter().filter(|f| f.0 == v) {
                 l = put(l, f.2, self.field_off(t, f.1) as usize)?;
             }
-            if v != NONE {
+            if let Some(v) = v {
                 if let Some((o, k, x, wide)) = self.says(t, v) {
                     let n = if wide.is_some() { 16 } else { 1usize << (k & 3) };
                     for w in &mut l {

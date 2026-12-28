@@ -282,9 +282,7 @@ impl Fx<'_> {
         let all = u64::MAX >> (64 - (8 << lg));
         let runs: Vec<(u64, u64)> = if enc.big == NONE {
             let a = &g.adts[self.adt_of(to).unwrap()];
-            let mut l: Vec<u64> = (a.variants..a.variants + a.nvariants)
-                .map(|v| g.disc(v as usize) as u64 & all)
-                .collect();
+            let mut l: Vec<u64> = a.variants.run(a.nvariants).map(|v| g.disc(v) as u64 & all).collect();
             l.sort_unstable();
             let mut r: Vec<(u64, u64)> = vec![];
             for v in l {

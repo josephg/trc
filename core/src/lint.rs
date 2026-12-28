@@ -700,7 +700,7 @@ impl crate::fx::Fx<'_> {
             }
             Tk::Proj(it, _) => {
                 let x = g.atys[it].clone();
-                let mut l = g.bounds.slice(x.b0 as usize, x.nb as usize).to_vec();
+                let mut l = g.bounds.slice(x.b0, x.nb as usize).to_vec();
                 g.supers(&mut l);
                 // Not what holds for the associated types of its trait.
                 l.retain(|b| {
@@ -1601,19 +1601,21 @@ fn large_variant(g: &G, a: AdtId) -> Option<(u32, u8, String)> {
     }
     let end = |v: &Variant| {
         (0..v.nfields)
-            .map(|i| g.field_off(ad.ty, v.fields + i) + g.layout(g.fields[(v.fields + i) as usize].ty).size as u64)
+            .map(|i| g.field_off(ad.ty, v.fields.nth(i).bits()) + g.layout(g.fields[v.fields.nth(i)].ty).size as u64)
             .max()
             .unwrap_or(0)
     };
-    let mut sizes: Vec<(u64, u32)> = (ad.variants..ad.variants + ad.nvariants)
-        .map(|v| (end(&g.variants[v as usize]).saturating_sub(1 << (tag.kind & 3)), v))
+    let mut sizes: Vec<(u64, VariantId)> = ad
+        .variants
+        .run(ad.nvariants)
+        .map(|v| (end(&g.variants[v]).saturating_sub(1 << (tag.kind & 3)), v))
         .collect();
     sizes.sort_by_key(|x| std::cmp::Reverse(x.0));
     let (largest, v) = sizes[0];
     if sizes[1].0 == 0 || largest <= 3 * sizes[1].0 {
         return None;
     }
-    let name = g.variants[v as usize].name;
+    let name = g.variants[v].name;
     let q = (ad.tok..extent(g, ad.tok, u32::MAX))
         .find(|q| g.tok(*q) == tok(k::IDENT, name) && matches!(g.tok(q - 1).kind(), k::LC | k::COMMA | k::RB))?;
     Some((
@@ -1900,7 +1902,7 @@ fn with_supers(g: &G, mut names: std::collections::BTreeSet<u32>) -> std::collec
                 crate::decls::trait_bounds(g, i);
             }
             let t = &g.traits[i];
-            let bounds = g.bounds.slice(t.b0 as usize, t.nb as usize);
+            let bounds = g.bounds.slice(t.b0, t.nb as usize);
             for up in bounds.iter().filter_map(|b| b.tr.as_trait()) {
                 let up = g.traits[up].name;
                 if names.insert(up) {

@@ -77,7 +77,7 @@ impl G {
         }
         on.push((tr, args));
         let im = self.timpls[*c];
-        let r = self.bounds.slice(im.b0 as usize, im.nb as usize).iter().any(|b| {
+        let r = self.bounds.slice(im.b0, im.nb as usize).iter().any(|b| {
             let mut l = vec![];
             self.projs_of(b.args, &mut l);
             l.iter()
@@ -142,7 +142,7 @@ impl G {
             .filter(|x| !x.1.contains(&Ty::NONE))
             .any(|(c, binds)| {
                 let im = self.timpls[c];
-                for b in self.bounds.slice(im.b0 as usize, im.nb as usize) {
+                for b in self.bounds.slice(im.b0, im.nb as usize) {
                     if !b.tr.is_trait() || self.hasj(b.args) {
                         return false;
                     }
@@ -170,7 +170,7 @@ impl G {
     /// Rejects an impl with a bound on an associated type that is known only if the bound holds, and one with a bound
     /// that asks for ever larger types.
     pub fn no_cycle(&self, im: &TImpl) {
-        let env = self.bounds.slice(im.b0 as usize, im.nb as usize);
+        let env = self.bounds.slice(im.b0, im.nb as usize);
         for b in env.iter().filter(|b| self.hasj(b.args)) {
             let mut l = vec![];
             self.projs_of(b.args, &mut l);
@@ -198,10 +198,10 @@ impl G {
         if b.nb == 0 || !self.matr(b.args, a.args, &mut binds, b.rlx) || binds.contains(&Ty::NONE) {
             return;
         }
-        let env = self.bounds.slice(a.b0 as usize, a.nb as usize);
+        let env = self.bounds.slice(a.b0, a.nb as usize);
         let mut todo: Vec<(TraitId, Ty)> = self
             .bounds
-            .slice(b.b0 as usize, b.nb as usize)
+            .slice(b.b0, b.nb as usize)
             .iter()
             .filter(|x| !self.hasj(x.args))
             .filter_map(|x| Some((x.tr.as_trait()?, self.subst(x.args, &binds))))
@@ -223,7 +223,7 @@ impl G {
                 continue;
             }
             let im = self.timpls[*c];
-            for x in self.bounds.slice(im.b0 as usize, im.nb as usize) {
+            for x in self.bounds.slice(im.b0, im.nb as usize) {
                 let Some(tr) = x.tr.as_trait().filter(|_| !self.hasj(x.args)) else {
                     continue;
                 };

@@ -157,6 +157,16 @@ keys! {
     /// A row of `G::adts`: a struct, an enum or a union. The `Def` is that of its constructor; the type itself has the
     /// number of its `Ty`.
     AdtId = CTOR
+    /// A row of `G::variants`, where those of one enum lie side by side.
+    VariantId = VARIANT
+    /// A row of `G::fields`: the fields of one struct or variant lie side by side, and so do all of one enum.
+    FieldId
+    /// A row of `G::bounds`, where those of one item lie side by side.
+    BoundId
+    /// A row of `G::impls` or `G::lib_impls`: an impl as it is written, of any kind.
+    ImplId
+    /// A row of `G::kinsts`: a constant for certain arguments.
+    KInstId
 }
 /// A key in a row that may have none, in 4 bytes: 0, or the number of the row + 1. Whoever wants to know asks `get`.
 #[derive(Clone, Copy, PartialEq, Eq)]

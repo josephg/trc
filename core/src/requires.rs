@@ -289,7 +289,7 @@ fn items_named(g: &G, symbol: u32) -> Vec<Item> {
         .filter_map(|f| Item::of_fn(g, f))
         .collect();
     let has_name = |adt: &&Adt| {
-        let variants = g.variants.slice(adt.variants as usize, adt.nvariants as usize);
+        let variants = g.variants.slice(adt.variants, adt.nvariants as usize);
         adt.name == symbol || variants.iter().any(|variant| variant.name == symbol)
     };
     let adts = g.own_adts().map(|i| &g.adts[i]);

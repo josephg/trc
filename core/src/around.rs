@@ -369,13 +369,13 @@ fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) 
             ("return type of this call is", "return type", f.name)
         }
         d::VARIANT => {
-            let variant = &g.variants[di(def)];
-            generic(g.fields[variant.fields as usize + position].ty)?;
+            let variant = &g.variants[VariantId::of(def)];
+            generic(g.fields[variant.fields.nth(position as u32)].ty)?;
             ("type constructed contains", "type", variant.name)
         }
         _ => {
             let adt = &g.adts[AdtId::of(def)];
-            generic(g.fields[adt.fields as usize + position].ty)?;
+            generic(g.fields[adt.fields.nth(position as u32)].ty)?;
             ("type constructed contains", "type", adt.name)
         }
     };
@@ -547,9 +547,9 @@ impl Callee {
         match dk(def) {
             d::FN => Callee::of_fn(g, &g.fns[FnId::of(def)]),
             d::VARIANT => {
-                let variant = &g.variants[di(def)];
+                let variant = &g.variants[VariantId::of(def)];
                 let of = &g.adts[variant.adt];
-                let name = attr::variant_at(g, of, di(def) as u32 - of.variants);
+                let name = attr::variant_at(g, of, VariantId::of(def).behind(of.variants));
                 Some(Callee { kind: "enum variant", kind_defined: "tuple variant", name, params: None })
             }
             _ => Callee::of_struct(g, &g.adts[AdtId::of(def)]),
@@ -591,7 +591,7 @@ impl Callee {
             return Callee::of_struct(g, adt);
         }
         let mut variants = own_adts(g).filter(|a| a.is_enum()).flat_map(|a| {
-            let named = move |i: &u32| g.variants[(a.variants + i) as usize].name == symbol;
+            let named = move |i: &u32| g.variants[a.variants.nth(*i)].name == symbol;
             (0..a.nvariants).filter(named).map(move |i| attr::variant_at(g, a, i))
         });
         let name = variants.next().filter(|_| variants.next().is_none())?;

@@ -619,7 +619,7 @@ fn has_impl(g: &G, a: &Adt, tr: Option<TraitId>) -> bool {
 /// Is there an `impl !Tr` for the type `a`?
 fn refused(g: &G, a: &Adt, tr: TraitId) -> bool {
     let name = g.traits[tr].name;
-    let list = g.impls.slice(0, g.impls.len());
+    let list = g.impls.all();
     list.iter().any(|im| {
         im.neg
             && g.mine(im.ty_tok)
@@ -639,11 +639,8 @@ fn could_be_copy(g: &G, a: &Adt, q: u32) -> bool {
         return false;
     }
     let open = collect::item_attr(g, q - 1, "non_exhaustive").is_some()
-        || g.variants
-            .slice(a.variants as usize, a.nvariants as usize)
-            .iter()
-            .any(|v| v.open);
-    let fields = g.fields.slice(a.f0 as usize, a.nf as usize);
+        || g.variants.slice(a.variants, a.nvariants as usize).iter().any(|v| v.open);
+    let fields = g.fields.slice(a.f0, a.nf as usize);
     let pointer = |ty: Ty| mods(ty) != 0 && g.deref(ty).0 > MUTREF;
     !open
         && fields.iter().all(|f| !pointer(f.ty) && g.builtin(COPY, f.ty))

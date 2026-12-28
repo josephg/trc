@@ -473,7 +473,7 @@ impl Placed<'_> {
                     igt,
                     gt: x.gt,
                     home,
-                    b0: 0,
+                    b0: BoundId::default(),
                     nb: 0,
                     nig: 0,
                     nib: 0,
@@ -556,7 +556,7 @@ impl Placed<'_> {
                     igt,
                     home,
                     np,
-                    b0: 0,
+                    b0: BoundId::default(),
                     nb: 0,
                     vis: Told::new(0),
                     tls: x.kind & (WEAK | 4) == WEAK,
@@ -571,21 +571,23 @@ impl Placed<'_> {
             let m = self.module(x.module);
             let vis = mods.get(g, x.vis, m);
             g.adts
-                .set(id, Adt { module: m, ty, variants: x.variants + b.variants, vis, ..*x });
+                .set(id, Adt { module: m, ty, variants: x.variants.nth(b.variants), vis, ..*x });
             g.new_adt(ty, id, x.is_enum(), vis);
             if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
         }
         for (i, x) in p.variants.iter().enumerate() {
-            g.variants
-                .set(b.variants as usize + i, Variant { adt: AdtId::at(b.adts + x.adt.bits()), ..x.clone() });
+            g.variants.set(
+                VariantId::at(b.variants + i as u32),
+                Variant { adt: AdtId::at(b.adts + x.adt.bits()), ..x.clone() },
+            );
             if matches!(x.kind, Form::Tuple | Form::Unit) {
                 g.mark(x.name, 1);
             }
             if !g.names.at(Owner::of_type(Ty::at(b.ty + x.adt.bits())), x.name).define(
                 1,
-                mkdef(d::VARIANT, b.variants + i as u32),
+                VariantId::at(b.variants + i as u32).def(),
                 0,
             ) {
                 self.bad.push((Owner::of_type(Ty::at(b.ty + x.adt.bits())), x.name));
@@ -637,7 +639,7 @@ impl Placed<'_> {
                 }
             }
             g.impls.set(
-                b.impls as usize + i,
+                ImplId::at(b.impls + i as u32),
                 Impl { module, items: x.items + b.assoc, id: TImplId::at(b.timpls + x.id.bits()), ..*x },
             );
             for j in x.items as usize..(x.items + x.n) as usize {
@@ -810,7 +812,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
         }
         for i in 0..p.variants.len() as u32 {
             // The last such name that is not within brackets.
-            let v = &g.variants[(b.variants + i) as usize];
+            let v = &g.variants[VariantId::at(b.variants + i)];
             let a = &g.adts[v.adt];
             let (mut q, mut at) = (a.tok + 1, a.tok);
             while g.tok(q).kind() != k::RC {
@@ -820,7 +822,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
                 }
                 q += if opens(t) { t.payload() } else { 0 } + 1;
             }
-            all.push(((Owner::of_type(a.ty), v.name, 1), mkdef(d::VARIANT, b.variants + i), at));
+            all.push(((Owner::of_type(a.ty), v.name, 1), VariantId::at(b.variants + i).def(), at));
         }
         for x in &p.titems {
             let y = b.item(x.def).nth(if dk(x.def) == d::ATYPE { b.atys } else { 0 });

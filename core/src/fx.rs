@@ -866,7 +866,7 @@ pub struct Room {
     /// Types may have `_`: in bodies, not in signatures.
     holes: bool,
     trown: Option<TraitId>,
-    kb: (u32, u32),
+    kb: (BoundId, u32),
     pl: u32,
     pub wh: u32,
     /// `granted` is reading.
@@ -1347,7 +1347,7 @@ impl<'g> Fx<'g> {
                 inbody: false,
                 holes: false,
                 trown: None,
-                kb: (0, 0),
+                kb: (BoundId::default(), 0),
                 pl: 0,
                 wh: 0,
                 granting: false,
@@ -1608,7 +1608,8 @@ impl<'g> Fx<'g> {
         self.others.clear();
     }
     fn unscope(&mut self) {
-        (self.own, self.trown, self.kb, self.pl, self.wh, self.supq, self.gat) = (None, None, (0, 0), 0, 0, 0, 0);
+        (self.own, self.trown, self.kb, self.pl, self.wh, self.supq, self.gat) =
+            (None, None, (BoundId::default(), 0), 0, 0, 0, 0);
     }
     pub fn reset(&mut self) {
         // Bodies of core may have used `d` before one of a crate that does not.

@@ -8,7 +8,7 @@ fn counted(n: usize) -> String {
 }
 
 /// The `(` of the struct or variant of this program whose fields begin at `fields`, and the name before it.
-fn definition(g: &G, fields: u32) -> Option<(u32, u32)> {
+fn definition(g: &G, fields: FieldId) -> Option<(u32, u32)> {
     for a in g.own_adts().map(|i| &g.adts[i]).filter(|a| a.tok != 0 && g.mine(a.tok)) {
         if !a.is_enum() {
             if a.fields == fields && a.nfields != 0 {
@@ -17,7 +17,7 @@ fn definition(g: &G, fields: u32) -> Option<(u32, u32)> {
             continue;
         }
         for i in 0..a.nvariants {
-            let v = &g.variants[(a.variants + i) as usize];
+            let v = &g.variants[a.variants.nth(i)];
             if v.fields == fields && v.nfields != 0 {
                 let name = crate::attr::variant_at(g, a, i);
                 return Some((name + 1, name)).filter(|x| g.tok(x.0).kind() == k::LP);
@@ -30,7 +30,7 @@ fn definition(g: &G, fields: u32) -> Option<(u32, u32)> {
 impl Fx<'_> {
     /// `S(a, b)`, whose `)` is at `end`, where there are `n` fields, from `fields` on.
     #[cold]
-    pub(super) fn miscounted_pattern(&self, fields: u32, n: u32, end: u32) -> ! {
+    pub(super) fn miscounted_pattern(&self, fields: FieldId, n: u32, end: u32) -> ! {
         let g = self.g;
         let n = n as usize;
         let open = crate::attr::open_of(g, end);

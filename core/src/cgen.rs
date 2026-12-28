@@ -316,12 +316,12 @@ impl Fx<'_> {
             return;
         }
         let (is, l) = if g.adt(ty).is_some_and(|a| a.is_enum()) {
-            (g.num(l[0]) as u32, &l[1..])
+            (Some(VariantId::at(g.num(l[0]) as u32)), &l[1..])
         } else {
-            (NONE, l)
+            (None, l)
         };
-        if is != NONE {
-            self.tag(mkdef(d::VARIANT, is), d, ty);
+        if let Some(is) = is {
+            self.tag(is.def(), d, ty);
         }
         for ((_, f, _), v) in g.all_fields(ty).into_iter().filter(|f| f.0 == is).zip(l) {
             self.plant(*v, off + g.field_off(ty, f) as u32);

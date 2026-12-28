@@ -511,7 +511,7 @@ impl Fx<'_> {
             let l = if t.np == 1 { vec![b.args] } else { self.elems(b.args) };
             let gv = self.ltl.len() as u32;
             self.ltl.extend(l);
-            for s in self.g.bounds.slice(t.b0 as usize, t.ns as usize) {
+            for s in self.g.bounds.slice(t.b0, t.ns as usize) {
                 let args = self.inst(s.args, gv);
                 todo.push(Bound { tr: s.tr, args });
             }
@@ -646,8 +646,8 @@ impl Fx<'_> {
         }
     }
     /// A tuple struct or variant as a fn item: one for each, see `G::ctor_fn`.
-    pub(super) fn ctor_value(&mut self, x: Def, ty: Ty, fields: u32, n: u32, tk: u32) -> E {
-        for f in self.g.fields.slice(fields as usize, n as usize) {
+    pub(super) fn ctor_value(&mut self, x: Def, ty: Ty, fields: FieldId, n: u32, tk: u32) -> E {
+        for f in self.g.fields.slice(fields, n as usize) {
             self.see_field(f, tk);
         }
         let gv = self.app_args(ty);
@@ -657,14 +657,14 @@ impl Fx<'_> {
     /// The body of one: its parameters are the fields.
     pub(super) fn ctor_body(&mut self, x: Def, ty: Ty, ptys: &[Ty], pls: &[V]) {
         let fields = if dk(x) == d::VARIANT {
-            self.g.variants[di(x)].fields
+            self.g.variants[VariantId::of(x)].fields
         } else {
             self.g.adts[AdtId::of(x)].fields
         };
         let (ds, r) = self.aggdst(ty, self.rdst);
         self.tag(x, ds, ty);
         for (i, &t) in ptys.iter().enumerate() {
-            let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i as u32);
+            let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields.nth(i as u32));
             self.put(Dst { p, off }, E::new(t, pls[i]));
         }
         self.ret_(E::new(ty, r));
@@ -1177,7 +1177,7 @@ impl Fx<'_> {
                 && self
                     .g
                     .variants
-                    .slice(x.variants as usize, x.nvariants as usize)
+                    .slice(x.variants, x.nvariants as usize)
                     .iter()
                     .all(|v| v.nfields == 0)
             {
@@ -4017,7 +4017,7 @@ impl Fx<'_> {
             let ((mut p, mut o), mut t) = (self.place(e), e.ty());
             for &(f, ft) in chain {
                 (p, o) = if self.adt_of(self.sh(t)).is_some() {
-                    let r = self.fplace(t, p, o, f);
+                    let r = self.fplace(t, p, o, FieldId::at(f));
                     (r.1, r.2)
                 } else {
                     let L(p, o) = self.sub(p, o, t, f, ft).v() else {

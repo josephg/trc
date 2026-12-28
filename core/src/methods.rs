@@ -895,7 +895,7 @@ impl<'g> Fx<'g> {
     pub(super) fn told_by_bounds(&mut self, i: TImplId, gv: u32, depth: u32) -> bool {
         let g = self.g;
         let im = g.timpls[i];
-        let l = g.bounds.slice(im.b0 as usize, im.nb as usize);
+        let l = g.bounds.slice(im.b0, im.nb as usize);
         let mut told = false;
         for b in l.iter().filter(|b| b.tr.as_item().is_some()) {
             let a = self.inst(b.args, gv);

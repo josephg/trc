@@ -113,9 +113,9 @@ impl Fx<'_> {
             inner = g.deref(inner).1;
         }
         let a = g.adt(inner)?;
-        let mut variants: Vec<u32> = vec![];
+        let mut variants: Vec<VariantId> = vec![];
         for v in witnesses.iter().take(5).flat_map(|x| &x.variants) {
-            let is_own = (a.variants..a.variants + a.nvariants).contains(v);
+            let is_own = a.variants.run(a.nvariants).any(|own| own == *v);
             if a.is_enum() && is_own && !variants.contains(v) {
                 variants.push(*v);
             }
@@ -126,7 +126,7 @@ impl Fx<'_> {
         }
         let marked = |tok: u32, label: &str| Labelled { tok, extent: Extent::Token, label: label.into() };
         let mut places = vec![marked(crate::attr::head_of(g, a.tok - 1) + 1, "")];
-        let of_variant = |v: &u32| marked(crate::attr::variant_at(g, a, v - a.variants), "not covered");
+        let of_variant = |v: &VariantId| marked(crate::attr::variant_at(g, a, v.behind(a.variants)), "not covered");
         places.extend(variants.iter().map(of_variant));
         Some(Remark { places, ..note(format!("`{}` defined here", g.tyname(inner))) })
     }

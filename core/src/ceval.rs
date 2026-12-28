@@ -1017,7 +1017,7 @@ fn numbers(g: &G, t: Ty, ob: &Obj) -> bool {
         }
 }
 /// Which variant is at `off`.
-fn variant(g: &G, t: Ty, ob: &Obj, off: u32) -> Option<u32> {
+fn variant(g: &G, t: Ty, ob: &Obj, off: u32) -> Option<VariantId> {
     g.variant_of(t, |at, k| {
         let at = off + at;
         if ob.reloc(at as usize).is_some() {
@@ -1038,7 +1038,7 @@ fn live(g: &G, t: Ty, ob: &Obj, off: u32) -> Vec<(Ty, u32)> {
     };
     g.all_fields(t)
         .into_iter()
-        .filter(|f| f.0 == NONE || is.is_none_or(|x| x == f.0))
+        .filter(|f| f.0.is_none() || is.is_none() || f.0 == is)
         .map(|(_, i, ft)| (ft, off + g.field_off(t, i) as u32))
         .collect()
 }
@@ -1303,7 +1303,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
         return list((0..n.or_many()).map(|i| tree(g, e, ob, off + i * z, tk, deep + 1)).collect());
     }
     let a = g.adt(ty).filter(|a| a.is_enum());
-    let is = a.map_or(NONE, |a| {
+    let is = a.map(|a| {
         if a.nvariants == 1 {
             a.variants
         } else {
@@ -1311,7 +1311,7 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
         }
     });
     list(
-        a.map(|_| g.val(t::U32, is as i64))
+        is.map(|v| g.val(t::U32, v.bits() as i64))
             .into_iter()
             .chain(
                 g.all_fields(ty)
@@ -1324,12 +1324,12 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
 }
 /// See `G::disc`. Serial, like `fields`: later on all are known.
 #[cold]
-pub fn disc(g: &G, v: usize) -> i64 {
+pub fn disc(g: &G, v: VariantId) -> i64 {
     if g.variants[v].state.peek() == DiscIs::KnownWide {
         return mixed(wide_of(g, Ty::of_bits(g.variants[v].disc.peek() as u32)) as i128);
     }
     let a = g.adts[g.variants[v].adt];
-    let cycle = |v: usize| {
+    let cycle = |v: VariantId| {
         fail(
             g.variants[v].tok.max(a.tok),
             format!(
@@ -1341,9 +1341,11 @@ pub fn disc(g: &G, v: usize) -> i64 {
     };
     let ty = a.int_type().unwrap_or(t::ISIZE);
     // The last one at or before `v` that is known or written.
-    let mut i = v;
+    let before = a.variants.run(v.behind(a.variants) + 1).rev();
+    let told = |i: &VariantId| g.variants[*i].state.peek().is_known() || g.variants[*i].tok != 0;
+    let i = before.clone().find(told).unwrap_or(a.variants);
     let wide = wide::is_wide(ty);
-    let give = |v: usize, d: i128| {
+    let give = |v: VariantId, d: i128| {
         let x = &g.variants[v];
         let (disc, state) = if wide {
             (g.val128(ty, d as u128).bits() as i64, DiscIs::KnownWide)
@@ -1353,9 +1355,6 @@ pub fn disc(g: &G, v: usize) -> i64 {
         x.disc.set(disc);
         x.state.set(state);
     };
-    while !g.variants[i].state.peek().is_known() && g.variants[i].tok == 0 && i > a.variants as usize {
-        i -= 1;
-    }
     let x = &g.variants[i];
     if x.state.peek() == DiscIs::Evaluating {
         cycle(i);
@@ -1389,9 +1388,9 @@ pub fn disc(g: &G, v: usize) -> i64 {
             }) as i128
         },
     );
-    for j in i + 1..=v {
+    for j in i.nth(1).run(v.behind(i)) {
         if d == top {
-            fail(crate::attr::variant_at(g, &a, j as u32 - a.variants), "enum discriminant overflowed");
+            fail(crate::attr::variant_at(g, &a, j.behind(a.variants)), "enum discriminant overflowed");
         }
         d = if wide {
             d.wrapping_add(1)
@@ -1475,10 +1474,10 @@ fn read_fields(g: &G, adt: AdtId) {
         fx.enter_adt(&a);
     }
     fx.lf = 0;
-    let mut list = |mut p: u32, kind: Form| -> (u32, u32) {
+    let mut list = |mut p: u32, kind: Form| -> (FieldId, u32) {
         let first = l.len();
         if kind == Form::Unit {
-            return (first as u32, 0);
+            return (FieldId::at(first as u32), 0);
         }
         let end = p + g.tok(p).payload();
         p += 1;
@@ -1536,7 +1535,7 @@ fn read_fields(g: &G, adt: AdtId) {
             if e.is_param()
                 && !last
                 && fx.relaxed(adt, e.param_number())
-                && !g.asks_size(e, g.bounds.slice(a.b0 as usize, a.nb as usize))
+                && !g.asks_size(e, g.bounds.slice(a.b0, a.nb as usize))
             {
                 fx.no_size(ty, p);
             }
@@ -1560,15 +1559,16 @@ fn read_fields(g: &G, adt: AdtId) {
                 p += 1;
             }
         }
-        (first as u32, (l.len() - first) as u32)
+        // As if they were the first of all: where they begin is known below.
+        (FieldId::at(first as u32), (l.len() - first) as u32)
     };
     if !a.is_enum() {
         (x.fields, x.nfields) = list(a.tok, a.kind);
     } else {
         let mut p = a.tok + 1;
-        for v in a.variants..a.variants + a.nvariants {
+        for v in a.variants.run(a.nvariants) {
             p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
-            let v = g.variants.at(v as usize);
+            let v = g.variants.at(v);
             (v.fields, v.nfields) = list(p, v.kind);
             if v.kind != Form::Unit {
                 p += g.tok(p).payload() + 1;
@@ -1584,13 +1584,14 @@ fn read_fields(g: &G, adt: AdtId) {
     }
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
-    x.fields += f0;
+    x.fields = f0.nth(x.fields.bits());
     if let (true, Some(f)) = (!a.is_enum(), l.last()) {
         x.tail = tail(g, &a, adt, f.ty, &fx);
     }
     if a.is_enum() {
-        for v in a.variants..a.variants + a.nvariants {
-            g.variants.at(v as usize).fields += f0;
+        for v in a.variants.run(a.nvariants) {
+            let v = g.variants.at(v);
+            v.fields = f0.nth(v.fields.bits());
         }
     }
     x.state = FieldsAre::Read;
@@ -1658,9 +1659,9 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
         return l;
     }
     let mut p = a.tok + 1;
-    for v in a.variants..a.variants + a.nvariants {
+    for v in a.variants.run(a.nvariants) {
         p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
-        let v = &g.variants[v as usize];
+        let v = &g.variants[v];
         list(p, v.kind);
         if v.kind != Form::Unit {
             p += g.tok(p).payload() + 1;
@@ -1683,14 +1684,14 @@ fn tail(g: &G, a: &Adt, adt: AdtId, mut t: Ty, fx: &Fx) -> Ty {
             Tk::Slice(_) | Tk::Dyn(..) => return t,
             Tk::Struct(d) if g.adts[d].repr & crate::attr::FOREIGN != 0 => return t,
             Tk::Param(i) => {
-                return if fx.relaxed(adt, i) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) {
+                return if fx.relaxed(adt, i) && !g.asks_size(t, g.bounds.slice(a.b0, a.nb as usize)) {
                     t
                 } else {
                     t::UNIT
                 }
             }
             Tk::Proj(..) => {
-                return if g.open_proj(t) && !g.asks_size(t, g.bounds.slice(a.b0 as usize, a.nb as usize)) {
+                return if g.open_proj(t) && !g.asks_size(t, g.bounds.slice(a.b0, a.nb as usize)) {
                     t
                 } else {
                     t::UNIT
@@ -1775,14 +1776,14 @@ pub const CPAR_HI: ConstId = ConstId::at(NONE - 2);
 thread_local! { static DUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// The value of const `c` for concrete arguments, as an index in `kinsts`. Any thread may ask, and evaluates it without
 /// waiting for others that do the same: the first value is taken.
-pub fn inst(g: &G, c: ConstId, args: Ty) -> u32 {
+pub fn inst(g: &G, c: ConstId, args: Ty) -> KInstId {
     let h = crate::util::mix((c.bits() as u64) << 32 | args.bits() as u64, 0x9E37_79B9_7F4A_7C15);
     let eq = |i: u32| {
-        let x = &g.kinsts[i as usize];
+        let x = &g.kinsts[KInstId::at(i)];
         (x.c, x.args) == (c, args)
     };
     if let Some(i) = g.kmap.find(h, eq) {
-        return i;
+        return KInstId::at(i);
     }
     let depth = ACTIVE.with(|a| a.borrow().len());
     // Its value is there once, whatever checks the code has that asks first.
@@ -1836,13 +1837,13 @@ fn with_instance(g: &G, c: ConstId, args: Ty, error: CompileError) -> CompileErr
     });
     error.label(format!("evaluation of `{name}::{}` failed here", g.name(of.name)))
 }
-fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
+fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> KInstId {
     let _none = crate::pre::Reading::none();
     let eq = |i: u32| {
-        let x = &g.kinsts[i as usize];
+        let x = &g.kinsts[KInstId::at(i)];
         (x.c, x.args) == (c, args)
     };
-    let add = |r: KInst| g.kmap.get(h, eq, || g.kinsts.add(r));
+    let add = |r: KInst| KInstId::at(g.kmap.get(h, eq, || g.kinsts.add(r).bits()));
     if depth > 2 * g.deep() as usize || ACTIVE.with(|a| a.borrow().contains(&(c, args))) {
         cycle(g, c);
     }
@@ -1859,7 +1860,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         if !(t::BOOL..t::STR).contains(&ty) && !(mods(ty) == 0 && g.is_cenum(ty) && g.layout(ty).kind != 0) {
             return outer(g, || {
                 if let Some(i) = g.kmap.find(h, eq) {
-                    return i;
+                    return KInstId::at(i);
                 }
                 let mut fx = evaluator(g);
                 let _none = crate::pre::Reading::none();
@@ -1890,7 +1891,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         (r.scalar, r.val, r.holds, r.over) =
             (k2.scalar.peek(), k2.val.peek(), k2.holds.peek(), k2.name == s::REF && k2.vis.peek() != 0);
     } else if (c2, a2) != (c, args) {
-        let x = g.kinsts[inst(g, c2, a2) as usize].clone();
+        let x = g.kinsts[inst(g, c2, a2)].clone();
         (r.scalar, r.val, r.obj, r.holds) = (x.scalar, x.val, x.obj, x.holds);
     } else {
         need(g, c);
@@ -1917,7 +1918,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         if let Some(n) = &same {
             let known = g.cnums.lock().unwrap().get(n).copied();
             if let Some(i) = known {
-                return add(KInst { c, args, ..g.kinsts[i as usize].clone() });
+                return add(KInst { c, args, ..g.kinsts[i].clone() });
             }
         }
         DUE.set(true);
@@ -1931,7 +1932,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
         use std::collections::hash_map::Entry;
         g.kinsts.has_room();
         return match g.cnums.lock().unwrap().entry(n) {
-            Entry::Occupied(e) => add(KInst { c, args, ..g.kinsts[*e.get() as usize].clone() }),
+            Entry::Occupied(e) => add(KInst { c, args, ..g.kinsts[*e.get()].clone() }),
             Entry::Vacant(e) => *e.insert(add(r)),
         };
     }
@@ -1939,7 +1940,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
 }
 /// The instance of const `c` for `args`, which have type parameters in them, if its value has nothing to do with these.
 #[cold]
-pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
+pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<KInstId> {
     let k = &g.consts[c];
     let c = if k.home.as_trait().is_none() {
         c
@@ -1994,7 +1995,7 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
             // What is perhaps never reached is not asked for.
             op::SIZEOF if on(i.ty) && !jumps => r.push(g.about(i.a, res(g, b.ltres, i.ty))),
             op::ACONST if on(Ty::of_bits(i.b)) && !on(i.ty) && !jumps => {
-                let k = &g.kinsts[inst(g, ConstId::at(i.a), res(g, b.ltres, Ty::of_bits(i.b))) as usize];
+                let k = &g.kinsts[inst(g, ConstId::at(i.a), res(g, b.ltres, Ty::of_bits(i.b)))];
                 if !k.scalar {
                     return None;
                 }
@@ -2063,16 +2064,16 @@ fn scalar(g: &G, obj: u32, ty: Ty) -> (bool, i64) {
     (true, wrap(i64::from_le_bytes(x), kd))
 }
 /// The object with the value of `kinsts[i]`.
-pub fn obj(g: &G, i: u32) -> u32 {
+pub fn obj(g: &G, i: KInstId) -> u32 {
     // Made later than the rest of the entry, so other threads may be looking.
-    let o = &g.kinsts[i as usize].obj;
+    let o = &g.kinsts[i].obj;
     if o.get() == 0 {
         let _held = hold();
         // Only a scalar has none.
         if o.peek() == 0 {
             o.set(g.new_obj(Obj {
                 unset: vec![],
-                bytes: g.kinsts[i as usize].val.to_le_bytes().to_vec(),
+                bytes: g.kinsts[i].val.to_le_bytes().to_vec(),
                 relocs: vec![],
                 align: 8,
                 cst: true,
@@ -2448,7 +2449,7 @@ impl Vm<'_> {
             || !m.relocs.is_empty() && m.relocs[m.relocs_in(at, pw, pw)].iter().any(|r| r.0 as usize != at)
     }
     /// The variant of the enum of type `t` at `p`.
-    fn variant(&self, p: Cv, t: Ty) -> u32 {
+    fn variant(&self, p: Cv, t: Ty) -> VariantId {
         self.g
             .variant_of(t, |o, k| {
                 let x = self.get(p, o as usize, 1 << (k & 3), k & 4 != 0);
@@ -3020,19 +3021,19 @@ impl Vm<'_> {
                 }
                 op::ISVAR => {
                     let v = self.variant(val!(i.a), ty);
-                    tmp[pc] = Cv::number((v == i.b) as i64);
+                    tmp[pc] = Cv::number((v.bits() == i.b) as i64);
                 }
                 op::DISC => {
                     let v = if g.no_enum(ty) {
                         0
                     } else {
                         let v = self.variant(val!(i.a), ty);
-                        g.disc(v as usize)
+                        g.disc(v)
                     };
                     tmp[pc] = Cv::number(v);
                 }
                 op::SETVAR => {
-                    if let Some((o, k, v, wide)) = g.says(ty, i.b) {
+                    if let Some((o, k, v, wide)) = g.says(ty, VariantId::at(i.b)) {
                         let (p, o) = (val!(i.a), i.offset() as usize + o as usize);
                         self.put(p, o, 1 << (k & 3), Cv::number(v));
                         if let Some(v) = wide {
@@ -3055,11 +3056,11 @@ impl Vm<'_> {
                 }
                 op::ACONST => {
                     let v = inst(g, ConstId::at(i.a), rt(Ty::of_bits(i.b)));
-                    tmp[pc] = Cv::number(g.kinsts[v as usize].val);
+                    tmp[pc] = Cv::number(g.kinsts[v].val);
                 }
                 op::PICK => {
                     let k = b.insts[ri(i.a)];
-                    tmp[pc] = if g.kinsts[inst(g, ConstId::at(k.a), rt(Ty::of_bits(k.b))) as usize].holds == 0 {
+                    tmp[pc] = if g.kinsts[inst(g, ConstId::at(k.a), rt(Ty::of_bits(k.b)))].holds == 0 {
                         val!(i.a)
                     } else {
                         val!(i.b)
@@ -3067,7 +3068,7 @@ impl Vm<'_> {
                 }
                 op::ACADDR => {
                     let k = inst(g, ConstId::at(i.a), rt(Ty::of_bits(i.b)));
-                    if g.kinsts[k as usize].over {
+                    if g.kinsts[k].over {
                         self.bad(OVER);
                     }
                     tmp[pc] = Cv::start_of(Within::object(obj(g, k)));
@@ -3171,14 +3172,14 @@ impl Vm<'_> {
                                 continue;
                             }
                             let is = if g.adt(t).is_some_and(|a| a.is_enum()) {
-                                self.variant(p, t)
+                                Some(self.variant(p, t))
                             } else {
-                                NONE
+                                None
                             };
                             for (v, f, ft) in
                                 g.open_fields(t, |i| kids.iter().any(|&k| b.paths[st[k].0 as usize].fld == i))
                             {
-                                if v != NONE && v != is {
+                                if v.is_some() && v != is {
                                     continue;
                                 }
                                 let mut p = p;
@@ -3243,7 +3244,7 @@ impl Vm<'_> {
                             None
                         };
                         for (v, f, ft) in g.drop_fields(t).into_iter().rev() {
-                            if v != NONE && is != Some(v) {
+                            if v.is_some() && is != v {
                                 continue;
                             }
                             let mut p = p;

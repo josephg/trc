@@ -349,14 +349,14 @@ fn bare_aty(tr: TraitId, tok: u32) -> AType {
         name: s::IMPL,
         of: Told::new(Giver::Trait(tr).into()),
         tok,
-        b0: 0,
+        b0: BoundId::default(),
         nb: 0,
         hid: Told::new(None),
         defines: Maybe::NONE,
         end: Told::new(None),
         gt: 0,
         np: 0,
-        w0: 0,
+        w0: BoundId::default(),
         nw: 0,
         rlx: false,
         sized: false,
@@ -1112,7 +1112,7 @@ impl<'g> Collect<'g> {
         } else if a.is_enum()
             && a.nvariants == 2
             && a.repr == 0
-            && self.o.variants[a.variants as usize..].iter().any(|v| v.kind != Form::Unit)
+            && self.o.variants[a.variants.row()..].iter().any(|v| v.kind != Form::Unit)
         {
             Thin::LikeOption
         } else if a.is(La::BOX) {
@@ -1136,7 +1136,7 @@ impl<'g> Collect<'g> {
         Adt {
             module: self.m,
             tok: self.p,
-            variants: self.o.variants.len() as u32,
+            variants: VariantId::new(self.o.variants.len()),
             vis,
             ..Adt::unit(name)
         }
@@ -1203,7 +1203,7 @@ impl<'g> Collect<'g> {
                 name,
                 adt: id,
                 disc: Told::new(0),
-                fields: 0,
+                fields: FieldId::default(),
                 nfields: 0,
                 tok,
                 kind,
@@ -1221,7 +1221,7 @@ impl<'g> Collect<'g> {
         if h.attributes.has_repr() {
             a.repr = attr::repr(g, h.first, &h.attributes, a);
         }
-        let l = &self.o.variants[a.variants as usize..];
+        let l = &self.o.variants[a.variants.row()..];
         if a.int_type().is_none() && l.iter().any(|v| v.kind != Form::Unit) && l.iter().any(|v| v.tok != 0) {
             fail(
                 a.tok - 1,
@@ -1379,7 +1379,7 @@ impl<'g> Collect<'g> {
             nc: 0,
             t0: ATyId::new(self.o.atys.len()),
             nt: 0,
-            b0: 0,
+            b0: BoundId::default(),
             ns: 0,
             na: 0,
             nb: 0,
