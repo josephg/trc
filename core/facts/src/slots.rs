@@ -18,12 +18,16 @@ pub struct Slots<T> {
     free_count: AtomicU32,
 }
 
-/// The piece, and the place in it.
+/// Where a slot is.
+struct Place {
+    piece: usize,
+    at: usize,
+}
 #[inline]
-fn place(slot: u32) -> (usize, usize) {
+fn place(slot: u32) -> Place {
     let counted = slot + (1 << FIRST);
     let piece = counted.ilog2();
-    ((piece - FIRST) as usize, (counted - (1 << piece)) as usize)
+    Place { piece: (piece - FIRST) as usize, at: (counted - (1 << piece)) as usize }
 }
 
 impl<T> Default for Slots<T> {
@@ -39,7 +43,7 @@ impl<T> Default for Slots<T> {
 impl<T> Slots<T> {
     pub fn add(&self, value: T) -> u32 {
         let slot = self.reused().unwrap_or_else(|| self.next.fetch_add(1, Relaxed));
-        let (piece, at) = place(slot);
+        let Place { piece, at } = place(slot);
         let slots =
             self.pieces[piece].get_or_init(|| (0..1usize << (piece as u32 + FIRST)).map(|_| OnceLock::new()).collect());
         assert!(slots[at].set(value).is_ok(), "slot {slot} was in use");
@@ -56,17 +60,17 @@ impl<T> Slots<T> {
     }
     #[inline]
     pub fn get(&self, slot: u32) -> Option<&T> {
-        let (piece, at) = place(slot);
+        let Place { piece, at } = place(slot);
         self.pieces[piece].get()?[at].get()
     }
     #[inline]
     pub fn get_mut(&mut self, slot: u32) -> Option<&mut T> {
-        let (piece, at) = place(slot);
+        let Place { piece, at } = place(slot);
         self.pieces[piece].get_mut()?[at].get_mut()
     }
     /// Empties a slot.
     pub fn take(&mut self, slot: u32) -> Option<T> {
-        let (piece, at) = place(slot);
+        let Place { piece, at } = place(slot);
         let value = self.pieces[piece].get_mut()?[at].take()?;
         let free = self.free.get_mut().unwrap();
         free.push(slot);
