@@ -13,7 +13,7 @@ impl G {
             if self.tok(p).kind() == k::EOF {
                 return vec![];
             }
-            p += if opens(self.tok(p)) { self.tok(p).payload() } else { 0 } + 1;
+            p = self.behind_tree(p);
         }
         let what = [self.tok(p), self.tok(p + 1)];
         let (mut i, mut begin, mut found) = (0, 0, vec![]);
@@ -31,22 +31,41 @@ impl G {
     }
 }
 
+/// How long the comment is that `text` begins with, without the end of its line.
+fn comment_len(text: &[u8]) -> usize {
+    if text[1] == b'/' {
+        let line = text.iter().position(|c| *c == b'\n').unwrap_or(text.len());
+        return line - (line > 0 && text[line - 1] == b'\r') as usize;
+    }
+    // Others may lie within it.
+    let (mut n, mut depth) = (0, 0);
+    while n < text.len() {
+        if text[n..].starts_with(b"/*") {
+            depth += 1;
+            n += 2;
+        } else if text[n..].starts_with(b"*/") {
+            depth -= 1;
+            n += 2;
+            if depth == 0 {
+                break;
+            }
+        } else {
+            n += 1;
+        }
+    }
+    n
+}
+
 impl X<'_> {
     #[cold]
     pub(super) fn bang(&mut self, m: &Macro, call: u32, open: u32) -> (u32, u32) {
         if m.native != Native::Bang {
-            fail(
-                call,
-                format!(
-                    "expected macro, found {} `{}`",
-                    if m.native == Native::Derive {
-                        "derive macro"
-                    } else {
-                        "attribute macro"
-                    },
-                    self.g.name(m.name)
-                ),
-            );
+            let kind = if m.native == Native::Derive {
+                "derive"
+            } else {
+                "attribute"
+            };
+            fail(call, format!("expected macro, found {kind} macro `{}`", self.g.name(m.name)));
         }
         let l: Vec<u32> = (open + 1..open + self.g.tok(open).payload()).collect();
         self.foreign(m, call, &[], &l, None)
@@ -57,37 +76,28 @@ impl X<'_> {
         if self.depth >= self.g.limit() {
             fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name)));
         }
-        let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
-        self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
-        let (front, before) = front.map_or((&[][..], vec![]), |(p, l)| (l, self.g.same_items(p, &r.t)));
-        self.need((r.t.len() + front.len() * before.len()) as u32);
-        for (i, (t, s)) in r.t.iter().zip(&r.s).enumerate() {
+        let g = self.g;
+        let answer = crate::pm::call(g, m, call, a, b, self.place(call), self.calls_foreign);
+        self.begin(call, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
+        let own = Context(self.space.start);
+        let (front, before) = front.map_or((&[][..], vec![]), |(p, l)| (l, g.same_items(p, &answer.t)));
+        self.need((answer.t.len() + front.len() * before.len()) as u32);
+        for (i, (t, site)) in answer.t.iter().zip(&answer.s).enumerate() {
             if before.contains(&i) {
                 for (j, q) in front.iter().enumerate() {
-                    let mut t = self.g.tok(*q);
+                    let mut t = g.tok(*q);
                     // In a `cfg_attr` there is more between the brackets.
                     if opens(t) {
-                        t = t.kind() | (front.iter().position(|x| *x == q + t.payload()).unwrap() - j << 6) as u32;
+                        let close = front.iter().position(|x| *x == q + t.payload()).unwrap();
+                        t = tok(t.kind(), (close - j) as u32);
                     }
-                    self.set(
-                        self.pos,
-                        t,
-                        crate::pm::side(
-                            self.g,
-                            call,
-                            Context(self.start),
-                            front,
-                            &[],
-                            crate::pm::Site { at: crate::pm::SITES + j as u32, is_raw: false },
-                        ),
-                    );
-                    self.pos += 1;
+                    let site = crate::pm::Site { at: crate::pm::SITES + j as u32, is_raw: false };
+                    self.push(t, crate::pm::side(g, call, own, front, &[], site));
                 }
             }
-            self.set(self.pos, *t, crate::pm::side(self.g, call, Context(self.start), a, b, *s));
-            self.pos += 1;
+            self.push(*t, crate::pm::side(g, call, own, a, b, *site));
         }
-        crate::pm::note_edition(self.g, m, self.start, self.pos, call);
+        crate::pm::note_edition(g, m, self.space.start, self.space.pos, call);
         self.done(1)
     }
     /// The comments that document something among the tokens at `first..end`: the token behind, and where the six
@@ -112,7 +122,7 @@ impl X<'_> {
             return vec![];
         }
         let mut l = vec![];
-        self.begin(first, GLOBAL, BodyOf::NO_TEXT, &[None]);
+        self.begin(first, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
         for q in first..end {
             let e = g.offset(q);
             while s < e {
@@ -121,35 +131,10 @@ impl X<'_> {
                     s += 1;
                     continue;
                 }
-                let mut n = 0;
-                if t[1] == b'/' {
-                    n = t.iter().position(|c| *c == b'\n').unwrap_or(t.len());
-                    if n > 0 && t[n - 1] == b'\r' {
-                        n -= 1;
-                    }
-                } else {
-                    let mut d = 0;
-                    loop {
-                        if t[n..].starts_with(b"/*") {
-                            d += 1;
-                            n += 2;
-                        } else if t[n..].starts_with(b"*/") {
-                            d -= 1;
-                            n += 2;
-                            if d == 0 {
-                                break;
-                            }
-                        } else {
-                            n += 1;
-                        }
-                        if n >= t.len() {
-                            break;
-                        }
-                    }
-                }
+                let n = comment_len(t);
                 if mark(t) {
                     let v = tok(k::STR, g.syms.intern(key_of(&g.src, s, n) | 1 << 63, s as u32));
-                    l.push((q, self.pos - self.start));
+                    l.push((q, self.space.pos - self.space.start));
                     for t in [k::HASH, tok(k::LB, 4), tok(k::IDENT, s::DOC), k::EQ, v, k::RB] {
                         self.push(t, Side::place(q));
                     }

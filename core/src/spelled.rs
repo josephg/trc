@@ -173,91 +173,94 @@ impl G {
         let from = self.origin(q).place().filter(|r| self.tok(*r) == t);
         self.lit_at(t, from.map(|r| &self.src[self.offset(r)..]))
     }
+    /// Adds to `o` what `stringify!` makes of the tokens `s..e`.
     pub fn write_text(&self, s: u32, e: u32, o: &mut String) {
         let mut q = s;
         while q < e {
             let t = self.tok(q);
-            let last = q + if opens(t) { t.payload() } else { 0 };
-            let mut joint = false;
-            if t.kind() == k::NTO {
-                self.write_text(q + 1, last, o);
+            let behind = self.behind_tree(q);
+            // Is what comes next written right behind it?
+            let is_joint = if t.kind() == k::NTO {
+                self.write_text(q + 1, behind - 1, o);
+                false
             } else if opens(t) {
-                let sp = t.kind() == k::LC && last > q + 1 && self.spaced(q);
-                o.push_str(PTEXT[t.kind() as usize - k::LP as usize]);
-                if sp {
-                    o.push(' ');
-                }
-                self.write_text(q + 1, last, o);
-                if sp {
-                    o.push(' ');
-                }
-                o.push_str(PTEXT[self.tok(last).kind() as usize - k::LP as usize]);
-                joint = !self.spaced(last);
+                self.write_group(q, o);
+                !self.spaced(behind - 1)
             } else {
-                let from = self.origin(q).place();
-                // `'r#async`: what is a keyword has the `r#` in its symbol, whose text ends in front of the `#`.
-                let from_text = t.kind() == k::LIFE
-                    && from.is_some_and(|r| {
-                        (r >= X0 || self.tok(r) == t) && self.src[self.offset(r)..].starts_with(b"'r#")
-                    });
-                let as_written = |r: &u32| {
-                    (*r >= X0 || self.tok(*r) == t)
-                        && (from_text || matches!(t.kind(), k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX)
-                };
-                if self.is_raw(q) && !from_text {
-                    let (sign, name) = if t.kind() == k::LIFE {
-                        ("'r#", self.name(t.payload()))
-                    } else {
-                        ("r#", self.name(t.payload()))
-                    };
-                    o.push_str(sign);
-                    o.push_str(name);
-                } else if let Some(r) = from.filter(as_written) {
-                    let a = self.offset(r);
-                    o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)]));
-                } else {
-                    o.push_str(&self.tok_text(t));
-                }
-                // What stands behind it may be from elsewhere: `$a == $b`.
-                joint = !self.spaced(q)
-                    && (q < X0
-                        || q + 1 == e
-                        || from.is_some_and(|r| self.origin(q + 1) == Origin::Place(r + 1))
-                        || self.is_second_half(q + 1));
-                // Two parts of one `>>=`.
-                if t == k::GT && q >= X0 && q + 1 < e && from.is_some() && self.origin(q + 1).place() == from {
-                    joint = true;
-                }
-            }
-            q = last + 1;
-            if q >= e {
-                break;
-            }
-            let u = self.tok(q);
-            let word = |t: u32| matches!(t.kind(), k::IDENT..=k::LIFE | k::MACID);
-            let punct = |t: u32| !word(t) && !opens(t);
-            if joint {
-                if word(t) && word(u) {
-                    o.push(' ');
-                }
-                continue;
-            }
-            let tight = t == k::DOT && !punct(u)
-                || t == odd::DOLLAR && matches!(u.kind(), k::IDENT | k::MACID | k::KW)
-                || !punct(t) && matches!(u, k::COMMA | k::SEMI | k::DOT)
-                || u.kind() == k::LP
-                    && (matches!(t.kind(), k::IDENT | k::MACID)
-                        || t == kw(s::FN)
-                        || t == kw(s::SELFTY)
-                        || t == kw(s::PUB))
-                || t == k::HASH && u.kind() == k::LB
-                || u == k::BANG && matches!(t.kind(), k::IDENT | k::MACID);
-            if !tight {
+                self.write_token(q, o);
+                self.is_joint(q, e)
+            };
+            q = behind;
+            if q < e && needs_space(t, self.tok(q), is_joint) {
                 o.push(' ');
             }
         }
     }
+    /// The brackets at `q` with what is in them.
+    fn write_group(&self, q: u32, o: &mut String) {
+        let bracket = |t: u32| PTEXT[t.kind() as usize - k::LP as usize];
+        let (open, close) = (self.tok(q), self.behind_tree(q) - 1);
+        let is_spaced = open.kind() == k::LC && close > q + 1 && self.spaced(q);
+        let space = if is_spaced { " " } else { "" };
+        o.push_str(bracket(open));
+        o.push_str(space);
+        self.write_text(q + 1, close, o);
+        o.push_str(space);
+        o.push_str(bracket(self.tok(close)));
+    }
+    /// The token at `q`, which is no bracket.
+    fn write_token(&self, q: u32, o: &mut String) {
+        let t = self.tok(q);
+        let is_life = t.kind() == k::LIFE;
+        // Where it is written, if it is still the same token.
+        let from = self.origin(q).place().filter(|r| *r >= X0 || self.tok(*r) == t);
+        let text_at = |r: u32| &self.src[self.offset(r)..];
+        // `'r#async`: what is a keyword has the `r#` in its symbol, whose text ends in front of the `#`.
+        let is_raw_life = is_life && from.is_some_and(|r| text_at(r).starts_with(b"'r#"));
+        if self.is_raw(q) && !is_raw_life {
+            o.push_str(if is_life { "'r#" } else { "r#" });
+            o.push_str(self.name(t.payload()));
+            return;
+        }
+        let as_written = is_raw_life || matches!(t.kind(), k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX;
+        match from.filter(|_| as_written) {
+            Some(r) => o.push_str(&String::from_utf8_lossy(&text_at(r)[..self.raw_len(r)])),
+            None => o.push_str(&self.tok_text(t)),
+        }
+    }
+    /// Is the token behind the one at `q`, of those up to `e`, written right behind it?
+    fn is_joint(&self, q: u32, e: u32) -> bool {
+        let from = self.origin(q).place();
+        // Two parts of one `>>=`.
+        if self.tok(q) == k::GT && q >= X0 && q + 1 < e && from.is_some() && self.origin(q + 1).place() == from {
+            return true;
+        }
+        // What stands behind it may be from elsewhere: `$a == $b`.
+        !self.spaced(q)
+            && (q < X0
+                || q + 1 == e
+                || from.is_some_and(|r| self.origin(q + 1) == Origin::Place(r + 1))
+                || self.is_second_half(q + 1))
+    }
 }
+
+/// Does `stringify!` write a space between `t` and `next`? `is_joint`: there is none in the text.
+fn needs_space(t: u32, next: u32, is_joint: bool) -> bool {
+    let is_word = |t: u32| matches!(t.kind(), k::IDENT..=k::LIFE | k::MACID);
+    if is_joint {
+        return is_word(t) && is_word(next);
+    }
+    let is_sign = |t: u32| !is_word(t) && !opens(t);
+    let is_name = |t: u32| matches!(t.kind(), k::IDENT | k::MACID);
+    let is_tight = t == k::DOT && !is_sign(next)
+        || t == odd::DOLLAR && (is_name(next) || next.kind() == k::KW)
+        || !is_sign(t) && matches!(next, k::COMMA | k::SEMI | k::DOT)
+        || next.kind() == k::LP && (is_name(t) || t == kw(s::FN) || t == kw(s::SELFTY) || t == kw(s::PUB))
+        || t == k::HASH && next.kind() == k::LB
+        || next == k::BANG && is_name(t);
+    !is_tight
+}
+
 /// Text of punctuation, from `LP` on.
 pub const PTEXT: [&str; 47] = [
     "(", "[", "{", ")", "]", "}", ",", ";", ":", "::", ".", "..", "..=", "->", "=>", "#", "@", "=", "*=", "/=", "%=",

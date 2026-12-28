@@ -3,24 +3,50 @@
 use super::*;
 
 impl<'g> X<'g> {
+    /// The macro named at `q` is `m`, or `found`, if there is that: rustc refuses it if these are two.
+    pub(super) fn check_same(&self, found: &Option<Found>, m: &Macro, q: u32) {
+        // One that an expansion in this fn defines may be on both lists. The first walk over a crate has read an
+        // included file by itself, so that its macros are other ones than those of the crate.
+        if !self.calls_foreign && found.as_deref().is_some_and(|found| found.open != m.open) {
+            self.ambiguous(q);
+        }
+    }
+    #[cold]
+    fn ambiguous(&self, q: u32) -> ! {
+        fail(q, format!("`{}` is ambiguous", self.g.name(self.g.tok(q).payload())))
+    }
+    /// `found`, a `macro_rules!` that a macro has made, must not hide what the modules have under the name at `q`.
+    pub(super) fn check_made(&self, found: &Option<Found>, q: u32) {
+        let g = self.g;
+        let sym = g.tok(q).payload();
+        let of_modules = g.blocks_around(self.module).map(|m| g.names.get(m, MACSYM | sym).ty);
+        for x in of_modules {
+            if let Some(m) = self.known(x) {
+                self.check_same(found, &m, q);
+            }
+        }
+        if let Some(m) = self.known(self.around(sym)) {
+            self.check_same(found, &m, q);
+        }
+    }
     /// The start of a path must not come from a glob import if a crate or another module has the name too.
-    pub(super) fn apart_first(&self, m: u32, a: u32) {
+    pub(super) fn check_first(&self, m: u32, a: u32) {
         if crate::imports::doubtful_in(self.g, None, m, self.g.tok(a).payload(), 0, a, false) {
-            fail(a, format!("`{}` is ambiguous", self.g.name(self.g.tok(a).payload())));
+            self.ambiguous(a);
         }
     }
     /// Rejects the use at `q` of macro `m` if it is one of a library that needs a feature.
     #[inline]
-    pub(super) fn steady(&self, m: &Macro, q: u32) {
+    pub(super) fn check_stable(&self, m: &Macro, q: u32) {
         if self.module >= self.g.root.peek()
             && (m.native == Native::Item || m.open != 0 && !m.native.foreign() && !self.g.mine(m.open))
         {
-            self.steady1(m, q);
+            self.check_stable1(m, q);
         }
     }
     #[cold]
     #[inline(never)]
-    fn steady1(&self, m: &Macro, q: u32) {
+    fn check_stable1(&self, m: &Macro, q: u32) {
         let g = self.g;
         let n = g.name(m.name);
         if m.open == 0 {
@@ -41,16 +67,16 @@ impl<'g> X<'g> {
         };
         crate::collect::refuse_at(g, crate::collect::item_attr(g, at, "unstable"), q);
     }
-    /// Macro `x` is named `sym` by a path from the root: rustc denies that for a `#[macro_export]` that a macro has
+    /// Macro `x` is named at `q` by a path from the root: rustc denies that for a `#[macro_export]` that a macro has
     /// made.
     #[cold]
-    pub(super) fn made_export(&self, x: Def, sym: u32, q: u32) {
+    pub(super) fn check_made_export(&self, x: Def, q: u32) {
         let g = self.g;
         if dk(x) != d::MACRO || di(x) < g.base.macs as usize {
             return;
         }
         let m = g.mac_of(di(x));
-        if m.exported && m.name == sym && m.open >= X0 {
+        if m.exported && m.name == g.tok(q).payload() && m.open >= X0 {
             crate::fx::denied::found(
                 g,
                 q,
@@ -61,38 +87,27 @@ impl<'g> X<'g> {
     }
     /// `m`, a `macro_rules` seen because of where it is in the text, must not hide one that a module has, unless it is
     /// within that module.
-    pub(super) fn apart(&self, sym: u32, q: u32, m: &Macro) {
-        let (g, mut at) = (self.g, self.module);
-        loop {
-            let k = &g.modules[at as usize];
+    pub(super) fn check_modules(&self, q: u32, m: &Macro) {
+        let g = self.g;
+        let sym = g.tok(q).payload();
+        for at in g.blocks_around(self.module) {
             let mut x = g.names.get(at, MACSYM | sym).ty;
-            if x.is_none() && k.globs != 0 {
+            if x.is_none() && g.modules[at as usize].globs != 0 {
                 x = g.lookup_globs::<false, false>(at, MACSYM | sym, 0, at).0;
             }
-            if x.is_some()
-                && dk(x) == d::MACRO
-                && m.open < X0
-                && !std::ptr::eq(g.mac_of(di(x)), m)
-                && g.mac_of(di(x)).open != m.open
-                && !is_in_module(g, m.open, at)
-            {
-                fail(
-                    q,
-                    format!(
-                        "`{}` is ambiguous: a `macro_rules` and a macro of another module have this name",
-                        g.name(sym)
-                    ),
-                );
+            if dk(x) != d::MACRO || m.open >= X0 {
+                continue;
             }
-            if !k.block {
-                return;
+            let other = g.mac_of(di(x));
+            if !std::ptr::eq(other, m) && other.open != m.open && !is_in_module(g, m.open, at) {
+                let name = g.name(sym);
+                fail(q, format!("`{name}` is ambiguous: a `macro_rules` and a macro of another module have this name"));
             }
-            at = k.parent;
         }
     }
     /// The macro that every module has: by `#[macro_use]`, of the prelude, or built in.
     #[cold]
-    pub(super) fn around(&self, sym: u32) -> Def {
+    fn around(&self, sym: u32) -> Def {
         let g = self.g;
         let mut x = g.names.get(g.root.peek(), EXT | MACSYM | sym).ty;
         if x.is_none() {
@@ -114,7 +129,7 @@ impl<'g> X<'g> {
     /// A crate of macros cannot use its own.
     #[cold]
     #[inline(never)]
-    pub(super) fn own_proc(&self, q: u32) {
+    pub(super) fn check_own_proc(&self, q: u32) {
         let g = self.g;
         let from = if g.tok(q - 1) == k::PATH {
             g.root.peek()
@@ -128,26 +143,22 @@ impl<'g> X<'g> {
     }
     /// A macro from a glob import must not hide another one.
     #[cold]
-    pub(super) fn sure(&self, sym: u32, q: u32) {
-        let (g, mut m, mut found) = (self.g, self.module, Def::NONE);
-        loop {
+    pub(super) fn check_glob(&self, q: u32) {
+        let g = self.g;
+        let sym = g.tok(q).payload();
+        let mut found = Def::NONE;
+        for m in g.blocks_around(self.module) {
             let own = g.names.get(m, MACSYM | sym).ty;
-            // One that a macro has made, by an import or as it is, counts as little as one from a glob.
-            if own.is_some()
-                && found.is_none()
-                && (dk(own) != d::MACRO
-                    || q >= X0
-                    || match (0..g.imports.len()).find(|i| g.imports[*i].module == m && g.imports[*i].name == sym) {
-                        Some(i) => g.imports[i].tok,
-                        None => g.mac_of(di(own)).open,
-                    } < X0)
-            {
-                return;
-            }
-            if own.is_some() && found.is_none() && g.modules[m as usize].globs != 0 {
-                let y = g.lookup_globs::<false, false>(m, MACSYM | sym, 0, m).0;
-                if y.is_some() && y != own {
-                    fail(q, format!("`{}` is ambiguous", g.name(sym)));
+            let has_globs = g.modules[m as usize].globs != 0;
+            if own.is_some() && found.is_none() {
+                if q >= X0 || self.is_written(m, sym, own) {
+                    return;
+                }
+                if has_globs {
+                    let x = g.lookup_globs::<false, false>(m, MACSYM | sym, 0, m).0;
+                    if x.is_some() && x != own {
+                        self.ambiguous(q);
+                    }
                 }
             }
             let x = if own.is_some() {
@@ -155,37 +166,45 @@ impl<'g> X<'g> {
             } else {
                 g.lookup(m, MACSYM | sym, 0)
             };
-            if own.is_none() && x.is_some() && g.modules[m as usize].globs != 0 && g.clash_of(m, MACSYM | sym, 0) {
-                fail(q, format!("`{}` is ambiguous", g.name(sym)));
+            if own.is_none() && x.is_some() && has_globs && g.clash_of(m, MACSYM | sym, 0) {
+                self.ambiguous(q);
             }
             if dk(x) == d::MACRO {
-                if found.is_none() {
-                    found = x;
-                } else if x != found {
-                    fail(q, format!("`{}` is ambiguous", g.name(sym)));
+                if found.is_some() && x != found {
+                    self.ambiguous(q);
                 }
+                found = x;
             }
-            if !g.modules[m as usize].block {
-                break;
-            }
-            m = g.modules[m as usize].parent;
         }
-        // The library has some of its macros more than once.
         if found.is_none() {
             return;
         }
         let x = self.around(sym);
-        if di(found) < g.base.macs as usize && self.of_library(sym, g.mac_of(di(found))) {
-            // Those of core and std differ, so that it matters which one it is.
-            if dk(x) == d::MACRO && x != found && q < X0 && g.name(sym) == "panic" {
-                let msg = "`panic` is ambiguous";
-                crate::fx::denied::found(g, q, crate::lint::l::ambiguous_panic_imports, msg);
+        let is_other = dk(x) == d::MACRO && x != found;
+        // The library has some of its macros more than once.
+        if di(found) >= g.base.macs as usize || !self.of_library(sym, g.mac_of(di(found))) {
+            if is_other {
+                self.ambiguous(q);
             }
-            return;
+        } else if is_other && q < X0 && g.name(sym) == "panic" {
+            // Those of core and std differ, so that it matters which one it is.
+            let msg = "`panic` is ambiguous";
+            crate::fx::denied::found(g, q, crate::lint::l::ambiguous_panic_imports, msg);
         }
-        if dk(x) == d::MACRO && x != found {
-            fail(q, format!("`{}` is ambiguous", g.name(sym)));
+    }
+    /// Has module `m` got `own`, its macro `sym`, by what is written in the source? One that a macro has made, by an
+    /// import or as it is, counts as little as one from a glob.
+    fn is_written(&self, m: u32, sym: u32, own: Def) -> bool {
+        let g = self.g;
+        if dk(own) != d::MACRO {
+            return true;
         }
+        let import = (0..g.imports.len()).find(|i| g.imports[*i].module == m && g.imports[*i].name == sym);
+        let at = match import {
+            Some(i) => g.imports[i].tok,
+            None => g.mac_of(di(own)).open,
+        };
+        at < X0
     }
     /// May the name at `q`, which is not qualified, be a macro of the library, whatever `#![no_implicit_prelude]` says?
     /// Those that are built in are, and in edition 2015 all.

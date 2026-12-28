@@ -18,11 +18,11 @@ Tokens are the syntax tree, so everything that reads code reads an expansion too
 - *Generics.* A generic body is parsed once, so its macros are expanded once and not per instance.
 
 ## Matching
-Each rule becomes two short programs when the macro is defined: one that matches (`Op`), one that writes (`Out`). All errors in definitions are found there, as in rustc.
+Each rule becomes two short programs when the macro is defined: one that matches (`Take`), one that writes (`Put`). All errors in definitions are found there, as in rustc.
 - The matcher is an NFA like rustc's, so that ambiguities are the same errors. While there is only one way to go on, it runs without lists.
 - **Fragments are not parsed, only measured.** `Skim` walks over an expression, type or pattern, jumps over brackets, and says where it ends. The one real parse
   happens where the fragment is used. So an error inside brackets of a fragment that is never used goes unnoticed (a gap).
-- **`$x:expr` stays one operand** by invisible brackets (`NTO`, `NTC`) around it, but only where they matter: `Out::Var` knows the tokens around it, and `f($x)`, `= $x;` and
+- **`$x:expr` stays one operand** by invisible brackets (`NTO`, `NTC`) around it, but only where they matter: a rule knows for each of its variables the tokens around it (`Place`), and `f($x)`, `= $x;` and
   single tokens go without. Fragments handed to another macro always have them, as rustc lets them match only certain fragments there.
 
 ## Hygiene
@@ -32,9 +32,9 @@ in its own context looks in the context around it, among the variables that exis
 `$crate` is written as `crate`: there is one crate.
 
 ## `macro`
-A `macro` is compiled like a `macro_rules!`; `define` tells them apart by the keyword before the name. It is an item of its piece (`Piece::macros`) and entered in the names table under
+A `macro` is compiled like a `macro_rules!`; `define` tells them apart by the keyword before the name. It is an item of its piece (`walk::Piece::macros`) and entered in the names table under
 `MACSYM | name` in its module with its visibility: those written in the source before the marks are walked (`scopes`), so their order does not matter, those made by macros when their piece is.
-The contexts of its expansions do not say `GLOBAL` but `HYGIENIC` + module. From a token, `G::site` goes along the calls to the first such context: that is the module from which the name is seen. What a
+The contexts of its expansions do not say `DefinedIn::Items` but `DefinedIn::Module`. From a token, `G::site` goes along the calls to the first such context: that is the module from which the name is seen. What a
 `macro_rules!` writes counts as written where it is called, as in rustc. `G::near` decides for the first name of a path: the module of the `macro` if it has the name; else the place of the call, but only for names that
 a `macro` wrote there (`Shared::own`, noted when expansions are entered); else that is an error. While `Fx` reads such a path, `module` is that of the `macro` and `home` the real one (`at_site`), so the rest of the path
 and its privacy need nothing else; arguments in it (`Vec::<$t>`) go by their own tokens. Imports ask the same two questions. Programs without a `macro` pay one comparison per path (`sited`).
@@ -44,8 +44,8 @@ Not done: names of items that a `macro` writes are entered under their plain nam
 A macro with `#[rustc_builtin_macro]` is only its name (`Native::Item`); its rules are not read. When it is called, the prelude of macros is asked for that name.
 
 ## Metavariable expressions
-`$$` is a run that starts at the second `$`. The others are steps of their own (`Out::Count`, `Index`, `Len`, `Concat`); `count`, `ignore` and `concat` count as uses of their variables, which decides how often a repetition
-repeats. The transcriber keeps a stack of the repetitions around it (`reps`: which one, of how many). `concat` can make names that nobody has seen, also in bodies, where the tables per symbol have their
+`$$` is a run that starts at the second `$`. The others are steps of their own (`Put::Count`, `Index`, `Len`, `Concat`); `count`, `ignore` and `concat` count as uses of their variables, which decides how often a repetition
+repeats. The writer keeps a stack of the repetitions around it (`Lists::rounds`). `concat` can make names that nobody has seen, also in bodies, where the tables per symbol have their
 size (`G::nsym`). Such a name always comes with a context, and variables with a context have slots of their own, so `Fx::scope` need not grow.
 
 ## Unstable features

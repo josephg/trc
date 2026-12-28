@@ -198,8 +198,8 @@ pub struct Macro {
     pub exported: bool,
     /// `#[macro_export(local_inner_macros)]`: macros called by name in its rules are those at the root of its crate.
     pub inner: bool,
-    /// If defined in a fn: index in `X::locals`, else `GLOBAL`, or for a `macro` `HYGIENIC` and its module.
-    pub at: AtomicU32,
+    /// Where it is defined, as `DefinedIn` packs that: the module of a `macro` has its number only later.
+    pub(super) defined_in: AtomicU32,
     /// The different contexts of the tokens of the body, `None` for all from the source.
     pub ctxs: Vec<Option<Context>>,
     /// Outside of fns: where it comes in the order of the source, see `X::until`.
@@ -220,7 +220,7 @@ pub struct Macro {
 }
 
 impl Macro {
-    pub(super) fn new(name: u32, native: Native, depth: u32, at: u32) -> Self {
+    pub(super) fn new(name: u32, native: Native, depth: u32, defined_in: DefinedIn) -> Self {
         Macro {
             name,
             rules: vec![],
@@ -228,7 +228,7 @@ impl Macro {
             depth,
             exported: false,
             inner: false,
-            at: at.into(),
+            defined_in: defined_in.pack().into(),
             ctxs: vec![],
             order: 0.into(),
             defines: false,
@@ -238,6 +238,12 @@ impl Macro {
             open: 0,
             dollar: 0,
         }
+    }
+    pub fn defined_in(&self) -> DefinedIn {
+        DefinedIn::read(self.defined_in.load(Relaxed))
+    }
+    pub fn set_defined_in(&self, defined_in: DefinedIn) {
+        self.defined_in.store(defined_in.pack(), Relaxed);
     }
     /// Can it be seen in the rules that expansions define macros? `known`: names of macros that do.
     pub fn makes(&self, known: &[bool]) -> bool {
@@ -257,7 +263,8 @@ impl Macro {
 pub struct MDef {
     pub name: u32,
     pub open: u32,
-    pub at: u32,
+    /// `DefinedIn`, packed.
+    pub defined_in: u32,
     pub depth: u32,
     pub exported: bool,
     pub inner: bool,
@@ -267,12 +274,12 @@ pub struct MDef {
     pub native: Native,
 }
 crate::zeroed_by! { Native = Native::No; }
-crate::zeroed! { MDef { name open at depth exported inner items path native } }
+crate::zeroed! { MDef { name open defined_in depth exported inner items path native } }
 
 impl Macro {
     /// One with `#[rustc_builtin_macro]`, whatever its rules are.
     pub fn builtin(name: u32, depth: u32) -> Self {
-        Macro { ctxs: vec![None], ..Macro::new(name, Native::Item, depth, GLOBAL) }
+        Macro { ctxs: vec![None], ..Macro::new(name, Native::Item, depth, DefinedIn::Items) }
     }
     /// One that is in a program of its own. It may make items wherever it is called.
     pub fn foreign(name: u32, native: Native, open: u32) -> Self {
@@ -281,14 +288,14 @@ impl Macro {
             open,
             exported: true,
             items: native == Native::Bang,
-            ..Macro::new(name, native, 0, GLOBAL)
+            ..Macro::new(name, native, 0, DefinedIn::Items)
         }
     }
     pub fn def(&self) -> MDef {
         MDef {
             name: self.name,
             open: self.open,
-            at: self.at.load(Relaxed),
+            defined_in: self.defined_in().pack(),
             depth: self.depth,
             exported: self.exported,
             inner: self.inner,
@@ -309,9 +316,13 @@ impl G {
     fn old_mac(&self, i: usize) -> &'static Macro {
         let x = self.mac.defs[i];
         let mut m = if x.native == Native::No {
-            define(self, x.name, x.open, x.at, x.depth)
+            define(self, x.name, x.open, DefinedIn::read(x.defined_in), x.depth)
         } else {
-            Macro { ctxs: vec![None], open: x.open, ..Macro::new(x.name, x.native, x.depth, x.at) }
+            Macro {
+                ctxs: vec![None],
+                open: x.open,
+                ..Macro::new(x.name, x.native, x.depth, DefinedIn::read(x.defined_in))
+            }
         };
         (m.exported, m.inner) = (x.exported, x.inner);
         // Another thread may do the same.

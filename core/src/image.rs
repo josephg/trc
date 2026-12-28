@@ -821,7 +821,7 @@ fn no_holes(g: &G) {
         AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
         TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown }
         KInst { c args scalar over holds val obj }
-        MDef { name open at depth exported inner items path native }
+        MDef { name open defined_in depth exported inner items path native }
     }
     fn clear<T: Row, K: Key>(v: &VArr<T, K>, base: u32) {
         let mut hole = vec![true; std::mem::size_of::<T>()];
@@ -1130,7 +1130,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         .enumerate()
         .map(|(i, t)| (i as u32, 0, t.part(0, t.len())))
         .collect();
-    let (mactext, xnext) = (g.mac.text.0.load(Relaxed), g.mac.xnext.0.load(Relaxed));
+    let (mactext, xnext) = (g.mac.text.0.load(Relaxed), g.mac.space.next.0.load(Relaxed));
     let macs = g.syms.macs.load(Relaxed);
     let text = pages(
         info.files
@@ -2026,7 +2026,7 @@ impl Image {
         }
         g.mayd.put(g.mayd.peek() | (h.flags & 512 != 0));
         g.mac.list.set_len(g.mac.defs.len());
-        g.mac.xnext.0.store(h.xnext as usize, Relaxed);
+        g.mac.space.next.0.store(h.xnext as usize, Relaxed);
         g.packed.store(h.flags & 64 != 0, Relaxed);
         g.owned.store(h.flags & 128 != 0, Relaxed);
         g.mac.procs.put(h.flags & 256 != 0);

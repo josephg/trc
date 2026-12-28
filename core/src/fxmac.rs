@@ -1,6 +1,27 @@
 //! Macros in bodies and types: the cursor goes to the expansion and back. What `block1` does about statements is there.
 use super::*;
 
+/// What a statement has to do with macros.
+pub(super) enum MacroStatement {
+    None,
+    /// It has defined one, and is done.
+    Definition,
+    /// It is a call that is a statement of its own. The cursor is at its expansion, which ends at `end`, and there is
+    /// one more `Frame`.
+    Call {
+        end: u32,
+    },
+}
+
+/// The way out of an expansion, or of brackets, that a range is read in.
+pub(super) struct WayBack {
+    /// The position behind it on the outside.
+    after: u32,
+    /// Where it ends on the inside.
+    pub end: u32,
+    is_expansion: bool,
+}
+
 impl<'g> Fx<'g> {
     /// Begins anew after an error, when the state is not to be trusted, and with `-Z body-order=alone`. Only the token
     /// space goes on.
@@ -71,12 +92,9 @@ impl<'g> Fx<'g> {
             if sym as usize >= g.nsym.peek() && outer.is_none() {
                 return 0;
             }
-            let l = self.x.def_of(c);
-            if l == GLOBAL {
-                return 0;
-            }
+            let Some(number) = self.x.local_of(c) else { return 0 };
             // A constant in what the macro made is compiled for itself: it sees no variables of the fn around it.
-            if let Some(m) = self.x.locals.get(l as usize) {
+            if let Some(m) = self.x.locals.get(number as usize) {
                 at = at.min(m.undo as usize);
             }
             w = outer;
@@ -100,11 +118,8 @@ impl<'g> Fx<'g> {
                 return Some(i);
             }
             let c = w?;
-            let l = self.x.def_of(c);
-            if l == GLOBAL {
-                return None;
-            }
-            if let Some(m) = self.x.locals.get(l as usize) {
+            let number = self.x.local_of(c)?;
+            if let Some(m) = self.x.locals.get(number as usize) {
                 n = n.min(m.loops as usize);
             }
             w = g.ctx(c.0);
@@ -120,8 +135,8 @@ impl<'g> Fx<'g> {
     }
 
     // ------------------------------------------------------------ calls
-    /// Expands the call at the cursor: start and end of the expansion, position after the call.
-    pub(super) fn expand(&mut self) -> (u32, u32, u32) {
+    /// Expands the call at the cursor.
+    pub(super) fn expand(&mut self) -> Expansion {
         if !self.early.is_empty() {
             if let Some(i) = self.early.iter().rposition(|x| x.0 == self.p) {
                 return self.early.swap_remove(i).1;
@@ -129,19 +144,12 @@ impl<'g> Fx<'g> {
         }
         self.x.module = self.module;
         self.x.live = self.scope[self.g.nsym.peek()];
-        let r = self.x.call(self.p);
-        r
+        self.x.call(self.p)
     }
-    /// The same, to look ahead: when the call is read it is expanded again.
-    #[cold]
-    fn preview(&mut self) -> (u32, u32) {
-        let (a, b, _) = self.expand();
-        (a, b)
-    }
-    /// The expansion of the call at `q`, and the position after it. When the call is read it is not expanded again.
+    /// The expansion of the call at `q`. When the call is read it is not expanded again.
     #[cold]
     #[inline(never)]
-    pub(super) fn mac_ahead(&mut self, q: u32) -> (u32, u32, u32) {
+    pub(super) fn mac_ahead(&mut self, q: u32) -> Expansion {
         let p = std::mem::replace(&mut self.p, q);
         let r = self.expand();
         self.p = p;
@@ -151,17 +159,16 @@ impl<'g> Fx<'g> {
     /// The call at `q`, matched as an expression, is a pattern if it makes a literal.
     #[cold]
     pub(super) fn mac_literal(&mut self, q: u32) {
-        let (mut a, mut b, _) = self.mac_ahead(q);
-        loop {
-            if self.g.tok(a).kind() == k::NTO && a + self.g.tok(a).payload() + 1 == b {
-                (a, b) = (a + 1, b - 1);
-            } else if self.g.tok(self.call_at(a)).kind() == k::MACID {
-                (a, b, _) = self.mac_ahead(a);
-            } else {
-                break;
+        let g = self.g;
+        let mut made = self.mac_ahead(q);
+        let first = loop {
+            let first = g.within_fragments(made.tokens()).start;
+            if g.tok(self.call_at(first)).kind() != k::MACID {
+                break first;
             }
-        }
-        if matches!(self.g.tok(a).kind(), k::IDENT | k::LP | k::LB | k::PATH) || self.g.tok(a) == kw(s::UNDERSCORE) {
+            made = self.mac_ahead(first);
+        };
+        if matches!(g.tok(first).kind(), k::IDENT | k::LP | k::LB | k::PATH) || g.tok(first) == kw(s::UNDERSCORE) {
             fail(q, "arbitrary expressions aren't allowed in patterns");
         }
     }
@@ -177,27 +184,24 @@ impl<'g> Fx<'g> {
             _ => {}
         }
     }
-    /// The length of the call at `q` if it makes the `..` of a pattern, or 0.
+    /// The position after the call at `q` if that makes the `..` of a pattern.
     #[cold]
     #[inline(never)]
-    pub(super) fn mac_rest(&mut self, q: u32, set: bool) -> u32 {
-        let (mut a, mut b, after) = self.mac_ahead(q);
-        while self.g.tok(a).kind() == k::NTO && a + self.g.tok(a).payload() + 1 == b {
-            if self.g.tok(a + 1) == k::DOT2 && a + 3 == b {
-                self.rest_kind(a, set);
+    pub(super) fn mac_rest(&mut self, q: u32, set: bool) -> Option<u32> {
+        let g = self.g;
+        let made = self.mac_ahead(q);
+        let mut tokens = made.tokens();
+        while g.is_fragment(&tokens) {
+            let open = tokens.start;
+            tokens = open + 1..tokens.end - 1;
+            if g.tok(tokens.start) == k::DOT2 && tokens.len() == 1 {
+                self.rest_kind(open, set);
             }
-            (a, b) = (a + 1, b - 1);
         }
-        let rest = self.g.tok(a) == k::DOT2 && a + 1 == b
-            || self.g.tok(self.call_at(a)).kind() == k::MACID && {
-                let r = self.mac_rest(a, set);
-                r != 0 && a + r == b
-            };
-        if rest {
-            after - q
-        } else {
-            0
-        }
+        let first = tokens.start;
+        let is_rest = g.tok(first) == k::DOT2 && tokens.len() == 1
+            || g.tok(self.call_at(first)).kind() == k::MACID && self.mac_rest(first, set) == Some(tokens.end);
+        is_rest.then_some(made.after)
     }
     /// Does the call of a macro at the cursor, whose name is at `q`, make a pattern that something is assigned to? Then
     /// where the `=` is.
@@ -209,19 +213,19 @@ impl<'g> Fx<'g> {
         if self.g.tok(eq) != k::EQ || self.g.tok(self.p - 1) == k::STAR {
             return None;
         }
-        let (mut a, mut b, _) = self.mac_ahead(self.p);
+        let mut made = self.mac_ahead(self.p);
         loop {
-            if self.apart_in(a, b) || self.unit_at(a, b) {
+            let Expansion { first, end, .. } = made;
+            if self.apart_in(first, end) || self.unit_at(first, end) {
                 return Some(eq);
             }
-            if self.g.tok(self.call_at(a)).kind() != k::MACID {
+            if self.g.tok(self.call_at(first)).kind() != k::MACID {
                 return None;
             }
-            let x = self.mac_ahead(a);
-            if x.2 != b {
+            made = self.mac_ahead(first);
+            if made.after != end {
                 return None;
             }
-            (a, b) = (x.0, x.1);
         }
     }
     /// Is only a `;` left up to `end` in what the call at `call` made, written in a macro of another crate, or where
@@ -267,7 +271,7 @@ impl<'g> Fx<'g> {
     /// Reads the expansion of the call at the cursor with `f`.
     pub(super) fn within<R>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> R) -> R {
         let q = self.p;
-        let (s, e, after) = self.expand();
+        let Expansion { first: s, end: e, after } = self.expand();
         if s == e {
             fail(q, format!("expected {what}, found the end of a macro expansion"));
         }
@@ -520,7 +524,11 @@ impl<'g> Fx<'g> {
     /// `include!` only makes items and expressions.
     fn no_include(&self, what: &str) {
         if self.t() == tok(k::MACID, s::INCLUDE)
-            && self.x.find(self.p).0.is_some_and(|m| m.native == crate::mac::Native::Include)
+            && self
+                .x
+                .find(self.p)
+                .found
+                .is_some_and(|m| m.native == crate::mac::Native::Include)
         {
             self.err(&format!("non-{what} macro in {what} position: include"));
         }
@@ -563,18 +571,14 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn derived_macs(&mut self, first: u32, start: u32) {
         let g = self.g;
-        let (before, mut h) = (g.scope_at(first - 1), g.scope_at(start));
-        let mut l = vec![];
-        while h != 0 && h != before {
-            let x = g.mac.scopes[h as usize - 1];
-            if x.0 != NONE {
-                let m = g.mac_of(x.1 as usize);
-                if !m.native.foreign() && m.open >= crate::X0 {
-                    l.push(m.open - 3);
-                }
-            }
-            h = x.2;
-        }
+        let (before, after) = (g.scope_at(first - 1), g.scope_at(start));
+        let new = after.entries(g).take_while(|(scope, _)| *scope != before);
+        let made = new.filter_map(|(_, entry)| {
+            let m = g.mac_of(entry.defines()?.1);
+            // `macro_rules! name {`
+            (!m.native.foreign() && m.open >= crate::X0).then_some(m.open - 3)
+        });
+        let l: Vec<u32> = made.collect();
         for p in l.into_iter().rev() {
             self.p = p;
             self.local_mac();
@@ -596,39 +600,37 @@ impl<'g> Fx<'g> {
         }
         q
     }
-    /// What to do about macros at a statement: nothing (0), it was a definition and is done (1), or it is a call that
-    /// is a statement of its own. Then the cursor goes to the expansion, whose end is returned, and there is one more
-    /// `Frame`. `end`, `up`, `want`, `dst`: as in `block1`.
+    /// Does what there is to do about macros at a statement. `end`, `up`, `want`, `dst`: as in `block1`.
     #[inline(never)]
-    pub(super) fn mac_stmt(&mut self, end: u32, up: u32, want: Ty, dst: Dst) -> u32 {
+    pub(super) fn mac_stmt(&mut self, end: u32, up: u32, want: Ty, dst: Dst) -> MacroStatement {
         let t = self.t();
         if t.kind() != k::MACID
             && !((t == k::PATH || matches!(t.kind(), k::IDENT | k::KW) && self.peek(1) == k::PATH)
                 && self.at_mac_path())
         {
-            return 0;
+            return MacroStatement::None;
         }
         if t == tok(k::MACID, s::MACRO_RULES) {
             self.local_mac();
-            return 1;
+            return MacroStatement::Definition;
         }
         let outer = if up == 0 { None } else { self.up.last().copied() };
         let Some((after, semi)) = self.stmt_call(end, outer) else {
             self.gone = self.p;
-            return 0;
+            return MacroStatement::None;
         };
-        let (a, b, _) = self.expand();
+        let made = self.expand();
         // What follows may be macros that this call defines: they are not known before it is read.
         let last = !semi
             && outer.is_none_or(|f| f.last)
             && (after == end
                 || matches!(self.g.tok(after).kind(), k::MACID | k::HASH)
-                    && !self.defines(a, b)
+                    && !self.defines(made.first, made.end)
                     && self.vanishes(after, end, 0));
         self.x.depth += 1;
         self.up.push(Frame { after, end, want, dst, last, semi });
-        self.p = a;
-        b
+        self.p = made.first;
+        MacroStatement::Call { end: made.end }
     }
     /// May `a..b` define a macro: by itself, or by a call outside brackets?
     #[cold]
@@ -638,7 +640,7 @@ impl<'g> Fx<'g> {
             if t.kind() == k::MACID {
                 return true;
             }
-            a += if crate::mac::opens(t) { t.payload() } else { 0 } + 1;
+            a = self.g.behind_tree(a);
         }
         false
     }
@@ -665,9 +667,9 @@ impl<'g> Fx<'g> {
             let after = q + g.tok(q + 2).payload() + 3;
             let p = std::mem::replace(&mut self.p, q);
             self.x.depth += 1;
-            let (a, b) = self.preview();
+            let made = self.expand();
             self.p = p;
-            let r = self.vanishes(a, b, depth + 1);
+            let r = self.vanishes(made.first, made.end, depth + 1);
             self.x.depth -= 1;
             if !r {
                 return false;
@@ -759,9 +761,9 @@ impl<'g> Fx<'g> {
             let Some((after, false)) = self.stmt_call(end, None) else {
                 return false;
             };
-            let (a, b) = self.preview();
+            let made = self.expand();
             self.x.depth += 1;
-            let r = self.empty(a, b);
+            let r = self.empty(made.first, made.end);
             self.x.depth -= 1;
             if !r {
                 return false;
@@ -772,69 +774,64 @@ impl<'g> Fx<'g> {
     }
 
     /// A range is no value here but part of a `for` or an index. If a macro or a fragment at the cursor stands for one,
-    /// goes to where it is written; returns the way back for `range_out`: (position after, end, is it an expansion).
+    /// goes to where it is written; returns the way back for `range_out`.
     #[inline(never)]
-    pub(super) fn range_in(&mut self) -> Vec<(u32, u32, bool)> {
+    pub(super) fn range_in(&mut self) -> Vec<WayBack> {
         let g = self.g;
-        let (p, mut l, mut seen) = (self.p, vec![], vec![]);
+        let p = self.p;
+        let (mut way, mut seen) = (Vec::<WayBack>::new(), vec![]);
         loop {
             let t = self.t();
-            let q = self.p + t.payload() + 1;
-            let end = l.last().map_or(0, |x: &(u32, u32, bool)| x.1);
-            let whole = |q: u32| {
-                if end != 0 {
-                    q == end
-                } else {
-                    matches!(g.tok(q).kind(), k::LC | k::RP | k::RB)
-                }
+            let end = way.last().map(|last| last.end);
+            // Is what ends before `q` all that there is?
+            let is_whole = |q: u32| match end {
+                Some(end) => q == end,
+                None => matches!(g.tok(q).kind(), k::LC | k::RP | k::RB),
             };
-            if t.kind() == k::NTO && whole(q) || t.kind() == k::LP && end != 0 && whole(q) {
-                l.push((q, q - 1, false));
-                self.p += 1;
-                continue;
-            }
-            let mut q = self.p;
-            while matches!(g.tok(q).kind(), k::IDENT | k::KW) && g.tok(q + 1) == k::PATH {
-                q += 2;
-            }
-            if g.tok(q).kind() == k::MACID
-                && matches!(g.tok(q + 2).kind(), k::LP | k::LB | k::LC)
-                && whole(q + g.tok(q + 2).payload() + 3)
-            {
-                let (a, b, after) = self.expand();
-                seen.push((self.p, (a, b, after)));
-                self.x.depth += 1;
-                self.p = a;
-                l.push((after, b, true));
-                continue;
-            }
-            let mut q = self.p;
-            while q < end {
-                let t = g.tok(q);
-                match t.kind() {
-                    k::LP | k::LB | k::LC | k::NTO => q += t.payload(),
-                    k::DOT2 | k::DOT2EQ => return l,
-                    _ => {}
+            if t.kind() == k::NTO || t.kind() == k::LP && end.is_some() {
+                let after = g.behind_tree(self.p);
+                if is_whole(after) {
+                    way.push(WayBack { after, end: after - 1, is_expansion: false });
+                    self.p += 1;
+                    continue;
                 }
-                q += 1;
+            }
+            let mut name = self.p;
+            while matches!(g.tok(name).kind(), k::IDENT | k::KW) && g.tok(name + 1) == k::PATH {
+                name += 2;
+            }
+            let is_call = g.tok(name).kind() == k::MACID && is_bracket(g.tok(name + 2));
+            if is_call && is_whole(g.behind_tree(name + 2)) {
+                let made = self.expand();
+                seen.push((self.p, made));
+                self.x.depth += 1;
+                self.p = made.first;
+                way.push(WayBack { after: made.after, end: made.end, is_expansion: true });
+                continue;
+            }
+            let mut q = self.p;
+            while end.is_some_and(|end| q < end) {
+                if matches!(g.tok(q).kind(), k::DOT2 | k::DOT2EQ) {
+                    return way;
+                }
+                q = g.behind_tree(q);
             }
             break;
         }
         // It is read from the start again: with the same expansions.
         self.early.extend(seen);
-        let made = l.iter().filter(|x| x.2).count();
-        self.x.depth -= made as u32;
+        self.x.depth -= way.iter().filter(|back| back.is_expansion).count() as u32;
         self.p = p;
         vec![]
     }
     #[inline]
-    pub(super) fn range_out(&mut self, l: Vec<(u32, u32, bool)>) {
-        for (after, end, mac) in l.into_iter().rev() {
+    pub(super) fn range_out(&mut self, way: Vec<WayBack>) {
+        for WayBack { after, end, is_expansion } in way.into_iter().rev() {
             if self.p != end && !self.far_semi(after - 1, end) {
                 self.err("the expansion of a macro has more than one expression");
             }
             self.p = after;
-            if mac {
+            if is_expansion {
                 self.x.depth -= 1;
             }
         }

@@ -1260,7 +1260,7 @@ impl<'g> Fx<'g> {
             self.p = at;
         }
         if g.tok(q).kind() == k::MACID {
-            let (a, b, after) = self.mac_ahead(q);
+            let Expansion { first: a, end: b, after } = self.mac_ahead(q);
             (self.p, p) = (b, after);
             named = self.raw_place(a);
             self.p = at;

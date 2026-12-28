@@ -1,21 +1,21 @@
 //! What all threads know about macros, apart from the tokens.
 use super::*;
 
+/// A call whose macro was found although something before it might still define another one.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct Passed {
+    pub call: u32,
+    pub name: u32,
+    pub scope: TextScope,
+    /// `Macro::open` of what was found.
+    pub open: u32,
+}
+
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
-    /// End of the token space that is taken, and of the part of it that holds items; the rest is private to one worker.
-    pub xnext: One<Alone<AtomicUsize>>,
-    /// Where `mark` was called last: this crate gets nothing below that. In a project others give back what they have
-    /// taken before, at any time.
-    pub mark: AtomicUsize,
-    /// How much of it this crate has taken.
-    pub taken: AtomicUsize,
-    /// Pieces, or what is left of them, that evaluators of this crate have had and no `X` writes to: from .. to.
-    pub(super) spare: std::sync::Mutex<Vec<(u32, u32)>>,
-    /// Only with `DERUST_STRICT`: the pieces that an `X` may still write to.
-    pub(super) held: std::sync::Mutex<Vec<(u32, u32)>>,
-    /// Where expansions lie that nobody writes over any more, from .. to.
-    pub(super) kept: std::sync::Mutex<Vec<(u32, u32)>>,
+    pub space: SharedSpace,
+    /// The end of the part of the token space that holds items, once these are collected; what comes behind is private
+    /// to one worker.
     pub xitems: AtomicU32,
     /// End of the text of literals made by macros.
     pub text: One<Alone<AtomicUsize>>,
@@ -45,20 +45,19 @@ pub struct Shared {
     pub core: Told<bool>,
     /// Is there a `#[macro_use] extern crate`? Its macros are under `EXT | MACSYM | name` in the root.
     pub uses: Told<bool>,
-    /// Textual scopes: (name, index in `list`, what was in scope before: index + 1). Likewise.
-    pub scopes: VArr<(u32, u32, u32)>,
-    /// From which token position on which scope (index + 1 in `scopes`) holds, until the next entry or the end of that
+    /// The entries of textual scopes, see `TextScope`.
+    pub scopes: VArr<ScopeEntry>,
+    /// From which token position on which scope (its `bits`) holds, until the next entry or the end of that
     /// expansion. Sorted once all items are collected.
     pub log: Phase<Vec<(u32, u32)>>,
     /// The same of each crate of an image, one after the other: in its text and in expansions.
     pub logs: Phase<Vec<(&'static [(u32, u32)], &'static [(u32, u32)])>>,
-    /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none. Names
-    /// of macros that make items, or may, which a `pub use a as b` of a crate gave them: each with the root of that
-    /// crate.
-
     /// Names that an import gives and that a macro has which may make items.
     pub covers: SetOnce<Vec<u32>>,
+    /// Names of macros that make items, or may, which a `pub use a as b` of a crate gave them: each with the root of
+    /// that crate.
     pub renamed: Phase<Vec<(u32, u32)>>,
+    /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none.
     pub items: SetOnce<Vec<bool>>,
     /// Those of `items` that are there only because nothing known defines them.
     pub guess: SetOnce<Vec<bool>>,
@@ -68,9 +67,8 @@ pub struct Shared {
     /// Calls in bodies that were expanded to find the items they make: position, first token, end. Sorted once all
     /// items are collected.
     pub made: Phase<Vec<(u32, u32, u32)>>,
-    /// Calls whose macro was found behind another one that was still to be expanded: position, name, scope,
-    /// `Macro::open` of what was found.
-    pub passed: std::sync::Mutex<Vec<(u32, u32, u32, u32)>>,
+    /// Calls whose macro was found behind another one that was still to be expanded.
+    pub passed: std::sync::Mutex<Vec<Passed>>,
     /// Can this crate be led to macros that are programs of their own, `pm::reached_from`? Then: the names of their
     /// attributes, and of the helpers of their derives; those derives of the library that one of them has the name of,
     /// as bits.
@@ -102,16 +100,11 @@ impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
     pub fn new(text: usize, n: usize) -> Self {
         Shared {
-            spare: Default::default(),
-            held: Default::default(),
-            kept: Default::default(),
             covers: SetOnce::new(vec![]),
             renamed: Phase::new(vec![]),
             last: false.into(),
             entered: false.into(),
-            xnext: One::new(Alone(AtomicUsize::new(X0 as usize))),
-            mark: AtomicUsize::new(0),
-            taken: AtomicUsize::new(0),
+            space: SharedSpace::new(),
             xitems: AtomicU32::new(0),
             top: AtomicU32::new(0),
             text: One::new(Alone(AtomicUsize::new(text))),

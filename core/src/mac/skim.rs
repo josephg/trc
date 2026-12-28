@@ -469,17 +469,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             if ty && matches!(self.t(q), k::LT | k::SHL) {
                 q = self.args(q);
             } else if ty && self.t(q).kind() == k::LP {
-                q = self.within(q, In::FnTypes);
-                if self.t(q) == k::ARROW {
-                    q = self.ty(q + 1, false);
-                }
+                q = self.parameters(q);
             } else if self.t(q) == k::PATH && matches!(self.t(q + 1), k::LT | k::SHL) {
                 q = self.args(q + 1);
             } else if self.t(q) == k::PATH && self.t(q + 1).kind() == k::LP {
-                q = self.within(q + 1, In::FnTypes);
-                if self.t(q) == k::ARROW {
-                    q = self.ty(q + 1, false);
-                }
+                q = self.parameters(q + 1);
             }
             if self.t(q) != k::PATH {
                 return q;
@@ -657,66 +651,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             k::BANG => q + 1,
             k::NTO if matches!(self.nt(q), Fragment::Ty | Fragment::Path) => self.group(q),
             k::KW if t == kw(s::UNDERSCORE) => q + 1,
-            k::KW if t == kw(s::DYN) || t == kw(s::IMPL) => {
-                // Modifiers of bounds are a part of the type, though they are not stable.
-                let m = self.t(q + 1);
-                if !DEEP
-                    && (m == kw(s::ASYNC) || m == kw(s::CONST) || m.kind() == k::LB && self.t(q + 2) == kw(s::CONST))
-                    && self.g.edition_of(q) != "2015"
-                    && !self.g.feature(if m == kw(s::ASYNC) {
-                        "async_trait_bounds"
-                    } else {
-                        "const_trait_impl"
-                    })
-                {
-                    fail(
-                        q + 1,
-                        format!("`{}` trait bounds are unstable", if m == kw(s::ASYNC) { "async" } else { "const" }),
-                    );
-                }
-                if DEEP {
-                    // That there is no bound is no matter of syntax.
-                    let is_empty = self.cut && !self.bound(q + 1) && !self.modifier(q + 1);
-                    return if is_empty { q + 1 } else { self.bounds(q + 1) };
-                }
-                let at = q
-                    + 1
-                    + if m.kind() == k::LB && self.t(q + 2) == kw(s::CONST) {
-                        m.payload() + 1
-                    } else {
-                        matches!(m, x if x == kw(s::ASYNC) || x == kw(s::CONST)) as u32
-                    };
-                if self.bound(at) {
-                    self.bounds(at)
-                } else {
-                    q + 1
-                }
-            }
+            k::KW if t == kw(s::DYN) || t == kw(s::IMPL) => self.bounds_of_type(q + 1),
             k::ODD if t == odd::QUEST => self.bounds(q),
-            k::KW if matches!(t.payload(), s::FN | s::UNSAFE | s::EXTERN | s::FOR) => {
-                q = self.binder(q);
-                if self.is(q, s::UNSAFE) {
-                    q += 1;
-                }
-                if self.is(q, s::EXTERN) {
-                    q += 1;
-                    if self.t(q).kind() == k::STR {
-                        q += 1;
-                    }
-                }
-                if !self.is(q, s::FN) {
-                    return self.bounds(q);
-                }
-                if self.t(q + 1).kind() != k::LP {
-                    fail(q + 1, "expected `(`");
-                }
-                q = self.within(q + 1, In::FnTypes);
-                if self.t(q) == k::ARROW {
-                    self.ty(q + 1, false)
-                } else {
-                    q
-                }
-            }
+            k::KW if matches!(t.payload(), s::FN | s::UNSAFE | s::EXTERN | s::FOR) => self.fn_type(q),
             k::IDENT | k::MACID | k::PATH | k::LT | k::SHL | k::KW => {
                 q = self.path(q, true);
                 q = self.call(q);
@@ -729,6 +666,63 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
             }
             _ => fail(q, "expected type"),
+        }
+    }
+    /// Behind the bounds at `q`, after `dyn` or `impl`: also where there are none, as these are names in edition 2015.
+    fn bounds_of_type(&mut self, q: u32) -> u32 {
+        if DEEP {
+            // That there is no bound is no matter of syntax.
+            let is_empty = self.cut && !self.bound(q) && !self.modifier(q);
+            return if is_empty { q } else { self.bounds(q) };
+        }
+        // Modifiers of bounds are a part of the type, though they are not stable.
+        let t = self.t(q);
+        let is_const = t == kw(s::CONST) || t.kind() == k::LB && self.t(q + 1) == kw(s::CONST);
+        let mut first = q;
+        if is_const || t == kw(s::ASYNC) {
+            let (word, feature) = if is_const {
+                ("const", "const_trait_impl")
+            } else {
+                ("async", "async_trait_bounds")
+            };
+            if self.g.edition_of(q - 1) != "2015" && !self.g.feature(feature) {
+                fail(q, format!("`{word}` trait bounds are unstable"));
+            }
+            first = self.g.behind_tree(q);
+        }
+        if self.bound(first) {
+            self.bounds(first)
+        } else {
+            q
+        }
+    }
+    /// Behind the type of a fn at `q`, or behind the bounds if there is a `for<..>` before some.
+    fn fn_type(&mut self, mut q: u32) -> u32 {
+        q = self.binder(q);
+        if self.is(q, s::UNSAFE) {
+            q += 1;
+        }
+        if self.is(q, s::EXTERN) {
+            q += 1;
+            if self.t(q).kind() == k::STR {
+                q += 1;
+            }
+        }
+        if !self.is(q, s::FN) {
+            return self.bounds(q);
+        }
+        if self.t(q + 1).kind() != k::LP {
+            fail(q + 1, "expected `(`");
+        }
+        self.parameters(q + 1)
+    }
+    /// Behind the types of parameters in the brackets at `q`, and that of the result.
+    fn parameters(&mut self, q: u32) -> u32 {
+        let q = self.within(q, In::FnTypes);
+        if self.t(q) == k::ARROW {
+            self.ty(q + 1, false)
+        } else {
+            q
         }
     }
     /// `alt`: with alternatives.
@@ -936,49 +930,35 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     s::CONST if u.kind() != k::LC => {}
                     _ => return None,
                 }
-                // Braces after a `<` are arguments.
-                let mut d = 0;
-                // A const, static, type, use or struct ends with `;`, the others (and structs too) with a block.
-                let semi = matches!(t.payload(), s::USE | s::STATIC | s::TYPE)
-                    || t == kw(s::CONST)
-                        && !matches!(u, x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN)
-                            || x == kw(s::TRAIT) || x == kw(s::IMPL) || x == tok(k::IDENT, s::AUTO));
-                loop {
-                    match self.t(q).kind() {
-                        k::SEMI => return Some(q + 1),
-                        k::LC if !semi && d <= 0 => return Some(self.group(q)),
-                        k::NTO if !semi && d <= 0 && self.nt(q) == Fragment::Block => return Some(self.group(q)),
-                        k::LT => {
-                            d += 1;
-                            q += 1
-                        }
-                        k::SHL => {
-                            d += 2;
-                            q += 1
-                        }
-                        k::GT => {
-                            d -= 1;
-                            q += 1
-                        }
-                        k::GE if d > 0 => {
-                            d -= 1;
-                            q += 1
-                        }
-                        k::SHREQ if d > 0 => {
-                            d -= 2;
-                            q += 1
-                        }
-                        k::SHR => {
-                            d -= 2;
-                            q += 1
-                        }
-                        k::LP | k::LB | k::LC | k::NTO => q = self.group(q),
-                        k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"),
-                        _ => q += 1,
-                    }
-                }
+                // A const, static, type or use ends with `;`, the others with a block, or structs with either.
+                let is_const = t == kw(s::CONST)
+                    && ![kw(s::FN), kw(s::UNSAFE), kw(s::EXTERN), kw(s::TRAIT), kw(s::IMPL), tok(k::IDENT, s::AUTO)]
+                        .contains(&u);
+                let has_block = !is_const && !matches!(t.payload(), s::USE | s::STATIC | s::TYPE);
+                Some(self.end_of_item(q, has_block))
             }
             _ => None,
+        }
+    }
+    /// Behind the first `;` from `q` on or, with `has_block`, behind the first block. Neither counts in brackets, and
+    /// braces after a `<` are arguments.
+    fn end_of_item(&self, mut q: u32, has_block: bool) -> u32 {
+        let mut angles = 0;
+        loop {
+            match self.t(q).kind() {
+                k::SEMI => return q + 1,
+                k::LC if has_block && angles <= 0 => return self.group(q),
+                k::NTO if has_block && angles <= 0 && self.nt(q) == Fragment::Block => return self.group(q),
+                k::LT => angles += 1,
+                k::SHL => angles += 2,
+                k::GT => angles -= 1,
+                k::SHR => angles -= 2,
+                k::GE if angles > 0 => angles -= 1,
+                k::SHREQ if angles > 0 => angles -= 2,
+                k::EOF | k::RP | k::RB | k::RC => fail(q, "unexpected end of an item"),
+                _ => {}
+            }
+            q = self.g.behind_tree(q);
         }
     }
     /// Without the `;` that follows, unless the statement is an item.
