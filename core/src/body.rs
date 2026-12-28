@@ -455,6 +455,10 @@ impl<'g> Fx<'g> {
                 }
             }
         }
+        let cost = slice::COST.with(|c| *c) && slice::AT.get()[3] != u64::MAX;
+        if cost {
+            slice::AT.set([slice::ticks(); 4]);
+        }
         if self.thunk {
             return self.pass_on(f, ptys, pls);
         }
@@ -535,7 +539,15 @@ impl<'g> Fx<'g> {
         } else if e.ty() != rt {
             self.coerce(e, rt);
         }
+        if cost {
+            let a = slice::AT.get();
+            let t = slice::ticks();
+            slice::AT.set([a[0], a[0], t, 0]);
+        }
         self.finish();
+        if cost {
+            slice::cost(self, f, "old");
+        }
         if std::env::var_os("SLICE_OLD").is_some() {
             if std::env::var_os("SLICE_DUMP").is_some() && f >= self.g.base.fns {
                 slice::dump(self);

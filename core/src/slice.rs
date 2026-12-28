@@ -47,6 +47,10 @@ pub fn undo(fx: &mut Fx) {
     fx.need_safe = false;
 }
 pub fn done(fx: &mut Fx, f: FnId) {
+    AT.set({
+        let a = AT.get();
+        [a[0], a[1], ticks(), a[3]]
+    });
     if fx.need_safe {
         eprintln!("SLICE changed {}: an operand was changed before it was used", fx.g.name(fx.g.fns[f].name));
     }
@@ -56,6 +60,7 @@ pub fn done(fx: &mut Fx, f: FnId) {
     }
     STRICT.set(true);
     fx.finish();
+    cost(fx, f, "new");
     STRICT.set(false);
     fx.need_safe = false;
     fx.d.by_table = false;
@@ -228,7 +233,9 @@ impl<'g> Fx<'g> {
         };
         let lab = OnePass { tree: true };
         let mut worker = lab.worker(w);
+        AT.set([ticks(), 0, 0, 0]);
         let checked = lab.check(&mut worker, w, w.func(lf).body.unwrap(), None);
+        AT.set([AT.get()[0], ticks(), 0, 0]);
         if std::env::var_os("SLICE_DUMP").is_some() {
             if let Some(c) = &checked.code {
                 eprintln!("LAB {}\n  places {:?}\n  projs {:?}", g.name(g.fns[f].name), c.places, c.projs);
@@ -1008,5 +1015,26 @@ impl<'g> Fx<'g> {
         }
         let V::L(p, off) = e.v() else { return no("variant of what is in no memory") };
         Ok(self.has(e.ty(), p, off, v))
+    }
+}
+
+pub use common::ticks::ticks;
+thread_local! {
+    /// At the start, after the check, after the lowering; what the names of the trial took in that.
+    pub static AT: Cell<[u64; 4]> = const { Cell::new([0; 4]) };
+    pub static COST: bool = std::env::var_os("SLICE_COST").is_some();
+}
+pub fn cost(fx: &Fx, f: FnId, what: &str) {
+    if COST.with(|c| *c) && f >= fx.g.base.fns {
+        let (end, a) = (ticks(), AT.get());
+        let clos = fx.pclos.iter().map(|c| &c.body);
+        let all = || std::iter::once(&fx.b).chain(clos.clone());
+        let flags: usize = all().map(|b| b.locals.iter().filter(|l| l.flags & DFLAG != 0).count()).sum();
+        let sets: usize = all().map(|b| b.insts.iter().filter(|i| i.op() == op::DSET).count()).sum();
+        let (n, nodes): (usize, usize) = (all().map(|b| b.insts.len()).sum(), all().map(|b| b.nodes.len()).sum());
+        eprintln!(
+            "COST {what} {} {} {} {} {} {flags} {sets} {nodes} {n}",
+            fx.g.name(fx.g.fns[f].name), a[1] - a[0], (a[2] - a[1]).saturating_sub(a[3]), a[3], end - a[2]
+        );
     }
 }

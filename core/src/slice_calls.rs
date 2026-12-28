@@ -22,7 +22,14 @@ thread_local! {
     static NAMES: RefCell<Option<Names>> = const { RefCell::new(None) };
 }
 fn with<T>(g: &G, w: &lw::World, f: impl FnOnce(&mut Names) -> T) -> T {
-    NAMES.with(|n| f(n.borrow_mut().get_or_insert_with(|| Names::of(g, w))))
+    let t = if COST.with(|c| *c) { ticks() } else { 0 };
+    let r = NAMES.with(|n| f(n.borrow_mut().get_or_insert_with(|| Names::of(g, w))));
+    if t != 0 {
+        let mut a = AT.get();
+        a[3] += ticks() - t;
+        AT.set(a);
+    }
+    r
 }
 /// In which module of the library a type or fn is, if its name alone does not say.
 fn home_of(name: &str) -> &'static str {

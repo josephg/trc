@@ -19,6 +19,7 @@ pub mod facts;
 pub mod interp;
 pub mod lab;
 pub mod macros;
+pub mod ticks;
 pub mod token;
 pub mod ty_parse;
 pub mod types;
