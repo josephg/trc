@@ -110,37 +110,11 @@ def limits(memory=MEMORY, seconds=CPU_SECONDS):
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
 
-def paused():
-    """For how many seconds this job has stood still so far, while a timing had the machine: tools/turn.py tells it to those that yield."""
-    try:
-        with open(os.environ["TURN_PAUSED"]) as f:
-            return float(f.read() or 0)
-    except (KeyError, OSError):
-        return 0
-
-
-def clock():
-    """The time without that."""
-    return time.time() - paused()
-
-
-def communicate(process, seconds):
-    """`process.communicate` with a limit that does not count when all stood still."""
-    known = paused()
-    while True:
-        try:
-            return process.communicate(timeout=seconds)
-        except subprocess.TimeoutExpired:
-            seconds, known = paused() - known, paused()
-            if seconds <= 0:
-                raise
-
-
 def run_limited(command, seconds, **options):
-    """`subprocess.run` that captures the output, with such a limit."""
+    """`subprocess.run` that captures the output, and what was said until the limit too."""
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", stdin=subprocess.DEVNULL, **options) as process:
         try:
-            out, said = communicate(process, seconds)
+            out, said = process.communicate(timeout=seconds)
         except BaseException as problem:
             process.kill()
             if isinstance(problem, subprocess.TimeoutExpired):
@@ -251,7 +225,7 @@ class Project:
         cargo = subprocess.Popen(["cargo", *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                                  cwd=self.sources, env=self.environment, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            out, said = communicate(cargo, BUILD_SECONDS)
+            out, said = cargo.communicate(timeout=BUILD_SECONDS)
         except subprocess.TimeoutExpired:
             os.killpg(cargo.pid, signal.SIGKILL)
             cargo.communicate()
@@ -432,7 +406,7 @@ class Comparison:
         self.wanted, self.seconds, self.too_long, self.skipped = {}, {}, [], {}  # `skipped`: {target: tests that rustc's own program dies of or hangs in}
         for target, program in self.programs.items():
             theirs.allowed[program] = MOST
-            started = clock()
+            started = time.time()
             found, code, _ = theirs.tests(program)
             while code not in (0, 101):
                 # What lies behind counts, too, without the tests that rustc's own program dies of or hangs in.
@@ -440,9 +414,9 @@ class Comparison:
                 if not more or len(theirs.skips.get(program, [])) > CRASHES:
                     break
                 theirs.skips[program] = self.skipped[target] = theirs.skips.get(program, []) + more
-                started = clock()
+                started = time.time()
                 found, code, _ = theirs.tests(program)
-            self.wanted[target], self.seconds[target] = passed(found), round(clock() - started, 1)
+            self.wanted[target], self.seconds[target] = passed(found), round(time.time() - started, 1)
             if code == "no end":  # no test of it counts, for ours could not be held to anything
                 self.too_long.append(target)
                 self.wanted[target] = []
@@ -465,9 +439,9 @@ class Comparison:
             if target != DOC:
                 self.ours.skips[mine[target]] = self.skipped.get(target, [])
                 self.ours.allowed[mine[target]] = max(RUN_SECONDS, round(TIMES * self.seconds.get(target, 0)))
-            started = clock()
+            started = time.time()
             found, code, output = self.theirs.documentation(self.ours) if target == DOC else self.ours.tests(mine[target])
-            seconds = round(clock() - started, 1)
+            seconds = round(time.time() - started, 1)
             if target in self.seconds and seconds > max(SLOW_SECONDS, SLOW * self.seconds[target]):
                 self.slow.append((target, self.seconds[target], seconds))
             if target != DOC and isinstance(code, int) and code > 128:
@@ -708,6 +682,9 @@ def main():
             empty += not result.all
             if result.all and result.good < min(values[column + 1], result.all):
                 worse.append(f"{name}: {result.good} of {result.all}, it was {values[column + 1]}")
+            # The list was made on Linux. Fewer tests with rustc mean that some are no longer built, or that nothing was compared.
+            if sys.platform == "linux" and not (args.update or args.list) and result.all + len(result.unsteady) < values[column]:
+                worse.append(f"{name}: only {result.all} tests pass with rustc, there were {values[column]}: {'; '.join(f'{k}: {v[-200:]}' for k, v in list(result.errors.items())[:2])}")
             if result.all and not args.target and args.lints is None and (args.update or args.list):
                 values[column:column + 2] = result.all, result.good
                 known[name, version] = values

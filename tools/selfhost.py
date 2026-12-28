@@ -103,6 +103,16 @@ def difference(expected, found):
     return None
 
 
+def fault_of_both(file, options, result):
+    """What is wrong with what COMPILER itself makes of a test: if all fail alike, nothing was compared."""
+    if result[0] not in (0, 1):
+        return f"ends with {result[0]}: {result[1][-300:]}"
+    foreign = r"run_(freebsd|linux|libc)/|panic/08_mul_usize" if options and WASM in options or sys.platform == "darwin" else r"run_freebsd/|panic/08_mul_usize"
+    if result[0] == 1 and "/reject" not in file and not re.search(foreign, file):
+        return f"is rejected: {result[1][:300]}"
+    return None
+
+
 def part_of_commit():
     """Which part this commit has: from the text of the compiler, as where the tests run there may be no git."""
     seed = 0
@@ -142,6 +152,11 @@ def main():
 
         bad = ["BAD: derust cannot compile core/"] * made.count(None)
         expected = outputs(compiler, 0)
+        for (file, options), result in zip(jobs, expected or []):
+            fault = fault_of_both(file, options, result)
+            if fault:
+                bad.append(f"BAD COMPILER: {file} {' '.join(options)}: {fault}")
+        compiled = sum(result[0] == 0 for result in expected or [])
         for name, number, who in zip(NAMES, (1, 2), made):
             if who is None or expected is None:
                 continue
@@ -151,7 +166,7 @@ def main():
                     bad.append(f"BAD {name}: {file} {' '.join(options)}: {fault}")
     for line in bad[:SHOWN]:
         print(line)
-    print(f"selfhost: {len(jobs)} programs{which}, two compilers, {len(bad)} faults; {built - start:.0f} s for these and {time.time() - built:.0f} s for the tests")
+    print(f"selfhost: {len(jobs)} programs{which}, of which {compiled} compile, two compilers, {len(bad)} faults; {built - start:.0f} s for these and {time.time() - built:.0f} s for the tests")
     sys.exit(bool(bad))
 
 

@@ -1,5 +1,7 @@
 # Experiment log
 
+The folders `experiments/` and `baseline/`, which this and other pages name, are no longer in the tree: `git show 69614be79:experiments/..` has them.
+
 Machine: M1 Pro (8P+2E), 16 GB, macOS 27. `m1` = 1M code lines / 1.52M physical lines / 55 MB; `k100` = 1/10 of that.
 Times are minima over interleaved runs, in ms, with other agents loading the machine (load average 4-6), so treat
 differences below ~3% as noise. "1T/8T" = one/eight threads. All figures are end to end: source file in, signed executable out.

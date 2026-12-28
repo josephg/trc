@@ -5,6 +5,7 @@
     tools/apps.py run COMPILER [NAME..]  builds all of the list, or these; goes on where it was stopped
         -O            with --release
         -j N          programs at the same time (3)
+        --seconds N   begins no program after that time; the next call goes on. All of the list takes hours, and a benchmark may wait for the machine
         --again       also those that have a result with this compiler
         --fresh       all of them, and rustc's side too, with the newest versions of what they need
         --keep        leaves all folders of what is built
@@ -17,10 +18,9 @@
     tools/apps.py table [-O]             writes them into tests/apps-results.tsv: causes, with who has them, and programs
     tools/apps.py why COMPILER NAME [-O]  builds one app with COMPILER in work/why-NAME, which stays, and prints all that it says
     tools/apps.py again COMPILER NAME [CRATE..]  after `why`: only the crates that failed, each by itself
-    tools/apps.py some ..                what `run` starts, through `busy` where there is that: programs one after the other, for some minutes
-    tools/apps.py one ..                 one program: what `some` starts
+    tools/apps.py one ..                 one program: what `run` starts
 
-For the machine for tests. Each is built with all its programs, examples and tests, once with rustc and once with COMPILER. What
+For the machines for tests, by `q test`. Each is built with all its programs, examples and tests, once with rustc and once with COMPILER. What
 rustc builds, COMPILER must; a test that passes with rustc must pass; and the commands of the list must print the same. What
 fails is built again with -C borrowck=no, which says whether the borrow checker rejects it.
 
@@ -64,7 +64,6 @@ import oneprocess
 LIST = os.environ.get("APPS_LIST", f"{ROOT}/tests/apps.txt")  # another one: a set that whoever works on the compiler has not seen
 TABLE = f"{ROOT}/tests/apps-results.tsv"
 HEAD = "# Programs and libraries that tools/apps.py builds: see there.\n"
-BUSY = os.path.expanduser("~/src/derust/busy")
 SEPARATOR = " $ "
 UNCHECKED = "-C borrowck=no"
 # Our default processor since 27 December 2026, x86-64-v3+, in the words of rustc. Its own default is the oldest one: then `cfg(target_feature)` and build scripts choose other code, and two different programs
@@ -74,8 +73,6 @@ FREE = 30 << 30  # so many bytes stay free on the disk: with less a run waits
 BUILD_SECONDS = 1800
 OUR_SECONDS = 300  # a build of ours: the longest takes a minute, and one that hangs must not hold up the machine
 ONE_SECONDS = 3600
-FILLER = os.environ.get("FILLER")  # a file. With it a run only fills an idle machine: one program for each job, and none begins while a benchmark waits there or while the file exists
-SHARE_SECONDS = 1 if FILLER else 240  # so long a job of the queue begins further programs: with one for each they waited ten times as long as they took
 # A crate may take our compiler so many times the processor time of the last run, or of rustc if there was none, but always these seconds.
 TIMES, LEAST = 3, 10
 JOBS = "8"
@@ -111,8 +108,6 @@ exit $code''')
 
 KEPT = 3  # another number if what is kept, or how rustc is called, changes: then nothing old counts
 LIBC = ctypes.CDLL(None)
-ASKED = "APPS_ASKED"  # when `run` asked `busy` for a job
-REPORT = "== done: "  # begins the lines that `some` writes for `run`
 
 App = collections.namedtuple("App", "name version features commands")
 
@@ -275,11 +270,11 @@ class Built(cratetests.Project):
         """Also tells what is at work, for who looks at the job on the page of the queue."""
         side = "engine" if isinstance(self, Engine) else "rustc" if self.compiler == "rustc" else "derust"
         print(f"{time.strftime('%H:%M:%S')} {side}: {what} {name}", flush=True)
-        started = cratetests.clock()
+        started = time.time()
         try:
             yield
         finally:
-            self.time[what] += cratetests.clock() - started
+            self.time[what] += time.time() - started
 
     def outside(self):
         """The environment of cargo in the sandbox."""
@@ -318,7 +313,7 @@ class Built(cratetests.Project):
         watch = Watch(self.crate, cargo.pid)
         watch.start()
         try:
-            out, said = cratetests.communicate(cargo, limit)
+            out, said = cargo.communicate(timeout=limit)
         except subprocess.TimeoutExpired:
             note_what_runs(cargo.pid, f"{APPS}/hangs.txt")
             pid = busiest(cargo.pid)
@@ -734,12 +729,10 @@ def one(args):
     use_images_of(args.key)
     set_engine(args)
     app = read_app(args.line)
-    waited = round(time.time() - float(os.environ.get(ASKED, time.time())), 1)
     directory = f"{APPS}/work/{app.name}{'-O' if args.O else ''}"
     shutil.rmtree(directory, ignore_errors=True)
     os.makedirs(directory)
     result = {"app": args.line, "compiler": args.key, "at": time.strftime("%Y-%m-%d %H:%M"), **compare(app, args, directory)}
-    result.setdefault("time", {})["waiting for busy"] = waited
     write_json(result_file(app, args), result)
     print(summary(app, result), flush=True)
     if args.keep:
@@ -851,26 +844,12 @@ def has_room():
 
 
 def wait_for_room():
-    """Before a job is asked for, so that nobody waits for this run while it waits for the disk."""
+    """Before a program is begun."""
     if not has_room():
         print(f"-- waits for room on the disk: {shutil.disk_usage(APPS).free >> 30} GB are free, {FREE >> 30} are wanted", flush=True)
         while not has_room():
             time.sleep(60)
         print("-- goes on", flush=True)
-    timings = f"{os.path.dirname(BUSY)}/target/timings"
-    while FILLER and not stopping.is_set() and (os.path.exists(FILLER) or os.path.isdir(timings) and any("." in name for name in os.listdir(timings))):
-        time.sleep(5)
-
-
-def some(args):
-    """Compares programs of the list, one after the other, until the job is old enough. After each it says so to `run`."""
-    started = time.time()
-    while time.time() - started < SHARE_SECONDS and has_room() and (line := take(args.list)):
-        app = read_app(line)
-        print(f"== {app.name} {app.version}", flush=True)
-        problem = compare_apart(app, args)
-        print(f"{REPORT}{json.dumps([app.name, problem])}", flush=True)
-        os.environ[ASKED] = str(time.time())  # only the first one has waited
 
 
 def options(args):
@@ -883,89 +862,36 @@ def compare_apart(app, args):
     if not version:
         return said.strip()[-300:]
     command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, line_of(app), args.key, *options(args)]
-    one_app = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL)
+    one_app = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, preexec_fn=end_with_parent if sys.platform == "linux" else None)
     late = threading.Timer(ONE_SECONDS, one_app.terminate)
-    late.daemon = True  # else this process would live on for as long, when nobody reads what it prints any more
     late.start()
-    last = collections.deque(maxlen=12)
-    try:
-        for text in one_app.stdout:
-            last.append(text)
-            print(text, end="", flush=True)
-    except OSError:
-        one_app.terminate()
-        raise
+    last = collections.deque(one_app.stdout, maxlen=12)
     late.cancel()
     code = one_app.wait()
     return "" if code == 0 else f"apps.py ends with {code}: {''.join(last)[-600:]}"
 
 
-jobs = set()  # those that this run has in the queue
-
-
-stopping = threading.Event()
-
-
 def end_with_parent():
-    """In a job before it begins: if the run is gone, it is told to end."""
+    """In a program before it begins: if the run is gone, it is told to end."""
     PR_SET_PDEATHSIG = 1
     LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
 
 
-def stop(sig, _):
-    """The run is told to end: so are its jobs, and it waits for them."""
-    stopping.set()  # else a thread whose job has ended begins the next one
-    print(f"-- stopped by signal {signal.Signals(sig).name}, with {len(jobs)} jobs", flush=True)
-    for one_job in list(jobs):
-        one_job.terminate()
-    for one_job in list(jobs):
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            one_job.wait(30)
-    os._exit(128 + sig)
-
-
-def job(args, todo, tell):
-    """One job of the queue, in the line like all others: who jumps it again and again keeps out those that cannot (28 December 2026). Calls `tell` for each program that is done, and returns their number."""
-    command = [sys.executable, os.path.abspath(__file__), "some", args.compiler, todo, args.key, *options(args)]
-    environment = {**os.environ, "CORES": JOBS, "LATER": "1", "TURN_YIELDS": "1", ASKED: str(time.time())}
-    at_work = subprocess.Popen([*([BUSY] if os.path.exists(BUSY) else []), *command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, env=environment,
-                               preexec_fn=end_with_parent if sys.platform == "linux" else None)
-    jobs.add(at_work)
-    if stopping.is_set():
-        at_work.terminate()
-    count, last = 0, collections.deque(maxlen=12)
-    for text in at_work.stdout:
-        if text.startswith(REPORT):
-            tell(*json.loads(text[len(REPORT) :]))
-            count += 1
-        last.append(text)
-    at_work.wait()
-    jobs.discard(at_work)
-    if at_work.returncode != 0:
-        print(f"a job ended with {at_work.returncode}: {''.join(last)[-600:]}", flush=True)
-    return count
-
-
 def compare_all(wanted, args):
-    """Has jobs compare all of `wanted`: {name: what went wrong with that, or nothing}. One that a job took and then did not tell of is not in it."""
-    todo, told, lock = f"{APPS}/todo", {}, threading.Lock()
-    with open(todo, "w") as f:
-        f.writelines(line_of(app) + "\n" for app in wanted)
-    apps = {app.name: app for app in wanted}
+    """Compares all of `wanted`, some at the same time: {name: what went wrong with that, or nothing}. One that was not begun in time is not in it."""
+    told, lock, started = {}, threading.Lock(), time.time()
 
-    def tell(name, problem):
+    def work(app):
+        if time.time() - started > args.seconds:
+            return
+        wait_for_room()
+        problem = compare_apart(app, args)
         with lock:
-            told[name] = problem
-            print(f"{name}: {problem}" if problem else summary(apps[name], read_result(apps[name], args)), flush=True)
-
-    def work(number):
-        in_vain = 0
-        while os.path.getsize(todo) and in_vain < 3 and not stopping.is_set():
-            wait_for_room()
-            in_vain = 0 if job(args, todo, tell) else in_vain + 1
+            told[app.name] = problem
+            print(f"{app.name}: {problem}" if problem else summary(app, read_result(app, args)), flush=True)
 
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
-        list(pool.map(work, range(args.j)))
+        list(pool.map(work, wanted))
     return told
 
 
@@ -975,7 +901,7 @@ def key_of(compiler):
 
 
 def held(compiler, key):
-    """A second name for a compiler, which lasts as long as a run may: from the store of tools/built.py the oldest ones are cleared away, and one was during a run (28 December 2026)."""
+    """A second name for a compiler, which lasts as long as a run may: builds that nobody has used for a while are cleared away."""
     path = f"{APPS}/compilers/{key}/derust"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if not os.path.exists(path):
@@ -1023,11 +949,11 @@ def run(args):
     apps = [app for app in read_list() if not args.names or app.name in args.names]
     wanted = [app for app in apps if args.again or not is_done(app, args)]
     print(f"{len(wanted)} of {len(apps)} to do", flush=True)
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, stop)
     told = compare_all(wanted, args)
-    problems = [f"{app.name}: {told.get(app.name, 'its job ended before it')}" for app in wanted if told.get(app.name, "lost")]
+    problems = [f"{name}: {problem}" for name, problem in told.items() if problem]
     show_results(args)
+    if len(told) < len(wanted):
+        print(f"\n{len(wanted) - len(told)} are still to do: call this again")
     if problems:
         sys.exit(f"\napps.py: {len(problems)} of {len(wanted)} were NOT compared:\n" + "\n".join(problems))
 
@@ -1256,14 +1182,14 @@ def parse():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("add").add_argument("names", nargs="+")
-    running, showing, single, several = actions.add_parser("run"), actions.add_parser("show"), actions.add_parser("one"), actions.add_parser("some")
+    running, showing, single = actions.add_parser("run"), actions.add_parser("show"), actions.add_parser("one")
     running.add_argument("compiler")
     running.add_argument("names", nargs="*")
     running.add_argument("-j", type=int, default=3)
     running.add_argument("--again", action="store_true")
+    running.add_argument("--seconds", type=float, default=float("inf"))
     for name in ("compiler", "line", "key"):
         single.add_argument(name)
-        several.add_argument("list" if name == "line" else name)
     showing.add_argument("compiler", nargs="?")
     writing = actions.add_parser("table")
     asking = actions.add_parser("why")
@@ -1277,11 +1203,11 @@ def parse():
     repeating.add_argument("name")
     repeating.add_argument("crates", nargs="*")
     repeating.add_argument("--length", type=int, default=3000)
-    for each in (running, single, several):
+    for each in (running, single):
         each.add_argument("--keep", action="store_true")
         each.add_argument("--fresh", action="store_true")
         each.add_argument("--engine")
-    for each in (running, showing, writing, single, several):
+    for each in (running, showing, writing, single):
         each.add_argument("-O", action="store_true")
         each.add_argument("--unchecked", action="store_true")
     for each in (running, showing):
@@ -1295,7 +1221,7 @@ def main():
         os.makedirs(f"{APPS}/work", exist_ok=True)
         add(args.names)
     else:
-        {"run": run, "some": some, "one": one, "show": show, "table": write_table, "why": why, "again": again}[args.action](args)
+        {"run": run, "one": one, "show": show, "table": write_table, "why": why, "again": again}[args.action](args)
 
 
 if __name__ == "__main__":

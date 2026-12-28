@@ -4,7 +4,7 @@
     tools/owntests.py 1.101.0 1.100.1     only the tests of which OLD says something else, if it is installed
 
 NEW and OLD are versions that rustup has. All that tools/check.py compares with rustc is looked at, without making or running programs.
-tools/newrust.py calls this for a new version: quick.py would not notice, as only tests that are new or changed meet rustc there."""
+tools/newrust.py calls this for a new version: the other checks take what rustc said before."""
 import os
 import re
 import subprocess

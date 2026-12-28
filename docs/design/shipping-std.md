@@ -89,7 +89,7 @@ but much leads to std's printing of panics. Hello world for x86-64 Linux [M]: 29
   With `-C panic=immediate-abort` a panic is a trap and nothing else. With a check for overflow it is 33 KB, as a panic then calls std's handler; rustc has 15.5.
   For WASI it was 94 KB and is 1.8. Hello world, with `-O`: 43 KB, for WASI 73; rustc's have 36 and 69. What keeps it small: targets.md.
 
-Tests never use the cache of the user: tools/turn.py (`quiet` and `busy` on the Linux machines), check.sh, quick.py, batch.py, the fuzzers, those that time (bench.py, cratebench.py, layouts.py, bench/runtime/run.py) and freebsd_host.sh set `DERUST_CACHE`. A compiler in cargo's own directory needs none, nor does a copy of it; one with a profile that is run by hand does.
+Tests never use the cache of the user: the queue for the Linux machines, check.py, the fuzzers, those that time (layouts.py, bench/runtime/run.py) and freebsd_host.sh set `DERUST_CACHE`. A compiler in cargo's own directory needs none, nor does a copy of it; one with a profile that is run by hand does.
 
 What takes the room, on an arm64 Mac: `libstd` is 304 MB long and 221 MB on disk, the rest are holes. MB on disk [M]: IR of the bodies 65, tokens 40, text 27, where tokens came from 26, tables of lines for backtraces and debuggers 22,
 code 7, names 6, fns 4, all other tables 24. No part of it is empty; IR has 40 % words that are zero, tokens and their places compress to a tenth, but the file is mapped as it is.
