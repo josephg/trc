@@ -43,6 +43,11 @@ impl G {
             _ => Err(NotShown::ParameterText),
         }
     }
+    /// The module of the items in the block that opens at `q`, if it has any.
+    pub fn block_at(&self, q: u32) -> Option<ModId> {
+        let all = &self.answers().blocks;
+        all.binary_search_by_key(&q, |block| block.0).ok().map(|n| all[n].1)
+    }
     /// The blocks with items in the body of a fn.
     fn blocks_of(&self, fun: &Func) -> &[(u32, ModId)] {
         let all = &self.answers().blocks;
@@ -134,6 +139,7 @@ impl G {
             public: true,
             variadic: false,
             is_promotable: false,
+            is_async: false,
             needs: own.needs.clone(),
             sized: self.sized_numbers(&kinds, self.relaxed_type(a)),
             generics: bi::Generics { kinds, outer: 0, unnamed: 0, consts: own.generics.consts.clone() },
@@ -404,6 +410,7 @@ impl Door for G {
                 container,
                 public: x.vis.module() == ModId::TOP,
                 variadic: x.vari,
+                is_async: x.asyn,
                 is_promotable: x.konst && attribute("rustc_promotable").is_some(),
                 needs,
                 unstable: if x.inl & crate::collect::NEWFN != 0 {
@@ -632,6 +639,9 @@ impl Door for G {
     }
     fn edition(&self) -> u32 {
         self.answers().edition
+    }
+    fn edition_at(&self, at: u32) -> u32 {
+        self.edition_of(at).parse().unwrap_or(2021)
     }
     fn has_feature(&self, name: Symbol) -> bool {
         // The name comes from a text in an attribute.

@@ -82,7 +82,7 @@ pub struct Binary {
 
 pub struct Indexed {
     val: Val,
-    borrow: Option<(InstId, Fact)>,
+    borrow: Option<(Option<InstId>, Fact)>,
     first: u32,
 }
 
@@ -948,17 +948,9 @@ impl<W: Door> Check<'_, '_, W> {
                 let pl = self.place(now, hold);
                 let now = Val { is: Is::Place(pl), ..now };
                 let borrowed = self.fact_adjust(fact, crate::facts::Adjust::Ref);
-                // It may turn out to be `&mut`.
-                self.flush_waits();
-                let by_ref = self.borrow(now, Borrow::Shared, hold);
-                let Is::Op(op) = by_ref.is else {
-                    unreachable!("a borrow is a value")
-                };
-                let View::Value(inst) = op.view() else {
-                    unreachable!("a borrow of a place")
-                };
-                self.wait(op, by_ref.ty);
-                return Some(Indexed { val: now, borrow: Some((inst, borrowed)), first });
+                let (borrow, ty) = self.borrow_for_call(pl, now.ty);
+                self.wait(Operand::result(borrow), ty);
+                return Some(Indexed { val: now, borrow: Some((borrow, borrowed)), first });
             }
             match self.auto_deref(now, fact, hold) {
                 Some(next) => now = next,
@@ -1033,7 +1025,7 @@ impl<W: Door> Check<'_, '_, W> {
             Is::Place(pl) => pl.over,
             _ => None,
         };
-        self.over_call(base, Some(want), borrow.map(|(inst, fact)| (Some(inst), before, fact)), to, fact, hold)
+        self.over_call(base, Some(want), borrow.map(|(inst, fact)| (inst, before, fact)), to, fact, hold)
     }
 
     // Calls.

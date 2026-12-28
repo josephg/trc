@@ -5,14 +5,14 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::facts::{Facts, Span};
 use crate::guards::GuardCopy;
-use crate::index::Tape;
+use crate::index::{Tape, END};
 use crate::items::*;
 use crate::nodes::NodeId;
 use crate::pat::{PatId, Pats};
 use crate::paths::{PathId, Paths};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
-use crate::token::{Kind, Literal, Symbol, Tok};
+use crate::token::{Kind, Literal, Mark, Symbol, Text, Tok};
 use crate::told::{PathPart, Written};
 use crate::ty_parse::TyParser;
 use crate::types::{AssocId, Ty, Tys};
@@ -98,7 +98,10 @@ pub struct LateCall {
 /// One pair of a name and what it stands for.
 struct Name {
     sym: Symbol,
+    mark: Mark,
     local: LocalId,
+    /// The token at which it is declared.
+    at: u32,
     before: u32,
 }
 
@@ -115,6 +118,8 @@ pub struct Exhaust {
 #[derive(Default)]
 pub struct BodyState {
     pub tape: Tape,
+    /// The patterns of the parameters, each with an `END` behind it.
+    params: Vec<Tok>,
     /// By symbol: the place of its last name in `names`, plus one.
     pub latest: Vec<u32>,
     names: Vec<Name>,
@@ -173,6 +178,7 @@ impl BodyState {
         // All fields by name: a new one cannot be forgotten.
         let BodyState {
             tape,
+            params,
             latest,
             names,
             scopes,
@@ -210,6 +216,7 @@ impl BodyState {
             latest[name.sym.index()] = 0
         }
         tape.clear();
+        params.clear();
         scopes.clear();
         spare_code.extend(out.fns.drain(..).map(|mut code| {
             code.clear();
@@ -314,6 +321,9 @@ impl<'w, W: Door> Kept<'w, W> {
     pub fn note_nothing(&mut self) {
         self.sol.note(false)
     }
+    pub fn place(&self, token: u32) -> u32 {
+        self.body.tape.tok(token).at
+    }
 }
 
 pub struct Check<'w, 's, W> {
@@ -338,13 +348,26 @@ pub struct Check<'w, 's, W> {
 }
 
 impl<'w, 's, W: Door> Check<'w, 's, W> {
-    pub fn new(kept: &'s mut Kept<'w, W>, body: BodyId, facts: Option<&'s mut Facts>) -> Self {
+    pub fn new(kept: &'s mut Kept<'w, W>, body: BodyId, text: Option<&mut Text>, facts: Option<&'s mut Facts>) -> Self {
         let Kept { sol, body: s } = kept;
         s.clear();
         let item = sol.door.body(body);
         sol.begin(item.scope, item.env, item.own_trait);
         sol.ty.a.own.extend_from_slice(&item.own);
-        sol.door.tokens(&item.toks, &mut s.tape.toks);
+        match text {
+            Some(text) => {
+                std::mem::swap(&mut s.tape.toks, &mut text.toks);
+                std::mem::swap(&mut s.params, &mut text.params);
+                std::mem::swap(&mut s.tape.expansions, &mut text.expansions);
+            }
+            None => {
+                sol.door.tokens(&item.toks, &mut s.tape.toks);
+                for param in &item.params {
+                    sol.door.tokens(&param.pattern, &mut s.params);
+                    s.params.push(END);
+                }
+            }
+        }
         s.tape.index(0);
         s.scopes.push((item.scope, 0));
         let own = s.tape.toks.len() as u32 - 1;
@@ -382,13 +405,14 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         if item.owner == Owner::Fn {
             self.s.f.code.params = item.params.len() as u32;
             self.open_scope();
-            let (mut taken, mut pattern) = (Vec::new(), Vec::new());
+            let mut taken = Vec::new();
+            let params = std::mem::take(&mut self.s.params);
+            let mut patterns = params.split(|tok| tok.kind == Kind::End);
             for param in &item.params {
                 let ty = self.sol.normal(param.ty.erased);
-                pattern.clear();
-                self.sol.door.tokens(&param.pattern, &mut pattern);
+                let pattern = patterns.next().expect("one for each parameter");
                 // `self` in any of its forms, a name, or `mut` and a name.
-                let name = match &pattern[..] {
+                let name = match pattern {
                     [.., name] if name.kind == Kind::SelfValue => Some(*name),
                     [name] | [Tok { kind: Kind::Mut, .. }, name]
                         if name.kind == Kind::Ident && !self.names_item(name.sym) =>
@@ -401,7 +425,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 if let Some(name) = name {
                     self.fact_bind(name, ty)
                 }
-                taken.push((local, ty, name, &param.pattern));
+                taken.push((local, ty, name, pattern));
             }
             for (local, ty, name, pattern) in taken {
                 self.begin_life(local, None);
@@ -413,6 +437,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                     None => self.param_pattern(pattern, local, ty),
                 }
             }
+            self.s.params = params;
         }
         self.flush();
         self.s.f.ret = Some(ret);
@@ -446,10 +471,10 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
 
     /// A pattern of a parameter, whose tokens are not those of the body.
-    fn param_pattern(&mut self, toks: &std::ops::Range<u32>, local: LocalId, ty: Ty) {
+    fn param_pattern(&mut self, toks: &[Tok], local: LocalId, ty: Ty) {
         let size = self.s.tape.len();
         let from = self.s.tape.toks.len() as u32;
-        self.sol.door.tokens(toks, &mut self.s.tape.toks);
+        self.s.tape.toks.extend_from_slice(toks);
         self.s.tape.index(from as usize);
         self.grow_symbols();
         let back = std::mem::replace(&mut self.at, from);
@@ -567,14 +592,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let at = self.place_of(tok);
         self.error_at(problem, at);
     }
-    /// Where a token is in the text; of what a macro wrote itself, where the macro is called.
     pub fn place_of(&self, tok: u32) -> u32 {
-        let tok = self.s.tape.tok(tok);
-        if tok.mark == crate::token::NO_MARK {
-            tok.at
-        } else {
-            self.s.tape.tok(self.src).at
-        }
+        self.s.tape.tok(tok).at
     }
     pub fn error_at(&mut self, problem: impl Into<Problem>, at: u32) {
         let problem = problem.into();
@@ -596,7 +615,9 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             self.s.latest.resize(tok.sym.index() + 1, 0)
         }
         let before = std::mem::replace(&mut self.s.latest[tok.sym.index()], self.s.names.len() as u32 + 1);
-        self.s.names.push(Name { sym: tok.sym, local, before });
+        self.s
+            .names
+            .push(Name { sym: tok.sym, mark: tok.mark, local, at: self.src, before });
     }
     pub fn names_len(&self) -> u32 {
         self.s.names.len() as u32
@@ -609,8 +630,17 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     /// The variable that a name means.
     pub fn local_named(&mut self, tok: Tok) -> Option<LocalId> {
-        let n = self.s.latest.get(tok.sym.index()).copied().unwrap_or(0);
-        (n > 0).then(|| self.s.names[n as usize - 1].local)
+        let latest = self.s.latest.get(tok.sym.index()).copied().unwrap_or(0);
+        let names = std::iter::successors(self.name(latest), |name| self.name(name.before));
+        for (mark, before) in self.s.tape.seen_from(tok.mark) {
+            if let Some(name) = names.clone().find(|name| name.mark == mark && name.at < before) {
+                return Some(name.local);
+            }
+        }
+        None
+    }
+    fn name(&self, number: u32) -> Option<&Name> {
+        Some(&self.s.names[(number as usize).checked_sub(1)?])
     }
     pub fn scope_id(&self) -> ScopeId {
         self.s.scopes.last().expect("the body has one").0

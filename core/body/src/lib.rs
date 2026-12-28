@@ -94,12 +94,22 @@ impl<'w, W: Door> Worker<'w, W> {
     /// Everything that is wrong with a body or missing for it, with its place in the text, also what only follows from
     /// something else.
     pub fn problems(&mut self, body: BodyId) -> Vec<(Problem, u32)> {
-        check::Check::new(&mut self.kept, body, None).problems()
+        check::Check::new(&mut self.kept, body, None, None).problems()
     }
     /// Reads a body. What comes back is lent until the next one. `facts`: where to write what is found of each
     /// expression, for a comparison with rustc.
     pub fn check(&mut self, body: BodyId, facts: Option<&mut Facts>) -> Checked<'_> {
-        let refused = check::Check::new(&mut self.kept, body, facts).run();
+        let refused = check::Check::new(&mut self.kept, body, None, facts).run();
         self.kept.checked(refused)
+    }
+    /// The same for a body whose macros somebody has expanded. The reader takes the tokens of `text`; in their place
+    /// come lists that serve for the next body.
+    pub fn check_text(&mut self, body: BodyId, text: &mut token::Text) -> Checked<'_> {
+        let refused = check::Check::new(&mut self.kept, body, Some(text), None).run();
+        self.kept.checked(refused)
+    }
+    /// `Tok::at` of a token of the body that was read last, as `FnCode::at` counts them.
+    pub fn place(&self, token: u32) -> u32 {
+        self.kept.place(token)
     }
 }

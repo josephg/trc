@@ -108,6 +108,8 @@ pub struct Func {
     pub variadic: bool,
     /// `#[rustc_promotable]`: a call with constants is a constant behind a `&`.
     pub is_promotable: bool,
+    /// `async fn`: a call gives a future, whose type the door can't name yet. `ret` is nothing then.
+    pub is_async: bool,
     /// The feature that a crate must name to use it from outside, also if the attribute stands on its impl or trait.
     pub unstable: Option<Symbol>,
     /// What its use demands, without `T: Sized` and lifetimes; and whose parameters must be `Sized`.

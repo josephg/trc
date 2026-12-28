@@ -478,6 +478,9 @@ impl<W: Door> Check<'_, '_, W> {
         let func = self.sol.func(id);
         let here = self.here();
         self.sol.need_fn(func, args, here, callee);
+        if func.is_async {
+            self.error(crate::problem::Missing::AsyncCall, self.at)
+        }
     }
 
     /// The function that a path names, with its arguments. `None`: it is no function, or an error.

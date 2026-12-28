@@ -12,7 +12,7 @@ use crate::pat::When;
 use crate::pat::{Pat, PatId};
 use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, Tri};
-use crate::token::{Kind, Symbol, Tok};
+use crate::token::{Kind, Tok};
 use crate::told::{Level, Tell, Written};
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
 use derust_traits::term::{Flags, Kind as TermKind, Primitive};
@@ -429,7 +429,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     // Loops.
 
-    fn push_break(&mut self, name: Option<Symbol>, end: LabelId, next: Option<LabelId>, merge: Option<Merge>) {
+    fn push_break(&mut self, name: Option<LoopName>, end: LabelId, next: Option<LabelId>, merge: Option<Merge>) {
         self.s.f.breaks.push(Breakable {
             name,
             end,
@@ -441,7 +441,7 @@ impl<W: Door> Check<'_, '_, W> {
         });
     }
     /// `value`: what is wanted of a `loop`; `None` for `while`.
-    pub fn begin_loop(&mut self, name: Option<Symbol>, value: Option<Want>) {
+    pub fn begin_loop(&mut self, name: Option<LoopName>, value: Option<Want>) {
         let merge = value.map(|want| self.arms(want).0);
         let end = match &merge {
             Some(m) => m.end,
@@ -467,7 +467,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.put(b.end);
         self.unit_val()
     }
-    pub fn begin_for(&mut self, name: Option<Symbol>, pat: PatId, val: Val) {
+    pub fn begin_for(&mut self, name: Option<LoopName>, pat: PatId, val: Val) {
         let lang = self.sol.lang;
         let (of, next_of) = (lang.into_iterator, lang.iterator);
         // The iterator lives as long as the loop.
@@ -522,7 +522,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.diverges = outer;
         self.unit_val()
     }
-    pub fn begin_labeled(&mut self, name: Option<Symbol>, want: Want) {
+    pub fn begin_labeled(&mut self, name: Option<LoopName>, want: Want) {
         let (m, _) = self.arms(want);
         self.push_break(name, m.end, None, Some(m));
     }
@@ -536,9 +536,12 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// The loop or block that `break` leaves, by its place.
-    pub fn break_target(&mut self, name: Option<Symbol>, at: u32) -> Option<usize> {
+    pub fn break_target(&mut self, name: Option<LoopName>, at: u32) -> Option<usize> {
         let found = match name {
-            Some(name) => self.s.f.breaks.iter().rposition(|b| b.name == Some(name)),
+            Some(name) => self.s.tape.seen_from(name.mark).find_map(|(mark, before)| {
+                let is = |label: LoopName| label.sym == name.sym && label.mark == mark && label.at < before;
+                self.s.f.breaks.iter().rposition(|b| b.name.is_some_and(is))
+            }),
             None => self.s.f.breaks.iter().rposition(|b| b.is_loop),
         };
         if found.is_none() {
@@ -594,7 +597,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.goto(end);
         }
     }
-    pub fn continue_(&mut self, name: Option<Symbol>, at: u32) {
+    pub fn continue_(&mut self, name: Option<LoopName>, at: u32) {
         if let Some(n) = self.break_target(name, at) {
             match self.s.f.breaks[n].next {
                 Some(next) => self.goto(next),
@@ -1106,6 +1109,15 @@ impl<W: Door> Check<'_, '_, W> {
         // BACK: whether it is `Copy` is asked at the end.
         if count > 1 && !item && self.sol.is_copy(val.ty) != Tri::Yes {
             self.s.repeats.push((val.ty, self.s.tape.tok(val.first).at))
+        }
+        if count == 0 && !item && self.sol.drops(val.ty) != Tri::No {
+            // It is made all the same, and dropped at once.
+            self.open_scope();
+            self.place(Val { is: Is::Op(op), ..val }, None);
+            self.close_scope();
+            let none = crate::write::ListAt(self.s.out.lists.len() as u32);
+            let inst = self.emit_make(ty, 0, none, 0);
+            return self.value(ty, inst);
         }
         let inst = self.emit_repeat(ty, op, count as u32);
         self.value(ty, inst)

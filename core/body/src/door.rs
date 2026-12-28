@@ -70,6 +70,11 @@ pub trait Door: Items {
     /// The crates that it sees.
     fn sees(&self) -> &Crates;
     fn edition(&self) -> u32;
+    /// That of the crate in which a token is written: a macro may be of another one. `at`: its `Tok::at`.
+    fn edition_at(&self, at: u32) -> u32 {
+        let _ = at;
+        self.edition()
+    }
     /// Whether the crate has `#![feature(..)]` for it, or may use it for another reason: `rustc_private` with
     /// `-Zforce-unstable-if-unmarked`, and one that belongs to a feature it has (`implied_by`).
     fn has_feature(&self, name: Symbol) -> bool;
@@ -415,6 +420,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn krate(&self) -> CrateId {
         self.door.krate()
+    }
+    pub fn edition_at(&self, at: u32) -> u32 {
+        self.door.edition_at(at)
     }
     pub fn edition(&self) -> u32 {
         self.door.edition()

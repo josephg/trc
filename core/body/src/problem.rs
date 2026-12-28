@@ -12,6 +12,8 @@ pub enum Missing {
     ConstBlock,
     /// `async { .. }`, `async || ..`
     AsyncBlock,
+    /// The use of an `async fn`.
+    AsyncCall,
     /// `.await`
     Await,
     /// `try { .. }`
