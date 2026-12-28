@@ -649,7 +649,7 @@ impl<'g> Fx<'g> {
         while q < end {
             if g.tok(q) == k::HASH {
                 let (r, f) = crate::collect::stmt_attrs(g, q);
-                if f & crate::collect::OFF != 0 {
+                if f.cut_out() {
                     q = g.skip_stmt(r, end);
                     continue;
                 }
@@ -749,11 +749,7 @@ impl<'g> Fx<'g> {
         while p < end {
             if self.g.tok(p) == k::HASH {
                 let (q, r) = crate::collect::stmt_attrs(self.g, p);
-                p = if r & crate::collect::OFF != 0 {
-                    self.g.skip_stmt(q, end)
-                } else {
-                    q
-                };
+                p = if r.cut_out() { self.g.skip_stmt(q, end) } else { q };
                 continue;
             }
             self.p = p;

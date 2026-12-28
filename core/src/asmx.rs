@@ -886,7 +886,7 @@ impl Fx<'_> {
         self.behind_attrs();
         let (q, r) = crate::collect::attrs(self.g, self.p);
         self.p = q;
-        if r & crate::collect::OFF == 0 {
+        if !r.cut_out() {
             return false;
         }
         self.p = self.comma(q, end);

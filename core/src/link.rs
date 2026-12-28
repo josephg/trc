@@ -992,9 +992,13 @@ pub fn order<C: Gen>(
         }
         w.follow_objects();
     }
-    // What assembly defines: only the slots point to it, see `connect_asm_statics`.
-    for object in g.asm_statics.lock().unwrap().values() {
-        w.reach(*object as usize);
+    // What assembly defines: only the slots point to it, see `connect_statics`. In a project the table is for all
+    // crates, also those that this program does not stand on, and has what has been read by now; there the walk comes
+    // to the slots.
+    if g.win.no == 0 {
+        for object in g.asm_statics.lock().unwrap().values() {
+            w.reach(*object as usize);
+        }
     }
     let wasm = g.target.arch == crate::target::Arch::Wasm32;
     if wasm {
@@ -1300,7 +1304,7 @@ impl Walk<'_> {
             }
             // Else it may be a static of a C library.
             let declared =
-                |c: &ConstId| g.consts[*c].import.is_some() && g.consts[*c].val.peek() != crate::attr::AT_BOUND;
+                |c: &ConstId| g.consts[*c].import.is_some() && g.consts[*c].val.peek() != crate::linknames::AT_BOUND;
             if let Some(c) = g.ob(o).own.filter(|c| declared(c) && g.ob(o).relocs.is_empty()) {
                 g.cells_here().lock().unwrap().push((o as u32, c));
             }
@@ -1355,7 +1359,7 @@ impl Section {
 
 /// Of a program: as `linkme` uses it, statics of several crates are one slice.
 pub fn sections(g: &G) -> Vec<Section> {
-    use crate::attr::{bound, section_name, BOUND, FIRST, SECTION};
+    use crate::linknames::{bound, section_name, BOUND, FIRST, SECTION};
     let firsts = g.firsts.lock().unwrap();
     let mut sections: Vec<Section> = vec![];
     for &(c, _) in firsts.iter().filter(|x| x.1 == BOUND) {

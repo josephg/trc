@@ -50,7 +50,7 @@ pub fn remark(g: &G, unmet: &Unmet) -> Option<Remark> {
         return None;
     }
     let ids: Vec<TImplId> = g
-        .all(&g.timpls)
+        .all_impls()
         .filter(|i| g.timpls[*i].tr == unmet.tr && !g.timpls[*i].neg)
         .collect();
     if ids.is_empty() {

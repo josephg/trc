@@ -21,7 +21,10 @@ pub fn check(g: &G, fx: &mut Fx, lib: bool) -> bool {
             // Only native programs get the arguments that way.
             start(g, None, g.pw == 8);
         }
-    } else if !lib && g.start.peek().is_none() && g.firsts.lock().unwrap().iter().any(|x| x.1 >= attr::FIRST) {
+    } else if !lib
+        && g.start.peek().is_none()
+        && g.firsts.lock().unwrap().iter().any(|x| x.1 >= crate::linknames::FIRST)
+    {
         fail(0, "unsupported: code that runs before `main`, in a program without that of Rust");
     } else if !lib && g.main.peek().is_some() && !g.feat(mac::NOMAIN) {
         return main_fn(g);

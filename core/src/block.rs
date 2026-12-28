@@ -471,10 +471,10 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn attr_stmt(&mut self, end: u32) -> u32 {
-        let (g, off) = (self.g, |r: u32| r & crate::collect::OFF != 0);
+        let (g, off) = (self.g, |r: &crate::attributes::Attributes| r.cut_out());
         if g.tok(self.p + 1) == k::BANG && g.tok(self.p - 1).kind() == k::LC {
             let (q, r) = crate::collect::inner(g, self.p);
-            if off(r) {
+            if off(&r) {
                 fail(self.p, "unsupported: `#![cfg]` here");
             }
             self.p = q;
@@ -497,11 +497,11 @@ impl<'g> Fx<'g> {
         if q >= end || g.tok(q) == k::SEMI {
             fail(q - 1, "expected statement after outer attribute");
         }
-        if off(r) {
+        if off(&r) {
             self.p = g.cut_stmt(q, end);
             return end;
         }
-        if r & crate::collect::PROC != 0 {
+        if r.foreign() {
             self.derived_macs(self.p, q);
         }
         self.p = q;
@@ -524,7 +524,7 @@ impl<'g> Fx<'g> {
                 return false;
             }
             let (q, r) = crate::collect::stmt_attrs(g, z);
-            if r & crate::collect::OFF == 0 {
+            if !r.cut_out() {
                 return false;
             }
             z = g.skip_stmt(q, end);

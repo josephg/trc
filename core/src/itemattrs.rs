@@ -1,13 +1,6 @@
-//! Skips the attributes in front of an item, and notes in one word what they say of it; what a `cfg` cuts out. The ones
-//! that are rare are in attr.rs and attrform.rs.
-use crate::{
-    attr,
-    attr::{HINT, NEVER, OFF, PROC},
-    glob::*,
-    lex::*,
-    load::X0,
-    mac::*,
-};
+//! Reads the attributes in front of an item, and lists what they say of it (attributes.rs); what a `cfg` cuts out. The
+//! ones that are rare are in attr.rs and attrform.rs.
+use crate::{attr, attributes::*, glob::*, lex::*, load::X0, mac::*};
 
 /// The file that `q` is in, as far as it is read: other files are not known yet.
 fn around(g: &G, q: u32) -> (u32, u32) {
@@ -105,46 +98,45 @@ pub fn derive_bit(g: &G, sym: u32) -> Option<u32> {
     }
 }
 pub const NODERIVE: &str = "`derive` may only be applied to `struct`s, `enum`s and `union`s";
-/// Skips attributes at `p`; returns the position after them, the traits derived, as in `Adt::derive`, and `USED`,
-/// `EXPORTED` or `OFF`.
-pub fn attrs(g: &G, p: u32) -> (u32, u32) {
-    let (q, r) = item_attrs(g, p);
-    if r & PROC != 0 {
-        unknown(g, p, 0);
+/// Skips the attributes at `p`; returns the position after them, and what they say.
+pub fn attrs(g: &G, p: u32) -> (u32, Attributes) {
+    let r = item_attrs(g, p);
+    if r.1.foreign() {
+        unknown(g, p, false);
     }
-    (q, r & !(HINT | NEVER))
+    r
 }
-/// The same before an item, where there may be `PROC`.
-pub fn item_attrs(g: &G, p: u32) -> (u32, u32) {
+/// The same before an item, which another crate's macros may explain.
+pub fn item_attrs(g: &G, p: u32) -> (u32, Attributes) {
     if g.tok(p + 1) == k::BANG {
         misplaced(p);
     }
-    attrs1(g, p, 1, 0)
+    attrs1(g, p, 1, Attributes::default())
 }
 /// The same before a statement.
-pub fn stmt_attrs(g: &G, p: u32) -> (u32, u32) {
+pub fn stmt_attrs(g: &G, p: u32) -> (u32, Attributes) {
     let r = item_attrs(g, p);
-    if r.1 & PROC != 0 && !g.item_at(r.0) {
-        unknown(g, p, 0);
+    if r.1.foreign() && !g.item_at(r.0) {
+        unknown(g, p, false);
     }
     r
 }
 /// The same before a variant, where there may be `#[default]`.
-pub fn variant_attrs(g: &G, p: u32) -> (u32, u32) {
+pub fn variant_attrs(g: &G, p: u32) -> (u32, Attributes) {
     if g.tok(p + 1) == k::BANG {
         misplaced(p);
     }
-    let r = attrs1(g, p, 1, attr::HELPER);
-    if r.1 & PROC != 0 {
-        unknown(g, p, attr::HELPER);
+    let r = attrs1(g, p, 1, Attributes::of_variant());
+    if r.1.foreign() {
+        unknown(g, p, true);
     }
     r
 }
 /// The same for those like `#![..]`, where a file or a block starts.
-pub fn inner(g: &G, p: u32) -> (u32, u32) {
-    let r = attrs1(g, p, 2, 0);
-    if r.1 & PROC != 0 {
-        unknown(g, p, 0);
+pub fn inner(g: &G, p: u32) -> (u32, Attributes) {
+    let r = attrs1(g, p, 2, Attributes::default());
+    if r.1.foreign() {
+        unknown(g, p, false);
     }
     r
 }
@@ -273,25 +265,29 @@ pub fn cut_out(g: &G, first: u32, end: u32) -> Option<u32> {
 fn misplaced(p: u32) -> ! {
     fail(p, "an inner attribute is not permitted in this context")
 }
-/// Fails at the one of the attributes at `p` that nobody knows, if there is one (`place`: `HELPER` before a variant): a
+/// Fails at the one of the attributes at `p` that nobody knows, if there is one (`of_variant`: before a variant): a
 /// macro and a helper may have the same name, and no macro is called here.
 #[cold]
-pub fn unknown(g: &G, mut p: u32, place: u32) {
-    fn one(g: &G, a: u32, e: u32, place: u32) {
+pub fn unknown(g: &G, mut p: u32, of_variant: bool) {
+    fn one(g: &G, a: u32, e: u32, of_variant: bool) {
         if g.tok(a) == tok(k::IDENT, s::CFG_ATTR) {
-            return each_cfg_attr(g, a, |a, e| one(g, a, e, place));
+            return each_cfg_attr(g, a, |a, e| one(g, a, e, of_variant));
         }
-        let mut r = place;
+        let mut r = if of_variant {
+            Attributes::of_variant()
+        } else {
+            Attributes::default()
+        };
         attr(g, a, e, &mut r);
         let n = g.name(g.tok(a).payload());
-        if r & PROC != 0 && (g.tok(a + 1) == k::PATH || !g.mac.helpers.iter().any(|h| h == n)) {
+        if r.foreign() && (g.tok(a + 1) == k::PATH || !g.mac.helpers.iter().any(|h| h == n)) {
             fail(a, format!("cannot find attribute `{n}` in this scope"));
         }
     }
     while g.tok(p) == k::HASH {
         let a = p + 1 + (g.tok(p + 1) == k::BANG) as u32;
         let e = a + g.tok(a).payload();
-        one(g, a + 1, e, place);
+        one(g, a + 1, e, of_variant);
         p = e + 1;
     }
 }
@@ -310,7 +306,7 @@ pub fn twin(g: &G, a: u32) -> bool {
     }
 }
 /// `n`: 2 with `!`, or 1.
-fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
+fn attrs1(g: &G, mut p: u32, n: u32, mut r: Attributes) -> (u32, Attributes) {
     let first = p;
     while g.tok(p) == k::HASH && (g.tok(p + 1) == k::BANG) as u32 == n - 1 {
         p += n;
@@ -318,10 +314,10 @@ fn attrs1(g: &G, mut p: u32, n: u32, mut r: u32) -> (u32, u32) {
             fail(p, "expected `[`");
         }
         let end = p + g.tok(p).payload();
-        let old = r;
+        let was_foreign = r.foreign();
         attr(g, p + 1, end, &mut r);
         if n == 2 {
-            unstable_inner(g, first, p + 1, (r & !old) & PROC != 0);
+            unstable_inner(g, first, p + 1, !was_foreign && r.foreign());
         }
         p = end + 1;
     }
@@ -364,9 +360,9 @@ fn unstable_inner(g: &G, first: u32, a: u32, proc: bool) {
     );
 }
 /// The attribute at `p`, which ends before `end`.
-pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
+pub fn attr(g: &G, p: u32, end: u32, r: &mut Attributes) {
     if g.tok(p).kind() != k::IDENT {
-        if *r & OFF == 0 {
+        if !r.cut_out() {
             attr::other(g, p, end, r);
         }
         return;
@@ -374,12 +370,12 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut u32) {
     attr_as(g, p, end, r, g.tok(p).payload())
 }
 /// The same for one that stands for `sym`.
-pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
+pub fn attr_as(g: &G, p: u32, end: u32, r: &mut Attributes, sym: u32) {
     if sym == s::DERIVE_CONST {
         g.needs(p + 1, DERIVEC);
     }
     match sym {
-        s::REPR | s::INLINE if *r & attr::HELPER != 0 && !crate::inside() => {
+        s::REPR | s::INLINE if r.of_variant && !crate::inside() => {
             crate::attrform::check(g, p, end, g.name(g.tok(p).payload()), true)
         }
         s::REPR if g.tok(p - 2) == k::BANG && !crate::inside() => {
@@ -390,23 +386,23 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
                 fail(p, "the `repr` attribute cannot be used on required trait methods");
             }
             attr::placed(g, p, end, attr::NO_MACRO);
-            *r |= attr::REPR;
+            r.add(Attribute::Repr(AttrText { at: p, end }));
         }
         s::INLINE => {
-            let bit = if p + 1 == end {
-                Some(HINT)
+            let inline = if p + 1 == end {
+                Some(Inline::Hint)
             } else {
                 inline_word(g, p, end)
             };
-            let Some(bit) = bit else {
+            let Some(inline) = inline else {
                 return attr::malformed(g, p, end);
             };
             attr::placed(g, p, end, attr::FNS);
-            *r |= bit;
+            r.add(Attribute::Inline(inline));
         }
         s::ALLOW | s::WARN | s::DENY | s::EXPECT => attr::lints(g, p, end),
         s::DOC => {
-            if *r & OFF == 0
+            if !r.cut_out()
                 && !crate::inside()
                 && !(g.tok(p + 1) == k::EQ && g.tok(p + 2).kind() == k::STR && p + 3 == end)
             {
@@ -414,52 +410,52 @@ pub fn attr_as(g: &G, p: u32, end: u32, r: &mut u32, sym: u32) {
             }
         }
         s::COLD if p + 1 == end => {
-            if *r & attr::HELPER == 0 {
-                *r |= NEVER;
+            if !r.of_variant {
+                r.add(Attribute::Inline(Inline::Never));
             }
         }
         s::MUST_USE if p + 1 == end => {}
         s::LANG if g.tok(p + 1) == k::EQ && g.tok(p + 2).kind() == k::STR => lang(g, p, end, r),
         s::FR_PATH => {
-            if *r & OFF == 0 {
-                path_lit(g, p, end);
+            if !r.cut_out() {
+                r.add(Attribute::Path(path_lit(g, p, end)));
             }
         }
         s::MACRO_USE if g.tok(p + 1) != k::PATH => {
             if p + 1 != end {
                 attr::macro_use(g, p, end);
             }
-            *r |= USED;
+            r.add(Attribute::MacroUse(AttrText { at: p, end }));
         }
         s::MACRO_EXPORT => macro_export(g, p, end, r),
         s::DERIVE | s::DERIVE_CONST if g.tok(p + 1).kind() != k::LP || p + 1 == end => attr::malformed(g, p, end),
         s::DERIVE if g.tok(p - 2) == k::BANG => fail(p, "`derive` attribute cannot be used at crate level"),
         s::DERIVE | s::DERIVE_CONST => derive(g, p, end, r),
         // What is behind a `cfg` that does not hold is not looked at.
-        s::CFG | s::CFG_ATTR if *r & OFF != 0 => {}
+        s::CFG | s::CFG_ATTR if r.cut_out() => {}
         s::CFG | s::CFG_ATTR => conditional(g, p, r),
         // What is cut out may have any.
         _ => {
-            if *r & OFF == 0 {
+            if !r.cut_out() {
                 attr::other(g, p, end, r)
             }
         }
     }
 }
 /// What `inline(always)` or `inline(never)` at `p` means.
-fn inline_word(g: &G, p: u32, end: u32) -> Option<u32> {
+fn inline_word(g: &G, p: u32, end: u32) -> Option<Inline> {
     let one = p + 4 == end || p + 5 == end && g.tok(p + 3) == k::COMMA;
     if g.tok(p + 1).kind() != k::LP || !one {
         return None;
     }
     match g.name(g.tok(p + 2).payload()) {
-        "always" => Some(HINT | crate::attr::EAGER),
-        "never" => Some(NEVER),
+        "always" => Some(Inline::Always),
+        "never" => Some(Inline::Never),
         _ => None,
     }
 }
-/// `lang = ".."` at `p`: its number goes into the upper half of `r`.
-fn lang(g: &G, p: u32, end: u32, r: &mut u32) {
+/// `lang = ".."` at `p`.
+fn lang(g: &G, p: u32, end: u32, r: &mut Attributes) {
     g.needs(p, LANGI);
     if !crate::inside() && g.own(p) {
         crate::attrform::check(g, p, end, "lang", false);
@@ -472,24 +468,21 @@ fn lang(g: &G, p: u32, end: u32, r: &mut u32) {
     if crate::inside() && l == b"eq" {
         return;
     }
-    if let Some(i) = LANGS.iter().position(|x| x.as_bytes() == l) {
-        *r |= (i as u32 + 1) << 16;
+    if let Some(lang) = La::named(&l) {
+        r.add(Attribute::Lang(lang));
     }
 }
 /// `macro_export` or `macro_export(local_inner_macros)` at `p`. With other arguments it is only warned about.
-fn macro_export(g: &G, p: u32, end: u32, r: &mut u32) {
-    *r |= EXPORTED;
+fn macro_export(g: &G, p: u32, end: u32, r: &mut Attributes) {
     if p + 1 == end {
-        return;
+        return r.add(Attribute::MacroExport { local_inner: false });
     }
     let group = g.tok(p + 1).kind() == k::LP;
     if !group {
         attr::malformed(g, p, end);
     }
     let inner = group && g.name(g.tok(p + 2).payload()) == "local_inner_macros";
-    if inner {
-        *r |= LOCAL_INNER;
-    }
+    r.add(Attribute::MacroExport { local_inner: inner });
     if !inner || p + 4 != end {
         g.lint.note(
             g,
@@ -500,7 +493,7 @@ fn macro_export(g: &G, p: u32, end: u32, r: &mut u32) {
     }
 }
 /// `cfg(..)` or `cfg_attr(.., ..)` at `p`.
-fn conditional(g: &G, p: u32, r: &mut u32) {
+fn conditional(g: &G, p: u32, r: &mut Attributes) {
     if g.tok(p + 1).kind() != k::LP {
         fail(p + 1, "expected `(`");
     }
@@ -511,7 +504,7 @@ fn conditional(g: &G, p: u32, r: &mut u32) {
             fail(q, "malformed `cfg`: it takes one predicate, such as `any(a, b)` or `all(a, b)`");
         }
         if !on {
-            *r |= OFF;
+            r.add(Attribute::CutOut);
         }
         return;
     }
@@ -540,13 +533,14 @@ const BY_PATH: [(&str, &str); 10] = [
     ("default", "Default"),
     ("fmt", "Debug"),
 ];
-/// `derive(..)` at `p`: sets the bits of the traits, and `PROC` if one is not of the library.
-fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
+/// `derive(..)` at `p`: notes the traits of the library, and whether there are others.
+fn derive(g: &G, p: u32, end: u32, r: &mut Attributes) {
     attr::placed(g, p, end, attr::ADTS);
+    let (before, mut here) = (r.derives(), Derives::default());
     let mut q = p + 1;
     while q + 2 < end {
         q += 1;
-        if *r & OFF != 0 {
+        if r.cut_out() {
             continue;
         }
         if g.tok(q) == k::COMMA {
@@ -559,7 +553,7 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
             fail(q, format!("expected one of `(`, `,`, `::`, or `=`, found `{}`", g.name(g.tok(q).payload())));
         }
         if g.mac.procs.peek() && matches!(g.tok(q).kind(), k::IDENT | k::MACID) && g.tok(q + 1) == k::BANG {
-            *r |= PROC;
+            r.add(Attribute::Foreign);
             q += 1;
             continue;
         }
@@ -574,7 +568,7 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
                     (q, lib) = (e, true)
                 }
                 _ if g.mac.procs.peek() => {
-                    *r |= PROC;
+                    r.add(Attribute::Foreign);
                     while g.tok(q + 1).kind() != k::COMMA && q + 2 < end {
                         q += 1;
                     }
@@ -598,17 +592,17 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
                 continue;
             }
             None if g.mac.procs.peek() && t.kind() == k::IDENT => {
-                *r |= PROC;
+                r.add(Attribute::Foreign);
                 continue;
             }
             _ => renamed_derive(g, q).unwrap_or_else(|| no_derive(g, q)),
         };
         // It may be a foreign one with the same name.
         if !lib && g.mac.shadow.peek() >> bit & 1 != 0 {
-            *r |= PROC;
+            r.add(Attribute::Foreign);
             continue;
         }
-        if *r >> bit & 1 != 0 {
+        if before.has(bit) || here.has(bit) {
             let text = format!("conflicting implementations of trait `{}`", g.name(t.payload()));
             let error = CompileError::new(q, text).marking(crate::marks::Extent::Token);
             // In this list or in one before it.
@@ -620,7 +614,10 @@ fn derive(g: &G, p: u32, end: u32, r: &mut u32) {
                 None => error.raise(),
             }
         }
-        *r |= 1 << bit;
+        here.add(bit);
+    }
+    if !here.is_empty() {
+        r.add(Attribute::Derive(here));
     }
 }
 /// `f(start, end)` for the attributes in the `cfg_attr` at `p`, if they hold.
@@ -649,33 +646,4 @@ fn path_lit(g: &G, p: u32, end: u32) -> u32 {
         fail(p, "malformed `path` attribute input");
     }
     g.tok(q).payload()
-}
-/// The first `path` among the attributes at `p..end`, also in a `cfg_attr`: symbol, or `NONE`.
-#[cold]
-pub fn path_attr(g: &G, mut p: u32, end: u32) -> u32 {
-    fn one(g: &G, p: u32, end: u32) -> u32 {
-        match g.tok(p).payload() {
-            s::FR_PATH => path_lit(g, p, end),
-            s::CFG_ATTR => {
-                let mut r = NONE;
-                each_cfg_attr(g, p, |a, e| {
-                    if r == NONE {
-                        r = one(g, a, e)
-                    }
-                });
-                r
-            }
-            _ => NONE,
-        }
-    }
-    while p < end && g.tok(p) == k::HASH {
-        p += (g.tok(p + 1) == k::BANG) as u32;
-        let e = p + 1 + g.tok(p + 1).payload();
-        let r = one(g, p + 2, e);
-        if r != NONE {
-            return r;
-        }
-        p = e + 1;
-    }
-    NONE
 }

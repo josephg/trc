@@ -105,7 +105,7 @@ impl G {
                 self.needs(p, crate::mac::UNBOXED);
                 return (p + 1, false);
             }
-            // Of fns with a `link_name` that begins with `llvm.`, see `attr::llvm`.
+            // Of fns with a `link_name` that begins with `llvm.`, see `crate::linknames::llvm`.
             b"llvm-intrinsic" if !un => self.needs(p, crate::mac::LLVMI),
             b"unadjusted" if !un => self.needs(p, crate::mac::UNADJ),
             _ => self.no_abi(p),
