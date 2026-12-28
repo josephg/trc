@@ -11,6 +11,10 @@ pub struct Pair {
     b: Option<R>,
 }
 pub struct Unit;
+pub enum Num {
+    Some(i32),
+    None,
+}
 pub enum Kind {
     One = 1,
     Two = 2,
@@ -32,6 +36,18 @@ fn one() -> i32 {
 
 pub mod yes {
     use super::*;
+    pub fn field_of_variant() -> &'static i32 {
+        match Num::Some(1) {
+            Num::Some(ref n) => n,
+            Num::None => &0,
+        }
+    }
+    pub fn field_of_other_variant() -> &'static i32 {
+        match Num::None {
+            Num::Some(ref n) => n,
+            Num::None => &0,
+        }
+    }
     pub fn number() -> &'static i32 {
         &1
     }

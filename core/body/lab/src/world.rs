@@ -51,6 +51,7 @@ pub struct World {
     /// By item and parameter: what it is if it is left out.
     pub defaults: FxHashMap<(ItemNumber, u32), Scheme>,
     pub edition: u32,
+    pub features: FxHashSet<Symbol>,
 }
 impl World {
     pub fn global(&self) -> &Global {
@@ -187,5 +188,8 @@ impl Door for World {
     }
     fn edition(&self) -> u32 {
         self.edition
+    }
+    fn has_feature(&self, name: Symbol) -> bool {
+        self.features.contains(&name)
     }
 }

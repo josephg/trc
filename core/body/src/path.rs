@@ -3,7 +3,7 @@
 use crate::check::*;
 use crate::code::Const;
 use crate::code::*;
-use crate::coerce::Source;
+use crate::coerce::{Round, Source};
 use crate::door::{Defaults, Door};
 use crate::emit::*;
 use crate::items::*;
@@ -319,28 +319,50 @@ impl<W: Door> Check<'_, '_, W> {
         if self.sol.ty.kind(ty) == TyKind::Error {
             return None;
         }
+        let mut round = Round::START;
+        let mut found = self.member_of(ty, name, &mut round);
+        if matches!(found, Err(Wrong::NoSuchMember)) && round.next() {
+            found = self.member_of(ty, name, &mut round)
+        }
+        match found {
+            Ok(found) => {
+                let place = self.place_of(at);
+                self.sol.takes_item(found.0, place);
+                Some(found)
+            }
+            Err(wrong) => {
+                self.error(wrong, at);
+                None
+            }
+        }
+    }
+    fn member_of(&mut self, ty: Ty, name: Tok, round: &mut Round) -> Result<(Member, Source, Option<Ty>), Wrong> {
         // `<_>::default()`: only a trait in scope can have it.
         if self.sol.ty.is_open(ty) {
-            return self.member_of_scope(ty, name, at);
+            return self.member_of_scope(ty, name, round);
         }
-        if let Some(found) = self.inherent_member(ty, name) {
-            return Some((found, Source::Impl, Some(ty)));
+        if let Some(found) = self.inherent_member(ty, name, round) {
+            return Ok((found, Source::Impl, Some(ty)));
         }
         for (of, goal) in self.sol.bounds_on(ty) {
-            if let Some(found) = item_named(self.sol.door.trait_(of), name.sym) {
+            if let Some(found) = item_named(self.sol.door.trait_(of), name.sym)
+                && !self.sol.passes_over(found, round)
+            {
                 let args = self.sol.ty.kids(goal);
-                return Some((found, Source::Known(args), None));
+                return Ok((found, Source::Known(args), None));
             }
         }
         if matches!(self.sol.ty.kind(ty), TyKind::Dyn(..)) {
             for (id, args) in self.sol.dyn_members(ty, name.sym) {
-                return Some((Member::Fn(id), Source::Known(args), None));
+                if !self.sol.passes_over(Member::Fn(id), round) {
+                    return Ok((Member::Fn(id), Source::Known(args), None));
+                }
             }
         }
-        self.member_of_scope(ty, name, at)
+        self.member_of_scope(ty, name, round)
     }
     /// An item of an impl without a trait that fits the type.
-    fn inherent_member(&mut self, ty: Ty, name: Tok) -> Option<Member> {
+    fn inherent_member(&mut self, ty: Ty, name: Tok, round: &mut Round) -> Option<Member> {
         if let Some(head) = Head::of(&self.sol.ty.a.terms, ty) {
             for &found in self.sol.door.inherent(head, name.sym) {
                 let container = match found {
@@ -361,7 +383,7 @@ impl<W: Door> Check<'_, '_, W> {
                         sol.eval(first) != Tri::No
                     }
                 });
-                if fits {
+                if fits && !self.sol.passes_over(found, round) {
                     return Some(found);
                 }
             }
@@ -369,7 +391,7 @@ impl<W: Door> Check<'_, '_, W> {
         None
     }
     /// An item of a trait in scope that the type has.
-    fn member_of_scope(&mut self, ty: Ty, name: Tok, at: u32) -> Option<(Member, Source, Option<Ty>)> {
+    fn member_of_scope(&mut self, ty: Ty, name: Tok, round: &mut Round) -> Result<(Member, Source, Option<Ty>), Wrong> {
         let scope = self.scope_id();
         let mut found = None;
         for &of in self.sol.door.traits_with(scope, name.sym) {
@@ -380,19 +402,15 @@ impl<W: Door> Check<'_, '_, W> {
                 args.push(self.sol.ty.var_for(item.generics.kinds[args.len()]))
             }
             let args = self.sol.ty.make_list(&args);
-            if self.sol.holds(of, args) == Tri::No {
+            if self.sol.holds(of, args) == Tri::No || self.sol.passes_over(is, round) {
                 continue;
             }
             if found.is_some() {
-                self.error(Wrong::Ambiguous, at);
-                return None;
+                return Err(Wrong::Ambiguous);
             }
             found = Some((is, Source::Known(args), None));
         }
-        if found.is_none() {
-            self.error(Wrong::NoSuchMember, at)
-        }
-        found
+        found.ok_or(Wrong::NoSuchMember)
     }
     /// The constant that `Type::NAME` is, with the arguments of its impl or trait.
     pub fn member_const(&mut self, self_ty: Ty, of: Option<(TraitId, Tys)>, name: Tok) -> Option<(ConstId, Tys)> {

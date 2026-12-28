@@ -76,6 +76,10 @@ fn what_lives_for_ever_is_a_constant() {
         let code = lines.next().expect("the code of it");
         let borrows = code.contains("op: Borrow");
         let (kind, right) = match name.split_once("::") {
+            // The whole enum is a constant, and its field is looked for where the `match` has found it.
+            Some(("yes", name)) if name.starts_with("field_of_") => {
+                (0, code.contains(", Ref(") && code.contains("Deref, Field"))
+            }
             Some(("yes", _)) => (0, code.contains(", Ref(") && !borrows),
             Some(("no", _)) => (1, borrows),
             Some(("by_value", _)) => (2, code == "refused"),
@@ -84,7 +88,7 @@ fn what_lives_for_ever_is_a_constant() {
         assert!(right, "{name}: {code}");
         counts[kind] += 1;
     }
-    assert_eq!(counts, [32, 13, 2], "functions of `yes`, `no` and `by_value`");
+    assert_eq!(counts, [34, 13, 2], "functions of `yes`, `no` and `by_value`");
 }
 
 /// `order.txt` is what rustc's programs do, so it says what is right. The instructions that `judge.py` accepts only

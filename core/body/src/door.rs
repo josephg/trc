@@ -5,7 +5,7 @@ use crate::problem::Missing;
 use crate::token::{Literal, Symbol, Symbols, Tok};
 use crate::types::{AssocId, Ty};
 use derust_traits::env::{Env, Envs};
-use derust_traits::ids::Crates;
+use derust_traits::ids::{Crates, Item};
 use derust_traits::items::{FnItem, Items, Scheme};
 use derust_traits::term::Global;
 use rustc_hash::FxHashSet;
@@ -51,6 +51,9 @@ pub trait Door: Items {
     /// The crates that it sees.
     fn sees(&self) -> &Crates;
     fn edition(&self) -> u32;
+    /// Whether the crate has `#![feature(..)]` for it, or may use it for another reason: `rustc_private` with
+    /// `-Zforce-unstable-if-unmarked`, and one that belongs to a feature it has (`implied_by`).
+    fn has_feature(&self, name: Symbol) -> bool;
 }
 
 /// An item whose parameters may have defaults.
@@ -70,6 +73,7 @@ pub enum Question {
     TraitsWith(ScopeId, Symbol),
     Inherent(Head, Symbol),
     OddMethod(Symbol),
+    Feature(Symbol),
     Fn(FnId),
     Adt(AdtId),
     Trait(TraitId),
@@ -212,6 +216,7 @@ impl<'w, W: Door> Noted<'w, W> {
             | Question::Within(..)
             | Question::TraitsWith(..)
             | Question::Qualities(_)
+            | Question::Feature(_)
             | Question::Impls(..)
             | Question::IsCopy(_)
             | Question::Drops(_) => self.others.insert(question),
@@ -254,6 +259,16 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn has_odd_method(&mut self, name: Symbol) -> bool {
         self.note(Question::OddMethod(name));
         self.door.has_odd_method(name)
+    }
+    /// The feature that the crate would have to name for this item and has not. Its own items need none.
+    pub fn feature_lacking(&mut self, item: Member) -> Option<Symbol> {
+        let (unstable, item) = match item {
+            Member::Fn(id) => (self.func(id).unstable, Item::Function(id)),
+            Member::Const(id) => (self.const_(id).unstable, Item::Const(id)),
+        };
+        let feature = unstable.filter(|_| self.door.crate_of(item) != self.door.krate())?;
+        self.note(Question::Feature(feature));
+        (!self.door.has_feature(feature)).then_some(feature)
     }
     pub fn func(&mut self, id: FnId) -> &'w Func {
         self.note(Question::Fn(id));

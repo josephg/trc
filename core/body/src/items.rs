@@ -84,6 +84,8 @@ pub struct Func {
     pub variadic: bool,
     /// `#[rustc_promotable]`: a call with constants is a constant behind a `&`.
     pub is_promotable: bool,
+    /// The feature that a crate must name to use it from outside, also if the attribute stands on its impl or trait.
+    pub unstable: Option<Symbol>,
     /// What its use demands, without `T: Sized` and lifetimes; and whose parameters must be `Sized`.
     pub needs: Vec<Scheme>,
     pub sized: Vec<u32>,
@@ -141,6 +143,8 @@ pub struct Const {
     pub generics: Generics,
     pub is_static: bool,
     pub container: Container,
+    /// As with a function.
+    pub unstable: Option<Symbol>,
 }
 /// What the value of a constant has in it. rustc: `mir_const_qualif`, by the constant's own body.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

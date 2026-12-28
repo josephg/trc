@@ -661,8 +661,20 @@ impl<'w, W: Door> Check<'w, '_, W> {
             {
                 Is::Op(self.constant(ty, Const::Ref(at)))
             }
-            Is::Place(pl) if !mutable && let Some(at) = self.constant_field(pl, val.first) => {
-                Is::Op(self.constant(ty, Const::Ref(at)))
+            Is::Place(pl) if !mutable && let Some((at, left)) = self.constant_field(pl, val.first) => {
+                if left == 0 {
+                    Is::Op(self.constant(ty, Const::Ref(at)))
+                } else {
+                    let whole = self.s.out.consts[at.index()].0;
+                    let to_whole = self.sol.ty.make_ref(false, whole);
+                    let op = self.constant(to_whole, Const::Ref(at));
+                    let mut within = self.place(Val { ty: whole, is: Is::Behind(op), ..val }, hold);
+                    for i in pl.from + pl.len - left..pl.from + pl.len {
+                        within = self.project(within, self.s.out.projs[i as usize])
+                    }
+                    let place = self.place_id(within);
+                    Is::Op(Operand::result(self.emit_borrow(kind, ty, place)))
+                }
             }
             _ => {
                 let pl = self.place(val, hold);

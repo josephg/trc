@@ -25,6 +25,12 @@ fn names(tcx: TyCtxt<'_>, d: DefId) -> String {
 fn open(tcx: TyCtxt<'_>, d: DefId) -> u8 {
     tcx.visibility(d).is_public() as u8
 }
+/// The feature that others need for it. `lookup_stability` looks at the impl or trait around it as well.
+fn unstable(o: &mut Out<'_>, d: DefId, n: u32) {
+    if let Some(is) = o.tcx.lookup_stability(d).filter(|s| s.is_unstable()) {
+        o.line(format!("unstable {n} {}", is.feature))
+    }
+}
 fn identity<'tcx>(o: &mut Out<'tcx>, d: DefId) -> u32 {
     let t = o.tcx.type_of(d).instantiate_identity().skip_norm_wip();
     o.ty(t)
@@ -85,6 +91,7 @@ fn item<'tcx>(o: &mut Out<'tcx>, d: DefId) {
             if tcx.lookup_const_stability(d).is_some_and(|s| s.promotable) {
                 o.line(format!("promotable {n}"))
             }
+            unstable(o, d, n)
         }
         DefKind::Struct | DefKind::Enum | DefKind::Union => {
             let n = o.meet('a', d);
@@ -168,6 +175,7 @@ fn item<'tcx>(o: &mut Out<'tcx>, d: DefId) {
                 o.def(p)
             });
             o.line(format!("con {n} {} {kind} {t} {up} {}", tcx.item_name(d), generics(tcx, d)));
+            unstable(o, d, n);
             // One of a trait is judged by its type, and so is each whose type tells enough.
             let of_trait = tcx.opt_associated_item(d).is_some() && tcx.def_kind(tcx.parent(d)) == DefKind::Trait;
             let ty = tcx.type_of(d).instantiate_identity().skip_norm_wip();
@@ -180,7 +188,14 @@ fn item<'tcx>(o: &mut Out<'tcx>, d: DefId) {
         DefKind::TyAlias => {
             let n = o.def(d);
             let t = identity(o, d);
-            o.line(format!("tya {n} {t} {}", names(tcx, d)))
+            o.line(format!("tya {n} {t} {}", names(tcx, d)));
+            // Of other items their clauses say it.
+            for p in &tcx.generics_of(d).own_params {
+                if let ty::GenericParamDefKind::Const { .. } = p.kind {
+                    let t = identity(o, p.def_id);
+                    o.line(format!("tyac {n} {} {t}", p.index))
+                }
+            }
         }
         _ => {}
     }
@@ -198,6 +213,16 @@ pub fn bodies(tcx: TyCtxt<'_>, name: &str) {
     let mut o = Out::new(tcx);
     let sm = tcx.sess.source_map();
     o.line(format!("edition {}", tcx.sess.edition()));
+    let mut features: Vec<String> = tcx
+        .features()
+        .enabled_features_iter_stable_order()
+        .map(|f| f.0.to_string())
+        .collect();
+    // The crates below std need no feature for each other.
+    if tcx.sess.opts.unstable_opts.force_unstable_if_unmarked {
+        features.push("rustc_private".into())
+    }
+    o.line(format!("features {}", features.join(" ")));
     // What is left out, and why; and in the bodies that are written, expressions of which nothing is said, by the macro
     // they come from.
     let mut left: BTreeMap<String, usize> = BTreeMap::new();
@@ -326,7 +351,9 @@ pub fn bodies(tcx: TyCtxt<'_>, name: &str) {
         // Types as they are written, of `let` and `as`. One in which a type is left out is only counted.
         let mut holes = 0;
         for (_, user) in r.user_provided_types().items_in_stable_order() {
-            let ty::UserTypeKind::Ty(t) = user.value.kind else { continue };
+            let ty::UserTypeKind::Ty(t) = user.value.kind else {
+                continue;
+            };
             let t = rustc_type_ir::TypeFoldable::fold_with(t, &mut LeftOut(tcx));
             if t.has_type_flags(ty::TypeFlags::HAS_CANONICAL_BOUND) {
                 holes += 1;

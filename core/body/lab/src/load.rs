@@ -66,6 +66,9 @@ struct Raw {
     edition: u32,
     promotable: FxHashSet<ItemNumber>,
     qualities: FxHashMap<ItemNumber, Qualities>,
+    /// With the feature that it needs.
+    unstable: Vec<(ItemNumber, Box<str>)>,
+    features: Vec<String>,
     defaults: FxHashMap<(ItemNumber, u32), Ty>,
     seen: FxHashSet<(u8, ItemNumber)>,
 }
@@ -161,6 +164,8 @@ impl Raw {
             "promotable" => {
                 self.promotable.insert(item(w(1)));
             }
+            "unstable" => self.unstable.push((item(w(1)), w(2).into())),
+            "features" => self.features = owned(1),
             "qualities" => {
                 let has = Qualities { cell: w(2) == "1", drops: w(3) == "1" };
                 self.qualities.insert(item(w(1)), has);
@@ -470,6 +475,7 @@ fn fill(
             public,
             variadic: header.variadic,
             is_promotable: raw.promotable.contains(&ItemNumber(id.0)),
+            unstable: None,
             needs,
             sized,
         })
@@ -552,7 +558,10 @@ fn fill(
         } else {
             Container::Impl(w.number_impl(up))
         };
-        consts.insert(ConstId(d.0), Const { ty: scheme(&w, ty), generics, is_static: kind != 'c', container });
+        consts.insert(
+            ConstId(d.0),
+            Const { ty: scheme(&w, ty), generics, is_static: kind != 'c', container, unstable: None },
+        );
     }
     let mut aliases = FxHashMap::<AliasId, Alias>::default();
     for (d, ty, generics) in raw.aliases {
@@ -820,6 +829,15 @@ fn fill(
             .names
             .insert((Space::Lifetimes, symbols.intern(&name)), Def::Lifetime(lifetime));
     }
+    for (item, feature) in raw.unstable {
+        let feature = Some(symbols.intern(&feature));
+        if let Some(func) = fns.get_mut(&FnId(item.0)) {
+            func.unstable = feature
+        } else if let Some(constant) = consts.get_mut(&ConstId(item.0)) {
+            constant.unstable = feature
+        }
+    }
+    let features = raw.features.iter().map(|name| symbols.intern(name)).collect();
     Ok((
         World {
             w,
@@ -844,6 +862,7 @@ fn fill(
             odd_methods,
             defaults,
             edition: raw.edition,
+            features,
         },
         said,
     ))
