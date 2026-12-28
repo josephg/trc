@@ -1,0 +1,1 @@
+use lab::*; fn main() { let mut m = Vec::new(); for i in 0..3 { let mut row = Vec::new(); for j in 0..i { row.push(j) } m.push(row) } let n: usize = m[2][1]; show!(n, m.len(), m[1].len()); let f = |a, b| a * 2 + b; show!(f(1, 2)); }

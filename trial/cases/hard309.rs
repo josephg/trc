@@ -1,0 +1,1 @@
+use lab::*; fn main() { const K: u8 = 3; struct L { v: u8 } impl L { fn new(v: u8) -> Self { Self { v } } fn up(self) -> Self { L { v: self.v + K } } } enum M { X(L), Y } use_it(M::X(L::new(1).up())); use_it(M::Y); fn use_it(m: M) { match m { M::X(L { v }) => show!(v), M::Y => show!("y") } } }

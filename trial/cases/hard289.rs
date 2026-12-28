@@ -1,0 +1,1 @@
+use lab::*; fn main() { let f = |n: u8| { if n > 3 { return "big" } if n == 3 { "three" } else { "small" } }; show!(f(1), f(3), f(5)); let g = |v: &Vec<u8>| -> Option<u8> { let a = v.first()?; for x in v { if x > a { return Some(*x) } } None }; show!(g(&vec![1, 4]), g(&vec![4]), g(&Vec::new())); }

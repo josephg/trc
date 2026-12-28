@@ -439,6 +439,21 @@ impl<'g> Fx<'g> {
             self.c_vectors(ptys, fret, fun.sig - 1, false);
         }
         let pls = self.params(ptys, fret, fun.cabi);
+        if slice::wanted(self, f) {
+            match self.s_slice(f, ptys, &pls) {
+                Ok(()) => {
+                    self.pls = pls;
+                    return slice::done(self, f);
+                }
+                Err(what) => {
+                    slice::missing(self, f, what);
+                    slice::OFF.set(true);
+                    self.func1(f);
+                    slice::OFF.set(false);
+                    return;
+                }
+            }
+        }
         if self.thunk {
             return self.pass_on(f, ptys, pls);
         }
@@ -520,6 +535,9 @@ impl<'g> Fx<'g> {
             self.coerce(e, rt);
         }
         self.finish();
+        if std::env::var_os("SLICE_OLD").is_some() {
+            slice::say(self, f, "old");
+        }
         if !self.others.is_empty() {
             self.others.remove(0).raise();
         }

@@ -1,0 +1,2 @@
+use lab::*; struct G { w: usize, c: Vec<u8> } impl Index<(usize, usize)> for G { type Output = u8; fn index(&self, i: (usize, usize)) -> &u8 { &self.c[i.1 * self.w + i.0] } } impl IndexMut<(usize, usize)> for G { fn index_mut(&mut self, i: (usize, usize)) -> &mut u8 { show!("mut"); &mut self.c[i.1 * self.w + i.0] } }
+fn main() { let mut g = G { w: 2, c: vec![1, 2, 3, 4] }; show!(g[(1, 0)]); g[(0, 1)] += g[(1, 1)]; show!(g[(0, 1)]); let r = &mut g[(0, 0)]; *r = 9; show!(g.c); match g[(1, 1)] { ref mut x => *x += 1 } show!(g[(1, 1)]); }

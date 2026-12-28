@@ -1,0 +1,1 @@
+use lab::*; fn f(x: &&&u8) -> u8 { ***x + 1 } fn main() { let n = 3; let r = &&n; show!(f(&r), **r, r == &&3, *r > &2); let v = vec![&1, &2]; for &&x in &v { show!(x) } let s: &&str = &"ab"; show!(s.len()); }

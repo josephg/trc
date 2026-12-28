@@ -1,0 +1,1 @@
+use lab::*; fn main() { let a = -128i8; let b = 255u8; let c = -9223372036854775808i64; show!(a, b, c, -7 / 2, -7 % 3, 1u32 << 31, -16 >> 2, !0u8, !5i32, 200u8 as i8, -1i32 as u8, 'a' as u8 as char, true as u8 + 1); }

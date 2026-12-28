@@ -1,0 +1,1 @@
+use lab::*; fn main() { let mut n = 0; let v: Vec<u32> = (1..6).filter(|x| x % 2 == 1).map(|x| { n += x; n * x }).collect(); show!(v, n); let s = v.iter().rev().enumerate().fold(0, |a, (i, x)| a + i as u32 * *x); show!(s); let w = vec!["a", "bc"]; show!(w.iter().map(|s| s.len()).collect::<Vec<_>>()); }

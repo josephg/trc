@@ -3,10 +3,19 @@
 version = 4
 
 [[package]]
+name = "common"
+version = "0.0.0"
+dependencies = [
+ "rustc-hash",
+]
+
+[[package]]
 name = "derust"
 version = "0.1.0"
 dependencies = [
+ "common",
  "derust-plan",
+ "onepass",
  "tinyvec",
 ]
 
@@ -26,6 +35,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "onepass"
+version = "0.0.0"
+dependencies = [
+ "common",
+ "rustc-hash",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.113"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -42,6 +59,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "rustc-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "semver"

@@ -1,0 +1,1 @@
+use lab::*; fn main() { let mut n = 1; let mut f = move || { n += 1; n }; show!(f(), f(), n); n = 10; show!(f(), n); let mut s = String::from("a"); let mut g = move || { s.push('b'); s.len() }; show!(g(), g()); }

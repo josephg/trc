@@ -28,6 +28,8 @@ mod call;
 mod convert;
 #[path = "emit.rs"]
 mod emit;
+#[path = "slice.rs"]
+pub mod slice;
 #[path = "implcheck.rs"]
 mod implcheck;
 #[path = "infer.rs"]

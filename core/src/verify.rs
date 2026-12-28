@@ -228,6 +228,7 @@ impl Fault {
     /// Is it none behind `step`, as today's reader of bodies does so?
     fn is_known_behind(&self, step: Step) -> bool {
         match (self.habit, step) {
+            _ if crate::fx::slice::STRICT.get() => false,
             (None, _) => false,
             // Its first walks still have that.
             (Some(Habit::LastTest), Step::Walk(_)) => true,
