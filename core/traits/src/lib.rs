@@ -1,0 +1,20 @@
+//! Answers questions about traits and associated types, by the rules of rustc's two solvers. No part of the compiler
+//! uses it yet; `designs/CORE.md` says what it is for.
+//!
+//! What it knows of the project it asks through the trait `Items`. Types, lifetimes and goals are terms (`term.rs`).
+//! Questions without inference variables are answered once for the project (`known.rs`).
+#![forbid(unsafe_code)]
+// Until the solver is here, which uses the rest.
+#![allow(dead_code)]
+
+mod arena;
+pub mod env;
+pub mod heads;
+pub mod ids;
+pub mod items;
+pub mod known;
+pub mod lifetimes;
+mod shared;
+mod show;
+pub mod term;
+pub mod terms;
