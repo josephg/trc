@@ -290,11 +290,11 @@ impl Blocks {
 mod tests {
     use super::*;
     use derust_body::code::{Label, Operand};
-    use derust_body::types::Ty;
 
     const TRUE: u32 = 3 << 30;
     fn body(insts: &[(Op, u32, u32)], labels: &[u32]) -> FnCode {
-        let inst = |&(op, a, b): &(Op, u32, u32)| Inst { a, b, ..Inst::of(op, Ty(0)) };
+        let unit = derust_traits::term::Global::new().unit();
+        let inst = |&(op, a, b): &(Op, u32, u32)| Inst { a, b, ..Inst::of(op, unit) };
         FnCode {
             insts: insts.iter().map(inst).collect(),
             labels: labels.iter().map(|at| Label { at: *at }).collect(),
