@@ -398,7 +398,7 @@ impl TextWorld {
             };
             self.world
                 .items
-                .push(ItemInfo { path: path.as_str().into(), krate: CrateId(0) });
+                .push(ItemInfo { hash: 0, path: path.as_str().into(), krate: CrateId(0) });
             if let Item::Trait(id) = item {
                 match lang_trait(name) {
                     Some(LangTrait::Sized) => self.world.lang.sized = Some(id),
@@ -456,7 +456,7 @@ impl TextWorld {
         let item = ItemNumber(world.items.len() as u32);
         world
             .items
-            .push(ItemInfo { path: format!("impl {}", id.0).into(), krate: row.krate });
+            .push(ItemInfo { hash: 0, path: format!("impl {}", id.0).into(), krate: row.krate });
         world.impl_ids.insert(item, id);
         let terms = Terms::new(&world.terms);
         let bucket = match Head::of(&terms, terms.child(row.head.erased, 0)) {
@@ -465,6 +465,10 @@ impl TextWorld {
         };
         bucket.add(&terms, row.head.erased, id);
         world.impls.push(ImplRow { item, row: Some(row) });
+    }
+
+    pub fn named(&self, name: &str) -> Item {
+        self.names[name]
     }
 
     // ---- questions
@@ -693,7 +697,7 @@ impl Parser<'_, '_> {
 
 /// Somebody who asks within one item. `?x` is a variable, the same one each time.
 pub struct TextBody<'w> {
-    of: &'w TextWorld,
+    pub of: &'w TextWorld,
     params: String,
     pub env: EnvId,
     pub asker: Asker<'w, World>,

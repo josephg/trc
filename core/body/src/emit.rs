@@ -10,9 +10,9 @@ use crate::items::{Def, TraitId};
 use crate::paths::PathId;
 use crate::problem::Wrong;
 use crate::solve::Tri;
-use crate::types::{Ty, TyKind, Tys, D};
+use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
-use traits::term::K;
+use derust_traits::term::Kind as TermKind;
 
 id_or_none!(
     /// A scope that is open, counted from the outermost one of the function.
@@ -282,30 +282,7 @@ impl FnCx {
             outer_paths,
             is_move,
         } = self;
-        let FnCode {
-            insts,
-            at,
-            order,
-            labels: places,
-            drops,
-            parts,
-            unwind,
-            params,
-            kind,
-            closure,
-            captures,
-            signature,
-        } = code;
-        insts.clear();
-        at.clear();
-        order.clear();
-        places.clear();
-        drops.clear();
-        parts.clear();
-        unwind.clear();
-        captures.clear();
-        signature.clear();
-        (*params, *kind, *closure) = (0, None, None);
+        code.clear();
         waits.clear();
         moves.clear();
         sched.clear();
@@ -1417,16 +1394,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 _ => None,
             };
             if let Some(pointer) = sig {
-                let trial = self.sol.trial();
-                if let (Some(old), Some(new)) = (self.sol.coerce(before, pointer), self.sol.coerce(ty, pointer))
-                    && plain
-                {
-                    self.sol.keep(trial);
-                    let val = self.adjust(val, new, pointer, false, None);
-                    return Some(Widen::Old(old, pointer, val));
-                }
-                self.sol.undo(trial);
-                return None;
+                let (old, new) = self.sol.trying_to(|sol| {
+                    let both = sol.coerce(before, pointer).zip(sol.coerce(ty, pointer));
+                    both.filter(|_| plain)
+                })?;
+                let val = self.adjust(val, new, pointer, false, None);
+                return Some(Widen::Old(old, pointer, val));
             }
         }
         if let Some((val, adj)) = self.coerce_to(val, before, false) {
@@ -1444,20 +1417,20 @@ impl<'w, W: Door> Check<'w, '_, W> {
     fn sig_pointer(&mut self, ty: Ty) -> Option<Ty> {
         match self.sol.ty.kind(ty) {
             TyKind::FnDef(id, tys) => {
-                let sig = self.sol.door.solver().fns[&D(id.0)].sig.e;
+                let sig = self.sol.door.signature(id)?.signature.erased;
                 Some(self.sol.inst(sig, tys))
             }
             TyKind::Closure(d, _) => {
                 let sig = self.sol.closure(d)?.sig_var;
                 let sig = self.sol.ty.resolve(sig);
-                let K::FnPtr(_, count) = self.sol.ty.a.ts.k(sig) else {
+                let TermKind::FnPointer(_, count) = self.sol.ty.a.terms.kind(sig) else {
                     return None;
                 };
-                let (params, ret) = (self.sol.ty.a.ts.kid(sig, 0), self.sol.ty.a.ts.kid(sig, 1));
-                let mut all = self.sol.ty.a.ts.kids(params).to_vec();
+                let (params, ret) = (self.sol.ty.a.terms.child(sig, 0), self.sol.ty.a.terms.child(sig, 1));
+                let mut all = self.sol.ty.a.terms.children(params).to_vec();
                 all.push(ret);
-                let how = self.sol.door.global().text("1,0,Rust");
-                Some(self.sol.ty.mk(K::FnPtr(how, count), &all))
+                let rust_fn = self.sol.ty.plain.rust_fn;
+                Some(self.sol.ty.mk(TermKind::FnPointer(rust_fn, count), &all))
             }
             _ => None,
         }

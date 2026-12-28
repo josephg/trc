@@ -5,5 +5,5 @@ pub mod load;
 pub mod world;
 
 pub use derust_body as body;
-/// Under another name than the compiler's own module.
-pub use traits as solver;
+pub use derust_traits as solver;
+pub use derust_traits_world::ItemNumber;

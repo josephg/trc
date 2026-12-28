@@ -4,23 +4,22 @@
 
 use crate::code::{CalleeId, ClosureId, ClosureKind};
 use crate::coerce::{Candidate, Step};
-use crate::door::{Door, Noted};
-use crate::infer::{Infer, Snapshot};
+use crate::door::{Door, Noted, Question};
+use crate::infer::{Infer, Told};
 use crate::items::*;
 use crate::problem::Wrong;
-use crate::types::{AssocId, Ty, TyKind, Tys, D};
+use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
+use derust_traits::env::Envs;
+use derust_traits::items::Scheme;
+use derust_traits::known::{Source, Verdict};
+use derust_traits::open::{Open, QuestionId, Try};
+use derust_traits::solve::{Choice, Declared, Outcome, Own, Pending};
+use derust_traits::term::{Flags, Kind as TermKind};
+use derust_traits::terms::Noted as Mark;
 use rustc_hash::FxHashMap;
-use std::sync::atomic::Ordering::Relaxed;
-use traits::env::EnvId;
-use traits::open::Open;
-use traits::solve::{Asker, Cand};
-use traits::table::V;
-use traits::term::{flag, K};
-use traits::world::Sch;
 
-/// Two bits each in `Node::marks`, behind the solver's own.
-const DROPS: u8 = 4;
-const COPIES: u8 = 6;
+/// What a type with one of these has depends on where it stands.
+const HANGS_ON_BOUNDS: Flags = Flags::PARAM.or(Flags::ASSOC).or(Flags::OPAQUE);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tri {
@@ -29,17 +28,17 @@ pub enum Tri {
     Yes,
 }
 impl Tri {
-    fn of(v: V) -> Tri {
-        match v {
-            V::Yes => Tri::Yes,
-            V::No => Tri::No,
-            V::Maybe | V::Deep => Tri::Maybe,
+    fn of(verdict: Verdict) -> Tri {
+        match verdict {
+            Verdict::Yes => Tri::Yes,
+            Verdict::No => Tri::No,
+            Verdict::Maybe | Verdict::TooDeep => Tri::Maybe,
         }
     }
 }
 
 pub struct ClosureSig {
-    pub d: D,
+    pub item: ClosureItem,
     /// The type itself: its arguments end with the kind, the signature and what it holds, all variables at first.
     pub ty: Ty,
     pub kind_var: Ty,
@@ -56,8 +55,9 @@ pub struct ClosureSig {
     pub tok: u32,
 }
 
-pub struct Trial {
-    types: Snapshot,
+struct Trial {
+    begun: Try,
+    types: Told,
     fresh: usize,
 }
 
@@ -80,7 +80,7 @@ pub struct SolveState {
     /// By question of `Open`: the token.
     pub toks: Vec<u32>,
     /// Questions whose impl a callee wants to know, and those that are answered already.
-    pub callees: Vec<(u32, CalleeId)>,
+    pub callees: Vec<(QuestionId, CalleeId)>,
     pub impls: Vec<(CalleeId, ImplId)>,
     /// What came up while a type was looked at, and is not asked yet.
     pub fresh: Vec<Ty>,
@@ -123,7 +123,7 @@ impl SolveState {
 }
 
 pub struct Solver<'w, W> {
-    pub ty: Infer<'w>,
+    pub ty: Infer<'w, W>,
     pub door: Noted<'w, W>,
     pub lang: &'w Lang,
     /// What the body may rely on for its own parameters.
@@ -131,26 +131,37 @@ pub struct Solver<'w, W> {
     /// In an impl of a trait: that trait for its type.
     pub own_trait: Option<(TraitId, Ty)>,
     pub open: Open,
+    /// How many trials are within each other now.
+    trials: u32,
     owed: Vec<Owed<'w>>,
     pub s: SolveState,
 }
 
 impl<'w, W: Door> Solver<'w, W> {
     pub fn new(door: &'w W) -> Self {
-        Solver {
-            ty: Infer::new(door.solver(), door.sees()),
+        let mut solver = Solver {
+            ty: Infer::new(door, door.sees()),
             door: Noted::new(door),
-            lang: door.lang(),
-            env: 0,
+            lang: Door::lang(door),
+            env: Envs::EMPTY,
             own_trait: None,
             open: Open::default(),
+            trials: 0,
             owed: Vec::new(),
             s: SolveState::default(),
-        }
+        };
+        solver.note(true);
+        solver
+    }
+    /// Whether each body says what it has asked: one switch for its own list and that of the solver.
+    pub fn note(&mut self, on: bool) {
+        self.door.turn(on);
+        self.ty.a.note_reads(on);
     }
     pub fn begin(&mut self, scope: ScopeId, env: EnvId, own_trait: Option<(TraitId, Ty)>) {
         self.ty.clear();
         self.open.clear();
+        self.trials = 0;
         self.owed.clear();
         self.s.clear();
         self.door.begin(scope);
@@ -185,18 +196,40 @@ impl<'w, W: Door> Solver<'w, W> {
         }
     }
 
-    pub fn trial(&mut self) -> Trial {
-        Trial { types: self.ty.start(), fresh: self.s.fresh.len() }
+    // Trials. None may look at what waits, so `settle` comes before.
+
+    /// Does this and then takes back all that it asked and found out of types.
+    pub fn trying<X>(&mut self, f: impl FnOnce(&mut Self) -> X) -> X {
+        let trial = self.begin_trial();
+        let found = f(self);
+        self.undo(trial);
+        found
     }
-    pub fn undo(&mut self, trial: Trial) {
+    /// The same, but keeps it if something is found.
+    pub fn trying_to<X>(&mut self, f: impl FnOnce(&mut Self) -> Option<X>) -> Option<X> {
+        let trial = self.begin_trial();
+        let found = f(self);
+        if found.is_some() {
+            self.trials -= 1;
+            self.open.keep(trial.begun)
+        } else {
+            self.undo(trial)
+        }
+        found
+    }
+    fn begin_trial(&mut self) -> Trial {
+        self.trials += 1;
+        Trial {
+            begun: self.open.begin(&self.ty.a),
+            types: self.ty.told(),
+            fresh: self.s.fresh.len(),
+        }
+    }
+    fn undo(&mut self, trial: Trial) {
+        self.trials -= 1;
         self.s.fresh.truncate(trial.fresh);
-        self.ty.undo(trial.types);
-    }
-    pub fn keep(&mut self, trial: Trial) {
-        self.ty.keep(trial.types)
-    }
-    pub fn is_older(&mut self, ty: Ty, than: &Trial) -> bool {
-        self.ty.is_older(ty, &than.types)
+        self.open.undo(&mut self.ty.a, trial.begun);
+        self.ty.forget_since(trial.types);
     }
 
     // Types of declarations, with arguments for their parameters.
@@ -204,8 +237,8 @@ impl<'w, W: Door> Solver<'w, W> {
     /// Associated types are replaced by what they stand for; what cannot be said yet is a variable, and waits in
     /// `fresh`.
     pub fn inst(&mut self, ty: Ty, args: Tys) -> Ty {
-        let ts = &self.ty.a.ts;
-        if !ts.has(ty, flag::PARAM | flag::ALIAS) {
+        let ts = &self.ty.a.terms;
+        if !ts.has(ty, Flags::PARAM.or(Flags::ASSOC)) {
             return ty;
         }
         let ty = self.plain_inst(ty, args);
@@ -213,7 +246,7 @@ impl<'w, W: Door> Solver<'w, W> {
     }
     /// The same for each of these types.
     pub fn inst_all(&mut self, tys: &[Ty], args: Tys) -> Tys {
-        let mut few = [Ty::NONE; 6];
+        let mut few = [self.ty.plain.erased; 6];
         if tys.len() > few.len() {
             let all: Vec<Ty> = tys.iter().map(|ty| self.inst(*ty, args)).collect();
             return self.ty.make_list(&all);
@@ -225,41 +258,41 @@ impl<'w, W: Door> Solver<'w, W> {
     }
     /// Only puts the arguments in.
     pub fn plain_inst(&mut self, ty: Ty, args: Tys) -> Ty {
-        if !self.ty.a.ts.has(ty, flag::PARAM) {
+        if !self.ty.a.terms.has(ty, Flags::PARAM) {
             return ty;
         }
-        if let K::Param(n) = self.ty.a.ts.k(ty) {
+        if let TermKind::Param(n) = self.ty.a.terms.kind(ty) {
             return self.ty.item(args, n);
         }
-        let mut few = [Ty(0); 12];
+        let mut few = [ty; 12];
         let list = self.ty.list(args);
         if list.len() <= few.len() {
             let len = list.len();
             few[..len].copy_from_slice(list);
-            self.ty.a.inst(Sch { e: ty, x: ty }, &few[..len])
+            self.ty.a.instantiate(Scheme { erased: ty, written: ty }, &few[..len])
         } else {
             let list = list.to_vec();
-            self.ty.a.inst(Sch { e: ty, x: ty }, &list)
+            self.ty.a.instantiate(Scheme { erased: ty, written: ty }, &list)
         }
     }
     pub fn normal(&mut self, ty: Ty) -> Ty {
-        if !self.ty.a.ts.has(ty, flag::ALIAS) {
+        if !self.ty.a.terms.has(ty, Flags::ASSOC) {
             return ty;
         }
         let mut out = Vec::new();
-        let ty = self.ty.a.norm(ty, &Asker::pend(ty, self.env), &mut out);
+        let ty = self.ty.a.normalize(ty, &Pending::new(ty, self.env), &mut out);
         self.s.fresh.extend(out.into_iter().map(|p| p.goal));
         ty
     }
     /// An opaque type that this body gives its hidden type is a variable, with what its declaration demands.
     pub fn open_opaques(&mut self, ty: Ty) -> Ty {
-        if self.ty.a.own.is_empty() || !self.ty.a.ts.has(ty, flag::OPAQUE) {
+        if self.ty.a.own.is_empty() || !self.ty.a.terms.has(ty, Flags::OPAQUE) {
             return ty;
         }
         let mut parts = Vec::new();
-        self.ty.a.ts.visit(ty, &mut |t| {
-            if let K::Opaque(d) = self.ty.a.ts.k(t)
-                && self.ty.a.own.contains(&d)
+        self.ty.a.terms.visit(ty, &mut |t| {
+            if let TermKind::Opaque(d) = self.ty.a.terms.kind(t)
+                && self.ty.a.own.contains(&Own::Opaque(d))
                 && !parts.contains(&t)
             {
                 parts.push(t)
@@ -270,11 +303,11 @@ impl<'w, W: Door> Solver<'w, W> {
         let put = |this: &mut Self, ty: Ty| {
             this.ty
                 .a
-                .ts
-                .map(ty, 0, &mut |_, t, _| parts.iter().position(|p| *p == t).map(|i| vars[i]))
+                .terms
+                .map(ty, &mut |_, t, _| parts.iter().position(|p| *p == t).map(|i| vars[i]))
         };
         for part in &parts {
-            for (fact, _) in self.ty.a.item_facts(*part) {
+            for Declared { fact, .. } in self.ty.a.declared_facts(*part) {
                 let goal = put(self, fact);
                 self.s.fresh.push(goal);
             }
@@ -290,12 +323,12 @@ impl<'w, W: Door> Solver<'w, W> {
     // Questions.
 
     pub fn goal(&mut self, of: TraitId, args: Tys) -> Ty {
-        self.ty.with(K::Trait(D(of.0)), args)
+        self.ty.with(TermKind::Trait(of), args)
     }
     /// Puts what a declaration demands of these arguments into `fresh`.
-    pub fn need(&mut self, needs: &'w [Sch], args: Tys) {
+    pub fn need(&mut self, needs: &'w [Scheme], args: Tys) {
         for need in needs {
-            let goal = self.plain_inst(need.e, args);
+            let goal = self.plain_inst(need.erased, args);
             self.s.fresh.push(goal);
         }
     }
@@ -323,12 +356,12 @@ impl<'w, W: Door> Solver<'w, W> {
             };
             let args = self.ty.resolve_all(args);
             let own = match func.container {
-                Container::Trait(of) => Some(K::Trait(D(of.0))),
+                Container::Trait(of) => Some(TermKind::Trait(of)),
                 _ => None,
             };
             for need in &func.needs {
-                let goal = self.plain_inst(need.e, args);
-                let callee = if Some(self.ty.a.ts.k(goal)) == own {
+                let goal = self.plain_inst(need.erased, args);
+                let callee = if Some(self.ty.a.terms.kind(goal)) == own {
                     callee.take()
                 } else {
                     None
@@ -337,7 +370,7 @@ impl<'w, W: Door> Solver<'w, W> {
             }
             for &n in &func.sized {
                 let ty = self.ty.item(args, n);
-                if !self.ty.a.plainly_sized(ty, self.env) {
+                if !self.ty.a.is_plainly_sized(ty, self.env) {
                     self.s.sized.push(ty)
                 }
             }
@@ -346,33 +379,21 @@ impl<'w, W: Door> Solver<'w, W> {
     }
     /// Answers a question at once, or enters it with those that wait.
     fn put(&mut self, goal: Ty, tok: u32, callee: Option<CalleeId>) {
-        if callee.is_none()
-            && let Some(answer) = self.ty.a.known_yes(goal, self.env)
-        {
-            return self.door.relies_on(answer);
+        if callee.is_none() && self.ty.a.known_yes(goal, self.env).is_some() {
+            return;
         }
-        let known = self.ty.a.known(goal, self.env, 0);
-        // Most have no variables and hold. Nothing of them is needed later but the number of the answer.
-        if let Some((V::Yes, by)) = known {
-            self.note_answer(goal);
-            if let (Some(callee), Some(Some(Cand::Impl(id)))) = (callee, by) {
-                self.s.impls.push((callee, ImplId(id)))
+        let known = self.ty.a.known(goal, self.env);
+        // Most have no variables and hold. Nothing of them is needed later.
+        if let Some(Outcome { verdict: Verdict::Yes, choice }) = known {
+            if let (Some(callee), Choice::Is(Source::Impl(id))) = (callee, choice) {
+                self.s.impls.push((callee, id))
             }
             return;
         }
         self.s.toks.push(tok);
-        let q = self.open.add_as(goal, self.env, known);
+        let q = self.open.add_known(goal, self.env, known);
         if let Some(callee) = callee {
             self.s.callees.push((q, callee))
-        }
-    }
-    fn note_answer(&mut self, goal: Ty) {
-        if self.door.is_off() || goal.is_local() {
-            return;
-        }
-        let a = &self.ty.a;
-        if let Some(answer) = a.table().find(a.ts.node(goal), goal, a.cut_env(goal, self.env)) {
-            self.door.relies_on(answer)
         }
     }
     /// Asks what came up since.
@@ -386,7 +407,7 @@ impl<'w, W: Door> Solver<'w, W> {
     /// The questions that wait for this open variable.
     pub fn waiting(&mut self, var: Ty) -> Vec<Ty> {
         self.ask_owed();
-        self.open.waiting(&mut self.ty.a, var)
+        self.open.waiting_for(&mut self.ty.a, var)
     }
 
     /// Was something bound or asked for since the last `settle`? If not, no type can be known better than then.
@@ -396,7 +417,7 @@ impl<'w, W: Door> Solver<'w, W> {
     }
     /// Looks at all that is new or was woken, until nothing more follows. rustc: `select_obligations_where_possible`.
     pub fn settle(&mut self) {
-        debug_assert_eq!(self.ty.trials, 0);
+        debug_assert_eq!(self.trials, 0);
         if !self.owed.is_empty() {
             self.ask_owed()
         }
@@ -411,7 +432,7 @@ impl<'w, W: Door> Solver<'w, W> {
         self.may(goal)
     }
     pub fn has(&mut self, ty: Ty, of: TraitId) -> Tri {
-        let goal = self.ty.mk(K::Trait(D(of.0)), &[ty]);
+        let goal = self.ty.mk(TermKind::Trait(of), &[ty]);
         self.may(goal)
     }
     pub fn may(&mut self, goal: Ty) -> Tri {
@@ -419,20 +440,13 @@ impl<'w, W: Door> Solver<'w, W> {
         if self.ty.a.known_yes(goal, self.env).is_some() {
             return Tri::Yes;
         }
-        if self.ty.a.on_variable(goal).is_some() {
+        if self.ty.a.waits_for(goal).is_some() {
             return Tri::Maybe;
         }
-        let v = match self.ty.a.known(goal, self.env, 0) {
-            Some((v, _)) => v,
-            None => self.ty.a.probe(Asker::pend(goal, self.env)),
-        };
-        // What was tried and is not there: a new impl could change that.
-        if v == V::No
-            && let K::Trait(d) = self.ty.a.ts.k(goal)
-        {
-            self.door.relies_on_impls(TraitId(d.0))
-        }
-        Tri::of(v)
+        Tri::of(match self.ty.a.known(goal, self.env) {
+            Some(outcome) => outcome.verdict,
+            None => self.ty.a.probe(Pending::new(goal, self.env)),
+        })
     }
     /// Can all that is in `fresh` from `first` on hold? Only within a trial, as what it says is bound.
     pub fn eval(&mut self, first: usize) -> Tri {
@@ -444,54 +458,47 @@ impl<'w, W: Door> Solver<'w, W> {
             if self.ty.a.known_yes(goal, self.env).is_some() {
                 continue;
             }
-            match self.ty.a.known(goal, self.env, 0) {
-                Some((V::Yes, _)) => {}
-                Some((V::No, _)) => return Tri::No,
-                Some((V::Maybe | V::Deep, _)) => all = Tri::Maybe,
-                None => goals.push(Asker::pend(goal, self.env)),
+            match self.ty.a.known(goal, self.env).map(|outcome| outcome.verdict) {
+                Some(Verdict::Yes) => {}
+                Some(Verdict::No) => return Tri::No,
+                Some(Verdict::Maybe | Verdict::TooDeep) => all = Tri::Maybe,
+                None => goals.push(Pending::new(goal, self.env)),
             }
         }
         if goals.is_empty() {
             return all;
         }
         if let [only] = &goals[..]
-            && self.ty.a.on_variable(only.goal).is_some()
+            && self.ty.a.waits_for(only.goal).is_some()
         {
             return Tri::Maybe;
         }
-        let before = std::mem::replace(&mut self.ty.a.whole, true);
-        let v = self.ty.a.attempt(goals).0;
-        self.ty.a.whole = before;
-        match Tri::of(v) {
+        match Tri::of(self.ty.a.try_all(goals).verdict) {
             Tri::Yes => all,
             is => is,
         }
     }
 
-    /// The end: what was asked and does not hold, or was never decided. Answers are noted by their number.
+    /// The end: what was asked and does not hold, or was never decided.
     pub fn close(&mut self) {
-        for q in 0..self.open.all.len() {
-            let (v, root) = (self.open.all[q].v, self.open.all[q].root);
-            match v {
-                V::Yes => {}
-                V::No => self.error(Wrong::TraitNotThere, self.s.toks[q]),
-                V::Deep => self.error(Wrong::Endless, self.s.toks[q]),
-                V::Maybe => {
-                    if self.open.over.is_none() {
-                        self.error(Wrong::ImplNotKnown, self.s.toks[q])
-                    }
-                }
-            }
-            if self.door.is_off() {
-                continue;
-            }
-            let goal = self.ty.resolve(root);
-            self.note_answer(goal);
+        let is_whole = self.open.too_deep().is_none();
+        let verdicts = self.open.all().iter().map(|question| question.verdict);
+        let wrong: Vec<(Wrong, u32)> = verdicts
+            .zip(&self.s.toks)
+            .filter_map(|(verdict, tok)| match verdict {
+                Verdict::Yes => None,
+                Verdict::No => Some((Wrong::TraitNotThere, *tok)),
+                Verdict::TooDeep => Some((Wrong::Endless, *tok)),
+                Verdict::Maybe => is_whole.then_some((Wrong::ImplNotKnown, *tok)),
+            })
+            .collect();
+        for (wrong, tok) in wrong {
+            self.error(wrong, tok)
         }
         let mut sized = std::mem::take(&mut self.s.sized);
         for ty in sized.drain(..) {
             let ty = self.ty.resolve(ty);
-            if self.ty.a.ts.has(ty, flag::VAR | flag::ERR) || self.ty.a.plainly_sized(ty, self.env) {
+            if self.ty.a.terms.has(ty, Flags::VAR.or(Flags::ERROR)) || self.ty.a.is_plainly_sized(ty, self.env) {
                 continue;
             }
             if self.has(ty, self.lang.sized) == Tri::No {
@@ -502,14 +509,10 @@ impl<'w, W: Door> Solver<'w, W> {
     }
     /// The impl by which a callee's own trait holds, if it is one.
     pub fn impls_of_callees(&mut self) -> Vec<(CalleeId, ImplId)> {
-        let found = self
-            .s
-            .callees
-            .iter()
-            .filter_map(|&(q, callee)| match self.open.all[q as usize].by {
-                Some(Some(Cand::Impl(id))) => Some((callee, ImplId(id))),
-                _ => None,
-            });
+        let found = self.s.callees.iter().filter_map(|&(q, callee)| match self.open.get(q).choice {
+            Choice::Is(Source::Impl(id)) => Some((callee, id)),
+            _ => None,
+        });
         self.s.impls.iter().copied().chain(found).collect()
     }
 
@@ -544,42 +547,36 @@ impl<'w, W: Door> Solver<'w, W> {
             TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(..) => Tri::No,
             TyKind::Tuple(tys) if tys.len == 0 => Tri::Yes,
             _ => {
-                if let Some(known) = self.marked(ty, COPIES) {
+                if let Some(known) = self.marked(ty, Mark::Copy) {
                     return known;
                 }
                 let is = self.has(ty, self.lang.copy);
-                self.mark(ty, COPIES, is)
+                self.mark(ty, Mark::Copy, is)
             }
         }
     }
     /// What a type says of itself, whatever the bounds in scope: worked out once for the project, and noted in the
     /// type.
     #[inline]
-    fn marked(&self, ty: Ty, what: u8) -> Option<Tri> {
-        let node = self.ty.a.ts.node(ty);
-        if ty.is_local() || node.flags & (flag::PARAM | flag::ALIAS | flag::OPAQUE) != 0 {
+    fn marked(&mut self, ty: Ty, what: Mark) -> Option<Tri> {
+        if !self.may_be_marked(ty) {
             return None;
         }
-        match node.marks.load(Relaxed) >> what & 3 {
-            1 => Some(Tri::Yes),
-            2 => Some(Tri::No),
-            _ => None,
-        }
+        let is = self.ty.a.terms.noted(ty, what)?;
+        self.door.relies_on_type(match what {
+            Mark::Copy => Question::IsCopy(ty),
+            _ => Question::Drops(ty),
+        });
+        Some(if is { Tri::Yes } else { Tri::No })
     }
-    fn mark(&self, ty: Ty, what: u8, is: Tri) -> Tri {
-        let node = self.ty.a.ts.node(ty);
-        if !ty.is_local() && node.flags & (flag::PARAM | flag::ALIAS | flag::OPAQUE) == 0 {
-            match is {
-                Tri::Yes => {
-                    node.marks.fetch_or(1 << what, Relaxed);
-                }
-                Tri::No => {
-                    node.marks.fetch_or(2 << what, Relaxed);
-                }
-                Tri::Maybe => {}
-            }
+    fn mark(&self, ty: Ty, what: Mark, is: Tri) -> Tri {
+        if is != Tri::Maybe && self.may_be_marked(ty) {
+            self.ty.a.terms.note(ty, what, is == Tri::Yes)
         }
         is
+    }
+    fn may_be_marked(&self, ty: Ty) -> bool {
+        !ty.is_local() && !self.ty.a.terms.has(ty, HANGS_ON_BOUNDS)
     }
 
     /// Is there something to do when a value of this type is dropped?
@@ -622,7 +619,7 @@ impl<'w, W: Door> Solver<'w, W> {
                 if adt == lang.manually_drop || adt == lang.phantom {
                     return Tri::No;
                 }
-                if let Some(known) = self.marked(ty, DROPS) {
+                if let Some(known) = self.marked(ty, Mark::NeedsDrop) {
                     return known;
                 }
                 // One with parameters hangs on the bounds in scope: it is kept with the body.
@@ -645,10 +642,10 @@ impl<'w, W: Door> Solver<'w, W> {
                     self.s.fresh.truncate(first);
                     self.any_drops(parts)
                 };
-                if fixed && self.ty.a.ts.has(ty, flag::PARAM | flag::ALIAS | flag::OPAQUE) {
+                if fixed && self.ty.a.terms.has(ty, HANGS_ON_BOUNDS) {
                     self.s.drops.insert(ty, is);
                 }
-                self.mark(ty, DROPS, is)
+                self.mark(ty, Mark::NeedsDrop, is)
             }
             _ => Tri::No,
         }
@@ -695,49 +692,39 @@ impl<'w, W: Door> Solver<'w, W> {
     }
     /// It has an `impl Drop` itself.
     pub fn has_drop(&mut self, adt: AdtId) -> bool {
-        self.door
-            .solver()
-            .index
-            .by
-            .contains_key(&(D(self.lang.drop.0), K::Adt(D(adt.0))))
+        self.door.has_impls(self.lang.drop, adt)
     }
-    pub fn closure(&self, d: D) -> Option<&ClosureSig> {
-        self.s.closures.iter().find(|c| c.d == d)
+    pub fn closure(&self, item: ClosureItem) -> Option<&ClosureSig> {
+        self.s.closures.iter().find(|c| c.item == item)
     }
     pub fn closure_id(&self, ty: Ty) -> Option<ClosureId> {
-        let K::Closure(d) = self.ty.a.ts.k(self.ty.shallow(ty)) else {
+        let TermKind::Closure(item) = self.ty.a.terms.kind(self.ty.shallow(ty)) else {
             return None;
         };
-        self.s.closures.iter().position(|c| c.d == d).map(ClosureId::new)
+        self.s.closures.iter().position(|c| c.item == item).map(ClosureId::new)
     }
     /// The bounds in scope on this type: the trait and the whole goal, those from its own declaration included.
     pub fn bounds_on(&mut self, ty: Ty) -> Vec<(TraitId, Ty)> {
         let mut found = Vec::new();
-        for clause in &self.ty.env(self.env).clauses {
-            let ts = &self.ty.a.ts;
-            let goal = match ts.k(clause.e) {
-                K::For(_) => ts.kid(clause.e, 0),
-                _ => clause.e,
-            };
-            let K::Trait(of) = ts.k(goal) else { continue };
+        for clause in self.door.bounds(self.env).clauses() {
+            let ts = &self.ty.a.terms;
+            let goal = ts.inside_for(clause.erased);
+            let TermKind::Trait(of) = ts.kind(goal) else { continue };
             // Bounds of a set in scope have their associated types resolved already.
-            if ts.kid(goal, 0) == ty {
-                found.push((TraitId(of.0), goal))
+            if ts.child(goal, 0) == ty {
+                found.push((of, goal))
             }
         }
         if matches!(self.ty.raw(ty), TyKind::Assoc(..) | TyKind::Opaque(..)) {
-            for (fact, _) in self.ty.a.item_facts(ty) {
-                let ts = &self.ty.a.ts;
-                let goal = match ts.k(fact) {
-                    K::For(_) => ts.kid(fact, 0),
-                    _ => fact,
-                };
-                let K::Trait(of) = ts.k(goal) else { continue };
-                if ts.kid(goal, 0) != ty {
+            for Declared { fact, .. } in self.ty.a.declared_facts(ty) {
+                let ts = &self.ty.a.terms;
+                let goal = ts.inside_for(fact);
+                let TermKind::Trait(of) = ts.kind(goal) else { continue };
+                if ts.child(goal, 0) != ty {
                     continue;
                 }
                 // With all that stands above it.
-                let supers = &self.trait_(TraitId(of.0)).supers;
+                let supers = &self.trait_(of).supers;
                 let args = self.ty.kids(goal);
                 for (sup, pattern) in supers {
                     let goal = self.plain_inst(*pattern, args);

@@ -6,7 +6,8 @@ use crate::places::pn;
 use derust_run_world::body::code::{self as lc, Op as LOp, View};
 use derust_run_world::body::items::Body as Text;
 use derust_run_world::body::Worker;
-use derust_run_world::solver::term::{D, T};
+use derust_run_world::solver::ids::ClosureId;
+use derust_run_world::solver::term::Term as T;
 use derust_run_world::world::World;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -119,7 +120,7 @@ pub struct Of<'a> {
     pub own: slice_own::Own,
     types: Types<'static>,
     /// By closure, its type.
-    clos_ty: HashMap<D, Ty>,
+    clos_ty: HashMap<ClosureId, Ty>,
     /// The instructions in the order in which they run, and where each is in that.
     pub ex: Vec<u32>,
     /// Places in `ex` behind which it goes on elsewhere.
@@ -194,7 +195,7 @@ impl<'a> Of<'a> {
         no("a variable of the fn around it that is not captured")
     }
     /// By item, the types of the closures of the body.
-    pub fn closures(&self) -> &HashMap<D, Ty> {
+    pub fn closures(&self) -> &HashMap<ClosureId, Ty> {
         &self.clos_ty
     }
     /// The closure that instruction `i` makes.
@@ -229,7 +230,6 @@ impl<'g> Fx<'g> {
         AT.set([ticks(), 0, 0, 0]);
         let checked = worker.check(body, None);
         AT.set([AT.get()[0], ticks(), 0, 0]);
-        WORKER.with(|x| x.set(Some(worker)));
         if std::env::var_os("SLICE_DUMP").is_some() {
             if let lc::Verdict::Code(c) = &checked.verdict {
                 eprintln!("NEW {}\n  places {:?}\n  projs {:?}\n  consts {:?}\n  callees {:?}", g.name(g.fns[f].name), c.places, c.projs, c.consts, c.callees);
@@ -242,10 +242,12 @@ impl<'g> Fx<'g> {
             }
         }
         let code = match &checked.verdict {
-            lc::Verdict::Code(code) => code,
-            lc::Verdict::Wrong(e) => return no(format!("ERRORS {:?}", e.iter().map(|e| e.wrong).collect::<Vec<_>>())),
-            lc::Verdict::Missing(what, _) => return no(format!("core/body lacks {what:?}")),
+            lc::Verdict::Code(code) => Ok((*code).clone()),
+            lc::Verdict::Wrong(e) => no(format!("ERRORS {:?}", e.iter().map(|e| e.wrong).collect::<Vec<_>>())),
+            lc::Verdict::Missing(what, _) => no(format!("core/body lacks {what:?}")),
         };
+        WORKER.with(|x| x.set(Some(worker)));
+        let code = &code?;
         LAB.set(code.fns.iter().map(|f| f.insts.len()).sum());
         let body = &w.bodies[body.index()];
         // What today's reader notes while it reads is not wanted: this has a table of its own.

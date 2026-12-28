@@ -87,8 +87,10 @@ impl<'w, W: Door> Worker<'w, W> {
     pub fn problems(&mut self, body: BodyId) -> Vec<(Problem, u32)> {
         check::Check::new(&mut self.kept, body, None).problems()
     }
-    /// Reads a body. `facts`: where to write what is found of each expression, for a comparison with rustc.
-    pub fn check(&mut self, body: BodyId, facts: Option<&mut Facts>) -> Checked {
-        check::Check::new(&mut self.kept, body, facts).run()
+    /// Reads a body. What comes back is lent until the next one. `facts`: where to write what is found of each
+    /// expression, for a comparison with rustc.
+    pub fn check(&mut self, body: BodyId, facts: Option<&mut Facts>) -> Checked<'_> {
+        let refused = check::Check::new(&mut self.kept, body, facts).run();
+        self.kept.checked(refused)
     }
 }

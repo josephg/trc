@@ -1,11 +1,13 @@
 //! Types of one body and what is known of them: the variables and terms of the solver's `Asker`, as the checker reads
 //! them. Nothing here can write code or names, so a trial leaves no trace.
 
-use crate::types::{kind, length, length_of, IntTy, Ty, TyKind, Tys};
-use traits::env::EnvId;
-use traits::solve::{Asker, Mark, Mode, Rules};
-use traits::term::{flag, prim, D, K};
-use traits::world::World;
+use crate::items::ParamKind;
+use crate::types::{kind, length, length_of, mutability, IntTy, Ty, TyKind, Tys, TysAt};
+use derust_traits::ids::Crates;
+use derust_traits::items::Items;
+use derust_traits::known::{Mode, Rules};
+use derust_traits::solve::Asker;
+use derust_traits::term::{Flags, FnHeader, Global, Kind as TermKind, Primitive, VarKind};
 
 /// Lengths of arrays up to this one are known without a search.
 const MOST_LENGTHS: u64 = 64;
@@ -21,37 +23,42 @@ pub struct Plain {
     pub never: Ty,
     pub erased: Ty,
     pub error: Ty,
+    /// What stands before the parameters of `fn(..)`, and in the signature of a closure.
+    pub rust_fn: FnHeader,
+    pub closure_fn: FnHeader,
 }
 impl Plain {
-    pub fn new(world: &World) -> Plain {
-        let str = world.prims[prim::STR as usize];
-        let g = &world.g;
+    pub fn new(global: &Global) -> Plain {
+        let str = global.primitive(Primitive::Str);
+        let safe = |abi: &str| FnHeader { abi: global.text(abi), safe: true, variadic: false };
         Plain {
-            unit: world.unit,
-            bool: world.prims[0],
-            char: world.prims[1],
+            unit: global.unit(),
+            bool: global.primitive(Primitive::Bool),
+            char: global.primitive(Primitive::Char),
             str,
-            str_ref: g.mk(K::Ref(false), &[world.erased, str]),
-            never: world.prims[prim::NEVER as usize],
-            erased: world.erased,
-            error: g.mk(K::Err, &[]),
+            str_ref: global.make(TermKind::Ref(mutability(false)), &[global.erased(), str]),
+            never: global.primitive(Primitive::Never),
+            erased: global.erased(),
+            error: global.make(TermKind::Error, &[]),
+            rust_fn: safe("Rust"),
+            closure_fn: safe("rust-call"),
         }
     }
 }
 
-pub struct Snapshot {
-    mark: Mark,
+/// What a body notes of its variables, how much of it.
+pub struct Told {
     nevers: usize,
     numbers: usize,
 }
 
 /// It stays with the worker, and is emptied for each body.
-pub struct Infer<'w> {
-    world: &'w World,
+pub struct Infer<'w, W> {
+    global: &'w Global,
     /// By number: the terms of the lengths that are used most.
     lengths: Vec<Ty>,
     pub plain: Plain,
-    pub a: Asker<'w>,
+    pub a: Asker<'w, W>,
     /// Lists of types that belong to no term yet.
     lists: Vec<Ty>,
     /// Variables to which a `!` came: they are `!` if nothing else is told.
@@ -61,28 +68,24 @@ pub struct Infer<'w> {
     /// By variable: the token where it came up.
     pub toks: Vec<u32>,
     pub tok: u32,
-    pub trials: u32,
-    /// How many were made in all.
-    pub count: u64,
 }
 
-impl<'w> Infer<'w> {
-    /// `sees`: by number, whether the crate of the bodies sees this one.
-    pub fn new(world: &'w World, sees: &'w [bool]) -> Self {
-        let mut a = Asker::new(world, Rules::Old, Mode::Check);
+impl<'w, W: Items> Infer<'w, W> {
+    /// `sees`: the crates that the one of the bodies sees.
+    pub fn new(items: &'w W, sees: &'w Crates) -> Self {
+        let mut a = Asker::new(items, Rules::Old, Mode::Check);
         a.sees = Some(sees);
+        let global = items.terms();
         Infer {
-            world,
-            lengths: (0..=MOST_LENGTHS).map(|n| length(world, &[], n)).collect(),
-            plain: Plain::new(world),
+            global,
+            lengths: (0..=MOST_LENGTHS).map(|n| length(global, &[], n)).collect(),
+            plain: Plain::new(global),
             a,
             lists: Vec::new(),
             nevers: Vec::new(),
             numbers: Vec::new(),
             toks: Vec::new(),
             tok: 0,
-            trials: 0,
-            count: 0,
         }
     }
     pub fn clear(&mut self) {
@@ -91,18 +94,18 @@ impl<'w> Infer<'w> {
         self.nevers.clear();
         self.numbers.clear();
         self.toks.clear();
-        (self.tok, self.trials, self.count) = (0, 0, 0);
+        self.tok = 0;
     }
 
     /// It has no parameter and no associated type.
     pub fn is_fixed(&self, ty: Ty) -> bool {
-        !self.a.ts.has(ty, flag::PARAM | flag::ALIAS | flag::VAR)
+        !self.a.terms.has(ty, Flags::PARAM.or(Flags::ASSOC).or(Flags::VAR))
     }
 
     /// What the term is as it stands.
     #[inline]
     pub fn raw(&self, ty: Ty) -> TyKind {
-        kind(&self.a.ts, ty)
+        kind(&self.a.terms, ty)
     }
     /// The type that this one is known to be, or an open variable.
     #[inline]
@@ -119,44 +122,35 @@ impl<'w> Infer<'w> {
     }
 
     pub fn list(&self, tys: Tys) -> &[Ty] {
-        if tys.skip == Tys::LIST {
-            return &self.lists[tys.at as usize..][..tys.len as usize];
+        match tys.at {
+            TysAt::List(at) => &self.lists[at as usize..][..tys.len as usize],
+            TysAt::Term(ty) => self.a.terms.children(ty),
         }
-        &self.a.ts.kids(Ty(tys.at))[tys.skip as usize..][..tys.len as usize]
     }
     pub fn item(&self, tys: Tys, i: u32) -> Ty {
         self.list(tys)[i as usize]
     }
     pub fn make_list(&mut self, tys: &[Ty]) -> Tys {
         self.lists.extend_from_slice(tys);
-        Tys {
-            at: (self.lists.len() - tys.len()) as u32,
-            len: tys.len() as u32,
-            skip: Tys::LIST,
-        }
+        self.list_from(self.lists.len() - tys.len())
+    }
+    /// What was added to the lists since they were so long.
+    fn list_from(&self, at: usize) -> Tys {
+        Tys { at: TysAt::List(at as u32), len: (self.lists.len() - at) as u32 }
     }
     /// All children of this term.
     pub fn kids(&self, ty: Ty) -> Tys {
-        Tys { at: ty.0, len: self.a.ts.kids(ty).len() as u32, skip: 0 }
+        Tys { at: TysAt::Term(ty), len: self.a.terms.children(ty).len() as u32 }
     }
 
-    pub fn mk(&mut self, k: K, kids: &[Ty]) -> Ty {
-        self.a.ts.mk(k, kids)
+    pub fn mk(&mut self, k: TermKind, kids: &[Ty]) -> Ty {
+        self.a.terms.make(k, kids)
     }
-    pub fn with(&mut self, k: K, args: Tys) -> Ty {
-        if args.skip != Tys::LIST {
-            let mut few = [Ty(0); 8];
-            let list = self.list(args);
-            if list.len() > few.len() {
-                let list = list.to_vec();
-                return self.a.ts.mk(k, &list);
-            }
-            let len = list.len();
-            few[..len].copy_from_slice(list);
-            return self.a.ts.mk(k, &few[..len]);
+    pub fn with(&mut self, k: TermKind, args: Tys) -> Ty {
+        match args.at {
+            TysAt::List(at) => self.a.terms.make(k, &self.lists[at as usize..][..args.len as usize]),
+            TysAt::Term(ty) => self.a.terms.make_with_children_of(k, ty),
         }
-        let list = &self.lists[args.at as usize..][..args.len as usize];
-        self.a.ts.mk(k, list)
     }
     pub fn make(&mut self, kind: TyKind) -> Ty {
         match kind {
@@ -165,18 +159,18 @@ impl<'w> Infer<'w> {
             TyKind::Str => self.plain.str,
             TyKind::Never => self.plain.never,
             TyKind::Int(int) => self.int(int),
-            TyKind::Float(p) => self.world.prims[p as usize],
-            TyKind::Tuple(tys) => self.with(K::Tuple, tys),
-            TyKind::Array(of, len) => self.mk(K::Array, &[of, len]),
-            TyKind::Slice(of) => self.mk(K::Slice, &[of]),
+            TyKind::Float(p) => self.global.primitive(p),
+            TyKind::Tuple(tys) => self.with(TermKind::Tuple, tys),
+            TyKind::Array(of, len) => self.mk(TermKind::Array, &[of, len]),
+            TyKind::Slice(of) => self.mk(TermKind::Slice, &[of]),
             TyKind::Ref { mutable, to } => self.make_ref(mutable, to),
-            TyKind::Ptr { mutable, to } => self.mk(K::Ptr(mutable), &[to]),
-            TyKind::Adt(adt, tys) => self.with(K::Adt(D(adt.0)), tys),
-            TyKind::Param(n) => self.mk(K::Param(n), &[]),
-            TyKind::FnDef(id, tys) => self.with(K::FnDef(D(id.0)), tys),
-            TyKind::Closure(d, tys) => self.with(K::Closure(d), tys),
-            TyKind::Assoc(assoc, tys) => self.with(K::Proj(D(assoc.0)), tys),
-            TyKind::Opaque(d, tys) => self.with(K::Opaque(d), tys),
+            TyKind::Ptr { mutable, to } => self.mk(TermKind::Pointer(mutability(mutable)), &[to]),
+            TyKind::Adt(adt, tys) => self.with(TermKind::Adt(adt), tys),
+            TyKind::Param(n) => self.mk(TermKind::Param(n), &[]),
+            TyKind::FnDef(id, tys) => self.with(TermKind::Function(id), tys),
+            TyKind::Closure(d, tys) => self.with(TermKind::Closure(d), tys),
+            TyKind::Assoc(assoc, tys) => self.with(TermKind::Assoc(assoc), tys),
+            TyKind::Opaque(d, tys) => self.with(TermKind::Opaque(d), tys),
             TyKind::Error => self.plain.error,
             TyKind::FnPtr(_) | TyKind::Dyn(..) | TyKind::Var(_) | TyKind::Other => {
                 unreachable!("made where all of it is known")
@@ -184,87 +178,86 @@ impl<'w> Infer<'w> {
         }
     }
     pub fn int(&self, int: IntTy) -> Ty {
-        self.world.prims[int.prim() as usize]
+        self.global.primitive(int.primitive())
     }
     pub fn make_ref(&mut self, mutable: bool, to: Ty) -> Ty {
-        self.a.ts.reference(mutable, self.plain.erased, to)
+        self.a.terms.reference(mutability(mutable), to)
     }
     pub fn make_tuple(&mut self, tys: &[Ty]) -> Ty {
-        self.mk(K::Tuple, tys)
+        self.mk(TermKind::Tuple, tys)
     }
     pub fn make_array(&mut self, of: Ty, len: u64) -> Ty {
-        let len = length(self.world, &self.lengths, len);
-        self.mk(K::Array, &[of, len])
+        let len = length(self.global, &self.lengths, len);
+        self.mk(TermKind::Array, &[of, len])
     }
     pub fn len_of(&self, len: Ty) -> Option<u64> {
-        length_of(self.world, &self.lengths, self.shallow(len))
+        length_of(self.global, &self.lengths, self.shallow(len))
     }
     pub fn error(&mut self) -> Ty {
         self.plain.error
     }
 
     pub fn var(&mut self) -> Ty {
-        self.new_var(b't')
+        self.new_var(VarKind::Type)
     }
     pub fn int_var(&mut self) -> Ty {
-        self.new_var(b'i')
+        self.new_var(VarKind::Integer)
     }
     pub fn float_var(&mut self) -> Ty {
-        self.new_var(b'f')
+        self.new_var(VarKind::Float)
     }
     pub fn const_var(&mut self) -> Ty {
-        self.new_var(b'c')
+        self.new_var(VarKind::Const)
     }
-    /// For a parameter of this kind: `r`, `t` or `c`.
-    pub fn var_for(&mut self, kind: u8) -> Ty {
-        if kind == b'r' {
-            self.plain.erased
-        } else {
-            self.new_var(kind)
+    pub fn var_for(&mut self, param: ParamKind) -> Ty {
+        match param {
+            ParamKind::Lifetime => self.plain.erased,
+            ParamKind::Type => self.new_var(VarKind::Type),
+            ParamKind::Const => self.new_var(VarKind::Const),
         }
     }
-    fn new_var(&mut self, kind: u8) -> Ty {
+    fn new_var(&mut self, kind: VarKind) -> Ty {
         let at = self.a.variables();
         if self.toks.len() <= at {
             self.toks.resize(at + 1, 0)
         }
         self.toks[at] = self.tok;
-        let var = self.a.var(kind);
-        if matches!(kind, b'i' | b'f') {
+        let var = self.a.variable(kind);
+        if matches!(kind, VarKind::Integer | VarKind::Float) {
             self.numbers.push(var)
         }
         var
     }
     /// Variables for these parameters, as a list.
-    pub fn vars_for(&mut self, kinds: &[u8]) -> Tys {
-        let at = self.lists.len() as u32;
+    pub fn vars_for(&mut self, kinds: &[ParamKind]) -> Tys {
+        let at = self.lists.len();
         for &kind in kinds {
             let var = self.var_for(kind);
             self.lists.push(var);
         }
-        Tys { at, len: kinds.len() as u32, skip: Tys::LIST }
+        self.list_from(at)
     }
 
     /// The same with all that is known put in.
     pub fn resolve_all(&mut self, tys: Tys) -> Tys {
-        if !self.list(tys).iter().any(|ty| self.a.ts.has(*ty, flag::VAR)) {
+        if !self.list(tys).iter().any(|ty| self.a.terms.has(*ty, Flags::VAR)) {
             return tys;
         }
-        let at = self.lists.len() as u32;
+        let at = self.lists.len();
         for i in 0..tys.len {
             let ty = self.item(tys, i);
             let ty = self.resolve(ty);
             self.lists.push(ty);
         }
-        Tys { at, len: tys.len, skip: Tys::LIST }
+        self.list_from(at)
     }
     /// These arguments, and variables for the parameters that come after them.
-    pub fn vars_after(&mut self, known: Tys, kinds: &[u8]) -> Tys {
+    pub fn vars_after(&mut self, known: Tys, kinds: &[ParamKind]) -> Tys {
         if known.len as usize == kinds.len() {
             return known;
         }
         // Making variables adds nothing to the lists.
-        let at = self.lists.len() as u32;
+        let at = self.lists.len();
         for i in 0..known.len {
             self.lists.push(self.item(known, i))
         }
@@ -272,75 +265,72 @@ impl<'w> Infer<'w> {
             let var = self.var_for(kind);
             self.lists.push(var);
         }
-        Tys { at, len: kinds.len() as u32, skip: Tys::LIST }
+        self.list_from(at)
     }
 
     /// The open variable that a type is; and whether it is known to be an integer.
     pub fn open_var(&self, ty: Ty) -> Option<(u32, bool)> {
-        match self.a.ts.k(self.shallow(ty)) {
-            K::Var(n) => Some((n, false)),
-            K::IntVar(n) => Some((n, true)),
+        match self.a.terms.kind(self.shallow(ty)) {
+            TermKind::TypeVar(n) => Some((n, false)),
+            TermKind::IntVar(n) => Some((n, true)),
             _ => None,
         }
     }
     /// Nothing at all is known of it, not even that it is a number.
     pub fn is_open(&self, ty: Ty) -> bool {
-        matches!(self.a.ts.k(self.shallow(ty)), K::Var(_))
+        matches!(self.a.terms.kind(self.shallow(ty)), TermKind::TypeVar(_))
     }
     pub fn is_int(&self, ty: Ty) -> bool {
-        matches!(self.a.ts.k(self.shallow(ty)), K::Prim(prim::I8..=prim::USIZE) | K::IntVar(_))
+        matches!(self.a.terms.kind(self.shallow(ty)), TermKind::Primitive(p) if p.is_integer())
+            || matches!(self.a.terms.kind(self.shallow(ty)), TermKind::IntVar(_))
     }
     pub fn is_float(&self, ty: Ty) -> bool {
-        matches!(self.a.ts.k(self.shallow(ty)), K::Prim(p) if p > prim::USIZE)
-            || matches!(self.a.ts.k(self.shallow(ty)), K::FloatVar(_))
+        matches!(self.a.terms.kind(self.shallow(ty)), TermKind::Primitive(p) if p.is_float())
+            || matches!(self.a.terms.kind(self.shallow(ty)), TermKind::FloatVar(_))
     }
 
     /// The first open variable in it.
     pub fn first_open(&mut self, ty: Ty) -> Option<u32> {
         let ty = self.resolve(ty);
         let mut all = Vec::new();
-        self.a.free(ty, &mut all);
+        self.a.unbound(ty, &mut all);
         all.first().copied()
     }
     pub fn has_open(&mut self, ty: Ty) -> bool {
-        self.a.ts.has(ty, flag::VAR) && {
+        self.a.terms.has(ty, Flags::VAR) && {
             let ty = self.resolve(ty);
-            self.a.ts.has(ty, flag::VAR)
+            self.a.terms.has(ty, Flags::VAR)
         }
     }
     pub fn has_error(&mut self, ty: Ty) -> bool {
-        if !self.a.ts.has(ty, flag::VAR | flag::ERR) {
+        if !self.a.terms.has(ty, Flags::VAR.or(Flags::ERROR)) {
             return false;
         }
         let ty = self.resolve(ty);
-        self.a.ts.has(ty, flag::ERR)
+        self.a.terms.has(ty, Flags::ERROR)
     }
 
-    // Trials.
-
-    pub fn start(&mut self) -> Snapshot {
-        self.trials += 1;
-        self.count += 1;
-        Snapshot { mark: self.a.mark(), nevers: self.nevers.len(), numbers: self.numbers.len() }
+    /// How many variables there are: later ones have higher numbers.
+    pub fn variables(&self) -> usize {
+        self.a.variables()
     }
-    pub fn undo(&mut self, to: Snapshot) {
-        self.trials -= 1;
-        self.a.undo(to.mark);
-        self.nevers.truncate(to.nevers);
-        self.numbers.truncate(to.numbers);
-    }
-    pub fn keep(&mut self, _: Snapshot) {
-        self.trials -= 1
-    }
-    /// Is the type there since before the trial, and does it speak of nothing that is new?
-    pub fn is_older(&mut self, ty: Ty, than: &Snapshot) -> bool {
-        if !self.a.ts.has(ty, flag::VAR) {
+    /// Does the type speak of nothing that is newer than so many variables?
+    pub fn is_older(&mut self, ty: Ty, than: usize) -> bool {
+        if !self.a.terms.has(ty, Flags::VAR) {
             return true;
         }
         let ty = self.resolve(ty);
         let mut all = Vec::new();
-        self.a.free(ty, &mut all);
-        all.iter().all(|n| (*n as usize) < than.mark.vars)
+        self.a.unbound(ty, &mut all);
+        all.iter().all(|n| (*n as usize) < than)
+    }
+    /// What has to be taken back after a trial, beside what the solver knows of.
+    pub fn told(&self) -> Told {
+        Told { nevers: self.nevers.len(), numbers: self.numbers.len() }
+    }
+    pub fn forget_since(&mut self, before: Told) {
+        self.nevers.truncate(before.nevers);
+        self.numbers.truncate(before.numbers);
     }
 
     /// Makes two types one. After `false`, parts may be bound: use a trial if that matters.
@@ -357,17 +347,10 @@ impl<'w> Infer<'w> {
             return true;
         }
         // Two types that are known, and not the same, are not made so by a trial.
-        if !self.a.ts.has(a, flag::VAR | flag::ERR) && !self.a.ts.has(b, flag::VAR | flag::ERR) {
+        if !self.a.terms.has(a, Flags::VAR.or(Flags::ERROR)) && !self.a.terms.has(b, Flags::VAR.or(Flags::ERROR)) {
             return false;
         }
-        let start = self.start();
-        let is = self.a.unify(a, b);
-        if is {
-            self.keep(start)
-        } else {
-            self.undo(start)
-        }
-        is
+        self.a.trying_to(|asker| asker.unify(a, b))
     }
     /// A `!` came to an open type.
     pub fn mark_never(&mut self, ty: Ty) {
@@ -388,12 +371,12 @@ impl<'w> Infer<'w> {
         let mut numbers = std::mem::take(&mut self.numbers);
         for var in numbers.drain(..) {
             let ty = self.shallow(var);
-            match self.a.ts.k(ty) {
-                K::IntVar(_) => {
-                    self.a.unify(ty, self.world.prims[prim::I32 as usize]);
+            match self.a.terms.kind(ty) {
+                TermKind::IntVar(_) => {
+                    self.a.unify(ty, self.global.primitive(Primitive::I32));
                 }
-                K::FloatVar(_) => {
-                    self.a.unify(ty, self.world.prims[prim::USIZE as usize + 3]);
+                TermKind::FloatVar(_) => {
+                    self.a.unify(ty, self.global.primitive(Primitive::F64));
                 }
                 _ => {}
             }
@@ -408,9 +391,6 @@ impl<'w> Infer<'w> {
         self.nevers = nevers;
     }
     pub fn length(&self, n: u64) -> Ty {
-        length(self.world, &self.lengths, n)
-    }
-    pub fn env(&self, env: EnvId) -> &'w traits::env::Env {
-        self.world.envs.get(env)
+        length(self.global, &self.lengths, n)
     }
 }

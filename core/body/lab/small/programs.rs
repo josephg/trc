@@ -241,6 +241,19 @@ pub mod drops {
         let x = &*&&make(1);
         step();
     }
+    // The value of the inner `&` lives on, and what is borrowed within it does not.
+    pub fn reborrowed_some() {
+        let x = &*&Some(&make(1));
+        step();
+    }
+    pub fn reborrowed_pair() {
+        let x = &*&(make(1), &*&make(2));
+        step();
+    }
+    pub fn reborrowed_field() {
+        let x = &*&(1, &make(1).0);
+        step();
+    }
     pub fn field_of_one() {
         let x = &make(1).0;
         step();

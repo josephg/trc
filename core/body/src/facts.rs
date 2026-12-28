@@ -3,7 +3,7 @@
 use crate::code::ClosureId;
 use crate::items::FnId;
 use crate::token::Tok;
-use crate::types::{Ty, D};
+use crate::types::{ClosureItem, Ty};
 
 /// What Rust does to a value unseen, in the order in which it does it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,5 +41,5 @@ pub struct Facts {
     pub binds: Vec<(Tok, Ty)>,
     /// Calls by name, methods, overloaded operators and indexes: with all type arguments.
     pub calls: Vec<(Span, FnId, Vec<Ty>)>,
-    pub closures: Vec<(Span, ClosureId, D)>,
+    pub closures: Vec<(Span, ClosureId, ClosureItem)>,
 }

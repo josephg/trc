@@ -5,9 +5,8 @@ edition = "2024"
 description = "Reads the bodies of functions: names, types, calls and drops in one pass, and writes their instructions"
 
 [dependencies]
+derust-traits = { path = "../traits" }
 rustc-hash = "2"
-# The solver as the lab has it, until core/traits is there.
-traits = { path = "lab/solver" }
 
 [lints.rust]
 unsafe_code = "forbid"

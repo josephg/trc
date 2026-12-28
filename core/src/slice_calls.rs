@@ -5,16 +5,23 @@ use super::*;
 use derust_run_world::body::code::{self as lc};
 use derust_run_world::body::items as li;
 use derust_run_world::body::token::{Literal, Symbol};
-use derust_run_world::body::types::Tys;
-use derust_run_world::solver::term::D;
+use derust_run_world::body::types::{Ty as Term, Tys, TysAt};
 use derust_run_world::world::World;
+
+/// The type arguments that stand in a finished body.
+fn written(code: &lc::Code, args: Tys) -> &[Term] {
+    match args.at {
+        TysAt::List(at) => &code.tys[at as usize..][..args.len as usize],
+        TysAt::Term(_) => unreachable!("in a finished body they are in its list"),
+    }
+}
 
 impl<'g> Fx<'g> {
     /// The fn that the world calls `id`, with its type arguments.
     fn s_fn(&mut self, o: &mut Of, id: li::FnId, args: Tys) -> Res<(FnId, Vec<Ty>)> {
         use super::slice_types::Items;
-        let args = self.largs(o, &o.code.tys[args.at as usize..][..args.len as usize])?;
-        Here { fx: self, w: o.w, clos: o.closures() }.func(D(id.0), args)
+        let args = self.largs(o, written(o.code, args))?;
+        Here { fx: self, w: o.w, clos: o.closures() }.func(id, args)
     }
     /// A `const` or `static`: its value, or its address.
     pub(super) fn s_item(&mut self, o: &mut Of, id: li::ConstId, args: Tys, ty: Ty) -> Res<E> {
@@ -23,9 +30,9 @@ impl<'g> Fx<'g> {
     }
     /// The same; `lent`: for a reference, so a `const` where it lies, if it lies somewhere.
     fn s_item_place(&mut self, o: &mut Of, id: li::ConstId, args: Tys, ty: Ty, lent: bool) -> Res<E> {
-        let args = self.largs(o, &o.code.tys[args.at as usize..][..args.len as usize])?;
-        let is_static = o.w.consts[&D(id.0)].is_static;
-        let c = Here { fx: self, w: o.w, clos: o.closures() }.const_row(D(id.0))?;
+        let args = self.largs(o, written(o.code, args))?;
+        let is_static = o.w.consts[&id].is_static;
+        let c = Here { fx: self, w: o.w, clos: o.closures() }.const_row(id)?;
         if is_static {
             // Whether it stands within `unsafe` is the checker's business.
             let was = std::mem::replace(&mut self.uns, true);
@@ -372,7 +379,7 @@ impl<'g> Fx<'g> {
             }
             lc::Callee::Value => self.s_call_value(o, l[0], &l[1..], ret, None),
             lc::Callee::Closure { of, .. } => {
-                let by = match o.w.symbols.text(o.w.fns[&D(of.0)].name) {
+                let by = match o.w.symbols.text(o.w.fns[&of].name) {
                     "call" => CallBy::Fn,
                     "call_mut" => CallBy::FnMut,
                     _ => CallBy::FnOnce,

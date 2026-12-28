@@ -10,8 +10,7 @@ use crate::items::*;
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Tri;
 use crate::token::{Kind, Literal, Symbol, Tok};
-use crate::types::{IntTy, Ty, TyKind, Tys, D};
-use traits::term::K;
+use crate::types::{IntTy, Ty, TyKind, Tys};
 
 /// A call whose arguments are read.
 pub struct Call {
@@ -197,10 +196,7 @@ impl<W: Door> Check<'_, '_, W> {
                     });
                     (ty.unwrap_or_else(|| self.sol.ty.int_var()), Const::Int(n))
                 }
-                Literal::Float(Some(of)) => (
-                    self.sol.door.solver().prims[crate::types::IntTy::Usize.prim() as usize + 1 + of as usize],
-                    Const::Float(tok.sym),
-                ),
+                Literal::Float(Some(of)) => (self.sol.door.global().primitive(of), Const::Float(tok.sym)),
                 Literal::Float(None) => {
                     let ty = self.any_wanted(want).filter(|ty| self.sol.ty.is_float(*ty));
                     (ty.unwrap_or_else(|| self.sol.ty.float_var()), Const::Float(tok.sym))
@@ -1003,26 +999,23 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let want = self.wanted(want)?;
         let before: Vec<Ty> = (0..args.len).map(|i| self.sol.ty.shallow(self.sol.ty.item(args, i))).collect();
-        let trial = self.sol.trial();
-        let mut told = None;
-        if self.sol.ty.unify(ret, want) {
-            let new: Vec<Ty> = before
-                .iter()
-                .map(|ty| {
-                    let is = self.sol.ty.shallow(*ty);
-                    // rustc loses it if it is only another open type.
-                    if self.sol.is_older(is, &trial) && !self.sol.ty.is_open(is) {
-                        is
-                    } else {
-                        *ty
-                    }
-                })
-                .collect();
-            if new != before {
-                told = Some(new)
+        let there = self.sol.ty.variables();
+        let told = self.sol.trying(|sol| {
+            if !sol.ty.unify(ret, want) {
+                return None;
             }
-        }
-        self.sol.undo(trial);
+            let of_one = |ty: &Ty| {
+                let is = sol.ty.shallow(*ty);
+                // rustc loses it if it is only another open type.
+                if sol.ty.is_older(is, there) && !sol.ty.is_open(is) {
+                    is
+                } else {
+                    *ty
+                }
+            };
+            let new: Vec<Ty> = before.iter().map(of_one).collect();
+            (new != before).then_some(new)
+        });
         told.map(|new| self.sol.ty.make_list(&new))
     }
 
@@ -1138,7 +1131,7 @@ impl<W: Door> Check<'_, '_, W> {
             .list(tys)
             .to_vec()
             .into_iter()
-            .map(|ty| self.sol.ty.a.ts.open(ty, &erased))
+            .map(|ty| self.sol.ty.a.terms.open(ty, &erased))
             .collect();
         let ret = params.pop().expect("a result");
         self.hold(val);
@@ -1410,7 +1403,7 @@ impl<W: Door> Check<'_, '_, W> {
         let args = if adt == lang.range_full {
             Tys::NONE
         } else {
-            self.sol.ty.vars_for(b"t")
+            self.sol.ty.vars_for(&[ParamKind::Type])
         };
         let ty = self.sol.ty.make(TyKind::Adt(adt, args));
         let count = u32::from(from.is_some()) + u32::from(to.is_some());
@@ -1426,7 +1419,7 @@ impl<W: Door> Check<'_, '_, W> {
         if adt == lang.range_inclusive {
             let new = self
                 .symbol("new")
-                .and_then(|new| self.sol.door.inherent(K::Adt(D(adt.0)), new).first().copied());
+                .and_then(|new| self.sol.door.inherent(Head::Adt(adt), new).first().copied());
             let Some(Member::Fn(id)) = new else {
                 return self.error_val();
             };

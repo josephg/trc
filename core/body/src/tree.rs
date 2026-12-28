@@ -357,11 +357,12 @@ impl<W: Door> Check<'_, '_, W> {
             );
             want = if is_place { Want::Is(to) } else { self.hint(to) };
         }
-        // What `&` is taken of lives as long as this value has to: `&*&&a()`.
-        let extend = cx.extend.or(cx.hold);
-        let val = self.walk(of, Cx { want, extend, hold: extend });
+        // What `&` is taken of lives as long as this value has to: `&*&&a()`. That goes for the operand itself, and
+        // for what is within it only if no `*` is between: in `&*&Some(&a())` the inner temporary ends early.
+        let hold = cx.extend.or(cx.hold);
+        let val = self.walk(of, Cx { want, extend: cx.extend, hold });
         self.go(id);
-        self.addr_of(val, mutable, double, extend, self.first(id))
+        self.addr_of(val, mutable, double, hold, self.first(id))
     }
     fn walk_raw_borrow(&mut self, id: NodeId, of: NodeId, mutable: bool) -> Val {
         let val = self.walk(of, Cx::NONE);

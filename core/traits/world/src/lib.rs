@@ -18,6 +18,7 @@ use derust_traits::{
     term::*,
     terms::Terms,
 };
+pub use read::Words;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// An item by its place in `World::items`. The numbers that the solver sees are the same, but for impls.
@@ -26,6 +27,7 @@ pub struct ItemNumber(pub u32);
 
 #[derive(Debug)]
 struct ItemInfo {
+    hash: u128,
     path: Box<str>,
     krate: CrateId,
 }
@@ -57,6 +59,9 @@ pub struct World {
     sees: FxHashMap<Box<str>, Crates>,
     crate_names: FxHashMap<CrateId, Box<str>>,
     item_envs: FxHashMap<ItemNumber, EnvId>,
+
+    /// Whether those who ask note what they read, as in a process that takes in edits.
+    pub note_reads: bool,
 }
 
 struct ImplRow {
@@ -78,7 +83,7 @@ impl World {
             terms,
             known: Known::tables(),
             lang: Lang::default(),
-            items: vec![ItemInfo { path: "?".into(), krate: CrateId(0) }],
+            items: vec![ItemInfo { hash: 0, path: "?".into(), krate: CrateId(0) }],
             by_hash: FxHashMap::default(),
             traits: ByItem::default(),
             assocs: ByItem::default(),
@@ -96,11 +101,26 @@ impl World {
             sees: FxHashMap::default(),
             crate_names: FxHashMap::default(),
             item_envs: FxHashMap::default(),
+            note_reads: false,
         }
     }
 
     pub fn path(&self, item: ItemNumber) -> &str {
         &self.items[item.0 as usize].path
+    }
+    /// All items with their paths, in the order in which the files name them.
+    pub fn paths(&self) -> impl Iterator<Item = (ItemNumber, &str)> {
+        self.items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (ItemNumber(i as u32), &*item.path))
+    }
+    pub fn krate_of(&self, item: ItemNumber) -> CrateId {
+        self.items[item.0 as usize].krate
+    }
+    /// The hash by which rustc knows it.
+    pub fn hash_of(&self, item: ItemNumber) -> u128 {
+        self.items[item.0 as usize].hash
     }
     /// A term as text, with the last parts of paths.
     pub fn show(&self, terms: &Terms, term: Term) -> String {
@@ -121,6 +141,14 @@ impl World {
     /// The number of an impl that has been read.
     pub fn impl_id(&self, item: ItemNumber) -> Option<ImplId> {
         self.impl_ids.get(&item).copied().filter(|&id| self.impl_row(id).is_some())
+    }
+    /// The number of an impl, also of one that is only read later, or that is of no trait and so has no row here.
+    pub fn number_impl(&mut self, item: ItemNumber) -> ImplId {
+        let impls = &mut self.impls;
+        *self.impl_ids.entry(item).or_insert_with(|| {
+            impls.push(ImplRow { item, row: None });
+            ImplId(impls.len() as u32 - 1)
+        })
     }
     pub fn impl_item(&self, id: ImplId) -> ItemNumber {
         self.impls[id.0 as usize].item
@@ -150,6 +178,10 @@ impl World {
         )
     }
 
+    /// Room for as many terms again as there are.
+    pub fn make_room(&mut self) {
+        self.terms.settle(self.terms.len() as usize);
+    }
     /// Forgets all answers.
     pub fn forget(&mut self) {
         self.terms.forget_notes();

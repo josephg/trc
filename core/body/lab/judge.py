@@ -73,6 +73,8 @@ def bodies_of(said):
     text = re.split(r"^\S+: \d+ of ", said, maxsplit=1, flags=re.M)[0]
     # Not compared: places in the reader's own code, and the names that errors have here.
     text = re.sub(r"^    panic .*", "    panic", text, flags=re.M)
+    # The lab wrote brackets with nothing in them.
+    text = text.replace("<> ==", " ==")
     text = re.sub(r"^(    error E\d+) \w+ at", r"\1 at", text, flags=re.M)
     return [tuple(x.split("\n", 1)) for x in re.split(r"\n(?!    )", text) if "\n" in x]
 
@@ -122,16 +124,16 @@ def judge(binary, crate, accept):
     return crate, total, right, missed, len(code), differ, digest, flags, nodes
 
 
-def count(binary, crate):
-    """Instructions of the processor for one body, all bodies of the crate, with the answers to questions known."""
+def count(binary, crate, *switches):
+    """Instructions of the processor for one body: when all is new, and then with the answers to questions known."""
     command = ["perf", "stat", "-x,", "-e", "instructions:u", binary, DATA, crate, "count"]
     totals = []
     # `--tree`: the first build kept, `imported`, has the reader without a tree as well.
-    for rounds in ("1", "4"):
-        done = subprocess.run([*command, rounds, "--tree"], capture_output=True, text=True)
+    for rounds in ("0", "1", "4"):
+        done = subprocess.run([*command, rounds, "--tree", *switches], capture_output=True, text=True)
         totals.append(int(done.stderr.strip().splitlines()[-1].split(",")[0]))
     bodies = len(read(f"{LAB}/code/{LAB_BUILD}/{crate}").splitlines())
-    return (totals[1] - totals[0]) / 3 / bodies
+    return (totals[1] - totals[0]) / bodies, (totals[2] - totals[1]) / 3 / bodies
 
 
 def main():
@@ -170,8 +172,12 @@ def main():
         print("for accepted.txt:\n" + "\n".join(f"{crate} {digest}" for crate, digest in digests.items()))
     if args.count:
         for crate in ("serde_json@1.0.157", "regex_automata@0.4.19", "syn@3.0.12", "rayon@1.12.0", "clap_builder@4.6.7"):
-            new, old = count(binary, crate), count(f"{OUT}/bin/{args.beside}", crate)
-            print(f"  {crate:24} {new:8.0f} instructions a body, {args.beside} {old:8.0f}: {100 * (new / old - 1):+.1f} %")
+            old = count(f"{OUT}/bin/{args.beside}", crate)
+            print(f"  {crate:24} instructions a body, all new and then answers known: {args.beside} {old[0]:8.0f} {old[1]:8.0f}", end="")
+            for name, switches in (("now", []), ("without notes", ["--no-notes"])):
+                new = count(binary, crate, *switches)
+                print("; " + name + "".join(f" {x:8.0f} ({100 * (x / y - 1):+.1f} %)" for x, y in zip(new, old)), end="")
+            print()
     enough = args.quick or bodies >= BODIES and right >= RIGHT and written >= BODIES and missed <= SPOILT
     if not enough:
         print(f"too few: wanted are {RIGHT} right of {BODIES}, and at most {SPOILT} spoilt ones not found")
