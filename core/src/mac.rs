@@ -3,8 +3,7 @@
 //! whoever parses just moves its cursor there and back. Next to each such token, `G::side` says where it comes from:
 //! the position in the source it was copied from, or `CTX | c` if it was written in the macro's body. `c` is the
 //! context: two words in front of the expansion, `tok(c)` the position of the call, `side(c)` the same kind of word for
-//! the token in the macro's body, `tok(c + 1) >> 6` = `Macro::at`. With `TOUCHES` the token is the second half of a
-//! sign, see `G::glued`.
+//! the token in the macro's body, `tok(c + 1) >> 6` = `Macro::at`. With `RAW` the name is written `r#name`.
 use crate::follow::Ended;
 use crate::load::{PAD, X0};
 use crate::marks::Extent;
@@ -30,9 +29,9 @@ pub mod rules;
 pub mod syntax;
 
 pub const CTX: u32 = 1 << 31;
-/// In a `side` word, which else has a place below that or a context: nothing is between this token and the one before,
-/// and they are one sign for a macro. Only `G::sidew` hides it.
-pub const TOUCHES: u32 = 1 << 30;
+/// In a `side` word, which else has a place below that or a context: the name or lifetime has an `r#`, which a place in
+/// the source shows by itself, but a context does not. Only `G::marked_side` tells it.
+pub const RAW: u32 = 1 << 30;
 /// Room for the text of literals made by macros, behind the source text.
 pub const TEXT: usize = 1 << 28;
 /// Expansions within expansions, as many as rustc allows.
@@ -134,8 +133,21 @@ struct Arm {
     nlv: usize,
     /// Fragments that it takes and does not use.
     idle: Vec<u32>,
-    /// Where in what it writes there is a sign of two tokens, see `G::glued`.
-    signs: Vec<u32>,
+    /// Where in what it writes there is an `r#name`, once it has written something: before, places in the source may
+    /// not be known yet.
+    raws: std::sync::OnceLock<Vec<u32>>,
+}
+impl Arm {
+    fn raws(&self, g: &G) -> &[u32] {
+        let find = || {
+            let runs = self.out.iter().filter_map(|o| match o {
+                Out::Run(s, n) => Some(*s..s + n),
+                _ => None,
+            });
+            runs.flatten().filter(|q| g.is_raw(*q)).collect()
+        };
+        self.raws.get_or_init(find)
+    }
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
@@ -620,7 +632,7 @@ pub struct Shared {
     pub mark: AtomicUsize,
     /// How much of it this crate has taken.
     pub taken: AtomicUsize,
-    /// Pieces, or what is left of them, that this crate has and no `X` writes to: from .. to.
+    /// Pieces, or what is left of them, that evaluators of this crate have had and no `X` writes to: from .. to.
     spare: std::sync::Mutex<Vec<(u32, u32)>>,
     /// Only with `DERUST_STRICT`: the pieces that an `X` may still write to.
     held: std::sync::Mutex<Vec<(u32, u32)>>,
@@ -834,19 +846,10 @@ impl G {
     #[inline]
     pub fn glued(&self, q: u32, t: u32) -> Sign {
         match (t, self.tok(q + 1)) {
-            (k::LT, k::MINUS) if self.touches_next(q) => Sign { is: odd::LEFT_ARROW, tokens: 2 },
-            (k::DOT2, k::DOT) if self.touches_next(q) => Sign { is: odd::DOT3, tokens: 2 },
+            (k::LT, half::MINUS) => Sign { is: odd::LEFT_ARROW, tokens: 2 },
+            (k::DOT2, half::DOT) => Sign { is: odd::DOT3, tokens: 2 },
             _ => Sign { is: t, tokens: 1 },
         }
-    }
-    /// Is there nothing between the token at `q`, the first half of a sign, and the next one?
-    #[cold]
-    pub fn touches_next(&self, q: u32) -> bool {
-        if self.is_second_half(q + 1) {
-            return true;
-        }
-        let at = |q| self.offset(self.srcpos(q));
-        at(q) + if self.tok(q) == k::DOT2 { 2 } else { 1 } == at(q + 1)
     }
     /// Macro `i` outside of fns.
     #[inline]
@@ -870,23 +873,24 @@ impl G {
 }
 
 impl G {
-    /// Where among the tokens `l`, which a macro made of the item at `p`, the item of the same kind and name begins.
+    /// Where among the tokens `l`, which a macro made of the item at `p`, items of the same kind and name begin: of
+    /// several a `cfg` leaves out all but one.
     #[cold]
-    fn same_item(&self, mut p: u32, l: &[u32]) -> Option<usize> {
+    fn same_items(&self, mut p: u32, l: &[u32]) -> Vec<usize> {
         let kind = |t: u32| {
             matches!(t.kind(), k::KW | k::IDENT) && matches!(t.payload(), s::STRUCT | s::ENUM | s::UNION | s::FN)
         };
         while !kind(self.tok(p)) {
             if self.tok(p).kind() == k::EOF {
-                return None;
+                return vec![];
             }
             p += if opens(self.tok(p)) { self.tok(p).payload() } else { 0 } + 1;
         }
         let what = [self.tok(p), self.tok(p + 1)];
-        let (mut i, mut begin) = (0, 0);
+        let (mut i, mut begin, mut found) = (0, 0, vec![]);
         while i + 1 < l.len() {
             if l[i..i + 2] == what {
-                return Some(begin);
+                found.push(begin);
             }
             let t = l[i];
             i += if opens(t) { t.payload() } else { 0 } as usize + 1;
@@ -894,14 +898,14 @@ impl G {
                 begin = i;
             }
         }
-        None
+        found
     }
 }
 
 /// What a macro takes as one token: which, and how many of ours that is.
 pub struct Sign {
-    is: u32,
-    tokens: u32,
+    pub is: u32,
+    pub tokens: u32,
 }
 /// What the lexer reports as an identifier before a `!` is one.
 #[inline]
@@ -1030,6 +1034,22 @@ struct Skim<'g, const DEEP: bool> {
     cut: bool,   // what is read is cut out by a `cfg`
     /// What is not Rust in the blocks so far, if one goes on behind it.
     broken: Option<Vec<syntax::Broken>>,
+}
+/// The expressions from `q` to `e`, which commas separate: the arguments of a macro of the library.
+pub fn arguments(g: &G, mut q: u32, e: u32) -> Vec<std::ops::Range<u32>> {
+    let mut found = vec![];
+    while q < e {
+        if g.tok(q) == k::COMMA {
+            fail(q, "expected expression, found `,`");
+        }
+        let to = skim(g).frag(fr::EXPR, q);
+        if to < e && g.tok(to) != k::COMMA {
+            fail(to, "expected token: `,`");
+        }
+        found.push(q..to);
+        q = to + 1;
+    }
+    found
 }
 fn skim(g: &G) -> Skim<'_, false> {
     Skim {
@@ -1756,10 +1776,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             k::IDENT if self.t(q + 1) == k::AT => return self.pat1(q + 2),
             k::DOT2 | k::DOT2EQ => {
-                if DEEP && self.t(q + 1) == k::DOT && !self.bound_starts(q + 2) {
+                let three = self.t(q + 1) == half::DOT;
+                if DEEP && three && !self.bound_starts(q + 2) {
                     crate::follow::three_dots(q).raise();
                 }
-                q += 1;
+                q += 1 + three as u32;
                 return if self.bound_starts(q) { self.range_end(q) } else { q };
             }
             k::NTO if matches!(self.nt(q), fr::PAT | fr::PATP) => return self.group(q),
@@ -1780,7 +1801,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             );
         }
         if matches!(self.t(q), k::DOT2 | k::DOT2EQ) {
-            q += 1 + (self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT) as u32;
+            q += 1 + (self.t(q) == k::DOT2 && self.t(q + 1) == half::DOT) as u32;
             if self.bound_starts(q) {
                 return self.range_end(q);
             }
@@ -2194,7 +2215,7 @@ impl G {
     /// The end of the operand at `q`, with what is before it, as `&mut`, and behind it, as `.a(b)?`.
     #[cold]
     pub fn skip_operand(&self, mut q: u32) -> u32 {
-        while matches!(self.tok(q), k::MINUS | k::BANG | k::STAR | k::AND | k::ANDAND) {
+        while matches!(self.tok(q).kind(), k::MINUS | k::BANG | k::STAR | k::AND | k::ANDAND) {
             q += 1 + (self.tok(q + 1) == kw(s::MUT)) as u32;
         }
         let mut skim = skim(self);
@@ -2273,7 +2294,7 @@ impl Def_<'_> {
             reps: vec![],
             nlv: 0,
             idle: vec![],
-            signs: vec![],
+            raws: Default::default(),
         }
     }
     /// `$( .. ) sep op` at `q`, the `$`: (position after it, separator or 0, operator).
@@ -2546,7 +2567,7 @@ impl Def_<'_> {
             }
             Ok(t) => {
                 let from = of_name(name) + 4;
-                let at = (from..close).find(|p| norm(g.tok(*p)) == t).unwrap_or(from);
+                let at = (from..close).find(|p| g.glued(*p, norm(g.tok(*p))).is == t).unwrap_or(from);
                 (format!("`{}`", g.tok_text(t)), at, Extent::Token)
             }
         };
@@ -2770,7 +2791,7 @@ impl Def_<'_> {
                         used.push(var(&mut q));
                     } else if q < e
                         && (matches!(norm(t).kind(), k::IDENT | k::KW) || t.kind() == k::STR)
-                        && !g.raw_name(q)
+                        && !g.is_raw(q)
                     {
                         q += 1;
                     } else {
@@ -3060,7 +3081,6 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
         d.open = b;
         d.body(b + 1, e, false, &mut used);
         d.modes();
-        d.arm.signs = (b + 1..e).filter(|q| g.glued(*q, g.tok(*q)).tokens == 2).collect();
         m.arms.push(d.arm);
         p = e + 1;
         if p < end {
@@ -3170,6 +3190,8 @@ pub struct X<'g> {
 /// All of an `X` that borrows nothing, as `Room` is of an `Fx`.
 #[derive(Default)]
 pub struct XRoom {
+    /// See `X::of_evaluator`.
+    of_evaluator: bool,
     /// The piece, and the next free position in it.
     base: u32,
     end: u32,
@@ -3260,7 +3282,7 @@ impl Drop for X<'_> {
             // `Release`, and `Acquire` where it is taken: what this thread has written behind `pos` must not come after
             // what the next one writes there.
             let last = self.g.mac.xnext.0.compare_exchange(self.end as usize, to, Release, Relaxed);
-            if last.is_err() {
+            if last.is_err() && self.of_evaluator {
                 self.g.mac.spare.lock().unwrap().push((self.pos, self.end));
             }
         }
@@ -3303,6 +3325,13 @@ impl<'g> X<'g> {
     pub fn with(g: &'g G, room: XRoom) -> Self {
         X { g, room }
     }
+    /// One for an evaluator: these read bodies in any order, so each may begin in a piece that another one has left,
+    /// wherever that is.
+    pub fn of_evaluator(g: &'g G) -> Self {
+        let mut x = X::new(g);
+        x.of_evaluator = true;
+        x
+    }
     /// All of it but the crate. Its piece goes back to that.
     pub fn put_aside(mut self) -> XRoom {
         self.reset();
@@ -3318,6 +3347,7 @@ impl<'g> X<'g> {
         X {
             g,
             room: XRoom {
+                of_evaluator: false,
                 lines: g.lines,
                 base: 0,
                 end: 0,
@@ -3490,9 +3520,11 @@ impl<'g> X<'g> {
         // `source_of` must not follow.
         for i in 0..old {
             let q = self.start + i;
-            let (mut w, context) = (self.g.marked_side(q), self.g.sidew(q) & !CTX);
+            let mut w = self.g.marked_side(q);
+            let context = w & !CTX & !RAW;
             if w & CTX != 0 && context >= self.start && context < self.pos {
-                w += new - self.start;
+                // The new piece may lie in front of the old one.
+                w = w - self.start + new;
             }
             self.set(new + i, self.g.tok(q), w);
             if self.lines {
@@ -3504,6 +3536,7 @@ impl<'g> X<'g> {
         if self.unfit.0 == self.start {
             self.unfit.0 = new;
         }
+        debug_assert!(new >= self.end, "a piece of the space for expansions lies in front of the one before");
         self.g.mac.hands_over((self.base, self.end), Some((new, end)), self.g.watched);
         if self.jumped == self.jumps.len() {
             self.room
@@ -3515,14 +3548,19 @@ impl<'g> X<'g> {
     }
     /// A piece that has room for `n` tokens behind `old` others: where it begins and ends.
     fn new_piece(&self, old: u32, n: u32) -> (u32, u32) {
+        // Within a body, and among items, what is made later lies behind what was made before. So a piece in front of
+        // the one that is full is not for this one.
         let fits = |x: &(u32, u32)| {
-            x.0 as usize >= self.g.mac.mark.load(Relaxed) && (x.1 - x.0) as usize >= (old + n) as usize + BLOCK
+            x.0 >= self.end
+                && x.0 as usize >= self.g.mac.mark.load(Relaxed)
+                && (x.1 - x.0) as usize >= (old + n) as usize + BLOCK
         };
-        let mut spare = self.g.mac.spare.lock().unwrap();
-        if let Some(i) = spare.iter().rposition(fits) {
-            return spare.swap_remove(i);
+        if self.of_evaluator {
+            let mut spare = self.g.mac.spare.lock().unwrap();
+            if let Some(i) = spare.iter().rposition(fits) {
+                return spare.swap_remove(i);
+            }
         }
-        drop(spare);
         // Larger ones where much is made: the end of each is lost, up to the size of the next expansion.
         let made = self.g.mac.taken.load(Relaxed);
         let least = 4 * (old as usize + n as usize);
@@ -4701,11 +4739,10 @@ impl<'g> X<'g> {
         let w = self.g.ctx(q);
         CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32
     }
-    /// The token at `q` has been written behind the first half of its sign. The place that it knows is that of the
-    /// call, but another macro that gets it has to see that nothing is between them.
+    /// The name at `q` has been written with an `r#`.
     #[cold]
-    fn mark_second_half(&self, q: u32) {
-        self.g.side.set(q as usize, self.g.side.get(q as usize) | TOUCHES);
+    fn mark_raw(&self, q: u32) {
+        self.g.side.set(q as usize, self.g.side.get(q as usize) | RAW);
     }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
@@ -4725,8 +4762,10 @@ impl<'g> X<'g> {
                         }
                         self.pos += n;
                     }
-                    for q in arm.signs.iter().filter(|q| (s..s + n).contains(q)) {
-                        self.mark_second_half(self.pos - (s + n - q) + 1);
+                    if self.g.syms.raws.load(Relaxed) != 0 {
+                        for q in arm.raws(self.g).iter().filter(|q| (s..s + n).contains(q)) {
+                            self.mark_raw(self.pos - (s + n - q));
+                        }
                     }
                 }
                 Out::Open(k, j) => {
@@ -4919,9 +4958,9 @@ impl<'g> X<'g> {
                                 let c = self.own(m, sep);
                                 self.meet(self.g.tok(sep));
                                 self.push(norm(self.g.tok(sep)), c);
-                            }
-                            if n == 2 {
-                                self.mark_second_half(self.pos - 1);
+                                if self.g.is_raw(sep) {
+                                    self.mark_raw(self.pos - 1);
+                                }
                             }
                         }
                         for &(v, (lv, _), s) in &old {
@@ -4995,7 +5034,7 @@ impl<'g> X<'g> {
                 }
                 let (a, z) = self.lv[(x.base + l) as usize][n as usize];
                 t = g.tok(a);
-                if matches!(t.kind(), k::IDENT | k::KW) && g.raw_name(a) {
+                if matches!(t.kind(), k::IDENT | k::KW) && g.is_raw(a) {
                     fail(q, "`${concat(..)}` currently does not support raw identifiers");
                 }
                 // Invisible brackets around a literal.
@@ -5143,7 +5182,7 @@ impl<'g> X<'g> {
                 )
             };
         }
-        if !raw && self.pos > self.start && g.tok(self.pos - 1) == k::DOT && g.tok(self.pos - 2) != k::DOT2 {
+        if !raw && self.pos > self.start && g.tok(self.pos - 1) == k::DOT {
             fail(s, format!("unexpected token: `{}` metavariable", self.g.frag_name(kind)));
         }
         // `$a;` with a macro call in it is one as a statement, which may make several.
@@ -5272,7 +5311,7 @@ impl<'g> X<'g> {
                 if e == s + 1 || matches!(t.kind(), k::LP | k::LB | k::NTO) && s + t.payload() + 1 == e {
                     return false;
                 }
-                if e == s + 2 && t == k::MINUS {
+                if e == s + 2 && t.kind() == k::MINUS {
                     return mode & WRAP != 0;
                 }
                 // A call of a macro may stand where a pattern is read, and what was matched as an expression is only
@@ -5421,14 +5460,9 @@ impl X<'_> {
             Native::Concat => {
                 self.depth += 1;
                 let mut b = vec![];
-                let mut q = s;
-                while q < e {
-                    q = self.piece(q, true, &mut b);
-                    if q < e {
-                        if g.tok(q) != k::COMMA {
-                            fail(q, "expected `,`");
-                        }
-                        q += 1;
+                for x in arguments(g, s, e) {
+                    if self.piece(x.start, true, &mut b) != x.end {
+                        fail(x.start, "expected a literal");
                     }
                 }
                 self.depth -= 1;
@@ -5510,6 +5544,9 @@ impl X<'_> {
             }
             Native::Env | Native::OptionEnv => {
                 let opt = matches!(n, Native::OptionEnv);
+                if !opt && !(1..3).contains(&arguments(g, s, e).len()) {
+                    fail(call, "`env!()` takes 1 or 2 arguments");
+                }
                 let mut b = vec![];
                 let mut q = self.piece(s, false, &mut b);
                 let v = String::from_utf8_lossy(&b).into_owned();
@@ -5606,12 +5643,10 @@ impl X<'_> {
         }
         let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
         self.begin(call, GLOBAL, 0, &[0]);
-        let (front, before) = front
-            .and_then(|(p, l)| Some((l, self.g.same_item(p, &r.t)?)))
-            .unwrap_or((&[], usize::MAX));
-        self.need((r.t.len() + front.len()) as u32);
+        let (front, before) = front.map_or((&[][..], vec![]), |(p, l)| (l, self.g.same_items(p, &r.t)));
+        self.need((r.t.len() + front.len() * before.len()) as u32);
         for (i, (t, s)) in r.t.iter().zip(&r.s).enumerate() {
-            if i == before {
+            if before.contains(&i) {
                 for (j, q) in front.iter().enumerate() {
                     let mut t = self.g.tok(*q);
                     // In a `cfg_attr` there is more between the brackets.
@@ -5954,10 +5989,7 @@ impl X<'_> {
             }
             return e + 1;
         }
-        if t.kind() == k::MACID
-            || matches!(t.kind(), k::IDENT | k::PATH) && g.tok(q + 1).kind() != k::COMMA
-            || t.kind() == k::KW && at_mac(g, q)
-        {
+        if t.kind() == k::MACID || matches!(t.kind(), k::IDENT | k::PATH | k::KW) && at_mac(g, q) {
             let (s, e, after) = self.call(q);
             self.depth += 1;
             if self.piece(s, any, out) != e {
@@ -6185,33 +6217,44 @@ impl G {
     /// The token `t` at `q`, as it is compared with that of a pattern: `r#a` is another than `a`.
     #[inline]
     fn rawed(&self, t: u32, q: u32) -> u32 {
-        if t.kind() == k::IDENT
-            && self.syms.raws.load(Relaxed) & crate::lex::raw_bit(t.payload()) != 0
-            && self.is_raw(q)
-        {
+        if t.kind() == k::IDENT && self.is_raw(q) {
             t | 1 << 31
         } else {
             t
         }
     }
-    #[cold]
+    /// Is the name or lifetime at `q` written with an `r#`?
     pub fn is_raw(&self, q: u32) -> bool {
-        let r = if q < X0 { q } else { self.sidew(q) };
-        r & CTX == 0 && self.tok(r).kind() == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")
+        let t = norm(self.tok(q));
+        let start: &[u8] = match t.kind() {
+            k::IDENT => b"r#",
+            k::LIFE => b"'r#",
+            _ => return false,
+        };
+        self.syms.raws.load(Relaxed) & crate::lex::raw_bit(t.payload()) != 0 && self.has_raw_sign(q, t, start)
+    }
+    #[cold]
+    fn has_raw_sign(&self, q: u32, t: u32, start: &[u8]) -> bool {
+        if q < X0 {
+            // A token that is made has the place of another one.
+            return norm(self.tok(q)) == t && self.src[self.offset(q)..].starts_with(start);
+        }
+        let w = self.marked_side(q);
+        w & RAW != 0 || w & CTX == 0 && self.has_raw_sign(w, t, start)
     }
     /// The `side` word of a token in an expansion.
     #[inline]
     pub fn sidew(&self, q: u32) -> u32 {
-        self.marked_side(q) & !TOUCHES
+        self.marked_side(q) & !RAW
     }
-    /// The same with `TOUCHES`, for whoever copies the token.
+    /// The same with `RAW`, for whoever copies the token.
     #[inline]
     pub fn marked_side(&self, q: u32) -> u32 {
         self.side.get(q as usize)
     }
-    /// Is the token at `q` marked as the second half of a sign? In the source none is.
+    /// Is the token at `q` the second half of a `<-` or `...`?
     pub fn is_second_half(&self, q: u32) -> bool {
-        q >= X0 && self.marked_side(q) & TOUCHES != 0
+        matches!(self.tok(q), half::MINUS | half::DOT)
     }
     /// The context of the token at `q`: 0 if it was written outside of macros.
     #[inline]
@@ -6233,12 +6276,6 @@ impl G {
             q = if w & CTX == 0 { w } else { self.tok(w & !CTX) };
         }
         q
-    }
-    /// Is the name at `q` written as `r#name`?
-    #[cold]
-    fn raw_name(&self, q: u32) -> bool {
-        let q = self.srcpos(q);
-        q != NONE && self.src[self.offset(q)..].starts_with(b"r#")
     }
     /// The position in the source that the token at `q` comes from, or of the outermost call if it was written in a
     /// macro.
@@ -6670,7 +6707,7 @@ impl G {
         let again = || {
             let mut m = define(self, self.tok(call).payload(), open, GLOBAL, 0);
             let ctxs = std::mem::take(&mut m.ctxs);
-            let mut x = X::new(self);
+            let mut x = X::of_evaluator(self);
             x.marks = true;
             let made = x.expand_marked(&m, call, self.args_of(call), &ctxs);
             let r = made.and_then(|(first, end)| self.made_from(first + (q - head - 2), first, end, q));
@@ -7198,6 +7235,8 @@ impl G {
             k::ODD => match t {
                 odd::DOLLAR => "$",
                 odd::QUEST => "?",
+                odd::LEFT_ARROW => "<-",
+                odd::DOT3 => "...",
                 _ => "~",
             }
             .into(),
@@ -7212,7 +7251,7 @@ impl G {
     }
     /// Is the token at `q` followed by a space where it was written? In macros all are.
     pub fn spaced(&self, q: u32) -> bool {
-        if q >= X0 && self.is_second_half(q + 1) {
+        if self.is_second_half(q + 1) {
             return false;
         }
         let r = if q < X0 { q } else { self.sidew(q) };
@@ -7338,12 +7377,17 @@ impl G {
                 joint = !self.spaced(last);
             } else {
                 let r = if q < X0 { q } else { self.sidew(q) };
-                if r & CTX == 0
+                if self.is_raw(q) {
+                    let (sign, name) = if t.kind() == k::LIFE {
+                        ("'r#", self.name(t.payload()))
+                    } else {
+                        ("r#", self.name(t.payload()))
+                    };
+                    o.push_str(sign);
+                    o.push_str(name);
+                } else if r & CTX == 0
                     && (r >= X0 || self.tok(r) == t)
-                    && (matches!(t.kind(), k::INT | k::CHAR | k::BYTE)
-                        || t == odd::SUFFIX
-                        || t.kind() == k::IDENT && self.src[self.offset(r)..].starts_with(b"r#")
-                        || t.kind() == k::LIFE && self.src[self.offset(r)..].starts_with(b"'r#"))
+                    && (matches!(t.kind(), k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX)
                 {
                     let a = self.offset(r);
                     o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)]));

@@ -343,6 +343,7 @@ fn bare_aty(tr: TraitId, tok: u32) -> AType {
         nw: 0,
         rlx: false,
         sized: false,
+        has_size: false,
         stands: StandsBits::RESULT,
         alias: Maybe::NONE,
     }
@@ -677,7 +678,8 @@ impl<'g> Collect<'g> {
             match self.t().kind() {
                 k::SEMI => break,
                 k::LP | k::LB | k::LC => self.skip_group(),
-                k::EOF => fail(q, NO_SEMI),
+                // Behind that is what others read.
+                k::EOF | k::RC => fail(q, NO_SEMI),
                 _ => self.p += 1,
             }
         }
@@ -2253,7 +2255,7 @@ impl<'g> Collect<'g> {
                     k::LC | k::LB | k::LP => self.skip_group(),
                     k::BANG => self.skip_call(),
                     k::SEMI if kind >= 2 => break,
-                    k::SEMI | k::EOF => self.no_body(sig),
+                    k::SEMI | k::EOF | k::RC => self.no_body(sig),
                     _ => self.p += 1,
                 }
             }
@@ -2308,6 +2310,7 @@ impl<'g> Collect<'g> {
     }
     /// What follows in a `use` after the path that ends with step `up`.
     fn use_tree(&mut self, mut up: u32, vis: u32) {
+        let from = self.p;
         loop {
             let tk = self.p;
             let t = self.t();
@@ -2371,8 +2374,9 @@ impl<'g> Collect<'g> {
                     });
                     return self.import(up, name, vis, if only || name == s::UNDERSCORE { TYPE_ONLY } else { 0 });
                 }
-                k::NTO if up == 0 => {
-                    up = self.use_fragment();
+                // Where a tree begins, also one in the braces of another, but not behind a `::`.
+                k::NTO if tk == from => {
+                    up = self.use_fragment(up);
                     if self.eat(k::PATH) {
                         continue;
                     }
@@ -2384,13 +2388,12 @@ impl<'g> Collect<'g> {
             }
         }
     }
-    /// A `$p:path` in a `use`: its last step.
+    /// A `$p:path` in a `use`, behind the step `up`: its last step.
     #[cold]
-    fn use_fragment(&mut self) -> u32 {
+    fn use_fragment(&mut self, mut up: u32) -> u32 {
         let end = self.p + self.t().payload();
-        let mut up = 0;
         self.p += 1;
-        if self.t() == k::PATH {
+        if self.t() == k::PATH && up == 0 {
             up = self.step(up, s::UNDERSCORE, self.p);
             self.p += 1;
         }

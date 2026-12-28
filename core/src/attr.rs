@@ -1662,14 +1662,19 @@ pub fn macro_use(g: &G, p: u32, end: u32) {
 #[cold]
 fn joined(g: &G, q: u32) -> Option<u32> {
     let (o, mut b) = (crate::collect::call_group(g, q - 1), vec![]);
+    let mut behind_piece = false;
     for q in o + 1..o + g.tok(o).payload() {
         let t = g.tok(q);
         match t.kind() {
+            k::NTO | k::NTC => continue,
+            // What has no comma, or two, the macro tells.
+            _ if (t == k::COMMA) != behind_piece => return None,
             k::STR => b.extend_from_slice(&str_bytes(g.lit(t.payload()), 0)),
             k::INT => b.extend(t.payload().to_string().into_bytes()),
-            k::NTO | k::NTC | k::COMMA => {}
+            k::COMMA => {}
             _ => return None,
         }
+        behind_piece = !behind_piece;
     }
     Some(g.new_text(format!("{:?}", String::from_utf8_lossy(&b)).as_bytes()))
 }
@@ -1688,7 +1693,7 @@ fn called(g: &G, p: u32, end: u32) -> Option<u32> {
     .then_some(q)
 }
 /// Where the name `concat` is in `::core::concat!(..)` at `q`; else `q`.
-fn name_of_macro(g: &G, q: u32) -> u32 {
+pub fn name_of_macro(g: &G, q: u32) -> u32 {
     let of_lib = q + (g.tok(q) == k::PATH) as u32;
     if g.tok(of_lib).kind() == k::IDENT
         && matches!(g.name(g.tok(of_lib).payload()), "core" | "std")

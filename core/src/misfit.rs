@@ -123,7 +123,11 @@ impl Around<'_> {
     }
     /// Is it a statement, or the first part of one that no type begins?
     fn is_statement(&self) -> bool {
-        matches!(self.kind_before(), k::LC | k::SEMI)
+        // `use a::{$t, b}`: in these braces are paths.
+        let of_import =
+            self.kind_before() == k::LC && (self.g.tok(self.before - 1) == k::PATH || self.is(self.before - 1, s::USE));
+        !of_import
+            && matches!(self.kind_before(), k::LC | k::SEMI)
             && matches!(
                 self.kind_behind(),
                 k::LP | k::LC | k::SEMI | k::COMMA | k::RC | k::DOT | k::EQ | k::COLON | k::FATARROW

@@ -1629,6 +1629,7 @@ fn builtin(g: &G) {
             nw: 0,
             rlx: false,
             sized: false,
+            has_size: false,
             stands: StandsBits::RESULT,
             alias: Maybe::NONE,
         })

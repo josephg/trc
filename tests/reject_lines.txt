@@ -14,3 +14,4 @@ tests/reject_open/valid_index_by_a_bound.rs:0 valid: we say E0308
 tests/reject_open/valid_object_of_sized.rs:0 valid: we say E0038
 tests/reject_open/bound_held_for_static_only.rs:7 lifetimes: incompatible lifetime on type (a type that has only lifetimes, in a field)
 tests/reject_open/known_by_tuple.rs:6 this arithmetic operation will overflow
+tests/reject_open/lives_for_all.rs:25 implementation of `Lives` is not general enough

@@ -429,7 +429,7 @@ impl Fx<'_> {
         }
         if self.puts_off.constants() {
             self.deferred = true;
-            self.eat(k::MINUS);
+            self.eat_minus();
             self.p += if matches!(self.t().kind(), k::LC | k::NTO) {
                 self.t().payload()
             } else {
@@ -539,7 +539,12 @@ impl Fx<'_> {
         }
         let int = ty.is_local() && mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar);
         // In the head of an impl nothing else looks at it.
-        if (one || p + 2 == self.p) && self.g.tok(p) == k::MINUS && !ty.is_local() && is_int(ty) && !is_signed(ty) {
+        if (one || p + 2 == self.p)
+            && self.g.tok(p).kind() == k::MINUS
+            && !ty.is_local()
+            && is_int(ty)
+            && !is_signed(ty)
+        {
             fail(p, format!("cannot apply unary operator `-` to type `{}`", self.tn(ty)));
         }
         if ty.is_local() && !int {
@@ -644,7 +649,7 @@ impl Fx<'_> {
     /// at its last token.
     #[cold]
     pub(super) fn literal_default(&mut self, of: Ty) {
-        let (q, neg) = (self.p, self.eat(k::MINUS));
+        let (q, neg) = (self.p, self.eat_minus());
         let of = self.sh(of);
         let fits = match self.t() {
             t if t == kw(s::TRUE) || t == kw(s::FALSE) => of == t::BOOL,

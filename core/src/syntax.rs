@@ -283,7 +283,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             return;
         }
         while q < end && self.t(q) != k::AT {
-            if matches!(self.t(q), k::DOT2 | k::DOT2EQ) && self.t(q + 1) != k::DOT {
+            if matches!(self.t(q), k::DOT2 | k::DOT2EQ) && self.t(q + 1) != half::DOT {
                 fail(q, "the range pattern here has ambiguous interpretation");
             }
             q = if opens(self.t(q)) { self.group(q) } else { q + 1 };
@@ -474,7 +474,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     fn fn_type_param(&mut self, q: u32) -> u32 {
         let mut q = self.attrs(q);
-        if self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT {
+        if self.t(q) == k::DOT2 && self.t(q + 1) == half::DOT {
             return q + 2;
         }
         if self.is(q, s::MUT) {
@@ -1612,7 +1612,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 p + 1
             };
         }
-        if self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT {
+        if self.t(q) == k::DOT2 && self.t(q + 1) == half::DOT {
             return q + 2;
         }
         if self.is(q, s::CONST) && self.t(q + 1).kind() == k::IDENT {
@@ -1638,7 +1638,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.t(e) != k::COLON {
             self.wrong(e, "one of `:`, `@`, or `|`");
         }
-        if self.t(e + 1) == k::DOT2 && self.t(e + 2) == k::DOT {
+        if self.t(e + 1) == k::DOT2 && self.t(e + 2) == half::DOT {
             return e + 3;
         }
         self.ty(e + 1, true)

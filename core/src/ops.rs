@@ -142,7 +142,9 @@ impl<'g> Fx<'g> {
             if self.tl_on {
                 self.tl_arith(given, at);
             }
-            return self.arith(tk, l, r, t0);
+            let e = self.arith(tk, l, r, t0);
+            self.by_ref = false;
+            return e;
         }
         self.hzv(l.v(), t0);
         if self.tl_on && self.tl.given.len() == given {
@@ -275,6 +277,7 @@ impl<'g> Fx<'g> {
             return None;
         }
         let (l, r) = (self.rv(l), self.rv(r));
+        self.by_ref = a != 0 || b != 0;
         Some((if a != 0 { self.deref(l) } else { l }, if b != 0 { self.deref(r) } else { r }))
     }
     /// `place op= r` for types that have it from an impl; the cursor is after the operator. Unlike the builtin ones
@@ -324,6 +327,7 @@ impl<'g> Fx<'g> {
                 if let Some((l, r)) = self.lit_refs(tb, at, r) {
                     self.tl.given.truncate(given);
                     let x = self.arith(tb, l, r, u32::MAX);
+                    self.by_ref = false;
                     self.assign(at, x);
                     return Self::unit();
                 }
