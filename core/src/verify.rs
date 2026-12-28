@@ -990,7 +990,6 @@ mod tests {
     const HEAD: u32 = 1;
     const OUT: u32 = 2;
     const START: usize = 1;
-    const ENDS: usize = 2;
     const TEST: usize = 3;
     const BRANCH: usize = 4;
     const MINUS: usize = 5;
