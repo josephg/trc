@@ -16,6 +16,7 @@ pub enum Kind {
     Two = 2,
 }
 const N: i32 = 3;
+const AT: usize = 1;
 const CELL: Cell<i32> = Cell::new(1);
 const NO_CELL: Option<Cell<i32>> = None;
 const NO_DROP: Option<R> = None;
@@ -121,6 +122,9 @@ pub mod yes {
     pub fn no_drop_by_name() -> &'static Option<R> {
         &NO_DROP
     }
+    pub fn element() -> &'static i32 {
+        &[1, 2][1usize]
+    }
     pub fn block() -> &'static i32 {
         &{ 1 + 2 }
     }
@@ -173,7 +177,7 @@ pub mod by_value {
     pub fn divisor() -> &'static i32 {
         &(6 / N)
     }
-    pub fn element() -> &'static i32 {
-        &[1, 2][1usize]
+    pub fn element_by_name() -> &'static i32 {
+        &[1, 2][AT]
     }
 }

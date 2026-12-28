@@ -36,6 +36,8 @@ pub enum Path0 {
 pub struct PathArgs {
     pub of_type: Option<Tys>,
     pub own: Option<u32>,
+    /// It is a variant that was looked up in a type, as in `Self::A` or `<T>::A`, and not by its own name.
+    pub by_type: bool,
 }
 
 /// The function or constant of this name that a trait declares.
@@ -143,7 +145,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Some(def) => {
                 let own = self.pass_args();
-                Path0::Def(def, PathArgs { of_type: None, own })
+                Path0::Def(def, PathArgs { of_type: None, own, by_type: false })
             }
             None => {
                 self.pass_args();
@@ -178,7 +180,10 @@ impl<W: Door> Check<'_, '_, W> {
                 });
                 let ty = self.sol.ty.mk(K::Adt(D(adt.0)), &args);
                 self.expect(Kind::PathSep);
-                return self.path_after(ty);
+                return match self.path_after(ty) {
+                    Path0::Def(def, args) => Path0::Def(def, PathArgs { by_type: false, ..args }),
+                    path => path,
+                };
             }
             Some(Def::Alias(d)) => {
                 let alias = self.sol.door.alias(d);
@@ -223,7 +228,7 @@ impl<W: Door> Check<'_, '_, W> {
             return Path0::Missing;
         };
         self.flush();
-        Path0::Def(Def::Adt(adt), PathArgs { of_type: Some(args), own: None })
+        Path0::Def(Def::Adt(adt), PathArgs { of_type: Some(args), own: None, by_type: false })
     }
     /// Behind `Type::`.
     fn path_after(&mut self, mut ty: Ty) -> Path0 {
@@ -238,7 +243,10 @@ impl<W: Door> Check<'_, '_, W> {
                     // Arguments behind the variant are those of the enum.
                     let own = self.pass_args();
                     let args = own.map_or(args, |own| self.args_at(own, &item.generics, 0));
-                    return Path0::Def(Def::Variant(adt, variant as u32), PathArgs { of_type: Some(args), own: None });
+                    return Path0::Def(
+                        Def::Variant(adt, variant as u32),
+                        PathArgs { of_type: Some(args), own: None, by_type: true },
+                    );
                 }
             }
             if self.peek() == Kind::PathSep && self.peek_at(1) == Kind::Ident {

@@ -64,6 +64,7 @@ impl<W: Door> Check<'_, '_, W> {
                 *by = Some(id)
             }
         }
+        self.copy_guards();
         self.settle_drops();
         if !self.s.errors.is_empty() {
             return Checked { verdict: self.refusal(), asked: self.sol.door.list() };
@@ -75,7 +76,9 @@ impl<W: Door> Check<'_, '_, W> {
             // The lists stay here for the next body; what goes out has the size it needs.
             let mut code = done.code.clone();
             let pieces: Vec<_> = done.moved.iter().map(|m| m.insts).collect();
+            code.closure = (id > 0).then(|| self.sol.s.closures[id].d);
             code.order = crate::drops::in_order(code.insts.len() as u32, &pieces);
+            debug_assert_eq!(crate::guards::leads_back(&done, &code, &self.s.out.cases), None, "a jump leads back");
             fns.push(code);
             self.s.give_back(done);
         }

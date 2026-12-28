@@ -172,7 +172,12 @@ fn run(args: &[String]) {
                             nodes += code.fns.iter().map(|f| f.drops.len()).sum::<usize>();
                             with_terms(&world, &mut code);
                             // As the lab wrote it.
-                            written(&world, &format!("Some({code:?}) []").replace(", tys: []", ""))
+                            written(
+                                &world,
+                                &format!("Some({code:?}) []")
+                                    .replace(", tys: []", "")
+                                    .replace(", closure: None", ""),
+                            )
                         }
                         Verdict::Wrong(_) | Verdict::Missing(..) if said[body.index()].odd.is_empty() => {
                             "refused".into()
@@ -239,6 +244,10 @@ fn with_terms(world: &World, code: &mut Code) {
             Callee::Closure { of, args } => *args = term(K::FnDef(D(of.0)), *args),
             Callee::Value => {}
         }
+    }
+    // Which closure of the text it is belongs to no instruction.
+    for f in &mut code.fns {
+        f.closure = None
     }
     for (_, value) in &mut code.consts {
         if let Const::Item(_, tys) = value {

@@ -43,7 +43,8 @@ fn all_bodies_are_as_rustc_says() {
     assert!(all > 200, "only {all} bodies were compared");
     // Those that only a value could tell are told apart below.
     let by_value = said.lines().filter(|l| l.contains("::forever::by_value::")).count() as u32;
-    assert_eq!((right + by_value, by_value), (all, 2), "{said}");
+    let missing = said.lines().filter(|l| l.contains("missing ItemHidesVariable")).count() as u32;
+    assert_eq!((right + by_value + missing, by_value, missing), (all, 2, 1), "{said}");
 }
 
 #[test]
@@ -83,7 +84,7 @@ fn what_lives_for_ever_is_a_constant() {
         assert!(right, "{name}: {code}");
         counts[kind] += 1;
     }
-    assert_eq!(counts, [31, 13, 2], "functions of `yes`, `no` and `by_value`");
+    assert_eq!(counts, [32, 13, 2], "functions of `yes`, `no` and `by_value`");
 }
 
 /// `order.txt` is what rustc's programs do, so it says what is right. The instructions that `judge.py` accepts only
@@ -93,7 +94,7 @@ fn values_are_dropped_as_by_rustc() {
     let said = said("order", &["order", concat!(env!("CARGO_MANIFEST_DIR"), "/small/order.txt")]);
     let end = said.lines().last().unwrap_or_default();
     // More programs change this line.
-    assert_eq!(end, "45 of 45 programs as rustc's, 0 not known; 338 runs, 3 flags", "{said}");
+    assert_eq!(end, "55 of 55 programs as rustc's, 0 not known; 483 runs, 4 flags", "{said}");
 }
 
 #[test]

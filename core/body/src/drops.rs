@@ -233,7 +233,9 @@ impl Walk {
     /// What stands from `at` on has moved.
     fn stand(&mut self, at: usize) {
         for (i, entry) in self.stack.iter().enumerate().skip(at).rev() {
-            self.stands[entry.root.index()] = Some(i as u32)
+            // Two captures of one variable may be there: what counts is the lower one.
+            let lowest = self.stands[entry.root.index()].filter(|low| (*low as usize) < at);
+            self.stands[entry.root.index()] = lowest.or(Some(i as u32))
         }
         self.valid = self.valid.min(at)
     }
@@ -241,7 +243,9 @@ impl Walk {
 
 impl Run<'_> {
     fn set_one(&mut self, path: PathId, there: There) {
-        let before = std::mem::replace(&mut self.walk.there[path.index()], there);
+        let known = &mut self.walk.there[path.index()];
+        let before = *known;
+        *known = there;
         if before != there {
             self.walk.log.push((path, before));
             self.changed(path)

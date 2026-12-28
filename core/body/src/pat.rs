@@ -142,21 +142,6 @@ struct Bound {
     here: bool,
 }
 
-/// The choices of `|` in a pattern with a guard. If the guard fails, the last of them goes on to its next way.
-#[derive(Default)]
-pub struct Retry {
-    choices: Vec<Choice>,
-}
-struct Choice {
-    /// Where a later failure goes.
-    label: LabelId,
-    which: LocalId,
-    /// The ways behind the first.
-    ways: Vec<LabelId>,
-    /// Where this one goes when it has no way left.
-    fail: LabelId,
-}
-
 impl<W: Door> Check<'_, '_, W> {
     fn pat_node(&mut self, pat: Pat, tok: u32) -> PatId {
         let tok = self.s.tape.tok(tok).at;
@@ -628,6 +613,7 @@ impl<W: Door> Check<'_, '_, W> {
             Some(mutable) => self.sol.ty.make_ref(mutable, ty),
             None => ty,
         };
+        self.fact_bind(name, local_ty);
         let local = match bound.iter_mut().find(|b| (b.tok.sym, b.tok.mark) == (name.sym, name.mark)) {
             // Another alternative of `|` has made it, or else it is there twice.
             Some(known) => {
@@ -644,7 +630,6 @@ impl<W: Door> Check<'_, '_, W> {
             None => {
                 let local = self.new_local(local_ty, Some(name.sym));
                 bound.push(Bound { tok: name, local, here: true });
-                self.fact_bind(name, local_ty);
                 local
             }
         };
@@ -985,58 +970,52 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    /// Goes to `fail` if the pattern does not fit. `variant`: that of the whole, once read.
-    pub fn test(
-        &mut self,
-        n: PatId,
-        pl: Pl,
-        fail: &mut LabelId,
-        variant_of: &mut Option<Operand>,
-        retry: Option<&mut Retry>,
-    ) {
+    /// Goes to `fail` if the pattern does not fit. `variant`: that of the whole, once read. `row`: the only
+    /// alternatives that are tested; empty: all.
+    pub fn test(&mut self, n: PatId, pl: Pl, fail: LabelId, variant_of: &mut Option<Operand>, row: &[(PatId, u32)]) {
         let pl = self.behind(n, pl);
         let PatNode { pat, ty, .. } = self.s.pats[n];
         match pat {
             Pat::Wild | Pat::Rest | Pat::Error => {}
             Pat::Bind { sub, .. } => {
                 if let Some(sub) = sub {
-                    self.test(sub, pl, fail, &mut None, retry)
+                    self.test(sub, pl, fail, &mut None, row)
                 }
             }
             Pat::Lit(lit) => {
                 let value = self.constant(ty, Const::Int(lit.value));
-                self.compare(BinOp::Eq, pl, value, ty, *fail);
+                self.compare(BinOp::Eq, pl, value, ty, fail);
             }
             Pat::Range { from, to, closed } => {
                 if let Some(lit) = from {
                     let value = self.constant(ty, Const::Int(lit.value));
-                    self.compare(BinOp::Ge, pl, value, ty, *fail);
+                    self.compare(BinOp::Ge, pl, value, ty, fail);
                 }
                 if let Some(lit) = to {
                     let value = self.constant(ty, Const::Int(lit.value));
-                    self.compare(if closed { BinOp::Le } else { BinOp::Lt }, pl, value, ty, *fail);
+                    self.compare(if closed { BinOp::Le } else { BinOp::Lt }, pl, value, ty, fail);
                 }
             }
             Pat::Float(sym, _) => {
                 let value = self.constant(ty, Const::Float(sym));
-                self.compare(BinOp::Eq, pl, value, ty, *fail);
+                self.compare(BinOp::Eq, pl, value, ty, fail);
             }
             Pat::Const(id, args) => {
                 let value = self.constant(ty, Const::Item(id, args));
-                self.compare(BinOp::Eq, pl, value, ty, *fail);
+                self.compare(BinOp::Eq, pl, value, ty, fail);
             }
-            Pat::Bytes(sym) | Pat::Str(sym) => self.test_text(sym, pl, *fail),
+            Pat::Bytes(sym) | Pat::Str(sym) => self.test_text(sym, pl, fail),
             Pat::Ctor { adt, variant, subs, .. } => {
-                self.test_variant(adt, variant, pl, *fail, variant_of);
-                self.test_parts(n, subs, pl, fail, retry)
+                self.test_variant(adt, variant, pl, fail, variant_of);
+                self.test_parts(n, subs, pl, fail, row)
             }
-            Pat::Tuple { subs } => self.test_parts(n, subs, pl, fail, retry),
+            Pat::Tuple { subs } => self.test_parts(n, subs, pl, fail, row),
             Pat::Ref { sub, .. } => {
                 let pl = self.project(pl, Proj::Deref);
-                self.test(sub, pl, fail, &mut None, retry);
+                self.test(sub, pl, fail, &mut None, row);
             }
-            Pat::Slice { subs } => self.test_slice(n, subs, pl, fail, retry),
-            Pat::Or { subs, .. } => self.test_or(n, subs, pl, fail, variant_of, retry),
+            Pat::Slice { subs } => self.test_slice(n, subs, pl, fail, row),
+            Pat::Or { subs, .. } => self.test_or(n, subs, pl, fail, variant_of, row),
         }
     }
     fn test_text(&mut self, sym: Symbol, pl: Pl, fail: LabelId) {
@@ -1076,7 +1055,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.unless(fits, fail);
     }
 
-    fn test_slice(&mut self, n: PatId, subs: PatList, pl: Pl, fail: &mut LabelId, retry: Option<&mut Retry>) {
+    fn test_slice(&mut self, n: PatId, subs: PatList, pl: Pl, fail: LabelId, row: &[(PatId, u32)]) {
         let ty = self.s.pats[n].ty;
         if let TyKind::Slice(_) = self.sol.ty.kind(ty) {
             let all = self.subs(subs);
@@ -1090,59 +1069,58 @@ impl<W: Door> Check<'_, '_, W> {
                 let value = self.constant(usize_ty, Const::Int(count.into()));
                 let op = if rest { BinOp::Ge } else { BinOp::Eq };
                 let fits = self.emit_bin(op, self.sol.ty.plain.bool, len, value);
-                self.unless(fits, *fail);
+                self.unless(fits, fail);
             }
         }
-        self.test_parts(n, subs, pl, fail, retry);
+        self.test_parts(n, subs, pl, fail, row);
     }
 
-    /// One alternative after the other; the variant is read by the first.
+    /// One alternative after the other; the variant is read by the first. In a `row`, only its own.
     fn test_or(
         &mut self,
         n: PatId,
         subs: PatList,
         pl: Pl,
-        fail: &mut LabelId,
+        fail: LabelId,
         variant_of: &mut Option<Operand>,
-        mut retry: Option<&mut Retry>,
+        row: &[(PatId, u32)],
     ) {
-        let which = (self.binds(n) || retry.is_some())
-            .then(|| self.new_local(self.sol.ty.int(crate::types::IntTy::Usize), None));
+        let which = match self.s.pats[n].pat {
+            Pat::Or { which: Some(which), .. } => Some(which),
+            _ => self
+                .binds(n)
+                .then(|| self.new_local(self.sol.ty.int(crate::types::IntTy::Usize), None)),
+        };
         self.s.pats[n].pat = Pat::Or { subs, which };
-        let fits = self.label();
         let all = self.subs(subs);
-        let mut labels = Vec::new();
-        let live = self.s.f.live;
-        // Its state begins here, before the ways part.
-        let again = retry.is_some().then(|| self.label());
+        if let Some((_, i)) = row.iter().find(|(of, _)| *of == n) {
+            self.test(all[*i as usize], pl, fail, variant_of, row);
+            self.store_choice(which, *i as usize);
+            return;
+        }
+        let fits = self.label();
         for (i, &sub) in all.iter().enumerate() {
-            if retry.is_some() && i > 0 {
-                // The guard comes back here, also if the first way always fits.
-                labels.push(self.loop_head());
-                self.s.f.live = live;
-            }
-            let mut next = if i + 1 == all.len() { *fail } else { self.label() };
+            let next = if i + 1 == all.len() { fail } else { self.label() };
             // The variant is read first, by the first one, so all may use it.
-            self.test(sub, pl, &mut next, variant_of, retry.as_deref_mut());
-            if let Some(which) = which {
-                let ty = self.sol.ty.int(crate::types::IntTy::Usize);
-                let place = self.place_id(Pl::of(which));
-                let value = self.constant(ty, Const::Int(i as u128));
-                self.emit_store(ty, place, value);
-            }
+            self.test(sub, pl, next, variant_of, row);
+            self.store_choice(which, i);
             self.goto(fits);
             if i + 1 < all.len() {
                 self.put(next)
             }
         }
-        if let (Some(retry), Some(which), Some(label)) = (retry, which, again) {
-            retry.choices.push(Choice { label, which, ways: labels, fail: *fail });
-            *fail = label;
-        }
         self.put(fits);
     }
+    fn store_choice(&mut self, which: Option<LocalId>, i: usize) {
+        if let Some(which) = which {
+            let ty = self.sol.ty.int(crate::types::IntTy::Usize);
+            let place = self.place_id(Pl::of(which));
+            let value = self.constant(ty, Const::Int(i as u128));
+            self.emit_store(ty, place, value);
+        }
+    }
 
-    fn test_parts(&mut self, n: PatId, subs: PatList, pl: Pl, fail: &mut LabelId, mut retry: Option<&mut Retry>) {
+    fn test_parts(&mut self, n: PatId, subs: PatList, pl: Pl, fail: LabelId, row: &[(PatId, u32)]) {
         let all = self.subs(subs);
         for (i, &sub) in all.iter().enumerate() {
             if self.is_plain(sub)
@@ -1151,7 +1129,7 @@ impl<W: Door> Check<'_, '_, W> {
                 continue;
             }
             let pl = self.part(n, sub, i, &all, pl);
-            self.test(sub, pl, fail, &mut None, retry.as_deref_mut());
+            self.test(sub, pl, fail, &mut None, row);
         }
     }
     /// A name or wildcard: there is nothing to test.
@@ -1165,25 +1143,14 @@ impl<W: Door> Check<'_, '_, W> {
         let fits = self.emit_bin(op, self.sol.ty.plain.bool, Operand::copy(place), value);
         self.unless(fits, fail);
     }
-    /// Behind an arm with a guard: where its failures go, the last choice of `|` first.
-    pub fn try_again(&mut self, retry: Retry) {
-        for Choice { label, which, ways, fail } in retry.choices.into_iter().rev() {
-            self.put(label);
-            let place = self.place_id(Pl::of(which));
-            let cases: Vec<(u128, LabelId)> = ways.iter().enumerate().map(|(i, label)| (i as u128, *label)).collect();
-            self.switch(Operand::copy(place), &cases);
-            self.goto(fail);
-        }
-    }
-
     // Bindings.
 
     /// Gives the variables of a pattern that fits their values. `guard`: only what the guard may see: copies and
     /// references; for others their names stand for the place. `after`: what `guard` left out.
     pub fn bind(&mut self, n: PatId, pl: Pl, when: When) {
         let mut locals = Vec::new();
-        self.bind_in(n, pl, when, false, &mut locals);
-        if when == When::Guard {
+        self.bind_in(n, pl, when, when == When::Guards, &mut locals);
+        if matches!(when, When::Guard | When::Guards) {
             return;
         }
         for local in locals {
@@ -1203,7 +1170,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let late = how.is_none() && self.sol.is_copy(ty) != Tri::Yes;
                 let val = self.val(ty, Is::Place(pl));
                 match when {
-                    When::Guard if late => {
+                    When::Guard | When::Guards if late => {
                         let val = if or {
                             // Which place it is depends on the alternative, so there is a reference to it.
                             let by_ref = self.borrow(val, Borrow::Shared, None);
@@ -1327,7 +1294,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn bind_or(&mut self, pat: PatId, pl: Pl) {
         if self.has_or(pat) {
             let fail = self.label();
-            self.test(pat, pl, &mut { fail }, &mut None, None);
+            self.test(pat, pl, fail, &mut None, &[]);
             self.bind(pat, pl, When::All);
             if self.s.f.live {
                 let on = self.label();
@@ -1357,5 +1324,7 @@ impl<W: Door> Check<'_, '_, W> {
 pub enum When {
     All,
     Guard,
+    /// The same, for a guard that runs for several choices: it finds each value by a reference.
+    Guards,
     After,
 }
