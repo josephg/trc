@@ -252,9 +252,7 @@ impl G {
     /// Is struct `a` `#[fundamental]`, that is `Box<T>` or `Pin<T>`? It is as local as `T`.
     pub fn funda(&self, a: AdtId) -> bool {
         a.row() != 0
-            && (self.is_lang(a, La::BOX)
-                || self.is_lang(a, La::PIN)
-                || !self.adts[a].is_enum() && self.adts[a].repr & crate::attr::LIKEREF != 0)
+            && (self.is_lang(a, La::BOX) || self.is_lang(a, La::PIN) || self.adts[a].repr & crate::attr::LIKEREF != 0)
     }
     pub fn is_box(&self, t: Ty) -> bool {
         mods(t) == 0
