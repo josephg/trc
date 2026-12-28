@@ -276,7 +276,7 @@ impl Types<'_> {
             if ad.nvariants == 0 {
                 return No;
             }
-            if ad.repr & (attr::C | attr::TRANSPARENT) == 0 && ad.repr >> attr::INT == 0 {
+            if ad.repr & (attr::C | attr::TRANSPARENT) == 0 && ad.int_type().is_none() {
                 // `Option` and the like of something that is never null.
                 return match self.nullable(ad, args) {
                     Some(x) => self.of(if g.is_box(x) { g.boxed(x) } else { x }),
