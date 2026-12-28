@@ -5113,7 +5113,7 @@ impl<'g> X<'g> {
         if s < X0 || self.marks {
             self.set_all(s, n, |i| s + i);
         } else {
-            self.set_all(s, n, |i| g.sidew(s + i));
+            self.set_all(s, n, |i| g.marked_side(s + i));
         }
     }
     fn wrapped(&mut self, s: u32, e: u32, kind: u32) {

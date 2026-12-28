@@ -32,8 +32,15 @@ macro_rules! twice { ($i:ident) => { (order!($i $i), order!($i foo), order!(r#fo
 macro_rules! twice_raw { () => { (twice!(r#foo), twice!(foo)) }; }
 macro_rules! between { ($($i:ident)*) => { [$(stringify!($i)) , *, stringify!($($i)r#sep*), stringify!($($i)sep*)] }; }
 macro_rules! variable { () => { { let r#foo = 5; let bar = 6; foo + r#bar } }; }
+// Several tokens at once: an expression, a group.
+macro_rules! show { ($e:expr) => { stringify!($e) }; }
+macro_rules! sum { () => { show!(r#foo + 1) }; }
+macro_rules! is { ((r#foo)) => { "raw" }; ((foo)) => { "plain" }; }
+macro_rules! pass { ($t:tt) => { is!($t) }; }
+macro_rules! group { () => { [pass!((r#foo)), pass!((foo))] }; }
 make!();
 fn main() {
+    println!("{} {:?}", sum!(), group!());
     println!("{:?} {} {}", writes!(), writes!(foo), writes!(r#foo));
     println!("{} | {}", shown!(), shows!(foo));
     println!("{} | {}", made!(@start back), made!(r#foo = foo));
