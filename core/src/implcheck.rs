@@ -64,7 +64,7 @@ impl<'g> Fx<'g> {
         while let Some(&b) = traits.get(i) {
             i += 1;
             let x = &g.traits[b.tr.expect_trait()];
-            for sup in g.bounds.slice(x.b0 as usize, x.ns as usize) {
+            for sup in g.bounds.slice(x.b0, x.ns as usize) {
                 let args = crate::glob::guard(|| g.subst(sup.args, g.trargs(b.tr.expect_trait(), &b.args)));
                 // For a known `T` this looks for the impl.
                 let args = args.unwrap_or_else(|e| fail(tk, e.msg));
@@ -83,7 +83,7 @@ impl<'g> Fx<'g> {
             return;
         }
         let gv = self.app_args(t);
-        for b in self.g.bounds.slice(x.b0 as usize, x.nb as usize) {
+        for b in self.g.bounds.slice(x.b0, x.nb as usize) {
             let a = self.inst(b.args, gv);
             self.oblige(b.tr, a, Written::at(tk));
         }
@@ -92,16 +92,16 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn wf_plain(&mut self, a: AdtId, tk: u32) {
         let x = &self.g.adts[a];
-        for b in self.g.bounds.slice(x.b0 as usize, x.nb as usize) {
+        for b in self.g.bounds.slice(x.b0, x.nb as usize) {
             self.oblige(b.tr, b.args, Written::at(tk));
         }
     }
     /// Requires what the traits in bounds require besides their supertraits, which the bounds imply, and that all their
     /// types are well-formed.
-    pub fn wf_bounds(&mut self, b0: u32, nb: u32, tk: u32) {
+    pub fn wf_bounds(&mut self, b0: BoundId, nb: u32, tk: u32) {
         let mut at = b0;
         let Err(mut e) = crate::glob::guard(|| {
-            for i in b0..b0 + nb {
+            for i in b0.run(nb) {
                 at = i;
                 self.piece(|fx| fx.wf_bound(i, tk));
             }
@@ -109,8 +109,8 @@ impl<'g> Fx<'g> {
             return;
         };
         if e.tok == tk {
-            let before = self.g.bounds.slice(b0 as usize, (at - b0) as usize);
-            e.tok = self.clause(before, &self.g.bounds[at as usize], tk).unwrap_or(tk);
+            let before = self.g.bounds.slice(b0, at.behind(b0) as usize);
+            e.tok = self.clause(before, &self.g.bounds[at], tk).unwrap_or(tk);
         }
         std::panic::resume_unwind(Box::new(e))
     }
@@ -141,9 +141,9 @@ impl<'g> Fx<'g> {
         };
         (from..cond::end(g, tk)).filter(|q| g.tok(*q) == name && bounds(q)).nth(nth)
     }
-    fn wf_bound(&mut self, i: u32, tk: u32) {
+    fn wf_bound(&mut self, i: BoundId, tk: u32) {
         let g = self.g;
-        for b in g.bounds.slice(i as usize, 1) {
+        for b in g.bounds.slice(i, 1) {
             // As in rustc, nothing is asked of those with `for<'a>`.
             if g.binders.lock().unwrap().iter().any(|x| x.0 == *b) {
                 continue;
@@ -165,7 +165,7 @@ impl<'g> Fx<'g> {
             } else {
                 Ty::NONE
             };
-            for r in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {
+            for r in g.bounds.slice(t.b0.nth(t.ns), (t.nb - t.ns) as usize) {
                 // What a trait says of its own associated types is implied too.
                 if let Tk::Proj(it, a) = g.kind(g.bself(r)) {
                     if g.atys[it].of.peek().is_trait(b.tr.expect_trait()) && self.own_split(it, a).0 == me {
@@ -325,17 +325,17 @@ impl<'g> Fx<'g> {
             }
         }
         // Its own bounds may ask no more than the trait's do.
-        let mut env = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
+        let mut env = g.bounds.slice(im.b0, im.nb as usize).to_vec();
         // Not those of the trait itself: that they hold is asked of the impl, and they would hide what an associated
         // type is there.
         let t = &g.traits[im.tr];
         env.extend(
-            g.bounds.slice(tf.b0 as usize, tf.nb as usize)[(t.nb - t.na) as usize..]
+            g.bounds.slice(tf.b0, tf.nb as usize)[(t.nb - t.na) as usize..]
                 .iter()
                 .map(|b| Bound { tr: b.tr, args: g.subst(b.args, &l) }),
         );
         self.assume_all(&env);
-        for b in &g.bounds.slice(f.b0 as usize, f.nb as usize)[im.nb as usize..] {
+        for b in &g.bounds.slice(f.b0, f.nb as usize)[im.nb as usize..] {
             // `[T]: Sized` holds here if the trait says it, though it never does
 
             if !(self.env.contains(b)
@@ -454,7 +454,7 @@ impl<'g> Fx<'g> {
         self.p = im.tok;
         self.inbody = true;
         self.head_rlx = im.rlx_said();
-        self.assume_all(g.bounds.slice(im.b0 as usize, im.nb as usize));
+        self.assume_all(g.bounds.slice(im.b0, im.nb as usize));
         for (i, v) in g
             .iitems
             .slice((im.items + t.nf + t.nc) as usize, t.nt as usize)
@@ -469,7 +469,7 @@ impl<'g> Fx<'g> {
             }
         }
         self.given_item = None;
-        for b in g.bounds.slice(t.b0 as usize, t.nb as usize) {
+        for b in g.bounds.slice(t.b0, t.nb as usize) {
             let a = g.subst(b.args, g.trargs(im.tr, &im.args));
             // `trait Tr: Iterator<Item = Self::X>`: it is the `X` that is wrong.
             let is = if b.tr.as_item().is_some() {
@@ -532,7 +532,7 @@ impl<'g> Fx<'g> {
                     .map_or(Def::NONE, |f| g.iitems[(im.items + f.behind(t.f0)) as usize].def());
                 if f.is_some() {
                     let f = &g.fns[FnId::of(f)];
-                    self.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize));
+                    self.assume_all(g.bounds.slice(f.b0, f.nb as usize));
                 }
             }
             let l = if x.np | x.nw != 0 || x.gt != 0 || x.sized || says {
@@ -540,7 +540,7 @@ impl<'g> Fx<'g> {
             } else {
                 g.trargs(im.tr, &im.args).to_vec()
             };
-            for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
+            for b in g.bounds.slice(x.b0, x.nb as usize) {
                 let args = g.subst(b.args, &l);
                 self.piece(|fx| {
                     fx.prove_item(b.tr, args, im, it);
@@ -573,7 +573,7 @@ impl<'g> Fx<'g> {
     fn one_leans(&mut self, tr: Asks, me: Ty, depth: u32) -> bool {
         let g = self.g;
         let t = &g.traits[tr.expect_trait()];
-        let supers = g.bounds.slice(t.b0 as usize, t.ns as usize);
+        let supers = g.bounds.slice(t.b0, t.ns as usize);
         depth < 16
             && t.ns != 0
             && (self.leans(tr.expect_trait(), me)
@@ -593,7 +593,7 @@ impl<'g> Fx<'g> {
             while let Some((_, im)) = l.next(g) {
                 let own = g.trargs(im.tr, &im.args)[0];
                 leans |= g.hasj(own);
-                leans |= g.bounds.slice(im.b0 as usize, im.nb as usize).iter().any(|b| {
+                leans |= g.bounds.slice(im.b0, im.nb as usize).iter().any(|b| {
                     b.tr.is_trait()
                         && g.traits[b.tr.expect_trait()].ns != 0
                         && g.bself(b) == own
@@ -608,7 +608,7 @@ impl<'g> Fx<'g> {
     pub(super) fn supers(&mut self, tr: Asks, a: Ty, tk: u32, depth: u32) {
         let g = self.g;
         let t = &g.traits[tr.expect_trait()];
-        for b in g.bounds.slice(t.b0 as usize, t.ns as usize) {
+        for b in g.bounds.slice(t.b0, t.ns as usize) {
             let a = self.nz(g.subst(b.args, g.trargs(tr.expect_trait(), &a)));
             self.oblige(b.tr, a, Written::at(tk));
             if b.tr.is_trait() && depth < 16 {
@@ -617,14 +617,14 @@ impl<'g> Fx<'g> {
         }
     }
     /// The scope of a type outside bodies that must be well-formed, see `wf`.
-    pub fn enter_wf(&mut self, b0: u32, nb: u32, f: Option<&Func>, tk: u32) {
+    pub fn enter_wf(&mut self, b0: BoundId, nb: u32, f: Option<&Func>, tk: u32) {
         self.reset();
         self.inbody = true;
         self.p = tk + 1;
         if let Some(f) = f {
             self.assume_fn(f);
         } else {
-            self.assume_all(self.g.bounds.slice(b0 as usize, nb as usize));
+            self.assume_all(self.g.bounds.slice(b0, nb as usize));
         }
     }
     /// That of trait impl `im`.

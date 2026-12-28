@@ -352,7 +352,7 @@ impl<'g> Fx<'g> {
             g.generics(t.gt, |n, _| l.push(n));
         }
         self.relaxed_in(&l, &[(t.gt & !GC, 0), (t.tok, u32::MAX)], &mut r, &mut szd);
-        let own = g.bounds.slice(im.b0 as usize, im.nb as usize);
+        let own = g.bounds.slice(im.b0, im.nb as usize);
         for i in i..args.len() {
             if g.lacking(args[i])
                 && !own.iter().any(|b| b.tr == self.lang_tr(La::TSIZED) && b.args == args[i])
@@ -1398,7 +1398,7 @@ impl<'g> Fx<'g> {
         let (a, ty) = self.const_args(c, own, tk);
         if self.conc(a) {
             let v = crate::ceval::inst(g, c, a);
-            let x = &g.kinsts[v as usize]; // `obj` may still change if it is a scalar
+            let x = &g.kinsts[v]; // `obj` may still change if it is a scalar
             if x.scalar {
                 return E::new(ty, S(self.imm(x.val)));
             }
@@ -1786,7 +1786,7 @@ impl<'g> Fx<'g> {
                     }
                     if n == 0 && self.t().payload() == 1 && self.is_cenum(ty) {
                         self.p += 2;
-                        return E::new(ty, S(self.imm(self.g.disc(di(vd)))));
+                        return E::new(ty, S(self.imm(self.g.disc(VariantId::of(vd)))));
                     }
                     let ns = std::mem::replace(&mut self.nostruct, false);
                     let (ds, v) = self.aggdst(ty, dst);
@@ -1810,7 +1810,7 @@ impl<'g> Fx<'g> {
                         if self.t() == k::RP {
                             self.arity(n as u32);
                         }
-                        self.finit(ty, ds, fields + i);
+                        self.finit(ty, ds, fields.nth(i));
                         if !self.eat(k::COMMA) && self.t() != k::RP {
                             self.err("expected `,` or `)`");
                         }
@@ -1832,7 +1832,7 @@ impl<'g> Fx<'g> {
                     return self.ctor_value(vd, ty, fields, n, tk);
                 }
                 if dk(vd) == d::VARIANT && self.is_cenum(ty) {
-                    return E::new(ty, S(self.imm(self.g.disc(di(vd)))));
+                    return E::new(ty, S(self.imm(self.g.disc(VariantId::of(vd)))));
                 }
                 if self.cmode {
                     self.d.unit = self.p;

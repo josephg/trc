@@ -106,7 +106,7 @@ pub fn constant(g: &G, b: &Ir, r: Ref) -> Option<i64> {
     if k.op != op::ACONST {
         return None;
     }
-    Some(g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))) as usize].val)
+    Some(g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b)))].val)
 }
 /// The bytes of the constant at address `r`.
 pub fn bytes<'a>(g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {

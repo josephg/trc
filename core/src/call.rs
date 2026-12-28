@@ -79,7 +79,7 @@ impl<'g> Fx<'g> {
     }
     /// The bounds that a call of fn `f` asks for itself: where they begin and how many. Those of a tuple struct are
     /// asked of its constructor.
-    fn asked_by_callee(&self, f: FnId) -> (u32, u32) {
+    fn asked_by_callee(&self, f: FnId) -> (BoundId, u32) {
         let f = &self.g.fns[f];
         match self.adt_of(f.self_ty) {
             Some(a) if f.derived() && f.nb == 0 => {
@@ -93,14 +93,14 @@ impl<'g> Fx<'g> {
     /// bounds `of`, whose types are at `gv`: with `I: Src<B>` and an `I` that has one impl of it, `B` is what that
     /// says, maybe a `&T` that a `&mut T` is made. If it stays open, a `&mut` moves.
     #[inline]
-    pub(super) fn told_before_coercion(&mut self, of: (u32, u32), gv: u32, to: Ty, from: Ty) {
+    pub(super) fn told_before_coercion(&mut self, of: (BoundId, u32), gv: u32, to: Ty, from: Ty) {
         if of.1 != 0 {
             self.told_before_coercion1(of, gv, to, from);
         }
     }
     #[cold]
     #[inline(never)]
-    fn told_before_coercion1(&mut self, (b0, nb): (u32, u32), gv: u32, to: Ty, from: Ty) {
+    fn told_before_coercion1(&mut self, (b0, nb): (BoundId, u32), gv: u32, to: Ty, from: Ty) {
         let (g, v, from) = (self.g, self.sh(to), self.sh(from));
         // Nothing else is ever made something of another type.
         let turns = match self.lk_any(from) {
@@ -112,7 +112,7 @@ impl<'g> Fx<'g> {
         if !turns || !self.is_var(v) {
             return;
         }
-        for b in g.bounds.slice(b0 as usize, nb as usize) {
+        for b in g.bounds.slice(b0, nb as usize) {
             if !b.tr.is_trait() || is_fn_trait(b.tr) || g.traits[b.tr.expect_trait()].np < 2 {
                 continue;
             }

@@ -243,7 +243,7 @@ impl Fx<'_> {
             let relaxed = fx.relaxed_by(f.igt);
             let of = Tried { gv, wanted: None, head, list };
             fx.lacks_size_among(f.nig as usize, relaxed, &of, lacks);
-            let bounds = g.bounds.slice(f.b0 as usize, f.nib as usize);
+            let bounds = g.bounds.slice(f.b0, f.nib as usize);
             fx.lacks_among(bounds, &of, lacks);
             true
         });
@@ -395,7 +395,7 @@ impl Fx<'_> {
                 let mut impls = g.impls_for(tr, head, || None);
                 while let Some((_, im)) = impls.next(g) {
                     // Impls for all fn pointers count for nothing else.
-                    let bounds = g.bounds.slice(im.b0 as usize, im.nb as usize);
+                    let bounds = g.bounds.slice(im.b0, im.nb as usize);
                     let of_pointers = bounds.iter().filter_map(|b| b.tr.as_trait()).any(|tr| g.fn_ptr_trait(tr));
                     if !im.neg && !of_pointers && fx.tried(|fx| fx.told_by_head(&im, args).is_some()) {
                         fitting.push(im);
@@ -409,7 +409,7 @@ impl Fx<'_> {
                 return false;
             };
             let wanted = fx.need_of(tr.into(), args);
-            let bounds = g.bounds.slice(im.b0 as usize, im.nb as usize);
+            let bounds = g.bounds.slice(im.b0, im.nb as usize);
             if g.is_made_by_derive(im) {
                 let of = g.adt(g.trargs(tr, &im.args)[0]);
                 let place = of.and_then(|adt| derived_at(g, adt, tr));

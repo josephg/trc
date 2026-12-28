@@ -95,13 +95,13 @@ impl Fx<'_> {
                     continue;
                 }
                 pn::VAR => {
-                    let a = &self.g.adts[self.g.variants[x.a as usize].adt];
+                    let a = &self.g.adts[self.g.variants[VariantId::at(x.a as u32)].adt];
                     if a.nvariants > 128 {
                         return false;
                     }
                     all = u128::MAX >> (128 - a.nvariants);
                     if x.len == 1 {
-                        mask |= 1 << (x.a as u32 - a.variants);
+                        mask |= 1 << (x.a as u32 - a.variants.bits());
                     }
                 }
                 pn::NUM if x.x == 0 && x.a == x.b && x.ty == t::BOOL => {
@@ -311,7 +311,7 @@ impl Cx<'_> {
                 for r in &rows {
                     if r[0] != NONE {
                         let x = &self.n[r[0] as usize];
-                        let u = &mut used[(x.a as u32 - a.variants) as usize];
+                        let u = &mut used[(x.a as u32 - a.variants.bits()) as usize];
                         *u = (*u).max(if x.len == 1 && rest.is_empty() && !self.led {
                             2
                         } else {
@@ -319,16 +319,16 @@ impl Cx<'_> {
                         });
                     }
                 }
-                let show = |v: u32| {
-                    let x = &g.variants[v as usize];
+                let show = |v: VariantId| {
+                    let x = &g.variants[v];
                     if matches!(g.name(a.name), "Option" | "Result") && g.in_lib(a.module) {
                         g.name(x.name).into()
                     } else {
                         format!("{}::{}", g.name(a.name), g.name(x.name))
                     }
                 };
-                let hold = |v: u32, l: &[String]| {
-                    let x = &g.variants[v as usize];
+                let hold = |v: VariantId, l: &[String]| {
+                    let x = &g.variants[v];
                     match x.kind {
                         Form::Named => self::fields(g, show(v), x.fields, l),
                         Form::Tuple => format!("{}({})", show(v), l.join(", ")),
@@ -336,17 +336,17 @@ impl Cx<'_> {
                     }
                 };
                 for i in 0..a.nvariants {
-                    let v = a.variants + i;
+                    let v = a.variants.nth(i);
                     if used[i as usize] != 0 || lead.is_some() {
                         continue;
                     }
-                    let fs = self.fields(c, v);
+                    let fs = self.fields(c, Some(v));
                     if c.valid && fs.iter().any(|f| f.ty != Ty::NONE && self.empty(f.ty, 0)) {
                         continue;
                     }
                     return missing(
                         self,
-                        match g.variants[v as usize].kind {
+                        match g.variants[v].kind {
                             Form::Named if !fs.is_empty() => format!("{} {{ .. }}", show(v)),
                             _ => hold(v, &vec!["_".into(); fs.len()]),
                         },
@@ -357,19 +357,19 @@ impl Cx<'_> {
                     return missing(self, "_".into());
                 }
                 for i in 0..a.nvariants {
-                    let v = a.variants + i;
+                    let v = a.variants.nth(i);
                     if used[i as usize] != 1 {
                         continue;
                     }
-                    let fs = self.fields(c, v);
-                    if let Some((l, more)) = self.inside(&fs, rest, &rows, |x| x.a as u32 == v, |_, f| Some(f)) {
+                    let fs = self.fields(c, Some(v));
+                    if let Some((l, more)) = self.inside(&fs, rest, &rows, |x| x.a as u32 == v.bits(), |_, f| Some(f)) {
                         return Some(join(format!("{pre}{}", hold(v, &l)), more));
                     }
                 }
                 None
             }
             Tk::Tuple(..) | Tk::Struct(_) | Tk::App(..) => {
-                let fs = self.fields(c, NONE);
+                let fs = self.fields(c, None);
                 if head.is_none() {
                     return if c.valid && self.empty(c.ty, 0) {
                         None
@@ -430,7 +430,7 @@ impl Cx<'_> {
         }
     }
     /// The places of the fields of a struct, a tuple or variant `v`.
-    fn fields(&self, c: Col, v: u32) -> Vec<Col> {
+    fn fields(&self, c: Col, v: Option<VariantId>) -> Vec<Col> {
         let g = self.g;
         // What is in a union need not be a value of its type.
         let col = |ty: Ty| Col { ty, valid: c.valid && !g.is_union(c.ty), top: false };
@@ -441,25 +441,22 @@ impl Cx<'_> {
             _ => return vec![],
         };
         crate::ceval::fields(g, a);
-        let (f, n) = if v == NONE {
-            let a = &g.adts[a];
-            (a.fields, a.nfields)
-        } else {
-            let v = &g.variants[v as usize];
-            (v.fields, v.nfields)
+        let (f, n) = match v {
+            None => (g.adts[a].fields, g.adts[a].nfields),
+            Some(v) => (g.variants[v].fields, g.variants[v].nfields),
         };
         // That a field is empty is not known where it cannot be seen. For a lint, nor in another crate, which may say
         // `#[non_exhaustive]`.
-        (f..f + n)
+        f.run(n)
             .map(|i| {
-                let x = &g.fields[i as usize];
+                let x = &g.fields[i];
                 let ty = g.subst(x.ty, args);
                 let ty = match self.nz {
                     Some(f) if g.hasj(ty) => (f.borrow_mut())(ty),
                     _ => ty,
                 };
                 col(
-                    if (v == NONE && !g.sees(x.vis & !LEAK, self.module)
+                    if (v.is_none() && !g.sees(x.vis & !LEAK, self.module)
                         || self.led && a < g.base.adts && !g.only_std())
                         && self.empty(ty, 0)
                     {
@@ -495,14 +492,14 @@ impl Cx<'_> {
             Tk::Tuple(..) | Tk::Struct(_) | Tk::Enum(_) | Tk::App(..) => {
                 if let Some(a) = g.adt(ty).filter(|a| a.is_enum()) {
                     return !(a.nvariants == 0 && self.open_enum(ty))
-                        && (a.variants..a.variants + a.nvariants).all(|v| self.fields_of(c, v, depth));
+                        && a.variants.run(a.nvariants).all(|v| self.fields_of(c, Some(v), depth));
                 }
-                self.fields_of(c, NONE, depth)
+                self.fields_of(c, None, depth)
             }
             _ => false,
         }
     }
-    fn fields_of(&self, c: Col, v: u32, depth: u32) -> bool {
+    fn fields_of(&self, c: Col, v: Option<VariantId>, depth: u32) -> bool {
         let g = self.g;
         let (a, args): (AdtId, &[Ty]) = match g.tys[c.ty] {
             Tk::Tuple(a) => return g.list(a).iter().any(|t| self.empty(*t, depth + 1)),
@@ -514,16 +511,13 @@ impl Cx<'_> {
         if g.is_union(c.ty) {
             return false;
         }
-        let (f, n) = if v == NONE {
-            let a = &g.adts[a];
-            (a.fields, a.nfields)
-        } else {
-            let v = &g.variants[v as usize];
-            (v.fields, v.nfields)
+        let (f, n) = match v {
+            None => (g.adts[a].fields, g.adts[a].nfields),
+            Some(v) => (g.variants[v].fields, g.variants[v].nfields),
         };
-        (f..f + n).any(|i| {
-            let x = &g.fields[i as usize];
-            (v != NONE || self.module == NONE || g.sees(x.vis & !LEAK, self.module))
+        f.run(n).any(|i| {
+            let x = &g.fields[i];
+            (v.is_some() || self.module == NONE || g.sees(x.vis & !LEAK, self.module))
                 && self.empty(g.subst(x.ty, args), depth + 1)
         })
     }
@@ -980,7 +974,7 @@ fn join(w: String, mut more: Vec<String>) -> Vec<String> {
     more.insert(0, w);
     more
 }
-fn fields(g: &G, name: String, f: u32, l: &[String]) -> String {
+fn fields(g: &G, name: String, f: FieldId, l: &[String]) -> String {
     if l.is_empty() {
         return name;
     }
@@ -988,7 +982,7 @@ fn fields(g: &G, name: String, f: u32, l: &[String]) -> String {
         "{name} {{ {} }}",
         l.iter()
             .enumerate()
-            .map(|(i, x)| format!("{}: {x}", g.name(g.fields[f as usize + i].name)))
+            .map(|(i, x)| format!("{}: {x}", g.name(g.fields[f.nth(i as u32)].name)))
             .collect::<Vec<_>>()
             .join(", ")
     )

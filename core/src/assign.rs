@@ -166,7 +166,7 @@ impl Fx<'_> {
                 let own = self.pty;
                 let (ty, _, _, kind) = self.ctor(vd, own);
                 if kind == Form::Unit {
-                    if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[di(vd)].adt].nvariants > 1 {
+                    if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[VariantId::of(vd)].adt].nvariants > 1 {
                         self.one_of_several(tk);
                     }
                     self.must(e.ty(), ty);
@@ -373,7 +373,7 @@ impl Fx<'_> {
                 if x.is_none() {
                     self.err("invalid left-hand side of assignment");
                 }
-                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt].nvariants > 1 {
+                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[VariantId::of(x)].adt].nvariants > 1 {
                     self.one_of_several(tk);
                 }
                 let own = self.pty;
@@ -421,7 +421,7 @@ impl Fx<'_> {
                         } else {
                             self.g
                                 .fields
-                                .slice(fields as usize, n as usize)
+                                .slice(fields, n as usize)
                                 .iter()
                                 .position(|f| f.name == nt.payload() && nt.kind() == k::IDENT)
                                 .map_or(n, |x| x as u32)
@@ -438,10 +438,10 @@ impl Fx<'_> {
                         }
                     }
                     self.see_field(
-                        &self.g.fields[(fields + i) as usize],
+                        &self.g.fields[fields.nth(i)],
                         if self.g.tok(a - 1) == k::COLON { a - 2 } else { a },
                     );
-                    let (ft, fp, fo) = self.fplace(ty, p, o, fields + i);
+                    let (ft, fp, fo) = self.fplace(ty, p, o, fields.nth(i));
                     self.p = a;
                     self.take_apart(E::new(ft, L(fp, fo)), b, out);
                 }

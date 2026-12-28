@@ -441,13 +441,13 @@ impl<'g> Fx<'g> {
                     } else {
                         self.g
                             .fields
-                            .slice(a.fields as usize, a.nfields as usize)
+                            .slice(a.fields, a.nfields as usize)
                             .iter()
                             .position(|f| f.name == name)
                             .map_or(a.nfields, |x| x as u32)
                     };
                     if i < a.nfields {
-                        let f = &self.g.fields[(a.fields + i) as usize];
+                        let f = &self.g.fields[a.fields.nth(i)];
                         // One that is private does not hide those behind `Deref`.
                         if !self.g.open(f.vis) && f.vis != self.module && !self.g.sees(f.vis & !LEAK, self.module) {
                             if let Some(x) = self.over_deref(e) {
@@ -464,11 +464,11 @@ impl<'g> Fx<'g> {
                         }
                         if a.repr & crate::attr::UNION != 0 {
                             let (p, o) = self.place(e);
-                            return self.union_field(ty, p, o, a.fields + i);
+                            return self.union_field(ty, p, o, a.fields.nth(i));
                         }
                         let ((p, o), m) = self.base(e);
                         let of = ty;
-                        let (ty, p, o) = self.fplace(ty, p, o, a.fields + i);
+                        let (ty, p, o) = self.fplace(ty, p, o, a.fields.nth(i));
                         let v = self.part_v(of, ty, p, o, m);
                         return E::new(ty, v);
                     }
@@ -523,7 +523,7 @@ impl<'g> Fx<'g> {
     /// Field `fi` of the union of type `ty` at `p + off`. To read it is unsafe, not to assign to it or to a field of
     /// it, nor to take its raw address.
     #[cold]
-    fn union_field(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> E {
+    fn union_field(&mut self, ty: Ty, p: Ref, off: u32, fi: FieldId) -> E {
         let tk = self.p - 1;
         // A closure takes all of it.
         let (p, off) = if self.incl {
@@ -544,7 +544,7 @@ impl<'g> Fx<'g> {
             return e;
         }
         self.note_risk(tk, fallen::Kind::Union, ty);
-        self.see_field(&self.g.fields[fi as usize], tk);
+        self.see_field(&self.g.fields[fi], tk);
         let g = self.g;
         let raw = self.rawp < self.p
             && (self.rawp..self.p)
@@ -580,10 +580,7 @@ impl<'g> Fx<'g> {
                     let a = g.adts[a];
                     a.kind == Form::Tuple && name < a.nfields
                         || a.kind == Form::Named
-                            && g.fields
-                                .slice(a.fields as usize, a.nfields as usize)
-                                .iter()
-                                .any(|f| f.name == name)
+                            && g.fields.slice(a.fields, a.nfields as usize).iter().any(|f| f.name == name)
                 }
                 None => true,
             };

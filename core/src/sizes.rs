@@ -279,7 +279,7 @@ impl Fx<'_> {
     #[cold]
     pub fn open_value(&mut self, im: &TImpl, it: ATyId, ty: Ty, own: u64, l: &[Bound]) {
         let (g, was) = (self.g, self.rlx);
-        let l = &[g.bounds.slice(im.b0 as usize, im.nb as usize), l].concat()[..];
+        let l = &[g.bounds.slice(im.b0, im.nb as usize), l].concat()[..];
         self.rlx = if im.rlx == !0 { 0 } else { im.rlx } | own.checked_shl(im.np).unwrap_or(0);
         let mut end = ty;
         while mods(end) == 0 && g.tail_type(end) != t::UNIT {
@@ -302,7 +302,7 @@ impl Fx<'_> {
         }
         self.rlx = self.open_params(&mut vec![s::SELFTY], t.gt, t.tok) & !1 | !g.self_sized(tr) as u64;
         if self.rlx != 0 {
-            self.sized_args(ty, g.bounds.slice(t.b0 as usize, t.nb as usize), tk, false);
+            self.sized_args(ty, g.bounds.slice(t.b0, t.nb as usize), tk, false);
         }
         self.rlx = was;
     }
@@ -315,7 +315,7 @@ impl Fx<'_> {
                 continue;
             }
             self.rlx = self.open_params(&mut vec![], a.gt, a.wh);
-            let l = g.bounds.slice(a.b0 as usize, a.nb as usize);
+            let l = g.bounds.slice(a.b0, a.nb as usize);
             crate::attr::each_field(g, a, true, |f| self.sized_args(f.ty, l, a.tok - 1, false));
             self.sized_bounds(l, 0, a.tok - 1);
         }
@@ -329,8 +329,7 @@ impl Fx<'_> {
                     continue;
                 }
                 self.rlx = if params { self.relaxed_of(i) & !1 } else { 0 };
-                let l = [g.bounds.slice(f.b0 as usize, f.nb as usize), g.bounds.slice(t.b0 as usize, t.nb as usize)]
-                    .concat();
+                let l = [g.bounds.slice(f.b0, f.nb as usize), g.bounds.slice(t.b0, t.nb as usize)].concat();
                 for t in sig() {
                     self.sized_args(*t, &l, f.sig, false);
                 }
@@ -345,7 +344,7 @@ impl Fx<'_> {
         for i in g.own_traits() {
             let t = &g.traits[i];
             let of_self = !g.self_sized(i) as u64;
-            let of_trait = g.bounds.slice(t.b0 as usize, t.nb as usize);
+            let of_trait = g.bounds.slice(t.b0, t.nb as usize);
             let types = g.atys.slice(t.t0, t.nt as usize);
             if !of_trait.iter().any(|b| self.has_args(b) || self.of_bound(b).is_some())
                 && types.iter().all(|x| x.nb == 0)
@@ -361,14 +360,14 @@ impl Fx<'_> {
                 let of_fn = (x.name == s::IMPL).then(|| g.fn_around(t, x)).flatten().map(|f| &g.fns[f]);
                 let is_sized = x.sized || of_fn.is_some_and(|f| f.sized);
                 self.rlx = of_params | own.checked_shl(t.np).unwrap_or(0) | (of_self & !is_sized as u64);
-                let of_fn = of_fn.map_or(&[][..], |f| g.bounds.slice(f.b0 as usize, f.nb as usize));
-                let all = [of_trait, of_fn, g.bounds.slice(x.b0 as usize, x.nb as usize)].concat();
+                let of_fn = of_fn.map_or(&[][..], |f| g.bounds.slice(f.b0, f.nb as usize));
+                let all = [of_trait, of_fn, g.bounds.slice(x.b0, x.nb as usize)].concat();
                 self.sized_bounds(&all, of_trait.len() + of_fn.len(), x.tok - 1);
             }
         }
         for i in g.own_fns() {
             let f = &g.fns[i];
-            let l = g.bounds.slice(f.b0 as usize, f.nb as usize);
+            let l = g.bounds.slice(f.b0, f.nb as usize);
             // Those of the impl or trait are looked at there.
             let own = if f.home.is_own() { f.nib as usize } else { 0 };
             if f.derived() || !l[own..].iter().any(|b| self.has_args(b) || self.of_bound(b).is_some()) {
@@ -378,7 +377,7 @@ impl Fx<'_> {
             match f.of_trait() {
                 Some(tr) => {
                     let t = &g.traits[tr];
-                    let of_trait = g.bounds.slice(t.b0 as usize, t.nb as usize);
+                    let of_trait = g.bounds.slice(t.b0, t.nb as usize);
                     self.sized_bounds(&[of_trait, l].concat(), of_trait.len(), f.sig);
                 }
                 None => self.sized_bounds(l, own, f.sig),

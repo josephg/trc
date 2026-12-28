@@ -118,7 +118,7 @@ impl G {
             Tk::App(_, args) => self.list(args),
             _ => &[],
         };
-        let fields = self.fields.slice(adt.f0 as usize, adt.nf as usize).iter();
+        let fields = self.fields.slice(adt.f0, adt.nf as usize).iter();
         let is_it: Vec<bool> = fields.map(|field| self.subst(field.ty, args) == part).collect();
         let written = crate::sizeless::written_fields(self, adt);
         let label = "required by this field";
@@ -232,7 +232,7 @@ impl G {
                 return Some(None);
             }
             // Those for all fn pointers count for nothing else.
-            let bounds = self.bounds.slice(im.b0 as usize, im.nb as usize);
+            let bounds = self.bounds.slice(im.b0, im.nb as usize);
             if bounds.iter().any(|b| b.tr.is_trait() && self.fn_ptr_trait(b.tr.expect_trait())) {
                 continue;
             }
@@ -298,7 +298,7 @@ impl G {
                 let args = list(from);
                 // Where the fields have the trait anyway, only what is derived is to blame.
                 let adt = &self.adts[a];
-                let fields = self.fields.slice(adt.f0 as usize, adt.nf as usize);
+                let fields = self.fields.slice(adt.f0, adt.nf as usize);
                 let needed = fields
                     .iter()
                     .any(|field| !self.follows(tr.into(), self.subst(field.ty, &args), env, 0));
@@ -316,7 +316,7 @@ impl G {
                 };
                 let adt = &self.adts[a];
                 self.fields
-                    .slice(adt.f0 as usize, adt.nf as usize)
+                    .slice(adt.f0, adt.nf as usize)
                     .iter()
                     .map(|field| self.subst(field.ty, &args))
                     .collect()
@@ -461,16 +461,16 @@ fn next_part(g: &G, value: u32, whole: Ty, part: Ty) -> Option<Inner> {
             let open = spans::bracket_behind_path(g, value);
             let name = (value..open).rev().find(|q| g.tok(*q).kind() == k::IDENT)?;
             let fields = spans::fields_by_name(g, &g.adts[adt], g.tok(name).payload())?;
-            let first = fields.start;
+            let (first, n) = fields;
             let is_param = |param: u32| param == index as u32;
-            let mut of_param = fields.filter(|i| g.mentions(g.fields[*i as usize].ty, &is_param));
+            let mut of_param = first.run(n).filter(|i| g.mentions(g.fields[*i].ty, &is_param));
             let field = of_param.next().filter(|_| of_param.next().is_none())?;
             let at = match g.tok(open).kind() {
-                k::LP => elements(open).get((field - first) as usize).copied(),
-                k::LC => spans::value_of_field(g, open, g.fields[field as usize].name),
+                k::LP => elements(open).get(field.behind(first) as usize).copied(),
+                k::LC => spans::value_of_field(g, open, g.fields[field].name),
                 _ => None,
             };
-            Some(Inner { value: at?, ty: g.subst(g.fields[field as usize].ty, args) })
+            Some(Inner { value: at?, ty: g.subst(g.fields[field].ty, args) })
         }
         _ => None,
     }

@@ -58,14 +58,14 @@ impl Fx<'_> {
     /// The pattern at `start` of what has `n` fields from `fields` on does not name all, `named` tells which, and the
     /// cursor is at its end.
     #[cold]
-    pub(super) fn unnamed_fields(&self, start: u32, fields: u32, n: u32, named: &dyn Fn(u32) -> bool) -> ! {
+    pub(super) fn unnamed_fields(&self, start: u32, fields: FieldId, n: u32, named: &dyn Fn(u32) -> bool) -> ! {
         let g = self.g;
         if self.g.tok(self.p).kind() != k::RC {
             self.miscounted_pattern(fields, n, self.p);
         }
         let hidden = (0..n)
             .filter(|i| !named(*i))
-            .all(|i| !self.sees_at(g.real(g.fields[(fields + i) as usize].vis & !LEAK), start));
+            .all(|i| !self.sees_at(g.real(g.fields[fields.nth(i)].vis & !LEAK), start));
         fail(
             start,
             if hidden {
@@ -129,7 +129,7 @@ impl Fx<'_> {
     }
     /// The struct or variant whose fields begin at `fields` has none with the name at the cursor.
     #[cold]
-    pub(super) fn no_such_field(&self, fields: u32, n: u32) -> ! {
+    pub(super) fn no_such_field(&self, fields: FieldId, n: u32) -> ! {
         let g = self.g;
         let t = self.t();
         let q =
@@ -139,7 +139,7 @@ impl Fx<'_> {
             fail(q, "expected identifier, found metavariable");
         }
         let name = g.tok_text(g.tok(q));
-        let inside = |from: u32, n: u32| (from..from + n.max(1)).contains(&fields);
+        let inside = |from: FieldId, n: u32| from.run(n.max(1)).any(|i| i == fields);
         let owner = g
             .all(&g.variants)
             .map(|i| &g.variants[i])
@@ -197,7 +197,7 @@ impl Fx<'_> {
     }
     /// The token at the cursor names no field of `ty` in `S { name: .. }`.
     #[cold]
-    pub(super) fn no_field(&self, ty: Ty, fields: u32, n: u32) -> ! {
+    pub(super) fn no_field(&self, ty: Ty, fields: FieldId, n: u32) -> ! {
         let t = self.t();
         let name = match t.kind() {
             k::IDENT => self.g.name(t.payload()).to_string(),

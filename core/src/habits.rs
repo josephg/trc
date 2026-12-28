@@ -26,7 +26,7 @@ impl Fx<'_> {
             return;
         };
         let a = &self.g.adts[a];
-        let name = self.g.fields[(a.fields + i) as usize].name;
+        let name = self.g.fields[a.fields.nth(i)].name;
         if let Some(l) = &mut self.lnt {
             l.filled.push((name, a.tok));
         }

@@ -33,7 +33,7 @@ pub fn older(g: &G, x: Def) -> bool {
         d::TRAIT => i < b.traits.bits(),
         d::ALIAS => i < b.aliases.bits(),
         d::CTOR => i < b.adts.bits(),
-        d::VARIANT => g.variants[i as usize].adt < b.adts,
+        d::VARIANT => g.variants[VariantId::of(x)].adt < b.adts,
         _ => false,
     }
 }
@@ -57,7 +57,7 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
             attr::name_at(g, a) - 1
         }
         d::VARIANT => {
-            let v = &g.variants[i];
+            let v = &g.variants[VariantId::of(x)];
             let a = &g.adts[v.adt];
             if a.tok == 0 {
                 return None;

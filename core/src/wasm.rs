@@ -658,7 +658,7 @@ impl Gen for Wasm {
                     }
                 }
                 op::SETVAR => {
-                    let Some((o, k, v, wide)) = g.says(res(g, b.ltres, ins.ty), ins.b) else {
+                    let Some((o, k, v, wide)) = g.says(res(g, b.ltres, ins.ty), VariantId::at(ins.b)) else {
                         self.drop1(b, ins.a);
                         p += 1;
                         continue;
@@ -725,7 +725,7 @@ impl Gen for Wasm {
                 // Evaluated even if nobody uses it: that may fail.
                 op::ACONST | op::ACADDR if ins.uses == 0 => {
                     let v = crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, Ty::of_bits(ins.b)));
-                    if g.kinsts[v as usize].over {
+                    if g.kinsts[v].over {
                         self.i32(1);
                         self.trap(g, b);
                     }
@@ -792,7 +792,7 @@ impl Gen for Wasm {
                     self.addi(g.field_off(t, x.1) as i32 + o as i32);
                     self.bl(target);
                 }
-                if f[0].0 != NONE {
+                if f[0].0.is_some() {
                     self.op(END);
                 }
             }
@@ -954,7 +954,7 @@ impl Gen for Wasm {
                     for x in f {
                         one(self, x.2, g.field_off(t, x.1) as i32);
                     }
-                    if f[0].0 != NONE {
+                    if f[0].0.is_some() {
                         self.op(END);
                     }
                 }
@@ -1532,9 +1532,8 @@ impl Wasm {
                 }
                 op::MUL..=op::SHR | op::NEG | op::CHKIDX..=op::CHKNE => self.cold = !self.says,
                 op::ACADDR if !self.cold && !self.says => {
-                    self.cold = g.kinsts
-                        [crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, Ty::of_bits(ins.b))) as usize]
-                        .over
+                    self.cold =
+                        g.kinsts[crate::ceval::inst(g, ConstId::at(ins.a), res(g, b.ltres, Ty::of_bits(ins.b)))].over
                 }
                 _ => {}
             }
@@ -2556,13 +2555,13 @@ impl Wasm {
             }
             op::ACONST | op::ACADDR => {
                 let v = crate::ceval::inst(g, ConstId::at(x), res(g, b.ltres, Ty::of_bits(y)));
-                if g.kinsts[v as usize].over {
+                if g.kinsts[v].over {
                     self.i32(1);
                     self.trap(g, b);
                 }
                 let ty = if ins.op == op::ACONST {
                     let ty = wt(self.k(g, b, ins.ty));
-                    self.cons(ty, g.kinsts[v as usize].val);
+                    self.cons(ty, g.kinsts[v].val);
                     ty
                 } else {
                     let o = crate::ceval::obj(g, v);
@@ -2574,9 +2573,8 @@ impl Wasm {
             }
             op::PICK => {
                 let k = b.insts[ri(x)];
-                let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))) as usize]
-                    .holds
-                    != 0;
+                let own =
+                    g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b)))].holds != 0;
                 self.take2(b, x, y, I32);
                 self.i32(own as i32 ^ 1);
                 self.op(0x1b);
@@ -3393,11 +3391,9 @@ impl Wasm {
         r
     }
     // ---- drop
-    /// Unless `v` is NONE: opens an `if` for the case that the enum at `a` is of that variant.
-    fn if_variant(&mut self, g: &G, t: Ty, v: u32, a: At) {
-        if v == NONE {
-            return;
-        }
+    /// If there is a `v`: opens an `if` for the case that the enum at `a` is of that variant.
+    fn if_variant(&mut self, g: &G, t: Ty, v: Option<VariantId>, a: At) {
+        let Some(v) = v else { return };
         let is = g.is_variant(t, v);
         if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is {
             self.get(a.0);
@@ -3440,7 +3436,7 @@ impl Wasm {
         }
     }
     fn on_variant(&mut self, g: &G, b: &Ir, ins: Inst) {
-        let is = g.is_variant(res(g, b.ltres, ins.ty), ins.b);
+        let is = g.is_variant(res(g, b.ltres, ins.ty), VariantId::at(ins.b));
         if let Is::In(o, k, ..) | Is::Out(o, k, ..) = is {
             let at = self.take(b, &[od(ins.a, I32)]);
             self.tag(k, at + o as i32);
@@ -3459,7 +3455,7 @@ impl Wasm {
         let e = g.enc(t);
         if e.one != NONE {
             self.drop1(b, ins.a);
-            return self.cons(I64, g.disc((g.adt(t).unwrap().variants + e.one) as usize));
+            return self.cons(I64, g.disc(g.adt(t).unwrap().variants.nth(e.one)));
         }
         let at = self.take(b, &[od(ins.a, I32)]);
         self.tag(e.kind, at + e.off as i32);
@@ -3572,7 +3568,7 @@ impl Wasm {
                     None => self.rest(g, b, &[(NONE, own)], 0, ty, at, al),
                 }
             }
-            if f[0].0 != NONE {
+            if f[0].0.is_some() {
                 self.op(END);
             }
         }

@@ -167,12 +167,7 @@ fn lasting(g: &G, l: &[Bound]) -> bool {
         if (t.tok..head_end(g, t.tok)).any(|q| is_life(g.tok(q)) && matches!(g.tok(q - 1), k::COLON | k::PLUS)) {
             return true;
         }
-        todo.extend(
-            g.bounds
-                .slice(t.b0 as usize, t.ns as usize)
-                .iter()
-                .filter_map(|b| b.tr.as_trait()),
-        );
+        todo.extend(g.bounds.slice(t.b0, t.ns as usize).iter().filter_map(|b| b.tr.as_trait()));
     }
     false
 }
@@ -283,7 +278,7 @@ pub fn assoc(g: &G, im: &Impl, at: u32) {
     while g.tok(q - 1) != g.tok(at - 1) {
         q -= 1;
     }
-    stricter(g, im, mine, Item::assoc(g, q), vec![], g.bounds.slice(x.w0 as usize, x.nw as usize));
+    stricter(g, im, mine, Item::assoc(g, q), vec![], g.bounds.slice(x.w0, x.nw as usize));
 }
 impl Item {
     fn asks_some(self, g: &G) -> bool {
@@ -348,7 +343,7 @@ fn stricter(g: &G, im: &Impl, mine: Item, theirs: Item, mut types: Vec<(u32, u32
     }
     if known.odd
         || lasting(g, bounds)
-        || lasting(g, g.bounds.slice(x.b0 as usize, x.nb as usize))
+        || lasting(g, g.bounds.slice(x.b0, x.nb as usize))
         || lasting(g, &[Bound { tr: x.tr.into(), args: t::UNIT }])
     {
         return;
@@ -398,7 +393,7 @@ pub fn dropped(g: &G, im: &Impl, a: &Adt) {
     }
     let mut known = Known::default();
     let wants = asks(g, around, head_end(g, im.for_tok), &mut known.odd);
-    if wants.is_empty() || known.odd || lasting(g, g.bounds.slice(a.b0 as usize, a.nb as usize)) {
+    if wants.is_empty() || known.odd || lasting(g, g.bounds.slice(a.b0, a.nb as usize)) {
         return;
     }
     let end = head_end(g, im.for_tok);

@@ -754,7 +754,7 @@ impl<'g> Fx<'g> {
         if b.args.is_local() {
             self.assume_more(b);
         } else {
-            for s in g.bounds.slice(t.b0 as usize, t.na as usize) {
+            for s in g.bounds.slice(t.b0, t.na as usize) {
                 let a = g.subst(s.args, g.trargs(b.tr.expect_trait(), &b.args));
                 self.assume(Bound { tr: s.tr, args: a });
             }
@@ -771,7 +771,7 @@ impl<'g> Fx<'g> {
         }
         let g = self.g;
         let t = g.traits[b.tr.expect_trait()];
-        for s in g.bounds.slice(t.b0 as usize, t.na as usize) {
+        for s in g.bounds.slice(t.b0, t.na as usize) {
             let a = g.subst(s.args, g.trargs(b.tr.expect_trait(), &b.args));
             if !g.hasj(a) {
                 self.assume(Bound { tr: s.tr, args: a });
@@ -848,7 +848,7 @@ impl<'g> Fx<'g> {
                 l.extend(self.sup_type(Bound { tr: own.into(), args }, sym));
             }
         }
-        for b in g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize) {
+        for b in g.bounds.slice(self.kb.0, self.kb.1 as usize) {
             if b.tr.is_trait() && g.trargs(b.tr.expect_trait(), &b.args)[0] == ty {
                 l.extend(self.sup_type(*b, sym));
             }
@@ -1003,7 +1003,7 @@ impl<'g> Fx<'g> {
     pub fn assume_self(&mut self, tr: TraitId) {
         let g = self.g;
         let t = &g.traits[tr];
-        let l = g.bounds.slice(t.b0 as usize, t.nb as usize);
+        let l = g.bounds.slice(t.b0, t.nb as usize);
         let me = Bound { tr: tr.into(), args: self.identity(tr) };
         let (sup, rest) = l.split_at(t.ns as usize);
         // Also through others: `trait A<B: Body>: E<B>` with `trait E<B: Body>: D<B::Data>`.
@@ -1039,14 +1039,14 @@ impl<'g> Fx<'g> {
     pub(super) fn assume_fn(&mut self, f: &Func) {
         let g = self.g;
         self.scope_item(f.home);
-        self.gather(f.of_trait(), g.bounds.slice(f.b0 as usize, f.nb as usize));
+        self.gather(f.of_trait(), g.bounds.slice(f.b0, f.nb as usize));
     }
     /// Appends the fn's own bounds to those of its impl.
     #[inline(never)]
     pub(super) fn fn_bounds(&mut self, f: FnId, sig: &[Ty]) {
         let g = self.g;
         let fun = g.fns.at(f);
-        let mut l = g.bounds.slice(fun.b0 as usize, fun.nb as usize).to_vec();
+        let mut l = g.bounds.slice(fun.b0, fun.nb as usize).to_vec();
         self.sized = false;
         self.where_bounds(&mut l);
         // `where Self: Copy` asks for a size too.

@@ -1386,7 +1386,7 @@ impl<'g> Inl<'g> {
         } else {
             let i = self.s.ins[ri(a)];
             let v = crate::ceval::inst(g, ConstId::at(i.a), Ty::of_bits(i.b));
-            if g.kinsts[v as usize].holds != 0 {
+            if g.kinsts[v].holds != 0 {
                 return None;
             }
             g.ob(crate::ceval::obj(g, v) as usize)
@@ -2143,7 +2143,7 @@ impl<'g> Inl<'g> {
                 op::ACONST => {
                     let t = rt(Ty::of_bits(i.b));
                     let v = crate::ceval::inst(g, ConstId::at(i.a), t);
-                    let v = &g.kinsts[v as usize];
+                    let v = &g.kinsts[v];
                     if v.over {
                         self.put(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
                         self.s.dead = true;
@@ -2154,7 +2154,7 @@ impl<'g> Inl<'g> {
                 }
                 op::ACADDR | op::FNADDR => {
                     let t = rt(Ty::of_bits(i.b));
-                    if i.op == op::ACADDR && g.kinsts[crate::ceval::inst(g, ConstId::at(i.a), t) as usize].over {
+                    if i.op == op::ACADDR && g.kinsts[crate::ceval::inst(g, ConstId::at(i.a), t)].over {
                         self.put(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
                         self.s.dead = true;
                         continue;
@@ -2351,8 +2351,7 @@ impl<'g> Inl<'g> {
                 }
                 op::PICK => {
                     let k = b.insts[ri(i.a)];
-                    let own =
-                        g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), rt(Ty::of_bits(k.b))) as usize].holds != 0;
+                    let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), rt(Ty::of_bits(k.b)))].holds != 0;
                     self.at(b, &w, if own { i.b } else { i.a })
                 }
                 op::ISVAR | op::DISC | op::SETVAR => {
@@ -2511,9 +2510,9 @@ impl<'g> Inl<'g> {
             return None;
         }
         match i.op {
-            op::ISVAR => Some(self.tested(a, g.is_variant(ty, i.b))),
+            op::ISVAR => Some(self.tested(a, g.is_variant(ty, VariantId::at(i.b)))),
             op::SETVAR => {
-                let Some((o, k, v, wide)) = g.says(ty, i.b) else {
+                let Some((o, k, v, wide)) = g.says(ty, VariantId::at(i.b)) else {
                     return Some(mk(IMM, 0));
                 };
                 if wide.is_some() || a.1 + i.offset() + o > Inst::FAR {
@@ -2530,7 +2529,7 @@ impl<'g> Inl<'g> {
                 }
                 let e = *g.enc(ty);
                 if e.one != NONE {
-                    let v = g.disc((g.adt(ty).unwrap().variants + e.one) as usize);
+                    let v = g.disc(g.adt(ty).unwrap().variants.nth(e.one));
                     return Some(self.imm(v));
                 }
                 if e.big != NONE {
@@ -3086,7 +3085,7 @@ impl<'g> Inl<'g> {
         }
         let l = g.drop_fields(t);
         // If its own `drop` panics, the variant is still to be found out.
-        if l.len() > 4 || l.iter().any(|x| x.0 != l[0].0) || own && l.first().is_some_and(|x| x.0 != NONE) {
+        if l.len() > 4 || l.iter().any(|x| x.0 != l[0].0) || own && l.first().is_some_and(|x| x.0.is_some()) {
             return None;
         }
         let mut n = 0;
@@ -3112,10 +3111,9 @@ impl<'g> Inl<'g> {
         let own = g.is_box(t) || g.adt(t).is_some_and(|a| a.drop.is_some());
         let up = self.s.up;
         // Of an enum only this variant has something.
-        let is = if l.is_empty() || l[0].0 == NONE {
-            Is::Always
-        } else {
-            g.is_variant(t, l[0].0)
+        let is = match l.first().and_then(|f| f.0) {
+            None => Is::Always,
+            Some(v) => g.is_variant(t, v),
         };
         // If one panics, those behind it are due. Where they are has to be known.
         let mut nodes = vec![up];

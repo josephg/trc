@@ -1195,7 +1195,7 @@ impl<'g> Fx<'g> {
                 } else {
                     self.g
                         .fields
-                        .slice(fields as usize, n as usize)
+                        .slice(fields, n as usize)
                         .iter()
                         .position(|f| f.name == nt.payload() && nt.kind() == k::IDENT)
                         .map_or(n, |x| x as u32)
@@ -1208,7 +1208,7 @@ impl<'g> Fx<'g> {
                 self.err(format!("field `{}` bound multiple times in the pattern", self.g.tok_text(self.t())));
             }
             seen.push(i);
-            let f = &self.g.fields[(fields + i) as usize];
+            let f = &self.g.fields[fields.nth(i)];
             self.see_field(&f, self.p);
             let t = self.let_alts(dr, alt, old);
             let want = self.inst(f.ty, gv);

@@ -483,7 +483,7 @@ impl Fx<'_> {
             let whole = self.flow_ret(CloKind::Async, Ty::NONE, self.coro.out);
             let room = self.return_room(whole);
             let ready = self.g.adts[self.lang_adt(La::POLL)].variants;
-            let (_, p, off) = self.fplace(whole, room.p, room.off, self.g.variants[ready as usize].fields);
+            let (_, p, off) = self.fplace(whole, room.p, room.off, self.g.variants[ready].fields);
             Dst { p, off }
         } else {
             ND
@@ -527,13 +527,13 @@ impl Fx<'_> {
     }
     /// Variant `k` of `la`, an enum of type `ty`, with `e` in it, at `dst`.
     fn made(&mut self, la: La, k: u32, ty: Ty, e: Option<E>, dst: Dst) -> E {
-        let v0 = self.g.adts[self.lang_adt(la)].variants + k;
+        let v0 = self.g.adts[self.lang_adt(la)].variants.nth(k);
         let (d, v) = self.aggdst(ty, dst);
         if let Some(e) = e {
-            let (_, p, o) = self.fplace(ty, d.p, d.off, self.g.variants[v0 as usize].fields);
+            let (_, p, o) = self.fplace(ty, d.p, d.off, self.g.variants[v0].fields);
             self.put(Dst { p, off: o }, e);
         }
-        self.tag(mkdef(d::VARIANT, v0), d, ty);
+        self.tag(v0.def(), d, ty);
         E::new(ty, v)
     }
     /// The body returns because it is done, with `e` as its value, because it gives (`GIVE`) `e`, or because it waits
@@ -647,7 +647,7 @@ impl Fx<'_> {
         (self.dead, self.ghost) = (true, false);
         self.bind(done);
         self.dead = gone;
-        let (vt, p, o) = self.fplace(r.ty(), p, o, self.g.variants[a.variants as usize].fields);
+        let (vt, p, o) = self.fplace(r.ty(), p, o, self.g.variants[a.variants].fields);
         self.learn(vt);
         let mut e = self.rv(E::new(vt, L(p, o)));
         if let L(p, o) = e.v() {

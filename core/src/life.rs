@@ -746,7 +746,7 @@ impl W<'_> {
         }
         self.g
             .bounds
-            .slice(x.b0 as usize, x.ns as usize)
+            .slice(x.b0, x.ns as usize)
             .iter()
             .any(|b| b.tr != tr && b.tr.is_trait() && self.says(b.tr))
     }
@@ -1140,8 +1140,8 @@ impl W<'_> {
         }
     }
     /// Is one of these bounds there twice, if lifetimes do not count?
-    fn repeats(&self, b0: u32, n: u32) -> bool {
-        let l = self.g.bounds.slice(b0 as usize, n as usize);
+    fn repeats(&self, b0: BoundId, n: u32) -> bool {
+        let l = self.g.bounds.slice(b0, n as usize);
         (1..l.len()).any(|i| l[..i].contains(&l[i]))
     }
     /// Two bounds that differ only in their lifetimes: nothing says which one is meant. `lt`: the parameters, or a
@@ -1495,7 +1495,7 @@ pub fn check(g: &G) {
     }
     let [im, adts, fns, consts] = &l;
     for i in im {
-        let x = &g.impls[*i as usize];
+        let x = &g.impls[ImplId::at(*i)];
         if x.for_tok != 0 && !x.neg && g.timpls[x.id].tr == DROP {
             if let Some(a) = g.adt(g.timpls[x.id].args) {
                 crate::outlive::dropped(g, x, a);
@@ -1537,12 +1537,12 @@ pub fn check(g: &G) {
     }
     if !owned {
         for i in im {
-            w.imp(&g.impls[*i as usize]);
+            w.imp(&g.impls[ImplId::at(*i)]);
         }
         return;
     }
     let mut k = 0;
-    for (i, x) in g.impls.slice(0, g.impls.len()).iter().enumerate() {
+    for (i, x) in g.impls.all().iter().enumerate() {
         let head = im.get(k) == Some(&(i as u32));
         k += head as usize;
         let of = |x: Def| {
@@ -1587,7 +1587,7 @@ pub fn bodies(g: &G) {
     l.sort_unstable();
     l.dedup();
     let mut of = std::collections::HashMap::new();
-    for im in g.impls.slice(0, g.impls.len()) {
+    for im in g.impls.all() {
         for (_, x, _) in g.items(im) {
             if dk(*x) == d::FN {
                 of.insert(di(*x), im.lt);

@@ -135,8 +135,8 @@ fn is_condensed(needs: &[&Need]) -> bool {
 impl Fx<'_> {
     /// The type of the field `f` of a value of type `ty`.
     #[cold]
-    pub(super) fn type_of_field(&mut self, ty: Ty, f: u32) -> Ty {
-        let (ty, t) = (self.sh(ty), self.g.fields[f as usize].ty);
+    pub(super) fn type_of_field(&mut self, ty: Ty, f: FieldId) -> Ty {
+        let (ty, t) = (self.sh(ty), self.g.fields[f].ty);
         if !ty.is_local() {
             if !matches!(self.g.itself(ty), Some(Tk::App(..))) {
                 return self.plain_ty(t);
@@ -962,14 +962,14 @@ impl Fx<'_> {
         let found = missing.types.iter().find_map(|ty| {
             let of = self.adt_of(*ty).filter(|_| mods(*ty) == 0)?;
             let of = Some(&g.adts[of]).filter(|of| !of.is_enum())?;
-            let mut fields = of.fields..of.fields + of.nfields;
-            let field = fields.find(|i| g.fields[*i as usize].name == missing.name)?;
+            let mut fields = of.fields.run(of.nfields);
+            let field = fields.find(|i| g.fields[*i].name == missing.name)?;
             Some((*ty, field))
         });
         let Some((ty, field)) = found else {
             return (false, error);
         };
-        if !g.sees(g.fields[field as usize].vis & !LEAK, self.module) {
+        if !g.sees(g.fields[field].vis & !LEAK, self.module) {
             return (true, error.label("private field, not a method"));
         }
         let error = error.label("field, not a method");
@@ -1181,7 +1181,7 @@ impl Fx<'_> {
         };
         if of.is_enum() {
             let mut having = vec![];
-            for variant in &g.variants.slice(of.variants as usize, of.nvariants as usize).to_vec() {
+            for variant in &g.variants.slice(of.variants, of.nvariants as usize).to_vec() {
                 if variant.nfields != 1 {
                     continue;
                 }
@@ -1716,7 +1716,7 @@ impl Fx<'_> {
         let Some(of) = of.filter(|of| of.is_enum() && missing.tok < X0) else {
             return error;
         };
-        let variants = g.variants.slice(of.variants as usize, of.nvariants as usize);
+        let variants = g.variants.slice(of.variants, of.nvariants as usize);
         let names: Vec<&str> = variants.iter().map(|variant| g.name(variant.name)).collect();
         match crate::distance::best_match(&names, g.name(missing.name), None)
             .filter(|best| *best != g.name(missing.name))

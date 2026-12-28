@@ -1903,18 +1903,12 @@ pub fn thin(g: &G, a: &Adt) {
                 },
             );
         }
-        if !matches!(g.kind(g.fields[a.f0 as usize].ty), Tk::Array(..)) {
+        if !matches!(g.kind(g.fields[a.f0].ty), Tk::Array(..)) {
             fail(a.tok, "SIMD vector's only field must be an array");
         }
         return;
     }
-    if g.fields
-        .slice(a.f0 as usize, a.nf as usize)
-        .iter()
-        .filter(|f| !g.empty(f.ty))
-        .count()
-        > 1
-    {
+    if g.fields.slice(a.f0, a.nf as usize).iter().filter(|f| !g.empty(f.ty)).count() > 1 {
         fail(a.tok, "transparent type needs at most one field of a size or alignment that is not trivial");
     }
 }
@@ -1934,7 +1928,7 @@ pub fn no_symbol(g: &G, attributes: &Attributes, at: u32) {
 #[cold]
 pub fn aligned_within(g: &G, a: &Adt) {
     fn has(g: &G, a: &Adt, on: &mut Vec<u32>) -> bool {
-        g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| {
+        g.fields.slice(a.f0, a.nf as usize).iter().any(|f| {
             g.adt(f.ty).filter(|_| mods(f.ty) == 0).is_some_and(|x| {
                 if x.is_enum() || x.repr & C == 0 || on.contains(&x.tok) {
                     return false;
@@ -1989,7 +1983,7 @@ impl G {
                 };
                 a.repr & C == 0
                     && (self.plain(t) || a.repr & ALIGNED == 0 && (!a.is_enum() || a.nvariants < 2))
-                    && self.fields.slice(a.f0 as usize, a.nf as usize).iter().all(|f| {
+                    && self.fields.slice(a.f0, a.nf as usize).iter().all(|f| {
                         !(i < self.base.adts && f.vis != 0 && !self.as_inside(a)) && self.empty(self.subst(f.ty, l))
                     })
             }
@@ -2012,8 +2006,7 @@ impl G {
                 } else {
                     &[]
                 };
-                a.repr & what != 0
-                    || (a.f0..a.f0 + a.nf).any(|i| self.inside(self.subst(self.fields[i as usize].ty, l), what))
+                a.repr & what != 0 || a.f0.run(a.nf).any(|i| self.inside(self.subst(self.fields[i].ty, l), what))
             }
             _ => false,
         }
@@ -2675,7 +2668,7 @@ pub fn names_types_of(g: &G, a: &crate::glob::Adt, i: u32) -> bool {
 /// type.
 pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crate::glob::Field)) {
     let mut at = 0;
-    let l = g.fields.slice(a.f0 as usize, a.nf as usize);
+    let l = g.fields.slice(a.f0, a.nf as usize);
     let Err(mut e) = crate::glob::guard(|| {
         for x in l {
             f(x);

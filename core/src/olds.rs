@@ -105,7 +105,7 @@ fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
     let Some(note) = old_note(g, x, q) else { return };
     let what = match dk(x) {
         d::MOD => "module",
-        d::VARIANT => match g.variants[di(x)].kind {
+        d::VARIANT => match g.variants[VariantId::of(x)].kind {
             Form::Named => "variant",
             Form::Tuple => "tuple variant",
             _ => "unit variant",
