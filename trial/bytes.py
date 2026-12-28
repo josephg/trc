@@ -14,4 +14,7 @@ for name, a, b in ("OLD twice", made[0], made[1]), ("OLD and NEW", made[1], made
         else: runs.append([i, i])
     for i, j in runs[:12]: print(f"  {i:8} {a[max(0, i - 8):j + 9].hex()}\n           {b[max(0, i - 8):j + 9].hex()}"[:400])
     print("  places by 64 KB:", dict(collections.Counter(i >> 16 for i, _ in runs).most_common(12)))
+import struct
+a, b = made[1], made[2]; n = min(len(a), len(b)) // 4; x, y = struct.unpack(f"<{n}I", a[: 4 * n]), struct.unpack(f"<{n}I", b[: 4 * n]); by = collections.Counter(q - p for p, q in zip(x, y) if p != q); print("differences of words:", by.most_common(25))
+usual = [d for d, _ in by.most_common(3)]; print("others:", [(4 * i, x[i], y[i]) for i in range(n) if x[i] != y[i] and y[i] - x[i] not in usual][:60])
 subprocess.run(["rm", "-rf", t])
