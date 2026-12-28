@@ -14,8 +14,8 @@ use crate::sem::Call;
 use crate::solve::Tri;
 use crate::token::{Kind, Tok};
 use crate::types::{Ty, TyKind};
-use std::ops::Range;
 use derust_traits::term::Kind as TermKind;
+use std::ops::Range;
 
 /// What the surroundings of an expression say of it.
 #[derive(Clone, Copy)]

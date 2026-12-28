@@ -7,7 +7,7 @@
 //!     are: the same for two builds that write the same
 //!     derust-body-lab DIR CRATE notes              whether a body is the same without notes of what it has asked
 //!     derust-body-lab DIR CRATE verdicts FILE      functions that rustc takes or refuses: see `verdicts.rs`
-//!     derust-body-lab DIR CRATE count ROUNDS       all bodies so many times, for `perf stat`
+//!     derust-body-lab DIR CRATE count ROUNDS [--no-notes]  all bodies so many times, for `perf stat`
 //!     derust-body-lab DIR CRATE read LEAST FILE..       reads forms of Rust, for their syntax alone: see `forms.rs`
 mod compare;
 mod forms;
@@ -22,15 +22,15 @@ use derust_body::code::{Callee, Code, Const, Verdict};
 use derust_body::facts::Facts;
 use derust_body::types::{Tys, TysAt};
 use derust_body::Worker;
+use derust_traits::ids::ImplId;
+use derust_traits::term::Kind as TermKind;
+use derust_traits::terms::Terms;
 use load::load;
 use rustc_hash::FxBuildHasher;
 use std::collections::BTreeMap;
 use std::hash::BuildHasher;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use derust_traits::ids::ImplId;
-use derust_traits::term::Kind as TermKind;
-use derust_traits::terms::Terms;
 use world::World;
 
 static PANIC: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -211,11 +211,18 @@ fn run(args: &[String]) {
             // All bodies so many times, for `perf stat`; none with 0, which costs what loading costs.
             let rounds: usize = args[3].parse().expect("a number of rounds");
             std::panic::set_hook(Box::new(|_| {}));
-            let mut worker = Worker::new(&world);
+            let new_worker = || {
+                let mut worker = Worker::new(&world);
+                if args.iter().any(|arg| arg == "--no-notes") {
+                    worker.note_nothing()
+                }
+                worker
+            };
+            let mut worker = new_worker();
             for _ in 0..rounds {
                 for body in world.bodies() {
                     if catch_unwind(AssertUnwindSafe(|| drop(worker.check(body, None)))).is_err() {
-                        worker = Worker::new(&world);
+                        worker = new_worker()
                     }
                 }
             }
@@ -278,7 +285,7 @@ fn with_terms(world: &World, mut code: Code) -> Code {
         f.closure = None
     }
     for (_, value) in &mut code.consts {
-        if let Const::Item(_, tys) = value {
+        if let Const::Item(_, tys) | Const::Call { args: tys, .. } = value {
             *tys = term(TermKind::Tuple, *tys)
         }
     }
@@ -312,7 +319,10 @@ fn written(world: &World, text: &str) -> String {
         }
         // Several types: how many there are, if there are any.
         if matches!(mark, "Term(Term(" | "List(") {
-            rest = rest.trim_start_matches(')').strip_prefix(", len: ").expect("the length of a list");
+            rest = rest
+                .trim_start_matches(')')
+                .strip_prefix(", len: ")
+                .expect("the length of a list");
             let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
             if &rest[..end] != "0" {
                 out.push_str(&format!(", len: {}, skip: 0", &rest[..end]))

@@ -9,10 +9,10 @@ use crate::world::World;
 use derust_body::code::*;
 use derust_body::door::Door;
 use derust_body::items::FnId;
-use derust_body::Worker;
 use derust_body::types::{kind, TyKind};
-use rustc_hash::FxHashMap;
+use derust_body::Worker;
 use derust_traits::terms::Terms;
+use rustc_hash::FxHashMap;
 
 /// The part of a value that was moved out of it is `None`.
 #[derive(Clone, Debug)]

@@ -9,7 +9,6 @@ pub mod text;
 mod variance;
 
 use by_item::ByItem;
-pub use read::Words;
 use derust_traits::{
     env::Envs,
     heads::{Bucket, Head},
@@ -19,6 +18,7 @@ use derust_traits::{
     term::*,
     terms::Terms,
 };
+pub use read::Words;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// An item by its place in `World::items`. The numbers that the solver sees are the same, but for impls.
@@ -110,7 +110,10 @@ impl World {
     }
     /// All items with their paths, in the order in which the files name them.
     pub fn paths(&self) -> impl Iterator<Item = (ItemNumber, &str)> {
-        self.items.iter().enumerate().map(|(i, item)| (ItemNumber(i as u32), &*item.path))
+        self.items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (ItemNumber(i as u32), &*item.path))
     }
     pub fn krate_of(&self, item: ItemNumber) -> CrateId {
         self.items[item.0 as usize].krate

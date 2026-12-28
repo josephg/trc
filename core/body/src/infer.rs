@@ -1,8 +1,8 @@
 //! Types of one body and what is known of them: the variables and terms of the solver's `Asker`, as the checker reads
 //! them. Nothing here can write code or names, so a trial leaves no trace.
 
-use crate::types::{kind, length, length_of, mutability, IntTy, Ty, TyKind, Tys, TysAt};
 use crate::items::ParamKind;
+use crate::types::{kind, length, length_of, mutability, IntTy, Ty, TyKind, Tys, TysAt};
 use derust_traits::ids::Crates;
 use derust_traits::items::Items;
 use derust_traits::known::{Mode, Rules};

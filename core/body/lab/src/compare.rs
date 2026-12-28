@@ -103,7 +103,10 @@ pub fn differ(world: &World, body: BodyId, facts: &Facts, checked: &Checked, sai
             continue;
         }
         let args: Vec<Ty> = args.iter().map(|ty| plain(&mut ts, *ty)).collect();
-        by_start.entry(span.first.at).or_default().push(ts.make(TermKind::Function(*id), &args));
+        by_start
+            .entry(span.first.at)
+            .or_default()
+            .push(ts.make(TermKind::Function(*id), &args));
         calls.entry(place(span)).or_default().push((*id, args));
     }
     for (lo, hi, ty, adjusts) in &said.exprs {
@@ -157,7 +160,11 @@ pub fn differ(world: &World, body: BodyId, facts: &Facts, checked: &Checked, sai
             continue;
         }
         let name = |id: FnId, args: &[Ty]| {
-            format!("{}<{}>", world.w.name(Item::Function(id)), args.iter().map(|t| show(&ts, *t)).collect::<Vec<_>>().join(", "))
+            format!(
+                "{}<{}>",
+                world.w.name(Item::Function(id)),
+                args.iter().map(|t| show(&ts, *t)).collect::<Vec<_>>().join(", ")
+            )
         };
         let what = ours.map_or("nothing".into(), |all| {
             all.iter().map(|(id, args)| name(*id, args)).collect::<Vec<_>>().join(" | ")

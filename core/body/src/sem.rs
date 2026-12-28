@@ -196,10 +196,7 @@ impl<W: Door> Check<'_, '_, W> {
                     });
                     (ty.unwrap_or_else(|| self.sol.ty.int_var()), Const::Int(n))
                 }
-                Literal::Float(Some(of)) => (
-                    self.sol.door.global().primitive(of),
-                    Const::Float(tok.sym),
-                ),
+                Literal::Float(Some(of)) => (self.sol.door.global().primitive(of), Const::Float(tok.sym)),
                 Literal::Float(None) => {
                     let ty = self.any_wanted(want).filter(|ty| self.sol.ty.is_float(*ty));
                     (ty.unwrap_or_else(|| self.sol.ty.float_var()), Const::Float(tok.sym))

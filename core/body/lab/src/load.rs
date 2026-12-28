@@ -132,9 +132,7 @@ impl Raw {
                     let at = 5 + clauses;
                     let items = (0..num(at) as usize)
                         .map(|i| at + 1 + 4 * i)
-                        .map(|i| {
-                            (w(i).into(), w(i + 1).chars().next().unwrap_or('?'), item(w(i + 2)), w(i + 3) == "1")
-                        })
+                        .map(|i| (w(i).into(), w(i + 1).chars().next().unwrap_or('?'), item(w(i + 2)), w(i + 3) == "1"))
                         .collect();
                     self.inherents.push((d, owned(0), term(w(3)), list, items));
                 }
@@ -414,8 +412,15 @@ fn fill(
                 public: bool,
                 generics: Generics| {
         let item = w.signature(id)?;
-        let TermKind::FnPointer(header, _) = w.terms().kind(item.signature.written) else { return None };
-        let mut tys: Vec<Ty> = w.terms().children(item.signature.written).iter().map(|ty| open(w, *ty)).collect();
+        let TermKind::FnPointer(header, _) = w.terms().kind(item.signature.written) else {
+            return None;
+        };
+        let mut tys: Vec<Ty> = w
+            .terms()
+            .children(item.signature.written)
+            .iter()
+            .map(|ty| open(w, *ty))
+            .collect();
         let ret = tys.pop()?;
         let (needs, sized) = needs(w, &item.clauses);
         // How exactly is told when all types and traits are there.
@@ -441,7 +446,8 @@ fn fill(
             _ => Container::None,
         };
         let g = generics(&words[9], &words[10], words[7].parse().unwrap_or(0));
-        if let Some(f) = func(&w, FnId(d.0), symbols.intern(&words[2]), container, words[4] == "1", words[6] == "1", g) {
+        if let Some(f) = func(&w, FnId(d.0), symbols.intern(&words[2]), container, words[4] == "1", words[6] == "1", g)
+        {
             fns.insert(FnId(d.0), f);
         }
     }
@@ -534,8 +540,10 @@ fn fill(
         if !seen.contains(krate) {
             continue;
         }
-        let clauses: Vec<Scheme> =
-            clauses.into_iter().map(|c| Scheme { erased: erase(&w, c), written: c }).collect();
+        let clauses: Vec<Scheme> = clauses
+            .into_iter()
+            .map(|c| Scheme { erased: erase(&w, c), written: c })
+            .collect();
         inherents.insert(
             w.number_impl(d),
             Inherent {

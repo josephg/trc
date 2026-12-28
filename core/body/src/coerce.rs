@@ -305,13 +305,9 @@ impl<W: Door> Solver<'_, W> {
         };
         let (a, b) = (without(self, x), without(self, y));
         a.len() == b.len()
-            && self
-                .ty
-                .a
-                .terms
-                .children(y)
-                .iter()
-                .all(|p| !matches!(self.ty.a.terms.kind(*p), TermKind::DynAuto(_)) || self.ty.a.terms.children(x).contains(p))
+            && self.ty.a.terms.children(y).iter().all(|p| {
+                !matches!(self.ty.a.terms.kind(*p), TermKind::DynAuto(_)) || self.ty.a.terms.children(x).contains(p)
+            })
             && a.iter().zip(&b).all(|(a, b)| self.ty.try_unify(*a, *b))
     }
 

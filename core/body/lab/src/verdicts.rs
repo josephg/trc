@@ -7,13 +7,23 @@ use derust_body::code::Verdict;
 use derust_body::door::Door;
 use derust_body::Worker;
 
-/// The errors that the marks `//~ E0282` stand for: line and code.
+/// The errors that the reader should have: line and code. `//~ E0282` marks rustc's, and where there are also marks
+/// `//> E0282`, those say where the reader has them.
 fn marked(text: &str) -> Vec<(usize, u16)> {
-    let of_line = |(line, text): (usize, &str)| {
-        let code = text.trim_end().rsplit_once("//~ E")?.1;
-        Some((line, code.parse().expect("the number of an error")))
+    let with = |mark: &str| -> Vec<(usize, u16)> {
+        let of_line = |(line, text): (usize, &str)| {
+            let code = text.trim_end().rsplit_once(mark)?.1;
+            Some((line, code.parse().expect("the number of an error")))
+        };
+        text.lines().enumerate().filter_map(of_line).collect()
     };
-    text.lines().enumerate().filter_map(of_line).collect()
+    let (theirs, ours) = (with("//~ E"), with("//> E"));
+    let codes = |errors: &[(usize, u16)]| errors.iter().map(|e| e.1).collect::<Vec<_>>();
+    if ours.is_empty() {
+        return theirs;
+    }
+    assert_eq!(codes(&ours), codes(&theirs), "the same errors, in other lines:\n{text}");
+    ours
 }
 
 /// `false`: the reader says something else of a function than the marks in it.

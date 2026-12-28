@@ -859,7 +859,10 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.ty.unify(own_ret, ret);
         let bound_tuple = self.sol.ty.make_tuple(&bound);
         let closure_fn = self.sol.ty.plain.closure_fn;
-        let sig = self.sol.ty.mk(TermKind::FnPointer(closure_fn, count), &[bound_tuple, bound_ret]);
+        let sig = self
+            .sol
+            .ty
+            .mk(TermKind::FnPointer(closure_fn, count), &[bound_tuple, bound_ret]);
         self.sol.ty.unify(self.sol.s.closures[id.index()].sig_var, sig);
         self.s.f.code.params = all.len() as u32;
         let mut plain = Vec::new();

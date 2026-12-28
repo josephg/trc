@@ -10,7 +10,8 @@ use derust_traits::items::{FnItem, Items};
 use derust_traits::term::Global;
 use rustc_hash::FxHashSet;
 
-/// All that a body can ask about things outside of itself, beside what the solver asks for it. Whoever implements it notes nothing: `Noted` does.
+/// All that a body can ask about things outside of itself, beside what the solver asks for it. Whoever implements it
+/// notes nothing: `Noted` does.
 ///
 /// - Answers do not change while `self` is lent. A row may be made when it is first asked for.
 /// - `None` and an empty list say that there is no such thing, and never that it is not known.
@@ -175,18 +176,7 @@ impl<'w, W: Door> Noted<'w, W> {
             odd_methods,
             ..
         } = self;
-        for seen in [
-            names,
-            traits_with,
-            inherents,
-            fns,
-            adts,
-            traits,
-            consts,
-            aliases,
-            inherent_impls,
-            odd_methods,
-        ] {
+        for seen in [names, traits_with, inherents, fns, adts, traits, consts, aliases, inherent_impls, odd_methods] {
             seen.next_round()
         }
     }

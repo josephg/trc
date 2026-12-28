@@ -248,9 +248,7 @@ impl<W: Door> Check<'_, '_, W> {
             Kind::Float if !matches!(self.peek_at(1), Kind::DotDot | Kind::DotDotEq) => {
                 self.next();
                 let ty = match *self.sol.door.literal_there(tok.sym) {
-                    Literal::Float(Some(of)) => {
-                        self.sol.door.global().primitive(of)
-                    }
+                    Literal::Float(Some(of)) => self.sol.door.global().primitive(of),
                     _ => self.sol.ty.float_var(),
                 };
                 self.pat_node(Pat::Float(tok.sym, ty), start)

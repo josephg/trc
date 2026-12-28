@@ -9,7 +9,6 @@ use crate::infer::{Infer, Told};
 use crate::items::*;
 use crate::problem::Wrong;
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
-use rustc_hash::FxHashMap;
 use derust_traits::env::Envs;
 use derust_traits::items::Scheme;
 use derust_traits::known::{Source, Verdict};
@@ -17,6 +16,7 @@ use derust_traits::open::{Open, QuestionId, Try};
 use derust_traits::solve::{Choice, Declared, Outcome, Own, Pending};
 use derust_traits::term::{Flags, Kind as TermKind};
 use derust_traits::terms::Noted as Mark;
+use rustc_hash::FxHashMap;
 
 /// What a type with one of these has depends on where it stands.
 const HANGS_ON_BOUNDS: Flags = Flags::PARAM.or(Flags::ASSOC).or(Flags::OPAQUE);
@@ -219,7 +219,11 @@ impl<'w, W: Door> Solver<'w, W> {
     }
     fn begin_trial(&mut self) -> Trial {
         self.trials += 1;
-        Trial { begun: self.open.begin(&self.ty.a), types: self.ty.told(), fresh: self.s.fresh.len() }
+        Trial {
+            begun: self.open.begin(&self.ty.a),
+            types: self.ty.told(),
+            fresh: self.s.fresh.len(),
+        }
     }
     fn undo(&mut self, trial: Trial) {
         self.trials -= 1;
