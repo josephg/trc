@@ -1,30 +1,66 @@
+"""Programs of the lab against rustc: output and exit code, with and without -O, and again with a panic at the n-th
+`tick()`. Fails if a program differs, or if fewer bodies than LEAST came from the new reader."""
 import subprocess, os, glob, collections, tempfile, sys
 from concurrent.futures import ThreadPoolExecutor
 D = os.environ["DERUST"]; H = os.path.dirname(os.path.abspath(__file__)); T = tempfile.mkdtemp()
+WHAT = sys.argv[1:] or ["cases/gen*.rs", "cases/hard*.rs"]
+LEAST = int(os.environ.get("LEAST", 0)); SHOW = int(os.environ.get("SHOW", 12))
 def run(cmd, env=None, t=60):
     try:
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, **(env or {})}, timeout=t); return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
     except subprocess.TimeoutExpired: return 99, "", "timeout"
-run(["rustc", "+1.101.0", "--edition=2024", "--crate-type=rlib", "--crate-name=lab", "-o", f"{T}/liblab.rlib", f"{H}/cases/lab.rs"])
-print(run([D, "--edition", "2024", "--crate-type", "lib", "--crate-name", "lab", "--out-dir", f"{T}/d", f"{H}/cases/lab.rs"])[::2])
-lib = (glob.glob(f"{T}/d/*lab*") or ["?"]); print(lib)
-lib = next((x for x in lib if x.endswith(".rlib")), lib[0])
+r = run(["rustc", "+1.101.0", "--edition=2024", "--crate-type=rlib", "--crate-name=lab", "-o", f"{T}/liblab.rlib", f"{H}/cases/lab.rs"])
+if r[0]: sys.exit("rustc and lab.rs: " + r[2])
+def lab(o):
+    r = run([D, *o, "--edition", "2024", "--crate-type", "lib", "--crate-name", "lab", "--out-dir", f"{T}/d{len(o)}", f"{H}/cases/lab.rs"])
+    l = [x for x in glob.glob(f"{T}/d{len(o)}/*lab*") if x.endswith(".rlib")]
+    if r[0] or not l: sys.exit("lab.rs: " + r[2])
+    return l[0]
+LIB = {(): lab([]), ("-O",): lab(["-O"])}
 def one(p):
-    n = os.path.basename(p)[:-3]; r = {}
-    if run(["rustc", "+1.101.0", "--edition=2024", "-Awarnings", "--extern", f"lab={T}/liblab.rlib", p, "-o", f"{T}/{n}.r"])[0]: return n, "rustc", "", []
-    c, o, e = run([D, "-j1", "--edition", "2024", "--extern", f"lab={lib}", p, "-o", f"{T}/{n}.n"], {"SLICE": p, "VERIFY": "1"})
-    log = [l for l in e.splitlines() if l.startswith("SLICE ")]
-    if c: return n, "build", e[-900:], log
-    a, b = run([f"{T}/{n}.r"], t=10), run([f"{T}/{n}.n"], t=10)
-    return n, "same" if a[:2] == b[:2] else "differs", f"{a[:2]} {b[:2]}"[:400], log
-kinds = {}
+    n = os.path.basename(p)[:-3]
+    # Without checks for overflow both, with -O.
+    for o in LIB:
+        if run(["rustc", "+1.101.0", *o, "--edition=2024", "-Awarnings", "--extern", f"lab={T}/liblab.rlib", p, "-o", f"{T}/{n}.r{len(o)}"])[0]: return n, "rustc refuses", "", [], 0
+    log, runs, bad = [], 0, None
+    def wanted(o):
+        exe = f"{T}/{n}.r{len(o)}"; want = {0: run([exe], t=10)}
+        if "tick()" in open(p).read():
+            k = 1
+            while k <= 256:
+                want[k] = run([exe], {"LAB_TICK": str(k)}, 10)
+                if want[k][0] == 0: del want[k]; break
+                k *= 2
+        return want
+    for o in LIB:
+        c, _, e = run([D, "-j1", *o, "--edition", "2024", "--extern", f"lab={LIB[o]}", p, "-o", f"{T}/{n}.n"], {"SLICE": p, "VERIFY": "1"})
+        l = [l for l in e.splitlines() if l.startswith("SLICE ")]
+        if not o: log = l
+        if c: bad = bad or ("build", " ".join(o) + e[-700:]); continue
+        for k, a in wanted(o).items():
+            b = run([f"{T}/{n}.n"], {"LAB_TICK": str(k)}, 10); runs += 1
+            if a[:2] != b[:2] and not bad:
+                i = next((i for i, (x, y) in enumerate(zip(a[1], b[1])) if x != y), min(len(a[1]), len(b[1])))
+                bad = ("differs", f"{o} tick {k} exits {a[0]} {b[0]} at {i}: {a[1][max(0, i - 60):i + 40]!r} {b[1][max(0, i - 60):i + 40]!r} {b[2][-150:]}")
+    for x in ("n", "r0", "r1"):
+        try: os.remove(f"{T}/{n}.{x}")
+        except OSError: pass
+    return n, bad[0] if bad else "same", bad[1] if bad else "", log, runs
+kinds = {}; total = collections.Counter()
+files = sorted(f for w in WHAT for f in glob.glob(f"{H}/{w}"))
 with ThreadPoolExecutor(int(os.environ.get("CORES", 4))) as pool:
-    for n, what, say, log in pool.map(one, sorted(glob.glob(f"{H}/cases/[hg]*.rs"))):
-        k = kinds.setdefault(n[:3], (collections.Counter(), collections.Counter(), []))
-        took = sum(l.startswith("SLICE took") for l in log); k[0][what] += 1; k[0]["took"] += took; k[0]["programs with some"] += took > 0
-        for l in log:
-            if l.startswith("SLICE missing"): k[1][l.split(": ", 1)[1][:50]] += 1
-        if what in ("differs", "build"): k[2].append((n, what, say, [l for l in log if "took" in l][:6]))
+    for n, what, say, log, runs in pool.map(one, files):
+        a, b, c = kinds.setdefault(n.rstrip("0123456789"), (collections.Counter(), collections.Counter(), []))
+        took = sum(l.startswith("SLICE took") for l in log); miss = [l for l in log if l.startswith("SLICE missing")]
+        a[what] += 1; a["runs compared"] += runs; a["bodies new"] += took; a["bodies old"] += len(miss); a["programs all new"] += took > 0 and not miss
+        a["changed"] += sum(l.startswith("SLICE changed") for l in log)
+        for l in miss: b[l.split(": ", 1)[1][:90]] += 1
+        if what != "same": c.append((n, what, say, [l.split(" lab")[0][6:] for l in log if "took" in l or "changed" in l][:12], [l[6:] for l in miss]))
+        if any(l.startswith("SLICE world") for l in log): a["not in the lab's world"] += 1
 for k, (a, b, c) in kinds.items():
-    print(k, dict(a)); print("   missing", b.most_common(25)); print(len(c))
-    for x in c[:12]: print("   ", *x)
+    print("==", k, dict(a)); total += a
+    print("   missing", b.most_common(20))
+    for x in c[:SHOW]: print("   ", *x)
+wrong = sum(len(c) for _, _, c in kinds.values())
+print(f"RESULT programs {len(files)} wrong {wrong} bodies new {total['bodies new']} of {total['bodies new'] + total['bodies old']}, least {LEAST}")
+sys.exit(1 if wrong or not files or total["bodies new"] < LEAST else 0)

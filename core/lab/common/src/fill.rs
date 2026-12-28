@@ -77,6 +77,8 @@ impl World {
             symbols: Symbols::default(),
             lang: Lang::UNSET,
             library_adts: 0,
+            library_fns: 0,
+            library_traits: 0,
             toks: Vec::new(),
             types: Types::default(),
             scopes: vec![Scope::default(), Scope { parent: Some(ScopeId(0)), ..Scope::default() }],
@@ -267,7 +269,11 @@ impl Filler {
             lex(text, base, &mut self.world.symbols, &mut self.world.toks).map_err(|(at, what)| self.located(at, what))?;
             self.find_brackets(from)?;
             self.collect(scope, from as u32..self.world.toks.len() as u32)?;
-            if scope == ScopeId(0) { self.world.library_adts = self.world.adts.len() }
+            if scope == ScopeId(0) {
+                self.world.library_adts = self.world.adts.len();
+                self.world.library_fns = self.world.fns.len();
+                self.world.library_traits = self.world.traits.len();
+            }
         }
         let world = &self.world;
         self.world.lang = Lang::find(|name| world.scopes[0].names.get(&(Space::Types, world.symbols.find(name)?)).copied())?;

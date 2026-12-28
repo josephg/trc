@@ -196,6 +196,10 @@ pub struct Term {
 }
 #[derive(Default)]
 pub struct Drops {
+    /// TRIAL, slice.rs: what a panic drops comes from the new reader's table: the node on top, and what `keep` is else.
+    pub by_table: bool,
+    pub table_top: u32,
+    pub table_keep: Vec<u32>,
     /// Is a pattern binding what it finds?
     pub binds: bool,
     /// Edition 2024: what the condition of an `if let` leaves is dropped before `else`, what the tail of a block leaves
@@ -735,6 +739,12 @@ impl Fx<'_> {
     /// dropped then.
     #[inline]
     pub(super) fn may_unwind(&mut self, o: Op) {
+        if self.d.by_table {
+            if o.may_panic() && !self.dead {
+                self.due_by_table();
+            }
+            return;
+        }
         if o.may_panic()
             && self.unw
             && !self.dead

@@ -211,7 +211,10 @@ pub struct World {
     pub symbols: Symbols,
     pub lang: Lang,
     /// So many types are the library's.
-    pub(crate) library_adts: usize,
+    pub library_adts: usize,
+    /// The same for fns and traits.
+    pub library_fns: usize,
+    pub library_traits: usize,
     pub(crate) toks: Vec<Tok>,
     pub(crate) types: Types,
     pub(crate) scopes: Vec<Scope>,

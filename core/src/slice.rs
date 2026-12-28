@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 thread_local! {
     pub static OFF: Cell<bool> = const { Cell::new(false) };
     pub static LAB: Cell<usize> = const { Cell::new(0) };
+    pub static MOVED: Cell<bool> = const { Cell::new(false) };
     pub static STRICT: Cell<bool> = const { Cell::new(false) };
 }
 static WORLD: OnceLock<Option<lw::World>> = OnceLock::new();
@@ -38,44 +39,73 @@ pub fn wanted(fx: &Fx, f: FnId) -> bool {
 pub fn missing(fx: &Fx, f: FnId, what: String) {
     eprintln!("SLICE missing {}: {what}", fx.g.name(fx.g.fns[f].name));
 }
+/// Nothing of it stays for today's reader.
+pub fn undo(fx: &mut Fx) {
+    fx.d.by_table = false;
+    fx.pclos.clear();
+    fx.args.clear();
+    fx.need_safe = false;
+}
 pub fn done(fx: &mut Fx, f: FnId) {
+    if fx.need_safe {
+        eprintln!("SLICE changed {}: an operand was changed before it was used", fx.g.name(fx.g.fns[f].name));
+    }
     fx.need_safe = false;
     STRICT.set(true);
     fx.finish();
     STRICT.set(false);
     fx.need_safe = false;
+    fx.d.by_table = false;
     say(fx, f, "took");
 }
 pub fn say(fx: &Fx, f: FnId, what: &str) {
     if std::env::var_os("SLICE").is_some() && f >= fx.g.base.fns {
-        eprintln!("SLICE {what} {} lab {} insts {} locals {}", fx.g.name(fx.g.fns[f].name), LAB.get(), fx.b.insts.len(), fx.b.locals.len());
+        eprintln!("SLICE {what} {} lab {} insts {} locals {} moved {}", fx.g.name(fx.g.fns[f].name), LAB.get(), fx.b.insts.len(), fx.b.locals.len(), MOVED.take() as u8);
     }
 }
-type Res<T> = Result<T, String>;
-fn no<T>(what: impl Into<String>) -> Res<T> {
+pub type Res<T> = Result<T, String>;
+pub fn no<T>(what: impl Into<String>) -> Res<T> {
     Err(what.into())
 }
 
 #[derive(Clone, Copy)]
-enum Home {
+pub enum Home {
     None,
     Reg(u32, Ty),
     Mem(Ref, u32, Ty),
 }
 #[derive(Clone, Copy)]
-struct Loop {
-    head: u32,
-    from: usize,
-    to: usize,
+pub struct Loop {
+    pub head: u32,
+    pub from: usize,
+    pub to: usize,
 }
-struct Of<'a> {
-    w: &'static lw::World,
-    code: &'a lc::Code,
-    fun: &'a lc::FnCode,
+/// A closure of the body: its number, type and captures' types. The first is none: the body itself.
+#[derive(Clone)]
+pub struct Clos {
+    pub id: CloId,
+    pub ty: Ty,
+    pub caps: Vec<Ty>,
+}
+pub struct Of<'a> {
+    pub w: &'static lw::World,
+    pub code: &'a lc::Code,
+    pub fun: &'a lc::FnCode,
+    /// Which of `code.fns` it is, its first local, and the types of its captures.
+    pub id: u32,
+    pub first: u32,
+    pub caps: Vec<Ty>,
+    pub clos: Vec<Clos>,
+    /// Of a closure that holds something: where that is, and its type.
+    pub env: Option<(Ref, Ty)>,
+    pub own: slice_own::Own,
     tys: HashMap<lt::Ty, Ty>,
     /// The instructions in the order in which they run, and where each is in that.
-    ex: Vec<u32>,
-    pos: HashMap<u32, usize>,
+    pub ex: Vec<u32>,
+    /// Places in `ex` behind which it goes on elsewhere.
+    go: std::collections::HashSet<usize>,
+    /// By instruction of the lab, the label before it.
+    at_label: HashMap<u32, u32>,
     homes: Vec<Home>,
     in_mem: Vec<bool>,
     vals: HashMap<u32, E>,
@@ -83,67 +113,23 @@ struct Of<'a> {
     labels: Vec<u32>,
     variants: HashMap<u32, lc::PlaceId>,
 }
-/// The type or trait that it belongs to, the trait of its impl, its name.
-type Name = (String, String, String);
-fn head(s: &str) -> String {
-    s.trim_start_matches("&mut ").split('<').next().unwrap().to_string()
-}
-fn lab_name(w: &lw::World, f: lw::FnId) -> Option<Name> {
-    let x = w.func(f);
-    let none = common::types::OwnTypes::default();
-    let show = |t| head(&lt::TypesOf { world: w, own: &none }.show(t, &|_| String::new()));
-    let (me, tr) = match x.container {
-        lw::Container::None => Default::default(),
-        lw::Container::Impl(i) => {
-            let i = w.impl_(i);
-            (show(i.self_ty), i.of.map_or(String::new(), |t| w.text(w.trait_(t.0).name).to_string()))
-        }
-        lw::Container::Trait(t) => (String::new(), w.text(w.trait_(t).name).to_string()),
-        _ => return None,
-    };
-    Some((me, tr, w.text(x.name).to_string()))
-}
-fn our_name(g: &G, f: FnId) -> Option<Name> {
-    let x = &g.fns[f];
-    let tr = |t: TraitId| g.name(g.traits[t].name).to_string();
-    let (me, tr) = if let Some(t) = x.home.as_trait() {
-        (String::new(), tr(t))
-    } else if x.home.is_impl() {
-        (head(&g.tyname(x.self_ty)), tr(g.timpls[x.home.expect_impl()].tr))
-    } else if x.self_ty == Ty::NONE {
-        Default::default()
-    } else {
-        (head(&g.tyname(x.self_ty)), String::new())
-    };
-    Some((me, tr, g.name(x.name).to_string()))
-}
-impl<'g> Fx<'g> {
-    pub fn s_slice(&mut self, f: FnId, ptys: &[Ty], pls: &[V]) -> Res<()> {
-        use onepass::OnePass;
-        use common::lab::Lab as _;
-        let g = self.g;
-        let w = world().unwrap();
-        let Some(name) = our_name(g, f) else { return no("name") };
-        let Some(lf) = w.all_fns().find(|x| w.func(*x).body.is_some() && lab_name(w, *x).as_ref() == Some(&name)) else {
-            return no("not in the lab");
-        };
-        let lab = OnePass { tree: true };
-        let mut worker = lab.worker(w);
-        let checked = lab.check(&mut worker, w, w.func(lf).body.unwrap(), None);
-        LAB.set(checked.code.as_ref().map_or(0, |c| c.fns[0].insts.len()));
-        let Some(code) = &checked.code else { return no(format!("errors {:?}", checked.errors)) };
-        if code.fns.len() != 1 {
-            return no("closure");
-        }
-        let fun = &code.fns[0];
+impl<'a> Of<'a> {
+    pub fn new(w: &'static lw::World, code: &'a lc::Code, id: u32, clos: Vec<Clos>) -> Of<'a> {
+        let fun = &code.fns[id as usize];
         let n = fun.insts.len() as u32;
         let ex: Vec<u32> =
             if fun.order.is_empty() { (0..n).collect() } else { fun.order.iter().flat_map(|r| r.0..r.1).collect() };
-        let pos: HashMap<u32, usize> = ex.iter().enumerate().map(|(p, i)| (*i, p)).collect();
-        let mut o = Of {
+        let first = code.locals.iter().position(|l| l.owner.0 == id).unwrap_or(0) as u32;
+        Of {
             w,
             code,
             fun,
+            id,
+            first,
+            caps: clos[id as usize].caps.clone(),
+            clos,
+            env: None,
+            own: Default::default(),
             tys: HashMap::new(),
             homes: vec![Home::None; code.locals.len()],
             in_mem: vec![false; code.locals.len()],
@@ -151,13 +137,83 @@ impl<'g> Fx<'g> {
             labels: vec![],
             variants: HashMap::new(),
             ex,
-            pos,
+            go: Default::default(),
+            at_label: HashMap::new(),
+        }
+    }
+    pub fn is_own(&self, l: usize) -> bool {
+        self.code.locals[l].owner.0 == self.id
+    }
+    fn projs(&self, p: lc::Place) -> &'a [lc::Proj] {
+        &self.code.projs[p.from as usize..][..p.len as usize]
+    }
+    pub fn same_place(&self, a: lc::PlaceId, b: lc::PlaceId) -> bool {
+        let (a, b) = (self.code.places[a.index()], self.code.places[b.index()]);
+        a.local == b.local && self.projs(a) == self.projs(b)
+    }
+    /// Which capture a variable of a fn around this closure is in, and how many steps of the way are done by that.
+    pub fn captured(&self, p: lc::Place) -> Res<(usize, usize)> {
+        for (k, c) in self.fun.captures.iter().enumerate() {
+            let c = self.code.places[c.place.index()];
+            if c.local == p.local && self.projs(p).starts_with(self.projs(c)) {
+                return Ok((k, c.len as usize));
+            }
+        }
+        no("a variable of the fn around it that is not captured")
+    }
+    pub fn closure_of(&self, ty: lt::Ty) -> Res<(usize, &'a lc::FnCode)> {
+        match (lt::TypesOf { world: self.w, own: &self.code.types }).kind(ty) {
+            lt::TyKind::Closure(c) => Ok((c.index(), &self.code.fns[c.index()])),
+            _ => no("a closure of another type"),
+        }
+    }
+    pub fn each_operand(&self, i: lc::Inst, f: &mut dyn FnMut(lc::Operand)) {
+        let c = self.code;
+        let (a, b) = (lc::Operand::of_bits(i.a), lc::Operand::of_bits(i.b));
+        match i.op {
+            LOp::Use | LOp::Un | LOp::Cast | LOp::Coerce | LOp::Repeat | LOp::Unless | LOp::Switch | LOp::Return => f(a),
+            LOp::Bin => {
+                f(a);
+                f(b)
+            }
+            LOp::Bounds | LOp::Store | LOp::Join => f(b),
+            LOp::Make => c.lists[i.a as usize..][..i.b as usize].iter().for_each(|x| f(*x)),
+            LOp::Call => c.lists[i.a as usize..][..i.n as usize].iter().for_each(|x| f(*x)),
+            _ => {}
+        }
+    }
+}
+impl<'g> Fx<'g> {
+    pub fn s_slice(&mut self, f: FnId, ptys: &[Ty], pls: &[V]) -> Res<()> {
+        use onepass::OnePass;
+        use common::lab::Lab as _;
+        let g = self.g;
+        let w = world().unwrap();
+        let Some(lf) = slice_calls::lab_fn(g, w, f).filter(|f| w.func(*f).body.is_some()) else {
+            return no("not in the lab");
         };
-        (self.dr, self.unw) = (false, false);
-        self.b.labels.push(Lab { refs: 0, alias: 0 });
+        let lab = OnePass { tree: true };
+        let mut worker = lab.worker(w);
+        let checked = lab.check(&mut worker, w, w.func(lf).body.unwrap(), None);
+        LAB.set(checked.code.as_ref().map_or(0, |c| c.fns.iter().map(|f| f.insts.len()).sum()));
+        let Some(code) = &checked.code else { return no(format!("errors {:?}", checked.errors)) };
+        // What today's reader notes while it reads is not wanted: this has a table of its own.
+        self.dr = false;
+        (self.d.by_table, self.d.table_top) = (self.unw, NONE);
+        self.d.table_keep.clear();
+        self.pclos.clear();
+        let clos = self.s_closures(w, code)?;
+        for n in 1..code.fns.len() {
+            self.s_closure(w, code, n, &clos)?;
+        }
+        let mut o = Of::new(w, code, 0, clos);
         self.slice1(&mut o, ptys, pls)
     }
-    fn lty(&self, o: &mut Of, t: lt::Ty) -> Res<Ty> {
+    /// The type `t` of the lab's tables, whose parameters are not those of the body.
+    pub(super) fn lty_world(&mut self, o: &mut Of, t: lt::Ty) -> Res<Ty> {
+        self.lty(o, t)
+    }
+    pub(super) fn lty(&mut self, o: &mut Of, t: lt::Ty) -> Res<Ty> {
         if let Some(t) = o.tys.get(&t) {
             return Ok(*t);
         }
@@ -190,40 +246,44 @@ impl<'g> Fx<'g> {
             K::Ref { mutable, to } => self.lty(o, to)?.with_pointer(if mutable { MUTREF } else { REF }),
             K::Adt(a, l) => {
                 let l: Vec<Ty> = tys.list(l).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
-                let name = o.w.text(o.w.adt(a).name);
-                let own = g.syms.find(name).map(|s| g.names.get(g.root.peek(), s).ty);
-                let id = match own.filter(|x| dk(*x) == d::TYPE).and_then(|x| (1..g.adts.len()).map(|i| AdtId::at(i as u32)).find(|i| g.adts[*i].ty == x.ty())) {
-                    Some(d) => d,
-                    None => {
-                        let mut found = None;
-                        for i in 1..g.adts.len() {
-                            let i = AdtId::at(i as u32);
-                            if g.name(g.adts[i].name) == name && g.in_lib(g.adts[i].module) {
-                                found = Some(i);
-                                break;
-                            }
-                        }
-                        match found {
-                            Some(x) if matches!(name, "Option" | "Result" | "String") => x,
-                            _ => return no(format!("type {name}")),
-                        }
-                    }
-                };
+                let id = self.s_adt(o.w, a)?;
+                let mut l = l;
+                // An allocator, of which the lab knows nothing.
+                for _ in l.len()..g.adts[id].np as usize {
+                    l.push(g.adts[g.lang_adt(La::GLOBAL)].ty);
+                }
                 if l.is_empty() { g.adts[id].ty } else { g.intern_app(id, &l) }
             }
             K::Param(n) => Ty::param(n),
-            K::FnDef(..) => return no("type of a fn"),
+            K::Closure(c) => o.clos[c.index()].ty,
+            K::FnDef(f, l) => {
+                let l: Vec<Ty> = tys.list(l).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
+                let (f, l) = self.s_fn(o, f, l)?;
+                g.intern(Tk::FnDef(f, if l.is_empty() { t::UNIT } else { g.intern_tuple(&l) }))
+            }
+            K::FnPtr(l) => {
+                let l: Vec<Ty> = tys.list(l).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
+                g.intern(Tk::FnPtr(g.intern_tuple(&l), t::UNMARKED))
+            }
+            K::Assoc(a, l) => {
+                let l: Vec<Ty> = tys.list(l).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
+                self.s_assoc(o.w, a, &l)?
+            }
+            K::Dyn(..) => return no("dyn"),
             _ => return no("type"),
         };
         o.tys.insert(t, r);
         Ok(r)
     }
-    fn slice1(&mut self, o: &mut Of, ptys: &[Ty], pls: &[V]) -> Res<()> {
+    pub(super) fn slice1(&mut self, o: &mut Of, ptys: &[Ty], pls: &[V]) -> Res<()> {
         let (code, fun) = (o.code, o.fun);
         // Which locals have to be in memory.
         for (n, l) in code.locals.iter().enumerate() {
+            if !o.is_own(n) {
+                continue;
+            }
             let ty = self.lty(o, l.ty)?;
-            o.in_mem[n] = !matches!(self.cls(ty), Cls::Scalar | Cls::Fat | Cls::Unit);
+            o.in_mem[n] = !matches!(self.cls(ty), Cls::Scalar | Cls::Fat | Cls::Unit) || self.nd(ty);
         }
         for i in &fun.insts {
             if i.op == LOp::Borrow {
@@ -233,28 +293,22 @@ impl<'g> Fx<'g> {
                     o.in_mem[p.local.index()] = true;
                 }
             }
-        }
-        // Loops, from the jumps that lead back.
-        let mut loops: Vec<Loop> = vec![];
-        for (p, i) in o.ex.iter().enumerate() {
-            let x = fun.insts[*i as usize];
-            let mut to = vec![];
-            match x.op {
-                LOp::Jump => to.push(x.a),
-                LOp::Unless | LOp::Exit => to.push(x.b),
-                LOp::Switch => to.extend(code.cases[x.b as usize..][..x.n as usize].iter().map(|c| c.1.0)),
-                _ => {}
-            }
-            for l in to {
-                let at = o.pos[&fun.labels[l as usize].at];
-                if at <= p {
-                    match loops.iter_mut().find(|l| l.from == at) {
-                        Some(k) if k.head != l => return no("two labels at the head of a loop"),
-                        Some(l) => l.to = l.to.max(p + 1),
-                        None => loops.push(Loop { head: l, from: at, to: p + 1 }),
+            if i.op == LOp::Closure {
+                for c in &o.closure_of(i.ty)?.1.captures {
+                    let p = code.places[c.place.index()];
+                    if c.by != lc::By::Move && !o.projs(p).contains(&lc::Proj::Deref) {
+                        o.in_mem[p.local.index()] = true;
                     }
                 }
             }
+        }
+        self.find_flags(o)?;
+        let order = slice_order::order(code, fun, &o.ex)?;
+        o.ex = order.ex;
+        let (go, mut loops): (HashMap<usize, u32>, _) = (order.go.into_iter().collect(), order.loops);
+        o.go = go.keys().copied().collect();
+        if order.moved {
+            MOVED.set(true);
         }
         loops.sort_by_key(|l| (l.from, usize::MAX - l.to));
         // Where each local begins: where it is first named, but outside of loops that not all its uses are in.
@@ -272,12 +326,16 @@ impl<'g> Fx<'g> {
             begins.entry(from).or_default().push(l);
         }
         // Parameters.
-        for n in 0..fun.params as usize {
-            let ty = self.lty(o, code.locals[n].ty)?;
-            if ty != ptys[n] {
-                return no(format!("parameter {n}: {} and {}", self.tn(ty), self.tn(ptys[n])));
+        for k in 0..fun.params as usize {
+            let n = o.first as usize + k;
+            if !o.is_own(n) {
+                return no("parameters that are not together");
             }
-            o.homes[n] = match pls[n] {
+            let ty = self.lty(o, code.locals[n].ty)?;
+            if ty != ptys[k] {
+                return no(format!("parameter {k}: {} and {}", self.tn(ty), self.tn(ptys[k])));
+            }
+            o.homes[n] = match pls[k] {
                 V::Unit => Home::Reg(0, ty),
                 V::Var(l) if !o.in_mem[n] => Home::Reg(l, ty),
                 V::L(p, x) if o.in_mem[n] => Home::Mem(p, x, ty),
@@ -288,53 +346,62 @@ impl<'g> Fx<'g> {
                 }
             };
         }
-        o.labels = fun.labels.iter().map(|_| self.label()).collect();
+        for at in fun.labels.iter().map(|l| l.at).chain(go.values().copied()) {
+            if !o.at_label.contains_key(&at) {
+                let l = self.label();
+                o.at_label.insert(at, l);
+            }
+        }
+        o.labels = fun.labels.iter().map(|l| o.at_label[&l.at]).collect();
         let mut open: Vec<(usize, u32)> = vec![];
         for p in 0..o.ex.len() {
             let i = o.ex[p];
             while open.last().is_some_and(|l| l.0 == p) {
-                self.end_loop(&mut open, o);
+                self.end_loop(&mut open);
             }
             for l in begins.remove(&p).unwrap_or_default() {
                 self.begin_local(o, l)?;
             }
             for l in loops.iter().filter(|l| l.from == p) {
-                if self.dead {
-                    // Reached only from behind: code that is written out of order, no loop.
-                    let from_front = fun.labels.iter().enumerate().any(|(n, x)| x.at == i && self.b.labels[o.labels[n] as usize].refs > 0);
-                    if !from_front {
-                        return no("a jump back that is no loop");
-                    }
+                let head = o.at_label[&l.head];
+                // A condition that is known leaves it out.
+                if self.dead && self.b.labels[head as usize].refs == 0 {
+                    continue;
                 }
                 let id = self.b.loops.len() as u32;
                 let at = self.pos();
                 self.b.loops.push(LoopRange { start: at, end: 0, calls: 0 });
                 self.loopstack.push(id);
-                let head = l.head;
-                self.b.labels[o.labels[head as usize] as usize].refs += 1;
+                self.b.labels[head as usize].refs += 1;
                 open.push((l.to, head));
             }
-            for (n, l) in fun.labels.iter().enumerate() {
-                if l.at == i {
-                    self.bind(o.labels[n]);
-                }
+            if let Some(l) = o.at_label.get(&i) {
+                self.bind(*l);
             }
             if self.dead {
                 continue;
             }
+            if self.d.by_table {
+                self.due_before(o, i)?;
+            }
             self.s_inst(o, i, p)?;
+            if let Some(to) = go.get(&p) {
+                if !self.dead {
+                    self.jmp(o.at_label[to]);
+                }
+            }
         }
         while !open.is_empty() {
-            self.end_loop(&mut open, o);
+            self.end_loop(&mut open);
         }
         if !self.dead {
             return no("no end");
         }
         Ok(())
     }
-    fn end_loop(&mut self, open: &mut Vec<(usize, u32)>, o: &Of) {
+    fn end_loop(&mut self, open: &mut Vec<(usize, u32)>) {
         let (_, head) = open.pop().unwrap();
-        self.b.labels[o.labels[head as usize] as usize].refs -= 1;
+        self.b.labels[head as usize].refs -= 1;
         let id = self.loopstack.pop().unwrap() as usize;
         self.b.loops[id].end = self.pos();
         self.b.loops[id].calls = self.b.ncalls;
@@ -363,7 +430,7 @@ impl<'g> Fx<'g> {
             }
         }
         let c = o.code;
-        let mut list = |a: u32, n: u32, f: &mut dyn FnMut(usize)| {
+        let list = |a: u32, n: u32, f: &mut dyn FnMut(usize)| {
             c.lists[a as usize..][..n as usize].iter().for_each(|x| operand(c, x.bits(), f))
         };
         match i.op {
@@ -388,13 +455,18 @@ impl<'g> Fx<'g> {
                 operand(c, i.b, f)
             }
             LOp::Exit => drops(o, i.a, f),
+            LOp::Closure => {
+                for x in &o.closure_of(i.ty).unwrap().1.captures {
+                    place(c, x.place.0, f);
+                }
+            }
             LOp::Make => list(i.a, i.b, f),
             LOp::Call => list(i.a, i.n as u32, f),
             _ => {}
         }
     }
-    fn begin_local(&mut self, o: &mut Of, l: usize) -> Res<()> {
-        if !matches!(o.homes[l], Home::None) {
+    pub(super) fn begin_local(&mut self, o: &mut Of, l: usize) -> Res<()> {
+        if !o.is_own(l) || !matches!(o.homes[l], Home::None) {
             return Ok(());
         }
         let ty = self.lty(o, o.code.locals[l].ty)?;
@@ -414,67 +486,99 @@ impl<'g> Fx<'g> {
         Ok(())
     }
     /// The place, as `L`, `Var` or, without a size, `F`.
-    fn place_of(&mut self, o: &mut Of, p: lc::PlaceId) -> Res<E> {
+    pub(super) fn place_of(&mut self, o: &mut Of, p: lc::PlaceId) -> Res<E> {
         let place = o.code.places[p.index()];
-        let mut e = match o.homes[place.local.index()] {
-            Home::None => return no("a local that does not begin"),
-            Home::Reg(l, ty) => E::new(ty, if self.cls(ty) == Cls::Unit { V::Unit } else { V::Var(l) }),
-            Home::Mem(p, x, ty) => E::new(ty, V::L(p, x)),
-        };
         let g = self.g;
-        for x in &o.code.projs[place.from as usize..][..place.len as usize] {
+        let mut projs = o.projs(place);
+        let mut e = if o.is_own(place.local.index()) {
+            match o.homes[place.local.index()] {
+                Home::None => return no("a local that does not begin"),
+                Home::Reg(l, ty) => E::new(ty, if self.cls(ty) == Cls::Unit { V::Unit } else { V::Var(l) }),
+                Home::Mem(p, x, ty) => E::new(ty, V::L(p, x)),
+            }
+        } else {
+            let (k, n) = o.captured(place)?;
+            projs = &projs[n..];
+            let (env, clo) = o.env.ok_or("captures of a closure that has none")?;
+            let ty = o.caps[k];
+            let e = if self.cls(ty) == Cls::Unit {
+                E::new(ty, V::Unit)
+            } else {
+                E::new(ty, V::L(self.e1(op::FIELD, clo, env, k as u32), 0))
+            };
+            if o.fun.captures[k].by == lc::By::Move { e } else { self.behind_ref(e)? }
+        };
+        for x in projs {
             match *x {
                 lc::Proj::Deref => {
-                    if mods(e.ty()) == 0 {
-                        return no("* of a box");
-                    }
-                    let to = g.deref(e.ty()).1;
-                    e = match self.pre0::<false>(e).v() {
-                        V::S(p) => E::new(to, V::L(p, 0)),
-                        V::F(p, n) => E::new(to, V::F(p, n)),
-                        _ => return no("*"),
+                    e = if mods(e.ty()) == 0 {
+                        let ty = e.ty();
+                        self.unbox(e, ty)
+                    } else {
+                        self.behind_ref(e)?
                     };
                 }
                 lc::Proj::Field { variant, field } => {
                     let V::L(p, off) = e.v() else { return no("field of what is in no memory") };
                     let ty = e.ty();
-                    e = if !self.conc(ty) {
-                        let (n, fty) = if matches!(g.itself(ty), Some(Tk::Tuple(..))) {
-                            (field, g.tuple_of(ty)[field as usize])
-                        } else {
-                            let a = g.adt(ty).ok_or("field")?;
-                            let first = if a.is_enum() { g.variants[a.variants.nth(variant)].fields } else { a.fields };
-                            let n = first.nth(field).bits();
-                            (n, g.all_fields(ty).into_iter().find(|x| x.1 == n).ok_or("no such field")?.2)
-                        };
+                    let (n, fty) = self.s_field(ty, variant, field)?;
+                    e = if self.conc(ty) {
+                        g.layout(ty);
+                        E::new(fty, V::L(p, off + g.field_off(ty, n) as u32))
+                    } else {
                         let q = self.addr(p, off);
                         E::new(fty, V::L(self.e1(op::FIELD, ty, q, n), 0))
-                    } else if matches!(g.itself(ty), Some(Tk::Tuple(..))) {
-                        E::new(g.tuple_of(ty)[field as usize], V::L(p, off + g.field_off(ty, field) as u32))
-                    } else {
-                        let a = g.adt(ty).ok_or("field")?;
-                        let first = if a.is_enum() { g.variants[a.variants.nth(variant)].fields } else { a.fields };
-                        let fi = first.nth(field);
-                        g.layout(ty);
-                        let fty = g.all_fields(ty).into_iter().find(|x| x.1 == fi.bits()).ok_or("no such field")?.2;
-                        E::new(fty, V::L(p, off + g.field_off(ty, fi.bits()) as u32))
                     };
                 }
                 lc::Proj::Index(i) => {
                     let i = self.s_operand(o, i)?;
                     let i = self.s(i);
-                    let (el, p, off) = match (g.itself(e.ty()), e.v()) {
-                        (Some(Tk::Array(el, _)), V::L(p, off)) => (el, p, off),
-                        (Some(Tk::Slice(el)), V::F(p, _)) => (el, p, 0),
-                        _ => return no("index"),
-                    };
-                    let p = self.e2(op::ELEM, el, p, i);
-                    e = E::new(el, V::L(p, off));
+                    e = self.element(e, i)?;
                 }
-                _ => return no("pattern of a slice"),
+                lc::Proj::At { index, from_end } => {
+                    let mut i = self.imm(index as i64);
+                    if from_end {
+                        let n = self.length(e)?;
+                        i = self.e2(op::WSUB, t::USIZE, n, i);
+                    }
+                    e = self.element(e, i)?;
+                }
+                lc::Proj::Sub { from, to } => {
+                    let n = self.length(e)?;
+                    let i = self.imm(from as i64);
+                    let (ty, at) = (e.ty(), self.element(e, i)?);
+                    let V::L(p, off) = at.v() else { return no("a run of elements") };
+                    e = match g.itself(ty) {
+                        Some(Tk::Array(of, n)) => {
+                            E::new(g.intern(Tk::Array(of, Len::of(n.or_many() - from - to))), V::L(p, off))
+                        }
+                        _ => {
+                            let p = self.addr(p, off);
+                            let less = self.imm((from + to) as i64);
+                            E::new(ty, V::F(p, self.e2(op::WSUB, t::USIZE, n, less)))
+                        }
+                    };
+                }
             }
         }
         Ok(e)
+    }
+    fn behind_ref(&mut self, e: E) -> Res<E> {
+        let to = self.g.deref(e.ty()).1;
+        Ok(match self.pre0::<false>(e).v() {
+            V::S(p) => E::new(to, V::L(p, 0)),
+            V::F(p, n) => E::new(to, V::F(p, n)),
+            _ => return no("*"),
+        })
+    }
+    fn element(&mut self, e: E, i: Ref) -> Res<E> {
+        let (el, p, off) = match (self.g.itself(e.ty()), e.v()) {
+            (Some(Tk::Array(el, _)), V::L(p, off)) => (el, p, off),
+            (Some(Tk::Slice(el)), V::F(p, _)) => (el, p, 0),
+            _ => return no("index"),
+        };
+        let p = self.e2(op::ELEM, el, p, i);
+        Ok(E::new(el, V::L(p, off)))
     }
     fn constant(&mut self, o: &mut Of, c: lc::ConstIx) -> Res<E> {
         let (ty, what) = &o.code.consts[c.index()];
@@ -492,9 +596,9 @@ impl<'g> Fx<'g> {
                 let l: Vec<E> = parts.iter().map(|c| self.constant(o, *c)).collect::<Res<_>>()?;
                 return self.s_made(ty, *variant, &l);
             }
-            lc::Const::Str(_) => return no("text"),
+            lc::Const::Str(s) => return self.s_text(o.w, *s),
             lc::Const::Item(_) => return no("const item"),
-            lc::Const::Ref(_) => return no("reference to a constant"),
+            lc::Const::Ref(c) => return self.s_lent_constant(o, ty, *c),
         })
     }
     fn s_made(&mut self, ty: Ty, variant: u32, l: &[E]) -> Res<E> {
@@ -546,35 +650,8 @@ impl<'g> Fx<'g> {
         }
         Ok(E::new(ty, V::M(d.p, 0)))
     }
-    /// The drops of a chain, from `from` to where `to` stands in it.
-    fn s_chain(&mut self, o: &mut Of, mut from: u32, to: u32) -> Res<()> {
-        while from != to {
-            if from == 0 {
-                return no("a chain that does not get there");
-            }
-            let n = o.fun.drops[from as usize - 1];
-            self.one_drop(o, n.place, n.state)?;
-            from = n.next.map_or(0, |n| n.0 + 1);
-        }
-        Ok(())
-    }
-    fn one_drop(&mut self, o: &mut Of, p: lc::PlaceId, state: lc::DropState) -> Res<()> {
-        match state {
-            lc::DropState::Empty => {}
-            lc::DropState::Full => {
-                let e = self.place_of(o, p)?;
-                if self.nd(e.ty()) {
-                    let V::L(p, off) = e.v() else { return no("drop of what is in no memory") };
-                    self.drop_at(e.ty(), p, off, NONE, Mode::NONE);
-                }
-            }
-            lc::DropState::Flag => return no("drop flag"),
-            lc::DropState::Parts => return no("drop of parts"),
-        }
-        Ok(())
-    }
     /// Reads it now or as late as the instruction that uses it: the lab promises that nothing is between.
-    fn s_operand(&mut self, o: &mut Of, x: lc::Operand) -> Res<E> {
+    pub(super) fn s_operand(&mut self, o: &mut Of, x: lc::Operand) -> Res<E> {
         match x.view() {
             View::Value(n) => {
                 if o.variants.contains_key(&n) {
@@ -584,7 +661,11 @@ impl<'g> Fx<'g> {
             }
             View::Copy(p) | View::Move(p) => {
                 let e = self.place_of(o, p)?;
-                Ok(self.pre0::<false>(e))
+                let v = self.pre0::<false>(e);
+                if matches!(x.view(), View::Move(_)) && self.nd(e.ty()) {
+                    self.tell_flags(o, p, false)?;
+                }
+                Ok(v)
             }
             View::Const(c) => self.constant(o, c),
         }
@@ -603,6 +684,9 @@ impl<'g> Fx<'g> {
                 _ => return no("what is written to a register"),
             },
             _ => return no("store"),
+        }
+        if self.nd(to.ty()) {
+            self.tell_flags(o, p, true)?;
         }
         Ok(())
     }
@@ -707,38 +791,7 @@ impl<'g> Fx<'g> {
                 self.last_side = self.pos();
                 E::new(ty, V::M(d.p, 0))
             }
-            LOp::Call => {
-                let lc::Callee::Fn { id, args, .. } = o.code.callees[x.b as usize] else {
-                    return no("call of a value");
-                };
-                let Some(name) = lab_name(o.w, id) else { return no("constructor as a fn") };
-                let Some(f) = g.own_fns().find(|f| our_name(g, *f).as_ref() == Some(&name)) else {
-                    return no("call of the library");
-                };
-                let tys = lt::TypesOf { world: o.w, own: &o.code.types };
-                let targs: Vec<Ty> = tys.list(args).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
-                let ret = self.lty(o, x.ty)?;
-                let l: Vec<lc::Operand> = o.code.lists[x.a as usize..][..x.n as usize].to_vec();
-                let base = self.args.len();
-                for a in l {
-                    let mut e = self.s_operand(o, a)?;
-                    if self.cls(e.ty()) == Cls::Agg && matches!(a.view(), View::Copy(_)) {
-                        let d = self.memlocal(e.ty());
-                        self.put(d, e);
-                        e = E::new(e.ty(), V::M(d.p, 0));
-                    }
-                    self.push_val(e);
-                }
-                let target = if targs.is_empty() {
-                    f.bits()
-                } else {
-                    let at = self.b.gargs.len() as u32;
-                    self.b.gargs.extend(&targs);
-                    self.b.gcalls.push((f.into(), at, targs.len() as u32));
-                    GENF | (self.b.gcalls.len() as u32 - 1)
-                };
-                self.emit_call(target, ret, base, ND, 0)
-            }
+            LOp::Call => self.s_called(o, x)?,
             LOp::Variant => {
                 let next = o.ex.get(p + 1).map(|n| o.fun.insts[*n as usize]);
                 if next.is_some_and(|n| n.op == LOp::Switch && n.a == lc::Operand::value(i as usize).bits()) {
@@ -747,12 +800,14 @@ impl<'g> Fx<'g> {
                 }
                 let r = self.newlocal(t::U8.nth(2), 0);
                 let e = self.place_of(o, lc::PlaceId(x.a))?;
+                self.tagc = NOTAG;
+                self.scrut_tag(e);
                 let n = g.adt(e.ty()).ok_or("variant")?.nvariants;
                 let last = self.imm(n as i64 - 1);
                 self.set(r, last);
                 let end = self.label();
                 for v in 0..n - 1 {
-                    let c = self.s_is(o, lc::PlaceId(x.a), v)?;
+                    let c = self.s_is(e, v)?;
                     let next = self.label();
                     self.br(false, c, next);
                     let v = self.imm(v as i64);
@@ -761,6 +816,7 @@ impl<'g> Fx<'g> {
                     self.bind(next);
                 }
                 self.bind(end);
+                self.tagc = NOTAG;
                 E::new(t::U8.nth(2), V::S(mk(LOC, r)))
             }
             LOp::Len => {
@@ -781,15 +837,16 @@ impl<'g> Fx<'g> {
             }
             LOp::Join => {
                 let j = &o.code.joins[x.a as usize];
-                if !j.changes.is_empty() {
-                    return no("a join that changes");
+                let mut e = self.s_operand(o, b)?;
+                if let Some(c) = j.changes.iter().find(|c| i < c.0) {
+                    let ty = self.type_at(o, j.place)?;
+                    e = self.s_coerce(e, c.1, ty)?;
                 }
-                let e = self.s_operand(o, b)?;
                 return self.write(o, j.place, e);
             }
             LOp::Drop => {
-                let state = lc::DropState::of_byte(x.flags).unwrap();
-                return self.one_drop(o, lc::PlaceId(x.a), state);
+                let next = o.ex.get(p + 1).map(|n| o.fun.insts[*n as usize]);
+                return self.drop_before(o, x, next);
             }
             LOp::Jump => {
                 self.jmp(o.labels[x.a as usize]);
@@ -809,12 +866,26 @@ impl<'g> Fx<'g> {
             }
             LOp::Switch => {
                 let cases = o.code.cases[x.b as usize..][..x.n as usize].to_vec();
+                let go_on = o.go.contains(&p);
                 if let View::Value(n) = a.view() {
                     if let Some(at) = o.variants.get(&n).copied() {
-                        for (v, to) in cases {
-                            let c = self.s_is(o, at, v as u32)?;
+                        // Nobody comes to what is behind the last one.
+                        let all = !go_on
+                            && o.ex.get(p + 1).is_some_and(|n| {
+                                o.fun.insts[*n as usize].op == LOp::Unreachable && !o.at_label.contains_key(n)
+                            });
+                        let e = self.place_of(o, at)?;
+                        self.tagc = NOTAG;
+                        self.scrut_tag(e);
+                        for (k, (v, to)) in cases.iter().enumerate() {
+                            if all && k + 1 == cases.len() {
+                                self.jmp(o.labels[to.index()]);
+                                break;
+                            }
+                            let c = self.s_is(e, *v as u32)?;
                             self.br(true, c, o.labels[to.index()]);
                         }
+                        self.tagc = NOTAG;
                         return Ok(());
                     }
                 }
@@ -828,8 +899,14 @@ impl<'g> Fx<'g> {
                 return Ok(());
             }
             LOp::Return => {
-                let e = self.s_operand(o, a)?;
+                let mut e = self.s_operand(o, a)?;
+                if x.b != 0 && matches!(a.view(), View::Copy(_)) && matches!(e.v(), V::M(..)) {
+                    let d = self.memlocal(e.ty());
+                    self.put(d, e);
+                    e = E::new(e.ty(), V::M(d.p, 0));
+                }
                 self.s_chain(o, x.b, 0)?;
+                self.drop_env(o)?;
                 self.ret_(e);
                 return Ok(());
             }
@@ -838,11 +915,24 @@ impl<'g> Fx<'g> {
                 self.dead = true;
                 return Ok(());
             }
-            LOp::Coerce => return no("coercion"),
-            LOp::Closure => return no("closure"),
+            LOp::Coerce => {
+                let e = self.s_operand(o, a)?;
+                let ty = self.lty(o, x.ty)?;
+                self.s_coerce(e, lc::Coercion::of_byte(x.flags).unwrap(), ty)?
+            }
+            LOp::Closure => self.s_make_closure(o, x.ty)?,
         };
         o.vals.insert(i, v);
         Ok(())
+    }
+    fn s_coerce(&mut self, e: E, how: lc::Coercion, ty: Ty) -> Res<E> {
+        Ok(match how {
+            lc::Coercion::Unsize => self.coerce(e, ty),
+            _ => {
+                let e = self.reify(e);
+                E::new(ty, e.v())
+            }
+        })
     }
     fn length(&mut self, e: E) -> Res<Ref> {
         match (self.g.itself(e.ty()), e.v()) {
@@ -851,9 +941,8 @@ impl<'g> Fx<'g> {
             _ => no("length"),
         }
     }
-    fn s_is(&mut self, o: &mut Of, p: lc::PlaceId, v: u32) -> Res<Ref> {
+    fn s_is(&mut self, e: E, v: u32) -> Res<Ref> {
         let g = self.g;
-        let e = self.place_of(o, p)?;
         let a = *g.adt(e.ty()).ok_or("variant")?;
         let v = a.variants.nth(v);
         if self.cls(e.ty()) == Cls::Scalar {

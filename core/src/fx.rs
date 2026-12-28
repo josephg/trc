@@ -30,6 +30,12 @@ mod convert;
 mod emit;
 #[path = "slice.rs"]
 pub mod slice;
+#[path = "slice_calls.rs"]
+mod slice_calls;
+#[path = "slice_order.rs"]
+mod slice_order;
+#[path = "slice_own.rs"]
+mod slice_own;
 #[path = "implcheck.rs"]
 mod implcheck;
 #[path = "infer.rs"]
@@ -1953,7 +1959,10 @@ impl<'g> Fx<'g> {
         if !self.odds.is_empty() {
             self.settle_odds(0);
         }
-        self.verify(Step::Read);
+        // The drops of the new reader say from the start what is left.
+        if !slice::STRICT.get() {
+            self.verify(Step::Read);
+        }
         if self.dr {
             self.elab();
             self.share_ends();

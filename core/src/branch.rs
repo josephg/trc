@@ -862,7 +862,7 @@ impl<'g> Fx<'g> {
         e = self.scrut_tag(e);
         e
     }
-    fn scrut_tag(&mut self, e: E) -> E {
+    pub(super) fn scrut_tag(&mut self, e: E) -> E {
         if self.incl {
             return e;
         } // a load would count as the first use of what `match e { _ => {} }` does not use

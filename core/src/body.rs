@@ -447,6 +447,7 @@ impl<'g> Fx<'g> {
                 }
                 Err(what) => {
                     slice::missing(self, f, what);
+                    slice::undo(self);
                     slice::OFF.set(true);
                     self.func1(f);
                     slice::OFF.set(false);
