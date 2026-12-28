@@ -4281,7 +4281,7 @@ impl Fx<'_> {
             if !self.b.arrs.is_empty() {
                 crate::arrays::arrays(g, &mut self.b);
             }
-            self.verify(Step::Finished);
+            self.verify(crate::verify::Step::Finished);
             c.body.ltres = std::mem::take(&mut self.b.ltres);
             g.set_clo_kept(c.id, self.b.keep(g));
             std::mem::swap(&mut self.b, &mut c.body);

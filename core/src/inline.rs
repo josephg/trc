@@ -6422,14 +6422,18 @@ impl<'g> Inl<'g> {
             }
         }
         self.expand(b, None, 0, 0);
+        self.verify("expand");
         if self.s.vecs && self.s.split {
             self.merge(b.params);
+            self.verify("merge");
         }
         if self.s.huge && self.s.split {
             self.constants(b.params);
+            self.verify("constants");
         }
         if self.s.large && self.s.split {
             self.chain(b.params);
+            self.verify("chain");
         }
         self.s.still.clear();
         if self.s.cse || self.s.lift {
@@ -6463,8 +6467,10 @@ impl<'g> Inl<'g> {
             }
         }
         let found = self.split();
+        self.verify("split");
         if found || self.s.known {
             self.values();
+            self.verify("values");
         } else {
             let s = &mut *self.s;
             s.brs.extend(
@@ -6477,12 +6483,14 @@ impl<'g> Inl<'g> {
         }
         if self.s.huge {
             self.one_place(b);
+            self.verify("one_place");
         }
         if self.opt.has(crate::opt::SELECT) && g.pw == 8 {
             // what came from a fn without checks wraps already
             let wraps = self.opt.has(crate::opt::WRAP) && self.s.lib & crate::pre::CHECKED == 0;
 
             self.selects(wraps);
+            self.verify("selects");
         }
         if self.s.vecs {
             self.lanes_named();
@@ -6490,12 +6498,58 @@ impl<'g> Inl<'g> {
         // Constants of the vector fns of core come as arguments, and most are only looked at by the generator.
         if self.s.maybe || self.s.vecs {
             self.unread();
+            self.verify("unread");
         }
         self.finish(b);
         if *crate::verify::ON {
             let sized = self.opt.has(crate::opt::VALUES) && self.opt.has(crate::opt::JUMPS);
             crate::verify::verify(g, &self.s.out.ir(), crate::verify::Step::Optimised, sized);
         }
+    }
+    /// Checks the code as this walk has left it, in builds that do.
+    #[inline]
+    fn verify(&self, walk: &'static str) {
+        if *crate::verify::ON {
+            self.verify1(walk);
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn verify1(&self, walk: &'static str) {
+        let s = &*self.s;
+        let mut b = Body::default();
+        (b.insts, b.extra, b.bigs) = (s.ins.clone(), s.extra.clone(), s.bigs.clone());
+        (b.gcalls, b.paths, b.nodes, b.due) = (s.gcalls.clone(), s.paths.clone(), s.nodes.clone(), s.due.clone());
+        b.labels = s.refs.iter().map(|n| Lab { refs: *n, alias: 0 }).collect();
+        b.loops = vec![LoopRange { start: 0, end: 0, calls: 0 }];
+        let local = |x: &Loc| Local {
+            ty: x.ty,
+            start: 0,
+            end: TO_THE_END,
+            weight: 0,
+            call_s: 0,
+            call_e: 0,
+            last_mod: 0,
+            loopid: 0,
+            depth: x.depth,
+            flags: x.flags,
+            starts: x.starts,
+            gap: [0],
+        };
+        b.locals = s.locals.iter().map(local).collect();
+        // What nobody needs any more goes at the end: until then it may name what is gone.
+        let mut needed = vec![false; b.insts.len()];
+        for k in (0..b.insts.len()).rev() {
+            let i = b.insts[k];
+            if needed[k] || !i.op().only_gives() {
+                i.refs(&b.extra)
+                    .filter(|r| rk(*r) == TMP && ri(*r) < k)
+                    .for_each(|r| needed[ri(r)] = true);
+            } else {
+                b.insts[k] = Inst::NOP;
+            }
+        }
+        crate::verify::verify(self.g, &b.ir(), crate::verify::Step::Walk(walk), false);
     }
     /// Is there something in `b` that is dropped in a way this cannot deal with?
     fn skips(&self, b: &Ir) -> bool {

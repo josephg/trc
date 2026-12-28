@@ -706,3 +706,171 @@ impl Check<'_> {
         }
     }
 }
+
+/// Each rule is broken here on purpose, in a body that keeps to all of them.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Types as these tests need them: all primitive, but for pairs of two words, `PAIR_TY`.
+    struct Plain;
+    const PAIR_TY: Ty = Ty::at(1000);
+    impl Types for Plain {
+        fn resolved(&self, t: Ty) -> Ty {
+            t
+        }
+        fn size(&self, t: Ty) -> Option<u64> {
+            match t {
+                PAIR_TY => Some(16),
+                t::BOOL => Some(1),
+                t::USIZE | t::I64 | t::F64 => Some(8),
+                _ => None,
+            }
+        }
+        fn is_float(&self, t: Ty) -> bool {
+            t == t::F64
+        }
+        fn is_in_registers(&self, _: &[u32], _: Ty) -> bool {
+            false
+        }
+        fn word(&self) -> u64 {
+            8
+        }
+    }
+    // The locals of `sound`, and where in it what stands.
+    const N: u32 = 0;
+    const HELD: u32 = 1;
+    const FROM: u32 = 2;
+    const TO: u32 = 3;
+    const HEAD: u32 = 1;
+    const OUT: u32 = 2;
+    const START: usize = 1;
+    const ENDS: usize = 2;
+    const TEST: usize = 3;
+    const BRANCH: usize = 4;
+    const MINUS: usize = 5;
+    const BACK: usize = 7;
+    const COPY_: usize = 9;
+    const CALL_: usize = 10;
+    const SECOND: usize = 11;
+    const RET_: usize = 13;
+
+    fn local(ty: Ty, end: u32, flags: u8, last_mod: u32) -> Local {
+        Local {
+            ty,
+            start: 0,
+            end,
+            weight: 1,
+            call_s: 0,
+            call_e: 0,
+            last_mod,
+            loopid: 0,
+            depth: 0,
+            flags,
+            starts: Starts::UNASKED,
+            gap: [0],
+        }
+    }
+    /// `let held = n; while n > 0 { n -= 1 } to = from; f(&from) + held`, more or less.
+    fn sound() -> Body {
+        let mut b = Body::default();
+        b.clear();
+        let (n, held) = (mk(LOC, N), mk(LOC, HELD));
+        let (from, to) = (mk(ADDR, FROM), mk(ADDR, TO));
+        let tmp = |i: usize| mk(TMP, i as u32);
+        b.locals = vec![
+            local(t::USIZE, 8, 0, 7),
+            local(t::USIZE, 13, 0, 1),
+            local(PAIR_TY, TO_THE_END, MEM, 0),
+            local(PAIR_TY, TO_THE_END, MEM, 0),
+        ];
+        b.labels.extend([Lab { refs: 1, alias: 0 }; 2]);
+        b.loops.push(LoopRange { start: 2, end: 8, calls: 0 });
+        b.extra = vec![to, 0, from, 0, 1, NOREF, from];
+        let new = Inst::new;
+        b.insts = vec![
+            new(op::SET, t::USIZE, HELD, n),
+            new(op::NOP, t::UNIT, 0, 0),
+            new(op::LABEL, t::UNIT, HEAD, 0),
+            Inst { uses: 1, ..new(op::GT, t::USIZE, n, mk(IMM, 0)) }.for_branch(),
+            new(op::BRF, t::UNIT, tmp(TEST), OUT),
+            Inst { uses: 1, ..new(op::SUB, t::USIZE, n, mk(IMM, 1)) },
+            new(op::SET, t::USIZE, N, tmp(MINUS)),
+            new(op::JMP, t::UNIT, HEAD, 0),
+            new(op::LABEL, t::UNIT, OUT, 0),
+            new(op::COPY, PAIR_TY, 0, 0),
+            new(op::CALL, t::USIZE, 0, 4),
+            Inst { uses: 1, ..new(op::RET2, t::UNIT, 0, 0) },
+            Inst { uses: 1, ..new(op::WADD, t::USIZE, tmp(SECOND), held) },
+            new(op::RET, t::USIZE, tmp(12), NOREF),
+        ];
+        b.at = vec![At { i: MINUS as u32, tok: 1, kind: 0 }, At { i: CALL_ as u32, tok: 1, kind: 0 }];
+        b.nodes = vec![Node { ty: t::USIZE, p: from, off: 0, x: 0, b: NONE, up: NONE }];
+        b.due = vec![(MINUS as u32, NONE), (CALL_ as u32, 0)];
+        b
+    }
+    fn broken(b: &Body, step: Step) -> Vec<Rule> {
+        faults(&Plain, &b.ir(), step, true).into_iter().map(|f| f.0).collect()
+    }
+    /// Breaks `rule`, and as few others as can be.
+    fn break_(rule: Rule, b: &mut Body) {
+        let tmp = |i: usize| mk(TMP, i as u32);
+        match rule {
+            Rule::Numbers => b.insts[BRANCH].b = 9,
+            Rule::Kinds => b.insts[START] = Inst::new(op::YIELD, t::UNIT, OUT, 0),
+            Rule::Types => b.insts[START].ty = Ty::local(0),
+            Rule::Order => b.insts[MINUS].a = tmp(CALL_),
+            Rule::Values => b.insts[MINUS].a = tmp(START),
+            Rule::EveryWay => b.insts[12].b = tmp(MINUS),
+            Rule::Reached => b.insts[RET_] = Inst::NOP,
+            Rule::Labels => b.labels[OUT as usize].refs = 2,
+            Rule::Forward => b.loops.truncate(1),
+            // From before it to its middle.
+            Rule::Loops => b.loops.push(LoopRange { start: 0, end: 4, calls: 0 }),
+            Rule::Crossing => {
+                b.insts[START] = Inst { uses: 1, ..Inst::new(op::WADD, t::USIZE, mk(LOC, N), mk(IMM, 1)) };
+                b.insts[MINUS].a = tmp(START);
+            }
+            Rule::Ranges => b.locals[HELD as usize].end = 5,
+            Rule::Memory => b.insts[MINUS].a = mk(LOC, FROM),
+            Rule::Uses => b.insts[MINUS].uses = 3,
+            Rule::LastChange => b.locals[N as usize].last_mod = 2,
+            Rule::Second => b.insts.swap(CALL_, COPY_),
+            Rule::Tests => b.insts[BRANCH] = Inst::new(op::BRF, t::UNIT, mk(LOC, N), OUT),
+            Rule::Choices => b.insts[0].x = OnlyIf::True.into(),
+            Rule::Room => b.extra[1] = 8,
+            Rule::Overlaps => (b.extra[2], b.extra[1], b.insts[COPY_].ty) = (b.extra[0], 4, t::USIZE),
+            Rule::Results => b.extra[5] = b.extra[6],
+            Rule::Floats => b.locals[N as usize].ty = t::F64,
+            Rule::Places => b.at.reverse(),
+            Rule::Due => b.nodes[0].up = 0,
+        }
+    }
+    #[test]
+    fn a_sound_body_breaks_none() {
+        assert_eq!(faults(&Plain, &sound().ir(), Step::Finished, true), []);
+        assert_eq!(BACK, 7);
+    }
+    #[test]
+    fn each_rule_is_checked() {
+        for &rule in Rule::ALL {
+            let mut b = sound();
+            break_(rule, &mut b);
+            let found = broken(&b, Step::Finished);
+            assert!(found.contains(&rule), "{rule:?} is broken, and found is {found:?}");
+        }
+    }
+    #[test]
+    fn a_kind_that_is_early_is_none_before_its_step() {
+        let mut b = sound();
+        b.paths.push(Path { par: NONE, fld: 0, ty: t::USIZE });
+        b.insts[START] = Inst::new(op::INITP, t::UNIT, 0, 0);
+        assert_eq!(broken(&b, Step::Read), []);
+        assert_eq!(broken(&b, Step::Drops), [Rule::Kinds]);
+    }
+    #[test]
+    fn the_step_is_named() {
+        assert_eq!(Step::Drops.to_string(), "after deciding its drops");
+        assert_eq!(Step::Walk("merge").to_string(), "after `merge` of the optimiser");
+    }
+}
