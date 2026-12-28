@@ -418,6 +418,13 @@ impl Starts {
     pub const UNASKED: Starts = Starts(0);
     pub const OFF: Starts = Starts(1);
     pub const ON: Starts = Starts(2);
+    /// As `core/lower` has it.
+    pub const fn from_bits(bits: u8) -> Starts {
+        Starts(bits)
+    }
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
 }
 crate::plain_keys! {
     Starts: u8;

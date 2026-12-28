@@ -28,7 +28,7 @@ thread_local! {
     /// What `Refused::Type` stands for.
     static WHY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static LAYOUTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-    static LOWERER: Cell<Option<Lowerer>> = const { Cell::new(None) };
+    static LOWERER: Cell<Option<Lowerer<InToday>>> = const { Cell::new(None) };
 }
 
 struct Asked<'a, 'g> {
@@ -167,7 +167,66 @@ impl<'g> Asked<'_, 'g> {
         self.clos.iter().skip(1).find(|c| c.ty == ty)
     }
 }
+const _: () = assert!(Starts::OFF.bits() == li::local::OFF && Starts::ON.bits() == li::local::ON);
+/// Instructions and locals as the compiler has them.
+struct InToday;
+impl li::Shape for InToday {
+    type Inst = Inst;
+    type Local = Local;
+}
+impl From<li::Inst> for Inst {
+    #[inline]
+    fn from(i: li::Inst) -> Inst {
+        Inst { op: OpByte::from_bits(i.op.0 as u32), uses: i.uses, x: Mode::of_bits(i.x), ty: back(i.ty), a: i.a, b: i.b }
+    }
+}
+impl From<Inst> for li::Inst {
+    #[inline]
+    fn from(i: Inst) -> li::Inst {
+        li::Inst { op: li::OpByte(i.op.bits()), uses: i.uses, x: i.x.0, ty: out(i.ty), a: i.a, b: i.b }
+    }
+}
+impl From<li::Local> for Local {
+    #[inline]
+    fn from(l: li::Local) -> Local {
+        Local {
+            ty: back(l.ty),
+            start: l.start,
+            end: l.end,
+            weight: l.weight,
+            call_s: l.call_s,
+            call_e: l.call_e,
+            last_mod: l.last_mod,
+            loopid: l.loopid,
+            depth: l.depth,
+            flags: l.flags,
+            starts: Starts::from_bits(l.starts),
+            // Taken away again by `taken`.
+            gap: [l.held],
+        }
+    }
+}
+impl From<Local> for li::Local {
+    #[inline]
+    fn from(l: Local) -> li::Local {
+        li::Local {
+            ty: out(l.ty),
+            start: l.start,
+            end: l.end,
+            weight: l.weight,
+            call_s: l.call_s,
+            call_e: l.call_e,
+            last_mod: l.last_mod,
+            loopid: l.loopid,
+            depth: l.depth,
+            flags: l.flags,
+            starts: l.starts.bits(),
+            held: l.gap[0],
+        }
+    }
+}
 impl Target for Asked<'_, '_> {
+    type Shape = InToday;
     fn known(&self) -> Known {
         let ints = [0, 1, 2, 3].map(|n| out(t::U8.nth(n)));
         let signed = [0, 1, 2, 3].map(|n| out(t::I8.nth(n)));
@@ -466,7 +525,7 @@ impl Target for Asked<'_, '_> {
             _ => return Err(Refused::ConstantElsewhere),
         })
     }
-    fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body) -> Res<Constants> {
+    fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body<InToday>) -> Res<Constants> {
         let np = self
             .body
             .generics
@@ -596,52 +655,33 @@ impl<'g> Fx<'g> {
     }
 }
 
-/// Today's lists for what `core/lower` has written.
-fn taken(b: &mut Body, x: &mut li::Body, tok: u32) {
-    let ty = |ty: li::Ty| Ty::of_bits(ty.0);
-    b.insts.clear();
-    b.insts.extend(x.insts.iter().map(|i| Inst {
-        op: OpByte::from_bits(i.op as u32),
-        uses: i.uses,
-        x: Mode::of_bits(i.x),
-        ty: ty(i.ty),
-        a: i.a,
-        b: i.b,
-    }));
-    b.extra.clone_from(&x.extra);
-    b.locals.clear();
-    b.locals.extend(x.locals.iter().map(|l| Local {
-        ty: ty(l.ty),
-        start: l.start,
-        end: l.end,
-        weight: l.weight,
-        call_s: l.call_s,
-        call_e: l.call_e,
-        last_mod: l.last_mod,
-        loopid: l.loopid,
-        depth: l.depth,
-        flags: l.flags,
-        starts: [Starts::UNASKED, Starts::OFF, Starts::ON][l.starts as usize],
-        gap: [0],
-    }));
+/// What `core/lower` has written goes into today's body. Lists change hands; those of `b` serve for the next one.
+fn taken(b: &mut Body, x: &mut li::Body<InToday>, tok: u32) {
+    use std::mem::swap;
+    let ty = back;
+    swap(&mut b.insts, &mut x.insts);
+    swap(&mut b.extra, &mut x.extra);
+    swap(&mut b.locals, &mut x.locals);
+    b.locals.iter_mut().for_each(|l| l.gap = [0]);
     b.labels.clear();
     b.labels.extend(x.labels.iter().map(|refs| Lab { refs: *refs, alias: 0 }));
     b.loops.clear();
     b.loops
         .extend(x.loops.iter().map(|l| LoopRange { start: l.start, end: l.end, calls: l.calls }));
-    b.bigs.clone_from(&x.bigs);
-    b.params.clone_from(&x.params);
-    b.bigcross.clone_from(&x.far);
+    swap(&mut b.bigs, &mut x.bigs);
+    swap(&mut b.params, &mut x.params);
+    swap(&mut b.bigcross, &mut x.far);
     b.gcalls = x.gcalls.iter().map(|c| (CallableBits::of_bits(c.0), c.1, c.2)).collect();
     b.gargs = x.gargs.iter().map(|t| ty(*t)).collect();
     // Of a call of a parameter today's tables want another place, see `tell_method`.
+    let insts = &b.insts;
     let is_value = |i: u32| {
-        let i = &x.insts[i as usize];
+        let i = &insts[i as usize];
         i.a & GENF != 0 && x.gcalls[(i.a & !GENF) as usize].0 == FCALL.bits()
     };
     let told = x.told.iter().filter(|at| at.kind != pn::MAY || !is_value(at.inst));
     b.at = told.map(|at| At { i: at.inst, tok, kind: at.kind }).collect();
-    b.due.clone_from(&x.due);
+    swap(&mut b.due, &mut x.due);
     b.nodes = x
         .nodes
         .iter()

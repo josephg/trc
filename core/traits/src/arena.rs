@@ -9,8 +9,9 @@ use std::sync::{
 
 pub struct Arena<X> {
     row: Box<[OnceLock<X>]>,
-    /// For the numbers behind the row. All have one size: with chunks that double, the entry that opens a new one waits
-    /// for the making of as many as there are already, which is milliseconds in a large project.
+    /// For the numbers behind the row. They double up to a size that takes no time to make: with chunks that double on
+    /// and on, the entry that opens a new one waits for the making of as many as there are already, which is
+    /// milliseconds in a large project.
     chunks: Chunks<X>,
     /// Behind those, for large projects: `CHUNKS` more for each entry.
     more: Box<[OnceLock<Chunks<X>>]>,
@@ -42,10 +43,13 @@ fn places<X>(count: usize) -> Chunk<X> {
 }
 
 impl<X> Arena<X> {
-    const CHUNK: usize = 1 << 10;
-    const CHUNKS: usize = 1 << 8;
+    /// The first chunk has so many places, the next ones twice as many each, those from `GROWING` on all `CHUNK`.
+    const FIRST: usize = 1 << 7;
+    const GROWING: usize = 5;
+    const CHUNK: usize = Self::FIRST << Self::GROWING;
+    const CHUNKS: usize = 1 << 7;
     /// Room for 67 million entries, without touching memory for them now: a process may see a single small crate.
-    const MORE: usize = 1 << 8;
+    const MORE: usize = 1 << 7;
 
     /// `room`: for so many in the row at the start. Making it writes to each.
     pub fn new(room: usize) -> Self {
@@ -61,22 +65,31 @@ impl<X> Arena<X> {
     }
 
     fn place(&self, i: usize) -> Place {
-        let i = i - self.row.len();
-        Place { chunk: i / Self::CHUNK, at: i % Self::CHUNK }
+        // Counted so that the first of each chunk that grows is a power of two times `FIRST`.
+        let i = i - self.row.len() + Self::FIRST;
+        if i < Self::CHUNK {
+            let chunk = (i / Self::FIRST).ilog2() as usize;
+            return Place { chunk, at: i - (Self::FIRST << chunk) };
+        }
+        let i = i - Self::CHUNK;
+        Place { chunk: Self::GROWING + i / Self::CHUNK, at: i % Self::CHUNK }
+    }
+    fn size_of(chunk: usize) -> usize {
+        Self::FIRST << chunk.min(Self::GROWING)
     }
 
     pub fn push(&self, entry: X) -> u32 {
         let i = self.reused().unwrap_or_else(|| self.len.fetch_add(1, Relaxed));
         let place = self.row.get(i as usize).unwrap_or_else(|| {
             let Place { chunk, at } = self.place(i as usize);
-            let chunk = match self.chunks.get(chunk) {
-                Some(chunk) => chunk,
+            let there = match self.chunks.get(chunk) {
+                Some(there) => there,
                 None => {
                     let more = &self.more[chunk / Self::CHUNKS - 1];
                     &more.get_or_init(|| places(Self::CHUNKS))[chunk % Self::CHUNKS]
                 }
             };
-            &chunk.get_or_init(|| places(Self::CHUNK))[at]
+            &there.get_or_init(|| places(Self::size_of(chunk)))[at]
         });
         let is_new = place.set(entry).is_ok();
         assert!(is_new, "each number is given out once");
@@ -179,5 +192,31 @@ impl<X> Arena<X> {
         row.truncate(len);
         row.resize_with(len + more, OnceLock::new);
         self.row = row.into();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers in the row, in chunks that grow, in those that no longer do and behind the first table of them all lead to
+    /// what was entered, also after some were taken out and after all went into the row.
+    #[test]
+    fn numbers_lead_to_entries() {
+        for room in [0, 1, 300] {
+            let mut arena = Arena::new(room);
+            let count = (Arena::<u32>::CHUNK * (Arena::<u32>::CHUNKS + 2)) as u32;
+            for i in 0..count {
+                assert_eq!(arena.push(i * 3), i);
+            }
+            assert!((0..count).all(|i| *arena.get(i) == i * 3));
+            for i in [0, room as u32, 130, 5000, count - 1] {
+                assert_eq!(arena.take(i), i * 3);
+                assert_eq!(arena.find(i), None);
+                assert_eq!(arena.push(i * 3), i);
+            }
+            arena.settle(10);
+            assert!(!arena.is_crowded() && (0..count).all(|i| *arena.get(i) == i * 3));
+        }
     }
 }

@@ -1327,7 +1327,7 @@ impl Door for G {
                 variadic: x.vari,
                 is_promotable,
                 needs,
-                unstable: (f < self.base.fns).then(|| crate::stability::fn_attr(self, f, "unstable")).and_then(|a| self.feature_of(a)),
+                unstable: (f < self.base.fns && x.inl & crate::collect::NEWFN != 0).then(|| crate::stability::fn_attr(self, f, "unstable")).and_then(|a| self.feature_of(a)),
             }
         })
     }

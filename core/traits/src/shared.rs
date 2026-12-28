@@ -116,10 +116,6 @@ impl Part {
     }
 }
 
-/// Which part, and the bits of the hash that are kept.
-fn split(hash: u64) -> (usize, u32) {
-    ((hash >> 58) as usize, (hash >> 26) as u32)
-}
 
 /// What came of `SharedIds::enter`.
 pub enum Entered {
@@ -134,28 +130,37 @@ impl Default for SharedIds {
 }
 
 impl SharedIds {
+    /// Of a table that may become large; a small one has fewer, as each takes memory of its own.
     const PARTS: usize = 64;
+    const FEW: usize = 8;
 
     pub fn new() -> Self {
         Self::with_room(0)
     }
     /// Tables that need not grow before so many have come.
     pub fn with_room(count: usize) -> Self {
+        let parts = if count < 1 << 14 { Self::FEW } else { Self::PARTS };
         // A part is at most half full, and some get more than others.
-        let places = (count / Self::PARTS * 5 / 2).max(Part::FIRST).next_power_of_two();
+        let places = (count / parts * 5 / 2).max(Part::FIRST).next_power_of_two();
         let top = (places / Part::FIRST).ilog2();
         let part = || Part { top: AtomicU32::new(top), ..Part::default() };
-        SharedIds { parts: (0..Self::PARTS).map(|_| part()).collect() }
+        SharedIds { parts: (0..parts).map(|_| part()).collect() }
+    }
+
+    /// Which part, and the bits of the hash that are kept.
+    #[inline]
+    fn split(&self, hash: u64) -> (usize, u32) {
+        ((hash >> 58) as usize & (self.parts.len() - 1), (hash >> 26) as u32)
     }
 
     pub fn find(&self, hash: u64, same: impl FnMut(u32) -> bool) -> Option<u32> {
-        let (part, tag) = split(hash);
+        let (part, tag) = self.split(hash);
         self.parts[part].find(tag, same)
     }
 
     /// The number of what is there already, or else of what `make` makes.
     pub fn enter(&self, hash: u64, same: impl FnMut(u32) -> bool, make: impl FnOnce() -> u32) -> Entered {
-        let (part, tag) = split(hash);
+        let (part, tag) = self.split(hash);
         let part = &self.parts[part];
         let mut len = part.len.lock().unwrap();
         if let Some(number) = part.find(tag, same) {
@@ -178,7 +183,7 @@ impl SharedIds {
 
     /// Puts the number `to` in the place of `from`.
     pub fn replace(&self, hash: u64, from: u32, to: u32) {
-        let (part, tag) = split(hash);
+        let (part, tag) = self.split(hash);
         let part = &self.parts[part];
         let _lock = part.len.lock().unwrap();
         for place in part.table(part.top.load(Relaxed)) {
@@ -190,7 +195,7 @@ impl SharedIds {
 
     /// Takes a number out, if it is there.
     pub fn remove(&mut self, hash: u64, number: u32) -> bool {
-        let (part, tag) = split(hash);
+        let (part, tag) = self.split(hash);
         self.parts[part].remove(Slot::new(tag, number))
     }
 

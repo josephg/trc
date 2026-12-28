@@ -259,6 +259,7 @@ impl<'w> Layouts<'w> {
 }
 
 impl Target for Layouts<'_> {
+    type Shape = derust_lower::ir::Plain;
     fn known(&self) -> Known {
         self.known
     }
@@ -460,7 +461,7 @@ impl Target for Layouts<'_> {
             Constants::Late(id.0, args[0].0)
         })
     }
-    fn evaluate(&mut self, _: Ty, _: &mut derust_lower::Body) -> Res<Constants> {
+    fn evaluate(&mut self, _: Ty, _: &mut derust_lower::Body<derust_lower::ir::Plain>) -> Res<Constants> {
         self.objects += 1;
         Ok(Constants::Object(self.objects, 0))
     }

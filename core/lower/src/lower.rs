@@ -1,7 +1,7 @@
 //! One pass over the code of a fn or closure, in the order of `order.rs`. What is below an instruction is in
 //! `places.rs`, `calls.rs`, `flow.rs` and `owned.rs`.
 
-use crate::ir::{self, told, Body, Op as Out, Ref, Ty};
+use crate::ir::{self, told, Body, Op as Out, Ref, Shape, Ty};
 use crate::order::Order;
 use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
@@ -17,11 +17,10 @@ use derust_traits::items::ParamKind;
 pub type Res<T> = Result<T, Refused>;
 
 /// What a thread keeps from body to body.
-#[derive(Default)]
-pub struct Lowerer {
+pub struct Lowerer<S: Shape> {
     s: State,
     room: Room,
-    bodies: Vec<Body>,
+    bodies: Vec<Body<S>>,
     known: Option<Known>,
     /// How many fns were written twice, and in how many blocks had to be moved.
     pub twice: usize,
@@ -50,9 +49,9 @@ pub(crate) struct State {
 }
 
 /// What has been made of a body.
-pub struct Lowered<'a> {
-    /// The body, then its closures.
-    pub bodies: &'a mut [Body],
+pub struct Lowered<'a, S: Shape> {
+    /// The body, then its closures. Whoever takes a list out may leave another one there, for its memory.
+    pub bodies: &'a mut [Body<S>],
 }
 
 /// The body that is asked for.
@@ -66,12 +65,24 @@ pub struct Wanted<'a> {
     pub overflow: Overflow,
 }
 
-impl Lowerer {
+impl<S: Shape> Default for Lowerer<S> {
+    fn default() -> Self {
+        Lowerer {
+            s: State::default(),
+            room: Room::default(),
+            bodies: Vec::new(),
+            known: None,
+            twice: 0,
+            moved: 0,
+        }
+    }
+}
+impl<S: Shape> Lowerer<S> {
     /// See `Rows::asked`.
     pub fn asked(&self) -> [usize; 5] {
         self.s.rows.asked()
     }
-    pub fn lower<'a>(&'a mut self, target: &mut impl Target, wanted: Wanted) -> Res<Lowered<'a>> {
+    pub fn lower<'a>(&'a mut self, target: &mut impl Target<Shape = S>, wanted: Wanted) -> Res<Lowered<'a, S>> {
         self.s.rows.begin(wanted.params);
         let count = wanted.code.fns.len();
         if self.bodies.len() < count {
@@ -90,7 +101,7 @@ impl Lowerer {
         }
         Ok(Lowered { bodies: &mut self.bodies[..count] })
     }
-    fn function(&mut self, target: &mut impl Target, wanted: Wanted, n: usize, careful: bool) -> Res<Changed> {
+    fn function(&mut self, target: &mut impl Target<Shape = S>, wanted: Wanted, n: usize, careful: bool) -> Res<Changed> {
         let known = self.known.get_or_insert_with(|| target.known());
         let fun = &wanted.code.fns[n];
         let mut pass = Pass {
@@ -130,7 +141,7 @@ pub(crate) enum Changed {
     Yes,
 }
 
-pub(crate) struct Pass<'a, T> {
+pub(crate) struct Pass<'a, T: Target> {
     pub code: &'a Code,
     pub fun: &'a FnCode,
     pub id: ClosureId,
@@ -160,7 +171,7 @@ pub(crate) struct Pass<'a, T> {
     pub is_constant: bool,
     pub t: &'a mut T,
     pub s: &'a mut State,
-    pub w: Writer<'a>,
+    pub w: Writer<'a, T::Shape>,
     pub k: &'a Known,
 }
 

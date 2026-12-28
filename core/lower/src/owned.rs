@@ -178,9 +178,10 @@ impl<T: Target> Pass<'_, T> {
             let there = self.w.b.paths[root as usize].field == THERE;
             let ty = self.w.b.paths[path as usize].ty;
             let flag = self.w.new_local(ty, ir::local::MEMORY | ir::local::DROP_FLAG);
-            let local = &mut self.w.b.locals[flag as usize];
-            (local.end, local.weight) = (ir::local::TO_THE_END, 1);
-            local.starts = if there { ir::local::ON } else { ir::local::OFF };
+            self.w.b.at_local(flag, |local| {
+                (local.end, local.weight) = (ir::local::TO_THE_END, 1);
+                local.starts = if there { ir::local::ON } else { ir::local::OFF };
+            });
             self.s.owned.flags[path as usize] = flag;
             // A flag that only a panic reads, and no instruction names, gets no place in the frame.
             self.w.raw(Out::DSET, there as u16, self.k.unit, flag, 0);

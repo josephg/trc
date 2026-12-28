@@ -122,9 +122,35 @@ impl Op {
     }
 }
 
+/// An `Op` as it lies in an instruction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct OpByte(pub u8);
+impl OpByte {
+    #[inline]
+    pub fn get(self) -> Op {
+        Op::ALL[self.0 as usize]
+    }
+    #[inline]
+    pub fn is(self, op: Op) -> bool {
+        self.0 == op as u8
+    }
+}
+impl From<Op> for OpByte {
+    #[inline]
+    fn from(op: Op) -> OpByte {
+        OpByte(op as u8)
+    }
+}
+impl std::fmt::Debug for OpByte {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.get().fmt(f)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Inst {
-    pub op: Op,
+    pub op: OpByte,
     pub uses: u8,
     /// What it means depends on `op`: a `goes` where there is a value.
     pub x: u16,
@@ -194,7 +220,7 @@ pub struct Local {
     pub flags: u8,
     pub starts: u8,
     /// Values that were read from it and wait to be used: only this pass looks at it.
-    pub(crate) held: u8,
+    pub held: u8,
 }
 
 /// In the first word of a call: the result is expected at an address whatever its class.
@@ -261,12 +287,24 @@ impl Node {
 }
 pub const NONE: u32 = u32::MAX;
 
+/// How whoever wants the instructions keeps them: these are written in that form at once, so that nobody has to copy
+/// them. Both types have the same words as those here, so to turn one into the other takes nothing.
+pub trait Shape {
+    type Inst: Copy + From<Inst> + Into<Inst>;
+    type Local: Copy + From<Local> + Into<Local>;
+}
+/// As they are here.
+pub struct Plain;
+impl Shape for Plain {
+    type Inst = Inst;
+    type Local = Local;
+}
+
 /// The instructions of a fn or closure, and what goes with them.
-#[derive(Default)]
-pub struct Body {
-    pub insts: Vec<Inst>,
+pub struct Body<S: Shape> {
+    pub insts: Vec<S::Inst>,
     pub extra: Vec<u32>,
-    pub locals: Vec<Local>,
+    pub locals: Vec<S::Local>,
     /// How many jumps lead to each label. The first is none.
     pub labels: Vec<u32>,
     /// The first is none.
@@ -291,7 +329,55 @@ pub struct Body {
     /// Locals do not stand in the order in which they begin.
     pub unsorted: bool,
 }
-impl Body {
+impl<S: Shape> Default for Body<S> {
+    fn default() -> Self {
+        Body {
+            insts: Vec::new(),
+            extra: Vec::new(),
+            locals: Vec::new(),
+            labels: Vec::new(),
+            loops: Vec::new(),
+            bigs: Vec::new(),
+            params: Vec::new(),
+            far: Vec::new(),
+            gcalls: Vec::new(),
+            gargs: Vec::new(),
+            told: Vec::new(),
+            due: Vec::new(),
+            nodes: Vec::new(),
+            paths: Vec::new(),
+            result_at: None,
+            ret: Ty::NONE,
+            calls: 0,
+            drops: 0,
+            most_args: 0,
+            unsorted: false,
+        }
+    }
+}
+impl<S: Shape> Body<S> {
+    #[inline]
+    pub fn inst(&self, n: u32) -> Inst {
+        self.insts[n as usize].into()
+    }
+    /// Changes instruction `n`.
+    #[inline]
+    pub fn at_inst<X>(&mut self, n: u32, change: impl FnOnce(&mut Inst) -> X) -> X {
+        let place = &mut self.insts[n as usize];
+        let mut inst: Inst = (*place).into();
+        let result = change(&mut inst);
+        *place = inst.into();
+        result
+    }
+    /// Changes local `n`.
+    #[inline]
+    pub fn at_local<X>(&mut self, n: u32, change: impl FnOnce(&mut Local) -> X) -> X {
+        let place = &mut self.locals[n as usize];
+        let mut local: Local = (*place).into();
+        let result = change(&mut local);
+        *place = local.into();
+        result
+    }
     /// As new, but the lists keep their memory.
     pub(crate) fn clear(&mut self) {
         let Body {

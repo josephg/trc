@@ -60,7 +60,7 @@ fn wanted<'a>(world: &'a World, read: &'a Read) -> Wanted<'a> {
     }
 }
 /// How many were not refused.
-fn lower_all(world: &World, all: &[Read], lowerer: &mut Lowerer, layouts: &mut Layouts) -> usize {
+fn lower_all(world: &World, all: &[Read], lowerer: &mut Lowerer<derust_lower::ir::Plain>, layouts: &mut Layouts) -> usize {
     let mut lower = |read| lowerer.lower(layouts, wanted(world, read)).is_ok();
     all.iter()
         .filter(|read| catch_unwind(AssertUnwindSafe(|| lower(read))).unwrap_or(false))
@@ -316,7 +316,7 @@ fn shape(name: &str, world: &World) {
         show(&bytes, all.len())
     );
 }
-fn counts(body: &Body, tell: &mut impl FnMut(&'static str, usize)) {
+fn counts(body: &Body<derust_lower::ir::Plain>, tell: &mut impl FnMut(&'static str, usize)) {
     tell("instructions", body.insts.len());
     tell("locals", body.locals.len());
     tell("labels", body.labels.len() - 1);

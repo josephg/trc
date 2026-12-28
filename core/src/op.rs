@@ -428,6 +428,10 @@ impl OpByte {
         OpByte(bits as u8)
     }
     #[inline(always)]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+    #[inline(always)]
     pub fn get(self) -> Op {
         // One that is no kind can only be in a broken image: the program stops there.
         static KINDS: [Op; 256] = {
