@@ -117,7 +117,12 @@ words! {
 #[repr(transparent)]
 pub struct Told<T: Word>(T::In, PhantomData<T>);
 // SAFETY: it is an atomic number, of which `Word::of_bits` makes a value, whatever it is.
-unsafe impl<T: Word> Zeroed for Told<T> where T::In: Zeroed {}
+unsafe impl<T: Word> Zeroed for Told<T>
+where
+    T::In: Zeroed,
+{
+    const FIELDS: &'static [(usize, usize)] = T::In::FIELDS;
+}
 impl<T: Word> Told<T> {
     #[inline]
     pub fn new(x: T) -> Self {
@@ -165,7 +170,9 @@ impl<T: Word> Clone for Told<T> {
 #[repr(transparent)]
 pub struct ToldRef<T: 'static>(AtomicPtr<T>, PhantomData<&'static T>);
 // SAFETY: null, which `get` says is nothing.
-unsafe impl<T> Zeroed for ToldRef<T> {}
+unsafe impl<T> Zeroed for ToldRef<T> {
+    const FIELDS: &'static [(usize, usize)] = crate::zeroed::whole::<Self>();
+}
 impl<T> ToldRef<T> {
     pub const NOTHING: Self = ToldRef(AtomicPtr::new(std::ptr::null_mut()), PhantomData);
     pub fn new(x: Option<&'static T>) -> Self {

@@ -197,7 +197,9 @@ impl<K> Default for Maybe<K> {
     }
 }
 // SAFETY: a `u32`, and nothing. `zeroed_by!` can't say it for every `K`.
-unsafe impl<K> crate::zeroed::Zeroed for Maybe<K> {}
+unsafe impl<K> crate::zeroed::Zeroed for Maybe<K> {
+    const FIELDS: &'static [(usize, usize)] = crate::zeroed::whole::<Self>();
+}
 
 /// What a bound asks of its arguments.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -173,7 +173,9 @@ impl<T> Default for Slot<T> {
     }
 }
 // SAFETY: 0 is an empty slot, which refers to nothing.
-unsafe impl<T> crate::zeroed::Zeroed for Slot<T> {}
+unsafe impl<T> crate::zeroed::Zeroed for Slot<T> {
+    const FIELDS: &'static [(usize, usize)] = crate::zeroed::whole::<Self>();
+}
 const MAKER: usize = 1;
 const FAILED: usize = 2;
 /// What is in a slot with this in it.

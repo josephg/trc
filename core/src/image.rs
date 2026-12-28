@@ -7,6 +7,7 @@
 //! core; of these it has only what its crate changed there. So a compilation stands on a row of images: if its
 //! dependencies are in several rows, `stand` makes one that has them all, from the text that is in the others.
 use crate::plain::{bytes, bytes_of, list, read, Plain};
+use crate::zeroed::{gaps, Zeroed};
 use crate::{
     glob::*,
     ir::{op, Inst},
@@ -452,10 +453,31 @@ fn tables(g: &G, nsym: usize) -> Vec<Stretch> {
 fn rooms(g: &G) -> Vec<Stretch> {
     each_table(g, 0, true)
 }
+/// The first `n` rows with zeros between their fields, where whatever was in memory before is: the image would else be
+/// another one each time. No other thread may read them now.
+fn cleared<T: Zeroed, K: crate::keys::Key>(v: &VArr<T, K>, n: usize) -> Stretch {
+    let (rows, gaps) = (v.memory(n), gaps::<T>());
+    if !gaps.is_empty() {
+        for row in 0..n {
+            for &(at, len) in &gaps {
+                let at = FRONT + row * size_of::<T>() + at;
+                // Those of an image are 0, and stay in its file.
+                if rows.part(at, len).iter().any(|b| *b != 0) {
+                    rows.clear(at, len);
+                }
+            }
+        }
+    }
+    rows
+}
 fn each_table(g: &G, nsym: usize, all: bool) -> Vec<Stretch> {
     macro_rules! t {
         ($v:expr, $n:expr) => {
-            $v.memory(if all { $v.cap() } else { $n })
+            if all {
+                $v.memory($v.cap())
+            } else {
+                cleared(&$v, $n)
+            }
         };
     }
     let nt = g.tys.len();
@@ -477,7 +499,11 @@ fn each_table(g: &G, nsym: usize, all: bool) -> Vec<Stretch> {
         t!(g.iitems, g.iitems.len()),
         t!(g.bounds, g.bounds.len()),
         t!(g.cands, g.cands.len()),
-        t!(g.tys, nt),
+        if all {
+            g.tys.memory(g.tys.cap())
+        } else {
+            g.clean_types(nt)
+        },
         t!(g.tylist, g.tylist.len()),
         t!(g.natures, nt),
         t!(g.lay, nt),
@@ -1118,7 +1144,6 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         }
     };
     // Regions: what, where in it, content.
-    g.clean_types();
     let tables = tables(g, nsym);
     let sources = [g.src.memory(), g.toks.memory(), g.side.memory(), Stretch::of_atoms(g.syms.blocks)];
     let mut l: Vec<(u32, usize, &[u8])> = tables
