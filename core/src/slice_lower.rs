@@ -106,12 +106,6 @@ impl Target for Asked<'_, '_> {
             super::slice::part(9, 1);
             super::slice::TYPES.lock().unwrap().get_or_insert_default().insert(ty.bits());
         }
-        // Its layout by itself, for a comparison with the stand-in of the bench.
-        if *super::slice::ASKED && fx.conc(ty) && !g.no_size(ty) {
-            let start = std::time::Instant::now();
-            g.layout(ty);
-            LAYOUTS.set((LAYOUTS.get().0 + 1, LAYOUTS.get().1 + (start.elapsed().as_nanos() as u64).saturating_sub(20)));
-        }
         let class = match fx.cls(ty) {
             Cls::Unit => Class::Unit,
             Cls::Scalar => Class::One,
