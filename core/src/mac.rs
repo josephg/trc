@@ -7377,7 +7377,12 @@ impl G {
                 joint = !self.spaced(last);
             } else {
                 let r = if q < X0 { q } else { self.sidew(q) };
-                if self.is_raw(q) {
+                // `'r#async`: what is a keyword has the `r#` in its symbol, whose text ends in front of the `#`.
+                let from_text = r & CTX == 0
+                    && t.kind() == k::LIFE
+                    && (r >= X0 || self.tok(r) == t)
+                    && self.src[self.offset(r)..].starts_with(b"'r#");
+                if self.is_raw(q) && !from_text {
                     let (sign, name) = if t.kind() == k::LIFE {
                         ("'r#", self.name(t.payload()))
                     } else {
@@ -7387,7 +7392,7 @@ impl G {
                     o.push_str(name);
                 } else if r & CTX == 0
                     && (r >= X0 || self.tok(r) == t)
-                    && (matches!(t.kind(), k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX)
+                    && (from_text || matches!(t.kind(), k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX)
                 {
                     let a = self.offset(r);
                     o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)]));
