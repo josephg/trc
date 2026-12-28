@@ -957,10 +957,8 @@ impl<'g> Fx<'g> {
                 .marking(crate::marks::Extent::Pattern)
                 .raise();
         }
-        // That is only a lint for `mut x`.
-        if self.t() != kw(s::MUT) {
-            self.err("patterns aren't allowed in functions without bodies");
-        }
+        // For `mut x` that is a lint for rustc, `patterns_in_fns_without_body`, which denies it.
+        self.err("patterns aren't allowed in functions without bodies");
     }
     pub fn signature(&mut self, f: FnId, out: &mut Vec<Ty>) {
         let g = self.g;
