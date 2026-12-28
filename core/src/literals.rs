@@ -378,10 +378,10 @@ impl<'g> Fx<'g> {
                 {
                     self.g.needs(self.p, crate::mac::EXPRA);
                 }
-                if r & crate::attr::TRACK != 0 {
+                if r.has(crate::attributes::Attribute::TrackCaller) {
                     self.tracked(q);
                 }
-                if r & crate::collect::OFF != 0 {
+                if r.cut_out() {
                     if self.elem1 == self.p {
                         self.none = true;
                         self.p = self.g.stmt_end(q);
@@ -1204,7 +1204,7 @@ impl<'g> Fx<'g> {
             return Self::unit();
         }
         if self.t() == k::HASH && self.has_comma(self.p, end) {
-            args |= crate::collect::attrs(self.g, self.p).1 & crate::collect::OFF != 0;
+            args |= crate::collect::attrs(self.g, self.p).1.cut_out();
             self.elem();
             if self.p == end {
                 self.p += 1;

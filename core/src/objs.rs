@@ -482,7 +482,7 @@ impl Objects {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|x| x.1 != crate::attr::ALLOCATOR)
+                .filter(|x| x.1 != crate::linknames::ALLOCATOR)
                 .map(|x| x.0)
                 .collect();
             l

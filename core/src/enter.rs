@@ -1,6 +1,6 @@
 //! Enters what the walks have found in the tables of `G`: each list gets a stretch of its table, each name an entry in
 //! `Names`.
-use crate::{attr, collect::*, glob::*, lex::*, mac::*, walk::INNER};
+use crate::{collect::*, glob::*, lex::*, mac::*, walk::INNER};
 use std::sync::atomic::Ordering::*;
 
 /// Where the numbers in a piece start, by table.
@@ -497,18 +497,32 @@ impl Placed<'_> {
         if p.exports.is_empty() {
             return;
         }
-        let early = |x: &(u32, u32)| (attr::FIRST..attr::HANDLER).contains(&x.1) || x.1 & 15 << 28 == attr::SECTION;
+        let early = |x: &(u32, u32)| {
+            (crate::linknames::FIRST..crate::linknames::HANDLER).contains(&x.1)
+                || x.1 & 15 << 28 == crate::linknames::SECTION
+        };
         g.firsts.lock().unwrap().extend(
             p.exports
                 .iter()
                 .filter(|x| early(x))
-                .map(|x| (ConstId::at((x.0 & !attr::OWN) + b.consts), x.1)),
+                .map(|x| (ConstId::at((x.0 & !crate::linknames::OWN) + b.consts), x.1)),
         );
         g.exports.lock().unwrap().extend(
             p.exports
                 .iter()
-                .filter(|x| !early(x) && !attr::llvm(g, (LinkedBits::of_bits(x.0), x.1), b.fns))
-                .map(|x| (LinkedBits::of_bits(x.0 + if x.0 & attr::OWN != 0 { b.consts } else { b.fns }), x.1)),
+                .filter(|x| !early(x) && !crate::linknames::llvm(g, (LinkedBits::of_bits(x.0), x.1), b.fns))
+                .map(|x| {
+                    (
+                        LinkedBits::of_bits(
+                            x.0 + if x.0 & crate::linknames::OWN != 0 {
+                                b.consts
+                            } else {
+                                b.fns
+                            },
+                        ),
+                        x.1,
+                    )
+                }),
         );
     }
     fn consts(&self) {
