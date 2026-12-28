@@ -680,7 +680,12 @@ fn fill(
             told.odd.push("name".into())
         }
         // Which closure is which, by where its text begins.
-        let closures = told.closures.iter().map(|k| (k.0, k.2)).collect();
+        // rustc counts brackets around an expression as part of it, the reader does not.
+        let begins = |at: u32| {
+            let rest = &text[at as usize..];
+            at + (rest.len() - rest.trim_start_matches(|c: char| c == '(' || c.is_whitespace()).len()) as u32
+        };
+        let closures = told.closures.iter().map(|k| (begins(k.0), k.2)).collect();
         for e in &mut told.exprs {
             e.2 = erase(&w, e.2)
         }

@@ -7,7 +7,7 @@ use crate::door::Question;
 use crate::items::{ConstId, FnId, ImplId};
 use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
-use crate::types::{Ty, Tys};
+use crate::types::{Ty, Tys, D};
 
 id!(
     /// A closure of this body, by its place in `Code::fns`; 0 is the body itself and no closure.
@@ -330,7 +330,7 @@ pub enum Const {
         args: Tys,
         parts: Vec<ConstIx>,
     },
-    /// Of a tuple or struct.
+    /// Of a tuple or struct, or an element of an array.
     Field {
         of: ConstIx,
         field: u32,
@@ -420,6 +420,8 @@ pub struct FnCode {
     pub params: u32,
     /// For closures.
     pub kind: Option<ClosureKind>,
+    /// Which closure it is, as `Body::closures` names it; none for the body itself.
+    pub closure: Option<D>,
     pub captures: Vec<Capture>,
     /// The types in the closure's signature: parameters, then the result. Empty for the body itself.
     pub signature: Vec<Ty>,

@@ -459,6 +459,13 @@ impl Run<'_> {
                 let is = self.operand(code, id, Operand::of_bits(a))?;
                 return Ok(matches!(is, Value::Number(0)).then_some(LabelId(b)));
             }
+            Op::Switch => {
+                let Value::Number(is) = self.operand(code, id, Operand::of_bits(a))? else {
+                    return mistake("a choice by what is no number is not known here".into());
+                };
+                let cases = &code.cases[b as usize..][..n.into()];
+                return Ok(cases.iter().find(|(value, _)| *value == is).map(|(_, label)| *label));
+            }
             Op::Exit => {
                 self.chain(code, id, chain(a), n.into())?;
                 return Ok(Some(LabelId(b)));
@@ -469,7 +476,7 @@ impl Run<'_> {
                 self.chain(code, id, chain(b), usize::MAX)?;
                 value
             }
-            Op::Un | Op::Repeat | Op::Len | Op::Format | Op::Switch | Op::Unreachable => {
+            Op::Un | Op::Repeat | Op::Len | Op::Format | Op::Unreachable => {
                 return mistake(format!("{op:?} is not known here"))
             }
         };

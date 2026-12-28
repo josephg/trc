@@ -80,9 +80,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             let proj = self.s.out.projs[i as usize];
             let field = match proj {
                 Proj::Field { variant: 0, field } => field,
-                Proj::Index(index) if matches!(index.view(), View::Const(_)) => {
-                    return Err(Not::Told(Missing::ElementOfConstant));
-                }
+                Proj::Index(index) if matches!(index.view(), View::Const(_)) => self.element_number(at, index)?,
                 _ => return Err(Not::Constant),
             };
             let ty = self.s.out.consts[at.index()].0;
@@ -90,6 +88,21 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             at = self.new_const(ty, Const::Field { of: at, field });
         }
         Ok(at)
+    }
+
+    /// The number of an element. One that is not there panics, and is no constant.
+    fn element_number(&self, of: ConstIx, index: Operand) -> Result<u32, Not> {
+        let View::Const(index) = index.view() else {
+            return Err(Not::Constant);
+        };
+        let TyKind::Array(_, len) = self.sol.ty.kind(self.s.out.consts[of.index()].0) else {
+            return Err(Not::Constant);
+        };
+        match (&self.s.out.consts[index.index()].1, self.sol.ty.len_of(len)) {
+            (Const::Int(n), Some(len)) if *n < len.into() => u32::try_from(*n).map_err(|_| Not::Constant),
+            (Const::Int(_), Some(_)) => Err(Not::Constant),
+            _ => Err(Not::Told(Missing::ElementOfConstant)),
+        }
     }
 
     fn new_const(&mut self, ty: Ty, value: Const) -> ConstIx {
