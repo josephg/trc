@@ -1355,12 +1355,11 @@ impl G {
     }
 
     /// Those of the crates below come first.
-    pub fn impl_at(&self, i: usize) -> &Impl {
-        let n = self.base.impls as usize;
-        if i < n {
-            &self.lib_impls[ImplId::at(i as u32)]
+    pub fn impl_at(&self, i: WrittenId) -> &Impl {
+        if i < self.base.impls {
+            &self.lib_impls[ImplId::at(i.bits())]
         } else {
-            &self.impls[ImplId::at((i - n) as u32)]
+            &self.impls[ImplId::at(i.behind(self.base.impls))]
         }
     }
     pub fn items(&self, im: &Impl) -> &[(u32, Def, ModId)] {

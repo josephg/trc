@@ -132,7 +132,7 @@ pub fn derives(g: &G) {
                     konst: dconst,
                     anon: false,
                     opaques: Maybe::NONE,
-                    imp: 0,
+                    imp: Maybe::NONE,
                     gives: false,
                     abi: 0,
                     intr: 0,

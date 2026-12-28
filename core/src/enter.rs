@@ -470,7 +470,7 @@ impl Placed<'_> {
                     track: is(FnMark::TrackCaller),
                     anon: false,
                     opaques: Maybe::NONE,
-                    imp: 0,
+                    imp: Maybe::NONE,
                     gives: false,
                     inl: x.inl | if new { NEWFN } else { 0 },
                     intr: if is(FnMark::Intrinsic) {
@@ -639,7 +639,7 @@ impl Placed<'_> {
             let module = self.module(x.module);
             for y in &p.assoc[x.items as usize..(x.items + x.n) as usize] {
                 if dk(y.item) == d::FN {
-                    g.fns.at(FnId::of(b.item(y.item))).imp = g.base.impls + b.impls + i as u32 + 1;
+                    g.fns.at(FnId::of(b.item(y.item))).imp = Some(g.base.impls.nth(b.impls + i as u32)).into();
                 }
             }
             g.impls.set(

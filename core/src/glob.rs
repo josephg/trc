@@ -16,7 +16,7 @@
 //! | `aliases`, `traits`                |            | `Def`; of a trait also `Bound::tr`, `Func::home`  |
 //! | `atys` associated and opaque types | `AType`    | `Def`, `Tk::Proj` |
 //! | `bounds`                           | `Bound`    | `b0` and `nb` of an item: a run |
-//! | `impls`, of any kind, in the text  | `Impl`     | `Func::imp` (+ 1), by `G::impl_at` |
+//! | `impls`, of any kind, in the text  | `Impl`     | `Func::imp`, by `G::impl_at` |
 //! | `timpls`, of traits                | `TImpl`    | `Impl::id`, `Chosen::im`, `Func::home`               |
 //! | `insts` fns for certain types      | `Instance` | `CodeRef`, index of `pbatch` |
 //! | `kinsts` constants likewise        | `KInst`    | `kmap` |
@@ -485,8 +485,8 @@ pub struct Func {
     pub inl: u8,               // `inline::HINT_` or `NEVER`
     pub intr: u8,              // in `INTRINSICS`, + 1; else 0
 
-    /// The impl it is in, as `G::impl_at` counts, + 1.
-    pub imp: u32,
+    /// The impl it is in.
+    pub imp: Maybe<WrittenId>,
     pub gives: bool, // of core: one who calls it may get a value that needs drop, see `names_that_drop`
     pub abi: u8,     // if `cabi`: what its `extern` says, by its number in `ABIS`
 

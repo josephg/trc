@@ -61,7 +61,7 @@ pub struct Base {
     pub aliases: AliasId,
     pub traits: TraitId,
     pub timpls: TImplId,
-    pub impls: u32,
+    pub impls: WrittenId,
     pub tys: u32,
     pub atys: ATyId,
     pub bounds: BoundId,
@@ -850,7 +850,7 @@ fn no_holes(g: &G) {
     clear(&g.clos, b.clos.bits());
     clear(&g.mac.defs, 0);
     clear(&g.kinsts, b.kinsts.bits());
-    clear(&g.lib_impls, b.impls);
+    clear(&g.lib_impls, b.impls.bits());
 }
 /// What of `l` is in no section of the images below, `old`, and what is there but differs.
 fn news<'a>(
@@ -953,7 +953,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         g.mac.defs.push(d);
     }
     plain(g);
-    if g.lib_impls.len() == g.base.impls as usize {
+    if g.lib_impls.len() == g.base.impls.row() {
         g.lib_impls.extend(g.impls.all());
     }
     if exact {

@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     fx::advice::old_note,
-    glob::{d, di, dk, mkdef, Def},
+    glob::{d, dk, Def},
     load::X0,
 };
 
