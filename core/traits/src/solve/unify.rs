@@ -150,6 +150,10 @@ impl<I: Items> Asker<'_, I> {
         self.is_stuck
     }
     fn is_own_opaque(&self, term: Term) -> bool {
-        matches!(self.terms.kind(term), Kind::Opaque(id) if self.own.contains(&Own::Opaque(id)))
+        let is_own = matches!(self.terms.kind(term), Kind::Opaque(id) if self.own.contains(&Own::Opaque(id)));
+        if is_own {
+            self.items.note(crate::reads::Read::own());
+        }
+        is_own
     }
 }

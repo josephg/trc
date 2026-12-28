@@ -8,7 +8,7 @@ use derust_traits_world::asked::From;
 use judge::{bodies, compare, habits, pairs, speed};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "derust-traits-world COMMAND FOLDER [--only CRATE,..] [--show N] [--reads]
+const USAGE: &str = "derust-traits-world COMMAND FOLDER [--only CRATE,..] [--show N] [--reads] [--crowded]
   hash                          of the sources that this was built from
   check FOLDER [--apart]        every answer against rustc's; --apart: each program in a world of its own
   one FOLDER CRATE play|world N one question, step by step
@@ -31,6 +31,8 @@ pub struct Options {
     just: Option<String>,
     /// Those who ask note what they read.
     reads: bool,
+    /// The table of terms has no more room than at the start of any process.
+    is_crowded: bool,
 }
 
 impl Options {
@@ -65,6 +67,7 @@ fn main() {
         apart: arguments.iter().any(|a| a == "--apart"),
         just: after("--just"),
         reads: arguments.iter().any(|a| a == "--reads"),
+        is_crowded: arguments.iter().any(|a| a == "--crowded"),
     };
     let word = |i: usize| arguments.get(i).unwrap_or_else(|| panic!("{USAGE}")).as_str();
     let run = || {

@@ -1,6 +1,6 @@
 //! Lifetimes, asked for only by who cares: the chosen proof of an answer is gone over once with the lifetimes as they
 //! are written, no candidate is looked for, and the result is kept with the answer.
-use super::{confirm::Candidate, placeholders::free_lifetimes, Asker, Lifetimes, Pending, Question, Relation};
+use super::{confirm::Candidate, placeholders::free_lifetimes, Asker, Lifetimes, Lowest, Pending, Question, Relation};
 use crate::{ids::*, items::*, known::*, lifetimes::*, reads::Read, term::*};
 use rustc_hash::FxHashMap;
 
@@ -14,29 +14,40 @@ impl<I: Items> Asker<'_, I> {
         self.answer(goal, env, 0);
         let table = self.table();
         let id = table.find(self.terms.node(goal), goal, env);
-        let kept = |id| table.get(id).lifetimes.get();
+        let kept = |id| table.get(id).made().and_then(|made| made.lifetimes.get());
         if let Some((id, there)) = id.and_then(|id| Some((id, kept(id)?))) {
-            self.items.note(Read::lifetimes(Known::index(self.rules, self.mode), id));
+            let read = Read::lifetimes(Known::index(self.rules, self.mode), id);
+            self.items.note(read);
+            if there.is_late {
+                self.items.use_late(read);
+            }
             return there.rules.clone();
         }
         // A proof that rests on itself says nothing new.
-        if self.replayed.contains(&(goal, env)) {
+        if let Some(i) = self.replayed.iter().position(|asked| *asked == (goal, env)) {
+            self.replays_rest_on.include(Lowest(Some(i)));
             return Box::new([]);
         }
+        let at = self.replayed.len();
         self.replayed.push((goal, env));
         let read_before = self.items.begin();
+        let before = std::mem::take(&mut self.replays_rest_on);
         self.counts.replays += 1;
         let rules = self.replay(goal, env);
         self.replayed.pop();
-        // One that is within another may lack what rests on that.
-        if self.replayed.is_empty() {
-            if let Some(id) = id {
-                let reads = self.items.take_since(read_before, &[]);
-                let found = OfLifetimes { rules: rules.clone(), reads };
-                let _ = table.get(id).lifetimes.set(Box::new(found));
-                self.items.note(Read::lifetimes(Known::index(self.rules, self.mode), id));
-                return rules;
-            }
+        let rests_on = std::mem::replace(&mut self.replays_rest_on, before);
+        // One that rests on another that is still gone over may lack what follows from that. All others are kept, so
+        // that none is gone over twice, and it does not matter which was asked first.
+        if rests_on.is_below(at) {
+            self.replays_rest_on.include(rests_on);
+        } else if let Some(id) = id.filter(|_| !self.items.is_own_since(read_before)) {
+            let reads = self.items.take_since(read_before, &[]);
+            let is_late = reads.contains(&Read::late());
+            let found = OfLifetimes { rules: rules.clone(), is_late, reads };
+            table.put_lifetimes(id, found);
+            self.items.note(Read::lifetimes(Known::index(self.rules, self.mode), id));
+            self.hand_up(is_late);
+            return rules;
         }
         self.items.group_since(read_before);
         rules

@@ -74,6 +74,8 @@ def main():
     args = parser.parse_args()
     cores = int(os.environ.get("CORES", 4))
     seconds = args.seconds or (10 if args.short else 300)
+    # What a build does between its rounds: three small tests with facts made by hand.
+    subprocess.run(["cargo", "test", "-q", "--locked", "-p", "derust-facts", "--features", "trial"], cwd=CORE, check=True)
     trial = Trial(built())
     trial.run("cases", least=40_000)
     # A slow machine does some 100 builds in a second on each core.

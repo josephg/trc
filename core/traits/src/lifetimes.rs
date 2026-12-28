@@ -34,6 +34,17 @@ impl Side {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct Rule(pub Side, pub Side);
 
+impl Rule {
+    /// The types that it names.
+    pub fn each_term(&self, f: &mut impl FnMut(Term)) {
+        for side in [self.0, self.1] {
+            if let Side::Type(term) = side {
+                f(term);
+            }
+        }
+    }
+}
+
 /// Everything that follows between the sides that `sides` names, from relations over any lifetimes.
 pub fn rules_from(relations: &[Relation], sides: impl Fn(Term) -> Vec<Side>) -> Box<[Rule]> {
     let mut shorter: FxHashMap<Term, Vec<Term>> = FxHashMap::default();

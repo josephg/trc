@@ -30,10 +30,13 @@ impl Random {
 /// All answers of a table.
 type Table = FxHashMap<(Term, EnvId), Found>;
 
+fn found_of(answer: &derust_traits::known::Answer) -> Found {
+    answer.found().expect("no edit has emptied it")
+}
 fn table(world: &World, rules: Rules) -> Table {
     let mut table = Table::default();
     world.known(rules, Mode::Check).each(|_, answer| {
-        table.insert((answer.goal, answer.env), answer.found);
+        table.insert((answer.goal, answer.env), found_of(answer));
     });
     table
 }
@@ -258,9 +261,11 @@ fn edits(world: &mut World, asked: &[Asked]) -> u64 {
     all.sort();
     let answers = |ids: &[AnswerId]| ids.iter().map(|&id| (id, known.get(id))).collect::<Vec<_>>();
     let all = answers(&all);
-    let reads: usize = all.iter().map(|(_, a)| a.reads.len()).sum();
+    let reads: usize = all.iter().map(|(_, a)| a.noted_reads().len()).sum();
     let reads_later = |&&(id, a): &&(AnswerId, &derust_traits::known::Answer)| {
-        a.reads.iter().any(|r| r.as_answer().is_some_and(|(_, other)| other >= id))
+        a.noted_reads()
+            .iter()
+            .any(|r| r.as_answer().is_some_and(|(_, other)| other >= id))
     };
     let later = all.iter().filter(reads_later).count();
     println!(
@@ -271,7 +276,7 @@ fn edits(world: &mut World, asked: &[Asked]) -> u64 {
     let used: FxHashSet<ImplId> = all
         .iter()
         .filter_map(|(_, a)| {
-            if let Some(Source::Impl(id)) = a.found.by {
+            if let Some(Source::Impl(id)) = found_of(a).by {
                 Some(id)
             } else {
                 None
@@ -315,7 +320,7 @@ fn edits(world: &mut World, asked: &[Asked]) -> u64 {
             let mut a = Asker::new(shared, Rules::Old, Mode::Check);
             a.settings = Settings { use_known: false, without: Some(gone), fuel: FUEL, ..Settings::default() };
             let now = a.ask(solve::Question::new(&a.terms, answer.goal).expect("it was answered"), answer.env);
-            a.counts.steps < FUEL && !is_same(&now, &answer.found)
+            a.counts.steps < FUEL && !is_same(&now, &found_of(answer))
         };
         for (id, answer) in all.iter().filter(|(id, _)| dead.contains(id)) {
             if changes(answer) {
@@ -326,7 +331,7 @@ fn edits(world: &mut World, asked: &[Asked]) -> u64 {
         for (_, answer) in all.iter().step_by(ONE_IN).filter(|(id, _)| !dead.contains(id)) {
             if changes(answer) {
                 missed += 1;
-                example = format!("{} {:?}", show(shared, answer.goal), answer.found.verdict);
+                example = format!("{} {:?}", show(shared, answer.goal), found_of(answer).verdict);
             }
         }
     }

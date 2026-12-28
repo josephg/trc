@@ -74,6 +74,43 @@ impl Part {
         table[at].store(slot.0, Release);
     }
 
+    /// Those behind it that were pushed on by it move up, so that no search ends too early.
+    fn remove(&mut self, slot: Slot) -> bool {
+        let top = *self.top.get_mut() as usize;
+        let Some(table) = self.tables[top].get_mut() else {
+            return false;
+        };
+        let mask = table.len() - 1;
+        let mut hole = slot.tag() as usize & mask;
+        loop {
+            let there = Slot(*table[hole].get_mut());
+            if there == slot {
+                break;
+            }
+            if there.is_empty() {
+                return false;
+            }
+            hole = (hole + 1) & mask;
+        }
+        let mut at = hole;
+        loop {
+            at = (at + 1) & mask;
+            let there = Slot(*table[at].get_mut());
+            if there.is_empty() {
+                break;
+            }
+            // It may stand anywhere from its first place on.
+            let first = there.tag() as usize & mask;
+            if at.wrapping_sub(first) & mask >= at.wrapping_sub(hole) & mask {
+                *table[hole].get_mut() = there.0;
+                hole = at;
+            }
+        }
+        *table[hole].get_mut() = 0;
+        *self.len.get_mut().unwrap() -= 1;
+        true
+    }
+
     fn slots(table: &[AtomicU64]) -> impl Iterator<Item = Slot> + '_ {
         table.iter().map(|s| Slot(s.load(Acquire))).filter(|s| !s.is_empty())
     }
@@ -135,6 +172,12 @@ impl SharedIds {
         }
     }
 
+    /// Takes a number out, if it is there.
+    pub fn remove(&mut self, hash: u64, number: u32) -> bool {
+        let (part, tag) = split(hash);
+        self.parts[part].remove(Slot::new(tag, number))
+    }
+
     pub fn len(&self) -> usize {
         self.parts.iter().map(|p| *p.len.lock().unwrap() as usize).sum()
     }
@@ -192,6 +235,36 @@ mod tests {
         let mut seen = vec![false; VALUES as usize];
         ids.each(|number| assert!(!std::mem::replace(&mut seen[number as usize], true)));
         assert!(seen.into_iter().all(|x| x));
+    }
+
+    /// Against a plain table: numbers are entered and taken out at random, many with places next to each other.
+    #[test]
+    fn numbers_taken_out() {
+        let mut ids = SharedIds::new();
+        let mut there: Vec<u32> = vec![];
+        let mut random = 1u64;
+        let mut below = |n: usize| {
+            random = random.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+            (random >> 33) as usize % n
+        };
+        for step in 0..60_000 {
+            // It grows and shrinks.
+            let wanted = if step / 5_000 % 2 == 0 { 700 } else { 20 };
+            if there.len() < wanted || below(3) == 0 {
+                let value = below(4_000) as u32;
+                let is_new = matches!(ids.enter(hash(value), |n| n == value, || value), Entered::New(_));
+                assert_eq!(is_new, !there.contains(&value));
+                there.extend(is_new.then_some(value));
+            } else {
+                let value = there.swap_remove(below(there.len()));
+                assert!(ids.remove(hash(value), value));
+                assert!(!ids.remove(hash(value), value));
+            }
+            if step % 16 == 0 {
+                assert_eq!(ids.len(), there.len());
+                assert!(there.iter().all(|&v| ids.find(hash(v), |n| n == v) == Some(v)));
+            }
+        }
     }
 
     #[test]

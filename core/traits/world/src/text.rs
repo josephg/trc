@@ -5,6 +5,7 @@
 //! struct Vec<T>(*mut T);          enum-like types are structs too
 //! impl<T: Clone> Clone for Vec<T>;
 //! impl<'a, T> Iterator for Iter<'a, T> { type Item = &'a T; }
+//! opaque Hidden: Clone + Send = Vec<u8>;    a type behind which the last one is
 //! ```
 //!  Traits with names that the compiler knows are those: `Sized`, `Clone`, `Fn` .. Every type parameter is `Sized` but
 //! for `T: ?Sized`. Mistakes in the text are panics.
@@ -199,6 +200,9 @@ impl Parser<'_, '_> {
                 if let Some(i) = self.param(name) {
                     return self.make(Kind::Param(i), &[]);
                 }
+                if let Some(&Item::Opaque(id)) = self.names.get(name) {
+                    return self.make(Kind::Opaque(id), &[]);
+                }
                 let Some(&Item::Adt(id)) = self.names.get(name) else {
                     panic!("no type {name}")
                 };
@@ -389,6 +393,7 @@ impl TextWorld {
                     (Item::Trait(TraitId(self.number())), name.clone())
                 }
                 "struct" => (Item::Adt(AdtId(self.number())), name.clone()),
+                "opaque" => (Item::Opaque(OpaqueId(self.number())), name.clone()),
                 "impl" => {
                     inside.clear();
                     continue;
@@ -436,6 +441,7 @@ impl TextWorld {
             "trait" => Read::Trait(p.trait_item(is_auto, sized)),
             "struct" => Read::Adt(p.struct_item(sized)),
             "impl" => Read::Impl(p.impl_item(sized)),
+            "opaque" => Read::Opaque(p.opaque_item(sized)),
             other => panic!("{other} begins no item"),
         };
         let end = p.at;
@@ -447,6 +453,7 @@ impl TextWorld {
             }
             Read::Adt((id, row)) => self.world.adts.insert(id, row),
             Read::Impl(row) => self.enter_impl(row),
+            Read::Opaque((id, row)) => self.world.opaques.insert(id, row),
         }
         end
     }
@@ -479,6 +486,21 @@ impl TextWorld {
         self.world
             .envs()
             .add(self.world.terms(), goals.into_iter().map(|t| scheme(self.world.terms(), t)).collect())
+    }
+    /// One goal that names these parameters, `<T, U>`, by their numbers.
+    pub fn goal_with(&self, params: &str, goal: &str) -> Term {
+        let mut terms = Terms::new(self.world.terms());
+        let goals = self.read(&mut terms, goal, params, &FxHashMap::default()).1;
+        goals[0]
+    }
+    /// The bounds of a type's declaration are in scope within it.
+    pub fn set_bounds(&mut self, name: &str) {
+        let Item::Adt(id) = self.named(name) else {
+            panic!("{name} is no type")
+        };
+        let clauses = self.world.adt(id).expect("a type of this world").clauses.clone();
+        let env = self.world.envs.add(&self.world.terms, clauses);
+        self.world.item_envs.insert(ItemNumber(id.0), env);
     }
     /// The goals of `params`, and those of `goals`, which may name its parameters.
     fn read(
@@ -543,6 +565,7 @@ enum Read {
     Trait((TraitId, Trait, Vec<(AssocId, Assoc)>)),
     Adt((AdtId, Adt)),
     Impl(Impl),
+    Opaque((OpaqueId, Opaque)),
 }
 
 fn scheme(terms: &Global, written: Term) -> Scheme {
@@ -644,6 +667,25 @@ impl Parser<'_, '_> {
         };
         (id, row)
     }
+    fn opaque_item(&mut self, sized: Option<TraitId>) -> (OpaqueId, Opaque) {
+        let name = self.next();
+        let Some(&Item::Opaque(id)) = self.names.get(&name) else {
+            unreachable!("it was entered")
+        };
+        let itself = self.make(Kind::Opaque(id), &[]);
+        let mut bounds = vec![];
+        if self.eat(":") {
+            self.bounds(itself, &mut bounds);
+        }
+        if let Some(sized) = sized {
+            bounds.push(self.make(Kind::Trait(sized), &[itself]));
+        }
+        self.expect("=");
+        let hidden = self.ty();
+        self.expect(";");
+        let hidden = Some(scheme(self.terms.global, hidden));
+        (id, Opaque { hidden, bounds: self.schemes(bounds), inner_bounds: vec![], clauses: vec![] })
+    }
     fn impl_item(&mut self, sized: Option<TraitId>) -> Impl {
         let mut clauses = vec![];
         self.params(sized, &mut clauses);
@@ -739,5 +781,43 @@ impl TextBody<'_> {
         let term = self.ty(text);
         let term = self.asker.resolve(term);
         self.of.world.show(&self.asker.terms, term)
+    }
+}
+
+impl World {
+    /// Each impl for any type, `impl<T> Trait for T`, gives way to the other impls of its trait: they specialise it,
+    /// and what it says of associated types is not final.
+    pub fn let_impls_specialise(&mut self) {
+        let is_for_all = |world: &World, id: ImplId| {
+            let row = world.impl_(id);
+            let arguments = world.terms.children(row.head.erased);
+            let mut seen = vec![];
+            let is_new = |&t: &Term| {
+                !seen.contains(&t) && matches!(world.terms.kind(t), Kind::Param(_)) && {
+                    seen.push(t);
+                    true
+                }
+            };
+            !row.is_negative && arguments.iter().all(is_new)
+        };
+        let ids: Vec<ImplId> = self.impl_ids().collect();
+        let wide: Vec<ImplId> = ids.iter().copied().filter(|&id| is_for_all(self, id)).collect();
+        for id in ids.into_iter().filter(|id| !wide.contains(id)) {
+            let (of, is_negative) = (self.impl_(id).of, self.impl_(id).is_negative);
+            let wider: Vec<ImplId> = wide
+                .iter()
+                .copied()
+                .filter(|&w| self.impl_(w).of == of && !is_negative)
+                .collect();
+            if wider.is_empty() {
+                continue;
+            }
+            self.special.insert(of);
+            for &wide in &wider {
+                let row = self.impls[wide.0 as usize].row.as_mut().expect("it was read");
+                row.values.values_mut().for_each(|value| value.is_final = false);
+            }
+            self.impls[id.0 as usize].row.as_mut().expect("it was read").wider = wider;
+        }
     }
 }

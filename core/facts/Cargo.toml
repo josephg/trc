@@ -13,3 +13,7 @@ trial = []
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[[test]]
+name = "rounds"
+required-features = ["trial"]

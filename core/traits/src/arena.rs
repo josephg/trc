@@ -1,9 +1,10 @@
-//! Entries that are found by number, for all threads: readers take no lock.
-//!  Most lie in one row, so that reading one takes a single step. A row that others read cannot grow, so what finds no
-//! room goes into chunks, until nobody else has the arena and `settle` makes the row longer.
+//! Entries that are found by number, for all threads: readers take no lock. Most lie in one row, so that reading one
+//! takes a single step. A row that others read cannot grow, so what finds no room goes into chunks, until nobody else
+//! has the arena and `settle` makes the row longer. Only then are entries taken out as well; their numbers are given
+//! out again.
 use std::sync::{
     atomic::{AtomicU32, Ordering::Relaxed},
-    OnceLock,
+    Mutex, OnceLock,
 };
 
 pub(crate) struct Arena<X> {
@@ -12,6 +13,18 @@ pub(crate) struct Arena<X> {
     /// for the making of as many as there are already, which is milliseconds in a large project.
     chunks: Box<[OnceLock<Chunk<X>>]>,
     len: AtomicU32,
+    free: Mutex<Free>,
+    /// How many are free, so that nobody needs the lock if there is none.
+    free_count: AtomicU32,
+    /// All below this number, but for `Free::used`, were there when `take_new` was called last.
+    known: u32,
+}
+
+#[derive(Default)]
+struct Free {
+    numbers: Vec<u32>,
+    /// Those that were given out again since `take_new` was called last.
+    used: Vec<u32>,
 }
 type Chunk<X> = Box<[OnceLock<X>]>;
 
@@ -30,11 +43,15 @@ impl<X> Arena<X> {
     /// Room for 67 million entries.
     const CHUNKS: usize = 1 << 14;
 
-    pub fn new() -> Self {
+    /// `room`: for so many in the row at the start.
+    pub fn new(room: usize) -> Self {
         Arena {
-            row: places(Self::CHUNK),
+            row: places(room),
             chunks: (0..Self::CHUNKS).map(|_| OnceLock::new()).collect(),
             len: AtomicU32::new(0),
+            free: Mutex::default(),
+            free_count: AtomicU32::new(0),
+            known: 0,
         }
     }
 
@@ -44,7 +61,7 @@ impl<X> Arena<X> {
     }
 
     pub fn push(&self, entry: X) -> u32 {
-        let i = self.len.fetch_add(1, Relaxed);
+        let i = self.reused().unwrap_or_else(|| self.len.fetch_add(1, Relaxed));
         let place = self.row.get(i as usize).unwrap_or_else(|| {
             let Place { chunk, at } = self.place(i as usize);
             &self.chunks[chunk].get_or_init(|| places(Self::CHUNK))[at]
@@ -52,6 +69,17 @@ impl<X> Arena<X> {
         let is_new = place.set(entry).is_ok();
         assert!(is_new, "each number is given out once");
         i
+    }
+
+    fn reused(&self) -> Option<u32> {
+        if self.free_count.load(Relaxed) == 0 {
+            return None;
+        }
+        let mut free = self.free.lock().unwrap();
+        let number = free.numbers.pop()?;
+        free.used.push(number);
+        self.free_count.store(free.numbers.len() as u32, Relaxed);
+        Some(number)
     }
 
     #[inline]
@@ -62,13 +90,57 @@ impl<X> Arena<X> {
         }
         .expect("an entry that was handed out")
     }
+    /// `None`: it was taken out.
+    pub fn find(&self, i: u32) -> Option<&X> {
+        match self.row.get(i as usize) {
+            Some(place) => place.get(),
+            None => self.get_behind(i as usize),
+        }
+    }
+    fn place_mut(&mut self, i: u32) -> &mut OnceLock<X> {
+        if (i as usize) < self.row.len() {
+            return &mut self.row[i as usize];
+        }
+        let Place { chunk, at } = self.place(i as usize);
+        &mut self.chunks[chunk].get_mut().expect("an entry that was handed out")[at]
+    }
+    pub fn get_mut(&mut self, i: u32) -> &mut X {
+        self.place_mut(i).get_mut().expect("an entry that was handed out")
+    }
+    /// Takes an entry out. Its number will mean another one.
+    pub fn take(&mut self, i: u32) -> X {
+        let entry = self.place_mut(i).take().expect("an entry that was handed out");
+        let free = self.free.get_mut().unwrap();
+        free.numbers.push(i);
+        *self.free_count.get_mut() = free.numbers.len() as u32;
+        entry
+    }
+    /// The numbers that were given out since this was called last. Some may have been taken out again.
+    pub fn take_new(&mut self) -> Vec<u32> {
+        let len = self.len();
+        let mut new = std::mem::take(&mut self.free.get_mut().unwrap().used);
+        new.extend(std::mem::replace(&mut self.known, len)..len);
+        new
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (u32, &X)> {
+        (0..self.len()).filter_map(|i| Some((i, self.find(i)?)))
+    }
     fn get_behind(&self, i: usize) -> Option<&X> {
         let Place { chunk, at } = self.place(i);
         self.chunks[chunk].get()?[at].get()
     }
 
+    /// One more than the highest number that was given out.
     pub fn len(&self) -> u32 {
         self.len.load(Relaxed)
+    }
+    /// How many entries there are.
+    pub fn count(&self) -> u32 {
+        self.len() - self.free_count.load(Relaxed)
+    }
+    /// Whether some entries have no room in the row.
+    pub fn is_crowded(&self) -> bool {
+        self.len() as usize > self.row.len()
     }
 
     /// Brings all entries into the row and makes room there for `more`.

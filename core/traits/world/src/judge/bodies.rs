@@ -185,7 +185,7 @@ pub fn once(options: &Options) {
         let (mut answers, mut reads) = (0, 0);
         world.known(rules, Mode::Check).each(|_, answer| {
             answers += 1;
-            reads += answer.reads.len();
+            reads += answer.noted_reads().len();
         });
         println!("{answers} answers with {reads} reads, bodies with {} reads", sum.reads);
     }

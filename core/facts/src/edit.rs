@@ -7,7 +7,7 @@ use crate::{
     reasons::Life,
     round::Finished,
     state::Stage,
-    trial::Trial,
+    trial::{Mistake, Trial},
     Keeping, Map, Set, World,
 };
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
@@ -197,7 +197,8 @@ impl<W: World> Facts<W> {
             marked += 1;
             // What only its readers keep is brought up to date when somebody asks. But not once a round has begun: a
             // result of that round may have read this one, and the readers don't show it yet.
-            if when == When::BetweenRounds || W::keeping(&fact.key) != Keeping::Readers {
+            let is_between = when == When::BetweenRounds && !self.options.trial.has(Mistake::MarksWait);
+            if is_between || W::keeping(&fact.key) != Keeping::Readers {
                 self.due.push(id);
             }
             todo.extend(edits.readers.of(id.into()));
@@ -242,6 +243,10 @@ impl<W: World> Build<'_, W> {
         };
         self.facts.due.iter().filter_map(due)
     }
+    /// Between two rounds: this build ends here. What is due stays so.
+    pub fn cancel(&mut self) {
+        self.left = Some(AtomicI64::new(0));
+    }
     pub fn is_cancelled(&self) -> bool {
         self.left.as_ref().is_some_and(|left| left.load(Relaxed) <= 0)
     }
@@ -251,7 +256,9 @@ impl<W: World> Build<'_, W> {
         if list.is_empty() || self.is_cancelled() {
             return vec![];
         }
-        let finished = self.facts.round(world, list, self.left.as_ref());
+        let round = self.finished.last().map_or(0, |last| last.round + 1);
+        let mut finished = self.facts.round(world, list, self.left.as_ref());
+        finished.iter_mut().for_each(|thread| thread.round = round);
         let made = finished.iter().flat_map(|f| f.made.iter().copied()).collect();
         self.finished.extend(finished);
         made

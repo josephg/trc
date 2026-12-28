@@ -30,7 +30,7 @@ CORE = os.path.dirname(HERE)
 TARGET = os.environ.get("CARGO_TARGET_DIR", f"{CORE}/target")
 PROJECTS, PROGRAMS = ["out", "more-out", "third-out"], ["probes", "grown-out"]
 DATA = "/scratch/derust/traits/ext"
-SMALL_TESTS = 29  # so many at least
+SMALL_TESTS = 34  # so many at least
 # What must have been compared at least, in a landing and in all: questions with both solvers, and pairs of impls.
 LEAST = {"questions": 3_900_000, "pairs": 0}
 LEAST_IN_ALL = {"questions": 8_000_000, "pairs": 130_000}

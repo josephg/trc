@@ -5,7 +5,7 @@ use super::{
     select::BuiltIn,
     Asker, Gap, Own, Pending,
 };
-use crate::{heads::*, ids::*, items::*, known::*, term::*};
+use crate::{heads::*, ids::*, items::*, known::*, reads::Read, term::*};
 
 /// What a type can be called with, as a tuple, and what that gives.
 struct Callable {
@@ -68,7 +68,11 @@ impl<I: Items> Asker<'_, I> {
     }
     /// A coroutine that the body itself defines: what it keeps is not known yet.
     fn is_own_coroutine(&self, me: Term) -> bool {
-        matches!(self.terms.kind(me), Kind::Coroutine(id) if self.own.contains(&Own::Coroutine(id)))
+        let is_own = matches!(self.terms.kind(me), Kind::Coroutine(id) if self.own.contains(&Own::Coroutine(id)));
+        if is_own {
+            self.items.note(Read::own());
+        }
+        is_own
     }
 
     /// Built-in candidates for a goal `me: Trait<..>`.
@@ -306,6 +310,7 @@ impl<I: Items> Asker<'_, I> {
             Kind::Coroutine(_) if self.is_own_coroutine(me) => return BuiltIn::Unknown,
             Kind::Opaque(opaque) => {
                 if self.own.contains(&Own::Opaque(opaque)) {
+                    self.items.note(Read::own());
                     return BuiltIn::Unknown;
                 }
                 let Some(hidden) = self.items.hidden(opaque) else {

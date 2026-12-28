@@ -711,3 +711,35 @@ fn an_open_integer_has_read_the_impls_for_all_integers() {
         is_read(Primitive::U8) && is_read(Primitive::I64)
     });
 }
+/// What is behind an opaque type may come out differently in the middle of a build. Whoever uses an answer that hangs
+/// on it, also through others or by what it says about lifetimes, has to look at it himself.
+#[test]
+fn what_hangs_on_an_opaque_type_says_so() {
+    let world = "opaque Behind: Clone = Vec<u8>; struct Outer(Middle); struct Middle(Behind);
+        trait Tr<T>; struct Plain<T>(T); impl<T: Send> Tr<T> for u8;";
+    for lifetimes in [false, true] {
+        finds(world, Mistake::LateUnsaid, |world, body| {
+            // The first who asks works it out, the second finds it.
+            let (goal, env) = (body.goal("Outer: Send"), body.env);
+            let question = Question::new(&body.asker.terms, goal).unwrap();
+            body.asker.ask(question, env);
+            if lifetimes {
+                body.asker.rules_of(question, env);
+            }
+            let known = world.world.known(Rules::Old, Mode::Check);
+            let mut late = vec![];
+            known.each(|_, answer| late.extend((answer.goal == goal).then(|| answer.is_late(lifetimes))));
+            late == [true]
+        });
+    }
+}
+/// Who keeps only the upper half of a hash must still tell two kinds of things with one number apart.
+#[test]
+fn reads_of_two_kinds_have_two_hashes() {
+    use std::hash::BuildHasher;
+    let hash = |kind| rustc_hash::FxBuildHasher.hash_one(Read::of(kind, 30)) >> 32;
+    let mut all: Vec<u64> = ReadKind::ALL.iter().map(|&kind| hash(kind)).collect();
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), ReadKind::ALL.len());
+}
