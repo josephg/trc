@@ -225,9 +225,17 @@ impl<T> Slot<T> {
             }
         }
     }
-    /// For who has to fill it now if nobody does or did: also if that has failed.
+    /// For who has to fill it unless that is done: also if somebody has failed, who tells nobody why. So it waits for
+    /// one who is just at it.
     pub fn claim_again(&self) -> Option<Claim<'_, T>> {
-        self.claim(EMPTY, FAILED).or_else(|| self.claim(FAILED, FAILED))
+        loop {
+            if let Some(claim) = self.claim(EMPTY, FAILED).or_else(|| self.claim(FAILED, FAILED)) {
+                return Some(claim);
+            }
+            if self.state.load(Acquire) == FULL || wait(self.what(), || self.maker()).is_err() {
+                return None;
+            }
+        }
     }
     fn claim(&self, from: u32, otherwise: u32) -> Option<Claim<'_, T>> {
         self.state.compare_exchange(from, me(), Acquire, Relaxed).ok()?;
