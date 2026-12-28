@@ -612,9 +612,10 @@ impl<'g> Fx<'g> {
         };
         let near = self.slo.near.take().filter(|n| self.marking && object && n.0 == start);
         // The lifetime of an object comes before all else in it.
-        self.slo
+        self.room
+            .slo
             .binders
-            .push(Binder { was: self.marking, first, base: object as u32, ..Default::default() });
+            .push(Binder { was: self.room.marking, first, base: object as u32, ..Default::default() });
         self.marking = true;
         if let Some((_, k, i)) = near {
             self.mark_own(Some((k, i)));

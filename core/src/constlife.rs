@@ -43,7 +43,7 @@ impl Fx<'_> {
         let node = self.tl.root(trail::El::Temp, ty);
         // It is there for ever.
         self.tl.kept.push(node);
-        self.tl.named.push(Named { c, from, to: self.p, args, node, at });
+        self.room.tl.named.push(Named { c, from, to: self.room.p, args, node, at });
         let i = self.tl.named.len() as u32 - 1;
         self.tl.put(K::Told, CONSTANT, from, node, i);
         if at == NONE && self.life_slots(ty) != 0 {

@@ -187,13 +187,15 @@ impl Fx<'_> {
             name @ ("drop" | "forget") if module == "mem" && fun.home.is_own() && !fun.has_self => {
                 let q = callee(g, from);
                 if !is_arm(g, q, from, end) {
-                    self.sures.push((q, GIVEN, self.ltl[gv as usize], (name == "forget") as i64, 0));
+                    self.room
+                        .sures
+                        .push((q, GIVEN, self.room.ltl[gv as usize], (name == "forget") as i64, 0));
                 }
             }
             "map" if !fun.home.is_own() && fun.np >= 3 && module == "iterator" && g.tok(end + 1) == k::SEMI => {
                 let q = begins(g, end);
                 if g.tok(q) != kw(s::LET) && g.tok(q) != kw(s::RETURN) && !assigns(g, q, end) {
-                    self.sures.push((q, MAPPED, self.ltl[gv as usize + 1], 0, 0));
+                    self.room.sures.push((q, MAPPED, self.room.ltl[gv as usize + 1], 0, 0));
                 }
             }
             _ => {}

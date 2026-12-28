@@ -269,7 +269,7 @@ impl<'g> Fx<'g> {
                 if self.tl_on {
                     let q = self.bound_at;
                     self.tl_let(q, ty, trail::K::Param);
-                    self.tl.params.push((0, self.tl.nodes.len() as u32 - 1));
+                    self.room.tl.params.push((0, self.room.tl.nodes.len() as u32 - 1));
                 }
                 if self.dr {
                     self.declare(ty, v, true);
@@ -294,14 +294,14 @@ impl<'g> Fx<'g> {
                 self.p = q;
                 if self.tl_on {
                     self.tl_let(q, ty, trail::K::Param);
-                    self.tl.params.push((i, self.tl.nodes.len() as u32 - 1));
+                    self.room.tl.params.push((i, self.room.tl.nodes.len() as u32 - 1));
                 }
             } else {
                 self.bind_base = self.undo.len();
                 let q = self.p;
                 if self.tl_on {
                     self.tl_scrut(ty, q, true);
-                    self.tl.params.push((i, self.tl.sc.node));
+                    self.room.tl.params.push((i, self.room.tl.sc.node));
                 }
                 let (b0, k0) = (self.pends(), self.pn.len());
                 self.pat1(E::new(ty, v), 0, 0);
@@ -364,8 +364,8 @@ impl<'g> Fx<'g> {
         let fun = &g.fns[f];
         let (mut fret, mut me) = (fun.ret, fun.self_ty);
         (self.inbody, self.holes, self.uns) = (true, true, fun.unsaf && !fun.feat);
-        if let Some(l) = &mut self.lnt {
-            l.open = self.uns && self.g.lint.wants(crate::lint::l::unsafe_op_in_unsafe_fn);
+        if let Some(l) = &mut self.room.lnt {
+            l.open = self.room.uns && self.g.lint.wants(crate::lint::l::unsafe_op_in_unsafe_fn);
             self.uns &= !l.open;
         }
         (self.gener, self.ghost) = (fun.np != 0, false);

@@ -757,7 +757,7 @@ impl<'g> Fx<'g> {
             self.tl_held(t);
             // What was promoted is there for ever.
             if self.lent_star == NONE {
-                self.tl.lasting(self.tl.longer.len(), from);
+                self.room.tl.lasting(self.room.tl.longer.len(), from);
             }
         }
         if !bx {
@@ -1389,7 +1389,7 @@ impl<'g> Fx<'g> {
             }
         }
         if let Some(i) = self.cx.iter().rposition(|c| c.label >= TRYBIKE) {
-            self.tl.put(trail::K::May, 0, self.p, i as u32, 0);
+            self.room.tl.put(trail::K::May, 0, self.room.p, i as u32, 0);
         }
         r
     }

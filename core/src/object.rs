@@ -600,12 +600,12 @@ impl G {
                 .contains(&Bound { tr: tr.into(), args })
     }
     /// The bounds of the associated types of trait `tr` that an object of shape `d` names.
-    fn dyn_asks(&self, tr: TraitId, d: u32) -> impl Iterator<Item = &'static Bound> + '_ {
+    fn dyn_asks(&self, tr: TraitId, d: u32) -> impl Iterator<Item = &Bound> + '_ {
         let x = self.traits[tr];
         let items = self.shape(d).1;
         x.t0.run(x.nt).filter(move |i| items.contains(i)).flat_map(move |i| {
             let y = self.atys[i].clone();
-            self.forever().bounds.slice(y.b0 as usize, y.nb as usize)
+            self.bounds.slice(y.b0 as usize, y.nb as usize)
         })
     }
     /// Do the associated types of an object, for which `args: tr` holds, satisfy the bounds that the trait has for
@@ -1798,7 +1798,7 @@ impl Fx<'_> {
         let base = self.args.len();
         self.pass_args(ptys, &pls);
         let gv = self.ltl.len() as u32;
-        self.ltl.extend((0..self.g.fns[f].np as u32).map(|i| Ty::param(i)));
+        self.room.ltl.extend((0..self.g.fns[f].np as u32).map(|i| Ty::param(i)));
         let d = self.rdst;
         let e = self.call_end(f, base, d, gv, Ty::NONE);
         if !self.dead {
@@ -1959,7 +1959,7 @@ impl Fx<'_> {
             }
         };
         self.pass_args(&l[1..], &pls[1..]);
-        self.b.gcalls.push((f.into(), self.b.gargs.len() as u32, 1));
+        self.room.b.gcalls.push((f.into(), self.room.b.gargs.len() as u32, 1));
         self.b.gargs.push(u);
         let d = self.rdst;
         if once && !eaten {
@@ -2075,7 +2075,10 @@ impl Fx<'_> {
             }
         }
         // By value: see `Cg::call_val`.
-        self.b.gcalls.push((f.into(), self.b.gargs.len() as u32, 1 + once as u32));
+        self.room
+            .b
+            .gcalls
+            .push((f.into(), self.room.b.gargs.len() as u32, 1 + once as u32));
         self.b.gargs.push(t);
         if once {
             self.b.gargs.push(t::UNIT);
@@ -2110,7 +2113,7 @@ impl Fx<'_> {
         for a in args {
             self.push_arg(E::new(t::USIZE, S(*a)));
         }
-        self.b.gcalls.push((f.into(), self.b.gargs.len() as u32, 1));
+        self.room.b.gcalls.push((f.into(), self.room.b.gargs.len() as u32, 1));
         self.b.gargs.push(ty);
         self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 0)
     }
@@ -2338,7 +2341,7 @@ impl Fx<'_> {
             let base = self.args.len();
             self.push_arg(E::new(ty, S(f)));
             self.push_arg(E::new(t::USIZE, S(p)));
-            self.b.gcalls.push((FPTR.into(), self.b.gargs.len() as u32, 1));
+            self.room.b.gcalls.push((FPTR.into(), self.room.b.gargs.len() as u32, 1));
             self.b.gargs.push(ty);
             self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), t::UNIT, base, ND, 1);
             return self.bind(end);
@@ -2386,7 +2389,10 @@ impl Fx<'_> {
                     fail(a.tok, "`Drop` is not implemented for all types of this kind")
                 };
                 let l = g.tuple_of(s.iargs);
-                self.b.gcalls.push((f.into(), self.b.gargs.len() as u32, l.len() as u32));
+                self.room
+                    .b
+                    .gcalls
+                    .push((f.into(), self.room.b.gargs.len() as u32, l.len() as u32));
                 self.b.gargs.extend_from_slice(l);
                 GENF | (self.b.gcalls.len() as u32 - 1)
             };

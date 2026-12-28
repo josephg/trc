@@ -723,7 +723,7 @@ impl Fx<'_> {
             let r = self.s(e);
             let v = self.e1(op::CAST, t::F64, r, from.bits());
             if self.is_var(from) {
-                self.later.push((from, self.p - 1, 1));
+                self.room.later.push((from, self.room.p - 1, 1));
             }
             return self.wrt(if to == t::I128 { D2I } else { D2U }, &[E::new(t::F64, S(v))], to);
         }
@@ -741,7 +741,7 @@ impl Fx<'_> {
         let ptr = mods(from) != 0 && self.g.deref(from).0 >= CPTR || matches!(self.lk_any(e.ty()), Lt::FnPtr(_, _));
         if self.is_var(from) {
             self.narrow_(from);
-            self.later.push((from, self.p - 1, 0));
+            self.room.later.push((from, self.room.p - 1, 0));
         } else if self.cls(from) != Cls::Scalar || mods(from) != 0 && !(ptr && self.is_thin_raw(from)) {
             return self.bad_cast(from, to);
         }
@@ -928,7 +928,7 @@ impl Fx<'_> {
         let mut l = g.impls_for(tr, ANY, || self.second(tr, args));
         while let Some((_, im)) = l.next(g) {
             let gv = self.ltl.len() as u32;
-            self.ltl.resize(self.ltl.len() + im.np as usize, Ty::NONE);
+            self.room.ltl.resize(self.room.ltl.len() + im.np as usize, Ty::NONE);
             if self.mat(im.args, args, gv) == Answer::No {
                 continue;
             }

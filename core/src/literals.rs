@@ -285,7 +285,7 @@ impl<'g> Fx<'g> {
                     if self.cmode {
                         self.err("return statement outside of function body");
                     }
-                    if let Some(l) = &mut self.lnt {
+                    if let Some(l) = &mut self.room.lnt {
                         l.leaves(self.g, tk);
                     }
                     self.p += 1;
@@ -545,7 +545,7 @@ impl<'g> Fx<'g> {
             self.own_rlx = (self.cur, self.relaxed_of(self.cur.unwrap()));
         }
         if self.own_rlx.1 != 0 {
-            self.need_size.push((arg, self.p - 1));
+            self.room.need_size.push((arg, self.room.p - 1));
         }
     }
     #[cold]

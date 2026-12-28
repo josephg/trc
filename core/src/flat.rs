@@ -658,7 +658,7 @@ impl Flat {
         Some((keep(r.0), keep(r.1)))
     }
 }
-impl Inl {
+impl Inl<'_> {
     /// Body `k` of fn or closure `f` with its small callees in it, if there are any. `wide`: it is the one for
     /// arguments without a size.
     pub fn flat(&mut self, f: CallableBits, k: &'static Kept, wide: bool) -> Option<&'static Kept> {

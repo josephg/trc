@@ -110,7 +110,10 @@ impl Fx<'_> {
         let c = self.b.gcalls.len() as u32;
         for (f, a) in [(h, ha), (f, fa)] {
             let l = g.tuple_of(a);
-            self.b.gcalls.push((f.into(), self.b.gargs.len() as u32, l.len() as u32));
+            self.room
+                .b
+                .gcalls
+                .push((f.into(), self.room.b.gargs.len() as u32, l.len() as u32));
             self.b.gargs.extend(l);
         }
         let e = self.emit_call(GENF | c, ret, base, ND, CHOICE);
@@ -270,7 +273,9 @@ impl Fx<'_> {
             self.no_size(ty, self.p - 1);
         }
         if fun.intr == intr::TRANSMUTE && !self.g.in_core(self.module) {
-            self.trans.push((self.ltl[gv as usize], self.ltl[gv as usize + 1], self.p - 1));
+            self.room
+                .trans
+                .push((self.room.ltl[gv as usize], self.room.ltl[gv as usize + 1], self.room.p - 1));
         }
         let v = match fun.intr {
             intr::DROP => {
