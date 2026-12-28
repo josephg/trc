@@ -1,0 +1,218 @@
+# What the reader of bodies should tell a borrow checker about the first 19 of the 38 programs in designs/body/borrowck.md.
+# Written by hand on 29 December 2026 from the text of each program; the verdicts are those of rustc 1.101.0.
+#
+# `= NAME: VERDICT`, then `| ` and the text of `f` with what it needs, then its blocks. One line is one event, in the order
+# in which the program runs. `told.rs` works out the errors from these lines alone.
+#
+#   read P, move P     a value is copied or moved out of a place
+#   write P            a place gets a value; `from A`: the lifetimes in the value are those of A
+#   t1 = lend P        `&P`; `lend mut P`: `&mut P`; `lend two P`: the same, but until it is used it only reads
+#   use t1             a call gets this loan. A `write .. from t1` uses it, too
+#   drop P             a destructor runs, unless nothing is left there
+#   0: ..  -> 1 2      a block, and where it can go on; none: the function ends, or it never comes that far
+#
+# Places: `x.n` a field, `x.*` what a reference or box leads to, `x.Some.0` a field of a variant, `x.?` which variant it is.
+# So that two readers write the same:
+# - Loans are numbered t1, t2 .. as they stand here; a loan of what another one just gave (`&mut *&mut x`) is not told.
+# - What a closure captures is told where the closure is made, as loans and moves. Its own body is not in here.
+# - Of other temporaries only the place in which arms meet is told, as j1. Values without a place are not: numbers, results.
+# - Blocks are numbered in the order of the text. One without events is left out, and so is what is never reached.
+# - Left out as it is not told yet: ends of variables without a destructor, and all else in the list of borrowck.md.
+
+= copy field then move: ok
+| struct P{n:usize,s:String} fn g(n:usize,p:P){} fn f(p:P){ g(p.n,p) }
+0:
+read p.n
+move p
+
+= move then copy field: E0382
+| struct P{n:usize,s:String} fn g(p:P,n:usize){} fn f(p:P){ g(p,p.n) }
+0:
+move p
+read p.n
+
+= copy then &mut: ok
+| fn g(n:i32,p:&mut i32){} fn f(mut x:i32){ g(x,&mut x) }
+0:
+read x
+t1 = lend mut x
+use t1
+
+= &mut then copy: E0503
+| fn g(p:&mut i32,n:i32){} fn f(mut x:i32){ g(&mut x,x) }
+0:
+t1 = lend mut x
+read x
+use t1
+
+= reborrow arg two-phase: ok
+| fn g(v:&mut Vec<usize>,n:usize){} fn f(r:&mut Vec<usize>){ g(r,r.len()) }
+0:
+t1 = lend two r.*
+t2 = lend r.*
+use t2
+use t1
+
+= explicit &mut arg: E0502
+| fn g(v:&mut Vec<usize>,n:usize){} fn f(mut v:Vec<usize>){ g(&mut v,v.len()) }
+0:
+t1 = lend mut v
+t2 = lend v
+use t2
+use t1
+drop v
+
+= deref-of-box recv: ok
+| fn f(mut b:Box<Vec<usize>>){ b.push(b.len()) }
+0:
+t1 = lend two b.*
+t2 = lend b.*
+use t2
+use t1
+drop b
+
+= unit struct moved twice: E0382
+| struct S; fn f(){ let a=S; let b=a; let c=a; }
+0:
+write a
+move a
+write b
+move a
+write c
+
+= false edge: E0503
+| fn f(y:&mut (bool,bool)){ let r=&mut y.1; match y { (false,true)=>{} (true,_)=>*r=false, (false,_)=>{} } }
+0:
+t1 = lend mut y.*.1
+write r from t1
+read y.*.0
+-> 1 2
+1:
+read y.*.1
+-> 2 5
+2:
+read y.*.0
+-> 3 4
+3:
+write r.*
+-> 5
+4:
+read y.*.0
+-> 5
+5:
+
+= by-move binding after guard: E0505
+| fn f(x:Option<Option<String>>){ match x { Some(y) if let Some(ref z)=y => { eat(z); drop(y); eat(z) } _=>{} } }
+0:
+read x.?
+-> 1 3
+1:
+read x.Some.0.?
+-> 2 3
+2:
+t1 = lend x.Some.0.Some.0
+write z from t1
+move x.Some.0
+write y
+read z
+move y
+read z
+-> 3
+3:
+drop x
+
+= const condition: E0506
+| fn f(){ let mut x=1; let r=&mut x; if false { x=2; } eat(r); }
+0:
+write x
+t1 = lend mut x
+write r from t1
+-> 1 2
+1:
+write x
+-> 2
+2:
+move r
+
+= while true: E0381
+| fn f()->i32{ let x; while true { x=1; break; } x }
+0:
+-> 1 2
+1:
+write x
+-> 2
+2:
+read x
+
+= loop: ok
+| fn f()->i32{ let x; loop { x=1; break; } x }
+0:
+write x
+read x
+
+= dead code after return: ok
+| fn f(){ let mut x=1; let r=&mut x; return; x=2; eat(r); }
+0:
+write x
+t1 = lend mut x
+write r from t1
+
+= arms made shared: ok
+| fn f<'a>(c:bool,a:&'a mut i32,b:&'a i32){ let r:&i32=match c { true=>a, false=>b }; eat(r); eat(a); }
+0:
+read c
+-> 1 2
+1:
+t1 = lend a.*
+write j1 from t1
+-> 3
+2:
+read c
+read b
+write j1 from b
+-> 3
+3:
+move j1
+write r from j1
+read r
+move a
+
+= unique capture: E0501
+| fn f(x:&mut i32){ let c=||*x=1; let r=&x; eat(c); eat(r); }
+0:
+t1 = lend mut x.*
+write c from t1
+t2 = lend x
+write r from t2
+move c
+read r
+
+= unique capture ok: ok
+| fn f(x:&mut i32){ let mut c=||*x=1; c(); eat(x); }
+0:
+t1 = lend mut x.*
+write c from t1
+t2 = lend mut c
+use t2
+move x
+
+= capture part: ok
+| struct P{n:usize,s:String} fn f(mut p:P){ let c=||p.n+1; p.s.push('a'); c(); }
+0:
+t1 = lend p.n
+write c from t1
+t2 = lend two p.s
+use t2
+t3 = lend c
+use t3
+drop p
+
+= capture only _: ok
+| fn f(x:String){ let r=&x; let c=||{ let _=r; }; drop(x); c(); }
+0:
+t1 = lend x
+write r from t1
+write c
+move x
+t2 = lend c
+use t2
