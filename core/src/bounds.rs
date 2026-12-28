@@ -234,7 +234,7 @@ impl<'g> Fx<'g> {
                 }
                 self.p += 2;
             }
-            if vari && self.t() == k::DOT2 && self.peek(1) == k::DOT {
+            if vari && self.t() == k::DOT2 && self.peek(1) == half::DOT {
                 let q = self.p;
                 self.p += 2;
                 self.eat(k::COMMA);

@@ -94,7 +94,7 @@ pub fn converted(g: &G, from: u32, wanted: &str, found: &str) -> Option<Remark> 
     if found.kind == b'f' {
         return None;
     }
-    if !found.fits(&wanted) && wanted.kind == b'u' && g.tok(from) == k::MINUS {
+    if !found.fits(&wanted) && wanted.kind == b'u' && g.tok(from).kind() == k::MINUS {
         let text = format!("`{}` cannot fit into type `{}`", source(g, from, to), wanted.name);
         return Some(Remark { level: "note", text, ..Remark::default() });
     }
@@ -171,7 +171,7 @@ pub fn shorthand(g: &G, from: u32, to: u32) -> Option<Edit> {
 
 /// Is a method called on the expression only if it stands in brackets?
 pub fn needs_parens(g: &G, from: u32, to: u32) -> bool {
-    let is_prefixed = matches!(g.tok(from), k::MINUS | k::STAR | k::BANG | k::AND | k::ANDAND | k::OR | k::OROR);
+    let is_prefixed = matches!(g.tok(from).kind(), k::MINUS | k::STAR | k::BANG | k::AND | k::ANDAND | k::OR | k::OROR);
     let is_word =
         g.tok(from).kind() == k::KW && ![s::SELF, s::SUPER, s::CRATE, s::SELFTY].contains(&g.tok(from).payload());
     is_prefixed || !is_word && g.skip_operand(from) < to

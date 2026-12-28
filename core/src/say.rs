@@ -110,7 +110,7 @@ impl Fx<'_> {
         if t == k::HASH {
             self.gate("where_clause_attrs", "an attribute in a `where` clause");
         }
-        if self.t() == k::DOT2 && self.peek(1) == k::DOT {
+        if self.t() == k::DOT2 && self.peek(1) == half::DOT {
             self.err("C-variadic type `...` may not be nested inside another type");
         }
         self.err("expected type")
