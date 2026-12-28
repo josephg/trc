@@ -187,8 +187,21 @@ impl<T: Target> Pass<'_, T> {
             ClosureId(0) => 0,
             id => self.code.locals.iter().position(|local| local.owner == id).unwrap_or(0),
         };
-        for n in first..first + self.fun.params as usize {
+        let params = first..first + self.fun.params as usize;
+        for n in params.clone() {
             self.param(n)?;
+        }
+        // All of them are there from the start, so none goes to memory before the last one has its registers.
+        for n in params {
+            let Home { spot, row, in_memory } = self.s.homes[n];
+            if in_memory
+                && let (Some(spot @ Spot::Registers(_)), Some(row)) = (spot, row)
+            {
+                let value = self.read(Place { spot, row });
+                self.s.homes[n].spot = None;
+                let place = self.begin_local(n)?;
+                self.write(place, value)?;
+            }
         }
         Ok(())
     }
@@ -226,13 +239,6 @@ impl<T: Target> Pass<'_, T> {
         };
         let home = &mut self.s.homes[n];
         (home.row, home.spot) = (Some(id), Some(spot));
-        if home.in_memory
-            && let Spot::Registers(local) = spot
-        {
-            home.spot = None;
-            let place = self.begin_local(n)?;
-            self.write(place, Value { way: self.in_registers(row.class, local), row: Some(id) })?;
-        }
         Ok(())
     }
 

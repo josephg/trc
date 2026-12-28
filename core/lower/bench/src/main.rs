@@ -47,7 +47,8 @@ fn wanted<'a>(world: &'a World, read: &'a Read) -> Wanted<'a> {
 }
 /// How many were not refused.
 fn lower_all(world: &World, all: &[Read], lowerer: &mut Lowerer, layouts: &mut Layouts) -> usize {
-    all.iter().filter(|read| lowerer.lower(layouts, wanted(world, read)).is_ok()).count()
+    let mut lower = |read| lowerer.lower(layouts, wanted(world, read)).is_ok();
+    all.iter().filter(|read| catch_unwind(AssertUnwindSafe(|| lower(read))).unwrap_or(false)).count()
 }
 
 fn run(args: &[String]) {
