@@ -280,7 +280,7 @@ impl G {
             intr::NAME => self.name_obj(t).1 as i64,
             intr::CONSTS => 0,
             intr::VARIANTS => self.adt(t).map_or(0, |a| if a.is_enum() { a.nvariants as i64 } else { 0 }),
-            intr::OFLOW => 0,
+            intr::OFLOW => self.checks_overflow() as i64,
             intr::UB => (self.ub != crate::pre::quiet()) as i64,
             intr::LANES => self.lanes(t),
             intr::THIN => self.thin_end(t).is_some() as i64,

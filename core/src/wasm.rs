@@ -227,8 +227,8 @@ pub struct Wasm {
     stats: Stats,
     depth: u32,
     icache: Vec<(CallableBits, u32, CodeRef)>,
-    /// See `pre::quiet`.
-    quiet: bool,
+    /// See `pre::other`.
+    other: crate::pre::Other,
     pub fns: Written<FnStart>,
     pub isigs: Written<Sig>,
     tmp: Vec<Tmp>,
@@ -313,7 +313,7 @@ impl Gen for Wasm {
             stats: Stats::default(),
             depth: 0,
             icache: vec![(FCLONE.into(), 0, CodeRef::NONE); 1024],
-            quiet: false,
+            other: Default::default(),
             fns: Default::default(),
             isigs: Default::default(),
             tmp: vec![],
@@ -416,9 +416,9 @@ impl Gen for Wasm {
     fn depth(&mut self, d: u32) {
         self.depth = d;
         // Then a fn may mean another instance: see `pre::LAX`.
-        let q = crate::pre::quiet();
-        if q != self.quiet {
-            self.quiet = q;
+        let other = crate::pre::other();
+        if other != self.other {
+            self.other = other;
             self.icache.fill((FCLONE.into(), 0, CodeRef::NONE));
         }
     }

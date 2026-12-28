@@ -260,7 +260,7 @@ pub struct Code {
     calls: VArr<u32>,
     batches: VArr<crate::link::Batch>,
     pub taken: shared::One<shared::Taken>,
-    pub done: shared::One<[crate::inline::Done; 4]>,
+    pub done: shared::One<[crate::inline::Done; crate::inline::SORTS]>,
 }
 static CODE: Mutex<Vec<&'static Code>> = Mutex::new(vec![]);
 impl Code {
@@ -1474,15 +1474,6 @@ fn library_of_closures(g: &G, args: Ty) -> Option<&G> {
         found.is_some()
     });
     found
-}
-/// The mark for checks for overflow of a generic body with these arguments, see `library_of_closures`.
-pub fn checks_of_args(g: &G, args: Ty) -> u8 {
-    let wraps = |g: &G| g.opt.has(crate::opt::WRAP);
-    if mixed_checks() && wraps(g) && library_of_closures(g, args).is_some_and(|owner| !wraps(owner)) {
-        crate::pre::CHECKED
-    } else {
-        0
-    }
 }
 /// Do some crates of the project have checks for overflow, and others not? Then each fn says whether it has them.
 static MIXED_CHECKS: AtomicBool = AtomicBool::new(false);

@@ -9,7 +9,7 @@ use crate::{
     shared::One,
     util::*,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicU32, Ordering::*},
     Mutex,
@@ -120,12 +120,12 @@ impl Old {
 #[derive(Default)]
 pub struct Old {
     pub mask: AtomicU32,
-    /// The crates, by their roots, that are without the checks of `ub_checks()` if the program has them, or have them
-    /// if it does not: none in nearly all programs.
-    pub odd: Vec<u32>,
-    /// With such crates, of an instance of the library's code the one for their code: from the first to the second, and
-    /// the second ones.
-    second: One<Mutex<(HashMap<u32, u32>, HashSet<u32>)>>,
+    /// The crates, by their roots, whose checks are not those of the program, and what differs: none in nearly all
+    /// programs.
+    pub odd: Vec<(u32, Other)>,
+    /// With such crates, of an instance the one for their code: from the first to the second, and what the second ones
+    /// are for.
+    second: One<Mutex<(HashMap<(u32, Other), u32>, HashMap<u32, Other>)>>,
     /// Of all of them.
     keys: &'static [[u32; 5]],
     /// The images with code, from the lowest on: core, and of the real library alloc and std.
@@ -180,14 +180,40 @@ thread_local! {
 /// The body of an image that is being read, + 1, or 0, and how many objects, closures and constants it has made. Each
 /// by itself: without messages for panics there are fewer objects.
  static READ: std::cell::Cell<(u32, [u32; 3])> = const { std::cell::Cell::new((0, [0; 3])) }; }
-thread_local! { static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-/// Is the code that is being made without the checks of `ub_checks()` because it is the library's own, or that of a
-/// crate without them? In a program without them: is it that of a crate with them?
+/// In which checks code differs from what the program is made with.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct Other {
+    /// Those of `ub_checks()`: it has none because it is the library's own code, or that of a crate without them. In a
+    /// program without them: it has them, as that of a crate with them.
+    pub ub: bool,
+    /// Those for overflow, where the crate that makes the code decides: see `Kept::instance`.
+    pub overflow: bool,
+}
+impl Other {
+    const NOTHING: Other = Other { ub: false, overflow: false };
+}
+thread_local! { static OTHER: std::cell::Cell<Other> = const { std::cell::Cell::new(Other::NOTHING) }; }
+/// The same of the code that is being made.
+pub fn other() -> Other {
+    OTHER.get()
+}
+/// `Other::ub` of it.
 pub fn quiet() -> bool {
-    QUIET.get()
+    other().ub
 }
 pub fn loud() {
-    QUIET.set(false);
+    OTHER.set(Other::NOTHING);
+}
+/// Does `f` as if the code that is being made was `now`.
+fn as_other<R>(now: Other, f: impl FnOnce() -> R) -> R {
+    struct Back(Other);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            OTHER.set(self.0);
+        }
+    }
+    let _back = Back(OTHER.replace(now));
+    f()
 }
 impl Old {
     /// In a project what one program made in place of code of the image is there for all.
@@ -199,18 +225,28 @@ impl G {
     /// Does `f` for data, which there is once: what a program makes has the fns with checks, whoever is the first to
     /// need it.
     pub fn for_data<R>(&self, f: impl FnOnce() -> R) -> R {
+        if self.old.making || other() == Other::NOTHING {
+            return f();
+        }
+        as_other(Other::NOTHING, f)
+    }
+    /// The same for a vtable, of which there is another one for code with other checks for overflow.
+    pub fn for_vtable<R>(&self, f: impl FnOnce() -> R) -> R {
         if self.old.making || !quiet() {
             return f();
         }
-        struct Back;
-        impl Drop for Back {
-            fn drop(&mut self) {
-                QUIET.set(true);
-            }
-        }
-        QUIET.set(false);
-        let _b = Back;
-        f()
+        as_other(Other { ub: false, ..other() }, f)
+    }
+    /// Has some crate other checks for overflow than the program, or than another one of the project? Then the same
+    /// body is used with them and without.
+    #[inline]
+    pub fn mixes_overflow(&self) -> bool {
+        crate::project::mixed_checks() || self.old.odd.iter().any(|(_, other)| other.overflow)
+    }
+    /// Has the code that is being made checks for overflow, if its body leaves that to who makes the code?
+    #[inline]
+    pub fn checks_overflow(&self) -> bool {
+        self.opt.has(crate::opt::WRAP) == other().overflow
     }
 }
 pub const FNIR: usize = 0;
@@ -418,65 +454,87 @@ impl G {
     /// Instance `i` is to be made: is it the library's own code? That calls what is without checks of `ub_checks()`,
     /// and has none.
     pub fn whose(&self, i: u32) {
-        QUIET.set(if self.old.making {
-            self.ub && self.old.phase.load(Relaxed) != 1
+        if self.old.making {
+            return OTHER.set(Other { ub: self.ub && self.old.phase.load(Relaxed) != 1, overflow: false });
+        }
+        let mut other = if self.old.odd.is_empty() {
+            Other::NOTHING
         } else {
-            let odd = !self.old.odd.is_empty() && self.odd_inst(i);
-            if !self.ub {
-                return QUIET.set(odd);
-            }
+            self.other_inst(i)
+        };
+        if self.ub {
             let o = if self.old.some.load(Acquire) {
                 self.old.again.lock().unwrap().1.get(&i).copied().unwrap_or(i)
             } else {
                 i
             };
-            o < self.base.insts && self.inst(o as usize).depth & STRICT == 0 || odd
-        });
+            other.ub |= o < self.base.insts && self.inst(o as usize).depth & STRICT == 0;
+        }
+        OTHER.set(other);
     }
     /// The fn that instance `f` is of, or that its closure is in.
     fn fn_behind(&self, f: CallableBits) -> Option<&Func> {
         self.fn_of(f.into()).filter(|f| *f >= NBF).map(|f| &self.fns[f])
     }
-    /// Is `f` of a crate that differs from the program in the checks of `ub_checks()`? As in rustc, only the plain fns
-    /// of a crate have them if the program has none. Nothing for the library.
-    #[cold]
-    #[inline(never)]
-    pub fn is_odd(&self, f: CallableBits) -> Option<bool> {
-        let x = self.fn_behind(f)?;
-        if self.in_lib(x.module) {
-            return None;
+    /// Is the code of `f` made by the crate that needs it, as that of generic and `#[inline]` fns?
+    fn is_for_users(&self, f: CallableBits) -> bool {
+        match self.fn_behind(f) {
+            Some(x) => x.np != 0 || x.inl & crate::inline::HINT_ != 0,
+            None => f < FRT.into(),
         }
-        Some(
-            self.old.odd.contains(&self.crate_of(x.module))
-                && (self.ub || x.np == 0 && x.inl & crate::inline::HINT_ == 0),
-        )
+    }
+    /// How the checks in `f` differ from those of the program, if code of the kind `user` needs it. As in rustc, the
+    /// crate that makes the code decides: that of a plain fn is its own, any other is for its user. The checks of
+    /// `ub_checks()` are the same but that a generic fn of a crate without them has none in a program with them.
+    /// Nothing for plain fns of the library.
+    #[cold]
+    #[inline(never)]
+    pub fn checks_of(&self, f: CallableBits, user: Other) -> Other {
+        let for_users = self.is_for_users(f);
+        let of_user = |x: bool| for_users && x;
+        let Some(x) = self.fn_behind(f) else {
+            return Other { ub: false, overflow: of_user(user.overflow) };
+        };
+        if self.in_lib(x.module) {
+            return Other { ub: of_user(user.ub), overflow: of_user(user.overflow) };
+        }
+        let root = self.crate_of(x.module);
+        let own = self.old.odd.iter().find(|x| x.0 == root).map_or(Other::NOTHING, |x| x.1);
+        Other {
+            ub: own.ub && (self.ub || !for_users),
+            overflow: if for_users { user.overflow } else { own.overflow },
+        }
     }
     #[cold]
     #[inline(never)]
-    fn odd_inst(&self, i: u32) -> bool {
-        self.is_odd(self.inst(i as usize).f) == Some(true) || self.old.second.lock().unwrap().1.contains(&i)
+    fn other_inst(&self, i: u32) -> Other {
+        if let Some(other) = self.old.second.lock().unwrap().1.get(&i) {
+            return *other;
+        }
+        self.checks_of(self.inst(i as usize).f, Other::NOTHING)
     }
-    /// In place of `i`, the one that code of such a crate calls. What the image has is without the checks, or there
-    /// twice.
+    /// In place of `i`, the one that such code calls. Of what the image has there are two already, with the checks of
+    /// `ub_checks()` and without, if the program has them.
     #[cold]
     #[inline(never)]
     pub fn odd_one(&self, i: u32, depth: u32) -> u32 {
         let x = self.inst(i as usize);
-        if self.ub && i < self.base.insts
-            || !self
-                .fn_behind(x.f)
-                .is_some_and(|f| self.in_lib(f.module) && (f.np != 0 || f.inl & crate::inline::HINT_ != 0))
-        {
+        let mut other = self.checks_of(x.f, other());
+        if self.ub && i < self.base.insts && !other.overflow {
+            other.ub = false;
+        }
+        // What it is whoever needs it.
+        if other == self.checks_of(x.f, Other::NOTHING) {
             return i;
         }
         let mut l = self.old.second.lock().unwrap();
-        if let Some(j) = l.0.get(&i) {
+        if let Some(j) = l.0.get(&(i, other)) {
             return *j;
         }
         // Another worker that takes it at once waits for the lock in `whose`.
         let j = self.push_inst(x.f, x.args, depth);
-        l.0.insert(i, j);
-        l.1.insert(j);
+        l.0.insert((i, other), j);
+        l.1.insert(j, other);
         j
     }
     /// If there are two of `i`, the one for the code that is being made.
@@ -625,8 +683,10 @@ impl G {
             .map_or(target, |i| CodeRef::of_instance(*i))
     }
     /// What the image found out of an instance: `BIG`, `OWN`. With the checks of `ub_checks()` another one may be
-    /// short: it has less taken in. So may one without messages.
+    /// short: it has less taken in. So may one without messages, or a second one for a crate with other checks, whose
+    /// code is made here.
     pub fn noted(&self, f: CallableBits, args: Ty) -> u32 {
+        let is_second = other().overflow || quiet() && !self.ub;
         self.peek(f, args).filter(|i| *i < self.base.insts).map_or(0, |i| {
             let d = self.inst(i as usize).depth;
             if d & (LAX | STRICT) != 0 {
@@ -634,7 +694,7 @@ impl G {
             } else {
                 d
             }
-        }) & if self.loud { BIG | OWN } else { OWN }
+        }) & if self.loud && !is_second { BIG | OWN } else { OWN }
     }
     /// Instance `i` of the image being made has something for `mask`.
     pub fn note_inst(&self, i: u32, flags: u32) {
@@ -652,7 +712,10 @@ impl G {
         }
         let k = crate::ir::Ir::unpack(&p.ir[at as usize..], self.lines.then(|| list(p.raw.lines[0])));
         // The value of a constant is always checked.
-        if kind != CONSTIR && k.lib & DEPENDS != 0 && (mask & CHECKS != 0 || crate::project::other_checks()) {
+        if kind != CONSTIR
+            && k.lib & DEPENDS != 0
+            && (mask & CHECKS != 0 || crate::project::other_checks() || self.mixes_overflow())
+        {
             return None;
         }
         // Two threads may do the same: either will do.
@@ -677,7 +740,7 @@ impl G {
         }
         let n = crate::ir::Ir::flat_of(&p.ir[at..]);
         let k = crate::ir::Ir::unpack(&p.ir[at - n..], self.lines.then(|| list(p.raw.lines[0])));
-        if k.lib & DEPENDS != 0 && (mask & CHECKS != 0 || crate::project::other_checks()) {
+        if k.lib & DEPENDS != 0 && (mask & CHECKS != 0 || crate::project::other_checks() || self.mixes_overflow()) {
             return None;
         }
         Some((n != 0).then(|| self.stays(k)))
@@ -704,7 +767,7 @@ impl G {
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(k, o)| ([VTABLE, k.0.bits(), k.1.map_or(NONE, crate::keys::Asks::bits), k.2.bits()], *o)),
+                .map(|(k, o)| ([VTABLE, k.of.bits(), k.asks.map_or(NONE, crate::keys::Asks::bits), k.args.bits()], *o)),
         );
         l.extend(
             self.paths
