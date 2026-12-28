@@ -1211,8 +1211,10 @@ pub fn extent(g: &G, q: u32, end: u32) -> u32 {
             k::LP | k::LB | k::NTO => a = close(g, a),
             k::LT => d += 1,
             k::SHL => d += 2,
-            k::GT => d -= 1,
-            k::SHR => d -= 2,
+            // `>=` and `>>=`: such a list may stand right before a `=`.
+            k::GT | k::GE => d -= 1,
+            k::SHR | k::SHREQ => d -= 2,
+            k::EOF => return a,
             _ => {}
         }
         a += 1;
