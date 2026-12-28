@@ -27,16 +27,9 @@ pub struct Order {
     pub moved: bool,
     /// By instruction, its place in `run`, if they are not the same.
     place: Vec<u32>,
-    seen: Vec<Seen>,
+    /// Jumps that lead forward: from where to where.
     forward: Vec<(u32, u32)>,
-}
-#[derive(Clone, Copy, PartialEq)]
-enum Seen {
-    Not,
-    /// Something before it leads here.
-    Awaited,
-    /// It was passed, but nothing that stands before it leads here.
-    Skipped,
+    is_fine: bool,
 }
 
 pub fn targets(code: &Code, fun: &FnCode, x: Inst, mut each: impl FnMut(u32)) {
@@ -57,26 +50,52 @@ pub fn ends(op: Op) -> bool {
 }
 
 impl Order {
-    pub fn arrange(&mut self, code: &Code, fun: &FnCode) -> Result<(), Refused> {
+    /// The instructions as the reader wants them to run. Then `jump` for each that jumps, and `finish`.
+    pub fn begin(&mut self, fun: &FnCode) {
         let count = fun.insts.len() as u32;
         self.run.clear();
         self.go.clear();
         self.loops.clear();
         self.place.clear();
-        self.moved = false;
+        self.forward.clear();
+        (self.moved, self.is_fine) = (false, true);
         if fun.order.is_empty() {
             self.run.extend(0..count);
-        } else {
-            for (from, to) in &fun.order {
-                self.run.extend(*from..*to);
-            }
-            self.place.resize(count as usize, u32::MAX);
-            for (place, inst) in self.run.iter().enumerate() {
-                self.place[*inst as usize] = place as u32;
-            }
+            return;
         }
-        // Without labels there are no jumps.
-        if fun.labels.is_empty() || self.is_in_order(code, fun) {
+        for (from, to) in &fun.order {
+            self.run.extend(*from..*to);
+        }
+        self.place.resize(count as usize, u32::MAX);
+        for (place, inst) in self.run.iter().enumerate() {
+            self.place[*inst as usize] = place as u32;
+        }
+    }
+    /// The instruction at a place, one that may jump.
+    pub fn jump(&mut self, code: &Code, fun: &FnCode, from: u32, x: Inst) {
+        targets(code, fun, x, |inst| {
+            let to = self.place_of(inst);
+            if to > from {
+                self.forward.push((from, to));
+            } else if let Some(span) = self.loops.iter_mut().find(|span| span.from == to) {
+                span.to = from + 1;
+            } else {
+                self.loops.push(Span { head: inst, from: to, to: from + 1 });
+                // Nobody falls in there, so one has to jump there from above.
+                let before = to.checked_sub(1).map(|place| fun.insts[self.run[place as usize] as usize].op);
+                if before.is_some_and(ends) && !self.forward.iter().any(|jump| jump.1 == to) {
+                    self.is_fine = false;
+                }
+            }
+        });
+    }
+    /// All jumps were told: finds the loops, and moves what does not stand as it should.
+    pub fn finish(&mut self, code: &Code, fun: &FnCode) -> Result<(), Refused> {
+        if self.loops.is_empty() {
+            return Ok(());
+        }
+        self.loops.sort_unstable_by_key(|span| (span.from, std::cmp::Reverse(span.to)));
+        if self.is_fine && self.is_nested() {
             return Ok(());
         }
         self.loops.clear();
@@ -86,43 +105,13 @@ impl Order {
     fn place_of(&self, inst: u32) -> u32 {
         if self.place.is_empty() { inst } else { self.place[inst as usize] }
     }
-
-    /// Finds the loops, if all stands as it should.
-    fn is_in_order(&mut self, code: &Code, fun: &FnCode) -> bool {
-        self.seen.clear();
-        self.seen.resize(self.run.len() + 1, Seen::Not);
-        self.forward.clear();
-        let (mut live, mut fine) = (true, true);
-        for place in 0..self.run.len() {
-            live |= self.seen[place] == Seen::Awaited;
-            if !live {
-                self.seen[place] = Seen::Skipped;
-                continue;
-            }
-            let x = fun.insts[self.run[place] as usize];
-            targets(code, fun, x, |inst| {
-                let (from, to) = (place as u32, self.place_of(inst));
-                if to > from {
-                    self.seen[to as usize] = Seen::Awaited;
-                    self.forward.push((from, to));
-                } else if self.seen[to as usize] == Seen::Skipped {
-                    fine = false;
-                } else if let Some(span) = self.loops.iter_mut().find(|span| span.from == to) {
-                    span.to = from + 1;
-                } else {
-                    self.loops.push(Span { head: inst, from: to, to: from + 1 });
-                }
-            });
-            live = !ends(x.op);
-        }
-        if self.loops.is_empty() {
-            return fine;
-        }
-        self.loops.sort_unstable_by_key(|span| (span.from, std::cmp::Reverse(span.to)));
-        let nested = |a: &Span, b: &Span| b.from >= a.to || b.to <= a.to;
+    /// Do loops lie within one another or apart, and does nothing jump into one?
+    fn is_nested(&self) -> bool {
+        let is_apart = |a: &Span, b: &Span| b.from >= a.to || b.to <= a.to;
+        let enters = |l: &Span, from: u32, to: u32| from < l.from && to > l.from && to < l.to;
         let loops = &self.loops;
-        fine && loops.iter().enumerate().all(|(i, a)| loops[i + 1..].iter().all(|b| nested(a, b)))
-            && self.forward.iter().all(|&(from, to)| loops.iter().all(|l| from >= l.from || to <= l.from || to >= l.to))
+        loops.iter().enumerate().all(|(i, a)| loops[i + 1..].iter().all(|b| is_apart(a, b)))
+            && self.forward.iter().all(|(from, to)| !loops.iter().any(|l| enters(l, *from, *to)))
     }
 
     /// Loops stay in one piece, with what is not in them behind; else what stood first comes first.
@@ -301,10 +290,18 @@ mod tests {
             ..FnCode::default()
         }
     }
+    fn arrange(order: &mut Order, fun: &FnCode) -> Result<(), Refused> {
+        let code = Code::default();
+        order.begin(fun);
+        for place in 0..order.run.len() {
+            order.jump(&code, fun, place as u32, fun.insts[order.run[place] as usize]);
+        }
+        order.finish(&code, fun)
+    }
     fn arranged(fun: &FnCode) -> Order {
         assert_eq!(Operand::of_bits(TRUE).bits(), TRUE);
         let mut order = Order::default();
-        order.arrange(&Code::default(), fun).expect("it can be put in order");
+        arrange(&mut order, fun).expect("it can be put in order");
         order
     }
 
@@ -339,6 +336,6 @@ mod tests {
             ],
             &[1, 2, 5],
         );
-        assert_eq!(Order::default().arrange(&Code::default(), &fun), no(Refused::Loop));
+        assert_eq!(arrange(&mut Order::default(), &fun), no(Refused::Loop));
     }
 }

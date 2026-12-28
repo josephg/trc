@@ -24,7 +24,7 @@ enum Root {
 #[derive(Default)]
 pub(crate) struct Owned {
     /// Without a flag or a value that is partly gone there is nothing to keep track of.
-    active: bool,
+    pub active: bool,
     roots: Vec<(Root, u32)>,
     /// By path: its type, its parts, and its flag or `NONE`.
     rows: Vec<RowId>,
@@ -130,17 +130,12 @@ impl<T: Target> Pass<'_, T> {
     /// Before anything is written: which values need a flag.
     pub fn find_flags(&mut self) -> Res<()> {
         let owned = &mut self.s.owned;
-        owned.active = false;
         owned.nodes.clear();
         owned.nodes.resize(self.fun.drops.len(), None);
-        let in_parts = |state: DropState| matches!(state, DropState::Flag | DropState::Parts);
-        let drops = self.fun.insts.iter().filter(|x| x.op == Op::Drop);
-        if !self.fun.drops.iter().any(|node| in_parts(node.state))
-            && !drops.clone().any(|x| DropState::of_byte(x.flags).is_some_and(in_parts))
-        {
+        if !owned.active {
             return Ok(());
         }
-        owned.active = true;
+        let drops = self.fun.insts.iter().filter(|x| x.op == Op::Drop);
         owned.roots.clear();
         owned.rows.clear();
         owned.parts.clear();
@@ -369,9 +364,14 @@ impl<T: Target> Pass<'_, T> {
         if !self.w.unwinds || self.fun.unwind.is_empty() || self.pinned || self.is_leaving() {
             return Ok(());
         }
-        let inst = self.inst;
-        let behind = self.fun.unwind.partition_point(|(from, _)| *from <= inst);
-        let chain = behind.checked_sub(1).and_then(|n| self.fun.unwind[n].1);
+        let (inst, unwind) = (self.inst, &self.fun.unwind);
+        if self.s.order.moved || !self.fun.order.is_empty() {
+            self.next_unwind = unwind.partition_point(|(from, _)| *from <= inst);
+        }
+        while unwind.get(self.next_unwind).is_some_and(|(from, _)| *from <= inst) {
+            self.next_unwind += 1;
+        }
+        let chain = self.next_unwind.checked_sub(1).and_then(|n| unwind[n].1);
         self.due_from(chain)
     }
     /// A chain says itself what is due in each of its drops.

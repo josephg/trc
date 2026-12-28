@@ -4,16 +4,23 @@ use crate::ir::Ref;
 use crate::lower::{Pass, Res};
 use crate::places::{Home, Way};
 use crate::target::Target;
-use derust_body::code::{By, Inst, Op, Operand, Proj, View};
+use derust_body::code::{By, Code, DropState, Inst, Op, Operand, Proj, View};
 
 const NO_LABEL: u32 = 0;
 
+/// Does only a flag tell whether it is there, or is it partly gone?
+fn is_in_parts(state: DropState) -> bool {
+    matches!(state, DropState::Flag | DropState::Parts)
+}
+
 impl<T: Target> Pass<'_, T> {
-    /// Before anything is written: which locals have to be in memory, whatever their type.
-    pub fn find_homes(&mut self) {
+    /// Before anything is written, one look at each instruction: which locals have to be in memory, whatever their
+    /// type, where jumps lead, and whether something has to be kept track of that may be gone.
+    pub fn survey(&mut self) -> Res<()> {
         self.s.homes.clear();
         self.s.homes.resize(self.code.locals.len(), Home::default());
-        let (code, homes) = (self.code, &mut self.s.homes);
+        self.s.order.begin(self.fun);
+        let (code, fun, homes, order) = (self.code, self.fun, &mut self.s.homes, &mut self.s.order);
         let mut lend = |place: u32| {
             let place = code.places[place as usize];
             let way = &code.projs[place.from as usize..][..place.len as usize];
@@ -21,38 +28,41 @@ impl<T: Target> Pass<'_, T> {
                 homes[place.local.index()].in_memory = true;
             }
         };
-        for x in &self.fun.insts {
+        let mut in_parts = fun.drops.iter().any(|node| is_in_parts(node.state));
+        for place in 0..order.run.len() {
+            let x = fun.insts[order.run[place] as usize];
             match x.op {
-                Op::Borrow | Op::Drop => lend(x.a),
+                Op::Borrow => lend(x.a),
+                Op::Drop => {
+                    lend(x.a);
+                    in_parts |= DropState::of_byte(x.flags).is_some_and(is_in_parts);
+                }
                 Op::Closure => {
                     let captures = &code.fns[x.a as usize].captures;
                     captures.iter().filter(|c| c.by != By::Move).for_each(|c| lend(c.place.0));
                 }
+                Op::Jump | Op::Exit | Op::Unless | Op::Switch => order.jump(code, fun, place as u32, x),
                 _ => {}
             }
         }
-        self.fun.drops.iter().for_each(|node| lend(node.place.0));
+        fun.drops.iter().for_each(|node| lend(node.place.0));
+        self.s.owned.active = in_parts;
+        self.s.order.finish(code, fun)
     }
 
-    /// Gives labels to the instructions that something jumps to, and finds where locals begin.
+    /// Gives labels to the instructions that something jumps to, and finds where something happens between two.
     pub fn place_labels(&mut self) -> Res<()> {
-        let count = self.fun.insts.len();
         self.s.open.clear();
         self.s.begins.clear();
+        self.s.label_at.clear();
+        self.stop = u32::MAX;
         if self.fun.labels.is_empty() && self.s.order.go.is_empty() {
-            self.s.label_at.clear();
             return Ok(());
         }
-        self.s.label_at.clear();
-        self.s.label_at.resize(count + 1, NO_LABEL);
-        for label in &self.fun.labels {
-            let at = &mut self.s.label_at[label.at as usize];
-            if *at == NO_LABEL {
-                *at = self.w.new_label();
-            }
-        }
-        for (_, to) in &self.s.order.go {
-            let at = &mut self.s.label_at[*to as usize];
+        self.s.label_at.resize(self.fun.insts.len() + 1, NO_LABEL);
+        let others = self.s.order.go.iter().map(|go| go.1);
+        for inst in self.fun.labels.iter().map(|label| label.at).chain(others) {
+            let at = &mut self.s.label_at[inst as usize];
             if *at == NO_LABEL {
                 *at = self.w.new_label();
             }
@@ -60,6 +70,7 @@ impl<T: Target> Pass<'_, T> {
         if !self.s.order.loops.is_empty() {
             self.find_begins();
         }
+        self.stop = 0;
         Ok(())
     }
     /// A local that is named in a loop and behind it begins before the loop.
@@ -85,23 +96,25 @@ impl<T: Target> Pass<'_, T> {
         self.s.begins.reverse();
     }
     /// Tells the local of each place that an instruction names.
-    fn each_local(&self, x: Inst, each: &mut dyn FnMut(usize)) {
-        fn place(pass: &derust_body::code::Code, id: u32, each: &mut dyn FnMut(usize)) {
-            let named = pass.places[id as usize];
+    fn each_local(&self, x: Inst, each: &mut impl FnMut(usize)) {
+        fn place(code: &Code, id: u32, each: &mut impl FnMut(usize)) {
+            let named = code.places[id as usize];
             each(named.local.index());
-            for step in &pass.projs[named.from as usize..][..named.len as usize] {
-                if let Proj::Index(index) = step {
-                    operand(pass, *index, each);
+            for step in &code.projs[named.from as usize..][..named.len as usize] {
+                if let Proj::Index(index) = step
+                    && let View::Copy(id) | View::Move(id) = index.view()
+                {
+                    // An index is a variable itself.
+                    each(code.places[id.index()].local.index());
                 }
             }
         }
-        fn operand(pass: &derust_body::code::Code, operand: Operand, each: &mut dyn FnMut(usize)) {
-            if let View::Copy(id) | View::Move(id) = operand.view() {
-                place(pass, id.0, each);
-            }
-        }
         let code = self.code;
-        self.each_operand(x, &mut |x| operand(code, x, each));
+        self.each_operand(x, &mut |operand| {
+            if let View::Copy(id) | View::Move(id) = operand.view() {
+                place(code, id.0, each);
+            }
+        });
         match x.op {
             Op::Borrow | Op::Variant | Op::Len | Op::Bounds | Op::Store | Op::Drop => place(code, x.a, each),
             Op::Join => place(code, code.joins[x.a as usize].place.0, each),
@@ -119,7 +132,7 @@ impl<T: Target> Pass<'_, T> {
             _ => {}
         }
     }
-    pub fn each_operand(&self, x: Inst, each: &mut dyn FnMut(Operand)) {
+    pub fn each_operand(&self, x: Inst, each: &mut impl FnMut(Operand)) {
         let (a, b) = (Operand::of_bits(x.a), Operand::of_bits(x.b));
         match x.op {
             Op::Use | Op::Un | Op::Cast | Op::Coerce | Op::Repeat | Op::Unless | Op::Switch | Op::Return => each(a),
@@ -134,34 +147,31 @@ impl<T: Target> Pass<'_, T> {
         }
     }
 
-    /// Before the instruction at a place: ends and begins loops, begins locals, puts the label.
+    /// Before the instruction at a place, if something happens there: ends and begins loops, begins locals, puts the
+    /// label. Says when to come back.
     pub fn arrive(&mut self) -> Res<()> {
-        if self.s.label_at.is_empty() {
-            return Ok(());
-        }
-        let (place, inst) = (self.here, self.inst);
+        let place = self.here;
         self.end_loops(place);
         while let Some((_, local)) = self.s.begins.pop_if(|(from, _)| *from == place) {
             self.begin_local(local as usize)?;
         }
-        let label = self.s.label_at[inst as usize];
+        let label = self.s.label_at[self.inst as usize];
         if label != NO_LABEL {
             self.w.bind(label);
         }
-        if self.s.order.loops.is_empty() || self.w.dead {
-            return Ok(());
-        }
         // The outer ones first, each with a label of its own behind the one that others jump to.
-        let first = self.s.order.loops.partition_point(|l| l.from < place);
-        for n in first..self.s.order.loops.len() {
-            let span = self.s.order.loops[n];
-            if span.from != place {
-                break;
+        while let Some(span) = self.s.order.loops.get(self.next_loop).copied().filter(|span| span.from == place) {
+            self.next_loop += 1;
+            if !self.w.dead {
+                let inner = self.w.new_label();
+                self.w.begin_loop(inner);
+                self.s.open.push((span.to, span.head, inner));
             }
-            let inner = self.w.new_label();
-            self.w.begin_loop(inner);
-            self.s.open.push((span.to, span.head, inner));
         }
+        let mut next = self.s.order.run[place as usize + 1..].iter();
+        let is_label = |inst: &u32| self.s.label_at[*inst as usize] != NO_LABEL;
+        let label = next.position(is_label).map_or(u32::MAX, |n| place + 1 + n as u32);
+        self.stop = label.min(self.s.open.last().map_or(u32::MAX, |(to, ..)| *to));
         Ok(())
     }
     /// Those that end before this place.

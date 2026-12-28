@@ -101,9 +101,69 @@ fn run(args: &[String]) {
             };
             println!("TIME {} read {:.0} first {:.0} again {:.0}", args[1], median(0), median(1), median(2));
         }
+        "one" => {
+            // The body of the fn whose path ends so, for a debugger that counts each step: `begin` and `end` are called
+            // around a lowering for which all types are known.
+            let all = read_all(&world);
+            let is_it = |read: &&Read| world.w.name(world.bodies[read.body.index()].d).ends_with(&*args[3]);
+            let read = all.iter().find(is_it).expect("a body of this name");
+            let (mut lowerer, mut layouts) = (Lowerer::default(), Layouts::new(&world));
+            for _ in 0..3 {
+                let _ = lowerer.lower(&mut layouts, wanted(&world, read));
+            }
+            begin();
+            let _ = lowerer.lower(&mut layouts, wanted(&world, read));
+            end();
+            let insts: Vec<usize> = read.code.fns.iter().map(|f| f.insts.len()).collect();
+            println!("ONE {} of {insts:?} instructions", args[3]);
+        }
+        "each" => {
+            // The dearest bodies: ns, the reader's instructions, ns for each of them.
+            let all = read_all(&world);
+            let (mut lowerer, mut layouts) = (Lowerer::default(), Layouts::new(&world));
+            lower_all(&world, &all, &mut lowerer, &mut layouts);
+            let mut rows: Vec<(u128, usize, &str)> = Vec::new();
+            for read in &all {
+                let once = || {
+                    let start = Instant::now();
+                    let whole = AssertUnwindSafe(|| lowerer.lower(&mut layouts, wanted(&world, read)).is_ok());
+                    let _ = catch_unwind(whole);
+                    start.elapsed().as_nanos()
+                };
+                let least = std::iter::repeat_with(once).take(7).min().expect("seven");
+                let insts = read.code.fns.iter().map(|f| f.insts.len()).sum();
+                rows.push((least, insts, world.w.name(world.bodies[read.body.index()].d)));
+            }
+            let sum: u128 = rows.iter().map(|row| row.0).sum();
+            println!("EACH {} ns a body {:.0}", args[1], sum as f64 / rows.len() as f64);
+            for (from, to) in [(0, 4), (4, 10), (10, 30), (30, 100), (100, 300), (300, usize::MAX)] {
+                let some: Vec<_> = rows.iter().filter(|row| (from..to).contains(&row.1)).collect();
+                let (ns, insts) = some.iter().fold((0, 0), |all, row| (all.0 + row.0, all.1 + row.1));
+                let (n, share) = (some.len().max(1) as f64, 100.0 * ns as f64 / sum as f64);
+                println!(
+                    "  from {from:4} instructions: {n:5} bodies, {:7.0} ns a body, {:5.1} an instruction, {share:4.1} % of all",
+                    ns as f64 / n,
+                    ns as f64 / insts.max(1) as f64
+                );
+            }
+            rows.sort_unstable_by(|a, b| b.cmp(a));
+            for (ns, insts, name) in rows.iter().take(number(3)) {
+                println!("  {ns:8} {insts:6} {:6.1} {name}", *ns as f64 / *insts as f64);
+            }
+        }
         "shape" => shape(&args[1], &world),
         other => panic!("{other}: count, time or shape"),
     }
+}
+
+#[inline(never)]
+fn begin() {
+    std::hint::black_box(());
+}
+#[inline(never)]
+fn end() {
+    // Not the same as `begin`, or the linker makes one of both.
+    std::hint::black_box(1u64);
 }
 
 fn shape(name: &str, world: &World) {

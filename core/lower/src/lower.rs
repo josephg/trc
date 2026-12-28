@@ -94,6 +94,9 @@ impl Lowerer {
             env: None,
             here: 0,
             inst: 0,
+            stop: 0,
+            next_loop: 0,
+            next_unwind: 0,
             careful,
             changed: Changed::No,
             chain: None,
@@ -125,6 +128,11 @@ pub(crate) struct Pass<'a, T> {
     /// The place in the order that is being written, and the instruction there.
     pub here: u32,
     pub inst: u32,
+    /// The next place where something happens before the instruction.
+    pub stop: u32,
+    pub next_loop: usize,
+    /// Behind the entry of `FnCode::unwind` that counts.
+    pub next_unwind: usize,
     pub careful: bool,
     pub changed: Changed,
     /// The chain that `Writer::due` stands for.
@@ -139,7 +147,7 @@ pub(crate) struct Pass<'a, T> {
 
 impl<T: Target> Pass<'_, T> {
     fn run(&mut self, ret: Term) -> Res<()> {
-        self.find_homes();
+        self.survey()?;
         // A body that was refused may have left some.
         self.s.args.clear();
         self.s.parts.clear();
@@ -150,7 +158,6 @@ impl<T: Target> Pass<'_, T> {
         self.begin_params(ret)?;
         self.find_captures()?;
         self.find_flags()?;
-        self.s.order.arrange(self.code, self.fun)?;
         if self.s.order.run.is_empty() {
             // A closure that is made where nobody comes.
             self.w.trap_never();
@@ -160,7 +167,9 @@ impl<T: Target> Pass<'_, T> {
         for place in 0..self.s.order.run.len() as u32 {
             let inst = self.s.order.run[place as usize];
             (self.here, self.inst) = (place, inst);
-            self.arrive()?;
+            if place >= self.stop {
+                self.arrive()?;
+            }
             if self.w.dead {
                 continue;
             }

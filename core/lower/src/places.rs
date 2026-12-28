@@ -101,6 +101,12 @@ impl<T: Target> Pass<'_, T> {
     pub fn place(&mut self, id: PlaceId) -> Res<Place> {
         let named = self.code.places[id.index()];
         let n = named.local.index();
+        // Most places are a variable that has begun.
+        if named.len == 0
+            && let Home { spot: Some(spot), row: Some(row), .. } = self.s.homes[n]
+        {
+            return Ok(Place { spot, row });
+        }
         let mut done = 0;
         let mut place = if self.is_own(n) {
             self.begin_local(n)?
@@ -312,7 +318,7 @@ impl<T: Target> Pass<'_, T> {
                 let value = self.s.values.get(inst.index()).copied();
                 let value = value.ok_or(Refused::NoSuchValue)?;
                 if !matches!(value.way, Way::Variant(_)) {
-                    value.way.locals().for_each(|n| self.w.release(n));
+                    self.release(value.way);
                 }
                 Ok(value)
             }
@@ -327,6 +333,14 @@ impl<T: Target> Pass<'_, T> {
                 Ok(value)
             }
             View::Const(at) => self.constant(at),
+        }
+    }
+    #[inline]
+    fn release(&mut self, way: Way) {
+        match way {
+            Way::One(r) | Way::Memory(r, _) if r.kind() == ir::Kind::Local => self.w.release(r.n()),
+            Way::Two(..) => way.locals().for_each(|n| self.w.release(n)),
+            _ => {}
         }
     }
     /// The value of a scalar.
