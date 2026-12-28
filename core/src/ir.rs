@@ -355,7 +355,7 @@ impl Inst {
     pub fn crossing_local(&self, i: usize, far: &[(u32, u32)]) -> Option<u32> {
         match self.goes() {
             Goes::Local(l) => Some(l),
-            Goes::FarLocal => far.iter().find(|c| c.0 == i as u32).map(|c| c.1),
+            Goes::FarLocal => far.binary_search_by_key(&(i as u32), |c| c.0).ok().map(|at| far[at].1),
             _ => None,
         }
     }
@@ -368,7 +368,8 @@ impl Inst {
     pub fn cross(&mut self, i: u32, l: u32, far: &mut Vec<(u32, u32)>) {
         self.set_goes(Goes::Local(l));
         if self.goes() == Goes::FarLocal {
-            far.push((i, l));
+            // In the order of the instructions. Hardly any comes much later than those behind it.
+            far.insert(far.partition_point(|c| c.0 < i), (i, l));
         }
     }
 }

@@ -140,10 +140,13 @@ fn only_signs(g: &G, b: &Ir, i: usize, args: &[(Ref, u8)], ps: &[Ty], sret: Ref,
         return None;
     }
     // Nobody else looks at it: it is there where it is made and where it is taken.
-    let (mut places, mut extra) = (0, b.extra.to_vec());
+    let mut places = 0;
     for ins in b.insts {
         places += (matches!(ins.op(), op::SET | op::SETVAR) && ins.a == ri(sret) as u32) as usize * 3;
-        { *ins }.each_ref(&mut extra, |r| places += (matches!(rk(*r), ADDR | LOC) && ri(*r) == ri(sret)) as usize);
+        places += ins
+            .refs(b.extra)
+            .filter(|r| matches!(rk(*r), ADDR | LOC) && ri(*r) == ri(sret))
+            .count();
     }
     (places == 2).then_some(next)
 }

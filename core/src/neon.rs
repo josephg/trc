@@ -1,7 +1,7 @@
 //! arm64: calls of `simd_*` intrinsics and of LLVM's names in core_arch that are one instruction or a few. For
 //! everything else they are calls like others: the operands are values that go into argument registers and addresses of
 //! vectors, and all registers that a call may change are free here. See docs/design/simd.md.
-use crate::{arm64::*, cg::*, glob::*, ir::*};
+use crate::{arm64::*, cg::*, glob::*, ir::*, op::Does};
 use std::{collections::HashMap, sync::LazyLock};
 
 /// Made by tools/simdtab.py, which says what is in it.
@@ -108,6 +108,30 @@ pub fn constant(g: &G, b: &Ir, r: Ref) -> Option<i64> {
     }
     Some(g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b)))].val)
 }
+/// Does the call `x` of a fn for vectors get `r` as a pointer, as one that stores does? Else it gets what is there.
+fn gets_pointer(g: &G, b: &Ir, x: &Inst, r: Ref) -> bool {
+    let e = &b.extra[x.b as usize..];
+    let args = &e[2..2 + (e[0] & NARGS) as usize];
+    // Of a fat one the length is an argument, too, and which is which is not asked.
+    args.contains(&r) && {
+        let types = crate::cabi::callee(g, b, x.a).0;
+        types.len() != args.len() || args.iter().zip(types).any(|(a, t)| *a == r && mods(t) != 0)
+    }
+}
+/// May `x` write to the local in memory at `r`, or tell its address to somebody who does? Who loads or copies from it
+/// only reads, and so does a call of a fn for vectors, unless it is one that `gets_pointer`.
+fn writes_to(b: &Ir, x: &Inst, r: Ref, gets_pointer: &dyn Fn(&Inst) -> bool) -> bool {
+    match x.op() {
+        op::LOAD => false,
+        op::COPY => b.extra[x.a as usize] == r,
+        op::CALL | op::CALLG if b.extra[x.b as usize] & SIMDC != 0 => b.extra[x.b as usize + 1] == r || gets_pointer(x),
+        _ => x.refs(b.extra).any(|y| y == r),
+    }
+}
+/// The same, and does it lead on to the next instruction only, and nobody else here?
+fn leaves_alone(b: &Ir, x: &Inst, r: Ref, gets_pointer: &dyn Fn(&Inst) -> bool) -> bool {
+    !matches!(x.op().row().does, Does::Leads | Does::Returns | Does::Stops) && !writes_to(b, x, r, gets_pointer)
+}
 /// The bytes of the constant at address `r`.
 pub fn bytes<'a>(g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
     let o = match rk(r) {
@@ -119,6 +143,13 @@ pub fn bytes<'a>(g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
             })?;
             let x = b.insts[j];
             let e = &b.extra[x.a as usize..];
+            // Nothing in between can have changed it, or nothing at all does.
+            let pointer = |x: &Inst| gets_pointer(g, b, x, r);
+            if !b.insts[j + 1..i].iter().all(|x| leaves_alone(b, x, r, &pointer))
+                && !(0..b.insts.len()).all(|k| k == j || !writes_to(b, &b.insts[k], r, &pointer))
+            {
+                return None;
+            }
             return if x.op() == op::COPY && (e[1], e[3]) == (0, 0) && rk(e[2]) != ADDR {
                 bytes(g, b, e[2], j)
             } else {
@@ -179,7 +210,7 @@ pub fn splat(b: &Ir, g: &G, r: Ref, i: usize) -> Option<Ref> {
             op::CALL | op::CALLG => {
                 let e = &b.extra[x.b as usize..];
                 if e[1] != r {
-                    if e[0] & SIMDC == 0 {
+                    if e[0] & SIMDC == 0 || gets_pointer(g, b, &x, r) {
                         return None;
                     }
                     continue;
@@ -740,4 +771,25 @@ impl Cg<Arm64> {
     fn vmovd(&mut self, v: u32, x: u32) {
         self.code.w(0x9e67_0000 | v | x << 5);
     }
+}
+
+#[test]
+fn a_constant_is_only_what_nobody_changes() {
+    let mut b = Body::default();
+    b.clear();
+    let (r, other) = (mk(ADDR, 0), mk(ADDR, 1));
+    b.extra = vec![r, 0, mk(OBJ, 1), 0, other, 0, r, 0, SIMDC | 1, other, r, 1, r, other];
+    let new = |o: Op, a: u32, b: u32| Inst::new(o, t::USIZE, a, b);
+    let (into, from) = (new(op::COPY, 0, 0), new(op::COPY, 4, 0));
+    let (vector, call) = (new(op::CALL, 0, 8), new(op::CALL, 0, 11));
+    let ir = b.ir();
+    for reads in [from, vector, new(op::LOAD, r, 0), new(op::STORE, other, mk(IMM, 1)), new(op::JMP, 0, 0)] {
+        assert!(!writes_to(&ir, &reads, r, &|_| false), "{:?} only reads", reads.op());
+    }
+    for writes in [into, call, new(op::STORE, r, mk(IMM, 1)), new(op::PADD, r, 8), new(op::STORE, other, r)] {
+        assert!(writes_to(&ir, &writes, r, &|_| false), "{:?} may write", writes.op());
+    }
+    assert!(writes_to(&ir, &vector, r, &|_| true), "one that stores through a pointer");
+    let label = new(op::LABEL, 1, 0);
+    assert!(leaves_alone(&ir, &from, r, &|_| false) && !leaves_alone(&ir, &label, r, &|_| false));
 }
