@@ -7,6 +7,7 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::facts::Span;
 use crate::items::*;
+use crate::pat::{Pat, PatId};
 use crate::pat::{Retry, When};
 use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, Tri};
@@ -25,21 +26,21 @@ pub struct Match {
     pl: Pl,
     pub want: Want,
     merge: Merge,
-    variant: Option<u32>,
+    variant: Option<Operand>,
     next: Option<LabelId>,
-    pats: Vec<u32>,
+    pats: Vec<PatId>,
     all_diverge: bool,
     outer: bool,
     tok: u32,
 }
 pub struct Arm {
-    pat: u32,
+    pat: PatId,
     retry: Option<Retry>,
     fail: LabelId,
 }
 
 pub struct LetElse {
-    pat: u32,
+    pat: PatId,
     pl: Pl,
     on: LabelId,
     names: Vec<(Tok, LocalId)>,
@@ -51,8 +52,8 @@ pub struct Elements {
     now: Option<Ty>,
     plain: bool,
     count: u32,
-    ends: Vec<(u32, u32)>,
-    facts: Vec<u32>,
+    ends: Vec<Position>,
+    facts: Vec<Option<ExprFact>>,
     failed: bool,
     pub own: bool,
 }
@@ -88,33 +89,33 @@ impl<W: Door> Check<'_, '_, W> {
     // `let`.
 
     /// `let x;`
-    pub fn let_nothing(&mut self, pat: u32, declared: Option<Ty>) {
+    pub fn let_nothing(&mut self, pat: PatId, declared: Option<Ty>) {
         let ty = declared.unwrap_or_else(|| self.sol.ty.var());
         self.type_pattern(pat, ty);
         for (_, local) in self.pattern_names(pat) {
             if self.sol.drops(ty) != Tri::No {
-                self.schedule(local, false, NONE)
+                self.schedule(local, false, None)
             }
         }
     }
-    pub fn pattern_names(&self, pat: u32) -> Vec<(Tok, LocalId)> {
+    pub fn pattern_names(&self, pat: PatId) -> Vec<(Tok, LocalId)> {
         let mut names = Vec::new();
         self.names_of(pat, &mut names);
         names
     }
 
     /// `let pat = val;` The scope of its temporaries is open, and is closed here.
-    pub fn let_value(&mut self, pat: u32, val: Val, hold: u32) {
-        let locals = if let crate::pat::Pat::Bind { by_ref: None, sub: NONE, .. } = self.s.pats[pat as usize].pat {
+    pub fn let_value(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>) {
+        let locals = if let Pat::Bind { by_ref: None, sub: None, .. } = self.s.pats[pat].pat {
             // A name, as nearly always: no tree is looked at again.
             self.type_pattern(pat, val.ty);
-            let crate::pat::Pat::Bind { local, .. } = self.s.pats[pat as usize].pat else {
+            let Pat::Bind { local, .. } = self.s.pats[pat].pat else {
                 unreachable!("it was one")
             };
             self.store_new(local, val);
             vec![local]
         } else {
-            let is_wild = matches!(self.s.pats[pat as usize].pat, crate::pat::Pat::Wild);
+            let is_wild = matches!(self.s.pats[pat].pat, Pat::Wild);
             if is_wild && let Is::Op(_) = val.is {
                 self.discard(val);
             } else {
@@ -145,12 +146,12 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn schedule_all(&mut self, locals: Vec<LocalId>) {
         for local in locals {
             if self.sol.drops(self.s.out.locals[local.index()].ty) != Tri::No {
-                self.schedule(local, true, NONE)
+                self.schedule(local, true, None)
             }
         }
     }
 
-    pub fn let_test(&mut self, pat: u32, val: Val, hold: u32) -> LetElse {
+    pub fn let_test(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>) -> LetElse {
         let names = self.names_len();
         let pl = self.place(val, hold);
         let mark = self.s.f.marks.last().copied().unwrap_or(0);
@@ -208,8 +209,8 @@ impl<W: Door> Check<'_, '_, W> {
         let fail = self.fail_label(c);
         self.unless(op, fail);
     }
-    pub fn cond_let(&mut self, c: &mut Cond, pat: u32, val: Val) {
-        let pl = self.place(val, NONE);
+    pub fn cond_let(&mut self, c: &mut Cond, pat: PatId, val: Val) {
+        let pl = self.place(val, None);
         self.type_pattern(pat, val.ty);
         let fail = self.fail_label(c);
         self.test(pat, pl, &mut { fail }, &mut None, None);
@@ -248,14 +249,14 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = self.settle_if_open(scrut.ty);
         let outer = self.s.f.diverges;
         let tok = self.s.tape.tok(scrut.first).at;
-        let pl = self.place(scrut, NONE);
+        let pl = self.place(scrut, None);
         if empty {
             let place = self.place_id(pl);
             self.note_use(pl, place, How::Read);
             self.s
                 .exhaust
                 .push(Exhaust { pats: Vec::new(), ty, tok, wrong: Wrong::NotAllArms });
-            self.emit(Op::Unreachable, 0, 0, self.sol.ty.plain.never, 0, 0);
+            self.emit_unreachable();
             self.s.f.live = false;
             self.s.f.diverges = true;
             return None;
@@ -282,15 +283,15 @@ impl<W: Door> Check<'_, '_, W> {
             tok,
         })
     }
-    pub fn arm_pattern(&mut self, m: &mut Match, pat: u32) {
+    pub fn arm_pattern(&mut self, m: &mut Match, pat: PatId) {
         self.type_pattern(pat, m.ty)
     }
-    pub fn declare_names(&mut self, pat: u32) {
+    pub fn declare_names(&mut self, pat: PatId) {
         for (tok, local) in self.pattern_names(pat) {
             self.declare(tok, local)
         }
     }
-    pub fn arm_begin(&mut self, m: &mut Match, pat: u32, guarded: bool) -> Arm {
+    pub fn arm_begin(&mut self, m: &mut Match, pat: PatId, guarded: bool) -> Arm {
         if let Some(next) = m.next.take() {
             self.put(next)
         }
@@ -305,7 +306,7 @@ impl<W: Door> Check<'_, '_, W> {
         let mut fail = next;
         self.test(pat, m.pl, &mut fail, &mut variant, retry.as_mut());
         // Only a value that all later arms come past may be used by them.
-        if self.s.pats[pat as usize].derefs == 0 || m.variant.is_none() {
+        if self.s.pats[pat].derefs == 0 || m.variant.is_none() {
             m.variant = variant
         }
         if guarded {
@@ -345,7 +346,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn match_done(&mut self, mut m: Match) -> Val {
         if let Some(next) = m.next.take() {
             self.put(next);
-            self.emit(Op::Unreachable, 0, 0, self.sol.ty.plain.never, 0, 0);
+            self.emit_unreachable();
             self.s.f.live = false;
         }
         self.s
@@ -396,7 +397,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.put(b.end);
         self.unit_val()
     }
-    pub fn begin_for(&mut self, name: Option<Symbol>, pat: u32, val: Val) {
+    pub fn begin_for(&mut self, name: Option<Symbol>, pat: PatId, val: Val) {
         let lang = self.sol.lang;
         let (of, next_of) = (lang.into_iterator, lang.iterator);
         // The iterator lives as long as the loop.
@@ -408,14 +409,14 @@ impl<W: Door> Check<'_, '_, W> {
         self.flush();
         self.hold(val);
         let iter = self.call_lang(of, 0, &[from], 1, iter_ty);
-        let pl = self.place(iter, NONE);
+        let pl = self.place(iter, None);
         let end = self.label();
         let head = self.loop_head();
         self.push_break(name, end, Some(head), None);
         self.open_scope();
         let iter_ty = self.settle_if_open(iter_ty);
         let val = self.val(iter_ty, Is::Place(pl));
-        let by_ref = self.borrow(val, Borrow::Mut, NONE);
+        let by_ref = self.borrow(val, Borrow::Mut, None);
         self.hold(by_ref);
         let args = self.sol.ty.make_list(&[iter_ty]);
         let assoc = self.sol.trait_assoc(next_of, 0);
@@ -424,21 +425,14 @@ impl<W: Door> Check<'_, '_, W> {
         let list = self.sol.ty.make_list(&[item]);
         let option = self.sol.ty.make(TyKind::Adt(self.sol.lang.option, list));
         let next = self.call_lang(next_of, 0, &[iter_ty], 1, option);
-        let pl = self.place(next, NONE);
+        let pl = self.place(next, None);
         let place = self.place_id(pl);
         let u32_ty = self.sol.ty.int(crate::types::IntTy::U32);
-        let variant = self.emit(Op::Variant, 0, 0, u32_ty, place.0, 0);
+        let variant = self.emit_variant(place);
         let one = self.constant(u32_ty, Const::Int(1));
-        let some = self.emit(
-            Op::Bin,
-            BinOp::Eq as u8,
-            0,
-            self.sol.ty.plain.bool,
-            Operand::value(variant as usize).bits(),
-            one.bits(),
-        );
+        let some = self.emit_bin(BinOp::Eq, self.sol.ty.plain.bool, variant, one);
         let fail = self.label();
-        self.unless(Operand::value(some as usize), fail);
+        self.unless(some, fail);
         self.s.f.breaks.last_mut().expect("pushed").way_out = Some((fail, self.s.f.sched.len() as u32));
         let part = self.project(pl, Proj::Field { variant: 1, field: 0 });
         let item = self.settle_if_open(item);
@@ -578,7 +572,7 @@ impl<W: Door> Check<'_, '_, W> {
     // Closures.
 
     /// The instruction that makes a closure, before its text is read. The cursor is at it, or at brackets around it.
-    pub fn reserve_closure(&mut self) -> (u32, Val) {
+    pub fn reserve_closure(&mut self) -> (ClosureId, Val) {
         if self.sol.s.closures.is_empty() {
             // The body itself has number 0.
             let unit = self.sol.ty.plain.unit;
@@ -595,7 +589,7 @@ impl<W: Door> Check<'_, '_, W> {
                 tok: 0,
             });
         }
-        let id = self.sol.s.closures.len() as u32;
+        let id = ClosureId::new(self.sol.s.closures.len());
         let mut at = self.at;
         while matches!(self.s.tape.kind(at), Kind::OpenNone | Kind::OpenParen) {
             at += 1
@@ -637,8 +631,8 @@ impl<W: Door> Check<'_, '_, W> {
             tok: self.here(),
         });
         self.s.done.push(None);
-        let inst = self.emit(Op::Closure, 0, 0, ty, id, 0);
-        self.event(EventKind::Capture, id, 0);
+        let inst = self.emit_closure(ty, id);
+        self.event(What::Capture(id));
         (id, self.value(ty, inst))
     }
 
@@ -743,7 +737,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    pub fn begin_closure(&mut self, id: u32, is_move: bool, want: Want) {
+    pub fn begin_closure(&mut self, id: ClosureId, is_move: bool, want: Want) {
         let expected = self.expected_sig(want);
         if let Some(kind) = expected.kind {
             self.closure_kind(id, kind)
@@ -757,7 +751,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.open_scope();
     }
     /// The parameters are read. Gives what is wanted of the body.
-    pub fn closure_params(&mut self, id: u32, pats: &[u32], tys: &[Option<Ty>], ret: Option<Ty>) -> Want {
+    pub fn closure_params(&mut self, id: ClosureId, pats: &[PatId], tys: &[Option<Ty>], ret: Option<Ty>) -> Want {
         let expected = self.s.expected.pop().expect("it was begun");
         // An associated type that it names may be known here.
         let expected = Expected {
@@ -770,7 +764,7 @@ impl<W: Door> Check<'_, '_, W> {
         let mut count = expected.count;
         let erased = vec![self.sol.ty.plain.erased; 64];
         if expected.params.as_ref().is_some_and(|tys| tys.len() != pats.len()) {
-            self.error_at(Wrong::ClosureParamCount, self.sol.s.closures[id as usize].tok)
+            self.error_at(Wrong::ClosureParamCount, self.sol.s.closures[id.index()].tok)
         }
         let params = expected.params.filter(|tys| tys.len() == pats.len());
         // With the lifetimes that its own `for` binds, for the signature; and without, for the code.
@@ -782,7 +776,7 @@ impl<W: Door> Check<'_, '_, W> {
             let (with, without) = match (ty, wanted.zip(open)) {
                 (Some(ty), Some((wanted, open))) => {
                     if !self.sol.ty.try_unify(*ty, open) {
-                        let tok = self.s.pats[pats[i] as usize].tok;
+                        let tok = self.s.pats[pats[i]].tok;
                         self.error_at(Wrong::ClosureParamTypes, tok);
                     }
                     (wanted, *ty)
@@ -799,7 +793,7 @@ impl<W: Door> Check<'_, '_, W> {
             all.push(without);
         }
         let tuple = self.sol.ty.make_tuple(&all);
-        let (own_params, own_ret) = (self.sol.s.closures[id as usize].params, self.sol.s.closures[id as usize].ret);
+        let (own_params, own_ret) = (self.sol.s.closures[id.index()].params, self.sol.s.closures[id.index()].ret);
         self.sol.ty.unify(own_params, tuple);
         let (bound_ret, ret) = match (ret, expected.ret) {
             (Some(ret), _) => (ret, ret),
@@ -810,13 +804,13 @@ impl<W: Door> Check<'_, '_, W> {
         let bound_tuple = self.sol.ty.make_tuple(&bound);
         let how = self.sol.door.global().text("1,0,rust-call");
         let sig = self.sol.ty.mk(K::FnPtr(how, count), &[bound_tuple, bound_ret]);
-        self.sol.ty.unify(self.sol.s.closures[id as usize].sig_var, sig);
+        self.sol.ty.unify(self.sol.s.closures[id.index()].sig_var, sig);
         self.s.f.code.params = all.len() as u32;
         let mut plain = Vec::new();
         for (&pat, &ty) in pats.iter().zip(&all) {
-            if let crate::pat::Pat::Bind { by_ref: None, sub: NONE, .. } = self.s.pats[pat as usize].pat {
+            if let Pat::Bind { by_ref: None, sub: None, .. } = self.s.pats[pat].pat {
                 self.type_pattern(pat, ty);
-                let crate::pat::Pat::Bind { local, .. } = self.s.pats[pat as usize].pat else {
+                let Pat::Bind { local, .. } = self.s.pats[pat].pat else {
                     unreachable!("it was one")
                 };
                 plain.push((pat, local, ty, true));
@@ -827,7 +821,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         for (pat, local, ty, is_plain) in plain {
             if self.sol.drops(ty) != Tri::No {
-                self.schedule(local, true, NONE)
+                self.schedule(local, true, None)
             }
             if !is_plain {
                 let val = self.val(ty, Is::Place(Pl::of(local)));
@@ -862,15 +856,15 @@ impl<W: Door> Check<'_, '_, W> {
         })
     }
     /// Its kind is told: by who asked for it, or at the end by what it captures.
-    pub fn closure_kind(&mut self, id: u32, kind: ClosureKind) {
-        let c = &mut self.sol.s.closures[id as usize];
+    pub fn closure_kind(&mut self, id: ClosureId, kind: ClosureKind) {
+        let c = &mut self.sol.s.closures[id.index()];
         c.kind = Some(kind);
         let var = c.kind_var;
         self.sol
             .ty
             .unify(var, self.sol.door.solver().prims[(prim::I8 + kind as u8) as usize]);
     }
-    pub fn end_closure(&mut self, id: u32, val: Val) -> Val {
+    pub fn end_closure(&mut self, id: ClosureId, val: Val) -> Val {
         let ret = self.s.f.ret.expect("set when it was begun");
         match self.s.f.ret_merge.take() {
             None => {
@@ -912,24 +906,24 @@ impl<W: Door> Check<'_, '_, W> {
         let outer = self.s.outer.pop().expect("a closure is in a function");
         let mut f = std::mem::replace(&mut self.s.f, outer);
         f.parent = self.s.f.id;
-        self.sol.s.closures[id as usize].mentions = !f.mentions.is_empty();
+        self.sol.s.closures[id.index()].mentions = !f.mentions.is_empty();
         for &local in &f.mentions {
-            if self.s.out.locals[local.index()].owner.0 != self.s.f.id && !self.s.f.mentions.contains(&local) {
+            if self.s.out.locals[local.index()].owner != self.s.f.id && !self.s.f.mentions.contains(&local) {
                 self.s.f.mentions.push(local)
             }
         }
-        self.s.done[id as usize] = Some(f);
+        self.s.done[id.index()] = Some(f);
         self.s.ended.push(id);
-        let ty = self.sol.s.closures[id as usize].ty;
-        self.val(ty, Is::Op(Operand::value(DEAD as usize)))
+        let ty = self.sol.s.closures[id.index()].ty;
+        self.val(ty, Is::Op(Operand::NOTHING))
     }
-    pub fn closure_fact(&mut self, id: u32, first: u32) {
+    pub fn closure_fact(&mut self, id: ClosureId, first: u32) {
         let span = Span { first: self.s.tape.tok(first), last: self.s.tape.tok(self.at - 1) };
         if let Some(facts) = &mut self.facts {
-            facts.closures.push((span, ClosureId(id), self.sol.s.closures[id as usize].d))
+            facts.closures.push((span, id, self.sol.s.closures[id.index()].d))
         }
     }
-    pub fn read_param_pattern(&mut self) -> u32 {
+    pub fn read_param_pattern(&mut self) -> PatId {
         self.read_one()
     }
 
@@ -948,7 +942,7 @@ impl<W: Door> Check<'_, '_, W> {
             own: false,
         }
     }
-    pub fn element(&mut self, list: &mut Elements, val: Val, _begin: (u32, u32)) {
+    pub fn element(&mut self, list: &mut Elements, val: Val) {
         let val = match list.now {
             None => {
                 list.now = Some(list.to);
@@ -982,12 +976,10 @@ impl<W: Door> Check<'_, '_, W> {
                         let from = self.position();
                         let old = self.s.f.waits[slot].op;
                         let old = Val { fact: list.facts[i], ..self.val(before, Is::Op(old)) };
-                        let new = self.adjust(old, adj, ty, false, NONE);
+                        let new = self.adjust(old, adj, ty, false, None);
                         let new = self.use_val(new);
                         let new = match new.view() {
-                            View::Copy(_) | View::Move(_) => {
-                                Operand::value(self.emit(Op::Use, 0, 0, ty, new.bits(), 0) as usize)
-                            }
+                            View::Copy(_) | View::Move(_) => self.emit_use(ty, new),
                             _ => new,
                         };
                         self.s.f.waits[slot].op = new;
@@ -1036,7 +1028,7 @@ impl<W: Door> Check<'_, '_, W> {
         if count > 1 && !item && self.sol.is_copy(val.ty) != Tri::Yes {
             self.s.repeats.push((val.ty, self.s.tape.tok(val.first).at))
         }
-        let inst = self.emit(Op::Repeat, 0, 0, ty, op.bits(), count as u32);
+        let inst = self.emit_repeat(ty, op, count as u32);
         self.value(ty, inst)
     }
 

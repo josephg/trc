@@ -2,8 +2,7 @@
 
 use crate::check::Check;
 use crate::door::Door;
-use crate::emit::NONE;
-use crate::pat::{Lit, Pat, PatNode};
+use crate::pat::{Lit, Pat, PatField, PatId, PatList, PatNode};
 use crate::types::{IntTy, Ty, TyKind};
 use std::collections::BTreeMap;
 
@@ -23,7 +22,7 @@ enum P {
 }
 
 impl<W: Door> Check<'_, '_, W> {
-    pub fn is_covered(&mut self, pats: &[u32], ty: Ty) -> bool {
+    pub fn is_covered(&mut self, pats: &[PatId], ty: Ty) -> bool {
         // Nearly always each arm takes a variant whole, or all: then no type is looked at.
         let mut taken = Vec::new();
         if self.variants_taken(pats, &mut taken) || !taken.is_empty() && !taken.contains(&false) {
@@ -36,24 +35,22 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// It fits whatever comes.
-    fn takes_all(&self, n: u32) -> bool {
-        match self.s.pats[n as usize].pat {
+    fn takes_all(&self, n: PatId) -> bool {
+        match self.s.pats[n].pat {
             Pat::Wild | Pat::Rest => true,
-            Pat::Bind { sub, .. } => sub == NONE || self.takes_all(sub),
+            Pat::Bind { sub, .. } => sub.is_none_or(|sub| self.takes_all(sub)),
             Pat::Ref { sub, .. } => self.takes_all(sub),
             Pat::Tuple { subs } => self.all_take_all(subs),
             Pat::Ctor { adt, subs, .. } => !self.sol.door.adt_again(adt).is_enum && self.all_take_all(subs),
             _ => false,
         }
     }
-    fn all_take_all(&self, (from, len): (u32, u32)) -> bool {
-        self.s.pat_lists[from as usize..][..len as usize]
-            .iter()
-            .all(|n| self.takes_all(*n))
+    fn all_take_all(&self, list: PatList) -> bool {
+        self.s.pats.list(list).iter().all(|n| self.takes_all(*n))
     }
     /// Marks the variants of which these patterns take every value; `true` if one takes all there is.
-    fn variants_taken(&self, pats: &[u32], taken: &mut Vec<bool>) -> bool {
-        pats.iter().any(|&n| match self.s.pats[n as usize].pat {
+    fn variants_taken(&self, pats: &[PatId], taken: &mut Vec<bool>) -> bool {
+        pats.iter().any(|&n| match self.s.pats[n].pat {
             Pat::Ctor { adt, variant, subs, .. } if self.sol.door.adt_again(adt).is_enum => {
                 if self.all_take_all(subs) {
                     if taken.is_empty() {
@@ -63,10 +60,8 @@ impl<W: Door> Check<'_, '_, W> {
                 }
                 false
             }
-            Pat::Bind { sub, .. } if sub != NONE => self.variants_taken(&[sub], taken),
-            Pat::Or { subs: (from, len), .. } => {
-                self.variants_taken(&self.s.pat_lists[from as usize..][..len as usize], taken)
-            }
+            Pat::Bind { sub: Some(sub), .. } => self.variants_taken(&[sub], taken),
+            Pat::Or { subs, .. } => self.variants_taken(self.s.pats.list(subs), taken),
             _ => self.takes_all(n),
         })
     }
@@ -92,18 +87,12 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    fn lower(&self, n: u32) -> P {
-        let PatNode { pat, ty, derefs, .. } = self.s.pats[n as usize];
-        let all = |list: &[u32]| -> Vec<P> { list.iter().map(|s| self.lower(*s)).collect() };
+    fn lower(&self, n: PatId) -> P {
+        let PatNode { pat, ty, derefs, .. } = self.s.pats[n];
+        let all = |list: &[PatId]| -> Vec<P> { list.iter().map(|s| self.lower(*s)).collect() };
         let mut p = match pat {
             Pat::Wild | Pat::Rest | Pat::Error => P::Wild,
-            Pat::Bind { sub, .. } => {
-                if sub == NONE {
-                    P::Wild
-                } else {
-                    self.lower(sub)
-                }
-            }
+            Pat::Bind { sub, .. } => sub.map_or(P::Wild, |sub| self.lower(sub)),
             Pat::Lit(lit) => {
                 let n = self.number(lit, ty);
                 P::Range(n, n)
@@ -128,8 +117,9 @@ impl<W: Door> Check<'_, '_, W> {
                 };
                 let mut parts = vec![P::Wild; count];
                 for sub in self.subs(subs) {
-                    let field = self.s.pats[sub as usize].field;
-                    if let Some(slot) = parts.get_mut(field as usize) {
+                    if let PatField::At(field) = self.s.pats[sub].field
+                        && let Some(slot) = parts.get_mut(field as usize)
+                    {
                         *slot = self.lower(sub)
                     }
                 }

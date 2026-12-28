@@ -54,6 +54,11 @@ pub enum Proj {
     Sub { from: u32, to: u32 },
 }
 
+id_or_none!(
+    /// An instruction of a function, by its place there.
+    InstId,
+);
+
 /// What an instruction works on; 32 bits.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Operand(u32);
@@ -61,7 +66,7 @@ pub struct Operand(u32);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
     /// The result of that instruction of the same function. Each result with something to drop is used exactly once.
-    Value(u32),
+    Value(InstId),
     Copy(PlaceId),
     /// The place is empty afterwards.
     Move(PlaceId),
@@ -69,8 +74,11 @@ pub enum View {
 }
 
 impl Operand {
-    pub fn value(inst: usize) -> Operand {
-        Operand(inst as u32)
+    /// In code that is never reached, where no instruction was written.
+    pub const NOTHING: Operand = Operand((1 << 30) - 1);
+    /// What an instruction gave.
+    pub fn result(inst: Option<InstId>) -> Operand {
+        inst.map_or(Operand::NOTHING, |inst| Operand(inst.index() as u32))
     }
     pub fn copy(place: PlaceId) -> Operand {
         Operand(1 << 30 | place.0)
@@ -84,10 +92,17 @@ impl Operand {
     pub fn view(self) -> View {
         let n = self.0 & ((1 << 30) - 1);
         match self.0 >> 30 {
-            0 => View::Value(n),
+            0 => View::Value(InstId::new(n as usize)),
             1 => View::Copy(PlaceId(n)),
             2 => View::Move(PlaceId(n)),
             _ => View::Const(ConstIx(n)),
+        }
+    }
+    /// The instruction that gave it. `None` also for what no instruction gave.
+    pub fn inst(self) -> Option<InstId> {
+        match self.view() {
+            View::Value(inst) if self != Operand::NOTHING => Some(inst),
+            _ => None,
         }
     }
     /// For the fields `a` and `b` of an instruction.
@@ -117,6 +132,22 @@ pub struct Inst {
 }
 
 const _: () = assert!(size_of::<Inst>() == 16);
+
+impl Inst {
+    /// `flags` of `Op::Un`.
+    pub const NEGATE: u8 = 0;
+    pub const NOT: u8 = 1;
+
+    /// With all but the kind and the type left empty.
+    pub fn of(op: Op, ty: Ty) -> Inst {
+        Inst { op, flags: 0, n: 0, ty, a: 0, b: 0 }
+    }
+}
+
+/// Where a chain of drops begins, as `Op::Exit` and `Op::Return` have it.
+pub fn chain_bits(head: Option<DropId>) -> u32 {
+    head.map_or(0, |id| id.0 + 1)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]

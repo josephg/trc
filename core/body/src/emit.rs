@@ -4,16 +4,26 @@ use crate::check::{Check, Late};
 use crate::code::*;
 use crate::coerce::Adj;
 use crate::door::Door;
+use crate::drops::Piece;
 use crate::facts::Adjust;
 use crate::items::{Def, TraitId};
+use crate::paths::PathId;
 use crate::problem::Wrong;
 use crate::solve::Tri;
 use crate::types::{Ty, TyKind, Tys, D};
+use crate::write::ListAt;
 use traits::term::K;
 
-pub const NONE: u32 = u32::MAX;
-/// The number of an instruction in code that is never reached: it was not written.
-pub const DEAD: u32 = (1 << 30) - 1;
+id_or_none!(
+    /// A scope that is open, counted from the outermost one of the function.
+    ScopeNo,
+    /// An entry of `Facts::exprs`.
+    ExprFact,
+    /// An entry of `Facts::calls`.
+    CallFact,
+    /// A call of `deref` or `index` on the way to a place.
+    OverId,
+);
 
 /// What reading an expression gives.
 #[derive(Clone, Copy, Debug)]
@@ -21,7 +31,7 @@ pub struct Val {
     pub ty: Ty,
     pub is: Is,
     /// Its entry in the facts, if there are facts.
-    pub fact: u32,
+    pub fact: Option<ExprFact>,
     /// Its tokens.
     pub first: u32,
     pub last: u32,
@@ -45,18 +55,18 @@ pub struct Pl {
     pub from: u32,
     pub len: u32,
     /// The last call on the way that is `deref` or `deref_mut`, `index` or `index_mut`, by the use of the place.
-    pub over: u32,
+    pub over: Option<OverId>,
 }
 
 /// Such a call: written for reading, changed in place if the use is to write.
 pub struct Over {
-    borrow: u32,
-    call: u32,
-    callee: u32,
+    borrow: Option<InstId>,
+    call: Option<InstId>,
+    callee: CalleeId,
     temp: LocalId,
     index: bool,
     /// The one before it on the way.
-    before: u32,
+    before: Option<OverId>,
     fact: Fact,
     /// The fact of what is borrowed for it, for an index.
     borrowed: Fact,
@@ -66,8 +76,8 @@ pub struct Over {
 #[derive(Clone, Copy, Debug)]
 pub enum Fact {
     None,
-    Adjust(u32, u32),
-    Call(u32),
+    Adjust(ExprFact, u32),
+    Call(CallFact),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -105,48 +115,68 @@ pub struct Sched {
     operand: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum EventKind {
+/// Something that changes what is there, or what looks at it.
+#[derive(Clone, Copy, Debug)]
+pub enum What {
     /// The value of a path is there now, or gone.
-    Full,
-    Empty,
-    /// Instruction `b` drops the path.
-    Drop,
+    Full(PathId),
+    Empty(PathId),
+    /// This instruction drops the path.
+    Drop(PathId, InstId),
     /// Only a flag can tell, whatever is seen.
-    Flagged,
-    /// Node `b` of the chains stands for the path, from here on or no longer.
-    Enter,
-    Leave,
-    /// A closure takes what it captures: `a` is its number.
-    Capture,
-    /// The path is called; gone if closure `b` is `FnOnce`.
-    Call,
-    /// Labels: the state that counts for `a` begins; control goes there; it is here (`b`: control also comes from
-    /// above); it is here and control will come back.
-    Open,
-    Edge,
-    Place,
-    Loop,
+    Flagged(PathId),
+    /// This node of the chains stands for the path, from here on or no longer.
+    Enter(PathId, DropId),
+    Leave(PathId, DropId),
+    /// The closure is made, and takes what it captures.
+    Capture(ClosureId),
+    /// The path is called; gone if this closure, which it is, is `FnOnce`.
+    Call(PathId, ClosureId),
+    /// The state that counts for the label begins; `like`: it is that of another label.
+    Open {
+        label: LabelId,
+        like: Option<LabelId>,
+    },
+    /// Control goes to the label.
+    Edge(LabelId),
+    /// The label is here; `from_above`: control also comes from what stands before it.
+    Place {
+        label: LabelId,
+        from_above: bool,
+    },
+    /// The label is here, and control will come back.
+    Loop(LabelId),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Event {
-    pub kind: EventKind,
-    pub a: u32,
-    pub b: u32,
+    pub what: What,
     /// How many instructions before it may panic or leave the function.
     pub seq: u32,
 }
 
-/// Instructions `from..to` run at `at`, though they stand later.
-#[derive(Clone, Copy, Debug)]
+/// How much was written of a function.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Position {
+    pub inst: u32,
+    pub event: u32,
+}
+
+/// Instructions that run elsewhere than they stand, and the events that belong to them.
+#[derive(Clone, Copy)]
 pub struct Moved {
-    pub at: u32,
-    pub from: u32,
-    pub to: u32,
-    pub event_at: u32,
-    pub event_from: u32,
-    pub event_to: u32,
+    pub insts: Piece,
+    pub events: Piece,
+}
+
+impl Moved {
+    /// What stands at `from..to` runs at `at`.
+    fn new(at: Position, from: Position, to: Position) -> Moved {
+        Moved {
+            insts: Piece { at: at.inst, from: from.inst, to: to.inst },
+            events: Piece { at: at.event, from: from.event, to: to.event },
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -174,22 +204,22 @@ pub struct Merge {
     pub pushed: u32,
     /// No earlier value was changed in a way that cannot be changed again.
     pub plain: bool,
-    pub join: u32,
+    pub join: Option<JoinId>,
     pub local: LocalId,
     pub end: LabelId,
     /// Earlier values that a later one made into something that `Join::changes` cannot say.
     pub levels: Vec<(LabelId, LocalId, Ty, Adj)>,
     pub failed: bool,
     /// The facts of the values, if there are facts.
-    pub facts: Vec<u32>,
+    pub facts: Vec<ExprFact>,
 }
 
 /// The function or closure that is written now.
 #[derive(Default)]
 pub struct FnCx {
-    pub id: u32,
+    pub id: ClosureId,
     /// The function around it.
-    pub parent: u32,
+    pub parent: ClosureId,
     pub code: FnCode,
     pub live: bool,
     /// rustc's `Diverges`: what came before never ends, so a block without a value has type `!`.
@@ -215,7 +245,7 @@ pub struct FnCx {
     pub moved: Vec<Moved>,
     pub uses: Vec<Use>,
     pub mentions: Vec<LocalId>,
-    pub outer_paths: Vec<(LocalId, u32)>,
+    pub outer_paths: Vec<(LocalId, PathId)>,
     pub is_move: bool,
 }
 
@@ -285,22 +315,10 @@ impl FnCx {
         uses.clear();
         mentions.clear();
         outer_paths.clear();
-        (*id, *parent, *live, *diverges, *moving, *is_move) = (0, 0, false, false, false, false);
+        (*id, *parent, *live, *diverges, *moving, *is_move) = (ClosureId(0), ClosureId(0), false, false, false, false);
         (*flushed, *flushed_drops, *last_label, *seq) = (0, 0, 0, 0);
         (*ret, *ret_merge) = (None, None);
     }
-}
-
-/// A value that may have to be dropped, or a part of one.
-#[derive(Clone, Copy, Debug)]
-pub struct Path {
-    pub local: LocalId,
-    pub parent: u32,
-    pub key: Proj,
-    pub child: u32,
-    pub next: u32,
-    /// Of an enum or array: `parts` cannot name it, as it may not be there.
-    pub coarse: bool,
 }
 
 impl<'w, W: Door> Check<'w, '_, W> {
@@ -314,56 +332,6 @@ impl<'w, W: Door> Check<'w, '_, W> {
         Operand::constant(ConstIx::new(self.s.out.consts.len() - 1))
     }
 
-    fn write(&mut self, op: Op, flags: u8, n: u16, ty: Ty, a: u32, b: u32) -> u32 {
-        let f = &mut self.s.f;
-        f.code.insts.push(Inst { op, flags, n, ty, a, b });
-        f.code.at.push(self.src);
-        f.code.insts.len() as u32 - 1
-    }
-
-    pub fn emit(&mut self, op: Op, flags: u8, n: u16, ty: Ty, a: u32, b: u32) -> u32 {
-        if !self.s.f.live {
-            return DEAD;
-        }
-        let panics = match op {
-            Op::Call | Op::Exit | Op::Return => true,
-            Op::Bounds => true,
-            Op::Bin => flags < BinOp::BitAnd as u8 || flags == BinOp::Shl as u8 || flags == BinOp::Shr as u8,
-            Op::Un => flags == 0,
-            _ => false,
-        };
-        // A move that waits comes before whatever is written next, and what waited before it comes first: else a use of
-        // what was moved could seem to come before the move.
-        let changes = !self.s.f.moves.is_empty()
-            || match op {
-                // From here on, only the borrow may be used: what was read before must be read before.
-                Op::Borrow => flags != Borrow::Shared as u8,
-                Op::Call
-                | Op::Exit
-                | Op::Return
-                | Op::Store
-                | Op::Join
-                | Op::Drop
-                | Op::Jump
-                | Op::Unless
-                | Op::Switch
-                | Op::Closure => true,
-                Op::Format => true,
-                Op::Make | Op::Use | Op::Coerce | Op::Cast | Op::Repeat => self.s.f.moving,
-                _ => false,
-            };
-        if changes {
-            self.flush_waits()
-        } else if panics {
-            self.flush_drops()
-        }
-        self.s.f.moving = false;
-        if panics {
-            self.s.f.seq += 1
-        }
-        self.write(op, flags, n, ty, a, b)
-    }
-
     /// Writes out operands that wait, before something can change them.
     pub fn flush_waits(&mut self) {
         while self.s.f.flushed < self.s.f.waits.len() {
@@ -374,7 +342,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.s.f.moves.clear();
     }
     /// The same only for what must be dropped if a panic comes.
-    fn flush_drops(&mut self) {
+    pub fn flush_drops(&mut self) {
         while self.s.f.flushed_drops < self.s.f.waits.len() {
             let i = self.s.f.flushed_drops;
             if !matches!(self.s.f.waits[i].op.view(), View::Copy(_) | View::Const(_)) {
@@ -390,22 +358,22 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
         let new = match op.view() {
             View::Const(_) => op,
-            View::Copy(_) => Operand::value(self.write(Op::Use, 0, 0, ty, op.bits(), 0) as usize),
+            View::Copy(_) => Operand::result(Some(self.write(Inst { a: op.bits(), ..Inst::of(Op::Use, ty) }))),
             View::Value(_) if self.sol.drops(ty) == Tri::No => op,
             view => {
                 if let View::Move(place) = view
                     && self.is_loose(place)
                 {
                     // The place of a join: it stays there.
-                    self.schedule(self.s.out.places[place.index()].local, true, NONE);
+                    self.schedule(self.s.out.places[place.index()].local, true, None);
                     self.mark_operand(own);
                     self.s.f.waits[i].done = true;
                     return;
                 }
                 let local = self.new_local(ty, None);
                 let place = self.place_id(Pl::of(local));
-                self.write(Op::Store, 0, 0, ty, place.0, op.bits());
-                self.schedule(local, true, NONE);
+                self.write(Inst { a: place.0, b: op.bits(), ..Inst::of(Op::Store, ty) });
+                self.schedule(local, true, None);
                 self.mark_operand(own);
                 Operand::moved(place)
             }
@@ -416,7 +384,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
     /// The place of a join that nothing drops yet.
     fn is_loose(&self, place: PlaceId) -> bool {
         let Place { local, len, .. } = self.s.out.places[place.index()];
-        len == 0 && self.s.loose[local.index()] && self.s.path[local.index()] == NONE
+        len == 0 && self.s.loose[local.index()] && self.s.path[local.index()].is_none()
     }
     /// Puts an operand on the stack of those that wait for others to be read.
     pub fn wait(&mut self, op: Operand, ty: Ty) {
@@ -439,9 +407,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.s.f.waits.drain(from..).map(|wait| wait.op).collect()
     }
     /// The same as a list of operands.
-    pub fn unwait_list(&mut self, count: usize) -> u32 {
+    pub fn unwait_list(&mut self, count: usize) -> ListAt {
         let from = self.end_wait(count);
-        let at = self.s.out.lists.len() as u32;
+        let at = ListAt(self.s.out.lists.len() as u32);
         self.s.out.lists.extend(self.s.f.waits.drain(from..).map(|wait| wait.op));
         at
     }
@@ -466,11 +434,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
     /// A temporary that held an operand gives it away.
     fn leave_temp(&mut self, local: LocalId) {
-        let path = self.s.path[local.index()];
-        if path == NONE {
+        let Some(path) = self.s.path[local.index()] else {
             return;
-        }
-        self.event(EventKind::Empty, path, 0);
+        };
+        self.event(What::Empty(path));
         // Nothing came after it in this scope: it need not be known any longer.
         let mark = self.s.f.marks.last().copied().unwrap_or(0);
         if self.s.f.sched.len() as u32 > mark
@@ -480,16 +447,17 @@ impl<'w, W: Door> Check<'w, '_, W> {
             self.unschedule()
         }
     }
-    pub fn list(&mut self, ops: &[Operand]) -> u32 {
+    pub fn list(&mut self, ops: &[Operand]) -> ListAt {
+        let at = ListAt(self.s.out.lists.len() as u32);
         self.s.out.lists.extend_from_slice(ops);
-        (self.s.out.lists.len() - ops.len()) as u32
+        at
     }
 
     // Locals and places.
 
     pub fn new_local(&mut self, ty: Ty, name: Option<crate::token::Symbol>) -> LocalId {
-        self.s.out.locals.push(Local { ty, owner: ClosureId(self.s.f.id), name });
-        self.s.path.push(NONE);
+        self.s.out.locals.push(Local { ty, owner: self.s.f.id, name });
+        self.s.path.push(None);
         self.s.loose.push(false);
         LocalId::new(self.s.out.locals.len() - 1)
     }
@@ -532,23 +500,20 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
 
     /// The path of a place that this function owns; `None` for what is behind a reference, or needs no drop.
-    pub fn path_of(&mut self, pl: Pl) -> Option<u32> {
+    pub fn path_of(&mut self, pl: Pl) -> Option<PathId> {
         let local = pl.local;
-        let mut path = if self.s.out.locals[local.index()].owner.0 == self.s.f.id {
-            self.s.path[local.index()]
+        let mut path = if self.s.out.locals[local.index()].owner == self.s.f.id {
+            self.s.path[local.index()]?
         } else {
             match self.s.f.outer_paths.iter().find(|(l, _)| *l == local) {
                 Some((_, path)) => *path,
                 None => {
-                    let path = self.new_path(local, NONE, Proj::Deref, false);
+                    let path = self.s.paths.add_root(local);
                     self.s.f.outer_paths.push((local, path));
                     path
                 }
             }
         };
-        if path == NONE {
-            return None;
-        }
         let mut ty = self.s.out.locals[local.index()].ty;
         for i in pl.from..pl.from + pl.len {
             let proj = self.s.out.projs[i as usize];
@@ -560,38 +525,20 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 _ => false,
             };
             ty = self.proj_ty(ty, proj);
-            let mut child = self.s.paths[path as usize].child;
-            while child != NONE && self.s.paths[child as usize].key != proj {
-                child = self.s.paths[child as usize].next
-            }
-            path = if child != NONE {
-                child
-            } else {
-                self.new_path(local, path, proj, coarse)
-            };
+            path = self.s.paths.part(path, proj, coarse);
         }
         self.sol.s.fresh.clear();
         Some(path)
     }
-    fn new_path(&mut self, local: LocalId, parent: u32, key: Proj, coarse: bool) -> u32 {
-        let n = self.s.paths.len() as u32;
-        let mut next = NONE;
-        if parent != NONE {
-            next = std::mem::replace(&mut self.s.paths[parent as usize].child, n)
-        }
-        self.s.paths.push(Path { local, parent, key, child: NONE, next, coarse });
-        n
-    }
-
-    pub fn event(&mut self, kind: EventKind, a: u32, b: u32) {
+    pub fn event(&mut self, what: What) {
         if self.s.f.live {
-            self.s.f.events.push(Event { kind, a, b, seq: self.s.f.seq })
+            self.s.f.events.push(Event { what, seq: self.s.f.seq })
         }
     }
 
     /// Notes that a closure uses a variable of a function around it.
     pub fn note_use(&mut self, pl: Pl, place: PlaceId, how: How) {
-        if self.s.out.locals[pl.local.index()].owner.0 != self.s.f.id {
+        if self.s.out.locals[pl.local.index()].owner != self.s.f.id {
             self.s.f.uses.push(Use { place, how })
         }
     }
@@ -599,7 +546,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
     // Values.
 
     pub fn val(&self, ty: Ty, is: Is) -> Val {
-        Val { ty, is, fact: NONE, first: self.at, last: self.at, place: false }
+        Val { ty, is, fact: None, first: self.at, last: self.at, place: false }
     }
     pub fn unit_val(&mut self) -> Val {
         let op = self.unit();
@@ -607,17 +554,17 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
     pub fn error_val(&mut self) -> Val {
         let ty = self.sol.ty.error();
-        self.val(ty, Is::Op(Operand::value(DEAD as usize)))
+        self.val(ty, Is::Op(Operand::NOTHING))
     }
-    pub fn value(&self, ty: Ty, inst: u32) -> Val {
-        self.val(ty, Is::Op(Operand::value(inst as usize)))
+    pub fn value(&self, ty: Ty, op: Operand) -> Val {
+        self.val(ty, Is::Op(op))
     }
 
     /// The value itself, moved or copied.
     pub fn use_val(&mut self, val: Val) -> Operand {
         let pl = match val.is {
             Is::Op(op) => return op,
-            Is::Behind(_) => self.place(val, NONE),
+            Is::Behind(_) => self.place(val, None),
             Is::Place(pl) => pl,
         };
         let place = self.place_id(pl);
@@ -627,24 +574,24 @@ impl<'w, W: Door> Check<'w, '_, W> {
             is => {
                 self.s.f.moving = true;
                 if let Some(path) = self.path_of(pl) {
-                    self.event(EventKind::Empty, path, 0);
+                    self.event(What::Empty(path));
                 }
                 if is == Tri::No {
                     return Operand::moved(place);
                 }
                 // Copy or move is told later: the operand is where it can be changed.
-                let inst = self.emit(Op::Use, 0, 0, val.ty, Operand::moved(place).bits(), 0);
+                let op = self.emit_use(val.ty, Operand::moved(place));
                 // BACK: copy or move, of a type not yet known.
-                if inst != DEAD {
+                if let Some(inst) = op.inst() {
                     self.s.late.push(Late::Copy { f: self.s.f.id, inst, ty: val.ty })
                 }
-                Operand::value(inst as usize)
+                op
             }
         }
     }
 
     /// Makes a place of a value. A temporary lives in scope `hold`, or in the innermost one.
-    pub fn place(&mut self, val: Val, hold: u32) -> Pl {
+    pub fn place(&mut self, val: Val, hold: Option<ScopeNo>) -> Pl {
         match val.is {
             Is::Place(pl) => pl,
             Is::Op(op) => {
@@ -662,7 +609,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 let local = self.new_local(val.ty, None);
                 let pl = Pl::of(local);
                 let place = self.place_id(pl);
-                self.emit(Op::Store, 0, 0, val.ty, place.0, op.bits());
+                self.emit_store(val.ty, place, op);
                 if self.sol.drops(val.ty) != Tri::No {
                     self.schedule_temp(local, hold)
                 }
@@ -672,14 +619,14 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 let ty = self.sol.ty.make_ref(false, val.ty);
                 let local = self.new_local(ty, None);
                 let place = self.place_id(Pl::of(local));
-                self.emit(Op::Store, 0, 0, ty, place.0, op.bits());
+                self.emit_store(ty, place, op);
                 self.project(Pl::of(local), Proj::Deref)
             }
         }
     }
 
     /// `&place`, `&mut place`.
-    pub fn borrow(&mut self, val: Val, kind: Borrow, hold: u32) -> Val {
+    pub fn borrow(&mut self, val: Val, kind: Borrow, hold: Option<ScopeNo>) -> Val {
         let mutable = !matches!(kind, Borrow::Shared | Borrow::RawConst);
         let raw = matches!(kind, Borrow::RawConst | Borrow::RawMut);
         let ty = if raw {
@@ -706,28 +653,27 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 }
                 let place = self.place_id(pl);
                 self.note_use(pl, place, if mutable { How::Mut } else { How::Read });
-                Is::Op(Operand::value(self.emit(Op::Borrow, kind as u8, 0, ty, place.0, 0) as usize))
+                Is::Op(Operand::result(self.emit_borrow(kind, ty, place)))
             }
         };
         Val { ty, is, ..val }
     }
 
     /// The calls on the way to a place were `deref` and `index`; now they are `deref_mut` and `index_mut`.
-    pub fn for_writing(&mut self, mut over: u32) {
-        while over != NONE {
-            let Over { borrow, call, callee, temp, index, before, fact, borrowed, mutable } =
-                self.s.overs[over as usize];
+    pub fn for_writing(&mut self, mut over: Option<OverId>) {
+        while let Some(id) = over {
+            let Over { borrow, call, callee, temp, index, before, fact, borrowed, mutable } = self.s.overs[id.index()];
             if mutable {
                 return;
             }
             // BACK: calls of `deref` and `index` that were written become `deref_mut` and `index_mut`, when the use of
             // the place is seen.
-            self.s.overs[over as usize].mutable = true;
+            self.s.overs[id.index()].mutable = true;
             let lang = self.sol.lang;
             let of = if index { lang.index_mut } else { lang.deref_mut };
             let id = self.sol.trait_fn(of, 0);
-            if let Callee::Fn { id: was, args, .. } = self.s.out.callees[callee as usize] {
-                self.s.out.callees[callee as usize] = Callee::Fn { id, args, by: None };
+            if let Callee::Fn { id: was, args, .. } = self.s.out.callees[callee.index()] {
+                self.s.out.callees[callee.index()] = Callee::Fn { id, args, by: None };
                 debug_assert_ne!(was, id);
                 self.sol.s.callees.retain(|(_, c)| *c != callee);
                 // rustc says nothing here if there is no such impl: that is an error of the borrow checker.
@@ -735,15 +681,16 @@ impl<'w, W: Door> Check<'w, '_, W> {
                     self.need_trait(of, args, Some(callee))
                 }
             }
-            if borrow != DEAD {
+            if let Some(borrow) = borrow {
+                let borrow = borrow.index();
                 let insts = &mut self.s.f.code.insts;
-                insts[borrow as usize].flags = Borrow::Mut as u8;
-                let was = insts[borrow as usize].ty;
+                insts[borrow].flags = Borrow::Mut as u8;
+                let was = insts[borrow].ty;
                 let TyKind::Ref { to, .. } = self.sol.ty.kind(was) else {
                     unreachable!("a borrow gives a reference")
                 };
-                self.s.f.code.insts[borrow as usize].ty = self.sol.ty.make_ref(true, to);
-                let base = PlaceId(self.s.f.code.insts[borrow as usize].a);
+                self.s.f.code.insts[borrow].ty = self.sol.ty.make_ref(true, to);
+                let base = PlaceId(self.s.f.code.insts[borrow].a);
                 if let Some(at) = self.s.f.uses.iter().rposition(|u| u.place == base) {
                     self.s.f.uses[at].how = How::Mut
                 }
@@ -753,19 +700,19 @@ impl<'w, W: Door> Check<'w, '_, W> {
             };
             let ty = self.sol.ty.make_ref(true, to);
             self.s.out.locals[temp.index()].ty = ty;
-            if call != DEAD {
-                self.s.f.code.insts[call as usize].ty = ty
+            if let Some(call) = call {
+                self.s.f.code.insts[call.index()].ty = ty
             }
             if let Some(facts) = &mut self.facts {
                 match fact {
                     Fact::None => {}
                     Fact::Adjust(fact, n) => {
-                        facts.exprs[fact as usize].2[n as usize] = Adjust::Overloaded { mutable: true }
+                        facts.exprs[fact.index()].2[n as usize] = Adjust::Overloaded { mutable: true }
                     }
-                    Fact::Call(n) => facts.calls[n as usize].1 = id,
+                    Fact::Call(n) => facts.calls[n.index()].1 = id,
                 }
                 if let Fact::Adjust(fact, n) = borrowed {
-                    facts.exprs[fact as usize].2[n as usize] = Adjust::RefMut
+                    facts.exprs[fact.index()].2[n as usize] = Adjust::RefMut
                 }
             }
             over = before;
@@ -778,10 +725,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
         &mut self,
         val: Val,
         index: Option<Ty>,
-        borrowed: Option<(u32, u32, Fact)>,
+        borrowed: Option<(Option<InstId>, Option<OverId>, Fact)>,
         to: Ty,
         fact: Fact,
-        hold: u32,
+        hold: Option<ScopeNo>,
     ) -> Val {
         let lang = self.sol.lang;
         let of = if index.is_some() { lang.index } else { lang.deref };
@@ -798,10 +745,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 let View::Value(inst) = op.view() else {
                     unreachable!("a borrow of a place")
                 };
-                (inst, pl.over, std::mem::replace(&mut self.over_base, Fact::None))
+                (Some(inst), pl.over, std::mem::replace(&mut self.over_base, Fact::None))
             }
         };
-        let mut ops = vec![Operand::value(borrow as usize)];
+        let mut ops = vec![Operand::result(borrow)];
         let mut args = vec![val.ty];
         if let Some(index) = index {
             ops.push(self.unwait());
@@ -816,10 +763,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.need_trait(of, args, Some(callee));
         let ty = self.sol.ty.make_ref(false, to);
         let list = self.list(&ops);
-        let call = self.emit(Op::Call, 0, ops.len() as u16, ty, list, callee);
+        let call = self.emit_call(ty, callee, list, ops.len() as u32);
         let temp = self.new_local(ty, None);
         let place = self.place_id(Pl::of(temp));
-        self.emit(Op::Store, 0, 0, ty, place.0, Operand::value(call as usize).bits());
+        self.emit_store(ty, place, Operand::result(call));
         self.s.overs.push(Over {
             borrow,
             call,
@@ -831,25 +778,25 @@ impl<'w, W: Door> Check<'w, '_, W> {
             borrowed: base,
             mutable: false,
         });
-        let pl = Pl { over: self.s.overs.len() as u32 - 1, ..Pl::of(temp) };
+        let pl = Pl { over: Some(OverId::new(self.s.overs.len() - 1)), ..Pl::of(temp) };
         let pl = self.project(pl, Proj::Deref);
         Val { ty: to, is: Is::Place(pl), ..val }
     }
-    pub fn need(&mut self, goal: Ty, callee: Option<u32>) {
+    pub fn need(&mut self, goal: Ty, callee: Option<CalleeId>) {
         let here = self.here();
         self.sol.register(goal, here, callee);
     }
-    pub fn need_trait(&mut self, of: TraitId, args: Tys, callee: Option<u32>) {
+    pub fn need_trait(&mut self, of: TraitId, args: Tys, callee: Option<CalleeId>) {
         let goal = self.sol.goal(of, args);
         self.need(goal, callee);
     }
-    pub fn new_callee(&mut self, callee: Callee) -> u32 {
+    pub fn new_callee(&mut self, callee: Callee) -> CalleeId {
         self.s.out.callees.push(callee);
-        self.s.out.callees.len() as u32 - 1
+        CalleeId::new(self.s.out.callees.len() - 1)
     }
 
     /// `*val`, if its type allows that.
-    pub fn deref(&mut self, val: Val, fact: Fact, hold: u32) -> Option<Val> {
+    pub fn deref(&mut self, val: Val, fact: Fact, hold: Option<ScopeNo>) -> Option<Val> {
         let (to, over) = self.sol.deref(val.ty)?;
         self.flush();
         if over {
@@ -866,7 +813,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
 
     /// Does to a value what a coercion or a method call said.
-    pub fn adjust(&mut self, val: Val, adj: Adj, to: Ty, two_phase: bool, hold: u32) -> Val {
+    pub fn adjust(&mut self, val: Val, adj: Adj, to: Ty, two_phase: bool, hold: Option<ScopeNo>) -> Val {
         let fact = val.fact;
         if adj == Adj::default() {
             return Val { ty: if self.sol.ty.is_open(val.ty) { to } else { val.ty }, ..val };
@@ -875,7 +822,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             if self.sol.ty.kind(to) != TyKind::Never {
                 self.fact_adjust(fact, Adjust::Never);
             }
-            return Val { ty: to, is: Is::Op(Operand::value(DEAD as usize)), ..val };
+            return Val { ty: to, is: Is::Op(Operand::NOTHING), ..val };
         }
         let mut now = val;
         if adj.derefs == 1
@@ -957,12 +904,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
     /// It is of a variable of a function around this one: how it is used tells what is captured.
     fn is_captured(&self, val: &Val) -> bool {
-        matches!(val.is, Is::Place(pl) if self.s.out.locals[pl.local.index()].owner.0 != self.s.f.id)
+        matches!(val.is, Is::Place(pl) if self.s.out.locals[pl.local.index()].owner != self.s.f.id)
     }
     pub fn convert(&mut self, val: Val, coercion: Coercion, to: Ty) -> Val {
         let op = self.use_val(val);
-        let inst = self.emit(Op::Coerce, coercion as u8, 0, to, op.bits(), 0);
-        Val { ty: to, is: Is::Op(Operand::value(inst as usize)), ..val }
+        let inst = self.emit_coerce(coercion, to, op);
+        Val { ty: to, is: Is::Op(inst), ..val }
     }
     /// `*` of it is part of the language.
     pub fn is_built_in_deref(&self, ty: Ty) -> bool {
@@ -972,7 +919,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if adt == self.sol.lang.box_)
     }
     /// The facts of an adjustment whose code is written in another way.
-    fn fact_adjusts(&mut self, fact: u32, adj: Adj, from: Ty) {
+    fn fact_adjusts(&mut self, fact: Option<ExprFact>, adj: Adj, from: Ty) {
         let mut ty = from;
         for _ in 0..adj.derefs {
             let Some((to, over)) = self.sol.deref(ty) else { break };
@@ -1009,13 +956,11 @@ impl<'w, W: Door> Check<'w, '_, W> {
             None => {}
         }
     }
-    pub fn fact_adjust(&mut self, fact: u32, adjust: Adjust) -> Fact {
-        let Some(facts) = &mut self.facts else {
+    pub fn fact_adjust(&mut self, fact: Option<ExprFact>, adjust: Adjust) -> Fact {
+        let (Some(facts), Some(fact)) = (&mut self.facts, fact) else {
             return Fact::None;
         };
-        let Some(entry) = facts.exprs.get_mut(fact as usize) else {
-            return Fact::None;
-        };
+        let entry = &mut facts.exprs[fact.index()];
         entry.2.push(adjust);
         Fact::Adjust(fact, entry.2.len() as u32 - 1)
     }
@@ -1045,29 +990,29 @@ impl<'w, W: Door> Check<'w, '_, W> {
             .since
             .push((self.s.f.code.drops.len() as u32, self.s.f.code.labels.len() as u32));
     }
-    pub fn scope(&self) -> u32 {
-        self.s.f.marks.len() as u32 - 1
+    pub fn scope(&self) -> ScopeNo {
+        ScopeNo::new(self.s.f.marks.len() - 1)
     }
 
     /// From here on, the local is dropped at the end of scope `scope`, or of the innermost one.
-    pub fn schedule(&mut self, local: LocalId, full: bool, scope: u32) {
+    pub fn schedule(&mut self, local: LocalId, full: bool, scope: Option<ScopeNo>) {
         if !self.s.f.live {
             return;
         }
-        let mut path = self.s.path[local.index()];
-        if path == NONE {
-            path = self.new_path(local, NONE, Proj::Deref, false);
-            self.s.path[local.index()] = path;
-        }
-        self.event(if full { EventKind::Full } else { EventKind::Empty }, path, 0);
-        match self.s.f.marks.get((scope as usize).wrapping_add(1)) {
-            Some(&mark) if scope != NONE => self.enter_below(local, path, scope as usize + 1, mark),
-            _ => self.enter(local, path),
+        let known = self.s.path[local.index()];
+        let path = known.unwrap_or_else(|| self.s.paths.add_root(local));
+        self.s.path[local.index()] = Some(path);
+        self.event(if full { What::Full(path) } else { What::Empty(path) });
+        // The scope that begins within it, if there is one.
+        let inner = scope.map(|scope| scope.index() + 1);
+        match inner.and_then(|inner| Some((inner, *self.s.f.marks.get(inner)?))) {
+            Some((inner, mark)) => self.enter_below(local, path, inner, mark),
+            None => self.enter(local, path),
         }
         self.set_unwind();
     }
     /// Puts a local under what was scheduled since `mark`: it lives longer, as it belongs to a scope further out.
-    fn enter_below(&mut self, local: LocalId, path: u32, inner: usize, mark: u32) {
+    fn enter_below(&mut self, local: LocalId, path: PathId, inner: usize, mark: u32) {
         let below = if mark == 0 {
             None
         } else {
@@ -1098,9 +1043,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
         for mark in &mut self.s.f.marks[inner..] {
             *mark += 1
         }
-        self.event(EventKind::Enter, path, node.0);
+        self.event(What::Enter(path, node));
         if passed {
-            self.event(EventKind::Flagged, path, 0)
+            self.event(What::Flagged(path))
         }
     }
     /// The last one scheduled is an operand that waits.
@@ -1114,9 +1059,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
     /// A temporary of a statement. Operands that wait are dropped before it, in rustc's order: they belong to the
     /// expression that takes them, which is within the statement.
-    fn schedule_temp(&mut self, local: LocalId, hold: u32) {
+    fn schedule_temp(&mut self, local: LocalId, hold: Option<ScopeNo>) {
         let mark = self.s.f.marks.last().copied().unwrap_or(0) as usize;
-        if hold != NONE
+        if hold.is_some()
             || !self.s.f.live
             || self.s.f.sched.len() == mark
             || !self.s.f.sched[self.s.f.sched.len() - 1].operand
@@ -1131,18 +1076,18 @@ impl<'w, W: Door> Check<'w, '_, W> {
             self.unschedule();
             above.push((local, true));
         }
-        self.schedule(local, true, NONE);
+        self.schedule(local, true, None);
         self.enter_again(above);
         self.set_unwind();
     }
     /// The last one of the list first.
     fn enter_again(&mut self, list: Vec<(LocalId, bool)>) {
         for (local, operand) in list.into_iter().rev() {
-            self.enter(local, self.s.path[local.index()]);
+            self.enter(local, self.s.path[local.index()].expect("it was scheduled"));
             self.s.f.sched.last_mut().expect("entered").operand = operand;
         }
     }
-    fn enter(&mut self, local: LocalId, path: u32) {
+    fn enter(&mut self, local: LocalId, path: PathId) {
         let node = DropId::new(self.s.f.code.drops.len());
         let place = self.place_id(Pl::of(local));
         let next = self.head();
@@ -1152,17 +1097,16 @@ impl<'w, W: Door> Check<'w, '_, W> {
             .drops
             .push(DropNode { next, place, state: DropState::Empty, parts: (0, 0) });
         self.s.f.sched.push(Sched { node, local, operand: false });
-        self.event(EventKind::Enter, path, node.0);
+        self.event(What::Enter(path, node));
     }
     pub fn unschedule(&mut self) {
         let last = self.s.f.sched.pop().expect("something is scheduled");
         // Also in code that is never reached: the scope ends for what was reached before.
-        self.s.f.events.push(Event {
-            kind: EventKind::Leave,
-            a: self.s.path[last.local.index()],
-            b: last.node.0,
-            seq: self.s.f.seq,
-        });
+        let path = self.s.path[last.local.index()].expect("it is scheduled");
+        self.s
+            .f
+            .events
+            .push(Event { what: What::Leave(path, last.node), seq: self.s.f.seq });
         self.set_unwind();
     }
     /// Drops what was scheduled since there were `len`. If `stay`, another way out will need it still.
@@ -1172,9 +1116,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
             i -= 1;
             let Sched { local, node, .. } = self.s.f.sched[i as usize];
             let place = self.s.f.code.drops[node.index()].place;
-            let inst = self.emit(Op::Drop, DropState::Empty as u8, 0, self.sol.ty.plain.unit, place.0, 0);
-            if inst != DEAD {
-                self.event(EventKind::Drop, self.s.path[local.index()], inst)
+            let inst = self.emit_drop(DropState::Empty, place);
+            if let Some(inst) = inst {
+                let path = self.s.path[local.index()].expect("it is scheduled");
+                self.event(What::Drop(path, inst))
             }
             if !stay {
                 self.unschedule()
@@ -1219,23 +1164,21 @@ impl<'w, W: Door> Check<'w, '_, W> {
         } else {
             DropState::Full
         };
-        let inst = self.emit(Op::Drop, state as u8, 0, self.sol.ty.plain.unit, place.0, 0);
-        if inst != DEAD
-            && let Some(path) = path
-        {
-            self.event(EventKind::Drop, path, inst)
+        let inst = self.emit_drop(state, place);
+        if let (Some(inst), Some(path)) = (inst, path) {
+            self.event(What::Drop(path, inst))
         }
     }
     pub fn now_full(&mut self, pl: Pl, ty: Ty) {
         if self.sol.drops(ty) != Tri::No
             && let Some(path) = self.path_of(pl)
         {
-            self.event(EventKind::Full, path, 0)
+            self.event(What::Full(path))
         }
     }
-    pub fn called(&mut self, pl: Pl, closure: u32) {
+    pub fn called(&mut self, pl: Pl, closure: ClosureId) {
         if let Some(path) = self.path_of(pl) {
-            self.event(EventKind::Call, path, closure)
+            self.event(What::Call(path, closure))
         }
     }
 
@@ -1248,17 +1191,17 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let label = LabelId::new(self.s.f.code.labels.len());
         let chain = self.head();
         self.s.f.code.labels.push(Label { at: 0, chain });
-        let tracked = !self.s.f.sched.is_empty() || !self.s.f.outer_paths.is_empty() || self.s.f.id > 0;
+        let tracked = !self.s.f.sched.is_empty() || !self.s.f.outer_paths.is_empty() || self.s.f.id != ClosureId(0);
         self.s.f.labels.push(LabelInfo { used: false, tracked });
         if tracked {
-            self.event(EventKind::Open, label.0, NONE)
+            self.event(What::Open { label, like: None })
         }
         label
     }
     fn edge(&mut self, label: LabelId) {
         self.s.f.labels[label.index()].used = true;
         if self.s.f.labels[label.index()].tracked {
-            self.event(EventKind::Edge, label.0, 0)
+            self.event(What::Edge(label))
         }
     }
     /// Goes there from the same scope, or out of scopes, whose values are dropped on the way.
@@ -1269,9 +1212,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let (head, chain) = (self.head(), self.s.f.code.labels[label.index()].chain);
         let ty = self.sol.ty.plain.never;
         if head == chain {
-            self.emit(Op::Jump, 0, 0, ty, label.0, 0);
+            self.emit(Inst { a: label.0, ..Inst::of(Op::Jump, ty) });
         } else {
-            self.emit(Op::Exit, 0, 0, ty, head.map_or(0, |id| id.0 + 1), label.0);
+            self.emit(Inst { a: chain_bits(head), b: label.0, ..Inst::of(Op::Exit, ty) });
         }
         self.edge(label);
         self.s.f.live = false;
@@ -1280,7 +1223,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         if !self.s.f.live {
             return;
         }
-        self.emit(Op::Unless, 0, 0, self.sol.ty.plain.unit, op.bits(), label.0);
+        self.emit(Inst { a: op.bits(), b: label.0, ..Inst::of(Op::Unless, self.sol.ty.plain.unit) });
         self.edge(label);
     }
     pub fn switch(&mut self, op: Operand, cases: &[(u128, LabelId)]) {
@@ -1289,7 +1232,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
         let from = self.s.out.cases.len() as u32;
         self.s.out.cases.extend_from_slice(cases);
-        self.emit(Op::Switch, 0, cases.len() as u16, self.sol.ty.plain.unit, op.bits(), from);
+        let unit = self.sol.ty.plain.unit;
+        self.emit(Inst { n: cases.len() as u16, a: op.bits(), b: from, ..Inst::of(Op::Switch, unit) });
         for (_, label) in cases {
             self.edge(*label)
         }
@@ -1302,7 +1246,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let before = self.s.f.live;
         self.s.f.live |= used;
         if tracked {
-            self.event(EventKind::Place, label.0, before.into())
+            self.event(What::Place { label, from_above: before })
         }
         self.s.f.last_label = at;
     }
@@ -1313,10 +1257,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let at = self.s.f.code.insts.len() as u32;
         let chain = self.head();
         self.s.f.code.labels.push(Label { at, chain });
-        let tracked = !self.s.f.sched.is_empty() || self.s.f.id > 0;
+        let tracked = !self.s.f.sched.is_empty() || self.s.f.id != ClosureId(0);
         self.s.f.labels.push(LabelInfo { used: true, tracked });
         if tracked {
-            self.event(EventKind::Loop, label.0, 0)
+            self.event(What::Loop(label))
         }
         self.s.f.last_label = at;
         label
@@ -1324,17 +1268,17 @@ impl<'w, W: Door> Check<'w, '_, W> {
     /// A label that was put just here would belong to what comes next. Instructions may be put between.
     pub fn end_label(&mut self) {
         if self.s.f.live && self.s.f.last_label == self.s.f.code.insts.len() as u32 {
-            self.write(Op::Nop, 0, 0, self.sol.ty.plain.unit, 0, 0);
+            self.write(Inst::of(Op::Nop, self.sol.ty.plain.unit));
         }
     }
-    pub fn position(&self) -> (u32, u32) {
-        (self.s.f.code.insts.len() as u32, self.s.f.events.len() as u32)
+    pub fn position(&self) -> Position {
+        Position { inst: self.s.f.code.insts.len() as u32, event: self.s.f.events.len() as u32 }
     }
     /// What was written since `from` runs at `at`.
-    pub fn move_code(&mut self, at: (u32, u32), from: (u32, u32)) {
+    pub fn move_code(&mut self, at: Position, from: Position) {
         self.end_label();
         let to = self.position();
-        if at.0 == from.0 || from.0 == to.0 {
+        if at.inst == from.inst || from.inst == to.inst {
             return;
         }
         let head = self.head();
@@ -1342,29 +1286,26 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
 
     /// The same for a piece that leaves nothing behind.
-    pub fn move_late(&mut self, at: (u32, u32), from: (u32, u32)) {
+    pub fn move_late(&mut self, at: Position, from: Position) {
         self.end_label();
         let to = self.position();
-        if at.0 == from.0 || from.0 == to.0 {
+        if at.inst == from.inst || from.inst == to.inst {
             return;
         }
         // BACK: a change of an earlier element of an array runs where the element was made.
-        self.s.f.moved.push(Moved {
-            at: at.0,
-            from: from.0,
-            to: to.0,
-            event_at: at.1,
-            event_from: from.1,
-            event_to: to.1,
-        });
+        self.s.f.moved.push(Moved::new(at, from, to));
     }
 
     pub fn ret(&mut self, op: Operand) {
         if !self.s.f.live {
             return;
         }
-        let head = self.head().map_or(0, |id| id.0 + 1);
-        self.emit(Op::Return, 0, 0, self.sol.ty.plain.never, op.bits(), head);
+        let inst = Inst {
+            a: op.bits(),
+            b: chain_bits(self.head()),
+            ..Inst::of(Op::Return, self.sol.ty.plain.never)
+        };
+        self.emit(inst);
         self.s.f.live = false;
     }
 
@@ -1377,7 +1318,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             now: None,
             pushed: 0,
             plain: true,
-            join: NONE,
+            join: None,
             local: LocalId(0),
             end,
             levels: Vec::new(),
@@ -1409,28 +1350,29 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 Some(Widen::Old(adj, ty, val)) => {
                     let inst = self.s.f.code.insts.len() as u32;
                     for i in 0..m.facts.len() {
-                        self.fact_adjusts(m.facts[i], adj, before)
+                        self.fact_adjusts(Some(m.facts[i]), adj, before)
                     }
                     // Changed again after this, it would not be itself any longer.
                     m.plain = false;
                     let is_ref = matches!(self.sol.ty.kind(before), TyKind::Ref { .. });
                     match adj {
-                        _ if m.join == NONE => {}
+                        _ if m.join.is_none() => {}
                         // BACK: a later value changes the type of earlier ones: one entry for all of them.
-                        Adj { last: Some(change), derefs, .. } if derefs <= 1 => {
-                            self.s.out.joins[m.join as usize].changes.push((inst, change))
-                        }
+                        Adj { last: Some(change), derefs, .. } if derefs <= 1 => self.s.out.joins
+                            [m.join.expect("seen above").index()]
+                        .changes
+                        .push((inst, change)),
                         Adj { derefs: 1, last: None, .. } if is_ref => {}
                         _ => {
                             // BACK: the same, but a call is needed: they get a label of their own, and the change is
                             // written behind the arms.
                             m.levels.push((m.end, m.local, before, adj));
                             m.end = self.label_like(m.end);
-                            m.join = NONE;
+                            m.join = None;
                         }
                     }
                     m.now = Some(ty);
-                    if m.join != NONE {
+                    if m.join.is_some() {
                         self.s.out.locals[m.local.index()].ty = ty
                     }
                     val
@@ -1444,9 +1386,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             },
         };
         m.pushed += 1;
-        if self.facts.is_some() && val.fact != NONE {
-            m.facts.push(val.fact)
-        }
+        m.facts.extend(val.fact);
         let ty = m.now.expect("set above");
         if !self.s.f.live {
             return;
@@ -1455,14 +1395,17 @@ impl<'w, W: Door> Check<'w, '_, W> {
         if self.sol.ty.shallow(ty) == self.sol.ty.plain.unit {
             return;
         }
-        if m.join == NONE {
-            m.local = self.new_local(ty, None);
-            self.s.loose[m.local.index()] = true;
-            let place = self.place_id(Pl::of(m.local));
-            self.s.out.joins.push(Join { place, changes: Vec::new() });
-            m.join = self.s.out.joins.len() as u32 - 1;
-        }
-        self.emit(Op::Join, 0, 0, ty, m.join, op.bits());
+        let join = match m.join {
+            Some(join) => join,
+            None => {
+                m.local = self.new_local(ty, None);
+                self.s.loose[m.local.index()] = true;
+                let place = self.place_id(Pl::of(m.local));
+                self.s.out.joins.push(Join { place, changes: Vec::new() });
+                *m.join.insert(JoinId::new(self.s.out.joins.len() - 1))
+            }
+        };
+        self.emit_join(ty, join, op);
     }
     fn label_like(&mut self, label: LabelId) -> LabelId {
         // The state that counts for the first one began earlier; it counts for both.
@@ -1475,7 +1418,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             self.s
                 .f
                 .events
-                .push(Event { kind: EventKind::Open, a: new.0, b: label.0, seq: self.s.f.seq })
+                .push(Event { what: What::Open { label: new, like: Some(label) }, seq: self.s.f.seq })
         }
         new
     }
@@ -1493,18 +1436,18 @@ impl<'w, W: Door> Check<'w, '_, W> {
             self.put(label);
             let to = m.levels.get(i + 1).map_or(m.local, |level| level.1);
             let val = self.val(from, Is::Place(Pl::of(local)));
-            let val = self.adjust(val, adj, self.s.out.locals[to.index()].ty, false, NONE);
+            let val = self.adjust(val, adj, self.s.out.locals[to.index()].ty, false, None);
             let op = self.use_val(val);
             let place = self.place_id(Pl::of(to));
-            self.emit(Op::Store, 0, 0, val.ty, place.0, op.bits());
+            self.emit_store(val.ty, place, op);
         }
         self.put(m.end);
-        if m.join == NONE || self.sol.ty.shallow(ty) == self.sol.ty.plain.unit {
+        if m.join.is_none() || self.sol.ty.shallow(ty) == self.sol.ty.plain.unit {
             let unit = self.unit();
             let is = if self.s.f.live {
                 Is::Op(unit)
             } else {
-                Is::Op(Operand::value(DEAD as usize))
+                Is::Op(Operand::NOTHING)
             };
             return self.val(ty, is);
         }
@@ -1532,7 +1475,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                     && plain
                 {
                     self.sol.keep(trial);
-                    let val = self.adjust(val, new, pointer, false, NONE);
+                    let val = self.adjust(val, new, pointer, false, None);
                     return Some(Widen::Old(old, pointer, val));
                 }
                 self.sol.undo(trial);
@@ -1593,7 +1536,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let to = self.settle_if_open(to);
         let adj = self.sol.coerce(from, to)?;
         self.flush();
-        Some((self.adjust(val, adj, to, two_phase, NONE), adj))
+        Some((self.adjust(val, adj, to, two_phase, None), adj))
     }
     /// Coerces a value, or says that it does not fit.
     pub fn fit(&mut self, val: Val, to: Ty, two_phase: bool) -> Val {
@@ -1601,7 +1544,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             Some((val, _)) => val,
             None => {
                 self.mismatch(val);
-                Val { ty: to, is: Is::Op(Operand::value(DEAD as usize)), ..val }
+                Val { ty: to, is: Is::Op(Operand::NOTHING), ..val }
             }
         }
     }
@@ -1627,7 +1570,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
 
     /// The closure that a type is, by its number.
-    pub fn closure_of(&self, ty: Ty) -> Option<u32> {
+    pub fn closure_of(&self, ty: Ty) -> Option<ClosureId> {
         self.sol.closure_id(ty)
     }
     pub fn is_unit_def(&mut self, def: Def) -> bool {
@@ -1649,7 +1592,7 @@ pub enum Widen {
 
 impl Pl {
     pub fn of(local: LocalId) -> Pl {
-        Pl { local, from: 0, len: 0, over: NONE }
+        Pl { local, from: 0, len: 0, over: None }
     }
 }
 
@@ -1657,42 +1600,35 @@ impl Pl {
 pub fn swap(
     code: &mut FnCode,
     moved: &mut Vec<Moved>,
-    at: (u32, u32),
-    from: (u32, u32),
-    to: (u32, u32),
+    at: Position,
+    from: Position,
+    to: Position,
     head: Option<DropId>,
 ) {
-    if at.0 == from.0 || from.0 == to.0 {
+    if at.inst == from.inst || from.inst == to.inst {
         return;
     }
     // BACK: the right side of an assignment runs before the left, which was written first; so do its ways out have to
     // be changed.
-    moved.push(Moved {
-        at: at.0,
-        from: from.0,
-        to: to.0,
-        event_at: at.1,
-        event_from: from.1,
-        event_to: to.1,
-    });
+    moved.push(Moved::new(at, from, to));
     // A panic or a way out in the piece that runs last finds the values of the other.
     let unwind = &mut code.unwind;
-    let last = unwind.partition_point(|(i, _)| *i < from.0);
+    let last = unwind.partition_point(|(i, _)| *i < from.inst);
     let there = unwind[..last].last().map_or(None, |(_, chain)| *chain);
-    if unwind.get(last).is_none_or(|(i, _)| *i > from.0) {
-        unwind.insert(last, (from.0, there))
+    if unwind.get(last).is_none_or(|(i, _)| *i > from.inst) {
+        unwind.insert(last, (from.inst, there))
     }
-    let first = unwind.partition_point(|(i, _)| *i < at.0);
+    let first = unwind.partition_point(|(i, _)| *i < at.inst);
     for entry in &mut unwind[first..last] {
         entry.1 = head
     }
-    if unwind[first].0 > at.0 {
-        unwind.insert(first, (at.0, head))
+    if unwind[first].0 > at.inst {
+        unwind.insert(first, (at.inst, head))
     }
-    for inst in &mut code.insts[at.0 as usize..from.0 as usize] {
+    for inst in &mut code.insts[at.inst as usize..from.inst as usize] {
         match inst.op {
-            Op::Exit => inst.a = head.map_or(0, |id| id.0 + 1),
-            Op::Return => inst.b = head.map_or(0, |id| id.0 + 1),
+            Op::Exit => inst.a = chain_bits(head),
+            Op::Return => inst.b = chain_bits(head),
             _ => {}
         }
     }

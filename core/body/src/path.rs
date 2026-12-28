@@ -11,6 +11,7 @@ use crate::problem::Wrong;
 use crate::solve::Tri;
 use crate::token::{Kind, Symbol, Tok};
 use crate::types::{Ty, TyKind, Tys, D};
+use crate::write::ListAt;
 use traits::term::K;
 use traits::world::head;
 
@@ -22,30 +23,30 @@ pub enum Path0 {
     Missing,
     Local(LocalId),
     Def(Def, PathArgs),
-    /// An item of a type or trait, found by its name. `own`: where its type arguments stand, or `NONE`.
+    /// An item of a type or trait, found by its name. `own`: where its type arguments stand, if there are any.
     Member {
         self_ty: Ty,
         of: Option<(TraitId, Tys)>,
         name: Tok,
-        own: u32,
+        own: Option<u32>,
     },
 }
 /// Type arguments: those of the type, if it was written with a type; and where those behind the last name stand.
 #[derive(Clone, Copy, Debug)]
 pub struct PathArgs {
     pub of_type: Option<Tys>,
-    pub own: u32,
+    pub own: Option<u32>,
 }
 
 impl<W: Door> Check<'_, '_, W> {
     /// Passes over `::<..>`, whose parameters are known only when the name is.
-    pub fn pass_args(&mut self) -> u32 {
+    pub fn pass_args(&mut self) -> Option<u32> {
         if self.peek() != Kind::PathSep || !matches!(self.peek_at(1), Kind::Lt | Kind::Shl) {
-            return NONE;
+            return None;
         }
         let at = self.at;
         self.jump(self.s.tape.angle_end(at + 1));
-        at
+        Some(at)
     }
     fn lookup(&mut self, module: Option<ModuleId>, space: Space, name: Symbol) -> Option<Def> {
         match module {
@@ -200,7 +201,7 @@ impl<W: Door> Check<'_, '_, W> {
             return Path0::Missing;
         };
         self.flush();
-        Path0::Def(Def::Adt(adt), PathArgs { of_type: Some(args), own: NONE })
+        Path0::Def(Def::Adt(adt), PathArgs { of_type: Some(args), own: None })
     }
     /// Behind `Type::`.
     fn path_after(&mut self, mut ty: Ty) -> Path0 {
@@ -214,12 +215,8 @@ impl<W: Door> Check<'_, '_, W> {
                 {
                     // Arguments behind the variant are those of the enum.
                     let own = self.pass_args();
-                    let args = if own == NONE {
-                        args
-                    } else {
-                        self.args_at(own, &item.generics, 0)
-                    };
-                    return Path0::Def(Def::Variant(adt, variant as u32), PathArgs { of_type: Some(args), own: NONE });
+                    let args = own.map_or(args, |own| self.args_at(own, &item.generics, 0));
+                    return Path0::Def(Def::Variant(adt, variant as u32), PathArgs { of_type: Some(args), own: None });
                 }
             }
             if self.peek() == Kind::PathSep && self.peek_at(1) == Kind::Ident {
@@ -374,10 +371,10 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// All type arguments of a function: `of` tells those of its impl or trait, those at `own` were written.
-    pub fn fn_args(&mut self, id: FnId, of: Source, self_ty: Option<Ty>, own: u32, _: u32) -> Tys {
+    pub fn fn_args(&mut self, id: FnId, of: Source, self_ty: Option<Ty>, own: Option<u32>, _: u32) -> Tys {
         let func = self.sol.func(id);
         let mut args = self.sol.method_args(id, of);
-        if own != NONE {
+        if let Some(own) = own {
             let outer = if matches!(func.container, Container::Constructor(..)) {
                 0
             } else {
@@ -399,7 +396,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// What the function demands. The first of a trait's function is that of the trait itself: the callee wants its
     /// impl.
-    pub fn need_fn(&mut self, id: FnId, args: Tys, callee: Option<u32>) {
+    pub fn need_fn(&mut self, id: FnId, args: Tys, callee: Option<CalleeId>) {
         self.flush();
         let func = self.sol.func(id);
         let here = self.here();
@@ -465,12 +462,14 @@ impl<W: Door> Check<'_, '_, W> {
                 if shape == Shape::Unit && (!item.is_enum || matches!(def, Def::Variant(..))) {
                     let tys = match args.of_type {
                         Some(tys) => tys,
-                        None if args.own != NONE => self.args_at(args.own, &item.generics, 0),
-                        None => self.sol.ty.vars_for(&item.generics.kinds),
+                        None => match args.own {
+                            Some(own) => self.args_at(own, &item.generics, 0),
+                            None => self.sol.ty.vars_for(&item.generics.kinds),
+                        },
                     };
                     let ty = self.sol.ty.make(TyKind::Adt(adt, tys));
                     if self.sol.has_drop(adt) {
-                        let inst = self.emit(Op::Make, 0, variant as u16, ty, 0, 0);
+                        let inst = self.emit_make(ty, variant, ListAt(0), 0);
                         return self.value(ty, inst);
                     }
                     let op = self.constant(

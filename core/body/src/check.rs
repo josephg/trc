@@ -6,7 +6,9 @@ use crate::emit::*;
 use crate::facts::{Facts, Span};
 use crate::index::Tape;
 use crate::items::*;
-use crate::pat::PatNode;
+use crate::nodes::NodeId;
+use crate::pat::{PatId, Pats};
+use crate::paths::{PathId, Paths};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Tok};
@@ -27,47 +29,47 @@ pub enum Want {
 /// What was written with a choice open.
 pub enum Late {
     /// Instruction `Use` that moves, if the type is not `Copy`.
-    Copy { f: u32, inst: u32, ty: Ty },
+    Copy { f: ClosureId, inst: InstId, ty: Ty },
     Cast {
-        f: u32,
-        inst: u32,
+        f: ClosureId,
+        inst: Option<InstId>,
         val: Val,
         to: Ty,
         tok: u32,
     },
     /// A call that is built in if both are numbers. For a comparison, the two borrows.
     Bin {
-        f: u32,
-        call: u32,
+        f: ClosureId,
+        call: InstId,
         op: BinOp,
         lhs: Ty,
         rhs: Ty,
-        borrows: Option<(u32, u32)>,
-        callee: u32,
-        fact: u32,
+        borrows: Option<(InstId, InstId)>,
+        callee: CalleeId,
+        fact: Option<CallFact>,
         sides: [Fact; 2],
     },
     /// The same for `op=`: built in, the right side runs first, and the instruction behind the call stores.
     Assign {
-        f: u32,
-        borrow: u32,
-        call: u32,
+        f: ClosureId,
+        borrow: InstId,
+        call: InstId,
         op: BinOp,
         lhs: Ty,
         rhs: Ty,
         place: PlaceId,
-        callee: u32,
-        fact: u32,
+        callee: CalleeId,
+        fact: Option<CallFact>,
         side: Fact,
-        order: Option<((u32, u32), (u32, u32), (u32, u32), Option<DropId>)>,
+        order: Option<(Position, Position, Position, Option<DropId>)>,
     },
     /// A call of a closure whose kind is not known.
     Call {
-        f: u32,
-        borrow: u32,
-        callee: u32,
+        f: ClosureId,
+        borrow: InstId,
+        callee: CalleeId,
         ty: Ty,
-        fact: u32,
+        fact: Option<CallFact>,
         expr: Fact,
     },
 }
@@ -81,7 +83,7 @@ struct Name {
 
 /// A `match` or pattern whose arms are looked at when its types are known.
 pub struct Exhaust {
-    pub pats: Vec<u32>,
+    pub pats: Vec<PatId>,
     pub ty: Ty,
     pub tok: u32,
     pub wrong: Wrong,
@@ -99,22 +101,21 @@ pub struct BodyState {
     pub scopes: Vec<(ScopeId, u32)>,
     pub out: Code,
     /// By local: its path, if it is dropped; and whether it is the place of a join.
-    pub path: Vec<u32>,
+    pub path: Vec<Option<PathId>>,
     pub loose: Vec<bool>,
-    pub paths: Vec<Path>,
+    pub paths: Paths,
     pub f: Box<FnCx>,
     pub outer: Vec<Box<FnCx>>,
     pub done: Vec<Option<Box<FnCx>>>,
     /// Emptied, for the next functions: their lists keep their memory.
     spare: Vec<Box<FnCx>>,
     /// Closures in the order in which they end.
-    pub ended: Vec<u32>,
+    pub ended: Vec<ClosureId>,
     pub overs: Vec<Over>,
     pub late: Vec<Late>,
     /// Values that are repeated and must be `Copy`, with the token.
     pub repeats: Vec<(Ty, u32)>,
-    pub pats: Vec<PatNode>,
-    pub pat_lists: Vec<u32>,
+    pub pats: Pats,
     pub exhaust: Vec<Exhaust>,
     /// During a guard: what a name of the pattern stands for.
     pub alias: Vec<(LocalId, Val)>,
@@ -128,7 +129,7 @@ pub struct BodyState {
     pub expected: Vec<crate::flow::Expected>,
     /// How many names there were when each closure began.
     pub closure_names: Vec<u32>,
-    pub nodes: crate::tree::Nodes,
+    pub nodes: crate::nodes::Nodes,
     /// By term of the body: what it is in the end.
     pub closed: Vec<Ty>,
     /// Emptied before each use.
@@ -156,7 +157,6 @@ impl BodyState {
             late,
             repeats,
             pats,
-            pat_lists,
             exhaust,
             alias,
             errors,
@@ -189,7 +189,6 @@ impl BodyState {
         late.clear();
         repeats.clear();
         pats.clear();
-        pat_lists.clear();
         exhaust.clear();
         alias.clear();
         errors.clear();
@@ -202,7 +201,7 @@ impl BodyState {
 }
 
 impl BodyState {
-    pub fn new_fn(&mut self, id: u32) -> Box<FnCx> {
+    pub fn new_fn(&mut self, id: ClosureId) -> Box<FnCx> {
         let mut f = self.spare.pop().unwrap_or_default();
         (f.id, f.live) = (id, true);
         f
@@ -255,7 +254,7 @@ pub struct Check<'w, 's, W> {
     /// For the next of `overs`: the fact of what it borrows.
     pub over_base: Fact,
     /// The node that is all of its scope.
-    pub own_at: u32,
+    pub own_scope: Option<NodeId>,
     /// What waits next is an operand of such an expression.
     pub owns: bool,
     /// No struct literal may begin here, as in the condition of an `if`.
@@ -281,7 +280,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             src: 0,
             own,
             over_base: Fact::None,
-            own_at: NONE,
+            own_scope: None,
             owns: false,
             no_struct: false,
         };
@@ -324,7 +323,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             }
             for (local, ty, name, toks) in taken {
                 if self.sol.drops(ty) != crate::solve::Tri::No {
-                    self.schedule(local, true, NONE)
+                    self.schedule(local, true, None)
                 }
                 match name {
                     Some(name) => self.declare(name, local),
@@ -342,15 +341,11 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.s.f.marks.pop();
         // What is scheduled is dropped by the `Return`.
         while let Some(last) = self.s.f.sched.pop() {
-            let event = Event {
-                kind: EventKind::Leave,
-                a: self.s.path[last.local.index()],
-                b: last.node.0,
-                seq: self.s.f.seq,
-            };
+            let path = self.s.path[last.local.index()].expect("it is scheduled");
+            let event = Event { what: What::Leave(path, last.node), seq: self.s.f.seq };
             self.s.f.events.push(event);
         }
-        let next = self.s.new_fn(0);
+        let next = self.s.new_fn(ClosureId(0));
         self.s.done[0] = Some(std::mem::replace(&mut self.s.f, next));
     }
 
@@ -533,7 +528,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             let val = *val;
             return Val { first: self.at, last: self.at, ..val };
         }
-        if self.s.out.locals[local.index()].owner.0 != self.s.f.id && !self.s.f.mentions.contains(&local) {
+        if self.s.out.locals[local.index()].owner != self.s.f.id && !self.s.f.mentions.contains(&local) {
             self.s.f.mentions.push(local)
         }
         self.val(self.s.out.locals[local.index()].ty, Is::Place(Pl::of(local)))
@@ -567,7 +562,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.inside(|this| {
             while this.eat(Kind::Comma) && this.at < close {
                 let val = this.tree_expr(Cx::NONE);
-                let by_ref = this.borrow(val, Borrow::Shared, NONE);
+                let by_ref = this.borrow(val, Borrow::Shared, None);
                 vals.push(val.ty);
                 this.hold(by_ref);
             }
@@ -583,7 +578,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             .sol
             .ty
             .mk(K::Adt(D(self.sol.lang.arguments.0)), &[self.sol.ty.plain.erased]);
-        let inst = self.emit(Op::Format, 0, vals.len() as u16, ty, list, sym.0);
+        let inst = self.emit_format(ty, list, vals.len(), sym);
         self.value(ty, inst)
     }
     /// The place of the next token in the text. Obligations and variables keep it, as tokens of macros go.
@@ -639,7 +634,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.done_to(val, first, self.at - 1)
     }
     pub fn done_to(&mut self, val: Val, first: u32, last: u32) -> Val {
-        let mut val = Val { first, last, fact: NONE, ..val };
+        let mut val = Val { first, last, fact: None, ..val };
         if val.ty == self.sol.ty.plain.never || self.sol.ty.kind(val.ty) == TyKind::Never {
             self.s.f.diverges = true
         }
@@ -648,7 +643,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             let ty = val.ty;
             if let Some(facts) = &mut self.facts {
                 facts.exprs.push((span, ty, Vec::new()));
-                val.fact = facts.exprs.len() as u32 - 1;
+                val.fact = Some(ExprFact::new(facts.exprs.len() - 1));
             }
         }
         val
@@ -659,9 +654,9 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         (val.first, val.last) = (first, last);
         let span = self.span(&val);
         if let Some(facts) = &mut self.facts
-            && let Some(entry) = facts.exprs.get_mut(val.fact as usize)
+            && let Some(fact) = val.fact
         {
-            entry.0 = span
+            facts.exprs[fact.index()].0 = span
         }
         // The call that it is, too.
         if let Some(facts) = &mut self.facts
@@ -682,15 +677,15 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         }
     }
     /// Notes what a call goes to. The span is filled in when the call is read.
-    pub fn fact_call(&mut self, id: FnId, args: Tys, first: u32, last: u32) -> u32 {
+    pub fn fact_call(&mut self, id: FnId, args: Tys, first: u32, last: u32) -> Option<CallFact> {
         if self.facts.is_none() {
-            return NONE;
+            return None;
         }
         let span = Span { first: self.s.tape.tok(first), last: self.s.tape.tok(last) };
         let args = self.sol.ty.list(args).to_vec();
-        let Some(facts) = &mut self.facts else { return NONE };
+        let Some(facts) = &mut self.facts else { return None };
         facts.calls.push((span, id, args));
-        facts.calls.len() as u32 - 1
+        Some(CallFact::new(facts.calls.len() - 1))
     }
 }
 

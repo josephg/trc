@@ -51,7 +51,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.settle_late();
         // BACK: the impl that a call goes to was found later than the call was written.
         for (callee, id) in self.sol.impls_of_callees() {
-            if let Callee::Fn { by, .. } = &mut self.s.out.callees[callee as usize] {
+            if let Callee::Fn { by, .. } = &mut self.s.out.callees[callee.index()] {
                 *by = Some(id)
             }
         }
@@ -62,7 +62,7 @@ impl<W: Door> Check<'_, '_, W> {
             let done = self.s.done[id].take().expect("every function that was begun has ended");
             // The lists stay here for the next body; what goes out has the size it needs.
             let mut code = done.code.clone();
-            let pieces: Vec<_> = done.moved.iter().map(|m| (m.at, m.from, m.to)).collect();
+            let pieces: Vec<_> = done.moved.iter().map(|m| m.insts).collect();
             code.order = crate::drops::in_order(code.insts.len() as u32, &pieces);
             fns.push(code);
             self.s.give_back(done);
@@ -100,8 +100,10 @@ impl<W: Door> Check<'_, '_, W> {
             // First as a coercion, which a cast may be, then what only a cast can do.
             match self.sol.coerce(from, to) {
                 Some(Adj { last, derefs, auto, .. }) => {
-                    if *inst != DEAD && (last.is_some() || derefs > 0) {
-                        let inst = self.inst(*f, *inst);
+                    if let Some(inst) = *inst
+                        && (last.is_some() || derefs > 0)
+                    {
+                        let inst = self.inst(*f, inst);
                         (inst.op, inst.flags) = (Op::Cast, last.map_or(0, |l| l as u8));
                     }
                     let _ = auto;
@@ -109,8 +111,8 @@ impl<W: Door> Check<'_, '_, W> {
                 None => match self.bad_cast(from, to) {
                     Some(wrong) => self.error_at(wrong, *tok),
                     None => {
-                        if *inst != DEAD {
-                            self.inst(*f, *inst).op = Op::Cast
+                        if let Some(inst) = *inst {
+                            self.inst(*f, inst).op = Op::Cast
                         }
                     }
                 },
@@ -119,8 +121,8 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.s.late = late;
     }
-    fn inst(&mut self, f: u32, inst: u32) -> &mut Inst {
-        &mut self.s.done[f as usize].as_mut().expect("it has ended").code.insts[inst as usize]
+    fn inst(&mut self, f: ClosureId, inst: InstId) -> &mut Inst {
+        &mut self.s.done[f.index()].as_mut().expect("it has ended").code.insts[inst.index()]
     }
 
     // Closures.
@@ -129,15 +131,15 @@ impl<W: Door> Check<'_, '_, W> {
         for id in std::mem::take(&mut self.s.ended) {
             // BACK: what a closure takes hangs on copy or move, so on all types.
             let kind = self.captures(id);
-            let kind = match self.sol.s.closures[id as usize].kind {
+            let kind = match self.sol.s.closures[id.index()].kind {
                 Some(kind) => kind,
                 None => {
                     self.closure_kind(id, kind);
                     kind
                 }
             };
-            let (params, ret) = (self.sol.s.closures[id as usize].params, self.sol.s.closures[id as usize].ret);
-            if let Some(done) = &mut self.s.done[id as usize] {
+            let (params, ret) = (self.sol.s.closures[id.index()].params, self.sol.s.closures[id.index()].ret);
+            if let Some(done) = &mut self.s.done[id.index()] {
                 done.code.kind = Some(kind);
                 let mut signature = match self.sol.ty.kind(params) {
                     TyKind::Tuple(tys) => self.sol.ty.list(tys).to_vec(),
@@ -163,8 +165,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// What a closure takes, and how, from the uses in its body. rustc: `upvar.rs`. Gives the kind that follows.
-    fn captures(&mut self, id: u32) -> ClosureKind {
-        let Some(mut done) = self.s.done[id as usize].take() else {
+    fn captures(&mut self, id: ClosureId) -> ClosureKind {
+        let Some(mut done) = self.s.done[id.index()].take() else {
             return ClosureKind::Fn;
         };
         let mut kind = ClosureKind::Fn;
@@ -192,7 +194,7 @@ impl<W: Door> Check<'_, '_, W> {
                         By::Move
                     }
                 }
-                How::Call(ty) => match self.closure_of(ty).and_then(|id| self.sol.s.closures[id as usize].kind) {
+                How::Call(ty) => match self.closure_of(ty).and_then(|id| self.sol.s.closures[id.index()].kind) {
                     Some(ClosureKind::FnMut) => By::Mut,
                     Some(ClosureKind::FnOnce) => {
                         if self.sol.is_copy(ty) == Tri::Yes {
@@ -298,8 +300,8 @@ impl<W: Door> Check<'_, '_, W> {
                 let place = PlaceId::new(self.s.out.places.len() - 1);
                 captures.push(Capture { place, by });
                 // For the function around, the closure's making is a use.
-                if self.s.out.locals[local.index()].owner.0 != done.parent
-                    && let Some(parent) = &mut self.s.done[done.parent as usize]
+                if self.s.out.locals[local.index()].owner != done.parent
+                    && let Some(parent) = &mut self.s.done[done.parent.index()]
                 {
                     parent.uses.push(Use { place, how: How::Capture(by) });
                 }
@@ -307,11 +309,11 @@ impl<W: Door> Check<'_, '_, W> {
         }
         // `false`: a closure that would hold itself has no type.
         let tuple = self.sol.ty.make_tuple(&holds);
-        if !self.sol.ty.unify(self.sol.s.closures[id as usize].holds_var, tuple) {
-            self.error_at(Wrong::Mismatch, self.sol.s.closures[id as usize].tok)
+        if !self.sol.ty.unify(self.sol.s.closures[id.index()].holds_var, tuple) {
+            self.error_at(Wrong::Mismatch, self.sol.s.closures[id.index()].tok)
         }
         done.code.captures = captures;
-        self.s.done[id as usize] = Some(done);
+        self.s.done[id.index()] = Some(done);
         kind
     }
 
@@ -368,23 +370,23 @@ impl<W: Door> Check<'_, '_, W> {
                         a: Operand::copy(place).bits(),
                         b: right.bits(),
                     };
-                    let store = self.inst(f, call + 1);
+                    let store = self.inst(f, InstId::new(call.index() + 1));
                     *store = Inst {
                         op: Op::Store,
                         flags: 0,
                         n: 0,
                         ty: lhs,
                         a: place.0,
-                        b: Operand::value(call as usize).bits(),
+                        b: Operand::result(Some(call)).bits(),
                     };
-                    if let (Some((at, from, to, head)), Some(done)) = (order, &mut self.s.done[f as usize]) {
+                    if let (Some((at, from, to, head)), Some(done)) = (order, &mut self.s.done[f.index()]) {
                         swap(&mut done.code, &mut done.moved, at, from, to, head)
                     }
                     self.forget_call(callee, fact);
                     self.forget_adjust(side);
                 }
                 Late::Call { f, borrow, callee, ty, fact, expr } => {
-                    let kind = self.closure_of(ty).and_then(|id| self.sol.s.closures[id as usize].kind);
+                    let kind = self.closure_of(ty).and_then(|id| self.sol.s.closures[id.index()].kind);
                     let lang = self.sol.lang;
                     let of = match kind {
                         Some(ClosureKind::FnMut) => {
@@ -415,18 +417,18 @@ impl<W: Door> Check<'_, '_, W> {
                     };
                     let id = self.sol.trait_fn(of, 0);
                     if let (Some(facts), Fact::Adjust(expr, n)) = (&mut self.facts, expr) {
-                        let list = &mut facts.exprs[expr as usize].2;
+                        let list = &mut facts.exprs[expr.index()].2;
                         if of == self.sol.lang.fn_mut {
                             list[n as usize] = Adjust::RefMut
                         } else {
                             list.truncate(n as usize)
                         }
                     }
-                    if let Callee::Closure { of, .. } = &mut self.s.out.callees[callee as usize] {
+                    if let Callee::Closure { of, .. } = &mut self.s.out.callees[callee.index()] {
                         *of = id
                     }
                     if let Some(facts) = &mut self.facts
-                        && let Some(call) = facts.calls.get_mut(fact as usize)
+                        && let Some(call) = fact.and_then(|fact| facts.calls.get_mut(fact.index()))
                     {
                         call.1 = id
                     }
@@ -437,15 +439,15 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn forget_adjust(&mut self, side: Fact) {
         if let (Some(facts), Fact::Adjust(expr, n)) = (&mut self.facts, side) {
-            facts.exprs[expr as usize].2.truncate(n as usize)
+            facts.exprs[expr.index()].2.truncate(n as usize)
         }
     }
     /// It is no call after all.
-    fn forget_call(&mut self, callee: u32, fact: u32) {
+    fn forget_call(&mut self, callee: CalleeId, fact: Option<CallFact>) {
         self.sol.s.callees.retain(|(_, c)| *c != callee);
         self.sol.s.impls.retain(|(c, _)| *c != callee);
         if let Some(facts) = &mut self.facts
-            && let Some(call) = facts.calls.get_mut(fact as usize)
+            && let Some(call) = fact.and_then(|fact| facts.calls.get_mut(fact.index()))
         {
             call.0.first.mark = Mark(1)
         }
