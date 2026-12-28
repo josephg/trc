@@ -5,10 +5,10 @@
     core/traits/edits/check.py --long    more of them and 10,000 edits of a real crate, about ten minutes: a step of tools/check.py
     core/traits/edits/check.py --mistakes    every mistake that can be planted is found, half an hour or more. It is no step of
                                          tools/check.py: run it by night, and whenever the solver, its tables or these tests change:
-                                         q test --background --limit 90m -- core/traits/edits/check.py --mistakes
+                                         q test --background --limit 90m --data traits -- core/traits/edits/check.py --mistakes
 
 After each build that was not cancelled, all that a body was told, every answer and the number of all entries are compared with
-those of a fresh start on the same world, and every count is made again. The real crates are in --data, on leaf: `ext/out` of the
+those of a fresh start on the same world, and every count is made again. The real crates are in --data, `out` of the data `traits` of the queue (q test --data traits), by the
 traits lab. It fails if anything differs, if fewer builds, results or answers were compared than LEAST says, or if a mistake is not
 found that KNOWN does not name.
 """
@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(os.path.dirname(HERE))
 TARGET = os.environ.get("CARGO_TARGET_DIR", f"{CORE}/target")
-DATA = "/scratch/derust/traits/ext/out"
+DATA = os.environ.get("DATA", "/no-data") + "/traits/out"
 # At least so many must have been compared by each run.
 LEAST = {
     "random": {"builds": 4_000, "ends": 180_000, "answers": 180_000},
@@ -110,7 +110,7 @@ def main():
         if args.long:
             checks.compared("10,000 edits", "real", args.data, "itertools@0.15.0", 10_000, 500)
     else:
-        print(f"NOT RUN: edits of real crates: there is no {args.data}; it is on leaf")
+        print(f"NOT RUN: edits of real crates: there is no {args.data}; it needs q test --data traits")
     print("edits are right" if not checks.faults else f"{checks.faults} checks FAILED")
     return checks.faults > 0
 

@@ -1,6 +1,6 @@
 #!/bin/sh
-# On leaf: ui.sh : reads the bodies of all functions in rustc's tests/ui that rustc accepts, for their form alone. None may be called wrong.
-set -e; cd "$(dirname "$0")"; UI=${UI:-/scratch/derust/against/rustc-1.101.0/tests/ui}
+# ui.sh : reads the bodies of all functions in rustc's tests/ui that rustc accepts, for their form alone. None may be called wrong.
+set -e; cd "$(dirname "$0")"; UI=${UI:-$(python3 ../../../tools/rusttests.py | tail -1)/tests/ui}
 [ -d "$UI" ] || { echo "NOT RUN: $UI is not on this machine"; exit 0; }
 W=$(mktemp -d); trap 'rm -r "$W"' EXIT
 # A folder of its own: judge.py may run at the same time and builds the same program with other flags.
