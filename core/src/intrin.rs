@@ -412,7 +412,8 @@ impl Fx<'_> {
                     };
                     self.store(ret, d.p, 0, r);
                     self.bind(end);
-                    return Some(E::new(ret, M(d.p, 0)));
+                    // Of `Option<T>` it is a number already, and of the `7.0` in `&7.0` it turns out to be one later.
+                    return Some(self.pre0::<false>(E::new(ret, L(d.p, 0))));
                 }
                 let r = self.e1(op::DISC, ty, p, 0);
                 // That has 64 bits, which only matters where registers are typed.
