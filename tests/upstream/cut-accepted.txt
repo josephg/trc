@@ -76,7 +76,6 @@ generic-const-items/misplaced-where-clause.rs
 generics/single-colon-path-not-const-generics.rs
 half-open-range-patterns/half-open-range-pats-inclusive-dotdotdot-bad-syntax.rs
 half-open-range-patterns/half-open-range-pats-inclusive-no-end.rs
-impl-restriction/feature-gate-impl-restriction.rs
 impl-restriction/recover-incorrect-impl-restriction.rs
 impl-restriction/trait-alias-cannot-be-impl-restricted.rs
 impl-trait/extra-impl-in-trait-impl.rs
