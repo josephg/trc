@@ -13,7 +13,7 @@
 The jobs go through the queue (`q list`): it builds both compilers, profile `release`, and each job runs both in turns, alone on simbox. No
 number is compared with one of another day.
 MORE and less: the median and the best run both differ by more than they do when nothing has changed. How much that is, for each number, is in
-tests/speed_baseline.tsv, with what the baseline needed. All else is noise. NOT MEASURED: a build failed, with why.
+tests/speed_baseline.tsv, with what the baseline needed. All else is noise. About 1 in 100 numbers is still marked by chance: believe what several say. NOT MEASURED: a build failed, with why.
 
 What each job measures is in tools/comparerun.py. Units: ms, M (million instructions), MB (peak memory of the largest process, or size of a program).
 """
