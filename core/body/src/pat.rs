@@ -568,6 +568,8 @@ impl<W: Door> Check<'_, '_, W> {
                 | Pat::Or { .. }
                 | Pat::Str(_)
                 | Pat::Bytes(_)
+                // Its own type may be a reference.
+                | Pat::Const(..)
         );
         if peels {
             while let TyKind::Ref { mutable, to } = self.sol.ty.kind(ty) {

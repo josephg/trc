@@ -56,6 +56,8 @@ pub enum Tell {
     Valued(Operand, Ty),
     /// The same of the value that lies in a place now, and is read or looked at next.
     ValuedAt(Place, Ty),
+    /// `let _: T;`: the type has to make sense.
+    Stated(Ty),
     /// `|..| -> T`
     Result(Ty),
     /// A type or lifetime that a path names, for what the path leads to.
@@ -158,6 +160,11 @@ impl<W: Door> Check<'_, '_, W> {
             Is::Place(Pl { local, from, len, .. }) => self.tell(Tell::ValuedAt(Place { local, from, len }, ty)),
             // What a reference leads to that has no place of its own.
             Is::Behind(_) => {}
+        }
+    }
+    pub fn tell_stated(&mut self, ty: Option<Ty>) {
+        if let Some(ty) = ty.filter(|_| self.tells_here()) {
+            self.tell(Tell::Stated(ty))
         }
     }
     pub fn tell_result(&mut self, ty: Option<Ty>) {

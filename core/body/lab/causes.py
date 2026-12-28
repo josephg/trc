@@ -16,7 +16,7 @@ CAUSES = [
     ("wrong: `x[..n]` takes the impl of the slice, not of the array", r"^call .*ops::index::Index"),
     ("wrong: two-phase borrow told as `&mut`, or the reverse", r"^expr .*\[(\w*)2(\w*)\], found.*\[\1M\2\]|^expr .*\[(\w*)M(\w*)\], found.*\[\3(2)\4\]"),
     ("missing: intrinsic, declared without a body", r"E0000 .*`(pub )?(const )?(unsafe )?(fn|const|unsafe) "),
-    ("missing: union built with one of its fields", r"E0063"),
+    ("missing: union built with one of its fields", r"E0784"),
     ("told differently: `!` where `!` is wanted", r"is ! \[N\], found ! \[\]"),
     ("told differently: raw pointers that are compared are lent first", r"^expr .*is \*(mut|const) .*\[-\], found .*\[R\]"),
     ("told differently: a step of lending or `unsize` more or less", r"^expr .*is .*\[[A-Z0-9-]*\], found (?!nothing).*\[[A-Z0-9]*\]$"),

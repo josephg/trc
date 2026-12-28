@@ -140,6 +140,7 @@ fn fault(terms: &Terms, code: &Code, id: usize) -> Option<String> {
                             Tell::Typed(..)
                             | Tell::Valued(..)
                             | Tell::ValuedAt(..)
+                            | Tell::Stated(_)
                             | Tell::Result(_)
                             | Tell::Named(..) => {}
                             Tell::Label(_) => unreachable!("handled above"),
@@ -192,6 +193,10 @@ fn fault(terms: &Terms, code: &Code, id: usize) -> Option<String> {
 
 /// The first fault in what is told of a body.
 pub fn fault_of(terms: &Terms, code: &Code) -> Option<String> {
+    let is_open = |inst: &&Inst| inst.ty.is_local();
+    if let Some(inst) = code.fns.iter().flat_map(|f| &f.insts).find(is_open) {
+        return Some(format!("a type is still open: {inst:?}"));
+    }
     let of_one = |id: usize| {
         let fault = fault(terms, code, id)?;
         // With what stands there: enough to see it without running this once more.

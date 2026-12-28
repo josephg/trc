@@ -172,7 +172,7 @@ pub struct Adt {
     /// `#[fundamental]`, like `Box`: for the question whose type it is, its first type argument counts as well.
     pub is_fundamental: bool,
     pub params: Box<[ParamKind]>,
-    /// By argument.
+    /// By argument. That of a constant is `Invariant`, also if no field has it.
     pub variances: Box<[Variance]>,
     /// What must be `Sized` for it to be so.
     pub sized: Option<Scheme>,

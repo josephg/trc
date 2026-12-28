@@ -257,7 +257,7 @@ fn run(args: &[String]) {
 /// was asked for may differ. `false`: something else does, or nothing was there to compare; or what is told of scopes
 /// is not whole.
 fn notes_change_nothing(world: &World) -> bool {
-    std::panic::set_hook(Box::new(|_| {}));
+    std::panic::set_hook(Box::new(|p| *PANIC.lock().expect("free") = p.to_string()));
     let new_worker = |which: usize| {
         let mut worker = Worker::new(world);
         if which > 0 {
@@ -286,14 +286,23 @@ fn notes_change_nothing(world: &World) -> bool {
             }));
             said.unwrap_or_else(|_| {
                 workers[which] = new_worker(which);
-                Default::default()
+                (format!("panic: {}", PANIC.lock().expect("free")), (0, 0), 0, None)
             })
         });
         let [(with, notes, none, _), (without, no_notes, none_either, _), (telling, _, all, fault)] = said;
         (asked, read, told) = (asked + notes.0, read + notes.1, told + all);
         if with != without || with != telling || no_notes != (0, 0) || none + none_either != 0 {
             different += 1;
-            println!("not the same with and without notes: {}", world.name_of(body))
+            println!("not the same with and without notes: {}", world.name_of(body));
+            // From where they part.
+            for (kind, other) in [("without", &without), ("telling", &telling)]
+                .iter()
+                .filter(|(_, other)| *other != &with)
+            {
+                let same = with.bytes().zip(other.bytes()).take_while(|(a, b)| a == b).count();
+                let part = |text: &str| text.chars().skip(same.saturating_sub(80)).take(200).collect::<String>();
+                println!("    with: {}\n    {kind}: {}", part(&with), part(other))
+            }
         }
         if let Some(fault) = fault {
             faults += 1;

@@ -1,14 +1,14 @@
 # For judge.py: by crate, the hash of the instructions of all bodies as they were accepted last. They show only that nothing changes unseen. That
 # they are right is shown elsewhere: until the drops (find 1 to 9 of designs/CORE.md) they were the lab's, whose programs ran, but for references to
 # constants; the chains were then cut out of both texts, and 22,461 of 22,463 bodies were the same, the other two but for a field of a `Nop`. With the solver of core/traits all were the same as with the lab's.
-bstr@1.12.1 dc32178bfdc0cc86
+bstr@1.12.1 205b9e35d3e8eee2
 hashbrown@0.17.2 c82b614b7bc3a460
-serde_json@1.0.157 abe8d6ae8103776d
+serde_json@1.0.157 ef09329e159a6a33
 itertools@0.15.0 8d2a4042480f3d0d
-time@0.3.55 a8deda486219f0bd
-rayon@1.12.0 040c55e2b92fbb6b
+time@0.3.55 82af94c03c3e4398
+rayon@1.12.0 7da74c03eaa1f3a0
 clap_builder@4.6.7 d3b50c22d9c62f1f
 serde_core@1.0.230 1c3e39b56ee1d19f
-regex_automata@0.4.19 5b92d5fadf925029
-syn@3.0.12 662a9dda57062794
-tokio@1.54.1 0b51212f180bac7f
+regex_automata@0.4.19 7f28c1f527adce0f
+syn@3.0.12 eea195cb5c30caec
+tokio@1.54.1 a88a858adb84c2ce

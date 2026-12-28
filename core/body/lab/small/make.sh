@@ -19,7 +19,7 @@ rustc +$V --edition 2024 --cap-lints=allow --error-format=short "$X/forever.rs" 
 WANTED=$(sed -n '/^pub mod no {/,/^}/p' forever.rs | grep -c "pub fn"); FOUND=$(grep -c "E0716" "$X/forever.err"); ALL=$(grep -c "error\[" "$X/forever.err")
 [ "$WANTED/$WANTED" = "$FOUND/$ALL" ] || { echo "of $WANTED functions rustc refuses $FOUND, with $ALL errors:"; cat "$X/forever.err"; exit 1; }
 # which functions are refused, and in which lines
-{ cat verdicts.rs; echo 'use names::*; fn main() {} pub mod clone { pub use std::clone::Clone; } pub mod ops { pub mod deref { pub use std::ops::Deref; } }'
+{ cat verdicts.rs; echo 'use names::*; fn main() {} pub mod clone { pub use std::clone::Clone; } pub mod marker { pub use std::marker::Copy; } pub mod ops { pub mod deref { pub use std::ops::Deref; } }'
   echo "#[path = \"$HERE/names.rs\"] pub mod names;"; } > "$X/verdicts.rs"
 rustc +$V --edition 2024 --cap-lints=allow --error-format=short "$X/verdicts.rs" --emit=metadata -o "$X/verdicts.meta" 2> "$X/verdicts.err" || true
 sed -n 's/^\([0-9]*\):.*\/\/~ \(E[0-9]*\)$/\1 \2/p' <<L > "$X/wanted"

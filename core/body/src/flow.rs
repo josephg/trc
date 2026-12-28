@@ -1145,7 +1145,33 @@ impl<W: Door> Check<'_, '_, W> {
         s.fields.push(n as u32);
         Some(ty)
     }
+    /// A union gets one field: the value is written there, and the rest of it is nothing.
+    fn union_end(&mut self, s: Struct, first: u32) -> Val {
+        let [field] = s.fields[..] else {
+            if !s.wrong {
+                self.error(Wrong::UnionFieldCount, first)
+            }
+            self.unwait_many(s.fields.len());
+            return Val { ty: s.ty, ..self.error_val() };
+        };
+        let op = self.unwait();
+        let proj = Proj::Field { variant: 0, field };
+        let ty = self.proj_ty(s.ty, proj);
+        self.flush();
+        let local = self.new_local(s.ty, None);
+        self.s.loose[local.index()] = true;
+        self.begin_life(local, None);
+        let part = self.project(Pl::of(local), proj);
+        let place = self.place_id(part);
+        self.emit_store(ty, place, op);
+        // It is read once, so it can be moved also if it could be copied.
+        let whole = self.place_id(Pl::of(local));
+        self.val(s.ty, Is::Op(Operand::moved(whole)))
+    }
     pub fn struct_end(&mut self, s: Struct, base: Option<Val>, first: u32) -> Val {
+        if self.sol.adt(s.adt).is_union && base.is_none() {
+            return self.union_end(s, first);
+        }
         let count = self.sol.adt(s.adt).variants[s.variant as usize].fields.len();
         if base.is_none() && !s.wrong && s.fields.len() < count {
             self.error(Wrong::FieldLeftOut, first)
@@ -1159,7 +1185,7 @@ impl<W: Door> Check<'_, '_, W> {
 }
 
 impl Elements {
-    pub fn want<W: Door>(&self, check: &Check<'_, '_, W>) -> Want {
+    pub fn want<W: Door>(&self, check: &mut Check<'_, '_, W>) -> Want {
         check.hint(self.now.unwrap_or(self.to))
     }
 }

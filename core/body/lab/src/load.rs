@@ -3,7 +3,7 @@
 
 use crate::world::{Scope, World};
 use derust_body::items::*;
-use derust_body::token::{closing, lex, Kind, Symbol, Symbols};
+use derust_body::token::{closing, lex, Kind, Symbol, Symbols, Tok};
 use derust_body::types::{AssocId, ClosureItem, OpaqueId, Ty};
 use derust_traits::heads::Head;
 use derust_traits::ids::{CoroutineId, Crates};
@@ -706,7 +706,15 @@ fn fill(
                 own.names.insert(key, is);
                 continue;
             }
-            let there = *scopes[outer.index()].names.entry(key).or_insert(is);
+            let known = scopes[outer.index()].names.entry(key).or_insert(is);
+            // A plain type and the module of its name: the reader knows the type without being told.
+            if let (Def::Type(_), Def::Module(_)) = (*known, is) {
+                *known = is
+            }
+            if let (Def::Module(_), Def::Type(_)) = (*known, is) {
+                continue;
+            }
+            let there = *known;
             if there != is {
                 own.names.insert(key, is);
             }
@@ -742,6 +750,11 @@ fn fill(
         told.at = (body.lo, body.hi);
         if let Err((_, why)) = ok {
             told.odd.push(why.into())
+        }
+        // rustc calls the whole declaration the body of an intrinsic that has none.
+        let first = toks.get(range.start as usize).map(|tok: &Tok| tok.kind);
+        if body.kind == b'f' && first != Some(Kind::OpenBrace) {
+            told.odd.push("intrinsic".into())
         }
         if unknown {
             told.odd.push("name".into())

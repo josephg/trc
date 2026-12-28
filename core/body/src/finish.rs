@@ -507,6 +507,7 @@ impl<W: Door> Check<'_, '_, W> {
                 if let Tell::Typed(_, ty)
                 | Tell::Valued(_, ty)
                 | Tell::ValuedAt(_, ty)
+                | Tell::Stated(ty)
                 | Tell::Result(ty)
                 | Tell::Named(_, _, ty) = tell
                 {
