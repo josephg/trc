@@ -324,16 +324,15 @@ impl Fx<'_> {
         }
         self.b.nochk(self.g) && (self.b.lib & crate::pre::NOCHK != 0 || !self.cmode || self.prom)
     }
-    /// Does each program say whether this body has checks for overflow? So it is with some of the library, whose bodies
-    /// all programs of a project share. Smaller numbers have one instruction for both, which is settled when code is
-    /// made.
+    /// Does whoever makes the code say whether this body has checks for overflow? So it is with some of the library,
+    /// whose bodies all programs of a project share, and with generic fns where crates have different checks. Smaller
+    /// numbers have one instruction for both, which is settled when code is made.
     fn is_for_programs(&self) -> bool {
         use crate::pre::{CHECKED, DEPENDS, NOCHK};
-        let is_shared = self.b.lib & DEPENDS != 0 || self.g.only_lib && crate::project::mixed_checks();
-        crate::project::on()
+        let is_mixed = self.g.mixes_overflow();
+        (is_mixed || crate::project::on() && self.b.lib & DEPENDS != 0)
             && self.one_way.is_none()
             && !self.cmode
-            && is_shared
             && self.b.lib & (NOCHK | CHECKED) == 0
     }
     /// `l o r` with checks and without, one behind the other, and a branch for the program to choose.

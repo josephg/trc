@@ -55,10 +55,10 @@ Debug builds check, as rustc's do (core/src/ubchk.rs): `*p` that is read, writte
 
 - One comparison finds both: the address is rotated right by the low bits that have to be 0, so that these make it too large, and 1 is taken away, which makes null the largest number. The report turns it back.
 - The same pointer again, in the same block and not set since, is not checked again (`Fx::good`).
-- **Who decides.** The crate of the fn, not the one that uses it: its `cfg(ub_checks)`, which is kept with the crate. The library has none. For overflow the same holds, but in generic and `#[inline]` fns the crate being compiled must have the checks too (`Fx::checks`, `Body::nochk`). `tests/crates/46_*` and `47_*`.
+- **Who decides.** The crate of the fn, not the one that uses it: its `cfg(ub_checks)`, which is kept with the crate. The library has none. For overflow the same holds, but in generic and `#[inline]` fns the crate that makes the code must have the checks too (`Fx::checks`, `Body::nochk`): for what a plain fn calls that is the crate of that fn. If crates differ in this, a generic or `#[inline]` fn is there twice, and vtables too (`pre::Other`, `G::checks_of`). `tests/crates/46_*`, `47_*`, `64_*` and `65_*`.
 - rustc does **not** check `ptr::read`, `ptr::write` and `write_bytes`.
 - What fns of the library ask of `unsafe` code (`slice::get_unchecked requires ..`): all of it, with upstream's messages.
-- The column differs in `let ref x = *p` and for a `Box` behind a raw pointer. A fn that is not generic in a crate with other checks than ours, and calls a generic one of the library that follows the user (`sum`), gets what our crate has; with rustc what its own has.
+- The column differs in `let ref x = *p` and for a `Box` behind a raw pointer.
 - Costs [M]: nothing for code without raw pointers and `transmute`; 80,000 lines full of `*p` take 12% more instructions to compile, and the file is 40% larger.
 
 ## Differences

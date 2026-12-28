@@ -97,7 +97,7 @@ impl G {
         } else {
             i
         };
-        let i = if !self.old.odd.is_empty() && crate::pre::quiet() {
+        let i = if !self.old.odd.is_empty() && crate::pre::other() != Default::default() {
             self.odd_one(i, depth)
         } else {
             i

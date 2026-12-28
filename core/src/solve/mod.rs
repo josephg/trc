@@ -12,6 +12,8 @@ pub mod flow;
 pub mod follow;
 pub mod live;
 pub mod log;
+#[cfg(test)]
+mod tests;
 use ends::Ends;
 use flow::Flow;
 use follow::Follow;

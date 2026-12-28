@@ -1222,7 +1222,7 @@ impl<'g> Collect<'g> {
             a.repr = attr::repr(g, h.first, &h.attributes, a);
         }
         let l = &self.o.variants[a.variants as usize..];
-        if a.repr >> attr::INT == 0 && l.iter().any(|v| v.kind != Form::Unit) && l.iter().any(|v| v.tok != 0) {
+        if a.int_type().is_none() && l.iter().any(|v| v.kind != Form::Unit) && l.iter().any(|v| v.tok != 0) {
             fail(
                 a.tok - 1,
                 "`#[repr(inttype)]` must be specified for enums with explicit discriminants and non-unit variants",

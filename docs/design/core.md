@@ -130,6 +130,8 @@ bitreverse rotate_left rotate_right three_way_compare`, `copy copy_nonoverlappin
 `unreachable assume likely unlikely cold_path type_id`.
 Those of numbers are all there. Done by the compiler (`intrin.rs`): the bits, rotations, overflow, `transmute`, rounding and `sqrt`, atomics. Each has a body too, which is used where the type is not known yet, is 128 bits wide, or the machine has nothing for it (`atomic_and` on x86-64). `Bits`, `Float` and `Atom` in
 `core::intrinsics` are how the bodies tell the types apart: rustc has no such bounds, so its own core can only be used when the calls in generic fns are resolved per instance.
+A type that an intrinsic is not for has a default there that calls `wrong`: E0511 when the code is made, never a trap. Atomic numbers of 16 bytes are `asm!` in `intrins.rs` (`wide`): `cmpxchg16b`, or `movdqa` with AVX, on x86-64, `caspal` and pairs on arm64. A program for a processor that may not have `cmpxchg16b` gets the error that rustc's linker
+gives, `undefined symbol: __atomic_load_16`; only `cmpxchg16b` of `core::arch` works there too, as such programs ask the processor first.
 
 **Where it lives.** In an image below every crate, see "Our core" in crates.md. `core`, `std` and `alloc` all name it. It costs a program that does not use it 0.05 ms, one that does no more than its bodies. Is it the crate being compiled? Then `lang` attributes count and `lang_items` fills
 `G::lang` and `G::prel`, which the image keeps. `g.in_core(module)` asks whether something is of it. After a change of `core.rs` nothing has to be done: the hash of the compiler changes, and with it the name of the image. Check all of it, not only what programs use, with
