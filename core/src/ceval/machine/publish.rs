@@ -9,7 +9,9 @@ impl Machine<'_> {
     fn publish(&mut self, i: usize, into: Destination) -> u32 {
         let g = self.g;
         // The locals of fns that were called are not even in the list any more.
-        let Some(allocated) = self.memory.get(i).map(|m| m.allocated) else { self.dangles() };
+        let Some(allocated) = self.memory.get(i).map(|m| m.allocated) else {
+            self.dangles()
+        };
         match allocated {
             Allocated::Yes => {
                 self.bad("encountered `const_allocate` pointer in the final value that was not made global")
