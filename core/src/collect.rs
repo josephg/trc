@@ -12,14 +12,11 @@
 //!
 //! | Module | What is there |
 //! |---|---|
-//! | walk.rs | the walk (1, 3) and its lists: `Chunk`, made of `Piece`s, with a `Hole` where a call of a macro is |
+//! | walk.rs | the walk (1, 3) and its lists, items in bodies, `scopes` and `expand` |
 //! | itemattrs.rs, attributes.rs | attributes in front of items: reading them, and the list of what they say; `cfg` |
-//! | nested.rs | items in bodies, and macros called in bodies that may make some |
-//! | holes.rs | calls of macros between items, macros as attributes and derives, `expand` and `scopes` |
 //! | enter.rs | the lists into the tables (4), names that are defined twice, intrinsics |
 //! | visible.rs, stability.rs | asked later, of the text of an item: who sees it, which feature it needs |
-pub use crate::walk::CRATE;
-pub use crate::{enter::*, holes::*, itemattrs::*, nested::*, stability::*, visible::*, walk::*};
+pub use crate::{enter::*, itemattrs::*, stability::*, visible::*, walk::*};
 use crate::{glob::*, imports, lex::*, mac::*};
 use std::sync::atomic::Ordering::*;
 /// In edition 2015 the root has an `extern crate std;`, or `core`, unless it is another's name there.
@@ -136,7 +133,7 @@ fn number_modules(g: &G, chunks: &[Chunk]) -> Vec<Mods> {
     let mut cur = root;
     let mut mods = vec![];
     for c in chunks {
-        if c.bare {
+        if c.is_bare {
             g.modules.at(cur as usize).bare = true;
         }
         let mut m = Mods { base: g.modules.len() as u32, up: vec![cur] };
@@ -145,12 +142,12 @@ fn number_modules(g: &G, chunks: &[Chunk]) -> Vec<Mods> {
             m.up.push(cur);
         }
         for x in &c.mods {
-            let parent = m.get(g, x.parent, 0);
+            let parent = m.module(ModuleRef::of_bits(x.parent));
             assert!(parent < g.modules.len() as u32, "module inside itself");
             g.modules.push(Module { parent, ..*x });
         }
-        g.note_dirs(c, m.up[0], |x| m.get(g, x, 0));
-        cur = m.get(g, c.end, 0);
+        g.note_dirs(c, &m);
+        cur = m.module(c.end);
         mods.push(m);
         if let Some(k) = &c.kid {
             assert!(g.modules[cur as usize].name == k.name, "file for another module");
@@ -163,15 +160,15 @@ fn files_of(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<(u32, u32)> {
     let mut files = vec![];
     for (c, m) in chunks.iter().zip(mods) {
         for x in &c.marks {
-            if let Mark::Start(p, _) = x {
-                files.push((m.up[0], *p));
+            if let Mark::Start { at, .. } = x {
+                files.push((m.up[0], *at));
             }
         }
     }
     // A crate that a `#![cfg(..)]` cuts out has none.
     let first = mods.iter().position(|m| m.up[..] == [g.root.peek()]);
-    if let Some(i) = first.filter(|i| g.own(chunks[*i].from.0)) {
-        files.push((g.root.peek(), chunks[i].from.0));
+    if let Some(i) = first.filter(|i| g.own(chunks[*i].walk_from)) {
+        files.push((g.root.peek(), chunks[i].walk_from));
     }
     files
 }
@@ -181,7 +178,10 @@ fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>) {
     let mut walked = 0;
     let mut walk = (g.mac.procs.peek()).then(|| crate::order::Walk::new(g, files));
     loop {
-        *g.mac.awaited.write().unwrap() = late.iter().filter_map(|h| Some((h.m, waiting_name(g, h.p)?))).collect();
+        *g.mac.awaited.write().unwrap() = late
+            .iter()
+            .filter_map(|h| Some((h.module.settled(), waiting_name(g, h.p)?)))
+            .collect();
         im.resolve(g, late.is_empty());
         if !g.syms.macs.load(Relaxed) {
             break;
@@ -214,10 +214,7 @@ fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>) {
 }
 /// The name of what waits at `p`, attributes first, if it is an item that a path can name.
 fn waiting_name(g: &G, p: u32) -> Option<u32> {
-    let mut q = p;
-    while g.tok(q) == k::HASH {
-        q += 2 + g.tok(q + 1).payload();
-    }
+    let mut q = behind_attributes(g, p);
     if g.tok(q) == kw(s::PUB) {
         q += 1;
         if g.tok(q).kind() == k::LP {
@@ -247,9 +244,9 @@ fn expand_late(g: &G, late: &[Hole]) -> Vec<Piece> {
                 .iter()
                 .filter(|x| !l || x.0 >= new || files.iter().any(|c| (c.0..=c.1).contains(&x.0))),
         );
-        g.mac.made.get_mut().extend(r.made);
-        for (name, id, at) in r.exports {
-            export(g, name, id, at);
+        g.mac.made.get_mut().extend(r.made.into_iter().map(<(u32, u32, u32)>::from));
+        for m in r.exports {
+            export(g, m);
         }
         for u in &r.uses {
             macro_uses(g, u);
@@ -262,7 +259,7 @@ fn expand_late(g: &G, late: &[Hole]) -> Vec<Piece> {
 #[cold]
 fn not_found(g: &G, h: &Hole) {
     let mut x = X::new(g);
-    (x.module, x.scope) = (h.m, Some(h.scope));
+    (x.module, x.scope) = (h.module.settled(), Some(h.scope));
     let mut q = h.p;
     loop {
         while g.tok(q).kind() != k::MACID {
@@ -381,7 +378,9 @@ pub fn macro_uses(g: &G, uses: &MacroUses) {
     }
     g.mac.uses.put(true);
 }
-pub fn export(g: &G, name: u32, id: u32, at: u32) {
+/// Enters a macro that other crates see.
+pub fn export(g: &G, m: ExportedMacro) {
+    let ExportedMacro { name, id, at } = m;
     g.names.get_mut().reserve(1);
     g.mac.paths.row(name as usize).set(1);
     if !g.names.at(g.root.peek(), MACSYM | name).define(0, mkdef(d::MACRO, id), 0) {

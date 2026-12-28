@@ -115,9 +115,9 @@ impl<'g> Walk<'g> {
         let mut c = self.c.take().unwrap_or_else(|| {
             let mut x = X::new(g);
             x.calls_foreign = true;
-            Collect::new(g, 0, 0, Some(Box::new(x)))
+            Collect::of_holes(g, x)
         });
-        self.fresh = c.x.as_ref().unwrap().pos().max(crate::load::X0);
+        self.fresh = c.hole().x.pos().max(crate::load::X0);
         let old = std::mem::take(&mut self.todo);
         let n = old.len();
         if !std::mem::replace(&mut self.begun, true) {
@@ -151,7 +151,7 @@ impl<'g> Walk<'g> {
                 t.place.new.remove(0);
             }
             (self.place, self.live, self.blocks) = (t.place, t.live, t.blocks);
-            let x = c.x.as_mut().unwrap();
+            let x = &mut c.hole().x;
             x.depth = t.depth;
             x.uses.clear();
             self.unsure.clear();
@@ -169,7 +169,7 @@ impl<'g> Walk<'g> {
                 }
             }
         }
-        c.forget();
+        c.hole().now = Filling::default();
         self.c = Some(c);
         some || self.todo.len() != n
     }
@@ -435,14 +435,14 @@ impl<'g> Walk<'g> {
             q = after;
         }
     }
-    fn here(&self, c: &Collect<'g>) -> [usize; 4] {
-        [self.live as usize, self.blocks.len(), self.unsure.len(), c.x.as_ref().unwrap().uses.len()]
+    fn here(&self, c: &mut Collect<'g>) -> [usize; 4] {
+        [self.live as usize, self.blocks.len(), self.unsure.len(), c.hole().x.uses.len()]
     }
     fn back(&mut self, c: &mut Collect<'g>, l: [usize; 4]) {
         self.live = l[0] as u32;
         self.blocks.truncate(l[1]);
         self.unsure.truncate(l[2]);
-        c.x.as_mut().unwrap().uses.truncate(l[3]);
+        c.hole().x.uses.truncate(l[3]);
     }
     /// Anything else at `q..end`: an item, or what is in one.
     fn body(&mut self, c: &mut Collect<'g>, mut q: u32, end: u32) {
@@ -544,7 +544,7 @@ impl<'g> Walk<'g> {
                         a += 1;
                     }
                 } else {
-                    let x = c.x.as_mut().unwrap();
+                    let x = &mut c.hole().x;
                     x.scope = Some(TextScope::EMPTY);
                     x.note_use(self.place.m, q + 1);
                 }
@@ -567,7 +567,7 @@ impl<'g> Walk<'g> {
         if self.any(open, after) {
             set(&mut self.names, g.tok(q + 2).payload());
         }
-        let x = c.x.as_mut().unwrap();
+        let x = &mut c.hole().x;
         x.live = self.live;
         self.live = x.local(q, 0, 0).0;
         after
@@ -576,9 +576,8 @@ impl<'g> Walk<'g> {
     fn at(&self, c: &mut Collect<'g>, p: u32, sym: Option<u32>) -> bool {
         let r = self.g.srcpos(p);
         let scope = logged(&self.log, r).unwrap_or_default();
-        c.at(self.place.m, scope);
-        let x = c.x.as_mut().unwrap();
-        x.look_from(self.place.m, scope, NONE);
+        c.go_to(self.place.m, scope);
+        let x = c.expander();
         x.live = self.live;
         // What this walk has defined may be entered elsewhere, too.
         let Some(sym) = sym else { return false };
@@ -596,14 +595,14 @@ impl<'g> Walk<'g> {
             || dollar(t)
             || t.kind() == k::IDENT && g.outside(g.root.peek(), t.payload()).is_some()
     }
-    fn wait(&mut self, c: &Collect<'g>, p: u32, start: u32, items: bool) {
+    fn wait(&mut self, c: &mut Collect<'g>, p: u32, start: u32, items: bool) {
         self.todo.push(Todo {
             p,
             start,
             items,
             place: self.place.clone(),
             live: self.live,
-            depth: c.x.as_ref().unwrap().depth,
+            depth: c.hole().x.depth,
             blocks: self.blocks.clone(),
         });
     }
@@ -621,7 +620,7 @@ impl<'g> Walk<'g> {
         }
         let p = call_start(g, q);
         let near = self.at(c, p, Some(name).filter(|_| p == q));
-        let x = c.x.as_mut().unwrap();
+        let x = &mut c.hole().x;
         let sure = near
             || if p == q {
                 !self.unsure.contains(&name)
@@ -639,14 +638,13 @@ impl<'g> Walk<'g> {
         let Expansion { first: s, end: e, .. } = x.call(p);
         x.wants_expr = false;
         self.seen_in(s, e);
-        let x = c.x.as_mut().unwrap();
-        x.depth += 1;
+        c.hole().x.depth += 1;
         if items {
             self.items(c, s, e);
         } else {
             self.body(c, s, e);
         }
-        c.x.as_mut().unwrap().depth -= 1;
+        c.hole().x.depth -= 1;
         after
     }
     /// The attributes at `p` of the item at `start`, one of which is a macro or derives with one. Returns the position
