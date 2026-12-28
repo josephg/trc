@@ -5,7 +5,7 @@ use crate::{
     ceval,
     cg::{Gen, RelocTarget},
     fx,
-    fx::Fx,
+    fx::{BodyForm, Fx},
     glob::{self, CodeRef, *},
     image, inline, ir, lines, link, mention, opt,
     par::{self, par},
@@ -714,10 +714,8 @@ pub fn wide_ir<'g>(g: &'g G, f: FnId, thunk: bool, fx: &mut fx::Fx<'g>) -> &'sta
                     return k;
                 }
             }
-            (fx.wide, fx.thunk) = (true, thunk);
-            let k = read_as_there(g, f, fx, false);
-            (fx.wide, fx.thunk) = (false, false);
-            unless_error(k, fx)
+            let form = if thunk { BodyForm::Thunk } else { BodyForm::Wide };
+            unless_error(read_as_there(g, f, fx, form), fx)
         }),
     )
 }
@@ -735,16 +733,13 @@ fn filled(g: &G, f: FnId, r: Filled<ir::Kept>) -> &'static ir::Kept {
 }
 
 /// Reads the body of fn `f` as one of the crate that it is of.
-fn read_as_there<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>, publish: bool) -> Result<&'static ir::Kept, CompileError> {
-    guard(|| {
-        image::within(g, g.fns[f].module, || {
-            fx.func(f);
-            if publish {
-                fx.publish();
-            }
-            fx.b.keep(g)
-        })
-    })
+fn read_as_there<'g>(
+    g: &'g G,
+    f: FnId,
+    fx: &mut fx::Fx<'g>,
+    form: BodyForm,
+) -> Result<&'static ir::Kept, CompileError> {
+    guard(|| image::within(g, g.fns[f].module, || fx.kept_fn(f, form)))
 }
 
 fn unless_error(r: Result<&'static ir::Kept, CompileError>, fx: &mut fx::Fx) -> &'static ir::Kept {
@@ -781,7 +776,7 @@ fn which_of_allocator(g: &G, f: FnId) -> Option<u32> {
 pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept {
     if let Some(which) = which_of_allocator(g, f) {
         let kept = &g.own_allocs[which as usize];
-        return kept.get_or_init(|| unless_error(read_as_there(g, f, fx, false), fx));
+        return kept.get_or_init(|| unless_error(read_as_there(g, f, fx, BodyForm::Again), fx));
     }
     let slot = body_slot(g, f.into());
     // One of another crate of a project is read as that crate does, which checks it: nobody will do that later. The
@@ -806,7 +801,7 @@ pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept
     }
     let make = || match g.old_ir(pre::FNIR, f.bits()) {
         Some(k) => k,
-        None => unless_error(read_as_there(g, f, fx, true), fx),
+        None => unless_error(read_as_there(g, f, fx, BodyForm::Checked), fx),
     };
     filled(g, f, slot.get(true, make))
 }
@@ -834,10 +829,7 @@ impl G {
             f,
             slot.get(false, || {
                 let fx = fx.get_or_insert_with(|| fx::Fx::new(g));
-                fx.wide = true;
-                let k = read_as_there(g, f, fx, false);
-                fx.wide = false;
-                unless_error(k, fx)
+                unless_error(read_as_there(g, f, fx, BodyForm::Wide), fx)
             }),
         );
         let c = now().unwrap();
@@ -897,7 +889,7 @@ impl G {
         // The body may have been there without being read.
         if self.clo_kept(c).is_none() {
             let slot = g.wbodies.lock().unwrap().entry(own.bits() | 1 << 30).or_default().clone();
-            filled(g, own, slot.get(false, || unless_error(read_as_there(g, own, fx, false), fx)));
+            filled(g, own, slot.get(false, || unless_error(read_as_there(g, own, fx, BodyForm::Again), fx)));
         }
         self.clo_kept(c)
     }
@@ -940,11 +932,7 @@ pub fn own_body(g: &G, f: FnId, fx: &mut fx::Fx) -> Result<(), CompileError> {
     }
     let r = guard(|| {
         crate::jitter::point("own body");
-        let mut read = || {
-            fx.func(f);
-            fx.publish();
-            fx.b.keep(g)
-        };
+        let mut read = || fx.kept_fn(f, BodyForm::Checked);
         let k = if f < g.base.fns {
             image::within(g, g.fns[f].module, read)
         } else {
