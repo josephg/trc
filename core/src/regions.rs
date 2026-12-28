@@ -1856,7 +1856,7 @@ impl Maker<'_, '_> {
         }
         // The future of an `async` block gives what that gives, and a `gen` block what it yields. A coroutine has both.
         let gives = match g.kind(of[0].ty) {
-            Tk::Closure(i, _) if mods(of[0].ty) == 0 => match g.clos.at(i).kind {
+            Tk::Closure(i, _) if mods(of[0].ty) == 0 => match g.clos[i].kind.get() {
                 CloKind::Async => Some(La::FUTURE),
                 CloKind::Gen => Some(La::ITERATOR),
                 CloKind::AsyncGen => Some(La::AITER),
@@ -1913,7 +1913,7 @@ impl Maker<'_, '_> {
                     let it = &g.atys[x.expect_item()];
                     it.np == 0 && {
                         let of = &g.tuple_of(b.args)[0];
-                        !of.is_local() && g.trargs(it.of.expect_trait(), of)[0] != types[0]
+                        !of.is_local() && g.trargs(it.of.peek().expect_trait(), of)[0] != types[0]
                     }
                 }
                 _ => false,
@@ -2119,9 +2119,9 @@ impl Maker<'_, '_> {
         if p.l.contains(&UNKNOWN) {
             s.lose([of.ty, t]);
         }
-        let args = g.trargs(x.of.expect_trait(), &args).to_vec();
+        let args = g.trargs(x.of.peek().expect_trait(), &args).to_vec();
         let lost = s.lost.len();
-        let (mut own, mut parts) = self.given_to(s, x.of.expect_trait(), &args);
+        let (mut own, mut parts) = self.given_to(s, x.of.peek().expect_trait(), &args);
         // Behind the lifetimes of the trait come its own, and then what an `impl Trait` in `Self` has captured.
         let n = g.own_life_count(me) as usize;
         let around = self.around_item(s, of);
@@ -2391,7 +2391,7 @@ impl Maker<'_, '_> {
     ) {
         for ((it, _), to) in items.iter().zip(&asked.of) {
             let (it, to) = (*it, &to.l);
-            if to.is_empty() || !self.g.atys[it].of.is_trait(tr) {
+            if to.is_empty() || !self.g.atys[it].of.peek().is_trait(tr) {
                 continue;
             }
             let Some(from) = self.project(s, it, &asked.lifes, &[], std::slice::from_ref(a)) else {
@@ -4458,7 +4458,7 @@ impl Maker<'_, '_> {
             .enumerate()
             .map(|(i, t)| {
                 // `Q: Div<Ratio, Output = P>`: the text knows what `Ratio` is.
-                let ask = said.filter(|(a, _)| g.atys[it].of.is_trait(a.tr));
+                let ask = said.filter(|(a, _)| g.atys[it].of.peek().is_trait(a.tr));
                 match ask.and_then(|(a, _)| a.args.get(i.wrapping_sub(1))) {
                     Some(p) if !regions_of(p).iter().any(|x| matches!(*x, BOUND | UNKNOWN)) => {
                         self.asked(s, p, t, own, parts, args)
@@ -4496,7 +4496,7 @@ impl Maker<'_, '_> {
             of
         });
         let lifes = said
-            .filter(|(a, _)| g.atys[it].of.is_trait(a.tr))
+            .filter(|(a, _)| g.atys[it].of.peek().is_trait(a.tr))
             .map_or(vec![], |(a, _)| a.lifes.clone());
         let lifes: Vec<u32> = lifes
             .into_iter()
@@ -5601,7 +5601,7 @@ impl Maker<'_, '_> {
         let Some(Tk::Closure(id, _)) = self.g.itself(ty) else {
             return;
         };
-        let kind = self.g.clos.at(id).kind;
+        let kind = self.g.clos[id].kind.get();
         if !matches!(kind, CloKind::FnMut | CloKind::Fn) {
             return;
         }

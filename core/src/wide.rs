@@ -968,7 +968,7 @@ impl Fx<'_> {
             if let Some(x) = self.dyns.iter().find(|x| x.0 == i) {
                 return Some(x.1);
             }
-            let Lt::Link(next) = self.lt[i as usize] else {
+            let Lt::Link(next) = self.lt.at(i as usize) else {
                 return None;
             };
             t = next;

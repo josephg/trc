@@ -83,13 +83,13 @@ impl<'g> Fx<'g> {
         let im = g.timpls[k.home.expect_impl()];
         self.enter_const(&k);
         let tk = &g.consts[ConstId::of(g.names.get(Owner::of_trait(im.tr), k.name).val)];
-        let want = self.nz(g.subst(tk.ty, g.trargs(im.tr, &im.args)));
-        if want != k.ty && !g.but_marks(want, k.ty) {
+        let want = self.nz(g.subst(tk.ty.peek(), g.trargs(im.tr, &im.args)));
+        if want != k.ty.peek() && !g.but_marks(want, k.ty.peek()) {
             CompileError::new(
                 k.tok,
                 format!("implemented const `{}` has an incompatible type for trait", g.name(k.name)),
             )
-            .label(g.mismatch_label(want, k.ty))
+            .label(g.mismatch_label(want, k.ty.peek()))
             .raise();
         }
         self.check_const_fits(c, ConstId::of(g.names.get(Owner::of_trait(im.tr), k.name).val));

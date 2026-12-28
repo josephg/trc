@@ -3152,7 +3152,6 @@ pub struct LocalMac {
     pub loops: u32,
 }
 const BLOCK: usize = 8;
-type Block = [u32; BLOCK];
 /// Size of `X::known`.
 const KNOWN: usize = 256;
 /// Where an `X` went on in another piece.
@@ -3447,43 +3446,28 @@ impl<'g> X<'g> {
         if self.lines {
             self.came(q, 0, 1);
         }
-        unsafe {
-            *(self.g.toks as *mut u32).add(q as usize) = t;
-            *self.g.side.add(q as usize) = side;
-        }
+        self.g.toks.set(q as usize, t);
+        self.g.side.set(q as usize, side);
     }
     /// The `n` tokens from `q` on are those from `s` on, or if that is 0 come from nowhere.
     #[cold]
     #[inline(never)]
     fn came(&self, q: u32, s: u32, n: u32) {
         for i in 0..n {
-            unsafe {
-                *self.g.sources.add((q - X0 + i) as usize) = if s == 0 { 0 } else { self.g.source_of(s + i) };
-            }
+            let source = if s == 0 { 0 } else { self.g.source_of(s + i) };
+            self.g.sources.set((q - X0 + i) as usize, source);
         }
     }
-    /// Writes the `n` tokens from `s` on, which stay as they are; `side` gives the `side` words from the `i`th on.
-    /// There must be room; writes up to `BLOCK` tokens too many, as most runs are short.
+    /// Writes the `n` tokens from `s` on, which stay as they are; `side` gives the `side` word of the `i`th. There must
+    /// be room.
     #[inline(always)]
-    fn set_all(&mut self, s: u32, n: u32, side: impl Fn(usize) -> Block) {
+    fn set_all(&mut self, s: u32, n: u32, side: impl Fn(u32) -> u32) {
         if self.lines {
             self.came(self.pos, s, n);
         }
-        unsafe {
-            let (from, to, w) = (
-                (self.g.toks as *const u32).add(s as usize),
-                (self.g.toks as *mut u32).add(self.pos as usize),
-                self.g.side.add(self.pos as usize),
-            );
-            let mut i = 0;
-            loop {
-                (to.add(i) as *mut Block).write_unaligned((from.add(i) as *const Block).read_unaligned());
-                (w.add(i) as *mut Block).write_unaligned(side(i));
-                i += BLOCK;
-                if i >= n as usize {
-                    break;
-                }
-            }
+        for i in 0..n {
+            self.g.toks.set((self.pos + i) as usize, self.g.tok(s + i));
+            self.g.side.set((self.pos + i) as usize, side(i));
         }
         self.pos += n;
     }
@@ -3517,9 +3501,9 @@ impl<'g> X<'g> {
             }
             self.set(new + i, self.g.tok(q), w);
             if self.lines {
-                unsafe {
-                    *self.g.sources.add((new - X0 + i) as usize) = *self.g.sources.add((q - X0) as usize);
-                }
+                self.g
+                    .sources
+                    .set((new - X0 + i) as usize, self.g.sources.get((q - X0) as usize));
             }
         }
         if self.unfit.0 == self.start {
@@ -4726,7 +4710,7 @@ impl<'g> X<'g> {
     /// call, but another macro that gets it has to see that nothing is between them.
     #[cold]
     fn mark_second_half(&self, q: u32) {
-        unsafe { *self.g.side.add(q as usize) |= TOUCHES };
+        self.g.side.set(q as usize, self.g.side.get(q as usize) | TOUCHES);
     }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
@@ -4736,7 +4720,7 @@ impl<'g> X<'g> {
                     self.meet(self.g.tok(s));
                     let c = CTX | self.start;
                     if m.ctxs.len() == 1 {
-                        self.set_all(s, n, |_| [c; BLOCK]);
+                        self.set_all(s, n, |_| c);
                     } else {
                         for j in 0..n {
                             self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j));
@@ -5065,18 +5049,15 @@ impl<'g> X<'g> {
     fn close(&mut self, at: u32, t: u32) {
         self.own1(t);
         let o = self.start + at;
-        unsafe {
-            let p = (self.g.toks as *mut u32).add(o as usize);
-            *p = *p & 63 | (self.pos - 1 - o) << 6;
-        }
+        self.g.toks.set(o as usize, self.g.tok(o) & 63 | (self.pos - 1 - o) << 6);
     }
     /// Token `t` is about to be written: does it make the one before the name of a macro?
     #[inline]
     fn meet(&mut self, t: u32) {
         if t == k::BANG && self.pos > self.start {
-            let p = unsafe { &mut *(self.g.toks as *mut u32).add(self.pos as usize - 1) };
-            if *p & 63 == k::IDENT {
-                *p += k::MACID - k::IDENT;
+            let last = self.g.tok(self.pos - 1);
+            if last & 63 == k::IDENT {
+                self.g.toks.set(self.pos as usize - 1, last + (k::MACID - k::IDENT));
             }
         }
     }
@@ -5096,9 +5077,9 @@ impl<'g> X<'g> {
         }
         self.meet(if n == 0 { 0 } else { g.tok(s) });
         if s < X0 || self.marks {
-            self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32));
+            self.set_all(s, n, |i| s + i);
         } else {
-            self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() });
+            self.set_all(s, n, |i| g.marked_side(s + i));
         }
     }
     fn wrapped(&mut self, s: u32, e: u32, kind: u32) {
@@ -5714,7 +5695,7 @@ impl X<'_> {
                     }
                 }
                 if mark(t) {
-                    let v = tok(k::STR, g.syms.intern(key_of(g.src, s, n) | 1 << 63, s as u32));
+                    let v = tok(k::STR, g.syms.intern(key_of(&g.src, s, n) | 1 << 63, s as u32));
                     l.push((q, self.pos - self.start));
                     for t in [k::HASH, tok(k::LB, 4), tok(k::IDENT, s::DOC), k::EQ, v, k::RB] {
                         self.push(t, q);
@@ -6063,11 +6044,9 @@ pub fn decl(g: &G, p: u32) -> (u32, u32, u32) {
 
 /// Lexes the macros of `core` behind the source: `src` is the source, `end` the end of the space for its text, `out`
 /// where the tokens go. Returns the number of tokens.
-pub fn lex_prelude(src: *const u8, end: usize, out: &mut [u32], syms: &Syms) -> usize {
-    let all = unsafe {
-        std::ptr::copy_nonoverlapping(PRELUDE.as_ptr(), (src as *mut u8).add(end), PRELUDE.len());
-        std::slice::from_raw_parts(src, end + PRELUDE.len() + 128)
-    };
+pub fn lex_prelude(src: crate::atoms::Text, end: usize, out: &mut [u32], syms: &Syms) -> usize {
+    src.put(end, PRELUDE.as_bytes());
+    let all = &src[..end + PRELUDE.len() + 128];
     let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None).unwrap_or_else(|e| panic!("prelude: {}", e.1));
     assert!(n < PTOKS);
     for t in &mut out[..n] {
@@ -6233,7 +6212,7 @@ impl G {
     /// The same with `TOUCHES`, for whoever copies the token.
     #[inline]
     pub fn marked_side(&self, q: u32) -> u32 {
-        unsafe { *self.side.add(q as usize) }
+        self.side.get(q as usize)
     }
     /// Is the token at `q` marked as the second half of a sign? In the source none is.
     pub fn is_second_half(&self, q: u32) -> bool {
@@ -6617,7 +6596,7 @@ impl G {
             return q;
         }
         debug_assert!(((q - X0) as usize) < XMAX, "no position: {q:#x}");
-        match unsafe { *self.sources.add((q - X0) as usize) } {
+        match self.sources.get((q - X0) as usize) {
             0 => {
                 let w = self.sidew(q);
                 if w & CTX == 0 {
@@ -6963,7 +6942,7 @@ impl G {
         };
         let near = last.iter().find(|x| same && x.0 >= c.base && p.wrapping_sub(x.1) < 64);
         let l = match near {
-            Some(x) => match crate::lex::newlines(self.src, x.1) & !(!0 << (p - x.1)) {
+            Some(x) => match crate::lex::newlines(&self.src, x.1) & !(!0 << (p - x.1)) {
                 0 => x.2,
                 m => (x.2 .0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize),
             },
@@ -7015,9 +6994,7 @@ impl G {
         if o + b.len() + 128 > self.src.len() {
             fail(0, "macros make too much text");
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(b.as_ptr(), (self.src.as_ptr() as *mut u8).add(o), b.len());
-        }
+        self.put_text(o, b);
         self.syms
             .fresh(o as u32)
             .unwrap_or_else(|| fail(0, "macros make too many literals"))
@@ -7037,9 +7014,7 @@ impl G {
         if o + s.len() + 128 > self.src.len() {
             fail(0, "macros make too much text");
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(s.as_ptr(), (self.src.as_ptr() as *mut u8).add(o), s.len());
-        }
+        self.put_text(o, s.as_bytes());
         let sym = self
             .syms
             .intern(key_of(format!("{s}\0\0\0\0\0\0\0\0").as_bytes(), 0, s.len()), o as u32);
@@ -7099,7 +7074,7 @@ impl G {
         if self.mine(r) {
             last(&self.mac.log)
         } else if let Some(l) = self.left_by(r) {
-            last(if r < X0 { l.log.0 } else { l.log.1 })
+            last(if r < X0 { l.macro_scopes() } else { l.log.1 })
         } else {
             self.mac.logs.iter().rev().find_map(|l| last(if r < X0 { l.0 } else { l.1 }))
         }
@@ -7343,9 +7318,7 @@ impl G {
         if o + t.len() + 128 > self.src.len() {
             fail(0, "macros make too much text");
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(t.as_ptr(), (self.src.as_ptr() as *mut u8).add(o), t.len());
-        }
+        self.put_text(o, t.as_bytes());
         o
     }
     pub fn write_text(&self, s: u32, e: u32, o: &mut String) {

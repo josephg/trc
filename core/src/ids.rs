@@ -1,5 +1,6 @@
 //! The hash tables: `Ids`, sets of numbers whose keys are elsewhere, and `Names`, what each name stands for in a
 //! module.
+use crate::memory::rows;
 use crate::{glob::*, util::*};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 

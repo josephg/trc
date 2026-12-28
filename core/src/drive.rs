@@ -6,7 +6,7 @@ use crate::{
     arm64, cg, compile,
     glob::{self, *},
     image::{self, Crate, Image},
-    inside, lex, load, opts, pm, realstd, subt, target, util, wasm, x64, INSIDE,
+    inside, lex, load, memory, opts, pm, realstd, subt, system, target, wasm, x64, INSIDE,
 };
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::sync::Arc;
@@ -320,16 +320,9 @@ fn once1(j: Job) -> Result<Arc<G>, Stop> {
 /// something there.
 pub fn places(dir: &str, name: &str) -> impl Iterator<Item = std::path::PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    extern "C" {
-        fn geteuid() -> u32;
-    }
     [std::path::Path::new(dir).join(name), std::env::temp_dir().join(name)]
         .into_iter()
-        .filter(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.is_file() && m.uid() == unsafe { geteuid() }))
-}
-
-extern "C" {
-    fn flock(f: i32, how: i32) -> i32;
+        .filter(|p| std::fs::symlink_metadata(p).map_or(true, |m| m.is_file() && m.uid() == system::user()))
 }
 
 /// The right to make the image `p`. cargo starts the tests of a crate all at once, and each would make the same images:
@@ -342,14 +335,11 @@ struct Maker {
 impl Maker {
     /// Waits until nobody else makes `p`, who then may have made it. Where a file cannot be locked it goes without.
     fn of(p: &std::path::Path) -> Maker {
-        use std::os::fd::AsRawFd;
         let mut path = p.as_os_str().to_owned();
         path.push(".lock");
         let lock = std::fs::File::options().create(true).append(true).open(&path).ok();
         if let Some(f) = &lock {
-            while unsafe { flock(f.as_raw_fd(), 2) } != 0
-                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-            {}
+            while f.lock().is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted) {}
         }
         Maker { lock, path: path.into() }
     }
@@ -371,7 +361,6 @@ fn settled(
     p: &std::path::Path,
     good: impl Fn(&std::path::Path) -> Option<Arc<Image>>,
 ) -> Option<Arc<Image>> {
-    use std::os::fd::AsRawFd;
     // One at a time in this directory, for as long as it takes to look; where that does not work it goes without.
     let dir = p.parent().and_then(|d| {
         std::fs::File::open(if d.as_os_str().is_empty() {
@@ -382,7 +371,7 @@ fn settled(
         .ok()
     });
     if let Some(d) = &dir {
-        unsafe { flock(d.as_raw_fd(), 2) };
+        let _ = d.lock();
     }
     if let Some(x) = good(p) {
         let _ = std::fs::remove_file(new);
@@ -627,7 +616,7 @@ pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, 
                 .collect::<Result<Vec<_>, _>>()?;
             // One of the library may do what others may not, also here.
             let old = INSIDE.swap(c.metadata == "std", std::sync::atomic::Ordering::Relaxed);
-            let maps = util::maps();
+            let maps = memory::maps();
             let r = run(Job {
                 o: &o,
                 base: Some(cur.clone()),
@@ -647,7 +636,7 @@ pub fn stand(o: &opts::Opts) -> Result<(Option<Arc<Image>>, Vec<(String, u64)>, 
             });
             INSIDE.store(old, std::sync::atomic::Ordering::Relaxed);
             // A large program does this for a hundred crates.
-            util::give_back(maps);
+            memory::give_back(maps);
             if r == Err(Stop::Failed) {
                 return Err(String::new());
             }

@@ -69,7 +69,7 @@ impl Fx<'_> {
             }
             return a;
         }
-        self.fit(x.gt, g.traits[x.of.expect_trait()].module, &mut l, tk);
+        self.fit(x.gt, g.traits[x.of.peek().expect_trait()].module, &mut l, tk);
         self.own_sized(&x, &l, tk, at);
         let own = self.tuple(&l);
         let r = self.tuple(&[a, own]);
@@ -150,7 +150,7 @@ impl Fx<'_> {
             self.open_own(
                 x.gt,
                 self.g.bounds.slice(x.w0 as usize, x.nw as usize),
-                self.g.traits[x.of.expect_trait()].np,
+                self.g.traits[x.of.peek().expect_trait()].np,
             )
         }
     }
@@ -281,7 +281,7 @@ impl Fx<'_> {
             wrong_count(tk, "associated type", name, "generic", (np, np), l.len() as u32).raise();
         }
         let x = self.g.atys[it].clone();
-        self.fit(x.gt, self.g.traits[x.of.expect_trait()].module, &mut l, tk);
+        self.fit(x.gt, self.g.traits[x.of.peek().expect_trait()].module, &mut l, tk);
         self.own_sized(&x, &l, tk, self.p);
         let own = self.tuple(&l);
         self.tuple(&[a, own])
@@ -457,7 +457,7 @@ impl Fx<'_> {
         self.g.gate(self.p, "associated_type_defaults");
         self.p += 1;
         let t = self.ty_unsized();
-        self.g.atys.at(a).hid.set(Some(t));
+        self.g.atys[a].hid.set(Some(t));
     }
     /// With the cursor behind the name of an associated type in impl `im`: reads its parameters and goes to the type.
     /// The bounds are kept for `check_impl`.
@@ -496,7 +496,7 @@ impl Fx<'_> {
             );
         }
         if (gt | x.gt) & GC != 0
-            && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.of.expect_trait()].module)
+            && self.cpars(gt, self.module) != self.cpars(x.gt, g.traits[x.of.peek().expect_trait()].module)
         {
             fail(at - 1, format!("type `{}` has an incompatible generic parameter for its trait", g.name(x.name)));
         }

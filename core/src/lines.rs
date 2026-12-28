@@ -9,9 +9,10 @@ use crate::{
     glob::*,
     ir::*,
     lex::{k, odd},
-    link::{Batch, Img},
+    link::Batch,
     load::X0,
     mac::{CTX, PTOKS},
+    memory::Stretch,
     par,
     places::pn,
     symbols::{Symbol, Symbols},
@@ -64,6 +65,11 @@ pub struct Into {
     pub spot: Spot,
     pub f: u32,
     pub ty: Ty,
+}
+crate::plain! {
+    Spot { file lc }
+    Line { i spot into }
+    Into { up spot f ty }
 }
 /// What a body has of these. Most have none, and these share one.
 #[derive(Default, Clone)]
@@ -1469,7 +1475,7 @@ impl Tables {
         self.sizes().iter().sum()
     }
     /// Writes them to `at` of the image.
-    pub fn write(&self, img: &Img, mut at: usize, threads: usize) {
+    pub fn write(&self, img: Stretch, mut at: usize, threads: usize) {
         let l: Vec<(usize, &Vec<u8>)> = self
             .parts
             .iter()
@@ -1486,7 +1492,7 @@ impl Tables {
             |_| (),
             |_, i| {
                 let (at, p) = l[i];
-                unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), img.0.add(at), p.len()) }
+                img.put(at, p)
             },
         );
     }

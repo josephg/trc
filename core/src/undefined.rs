@@ -177,7 +177,7 @@ mod mac {
     pub fn missing<'a>(mut open: Vec<&'a str>, libs: &Native) -> Missing<'a> {
         without_listed(LIBSYSTEM, &mut open);
         #[cfg(target_os = "macos")]
-        open.retain(|n| !loader::in_libsystem(n));
+        open.retain(|n| !crate::system::in_libsystem(n));
         let mut unread = vec![];
         for file in &libs.files {
             if open.is_empty() {
@@ -224,26 +224,6 @@ mod mac {
             open.retain(|n| *n != name);
         }
         is_listed
-    }
-
-    #[cfg(target_os = "macos")]
-    mod loader {
-        use std::ffi::{c_char, c_int, c_void, CString};
-        extern "C" {
-            fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
-            fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
-        }
-        const RTLD_LAZY: c_int = 1;
-        const RTLD_NOLOAD: c_int = 0x10;
-
-        pub fn in_libsystem(name: &str) -> bool {
-            let Ok(name) = CString::new(name) else { return false };
-            // SAFETY: both get strings that end; this program has libSystem itself, so nothing is loaded.
-            unsafe {
-                let library = dlopen(c"/usr/lib/libSystem.B.dylib".as_ptr(), RTLD_LAZY | RTLD_NOLOAD);
-                library.is_null() || !dlsym(library, name.as_ptr()).is_null()
-            }
-        }
     }
 
     fn sdk() -> Option<String> {

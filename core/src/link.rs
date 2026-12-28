@@ -13,6 +13,7 @@
 //!   program may depend on them;
 //! - a `CodeRef` is code: a fn, an index into `G::fns`, or an instance of a generic one, an index into `G::insts`;
 //! - a batch is a piece of code that stays together, an index into `Order::batches`.
+use crate::memory::{all_used, reserve, will_fill, Stretch};
 use crate::{cg::*, glob::*, unwind::part, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -144,10 +145,12 @@ pub fn align_up(x: usize, n: usize) -> usize {
     (x + n - 1) & !(n - 1)
 }
 
-/// Raw image pointer shared by the parallel copy/patch/hash passes (disjoint ranges).
-pub struct Img(pub *mut u8);
-// SAFETY: every thread writes only the bytes of the batches, symbols or pages that it took for itself.
-unsafe impl Sync for Img {}
+/// New memory for a finished program, which all threads will write.
+pub fn new_image(n: usize, threads: usize) -> Stretch {
+    let all = reserve(n);
+    all_used(threads, &[all]);
+    all
+}
 
 /// The place of `x` in the list, where it is put if it is new.
 pub fn number_in<'a>(list: &mut Vec<&'a str>, x: &'a str) -> usize {
@@ -364,11 +367,7 @@ fn native_libs_here(g: &G, soname: &dyn Fn(&[u8]) -> Option<String>) -> Native {
         // The libraries of a Mac are in a cache and not in files: only the loader knows whether there is such a one.
         #[cfg(target_os = "macos")]
         if mac && its_name.starts_with('/') {
-            extern "C" {
-                fn dlopen_preflight(p: *const std::ffi::c_char) -> bool;
-            }
-            let c = std::ffi::CString::new(&its_name[..]).unwrap_or_default();
-            if !unsafe { dlopen_preflight(c.as_ptr()) } {
+            if !crate::system::is_library(&its_name) {
                 lacks(format!(
                     "cannot find the library `{name}`: neither in a directory given by `-L`, nor as `{its_name}`"
                 ));
@@ -432,7 +431,7 @@ pub fn own_address(
 ) -> i64 {
     let at = match f.get() {
         Linked::Static(c) => {
-            let at = object_at[g.consts[c].obj as usize];
+            let at = object_at[g.consts[c].obj.peek() as usize];
             number(at).unwrap_or(at) as usize
         }
         // Of another crate, and never made for this program.
@@ -485,19 +484,19 @@ impl G {
 }
 
 thread_local!(
-    /// Memory in which this thread puts a program together, and how much; until `image_is_written`.
-    static IMAGE: std::cell::Cell<(*mut u8, usize)> = const { std::cell::Cell::new((std::ptr::null_mut(), 0)) }
+    /// Memory in which this thread puts a program together; until `image_is_written`.
+    static IMAGE: std::cell::Cell<Stretch> = const { std::cell::Cell::new(Stretch::NOTHING) }
 );
-fn image_memory(total: usize) -> *mut u8 {
-    let p = crate::util::lend(total);
-    IMAGE.set((p, total));
-    p
+fn image_memory(total: usize) -> Stretch {
+    let all = crate::memory::lend(total);
+    IMAGE.set(all);
+    all
 }
 /// Nobody needs the last program of this thread any more.
 pub fn image_is_written() {
-    let (p, n) = IMAGE.replace((std::ptr::null_mut(), 0));
-    if n != 0 {
-        crate::util::hand_back(p, n);
+    let all = IMAGE.replace(Stretch::NOTHING);
+    if all.len() != 0 {
+        crate::memory::hand_back(all);
     }
 }
 
@@ -592,7 +591,7 @@ pub fn extern_statics<'g, C: Gen>(g: &'g G, cgs: &[C], o: &Order, names: &mut Ve
 /// The imports that a program can do without: all but the first `strong` that only statics of `G::weaks` are for.
 pub fn weak_imports(g: &G, statics: &[(usize, usize)], strong: usize) -> Vec<usize> {
     let cells = g.cells_here().lock().unwrap();
-    let is_weak = |object: usize| cells.iter().any(|x| x.0 as usize == object && g.consts[x.1].val != 0);
+    let is_weak = |object: usize| cells.iter().any(|x| x.0 as usize == object && g.consts[x.1].val.peek() != 0);
     statics
         .iter()
         .map(|x| x.1)
@@ -704,8 +703,8 @@ pub fn first_reached<C: Gen>(
     todo.extend(
         g.own_consts()
             .map(|i| &g.consts[i])
-            .filter(|k| k.kind.is_static() && k.obj != 0)
-            .map(|k| RelocTarget::Object(k.obj as usize)),
+            .filter(|k| k.kind.is_static() && k.obj.peek() != 0)
+            .map(|k| RelocTarget::Object(k.obj.peek() as usize)),
     );
     let mut found = None;
     visit(g, cgs, o, fnpos, &o.code_objects, todo, &mut |t| match t {
@@ -915,7 +914,7 @@ pub fn order<C: Gen>(
     cgs: &[C],
     batches: &[Batch],
     fnpos: &VArr<FnPlace, FnId>,
-    instances: *const Batch,
+    instances: &VArr<Batch>,
     missing: &mut Vec<u32>,
     roots: &[CodeRef],
 ) -> Order {
@@ -982,7 +981,7 @@ pub fn order<C: Gen>(
     }
     for s in sections(g) {
         for c in s.members {
-            w.reach(g.consts[c].obj as usize);
+            w.reach(g.consts[c].obj.peek() as usize);
         }
         w.follow_objects();
     }
@@ -1033,7 +1032,7 @@ pub fn order<C: Gen>(
             for f in now {
                 match f.get() {
                     Linked::Static(c) => {
-                        w.reach(g.consts[c].obj as usize);
+                        w.reach(g.consts[c].obj.peek() as usize);
                         w.follow_objects();
                     }
                     Linked::Fn(f) => match fnpos[f].get() {
@@ -1106,7 +1105,7 @@ pub fn order<C: Gen>(
 struct Walk<'g> {
     g: &'g G,
     fnpos: &'g VArr<FnPlace, FnId>,
-    instances: *const Batch,
+    instances: &'g VArr<Batch>,
     /// How many buffers with code this walk knows.
     buffers: usize,
     missing: &'g mut Vec<u32>,
@@ -1200,8 +1199,8 @@ impl Walk<'_> {
                 // Code in a buffer that came after `cgs` is for the next walk.
                 crate::instances::finished(g, i).filter(|b| (b.worker as usize) < self.buffers)
             } else {
-                // SAFETY: there is a batch for each instance.
-                Some(unsafe { *self.instances.add(i as usize) })
+                // Not only those that `len` counts: some are made behind it while this goes on.
+                Some(*self.instances.row(i as usize))
             };
             let Some(batch) = batch else {
                 return self.missing.push(i);
@@ -1304,7 +1303,8 @@ impl Walk<'_> {
                 continue;
             }
             // Else it may be a static of a C library.
-            let declared = |c: &ConstId| g.consts[*c].import.is_some() && g.consts[*c].val != crate::attr::AT_BOUND;
+            let declared =
+                |c: &ConstId| g.consts[*c].import.is_some() && g.consts[*c].val.peek() != crate::attr::AT_BOUND;
             if let Some(c) = g.ob(o).own.filter(|c| declared(c) && g.ob(o).relocs.is_empty()) {
                 g.cells_here().lock().unwrap().push((o as u32, c));
             }
@@ -1315,7 +1315,7 @@ impl Walk<'_> {
     fn own_static(&self, o: usize) -> Option<u32> {
         let g = self.g;
         let c = g.ob(o).own?;
-        let to = g.consts[g.meant_static(c)?].obj;
+        let to = g.consts[g.meant_static(c)?].obj.peek();
         if (to as usize) < self.first_own {
             fail(g.consts[c].tok, "unsupported: a static that the library declares and has");
         }
@@ -1351,7 +1351,7 @@ impl Section {
     fn objects(&self, g: &G) -> Vec<usize> {
         self.members
             .iter()
-            .map(|c| g.consts[*c].obj as usize)
+            .map(|c| g.consts[*c].obj.peek() as usize)
             .filter(|o| *o != 0)
             .collect()
     }
@@ -1369,7 +1369,7 @@ pub fn sections(g: &G) -> Vec<Section> {
             sections.push(Section { name, bounds: vec![], members: vec![] });
             sections.len() - 1
         });
-        sections[i].bounds.push((k.obj, is_end));
+        sections[i].bounds.push((k.obj.peek(), is_end));
     }
     // Nobody asks: then it does not matter which static is where.
     if sections.is_empty() {
@@ -1504,7 +1504,7 @@ fn show_addresses(g: &G, batches: &[Batch], bases: &[usize], batch_of: &[u32], f
 /// code of a small program is never copied. The rest of that worker's code is put aside: between its instances there
 /// may be some of the library's image. Without such batches it is a new place.
 pub struct Site {
-    pub img: Img,
+    pub img: Stretch,
     kept: usize,
     /// The worker, and its code from byte `aside_from` on.
     worker: u32,
@@ -1516,7 +1516,7 @@ impl Site {
     pub fn new<C: Gen>(cgs: &[C], batches: &[Batch], bases: &[usize], total: usize, threads: usize) -> Self {
         let first = &batches[0];
         let code = cgs[first.worker as usize].code();
-        if first.start == 0 && bases[0] == crate::macho::HEADER_ROOM && total <= code.bytes() {
+        if first.start == 0 && bases[0] == crate::macho::HEADER_ROOM && total <= code.whole().len() {
             let fits_behind = |i: &usize| {
                 let (b, before) = (&batches[*i], &batches[*i - 1]);
                 b.worker == first.worker && b.start == before.end && bases[*i] == bases[0] + b.start as usize
@@ -1525,11 +1525,11 @@ impl Site {
             let end = batches[kept - 1].end as usize;
             // Not if more has to be put aside than stays. The code of an image comes behind that of a small program.
             if kept == batches.len() || code.n - end <= end {
-                if total > end && total - end < crate::util::HUGE {
+                if total > end && total - end < crate::memory::HUGE {
                     code.soon_used(end, total);
                 }
                 return Site {
-                    img: Img(code.whole()),
+                    img: code.whole().cut(0, total),
                     kept,
                     worker: first.worker,
                     aside_from: end,
@@ -1545,25 +1545,25 @@ impl Site {
         if threads == 1 {
             will_fill(img, total);
         } else {
-            all_used(threads, &[(img, total)]);
+            all_used(threads, &[img]);
         }
-        Site { img: Img(img), kept: 0, worker: NONE, aside_from: 0, aside: vec![] }
+        Site { img, kept: 0, worker: NONE, aside_from: 0, aside: vec![] }
     }
 
     /// Copies the code of batch `i` to its place, offset `at`, if it is not there.
     #[inline]
-    pub fn copy<C: Gen>(&self, cgs: &[C], b: &Batch, i: usize, at: usize) -> *mut u8 {
-        let to = unsafe { self.img.0.add(at) };
+    pub fn copy<C: Gen>(&self, cgs: &[C], b: &Batch, i: usize, at: usize) {
         if i >= self.kept {
-            let from = if b.worker == self.worker {
-                self.aside[b.start as usize - self.aside_from..].as_ptr()
-            } else {
-                cgs[b.worker as usize].code().part(b.start as usize, b.end as usize).as_ptr()
-            };
-            // SAFETY: the places of batches are apart from each other, and `Shape` has counted all of them.
-            unsafe { std::ptr::copy_nonoverlapping(from, to, b.size()) };
+            let (start, end) = (b.start as usize, b.end as usize);
+            self.img.put(
+                at,
+                if b.worker == self.worker {
+                    &self.aside[start - self.aside_from..end - self.aside_from]
+                } else {
+                    cgs[b.worker as usize].code().part(start, end)
+                },
+            );
         }
-        to
     }
 }
 

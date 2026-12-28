@@ -322,7 +322,7 @@ impl G {
             }
             Tk::Closure(c, args) if self.coro(ty).is_none() => {
                 let clo = &self.clos[c];
-                let captures = list(clo.caps);
+                let captures = list(clo.caps.peek());
                 captures.into_iter().map(|part| self.subst(part, self.tuple_of(args))).collect()
             }
             _ => vec![],

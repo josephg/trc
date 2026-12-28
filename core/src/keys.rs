@@ -83,12 +83,6 @@ macro_rules! keys { ($($(#[$about:meta])* $key:ident $(= $kind:ident)?)*) => { $
         pub const fn at(row: u32) -> Self {
             $key(row)
         }
-        /// Numbers that lie in a table of numbers.
-        #[inline(always)]
-        pub fn slice(l: &[u32]) -> &[Self] {
-            // SAFETY: `repr(transparent)`.
-            unsafe { std::slice::from_raw_parts(l.as_ptr().cast(), l.len()) }
-        }
         /// For images, hashes and bit sets.
         #[inline(always)]
         pub const fn bits(self) -> u32 {
@@ -326,6 +320,14 @@ pub enum Giver {
 #[repr(transparent)]
 pub struct GiverBits(u32);
 impl GiverBits {
+    #[inline(always)]
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+    #[inline(always)]
+    pub fn of_bits(bits: u32) -> GiverBits {
+        GiverBits(bits)
+    }
     /// Not of a trait.
     const OPAQUE: u32 = 1 << 31;
     const ALIAS: u32 = u32::MAX;
@@ -764,6 +766,15 @@ pub struct CloInBits {
 }
 impl CloInBits {
     pub const OTHER: CloInBits = CloInBits { of: Maybe::NONE, then: 0 };
+    /// For `Told`.
+    #[inline(always)]
+    pub fn bits(self) -> u64 {
+        (self.of.bits() as u64) << 32 | self.then as u64
+    }
+    #[inline(always)]
+    pub fn of_bits(bits: u64) -> CloInBits {
+        CloInBits { of: Maybe::of_bits((bits >> 32) as u32), then: bits as u32 }
+    }
     #[inline]
     pub fn get(self) -> CloIn {
         match (self.of.get(), Maybe::of_bits(self.then).get()) {
@@ -1012,4 +1023,10 @@ impl From<ConstId> for LinkedBits {
 }
 crate::plain_keys! {
     Def: u32;
+    FnId: u32;
+    ATyId: u32;
+    TraitId: u32;
+    crate::insts::CodeRef: u32;
+    Ty: u32;
+    CallableBits: u32;
 }

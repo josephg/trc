@@ -535,6 +535,7 @@ impl Cg<Arm64> {
             self.code.w(u32::from_le_bytes(*w));
         }
         self.relocs
+            .to_mut()
             .extend(rel.iter().map(|r| Reloc { at: n0 + r.at, target: r.target }));
         n0 as usize
     }

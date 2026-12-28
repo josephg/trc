@@ -353,10 +353,10 @@ fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
 }
 /// Reads const `c`, and gives its value if that is known now.
 fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
-    let kc = g.consts.at(c);
+    let kc = &g.consts[c];
     let v = twice(fx, |fx| {
         fx.lf = 0;
-        kc.ty = head(g, fx, kc);
+        kc.ty.set(head(g, fx, kc));
         HEADS.with(|h| h.borrow_mut().push(c));
         if fx.lf & 1 != 0 {
             g.note_life(LifeIn::Const, c.row());
@@ -375,12 +375,12 @@ fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
         let ty = if g.aliased.load(std::sync::atomic::Ordering::Relaxed) {
             let l = g.const_defs(c);
             if l.is_empty() {
-                kc.ty
+                kc.ty.peek()
             } else {
-                fx.hide_const(l, kc.ty)
+                fx.hide_const(l, kc.ty.peek())
             }
         } else {
-            kc.ty
+            kc.ty.peek()
         };
         if g.bck != 0 {
             fx.tl_const(c);
@@ -410,11 +410,11 @@ pub fn closure(g: &G, c: ConstId, x: CloId) {
     });
 }
 /// The IR just made; with opaque types an instance of it, where they are what is behind them.
-fn body(g: &G, fx: &mut Fx) -> Ir<'static> {
-    if !fx.opqs {
-        return unsafe { std::mem::transmute::<Ir, Ir<'static>>(fx.b.ir()) };
+fn body<'b>(g: &G, opaque: bool, b: &'b mut Body) -> Ir<'b> {
+    if !opaque {
+        return b.ir();
     }
-    shown(g, &mut fx.b)
+    shown(g, b)
 }
 fn shown(g: &G, b: &mut Body) -> Ir<'static> {
     // The next to use this one, perhaps for a closure, does not set it.
@@ -437,7 +437,7 @@ pub fn busy() -> bool {
 }
 pub fn eval(g: &G, c: ConstId) {
     let _reading = crate::pre::Reading::constant(g, c);
-    let kc = g.consts.at(c);
+    let kc = &g.consts[c];
     if kc.state.get() == ValueIs::Evaluating {
         cycle(g, c);
     }
@@ -449,7 +449,7 @@ pub fn eval(g: &G, c: ConstId) {
     let _asked = Asked(g, c);
     let mut fx = evaluator(g);
     let v = initial(g, c, &mut fx);
-    let ty = kc.ty;
+    let ty = kc.ty.peek();
     if kc.import.is_some() {
         if g.tok(fx.p) == k::EQ {
             fail(kc.tok - 1, "incorrect `static` inside `extern` block");
@@ -462,7 +462,7 @@ pub fn eval(g: &G, c: ConstId) {
                 fail(crate::attr::head_of(g, kc.tok - 1), "extern static is too large for the target architecture");
             }
         }
-        kc.obj = g.new_obj(Obj {
+        kc.obj.set(g.new_obj(Obj {
             unset: vec![],
             bytes: vec![],
             relocs: vec![],
@@ -471,13 +471,13 @@ pub fn eval(g: &G, c: ConstId) {
             own: Some(c),
             var: true,
             val: false,
-        });
+        }));
         // Every linker has one in each program or library, which tells it from others: whoever declares it means the
         // same. std (linux_like.rs) keeps to its own list of what to drop if there is none.
         if g.pw == 8 && g.link_name_of(kc) == "__dso_handle" {
             fill(
                 g,
-                kc.obj,
+                kc.obj.peek(),
                 Obj {
                     unset: vec![],
                     bytes: vec![0; 8],
@@ -490,10 +490,10 @@ pub fn eval(g: &G, c: ConstId) {
                 },
             );
         } else if crate::attr::bound(g, g.link_name_of(kc)).is_some() {
-            kc.val = crate::attr::AT_BOUND;
+            kc.val.set(crate::attr::AT_BOUND);
             g.firsts.lock().unwrap().push((c, crate::attr::BOUND));
         } else {
-            g.cells.lock().unwrap().push((kc.obj, c));
+            g.cells.lock().unwrap().push((kc.obj.peek(), c));
         }
     } else if kc.kind.is_static() && !g.no_size(ty) && !(g.aliased.load(Relaxed) && g.has_opaque(ty, 0)) {
         crate::glob::moved(0, || kc.tok - 1, || g.layout(ty));
@@ -519,21 +519,28 @@ pub fn eval(g: &G, c: ConstId) {
     }
     if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) {
         fx.store_init(ty);
-        let o = run(g, &body(g, &mut fx), &fx.marks, kc.tok, false, if kc.kind.is_static() { kc.obj } else { NONE });
+        let o = run(
+            g,
+            &body(g, fx.opqs, &mut fx.room.b),
+            &fx.room.marks,
+            kc.tok,
+            false,
+            if kc.kind.is_static() { kc.obj.peek() } else { NONE },
+        );
         valid(g, ty, o, kc.tok);
         if fx.cmut {
             legit(g, kc.kind, ty, o, kc.tok);
         }
     }
     if let (Some(v), true) = (v, kd != 0) {
-        kc.scalar = true;
-        kc.val = v;
+        kc.scalar.set(true);
+        kc.val.set(v);
         valid_num(g, ty, v, kc.tok);
         if kc.kind.is_static() {
             let n = 1usize << (kd & 3);
             fill(
                 g,
-                kc.obj,
+                kc.obj.peek(),
                 Obj {
                     unset: vec![],
                     bytes: v.to_le_bytes()[..n].to_vec(),
@@ -548,24 +555,27 @@ pub fn eval(g: &G, c: ConstId) {
         }
     } else {
         fx.store_init(ty);
-        kc.obj = run(
+        kc.obj.set(run(
             g,
-            &body(g, &mut fx),
-            &fx.marks,
+            &body(g, fx.opqs, &mut fx.room.b),
+            &fx.room.marks,
             kc.tok,
             !kc.kind.is_static(),
-            if kc.kind.is_static() { kc.obj } else { NONE },
-        );
-        valid(g, ty, kc.obj, kc.tok);
+            if kc.kind.is_static() { kc.obj.peek() } else { NONE },
+        ));
+        valid(g, ty, kc.obj.peek(), kc.tok);
         if fx.cmut {
-            legit(g, kc.kind, ty, kc.obj, kc.tok);
+            legit(g, kc.kind, ty, kc.obj.peek(), kc.tok);
         }
         // A number is one, no matter how it came about: constants with parameters count on it.
         if !kc.kind.is_static() {
-            kc.holds = holds(g, ty, kc.obj, 0);
-            (kc.scalar, kc.val) = scalar(g, kc.obj, ty);
-            if kc.scalar {
-                kc.obj = 0;
+            let obj = kc.obj.peek();
+            kc.holds.set(holds(g, ty, obj, 0));
+            let (is_scalar, val) = scalar(g, obj, ty);
+            kc.val.set(val);
+            kc.scalar.set(is_scalar);
+            if is_scalar {
+                kc.obj.set(0);
             }
         }
     }
@@ -605,8 +615,8 @@ fn holds_cell(g: &G, x: Def) -> bool {
 /// `{ let mut a = Some(Cell::new(0)); a = None; &{a} }`: rustc goes by what `a` ever was, not by the value at the end.
 #[cold]
 fn held_cell(g: &G, c: &Konst) {
-    if mods(c.ty) == 0 || {
-        let (k, to) = g.deref(c.ty);
+    if mods(c.ty.peek()) == 0 || {
+        let (k, to) = g.deref(c.ty.peek());
         k != REF || !g.cells(to)
     } {
         return;
@@ -836,8 +846,8 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                 if !loose
                     && c.import.is_none()
                     && c.np == 0
-                    && c.ty != Ty::NONE
-                    && at as u128 + size > g.layout(c.ty).size as u128
+                    && c.ty.peek() != Ty::NONE
+                    && at as u128 + size > g.layout(c.ty.peek()).size as u128
                 {
                     bad("a dangling reference (going beyond the bounds of its allocation)");
                 }
@@ -845,9 +855,9 @@ fn valid_in(g: &G, ty: Ty, o: &Obj, tk: u32) {
                     && size != 0
                     && c.import.is_none()
                     && c.kind != ConstKind::StaticMut
-                    && c.ty != Ty::NONE
+                    && c.ty.peek() != Ty::NONE
                     && g.cells(to)
-                    && !g.cells(c.ty)
+                    && !g.cells(c.ty.peek())
                 {
                     bad("`UnsafeCell` in read-only memory");
                 }
@@ -1095,9 +1105,9 @@ fn seek(g: &G, t: Ty, ob: &Obj, off: u32, r: &mut u8) {
 }
 /// The object of a static, for its address: it need not have a value yet.
 fn reserve(g: &G, c: ConstId) {
-    let x = g.consts.at(c);
-    if x.obj == 0 {
-        x.obj = g.new_obj(Obj {
+    let x = &g.consts[c];
+    if x.obj.peek() == 0 {
+        x.obj.set(g.new_obj(Obj {
             unset: vec![],
             bytes: vec![],
             relocs: vec![],
@@ -1106,7 +1116,7 @@ fn reserve(g: &G, c: ConstId) {
             own: Some(c),
             var: true,
             val: false,
-        });
+        }));
     }
 }
 /// The place of the object is a new one: another thread may be looking at the old.
@@ -1120,8 +1130,8 @@ pub fn declare(g: &G, c: ConstId) {
         return;
     }
     let _held = hold();
-    let kc = g.consts.at(c);
-    if kc.obj != 0 {
+    let kc = &g.consts[c];
+    if kc.obj.peek() != 0 {
         return;
     }
     let cycle = || fail(kc.tok, format!("cycle while evaluating the type of static `{}`", g.name(kc.name)));
@@ -1130,7 +1140,7 @@ pub fn declare(g: &G, c: ConstId) {
     }
     g.consts[c].state.set(ValueIs::Evaluating);
     let mut fx = evaluator(g);
-    crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
+    crate::image::within(g, kc.module, || kc.ty.set(head(g, &mut fx, kc)));
     g.consts[c].state.set(ValueIs::Unknown);
     reserve(g, c);
     g.declared.lock().unwrap().push(c);
@@ -1144,20 +1154,20 @@ pub fn active(g: &G, c: ConstId) -> bool {
 pub fn type_of(g: &G, c: ConstId) -> Ty {
     if g.consts[c].state.get() != ValueIs::Known {
         let _held = hold();
-        let kc = g.consts.at(c);
+        let kc = &g.consts[c];
         if kc.state.get() == ValueIs::Unknown {
             let mut fx = evaluator(g);
             // `ty` is still NONE, unless it was read before: then other threads may be looking at it
             g.consts[c].state.set(ValueIs::Evaluating);
-            crate::image::within(g, kc.module, || kc.ty = head(g, &mut fx, kc));
+            crate::image::within(g, kc.module, || kc.ty.set(head(g, &mut fx, kc)));
             g.consts[c].state.set(ValueIs::Unknown);
             done(fx);
         }
-        if kc.ty == Ty::NONE {
+        if kc.ty.peek() == Ty::NONE {
             cycle(g, c);
         }
     }
-    g.consts[c].ty
+    g.consts[c].ty.peek()
 }
 /// A parameter `T`, and the type that stands for it.
 #[derive(Clone, Copy)]
@@ -1224,7 +1234,7 @@ fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: 
         0
     } else {
         fx.store_init(ty);
-        let o = outer(g, || run(g, &body(g, &mut fx), &fx.marks, p, false, NONE));
+        let o = outer(g, || run(g, &body(g, fx.opqs, &mut fx.room.b), &fx.room.marks, p, false, NONE));
         valid(g, ty, o, p);
         o
     };
@@ -1322,8 +1332,8 @@ fn tree(g: &G, ty: Ty, ob: &Obj, off: u32, tk: u32, deep: u32) -> Ty {
 /// See `G::disc`. Serial, like `fields`: later on all are known.
 #[cold]
 pub fn disc(g: &G, v: usize) -> i64 {
-    if g.variants[v].state == DiscIs::KnownWide {
-        return mixed(wide_of(g, Ty::of_bits(g.variants[v].disc as u32)) as i128);
+    if g.variants[v].state.peek() == DiscIs::KnownWide {
+        return mixed(wide_of(g, Ty::of_bits(g.variants[v].disc.peek() as u32)) as i128);
     }
     let a = g.adts[g.variants[v].adt];
     let cycle = |v: usize| {
@@ -1341,29 +1351,31 @@ pub fn disc(g: &G, v: usize) -> i64 {
     let mut i = v;
     let wide = wide::is_wide(ty);
     let give = |v: usize, d: i128| {
-        let x = g.variants.at(v);
-        (x.disc, x.state) = if wide {
+        let x = &g.variants[v];
+        let (disc, state) = if wide {
             (g.val128(ty, d as u128).bits() as i64, DiscIs::KnownWide)
         } else {
             (d as i64, DiscIs::Known)
         };
+        x.disc.set(disc);
+        x.state.set(state);
     };
-    while !g.variants[i].state.is_known() && g.variants[i].tok == 0 && i > a.variants as usize {
+    while !g.variants[i].state.peek().is_known() && g.variants[i].tok == 0 && i > a.variants as usize {
         i -= 1;
     }
-    let x = g.variants.at(i);
-    if x.state == DiscIs::Evaluating {
+    let x = &g.variants[i];
+    if x.state.peek() == DiscIs::Evaluating {
         cycle(i);
     }
-    if x.state == DiscIs::Unknown && x.tok != 0 {
-        x.state = DiscIs::Evaluating;
+    if x.state.peek() == DiscIs::Unknown && x.tok != 0 {
+        x.state.set(DiscIs::Evaluating);
         let (d, p) = anon128(g, x.tok, a.module, Around::of_type(a.ty), ty, false);
         if g.tok(p) != k::COMMA && g.tok(p).kind() != k::RC {
             fail(p, "expected one of `,` or `}`");
         }
         give(i, d);
     }
-    if !x.state.is_known() {
+    if !x.state.peek().is_known() {
         give(i, 0);
     }
     let (mut d, top) = (
@@ -1532,7 +1544,7 @@ fn read_fields(g: &G, adt: AdtId) {
                 fail(p - 2, format!("field `{}` is already declared", g.name(name)));
             }
             let leak = g.hidden(ty, if a.is_enum() { a.vis } else { vis }).is_some();
-            l.push(Field { name, ty, off: 0, vis: vis | if leak { LEAK } else { 0 } });
+            l.push(Field { name, ty, off: Told::new(0), vis: vis | if leak { LEAK } else { 0 } });
             p = fx.p;
             if p < end {
                 if g.tok(p) != k::COMMA {
@@ -1649,7 +1661,7 @@ pub fn scalars(g: &G, a: &Adt) -> Vec<bool> {
     let mut p = a.tok + 1;
     for v in a.variants..a.variants + a.nvariants {
         p = g.present(p, NONE, |q| g.skip_variant(q)) + 1;
-        let v = g.variants[v as usize];
+        let v = &g.variants[v as usize];
         list(p, v.kind);
         if v.kind != Form::Unit {
             p += g.tok(p).payload() + 1;
@@ -1704,7 +1716,7 @@ fn head(g: &G, fx: &mut Fx, kc: &Konst) -> Ty {
 pub fn build(g: &G, c: ConstId) {
     let _shown = Shown(crate::glob::show(false));
     let _reading = crate::pre::Reading::constant(g, c);
-    let kc = g.consts.at(c);
+    let kc = &g.consts[c];
     if kc.state.get() != ValueIs::Unknown {
         return;
     }
@@ -1716,9 +1728,9 @@ pub fn build(g: &G, c: ConstId) {
     let mut fx = evaluator(g);
     let mut has = false;
     twice(&mut fx, |fx| {
-        kc.ty = head(g, fx, kc);
+        kc.ty.set(head(g, fx, kc));
         if kc.home.as_trait().is_some() {
-            fx.open_const(kc.home.expect_trait(), kc.ty, kc.tok + 1);
+            fx.open_const(kc.home.expect_trait(), kc.ty.peek(), kc.tok + 1);
         }
         // Before its IR is there: it may name itself, which shows when it gets a value.
         g.consts[c].state.set(ValueIs::Evaluating);
@@ -1729,7 +1741,7 @@ pub fn build(g: &G, c: ConstId) {
             if g.bck != 0 {
                 fx.tl_const(c);
             }
-            fx.const_init(kc.ty);
+            fx.const_init(kc.ty.peek());
         }
     });
     if has {
@@ -1741,7 +1753,7 @@ pub fn build(g: &G, c: ConstId) {
             fx.check_trail(fx.g.consts[c].name);
         }
         fx.const_drops(kc.tok);
-        fx.store_init(kc.ty);
+        fx.store_init(kc.ty.peek());
         g.kbodies.row(c).set(fx.b.keep(g));
     } else if kc.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {
         fail(fx.p, "expected `=`");
@@ -1858,7 +1870,8 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
                 let _none = crate::pre::Reading::none();
                 fx.whole_tree(ty, args);
                 fx.finish();
-                r.obj.put(run(g, &body(g, &mut fx), &fx.marks, 0, false, NONE));
+                r.obj
+                    .put(run(g, &body(g, fx.opqs, &mut fx.room.b), &fx.room.marks, 0, false, NONE));
                 done(fx);
                 add(r)
             });
@@ -1878,8 +1891,9 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
     if k2.np == 0 {
         need(g, c2);
         let k2 = &g.consts[c2];
-        r.obj.put(k2.obj);
-        (r.scalar, r.val, r.holds, r.over) = (k2.scalar, k2.val, k2.holds, k2.name == s::REF && k2.vis != 0);
+        r.obj.put(k2.obj.peek());
+        (r.scalar, r.val, r.holds, r.over) =
+            (k2.scalar.peek(), k2.val.peek(), k2.holds.peek(), k2.name == s::REF && k2.vis.peek() != 0);
     } else if (c2, a2) != (c, args) {
         let x = g.kinsts[inst(g, c2, a2) as usize].clone();
         (r.scalar, r.val, r.obj, r.holds) = (x.scalar, x.val, x.obj, x.holds);
@@ -1898,8 +1912,8 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
             fail(k2.tok, format!("no value for a constant of `{}`", crate::lenient::WRONG));
         };
         let b = body.instance(g, args, &mut own);
-        let ty = g.subst(g.consts[c].ty, l);
-        let same = if ty == g.consts[c].ty {
+        let ty = g.subst(g.consts[c].ty.peek(), l);
+        let same = if ty == g.consts[c].ty.peek() {
             depends(g, &b).map(|n| (c, n))
         } else {
             None
@@ -1952,7 +1966,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<u32> {
     if k.np == 0 {
         return Some(inst(g, c, args));
     }
-    if g.consts[c].state.get() != ValueIs::Known || g.hasp(k.ty) {
+    if g.consts[c].state.get() != ValueIs::Known || g.hasp(k.ty.peek()) {
         return None;
     }
     let mut own = Own::default();
@@ -2014,18 +2028,22 @@ fn routine(g: &G, tok: u32) -> bool {
 /// Runs the body of const `c`, a block in a fn without type parameters. No other thread knows it, so this one takes the
 /// lock only for what it refers to.
 pub fn settle_value(g: &G, c: ConstId, b: &mut Body, cmut: bool, late: bool) {
-    let k = g.consts.at(c);
+    let k = &g.consts[c];
     let ir = if late { shown(g, b) } else { b.ir() };
     let (obj, over) = run1(g, &ir, &[], k.tok, true, NONE, promoted(g, c));
     later(g);
     if over {
-        k.vis = 1;
+        k.vis.set(1);
     }
-    valid(g, k.ty, obj, k.tok);
+    valid(g, k.ty.peek(), obj, k.tok);
     if cmut {
-        legit(g, ConstKind::Const, k.ty, obj, k.tok);
+        legit(g, ConstKind::Const, k.ty.peek(), obj, k.tok);
     }
-    (k.obj, (k.scalar, k.val), k.holds) = (obj, scalar(g, obj, k.ty), holds(g, k.ty, obj, 0));
+    let (is_scalar, val) = scalar(g, obj, k.ty.peek());
+    k.obj.set(obj);
+    k.val.set(val);
+    k.holds.set(holds(g, k.ty.peek(), obj, 0));
+    k.scalar.set(is_scalar);
 }
 /// After constants in a body were read that nobody evaluates yet: see `outer`.
 pub fn later(g: &G) {
@@ -2144,14 +2162,33 @@ pub const TINY: u32 = 20;
 /// taken, as object (counted from the frame's first, plus 1; 0: not in memory), offset, size, signed. The second half
 /// of a fat pointer is behind the first.
 struct Code<'a> {
-    ir: Ir<'a>,
+    body: Ir<'a>,
+    /// With what an instance has of its own.
+    own: Option<Own>,
     labels: Vec<u32>,
     home: Vec<(u32, u32, u32, bool)>,
     /// It is `len` of a slice or `str`: loops call it in each round, and it is several calls deep.
     len: bool,
 }
 impl<'a> Code<'a> {
-    fn new(g: &G, b: Ir<'a>) -> Code<'a> {
+    /// Of a body as it is.
+    fn new(g: &G, body: Ir<'a>) -> Code<'a> {
+        Code::with(g, body, None, false)
+    }
+    /// The instance of `body` for `args`. `check`: whether what it asks of its constants is so, if that is not known.
+    fn instance(g: &G, body: Ir<'a>, args: Ty, check: bool) -> Code<'a> {
+        let mut own = Own::default();
+        let ncalls = body.instance(g, args, &mut own).ncalls;
+        Code::with(g, Ir { ncalls, ..body }, Some(own), check)
+    }
+    fn ir(&self) -> Ir<'_> {
+        self.own.as_ref().map_or(self.body, |own| self.body.with(own))
+    }
+    fn with(g: &G, body: Ir<'a>, own: Option<Own>, check: bool) -> Code<'a> {
+        let b = own.as_ref().map_or(body, |own| body.with(own));
+        if check && b.deadb {
+            b.required(g);
+        }
         let mut at = vec![0; b.labels.len()];
         for (i, x) in b.insts.iter().enumerate() {
             if x.op == op::LABEL {
@@ -2188,7 +2225,7 @@ impl<'a> Code<'a> {
                 }
             })
             .collect();
-        Code { ir: b, labels, home, len: false }
+        Code { body, own, labels, home, len: false }
     }
 }
 /// The interpreter. All frames keep their locals in `mem`, those of the innermost last.
@@ -2209,7 +2246,7 @@ struct Vm<'g> {
     over: bool,
     /// Allocations that live.
     heaps: u32,
-    codes: std::collections::HashMap<(CallableBits, Ty), std::rc::Rc<(Code<'static>, Box<Own>)>>,
+    codes: std::collections::HashMap<(CallableBits, Ty), std::rc::Rc<Code<'static>>>,
 }
 impl Vm<'_> {
     fn bad(&self, m: impl Into<String>) -> ! {
@@ -2510,7 +2547,7 @@ impl Vm<'_> {
             return Some(ob.bytes.len() as u64);
         };
         let c = &self.g.consts[own];
-        (c.import.is_none()).then(|| self.g.layout(c.ty).size as u64)
+        (c.import.is_none()).then(|| self.g.layout(c.ty.peek()).size as u64)
     }
     /// `p` is compared with the number `n`: fails unless it is certain that they differ, whatever the address of the
     /// object is.
@@ -2609,7 +2646,7 @@ impl Vm<'_> {
         }
     }
     /// The body of fn `f` for `args` (a tuple type), or without parameters.
-    fn code(&mut self, f: CallableBits, args: Ty) -> std::rc::Rc<(Code<'static>, Box<Own>)> {
+    fn code(&mut self, f: CallableBits, args: Ty) -> std::rc::Rc<Code<'static>> {
         if let Some(c) = self.codes.get(&(f, args)) {
             return c.clone();
         }
@@ -2619,12 +2656,10 @@ impl Vm<'_> {
             if !x.konst && !routine(g, x.tok) {
                 self.bad("cannot call non-const closure in constants");
             }
-            let mut own = Box::new(Own::default());
             let kept = g
                 .clo_ir(f.expect_closure(), &mut None)
                 .expect("a closure that is called has IR");
-            let ir = kept.instance(g, args, unsafe { &mut *(&mut *own as *mut Own) });
-            let c = std::rc::Rc::new((Code::new(g, ir), own));
+            let c = std::rc::Rc::new(Code::instance(g, *kept, args, false));
             self.codes.insert((f, args), c.clone());
             return c;
         }
@@ -2636,7 +2671,7 @@ impl Vm<'_> {
             } else {
                 fx.with_meta(f.expect_fn(), g.tuple_of(args)[0]);
             }
-            let c = std::rc::Rc::new((Code::new(g, *fx.b.keep(g)), Box::default()));
+            let c = std::rc::Rc::new(Code::new(g, *fx.b.keep(g)));
             done(fx);
             self.codes.insert((f, args), c.clone());
             return c;
@@ -2674,19 +2709,13 @@ impl Vm<'_> {
             k = body(true);
         }
         let k: Kept = *k;
-        // Boxed, so that it stays where it is; `Code` goes first.
-        let mut own = Box::new(Own::default());
         let _shown = Shown(crate::glob::show(true));
-        let ir = if fun.np == 0 && !k.late {
-            k
+        let check = f >= g.base.fns.into();
+        let mut code = if fun.np == 0 && !k.late {
+            Code::with(g, k, None, check)
         } else {
-            let own: &'static mut Own = unsafe { &mut *(&mut *own as *mut Own) };
-            k.instance(g, if fun.np == 0 { g.intern_tuple(&[]) } else { args }, own)
+            Code::instance(g, k, if fun.np == 0 { g.intern_tuple(&[]) } else { args }, check)
         };
-        if ir.deadb && f >= g.base.fns.into() {
-            ir.required(g);
-        }
-        let mut code = Code::new(g, ir);
         code.len = g.name(fun.name) == "len"
             && g.in_core(fun.module)
             && fun.params.len() == 1
@@ -2695,7 +2724,7 @@ impl Vm<'_> {
                 || mods(fun.self_ty) == 0
                     && !fun.self_ty.is_local()
                     && matches!(g.itself(fun.self_ty), Some(Tk::Slice(_))));
-        let c = std::rc::Rc::new((code, own));
+        let c = std::rc::Rc::new(code);
         self.codes.insert((f.into(), args), c.clone());
         c
     }
@@ -2703,7 +2732,7 @@ impl Vm<'_> {
     /// are returned.
     fn exec(&mut self, c: &Code, args: &[Cv], sret: Cv) -> [Cv; 2] {
         let g = self.g;
-        let b = &c.ir;
+        let b = &c.ir();
         let base = self.mem.len();
         let rt = |t: Ty| {
             if t != Ty::NONE && t.is_local() {
@@ -3212,7 +3241,7 @@ impl Vm<'_> {
                             }
                             let code = self.code(f.into(), l);
                             self.depth += 1;
-                            self.exec(&code.0, &[p], Cv::default());
+                            self.exec(&code, &[p], Cv::default());
                             self.depth -= 1;
                         }
                         let is = if a.is_some_and(|a| a.is_enum()) {
@@ -3375,7 +3404,7 @@ impl Vm<'_> {
                     }
                     self.step();
                     let mut l: Vec<Cv> = Vec::with_capacity(n);
-                    if f.is_closure() && g.clos[f.expect_closure()].caps.len() != 0 {
+                    if f.is_closure() && g.clos[f.expect_closure()].caps.peek().len() != 0 {
                         l.push(own);
                     }
                     for j in skip..n {
@@ -3454,8 +3483,8 @@ impl Vm<'_> {
                     let code = self.code(f, targs);
                     self.depth += 1;
                     let r = match l[..] {
-                        [p, n] if code.0.len && p.un | n.un == 0 && !n.is_pointer() => [n, Cv::default()],
-                        _ => self.exec(&code.0, &l, to),
+                        [p, n] if code.len && p.un | n.un == 0 && !n.is_pointer() => [n, Cv::default()],
+                        _ => self.exec(&code, &l, to),
                     };
                     self.depth -= 1;
                     self.who = who;
@@ -3651,7 +3680,7 @@ impl Vm<'_> {
             for r in &mut relocs {
                 if let Some(c) = g.ob(r.1 as usize).own {
                     if let Some(own) = g.meant_static(c) {
-                        r.1 = g.consts[own].obj;
+                        r.1 = g.consts[own].obj.peek();
                     }
                 }
             }

@@ -317,20 +317,36 @@ struct LinkNote {
     /// All local types, only with DERUST_STRICT.
     copy: Vec<Lt>,
 }
-/// The local types. `sh` may need a new one, `Lt::Ptr`, with nothing but a `&self`: hence the cell. References into it
-/// are never kept.
+/// The local types. `sh` may need a new one, `Lt::Ptr`, with nothing but a `&self`: hence the cell.
 #[derive(Default)]
-struct Lts(std::cell::UnsafeCell<Vec<Lt>>);
-impl std::ops::Deref for Lts {
-    type Target = Vec<Lt>;
-    #[inline]
-    fn deref(&self) -> &Vec<Lt> {
-        unsafe { &*self.0.get() }
+struct Lts(std::cell::RefCell<Vec<Lt>>);
+impl Lts {
+    #[inline(always)]
+    fn at(&self, i: usize) -> Lt {
+        self.0.borrow()[i]
     }
-}
-impl std::ops::DerefMut for Lts {
+    fn get(&self, i: usize) -> Option<Lt> {
+        self.0.borrow().get(i).copied()
+    }
     #[inline]
-    fn deref_mut(&mut self) -> &mut Vec<Lt> {
+    fn set(&self, i: usize, to: Lt) {
+        self.0.borrow_mut()[i] = to;
+    }
+    /// Returns it as a type.
+    #[inline]
+    fn push(&self, x: Lt) -> Ty {
+        let mut all = self.0.borrow_mut();
+        all.push(x);
+        Ty::local(all.len() as u32 - 1)
+    }
+    fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+    fn iter(&self) -> impl Iterator<Item = Lt> + '_ {
+        (0..self.len()).map(|i| self.at(i))
+    }
+    /// For what goes over all of them.
+    fn all(&mut self) -> &mut Vec<Lt> {
         self.0.get_mut()
     }
 }
@@ -1126,31 +1142,29 @@ type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)
 /// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
 /// occur are touched.
 struct Scope {
-    l: std::mem::ManuallyDrop<Vec<u32>>,
-    /// Bytes that are lent, if this is for a project, where names come all the time.
-    lent: usize,
+    l: Vec<u32>,
+    /// Does it go to `CLEAN` when it is done? So in a project, where names come all the time.
+    lent: bool,
     /// `G::watched`
     watched: bool,
 }
+/// Lists of zeros that nobody has now.
+static CLEAN: std::sync::Mutex<Vec<Vec<u32>>> = std::sync::Mutex::new(vec![]);
 impl Scope {
     fn new(n: usize, watched: bool) -> Scope {
-        let (l, lent) = if crate::project::on() {
-            let room = (n + (1 << 20)).next_power_of_two();
-            let p = crate::util::lend(room * 4) as *mut u32;
-            (unsafe { Vec::from_raw_parts(p, n, room) }, room * 4)
-        } else {
-            // Room for `own_sym`: the first push would copy all of it.
-            let mut v = vec![0; n + (1 << 13)];
-            v.truncate(n);
-            (v, 0)
-        };
-        Scope { l: std::mem::ManuallyDrop::new(l), lent, watched }
+        let lent = crate::project::on();
+        let old = if lent { CLEAN.lock().unwrap().pop() } else { None };
+        // Room for `own_sym`: the first push would copy all of it.
+        let more = if lent { 1 << 20 } else { 1 << 13 };
+        let mut l = old.unwrap_or_else(|| vec![0; n + more]);
+        l.resize(n, 0);
+        Scope { l, lent, watched }
     }
 }
 impl Drop for Room {
     /// Each change of `scope` is noted in `undo`: taken back, all of it is 0.
     fn drop(&mut self) {
-        if self.scope.lent != 0 {
+        if self.scope.lent {
             for (sym, old) in std::mem::take(&mut self.undo).into_iter().rev() {
                 if let Some(x) = self.scope.get_mut(sym as usize) {
                     *x = old;
@@ -1159,7 +1173,7 @@ impl Drop for Room {
             if self.scope.watched {
                 assert!(self.scope.iter().all(|x| *x == 0), "a name is left in `Fx::scope`");
             }
-            crate::util::hand_back_clean(self.scope.l.as_mut_ptr() as *mut u8, self.scope.lent);
+            CLEAN.lock().unwrap().push(std::mem::take(&mut self.scope.l));
         }
     }
 }
@@ -1225,7 +1239,7 @@ impl<'g> Fx<'g> {
                 p: 0,
                 st: 0,
                 last_text: (NOREF, 0),
-                macs: !g.side.is_null(),
+                macs: !g.side.is_empty(),
                 sited: if g.mac.decls.peek() { crate::load::X0 } else { NONE },
                 home: NONE,
                 up: Default::default(),
@@ -1552,7 +1566,7 @@ impl<'g> Fx<'g> {
     /// It is kept for later, perhaps until the end: what macros have made for it is looked at before that, for lints.
     /// `reset` between signatures, most of which only read types.
     pub fn reset_sig(&mut self) {
-        if self.b.insts.is_empty() && self.lt.is_empty() && self.vars.is_empty() && self.b.labels.len() == 1 {
+        if self.b.insts.is_empty() && self.lt.len() == 0 && self.vars.is_empty() && self.b.labels.len() == 1 {
             self.x.reset();
             self.psc.clear();
             self.half = false;
@@ -1874,14 +1888,14 @@ impl<'g> Fx<'g> {
         {
             self.drain();
         }
-        if !self.lt.is_empty() {
+        if self.lt.len() != 0 {
             let mut un = false;
             for i in 0..self.lt.len() {
                 let r = self.norm(Ty::local(i as u32), true);
                 un |= r.is_local();
                 self.b.ltres.push(r);
                 if !r.is_local() {
-                    self.lt[i] = Lt::Link(r);
+                    self.lt.set(i, Lt::Link(r));
                 }
             }
             // It is read again, see `late_cast`.

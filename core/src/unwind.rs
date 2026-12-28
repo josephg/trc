@@ -1,6 +1,7 @@
 //! What a panic needs to get up the stack: how the frame of each fn looks, and what there is to do in it. Design:
 //! docs/design/unwind.md. Code generation makes a list per thread (`Unw`); from those that are in the program the
 //! linker makes what the unwinder of the system reads.
+use crate::plain::Written;
 use crate::{cg::Gen, glob::*, link::Batch};
 
 /// Of the code from `at` on: its frame, see `Emit::word`, or `NONE` if it is never in the middle of the stack when
@@ -12,6 +13,9 @@ pub struct Fr {
     pub word: u32,
     pub rows: u32,
     pub rel: u32,
+}
+crate::plain! {
+    Fr { at word rows rel }
 }
 /// The fns of lib/intrins.rs that the code around a panic calls, in the order of `La`: indices into `G::unwind_fns`.
 pub mod part {
@@ -97,46 +101,48 @@ fn spot(o: &mut Vec<u8>, p: &Seat) {
 /// `rel`: at this byte of `rows` belongs the distance to this code.
 #[derive(Default)]
 pub struct Unw {
-    pub frs: Vec<Fr>,
-    pub rows: Vec<u8>,
-    pub rel: Vec<(u32, CodeRef)>,
+    pub frs: Written<Fr>,
+    pub rows: Written<u8>,
+    pub rel: Written<(u32, CodeRef)>,
 }
 impl Unw {
     /// From an image.
     pub fn lent(r: &crate::pre::Raw) -> Unw {
-        use crate::pre::{lent, list};
-        Unw { frs: lent(list(r.unw[0])), rows: lent(r.unw[1]), rel: lent(list(r.unw[2])) }
+        use crate::pre::list;
+        Unw { frs: list(r.unw[0]).into(), rows: r.unw[1].into(), rel: list(r.unw[2]).into() }
     }
     /// Appends those of another, whose code begins at `at` now.
     pub fn absorb(&mut self, o: Unw, at: u32) {
         let (rows, rel) = (self.rows.len() as u32, self.rel.len() as u32);
-        self.frs.extend(o.frs.into_iter().map(|f| Fr {
+        self.frs.to_mut().extend(o.frs.iter().map(|f| Fr {
             at: f.at + at,
             rows: if f.rows == NONE { NONE } else { f.rows + rows },
             rel: f.rel + rel,
-            ..f
+            ..*f
         }));
-        self.rel.extend(o.rel.into_iter().map(|(p, t)| (p + rows, t)));
-        self.rows.extend(o.rows);
+        self.rel.to_mut().extend(o.rel.iter().map(|(p, t)| (p + rows, *t)));
+        self.rows.to_mut().extend(&*o.rows);
     }
     #[inline]
     pub fn note(&mut self, at: u32, word: u32) {
         if word != NONE {
-            self.frs.push(Fr { at, word, rows: NONE, rel: self.rel.len() as u32 });
+            self.frs.to_mut().push(Fr { at, word, rows: NONE, rel: self.rel.len() as u32 });
         }
     }
     /// What is due in the code that `note` has got last, which begins at `at`: from each offset on that step, or
     /// `NONE`. Gives if there is anything.
     pub fn due(&mut self, bsd: bool, k: u8, at: u32, rows: &[(u32, u32)], steps: &[Act]) -> bool {
-        let Some(f) = self.frs.last_mut() else { return false };
+        let Some(f) = self.frs.to_mut().last_mut() else {
+            return false;
+        };
         if k == kind::ROWS && rows.iter().all(|r| r.1 == NONE) {
             return false;
         }
         f.rows = self.rows.len() as u32;
         if bsd {
-            self.rows.push(kind::BSD);
+            self.rows.to_mut().push(kind::BSD);
         }
-        self.rows.push(k);
+        self.rows.to_mut().push(k);
         // Only steps that somebody needs, each behind the one it goes on with.
         let (mut b, mut pos, mut rel): (Vec<u8>, _, Vec<(usize, CodeRef)>) = (vec![], vec![NONE; steps.len()], vec![]);
         for r in rows {
@@ -200,16 +206,16 @@ impl Unw {
                 l.push((r.0 - at, n));
             }
         }
-        var(&mut self.rows, l.len() as u64);
+        var(self.rows.to_mut(), l.len() as u64);
         let mut old = 0;
         for (a, n) in l {
-            var(&mut self.rows, (a - old) as u64);
+            var(self.rows.to_mut(), (a - old) as u64);
             old = a;
-            var(&mut self.rows, n.wrapping_add(1) as u64);
+            var(self.rows.to_mut(), n.wrapping_add(1) as u64);
         }
         let o = self.rows.len();
-        self.rel.extend(rel.into_iter().map(|(p, t)| ((o + p) as u32, t)));
-        self.rows.extend(b);
+        self.rel.to_mut().extend(rel.into_iter().map(|(p, t)| ((o + p) as u32, t)));
+        self.rows.to_mut().extend(b);
         true
     }
     /// What the rows of a batch refer to.
@@ -569,32 +575,28 @@ impl<'a, C: Gen> Eh<'a, C> {
             }
         }
     }
-    /// Writes all to `out`, whose address will be `at`. `pers`: that of the personality fn; `code`: where code is.
+    /// Writes all to `out` in the image, whose address will be `at`. `pers`: that of the personality fn; `code`: where
+    /// code is.
     pub fn write(
         &self,
-        out: *mut u8,
+        img: crate::memory::Stretch,
+        out: usize,
         at: usize,
         pers: usize,
         code: &(dyn Fn(CodeRef) -> usize + Sync),
         threads: usize,
     ) {
-        struct To(*mut u8);
-        unsafe impl Sync for To {}
+        struct To(crate::memory::Stretch, usize);
         impl To {
             fn put(&self, b: &[u8], p: &mut usize) {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(b.as_ptr(), self.0.add(*p), b.len());
-                }
+                self.0.put(self.1 + *p, b);
                 *p += b.len();
             }
             fn w(&self, v: u32, p: &mut usize) {
-                unsafe {
-                    (self.0.add(*p) as *mut u32).write_unaligned(v.to_le());
-                }
-                *p += 4;
+                self.put(&v.to_le_bytes(), p);
             }
         }
-        let (o, all, (hdr, size)) = (&To(out), self.all(), self.sizes());
+        let (o, all, (hdr, size)) = (&To(img, out), self.all(), self.sizes());
         let (recs, rows) = (hdr + CIES, size - all.rows);
         // Version; how these are given: a distance from here, a number, distances from the beginning of this.
         let p = &mut 0;

@@ -1488,22 +1488,25 @@ impl<'g> Fx<'g> {
         if self.tl_on {
             self.tl.of_const = a;
         }
-        (a, self.inst(k.ty, gv))
+        (a, self.inst(k.ty.peek(), gv))
     }
     /// Const or static `c`, named by a closure in its own value: it is there before the closure is called.
     #[cold]
     fn const_own(&mut self, c: ConstId) -> E {
         let k = self.g.consts[c].clone();
         if k.kind.is_static() {
-            return E::new(k.ty, L(mk(OBJ, k.obj), 0));
+            return E::new(k.ty.peek(), L(mk(OBJ, k.obj.peek()), 0));
         }
         let none = self.g.intern_tuple(&[]);
-        if self.cls(k.ty) == Cls::Scalar && mods(k.ty) == 0 && !matches!(self.lk(k.ty), Lt::FnPtr(_, _)) {
-            return E::new(k.ty, S(self.raw(op::ACONST, 0, k.ty, c.bits(), none.bits())));
+        if self.cls(k.ty.peek()) == Cls::Scalar
+            && mods(k.ty.peek()) == 0
+            && !matches!(self.lk(k.ty.peek()), Lt::FnPtr(_, _))
+        {
+            return E::new(k.ty.peek(), S(self.raw(op::ACONST, 0, k.ty.peek(), c.bits(), none.bits())));
         }
         let r = self.raw(op::ACADDR, 0, t::USIZE, c.bits(), none.bits());
-        self.roots.push((r, k.ty));
-        self.const_use(E::new(k.ty, L(r, 0)), 3)
+        self.roots.push((r, k.ty.peek()));
+        self.const_use(E::new(k.ty.peek(), L(r, 0)), 3)
     }
     pub(super) fn const_place(&mut self, c: ConstId) -> E {
         let k = &self.g.consts[c];
@@ -1539,22 +1542,22 @@ impl<'g> Fx<'g> {
         }
         if (self.cmode || self.kclo) && self.g.consts[c].kind.is_static() {
             crate::ceval::declare(self.g, c);
-            if self.cls(self.g.consts[c].ty) == Cls::Unit {
+            if self.cls(self.g.consts[c].ty.peek()) == Cls::Unit {
                 crate::ceval::need(self.g, c);
             }
         } else {
             crate::ceval::need(self.g, c);
         }
         let c = &self.g.consts[c];
-        if c.scalar && !c.kind.is_static() {
-            return E::new(c.ty, S(self.imm(c.val)));
+        if c.scalar.peek() && !c.kind.is_static() {
+            return E::new(c.ty.peek(), S(self.imm(c.val.peek())));
         }
-        let p = mk(OBJ, c.obj);
+        let p = mk(OBJ, c.obj.peek());
         E::new(
-            c.ty,
+            c.ty.peek(),
             if !c.kind.is_static() {
-                let e = E::new(c.ty, L(p, 0));
-                self.const_use(e, c.holds).v()
+                let e = E::new(c.ty.peek(), L(p, 0));
+                self.const_use(e, c.holds.peek()).v()
             } else {
                 L(p, 0)
             },
@@ -1568,14 +1571,14 @@ impl<'g> Fx<'g> {
         }
         crate::ceval::need(self.g, c);
         let k = &self.g.consts[c];
-        let p = mk(OBJ, k.obj);
-        let y = self.g.layout(k.ty);
+        let p = mk(OBJ, k.obj.peek());
+        let y = self.g.layout(k.ty.peek());
         // One without size is the same for all.
         if self.g.target.arch == crate::target::Arch::Wasm32 || y.size == 0 {
-            return E::new(k.ty, L(p, 0));
+            return E::new(k.ty.peek(), L(p, 0));
         }
         let p = self.raw(op::THREAD, 0, t::USIZE, p, NOREF);
-        E::new(k.ty, L(p, 0))
+        E::new(k.ty.peek(), L(p, 0))
     }
     /// A static from an `extern` block: one of this program, or behind an address that the loader finds out.
     #[cold]
@@ -1589,23 +1592,23 @@ impl<'g> Fx<'g> {
             let v = self.const_place(own).v();
             self.uns = u;
             if !self.cmode {
-                return E::new(k.ty, v);
+                return E::new(k.ty.peek(), v);
             }
         }
         // No constant can read it. `ceval::publish` or the writers of files make an address in a constant that of the
         // static, not of its slot.
         if self.cmode {
-            return E::new(k.ty, L(mk(OBJ, k.obj), 0));
+            return E::new(k.ty.peek(), L(mk(OBJ, k.obj.peek()), 0));
         }
         if k.tls {
             self.err("unsupported: a `thread_local` static of another program");
         }
         // The slot itself is what has the address as its value.
-        if k.val != 0 {
-            return E::new(k.ty, L(mk(OBJ, k.obj), 0));
+        if k.val.peek() != 0 {
+            return E::new(k.ty.peek(), L(mk(OBJ, k.obj.peek()), 0));
         }
-        let p = self.load(t::USIZE, mk(OBJ, k.obj), 0);
-        E::new(k.ty, L(p, 0))
+        let p = self.load(t::USIZE, mk(OBJ, k.obj.peek()), 0);
+        E::new(k.ty.peek(), L(p, 0))
     }
     #[inline(never)]
     pub(super) fn path_expr(&mut self, want: Ty, dst: Dst) -> E {

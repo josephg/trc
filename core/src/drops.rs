@@ -676,7 +676,7 @@ impl Fx<'_> {
             .g
             .all(&self.g.consts)
             .map(|i| &self.g.consts[i])
-            .find(|c| c.kind.is_static() && c.obj == o)
+            .find(|c| c.kind.is_static() && c.obj.peek() == o)
         {
             self.tell_later(self.p, format!("cannot move out of static item `{}`", self.g.name(c.name)));
         }
@@ -2238,6 +2238,7 @@ impl Fx<'_> {
                                 loopid: 0,
                                 depth: kind,
                                 flags: MEM | DFLAG,
+                                gap: [0; 2],
                             });
                         }
                         x.1 = flag[x.0 as usize];

@@ -43,7 +43,7 @@ impl<'g> Fx<'g> {
             mods(t) == 0
                 && (t.is_prim() && t != t::STR && t != t::UNIT
                     || t.is_local()
-                        && matches!(self.lt[t.local_number() as usize], Lt::Var | Lt::IntVar | Lt::FloatVar))
+                        && matches!(self.lt.at(t.local_number() as usize), Lt::Var | Lt::IntVar | Lt::FloatVar))
                 || mods(t) == 0 && matches!(self.lk(t), Lt::FnPtr(_, _))
                 || mods(t) != 0 && self.der(t).0 > MUTREF
         }
@@ -1383,7 +1383,7 @@ impl<'g> Fx<'g> {
                 if !opt {
                     self.tl_error_out(n, tk, ty);
                 }
-                let v = self.g.variants[(self.g.adts[a].variants + opt as u32) as usize];
+                let v = &self.g.variants[(self.g.adts[a].variants + opt as u32) as usize];
                 let part = self.tl.step(n, trail::El::Field(v.fields), r.ty());
                 self.tl_taken_out(part, tk, r.ty());
             }
@@ -1431,7 +1431,7 @@ impl<'g> Fx<'g> {
         } else {
             self.sh(whole)
         };
-        let bad = self.g.variants[(a.variants + 1 - good) as usize];
+        let bad = &self.g.variants[(a.variants + 1 - good) as usize];
         let dst = if to.is_some() { ND } else { self.return_dst() };
         let (d, v) = self.aggdst(rt, dst);
         let mut pay = None;
@@ -1890,7 +1890,7 @@ impl<'g> Fx<'g> {
         }
         let out = self.label();
         for v in 0..ad.nvariants {
-            let x = self.g.variants[(ad.variants + v) as usize];
+            let x = &self.g.variants[(ad.variants + v) as usize];
             if x.nfields == 0 {
                 continue;
             }

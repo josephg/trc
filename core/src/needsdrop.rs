@@ -173,10 +173,10 @@ impl G {
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
                 return self
-                    .list(c.caps)
+                    .list(c.caps.peek())
                     .iter()
                     .map(|t| self.subst(*t, a))
-                    .chain(if c.lent.is_some() {
+                    .chain(if c.lent.peek().is_some() {
                         self.room(t).map(|r| r.0)
                     } else {
                         None

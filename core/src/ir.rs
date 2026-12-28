@@ -1,5 +1,6 @@
 //! Per-function linear IR. 16-byte instructions; operands are tagged refs so locals, constants and
 //! addresses never need instructions of their own.
+use crate::plain::{bytes, bytes_of, list, read, Plain};
 use crate::{
     glob::{t, Ty, FL, KF16, KF32},
     keys::CallableBits,
@@ -190,6 +191,8 @@ pub struct Local {
     pub loopid: u32,
     pub depth: u8,
     pub flags: u8,
+    /// Nothing: so that all its bytes have a value, for images.
+    pub gap: [u8; 2],
 }
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
 pub const GRET: u32 = 1 << 31;
@@ -577,15 +580,41 @@ impl Ir<'_> {
         self.cost / ((self.picks >> 16) + 1)
     }
 }
-/// Copies a list to `*p`, which has room for it, and moves `*p` past it.
-#[inline]
-fn keep<T: Copy>(p: &mut *mut u64, v: &[T]) -> &'static [T] {
-    const { assert!(std::mem::align_of::<T>() <= 8) };
-    unsafe {
-        let q = *p as *mut T;
-        std::ptr::copy_nonoverlapping(v.as_ptr(), q, v.len());
-        *p = p.add(words(v));
-        std::slice::from_raw_parts(q, v.len())
+crate::plain! {
+    Inst { op uses x ty a b }
+    Local { ty start end weight call_s call_e last_mod loopid depth flags gap }
+    LoopRange { start end calls }
+    Lab { refs alias }
+    Path { par fld ty }
+    At { i tok kind }
+    Node { ty p off x b up }
+    Packed { n sret ret ncalls max_args ndrops def flags flat lines pad }
+}
+/// Room for what stays, in words, that one thread fills.
+#[derive(Default)]
+pub struct Shelf(&'static mut [u64]);
+impl Shelf {
+    pub fn new(room: &'static mut [u64]) -> Shelf {
+        Shelf(room)
+    }
+    fn take(&mut self, words: usize) -> &'static mut [u64] {
+        let (taken, rest) = std::mem::take(&mut self.0).split_at_mut(words);
+        self.0 = rest;
+        taken
+    }
+    /// A copy of this list there.
+    #[inline]
+    fn list<T: Copy>(&mut self, l: &[T]) -> &'static [T] {
+        const { assert!(std::mem::align_of::<T>() <= 8) };
+        let to = self.take(words(l)).as_mut_ptr() as *mut T;
+        // SAFETY: so many words are there for it alone, and are aligned to 8.
+        unsafe {
+            std::ptr::copy_nonoverlapping(l.as_ptr(), to, l.len());
+            std::slice::from_raw_parts(to, l.len())
+        }
+    }
+    pub fn one<T: Copy>(&mut self, x: T) -> &'static T {
+        &self.list(&[x])[0]
     }
 }
 #[inline]
@@ -785,45 +814,44 @@ impl Body {
         // Each thread fills a part of its own, so that their page faults do not meet.
         const PART: usize = 16 << 10;
         // In which arena, for which compilation: a thread may go from one to another.
-        thread_local!(static ROOM: std::cell::Cell<(usize, *mut u64, usize)> = const {
-            std::cell::Cell::new((0, std::ptr::null_mut(), 0))
+        thread_local!(static ROOM: std::cell::RefCell<(usize, Shelf)> = const {
+            std::cell::RefCell::new((0, Shelf(&mut [])))
         });
         let whose = if g.win.no == 0 { g.id } else { usize::MAX };
-        let (k, left) = match ROOM.get() {
-            r if r.0 == whose && r.2 >= n => (r.1, r.2),
-            _ => {
+        ROOM.with_borrow_mut(|(of, shelf)| {
+            if *of != whose || shelf.0.len() < n {
                 let n = n.max(PART);
-                let p = g.arena.alloc(n);
-                crate::util::soon_used(p as *mut u8, n * 8);
-                (p, n)
+                let room = g.arena.room(n);
+                crate::memory::soon_written(bytes(room));
+                (*of, *shelf) = (whose, Shelf(room));
             }
-        };
-        ROOM.set((whose, unsafe { k.add(n) }, left - n));
-        let mut q = unsafe { k.add(head) };
-        let p = &mut q;
+            self.put_on(shelf)
+        })
+    }
+    fn put_on(&self, p: &mut Shelf) -> &'static Kept {
         let r = Kept {
-            insts: keep(p, &self.insts),
-            extra: keep(p, &self.extra),
-            locals: keep(p, &self.locals),
-            labels: keep(p, &self.labels),
-            loops: keep(p, &self.loops),
-            bigs: keep(p, &self.bigs),
-            params: keep(p, &self.params),
-            ltres: keep(p, &self.ltres),
-            bigcross: keep(p, &self.bigcross),
-            gcalls: keep(p, &self.gcalls),
+            insts: p.list(&self.insts),
+            extra: p.list(&self.extra),
+            locals: p.list(&self.locals),
+            labels: p.list(&self.labels),
+            loops: p.list(&self.loops),
+            bigs: p.list(&self.bigs),
+            params: p.list(&self.params),
+            ltres: p.list(&self.ltres),
+            bigcross: p.list(&self.bigcross),
+            gcalls: p.list(&self.gcalls),
             gargs: &[],
-            paths: keep(p, &self.paths),
-            hops: keep(p, &self.hops),
-            at: keep(p, &self.at),
+            paths: p.list(&self.paths),
+            hops: p.list(&self.hops),
+            at: p.list(&self.at),
             notes: if self.notes.lines.is_empty() {
                 &NO_NOTES
             } else {
                 self.notes.kept()
             },
-            due: keep(p, &self.due),
-            nodes: keep(p, &self.nodes),
-            open: keep(p, &self.open.borrow()),
+            due: p.list(&self.due),
+            nodes: p.list(&self.nodes),
+            open: p.list(&self.open.borrow()),
             ndrops: self.ndrops,
             sret: self.sret,
             ret: self.ret,
@@ -844,11 +872,7 @@ impl Body {
             cost: self.cost,
             picks: self.picks,
         };
-        // SAFETY: `n` counts it, and nobody else has this part of the arena, which stays.
-        unsafe {
-            (k as *mut Kept).write(r);
-            &*(k as *const Kept)
-        }
+        p.one(r)
     }
     pub fn clear(&mut self) {
         self.stops = false;
@@ -986,16 +1010,14 @@ impl Ir<'_> {
     }
     /// Appends it to `out`, for an image. The place where it is.
     pub fn pack(&self, out: &mut Vec<u64>, told: &mut Vec<u64>, flat: u32) -> u32 {
-        fn put<T: Copy>(out: &mut Vec<u64>, l: &[T]) -> u32 {
+        fn put<T: Plain>(out: &mut Vec<u64>, l: &[T]) -> u32 {
             const { assert!(std::mem::align_of::<T>() <= 8) };
-            let n = out.len();
-            out.resize(n + words(l), 0);
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    l.as_ptr() as *const u8,
-                    out.as_mut_ptr().add(n) as *mut u8,
-                    std::mem::size_of_val(l),
-                );
+            let (whole, rest) = bytes(l).as_chunks::<8>();
+            out.extend(whole.iter().map(|w| u64::from_le_bytes(*w)));
+            if !rest.is_empty() {
+                let mut last = [0; 8];
+                last[..rest.len()].copy_from_slice(rest);
+                out.push(u64::from_le_bytes(last));
             }
             l.len() as u32
         }
@@ -1073,19 +1095,7 @@ impl Ir<'_> {
         }
         h.n[0] = put(out, insts);
         h.n[1] = put(out, extra);
-        let l = out.len();
         h.n[2] = put(out, locals);
-        // The last two bytes of one are padding, without a value.
-        const SIZE: usize = std::mem::size_of::<Local>();
-        const { assert!(SIZE == 36 && std::mem::offset_of!(Local, flags) == 33) };
-        for i in 0..locals.len() {
-            unsafe {
-                (out.as_mut_ptr().add(l) as *mut u8)
-                    .add(i * SIZE + 34)
-                    .cast::<[u8; 2]>()
-                    .write([0; 2]);
-            }
-        }
         h.n[3] = put(out, labels);
         h.n[4] = put(out, loops);
         h.n[5] = put(out, bigs);
@@ -1099,23 +1109,23 @@ impl Ir<'_> {
         h.n[13] = put(out, open);
         h.n[14] = put(out, due);
         h.n[15] = put(out, nodes);
-        unsafe {
-            (out.as_mut_ptr().add(start) as *mut Packed).write(h);
+        for (to, word) in out[start..start + HEAD].iter_mut().zip(bytes_of(&h).as_chunks::<8>().0) {
+            *to = u64::from_le_bytes(*word);
         }
         start as u32
     }
     /// See `Packed::flat`.
     pub fn flat_of(b: &[u64]) -> usize {
-        unsafe { (*(b.as_ptr() as *const Packed)).flat as usize }
+        read::<Packed>(bytes(b)).flat as usize
     }
     /// The one that `pack` has put at the beginning of `b`.
     pub fn unpack(b: &'static [u64], told: Option<&'static [u64]>) -> Kept {
-        fn get<T>(b: &mut &'static [u64], n: u32) -> &'static [T] {
-            let l = unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, n as usize) };
+        fn get<T: Plain>(b: &mut &'static [u64], n: u32) -> &'static [T] {
+            let l = list(&bytes(b)[..n as usize * std::mem::size_of::<T>()]);
             *b = &b[words(l)..];
             l
         }
-        let h = unsafe { *(b.as_ptr() as *const Packed) };
+        let h: Packed = read(bytes(b));
         let (mut b, n) = (&b[std::mem::size_of::<Packed>() / 8..], h.n);
         let notes: &'static Notes = match told {
             Some(l) if h.lines != 0 => {
@@ -1123,10 +1133,7 @@ impl Ir<'_> {
                 let n = l[0];
                 l = &l[1..];
                 let lines = get(&mut l, (n >> 32) as u32);
-                Box::leak(Box::new(Notes {
-                    lines: crate::pre::lent(lines),
-                    into: crate::pre::lent(get(&mut l, n as u32)),
-                }))
+                Box::leak(Box::new(Notes { lines: lines.to_vec(), into: get(&mut l, n as u32).to_vec() }))
             }
             _ => &NO_NOTES,
         };
@@ -1327,6 +1334,13 @@ impl<'a> Ir<'a> {
         self.insts
             .iter()
             .any(|i| i.op == op::DROP && g.needs_drop(crate::glob::res(g, self.ltres, i.ty)))
+    }
+    /// The instance that `instance` has put in `own`, but for the number of calls.
+    pub fn with<'b>(&self, own: &'b Own) -> Ir<'b>
+    where
+        'a: 'b,
+    {
+        Ir { ltres: &own.ltres, params: &own.params, ..*self }
     }
     /// The instance of this generic body for `args`. All types that depend on parameters sit in `ltres` (see `keep`),
     /// so nothing else needs a look: codegen resolves them as it does inferred types.

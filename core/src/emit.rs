@@ -52,7 +52,7 @@ impl<'g> Fx<'g> {
     }
     /// Type and place of field `fi` (global index) of nominal type `ty` at `p + off`.
     pub(super) fn fplace(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
-        let f = self.g.fields[fi as usize];
+        let f = &self.g.fields[fi as usize];
         let ty = self.sh(ty);
         if self.pk {
             let r = self.fplace1(ty, p, off, fi);
@@ -68,7 +68,7 @@ impl<'g> Fx<'g> {
             return r;
         }
         if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
-            return (self.plain_ty(f.ty), p, off + f.off);
+            return (self.plain_ty(f.ty), p, off + f.off.peek());
         }
         self.fplace1(ty, p, off, fi)
     }
@@ -80,9 +80,9 @@ impl<'g> Fx<'g> {
     }
     #[inline]
     pub(crate) fn fplace1(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
-        let f = self.g.fields[fi as usize];
+        let f = &self.g.fields[fi as usize];
         if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
-            return (self.plain_ty(f.ty), p, off + f.off);
+            return (self.plain_ty(f.ty), p, off + f.off.peek());
         }
         if !ty.is_local() && self.g.canon(ty) {
             let q = self.addr(p, off);
@@ -122,7 +122,7 @@ impl<'g> Fx<'g> {
             };
         }
         if t.is_local() {
-            return match self.lt[t.local_number() as usize] {
+            return match self.lt.at(t.local_number() as usize) {
                 Lt::IntVar | Lt::FloatVar => Cls::Scalar,
                 Lt::Var => {
                     if self.opent.get() == 0 {
@@ -187,6 +187,7 @@ impl<'g> Fx<'g> {
             loopid: 0,
             depth: self.room.loopstack.len() as u8,
             flags,
+            gap: [0; 2],
         });
         l
     }

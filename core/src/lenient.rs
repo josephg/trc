@@ -343,16 +343,17 @@ impl G {
         }
         for a in self.adts.slice(self.base.adts, self.own_adts().len()) {
             for i in a.variants..a.variants + a.nvariants {
-                let x = self.variants.at(i as usize);
-                if x.state == DiscIs::Evaluating {
-                    (x.disc, x.state) = (0, DiscIs::Known);
+                let x = &self.variants[i as usize];
+                if x.state.peek() == DiscIs::Evaluating {
+                    x.disc.set(0);
+                    x.state.set(DiscIs::Known);
                 }
             }
         }
         for i in self.own_aliases() {
-            let x = self.aliases.at(i);
-            if x.state == AliasIs::Reading {
-                x.state = AliasIs::Unread;
+            let x = &self.aliases[i];
+            if x.state.peek() == AliasIs::Reading {
+                x.state.set(AliasIs::Unread);
             }
         }
     }
@@ -700,17 +701,18 @@ impl G {
     /// Const `i` has no value, and perhaps no type.
     #[cold]
     pub fn lose_const(&self, i: ConstId) {
-        let c = self.consts.at(i);
-        if c.ty == Ty::NONE {
-            c.ty = self.wrong_type();
+        let c = &self.consts[i];
+        if c.ty.peek() == Ty::NONE {
+            c.ty.set(self.wrong_type());
             self.lose(c.name);
         }
     }
     /// Alias `i` names no type.
     #[cold]
     pub fn lose_alias(&self, i: AliasId) {
-        let x = self.aliases.at(i);
-        (x.ty, x.state) = (self.wrong_type(), AliasIs::Read);
+        let x = &self.aliases[i];
+        x.ty.set(self.wrong_type());
+        x.state.set(AliasIs::Read);
         if let Some(keyword) = (0..x.tok).rev().find(|q| self.tok(*q) == kw(s::TYPE)) {
             self.lose(self.tok(keyword + 1).payload());
         }
@@ -820,9 +822,8 @@ impl G {
         assert!(self.lenient.on, "a declaration is changed outside of a lenient go");
         let mut gone = self.lenient.gone.lock().unwrap();
         for q in from..to {
-            // SAFETY: a lenient go reads declarations with one thread, and nobody holds a reference to a token.
             gone.entry(q).or_insert(self.tok(q));
-            unsafe { *(self.toks as *mut u32).add(q as usize) = token(q) };
+            self.toks.set(q as usize, token(q));
         }
     }
     /// What is in the brackets of the attribute behind `first` in which `at` is, from where to where.

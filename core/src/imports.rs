@@ -223,7 +223,7 @@ pub fn path(g: &G, m: u32, i: u32, strict: bool) -> Def {
 }
 /// Alias to a nominal type used as a path prefix; only simple path aliases can be prefixes.
 fn alias_target(g: &G, a: Def) -> Def {
-    let al = g.aliases[AliasId::of(a)];
+    let al = &g.aliases[AliasId::of(a)];
     let (mut p, mut cur) = (al.tok, Def::NONE);
     for hop in 0.. {
         let t = g.tok(p);

@@ -15,6 +15,15 @@ crate::zeroed_by! {
 }
 impl List {
     pub const EMPTY: List = List { start: 0, n: 0 };
+    /// For `Told`.
+    #[inline(always)]
+    pub fn bits(self) -> u64 {
+        (self.start as u64) << 32 | self.n as u64
+    }
+    #[inline(always)]
+    pub fn of_bits(bits: u64) -> List {
+        List { start: (bits >> 32) as u32, n: bits as u32 }
+    }
     /// Its place in `tylist`, for `Lt`.
     #[inline(always)]
     pub const fn start(self) -> u32 {
@@ -61,8 +70,9 @@ impl G {
 #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(transparent)]
 pub struct Ty(u32);
-// SAFETY: `t::UNIT`.
-unsafe impl crate::zeroed::Zeroed for Ty {}
+crate::zeroed_by! {
+    Ty = t::UNIT;
+}
 pub const LOCAL: u32 = 1 << 23;
 const BASE: u32 = (1 << 24) - 1;
 /// The length of an array type: a number below 2^31, or a type that stands for it. That is a parameter, in `Fx` also a
@@ -963,8 +973,8 @@ impl G {
                 };
                 format!(
                     "<{} as {}>::{}{own}",
-                    self.tyname(self.trargs(x.of.expect_trait(), &a)[0]),
-                    self.name_of_trait(x.of.expect_trait(), &a),
+                    self.tyname(self.trargs(x.of.peek().expect_trait(), &a)[0]),
+                    self.name_of_trait(x.of.peek().expect_trait(), &a),
                     self.name(x.name)
                 )
             }

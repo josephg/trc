@@ -2581,7 +2581,7 @@ impl<'g> Inl<'g> {
                         // its future takes it along
                         Tk::Closure(..) if d == 0 && g.lends(t) => None,
                         Tk::Closure(c, a) => {
-                            skip = Some(if g.clos[c].caps.len() != 0 { d } else { NONE });
+                            skip = Some(if g.clos[c].caps.peek().len() != 0 { d } else { NONE });
                             Some((CallableBits::closure(c), a))
                         }
                         Tk::FnDef(f, a) => {
@@ -2614,7 +2614,7 @@ impl<'g> Inl<'g> {
                     match self.behind(v, g.tuple_of(t)[0]) {
                         Some((c, a)) => {
                             meta = true;
-                            skip = Some(if g.clos[c].caps.len() != 0 { 0 } else { NONE });
+                            skip = Some(if g.clos[c].caps.peek().len() != 0 { 0 } else { NONE });
                             Some((CallableBits::closure(c), a))
                         }
                         None => None,
@@ -6294,7 +6294,9 @@ impl<'g> Inl<'g> {
             self.u(v);
             self.put(op::WMUL, 0, word, v, m)
         };
-        let (a, o) = self.place(d, off);
+        let at = self.place(d, off);
+        // An instruction has no room for a larger offset.
+        let (a, o) = if at.1 > 65535 { (self.solid(at), 0) } else { at };
         self.uv(a);
         self.u(w);
         self.put(op::STORE, o as u16, word, a, w);
@@ -7014,6 +7016,7 @@ impl<'g> Inl<'g> {
                     } else {
                         y.flags
                     },
+                    gap: [0; 2],
                 });
             }
             (locals[l].reads & !NUM) as usize
@@ -7206,6 +7209,7 @@ impl<'g> Inl<'g> {
                                 loopid: 0,
                                 depth: d,
                                 flags: 0,
+                                gap: [0; 2],
                             });
                             if l >= HINT as u32 {
                                 o.bigcross.push((t as u32, l));

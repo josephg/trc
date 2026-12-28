@@ -112,7 +112,7 @@ impl<'g> Fx<'g> {
             return false;
         };
         let of = &self.g.clos[c];
-        matches!(of.kind, CloKind::Async | CloKind::Gen | CloKind::AsyncGen)
+        matches!(of.kind.peek(), CloKind::Async | CloKind::Gen | CloKind::AsyncGen)
             && !of.asy
             && of.tok != 0
             && self.g.own(of.tok)
@@ -456,7 +456,7 @@ impl<'g> Fx<'g> {
     /// `fl`: a float will do too. Is it `f16`?
     pub(super) fn need_num(&mut self, t: Ty, fl: bool) -> bool {
         let t = self.sh(t);
-        if is_int(t) || t.is_local() && mods(t) == 0 && matches!(self.lt[t.local_number() as usize], Lt::IntVar) {
+        if is_int(t) || t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::IntVar) {
             return false;
         }
         if fl && self.is_flo(t) {
@@ -476,7 +476,7 @@ impl<'g> Fx<'g> {
     }
     pub(super) fn is_flo(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        is_float(t) || t.is_local() && mods(t) == 0 && matches!(self.lt[t.local_number() as usize], Lt::FloatVar)
+        is_float(t) || t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::FloatVar)
     }
     /// A cast from or to a float.
     #[inline(never)]
@@ -859,16 +859,16 @@ impl<'g> Fx<'g> {
             self.numbers_in(e.ty(), &mut l);
         }
         let at = |v: Ty| v.local_number() as usize;
-        let old: Vec<Lt> = l.iter().map(|v| self.lt[at(*v)]).collect();
+        let old: Vec<Lt> = l.iter().map(|v| self.lt.at(at(*v))).collect();
         for (v, o) in l.iter().zip(&old) {
             let n = self.newvar(true);
-            self.lt[at(n)] = *o;
-            self.lt[at(*v)] = Lt::Link(n);
+            self.lt.set(at(n), *o);
+            self.lt.set(at(*v), Lt::Link(n));
             self.room.numeq.push((*v, n, self.room.p - 1, (e.ty(), to)));
         }
         let r = self.cast(e, to);
         for (v, o) in l.iter().zip(&old) {
-            self.lt[at(*v)] = *o;
+            self.lt.set(at(*v), *o);
         }
         r
     }
@@ -1379,7 +1379,7 @@ impl<'g> Fx<'g> {
                 && if !t.is_local() {
                     self.g.no_size(t)
                 } else {
-                    match self.lt[t.local_number() as usize] {
+                    match self.lt.at(t.local_number() as usize) {
                         Lt::Slice(_) | Lt::Dyn(..) => true,
                         Lt::App(d, ..) if self.g.adts[d].tail != t::UNIT => {
                             let e = self.end_var(t);

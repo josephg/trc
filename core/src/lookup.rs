@@ -170,7 +170,7 @@ impl G {
         let list = |a: List| self.list(a).iter().find_map(|t| self.private_proj(*t));
         match self.kind(t) {
             Tk::Proj(i, e) => {
-                let own = self.atys[i].of.as_trait().filter(|tr| *tr >= self.base.traits);
+                let own = self.atys[i].of.peek().as_trait().filter(|tr| *tr >= self.base.traits);
                 let private = own.map(|tr| &self.traits[tr]);
                 let private = private.filter(|t| self.names.get(t.module, t.name).tvis != 0);
                 if private.is_some() {

@@ -64,6 +64,32 @@ impl<K: Key> Word for Option<K> {
 words! {
     u8: AtomicU8, x => x, b => b;
     u32: AtomicU32, x => x, b => b;
+    i64: AtomicU64, x => x as u64, b => b as i64;
+    GiverBits: AtomicU32, x => x.bits(), b => GiverBits::of_bits(b);
+    AliasIs: AtomicU8, x => x as u8, b => {
+        const READING: u8 = AliasIs::Reading as u8;
+        const READ: u8 = AliasIs::Read as u8;
+        const NOT_WELL_FORMED: u8 = AliasIs::NotWellFormed as u8;
+        match b {
+            READING => AliasIs::Reading,
+            READ => AliasIs::Read,
+            NOT_WELL_FORMED => AliasIs::NotWellFormed,
+            _ => AliasIs::Unread,
+        }
+    };
+    List: AtomicU64, x => x.bits(), b => List::of_bits(b);
+    CloInBits: AtomicU64, x => x.bits(), b => CloInBits::of_bits(b);
+    CloKind: AtomicU8, x => x as u8, b => {
+        const ALL: [CloKind; 9] = {
+            use CloKind::*;
+            [Unread, FnOnce, FnMut, Fn, Async, Gen, AsyncGen, Coroutine, StaticCoroutine]
+        };
+        *ALL.get(b as usize).unwrap_or(&CloKind::Unread)
+    };
+    DiscIs: AtomicU8, x => x as u8, b => {
+        const ALL: [DiscIs; 4] = [DiscIs::Unknown, DiscIs::Evaluating, DiscIs::Known, DiscIs::KnownWide];
+        *ALL.get(b as usize).unwrap_or(&DiscIs::Unknown)
+    };
     usize: AtomicU64, x => x as u64, b => b as usize;
     bool: AtomicU8, x => x as u8, b => b != 0;
     FnId: AtomicU32, x => x.bits(), b => FnId::at(b);

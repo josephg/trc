@@ -925,7 +925,7 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
                     if is_end {
                         start
                     } else {
-                        crate::mistakes::behind_character(g.src, start)
+                        crate::mistakes::behind_character(&g.src, start)
                     }
                 },
                 |x| x.end,
