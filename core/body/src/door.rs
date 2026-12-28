@@ -329,12 +329,17 @@ impl<'w, W: Door> Noted<'w, W> {
         Items::trait_(self.door, id).is_some_and(|t| t.is_auto)
     }
     /// The parameters of an associated type: those of its trait, then its own.
-    pub fn assoc_params(&mut self, id: AssocId) -> Box<[ParamKind]> {
+    pub fn assoc_generics(&mut self, id: AssocId, outer: usize) -> Generics {
         let Some(assoc) = self.door.assoc(id) else {
-            return Box::default();
+            return Generics::default();
         };
         self.note(Question::Trait(assoc.of));
-        assoc.params.clone()
+        Generics {
+            kinds: assoc.params.clone(),
+            outer,
+            unnamed: 0,
+            consts: const_params(self.door.terms(), &assoc.clauses),
+        }
     }
     /// The trait that declares it, which never changes.
     pub fn trait_of(&self, id: AssocId) -> Option<TraitId> {

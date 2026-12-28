@@ -263,7 +263,13 @@ impl<W: Door> Solver<'_, W> {
                 }
                 let (from, to) = (self.ty.make(a), self.ty.make(b));
                 let args = self.ty.make_list(&[from, to]);
-                (self.holds(of, args) != Tri::No).then_some(Adj { last, ..Adj::default() })
+                let goal = self.goal(of, args);
+                if self.may(goal) == Tri::No {
+                    return None;
+                }
+                // Its impl may tell more of the types: the allocator of an `Arc<_, _>`.
+                self.s.fresh.push(goal);
+                Some(Adj { last, ..Adj::default() })
             }
             _ => None,
         }
@@ -336,6 +342,11 @@ impl<W: Door> Solver<'_, W> {
                     self.s.fresh.push(goal);
                 }
                 true
+            }
+            // Only a bound can say so.
+            (TyKind::Param(_), TyKind::Param(_)) if x != y => {
+                let args = self.ty.make_list(&[x, y]);
+                self.holds(self.lang.unsize, args) == Tri::Yes
             }
             _ => false,
         }

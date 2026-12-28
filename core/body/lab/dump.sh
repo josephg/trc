@@ -4,7 +4,7 @@
 # The lab's own data of the 11 crates stay in /scratch/derust/joined/out. These differ in two things that the lab's driver told wrong:
 # a trait that is in scope twice stands once in a list, and `super` in a path has a meaning.
 set -e; cd "$(dirname "$0")"; HERE=$PWD; V=1.101.0; TRIPLE=x86_64-unknown-linux-gnu
-OUT=${OUT:-/scratch/derust/core-body/data}; X=$OUT/$1; mkdir -p "$X/out"
+OUT=${OUT:-/scratch/derust/core-body/data-2}; X=$OUT/$1; mkdir -p "$X/out"
 # rustc's own libraries, which the lab has fetched
 DEV=${DEV:-/scratch/derust/joined/dev-$TRIPLE}; LIB=$(rustc +$V --print sysroot)/lib
 RUSTC_BOOTSTRAP=1 rustc +$V --edition 2024 --cap-lints=allow -Copt-level=1 dump/main.rs -o "$OUT/dump" -L "$DEV/rustc-dev/lib/rustlib/$TRIPLE/lib" -Clink-arg=-L"$LIB" -Clink-arg=-Wl,-rpath,"$LIB"

@@ -24,23 +24,27 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(os.path.dirname(HERE))
-DATA = "/scratch/derust/core-body/data/crates/out"
+DATA = "/scratch/derust/core-body/data-2/crates/out"
 LAB = "/scratch/derust/tuned"
 LAB_BUILD = "s13"
 OUT = "/scratch/derust/core-body"
 CRATES = """bstr@1.12.1 hashbrown@0.17.2 serde_json@1.0.157 itertools@0.15.0 time@0.3.55 rayon@1.12.0 clap_builder@4.6.7 serde_core@1.0.230
 regex_automata@0.4.19 syn@3.0.12 tokio@1.54.1""".split()
 QUICK = ["bstr@1.12.1", "hashbrown@0.17.2", "serde_json@1.0.157"]
-OWN, OWN_BODIES = "all@0.0.0", 6
+OWN, OWN_BODIES = "all@0.0.0", 19
 # The lab has 21,671 right.
-BODIES, RIGHT = 22_463, 21_883
+BODIES, RIGHT = 22_463, 21_960
 # The comparison leaves some facts out on purpose, so a change of one of them is not found. 504 of them with the reader of f9563ce37 on the
-# same data (#2216); the 33 bodies of `time` that are right since then bring two more.
-SPOILT = 506
+# same data (#2216); the 33 bodies of `time` that are right since then bring two more, and
+# the 77 with constants as arguments four.
+SPOILT = 510
 # rustc takes all bodies of these crates and of core, alloc and std. So many the reader calls wrong, which it must never do: what it can't read is
 # `missing`. This number may only fall.
-TAKEN = {DATA: CRATES, f"{OUT}/data/std/out": ["core@0.0.0", "alloc@0.0.0", "std@0.0.0"]}
-CALLED_WRONG = 44
+TAKEN = {DATA: CRATES, f"{OUT}/data-2/std/out": ["core@0.0.0", "alloc@0.0.0", "std@0.0.0"]}
+CALLED_WRONG = 0
+# Of the same crates: bodies with something that rustc's facts can't say here, as `asm!`, or that a scope of this lab can't: 8 of them have one
+# name for two things, each in a block of its own.
+LEFT_OUT = 2_587
 
 
 # Told otherwise than rustc does, where the lab said nothing as it refused the body. Each with its cause.
@@ -49,6 +53,8 @@ KNOWN = {
     "bstr@1.12.1": {"bstr::impls::bstring::{impl#18}::from", "bstr::impls::bstring::{impl#19}::from"},
     # Raw pointers that are compared: rustc does not lend them first.
     "tokio@1.54.1": {"tokio::io::util::take::{impl#2}::poll_read"},
+    # rustc writes a coercion from `Arc<dyn Any + Send + Sync>` to the same type.
+    "clap_builder@4.6.7": {"clap_builder::util::any_value::{impl#1}::downcast_into"},
 }
 
 
@@ -147,22 +153,23 @@ def judge(binary, crate, accept):
 
 
 def own_crate(binary):
-    """`crates/src` and `crates/unstable.rs`: bodies that are all right, and functions that rustc refuses."""
+    """`crates/src` and `crates/refused.rs`: bodies that are all right, and functions that rustc refuses."""
     said = run(binary, OWN, "check", "--show", "1000000")
     right, total = map(int, re.search(r"^\S+: (\d+) of (\d+) right", said, re.M).groups())
     print(f"{right} of {total} bodies of our own crate right, wanted are {OWN_BODIES}")
-    print(run(binary, OWN, "verdicts", f"{HERE}/crates/unstable.rs").strip())
+    print(run(binary, OWN, "verdicts", f"{HERE}/crates/refused.rs").strip())
     if right != total or total != OWN_BODIES:
         print(said)
     return right == total == OWN_BODIES
 
 
 def called_wrong(binary, folder, crate):
-    """The errors that the reader finds, by code: the first of each body."""
+    """The errors that the reader finds, by code: the first of each body; and how many bodies are left out."""
     done = subprocess.run([binary, folder, crate, "check", "--show", "1000000"], capture_output=True, text=True, errors="replace")
     if done.returncode or " right (" not in done.stdout:
         sys.exit(f"judge.py: {crate} ends with {done.returncode}\n{done.stderr[-2000:]}")
-    return re.findall(r"^\S.*\n    error (E\d+ \w+) at", done.stdout, re.M)
+    left_out = int(re.search(r" wrong, (\d+) left out$", done.stdout, re.M)[1])
+    return re.findall(r"^\S.*\n    error (E\d+ \w+) at", done.stdout, re.M), left_out
 
 
 def count(binary, crate, *switches):
@@ -203,7 +210,8 @@ def main():
     bodies, right, missed, written, differ, digests, flags, nodes = 0, 0, 0, 0, [], {}, 0, 0
     taken = [(folder, crate) for folder, crates in TAKEN.items() for crate in crates] if not args.quick else []
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
-        errors = [error for found in pool.map(lambda x: called_wrong(binary, *x), taken) for error in found]
+        found = list(pool.map(lambda x: called_wrong(binary, *x), taken))
+    errors, left_out = [error for some, _ in found for error in some], sum(count for _, count in found)
     for crate, total, good, unseen, code, other, digest, flagged, chained in results:
         digests[crate], flags, nodes = digest, flags + flagged, nodes + chained
         print(f"  {crate:24} {good:6} of {total:6} right, {unseen:4} spoilt facts not found, {code:6} with instructions, {len(other)} differ")
@@ -213,7 +221,7 @@ def main():
         print(text[:600])
     print(f"{flags} flags and {nodes} nodes for drops")
     by_code = ", ".join(f"{n} {error}" for error, n in collections.Counter(errors).most_common())
-    print(f"{len(errors)} bodies of {len(taken)} crates called wrong that rustc takes: {by_code}")
+    print(f"{len(errors)} bodies of {len(taken)} crates called wrong that rustc takes: {by_code}; {left_out} left out")
     if args.accept:
         print("for accepted.txt:\n" + "\n".join(f"{crate} {digest}" for crate, digest in digests.items()))
     own_is_right = own_crate(binary)
@@ -228,9 +236,10 @@ def main():
     enough = args.quick or bodies >= BODIES and right >= RIGHT and written >= BODIES and missed <= SPOILT
     if not enough:
         print(f"too few: wanted are {RIGHT} right of {BODIES}, and at most {SPOILT} spoilt ones not found")
-    if len(errors) > CALLED_WRONG:
-        print(f"more bodies called wrong than {CALLED_WRONG}")
-    return 1 if differ or not enough or not own_is_right or len(errors) > CALLED_WRONG else 0
+    if len(errors) > CALLED_WRONG or left_out > LEFT_OUT:
+        print(f"more bodies called wrong than {CALLED_WRONG}, or left out than {LEFT_OUT}")
+        enough = False
+    return 1 if differ or not enough or not own_is_right else 0
 
 
 if __name__ == "__main__":

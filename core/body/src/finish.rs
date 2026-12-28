@@ -7,7 +7,7 @@ use crate::coerce::Adj;
 use crate::door::Door;
 use crate::emit::*;
 use crate::facts::Adjust;
-use crate::problem::{Problem, Wrong};
+use crate::problem::{Missing, Problem, Wrong};
 use crate::sem::compares;
 use crate::solve::Tri;
 use crate::token::Mark;
@@ -123,6 +123,9 @@ impl<W: Door> Check<'_, '_, W> {
                         (inst.op, inst.flags) = (Op::Cast, last.map_or(0, |l| l as u8));
                     }
                     let _ = auto;
+                }
+                None if self.is_enum(from) && self.sol.ty.is_int(to) => {
+                    self.error_at(Missing::CastOfEnumToldLate, *tok)
                 }
                 None => match self.bad_cast(from, to) {
                     Some(wrong) => self.error_at(wrong, *tok),

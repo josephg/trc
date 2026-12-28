@@ -16,7 +16,7 @@ use derust_traits::known::{Source, Verdict};
 use derust_traits::open::{Open, QuestionId, Related, Try};
 use derust_traits::solve::{Choice, Declared, Outcome, Own, Pending};
 use derust_traits::term::{Flags, Kind as TermKind, Primitive};
-use derust_traits::terms::Noted as Mark;
+use derust_traits::terms::{Noted as Mark, Terms};
 use rustc_hash::FxHashMap;
 
 /// What a type with one of these has depends on where it stands.
@@ -777,12 +777,18 @@ impl<'w, W: Door> Solver<'w, W> {
         };
         self.s.closures.iter().position(|c| c.item == item).map(ClosureId::new)
     }
-    /// The bounds in scope on this type: the trait and the whole goal, those from its own declaration included.
+    /// The bounds in scope on this type: the trait and the whole goal, those from its own declaration included. For the
+    /// lifetimes of a `for<..>` around a bound any will do, as for all that are erased.
     pub fn bounds_on(&mut self, ty: Ty) -> Vec<(TraitId, Ty)> {
         let mut found = Vec::new();
+        let any = self.ty.plain.erased;
+        let within = |ts: &mut Terms, bound: Ty| match ts.kind(bound) {
+            TermKind::ForAll(count) => ts.open(ts.inside_for(bound), &vec![any; count as usize]),
+            _ => bound,
+        };
         for clause in self.door.bounds(self.env).clauses() {
-            let ts = &self.ty.a.terms;
-            let goal = ts.inside_for(clause.erased);
+            let ts = &mut self.ty.a.terms;
+            let goal = within(ts, clause.erased);
             let TermKind::Trait(of) = ts.kind(goal) else { continue };
             // Bounds of a set in scope have their associated types resolved already.
             if ts.child(goal, 0) == ty {
@@ -791,8 +797,8 @@ impl<'w, W: Door> Solver<'w, W> {
         }
         if matches!(self.ty.raw(ty), TyKind::Assoc(..) | TyKind::Opaque(..)) {
             for Declared { fact, .. } in self.ty.a.declared_facts(ty) {
-                let ts = &self.ty.a.terms;
-                let goal = ts.inside_for(fact);
+                let ts = &mut self.ty.a.terms;
+                let goal = within(ts, fact);
                 let TermKind::Trait(of) = ts.kind(goal) else { continue };
                 if ts.child(goal, 0) != ty {
                     continue;
