@@ -146,6 +146,10 @@ pub trait Types {
     /// Size of a pointer.
     fn word(&self) -> u64;
 }
+/// Its number in the list of the body, if it is in that.
+fn number(t: Ty) -> Option<usize> {
+    (t != Ty::NONE && t.is_local()).then(|| t.local_number() as usize)
+}
 struct Of<'a> {
     g: &'a G,
     types: &'a [Ty],
@@ -155,10 +159,10 @@ struct Of<'a> {
 impl Types for Of<'_> {
     fn resolved(&self, t: Ty) -> Ty {
         // While the fn around a closure is still read, the list is empty.
-        if t == Ty::NONE || t.is_local() && t.local_number() as usize >= self.types.len() {
-            return t;
+        match number(t) {
+            Some(n) if n < self.types.len() => res(self.g, self.types, t),
+            _ => t,
         }
-        res(self.g, self.types, t)
     }
     fn size(&self, t: Ty) -> Option<u64> {
         let (g, t) = (self.g, self.resolved(t));
@@ -302,12 +306,12 @@ fn tell(mut wrong: Vec<Fault>, step: Step, dump: impl Fn(&str)) {
 struct Flow {
     above: Vec<u32>,
     deep: Vec<u32>,
-    /// Of each instruction the block, or `NONE` if nothing gets there.
-    of: Vec<u32>,
+    /// Of each instruction the block, if somebody gets there.
+    of: Vec<Option<u32>>,
     /// The first instruction behind the label, and behind the call, that is the last before it.
     kept_from: Vec<u32>,
-    /// Of each label where it is, or `NONE`.
-    place: Vec<u32>,
+    /// Of each label where it is, if it is anywhere.
+    place: Vec<Option<u32>>,
 }
 impl Flow {
     /// The last block that all ways to `x` and to `y` lead through.
@@ -328,8 +332,10 @@ impl Flow {
     }
     /// Has whoever gets to instruction `to` been at `from`?
     fn leads_by(&self, from: usize, to: usize) -> bool {
-        let (from, to) = (self.of[from], self.of[to]);
-        from != NONE && self.meet(from, to) == from
+        let (Some(from), Some(to)) = (self.of[from], self.of[to]) else {
+            return false;
+        };
+        self.meet(from, to) == from
     }
     /// Jumps back do not matter for it, as nothing jumps into a loop.
     fn of(b: &Ir, step: Step, wrong: &mut Faults) -> Flow {
@@ -337,9 +343,9 @@ impl Flow {
         let mut f = Flow {
             above: vec![0],
             deep: vec![0],
-            of: vec![NONE; n],
+            of: vec![None; n],
             kept_from: vec![0; n],
-            place: vec![NONE; b.labels.len()],
+            place: vec![None; b.labels.len()],
         };
         let mut comes: Vec<Option<u32>> = vec![None; b.labels.len()];
         // The block that goes on here, if one does.
@@ -349,10 +355,9 @@ impl Flow {
             f.kept_from[p] = kept_from;
             if i.op() == op::LABEL {
                 let l = root(b, i.a);
-                if f.place[l] != NONE {
-                    wrong.push((Rule::Labels, format!("%{p}: L{l} is also at %{}", f.place[l])));
+                if let Some(at) = f.place[l].replace(p as u32) {
+                    wrong.push((Rule::Labels, format!("%{p}: L{l} is also at %{at}")));
                 }
-                f.place[l] = p as u32;
                 kept_from = p as u32 + 1;
                 now = match (comes[l], now) {
                     (Some(x), Some(y)) => Some(f.meet(x, y)),
@@ -363,10 +368,10 @@ impl Flow {
                 }
                 told = now.is_none();
                 now = now.map(|above| f.block(above));
-                f.of[p] = now.unwrap_or(NONE);
+                f.of[p] = now;
                 continue;
             }
-            f.of[p] = now.unwrap_or(NONE);
+            f.of[p] = now;
             let Some(block) = now else {
                 if i.op() != op::NOP && !told {
                     wrong.push_unless(Habit::DeadCode, true, (Rule::Reached, format!("%{p}: behind a jump")));
@@ -449,8 +454,7 @@ fn numbers(b: &Ir, step: Step, wrong: &mut Faults) {
             return wrong(0, format!("L{l} stands for no label"));
         }
     }
-    let is_type =
-        |t: Ty| step == Step::States || t == Ty::NONE || !t.is_local() || (t.local_number() as usize) < b.ltres.len();
+    let is_type = |t: Ty| step == Step::States || number(t).is_none_or(|n| n < b.ltres.len());
     for (p, i) in b.insts.iter().enumerate() {
         let is_there = |l: u32| (l as usize) < b.locals.len();
         let extra = |from: u32, n: usize| b.extra.get(from as usize..).is_some_and(|e| e.len() >= n);
@@ -574,7 +578,7 @@ impl Check<'_> {
                 let what = format!("%{p}: there is still a {:?}", i.op());
                 wrong.push_unless(Habit::NotesOfPaths, is_note, (Rule::Kinds, what));
             }
-            let known = |t: Ty| t == Ty::NONE || !self.types.resolved(t).is_local();
+            let known = |t: Ty| number(self.types.resolved(t)).is_none();
             if !known(i.ty) || i.op().has_type_in_b() && !known(Ty::of_bits(i.b)) {
                 wrong.push((Rule::Types, format!("%{p}: a type that is not known")));
             }
@@ -602,7 +606,7 @@ impl Check<'_> {
         let b = self.b;
         let mut uses = vec![0u32; b.insts.len()];
         for (p, i) in b.insts.iter().enumerate() {
-            if self.flow.of[p] == NONE {
+            if self.flow.of[p].is_none() {
                 // Told by `Reached`. It counts as a use all the same.
                 i.refs(b.extra).filter(|r| rk(*r) == TMP).for_each(|r| uses[ri(r)] += 1);
                 continue;
@@ -740,14 +744,13 @@ impl Check<'_> {
         for (p, i) in b.insts.iter().enumerate() {
             let Some(l) = target(b, i) else { continue };
             refs[l] += 1;
-            live[l] += (self.flow.of[p] != NONE) as u32;
-            sure[l] += (self.flow.of[p] != NONE && i.op().ends()) as u32;
-            let to = place[l];
-            if to != NONE && to as usize <= p && self.flow.of[p] != NONE {
-                if !self.nest.around(p).any(|x| self.is_start(x, to)) {
-                    let what = format!("%{p}: jumps back to L{l}, which begins no loop around it");
-                    wrong.push_unless(Habit::ArgumentsOutOfOrder, !b.hops.is_empty(), (Rule::Forward, what));
-                }
+            live[l] += (self.flow.of[p].is_some()) as u32;
+            sure[l] += (self.flow.of[p].is_some() && i.op().ends()) as u32;
+            let is_back = |to: &u32| *to as usize <= p && self.flow.of[p].is_some();
+            let Some(to) = place[l].filter(is_back) else { continue };
+            if !self.nest.around(p).any(|x| self.is_start(x, to)) {
+                let what = format!("%{p}: jumps back to L{l}, which begins no loop around it");
+                wrong.push_unless(Habit::ArgumentsOutOfOrder, !b.hops.is_empty(), (Rule::Forward, what));
             }
         }
         let mut stands_for = vec![false; b.labels.len()];
@@ -765,7 +768,7 @@ impl Check<'_> {
                     wrong.push_unless(Habit::CountsTooFew, stands_for[l], (Rule::Labels, what));
                 }
             }
-            if n != 0 && place[l] == NONE {
+            if n != 0 && place[l].is_none() {
                 let habit = if live[l] == 0 { Habit::DeadCode } else { Habit::LastTest };
                 wrong.push_unless(habit, sure[l] == 0, (Rule::Labels, format!("L{l} is nowhere")));
             }
@@ -785,12 +788,12 @@ impl Check<'_> {
             }
         }
         for (p, i) in b.insts.iter().enumerate() {
-            let Some(to) = target(b, i).map(|l| self.flow.place[l]).filter(|to| *to != NONE) else {
+            let Some(to) = target(b, i).and_then(|l| self.flow.place[l]) else {
                 continue;
             };
             let is_outside = |l: u32| !(b.loops[l as usize].start..b.loops[l as usize].end).contains(&(p as u32));
             let enters = |l: u32| is_outside(l) && !self.is_start(l, to);
-            if self.flow.of[p] != NONE && self.nest.around(to as usize).any(enters) {
+            if self.flow.of[p].is_some() && self.nest.around(to as usize).any(enters) {
                 wrong.push_unless(Habit::GoesOnInLoops, b.stops, (Rule::Loops, format!("%{p}: jumps into a loop")));
             }
         }
@@ -838,7 +841,7 @@ impl Check<'_> {
     fn room(&self, sized: bool, wrong: &mut Faults) {
         let (b, types) = (self.b, self.types);
         for (p, i) in b.insts.iter().enumerate() {
-            if self.flow.of[p] == NONE {
+            if self.flow.of[p].is_none() {
                 continue;
             }
             // `n` bytes at `r` + `off` are copied or filled. Of single loads and stores nothing can be said:
@@ -927,25 +930,23 @@ impl Check<'_> {
         if b.due.windows(2).any(|w| w[0].0 > w[1].0) {
             wrong.push((Rule::Due, "what is due in a panic is not in order".into()));
         }
-        // Which nodes are known to lead to an end; of those on the way from the one that is asked: which one asked.
-        let mut from = vec![NONE; b.nodes.len()];
-        let mut ends = vec![false; b.nodes.len()];
-        for first in b.due.iter().map(|d| d.1).chain(0..b.nodes.len() as u32) {
-            let mut k = first;
-            while k != NONE {
-                match (ends.get(k as usize), from.get(k as usize)) {
-                    (Some(true), _) => break,
-                    (Some(false), Some(asked)) if *asked != first => from[k as usize] = first,
-                    _ => {
-                        return wrong
-                            .push((Rule::Due, format!("what is due in a panic from node {first} on has no end")))
-                    }
+        // Which nodes are known to lead to an end, and from which one each was asked last.
+        let (mut ends, mut asked) = (vec![false; b.nodes.len()], vec![None; b.nodes.len()]);
+        let next = |k: &u32| Some(b.nodes[*k as usize].up).filter(|up| *up != NONE);
+        for first in b.due.iter().map(|d| d.1).filter(|k| *k != NONE).chain(0..b.nodes.len() as u32) {
+            let mut at = Some(first);
+            while let Some(k) = at.filter(|k| ends.get(*k as usize) != Some(&true)) {
+                // It is not there, or the way has been here before.
+                if asked.get_mut(k as usize).is_none_or(|by| by.replace(first) == Some(first)) {
+                    return wrong.push((Rule::Due, format!("what is due in a panic from node {first} on has no end")));
                 }
-                k = b.nodes[k as usize].up;
+                at = next(&k);
             }
-            let mut k = first;
-            while k != NONE && !std::mem::replace(&mut ends[k as usize], true) {
-                k = b.nodes[k as usize].up;
+            for k in std::iter::successors(Some(first), next) {
+                if ends[k as usize] {
+                    break;
+                }
+                ends[k as usize] = true;
             }
         }
     }
