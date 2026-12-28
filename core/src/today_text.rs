@@ -5,7 +5,7 @@
 //! - A name has today's number. A literal has its token as its number, with the top bit set: what it is worth can be
 //!   told from that alone.
 use crate::glob::*;
-use crate::lex::{self, half, k, s, Token as _};
+use crate::lex::{self, half, k, odd, s, Token as _};
 use derust_run_world::body::token::{Kind, Literal, LiteralRead, Symbol, Tok, NO_MARK};
 use derust_run_world::body::types::IntTy;
 use derust_run_world::solver::term::Primitive;
@@ -152,6 +152,8 @@ const BY_WORD: [Kind; 64] = table([Kind::Ident; 64], WORDS);
 
 fn kind_of(token: u32) -> Kind {
     match token.kind() {
+        k::ODD if token == odd::QUEST => Kind::Question,
+        k::ODD if token == odd::DOLLAR => Kind::Dollar,
         k::KW => BY_WORD.get(token.payload() as usize).copied().unwrap_or(Kind::Ident),
         kind => BY_KIND[kind as usize],
     }
