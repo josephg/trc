@@ -1108,7 +1108,11 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 .any(|w| matches!(w.op.view(), View::Move(place) if self.s.out.places[place.index()].local == local))
         };
         let since = &self.s.f.sched[level.sched as usize..];
-        let kept: Vec<_> = since.iter().filter(|s| is_waiting(s.local)).map(|s| (s.local, s.operand)).collect();
+        let kept: Vec<_> = since
+            .iter()
+            .filter(|s| is_waiting(s.local))
+            .map(|s| (s.local, s.operand))
+            .collect();
         let is_kept = |local: LocalId| kept.iter().any(|(is, _)| *is == local);
         if kept.is_empty() {
             self.drop_to(level, false);

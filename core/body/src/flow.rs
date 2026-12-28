@@ -12,8 +12,8 @@ use crate::pat::When;
 use crate::pat::{Pat, PatId};
 use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, Tri};
-use crate::told::{Level, Tell};
 use crate::token::{Kind, Symbol, Tok};
+use crate::told::{Level, Tell};
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
 use derust_traits::term::{Flags, Kind as TermKind, Primitive};
 

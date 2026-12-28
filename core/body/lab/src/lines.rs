@@ -1,6 +1,6 @@
 //! Code as the lines of `solve/src/tests/told.txt`: what a borrow checker reads of a body, in the order in which it
-//! runs. The programs are those of `small/told.rs`. That file's lines came from the text of the programs, by hand, and a
-//! small checker beside it finds rustc's verdicts in them. `small/told.txt` has more, with three more kinds of line:
+//! runs. The programs are those of `small/told.rs`. That file's lines came from the text of the programs, by hand, and
+//! a small checker beside it finds rustc's verdicts in them. `small/told.txt` has more, with three more kinds of line:
 //!
 //!   end P              the variable ends
 //!   look P             it is looked at, and has to be there
@@ -12,8 +12,8 @@ use crate::forms::add_body;
 use crate::world::World;
 use derust_body::code::*;
 use derust_body::door::Door;
-use derust_body::told::{LiveScope, Tell};
 use derust_body::token::Kind;
+use derust_body::told::{LiveScope, Tell};
 use derust_body::types::{kind, Ty, TyKind};
 use derust_body::Worker;
 use derust_traits::term::Kind as TermKind;
@@ -129,7 +129,11 @@ impl Reader<'_> {
             View::Value(inst) => self.given.get(&inst).cloned(),
             View::Copy(place) | View::Move(place) => {
                 let text = self.place_at(place)?;
-                let how = if matches!(op.view(), View::Copy(_)) { "read" } else { "move" };
+                let how = if matches!(op.view(), View::Copy(_)) {
+                    "read"
+                } else {
+                    "move"
+                };
                 lines.push(format!("{how} {text}"));
                 Some(Given::Place(text))
             }
@@ -199,7 +203,11 @@ impl Reader<'_> {
             }
             Op::Store | Op::Join => {
                 let from = self.operand(b, lines).map(Given::text);
-                let place = if op == Op::Join { self.code.joins[a as usize].place } else { PlaceId(a) };
+                let place = if op == Op::Join {
+                    self.code.joins[a as usize].place
+                } else {
+                    PlaceId(a)
+                };
                 let Place { local, .. } = self.code.places[place.index()];
                 if op == Op::Join && self.name(local).is_none() {
                     self.arms += 1;
@@ -237,8 +245,10 @@ impl Reader<'_> {
                 }
             }
             Op::Drop => {
+                let Local { ty, name, .. } = self.code.locals[self.code.places[a as usize].local.index()];
                 if let Some(place) = self.place_at(PlaceId(a))
-                    && self.code.locals[self.code.places[a as usize].local.index()].name.is_some()
+                    && name.is_some()
+                    && self.needs_drop(ty)
                 {
                     lines.push(format!("drop {place}"))
                 }
@@ -336,7 +346,9 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
                 Tell::Taken(_) | Tell::Label(_) => {}
             }
         }
-        let Some(at) = insts.get(n).filter(|_| is_live) else { continue };
+        let Some(at) = insts.get(n).filter(|_| is_live) else {
+            continue;
+        };
         let inst = &f.insts[*at as usize];
         let from = blocks.len() - 1;
         let mut lines = std::mem::take(&mut blocks[from].lines);
@@ -345,13 +357,20 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
         let labels: Vec<LabelId> = match inst.op {
             Op::Jump => vec![LabelId(inst.a)],
             Op::Unless | Op::Exit => vec![LabelId(inst.b)],
-            Op::Switch => code.cases[inst.b as usize..][..inst.n as usize].iter().map(|case| case.1).collect(),
+            Op::Switch => code.cases[inst.b as usize..][..inst.n as usize]
+                .iter()
+                .map(|case| case.1)
+                .collect(),
             _ => Vec::new(),
         };
         for to in labels {
             // Only a jump of its own has room for lines about what ends on the way.
             let ends = matches!(inst.op, Op::Jump | Op::Exit).then(|| open.clone());
-            let drops = if inst.op == Op::Exit { chain(f, inst.a, inst.n.into()) } else { Vec::new() };
+            let drops = if inst.op == Op::Exit {
+                chain(f, inst.a, inst.n.into())
+            } else {
+                Vec::new()
+            };
             ways.push(Way { from, to, open: ends.unwrap_or_default(), drops })
         }
         if inst.op == Op::Return {
@@ -379,7 +398,9 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
     }
     if !with_ends {
         for block in &mut blocks {
-            block.lines.retain(|line| !["end ", "look ", "mention "].iter().any(|word| line.starts_with(word)))
+            block
+                .lines
+                .retain(|line| !["end ", "look ", "mention "].iter().any(|word| line.starts_with(word)))
         }
     }
     blocks
@@ -397,7 +418,12 @@ fn written(blocks: &[Block]) -> String {
         at
     };
     let next_of = |at: usize| {
-        let mut next: Vec<usize> = blocks[at].next.iter().map(|next| leads(*next)).filter(|next| !blocks[*next].is_dead).collect();
+        let mut next: Vec<usize> = blocks[at]
+            .next
+            .iter()
+            .map(|next| leads(*next))
+            .filter(|next| !blocks[*next].is_dead)
+            .collect();
         next.sort();
         next.dedup();
         next
@@ -415,8 +441,9 @@ fn written(blocks: &[Block]) -> String {
     reached.sort();
     // One that a single way leads to belongs to the block before it.
     let entries = |at: usize| reached.iter().filter(|from| next_of(**from).contains(&at)).count();
-    let is_joined = |at: usize| at != reached[0] && entries(at) == 1
-        && reached.iter().any(|from| next_of(*from) == [at] && *from != at);
+    let is_joined = |at: usize| {
+        at != reached[0] && entries(at) == 1 && reached.iter().any(|from| next_of(*from) == [at] && *from != at)
+    };
     let heads: Vec<usize> = reached.iter().copied().filter(|at| !is_joined(*at)).collect();
     let mut out = String::new();
     for (i, head) in heads.iter().enumerate() {
@@ -430,9 +457,11 @@ fn written(blocks: &[Block]) -> String {
             }
         }
         // An end that says nothing is none.
-        let next: Vec<usize> =
-            next_of(at).into_iter().filter(|next| !(blocks[*next].lines.is_empty() && blocks[*next].next.is_empty()))
-                .map(|next| heads.iter().position(|head| *head == next).expect("it is a head")).collect();
+        let next: Vec<usize> = next_of(at)
+            .into_iter()
+            .filter(|next| !(blocks[*next].lines.is_empty() && blocks[*next].next.is_empty()))
+            .map(|next| heads.iter().position(|head| *head == next).expect("it is a head"))
+            .collect();
         if !next.is_empty() {
             let next: Vec<String> = next.iter().map(|next| next.to_string()).collect();
             out += &format!("-> {}\n", next.join(" "))
@@ -449,7 +478,10 @@ fn plain(text: &str) -> String {
         lines.pop();
         let is_way = |line: &str| line.strip_prefix("-> ") == Some(&last);
         lines.retain(|line| !is_way(line));
-        if lines.iter().any(|line| line.starts_with("-> ") && line.ends_with(&format!(" {last}"))) {
+        if lines
+            .iter()
+            .any(|line| line.starts_with("-> ") && line.ends_with(&format!(" {last}")))
+        {
             return lines.join("\n").replace(&format!(" {last}\n"), "\n");
         }
     }
@@ -462,12 +494,16 @@ fn replace_bodies(world: &mut World, text: &str) {
     for function in text.split("\nfn ").skip(1) {
         let name = &function[..function.find('(').expect("parameters")];
         let text = &function[function.find("{\n").expect("a body")..=function.rfind('}').expect("its end")];
-        let known = world.bodies().find(|body| world.name_of(*body).ends_with(&format!("::told::{name}")));
+        let known = world
+            .bodies()
+            .find(|body| world.name_of(*body).ends_with(&format!("::told::{name}")));
         let known = known.unwrap_or_else(|| panic!("no function {name}"));
         let scope = world.body(known).scope;
         let new = add_body(world, text, scope).expect("it can be cut into tokens");
         let toks = world.bodies[new.index()].toks.clone();
-        let closures = world.toks[toks.start as usize..toks.end as usize].iter().filter(|tok| tok.kind == Kind::OrOr);
+        let closures = world.toks[toks.start as usize..toks.end as usize]
+            .iter()
+            .filter(|tok| tok.kind == Kind::OrOr);
         let places: Vec<u32> = closures.map(|tok| tok.at).collect();
         let body = &mut world.bodies[known.index()];
         body.toks = toks;
@@ -493,7 +529,9 @@ pub fn compare(mut world: World, files: &[String]) -> bool {
             }
             let renamed = RENAMED.iter().find(|(is, _)| *is == name).map(|(_, own)| own.to_string());
             let own = renamed.unwrap_or_else(|| name.replace(", ", "_").replace(' ', "_"));
-            let body = world.bodies().find(|body| world.name_of(*body).ends_with(&format!("::told::{own}")));
+            let body = world
+                .bodies()
+                .find(|body| world.name_of(*body).ends_with(&format!("::told::{own}")));
             let body = body.unwrap_or_else(|| panic!("no function {own}"));
             let found = match worker.check(body, None).verdict {
                 Verdict::Code(code) => written(&blocks_of(world, code, n > 0)),

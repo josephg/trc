@@ -18,7 +18,10 @@ impl State {
     /// What is left of it where only these scopes are open.
     fn left_for(&self, scopes: &[LiveScope]) -> State {
         let lives = self.lives.iter().filter(|(_, scope)| scopes.contains(scope));
-        State { scopes: scopes.to_vec(), lives: lives.map(|(local, scope)| (*local, *scope)).collect() }
+        State {
+            scopes: scopes.to_vec(),
+            lives: lives.map(|(local, scope)| (*local, *scope)).collect(),
+        }
     }
 }
 
@@ -74,8 +77,17 @@ fn fault(terms: &Terms, code: &Code, id: usize) -> Option<String> {
         return Some(format!("told at {n} of {}", insts.len()));
     }
     let mut reached: HashMap<LabelId, State> = HashMap::new();
-    let taken: HashSet<PlaceId> =
-        f.told.iter().filter_map(|(_, tell)| if let Tell::Taken(place) = tell { Some(*place) } else { None }).collect();
+    let taken: HashSet<PlaceId> = f
+        .told
+        .iter()
+        .filter_map(|(_, tell)| {
+            if let Tell::Taken(place) = tell {
+                Some(*place)
+            } else {
+                None
+            }
+        })
+        .collect();
     loop {
         let before = reached.clone();
         let mut now = Some(State { scopes: Vec::new(), lives: HashMap::new() });
@@ -128,7 +140,9 @@ fn fault(terms: &Terms, code: &Code, id: usize) -> Option<String> {
                     }
                 }
             }
-            let (Some(state), Some(at)) = (&now, insts.get(n)) else { continue };
+            let (Some(state), Some(at)) = (&now, insts.get(n)) else {
+                continue;
+            };
             let inst = &f.insts[*at as usize];
             for place in places_of(code, inst) {
                 let local = code.places[place.index()].local;

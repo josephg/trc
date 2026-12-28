@@ -7,8 +7,8 @@ use crate::door::Question;
 use crate::items::{ConstId, FnId, ImplId};
 use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
-use crate::types::{ClosureItem, Ty, Tys};
 use crate::told::Tell;
+use crate::types::{ClosureItem, Ty, Tys};
 use derust_traits::reads::Read;
 
 id!(

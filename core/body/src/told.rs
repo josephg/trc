@@ -1,14 +1,17 @@
-//! What a borrow checker has to know beside the instructions: how long each variable and temporary lives, which scopes a
-//! jump leaves, and which places are looked at though nothing is done with them. It is noted only if somebody wants it
-//! (`Worker::tell`), and the instructions are the same with it and without.
+//! What a borrow checker has to know beside the instructions: how long each variable and temporary lives, which scopes
+//! a jump leaves, and which places are looked at though nothing is done with them. It is noted only if somebody wants
+//! it (`Worker::tell`), and the instructions are the same with it and without.
 //!
 //! `FnCode::told` is a list in the order in which the code runs. Each entry has the number of instructions that run
 //! before it, counted along `FnCode::order`.
 //!
-//! - **Scopes** are open from `Open` to `Close`, one within the other. A jump that goes to a label leaves all scopes that
+//! - **Scopes** are open from `Open` to `Close`, one within the other. A jump that goes to a label leaves all scopes
+//!   that
 //!   are open at the jump and not at the label (`Label` says where that is); a `Return` or a panic leaves all.
-//! - **A local** belongs to the scope that its last `Begin` names. When that ends, so do its locals, the last one first,
-//!   each right after its drop, if it has one. On the straight way `End` says so for each. For a jump it follows from the
+//! - **A local** belongs to the scope that its last `Begin` names. When that ends, so do its locals, the last one
+//!   first,
+//!   each right after its drop, if it has one. On the straight way `End` says so for each. For a jump it follows from
+//!   the
 //!   scopes. An end of something that did not begin on this way, or has ended, says nothing.
 //! - **`Taken`:** the value of a block is written as the place that it lies in, and used only when the variables of the
 //!   block have ended. It has to be read as if a temporary of its own had taken it at this point, and the operand with
@@ -22,7 +25,8 @@ use crate::emit::{FnCx, Is, Position, ScopeNo, Val, What};
 use rustc_hash::FxHashMap;
 
 id!(
-    /// A scope of variables or temporaries, numbered within its function or closure. A copied guard has the same scopes.
+    /// A scope of variables or temporaries, numbered within its function or closure. A copied guard has the same
+    /// scopes.
     LiveScope,
     TellId,
 );
@@ -139,7 +143,11 @@ impl<W: Door> Check<'_, '_, W> {
         let Some(at) = lives.iter().rposition(|is| *is == local) else {
             return;
         };
-        if let Some(lowest) = lives.iter().rposition(|is| others.last() == Some(is)).filter(|lowest| *lowest < at) {
+        if let Some(lowest) = lives
+            .iter()
+            .rposition(|is| others.last() == Some(is))
+            .filter(|lowest| *lowest < at)
+        {
             lives.remove(at);
             lives.insert(lowest, local)
         }
@@ -216,7 +224,8 @@ pub fn in_running_order(f: &FnCx) -> Vec<(u32, Tell)> {
     let whole = Position { inst: f.code.insts.len() as u32, event: f.events.len() as u32 };
     let start = Position { inst: 0, event: 0 };
     let sum = |position: Position| position.inst + position.event;
-    let mut known: FxHashMap<u32, Position> = [start, whole].map(|position| (sum(position), position)).into_iter().collect();
+    let mut known: FxHashMap<u32, Position> =
+        [start, whole].map(|position| (sum(position), position)).into_iter().collect();
     let mut pieces = Vec::with_capacity(f.moved.len());
     for moved in &f.moved {
         let [at, from, to] = moved.positions();

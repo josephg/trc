@@ -94,7 +94,7 @@ fn values_are_dropped_as_by_rustc() {
     let said = said("order", &["order", concat!(env!("CARGO_MANIFEST_DIR"), "/small/order.txt")]);
     let end = said.lines().last().unwrap_or_default();
     // More programs change this line.
-    assert_eq!(end, "58 of 58 programs as rustc's, 0 not known; 497 runs, 4 flags", "{said}");
+    assert_eq!(end, "61 of 61 programs as rustc's, 0 not known; 526 runs, 10 flags", "{said}");
 }
 
 /// Both ways give the same code, and with notes there are some.
@@ -108,8 +108,7 @@ fn notes_change_nothing() {
 #[test]
 fn a_borrow_checker_is_told_what_it_needs() {
     let folder = env!("CARGO_MANIFEST_DIR");
-    let (theirs, ours) =
-        (format!("{folder}/../../../solve/src/tests/told.txt"), format!("{folder}/small/told.txt"));
+    let (theirs, ours) = (format!("{folder}/../../../solve/src/tests/told.txt"), format!("{folder}/small/told.txt"));
     said("lines", &["lines", &format!("{folder}/small/refused.rs"), &theirs, &ours]);
 }
 

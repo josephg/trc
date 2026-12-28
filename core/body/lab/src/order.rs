@@ -208,7 +208,11 @@ impl Run<'_> {
         match op.view() {
             View::Value(inst) => {
                 let frame = self.frames.last_mut().expect("one runs");
-                gone(frame.results[inst.index()].take())
+                // Only what has something to drop can be used just once.
+                match &mut frame.results[inst.index()] {
+                    Some(Value::Number(n)) => Ok(Value::Number(*n)),
+                    result => gone(result.take()),
+                }
             }
             View::Copy(place) => {
                 let place = self.place(code, id, place)?;

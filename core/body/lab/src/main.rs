@@ -179,7 +179,13 @@ fn run(args: &[String]) {
                         nodes += code.fns.iter().map(|f| f.drops.len()).sum::<usize>();
                         // As the lab wrote it.
                         let text = format!("Some({:?}) []", with_terms(&world, code.clone()));
-                        written(&world, &text.replace(", tys: []", "").replace(", told: []", "").replace(", closure: None", ""))
+                        written(
+                            &world,
+                            &text
+                                .replace(", tys: []", "")
+                                .replace(", told: []", "")
+                                .replace(", closure: None", ""),
+                        )
                     }
                     Verdict::Wrong(_) | Verdict::Missing(..) if said[body.index()].odd.is_empty() => "refused".into(),
                     // Nothing was compared for it, so the lab's list of refused bodies lacks it.
@@ -207,7 +213,10 @@ fn run(args: &[String]) {
             std::process::exit(i32::from(!order::compare(&world, &wanted, &mut worker)));
         }
         "lines" => {
-            let wanted: Vec<_> = args[3..].iter().map(|path| std::fs::read_to_string(path).expect("a file")).collect();
+            let wanted: Vec<_> = args[3..]
+                .iter()
+                .map(|path| std::fs::read_to_string(path).expect("a file"))
+                .collect();
             std::process::exit(i32::from(!lines::compare(world, &wanted)))
         }
         "verdicts" => {
@@ -240,8 +249,8 @@ fn run(args: &[String]) {
 }
 
 /// Reads each body with notes and without, and with what a borrow checker wants, by workers that take turns: only what
-/// was asked for may differ. `false`: something else does, or nothing was there to compare; or what is told of scopes is
-/// not whole.
+/// was asked for may differ. `false`: something else does, or nothing was there to compare; or what is told of scopes
+/// is not whole.
 fn notes_change_nothing(world: &World) -> bool {
     std::panic::set_hook(Box::new(|_| {}));
     let new_worker = |which: usize| {
@@ -263,7 +272,9 @@ fn notes_change_nothing(world: &World) -> bool {
                     return (format!("{:?}", checked.verdict), notes, 0, None);
                 };
                 let mut code = code.clone();
-                let fault = (which == 2).then(|| told::fault_of(&Terms::new(world.global()), &code)).flatten();
+                let fault = (which == 2)
+                    .then(|| told::fault_of(&Terms::new(world.global()), &code))
+                    .flatten();
                 let told = code.fns.iter_mut().map(|f| std::mem::take(&mut f.told).len()).sum();
                 (format!("{code:?}"), notes, told, fault)
             }));
