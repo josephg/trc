@@ -37,6 +37,8 @@ def main():
                         w = [*crate.words, *crate.externs("old"), "--crate-type=lib", "-C", "borrowck=no", "-o", f"{t}/none.rlib", crate.text, "-j", "1"]; e = {**os.environ, **crate.env, **({"DERUST_CORE": "1"} if core else {})}
                         subprocess.run(["perf", "record", "-q", "-F", "20000", "-e", "cycles:u", "-o", f"{t}/perf", real.D, *w], env=e, capture_output=True)
                         r = subprocess.run(["perf", "report", "-i", f"{t}/perf", "--stdio", "-q", "--percent-limit", "0.35", "-F", "overhead,sym"], capture_output=True, text=True); print(f"   PROFILE {n} {'new' if core else 'today'}\n" + "\n".join(l[:130] for l in r.stdout.splitlines() if l.strip())[:9000] + r.stderr[:300])
+                os.environ["CORE_SUM"] = "1"; l = [re.search(r"reading in all ([\d.]+) ms, bodies read (\d+)", call(crate, "old", j, False)[1]) for _ in range(5)]; del os.environ["CORE_SUM"]
+                m = statistics.median(float(x[1]) for x in l); print(f"   -j{j} today's reader by itself, summed over threads: {m:.2f} ms for {l[0][2]} bodies"); sums[j]["today reading"] += m; sums[j]["today bodies read"] += int(l[0][2])
                 parts = collections.defaultdict(list); order = []
                 for _ in range(5):
                     for l in call(crate, "old", j, "sum")[1].splitlines():

@@ -49,7 +49,7 @@ class Crate:
         self.t, self.what = t, name; self.name, _, self.test = name.partition("/"); self.folder, self.features, self.needs = CRATES[self.name]
         e = edition(self.folder); self.edition = e[1] if e else "2015"; self.text = f"{t}/{name.replace('/', '_')}.rs"
         self.env = {"RUSTC_BOOTSTRAP": "1", "CARGO_PKG_VERSION": self.folder.rsplit("-", 1)[1], "CARGO_PKG_NAME": self.name, "CARGO_MANIFEST_DIR": f"{R}/{self.folder}"}
-        self.words = ["--crate-name", self.name, f"--edition={self.edition}", "--cap-lints=allow", *[x for f in self.features for x in ("--cfg", f'feature="{f}"')]]
+        self.words = ["--crate-name", self.name, f"--edition={self.edition}", "--cap-lints=allow", *[x for f in self.features for x in ("--cfg", f'feature="{f}"')], *(["--cfg", 'fast_arithmetic="64"'] if self.name == "serde_json" else [])]
     def externs(self, how): return [x for n in self.needs for x in ("--extern", f"{n}={self.t}/{how}/lib{n}.rlib")] + ["-L", f"{self.t}/{how}"]
     def expand(self):
         for n in self.needs:
@@ -61,9 +61,9 @@ class Crate:
                     if "a body is wrong after reading it" in r[2]:
                         print(f"   {n} with {how}: VERIFY refuses a body, compiled without it", flush=True); r = need.compile(how, plain=True)
                     if r[0]: return f"{n} with {how}: {" ".join(l for l in r[2].splitlines() if not l.startswith("SLICE"))[:1200]}"
-        if self.name == "serde_core":
-            os.makedirs(f"{self.t}/out", exist_ok=True); self.env["OUT_DIR"] = f"{self.t}/out"
-            open(f"{self.t}/out/private.rs", "w").write("#[doc(hidden)]\npub mod __private1 {\n    #[doc(hidden)]\n    pub use crate::private::*;\n}\n")
+        if self.name in ("serde_core", "serde_json"):
+            out = f"{self.t}/out_{self.name}"; os.makedirs(out, exist_ok=True); self.env["OUT_DIR"] = out
+            open(f"{out}/private.rs", "w").write("#[doc(hidden)]\npub mod __private" + self.folder.rsplit(".", 1)[1] + " {\n    #[doc(hidden)]\n    pub use crate::private::*;\n}\n")
         lib = next(p for p in (f"{R}/{self.folder}/src/lib.rs", f"{R}/{self.folder}/{self.name}.rs") if os.path.exists(p))
         r = (0, "", "") if self.what in LAB else run([*RUSTC, *self.words, "--crate-type=lib", *(["--test"] if self.test else []), "-Zunpretty=expanded", *self.externs("rustc"), lib], self.env, 120)
         if r[0]: return r[2][-1500:]
@@ -103,6 +103,8 @@ def one(t, what, optimised):
             if c.test: results[how] = shown(run([f"{t}/{how}{tag}/{c.name}_test", "--test-threads=1"], None, 120))
             elif os.path.exists(f"{H}/real/{c.name}.rs"):
                 r = c.compile(how, more, source=f"{H}/real/{c.name}.rs", name=f"use_{c.name}{tag}")
+                if how == "core" and r[0] and ("a body is wrong after" in r[2] or "error in a dependency" in r[2]):
+                    lines.append(f"   {how}{tag}: VERIFY refuses a body of a dependency, compiled without it"); r = c.compile(how, more, source=f"{H}/real/{c.name}.rs", name=f"use_{c.name}{tag}", plain=True)
                 if r[0]: lines.append(f"   {how}{tag}: the program does not compile: {r[2][-1500:]}"); fine &= how != "core"; continue
                 results[how] = shown(run([f"{t}/{how}/use_{c.name}{tag}"], None, 120))
         for how in "old", "core":

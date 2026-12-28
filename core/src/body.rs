@@ -95,7 +95,12 @@ impl<'g> Fx<'g> {
     }
     /// Compiles a body to IR in `self.b`.
     pub fn func(&mut self, f: FnId) {
+        let mut at = if *slice::SUM && f >= self.g.base.fns { slice::ticks() } else { 0 };
         self.read_body(f);
+        if at != 0 {
+            slice::lap(&mut at, 17);
+            slice::part(18, 1);
+        }
         if self.g.fns[f].np != 0 {
             crate::glob::GENERIC.set(false);
         }
