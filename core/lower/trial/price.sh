@@ -3,7 +3,7 @@
 cd "$(dirname "$0")/../.." || exit 1
 export RUSTFLAGS="-Ctarget-cpu=znver3 -Awarnings"
 cargo build --release -q -p derust-lower-bench --target-dir target/lower || exit 1
-B=target/lower/release/derust-lower-bench; D=/scratch/derust/joined/out; O=target/lower/price; mkdir -p $O; rm -f $O/*
+B=target/lower/release/derust-lower-bench; D=${DATA:-/scratch/derust/joined/out}; O=target/lower/price; mkdir -p $O; rm -f $O/*
 ALL="bstr@1.12.1 hashbrown@0.17.2 serde_json@1.0.157 itertools@0.15.0 time@0.3.55 rayon@1.12.0 clap_builder@4.6.7 serde_core@1.0.230 regex_automata@0.4.19 syn@3.0.12 tokio@1.54.1"
 count() { perf stat -x, -e instructions:u $B $D $1 count $2 $3 2>&1 >/dev/null | grep instructions | cut -d, -f1; }
 for c in ${@:-$ALL}; do

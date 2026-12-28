@@ -3,6 +3,8 @@
 //!     derust-lower-bench DIR CRATE count READS LOWERS   for `perf stat`: all bodies read so many times, then lowered so
 //!                                                       many times. The code of each is kept, as it would be in a project
 //!     derust-lower-bench DIR CRATE time ROUNDS          ns a body: reading, the first lowering, each further one
+//!     derust-lower-bench DIR CRATE turn FILE            one line of JSON for a comparison with today's compiler: ns by
+//!                                                       length of the body; FILE says which bodies the lab has right
 //!     derust-lower-bench DIR CRATE shape                what came out, how much memory the code takes, who was refused
 mod layouts;
 
@@ -117,6 +119,7 @@ fn run(args: &[String]) {
             let insts: Vec<usize> = read.code.fns.iter().map(|f| f.insts.len()).collect();
             println!("ONE {} of {insts:?} instructions", args[3]);
         }
+        "turn" => turn(&args[1], &world, Path::new(&args[3])),
         "each" => {
             // The dearest bodies: ns, the reader's instructions, ns for each of them.
             let all = read_all(&world);
@@ -154,6 +157,61 @@ fn run(args: &[String]) {
         "shape" => shape(&args[1], &world),
         other => panic!("{other}: count, time or shape"),
     }
+}
+
+/// In one new process, for the bodies that are right, by their length in tokens: how long a lowering takes
+/// - `first`: right behind the reading of the body, with nothing known;
+/// - `laid`: the same, but the stand-in for the compiler's layouts has worked them out before;
+/// - `known`: the same, with all types and fns known;
+/// - `kept`: from the kept code of all bodies, one crate after the other, with all known.
+fn turn(name: &str, world: &World, same: &Path) {
+    const LONGEST: [usize; 4] = [23, 125, 467, usize::MAX];
+    let same = std::fs::read_to_string(same).expect("which bodies are right");
+    let same: Vec<Vec<usize>> =
+        same.lines().map(|l| l.split(' ').map(|n| n.parse().expect("a number")).collect()).collect();
+    assert_eq!(same.len(), world.bodies.len());
+    let class = |body: BodyId| {
+        let [_, _, tokens, right, _] = same[body.index()][..] else { panic!("five numbers") };
+        (right == 1).then(|| LONGEST.iter().position(|most| tokens <= *most).expect("the last is endless"))
+    };
+    let clock = (0..1000).map(|_| Instant::now().elapsed().as_nanos() as u64).min().expect("some");
+    let (mut lowerer, mut layouts) = (Lowerer::default(), Layouts::new(world));
+    let start = Instant::now();
+    let kept = read_all(world);
+    let reading = start.elapsed().as_nanos() as u64 / kept.len() as u64;
+    let mut line = format!("{{\"crate\": {name:?}, \"read\": {reading}");
+    for way in ["first", "laid", "known", "kept"] {
+        if way == "laid" {
+            lowerer = Lowerer::default();
+        }
+        let (mut ns, mut done) = ([0u64; 4], [0u64; 4]);
+        let mut lower = |body: BodyId, code: &Code| {
+            let Some(class) = class(body) else { return };
+            let params = &world.bodies[body.index()].generics.kinds;
+            let ret = Term(world.bodies[body.index()].ret.0);
+            let start = Instant::now();
+            let is_done = lowerer.lower(&mut layouts, Wanted { code, params, ret, unwinds: true }).is_ok();
+            let took = start.elapsed().as_nanos() as u64;
+            if is_done {
+                ns[class] += took.saturating_sub(clock);
+                done[class] += 1;
+            }
+        };
+        if way == "kept" {
+            kept.iter().for_each(|read| lower(read.body, &read.code));
+        } else {
+            let mut worker = Worker::new(world);
+            for body in world.bodies() {
+                match catch_unwind(AssertUnwindSafe(|| worker.check(body, None))) {
+                    Ok(Checked { verdict: Verdict::Code(code), .. }) => lower(body, &code),
+                    Ok(_) => {}
+                    Err(_) => worker = Worker::new(world),
+                }
+            }
+        }
+        line += &format!(", {way:?}: {ns:?}, \"done\": {done:?}");
+    }
+    println!("{line}}}");
 }
 
 #[inline(never)]
