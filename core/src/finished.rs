@@ -10,6 +10,8 @@ pub enum Finished {
     Making,
     /// There is none that callers could take in.
     Never,
+    /// The same, because it leads to more and more fns without an end. So it is with all that take it in.
+    Endless,
     /// It calls itself, but the others in the circle may not all be known yet.
     Ring,
     /// The same once the whole circle is known: all the others in it are at least at `Ring`.
@@ -22,13 +24,14 @@ pub struct Packed(usize);
 impl From<Finished> for Packed {
     #[inline]
     fn from(x: Finished) -> Self {
-        const { assert!(std::mem::align_of::<Kept>() > 4) };
+        const { assert!(std::mem::align_of::<Kept>() > 5) };
         Packed(match x {
             Finished::NotYet => 0,
             Finished::Making => 1,
             Finished::Never => 2,
             Finished::Ring => 3,
             Finished::Circle => 4,
+            Finished::Endless => 5,
             Finished::There(k) => std::ptr::from_ref(k).expose_provenance(),
         })
     }
@@ -42,6 +45,7 @@ impl From<Packed> for Finished {
             2 => Finished::Never,
             3 => Finished::Ring,
             4 => Finished::Circle,
+            5 => Finished::Endless,
             // SAFETY: only `From<Finished>` makes a `Packed`, so any other word was a reference that stays.
             k => Finished::There(unsafe { &*std::ptr::with_exposed_provenance(k) }),
         }
@@ -80,7 +84,7 @@ mod tests {
             let body: &'static crate::ir::Body = Box::leak(Box::default());
             Box::leak(Box::new(body.ir()))
         };
-        for x in [NotYet, Making, Never, Ring, Circle, There(k)] {
+        for x in [NotYet, Making, Never, Endless, Ring, Circle, There(k)] {
             assert_eq!(std::mem::discriminant(&Finished::from(Packed::from(x))), std::mem::discriminant(&x));
         }
         assert!(matches!(Packed::from(There(k)).into(), There(x) if std::ptr::eq(x, k)));

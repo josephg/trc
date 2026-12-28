@@ -10,6 +10,7 @@ impl G {
     pub fn name_obj(&self, t: Ty) -> (u32, usize) {
         let b = self.long(t, &Life::default()).into_bytes();
         let n = b.len();
+        self.objs.has_room();
         (
             *self.paths.lock().unwrap().entry(1 << 40 | t.bits() as u64).or_insert_with(|| {
                 if let Some(o) = self.made([crate::pre::PATH, 1 << 8, t.bits(), 0]) {

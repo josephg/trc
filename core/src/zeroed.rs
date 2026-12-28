@@ -13,6 +13,8 @@ numbers! { u8 u16 u32 u64 usize i32 i64 AtomicU8 AtomicU32 AtomicU64 AtomicUsize
 unsafe impl Zeroed for bool {}
 // SAFETY: null, and whoever reads one asks.
 unsafe impl<T> Zeroed for *const T {}
+// SAFETY: it has no bytes.
+unsafe impl<T: ?Sized> Zeroed for std::marker::PhantomData<T> {}
 // SAFETY: Rust promises that `None` of a reference is null.
 unsafe impl<T> Zeroed for Option<&'static T> {}
 unsafe impl<T: Zeroed, const N: usize> Zeroed for [T; N] {}
@@ -32,6 +34,7 @@ macro_rules! zeroed_by {
         const _: () = {
             const VALUE: $t = $value;
             // SAFETY: as many bytes as it has, or fewer. The compiler reports it if one of them has no value.
+            #[allow(unsafe_code)]
             const BYTES: $bytes = unsafe { *std::ptr::from_ref(&VALUE).cast() };
             let mut i = 0;
             while i < BYTES.len() {
@@ -39,6 +42,7 @@ macro_rules! zeroed_by {
                 i += 1;
             }
             // SAFETY: so a row of zeros is that value.
+            #[allow(unsafe_code)]
             unsafe impl $crate::zeroed::Zeroed for $t {}
         };
     };
@@ -46,16 +50,17 @@ macro_rules! zeroed_by {
 
 /// Structs that are `Zeroed` because each of their fields is. One that is not, or is not listed, does not compile.
 #[macro_export]
-macro_rules! zeroed { ($($t:ident { $($field:ident)* })*) => { $(
+macro_rules! zeroed { ($($t:ident $(<$($of:ident),*>)? { $($field:ident)* })*) => { $(
     // SAFETY: the fn above it only compiles if it holds for each field, and what is between them has no value.
     const _: () = {
         #[allow(dead_code)]
-        fn each(row: $t) {
+        fn each $(<$($of),*>)? (row: $t $(<$($of),*>)?) {
             fn is<T: $crate::zeroed::Zeroed>(_: T) {}
             let $t { $($field),* } = row;
             $(is($field);)*
         }
         // SAFETY: as said above.
-        unsafe impl $crate::zeroed::Zeroed for $t {}
+        #[allow(unsafe_code)]
+        unsafe impl $(<$($of),*>)? $crate::zeroed::Zeroed for $t $(<$($of),*>)? {}
     };
 )* } }

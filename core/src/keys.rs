@@ -6,6 +6,7 @@ use crate::{
     op::{Op, OpByte},
     types::Ty,
 };
+use std::marker::PhantomData;
 
 /// What a table is indexed by: its own type of key, so that no table is read with the number of something else, or
 /// `usize` for those that have none yet. For fns that are about rows of any table, such as `shared::crate_of_row`.
@@ -171,44 +172,47 @@ keys! {
 /// A key in a row that may have none, in 4 bytes: 0, or the number of the row + 1. Whoever wants to know asks `get`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct Maybe<K>(u32, std::marker::PhantomData<K>);
+pub struct Maybe<K> {
+    /// The number of the row + 1, or 0.
+    row: u32,
+    of: PhantomData<K>,
+}
 impl<K: Key> Maybe<K> {
-    pub const NONE: Self = Maybe(0, std::marker::PhantomData);
+    pub const NONE: Self = Maybe { row: 0, of: PhantomData };
     /// For a number that has room for something else, too, at another time.
     #[inline(always)]
     pub fn bits(self) -> u32 {
-        self.0
+        self.row
     }
     #[inline(always)]
     pub fn of_bits(bits: u32) -> Self {
-        Maybe(bits, std::marker::PhantomData)
+        Maybe { row: bits, of: PhantomData }
     }
     #[inline(always)]
     pub fn get(self) -> Option<K> {
-        (self.0 != 0).then(|| K::of_row(self.0 as usize - 1))
+        (self.row != 0).then(|| K::of_row(self.row as usize - 1))
     }
     #[inline(always)]
     pub fn is_some(self) -> bool {
-        self.0 != 0
+        self.row != 0
     }
     #[inline(always)]
     pub fn is_none(self) -> bool {
-        self.0 == 0
+        self.row == 0
     }
 }
 impl<K: Key> From<Option<K>> for Maybe<K> {
     #[inline(always)]
     fn from(x: Option<K>) -> Self {
-        Maybe(x.map_or(0, |k| k.word() as u32 + 1), std::marker::PhantomData)
+        Maybe { row: x.map_or(0, |k| k.word() as u32 + 1), of: PhantomData }
     }
 }
-impl<K> Default for Maybe<K> {
+impl<K: Key> Default for Maybe<K> {
     fn default() -> Self {
-        Maybe(0, std::marker::PhantomData)
+        Self::NONE
     }
 }
-// SAFETY: a `u32`, and nothing. `zeroed_by!` can't say it for every `K`.
-unsafe impl<K> crate::zeroed::Zeroed for Maybe<K> {}
+crate::zeroed! { Maybe<K> { row of } }
 
 /// What a bound asks of its arguments.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

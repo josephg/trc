@@ -207,9 +207,6 @@ impl<'g> Fx<'g> {
         if self.g.aliases[a].dy.peek() {
             self.alias_dyns(a, tk);
         }
-        if ty.is_local() || self.g.life_slots(ty) != 0 {
-            self.forever = true;
-        }
         let np = {
             let x = &self.g.aliases[a];
             if x.lt != 0 {
@@ -982,7 +979,7 @@ impl<'g> Fx<'g> {
         let end = self.p + self.t().payload();
         self.p += 1;
         let base = out.len();
-        (self.rlx, self.szd, self.lf, self.forever) = (0, 0, 0, false);
+        (self.rlx, self.szd, self.lf) = (0, 0, 0);
         let mut n = 0;
         self.impls = if !fun.has_body() && fun.home.is_own() {
             0
@@ -1163,15 +1160,6 @@ impl<'g> Fx<'g> {
             self.fn_bounds(f, &out[base..]);
         }
         self.rlx = own;
-        fun.forever = self.forever;
-        fun.still = self.lf == 0
-            && fun.np == 0
-            && fun.opaques.is_none()
-            && !self.forever
-            && out[base..]
-                .iter()
-                .chain([&fun.ret])
-                .all(|t| t.is_prim() || g.life_slots(*t) == 0);
         if self.lf != 0
             || fun.anon
             || matches!(g.tok(fun.sig - 1), k::GT | k::SHR)

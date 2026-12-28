@@ -1,6 +1,6 @@
 //! What a panic says, and where. The code of a check that fails only calls the panic routine (`cg::RPANIC`): the
 //! address behind that call finds the message and the place in a table, which is all that both cost. It is made here;
-//! `rt_report` of core/rt/routines.rs reads it. Design: docs/design/panics.md.
+//! `rt_report` of core/src/lib/routines.rs reads it. Design: docs/design/panics.md.
 use crate::plain::Written;
 use crate::{glob::*, ir::*, load::File};
 
@@ -237,7 +237,7 @@ impl Sites {
                 pn::MAY => pn::CALL,
                 k => k,
             };
-            self.rec.to_mut().push(kind as u8);
+            self.rec.to_mut().push(if kind == pn::COND { pn::TEXT } else { kind } as u8);
             var(self.rec.to_mut(), zig(l as i64 - line));
             var(self.rec.to_mut(), col as u64);
             (line, at) = (l as i64, s.at);
@@ -255,8 +255,9 @@ impl Sites {
                     var(self.rec.to_mut(), t.len() as u64);
                     self.rec.to_mut().extend(t);
                 }
+                // The whole message, as a text: it is what the panic has to carry, and has to stay.
                 pn::COND => {
-                    let mut t = String::new();
+                    let mut t = TEXTS[pn::COND as usize].to_string();
                     g.write_text(ins.a, ins.b, &mut t);
                     var(self.rec.to_mut(), t.len() as u64);
                     self.rec.to_mut().extend(t.as_bytes());
@@ -386,6 +387,7 @@ impl Sites {
 /// A `panic::Location`: that of the token at `q`; and the object with the name of its file, which it begins with a
 /// pointer to.
 pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
+    g.objs.has_room();
     let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
         let o = *g.paths.lock().unwrap().entry(c.file.s as u64).or_insert_with(|| {
             if let Some(o) = g.made([crate::pre::PATH, 0, c.file.s as u32, 0]) {
@@ -451,6 +453,7 @@ pub fn follow(g: &G, is: impl Fn(u32) -> bool) {
 /// What `__dso_handle` stands for: one for all, kept among the paths, of which none has such a number.
 #[cold]
 pub fn dso_handle(g: &G) -> u32 {
+    g.objs.has_room();
     *g.paths
         .lock()
         .unwrap()
