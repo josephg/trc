@@ -6,9 +6,10 @@ use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
 use crate::facts::Span;
+use crate::guards::{GuardCopy, Row};
 use crate::items::*;
+use crate::pat::When;
 use crate::pat::{Pat, PatId};
-use crate::pat::{Retry, When};
 use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, Tri};
 use crate::token::{Kind, Symbol, Tok};
@@ -35,8 +36,15 @@ pub struct Match {
 }
 pub struct Arm {
     pat: PatId,
-    retry: Option<Retry>,
+    guarded: bool,
+    /// Where it goes when the guard fails: to the test of the next row, or the next arm.
     fail: LabelId,
+    /// The next arm.
+    next: LabelId,
+    /// If a value may fit more than one: the choices of its alternatives, one after the other.
+    rows: Vec<Row>,
+    /// Of a guard: where it begins, and how many labels and copies of guards there were then.
+    guard: (Position, u32, usize),
 }
 
 pub struct LetElse {
@@ -134,8 +142,13 @@ impl<W: Door> Check<'_, '_, W> {
             }
             self.pattern_names(pat).into_iter().map(|(_, local)| local).collect()
         };
+        self.end_let(locals);
+    }
+    /// The variables are there while the temporaries of the statement are dropped, below them.
+    fn end_let(&mut self, locals: Vec<LocalId>) {
+        let block = ScopeNo::new(self.scope().index() - 1);
+        self.schedule_all(locals, Some(block));
         self.close_scope();
-        self.schedule_all(locals);
     }
     /// Variables were scheduled in the scope of a statement; they belong to the block.
     fn take_out(&mut self, from: usize) {
@@ -143,10 +156,10 @@ impl<W: Door> Check<'_, '_, W> {
             self.unschedule()
         }
     }
-    pub fn schedule_all(&mut self, locals: Vec<LocalId>) {
+    fn schedule_all(&mut self, locals: Vec<LocalId>, scope: Option<ScopeNo>) {
         for local in locals {
             if self.sol.drops(self.s.out.locals[local.index()].ty) != Tri::No {
-                self.schedule(local, true, None)
+                self.schedule(local, true, scope)
             }
         }
     }
@@ -161,7 +174,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.forget_names(names);
         let fail = self.label();
         let on = self.label();
-        self.test(pat, pl, &mut { fail }, &mut None, None);
+        self.test(pat, pl, fail, &mut None, &[]);
         self.goto(on);
         self.put(fail);
         self.drop_to(mark, true);
@@ -174,8 +187,7 @@ impl<W: Door> Check<'_, '_, W> {
         let from = self.s.f.sched.len();
         self.bind(l.pat, l.pl, When::All);
         self.take_out(from);
-        self.close_scope();
-        self.schedule_all(l.names.iter().map(|n| n.1).collect());
+        self.end_let(l.names.iter().map(|n| n.1).collect());
         for (tok, local) in l.names {
             self.declare(tok, local)
         }
@@ -213,7 +225,7 @@ impl<W: Door> Check<'_, '_, W> {
         let pl = self.place(val, None);
         self.type_pattern(pat, val.ty);
         let fail = self.fail_label(c);
-        self.test(pat, pl, &mut { fail }, &mut None, None);
+        self.test(pat, pl, fail, &mut None, &[]);
         self.bind(pat, pl, When::All);
     }
     /// The guarded piece is read: it goes to `end`, and what comes next is for when the condition does not hold.
@@ -301,47 +313,96 @@ impl<W: Door> Check<'_, '_, W> {
             m.pats.push(pat)
         }
         self.open_scope();
-        let mut retry = guarded.then(Retry::default);
+        let mut rows = Vec::new();
+        if guarded && !self.choices_exclude_each_other(pat) {
+            match self.rows(pat) {
+                Some(all) => rows = all,
+                None => self.error(Missing::TooManyAlternatives, self.at),
+            }
+        }
         let mut variant = m.variant;
-        let mut fail = next;
-        self.test(pat, m.pl, &mut fail, &mut variant, retry.as_mut());
+        let fail = if rows.len() > 1 { self.label() } else { next };
+        self.test(pat, m.pl, fail, &mut variant, rows.first().map_or(&[], |row| row));
         // Only a value that all later arms come past may be used by them.
         if self.s.pats[pat].derefs == 0 || m.variant.is_none() {
             m.variant = variant
         }
         if guarded {
-            self.bind(pat, m.pl, When::Guard)
+            self.bind(pat, m.pl, if rows.len() > 1 { When::Guards } else { When::Guard })
         }
         self.s.f.diverges = false;
-        Arm { pat, retry, fail }
+        let guard = self.guard_start();
+        Arm { pat, guarded, fail, next, rows, guard }
     }
     /// The scope of the guard's temporaries.
-    pub fn guard_begin(&mut self, _: &mut Arm) {
+    pub fn guard_begin(&mut self, a: &mut Arm) {
+        self.flush_waits();
+        a.guard = self.guard_start();
         self.open_scope()
     }
-    pub fn guard_end(&mut self, a: &mut Arm, val: Val) {
+    fn guard_start(&self) -> (Position, u32, usize) {
+        (self.position(), self.s.f.code.labels.len() as u32, self.s.guard_copies.len())
+    }
+    pub fn guard_end(&mut self, m: &Match, a: &mut Arm, val: Val) {
         let bool = self.sol.ty.plain.bool;
         let val = self.fit(val, bool, false);
         let mark = self.s.f.marks.last().copied().unwrap_or(0) as usize;
         let val = self.block_value(Some(val), Want::None, mark, val.first);
         self.close_scope();
-        self.s.alias.clear();
         let op = self.use_val(val);
+        if a.rows.len() > 1 {
+            self.end_label()
+        }
+        let to = self.position();
         self.unless(op, a.fail);
+        if a.rows.len() > 1 {
+            self.other_rows(m, a, op, to)
+        }
+        self.s.alias.clear();
         self.s.f.diverges = false;
     }
-    pub fn arm_body(&mut self, m: &Match, a: &mut Arm) {
-        self.bind(a.pat, m.pl, if a.retry.is_some() { When::After } else { When::All });
+    /// The tests of all choices but the first, each with the guard behind it.
+    fn other_rows(&mut self, m: &Match, a: &mut Arm, op: Operand, to: Position) {
+        let bool = self.sol.ty.plain.bool;
+        let (from, first_label, first_copy) = a.guard;
+        let labels = first_label..self.s.f.code.labels.len() as u32;
+        let inner = first_copy..self.s.guard_copies.len();
+        let body = self.label();
+        self.goto(body);
+        for (i, row) in a.rows.iter().enumerate().skip(1) {
+            self.put(a.fail);
+            a.fail = if i + 1 == a.rows.len() { a.next } else { self.label() };
+            let mut variant = m.variant;
+            self.test(a.pat, m.pl, a.fail, &mut variant, row);
+            self.bind(a.pat, m.pl, When::Guards);
+            self.end_label();
+            let at = self.position();
+            let result = self.emit_use(bool, op);
+            if let Some(result) = result.inst() {
+                self.s.guard_copies.push(GuardCopy {
+                    f: self.s.f.id,
+                    from,
+                    to,
+                    labels: labels.clone(),
+                    inner: inner.clone(),
+                    at,
+                    result,
+                })
+            }
+            self.unless(result, a.fail);
+            self.goto(body);
+        }
+        self.put(body);
     }
-    pub fn arm_end(&mut self, m: &mut Match, a: Arm, val: Val) {
+    pub fn arm_body(&mut self, m: &Match, a: &mut Arm) {
+        self.bind(a.pat, m.pl, if a.guarded { When::After } else { When::All });
+    }
+    pub fn arm_end(&mut self, m: &mut Match, val: Val) {
         self.merge_value(&mut m.merge, val);
         self.close_scope();
         m.all_diverge &= self.s.f.diverges;
         self.s.f.diverges = false;
-        self.goto(m.merge.end);
-        if let Some(retry) = a.retry {
-            self.try_again(retry)
-        }
+        self.goto(m.merge.end)
     }
     pub fn match_done(&mut self, mut m: Match) -> Val {
         if let Some(next) = m.next.take() {

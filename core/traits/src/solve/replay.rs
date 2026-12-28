@@ -1,7 +1,7 @@
 //! Lifetimes, asked for only by who cares: the chosen proof of an answer is gone over once with the lifetimes as they
 //! are written, no candidate is looked for, and the result is kept with the answer.
 use super::{confirm::Candidate, placeholders::free_lifetimes, Asker, Lifetimes, Pending, Question, Relation};
-use crate::{ids::*, items::*, known::*, lifetimes::*, term::*};
+use crate::{ids::*, items::*, known::*, lifetimes::*, reads::Read, term::*};
 use rustc_hash::FxHashMap;
 
 impl<I: Items> Asker<'_, I> {
@@ -13,24 +13,32 @@ impl<I: Items> Asker<'_, I> {
         let env = self.cut_env(goal, env);
         self.answer(goal, env, 0);
         let table = self.table();
-        let answer = table.find(self.terms.node(goal), goal, env).map(|id| table.get(id));
-        if let Some(rules) = answer.and_then(|a| a.lifetimes.get()) {
-            return rules.clone();
+        let id = table.find(self.terms.node(goal), goal, env);
+        let kept = |id| table.get(id).lifetimes.get();
+        if let Some((id, there)) = id.and_then(|id| Some((id, kept(id)?))) {
+            self.items.note(Read::lifetimes(Known::index(self.rules, self.mode), id));
+            return there.rules.clone();
         }
         // A proof that rests on itself says nothing new.
         if self.replayed.contains(&(goal, env)) {
             return Box::new([]);
         }
         self.replayed.push((goal, env));
+        let read_before = self.items.begin();
         self.counts.replays += 1;
         let rules = self.replay(goal, env);
         self.replayed.pop();
         // One that is within another may lack what rests on that.
         if self.replayed.is_empty() {
-            if let Some(answer) = answer {
-                let _ = answer.lifetimes.set(rules.clone());
+            if let Some(id) = id {
+                let reads = self.items.take_since(read_before, &[]);
+                let found = OfLifetimes { rules: rules.clone(), reads };
+                let _ = table.get(id).lifetimes.set(Box::new(found));
+                self.items.note(Read::lifetimes(Known::index(self.rules, self.mode), id));
+                return rules;
             }
         }
+        self.items.group_since(read_before);
         rules
     }
     fn replay(&mut self, goal: Term, env: EnvId) -> Box<[Rule]> {

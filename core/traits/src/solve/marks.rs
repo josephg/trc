@@ -1,13 +1,20 @@
 //! What can be read off a type alone: that it is `Sized` and makes sense whenever its parameters are `Sized`, which a
 //! set of bounds knows of itself. Worked out once for each type and kept in it. These are over half of all questions.
 //!
-//! They rest on declarations of types only, and are not among the reads of an answer.
+//! They rest on declarations of types only. Who relies on one has read the mark, and not each declaration.
 use super::{builtin::closure_parts, formed::demands, Asker, Pending};
-use crate::{ids::*, items::*, known::*, term::*, terms::Noted};
+use crate::{
+    ids::*,
+    items::*,
+    known::*,
+    reads::{Read, ReadKind},
+    term::*,
+    terms::Noted,
+};
 
 impl<'w, I: Items> Asker<'w, I> {
     fn uses_marks(&self) -> bool {
-        !self.relates_lifetimes() && self.mode != Mode::Overlap && !self.settings.note_reads
+        !self.relates_lifetimes() && self.mode != Mode::Overlap
     }
     /// Whether all parameters of a type are `Sized` by bounds in scope.
     fn has_sized_parameters(&self, term: Term, env: EnvId) -> bool {
@@ -44,12 +51,38 @@ impl<'w, I: Items> Asker<'w, I> {
         self.has_plainly(self.shallow(arguments[i as usize]), Noted::Sized, env)
     }
     fn has_plainly(&mut self, term: Term, mark: Noted, env: EnvId) -> bool {
-        let holds = self.uses_marks() && self.has_sized_parameters(term, env) && self.is_marked(term, mark, 0);
+        let holds = self.uses_marks() && self.has_sized_parameters(term, env) && self.may_rely_on(term, mark);
         self.counts.marked += u64::from(holds);
         holds
     }
 
-    /// `false` says only that it must be asked.
+    /// `false` says only that it must be asked. Only a yes is a read: who gets none looks elsewhere.
+    fn may_rely_on(&mut self, term: Term, mark: Noted) -> bool {
+        let before = self.items.be_quiet(true);
+        let holds = self.is_marked(term, mark, 0);
+        self.items.be_quiet(before);
+        if holds && self.items.is_on() {
+            self.note_mark(term);
+        }
+        holds
+    }
+    /// Most types have no declaration in them that could change.
+    fn note_mark(&self, term: Term) {
+        if !self.terms.has(term, Flags::DECLARED) {
+            return;
+        }
+        if !term.is_local() {
+            return self.items.note(Read::of(ReadKind::Mark, term.bits()));
+        }
+        // The number of a type with variables means nothing outside of the body.
+        match self.terms.kind(term) {
+            Kind::Adt(id) => self.items.note(Read::of(ReadKind::MarksOf, id.0)),
+            Kind::Function(id) => self.items.note(Read::of(ReadKind::Function, id.0)),
+            Kind::DynTrait(id, _) => self.items.note(Read::of(ReadKind::Trait, id.0)),
+            _ => {}
+        }
+        self.terms.children(term).iter().for_each(|&child| self.note_mark(child));
+    }
     fn is_marked(&mut self, term: Term, mark: Noted, depth: u32) -> bool {
         /// Associated and opaque types stand for something else.
         const ODD: Flags = Flags::ASSOC
@@ -83,7 +116,7 @@ impl<'w, I: Items> Asker<'w, I> {
                 None => return true,
             },
             Kind::Pattern(_) => self.terms.child(term, 0),
-            Kind::Adt(id) => match self.items.adt(id).and_then(|a| a.sized) {
+            Kind::Adt(id) => match self.items.inside(id).and_then(|a| a.sized) {
                 Some(rest) => {
                     let arguments = self.children_of(term);
                     self.instantiate(rest, &arguments)
@@ -102,7 +135,7 @@ impl<'w, I: Items> Asker<'w, I> {
         let kind = self.terms.kind(term);
         let children = self.children_of(term);
         // (that of an opaque type is not asked here: it has no marks)
-        for &clause in demands(self.items, kind) {
+        for &clause in demands(&self.items, kind) {
             let holds = match self.terms.kind(clause.erased) {
                 Kind::Outlives | Kind::TypeOutlives => true,
                 wanted if self.is_the_trait_sized(wanted) => {
@@ -154,7 +187,7 @@ impl<'w, I: Items> Asker<'w, I> {
         const ODD: Flags = Flags::ERROR.or(Flags::PLACEHOLDER).or(Flags::SLOT);
         const DEEPEST: u32 = 8;
         if !self.terms.has(term, Flags::VAR) {
-            let holds = self.is_marked(term, Noted::Formed, 0)
+            let holds = self.may_rely_on(term, Noted::Formed)
                 || self.terms.has(term, Flags::ASSOC) && {
                     let goal = self.terms.make(Kind::WellFormed, &[term]);
                     self.surely_holds(goal, env)
@@ -177,7 +210,7 @@ impl<'w, I: Items> Asker<'w, I> {
                 }
             }
             Kind::Adt(id) => {
-                for &clause in self.items.adt(id).map_or(&[][..], |a| &a.clauses) {
+                for &clause in self.items.adt(id).map_or(&[][..], |a| a.clauses) {
                     hangs_on_variables |= !self.holds_so_far(clause, &children, env)?;
                 }
             }
@@ -192,7 +225,7 @@ impl<'w, I: Items> Asker<'w, I> {
         if self.is_type_var(term) {
             return Some(false);
         }
-        let holds = self.is_marked(term, Noted::Sized, 0)
+        let holds = self.may_rely_on(term, Noted::Sized)
             || self.terms.has(term, Flags::ASSOC) && !self.terms.has(term, Flags::VAR) && {
                 let goal = self.sized_goal(term);
                 self.surely_holds(goal, env)

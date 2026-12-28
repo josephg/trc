@@ -126,3 +126,358 @@ matched 1: !
 matched 2: ! 1
 matched 3: 1 !
 matched 4: 1 !
+due_args 0: 2 1 3
+due_args 1: !
+due_args 2: ! 1
+due_args 3: ! 2 1
+due_args 4: 2 ! 1
+due_args 5: 2 ! 1 3
+due_args 6: 2 1 ! 3
+due_args 7: 2 1 3 !
+due_assign 0: 1 2 3
+due_assign 1: !
+due_assign 2: ! 1
+due_assign 3: ! 2 1
+due_assign 4: 1 ! 2 3
+due_assign 5: 1 ! 2 3
+due_assign 6: 1 2 ! 3
+due_assign 7: 1 2 3 !
+due_assign_flag 0: 1 2 3 1 2 3
+due_assign_flag 1: !
+due_assign_flag 2: 1 !
+due_assign_flag 3: 1 !
+due_assign_flag 4: 1 ! 2
+due_assign_flag 5: 1 ! 2 3
+due_assign_flag 6: 1 2 ! 3
+due_assign_flag 7: 1 2 3 !
+due_assign_flag 8: 1 2 3 !
+due_assign_flag 9: 1 2 3 ! 1
+due_assign_flag 10: 1 2 3 ! 2 1
+due_assign_flag 11: 1 2 3 1 ! 2 3
+due_assign_flag 12: 1 2 3 1 ! 2 3
+due_assign_flag 13: 1 2 3 1 2 ! 3
+due_assign_flag 14: 1 2 3 1 2 3 !
+due_assign_part 0: 1 2 3 4 5
+due_assign_part 1: !
+due_assign_part 2: ! 1
+due_assign_part 3: ! 1 2
+due_assign_part 4: ! 3 1 2
+due_assign_part 5: 1 ! 3 4 2
+due_assign_part 6: 1 2 ! 3 4
+due_assign_part 7: 1 2 ! 3 4
+due_assign_part 8: 1 2 3 ! 4 5
+due_assign_part 9: 1 2 3 4 ! 5
+due_assign_part 10: 1 2 3 4 5 !
+due_assign_ref 0: 1 2 4 6
+due_assign_ref 1: !
+due_assign_ref 2: ! 1
+due_assign_ref 3: ! 1 2
+due_assign_ref 4: 1 ! 4 2
+due_assign_ref 5: 1 ! 4 2
+due_assign_ref 6: 1 2 ! 4 6
+due_assign_ref 7: 1 2 4 ! 6
+due_assign_ref 8: 1 2 4 6 !
+due_base_rest 0: 3 6 5
+due_base_rest 1: !
+due_base_rest 2: ! 3
+due_base_rest 3: ! 3
+due_base_rest 4: ! 5 3
+due_base_rest 5: 3 ! 6 5
+due_base_rest 6: 3 6 ! 5
+due_base_rest 7: 3 6 5 !
+due_base_rest 8: 3 6 5 !
+due_block_value 0: 2 1 3
+due_block_value 1: !
+due_block_value 2: ! 1
+due_block_value 3: ! 2 1
+due_block_value 4: 2 ! 1
+due_block_value 5: 2 1 !
+due_block_value 6: 2 1 ! 3
+due_block_value 7: 2 1 3 !
+due_branches 0: 1 9 2 3 9 4
+due_branches 1: !
+due_branches 2: ! 9
+due_branches 3: ! 1 9
+due_branches 4: 1 ! 9
+due_branches 5: 1 9 !
+due_branches 6: 1 9 2 !
+due_branches 7: 1 9 2 !
+due_branches 8: 1 9 2 ! 9
+due_branches 9: 1 9 2 ! 3 9
+due_branches 10: 1 9 2 3 ! 9
+due_branches 11: 1 9 2 3 9 !
+due_branches 12: 1 9 2 3 9 4 !
+due_closure_given 0: 3 1 2
+due_closure_given 1: !
+due_closure_given 2: ! 1
+due_closure_given 3: ! 1 2
+due_closure_given 4: ! 1 2
+due_closure_given 5: ! 3 1 2
+due_closure_given 6: 3 ! 1 2
+due_closure_given 7: 3 1 ! 2
+due_closure_given 8: 3 1 ! 2
+due_closure_given 9: 3 1 2 !
+due_closure_once 0: 1 7 2
+due_closure_once 1: !
+due_closure_once 2: ! 1
+due_closure_once 3: ! 1 2
+due_closure_once 4: ! 1 7 2
+due_closure_once 5: 1 ! 7 2
+due_closure_once 6: 1 7 ! 2
+due_closure_once 7: 1 7 2 !
+due_closure_once 8: 1 7 2 !
+due_if_let 0: 6 5 5
+due_if_let 1: !
+due_if_let 2: ! 5
+due_if_let 3: ! 5
+due_if_let 4: ! 5 5
+due_if_let 5: 6 ! 5
+due_if_let 6: 6 5 !
+due_if_let 7: 6 5 ! 5
+due_if_let 8: 6 5 5 !
+due_let_temps 0: 3 2 4
+due_let_temps 1: !
+due_let_temps 2: ! 2
+due_let_temps 3: ! 3 4 2
+due_let_temps 4: 3 ! 2 4
+due_let_temps 5: 3 ! 2 4
+due_let_temps 6: 3 2 ! 4
+due_let_temps 7: 3 2 4 !
+due_match_temps 0: 5 1 2
+due_match_temps 1: !
+due_match_temps 2: ! 1
+due_match_temps 3: ! 1
+due_match_temps 4: ! 5 1
+due_match_temps 5: 5 ! 1
+due_match_temps 6: 5 1 ! 2
+due_match_temps 7: 5 1 ! 2
+due_match_temps 8: 5 1 2 !
+due_ops_in_struct 0: 1 3 2 4
+due_ops_in_struct 1: !
+due_ops_in_struct 2: ! 1
+due_ops_in_struct 3: 1 !
+due_ops_in_struct 4: 1 ! 2
+due_ops_in_struct 5: 1 ! 3 2
+due_ops_in_struct 6: 1 3 ! 2
+due_ops_in_struct 7: 1 3 ! 2 4
+due_ops_in_struct 8: 1 3 2 ! 4
+due_ops_in_struct 9: 1 3 2 4 !
+due_options 0: 1 3 2
+due_options 1: !
+due_options 2: ! 1
+due_options 3: ! 1 2
+due_options 4: ! 1 3 2
+due_options 5: 1 ! 3 2
+due_options 6: 1 ! 3 2
+due_options 7: 1 3 ! 2
+due_options 8: 1 3 2 !
+due_parts 0: 2 1 3 4
+due_parts 1: !
+due_parts 2: ! 1
+due_parts 3: ! 2 1
+due_parts 4: ! 2 3 1
+due_parts 5: 2 ! 1 3 4
+due_parts 6: 2 ! 1 3 4
+due_parts 7: 2 1 ! 3 4
+due_parts 8: 2 1 3 ! 4
+due_parts 9: 2 1 3 4 !
+due_pattern_let 0: 3 2 1
+due_pattern_let 1: !
+due_pattern_let 2: ! 1
+due_pattern_let 3: ! 2 1
+due_pattern_let 4: 3 ! 2 1
+due_pattern_let 5: 3 2 ! 1
+due_pattern_let 6: 3 2 ! 1
+due_pattern_let 7: 3 2 1 !
+due_returns 0: 1 2 3 2 1 4
+due_returns 1: !
+due_returns 2: ! 1
+due_returns 3: 1 !
+due_returns 4: 1 2 !
+due_returns 5: 1 2 !
+due_returns 6: 1 2 ! 1
+due_returns 7: 1 2 ! 2 1
+due_returns 8: 1 2 ! 3 2 1
+due_returns 9: 1 2 3 ! 2 1
+due_returns 10: 1 2 3 2 ! 1
+due_returns 11: 1 2 3 2 1 !
+due_returns 12: 1 2 3 2 1 4 !
+due_self_store 0: 2 1 3
+due_self_store 1: !
+due_self_store 2: ! 1
+due_self_store 3: ! 2 1
+due_self_store 4: 2 ! 1 3
+due_self_store 5: 2 ! 1 3
+due_self_store 6: 2 1 ! 3
+due_self_store 7: 2 1 3 !
+due_question 0: 3 2 2 3 4
+due_question 1: !
+due_question 2: ! 2
+due_question 3: 3 ! 2
+due_question 4: 3 2 !
+due_question 5: 3 2 !
+due_question 6: 3 2 ! 2
+due_question 7: 3 2 ! 3 2
+due_question 8: 3 2 2 !
+due_question 9: 3 2 2 3 ! 4
+due_question 10: 3 2 2 3 4 !
+assign_call_behind 0: 1 2
+assign_call_behind 1: !
+assign_call_behind 2: ! 1
+assign_call_behind 3: 1 ! 2
+assign_call_behind 4: 1 ! 2
+assign_call_behind 5: 1 2 !
+assign_in_statement 0: 2 1 3
+assign_in_statement 1: !
+assign_in_statement 2: ! 1
+assign_in_statement 3: ! 1 2
+assign_in_statement 4: ! 3 1 2
+assign_in_statement 5: 2 ! 1 3
+assign_in_statement 6: 2 ! 1 3
+assign_in_statement 7: 2 1 ! 3
+assign_in_statement 8: 2 1 3 !
+guard_twice 0: 1 10 1 2 10 1 2 20
+guard_twice 1: !
+guard_twice 2: 1 !
+guard_twice 3: 1 10 !
+guard_twice 4: 1 10 !
+guard_twice 5: 1 10 1 !
+guard_twice 6: 1 10 1 !
+guard_twice 7: 1 10 1 2 !
+guard_twice 8: 1 10 1 2 10 !
+guard_twice 9: 1 10 1 2 10 !
+guard_twice 10: 1 10 1 2 10 1 !
+guard_twice 11: 1 10 1 2 10 1 !
+guard_twice 12: 1 10 1 2 10 1 2 !
+guard_twice 13: 1 10 1 2 10 1 2 20 !
+guard_apart 0: 4 20 5 10 20
+guard_apart 1: !
+guard_apart 2: 4 !
+guard_apart 3: 4 20 !
+guard_apart 4: 4 20 !
+guard_apart 5: 4 20 5 !
+guard_apart 6: 4 20 5 10 !
+guard_apart 7: 4 20 5 10 20 !
+guard_then_move 0: 1 1 2 1 2 2 1 2 2 1 2 1 2
+guard_then_move 1: !
+guard_then_move 2: ! 1
+guard_then_move 3: ! 1 2
+guard_then_move 4: 1 ! 1 2
+guard_then_move 5: 1 ! 1 2
+guard_then_move 6: 1 1 ! 2
+guard_then_move 7: 1 1 2 !
+guard_then_move 8: 1 1 2 !
+guard_then_move 9: 1 1 2 ! 1
+guard_then_move 10: 1 1 2 ! 1 2
+guard_then_move 11: 1 1 2 1 ! 1 2
+guard_then_move 12: 1 1 2 1 ! 1 2
+guard_then_move 13: 1 1 2 1 2 ! 1 2
+guard_then_move 14: 1 1 2 1 2 ! 2 1
+guard_then_move 15: 1 1 2 1 2 2 ! 1
+guard_then_move 16: 1 1 2 1 2 2 1 !
+guard_then_move 17: 1 1 2 1 2 2 1 !
+guard_then_move 18: 1 1 2 1 2 2 1 ! 2
+guard_then_move 19: 1 1 2 1 2 2 1 2 ! 2
+guard_then_move 20: 1 1 2 1 2 2 1 2 ! 2
+guard_then_move 21: 1 1 2 1 2 2 1 2 2 !
+guard_then_move 22: 1 1 2 1 2 2 1 2 2 !
+guard_then_move 23: 1 1 2 1 2 2 1 2 2 ! 1
+guard_then_move 24: 1 1 2 1 2 2 1 2 2 ! 1 2
+guard_then_move 25: 1 1 2 1 2 2 1 2 2 1 ! 1 2
+guard_then_move 26: 1 1 2 1 2 2 1 2 2 1 ! 1 2
+guard_then_move 27: 1 1 2 1 2 2 1 2 2 1 2 ! 1 2
+guard_then_move 28: 1 1 2 1 2 2 1 2 2 1 2 ! 1 2
+guard_then_move 29: 1 1 2 1 2 2 1 2 2 1 2 1 ! 2
+guard_then_move 30: 1 1 2 1 2 2 1 2 2 1 2 1 2 !
+guard_in_guard 0: 2 1 1 30 2 2 30 10 1 1 1 1 30 20
+guard_in_guard 1: !
+guard_in_guard 2: 2 !
+guard_in_guard 3: 2 !
+guard_in_guard 4: 2 1 !
+guard_in_guard 5: 2 1 !
+guard_in_guard 6: 2 1 ! 30
+guard_in_guard 7: 2 1 1 ! 30
+guard_in_guard 8: 2 1 1 30 !
+guard_in_guard 9: 2 1 1 30 !
+guard_in_guard 10: 2 1 1 30 2 !
+guard_in_guard 11: 2 1 1 30 2 !
+guard_in_guard 12: 2 1 1 30 2 ! 30
+guard_in_guard 13: 2 1 1 30 2 2 ! 30
+guard_in_guard 14: 2 1 1 30 2 2 30 !
+guard_in_guard 15: 2 1 1 30 2 2 30 10 !
+guard_in_guard 16: 2 1 1 30 2 2 30 10 !
+guard_in_guard 17: 2 1 1 30 2 2 30 10 1 !
+guard_in_guard 18: 2 1 1 30 2 2 30 10 1 !
+guard_in_guard 19: 2 1 1 30 2 2 30 10 1 1 !
+guard_in_guard 20: 2 1 1 30 2 2 30 10 1 1 !
+guard_in_guard 21: 2 1 1 30 2 2 30 10 1 1 1 !
+guard_in_guard 22: 2 1 1 30 2 2 30 10 1 1 1 !
+guard_in_guard 23: 2 1 1 30 2 2 30 10 1 1 1 ! 30
+guard_in_guard 24: 2 1 1 30 2 2 30 10 1 1 1 1 ! 30
+guard_in_guard 25: 2 1 1 30 2 2 30 10 1 1 1 1 30 !
+guard_in_guard 26: 2 1 1 30 2 2 30 10 1 1 1 1 30 20 !
+guard_choices 0: 4 5 5 11 4 4 5 11 9 10
+guard_choices 1: !
+guard_choices 2: 4 !
+guard_choices 3: 4 !
+guard_choices 4: 4 5 !
+guard_choices 5: 4 5 !
+guard_choices 6: 4 5 5 !
+guard_choices 7: 4 5 5 11 !
+guard_choices 8: 4 5 5 11 !
+guard_choices 9: 4 5 5 11 4 !
+guard_choices 10: 4 5 5 11 4 !
+guard_choices 11: 4 5 5 11 4 4 !
+guard_choices 12: 4 5 5 11 4 4 !
+guard_choices 13: 4 5 5 11 4 4 5 !
+guard_choices 14: 4 5 5 11 4 4 5 11 !
+guard_choices 15: 4 5 5 11 4 4 5 11 !
+guard_choices 16: 4 5 5 11 4 4 5 11 9 !
+guard_choices 17: 4 5 5 11 4 4 5 11 9 10 !
+guard_with_loop 0: 7 3 3 7 4 4 4
+guard_with_loop 1: !
+guard_with_loop 2: ! 3
+guard_with_loop 3: 7 ! 3
+guard_with_loop 4: 7 ! 3
+guard_with_loop 5: 7 3 ! 3
+guard_with_loop 6: 7 3 3 !
+guard_with_loop 7: 7 3 3 !
+guard_with_loop 8: 7 3 3 ! 4
+guard_with_loop 9: 7 3 3 7 ! 4
+guard_with_loop 10: 7 3 3 7 ! 4
+guard_with_loop 11: 7 3 3 7 4 ! 4
+guard_with_loop 12: 7 3 3 7 4 4 !
+guard_with_loop 13: 7 3 3 7 4 4 4 !
+closure_parts 0: 5 1 2 1 2 7 1 2 7
+closure_parts 1: !
+closure_parts 2: ! 1
+closure_parts 3: ! 1 2
+closure_parts 4: 5 ! 1 2
+closure_parts 5: 5 1 ! 2
+closure_parts 6: 5 1 2 !
+closure_parts 7: 5 1 2 !
+closure_parts 8: 5 1 2 ! 1
+closure_parts 9: 5 1 2 1 ! 2
+closure_parts 10: 5 1 2 1 ! 2
+closure_parts 11: 5 1 2 1 2 ! 7
+closure_parts 12: 5 1 2 1 2 7 !
+closure_parts 13: 5 1 2 1 2 7 !
+closure_parts 14: 5 1 2 1 2 7 ! 1
+closure_parts 15: 5 1 2 1 2 7 ! 2 1
+closure_parts 16: 5 1 2 1 2 7 1 !
+closure_parts 17: 5 1 2 1 2 7 1 2 ! 7
+closure_parts 18: 5 1 2 1 2 7 1 2 7 !
+by_name 0: 2 1
+by_name 1: !
+by_name 2: ! 1
+by_name 3: ! 2 1
+by_name 4: 2 ! 1
+by_name 5: 2 1 !
+by_type 0: 1
+by_type 1: !
+by_type 2: 1 !
+by_type 3: 1 !
+by_alias 0: 1
+by_alias 1: !
+by_alias 2: 1 !
+by_alias 3: 1 !

@@ -1,7 +1,7 @@
 //! Goals with variables that are asked as a whole. What comes of one depends on its form alone, so it is remembered for
 //! others of the same form in the body.
 use super::{empty, steps::Step, Asker, Lowest, Outcome, Pending};
-use crate::{ids::*, items::*, known::*, term::*};
+use crate::{ids::*, items::*, known::*, reads::Read, term::*, trial::Mistake};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
 
@@ -24,6 +24,8 @@ struct Memo {
     outcome: Outcome,
     /// Where in `learned` stands what its variables became. Nowhere if they stayed as they were.
     learned: Range<usize>,
+    /// What was read for it.
+    read: Option<Read>,
 }
 
 impl Default for Forms {
@@ -68,6 +70,7 @@ impl<I: Items> Asker<'_, I> {
         let first = std::mem::take(&mut self.first);
         let mark = self.mark();
         let own = variables.len();
+        let read_before = self.items.begin();
 
         self.wants_first = true;
         let verdict = match self.step_resolved(goal, p.clone()) {
@@ -90,14 +93,17 @@ impl<I: Items> Asker<'_, I> {
         }
         // What rests on a goal still open is good only while that is open.
         if !lowest.is_below(at) && verdict != Verdict::TooDeep {
-            self.remember(form, &mut variables, own, Outcome { verdict, choice });
+            self.remember(form, &mut variables, own, Outcome { verdict, choice }, read_before);
         }
         Step::of(verdict, goal, p)
     }
 
     /// What came of a goal of this form before; its bindings are made again.
     fn recall(&mut self, form: Form, variables: &mut Vec<Term>) -> Option<Outcome> {
-        let Memo { outcome, learned } = self.forms.remembered.get(&form)?.clone();
+        let Memo { outcome, learned, read } = self.forms.remembered.get(&form)?.clone();
+        if !self.items.trial.has(Mistake::MemoryForgets) {
+            self.items.note_some(read);
+        }
         self.counts.remembered += 1;
         for (i, at) in learned.enumerate() {
             let became = self.forms.learned[at];
@@ -111,8 +117,8 @@ impl<I: Items> Asker<'_, I> {
         }
         Some(outcome)
     }
-    /// `own`: how many variables the goal had.
-    fn remember(&mut self, form: Form, variables: &mut Vec<Term>, own: usize, outcome: Outcome) {
+    /// `own`: how many variables the goal had. `read_before`: how much had been read before it was asked.
+    fn remember(&mut self, form: Form, variables: &mut Vec<Term>, own: usize, outcome: Outcome, read_before: usize) {
         let from = self.forms.learned.len();
         let learned_nothing = variables[..own].iter().all(|&t| self.shallow(t) == t);
         if outcome.verdict != Verdict::No && !learned_nothing {
@@ -123,7 +129,12 @@ impl<I: Items> Asker<'_, I> {
             }
         }
         let learned = from..self.forms.learned.len();
-        self.forms.remembered.insert(form, Memo { outcome, learned });
+        let read = if self.items.is_on() {
+            self.items.group_since(read_before)
+        } else {
+            None
+        };
+        self.forms.remembered.insert(form, Memo { outcome, learned, read });
     }
     pub(crate) fn forget_forms(&mut self) {
         self.forms.clear();

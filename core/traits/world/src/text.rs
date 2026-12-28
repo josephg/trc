@@ -467,6 +467,10 @@ impl TextWorld {
         world.impls.push(ImplRow { item, row: Some(row) });
     }
 
+    pub fn named(&self, name: &str) -> Item {
+        self.names[name]
+    }
+
     // ---- questions
 
     /// The bounds of an item with these parameters, `<T: Clone> where Vec<T>: Send`.
@@ -693,7 +697,7 @@ impl Parser<'_, '_> {
 
 /// Somebody who asks within one item. `?x` is a variable, the same one each time.
 pub struct TextBody<'w> {
-    of: &'w TextWorld,
+    pub of: &'w TextWorld,
     params: String,
     pub env: EnvId,
     pub asker: Asker<'w, World>,

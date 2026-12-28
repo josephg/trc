@@ -219,11 +219,11 @@ impl<'w, I: Items> Asker<'w, I> {
         loop {
             let (bounds, inner_bounds, goes_on) = match self.terms.kind(of) {
                 Kind::Assoc(id) => match self.items.assoc(id) {
-                    Some(assoc) => (&assoc.bounds, &assoc.inner_bounds, true),
+                    Some(assoc) => (&assoc.bounds[..], &assoc.inner_bounds[..], true),
                     None => break,
                 },
                 Kind::Opaque(id) => match self.items.opaque(id) {
-                    Some(opaque) => (&opaque.bounds, &opaque.inner_bounds, false),
+                    Some(opaque) => (opaque.bounds, opaque.inner_bounds, false),
                     None => break,
                 },
                 _ => break,
@@ -351,27 +351,20 @@ impl<'w, I: Items> Asker<'w, I> {
 
     /// The impls of a trait whose heads may fit a goal, one after the other as they are asked for.
     fn impls_for(&mut self, of: TraitId, goal: Term, me: Term) -> impl Iterator<Item = ImplId> + use<'w, I> {
-        let items = self.items;
         let kind = self.terms.kind(me);
-        let head = Head::of(&self.terms, me);
         let print = Print::of(&self.terms, goal, |t| self.shallow(t));
-        if let Some(head) = head {
-            self.note(Read::Bucket(of, head));
-        }
-        self.note(Read::Blanket(of));
         let is_possible = move |p: &Primitive| match kind {
             Kind::IntVar(_) => p.is_integer(),
             Kind::FloatVar(_) => p.is_float(),
             _ => false,
         };
         let numbers = Primitive::ALL.into_iter().filter(is_possible).map(Head::Primitive);
-        let own = head.into_iter().chain(numbers).map(move |head| items.impls(of, Some(head)));
-        own.chain(std::iter::once_with(move || items.impls(of, None)))
-            .flat_map(move |bucket| bucket.fits(print))
+        self.items
+            .impls_like(of, Head::of(&self.terms, me).into_iter().chain(numbers), print)
     }
     fn impl_fits(&mut self, id: ImplId, g: &TraitGoal) -> bool {
         self.counts.looked += 1;
-        let an_impl = self.items.impl_(id);
+        let an_impl = self.items.header(id);
         if an_impl.is_default || an_impl.is_negative != g.is_negative || !self.may_fit(an_impl.head.erased, g.goal) {
             return false;
         }

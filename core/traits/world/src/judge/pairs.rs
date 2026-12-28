@@ -119,6 +119,7 @@ pub fn apart(options: &Options) {
     names.sort();
     let found = on_threads(6, &names, |name| {
         let mut world = World::read_one(&options.folder, name).expect("the files of a program");
+        world.note_reads = options.reads;
         let file = options.folder.join(format!("{name}.pairs"));
         let Some(pairs) = Pairs::read(&mut world, &file).expect("a file of pairs") else {
             return None;

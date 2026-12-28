@@ -9,7 +9,9 @@
 //!     derust-body-lab DIR CRATE read LEAST FILE..       reads forms of Rust, for their syntax alone: see `forms.rs`
 mod compare;
 mod forms;
+mod growth;
 mod load;
+mod order;
 mod world;
 
 use compare::differ;
@@ -161,13 +163,21 @@ fn run(args: &[String]) {
         "code" => {
             std::panic::set_hook(Box::new(|_| {}));
             let mut worker = Worker::new(&world);
+            let (mut flags, mut nodes) = (0, 0);
             for body in world.bodies() {
                 let text =
                     catch_unwind(AssertUnwindSafe(|| worker.check(body, None))).map(|checked| match checked.verdict {
                         Verdict::Code(mut code) => {
+                            flags += code.fns.iter().map(|f| f.flags()).sum::<usize>();
+                            nodes += code.fns.iter().map(|f| f.drops.len()).sum::<usize>();
                             with_terms(&world, &mut code);
                             // As the lab wrote it.
-                            written(&world, &format!("Some({code:?}) []").replace(", tys: []", ""))
+                            written(
+                                &world,
+                                &format!("Some({code:?}) []")
+                                    .replace(", tys: []", "")
+                                    .replace(", closure: None", ""),
+                            )
                         }
                         Verdict::Wrong(_) | Verdict::Missing(..) if said[body.index()].odd.is_empty() => {
                             "refused".into()
@@ -189,7 +199,14 @@ fn run(args: &[String]) {
                     println!("{text}")
                 }
             }
+            println!("in all {flags} flags and {nodes} nodes for drops")
         }
+        "order" => {
+            let wanted = std::fs::read_to_string(&args[3]).expect("the order of rustc's programs");
+            let mut worker = Worker::new(&world);
+            std::process::exit(i32::from(!order::compare(&world, &wanted, |body| worker.check(body, None))));
+        }
+        "grow" => std::process::exit(i32::from(!growth::grow(world))),
         "count" => {
             // All bodies so many times, for `perf stat`; none with 0, which costs what loading costs.
             let rounds: usize = args[3].parse().expect("a number of rounds");
@@ -227,6 +244,10 @@ fn with_terms(world: &World, code: &mut Code) {
             Callee::Closure { of, args } => *args = term(K::FnDef(D(of.0)), *args),
             Callee::Value => {}
         }
+    }
+    // Which closure of the text it is belongs to no instruction.
+    for f in &mut code.fns {
+        f.closure = None
     }
     for (_, value) in &mut code.consts {
         if let Const::Item(_, tys) = value {

@@ -64,12 +64,18 @@ pub enum Missing {
     AttributeInBody,
     /// A closure that the door has no number for.
     ClosureOutOfTable,
+    /// `let f = ..; { fn f() {} f() }`: an item in a block hides the variable around it.
+    ItemHidesVariable,
+    /// An arm with a guard whose pattern has more than a thousand choices that do not exclude each other.
+    TooManyAlternatives,
+    /// A `break` or the like that drops more than 65,535 values.
+    TooManyDrops,
     /// `&C`, where only the value of `C` tells whether it lives for ever: of its type, some values change behind a `&`
     /// or are dropped.
     ConstantByValue,
     /// `&(1 / C)`, a constant only if `C` is not 0.
     DivisorByName,
-    /// `&C[1]`
+    /// `&C[N]`, a constant only if there is such an element.
     ElementOfConstant,
     /// `if let` and `&& let` in the guard of an arm.
     LetInGuard,

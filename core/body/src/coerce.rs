@@ -260,7 +260,9 @@ impl<W: Door> Solver<'_, W> {
         let (x, y) = (self.ty.shallow(x), self.ty.shallow(y));
         match (self.ty.raw(x), self.ty.raw(y)) {
             (TyKind::Array(x, _), TyKind::Slice(y)) => self.ty.try_unify(x, y),
-            (TyKind::Str | TyKind::Slice(_) | TyKind::Error | TyKind::Var(_), TyKind::Dyn(..)) => false,
+            (TyKind::Str | TyKind::Slice(_) | TyKind::Error, TyKind::Dyn(..)) => false,
+            // Of a number that is not told yet, whichever it is becomes one.
+            (TyKind::Var(_), TyKind::Dyn(..)) if self.ty.is_open(x) => false,
             // rustc says so also of `dyn T` to itself.
             (TyKind::Dyn(p, _), TyKind::Dyn(q, _)) if p == q => self.ty.try_unify(x, y) || self.fewer_auto(x, y),
             (_, TyKind::Dyn(..)) => {

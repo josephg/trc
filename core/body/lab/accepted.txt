@@ -1,0 +1,14 @@
+# For judge.py: by crate, the hash of the instructions of all bodies as they were accepted last. They show only that nothing changes unseen. That
+# they are right is shown elsewhere: until the drops (find 1 to 9 of designs/CORE.md) they were the lab's, whose programs ran, but for references to
+# constants; the chains were then cut out of both texts, and 22,461 of 22,463 bodies were the same, the other two but for a field of a `Nop`.
+bstr@1.12.1 3d00f9efd485cd97
+hashbrown@0.17.2 4dd3caea26b0a65b
+serde_json@1.0.157 549c62cd4e72daad
+itertools@0.15.0 41a2b1489b8f55e4
+time@0.3.55 73712a2492d039b5
+rayon@1.12.0 4dbdb710ff6c3a8a
+clap_builder@4.6.7 170beca441dd6b17
+serde_core@1.0.230 0b18f421f764c90e
+regex_automata@0.4.19 5950747c2a184cd4
+syn@3.0.12 aad102a0c3b4b8a1
+tokio@1.54.1 00dac188c93e4b8d

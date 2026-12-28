@@ -22,6 +22,57 @@ enum P {
     Or(Vec<P>),
 }
 
+impl P {
+    /// Whatever is chosen where it has a choice, the others do not fit then.
+    fn is_apart(&self) -> bool {
+        match self {
+            P::Wild | P::Range(..) | P::Other => true,
+            P::One(parts) | P::Variant(_, parts) => parts.iter().all(P::is_apart),
+            P::Slice(before, after, _) => before.iter().chain(after).all(P::is_apart),
+            P::Or(all) => all.iter().all(P::is_apart) && are_apart(all),
+        }
+    }
+    /// Surely no value fits both.
+    fn excludes(&self, other: &P) -> bool {
+        let some = |a: &[P], b: &[P]| a.iter().zip(b).any(|(a, b)| a.excludes(b));
+        match (self, other) {
+            (P::Or(all), one) | (one, P::Or(all)) => all.iter().all(|p| p.excludes(one)),
+            (P::Range(a, b), P::Range(c, d)) => a <= b && c <= d && (b < c || d < a),
+            (P::One(a), P::One(b)) => some(a, b),
+            (P::Variant(m, a), P::Variant(n, b)) => m != n || some(a, b),
+            (P::Slice(a, b, open), P::Slice(c, d, other_open)) => {
+                let (len, other_len) = (a.len() + b.len(), c.len() + d.len());
+                let fits = match (open, other_open) {
+                    (true, true) => true,
+                    (true, false) => len <= other_len,
+                    (false, true) => len >= other_len,
+                    (false, false) => len == other_len,
+                };
+                !fits || some(a, c)
+            }
+            _ => false,
+        }
+    }
+}
+/// No value fits two of them. Numbers and variants, as nearly always, take no longer than sorting them does.
+fn are_apart(all: &[P]) -> bool {
+    let mut spans: Vec<(i128, i128)> = all
+        .iter()
+        .filter_map(|p| match p {
+            P::Range(a, b) if a <= b => Some((*a, *b)),
+            P::Variant(n, _) => Some(((*n).into(), (*n).into())),
+            _ => None,
+        })
+        .collect();
+    if spans.len() == all.len() {
+        spans.sort();
+        if spans.windows(2).all(|pair| pair[0].1 < pair[1].0) {
+            return true;
+        }
+    }
+    all.iter().enumerate().all(|(i, p)| all[..i].iter().all(|q| p.excludes(q)))
+}
+
 impl<W: Door> Check<'_, '_, W> {
     pub fn is_covered(&mut self, pats: &[PatId], ty: Ty) -> bool {
         // Nearly always each arm takes a variant whole, or all: then no type is looked at.
@@ -33,6 +84,11 @@ impl<W: Door> Check<'_, '_, W> {
         let covered = self.covers(rows, vec![ty], 0);
         self.sol.s.fresh.clear();
         covered
+    }
+
+    /// No value fits two choices of its `|`.
+    pub fn choices_exclude_each_other(&self, n: PatId) -> bool {
+        self.lower(n).is_apart()
     }
 
     /// It fits whatever comes.

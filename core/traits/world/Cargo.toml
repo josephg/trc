@@ -9,5 +9,8 @@ publish = false
 derust-traits = { path = ".." }
 rustc-hash = "2"
 
+[dev-dependencies]
+derust-traits = { path = "..", features = ["trial"] }
+
 [lints.rust]
 unsafe_code = "forbid"

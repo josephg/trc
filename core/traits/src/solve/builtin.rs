@@ -149,8 +149,7 @@ impl<I: Items> Asker<'_, I> {
             Kind::Tuple => self.if_all_have(id, children.last().map_or(&[], std::slice::from_ref)),
             Kind::Pattern(_) => self.if_all_have(id, children),
             Kind::Adt(adt) => {
-                self.note(Read::Fields(adt));
-                let what_counts = self.items.adt(adt).and_then(|a| if meta { a.meta_sized } else { a.sized });
+                let what_counts = self.items.inside(adt).and_then(|a| if meta { a.meta_sized } else { a.sized });
                 match what_counts {
                     Some(part) => {
                         let part = self.instantiate(part, children);
@@ -309,18 +308,17 @@ impl<I: Items> Asker<'_, I> {
                 if self.own.contains(&Own::Opaque(opaque)) {
                     return BuiltIn::Unknown;
                 }
-                self.note(Read::Hidden(opaque));
-                let Some(hidden) = self.items.opaque(opaque).and_then(|o| o.hidden) else {
+                let Some(hidden) = self.items.hidden(opaque) else {
                     self.gap(Gap::HiddenTypeUnknown);
                     return BuiltIn::Unknown;
                 };
                 parts.push(self.instantiate(hidden, children));
             }
             Kind::Witness(coroutine) => {
-                let Some(coroutine) = self.items.coroutine(coroutine) else {
+                let Some(resting) = self.items.resting(coroutine) else {
                     return BuiltIn::Unknown;
                 };
-                parts.extend(coroutine.hidden.iter().map(|&h| self.instantiate(h, children)));
+                parts.extend(resting.iter().map(|&h| self.instantiate(h, children)));
             }
             _ => {
                 if self.has_impl_for_head(id, me) {
@@ -338,14 +336,8 @@ impl<I: Items> Asker<'_, I> {
     }
     /// An impl whose head may be this one takes the rule away, whatever its conditions.
     fn has_impl_for_head(&mut self, id: TraitId, me: Term) -> bool {
-        if let Some(head) = Head::of(&self.terms, me) {
-            self.note(Read::Bucket(id, head));
-            if !self.items.impls(id, Some(head)).is_empty() {
-                return true;
-            }
-        }
-        self.note(Read::Blanket(id));
-        !self.items.impls(id, None).is_empty()
+        let head = Head::of(&self.terms, me);
+        head.is_some() && self.items.has_impls(id, head) || self.items.has_impls(id, None)
     }
     /// The types that a type holds, or the answer if that does not come from them.
     fn parts_that_count(&mut self, kind: Kind, children: &[Term], parts: &mut Vec<Term>) -> Result<(), BuiltIn> {
@@ -368,18 +360,17 @@ impl<I: Items> Asker<'_, I> {
                 parts.push(self.terms.make(Kind::Witness(id), outer));
             }
             Kind::Adt(id) => {
-                self.note(Read::Fields(id));
-                let Some(adt) = self.items.adt(id) else {
+                let (Some(adt), Some(inside)) = (self.items.adt(id), self.items.inside(id)) else {
                     self.gap(Gap::UnknownType);
                     return Err(BuiltIn::Unknown);
                 };
-                if adt.has_unsafe_fields {
+                if inside.has_unsafe_fields {
                     return Err(nothing());
                 }
                 if adt.is_phantom {
                     parts.extend(children.iter().filter(|&&t| !self.terms.kind(t).is_lifetime()));
                 } else {
-                    for &field in &adt.fields {
+                    for &field in inside.fields {
                         let field = self.instantiate(field, children);
                         if !parts.contains(&field) {
                             parts.push(field);
@@ -443,7 +434,7 @@ impl<I: Items> Asker<'_, I> {
                 match kind {
                     Kind::Param(_) | Kind::Assoc(_) | Kind::Opaque(_) | Kind::Alias(_) => Projected::Rigid,
                     Kind::Adt(id) => {
-                        let own = self.items.adt(id).and_then(|a| a.discriminant);
+                        let own = self.items.inside(id).and_then(|a| a.discriminant);
                         is(own.unwrap_or(global.primitive(Primitive::U8)))
                     }
                     Kind::Coroutine(_) => is(global.primitive(Primitive::U32)),
@@ -469,7 +460,7 @@ impl<I: Items> Asker<'_, I> {
             let children = self.children_of(last);
             last = match self.terms.kind(last) {
                 Kind::Adt(id) => {
-                    let Some(field) = self.items.adt(id).and_then(|a| a.last) else {
+                    let Some(field) = self.items.inside(id).and_then(|a| a.last) else {
                         break;
                     };
                     let field = self.instantiate(field, &children);
