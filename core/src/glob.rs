@@ -1464,7 +1464,7 @@ impl G {
         self.toks.get(i as usize)
     }
     #[inline]
-    pub fn toks_at(&self, a: u32, b: u32) -> &[u32] {
+    pub fn toks_at(&self, a: u32, b: u32) -> impl Iterator<Item = u32> {
         self.toks.part(a as usize, (b - a) as usize)
     }
     /// Writes a text where macros put theirs, at a place that was just taken for it.

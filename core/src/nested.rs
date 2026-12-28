@@ -47,12 +47,8 @@ impl<'g> Collect<'g> {
     /// Notes the body from `b` to the cursor, of fn `f` - 1 if not 0, if there may be items in it.
     #[inline]
     pub fn body(&mut self, b: u32, f: u32) {
-        let t = self.g.toks.part(b as usize + 1, (self.p - b).saturating_sub(1) as usize);
-        let (l, rest) = t.as_chunks::<16>();
-        if self.x.is_some()
-            || l.iter().any(|c| c.iter().fold(false, |a, t| a | crate::lex::itemlike(*t)))
-            || rest.iter().any(|t| crate::lex::itemlike(*t))
-        {
+        let mut t = self.g.toks.part(b as usize + 1, (self.p - b).saturating_sub(1) as usize);
+        if self.x.is_some() || t.any(crate::lex::itemlike) {
             self.body1(b, f);
         }
     }
@@ -60,9 +56,9 @@ impl<'g> Collect<'g> {
     /// }>`. (Discriminants are bodies.)
     #[inline]
     pub fn heads(&mut self, a: u32) {
-        let t = self.g.toks.part(a as usize, (self.p - a) as usize);
         const PRE: u64 = 1 << k::SEMI | 1 << k::EQ | 1 << k::LT | 1 << k::COMMA;
-        if t.windows(2).any(|w| w[1].kind() == k::LC && PRE >> (w[0] & 63) & 1 != 0) {
+        let t = |q: u32| self.g.tok(q);
+        if (a + 1..self.p).any(|q| t(q).kind() == k::LC && PRE >> (t(q - 1) & 63) & 1 != 0) {
             self.heads1(a);
         }
     }
@@ -879,7 +875,7 @@ fn calls_in(g: &G, p: u32, end: u32) -> Vec<u32> {
     const N: u32 = 32;
     while q < end {
         let e = (q + N).min(end);
-        if g.toks_at(q, e).iter().fold(false, |r, t| r | (t.kind() == k::MACID)) {
+        if g.toks_at(q, e).any(|t| t.kind() == k::MACID) {
             l.extend(
                 (q..e)
                     .filter(|q| g.tok(*q).kind() == k::MACID && called(g, *q) && (named(g, *q) || given_maker(g, *q))),

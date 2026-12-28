@@ -6095,14 +6095,14 @@ pub fn decl(g: &G, p: u32) -> (u32, u32, u32) {
 
 /// Lexes the macros of `core` behind the source: `src` is the source, `end` the end of the space for its text, `out`
 /// where the tokens go. Returns the number of tokens.
-pub fn lex_prelude(src: crate::atoms::Text, end: usize, out: &mut [u32], syms: &Syms) -> usize {
+pub fn lex_prelude(src: crate::atoms::Text, end: usize, out: &[AtomicU32], syms: &Syms) -> usize {
     src.put(end, PRELUDE.as_bytes());
     let all = &src[..end + PRELUDE.len() + 128];
     let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None).unwrap_or_else(|e| panic!("prelude: {}", e.1));
     assert!(n < PTOKS);
-    for t in &mut out[..n] {
-        if *t == odd::TILDE {
-            *t = odd::TRAP;
+    for t in &out[..n] {
+        if t.load(Relaxed) == odd::TILDE {
+            t.store(odd::TRAP, Relaxed);
         }
     }
     n
@@ -6929,12 +6929,12 @@ impl G {
     fn positions(&self, c: &crate::load::Cut, mut s: usize, e: usize, pos: &mut Vec<u32>) {
         // As its own edition has it.
         let strict = Some(self.crate_at(c.base).edition.as_str() >= "2021");
-        let mut buf = vec![0; e - s + 130];
+        let buf = crate::lex::buffer(e - s + 130);
         while let Err(LexErr(at, m)) = lex(
             &self.src[..c.file.e + PAD],
             s,
             e,
-            &mut buf,
+            &buf,
             &self.syms,
             Some(pos),
             Some(&mut Loose { strict, ..Default::default() }),

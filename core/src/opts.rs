@@ -33,7 +33,7 @@ pub fn lint_named(g: &crate::glob::G, name: &str) -> bool {
         || g.syms.find(name).is_some_and(|n| {
             g.files.own().iter().any(|c| {
                 g.toks_at(c.base, c.base + c.n)
-                    .contains(&crate::lex::tok(crate::lex::k::IDENT, n))
+                    .any(|t| t == crate::lex::tok(crate::lex::k::IDENT, n))
             })
         })
 }

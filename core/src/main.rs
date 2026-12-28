@@ -27,23 +27,13 @@ mod told;
 #[expect(unsafe_code)]
 mod util;
 #[expect(unsafe_code)]
-mod waits;
-#[expect(unsafe_code)]
 mod zeroed;
 
 // Exceptions, which are to go.
 #[expect(unsafe_code)]
-mod atoms;
-#[expect(unsafe_code)]
 mod finished;
 #[expect(unsafe_code)]
 mod ir;
-#[expect(unsafe_code)]
-mod keys;
-#[expect(unsafe_code)]
-mod lex;
-#[expect(unsafe_code)]
-mod macho;
 
 mod arm64;
 mod arrays;
@@ -105,6 +95,7 @@ mod crash {
 }
 mod around;
 mod assoc;
+mod atoms;
 mod builtin;
 mod calls;
 mod crowd;
@@ -133,12 +124,14 @@ mod jitter;
 mod jobs;
 mod json;
 mod keeps;
+mod keys;
 mod keywords;
 mod known;
 mod labels;
 mod layout;
 mod layouts;
 mod lenient;
+mod lex;
 mod life;
 mod limits;
 mod lines;
@@ -148,6 +141,7 @@ mod lint;
 mod load;
 mod lookup;
 mod mac;
+mod macho;
 mod malformed;
 mod marks;
 mod mention;
@@ -205,6 +199,7 @@ mod used;
 mod v128;
 mod verify;
 mod visible;
+mod waits;
 mod walk;
 mod wasm;
 mod wasmlink;
