@@ -2,10 +2,12 @@
 """macrofuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [--tmp DIR] [--keep]
 Random programs about `macro_rules!`: hygiene (few names, used for everything), fragments of all kinds and what they are passed on as,
 precedence, repetitions, macros in macros and in fns, items made by macros, values that print when dropped. rustc's output is compared
-with that of COMPILER; programs that rustc rejects are only counted."""
+with that of COMPILER; programs that rustc rejects are only counted.
+Two of three programs have macros in other files, which a module or an `include!` brings in, and in another crate, some full of signs
+(signs.py): what a macro takes must not depend on where it stands."""
 import argparse, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-import borrowcheck
+import borrowcheck, signs
 import rustversion  # rustc of the version that we follow
 
 HEAD = '''extern "C" { fn putchar(c: i32) -> i32; }
@@ -264,6 +266,22 @@ class Gen:
         out.append('fn main() { ' + ' '.join(f't({f}({s.r.randrange(9)}, {s.r.randrange(9)}{", " + s.pick(["true", "77"]) if g else ""})); ch(10);' for f, g in fs) + ' ' + ' '.join(l) + ' }')
         return '\n'.join(out) + '\n'
 
+def spread(program, seed):
+    """The files of `program`, `{name: text}`, '' for the main one and 'lib' for a crate that it uses, with more macros in it."""
+    r = random.Random(~seed); files = {'': program}
+    if seed % 3 == 0: return files
+    def elsewhere(text):
+        """`text`, a line or some with a macro, is in another file; what brings it in."""
+        n = f'in{len(files)}'; files[n] = text; return f'include!("INTO_{n}.rs");' if r.random() < .4 else f'#[path = "INTO_{n}.rs"] #[macro_use] mod {n};'
+    lines = [elsewhere(l) if 'macro_rules! ' in l[:30] and r.random() < .5 else l for l in program.split('\n')]
+    near, far = signs.some_macros(seed, 's', 3), signs.some_macros(-seed, 'far', 3, count='$crate::count', export=True)
+    more = [m.text for m in near]; more[:0] = [signs.COUNT]
+    more = [elsewhere(t) if r.random() < .6 else t for t in more]
+    # Those of the crate have a file of its own, too.
+    files['lib'] = f'#[path = "INTO_inner.rs"] #[macro_use] mod inner;\n' + ''.join(m.text for m in far[1:]); files['inner'] = '#[macro_export] ' + signs.COUNT + far[0].text
+    said = [f'say({r.choice(near).call(r)});' for _ in range(5)] + [f'say({r.choice(far).call(r, "outside::")});' for _ in range(5)]; r.shuffle(said)
+    at = next(i for i, l in enumerate(lines) if l.startswith('fn main() {')); lines[at] = 'fn main() { ' + ' '.join(said) + ' ch(10);' + lines[at][len('fn main() {'):]
+    files[''] = '\n'.join(more + lines); return files
 def limited(cmd, timeout=None):
     """Output and CPU time are limited: some programs never end."""
     with tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as e:
@@ -283,24 +301,31 @@ def setup(a):
     # The images of the library, which are larger than what `run` lets a program write.
     subprocess.run([a.cc, '--make-std', *a.t[1:]], capture_output=True)
 def one(a, seed):
-    f = f'{a.tmp}/m{seed}'
-    open(f + '.rs', 'w').write(Gen(seed).program())
+    f = f'{a.tmp}/m{seed}'; files = spread(Gen(seed).program(), seed); libs = [f'{a.tmp}/lib{seed}{x}.rlib' for x in 'ab']
+    for n, text in files.items(): open(f'{f}{n}.rs', 'w').write(text.replace('INTO_', f'm{seed}'))
     def clean():
         if not a.keep:
-            for e in ('.rs', '.a', '.b'):
-                try: os.remove(f + e)
+            for e in [f + '.a', f + '.b', *libs] + [f'{f}{n}.rs' for n in files]:
+                try: os.remove(e)
                 except OSError: pass
     # What overflows for certain is refused otherwise; such programs are of use here.
-    allow = ['-A', 'arithmetic_overflow', '-A', 'unconditional_panic']
-    r = run(['rustc', '--edition', '2021', '-A', 'warnings', *allow, '-C', 'debug-assertions=on'] + a.t + [f + '.rs', '-o', f + '.a'], 60)
+    allow = ['-A', 'arithmetic_overflow', '-A', 'unconditional_panic', '-A', 'macro_expanded_macro_exports_accessed_by_absolute_paths']
+    theirs, ours = ['rustc', '--edition', '2021', '-A', 'warnings', *allow, '-C', 'debug-assertions=on'] + a.t, [a.cc, '--edition', '2021', *allow] + a.t
+    if 'lib' in files:
+        lib = ['--crate-type', 'lib', '--crate-name', 'outside', f + 'lib.rs', '-o']; r = run([*theirs, *lib, libs[0]], 60)
+        if r[0] == 0:
+            c = run([*ours, *lib, libs[1]])
+            if c[0] != 0: return ('FAIL', f'{f}lib.rs: {c[0]} {c[2].decode(errors="replace")[:200].strip()}')
+            theirs += ['--extern', f'outside={libs[0]}']; ours += ['--extern', f'outside={libs[1]}']
+    r = run([*theirs, f + '.rs', '-o', f + '.a'], 60)
     if r[0] != 0:
         # Both should say no.
-        c = run([a.cc, *allow] + a.t + [f + '.rs', '-o', f + '.b'])
+        c = run([*ours, f + '.rs', '-o', f + '.b'])
         bad = c[0] not in (0, 1) or b'error: internal' in c[2] or b'panicked' in c[2]
         if c[0] == 0 and not borrowcheck.alone_tells(r[2].decode()): return ('FAIL', f'{f}.rs: accepted, but rustc says {r[2].decode()[:200]}')
         if not bad: e = [l for l in r[2].decode().splitlines() if l.startswith('error')]; clean(); return ('rejected', e[0] if e else '?')
         return ('FAIL', f'{f}.rs: crash, exit {c[0]}: {c[2][:200]}')
-    want = run(a.ref + [f + '.a']); c = run([a.cc, *allow] + a.t + [f + '.rs', '-o', f + '.b', '-j', str(1 + seed % 8)])
+    want = run(a.ref + [f + '.a']); c = run([*ours, f + '.rs', '-o', f + '.b', '-j', str(1 + seed % 8)])
     if c[0] != 0: return ('FAIL', f'{f}.rs: {c[0]} {c[2].decode(errors="replace")[:200].strip()}')
     got = run(a.run + [f + '.b'])
     if not same(a, want, got): return ('FAIL', f'{f}.rs: output differs ({want[0]}, {got[0]})')

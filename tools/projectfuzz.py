@@ -23,6 +23,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import signs
 import rustversion  # rustc of the version that we follow
 
 THREADS = "-j8"
@@ -79,7 +80,20 @@ class Library:
 def calls_of(chance, needs, count, argument):
     """Expressions of type u64 that use what is in `needs`."""
     all_calls = [(alias, part) for alias, library in needs for part in library.parts]
-    return [PARTS[part][1](chance, alias, argument) for alias, part in (chance.choice(all_calls) for _ in range(count))] if all_calls else []
+    names = dict(needs)
+    return [call_of(chance, names[alias], part, alias, argument) for alias, part in (chance.choice(all_calls) for _ in range(count))] if all_calls else []
+
+
+def call_of(chance, library, part, alias, argument):
+    """An expression of type u64 that uses `part` of `library`, which has the name `alias`."""
+    if part == "signs":
+        call = chance.choice(signs_of(library)).call(chance, f"{alias}::")
+        return f"{call}.bytes().fold({argument}, |h: u64, b| h.rotate_left(5) ^ b as u64)"
+    return PARTS[part][1](chance, alias, argument)
+
+
+def signs_of(l):
+    return signs.some_macros(l.constant, "signs", 3, count="$crate::count", export=True)
 
 
 def summed(calls):
@@ -208,6 +222,11 @@ def derived(l, inner):
 }}"""
 
 
+def many_signs(l, inner):
+    return f"""#[path = "{l.id}_signs.rs"] #[macro_use] mod signs;
+pub fn of_signs(x: u64) -> u64 {{ let y = count!(<- ... - <= x).len() as u64 ^ x; y{summed(inner('y'))} }}"""
+
+
 SMALL = ("u8", "u16", "u32")
 PARTS = {
     "plain": (plain, lambda c, p, a: c.choice([f"{p}::plain({a})", f"[1, {a}].map({p}::plain)[1]", f"{p}::K"])),
@@ -217,6 +236,7 @@ PARTS = {
     "closures": (closures, lambda c, p, a: c.choice([f"{p}::closure(3)({a})", f"{p}::boxed({a})(5)", f"{p}::over(({a}) % 5, |x| x.wrapping_mul(7))", f"{{ let f = {p}::closure({a}); let g = f.clone(); g(f(1)) }}"])),
     "traits": (traits, lambda c, p, a: c.choice([f"{p}::Shape::twice(&vec![Some(({a}) as u8), None])", f"{p}::total(&[&({a}), &\"x\", &Some(1u8)])", f"{{ struct Own(u64); impl {p}::Shape for Own {{ fn area(&self) -> u64 {{ self.0 }} }} {p}::Shape::twice(&vec![Own({a})]) }}"])),
     "macros": (macros, lambda c, p, a: c.choice([f"{p}::mix!({a})", f"{{ {p}::make!(Here); Here::of({a}) }}"])),
+    "signs": (many_signs, None),  # see `call_of`
     "statics": (statics, lambda c, p, a: c.choice([f"{p}::counted({a})", f"{p}::in_thread({a})", f"{p}::TABLE[(({a}) % 5) as usize]"])),
     "files": (files, lambda c, p, a: f"{p}::read::<{c.choice(SMALL)}>({a})"),
     "script": (script, lambda c, p, a: f"{p}::built({a})"),
@@ -277,6 +297,8 @@ class Project:
         inner = lambda argument: calls_of(chance, needs, chance.choice([0, 1, 1, 2]), argument)
         self.files[f"src/{l.id}.rs"] = "#![allow(unused, static_mut_refs)]\n" + exports + "\n".join(PARTS[p][0](l, inner) for p in l.parts) + "\n"
         extra = []
+        if "signs" in l.parts:
+            self.files[f"src/{l.id}_signs.rs"] = "#[macro_export] " + signs.COUNT + "".join(m.text for m in signs_of(l))
         if "files" in l.parts:
             self.files[f"src/{l.id}_made.rs"] = f"pub fn made(x: u64) -> u64 {{ x % {l.constant} + {chance.randrange(99)} }}\n"
             self.files[f"src/{l.id}_text.txt"] = "text " * chance.randrange(9)
@@ -349,7 +371,7 @@ class Project:
 
     def test_program(self, l):
         name = f"t_{l.id}"
-        call = PARTS[l.parts[0]][1](self.chance, "crate", "x")
+        call = call_of(self.chance, l, l.parts[0], "crate", "x")
         self.files[f"src/{l.id}.rs"] += f"""#[cfg(test)] mod tests {{
     #[unsafe(no_mangle)] extern "C" fn who_am_i() -> u64 {{ {l.number} }}
     #[test] fn says() {{ let x = base::who(); println!("{{}}", {call}); }}

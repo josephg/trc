@@ -30,6 +30,7 @@ import tempfile
 import threading
 
 import filefuzz
+import made
 from filefuzz import MACROS, Toks, edit, items, vis
 import rustversion  # rustc of the version that we follow
 
@@ -568,13 +569,15 @@ def main():
     parser.add_argument("--tmp")
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("-v", action="store_true")
+    parser.add_argument("--of", type=lambda x: x.split(","), help="programs that these fuzzers make instead: " + ",".join(made.MAKERS))
     parser.add_argument("files", nargs="*")
     args = parser.parse_args()
     os.environ["RUSTC_BOOTSTRAP"] = "1"
     args.cc = os.path.abspath(args.cc)
     own_directory = not args.tmp
     args.tmp = os.path.abspath(args.tmp or tempfile.mkdtemp(prefix="cratefuzz-"))
-    args.files = [f for f in (args.files or programs()) if fit(f)]
+    os.makedirs(args.tmp, exist_ok=True)
+    args.files = [f for f in (args.files or (made.files(args.of, args.s, args.tmp) if args.of else programs())) if fit(f)]
     print(len(args.files), "programs", flush=True)
     fuzzer, results = Fuzzer(args), []
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
