@@ -406,7 +406,7 @@ impl Run<'_> {
             Op::Closure => {
                 let captures = code.fns[a as usize].captures.clone();
                 let mut values = Vec::new();
-                for Capture { place, by } in captures {
+                for Capture { place, by, .. } in captures {
                     let place = self.place(code, id, place)?;
                     values.push(match by {
                         By::Move if matches!(self.get(&place)?, Some(Value::Number(_) | Value::Ref(_))) => {

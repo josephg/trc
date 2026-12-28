@@ -11,7 +11,12 @@
 //!     derust-body-lab DIR CRATE written LEAST      the types of `let` and `as` with their lifetimes, against rustc
 //!     derust-body-lab DIR CRATE verdicts FILE      functions that rustc takes or refuses: see `verdicts.rs`
 //!     derust-body-lab DIR CRATE ends SECONDS FILE  whether the reader comes to an end: see `ends.rs`
-//!     derust-body-lab DIR CRATE count ROUNDS [--no-notes]  all bodies so many times, for `perf stat`
+//!     derust-body-lab DIR CRATE count ROUNDS [--no-notes] [--tell | --tell-all] [--borrows]  all bodies so many times,
+//!     for
+//!                                              `perf stat`; also with what a borrow checker is told, and with it
+//!     derust-body-lab DIR CRATE borrows [--only TEXT]  what `derust-borrows` finds, and how long it takes: rustc took
+//!     all
+//!                                              these bodies, so it must be nothing
 //!     derust-body-lab DIR CRATE read LEAST FILE..       reads forms of Rust, for their syntax alone: see `forms.rs`
 mod compare;
 mod ends;
@@ -26,7 +31,9 @@ mod world;
 
 use compare::differ;
 use derust_body::code::{Callee, Code, Const, Verdict};
+use derust_body::door::Door;
 use derust_body::facts::Facts;
+use derust_body::told::Tells;
 use derust_body::types::{Tys, TysAt};
 use derust_body::Worker;
 use derust_traits::ids::ImplId;
@@ -50,6 +57,66 @@ fn main() {
         .expect("a thread")
         .join()
         .expect("no panic");
+}
+/// rustc took all these bodies.
+fn borrows(world: &World, only: &str) {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut worker = Worker::new(world);
+    worker.tell(Tells::Scopes);
+    let (mut checked, mut faults) = (0, 0);
+    let mut took = std::time::Duration::ZERO;
+    for body in world.bodies().filter(|body| world.name_of(*body).contains(only)) {
+        // With what this lab leaves out the reader may panic.
+        let is_code = catch_unwind(AssertUnwindSafe(|| matches!(worker.check(body, None).verdict, Verdict::Code(_))));
+        if is_code.is_err() {
+            worker = Worker::new(world);
+            worker.tell(Tells::Scopes)
+        }
+        if !is_code.unwrap_or(false) {
+            continue;
+        }
+        let found = catch_unwind(AssertUnwindSafe(|| {
+            let Verdict::Code(code) = worker.check(body, None).verdict else {
+                return None;
+            };
+            let start = std::time::Instant::now();
+            let found = derust_borrows::check(world, body, code);
+            took += start.elapsed();
+            if !only.is_empty() {
+                let mut toks = vec![];
+                world.tokens(&world.body(body).toks, &mut toks);
+                for (n, toks) in toks.chunks(10).enumerate() {
+                    let words: Vec<_> = toks
+                        .iter()
+                        .map(|tok| match world.symbols.text(tok.sym) {
+                            "" => format!("{:?}", tok.kind),
+                            text => text.to_string(),
+                        })
+                        .collect();
+                    println!("{} {}", n * 10, words.join(" "))
+                }
+                println!("{}", derust_borrows::show(world.global(), code))
+            }
+            Some(found)
+        }));
+        match found {
+            Ok(found) => {
+                checked += u32::from(found.is_some());
+                for fault in found.into_iter().flatten() {
+                    faults += 1;
+                    println!("FAULT {}: E{:04} {fault:?}", world.name_of(body), fault.what.code())
+                }
+            }
+            Err(_) => {
+                faults += 1;
+                println!("FAULT {}: panic", world.name_of(body));
+                worker = Worker::new(world);
+                worker.tell(Tells::Scopes)
+            }
+        }
+    }
+    println!("{checked} bodies checked, {faults} faults, {took:.1?}");
+    std::process::exit(i32::from(faults > 0 || checked == 0))
 }
 fn run(args: &[String]) {
     let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
@@ -175,6 +242,7 @@ fn run(args: &[String]) {
             }
         }
         "notes" => std::process::exit(i32::from(!notes_change_nothing(&world))),
+        "borrows" => borrows(&world, after("--only").map_or("", |text| text)),
         "code" => {
             std::panic::set_hook(Box::new(|_| {}));
             let mut worker = Worker::new(&world);
@@ -185,13 +253,24 @@ fn run(args: &[String]) {
                         flags += code.fns.iter().map(|f| f.flags()).sum::<usize>();
                         nodes += code.fns.iter().map(|f| f.drops.len()).sum::<usize>();
                         // As the lab wrote it.
-                        let text = format!("Some({:?}) []", with_terms(&world, code.clone()));
+                        let mut code = code.clone();
+                        code.locals.iter_mut().for_each(|local| local.at = 0);
+                        code.fns.iter_mut().for_each(|f| f.begins = 0);
+                        let text = format!("Some({:?}) []", with_terms(&world, code));
                         written(
                             &world,
                             &text
                                 .replace(", tys: []", "")
                                 .replace(", told: []", "")
-                                .replace(", closure: None", ""),
+                                .replace(", closure: None", "")
+                                // For a borrow checker alone.
+                                .replace(", mutable: false", "")
+                                .replace(", mutable: true", "")
+                                .replace(", at: 0 }", " }")
+                                .replace(", begins: 0", "")
+                                .replace(", copies: false", "")
+                                .replace(", copies: true", "")
+                                .replace(", ways: [], spots: [], steps: []", ""),
                         )
                     }
                     Verdict::Wrong(_) | Verdict::Missing(..) if said[body.index()].odd.is_empty() => "refused".into(),
@@ -243,18 +322,33 @@ fn run(args: &[String]) {
         "count" => {
             // All bodies so many times, for `perf stat`; none with 0, which costs what loading costs.
             let rounds: usize = args[3].parse().expect("a number of rounds");
+            let has = |switch: &str| args.iter().any(|arg| arg == switch);
+            let borrows = has("--borrows");
+            let tells = match () {
+                _ if has("--tell-all") => Tells::All,
+                _ if borrows || has("--tell") => Tells::Scopes,
+                _ => Tells::Nothing,
+            };
             std::panic::set_hook(Box::new(|_| {}));
             let new_worker = || {
                 let mut worker = Worker::new(&world);
                 if args.iter().any(|arg| arg == "--no-notes") {
                     worker.note_nothing()
                 }
+                worker.tell(tells);
                 worker
             };
             let mut worker = new_worker();
             for _ in 0..rounds {
                 for body in world.bodies() {
-                    if catch_unwind(AssertUnwindSafe(|| drop(worker.check(body, None)))).is_err() {
+                    let read = |worker: &mut Worker<_>| {
+                        if let Verdict::Code(code) = worker.check(body, None).verdict
+                            && borrows
+                        {
+                            std::hint::black_box(derust_borrows::check(&world, body, code));
+                        }
+                    };
+                    if catch_unwind(AssertUnwindSafe(|| read(&mut worker))).is_err() {
                         worker = new_worker()
                     }
                 }
@@ -274,7 +368,7 @@ fn notes_change_nothing(world: &World) -> bool {
         if which > 0 {
             worker.note_nothing()
         }
-        worker.tell(which == 2);
+        worker.tell(if which == 2 { Tells::All } else { Tells::Nothing });
         worker
     };
     let mut workers = [0, 1, 2].map(new_worker);
@@ -293,6 +387,10 @@ fn notes_change_nothing(world: &World) -> bool {
                     .flatten();
                 let told = code.fns.iter().map(|f| f.told.len()).sum();
                 code.fns.iter_mut().for_each(|f| f.told.clear());
+                code.ways.clear();
+                code.spots.clear();
+                code.fns.iter_mut().for_each(|f| f.begins = 0);
+                code.steps.clear();
                 (format!("{code:?}"), notes, told, fault)
             }));
             said.unwrap_or_else(|_| {

@@ -1,10 +1,11 @@
-//! Functions that rustc takes or refuses, in a file that says in which lines. They stand in the scope of `names::all`,
-//! and `make.sh` asks rustc whether the file is right.
+//! Functions that rustc takes or refuses, also for their moves and borrows, in a file that says in which lines. They
+//! stand in the scope of `names::all`, and `make.sh` asks rustc whether the file is right.
 
 use crate::forms::{add_body, functions};
 use crate::world::World;
 use derust_body::code::Verdict;
 use derust_body::door::Door;
+use derust_body::told::Tells;
 use derust_body::Worker;
 
 /// The errors that the reader should have: line and code. `//~ E0282` marks rustc's, and where there are also marks
@@ -36,13 +37,22 @@ pub fn compare(mut world: World, text: &str) -> bool {
         .map(|text| add_body(&mut world, text, scope).expect("it can be cut into tokens"))
         .collect();
     let mut worker = Worker::new(&world);
+    worker.tell(Tells::Scopes);
     let mut wrong = 0;
     for (body, text) in bodies.iter().zip(&texts) {
         let wanted = marked(text);
         let line_of = |at: u32| text[..at as usize].matches('\n').count();
         let checked = worker.check(*body, None);
         let found = match checked.verdict {
-            Verdict::Code(_) => Ok(checked.unstable.iter().map(|(_, at)| (line_of(*at), 658)).collect()),
+            Verdict::Code(code) => {
+                let mut all: Vec<_> = checked.unstable.iter().map(|(_, at)| (line_of(*at), 658)).collect();
+                for fault in derust_borrows::check(&world, *body, code) {
+                    all.push((line_of(fault.at), fault.what.code()))
+                }
+                all.sort();
+                all.dedup();
+                Ok(all)
+            }
             Verdict::Wrong(errors) => {
                 let mut all: Vec<_> = errors.iter().map(|e| (line_of(e.at), e.wrong.code().unwrap_or(0))).collect();
                 all.sort();

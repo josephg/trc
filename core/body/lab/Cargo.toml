@@ -6,6 +6,7 @@ description = "Compares what core/body makes of real bodies with what rustc says
 
 [dependencies]
 derust-body = { path = ".." }
+derust-borrows = { path = "../../borrows" }
 derust-traits = { path = "../../traits" }
 derust-traits-world = { path = "../../traits/world" }
 rustc-hash = "2"

@@ -574,7 +574,14 @@ fn fill(
         };
         consts.insert(
             ConstId(d.0),
-            Const { ty: scheme(&w, ty), generics, is_static: kind != 'c', container, unstable: None },
+            Const {
+                ty: scheme(&w, ty),
+                generics,
+                is_static: kind != 'c', // The data don't say which are `mut`.
+                is_mut: kind != 'c',
+                container,
+                unstable: None,
+            },
         );
     }
     let mut aliases = FxHashMap::<AliasId, Alias>::default();
