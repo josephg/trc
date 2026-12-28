@@ -2,7 +2,9 @@
 """skipcheck.py COMPILER [-v] : what `cfg` cuts out must be skipped exactly. Puts some 500 statements, items, arms, fields, variants .. behind
 `#[cfg(off)]` in several places, each in a program of its own (1,900), and compares with rustc: 2.5 minutes. -v: which of them rustc rejects.
 skipcheck.py COMPILER --upstream [FILTER] : takes the tests of rustc in tests/ui instead, puts all but the attributes of the crate into a module that a `cfg` cuts out, and
-compares the verdicts with rustc: 5 minutes with 16 cores. Most syntax that needs a feature is there. A valid one that is refused ends with exit code 1.
+compares the verdicts with rustc: 5 minutes with 16 cores. Most syntax that needs a feature is there. Wrong ones that we take are listed in
+tests/upstream/cut-accepted.txt; --write writes that list anew.
+Both end with exit code 1 if a valid program is refused, or a wrong one that is not known is accepted, or a known one no longer is.
 skipcheck.py COMPILER --write FILE : one program with all that rustc takes; tests/run_cfg/off_forms.rs is made this way."""
 import glob,re,subprocess,sys,os,tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -40,12 +42,17 @@ for v in variants: P.append(f'enum E {{ {O}{v}, B, C }} fn main() {{ p(E::C as i
 for x in timpl: P.append(f'struct S; impl S {{ {O}{x} fn g() -> i32 {{ 3 }} }} fn main() {{ p(S::g()); }}'); P.append(f'struct S; trait T {{ fn g() -> i32; }} impl T for S {{ fn g() -> i32 {{ 3 }} {O}{x} }} fn main() {{ p(S::g()); }}')
 for x in ttr: P.append(f'struct S; trait T {{ {O}{x} fn g() -> i32 {{ 3 }} {O}{x} }} impl T for S {{}} fn main() {{ p(S::g()); }}')
 for x in ext: P.append(f'extern "C" {{ {O}{x} fn abs(x: i32) -> i32; {O}{x} }} fn main() {{ p(unsafe {{ abs(-3) }}); }}')
-ref={}
+# Statements that rustc rejects also where they are cut out, and we do not, with a part of its message.
+GAPS={'if let A { a, b } = c && d { e }':'let chains are only allowed in Rust 2024','..b':'attributes are not allowed on range expressions','..':'attributes are not allowed on range expressions',
+    'let A | B = c;':'`let` bindings require top-level or-patterns'}
+def gap(program,error):
+    """The statement of GAPS that `program` has, if that is what rustc says of it."""
+    return next((s for s in GAPS if re.search(re.escape(O+s)+r'( |;|$)',program) and GAPS[s] in error),None)
 def one(i):
     f=f'{d}/{i}.rs'; open(f,'w').write(H+P[i]+'\n')
     def run(c,o):
         r=subprocess.run(c,capture_output=True,text=True,timeout=30)
-        if r.returncode: return 'ERR '+r.stderr[:160].replace('\n',' ')
+        if r.returncode: return 'ERR '+r.stderr[:400].replace('\n',' ')
         q=subprocess.run([o],capture_output=True,text=True,timeout=10); return q.stdout+str(q.returncode)
     a=run(['rustc','--edition','2021','-Awarnings','-Cpanic=abort','-Copt-level=0','-Cdebuginfo=0',f,'-o',f+'.a'],f+'.a'); b=run([cc,f,'-o',f+'.b','-j','1'],f+'.b')
     for e in '.a','.b':
@@ -81,27 +88,39 @@ def cut_verdicts(job):
     return name,*said
 if '--upstream' in sys.argv:
     folder=subprocess.run([sys.executable,os.path.dirname(os.path.abspath(__file__))+'/rusttests.py'],capture_output=True,text=True,check=True).stdout.strip()
-    jobs=list(cut_tests(folder,sys.argv[-1] if sys.argv[-1]!='--upstream' else ''))
-    refused=accepted=known=0
+    jobs=list(cut_tests(folder,sys.argv[-1] if sys.argv[-1] not in('--upstream','--write') else ''))
+    listed=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))+'/tests/upstream/cut-accepted.txt'; write='--write' in sys.argv
+    gaps=set() if write or not os.path.exists(listed) else set(open(listed).read().split('\n'))-{''}
+    refused=known=new=0; taken=[]
     with ThreadPoolExecutor(int(os.environ.get('CORES',6))) as ex:
         for name,theirs,ours in ex.map(cut_verdicts,enumerate(jobs)):
             if bool(theirs)==bool(ours) or re.search('unknown feature|-Znext-solver',theirs): continue
             if name in VALID: known+=1; continue
-            refused+=not theirs; accepted+=bool(theirs)
+            if theirs: taken.append(name)
+            if theirs and (write or name in gaps): continue
+            refused+=not theirs; new+=bool(theirs)
             print('wrongly refused: ' if ours else 'wrongly accepted:',name,'|',ours or theirs)
-    print(len(jobs),'tests',refused,'wrongly refused, beside',known,'known ones;',accepted,'wrongly accepted, which are gaps and no failure')
-    sys.exit(refused!=0)
-n=bad=0
+    print(len(jobs),'tests',refused,'wrongly refused, beside',known,'known ones;',len(taken),'wrongly accepted,',new,'of them not known')
+    if write: open(listed,'w').write(''.join(n+'\n' for n in taken))
+    # With a filter not all have been tried.
+    closed=sorted(gaps-set(taken)) if len(jobs)>15000 else []
+    for name in closed: print('no longer accepted, take it off the list:',name)
+    sys.exit(refused+new+len(closed)!=0)
+n=bad=0; seen=set()
 if '--write' not in sys.argv:
   with ThreadPoolExecutor(6) as ex:
     for i,a,b in ex.map(one,range(len(P))):
         if a.startswith('ERR') and '-v' in sys.argv: print('invalid:',P[i],'|',a)
         if a.startswith('ERR'):
-            if not b.startswith('ERR'): n+=1; print('accepted:',P[i],'|',a)
+            if b.startswith('ERR'): continue
+            if g:=gap(P[i],a): seen.add(g)
+            else: n+=1; print('accepted:',P[i],'|',a)
             continue
         if a!=b: bad+=1; print(P[i],'|',a,'|',b)
-  print(len(P),'programs',bad,'bad;',n,'that rustc rejects are accepted')
-  sys.exit(bad+n!=0)
+  for s in GAPS:
+      if s not in seen: print('no longer accepted, take it off GAPS:',s)
+  print(len(P),'programs',bad,'bad;',n,'that rustc rejects are accepted, beside',len(seen),'known statements')
+  sys.exit(bad+n+len(GAPS.keys()-seen)!=0)
 if '--write' in sys.argv:
     ok=lambda body: subprocess.run(['rustc','--edition','2021','-Awarnings','--emit=metadata','-o',d+'/m','-'],input=H+body,capture_output=True,text=True).returncode==0
     def keep(l,f):

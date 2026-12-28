@@ -150,6 +150,26 @@ impl G {
         }
         self.skip_stmt(q, end)
     }
+    /// Do the attributes before the statement at `q` belong to its first operand, as in `#[cfg(..)] a = b;`? Only
+    /// before a statement that is a single operand they are about all of it.
+    #[cold]
+    pub fn belongs_to_operand(&self, q: u32, end: u32) -> bool {
+        if !self.reads_cut(q) {
+            return false;
+        }
+        // What is no Rust is told by `cut_stmt`.
+        let operand = guard(|| {
+            let mut x = cut(self);
+            let (e, whole) = x.statement(q, end);
+            let is_let = x.is(q, s::LET) || x.is(q + 1, s::LET);
+            !whole && !is_let && {
+                let signs = x.signs(q);
+                let operand = x.operand(signs, false);
+                x.behind_operand(operand) != e
+            }
+        });
+        operand.unwrap_or(false)
+    }
     /// Skips the match arm at `q` that a `cfg` cuts out, and looks at its syntax.
     #[cold]
     pub fn cut_arm(&self, q: u32, end: u32) -> u32 {
