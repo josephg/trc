@@ -1,0 +1,485 @@
+//! What `core/lower` asks of the compiler, answered from today's tables.
+use super::form::InToday;
+use super::*;
+
+/// In the order of `Routine`.
+const ROUTINES: [(Routine, u32); Routine::COUNT] = {
+    use crate::routines::*;
+    [
+        (Routine::FloatRemainder, FMOD),
+        (Routine::Multiply, MULU),
+        (Routine::MultiplySigned, MULI),
+        (Routine::Divide, DIVU),
+        (Routine::DivideSigned, DIVI),
+        (Routine::Remainder, REMU),
+        (Routine::RemainderSigned, REMI),
+        (Routine::ShiftLeft, SHL),
+        (Routine::ShiftRight, SHR),
+        (Routine::ShiftRightSigned, SAR),
+        (Routine::ToDouble, U2D),
+        (Routine::SignedToDouble, I2D),
+        (Routine::ToSingle, U2S),
+        (Routine::SignedToSingle, I2S),
+        (Routine::DoubleTo, D2U),
+        (Routine::DoubleToSigned, D2I),
+    ]
+};
+const _: () = {
+    let mut n = 0;
+    while n < ROUTINES.len() {
+        assert!(ROUTINES[n].0 as usize == n);
+        n += 1;
+    }
+};
+/// Kinds of scalars that take more than one load.
+const ODD: u8 = crate::layouts::BOTHW | crate::layouts::MIXW;
+
+impl Asked<'_, '_> {
+    pub(super) fn callee_of(&mut self, f: FnId) -> Asks<Callee> {
+        let g = self.fx.g;
+        let fun = &g.fns[f];
+        if fun.cabi || fun.vari {
+            self.detail = g.name(fun.name).into();
+            return Err(Refused::ForeignFn);
+        }
+        if fun.intr != 0 && !fun.has_body() {
+            if let Some(same) = fun.code.same().filter(|_| fun.intr == crate::builtin::intr::TWIN) {
+                return Ok(Callee { takes_result: true, ..self.callee_of(same)? });
+            }
+            // Its name leads to the body that core gives it here.
+            let def = g.names.get(fun.module, fun.name).val;
+            let body = (dk(def) == d::FN).then(|| FnId::of(def)).filter(|b| *b != f);
+            let body = body.filter(|b| g.fns[*b].has_body() && g.fns[*b].np == fun.np);
+            let intrinsic = self.intrinsic_of(fun.intr);
+            let Some(body) = body else {
+                self.detail = g.name(fun.name).into();
+                intrinsic.ok_or(Refused::Intrinsic)?;
+                let (number, generic) = (f.bits(), fun.np != 0);
+                let is_clone = false;
+                return Ok(Callee {
+                    number,
+                    generic,
+                    is_clone,
+                    told: None,
+                    intrinsic,
+                    has_body: false,
+                    takes_result: false,
+                });
+            };
+            return self.callee_of(body);
+        }
+        let told = if !g.loud || !fun.track && fun.home.as_trait().is_none() {
+            None
+        } else {
+            Some(if fun.track {
+                li::told::CALL
+            } else {
+                li::told::MAYBE_CALL
+            })
+        };
+        Ok(Callee {
+            number: f.bits(),
+            generic: fun.np != 0,
+            is_clone: f == g.traits[CLONE].f0,
+            told,
+            intrinsic: self.intrinsic_of(fun.intr),
+            has_body: true,
+            takes_result: false,
+        })
+    }
+    /// Those of which `core/lower` knows the instructions.
+    fn intrinsic_of(&self, number: u8) -> Option<Intrinsic> {
+        use crate::builtin::intr;
+        Some(match number {
+            intr::SIZE | intr::ALIGN | intr::NEEDS_DROP => Intrinsic::Asks(number as u32),
+            intr::TRANSMUTE => Intrinsic::Transmute,
+            intr::DISCR => Intrinsic::Discriminant,
+            intr::READ => Intrinsic::Read,
+            intr::OFFSET => Intrinsic::Offset,
+            intr::WADD..=intr::UMUL => {
+                Intrinsic::Wraps([li::Op::WADD, li::Op::WSUB, li::Op::WMUL][(number - intr::WADD) as usize % 3])
+            }
+            intr::HALT => Intrinsic::Stop,
+            intr::NOWHERE => Intrinsic::Nowhere,
+            _ => return None,
+        })
+    }
+    /// The value of a constant that lies in an object: that of a wide number may help the operators.
+    fn object_or_wide(&self, object: u32, offset: u32, ty: li::Ty) -> Constants {
+        let is_wide = matches!(back(ty), t::I128 | t::U128);
+        let of = self.fx.g.ob(object as usize);
+        match (of.number(offset, 8), of.number(offset + 8, 8)) {
+            (Some(low), Some(high)) if is_wide && of.cst => Constants::Wide(low as u128 | (high as u128) << 64),
+            _ => Constants::Object(object, offset),
+        }
+    }
+}
+impl Target for Asked<'_, '_> {
+    type Shape = InToday;
+    fn known(&self) -> Known {
+        let ints = [0, 1, 2, 3].map(|n| out(t::U8.nth(n)));
+        let signed = [0, 1, 2, 3].map(|n| out(t::I8.nth(n)));
+        Known {
+            unit: out(t::UNIT),
+            never: out(t::NEVER),
+            bool_: out(t::BOOL),
+            usize_: out(t::USIZE),
+            isize_: out(t::ISIZE),
+            floats: [out(t::F32), out(t::F64)],
+            ints: [ints[0], ints[1], ints[2], ints[3], signed[0], signed[1], signed[2], signed[3]],
+            call_value: FCALL.bits(),
+            call_pointer: FPTR.bits(),
+            clone: FCLONE.bits(),
+            const_param: crate::ceval::CPAR.bits(),
+            const_param_words: [crate::ceval::CPAR_LO.bits(), crate::ceval::CPAR_HI.bits()],
+            wide: out(t::U128),
+            routines: std::array::from_fn(|n| FRT.nth(ROUTINES[n].1).bits()),
+            asks_overflow: crate::builtin::intr::OFLOW as u32,
+            asks_size: crate::builtin::intr::SIZE as u32,
+            call_by: [CallBy::FnOnce, CallBy::FnMut, CallBy::Fn].map(|by| out(by.tag())),
+        }
+    }
+    fn ty(&mut self, term: Term, _: &[ParamKind]) -> Asks<Option<li::Ty>> {
+        if !term.is_local() && derust_traits::items::Items::terms(self.fx.g).kind(term).is_lifetime() {
+            return Ok(None);
+        }
+        self.type_of(term).map(|ty| Some(out(ty)))
+    }
+    fn row(&mut self, ty: li::Ty) -> Asks<Row> {
+        let (g, ty) = (self.fx.g, back(ty));
+        let fx = &*self.fx;
+        // A constant argument stands among types, but nothing is of it.
+        if mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Val(..))) {
+            return Ok(Row {
+                ty: out(ty),
+                form: Form::Other,
+                class: Class::Unit,
+                scalar: 0,
+                passing: Passing::Nothing,
+                laid: false,
+                packed: false,
+                drops: false,
+                count: 0,
+            });
+        }
+        let class = match fx.cls(ty) {
+            Cls::Unit => Class::Unit,
+            Cls::Scalar => Class::One,
+            Cls::Fat => Class::Two,
+            Cls::Agg => Class::Memory,
+        };
+        let (mut laid, mut count) = (fx.conc(ty), 0);
+        let mut packed = false;
+        let form = if mods(ty) != 0 {
+            Form::Pointer
+        } else {
+            match g.itself(ty) {
+                Some(Tk::Array(_, n)) => {
+                    count = n.bits();
+                    if n.number().is_some() {
+                        Form::Array
+                    } else {
+                        Form::OpenArray
+                    }
+                }
+                Some(Tk::Slice(_)) => Form::Slice,
+                Some(Tk::Tuple(..)) => Form::Fields,
+                Some(Tk::FnDef(..)) => Form::FnName,
+                Some(Tk::FnPtr(..)) => Form::FnPointer,
+                Some(Tk::Closure(..)) => {
+                    laid = false;
+                    Form::Closure
+                }
+                _ if fx.is_param(ty) => Form::Param,
+                _ if matches!(ty, t::I128 | t::U128) => Form::Wide { signed: ty == t::I128 },
+                _ if matches!(ty, t::F16 | t::F128) => Form::SoftFloat,
+                _ if g.no_size(ty) => Form::Unsized,
+                _ => match g.adt(ty) {
+                    Some(a) => {
+                        packed = a.repr & crate::attr::PACKED != 0;
+                        if matches!(g.itself(ty), Some(Tk::App(d, _)) if g.is_lang(d, La::BOX)) {
+                            if !laid {
+                                // The pointer comes first, whatever the allocator is.
+                                Form::Box { offset: 0, wide: g.no_size(g.boxed(ty)) }
+                            } else {
+                                g.layout(ty);
+                                let offset = g.field_off(ty, a.fields.bits()) as u32;
+                                Form::Box { offset, wide: g.no_size(g.boxed(ty)) }
+                            }
+                        } else if a.is_enum() {
+                            count = a.nvariants;
+                            Form::Enum
+                        } else {
+                            Form::Fields
+                        }
+                    }
+                    None => Form::Other,
+                },
+            }
+        };
+        let passing = match class {
+            Class::Memory => match fx.moves(ty) {
+                Ty::NONE => Passing::ByInstance,
+                as_ if as_ == ty => Passing::ByAddress,
+                as_ if g.is_fat(as_) => Passing::TwoRegisters,
+                as_ if g.is_unit(as_) => Passing::Nothing,
+                _ => Passing::OneRegister,
+            },
+            _ => Passing::ByAddress,
+        };
+        let scalar = if class == Class::One { fx.kind(ty) } else { 0 };
+        let row = Row { ty: out(ty), form, class, scalar, passing, laid, packed, drops: fx.nd(ty), count };
+        Ok(row)
+    }
+    fn inner(&mut self, ty: li::Ty) -> Asks<li::Ty> {
+        let (g, ty) = (self.fx.g, back(ty));
+        if mods(ty) != 0 {
+            return Ok(out(g.deref(ty).1));
+        }
+        Ok(out(match g.itself(ty) {
+            Some(Tk::Array(of, _) | Tk::Slice(of)) => of,
+            _ => g.boxed(ty),
+        }))
+    }
+    fn is_mut(&mut self, pointer: li::Ty) -> bool {
+        self.fx.g.deref(back(pointer)).0 == MUTREF
+    }
+    fn fields(&mut self, ty: li::Ty, variant: u32, to: &mut Vec<Field>) -> Asks<()> {
+        let (g, ty) = (self.fx.g, back(ty));
+        if let Some(captures) = self.captures.get(&ty) {
+            let list = captures.iter().enumerate();
+            to.extend(list.map(|(n, ty)| Field { ty: out(*ty), number: n as u32, offset: 0 }));
+            return Ok(());
+        }
+        let laid = self.fx.conc(ty);
+        if laid {
+            g.layout(ty);
+        }
+        let offset = |n: u32| if laid { g.field_off(ty, n) as u32 } else { 0 };
+        if let Some(Tk::Tuple(..)) = g.itself(ty) {
+            let list = g.tuple_of(ty).iter().enumerate();
+            to.extend(list.map(|(n, ty)| Field { ty: out(*ty), number: n as u32, offset: offset(n as u32) }));
+            return Ok(());
+        }
+        let a = g.adt(ty).ok_or(Refused::NoSuchPart)?;
+        let (first, count) = if a.is_enum() {
+            let v = &g.variants[a.variants.nth(variant)];
+            (v.fields, v.nfields)
+        } else {
+            (a.fields, a.nfields)
+        };
+        let args: Vec<Ty> = match g.itself(ty) {
+            Some(Tk::App(_, args)) => g.list(args).to_vec(),
+            _ => vec![],
+        };
+        for n in 0..count {
+            let id = first.nth(n);
+            let of = g.fields[id].ty;
+            let of = if args.is_empty() {
+                of
+            } else {
+                self.fx.with_items(g.subst(of, &args))
+            };
+            to.push(Field { ty: out(of), number: id.bits(), offset: offset(id.bits()) });
+        }
+        Ok(())
+    }
+    fn variants(&mut self, ty: li::Ty) -> Asks<Vec<Variant>> {
+        let (g, ty) = (self.fx.g, back(ty));
+        let a = *g.adt(ty).ok_or(Refused::NoSuchPart)?;
+        let (class, laid) = (self.fx.cls(ty), self.fx.conc(ty));
+        let is_odd = laid && class == Cls::Agg && {
+            let how = g.enc(ty);
+            how.wide || how.kind & ODD != 0
+        };
+        let one = |n: u32| {
+            let v = a.variants.nth(n);
+            let open = Variant { number: v.bits(), tells: Tells::Never, at: 0, kind: 0, writes: None };
+            if is_odd {
+                return Ok(Variant { tells: Tells::Asked, ..open });
+            }
+            if class == Cls::Scalar || class == Cls::Unit {
+                let value = g.disc(v);
+                let tells = if class == Cls::Unit {
+                    Tells::Always
+                } else {
+                    Tells::In { value, count: 1 }
+                };
+                return Ok(Variant { tells, kind: self.fx.kind(ty), writes: Some(value), ..open });
+            }
+            if !laid {
+                return Ok(open);
+            }
+            let (tells, at, kind) = match g.is_variant(ty, v) {
+                Is::Always => (Tells::Always, 0, 0),
+                Is::Never => (Tells::Never, 0, 0),
+                Is::In(at, kind, value, count) => (Tells::In { value, count }, at, kind),
+                Is::Out(at, kind, value, count) => (Tells::NotIn { value, count }, at, kind),
+            };
+            let writes = match g.says(ty, v) {
+                Some((to, how, value, _)) => Some((to, how, value)),
+                None => None,
+            };
+            let (at, kind) = writes.map_or((at, kind), |(to, how, _)| (to, how));
+            Ok(Variant { number: v.bits(), tells, at, kind, writes: writes.map(|w| w.2) })
+        };
+        let mut list = (0..a.nvariants).map(one).collect::<Asks<Vec<_>>>()?;
+        // Of one that is not said how it is told, too: all look at the same scalar.
+        if let Some(known) = list.iter().find(|v| v.kind != 0).copied() {
+            list.iter_mut()
+                .filter(|v| v.kind == 0)
+                .for_each(|v| (v.at, v.kind) = (known.at, known.kind));
+        }
+        Ok(list)
+    }
+    fn callee(&mut self, id: ids::FnId) -> Asks<Callee> {
+        self.callee_of(self.fx.g.fn_of_number(id))
+    }
+    fn call_by(&mut self, method: ids::FnId) -> By {
+        match Door::text(self.fx.g, Door::func(self.fx.g, method).name) {
+            "call" => By::Shared,
+            "call_mut" => By::Mut,
+            _ => By::Once,
+        }
+    }
+    fn fn_named(&mut self, ty: li::Ty) -> Asks<(Callee, Vec<li::Ty>)> {
+        let g = self.fx.g;
+        let Some(Tk::FnDef(f, a)) = g.itself(back(ty)) else {
+            return Err(Refused::NoSuchKind);
+        };
+        Ok((self.callee_of(f)?, g.tuple_of(a).iter().map(|ty| out(*ty)).collect()))
+    }
+    fn constant(&mut self, id: ids::ConstId, args: &[li::Ty], ty: li::Ty) -> Asks<Constants> {
+        let g = self.fx.g;
+        let c = ConstId::at(id.0);
+        let is_static = g.consts[c].kind.is_static();
+        if !args.is_empty() {
+            let args = g.intern_tuple(&args.iter().map(|ty| back(*ty)).collect::<Vec<_>>());
+            crate::ceval::need(g, c);
+            if !self.fx.conc(args) {
+                return Ok(Constants::Late(c.bits(), args.bits()));
+            }
+            let x = &g.kinsts[crate::ceval::inst(g, c, args)];
+            return Ok(match x.number() {
+                Some(n) => Constants::Number(n),
+                None => self.object_or_wide(x.obj.get(), 0, ty),
+            });
+        }
+        let k = &g.consts[c];
+        if !k.kind.is_static() && !self.fx.incl {
+            crate::ceval::need(g, c);
+            return Ok(match k.number() {
+                Some(n) => Constants::Number(n),
+                None => self.object_or_wide(k.obj.peek(), 0, ty),
+            });
+        }
+        if k.import.is_some() {
+            crate::ceval::need(g, c);
+            if g.meant_static(c).is_none() && !k.tls && k.val.peek() == 0 {
+                return Ok(Constants::Slot(k.obj.peek()));
+            }
+        } else if k.tls && g.target.arch != crate::target::Arch::Wasm32 {
+            crate::ceval::need(g, c);
+            if g.layout(k.ty.peek()).size != 0 {
+                return Ok(Constants::OfThread(k.obj.peek()));
+            }
+        }
+        let before = self.fx.b.insts.len();
+        // Whether it stands within `unsafe` is the checker's business.
+        let was = std::mem::replace(&mut self.fx.uns, true);
+        let e = self.fx.const_place(c);
+        self.fx.uns = was;
+        if self.fx.b.insts.len() != before {
+            return Err(Refused::ConstantElsewhere);
+        }
+        Ok(match e.v() {
+            V::S(r) if !is_static => match self.fx.b.cval(r) {
+                Some(n) => Constants::Number(n),
+                None if rk(r) == OBJ => Constants::Static(ri(r) as u32),
+                None => return Err(Refused::ConstantElsewhere),
+            },
+            V::L(p, 0) | V::M(p, 0) if rk(p) == OBJ && is_static => Constants::Static(ri(p) as u32),
+            V::L(p, off) | V::M(p, off) if rk(p) == OBJ && !is_static => self.object_or_wide(ri(p) as u32, off, ty),
+            V::Unit if !is_static => Constants::Number(0),
+            _ => return Err(Refused::ConstantElsewhere),
+        })
+    }
+    fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body<InToday>) -> Asks<Constants> {
+        let np = self.fx.cur.map_or(0, |f| self.fx.g.fns[f].np as u32);
+        let (c, args) = self.fx.const_of_lowered(np, back(ty), |b| form::taken(b, body));
+        Ok(if np == 0 {
+            Constants::Object(self.fx.g.consts[c].obj.peek(), 0)
+        } else {
+            Constants::Late(c.bits(), args.bits())
+        })
+    }
+    fn float(&mut self, text: Symbol, ty: li::Ty) -> Asks<i64> {
+        float_bits(back(ty), Door::text(self.fx.g, text)).ok_or(Refused::Literal)
+    }
+    fn text(&mut self, text: Symbol) -> Asks<(u32, Option<u32>)> {
+        let token = G::text_token(text).ok_or(Refused::Literal)?;
+        // Equal texts share an object, as with today's reader.
+        let (object, n) = self.fx.g.str_obj(token.payload());
+        Ok((object, (token.kind() == k::STR).then_some(n)))
+    }
+    fn object(&mut self, ty: li::Ty, bytes: Vec<u8>, addresses: Vec<(u32, u32)>) -> u32 {
+        let g = self.fx.g;
+        let relocs = addresses.into_iter().map(|(at, object)| (at, object, 0)).collect();
+        g.new_obj(Obj { cst: false, relocs, ..Obj::constant(bytes, 1 << g.layout(back(ty)).lg) })
+    }
+    fn size(&mut self, ty: li::Ty) -> u32 {
+        self.fx.g.layout(back(ty)).size
+    }
+    fn array(&mut self, of: li::Ty, count: u32) -> li::Ty {
+        out(self.fx.g.intern(Tk::Array(back(of), Len::of(count))))
+    }
+    fn tuple(&mut self, of: &[li::Ty]) -> li::Ty {
+        let list: Vec<Ty> = of.iter().map(|ty| back(*ty)).collect();
+        out(if list.is_empty() {
+            t::UNIT
+        } else {
+            self.fx.g.intern_tuple(&list)
+        })
+    }
+    fn format(&mut self, text: Symbol, args: &[li::Ty]) -> Asks<(u32, Result<Vec<FormatArg>, u32>)> {
+        let text = Door::literal(self.fx.g, text);
+        let Some(Literal::Str(text)) = text.as_deref() else {
+            return Err(Refused::Literal);
+        };
+        let object = |bytes: Vec<u8>| self.fx.g.new_obj(Obj { cst: false, ..Obj::constant(bytes, 1) });
+        match self.fx.template_of(text, args.len()).ok_or(Refused::FormatName)? {
+            Err(bytes) => {
+                let n = bytes.len() as u32;
+                Ok((object(bytes), Err(n)))
+            }
+            Ok((bytes, slots)) => {
+                let object = object(bytes);
+                let show = |(arg, kind): (usize, u8)| match self.fx.shown_by(kind, back(args[arg])) {
+                    Some(by) => FormatArg::Show { arg: arg as u32, by: out(by) },
+                    None => FormatArg::Count { arg: arg as u32, by: self.fx.maker_of_count().bits() },
+                };
+                Ok((object, Ok(slots.into_iter().map(show).collect())))
+            }
+        }
+    }
+    fn format_args(&mut self, count: u32) -> li::Ty {
+        out(self.fx.array_of_arguments(count))
+    }
+    fn closures(&mut self, code: &lc::Code, _: &[ParamKind]) -> Asks<()> {
+        self.fx.pclos.clear();
+        self.add_closures(code)
+    }
+    fn closure(&mut self, id: lc::ClosureId) -> li::Ty {
+        out(self.by_number[id.0 as usize])
+    }
+}
+/// The bits of a literal of one of the types that have registers.
+fn float_bits(ty: Ty, text: &str) -> Option<i64> {
+    let text = text.replace('_', "");
+    let text = ["f32", "f64"].iter().find_map(|s| text.strip_suffix(s)).unwrap_or(&text);
+    match ty {
+        t::F32 => text.parse::<f32>().ok().map(|x| x.to_bits() as i64),
+        t::F64 => text.parse::<f64>().ok().map(|x| x.to_bits() as i64),
+        _ => None,
+    }
+}

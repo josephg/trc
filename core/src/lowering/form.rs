@@ -1,0 +1,115 @@
+//! The instructions of `core/lower` as those of the compiler: the same bits, so no list is made a second time.
+use super::*;
+
+/// Instructions and locals as the compiler has them.
+pub(super) struct InToday;
+impl li::Shape for InToday {
+    type Inst = Inst;
+    type Local = Local;
+}
+impl From<li::Inst> for Inst {
+    #[inline]
+    fn from(i: li::Inst) -> Inst {
+        Inst {
+            op: OpByte::from_bits(i.op.0 as u32),
+            uses: i.uses,
+            x: Mode::of_bits(i.x),
+            ty: back(i.ty),
+            a: i.a,
+            b: i.b,
+        }
+    }
+}
+impl From<Inst> for li::Inst {
+    #[inline]
+    fn from(i: Inst) -> li::Inst {
+        li::Inst {
+            op: li::OpByte(i.op.bits()),
+            uses: i.uses,
+            x: i.x.bits(),
+            ty: out(i.ty),
+            a: i.a,
+            b: i.b,
+        }
+    }
+}
+impl From<li::Local> for Local {
+    #[inline]
+    fn from(l: li::Local) -> Local {
+        Local {
+            ty: back(l.ty),
+            start: l.start,
+            end: l.end,
+            weight: l.weight,
+            call_s: l.call_s,
+            call_e: l.call_e,
+            last_mod: l.last_mod,
+            loopid: l.loopid,
+            depth: l.depth,
+            flags: l.flags,
+            starts: Starts::of_bits(l.starts),
+            // Taken away again by `taken`.
+            gap: [l.held],
+        }
+    }
+}
+impl From<Local> for li::Local {
+    #[inline]
+    fn from(l: Local) -> li::Local {
+        li::Local {
+            ty: out(l.ty),
+            start: l.start,
+            end: l.end,
+            weight: l.weight,
+            call_s: l.call_s,
+            call_e: l.call_e,
+            last_mod: l.last_mod,
+            loopid: l.loopid,
+            depth: l.depth,
+            flags: l.flags,
+            starts: l.starts.bits(),
+            held: l.gap[0],
+        }
+    }
+}
+/// What `core/lower` has written goes into today's body. Lists change hands; those of `b` serve for the next one.
+pub(super) fn taken(b: &mut Body, x: &mut li::Body<InToday>) {
+    use std::mem::swap;
+    let ty = back;
+    swap(&mut b.insts, &mut x.insts);
+    swap(&mut b.extra, &mut x.extra);
+    swap(&mut b.locals, &mut x.locals);
+    b.locals.iter_mut().for_each(|l| l.gap = [0]);
+    b.labels.clear();
+    b.labels.extend(x.labels.iter().map(|refs| Lab { refs: *refs, alias: 0 }));
+    b.loops.clear();
+    b.loops
+        .extend(x.loops.iter().map(|l| LoopRange { start: l.start, end: l.end, calls: l.calls }));
+    swap(&mut b.bigs, &mut x.bigs);
+    swap(&mut b.params, &mut x.params);
+    swap(&mut b.bigcross, &mut x.far);
+    b.gcalls = x.gcalls.iter().map(|c| (CallableBits::of_bits(c.0), c.1, c.2)).collect();
+    b.gargs = x.gargs.iter().map(|t| ty(*t)).collect();
+    // Of a call of a parameter today's tables want another place, see `tell_method`.
+    let insts = &b.insts;
+    let is_value = |i: u32| {
+        let i = &insts[i as usize];
+        i.a & GENF != 0 && x.gcalls[(i.a & !GENF) as usize].0 == FCALL.bits()
+    };
+    let told = x.told.iter().filter(|at| at.kind != pn::MAY || !is_value(at.inst));
+    b.at = told.map(|at| At { i: at.inst, tok: at.token, kind: at.kind }).collect();
+    swap(&mut b.due, &mut x.due);
+    b.nodes = x
+        .nodes
+        .iter()
+        .map(|n| Node { ty: ty(n.ty), p: n.at.0, off: n.offset, x: n.x, b: n.b, up: n.up })
+        .collect();
+    b.paths = x
+        .paths
+        .iter()
+        .map(|p| Path { par: p.parent, fld: p.field, ty: ty(p.ty) })
+        .collect();
+    b.sret = x.result_at.map_or(NOREF, |r| r.0);
+    b.ret = ty(x.ret);
+    (b.ncalls, b.ndrops, b.max_args, b.unsorted) = (x.calls, x.drops, x.most_args, x.unsorted);
+}

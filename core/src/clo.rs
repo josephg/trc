@@ -2435,23 +2435,9 @@ impl Fx<'_> {
         self.far_ends();
         self.pop_scope(mark);
         let id = g.new_clo(Clo {
-            tok: g.srcpos(tk),
-            konst: Told::new(g.tok(tk) == kw(s::CONST)).peek(),
-            st: Told::new(0),
-            inner: Told::new(List::EMPTY),
-            at: Told::new(0),
-            caps: Told::new(List::EMPTY),
-            real: Told::new(List::EMPTY),
             kind: Told::new(if coro { self.coro.kind } else { CloKind::Unread }),
-            params: Told::new(t::UNIT),
-            ret: Told::new(t::UNIT),
-            kept: ToldRef::new(None),
-            within: Told::new(CloInBits::OTHER),
-            up: Told::new(None),
             asy: coro && self.coro.asy,
-            sibling: Told::new(0),
-            lends: Told::new(false),
-            lent: Told::new(None),
+            ..Clo::unread(g.srcpos(tk), g.tok(tk) == kw(s::CONST))
         });
         for p in &self.pclos[n0..] {
             let c = &g.clos[p.id];

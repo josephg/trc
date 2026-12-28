@@ -22,6 +22,7 @@ use table::{Found, Table};
 
 #[path = "door/body.rs"]
 mod body;
+pub use body::NotShown;
 #[path = "door/numbers.rs"]
 mod numbers;
 #[path = "door/params.rs"]
@@ -35,7 +36,7 @@ mod table;
 #[path = "door/terms.rs"]
 mod terms;
 #[path = "door/tokens.rs"]
-mod tokens;
+pub mod tokens;
 #[path = "door/types.rs"]
 pub mod types;
 

@@ -61,6 +61,8 @@ struct Parse<'a> {
     starts: &'a [u32],
     out: Vec<Piece>,
     all: &'a mut Vec<String>,
+    /// Where the text names an argument, or could, and which one is meant.
+    named: Vec<(std::ops::Range<usize>, usize)>,
 }
 impl Parse<'_> {
     fn bad(&self, m: &str) -> ! {
@@ -157,7 +159,7 @@ impl Parse<'_> {
         }
         n
     }
-    fn named(&mut self, s: String) -> usize {
+    fn variable(&mut self, s: String) -> usize {
         if let Some(x) = self.names.iter().find(|x| x.0 == s) {
             let n = x.1;
             if n < self.given {
@@ -178,19 +180,45 @@ impl Parse<'_> {
     fn count(&mut self) -> Count {
         let i = self.i;
         if let Some(n) = self.int() {
+            let end = self.i;
             return if self.eat('$') {
-                Count::Arg(self.position(n))
+                let n = self.position(n);
+                self.named.push((i..end, n));
+                Count::Arg(n)
             } else {
                 Count::Is(n as u16)
             };
         }
         if let Some(s) = self.word() {
+            let end = self.i;
             if self.eat('$') {
-                return Count::Arg(self.named(s));
+                let n = self.variable(s);
+                self.named.push((i..end, n));
+                return Count::Arg(n);
             }
             self.i = i;
         }
         Count::No
+    }
+    /// All arguments must be used.
+    fn check_used(&self) {
+        if let Some(i) = self.used.iter().position(|x| !x) {
+            let unused = self.used.iter().filter(|x| !**x).count();
+            let named: Vec<usize> = self.names.iter().map(|x| x.1).filter(|i| *i < self.given).collect();
+            if let Some(e) = crate::placeholders::unused(self.g, self.tk, self.starts, &self.used, &named) {
+                e.raise();
+            }
+            fail(
+                self.tk,
+                if unused > 1 {
+                    "multiple unused formatting arguments"
+                } else if self.names.iter().any(|x| x.1 == i) {
+                    "named argument never used"
+                } else {
+                    "argument never used"
+                },
+            );
+        }
     }
     fn run(&mut self) {
         while self.i < self.c.len() {
@@ -205,10 +233,12 @@ impl Parse<'_> {
             }
             let open = self.i - 1;
             self.spaces();
+            let start = self.i;
             let arg = match self.int() {
                 Some(n) => Some(self.position(n)),
-                None => self.word().map(|s| self.named(s)),
+                None => self.word().map(|s| self.variable(s)),
             };
+            let name = start..self.i;
             self.spaces();
             let (mut fill, mut align, mut more, mut kind) = (' ', 3, 0, 0);
             let (mut width, mut prec) = (Count::No, Count::No);
@@ -237,7 +267,9 @@ impl Parse<'_> {
                 width = self.count();
                 if self.eat('.') {
                     prec = if self.eat('*') {
-                        Count::Arg(self.next())
+                        let n = self.next();
+                        self.named.push((self.i - 1..self.i, n));
+                        Count::Arg(n)
                     } else {
                         self.count()
                     };
@@ -273,6 +305,7 @@ impl Parse<'_> {
                 self.spaces();
             }
             let arg = arg.unwrap_or_else(|| self.next());
+            self.named.push((name, arg));
             if !self.eat('}') {
                 if self.i >= self.c.len() {
                     crate::placeholders::not_closed(self.g, self.tk, open, self.i).raise();
@@ -291,6 +324,52 @@ impl Parse<'_> {
             self.out.push(Piece::Arg { arg, kind, flags, width, prec });
         }
     }
+}
+
+/// A text for `format_args!` that names its arguments by numbers alone.
+pub(super) struct Numbered {
+    pub text: String,
+    /// The variables that it named: they come behind the arguments that were given.
+    pub captured: Vec<String>,
+}
+/// That of `text`, whose arguments begin at `starts`; `names`: those that have one.
+pub(super) fn numbered(g: &G, tk: u32, text: &[u8], names: Vec<(String, usize)>, starts: &[u32]) -> Numbered {
+    let mut captured = vec![];
+    let mut p = Parse {
+        g,
+        tk,
+        c: String::from_utf8_lossy(text).chars().collect(),
+        i: 0,
+        next: 0,
+        given: starts.len(),
+        names,
+        used: vec![false; starts.len()],
+        starts,
+        out: vec![],
+        all: &mut captured,
+        named: vec![],
+    };
+    p.run();
+    p.check_used();
+    p.named.sort_by_key(|(at, _)| at.start);
+    let (mut text, mut done) = (String::new(), 0);
+    for (at, n) in &p.named {
+        text.extend(&p.c[done..at.start]);
+        text += &n.to_string();
+        done = at.end;
+    }
+    text.extend(&p.c[done..]);
+    // What a macro makes names no variables.
+    if let Some(name) = captured.first() {
+        let mut q = tk;
+        while g.tok(q).kind() == k::NTO {
+            q += 1;
+        }
+        if g.tok(q).kind() != k::STR {
+            fail(tk, format!("there is no argument named `{name}`"));
+        }
+    }
+    Numbered { text, captured }
 }
 
 /// The fn `name` in module `m` of a crate that comes with the compiler.
@@ -649,28 +728,13 @@ impl Fx<'_> {
             starts: &starts,
             out: vec![],
             all: &mut all,
+            named: vec![],
         };
         p.run();
         if line {
             p.text('\n');
         }
-        if let Some(i) = p.used.iter().position(|x| !x) {
-            let unused = p.used.iter().filter(|x| !**x).count();
-            let named: Vec<usize> = p.names.iter().map(|x| x.1).filter(|i| *i < p.given).collect();
-            if let Some(e) = crate::placeholders::unused(g, tk, &starts, &p.used, &named) {
-                e.raise();
-            }
-            fail(
-                tk,
-                if unused > 1 {
-                    "multiple unused formatting arguments"
-                } else if p.names.iter().any(|x| x.1 == i) {
-                    "named argument never used"
-                } else {
-                    "argument never used"
-                },
-            );
-        }
+        p.check_used();
         let out = p.out;
         // What a macro makes names no variables.
         if let Some(s) = all.first() {
@@ -706,11 +770,8 @@ impl Fx<'_> {
         }
         (out, args, lits)
     }
-    /// `fmt::Arguments`, or the text if there is nothing else in it.
-    #[inline(never)]
-    fn template(&mut self, out: &[Piece], args: &[(Ty, Ref)], lits: &[Lit]) -> Result<E, Vec<u8>> {
-        let g = self.g;
-        // Templates and the arguments that they name in order.
+    /// Templates, the text behind the last of them, and the arguments that they name in order, each with its kind.
+    fn encoded(g: &G, out: &[Piece], lits: &[Lit]) -> (Vec<u8>, Vec<u8>, Vec<(usize, u8)>) {
         let (mut code, mut text, mut slots) = (vec![], vec![], vec![]);
         let mut slot = |x: (usize, u8)| {
             slots.iter().position(|y| *y == x).unwrap_or_else(|| {
@@ -784,13 +845,67 @@ impl Fx<'_> {
                 }
             }
         }
+        if !code.is_empty() {
+            flush(&mut code, &mut text);
+            code.push(0);
+        }
+        (code, text, slots)
+    }
+    /// What `fmt::Arguments` consists of for this text and so many arguments: a template with the arguments that it
+    /// names, or a text. None if it names variables.
+    pub(super) fn template_of(&self, text: &str, count: usize) -> Option<Result<(Vec<u8>, Vec<(usize, u8)>), Vec<u8>>> {
+        let mut captured = vec![];
+        let mut p = Parse {
+            g: self.g,
+            tk: self.p,
+            c: text.chars().collect(),
+            i: 0,
+            next: 0,
+            given: count,
+            names: vec![],
+            used: vec![false; count],
+            starts: &vec![self.p; count],
+            out: vec![],
+            all: &mut captured,
+            named: vec![],
+        };
+        p.run();
+        let out = p.out;
+        if !captured.is_empty() {
+            return None;
+        }
+        let (code, text, slots) = Self::encoded(self.g, &out, &vec![Lit::No; count]);
+        Some(if code.is_empty() { Err(text) } else { Ok((code, slots)) })
+    }
+    /// The fn that shows an argument of type `ty` in this way; none for a width or a precision.
+    pub(super) fn shown_by(&mut self, kind: u8, ty: Ty) -> Option<Ty> {
+        if kind == COUNT {
+            return None;
+        }
+        let f = self.g.traits[self.lang_tr(KINDS[kind as usize])].f0;
+        let args = self.g.intern_tuple(&[ty]);
+        Some(self.g.intern(Tk::FnDef(f, args)))
+    }
+    /// The fn that makes a `fmt::Argument` of a width or a precision.
+    pub(super) fn maker_of_count(&mut self) -> FnId {
+        let ty = self.g.adts[self.lang_adt(La::ARGUMENT)].ty;
+        self.core_def(ty, "from_usize")
+    }
+    /// An array of so many `fmt::Argument`.
+    pub(super) fn array_of_arguments(&mut self, count: u32) -> Ty {
+        let ty = self.g.adts[self.lang_adt(La::ARGUMENT)].ty;
+        self.g.intern(Tk::Array(ty, Len::of(count)))
+    }
+    /// `fmt::Arguments`, or the text if there is nothing else in it.
+    #[inline(never)]
+    fn template(&mut self, out: &[Piece], args: &[(Ty, Ref)], lits: &[Lit]) -> Result<E, Vec<u8>> {
+        let g = self.g;
+        let (code, text, slots) = Self::encoded(g, out, lits);
         let ty = g.adts[self.lang_adt(La::ARGUMENTS)].ty;
         if code.is_empty() {
             return Err(text);
         }
         let d = self.memlocal(ty);
-        flush(&mut code, &mut text);
-        code.push(0);
         let o = mk(
             OBJ,
             g.obj(Obj {

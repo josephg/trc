@@ -438,6 +438,15 @@ impl<'g> Fx<'g> {
         if fun.cabi && !fun.win && !fun.derived() {
             self.c_vectors(ptys, fret, fun.sig - 1, false);
         }
+        if self.asks_core && !self.trial {
+            match self.by_core(f) {
+                Ok(()) => {
+                    self.read_by = ReadBy::Core;
+                    return self.finish();
+                }
+                Err(why) => self.read_by = ReadBy::Instead(why),
+            }
+        }
         let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk {
             return self.pass_on(f, ptys, pls);
@@ -533,6 +542,9 @@ impl<'g> Fx<'g> {
         }
         if self.g.growing.peek() && !self.of_lib() {
             self.endless_drops(fun.body());
+        }
+        if let ReadBy::Instead(NotTaken::Wrong(error)) = self.read_by {
+            self.only_core_refuses(error);
         }
     }
     /// May what the `let` at `at` declares, an array of very many elements, be as big as it is?

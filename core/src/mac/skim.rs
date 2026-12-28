@@ -1226,6 +1226,10 @@ impl G {
     pub fn skip_pat(&self, q: u32) -> u32 {
         skim(self).pat(q, false)
     }
+    /// The end of what stands between `match` and its `{`.
+    pub fn skip_scrutinee(&self, q: u32) -> u32 {
+        skim(self).expr(q, true)
+    }
     pub fn skip_expr(&self, q: u32) -> u32 {
         skim(self).expr(q, false)
     }

@@ -455,8 +455,10 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if g.own_atys().len() != 0 && errs.none() {
             errs.check(g, || g.endless());
         }
-        if o.core_survey {
-            eprint!("{}", crate::door::survey::report(g, errs.none()));
+        match o.core {
+            crate::opts::Core::Check => eprint!("{}", crate::door::survey::report(g, errs.none())),
+            crate::opts::Core::Tell => eprint!("{}", g.core_tally.told()),
+            crate::opts::Core::Off | crate::opts::Core::On => {}
         }
         show(true);
         if errs.none() {

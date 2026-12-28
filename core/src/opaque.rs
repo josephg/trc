@@ -1480,6 +1480,12 @@ impl G {
             self.opaques_in(x, depth + 1, yes, out);
         }
     }
+    /// Is an opaque type a part of the name of `t`?
+    pub(super) fn names_opaque_type(&self, t: Ty) -> bool {
+        let mut first = vec![];
+        self.opaques_in(t, 0, &mut |_| true, &mut first);
+        !first.is_empty()
+    }
     /// The closures in `t`, each with the arguments of the fn that it is in.
     pub fn closures_in(&self, t: Ty, out: &mut Vec<(CloId, Ty)>) {
         if t == Ty::NONE || !self.hasc(t) {

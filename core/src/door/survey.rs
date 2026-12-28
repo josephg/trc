@@ -94,7 +94,7 @@ fn types(g: &G) -> String {
             continue;
         }
         count += 1;
-        let again = back.of(g.term(ty));
+        let again = back.of(g.term(ty), &mut |ty| ty);
         if !again.is_ok_and(|again| g.but_marks(again, ty)) {
             let again = again.map(|ty| g.tyname(ty));
             _ = writeln!(out, "core type: {} came back as {again:?}", g.tyname(ty));

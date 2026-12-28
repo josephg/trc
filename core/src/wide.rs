@@ -327,7 +327,7 @@ impl Fx<'_> {
     /// Does whoever makes the code say whether this body has checks for overflow? So it is with some of the library,
     /// whose bodies all programs of a project share, and with generic fns where crates have different checks. Smaller
     /// numbers have one instruction for both, which is settled when code is made.
-    fn is_for_programs(&self) -> bool {
+    pub(super) fn leaves_overflow_open(&self) -> bool {
         use crate::pre::{CHECKED, DEPENDS, NOCHK};
         let is_mixed = self.g.mixes_overflow();
         (is_mixed || crate::project::on() && self.b.lib & DEPENDS != 0)
@@ -377,7 +377,7 @@ impl Fx<'_> {
     /// `l o r` for a wide `l`; a shift also takes other types for `r`.
     pub(super) fn warith(&mut self, o: Op, l: E, r: E) -> E {
         let is_checked = o.wraps() != o || matches!(o, op::SHL | op::SHR);
-        if is_checked && self.is_for_programs() && self.sh(l.ty()) != t::F128 {
+        if is_checked && self.leaves_overflow_open() && self.sh(l.ty()) != t::F128 {
             return self.both_ways(o, l, r);
         }
         // `0 - x`, whose panic says what it was.

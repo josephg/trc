@@ -1,0 +1,97 @@
+//! The closures of a body as rows of the compiler, before their instructions are written.
+use super::*;
+
+impl Asked<'_, '_> {
+    /// Gives each closure of `code` its row and its type.
+    pub(super) fn add_closures(&mut self, code: &lc::Code) -> Asks<()> {
+        self.by_number = vec![t::UNIT];
+        if code.fns.len() == 1 {
+            return Ok(());
+        }
+        let g = self.fx.g;
+        let np = self.fx.cur.map_or(0, |f| g.fns[f].np as u32);
+        let params = self.listed((0..np).map(Ty::param).collect());
+        let after = self.fx.p;
+        let tok = |n: usize| code.fns[n].at.first().copied().unwrap_or(after);
+        let mut rows = vec![];
+        for (n, closure) in code.fns.iter().enumerate().skip(1) {
+            let id = g.new_clo(Clo::unread(g.srcpos(tok(n)), false));
+            let ty = g.intern(Tk::Closure(id, params));
+            self.by_number.push(ty);
+            rows.push(id);
+            self.types.closures.insert(closure.closure.ok_or(Refused::NoSuchValue)?, ty);
+        }
+        for (n, outer) in code.fns.iter().enumerate().skip(1) {
+            for inner in outer.insts.iter().filter(|i| i.op == lc::Op::Closure) {
+                g.clos[rows[inner.a as usize - 1]].up.set(Some(rows[n - 1]));
+            }
+        }
+        for (n, closure) in code.fns.iter().enumerate().skip(1) {
+            let mut real = vec![];
+            for capture in &closure.captures {
+                let ty = self.type_at(code, capture.place)?;
+                real.push(match capture.by {
+                    lc::By::Ref => g.ptr_to(ty, REF),
+                    lc::By::Mut => g.ptr_to(ty, MUTREF),
+                    lc::By::Move => ty,
+                });
+            }
+            let mut signature = vec![];
+            for term in &closure.signature {
+                signature.push(self.type_of(*term)?);
+            }
+            let ret = signature.pop().ok_or(Refused::NoSuchValue)?;
+            let params = self.listed(signature);
+            self.captures.insert(self.by_number[n], real.clone());
+            self.fx.pclos.push(clo::PClo {
+                id: rows[n - 1],
+                kind: match closure.kind {
+                    Some(lc::ClosureKind::Fn) => CloKind::Fn,
+                    Some(lc::ClosureKind::FnMut) => CloKind::FnMut,
+                    _ => CloKind::FnOnce,
+                },
+                params,
+                ret,
+                caps: real.clone(),
+                real,
+                tok: tok(n),
+                at: vec![],
+                lends: clo::Lends::No,
+                body: Body::default(),
+                why: [(NONE, 0); 2],
+                once: false,
+            });
+        }
+        Ok(())
+    }
+    fn listed(&self, types: Vec<Ty>) -> Ty {
+        if types.is_empty() {
+            t::UNIT
+        } else {
+            self.fx.g.intern_tuple(&types)
+        }
+    }
+    /// The type of the place that a closure captures.
+    fn type_at(&mut self, code: &lc::Code, place: lc::PlaceId) -> Asks<Ty> {
+        let place = code.places[place.index()];
+        let mut ty = self.type_of(code.locals[place.local.index()].ty)?;
+        for part in &code.projs[place.from as usize..][..place.len as usize] {
+            let g = self.fx.g;
+            ty = match (*part, g.itself(ty)) {
+                (lc::Proj::Deref, _) => back(self.inner(out(ty))?),
+                (lc::Proj::Index(_) | lc::Proj::At { .. }, Some(Tk::Array(of, _) | Tk::Slice(of))) => of,
+                (lc::Proj::Sub { from, to }, Some(Tk::Array(of, n))) => {
+                    g.intern(Tk::Array(of, Len::of(n.or_many() - from - to)))
+                }
+                (lc::Proj::Sub { .. }, _) => ty,
+                (lc::Proj::Field { variant, field }, _) => {
+                    let mut fields = vec![];
+                    self.fields(out(ty), variant, &mut fields)?;
+                    back(fields.get(field as usize).ok_or(Refused::NoSuchPart)?.ty)
+                }
+                _ => return Err(Refused::NoSuchPart),
+            };
+        }
+        Ok(ty)
+    }
+}

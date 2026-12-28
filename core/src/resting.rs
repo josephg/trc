@@ -11,7 +11,7 @@ use super::*;
 macro_rules! left_over {
     ($fx:ident; rest { $($rest:ident: $value:expr),* $(,)? } empty { $($empty:ident)* } other { $($other:ident)* }) => {{
         // Nor may there be more that borrows.
-        let Fx { g: _, readers: _, x: _, room } = $fx;
+        let Fx { g: _, readers: _, core: _, x: _, room } = $fx;
         let Room { $($rest,)* $($empty,)* $($other: _,)* } = room;
         $(if *$rest != $value {
             return Some(stringify!($rest));
@@ -78,6 +78,8 @@ impl Fx<'_> {
                 coro aout given_item unheld last_text whalf asked assigned_value
                 // Of the declaration that a lenient go checks, which may begin anew for each part.
                 parts
+                // See `lowering`: from before `Fx::func` until behind it.
+                asks_core read_by
             }
         )
     }
