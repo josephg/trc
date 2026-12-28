@@ -88,11 +88,11 @@ pub fn constant(g: &G, b: &Ir, r: Ref) -> Option<i64> {
         return None;
     }
     let k = b.insts[ri(r)];
-    if k.op == op::CAST {
+    if k.op() == op::CAST {
         return constant(g, b, k.a);
     }
     // `const { N as i8 }`
-    if k.op == op::LOAD {
+    if k.op() == op::LOAD {
         if rk(k.a) != TMP {
             return None;
         }
@@ -103,7 +103,7 @@ pub fn constant(g: &G, b: &Ir, r: Ref) -> Option<i64> {
         let n = 64 - 8 * z;
         return Some(if s & 4 != 0 { v << n >> n } else { v });
     }
-    if k.op != op::ACONST {
+    if k.op() != op::ACONST {
         return None;
     }
     Some(g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b)))].val)
@@ -115,19 +115,19 @@ pub fn bytes<'a>(g: &'a G, b: &Ir, r: Ref, i: usize) -> Option<&'a [u8]> {
         ADDR => {
             let j = (0..i).rev().find(|j| {
                 let x = b.insts[*j];
-                matches!(x.op, op::COPY | op::FILL) && b.extra[x.a as usize] == r
+                matches!(x.op(), op::COPY | op::FILL) && b.extra[x.a as usize] == r
             })?;
             let x = b.insts[j];
             let e = &b.extra[x.a as usize..];
-            return if x.op == op::COPY && (e[1], e[3]) == (0, 0) && rk(e[2]) != ADDR {
+            return if x.op() == op::COPY && (e[1], e[3]) == (0, 0) && rk(e[2]) != ADDR {
                 bytes(g, b, e[2], j)
             } else {
                 None
             };
         }
         OBJ => ri(r) as u32,
-        TMP if b.insts[ri(r)].op == op::PICK => return bytes(g, b, b.insts[ri(r)].a, i),
-        TMP if b.insts[ri(r)].op == op::ACADDR => {
+        TMP if b.insts[ri(r)].op() == op::PICK => return bytes(g, b, b.insts[ri(r)].a, i),
+        TMP if b.insts[ri(r)].op() == op::ACADDR => {
             let k = b.insts[ri(r)];
             crate::ceval::obj(g, crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b))))
         }
@@ -152,7 +152,7 @@ pub fn splat(b: &Ir, g: &G, r: Ref, i: usize) -> Option<Ref> {
     let mut r = r;
     for j in (0..i).rev() {
         let x = b.insts[j];
-        match x.op {
+        match x.op() {
             op::LABEL | op::JMP | op::BRT | op::BRF | op::TRAP | op::RET | op::RETG => return None,
             op::COPY => {
                 let e = &b.extra[x.a as usize..];
@@ -172,7 +172,7 @@ pub fn splat(b: &Ir, g: &G, r: Ref, i: usize) -> Option<Ref> {
                 }
             }
             op::STORE | op::PADD => {
-                if x.a == r || x.op == op::STORE && rk(x.a) != ADDR {
+                if x.a == r || x.op() == op::STORE && rk(x.a) != ADDR {
                     return None;
                 }
             }
@@ -277,7 +277,7 @@ impl Cg<Arm64> {
         for j in 0..n {
             let (a, t) = (
                 b.extra[x + 2 + j],
-                if ins.op == op::CALLG {
+                if ins.op() == op::CALLG {
                     b.extra[x + 2 + n + j]
                 } else {
                     NONE

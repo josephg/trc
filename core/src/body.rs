@@ -615,7 +615,7 @@ impl<'g> Fx<'g> {
                 let mut p = *p;
                 while rk(p) == TMP {
                     let i = self.b.insts.get(ri(p))?;
-                    if !matches!(i.op, op::FIELD | op::PADD | op::ELEM) {
+                    if !matches!(i.op(), op::FIELD | op::PADD | op::ELEM) {
                         return None;
                     }
                     p = i.a;
@@ -625,7 +625,7 @@ impl<'g> Fx<'g> {
             .collect();
         let mut wrong = vec![];
         for i in &self.b.insts {
-            if i.op == op::DROP
+            if i.op() == op::DROP
                 && !i.is_of_callee()
                 && !(knows_parts && matches!(i.left(), Left::Parts(_)))
                 && (matches!(rk(i.a), LOC | ADDR)

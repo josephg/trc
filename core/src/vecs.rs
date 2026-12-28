@@ -7,7 +7,6 @@
 use crate::{
     cg::{Cg, Emit},
     glob::*,
-    inline::each_ref,
     ir::*,
 };
 
@@ -46,17 +45,18 @@ pub const DIRTY: u8 = 2;
 /// label nobody knows whether there is AVX.
 pub const CLEAN: u8 = 4;
 /// May the program end or go elsewhere at this instruction?
-fn may_leave(o: u8) -> bool {
-    !matches!(
-        o,
-        op::LABEL | op::JMP | op::BRT | op::BRF | op::SET | op::LOAD | op::STORE | op::PADD | op::FIELD | op::ELEM
-            | op::COPY | op::FILL | op::CAST | op::NOP | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG
-            | op::UMULH | op::UN | op::ROR | op::BITS | op::FCONST | op::SIZEOF | op::ISVAR | op::DISC | op::SETVAR
-            | op::WHEN | op::FNADDR | op::RET2
-    )
+fn may_leave(o: Op) -> bool {
+    match o.row().does {
+        op::Does::Checks | op::Does::Calls | op::Does::Returns | op::Does::Stops => true,
+        // These don't, but were never taken for harmless.
+        op::Does::Evaluates | op::Does::Copies | op::Does::Syncs | op::Does::Early => true,
+        op::Does::Computes => o == op::THREAD,
+        op::Does::Writes => o == op::DSET,
+        op::Does::Little | op::Does::Loads | op::Does::Sets | op::Does::Leads | op::Does::Says => false,
+    }
 }
 fn is_op(b: &Ir, i: &Inst) -> bool {
-    matches!(i.op, op::CALL | op::CALLG) && b.extra[i.b as usize] & SIMDC != 0
+    matches!(i.op(), op::CALL | op::CALLG) && b.extra[i.b as usize] & SIMDC != 0
 }
 /// Which instructions of a body are AVX.
 struct Uses<'a> {
@@ -91,12 +91,12 @@ fn certain_before(b: &Ir, uses: &Uses, out: &mut [u8]) {
             at[l]
         };
         for (ins, out) in b.insts.iter().zip(&mut *out) {
-            if ins.op == op::LABEL {
+            if ins.op() == op::LABEL {
                 now = Some(go(label(b, ins.a), now.unwrap_or(true)));
             }
             let Some(used) = &mut now else { continue };
             *out = if *used { SAFE } else { 0 };
-            match ins.op {
+            match ins.op() {
                 op::JMP => {
                     go(label(b, ins.a), *used);
                     now = None;
@@ -119,7 +119,7 @@ fn certain_later(b: &Ir, uses: &Uses, out: &mut [u8]) {
     loop {
         let (mut will, mut changed) = (false, false);
         for (ins, out) in b.insts.iter().zip(&mut *out).rev() {
-            match ins.op {
+            match ins.op() {
                 op::JMP => will = at[label(b, ins.a)],
                 op::BRT | op::BRF => will &= at[label(b, ins.b)],
                 _ if (uses.needs)(ins) => will = true,
@@ -143,14 +143,14 @@ fn certain_later(b: &Ir, uses: &Uses, out: &mut [u8]) {
 /// Where the high halves may be in use. Who comes with that to a label where AVX is not certain tidies up first.
 fn in_use(b: &Ir, uses: &Uses, out: &mut [u8]) {
     let mut certain = vec![false; b.labels.len()];
-    for (ins, out) in b.insts.iter().zip(&*out).filter(|x| x.0.op == op::LABEL) {
+    for (ins, out) in b.insts.iter().zip(&*out).filter(|x| x.0.op() == op::LABEL) {
         certain[label(b, ins.a)] = out & SAFE != 0;
     }
     let mut dirty = vec![false; b.labels.len()];
     loop {
         let (mut now, mut changed) = (Some(false), false);
         for (ins, out) in b.insts.iter().zip(&mut *out) {
-            let to = match ins.op {
+            let to = match ins.op() {
                 op::LABEL | op::JMP => Some(label(b, ins.a)),
                 op::BRT | op::BRF => Some(label(b, ins.b)),
                 _ => None,
@@ -163,15 +163,15 @@ fn in_use(b: &Ir, uses: &Uses, out: &mut [u8]) {
                 changed |= *d && !dirty[l];
                 dirty[l] |= *d;
             }
-            if ins.op == op::LABEL {
+            if ins.op() == op::LABEL {
                 now = Some(dirty[label(b, ins.a)]);
             }
             let Some(d) = &mut now else { continue };
             if *d {
                 *out |= DIRTY;
             }
-            match ins.op {
-                op::JMP | op::RET | op::RETG | op::TRAP => now = None,
+            match ins.op() {
+                o if o.ends() => now = None,
                 // It is tidied up before a call.
                 op::CALL | op::CALLG | op::DROP if !is_op(b, ins) => *d = false,
                 _ => *d |= (uses.needs)(ins) || *out & SAFE != 0 && (uses.takes)(ins),
@@ -239,7 +239,7 @@ impl Plan<'_> {
         let (g, b) = (self.g, self.b);
         let ins = b.insts[i];
         let mut d = Does::default();
-        match ins.op {
+        match ins.op() {
             op::COPY => {
                 let x = &b.extra[ins.a as usize..][..4];
                 let size = g.layout(res(g, b.ltres, ins.ty)).size;
@@ -273,7 +273,7 @@ impl Plan<'_> {
                         continue;
                     }
                     let layout = types.get(j).map(|t| g.layout(g.inner(*t)));
-                    let by_address = ins.op == op::CALLG && b.extra[x + 2 + n + j] != NONE;
+                    let by_address = ins.op() == op::CALLG && b.extra[x + 2 + n + j] != NONE;
                     match layout {
                         // The address itself is the operand.
                         Some(l) if l.kind != 0 && !by_address => self.leaks |= self.bit(r),
@@ -315,12 +315,12 @@ impl Plan<'_> {
                 // It gives each reference to be changed; none is.
                 let mut extra = vec![];
                 let mut copy = ins;
-                if matches!(ins.op, op::CALL | op::CALLG | op::ACAS | op::DROP | op::DSET) {
+                if matches!(ins.op(), op::CALL | op::CALLG | op::ACAS | op::DROP | op::DSET) {
                     extra = b.extra.to_vec();
                 }
-                each_ref(&mut copy, &mut extra, |r| leaks |= self.bit(*r));
+                copy.each_ref(&mut extra, |r| leaks |= self.bit(*r));
                 // The address of what is dropped, and where a result of a type that is open goes.
-                leaks |= if matches!(ins.op, op::DROP | op::RETG | op::ISVAR | op::DISC | op::SETVAR) {
+                leaks |= if matches!(ins.op(), op::DROP | op::RETG | op::ISVAR | op::DISC | op::SETVAR) {
                     self.bit(ins.a)
                 } else {
                     0
@@ -352,7 +352,7 @@ impl Vecs {
         }
         let needs = |i: &Inst| is_op(b, i) && has_avx(b.extra[i.b as usize]);
         let takes = |i: &Inst| {
-            if i.op == op::COPY {
+            if i.op() == op::COPY {
                 return copies_wide(i.is_whole(), g.layout(res(g, b.ltres, i.ty)));
             }
             is_op(b, i) && {
@@ -382,8 +382,8 @@ impl Vecs {
         }
         if candidates.len() > MOST {
             let mut uses = vec![0u32; b.locals.len()];
-            for i in b.insts.iter().filter(|i| is_op(b, i) || i.op == op::COPY) {
-                let (x, n) = if i.op == op::COPY {
+            for i in b.insts.iter().filter(|i| is_op(b, i) || i.op() == op::COPY) {
+                let (x, n) = if i.op() == op::COPY {
                     (i.a as usize, 3)
                 } else {
                     (i.b as usize + 1, 1 + (b.extra[i.b as usize] & NARGS) as usize)
@@ -452,7 +452,7 @@ impl Vecs {
             for i in (0..b.insts.len()).rev() {
                 let ins = b.insts[i];
                 let label = |l: u32| label(b, l);
-                match ins.op {
+                match ins.op() {
                     op::JMP => live = at[label(ins.a)],
                     op::BRT | op::BRF => live |= at[label(ins.b)],
                     op::RET | op::RETG | op::TRAP => live = 0,
@@ -471,7 +471,7 @@ impl Vecs {
                         unsafe_over |= live & wide;
                     }
                     let over = live & !d.writes & good;
-                    let calls = matches!(ins.op, op::CALL | op::CALLG | op::DROP | op::YIELD | op::THREAD);
+                    let calls = matches!(ins.op(), op::CALL | op::CALLG | op::DROP | op::YIELD | op::THREAD);
                     if calls {
                         // Those that cannot be written before it.
                         if over & wide != 0 && self.points[i] & SAFE == 0 {
@@ -479,7 +479,7 @@ impl Vecs {
                         }
                         self.calls.push((i as u32, over));
                     }
-                    let really = calls && !(ins.op != op::DROP && ins.op != op::THREAD && is_op(b, &ins));
+                    let really = calls && !(ins.op() != op::DROP && ins.op() != op::THREAD && is_op(b, &ins));
                     for c in 0..n {
                         let (bit, w) = (1 << c, weight[i] as i64);
                         if d.writes & bit != 0 {

@@ -262,11 +262,11 @@ impl Fx<'_> {
         }
         let L(p, o) = e.v() else { return e };
         let mut q = p;
-        while rk(q) == TMP && matches!(self.b.insts[ri(q)].op, op::ELEM | op::FIELD | op::PADD) {
+        while rk(q) == TMP && matches!(self.b.insts[ri(q)].op(), op::ELEM | op::FIELD | op::PADD) {
             q = self.b.insts[ri(q)].a;
         }
         // `&b"ab"[0]`: in the text.
-        if rk(q) != OBJ && (rk(q) != TMP || self.b.insts[ri(q)].op != op::LOAD) {
+        if rk(q) != OBJ && (rk(q) != TMP || self.b.insts[ri(q)].op() != op::LOAD) {
             return e;
         }
         self.bhd = 2;
@@ -1164,7 +1164,7 @@ impl Fx<'_> {
             && (self.cold == NONE
                 || self.b.insts[(self.cold as usize).min(self.b.insts.len())..]
                     .iter()
-                    .any(|i| matches!(i.op, op::JMP | op::RET | op::RETG | op::TRAP)));
+                    .any(|i| i.op().ends()));
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
         let outer = replace(&mut self.b, inner);
@@ -1221,7 +1221,7 @@ impl Fx<'_> {
         for (n, v) in hid {
             self.scope[n as usize] = v;
         }
-        let plain = known.filter(|_| !self.gener && self.b.insts.iter().all(|i| i.op == op::NOP));
+        let plain = known.filter(|_| !self.gener && self.b.insts.iter().all(|i| i.op() == op::NOP));
         if plain.is_none() {
             self.store_init(ty);
             if self.bdr {
@@ -1253,7 +1253,7 @@ impl Fx<'_> {
         }
         // A part of a constant keeps its place in it, and with that the alignment of the whole.
         if let Some((p, o)) = self.within.take() {
-            if body.insts.iter().all(|i| !matches!(i.op, op::CALL | op::TRAP)) && !over {
+            if body.insts.iter().all(|i| !matches!(i.op(), op::CALL | op::TRAP)) && !over {
                 self.pool.push(body);
                 return E::new(ty, L(p, o));
             }

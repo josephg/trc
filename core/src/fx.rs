@@ -679,7 +679,7 @@ pub struct Room {
     /// Only if lints are looked for.
     pub(super) lnt: Option<Box<crate::lint::Facts>>,
     /// Operations of constants that may panic each time: see `doubt`.
-    pub(super) sures: Vec<(u32, u8, Ty, i64, i64)>,
+    pub(super) sures: Vec<(u32, crate::lint::Doubt, Ty, i64, i64)>,
     /// See known.rs.
     pub(super) odds: Vec<crate::known::Odd>,
     /// The operator that is read has a `&` among its operands: for rustc it is a call, of which it knows nothing.
@@ -2002,9 +2002,11 @@ impl<'g> Fx<'g> {
         let bad = |t: Ty| t != Ty::NONE && t.is_local() && self.b.ltres[t.local_number() as usize].is_local();
 
         if self.b.locals.iter().any(|l| bad(l.ty))
-            || self.b.insts.iter().any(|i| {
-                bad(i.ty) || matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) && bad(Ty::of_bits(i.b))
-            })
+            || self
+                .b
+                .insts
+                .iter()
+                .any(|i| bad(i.ty) || i.op().has_type_in_b() && bad(Ty::of_bits(i.b)))
         {
             let known = self.opent.get() != 0;
             self.nothing_tells(if known { self.opent.get() } else { self.p }.saturating_sub(1));

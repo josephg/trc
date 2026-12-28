@@ -2,7 +2,7 @@
 //! that asks for none: whether one does is noted where attributes are read anyway, see `attr::lints`, and on the
 //! command line. Only then are the tokens of the program read once more for the levels and for what can be seen in the
 //! text, and `Fx` notes facts about bodies, see `Facts`.
-use crate::ir::op;
+use crate::ir::{op, Op};
 use crate::lex::Token;
 use crate::{
     glob::*,
@@ -1211,8 +1211,10 @@ pub fn extent(g: &G, q: u32, end: u32) -> u32 {
             k::LP | k::LB | k::NTO => a = close(g, a),
             k::LT => d += 1,
             k::SHL => d += 2,
-            k::GT => d -= 1,
-            k::SHR => d -= 2,
+            // `>=` and `>>=`: such a list may stand right before a `=`.
+            k::GT | k::GE => d -= 1,
+            k::SHR | k::SHREQ => d -= 2,
+            k::EOF => return a,
             _ => {}
         }
         a += 1;
@@ -1731,21 +1733,57 @@ fn asked(g: &G, rules: &[Rule], found: &mut Vec<(u32, u8, String)>) {
     }
 }
 /// In place of an operation: see `deref_null`.
-const NULL: u8 = u8::MAX;
+/// What `Fx::sures` has noted, to be told if it is wrong once the types are known.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Doubt {
+    /// This operation of two constants.
+    Op(Op),
+    /// The null pointer is followed.
+    Null,
+    /// What rustc denies, see denied.rs.
+    Undropped,
+    NoEnum,
+    Counted,
+    Zero,
+    Lock,
+    ToMut,
+    ToNull,
+    /// A comparison with a number, for those who ask, see `limits`.
+    Useless,
+    /// What rustc only warns of, see advice.rs. An argument is dropped or forgotten.
+    Given,
+    /// A `for` loop iterates over it.
+    Iterated,
+    /// A closure for `map` gives nothing.
+    Mapped,
+    /// A method was called for a value that nothing holds, which gives a pointer into it.
+    Pointed,
+    /// `x as T`.
+    Cast,
+    /// `clone` or `deref` was called for a reference to a reference.
+    Doubled,
+}
+impl Doubt {
+    /// Is it told by `settle_advice`?
+    pub fn is_advice(self) -> bool {
+        use Doubt::*;
+        matches!(self, Given | Iterated | Mapped | Pointed | Cast | Doubled)
+    }
+}
 impl crate::fx::Fx<'_> {
     /// Operation `o` of two constants panics, or it did not fit what is known of its type yet.
     #[cold]
     #[inline(never)]
-    pub fn doubt(&mut self, o: u8, ty: Ty, x: i64, y: i64) {
+    pub fn doubt(&mut self, o: Op, ty: Ty, x: i64, y: i64) {
         let z = self.p - 1;
         if self.is_known_here(z) {
-            self.sures.push((z, o, ty, x, y));
+            self.sures.push((z, Doubt::Op(o), ty, x, y));
         }
     }
     /// Operation `o` of two constants of 128 bits panics.
     #[cold]
     #[inline(never)]
-    pub fn doubt128(&mut self, o: u8, (x, y): (u128, u128), signed: bool) {
+    pub fn doubt128(&mut self, o: Op, (x, y): (u128, u128), signed: bool) {
         let z = self.p - 1;
         if self.is_known_here(z) {
             let label = self.with_type_of_shift(crate::ir::unfolded128(o, x, y, signed), z);
@@ -1754,7 +1792,7 @@ impl crate::fx::Fx<'_> {
         }
     }
     /// The lint and the text for operation `o`.
-    fn certain_failure(o: u8) -> (u8, &'static str) {
+    fn certain_failure(o: Op) -> (u8, &'static str) {
         if matches!(o, op::CHKIDX | op::DIV | op::REM) {
             (l::unconditional_panic, "this operation will panic at runtime")
         } else {
@@ -1793,14 +1831,17 @@ impl crate::fx::Fx<'_> {
     #[inline(never)]
     pub fn doubts(&mut self) {
         for (q, o, ty, x, y) in std::mem::take(&mut self.sures) {
-            if o == NULL {
-                self.null(q, ty);
-                continue;
-            }
-            if crate::fx::denied::special(o) {
-                self.settle_denied(q, o, ty, x, y);
-                continue;
-            }
+            let o = match o {
+                Doubt::Op(o) => o,
+                Doubt::Null => {
+                    self.null(q, ty);
+                    continue;
+                }
+                _ => {
+                    self.settle_denied(q, o, ty, x, y);
+                    continue;
+                }
+            };
             let kd = self.kind(self.norm(ty, true));
             if o != op::CHKIDX && (kd == 0 || crate::ir::fold(o, x, y, kd).is_some()) {
                 continue;
@@ -1823,7 +1864,7 @@ impl crate::fx::Fx<'_> {
     #[inline(never)]
     pub fn deref_null(&mut self, q: u32, ty: Ty) {
         if !self.dead && !self.cmode && !self.g.old.making && self.late_types.is_empty() && self.g.mine(q) {
-            self.sures.push((q, NULL, ty, 0, 0));
+            self.sures.push((q, Doubt::Null, ty, 0, 0));
         }
     }
     /// The same, when the type is known: nothing is read of what has no size.

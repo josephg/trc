@@ -40,7 +40,7 @@ impl<'g> Fx<'g> {
         let r = self.rv(e);
         while rk(p) == TMP {
             let i = &self.b.insts[ri(p)];
-            match i.op {
+            match i.op() {
                 op::ELEM | op::PADD | op::FIELD => p = i.a,
                 op::CALL | op::CALLG => break,
                 _ if self.d.through.contains(&p) => break,
@@ -226,7 +226,7 @@ impl<'g> Fx<'g> {
         }
         while rk(r) == TMP && ri(r) as u32 >= cut {
             let i = &self.b.insts[ri(r)];
-            if !matches!(i.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::OR | op::WADD) {
+            if !matches!(i.op(), op::LOAD | op::PADD | op::FIELD | op::ELEM | op::OR | op::WADD) {
                 return false;
             }
             r = i.a;
@@ -243,18 +243,18 @@ impl<'g> Fx<'g> {
             return r;
         }
         let i = self.b.insts[ri(r)];
-        match i.op {
+        match i.op() {
             op::LOAD | op::PADD | op::FIELD | op::ELEM => {
                 let a = self.again(i.a, cut, t0);
-                if i.op == op::ELEM {
+                if i.op() == op::ELEM {
                     self.hz(i.b, ri(r) as u32);
-                    self.e2(i.op, i.ty, a, i.b)
+                    self.e2(i.op(), i.ty, a, i.b)
                 } else {
-                    self.e1(i.op, i.ty, a, i.b)
+                    self.e1(i.op(), i.ty, a, i.b)
                 }
             }
             // A variable that was copied because it changes.
-            op::OR | op::WADD if rk(i.a) == LOC && i.b == self.imm(0) => self.e2(i.op, i.ty, i.a, i.b),
+            op::OR | op::WADD if rk(i.a) == LOC && i.b == self.imm(0) => self.e2(i.op(), i.ty, i.a, i.b),
             _ => r,
         }
     }
@@ -762,7 +762,7 @@ impl<'g> Fx<'g> {
         self.p += 1;
         r
     }
-    pub(super) fn chk(&mut self, o: u8, a: Ref, b: Ref, kind: u32) {
+    pub(super) fn chk(&mut self, o: Op, a: Ref, b: Ref, kind: u32) {
         if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) {
             if (x as u64) < y as u64 || o == op::CHKLE && x == y {
                 return;

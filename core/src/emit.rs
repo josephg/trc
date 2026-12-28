@@ -269,8 +269,9 @@ impl<'g> Fx<'g> {
         let l = self.newlocal(
             if n.ty != Ty::NONE
                 && self.g.opt.has(crate::opt::FLOATS)
-                && (n.op <= op::SUB
-                    || matches!(n.op, op::NEG | op::CAST | op::LOAD | op::FCONST | op::CALL | op::UN | op::BITS))
+                && n.op().is_typed()
+                // These two are kept as integers.
+                && !matches!(n.op(), op::ACONST | op::CALLG)
                 && self.is_flo(n.ty)
             {
                 n.ty
@@ -401,20 +402,20 @@ impl<'g> Fx<'g> {
         self.tell_place(At { i, tok, kind: pn::MAY | crate::places::HERE });
     }
     #[inline]
-    pub(super) fn raw(&mut self, op: u8, x: Mode, ty: Ty, a: u32, b: u32) -> Ref {
-        self.b.insts.push(Inst { op, uses: 0, x, ty, a, b });
+    pub(super) fn raw(&mut self, op: Op, x: Mode, ty: Ty, a: u32, b: u32) -> Ref {
+        self.b.insts.push(Inst { op: op.into(), uses: 0, x, ty, a, b });
         if self.unw {
             self.may_unwind(op);
         }
         self.pos() - 1
     }
     #[inline]
-    pub(super) fn e1(&mut self, op: u8, ty: Ty, a: Ref, b: u32) -> Ref {
+    pub(super) fn e1(&mut self, op: Op, ty: Ty, a: Ref, b: u32) -> Ref {
         self.u(a);
         self.raw(op, Mode::NONE, ty, a, b)
     }
     #[inline]
-    pub(super) fn e2(&mut self, op: u8, ty: Ty, a: Ref, b: Ref) -> Ref {
+    pub(super) fn e2(&mut self, op: Op, ty: Ty, a: Ref, b: Ref) -> Ref {
         self.u(a);
         self.u(b);
         self.raw(op, Mode::NONE, ty, a, b)
@@ -422,7 +423,7 @@ impl<'g> Fx<'g> {
     pub(super) fn set(&mut self, l: u32, v: Ref) {
         if rk(v) == TMP && ri(v) as u32 + 1 == self.pos() && self.b.insts[ri(v)].uses == 0 && Inst::can_go_near(l) {
             let i = &mut self.b.insts[ri(v)];
-            if matches!(i.goes(), Goes::Open | Goes::Arg(_) | Goes::Near(_)) && i.op != op::RET2 {
+            if matches!(i.goes(), Goes::Open | Goes::Arg(_) | Goes::Near(_)) && i.op() != op::RET2 {
                 i.set_goes(Goes::Near(l));
             }
         }
@@ -541,7 +542,7 @@ impl<'g> Fx<'g> {
         self.lref(l);
         if rk(c) == TMP && ri(c) as u32 + 1 == self.pos() {
             let i = &mut self.b.insts[ri(c)];
-            if ((op::EQ..=op::GE).contains(&i.op) || i.op == op::ISVAR) && i.uses == 0 {
+            if (i.op().is_comparison() || i.op() == op::ISVAR) && i.uses == 0 {
                 i.set_goes(Goes::Branch);
             }
         }
@@ -613,12 +614,11 @@ impl<'g> Fx<'g> {
         }
         if rk(c) == TMP && ri(c) as u32 + 1 == self.pos() {
             let i = self.b.insts[ri(c)];
-            let nan = i.op > op::NE && i.op <= op::GE && (self.is_flo(i.ty) || self.is_var(i.ty));
+            let nan = matches!(i.op(), op::LT | op::GT | op::LE | op::GE) && (self.is_flo(i.ty) || self.is_var(i.ty));
             let i = &mut self.b.insts[ri(c)];
             if i.uses == 0 && !nan {
-                const N: [u8; 6] = [op::NE, op::EQ, op::GE, op::LE, op::GT, op::LT];
-                if (op::EQ..=op::GE).contains(&i.op) {
-                    i.op = N[(i.op - op::EQ) as usize];
+                if i.op().is_comparison() {
+                    i.op = i.op().negated().into();
                     return c;
                 }
             }
@@ -840,7 +840,7 @@ impl<'g> Fx<'g> {
                 break;
             }
             let i = &self.b.insts[ri(p)];
-            match i.op {
+            match i.op() {
                 op::ELEM | op::PADD | op::FIELD => p = i.a,
                 _ if self.d.through.contains(&p) => (p, behind) = (i.a, true),
                 op::ACADDR | op::PICK if behind => return e,
@@ -882,7 +882,7 @@ impl<'g> Fx<'g> {
             self.intern(Tk::Array(el, Len::of((o.bytes.len() / z) as u32)))
         } else {
             let i = self.b.insts[ri(root)];
-            let a = if i.op == op::PICK { i.a } else { root };
+            let a = if i.op() == op::PICK { i.a } else { root };
             self.roots.iter().rev().find(|x| x.0 == a).unwrap().1
         };
         let S(q) = ({
@@ -908,7 +908,7 @@ impl<'g> Fx<'g> {
     pub(super) fn shared(&self, mut p: Ref) -> Option<usize> {
         while rk(p) == TMP {
             let i = &self.b.insts[ri(p)];
-            if !matches!(i.op, op::FIELD | op::PADD | op::ELEM) {
+            if !matches!(i.op(), op::FIELD | op::PADD | op::ELEM) {
                 return None;
             }
             p = i.a;

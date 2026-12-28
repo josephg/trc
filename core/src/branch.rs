@@ -47,7 +47,7 @@ impl<'g> Fx<'g> {
             };
             if self.far() {
                 (a, b) = self.far_gives(rt, matches!(e.v(), F(..)), a, b);
-                if self.to_far(Inst { op: op::RET, uses: 0, x: Mode::NONE, ty: t::UNIT, a, b }) {
+                if self.to_far(Inst { op: op::RET.into(), uses: 0, x: Mode::NONE, ty: t::UNIT, a, b }) {
                     self.ghost = false;
                     return;
                 }
