@@ -199,6 +199,8 @@ impl<'g> Fx<'g> {
                     let x = &mut self.b.locals[l as usize];
                     (x.end, x.weight, x.starts) = (TO_THE_END, 1, if on { Starts::ON } else { Starts::OFF });
                     o.own.flags[q as usize] = l;
+                    // A flag that only a panic reads, and no instruction names, gets no place in the frame.
+                    self.raw(op::DSET, Mode::flag(on), t::UNIT, l, 0);
                 }
             }
         }
