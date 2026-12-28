@@ -8,5 +8,9 @@ description = "Answers questions about traits and associated types, by the rules
 rustc-hash = "2"
 hashbrown = { version = "0.17", default-features = false }
 
+[features]
+# Mistakes that tests plant.
+trial = []
+
 [lints.rust]
 unsafe_code = "forbid"

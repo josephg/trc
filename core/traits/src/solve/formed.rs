@@ -1,6 +1,6 @@
 //! What must hold for a type to make sense.
 use super::{builtin::closure_parts, Asker, Pending};
-use crate::{items::*, known::Rules, term::*};
+use crate::{items::*, known::Rules, reads::Rows, term::*};
 use rustc_hash::FxHashSet;
 
 /// The types that were looked at already. Mostly few.
@@ -27,14 +27,14 @@ impl Seen {
 }
 
 /// The bounds that the declaration of a type demands.
-pub(super) fn demands<I: Items>(items: &I, kind: Kind) -> &[Scheme] {
+pub(super) fn demands<'w, I: Items>(items: &Rows<'w, I>, kind: Kind) -> &'w [Scheme] {
     let clauses = match kind {
-        Kind::Adt(id) => items.adt(id).map(|a| &a.clauses),
-        Kind::Function(id) => items.signature(id).map(|f| &f.clauses),
-        Kind::Opaque(id) => items.opaque(id).map(|o| &o.clauses),
+        Kind::Adt(id) => items.adt(id).map(|a| a.clauses),
+        Kind::Function(id) => items.signature(id).map(|f| &f.clauses[..]),
+        Kind::Opaque(id) => items.opaque(id).map(|o| o.clauses),
         _ => None,
     };
-    clauses.map_or(&[], |all| all)
+    clauses.unwrap_or(&[])
 }
 
 impl<I: Items> Asker<'_, I> {
@@ -52,7 +52,7 @@ impl<I: Items> Asker<'_, I> {
         if children.is_empty() && !may_demand {
             return;
         }
-        let demanded = demands(self.items, kind);
+        let demanded = demands(&self.items, kind);
         let mut goals: Vec<Term> = demanded.iter().map(|&clause| self.instantiate(clause, &children)).collect();
         match kind {
             Kind::TypeVar(_) | Kind::ConstVar(_) => goals.push(self.terms.make(Kind::WellFormed, &[term])),

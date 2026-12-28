@@ -23,9 +23,9 @@ ok    overlap, 32215 pairs from 28 crates
           3538 other pairs,               same: apart
            453 other pairs,               same: overlap
          28224 with an impl of the crate, same: apart
-      667160 answers read 1346905 things; 0 read an answer with a number not below their own
+      543172 answers read 1589523 things; 0 read an answer with a number not below their own
 ok    edits: 0 answers changed that were not called dead 
-      on average, for one impl taken away: 9 dead by list, 5 dead if goal and header are compared, 4 changed
+      on average, for one impl taken away: 177 dead by list, 13 dead if goal and header are compared, 12 changed
 ok    lifetimes, old solver: 97793 questions, 75188 without any relation, differ: {}
 ok    lifetimes, new solver: 97793 questions, 75188 without any relation, differ: {}
 all hold
