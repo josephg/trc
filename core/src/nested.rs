@@ -339,9 +339,9 @@ impl<'g> Collect<'g> {
         if file && (f.open..f.open + self.g.tok(f.open).payload()).any(|q| own(q) && x.find(q).found.is_none()) {
             return;
         }
-        x.expr = file;
+        x.wants_expr = file;
         let Expansion { first: s, end: e, after } = x.call(p);
-        x.expr = false;
+        x.wants_expr = false;
         x.depth += 1;
         let n = self.made.len();
         self.made.push((p, s, e));

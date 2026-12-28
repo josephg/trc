@@ -17,14 +17,16 @@ impl Expansion {
     }
 }
 
-/// A macro defined in a fn: visible while `Fx::scope` of `G::nsym` leads to it. `undo` and `loops`: what was in scope
-/// at its definition.
+/// A macro defined in a fn: visible while `Fx::scope` of `G::nsym` leads to it.
 pub struct LocalMac {
     pub(super) m: Rc<Macro>,
+    /// What `X::live` was before.
     pub(super) prev: u32,
+    /// How many variables and loops were in scope at its definition: lengths of `Fx::undo` and `Fx::cx`.
     pub undo: u32,
     pub loops: u32,
 }
+
 /// The textual scope of a fn, and is it in the source?
 #[derive(Clone, Copy)]
 pub(super) struct BodyScope {
@@ -52,37 +54,48 @@ pub struct Unfit {
     pub kind: Fragment,
 }
 
+/// An expansion, and which call it is of, see `X::place`.
+struct Noted {
+    from: u32,
+    to: u32,
+    of: u64,
+}
+
 /// All of an `X` that borrows nothing, as `Room` is of an `Fx`.
 #[derive(Default)]
 pub struct XRoom {
     pub(super) space: Space,
     /// The last expansion that is no expression by what it starts with.
     pub unfit: Option<Unfit>,
-    /// What this expansion is of; those in bodies, if there are foreign macros: start, end, and what they are of.
+    /// The call that is being expanded.
     call: u32,
-    notes: Vec<(u32, u32, u64)>,
+    /// The expansions in this body, if there are foreign macros.
+    noted: Vec<Noted>,
     pub(super) matcher: Matcher,
     pub(super) lists: Lists,
     /// Expansions being read, one within the other.
     pub depth: u32,
     /// `G::lines`
     pub(super) lines: bool,
+    /// Beside each token is to be where it is from, and no context: see `expand_marked`.
     pub marks: bool,
+    /// The macros that the body defines.
     pub locals: Vec<LocalMac>,
     /// Contexts of expansions of these that say `DefinedIn::Items`, each with its number in `locals`.
     locals_of: Vec<(Context, u32)>,
-    /// Where names are looked up: the module, the last macro of the fn in scope (+ 1), and while items are being
-    /// collected the textual scope.
+    /// The module or block in which names are looked up.
     pub module: u32,
+    /// The last of `locals` that is in scope, + 1: a slot of `Fx::scope` holds it.
     pub live: u32,
+    /// While items are being collected: the textual scope of the place.
     pub scope: Option<TextScope>,
     /// While items are collected: exported macros with a higher `Macro::order` come later, so they are not known yet.
     pub until: u32,
-    /// Is this the walk that calls foreign macros (order.rs)? Is an expression due where the call is, although there is
-    /// a `scope`?
-    pub first: bool,
-    pub expr: bool,
-    /// Once it was looked up.
+    /// This is the walk that calls foreign macros, see order.rs.
+    pub calls_foreign: bool,
+    /// An expression is due where the call is, although items are being collected.
+    pub wants_expr: bool,
+    /// The textual scope of the body, once it was looked up.
     pub(super) home: Cell<Option<BodyScope>>,
     /// What the `use`s in bodies name, while the items there are collected.
     pub uses: Vec<NotedUse>,
@@ -124,31 +137,13 @@ impl<'g> X<'g> {
         std::mem::take(&mut self.room)
     }
     pub fn new(g: &'g G) -> Self {
-        X {
-            g,
-            room: XRoom {
-                space: Space::default(),
-                lines: g.lines,
-                unfit: None,
-                call: 0,
-                notes: vec![],
-                depth: 0,
-                marks: false,
-                matcher: Matcher::default(),
-                lists: Lists::default(),
-                locals: vec![],
-                locals_of: vec![],
-                module: 0,
-                live: 0,
-                scope: None,
-                until: NONE,
-                first: false,
-                expr: false,
-                home: Cell::new(None),
-                uses: vec![],
-                known: vec![Cell::new(None); KNOWN].into(),
-            },
-        }
+        let room = XRoom {
+            lines: g.lines,
+            until: NONE,
+            known: vec![Cell::new(None); KNOWN].into(),
+            ..XRoom::default()
+        };
+        X { g, room }
     }
     /// Forgets all expansions.
     #[inline]
@@ -161,7 +156,7 @@ impl<'g> X<'g> {
         self.unfit = None;
         self.depth = 0;
         self.home.set(None);
-        self.notes.clear();
+        self.noted.clear();
         if !self.locals.is_empty() {
             self.locals.clear();
             self.locals_of.clear();
@@ -210,7 +205,7 @@ impl<'g> X<'g> {
             crate::pm::note(self.space.start, self.space.pos, of);
         } else {
             let (from, to) = (self.space.start, self.space.pos);
-            self.notes.push((from, to, of));
+            self.noted.push(Noted { from, to, of });
         }
     }
     /// Which token is at `p`, however often and wherever the macros that made it are expanded: a hash.
@@ -218,13 +213,11 @@ impl<'g> X<'g> {
     pub fn place(&self, p: u32) -> u64 {
         let mix = |a, b| crate::util::mix(a ^ 0x243f_6a88_85a3_08d3, b ^ 0x9E37_79B9_7F4A_7C15);
         if p >= X0 {
-            let i = self.notes.partition_point(|x| x.0 <= p);
-            if let Some((s, of)) = if i > 0 && p < self.notes[i - 1].1 {
-                Some((self.notes[i - 1].0, self.notes[i - 1].2))
-            } else {
-                crate::pm::made(p)
-            } {
-                return mix(of, (p - s) as u64);
+            let before = self.noted.partition_point(|made| made.from <= p);
+            let noted = self.noted[..before].last().filter(|made| p < made.to);
+            let made = noted.map(|made| (made.from, made.of)).or_else(|| crate::pm::made(p));
+            if let Some((from, of)) = made {
+                return mix(of, (p - from) as u64);
             }
         }
         mix(1, p as u64)

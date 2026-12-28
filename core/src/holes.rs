@@ -189,7 +189,7 @@ impl<'g> Collect<'g> {
         // Programs that are macros have an order, see order.rs: here only their answers are taken.
         let x = self.x.as_ref().unwrap();
         if !last
-            && !x.first
+            && !x.calls_foreign
             && ds
                 .run
                 .iter()

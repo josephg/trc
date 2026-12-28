@@ -7,7 +7,7 @@ impl<'g> X<'g> {
     pub(super) fn check_same(&self, found: &Option<Found>, m: &Macro, q: u32) {
         // One that an expansion in this fn defines may be on both lists. The first walk over a crate has read an
         // included file by itself, so that its macros are other ones than those of the crate.
-        if !self.first && found.as_deref().is_some_and(|found| found.open != m.open) {
+        if !self.calls_foreign && found.as_deref().is_some_and(|found| found.open != m.open) {
             self.ambiguous(q);
         }
     }

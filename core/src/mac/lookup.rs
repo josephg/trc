@@ -93,7 +93,7 @@ impl<'g> X<'g> {
     }
     pub fn held(&self, call: &Call) -> bool {
         call.found.as_deref().is_none_or(|m| {
-            !self.first
+            !self.calls_foreign
                 && m.native.foreign()
                 && !self.g.mac.last.load(Relaxed)
                 && !crate::pm::answered(m, self.place(call.name))

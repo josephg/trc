@@ -77,7 +77,7 @@ impl X<'_> {
             fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name)));
         }
         let g = self.g;
-        let answer = crate::pm::call(g, m, call, a, b, self.place(call), self.first);
+        let answer = crate::pm::call(g, m, call, a, b, self.place(call), self.calls_foreign);
         self.begin(call, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
         let own = Context(self.space.start);
         let (front, before) = front.map_or((&[][..], vec![]), |(p, l)| (l, g.same_items(p, &answer.t)));

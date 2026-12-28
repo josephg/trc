@@ -114,7 +114,7 @@ impl<'g> Walk<'g> {
         self.log.sort_by_key(|x| x.0);
         let mut c = self.c.take().unwrap_or_else(|| {
             let mut x = X::new(g);
-            x.first = true;
+            x.calls_foreign = true;
             Collect::new(g, 0, 0, Some(Box::new(x)))
         });
         self.fresh = c.x.as_ref().unwrap().pos().max(crate::load::X0);
@@ -635,9 +635,9 @@ impl<'g> Walk<'g> {
             self.wait(c, q, 0, items);
             return after;
         }
-        x.expr = !items;
+        x.wants_expr = !items;
         let Expansion { first: s, end: e, .. } = x.call(p);
-        x.expr = false;
+        x.wants_expr = false;
         self.seen_in(s, e);
         let x = c.x.as_mut().unwrap();
         x.depth += 1;

@@ -288,7 +288,7 @@ impl<'g> X<'g> {
     /// The items or the expression in the file `path`.
     fn include(&mut self, call: u32, path: &str) -> (u32, u32) {
         let g = self.g;
-        let has_items = self.scope.is_some() && !self.expr;
+        let has_items = self.scope.is_some() && !self.wants_expr;
         let file = g
             .asset(call, path, if has_items { self.module } else { NONE })
             .unwrap_or_else(|e| fail(call, format!("couldn't read `{path}`: {e}")));
