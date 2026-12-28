@@ -243,6 +243,8 @@ pub struct Wasm {
     dying: Vec<(u32, u8)>,
     pub fp: u32,
     frame: u32,
+    /// Of this fn: see `cg::LARGEST_FRAME`.
+    too_large: bool,
     osp: u32, // where the stack was before a frame that is aligned to `al`
     al: u32,
     leaf: bool,
@@ -330,6 +332,7 @@ impl Gen for Wasm {
             osp: 0,
             al: 0,
             frame: 0,
+            too_large: false,
             leaf: false,
             cold: false,
             ctrl: vec![],
@@ -434,6 +437,7 @@ impl Gen for Wasm {
         crate::wasmlink::link(g, cgs, batches, fnpos, o, threads)
     }
     fn func(&mut self, g: &G, b: &Ir, _: bool) -> (u32, u32) {
+        crate::verify::given(g, b);
         if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() {
             fail(0, "program too large");
         }
@@ -464,8 +468,13 @@ impl Gen for Wasm {
             }
         }));
         self.nest(g, b);
+        self.too_large = false;
         let sig = self.homes(g, b, rt);
         self.enter(g, b);
+        if self.too_large {
+            // Its memory has no room for that.
+            self.op(0);
+        }
         self.place = NONE;
         if b.track && g.loud {
             // 0 if it was called through a pointer: then it is the place of this fn.
@@ -1790,12 +1799,17 @@ impl Wasm {
                     g.layout(res(g, b.ltres, l.ty))
                 };
                 let al = lay.align();
-                mem = (mem + al - 1) & !(al - 1);
                 if al > 16 {
                     self.al = self.al.max(al);
                 }
-                self.home[i] = !(mem as i32);
-                mem += lay.size;
+                let at = (mem as u64).next_multiple_of(al as u64);
+                if at + lay.size as u64 > crate::cg::LARGEST_FRAME as u64 {
+                    self.too_large = true;
+                    self.home[i] = !0;
+                } else {
+                    self.home[i] = !(at as i32);
+                    mem = at as u32 + lay.size;
+                }
                 framed = 1;
                 pair = l.flags & PAIR != 0;
                 continue;

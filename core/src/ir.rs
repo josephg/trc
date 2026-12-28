@@ -355,7 +355,7 @@ impl Inst {
     pub fn crossing_local(&self, i: usize, far: &[(u32, u32)]) -> Option<u32> {
         match self.goes() {
             Goes::Local(l) => Some(l),
-            Goes::FarLocal => far.iter().find(|c| c.0 == i as u32).map(|c| c.1),
+            Goes::FarLocal => far.binary_search_by_key(&(i as u32), |c| c.0).ok().map(|at| far[at].1),
             _ => None,
         }
     }
@@ -368,7 +368,8 @@ impl Inst {
     pub fn cross(&mut self, i: u32, l: u32, far: &mut Vec<(u32, u32)>) {
         self.set_goes(Goes::Local(l));
         if self.goes() == Goes::FarLocal {
-            far.push((i, l));
+            // In the order of the instructions. Hardly any comes much later than those behind it.
+            far.insert(far.partition_point(|c| c.0 < i), (i, l));
         }
     }
 }
@@ -1489,7 +1490,9 @@ impl<'a> Ir<'a> {
             if t == Ty::NONE {
                 "?".into()
             } else {
-                let t = res(g, self.ltres, t);
+                // Of a closure whose fn is still read there are none.
+                let is_open = t.is_local() && t.local_number() as usize >= self.ltres.len();
+                let t = if is_open { t } else { res(g, self.ltres, t) };
                 if t.is_local() {
                     format!("?{:x}", t.bits())
                 } else {
