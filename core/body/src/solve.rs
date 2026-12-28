@@ -2,7 +2,7 @@
 //! What must hold waits in the solver's `Open`; here is only what the checker knows of it: the token, and which callee
 //! wants to know the impl.
 
-use crate::code::ClosureKind;
+use crate::code::{CalleeId, ClosureId, ClosureKind};
 use crate::coerce::{Candidate, Step};
 use crate::door::{Door, Noted};
 use crate::infer::{Infer, Snapshot};
@@ -65,7 +65,7 @@ pub struct Trial {
 struct Owed<'w> {
     what: What<'w>,
     tok: u32,
-    callee: Option<u32>,
+    callee: Option<CalleeId>,
 }
 #[derive(Clone, Copy)]
 enum What<'w> {
@@ -80,8 +80,8 @@ pub struct SolveState {
     /// By question of `Open`: the token.
     pub toks: Vec<u32>,
     /// Questions whose impl a callee wants to know, and those that are answered already.
-    pub callees: Vec<(u32, u32)>,
-    pub impls: Vec<(u32, ImplId)>,
+    pub callees: Vec<(u32, CalleeId)>,
+    pub impls: Vec<(CalleeId, ImplId)>,
     /// What came up while a type was looked at, and is not asked yet.
     pub fresh: Vec<Ty>,
     /// Arguments that must be `Sized`. Looked at when the body ends.
@@ -299,12 +299,12 @@ impl<'w, W: Door> Solver<'w, W> {
             self.s.fresh.push(goal);
         }
     }
-    pub fn register(&mut self, goal: Ty, tok: u32, callee: Option<u32>) {
+    pub fn register(&mut self, goal: Ty, tok: u32, callee: Option<CalleeId>) {
         self.owed.push(Owed { what: What::Goal(goal), tok, callee })
     }
     /// All that the use of a function demands. The callee wants to know the impl of the first that is about the
     /// function's own trait.
-    pub fn need_fn(&mut self, func: &'w Func, args: Tys, tok: u32, callee: Option<u32>) {
+    pub fn need_fn(&mut self, func: &'w Func, args: Tys, tok: u32, callee: Option<CalleeId>) {
         if !func.needs.is_empty() || !func.sized.is_empty() {
             self.owed.push(Owed { what: What::Func(func, args), tok, callee })
         }
@@ -345,7 +345,7 @@ impl<'w, W: Door> Solver<'w, W> {
         self.owed = owed;
     }
     /// Answers a question at once, or enters it with those that wait.
-    fn put(&mut self, goal: Ty, tok: u32, callee: Option<u32>) {
+    fn put(&mut self, goal: Ty, tok: u32, callee: Option<CalleeId>) {
         if callee.is_none()
             && let Some(answer) = self.ty.a.known_yes(goal, self.env)
         {
@@ -501,7 +501,7 @@ impl<'w, W: Door> Solver<'w, W> {
         self.s.sized = sized;
     }
     /// The impl by which a callee's own trait holds, if it is one.
-    pub fn impls_of_callees(&mut self) -> Vec<(u32, ImplId)> {
+    pub fn impls_of_callees(&mut self) -> Vec<(CalleeId, ImplId)> {
         let found = self
             .s
             .callees
@@ -675,11 +675,11 @@ impl<'w, W: Door> Solver<'w, W> {
     pub fn closure(&self, d: D) -> Option<&ClosureSig> {
         self.s.closures.iter().find(|c| c.d == d)
     }
-    pub fn closure_id(&self, ty: Ty) -> Option<u32> {
+    pub fn closure_id(&self, ty: Ty) -> Option<ClosureId> {
         let K::Closure(d) = self.ty.a.ts.k(self.ty.shallow(ty)) else {
             return None;
         };
-        self.s.closures.iter().position(|c| c.d == d).map(|n| n as u32)
+        self.s.closures.iter().position(|c| c.d == d).map(ClosureId::new)
     }
     /// The bounds in scope on this type: the trait and the whole goal, those from its own declaration included.
     pub fn bounds_on(&mut self, ty: Ty) -> Vec<(TraitId, Ty)> {
