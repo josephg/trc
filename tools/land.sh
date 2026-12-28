@@ -17,7 +17,7 @@ tree=$(git merge-tree --write-tree --name-only main "$branch") || { echo "$tree"
 merge=$(git commit-tree "$tree" -p "$main" -p "$branch" -m "$2")
 work=$(mktemp -d); trap 'cd "$root"; git worktree remove --force "$work"' EXIT
 git worktree add --quiet --detach "$work" "$merge"
-cd "$work"; q() { "$root/../queue/bin/q" test --first --as "landing $1" --build iter "${@:2}"; }
+cd "$work"; q() { "$(dirname "$root")/queue/bin/q" test --first --as "landing $1" --build iter "${@:2}"; }
 rustc=
 if [[ " ${*:3}" != *" OLD="* ]] && ! git diff --quiet "$main" "$merge" -- core; then
   q "$1" --name "landing, rustc's tests" --build "THEIRS=$main:iter" --cores 8 --limit 20m --tail 60 -- tools/against.py & rustc=$!

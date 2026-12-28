@@ -6,7 +6,7 @@ Everything here was measured on 2026-12-23 with derust 056d5a0 on leaf, target x
     tools/upstream.py --cc $DERUST --rust $T              # all of tests/ui, compared with tests/upstream/ui-real.txt
     tools/upstream.py --cc $DERUST --rust $T --update     # new baseline
     tools/upstream.py --cc $DERUST --rust $T --next --show none  # which features unlock most
-    tools/upstream.py --cc core/target/release/derust --show wrong macros/    # on the Mac, 4 processes; run tools/memguard.py beside it
+    tools/memguard.py tools/upstream.py --cc core/target/release/derust --show wrong macros/    # on the Mac, 4 processes
     tools/upstream.py --cc .. --bugs                # the 118 small programs of tests/upstream/bugs.txt
 
 ## Numbers
