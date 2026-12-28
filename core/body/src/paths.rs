@@ -49,8 +49,16 @@ impl Paths {
     }
     /// The whole value of a variable.
     pub fn add_root(&mut self, local: LocalId) -> PathId {
-        self.0
-            .push(Path { local, parent: None, key: Proj::Deref, child: None, next: None, coarse: false, fields: 0, place: None });
+        self.0.push(Path {
+            local,
+            parent: None,
+            key: Proj::Deref,
+            child: None,
+            next: None,
+            coarse: false,
+            fields: 0,
+            place: None,
+        });
         PathId::new(self.0.len() - 1)
     }
     /// The part `key` of `parent`; `coarse` if it is made now and cannot be named.
@@ -60,8 +68,16 @@ impl Paths {
         }
         let new = PathId::new(self.0.len());
         let Path { local, child, .. } = self[parent];
-        self.0
-            .push(Path { local, parent: Some(parent), key, child: None, next: child, coarse, fields: 0, place: None });
+        self.0.push(Path {
+            local,
+            parent: Some(parent),
+            key,
+            child: None,
+            next: child,
+            coarse,
+            fields: 0,
+            place: None,
+        });
         self[parent].child = Some(new);
         new
     }
@@ -70,7 +86,8 @@ impl Paths {
     }
     /// Is all that its parent had to drop gone with it and those beside it?
     pub fn is_last(&self, path: PathId, is_gone: impl Fn(PathId) -> bool) -> bool {
-        let Path { parent: Some(parent), key: Proj::Field { variant, .. }, fields: count @ 1.., .. } = self[path] else {
+        let Path { parent: Some(parent), key: Proj::Field { variant, .. }, fields: count @ 1.., .. } = self[path]
+        else {
             return false;
         };
         let beside = self.children(parent).filter(|child| {

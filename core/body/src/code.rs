@@ -199,7 +199,7 @@ pub enum Op {
     /// Goes to `cases[b..b + n]` by operand `a`, an integer, `bool` or `char`; for more than 65,535 cases, use several.
     /// If none fits, goes on.
     Switch,
-    /// Drops the first `n` values, at least one, of the chain from `a` (`DropId` + 1), and goes to label `b`.
+    /// Drops the first `n` values, at least one, of the chain from `a`, as `chain_bits` has it, and goes to label `b`.
     Exit,
     /// Drops all of the chain from `b` (0: nothing, else `DropId` + 1), then returns operand `a`, which was read
     /// before.

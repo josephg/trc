@@ -1257,11 +1257,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         if !self.s.f.live {
             return;
         }
-        let inst = Inst {
-            a: op.bits(),
-            b: 0,
-            ..Inst::of(Op::Return, self.sol.ty.plain.never)
-        };
+        let inst = Inst { a: op.bits(), b: 0, ..Inst::of(Op::Return, self.sol.ty.plain.never) };
         self.emit(inst);
         self.s.f.live = false;
     }

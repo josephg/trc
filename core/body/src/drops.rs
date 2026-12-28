@@ -139,8 +139,8 @@ pub struct Walk {
     /// What scopes will drop, the outermost first, and how many of them have a `head` that still holds.
     stack: Vec<Entry>,
     valid: usize,
-    /// By root: the lowest place in the stack where it was entered, or `NOWHERE`; and whether it ever was.
-    stands: Vec<u32>,
+    /// By root: the lowest place in the stack where it stands, if it does; and whether it ever did.
+    stands: Vec<Option<u32>>,
     entered: Vec<bool>,
     labels: Vec<LabelState>,
     /// By path: the last comparison that has met it.
@@ -160,7 +160,6 @@ pub struct Walk {
     /// There has to be one more round, so no chains are made in this one any more.
     again: bool,
 }
-const NOWHERE: u32 = u32::MAX;
 
 /// One function that is walked.
 struct Run<'a> {
@@ -197,7 +196,7 @@ impl Walk {
         self.there.clear();
         self.there.resize(paths, There::No);
         self.stands.clear();
-        self.stands.resize(paths, NOWHERE);
+        self.stands.resize(paths, None);
         self.entered.clear();
         self.entered.resize(paths, false);
         self.stamps.resize(paths, 0);
@@ -226,15 +225,15 @@ impl Walk {
         let outer = self.stack.partition_point(|entry| entry.depth < depth);
         let Some(top) = top else { return outer };
         let stands = |entry: &Entry| entry.path == top;
-        match self.stands[top.index()] as usize {
-            at if self.stack.get(at).is_some_and(stands) => at + 1,
+        match self.stands[top.index()].map(|at| at as usize) {
+            Some(at) if self.stack.get(at).is_some_and(stands) => at + 1,
             _ => self.stack.iter().rposition(stands).map_or(outer, |at| at + 1),
         }
     }
     /// What stands from `at` on has moved.
     fn stand(&mut self, at: usize) {
         for (i, entry) in self.stack.iter().enumerate().skip(at).rev() {
-            self.stands[entry.root.index()] = i as u32
+            self.stands[entry.root.index()] = Some(i as u32)
         }
         self.valid = self.valid.min(at)
     }
@@ -276,10 +275,10 @@ impl Run<'_> {
     /// Chains that have it are to be made anew.
     fn changed(&mut self, path: PathId) {
         let root = self.paths.root(path);
-        let at = self.walk.stands[root.index()] as usize;
-        if at == NOWHERE as usize || self.walk.deep[root.index()] {
+        let Some(at) = self.walk.stands[root.index()].filter(|_| !self.walk.deep[root.index()]) else {
             return;
-        }
+        };
+        let at = at as usize;
         if self.walk.stack.len() - at > DEEP {
             self.walk.found_deep[root.index()] = true
         }
@@ -299,16 +298,16 @@ impl Run<'_> {
     }
     fn leave(&mut self, path: PathId) {
         let root = self.paths.root(path);
-        if self.walk.stands[root.index()] == NOWHERE {
+        if self.walk.stands[root.index()].is_none() {
             return;
         }
         if let Some(at) = self.walk.stack.iter().rposition(|entry| entry.path == path) {
             self.walk.stack.remove(at);
-            self.walk.stands[root.index()] = NOWHERE;
+            self.walk.stands[root.index()] = None;
             self.walk.stand(at);
             // Of a closure's captures, others of the same variable may be there.
             if let Some(other) = self.walk.stack[..at].iter().position(|entry| at < DEEP && entry.root == root) {
-                self.walk.stands[root.index()] = other as u32
+                self.walk.stands[root.index()] = Some(other as u32)
             }
         }
     }
@@ -456,14 +455,16 @@ impl Run<'_> {
         let mut out = Vec::new();
         for i in from..self.walk.log.len() {
             let (path, before) = self.walk.log[i];
-            if std::mem::replace(&mut self.walk.stamps[path.index()], self.walk.stamp) == self.walk.stamp {
+            let stamp = &mut self.walk.stamps[path.index()];
+            if *stamp == self.walk.stamp {
                 continue;
             }
+            *stamp = self.walk.stamp;
             let there = self.walk.there[path.index()];
             let root = self.paths.root(path).index();
             // What was scheduled later is gone where the label is. A variable of a function around this one, or a
             // place that no scope drops, is there everywhere.
-            if there != before && (!self.walk.entered[root] || self.walk.stands[root] < staying) {
+            if there != before && (!self.walk.entered[root] || self.walk.stands[root].is_some_and(|at| at < staying)) {
                 // What a loop does not know at its start may be known at its end.
                 if !(self.walk.labels[label.index()].is_loop && before == There::Maybe) {
                     out.push((path, there))
