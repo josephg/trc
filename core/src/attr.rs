@@ -1,6 +1,9 @@
 //! Attributes other than those that `collect::attrs` knows by their number: found by text, as they are rare.
 use crate::{attributes::*, collect::*, glob::*, lex::*, link::LibKind, mac::Fragment};
-use std::sync::atomic::Ordering::*;
+use std::{
+    collections::HashMap,
+    sync::{atomic::Ordering::*, LazyLock},
+};
 
 /// Do any two of these have a bit in common?
 pub const fn apart(l: &[u32]) -> bool {
@@ -171,21 +174,27 @@ const KNOWN: &[&str] = &[
 const FEATURES: &[&str] =
     &["never_type_fallback", "ref_pat_eat_one_layer_2024", "ref_pat_eat_one_layer_2024_structural"];
 
+enum Named {
+    Known,
+    Removed,
+}
+/// All names that rustc knows, from tools/features.py. `-NAME`: it was removed.
+static FEATURE_NAMES: LazyLock<HashMap<&str, Named, Bh>> = LazyLock::new(|| {
+    let read = |line: &'static str| match line.strip_prefix('-') {
+        Some(name) => (name, Named::Removed),
+        None => (line, Named::Known),
+    };
+    include_str!("features.txt").lines().map(read).collect()
+});
+
 /// Is there a feature `n`? A crate with `staged_api` makes its own, and libraries may.
 fn known(g: &G, q: u32, n: &str) {
-    // Sorted; from tools/features.py. `-NAME`: it was removed.
-    const ALL: &str = include_str!("features.txt");
-    let no = match ALL.lines().find(|x| x.strip_prefix('-').unwrap_or(x) == n) {
-        Some(x) => {
-            if x.starts_with('-') {
-                CompileError::new(q, "feature has been removed")
-                    .with_code(557)
-                    .label("feature has been removed")
-                    .raise();
-            } else {
-                return;
-            }
-        }
+    let no = match FEATURE_NAMES.get(n) {
+        Some(Named::Removed) => CompileError::new(q, "feature has been removed")
+            .with_code(557)
+            .label("feature has been removed")
+            .raise(),
+        Some(Named::Known) => return,
         None => "unknown feature",
     };
     if no == "unknown feature"

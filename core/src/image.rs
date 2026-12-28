@@ -909,7 +909,7 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
     if crate::inside() || found.is_empty() {
         return vec![];
     }
-    let written: std::collections::HashSet<(u32, u32)> = {
+    let written: std::collections::HashSet<(u32, u32), Bh> = {
         let from = if g.win.no == 0 {
             BoundId::default()
         } else {
