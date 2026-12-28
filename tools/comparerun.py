@@ -357,6 +357,8 @@ def edits(samples, compilers, program, changes):
 
 def change(folder, file, old, new, back):
     path = f"{folder}/{file}"
+    if not os.path.exists(path):
+        raise Failed(f"{path} is not there")
     with open(path) as f:
         text = f.read()
     if back:
@@ -406,6 +408,7 @@ def edits_with_cargo(samples, compilers, program, edit):
 MOLD = f"{HERE}/mold/libexec/mold"
 FAST = f"-Zthreads=8 -Clinker-features=-lld -Clink-arg=-B{MOLD}"
 OURS = {"derust": "no", "derust borrowck": "yes"}  # the borrow checker
+MAIN = {"ripgrep-16.0.0": ("crates/core/main.rs", "fn main() -> ExitCode {")}  # of the others: src/main.rs
 RUSTC_CRATES = ["tokio", "syn", "regex_automata", "serde_core", "clap_builder", "zerocopy"]
 
 
@@ -461,7 +464,8 @@ def rustc_programs(samples, compilers, name, command, rounds, only=None):
     for side in in_turns(list(sides), rounds):
         shutil.rmtree(f"{WORK}/target-{side.replace(' ', '-')}", ignore_errors=True)
         attempt(samples, f"{command} {name}", side, lambda: cargo(side, "from nothing"))
-    _, _, file, old, new, _ = EDITS[0]
+    file, old = MAIN.get(name, ("src/main.rs", "fn main() {"))
+    new = f'{old} println!("{{}}", 6 * 7);'
     for _ in range(rounds):
         for back in (False, True):
             change(folder, file, old, new, back)
