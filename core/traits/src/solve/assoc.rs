@@ -146,7 +146,7 @@ impl<I: Items> Asker<'_, I> {
         let id = match self.terms.kind(term) {
             Kind::Assoc(id) => id,
             Kind::Opaque(id) => {
-                let Some(hidden) = self.items.opaque(id).and_then(|o| o.hidden) else {
+                let Some(hidden) = self.items.hidden(id) else {
                     return term;
                 };
                 let arguments = self.children_of(term);

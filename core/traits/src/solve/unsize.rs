@@ -132,11 +132,14 @@ impl<I: Items> Asker<'_, I> {
         let Some(adt) = self.items.adt(adt_id) else {
             return never();
         };
-        let (true, Some(last)) = (adt.is_struct, adt.last) else {
+        let Some(inside) = self.items.inside(adt_id).filter(|_| adt.is_struct) else {
+            return never();
+        };
+        let Some(last) = inside.last else {
             return never();
         };
         let mut may_change = self.parameters_of(last.erased);
-        for field in adt.fields.iter().filter(|f| f.written != last.written) {
+        for field in inside.fields.iter().filter(|f| f.written != last.written) {
             let used = self.parameters_of(field.erased);
             may_change.retain(|i| !used.contains(i));
         }
