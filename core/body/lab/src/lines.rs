@@ -275,6 +275,11 @@ impl Reader<'_> {
     }
 }
 
+/// Where a label is: its block, and how many scopes are open there.
+struct Target {
+    block: usize,
+    depth: usize,
+}
 /// Goes to a label, and drops these on the way.
 struct Way {
     from: usize,
@@ -307,7 +312,7 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
     let mut open: Vec<(LiveScope, Vec<LocalId>)> = Vec::new();
     let mut blocks = vec![Block::default()];
     let mut ways: Vec<Way> = Vec::new();
-    let mut at_label: HashMap<LabelId, (usize, usize)> = HashMap::new();
+    let mut at_label: HashMap<LabelId, Target> = HashMap::new();
     let mut is_live = true;
     let mut told = f.told.iter().peekable();
     for n in 0..=insts.len() {
@@ -319,7 +324,7 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
                     blocks[before].next.push(before + 1)
                 }
                 is_live = true;
-                at_label.insert(*label, (before + 1, open.len()));
+                at_label.insert(*label, Target { block: before + 1, depth: open.len() });
                 continue;
             }
             let lines = &mut blocks.last_mut().expect("one at least").lines;
@@ -351,9 +356,7 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
         };
         let inst = &f.insts[*at as usize];
         let from = blocks.len() - 1;
-        let mut lines = std::mem::take(&mut blocks[from].lines);
-        reader.instruction(InstId::new(*at as usize), inst, &mut lines);
-        blocks[from].lines = lines;
+        reader.instruction(InstId::new(*at as usize), inst, &mut blocks[from].lines);
         let labels: Vec<LabelId> = match inst.op {
             Op::Jump => vec![LabelId(inst.a)],
             Op::Unless | Op::Exit => vec![LabelId(inst.b)],
@@ -391,7 +394,7 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
         }
     }
     for Way { from, to, open, drops } in &ways {
-        let (block, depth) = at_label[to];
+        let Target { block, depth } = at_label[to];
         blocks[*from].next.push(block);
         let left = reader.left(open.get(depth..).unwrap_or_default(), drops);
         blocks[*from].lines.extend(left)
