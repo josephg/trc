@@ -3,11 +3,11 @@
 //! The reader says of each drop what is there. Where only a flag can tell, there is one here for the value and for each
 //! part of it that is moved anywhere in the body.
 
-use crate::ir::{self, NONE, Node, Op as Out, Path, Ref, left};
-use crate::lower::{Pass, Res, moved, state_of};
+use crate::ir::{self, left, Node, Op as Out, Path, Ref, NONE};
+use crate::lower::{moved, state_of, Pass, Res};
 use crate::places::{Spot, Way};
 use crate::rows::{Form, RowId};
-use crate::target::{Refused, Target, no};
+use crate::target::{no, Refused, Target};
 use derust_body::code::{By, DropId, DropState, Inst, InstId, Op, Operand, PlaceId, Proj};
 
 /// `Path::field` of a root: it is there from the start.

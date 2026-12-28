@@ -2,12 +2,11 @@
 //! two words back, `Way::Two`, low one first. What takes more than a few steps is a routine of the runtime.
 
 use crate::calls::Types;
-use crate::ir::{Op as Out, Ref, told};
+use crate::ir::{told, Op as Out, Ref};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Row, RowId};
-use crate::target::{Overflow, Refused, Routine, Target, no};
-use derust_body::code::Inst;
+use crate::target::{no, Overflow, Refused, Routine, Target};
 
 pub(crate) type Halves = (Ref, Ref);
 
@@ -85,9 +84,9 @@ impl<T: Target> Pass<'_, T> {
         Ok(Way::Two(low, high))
     }
     /// `Op::Un` for a wide value.
-    pub fn unary_wide(&mut self, x: Inst, value: Value, signed: bool) -> Res<Way> {
+    pub fn unary_wide(&mut self, not: bool, value: Value, signed: bool) -> Res<Way> {
         let of = self.halves(value)?;
-        let (low, high) = if x.flags == Inst::NOT {
+        let (low, high) = if not {
             let ones = self.w.number(-1);
             (self.word(Out::XOR, of.0, ones), self.word(Out::XOR, of.1, ones))
         } else {
@@ -265,7 +264,11 @@ impl<T: Target> Pass<'_, T> {
             let (low, high) = self.wrapping_wide(Out::WMUL, a, b);
             return Ok(Way::Two(low, high));
         }
-        let routine = if signed { Routine::MultiplySigned } else { Routine::Multiply };
+        let routine = if signed {
+            Routine::MultiplySigned
+        } else {
+            Routine::Multiply
+        };
         let args = [Way::Two(a.0, a.1), Way::Two(b.0, b.1)];
         if self.overflow == Overflow::Checked {
             return self.routine(routine, id, &args, None, Some(told::MULTIPLY));
@@ -310,7 +313,7 @@ impl<T: Target> Pass<'_, T> {
     }
 
     /// By how much is shifted, whatever type says it, as a word: one that is negative is too large.
-    fn amount(&mut self, value: Value, op: Out) -> Res<Ref> {
+    pub fn amount(&mut self, value: Value, op: Out) -> Res<Ref> {
         let row = *self.s.rows.row(value.row()?);
         if let Form::Wide { .. } = row.form {
             let (low, high) = self.halves(value)?;
@@ -355,7 +358,11 @@ impl<T: Target> Pass<'_, T> {
             }
             (_, 64..) => {
                 let less = self.w.number((n - 64) as i64);
-                let rest = if n == 64 { high } else { self.plain(Out::SHR, signed, high, less) };
+                let rest = if n == 64 {
+                    high
+                } else {
+                    self.plain(Out::SHR, signed, high, less)
+                };
                 let top = if signed {
                     let all = self.w.number(63);
                     self.plain(Out::SHR, true, high, all)
@@ -411,8 +418,16 @@ impl<T: Target> Pass<'_, T> {
         let r = self.one(value)?;
         if from.scalar & crate::lower::FLOAT != 0 {
             let double = self.k.floats[1];
-            let r = if from.ty == double { r } else { self.w.one(Out::CAST, double, r, from.ty.0) };
-            let routine = if signed { Routine::DoubleToSigned } else { Routine::DoubleTo };
+            let r = if from.ty == double {
+                r
+            } else {
+                self.w.one(Out::CAST, double, r, from.ty.0)
+            };
+            let routine = if signed {
+                Routine::DoubleToSigned
+            } else {
+                Routine::DoubleTo
+            };
             return self.routine(routine, to, &[Way::One(r)], None, None);
         }
         let is_signed = from.scalar & 4 != 0;
@@ -445,7 +460,12 @@ impl<T: Target> Pass<'_, T> {
     /// Calls a routine of the runtime. Wide arguments go by address, and are only read. `to`: where a result in memory
     /// goes, if not where the instruction wants it. `kind`: what a panic in it says.
     fn routine(
-        &mut self, routine: Routine, ret: RowId, args: &[Way], to: Option<(Ref, u32)>, kind: Option<u32>,
+        &mut self,
+        routine: Routine,
+        ret: RowId,
+        args: &[Way],
+        to: Option<(Ref, u32)>,
+        kind: Option<u32>,
     ) -> Res<Way> {
         let wide = self.k.wide;
         for arg in args {
@@ -474,7 +494,11 @@ impl<T: Target> Pass<'_, T> {
 }
 
 fn shift_kind(op: Out) -> u32 {
-    if op == Out::SHL { told::SHIFT_LEFT } else { told::SHIFT_RIGHT }
+    if op == Out::SHL {
+        told::SHIFT_LEFT
+    } else {
+        told::SHIFT_RIGHT
+    }
 }
 /// What an operator gives for two known numbers, if that is no panic.
 fn folded(op: Out, a: u128, b: u128, signed: bool) -> Option<u128> {

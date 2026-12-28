@@ -455,6 +455,10 @@ impl Target for Layouts<'_> {
             Constants::Late(id.0, args[0].0)
         })
     }
+    fn evaluate(&mut self, _: Ty, _: &mut derust_lower::Body) -> Res<Constants> {
+        self.objects += 1;
+        Ok(Constants::Object(self.objects, 0))
+    }
     fn float(&mut self, text: Symbol, _: Ty) -> Res<i64> {
         let text = self.w.symbols.text(text).replace('_', "");
         let text = text.trim_end_matches("f32").trim_end_matches("f64");

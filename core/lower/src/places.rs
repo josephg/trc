@@ -1,9 +1,9 @@
 //! Where the value of a place is: in registers, or at an address and an offset.
 
 use crate::ir::{self, Op as Out, Ref};
-use crate::lower::{Changed, FLOAT, Pass, Res};
+use crate::lower::{Changed, Pass, Res, FLOAT};
 use crate::rows::{Class, Form, RowId, Tells};
-use crate::target::{Refused, Target, no};
+use crate::target::{no, Refused, Target};
 use derust_body::code::{Operand, Place as Named, PlaceId, Proj, View};
 
 #[derive(Clone, Copy, PartialEq, Debug)]

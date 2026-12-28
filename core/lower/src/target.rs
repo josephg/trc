@@ -1,6 +1,6 @@
 //! What the pass asks of the compiler. All of it is cold: `Rows` keeps the answers.
 
-use crate::ir::Ty;
+use crate::ir::{Body, Ty};
 use crate::rows::{Row, Variant};
 use derust_body::code::{ClosureId, Code};
 use derust_body::items::{ConstId, FnId};
@@ -40,9 +40,6 @@ pub enum Refused {
     ConstantParameter,
     /// A constant that lies neither in an object nor in a register.
     ConstantElsewhere,
-    ReferenceToOpenConstant,
-    ReferenceToComputedConstant,
-    ReferenceToConstantWithItem,
     /// A panic has to drop something at an address that is worked out on some ways only.
     DropAtOpenAddress,
     // The code says what cannot be: a fault of the reader or of this pass.
@@ -169,6 +166,10 @@ pub enum Constants {
     Late(u32, u32),
     /// A static: its address.
     Static(u32),
+    /// Each thread has its own.
+    OfThread(u32),
+    /// A static of another program: its address lies there.
+    Slot(u32),
 }
 
 /// One word pair that `fmt::Arguments` gets: which argument, and the fn that shows it.
@@ -204,6 +205,9 @@ pub trait Target {
     /// The fn whose name has this type, and its arguments.
     fn fn_named(&mut self, ty: Ty) -> Asked<(Callee, Vec<Ty>)>;
     fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty) -> Asked<Constants>;
+    /// The value, of this type, that these instructions leave in their first local: an `Object`, or `Late` if it hangs
+    /// on the parameters of the body.
+    fn evaluate(&mut self, ty: Ty, body: &mut Body) -> Asked<Constants>;
     fn float(&mut self, text: Symbol, ty: Ty) -> Asked<i64>;
     /// An object with the bytes of this literal, and how many. `None`: a reference to an array, which says its length
     /// itself.

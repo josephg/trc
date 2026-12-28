@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod calls;
+mod constants;
 mod flow;
 pub mod ir;
 mod lower;

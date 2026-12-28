@@ -58,6 +58,9 @@ impl<T: Target> Target for Timed<'_, T> {
     fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty) -> Result<Constants, Refused> {
         self.timed(4, |t| t.constant(id, args, ty))
     }
+    fn evaluate(&mut self, ty: Ty, body: &mut ir::Body) -> Result<Constants, Refused> {
+        self.timed(4, |t| t.evaluate(ty, body))
+    }
     fn float(&mut self, text: Symbol, ty: Ty) -> Result<i64, Refused> {
         self.timed(4, |t| t.float(text, ty))
     }

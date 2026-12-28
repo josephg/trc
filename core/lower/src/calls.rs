@@ -1,10 +1,10 @@
 //! Calls, and what `format_args!` makes.
 
-use crate::ir::{self, Op as Out, Ref, Ty, goes, told};
+use crate::ir::{self, goes, told, Op as Out, Ref, Ty};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId};
-use crate::target::{CallBy, FormatArg, Refused, Target, no};
+use crate::target::{no, CallBy, FormatArg, Refused, Target};
 use derust_body::code::{Callee, Inst, Operand, View};
 use derust_body::types::Tys;
 
@@ -25,13 +25,7 @@ impl<T: Target> Pass<'_, T> {
             Callee::Fn { id, args, .. } => {
                 let callee = self.s.rows.callee(self.t, id)?;
                 self.arguments(list)?;
-                let target = if callee.generic {
-                    let at = self.w.b.gargs.len() as u32;
-                    self.type_arguments(args)?;
-                    self.generic(callee.number, at)
-                } else {
-                    callee.number
-                };
+                let target = self.named(callee, args)?;
                 if callee.is_clone {
                     return self.clone_of(ret);
                 }
@@ -52,6 +46,15 @@ impl<T: Target> Pass<'_, T> {
                 self.call_value(value, &list[1..], ret, Some((by, args)))
             }
         }
+    }
+    /// How a call names this fn with these arguments.
+    pub fn named(&mut self, callee: crate::target::Callee, args: Tys) -> Res<u32> {
+        if !callee.generic {
+            return Ok(callee.number);
+        }
+        let at = self.w.b.gargs.len() as u32;
+        self.type_arguments(args)?;
+        Ok(self.generic(callee.number, at))
     }
     fn type_arguments(&mut self, args: Tys) -> Res<()> {
         for term in self.types_of(args) {
@@ -79,7 +82,7 @@ impl<T: Target> Pass<'_, T> {
         }
         Ok(())
     }
-    fn argument(&mut self, value: Value, is_copy: bool) -> Res<()> {
+    pub fn argument(&mut self, value: Value, is_copy: bool) -> Res<()> {
         let id = value.row()?;
         match value.way {
             Way::Nothing => {}
@@ -120,9 +123,7 @@ impl<T: Target> Pass<'_, T> {
     }
     /// The same, but only returns what it gives. `room`: where a result in memory goes, if not where the instruction
     /// wants it.
-    pub fn emit_to(
-        &mut self, target: u32, ret: RowId, types: Types, room: Option<(Ref, u32)>,
-    ) -> Res<(u32, Way)> {
+    pub fn emit_to(&mut self, target: u32, ret: RowId, types: Types, room: Option<(Ref, u32)>) -> Res<(u32, Way)> {
         let row = *self.s.rows.row(ret);
         let mut args = std::mem::take(&mut self.s.args);
         let in_registers = row.class == Class::Memory && row.passing != Passing::ByAddress;
