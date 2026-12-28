@@ -41,6 +41,7 @@ fn home_of(name: &str) -> &'static str {
         "from_elem" => "alloc::vec",
         "drop" => "core::mem",
         "Result" => "core::result",
+        "Cell" => "core::cell",
         _ => "",
     }
 }

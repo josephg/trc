@@ -173,6 +173,9 @@ macro_rules! todo { () => { fail("todo") }; ($text:expr) => { fail($text) }; }
 macro_rules! matches { ($e:expr, $p:pat $(if $g:expr)? $(,)?) => { match $e { $p $(if $g)? => true, _ => false } }; }
 pub fn from_elem<T: Clone>(elem: T, n: usize) -> Vec<T>;
 pub fn drop<T>(x: T);
+pub struct Cell<T> { no: T }
+impl<T> Cell<T> { pub fn new(value: T) -> Cell<T>; pub fn set(&self, val: T); }
+impl<T: Copy> Cell<T> { pub fn get(&self) -> T; }
 
 // ---- Box, Vec, slices, String, str
 pub struct Box<T: ?Sized>(T);

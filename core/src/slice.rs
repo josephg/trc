@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 thread_local! {
+    static WORKER: Cell<Option<onepass::Worker>> = const { Cell::new(None) };
     static NOT: String = std::env::var("SLICE_NOT").unwrap_or_default();
     pub static OFF: Cell<bool> = const { Cell::new(false) };
     pub static LAB: Cell<usize> = const { Cell::new(0) };
@@ -236,10 +237,12 @@ impl<'g> Fx<'g> {
             return no("not in the lab");
         };
         let lab = OnePass { tree: true };
-        let mut worker = lab.worker(w);
+        // One for all bodies, as a thread of the compiler would keep it.
+        let mut worker = WORKER.with(|x| x.take()).unwrap_or_else(|| lab.worker(w));
         AT.set([ticks(), 0, 0, 0]);
         let checked = lab.check(&mut worker, w, w.func(lf).body.unwrap(), None);
         AT.set([AT.get()[0], ticks(), 0, 0]);
+        WORKER.with(|x| x.set(Some(worker)));
         if std::env::var_os("SLICE_DUMP").is_some() {
             if let Some(c) = &checked.code {
                 eprintln!("LAB {}\n  places {:?}\n  projs {:?}", g.name(g.fns[f].name), c.places, c.projs);
@@ -458,6 +461,7 @@ impl<'g> Fx<'g> {
                 self.due_before(o, i)?;
             }
             self.s_inst(o, i, p)?;
+            self.note_fresh(o, i);
             if let Some(to) = go.get(&p) {
                 if !self.dead {
                     self.jmp(o.to_inst(*to));

@@ -4,7 +4,7 @@ import subprocess, os, glob, collections, tempfile, sys
 from concurrent.futures import ThreadPoolExecutor
 D = os.environ["DERUST"]; H = os.path.dirname(os.path.abspath(__file__)); T = tempfile.mkdtemp()
 WHAT = sys.argv[1:] or ["cases/gen*.rs", "cases/hard*.rs"]
-LEAST = int(os.environ.get("LEAST", 0)); SHOW = int(os.environ.get("SHOW", 12))
+STEP = "STEP" in os.environ; LEAST = int(os.environ.get("LEAST", 0)); SHOW = int(os.environ.get("SHOW", 12))
 def run(cmd, env=None, t=60):
     try:
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, **(env or {})}, timeout=t); return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
@@ -27,11 +27,12 @@ def one(p):
         exe = f"{T}/{n}.r{len(o)}"; want = {0: run([exe], t=10)}
         if "tick()" in open(p).read():
             k = 1
-            while k <= 256:
+            while k <= (80 if STEP else 256):
                 want[k] = run([exe], {"LAB_TICK": str(k)}, 10)
                 if want[k][0] == 0: del want[k]; break
-                k *= 2
+                k = k + 1 if STEP else k * 2
         return want
+    old = []
     for o in LIB:
         c, _, e = run([D, "-j1", *o, "--edition", "2024", "--extern", f"lab={LIB[o]}", p, "-o", f"{T}/{n}.n"], {"SLICE": p, "VERIFY": "1"})
         l = [l for l in e.splitlines() if l.startswith("SLICE ")]
@@ -39,9 +40,15 @@ def one(p):
         if c: bad = bad or ("build", " ".join(o) + e[-700:]); continue
         for k, a in wanted(o).items():
             b = run([f"{T}/{n}.n"], {"LAB_TICK": str(k)}, 10); runs += 1
+            if STEP and a[:2] != b[:2]: old.append(k)
             if a[:2] != b[:2] and not bad:
                 i = next((i for i, (x, y) in enumerate(zip(a[1], b[1])) if x != y), min(len(a[1]), len(b[1])))
                 bad = ("differs", f"{o} tick {k} exits {a[0]} {b[0]} at {i}: {a[1][max(0, i - 60):i + 40]!r} {b[1][max(0, i - 60):i + 40]!r} {b[2][-150:]}")
+    if STEP:
+        # Does today's reader do as rustc?
+        run([D, "-j1", "--edition", "2024", "--extern", f"lab={LIB[()]}", p, "-o", f"{T}/{n}.o"])
+        l = [k for k, a in wanted(()).items() if run([f"{T}/{n}.o"], {"LAB_TICK": str(k)}, 10)[:2] != a[:2]]
+        print(f"   {n}: new reader wrong at ticks {old}, today's at {l}")
     for x in ("n", "r0", "r1"):
         try: os.remove(f"{T}/{n}.{x}")
         except OSError: pass

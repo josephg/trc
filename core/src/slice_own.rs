@@ -13,6 +13,9 @@ const LIVE_IN: u32 = 1;
 /// The root of what a closure holds, among the roots by local.
 const ENV: u32 = NONE;
 
+thread_local! {
+    static TRUST: bool = std::env::var_os("SLICE_TRUST").is_some();
+}
 #[derive(Default)]
 pub struct Own {
     roots: HashMap<u32, u32>,
@@ -23,6 +26,9 @@ pub struct Own {
     nodes: HashMap<u32, u32>,
     /// The chain that `Drops::top` stands for, if it is one.
     now: Option<u32>,
+    /// By variable, its node (`DropId` + 1); variables that got their value while no chain names them yet.
+    node: HashMap<u32, u32>,
+    fresh: Vec<u32>,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Is {
@@ -31,6 +37,19 @@ enum Is {
     Asked,
 }
 
+impl Of<'_> {
+    /// Is variable `l` in the chain from `at` on?
+    fn is_due(&self, mut at: u32, l: u32) -> bool {
+        while at != 0 {
+            let d = self.fun.drops[at as usize - 1];
+            if self.code.places[d.place.index()].local.index() as u32 == l {
+                return true;
+            }
+            at = d.next.map_or(0, |n| n.0 + 1);
+        }
+        false
+    }
+}
 impl<'g> Fx<'g> {
     /// The part of a value of type `ty` that `x` leads to, as `Path` counts, and its type. `None`: what is behind a
     /// reference, or no single part.
@@ -151,7 +170,7 @@ impl<'g> Fx<'g> {
         }
         let mut asked = vec![];
         for n in 0..o.fun.drops.len() {
-            let x = o.fun.drops[n];
+            let x = self.node_of(o, n);
             self.s_asked(o, x.place, x.state, x.parts, &mut asked)?;
         }
         for n in 0..o.ex.len() {
@@ -184,6 +203,12 @@ impl<'g> Fx<'g> {
             }
         }
         Ok(())
+    }
+    /// TRICK: a node of the chains. Its state leaves out panics in drops (find 6 of the report), so with these a flag has to
+    /// say what is there. `SLICE_TRUST`: believe the reader.
+    fn node_of(&self, o: &Of, n: usize) -> lc::DropNode {
+        let x = o.fun.drops[n];
+        if self.d.by_table && !TRUST.with(|t| *t) { lc::DropNode { state: lc::DropState::Flag, ..x } } else { x }
     }
     fn s_asked(&mut self, o: &mut Of, p: lc::PlaceId, s: lc::DropState, parts: (u32, u32), l: &mut Vec<u32>) -> Res<()> {
         match s {
@@ -354,7 +379,7 @@ impl<'g> Fx<'g> {
                 _ => NONE,
             }
         } else {
-            let x = o.fun.drops[at as usize - 1];
+            let x = self.node_of(o, at as usize - 1);
             let up = self.node_at(o, x.next.map_or(0, |n| n.0 + 1))?;
             let ty = self.type_at(o, x.place)?;
             match if self.nd(ty) { self.left_at(o, x.place, x.state, x.parts)? } else { None } {
@@ -461,17 +486,19 @@ impl<'g> Fx<'g> {
         if !self.d.by_table || s == lc::DropState::Empty || !self.nd(ty) {
             return self.one_drop(o, p, s, parts);
         }
-        // The chain without the value itself.
         let at = o.own.now.unwrap_or(0);
-        let is_new = |n: &lc::Inst| {
-            n.op == LOp::Store
-                && o.same_place(lc::PlaceId(n.a), p)
-                // Another variable keeps it until then.
-                && matches!(lc::Operand::of_bits(n.b).view(), View::Value(_) | View::Const(_))
-        };
-        let new = match next.filter(is_new) {
-            Some(n) => {
-                let e = self.s_operand(o, lc::Operand::of_bits(n.b))?;
+        // TRICK (find 1): the reader does not say that a value waits for this drop. It gets to the place also if the
+        // drop panics, so nobody else owes it. Goes away when the reader says it.
+        let next = next.filter(|n| n.op == LOp::Store && o.same_place(lc::PlaceId(n.a), p) && !TRUST.with(|t| *t));
+        let from = next.map(|n| lc::Operand::of_bits(n.b));
+        let new = match from.map(|x| (x, x.view())) {
+            None | Some((_, View::Copy(_))) => None,
+            Some((_, View::Move(q))) => match self.place_of(o, q)?.v() {
+                V::L(q, off) => Some((q, off)),
+                _ => return no("a value in no memory"),
+            },
+            Some((x, _)) => {
+                let e = self.s_operand(o, x)?;
                 Some(match e.v() {
                     V::M(p, off) | V::L(p, off) => (p, off),
                     _ => {
@@ -481,42 +508,94 @@ impl<'g> Fx<'g> {
                     }
                 })
             }
-            None => None,
         };
-        let (mut above, mut n, mut found) = (vec![], at, false);
-        while n != 0 && !found {
-            let d = o.fun.drops[n as usize - 1];
-            n = d.next.map_or(0, |n| n.0 + 1);
-            found = o.same_place(d.place, p);
-            if !found {
-                above.push(d);
-            }
+        let source = from.and_then(|x| match x.view() {
+            View::Move(q) => Some(q),
+            _ => None,
+        });
+        // The lowest first: what the reader's chain has, and the variables of `fresh`, each above the node that its own
+        // goes on with, so below the temporaries of its statement.
+        let mut l = vec![at];
+        while let Some(n) = l.last().copied().filter(|n| *n != 0) {
+            l.push(o.fun.drops[n as usize - 1].next.map_or(0, |n| n.0 + 1));
         }
-        let mut top;
-        if found {
-            top = self.node_at(o, n)?;
-            if let Some((q, off)) = new {
-                top = self.push_node(ty, q, off, Left::All, top);
-            }
-            for d in above.into_iter().rev() {
-                let t = self.type_at(o, d.place)?;
-                if let (true, Some(left)) = (self.nd(t), self.left_at(o, d.place, d.state, d.parts)?) {
-                    let V::L(q, off) = self.place_of(o, d.place)?.v() else { return no("what is due is in no memory") };
-                    top = self.push_node(t, q, off, left, top);
+        let (mut top, mut is_there) = (self.node_at(o, 0)?, false);
+        for (i, n) in l.iter().enumerate().rev() {
+            if *n != 0 {
+                let d = self.node_of(o, *n as usize - 1);
+                // Find 2: the value itself is still in the chain of its own drop.
+                if o.same_place(d.place, p) {
+                    is_there = true;
+                    if let Some((q, off)) = new {
+                        top = self.push_node(ty, q, off, Left::All, top);
+                    }
+                } else if source.is_none_or(|q| !o.same_place(d.place, q)) {
+                    top = self.node_on(o, d, top)?;
                 }
             }
-        } else {
-            top = self.node_at(o, at)?;
-            if let (Some((q, off)), V::L(p, to)) = (new, self.place_of(o, p)?.v()) {
-                self.b.nodes.push(Node { ty, p, off: to, x: N_TO, b: NONE, up: top });
-                let up = self.b.nodes.len() as u32 - 1;
-                self.b.nodes.push(Node { ty, p: q, off, x: N_FROM, b: NONE, up });
-                top = up + 1;
+            for f in o.own.fresh.clone() {
+                let x = self.node_of(o, o.own.node[&f] as usize - 1);
+                let next = x.next.map_or(0, |n| n.0 + 1);
+                let here = next == *n || i + 1 == l.len() && !l.contains(&next);
+                if here && source.is_none_or(|q| !o.same_place(x.place, q)) {
+                    top = self.node_on(o, x, top)?;
+                }
             }
+        }
+        if let (false, Some((q, off)), V::L(p, to)) = (is_there, new, self.place_of(o, p)?.v()) {
+            self.b.nodes.push(Node { ty, p, off: to, x: N_TO, b: NONE, up: top });
+            let up = self.b.nodes.len() as u32 - 1;
+            self.b.nodes.push(Node { ty, p: q, off, x: N_FROM, b: NONE, up });
+            top = up + 1;
         }
         self.set_top(top);
         o.own.now = None;
         self.one_drop(o, p, s, parts)
+    }
+    fn node_on(&mut self, o: &mut Of, d: lc::DropNode, up: u32) -> Res<u32> {
+        let t = self.type_at(o, d.place)?;
+        if !self.nd(t) {
+            return Ok(up);
+        }
+        let Some(left) = self.left_at(o, d.place, d.state, d.parts)? else { return Ok(up) };
+        self.begin_local(o, o.code.places[d.place.index()].local.index())?;
+        let V::L(q, off) = self.place_of(o, d.place)?.v() else { return no("what is due is in no memory") };
+        Ok(self.push_node(t, q, off, left, up))
+    }
+    /// TRICK (find 7): the variable of a `let` has its value while the temporaries of the statement are dropped, but the
+    /// reader's chains name it only behind that. Keeps `fresh`, these variables, once instruction `i` is written. Goes
+    /// away when the reader says it, else values are dropped twice.
+    pub(super) fn note_fresh(&mut self, o: &mut Of, i: u32) {
+        if !self.d.by_table || TRUST.with(|t| *t) {
+            return;
+        }
+        if o.own.node.is_empty() {
+            for (n, d) in o.fun.drops.iter().enumerate() {
+                // One that a pattern binds is there twice: in the statement, then in its block.
+                o.own.node.insert(o.code.places[d.place.index()].local.index() as u32, n as u32 + 1);
+            }
+        }
+        let x = o.fun.insts[i as usize];
+        if x.op == LOp::Drop {
+            // It is gone itself.
+            let l = o.code.places[x.a as usize].local.index() as u32;
+            o.own.fresh.retain(|x| *x != l);
+        }
+        let n = o.fun.unwind.partition_point(|x| x.0 <= i + 1);
+        let at = n.checked_sub(1).and_then(|n| o.fun.unwind[n].1).map_or(0, |d| d.0 + 1);
+        if x.op == LOp::Store {
+            let l = o.code.places[x.a as usize];
+            let l = (l.len == 0).then_some(l.local.index() as u32).filter(|l| o.own.node.contains_key(l));
+            let l = l.filter(|l| !o.own.fresh.contains(l));
+            o.own.fresh.extend(l);
+        }
+        let mut l = std::mem::take(&mut o.own.fresh);
+        l.retain(|l| !o.is_due(at, *l));
+        // Behind anything but the drops of the statement it is another matter.
+        if !matches!(x.op, LOp::Store | LOp::Drop | LOp::Nop) {
+            l.clear();
+        }
+        o.own.fresh = l;
     }
     /// At the end of a closure that is called once: what is left of its captures. Others are dropped by who called them.
     pub(super) fn drop_env(&mut self, o: &mut Of) -> Res<()> {

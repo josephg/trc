@@ -1,7 +1,7 @@
 """Programs with std and println! against rustc, with and without -O. LEAST: fewer bodies from the new reader fail."""
 import subprocess, os, glob, tempfile, sys
 D = os.environ["DERUST"]; T = tempfile.mkdtemp(); bad = took = miss = n = 0
-H = os.path.dirname(os.path.abspath(__file__))
+H = os.path.dirname(os.path.abspath(__file__)) + "/" + os.environ.get("DIR", ".")
 def run(c, e={}): p = subprocess.run(c, capture_output=True, env={**os.environ, **e}, timeout=100); return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
 for f in sorted(glob.glob(H + "/*.rs")):
     for o in [], ["-O"]:

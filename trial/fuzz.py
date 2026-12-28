@@ -8,8 +8,18 @@ import dropfuzz as F, types
 P = types.ModuleType("tempfuzz"); exec(re.sub(r"\n(if __name__.*\n\s+)?(sys\.exit\()?main\(\)\)?\s*$", "\n", open(H + "/../tools/tempfuzz.py").read()), P.__dict__)
 D = os.environ["DERUST"]; T = tempfile.mkdtemp(); KIND, N = sys.argv[1], int(sys.argv[2]); S = int(sys.argv[3]) if len(sys.argv) > 3 else 0
 def run(c, e={}, t=20):
-    try: p = subprocess.run(c, capture_output=True, env={**os.environ, **e}, timeout=t); return p.returncode, p.stdout, p.stderr.decode(errors="replace")
-    except subprocess.TimeoutExpired: return "timeout", b"", ""
+    """No more than 4 GB of memory and 30 MB of output: what needs more fails, and is seen."""
+    def limits():
+        import resource as R
+        R.setrlimit(R.RLIMIT_AS, (4 << 30, 4 << 30)); R.setrlimit(R.RLIMIT_FSIZE, (400 << 20, 400 << 20))
+    out = tempfile.TemporaryFile(dir=T); err = tempfile.TemporaryFile(dir=T)
+    p = subprocess.Popen(c, stdout=out, stderr=err, env={**os.environ, **e}, preexec_fn=limits)
+    try: code = p.wait(t)
+    except subprocess.TimeoutExpired: p.kill(); p.wait(); code = "timeout"
+    if out.tell() > BIG[0]: BIG[0] = out.tell()
+    out.seek(0); err.seek(0); o, r = out.read(30 << 20), err.read(5 << 20); out.close(); err.close()
+    return code, o, r.decode(errors="replace")
+BIG = [0]
 if KIND == "box":
     F.BOX = True; F.TYPES += [f"Box<{t}>" for t in F.BOXED] + ["Vec<D>", "Vec<D>"]
     for l in (F.READS, F.PARTS): l.update({f"Box<{t}>": l[t] for t in F.BOXED})
@@ -82,5 +92,6 @@ with ThreadPoolExecutor(int(os.environ.get("CORES", 4))) as pool:
             elif "world" in l or "left out" in l or "changed" in l: M[l[:140]] += 1
         if what not in ("same", "rustc refuses"): print("  ", seed, what, say)
 print(dict(C)); print(M.most_common(25))
+import resource; print(f"largest child {resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >> 10} MB, most output {BIG[0] >> 20} MB")
 wrong = C["differs"] + C["build"]; least = int(os.environ.get("LEAST", 0))
 print(f"RESULT {KIND} programs {N} wrong {wrong} bodies new {took} old {old} least {least}"); sys.exit(wrong > 0 or took < least or not C["same"])
