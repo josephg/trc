@@ -13,12 +13,14 @@ use crate::pat::{Pat, PatId};
 use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, Tri};
 use crate::token::{Kind, Symbol, Tok};
+use crate::told::{Level, Tell, Written};
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
 use derust_traits::term::{Flags, Kind as TermKind, Primitive};
 
 /// A condition with its ways out: each label, and how much was scheduled there since the condition began.
 pub struct Cond {
-    fails: Vec<(LabelId, u32)>,
+    /// Counted from the level of the scope that the condition has.
+    fails: Vec<(LabelId, Level)>,
     names: u32,
 }
 
@@ -101,6 +103,9 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = declared.unwrap_or_else(|| self.sol.ty.var());
         self.type_pattern(pat, ty);
         for (_, local) in self.pattern_names(pat) {
+            self.begin_life(local, None);
+            let written = self.s.written.remove(&Written::Param(pat));
+            self.tell_type(local, written);
             if self.sol.drops(ty) != Tri::No {
                 self.schedule(local, false, None)
             }
@@ -127,6 +132,7 @@ impl<W: Door> Check<'_, '_, W> {
             if is_wild && let Is::Op(_) = val.is {
                 self.discard(val);
             } else {
+                self.tell_place(&val, if is_wild { Tell::Mention } else { Tell::Look });
                 let pl = if is_wild {
                     if let Is::Place(pl) = val.is {
                         pl
@@ -158,6 +164,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn schedule_all(&mut self, locals: Vec<LocalId>, scope: Option<ScopeNo>) {
         for local in locals {
+            self.begin_life(local, scope);
             if self.sol.drops(self.s.out.locals[local.index()].ty) != Tri::No {
                 self.schedule(local, true, scope)
             }
@@ -166,8 +173,9 @@ impl<W: Door> Check<'_, '_, W> {
 
     pub fn let_test(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>) -> LetElse {
         let names = self.names_len();
+        self.tell_place(&val, Tell::Look);
         let pl = self.place(val, hold);
-        let mark = self.s.f.marks.last().copied().unwrap_or(0);
+        let level = self.scope_level();
         self.type_pattern(pat, val.ty);
         // The names are not there in the `else`.
         let bound = self.pattern_names(pat);
@@ -177,7 +185,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.test(pat, pl, fail, &mut None, &[]);
         self.goto(on);
         self.put(fail);
-        self.drop_to(mark, true);
+        self.drop_to(level, true);
         LetElse { pat, pl, on, names: bound }
     }
     pub fn let_bind(&mut self, l: LetElse) {
@@ -200,28 +208,29 @@ impl<W: Door> Check<'_, '_, W> {
         Cond { fails: Vec::new(), names: self.names_len() }
     }
     fn fail_label(&mut self, c: &mut Cond) -> LabelId {
-        let len = self.s.f.sched.len() as u32 - self.s.f.marks.last().copied().unwrap_or(0);
+        let level = self.level().since(self.scope_level());
         if let Some((label, at)) = c.fails.last()
-            && *at == len
+            && at.sched == level.sched
         {
             return *label;
         }
         let label = self.label();
-        c.fails.push((label, len));
+        c.fails.push((label, level));
         label
     }
     /// The scope of the operand's temporaries is open, and is closed here.
     pub fn cond_bool(&mut self, c: &mut Cond, val: Val) {
         let bool = self.sol.ty.plain.bool;
         let val = self.fit(val, bool, false);
-        let mark = self.s.f.marks.last().copied().unwrap_or(0) as usize;
-        let val = self.block_value(Some(val), Want::None, mark, val.first);
+        let level = self.scope_level();
+        let val = self.block_value(Some(val), Want::None, level, val.first);
         self.close_scope();
         let op = self.use_val(val);
         let fail = self.fail_label(c);
         self.unless(op, fail);
     }
     pub fn cond_let(&mut self, c: &mut Cond, pat: PatId, val: Val) {
+        self.tell_place(&val, Tell::Look);
         let pl = self.place(val, None);
         self.type_pattern(pat, val.ty);
         let fail = self.fail_label(c);
@@ -231,11 +240,10 @@ impl<W: Door> Check<'_, '_, W> {
     /// The guarded piece is read: it goes to `end`, and what comes next is for when the condition does not hold.
     pub fn close_cond(&mut self, c: Cond, end: LabelId) {
         self.forget_names(c.names);
-        let mark = self.s.f.marks.last().copied().unwrap_or(0);
-        self.drop_to(mark, true);
+        self.drop_to(self.scope_level(), true);
         self.goto(end);
-        for (label, len) in c.fails.into_iter().rev() {
-            self.drop_to(mark + len, false);
+        for (label, level) in c.fails.into_iter().rev() {
+            self.drop_to(self.scope_level().plus(level), false);
             self.put(label);
         }
         self.close_scope();
@@ -261,6 +269,7 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = self.settle_if_open(scrut.ty);
         let outer = self.s.f.diverges;
         let tok = self.s.tape.tok(scrut.first).at;
+        self.tell_place(&scrut, Tell::Look);
         let pl = self.place(scrut, None);
         if empty {
             let place = self.place_id(pl);
@@ -346,8 +355,8 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn guard_end(&mut self, m: &Match, a: &mut Arm, val: Val) {
         let bool = self.sol.ty.plain.bool;
         let val = self.fit(val, bool, false);
-        let mark = self.s.f.marks.last().copied().unwrap_or(0) as usize;
-        let val = self.block_value(Some(val), Want::None, mark, val.first);
+        let level = self.scope_level();
+        let val = self.block_value(Some(val), Want::None, level, val.first);
         self.close_scope();
         let op = self.use_val(val);
         if a.rows.len() > 1 {
@@ -494,7 +503,7 @@ impl<W: Door> Check<'_, '_, W> {
         let some = self.emit_bin(BinOp::Eq, self.sol.ty.plain.bool, variant, one);
         let fail = self.label();
         self.unless(some, fail);
-        self.s.f.breaks.last_mut().expect("pushed").way_out = Some((fail, self.s.f.sched.len() as u32));
+        self.s.f.breaks.last_mut().expect("pushed").way_out = Some((fail, self.level()));
         let part = self.project(pl, Proj::Field { variant: 1, field: 0 });
         let item = self.settle_if_open(item);
         let val = self.val(item, Is::Place(part));
@@ -502,11 +511,10 @@ impl<W: Door> Check<'_, '_, W> {
     }
     pub fn end_for(&mut self, outer: bool) -> Val {
         let b = self.s.f.breaks.pop().expect("it was begun");
-        let (fail, len) = b.way_out.expect("of `for`");
-        let mark = self.s.f.marks.last().copied().unwrap_or(0);
-        self.drop_to(mark, true);
+        let (fail, level) = b.way_out.expect("of `for`");
+        self.drop_to(self.scope_level(), true);
         self.goto(b.next.expect("of a loop"));
-        self.drop_to(len, false);
+        self.drop_to(level, false);
         self.put(fail);
         self.close_scope();
         self.put(b.end);
@@ -838,7 +846,10 @@ impl<W: Door> Check<'_, '_, W> {
                     (wanted, *ty)
                 }
                 // Each lifetime that is left out in it may be any.
-                (Some(ty), None) => (self.bind_lives(*ty, &mut count), *ty),
+                (Some(ty), None) => {
+                    let written = self.s.written.get(&Written::Param(pats[i])).copied();
+                    (self.bind_lives(written.unwrap_or(*ty), &mut count), *ty)
+                }
                 (None, Some(both)) => both,
                 (None, None) => {
                     let var = self.sol.ty.var();
@@ -879,6 +890,9 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         for (pat, local, ty, is_plain) in plain {
+            self.begin_life(local, None);
+            let written = self.s.written.remove(&Written::Param(pat));
+            self.tell_type(local, written);
             if self.sol.drops(ty) != Tri::No {
                 self.schedule(local, true, None)
             }
@@ -903,7 +917,7 @@ impl<W: Door> Check<'_, '_, W> {
         if !self.sol.ty.a.terms.has(ty, Flags::LIFETIME) {
             return ty;
         }
-        self.sol.ty.a.terms.map(ty, &mut |ts, t, depth| {
+        let bound = self.sol.ty.a.terms.map(ty, &mut |ts, t, depth| {
             if !ts.has(t, Flags::LIFETIME) {
                 Some(t)
             } else if ts.kind(t) == TermKind::Erased {
@@ -912,7 +926,10 @@ impl<W: Door> Check<'_, '_, W> {
             } else {
                 None
             }
-        })
+        });
+        // One with a name is some lifetime from outside.
+        let bound = self.sol.ty.a.terms.erase(bound);
+        self.sol.normal(bound)
     }
     /// Its kind is told: by who asked for it, or at the end by what it captures.
     pub fn closure_kind(&mut self, id: ClosureId, kind: ClosureKind) {
@@ -948,8 +965,7 @@ impl<W: Door> Check<'_, '_, W> {
             Some(mut m) => {
                 self.merge_value(&mut m, val);
                 // The end of the join has no temporaries of the last value.
-                let mark = self.s.f.marks.last().copied().unwrap_or(0);
-                self.drop_to(mark, true);
+                self.drop_to(self.scope_level(), true);
                 self.goto(m.end);
                 let val = Val { first: val.first, last: val.last, ..self.merge_done(m) };
                 if !self.sol.ty.try_unify(ret, val.ty) {
@@ -961,7 +977,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.close_scope();
         let mark = self.s.f.marks.pop().expect("of the parameters");
-        while self.s.f.sched.len() as u32 > mark {
+        while self.s.f.sched.len() as u32 > mark.sched {
             self.unschedule()
         }
         let names = self.s.closure_names.pop().expect("it was begun");
@@ -1120,7 +1136,7 @@ impl<W: Door> Check<'_, '_, W> {
             s.wrong = true;
             return None;
         };
-        let ty = self.sol.inst(fields[n].ty, s.args);
+        let ty = self.sol.inst(fields[n].ty.erased, s.args);
         self.flush();
         if s.fields.contains(&(n as u32)) {
             self.error(Wrong::FieldTwice, at);
@@ -1129,7 +1145,33 @@ impl<W: Door> Check<'_, '_, W> {
         s.fields.push(n as u32);
         Some(ty)
     }
+    /// A union gets one field: the value is written there, and the rest of it is nothing.
+    fn union_end(&mut self, s: Struct, first: u32) -> Val {
+        let [field] = s.fields[..] else {
+            if !s.wrong {
+                self.error(Wrong::UnionFieldCount, first)
+            }
+            self.unwait_many(s.fields.len());
+            return Val { ty: s.ty, ..self.error_val() };
+        };
+        let op = self.unwait();
+        let proj = Proj::Field { variant: 0, field };
+        let ty = self.proj_ty(s.ty, proj);
+        self.flush();
+        let local = self.new_local(s.ty, None);
+        self.s.loose[local.index()] = true;
+        self.begin_life(local, None);
+        let part = self.project(Pl::of(local), proj);
+        let place = self.place_id(part);
+        self.emit_store(ty, place, op);
+        // It is read once, so it can be moved also if it could be copied.
+        let whole = self.place_id(Pl::of(local));
+        self.val(s.ty, Is::Op(Operand::moved(whole)))
+    }
     pub fn struct_end(&mut self, s: Struct, base: Option<Val>, first: u32) -> Val {
+        if self.sol.adt(s.adt).is_union && base.is_none() {
+            return self.union_end(s, first);
+        }
         let count = self.sol.adt(s.adt).variants[s.variant as usize].fields.len();
         if base.is_none() && !s.wrong && s.fields.len() < count {
             self.error(Wrong::FieldLeftOut, first)
@@ -1143,7 +1185,7 @@ impl<W: Door> Check<'_, '_, W> {
 }
 
 impl Elements {
-    pub fn want<W: Door>(&self, check: &Check<'_, '_, W>) -> Want {
+    pub fn want<W: Door>(&self, check: &mut Check<'_, '_, W>) -> Want {
         check.hint(self.now.unwrap_or(self.to))
     }
 }

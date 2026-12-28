@@ -94,13 +94,28 @@ fn values_are_dropped_as_by_rustc() {
     let said = said("order", &["order", concat!(env!("CARGO_MANIFEST_DIR"), "/small/order.txt")]);
     let end = said.lines().last().unwrap_or_default();
     // More programs change this line.
-    assert_eq!(end, "58 of 58 programs as rustc's, 0 not known; 497 runs, 4 flags", "{said}");
+    assert_eq!(end, "64 of 64 programs as rustc's, 0 not known; 546 runs, 22 flags", "{said}");
 }
 
 /// Both ways give the same code, and with notes there are some.
 #[test]
 fn notes_change_nothing() {
     said("notes", &["notes"]);
+}
+
+/// What a borrow checker reads of some programs, against what was worked out for them by hand, and is known to lead to
+/// rustc's verdicts.
+#[test]
+fn a_borrow_checker_is_told_what_it_needs() {
+    let folder = env!("CARGO_MANIFEST_DIR");
+    let (theirs, ours) = (format!("{folder}/../../../solve/src/tests/told.txt"), format!("{folder}/small/told.txt"));
+    said("lines", &["lines", &format!("{folder}/small/refused.rs"), &theirs, &ours]);
+}
+
+/// Types of `let` and `as` come with the lifetimes that rustc has read in them.
+#[test]
+fn types_are_told_as_they_are_written() {
+    said("written", &["written", "8"]);
 }
 
 /// Errors stand in the lines where rustc has them, and what it takes is taken.

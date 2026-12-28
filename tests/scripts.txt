@@ -52,4 +52,5 @@ quick full-tables python3 tests/full_tables.py {cc} -j 4
 quick build-command python3 tests/build_command.py {cc}
 quick after-errors python3 tests/after_errors.py {cc} -j 4
 quick edits python3 tools/projectfuzz.py {cc} --only-edits --known -n 12 --edits 25 -j 4
+quick edits-items python3 tools/projectfuzz.py {cc} --only-edits --items -n 8 --edits 25 -j 4
 full skipcheck python3 tools/skipcheck.py {cc}

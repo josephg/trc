@@ -568,6 +568,8 @@ impl<W: Door> Check<'_, '_, W> {
                 | Pat::Or { .. }
                 | Pat::Str(_)
                 | Pat::Bytes(_)
+                // Its own type may be a reference.
+                | Pat::Const(..)
         );
         if peels {
             while let TyKind::Ref { mutable, to } = self.sol.ty.kind(ty) {
@@ -588,7 +590,7 @@ impl<W: Door> Check<'_, '_, W> {
             Pat::Bytes(sym) => self.type_bytes(sym, tok, ty),
             Pat::Range { from, to, .. } => self.type_range(from, to, tok, ty),
             Pat::Const(id, args) => {
-                let is = self.sol.const_(id).ty;
+                let is = self.sol.const_(id).ty.erased;
                 let is = self.sol.inst(is, args);
                 self.same(is, ty, tok);
             }
@@ -708,7 +710,7 @@ impl<W: Door> Check<'_, '_, W> {
                         self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub].tok)
                     }
                     self.s.pats[sub].field = PatField::At(i as u32);
-                    self.sol.inst(fields[i].ty, args)
+                    self.sol.inst(fields[i].ty.erased, args)
                 }
                 None => {
                     self.error_at(Wrong::NoSuchFieldInPattern, self.s.pats[sub].tok);
@@ -737,7 +739,7 @@ impl<W: Door> Check<'_, '_, W> {
         for (i, &sub) in all.iter().enumerate() {
             let at = places.as_ref().map_or(PatField::None, |p| p[i]);
             let field_ty = match at {
-                PatField::At(at) => self.sol.inst(fields[at as usize].ty, args),
+                PatField::At(at) => self.sol.inst(fields[at as usize].ty.erased, args),
                 _ => self.sol.ty.error(),
             };
             self.s.pats[sub].field = at;
@@ -1090,6 +1092,9 @@ impl<W: Door> Check<'_, '_, W> {
                 .then(|| self.new_local(self.sol.ty.int(crate::types::IntTy::Usize), None)),
         };
         self.s.pats[n].pat = Pat::Or { subs, which };
+        if let Some(which) = which {
+            self.begin_life(which, None)
+        }
         let all = self.subs(subs);
         if let Some((_, i)) = row.iter().find(|(of, _)| *of == n) {
             self.test(all[*i as usize], pl, fail, variant_of, row);
@@ -1148,6 +1153,9 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn bind(&mut self, n: PatId, pl: Pl, when: When) {
         let mut locals = Vec::new();
         self.bind_in(n, pl, when, when == When::Guards, &mut locals);
+        for local in &locals {
+            self.begin_life(*local, None)
+        }
         if matches!(when, When::Guard | When::Guards) {
             return;
         }
@@ -1177,6 +1185,7 @@ impl<W: Door> Check<'_, '_, W> {
                                 Some(Val { is: Is::Place(pl), .. }) => pl.local,
                                 _ => self.new_local(by_ref.ty, None),
                             };
+                            self.begin_life(temp, None);
                             self.store_new(temp, by_ref);
                             let behind = self.project(Pl::of(temp), Proj::Deref);
                             self.val(ty, Is::Place(behind))

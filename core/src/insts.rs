@@ -251,7 +251,7 @@ impl G {
     }
     /// The object that stands for the code `target`.
     pub fn fn_obj(&self, target: CodeRef) -> u32 {
-        let target = self.as_named(target);
+        let target = self.for_all(self.as_named(target));
         if self.base.objs > 1 {
             if let Some(o) = self.made([crate::pre::CODE, target.bits(), 0, 0]) {
                 return o;

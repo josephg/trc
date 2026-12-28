@@ -10,7 +10,7 @@ Then a process that stays builds the project, and again after each of a row of e
 Exit code, programs, errors with their places and warnings have to be equal. `--only-edits` does nothing else and needs no rustc: `--only-edits -n 4 --edits 500` is a run for a night, which
 also tells how the memory grows. Faults of the engine that are in `KNOWN` are counted and do not fail; with `--known` it fails, too, when one of them is gone.
 `--items` adds edits of types, signatures, impls, macros and modules, right and wrong ones (`ITEM_EDITS`), and tells how many of each sort changed a program or the errors; too few are a fault.
-It is for a run by night, not for landings: today's engine will be replaced (designs/CORE.md, 10a). `--planted` shows for each sort that an engine that misses such an edit is found out.
+Landings make a few such rows, and a run by night 300 projects with 25 edits each. `--planted` shows for each sort that an engine that misses such an edit is found out.
 What the edits can't show: a changed plan or environment, and what a build script prints; files that
 a macro reads by itself; `-g`, other targets and real projects. Of messages only the first line and the places are compared; warnings only of the crates just edited, if the build succeeds;
 if several crates have errors, only those that both builds tell something of.
@@ -870,6 +870,7 @@ ITEM_EDITS = {
     "module taken in": ("module", of_module(module_taken_in)),
     "module below": ("module", of_module(module_below)),
 }
+LEAST_IN_ALL = 0.4  # So large a part of all these edits; 0.6 do.
 LEAST_SHARE = 10  # Of each sort so many edits must make a difference: a tenth of those that were made of a sort on average.
 # What makes errors in other crates than the one with the edit.
 FAR = re.compile("_moved|base::late|base::endless")
@@ -972,7 +973,6 @@ class Fault:
         self.is_silent = False  # Has one of them failed without any error?
         self.is_only_place = False  # Do the messages differ in nothing but lines and columns?
         self.is_only_often = False  # Have both the same messages, but one of them more often?
-        self.is_chance = False  # Does a new process that is asked again give the same as the one that stays?
         if more or less:
             only = f"only here: {min(self.more)}" if more else f"missing: {min(self.less)}"
             self.what += f"{sum(self.more.values())} messages too many, {sum(self.less.values())} missing; {only}"
@@ -988,9 +988,6 @@ KNOWN = {
     "an error that comes up when code is made tells the line from before an edit": (lambda f, s: f.kind == "ERRORS" and f.is_only_place and not f.is_only_often, False),
     # Two threads read it. A new process does that, too.
     "an error is told twice, or once more as `error in a dependency`": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and (f.more or f.less) and f.is_only_often, False),
-    # The next two are only looked at with `--items`.
-    "a program is one of several by chance, in new processes too": (lambda f, s: f.kind in ("PROGRAM", "AGAIN") and f.is_chance and not f.more and not f.less, False),
-    "which errors are told, or how many, changes from run to run, in new processes too": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and f.is_chance, False),
     # `project: crate .. failed: Elsewhere`, and the check that has the error never tells it. Seldom, and a new process does it, too.
     "a build fails and names no error": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and f.is_silent, False),
     # The same words, but nothing is wrong any more.
@@ -1220,18 +1217,14 @@ class Row:
                 stayed = code, text, project.bytes()
                 self.memory.append(stays.memory())
                 if not self.deaf_to and self.chance.random() < 0.2:
-                    once_more = *stays.build(), project.bytes()
-                    again = self.compared(once_more, stayed, Step(set(), set()))
+                    again = self.compared((*stays.build(), project.bytes()), stayed, Step(set(), set()))
                     for f in again:
-                        f.is_chance = self.by_chance(f, once_more, step)
                         f.kind = "AGAIN"
                     self.note(again, number, step)
                 new = self.new_build()
                 self.count(step, before, new)
                 before = new
                 faults = self.compared(stayed, new, step)
-                for f in faults:
-                    f.is_chance = self.by_chance(f, stayed, step)
                 are_known = self.note(faults, number, step)
                 if not are_known:
                     # What comes of it later is no other fault.
@@ -1247,26 +1240,6 @@ class Row:
         finally:
             stays.end()
         return self
-
-    def by_chance(self, fault, stayed, step):
-        """Is it chance what new processes make of this text, and could one of them have given what STAYED has?"""
-        if self.deaf_to or not self.project.has_items or fault.kind not in ("ERRORS", "PROGRAM"):
-            return False
-        ours, told = self.errors(stayed), []
-        open_programs = set(stayed[2])
-        for _ in range(30):
-            new = self.new_build()
-            if all(f.kind != fault.kind for f in self.compared(stayed, new, step)):
-                return True
-            told.append(self.errors(new))
-            open_programs = {name for name in open_programs if new[2].get(name) != stayed[2][name]}
-            # Each program may be one of several, whatever the others are.
-            if fault.kind == "PROGRAM" and not open_programs:
-                return True
-            # Of the errors in one crate each process tells some. Those that all tell must not be missing.
-            if fault.kind == "ERRORS" and set.intersection(*told) <= ours <= set.union(*told):
-                return True
-        return False
 
     def errors(self, build):
         return {m for l in messages(build[1]).values() for m in l if m.startswith("error")}
@@ -1373,11 +1346,19 @@ def row(seed, args, deaf_to=None):
 def told_of_items(rows):
     """Prints how many edits of each sort in `ITEM_EDITS` were made and made a difference. True if one did so too seldom."""
     made, changed = sum((r.made for r in rows), Counter()), sum((r.changed for r in rows), Counter())
-    least = max(1, sum(made.values()) // len(ITEM_EDITS) // LEAST_SHARE)
+    least = sum(made.values()) // len(ITEM_EDITS) // LEAST_SHARE
     few = [sort for sort in ITEM_EDITS if changed[sort] < least]
     for sort, (kind, _) in ITEM_EDITS.items():
         print(f"{kind}, {sort}: {changed[sort]} of {made[sort]} edits changed a program or the errors{f', and it has to be {least}' if sort in few else ''}")
-    return bool(few)
+    by_kind = Counter()
+    for sort, (kind, _) in ITEM_EDITS.items():
+        by_kind[kind] += changed[sort]
+    print(f"{sum(changed.values())} of {sum(made.values())} edits of items changed a program or the errors: {', '.join(f'{n} {kind}' for kind, n in by_kind.items())}")
+    # A short run, as in landings, does not come to every sort, but to each kind, and as large a part of all has to make a difference.
+    few_in_all = sum(changed.values()) < sum(made.values()) * LEAST_IN_ALL or not all(by_kind.values())
+    if few_in_all:
+        print(f"Too few: a part of {LEAST_IN_ALL} has to, and some of each kind")
+    return bool(few) or few_in_all
 
 
 def planted(args):

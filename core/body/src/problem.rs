@@ -128,6 +128,7 @@ wrongs! {
     ArgCount 61,
     FieldTwice 62,
     FieldLeftOut 63,
+    UnionFieldCount 784,
     AssignOpToNoPlace 67,
     ReturnWithoutValue 69,
     AssignToNoPlace 70,

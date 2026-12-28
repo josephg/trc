@@ -550,6 +550,7 @@ impl Run<'_> {
             What::Drop { path, inst, stored } => self.drop(path, inst, stored),
             What::Enter { path, depth } => self.enter(path, depth),
             What::Leave(path) => self.leave(path),
+            What::Told(_) => {}
             What::Capture(_) => {
                 for path in given {
                     self.set_with_outer(*path, There::No)
@@ -646,7 +647,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// One round. `true`: it has told something that has to be known from the start.
     fn walk_events(&mut self, walk: &mut Walk, done: &mut FnCx, captures: &Captures) -> bool {
-        walk.next_round(done.code.labels.len(), done.events.len());
+        walk.next_round(done.code.labels.len(), done.events.len() - done.telling.list.len());
         done.code.drops.clear();
         done.code.parts.clear();
         let closures = &self.sol.s.closures;

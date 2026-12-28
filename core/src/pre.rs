@@ -533,13 +533,15 @@ impl G {
         if other == self.checks_of(x.f, Other::NOTHING) {
             return i;
         }
+        // Which of the two `i` is depends on the program, and all programs of a project share the new one.
+        let first = self.peek(x.f, x.args).unwrap_or(i);
         let mut l = self.old.second.lock().unwrap();
-        if let Some(j) = l.0.get(&(i, other)) {
+        if let Some(j) = l.0.get(&(first, other)) {
             return *j;
         }
         // Another worker that takes it at once waits for the lock in `whose`.
         let j = self.push_inst(x.f, x.args, depth);
-        l.0.insert((i, other), j);
+        l.0.insert((first, other), j);
         l.1.insert(j, other);
         j
     }
@@ -687,6 +689,17 @@ impl G {
             .1
             .get(&i)
             .map_or(target, |i| CodeRef::of_instance(*i))
+    }
+    /// The code `target` for a vtable or constant, which the programs of a project share: if one of them has the checks
+    /// of `ub_checks()`, it is the one with them for all. Else it would be that of whichever program is the first.
+    pub fn for_all(&self, target: CodeRef) -> CodeRef {
+        if !crate::project::has_ub_checks() {
+            return target;
+        }
+        let of_image = target.as_instance().filter(|i| *i < self.base.insts);
+        let lax = of_image.filter(|i| self.inst(*i as usize).depth & LAX != 0);
+        lax.and_then(|i| self.made([TWIN, i, 0, 0]))
+            .map_or(target, CodeRef::of_instance)
     }
     /// What the image found out of an instance: `BIG`, `OWN`. With the checks of `ub_checks()` another one may be
     /// short: it has less taken in. So may one without messages, or a second one for a crate with other checks, whose

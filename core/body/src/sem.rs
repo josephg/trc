@@ -10,6 +10,7 @@ use crate::items::*;
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Tri;
 use crate::token::{Kind, Literal, Symbol, Tok};
+use crate::told::PathTo;
 use crate::types::{IntTy, Ty, TyKind, Tys};
 
 /// A call whose arguments are read.
@@ -28,6 +29,8 @@ pub struct Call {
     pub method: bool,
     /// It is all of its scope.
     pub own: bool,
+    /// More arguments may follow than there are parameters.
+    pub variadic: bool,
     /// Errors of single arguments, which count for nothing if there are too many or too few.
     wrong: Vec<(Problem, u32)>,
 }
@@ -45,6 +48,7 @@ impl Call {
             known: true,
             method: false,
             own: false,
+            variadic: false,
             wrong: Vec::new(),
         }
     }
@@ -169,10 +173,35 @@ impl<W: Door> Check<'_, '_, W> {
         (!self.sol.ty.is_open(ty)).then_some(ty)
     }
     /// What a value is wanted to be: a slice, `str` or `dyn` is only a hint, as no value has that type.
-    pub fn hint(&self, ty: Ty) -> Want {
+    pub fn hint(&mut self, ty: Ty) -> Want {
+        if self.ends_unsized(ty) {
+            Want::Unsized(ty)
+        } else {
+            Want::Is(ty)
+        }
+    }
+    /// Whether it has no size that is known, or is a struct with such a type at its end. rustc: `struct_tail`.
+    fn ends_unsized(&mut self, ty: Ty) -> bool {
         match self.sol.ty.kind(ty) {
-            TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..) => Want::Unsized(ty),
-            _ => Want::Is(ty),
+            TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..) => true,
+            // Only an argument can bring one in.
+            TyKind::Adt(adt, args)
+                if (0..args.len).any(|n| {
+                    let arg = self.sol.ty.kind(self.sol.ty.item(args, n));
+                    matches!(arg, TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..) | TyKind::Adt(..))
+                }) =>
+            {
+                let item = self.sol.adt(adt);
+                if item.is_enum || item.is_union || self.is_box(ty) {
+                    return false;
+                }
+                let Some(last) = item.variants[0].fields.last() else {
+                    return false;
+                };
+                let last = self.sol.inst_only(last.ty.erased, args);
+                self.ends_unsized(last)
+            }
+            _ => false,
         }
     }
 
@@ -813,12 +842,13 @@ impl<W: Door> Check<'_, '_, W> {
             now.ty = self.settle_if_open(now.ty);
             let found = match self.sol.ty.kind(now.ty) {
                 TyKind::Error => return self.error_val(),
-                TyKind::Adt(adt, args) if !self.sol.adt(adt).is_enum && !self.is_box(now.ty) => {
+                // A `Box` has fields, too, for the crate that declares it.
+                TyKind::Adt(adt, args) if !self.sol.adt(adt).is_enum => {
                     let fields = &self.sol.adt(adt).variants[0].fields;
                     // What is private in another crate is passed over.
                     let own = self.sol.adt(adt).krate == self.sol.door.krate();
                     fields.iter().position(|f| f.name == name.sym && (own || f.public)).map(|n| {
-                        let ty = self.sol.inst(fields[n].ty, args);
+                        let ty = self.sol.inst(fields[n].ty.erased, args);
                         (n as u32, ty)
                     })
                 }
@@ -1045,12 +1075,13 @@ impl<W: Door> Check<'_, '_, W> {
             }
             _ => {
                 let callee = self.new_callee(Callee::Fn { id, args, by: None });
+                self.tell_path(PathTo::Callee(callee));
                 self.need_fn(id, args, Some(callee));
                 self.fact_call(id, args, fact.0, fact.1);
                 To::Callee(callee)
             }
         };
-        Call { wants, ..Call::new(to, params, ret, first) }
+        Call { wants, variadic: func.variadic, ..Call::new(to, params, ret, first) }
     }
 
     /// A call of a value: `f(..)` where `f` is a variable, a field, a closure.
@@ -1308,7 +1339,8 @@ impl<W: Door> Check<'_, '_, W> {
     /// All arguments wait. `at`: the closing bracket.
     pub fn call_done(&mut self, call: Call) -> Val {
         let count = (call.lead + call.given) as usize;
-        if call.given != call.params.len && call.known {
+        let is_more = call.variadic && call.given > call.params.len;
+        if call.given != call.params.len && call.known && !is_more {
             // The count hides what is wrong with single arguments.
             self.s.errors.retain(|error| !call.wrong.contains(error));
             let is_closure = call.method

@@ -14,6 +14,7 @@ use crate::path::{Path0, PathArgs};
 use crate::problem::Wrong;
 use crate::sem::{Call, To};
 use crate::token::{Kind, Symbol};
+use crate::told::Written;
 use crate::types::{Ty, TyKind};
 use crate::walk::Cx;
 
@@ -382,9 +383,9 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn walk_logic(&mut self, id: NodeId, and: bool, lhs: NodeId, rhs: NodeId) -> Val {
         let bool = Want::Is(self.sol.ty.plain.bool);
-        let sched = self.s.f.sched.len();
+        let level = self.level();
         let lhs = self.walk(lhs, Cx::want(bool));
-        let val = self.logic(lhs, and, sched, |this| {
+        let val = self.logic(lhs, and, level, |this| {
             this.own_scope = Some(rhs);
             this.walk(rhs, Cx::want(bool))
         });
@@ -420,6 +421,8 @@ impl<W: Door> Check<'_, '_, W> {
         let val = self.walk(of, Cx::want(Want::Cast(to)));
         self.go(id);
         let val = self.cast(val, to, sign);
+        let written = self.s.written.remove(&Written::Cast(sign));
+        self.tell_value(&val, written);
         self.node_done(id, val)
     }
     fn walk_question(&mut self, id: NodeId, of: NodeId) -> Val {
@@ -575,6 +578,8 @@ impl<W: Door> Check<'_, '_, W> {
         self.begin_closure(closure, node.is_move, want);
         let (pats, tys): (Vec<PatId>, Vec<Option<Ty>>) = self.s.nodes.params(node.params).iter().copied().unzip();
         let want = self.closure_params(closure, &pats, &tys, node.ret);
+        let written = self.s.written.remove(&Written::Result(first));
+        self.tell_result(written);
         self.own_scope = Some(node.body);
         let val = self.ready(node.body, Cx::want(want));
         self.go(id);
