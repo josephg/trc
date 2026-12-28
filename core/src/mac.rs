@@ -1659,7 +1659,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     );
                 }
                 if DEEP {
-                    return self.bounds(q + 1);
+                    // That there is no bound is no matter of syntax.
+                    let is_empty = self.cut && !self.bound(q + 1) && !self.modifier(q + 1);
+                    return if is_empty { q + 1 } else { self.bounds(q + 1) };
                 }
                 let at = q
                     + 1
