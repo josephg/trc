@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""tools/comparerun.py JOB OUT LABEL=COMPILER..: one job of tools/compare.py, on the machine for timings and alone there. OUT is a JSON file:
-{"samples": {name: {label: [numbers]}}, "missing": {name: why}}. JOBS below names them. Each takes about a minute, so that others get their turn on the machine in between.
+"""tools/comparerun.py JOB LABEL=COMPILER..: one job of tools/compare.py, on the machine for benchmarks and alone there. JOBS below names them.
+Each takes about a minute, so that others get their turn in between.
 
 The compilers take turns, each round in another order. All samples are kept; tools/compare.py judges them. What a compiler cannot build is
-no number but a line in `missing`: it must never look as if it were fast. Runs in ~/src/derust, all files are in target/speed."""
+no number but a line in `missing`: it must never look as if it were fast. The last line is `RESULT` and JSON:
+{"samples": {name: {label: [numbers]}}, "missing": {name: why}}. The inputs are in HERE and never change."""
 import collections
 import glob
 import hashlib
@@ -17,11 +18,12 @@ import sys
 import tempfile
 import time
 
-import rustversion  # first: cargo and rustc of the version that we follow
+import rustversion  # noqa: F401  first: cargo and rustc of the version that we follow
 import manyfiles
 import oneprocess
 
-HERE = os.path.abspath("target/speed")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HERE = "/scratch/derust/speed"
 CARGO = f"{HERE}/cargo"
 WORK = f"/dev/shm/derust-speed/{os.getpid()}"  # in memory: a call of 200 ms took 600 while the disk wrote what the one before had made
 PAUSE = 0.03  # s, see "The clock" in docs/EXPERIMENTS.md
@@ -407,7 +409,7 @@ def runtime(samples, compilers, option, chosen):
     if len(names) == 1:
         names.append(names[0].rpartition("=")[0] + "=same")
     # Cores 0-7 each alone: one program at a time, on core 2.
-    subprocess.run([sys.executable, f"{HERE}/tree/bench/runtime/run.py", "-c", "2", "-k", "4", "-n", "4", "-s", "1", "-p", ",".join(chosen), "-o", out, *names], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([sys.executable, f"{ROOT}/bench/runtime/run.py", "-c", "2", "-k", "4", "-n", "4", "-s", "1", "-p", ",".join(chosen), "-o", out, *names], check=True, stdout=subprocess.DEVNULL)
     with open(out) as f:
         for program, by_label in json.load(f)["runs"].items():
             for label in compilers:
@@ -453,13 +455,14 @@ JOBS = {
 def main():
     if sys.argv[1:] == ["--jobs"]:
         return print("\n".join(JOBS))
-    job, out = sys.argv[1], os.path.abspath(sys.argv[2])
-    compilers = dict(x.split("=", 1) for x in sys.argv[3:])
+    job, compilers = sys.argv[1], dict(x.split("=", 1) for x in sys.argv[2:])
     for old in glob.glob(f"{os.path.dirname(WORK)}/*"):  # of a job that was killed
         if not os.path.exists(f"/proc/{os.path.basename(old)}"):
             shutil.rmtree(old)
     os.makedirs(WORK)
-    os.chdir(f"{HERE}/tree")  # tools/manyfiles.py makes its programs below it, once
+    # tools/manyfiles.py makes its programs below the current folder, once.
+    shutil.copytree(f"{ROOT}/bench/inputs", f"{HERE}/bench/inputs", dirs_exist_ok=True)
+    os.chdir(HERE)
     samples = Samples()
     try:
         warm(compilers)
@@ -468,8 +471,8 @@ def main():
         samples.missing[job] = str(why)
     finally:
         shutil.rmtree(WORK)
-    with open(out, "w") as f:
-        json.dump({"samples": samples.found, "missing": samples.missing}, f)
+    rounded = {name: {label: [round(x, 3) for x in l] for label, l in by_label.items()} for name, by_label in samples.found.items()}
+    print("RESULT " + json.dumps({"samples": rounded, "missing": samples.missing}))
 
 
 if __name__ == "__main__":
