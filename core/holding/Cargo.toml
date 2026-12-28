@@ -1,0 +1,12 @@
+[package]
+name = "derust-holding"
+version = "0.1.0"
+edition = "2024"
+description = "What a table needs so that nothing in it is forgotten, and no number is used too long"
+
+[features]
+# Numbers know their generation in release builds too. In others they always do.
+generations = []
+
+[lints.rust]
+unsafe_code = "forbid"

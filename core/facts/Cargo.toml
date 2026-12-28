@@ -5,11 +5,12 @@ edition = "2024"
 description = "Facts that know what they were made from: a clean build, edits, cancelled builds, and freeing"
 
 [dependencies]
+derust-holding = { path = "../holding" }
 rustc-hash = "2"
 
 [features]
 # Planted mistakes, and threads that step aside at odd moments: for `trial`, which shows that its checks find them.
-trial = []
+trial = ["derust-holding/generations"]
 
 [lints.rust]
 unsafe_code = "forbid"

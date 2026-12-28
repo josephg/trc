@@ -4,7 +4,7 @@ use crate::{
     oracle, print,
     project::*,
     random,
-    steps::{self, Input, Step},
+    steps::{self, Input, Step, Stop},
     world::Slip,
 };
 use derust_facts::{Mistake, Trial};
@@ -12,7 +12,10 @@ use std::{
     ops::Range,
     panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Mutex,
+    },
     time::Instant,
 };
 
@@ -66,14 +69,34 @@ fn way(number: usize) -> Options {
     way
 }
 
+/// How much was compared.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    builds: usize,
+    /// Of those that are not complete, how many a panic has ended.
+    panics: usize,
+}
+impl std::ops::AddAssign for Tally {
+    fn add_assign(&mut self, other: Tally) {
+        self.builds += other.builds;
+        self.panics += other.panics;
+    }
+}
+impl std::fmt::Display for Tally {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} ended by a panic, {} builds compared", self.panics, self.builds)
+    }
+}
+
 /// Goes through all steps and compares every finished build with the right answer. `seen` gets each answer.
-fn compare(input: &Input, options: Options, seen: &mut dyn FnMut(usize, &[String])) -> Checked<usize> {
+fn compare(input: &Input, options: Options, seen: &mut dyn FnMut(usize, &[String])) -> Checked<Tally> {
     let mut disk = input.start.clone();
     let mut project = Project::new(options);
-    let mut compared = 0;
+    let mut compared = Tally::default();
     for (at, step) in input.steps.iter().enumerate() {
         let changed = steps::apply(&mut disk, step);
-        let report = project.update(&disk, &changed, step.cancel);
+        let report = project.update(&disk, &changed, step.stop);
+        compared.panics += usize::from(report.has_panicked);
         if report.facts.is_complete {
             project.check();
         } else if project.broken().is_empty() {
@@ -82,12 +105,12 @@ fn compare(input: &Input, options: Options, seen: &mut dyn FnMut(usize, &[String
         let ours = print::answer(&project);
         seen(at, &ours);
         is_right(&ours, &oracle::answer(&disk), || format!("step {at} ({}), {options:?}", step.label))?;
-        compared += 1;
+        compared.builds += 1;
     }
     Ok(compared)
 }
 /// The same; a panic is a failure too.
-fn compare_safely(input: &Input, options: Options, seen: &mut dyn FnMut(usize, &[String])) -> Checked<usize> {
+fn compare_safely(input: &Input, options: Options, seen: &mut dyn FnMut(usize, &[String])) -> Checked<Tally> {
     let result = catch_unwind(AssertUnwindSafe(|| compare(input, options, seen)));
     result.unwrap_or_else(|_| Err(format!("a panic, {options:?}")))
 }
@@ -105,12 +128,13 @@ fn is_right(ours: &[String], right: &[String], what: impl Fn() -> String) -> Che
     Err(format!("{}\n  only in our answer:\n{more}  only in the right answer:\n{less}", what()))
 }
 
-/// Every hand-written case in every way, as it stands and with each of its builds cancelled after 0, 1, 2 .. facts.
+/// Every hand-written case in every way, as it stands and with each of its builds cancelled after 0, 1, 2 .. facts, and
+/// with a panic there.
 pub fn cases(planted: Option<usize>) -> Checked<String> {
     let start = Instant::now();
     let planted = planted.map(|at| PLANTED[at].0);
     let cases = steps::cases(include_str!("../cases.txt"));
-    let mut compared = 0;
+    let mut compared = Tally::default();
     for case in &cases {
         for number in 0..WAYS {
             compared += as_expected(case, with(way(number), planted))?;
@@ -120,9 +144,9 @@ pub fn cases(planted: Option<usize>) -> Checked<String> {
             compared += cancelled_everywhere(case, with(way(number), planted))?;
         }
     }
-    Ok(format!("{} cases, {compared} builds compared ({:.0?})", cases.len(), start.elapsed()))
+    Ok(format!("{} cases, {compared} ({:.0?})", cases.len(), start.elapsed()))
 }
-fn as_expected(case: &steps::Case, options: Options) -> Checked<usize> {
+fn as_expected(case: &steps::Case, options: Options) -> Checked<Tally> {
     let mut wrong = None;
     let compared = compare_safely(&case.input, options, &mut |at, lines| {
         for (is_there, text) in &case.expect[at] {
@@ -134,13 +158,18 @@ fn as_expected(case: &steps::Case, options: Options) -> Checked<usize> {
     })?;
     wrong.map_or(Ok(compared), Err)
 }
-fn cancelled_everywhere(case: &steps::Case, options: Options) -> Checked<usize> {
-    let mut compared = 0;
+fn cancelled_everywhere(case: &steps::Case, options: Options) -> Checked<Tally> {
+    let mut compared = Tally::default();
     for step in 1..case.input.steps.len() {
         for after in 0..12 {
-            for finishes_first in [false, true] {
+            for (stop, finishes_first) in [
+                (Stop::Cancel(after), false),
+                (Stop::Cancel(after), true),
+                (Stop::Panic(after), false),
+                (Stop::Panic(after), true),
+            ] {
                 let mut input = case.input.clone();
-                input.steps[step].cancel = Some(after);
+                input.steps[step].stop = Some(stop);
                 if finishes_first {
                     input.steps.insert(step + 1, Step::default());
                 }
@@ -153,8 +182,8 @@ fn cancelled_everywhere(case: &steps::Case, options: Options) -> Checked<usize> 
 
 pub fn random(seeds: Range<usize>, seconds: u64, jobs: usize) -> Checked<String> {
     let start = Instant::now();
-    let (compared, projects) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    let failure = std::sync::Mutex::new(None);
+    let (compared, projects) = (Mutex::new(Tally::default()), AtomicUsize::new(0));
+    let failure = Mutex::new(None);
     let seeds: Vec<usize> = seeds.collect();
     each(jobs, &seeds, |&seed| {
         if start.elapsed().as_secs() >= seconds || failure.lock().unwrap().is_some() {
@@ -162,7 +191,7 @@ pub fn random(seeds: Range<usize>, seconds: u64, jobs: usize) -> Checked<String>
         }
         match compare_safely(&random::project(seed as u64, STEPS), way(seed), &mut |_, _| {}) {
             Ok(n) => {
-                compared.fetch_add(n, Relaxed);
+                *compared.lock().unwrap() += n;
                 projects.fetch_add(1, Relaxed);
             }
             Err(what) => *failure.lock().unwrap() = Some(format!("seed {seed}: {what}")),
@@ -170,7 +199,7 @@ pub fn random(seeds: Range<usize>, seconds: u64, jobs: usize) -> Checked<String>
     });
     match failure.into_inner().unwrap() {
         Some(what) => Err(what),
-        None => Ok(format!("{} made projects, {} builds compared", projects.into_inner(), compared.into_inner())),
+        None => Ok(format!("{} made projects, {}", projects.into_inner(), compared.into_inner().unwrap())),
     }
 }
 
@@ -237,7 +266,15 @@ pub fn commits(folder: &Path, from: usize, count: usize) -> Checked<String> {
         for (number, project) in projects.iter_mut().enumerate() {
             let is_cut = number % 2 == 1 && at % 3 == 1;
             if is_cut {
-                project.update(&disk, &changed, Some(at * 7 % 40));
+                project.update(
+                    &disk,
+                    &changed,
+                    Some(if at % 2 == 0 {
+                        Stop::Panic(at * 7 % 40)
+                    } else {
+                        Stop::Cancel(at * 7 % 40)
+                    }),
+                );
             }
             project.update(&disk, if is_cut { &[] } else { &changed }, None);
             if at % 10 == 0 && project.broken().is_empty() {
@@ -258,8 +295,8 @@ pub fn show(seed: usize, step: usize) -> Checked<String> {
     let mut project = Project::new(way(seed));
     for step in &input.steps {
         let changed = steps::apply(&mut disk, step);
-        println!("{:?}, cancelled after {:?}", step.changes, step.cancel);
-        project.update(&disk, &changed, step.cancel);
+        println!("{:?}, stopped by {:?}", step.changes, step.stop);
+        project.update(&disk, &changed, step.stop);
     }
     for (path, text) in &disk.files {
         println!("---- {path}\n{text}");

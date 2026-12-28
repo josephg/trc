@@ -1,7 +1,14 @@
 //! The end of a build: everything is the caller's own again. Counts, readers, and what nobody needs any more.
 use crate::{
-    edit::Edits, fact::Made, ids::*, round::Finished, state::Stage, trial::Mistake, Build, Facts, Keeping, Map, World,
+    edit::Edits,
+    fact::Made,
+    ids::*,
+    round::{Finished, Panicked},
+    state::Stage,
+    trial::Mistake,
+    Build, Facts, Keeping, Map, World,
 };
+use derust_holding::Holds;
 
 /// What a build did.
 #[derive(Clone, Copy, Default, Debug)]
@@ -21,30 +28,53 @@ pub struct Counts {
     pub walked: usize,
 }
 
+/// How a build has ended.
+#[must_use = "facts whose making has panicked are named here"]
+pub struct Ended {
+    pub counts: Counts,
+    /// If there are any, the build was not complete. These facts are still due, so the next build makes them again.
+    pub panics: Vec<Panicked>,
+}
+impl Ended {
+    /// For who has no better use for a panic than to go on with it.
+    pub fn or_panic(mut self) -> Counts {
+        match self.panics.pop() {
+            Some(panicked) => std::panic::resume_unwind(panicked.with),
+            None => self.counts,
+        }
+    }
+}
+
 impl<W: World> Facts<W> {
     /// Counts and readers of everything there is. From now on they are kept up to date. `roots`: all of them, by the
     /// keys of their facts. The world must have counted what it has itself.
     pub fn begin_edits(&mut self, world: &mut W, roots: impl IntoIterator<Item = W::Key>) {
         assert!(self.edits.is_none(), "edits have begun already");
         self.edits = Some(Edits::default());
-        for id in self.table.numbers() {
-            if self.table.get(id).is_some_and(|fact| W::keeping(&fact.key) == Keeping::Roots) {
+        for hint in self.table.hints() {
+            if let Some(id) = self.table.hinted(hint)
+                && W::keeping(&self.table.fact(id).key) == Keeping::Roots
+            {
                 self.begin_life(world, id);
             }
         }
         for root in roots {
             self.add_root(world, root);
         }
-        for id in self.table.numbers() {
-            if let Some(made) = self.table.get_mut(id).and_then(|fact| fact.new.take()) {
+        for hint in self.table.hints() {
+            if let Some(id) = self.table.hinted(hint)
+                && let Some(made) = self.table.fact(id).new.take()
+            {
                 self.hold(world, id, &made);
                 self.table.fact(id).old = Some(made);
             }
         }
         self.sort_readers();
         self.give_reasons();
-        for id in self.table.numbers() {
-            self.sweep(world, id);
+        for hint in self.table.hints() {
+            if let Some(id) = self.table.hinted(hint) {
+                self.sweep(world, id);
+            }
         }
     }
 
@@ -76,7 +106,7 @@ impl<W: World> Facts<W> {
         }
         let (id, is_new) = self.table.find_or_add(&key);
         if is_new {
-            self.due.push(id);
+            self.due.push(id.hint());
             self.begin_life(world, id);
         }
         self.table.fact(id).uses += 1;
@@ -89,10 +119,10 @@ impl<W: World> Facts<W> {
     }
 
     fn sort_readers(&mut self) {
-        let each = |f: &mut dyn FnMut(Read, FactId)| {
+        let each = |f: &mut dyn FnMut(ReadHint, FactHint)| {
             for (id, fact) in self.table.iter() {
                 let reads = fact.made().into_iter().flat_map(|made| &made.reads);
-                reads.for_each(|read| f(*read, id));
+                reads.for_each(|read| f(read.hint(), id.hint()));
             }
         };
         let readers = &mut self.edits.as_mut().unwrap().readers;
@@ -113,8 +143,10 @@ impl<W: World> Facts<W> {
         for read in made.reads.iter().filter_map(|read| read.fact()) {
             self.table.fact(read).uses += 1;
         }
-        world.hold_value(&made.value);
-        self.add_calls(id, made);
+        made.value.each_held(&mut |held| match held {
+            Held::Shared(shared) => world.hold(shared),
+            Held::Fact(callee) => self.add_call(id, callee),
+        });
     }
     pub(crate) fn let_go(&mut self, world: &mut W, id: FactId, made: &Made<W>) {
         for read in made.reads.iter().filter_map(|read| read.fact()) {
@@ -125,8 +157,10 @@ impl<W: World> Facts<W> {
                 }
             }
         }
-        world.release_value(&made.value);
-        self.remove_calls(id, made);
+        made.value.each_held(&mut |held| match held {
+            Held::Shared(shared) => world.release(shared),
+            Held::Fact(callee) => self.remove_call(id, callee),
+        });
     }
     /// Frees a fact that its readers keep, if there are none.
     fn sweep(&mut self, world: &mut W, id: FactId) {
@@ -143,7 +177,7 @@ impl<W: World> Facts<W> {
             self.let_go(world, id, &made);
         }
         if W::keeping(&fact.key) == Keeping::Roots {
-            world.release_key(&fact.key);
+            fact.key.each_held(&mut |shared| world.release(shared));
             let edits = self.edits.as_mut().unwrap();
             edits.lives.remove(&id);
             edits.suspects.remove(&id);
@@ -210,11 +244,14 @@ impl<W: World> Facts<W> {
         }
     }
     /// What the next build has to begin with, after one that was cancelled.
-    fn left_over(&mut self, born: &[FactId]) -> Vec<FactId> {
+    fn left_over(&mut self, born: &[FactId]) -> Vec<FactHint> {
         let born = self.kept_by_roots(born);
-        self.due.extend(born);
+        self.due.extend(born.into_iter().map(FactId::hint));
         let mut due = std::mem::take(&mut self.due);
-        due.retain(|id| self.table.stage(*id).is_some_and(|stage| stage.is_due()));
+        due.retain(|hint| {
+            let stage = self.table.hinted(*hint).and_then(|id| self.table.stage(id));
+            stage.is_some_and(|stage| stage.is_due())
+        });
         due.sort_unstable();
         due.dedup();
         due
@@ -234,7 +271,7 @@ impl<W: World> Facts<W> {
             let readers = &mut self.edits.as_mut().unwrap().readers;
             for read in &new.reads {
                 if !are_unknown && !old.as_ref().is_some_and(|old| old.reads.contains(read)) {
-                    readers.add(*read, id);
+                    readers.add(read.hint(), id.hint());
                 }
             }
             self.table.fact(id).old = Some(new);
@@ -255,9 +292,9 @@ impl<W: World> Facts<W> {
 
 impl<W: World> Build<'_, W> {
     /// The end of the build.
-    pub fn finish(self, world: &mut W) -> Counts {
+    pub fn finish(self, world: &mut W) -> Ended {
         let is_cancelled = self.is_cancelled();
-        let Build { facts, finished, mut counts, .. } = self;
+        let Build { facts, finished, mut counts, panics, .. } = self;
         let has_edits = facts.edits.is_some();
         if has_edits && !is_cancelled {
             facts.look_for_early(&finished);
@@ -300,7 +337,7 @@ impl<W: World> Build<'_, W> {
         if counts.may_reuse_numbers {
             facts.reuse_numbers();
         }
-        counts
+        Ended { counts, panics }
     }
 }
 impl<W: World> Facts<W> {
@@ -341,12 +378,12 @@ impl<W: World> Facts<W> {
                     *uses.entry(read).or_default() += 1;
                 }
                 if let Some(edits) = &self.edits {
-                    let is_known = edits.readers.of(*read).any(|reader| reader == id);
+                    let is_known = edits.readers.of(read.hint()).any(|reader| reader == id.hint());
                     assert!(is_known, "nobody knows that {:?} has read {read:?}", fact.key);
                 }
             }
-            for callee in W::leads_to(&made.value) {
-                *uses.entry(*callee).or_default() += 1;
+            for callee in made.leads_to() {
+                *uses.entry(callee).or_default() += 1;
             }
         }
         if self.edits.is_none() {

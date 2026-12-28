@@ -2,7 +2,7 @@
 //! them through `Ask`, so that whoever implements it can write down what was read. Engine and yardstick share them.
 //! Resolving is real; there is no inference, and code is pretended.
 use super::{model::*, syntax::*, types::*};
-use derust_facts::{FactId, Stopped};
+use derust_facts::{holds, holds_nothing, FactId, Held, Stopped};
 
 type R<T> = Result<T, Stopped>;
 
@@ -40,6 +40,7 @@ pub struct Sig {
     /// aliases it was expanded from
     pub rings: Box<[ItemId]>,
 }
+holds! { impl Holds<Held<Ty>> for struct Sig { params, inputs, output, bounds, rings } }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Entry {
     Def(Def),
@@ -50,12 +51,17 @@ pub enum Entry {
     Fields(ItemId, u64),
     Text(u64),
 }
+holds! { impl Holds<Held<Ty>> for enum Entry {
+    Def(def), Assoc(of, name, impls), Method(name, impls), Macro(def), Const(item, value), Fields(item, hash),
+        Text(hash),
+} }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Call {
     Item(ItemId, Box<[Ty]>),
     /// by the implementation for the type, once it is known
     Trait(Ty, Sym, Box<[ItemId]>),
 }
+holds! { impl Holds<Held<Ty>> for enum Call { Item(item, args), Trait(of, name, impls) } }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Val {
     Sig(Sig),
@@ -86,10 +92,17 @@ pub enum Val {
     Methods(Box<[ItemId]>),
     Textual(Box<[ItemId]>, bool),
 }
+holds! { impl Holds<Held<Ty>> for enum Val {
+    Sig(sig), Header(sig, of, open), Stands(at), Fields(fields, hash), Const(value, rings), Use(found),
+    Body { entries, calls, text, exists }, Inst { code, callees },
+    Name(found), Traits(all), Methods(all), Textual(macros, stops),
+} }
 pub struct Out {
     pub val: Val,
     pub msgs: Box<[Msg]>,
 }
+holds! { impl Holds<Held<Ty>> for struct Out { val, msgs } }
+holds_nothing!(Msg);
 /// What an open header asks for: the type `name` that the implementation of the trait `asks` for `me` gives.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Open {
@@ -97,6 +110,7 @@ pub struct Open {
     pub me: Ty,
     pub name: Sym,
 }
+holds! { impl Holds<Held<Ty>> for struct Open { asks, me, name } }
 
 /// What a unit may know of the world. Kind, name and scope of an item never change, so they are free.
 pub trait Ask<'b> {

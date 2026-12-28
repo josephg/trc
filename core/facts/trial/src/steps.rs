@@ -9,11 +9,18 @@ pub enum Change {
     File(Arc<str>, Option<Arc<str>>),
     Env(String, Option<String>),
 }
+/// How a build ends too early, after so many facts.
+#[derive(Clone, Copy, Debug)]
+pub enum Stop {
+    Cancel(usize),
+    /// The making of one panics.
+    Panic(usize),
+}
 #[derive(Clone, Debug, Default)]
 pub struct Step {
     pub label: String,
     pub changes: Vec<Change>,
-    pub cancel: Option<usize>,
+    pub stop: Option<Stop>,
 }
 #[derive(Clone, Default)]
 pub struct Input {
@@ -79,7 +86,7 @@ pub fn read(dir: &Path) -> Input {
             "remove" => s.changes.push(Change::File(a.into(), None)),
             "env" => s.changes.push(Change::Env(a.into(), Some(b.into()))),
             "unset" => s.changes.push(Change::Env(a.into(), None)),
-            "cancel" => s.cancel = a.parse().ok(),
+            "cancel" => s.stop = a.parse().ok().map(Stop::Cancel),
             "build" => {
                 s.label = r.into();
                 steps.push(std::mem::take(&mut s))
@@ -128,7 +135,7 @@ pub fn cases(text: &str) -> Vec<Case> {
             "remove" => s.changes.push(Change::File(r.into(), None)),
             "env" => s.changes.push(Change::Env(a.into(), Some(b.into()))),
             "unset" => s.changes.push(Change::Env(a.into(), None)),
-            "cancel" => s.cancel = a.parse().ok(),
+            "cancel" => s.stop = a.parse().ok().map(Stop::Cancel),
             "build" => {
                 before = disk.clone();
                 apply(&mut disk, &s);

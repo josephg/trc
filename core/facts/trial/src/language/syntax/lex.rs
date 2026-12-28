@@ -170,7 +170,7 @@ impl Symbols {
     pub fn new() -> Self {
         let s = Symbols { texts: Slots::default(), shards: Default::default(), uses: vec![], zero: vec![] };
         for (i, w) in WORDS.iter().enumerate() {
-            assert_eq!(s.intern(w).0, i as u32);
+            assert_eq!(s.intern(w), Sym(i as u32));
         }
         s
     }
@@ -180,15 +180,20 @@ impl Symbols {
         if let Some(&s) = m.get(t) {
             return s;
         }
-        let s = Sym(self.texts.add(SymText { text: t.into(), hash }));
+        let s = Sym(self.texts.add(SymText { text: t.into(), hash }).slot());
         m.insert(t.into(), s);
         s
     }
+    /// Tokens and `Def` pack symbols into bits, so nobody can tell whether one was kept too long.
+    fn get(&self, s: Sym) -> &SymText {
+        let number = self.texts.number_at(s.0).expect("a symbol that was given up");
+        self.texts.get(number).unwrap()
+    }
     pub fn text(&self, s: Sym) -> &str {
-        &self.texts.get(s.0).expect("a symbol that was given up").text
+        &self.get(s).text
     }
     pub fn hash(&self, s: Sym) -> u64 {
-        self.texts.get(s.0).expect("a symbol that was given up").hash
+        self.get(s).hash
     }
     pub fn live(&self) -> usize {
         self.texts.len()
@@ -224,7 +229,7 @@ impl Symbols {
             if self.uses[s.0 as usize] > 0 || s.0 < kw::COUNT {
                 continue;
             }
-            if let Some(t) = self.texts.take(s.0) {
+            if let Some(t) = self.texts.number_at(s.0).and_then(|number| self.texts.take(number)) {
                 self.shards[(t.hash >> 60) as usize].get_mut().unwrap().remove(&t.text);
             }
         }

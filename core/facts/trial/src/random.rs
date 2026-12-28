@@ -411,7 +411,12 @@ pub fn project(seed: u64, steps: usize) -> Input {
                 undo.remove(0);
             }
             if r.n(4) == 0 {
-                step.cancel = Some(r.n(12))
+                let after = r.n(12);
+                step.stop = Some(if r.n(3) == 0 {
+                    Stop::Panic(after)
+                } else {
+                    Stop::Cancel(after)
+                })
             }
         }
         let new = s.texts();

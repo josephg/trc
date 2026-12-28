@@ -1,9 +1,10 @@
 //! A project of the pretended language that is kept up to date: what the front of a crate changed goes to the facts.
 use crate::{
     language::{front::*, model::*, plan::*, solve::Notes, solve::Solver, syntax::*, types::*, units::*},
+    steps::Stop,
     world::*,
 };
-use derust_facts::{Build, FactId, Facts, Question};
+use derust_facts::{Build, FactId, Facts, Holds, Question};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -38,6 +39,8 @@ impl Times {
 #[derive(Default, Clone, Debug)]
 pub struct Report {
     pub facts: derust_facts::Counts,
+    /// As it was told to.
+    pub has_panicked: bool,
     /// By the edit and between the rounds.
     pub marked: usize,
     pub calls_solved: usize,
@@ -115,9 +118,9 @@ impl Project {
         &self.broken
     }
 
-    /// Takes in what changed on the disk (paths, `env:NAME`), and brings everything up to date. `limit`: cancel after
-    /// so many facts.
-    pub fn update(&mut self, disk: &Disk, changed: &[Arc<str>], limit: Option<usize>) -> Report {
+    /// Takes in what changed on the disk (paths, `env:NAME`), and brings everything up to date. `stop`: end the
+    /// build too early.
+    pub fn update(&mut self, disk: &Disk, changed: &[Arc<str>], stop: Option<Stop>) -> Report {
         let mut report = Report::default();
         self.take_in(disk, changed);
         if self.was_built && !self.facts.has_edits() {
@@ -130,7 +133,7 @@ impl Project {
         };
         report.times.mark = timed(|| self.mark(changes, &mut report)).1;
         self.was_built = true;
-        self.build(limit, &mut report);
+        self.build(stop, &mut report);
         if report.facts.is_complete && self.options.begins_early && !self.facts.has_edits() {
             self.begin_edits();
         }
@@ -430,7 +433,15 @@ impl Project {
     // ---- the build
     /// Headers of implementations first, as nobody may look into the boxes while they are filled. Then those that do
     /// not say themselves where they stand. Then all the rest.
-    fn build(&mut self, limit: Option<usize>, report: &mut Report) {
+    fn build(&mut self, stop: Option<Stop>, report: &mut Report) {
+        let limit = match stop {
+            Some(Stop::Cancel(after)) => Some(after),
+            _ => None,
+        };
+        self.lab.panic_after = match stop {
+            Some(Stop::Panic(after)) => Some(AtomicUsize::new(after)),
+            _ => None,
+        };
         let start = Instant::now();
         let has_edits = self.facts.has_edits();
         let mut build = self.facts.build(limit);
@@ -451,7 +462,12 @@ impl Project {
         build.round(&self.lab, others);
         report.times.build = micros(start);
         let start = Instant::now();
-        report.facts = build.finish(&mut self.lab);
+        let mut ended = build.finish(&mut self.lab);
+        assert!(ended.panics.is_empty() || !ended.counts.is_complete, "a panic, and all is said to be made");
+        let all = ended.panics.len();
+        ended.panics.retain(|panicked| !panicked.with.is::<Planned>());
+        report.has_panicked = ended.panics.len() < all;
+        report.facts = ended.or_panic();
         report.marked += report.facts.marked;
         if report.facts.may_reuse_numbers {
             self.reuse_numbers();
@@ -591,21 +607,18 @@ impl Project {
         let v = self.lab.view();
         let mut uses: Map<Ty, u32> = Map::default();
         for (_, kind, _) in self.lab.types.iter() {
-            for part in kind.parts() {
-                *uses.entry(*part).or_default() += 1;
-            }
+            kind.each_held(&mut |part| *uses.entry(part).or_default() += 1);
             if let TyKind::Adt(d, _) = kind
                 && let Some(i) = d.as_item()
             {
                 v.item(i);
             }
         }
-        for (id, key, value) in self.facts.iter() {
-            types_of(&value.unwrap().val, &mut |t| *uses.entry(t).or_default() += 1);
+        self.facts.each_held(&mut |t| *uses.entry(t).or_default() += 1);
+        for (id, key, _) in self.facts.iter() {
             match key {
-                FactKey::Instance(i, args) => {
+                FactKey::Instance(i, _) => {
                     v.item(*i);
-                    args.iter().for_each(|t| *uses.entry(*t).or_default() += 1);
                 }
                 FactKey::Item(i, which) => assert_eq!(v.item(*i).facts[*which as usize], Some(id)),
                 _ => {}

@@ -1,5 +1,5 @@
-//! `SOURCES`: a hash of the sources of the engine and of this trial, printed with every result, so that nobody can
-//! test another version than he thinks. `tools/facts.py` works it out too.
+//! `SOURCES`: a hash of the sources of the engine, of `holding` and of this trial, printed with every result, so that
+//! nobody can test another version than he thinks. `tools/facts.py` works it out too.
 use std::{fs, path::Path};
 
 fn files(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
@@ -14,7 +14,7 @@ fn files(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
 }
 fn main() {
     let mut found = vec![];
-    for folder in ["../src", "src"] {
+    for folder in ["../../holding/src", "../src", "src"] {
         println!("cargo:rerun-if-changed={folder}");
         files(Path::new(folder), &mut found);
     }

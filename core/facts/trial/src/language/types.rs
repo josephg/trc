@@ -1,10 +1,15 @@
 //! Types, each once. A type is counted by those who hold it; types cannot form rings, so counts are exact.
 use super::{model::*, syntax::*};
-use derust_facts::Slots;
+use derust_facts::{holds, holds_nothing, Holds, Number, Slots};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct Ty(pub u32);
+pub struct Ty(Number);
+impl<T: From<Ty>> Holds<T> for Ty {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        found((*self).into())
+    }
+}
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum TyKind {
     Adt(Def, Box<[Ty]>),
@@ -27,6 +32,11 @@ pub enum TyKind {
     Opaque,
     Bad,
 }
+holds! { impl Holds<Ty> for enum TyKind {
+    Adt(def, args), Prim(sym), Param(number), Ref(is_mut, to), Ptr(is_mut, to), Tuple(parts), Slice(of), Array(of, len),
+    Fn(parts), Dyn(traits), Impl(traits), Proj(of, name), Lit(sym), Never, Infer, Opaque, Bad,
+} }
+holds_nothing!(ConstVal, Def, ItemId, Sym, Ns, Cand);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ConstVal {
     Int(i128),
@@ -111,10 +121,9 @@ impl Types {
 
     /// A new type holds its parts, once it is itself known to the counts.
     pub fn born(&mut self, t: Ty) {
-        let parts = self.kind(t).parts().to_vec();
-        for p in parts {
-            self.hold(p)
-        }
+        let mut parts = vec![];
+        self.kind(t).each_held(&mut |part| parts.push(part));
+        parts.into_iter().for_each(|part| self.hold(part));
     }
     pub fn hold(&mut self, t: Ty) {
         self.slots.get_mut(t.0).unwrap().uses += 1
@@ -130,8 +139,6 @@ impl Types {
         }
         let s = self.slots.take(t.0).unwrap();
         self.shards[(fx(&s.kind) >> 59) as usize].get_mut().unwrap().remove(&s.kind);
-        for p in s.kind.parts() {
-            self.release(*p)
-        }
+        s.kind.each_held(&mut |part| self.release(part));
     }
 }

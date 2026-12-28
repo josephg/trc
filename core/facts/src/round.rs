@@ -8,12 +8,16 @@ use crate::{
     waits::{Waited, Waits},
     Facts, World,
 };
-use std::sync::{
-    atomic::{
-        AtomicI64,
-        Ordering::{Acquire, Relaxed, Release},
+use std::{
+    any::Any,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{
+        atomic::{
+            AtomicBool, AtomicI64,
+            Ordering::{Acquire, Relaxed, Release},
+        },
+        Mutex,
     },
-    Mutex,
 };
 
 /// The build was cancelled. Whoever gets it hands it on.
@@ -67,9 +71,23 @@ struct Round<'b, W: World> {
     queue: Queue,
     waits: Waits,
     left: Option<&'b AtomicI64>,
+    panics: Mutex<Vec<Panicked>>,
+    has_panicked: AtomicBool,
+}
+/// The making of a fact has panicked.
+#[derive(Debug)]
+pub struct Panicked {
+    pub fact: FactId,
+    /// As `catch_unwind` gives it.
+    pub with: Box<dyn Any + Send>,
 }
 impl<W: World> Facts<W> {
-    pub(crate) fn round(&self, world: &W, list: Vec<FactId>, left: Option<&AtomicI64>) -> Vec<Finished<W>> {
+    pub(crate) fn round(
+        &self,
+        world: &W,
+        list: Vec<FactId>,
+        left: Option<&AtomicI64>,
+    ) -> (Vec<Finished<W>>, Vec<Panicked>) {
         let threads = if list.len() < self.options.alone_below {
             1
         } else {
@@ -81,9 +99,12 @@ impl<W: World> Facts<W> {
             queue: Queue::new(list, threads),
             waits: Waits::new(threads),
             left,
+            panics: Mutex::default(),
+            has_panicked: AtomicBool::new(false),
         };
         if threads == 1 {
-            return vec![round.work(Worker(0))];
+            let finished = round.work(Worker(0));
+            return (vec![finished], round.panics.into_inner().unwrap());
         }
         let all = Mutex::default();
         std::thread::scope(|scope| {
@@ -98,7 +119,7 @@ impl<W: World> Facts<W> {
                 builder.spawn_scoped(scope, work).expect("no thread could be started");
             }
         });
-        all.into_inner().unwrap()
+        (all.into_inner().unwrap(), round.panics.into_inner().unwrap())
     }
 }
 impl<'b, W: World> Round<'b, W> {
@@ -131,7 +152,7 @@ impl<'b, W: World> Round<'b, W> {
                     if fact.state.claim(stage, worker) {
                         self.facts.options.trial.shake(id, worker);
                         let from = me.reads.len();
-                        let result = self.bring(id, fact, stage, worker, me);
+                        let result = self.bring_safely(id, fact, stage, worker, me);
                         me.reads.truncate(from);
                         let now = if result.is_ok() { Stage::Clean } else { stage };
                         self.waits.finish(&fact.state, now);
@@ -140,6 +161,23 @@ impl<'b, W: World> Round<'b, W> {
                 }
             }
         }
+    }
+    /// `bring`. If it panics the others hear of it and stop, and whoever waits for this fact finds it as it was.
+    fn bring_safely(
+        &self,
+        id: FactId,
+        fact: &'b Fact<W>,
+        was: Stage,
+        worker: Worker,
+        me: &mut Finished<W>,
+    ) -> Result<(), Stopped> {
+        // What this thread has noted so far stays true, and `bring` enters the fact itself as its last act.
+        let result = catch_unwind(AssertUnwindSafe(|| self.bring(id, fact, was, worker, me)));
+        result.unwrap_or_else(|with| {
+            self.has_panicked.store(true, Relaxed);
+            self.panics.lock().unwrap().push(Panicked { fact: id, with });
+            Err(Stopped)
+        })
     }
     /// Looks whether the old result still holds, and makes the fact again if not.
     fn bring(
@@ -154,6 +192,9 @@ impl<'b, W: World> Round<'b, W> {
             me.kept.push(id);
             return Ok(());
         }
+        if self.has_panicked.load(Relaxed) {
+            return Err(Stopped);
+        }
         if let Some(left) = self.left
             && left.fetch_sub(1, Relaxed) <= 0
         {
@@ -164,20 +205,21 @@ impl<'b, W: World> Round<'b, W> {
         let mut ask = Asker { round: self, me, worker, fact: id, seen: [None; SEEN], saw_ring: false };
         let value = self.world.make(&fact.key, &mut ask)?;
         let made = Made { value, saw_ring: ask.saw_ring, reads: me.reads[from..].into() };
-        me.made.push(id);
-        if W::has_errors(&made.value) {
-            me.with_errors.push(id);
-        }
+        let has_errors = W::has_errors(&made.value);
+        let mut is_same = false;
         if let Some(old) = &fact.old {
             if !W::is_same(&old.value, &made.value) {
                 // Before this one counts as clean.
                 self.tell_readers(id);
-            } else if !old.saw_ring && !made.saw_ring {
-                me.same += 1;
+            } else {
+                is_same = !old.saw_ring && !made.saw_ring;
             }
         }
         fact.must.store(false, Release);
         assert!(fact.new.set(Box::new(made)).is_ok(), "{:?} was made twice in one build", fact.key);
+        me.made.push(id);
+        me.with_errors.extend(has_errors.then_some(id));
+        me.same += usize::from(is_same);
         Ok(())
     }
     /// Has nothing changed that it read? It looks in the order in which it asked: a later question may only make sense
@@ -201,8 +243,8 @@ impl<'b, W: World> Round<'b, W> {
         if self.facts.options.trial.has(Mistake::ReadersNotTold) {
             return;
         }
-        for reader in edits.readers.of(id.into()) {
-            if let Some(reader) = self.facts.table.get(reader)
+        for reader in edits.readers.of(Read::from(id).hint()) {
+            if let Some(reader) = self.facts.table.hinted(reader).and_then(|id| self.facts.table.get(id))
                 && reader.state.load() != Stage::Clean
             {
                 reader.must.store(true, Release);
@@ -243,7 +285,7 @@ impl<'b, W: World> Asker<'_, 'b, W> {
     }
     #[inline]
     fn read(&mut self, read: Read) {
-        let seen = &mut self.seen[read.place(SEEN.ilog2())];
+        let seen = &mut self.seen[read.hint().place(SEEN.ilog2())];
         if *seen != Some(read) {
             *seen = Some(read);
             self.me.reads.push(read);
@@ -278,7 +320,7 @@ impl<'b, W: World> Asker<'_, 'b, W> {
         self.read(id.into());
         facts.value(id)
     }
-    /// The number of a fact that the one being made leads to (`World::leads_to`). It is made too, but not waited for,
+    /// The number of a fact that the one being made leads to (`Held::Fact`). It is made too, but not waited for,
     /// and it is not read.
     pub fn lead_to(&mut self, key: &W::Key) -> FactId {
         let (id, is_new) = self.round.facts.table.find_or_add(key);
