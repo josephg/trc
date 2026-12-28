@@ -687,6 +687,7 @@ fn fill(
     let mut toks = Vec::new();
     let mut bodies = Vec::new();
     let mut items_of_bodies = Vec::new();
+    let mut lifetimes_in: Vec<(ScopeId, String, Ty)> = Vec::new();
     let mut said = Vec::new();
     for body in raw.bodies {
         let outer = *scope_of.entry(body.module).or_insert_with(|| {
@@ -723,12 +724,9 @@ fn fill(
                 .entry((Space::Types, symbols.intern("Self")))
                 .or_insert(Def::Type(scheme(&w, this)));
         }
-        for (name, lifetime) in lifetimes(&w, &body) {
-            own.names
-                .insert((Space::Lifetimes, symbols.intern(&name)), Def::Lifetime(lifetime));
-        }
         scopes.push(own);
         let scope = ScopeId::new(scopes.len() - 1);
+        lifetimes_in.extend(lifetimes(&w, &body).into_iter().map(|(name, is)| (scope, name, is)));
         let mut take = |lo: u32, hi: u32| {
             let from = toks.len() as u32;
             let ok = lex(&text[lo as usize..hi as usize], lo, &mut symbols, &mut toks);
@@ -802,6 +800,12 @@ fn fill(
         items_of_bodies.push(body.d);
         said.push(told);
         let _ = body.names;
+    }
+    // Behind all others, so that the numbers of symbols, which stand in instructions, are those of the text.
+    for (scope, name, lifetime) in lifetimes_in {
+        scopes[scope.index()]
+            .names
+            .insert((Space::Lifetimes, symbols.intern(&name)), Def::Lifetime(lifetime));
     }
     Ok((
         World {
