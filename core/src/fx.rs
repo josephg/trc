@@ -490,6 +490,8 @@ struct Coro {
     end: u32,
     held: Vec<(u32, Ty, V)>,
     ends: Vec<(u32, u32)>,
+    /// The locals of futures that have been awaited, which nothing else can refer to: they were over then. In order.
+    awaited: Vec<u32>,
     /// Those of `super let`, which stay when their block is over.
     kept: Vec<u32>,
     own: Vec<u32>, // in `gargs`: where its own type belongs, if it is that of an `async move` closure
@@ -523,6 +525,7 @@ const NO_CORO: Coro = Coro {
     end: 0,
     held: vec![],
     ends: vec![],
+    awaited: vec![],
     kept: vec![],
     own: vec![],
     asy: false,

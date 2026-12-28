@@ -357,6 +357,7 @@ impl Fx<'_> {
                 end: 0,
                 held: vec![],
                 ends: vec![],
+                awaited: vec![],
                 kept: vec![],
                 own: vec![],
                 asy: asy.is_some(),
@@ -670,6 +671,7 @@ impl Fx<'_> {
         }
         self.leave(m);
         self.out_of_scope(L(it, 0));
+        self.awaited(it, ty);
         self.d.term = term;
         // As behind a call that does not return.
         if self.sh(vt) == t::NEVER {
@@ -806,12 +808,30 @@ impl Fx<'_> {
         let p = self.pos();
         self.coro.ends.push((l, p));
     }
+    /// The future at `it` is done. Is it all that its local has, and has it no name? Then its room is free from here on,
+    /// not just at the end of the statement. If a pattern has named it, that may be the value that a `match` is about,
+    /// of which another arm, further down, still has a reference.
+    fn awaited(&mut self, it: Ref, ty: Ty) {
+        if rk(it) != ADDR {
+            return;
+        }
+        let l = ri(it) as u32;
+        let of = self.sh(self.b.locals[l as usize].ty);
+        let is_named = |e: &E| matches!(e.v(), L(p, _) | M(p, _) | F(p, _) if rk(p) == ADDR && ri(p) as u32 == l);
+        if of != self.sh(ty) || self.vars.iter().any(is_named) {
+            return;
+        }
+        if let Err(at) = self.coro.awaited.binary_search(&l) {
+            self.coro.awaited.insert(at, l);
+        }
+    }
     /// The statement whose first local is `from` is over, and it was no `let`: its temporaries are gone.
     #[cold]
     pub(super) fn temps_end(&mut self, from: usize) {
         let p = self.pos();
         for l in from..self.b.locals.len() {
-            if self.b.locals[l].flags & MEM != 0 {
+            let is_over = self.coro.awaited.binary_search(&(l as u32)).is_ok();
+            if self.b.locals[l].flags & MEM != 0 && !is_over {
                 self.coro.ends.push((l as u32, p));
             }
         }
