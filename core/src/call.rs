@@ -25,7 +25,7 @@ impl<'g> Fx<'g> {
     /// `h`: where in `hints` those for this call begin.
     pub(super) fn arg(&mut self, pt: Ty, h: usize) {
         // Taken whatever the type: what stayed would be read as that of a later call, perhaps in another body.
-        let callee = self.tl.callee.take();
+        let callee = self.callee.take();
         if self.is_var(pt) {
             let w = self.hint(pt, h);
             let w = if w == Ty::NONE && self.has_clo() { pt } else { w };
@@ -130,12 +130,6 @@ impl<'g> Fx<'g> {
                 self.oblige(b.tr, a, Written::before(self.p));
                 if !self.is_var(v) {
                     // Both are `&mut`: it is lent on, as where the type was known from the start.
-                    let known = self.sh(v);
-                    let is_mut = |t: Ty| mods(t) != 0 && self.der(t).0 == MUTREF;
-                    if is_mut(known) && is_mut(from) && self.tl.pend.is_some() {
-                        self.tl_deref(from);
-                        self.tl_relent(true, Ty::NONE);
-                    }
                     return;
                 }
             }
@@ -643,14 +637,6 @@ impl<'g> Fx<'g> {
     /// Parses `(args)` and emits the call. `base` marks where this call's queued arguments start.
     /// `gv`: the callee's type arguments in `ltl`, if it is generic.
     pub(super) fn call(&mut self, f: FnId, base: usize, skip: u32, dst: Dst, gv: u32, want: Ty) -> E {
-        if !self.tl_on {
-            return self.call0(f, base, skip, dst, gv, want);
-        }
-        let e = self.call0(f, base, skip, dst, gv, want);
-        self.tl_ends(e.ty());
-        e
-    }
-    fn call0(&mut self, f: FnId, base: usize, skip: u32, dst: Dst, gv: u32, want: Ty) -> E {
         let g = self.g;
         if f < g.base.fns {
             self.leads(f);
@@ -669,21 +655,8 @@ impl<'g> Fx<'g> {
         }
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.counted = (self.p, fun.params_behind(skip) | (fun.vari as u32) << 31);
-        let said = self.tl_said_before();
         self.p += 1;
         // The receiver is an argument that was read already.
-        let given = self.tl.given.len();
-        if self.tl_on {
-            for _ in 0..skip {
-                self.room.tl.given.push(self.room.tl.here());
-            }
-            self.tl.flush();
-        }
-        let at = if skip != 0 && self.tl_on && self.tl.val != NONE {
-            self.tl.val_tk
-        } else {
-            st
-        };
         let h = self.hints.len();
         let want = if skip == 0 {
             want
@@ -738,12 +711,9 @@ impl<'g> Fx<'g> {
                 early |= obliged;
             } else {
                 if fun.nb != 0 || fun.derived() {
-                    self.tl.callee = Some((f, gv));
+                    self.callee = Some((f, gv));
                 }
                 self.arg(pt, h);
-            }
-            if self.tl_on {
-                self.tl.arg();
             }
             if !self.eat(k::COMMA) && self.t() != k::RP {
                 self.err("expected `,` or `)`");
@@ -766,7 +736,6 @@ impl<'g> Fx<'g> {
             self.rewatch();
         }
         if fun.vari {
-            self.tl.given.truncate(given);
             // Goes with the call like type arguments.
             let mut ret = ret;
             if fun.np != 0 || fun.nb != 0 {
@@ -797,9 +766,6 @@ impl<'g> Fx<'g> {
             return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, dst, CCALL | 1 | fat);
         }
         self.st = st;
-        if self.tl_on {
-            self.tl_called(Some(f), gv, given, at, ret, said);
-        }
         self.call_fin(f, fun, ret, obliged, base, dst, gv, want)
     }
     /// The arguments behind the parameters of a variadic fn; their types.

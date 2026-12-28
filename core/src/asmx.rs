@@ -274,9 +274,6 @@ impl Fx<'_> {
                         };
                         // `inout(reg) x` is both.
                         if o.out && self.t() != k::FATARROW {
-                            if self.tl_on {
-                                self.tl.take_as(trail::K::Change);
-                            }
                             let v = self.own(v);
                             self.asm_place(v, q);
                             o.to = Some(v);
@@ -290,9 +287,6 @@ impl Fx<'_> {
                             } else {
                                 let q = self.p;
                                 let v = self.expr(Ty::NONE, ND);
-                                if self.tl_on {
-                                    self.tl.take_as(trail::K::Set);
-                                }
                                 let v = self.own(v);
                                 self.asm_place(v, q);
                                 let ty = self.asm_type(v.ty(), o.class, q, false);
@@ -312,9 +306,6 @@ impl Fx<'_> {
                     } else {
                         let q = self.p;
                         let v = self.expr(Ty::NONE, ND);
-                        if self.tl_on {
-                            self.tl.take_as(trail::K::Set);
-                        }
                         let v = self.own(v);
                         self.asm_place(v, q);
                         o.ty = self.asm_type(v.ty(), o.class, q, false);
@@ -656,26 +647,17 @@ impl Fx<'_> {
             let n = self.imm(i as i64 + 1);
             let c = self.bin(op::EQ, t::U64, way, n);
             self.br(false, c, next);
-            if self.tl_on {
-                self.tl.forks(trail::K::If, *b);
-            }
             let (mark, s0) = (self.undo.len(), self.due());
             self.p = *b;
             let e = self.body(t::UNIT, ND);
             let ends = self.sh(e.ty()) == t::NEVER;
             if ends {
-                if self.tl_on {
-                    self.tl_ends(t::NEVER);
-                }
             } else {
                 self.coerce(e, t::UNIT);
             }
             all &= std::mem::take(&mut self.div) || ends;
             self.leave(s0);
             self.pop_scope(mark);
-            if self.tl_on {
-                self.room.tl.put(trail::K::Arm, 0, self.room.p, 0, 0);
-            }
             if !self.dead {
                 self.jmp(out);
             }
@@ -684,14 +666,6 @@ impl Fx<'_> {
         if never {
             self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
             self.dead = true;
-            if self.tl_on {
-                self.tl_ends(t::NEVER);
-            }
-        }
-        if self.tl_on {
-            for _ in blocks {
-                self.room.tl.put(trail::K::Join, 0, self.room.p, 0, 0);
-            }
         }
         self.bind(out);
         (self.p, self.uns, self.div) = (end, uns, div | all);

@@ -270,7 +270,7 @@ fn biased(l: &[Part], repr: u32, shape: Shape, end: bool, of: &mut Vec<u32>) -> 
     for (i, x) in order.iter_mut().enumerate() {
         *x = i as u32;
     }
-    if l.len() > 1 && repr & attr::C == 0 && repr >> attr::INT == 0 {
+    if l.len() > 1 && repr & attr::IN_ORDER == 0 {
         let s = &l[..l.len() - (shape == Shape::Tail) as usize];
         let (top, most) =
             (s.iter().map(|f| f.lg).max().unwrap_or(0) as u32, s.iter().map(|f| f.spare).max().unwrap_or(0));

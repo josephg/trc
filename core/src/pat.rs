@@ -78,17 +78,6 @@ pub(super) fn second_rest(at: u32, in_tuple: bool) -> ! {
 impl Fx<'_> {
     pub(super) fn bindname(&mut self, name: u32, e: E, mode: u32) {
         self.bound_at = self.p - 1;
-        if !self.tl_on {
-            return self.bindname0(name, e, mode);
-        }
-        self.tl.pend = None;
-        self.tl_bind(name, e.ty(), mode);
-        self.tl.quiet += 1;
-        self.bindname0(name, e, mode);
-        self.tl.pend = None;
-        self.tl.quiet -= 1;
-    }
-    fn bindname0(&mut self, name: u32, e: E, mode: u32) {
         let e = if self.incl {
             let e = self.leaf(e);
             if mode == 0 {
@@ -189,9 +178,6 @@ impl Fx<'_> {
             return self.pick_alt(e, mode, fail);
         }
         let or = self.pnote(pn::OR, Ty::NONE, 0, 0);
-        if self.tl_on {
-            self.room.tl.put(trail::K::Alts, 0, self.room.p, 0, 0);
-        }
         let ok = self.label();
         let tagc = self.tagc;
         let (mut sel, mut k) = (NONE, 0);
@@ -223,9 +209,6 @@ impl Fx<'_> {
             }
             k += 1;
             if self.eat(k::OR) {
-                if self.tl_on {
-                    self.room.tl.put(trail::K::Alt, 0, self.room.p, 0, 0);
-                }
                 self.jmp(ok);
                 self.bind(next);
                 if self.b.labels[next as usize].refs == 0 {
@@ -240,9 +223,6 @@ impl Fx<'_> {
         self.alt_lo = lo;
         if lo == usize::MAX {
             self.again.truncate(r0);
-        }
-        if self.tl_on {
-            self.room.tl.put(trail::K::AltEnd, 0, self.room.p, 0, 0);
         }
         self.bind(ok);
         self.noted(or);
@@ -408,10 +388,6 @@ impl Fx<'_> {
                     self.learn(ty);
                     let c = ConstId::of(v);
                     let (t, v) = self.const_val(c, own, self.p - 1, ty);
-                    if self.tl_on {
-                        let args = self.tl.of_const;
-                        self.tl_constant(c, q, args, t, NONE);
-                    }
                     self.must(ty, t);
                     let v = if self.wide(ty) { self.wide_cv(v) } else { v };
                     let Cv::Num(v) = v else {
@@ -510,9 +486,6 @@ impl Fx<'_> {
             let kd = self.der(t).0;
             if kd > MUTREF {
                 return (e, mode);
-            }
-            if self.tl_on {
-                self.tl.part(trail::El::Deref);
             }
             mode = if kd == REF || mode == REF { REF } else { MUTREF };
             e = self.deref(e);
@@ -634,14 +607,6 @@ impl Fx<'_> {
             .raise()
     }
     pub(super) fn pat1(&mut self, e: E, mode: u32, fl: u32) {
-        if !self.tl_on {
-            return self.pat1_(e, mode, fl);
-        }
-        let pp = self.tl.pp;
-        self.pat1_(e, mode, fl);
-        self.tl.pp = pp;
-    }
-    fn pat1_(&mut self, e: E, mode: u32, fl: u32) {
         if crate::par::here() < self.low {
             self.deep();
         }
@@ -720,9 +685,6 @@ impl Fx<'_> {
                         self.unlike_pattern(q - 1 - (m == MUTREF) as u32, ty, kind, name).raise();
                     }
                     e = self.deref(e);
-                    if self.tl_on {
-                        self.tl.part(trail::El::Deref);
-                    }
                 }
                 self.pat1(e, 0, fl);
                 if q < crate::load::X0
@@ -787,12 +749,7 @@ impl Fx<'_> {
                         } else {
                             let x = self.sub(p, o, e.ty(), i, et);
                             self.part_of(i);
-                            let pp = self.tl.pp;
-                            if self.tl_on {
-                                self.tl.part(trail::El::Field(trail::PART | i));
-                            }
                             self.pattern(x, mode, fl);
-                            self.tl.pp = pp;
                         }
                         i += 1;
                         if !self.eat(k::COMMA) && self.p != end {
@@ -818,7 +775,6 @@ impl Fx<'_> {
                 } =>
             {
                 let start = self.p;
-                self.tl.path = start;
                 let (td, mut vd) = match self.path() {
                     P::Def(a, b) => (a, b),
                     P::MinMax(..) => (Def::NONE, Def::NONE),
@@ -858,9 +814,6 @@ impl Fx<'_> {
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);
                 self.must(e.ty(), ty);
-                if self.tl_on {
-                    self.tl_ctor(self.tl.sc.node, self.p);
-                }
                 let ty = self.sh(e.ty());
                 let scalar = self.is_cenum(ty);
                 let (mut pl, mut pm) = ((0, 0), NOREF);
@@ -876,9 +829,6 @@ impl Fx<'_> {
                     self.open_read(di(x), pl, ty);
                 }
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt].nvariants > 1 {
-                    if self.tl_on {
-                        self.tl_look();
-                    }
                     let c = self.imm(self.g.disc(di(x)));
                     if scalar {
                         let e = if self.incl { self.leaf(e) } else { e };
@@ -966,12 +916,7 @@ impl Fx<'_> {
                             let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt);
                             self.part_of(cnt);
                             let v = self.part_v(ty, fty, p, o, pm);
-                            let pp = self.tl.pp;
-                            if self.tl_on {
-                                self.tl.part(trail::El::Field(fields + cnt));
-                            }
                             self.pattern(E::new(fty, v), mode, fl);
-                            self.tl.pp = pp;
                         }
                     } else {
                         let short = self.peek(1) != k::COLON;
@@ -1018,10 +963,6 @@ impl Fx<'_> {
                         }
                         let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
                         let fe = E::new(fty, self.part_v(ty, fty, p, o, pm));
-                        let pp = self.tl.pp;
-                        if self.tl_on {
-                            self.tl.part(trail::El::Field(fields + i));
-                        }
                         if short && (q != self.p || self.binds(nt.payload())) {
                             if q != self.p {
                                 self.no_shadow(self.p, nt.payload());
@@ -1050,7 +991,7 @@ impl Fx<'_> {
                             self.part_of(i);
                             self.pattern(fe, mode, fl);
                         }
-                        self.tl.pp = pp; // `K { a }` where `a` may be a constant
+                        // `K { a }` where `a` may be a constant
                     }
                     cnt += 1;
                     if !self.eat(k::COMMA) && self.p != end {
@@ -1168,9 +1109,6 @@ impl Fx<'_> {
     }
     /// A literal but a string, or a range.
     pub(super) fn range_or_lit(&mut self, e: E, fl: u32) {
-        if self.tl_on {
-            self.tl_look();
-        }
         let start = self.p;
         let from = !matches!(self.t(), k::DOT2 | k::DOT2EQ);
         if self.is_var(e.ty()) {
@@ -1447,9 +1385,6 @@ impl Fx<'_> {
             });
             if rest.is_none() || k != 0 {
                 // How long it is.
-                if self.tl_on {
-                    self.tl_look();
-                }
                 let k = self.imm(k as i64);
                 self.test(if rest.is_some() { op::GE } else { op::EQ }, t::USIZE, n, k, fl);
             }
@@ -1481,7 +1416,6 @@ impl Fx<'_> {
         };
         let own = self.dr && len.is_some() && self.nd(el);
         let seen = if self.incl { self.accesses() } else { (0, 0) };
-        let pp0 = self.tl.pp;
         for (i, &x) in l.iter().enumerate() {
             let after = rest.is_some_and(|r| r < i);
             if rest == Some(i) {
@@ -1493,9 +1427,6 @@ impl Fx<'_> {
                         m = if self.eat(kw(s::MUT)) { MUTREF } else { REF };
                     } else if self.eat(kw(s::MUT)) {
                         m = 0;
-                    }
-                    if self.tl_on {
-                        self.tl_rest(len.map(|n| i as u32..i as u32 + n - k), i as u32, k as u32);
                     }
                     let q = self.p;
                     let name = self.ident();
@@ -1509,9 +1440,6 @@ impl Fx<'_> {
                             let t = self.array_of(el, n - k);
                             let x = E::new(t, L(q, off));
                             if own && m == 0 && n != k {
-                                if self.tl_on {
-                                    self.tl_bind(name, t, 0);
-                                }
                                 self.bind_run(name, x, (p, o), ty, i as u32..i as u32 + n - k);
                                 if self.arm {
                                     self.lend(name, x);
@@ -1539,7 +1467,6 @@ impl Fx<'_> {
                     }
                 }
                 self.p = x.1;
-                self.tl.pp = pp0;
             } else {
                 self.p = x.0;
                 if self.t() == kw(s::UNDERSCORE) && self.peek(1).kind() != k::OR {
@@ -1555,17 +1482,7 @@ impl Fx<'_> {
                         self.in_packed((p, o), ty, (q, off), el);
                     }
                     self.part_of(if after { i - 1 } else { i } as u32);
-                    let pp = self.tl.pp;
-                    if self.tl_on {
-                        let i = if let Some(n) = len {
-                            (if after { n - j } else { j }) << 1
-                        } else {
-                            j << 1 | after as u32
-                        };
-                        self.tl.part(trail::El::At(i, if len.is_some() { 0 } else { k as u32 }));
-                    }
                     self.pattern(E::new(el, L(q, off)), mode, fl);
-                    self.tl.pp = pp;
                 }
             }
             if self.p != x.1 {
@@ -1605,9 +1522,6 @@ impl Fx<'_> {
     /// A string literal, whose token is at `q`: only for `&str`, `&[u8]` or `&[u8; N]`, not behind more references.
     #[inline(never)]
     fn str_pat(&mut self, e: E, q: u32, fl: u32) {
-        if self.tl_on {
-            self.tl_look();
-        }
         let t = self.g.tok(q);
         let b = str_bytes(self.g.lit(t.payload()), 0);
         self.learn(e.ty());
@@ -1683,9 +1597,6 @@ impl Fx<'_> {
     /// The path that has just been read is constant `c`.
     #[inline(never)]
     fn const_pat(&mut self, e: E, c: ConstId, fl: u32) {
-        if self.tl_on {
-            self.tl_look();
-        }
         let (own, tk) = (self.pty, self.p - 1);
         if self.g.consts[c].kind.is_static() {
             self.cannot_shadow(tk, c.def());
@@ -1697,10 +1608,6 @@ impl Fx<'_> {
         let (ty, v) = self.const_val(c, own, tk, e.ty());
         self.must(e.ty(), ty);
         let ty = self.norm(ty, true);
-        if self.tl_on {
-            let (from, args, at) = (self.tl.path, self.tl.of_const, self.tl.pp);
-            self.tl_constant(c, from, args, ty, at);
-        }
         if self.g.hasj(ty) && !ty.is_local() && matches!(self.g.kind(ty), Tk::Proj(it, _) if self.g.opaque(it)) {
             fail(tk, format!("opaque type `{}` cannot be used in patterns", self.g.tyname(ty)));
         }
@@ -2135,16 +2042,10 @@ impl Fx<'_> {
         self.pfi = i;
     }
     fn at_pat(&mut self, n: u32, e: E, m: u32, mode: u32, fl: u32) {
-        let n0 = self.tl.l.len();
         self.bindname(n, e, m);
         if self.eat(k::AT) {
             // What is bound in it comes first.
-            let own = if self.tl_on { self.tl.l.split_off(n0) } else { vec![] };
             self.pat1(e, mode, fl);
-            if let Some(i) = own.iter().rposition(|e| e.k == trail::K::Bind) {
-                self.room.tl.at_pats.push((n0 as u32, (self.room.tl.l.len() + i) as u32));
-            }
-            self.tl.l.extend(own);
         }
     }
 }

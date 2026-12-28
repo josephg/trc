@@ -2,7 +2,8 @@
 
 The language is Rust, all of it: rustc decides what is right, in the version that `tools/rustversion.py` prints. What it accepts we accept, with the same
 behaviour, and what it rejects we reject. That holds for the borrow checker as well: what it cannot answer is an error, and a bug to be mended. Only
-`-C borrowck=no` turns it off (for now it is off unless `-C borrowck=yes` turns it on, while it is written anew, see docs/WORKING.md). Where Polonius accepts more than the stable rustc, so do we; `-C borrowck=nll` gives rustc's verdict.
+`-C borrowck=no` turns it off. Where Polonius accepts more than the stable rustc, so do we; `-C borrowck=nll` gives rustc's verdict.
+**For now there is none.** The first one was deleted on 28 December 2026, and a new one is designed. Until then any `-C borrowck` but `no` is an error.
 **Messages are part of it** (user, 2026-12-26): errors, warnings and lints have the words, codes, places, labels, notes, help and suggested changes of rustc,
 laid out as rustc does, byte for byte. The `.stderr` files of tests/ui say what that is. Their texts may be taken over from rustc, with its notices.
 A program without errors must not pay for it: what only a message needs is found out when there is something to tell, never kept or computed ahead.
