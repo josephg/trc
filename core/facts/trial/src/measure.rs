@@ -109,10 +109,10 @@ const MOST_GROWTH: f64 = 1.25;
 
 /// Edits that go there and back, up to three open at a time, some with brackets that do not match and a quarter
 /// cancelled. When all are taken back there has to be as much of everything as at the start, and the same answer.
-pub fn long(folder: &Path, count: usize) -> Measured {
+pub fn long(folder: &Path, count: usize, threads: usize) -> Measured {
     let mut disk = start_of(folder)?;
     let files = sources(&disk);
-    let mut project = Project::new(options(1));
+    let mut project = Project::new(options(threads));
     project.update(&disk, &all_files(&disk), None);
     project.update(&disk, &[], None);
     let (sizes, right) = (project.sizes(), print::answer(&project));
@@ -157,7 +157,8 @@ pub fn long(folder: &Path, count: usize) -> Measured {
     let growth =
         growth.map_or("not measured here".into(), |g| format!("{:+.1} % since a tenth of them", (g - 1.) * 100.));
     Ok(format!(
-        "{count} edits in a row, {cancelled} cancelled, {broken} with bad brackets: all is as before; memory {growth}"
+        "{count} edits in a row on {threads} threads, {cancelled} cancelled, {broken} with bad brackets: all is as \
+            before; memory {growth}"
     ))
 }
 fn compare_ends(start: Sizes, end: Sizes) -> Result<(), String> {

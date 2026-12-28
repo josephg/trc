@@ -9,4 +9,5 @@ publish = false
 derust-facts = { path = "..", features = ["trial"] }
 
 [lints.rust]
-unsafe_code = "forbid"
+# Only the allocator of the compiler, which `main.rs` takes in, may.
+unsafe_code = "deny"

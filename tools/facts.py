@@ -5,7 +5,8 @@ A pretended language uses the facts, and a second implementation gives the right
     cases      hand-written projects, each also cancelled at every point
     random     made projects with rows of edits, some cancelled, with one and with many threads
     mistakes   each of the planted mistakes has to be found
-    long       10,000 edits of the compiler's own sources, there and back: as much of everything as before
+    long       10,000 edits of the compiler's own sources, there and back, on 1 thread and on 4, with the compiler's allocator: as much of
+               everything as before, and hardly more memory
     commits    with --data: real commits of public repositories (`data.py` of designs/edits/tuned makes them)
 Each says how many builds were compared, and fails below a least number. --short is for landings."""
 import argparse
@@ -82,7 +83,10 @@ def main():
     trial.run("random", 0, 10**7, seconds, cores, least=100 * seconds * cores)
     trial.run("mistakes", 2_000)
     with tempfile.TemporaryDirectory() as folder:
-        trial.run("long", own_sources(Path(folder)), 10_000)
+        own_sources(Path(folder))
+        # With several, some free what others made, and each round begins and ends them.
+        for threads in (1, 4):
+            trial.run("long", folder, 10_000, threads)
     if args.data:
         folders = sorted(steps.parent for steps in args.data.glob("*/steps") if steps.stat().st_size)
         for folder in folders:
