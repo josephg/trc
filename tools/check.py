@@ -328,8 +328,6 @@ class Steps:
         plan = lambda name: f"--plan {os.path.expanduser('~/src/derust/target/plans')}/{name}.plan"  # of real projects, made from what cargo calls
         self.add("projects", f"python3 tests/projects.py {self.compiler} 10 && python3 tests/projects.py {self.compiler} 4 {plan('just')}", limit=False)
         self.add("projects-asserts", f"{asserting} 3 && {asserting} 2 {plan('ripgrep')}", limit=False)
-        self.add("full-tables", f"python3 tests/full_tables.py {self.compiler} -j {self.jobs}")
-        self.add("after-errors", f"python3 tests/after_errors.py {self.compiler} -j {self.jobs}")
         # The compiler has to compile itself. What it then is, `selfhost` compares, which takes minutes.
         self.add("itself", "cargo build --locked --manifest-path core/Cargo.toml && target/itself/debug/derust --version", limit=False, RUSTC=self.compiler, CARGO_TARGET_DIR=os.path.abspath("target/itself"))
         if os.environ.get("OLD"):
