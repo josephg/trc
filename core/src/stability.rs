@@ -156,12 +156,11 @@ pub fn by_hand(g: &G, q: u32) -> bool {
         // A crate of macros has no text here. Its macros may have been given features by `allow_internal_unstable`, as
         // `proc_macro::quote!` has, which is one of the library. What it says is from the call itself is noted as the
         // first token there, and differs from it.
-        let c = g.ctx(w);
-        if if c != 0 {
-            g.body_of(c).open == 0
-        } else {
-            g.tok(g.sidew(w)) != g.tok(w)
-        } {
+        let is_of_program = match g.origin(w) {
+            crate::side::Origin::Body(c) => g.body_of(c).open == 0,
+            crate::side::Origin::Place(from) => g.tok(from) != g.tok(w),
+        };
+        if is_of_program {
             return false;
         }
         w = g.writer(w);

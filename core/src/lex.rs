@@ -162,7 +162,7 @@ pub const fn kw(sym: u32) -> u32 {
 }
 
 /// Largest token position + 1, source and expansions together: `Def` has 28 bits for one. So far behind each token is
-/// its `side` word, see `mac`.
+/// its `side` word, see side.rs.
 pub const XMAX: usize = 1 << 30;
 pub const UNMATCHED: &str = "unmatched closing bracket";
 /// Symbols that macros may add, see `Syms::fresh`.

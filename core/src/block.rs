@@ -525,7 +525,7 @@ impl<'g> Fx<'g> {
                 q += 2 + g.tok(q + 1).payload();
             }
             // A single token has no group around it: that one was not written where the attributes were.
-            let is_given = g.ctx(q) == 0 || g.ctx(q) != g.ctx(self.p);
+            let is_given = g.ctx(q).is_none() || g.ctx(q) != g.ctx(self.p);
             if g.tok(q) == k::SEMI && is_given || g.tok(q).kind() == k::NTO && g.tok(q + 1) == k::SEMI {
                 self.p = q;
                 return end;

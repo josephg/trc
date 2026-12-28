@@ -574,11 +574,17 @@ impl G {
                     continue;
                 }
                 // How a closure is called is not known here before its fn has been read: nobody may ask, as the answer
-                // would be kept. `Fx` does it, see `LEFT`.
-                if !im.neg
-                    && l.iter().any(|x| is_fn_trait(x.tr) || x.tr == Asks::item(OUTPUT))
-                    && b.iter().any(|t| *t != Ty::NONE && self.unread(*t))
-                {
+                // would be kept. `Fx` does it, see `LEFT`. A bound may also ask for that by other impls, as `S: Stream`
+                // of an iterator with a closure in it.
+                let unread = |i: u32| b[i as usize] != Ty::NONE && self.unread(b[i as usize]);
+                let asks_closure = |x: &Bound| {
+                    if is_fn_trait(x.tr) || x.tr == Asks::item(OUTPUT) {
+                        (0..im.np as u32).any(unread)
+                    } else {
+                        !self.is_auto(x.tr) && self.mentions(x.args, &unread)
+                    }
+                };
+                if !im.neg && l.iter().any(asks_closure) {
                     LEFT.with_borrow_mut(|l| {
                         if !l.contains(&(tr, t)) {
                             l.push((tr, t));

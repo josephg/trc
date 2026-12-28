@@ -8,7 +8,7 @@ use crate::{
     glob::*,
     lex::{k, kw, s, tok},
     load::X0,
-    mac::CTX,
+    side::Origin,
     why::{explained, Cause},
 };
 use std::sync::{
@@ -1368,15 +1368,15 @@ impl G {
     /// Nobody can mend that where it is called.
     fn by_program(&self, mut q: u32) -> bool {
         while q >= X0 {
-            let w = self.sidew(q);
-            if w & CTX != 0 && self.body_of(w).open == 0 {
-                return true;
-            }
-            // With the place of the call, where another token is: only of brackets the rest of the word may differ.
-            if w & CTX == 0 {
-                let (t, o) = (self.tok(q), self.tok(w));
-                if t.kind() != o.kind() || matches!(t.kind(), k::IDENT | k::KW) && t != o {
-                    return true;
+            match self.origin(q) {
+                Origin::Body(c) if self.body_of(c).open == 0 => return true,
+                Origin::Body(_) => {}
+                // With the place of the call, where another token is: only of brackets the rest of the word may differ.
+                Origin::Place(from) => {
+                    let (t, o) = (self.tok(q), self.tok(from));
+                    if t.kind() != o.kind() || matches!(t.kind(), k::IDENT | k::KW) && t != o {
+                        return true;
+                    }
                 }
             }
             q = self.writer(q);
@@ -1409,14 +1409,11 @@ impl G {
             // To the call that made it, or the `mod` that names the file.
             // What counts is what it is within, not who wrote it: another macro may pass it on.
             if q >= X0 {
-                let call = self.head_of(q).map_or(0, |h| self.tok(h));
-                let w = self.sidew(q);
-                q = if call != 0 && call < q {
-                    call
-                } else if w & CTX == 0 {
-                    w
-                } else {
-                    self.tok(w & !CTX)
+                let call = self.head_of(q).map_or(0, |h| self.call_of(h));
+                q = match self.origin(q) {
+                    _ if call != 0 && call < q => call,
+                    Origin::Place(from) => from,
+                    Origin::Body(c) => self.call_of(c),
                 };
                 continue;
             }
@@ -2855,7 +2852,7 @@ impl Text<'_> {
             }
             k::LP | k::COMMA if n == k::COMMA || n.kind() == k::RP => {
                 // What a macro makes of what another passes on is let be.
-                if q >= X0 && g.head_of(q).is_none_or(|h| g.tok(h) >= X0) {
+                if q >= X0 && g.head_of(q).is_none_or(|h| g.call_of(h) >= X0) {
                     return;
                 }
                 let mut o = before;

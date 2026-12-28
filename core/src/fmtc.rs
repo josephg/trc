@@ -333,9 +333,10 @@ impl Fx<'_> {
                     s += 1;
                     e -= 1;
                 }
-                let from = |q: u32| if q < X0 { q } else { g.sidew(q) };
-                (a, b, kind) = (from(s), from(s).wrapping_add(e - s), pn::COND);
-                if a >= X0 || b > X0 || (s..e).any(|q| from(q) != a + (q - s)) {
+                let from = |q: u32| g.origin(q).place();
+                let first = from(s).unwrap_or(X0);
+                (a, b, kind) = (first, first + (e - s), pn::COND);
+                if a >= X0 || b > X0 || (s..e).any(|q| from(q) != Some(a + (q - s))) {
                     let mut t = "assertion failed: ".to_string();
                     g.write_text(s, e, &mut t);
                     (a, b, kind) = (

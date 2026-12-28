@@ -511,8 +511,8 @@ impl<'g> Collect<'g> {
     /// The module for items of a block that a `macro` has named itself, which wrote the context `w`: only what it wrote
     /// there sees them.
     #[cold]
-    fn veiled(&mut self, w: u32) -> u32 {
-        let key = BLOCK | w & !CTX;
+    fn veiled(&mut self, w: crate::side::Context) -> u32 {
+        let key = BLOCK | w.0;
         if let Some(n) = self.o.names.iter().rev().find(|n| n.m == AT && n.sym == key) {
             return di(n.ty) as u32;
         }
@@ -520,12 +520,12 @@ impl<'g> Collect<'g> {
             block: true,
             veiled: true,
             parent: self.m,
-            tok: w & !CTX,
+            tok: w.0,
             ..Default::default()
         }]);
         self.o
             .names
-            .push(Name { m: AT, sym: key, ty: mkdef(d::MOD, id), val: Def::NONE, vis: AT, tok: w & !CTX });
+            .push(Name { m: AT, sym: key, ty: mkdef(d::MOD, id), val: Def::NONE, vis: AT, tok: w.0 });
         id
     }
     /// Macros that a `use` in the block at `b` names, or that are defined there, may make items there.
@@ -947,7 +947,7 @@ pub fn in_bodies(g: &G, chunks: &mut [Chunk]) {
 /// What `G::scribe` says of the name of the item at `q`, if it defines one that is no macro. A `use` counts if all of
 /// it is of one context.
 #[cold]
-fn scribe_of(g: &G, mut q: u32) -> Option<u32> {
+fn scribe_of(g: &G, mut q: u32) -> Option<crate::side::Context> {
     while g.tok(q) == k::HASH {
         q += g.tok(q + 1).payload() + 2;
     }

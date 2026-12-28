@@ -1073,7 +1073,7 @@ pub struct G {
     /// Number of symbols in the source.
     pub nsym: Told<usize>,
     pub mac: Box<Shared>,
-    /// Macros: tokens from position `X0` on are expansions, each with a `side` word. See `mac`.
+    /// Macros: tokens from position `X0` on are expansions, each with a word beside it. See side.rs.
     pub side: Phase<Words>,
     /// With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0.
     pub sources: Phase<Words>,

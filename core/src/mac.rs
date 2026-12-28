@@ -1,13 +1,12 @@
 //! `macro_rules!`: definitions, matching, transcription, and where macro names are looked up. Design:
 //! docs/design/macros.md. An expansion is a run of tokens in the same index space as the source, behind it (`G::x0`):
-//! whoever parses just moves its cursor there and back. Next to each such token, `G::side` says where it comes from:
-//! the position in the source it was copied from, or `CTX | c` if it was written in the macro's body. `c` is the
-//! context: two words in front of the expansion, `tok(c)` the position of the call, `side(c)` the same kind of word for
-//! the token in the macro's body, `tok(c + 1) >> 6` = `Macro::at`. With `RAW` the name is written `r#name`.
+//! whoever parses just moves its cursor there and back. Beside each such token is
+//! where it comes from, see side.rs.
 use crate::follow::Ended;
 use crate::load::{PAD, X0};
 use crate::marks::Extent;
 use crate::shared::One;
+use crate::side::{BodyOf, Context, Origin, Side};
 use crate::{
     glob::*,
     lex::*,
@@ -28,10 +27,6 @@ pub mod rules;
 #[path = "syntax.rs"]
 pub mod syntax;
 
-pub const CTX: u32 = 1 << 31;
-/// In a `side` word, which else has a place below that or a context: the name or lifetime has an `r#`, which a place in
-/// the source shows by itself, but a context does not. Only `G::marked_side` tells it.
-pub const RAW: u32 = 1 << 30;
 /// Room for the text of literals made by macros, behind the source text.
 pub const TEXT: usize = 1 << 28;
 /// Expansions within expansions, as many as rustc allows.
@@ -115,7 +110,7 @@ enum Out {
 struct MVar {
     sym: u32,
     /// The expansion that wrote the name, see `G::ctx`.
-    ctx: u32,
+    ctx: Option<Context>,
     kind: u32,
     depth: u32,
     base: u32, // of its levels in `X::lv`
@@ -191,8 +186,8 @@ pub struct Macro {
     pub inner: bool,
     /// If defined in a fn: index in `X::locals`, else `GLOBAL`, or for a `macro` `DECL` and its module.
     pub at: AtomicU32,
-    /// The different `side` words of the tokens of the body, 0 for all from the source.
-    ctxs: Vec<u32>,
+    /// The different contexts of the tokens of the body, `None` for all from the source.
+    ctxs: Vec<Option<Context>>,
     /// Outside of fns: where it comes in the order of the source, see `X::until`. Is there a `macro_rules` in its
     /// rules, and what other macros?
     pub order: AtomicU32,
@@ -801,12 +796,12 @@ crate::zeroed! { MDef { name open at depth exported inner items path native } }
 impl Macro {
     /// One with `#[rustc_builtin_macro]`, whatever its rules are.
     pub fn builtin(name: u32, depth: u32) -> Self {
-        Macro { ctxs: vec![0], ..Macro::new(name, Native::Item, depth, GLOBAL) }
+        Macro { ctxs: vec![None], ..Macro::new(name, Native::Item, depth, GLOBAL) }
     }
     /// One that is in a program of its own. It may make items wherever it is called.
     pub fn foreign(name: u32, native: Native, open: u32) -> Self {
         Macro {
-            ctxs: vec![0],
+            ctxs: vec![None],
             open,
             exported: true,
             items: native == Native::Bang,
@@ -865,7 +860,7 @@ impl G {
         let mut m = if x.native == Native::No {
             define(self, x.name, x.open, x.at, x.depth)
         } else {
-            Macro { ctxs: vec![0], open: x.open, ..Macro::new(x.name, x.native, x.depth, x.at) }
+            Macro { ctxs: vec![None], open: x.open, ..Macro::new(x.name, x.native, x.depth, x.at) }
         };
         (m.exported, m.inner) = (x.exported, x.inner);
         // Another thread may do the same.
@@ -3123,7 +3118,7 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
         }
     }
     if m.ctxs.is_empty() {
-        m.ctxs.push(0);
+        m.ctxs.push(None);
     }
     m
 }
@@ -3232,7 +3227,7 @@ pub struct XRoom {
     seen: Option<u32>,
     pub locals: Vec<LocalMac>,
     /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
-    home_of: Vec<(u32, u32)>,
+    home_of: Vec<(Context, u32)>,
     /// Where names are looked up: the module, the last macro of the fn in scope (+ 1), and while items are being
     /// collected the textual scope.
     pub module: u32,
@@ -3456,8 +3451,8 @@ impl<'g> X<'g> {
 
     /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
     #[inline]
-    pub fn def_of(&self, c: u32) -> u32 {
-        let l = self.g.tok(c + 1).payload();
+    pub fn def_of(&self, c: Context) -> u32 {
+        let l = self.g.defined_at(c);
         if l < HYGIENIC {
             l
         } else if self.home_of.is_empty() {
@@ -3470,12 +3465,12 @@ impl<'g> X<'g> {
         self.pos
     }
     #[inline]
-    fn set(&self, q: u32, t: u32, side: u32) {
+    fn set(&self, q: u32, t: u32, side: Side) {
         if self.lines {
             self.came(q, 0, 1);
         }
         self.g.toks.set(q as usize, t);
-        self.g.side.set(q as usize, side);
+        self.g.side.set(q as usize, side.pack());
     }
     /// The `n` tokens from `q` on are those from `s` on, or if that is 0 come from nowhere.
     #[cold]
@@ -3486,16 +3481,16 @@ impl<'g> X<'g> {
             self.g.sources.set((q - X0 + i) as usize, source);
         }
     }
-    /// Writes the `n` tokens from `s` on, which stay as they are; `side` gives the `side` word of the `i`th. There must
+    /// Writes the `n` tokens from `s` on, which stay as they are; `side` says what is beside the `i`th. There must
     /// be room.
     #[inline(always)]
-    fn set_all(&mut self, s: u32, n: u32, side: impl Fn(u32) -> u32) {
+    fn set_all(&mut self, s: u32, n: u32, side: impl Fn(u32) -> Side) {
         if self.lines {
             self.came(self.pos, s, n);
         }
         for i in 0..n {
             self.g.toks.set((self.pos + i) as usize, self.g.tok(s + i));
-            self.g.side.set((self.pos + i) as usize, side(i));
+            self.g.side.set((self.pos + i) as usize, side(i).pack());
         }
         self.pos += n;
     }
@@ -3519,17 +3514,21 @@ impl<'g> X<'g> {
                 self.new_piece(old, n)
             }
         };
-        // `sources` as it is: 0 stands for what `side` says, and that of a context is a place with flags, which
+        // `sources` as it is: 0 stands for what `side` says, and beside a context is a `BodyOf`, which
         // `source_of` must not follow.
         for i in 0..old {
             let q = self.start + i;
-            let mut w = self.g.marked_side(q);
-            let context = w & !CTX & !RAW;
-            if w & CTX != 0 && context >= self.start && context < self.pos {
+            let word = self.g.side.get(q as usize);
+            let word = match Side::read(word) {
                 // The new piece may lie in front of the old one.
-                w = w - self.start + new;
-            }
-            self.set(new + i, self.g.tok(q), w);
+                Side { origin: Origin::Body(c), is_raw } if (self.start..self.pos).contains(&c.0) => {
+                    Side { origin: Origin::Body(Context(c.0 - self.start + new)), is_raw }.pack()
+                }
+                _ => word,
+            };
+            // A `BodyOf` stays as it is.
+            self.set(new + i, self.g.tok(q), Side::place(0));
+            self.g.side.set((new + i) as usize, word);
             if self.lines {
                 self.g
                     .sources
@@ -3596,38 +3595,37 @@ impl<'g> X<'g> {
         }
         (new as u32, (new + size) as u32)
     }
-    /// The `side` word for the token at `s` of the arguments.
+    /// What is beside the token at `s` of the arguments when it is copied.
     #[inline]
-    fn from(&self, s: u32) -> u32 {
+    fn from(&self, s: u32) -> Side {
         if s < X0 || self.marks {
-            s
+            Side::place(s)
         } else {
-            self.g.marked_side(s)
+            self.g.side_of(s)
         }
     }
     /// Writes a token that belongs to the first context of this expansion.
     #[inline]
     fn own1(&mut self, t: u32) {
         self.need(1);
-        self.set(self.pos, t, CTX | self.start);
+        self.set(self.pos, t, Side::body(Context(self.start)));
         self.pos += 1;
     }
-    /// Writes a token with a `side` word that does not refer to this expansion.
     #[inline]
-    fn push(&mut self, t: u32, side: u32) {
+    fn push(&mut self, t: u32, side: Side) {
         self.need(1);
         self.set(self.pos, t, side);
         self.pos += 1;
     }
-    /// Starts an expansion of the call at `call` with one context per entry of `ctxs`. `open`: where the macro is, or
-    /// 0.
-    fn begin(&mut self, call: u32, at: u32, open: u32, ctxs: &[u32]) {
+    /// Starts an expansion of the call at `call` with one context per entry of `ctxs`. `body`: where the macro is.
+    fn begin(&mut self, call: u32, at: u32, body: BodyOf, ctxs: &[Option<Context>]) {
         self.start = self.pos;
         self.call = call;
         self.need(2 * ctxs.len() as u32);
         for c in ctxs {
-            self.set(self.pos, call, *c);
-            self.set(self.pos + 1, tok(63, at), open);
+            self.set(self.pos, call, Side::within(*c));
+            self.set(self.pos + 1, tok(63, at), Side::place(0));
+            self.g.side.set(self.pos as usize + 1, body.pack());
             self.pos += 2;
         }
     }
@@ -3677,7 +3675,7 @@ impl<'g> X<'g> {
         let Some(sym) = g.new_name(s) else {
             fail(q, "invalid format string")
         };
-        self.begin(q, GLOBAL, 0, &[0]);
+        self.begin(q, GLOBAL, BodyOf::NO_TEXT, &[None]);
         // `{in}` is `r#in`.
         self.push(
             tok(
@@ -3688,7 +3686,7 @@ impl<'g> X<'g> {
                 },
                 sym,
             ),
-            if q < X0 { q } else { g.sidew(q) },
+            Side { origin: g.origin(q), is_raw: false },
         );
         self.done(1)
     }
@@ -3773,11 +3771,13 @@ impl<'g> X<'g> {
                 }
             }
         }
-        let m = if q == p && p >= X0 && {
-            let w = g.sidew(p);
-            w & CTX != 0 && g.body_of(w).inner
-        } {
-            let r = g.crate_at(g.body_of(g.sidew(p)).open).root;
+        let inner = Some(p)
+            .filter(|p| *p == q)
+            .and_then(|p| g.ctx(p))
+            .map(|c| g.body_of(c))
+            .filter(|b| b.inner);
+        let m = if let Some(body) = inner {
+            let r = g.crate_at(body.open).root;
             global(g.mac_at(r, sym, r, q).0)
         } else if q == p {
             let mut l = self.live;
@@ -4389,7 +4389,7 @@ impl<'g> X<'g> {
                 let at = m.at.load(Relaxed);
                 if at < HYGIENIC {
                     for i in 1..=m.ctxs.len() as u32 {
-                        self.home_of.push((x.1 - 2 * i, at));
+                        self.home_of.push((Context(x.1 - 2 * i), at));
                     }
                 }
                 return (x.1, x.2, open + self.g.tok(open).payload() + 1);
@@ -4466,7 +4466,7 @@ impl<'g> X<'g> {
             if !arm.idle.is_empty() {
                 self.idle(arm);
             }
-            self.begin(call, m.at.load(Relaxed), BodyOf { open: m.open, inner: m.inner }.word(), &m.ctxs);
+            self.begin(call, m.at.load(Relaxed), BodyOf { open: m.open, inner: m.inner }, &m.ctxs);
             self.reps.clear();
             self.at.clear();
             self.at.resize(arm.vars.len(), (0, 0));
@@ -4486,15 +4486,21 @@ impl<'g> X<'g> {
         let stuck = guard(|| self.stuck(m, s..e, call)).ok().flatten();
         no_rule::explained(self.g, error, m, stuck).raise()
     }
-    /// Expands the call of `m`, which has no `ctxs`: then with `marks` all that it writes has the place it is from as
-    /// `side` word.
+    /// Expands the call of `m`, which has no `ctxs`: then with `marks` all that it writes has the place it is from
+    /// beside it.
     #[cold]
-    fn expand_marked(&mut self, m: &Macro, call: u32, (open, end): (u32, u32), ctxs: &[u32]) -> Option<(u32, u32)> {
+    fn expand_marked(
+        &mut self,
+        m: &Macro,
+        call: u32,
+        (open, end): (u32, u32),
+        ctxs: &[Option<Context>],
+    ) -> Option<(u32, u32)> {
         let arm = m.arms.iter().find(|arm| self.run::<false>(arm, open + 1, end, call))?;
         if !arm.idle.is_empty() {
             self.idle(arm);
         }
-        self.begin(call, GLOBAL, m.open, ctxs);
+        self.begin(call, GLOBAL, BodyOf { open: m.open, inner: false }, ctxs);
         self.at.resize(arm.vars.len(), (0, 0));
         self.write(m, arm, 0, arm.out.len());
         Some(self.done(ctxs.len()))
@@ -4736,21 +4742,20 @@ impl<'g> X<'g> {
     }
 
     // ------------------------------------------------------------ transcription
-    /// The `side` word for the token at `q` of the macro's body; see also `expand_marked`.
-    fn own(&self, m: &Macro, q: u32) -> u32 {
-        if m.ctxs.len() == 1 {
-            return CTX | self.start;
+    /// What is beside the token at `q` of the macro's body when it is written; see also `expand_marked`.
+    fn own(&self, m: &Macro, q: u32) -> Side {
+        let nth = match m.ctxs.len() {
+            0 => return Side::place(q),
+            1 => 0,
+            _ => {
+                let c = self.g.ctx(q);
+                m.ctxs.iter().position(|x| *x == c).unwrap()
+            }
+        };
+        Side {
+            origin: Origin::Body(Context(self.start + 2 * nth as u32)),
+            is_raw: self.g.is_raw(q),
         }
-        if m.ctxs.is_empty() {
-            return q;
-        }
-        let w = self.g.ctx(q);
-        CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32
-    }
-    /// The name at `q` has been written with an `r#`.
-    #[cold]
-    fn mark_raw(&self, q: u32) {
-        self.g.side.set(q as usize, self.g.side.get(q as usize) | RAW);
     }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
@@ -4758,9 +4763,15 @@ impl<'g> X<'g> {
                 Out::Run(s, n) => {
                     self.need(n);
                     self.meet(self.g.tok(s));
-                    let c = CTX | self.start;
                     if m.ctxs.len() == 1 {
-                        self.set_all(s, n, |_| c);
+                        let side = Side::body(Context(self.start));
+                        self.set_all(s, n, |_| side);
+                        if self.g.syms.raws.load(Relaxed) != 0 {
+                            for q in arm.raws(self.g).iter().filter(|q| (s..s + n).contains(q)) {
+                                let at = self.pos - (s + n - q);
+                                self.g.side.set(at as usize, Side { is_raw: true, ..side }.pack());
+                            }
+                        }
                     } else {
                         for j in 0..n {
                             self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j));
@@ -4769,11 +4780,6 @@ impl<'g> X<'g> {
                             self.came(self.pos, s, n);
                         }
                         self.pos += n;
-                    }
-                    if self.g.syms.raws.load(Relaxed) != 0 {
-                        for q in arm.raws(self.g).iter().filter(|q| (s..s + n).contains(q)) {
-                            self.mark_raw(self.pos - (s + n - q));
-                        }
                     }
                 }
                 Out::Open(k, j) => {
@@ -4966,9 +4972,6 @@ impl<'g> X<'g> {
                                 let c = self.own(m, sep);
                                 self.meet(self.g.tok(sep));
                                 self.push(norm(self.g.tok(sep)), c);
-                                if self.g.is_raw(sep) {
-                                    self.mark_raw(self.pos - 1);
-                                }
                             }
                         }
                         for &(v, (lv, _), s) in &old {
@@ -5119,9 +5122,9 @@ impl<'g> X<'g> {
         }
         self.meet(if n == 0 { 0 } else { g.tok(s) });
         if s < X0 || self.marks {
-            self.set_all(s, n, |i| s + i);
+            self.set_all(s, n, |i| Side::place(s + i));
         } else {
-            self.set_all(s, n, |i| g.marked_side(s + i));
+            self.set_all(s, n, |i| g.side_of(s + i));
         }
     }
     fn wrapped(&mut self, s: u32, e: u32, kind: u32) {
@@ -5578,7 +5581,7 @@ impl X<'_> {
                 let set = !c.file.path.starts_with(crate::load::UNSET);
                 let t = string(&g.src[c.s..c.e]);
                 if opt {
-                    self.begin(call, GLOBAL, 0, &[0]);
+                    self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
                     let name = |n: &str| tok(k::IDENT, g.sym_of(n, false));
                     let mut l = vec![kw(g.crates[0].dollar), k::PATH, name("option"), k::PATH, name("Option"), k::PATH];
                     // `None::<&'static str>`
@@ -5620,7 +5623,7 @@ impl X<'_> {
             }
             _ => unreachable!(),
         };
-        self.begin(call, GLOBAL, 0, &[0]);
+        self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
         self.own1(t);
         self.done(1)
     }
@@ -5650,7 +5653,7 @@ impl X<'_> {
             fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name)));
         }
         let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
-        self.begin(call, GLOBAL, 0, &[0]);
+        self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
         let (front, before) = front.map_or((&[][..], vec![]), |(p, l)| (l, self.g.same_items(p, &r.t)));
         self.need((r.t.len() + front.len() * before.len()) as u32);
         for (i, (t, s)) in r.t.iter().zip(&r.s).enumerate() {
@@ -5664,12 +5667,19 @@ impl X<'_> {
                     self.set(
                         self.pos,
                         t,
-                        crate::pm::side(self.g, call, self.start, front, &[], crate::pm::SITES + j as u32),
+                        crate::pm::side(
+                            self.g,
+                            call,
+                            Context(self.start),
+                            front,
+                            &[],
+                            crate::pm::Site { at: crate::pm::SITES + j as u32, is_raw: false },
+                        ),
                     );
                     self.pos += 1;
                 }
             }
-            self.set(self.pos, *t, crate::pm::side(self.g, call, self.start, a, b, *s));
+            self.set(self.pos, *t, crate::pm::side(self.g, call, Context(self.start), a, b, *s));
             self.pos += 1;
         }
         crate::pm::note_edition(self.g, m, self.start, self.pos, call);
@@ -5697,7 +5707,7 @@ impl X<'_> {
             return vec![];
         }
         let mut l = vec![];
-        self.begin(first, GLOBAL, 0, &[0]);
+        self.begin(first, GLOBAL, BodyOf::NO_TEXT, &[None]);
         for q in first..end {
             let e = g.offset(q);
             while s < e {
@@ -5736,7 +5746,7 @@ impl X<'_> {
                     let v = tok(k::STR, g.syms.intern(key_of(&g.src, s, n) | 1 << 63, s as u32));
                     l.push((q, self.pos - self.start));
                     for t in [k::HASH, tok(k::LB, 4), tok(k::IDENT, s::DOC), k::EQ, v, k::RB] {
-                        self.push(t, q);
+                        self.push(t, Side::place(q));
                     }
                 }
                 s += n;
@@ -5930,7 +5940,7 @@ impl X<'_> {
             }
             e = x;
         }
-        self.begin(call, GLOBAL, 0, &[0]);
+        self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
         self.flat(s, e, None);
         self.done(1)
     }
@@ -5981,7 +5991,7 @@ impl X<'_> {
         let Some((a, b)) = hit else {
             fail(call, "none of the predicates in this `cfg_select` evaluated to true")
         };
-        self.begin(call, GLOBAL, 0, &[0]);
+        self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
         self.flat(a, b, None);
         self.done(1)
     }
@@ -6157,7 +6167,7 @@ impl G {
     #[cold]
     fn near1(&self, q: u32, m: u32, sym: u32) -> u32 {
         if let Some(w) = self.scribe(q) {
-            let h = self.names.get(0, crate::glob::BLOCK | w & !CTX).ty;
+            let h = self.names.get(0, crate::glob::BLOCK | w.0).ty;
             if h.is_some() {
                 let h = di(h) as u32;
                 if [(sym, 0), (sym, 1), (MACSYM | sym, 0)]
@@ -6196,21 +6206,18 @@ impl G {
     /// where it is called.
     #[cold]
     pub fn site(&self, q: u32, m: u32) -> u32 {
-        self.scribe(q).map_or(m, |w| self.tok((w & !CTX) + 1).payload() - HYGIENIC)
+        self.scribe(q).map_or(m, |w| self.defined_at(w) - HYGIENIC)
     }
     /// The context of the token at `q` or of the innermost call around it that a `macro` wrote.
     #[cold]
-    pub fn scribe(&self, mut q: u32) -> Option<u32> {
+    pub fn scribe(&self, mut q: u32) -> Option<Context> {
         loop {
-            let w = self.ctx(q);
-            if w == 0 {
-                return None;
-            }
-            let at = self.tok((w & !CTX) + 1).payload();
+            let w = self.ctx(q)?;
+            let at = self.defined_at(w);
             if at >= HYGIENIC && at != GLOBAL {
                 return Some(w);
             }
-            q = self.tok(w & !CTX);
+            q = self.call_of(w);
         }
     }
     /// Is `x` in a rule the raw string that the text of the comment `t` stands for?
@@ -6247,41 +6254,20 @@ impl G {
             // A token that is made has the place of another one.
             return norm(self.tok(q)) == t && self.src[self.offset(q)..].starts_with(start);
         }
-        let w = self.marked_side(q);
-        w & RAW != 0 || w & CTX == 0 && self.has_raw_sign(w, t, start)
-    }
-    /// The `side` word of a token in an expansion.
-    #[inline]
-    pub fn sidew(&self, q: u32) -> u32 {
-        self.marked_side(q) & !RAW
-    }
-    /// The same with `RAW`, for whoever copies the token.
-    #[inline]
-    pub fn marked_side(&self, q: u32) -> u32 {
-        self.side.get(q as usize)
+        let side = self.side_of(q);
+        side.is_raw || side.origin.place().is_some_and(|q| self.has_raw_sign(q, t, start))
     }
     /// Is the token at `q` the second half of a `<-` or `...`?
     pub fn is_second_half(&self, q: u32) -> bool {
         matches!(self.tok(q), half::MINUS | half::DOT)
     }
-    /// The context of the token at `q`: 0 if it was written outside of macros.
-    #[inline]
-    pub fn ctx(&self, q: u32) -> u32 {
-        if q < X0 {
-            return 0;
-        }
-        let w = self.sidew(q);
-        if w & CTX == 0 {
-            0
-        } else {
-            w
-        }
-    }
     /// Goes back from expansion to call until the position is less than `lim`.
     pub fn root(&self, mut q: u32, lim: u32) -> u32 {
         while q >= lim.max(X0) {
-            let w = self.sidew(q);
-            q = if w & CTX == 0 { w } else { self.tok(w & !CTX) };
+            q = match self.origin(q) {
+                Origin::Place(from) => from,
+                Origin::Body(c) => self.call_of(c),
+            };
         }
         q
     }
@@ -6425,7 +6411,7 @@ impl G {
     /// wrong together: one of the macro.
     #[cold]
     fn of_macro(&self, q: u32, msg: &str) -> u32 {
-        let given = |q: u32| self.sidew(q) & CTX == 0;
+        let given = |q: u32| self.ctx(q).is_none();
         if msg.starts_with("unexpected end of an item") {
             let mut p = q - 1;
             while p > X0 && q - p < 32 && (given(p) || matches!(self.tok(p).kind(), k::NTO | k::NTC)) {
@@ -6570,12 +6556,12 @@ impl G {
     }
     /// The rules of the macro that put its variable of kind `path` at `q`.
     fn path_variable(&self, q: u32) -> Option<u32> {
-        if q < X0 || self.sidew(q) & CTX != 0 {
+        if q < X0 || self.ctx(q).is_some() {
             return None;
         }
         let head = self.head_of(q)?;
         let open = self.body_of(head).open;
-        if open == 0 || q <= head + 2 {
+        if open == 0 || q <= head.0 + 2 {
             return None;
         }
         // The variable is where the rule goes on behind the token in front; a bracket is not found by itself.
@@ -6614,17 +6600,18 @@ impl G {
     fn text_in(&self, q: u32, counts: impl Fn(u32) -> bool) -> u32 {
         let mut p = q;
         while p >= X0 && p != NONE {
-            let w = self.sidew(p);
-            if w & CTX == 0 {
-                p = w;
-                continue;
-            }
-            let c = w & !CTX;
+            let c = match self.origin(p) {
+                Origin::Place(from) => {
+                    p = from;
+                    continue;
+                }
+                Origin::Body(c) => c,
+            };
             let Some(head) = self.head_of(p) else {
                 return self.srcpos(q);
             };
             // Whoever passes on an argument leaves the word that it has.
-            let passed = c > head || self.tok(c) != self.tok(head) || self.body_of(c) != self.body_of(head);
+            let passed = c.0 > head.0 || self.call_of(c) != self.call_of(head) || self.body_of(c) != self.body_of(head);
             let open = self.body_of(head).open;
             let of_source = (open >= X0 || open < X0 - PTOKS as u32) && counts(open);
             p = match () {
@@ -6632,7 +6619,7 @@ impl G {
                 _ if open != 0 && (passed || of_source) => self.in_body(p, head),
                 _ => None,
             }
-            .unwrap_or(self.tok(head));
+            .unwrap_or(self.call_of(head));
         }
         p
     }
@@ -6643,14 +6630,7 @@ impl G {
         }
         debug_assert!(((q - X0) as usize) < XMAX, "no position: {q:#x}");
         match self.sources.get((q - X0) as usize) {
-            0 => {
-                let w = self.sidew(q);
-                if w & CTX == 0 {
-                    self.source_of(w)
-                } else {
-                    0
-                }
-            }
+            0 => self.origin(q).place().map_or(0, |from| self.source_of(from)),
             s => s,
         }
     }
@@ -6661,12 +6641,14 @@ impl G {
     pub fn seen_at(&self, q: u32) -> u32 {
         let (mut p, mut own) = (q, NONE);
         while p >= X0 && p != NONE {
-            let w = self.sidew(p);
-            if w & CTX == 0 {
-                p = w;
-                continue;
-            }
-            let (call, open) = (self.tok(w & !CTX), self.body_of(w).open);
+            let c = match self.origin(p) {
+                Origin::Place(from) => {
+                    p = from;
+                    continue;
+                }
+                Origin::Body(c) => c,
+            };
+            let (call, open) = (self.call_of(c), self.body_of(c).open);
             let local = open != 0
                 && !(X0 - PTOKS as u32..X0).contains(&open)
                 && self.crate_at(open).root == self.crate_at(call).root;
@@ -6687,8 +6669,8 @@ impl G {
         }
     }
     /// The last of the contexts in front of the expansion that the token at `q` is in.
-    pub fn head_of(&self, q: u32) -> Option<u32> {
-        (X0..q).rev().find(|h| self.tok(*h).kind() == 63).map(|h| h - 1)
+    pub fn head_of(&self, q: u32) -> Option<Context> {
+        (X0..q).rev().find(|h| self.tok(*h).kind() == 63).map(|h| Context(h - 1))
     }
     /// The next `=` behind `q` that is not in brackets.
     #[cold]
@@ -6710,21 +6692,21 @@ impl G {
         (q, q + self.tok(q).payload())
     }
     /// The token at `q` among the arguments of a macro that the compiler has itself: the first that looks like it.
-    fn in_args(&self, q: u32, head: u32) -> Option<u32> {
-        let (open, end) = self.args_of(self.tok(head));
-        (open + 1..end).find(|p| self.tok(*p) == self.tok(q) && *p >= X0 && self.sidew(*p) == self.sidew(q))
+    fn in_args(&self, q: u32, head: Context) -> Option<u32> {
+        let (open, end) = self.args_of(self.call_of(head));
+        (open + 1..end).find(|p| self.tok(*p) == self.tok(q) && *p >= X0 && self.origin(*p) == self.origin(q))
     }
     /// From where the macro whose expansion has the token at `q` took it: from its rules or its arguments. An expansion
     /// does not note that, so it is made once more. `head`: the last of its contexts.
-    fn in_body(&self, q: u32, head: u32) -> Option<u32> {
-        let (call, open) = (self.tok(head), self.body_of(head).open);
+    fn in_body(&self, q: u32, head: Context) -> Option<u32> {
+        let (call, open) = (self.call_of(head), self.body_of(head).open);
         let again = || {
             let mut m = define(self, self.tok(call).payload(), open, GLOBAL, 0);
             let ctxs = std::mem::take(&mut m.ctxs);
             let mut x = X::of_evaluator(self);
             x.marks = true;
             let made = x.expand_marked(&m, call, self.args_of(call), &ctxs);
-            let r = made.and_then(|(first, end)| self.made_from(first + (q - head - 2), first, end, q));
+            let r = made.and_then(|(first, end)| self.made_from(first + (q - head.0 - 2), first, end, q));
             // Nobody asks for it again: with many warnings there are thousands of these, all in one place.
             x.put_aside();
             r
@@ -6737,32 +6719,29 @@ impl G {
             return None;
         }
         // Brackets have no mark.
-        while p >= first && self.sidew(p) & CTX != 0 {
+        while p >= first {
+            if let Origin::Place(from) = self.origin(p) {
+                return Some(from);
+            }
             p -= 1;
         }
-        (p >= first).then(|| self.sidew(p))
+        None
     }
     /// Where the token at `q` is written if that is in the source or an argument of a macro, and not in a macro.
     pub fn given(&self, mut q: u32) -> Option<u32> {
         while q >= X0 {
-            let w = self.sidew(q);
-            if w & CTX != 0 {
-                return None;
-            }
-            q = w;
+            q = self.origin(q).place()?;
         }
         Some(q)
     }
     /// The same for one step: from where the last macro has the token at `q`.
     pub fn writer(&self, q: u32) -> u32 {
-        let w = self.sidew(q);
-        if w & CTX == 0 {
-            w
-        } else {
-            match self.body_of(w).open {
-                0 => self.tok(w & !CTX),
-                o => o,
-            }
+        match self.origin(q) {
+            Origin::Place(from) => from,
+            Origin::Body(c) => match self.body_of(c).open {
+                0 => self.call_of(c),
+                open => open,
+            },
         }
     }
     /// Byte offset of the token at `q` in the source.
@@ -7268,10 +7247,7 @@ impl G {
         if self.is_second_half(q + 1) {
             return false;
         }
-        let r = if q < X0 { q } else { self.sidew(q) };
-        if r & CTX != 0 {
-            return true;
-        }
+        let Origin::Place(r) = self.origin(q) else { return true };
         let at = self.offset(r);
         // The tokens of a documentation comment are all where that is.
         if self.src[at] == b'/' && !matches!(self.tok(r), k::SLASH | k::DIVEQ) {
@@ -7284,10 +7260,7 @@ impl G {
         if self.spaced(q) {
             return false;
         }
-        let r = if q < X0 { q } else { self.sidew(q) };
-        if r & CTX != 0 {
-            return false;
-        }
+        let Origin::Place(r) = self.origin(q) else { return false };
         let rest = &self.src[self.offset(r) + self.raw_len(r)..];
         b"+-*/%^!&|=<>@.,;:#$~?".contains(&rest[0]) && !rest.starts_with(b"//") && !rest.starts_with(b"/*")
     }
@@ -7350,15 +7323,9 @@ impl G {
     }
     /// The same for the one at `q`.
     pub fn lit_str(&self, q: u32) -> String {
-        let (t, r) = (self.tok(q), if q < X0 { q } else { self.sidew(q) });
-        self.lit_at(
-            t,
-            if r & CTX == 0 && self.tok(r) == t {
-                Some(&self.src[self.offset(r)..])
-            } else {
-                None
-            },
-        )
+        let t = self.tok(q);
+        let from = self.origin(q).place().filter(|r| self.tok(*r) == t);
+        self.lit_at(t, from.map(|r| &self.src[self.offset(r)..]))
     }
     /// Puts a text where macros put theirs, with nothing close behind it.
     pub fn new_room(&self, t: &str) -> usize {
@@ -7390,12 +7357,16 @@ impl G {
                 o.push_str(PTEXT[self.tok(last).kind() as usize - k::LP as usize]);
                 joint = !self.spaced(last);
             } else {
-                let r = if q < X0 { q } else { self.sidew(q) };
+                let from = self.origin(q).place();
                 // `'r#async`: what is a keyword has the `r#` in its symbol, whose text ends in front of the `#`.
-                let from_text = r & CTX == 0
-                    && t.kind() == k::LIFE
-                    && (r >= X0 || self.tok(r) == t)
-                    && self.src[self.offset(r)..].starts_with(b"'r#");
+                let from_text = t.kind() == k::LIFE
+                    && from.is_some_and(|r| {
+                        (r >= X0 || self.tok(r) == t) && self.src[self.offset(r)..].starts_with(b"'r#")
+                    });
+                let as_written = |r: &u32| {
+                    (*r >= X0 || self.tok(*r) == t)
+                        && (from_text || matches!(t.kind(), k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX)
+                };
                 if self.is_raw(q) && !from_text {
                     let (sign, name) = if t.kind() == k::LIFE {
                         ("'r#", self.name(t.payload()))
@@ -7404,10 +7375,7 @@ impl G {
                     };
                     o.push_str(sign);
                     o.push_str(name);
-                } else if r & CTX == 0
-                    && (r >= X0 || self.tok(r) == t)
-                    && (from_text || matches!(t.kind(), k::INT | k::CHAR | k::BYTE) || t == odd::SUFFIX)
-                {
+                } else if let Some(r) = from.filter(as_written) {
                     let a = self.offset(r);
                     o.push_str(&String::from_utf8_lossy(&self.src[a..a + self.raw_len(r)]));
                 } else {
@@ -7417,10 +7385,10 @@ impl G {
                 joint = !self.spaced(q)
                     && (q < X0
                         || q + 1 == e
-                        || self.sidew(q).wrapping_add(1) == self.sidew(q + 1)
+                        || from.is_some_and(|r| self.origin(q + 1) == Origin::Place(r + 1))
                         || self.is_second_half(q + 1));
                 // Two parts of one `>>=`.
-                if t == k::GT && q >= X0 && q + 1 < e && r & CTX == 0 && self.sidew(q + 1) == r {
+                if t == k::GT && q >= X0 && q + 1 < e && from.is_some() && self.origin(q + 1).place() == from {
                     joint = true;
                 }
             }
@@ -7489,7 +7457,7 @@ pub fn prelude(g: &G, p: u32, n: u32) {
     .enumerate()
     {
         let name = s::STRINGIFY + i as u32;
-        add(name, Macro { exported: true, ctxs: vec![0], ..Macro::new(name, native, 0, GLOBAL) });
+        add(name, Macro { exported: true, ctxs: vec![None], ..Macro::new(name, native, 0, GLOBAL) });
     }
     g.mac.core.put(true);
     let mut q = p;
@@ -7516,27 +7484,6 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     q != p && g.tok(q).kind() == k::MACID
 }
 pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
-/// The macro that has written an expansion: where its body opens, 0 for what no text has, and `Macro::inner`.
-#[derive(Clone, Copy, PartialEq)]
-pub struct BodyOf {
-    pub open: u32,
-    pub inner: bool,
-}
-impl BodyOf {
-    const INNER: u32 = 1 << 30;
-    /// As it is next to a context, where tokens have their `side` word.
-    fn word(self) -> u32 {
-        self.open | if self.inner { Self::INNER } else { 0 }
-    }
-}
-impl G {
-    /// Of the context `c`, with or without `CTX`.
-    pub fn body_of(&self, c: u32) -> BodyOf {
-        let word = self.marked_side((c & !CTX) + 1);
-        BodyOf { open: word & !BodyOf::INNER, inner: word & BodyOf::INNER != 0 }
-    }
-}
-
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all
 /// others.
 pub fn macro_imports(g: &G) -> bool {

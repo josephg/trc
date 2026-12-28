@@ -27,9 +27,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn own_sym(&mut self, q: u32) -> u32 {
         let (sym, w) = (self.g.tok(q).payload(), self.g.ctx(q));
-        if w == 0 {
-            return sym;
-        }
+        let Some(w) = w else { return sym };
         let new = self.scope.len() as u32;
         let id = *self.hy.entry((sym, w)).or_insert(new);
         if id == new {
@@ -54,11 +52,10 @@ impl<'g> Fx<'g> {
         let (sym, mut w) = (g.tok(q).payload(), g.ctx(q));
         let mut at = self.undo.len();
         loop {
-            let id = if w == 0 {
+            let id = match w {
                 // One that only a format string names is new here, and there is no variable of that name.
-                Some(sym).filter(|sym| (*sym as usize) < g.nsym.peek())
-            } else {
-                self.hy.get(&(sym, w)).copied()
+                None => Some(sym).filter(|sym| (*sym as usize) < g.nsym.peek()),
+                Some(w) => self.hy.get(&(sym, w)).copied(),
             };
             if let Some(id) = id {
                 let v = match self.undo[at..].iter().find(|u| u.0 == id) {
@@ -69,10 +66,12 @@ impl<'g> Fx<'g> {
                     return v;
                 }
             }
-            if w == 0 || sym as usize >= g.nsym.peek() && g.sidew(w & !CTX) & CTX == 0 {
+            let Some(c) = w else { return 0 };
+            let outer = g.ctx(c.0);
+            if sym as usize >= g.nsym.peek() && outer.is_none() {
                 return 0;
             }
-            let l = self.x.def_of(w & !CTX);
+            let l = self.x.def_of(c);
             if l == GLOBAL {
                 return 0;
             }
@@ -80,10 +79,7 @@ impl<'g> Fx<'g> {
             if let Some(m) = self.x.locals.get(l as usize) {
                 at = at.min(m.undo as usize);
             }
-            w = g.sidew(w & !CTX);
-            if w & CTX == 0 {
-                w = 0;
-            }
+            w = outer;
         }
     }
     /// The loop that the label at `q` names.
@@ -96,28 +92,22 @@ impl<'g> Fx<'g> {
         let mut w = g.ctx(q);
         let mut n = self.cx.len();
         loop {
-            let id = if w == 0 {
-                Some(sym)
-            } else {
-                self.hy.get(&(sym, w)).copied()
+            let id = match w {
+                None => Some(sym),
+                Some(w) => self.hy.get(&(sym, w)).copied(),
             };
             if let Some(i) = id.and_then(|id| self.cx[..n].iter().rposition(|c| c.label == id)) {
                 return Some(i);
             }
-            if w == 0 {
-                return None;
-            }
-            let l = self.x.def_of(w & !CTX);
+            let c = w?;
+            let l = self.x.def_of(c);
             if l == GLOBAL {
                 return None;
             }
             if let Some(m) = self.x.locals.get(l as usize) {
                 n = n.min(m.loops as usize);
             }
-            w = g.sidew(w & !CTX);
-            if w & CTX == 0 {
-                w = 0;
-            }
+            w = g.ctx(c.0);
         }
     }
     #[inline(never)]
