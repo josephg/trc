@@ -706,6 +706,38 @@ impl Fx<'_> {
         }
         (out, args, lits)
     }
+    /// TRIAL, slice.rs: `fmt::Arguments` for a text with its arguments already evaluated: type and address of each.
+    pub(super) fn s_arguments(&mut self, text: &str, args: &[(Ty, Ref)], line: bool) -> Option<E> {
+        let mut all = vec![];
+        let mut p = Parse {
+            g: self.g,
+            tk: self.p,
+            c: text.chars().collect(),
+            i: 0,
+            next: 0,
+            given: args.len(),
+            names: vec![],
+            used: vec![false; args.len()],
+            starts: &vec![self.p; args.len()],
+            out: vec![],
+            all: &mut all,
+        };
+        p.run();
+        if line {
+            p.text('\n');
+        }
+        let out = p.out;
+        if !all.is_empty() {
+            return None;
+        }
+        Some(match self.template(&out, args, &vec![Lit::No; args.len()]) {
+            Ok(e) => e,
+            Err(text) => {
+                let d = self.memlocal(self.g.adts[self.lang_adt(La::ARGUMENTS)].ty);
+                self.fmt_text(d, text)
+            }
+        })
+    }
     /// `fmt::Arguments`, or the text if there is nothing else in it.
     #[inline(never)]
     fn template(&mut self, out: &[Piece], args: &[(Ty, Ref)], lits: &[Lit]) -> Result<E, Vec<u8>> {

@@ -394,6 +394,28 @@ impl<'g> Fx<'g> {
         let i = g.new_obj(crate::glob::Obj { cst: false, relocs, ..crate::glob::Obj::constant(b, 1 << l.lg) });
         Ok(E::new(ty, V::S(mk(OBJ, i))))
     }
+    /// `println!` and `format!`: `args` is a tuple of references.
+    fn s_format(&mut self, text: &str, args: E, ret: Ty, print: bool) -> Res<E> {
+        let g = self.g;
+        let tys = if args.ty() == t::UNIT { vec![] } else { g.tuple_of(args.ty()).to_vec() };
+        let mut l = vec![];
+        for (n, ty) in tys.into_iter().enumerate() {
+            let (V::M(p, off) | V::L(p, off)) = args.v() else { return no("arguments of a text") };
+            let at = if self.conc(args.ty()) {
+                V::L(p, off + g.field_off(args.ty(), n as u32) as u32)
+            } else {
+                let q = self.addr(p, off);
+                V::L(self.e1(op::FIELD, args.ty(), q, n as u32), 0)
+            };
+            let V::S(r) = self.pre0::<false>(E::new(ty, at)).v() else { return no("an argument without a size") };
+            l.push((g.deref(ty).1, r));
+        }
+        let e = self.s_arguments(text, &l, print).ok_or("a name in a text")?;
+        let (name, home) = if print { ("_print", "std::io::stdio") } else { ("format", "alloc::fmt") };
+        let f = NAMES.with(|n| n.borrow().as_ref().unwrap().fns.get(name).cloned().unwrap_or_default());
+        let f = f.into_iter().find(|f| g.path_of(g.fns[*f].module) == home).ok_or(format!("no {home}::{name}"))?;
+        self.s_call(f, &[], &[e], ret)
+    }
     /// `Op::Call`.
     pub(super) fn s_called(&mut self, o: &mut Of, x: lc::Inst) -> Res<E> {
         let g = self.g;
@@ -407,6 +429,13 @@ impl<'g> Fx<'g> {
         }
         let tys = lt::TypesOf { world: o.w, own: &o.code.types };
         match o.code.callees[x.b as usize] {
+            lc::Callee::Fn { id, .. } if matches!(o.w.text(o.w.func(id).name), "print_these" | "format_these") => {
+                let print = o.w.text(o.w.func(id).name) == "print_these";
+                let View::Const(c) = o.code.lists[x.a as usize].view() else { return no("a text that is no literal") };
+                let lc::Const::Str(s) = o.code.consts[c.index()].1 else { return no("a text that is no literal") };
+                let common::token::Literal::Str(text) = o.w.symbols.literal(s) else { return no("text") };
+                self.s_format(&text.to_string(), l[1], ret, print)
+            }
             lc::Callee::Fn { id, args, .. } => {
                 let args = tys.list(args).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
                 let (f, args) = self.s_fn(o, id, args)?;
