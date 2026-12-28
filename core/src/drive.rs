@@ -383,11 +383,11 @@ fn settled(
 /// there is one.
 #[cold]
 fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
-    let both = format!("`{}` and `{}`: compile what depends on it again", a.path, b.path);
+    let note = format!("\n  = note: `{}` and `{}`: compile what depends on it again", a.path, b.path);
     let users: Vec<&str> = [a, b].iter().map(|m| &m.krate().name[..]).filter(|n| *n != name).collect();
     let what = match users.first() {
         Some(n) => format!("found possibly newer version of crate `{name}` which `{n}` depends on"),
-        None => format!("multiple candidates for `rlib` dependency `{name}` found: {both}"),
+        None => format!("multiple candidates for `rlib` dependency `{name}` found"),
     };
     let text = std::fs::read_to_string(&o.input).unwrap_or_default();
     let named = |l: &str| {
@@ -401,8 +401,8 @@ fn versions(o: &opts::Opts, name: &str, a: &Image, b: &Image) -> String {
         })
     };
     match text.lines().position(named) {
-        Some(i) => format!("{what}\n --> {}:{}:1", o.input, i + 1),
-        None => what,
+        Some(i) => format!("{what}\n --> {}:{}:1{note}", o.input, i + 1),
+        None => what + &note,
     }
 }
 

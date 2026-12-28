@@ -129,13 +129,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         imp.append(&mut rest);
     }
     if imp.iter().any(|b| b.tr == i) {
-        fail(
-            t.tok,
-            format!(
-                "cycle in the supertraits of `{}`: what is said of an associated type names the trait itself",
-                g.name(t.name)
-            ),
-        );
+        fail(t.tok, format!("cycle detected when computing the super clauses of `{}`", g.name(t.name)));
     }
     sup.extend(imp);
     let na = sup.len() as u32;
@@ -159,7 +153,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         (g.bounds.extend(&sup), ns, na, sup.len() as u32, BoundsAre::Read, fx.sized);
     if let Some(m) = sup_cycle(g, i, i, i, &mut Default::default()) {
         let t = g.traits[m];
-        fail(t.tok, format!("cycle in the supertraits of `{}`", g.name(t.name)));
+        fail(t.tok, format!("cycle detected when computing the super clauses of `{}`", g.name(t.name)));
     }
     // An alias holds for whatever has all of it.
     if t.is_alias() {

@@ -547,6 +547,9 @@ impl<'g> Fx<'g> {
             self.coerce(e, rt);
         }
         self.finish();
+        if !self.others.is_empty() {
+            self.others.remove(0).raise();
+        }
         if byval && !self.unsz {
             self.check_unsized(fun.body());
         } else if self.gener && !self.wide && fun.np != 0 && !g.in_core(self.module) {

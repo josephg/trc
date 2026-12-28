@@ -6,7 +6,7 @@ use crate::attr;
 use crate::fail::{unless_wrong, Applicability, Edit, Remark, Unmet};
 use crate::glob::*;
 use crate::lex::Token;
-use crate::lex::{k, kw, s, UNI};
+use crate::lex::{k, kw, odd, s, UNI};
 use crate::requires::bounded_name;
 use crate::spans;
 use crate::wording::{with_names, PARAM};
@@ -60,6 +60,84 @@ pub fn proposals(g: &G, wrong: &Wrong) -> Vec<Remark> {
     found.unwrap_or_default()
 }
 
+/// The `{` of the fn whose result is the type at `ty`, if it has a body. By the text: a fn with such a result is not
+/// kept.
+#[cold]
+pub fn returning(g: &G, ty: u32) -> Option<u32> {
+    if g.tok(ty - 1) != k::ARROW || g.tok(ty - 2) != k::RP {
+        return None;
+    }
+    let mut name = attr::open_of(g, ty - 2) - 1;
+    if matches!(g.tok(name), k::GT | k::SHR) {
+        name = spans::open_angle(g, name) - 1;
+    }
+    // Neither a pointer to a fn nor a closure.
+    if g.tok(name - 1) != kw(s::FN) {
+        return None;
+    }
+    let mut end = end_of_result(g, ty);
+    while !matches!(g.tok(end).kind(), k::LC | k::SEMI | k::EOF) {
+        end = g.behind_tree(end);
+    }
+    (g.tok(end).kind() == k::LC).then_some(end)
+}
+
+/// Behind the type at `ty`, which may be replaced by now, as it is wrong.
+fn end_of_result(g: &G, ty: u32) -> u32 {
+    match odd::wrongs(g.tok(ty)) {
+        0 => g.skip_ty(ty),
+        count => ty + count,
+    }
+}
+
+/// What a fn can give in place of the `dyn Trait` at `ty`.
+fn without_object(g: &G, ty: u32) -> Option<Vec<Remark>> {
+    let of = |text: &str, way: Vec<Edit>| Remark {
+        level: "help",
+        text: text.into(),
+        ways: vec![way],
+        applicability: Applicability::MaybeIncorrect,
+        ..Remark::default()
+    };
+    if g.original(ty) != kw(s::DYN) {
+        return None;
+    }
+    let word = Edit { from: ty, to: ty + 1, is_behind: false, with: "impl".into() };
+    let mut all = vec![of("consider returning an `impl Trait` instead of a `dyn Trait`", vec![word])];
+    let (body, end) = (returning(g, ty)?, end_of_result(g, ty));
+    if let Some(values) = unless_wrong(|| returned(g, body)).flatten() {
+        let mut way = vec![Edit::before(ty, "Box<"), Edit::behind(end - 1, ">")];
+        for value in values {
+            way.push(Edit::before(value.start, "Box::new("));
+            way.push(Edit::behind(value.end - 1, ")"));
+        }
+        let text = "alternatively, box the return type, and wrap all of the returned values in `Box::new`";
+        all.push(of(text, way));
+    }
+    Some(all)
+}
+
+/// The values that the body at `open` gives: that at its end, and those behind `return`. None if the one at the end has
+/// several of its own.
+fn returned(g: &G, open: u32) -> Option<Vec<std::ops::Range<u32>>> {
+    let close = open + g.tok(open).payload();
+    let value = |start: u32| start..g.skip_expr(start);
+    let is_value = |q: &u32| g.tok(*q) == kw(s::RETURN) && !matches!(g.tok(q + 1).kind(), k::SEMI | k::RC);
+    let mut values: Vec<_> = (open + 1..close).filter(is_value).map(|q| value(q + 1)).collect();
+    let mut start = open + 1;
+    while start < close {
+        let end = g.skip_stmt(start, close);
+        if end >= close && g.tok(close - 1) != k::SEMI && g.tok(start) != kw(s::RETURN) {
+            if [s::IF, s::MATCH, s::LOOP, s::UNSAFE].map(kw).contains(&g.tok(start)) {
+                return None;
+            }
+            values.push(start..close);
+        }
+        start = end.max(start + 1);
+    }
+    Some(values)
+}
+
 fn by_text(g: &G, wrong: &Wrong) -> Vec<Remark> {
     let (msg, tok) = (wrong.msg, wrong.tok);
     let name = msg.split('`').nth(1).unwrap_or("");
@@ -73,6 +151,9 @@ fn by_text(g: &G, wrong: &Wrong) -> Vec<Remark> {
     }
     if msg.starts_with("cannot find ") {
         return crate::importable::proposals(g, msg, tok);
+    }
+    if msg == "return type cannot be a trait object without pointer indirection" {
+        return without_object(g, tok).unwrap_or_default();
     }
     if msg.starts_with("expected identifier, found ") && msg.contains("keyword `") {
         one(raw(g, tok))

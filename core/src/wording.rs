@@ -176,7 +176,9 @@ impl G {
         let is_default = |count: usize| {
             crate::fx::with_kept(self, false, |fx| {
                 let mut all = args[..count].to_vec();
-                unless_wrong(|| fx.defaults(of.gt, of.module, Some(me), &mut all)).is_some() && all == args
+                fx.unless_wrong(|fx| fx.defaults(of.gt, of.module, Some(me), &mut all))
+                    .is_some()
+                    && all == args
             })
         };
         let count = (0..args.len()).find(|count| is_default(*count));
@@ -368,7 +370,7 @@ pub fn const_context(g: &G, at: u32, in_fn: bool) -> &'static str {
 pub fn wrong_count(tok: u32, kind: &str, name: &str, what: &str, takes: (u32, u32), given: u32) -> CompileError {
     let (least, most) = takes;
     if given == 0 && what == "generic" && !name.is_empty() {
-        return CompileError::new(tok, format!("missing generics for {kind} `{name}`")).with_code(107);
+        return CompileError::new(tok, format!("missing generics for {kind} `{name}`"));
     }
     let (some, takes) = match given {
         _ if least == most => ("", most),

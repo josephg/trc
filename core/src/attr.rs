@@ -1226,6 +1226,17 @@ pub fn placed(g: &G, p: u32, end: u32, at: u32) {
     }
     let x = place(g, p, end);
     if x < 32 && at >> x & 1 == 0 {
+        if g.name(g.tok(p).payload()) == "derive" {
+            let start = (1..p).rev().find(|q| g.tok(*q) == k::HASH).unwrap_or(p);
+            if stays(g, end, p) {
+                let behind = g.behind_tree(start + 1);
+                CompileError::new(start, "`derive` may only be applied to `struct`s, `enum`s and `union`s")
+                    .marking(crate::marks::Extent::UpTo(behind))
+                    .beside(behind, crate::marks::Extent::Item, "not a `struct`, `enum` or `union`")
+                    .raise();
+            }
+            return;
+        }
         refuse(
             g,
             end,
@@ -1578,7 +1589,7 @@ fn missing(g: &G, n: &str) -> String {
         "rustc_unroll" => ("loop_hints", false),
         "rustc_always_gca" => ("gca_min_const_items", false),
         "test_runner" => ("custom_test_frameworks", false),
-        _ if n.starts_with("rustc_") => ("rustc_attrs", false),
+        _ if n.starts_with("rustc_") => return format!("cannot find attribute `{n}` in this scope"),
         _ => return format!("unsupported attribute `{n}`"),
     };
     if g.feature(feature) {

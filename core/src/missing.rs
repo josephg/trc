@@ -62,6 +62,14 @@ impl Fx<'_> {
                     }
                 }
                 let last = last && !has_more();
+                // A crate may be called `usize`, which is a type all the same.
+                let is_type = q == start && crate::lookup::prim(g.tok(q).payload()).is_some();
+                if is_type && last && g.tok(q + 1) == k::LT {
+                    fail(q + 2, format!("type arguments are not allowed on builtin type `{name}`"));
+                }
+                if last && what == "type" && matches!(dk(found), d::MOD | d::VARIANT) && !is_type {
+                    self.found_no_type(found, start, q);
+                }
                 if parent.is_none() {
                     let is_next = !last && word(q + 2) && !(g.tok(q + 3) == k::PATH && word(q + 4));
                     if let Some(ty) = self.named_type(q).filter(|_| is_next && what != "type") {
@@ -90,6 +98,49 @@ impl Fx<'_> {
             q += 2;
             found = self.step_into(parent, g.tok(q).payload());
         }
+    }
+    /// Fails if a generic argument at `start`, where a type has to be, is the path of a variant.
+    #[cold]
+    pub(super) fn variant_for_type(&self, start: u32) {
+        let g = self.g;
+        let (mut q, mut found) = (start, self.first_of_path(start));
+        while g.tok(q + 1) == k::PATH && g.tok(q + 2).kind() == k::IDENT {
+            q += 2;
+            let name = g.tok(q).payload();
+            let of = (dk(found) == d::TYPE).then(|| g.adt(found.ty())).flatten();
+            let mut variants = of.into_iter().flat_map(|of| of.variants..of.variants + of.nvariants);
+            found = match variants.find(|v| g.variants[*v as usize].name == name) {
+                Some(variant) => mkdef(d::VARIANT, variant),
+                None => self.step_into(found, name),
+            };
+        }
+        if dk(found) == d::VARIANT {
+            self.found_no_type(found, start, q);
+        }
+    }
+    /// Fails: what the path from `start` to `q` names is a module or a variant, and no type.
+    #[cold]
+    fn found_no_type(&self, found: Def, start: u32, q: u32) -> ! {
+        let kind = if dk(found) == d::MOD { "module" } else { "variant" };
+        let path = self.path_text(start, q + 1);
+        let e = CompileError::new(start, format!("expected type, found {kind} `{path}`"))
+            .marking(crate::marks::Extent::UpTo(q + 1));
+        if kind == "module" {
+            e.raise();
+        }
+        let of = &self.g.adts[self.g.variants[di(found)].adt];
+        let enum_path = self.g.item_path(of.module, of.tok, of.name);
+        let own = enum_path.split_once("::").filter(|_| self.g.own(of.tok));
+        let with = own.map_or(enum_path.clone(), |(_, path)| format!("crate::{path}"));
+        let way = crate::fail::Edit { from: start, to: q + 1, is_behind: false, with };
+        e.remark(crate::fail::Remark {
+            level: "help",
+            text: "try using the variant's enum".into(),
+            ways: vec![vec![way]],
+            applicability: crate::fail::Applicability::MachineApplicable,
+            ..crate::fail::Remark::default()
+        })
+        .raise()
     }
     /// Fails: `found`, which the path from `start` leads to, has generic arguments and a name behind them, but is no
     /// type.
@@ -236,6 +287,9 @@ impl Fx<'_> {
             {
                 self.no_constructor_of_self(q)
             }
+            None if what == "type" && q < crate::X0 && pattern_for_type(self.g, q).is_some() => {
+                pattern_for_type(self.g, q).expect("it is one").raise()
+            }
             None => {
                 let msg = format!("cannot find {what} `{name}` in this scope");
                 let of_types = self.first_of_path(q);
@@ -315,6 +369,19 @@ impl Fx<'_> {
             d::TYPE => parent,
             _ => fail(q, format!("cannot find {what} `{name}` in this scope")),
         };
+        if what == "type" {
+            let of = self.adt_of(owner.ty()).map(|a| &g.adts[a]);
+            let variants = of.into_iter().flat_map(|of| of.variants..of.variants + of.nvariants);
+            if let Some(variant) = { variants }.find(|v| g.name(g.variants[*v as usize].name) == name) {
+                self.found_no_type(mkdef(d::VARIANT, variant), self.path_begin(q), q);
+            }
+            if of.is_some_and(|of| of.is_enum()) {
+                let ty = owner.ty();
+                let text = format!("no variant named `{name}` found for enum `{}`", self.open_name(ty));
+                self.with_similar_variant(ty, q, true, CompileError::new(q, text).with_code(599))
+                    .raise()
+            }
+        }
         if what == "type" {
             CompileError::new(self.path_begin(q), "ambiguous associated type")
                 .with_code(223)
@@ -541,4 +608,46 @@ impl Fx<'_> {
         let name = |i: u32| self.g.name(self.g.fields[(fields + i) as usize].name);
         (0..n).filter(|i| !given(*i)).map(|i| format!("`{}`", name(i))).collect()
     }
+}
+
+/// The error if `q`, where no type is found, is in the pattern of a parameter of `fn(..)` or `Fn(..)`, which only have
+/// types.
+#[cold]
+fn pattern_for_type(g: &G, q: u32) -> Option<CompileError> {
+    let mut open = crate::around::opener(g, q);
+    // Of `(a, b): (u8, u8)` it is what is around the first bracket.
+    let is_list =
+        |open: u32| g.tok(open).kind() == k::LP && (g.tok(open - 1) == kw(s::FN) || g.tok(open - 1).kind() == k::IDENT);
+    if !is_list(open) && matches!(g.tok(open).kind(), k::LP | k::LB) {
+        open = crate::around::opener(g, open);
+    }
+    if open < 3 || !is_list(open) {
+        return None;
+    }
+    let close = open + g.tok(open).payload();
+    let mut start = open + 1;
+    let mut colon = None;
+    let mut at = open + 1;
+    while at < close {
+        match g.tok(at) {
+            k::COMMA if at > q => break,
+            k::COMMA => (start, colon) = (at + 1, None),
+            k::COLON => colon = colon.or(Some(at)),
+            _ => {}
+        }
+        at = g.behind_tree(at);
+    }
+    let colon = colon.filter(|colon| q < *colon)?;
+    let of = if g.tok(open - 1) == kw(s::FN) {
+        "function pointer types"
+    } else {
+        "parenthesized argument lists"
+    };
+    // A name with something before it is read as a parameter, anything else as a mistake.
+    let has_name = colon == start + 2 && matches!(g.tok(start), k::AND) || g.tok(start) == kw(s::MUT);
+    let e = CompileError::new(start, format!("patterns aren't allowed in {of}"));
+    Some(
+        e.with_code(if has_name { 561 } else { 642 })
+            .marking(crate::marks::Extent::UpTo(colon)),
+    )
 }

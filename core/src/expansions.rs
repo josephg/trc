@@ -53,6 +53,24 @@ pub fn of_error(g: &G, msg: &str, tok: u32, first: &Stretch, beside: &[Labelled]
     others.chain(unnamed).collect()
 }
 
+/// The field at `place` is marked for what `#[derive(..)]` makes of it, whose name for the trait `tr` is at `derive`.
+pub fn of_derive(g: &G, tr: TraitId, derive: &Labelled, place: &Stretch) -> Option<Made> {
+    let name = g.name(g.traits[tr].name);
+    let of_file = tokens_of_file(g, g.traits[tr].tok);
+    let word = { of_file }.find(|q| g.tok(*q) == kw(s::MACRO) && g.tok_text(g.tok(q + 1)) == name)?;
+    // With the `pub` before it.
+    let mut head = Stretch::of(g, word - 1, Extent::UpTo(word + 2), "")?;
+    if g.tok(word - 1) != kw(s::PUB) {
+        head = Stretch::of(g, word, Extent::UpTo(word + 2), "")?;
+    }
+    let by = Expansion {
+        call: section(g, vec![marked(g, derive.tok, derive.extent)?]),
+        name: format!("#[derive({name})]"),
+        definition: section(g, vec![Marked::at(head)]),
+    };
+    Some(Made { place: place.clone(), whole: true, by })
+}
+
 fn of_macro(g: &G, calls: &[Labelled]) -> Option<Made> {
     let [call, definition] = calls else { return None };
     let mut by = Expansion {
@@ -136,6 +154,13 @@ fn name_called(g: &G, mut tok: u32) -> String {
 
 /// The `macro_rules` of this name in the file that has `beside`.
 fn definition_of(g: &G, beside: u32, name: &str) -> Option<u32> {
+    let is_definition =
+        |q: &u32| g.tok(q + 1) == k::BANG && g.tok_text(g.tok(*q)) == "macro_rules" && g.tok_text(g.tok(q + 2)) == name;
+    tokens_of_file(g, beside).find(is_definition)
+}
+
+/// The tokens of the file that has `beside`, those before it too.
+fn tokens_of_file(g: &G, beside: u32) -> impl Iterator<Item = u32> + '_ {
     let mut outermost = beside;
     loop {
         let open = opener(g, outermost);
@@ -145,10 +170,7 @@ fn definition_of(g: &G, beside: u32, name: &str) -> Option<u32> {
         }
         outermost = open;
     }
-    let of_file = (outermost..).take_while(|q| !matches!(g.tok(*q).kind(), k::EOF));
-    let is_definition =
-        |q: &u32| g.tok(q + 1) == k::BANG && g.tok_text(g.tok(*q)) == "macro_rules" && g.tok_text(g.tok(q + 2)) == name;
-    of_file.into_iter().find(is_definition)
+    (outermost..).take_while(|q| !matches!(g.tok(*q).kind(), k::EOF))
 }
 
 /// Where the `macro_rules` at `definition` calls the macro `name`.
