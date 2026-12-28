@@ -310,18 +310,18 @@ impl G {
             .entry(x)
             .or_insert_with(|| {
                 let ai = if dk(x) == d::VARIANT {
-                    self.variants[di(x)].adt
+                    self.variants[VariantId::of(x)].adt
                 } else {
                     AdtId::of(x)
                 };
                 let a = self.adts[ai];
                 let (fields, n, name) = if dk(x) == d::VARIANT {
-                    let v = &self.variants[di(x)];
+                    let v = &self.variants[VariantId::of(x)];
                     (v.fields, v.nfields, v.name)
                 } else {
                     (a.fields, a.nfields, a.name)
                 };
-                let ps: Vec<Ty> = self.fields.slice(fields as usize, n as usize).iter().map(|f| f.ty).collect();
+                let ps: Vec<Ty> = self.fields.slice(fields, n as usize).iter().map(|f| f.ty).collect();
                 let ret = if a.np == 0 {
                     a.ty
                 } else {

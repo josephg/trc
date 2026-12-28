@@ -542,7 +542,7 @@ impl Fx<'_> {
         }
         let Some(a) = self.adt_of(t) else { return };
         let x = self.g.names.get(Owner::of_type(self.g.adts[a].ty), n).val;
-        if dk(x) == d::VARIANT && self.g.variants[di(x)].kind == Form::Unit && !self.g.old.making {
+        if dk(x) == d::VARIANT && self.g.variants[VariantId::of(x)].kind == Form::Unit && !self.g.old.making {
             let m = format!(
                 "pattern binding `{}` is named the same as one of the variants of the type `{}`",
                 self.g.name(n),
@@ -826,10 +826,10 @@ impl Fx<'_> {
                     self.pnote(pn::REC, ty, n as i128, 0)
                 };
                 if self.incl && dk(x) == d::VARIANT && !scalar {
-                    self.open_read(di(x), pl, ty);
+                    self.open_read(VariantId::of(x), pl, ty);
                 }
-                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt].nvariants > 1 {
-                    let c = self.imm(self.g.disc(di(x)));
+                if dk(x) == d::VARIANT && self.g.adts[self.g.variants[VariantId::of(x)].adt].nvariants > 1 {
+                    let c = self.imm(self.g.disc(VariantId::of(x)));
                     if scalar {
                         let e = if self.incl { self.leaf(e) } else { e };
                         let e = self.pre0::<false>(e);
@@ -842,12 +842,12 @@ impl Fx<'_> {
                         if self.incl {
                             self.note_all(pl.0, pl.1, ty);
                         }
-                        let c = self.has(ty, pl.0, pl.1, di(x) as u32);
+                        let c = self.has(ty, pl.0, pl.1, VariantId::of(x));
                         if fl != 0 {
                             self.br(false, c, fl);
                         }
                         if self.dr {
-                            self.is_variant(pl.0, pl.1, ty, di(x) as u32, fl);
+                            self.is_variant(pl.0, pl.1, ty, VariantId::of(x), fl);
                         }
                     }
                 }
@@ -909,11 +909,11 @@ impl Fx<'_> {
                         if cnt >= n {
                             self.miscounted_pattern(fields, n, end);
                         }
-                        self.see_field(&self.g.fields[(fields + cnt) as usize], self.field_tok());
+                        self.see_field(&self.g.fields[fields.nth(cnt)], self.field_tok());
                         if self.t() == kw(s::UNDERSCORE) && self.peek(1).kind() != k::OR {
                             self.p += 1;
                         } else {
-                            let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + cnt);
+                            let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields.nth(cnt));
                             self.part_of(cnt);
                             let v = self.part_v(ty, fty, p, o, pm);
                             self.pattern(E::new(fty, v), mode, fl);
@@ -935,7 +935,7 @@ impl Fx<'_> {
                         } else {
                             self.g
                                 .fields
-                                .slice(fields as usize, n as usize)
+                                .slice(fields, n as usize)
                                 .iter()
                                 .position(|f| f.name == nt.payload() && nt.kind() == k::IDENT)
                                 .map_or(n, |x| x as u32)
@@ -950,7 +950,7 @@ impl Fx<'_> {
                             ));
                         }
                         seen |= 1u128.checked_shl(i).unwrap_or(0);
-                        self.see_named(&self.g.fields[(fields + i) as usize], self.p);
+                        self.see_named(&self.g.fields[fields.nth(i)], self.p);
                         if uni
                             && !self.uns
                             && (short
@@ -961,7 +961,7 @@ impl Fx<'_> {
                         {
                             self.risky(UREAD, self.p);
                         }
-                        let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields + i);
+                        let (fty, p, o) = self.fplace(ty, pl.0, pl.1, fields.nth(i));
                         let fe = E::new(fty, self.part_v(ty, fty, p, o, pm));
                         if short && (q != self.p || self.binds(nt.payload())) {
                             if q != self.p {
@@ -1722,7 +1722,7 @@ impl Fx<'_> {
             let of_all = Some(a).filter(|_| open).and_then(|a| crate::ceval::for_all(g, c, a));
             let is_typed = ty.is_local() || !g.hasp(ty) || g.in_lib(self.module);
             if let Some(i) = of_all.filter(|_| is_typed) {
-                let x = &g.kinsts[i as usize];
+                let x = &g.kinsts[i];
                 return (
                     ty,
                     if x.scalar {
@@ -1739,7 +1739,7 @@ impl Fx<'_> {
             }
             self.depends_on_parameter(c, a, tk);
         }
-        let x = &g.kinsts[crate::ceval::inst(g, c, a) as usize];
+        let x = &g.kinsts[crate::ceval::inst(g, c, a)];
         (
             ty,
             if x.scalar {
@@ -1887,7 +1887,7 @@ impl Fx<'_> {
                 if a.is_enum() {
                     let x = if self.is_cenum(ty) {
                         let v = num(c, l.kind);
-                        (a.variants..a.variants + a.nvariants).find(|x| g.disc(*x as usize) == v)
+                        a.variants.run(a.nvariants).find(|x| g.disc(*x) == v)
                     } else {
                         g.variant_of(ty, |o, k| {
                             let Cv::At(q, off) = c else { return Some(0) };
@@ -1899,9 +1899,9 @@ impl Fx<'_> {
                         })
                     }
                     .unwrap();
-                    self.pnote(pn::VAR, ty, x as i128, 0);
+                    self.pnote(pn::VAR, ty, x.bits() as i128, 0);
                     pl = self.is_a(e, ty, x, fl);
-                    (f0, n) = (g.variants[x as usize].fields, g.variants[x as usize].nfields);
+                    (f0, n) = (g.variants[x].fields, g.variants[x].nfields);
                 } else {
                     self.pnote(pn::REC, ty, n as i128, 0);
                     if n != 0 {
@@ -1909,9 +1909,9 @@ impl Fx<'_> {
                     }
                 }
                 for i in 0..n {
-                    let (ft, p, o) = self.fplace(ty, pl.0, pl.1, f0 + i);
+                    let (ft, p, o) = self.fplace(ty, pl.0, pl.1, f0.nth(i));
                     self.part_of(i);
-                    self.cpat(E::new(ft, L(p, o)), ft, part(c, g.field_off(ty, f0 + i) as u32), fl, tk);
+                    self.cpat(E::new(ft, L(p, o)), ft, part(c, g.field_off(ty, f0.nth(i).bits()) as u32), fl, tk);
                 }
                 self.noted(nd);
             }
@@ -1986,19 +1986,19 @@ impl Fx<'_> {
     }
     /// In a closure: that it is this variant is read also if there is no other yet, see `#[non_exhaustive]`.
     #[cold]
-    fn open_read(&mut self, x: usize, pl: (Ref, u32), ty: Ty) {
+    fn open_read(&mut self, x: VariantId, pl: (Ref, u32), ty: Ty) {
         let a = &self.g.adts[self.g.variants[x].adt];
         if a.nvariants == 1 && a.der & crate::attr::OPEN != 0 {
             self.note_all(pl.0, pl.1, ty);
         }
     }
     /// Tests that `e`, an enum of type `ty`, is of variant `x`; returns its place, unless it is held in a register.
-    fn is_a(&mut self, e: E, ty: Ty, x: u32, fl: u32) -> (Ref, u32) {
+    fn is_a(&mut self, e: E, ty: Ty, x: VariantId, fl: u32) -> (Ref, u32) {
         let scalar = self.is_cenum(ty);
         let pl = if scalar { (NOREF, 0) } else { self.place(e) };
-        let v = &self.g.variants[x as usize];
+        let v = &self.g.variants[x];
         if self.g.adts[v.adt].nvariants > 1 {
-            let c = self.imm(self.g.disc(x as usize));
+            let c = self.imm(self.g.disc(x));
             if scalar {
                 let e = if self.incl { self.leaf(e) } else { e };
                 let e = self.pre0::<false>(e);

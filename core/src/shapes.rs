@@ -8,10 +8,10 @@ use crate::marks::Extent;
 /// A struct or variant.
 struct Shape {
     adt: AdtId,
-    variant: Option<u32>,
+    variant: Option<VariantId>,
     /// 0 with braces, 1 with parentheses, 2 without fields
     kind: Form,
-    fields: u32,
+    fields: FieldId,
     count: u32,
 }
 
@@ -38,10 +38,10 @@ fn replaced(from: u32, to: u32, with: impl Into<String>) -> Edit {
 impl Shape {
     fn of(g: &G, def: Def) -> Option<Shape> {
         if dk(def) == d::VARIANT {
-            let v = &g.variants[di(def)];
+            let v = &g.variants[VariantId::of(def)];
             return Some(Shape {
                 adt: v.adt,
-                variant: Some(di(def) as u32),
+                variant: Some(VariantId::of(def)),
                 kind: v.kind,
                 fields: v.fields,
                 count: v.nfields,
@@ -84,26 +84,24 @@ impl Shape {
             let name = (head..=a.tok).find(is_name)?;
             return Some(Labelled { tok: name, extent: Extent::Token, label });
         };
-        let name = crate::attr::variant_at(g, a, variant - a.variants);
+        let name = crate::attr::variant_at(g, a, variant.behind(a.variants));
         let has_fields = is_whole && matches!(g.tok(name + 1).kind(), k::LP | k::LC);
         let end = if has_fields { g.behind_tree(name + 1) } else { name + 1 };
         Some(Labelled { tok: name, extent: Extent::UpTo(end), label })
     }
     fn field_names<'g>(&self, g: &'g G) -> Vec<&'g str> {
-        let fields = g.fields.slice(self.fields as usize, self.count as usize);
+        let fields = g.fields.slice(self.fields, self.count as usize);
         fields.iter().map(|field| g.name(field.name)).collect()
     }
     /// The variant of the same enum of this kind that has a name like this one.
     fn similar(&self, g: &G, kind: Form) -> Option<(Shape, String)> {
         let a = &g.adts[self.adt];
-        let own = &g.variants[self.variant? as usize];
-        let others: Vec<u32> = (a.variants..a.variants + a.nvariants)
-            .filter(|v| g.variants[*v as usize].kind == kind)
-            .collect();
-        let names: Vec<&str> = others.iter().map(|v| g.name(g.variants[*v as usize].name)).collect();
+        let own = &g.variants[self.variant?];
+        let others: Vec<VariantId> = a.variants.run(a.nvariants).filter(|v| g.variants[*v].kind == kind).collect();
+        let names: Vec<&str> = others.iter().map(|v| g.name(g.variants[*v].name)).collect();
         let best = best_match(&names, g.name(own.name), None)?;
         let found = others[names.iter().position(|name| *name == best)?];
-        Some((Shape::of(g, mkdef(d::VARIANT, found))?, best.to_string()))
+        Some((Shape::of(g, found.def())?, best.to_string()))
     }
 }
 
@@ -334,10 +332,10 @@ impl Fx<'_> {
     /// Fails: `owner { name: .. }` with `name` at `tok`, where the struct or variant whose fields begin at `fields` has
     /// parentheses.
     #[cold]
-    pub(super) fn tuple_with_names(&self, owner: &str, tok: u32, fields: u32, e: CompileError) -> CompileError {
+    pub(super) fn tuple_with_names(&self, owner: &str, tok: u32, fields: FieldId, e: CompileError) -> CompileError {
         let g = self.g;
         let is_it = |shape: &Shape| shape.kind == Form::Tuple && shape.fields == fields && shape.count != 0;
-        let variants = g.all(&g.variants).map(|v| mkdef(d::VARIANT, v as u32));
+        let variants = g.all(&g.variants).map(VariantId::def);
         let structs = g.all(&g.adts).map(|a| a.def());
         let Some(shape) = variants.chain(structs).filter_map(|def| Shape::of(g, def)).find(is_it) else {
             return e;
@@ -346,7 +344,7 @@ impl Fx<'_> {
         let place = shape.place(g, false, format!("`{owner}` defined here"));
         e.more.get_or_insert_default().beside.extend(place);
         let open = crate::around::opener(g, tok);
-        let of_fields = g.fields.slice(shape.fields as usize, shape.count as usize);
+        let of_fields = g.fields.slice(shape.fields, shape.count as usize);
         let types: Vec<String> = of_fields.iter().map(|field| format!("/* {} */", self.tn(field.ty))).collect();
         let name = g.tok_text(g.tok(open - 1));
         let end = open + g.tok(open).payload() + 1;
@@ -444,9 +442,9 @@ impl Fx<'_> {
         let name = g.tok(open - 1).payload();
         let Some(adt) = self.adt_of(self.sh(ty)) else { return };
         let a = &g.adts[adt];
-        let variant = (a.variants..a.variants + a.nvariants).find(|v| g.variants[*v as usize].name == name);
+        let variant = a.variants.run(a.nvariants).find(|v| g.variants[*v].name == name);
         let def = match variant {
-            Some(variant) => mkdef(d::VARIANT, variant),
+            Some(variant) => variant.def(),
             None if !a.is_enum() && a.name == name => adt.def(),
             None => return,
         };

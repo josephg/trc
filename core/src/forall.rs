@@ -164,7 +164,7 @@ impl<'g> Fx<'g> {
         if !self.items_say(im, gv) {
             return false;
         }
-        let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
+        let bounds = self.g.bounds.slice(im.b0, im.nb as usize);
         for b in bounds.iter().filter(|b| b.tr.is_trait()) {
             let a = self.inst(b.args, gv);
             if !self.norm(a, false).is_local() {
@@ -224,7 +224,7 @@ impl<'g> Fx<'g> {
     /// Does an impl that `args` fits have a bound with `for<..>` that only holds for some lifetimes?
     fn asks_too_much(&mut self, im: &TImpl, args: Ty) -> bool {
         let g = self.g;
-        for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
+        for b in g.bounds.slice(im.b0, im.nb as usize) {
             let Some(q) = g.binders.lock().unwrap().iter().find(|x| x.0 == *b).map(|x| x.1) else {
                 continue;
             };
@@ -331,7 +331,7 @@ impl<'g> Fx<'g> {
         if depth > DEEP || same.is_empty() {
             return false;
         }
-        for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
+        for b in g.bounds.slice(im.b0, im.nb as usize) {
             if !b.tr.is_trait() {
                 continue;
             }
@@ -426,7 +426,7 @@ impl<'g> Fx<'g> {
             let a = self.telem(s, i);
             self.ltl.push(a);
         }
-        for b in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {
+        for b in g.bounds.slice(t.b0.nth(t.ns), (t.nb - t.ns) as usize) {
             if b.tr.is_trait() {
                 continue;
             }
@@ -468,7 +468,7 @@ impl<'g> Fx<'g> {
         let x = &g.atys[it];
         g.never_relaxed(x.tok + 1)
             || g.bounds
-                .slice(x.b0 as usize, x.nb as usize)
+                .slice(x.b0, x.nb as usize)
                 .iter()
                 .any(|b| b.tr.is_trait() && (b.tr == g.lang_tr(La::TSIZED) || g.self_sized(b.tr.expect_trait())))
     }
@@ -498,7 +498,7 @@ impl G {
         let Some(l) = self.fit(im, args, depth) else {
             return true;
         };
-        self.bounds.slice(im.b0 as usize, im.nb as usize).iter().any(|b| {
+        self.bounds.slice(im.b0, im.nb as usize).iter().any(|b| {
             let Some(q) = self.binders.lock().unwrap().iter().find(|x| x.0 == *b).map(|x| x.1) else {
                 return false;
             };

@@ -129,7 +129,7 @@ fn params_around(g: &G, at: u32) -> Vec<String> {
             look(Scope { from: from - 1, to: end(t.tok), is_trait: true, lists: [t.gt, 0], head: 0 });
         }
     }
-    for im in (0..g.impls.len()).map(|i| &g.impls[i]) {
+    for im in g.impls.all() {
         let from = if im.gt == 0 { im.ty_tok } else { im.gt & !GC };
         look(Scope {
             from: from - 1,
@@ -284,7 +284,7 @@ pub fn kind_of_def(g: &G, x: Def) -> &'static str {
     match dk(x) {
         d::MOD => "module",
         d::TYPE => g.adt(x.ty()).map_or("builtin type", adt_kind),
-        d::VARIANT => match g.variants[di(x)].kind {
+        d::VARIANT => match g.variants[VariantId::of(x)].kind {
             Form::Named => "variant",
             Form::Tuple => "tuple variant",
             _ => "unit variant",

@@ -700,18 +700,18 @@ impl Fx<'_> {
     }
     /// The pattern has tested the place for a variant; label `fl` is where to go if it is another one.
     #[inline]
-    pub(super) fn is_variant(&mut self, p: Ref, off: u32, ty: Ty, v: u32, fl: u32) {
+    pub(super) fn is_variant(&mut self, p: Ref, off: u32, ty: Ty, v: VariantId, fl: u32) {
         if !self.b.paths.is_empty() {
             self.is_variant1(p, off, ty, v, fl);
         }
     }
     #[inline(never)]
-    fn is_variant1(&mut self, p: Ref, off: u32, ty: Ty, v: u32, fl: u32) {
+    fn is_variant1(&mut self, p: Ref, off: u32, ty: Ty, v: VariantId, fl: u32) {
         let q = self.path_of(p, off, ty);
         if q == NONE {
             return;
         }
-        self.ev(op::VARP, q, v);
+        self.ev(op::VARP, q, v.bits());
         self.d.test = (
             if fl != 0 && self.b.labels[fl as usize].refs == 1 {
                 fl
@@ -719,7 +719,7 @@ impl Fx<'_> {
                 0
             },
             q,
-            v,
+            v.bits(),
         );
     }
     /// At label `fl`, where the pattern has failed: if one test only leads here, it is known which.
@@ -2484,10 +2484,12 @@ impl Fx<'_> {
                     op::VARP => {
                         if known(b, x.a) {
                             // Parts of other variants are neither there nor gone.
-                            let v = &self.g.variants[(x.b & !(1 << 31)) as usize];
+                            let v = &self.g.variants[VariantId::at(x.b & !(1 << 31))];
                             let mut c = first[x.a as usize];
                             while c != NONE {
-                                if (b.paths[c as usize].fld.wrapping_sub(v.fields) < v.nfields) == (x.b >> 31 != 0) {
+                                if (b.paths[c as usize].fld.wrapping_sub(v.fields.bits()) < v.nfields)
+                                    == (x.b >> 31 != 0)
+                                {
                                     let (a, u) = cur.split_at_mut(w);
                                     below(c, &mut |q| {
                                         set(a, q, false);

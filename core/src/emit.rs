@@ -51,20 +51,20 @@ impl<'g> Fx<'g> {
         }
     }
     /// Type and place of field `fi` (global index) of nominal type `ty` at `p + off`.
-    pub(super) fn fplace(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
-        let f = &self.g.fields[fi as usize];
+    pub(super) fn fplace(&mut self, ty: Ty, p: Ref, off: u32, fi: FieldId) -> (Ty, Ref, u32) {
+        let f = &self.g.fields[fi];
         let ty = self.sh(ty);
         if self.pk {
             let r = self.fplace1(ty, p, off, fi);
             self.in_packed((p, off), ty, (r.1, r.2), r.0);
             if self.dr {
-                self.note_field((p, off), ty, fi, r.0, (r.1, r.2));
+                self.note_field((p, off), ty, fi.bits(), r.0, (r.1, r.2));
             }
             return r;
         }
         if self.dr {
             let r = self.fplace1(ty, p, off, fi);
-            self.note_field((p, off), ty, fi, r.0, (r.1, r.2));
+            self.note_field((p, off), ty, fi.bits(), r.0, (r.1, r.2));
             return r;
         }
         if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
@@ -74,19 +74,19 @@ impl<'g> Fx<'g> {
     }
     /// The same in a type with one of `impl Trait` in it, whose layout is not known.
     #[cold]
-    pub(super) fn unlaid(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
+    pub(super) fn unlaid(&mut self, ty: Ty, p: Ref, off: u32, fi: FieldId) -> (Ty, Ref, u32) {
         let q = self.addr(p, off);
-        (self.plain_ty(self.g.fields[fi as usize].ty), self.e1(op::FIELD, ty, q, fi), 0)
+        (self.plain_ty(self.g.fields[fi].ty), self.e1(op::FIELD, ty, q, fi.bits()), 0)
     }
     #[inline]
-    pub(crate) fn fplace1(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
-        let f = &self.g.fields[fi as usize];
+    pub(crate) fn fplace1(&mut self, ty: Ty, p: Ref, off: u32, fi: FieldId) -> (Ty, Ref, u32) {
+        let f = &self.g.fields[fi];
         if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
             return (self.plain_ty(f.ty), p, off + f.off.peek());
         }
         if !ty.is_local() && self.g.canon(ty) {
             let q = self.addr(p, off);
-            return (self.nz(f.ty), self.e1(op::FIELD, ty, q, fi), 0);
+            return (self.nz(f.ty), self.e1(op::FIELD, ty, q, fi.bits()), 0);
         }
         if !ty.is_local() && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
             return self.unlaid(ty, p, off, fi);
@@ -95,10 +95,10 @@ impl<'g> Fx<'g> {
         let fty = self.inst(f.ty, gv);
         let n = self.norm(ty, false);
         if self.conc(n) {
-            return (fty, p, off + self.g.field_off(n, fi) as u32);
+            return (fty, p, off + self.g.field_off(n, fi.bits()) as u32);
         }
         let q = self.addr(p, off);
-        (fty, self.e1(op::FIELD, n, q, fi), 0)
+        (fty, self.e1(op::FIELD, n, q, fi.bits()), 0)
     }
     #[inline(never)]
     fn cls_ptr(&self, t: Ty) -> Cls {

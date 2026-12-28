@@ -71,7 +71,11 @@ pub fn derives(g: &G) {
             if hash {
                 b.push(Bound { tr: hasher.into(), args: Ty::param(a.np) });
             }
-            let b0 = if b.is_empty() { 0 } else { g.bounds.extend(&b) };
+            let b0 = if b.is_empty() {
+                BoundId::default()
+            } else {
+                g.bounds.extend(&b)
+            };
             let id = TImplId::new(g.timpls.len());
             let mut items = vec![ImplItem::NONE; (x.nf + x.nc + x.nt) as usize];
             // Those of the real `Eq` have bodies.
@@ -190,7 +194,7 @@ pub fn asks(g: &G) {
         }
         g.alone(|| {
             let mut l: Vec<Ty> = vec![];
-            for (k, f) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().enumerate() {
+            for (k, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
                 let mut told = None;
                 projs(g, f.ty, &mut |t| {
                     if !l.contains(&t) && *told.get_or_insert_with(|| attr::names_types_of(g, &a, k as u32)) {
@@ -240,15 +244,15 @@ pub fn derived_bounds(g: &G, from: TImplId) {
         }
         let np = g.traits[im.tr].np;
         let a = g.adt(g.trargs(im.tr, &im.args)[0]).unwrap();
-        let mut b = g.bounds.slice(im.b0 as usize, im.nb as usize).to_vec();
-        b.extend(g.bounds.slice(a.b0 as usize, a.nb as usize));
+        let mut b = g.bounds.slice(im.b0, im.nb as usize).to_vec();
+        b.extend(g.bounds.slice(a.b0, a.nb as usize));
         // The value that is the default has no fields.
         let nf = if a.is_enum() && im.tr == g.lang_tr(La::DEFAULT) {
             0
         } else {
             a.nf
         };
-        for (k, f) in g.fields.slice(a.f0 as usize, nf as usize).iter().enumerate() {
+        for (k, f) in g.fields.slice(a.f0, nf as usize).iter().enumerate() {
             let mut told = None;
             projs(g, f.ty, &mut |t| {
                 if !*told.get_or_insert_with(|| attr::names_types_of(g, a, k as u32)) {
@@ -268,7 +272,7 @@ pub fn derived_bounds(g: &G, from: TImplId) {
         let f = (g.traits[im.tr].nf != 0 && g.iitems[im.items as usize].is_some())
             .then(|| g.fns.at(FnId::of(g.iitems[im.items as usize].def())));
         if let Some(f) = &f {
-            b.extend(g.bounds.slice((f.b0 + im.nb) as usize, f.nb as usize - im.nb as usize));
+            b.extend(g.bounds.slice(f.b0.nth(im.nb), f.nb as usize - im.nb as usize));
         }
         let b0 = g.bounds.extend(&b);
         let x = g.timpls.at(i);
@@ -404,7 +408,7 @@ pub fn copies(g: &G, fx: &mut fx::Fx) {
             };
             fx.enter_wf(im.b0, im.nb, None, im.tok);
             let mut lacking = vec![];
-            for (number, f) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().enumerate() {
+            for (number, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
                 let t = fx.nz(g.subst(f.ty, l));
                 if fx.builtin(COPY, t) != Answer::Yes {
                     lacking.push(number);
@@ -435,7 +439,7 @@ pub fn copy_fields(g: &G, fx: &mut fx::Fx) {
             if d == 0 {
                 return;
             }
-            let fs = g.fields.slice(a.f0 as usize, a.nf as usize);
+            let fs = g.fields.slice(a.f0, a.nf as usize);
             if fs.iter().all(|f| easy(f.ty, d)) {
                 return;
             }

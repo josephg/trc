@@ -64,12 +64,12 @@ pub struct Base {
     pub impls: u32,
     pub tys: u32,
     pub atys: ATyId,
-    pub bounds: u32,
+    pub bounds: BoundId,
     pub macs: u32,
     pub objs: u32,
     pub insts: u32,
     pub clos: CloId,
-    pub kinsts: u32,
+    pub kinsts: KInstId,
     // its first token, and that of its expansions
     pub tok: u32,
     pub xtok: u32,
@@ -495,7 +495,7 @@ fn each_table(g: &G, nsym: usize, all: bool) -> Vec<Stretch> {
         t!(g.mac.paths, nsym),
         t!(g.insts, old(g.insts.len(), g.base.insts)),
         t!(g.pbatch, old(g.pbatch.len(), g.base.insts)),
-        t!(g.kinsts, old(g.kinsts.len(), g.base.kinsts)),
+        t!(g.kinsts, old(g.kinsts.len(), g.base.kinsts.bits())),
         t!(g.lib_impls, g.lib_impls.len()),
         t!(g.impl_links, g.timpls.len()),
         t!(g.item_links, g.titems.len()),
@@ -635,7 +635,7 @@ fn close(g: &G) {
     // with code, so are all.
     let old = |o: u32| o != 0 && o < b.objs;
     if !g.old.making {
-        for i in 0..b.kinsts as usize {
+        for i in KInstId::default().run(b.kinsts.bits()) {
             let obj = &g.kinsts[i].obj;
             if obj.get() >= b.objs {
                 obj.set(0);
@@ -704,8 +704,8 @@ fn close(g: &G) {
     }
     for a in g.own_adts() {
         let a = g.adts[a];
-        for f in a.f0..a.f0 + a.nf {
-            let f = g.fields.at(f as usize);
+        for f in a.f0.run(a.nf) {
+            let f = g.fields.at(f);
             if hides(f.ty) {
                 f.vis |= LEAK;
             }
@@ -721,7 +721,7 @@ pub fn leave(g: &G, id: u64) {
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
     }
-    g.lib_impls.extend(g.impls.slice(0, g.impls.len()));
+    g.lib_impls.extend(g.impls.all());
     let own = |q: u32| g.mine(q);
     let (opaque, binders) = (opaque_impls(g), own_binders(g));
     g.oimpls.lock().unwrap().extend(opaque.iter().map(|x| TImplId::at(x.0)));
@@ -846,7 +846,7 @@ fn no_holes(g: &G) {
     clear(&g.variants, 0);
     clear(&g.clos, b.clos.bits());
     clear(&g.mac.defs, 0);
-    clear(&g.kinsts, b.kinsts);
+    clear(&g.kinsts, b.kinsts.bits());
     clear(&g.lib_impls, b.impls);
 }
 /// What of `l` is in no section of the images below, `old`, and what is there but differs.
@@ -920,9 +920,13 @@ fn own_binders(g: &G) -> Vec<(u32, u32)> {
         return vec![];
     }
     let written: std::collections::HashSet<(u32, u32)> = {
-        let from = if g.win.no == 0 { 0 } else { g.base.bounds as usize };
+        let from = if g.win.no == 0 {
+            BoundId::default()
+        } else {
+            g.base.bounds
+        };
         g.bounds
-            .slice(from, g.bounds.len() - from)
+            .slice(from, g.bounds.len() - from.row())
             .iter()
             .map(|b| (b.tr.bits(), b.args.bits()))
             .collect()
@@ -947,7 +951,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     }
     plain(g);
     if g.lib_impls.len() == g.base.impls as usize {
-        g.lib_impls.extend(g.impls.slice(0, g.impls.len()));
+        g.lib_impls.extend(g.impls.all());
     }
     if exact {
         no_holes(g);

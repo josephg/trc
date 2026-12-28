@@ -664,7 +664,7 @@ impl G {
                 }
                 return r;
             }
-            if l.len() != 1 || l[0].0 != NONE || self.layout(l[0].2).lg > self.packed_to(u) {
+            if l.len() != 1 || l[0].0.is_some() || self.layout(l[0].2).lg > self.packed_to(u) {
                 return r;
             }
             r.push(u);

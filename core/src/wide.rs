@@ -931,12 +931,7 @@ impl Fx<'_> {
             if self.mat(im.args, args, gv) == Answer::No {
                 continue;
             }
-            for b in g
-                .bounds
-                .slice(im.b0 as usize, im.nb as usize)
-                .iter()
-                .filter(|b| is_fn_trait(b.tr))
-            {
+            for b in g.bounds.slice(im.b0, im.nb as usize).iter().filter(|b| is_fn_trait(b.tr)) {
                 for i in gv..gv + im.np {
                     if self.ltl[i as usize] == Ty::NONE {
                         let v = self.newvar(false);

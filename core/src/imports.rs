@@ -172,7 +172,7 @@ fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
     // Variants are as visible as their enum.
     match g.member(x, sym, ns, from) {
         r if dk(r) == d::VARIANT && ns == 1 && g.no_value(r, from) => (Def::NONE, 0),
-        r if dk(r) == d::VARIANT => (r, g.adts[g.variants[di(r)].adt].vis),
+        r if dk(r) == d::VARIANT => (r, g.adts[g.variants[VariantId::of(r)].adt].vis),
         r => (r, 0),
     }
 }

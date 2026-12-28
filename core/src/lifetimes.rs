@@ -378,7 +378,7 @@ impl Fx<'_> {
         }
         let x = &g.traits[tr];
         if r != 1 && depth < 20 {
-            for b in g.bounds.slice(x.b0 as usize, x.ns as usize) {
+            for b in g.bounds.slice(x.b0, x.ns as usize) {
                 if b.tr.is_trait() && b.tr != tr {
                     match self.trait_lives(b.tr.expect_trait(), depth + 1) {
                         0 => {}
@@ -429,7 +429,7 @@ impl Fx<'_> {
     /// Which impl it is may be up to the bounds here.
     pub(super) fn assume_own(&mut self) {
         if self.env.is_empty() && self.kb.1 != 0 {
-            self.assume_all(self.g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize));
+            self.assume_all(self.g.bounds.slice(self.kb.0, self.kb.1 as usize));
         }
     }
     /// The associated type `it` for the arguments `a` of its trait, if an impl says it.
@@ -851,13 +851,12 @@ impl Fx<'_> {
             return (g.fns[FnId::of(f.def())].imp as usize).checked_sub(1);
         }
         if im < g.base.timpls {
-            return g.all(&g.lib_impls).find(|i| {
-                let x = &g.lib_impls[*i];
-                x.for_tok != 0 && x.id == im
-            });
+            return (g.all(&g.lib_impls))
+                .find(|i| g.lib_impls[*i].for_tok != 0 && g.lib_impls[*i].id == im)
+                .map(|i| i.row());
         }
         g.impls
-            .slice(0, g.impls.len())
+            .all()
             .iter()
             .position(|x| x.for_tok != 0 && x.id == im)
             .map(|i| i + g.base.impls as usize)
@@ -1010,7 +1009,7 @@ impl Fx<'_> {
     /// What the bounds of this fn say that the associated type `t` is, or `t`.
     pub(super) fn known_here(&mut self, t: Ty) -> Ty {
         let u = self.known_in_scope(t);
-        let bounds = self.g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize);
+        let bounds = self.g.bounds.slice(self.kb.0, self.kb.1 as usize);
         if u != t && !u.is_local() || !self.env.is_empty() || bounds.iter().all(|b| b.tr.is_trait()) {
             return u;
         }

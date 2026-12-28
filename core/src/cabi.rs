@@ -110,8 +110,8 @@ fn leaves(g: &G, t: Ty, off: u32, f: &mut dyn FnMut(u32, u8)) {
                     f(off, e.kind);
                 }
             }
-            for i in a.f0..a.f0 + a.nf {
-                leaves(g, g.subst(g.fields[i as usize].ty, args), off + g.field_off(t, i) as u32, f);
+            for i in a.f0.run(a.nf) {
+                leaves(g, g.subst(g.fields[i].ty, args), off + g.field_off(t, i.bits()) as u32, f);
             }
         }
     }

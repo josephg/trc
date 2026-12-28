@@ -142,7 +142,7 @@ impl Fx<'_> {
             let more = if let Some(tr) = b.tr.as_trait().filter(|tr| *tr < g.base.traits) {
                 let t = &g.traits[tr];
                 g.bounds
-                    .slice(t.b0 as usize, t.ns as usize)
+                    .slice(t.b0, t.ns as usize)
                     .iter()
                     .filter(|x| x.tr.is_trait())
                     .map(|x| (false, *x))

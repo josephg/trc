@@ -941,14 +941,14 @@ impl<'g> Fx<'g> {
     pub(super) fn open_enum(&mut self, from: Ty) {
         if let Some(a) = self.adt_of(from) {
             let x = &self.g.adts[a];
-            if (x.variants..x.variants + x.nvariants).any(|v| self.closed(mkdef(d::VARIANT, v))) {
+            if x.variants.run(x.nvariants).any(|v| self.closed(v.def())) {
                 self.bad_cast(from, t::ISIZE);
             }
             if x.repr >> crate::attr::INT != 0
                 && self
                     .g
                     .variants
-                    .slice(x.variants as usize, x.nvariants as usize)
+                    .slice(x.variants, x.nvariants as usize)
                     .iter()
                     .any(|v| v.kind != Form::Unit && v.tok != 0)
             {

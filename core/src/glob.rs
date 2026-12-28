@@ -1,8 +1,9 @@
 //! `G`, the tables of the whole program, and what is in them. They are written in serial phases or under a lock, and
 //! then read by all threads without one.
 //!
-//! A thing is a number: its index in the table of its kind. Nearly all of these are `u32`, so the compiler does not
-//! see when one is read in the wrong table. What there is:
+//! A thing is a number: its index in the table of its kind. Most tables are indexed by a type of their own, see
+//! `keys!`, so none of them is read with the number of something else. Modules, instances, objects, scopes and symbols
+//! are still `u32`. What there is:
 //!
 //! | Table in `G`                       | Row        | Its number is in |
 //! |------------------------------------|------------|------------------|
@@ -342,7 +343,7 @@ pub struct Adt {
     pub module: u32,
     pub tok: u32,
     pub ty: Ty,
-    pub fields: u32,
+    pub fields: FieldId,
     pub nfields: u32,
     pub kind: Form,
     pub thin: Thin,
@@ -351,15 +352,15 @@ pub struct Adt {
     pub der: u8,    // per `DERIVES`
     pub derive: u8, // bit per builtin trait: derived; from `HAND` on: implemented by hand
     pub repr: u32,  // see `attr::repr`
-    pub variants: u32,
+    pub variants: VariantId,
     pub nvariants: u32,
     pub gt: u32, // token of `<`, or 0
     pub lt: u32, // the same, if there are lifetimes in the list
     pub np: u32,
-    pub f0: u32,
+    pub f0: FieldId,
     pub nf: u32, // all fields of all variants
     pub wh: u32, // token of `where`, or 0
-    pub b0: u32,
+    pub b0: BoundId,
     pub nb: u32,
     pub forever: bool, // `'static` is in the text of its fields, or an alias with lifetimes: known with these
     pub drop: Maybe<TImplId>, // its impl of `Drop`
@@ -386,7 +387,7 @@ impl Adt {
             module: 0,
             tok: 0,
             ty: t::UNIT,
-            fields: 0,
+            fields: FieldId::default(),
             nfields: 0,
             kind: Form::Unit,
             thin: Thin::No,
@@ -395,15 +396,15 @@ impl Adt {
             der: 0,
             derive: 0,
             repr: 0,
-            variants: 0,
+            variants: VariantId::default(),
             nvariants: 0,
             gt: 0,
             lt: 0,
             np: 0,
-            f0: 0,
+            f0: FieldId::default(),
             nf: 0,
             wh: 0,
-            b0: 0,
+            b0: BoundId::default(),
             nb: 0,
             forever: false,
             drop: Maybe::NONE,
@@ -441,7 +442,7 @@ pub struct Variant {
     pub name: u32,
     pub adt: AdtId,
     pub disc: Told<i64>, // see `G::disc`
-    pub fields: u32,
+    pub fields: FieldId,
     pub nfields: u32,
     pub tok: u32, // after the `=`, or 0
     pub kind: Form,
@@ -464,7 +465,7 @@ pub struct Func {
     pub gt: u32, // generics of the impl and of the fn: token of `<`, or 0
 
     pub home: HomeBits,
-    pub b0: u32,
+    pub b0: BoundId,
     pub nb: u16, // bounds: the impl's, then its own
     pub nig: u16,
     pub nib: u16, // of an inherent impl: how many of the bounds are its own
@@ -584,7 +585,7 @@ pub struct Trait {
     pub nc: u32,
     pub t0: ATyId,
     pub nt: u32,
-    pub b0: u32,
+    pub b0: BoundId,
     pub ns: u32,
     pub na: u32, // `ns` and those on associated types in these, `A<X: B>`
     pub nb: u32,
@@ -635,7 +636,7 @@ pub struct AType {
     pub name: u32, // or, of an opaque type, a link: `before`
     pub of: Told<GiverBits>,
     pub tok: u32, // after the name
-    pub b0: u32,
+    pub b0: BoundId,
     pub nb: u32,
     /// Of an opaque type the one that the body returns, once that is checked; while bodies are read see `G::hid_of`. Of
     /// an item of a trait its default, see `Fx::default_type`.
@@ -650,7 +651,7 @@ pub struct AType {
     /// `<` of its own parameters, or 0, how many of these are types or constants, and the bounds on them, see gat.rs
     pub gt: u32,
     pub np: u32,
-    pub w0: u32,
+    pub w0: BoundId,
     pub nw: u32,
     pub rlx: bool,   // `?Sized`
     pub sized: bool, // `where Self: Sized`
@@ -686,7 +687,7 @@ pub struct TImpl {
     pub tr: TraitId,
     pub args: Ty,
     pub np: u32,
-    pub b0: u32,
+    pub b0: BoundId,
     pub nb: u32,
     pub items: u32,
     pub head: u32, // `HEAD | G::head` of the type that it is for
@@ -853,7 +854,7 @@ pub struct Konst {
     pub igt: u32,
     pub home: HomeBits,
     pub np: u32,
-    pub b0: u32,
+    pub b0: BoundId,
     pub nb: u32,        // as in `Func`; with parameters, only instances have a value
     pub vis: Told<u32>, // likewise
 
@@ -1099,17 +1100,17 @@ pub struct G {
     pub imports: VArr<Import>,
     pub steps: VArr<Step>,
     pub adts: VArr<Adt, AdtId>,
-    pub variants: VArr<Variant>,
-    pub fields: VArr<Field>,
+    pub variants: VArr<Variant, VariantId>,
+    pub fields: VArr<Field, FieldId>,
     pub fns: VArr<Func, FnId>,
     pub consts: VArr<Konst, ConstId>,
     pub aliases: VArr<Alias, AliasId>,
     pub traits: VArr<Trait, TraitId>,
     pub atys: VArr<AType, ATyId>,
-    pub bounds: VArr<Bound>,
-    pub impls: VArr<Impl>,
+    pub bounds: VArr<Bound, BoundId>,
+    pub impls: VArr<Impl, ImplId>,
     /// Those of the crates below, whose `items` are not there any more.
-    pub lib_impls: VArr<Impl>,
+    pub lib_impls: VArr<Impl, ImplId>,
     /// Items of impls: name and definition, of a type the token of its value; and where it is visible.
     pub assoc: VArr<(u32, Def, u32)>,
     pub timpls: VArr<TImpl, TImplId>,
@@ -1196,13 +1197,13 @@ pub struct G {
     pub unsure: crate::shared::One<Mutex<Vec<(CodeRef, CompileError)>>>,
 
     // ---- Constants, and the objects with their bytes.
-    pub kinsts: VArr<KInst>,
+    pub kinsts: VArr<KInst, KInstId>,
     pub kmap: crate::shared::One<Ids>,
     pub kbodies: VArr<ToldRef<crate::ir::Kept>, ConstId>,
     /// The IR of `const fn`s that constants have called.
     pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(CallableBits, bool), &'static crate::ir::Kept>>>,
     /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
-    pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(ConstId, Vec<i64>), u32>>>,
+    pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(ConstId, Vec<i64>), KInstId>>>,
     /// Statics that have an object but no value yet, see `ceval::settle`.
     pub declared: Mutex<Vec<ConstId>>,
     pub objs: VArr<ToldRef<Obj>>,
@@ -1340,7 +1341,7 @@ pub struct G {
     pub gats: Mutex<Vec<(ATyId, Ty, u32)>>,
     /// Bounds (first, how many) of the inherent impls without a fn, and where their type is: those of others are looked
     /// at with a fn of theirs.
-    pub no_fns: Mutex<Vec<(u32, u32, Ty, u32)>>,
+    pub no_fns: Mutex<Vec<(BoundId, u32, Ty, u32)>>,
     /// The `dyn` types that aliases of this crate name, as (alias, shape): whether their traits allow that is asked
     /// where the alias is used.
     pub aldyns: Mutex<Vec<(AliasId, u32)>>,

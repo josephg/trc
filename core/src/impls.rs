@@ -306,7 +306,7 @@ struct Header<'a> {
     tr: TraitId,
     ty: Ty,
     np: u32,
-    b0: u32,
+    b0: BoundId,
     nb: u32,
 }
 
@@ -770,7 +770,7 @@ pub fn coercions(g: &G, fx: &mut Fx) {
             _ => &[],
         };
         let mut new = vec![];
-        for f in g.fields.slice(a.fields as usize, a.nfields as usize) {
+        for f in g.fields.slice(a.fields, a.nfields as usize) {
             let (x, y) = (fx.nz(g.subst(f.ty, args(from))), fx.nz(g.subst(f.ty, args(to))));
             if adt_no(g, x).is_some_and(|a| g.is_lang(a, La::PHANTOM)) {
                 continue;
@@ -1037,7 +1037,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
         return;
     }
     let (b0, nb) = if l.is_empty() {
-        (0, 0)
+        (BoundId::default(), 0)
     } else {
         (g.bounds.extend(&l), l.len() as u16)
     };

@@ -10,7 +10,7 @@ pub(super) struct Witness {
     /// It is written as `_`.
     is_wild: bool,
     /// The variants in it, from the outside to the inside.
-    pub variants: Vec<u32>,
+    pub variants: Vec<VariantId>,
     /// Types in it that no list of patterns can cover, with what is said about that.
     pub special: Vec<(Ty, Special)>,
 }
@@ -30,7 +30,7 @@ pub(super) enum Special {
 enum Ctor {
     /// The one that a tuple, a struct or a reference has.
     Only,
-    Variant(u32),
+    Variant(VariantId),
     Range(Pt, Pt),
     /// So many elements from the start and from the end, and whether there may be more between them.
     Seq(u32, u32, bool),
@@ -147,8 +147,8 @@ impl Cx<'_> {
         let behind = |ty, valid| Col { ty, valid, top: false };
         match ctor {
             Ctor::Only if mods(col.ty) != 0 => vec![behind(self.g.deref(col.ty).1, false)],
-            Ctor::Only => self.fields(col, NONE),
-            Ctor::Variant(v) => self.fields(col, *v),
+            Ctor::Only => self.fields(col, None),
+            Ctor::Variant(v) => self.fields(col, Some(*v)),
             Ctor::Seq(a, b, _) => {
                 let (Tk::Array(el, _) | Tk::Slice(el)) = self.g.tys[col.ty] else {
                     return vec![];
@@ -162,7 +162,7 @@ impl Cx<'_> {
     /// Does a row with this node ask for values made with `ctor`?
     fn fits(&self, ty: Ty, node: &Pn, ctor: &Ctor) -> bool {
         match *ctor {
-            Ctor::Variant(v) => node.a as u32 == v,
+            Ctor::Variant(v) => node.a as u32 == v.bits(),
             Ctor::Range(from, to) => {
                 let of_node = Cx::range_of(self.g, ty, node);
                 of_node.0 <= from && to <= of_node.1
@@ -217,11 +217,11 @@ impl Cx<'_> {
                 if a.nvariants == 0 && !is_open {
                     return (vec![], vec![], vec![Ctor::Any(Some(Special::Empty))]);
                 }
-                for v in a.variants..a.variants + a.nvariants {
+                for v in a.variants.run(a.nvariants) {
                     let has_none = |field: &Col| field.ty != Ty::NONE && self.empty(field.ty, 0);
-                    if heads.iter().any(|node| node.a as u32 == v) {
+                    if heads.iter().any(|node| node.a as u32 == v.bits()) {
                         present.push(Ctor::Variant(v));
-                    } else if self.fields(col, v).iter().any(has_none) {
+                    } else if self.fields(col, Some(v)).iter().any(has_none) {
                         empty.push(Ctor::Variant(v));
                     } else {
                         missing.push(Ctor::Variant(v));
@@ -318,7 +318,7 @@ impl Cx<'_> {
     /// The pattern of `ctor` with these patterns in its places.
     fn written(&self, col: Col, ctor: &Ctor, parts: Vec<Witness>) -> Witness {
         let g = self.g;
-        let mut variants: Vec<u32> = vec![];
+        let mut variants: Vec<VariantId> = vec![];
         let mut special = vec![];
         let mut is_wild = false;
         let list = |parts: &[Witness]| parts.iter().map(|x| &x.text[..]).collect::<Vec<_>>().join(", ");
@@ -335,7 +335,7 @@ impl Cx<'_> {
             Ctor::Variant(v) => {
                 variants.push(v);
                 let a = g.adt(col.ty).unwrap();
-                let x = &g.variants[v as usize];
+                let x = &g.variants[v];
                 let name = if matches!(g.name(a.name), "Option" | "Result") && g.in_lib(a.module) {
                     g.name(x.name).to_string()
                 } else {
@@ -405,12 +405,12 @@ impl Cx<'_> {
 }
 
 /// `S { a: 1, .. }`, `S(1, _)` or `S`.
-fn written_fields(g: &G, name: String, kind: Form, first: u32, parts: &[Witness]) -> String {
+fn written_fields(g: &G, name: String, kind: Form, first: FieldId, parts: &[Witness]) -> String {
     match kind {
         Form::Named => {
             let known = parts.iter().enumerate().filter(|(_, part)| !part.is_wild);
             let mut list: Vec<String> = known
-                .map(|(i, part)| format!("{}: {}", g.name(g.fields[first as usize + i].name), part.text))
+                .map(|(i, part)| format!("{}: {}", g.name(g.fields[first.nth(i as u32)].name), part.text))
                 .collect();
             if list.len() < parts.len() {
                 list.push("..".into());

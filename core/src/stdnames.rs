@@ -194,7 +194,7 @@ impl<'g> Drops<'g> {
         let mut more = false;
         for i in 0..g.adts.len() {
             let a = &g.adts[AdtId::new(i)];
-            let mut fields = g.fields.slice(a.f0 as usize, a.nf as usize).iter();
+            let mut fields = g.fields.slice(a.f0, a.nf as usize).iter();
             if !self.carry[i] && a.state == FieldsAre::Read && fields.any(|f| self.carries(f.ty)) {
                 self.carry[i] = true;
                 more = true;
@@ -219,7 +219,7 @@ impl<'g> Drops<'g> {
                     self.keeps(f.ty)
                 }
             };
-            if g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(leads) {
+            if g.fields.slice(a.f0, a.nf as usize).iter().any(leads) {
                 self.own[i] = true;
                 more = true;
             }

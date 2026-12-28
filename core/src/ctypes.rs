@@ -283,7 +283,7 @@ impl Types<'_> {
                     None => bad(),
                 };
             }
-            for v in g.variants.slice(ad.variants as usize, ad.nvariants as usize) {
+            for v in g.variants.slice(ad.variants, ad.nvariants as usize) {
                 if let Type(x) = self.fields(v.fields, v.nfields, args, false) {
                     return Type(x);
                 }
@@ -298,15 +298,10 @@ impl Types<'_> {
         }
         self.fields(ad.fields, ad.nfields, args, ad.repr & attr::TRANSPARENT != 0)
     }
-    fn fields(&mut self, f: u32, n: u32, args: &[Ty], transparent: bool) -> Bad {
+    fn fields(&mut self, f: FieldId, n: u32, args: &[Ty], transparent: bool) -> Bad {
         let g = self.g;
         let mut all = n != 0;
-        let l: Vec<Ty> = g
-            .fields
-            .slice(f as usize, n as usize)
-            .iter()
-            .map(|x| g.subst(x.ty, args))
-            .collect();
+        let l: Vec<Ty> = g.fields.slice(f, n as usize).iter().map(|x| g.subst(x.ty, args)).collect();
         for x in l {
             if x == t::UNIT {
                 all = false;
@@ -334,8 +329,8 @@ impl Types<'_> {
         if ad.nvariants != 2 || ad.repr != 0 {
             return None;
         }
-        let v = g.variants.slice(ad.variants as usize, 2);
-        let field = |i: u32| g.subst(g.fields[i as usize].ty, args);
+        let v = g.variants.slice(ad.variants, 2);
+        let field = |i: FieldId| g.subst(g.fields[i].ty, args);
         let empty = |x: Ty| mods(x) == 0 && g.plain(x) && !g.no_size(x) && g.layout(x).size == 0;
         let (one, other) = if v[0].nfields == 1 && !empty(field(v[0].fields)) {
             (&v[0], &v[1])
@@ -376,7 +371,7 @@ impl Types<'_> {
                     crate::ceval::fields(g, a);
                     let ad = &g.adts[a];
                     g.fields
-                        .slice(ad.f0 as usize, ad.nf as usize)
+                        .slice(ad.f0, ad.nf as usize)
                         .iter()
                         .any(|f| self.never_null(g.subst(f.ty, args)))
                 }

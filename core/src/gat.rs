@@ -147,11 +147,7 @@ impl Fx<'_> {
         if x.gt == 0 {
             u64::MAX
         } else {
-            self.open_own(
-                x.gt,
-                self.g.bounds.slice(x.w0 as usize, x.nw as usize),
-                self.g.traits[x.of.peek().expect_trait()].np,
-            )
+            self.open_own(x.gt, self.g.bounds.slice(x.w0, x.nw as usize), self.g.traits[x.of.peek().expect_trait()].np)
         }
     }
     /// The same for those in the list at `gt`, of which the bounds `l` tell more; `n` parameters are around them.
@@ -172,7 +168,7 @@ impl Fx<'_> {
         let g = self.g;
         let x = g.atys[it].clone();
         let gv = self.gat_args(it, a);
-        for b in g.bounds.slice(x.w0 as usize, x.nw as usize) {
+        for b in g.bounds.slice(x.w0, x.nw as usize) {
             let args = self.inst(b.args, gv);
             self.oblige(b.tr, args, Written::at(tk));
         }
@@ -545,7 +541,7 @@ impl Fx<'_> {
         l.extend((0..x.np).map(|i| Ty::param(im.np + i)));
         let w: Vec<Bound> = g
             .bounds
-            .slice(x.w0 as usize, x.nw as usize)
+            .slice(x.w0, x.nw as usize)
             .iter()
             .map(|b| Bound { tr: b.tr, args: g.subst(b.args, &l) })
             .collect();
@@ -599,7 +595,7 @@ impl Fx<'_> {
         let open = |t: Ty| {
             t.param_number() < 64
                 && im.rlx >> t.param_number() & 1 != 0
-                && !g.asks_size(t, g.bounds.slice(im.b0 as usize, im.nb as usize))
+                && !g.asks_size(t, g.bounds.slice(im.b0, im.nb as usize))
         };
         if x.sized && (g.no_size(me) || open(me) && !g.asks_size(me, &own) && !g.asks_size(l[0], &own)) {
             self.no_size(l[0], im.tok);

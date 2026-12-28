@@ -310,13 +310,13 @@ impl<'g> Fx<'g> {
         let (tk, ty, s0) = (self.p, self.cx[i].hint, self.due());
         let good = |s: &Self| {
             s.kind_of_try(ty).map(|a| {
-                let v = s.g.adts[a].variants + s.g.is_lang(a, La::OPTION) as u32;
-                (v, s.g.variants[v as usize].fields)
+                let v = s.g.adts[a].variants.nth(s.g.is_lang(a, La::OPTION) as u32);
+                (v, s.g.variants[v].fields)
             })
         };
-        let payload = |s: &mut Self, f: u32| {
+        let payload = |s: &mut Self, f: FieldId| {
             let gv = s.app_args(ty);
-            let t = s.g.fields[f as usize].ty;
+            let t = s.g.fields[f].ty;
             s.inst(t, gv)
         };
         let w = match good(self) {
@@ -361,7 +361,7 @@ impl<'g> Fx<'g> {
         if self.dr {
             self.part(fty, p, off);
         }
-        self.tag(mkdef(d::VARIANT, v), ds, ty);
+        self.tag(v.def(), ds, ty);
         self.land(s0);
         E::new(ty, r)
     }

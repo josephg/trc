@@ -127,7 +127,7 @@ impl G {
                 let me = self.trargs(b.tr.expect_trait(), &b.args)[0];
                 mods(me) == 0 && matches!(self.itself(me), Some(Tk::Dyn(..)))
             };
-            for s in self.bounds.slice(x.b0 as usize, x.ns as usize) {
+            for s in self.bounds.slice(x.b0, x.ns as usize) {
                 // A type told by means of `Self` is written in the type of the object, see `check_shape`.
                 if !s.tr.is_trait() && object() && self.names_self(b.tr.expect_trait(), self.pair(s.args).1, false) {
                     continue;
@@ -330,7 +330,7 @@ impl G {
         if self.self_sized(tr.expect_trait()) {
             return Some("it requires `Self: Sized`".into());
         }
-        if self.bounds.slice(x.b0 as usize, x.nb.max(x.ns) as usize).iter().any(|b| {
+        if self.bounds.slice(x.b0, x.nb.max(x.ns) as usize).iter().any(|b| {
             let a = if !b.tr.is_trait() { self.pair(b.args).0 } else { b.args };
             let tr = if !b.tr.is_trait() {
                 self.trait_of(b.tr.expect_item())
@@ -363,7 +363,7 @@ impl G {
             if a.name == s::IMPL || self.type_wants_sized(a.tok, x.module) {
                 continue;
             }
-            if self.bounds.slice(a.b0 as usize, a.nb as usize).iter().any(|b| {
+            if self.bounds.slice(a.b0, a.nb as usize).iter().any(|b| {
                 b.tr.is_trait()
                     && self.trargs(b.tr.expect_trait(), &b.args)[1..]
                         .iter()
@@ -410,8 +410,8 @@ impl G {
             }
             // An auto trait holds for an object only if it is one of its own.
             // What the trait itself says is no matter of the method.
-            let all = self.bounds.slice((x.b0 + x.na) as usize, (x.nb - x.na) as usize);
-            if self.bounds.slice(y.b0 as usize, y.nb as usize).iter().any(|b| {
+            let all = self.bounds.slice(x.b0.nth(x.na), (x.nb - x.na) as usize);
+            if self.bounds.slice(y.b0, y.nb as usize).iter().any(|b| {
                 if all.contains(b) {
                     return false;
                 }
@@ -576,7 +576,7 @@ impl G {
         let a = &self.adts[d];
         !self
             .fields
-            .slice(a.f0 as usize, a.nf.saturating_sub(1) as usize)
+            .slice(a.f0, a.nf.saturating_sub(1) as usize)
             .iter()
             .any(|f| self.mentions(f.ty, &|i| self.in_tail(d, i)))
     }
@@ -605,7 +605,7 @@ impl G {
         let items = self.shape(d).1;
         x.t0.run(x.nt).filter(move |i| items.contains(i)).flat_map(move |i| {
             let y = self.atys[i].clone();
-            self.bounds.slice(y.b0 as usize, y.nb as usize)
+            self.bounds.slice(y.b0, y.nb as usize)
         })
     }
     /// Do the associated types of an object, for which `args: tr` holds, satisfy the bounds that the trait has for
@@ -645,7 +645,7 @@ impl G {
     /// Has fn `f` of trait `tr` a bound that is wrong for these arguments, so that nobody can call it?
     fn no_slot(&self, f: FnId, tr: Asks, args: Ty) -> bool {
         let x = &self.fns[f];
-        self.bounds.slice(x.b0 as usize, x.nb as usize).iter().any(|b| {
+        self.bounds.slice(x.b0, x.nb as usize).iter().any(|b| {
             b.tr != tr && b.tr.is_trait() && {
                 let a = self.subst(b.args, self.tuple_of(args));
                 !self.holds(b.tr, a, 0)
@@ -654,7 +654,7 @@ impl G {
     }
     /// Is a fn of a trait only there for `Self: Sized`?
     fn wants_sized(&self, x: &Func) -> bool {
-        x.sized || self.asks_size(t::PARAM0, self.bounds.slice(x.b0 as usize, x.nb as usize))
+        x.sized || self.asks_size(t::PARAM0, self.bounds.slice(x.b0, x.nb as usize))
     }
     /// What the vtable of trait `b` holds behind the first three words. That of the first supertrait is the beginning.
     pub fn slots(&self, b: Bound) -> Vec<Slot> {
@@ -665,7 +665,7 @@ impl G {
             on.push(b);
             let x = g.traits[b.tr.expect_trait()];
             let mut first = true;
-            for s in g.bounds.slice(x.b0 as usize, x.ns as usize) {
+            for s in g.bounds.slice(x.b0, x.ns as usize) {
                 if !s.tr.is_trait() || g.is_auto(s.tr) {
                     continue;
                 }
@@ -698,7 +698,7 @@ impl G {
             let x = self.traits[b.tr.expect_trait()];
             let Some(s) = self
                 .bounds
-                .slice(x.b0 as usize, x.ns as usize)
+                .slice(x.b0, x.ns as usize)
                 .iter()
                 .find(|s| s.tr.is_trait() && !self.is_auto(s.tr))
             else {
@@ -1196,7 +1196,7 @@ impl Fx<'_> {
         let l = if x.np == 1 { vec![b.args] } else { self.elems(b.args) };
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);
-        g.bounds.slice(x.b0 as usize, x.ns as usize).iter().find_map(|s| {
+        g.bounds.slice(x.b0, x.ns as usize).iter().find_map(|s| {
             if !s.tr.is_trait() {
                 None
             } else {
@@ -1224,7 +1224,7 @@ impl Fx<'_> {
         let l = if x.np == 1 { vec![b.args] } else { self.elems(b.args) };
         let gv = self.ltl.len() as u32;
         self.ltl.extend(l);
-        for s in g.bounds.slice(x.b0 as usize, x.ns as usize) {
+        for s in g.bounds.slice(x.b0, x.ns as usize) {
             if s.tr.is_trait() {
                 let args = self.inst(s.args, gv);
                 self.all_sup(Bound { tr: s.tr, args }, tr, out);
@@ -1760,13 +1760,14 @@ impl Fx<'_> {
         self.pairs(d, w, f).iter().any(|&(_, w, f)| self.differs(w, f))
     }
     /// The fields of struct `d` with their types in `w` and in `f`.
-    fn pairs(&mut self, d: AdtId, w: Ty, f: Ty) -> Vec<(u32, Ty, Ty)> {
+    fn pairs(&mut self, d: AdtId, w: Ty, f: Ty) -> Vec<(FieldId, Ty, Ty)> {
         let g = self.g;
         let a = &g.adts[d];
         let (gw, gf) = (self.app_args(w), self.app_args(f));
-        (a.fields..a.fields + a.nfields)
+        a.fields
+            .run(a.nfields)
             .map(|i| {
-                let t = g.fields[i as usize].ty;
+                let t = g.fields[i].ty;
                 let w = self.inst(t, gw);
                 (i, w, self.inst(t, gf))
             })

@@ -582,7 +582,7 @@ impl Around {
         let Some(adt) = g.adt(def.ty()).filter(|adt| !adt.is_enum()) else {
             return false;
         };
-        (0..adt.nfields).any(|i| g.fields[(adt.fields + i) as usize].name == sym)
+        (0..adt.nfields).any(|i| g.fields[adt.fields.nth(i)].name == sym)
     }
 
     /// The token with the name of this item.

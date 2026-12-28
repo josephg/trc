@@ -19,7 +19,7 @@ pub fn same_bounds(g: &G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
             to[t.param_number() as usize] = Ty::param(i as u32);
         }
     }
-    let l = g.bounds.slice(im.b0 as usize, im.nb as usize);
+    let l = g.bounds.slice(im.b0, im.nb as usize);
     // Those that the type does not have are what a bound says.
     while to.contains(&Ty::NONE) {
         let n = to.iter().filter(|t| **t == Ty::NONE).count();
@@ -89,7 +89,7 @@ pub fn unions(g: &G, fx: &mut fx::Fx) {
                 fail(a.tok - 1, "unions cannot have zero fields");
             }
             fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
-            for (n, f) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().enumerate() {
+            for (n, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
                 let t = fx.nz(f.ty);
                 if !fits(g, fx, t) {
                     let wrapped = "or be wrapped in `ManuallyDrop<...>` to be used in a union";
@@ -258,7 +258,7 @@ pub fn occur(g: &G) {
             if a.np != 0 {
                 let m = g
                     .fields
-                    .slice(a.f0 as usize, a.nf as usize)
+                    .slice(a.f0, a.nf as usize)
                     .iter()
                     .fold(seen[i - b], |m, f| m | of(g, &seen, f.ty, false));
                 more |= m != seen[i - b];
@@ -277,7 +277,7 @@ pub fn occur(g: &G) {
         // `F: Fn() -> T` says what `T` is, if there is an `F`.
         let any = vec![!0; seen.len()];
         for _ in 0..a.nb {
-            for x in g.bounds.slice(a.b0 as usize, a.nb as usize) {
+            for x in g.bounds.slice(a.b0, a.nb as usize) {
                 if !x.tr.is_trait() {
                     let (k, v) = g.pair(x.args);
                     if of(g, &any, k, false) & !seen[i - b] == 0 {
@@ -370,11 +370,7 @@ pub fn finite(g: &G) {
             if a.state != FieldsAre::Read {
                 ceval::fields(g, d);
             }
-            let m = g
-                .fields
-                .slice(a.f0 as usize, a.nf as usize)
-                .iter()
-                .fold(0, |m, f| m | self.ty(f.ty));
+            let m = g.fields.slice(a.f0, a.nf as usize).iter().fold(0, |m, f| m | self.ty(f.ty));
             (*self.held.at(i), *self.state.at(i)) = (m, 2);
             self.around.pop();
         }
@@ -438,7 +434,7 @@ pub fn drop_bounds(g: &G, fx: &mut fx::Fx) {
 /// drop.
 #[cold]
 pub fn packed_tail(g: &G, a: &Adt) {
-    let mut t = g.fields[(a.f0 + a.nf) as usize - 1].ty;
+    let mut t = g.fields[a.f0.nth(a.nf - 1)].ty;
     let mut drops = g.nd(t) != Answer::No;
     // What ends in a parameter may have to be dropped, also if this program has no `Drop`.
     while let Some(Tk::App(d, s)) = g.itself(t) {
@@ -446,7 +442,7 @@ pub fn packed_tail(g: &G, a: &Adt) {
             return;
         }
         let d = &g.adts[d];
-        t = g.subst(g.fields[(d.f0 + d.nf) as usize - 1].ty, g.list(s));
+        t = g.subst(g.fields[d.f0.nth(d.nf - 1)].ty, g.list(s));
     }
     drops |= matches!(g.itself(t), Some(Tk::Param(_) | Tk::Proj(..)));
     if drops {
@@ -469,10 +465,10 @@ pub fn laid(g: &G, t: Ty) {
 
 /// Evaluates the discriminants of enum `a`; no two may be the same.
 pub fn discs(g: &G, a: &Adt) {
-    for v in a.variants..a.variants + a.nvariants {
-        g.disc(v as usize);
+    for v in a.variants.run(a.nvariants) {
+        g.disc(v);
     }
-    let vs = g.variants.slice(a.variants as usize, a.nvariants as usize);
+    let vs = g.variants.slice(a.variants, a.nvariants as usize);
     if a.repr & attr::C != 0 && a.repr >> attr::INT != 0 && vs.iter().all(|v| v.kind == Form::Unit) {
         fail(attr::attr_of(g, a.tok - 1, "repr"), "conflicting representation hints");
     }
@@ -500,7 +496,7 @@ pub fn discs(g: &G, a: &Adt) {
 #[cold]
 fn same_discs<T: PartialEq + Copy>(g: &G, a: &Adt, all: &[T], shown: impl Fn(T) -> String) {
     use crate::marks::Extent;
-    let variants = g.variants.slice(a.variants as usize, a.nvariants as usize);
+    let variants = g.variants.slice(a.variants, a.nvariants as usize);
     let place = |i: usize| attr::variant_at(g, a, i as u32);
     let mut seen: Vec<T> = vec![];
     let mut same: Vec<CompileError> = vec![];
@@ -543,13 +539,11 @@ fn same_discs<T: PartialEq + Copy>(g: &G, a: &Adt, all: &[T], shown: impl Fn(T) 
 /// The same for discriminants of 128 bits, which must also differ in what tells them apart.
 #[cold]
 fn wide_discs(g: &G, a: &Adt) {
-    let mut l: Vec<(i64, i128)> = (a.variants..a.variants + a.nvariants)
-        .map(|v| (g.disc(v as usize), g.disc128(v as usize)))
-        .collect();
+    let mut l: Vec<(i64, i128)> = a.variants.run(a.nvariants).map(|v| (g.disc(v), g.disc128(v))).collect();
     l.sort_unstable();
     for w in l.windows(2) {
         if w[0].1 == w[1].1 {
-            let all: Vec<i128> = (a.variants..a.variants + a.nvariants).map(|v| g.disc128(v as usize)).collect();
+            let all: Vec<i128> = a.variants.run(a.nvariants).map(|v| g.disc128(v)).collect();
             same_discs(g, a, &all, |disc| {
                 if a.int_type() == Some(t::U128) {
                     (disc as u128).to_string()

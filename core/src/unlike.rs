@@ -182,7 +182,7 @@ impl G {
             Tk::Proj(item, _) if !self.opaque(item) => "associated type".into(),
             Tk::Proj(item, _) => {
                 let item = &self.atys[item];
-                let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
+                let bounds = self.bounds.slice(item.b0, item.nb as usize);
                 let is_future = bounds.iter().any(|b| b.tr == self.lang_tr(La::FUTURE));
                 if is_future { "future" } else { "opaque type" }.into()
             }

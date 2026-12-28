@@ -331,7 +331,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     fn callable(&self, f: FnId) -> bool {
         let g = self.g;
         let f = &g.fns[f];
-        g.bounds.slice(f.b0 as usize, f.nb as usize).iter().all(|b| {
+        g.bounds.slice(f.b0, f.nb as usize).iter().all(|b| {
             if !b.tr.is_trait() || g.hasp(b.args) && !g.hasj(b.args) {
                 return true;
             }

@@ -650,7 +650,7 @@ impl Fx<'_> {
         let is_of_param = |b: &&Bound| b.tr.is_trait() && b.args == Ty::param(x.param);
         let is_told = |b: &&Bound| self.tells_types(b.tr.expect_trait());
         g.bounds
-            .slice(f.b0 as usize, f.nb as usize)
+            .slice(f.b0, f.nb as usize)
             .iter()
             .filter(is_of_param)
             .find(is_told)

@@ -149,7 +149,7 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
 /// Could `def` be what is needed, a `what`?
 pub fn fits(g: &G, what: &str, def: Def) -> bool {
     let has_list = |def: Def| match dk(def) {
-        d::VARIANT => g.variants[di(def)].kind == Form::Tuple,
+        d::VARIANT => g.variants[VariantId::of(def)].kind == Form::Tuple,
         d::CTOR => g.adts[AdtId::of(def)].kind == Form::Tuple,
         _ => false,
     };
@@ -166,7 +166,7 @@ pub fn fits(g: &G, what: &str, def: Def) -> bool {
             dk(def) == d::CONST || matches!(dk(def), d::VARIANT | d::CTOR) && !has_list(def)
         }
         "value" | "function" => match dk(def) {
-            d::VARIANT => g.variants[di(def)].kind != Form::Named,
+            d::VARIANT => g.variants[VariantId::of(def)].kind != Form::Named,
             other => matches!(other, d::FN | d::CONST | d::CTOR),
         },
         _ => false,
@@ -484,7 +484,7 @@ fn of_module(g: &G, def: Def) -> Option<u32> {
         d::TRAIT => g.traits[TraitId::new(i)].module,
         d::FN => g.fns[FnId::new(i)].module,
         d::CONST => g.consts[ConstId::new(i)].module,
-        d::VARIANT => g.adts[g.variants[i].adt].module,
+        d::VARIANT => g.adts[g.variants[VariantId::of(def)].adt].module,
         _ => return None,
     })
 }
@@ -680,10 +680,10 @@ fn each_name_in(g: &G, of: Def, add: &mut dyn FnMut(Kind, u32, Def)) {
         .and_then(|of| g.adt(of.ty()))
         .filter(|adt| adt.is_enum())
     {
-        for i in adt.variants..adt.variants + adt.nvariants {
-            let name = g.variants[i as usize].name;
-            add(Kind::Type, name, mkdef(d::VARIANT, i));
-            add(Kind::Value, name, mkdef(d::VARIANT, i));
+        for i in adt.variants.run(adt.nvariants) {
+            let name = g.variants[i].name;
+            add(Kind::Type, name, i.def());
+            add(Kind::Value, name, i.def());
         }
     }
 }

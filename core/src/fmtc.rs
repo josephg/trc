@@ -902,14 +902,15 @@ impl Fx<'_> {
         let f = self.rv(f);
         let ft = g.adts[self.lang_adt(La::FORMATTER)].ty;
         let list = if ad.is_enum() {
-            (ad.variants..ad.variants + ad.nvariants)
+            ad.variants
+                .run(ad.nvariants)
                 .map(|v| {
-                    let x = &g.variants[v as usize];
-                    (v, x.name, x.kind, x.fields, x.nfields)
+                    let x = &g.variants[v];
+                    (Some(v), x.name, x.kind, x.fields, x.nfields)
                 })
                 .collect()
         } else {
-            vec![(NONE, ad.name, ad.kind, ad.fields, ad.nfields)]
+            vec![(None, ad.name, ad.kind, ad.fields, ad.nfields)]
         };
         // The name of a variant without fields goes to where one call prints it.
         let (short, plain) = (self.label(), list.iter().filter(|x| x.4 == 0).count() > 1);
@@ -921,13 +922,13 @@ impl Fx<'_> {
         for (i, &(v, name, kind, f0, nf)) in list.iter().enumerate() {
             let next = self.label();
             if i + 1 < list.len() {
-                let c = self.has(ty, a.0, a.1, v);
+                let c = self.has(ty, a.0, a.1, v.expect("one of several is a variant"));
                 self.br(false, c, next);
             }
             // `Name` or `Name field1 field2`.
             let mut text = g.name(name).as_bytes().to_vec();
             if kind == Form::Named {
-                for x in g.fields.slice(f0 as usize, nf as usize) {
+                for x in g.fields.slice(f0, nf as usize) {
                     text.push(b' ');
                     text.extend(g.name(x.name).as_bytes());
                 }
@@ -954,7 +955,7 @@ impl Fx<'_> {
                 continue;
             }
             let mut vals = vec![];
-            for i in f0..f0 + nf {
+            for i in f0.run(nf) {
                 let (ft, v) = self.part_at(ty, a.0, a.1, i, am);
                 let v = self.addr_of(E::new(ft, v));
                 let ft = self.sh(ft);

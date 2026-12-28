@@ -131,7 +131,7 @@ impl G {
     }
     /// The fields of `t` that may need drop, in the order they are dropped: (variant or NONE, field as in `FIELD`,
     /// type).
-    pub fn drop_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> {
+    pub fn drop_fields(&self, t: Ty) -> Vec<(Option<VariantId>, u32, Ty)> {
         if self.is_union(t) {
             return vec![];
         }
@@ -139,7 +139,7 @@ impl G {
     }
     /// The same for a value of which the parts that are `kid`s are taken care of one by one: of an array these and the
     /// runs between them, last first.
-    pub fn open_fields(&self, t: Ty, kid: impl Fn(u32) -> bool) -> Vec<(u32, u32, Ty)> {
+    pub fn open_fields(&self, t: Ty, kid: impl Fn(u32) -> bool) -> Vec<(Option<VariantId>, u32, Ty)> {
         let Some(Tk::Array(e, n)) = self.itself(t) else {
             return self.drop_fields(t);
         };
@@ -147,10 +147,10 @@ impl G {
         for i in 0..=n {
             if i == n || kid(i) {
                 if i > a {
-                    l.push((NONE, a, self.intern(Tk::Array(e, Len::of(i - a)))));
+                    l.push((None, a, self.intern(Tk::Array(e, Len::of(i - a)))));
                 }
                 if i < n {
-                    l.push((NONE, i, e));
+                    l.push((None, i, e));
                 }
                 a = i + 1;
             }
@@ -158,7 +158,7 @@ impl G {
         l.reverse();
         l
     }
-    pub fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(u32, u32, Ty)> {
+    pub fn parts(&self, t: Ty, which: impl Fn(Ty) -> bool) -> Vec<(Option<VariantId>, u32, Ty)> {
         let (a, args): (AdtId, &[Ty]) = match self.tys[t] {
             Tk::Tuple(a) => {
                 return self
@@ -166,7 +166,7 @@ impl G {
                     .iter()
                     .enumerate()
                     .filter(|x| which(*x.1))
-                    .map(|(i, t)| (NONE, i as u32, *t))
+                    .map(|(i, t)| (None, i as u32, *t))
                     .collect()
             }
             Tk::Closure(c, a) => {
@@ -183,7 +183,7 @@ impl G {
                     })
                     .enumerate()
                     .filter(|x| which(x.1))
-                    .map(|(i, t)| (NONE, i as u32, t))
+                    .map(|(i, t)| (None, i as u32, t))
                     .collect();
             }
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
@@ -193,20 +193,20 @@ impl G {
         crate::ceval::fields(self, a);
         let ad = &self.adts[a];
         let mut l = vec![];
-        let mut add = |v: u32, f: u32, n: u32| {
-            for i in f..f + n {
-                let t = self.subst(self.fields[i as usize].ty, args);
+        let mut add = |v: Option<VariantId>, f: FieldId, n: u32| {
+            for i in f.run(n) {
+                let t = self.subst(self.fields[i].ty, args);
                 if which(t) {
-                    l.push((v, i, t));
+                    l.push((v, i.bits(), t));
                 }
             }
         };
         if !ad.is_enum() {
-            add(NONE, ad.fields, ad.nfields);
+            add(None, ad.fields, ad.nfields);
         } else {
-            for v in ad.variants..ad.variants + ad.nvariants {
-                let x = &self.variants[v as usize];
-                add(v, x.fields, x.nfields);
+            for v in ad.variants.run(ad.nvariants) {
+                let x = &self.variants[v];
+                add(Some(v), x.fields, x.nfields);
             }
         }
         l
@@ -227,7 +227,7 @@ impl G {
         }
     }
     /// The fields whose `clone` does more, as in `drop_fields`.
-    pub fn clone_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> {
+    pub fn clone_fields(&self, t: Ty) -> Vec<(Option<VariantId>, u32, Ty)> {
         if self.is_union(t) {
             return vec![];
         }
@@ -247,7 +247,7 @@ impl G {
     }
     /// Where in a box of type `t` the pointer is.
     pub fn box_ptr(&self, t: Ty) -> i32 {
-        self.field_off(t, self.adts[self.lang_adt(La::BOX)].fields) as i32
+        self.field_off(t, self.adts[self.lang_adt(La::BOX)].fields.bits()) as i32
     }
     /// Is struct `a` `#[fundamental]`, that is `Box<T>` or `Pin<T>`? It is as local as `T`.
     pub fn funda(&self, a: AdtId) -> bool {
@@ -313,7 +313,7 @@ impl G {
                     CodeRef::NONE
                 };
             }
-            if l.len() != 1 || l[0].0 != NONE || self.layout(l[0].2).lg > self.packed_to(u) {
+            if l.len() != 1 || l[0].0.is_some() || self.layout(l[0].2).lg > self.packed_to(u) {
                 break CodeRef::NONE;
             }
             off += self.field_off(u, l[0].1) as u32;

@@ -337,7 +337,7 @@ impl<'g> Fx<'g> {
         }
         let g = self.g;
         let said = |l: &[Bound]| l.iter().any(|b| b.tr == tr && b.args == args);
-        if said(g.bounds.slice(self.kb.0 as usize, self.kb.1 as usize)) {
+        if said(g.bounds.slice(self.kb.0, self.kb.1 as usize)) {
             return true;
         }
         let w = if self.wh != 0 { g.find_where(self.wh) } else { 0 };

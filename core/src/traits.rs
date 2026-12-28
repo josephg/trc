@@ -468,7 +468,7 @@ impl G {
             let mut l = self.impls_for(tr, h, || Some(self.second(tr, args)));
             while let Some((_, im)) = l.next(self) {
                 let mut b = vec![Ty::NONE; im.np as usize];
-                let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                let l = self.bounds.slice(im.b0, im.nb as usize);
                 if self.matr(im.args, args, &mut b, im.rlx)
                     && (!b.contains(&Ty::NONE) || self.bind_rest(l, &mut b, im.rlx, env, depth))
                     && l.iter().all(|x| self.follows(x.tr, self.subst(x.args, &b), env, depth + 1))
@@ -568,7 +568,7 @@ impl G {
             while let Some(c) = next {
                 let im = self.timpls[c];
                 let mut b = vec![Ty::NONE; im.np as usize];
-                let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                let l = self.bounds.slice(im.b0, im.nb as usize);
                 if !self.matr(im.args, t, &mut b, im.rlx) {
                     next = self.next_impl(c);
                     continue;
@@ -874,7 +874,7 @@ impl G {
         let (x, a) = (&self.atys[it], self.tuple_of(a));
         let mut l: Vec<Bound> = self
             .bounds
-            .slice(x.b0 as usize, x.nb as usize)
+            .slice(x.b0, x.nb as usize)
             .iter()
             .map(|b| Bound { tr: b.tr, args: self.subst(b.args, a) })
             .collect();
@@ -889,7 +889,7 @@ impl G {
                 continue;
             }
             let t = &self.traits[b.tr.expect_trait()];
-            for s in self.bounds.slice(t.b0 as usize, t.na as usize) {
+            for s in self.bounds.slice(t.b0, t.na as usize) {
                 let s = Bound { tr: s.tr, args: self.subst(s.args, self.trargs(b.tr.expect_trait(), &b.args)) };
                 if !l.contains(&s) {
                     l.push(s);
@@ -1003,14 +1003,14 @@ impl G {
         // An associated type, also one in the header, is there only if the other bounds hold.
         let holds = |b: &[Ty], assoc: bool| {
             self.bounds
-                .slice(im.b0 as usize, im.nb as usize)
+                .slice(im.b0, im.nb as usize)
                 .iter()
                 .filter(|x| self.hasj(x.args) == assoc)
                 .all(|x| self.holds(x.tr, self.subst(x.args, b), depth + 1))
         };
         (self.matr(im.args, args, &mut b, im.rlx)
             && (!b.contains(&Ty::NONE)
-                || self.bind_rest(self.bounds.slice(im.b0 as usize, im.nb as usize), &mut b, im.rlx, &[], depth))
+                || self.bind_rest(self.bounds.slice(im.b0, im.nb as usize), &mut b, im.rlx, &[], depth))
             && (!self.hasj(im.args)
                 || holds(&b, false)
                     && (!self.projects(im.args, 1) || holds(&b, true))
@@ -1220,7 +1220,7 @@ impl G {
             || t.sized
             || self
                 .bounds
-                .slice(t.b0 as usize, t.ns as usize)
+                .slice(t.b0, t.ns as usize)
                 .iter()
                 .any(|b| b.tr.is_trait() && self.self_sized(b.tr.expect_trait()))
     }
@@ -1356,9 +1356,9 @@ impl G {
     pub fn impl_at(&self, i: usize) -> &Impl {
         let n = self.base.impls as usize;
         if i < n {
-            &self.lib_impls[i]
+            &self.lib_impls[ImplId::at(i as u32)]
         } else {
-            &self.impls[i - n]
+            &self.impls[ImplId::at((i - n) as u32)]
         }
     }
     pub fn items(&self, im: &Impl) -> &[(u32, Def, u32)] {

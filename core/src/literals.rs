@@ -455,9 +455,9 @@ impl<'g> Fx<'g> {
         }
     }
     /// Same for field `fi` of a value of type `ty` being built at `ds`.
-    pub(super) fn finit(&mut self, ty: Ty, ds: Dst, fi: u32) {
+    pub(super) fn finit(&mut self, ty: Ty, ds: Dst, fi: FieldId) {
         if self.adt_of(ty).is_some_and(|a| self.g.adts[a].np == 0) {
-            let f = &self.g.fields[fi as usize];
+            let f = &self.g.fields[fi];
             self.see_named(&f, self.field_tok());
             let t = self.plain_ty(f.ty);
             if !self.g.plain(ty) {
@@ -475,7 +475,7 @@ impl<'g> Fx<'g> {
             return;
         }
         // The offset may depend on what this very expression infers, so evaluate first.
-        let f = &self.g.fields[fi as usize];
+        let f = &self.g.fields[fi];
         self.see_named(&f, self.field_tok());
         let fty = if !ty.is_local() && self.g.canon(ty) {
             self.nz(f.ty)
@@ -555,7 +555,7 @@ impl<'g> Fx<'g> {
     fn find_behind(&mut self, a: AdtId) -> u64 {
         let x = self.g.adts[a];
         crate::ceval::fields(self.g, a);
-        let fields = self.g.fields.slice(x.f0 as usize, x.nf as usize);
+        let fields = self.g.fields.slice(x.f0, x.nf as usize);
         let direct = |i: u32| fields.iter().any(|f| f.ty == Ty::param(i));
         let mut r = 0;
         let (mut consts, mut n) = (0u64, 0);
@@ -574,9 +574,9 @@ impl<'g> Fx<'g> {
     }
     /// (type, first field, field count, kind) of a constructor. Generic types get fresh arguments
     /// unless `own` already applies them.
-    pub(super) fn ctor(&mut self, x: Def, own: Ty) -> (Ty, u32, u32, Form) {
+    pub(super) fn ctor(&mut self, x: Def, own: Ty) -> (Ty, FieldId, u32, Form) {
         let ai = if dk(x) == d::VARIANT {
-            self.g.variants[di(x)].adt
+            self.g.variants[VariantId::of(x)].adt
         } else {
             AdtId::of(x)
         };
@@ -611,7 +611,7 @@ impl<'g> Fx<'g> {
             self.sized_behind(ai, ty);
         }
         if dk(x) == d::VARIANT {
-            let v = &self.g.variants[di(x)];
+            let v = &self.g.variants[VariantId::of(x)];
             (ty, v.fields, v.nfields, v.kind)
         } else {
             (ty, a.fields, a.nfields, a.kind)
@@ -623,7 +623,7 @@ impl<'g> Fx<'g> {
     pub(crate) fn closed(&self, x: Def) -> bool {
         let g = self.g;
         let (a, open) = if dk(x) == d::VARIANT {
-            let v = &g.variants[di(x)];
+            let v = &g.variants[VariantId::of(x)];
             (v.adt, v.open)
         } else {
             (AdtId::of(x), !g.adts[AdtId::of(x)].is_enum() && g.adts[AdtId::of(x)].der & crate::attr::OPEN != 0)
@@ -634,7 +634,7 @@ impl<'g> Fx<'g> {
     pub(crate) fn open_ctor(&self, x: Def) {
         if self.closed(x) {
             let n = if dk(x) == d::VARIANT {
-                self.g.variants[di(x)].name
+                self.g.variants[VariantId::of(x)].name
             } else {
                 self.g.adts[AdtId::of(x)].name
             };
@@ -683,7 +683,7 @@ impl<'g> Fx<'g> {
         self.g.adts[self.adt_of(ty)?].int_type().filter(|t| wide::is_wide(*t))
     }
     /// Is the enum of type `ty` at `p` + `o` of variant `x`?
-    pub(crate) fn has(&mut self, ty: Ty, p: Ref, o: u32, x: u32) -> Ref {
+    pub(crate) fn has(&mut self, ty: Ty, p: Ref, o: u32, x: VariantId) -> Ref {
         let t = self.norm(ty, false);
         let c = self.tagc;
         let c = if (c.0, c.1, c.4) == (p, o, t) {
@@ -692,13 +692,13 @@ impl<'g> Fx<'g> {
             None
         };
         if let Some((r, true)) = c {
-            let v = self.imm(self.g.disc(x as usize));
+            let v = self.imm(self.g.disc(x));
             return self.bin(op::EQ, self.discty(x), r, v);
         }
         // For the captures of closures it is a use of the whole.
         if self.incl || !self.conc(t) {
             let q = self.addr(p, o);
-            return self.e1(op::ISVAR, t, q, x);
+            return self.e1(op::ISVAR, t, q, x.bits());
         }
         let is = self.g.is_variant(t, x);
         let (Is::In(at, k, v, n) | Is::Out(at, k, v, n)) = is else {
@@ -715,8 +715,8 @@ impl<'g> Fx<'g> {
         self.bin(if yes { op::LT } else { op::GE }, tt, r, n)
     }
     /// As what discriminants are compared once they have 64 bits, for the enum of variant `x`.
-    fn discty(&self, x: u32) -> Ty {
-        let r = self.g.adts[self.g.variants[x as usize].adt].int_type();
+    fn discty(&self, x: VariantId) -> Ty {
+        let r = self.g.adts[self.g.variants[x].adt].int_type();
         if r.is_some_and(|r| r == t::U64 || r == t::USIZE || wide::is_wide(r)) {
             t::U64
         } else {
@@ -733,7 +733,7 @@ impl<'g> Fx<'g> {
         if !self.incl && self.conc(t) {
             let e = self.g.enc(t);
             if e.one != NONE {
-                return (self.imm(self.g.disc((v0 + e.one) as usize)), self.discty(v0));
+                return (self.imm(self.g.disc(v0.nth(e.one))), self.discty(v0));
             }
             if e.big == NONE {
                 let tt = Self::kty(e.kind);
@@ -749,7 +749,7 @@ impl<'g> Fx<'g> {
         if dk(x) != d::VARIANT {
             return;
         }
-        let (t, v) = (self.norm(ty, false), di(x) as u32);
+        let (t, v) = (self.norm(ty, false), VariantId::of(x));
         if !self.conc(t) {
             let (p, o) = if ds.off > Inst::FAR {
                 (self.addr(ds.p, ds.off), 0)
@@ -757,7 +757,7 @@ impl<'g> Fx<'g> {
                 (ds.p, ds.off)
             };
             self.u(p);
-            self.raw(op::SETVAR, Mode::at_offset(o), t, p, v);
+            self.raw(op::SETVAR, Mode::at_offset(o), t, p, v.bits());
             self.last_side = self.pos();
             return;
         }
@@ -825,7 +825,7 @@ impl<'g> Fx<'g> {
         self.want(k::COMMA, "`,`");
         let zero = self.imm(0);
         let (mut p, mut off) = (zero, 0);
-        let mut within = NONE;
+        let mut within: Option<VariantId> = None;
         loop {
             // The macro of core takes an expression.
             while self.t().kind() == k::NTO {
@@ -881,8 +881,8 @@ impl<'g> Fx<'g> {
                     // A variant: of an enum the place is that of a field of one.
                     let mut found = false;
                     if a.is_enum() {
-                        if within != NONE {
-                            let v = &self.g.variants[std::mem::replace(&mut within, NONE) as usize];
+                        if let Some(v) = within.take() {
+                            let v = &self.g.variants[v];
                             let i = if idx != (v.kind == Form::Tuple) {
                                 None
                             } else if idx {
@@ -890,21 +890,21 @@ impl<'g> Fx<'g> {
                             } else {
                                 self.g
                                     .fields
-                                    .slice(v.fields as usize, v.nfields as usize)
+                                    .slice(v.fields, v.nfields as usize)
                                     .iter()
                                     .position(|f| f.name == name)
                                     .map(|x| x as u32)
                             };
                             if let Some(i) = i {
-                                (ty, p, off) = self.fplace1(ty, p, off, v.fields + i);
+                                (ty, p, off) = self.fplace1(ty, p, off, v.fields.nth(i));
                                 found = true;
                             }
                         } else {
                             self.g.needs(self.p - 1, crate::mac::OFFENUM);
-                            if let Some(v) = (a.variants..a.variants + a.nvariants)
-                                .find(|v| !idx && self.g.variants[*v as usize].name == name)
+                            if let Some(v) =
+                                a.variants.run(a.nvariants).find(|v| !idx && self.g.variants[*v].name == name)
                             {
-                                within = v;
+                                within = Some(v);
                                 continue;
                             }
                             self.p -= 1;
@@ -928,17 +928,17 @@ impl<'g> Fx<'g> {
                     } else {
                         self.g
                             .fields
-                            .slice(a.fields as usize, a.nfields as usize)
+                            .slice(a.fields, a.nfields as usize)
                             .iter()
                             .position(|f| f.name == name)
                             .map(|x| x as u32)
                     };
                     if let Some(i) = i {
-                        self.see_field(&self.g.fields[(a.fields + i) as usize], self.p - 1);
+                        self.see_field(&self.g.fields[a.fields.nth(i)], self.p - 1);
                         if self.lnt.is_some() {
                             self.saw_field(a.tok);
                         }
-                        (ty, p, off) = self.fplace1(ty, p, off, a.fields + i);
+                        (ty, p, off) = self.fplace1(ty, p, off, a.fields.nth(i));
                     }
                     found || i.is_some()
                 } else if let Lt::Tuple(s) = self.lk(ty) {
@@ -969,7 +969,7 @@ impl<'g> Fx<'g> {
                 break;
             }
         }
-        if within != NONE {
+        if within.is_some() {
             self.p -= 1;
             self.err("`offset_of!` needs a field of this variant");
         }
@@ -1014,11 +1014,11 @@ impl<'g> Fx<'g> {
         self.p += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
         if self.cmode && dk(x) == d::VARIANT {
-            let a = self.g.adts[self.g.variants[di(x)].adt];
+            let a = self.g.adts[self.g.variants[VariantId::of(x)].adt];
             if self
                 .g
                 .variants
-                .slice(a.variants as usize, a.nvariants as usize)
+                .slice(a.variants, a.nvariants as usize)
                 .iter()
                 .any(|v| v.state.peek() == DiscIs::Evaluating)
             {
@@ -1041,7 +1041,7 @@ impl<'g> Fx<'g> {
             }
             self.p = end + 1;
             self.nostruct = ns;
-            return E::new(ty, S(self.imm(self.g.disc(di(x)))));
+            return E::new(ty, S(self.imm(self.g.disc(VariantId::of(x)))));
         }
         let (ds, v) = self.aggdst(ty, dst);
         self.tag(x, ds, ty);
@@ -1082,9 +1082,9 @@ impl<'g> Fx<'g> {
                 if let M(p, o) | L(p, o) = b.v() {
                     for i in 0..n {
                         if i >= 128 || seen >> i & 1 == 0 {
-                            self.see_named(&self.g.fields[(fields + i) as usize], self.p - 1);
-                            let (fty, sp, so) = self.fplace(ty, p, o, fields + i);
-                            let (_, dp, doff) = self.fplace(ty, ds.p, ds.off, fields + i);
+                            self.see_named(&self.g.fields[fields.nth(i)], self.p - 1);
+                            let (fty, sp, so) = self.fplace(ty, p, o, fields.nth(i));
+                            let (_, dp, doff) = self.fplace(ty, ds.p, ds.off, fields.nth(i));
                             let e = E::new(fty, L(sp, so));
                             let e = if self.incl { self.leaf(e) } else { e };
                             self.put(Dst { p: dp, off: doff }, e);
@@ -1095,7 +1095,7 @@ impl<'g> Fx<'g> {
                 break;
             }
             let t = self.t();
-            let fs = self.g.fields.slice(fields as usize, n as usize);
+            let fs = self.g.fields.slice(fields, n as usize);
             let i = if t.kind() == k::INT && kind == Form::Tuple {
                 t.payload().min(n)
             } else if t.kind() == k::IDENT && kind == Form::Named {
@@ -1128,13 +1128,13 @@ impl<'g> Fx<'g> {
             self.d.ext = ext;
             if self.peek(1) == k::COLON {
                 self.p += 2;
-                self.finit(ty, ds, fields + i);
+                self.finit(ty, ds, fields.nth(i));
             } else {
-                self.see_named(&self.g.fields[(fields + i) as usize], self.p);
+                self.see_named(&self.g.fields[fields.nth(i)], self.p);
                 let at = self.p;
                 let P::Var(x) = self.path() else {
                     self.p = at;
-                    self.finit(ty, ds, fields + i);
+                    self.finit(ty, ds, fields.nth(i));
                     if !self.eat(k::COMMA) && self.p != end {
                         self.err("expected `,` or `}`");
                     }
@@ -1147,11 +1147,11 @@ impl<'g> Fx<'g> {
                     x
                 };
                 let gv = self.app_args(ty);
-                let fty = self.g.fields[(fields + i) as usize].ty;
+                let fty = self.g.fields[fields.nth(i)].ty;
                 let fty = self.inst(fty, gv);
                 self.field_told(ty, fty, x.ty());
                 let e = self.coerce(x, fty);
-                let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields + i);
+                let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields.nth(i));
                 self.put(Dst { p, off }, e);
                 if self.dr {
                     self.part(fty, p, off);

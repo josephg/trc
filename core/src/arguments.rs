@@ -97,13 +97,13 @@ impl Fx<'_> {
     }
     /// The same for `def`, a struct or variant of type `ty`, with `n` fields from `fields` on.
     #[cold]
-    pub(super) fn note_taken_fields(&mut self, def: Def, ty: Ty, fields: u32, n: usize) {
+    pub(super) fn note_taken_fields(&mut self, def: Def, ty: Ty, fields: FieldId, n: usize) {
         let g = self.g;
         g.lenient.called.lock().unwrap().insert(self.p, Called::Item(def));
         // A type of the body is not in the table of `g`.
         let is_generic = self.sh(ty).is_local() || g.adt(self.sh(ty).base()).is_some_and(|a| a.np != 0);
         let gv = if is_generic { self.app_args(self.sh(ty)) } else { 0 };
-        let fields = g.fields.slice(fields as usize, n);
+        let fields = g.fields.slice(fields, n);
         let params = fields
             .iter()
             .map(|field| if is_generic { self.inst(field.ty, gv) } else { field.ty })

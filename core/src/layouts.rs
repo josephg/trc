@@ -392,7 +392,7 @@ impl G {
         } else {
             &[]
         };
-        let f = self.subst(self.fields[a.f0 as usize].ty, l);
+        let f = self.subst(self.fields[a.f0].ty, l);
         if let Tk::Array(e, n) = self.kind(f) {
             Some((e, self.count(n) as u32))
         } else {
@@ -518,7 +518,7 @@ impl G {
     pub fn is_union(&self, t: Ty) -> bool {
         self.adt(t).is_some_and(|a| a.repr & attr::UNION != 0)
     }
-    pub fn all_fields(&self, t: Ty) -> Vec<(u32, u32, Ty)> {
+    pub fn all_fields(&self, t: Ty) -> Vec<(Option<VariantId>, u32, Ty)> {
         self.parts(t, |_| true)
     }
     /// The most that fields of `t` are aligned to.
@@ -880,7 +880,7 @@ impl G {
         if a.thin == Thin::No || a.nf == 0 {
             return None;
         }
-        let f = |k: u32| self.subst(self.fields[k as usize].ty, l);
+        let f = |k: FieldId| self.subst(self.fields[k].ty, l);
         match a.thin {
             Thin::Transparent => {
                 // With parameters only a marker is known to be empty.
@@ -892,8 +892,8 @@ impl G {
                             !matches!(self.itself(f), Some(Tk::App(i, ..)) if self.is_lang(i, La::PHANTOM))
                         }
                 };
-                Some((a.f0..a.f0 + a.nf).map(f).find(|x| sized(*x)).unwrap_or_else(|| {
-                    if (a.f0..a.f0 + a.nf).any(|k| self.is_unit(self.inner(f(k)))) {
+                Some(a.f0.run(a.nf).map(f).find(|x| sized(*x)).unwrap_or_else(|| {
+                    if a.f0.run(a.nf).any(|k| self.is_unit(self.inner(f(k)))) {
                         t::UNIT
                     } else {
                         f(a.f0)
@@ -901,7 +901,7 @@ impl G {
                 }))
             }
             Thin::LikeOption => {
-                let (v, w) = (&self.variants[a.variants as usize], &self.variants[a.variants as usize + 1]);
+                let (v, w) = (&self.variants[a.variants], &self.variants[a.variants.nth(1 as u32)]);
                 if v.nfields > 1 && w.nfields > 1 {
                     return None;
                 }
@@ -912,7 +912,7 @@ impl G {
                     let x = f(v.fields);
                     (self.never_null(x)
                         && (0..w.nfields).all(|k| {
-                            let y = f(w.fields + k);
+                            let y = f(w.fields.nth(k));
                             self.is_unit(y)
                                 || self.plain(y) && mods(y) == 0 && {
                                     let l = self.layout(y);
@@ -925,7 +925,7 @@ impl G {
             }
             // The allocator behind the pointer.
             Thin::Box | Thin::No => {
-                let y = f(a.f0 + 1);
+                let y = f(a.f0.nth(1));
                 (self.plain(y) && mods(y) == 0 && self.layout(y).size == 0).then(|| f(a.f0))
             }
         }
@@ -1004,14 +1004,14 @@ impl G {
         !self.adt(t).is_some_and(|a| a.is_enum() && a.nvariants != 0)
     }
     /// How to tell from an enum of concrete type `t` whether it is of variant `v`.
-    pub fn is_variant(&self, t: Ty, v: u32) -> Is {
+    pub fn is_variant(&self, t: Ty, v: VariantId) -> Is {
         let e = self.enc(t);
-        let i = v - self.adt(t).unwrap().variants;
+        let i = v.behind(self.adt(t).unwrap().variants);
         if e.one != NONE {
             return if e.one == i { Is::Always } else { Is::Never };
         }
         if e.big == NONE {
-            return Is::In(e.off, e.kind, wrap(self.disc(v as usize), e.kind), 1);
+            return Is::In(e.off, e.kind, wrap(self.disc(v), e.kind), 1);
         }
         if e.big == i {
             Is::Out(e.off, e.kind, e.start, e.n)
@@ -1023,19 +1023,19 @@ impl G {
     }
     /// What to write so that an enum of concrete type `t` is of variant `v`, if anything: where, of which kind, the
     /// value, and what 8 more bytes behind it get.
-    pub fn says(&self, t: Ty, v: u32) -> Option<(u32, u8, i64, Option<i64>)> {
+    pub fn says(&self, t: Ty, v: VariantId) -> Option<(u32, u8, i64, Option<i64>)> {
         let e = self.enc(t);
-        let i = v - self.adt(t).unwrap().variants;
+        let i = v.behind(self.adt(t).unwrap().variants);
         if e.one != NONE || e.big == i {
             return None;
         }
         if e.kind & MIXW != 0 {
-            let d = self.disc128(v as usize);
+            let d = self.disc128(v);
             return Some((e.off, KPTR, d as i64, Some((d >> 64) as i64)));
         }
         let say = |k: u8, v: i64| Some((e.off, k, v, e.wide.then_some(v >> 63)));
         if e.big == NONE {
-            return say(e.kind, wrap(self.disc(v as usize), e.kind));
+            return say(e.kind, wrap(self.disc(v), e.kind));
         }
         // One that cannot be needs none.
         if i.wrapping_sub(e.from) >= e.n {
@@ -1045,10 +1045,10 @@ impl G {
     }
     /// The variant of an enum of concrete type `t`, by what is at an offset in it: `None` is an address, which is not
     /// 0.
-    pub fn variant_of(&self, t: Ty, at: impl Fn(u32, u8) -> Option<i64>) -> Option<u32> {
+    pub fn variant_of(&self, t: Ty, at: impl Fn(u32, u8) -> Option<i64>) -> Option<VariantId> {
         let (e, a) = (self.enc(t), self.adt(t).unwrap());
         if e.one != NONE {
-            return Some(a.variants + e.one);
+            return Some(a.variants.nth(e.one));
         }
         let two = || Some((at(e.off, KPTR)?, at(e.off + 8, KPTR)?));
         let x = if e.kind & (BOTHW | MIXW) == 0 {
@@ -1058,7 +1058,7 @@ impl G {
         } else {
             two().map(|(x, y)| x | y)
         };
-        (a.variants..a.variants + a.nvariants).find(|v| match (self.is_variant(t, *v), x) {
+        a.variants.run(a.nvariants).find(|v| match (self.is_variant(t, *v), x) {
             (Is::In(.., s, n), Some(x)) => holds(e.kind, x, s, n),
             (Is::Out(.., s, n), Some(x)) => !holds(e.kind, x, s, n),
             (Is::Out(.., 0, 1), None) => true,
@@ -1167,14 +1167,14 @@ impl G {
                 }
                 let p: Vec<Part> = self
                     .fields
-                    .slice(ad.f0 as usize, ad.nf as usize)
+                    .slice(ad.f0, ad.nf as usize)
                     .iter()
                     .map(|f| self.part(f.ty))
                     .collect();
                 let l;
                 (l, x) = self.lay_adt(a, &p, &mut of, ty);
                 for (j, o) in of.iter().enumerate() {
-                    self.fields[ad.f0 as usize + j].off.set(*o);
+                    self.fields[ad.f0.nth(j as u32)].off.set(*o);
                 }
                 l
             }
@@ -1185,7 +1185,7 @@ impl G {
                 let args = self.list(s);
                 let p: Vec<Part> = self
                     .fields
-                    .slice(ad.f0 as usize, ad.nf as usize)
+                    .slice(ad.f0, ad.nf as usize)
                     .iter()
                     .map(|f| self.part(self.subst(f.ty, args)))
                     .collect();
@@ -1228,7 +1228,7 @@ impl G {
     }
     /// All bits of the discriminant of variant `v`, of which `disc` tells one of 128 bits only as `mixed`.
     #[cold]
-    pub fn disc128(&self, v: usize) -> i128 {
+    pub fn disc128(&self, v: VariantId) -> i128 {
         let d = self.disc(v);
         let x = &self.variants[v];
         if x.state.peek() == DiscIs::KnownWide {
@@ -1239,7 +1239,7 @@ impl G {
     }
     /// The discriminant of variant `v`. Those that a constant asks for before all are known are evaluated then.
     #[inline]
-    pub fn disc(&self, v: usize) -> i64 {
+    pub fn disc(&self, v: VariantId) -> i64 {
         let x = &self.variants[v];
         if x.state.peek() == DiscIs::Known {
             x.disc.peek()
@@ -1264,7 +1264,7 @@ impl G {
     fn unit_only(&self, a: AdtId) -> bool {
         let vs = || {
             let a = &self.adts[a];
-            self.variants.slice(a.variants as usize, a.nvariants as usize).iter()
+            self.variants.slice(a.variants, a.nvariants as usize).iter()
         };
         if vs().any(|v| v.kind != Form::Unit) {
             crate::ceval::fields(self, a);
@@ -1292,8 +1292,8 @@ impl G {
     /// Makes sure that all discriminants of an enum are known.
     pub fn discs(&self, a: AdtId) {
         let a = self.adts[a];
-        for v in a.variants..a.variants + a.nvariants {
-            self.disc(v as usize);
+        for v in a.variants.run(a.nvariants) {
+            self.disc(v);
         }
     }
     /// Where the offsets of the fields of `t` begin in `offs`: of an `App`, a tuple or a closure that has a layout.
@@ -1312,7 +1312,7 @@ impl G {
         match self.tys[t] {
             Tk::App(a, ..) => {
                 self.layout(t);
-                self.offs[(self.first_offset(t) + i - self.adts[a].f0) as usize] as u64
+                self.offs[(self.first_offset(t) + i - self.adts[a].f0.bits()) as usize] as u64
             }
             Tk::Array(e, _) => i as u64 * self.layout(e).size as u64,
             Tk::Closure(..) | Tk::Tuple(..) => {
@@ -1321,7 +1321,7 @@ impl G {
             }
             Tk::Struct(_) | Tk::Enum(_) => {
                 self.layout(t);
-                self.fields[i as usize].off.peek() as u64
+                self.fields[FieldId::at(i)].off.peek() as u64
             }
             _ => 0,
         }
@@ -1454,26 +1454,24 @@ impl G {
             }
             return (self.lay_ok(ty, l.size, l.lg), x);
         }
-        let vs = self.variants.slice(ad.variants as usize, ad.nvariants as usize);
+        let vs = self.variants.slice(ad.variants, ad.nvariants as usize);
         let ps: Vec<&[Part]> = vs
             .iter()
-            .map(|v| &p[(v.fields - ad.f0) as usize..][..v.nfields as usize])
+            .map(|v| &p[v.fields.behind(ad.f0) as usize..][..v.nfields as usize])
             .collect();
         // The only one may ask for the size of its own type.
         let ds: Vec<i64> = if ad.nvariants == 1 && ad.repr & !attr::ALIGNED & !attr::LOG == 0 {
             vec![0]
         } else {
-            (ad.variants..ad.variants + ad.nvariants)
-                .map(|v| self.disc(v as usize))
-                .collect()
+            ad.variants.run(ad.nvariants).map(|v| self.disc(v)).collect()
         };
         let int = if let Some(int) = ad.int_type().filter(|int| !crate::fx::wide::is_wide(*int)) {
             self.layout(int).kind
         } else if ad.int_type().is_none() {
             0
         } else {
-            let small = |v| self.disc128(v as usize).unsigned_abs() < 1 << 62;
-            MIXW | ((ad.variants..ad.variants + ad.nvariants).all(small) as u8) << 3
+            let small = |v| self.disc128(v).unsigned_abs() < 1 << 62;
+            MIXW | (ad.variants.run(ad.nvariants).all(small) as u8) << 3
         };
         let (l, x) = layout::variants(&ps, &ds, ad.repr, int, of);
         let mut y = self.lay_ok(ty, l.size, l.lg);

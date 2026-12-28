@@ -273,7 +273,7 @@ impl G {
             && depth < 8
             && self
                 .bounds
-                .slice(t.b0 as usize, t.na as usize)
+                .slice(t.b0, t.na as usize)
                 .iter()
                 .any(|s| self.hasj(s.args) || self.names_types(s.tr, depth + 1))
     }
@@ -525,7 +525,7 @@ impl G {
     /// `#[non_exhaustive]` in another crate?
     pub fn no_value(&self, x: Def, from: u32) -> bool {
         let (a, kind, open) = if dk(x) == d::VARIANT {
-            let v = &self.variants[di(x)];
+            let v = &self.variants[VariantId::of(x)];
             (v.adt, v.kind, v.open)
         } else {
             let a = &self.adts[AdtId::of(x)];

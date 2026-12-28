@@ -351,8 +351,8 @@ impl G {
             }
         }
         for a in self.adts.slice(self.base.adts, self.own_adts().len()) {
-            for i in a.variants..a.variants + a.nvariants {
-                let x = &self.variants[i as usize];
+            for i in a.variants.run(a.nvariants) {
+                let x = &self.variants[i];
                 if x.state.peek() == DiscIs::Evaluating {
                     x.disc.set(0);
                     x.state.set(DiscIs::Known);
@@ -682,7 +682,7 @@ impl G {
     #[cold]
     pub fn lose_impl(&self, i: usize) {
         self.lenient.impls.lock().unwrap().insert(i);
-        let im = &self.impls[i];
+        let im = &self.impls[ImplId::at(i as u32)];
         if im.for_tok != 0 {
             let mut end = im.for_tok;
             while !matches!(self.tok(end).kind(), k::LC | k::SEMI | k::EOF) && self.tok(end) != kw(s::WHERE) {
@@ -709,7 +709,7 @@ impl G {
     #[cold]
     pub fn lose_trait(&self, i: TraitId) {
         let x = self.traits.at(i);
-        (x.state, x.b0, x.ns, x.na, x.nb) = (BoundsAre::Read, 0, 0, 0, 0);
+        (x.state, x.b0, x.ns, x.na, x.nb) = (BoundsAre::Read, BoundId::default(), 0, 0, 0);
         self.lose(x.name);
     }
     /// Nothing is known of the associated types of `im`.

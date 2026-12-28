@@ -344,7 +344,7 @@ impl G {
         depth < 16
             && self
                 .bounds
-                .slice(t.b0 as usize, t.ns as usize)
+                .slice(t.b0, t.ns as usize)
                 .iter()
                 .any(|b| b.tr.is_trait() && (b.tr == sup || self.has_super(b.tr.expect_trait(), sup, depth + 1)))
     }
@@ -355,7 +355,7 @@ impl G {
         }
         let t = &self.traits[tr.expect_trait()];
         self.bounds
-            .slice(t.b0 as usize, t.ns as usize)
+            .slice(t.b0, t.ns as usize)
             .iter()
             .any(|b| self.hasj(b.args) || self.supers_name(b.tr, depth + 1))
     }
@@ -527,7 +527,7 @@ impl G {
         let old = show(false);
         let r = self
             .bounds
-            .slice(x.b0 as usize, x.nb as usize)
+            .slice(x.b0, x.nb as usize)
             .iter()
             .filter(|b| b.tr == Asks::item(it))
             .map(|b| self.pair(self.subst(b.args, own)))
@@ -595,7 +595,7 @@ impl G {
             l.extend(self.tuple_of(own));
         }
         self.bounds
-            .slice(x.b0 as usize, x.nb as usize)
+            .slice(x.b0, x.nb as usize)
             .iter()
             .filter(|b| b.tr == Asks::item(it))
             .map(|b| self.pair(self.subst(b.args, &l)))
@@ -662,7 +662,7 @@ impl G {
                 if chosen.is_some_and(|x| x.im == c) || !self.matr(im.args, a, &mut b, im.rlx) {
                     continue;
                 }
-                let l = self.bounds.slice(im.b0 as usize, im.nb as usize);
+                let l = self.bounds.slice(im.b0, im.nb as usize);
                 if im.par.is_some() {
                     return None;
                 }
@@ -725,7 +725,7 @@ impl G {
         let old = if opaque { show(false) } else { shown() };
         let mut said = self
             .bounds
-            .slice(x.b0 as usize, x.nb as usize)
+            .slice(x.b0, x.nb as usize)
             .iter()
             .filter(|b| b.tr.is_trait())
             .map(|b| Bound { tr: b.tr, args: self.subst(b.args, &l) })
@@ -809,7 +809,7 @@ impl G {
             let x = self.traits[tr.expect_trait()];
             l.extend(
                 self.bounds
-                    .slice((x.b0 + x.ns) as usize, (x.na - x.ns) as usize)
+                    .slice(x.b0.nth(x.ns), (x.na - x.ns) as usize)
                     .iter()
                     .map(|s| Bound { tr: s.tr, args: self.subst(s.args, self.trargs(tr.expect_trait(), &args)) }),
             );

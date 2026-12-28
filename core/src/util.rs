@@ -227,6 +227,11 @@ impl<T, K: Key> VArr<T, K> {
         // SAFETY: there is room for so many, and what is not written is all 0, a value of `T`.
         unsafe { std::slice::from_raw_parts(self.ptr.add(s), n) }
     }
+    /// All rows that are there.
+    #[inline]
+    pub fn all(&self) -> &[T] {
+        self.slice(K::of_row(0), self.len())
+    }
     pub fn set_len(&self, n: usize) {
         self.count().store(n, Release);
         if n > self.cap {

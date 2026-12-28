@@ -58,7 +58,7 @@ impl<'g> Fx<'g> {
             crate::decls::trait_bounds(g, b.tr.expect_trait());
         }
         let t = &g.traits[b.tr.expect_trait()];
-        g.bounds.slice(t.b0 as usize, t.ns as usize).iter().find_map(|s| {
+        g.bounds.slice(t.b0, t.ns as usize).iter().find_map(|s| {
             if !s.tr.is_trait() {
                 return None;
             }
@@ -102,7 +102,7 @@ impl<'g> Fx<'g> {
             let t = &g.traits[b.tr.expect_trait()];
             let me = |a: &Ty| g.occurs(*a, 0);
             if t.sized
-                || g.bounds.slice(t.b0 as usize, t.ns as usize).iter().any(|s| {
+                || g.bounds.slice(t.b0, t.ns as usize).iter().any(|s| {
                     if !s.tr.is_trait() {
                         me(&g.pair(s.args).1)
                     } else {
@@ -113,7 +113,7 @@ impl<'g> Fx<'g> {
                 fail(tk, format!("the trait alias `{}` is not dyn compatible", g.name(t.name)));
             }
             l.remove(i);
-            for (j, s) in g.bounds.slice(t.b0 as usize, t.ns as usize).iter().enumerate() {
+            for (j, s) in g.bounds.slice(t.b0, t.ns as usize).iter().enumerate() {
                 let args = self.of_sup(b, s.args);
                 l.insert(i + j, Bound { tr: s.tr, args });
             }
@@ -215,7 +215,7 @@ impl<'g> Fx<'g> {
         };
         let save = (self.trown, self.kb, self.supq, self.pl, self.wh, self.gat, self.dfl);
         (self.trown, self.kb, self.supq, self.pl, self.wh, self.gat, self.dfl) =
-            (None, (0, 0), 0, gt, wh, 0, (0, g.tok(tk - 2).payload()));
+            (None, (BoundId::default(), 0), 0, gt, wh, 0, (0, g.tok(tk - 2).payload()));
         self.scan(ty, sym, l);
         (self.trown, self.kb, self.supq, self.pl, self.wh, self.gat, self.dfl) = save;
     }
@@ -590,7 +590,7 @@ impl<'g> Fx<'g> {
         let Some(f) = g.own_fns().map(|i| &g.fns[i]).find(|f| f.sig == sig) else {
             return;
         };
-        let bounds = g.bounds.slice(f.b0 as usize, f.nb as usize);
+        let bounds = g.bounds.slice(f.b0, f.nb as usize);
         if f.sig == 0 || f.self_ty == Ty::NONE || !bounds.iter().any(|b| b.tr == tr) {
             return;
         }
@@ -649,7 +649,7 @@ impl<'g> Fx<'g> {
             return false;
         }
         let f = &g.fns[self.cur.unwrap()];
-        let bounds = g.bounds.slice(f.b0 as usize, f.nb as usize);
+        let bounds = g.bounds.slice(f.b0, f.nb as usize);
         bounds
             .iter()
             .any(|b| b.tr == tr && !b.args.is_local() && g.trargs(tr.expect_trait(), &b.args)[0] == ty)
@@ -724,7 +724,7 @@ impl<'g> Fx<'g> {
             Lt::Array(part, _) | Lt::Slice(part) => vec![part],
             _ => return true,
         };
-        let bounds = g.bounds.slice(im.b0 as usize, im.nb as usize);
+        let bounds = g.bounds.slice(im.b0, im.nb as usize);
         let asks = |part: Ty| bounds.iter().any(|b| b.tr == tr && g.bself(b) == part);
         let mut both = parts_of_impl.into_iter().zip(parts);
         both.all(|(part, own)| {
@@ -743,7 +743,7 @@ impl<'g> Fx<'g> {
     /// What bounds of the impl say that its parameter `t` is, without settling it: `I: Iterator<Item = &T>`.
     #[cold]
     pub(super) fn said_of(&mut self, im: &TImpl, gv: u32, t: Ty, tk: u32) -> Option<Ty> {
-        for b in self.g.bounds.slice(im.b0 as usize, im.nb as usize) {
+        for b in self.g.bounds.slice(im.b0, im.nb as usize) {
             if b.tr.as_item().is_none() {
                 continue;
             }
@@ -920,7 +920,7 @@ impl<'g> Fx<'g> {
                 };
                 // A parameter that only a bound of the impl settles; first if the type is one of what it stands for.
                 let settle = |f: &mut Self| {
-                    for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
+                    for b in g.bounds.slice(im.b0, im.nb as usize) {
                         if !b.tr.is_trait() {
                             let a = f.inst(b.args, gv);
                             f.oblige(b.tr, a, Written::at(tk));
@@ -1117,7 +1117,7 @@ impl<'g> Fx<'g> {
             // First what its associated types are: supertraits may name them, and so on without end if they are not
             // known.
             for bind in [true, false] {
-                for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
+                for b in g.bounds.slice(x.b0, x.nb as usize) {
                     if (!b.tr.is_trait()) == bind {
                         let args = g.subst(b.args, &l);
                         self.assume(Bound { tr: b.tr, args });
@@ -1166,7 +1166,7 @@ impl<'g> Fx<'g> {
                     self.ltl.push(a);
                 }
             }
-            return self.g.bounds.slice(t.b0 as usize, t.ns as usize).iter().all(|b| {
+            return self.g.bounds.slice(t.b0, t.ns as usize).iter().all(|b| {
                 let a = self.inst(b.args, gv);
                 self.may(b.tr, a, depth + 1)
             });
@@ -1256,7 +1256,7 @@ impl<'g> Fx<'g> {
                     .flat_map(|(m, gv)| {
                         self.g
                             .bounds
-                            .slice(m.b0 as usize, m.nb as usize)
+                            .slice(m.b0, m.nb as usize)
                             .iter()
                             .map(|b| (b.tr, b.args, *gv))
                             .collect::<Vec<_>>()
@@ -1284,7 +1284,7 @@ impl<'g> Fx<'g> {
         for auto in [false, true] {
             let mut hard = vec![];
             for (m, gv) in impls {
-                for b in g.bounds.slice(m.b0 as usize, m.nb as usize) {
+                for b in g.bounds.slice(m.b0, m.nb as usize) {
                     if g.is_auto(b.tr) != auto {
                         continue;
                     }
@@ -1344,7 +1344,7 @@ impl<'g> Fx<'g> {
         // The bounds of an impl and what follows from them.
         let mut all = |m: &TImpl, gv: u32| {
             let mut l: Vec<Bound> = vec![];
-            for b in g.bounds.slice(m.b0 as usize, m.nb as usize) {
+            for b in g.bounds.slice(m.b0, m.nb as usize) {
                 if b.tr.is_trait() {
                     let a = self.inst(b.args, gv);
                     let a = self.norm(a, false);
@@ -1357,7 +1357,7 @@ impl<'g> Fx<'g> {
             while i < l.len() && i < 1000 {
                 let Bound { tr, args } = l[i];
                 let (t, up) = (g.traits[tr.expect_trait()], g.trargs(tr.expect_trait(), &args).to_vec());
-                for b in g.bounds.slice(t.b0 as usize, t.ns as usize) {
+                for b in g.bounds.slice(t.b0, t.ns as usize) {
                     if b.tr.is_trait() {
                         let n = Bound { tr: b.tr, args: g.subst(b.args, &up) };
                         if !l.contains(&n) {
@@ -1401,7 +1401,7 @@ impl<'g> Fx<'g> {
                         if !self.unify(x, t) {
                             return false;
                         }
-                        for b in self.g.bounds.slice(im.b0 as usize, im.nb as usize) {
+                        for b in self.g.bounds.slice(im.b0, im.nb as usize) {
                             left.push((b.tr, b.args, gv));
                         }
                         on = true;
@@ -1427,7 +1427,7 @@ impl<'g> Fx<'g> {
                         if !self.unify(t, args) {
                             return false;
                         }
-                        for b in self.g.bounds.slice(im.b0 as usize, im.nb as usize) {
+                        for b in self.g.bounds.slice(im.b0, im.nb as usize) {
                             left.push((b.tr, b.args, gv));
                         }
                         on = true;
@@ -1537,7 +1537,7 @@ impl<'g> Fx<'g> {
     }
     /// Takes what the bounds of `im` on associated types say. Do they fit?
     pub(crate) fn items_say(&mut self, im: &TImpl, gv: u32) -> bool {
-        let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
+        let bounds = self.g.bounds.slice(im.b0, im.nb as usize);
         bounds.iter().filter(|b| b.tr.as_item().is_some()).all(|b| {
             let a = self.inst(b.args, gv);
             let (a, t) = self.pair(a);
@@ -1556,7 +1556,7 @@ impl<'g> Fx<'g> {
         })
     }
     pub(crate) fn may_hold(&mut self, im: &TImpl, gv: u32) -> bool {
-        let bounds = self.g.bounds.slice(im.b0 as usize, im.nb as usize);
+        let bounds = self.g.bounds.slice(im.b0, im.nb as usize);
         bounds.iter().all(|b| {
             let a = self.inst(b.args, gv);
             self.may(b.tr, a, 0)
@@ -1598,7 +1598,7 @@ impl<'g> Fx<'g> {
             if up.iter().any(|t| t.is_local()) {
                 return;
             }
-            let l = g.bounds.slice(b.b0 as usize, b.nb as usize);
+            let l = g.bounds.slice(b.b0, b.nb as usize);
             has = l.iter().map(|x| Bound { tr: x.tr, args: g.subst(x.args, &up) }).collect();
             let (mut free, mut told) = (vec![], vec![]);
             for x in l.iter().filter(|x| !x.tr.is_trait()) {
@@ -1629,14 +1629,14 @@ impl<'g> Fx<'g> {
             g.supers(&mut l);
             l
         };
-        let own = clause(self, g.bounds.slice(a.b0 as usize, a.nb as usize));
+        let own = clause(self, g.bounds.slice(a.b0, a.nb as usize));
         // What the types in the head need holds too.
         let mut l = g.trargs(a.tr, &args).to_vec();
         while let Some(t) = l.pop() {
             let t = t.base();
             if let Some(Tk::App(d, ..)) = g.itself(t) {
                 let x = &g.adts[d];
-                for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
+                for b in g.bounds.slice(x.b0, x.nb as usize) {
                     has.push(Bound { tr: b.tr, args: g.subst(b.args, g.app_list(t)) });
                 }
             }
@@ -1767,7 +1767,7 @@ impl<'g> Fx<'g> {
                 self.ltl[i as usize] = v;
             }
         }
-        let l = self.g.bounds.slice(b.b0 as usize, b.nb as usize);
+        let l = self.g.bounds.slice(b.b0, b.nb as usize);
         // Associated types first, they say what the parameters are that are only in bounds.
         for x in l.iter().filter(|x| !x.tr.is_trait()) {
             let y = self.inst(x.args, gv);
@@ -1836,7 +1836,7 @@ impl<'g> Fx<'g> {
     /// read.
     pub(super) fn vain(&mut self, f: &Func) -> bool {
         let g = self.g;
-        g.bounds.slice(f.b0 as usize, f.nb as usize).iter().any(|b| {
+        g.bounds.slice(f.b0, f.nb as usize).iter().any(|b| {
             if !b.tr.is_trait() || b.args.is_local() {
                 return false;
             }
@@ -2254,7 +2254,7 @@ impl<'g> Fx<'g> {
         };
         let g = self.g;
         let im = g.timpls[i];
-        for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
+        for b in g.bounds.slice(im.b0, im.nb as usize) {
             if b.tr.as_item().is_none() {
                 continue;
             }
@@ -2300,7 +2300,7 @@ impl<'g> Fx<'g> {
                     let asy = self.async_fns(tr);
                     let lend = std::mem::replace(&mut self.lend_ok, asy);
                     let old = std::mem::replace(&mut self.spec, true);
-                    ok = g.bounds.slice(im.b0 as usize, im.nb as usize).iter().all(|b| {
+                    ok = g.bounds.slice(im.b0, im.nb as usize).iter().all(|b| {
                         let a = self.inst(b.args, gv);
                         self.may(b.tr, a, depth + 1)
                     });
@@ -2331,7 +2331,7 @@ impl<'g> Fx<'g> {
                     let special = if down { im } else { g.timpls[p] };
                     // Unless what it asks of a variable is still open: `I: TrustedLen`.
                     if a.is_local()
-                        && g.bounds.slice(special.b0 as usize, special.nb as usize).iter().any(|b| {
+                        && g.bounds.slice(special.b0, special.nb as usize).iter().any(|b| {
                             b.tr.is_trait() && b.tr != g.lang_tr(La::TSIZED) && {
                                 let x = self.inst(b.args, if down { gv } else { pgv });
                                 let me = self.trself(b.tr.expect_trait(), x);
@@ -2448,14 +2448,15 @@ impl<'g> Fx<'g> {
                 let vs: Vec<_> = if !a.is_enum() {
                     vec![(a.fields, a.nfields)]
                 } else {
-                    (a.variants..a.variants + a.nvariants)
-                        .map(|v| (g.variants[v as usize].fields, g.variants[v as usize].nfields))
+                    a.variants
+                        .run(a.nvariants)
+                        .map(|v| (g.variants[v].fields, g.variants[v].nfields))
                         .collect()
                 };
                 let mut f = vec![];
                 for (i, n) in vs {
-                    for i in i..i + n {
-                        f.push(self.inst(g.fields[i as usize].ty, gv));
+                    for i in i.run(n) {
+                        f.push(self.inst(g.fields[i].ty, gv));
                     }
                 }
                 self.held.push((t, f));
@@ -2755,7 +2756,7 @@ impl<'g> Fx<'g> {
                 if self.projd > 256 {
                     fail(tk, format!("overflow evaluating the requirement `{}`", g.brname(tr, self.norm(a, false))));
                 }
-                for b in g.bounds.slice(im.b0 as usize, im.nb as usize) {
+                for b in g.bounds.slice(im.b0, im.nb as usize) {
                     let a = self.inst(b.args, gv);
                     if (b.tr == FNMUT || b.tr == FN) && self.async_fns(tr) && self.lending(self.pair(a).0) {
                         continue;
@@ -2822,7 +2823,7 @@ impl<'g> Fx<'g> {
                         self.no_size(v, tk);
                     }
                 }
-                for y in g.bounds.slice(x.b0 as usize, x.nb as usize) {
+                for y in g.bounds.slice(x.b0, x.nb as usize) {
                     let v = self.nz(g.subst(y.args, args));
                     self.oblige(y.tr, v, Written::at(tk));
                 }
@@ -2887,7 +2888,7 @@ impl<'g> Fx<'g> {
     pub(super) fn tells(&self, f: &Func) -> bool {
         let two = |tr: Asks| !tr.is_trait() || self.g.traits[tr.expect_trait()].np > 1;
         f.of_trait().is_some_and(|tr| two(tr.into()))
-            || self.g.bounds.slice(f.b0 as usize, f.nb as usize).iter().any(|b| two(b.tr))
+            || self.g.bounds.slice(f.b0, f.nb as usize).iter().any(|b| two(b.tr))
     }
     /// What a call of `f` requires of its type arguments at `ltl[gv..]`.
     #[inline(never)]
@@ -2901,7 +2902,7 @@ impl<'g> Fx<'g> {
         // Those of an inherent impl are of the type that the fn is called on.
         self.asker = (f.home.is_own() && f.nib != 0).then_some((id.bits(), gv));
         let mut unmet = vec![];
-        for (k, b) in g.bounds.slice(f.b0 as usize, f.nb as usize).iter().enumerate() {
+        for (k, b) in g.bounds.slice(f.b0, f.nb as usize).iter().enumerate() {
             if k == f.nib as usize {
                 self.asker = None;
             }
@@ -2953,7 +2954,7 @@ impl<'g> Fx<'g> {
         let k = self.g.consts[c].clone();
         self.asker = Some((c.bits() | unsatisfied::IN_CONST, gv));
         let site = Written::before(self.p);
-        for b in self.g.bounds.slice(k.b0 as usize, k.nb as usize) {
+        for b in self.g.bounds.slice(k.b0, k.nb as usize) {
             let args = self.inst(b.args, gv);
             self.oblige(b.tr, args, site);
         }
@@ -3232,19 +3233,14 @@ impl<'g> Fx<'g> {
         }
         let old = std::mem::replace(&mut self.spec, true);
         self.fuel = FUEL;
-        let ok = g
-            .bounds
-            .slice(b0 as usize, nb as usize)
-            .iter()
-            .filter(|b| b.tr.is_trait())
-            .all(|b| {
-                let a = self.inst(b.args, gv as u32);
-                if a.is_local() {
-                    self.may(b.tr, a, 0)
-                } else {
-                    g.follows(b.tr, a, &self.env, 0)
-                }
-            });
+        let ok = g.bounds.slice(b0, nb as usize).iter().filter(|b| b.tr.is_trait()).all(|b| {
+            let a = self.inst(b.args, gv as u32);
+            if a.is_local() {
+                self.may(b.tr, a, 0)
+            } else {
+                g.follows(b.tr, a, &self.env, 0)
+            }
+        });
         self.spec = old;
         self.ltl.truncate(gv);
         self.cut_lt(lv);
@@ -3329,7 +3325,7 @@ impl<'g> Fx<'g> {
             return true;
         };
         let g = self.g;
-        let bounds = g.bounds.slice(f.b0 as usize, f.nib as usize);
+        let bounds = g.bounds.slice(f.b0, f.nib as usize);
         self.fuel = FUEL;
         let below = self.ltl.len();
         let agree = self.tried(|s| {
@@ -3425,7 +3421,7 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     #[inline(never)]
-    fn reaches1(&mut self, (of, np, igt): (Ty, u32, u32), (b0, nb): (u32, u32), x: Ty) -> bool {
+    fn reaches1(&mut self, (of, np, igt): (Ty, u32, u32), (b0, nb): (BoundId, u32), x: Ty) -> bool {
         let g = self.g;
         let (gv, lv, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
         self.ltl.resize(gv + t::params() as usize, Ty::NONE);
@@ -3451,7 +3447,7 @@ impl<'g> Fx<'g> {
         let old = std::mem::replace(&mut self.spec, true);
         self.fuel = FUEL;
         ok = ok
-            && g.bounds.slice(b0 as usize, nb as usize).iter().all(|b| {
+            && g.bounds.slice(b0, nb as usize).iter().all(|b| {
                 let a = self.inst(b.args, gv as u32);
                 if !b.tr.is_trait() {
                     self.learn_own(b.tr.expect_item(), a, lv);

@@ -108,9 +108,9 @@ impl Fx<'_> {
             q += 2;
             let name = g.tok(q).payload();
             let of = (dk(found) == d::TYPE).then(|| g.adt(found.ty())).flatten();
-            let mut variants = of.into_iter().flat_map(|of| of.variants..of.variants + of.nvariants);
-            found = match variants.find(|v| g.variants[*v as usize].name == name) {
-                Some(variant) => mkdef(d::VARIANT, variant),
+            let mut variants = of.into_iter().flat_map(|of| of.variants.run(of.nvariants));
+            found = match variants.find(|v| g.variants[*v].name == name) {
+                Some(variant) => variant.def(),
                 None => self.step_into(found, name),
             };
         }
@@ -128,7 +128,7 @@ impl Fx<'_> {
         if kind == "module" {
             e.raise();
         }
-        let of = &self.g.adts[self.g.variants[di(found)].adt];
+        let of = &self.g.adts[self.g.variants[VariantId::of(found)].adt];
         let enum_path = self.g.item_path(of.module, of.tok, of.name);
         let own = enum_path.split_once("::").filter(|_| self.g.own(of.tok));
         let with = own.map_or(enum_path.clone(), |(_, path)| format!("crate::{path}"));
@@ -159,7 +159,7 @@ impl Fx<'_> {
             error.with_code(223).marking(crate::marks::Extent::UpTo(q + 1)).raise()
         };
         let own_name = g.name(of.name);
-        let mut variants = (of.variants..of.variants + of.nvariants).map(|v| &g.variants[v as usize]);
+        let mut variants = of.variants.run(of.nvariants).map(|v| &g.variants[v]);
         if variants.any(|variant| g.name(variant.name) == name) {
             let text = format!("cannot find module `{name}` in `{own_name}`");
             let label = format!("`{name}` is a variant, not a module");
@@ -371,9 +371,9 @@ impl Fx<'_> {
         };
         if what == "type" {
             let of = self.adt_of(owner.ty()).map(|a| &g.adts[a]);
-            let variants = of.into_iter().flat_map(|of| of.variants..of.variants + of.nvariants);
-            if let Some(variant) = { variants }.find(|v| g.name(g.variants[*v as usize].name) == name) {
-                self.found_no_type(mkdef(d::VARIANT, variant), self.path_begin(q), q);
+            let variants = of.into_iter().flat_map(|of| of.variants.run(of.nvariants));
+            if let Some(variant) = { variants }.find(|v| g.name(g.variants[*v].name) == name) {
+                self.found_no_type(variant.def(), self.path_begin(q), q);
             }
             if of.is_some_and(|of| of.is_enum()) {
                 let ty = owner.ty();
@@ -583,8 +583,8 @@ impl Fx<'_> {
     }
     /// Fails: the struct or variant `ty` is made at `start` without some of its `n` fields from `fields` on.
     #[cold]
-    pub(super) fn not_filled(&self, start: u32, ty: Ty, fields: u32, n: u32, given: &dyn Fn(u32) -> bool) -> ! {
-        let hidden = |i: u32| !given(i) && !self.g.sees(self.g.fields[(fields + i) as usize].vis, self.module);
+    pub(super) fn not_filled(&self, start: u32, ty: Ty, fields: FieldId, n: u32, given: &dyn Fn(u32) -> bool) -> ! {
+        let hidden = |i: u32| !given(i) && !self.g.sees(self.g.fields[fields.nth(i)].vis, self.module);
         if (0..n).any(hidden) {
             let msg = format!("cannot construct `{}` with struct literal syntax due to private fields", self.tn(ty));
             fail(start, msg);
@@ -604,8 +604,8 @@ impl Fx<'_> {
         CompileError::new(start, msg).with_code(63).raise()
     }
     /// The names of those of the `n` fields from `fields` on that are not `given`.
-    pub(super) fn names_of(&self, fields: u32, n: u32, given: &dyn Fn(u32) -> bool) -> Vec<String> {
-        let name = |i: u32| self.g.name(self.g.fields[(fields + i) as usize].name);
+    pub(super) fn names_of(&self, fields: FieldId, n: u32, given: &dyn Fn(u32) -> bool) -> Vec<String> {
+        let name = |i: u32| self.g.name(self.g.fields[fields.nth(i)].name);
         (0..n).filter(|i| !given(*i)).map(|i| format!("`{}`", name(i))).collect()
     }
 }

@@ -187,7 +187,7 @@ impl G {
         }
         if let Some(made) = f.constructs() {
             let adt = match dk(made) {
-                d::VARIANT => self.variants[di(made)].adt,
+                d::VARIANT => self.variants[VariantId::of(made)].adt,
                 _ => AdtId::of(made),
             };
             let owner = turbofish(&self.trimmed_path(self.adts[adt].ty.def()), args);
@@ -338,7 +338,7 @@ impl G {
     pub fn may_lack_opaque(&self, it: ATyId) -> bool {
         let item = &self.atys[it];
         self.is_relaxed_opaque(item.tok) && {
-            let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
+            let bounds = self.bounds.slice(item.b0, item.nb as usize);
             let asks = |bound: &Bound| bound.tr.is_trait() && self.self_sized(bound.tr.expect_trait());
             !bounds.iter().any(asks) && !self.says_sized(item.tok)
         }
@@ -368,7 +368,7 @@ impl G {
         let item = &self.atys[item];
         let args = self.tuple_of(args).to_vec();
         let mut names: Vec<(TraitId, String, Vec<String>)> = vec![];
-        let bounds = self.bounds.slice(item.b0 as usize, item.nb as usize);
+        let bounds = self.bounds.slice(item.b0, item.nb as usize);
         for bound in bounds.iter().filter(|bound| bound.tr.is_trait()) {
             let all = self.trargs(bound.tr.expect_trait(), &bound.args);
             let written = self.written_args(bound.tr.expect_trait(), all[0], &all[1..]);

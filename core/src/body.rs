@@ -71,7 +71,7 @@ impl<'g> Fx<'g> {
             let args = self.identity(tr);
             self.assume(Bound { tr: tr.into(), args });
         }
-        self.assume_all(self.g.bounds.slice(c.b0 as usize, c.nb as usize));
+        self.assume_all(self.g.bounds.slice(c.b0, c.nb as usize));
     }
     /// Checks the type of a const of a trait impl.
     pub fn check_const(&mut self, c: ConstId) {

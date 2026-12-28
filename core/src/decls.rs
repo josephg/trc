@@ -59,7 +59,7 @@ pub fn sig_batch(g: &G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, lazy: bool)
         let base = g.bounds.extend(&fx.sigb);
         for &(f, b, n) in &fx.sigf {
             let f = g.fns.at(f);
-            (f.b0, f.nb) = (base + b, n as u16);
+            (f.b0, f.nb) = (base.nth(b), n as u16);
         }
         fx.sigb.clear();
         fx.sigf.clear();
@@ -178,7 +178,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         g.list_impl(i, HEAD | g.head(t::PARAM0), id);
         return ceval::done(fx);
     }
-    let (b0, nb) = (x.b0 + na, x.nb - na);
+    let (b0, nb) = (x.b0.nth(na), x.nb - na);
     for f in t.f0.run(t.nf) {
         let f = g.fns.at(f);
         (f.b0, f.nb) = (b0, nb as u16);
@@ -197,7 +197,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         }
         if own.iter().any(|x| x.0 == a) {
             let x = g.atys.at(a);
-            let mut l = g.bounds.slice(x.b0 as usize, x.nb as usize).to_vec();
+            let mut l = g.bounds.slice(x.b0, x.nb as usize).to_vec();
             l.extend(own.iter().filter(|x| x.0 == a).map(|x| x.1));
             (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
         }
@@ -216,7 +216,7 @@ fn sup_cycle(
 ) -> Option<TraitId> {
     let t = g.traits[at];
     g.bounds
-        .slice(t.b0 as usize, t.ns as usize)
+        .slice(t.b0, t.ns as usize)
         .iter()
         .filter_map(|b| b.tr.as_trait())
         .find_map(|tr| {
@@ -249,7 +249,7 @@ fn traits(g: &G) {
     // Objects of these ask for something, see `Fx::wf_object`.
     let own = g.traits.slice(g.base.traits, g.own_traits().len());
     let names_item = |t: &Trait| {
-        let sup = g.bounds.slice(t.b0 as usize, t.ns as usize);
+        let sup = g.bounds.slice(t.b0, t.ns as usize);
         t.np > 1 && sup.iter().any(|b| !b.tr.is_trait() && g.hasj(b.args))
     };
     if own.iter().any(names_item) {
@@ -258,7 +258,7 @@ fn traits(g: &G) {
     }
     fn all(g: &G, i: TraitId, at: TraitId, l: &mut Vec<(TraitId, TraitId)>) {
         let t = &g.traits[at];
-        for b in g.bounds.slice(t.b0 as usize, t.ns as usize) {
+        for b in g.bounds.slice(t.b0, t.ns as usize) {
             if let Some(tr) = b.tr.as_trait() {
                 if g.traits[tr].is_alias() {
                     all(g, i, tr, l);
@@ -352,13 +352,13 @@ fn default_types(g: &G, fx: &mut Fx, tr: TraitId) {
         };
         // Behind the `=`.
         let at = g.skip_eq(x.tok).map_or(x.tok - 1, |q| q + 1);
-        fx.enter_wf(0, 0, None, at);
+        fx.enter_wf(BoundId::default(), 0, None, at);
         fx.assume_self(tr);
-        fx.assume_all(g.bounds.slice(t.b0 as usize, t.nb as usize));
+        fx.assume_all(g.bounds.slice(t.b0, t.nb as usize));
         let args = if x.np == 0 {
             fx.identity(tr)
         } else {
-            fx.assume_all(g.bounds.slice(x.w0 as usize, x.nw as usize));
+            fx.assume_all(g.bounds.slice(x.w0, x.nw as usize));
             let own: Vec<Ty> = (0..x.np as u32).map(|i| Ty::param(t.np as u32 + i)).collect();
             g.intern_tuple(&[fx.identity(tr), g.intern_tuple(&own)])
         };
@@ -369,7 +369,7 @@ fn default_types(g: &G, fx: &mut Fx, tr: TraitId) {
         }
         let real = fx.nz(new);
         fx.wf(real, at);
-        for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
+        for b in g.bounds.slice(x.b0, x.nb as usize) {
             let a = fx.nz(put(g, b.args, me, new));
             fx.demand(b.tr, a, at);
         }
@@ -389,7 +389,7 @@ fn well_formed(g: &G, fx: &mut Fx, full: bool) {
     let more = full
         || g.traits.slice(g.base.traits, g.own_traits().len()).iter().any(ask)
         || g.bounds
-            .slice(g.base.bounds as usize, g.bounds.len() - g.base.bounds as usize)
+            .slice(g.base.bounds, g.bounds.len() - g.base.bounds.row())
             .iter()
             .any(|b| match b.tr.as_trait() {
                 Some(tr) => ask(&g.traits[tr]) || knot(b) || g.hasj(b.args),
@@ -399,7 +399,7 @@ fn well_formed(g: &G, fx: &mut Fx, full: bool) {
     let own = g.all(&g.atys).map(|i| &g.atys[i]).any(|x| x.sized || x.nw != 0);
     for (it, a, tk) in std::mem::take(&mut *g.gats.lock().unwrap()) {
         fx.alone(|fx| {
-            fx.enter_wf(0, 0, None, tk);
+            fx.enter_wf(BoundId::default(), 0, None, tk);
             let a = fx.nz(a);
             fx.own_where(it, a, tk);
         });
@@ -430,7 +430,7 @@ fn well_formed(g: &G, fx: &mut Fx, full: bool) {
             if !(a || b) {
                 return;
             }
-            fx.enter_wf(0, 0, Some(f), f.sig);
+            fx.enter_wf(BoundId::default(), 0, Some(f), f.sig);
             fx.cur = Some(i);
             if a {
                 for (i, t) in l.iter().chain([&f.ret]).enumerate() {
@@ -446,7 +446,7 @@ fn well_formed(g: &G, fx: &mut Fx, full: bool) {
             }
             let around = || {
                 g.impls
-                    .slice(0, g.impls.len())
+                    .slice(ImplId::default(), g.impls.len())
                     .iter()
                     .find(|m| g.items(m).iter().any(|x| x.1 == i.def()))
                     .map_or(f.sig, |m| m.ty_tok)
@@ -465,7 +465,7 @@ fn well_formed(g: &G, fx: &mut Fx, full: bool) {
     for i in g.own_adts() {
         fx.alone(|fx| {
             let a = &g.adts[i];
-            let l = g.fields.slice(a.f0 as usize, a.nf as usize);
+            let l = g.fields.slice(a.f0, a.nf as usize);
             if a.np == 0 && a.wh != 0 && l.iter().any(|f| j(&f.ty)) {
                 return;
             } // its bounds never hold
@@ -490,7 +490,7 @@ fn well_formed(g: &G, fx: &mut Fx, full: bool) {
             fx.alone(|fx| {
                 let c = &g.consts[i];
                 if c.kind == ConstKind::Static && c.ty.peek() != Ty::NONE {
-                    fx.enter_wf(0, 0, None, c.tok + 1);
+                    fx.enter_wf(BoundId::default(), 0, None, c.tok + 1);
                     fx.wf(c.ty.peek(), c.tok + 1);
                 }
             });
@@ -503,14 +503,14 @@ fn well_formed(g: &G, fx: &mut Fx, full: bool) {
                 if t.nb == 0 && !t.t0.run(t.nt).any(|a| g.atys[a].nb != 0) {
                     return;
                 }
-                fx.enter_wf(0, 0, None, t.tok - 1);
+                fx.enter_wf(BoundId::default(), 0, None, t.tok - 1);
                 // What is wrong with the bounds may show here already, where nobody knows a place.
                 glob::moved(
                     0,
                     || t.tok - 1,
                     || {
                         fx.assume_self(i);
-                        fx.assume_all(g.bounds.slice(t.b0 as usize, t.nb as usize));
+                        fx.assume_all(g.bounds.slice(t.b0, t.nb as usize));
                     },
                 );
                 fx.wf_bounds(t.b0, t.nb, t.tok - 1);
@@ -518,9 +518,9 @@ fn well_formed(g: &G, fx: &mut Fx, full: bool) {
                     // One that stands for `impl Trait` in a fn names the parameters of that.
                     if let Some(f) = Some(x.name).filter(|n| *n == lex::s::IMPL).and_then(|_| g.fn_around(t, x)) {
                         let f = &g.fns[f];
-                        fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize));
+                        fx.assume_all(g.bounds.slice(f.b0, f.nb as usize));
                     }
-                    fx.assume_all(g.bounds.slice(x.w0 as usize, x.nw as usize));
+                    fx.assume_all(g.bounds.slice(x.w0, x.nw as usize));
                     fx.wf_bounds(x.b0, x.nb, x.tok - 1);
                 }
             });
@@ -578,7 +578,7 @@ fn well_formed(g: &G, fx: &mut Fx, full: bool) {
                         };
                         if own.is_some() {
                             let f = &g.fns[FnId::of(own)];
-                            fx.assume_all(g.bounds.slice(f.b0 as usize, f.nb as usize));
+                            fx.assume_all(g.bounds.slice(f.b0, f.nb as usize));
                         }
                         let t = fx.nz(v.ty());
                         fx.wf(t, m.tok);
@@ -683,7 +683,7 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 pub fn signatures(g: &G, lib: bool) {
     let mut fx = Fx::new(g);
     let own_traits = g.traits.len() > NBT.row();
-    let impls = g.impls.slice(0, g.impls.len());
+    let impls = g.impls.all();
     if own_traits {
         traits(g);
     }
@@ -833,7 +833,7 @@ pub fn impls_early(g: &G) {
         }
         *state = HeadersOfImpls::Begun;
     }
-    let impls = g.impls.slice(0, g.impls.len());
+    let impls = g.impls.all();
     let mut early = EarlyImpls { read: vec![false; impls.len()], clash: vec![] };
     let mut fx = Fx::new(g);
     for (i, im) in impls.iter().enumerate() {
@@ -1053,8 +1053,7 @@ fn layouts(g: &G) {
         waits
     };
     // The bounds of such a type without parameters never hold.
-    let vain =
-        |a: &Adt| a.wh != 0 && a.np == 0 && g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|f| g.hasj(f.ty));
+    let vain = |a: &Adt| a.wh != 0 && a.np == 0 && g.fields.slice(a.f0, a.nf as usize).iter().any(|f| g.hasj(f.ty));
     for i in adts.clone() {
         let a = &g.adts[i];
         let lay = || {

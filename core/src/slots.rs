@@ -383,7 +383,7 @@ impl G {
     pub fn item_types(&self, it: ATyId) -> impl Iterator<Item = (ATyId, Ty)> + '_ {
         let x = &self.atys[it];
         self.bounds
-            .slice(x.b0 as usize, x.nb as usize)
+            .slice(x.b0, x.nb as usize)
             .iter()
             .filter(|b| !b.tr.is_trait())
             .map(|b| (b.tr.expect_item(), self.tuple_of(b.args)[1]))
