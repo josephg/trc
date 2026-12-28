@@ -7,7 +7,7 @@ use crate::load::X0;
 use crate::{
     glob::*,
     lex::*,
-    mac::{Macro, Native, CTX, TOUCHES},
+    mac::{Macro, Native, CTX},
     util::map_shared,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -837,8 +837,7 @@ fn coded(
                     PTEXT[t.kind() as usize - k::LP as usize]
                 };
                 // In `<->` they are not `<` and `->`, and in `....` not `..` twice.
-                let ends_sign =
-                    i > 0 && matches!((at(i - 1).0, t), (k::LT, k::MINUS) | (k::DOT2, k::DOT)) && !apart(i - 1);
+                let ends_sign = matches!(t, half::MINUS | half::DOT);
                 let next = if i + 1 == n {
                     // As the only token of a `$a:tt` it keeps what it was in the call.
                     before_sign(i)
@@ -1024,16 +1023,15 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                     return bad("an unknown character");
                 };
                 i += m - 1;
-                // Our tokens have halves of these, see `G::glued`.
                 let second = match l {
-                    [b'<', b'-', _] if t == k::LT => Some(k::MINUS),
-                    [b'.', b'.', b'.'] => Some(k::DOT),
+                    [b'<', b'-', _] if t == k::LT => Some(half::MINUS),
+                    [b'.', b'.', b'.'] => Some(half::DOT),
                     _ => None,
                 };
                 if let Some(second) = second {
                     i += 1;
                     o.t.extend([t, second]);
-                    o.s.extend([s, s | TOUCHES]);
+                    o.s.extend([s, s]);
                     continue;
                 }
                 // What the lexer calls an identifier before a `!`.
@@ -1365,18 +1363,15 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
     }
 }
 /// The side word of each token of an answer, for `X::foreign`: from where it is in the call, or what `site` says.
-/// With `TOUCHES` that is said of the token, too.
 pub fn side(g: &G, call: u32, own: u32, a: &[u32], b: &[u32], s: u32) -> u32 {
     let at = |q: u32| if q < X0 { q } else { g.sidew(q) };
-    let (touches, s) = (s & TOUCHES, s & !TOUCHES);
-    let side = match s {
+    match s {
         0 => at(call),
         1 | 2 => CTX | own,
         _ => {
             let i = (s - SITES) as usize;
             at(if i < a.len() { a[i] } else { b[i - a.len()] })
         }
-    };
-    side | touches
+    }
 }
 use std::sync::atomic::Ordering::Relaxed;

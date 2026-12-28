@@ -1751,6 +1751,12 @@ impl<'g> Fx<'g> {
         self.p += r as u32;
         r
     }
+    /// The `-` of a number, also behind a `<`.
+    fn eat_minus(&mut self) -> bool {
+        let r = self.t().kind() == k::MINUS;
+        self.p += r as u32;
+        r
+    }
     #[inline]
     fn want(&mut self, t: u32, what: &str) {
         if !self.eat(t) {

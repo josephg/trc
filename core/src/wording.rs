@@ -473,7 +473,7 @@ pub fn token(g: &G, q: u32) -> String {
         g.write_text(q + 1, q + t.payload(), &mut text);
         return format!("`{text}`");
     }
-    let text = g.tok_text(t);
+    let text = g.tok_text(g.glued(q, t).is);
     match t.kind() {
         k::KW if t == kw(s::UNDERSCORE) => "reserved identifier `_`".into(),
         k::KW if t.payload() < s::NPRE => format!("keyword `{text}`"),

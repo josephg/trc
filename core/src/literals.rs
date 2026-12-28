@@ -76,7 +76,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let (mut l, mut r) = (tk - 1, tk + 1);
         while g.tok(r) != kw(s::AS) {
-            while matches!(g.tok(l), k::MINUS | k::BANG) {
+            while matches!(g.tok(l).kind(), k::MINUS | k::BANG) {
                 l -= 1;
             }
             let block = g.tok(r).kind() == k::RC;
