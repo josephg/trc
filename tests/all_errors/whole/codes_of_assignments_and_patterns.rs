@@ -7,7 +7,7 @@ fn assigned() {
     Number(1) += Number(2);
 }
 struct List<T>(T);
-fn listed(list: List(u8)) {}
+fn listed(_list: List(u8)) {}
 extern "C" {
     fn foreign((a, b): (u8, u8));
 }

@@ -543,6 +543,22 @@ impl Fx<'_> {
             self.poll(true);
         }
     }
+    /// The range from `start` to the cursor, a pattern for a `ty`, holds nothing.
+    #[cold]
+    fn no_range(&self, ty: Ty, start: u32, has_end: bool) -> ! {
+        // Maybe because one end is no value of that type.
+        let size = if is_int(ty) { self.g.layout(ty).size as u32 } else { 16 };
+        for q in start..self.p {
+            let is_negative = q > start && self.g.tok(q - 1) == k::MINUS;
+            let most = (u128::MAX >> (128 - 8 * size + is_signed(ty) as u32)) + is_negative as u128;
+            let digits: String = self.g.tok_text(self.g.tok(q)).chars().filter(|c| *c != '_').collect();
+            if self.g.tok(q).kind() == k::INT && digits.parse().is_ok_and(|value: u128| value > most) {
+                fail(q - is_negative as u32, format!("literal out of range for `{}`", self.g.tyname(ty)));
+            }
+        }
+        let than = if has_end { "less than or equal to" } else { "less than" };
+        fail(start, format!("lower bound for range pattern must be {than} upper bound"))
+    }
     /// A deny-by-default lint of rustc: the new variable `n` has the name of a variant of its type.
     #[cold]
     fn like_variant(&mut self, t: Ty, n: u32, tk: u32) {
@@ -641,7 +657,7 @@ impl Fx<'_> {
                 } else {
                     self.p += 1;
                     m = 0;
-                    if self.t() == kw(s::REF) {
+                    if self.eat(kw(s::REF)) {
                         self.gate("mut_ref", "mutable by-reference bindings are experimental");
                     }
                 }
@@ -1231,10 +1247,10 @@ impl Fx<'_> {
             let less = |a: i128, b: i128, o: u8| self.less(ty, a, b, o);
             if let (Some(l), Some(h)) = (lo, hi) {
                 if t == k::DOT2 && !less(l, h, op::LT) {
-                    fail(start, "lower bound for range pattern must be less than upper bound");
+                    self.no_range(ty, start, false);
                 }
                 if t == k::DOT2EQ && !less(l, h, op::LE) {
-                    fail(start, "lower bound for range pattern must be less than or equal to upper bound");
+                    self.no_range(ty, start, true);
                 }
             }
         } else if let Some(h) = hi {
@@ -1252,10 +1268,10 @@ impl Fx<'_> {
                     |l| ord(l) >= ord(h),
                 )
             {
-                fail(start, "lower bound for range pattern must be less than upper bound");
+                self.no_range(ty, start, false);
             }
             if t == k::DOT2EQ && lo.is_some_and(|l| ord(l) > ord(h)) {
-                fail(start, "lower bound for range pattern must be less than or equal to upper bound");
+                self.no_range(ty, start, true);
             }
         }
         let nd = self.pnote(if fl_ { pn::STR } else { pn::NUM }, ty, lo.unwrap_or(0), hi.unwrap_or(0));

@@ -105,7 +105,7 @@ impl Fx<'_> {
             && self.g.tok(self.p - 1) == k::EQ
             && matches!(t, k::INT | k::INTBIG | k::CHAR | k::BYTE | k::STR | k::MINUS | k::LC)
         {
-            self.err("associated const equality is incomplete");
+            fail(self.p.saturating_sub(2), "associated const equality is incomplete");
         }
         if t == k::HASH {
             self.gate("where_clause_attrs", "attributes in `where` clause are unstable");

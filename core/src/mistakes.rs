@@ -350,3 +350,34 @@ pub fn unbound(g: &G, q: u32) -> Option<(String, u32)> {
         })
         .min_by_key(|found| found.1)
 }
+
+/// Of `Vec(u8)` at `at`, which is said to be wrong, all is marked, and `Vec<u8>` proposed.
+#[cold]
+pub fn mark_parentheses(g: &G, e: &mut CompileError, at: u32) {
+    let mut open = at + 1;
+    while g.tok(open) == k::PATH {
+        open += if g.tok(open + 1).kind() == k::LP { 1 } else { 2 };
+    }
+    if g.tok(open).kind() != k::LP || !e.msg.starts_with("missing generics for ") {
+        return;
+    }
+    let close = g.behind_tree(open) - 1;
+    let end = if g.tok(close + 1) == k::ARROW {
+        crate::fail::unless_wrong(|| g.skip_ty(close + 2)).unwrap_or(close + 1)
+    } else {
+        close + 1
+    };
+    let more = e.more.get_or_insert_default();
+    more.extent = Some(crate::marks::Extent::UpTo(end));
+    if close > open + 1 {
+        let bracket =
+            |tok: u32, with: &str| crate::fail::Edit { from: tok, to: tok + 1, is_behind: false, with: with.into() };
+        more.remarks.push(crate::fail::Remark {
+            level: "help",
+            text: "use angle brackets instead".into(),
+            ways: vec![vec![bracket(open, "<"), bracket(close, ">")]],
+            applicability: crate::fail::Applicability::MaybeIncorrect,
+            ..crate::fail::Remark::default()
+        });
+    }
+}

@@ -62,7 +62,12 @@ impl Fx<'_> {
                     }
                 }
                 let last = last && !has_more();
-                if last && found.is_some() && what == "type" && matches!(dk(found), d::MOD | d::VARIANT) {
+                // A crate may be called `usize`, which is a type all the same.
+                let is_type = q == start && crate::lookup::prim(g.tok(q).payload()).is_some();
+                if is_type && last && g.tok(q + 1) == k::LT {
+                    fail(q + 2, format!("type arguments are not allowed on builtin type `{name}`"));
+                }
+                if last && what == "type" && matches!(dk(found), d::MOD | d::VARIANT) && !is_type {
                     self.found_no_type(found, start, q);
                 }
                 if parent.is_none() {

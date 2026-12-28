@@ -950,7 +950,9 @@ impl<'g> Fx<'g> {
     #[cold]
     fn pattern_without_body(&self, tr: bool) {
         if !tr {
-            self.err("patterns aren't allowed in foreign function declarations");
+            CompileError::new(self.p, "patterns aren't allowed in foreign function declarations")
+                .marking(crate::marks::Extent::Pattern)
+                .raise();
         }
         // That is only a lint for `mut x`.
         if self.t() != kw(s::MUT) {

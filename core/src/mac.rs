@@ -6315,6 +6315,7 @@ impl G {
             q = at;
             e.tok = self.srcpos(at);
             e.spot = e.tok;
+            crate::mistakes::mark_parentheses(self, e, at);
         }
         // An error that says all itself has no more words for the place either.
         let is_said = e.more.as_ref().is_some_and(|more| more.is_unlabelled);

@@ -222,6 +222,8 @@ pub struct Told {
     pub call: u32,
     /// Of a field that something made by a `derive` is asked of: where that `derive` is.
     derive: Option<usize>,
+    /// It is in a fn that gives `impl Trait`: to know what that is rustc reads the body with the declarations.
+    of_opaque: bool,
     /// What is told behind it.
     pub next: Vec<Told>,
     /// Is its place known? Else it is the start of the crate.
@@ -456,13 +458,20 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
     const NAMES_AT_ONCE: u8 = 2;
     const NAMES_WITH_HELP: u8 = 3;
     const MAIN: u8 = 4;
-    const TYPES: u8 = 5;
+    // What may be written there, and what needs a feature.
+    const WRITTEN: u8 = 5;
+    const LOWERED: u8 = 6;
+    const TYPES: u8 = 7;
     // What a later pass may know better waits for it.
-    const FIRST_OF_PATH: u8 = 6;
-    const CALLED: u8 = 7;
-    const OVERLAPS: u8 = 8;
-    const BODIES: u8 = 9;
-    let types = if e.of_body || e.derive.is_some() { BODIES } else { TYPES };
+    const FIRST_OF_PATH: u8 = 8;
+    const CALLED: u8 = 9;
+    const OVERLAPS: u8 = 10;
+    const BODIES: u8 = 11;
+    let types = if e.of_body && !e.of_opaque || e.derive.is_some() {
+        BODIES
+    } else {
+        TYPES
+    };
     let Some(code) = e.code.as_deref() else {
         let of_macro = ["cannot find macro `", "cannot find derive macro `", "cannot find attribute `"];
         return if e.is_of_format() || of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
@@ -479,6 +488,10 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
         "E0128" | "E0261" | "E0262" | "E0263" | "E0401" | "E0403" | "E0407" | "E0408" | "E0415" | "E0416" | "E0426"
         | "E0434" | "E0435" | "E0437" | "E0438" => NAMES_AT_ONCE,
         "E0601" => MAIN,
+        "E0774" => MACROS,
+        "E0130" | "E0561" | "E0642" => WRITTEN,
+        "E0214" => LOWERED,
+        "E0658" if !e.msg.starts_with("use of unstable library feature") => WRITTEN,
         "E0433" if has_import => NAMES_WITH_HELP,
         "E0433" if e.named == Named::Owner => later(FIRST_OF_PATH),
         "E0433" => NAMES_AT_ONCE,
@@ -819,6 +832,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         of_body: false,
         placed: e.tok != 0 || e.at.is_some(),
         of_program: e.tok < crate::X0,
+        of_opaque: gives_opaque(g, e.tok),
         derive: g
             .derive_asking(&e)
             .map(|(_, tok)| g.offset(tok).saturating_sub(g.cut(tok).map_or(0, |c| c.file.s))),
@@ -838,6 +852,15 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         },
         next: e.more.iter().flat_map(|more| &more.next).map(|next| told_as(g, next)).collect(),
     }
+}
+
+/// Is token `tok` in the body of a fn whose result is `impl Trait`?
+fn gives_opaque(g: &G, tok: u32) -> bool {
+    let around = (tok < crate::X0).then(|| crate::around::fn_around(g, tok)).flatten();
+    around.is_some_and(|f| {
+        let arrow = f.sig + g.tok(f.sig).payload() + 1;
+        !f.asyn && g.tok(arrow) == lex::k::ARROW && g.tok(arrow + 1) == lex::kw(lex::s::IMPL)
+    })
 }
 
 /// The only lint of rustc that has a code too.

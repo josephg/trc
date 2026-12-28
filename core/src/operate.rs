@@ -170,17 +170,21 @@ impl<'g> Fx<'g> {
                 .raise();
         }
         if sign == k::EQ {
-            self.err("invalid left-hand side of assignment");
+            self.not_assignable(start, self.p, 70);
         }
         if !self.prim(left.ty()) && !self.is_var(left.ty()) {
             let at = self.p;
             self.p += 1;
-            self.over_assign(sign, left);
+            let found = guard(|| self.over_assign(sign, left)).err();
             self.p = at;
+            // Both are told.
+            if let Some(mut e) = found {
+                let no_place = guard(|| self.not_assignable(start, at, 67)).err();
+                e.more.get_or_insert_default().next.extend(no_place);
+                e.raise();
+            }
         }
-        CompileError::new(self.p, "invalid left-hand side of assignment")
-            .with_code(67)
-            .raise();
+        self.not_assignable(start, self.p, 67)
     }
     /// `DR`: the value of `dr`. The way from here to `primary` is the hottest, and the same without it.
     pub(super) fn expr1<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {

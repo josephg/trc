@@ -131,7 +131,7 @@ impl Fx<'_> {
                 self.tl.take_as(trail::K::Set);
             }
             if !matches!(pl.v(), Var(_) | L(..) | F(..) | Unit) || self.p != x.end {
-                self.err("invalid left-hand side of assignment");
+                self.not_assignable(x.tk, eq, 70);
             }
             let pl = self.own(pl);
             let path = if dr { self.path_at(pl) } else { NONE };
@@ -151,6 +151,19 @@ impl Fx<'_> {
         self.p = end;
         Self::unit()
     }
+    /// What begins at `start` is no place, which the assignment `sign` needs.
+    #[cold]
+    pub(super) fn not_assignable(&self, start: u32, sign: u32, code: u16) -> ! {
+        CompileError::new(sign, "invalid left-hand side of assignment")
+            .with_code(code)
+            .beside(start, crate::marks::Extent::UpTo(sign), "cannot assign to this expression")
+            .raise()
+    }
+    /// What is assigned to at `tk` is only one variant of several: that is told if all types are right.
+    #[cold]
+    fn one_of_several(&mut self, tk: u32) {
+        self.others.push(CompileError::new(tk, "refutable pattern in assignment"));
+    }
     /// Is what is at the cursor, up to `end`, the path of a unit struct or variant? Then that is checked, and nothing
     /// is left to do.
     fn unit_pat(&mut self, e: E, end: u32) -> bool {
@@ -168,7 +181,7 @@ impl Fx<'_> {
                 let (ty, _, _, kind) = self.ctor(vd, own);
                 if kind == Form::Unit {
                     if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[di(vd)].adt].nvariants > 1 {
-                        self.err("refutable pattern in assignment");
+                        self.one_of_several(tk);
                     }
                     self.must(e.ty(), ty);
                     return true;
@@ -394,7 +407,7 @@ impl Fx<'_> {
                     self.err("invalid left-hand side of assignment");
                 }
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt].nvariants > 1 {
-                    self.err("refutable pattern in assignment");
+                    self.one_of_several(tk);
                 }
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);

@@ -416,7 +416,7 @@ pub fn drop_asks_more(g: &G, a: &Adt, place: u32, asked: &str) -> CompileError {
     let kind = crate::wording::adt_kind(a);
     let text = format!("`Drop` impl requires `{asked}` but the {kind} it is implemented for does not");
     let head = crate::fail::Labelled {
-        tok: crate::attr::head_of(g, a.tok - 1),
+        tok: crate::attr::head_of(g, crate::attr::name_at(g, a) - 1),
         extent: crate::marks::Extent::Definition,
         label: String::new(),
     };
