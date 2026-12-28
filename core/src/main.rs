@@ -198,6 +198,7 @@ mod unicode;
 mod definitions;
 mod follow;
 mod forms;
+mod front;
 mod uncalled;
 mod undefined;
 mod unimplemented;
@@ -241,6 +242,9 @@ fn main() {
     let world = std::env::var("DERUST_WORLD").ok();
     std::env::remove_var("DERUST_WORLD");
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if world.is_none() && tree.is_none() && front::is_for_project(&args) {
+        std::process::exit(front::run(&args));
+    }
     // The library is that for the crates of the project, which say what they are made for.
     if let Some(target) = world.as_ref().and_then(|plan| project::target_of(plan)) {
         if !args.iter().any(|a| a.starts_with("--target")) {
@@ -254,6 +258,7 @@ fn main() {
         system::many_files();
     }
     let o = opts::parse(args);
+    image::look_in(&o.dirs);
     // Never unwind, drop or free anything on the way out.
     let code = std::thread::Builder::new()
         .stack_size(256 << 20)

@@ -132,6 +132,14 @@ impl Hears {
             Hears::Own { run, .. } | Hears::Paths { run } | Hears::Metadata { run, .. } => *run,
         }
     }
+    /// The same from another line.
+    pub fn with_run(&self, to: usize) -> Hears {
+        let mut h = self.clone();
+        match &mut h {
+            Hears::Own { run, .. } | Hears::Paths { run } | Hears::Metadata { run, .. } => *run = to,
+        }
+        h
+    }
     /// As one word of a plan.
     pub fn text(&self) -> String {
         match self {

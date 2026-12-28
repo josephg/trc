@@ -52,8 +52,8 @@ pub struct Call {
     /// The crate, or the script.
     pub target: String,
     pub target_kind: TargetKind,
-    /// Is it of a package that the command names?
-    pub is_primary: bool,
+    /// Is it what the command asks for, and not only needed for that?
+    pub is_root: bool,
     /// The calls that have to be done before, by their places in the plan.
     pub needs: Vec<usize>,
     /// The arguments of the compiler, or the script that runs.
@@ -98,6 +98,8 @@ pub struct Around {
     pub cargo: PathBuf,
     pub rustdoc: PathBuf,
     pub cores: usize,
+    /// A folder in `target` for all that is made, so that cargo's is not disturbed.
+    pub inside: Option<&'static str>,
 }
 
 /// The manifest that `cargo` has to be called with, if it has to do something.
@@ -166,7 +168,8 @@ pub fn plan(options: &Options, around: &Around) -> Result<Plan> {
         Some(d) => around.folder.join(d),
         None => config.target_dir()?.unwrap_or_else(|| root.join("target")),
     };
-    let target_dir = manifest::normal(&target_dir);
+    let mut target_dir = manifest::normal(&target_dir);
+    target_dir.extend(around.inside);
     let variables = config.variables()?;
     let setting = calls::Setting {
         packages: &packages,
@@ -416,22 +419,30 @@ fn programs(calls: &[Call], folder: &Path) -> Vec<Program> {
 impl Plan {
     /// As the engine reads it, see the top of `project.rs`: a line for each call, with 0x1f between its words.
     pub fn text(&self) -> String {
-        self.calls.iter().map(|c| c.text() + "\n").collect()
+        self.calls.iter().map(|c| c.text(false, Some) + "\n").collect()
     }
 }
 impl Call {
-    fn text(&self) -> String {
+    /// Its line. `is_old`: a script that need not run again, as its output is still there. `number`: which line a call
+    /// has; what has none is not to be done.
+    pub fn text(&self, is_old: bool, number: impl Fn(usize) -> Option<usize>) -> String {
         let kind = match self.kind {
             Kind::Library => "L",
+            Kind::Run if is_old => "O",
             Kind::Run => "R",
             Kind::Program | Kind::Macro => "P",
         };
-        let needs: Vec<String> = self.needs.iter().map(usize::to_string).collect();
+        let needs: Vec<String> = match is_old {
+            true => vec![],
+            false => self.needs.iter().filter_map(|n| number(*n)).map(|n| n.to_string()).collect(),
+        };
         let mut l = vec![kind.to_string(), needs.join(" ")];
         l.extend(self.words.iter().cloned());
         l.extend(self.variables.iter().map(|(n, v)| format!("\x1e{n}={v}")));
         l.push(format!("\x1d{}", self.folder.display()));
-        l.extend(self.hears.iter().map(|h| format!("\x1c{}", h.text())));
+        if !is_old {
+            l.extend(self.hears.iter().filter_map(|h| Some(format!("\x1c{}", h.with_run(number(h.run())?).text()))));
+        }
         // A line is a call, whatever a description has in it.
         l.join("\x1f").replace(['\r', '\n'], " ")
     }

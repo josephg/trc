@@ -35,6 +35,7 @@ fn run() -> Result<Plan> {
         cargo: "cargo".into(),
         rustdoc: "rustdoc".into(),
         cores: 8,
+        inside: None,
     };
     let mut plan = plan(&options, &around)?;
     plan.warnings.iter().for_each(|w| eprintln!("warning: {w}"));
