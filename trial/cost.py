@@ -7,7 +7,7 @@ LAB = glob.glob(T + "/*.rlib")[0]
 def costs(f, old):
     best = {}
     for _ in range(3):
-        c, e = run([D, "-j1", "--edition", "2024", "--extern", "lab=" + LAB, f, "-o", T + "/x"], {"SLICE": f, "SLICE_COST": "1", **({"SLICE_OLD": "1"} if old else {})})
+        c, e = run([D, "-j1", "--edition", "2024", "--extern", "lab=" + LAB, f, "-o", T + "/x"], {"SLICE": f, "SLICE_COST": "1", "SLICE_TRUST": "1", **({"SLICE_OLD": "1"} if old else {})})
         nth = collections.Counter()
         for l in e.splitlines():
             if l.startswith("COST "):
