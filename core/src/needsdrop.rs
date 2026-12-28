@@ -281,8 +281,10 @@ impl G {
     /// What to call, and with what offset into the value, to drop a value of type `t`, which needs it: the one `drop`
     /// that is concerned if there is only one, else the drop glue of the type.
     pub fn drop_target(&self, t: Ty, depth: u32) -> (CodeRef, u32) {
-        let known = self.dtarget[crate::pre::quiet() as usize].row(t);
-        if let Some(target) = known.get() {
+        let other = crate::pre::other();
+        // What calls the fns of a crate with other checks for overflow is rare: it finds out each time.
+        let known = (!other.overflow).then(|| self.dtarget[other.ub as usize].row(t));
+        if let Some(target) = known.and_then(|known| known.get()) {
             return target;
         }
         if self.no_size(t) {
@@ -322,7 +324,9 @@ impl G {
         } else {
             r
         };
-        known.set(Some((r, off)));
+        if let Some(known) = known {
+            known.set(Some((r, off)));
+        }
         (r, off)
     }
     /// `drop_target` for a value of which it is only known that it is aligned to `1 << al`.

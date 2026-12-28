@@ -227,6 +227,84 @@ impl G {
         }
         Some(e)
     }
+    /// `t` is a type and an intrinsic of core that is not for it, which generic code calls for it all the same.
+    #[cold]
+    fn unfit_intrinsic(&self, t: Ty) -> ! {
+        let &[t, intrinsic] = self.tuple_of(t) else {
+            unreachable!()
+        };
+        let Tk::FnDef(f, _) = self.tys[intrinsic] else {
+            unreachable!()
+        };
+        let (name, at) = self.called_intrinsic(self.name(self.fns[f].name));
+        let wants = match &name[..] {
+            "float_to_int_unchecked" | "fma" | "powi" | "sin" | "cos" => "float",
+            n if ["exp", "log"].iter().any(|x| n.starts_with(x)) => "float",
+            n if n.ends_with("_fast") || n.ends_with("_algebraic") => "float",
+            n if n.starts_with("atomic_") => "integer or pointer",
+            _ => "integer",
+        };
+        let msg = format!(
+            "invalid monomorphization of `{name}` intrinsic: expected basic {wants} type, found `{}`",
+            self.tyname(t)
+        );
+        CompileError::new(at, msg).with_code(511).raise()
+    }
+    /// May `intrinsic`, a load or a store of 16 bytes on x86-64, use AVX? Without even `cmpxchg16b` rustc calls a fn of
+    /// libatomic, and the linker does not find it.
+    #[cold]
+    fn avx_or_cmpxchg16b(&self, intrinsic: Ty) -> bool {
+        let has = |name: &str| self.features.iter().any(|f| f == name);
+        if self.old.making {
+            fail(0, "an image is for any processor");
+        }
+        if !has("avx") && !has("cmpxchg16b") {
+            let Tk::FnDef(f, _) = self.tys[intrinsic] else {
+                unreachable!()
+            };
+            let (name, at) = self.called_intrinsic(self.name(self.fns[f].name));
+            let msg = format!(
+                "undefined symbol: `__{name}_16`: atomic numbers of 128 bits need `-C target-feature=+cmpxchg16b`"
+            );
+            fail(at, msg);
+        }
+        has("avx")
+    }
+    /// Intrinsic `name`, or if the program calls only another one with the same body that one, and where it does; 0 if
+    /// it calls none by its name.
+    fn called_intrinsic(&self, name: &str) -> (String, u32) {
+        const SAME: [(&str, &str); 6] = [
+            ("_fast", "_algebraic"),
+            ("wrapping_", "unchecked_"),
+            ("unchecked_div", "exact_div"),
+            ("cttz", "cttz_nonzero"),
+            ("ctlz", "ctlz_nonzero"),
+            ("atomic_cxchg", "atomic_cxchgweak"),
+        ];
+        let others = SAME.iter().filter(|x| name.contains(x.0)).map(|x| name.replace(x.0, x.1));
+        std::iter::once(name.to_string())
+            .chain(others)
+            .find_map(|n| {
+                let at = self.call_by_name(self.syms.find(&n)?)?;
+                Some((n, at))
+            })
+            .unwrap_or((name.to_string(), 0))
+    }
+    /// Where the program first calls a fn of the library that is called `name`, if it does by this name.
+    fn call_by_name(&self, name: u32) -> Option<u32> {
+        let own = |f: FnId| !self.in_lib(self.fns[f].module) && self.fns[f].has_body();
+        let calls = |q: &u32| {
+            self.tok(*q) == crate::lex::tok(k::IDENT, name)
+                && (self.tok(q + 1).kind() == k::LP || self.tok(q + 1) == k::PATH && self.tok(q + 2) == k::LT)
+        };
+        (self.base.fns.bits()..self.fns.len() as u32)
+            .map(FnId::at)
+            .filter(|f| own(*f))
+            .find_map(|f| {
+                let open = self.fns[f].body();
+                (open..open + self.tok(open).payload()).find(calls)
+            })
+    }
     /// The value of `op::SIZEOF`: `what` it asks about `t`, as in `intr`.
     pub fn about(&self, what: u32, t: Ty) -> i64 {
         let t = self.unveiled(t);
@@ -280,9 +358,11 @@ impl G {
             intr::NAME => self.name_obj(t).1 as i64,
             intr::CONSTS => 0,
             intr::VARIANTS => self.adt(t).map_or(0, |a| if a.is_enum() { a.nvariants as i64 } else { 0 }),
-            intr::OFLOW => 0,
+            intr::OFLOW => self.checks_overflow() as i64,
             intr::UB => (self.ub != crate::pre::quiet()) as i64,
             intr::LANES => self.lanes(t),
+            intr::AVX => self.avx_or_cmpxchg16b(t) as i64,
+            intr::UNFIT => self.unfit_intrinsic(t),
             intr::THIN => self.thin_end(t).is_some() as i64,
             intr::ISDYN => (mods(t) == 0 && self.tail(t) == DYN_TAIL) as i64,
             intr::NEEDS_DROP => {

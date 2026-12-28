@@ -542,8 +542,8 @@ pub struct Cg<I> {
     pub isa_bits: u32,
     /// See `Gen::for_any`.
     any: bool,
-    /// See `pre::quiet`.
-    quiet: bool,
+    /// See `pre::other`.
+    other: crate::pre::Other,
     pub insts: crate::neon::Rows,
     // direct-mapped (fn, args tuple) -> what is called, or `CodeRef::NONE`
     pub icache: Vec<(CallableBits, u32, CodeRef)>,
@@ -626,7 +626,7 @@ where
             icache: vec![(FCLONE.into(), 0, CodeRef::NONE); 1024],
             isa_bits: 0,
             any: false,
-            quiet: false,
+            other: Default::default(),
             busy: 0,
             depth: 0,
             out: 0,
@@ -694,9 +694,9 @@ where
     fn depth(&mut self, d: u32) {
         self.depth = d;
         // Then a fn may mean another instance: see `pre::LAX`.
-        let q = crate::pre::quiet();
-        if q != self.quiet {
-            self.quiet = q;
+        let other = crate::pre::other();
+        if other != self.other {
+            self.other = other;
             self.icache.fill((FCLONE.into(), 0, CodeRef::NONE));
         }
     }

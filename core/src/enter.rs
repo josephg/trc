@@ -105,6 +105,8 @@ fn intrinsics(g: &G) {
                 "in_const" => intr::CONSTS,
                 "number_of" => intr::NUMBER,
                 "lanes_of" => intr::LANES,
+                "unfit" => intr::UNFIT,
+                "avx_or_cmpxchg16b" => intr::AVX,
                 _ => intr::OTHER,
             };
         }
