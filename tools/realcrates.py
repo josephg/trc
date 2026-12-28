@@ -206,11 +206,11 @@ def trees(cc, tmp, jobs, verbose, new, update, names, most):
         for k, n in collections.Counter(re.sub(r'`[^`]*`', '`_`', e[0]) for e in bad.values()).most_common(15): print(f'{n:4}  {k}')
     for x, ok in good.items():
         if ok != (old[x] == 'ok'): print(('better: ' if ok else 'WORSE: ') + x[0])
-    if absent: print('cargo cannot have them here: ' + ', '.join(f'{x} ({why})' for x, why in absent))
+    if absent: print('NOT RUN: cargo cannot have them here: ' + ', '.join(f'{x} ({why})' for x, why in absent))
     seen = {x for x in seen if not x.startswith('zz-root ')}
     print(f'trees of real crates: {sum(good.values())} of {len(good)} build; {len(seen) - len(bad)} of the {len(seen)} crates that cargo came to')
     if update: open(TREES, 'w').write('# Real crates that need others, as cargo builds them, and whether it does with derust: see tools/realcrates.py --trees.\n' + ''.join(f'{n} {v} {("ok" if good[n, v] else "no") if (n, v) in good else s}\n' for (n, v), s in sorted(old.items())))
-    return not good or any(old[x] == 'ok' and not ok for x, ok in good.items())
+    return len(good) * 10 < (len(good) + len(absent)) * 9 or any(old[x] == 'ok' and not ok for x, ok in good.items())
 
 def programs(d, name):
     """What the crate in `d` has to run: where it is, and its text."""
@@ -322,8 +322,9 @@ def main():
         for k, n in kinds.most_common(15): print(f'{n:4}  {k}')
     for x, e in res.items():
         if (e is None) != (old[x] == 'ok'): print(('better: ' if e is None else 'WORSE: ') + x[0] + (f'  {e[0]}  {e[1]}' if e else ''))
-    print(f'real crates: {ok} of {len(res)} compile' + (f', {len(gone)} are not in the registry or not for this system' if gone else ''))
+    print(f'real crates: {ok} of {len(res)} compile' + (f', NOT RUN: {len(gone)} that are not in the registry or not for this system: {", ".join("-".join(x) for x in gone[:5])}' if gone else ''))
     for crate, e in lints: print(f'WRONG LINT: {crate}  {e[0]}  {e[1]}')
     if update: open(LIST, 'w').write(HEAD + ''.join(f'{n} {v} {("ok" if res[n, v] is None else "no") if (n, v) in res else s}\n' for (n, v), s in sorted(old.items())))
-    sys.exit(bool(lints) or any(e and old[x] == 'ok' for x, e in res.items()))
+    # With most of the list missing this says nothing.
+    sys.exit(len(res) * 10 < (len(res) + len(gone)) * 9 or bool(lints) or any(e and old[x] == 'ok' for x, e in res.items()))
 if __name__ == '__main__': main()

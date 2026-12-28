@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""tests/compile_cost.py COMPILER [--write] : how many instructions the compiler itself needs, against tests/compile_cost.txt.
+"""tests/compile_cost.py COMPILER [RELEASE] [--write] : how many instructions the compiler itself needs, against tests/compile_cost.txt.
 
 Many small steps of half a percent each made derust slower, and none was refused. So a landing may not need more than the file says,
 all programs together: two generated crates of about a hundred files with 1000 lines each (tools/manyfiles.py), and crates of others as cargo
 compiles them, with one thread. The count does not depend
-on what else the machine does, but on how the compiler was built. COMPILER is the build of tools/quick.py (profile iter), which is there
+on what else the machine does, but on how the compiler was built. COMPILER is a build with the profile iter, which is there
 in a minute, but does not optimise across all files: small fns in new places look dear in it. So if it needs more than the file says, the
-release build is taken from tools/built.py, or made, 4 to 9 minutes, and only that decides. Whoever has to cost more takes `--write` into the same commit and says why
+release build RELEASE decides alone; without one it is made, 4 to 9 minutes. `q test --build iter --build REL=release` has both. Whoever has to cost more takes `--write` into the same commit and says why
 there; whoever saves writes the file too, so that it is not lost again. The columns of the beginning never change: batch 125.
 While the borrow checker is written anew the counts are without it: it has a yardstick of its own, what it needed alone in batch 125 (release
 builds: tokio 272, serde_core 309, syn 232).
@@ -26,7 +26,7 @@ import realcost  # noqa: E402
 
 # Said in the measured call alone, as when the file was written: libraries and images are made as people have them.
 os.environ.pop("DERUST_BORROWCK", None)
-# quick.py sets it for every step: its self-checks cost 0.7 to 2.2 %, and nobody who compiles has them.
+# check.py sets it for every step: its self-checks cost 0.7 to 2.2 %, and nobody who compiles has them.
 os.environ.pop("DERUST_STRICT", None)
 WITHOUT = ["-C", "borrowck=no"]
 
@@ -94,20 +94,17 @@ def is_dear(build, found):
 
 
 def release():
-    """The compiler of these sources as it is given to people. If they are those of a commit, as quick.py says, there is one for all."""
-    commit = os.environ.get("DERUST_COMMIT")
-    if commit:
-        done = subprocess.run([sys.executable, "tools/built.py", commit, "--here", "--inside", "--profile", "release", "--from", "."], stdout=subprocess.PIPE, text=True)
-        if done.returncode != 0:
-            sys.exit(f"{done.stdout[-3000:]}\ncompile_cost.py: no release build")
-        return done.stdout.split()[-1]
+    """The compiler of these sources as it is given to people."""
+    given = [word for word in sys.argv[2:] if not word.startswith("-")]
+    if given:
+        return os.path.abspath(given[0])
     subprocess.run(["cargo", "build", "--release", "--locked", "--target-dir", "target/compile_cost"], cwd="core", check=True, capture_output=True, timeout=800)
     return os.path.abspath("core/target/compile_cost/release/derust")
 
 
 def main():
     if platform.machine() != "x86_64" or not shutil.which("perf") or subprocess.run(["perf", "stat", "-e", "instructions:u", "true"], capture_output=True).returncode:
-        return print("compile_cost.py: only on x86-64 Linux with perf")
+        return print("NOT RUN: compile_cost: only on x86-64 Linux with perf")
     found = measure(os.path.abspath(sys.argv[1]))
     if "--write" in sys.argv:
         write("iter", found)

@@ -25,7 +25,7 @@ FILES = "target/bench/files"
 SMALL = ["r100f", "n100l"]
 LARGE = ["r1m", "n1ml"]
 LEAST = 500  # a module with fewer lines stays in the file around it: then the middle file has about 1000
-PAUSE = 0.03  # s, see tools/bench.py
+PAUSE = 0.03  # s before each run: with all cores busy the clock falls, and who starts at once pays for the run before (docs/EXPERIMENTS.md, "The clock")
 
 
 def source(name):

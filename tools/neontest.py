@@ -13,7 +13,7 @@ if AVX512: sys.argv.remove('--avx512')
 WASM = sys.argv[1] == '-w' and sys.argv.pop(1)
 out, per, want = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 300, re.compile(sys.argv[3] if len(sys.argv) > 3 else '')
 CORE = subprocess.check_output(['rustc', '--print', 'sysroot'], text=True).strip() + '/lib/rustlib/src/rust/library/stdarch/crates/core_arch/src'
-I8MM = X86 or subprocess.run(['sysctl', '-n', 'hw.optional.arm.FEAT_I8MM'], capture_output=True, text=True).stdout.strip() != '0'
+I8MM = X86 or sys.platform != 'darwin' or subprocess.run(['sysctl', '-n', 'hw.optional.arm.FEAT_I8MM'], capture_output=True, text=True).stdout.strip() != '0'
 VEC = re.compile(r'(__m)(128|256|512)[id]?$' if X86 else r'(v)(128)$' if WASM else r'(?:int|uint|poly|float)(\d+)x(\d+)(?:x(\d))?_t$')
 NUM = {'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'f32', 'f64', 'p8', 'p16', 'p64', 'p128'}
 OK = {'neon', 'aes', 'sha2', 'sha3', 'crc', 'dotprod', 'i8mm', 'rdm', 'fcma', 'frintts', 'jsconv', 'v8', 'crypto', 'fp-armv8', 'v7'}

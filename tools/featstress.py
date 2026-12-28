@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """featstress.py OUTDIR [-n FACTOR | --grow COMPILER] [FEATURE..] : one program per feature that uses it far more than real code does, so that a slow one shows.
 Each is a few items that use the feature, again and again with other names and numbers, called from main, which prints one number. `plain` has no feature
-at all and is the measure for the others: compare ns per token (tools/bench.py). -n multiplies the number of copies (default 1: 10 to 40 ms at -j 1).
+at all and is the measure for the others: compare ns per token (`--time` of the compiler). -n multiplies the number of copies (default 1: 10 to 40 ms at -j 1).
 --grow COMPILER: compiles each at 1/4, 1/2, 1 and 2 times that number and says how much the time (ms, -j 1, best of 3) grows per doubling: 2 is fine, `<<<` marks what is over 2.3.
 `let_chains` needs --edition 2024, `async_*` 2021. Later: HashMap (when the compiler has it)."""
 import os, re, subprocess, sys

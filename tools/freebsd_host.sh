@@ -1,7 +1,7 @@
 #!/bin/bash
-# REMOTE=HOST tools/freebsd_host.sh [push] [build] [test] [hashes] [time] [clean] : the compiler itself on a FreeBSD machine that has cargo, rustc, python3, perl, bash and rsync.
+# REMOTE=HOST tools/freebsd_host.sh [push] [build] [test] [hashes] [clean] : the compiler itself on a FreeBSD machine that has cargo, rustc, python3, perl, bash and rsync.
 #   push: the files of HEAD to ~/src/derust there, which must be ours or not exist    build: cargo build --release --locked    test: programs, rejects, crates, cargo, damaged libraries
-#   hashes: the outputs for all targets with -j 2, and of a sample with -j 1 and 4, against the compiler here (core/target/release/derust)    time: a few runs of r100 and k100 at -j 1
+#   hashes: the outputs for all targets with -j 2, and of a sample with -j 1 and 4, against the compiler here (core/target/release/derust)
 #   clean: removes what the build and the tests left, but the compiler.    Without a step: push build test hashes clean.
 # HOST may have other work to do, so: lowest priority, 2 jobs, nothing outside of ~/src/derust (temporary files too), at most 2 GB there, no step with less than 20 GB
 # of disk or 3 GB of memory to be had, a build that uses up the memory is stopped. It installs nothing. tools/freebsd.sh is about programs for FreeBSD that are made here.
@@ -36,7 +36,6 @@ test) # Programs are made and run there; what they print is compared here with r
 hashes) c='ulimit -t 20; for t in $($D --print target-list); do python3 tools/hashes.py $D -j 1,2,4 -t $t tests/{run*,panic,core}/*.rs tests/run_files/* target/bench/{k100,r100}.rs; python3 tests/crates.py tests/crates -j 2 --target $t --hash $D | grep ^hash; done'
   there "current 1>&2; room hashes 1>&2; $c" > "$T/there"; (D=$PWD/core/target/release/derust JOBS=4 bash -c "$c") > "$T/here"; cat "$T/there"
   [ $(wc -l < "$T/there") = 10 ] && cmp "$T/here" "$T/there" && echo "the same bytes as from the compiler here" || { diff "$T/here" "$T/there"; r=1; };;
-time) there 'room time; for f in r100f n100l; do for j in 1 4; do echo "$f -j $j"; python3 tools/bench.py -n 5 -j $j $D $(python3 -c "import sys; sys.path.insert(0, \"tools\"); import manyfiles; print(manyfiles.tree(\"$f\"))") | tail -1; done; done';;
 clean) there 'mv core/target/release/derust target/derust && rm -rf core/target target/{tmp,std,cargo-home,embed,build.log} && mkdir -p core/target/release && mv target/derust core/target/release/; room left';;
 *) sed -n 2,7p "$0"; exit 2;;
 esac; done; exit $r
