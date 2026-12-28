@@ -148,7 +148,7 @@ pub fn test_named(g: &G) {
 pub fn named(g: &G) -> bool {
     use lex::{k, kw, s};
     for c in g.files.own() {
-        let l = g.toks_at(c.base, c.base + c.n);
+        let l: Vec<u32> = g.toks_at(c.base, c.base + c.n).collect();
         for w in l.windows(3) {
             if w[0] == kw(s::EXTERN)
                 && w[1] == kw(s::CRATE)
@@ -245,7 +245,7 @@ fn without_mention(g: &G, names: Vec<String>) -> Vec<String> {
         .collect();
     let mut look = |a: u32, b: u32| {
         for t in g.toks_at(a, b) {
-            if let Some(i) = open.iter().position(|x| x.0 == *t) {
+            if let Some(i) = open.iter().position(|x| x.0 == t) {
                 open.swap_remove(i);
             }
         }
@@ -276,6 +276,8 @@ pub enum Stop {
     Lenient,
     /// In a project: it has more rows than it was given. The next go has more.
     Room,
+    /// In a project: a table that all crates share is full, `limits.rs`.
+    Full,
     /// It needs crates of the library that are not there, `realstd::WANTED`, or is to go without some, `SPARE`.
     More,
 }

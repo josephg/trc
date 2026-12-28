@@ -362,7 +362,6 @@ pub struct Adt {
     pub wh: u32, // token of `where`, or 0
     pub b0: BoundId,
     pub nb: u32,
-    pub forever: bool, // `'static` is in the text of its fields, or an alias with lifetimes: known with these
     pub drop: Maybe<TImplId>, // its impl of `Drop`
     pub vis: u32,
     /// Where in `G::tylist` the types like `T::A` in its fields are, and how many: a derived `Copy` or `Clone` needs
@@ -406,7 +405,6 @@ impl Adt {
             wh: 0,
             b0: BoundId::default(),
             nb: 0,
-            forever: false,
             drop: Maybe::NONE,
             vis: 0,
             asks: List::EMPTY,
@@ -488,10 +486,8 @@ pub struct Func {
 
     /// The impl it is in, as `G::impl_at` counts, + 1.
     pub imp: u32,
-    pub forever: bool, // `'static` is in the text of its signature, or an alias with lifetimes
-    pub still: bool,   // no lifetime goes in or out, whatever is given
-    pub gives: bool,   // of core: one who calls it may get a value that needs drop, see `names_that_drop`
-    pub abi: u8,       // if `cabi`: what its `extern` says, by its number in `ABIS`
+    pub gives: bool, // of core: one who calls it may get a value that needs drop, see `names_that_drop`
+    pub abi: u8,     // if `cabi`: what its `extern` says, by its number in `ABIS`
 
     pub vis: u32, // of an inherent impl: where it is visible; else 0; `LEAK`
 }
@@ -1461,7 +1457,7 @@ impl G {
         self.toks.get(i as usize)
     }
     #[inline]
-    pub fn toks_at(&self, a: u32, b: u32) -> &[u32] {
+    pub fn toks_at(&self, a: u32, b: u32) -> impl Iterator<Item = u32> {
         self.toks.part(a as usize, (b - a) as usize)
     }
     /// Writes a text where macros put theirs, at a place that was just taken for it.
@@ -1496,10 +1492,10 @@ crate::zeroed! {
     Glob { target vis next }
     Field { name ty off vis }
     Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh
-        b0 nb forever drop vis asks }
+        b0 nb drop vis asks }
     Variant { name adt disc fields nfields tok kind state dflt open }
     Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np has_self sized cabi win vari
-        unsaf asyn inner konst track anon opaques intr inl imp forever still gives abi vis feat }
+        unsaf asyn inner konst track anon opaques intr inl imp gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
     Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }

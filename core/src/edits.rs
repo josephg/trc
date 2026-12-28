@@ -306,13 +306,41 @@ pub fn forget(g: &G, edit: &Edit) {
         .map(|f| (*f).into())
         .chain(closures.map(CallableBits::closure))
         .collect();
-    for code in crate::project::Code::all() {
-        let stale = code.taken.with(changed.iter().copied());
-        for i in g.base.insts..g.insts.len() as u32 {
-            if stale.contains(&g.inst(i as usize).f) {
-                code.made.forget(i);
+    let all = crate::project::Code::all();
+    let stale: Vec<HashSet<CallableBits>> = all.iter().map(|c| c.taken.with(changed.iter().copied())).collect();
+    for (code, stale) in all.iter().zip(&stale) {
+        forget_code(g, code, stale);
+    }
+    // An error of a constant is that of the instance that asked for it, and belongs to all ways of making code: who has
+    // no such instance any more makes it again, too.
+    g.unsure.lock().unwrap().retain(|(of, _)| {
+        let is_stale = |f: CallableBits| stale.iter().any(|l| l.contains(&f));
+        match of.as_instance() {
+            Some(i) if is_stale(g.inst(i as usize).f) => {
+                all.iter().for_each(|code| code.made.forget(i));
+                false
             }
+            Some(_) => true,
+            None => !of.as_fn().is_some_and(|f| is_stale(f.into())),
         }
-        code.done.iter().for_each(|d| d.forget(&stale));
+    });
+}
+/// The code of all instances of the fns in `stale` is to be made again.
+fn forget_code(g: &G, code: &crate::project::Code, stale: &HashSet<CallableBits>) {
+    for i in g.base.insts..g.insts.len() as u32 {
+        if stale.contains(&g.inst(i as usize).f) {
+            code.made.forget(i);
+        }
+    }
+    code.done.iter().for_each(|d| d.forget(stale));
+}
+/// A build that failed has ended while bodies were put into others. Those that it gave up are noted as such that nobody
+/// takes in: forgets that, and what was made of others which counted on it.
+pub fn forget_failed(g: &G) {
+    for code in crate::project::Code::all() {
+        let given_up: Vec<CallableBits> = code.done.iter().flat_map(|d| d.given_up()).collect();
+        if !given_up.is_empty() {
+            forget_code(g, code, &code.taken.with(given_up.into_iter()));
+        }
     }
 }

@@ -32,20 +32,15 @@ impl Words {
     pub fn atoms(self) -> &'static [AtomicU32] {
         self.0
     }
-    /// `n` words that are written by now, to look at.
+    /// What the `n` words from `at` on are.
     #[inline]
-    pub fn part(self, at: usize, n: usize) -> &'static [u32] {
-        let l = &self.0[at..at + n];
-        // SAFETY: who writes words does so before anybody is told where they are. Only one thread is left when some are
-        // exchanged later, and then no one holds such a part.
-        unsafe { std::slice::from_raw_parts(l.as_ptr() as *const u32, n) }
+    pub fn part(self, at: usize, n: usize) -> impl Iterator<Item = u32> {
+        self.room(at, n).iter().map(|word| word.load(Relaxed))
     }
-    /// Room for `n` words that this thread has just taken for itself.
-    #[allow(clippy::mut_from_ref)]
-    pub fn room(self, at: usize, n: usize) -> &'static mut [u32] {
-        let l = &self.0[at..at + n];
-        // SAFETY: nobody else has been told of it. An atomic number may be written through a `&`.
-        unsafe { std::slice::from_raw_parts_mut(l.as_ptr() as *mut u32, n) }
+    /// The `n` words from `at` on, for whoever fills them.
+    #[inline]
+    pub fn room(self, at: usize, n: usize) -> &'static [AtomicU32] {
+        &self.0[at..at + n]
     }
     pub fn address(self) -> usize {
         self.0.as_ptr() as usize
@@ -84,8 +79,8 @@ impl Text {
 #[test]
 fn what_is_written_is_there() {
     let w = Words::over(crate::memory::rows(64));
-    w.room(8, 4).copy_from_slice(&[1, 2, 3, 4]);
+    w.room(8, 4)[3].store(4, Relaxed);
     w.set(9, 7);
-    assert_eq!((w.part(8, 4), w.get(12), w.behind(9).get(0)), (&[1, 7, 3, 4][..], 0, 7));
+    assert_eq!((w.part(8, 4).collect(), w.get(12), w.behind(9).get(0)), (vec![0, 7, 0, 4], 0, 7));
     assert!(Words::default().is_empty() && !w.is_empty() && w.len() == 64);
 }

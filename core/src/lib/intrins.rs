@@ -6,6 +6,7 @@ mod intrinsics_ {
     use crate::{
         any::TypeId,
         arch::asm,
+        cell::UnsafeCell,
         cmp::Ordering as Order,
         ffi::{VaArgSafe, VaList},
         intrinsics::{
@@ -18,8 +19,8 @@ mod intrinsics_ {
         panic::Location,
         ptr::{self, Pointee},
         sync::atomic::{
-            AtomicU32,
-            Ordering::{Acquire, Relaxed, Release},
+            AtomicPtr, AtomicU32,
+            Ordering::{AcqRel, Acquire, Relaxed, Release},
         },
     };
 
@@ -636,15 +637,26 @@ mod intrinsics_ {
     }
 
     // Places.
-    /// Those that `caller_location` was asked for, by a hash of where they are. When there is no more room it says
-    /// nothing about others.
+    /// A place that `caller_location` was asked for: these stay.
+    #[cfg(not(target_family = "wasm"))]
+    struct Known {
+        /// 0: nothing is here, 1: it is being written, 2: done.
+        state: AtomicU32,
+        at: UnsafeCell<MU<Place>>,
+    }
+    #[cfg(not(target_family = "wasm"))]
+    unsafe impl Sync for Known {}
+    /// As many as there is room for before memory is asked for. The next list has room for four times as many, and so
+    /// on.
     #[cfg(not(target_family = "wasm"))]
     const PLACES: usize = 4096;
     #[cfg(not(target_family = "wasm"))]
-    static mut KNOWN: [MU<Location<'static>>; PLACES] = [const { MU::uninit() }; PLACES];
-    /// 1: being written, 2: done.
+    static KNOWN: [Known; PLACES] =
+        [const { Known { state: AtomicU32::new(0), at: UnsafeCell::new(MU::uninit()) } }; PLACES];
+    /// The lists behind `KNOWN`, null as long as there is none. All of them have room for more places than a program
+    /// can have.
     #[cfg(not(target_family = "wasm"))]
-    static STATE: [AtomicU32; PLACES] = [const { AtomicU32::new(0) }; PLACES];
+    static MORE: [AtomicPtr<Known>; 12] = [const { AtomicPtr::new(ptr::null_mut()) }; 12];
     /// As `rt_report` writes it.
     #[repr(C)]
     #[derive(Copy, Clone)]
@@ -680,26 +692,69 @@ mod intrinsics_ {
             &*(at as *const Location<'static>)
         }
     }
+    /// The one that is equal to `l` and stays. It is in the first list that has it, or a free slot, among the few where
+    /// its hash leads: so all threads find the same.
     #[cfg(not(target_family = "wasm"))]
     fn known(l: Place) -> &'static Location<'static> {
-        let mut i = l.file.as_ptr() as usize ^ l.line as usize * 31 ^ l.col as usize * 1999;
-        for _ in 0..PLACES {
-            i = (i + 1) % PLACES;
-            let p = unsafe { &raw mut KNOWN[i] as *mut Place };
-            if STATE[i].compare_exchange(0, 1, Relaxed, Relaxed).is_ok() {
+        const NEAR: usize = 16;
+        let hash = (l.file.as_ptr() as u64 ^ (l.line as u64) << 32 ^ l.col as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let (mut list, mut n) = (&raw const KNOWN as *const Known, PLACES);
+        for more in &MORE {
+            let mut i = (hash >> 32) as usize;
+            for _ in 0..NEAR {
+                i = (i + 1) % n;
+                // SAFETY: a list has `n` slots. Only who has made the state 1 writes one, and nobody after it is 2.
                 unsafe {
-                    p.write(l);
+                    let slot = &*list.add(i);
+                    let place = slot.at.get() as *mut Place;
+                    if slot.state.compare_exchange(0, 1, Acquire, Acquire).is_ok() {
+                        place.write(l);
+                        slot.state.store(2, Release);
+                        return &*(place as *const Location<'static>);
+                    }
+                    while slot.state.load(Acquire) != 2 {
+                        crate::hint::spin_loop();
+                    }
+                    let there = &*place;
+                    if ptr::eq(there.file, l.file) && there.line == l.line && there.col == l.col {
+                        return &*(place as *const Location<'static>);
+                    }
                 }
-                STATE[i].store(2, Release);
-                return unsafe { &*(p as *const Location<'static>) };
             }
-            while STATE[i].load(Acquire) != 2 {}
-            let q = unsafe { &*p };
-            if ptr::eq(q.file, l.file) && q.line == l.line && q.col == l.col {
-                return unsafe { &*(p as *const Location<'static>) };
-            }
+            n *= 4;
+            list = next_list(more, n);
         }
         stop()
+    }
+    /// What `more` has, which gets a list of `n` empty slots if there is none. `core` has no allocator.
+    #[cfg(not(target_family = "wasm"))]
+    #[cold]
+    fn next_list(more: &AtomicPtr<Known>, n: usize) -> *const Known {
+        unsafe extern "C" {
+            fn mmap(at: *mut u8, bytes: usize, access: i32, flags: i32, file: i32, from: i64) -> *mut u8;
+            fn munmap(at: *mut u8, bytes: usize) -> i32;
+        }
+        let there = more.load(Acquire);
+        if !there.is_null() {
+            return there;
+        }
+        // Private memory of no file, to read and write.
+        let flags = if cfg!(target_os = "linux") { 0x22 } else { 0x1002 };
+        let bytes = n * size_of::<Known>();
+        // SAFETY: new memory, all 0: empty slots.
+        let new = unsafe { mmap(ptr::null_mut(), bytes, 3, flags, -1, 0) };
+        if new as isize == -1 {
+            // To say so asks for the place of a caller again.
+            stop()
+        }
+        match more.compare_exchange(ptr::null_mut(), new as *mut Known, AcqRel, Acquire) {
+            Ok(_) => new as *mut Known,
+            Err(there) => {
+                // SAFETY: nobody else has seen it.
+                unsafe { munmap(new, bytes) };
+                there
+            }
+        }
     }
 
     /// A panic that the compiler wrote: of an index, of arithmetic, or whose message is a text.
@@ -766,28 +821,6 @@ mod intrinsics_ {
         unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str {
             conv::<Fat<*const u8, usize>, &'a str>(Fat { d: p, m: n })
         }
-        /// Texts that are made here but have to stay, as the payload is a `&'static str`: a length, then that many
-        /// bytes. When there is no more room `None`.
-        static mut KEPT: [u8; 1 << 14] = [0; 1 << 14];
-        static mut USED: usize = 0;
-        unsafe fn keep(s: &str) -> Option<&'static str> {
-            let (k, mut i) = (&raw mut KEPT as *mut u8, 0);
-            while i < USED {
-                let n = read_via_copy(k.wrapping_add(i) as *const Loose<usize>).0;
-                let t = text(k.wrapping_add(i + size_of::<usize>()), n);
-                if t == s {
-                    return Some(t);
-                }
-                i += size_of::<usize>() + n;
-            }
-            if i + size_of::<usize>() + s.len() > 1 << 14 {
-                return None;
-            }
-            write_via_move(k.wrapping_add(i) as *mut Loose<usize>, Loose(s.len()));
-            ahead(s.as_ptr(), k.wrapping_add(i + size_of::<usize>()), s.len());
-            USED = i + size_of::<usize>() + s.len();
-            Some(text(k.wrapping_add(i + size_of::<usize>()), s.len()))
-        }
         /// What a check that has failed goes on with.
         fn __unwind_start() -> ! {
             unsafe {
@@ -809,13 +842,7 @@ mod intrinsics_ {
                     }
                 }
                 let said = text(&raw const own as *const u8, n);
-                let fixed = if f.fixed == 0 {
-                    None
-                } else if f.text.is_null() {
-                    keep(said)
-                } else {
-                    Some(text(f.text, f.len))
-                };
+                let fixed = (f.fixed & 1 != 0).then(|| text(f.text, f.len));
                 BUSY.store(0, Release);
                 let at = known(f.at);
                 match fixed {

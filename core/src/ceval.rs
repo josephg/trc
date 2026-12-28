@@ -1417,10 +1417,17 @@ pub fn early_sig(g: &G, f: FnId) {
         BUSY.with(|b| b.borrow_mut().clear());
         fail(g.fns[f].sig, format!("cycle detected when computing the signature of `{}`", g.name(g.fns[f].name)));
     }
+    struct Read;
+    impl Drop for Read {
+        fn drop(&mut self) {
+            BUSY.with(|b| b.borrow_mut().pop());
+        }
+    }
     BUSY.with(|b| b.borrow_mut().push(f));
+    let read = Read;
     let mut fx = evaluator(g);
     crate::image::within(g, g.fns[f].module, || crate::decls::sig_batch(g, &mut fx, f.run(1), false));
-    BUSY.with(|b| b.borrow_mut().pop());
+    drop(read);
     done(fx);
 }
 /// Reads the fields of `adt`, unless that is done. Serial until all are read.
@@ -1466,7 +1473,7 @@ fn read_fields(g: &G, adt: AdtId) {
     if a.gt != 0 {
         fx.enter_adt(&a);
     }
-    (fx.lf, fx.forever) = (0, false);
+    fx.lf = 0;
     let mut list = |mut p: u32, kind: Form| -> (FieldId, u32) {
         let first = l.len();
         if kind == Form::Unit {
@@ -1575,7 +1582,6 @@ fn read_fields(g: &G, adt: AdtId) {
     if fx.lf != 0 || a.lt != 0 {
         g.note_life(LifeIn::Adt, adt.row());
     }
-    x.forever = fx.forever;
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
     x.fields = f0.nth(x.fields.bits());
@@ -1910,8 +1916,9 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> KInstId {
         };
         // The first with these numbers has the object for all.
         if let Some(n) = &same {
-            if let Some(i) = g.cnums.lock().unwrap().get(n) {
-                return add(KInst { c, args, ..g.kinsts[*i].clone() });
+            let known = g.cnums.lock().unwrap().get(n).copied();
+            if let Some(i) = known {
+                return add(KInst { c, args, ..g.kinsts[i].clone() });
             }
         }
         DUE.set(true);
@@ -1923,6 +1930,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> KInstId {
         r.obj.put(obj);
         let Some(n) = same else { return add(r) };
         use std::collections::hash_map::Entry;
+        g.kinsts.has_room();
         return match g.cnums.lock().unwrap().entry(n) {
             Entry::Occupied(e) => add(KInst { c, args, ..g.kinsts[*e.get()].clone() }),
             Entry::Vacant(e) => *e.insert(add(r)),

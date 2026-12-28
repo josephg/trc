@@ -689,6 +689,7 @@ impl Fx<'_> {
         let (rest, loaded) = crate::asm::sections(text).unwrap_or_else(|m| fail(tk, message(m)));
         for section in loaded {
             let (name, bytes, align) = crate::asm::data(g.target, &section).unwrap_or_else(|m| fail(tk, message(m)));
+            g.objs.has_room();
             let mut statics = g.asm_statics.lock().unwrap();
             statics.entry(name).or_insert_with(|| {
                 g.new_obj(Obj {

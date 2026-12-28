@@ -1,5 +1,6 @@
 //! The hash tables: `Ids`, sets of numbers whose keys are elsewhere, and `Names`, what each name stands for in a
 //! module.
+use crate::limits;
 use crate::memory::rows;
 use crate::{glob::*, util::*};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
@@ -264,15 +265,16 @@ impl Table {
     /// `home`: `Names::home` of it.
     #[inline]
     fn find(self, key: u64, home: usize) -> (&'static Entry, bool) {
-        let mut i = home;
-        loop {
-            let e = &self.0[i & (self.0.len() - 1)];
+        for i in 0..self.0.len() {
+            let e = &self.0[home.wrapping_add(i) & (self.0.len() - 1)];
             match e.words[0].load(Relaxed) {
                 0 => return (e, false),
                 k if k == key => return (e, true),
-                _ => i += 1,
+                _ => {}
             }
         }
+        // Nobody lets it come to that: `reserve` makes room, and `at` counts.
+        limits::is_full("the program is too big: a table of names is full")
     }
     #[inline]
     fn seek(self, key: u64, home: usize) -> Option<&'static Entry> {
@@ -293,6 +295,8 @@ pub struct Names {
     old: Vec<OldNames>,
     /// In a project: where the names of other crates are.
     route: Option<Route>,
+    /// Of one that never grows: how many names are there, and how many there may be.
+    most: Option<(AtomicUsize, usize)>,
 }
 /// Names of other crates of a project. Each crate has a table of its own; what is asked about says whose it is.
 pub struct Route {
@@ -330,7 +334,10 @@ impl Route {
             }
             0 if owner == 0 => return self.roots.iter().find(|r| r.key as u32 == sym + 1).map(|r| Some(*r)).ok_or(()),
             0 => owner,
-            1 if sym & HEAD != 0 && sym < 2 * HEAD => return self.lists.impls.here(of, sym).map(Some).ok_or(()),
+            // One that another crate is just entering has no impl yet: then there are only those of the library.
+            1 if sym & HEAD != 0 && sym < 2 * HEAD => {
+                return self.lists.impls.here(of, sym).filter(|e| e.val.is_some()).map(Some).ok_or(())
+            }
             1 => owner & !Owner::TRAIT,
             _ => match self.tys[Ty::at(owner & !Owner::TYPE)] {
                 Tk::Struct(a) | Tk::Enum(a) => a.bits(),
@@ -369,11 +376,12 @@ pub const ANY: u32 = 1 << 25 | 8;
 impl Names {
     pub fn new() -> Self {
         let c = 1024;
-        Names { table: Table::over(rows(c)), n: 0, old: vec![], route: None }
+        Names { table: Table::over(rows(c)), n: 0, old: vec![], route: None, most: None }
     }
-    /// One that never grows, for `slots` names at most, a power of two: many crates write to it.
-    pub fn fixed(slots: usize) -> Self {
-        Names { table: Table::over(rows(slots)), ..Names::new() }
+    /// One that never grows, for `most` names: many crates write to it.
+    pub fn fixed(most: usize) -> Self {
+        let slots = (most + most / 4 + 1).next_power_of_two();
+        Names { table: Table::over(rows(slots)), most: Some((0.into(), most)), ..Names::new() }
     }
     /// The first `old` are those of the library.
     pub fn stand_among(&mut self, library: &Names, route: Route) {
@@ -468,7 +476,16 @@ impl Names {
         let home = Self::home(key, sym);
         loop {
             let (e, is_there) = self.table.find(key, home);
-            if is_there || e.words[0].compare_exchange(0, key, Relaxed, Relaxed).is_ok() {
+            if is_there {
+                return e;
+            }
+            if self.most.as_ref().is_some_and(|(n, most)| n.load(Relaxed) >= *most) {
+                limits::is_full("the project is too big: too many impls");
+            }
+            if e.words[0].compare_exchange(0, key, Relaxed, Relaxed).is_ok() {
+                if let Some((n, _)) = &self.most {
+                    n.fetch_add(1, Relaxed);
+                }
                 return e;
             }
         }
@@ -575,4 +592,22 @@ impl Entry {
             }
         });
     }
+}
+
+#[test]
+fn a_full_table_of_names_ends_the_search() {
+    let names = Names::fixed(4);
+    let of = |i: u32| Owner::from(i);
+    let enter = |i: u32| guard(|| names.set(of(i), 7, 0, mkdef(d::MOD, i)));
+    assert!((1..5).all(|i| enter(i).is_ok()) && enter(3).is_ok());
+    assert!(enter(5).is_err_and(|e| e.msg.contains("too many impls")));
+    assert!((1..5).all(|i| names.here(of(i), 7).is_some()) && names.here(of(5), 7).is_none());
+    // Not even one place is free, to which nobody lets it come.
+    let table = Table::over(rows(4));
+    (1..5).for_each(|i| {
+        let key = of(i).key(7);
+        table.find(key, Names::home(key, 7)).0.words[0].store(key, Relaxed);
+    });
+    let key = of(5).key(7);
+    assert!(guard(|| table.seek(key, Names::home(key, 7)).is_some()).is_err());
 }

@@ -39,6 +39,25 @@ pub fn instances<C: Gen>(
     let (next, busy) = (&next.0, &busy.0);
     let done: Mutex<Vec<(usize, C)>> = Mutex::new(vec![]);
     let n = cgs.lock().unwrap().len();
+    /// One that is at work, or looks for some: others wait as long as there are any.
+    struct Busy<'a>(&'a AtomicUsize);
+    impl<'a> Busy<'a> {
+        fn new(n: &'a AtomicUsize) -> Self {
+            n.fetch_add(1, SeqCst);
+            Busy(n)
+        }
+        /// Was it the last one?
+        fn ends(self) -> bool {
+            let n = self.0;
+            std::mem::forget(self);
+            n.fetch_sub(1, SeqCst) == 1
+        }
+    }
+    impl Drop for Busy<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, SeqCst);
+        }
+    }
     let (left, since) = (std::sync::atomic::AtomicBool::new(false), Instant::now());
     par(n, |_| {
         let Some((number, c)) = cgs.lock().unwrap().pop() else {
@@ -47,11 +66,13 @@ pub fn instances<C: Gen>(
         let mut w = Worker { g, c, fx: None, inl: None, own: ir::Own::default() };
         // Only here: this thread may read bodies again, in another go.
         let old = show(true);
+        let mut tired = 0;
         while !g.halt.load(Relaxed) && !left.load(Relaxed) {
             // Announce work before looking for it: idle workers may leave only once nobody can add more.
-            busy.fetch_add(1, SeqCst);
+            let looks = Busy::new(busy);
             let i = next.load(SeqCst);
-            let len = g.insts.len();
+            // Whoever finds the table full has counted further for a moment.
+            let len = g.insts.len().min(g.insts.cap());
             if more && (len > i + 64 || len > i + 8 && since.elapsed().as_micros() > 500) {
                 left.store(true, Relaxed);
                 break;
@@ -73,16 +94,16 @@ pub fn instances<C: Gen>(
                         (i..i + k).for_each(|i| out.set(i, w.batch(i, number, errs)));
                     }
                 }
-                busy.fetch_sub(1, SeqCst);
+                tired = 0;
                 continue;
             }
-            if busy.fetch_sub(1, SeqCst) == 1 && next.load(SeqCst) >= g.insts.len() {
+            if looks.ends() && next.load(SeqCst) >= g.insts.len() {
                 break;
             }
             if !errs.none() {
                 break;
             }
-            std::thread::yield_now();
+            par::wait(&mut tired);
         }
         show(old);
         pre::loud();
@@ -168,89 +189,99 @@ pub fn reach<C: Gen + 'static>(g: &G, roots: &[CodeRef], threads: usize, errs: &
         };
         let old = show(true);
         let (mut own, mut wait, mut places): (Vec<u32>, Vec<u32>, HashSet<usize>) = Default::default();
-        while errs.none() && !g.halt.load(Relaxed) {
-            let Some(i) = own.pop().or_else(|| {
-                let mut l = todo.lock().unwrap();
-                let n = (l.len() / (2 * threads)).clamp(1, 32).min(l.len());
-                let at = l.len() - n;
-                own.extend(l.drain(at..));
-                own.pop()
-            }) else {
-                // Others may be waiting for what is here, and this one may have to wait for them.
-                seal(&mut w, &mut place);
-                own.append(&mut wait);
-                if !own.is_empty() {
-                    // Another program makes these.
-                    par::wait(&mut tired);
-                    let since = patience.get_or_insert_with(Patience::new);
-                    since.spent(|| format!("the code of `{}`", shown_name(g, g.inst(own[0] as usize).f)));
-                    continue;
-                }
-                if open.load(SeqCst) == 0 {
-                    more.notify_all();
-                    break;
-                }
-                let l = todo.lock().unwrap();
-                if !l.is_empty() {
-                    continue;
-                }
-                let (l, slept) = more.wait_timeout(l, std::time::Duration::from_micros(200)).unwrap();
-                // Then it is of more use elsewhere. The one who has begun this stays.
-                if me != 0 && slept.timed_out() && l.is_empty() {
-                    break;
-                }
-                continue;
-            };
-            if i < g.base.insts {
-                // Of the image, whose code is there.
-                let b = g.pbatch[i as usize];
-                let calls = calls_of(g, &g.codes.all::<C>()[b.worker as usize], &b);
-                let mut new = vec![];
-                follow(&calls, &mut new);
-                add(new);
-                open.fetch_sub(1, SeqCst);
-                continue;
-            }
-            let calls = match g.made.begin(i) {
-                Stage::Nobody => {
-                    let x = w.get_or_insert_with(|| Worker {
-                        g,
-                        c: buffer(),
-                        fx: None,
-                        inl: None,
-                        own: ir::Own::default(),
-                    });
-                    let p = *place.get_or_insert_with(|| g.codes.place());
-                    let b = x.batch(i as usize, p - g.old.parts.len(), errs);
-                    g.pbatch.put(i as usize, b);
-                    let calls = if b.has_failed() { vec![] } else { calls_of(g, &x.c, &b) };
-                    let first = g.calls.extend(&calls) as usize;
-                    let calls = first..first + calls.len();
-                    g.made.end(i, calls.clone());
-                    // Not too much in one piece: other programs wait for it.
-                    if x.c.code().n > 256 << 10 {
-                        seal(&mut w, &mut place);
+        // What it notes may be more than a table has room for. The others see the error, and end too.
+        let done = guard(|| {
+            while errs.none() {
+                let Some(i) = own.pop().or_else(|| {
+                    let mut l = todo.lock().unwrap();
+                    let n = (l.len() / (2 * threads)).clamp(1, 32).min(l.len());
+                    let at = l.len() - n;
+                    own.extend(l.drain(at..));
+                    own.pop()
+                }) else {
+                    // Others may be waiting for what is here, and this one may have to wait for them.
+                    seal(&mut w, &mut place);
+                    own.append(&mut wait);
+                    if !own.is_empty() {
+                        // Another program makes these.
+                        par::wait(&mut tired);
+                        let since = patience.get_or_insert_with(Patience::new);
+                        since.spent(|| format!("the code of `{}`", shown_name(g, g.inst(own[0] as usize).f)));
+                        continue;
                     }
-                    calls
-                }
-                Stage::Making => {
-                    wait.push(i);
+                    if open.load(SeqCst) == 0 {
+                        more.notify_all();
+                        break;
+                    }
+                    let l = todo.lock().unwrap();
+                    if !l.is_empty() {
+                        continue;
+                    }
+                    let (l, slept) = more.wait_timeout(l, std::time::Duration::from_micros(200)).unwrap();
+                    // Then it is of more use elsewhere. The one who has begun this stays.
+                    if me != 0 && slept.timed_out() && l.is_empty() {
+                        break;
+                    }
+                    continue;
+                };
+                if i < g.base.insts {
+                    // Of the image, whose code is there.
+                    let b = g.pbatch[i as usize];
+                    let calls = calls_of(g, &g.codes.all::<C>()[b.worker as usize], &b);
+                    let mut new = vec![];
+                    follow(&calls, &mut new);
+                    add(new);
+                    open.fetch_sub(1, SeqCst);
                     continue;
                 }
-                Stage::Made(calls) => calls,
-            };
-            patience = None;
-            places.insert(g.pbatch[i as usize].worker as usize);
-            let mut new = vec![];
-            follow(g.calls.slice(calls.start, calls.len()), &mut new);
-            g.body_order.mix(&mut new);
-            // Some for others, if they have nothing.
-            if new.len() > 1 && todo.lock().unwrap().is_empty() {
-                add(new.split_off(1));
+                let calls = match g.made.begin(i) {
+                    Ok(making) => {
+                        let x = w.get_or_insert_with(|| Worker {
+                            g,
+                            c: buffer(),
+                            fx: None,
+                            inl: None,
+                            own: ir::Own::default(),
+                        });
+                        let p = *place.get_or_insert_with(|| g.codes.place());
+                        let b = x.batch(i as usize, p - g.old.parts.len(), errs);
+                        g.pbatch.put(i as usize, b);
+                        // The error is in `errs`. Who needs this code after that makes it, or finds the same.
+                        if b.has_failed() {
+                            break;
+                        }
+                        let calls = calls_of(g, &x.c, &b);
+                        let first = g.calls.extend(&calls) as usize;
+                        let calls = first..first + calls.len();
+                        making.end(calls.clone());
+                        // Not too much in one piece: other programs wait for it.
+                        if x.c.code().n > 256 << 10 {
+                            seal(&mut w, &mut place);
+                        }
+                        calls
+                    }
+                    Err(Stage::Made(calls)) => calls,
+                    Err(_) => {
+                        wait.push(i);
+                        continue;
+                    }
+                };
+                patience = None;
+                places.insert(g.pbatch[i as usize].worker as usize);
+                let mut new = vec![];
+                follow(g.calls.slice(calls.start, calls.len()), &mut new);
+                g.body_order.mix(&mut new);
+                // Some for others, if they have nothing.
+                if new.len() > 1 && todo.lock().unwrap().is_empty() {
+                    add(new.split_off(1));
+                }
+                open.fetch_add(new.len(), SeqCst);
+                own.extend(new);
+                open.fetch_sub(1, SeqCst);
             }
-            open.fetch_add(new.len(), SeqCst);
-            own.extend(new);
-            open.fetch_sub(1, SeqCst);
+        });
+        if let Err(e) = done {
+            errs.add(g, e);
         }
         seal(&mut w, &mut place);
         show(old);

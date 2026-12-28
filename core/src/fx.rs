@@ -961,8 +961,6 @@ pub struct Room {
     /// What the types read since it was reset have: 1 lifetimes that are named, or types that have some; 2 references
     /// without. See life.rs.
     pub lf: u8,
-    /// `'static` was read, or an alias of a type with lifetimes.
-    pub forever: bool,
     // the first place that needs `unsafe` and has none, and what to say of it: told if all else is right
     risk: (std::cell::Cell<u32>, std::cell::Cell<String>),
     // what a closure or an `async` block returns, where only a `?` has said it, and where that is
@@ -1405,7 +1403,6 @@ impl<'g> Fx<'g> {
                 rlx_impl: (0, 0),
                 szd: 0,
                 lf: 0,
-                forever: false,
                 gener: false,
                 ghost: false,
                 used: false,

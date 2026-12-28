@@ -73,6 +73,8 @@ pub struct Done {
     maps: [std::sync::Mutex<
         std::collections::HashMap<(CallableBits, Ty), &'static Place, std::hash::BuildHasherDefault<Mix>>,
     >; 64],
+    /// Those that were given up because of an error.
+    given_up: std::sync::Mutex<Vec<CallableBits>>,
 }
 impl Done {
     /// What was made of these is not right any more.
@@ -80,6 +82,10 @@ impl Done {
         self.maps
             .iter()
             .for_each(|m| m.lock().unwrap().retain(|k, _| !stale.contains(&k.0)));
+    }
+    /// Those that were given up since this was asked.
+    pub fn given_up(&self) -> Vec<CallableBits> {
+        self.given_up.lock().unwrap().drain(..).collect()
     }
     pub fn slot(&self, f: CallableBits, t: Ty) -> &'static Place {
         self.maps[(f.bits() ^ t.bits().wrapping_mul(7)) as usize & 63]
@@ -91,7 +97,7 @@ impl Done {
 }
 impl Default for Done {
     fn default() -> Self {
-        Done { maps: std::array::from_fn(|_| Default::default()) }
+        Done { maps: std::array::from_fn(|_| Default::default()), given_up: Default::default() }
     }
 }
 #[derive(Default)]
@@ -807,9 +813,9 @@ impl<'g> Inl<'g> {
             if !matches!(r, Finished::NotYet) && (!matches!(r, Finished::Ring) || self.ring.is_empty()) {
                 self.seen[self.sort][c] = (f, t, r.into());
             }
-            return if let Finished::There(k) = r { Some(k) } else { None };
+            return self.there(r);
         }
-        let Finished::There(k) = e.2.into() else { return None };
+        let k = self.there(e.2.into())?;
         if f < self.g.base.fns.into()
             && self.own_fn(f)
             && self.alone != Some((f, t))
@@ -819,6 +825,18 @@ impl<'g> Inl<'g> {
             return None;
         }
         Some(k)
+    }
+    /// The body that `r` has. Whether `r` is endless this thread may only know from another one, which came first.
+    #[inline]
+    fn there(&mut self, r: Finished) -> Option<&'static Kept> {
+        match r {
+            Finished::There(k) => Some(k),
+            Finished::Endless => {
+                self.endless |= !self.path.is_empty();
+                None
+            }
+            _ => None,
+        }
     }
     /// Has the code of `f`, a fn of a crate of the program, other checks than what it would be put into?
     #[cold]
@@ -873,7 +891,7 @@ impl<'g> Inl<'g> {
             self.endless |= self.path.iter().filter(|x| x.0 == f).count() >= 30;
             return Finished::NotYet;
         }
-        let mut patience = None;
+        let (mut patience, mut tired) = (None, 0);
         loop {
             match slot.now() {
                 Finished::NotYet => {
@@ -883,7 +901,7 @@ impl<'g> Inl<'g> {
                 }
                 Finished::Making => {
                     if self.path.is_empty() {
-                        std::thread::yield_now();
+                        crate::par::wait(&mut tired);
                         let since = patience.get_or_insert_with(crate::waits::Patience::new);
                         since.spent(|| "the finished body of a fn".into());
                     } else {
@@ -895,13 +913,16 @@ impl<'g> Inl<'g> {
                 p => return p,
             }
         }
-        struct Fail(&'static Place);
-        impl Drop for Fail {
+        struct Fail<'g>(&'static Place, &'g Done, CallableBits);
+        impl Drop for Fail<'_> {
             fn drop(&mut self) {
+                if std::thread::panicking() {
+                    self.1.given_up.lock().unwrap().push(self.2);
+                }
                 let _ = self.0.change(Finished::Making, Finished::Never);
             }
         }
-        let _f = Fail(slot);
+        let _f = Fail(slot, &g.done[self.sort], f);
         let mut r = Finished::Never;
         // The others of a circle that ends here.
         let mut others = vec![];
@@ -972,8 +993,12 @@ impl<'g> Inl<'g> {
                     r = Finished::Ring;
                 }
                 others.extend(self.ring.extract_if(.., |x| x.2 >= me));
-                if ok && !matches!(r, Finished::Ring) && !self.endless {
-                    r = Finished::There(self.s.out.store(g));
+                if ok && !matches!(r, Finished::Ring) {
+                    r = if self.endless {
+                        Finished::Endless
+                    } else {
+                        Finished::There(self.s.out.store(g))
+                    };
                 }
                 self.endless &= !self.path.is_empty();
             }

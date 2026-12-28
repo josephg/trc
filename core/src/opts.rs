@@ -33,7 +33,7 @@ pub fn lint_named(g: &crate::glob::G, name: &str) -> bool {
         || g.syms.find(name).is_some_and(|n| {
             g.files.own().iter().any(|c| {
                 g.toks_at(c.base, c.base + c.n)
-                    .contains(&crate::lex::tok(crate::lex::k::IDENT, n))
+                    .any(|t| t == crate::lex::tok(crate::lex::k::IDENT, n))
             })
         })
 }
@@ -151,6 +151,7 @@ fn last_line(level: &str, text: &str) -> String {
 /// `code`: `E0308`, if the error has one. `at`: what stands below the first line, which `parts` has in pieces.
 pub fn tell_with(level: &str, code: Option<&str>, msg: &str, at: &str, parts: &[Part]) {
     codes::count(level, code);
+    crate::limits::is_told(msg);
     eprint!("{}", rendered(level, code, msg, at, parts));
 }
 /// The text for that, in the form that is asked for.

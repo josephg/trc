@@ -16,6 +16,14 @@ static ERRORS: AtomicBool = AtomicBool::new(false);
 static CRASHES: Mutex<Vec<String>> = Mutex::new(vec![]);
 static UNDECIDED: Mutex<Vec<String>> = Mutex::new(vec![]);
 
+/// Another build begins: what the last one has found says nothing of it.
+pub fn forget() {
+    ERRORS.store(false, Relaxed);
+    for list in [&CRASHES, &UNDECIDED] {
+        list.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    crate::crash::forget();
+}
 /// From now on a crash takes the place of no error.
 pub fn errors_are_known() {
     ERRORS.store(true, Relaxed);

@@ -5,7 +5,8 @@
     tools/idiom.py KIND       each file with that kind
     tools/idiom.py --new [BASE [COMMIT]]  what the work tree, or COMMIT, has more of than BASE (where it left main), with the new
                               lines, unless it has fewer of all together; ends with 1 if there is something. tools/land.sh refuses such a branch, unless one of its commits
-                              says why it has to be: a line `Old forms: REASON`.
+                              says why it has to be: a line `Old forms: REASON`. No reason is enough for `unsafe` in a file
+                              that did without: whose list grows needs a line `The user allows unsafe: WORDS`.
 """
 import collections
 import os
@@ -80,6 +81,20 @@ def new(base, commit=None):
     return {kind: (n, lines[kind]) for kind, n in counted.items() if n > 0}
 
 
+# What takes back that the compiler refuses `unsafe`, and for a file that is the module behind it.
+LIFTED = re.compile(r"^[^/\n]*\b(?:allow|expect|warn)\([^)]*\bunsafe_code\b[^)]*\)\]\s*(?:#\[.*\]\s*)*(?:pub(?:\([^)]*\))? )?(?:mod (\w+);)?", re.M)
+
+
+def may_be_unsafe(commit):
+    """Where `unsafe` is allowed: `core/src/main.rs: heap` for a file, and how often beside that in the text of each file."""
+    names = git("ls-tree", "-r", "--name-only", commit, "--", "core/src") if commit else git("ls-files", "-co", "--exclude-standard", "--", "core/src")
+    allowed = collections.Counter()
+    for name in names.split():
+        if name.endswith(".rs") and "unsafe_code" in (text := text_at(commit, name)):
+            allowed.update(f"{name}: {module}" if module else name for module in LIFTED.findall(text))
+    return allowed
+
+
 def count():
     found = {kind: collections.Counter() for kind in KINDS}
     for folder, _, names in os.walk(SRC):
@@ -104,6 +119,13 @@ def main():
     if sys.argv[1:2] == ["--new"]:
         commit = sys.argv[3] if len(sys.argv) > 3 else None
         base = sys.argv[2] if len(sys.argv) > 2 else git("merge-base", "main", "HEAD").strip()
+        before = may_be_unsafe(base)
+        # Before there was a list all files were allowed it.
+        more = may_be_unsafe(commit) - before if before else None
+        allowed = re.findall(r"^The user allows unsafe: *(\S.*)$", git("log", "--format=%B", f"{base}..{commit or 'HEAD'}"), re.M)
+        if more and not allowed:
+            print("`unsafe` is allowed in more places. The list at the top of core/src/main.rs only gets shorter:", *more, sep="\n    ")
+            return 1
         grown = new(base, commit)
         for kind, (n, lines) in grown.items():
             print(f"{n} more of {kind}: {KINDS[kind][1]}", *lines[:12], *(["..."] if len(lines) > 12 else []), sep="\n    ")
