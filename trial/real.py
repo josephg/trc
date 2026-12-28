@@ -26,7 +26,7 @@ CRATES = {
 # Those whose text the labs have mended by hand.
 LAB = {"itertools": "itertools@0.15.0", "regex_automata": "regex_automata@0.4.19", "clap_builder": "clap_builder@4.6.7"}
 def edition(folder): return re.search(r'^edition\s*=\s*"(\d+)"', open(f"{R}/{folder}/Cargo.toml").read(), re.M)
-def gates(text, old=False):
+def gates(text, old=False, every=None):
     """rustc's expanded text as text that can be compiled again."""
     # rustc writes `no_std` beside the `extern crate std` that it has put in.
     if re.search(r"#\[prelude_import\]\s*use (::)?std::", text): text = re.sub(r"(?m)^extern crate std;$", "", text.replace("#![no_std]", "", 1), count=1)
@@ -43,7 +43,7 @@ def gates(text, old=False):
     text = re.sub(r"#!\[(deny|forbid|warn)\([^\]]*\)\]", "", text)
     if not re.search(r"^\s*(pub )?extern crate alloc\b", text, re.M): text += "\nextern crate alloc;\n"
     if old and "::core::" in text: text += "\nextern crate core;\n"
-    return f"#![feature({','.join(f for f in FEATURES if f not in written and f != 'prelude_import')})]\n{text}"
+    return f"#![feature({','.join(f for f in every or FEATURES if f not in written and f != 'prelude_import')})]\n{text}"
 class Crate:
     def __init__(self, t, name):
         self.t, self.what = t, name; self.name, _, self.test = name.partition("/"); self.folder, self.features, self.needs = CRATES[self.name]
