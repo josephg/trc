@@ -431,9 +431,7 @@ impl<'w, I: Items> Asker<'w, I> {
         let mark = self.mark();
         let (mut goals, mut saved) = (vec![], None);
         if self.confirm(candidate, goal, p, &mut goals) {
-            let verdict_only = std::mem::replace(&mut self.verdict_only, true);
-            let (verdict, rest) = self.work_on(goals);
-            self.verdict_only = verdict_only;
+            let (verdict, rest) = self.for_the_verdict(|a| a.work_on(goals));
             if verdict != Verdict::No && !self.leaks(mark.relations, p.floor) {
                 saved = Some(self.save(mark, verdict, rest));
             }

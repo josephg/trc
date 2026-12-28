@@ -1,6 +1,6 @@
 //! Goals with variables that are asked as a whole. What comes of one depends on its form alone, so it is remembered for
 //! others of the same form in the body.
-use super::{empty, steps::Step, Asker, Outcome, Pending};
+use super::{empty, steps::Step, Asker, Lowest, Outcome, Pending};
 use crate::{ids::*, items::*, known::*, term::*};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
@@ -14,8 +14,8 @@ pub(super) struct Forms {
     learned: Vec<Term>,
     /// Those that are being worked on.
     stack: Vec<Form>,
-    /// The lowest of them that was asked within itself since the last one began.
-    lowest: usize,
+    /// Since the last of them began.
+    lowest: Lowest,
 }
 
 /// What came of a goal of some form.
@@ -32,7 +32,7 @@ impl Default for Forms {
             remembered: FxHashMap::default(),
             learned: vec![],
             stack: vec![],
-            lowest: usize::MAX,
+            lowest: Lowest::default(),
         }
     }
 }
@@ -58,13 +58,13 @@ impl<I: Items> Asker<'_, I> {
             return Step::of(verdict, goal, p);
         }
         if let Some(i) = self.forms.stack.iter().rposition(|x| *x == form) {
-            self.forms.lowest = self.forms.lowest.min(i);
+            self.forms.lowest.include(Lowest(Some(i)));
             let holds = self.forms.stack[i..].iter().all(|&(goal, _)| self.is_coinductive(goal));
             return if holds { Step::Done } else { Step::Wait(p.waiting(goal)) };
         }
         let at = self.forms.stack.len();
         self.forms.stack.push(form);
-        let lowest = std::mem::replace(&mut self.forms.lowest, usize::MAX);
+        let lowest_before = std::mem::take(&mut self.forms.lowest);
         let first = std::mem::take(&mut self.first);
         let mark = self.mark();
         let own = variables.len();
@@ -83,13 +83,13 @@ impl<I: Items> Asker<'_, I> {
             self.first = choice;
         }
         self.forms.stack.pop();
-        let my_lowest = self.forms.lowest;
-        self.forms.lowest = lowest.min(my_lowest);
+        let lowest = self.forms.lowest;
+        self.forms.lowest.include(lowest_before);
         if verdict == Verdict::No {
             self.undo(mark);
         }
         // What rests on a goal still open is good only while that is open.
-        if my_lowest >= at && verdict != Verdict::TooDeep {
+        if !lowest.is_below(at) && verdict != Verdict::TooDeep {
             self.remember(form, &mut variables, own, Outcome { verdict, choice });
         }
         Step::of(verdict, goal, p)

@@ -60,18 +60,13 @@ impl<I: Items> Asker<'_, I> {
     fn attempt(&mut self, choice: Choice, work: impl FnOnce(&mut Self) -> Verdict) -> Outcome {
         self.first = choice;
         self.wants_first = choice == Choice::Undecided;
-        let verdict_only = std::mem::replace(&mut self.verdict_only, true);
-        let verdict = work(self);
-        self.verdict_only = verdict_only;
+        let verdict = self.for_the_verdict(work);
         self.wants_first = false;
         Outcome { verdict, choice: self.first }
     }
     /// The verdict on one goal; nothing of it stays.
     pub fn probe(&mut self, p: Pending) -> Verdict {
-        let verdict_only = std::mem::replace(&mut self.verdict_only, true);
-        let verdict = self.trying(|a| a.work_on_one(p).0);
-        self.verdict_only = verdict_only;
-        verdict
+        self.for_the_verdict(|a| a.trying(|a| a.work_on_one(p).0))
     }
     /// What a try that moved something and waits still costs in depth. Nesting may go four times as deep as in rustc,
     /// moves only as often: each makes the types larger.

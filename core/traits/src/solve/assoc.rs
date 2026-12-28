@@ -101,7 +101,7 @@ impl<I: Items> Asker<'_, I> {
             match node.kind {
                 Kind::Bound(outwards, i) if outwards >= depth => bound
                     .iter()
-                    .position(|&b| b == (outwards - depth, i))
+                    .position(|&b| b == BoundOutside { outwards: outwards - depth, i })
                     .map(|at| placeholders[at]),
                 _ => None,
             }
@@ -121,7 +121,7 @@ impl<I: Items> Asker<'_, I> {
             let Some(at) = placeholders.iter().position(|&p| p == t) else {
                 return Some(t);
             };
-            let (outwards, i) = bound[at];
+            let BoundOutside { outwards, i } = bound[at];
             Some(terms.make(Kind::Bound(outwards + depth, i), &[]))
         })
     }
@@ -212,10 +212,8 @@ impl<I: Items> Asker<'_, I> {
         let lifetimes = std::mem::replace(&mut self.lifetimes, super::Lifetimes::Erased);
         let value = self.value_variable(id);
         let goal = self.is_value(term, value, p);
-        let verdict_only = std::mem::replace(&mut self.verdict_only, true);
         let wants_first = std::mem::take(&mut self.wants_first);
-        let step = self.ask_by_form(goal.goal, goal.clone());
-        self.verdict_only = verdict_only;
+        let step = self.for_the_verdict(|a| a.ask_by_form(goal.goal, goal.clone()));
         self.wants_first = wants_first;
         self.lifetimes = lifetimes;
         match step {
@@ -476,14 +474,21 @@ impl<I: Items> Asker<'_, I> {
     }
 }
 
-/// The lifetimes that binders outside of a term bind: how far outwards, and which.
-fn bound_outside(terms: &Terms, term: Term, depth: u16, found: &mut Vec<(u16, u16)>) {
+/// A lifetime that a binder outside of a term binds: how far outwards, and which.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BoundOutside {
+    outwards: u16,
+    i: u16,
+}
+
+/// Adds those of a term, each once.
+fn bound_outside(terms: &Terms, term: Term, depth: u16, found: &mut Vec<BoundOutside>) {
     let node = terms.node(term);
     if u16::from(node.outer) <= depth {
         return;
     }
     if let Kind::Bound(outwards, i) = node.kind {
-        let one = (outwards - depth, i);
+        let one = BoundOutside { outwards: outwards - depth, i };
         if !found.contains(&one) {
             found.push(one);
         }

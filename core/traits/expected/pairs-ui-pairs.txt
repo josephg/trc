@@ -1,0 +1,24 @@
+      associated_types_hr_associated_type_bound_2: the crate itself is not in the data
+      associated_types_impl_wf_cycle_1: the crate itself is not in the data
+      associated_types_impl_wf_cycle_2: the crate itself is not in the data
+      associated_types_impl_wf_cycle_3: the crate itself is not in the data
+      associated_types_impl_wf_cycle_4: the crate itself is not in the data
+      associated_types_impl_wf_cycle_5: the crate itself is not in the data
+      associated_types_impl_wf_cycle_6: the crate itself is not in the data
+      associated_types_issue_20825: the crate itself is not in the data
+      traits_alias_impl: the crate itself is not in the data
+      traits_const_traits_issue_102156: the crate itself is not in the data
+      traits_non_lifetime_binders_normalized_param_env_unconstrained_type_120033: the crate itself is not in the data
+      traits_solver_cycles_self_item_cycle: the crate itself is not in the data
+      traits_test: the crate itself is not in the data
+      traits_trait_upcasting_cyclic_trait_resolution: the crate itself is not in the data
+1755 programs
+         17402 other pairs,               same: apart
+          1741 other pairs,               same: overlap
+             1 with an impl of the crate, WRONG: lab accepts, rustc refuses
+             1 with an impl of the crate, WRONG: lab refuses, rustc accepts
+            47 with an impl of the crate, not in the data
+          1592 with an impl of the crate, same: apart
+           365 with an impl of the crate, same: overlap
+   WRONG: lab accepts, rustc refuses, coherence_skip_reporting_if_references_err: coherence_skip_reporting_if_references_err::{impl#1} coherence_skip_reporting_if_references_err::{impl#2}
+   WRONG: lab refuses, rustc accepts, specialization_min_specialization_impl_on_opaque: specialization_min_specialization_impl_on_opaque::{impl#2} specialization_min_specialization_impl_on_opaque::{impl#3}

@@ -1,0 +1,42 @@
+questions of                   asked   old!=   new!= rustc o!=n    unread
+app_units@0.0.0.play             429       0       0         1         4
+app_units@0.0.0.world           2056       0       0         0         0
+bytemuck@1.25.2.play            1265       0       0         0        31
+bytemuck@1.25.2.world            398       0       0         0         0
+cgmath@0.18.0.play             23292       0       0         0        59
+cgmath@0.18.0.world             9486       0       0         0         0
+dimensioned@0.8.0.play         50772       0       0         0         5
+dimensioned@0.8.0.world        12853       0       0         0         0
+euclid@0.22.14.play            10874       0       0         0        62
+euclid@0.22.14.world            5503       0       0         0         0
+faer@0.24.4.play              140252       0       0       258       652
+faer@0.24.4.world              64627       0       0         0         0
+fixed@1.32.0.play             198770       0       0        58       722
+fixed@1.32.0.world             83509       0       0         0         0
+hybrid_array@0.4.16.play        1338       0       0         2        23
+hybrid_array@0.4.16.world        442       0       0         0         0
+num_bigint@0.4.8.play          24857       0       0        30        73
+num_bigint@0.4.8.world          9834       0       0         0         0
+num_bigint@0.5.1.play          24857       0       0        30        73
+num_bigint@0.5.1.world          9834       0       0         0         0
+num_complex@0.4.6.play          6926       0       0         0         1
+num_complex@0.4.6.world         3646       0       0         0         0
+palette@0.7.7.play             75815       0       0        69       257
+palette@0.7.7.world            36030       0       0         0         0
+rgb@0.8.53.play                 4721       0       0         4        87
+rgb@0.8.53.world                1800       0       0         0         0
+ruint@1.21.1.play              11729       0       0        71        85
+ruint@1.21.1.world              2782       0       0         0         0
+simba@0.10.2.play              70670       0       0        54         1
+simba@0.10.2.world             45032       0       0         0         0
+uom@0.38.0.play               109927       0       0         1       234
+uom@0.38.0.world               42262       0       0         0         0
+1086588 questions, each to both rule sets
+
+where the lab differs from rustc:
+
+where rustc's two solvers differ:
+       30 verdict old M, new Y
+      548 verdict old Y, new M
+
+not covered: {}

@@ -67,9 +67,9 @@ impl<'a> Words<'a> {
         self.word().split_once(':').expect("two words with a colon")
     }
     /// An item and how many lifetimes it binds.
-    fn item_and_lifetimes(&mut self) -> (u32, u16) {
+    fn item_and_lifetimes(&mut self) -> (ItemNumber, u16) {
         let (item, lifetimes) = self.pair();
-        (self.item_at(item).0, lifetimes.parse().expect("a number of lifetimes"))
+        (self.item_at(item), lifetimes.parse().expect("a number of lifetimes"))
     }
     fn index(&mut self) -> u32 {
         self.number() as u32
@@ -229,13 +229,13 @@ impl World {
             "dyn" => Kind::Dyn,
             "dt" => {
                 let (id, lifetimes) = w.item_and_lifetimes();
-                Kind::DynTrait(TraitId(id), lifetimes)
+                Kind::DynTrait(TraitId(id.0), lifetimes)
             }
             "dp" => {
                 let (id, lifetimes) = w.item_and_lifetimes();
-                Kind::DynAssoc(AssocId(id), lifetimes)
+                Kind::DynAssoc(AssocId(id.0), lifetimes)
             }
-            "da" => Kind::DynAuto(TraitId(w.item_and_lifetimes().0)),
+            "da" => Kind::DynAuto(TraitId(w.item_and_lifetimes().0 .0)),
             "proj" | "cproj" => Kind::Assoc(AssocId(w.item().0)),
             "opq" => Kind::Opaque(OpaqueId(w.item().0)),
             "free" | "inh" => Kind::Alias(AliasId(w.item().0)),

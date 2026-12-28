@@ -166,6 +166,23 @@ pub enum Gap {
     ValueNotWorkedOut,
 }
 
+/// The lowest of the goals being worked on that was asked within itself, by its place in the stack of these; or none
+/// was.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Lowest(Option<usize>);
+
+impl Lowest {
+    fn include(&mut self, other: Lowest) {
+        self.0 = match (self.0, other.0) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    fn is_below(self, place: usize) -> bool {
+        self.0.is_some_and(|lowest| lowest < place)
+    }
+}
+
 /// The goals above one that is worked on, so that a goal is found that is asked within itself.
 #[derive(Debug)]
 struct Above {
@@ -367,6 +384,13 @@ impl<'w, I: Items> Asker<'w, I> {
     }
     fn is_type_var(&self, term: Term) -> bool {
         matches!(self.terms.kind(term), Kind::TypeVar(_))
+    }
+    /// Does this with interest only in the verdict and in what gets bound, not in the nested goals that are left.
+    fn for_the_verdict<X>(&mut self, f: impl FnOnce(&mut Self) -> X) -> X {
+        let before = std::mem::replace(&mut self.verdict_only, true);
+        let result = f(self);
+        self.verdict_only = before;
+        result
     }
     pub(crate) fn sized_goal(&mut self, of: Term) -> Term {
         let sized = self.items.lang().sized.expect("the trait `Sized`");

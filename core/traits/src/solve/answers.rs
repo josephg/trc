@@ -1,6 +1,6 @@
 //! Goals without inference variables: each has one answer for the project, unless it hangs on what the asking body
 //! defines.
-use super::{assoc::Projected, empty, select::Selected, Asker, Choice, Lifetimes, Own, Pending, Relation};
+use super::{assoc::Projected, empty, select::Selected, Asker, Choice, Lifetimes, Lowest, Own, Pending, Relation};
 use crate::{env::Envs, ids::*, items::*, known::*, term::*, terms::Terms};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -30,8 +30,8 @@ pub(super) struct Search {
     stack: Vec<Asked>,
     /// Answers that rest on a goal which is still on the stack.
     provisional: FxHashMap<Asked, Provisional>,
-    /// The lowest goal of the stack that was asked within itself, for the one that is worked on.
-    lowest: usize,
+    /// For the goal that is worked on.
+    lowest: Lowest,
     /// Levels of nested questions below the one that is worked on.
     height: u16,
     reads: Vec<Read>,
@@ -43,7 +43,7 @@ pub(super) struct Search {
 #[derive(Clone, Copy)]
 struct Provisional {
     found: Found,
-    lowest: usize,
+    lowest: Lowest,
     /// No choice was made on the way.
     is_plain: bool,
 }
@@ -53,7 +53,7 @@ impl Default for Search {
         Search {
             stack: vec![],
             provisional: FxHashMap::default(),
-            lowest: usize::MAX,
+            lowest: Lowest::default(),
             height: 0,
             reads: vec![],
             own: FxHashMap::default(),
@@ -74,7 +74,7 @@ impl Search {
 
 /// What a search leaves aside while it works on a goal that has nothing to do with it.
 struct Aside {
-    lowest: usize,
+    lowest: Lowest,
     height: u16,
     reads: Vec<Read>,
     relations: Vec<Relation>,
@@ -173,12 +173,12 @@ impl<'w, I: Items> Asker<'w, I> {
         }
         let without_reason = |verdict| Found { verdict, by: None, value: None, height: 0 };
         if let Some(&Provisional { found, lowest, .. }) = self.search.provisional.get(&key) {
-            self.search.lowest = self.search.lowest.min(lowest);
+            self.search.lowest.include(lowest);
             self.search.height = self.search.height.max(found.height);
             return found;
         }
         if let Some(i) = self.search.stack.iter().rposition(|asked| *asked == key) {
-            self.search.lowest = self.search.lowest.min(i);
+            self.search.lowest.include(Lowest(Some(i)));
             let all_hold = self.search.stack[i..].iter().all(|&(goal, _)| self.is_coinductive(goal));
             let holds = all_hold && matches!(self.terms.kind(goal), Kind::Trait(_) | Kind::ForAll(_));
             return without_reason(if holds { Verdict::Yes } else { Verdict::TooDeep });
@@ -245,13 +245,13 @@ impl<'w, I: Items> Asker<'w, I> {
         self.search.stack.pop();
         let (lowest, mut height) = (self.search.lowest, self.search.height);
         let mut reads = self.take_back(aside, worked_out);
-        let rests_on_open = lowest < at && verdict != Verdict::No;
-        self.search.lowest = self.search.lowest.min(lowest);
+        let rests_on_open = lowest.is_below(at) && verdict != Verdict::No;
+        self.search.lowest.include(lowest);
         self.search.height = self.search.height.max(if rests_on_open { height } else { height + 1 });
         // All members of a cycle have one height, the highest they lead to outside of it and their number: so it does
         // not matter where one came in.
-        if lowest == at {
-            let members = self.search.provisional.values().filter(|x| x.lowest >= at).count() as u16;
+        if lowest == Lowest(Some(at)) {
+            let members = self.search.provisional.values().filter(|x| !x.lowest.is_below(at)).count() as u16;
             height = height.saturating_add(members);
             if members > 0 {
                 self.search.height = self.search.height.max(height.saturating_add(1));
@@ -269,7 +269,7 @@ impl<'w, I: Items> Asker<'w, I> {
 
         // An answer that rests on a question still open is good only while that is open; a no would be one in any case.
         if rests_on_open {
-            for other in self.search.provisional.values_mut().filter(|x| x.lowest >= at) {
+            for other in self.search.provisional.values_mut().filter(|x| !x.lowest.is_below(at)) {
                 other.lowest = lowest;
                 other.is_plain &= verdict == Verdict::Yes;
             }
@@ -301,7 +301,7 @@ impl<'w, I: Items> Asker<'w, I> {
         }
         let mut members = vec![];
         self.search.provisional.retain(|&key, x| {
-            let is_member = x.lowest >= at;
+            let is_member = !x.lowest.is_below(at);
             if is_member {
                 members.push((key, *x));
             }
@@ -322,7 +322,7 @@ impl<'w, I: Items> Asker<'w, I> {
 
     fn put_aside(&mut self) -> Aside {
         Aside {
-            lowest: std::mem::replace(&mut self.search.lowest, usize::MAX),
+            lowest: std::mem::take(&mut self.search.lowest),
             height: std::mem::take(&mut self.search.height),
             reads: std::mem::take(&mut self.search.reads),
             relations: std::mem::take(&mut self.for_lifetimes.relations),

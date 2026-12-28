@@ -94,16 +94,17 @@ impl Parser<'_, '_> {
             Kind::Static
         } else if name == "'_" {
             Kind::Erased
-        } else if let Some((depth, i)) = self.bound(name) {
-            Kind::Bound(depth, i)
+        } else if let Some(bound) = self.bound(name) {
+            bound
         } else {
             Kind::Named(self.param(name).unwrap_or_else(|| panic!("the lifetime {name}")))
         };
         self.make(kind, &[])
     }
-    fn bound(&self, name: &str) -> Option<(u16, u16)> {
+    fn bound(&self, name: &str) -> Option<Kind> {
         let mut outwards = self.scope.binders.iter().rev().enumerate();
-        outwards.find_map(|(depth, names)| Some((depth as u16, names.iter().position(|n| n == name)? as u16)))
+        outwards
+            .find_map(|(depth, names)| Some(Kind::Bound(depth as u16, names.iter().position(|n| n == name)? as u16)))
     }
     fn param(&self, name: &str) -> Option<u32> {
         self.scope.params.iter().position(|(n, _)| n == name).map(|i| i as u32)

@@ -169,8 +169,11 @@ impl<I: Items> Asker<'_, I> {
         let mut own: FxHashMap<Term, Term> = FxHashMap::default();
         for side in equal().flat_map(|r| r.sides) {
             let root = groups.root(side);
-            let low = lowest.entry(root).or_insert(u32::MAX);
-            *low = level(side).min(*low);
+            let its_level = level(side);
+            lowest
+                .entry(root)
+                .and_modify(|low| *low = its_level.min(*low))
+                .or_insert(its_level);
             if matches!(self.terms.kind(side), Kind::Placeholder(p) if p >= floor) {
                 let other = own.insert(root, side);
                 if other.is_some_and(|other| other != side) {
