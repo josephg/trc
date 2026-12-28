@@ -26,7 +26,7 @@ vendored crate (most MIT/Apache-2.0; each must be looked at once before the firs
 ## What has come of it
 `--std real` compiles programs against the unchanged rust-src on arm64 macOS, x86-64 Linux, wasm32-wasip1 and wasm32-unknown-unknown. The study below is from before that and is
 kept for its reasons. The images are made by the compiler, one on the other, the last with machine code, optimised. What is still replaced in the text is core/src/lib/std.patch, see "A newer
-library" in docs/design/shipping-std.md. On WASI the crate libc finds a libc of ours (core/src/wasi/libc.rs), on wasm32-unknown-unknown std needs none.
+library" in docs/design/shipping-std.md. On WASI the crate libc finds a libc of ours (core/src/lib/wasi_libc.rs), on wasm32-unknown-unknown std needs none.
 What is missing before it can be the default: the count of crates and trees with nothing lost, `drop` in constants with the borrow checker's work, a patch for FreeBSD, backtraces with names.
 
 ## Where it stood

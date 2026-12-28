@@ -1,4 +1,4 @@
-//! Made by tools/routines.sh from core/rt/routines.rs: the runtime that programs get if they need it. By `target::Arch` and number: code, signature on
+//! Made by tools/routines.sh from core/src/lib/routines.rs: the runtime that programs get if they need it. By `target::Arch` and number: code, signature on
 //! wasm, relocations (`NONE`: the panic routine).
 #![cfg_attr(rustfmt, rustfmt_skip)]
 #![allow(dead_code)] // some are only called by others

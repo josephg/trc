@@ -870,7 +870,7 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
     let first = from[1].max(NBF.bits());
     g.pbatch.set_len(i0);
     // What every program reaches, first and with all that it uses: so the pages with it are few.
-    let hot: HashMap<&str, Vec<&str>> = include_str!("lib/hot.txt")
+    let hot: HashMap<&str, Vec<&str>> = include_str!("hot.txt")
         .lines()
         .map(|l| {
             let mut l = l.split(' ');
