@@ -54,8 +54,10 @@ def send_inputs():
 
 def send_tools():
     """What the comparison with rustc needs besides, always the same: a fast linker, and the reader of rustc's profiles."""
-    reader = f"cargo install --locked --git https://github.com/rust-lang/measureme --tag {MEASUREME} summarize --root {THERE}/measureme"
-    subprocess.run(["ssh", HOST, f"test -x {THERE}/measureme/bin/summarize || ~/.cargo/bin/{reader}"], check=True)
+    if subprocess.run(["ssh", HOST, f"test -x {THERE}/measureme/bin/summarize"]).returncode != 0:
+        # Through the queue: to compile beside a benchmark of somebody else would spoil it.
+        reader = f"cargo install --locked --git https://github.com/rust-lang/measureme --tag {MEASUREME} summarize --root {THERE}/measureme"
+        subprocess.run([Q, "test", "--on", HOST, "--cores", "4", "--name", "compare: reader of profiles", "--", reader], cwd=ROOT, check=True)
     if subprocess.run(["ssh", HOST, f"test -e {THERE}/mold/libexec/mold/ld"]).returncode == 0:
         return
     packed = subprocess.run(["curl", "-sSfL", MOLD], capture_output=True, check=True).stdout
