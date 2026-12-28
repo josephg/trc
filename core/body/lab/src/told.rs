@@ -47,6 +47,8 @@ fn places_of(code: &Code, inst: &Inst) -> Vec<PlaceId> {
             of_operand(a).into_iter().collect()
         }
         Op::Bin => of_operand(a).into_iter().chain(of_operand(b)).collect(),
+        // It may have begun on one of the ways only.
+        Op::Drop if inst.flags == DropState::Flag as u8 => Vec::new(),
         Op::Borrow | Op::Variant | Op::Len | Op::Drop => vec![PlaceId(a)],
         Op::Bounds => std::iter::once(PlaceId(a)).chain(of_operand(b)).collect(),
         Op::Store => written(PlaceId(a)).into_iter().chain(of_operand(b)).collect(),
@@ -185,5 +187,11 @@ fn fault(terms: &Terms, code: &Code, id: usize) -> Option<String> {
 
 /// The first fault in what is told of a body.
 pub fn fault_of(terms: &Terms, code: &Code) -> Option<String> {
-    (0..code.fns.len()).find_map(|id| fault(terms, code, id))
+    let of_one = |id: usize| {
+        let fault = fault(terms, code, id)?;
+        // With what stands there: enough to see it without running this once more.
+        let f = &code.fns[id];
+        Some(format!("{fault}\n{:?}\n{:?}\n{:?}", f.told, f.insts, f.labels))
+    };
+    (0..code.fns.len()).find_map(of_one)
 }
