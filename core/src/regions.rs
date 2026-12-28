@@ -114,6 +114,11 @@ pub struct Lives {
     pub(super) alone: bool,
     /// What is hidden behind the `impl Trait` of the result: its type, and where it is given.
     hidden: Vec<(Full, u32)>,
+    /// Each type that came into the body, and where: see `Maker::all_hold`.
+    pub(super) entered: Vec<(Full, u32)>,
+    /// The places of the made-up calls by which a fn becomes a pointer, and the parameters of closures. What their
+    /// types say of themselves is for who calls to see to.
+    assumed: Vec<u32>,
     /// The lifetimes that leave a body in what it gives back without a type that says so: which body, 0 for that of the
     /// fn, and which lifetime.
     pub(super) leaving: Vec<(u32, u32)>,
@@ -402,7 +407,8 @@ impl Maker<'_, '_> {
         let Some(f) = self.fx.cur else { return vec![] };
         let Some(sig) = self.fx.known_sig(f) else {
             if self.fx.has_text(f) {
-                fail(self.g.fns[f].sig, "the lifetimes in this signature are not known");
+                let why = self.fx.tl.known.unread.last().map_or(String::new(), |x| format!(": {}", x.1));
+                fail(self.g.fns[f].sig, format!("the lifetimes in this signature are not known{why}"));
             }
             return vec![];
         };
@@ -441,7 +447,12 @@ impl Maker<'_, '_> {
         let params = std::mem::take(&mut self.fx.tl.params);
         self.params(&mut s, sig, &params);
         self.fx.tl.params = params;
+        for i in &self.fx.tl.pointed {
+            let c = &self.fx.tl.calls[*i as usize];
+            s.assumed.extend(self.fx.tl.args_of(c).iter().chain([&c.to]));
+        }
         self.values(&mut s, sig);
+        self.all_hold(&mut s, sig);
         self.answered(&s);
         s
     }
@@ -727,6 +738,12 @@ impl Maker<'_, '_> {
                     s.call = (e.node as usize, s.edges.len(), vec![]);
                     self.called(s, sig, e.node as usize, e.tk)
                 }
+                // What is copied has to be `Copy` for these lifetimes, too.
+                K::Use if !self.moves(e.node) => {
+                    if let Some(a) = self.held(s, e.node).filter(|a| self.has_adt(a.ty)) {
+                        self.required(s, COPY, &[], &[a], e.tk);
+                    }
+                }
                 K::Bind => self.bound(s, e),
                 K::Told if e.x == constlife::CONSTANT => self.constant(s, sig, e.ty, e.tk),
                 K::Told if e.x == constlife::WRITTEN => self.told_args(s, sig, e),
@@ -805,10 +822,6 @@ impl Maker<'_, '_> {
             return;
         };
         self.relate(s, &a, &b, CO, tk, why);
-        // A new struct: its bounds hold.
-        if matches!(self.nodes[from as usize].el, El::Temp) && a.l.len() > 1 && self.has_bounds(a.ty) {
-            self.formed(s, &a, tk);
-        }
     }
     /// A coroutine yields or returns a value: `to` is the pair of both.
     fn give_flow(&mut self, s: &mut Lives, to: u32, e: &Ev) {
@@ -1077,8 +1090,7 @@ impl Maker<'_, '_> {
             };
             let of: Vec<Full> = std::iter::once(about).chain(args).collect();
             if !ask.lifes.is_empty() || of.len() > 1 {
-                self.by_ask(s, sig, ask.tr, &ask.lifes, &of, tk);
-                self.required(s, ask.tr, &ask.lifes, &of, tk);
+                self.has_trait(s, sig, ask.tr, &ask.lifes, &of, tk);
             }
             if ask.who != ITSELF {
                 continue;
@@ -1410,11 +1422,43 @@ impl Maker<'_, '_> {
             }
         }
     }
-    /// Do the lifetimes of the struct or enum have bounds?
-    pub(super) fn has_bounds(&mut self, t: Ty) -> bool {
-        self.kind_of(t)
-            .and_then(|a| self.fx.known_fields(a))
-            .is_some_and(|f| !f.outlives.is_empty() || !f.types.is_empty())
+    /// What must hold so that there can be the types of this body. Each comes in with a place: a variable, a value
+    /// without a name, one that is cast or built. So nobody else asks for what a type demands.
+    fn all_hold(&mut self, s: &mut Lives, here: &Sig) {
+        let mut asked = std::collections::HashSet::new();
+        for (a, tk) in std::mem::take(&mut s.entered) {
+            if !a.l.is_empty() && !a.ty.is_local() && asked.insert((a.ty, a.l.clone())) {
+                self.formed(s, &a, tk);
+                self.bounds_hold(s, here, &a, tk);
+            }
+        }
+    }
+    /// Is it a struct or enum, or a tuple or array with one, whose impl of `Copy` may ask something?
+    fn has_adt(&self, t: Ty) -> bool {
+        self.kind_of(t).is_some() || mods(t) == 0 && self.g.opened(t).parts.iter().any(|t| self.has_adt(*t))
+    }
+    /// The traits that the structs and enums in `a` ask for.
+    fn bounds_hold(&mut self, s: &mut Lives, here: &Sig, a: &Full, tk: u32) {
+        let o = self.g.opened(a.ty);
+        if a.l.is_empty() || o.open {
+            return;
+        }
+        let (own, parts) = self.segments(a);
+        let args: Vec<Ty> = o.parts.iter().copied().collect();
+        if let Some(id) = self.kind_of(a.ty) {
+            let x = &self.g.adts[id];
+            if x.nb != 0 {
+                let Some(fields) = self.fx.known_fields(id) else {
+                    return s.lose([a.ty, Ty::NONE]);
+                };
+                for b in self.g.bounds.slice(x.b0 as usize, x.nb as usize) {
+                    self.bound_asks(s, here, b, &fields.sig, own, &parts, &args, tk);
+                }
+            }
+        }
+        for (ty, l) in args.into_iter().zip(parts) {
+            self.bounds_hold(s, here, &Full { ty, l: l.into() }, tk);
+        }
     }
     /// What the type asks of its lifetimes.
     pub(super) fn formed(&mut self, s: &mut Lives, a: &Full, tk: u32) {
@@ -1478,7 +1522,7 @@ impl Maker<'_, '_> {
             if let Some(b) = self.said(&p, ty) {
                 let b = s.written(b);
                 self.relate(s, &a, &b, CO, e.tk, Why::Told);
-                return self.ask_form(s, ty, &p, e.tk);
+                return s.entered.push((b, e.tk));
             }
         }
         let Some(b) = self.said_beside(&p, &a) else {
@@ -1500,11 +1544,7 @@ impl Maker<'_, '_> {
         let own = e.x == 0
             || matches!(self.nodes[e.node as usize], n if n.par == NONE && matches!(n.el, El::Value | El::Temp));
         self.relate(s, &a, &b, if own { INV } else { CO }, e.tk, Why::Told);
-        if p.l.contains(&HOLE) {
-            let whole = Pat { l: b.l.to_vec(), ..Default::default() };
-            return self.ask_form(s, a.ty, &whole, e.tk);
-        }
-        self.ask_form(s, a.ty, &p, e.tk);
+        s.entered.push((b, e.tk));
     }
     fn bound(&mut self, s: &mut Lives, e: &Ev) {
         match (e.x & !OF_PARAM) as u32 {
@@ -1541,6 +1581,9 @@ impl Maker<'_, '_> {
                 r.l = r.l.iter().map(|x| if *x >= BOUND { *x } else { STATIC }).collect();
             }
             s.cur = was;
+            if !s.assumed.contains(&n) {
+                s.entered.push((r.clone(), s.here));
+            }
             Some(r)
         } else if x.el == El::Over {
             Some(self.over(s, n, ty))
@@ -2353,7 +2396,20 @@ impl Maker<'_, '_> {
             of_items: vec![],
         })
     }
-    /// A value of type `a` becomes the object `b`: the associated types that this names are those of `a`.
+    /// A value of type `a` becomes the object `b`: the associated types that this names are those of `a`. `a` becomes
+    /// the object `b`: it has to have its trait for these lifetimes. What binds one, as `dyn for<'a> Tr<'a>`, is left
+    /// to `items_become`.
+    fn has_trait_of(&mut self, s: &mut Lives, a: &Full, b: &Full, tk: u32) {
+        let Some(ask) = self.object_ask(b).filter(|x| !is_fn_trait(x.tr)) else {
+            return;
+        };
+        if ask.lifes.iter().chain(ask.args.iter().flat_map(|p| &p.l)).any(|x| *x >= BOUND) {
+            return;
+        }
+        let args = ask.types.iter().zip(&ask.args).map(|(t, p)| Full { ty: *t, l: p.l[..].into() });
+        let of: Vec<Full> = std::iter::once(a.clone()).chain(args).collect();
+        self.required(s, ask.tr, &ask.lifes, &of, tk);
+    }
     fn items_become(&mut self, s: &mut Lives, a: &Full, b: &Full, tk: u32) {
         let Some(tr) = self.g.dyn_ref(b.ty, b.ty) else { return };
         if is_fn_trait(tr.tr) || tr.args != b.ty || self.deep > 4 {
@@ -2410,6 +2466,13 @@ impl Maker<'_, '_> {
                 s.edge(*x, *y, tk, Why::Cast);
                 s.edge(*y, *x, tk, Why::Cast);
             }
+        }
+    }
+    /// These types have to have the trait. As with rustc a bound here goes before an impl, also where that would take
+    /// more: `where (): Tr<'a>` beside an `impl Tr<'static> for ()`.
+    fn has_trait(&mut self, s: &mut Lives, here: &Sig, tr: TraitId, lifes: &[u32], of: &[Full], tk: u32) {
+        if !self.by_ask(s, here, tr, lifes, of, tk) {
+            self.required(s, tr, lifes, of, tk);
         }
     }
     /// The impl of `tr` for these types is asked for: what it takes for the same type or lifetime has to be the same.
@@ -3495,6 +3558,7 @@ impl Maker<'_, '_> {
                     None => self.closure_to(s, a.ty, b, tk),
                 }
                 self.items_become(s, a, b, tk);
+                self.has_trait_of(s, a, b, tk);
             }
             // The last field of a struct has become unsized, and with it one parameter.
             (Tk::App(x, ..), Tk::App(y, ..)) if x == y => {
@@ -3842,10 +3906,7 @@ impl Maker<'_, '_> {
             let of: Vec<Full> = (0..self.g.traits[tr].np as usize)
                 .map(|i| Full { ty: args[i], l: parts[i].into() })
                 .collect();
-            self.by_ask(s, here, tr, &lifes, &of, tk);
-            // The impl may say that lifetimes of `Self` and of what the trait is given are the same, as `impl<'a>
-            // Extend<&'a T> for ..`.
-            self.required(s, tr, &lifes, &of, tk);
+            self.has_trait(s, here, tr, &lifes, &of, tk);
             // `us.go()` with an `impl<F: Fn(&u8)> Go for F`.
             if !is_fn_trait(tr) && of.iter().any(|x| self.holds_code(s, x.ty)) {
                 self.general_at(s, here, general::Asked { tr: Some(tr), lifes, of }, tk, 0);
@@ -3860,18 +3921,19 @@ impl Maker<'_, '_> {
         };
         // A fn that becomes a pointer takes what its own parameters say of their lifetimes for granted: `'b: 'a` in a
         // `&mut Cx<'a, 'b>` with a field `&'a mut Of<'b>`. Who calls the pointer sees to that.
-        let mut granted = vec![];
-        if self.fx.tl.pointed.binary_search(&(s.call.0 as u32)).is_ok() {
+        // Nor does rustc ask that of one that is only named.
+        let (mut granted, mut granted_types) = (vec![], vec![]);
+        if c.named || self.fx.tl.pointed.binary_search(&(s.call.0 as u32)).is_ok() {
             let types = self.g.list(fun.params);
             for (p, t) in sig.params.iter().zip(types) {
-                self.fx.implied(*t, &p.l, &p.tys, &mut granted, &mut vec![]);
+                self.fx.implied(*t, &p.l, &p.tys, &mut granted, &mut granted_types);
             }
         }
         for (a, b) in sig.outlives.iter().filter(|x| x.1 & PERHAPS == 0 && !granted.contains(x)) {
             s.edge(at(*a), at(*b), tk, Why::Predicate);
         }
         // That it may outlive any asks for nothing.
-        for (i, b) in sig.types.iter().filter(|x| x.1 & PERHAPS == 0) {
+        for (i, b) in sig.types.iter().filter(|x| x.1 & PERHAPS == 0 && !granted_types.contains(x)) {
             let i = i.param_number();
             let Some(l) = parts.get(i as usize) else { continue };
             self.all_outlive(s, args[i as usize], l, at(*b), tk, Why::Predicate);
@@ -3895,7 +3957,7 @@ impl Maker<'_, '_> {
         if let (Some(a), true) = (&mut ret, sig.hides.is_some() || sig.out.is_some()) {
             self.captured_by(s, &sig, (fun.ret, &args), &own, a, tk);
         }
-        if let (Some(a), Some(b), false) = (ret, self.held(s, c.to), s.dead) {
+        if let (Some(a), Some(b), false) = (ret, self.held(s, c.to), s.dead || c.named) {
             self.relate(s, &a, &b, CO, tk, Why::Boring);
         }
         let bounds = self.g.bounds.slice(fun.b0 as usize, fun.nb as usize);
@@ -4021,6 +4083,7 @@ impl Maker<'_, '_> {
         };
         let names = if list == 0 { vec![] } else { own_lifes(g, list) };
         let (mut q, mut lifes, mut i) = (c.said + 1, names.into_iter(), fun.nig as usize);
+        let some_late = sig.late.iter().any(|x| *x);
         let of = |sig: &Sig, name: u32| {
             if name == s::STATIC {
                 Some(STATIC)
@@ -4031,7 +4094,16 @@ impl Maker<'_, '_> {
         while !matches!(g.tok(q), k::GT | k::SHR) {
             if g.tok(q).kind() == k::LIFE {
                 let name = g.tok(q).payload();
-                let Some(b) = lifes.next().and_then(|n| of(sig, n)) else {
+                // Where a caller cannot name one of the fn's lifetimes those that are given say nothing: rustc warns.
+                let Some(b) = lifes.next().filter(|_| !some_late).map(|n| of(sig, n)) else {
+                    q += 1;
+                    if g.tok(q) != k::COMMA {
+                        return;
+                    }
+                    q += 1;
+                    continue;
+                };
+                let Some(b) = b else {
                     return s.lose([Ty::NONE; 2]);
                 };
                 // `'_` says nothing.
@@ -4056,13 +4128,19 @@ impl Maker<'_, '_> {
                 // `_` says nothing.
                 if g.tok(q) != kw(s::UNDERSCORE) {
                     let is = Full { ty: args[i], l: (*l).into() };
-                    let Some(a) = self.fx.known_at(q, here, false).and_then(|p| self.said_beside(&p, &is)) else {
+                    let from = if q == c.said + 1 { c.said } else { q };
+                    let Some(a) = self.fx.known_in_list(from, here).and_then(|p| self.said_beside(&p, &is)) else {
                         return s.lose([args[i], Ty::NONE]);
                     };
                     let a = s.written(a);
                     self.relate(s, &a, &is, INV, tk, Why::Told);
                 }
-                (q, i) = (g.skip_ty(q), i + 1);
+                q = if q == c.said + 1 {
+                    skip_first(g, c.said)
+                } else {
+                    g.skip_ty(q)
+                };
+                i += 1;
             }
             if g.tok(q) != k::COMMA {
                 return;
@@ -4075,75 +4153,46 @@ impl Maker<'_, '_> {
     fn impl_bounds(&mut self, s: &mut Lives, im: TImplId, params: &[Ty], own: &[u32], parts: &[Vec<u32>], tk: u32) {
         let g = self.g;
         let x = &g.timpls[im];
+        let Some(needs) = self.fx.known_needs(im) else {
+            return s.lose([x.args, Ty::NONE]);
+        };
         let parts: Vec<&[u32]> = parts.iter().map(|x| &x[..]).collect();
+        let at = |x: u32| {
+            if x == STATIC || x >= BOUND {
+                x
+            } else {
+                own.get(x as usize - 1).copied().unwrap_or(UNKNOWN)
+            }
+        };
+        for (a, b) in needs.outlives.iter().filter(|x| x.1 & PERHAPS == 0) {
+            // Where it is any, `general` asks.
+            if at(*a) < BOUND && at(*b) < BOUND {
+                s.edge(at(*a), at(*b), tk, Why::Predicate);
+            }
+        }
+        for (t, b) in needs.types.iter().filter(|x| x.1 & PERHAPS == 0 && x.0 != Ty::NONE) {
+            let Some(i) = t.param_row().map(|i| i as usize) else {
+                continue;
+            };
+            if at(*b) < BOUND && i < params.len() {
+                self.all_outlive(s, params[i], parts[i], at(*b), tk, Why::Predicate);
+            }
+        }
+        let sig: Rc<Sig> = Sig {
+            n: needs.head.n,
+            asks: needs.asks.clone(),
+            whole: needs.whole.clone(),
+            ..Default::default()
+        }
+        .into();
+        let here = s.sig.clone().unwrap_or_default();
         for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
             if is_fn_trait(b.tr) {
                 self.impl_calls(s, im, b, params, own, &parts, tk);
-                continue;
-            }
-            if !b.tr.is_trait() || g.traits[b.tr.expect_trait()].np < 2 {
-                continue;
-            }
-            let types = g.trargs(b.tr.expect_trait(), &b.args).to_vec();
-            let (lifes, pats) = self.said_by_impl(im, b.tr.expect_trait(), &types);
-            let lifes: Vec<u32> = lifes
-                .iter()
-                .map(|x| {
-                    if *x == STATIC {
-                        STATIC
-                    } else {
-                        own.get((*x as usize).wrapping_sub(1)).copied().unwrap_or(UNKNOWN)
-                    }
-                })
-                .collect();
-            // `L::Error` of `impl<'a, L: Logos<'a>, E: Into<L::Error>>` is that of the bound on `L`.
-            let needs = self.fx.known_needs(im);
-            let around = std::mem::replace(
-                &mut self.given,
-                needs.map(|x| Sig { asks: x.asks.clone(), ..Default::default() }.into()),
-            );
-            let of: Option<Vec<Full>> = types
-                .into_iter()
-                .zip(&pats)
-                .map(|(t, p)| self.asked(s, p, t, own, &parts, params))
-                .collect();
-            self.given = around;
-            match of {
-                Some(of) => self.required(s, b.tr.expect_trait(), &lifes, &of, tk),
-                None => s.lose([b.args, Ty::NONE]),
+            } else {
+                self.bound_asks(s, &here, b, &sig, own, &parts, params, tk);
             }
         }
-    }
-    /// What the bound `types[0]: tr<types[1..]>` of an impl says of its lifetimes and of those types.
-    fn said_by_impl(&mut self, im: TImplId, tr: TraitId, types: &[Ty]) -> (Vec<u32>, Vec<Pat>) {
-        let mut pats: Vec<Pat> = types
-            .iter()
-            .map(|t| {
-                let mut p = Pat::default();
-                self.fx.unknown(*t, &mut p.l, &mut p.tys);
-                p
-            })
-            .collect();
-        // Without lifetimes the types say it all.
-        if self.g.traits[tr].lt == 0 && !pats.iter().any(|p| p.l.contains(&UNKNOWN)) {
-            return (vec![], pats);
-        }
-        let needs = self.fx.known_needs(im);
-        let ask = needs
-            .iter()
-            .flat_map(|n| n.asks.iter().chain(&n.whole))
-            .find(|a| a.tr == tr && a.who == types[0] && a.types == types[1..]);
-        let Some(ask) = ask else { return (vec![], pats) };
-        let who = self.bound_whole(ask);
-        for (p, is) in pats
-            .iter_mut()
-            .zip(std::iter::once(who.as_ref()).chain(ask.args.iter().map(Some)))
-        {
-            if let Some(is) = is {
-                *p = is.clone();
-            }
-        }
-        (ask.lifes.clone(), pats)
     }
     /// `F: Fn(I) -> O` of an impl: what stands for `F` is called with an `I`.
     fn impl_calls(
@@ -4378,11 +4427,7 @@ impl Maker<'_, '_> {
                 self.given = around;
                 let Some(who) = who else { return };
                 let who = [who];
-                // `where &'a T: Tr` may be why the bound holds.
-                if here.whole.iter().any(|a| b.tr == a.tr) {
-                    self.by_ask(s, here, b.tr.expect_trait(), &[], &who, tk);
-                }
-                return self.required(s, b.tr.expect_trait(), &[], &who, tk);
+                return self.has_trait(s, here, b.tr.expect_trait(), &[], &who, tk);
             }
             // `I: Compare<char> + Compare<&'a str>`: the one for these types.
             let ask = sig
@@ -4423,8 +4468,7 @@ impl Maker<'_, '_> {
                 }
             };
             let lifes: Vec<u32> = ask.map_or(vec![], |a| a.lifes.iter().map(life).collect());
-            self.by_ask(s, here, b.tr.expect_trait(), &lifes, &l, tk);
-            return self.required(s, b.tr.expect_trait(), &lifes, &l, tk);
+            return self.has_trait(s, here, b.tr.expect_trait(), &lifes, &l, tk);
         }
         // `I: Iterator<Item = T>`.
         let it = b.tr.expect_item();
@@ -5355,7 +5399,12 @@ impl Maker<'_, '_> {
         if self.g.fns[f].np != 0 {
             self.fx.ltl.extend(self.g.tuple_of(args));
         }
-        self.called_fn(s, sig, &Called { f: Some(f), gv, args: (c.args.0 + 1, c.args.1), to: c.to, said: 0 }, tk);
+        self.called_fn(
+            s,
+            sig,
+            &Called { f: Some(f), gv, args: (c.args.0 + 1, c.args.1), to: c.to, said: 0, named: false },
+            tk,
+        );
         self.fx.ltl.truncate(gv as usize);
     }
     /// A call of a value whose type has an impl of `FnOnce`.
@@ -5489,8 +5538,6 @@ impl Maker<'_, '_> {
         }
         if let (Some(a), Some(b)) = (ret, self.held(s, c.to)) {
             self.relate(s, &a, &b, CO, tk, Why::Boring);
-            // A closure may count on it: see `given_by`.
-            self.formed(s, &a, tk);
         }
     }
 
@@ -5510,6 +5557,8 @@ impl Maker<'_, '_> {
             changed: vec![],
         });
         s.cur = e.node;
+        // What the types of its parameters say of themselves is given to its body: who calls it sees to that.
+        s.assumed.extend(self.fx.tl.asked_of(e.node).iter().map(|a| a.1));
         let l: Vec<(u32, u32, u32)> = self.fx.tl.asked_of(e.node).iter().filter(|a| a.2 > ALONE).copied().collect();
         for (_, n, q) in l {
             let ty = self.ty(n);
