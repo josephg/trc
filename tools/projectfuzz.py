@@ -5,8 +5,10 @@ A project has 3 to 30 libraries with random edges, of which some exist in two ve
 statics, thread locals, destructors, panics, closures, macros, traits, C libraries that call back, made files, build scripts, allocators. Each crate has options of its own.
 The calls are those that cargo makes. They are done by rustc, by DERUST with a process for each, and by DERUST in one process: with one thread and with eight, in the order of the
 plan and in others. All programs must say the same, and those of one process must be the same files each time. Some libraries have tests, whose programs are made too.
-Then a process that stays builds the project, and again after each of a few edits, of which some have an error at first: it must give the files of a new build. DERUST_JITTER is set for the builds with eight threads:
-with a compiler that has debug assertions threads meet by it that seldom do.
+DERUST_JITTER is set for the builds with eight threads: with a compiler that has debug assertions threads meet by it that seldom do.
+Then a process that stays builds the project, and again after each of a row of edits (`EDITS`), right and wrong ones, and those that go back. After each a new process builds the same text.
+Exit code, programs, errors with their places and warnings have to be equal. `--only-edits` does nothing else and needs no rustc: `--only-edits -n 4 --edits 500` is a run for a night, which
+also tells how the memory grows. Faults of the engine that are in `KNOWN` are counted and do not fail; with `--known` it fails, too, when one of them is gone.
 `-n 1 -s SEED` makes a project again, `--keep` keeps those that fail: `src/`, `plan`, and `calls` for a shell. `--reduce` makes them small first, as long as the fault is of the same kind."""
 import argparse
 import os
@@ -19,7 +21,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -47,6 +49,10 @@ unsafe impl std::alloc::GlobalAlloc for Counts {
 }
 unsafe extern "C" { fn who_am_i() -> u64; }
 pub fn who() -> u64 { unsafe { who_am_i() } }
+pub fn placed(x: &[u64]) -> u64 { std::panic::Location::caller().column() as u64 + x[0] * who() + "ab".repeat(x[1] as usize).len() as u64 }
+// Errors that come up when code is made, for whoever calls them: see `EDITS`.
+pub fn late<T>() { const { assert!(size_of::<T>() > 1, "too small") } }
+pub fn endless<T>(n: u32) { if n > 0 { endless::<(T,)>(n - 1) } }
 """
 
 # Macros that are programs themselves: one of each kind. What they make depends on the number of tokens, which all compilers count in the same way.
@@ -253,6 +259,12 @@ class Call:
         self.kind, self.name, self.needs, self.words, self.environment = kind, name, needs, words, dict(environment)
 
 
+def c_library(source):
+    """Makes the `.a` file beside a source."""
+    subprocess.run(["cc", "-c", "-O1", "-fPIC", source.name, "-o", f"{source.stem}.o"], cwd=source.parent, check=True)
+    subprocess.run(["ar", "rcs", f"lib{source.stem}.a", f"{source.stem}.o"], cwd=source.parent, check=True)
+
+
 class Project:
     def __init__(self, seed, without=()):
         self.chance = chance = random.Random(seed)
@@ -295,7 +307,7 @@ class Project:
         # Some only hand on what is below.
         exports = "".join(f"pub use {alias} as below_{alias};\n" for alias, _ in needs if chance.random() < 0.3)
         inner = lambda argument: calls_of(chance, needs, chance.choice([0, 1, 1, 2]), argument)
-        self.files[f"src/{l.id}.rs"] = "#![allow(unused, static_mut_refs)]\n" + exports + "\n".join(PARTS[p][0](l, inner) for p in l.parts) + "\n"
+        self.files[f"src/{l.id}.rs"] = "#![allow(unused, static_mut_refs, macro_expanded_macro_exports_accessed_by_absolute_paths)]\n" + exports + "\n".join(PARTS[p][0](l, inner) for p in l.parts) + "\n"
         extra = []
         if "signs" in l.parts:
             self.files[f"src/{l.id}_signs.rs"] = "#[macro_export] " + signs.COUNT + "".join(m.text for m in signs_of(l))
@@ -313,7 +325,8 @@ class Project:
 
     def build_script(self, l):
         name = f"build_{l.id}"
-        self.files[f"src/{name}.rs"] = f'fn main() {{ let to = std::env::var("OUT_DIR").unwrap(); std::fs::write(format!("{{to}}/built.rs"), format!("pub const BUILT: &[u64] = &{{:?}};", (0..{l.constant % 40}u64).map(|x| x * x).collect::<Vec<_>>())).unwrap(); }}\n'
+        self.files[f"src/{l.id}_number.txt"] = str(l.constant % 40)
+        self.files[f"src/{name}.rs"] = f'fn main() {{ println!("cargo::rerun-if-changed=src/{l.id}_number.txt"); let n: u64 = std::fs::read_to_string("src/{l.id}_number.txt").unwrap().parse().unwrap(); let to = std::env::var("OUT_DIR").unwrap(); std::fs::write(format!("{{to}}/built.rs"), format!("pub const BUILT: &[u64] = &{{:?}};", (0..n).map(|x| x * x).collect::<Vec<_>>())).unwrap(); }}\n'
         made = self.add(Call("P", name, [], self.words(name, name, "2021", "bin", [])))
         return self.add(Call("R", l.id, [made], [f"@OUT@/{name}-{name}"], {"OUT_DIR": f"@OUT@/out_{l.id}"}))
 
@@ -364,7 +377,7 @@ class Project:
         text = "#![allow(unused)]\n" + ("#[global_allocator] static COUNTS: base::Counts = base::Counts;\n" if counts else "")
         text += f'#[unsafe(no_mangle)] extern "C" fn who_am_i() -> u64 {{ {i} }}\nfn main() {{\n    ' + ("base::be_calm();\n    " if aborts else "")
         text += "std::panic::set_hook(Box::new(|_| ()));\n    let x = std::env::args().count() as u64 + " + str(chance.randrange(1000)) + ";\n    " + "\n    ".join(lines)
-        text += '\n    println!("{} {} {}", base::who(), base::record(), base::MADE.load(std::sync::atomic::Ordering::SeqCst) > 0);\n}\n'
+        text += '\n    println!("{} {} {} {}", base::who(), base::placed(&[1, 2]), base::record(), base::MADE.load(std::sync::atomic::Ordering::SeqCst) > 0);\n}\n'
         self.files[f"src/{name}.rs"] = text
         needs = [("base", libraries[0]), *needs]
         self.add(Call("P", name, sorted(self.numbers[l] for l in self.all_below(needs)), self.words(name, name, chance.choice(["2021", "2024"]), "bin", needs) + options))
@@ -406,8 +419,7 @@ class Project:
         (top / "c").mkdir()
         for name, text in self.c.items():
             (top / "c" / f"{name}.c").write_text(text)
-            subprocess.run(["cc", "-c", "-O1", "-fPIC", f"{name}.c", "-o", f"{name}.o"], cwd=top / "c", check=True)
-            subprocess.run(["ar", "rcs", f"lib{name}.a", f"{name}.o"], cwd=top / "c", check=True)
+            c_library(top / "c" / f"{name}.c")
 
     def folder(self, way):
         """An empty one for all that is made, with the folders of the build scripts."""
@@ -594,86 +606,398 @@ def without_options(project, i, option):
     return smaller
 
 
-def edit(project, chance, texts=True):
-    """Changes a source as somebody would: a number, a line that moves the others, or a file that is only included. Gives its name."""
+# ---- edits ----
+
+NUMBER = re.compile(r"\b\d{3,}\b")
+
+
+def at_number(put):
+    """An edit that writes something else for one of the numbers."""
+
+    def change(text, chance):
+        numbers = list(NUMBER.finditer(text))
+        if numbers:
+            m = chance.choice(numbers)
+            return text[: m.start()] + put(m[0]) + text[m.end() :]
+
+    return change
+
+
+def at_fn(put):
+    """The same for the place and the name of a fn."""
+
+    def change(text, chance):
+        fns = list(re.finditer(r"\bpub fn (\w+)", text))
+        if fns:
+            m = chance.choice(fns)
+            return text[: m.start()] + put(m[1]) + text[m.end() :]
+
+    return change
+
+
+def without_bracket(text, chance):
+    ends = [m.start() for m in re.finditer(r"[})]", text)]
+    if ends:
+        at = chance.choice(ends)
+        return text[:at] + text[at + 1 :]
+
+
+CRATE, BASE_FILE, NAMED, READ, C = "crate", "base", "named by a macro", "read by a build script", "C"
+GONE = object()
+# Per sort of edit: of which files, and what it makes of the text; None if it can't.
+EDITS = {
+    "number": (CRATE, at_number(lambda n: str(int(n) + 1))),
+    "line": (CRATE, lambda text, chance: text.replace("\n", "\n// This moves the lines behind it.\n", 1)),
+    "column": (CRATE, at_fn(lambda name: f"/* here */ pub fn {name}")),
+    "column of a place": (BASE_FILE, lambda text, chance: text.replace("pub fn placed", "/* here */ pub fn placed", 1)),
+    "new fn": (CRATE, lambda text, chance: text + f"\npub fn new_{chance.randrange(10**6)}() -> u64 {{ {chance.randrange(100, 999)} }}\n"),
+    "renamed": (CRATE, at_fn(lambda name: f"pub fn {name}_moved")),
+    "wrong fn": (CRATE, lambda text, chance: text + f"\npub fn wrong_{chance.randrange(10**6)}() -> u64 {{ \"no number\" }}\n"),
+    "wrong type": (CRATE, at_number(lambda n: '("no number")')),
+    "wrong name": (CRATE, at_number(lambda n: "nobody_has_this")),
+    "wrong syntax": (CRATE, without_bracket),
+    "warning": (CRATE, at_number(lambda n: f"{{ let Idle = {n}; Idle }}")),
+    "denied": (CRATE, at_number(lambda n: f"{{ let _low: u8 = 300; {n} }}")),
+    "denied late": (CRATE, at_number(lambda n: f"([1, 2][7] * 0 + {n})")),
+    "wrong constant": (CRATE, at_number(lambda n: f"{{ base::late::<u8>(); {n} }}")),
+    "endless": (CRATE, at_number(lambda n: f"{{ base::endless::<u8>(3); {n} }}")),
+    "touched": (CRATE, lambda text, chance: text),
+    "named file": (NAMED, lambda text, chance: text + "more " if "fn" not in text else at_number(lambda n: str(int(n) + 1))(text, chance)),
+    "file gone": (NAMED, lambda text, chance: GONE),
+    "file of a build script": (READ, lambda text, chance: str(int(text) + 1)),
+    "C library": (C, lambda text, chance: re.sub(r"state = (\d+)", lambda m: f"state = {int(m[1]) + 1}", text)),
+}
+# What makes errors in other crates than the one with the edit.
+FAR = re.compile("_moved|base::late|base::endless")
+# These come up when code is made, and the first may end the search for others.
+WHEN_MADE = {"base::late": "evaluation panicked: too small", "base::endless": "while instantiating `endless`"}
+PLACE = re.compile(r":\d+:\d+\b")
+# Messages of lints that the edits lead to.
+LINTS = re.compile("error: (literal out of range for|this operation will panic at runtime)|warning")
+
+
+def edit(project, chance):
+    """Changes a source as somebody would, with nothing wrong. Gives its name."""
+    while True:
+        of, change = EDITS[chance.choice(["number", "number", "line", "named file"])]
+        file = chance.choice(files_of(project, of) or [None])
+        text = file and change(project.files[file], chance)
+        if text:
+            project.files[file] = text
+            (project.top / file).write_text(text)
+            return file
+
+
+def files_of(project, of):
+    if of == BASE_FILE:
+        return ["src/base.rs"]
+    if of == C:
+        return [f"c/{name}.c" for name in project.c]
     crates = [f"src/{c.name}.rs" for c in project.calls if f"src/{c.name}.rs" in project.files]
-    file = chance.choice(crates + [n for n in project.files if n.endswith("_made.rs") or texts and n.endswith(".txt")])
-    text = project.files[file]
-    numbers = list(re.finditer(r"\b\d{3,}\b", text))
-    if file.endswith(".txt"):
-        text += "more "
-    elif numbers and chance.random() < 0.7:
-        m = chance.choice(numbers)
-        text = f"{text[: m.start()]}{int(m[0]) + 1}{text[m.end() :]}"
-    else:
-        text = text.replace("\n", "\n// This moves the lines behind it.\n", 1)
-    project.files[file] = text
-    (project.top / file).write_text(text)
-    return file
+    endings = {NAMED: ("_made.rs", "_text.txt"), READ: ("_number.txt",)}
+    return crates if of == CRATE else [f for f in project.files if f.endswith(endings[of])]
 
 
-def broken(project, chance):
-    """Writes a source with an error, mostly: within a body, or a new fn that is wrong. The next build with the old text must not know of it. Gives its path."""
-    file = chance.choice([f"src/{c.name}.rs" for c in project.calls if f"src/{c.name}.rs" in project.files])
-    text = project.files[file]
-    numbers = list(re.finditer(r"\b\d{3,}\b", text))
-    if numbers and chance.random() < 0.7:
-        m = chance.choice(numbers)
-        text = text[: m.start()] + '("no number")' + text[m.end() :]
-    else:
-        text += '\npub fn is_wrong() -> u8 { "no number" }\n'
-    (project.top / file).write_text(text)
-    return file
+class Stays:
+    """A process that stays."""
 
+    def __init__(self, project, derust):
+        self.told = project.top / "told"
+        self.messages = open(self.told, "wb")
+        self.process = subprocess.Popen([derust, "x.rs", THREADS], env=environment(project, DERUST_STAY="1"), cwd=project.top, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.messages, text=True)
+        self.is_new = True
 
-def edited(project, args, times=3):
-    """What a process that stays gives after edits, against a new one: what is wrong, or None."""
-    chance, kept = random.Random(project.seed), dict(project.files)
-    out = project.folder("one")
-    (project.top / "plan").write_text(project.plan(out))
-    env = {**os.environ, "DERUST_WORLD": str(project.top / "plan"), "DERUST_STAY": "1", "RUSTC_BOOTSTRAP": "1"}
-    after, changed, edits = [], [], 0
-    told = project.top / "told"
-    with open(told, "w") as messages, subprocess.Popen([args.derust, "x.rs", THREADS], env=env, cwd=project.top, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=messages, text=True) as p:
-        clock = threading.Timer(SECONDS, p.kill)
+    def build(self):
+        """(exit code, or None if it has ended, and what it said)"""
+        before = self.told.stat().st_size
+        clock = threading.Timer(SECONDS, self.process.kill)
         clock.start()
-        answer = p.stdout.readline()
-        while answer.startswith("built 0 ") and edits < times:
-            time.sleep(0.05)  # a file that was changed just before it was read is read again
-            if chance.random() < 0.5:
-                file = broken(project, chance)
-                changed.append(f"{file} with an error")
-                for _ in range(chance.randint(1, 2)):
-                    p.stdin.write("build\n")
-                    p.stdin.flush()
-                    answer = p.stdout.readline()
-                (project.top / file).write_text(project.files[file])
-                if not re.match("built [01] ", answer):
-                    break
-                time.sleep(0.05)
-            edits += 1
-            changed.append(edit(project, chance, "texts" not in args.without))
-            p.stdin.write("build\n")
-            p.stdin.flush()
-            answer = p.stdout.readline()
-            after.append((dict(project.files), project.bytes()))
-        p.stdin.close()
-        p.wait()
-        clock.cancel()
-    wrong = None if answer.startswith("built 0 ") else f"after the edits of {changed} it says {answer.strip()!r}, exit {p.returncode}: {said(told.read_text(errors='replace'))}"
-    for n, (files, made) in enumerate(after if not wrong else []):
-        project.files = files
+        try:
+            if not self.is_new:
+                self.process.stdin.write("build\n")
+                self.process.stdin.flush()
+            answer = self.process.stdout.readline().split()
+        except BrokenPipeError:
+            answer = []
+        finally:
+            clock.cancel()
+        self.is_new = False
+        return int(answer[1]) if answer[:1] == ["built"] else None, self.told.read_bytes()[before:].decode(errors="replace")
+
+    def memory(self):
+        """MB in use."""
+        try:
+            return int(re.search(r"VmRSS:\s+(\d+)", Path(f"/proc/{self.process.pid}/status").read_text())[1]) / 1024
+        except (OSError, TypeError):
+            kept = subprocess.run(["ps", "-o", "rss=", "-p", str(self.process.pid)], capture_output=True, text=True).stdout.strip()
+            return int(kept) / 1024 if kept else 0
+
+    def end(self):
+        try:
+            self.process.stdin.close()
+            self.process.wait(10)
+        except (BrokenPipeError, subprocess.TimeoutExpired):
+            self.process.kill()
+            self.process.wait()
+        self.messages.close()
+
+
+def environment(project, **more):
+    return {**os.environ, "DERUST_WORLD": str(project.top / "plan"), "RUSTC_BOOTSTRAP": "1", "DERUST_JITTER": str(project.seed), **more}
+
+
+def messages(text):
+    """{file: Counter of its errors and warnings}, each with its first line and all of its places."""
+    found = defaultdict(Counter)
+    for part in re.split(r"\n(?=(?:error|warning)\b)|\n\n", text):
+        first = part.split("\n")[0]
+        if re.match(r"(error|warning)\b", part) and not re.search(r"aborting due to|warnings? emitted", first):
+            places = [p.rsplit("/", 1)[-1] for p in re.findall(r"(?:-->|:::) (\S+:\d+:\d+)", part)]
+            found[places[0].split(":")[0] if places else ""][" ".join([first, *places])] += 1
+    return found
+
+
+class Fault:
+    """KIND: CRASH, EXIT, PROGRAM, ERRORS, WARNINGS, AGAIN (building once more gives something else), RESTART (it asks for a new process), DIED. MORE and LESS: messages that only the process
+    that stays has, or only the new one."""
+
+    def __init__(self, kind, what, more=(), less=()):
+        self.kind, self.what, self.more, self.less = kind, what, Counter(more), Counter(less)
+        self.is_ignored = False  # Are the programs those from before the edit?
+        self.is_only_table = False  # Do the programs say the same, although they are other files of the same length?
+        self.is_silent = False  # Has one of them failed without any error?
+        self.is_only_place = False  # Do the messages differ in nothing but lines and columns?
+        self.is_only_often = False  # Have both the same messages, but one of them more often?
+        if more or less:
+            only = f"only here: {min(self.more)}" if more else f"missing: {min(self.less)}"
+            self.what += f"{sum(self.more.values())} messages too many, {sum(self.less.values())} missing; {only}"
+
+
+# Faults of today's engine (review/engine.md, findings 1 and 2): what it is, whether a fault is that, and whether every run must meet it (`--known`).
+KNOWN = {
+    "no lints after an edit within bodies": (lambda f, s: f.kind in ("EXIT", "ERRORS", "WARNINGS") and not f.more and f.less and all(LINTS.match(m) for m in f.less), True),
+    # The places that panics name are right, but not those in the table for backtraces.
+    "old columns in backtraces": (lambda f, s: f.is_only_table and s.sorts in ({"column"}, {"column of a place"}), True),
+    "files that a build script reads are not watched": (lambda f, s: f.is_ignored and s.sorts == {"file of a build script"}, True),
+    "C libraries are not watched": (lambda f, s: f.is_ignored and s.sorts == {"C library"}, True),
+    "an error that comes up when code is made tells the line from before an edit": (lambda f, s: f.kind == "ERRORS" and f.is_only_place and not f.is_only_often, False),
+    # Two threads read it. A new process does that, too.
+    "an error is told twice, or once more as `error in a dependency`": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and (f.more or f.less) and f.is_only_often, False),
+    # `project: crate .. failed: Elsewhere`, and the check that has the error never tells it. Seldom, and a new process does it, too.
+    "a build fails and names no error": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and f.is_silent, False),
+    "a full table asks for a new process": (lambda f, s: f.kind == "RESTART" and "tables are full" in f.what, False),
+}
+
+
+class Step:
+    """What has changed since the last build. `sorts`: names in `EDITS`, or `back`, `older`."""
+
+    def __init__(self, files, sorts):
+        self.files, self.sorts = files, sorts
+
+    def __str__(self):
+        return f"{', '.join(sorted(self.sorts))} in {', '.join(sorted(self.files))}"
+
+
+class Row:
+    """A row of edits of one project, right and wrong ones, in one process that stays, against new ones: `faults`, and `known`, the names of those in `KNOWN` with how often each was met."""
+
+    def __init__(self, project, args, length):
+        self.args, self.length, self.chance = args, length, random.Random(project.seed)
+        self.project = project = project.copy()
+        # Of crates that somebody works on all is said.
+        for i, c in enumerate(project.calls):
+            words = [w for k, w in enumerate(c.words) if w != "--cap-lints" and c.words[k - 1] != "--cap-lints"]
+            words += ["--warnings"] if c.kind != "R" else []
+            project.calls[i] = Call(c.kind, c.name, c.needs, words, c.environment)
         project.write(project.top)
-        wrong = project.in_one(args.derust, [THREADS])
-        new = project.bytes()
-        other = [name for name in new if made.get(name) != new[name]]
+        (project.top / "plan").write_text(project.plan(project.folder("one")))
+        self.text = {**project.files, **{f"c/{name}.c": text for name, text in project.c.items()}}
+        self.good = [self.text]  # as it was after each build that succeeded
+        self.wrong = False  # Is there an error?
+        self.faults, self.known, self.memory, self.edits = [], Counter(), [], []
+
+    def put(self, text):
+        """Writes the files that are to be others."""
+        project = self.project
+        for file in {*text, *self.text}:
+            if text.get(file) == self.text.get(file):
+                continue
+            path = project.top / file
+            if file not in text:
+                path.unlink()
+                continue
+            path.write_text(text[file])
+            if file.startswith("c/"):
+                c_library(path)
+        self.text = text
+
+    def step(self, goes_back):
+        chance, last = self.chance, self.good[-1]
+        if goes_back or self.wrong and chance.random() < 0.7:
+            step = Step({f for f in {*last, *self.text} if last.get(f) != self.text.get(f)}, {"back"})
+            self.put(last)
+            return step
+        text, step = dict(self.text), Step(set(), set())
+        several = chance.random() < 0.15
+        while len(step.sorts) < (chance.randint(2, 3) if several else 1):
+            sort = chance.choice([*EDITS, "older"])
+            if sort == "older":
+                file, old = chance.choice(files_of(self.project, CRATE)), chance.choice(self.good)
+                new = old[file]
+            else:
+                of, change = EDITS[sort]
+                there = [f for f in files_of(self.project, of) if f in text]
+                if several and (of in (READ, C) or sort.startswith("column")) or not there:
+                    continue
+                file = chance.choice(there)
+                new = change(text[file], chance)
+            if new is None or new == text[file] and sort != "touched" or file in step.files:
+                continue
+            if new is GONE:
+                del text[file]
+            else:
+                text[file] = new
+            step.files.add(file)
+            step.sorts.add(sort)
+            if sort == "touched":
+                os.utime(self.project.top / file)
+        self.put(text)
+        return step
+
+    def new_build(self):
+        """What `Stays.build` gives and the programs, by a new process. The files of the other one stay as they are."""
+        one, aside = self.project.top / "one", self.project.top / "aside"
+        one.rename(aside)
+        self.project.folder("one")
+        try:
+            done = subprocess.run([self.args.derust, "x.rs", THREADS], env=environment(self.project), cwd=self.project.top, capture_output=True, text=True, errors="replace", timeout=SECONDS)
+            return done.returncode, done.stderr, self.project.bytes()
+        except subprocess.TimeoutExpired:
+            return None, "hangs", {}
+        finally:
+            shutil.rmtree(one)
+            aside.rename(one)
+
+    def note(self, faults, number, step):
+        """Are all of them known?"""
+        new = []
+        for f in faults:
+            name = next((name for name, (fits, _) in KNOWN.items() if fits(f, step)), None)
+            if name:
+                self.known[name] += 1
+            else:
+                new.append(f"{f.kind} after edit {number}, {step}: {f.what}")
+            if self.args.verbose:
+                print(f"seed {self.project.seed}, edit {number}, {step}: {f.kind} {f.what}{f' (known: {name})' if name else ''}", flush=True)
+        self.faults += new
+        return not new
+
+    def outputs(self, programs):
+        """What PROGRAMS say, which are {name: bytes}."""
+        folder = self.project.top / "says"
+        folder.mkdir(exist_ok=True)
+        for name, made in programs.items():
+            (folder / f"{name}-{name}").write_bytes(made)
+            (folder / f"{name}-{name}").chmod(0o755)
+        said = self.project.outputs("says")
+        shutil.rmtree(folder)
+        return said
+
+    def compared(self, stayed, new, step):
+        """The faults of STAYED; both are (exit code, what was said, programs)."""
+        if new[0] not in (0, 1):
+            return [Fault("CRASH", f"exit code {new[0]} of a new process: {said(new[1])}")]
+        ours, theirs = messages(stayed[1]), messages(new[1])
+        of = lambda all, kind, files: Counter({m: n for f in files for m, n in all[f].items() if m.startswith(kind)})
+        every = {*ours, *theirs}
+        a, b = of(ours, "error", every), of(theirs, "error", every)
+        if stayed[0] != new[0]:
+            return [Fault("EXIT", f"exit code {stayed[0]} and not {new[0]}: {said(new[1] if new[0] else stayed[1])}; ", a - b, b - a)]
+        faults = []
+        other = [name for name in new[2] if stayed[2].get(name) != new[2][name]] if new[0] == 0 else []
         if other:
-            wrong = f"after edit {n + 1} of {changed} {other[0]} is another file than from a new process"
-        if wrong:
-            break
-    project.files = kept
-    project.write(project.top)
-    return wrong
+            faults.append(Fault("PROGRAM", f"{len(other)} of {len(new[2])} are other files, {other[0]} first"))
+            faults[-1].is_ignored = stayed[2] == self.programs
+            if any(sort.startswith("column") for sort in step.sorts):
+                have_length = all(len(stayed[2].get(name, b"")) == len(new[2][name]) for name in other)
+                faults[-1].is_only_table = have_length and self.outputs(stayed[2]) == self.outputs(new[2])
+        is_silent = not a or not b
+        # If several crates have errors, one may end before another has told its own. It must be one that can have some.
+        changed = {f for f in {*self.good[-1], *self.text} if self.good[-1].get(f) != self.text.get(f)}
+        is_far = "src/mac.rs" in changed or any(FAR.search(self.text.get(f, "")) for f in changed)
+        if a and b and (is_far or len(changed) > 1):
+            may = every if is_far else {re.sub(r"_(made\.rs|text\.txt|signs\.rs)$", ".rs", f.rsplit("/", 1)[-1]) for f in changed}
+            files = {f for f in every if f not in may or of(ours, "error", [f]) and of(theirs, "error", [f])}
+            a, b = of(ours, "error", files), of(theirs, "error", files)
+            every_text = "".join(self.text.values())
+            due = [says for call, says in WHEN_MADE.items() if call in every_text]
+            if sum(every_text.count(call) for call in WHEN_MADE) > 1:
+                a, b = (Counter({m: n for m, n in l.items() if not any(says in m for says in due)}) for l in (a, b))
+        if a != b:
+            faults.append(Fault("ERRORS", "", a - b, b - a))
+            at_all = [{m for m in l if not m.startswith("error: error in a dependency")} for l in (a, b)]
+            faults[-1].is_only_often = at_all[0] == at_all[1]
+            faults[-1].is_silent = is_silent
+            faults[-1].is_only_place = {PLACE.sub("", m) for m in a} == {PLACE.sub("", m) for m in b}
+        # The process that stays warns only of crates that it has compiled again.
+        edited = [f.rsplit("/", 1)[-1] for f in step.files] if "touched" not in step.sorts else []
+        a, b, near = of(ours, "warning", every), of(theirs, "warning", every), of(theirs, "warning", edited)
+        if new[0] == 0 and (a - b or near - a):
+            faults.append(Fault("WARNINGS", "", a - b, near - a))
+        return faults
+
+    def go(self):
+        project, stays, goes_back = self.project, Stays(self.project, self.args.derust), False
+        try:
+            code, text = stays.build()
+            if code != 0:
+                self.faults.append(f"INVALID: {code}, {said(text)}")
+                return self
+            self.programs = project.bytes()  # of the build before
+            for number in range(1, self.length + 1):
+                time.sleep(0.05)  # a file that was changed just before it was read is read again
+                step = self.step(goes_back)
+                self.edits.append(f"{number}: {step}")
+                code, text = stays.build()
+                if code in (None, 75):
+                    ends = Fault("DIED" if code is None else "RESTART", said(text) or f"exit {stays.process.poll()}")
+                    goes_back = False
+                    self.note([ends], number, step)
+                    stays.end()
+                    stays = Stays(project, self.args.derust)
+                    code, text = stays.build()
+                stayed = code, text, project.bytes()
+                self.memory.append(stays.memory())
+                if self.chance.random() < 0.2:
+                    again = self.compared((*stays.build(), project.bytes()), stayed, Step(set(), set()))
+                    for f in again:
+                        f.kind = "AGAIN"
+                    self.note(again, number, step)
+                new = self.new_build()
+                faults = self.compared(stayed, new, step)
+                are_known = self.note(faults, number, step)
+                if not are_known:
+                    # What comes of it later is no other fault.
+                    stays.end()
+                    stays = Stays(project, self.args.derust)
+                    stays.build()
+                self.programs = stayed[2]
+                self.wrong = new[0] != 0
+                # What it does not know of must not go on to the next edit.
+                goes_back = are_known and any(f.kind != "WARNINGS" for f in faults)
+                if not self.wrong and not goes_back:
+                    self.good.append(self.text)
+        finally:
+            stays.end()
+        return self
+
+    def growth(self):
+        l = self.memory
+        if len(l) < 3:
+            return "memory not measured"
+        half = len(l) // 2
+        return f"memory {l[0]:.0f} MB after the first edit, {l[half]:.0f} after {half + 1}, {l[-1]:.0f} after {len(l)}: {(l[-1] - l[0]) / (len(l) - 1):.1f} MB for each"
 
 
 def said(text):
@@ -721,9 +1045,11 @@ def examine(project, args, only=None):
         if other:
             project.way = n
             return "BYTES", f"{way}: {other[0]} is another file than with -j1"
-    wrong = None if args.no_edits or only not in (None, "EDITS") else edited(project, args)
-    if wrong:
-        return "EDITS", wrong
+    if args.edits and only in (None, "EDITS"):
+        faults = Row(project, args, args.edits).go().faults
+        project.write(project.top)
+        if faults:
+            return "EDITS", faults[0]
 
 
 def case(seed, args):
@@ -745,6 +1071,38 @@ def case(seed, args):
         return seed, len(project.calls), fault
 
 
+def row(seed, args):
+    with tempfile.TemporaryDirectory(prefix=f"edits-{seed}-") as folder:
+        project = Project(seed, args.without)
+        project.top = Path(folder)
+        r = Row(project, args, args.edits).go()
+        if r.faults and args.keep:
+            to = Path(args.keep) / str(seed)
+            shutil.rmtree(to, ignore_errors=True)
+            shutil.copytree(folder, to, ignore=shutil.ignore_patterns("one", "says"))
+            (to / "edits").write_text("\n".join([*r.edits, *r.faults]) + "\n")
+        return r
+
+
+def only_edits(args):
+    known, faults, edits, invalid = Counter(), 0, 0, 0
+    with ThreadPoolExecutor(args.jobs) as pool:
+        for r in pool.map(lambda s: row(s, args), range(args.seed, args.seed + args.n)):
+            known += r.known
+            faults += len(r.faults) if r.edits else 0
+            invalid += not r.edits
+            edits += len(r.edits)
+            print(f"seed {r.project.seed} ({len(r.project.calls)} calls): {r.growth()}", *r.faults, sep="\n    ", flush=True)
+    for name, (_, is_met) in KNOWN.items():
+        print(f"known, {known[name]} times: {name}")
+        if args.known and is_met and not known[name]:
+            print("    It is not there any more: take it out of `KNOWN`.")
+            faults += 1
+    print(f"{args.n} projects ({invalid} invalid), {edits} edits: {faults} faults that are not known")
+    # Now and then rustc refuses a project, too. Without --only-edits it is asked.
+    return faults > 0 or invalid > args.n / 10
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("derust", type=os.path.abspath)
@@ -753,13 +1111,18 @@ def main():
     parser.add_argument("-j", "--jobs", type=int, default=2, help="projects at a time; a build uses up to 8 threads")
     parser.add_argument("--keep")
     parser.add_argument("--reduce", type=int, nargs="?", const=600, default=0, help="for so many seconds at most (600)")
-    parser.add_argument("--no-edits", action="store_true", help="no process that stays")
-    parser.add_argument("--without", type=lambda x: x.split(","), default=[], help=f"parts to leave out: {', '.join(PARTS)}, tests, texts (edits of files that a macro names late)")
+    parser.add_argument("--edits", type=int, default=4, metavar="N", help="so many edits of each project, against new processes")
+    parser.add_argument("--only-edits", action="store_true", help="nothing but these; tells all faults and how the memory grows")
+    parser.add_argument("--known", action="store_true", help="with --only-edits: it is a fault, too, if one that is in `KNOWN` for every run is not met")
+    parser.add_argument("-v", "--verbose", action="store_true", help="each fault after an edit, also known ones")
+    parser.add_argument("--without", type=lambda x: x.split(","), default=[], help=f"parts to leave out: {', '.join(PARTS)}, tests")
     args = parser.parse_args()
     os.environ.setdefault("RUSTUP_AUTO_INSTALL", "0")
     if shutil.disk_usage(tempfile.gettempdir()).free < 2 << 30:
         sys.exit("projectfuzz: less than 2 GB are free: all would fail")
     subprocess.run([args.derust, "--make-std"], capture_output=True, timeout=600)
+    if args.only_edits:
+        sys.exit(only_edits(args))
     count, crates = Counter(), 0
     with ThreadPoolExecutor(args.jobs) as pool:
         for seed, size, fault in pool.map(lambda s: case(s, args), range(args.seed, args.seed + args.n)):
