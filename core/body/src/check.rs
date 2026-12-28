@@ -309,7 +309,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
 
     pub fn problems(mut self) -> Vec<(Problem, u32)> {
         self.whole();
-        std::mem::take(&mut self.s.errors)
+        self.s.errors.clone()
     }
     pub fn run(mut self) -> Checked {
         self.whole();
