@@ -641,10 +641,11 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             self.need_trait(of, args, None);
         }
         let list = self.unwait_list(vals.len());
+        let lives = self.sol.adt(self.sol.lang.arguments).generics.kinds.len();
         let ty = self
             .sol
             .ty
-            .mk(TermKind::Adt(self.sol.lang.arguments), &[self.sol.ty.plain.erased]);
+            .mk(TermKind::Adt(self.sol.lang.arguments), &vec![self.sol.ty.plain.erased; lives]);
         let inst = self.emit_format(ty, list, vals.len(), sym);
         self.value(ty, inst)
     }

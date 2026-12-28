@@ -405,6 +405,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     self.at += 1;
                     Ok(self.sol.ty.mk(TermKind::Param(n), &[]))
                 }
+                Some(Def::Const(id)) => match self.sol.door.constant_term(id) {
+                    Some(value) => {
+                        self.at += 1;
+                        Ok(value)
+                    }
+                    None => Err(Missing::ConstantOfType.into()),
+                },
                 _ => Err(Missing::ConstantOfType.into()),
             },
             Kind::OpenBrace if self.peek_at(2) == Kind::CloseBrace => {

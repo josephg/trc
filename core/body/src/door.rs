@@ -39,6 +39,10 @@ pub trait Door: Items {
     fn const_(&self, id: ConstId) -> &Const;
     /// Asked of a constant whose type does not tell. `Err`: this door can't say it yet.
     fn qualities(&self, id: ConstId) -> Result<Qualities, Missing>;
+    /// TRIAL: a constant as an argument of a type, if its value is there and a number.
+    fn constant_term(&self, _: ConstId) -> Option<Ty> {
+        None
+    }
     fn alias(&self, id: AliasId) -> &Alias;
     fn inherent_impl(&self, id: ImplId) -> &Inherent;
     /// What parameter `param` is if it is left out.
@@ -283,6 +287,10 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn qualities(&mut self, id: ConstId) -> Result<Qualities, Missing> {
         self.note(Question::Qualities(id));
         self.door.qualities(id)
+    }
+    pub fn constant_term(&mut self, id: ConstId) -> Option<Ty> {
+        self.note(Question::Const(id));
+        self.door.constant_term(id)
     }
     pub fn alias(&mut self, id: AliasId) -> &'w Alias {
         self.note(Question::Alias(id));

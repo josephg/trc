@@ -512,6 +512,24 @@ impl G {
             }
         }
     }
+    /// With all that the traits in them demand of `Self`, also of its associated types.
+    fn elaborated(&self, l: Vec<Scheme>) -> Vec<Scheme> {
+        let w = &self.today().terms;
+        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
+        let (mut all, mut next) = (l, 0);
+        while let Some(goal) = all.get(next).map(|c| c.erased) {
+            next += 1;
+            let Kind::Trait(id) = w.kind(goal) else { continue };
+            let args = w.children(goal);
+            for c in &si::Items::trait_(self, id).expect("each has a row").supers {
+                let c = same(asker.instantiate(*c, args));
+                if !all.contains(&c) {
+                    all.push(c);
+                }
+            }
+        }
+        all
+    }
     fn is_sized(&self, ty: Term) -> Option<Scheme> {
         let t = self.today();
         Some(same(t.terms.make(Kind::Trait(t.lang.sized?), &[ty])))
@@ -680,19 +698,7 @@ impl G {
         let mut said = vec![];
         self.clauses(env, &kinds, &mut said);
         self.sized_params(&kinds, self.relaxed_params(f), &mut said);
-        let mut all: Vec<Scheme> = vec![];
-        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
-        for c in &said {
-            if matches!(t.terms.kind(c.erased), Kind::Trait(_)) {
-                for goal in asker.supertraits(c.erased) {
-                    if !all.iter().any(|x| x.erased == goal) {
-                        all.push(same(goal));
-                    }
-                }
-            } else if !all.contains(c) {
-                all.push(*c);
-            }
-        }
+        let all = self.elaborated(said);
         let first_token = t.toks[open..=close].iter();
         let may_begin = |k: TokKind| matches!(k, TokKind::Or | TokKind::OrOr | TokKind::Move | TokKind::Static | TokKind::For);
         let closures = first_token.filter(|x| may_begin(x.kind)).map(|x| (x.at, nb::types::ClosureItem(x.at))).collect();
@@ -815,6 +821,7 @@ impl si::Items for G {
             if !x.rlx {
                 all.extend(self.is_sized(me));
             }
+            let all = self.elaborated(all);
             // About the type itself, or about one within it.
             let about = |c: &Scheme| {
                 let k = w.children(c.erased)[0];
@@ -898,6 +905,7 @@ impl si::Items for G {
             if let Some(me) = me.filter(|_| x.has_size) {
                 bounds.extend(self.is_sized(me));
             }
+            let bounds = self.elaborated(bounds);
             si::Opaque { hidden: None, bounds, inner_bounds: vec![], clauses: vec![] }
         }))
     }
@@ -1288,10 +1296,12 @@ impl Door for G {
                 Form::Tuple => bi::Shape::Tuple,
                 Form::Unit => bi::Shape::Unit,
             };
-            let fields = |first: FieldId, n: u32, is_enum: bool| -> Vec<bi::Field> {
+            let fields = |first: FieldId, n: u32, is_enum: bool, is_tuple: bool| -> Vec<bi::Field> {
                 let l = self.fields.slice(first, n as usize).iter();
-                l.map(|f| bi::Field {
-                    name: t.sym(f.name),
+                l.enumerate()
+                .map(|(n, f)| bi::Field {
+                    // Today's rows have no name for those of a tuple.
+                    name: if is_tuple { t.symbols.find(&n.to_string()).unwrap_or(Symbol(0)) } else { t.sym(f.name) },
                     ty: self.term(f.ty),
                     public: is_enum || own || f.vis.module() == ModId::TOP,
                 })
@@ -1306,7 +1316,7 @@ impl Door for G {
                         bi::Variant {
                             name: t.sym(v.name),
                             shape,
-                            fields: fields(v.fields, v.nfields, true),
+                            fields: fields(v.fields, v.nfields, true, shape == bi::Shape::Tuple),
                             constructor: (shape == bi::Shape::Tuple).then(|| self.ctor_id(id.def())),
                         }
                     })
@@ -1316,7 +1326,7 @@ impl Door for G {
                 vec![bi::Variant {
                     name: t.sym(x.name),
                     shape,
-                    fields: fields(x.fields, x.nfields, false),
+                    fields: fields(x.fields, x.nfields, false, shape == bi::Shape::Tuple),
                     constructor: (shape == bi::Shape::Tuple).then(|| self.ctor_id(mkdef(d::CTOR, id.0))),
                 }]
             };
@@ -1397,6 +1407,15 @@ impl Door for G {
         crate::ceval::need(self, c);
         let has = self.consts[c].holds.peek();
         Ok(bi::Qualities { cell: has.has(Holds::CELL), drops: has.has(Holds::DROP) })
+    }
+    fn constant_term(&self, id: ids::ConstId) -> Option<Term> {
+        let c = ConstId::at(id.0);
+        let x = &self.consts[c];
+        if x.np != 0 || x.kind.is_static() || !x.ty.peek().is_prim() {
+            return None;
+        }
+        crate::ceval::need(self, c);
+        Some(self.term(self.val(x.ty.peek(), x.number()?)))
     }
     fn alias(&self, id: ids::AliasId) -> &bi::Alias {
         self.today().aliases.get(id.0, || {
