@@ -46,11 +46,8 @@ def one(seed):
             if a[0] != b[0] or left: bad = bad or ("differs", f"{o} exits {a[0]} {b[0]}\n      " + "\n      ".join(left))
             else: known = True
         elif not same and not bad:
-            k = next((k for k, (x, y) in enumerate(zip(a[1], b[1])) if x != y), 0); line = a[1][:k].count("\n")
-            at = a[1][:k].rfind("|\n"); nth = a[1][at + 2 if at >= 0 else 0:k].count("\n")
-            name = (re.findall(r"\b(f\d+)\(", p[p.index("fn run()" if KIND == "unwind" else "fn main()"):]) + ["f?"] * 99)[nth]
-            i = p.find(f"fn {name}("); who = p[i:p.find("\n}", i)]
-            bad = "differs", f"{o} exits {a[0]} {b[0]} at {k}: {a[1][max(0, k - 50):k + 40]!r} {b[1][max(0, k - 50):k + 40]!r} \n{who[:3000]}"
+            k = next((k for k, (x, y) in enumerate(zip(a[1], b[1])) if x != y), 0)
+            bad = "differs", f"{o} exits {a[0]} {b[0]} at {k}: {a[1][max(0, k - 50):k + 40]!r} {b[1][max(0, k - 50):k + 40]!r}"
     if not bad:
         W.drop(seen)
         for x in "rs", "r", "n": os.path.exists(f"{f}.{x}") and os.remove(f"{f}.{x}")
