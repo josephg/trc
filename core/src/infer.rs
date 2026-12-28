@@ -558,12 +558,12 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn late_fat(&mut self) -> bool {
         let mut again = false;
-        for (v, tk, _) in std::mem::take(&mut self.casts) {
-            let to = self.norm(v, false);
+        for late in std::mem::take(&mut self.late_types) {
+            let to = self.norm(late.ty, false);
             if to.is_local() {
-                self.nothing_tells(tk & !(ARMS | RIGHT));
+                self.nothing_tells(late.at.token());
             }
-            self.castv.push((tk, to));
+            self.found_types.push((late.at, to));
             again = true;
         }
         for (v, moves) in std::mem::take(self.asked.get_mut()) {
@@ -610,7 +610,7 @@ impl<'g> Fx<'g> {
     pub(crate) fn unfat(&mut self) {
         self.fatv.clear();
         self.movev.clear();
-        self.castv.clear();
+        self.found_types.clear();
         if !self.rems.0.is_empty() {
             self.rems.0.clear();
         }
@@ -621,7 +621,7 @@ impl<'g> Fx<'g> {
     pub(crate) fn settle_fat<R>(&mut self, mut r: R, mut f: impl FnMut(&mut Self) -> R) -> R {
         let mut n = 0;
         while std::mem::take(&mut self.rems.1)
-            | ((!self.asked.get_mut().is_empty() || !self.casts.is_empty()) && self.late_fat())
+            | ((!self.asked.get_mut().is_empty() || !self.late_types.is_empty()) && self.late_fat())
         {
             n += 1;
             if n > 8 {

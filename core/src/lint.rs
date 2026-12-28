@@ -1823,7 +1823,7 @@ impl crate::fx::Fx<'_> {
     #[cold]
     #[inline(never)]
     pub fn deref_null(&mut self, q: u32, ty: Ty) {
-        if !self.dead && !self.cmode && !self.g.old.making && self.casts.is_empty() && self.g.mine(q) {
+        if !self.dead && !self.cmode && !self.g.old.making && self.late_types.is_empty() && self.g.mine(q) {
             self.sures.push((q, NULL, ty, 0, 0));
         }
     }

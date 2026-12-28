@@ -848,7 +848,7 @@ impl Fx<'_> {
     /// Which reading of the body this is, for `wides`: one that expects nothing of operands (`strict`) has other
     /// variables, and so has one that knows from an earlier one what casts and operators are about.
     fn pass(&self) -> u32 {
-        (self.castv.len() as u32) << 1 | self.strict as u32
+        (self.found_types.len() as u32) << 1 | self.strict as u32
     }
     /// Starts again, and variable `i` is a `b` from the beginning.
     fn again_with(&mut self, i: u32, b: Ty) {

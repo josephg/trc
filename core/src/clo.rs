@@ -1025,7 +1025,7 @@ impl Fx<'_> {
                 x != t::NEVER && !matches!(self.lk_any(x), Lt::FnPtr(..))
             };
             if own {
-                self.casts.push((x, at, Ty::NONE));
+                self.late_types.push(LateType { ty: x, at: LateAt::Left(at), from: None });
             }
             return own;
         }
@@ -1033,7 +1033,7 @@ impl Fx<'_> {
         let Some(tr) = self.lang_trait(*t) else { return false };
         let args = self.tuple(&[x, y]);
         let r = self.item_ty(Bound { tr: tr.into(), args }, s::OUTPUT, tk);
-        self.casts.push((x, at, Ty::NONE));
+        self.late_types.push(LateType { ty: x, at: LateAt::Left(at), from: None });
         self.unify(r, out)
     }
     /// The same for the right operand of a number.
@@ -1052,15 +1052,14 @@ impl Fx<'_> {
             return false;
         }
         let r = self.item_ty(Bound { tr: tr.into(), args }, s::OUTPUT, tk);
-        self.casts.push((y, at | RIGHT, Ty::NONE));
+        self.late_types.push(LateType { ty: y, at: LateAt::Right(at), from: None });
         self.unify(r, out)
     }
-    /// The left operand of the operator at `at`, if an earlier reading of the body has found its type.
+    /// An operand of an operator, if an earlier reading of the body has found its type.
     #[cold]
-    pub(super) fn told_op(&mut self, at: u32, t: Ty) {
+    pub(super) fn told_op(&mut self, at: LateAt, t: Ty) {
         if self.is_var(t) {
-            if let Some(x) = self.castv.iter().find(|x| x.0 == at) {
-                let to = x.1;
+            if let Some(to) = self.found_type(at) {
                 self.unify(t, to);
             }
         }
@@ -1124,7 +1123,7 @@ impl Fx<'_> {
             // `1 == *d` where `d` turns out to be a `&i32_le`.
             if !self.is_var(y) && !self.prim(y) {
                 if let Some(&(_, at)) = self.binops.iter().rev().find(|b| b.0 == tk) {
-                    self.casts.push((y, at | RIGHT, Ty::NONE));
+                    self.late_types.push(LateType { ty: y, at: LateAt::Right(at), from: None });
                     return true;
                 }
             }

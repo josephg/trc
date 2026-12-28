@@ -417,7 +417,7 @@ impl LoopCx {
             any: self.res.v() != Unit,
             mem: self.mem,
             never: self.never,
-            at: 0,
+            at: None,
         }
     }
 }
@@ -464,8 +464,8 @@ struct Merge {
     mem: bool,
     never: bool, // an arm of type `!`
 
-    /// Its place, see `Fx::widen`.
-    at: u32,
+    /// Its place, see `Fx::widen`; `None`: that is not for this one.
+    at: Option<u32>,
 }
 /// `Mac`: the path names a macro; the cursor is back at its start.
 enum P {
@@ -855,9 +855,10 @@ pub struct Room {
     binops: Vec<(u32, u32)>,
     /// The types of parameters of closures that nothing tells before the body: each was made as a variable.
     untold: Vec<Ty>,
-    pub(crate) casts: Vec<(Ty, u32, Ty)>,
-    // see `late_cast`: variables, where they are and what is cast (or `NONE`); what they turned out to be there
-    castv: Vec<(u32, Ty)>,
+    /// Types that only what comes later tells, or may tell: the body is read once more with what they are at its end.
+    pub(crate) late_types: Vec<LateType>,
+    /// What an earlier reading has found them to be.
+    found_types: Vec<(LateAt, Ty)>,
     // type variables whose pointers were taken as thin, or as fat if they are in `fatv`; or (true) see `late_move`
     asked: std::cell::RefCell<Vec<(u32, bool)>>,
     // the `%` of floats whose type an earlier reading only found out later; was one found in this?
@@ -938,7 +939,7 @@ pub struct Room {
     /// is known: arguments, type. Whose alias is read.
 
     /// See `widens_later`.
-    unlike: Vec<(u32, Ty, Ty, u32)>,
+    unlike: Vec<(Option<u32>, Ty, Ty, u32)>,
     hides: bool,
     defs: Vec<ATyId>,
     known: Vec<(ATyId, Ty, Ty)>,
@@ -1088,10 +1089,41 @@ const UREAD: &str = "access to union field";
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
 const FUEL: u32 = 20000;
-/// With the place of a `match` or the like in `castv`: the type of its arms.
-const ARMS: u32 = 1 << 31;
-/// With the place of a comparison in `castv`: the type of its right operand.
-pub(crate) const RIGHT: u32 = 1 << 31;
+/// Which type it is that comes late, by a token.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LateAt {
+    /// What is cast to, by this `as`.
+    Cast(u32),
+    /// What the pointer points to that this `as` casts.
+    CastFrom(u32),
+    /// The left operand of this operator.
+    Left(u32),
+    Right(u32),
+    /// What the arms of the `match` or the like here give.
+    Arms(u32),
+    /// What this `for` goes over.
+    For(u32),
+}
+impl LateAt {
+    fn token(self) -> u32 {
+        match self {
+            LateAt::Cast(at)
+            | LateAt::CastFrom(at)
+            | LateAt::Left(at)
+            | LateAt::Right(at)
+            | LateAt::Arms(at)
+            | LateAt::For(at) => at,
+        }
+    }
+}
+/// A type that comes late.
+#[derive(Clone, Copy)]
+pub(crate) struct LateType {
+    ty: Ty,
+    at: LateAt,
+    /// Of a `LateAt::Cast`: what is cast.
+    from: Option<Ty>,
+}
 /// Of associated types of more associated types than this no bounds are known. With `trait Native { type Ty: Num; }`
 /// and `trait Num { type Native: Native; }` those of each name two more, without end.
 const DEEP: u32 = 8;
@@ -1264,8 +1296,8 @@ impl<'g> Fx<'g> {
                 binat: 0,
                 binops: vec![],
                 untold: vec![],
-                casts: vec![],
-                castv: vec![],
+                late_types: vec![],
+                found_types: vec![],
                 fatv: vec![],
                 movev: vec![],
                 rems: (vec![], false),
@@ -1644,7 +1676,7 @@ impl<'g> Fx<'g> {
         self.cur = None;
         self.head_rlx = 0;
         self.asked.get_mut().clear();
-        self.casts.clear();
+        self.late_types.clear();
         self.unlike.clear();
         self.trans.clear();
         self.binops.clear();
@@ -1884,7 +1916,7 @@ impl<'g> Fx<'g> {
             || !self.reps.is_empty()
             || !self.anys.is_empty()
             || !self.numeq.is_empty()
-            || !self.casts.is_empty()
+            || !self.late_types.is_empty()
         {
             self.drain();
         }
@@ -1899,7 +1931,7 @@ impl<'g> Fx<'g> {
                 }
             }
             // It is read again, see `late_cast`.
-            if !self.casts.is_empty() {
+            if !self.late_types.is_empty() {
                 self.pclos.clear();
                 self.unlike.clear();
                 self.later.clear();

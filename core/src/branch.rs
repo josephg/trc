@@ -97,9 +97,9 @@ impl<'g> Fx<'g> {
         } else {
             want
         };
-        let at = self.p | ARMS;
-        let (want, hint) = if want == Ty::NONE && !self.castv.is_empty() {
-            self.castv.iter().find(|x| x.0 == at).map_or((want, hint), |x| (x.1, x.1))
+        let at = Some(self.p);
+        let (want, hint) = if want == Ty::NONE && !self.found_types.is_empty() {
+            self.found_type(LateAt::Arms(self.p)).map_or((want, hint), |to| (to, to))
         } else {
             (want, hint)
         };
@@ -158,7 +158,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn widens_later(&mut self, m: &Merge, e: &mut E, w: Ty, f: Ty) {
         let (x, y) = self.pointees(w, f);
-        if y == f || m.at == 0 || self.unsized_(x) || self.unsized_(y) {
+        if y == f || m.at.is_none() || self.unsized_(x) || self.unsized_(y) {
             return;
         }
         let odd = match (self.adt_of(x), self.adt_of(y)) {
@@ -174,7 +174,7 @@ impl<'g> Fx<'g> {
     /// The branches of the `if` at `at` are all read: was there one for `widens_later`, and none that is an object?
     #[cold]
     #[inline(never)]
-    fn stay_unlike(&mut self, at: u32) {
+    fn stay_unlike(&mut self, at: Option<u32>) {
         if let Some(x) = self.unlike.iter().find(|x| x.0 == at).copied() {
             let p = std::mem::replace(&mut self.p, x.3);
             self.must(x.1, x.2);
@@ -207,9 +207,9 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     fn widen_to(&mut self, m: &mut Merge, w: Ty, f: Ty) {
-        if m.at == 0 || self.castv.iter().any(|x| x.0 == m.at) {
+        let Some(at) = m.at.filter(|at| self.found_type(LateAt::Arms(*at)).is_none()) else {
             return;
-        }
+        };
         let v = self.poison(w);
         self.coerce(E::new(w, v), f);
         // The first may tell what the object leaves open: `Box<dyn Iterator<Item = _>>`.
@@ -218,7 +218,7 @@ impl<'g> Fx<'g> {
             return;
         }
         self.unlike.retain(|x| x.0 != m.at);
-        self.casts.push((f, m.at, Ty::NONE));
+        self.late_types.push(LateType { ty: f, at: LateAt::Arms(at), from: None });
         m.ty = f;
     }
     pub(super) fn join(&mut self, m: &mut Merge, e: E) {
@@ -1791,7 +1791,7 @@ impl<'g> Fx<'g> {
                 any: c.res.v() != Unit,
                 mem: c.mem,
                 never: c.never,
-                at: 0,
+                at: None,
             },
             dst,
         );
@@ -1832,7 +1832,7 @@ impl<'g> Fx<'g> {
                 any: false,
                 mem: false,
                 never: false,
-                at: 0,
+                at: None,
             }
         };
         if self.tl_on {
@@ -1914,7 +1914,7 @@ impl<'g> Fx<'g> {
                     any: c.res.v() != Unit,
                     mem: c.mem,
                     never: c.never,
-                    at: 0,
+                    at: None,
                 },
                 dst,
             );

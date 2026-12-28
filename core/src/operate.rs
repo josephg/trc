@@ -589,8 +589,8 @@ impl<'g> Fx<'g> {
                     if t == k::LT && self.t() == k::MINUS {
                         self.no_arrow(at);
                     }
-                    if !self.castv.is_empty() {
-                        self.told_op(at, l.ty());
+                    if !self.found_types.is_empty() {
+                        self.told_op(LateAt::Left(at), l.ty());
                     }
                     if self.on() && !self.prim(l.ty()) {
                         self.st = st;
@@ -624,8 +624,8 @@ impl<'g> Fx<'g> {
                     if self.tl_on {
                         self.tl_operands(left, at);
                     }
-                    if !self.castv.is_empty() {
-                        self.told_op(at | RIGHT, r.ty());
+                    if !self.found_types.is_empty() {
+                        self.told_op(LateAt::Right(at), r.ty());
                     }
                     let late = r.ty().is_local() && self.compares_late((t - k::EQEQ) as u8 + op::EQ, l.ty(), r.ty());
                     if self.lnt.is_some() {
@@ -634,7 +634,7 @@ impl<'g> Fx<'g> {
                     // `key == "a"`: a `String` is only looked at, a `&str` is read, so what `key` is has to be known.
                     if held && self.on() && self.is_var(l.ty()) && mods(self.sh(r.ty())) != 0 {
                         let ty = l.ty();
-                        self.casts.push((ty, at, Ty::NONE));
+                        self.late_types.push(LateType { ty, at: LateAt::Left(at), from: None });
                     }
                     if held && (self.prim(r.ty()) || self.is_var(r.ty()) || !self.on() || mods(self.sh(r.ty())) != 0) {
                         l = self.rv(l);
@@ -733,8 +733,8 @@ impl<'g> Fx<'g> {
                     } else {
                         Default::default()
                     };
-                    if !self.castv.is_empty() {
-                        self.told_op(at, l.ty());
+                    if !self.found_types.is_empty() {
+                        self.told_op(LateAt::Left(at), l.ty());
                     }
                     l = self.rv(l);
                     if let M(..) = l.v() {
@@ -782,8 +782,8 @@ impl<'g> Fx<'g> {
                         self.guess = true;
                     }
                     let r = self.rv(r);
-                    if !self.castv.is_empty() {
-                        self.told_op(at | RIGHT, r.ty());
+                    if !self.found_types.is_empty() {
+                        self.told_op(LateAt::Right(at), r.ty());
                     }
                     if DR && own {
                         self.land(m0);

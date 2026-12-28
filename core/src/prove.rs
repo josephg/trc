@@ -3072,12 +3072,12 @@ impl<'g> Fx<'g> {
         if !self.anys.is_empty() {
             self.settle_anys();
             // What a cast has told an opaque type may be.
-            if !self.hid.is_empty() && self.casts.is_empty() {
+            if !self.hid.is_empty() && self.late_types.is_empty() {
                 self.settle_hid();
             }
         }
         // The body is read again, and then more is known.
-        if !self.casts.is_empty() {
+        if !self.late_types.is_empty() {
             self.try_casts();
             self.casts_stay();
             self.pending.clear();
@@ -3107,9 +3107,11 @@ impl<'g> Fx<'g> {
     /// Casts of which nothing said more: each stays what it is, a pointer perhaps of another kind.
     #[cold]
     fn casts_stay(&mut self) {
-        for i in 0..self.casts.len() {
-            let (to, _, from) = self.casts[i];
-            if from == Ty::NONE || !self.norm(to, false).is_local() {
+        for i in 0..self.late_types.len() {
+            let LateType { ty: to, from: Some(from), .. } = self.late_types[i] else {
+                continue;
+            };
+            if !self.norm(to, false).is_local() {
                 continue;
             }
             let (to, from) = (self.sh(to), self.sh(from));

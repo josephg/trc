@@ -573,8 +573,8 @@ impl<'g> Fx<'g> {
             r = self.deref(r);
         }
         if r.ty().is_local() {
-            if !self.castv.is_empty() {
-                self.told_op(self.binat | RIGHT, r.ty());
+            if !self.found_types.is_empty() {
+                self.told_op(LateAt::Right(self.binat), r.ty());
             }
             if self.compares_late(o, l.ty(), r.ty()) {
                 let (l, r) = (self.rv(l), self.rv(r));
@@ -1227,8 +1227,7 @@ impl<'g> Fx<'g> {
                 }
             }
         }
-        if let Some(x) = self.castv.iter().find(|x| x.0 == tk) {
-            let to = x.1;
+        if let Some(to) = self.found_type(LateAt::For(tk)) {
             self.unify(a.ty(), to);
         }
         let base = self.args.len();
@@ -1301,7 +1300,7 @@ impl<'g> Fx<'g> {
         if !t.is_local() {
             fail(tk, "type annotations needed");
         }
-        self.casts.push((t, tk, Ty::NONE));
+        self.late_types.push(LateType { ty: t, at: LateAt::For(tk), from: None });
         let m0 = self.due();
         let head = self.enter_loop(label, t::UNIT, ND, false);
         let mark = self.undo.len();
