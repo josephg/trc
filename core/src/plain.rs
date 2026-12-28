@@ -37,6 +37,7 @@ macro_rules! plain { ($($t:ident { $($field:tt)* })*) => { $(
             size_of::<F>()
         }
         // SAFETY: each field is, and `WHOLE` is right.
+        #[allow(unsafe_code)]
         unsafe impl $crate::plain::Plain for $t {
             const WHOLE: bool = 0 $(+ size(|x: &$t| &x.$field))* == size_of::<$t>();
         }
@@ -48,6 +49,7 @@ macro_rules! plain_keys { ($($t:ty: $of:ty;)*) => { $(
     const _: () = {
         assert!(size_of::<$t>() == size_of::<$of>());
         // SAFETY: it is `repr(transparent)` over a number, and what it means is not asked of the type system.
+        #[allow(unsafe_code)]
         unsafe impl $crate::plain::Plain for $t {}
     };
 )* } }

@@ -367,7 +367,7 @@ def make_tables(version):
     print(output(sys.executable, ROOT / "tools/features.py", version).strip())
     print(output(sys.executable, ROOT / "tools/knowncfgs.py", version).strip())
     changed = output("git", "-C", ROOT, "diff", "--stat", "HEAD", "--", "core/src/features.txt", "core/src/langitems.txt", "core/src/intrinsics.txt",
-                     "core/src/lib/cfgs.txt").strip()
+                     "core/src/cfgs.txt").strip()
     step("tables", changed.replace("\n", "\n" + " " * 11) or "as before")
     if new := new_intrinsics():
         print(f"           new intrinsics; those without a body in core/src/intrinsics need one in core/src/lib/intrins.rs: {' '.join(new)}")

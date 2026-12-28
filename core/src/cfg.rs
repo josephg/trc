@@ -44,10 +44,7 @@ impl G {
     }
     /// The symbol of a name or, with `lit`, a string literal that no source text has.
     pub fn sym_of(&self, t: &str, lit: bool) -> u32 {
-        let at = self.mac.text.0.fetch_add(t.len() + 16, std::sync::atomic::Ordering::Relaxed);
-        if at + t.len() + 128 > self.src.len() {
-            fail(0, "macros make too much text");
-        }
+        let at = self.room_for_text(t.len() + 16);
         self.put_text(at, t.as_bytes());
         self.syms
             .intern(key_of(&self.src[..at + t.len() + 16], at, t.len()) | (lit as u64) << 63, at as u32)

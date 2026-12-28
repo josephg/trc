@@ -119,6 +119,10 @@ pub fn tell_instead(text: String) {
     KNOWN.set(Box::leak(Box::new(text)));
 }
 
+/// Another build begins, of which no error is known.
+pub fn forget() {
+    KNOWN.forget();
+}
 /// From here on a crash is explained. Costs two calls of the system.
 pub fn explain(args: &'static [String]) {
     let _ = ARGS.set(args);

@@ -204,7 +204,15 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// Reads the bodies that others may take in, before anybody asks for them, and waits until all are read.
     fn read_short(&self, w: &mut Worker<'a, C>) {
         let g = self.g;
+        /// The others wait for each that was begun, also if this thread leaves it.
+        struct Done<'a>(&'a AtomicUsize);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Release);
+            }
+        }
         while let Some(b) = self.batches.get(self.next_short.fetch_add(1, Relaxed)) {
+            let _done = Done(&self.short_done);
             for f in b.fns() {
                 let x = &g.fns[f];
                 if !x.has_body() || x.np == 0 && !g.is_short(f) || x.opaques.is_some() {
@@ -214,10 +222,10 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 // Whoever refers to it names the instance itself, see `G::dep_fn`: nobody asks for this number.
                 self.places.set(f, FnPlace::instance(0));
             }
-            self.short_done.fetch_add(1, Release);
         }
+        let mut tired = 0;
         while self.short_done.load(Acquire) < self.batches.len() {
-            std::thread::yield_now();
+            crate::par::wait(&mut tired);
         }
         if !self.errs.none() {
             w.inl = None;

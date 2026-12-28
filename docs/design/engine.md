@@ -90,6 +90,10 @@ A file has changed if its time or length has, and then its text. For each crate 
 
 Not plain are: `const fn`, `async fn`, those with `impl Trait` in the result, with items in the body, and what macros or derives make.
 
+**When a table is full** the exit code is 75 as well, or 1 if it was the first build: `limits.rs` has the ends of all that crates take from together. No search and no wait goes on because of it. Whoever finds a table full raises an error, and notes it for the whole process, since many ask with `guard` whether something holds. Take care not to add rows under a `Mutex`: an error breaks it for the others (`VArr::has_room`). The window of one crate is another matter: it gets a larger one, `Stop::Room`. `DERUST_TABLES=types=1000` makes a table small; `tests/full_tables.py` fills each of them.
+
+**After a build that failed** the next one is as good as the first. What was not made is as if nobody had begun (`shared::Making`), errors of constants go with the instance that had them, and what the inliner gave up is forgotten before the next build (`edits::forget_failed`). `tests/after_errors.py` compares each step with a new process.
+
 **The oracle** is a clean build of the same sources: `tests/engine/ed.py` and `rnd.py` want the same bytes. It has found each mistake here so far, most of them as seven stale line numbers among tens of thousands. `DERUST_BY_CRATE=1` switches the second way off, to find out which one is wrong.
 
 ## When something is found too late
