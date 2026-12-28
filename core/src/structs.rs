@@ -473,7 +473,7 @@ pub fn discs(g: &G, a: &Adt) {
         g.disc(v as usize);
     }
     let vs = g.variants.slice(a.variants as usize, a.nvariants as usize);
-    if a.repr & attr::C != 0 && a.repr >> attr::INT != 0 && vs.iter().all(|v| v.kind == Form::Unit) {
+    if a.repr & attr::C != 0 && a.int_type().is_some() && vs.iter().all(|v| v.kind == Form::Unit) {
         fail(attr::attr_of(g, a.tok - 1, "repr"), "conflicting representation hints");
     }
     if vs.iter().all(|v| v.tok == 0) {
