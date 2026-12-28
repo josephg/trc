@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import textwrap
+import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG = f"{ROOT}/core/rustfmt.toml"
@@ -324,8 +325,23 @@ def conditions(line, parts):
 # ---- all of it ----
 
 
+def edition_of(name):
+    """That of the crate to which a file belongs, by the nearest Cargo.toml above it."""
+    folder = os.path.dirname(os.path.join(ROOT, name))
+    while not os.path.exists(f"{folder}/Cargo.toml"):
+        if folder in (ROOT, os.path.dirname(folder)):
+            raise SystemExit(f"format.py: {name}: there is no Cargo.toml above it")
+        folder = os.path.dirname(folder)
+    with open(f"{folder}/Cargo.toml", "rb") as f:
+        edition = tomllib.load(f).get("package", {}).get("edition")
+    if not isinstance(edition, str):
+        raise SystemExit(f"format.py: {name}: {folder}/Cargo.toml names no edition")
+    return edition
+
+
 def rustfmt(text, name):
-    command = ["rustfmt", "--edition", "2021", "--config-path", CONFIG]
+    # The edition says what is Rust, the style how it looks: that is the same everywhere.
+    command = ["rustfmt", "--edition", edition_of(name), "--config-path", CONFIG, "--config", "style_edition=2021"]
     # The tests choose the toolchain of the Rust that we follow, which may be without rustfmt.
     environment = {name: value for name, value in os.environ.items() if name != "RUSTUP_TOOLCHAIN"}
     done = subprocess.run(command, input=text, capture_output=True, text=True, env=environment)
@@ -334,7 +350,7 @@ def rustfmt(text, name):
     return done.stdout
 
 
-def formatted(text, name="a file"):
+def formatted(text, name):
     for _ in range(ROUNDS):
         before = text
         text = rustfmt(free_comments(text), name)
