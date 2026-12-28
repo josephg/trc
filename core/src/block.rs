@@ -498,6 +498,10 @@ impl<'g> Fx<'g> {
             fail(q - 1, "expected statement after outer attribute");
         }
         if off(&r) {
+            if g.belongs_to_operand(q, end) {
+                g.needs(self.p, crate::mac::EXPRA);
+                self.err("`cfg` is not supported in this position");
+            }
             self.p = g.cut_stmt(q, end);
             return end;
         }
