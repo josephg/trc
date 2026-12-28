@@ -51,7 +51,7 @@ impl G {
 /// `Fx::denied`, by impls that ask for no lifetime: whether `impl<'a, T: 'a> !Tr for &'a T` is for all `&T` is not
 /// known.
 #[cold]
-fn denied_for_all(g: &'static G, fx: &mut Fx, a: &TImpl, b: &TImpl) -> bool {
+fn denied_for_all(g: &G, fx: &mut Fx, a: &TImpl, b: &TImpl) -> bool {
     fx.denied(a, b)
         && !g
             .own_timpls()
@@ -62,7 +62,7 @@ type Pairs = Vec<(TImplId, TImplId)>;
 
 /// Rejects impls of one trait that could apply to the same type. With specialization it finds instead which impl goes
 /// before which.
-pub fn overlaps(g: &'static G, fx: &mut Fx) {
+pub fn overlaps(g: &G, fx: &mut Fx) {
     let special = g.feat(mac::SPECIAL);
     let first = g.base.timpls;
     let of_self = |x: &TImpl| g.trargs(x.tr, &x.args)[0];
@@ -163,7 +163,7 @@ pub fn overlaps(g: &'static G, fx: &mut Fx) {
 }
 
 /// Is negative impl `i` for a type that another impl is for? It is in no list, so this looks at all.
-fn negative(g: &'static G, fx: &mut Fx, i: TImplId) {
+fn negative(g: &G, fx: &mut Fx, i: TImplId) {
     let a = g.timpls[i];
     let conflict = |later: &TImpl, first: Option<&TImpl>| {
         let name = g.name(g.traits[a.tr].name);
@@ -230,7 +230,7 @@ pub fn conflict_text(g: &G, a: &TImpl, b: &TImpl) -> String {
 
 /// Fails if impls `i` and `j` of one trait may be for the same type, unless one goes before the other: that is noted in
 /// `pairs`, or for lifetimes alone in `TImpl::par`. `special`: the crate has specialization.
-fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: TImplId, j: TImplId) {
+fn compare(g: &G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: TImplId, j: TImplId) {
     let (a, b) = (g.timpls[i], g.timpls[j]);
     let t = &g.traits[a.tr];
     let later = g.timpls[i.max(j)];
@@ -288,7 +288,7 @@ fn compare(g: &'static G, fx: &mut Fx, special: bool, pairs: &mut Pairs, i: TImp
 /// as they overlap there. Then checks what the impls of this crate lack or replace, now that it is known what they
 /// inherit.
 #[cold]
-fn inherit(g: &'static G, l: &[(TImplId, TImplId)]) {
+fn inherit(g: &G, l: &[(TImplId, TImplId)]) {
     let above = |c: TImplId| {
         let (mut n, mut up) = (l.iter().filter(|x| x.0 == c).count(), g.timpls[c].par.get());
         while let Some(p) = up {
@@ -356,7 +356,7 @@ fn inherit(g: &'static G, l: &[(TImplId, TImplId)]) {
 /// Items of one name on one type are fine if they are for different arguments. Which of them got into the table first
 /// depends on the threads, so nothing may depend on the order of the lists made here. The result: items for types that
 /// overlap unless the bounds of one of the impls rule it out, see `twins`; and the name.
-pub fn cands(g: &'static G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, Def, u32)> {
+pub fn cands(g: &G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, Def, u32)> {
     let mut twins = vec![];
     let mut bad = vec![];
     for &(owner, n, x) in clash {
@@ -500,7 +500,7 @@ pub fn twice_at(g: &G, p: u32, n: u32) -> u32 {
 /// Do the impls that `l` are of overlap? As for impls of a trait, once all of these are known.
 #[cold]
 #[inline(never)]
-pub fn twins(g: &'static G, fx: &mut Fx, l: &[(Def, Def, u32)]) {
+pub fn twins(g: &G, fx: &mut Fx, l: &[(Def, Def, u32)]) {
     // What each stands for, as an impl of a trait that has the type as its argument.
     let of = |x: Def| {
         let (args, np, b0, nb, tok) = if dk(x) == d::FN {

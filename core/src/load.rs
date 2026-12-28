@@ -11,8 +11,9 @@ use crate::{
     glob::*,
     lex::{self, k, s, LexErr},
     mac,
+    memory::{huge_pages, will_fill, MUCH},
     par::par,
-    util::{huge_pages, will_fill, Phase, MUCH},
+    util::Phase,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -102,44 +103,44 @@ impl Lib {
     }
 }
 /// The same with those that somebody has asked for: addresses, or 0.
-pub struct Libs {
+pub struct Libs(ToldRef<Known>);
+impl std::ops::Deref for Libs {
+    type Target = Known;
+    fn deref(&self) -> &Known {
+        self.0.get().expect("set by `new`")
+    }
+}
+pub struct Known {
     l: Lib,
-    files: Vec<AtomicUsize>,
-    cuts: Vec<AtomicUsize>,
+    files: Vec<ToldRef<File>>,
+    cuts: Vec<ToldRef<Cut>>,
+}
+impl Known {
+    fn new(l: Lib) -> &'static Known {
+        let (files, cuts) = (vec![ToldRef::new(None); l.files.len()], vec![ToldRef::new(None); l.cuts.len()]);
+        Box::leak(Box::new(Known { l, files, cuts }))
+    }
 }
 impl Libs {
-    /// With one more stretch, behind all others.
-    pub fn and(&self, c: &'static Cut) -> Libs {
+    pub fn new(l: Lib) -> Libs {
+        Libs(ToldRef::new(Some(Known::new(l))))
+    }
+    /// One more stretch, behind all others.
+    pub fn add(&self, c: &'static Cut) {
         let (f, mut files, mut cuts) = (c.file, self.l.files.to_vec(), self.l.cuts.to_vec());
         let mut paths = self.l.paths.to_vec();
         let path = (paths.len() as u64) << 32 | f.path.len() as u64;
         paths.extend(f.path.as_bytes());
         files.push([path, f.s as u64, f.e as u64, f.rank.load(Relaxed) as u64]);
         cuts.push([c.s as u64, c.e as u64, c.base as u64, c.n as u64, files.len() as u64 - 1]);
-        Libs::new(Lib { paths: paths.leak(), files: files.leak(), cuts: cuts.leak() })
+        self.0
+            .set(Known::new(Lib { paths: paths.leak(), files: files.leak(), cuts: cuts.leak() }));
     }
-    pub fn new(l: Lib) -> Libs {
-        // Memory that is 0 already is not written.
-        let none = |n: usize| {
-            let mut v = std::mem::ManuallyDrop::new(vec![0usize; n]);
-            unsafe { Vec::from_raw_parts(v.as_mut_ptr() as *mut AtomicUsize, n, v.capacity()) }
-        };
-        Libs { l, files: none(l.files.len()), cuts: none(l.cuts.len()) }
-    }
+}
+impl Known {
     /// The first thread to be done is right: then all have the same.
-    fn once<T>(at: &AtomicUsize, f: impl FnOnce() -> T) -> &'static T {
-        let mut p = at.load(Acquire);
-        if p == 0 {
-            let new = Box::into_raw(Box::new(f()));
-            p = match at.compare_exchange(0, new as usize, AcqRel, Acquire) {
-                Ok(_) => new as usize,
-                Err(p) => {
-                    drop(unsafe { Box::from_raw(new) });
-                    p
-                }
-            };
-        }
-        unsafe { &*(p as *const T) }
+    fn once<T>(at: &ToldRef<T>, f: impl FnOnce() -> T) -> &'static T {
+        at.get().unwrap_or_else(|| at.get_or_set(Box::leak(Box::new(f()))))
     }
     /// Its first token.
     pub fn first(&self) -> u32 {
@@ -267,7 +268,7 @@ impl Room {
         }
         self.e = s + n;
         if n == BIG {
-            will_fill(unsafe { g.src.as_ptr().add(s) } as *mut u8, n);
+            will_fill(g.src.memory().cut(s, n), n);
         }
     }
     fn toks(&mut self, g: &G, n: usize) {
@@ -282,7 +283,7 @@ impl Room {
         }
         self.te = t + n;
         if n == BIG {
-            will_fill(unsafe { g.toks.add(t) } as *mut u8, n * 4);
+            will_fill(g.toks.behind(t).memory(), n * 4);
         }
     }
 }
@@ -492,8 +493,7 @@ fn fill(g: &G, f: &mut From, room: &mut Room) -> std::io::Result<(usize, usize)>
     loop {
         let cap = room.e - PAD - room.s;
         // Nobody else reads or writes here.
-        let r =
-            f.read(unsafe { std::slice::from_raw_parts_mut((g.src.as_ptr() as *mut u8).add(room.s + n), cap - n) })?;
+        let r = f.read(g.src.room(room.s + n, cap - n))?;
         n += r;
         if r == 0 || n < cap {
             break;
@@ -501,8 +501,9 @@ fn fill(g: &G, f: &mut From, room: &mut Room) -> std::io::Result<(usize, usize)>
         let size = f.len().max(2 * n);
         let old = room.s;
         room.text(g, size + PAD + 1);
-        unsafe {
-            std::ptr::copy(g.src.as_ptr().add(old), (g.src.as_ptr() as *mut u8).add(room.s), n);
+        // It may have grown where it is.
+        if room.s != old {
+            g.put_text(room.s, &g.src[old..old + n].to_vec());
         }
     }
     let (at, e) = (room.s, room.s + n);
@@ -520,9 +521,8 @@ fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'
 }
 /// The same, with its first token at `base`.
 fn lex_at(g: &G, file: &'static File, p: usize, base: usize) -> Result<&'static Cut, CompileError> {
-    // SAFETY: `lex_whole`, or who has cut the file, has made so much room there, and nobody else reads or writes it
-    // yet.
-    let out = unsafe { std::slice::from_raw_parts_mut((g.toks as *mut u32).add(base), file.e - p + 2) };
+    // `lex_whole`, or who has cut the file, has taken so much room there.
+    let out = g.toks.room(base, file.e - p + 2);
     let n = lex::lex(&g.src[..file.e + PAD], p, file.e, out, &g.syms, None, None)
         .and_then(|n| text(g, p, file.e).map(|_| n))
         .map_err(|e| lex_err(g, file, p, e))?;
@@ -640,7 +640,7 @@ fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
         return error;
     }
     if e.1 != "unclosed bracket" {
-        let (at, text) = crate::mistakes::in_text(g.src, e.0, e.1);
+        let (at, text) = crate::mistakes::in_text(&g.src, e.0, e.1);
         return CompileError::at((file, at), text);
     }
     // It shows at the end of the file, but where it opens says more.
@@ -765,11 +765,9 @@ static NOW: std::sync::RwLock<std::collections::BTreeMap<u32, &'static Vec<(u32,
 /// Has any file been changed since it was read?
 static EDITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Reads the file of `old` once more, which has `text` now.
-pub fn again(g: &'static G, old: &'static Cut, text: &[u8]) -> Result<&'static Cut, CompileError> {
+pub fn again(g: &G, old: &'static Cut, text: &[u8]) -> Result<&'static Cut, CompileError> {
     let s = crate::shared::take_text(text.len() + PAD);
-    unsafe {
-        std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len());
-    }
+    g.put_text(s, text);
     let (s, p) = head(g, s, s + text.len());
     let f = old.file;
     let e = s + text.len() - (text.len() - text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text).len());
@@ -838,7 +836,7 @@ impl File {
 impl Files {
     /// The root file has `len` bytes, and its place starts at `at`.
     pub fn new(at: crate::image::Free, len: usize) -> Files {
-        let end = |at: usize| (at + len + PAD).next_multiple_of(crate::util::PAGE);
+        let end = |at: usize| (at + len + PAD).next_multiple_of(crate::memory::PAGE);
         Files {
             absent: Default::default(),
             text: end(at.text).into(),
@@ -981,7 +979,7 @@ pub fn load(
     threads: &mut usize,
     more: bool,
 ) -> Result<Vec<Chunk>, CompileError> {
-    if at.toks.max((at.text + TOKS).saturating_sub(MADE)) + len > TOKS - PAD - 2 * crate::util::PAGE {
+    if at.toks.max((at.text + TOKS).saturating_sub(MADE)) + len > TOKS - PAD - 2 * crate::memory::PAGE {
         fail(0, "file too large");
     }
     let end = at.text + len;
@@ -1074,9 +1072,7 @@ pub fn load(
 fn own_file(g: &G, name: &str, text: &str, rank: u32) -> Result<Vec<Chunk>, CompileError> {
     let mut room = Room::new(g, text.len() + PAD);
     let (s, e) = (room.s, room.s + text.len());
-    unsafe {
-        std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len());
-    }
+    g.put_text(s, text.as_bytes());
     let file: &'static File = Box::leak(Box::new(File {
         path: String::from(name).leak(),
         s,
@@ -1420,7 +1416,7 @@ impl G {
     }
     /// Line of offset `o` in `c`, and where that begins.
     pub fn line_in(&self, c: &'static Cut, o: usize) -> (u32, usize) {
-        let lines = |c: &'static Cut| c.lines.get_or_init(|| crate::lex::ends(self.src, c.s, c.e));
+        let lines = |c: &'static Cut| c.lines.get_or_init(|| crate::lex::ends(&self.src, c.s, c.e));
         let first = *c.line.get_or_init(|| {
             // The cuts of a file are next to each other.
             match self.files.last(c.base, true) {
@@ -1431,7 +1427,7 @@ impl G {
             }
         });
         let i = (o - c.s) / LINES;
-        let (b, n) = crate::lex::line_at(self.src, c.file.s, c.s + i * LINES, o);
+        let (b, n) = crate::lex::line_at(&self.src, c.file.s, c.s + i * LINES, o);
         (first + lines(c)[i] + n, b)
     }
     /// Line and column at offset `o` of `file`.

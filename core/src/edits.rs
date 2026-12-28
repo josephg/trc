@@ -94,7 +94,7 @@ fn no(_: &G, path: &str, why: u32) -> Option<Plan> {
 }
 
 /// Reads the file at `path`, of which `text` is what it has now. Nothing is changed yet.
-pub fn plan(g: &'static G, path: &str, text: &[u8]) -> Option<Plan> {
+pub fn plan(g: &G, path: &str, text: &[u8]) -> Option<Plan> {
     // The latest version of it, all in one stretch.
     let of_file: Vec<_> = g.files.cuts.iter().copied().filter(|c| c.file.path == path).collect();
     let Some(&old) = of_file.last() else {
@@ -210,7 +210,7 @@ pub fn plan(g: &'static G, path: &str, text: &[u8]) -> Option<Plan> {
 }
 
 /// Puts what has changed in place.
-pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit) {
+pub fn carry_out(g: &G, left: &'static Left, plan: Plan, edit: &mut Edit) {
     let Plan { old, new, same, fns, all } = plan;
     let to = |q: u32| {
         let i = same.partition_point(|x| x.0 <= q);
@@ -288,7 +288,7 @@ pub fn carry_out(g: &'static G, left: &'static Left, plan: Plan, edit: &mut Edit
 }
 
 /// Forgets what was made of the bodies in `edit`: their IR, and the code of all instances that have some of them in it.
-pub fn forget(g: &'static G, edit: &Edit) {
+pub fn forget(g: &G, edit: &Edit) {
     for f in &edit.fns {
         crate::instances::body_slot(g, *f).clear();
         let mut l = g.wbodies.lock().unwrap();
@@ -300,7 +300,7 @@ pub fn forget(g: &'static G, edit: &Edit) {
     let of: HashSet<FnId> = edit.fns.iter().chain(&edit.moved).copied().collect();
     let closures = g
         .own_clos()
-        .filter(|c| g.clos[*c].within.as_fn().is_some_and(|f| of.contains(&f)));
+        .filter(|c| g.clos[*c].within.peek().as_fn().is_some_and(|f| of.contains(&f)));
     let changed: Vec<CallableBits> = of
         .iter()
         .map(|f| (*f).into())

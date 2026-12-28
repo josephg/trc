@@ -141,7 +141,7 @@ impl Maker<'_, '_> {
     /// The same for constant `c` of an impl, where that of the trait is `tc`.
     fn constant_fits(&mut self, c: ConstId, tc: ConstId) -> bool {
         let (k, of) = (&self.g.consts[c], &self.g.consts[tc]);
-        if (self.about(k.ty) | self.about(of.ty)) & (LIVES | OPEN) == 0 {
+        if (self.about(k.ty.peek()) | self.about(of.ty.peek())) & (LIVES | OPEN) == 0 {
             return true;
         }
         let mine = self
@@ -156,7 +156,7 @@ impl Maker<'_, '_> {
         let Some(mut x) = self.frame(k.home.expect_impl(), &mine, &theirs, vec![], (np, np), k.tok) else {
             return true;
         };
-        let (a, b) = (vec![(mine.ret.clone(), k.ty)], vec![(theirs.ret.clone(), of.ty)]);
+        let (a, b) = (vec![(mine.ret.clone(), k.ty.peek())], vec![(theirs.ret.clone(), of.ty.peek())]);
         self.compare(&mut x, (&mine, a), (&theirs, b), 0, k.tok).is_ok()
     }
     /// What an item of impl `im` with the signature `mine` is compared in, where that in the trait has `theirs`.

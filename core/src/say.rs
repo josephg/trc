@@ -110,7 +110,7 @@ impl Fx<'_> {
         if t == k::HASH {
             self.gate("where_clause_attrs", "an attribute in a `where` clause");
         }
-        if self.t() == k::DOT2 && self.peek(1) == k::DOT {
+        if self.t() == k::DOT2 && self.peek(1) == half::DOT {
             self.err("C-variadic type `...` may not be nested inside another type");
         }
         self.err("expected type")
@@ -353,7 +353,7 @@ impl Fx<'_> {
             (None, None) => (open(self, a)?, known(self, b)?),
             _ => return None,
         };
-        self.ptr_casts.push((is, wants, from, to, self.p - 1));
+        self.room.ptr_casts.push((is, wants, from, to, self.room.p - 1));
         let (Some((_, n)), Some(_)) = (list, slice) else {
             return Some(e.typed(to));
         };

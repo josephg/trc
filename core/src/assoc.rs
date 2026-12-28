@@ -106,7 +106,7 @@ impl G {
         let level = Nest::on(&DEPTH);
         if let Some((c, a)) = self.flows(tr, args) {
             let x = &self.clos[c];
-            let r = self.subst(self.flow_ty(x.kind, x.ret, tr, it), self.tuple_of(a));
+            let r = self.subst(self.flow_ty(x.kind.peek(), x.ret.peek(), tr, it), self.tuple_of(a));
             drop(level);
             self.keep_projected(p, r);
             return Some(self.known(r));
@@ -177,10 +177,10 @@ impl G {
     #[inline]
     #[track_caller]
     pub fn trait_of(&self, it: ATyId) -> TraitId {
-        self.atys[it].of.expect_trait()
+        self.atys[it].of.peek().expect_trait()
     }
     pub fn opaque(&self, it: ATyId) -> bool {
-        self.atys[it].of.is_opaque()
+        self.atys[it].of.peek().is_opaque()
     }
     /// `t`, with opaque types replaced by what they are if this thread may know. All that is memoised while bodies were
     /// checked may have some.
@@ -214,7 +214,7 @@ impl G {
         if DEPTH.get() > 100 {
             fail(x.tok, "cannot resolve opaque type");
         }
-        let f = x.of.as_fn();
+        let f = x.of.peek().as_fn();
         // That of another crate is found when it is needed. Of this one all bodies have been checked, unless
         // `find_tail` asks while one is read: a body is always read as by one who does not know what is behind opaque
         // types.
@@ -270,7 +270,7 @@ impl G {
                 }
                 Tk::Closure(c, _) => {
                     let c = &g.clos[c];
-                    for part in g.list(c.caps) {
+                    for part in g.list(c.caps.peek()) {
                         inside(g, *part, depth + 1, on, done);
                     }
                 }
@@ -300,15 +300,15 @@ impl G {
                     walk(g, e, on, done)
                 }
                 // A future may hold itself behind a pointer.
-                Tk::Closure(c, _) if g.clos[c].kind.is_block() => inside(g, t, 0, on, done),
+                Tk::Closure(c, _) if g.clos[c].kind.peek().is_block() => inside(g, t, 0, on, done),
                 Tk::Closure(c, _) => {
                     let c = &g.clos[c];
-                    list(c.caps, on, done);
+                    list(c.caps.peek(), on, done);
                 }
                 Tk::Proj(it, a) => {
                     walk(g, a, on, done);
                     let x = &g.atys[it];
-                    if !x.of.is_opaque() || it < g.base.atys || done[it.behind(g.base.atys) as usize] {
+                    if !x.of.peek().is_opaque() || it < g.base.atys || done[it.behind(g.base.atys) as usize] {
                         return;
                     }
                     if on.contains(&it) {
@@ -428,7 +428,7 @@ impl G {
         }
         let list = |a: List| self.list(a).iter().any(|t| self.unread(*t));
         match self.kind(t) {
-            Tk::Closure(c, a) => self.clos[c].kind == CloKind::Unread || self.unread(a),
+            Tk::Closure(c, a) => self.clos[c].kind.peek() == CloKind::Unread || self.unread(a),
             Tk::App(_, a) | Tk::Tuple(a) => list(a),
             Tk::Array(e, _) | Tk::Slice(e) | Tk::Ptr(e) | Tk::FnPtr(e, _) | Tk::FnDef(_, e) | Tk::Proj(_, e) => {
                 self.unread(e)
@@ -861,8 +861,8 @@ impl G {
         };
         let (c, a) = self.coro(me)?;
         let x = &self.clos[c];
-        let of = Self::flow_tr(x.kind);
-        (of == l && (arg == Ty::NONE || self.subst(self.pair(x.params).1, self.tuple_of(a)) == arg)
+        let of = Self::flow_tr(x.kind.peek());
+        (of == l && (arg == Ty::NONE || self.subst(self.pair(x.params.peek()).1, self.tuple_of(a)) == arg)
             || of == La::ITERATOR && l == La::FUSED)
             .then_some((c, a))
     }

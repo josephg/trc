@@ -4,7 +4,8 @@
 use crate::{
     glob::*,
     lex::{k, kw, s},
-    link::{Batch, FnPlace, Img},
+    link::{Batch, FnPlace},
+    memory::Stretch,
     par::par,
     util::*,
     HashMap,
@@ -126,7 +127,7 @@ impl Symbols {
     /// is at that place of the text.
     pub fn write<const N: usize>(
         &self,
-        img: &Img,
+        img: Stretch,
         table: usize,
         text: usize,
         threads: usize,
@@ -143,7 +144,7 @@ impl Symbols {
             })
             .collect();
         let next = AtomicUsize::new(0);
-        let put = |at: usize, b: &[u8]| unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), img.0.add(at), b.len()) };
+        let put = |at: usize, b: &[u8]| img.put(at, b);
         put(text, &[0]);
         par(threads.min(self.shares.len()), |_| loop {
             let i = next.fetch_add(1, Relaxed);
@@ -401,14 +402,14 @@ impl<'a> Writer<'a> {
     }
     fn closure(&mut self, c: CloId, l: &[Ty], env: &Env) {
         let g = self.g;
-        if let Some(own) = g.clos[c].within.as_fn() {
+        if let Some(own) = g.clos[c].within.peek().as_fn() {
             self.func(own, l, env);
         }
         let mut around = Some(c);
         let mut way = vec![];
         while let Some(c) = around {
             way.push(c);
-            around = g.clos[c].up.get();
+            around = g.clos[c].up.peek();
         }
         for c in way.into_iter().rev() {
             let n = self.number(c);
@@ -420,10 +421,10 @@ impl<'a> Writer<'a> {
     /// How many closures come before closure `c` in what is around it.
     fn number(&self, c: CloId) -> u32 {
         let x = &self.g.clos[c];
-        if x.within.as_fn().is_none() {
+        if x.within.peek().as_fn().is_none() {
             0
         } else {
-            x.sibling
+            x.sibling.peek()
         }
     }
     /// Has the last of the parameters at `gt`, which belong to a trait, the default `Self`?

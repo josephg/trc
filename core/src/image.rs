@@ -13,6 +13,7 @@ use crate::{
     lex::{s, Syms},
     load::{File, Libs, PAD, X0},
     mac::{self, MDef},
+    memory::{map_shared, reserve, Stretch, PAGE},
     par,
     shared::One,
     target::{self, Target},
@@ -442,53 +443,63 @@ pub struct Free {
     pub toks: usize,
 }
 
+static ZEROS: [u8; ALIGN] = [0; ALIGN];
 /// The tables, in the order of the regions, with how much of each is stored.
-fn tables(g: &G, nsym: usize) -> Vec<(*mut u8, usize)> {
-    fn t<T, K: Key>(v: &VArr<T, K>, n: usize) -> (*mut u8, usize) {
-        (unsafe { (v.raw() as *mut u8).sub(FRONT) }, FRONT + n * std::mem::size_of::<T>())
+fn tables(g: &G, nsym: usize) -> Vec<Stretch> {
+    each_table(g, nsym, false)
+}
+/// All the room that they have, in the same order.
+fn rooms(g: &G) -> Vec<Stretch> {
+    each_table(g, 0, true)
+}
+fn each_table(g: &G, nsym: usize, all: bool) -> Vec<Stretch> {
+    macro_rules! t {
+        ($v:expr, $n:expr) => {
+            $v.memory(if all { $v.cap() } else { $n })
+        };
     }
     let nt = g.tys.len();
     // Those of a crate without code are of no use to others.
     let old = |n: usize, base: u32| if g.old.making { n } else { base as usize };
     vec![
-        t(&g.modules, g.modules.len()),
-        t(&g.globs, g.globs.len()),
-        t(&g.adts, g.adts.len()),
-        t(&g.variants, g.variants.len()),
-        t(&g.fields, g.fields.len()),
-        t(&g.fns, g.fns.len()),
-        t(&g.consts, g.consts.len()),
-        t(&g.aliases, g.aliases.len()),
-        t(&g.traits, g.traits.len()),
-        t(&g.atys, g.atys.len()),
-        t(&g.titems, g.titems.len()),
-        t(&g.timpls, g.timpls.len()),
-        t(&g.iitems, g.iitems.len()),
-        t(&g.bounds, g.bounds.len()),
-        t(&g.cands, g.cands.len()),
-        t(&g.tys, nt),
-        t(&g.tylist, g.tylist.len()),
-        t(&g.natures, nt),
-        t(&g.lay, nt),
-        t(&g.found, nt),
-        t(&g.offs, g.offs.len()),
-        t(&g.lxi, nt),
-        t(&g.lxs, g.lxs.len()),
-        t(&g.shapes, g.shapes.len()),
-        t(&g.clos, g.clos.len()),
-        t(&g.mac.defs, g.mac.defs.len()),
-        t(&g.mac.scopes, g.mac.scopes.len()),
-        t(&g.tsym, nsym),
-        t(&g.patsym, nsym),
-        t(&g.syms.names, nsym),
-        t(&g.mac.paths, nsym),
-        t(&g.insts, old(g.insts.len(), g.base.insts)),
-        t(&g.pbatch, old(g.pbatch.len(), g.base.insts)),
-        t(&g.kinsts, old(g.kinsts.len(), g.base.kinsts)),
-        t(&g.lib_impls, g.lib_impls.len()),
-        t(&g.impl_links, g.timpls.len()),
-        t(&g.item_links, g.titems.len()),
-        t(&g.states, g.states.len()),
+        t!(g.modules, g.modules.len()),
+        t!(g.globs, g.globs.len()),
+        t!(g.adts, g.adts.len()),
+        t!(g.variants, g.variants.len()),
+        t!(g.fields, g.fields.len()),
+        t!(g.fns, g.fns.len()),
+        t!(g.consts, g.consts.len()),
+        t!(g.aliases, g.aliases.len()),
+        t!(g.traits, g.traits.len()),
+        t!(g.atys, g.atys.len()),
+        t!(g.titems, g.titems.len()),
+        t!(g.timpls, g.timpls.len()),
+        t!(g.iitems, g.iitems.len()),
+        t!(g.bounds, g.bounds.len()),
+        t!(g.cands, g.cands.len()),
+        t!(g.tys, nt),
+        t!(g.tylist, g.tylist.len()),
+        t!(g.natures, nt),
+        t!(g.lay, nt),
+        t!(g.found, nt),
+        t!(g.offs, g.offs.len()),
+        t!(g.lxi, nt),
+        t!(g.lxs, g.lxs.len()),
+        t!(g.shapes, g.shapes.len()),
+        t!(g.clos, g.clos.len()),
+        t!(g.mac.defs, g.mac.defs.len()),
+        t!(g.mac.scopes, g.mac.scopes.len()),
+        t!(g.tsym, nsym),
+        t!(g.patsym, nsym),
+        t!(g.syms.names, nsym),
+        t!(g.mac.paths, nsym),
+        t!(g.insts, old(g.insts.len(), g.base.insts)),
+        t!(g.pbatch, old(g.pbatch.len(), g.base.insts)),
+        t!(g.kinsts, old(g.kinsts.len(), g.base.kinsts)),
+        t!(g.lib_impls, g.lib_impls.len()),
+        t!(g.impl_links, g.timpls.len()),
+        t!(g.item_links, g.titems.len()),
+        t!(g.states, g.states.len()),
     ]
 }
 const NAMES: [&str; 42] = [
@@ -632,13 +643,15 @@ fn close(g: &G) {
         }
     }
     for i in (0..g.consts.len()).map(ConstId::new) {
-        let c = g.consts.at(i);
-        if c.np == 0 && (g.old.making || i < b.consts && old(c.obj)) {
+        let c = &g.consts[i];
+        if c.np == 0 && (g.old.making || i < b.consts && old(c.obj.peek())) {
             continue;
         }
-        if (c.state.get() != ValueIs::Unknown || c.obj != 0) && (c.np != 0 || !c.scalar || c.kind.is_static()) {
+        if (c.state.get() != ValueIs::Unknown || c.obj.peek() != 0)
+            && (c.np != 0 || !c.scalar.peek() || c.kind.is_static())
+        {
             c.state.set(ValueIs::Unknown);
-            c.obj = 0;
+            c.obj.set(0);
         }
     }
     // `const { .. }` and promoted operands come back only when the body around them is read again.
@@ -649,7 +662,7 @@ fn close(g: &G) {
     };
     // Nor do closures, see above: a body that has some names them by their numbers.
     let with_closures: std::collections::HashSet<CallableBits> = (b.clos.row()..g.clos.len())
-        .filter_map(|i| g.clos[CloId::new(i)].within.as_fn())
+        .filter_map(|i| g.clos[CloId::new(i)].within.peek().as_fn())
         .map(CallableBits::from)
         .collect();
     g.cbodies
@@ -766,19 +779,18 @@ pub fn leave(g: &G, id: u64) {
 pub fn externs(g: &G) -> bool {
     g.externs()
 }
-/// Clears what a type does not use of its words.
-fn plain(l: &mut [Tk]) {
+/// Clears what the new types do not use of their words.
+fn plain(g: &G) {
     const { assert!(std::mem::size_of::<Tk>() == 16) };
-    for t in l {
-        let n = match t {
+    let all = g.tys.memory(g.tys.len());
+    for i in g.base.tys as usize..g.tys.len() {
+        let n = match g.tys[Ty::at(i as u32)] {
             Tk::Prim => 1,
             Tk::Struct(_) | Tk::Enum(_) | Tk::Slice(_) | Tk::Ptr(_) | Tk::Param(_) => 2,
             Tk::Tuple(..) | Tk::Array(..) | Tk::Proj(..) | Tk::FnDef(..) | Tk::Closure(..) | Tk::FnPtr(..) => 3,
             Tk::App(..) | Tk::Val(..) | Tk::Dyn(..) => 4,
         };
-        unsafe {
-            std::ptr::write_bytes((t as *mut Tk as *mut u32).add(n), 0, 4 - n);
-        }
+        all.clear(FRONT + i * 16 + n * 4, 16 - n * 4);
     }
 }
 /// Writes zeros where rows of the tables have no field: anything may be there, which differs from run to run.
@@ -815,11 +827,10 @@ fn no_holes(g: &G) {
         let mut hole = vec![true; std::mem::size_of::<T>()];
         T::fields(&mut |at, n| hole[at..at + n].fill(false));
         let hole: Vec<usize> = (0..hole.len()).filter(|i| hole[*i]).collect();
+        let all = v.memory(v.len());
         for i in base as usize..v.len() {
             for h in &hole {
-                unsafe {
-                    *(v.raw().add(i) as *mut u8).add(*h) = 0;
-                }
+                all.put(FRONT + i * std::mem::size_of::<T>() + h, &[0]);
             }
         }
     }
@@ -934,12 +945,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         d.path = d.open != 0 && g.tok(d.open - 2) == crate::lex::kw(crate::lex::s::MACRO);
         g.mac.defs.push(d);
     }
-    plain(unsafe {
-        std::slice::from_raw_parts_mut(
-            g.tys.raw().add(g.base.tys as usize) as *mut Tk,
-            g.tys.len() - g.base.tys as usize,
-        )
-    });
+    plain(g);
     if g.lib_impls.len() == g.base.impls as usize {
         g.lib_impls.extend(g.impls.slice(0, g.impls.len()));
     }
@@ -1112,14 +1118,15 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         }
     };
     // Regions: what, where in it, content.
-    let mut l: Vec<(u32, usize, &[u8])> = tables(g, nsym)
-        .into_iter()
+    let tables = tables(g, nsym);
+    let sources = [g.src.memory(), g.toks.memory(), g.side.memory(), Stretch::of_atoms(g.syms.blocks)];
+    let mut l: Vec<(u32, usize, &[u8])> = tables
+        .iter()
         .enumerate()
-        .map(|(i, t)| (i as u32, 0, unsafe { std::slice::from_raw_parts(t.0 as *const u8, t.1) }))
+        .map(|(i, t)| (i as u32, 0, t.part(0, t.len())))
         .collect();
     let (mactext, xnext) = (g.mac.text.0.load(Relaxed), g.mac.xnext.0.load(Relaxed));
     let macs = g.syms.macs.load(Relaxed);
-    let part = |b: *const u8, (s, e): (usize, usize)| (s, unsafe { std::slice::from_raw_parts(b.add(s), e - s) });
     let text = pages(
         info.files
             .files
@@ -1144,11 +1151,11 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             .chain(taken(TEXT + 1)),
     );
     for s in text {
-        let (at, b) = part(g.src.as_ptr(), s);
+        let (at, b) = (s.0, sources[0].part(s.0, s.1 - s.0));
         l.push((TEXT as u32, at, b));
     }
     for s in &toks {
-        let (at, b) = part(g.toks as *const u8, *s);
+        let (at, b) = (s.0, sources[1].part(s.0, s.1 - s.0));
         l.push((TEXT as u32 + 1, at, b));
     }
     // Those of the chunks of a file are close together.
@@ -1169,14 +1176,14 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         near
     });
     for s in marks {
-        let (at, b) = part(g.syms.blocks.as_ptr() as *const u8, s);
+        let (at, b) = (s.0, sources[3].part(s.0, s.1 - s.0));
         l.push((BLOCKS as u32, at, b));
     }
     // Tokens that are not from macros have none: all zero, as memory is anyhow.
     if macs {
         for s in &toks {
-            let (at, b) = part(*g.side as *const u8, *s);
-            if !list::<u64>(b).iter().all(|x| *x == 0) {
+            let (at, b) = (s.0, sources[2].part(s.0, s.1 - s.0));
+            if !b.chunks(ALIGN).all(|c| *c == ZEROS[..c.len()]) {
                 l.push((TEXT as u32 + 2, at, b));
             }
         }
@@ -1384,13 +1391,8 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         );
     }
     let size = end.next_multiple_of(ALIGN);
-    let (f, used) = if passing {
-        again(size)
-    } else {
-        (reserve(size) as usize, false)
-    };
-    // SAFETY: there is so much memory, all 0 or of the last image, and nobody else has it.
-    let f = unsafe { std::slice::from_raw_parts_mut(f as *mut u8, size) };
+    let (f, used) = if passing { again(size) } else { (reserve(size), false) };
+    let f = f.own();
     let pieces: Vec<Mutex<&mut [u8]>> = f.chunks_mut(CHUNK).map(Mutex::new).collect();
     let sums = par::map(
         threads,
@@ -1428,15 +1430,15 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
     f
 }
 /// Memory for an image that is given up once it is written, and whether another one was there before.
-fn again(size: usize) -> (usize, bool) {
-    static PLACE: Mutex<(usize, usize)> = Mutex::new((0, 0));
+fn again(size: usize) -> (Stretch, bool) {
+    static PLACE: Mutex<Stretch> = Mutex::new(Stretch::NOTHING);
     let mut l = PLACE.lock().unwrap();
-    if size <= l.1 {
-        return (l.0, true);
+    if size <= l.len() {
+        return (l.cut(0, size), true);
     }
     let n = (size * 2).max(64 << 20);
-    *l = (crate::util::reserve_kept(n) as usize, n);
-    (l.0, false)
+    *l = crate::memory::reserve_kept(n);
+    (l.cut(0, size), false)
 }
 /// The most crates of whose tables one image has the sections.
 const COVERS: u64 = 16;
@@ -1522,7 +1524,6 @@ pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
     let r = (|| {
         let f = std::fs::File::create(&tmp)?;
         // Whole pages of zeros, of which the tokens of a large crate have many, become holes.
-        static ZEROS: [u8; ALIGN] = [0; ALIGN];
         let part = |i: usize| -> std::io::Result<Vec<(usize, usize)>> {
             let (mut at, mut holes) = (i * CHUNK, vec![]);
             // Each page is compared once, as a whole: byte by byte this took more than a third of the instructions for
@@ -1548,7 +1549,7 @@ pub fn write(path: &str, b: &mut [u8], plain: bool) -> std::io::Result<()> {
                 .collect::<std::io::Result<Vec<_>>>()?
                 .concat();
         f.set_len(b.len() as u64)?;
-        crate::util::punch(&f, &holes);
+        crate::system::punch(&f, &holes);
         // The time that the file has already: that of files is some milliseconds behind the clock, and with a later one
         // cargo takes what is made next from this library for older than it.
         let t = f.metadata()?.modified()?;
@@ -1641,7 +1642,7 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
         use std::os::unix::fs::FileExt;
         file.read_exact_at(&mut head, 0).map_err(io)?;
     }
-    let mut h: Head = read(&head);
+    let h: Head = read(&head);
     if h.magic != MAGIC {
         return Err(bad("it is not a library made by derust"));
     }
@@ -1703,7 +1704,7 @@ pub fn open(path: &str, target: &'static Target) -> Result<Arc<Image>, String> {
     open.push((h.sum, m.clone()));
     // Each keeps its file open, for `map_over`.
     if open.len() == 100 {
-        allow_files();
+        crate::system::allow_files();
     }
     Ok(m)
 }
@@ -1763,8 +1764,7 @@ pub fn bundle(top: &[u8], base: &Image, threads: usize) -> &'static mut [u8] {
     }
     l.sort_unstable_by_key(|x| x.0);
     debug_assert!(l.is_sorted_by_key(|x| x.0 + x.1.len()));
-    // SAFETY: new memory, all 0, which nobody else has.
-    let f = unsafe { std::slice::from_raw_parts_mut(reserve(end), end) };
+    let f = reserve(end).own();
     let pieces: Vec<Mutex<&mut [u8]>> = f.chunks_mut(CHUNK).map(Mutex::new).collect();
     let sums = par::map(
         threads,
@@ -1912,28 +1912,26 @@ impl Image {
         g.syms.raws.store(self.head.raws, Relaxed);
         Ok(())
     }
-    /// Puts the regions that `which` names in place, also of what is below; returns where all are.
-    fn regions(&self, g: &G, which: impl Fn(usize) -> bool) -> std::io::Result<Vec<*mut u8>> {
-        let mut to: Vec<*mut u8> = tables(g, 0).into_iter().map(|t| t.0).collect();
+    /// Puts the regions that `which` names in place, also of what is below.
+    fn regions(&self, g: &G, which: impl Fn(usize) -> bool) -> std::io::Result<()> {
+        let mut to = rooms(g);
         to.extend([
-            g.src.as_ptr() as *mut u8,
-            g.toks as *mut u8,
-            unsafe { g.toks.add(crate::lex::XMAX) } as *mut u8,
-            g.syms.blocks.as_ptr() as *mut u8,
+            g.src.memory(),
+            g.toks.memory(),
+            g.toks.behind(crate::lex::XMAX).memory(),
+            Stretch::of_atoms(g.syms.blocks),
         ]);
         for (m, s) in self.laid().into_iter().filter(|x| which(x.1.region as usize)) {
-            let (p, n) = (unsafe { to[s.region as usize].add(s.at as usize) }, s.len as usize);
+            let (to, at, n) = (to[s.region as usize], s.at as usize, s.len as usize);
             // The first page may be in part that of the image below.
             let own = if n <= SMALL {
                 n
             } else {
                 (ALIGN - s.at as usize % ALIGN) % ALIGN
             };
-            unsafe {
-                std::ptr::copy_nonoverlapping(m.map.as_ptr().add(s.off as usize), p, own);
-            }
+            to.put(at, &m.map[s.off as usize..][..own]);
             if own < n {
-                map_over(unsafe { p.add(own) }, m.file.as_ref().unwrap(), s.off + own as u64, n - own)?;
+                to.map(at + own, m.file.as_ref().unwrap(), s.off + own as u64, n - own)?;
             }
         }
         let mut l = In(cut(self.map, self.head.patches));
@@ -1942,12 +1940,10 @@ impl Image {
             let (a, b) = l.0.split_at(n);
             l.0 = b;
             if which(r as usize) {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(a.as_ptr(), to[r as usize].add(at), n);
-                }
+                to[r as usize].put(at, a);
             }
         }
-        Ok(to)
+        Ok(())
     }
     /// The code that lies in the images of the library.
     pub fn load_code(&self, g: &G) {

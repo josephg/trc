@@ -190,7 +190,7 @@ impl Fx<'_> {
         }
         let or = self.pnote(pn::OR, Ty::NONE, 0, 0);
         if self.tl_on {
-            self.tl.put(trail::K::Alts, 0, self.p, 0, 0);
+            self.room.tl.put(trail::K::Alts, 0, self.room.p, 0, 0);
         }
         let ok = self.label();
         let tagc = self.tagc;
@@ -224,7 +224,7 @@ impl Fx<'_> {
             k += 1;
             if self.eat(k::OR) {
                 if self.tl_on {
-                    self.tl.put(trail::K::Alt, 0, self.p, 0, 0);
+                    self.room.tl.put(trail::K::Alt, 0, self.room.p, 0, 0);
                 }
                 self.jmp(ok);
                 self.bind(next);
@@ -242,7 +242,7 @@ impl Fx<'_> {
             self.again.truncate(r0);
         }
         if self.tl_on {
-            self.tl.put(trail::K::AltEnd, 0, self.p, 0, 0);
+            self.room.tl.put(trail::K::AltEnd, 0, self.room.p, 0, 0);
         }
         self.bind(ok);
         self.noted(or);
@@ -471,7 +471,7 @@ impl Fx<'_> {
         }
         let e = self.primary(ty, ND);
         if neg {
-            self.negs.push((e.ty(), self.p - 1));
+            self.room.negs.push((e.ty(), self.room.p - 1));
         }
         if neg && self.wide(e.ty()) {
             return self.wneg(e, true);
@@ -710,7 +710,8 @@ impl Fx<'_> {
                 }
                 self.pat1(e, 0, fl);
                 if q < crate::load::X0
-                    && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ) && self.g.tok(q + 1) != k::DOT)
+                    && (q..self.p)
+                        .any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ) && self.g.tok(q + 1) != half::DOT)
                     && !matches!(self.g.tok(q).kind(), k::LP | k::LB | k::NTO | k::MACID)
                     && self.g.tok(self.p - 1).kind() != k::RP
                     && self.g.tok(self.p - 1).kind() != k::RC
@@ -1169,7 +1170,11 @@ impl Fx<'_> {
         let lo = from.then(|| self.patval(e.ty()));
         let mut t = self.t();
         let ty = self.sh(e.ty());
-        if t == k::DOT2 && self.peek(1) == k::DOT {
+        // `a...b`
+        if t == k::DOT2 && self.peek(1) == half::DOT {
+            if lo.is_none() {
+                self.err("range-to patterns with `...` are not allowed");
+            }
             if self.g.edition_of(self.p) >= "2021" {
                 self.err("`...` range patterns are not allowed");
             }
@@ -1182,16 +1187,6 @@ impl Fx<'_> {
             return self.is_num(v, ty, lo, fl);
         }
         self.p += 1;
-        // `a...b`
-        let t = if t == k::DOT2 && self.t() == k::DOT {
-            if self.g.crate_at(self.p).edition.as_str() >= "2021" {
-                fail(self.p - 1, "`...` range patterns are not allowed");
-            }
-            self.p += 1;
-            k::DOT2EQ
-        } else {
-            t
-        };
         let u = self.t();
         let ends = matches!(u.kind(), k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO)
             && u.kind() != k::KW
@@ -1709,7 +1704,7 @@ impl Fx<'_> {
             _ if ty.is_local() => false,
             _ => match self.g.tys[ty] {
                 Tk::FnDef(..) => true,
-                Tk::Closure(c, _) => !self.g.clos[c].kind.is_block(),
+                Tk::Closure(c, _) => !self.g.clos[c].kind.peek().is_block(),
                 _ => false,
             },
         }
@@ -1767,11 +1762,11 @@ impl Fx<'_> {
             crate::ceval::need(g, c);
             let c = &g.consts[c];
             return (
-                c.ty,
-                if c.scalar {
-                    Cv::Num(c.val as i128)
+                c.ty.peek(),
+                if c.scalar.peek() {
+                    Cv::Num(c.val.peek() as i128)
                 } else {
-                    Cv::At(c.obj, 0)
+                    Cv::At(c.obj.peek(), 0)
                 },
             );
         }
@@ -2077,7 +2072,7 @@ impl Fx<'_> {
     fn is_a(&mut self, e: E, ty: Ty, x: u32, fl: u32) -> (Ref, u32) {
         let scalar = self.is_cenum(ty);
         let pl = if scalar { (NOREF, 0) } else { self.place(e) };
-        let v = self.g.variants[x as usize];
+        let v = &self.g.variants[x as usize];
         if self.g.adts[v.adt].nvariants > 1 {
             let c = self.imm(self.g.disc(x as usize));
             if scalar {
@@ -2107,10 +2102,10 @@ impl Fx<'_> {
     /// Notes the node of a pattern; its parts follow it, then `noted`. What matches everything has none.
     #[inline]
     pub(super) fn pnote(&mut self, k: u8, ty: Ty, a: i128, b: i128) -> usize {
-        if let Some(l) = &mut self.lnt {
-            l.node(self.pn.len(), self.p);
+        if let Some(l) = &mut self.room.lnt {
+            l.node(self.room.pn.len(), self.room.p);
         }
-        self.pn.push(Pn { k, x: 0, len: 1, fi: self.pfi, ty, a, b });
+        self.room.pn.push(Pn { k, x: 0, len: 1, fi: self.room.pfi, ty, a, b });
         self.pn.len() - 1
     }
     #[inline]
@@ -2130,7 +2125,7 @@ impl Fx<'_> {
             let own = if self.tl_on { self.tl.l.split_off(n0) } else { vec![] };
             self.pat1(e, mode, fl);
             if let Some(i) = own.iter().rposition(|e| e.k == trail::K::Bind) {
-                self.tl.at_pats.push((n0 as u32, (self.tl.l.len() + i) as u32));
+                self.room.tl.at_pats.push((n0 as u32, (self.room.tl.l.len() + i) as u32));
             }
             self.tl.l.extend(own);
         }

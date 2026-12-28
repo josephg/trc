@@ -234,7 +234,7 @@ impl<'g> Fx<'g> {
                 }
                 self.p += 2;
             }
-            if vari && self.t() == k::DOT2 && self.peek(1) == k::DOT {
+            if vari && self.t() == k::DOT2 && self.peek(1) == half::DOT {
                 let q = self.p;
                 self.p += 2;
                 self.eat(k::COMMA);
@@ -414,7 +414,7 @@ impl<'g> Fx<'g> {
                             let nodes = self.trees.nodes.len();
                             let b = self.trait_ref(me);
                             if self.trees.on {
-                                self.trees.bound_by_object(self.g, from, nodes);
+                                self.room.trees.bound_by_object(self.g, from, nodes);
                             }
                             (b, None)
                         }
@@ -1085,7 +1085,7 @@ impl<'g> Fx<'g> {
         if l.len() == fun.nb as usize {
             return;
         }
-        self.sigf.push((f, self.sigb.len() as u32, l.len() as u32));
+        self.room.sigf.push((f, self.room.sigb.len() as u32, l.len() as u32));
         self.sigb.extend(l);
     }
 }

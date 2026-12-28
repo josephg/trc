@@ -26,7 +26,7 @@ pub static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::en
 /// not done yet. The threads give up once there is work for more of them, if `more` says that there may be; returns
 /// whether they did.
 pub fn instances<C: Gen>(
-    g: &'static G,
+    g: &G,
     cgs: &Mutex<Vec<(usize, C)>>,
     out: &VArr<link::Batch>,
     next: &AtomicUsize,
@@ -97,9 +97,9 @@ pub fn instances<C: Gen>(
 const OBJECT: u32 = 1 << 31;
 /// A program of a project: makes the code of all that `roots` lead to, unless some program has made it. What it needs
 /// is sealed when this is done. Whoever has nothing to do helps.
-pub fn reach<C: Gen + 'static>(g: &'static G, roots: &[CodeRef], threads: usize, errs: &Errors) {
+pub fn reach<C: Gen + 'static>(g: &G, roots: &[CodeRef], threads: usize, errs: &Errors) {
     const SEEN: [usize; 2] = [1 << 26, 1 << 24];
-    let seen = SEEN.map(crate::util::Lent::<std::sync::atomic::AtomicU8>::new);
+    let seen = SEEN.map(crate::memory::Lent::<std::sync::atomic::AtomicU8>::new);
     let is_new = |set: usize, i: u32| {
         let at = &seen[set][i as usize];
         at.load(Relaxed) == 0 && at.swap(1, Relaxed) == 0
@@ -326,13 +326,13 @@ pub fn first_codes<C: Gen>(g: &G) {
 }
 
 /// What a thread needs to make the code of instances. The parts for bodies are made when the first one asks for them.
-struct Worker<C> {
-    g: &'static G,
+struct Worker<'g, C> {
+    g: &'g G,
     c: C,
     /// Reads bodies.
-    fx: Option<Fx<'static>>,
+    fx: Option<Fx<'g>>,
     /// Puts bodies into others, `inline.rs`.
-    inl: Option<inline::Inl>,
+    inl: Option<inline::Inl<'g>>,
     /// Memory for the IR of one instance, used again for the next.
     own: ir::Own,
 }
@@ -351,7 +351,7 @@ fn args_of(g: &G, ins: &Instance) -> Ty {
     }
 }
 
-impl<C: Gen> Worker<C> {
+impl<C: Gen> Worker<'_, C> {
     /// Makes the code of instance `i` and says where it is. `number`: of this worker. An error goes to `errs`.
     fn batch(&mut self, i: usize, number: usize, errs: &Errors) -> link::Batch {
         let g = self.g;
@@ -524,7 +524,7 @@ impl<C: Gen> Worker<C> {
 
 /// The body that instance `ins` has the code of, and whether it is another than the usual one: arguments that have no
 /// size need one in which pointers to them have two words.
-fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'static ir::Kept, bool) {
+fn body_for<'g>(g: &'g G, ins: Instance, fx: &mut Option<Fx<'g>>) -> (&'static ir::Kept, bool) {
     let b = match ins.f.get() {
         // A fn pointer to a method of an object: it may have no body.
         Callable::Fn(f) if g.fns[f].of_trait().is_some() && g.fn_virt(f.into(), ins.args) => {
@@ -558,9 +558,9 @@ fn body_for(g: &'static G, ins: Instance, fx: &mut Option<Fx<'static>>) -> (&'st
 
 /// The body of closure `c` in the wide body of `f`. Callers know the first closure: this one must have the same
 /// captures.
-fn wide_closure(g: &'static G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'static>>) -> &'static ir::Kept {
+fn wide_closure<'g>(g: &'g G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'g>>) -> &'static ir::Kept {
     let x = g.clos[c].clone();
-    let CloIn::Fn(_, nth) = x.within.get() else {
+    let CloIn::Fn(_, nth) = x.within.peek().get() else {
         unreachable!("a closure of a fn doesn't say which it is")
     };
     let (wide, kept) = g.wide_clo(f, nth, fx);
@@ -571,17 +571,20 @@ fn wide_closure(g: &'static G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'
             let l = g.layout(g.subst(*t, l));
             (l.size, l.lg)
         };
-        let types = g.list(c.caps);
+        let types = g.list(c.caps.peek());
         types.iter().map(size).collect::<Vec<_>>()
     };
     // Fields that share their room, too.
     let whole = |c: CloId| {
         let t = g.intern(Tk::Closure(c, args));
         let l = g.layout(t);
-        let places: Vec<_> = (0..g.clos[c].caps.len()).map(|i| g.field_off(t, i)).collect();
+        let places: Vec<_> = (0..g.clos[c].caps.peek().len()).map(|i| g.field_off(t, i)).collect();
         (l.size, l.lg, places)
     };
-    if x.kind != y.kind || captures(&x) != captures(&y) || x.at != y.at && whole(c) != whole(wide) {
+    if x.kind.peek() != y.kind.peek()
+        || captures(&x) != captures(&y)
+        || x.at.peek() != y.at.peek() && whole(c) != whole(wide)
+    {
         fail(x.tok, "unsupported: this closure with a type that has no size");
     }
     kept
@@ -590,7 +593,7 @@ fn wide_closure(g: &'static G, c: CloId, f: FnId, args: Ty, fx: &mut Option<Fx<'
 /// Code for an instance that cannot be made, which only panics: it is linked if nothing ever calls it. False if there
 /// is no body to go by.
 #[cold]
-fn stub<C: Gen>(g: &'static G, ins: Instance, c: &mut C, r: &mut link::Batch) -> bool {
+fn stub<C: Gen>(g: &G, ins: Instance, c: &mut C, r: &mut link::Batch) -> bool {
     let b = match ins.f.get() {
         Callable::Closure(c) => g.clo_kept(c),
         Callable::Fn(f) => g.body(f),
@@ -725,8 +728,7 @@ fn unless_error(r: Result<&'static ir::Kept, CompileError>, fx: &mut fx::Fx) -> 
 
 /// Where the IR of fn `f` goes, if whoever asks first makes it.
 pub fn body_slot(g: &G, f: FnId) -> &Slot<ir::Kept> {
-    // SAFETY: `g` stays, and the word is there as long as it, 0 at first. Nobody else reads or writes `gbodies`.
-    unsafe { Slot::at(g.gbodies.spot(f)) }
+    g.gbodies.row(f)
 }
 
 /// Is `f` one of the four fns by which all memory is asked for, and has this program of a project an allocator of its
@@ -764,8 +766,6 @@ pub fn dep_body<'g>(g: &'g G, f: FnId, fx: &mut fx::Fx<'g>) -> &'static ir::Kept
         }
         // One with hidden types is read as its own crate does, so that these are the same for all.
         if g.fns[f].opaques.is_some() {
-            let g: &'static G = g.forever();
-            let fx: &mut fx::Fx<'static> = unsafe { std::mem::transmute(&mut *fx) };
             if let Err(e) = own_body(g, f, fx) {
                 fx.anew();
                 std::panic::resume_unwind(Box::new(e));
@@ -785,8 +785,8 @@ impl G {
     /// before, and its IR. Both may be of an image.
     #[cold]
     #[inline(never)]
-    fn wide_clo(&self, f: FnId, n: u32, fx: &mut Option<fx::Fx<'static>>) -> (CloId, &'static ir::Kept) {
-        let g: &'static G = self.forever();
+    fn wide_clo<'g>(&'g self, f: FnId, n: u32, fx: &mut Option<fx::Fx<'g>>) -> (CloId, &'static ir::Kept) {
+        let g: &G = self;
         let now = || g.wclos.lock().unwrap().get(&(f, n)).copied();
         if let Some(c) = now().or_else(|| g.made([pre::WCLO, f.bits(), n, 0]).map(CloId::at)) {
             if let Some(k) = g.clo_kept(c).or_else(|| g.old_ir(pre::CLOIR, c.bits())) {
@@ -822,7 +822,7 @@ impl G {
         let of_image = || {
             CloId::at(0)
                 .run(self.base.clos.bits())
-                .find(|c| self.clos[*c].within.get() == CloIn::Fn(f, n))
+                .find(|c| self.clos[*c].within.peek().get() == CloIn::Fn(f, n))
         };
         let now = self.first_clos.lock().unwrap().get(&(f, n)).copied();
         now.or_else(of_image)
@@ -835,7 +835,7 @@ impl G {
         self.clos[c].kept.set(k);
     }
     /// The IR of closure `c`. If it is from an image, the body it is in has to be read here first.
-    pub fn clo_ir(&self, c: CloId, fx: &mut Option<fx::Fx<'static>>) -> Option<&'static ir::Kept> {
+    pub fn clo_ir<'g>(&'g self, c: CloId, fx: &mut Option<fx::Fx<'g>>) -> Option<&'static ir::Kept> {
         let x = &self.clos[c];
         let kept = self.clo_kept(c);
         if c >= self.base.clos || kept.is_some() {
@@ -844,15 +844,15 @@ impl G {
         if let Some(k) = self.old_ir(pre::CLOIR, c.bits()) {
             return Some(k);
         }
-        let g: &'static G = self.forever();
-        if let CloIn::Const(within) = x.within.get() {
+        let g: &G = self;
+        if let CloIn::Const(within) = x.within.peek().get() {
             ceval::closure(self, within, c);
             return self.clo_kept(c);
         }
         // Whoever owns the fn has given its body, so also what is in it: that one may take from the image what a
         // program with other options may not. Of second bodies only those of the library have closures in an image.
         let there = |owner: &'static G| image::at_home(|| owner.clo_ir(c, &mut None));
-        let Some(own) = x.within.as_fn() else {
+        let Some(own) = x.within.peek().as_fn() else {
             if g.in_project() && g.win.no != 0 {
                 return there(crate::project::owner(0));
             }
@@ -883,7 +883,6 @@ pub fn seen(g: &G) -> bool {
 }
 
 pub fn ask_body(g: &G, f: FnId) {
-    let g: &'static G = g.forever();
     fx::with_kept(g, true, |fx| {
         dep_body(g, f, fx);
     });
@@ -891,7 +890,7 @@ pub fn ask_body(g: &G, f: FnId) {
 
 /// Reads the body of `f` of this crate, which defines opaque types, unless that was done; what waits for these types
 /// waits for it. Compiled is it last.
-pub fn own_body(g: &'static G, f: FnId, fx: &mut fx::Fx) -> Result<(), CompileError> {
+pub fn own_body(g: &G, f: FnId, fx: &mut fx::Fx) -> Result<(), CompileError> {
     // No address is odd.
     let what = f.row() << 1 | 1;
     let reader = || g.reading.lock().unwrap().get(&f).copied();
@@ -942,18 +941,17 @@ pub fn own_body(g: &'static G, f: FnId, fx: &mut fx::Fx) -> Result<(), CompileEr
 /// Sees to it that `AType::hid` is there for opaque type `it` of this crate, for a constant or the size of a type.
 #[cold]
 pub fn ask_own(g: &G, it: ATyId) {
-    let g: &'static G = g.forever();
     let x = g.atys[it].clone();
     // Of another crate: only what a constant defines, the fns are asked in `reveal`.
-    if g.atys[it].hid.get().is_some() || it < g.base.atys && x.of.get() != Giver::Alias {
+    if g.atys[it].hid.get().is_some() || it < g.base.atys && x.of.peek().get() != Giver::Alias {
         return;
     }
-    if !g.sigs.peek() && x.of.get() == Giver::Alias {
+    if !g.sigs.peek() && x.of.peek().get() == Giver::Alias {
         return;
     }
     let _none = pre::Reading::none();
     let gen = glob::GENERIC.replace(false);
-    let f = x.of.as_fn();
+    let f = x.of.peek().as_fn();
     let r = if let Some(f) = f {
         // One that was made before: each new one takes room for expansions of macros.
         fx::with_kept(g, true, |fx| {
@@ -992,7 +990,7 @@ fn same_opaque(g: &G, it: ATyId) {
     let known = g
         .own_atys()
         .map(|i| &g.atys[i])
-        .find(|x| x.tok == tok && x.of.is_opaque() && x.hid.get().is_some())
+        .find(|x| x.tok == tok && x.of.peek().is_opaque() && x.hid.get().is_some())
         .map(|x| (x.hid.get(), x.end.get()));
     if let Some((hid, end)) = known {
         g.atys[it].end.set(end);

@@ -663,7 +663,7 @@ impl<'g> Fx<'g> {
             fun.ret
         };
         if self.telling {
-            self.results.push((self.p + self.t().payload(), ret));
+            self.room.results.push((self.room.p + self.t().payload(), ret));
             self.note_origins(f, gv);
             self.note_taken(f, skip, gv);
         }
@@ -675,7 +675,7 @@ impl<'g> Fx<'g> {
         let given = self.tl.given.len();
         if self.tl_on {
             for _ in 0..skip {
-                self.tl.given.push(self.tl.here());
+                self.room.tl.given.push(self.room.tl.here());
             }
             self.tl.flush();
         }
@@ -950,8 +950,8 @@ impl<'g> Fx<'g> {
         if fun.unsaf && !self.uns {
             self.unsafe_call(f, fun, gv);
         }
-        if let Some(l) = &mut self.lnt {
-            l.call(self.g, f, self.p - 1);
+        if let Some(l) = &mut self.room.lnt {
+            l.call(self.g, f, self.room.p - 1);
             self.advise_call(f.into(), fun, gv);
         }
         if fun.inl & crate::inline::LOOK != 0 {
@@ -1199,7 +1199,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn clone_(&mut self, base: usize, ty: Ty, dst: Dst) -> E {
         if self.g.hc.peek() && !self.flat(ty) {
-            self.b.gcalls.push((FCLONE.into(), self.b.gargs.len() as u32, 1));
+            self.room.b.gcalls.push((FCLONE.into(), self.room.b.gargs.len() as u32, 1));
             self.b.gargs.push(ty);
             return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ty, base, dst, 0);
         }

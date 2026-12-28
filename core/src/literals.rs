@@ -76,7 +76,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let (mut l, mut r) = (tk - 1, tk + 1);
         while g.tok(r) != kw(s::AS) {
-            while matches!(g.tok(l), k::MINUS | k::BANG) {
+            while matches!(g.tok(l).kind(), k::MINUS | k::BANG) {
                 l -= 1;
             }
             let block = g.tok(r).kind() == k::RC;
@@ -285,7 +285,7 @@ impl<'g> Fx<'g> {
                     if self.cmode {
                         self.err("return statement outside of function body");
                     }
-                    if let Some(l) = &mut self.lnt {
+                    if let Some(l) = &mut self.room.lnt {
                         l.leaves(self.g, tk);
                     }
                     self.p += 1;
@@ -429,7 +429,7 @@ impl<'g> Fx<'g> {
             if is_int(w) {
                 return w;
             }
-            if w.is_local() && mods(w) == 0 && matches!(self.lt[w.local_number() as usize], Lt::IntVar) {
+            if w.is_local() && mods(w) == 0 && matches!(self.lt.at(w.local_number() as usize), Lt::IntVar) {
                 return w;
             }
         }
@@ -466,7 +466,7 @@ impl<'g> Fx<'g> {
     /// Same for field `fi` of a value of type `ty` being built at `ds`.
     pub(super) fn finit(&mut self, ty: Ty, ds: Dst, fi: u32) {
         if self.adt_of(ty).is_some_and(|a| self.g.adts[a].np == 0) {
-            let f = self.g.fields[fi as usize];
+            let f = &self.g.fields[fi as usize];
             self.see_named(&f, self.field_tok());
             let t = self.plain_ty(f.ty);
             if !self.g.plain(ty) {
@@ -477,14 +477,14 @@ impl<'g> Fx<'g> {
                 }
                 return;
             }
-            self.init(t, Dst { p: ds.p, off: ds.off + f.off });
+            self.init(t, Dst { p: ds.p, off: ds.off + f.off.peek() });
             if self.dr {
-                self.part(f.ty, ds.p, ds.off + f.off);
+                self.part(f.ty, ds.p, ds.off + f.off.peek());
             }
             return;
         }
         // The offset may depend on what this very expression infers, so evaluate first.
-        let f = self.g.fields[fi as usize];
+        let f = &self.g.fields[fi as usize];
         self.see_named(&f, self.field_tok());
         let fty = if !ty.is_local() && self.g.canon(ty) {
             self.nz(f.ty)
@@ -545,7 +545,7 @@ impl<'g> Fx<'g> {
             self.own_rlx = (self.cur, self.relaxed_of(self.cur.unwrap()));
         }
         if self.own_rlx.1 != 0 {
-            self.need_size.push((arg, self.p - 1));
+            self.room.need_size.push((arg, self.room.p - 1));
         }
     }
     #[cold]
@@ -891,7 +891,7 @@ impl<'g> Fx<'g> {
                     let mut found = false;
                     if a.is_enum() {
                         if within != NONE {
-                            let v = self.g.variants[std::mem::replace(&mut within, NONE) as usize];
+                            let v = &self.g.variants[std::mem::replace(&mut within, NONE) as usize];
                             let i = if idx != (v.kind == Form::Tuple) {
                                 None
                             } else if idx {
@@ -1029,7 +1029,7 @@ impl<'g> Fx<'g> {
                 .variants
                 .slice(a.variants as usize, a.nvariants as usize)
                 .iter()
-                .any(|v| v.state == DiscIs::Evaluating)
+                .any(|v| v.state.peek() == DiscIs::Evaluating)
             {
                 fail(
                     tk,
@@ -1366,8 +1366,7 @@ impl<'g> Fx<'g> {
             } else {
                 let a = self.ltl.len() as u32;
                 self.ltl.extend(&tys);
-                self.lt.push(Lt::Tuple(Elems::own(a, tys.len() as u32)));
-                Ty::local(self.lt.len() as u32 - 1)
+                self.lt.push(Lt::Tuple(Elems::own(a, tys.len() as u32)))
             };
             self.land(s0);
             for f in fix {
@@ -1512,8 +1511,8 @@ impl<'g> Fx<'g> {
             s.rewind(&mark);
             s.d.ext = ext;
             s.nostruct = ns;
-            s.lt.push(Lt::Array(ptr, Len::ZERO));
-            s.array_(Ty::local(s.lt.len() as u32 - 1), dst, 0)
+            let ty = s.lt.push(Lt::Array(ptr, Len::ZERO));
+            s.array_(ty, dst, 0)
         };
         let (mut n, mut repeated) = (0u32, None);
         let whole = self.tl_whole(end, Ty::NONE);
@@ -1621,8 +1620,8 @@ impl<'g> Fx<'g> {
                         self.rewind(&mark);
                         self.d.ext = ext;
                         self.nostruct = ns;
-                        self.lt.push(Lt::Array(f, Len::ZERO));
-                        return self.array_(Ty::local(self.lt.len() as u32 - 1), dst, n);
+                        let ty = self.lt.push(Lt::Array(f, Len::ZERO));
+                        return self.array_(ty, dst, n);
                     }
                 }
             } else {
@@ -1705,8 +1704,7 @@ impl<'g> Fx<'g> {
         } else if !ne.is_local() {
             self.intern(Tk::Array(ne, n))
         } else {
-            self.lt.push(Lt::Array(ne, n));
-            Ty::local(self.lt.len() as u32 - 1)
+            self.lt.push(Lt::Array(ne, n))
         };
         if dst.p == NOREF {
             self.b.locals[ri(ds.p)].ty = ty;

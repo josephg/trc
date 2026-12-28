@@ -555,7 +555,7 @@ pub fn for_proj(g: &G, im: &Impl) -> bool {
 
 /// `plain_head` for all of them. What is in one may depend on others, as in `impl A<<X as B<Self>>::T> for S`, where
 /// `X` is `B<S>` if another impl makes `S` an `A<Y>`.
-pub fn plain_heads(g: &'static G, fx: &mut Fx, impls: &[Impl]) {
+pub fn plain_heads(g: &G, fx: &mut Fx, impls: &[Impl]) {
     let mut todo: Vec<(&Impl, Ty)> = impls
         .iter()
         .filter(|im| im.for_tok != 0)
@@ -593,7 +593,7 @@ pub fn plain_heads(g: &'static G, fx: &mut Fx, impls: &[Impl]) {
 }
 
 /// Puts in place of the associated types in the header of trait impl `im`, whose types are `args`, what they are.
-fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
+fn plain_head(g: &G, fx: &mut Fx, im: &Impl, args: Ty) {
     let x = g.timpls.at(im.id);
     fx.reset();
     fx.module = im.module;
@@ -630,7 +630,7 @@ fn plain_head(g: &'static G, fx: &mut Fx, im: &Impl, args: Ty) {
 }
 
 /// An impl for the opaque type of an alias is one for the type behind it, too: instances know only that.
-pub fn reveal_impls(g: &'static G) {
+pub fn reveal_impls(g: &G) {
     let others = g.oimpls.lock().unwrap().clone();
     for i in others.into_iter().chain(g.own_timpls()) {
         let x = g.timpls[i];
@@ -654,7 +654,7 @@ pub fn reveal_impls(g: &'static G) {
 /// Enters trait impl `im` in the list of the trait and the outermost constructor of its `Self`, which `trait_impl` has
 /// left in `next`.
 pub fn link_impl(g: &G, im: &Impl) {
-    let x = g.timpls.at(im.id);
+    let x = &g.timpls[im.id];
     // Nothing implements a trait unless something says so, but for auto traits.
     if im.neg && !g.is_auto(x.tr) || im.part {
         return;
@@ -741,7 +741,7 @@ fn hand_impl(g: &G, tr: TraitId, ty: Ty, im: &Impl) {
 
 /// Impls of `CoerceUnsized` and `DispatchFromDyn` say that a struct can become another of its kind: one of its fields
 /// does, which must be able to.
-pub fn coercions(g: &'static G, fx: &mut Fx) {
+pub fn coercions(g: &G, fx: &mut Fx) {
     for i in g.own_timpls() {
         let im = &g.timpls[i];
         let l = g.traits[im.tr].lang;
@@ -801,7 +801,7 @@ pub fn coercions(g: &'static G, fx: &mut Fx) {
 }
 
 /// Reads the associated types of impl `id`, once all impls are entered.
-pub fn impl_types(g: &'static G, fx: &mut Fx, im: &Impl, id: TImplId) {
+pub fn impl_types(g: &G, fx: &mut Fx, im: &Impl, id: TImplId) {
     if !g.items(im).iter().any(|x| dk(x.1) == d::ATYPE) {
         return;
     }
@@ -1086,7 +1086,8 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
             (f.b0, f.nb, f.nib) = (b0, nb, nb);
         } else if dk(x) == d::CONST {
             let c = g.consts.at(ConstId::of(x));
-            (c.self_ty, c.igt, c.np, c.b0, c.nb, c.vis) = (ty, im.gt, np, b0, nb as u32, vis);
+            (c.self_ty, c.igt, c.np, c.b0, c.nb) = (ty, im.gt, np, b0, nb as u32);
+            c.vis.set(vis);
             g.mark(n, 1);
         } else {
             fail(g.type_at[di(x)], "associated types are only allowed in impls of traits");

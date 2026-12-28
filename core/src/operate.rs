@@ -102,7 +102,7 @@ impl<'g> Fx<'g> {
             self.need_num(r.ty(), false);
         } else {
             if self.strict && self.is_var(r.ty()) {
-                self.opens.push((r.ty(), l.ty(), self.p - 1));
+                self.room.opens.push((r.ty(), l.ty(), self.room.p - 1));
                 let v = self.poison(l.ty());
                 return E::new(l.ty(), v);
             }
@@ -385,14 +385,6 @@ impl<'g> Fx<'g> {
             _ => {}
         }
     }
-    /// `<` at `q` is followed by `-`: together they are a token that nothing takes.
-    #[cold]
-    #[inline(never)]
-    fn no_arrow(&self, q: u32) {
-        if self.g.touches_next(q) {
-            fail(q, "unexpected token: `<-`");
-        }
-    }
     #[inline]
     pub(super) fn binary(&mut self, min: u8, want: Ty, dst: Dst) -> E {
         if self.dr {
@@ -539,7 +531,7 @@ impl<'g> Fx<'g> {
                         if self.tl.brief.len() > brief {
                             self.tl_past(brief as u32, true);
                         }
-                        self.tl.put(trail::K::Logic, pr as u8, self.p, 0, 0);
+                        self.room.tl.put(trail::K::Logic, pr as u8, self.room.p, 0, 0);
                     }
                     let old = if DR {
                         (std::mem::replace(&mut self.d.tail, m as u32), self.term(NONE))
@@ -559,7 +551,7 @@ impl<'g> Fx<'g> {
                         self.leave(m);
                     }
                     if self.tl_on {
-                        self.tl.put(trail::K::LogicEnd, 0, self.p, 0, 0);
+                        self.room.tl.put(trail::K::LogicEnd, 0, self.room.p, 0, 0);
                     }
                     let J(c, l1) = self.boolv(r) else { unreachable!() };
                     let (t, f) = self.jl[l1 as usize];
@@ -586,8 +578,8 @@ impl<'g> Fx<'g> {
                     if self.eqp == at {
                         fail(at, "invalid left-hand side of assignment");
                     }
-                    if t == k::LT && self.t() == k::MINUS {
-                        self.no_arrow(at);
+                    if t == k::LT && self.t() == half::MINUS {
+                        fail(at, "unexpected token: `<-`");
                     }
                     if !self.castv.is_empty() {
                         self.told_op(at, l.ty());
@@ -901,7 +893,7 @@ impl<'g> Fx<'g> {
                 let e = self.pre(e);
                 self.as_wanted(e.ty(), want);
                 if self.tl_on {
-                    self.tl.not(self.p);
+                    self.room.tl.not(self.room.p);
                 }
                 if self.sh(e.ty()) == t::NEVER {
                     return e;

@@ -719,18 +719,16 @@ impl Objects {
     /// address of a symbol, `got`: of the pointer to it.
     pub fn put(
         &self,
-        img: *mut u8,
+        img: crate::memory::Stretch,
         own: &dyn Fn(LinkedBits) -> i64,
         stub: &dyn Fn(usize) -> i64,
         got: &dyn Fn(usize) -> i64,
     ) {
         for (i, s) in self.secs.iter().enumerate() {
             if s.size != 0 {
-                unsafe {
-                    let p = img.add(self.at(i, 0) as usize);
-                    std::ptr::copy_nonoverlapping(s.bytes.as_ptr(), p, s.bytes.len());
-                    std::ptr::write_bytes(p.add(s.bytes.len()), 0, s.size - s.bytes.len());
-                }
+                let at = self.at(i, 0) as usize;
+                img.put(at, &s.bytes);
+                img.clear(at + s.bytes.len(), s.size - s.bytes.len());
             }
         }
         for r in &self.rels {
@@ -748,14 +746,14 @@ impl Objects {
                     unreachable!()
                 }
             };
-            let q = unsafe { img.add(p as usize) };
+            let q = p as usize;
             let w = |n: usize, v: i64| {
                 if n == 4 && v != v as i32 as i64 {
                     fail(0, "program too large");
                 }
-                unsafe { std::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), q, n) }
+                img.put(q, &v.to_le_bytes()[..n]);
             };
-            let ins = || unsafe { (q as *const u32).read_unaligned() };
+            let ins = || img.word(q);
             let page = |t: i64| {
                 let d = ((t >> 12) - (p >> 12)) as u32;
                 w(4, (ins() & 0x9f00_001f | (d & 3) << 29 | (d >> 2 & 0x7ffff) << 5) as i32 as i64);
@@ -797,30 +795,26 @@ impl Objects {
                 K::Tp => w(4, self.tp(s) + r.add),
                 // mov reg, [x] or add reg, [x], to one with the number itself.
                 K::TpLoad => {
-                    let b = unsafe { std::slice::from_raw_parts_mut(q.sub(3), 3) };
+                    let b = img.part(q - 3, 3);
                     let op = match b[1] {
                         0x8b => 0xc7,
                         0x03 => 0x81,
                         _ => fail(0, "unsupported: an access to thread-local data in a C library"),
                     };
-                    (b[0], b[1], b[2]) = (0x48 | b[0] >> 2 & 1, op, 0xc0 | b[2] >> 3 & 7);
+                    img.put(q - 3, &[0x48 | b[0] >> 2 & 1, op, 0xc0 | b[2] >> 3 & 7]);
                     w(4, self.tp(s) + r.add + 4);
                 }
                 // mov rax, fs:0; lea rax, [rax + x]: in place of `data16 lea rdi, [..]` and a call with prefixes
-                K::TpCall => unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        [0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80].as_ptr(),
-                        q.sub(4),
-                        12,
-                    );
-                    (q.add(8) as *mut u32).write_unaligned((self.tp(s) + r.add + 4) as u32);
-                },
+                K::TpCall => {
+                    img.put(q - 4, &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80]);
+                    img.put_word(q + 8, (self.tp(s) + r.add + 4) as u32);
+                }
                 // The same alone, for `lea rdi, [..]` and a call of 5 or 6 bytes
-                K::TpStart => unsafe {
-                    let long = *q.add(4) == 0xff;
+                K::TpStart => {
+                    let long = img.byte(q + 4) == 0xff;
                     let code = [0x66, 0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0];
-                    std::ptr::copy_nonoverlapping(code.as_ptr().add(!long as usize), q.sub(3), 12 + long as usize);
-                },
+                    img.put(q - 3, &code[!long as usize..]);
+                }
                 K::Diff((s0, o0), n) => w(n as usize, s + r.add - self.at(s0, o0)),
             }
         }

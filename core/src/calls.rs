@@ -270,11 +270,11 @@ impl G {
                 let l: Vec<Ty> = self.list(f.params).iter().map(|t| self.subst(*t, a)).collect();
                 Some((CallBy::Fn, self.plist(&l), self.subst(f.ret, a)))
             }
-            Tk::Closure(c, _) if self.clos[c].kind.is_block() => None,
+            Tk::Closure(c, _) if self.clos[c].kind.peek().is_block() => None,
             Tk::Closure(c, a) => {
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
-                Some((c.kind.call()?, self.subst(c.params, a), self.subst(c.ret, a)))
+                Some((c.kind.peek().call()?, self.subst(c.params.peek(), a), self.subst(c.ret.peek(), a)))
             }
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
@@ -309,7 +309,7 @@ impl G {
     pub fn eaten(&self, t: Ty) -> bool {
         mods(t) == 0
             && match self.tys[t] {
-                Tk::Closure(c, _) => self.clos[c].kind == CloKind::FnOnce,
+                Tk::Closure(c, _) => self.clos[c].kind.peek() == CloKind::FnOnce,
                 Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == CallBy::FnOnce),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true,
                 _ => false,
@@ -364,7 +364,7 @@ impl G {
             return None;
         }
         match self.tys[t] {
-            Tk::Closure(c, a) if self.clos[c].kind.is_block() => Some((c, a)),
+            Tk::Closure(c, a) if self.clos[c].kind.peek().is_block() => Some((c, a)),
             _ => None,
         }
     }

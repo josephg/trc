@@ -112,7 +112,7 @@ impl<'g> Fx<'g> {
             return false;
         };
         let of = &self.g.clos[c];
-        matches!(of.kind, CloKind::Async | CloKind::Gen | CloKind::AsyncGen)
+        matches!(of.kind.peek(), CloKind::Async | CloKind::Gen | CloKind::AsyncGen)
             && !of.asy
             && of.tok != 0
             && self.g.own(of.tok)
@@ -456,7 +456,7 @@ impl<'g> Fx<'g> {
     /// `fl`: a float will do too. Is it `f16`?
     pub(super) fn need_num(&mut self, t: Ty, fl: bool) -> bool {
         let t = self.sh(t);
-        if is_int(t) || t.is_local() && mods(t) == 0 && matches!(self.lt[t.local_number() as usize], Lt::IntVar) {
+        if is_int(t) || t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::IntVar) {
             return false;
         }
         if fl && self.is_flo(t) {
@@ -464,7 +464,7 @@ impl<'g> Fx<'g> {
         }
         let before = self.g.tok(self.p.max(2) - 2);
         let is_binary = crate::spans::ends_operand(self.g.tok(self.p.max(3) - 3));
-        if matches!(before, k::BANG | k::MINUS) && !is_binary {
+        if matches!(before.kind(), k::BANG | k::MINUS) && !is_binary {
             self.no_unary(t, self.p - 1);
         }
         let m = format!(
@@ -476,7 +476,7 @@ impl<'g> Fx<'g> {
     }
     pub(super) fn is_flo(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        is_float(t) || t.is_local() && mods(t) == 0 && matches!(self.lt[t.local_number() as usize], Lt::FloatVar)
+        is_float(t) || t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::FloatVar)
     }
     /// A cast from or to a float.
     #[inline(never)]
@@ -494,7 +494,7 @@ impl<'g> Fx<'g> {
         }
         if var {
             self.narrow_(from);
-            self.later.push((from, self.p - 1, 1));
+            self.room.later.push((from, self.room.p - 1, 1));
         }
         let r = self.s(e);
         // As with integers, a literal takes the target type.
@@ -683,7 +683,7 @@ impl<'g> Fx<'g> {
             }
             // `null() as *const u8`: that of `null` is the same if nothing else says what it is.
             if kf >= CPTR && kt >= CPTR && i_f.is_local() && self.is_var(i_f) && !self.is_var(it) {
-                self.anys.push((from, to, self.p - 1));
+                self.room.anys.push((from, to, self.room.p - 1));
             }
             if self.is_open_ptr(from)
                 && !self.is_open_ptr(to)
@@ -692,7 +692,7 @@ impl<'g> Fx<'g> {
                 && kt >= CPTR
             {
                 if self.is_var(it) {
-                    self.anys.push((from, to, self.p - 1));
+                    self.room.anys.push((from, to, self.room.p - 1));
                 }
                 let F(a, _) = self.unpack(e).v() else { unreachable!() };
                 return E::new(to, S(a));
@@ -859,16 +859,16 @@ impl<'g> Fx<'g> {
             self.numbers_in(e.ty(), &mut l);
         }
         let at = |v: Ty| v.local_number() as usize;
-        let old: Vec<Lt> = l.iter().map(|v| self.lt[at(*v)]).collect();
+        let old: Vec<Lt> = l.iter().map(|v| self.lt.at(at(*v))).collect();
         for (v, o) in l.iter().zip(&old) {
             let n = self.newvar(true);
-            self.lt[at(n)] = *o;
-            self.lt[at(*v)] = Lt::Link(n);
-            self.numeq.push((*v, n, self.p - 1, (e.ty(), to)));
+            self.lt.set(at(n), *o);
+            self.lt.set(at(*v), Lt::Link(n));
+            self.room.numeq.push((*v, n, self.room.p - 1, (e.ty(), to)));
         }
         let r = self.cast(e, to);
         for (v, o) in l.iter().zip(&old) {
-            self.lt[at(*v)] = *o;
+            self.lt.set(at(*v), *o);
         }
         r
     }
@@ -940,7 +940,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn cast_any(&mut self, e: E, from: Ty, to: Ty) -> Option<E> {
-        self.anys.push((from, to, self.p - 1));
+        self.room.anys.push((from, to, self.room.p - 1));
         let i = self.der(from).1;
         if self.cls(to) != Cls::Fat || mods(i) != 0 {
             return None;
@@ -1119,7 +1119,7 @@ impl<'g> Fx<'g> {
         if num {
             self.unify(ty, want);
             if self.sh(e.ty()) == t::CHAR {
-                self.later.push((ty, self.p - 1, 2));
+                self.room.later.push((ty, self.room.p - 1, 2));
                 let r = self.s(e);
                 return E::new(ty, S(self.e1(op::CAST, ty, r, t::CHAR.bits())));
             }
@@ -1173,9 +1173,9 @@ impl<'g> Fx<'g> {
         }
         self.narrow_(ty);
         if raw {
-            self.anys.push((from, ty, self.p - 1));
+            self.room.anys.push((from, ty, self.room.p - 1));
         } else {
-            self.later.push((ty, self.p - 1, 2 + (from != t::BOOL) as u8));
+            self.room.later.push((ty, self.room.p - 1, 2 + (from != t::BOOL) as u8));
         }
         let r = self.s(e);
         E::new(ty, S(self.e1(op::CAST, ty, r, from.bits())))
@@ -1203,7 +1203,7 @@ impl<'g> Fx<'g> {
             self.unify(ty, to);
             return self.cast(e, ty);
         }
-        self.casts.push((self.sh(ty), at, from));
+        self.room.casts.push((self.sh(ty), at, from));
         let x = self.poison(ty);
         E::new(ty, x)
     }
@@ -1379,7 +1379,7 @@ impl<'g> Fx<'g> {
                 && if !t.is_local() {
                     self.g.no_size(t)
                 } else {
-                    match self.lt[t.local_number() as usize] {
+                    match self.lt.at(t.local_number() as usize) {
                         Lt::Slice(_) | Lt::Dyn(..) => true,
                         Lt::App(d, ..) if self.g.adts[d].tail != t::UNIT => {
                             let e = self.end_var(t);

@@ -18,12 +18,12 @@ use crate::{
     link::{self, FnPlace},
     lint,
     load::{self, X0},
-    mac, mention, opt, opts, par, pm, pre, prelude_of, project, realstd,
+    mac, memory, mention, opt, opts, par, pm, pre, prelude_of, project, realstd,
     report::{report, tell, told, Errors},
     routines, shared,
     stdnames::{flat_preludes, lang_items, names_that_drop},
-    subt,
-    util::{self, *},
+    subt, system,
+    util::*,
 };
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::Mutex;
@@ -122,8 +122,8 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
         None => job.base.as_ref().map_or(image::Free::default(), |b| b.free()),
     };
     let (src, len, at) = read(&job, at)?;
-    if len < util::MUCH {
-        util::huge_pages(false);
+    if len < memory::MUCH {
+        memory::huge_pages(false);
     }
     let plan = Plan::new(&job, len);
     let mut threads = if plan.in_order { 1 } else { plan.threads };
@@ -286,14 +286,13 @@ pub fn compile<C: Gen + 'static>(job: Job) -> Result<(), Stop> {
     if plan.free && order.batches.len() >= if g.lines { 256 } else { 4096 } {
         threads = threads.max(8);
     }
-    let (p, n) = told(g, guard(|| C::link(g, &cgs, batches, &places, order, threads)))?;
+    let program = told(g, guard(|| C::link(g, &cgs, batches, &places, order, threads)))?;
     clock.mark("link");
     if o.map {
         print_places(g, batches, &places);
     }
-    // SAFETY: the file as `C::link` has written it, in memory that is never given back.
-    let program = unsafe { std::slice::from_raw_parts(p, n) };
-    outputs(g, o, lib, program)?;
+    let n = program.len();
+    outputs(g, o, lib, program.part(0, n))?;
     clock.mark("write");
     if o.time {
         statistics(g, &clock, &size, &cgs, places.len(), n, threads);
@@ -328,13 +327,13 @@ fn program<C: Gen + 'static>(
 }
 
 /// Some bodies of libraries have changed: puts program `g` together again, which has been compiled before.
-pub fn link_again<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+pub fn link_again<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
     g.numbers.get_mut().clear();
     put_together::<C>(g, o, threads, Clock::new())
 }
 
 /// Checks the bodies of `fns` in library `g` again, which other steps know to be all that has changed.
-pub fn check_some(g: &'static G, fns: &[FnId]) -> Result<(), Stop> {
+pub fn check_some(g: &G, fns: &[FnId]) -> Result<(), Stop> {
     let errs = Errors::default();
     let mut fx = fx::Fx::new(g);
     for f in fns {
@@ -358,7 +357,7 @@ pub fn check_some(g: &'static G, fns: &[FnId]) -> Result<(), Stop> {
 }
 
 /// The code of program `g` of a project, whose bodies are right, and the program.
-fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize, mut clock: Clock) -> Result<(), Stop> {
+fn put_together<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize, mut clock: Clock) -> Result<(), Stop> {
     let errs = Errors::default();
     let places: VArr<FnPlace, FnId> = VArr::new(g.fns.len() + 1);
     places.set_len(g.fns.len());
@@ -409,7 +408,7 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
         connect_statics(g);
         let mut missing = vec![];
         let order =
-            told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, g.pbatch.raw(), &mut missing, &first)))?;
+            told(g, guard(|| link::order(g, g.codes.all::<C>(), &[], &places, &g.pbatch, &mut missing, &first)))?;
         clock.mark("order");
         if missing.is_empty() {
             break order;
@@ -423,10 +422,10 @@ fn put_together<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize,
     }
     let cgs = g.codes.all::<C>();
     reached_errors(g, cgs, &order, &places)?;
-    let (p, n) = told(g, guard(|| C::link(g, cgs, &[], &places, order, threads)))?;
+    let program = told(g, guard(|| C::link(g, cgs, &[], &places, order, threads)))?;
     clock.mark("link");
-    // SAFETY: the file as `C::link` has written it, in memory that is given back after this.
-    let r = outputs(g, o, &mut [], unsafe { std::slice::from_raw_parts(p, n) });
+    let n = program.len();
+    let r = outputs(g, o, &mut [], program.part(0, n));
     link::image_is_written();
     r?;
     clock.mark("write");
@@ -442,7 +441,7 @@ pub fn has_other_checks(o: &opts::Opts, bare: bool) -> bool {
 }
 
 /// Checks the bodies of a library of a project, whose signatures are known.
-pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
+pub fn check<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
     let errs = Errors::default();
     let only = opts::Opts { bin: String::new(), ..o.clone() };
     let bodies = Bodies::<C>::compile(g, &only, &Size::of(g), threads, false, &errs);
@@ -452,7 +451,7 @@ pub fn check<C: Gen + 'static>(g: &'static G, o: &opts::Opts, threads: usize) ->
 }
 
 /// The errors and what the lints have found, once all bodies of the crate are checked.
-fn tell_all(g: &'static G, errs: &Errors) -> Result<(), Stop> {
+fn tell_all(g: &G, errs: &Errors) -> Result<(), Stop> {
     let warnings = lints(g, errs);
     let r = errs.tell(g);
     for e in &warnings {
@@ -481,7 +480,7 @@ fn stopped(g: &G, e: CompileError) -> Stop {
 
 /// The end of a lenient go: the errors in bodies are told with those in declarations, and nothing is written.
 #[cold]
-fn bodies_leniently<C: Gen + 'static>(g: &'static G, o: &opts::Opts, size: &Size, threads: usize) -> Result<(), Stop> {
+fn bodies_leniently<C: Gen + 'static>(g: &G, o: &opts::Opts, size: &Size, threads: usize) -> Result<(), Stop> {
     g.mend_blocks();
     let errs = Errors::default();
     Bodies::<C>::compile(g, o, size, threads, false, &errs).check_main(o);
@@ -533,7 +532,7 @@ fn all_there(g: &G) -> Result<(), Stop> {
 }
 
 /// The text of the first file, in its place among the tables, and its length.
-fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free), Stop> {
+fn read(job: &Job, at: image::Free) -> Result<(memory::Stretch, usize, image::Free), Stop> {
     let (input, room) = (&job.o.input[..], load::MADE + mac::TEXT);
     if let Some(old) = job.prev {
         // Among the text of all, straight from the file.
@@ -549,16 +548,16 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
             toks: shared::take_tokens(job.win.no, len + load::PAD),
         })
         .map_err(|e| fails(e.msg))?;
-        let to = unsafe { std::slice::from_raw_parts_mut(old.src.as_ptr().add(at.text) as *mut u8, len) };
+        let to = old.src.room(at.text, len);
         // One that gets shorter meanwhile is like one that is changed: the next build sees that.
         std::io::Read::read_exact(&mut f, to).map_err(|e| fails(e.to_string()))?;
-        return Ok((old.src, len, at));
+        return Ok((old.src.memory(), len, at));
     }
     let r = match &job.given {
-        Some(l) => Ok(util::copied(l[input], at.text, room)),
+        Some(l) => Ok(memory::copied(l[input], at.text, room)),
         None => match realstd::patched(input) {
-            None => util::map_file(input, at.text, room),
-            Some(t) => t.map(|t| util::copied(t, at.text, room)),
+            None => memory::map_file(input, at.text, room),
+            Some(t) => t.map(|t| memory::copied(t, at.text, room)),
         },
     };
     r.map(|(src, len)| (src, len, at)).map_err(|e| {
@@ -573,23 +572,25 @@ fn fresh<T: crate::zeroed::Zeroed, K>(job: &Job, cap: usize) -> VArr<T, K> {
 }
 
 /// The tables of the crate, all of them empty.
-fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Free) -> &'static G {
+fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::Free) -> &'static G {
     let (o, target) = (job.o, job.o.target);
     // Typically 0.53 bytes of tokens per byte of source. Behind those of the root file is room for other files, the
     // macros of `core` and expansions.
     let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
     let toks = if let Some(old) = job.prev {
-        old.toks as *mut u8
+        old.toks
     } else {
-        reserve_more(at.toks * 4, own, len / 2, room)
-    } as *mut u32;
+        // `own` and `room` together.
+        let n = 2 * lex::XMAX + (load::MADE + mac::TEXT >> 6);
+        let p = memory::reserve_more(at.toks * 4, own, len / 2, room);
+        Words::over(&memory::all(p)[..n])
+    };
     let nsym = job.base.as_ref().map_or(0, |b| b.nsym());
     // a token has at least a byte; macros make more than there is in the source
     let cap = (at.text + len + nsym + (1 << 24)).max(if project::on() { shared::ITEMS } else { 0 });
     let (pw, pk) = (1u32 << target.lg, 8 | target.lg);
     static GS: AtomicUsize = AtomicUsize::new(1);
     let mut g = G {
-        this: ToldRef::new(None),
         id: GS.fetch_add(1, Relaxed),
         win: job.win,
         sees: Phase::new(if job.win.no == 0 {
@@ -643,7 +644,7 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         isa: crate::features::isa(target.arch, &o.features),
         pw,
         pk,
-        src,
+        src: crate::atoms::Text::over(src),
         toks,
         syms: Phase::new(lex::Syms::new(len, nsym)),
         path: o.input.clone(),
@@ -806,8 +807,8 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         nstr1: Told::new(0),
         tails: Column::new(LOCAL as usize),
         nsym: Told::new(0),
-        side: Phase::new(std::ptr::null_mut()),
-        sources: Phase::new(std::ptr::null_mut()),
+        side: Default::default(),
+        sources: Default::default(),
         told: Default::default(),
         bodies: Default::default(),
         ready_lines: Default::default(),
@@ -851,12 +852,10 @@ fn symbols(g: &G, job: &Job) {
     g.syms.get_mut().text_at(g.mac.text, g.src, o.edition.as_str() >= "2021");
     g.syms.get_mut().e15 = o.edition == "2015";
     g.syms.get_mut().e24 = o.edition == "2024";
-    // SAFETY: there `globals` has reserved so many behind the tokens, all 0, and nobody else has them.
-    g.syms.get_mut().blocks = unsafe {
-        std::slice::from_raw_parts(g.toks.add(2 * lex::XMAX) as *const AtomicU32, load::MADE + mac::TEXT >> 6)
-    };
+    // They lie behind the tokens and their `side` words.
+    g.syms.get_mut().blocks = g.toks.behind(2 * lex::XMAX).atoms();
     if g.lines && job.prev.is_none() {
-        g.syms.get_mut().places = (g.toks as usize, util::rows(X0 as usize));
+        g.syms.get_mut().places = (g.toks.address(), memory::rows(X0 as usize));
     }
     if let Some(old) = job.prev {
         // All write where the tokens of their own text and expansions are.
@@ -874,7 +873,7 @@ fn symbols(g: &G, job: &Job) {
 
 /// Puts the crate behind those that it may use, `job.base`: its root module, its name and settings, and the names of
 /// the others in it.
-fn enter(g: &'static G, job: &Job, plan: &Plan, at: image::Free) {
+fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
     let o = job.o;
     match &job.base {
         None => builtin(g),
@@ -1119,19 +1118,19 @@ const RUNTIME: &str = concat!(
 );
 
 /// Finds out what the crate declares, from its tokens: modules, items, imports and macros.
-fn declare(g: &'static G, job: &Job, chunks: Vec<collect::Chunk>) {
+fn declare(g: &G, job: &Job, chunks: Vec<collect::Chunk>) {
     let o = job.o;
     subt("-");
     if g.syms.macs.load(Relaxed) || project::on() {
-        *g.side.get_mut() = unsafe { g.toks.add(lex::XMAX) as *mut u32 };
-        if g.lines && g.sources.is_null() {
-            *g.sources.get_mut() = util::reserve((lex::XMAX - X0 as usize) * 4) as *mut u32;
+        *g.side.get_mut() = g.toks.behind(lex::XMAX);
+        if g.lines && g.sources.is_empty() {
+            *g.sources.get_mut() = Words::over(memory::rows(lex::XMAX - X0 as usize));
         }
         if !g.mac.core.peek() {
             let p = X0 as usize - mac::PTOKS;
-            // SAFETY: this is the room for them, see `in_prelude`, and nobody reads it yet.
-            let out = unsafe { std::slice::from_raw_parts_mut(g.toks.add(p) as *mut u32, mac::PTOKS) };
-            let n = mac::lex_prelude(g.src.as_ptr(), load::MADE, out, &g.syms);
+            // The room for them, see `in_prelude`.
+            let out = g.toks.room(p, mac::PTOKS);
+            let n = mac::lex_prelude(g.src, load::MADE, out, &g.syms);
             mac::prelude(g, p as u32, n as u32);
         }
     }
@@ -1185,7 +1184,7 @@ fn own_lang_items(g: &G) {
 }
 
 /// The image of a library, for those that will use it.
-fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'static mut [u8] {
+fn library<C: Gen + 'static>(g: &G, job: &Job, threads: usize) -> &'static mut [u8] {
     let files = g.files.list();
     // Those of the attributes too: on another image they are given with the text.
     let libs = link::own_libs(g);
@@ -1221,7 +1220,7 @@ fn library<C: Gen + 'static>(g: &'static G, job: &Job, threads: usize) -> &'stat
 }
 
 /// Makes the code of all instances after `from` in `c`, and says which cannot be made.
-fn code_of_library<C: Gen>(g: &'static G, c: C, from: usize, threads: usize) -> (C, Vec<CompileError>) {
+fn code_of_library<C: Gen>(g: &G, c: C, from: usize, threads: usize) -> (C, Vec<CompileError>) {
     let (l, errs) = (Mutex::new(vec![(0, c)]), Errors::default());
     l.lock().unwrap().extend((1..threads).map(|w| (w, C::new(1 << 28, 1 << 18))));
     instances(g, &l, &g.pbatch, &AtomicUsize::new(from), false, &errs);
@@ -1253,7 +1252,7 @@ fn code_of_library<C: Gen>(g: &'static G, c: C, from: usize, threads: usize) -> 
 }
 
 /// What the lints have found: those that are errors go to `errs`, the others come back.
-fn lints(g: &'static G, errs: &Errors) -> Vec<CompileError> {
+fn lints(g: &G, errs: &Errors) -> Vec<CompileError> {
     if !errs.none() {
         return vec![];
     }
@@ -1264,7 +1263,7 @@ fn lints(g: &'static G, errs: &Errors) -> Vec<CompileError> {
 
 /// Puts the code of the program in order. That may show that instances are still to be made.
 fn arrange<C: Gen>(
-    g: &'static G,
+    g: &G,
     cgs: &mut Vec<C>,
     batches: &[link::Batch],
     places: &VArr<FnPlace, FnId>,
@@ -1273,7 +1272,7 @@ fn arrange<C: Gen>(
 ) -> Result<link::Order, Stop> {
     loop {
         let mut missing = vec![];
-        let order = told(g, guard(|| link::order(g, cgs, batches, places, g.pbatch.raw(), &mut missing, &[])))?;
+        let order = told(g, guard(|| link::order(g, cgs, batches, places, &g.pbatch, &mut missing, &[])))?;
         subt("order");
         if missing.is_empty() {
             return Ok(order);
@@ -1302,7 +1301,7 @@ fn connect_statics(g: &G) {
         return;
     }
     g.cells_here().lock().unwrap().retain(|&(cell, c)| {
-        let own = g.meant_static(c).map(|own| g.consts[own].obj);
+        let own = g.meant_static(c).map(|own| g.consts[own].obj.peek());
         let in_asm = || statics.get(g.link_name_of(&g.consts[c])).copied();
         let Some(object) = own.or_else(in_asm) else { return true };
         let pointer = Obj {
@@ -1321,12 +1320,7 @@ fn connect_statics(g: &G) {
 }
 
 /// Errors in instances that the program only has if it reaches them.
-fn reached_errors<C: Gen>(
-    g: &'static G,
-    cgs: &[C],
-    order: &link::Order,
-    places: &VArr<FnPlace, FnId>,
-) -> Result<(), Stop> {
+fn reached_errors<C: Gen>(g: &G, cgs: &[C], order: &link::Order, places: &VArr<FnPlace, FnId>) -> Result<(), Stop> {
     // Those of other programs of a project are among them.
     let unsure = g.unsure.lock().unwrap().clone();
     if unsure.is_empty() {
@@ -1396,7 +1390,7 @@ fn remove(path: &str, n: usize) {
     };
     let _ = std::fs::remove_file(path);
     if let Some(f) = old {
-        util::aside(move || drop(f));
+        memory::aside(move || drop(f));
     }
 }
 
@@ -1469,7 +1463,7 @@ fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Result<(), Stop
                 .create_new(true)
                 .mode(0o755)
                 .open(&o.bin)
-                .and_then(|mut f| util::write_all(&mut f, bin))
+                .and_then(|mut f| system::write_all(&mut f, bin))
         };
         one(&o.bin, "link", r)?;
     }
@@ -1624,7 +1618,7 @@ fn builtin(g: &G) {
         .atys
         .push(AType {
             name: lex::s::OUTPUT,
-            of: Giver::Trait(FNONCE).into(),
+            of: Told::new(Giver::Trait(FNONCE).into()),
             tok: 0,
             b0: 0,
             nb: 0,

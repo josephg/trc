@@ -9,8 +9,7 @@ impl<'g> Fx<'g> {
         if self.lt.len() as u32 == self.wnext && !self.trying {
             return self.forced();
         }
-        self.lt.push(if int { Lt::IntVar } else { Lt::Var });
-        Ty::local(self.lt.len() as u32 - 1)
+        self.lt.push(if int { Lt::IntVar } else { Lt::Var })
     }
     pub(super) fn remod(&self, base: Ty, ms: u32) -> Ty {
         let mut b = base;
@@ -38,21 +37,19 @@ impl<'g> Fx<'g> {
         l.retain(|x| matches!(self.lt.get(x.local_number() as usize), Some(Lt::Ptr(_))));
         if let Some(x) = l
             .iter()
-            .find(|x| matches!(self.lt[x.local_number() as usize], Lt::Ptr(u) if u == t))
+            .find(|x| matches!(self.lt.at(x.local_number() as usize), Lt::Ptr(u) if u == t))
         {
             return *x;
         }
-        // SAFETY: no reference into the list is alive.
-        let v = unsafe { &mut *self.lt.0.get() };
-        v.push(Lt::Ptr(t));
-        l.push(Ty::local(v.len() as u32 - 1));
-        *l.last().unwrap()
+        let new = self.lt.push(Lt::Ptr(t));
+        l.push(new);
+        new
     }
     /// `G::deref`, also for local types.
     #[inline]
     pub(super) fn der(&self, t: Ty) -> (u32, Ty) {
         if t.is_local() && mods(t) >> 3 == 0 {
-            if let Lt::Ptr(i) = self.lt[t.local_number() as usize] {
+            if let Lt::Ptr(i) = self.lt.at(t.local_number() as usize) {
                 return (mods(t), i);
             }
         }
@@ -62,7 +59,7 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(crate) fn sh(&self, mut t: Ty) -> Ty {
         while t.is_local() && t != Ty::NONE {
-            match self.lt[t.local_number() as usize] {
+            match self.lt.at(t.local_number() as usize) {
                 Lt::Link(u) => t = if mods(t) == 0 { u } else { self.remod(u, mods(t)) },
                 _ => break,
             }
@@ -83,7 +80,7 @@ impl<'g> Fx<'g> {
         if !t.is_local() || t == Ty::NONE {
             return t;
         }
-        let r = match self.lt[t.local_number() as usize] {
+        let r = match self.lt.at(t.local_number() as usize) {
             Lt::IntVar if dflt => t::I32,
             Lt::FloatVar if dflt => t::F64,
             Lt::Ptr(e) => {
@@ -189,7 +186,7 @@ impl<'g> Fx<'g> {
         }
         let var = |s: &Self, x: Ty| {
             if x.is_local() && mods(x) == 0 {
-                match s.lt[x.local_number() as usize] {
+                match s.lt.at(x.local_number() as usize) {
                     Lt::IntVar => 1,
                     Lt::Var => 2,
                     Lt::FloatVar => 3,
@@ -284,7 +281,7 @@ impl<'g> Fx<'g> {
     /// Structural view of a (head-resolved, non-pointer) type.
     pub(super) fn lk(&self, t: Ty) -> Lt {
         if t.is_local() {
-            return match self.lt[t.local_number() as usize] {
+            return match self.lt.at(t.local_number() as usize) {
                 Lt::Array(e, n) if n.ty().is_some() => Lt::Array(e, self.ln(n)),
                 l => l,
             };
@@ -308,7 +305,7 @@ impl<'g> Fx<'g> {
     }
     pub(crate) fn is_var(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        t != Ty::NONE && t.is_local() && mods(t) == 0 && matches!(self.lt[t.local_number() as usize], Lt::Var)
+        t != Ty::NONE && t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::Var)
     }
     /// A bare generic parameter: a value whose register class only the instance knows. Kept in memory.
     /// So is an associated type of one.
@@ -319,7 +316,7 @@ impl<'g> Fx<'g> {
             || t.is_local()
                 && mods(t) == 0
                 && t != Ty::NONE
-                && matches!(self.lt[t.local_number() as usize], Lt::Opq(..))
+                && matches!(self.lt.at(t.local_number() as usize), Lt::Opq(..))
     }
     /// The register class of a value of this type is not known yet: a parameter, or a variable that a later statement
     /// may fix. Such values live in memory. Reading one after its type became known loads it (`pre`).
@@ -337,7 +334,7 @@ impl<'g> Fx<'g> {
         let a = if mods(t) != 0 || t.is_prim() {
             return t;
         } else if t.is_local() {
-            let Lt::App(a, ..) = self.lt[t.local_number() as usize] else {
+            let Lt::App(a, ..) = self.lt.at(t.local_number() as usize) else {
                 return t;
             };
             a
@@ -382,7 +379,7 @@ impl<'g> Fx<'g> {
         if !b.is_local() {
             return self.g.no_size(b);
         }
-        match self.lt[b.local_number() as usize] {
+        match self.lt.at(b.local_number() as usize) {
             Lt::Slice(_) | Lt::Dyn(..) => true,
             Lt::Var => self.late_var(b.local_number(), false),
             // Its arguments are not known yet, and it may be one of these.
@@ -435,7 +432,7 @@ impl<'g> Fx<'g> {
             return false;
         }
         if b.is_local() {
-            return match self.lt[b.local_number() as usize] {
+            return match self.lt.at(b.local_number() as usize) {
                 Lt::Var => self.late_var(b.local_number(), true),
                 Lt::Opq(it, _) if self.g.may_lack_opaque(it) => self.late_var(b.local_number(), true),
                 Lt::App(..) => {
@@ -642,8 +639,7 @@ impl<'g> Fx<'g> {
         r
     }
     pub(super) fn newlt(&mut self, l: Lt) -> Ty {
-        self.lt.push(l);
-        Ty::local(self.lt.len() as u32 - 1)
+        self.lt.push(l)
     }
     pub(super) fn mkfnptr(&mut self, e: Ty, m: Ty) -> Ty {
         let e = self.norm(e, false);
@@ -763,9 +759,9 @@ impl<'g> Fx<'g> {
     pub(crate) fn link(&mut self, v: Ty, to: Ty) {
         let i = v.local_number();
         if self.noting != 0 {
-            self.noted.push((i, self.lt[i as usize]));
+            self.room.noted.push((i, self.room.lt.at(i as usize)));
         }
-        self.lt[i as usize] = Lt::Link(to);
+        self.lt.set(i as usize, Lt::Link(to));
     }
     /// Begins to note which variables get a type, for `undo_links` or `end_note`.
     pub(super) fn note_links(&mut self) -> LinkNote {
@@ -784,7 +780,7 @@ impl<'g> Fx<'g> {
         let note = self.note_links();
         let n = note.types;
         if self.g.watched && (n < 1 << 10 || crate::util::mix(n as u64, self.p as u64) & 255 == 0) {
-            return LinkNote { copy: self.lt.to_vec(), ..note };
+            return LinkNote { copy: self.lt.iter().collect(), ..note };
         }
         note
     }
@@ -804,7 +800,7 @@ impl<'g> Fx<'g> {
         self.cut_lt(note.types);
         while self.noted.len() > note.noted {
             let (i, old) = self.noted.pop().unwrap();
-            if let Some(x) = self.lt.get_mut(i as usize) {
+            if let Some(x) = self.lt.all().get_mut(i as usize) {
                 *x = old;
             }
         }
@@ -815,12 +811,12 @@ impl<'g> Fx<'g> {
             facts.risks.truncate(note.risks);
         }
         // Something that writes to `lt` without `link` would show here.
-        assert!(note.copy.is_empty() || *self.lt == note.copy, "a trial left something in the local types");
+        assert!(note.copy.is_empty() || *self.lt.all() == note.copy, "a trial left something in the local types");
     }
     /// Forgets all local types from `n` on, and what is known by them.
     #[inline]
     pub(super) fn cut_lt(&mut self, n: usize) {
-        self.lt.truncate(n);
+        self.lt.all().truncate(n);
         while self.moving.last().is_some_and(|x| x.0.local_number() as usize >= n) {
             self.moving.pop();
         }
@@ -1234,7 +1230,7 @@ impl<'g> Fx<'g> {
             Lt::App(_, a) => a.as_own().unwrap_or_else(|| {
                 let s = self.ltl.len() as u32;
                 for i in 0..a.len() {
-                    self.ltl.push(self.telem(a, i));
+                    self.room.ltl.push(self.telem(a, i));
                 }
                 s
             }),
@@ -1247,7 +1243,7 @@ impl<'g> Fx<'g> {
             return None;
         }
         if t.is_local() {
-            return match self.lt[t.local_number() as usize] {
+            return match self.lt.at(t.local_number() as usize) {
                 Lt::App(a, ..) => Some(a),
                 _ => None,
             };

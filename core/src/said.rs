@@ -320,8 +320,8 @@ impl Fx<'_> {
     /// `'a: 'b + 'c` from `q` to the cursor.
     pub(super) fn demands_of_life(&mut self, q: u32) {
         let g = self.g;
-        let Some(l) = &mut self.trees.demands else { return };
-        let mut lifes = (q..self.p)
+        let Some(l) = &mut self.room.trees.demands else { return };
+        let mut lifes = (q..self.room.p)
             .map(|q| g.tok(q))
             .filter(|t| t.kind() == k::LIFE)
             .map(|t| Life::called(t.payload()));

@@ -649,8 +649,8 @@ pub fn kept_from_registers(g: &G, extra: &[u32], ty: Ty) -> bool {
     let ty = g.inner(ty);
     mods(ty) != 0 && g.is_fat(ty) || g.layout(ty).kind != 0
 }
-pub struct Inl {
-    pub g: &'static G,
+pub struct Inl<'g> {
+    pub g: &'g G,
     /// What `gains` found.
     gain: std::collections::HashMap<(CallableBits, Ty), bool, std::hash::BuildHasherDefault<Mix>>,
     /// See `flat.rs`.
@@ -694,11 +694,11 @@ pub struct Inl {
     /// See `takes`.
     said: Box<[Option<(CallableBits, CallableBits)>; 1024]>,
     /// Makes the IR of a fn of another crate.
-    first: Option<crate::fx::Fx<'static>>,
+    first: Option<crate::fx::Fx<'g>>,
 }
 
-impl Inl {
-    pub fn new(g: &'static G) -> Self {
+impl<'g> Inl<'g> {
+    pub fn new(g: &'g G) -> Self {
         let opt = if g.libopt {
             crate::opt::Opt::level(crate::opt::Level::Quick)
         } else {
@@ -826,10 +826,7 @@ impl Inl {
             .is_some_and(|f| g.old.making || g.win.no != 0 || f < g.base.fns && g.seen.load(Relaxed))
     }
     /// What `f` makes; nothing if it cannot, which who asks for code of it will tell.
-    pub fn with(
-        &mut self,
-        f: impl FnOnce(&'static G, &mut crate::fx::Fx<'static>) -> &'static Kept,
-    ) -> Option<&'static Kept> {
+    pub fn with(&mut self, f: impl FnOnce(&'g G, &mut crate::fx::Fx<'g>) -> &'static Kept) -> Option<&'static Kept> {
         let g = self.g;
         let fx = self.first.get_or_insert_with(|| crate::fx::Fx::new(g));
         match crate::guard(|| f(g, fx)) {
@@ -2584,7 +2581,7 @@ impl Inl {
                         // its future takes it along
                         Tk::Closure(..) if d == 0 && g.lends(t) => None,
                         Tk::Closure(c, a) => {
-                            skip = Some(if g.clos[c].caps.len() != 0 { d } else { NONE });
+                            skip = Some(if g.clos[c].caps.peek().len() != 0 { d } else { NONE });
                             Some((CallableBits::closure(c), a))
                         }
                         Tk::FnDef(f, a) => {
@@ -2617,7 +2614,7 @@ impl Inl {
                     match self.behind(v, g.tuple_of(t)[0]) {
                         Some((c, a)) => {
                             meta = true;
-                            skip = Some(if g.clos[c].caps.len() != 0 { 0 } else { NONE });
+                            skip = Some(if g.clos[c].caps.peek().len() != 0 { 0 } else { NONE });
                             Some((CallableBits::closure(c), a))
                         }
                         None => None,
@@ -6297,7 +6294,9 @@ impl Inl {
             self.u(v);
             self.put(op::WMUL, 0, word, v, m)
         };
-        let (a, o) = self.place(d, off);
+        let at = self.place(d, off);
+        // An instruction has no room for a larger offset.
+        let (a, o) = if at.1 > 65535 { (self.solid(at), 0) } else { at };
         self.uv(a);
         self.u(w);
         self.put(op::STORE, o as u16, word, a, w);
@@ -7017,6 +7016,7 @@ impl Inl {
                     } else {
                         y.flags
                     },
+                    gap: [0; 2],
                 });
             }
             (locals[l].reads & !NUM) as usize
@@ -7209,6 +7209,7 @@ impl Inl {
                                 loopid: 0,
                                 depth: d,
                                 flags: 0,
+                                gap: [0; 2],
                             });
                             if l >= HINT as u32 {
                                 o.bigcross.push((t as u32, l));

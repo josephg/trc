@@ -8,7 +8,7 @@ use crate::{
 use std::sync::atomic::Ordering::*;
 
 /// Fails if impl `im`, for all types of kind `a`, has bounds that the definition of `a` does not have.
-pub fn same_bounds(g: &'static G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
+pub fn same_bounds(g: &G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     if im.nb == 0 {
         return;
     }
@@ -64,7 +64,7 @@ fn same_sizes(g: &G, a: AdtId, im: &TImpl) {
 /// The fields of unions are what needs no drop as one can see: `Copy`, `ManuallyDrop`, references, or tuples and arrays
 /// of these.
 #[cold]
-pub fn unions(g: &'static G, fx: &mut fx::Fx) {
+pub fn unions(g: &G, fx: &mut fx::Fx) {
     fn fits(g: &G, fx: &mut fx::Fx, t: Ty) -> bool {
         if mods(t) != 0 {
             return true;
@@ -386,7 +386,7 @@ pub fn finite(g: &G) {
 }
 
 /// The bounds of an impl of `Drop` must follow from those of the type.
-pub fn drop_bounds(g: &'static G, fx: &mut fx::Fx) {
+pub fn drop_bounds(g: &G, fx: &mut fx::Fx) {
     for i in g.own_adts() {
         fx.alone(|fx| {
             let a = &g.adts[i];
@@ -453,13 +453,13 @@ pub fn discs(g: &G, a: &Adt) {
     if vs.iter().all(|v| v.tok == 0) {
         return;
     }
-    if vs[0].state == DiscIs::KnownWide {
+    if vs[0].state.peek() == DiscIs::KnownWide {
         return wide_discs(g, a);
     }
-    let mut l: Vec<i64> = vs.iter().map(|v| v.disc).collect();
+    let mut l: Vec<i64> = vs.iter().map(|v| v.disc.peek()).collect();
     l.sort_unstable();
     if l.windows(2).any(|w| w[0] == w[1]) {
-        let all: Vec<i64> = vs.iter().map(|v| v.disc).collect();
+        let all: Vec<i64> = vs.iter().map(|v| v.disc.peek()).collect();
         same_discs(g, a, &all, |disc| {
             if matches!(a.int_type(), Some(t::U64 | t::USIZE)) {
                 (disc as u64).to_string()

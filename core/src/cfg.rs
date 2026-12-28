@@ -48,9 +48,7 @@ impl G {
         if at + t.len() + 128 > self.src.len() {
             fail(0, "macros make too much text");
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(t.as_ptr(), (self.src.as_ptr() as *mut u8).add(at), t.len());
-        }
+        self.put_text(at, t.as_bytes());
         self.syms
             .intern(key_of(&self.src[..at + t.len() + 16], at, t.len()) | (lit as u64) << 63, at as u32)
     }

@@ -3,8 +3,7 @@
 //! whoever parses just moves its cursor there and back. Next to each such token, `G::side` says where it comes from:
 //! the position in the source it was copied from, or `CTX | c` if it was written in the macro's body. `c` is the
 //! context: two words in front of the expansion, `tok(c)` the position of the call, `side(c)` the same kind of word for
-//! the token in the macro's body, `tok(c + 1) >> 6` = `Macro::at`. With `TOUCHES` the token is the second half of a
-//! sign, see `G::glued`.
+//! the token in the macro's body, `tok(c + 1) >> 6` = `Macro::at`.
 use crate::follow::Ended;
 use crate::load::{PAD, X0};
 use crate::marks::Extent;
@@ -30,9 +29,6 @@ pub mod rules;
 pub mod syntax;
 
 pub const CTX: u32 = 1 << 31;
-/// In a `side` word, which else has a place below that or a context: nothing is between this token and the one before,
-/// and they are one sign for a macro. Only `G::sidew` hides it.
-pub const TOUCHES: u32 = 1 << 30;
 /// Room for the text of literals made by macros, behind the source text.
 pub const TEXT: usize = 1 << 28;
 /// Expansions within expansions, as many as rustc allows.
@@ -134,8 +130,6 @@ struct Arm {
     nlv: usize,
     /// Fragments that it takes and does not use.
     idle: Vec<u32>,
-    /// Where in what it writes there is a sign of two tokens, see `G::glued`.
-    signs: Vec<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
@@ -620,9 +614,9 @@ pub struct Shared {
     pub mark: AtomicUsize,
     /// How much of it this crate has taken.
     pub taken: AtomicUsize,
-    /// Room that `in_body` had for its last expansion, from where to where: it needs none of it any more.
-    spare: std::sync::Mutex<(u32, u32)>,
-    /// Only with `DERUST_STRICT`: the pieces that an `X` or `spare` may still write to.
+    /// Pieces, or what is left of them, that this crate has and no `X` writes to: from .. to.
+    spare: std::sync::Mutex<Vec<(u32, u32)>>,
+    /// Only with `DERUST_STRICT`: the pieces that an `X` may still write to.
     held: std::sync::Mutex<Vec<(u32, u32)>>,
     /// Where expansions lie that nobody writes over any more, from .. to.
     kept: std::sync::Mutex<Vec<(u32, u32)>>,
@@ -834,19 +828,10 @@ impl G {
     #[inline]
     pub fn glued(&self, q: u32, t: u32) -> Sign {
         match (t, self.tok(q + 1)) {
-            (k::LT, k::MINUS) if self.touches_next(q) => Sign { is: odd::LEFT_ARROW, tokens: 2 },
-            (k::DOT2, k::DOT) if self.touches_next(q) => Sign { is: odd::DOT3, tokens: 2 },
+            (k::LT, half::MINUS) => Sign { is: odd::LEFT_ARROW, tokens: 2 },
+            (k::DOT2, half::DOT) => Sign { is: odd::DOT3, tokens: 2 },
             _ => Sign { is: t, tokens: 1 },
         }
-    }
-    /// Is there nothing between the token at `q`, the first half of a sign, and the next one?
-    #[cold]
-    pub fn touches_next(&self, q: u32) -> bool {
-        if self.is_second_half(q + 1) {
-            return true;
-        }
-        let at = |q| self.offset(self.srcpos(q));
-        at(q) + if self.tok(q) == k::DOT2 { 2 } else { 1 } == at(q + 1)
     }
     /// Macro `i` outside of fns.
     #[inline]
@@ -900,8 +885,8 @@ impl G {
 
 /// What a macro takes as one token: which, and how many of ours that is.
 pub struct Sign {
-    is: u32,
-    tokens: u32,
+    pub is: u32,
+    pub tokens: u32,
 }
 /// What the lexer reports as an identifier before a `!` is one.
 #[inline]
@@ -1756,10 +1741,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             k::IDENT if self.t(q + 1) == k::AT => return self.pat1(q + 2),
             k::DOT2 | k::DOT2EQ => {
-                if DEEP && self.t(q + 1) == k::DOT && !self.bound_starts(q + 2) {
+                let three = self.t(q + 1) == half::DOT;
+                if DEEP && three && !self.bound_starts(q + 2) {
                     crate::follow::three_dots(q).raise();
                 }
-                q += 1;
+                q += 1 + three as u32;
                 return if self.bound_starts(q) { self.range_end(q) } else { q };
             }
             k::NTO if matches!(self.nt(q), fr::PAT | fr::PATP) => return self.group(q),
@@ -1780,7 +1766,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             );
         }
         if matches!(self.t(q), k::DOT2 | k::DOT2EQ) {
-            q += 1 + (self.t(q) == k::DOT2 && self.t(q + 1) == k::DOT) as u32;
+            q += 1 + (self.t(q) == k::DOT2 && self.t(q + 1) == half::DOT) as u32;
             if self.bound_starts(q) {
                 return self.range_end(q);
             }
@@ -2194,7 +2180,7 @@ impl G {
     /// The end of the operand at `q`, with what is before it, as `&mut`, and behind it, as `.a(b)?`.
     #[cold]
     pub fn skip_operand(&self, mut q: u32) -> u32 {
-        while matches!(self.tok(q), k::MINUS | k::BANG | k::STAR | k::AND | k::ANDAND) {
+        while matches!(self.tok(q).kind(), k::MINUS | k::BANG | k::STAR | k::AND | k::ANDAND) {
             q += 1 + (self.tok(q + 1) == kw(s::MUT)) as u32;
         }
         let mut skim = skim(self);
@@ -2273,7 +2259,6 @@ impl Def_<'_> {
             reps: vec![],
             nlv: 0,
             idle: vec![],
-            signs: vec![],
         }
     }
     /// `$( .. ) sep op` at `q`, the `$`: (position after it, separator or 0, operator).
@@ -2546,7 +2531,7 @@ impl Def_<'_> {
             }
             Ok(t) => {
                 let from = of_name(name) + 4;
-                let at = (from..close).find(|p| norm(g.tok(*p)) == t).unwrap_or(from);
+                let at = (from..close).find(|p| g.glued(*p, norm(g.tok(*p))).is == t).unwrap_or(from);
                 (format!("`{}`", g.tok_text(t)), at, Extent::Token)
             }
         };
@@ -3060,7 +3045,6 @@ pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
         d.open = b;
         d.body(b + 1, e, false, &mut used);
         d.modes();
-        d.arm.signs = (b + 1..e).filter(|q| g.glued(*q, g.tok(*q)).tokens == 2).collect();
         m.arms.push(d.arm);
         p = e + 1;
         if p < end {
@@ -3152,7 +3136,6 @@ pub struct LocalMac {
     pub loops: u32,
 }
 const BLOCK: usize = 8;
-type Block = [u32; BLOCK];
 /// Size of `X::known`.
 const KNOWN: usize = 256;
 /// Where an `X` went on in another piece.
@@ -3166,6 +3149,11 @@ struct Jump {
 /// Expands macros into a piece of the token space that belongs to it alone.
 pub struct X<'g> {
     g: &'g G,
+    pub room: XRoom,
+}
+/// All of an `X` that borrows nothing, as `Room` is of an `Fx`.
+#[derive(Default)]
+pub struct XRoom {
     /// The piece, and the next free position in it.
     base: u32,
     end: u32,
@@ -3223,13 +3211,25 @@ pub struct X<'g> {
     /// What names mean: (textual scope, name, module).
     known: Box<[Cell<((u32, u32, u32), Option<&'static Macro>)>]>,
 }
+impl std::ops::Deref for X<'_> {
+    type Target = XRoom;
+    #[inline(always)]
+    fn deref(&self) -> &XRoom {
+        &self.room
+    }
+}
+impl std::ops::DerefMut for X<'_> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut XRoom {
+        &mut self.room
+    }
+}
 impl Drop for X<'_> {
     /// Gives back what is left of the last piece, if nobody has taken one behind it. A program may stand on hundreds of
     /// crates that make a few tokens each.
-    ///
-    /// Who has a piece: this `X`, or `Shared::spare` between two calls of `in_body`, which has to take `end` out of the
-    /// `X` that it filled. Tokens in front of `pos` stay: the image, messages and other threads name them. Nobody names
-    /// one behind it: it was never written, or `reset` has said that it may be written again.
+    ///  Who has a piece: this `X`, or `Shared::spare`. Tokens in front of `pos` stay: the image, messages and other
+    /// threads name them. Nobody names one behind it: it was never written, or `reset` has said that it may be written
+    /// again.
     fn drop(&mut self) {
         if self.end != 0 {
             self.note_kept();
@@ -3243,7 +3243,10 @@ impl Drop for X<'_> {
             };
             // `Release`, and `Acquire` where it is taken: what this thread has written behind `pos` must not come after
             // what the next one writes there.
-            let _ = self.g.mac.xnext.0.compare_exchange(self.end as usize, to, Release, Relaxed);
+            let last = self.g.mac.xnext.0.compare_exchange(self.end as usize, to, Release, Relaxed);
+            if last.is_err() {
+                self.g.mac.spare.lock().unwrap().push((self.pos, self.end));
+            }
         }
     }
 }
@@ -3280,42 +3283,59 @@ impl Shared {
     }
 }
 impl<'g> X<'g> {
+    /// With what `put_aside` gave, of the same crate.
+    pub fn with(g: &'g G, room: XRoom) -> Self {
+        X { g, room }
+    }
+    /// All of it but the crate. Its piece goes back to that.
+    pub fn put_aside(mut self) -> XRoom {
+        self.reset();
+        if self.end != 0 {
+            self.note_kept();
+            self.g.mac.hands_over((self.base, self.end), None, self.g.watched);
+            self.g.mac.spare.lock().unwrap().push((self.pos, self.end));
+            (self.base, self.pos, self.start, self.end) = (0, 0, 0, 0);
+        }
+        std::mem::take(&mut self.room)
+    }
     pub fn new(g: &'g G) -> Self {
         X {
             g,
-            lines: g.lines,
-            base: 0,
-            end: 0,
-            pos: 0,
-            start: 0,
-            jumps: vec![],
-            jumped: 0,
-            unfit: (0, 0, 0),
-            call: 0,
-            notes: vec![],
-            cur: vec![],
-            nxt: vec![],
-            bb: vec![],
-            ev: vec![],
-            order: vec![],
-            lv: vec![],
-            reps: vec![],
-            at: vec![],
-            depth: 0,
-            marks: false,
-            far: 0,
-            seen: None,
-            locals: vec![],
-            home_of: vec![],
-            module: 0,
-            live: 0,
-            scope: None,
-            until: NONE,
-            first: false,
-            expr: false,
-            home: Cell::new((NONE, false)),
-            uses: vec![],
-            known: vec![Cell::new(((NONE, 0, 0), None)); KNOWN].into(),
+            room: XRoom {
+                lines: g.lines,
+                base: 0,
+                end: 0,
+                pos: 0,
+                start: 0,
+                jumps: vec![],
+                jumped: 0,
+                unfit: (0, 0, 0),
+                call: 0,
+                notes: vec![],
+                cur: vec![],
+                nxt: vec![],
+                bb: vec![],
+                ev: vec![],
+                order: vec![],
+                lv: vec![],
+                reps: vec![],
+                at: vec![],
+                depth: 0,
+                marks: false,
+                far: 0,
+                seen: None,
+                locals: vec![],
+                home_of: vec![],
+                module: 0,
+                live: 0,
+                scope: None,
+                until: NONE,
+                first: false,
+                expr: false,
+                home: Cell::new((NONE, false)),
+                uses: vec![],
+                known: vec![Cell::new(((NONE, 0, 0), None)); KNOWN].into(),
+            },
         }
     }
     /// Lints look at the expansions in bodies of the program once all are read.
@@ -3410,43 +3430,28 @@ impl<'g> X<'g> {
         if self.lines {
             self.came(q, 0, 1);
         }
-        unsafe {
-            *(self.g.toks as *mut u32).add(q as usize) = t;
-            *self.g.side.add(q as usize) = side;
-        }
+        self.g.toks.set(q as usize, t);
+        self.g.side.set(q as usize, side);
     }
     /// The `n` tokens from `q` on are those from `s` on, or if that is 0 come from nowhere.
     #[cold]
     #[inline(never)]
     fn came(&self, q: u32, s: u32, n: u32) {
         for i in 0..n {
-            unsafe {
-                *self.g.sources.add((q - X0 + i) as usize) = if s == 0 { 0 } else { self.g.source_of(s + i) };
-            }
+            let source = if s == 0 { 0 } else { self.g.source_of(s + i) };
+            self.g.sources.set((q - X0 + i) as usize, source);
         }
     }
-    /// Writes the `n` tokens from `s` on, which stay as they are; `side` gives the `side` words from the `i`th on.
-    /// There must be room; writes up to `BLOCK` tokens too many, as most runs are short.
+    /// Writes the `n` tokens from `s` on, which stay as they are; `side` gives the `side` word of the `i`th. There must
+    /// be room.
     #[inline(always)]
-    fn set_all(&mut self, s: u32, n: u32, side: impl Fn(usize) -> Block) {
+    fn set_all(&mut self, s: u32, n: u32, side: impl Fn(u32) -> u32) {
         if self.lines {
             self.came(self.pos, s, n);
         }
-        unsafe {
-            let (from, to, w) = (
-                (self.g.toks as *const u32).add(s as usize),
-                (self.g.toks as *mut u32).add(self.pos as usize),
-                self.g.side.add(self.pos as usize),
-            );
-            let mut i = 0;
-            loop {
-                (to.add(i) as *mut Block).write_unaligned((from.add(i) as *const Block).read_unaligned());
-                (w.add(i) as *mut Block).write_unaligned(side(i));
-                i += BLOCK;
-                if i >= n as usize {
-                    break;
-                }
-            }
+        for i in 0..n {
+            self.g.toks.set((self.pos + i) as usize, self.g.tok(s + i));
+            self.g.side.set((self.pos + i) as usize, side(i));
         }
         self.pos += n;
     }
@@ -3466,7 +3471,7 @@ impl<'g> X<'g> {
         let (new, end) = match known {
             Some(piece) if piece.1 - piece.0 >= old + n + BLOCK as u32 => piece,
             _ => {
-                self.jumps.truncate(self.jumped);
+                self.room.jumps.truncate(self.room.jumped);
                 self.new_piece(old, n)
             }
         };
@@ -3474,15 +3479,16 @@ impl<'g> X<'g> {
         // `source_of` must not follow.
         for i in 0..old {
             let q = self.start + i;
-            let (mut w, context) = (self.g.marked_side(q), self.g.sidew(q) & !CTX);
-            if w & CTX != 0 && context >= self.start && context < self.pos {
-                w += new - self.start;
+            let mut w = self.g.sidew(q);
+            if w & CTX != 0 && w & !CTX >= self.start && w & !CTX < self.pos {
+                // The new piece may lie in front of the old one.
+                w = w - self.start + new;
             }
             self.set(new + i, self.g.tok(q), w);
             if self.lines {
-                unsafe {
-                    *self.g.sources.add((new - X0 + i) as usize) = *self.g.sources.add((q - X0) as usize);
-                }
+                self.g
+                    .sources
+                    .set((new - X0 + i) as usize, self.g.sources.get((q - X0) as usize));
             }
         }
         if self.unfit.0 == self.start {
@@ -3490,14 +3496,23 @@ impl<'g> X<'g> {
         }
         self.g.mac.hands_over((self.base, self.end), Some((new, end)), self.g.watched);
         if self.jumped == self.jumps.len() {
-            self.jumps
-                .push(Jump { at: self.start, from: (self.base, self.end), to: (new, end) });
+            self.room
+                .jumps
+                .push(Jump { at: self.room.start, from: (self.room.base, self.room.end), to: (new, end) });
         }
         self.jumped += 1;
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, end);
     }
     /// A piece that has room for `n` tokens behind `old` others: where it begins and ends.
     fn new_piece(&self, old: u32, n: u32) -> (u32, u32) {
+        let fits = |x: &(u32, u32)| {
+            x.0 as usize >= self.g.mac.mark.load(Relaxed) && (x.1 - x.0) as usize >= (old + n) as usize + BLOCK
+        };
+        let mut spare = self.g.mac.spare.lock().unwrap();
+        if let Some(i) = spare.iter().rposition(fits) {
+            return spare.swap_remove(i);
+        }
+        drop(spare);
         // Larger ones where much is made: the end of each is lost, up to the size of the next expansion.
         let made = self.g.mac.taken.load(Relaxed);
         let least = 4 * (old as usize + n as usize);
@@ -3536,7 +3551,7 @@ impl<'g> X<'g> {
         if s < X0 || self.marks {
             s
         } else {
-            self.g.marked_side(s)
+            self.g.sidew(s)
         }
     }
     /// Writes a token that belongs to the first context of this expansion.
@@ -3580,7 +3595,7 @@ impl<'g> X<'g> {
         if self.scope.is_some() {
             crate::pm::note(self.start, self.pos, of);
         } else {
-            self.notes.push((self.start, self.pos, of));
+            self.room.notes.push((self.room.start, self.room.pos, of));
         }
     }
     /// Which token is at `p`, however often and wherever the macros that made it are expanded: a hash.
@@ -4336,7 +4351,9 @@ impl<'g> X<'g> {
     pub fn local(&mut self, p: u32, undo: u32, loops: u32) -> (u32, u32) {
         let (name, open, after) = rules(self.g, p);
         let m = define(self.g, name, open, self.locals.len() as u32, self.depth);
-        self.locals.push(LocalMac { m: Rc::new(m), prev: self.live, undo, loops });
+        self.room
+            .locals
+            .push(LocalMac { m: Rc::new(m), prev: self.room.live, undo, loops });
         (self.locals.len() as u32, after)
     }
 
@@ -4580,7 +4597,7 @@ impl<'g> X<'g> {
                     return false;
                 }
                 (_, 0) => {
-                    std::mem::swap(&mut self.cur, &mut self.nxt);
+                    std::mem::swap(&mut self.room.cur, &mut self.room.nxt);
                     if sk.half {
                         (sk.half, sk.eq) = (false, false);
                     }
@@ -4674,12 +4691,6 @@ impl<'g> X<'g> {
         let w = self.g.ctx(q);
         CTX | self.start + 2 * m.ctxs.iter().position(|c| *c == w).unwrap() as u32
     }
-    /// The token at `q` has been written behind the first half of its sign. The place that it knows is that of the
-    /// call, but another macro that gets it has to see that nothing is between them.
-    #[cold]
-    fn mark_second_half(&self, q: u32) {
-        unsafe { *self.g.side.add(q as usize) |= TOUCHES };
-    }
     fn write(&mut self, m: &Macro, arm: &Arm, mut i: usize, end: usize) {
         while i < end {
             match arm.out[i] {
@@ -4688,7 +4699,7 @@ impl<'g> X<'g> {
                     self.meet(self.g.tok(s));
                     let c = CTX | self.start;
                     if m.ctxs.len() == 1 {
-                        self.set_all(s, n, |_| [c; BLOCK]);
+                        self.set_all(s, n, |_| c);
                     } else {
                         for j in 0..n {
                             self.set(self.pos + j, self.g.tok(s + j), self.own(m, s + j));
@@ -4697,9 +4708,6 @@ impl<'g> X<'g> {
                             self.came(self.pos, s, n);
                         }
                         self.pos += n;
-                    }
-                    for q in arm.signs.iter().filter(|q| (s..s + n).contains(q)) {
-                        self.mark_second_half(self.pos - (s + n - q) + 1);
                     }
                 }
                 Out::Open(k, j) => {
@@ -4893,9 +4901,6 @@ impl<'g> X<'g> {
                                 self.meet(self.g.tok(sep));
                                 self.push(norm(self.g.tok(sep)), c);
                             }
-                            if n == 2 {
-                                self.mark_second_half(self.pos - 1);
-                            }
                         }
                         for &(v, (lv, _), s) in &old {
                             self.at[v as usize] = (lv + 1, s + j);
@@ -5017,18 +5022,15 @@ impl<'g> X<'g> {
     fn close(&mut self, at: u32, t: u32) {
         self.own1(t);
         let o = self.start + at;
-        unsafe {
-            let p = (self.g.toks as *mut u32).add(o as usize);
-            *p = *p & 63 | (self.pos - 1 - o) << 6;
-        }
+        self.g.toks.set(o as usize, self.g.tok(o) & 63 | (self.pos - 1 - o) << 6);
     }
     /// Token `t` is about to be written: does it make the one before the name of a macro?
     #[inline]
     fn meet(&mut self, t: u32) {
         if t == k::BANG && self.pos > self.start {
-            let p = unsafe { &mut *(self.g.toks as *mut u32).add(self.pos as usize - 1) };
-            if *p & 63 == k::IDENT {
-                *p += k::MACID - k::IDENT;
+            let last = self.g.tok(self.pos - 1);
+            if last & 63 == k::IDENT {
+                self.g.toks.set(self.pos as usize - 1, last + (k::MACID - k::IDENT));
             }
         }
     }
@@ -5048,9 +5050,9 @@ impl<'g> X<'g> {
         }
         self.meet(if n == 0 { 0 } else { g.tok(s) });
         if s < X0 || self.marks {
-            self.set_all(s, n, |i| std::array::from_fn(|j| s + (i + j) as u32));
+            self.set_all(s, n, |i| s + i);
         } else {
-            self.set_all(s, n, |i| unsafe { (g.side.add(s as usize + i) as *const Block).read_unaligned() });
+            self.set_all(s, n, |i| g.sidew(s + i));
         }
     }
     fn wrapped(&mut self, s: u32, e: u32, kind: u32) {
@@ -5119,7 +5121,7 @@ impl<'g> X<'g> {
                 )
             };
         }
-        if !raw && self.pos > self.start && g.tok(self.pos - 1) == k::DOT && g.tok(self.pos - 2) != k::DOT2 {
+        if !raw && self.pos > self.start && g.tok(self.pos - 1) == k::DOT {
             fail(s, format!("unexpected token: `{}` metavariable", self.g.frag_name(kind)));
         }
         // `$a;` with a macro call in it is one as a statement, which may make several.
@@ -5248,7 +5250,7 @@ impl<'g> X<'g> {
                 if e == s + 1 || matches!(t.kind(), k::LP | k::LB | k::NTO) && s + t.payload() + 1 == e {
                     return false;
                 }
-                if e == s + 2 && t == k::MINUS {
+                if e == s + 2 && t.kind() == k::MINUS {
                     return mode & WRAP != 0;
                 }
                 // A call of a macro may stand where a pattern is read, and what was matched as an expression is only
@@ -5666,7 +5668,7 @@ impl X<'_> {
                     }
                 }
                 if mark(t) {
-                    let v = tok(k::STR, g.syms.intern(key_of(g.src, s, n) | 1 << 63, s as u32));
+                    let v = tok(k::STR, g.syms.intern(key_of(&g.src, s, n) | 1 << 63, s as u32));
                     l.push((q, self.pos - self.start));
                     for t in [k::HASH, tok(k::LB, 4), tok(k::IDENT, s::DOC), k::EQ, v, k::RB] {
                         self.push(t, q);
@@ -6015,11 +6017,9 @@ pub fn decl(g: &G, p: u32) -> (u32, u32, u32) {
 
 /// Lexes the macros of `core` behind the source: `src` is the source, `end` the end of the space for its text, `out`
 /// where the tokens go. Returns the number of tokens.
-pub fn lex_prelude(src: *const u8, end: usize, out: &mut [u32], syms: &Syms) -> usize {
-    let all = unsafe {
-        std::ptr::copy_nonoverlapping(PRELUDE.as_ptr(), (src as *mut u8).add(end), PRELUDE.len());
-        std::slice::from_raw_parts(src, end + PRELUDE.len() + 128)
-    };
+pub fn lex_prelude(src: crate::atoms::Text, end: usize, out: &mut [u32], syms: &Syms) -> usize {
+    src.put(end, PRELUDE.as_bytes());
+    let all = &src[..end + PRELUDE.len() + 128];
     let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None).unwrap_or_else(|e| panic!("prelude: {}", e.1));
     assert!(n < PTOKS);
     for t in &mut out[..n] {
@@ -6180,16 +6180,11 @@ impl G {
     /// The `side` word of a token in an expansion.
     #[inline]
     pub fn sidew(&self, q: u32) -> u32 {
-        self.marked_side(q) & !TOUCHES
+        self.side.get(q as usize)
     }
-    /// The same with `TOUCHES`, for whoever copies the token.
-    #[inline]
-    pub fn marked_side(&self, q: u32) -> u32 {
-        unsafe { *self.side.add(q as usize) }
-    }
-    /// Is the token at `q` marked as the second half of a sign? In the source none is.
+    /// Is the token at `q` the second half of a `<-` or `...`?
     pub fn is_second_half(&self, q: u32) -> bool {
-        q >= X0 && self.marked_side(q) & TOUCHES != 0
+        matches!(self.tok(q), half::MINUS | half::DOT)
     }
     /// The context of the token at `q`: 0 if it was written outside of macros.
     #[inline]
@@ -6569,7 +6564,7 @@ impl G {
             return q;
         }
         debug_assert!(((q - X0) as usize) < XMAX, "no position: {q:#x}");
-        match unsafe { *self.sources.add((q - X0) as usize) } {
+        match self.sources.get((q - X0) as usize) {
             0 => {
                 let w = self.sidew(q);
                 if w & CTX == 0 {
@@ -6650,14 +6645,10 @@ impl G {
             let ctxs = std::mem::take(&mut m.ctxs);
             let mut x = X::new(self);
             x.marks = true;
-            // The room of the one before: with many warnings there are thousands of these.
-            let (a, e) = std::mem::take(&mut *self.mac.spare.lock().unwrap());
-            (x.base, x.pos, x.start, x.end) = (a, a, a, e);
             let made = x.expand_marked(&m, call, self.args_of(call), &ctxs);
-            // Taken from `x`, which would give the rest of it back.
-            let room = (x.base, std::mem::take(&mut x.end));
             let r = made.and_then(|(first, end)| self.made_from(first + (q - head - 2), first, end, q));
-            *self.mac.spare.lock().unwrap() = room;
+            // Nobody asks for it again: with many warnings there are thousands of these, all in one place.
+            x.put_aside();
             r
         };
         crate::glob::guard(again).ok().flatten()
@@ -6919,7 +6910,7 @@ impl G {
         };
         let near = last.iter().find(|x| same && x.0 >= c.base && p.wrapping_sub(x.1) < 64);
         let l = match near {
-            Some(x) => match crate::lex::newlines(self.src, x.1) & !(!0 << (p - x.1)) {
+            Some(x) => match crate::lex::newlines(&self.src, x.1) & !(!0 << (p - x.1)) {
                 0 => x.2,
                 m => (x.2 .0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize),
             },
@@ -6971,9 +6962,7 @@ impl G {
         if o + b.len() + 128 > self.src.len() {
             fail(0, "macros make too much text");
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(b.as_ptr(), (self.src.as_ptr() as *mut u8).add(o), b.len());
-        }
+        self.put_text(o, b);
         self.syms
             .fresh(o as u32)
             .unwrap_or_else(|| fail(0, "macros make too many literals"))
@@ -6993,9 +6982,7 @@ impl G {
         if o + s.len() + 128 > self.src.len() {
             fail(0, "macros make too much text");
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(s.as_ptr(), (self.src.as_ptr() as *mut u8).add(o), s.len());
-        }
+        self.put_text(o, s.as_bytes());
         let sym = self
             .syms
             .intern(key_of(format!("{s}\0\0\0\0\0\0\0\0").as_bytes(), 0, s.len()), o as u32);
@@ -7055,7 +7042,7 @@ impl G {
         if self.mine(r) {
             last(&self.mac.log)
         } else if let Some(l) = self.left_by(r) {
-            last(if r < X0 { l.log.0 } else { l.log.1 })
+            last(if r < X0 { l.macro_scopes() } else { l.log.1 })
         } else {
             self.mac.logs.iter().rev().find_map(|l| last(if r < X0 { l.0 } else { l.1 }))
         }
@@ -7184,6 +7171,8 @@ impl G {
             k::ODD => match t {
                 odd::DOLLAR => "$",
                 odd::QUEST => "?",
+                odd::LEFT_ARROW => "<-",
+                odd::DOT3 => "...",
                 _ => "~",
             }
             .into(),
@@ -7198,7 +7187,7 @@ impl G {
     }
     /// Is the token at `q` followed by a space where it was written? In macros all are.
     pub fn spaced(&self, q: u32) -> bool {
-        if q >= X0 && self.is_second_half(q + 1) {
+        if self.is_second_half(q + 1) {
             return false;
         }
         let r = if q < X0 { q } else { self.sidew(q) };
@@ -7299,9 +7288,7 @@ impl G {
         if o + t.len() + 128 > self.src.len() {
             fail(0, "macros make too much text");
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(t.as_ptr(), (self.src.as_ptr() as *mut u8).add(o), t.len());
-        }
+        self.put_text(o, t.as_bytes());
         o
     }
     pub fn write_text(&self, s: u32, e: u32, o: &mut String) {
@@ -7457,7 +7444,7 @@ impl BodyOf {
 impl G {
     /// Of the context `c`, with or without `CTX`.
     pub fn body_of(&self, c: u32) -> BodyOf {
-        let word = self.marked_side((c & !CTX) + 1);
+        let word = self.sidew((c & !CTX) + 1);
         BodyOf { open: word & !BodyOf::INNER, inner: word & BodyOf::INNER != 0 }
     }
 }

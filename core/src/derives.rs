@@ -8,7 +8,7 @@ use crate::{
 
 /// Makes the headers of derived impls: trait and type, one fn without tokens, and a bound for each parameter.
 /// Those of a crate that uses `derive_const` count as `const`, also where it says `derive`.
-pub fn derives(g: &'static G) {
+pub fn derives(g: &G) {
     let n: u32 = g.own_adts().map(|i| (g.adts[i].der & 127).count_ones()).sum();
     g.names.get_mut().reserve(n as usize);
     let hasher = g.syms.find("Hasher").map_or(COPY, |s| {
@@ -181,7 +181,7 @@ fn projs(g: &G, t: Ty, f: &mut dyn FnMut(Ty)) {
 
 /// Finds `Adt::asks` of the types that derive `Copy` or `Clone`. There are no impls for these, that would have them as
 /// bounds.
-pub fn asks(g: &'static G) {
+pub fn asks(g: &G) {
     for i in g.own_adts() {
         let a = g.adts[i];
         if a.np == 0 || a.derive & 3 == 0 {
@@ -231,7 +231,7 @@ impl G {
 }
 
 /// A derived impl has the bounds of its struct or enum too, and one for each projection in the type of a field.
-pub fn derived_bounds(g: &'static G, from: TImplId) {
+pub fn derived_bounds(g: &G, from: TImplId) {
     for i in g.own_timpls().skip_while(|i| *i < from) {
         let im = g.timpls[i];
         if im.np == 0 {
@@ -294,7 +294,7 @@ fn derived_const(g: &G, a: &glob::Adt, name: &str) -> bool {
 }
 
 /// What is derived must hold for every field.
-pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: TImplId) {
+pub fn derived_fields(g: &G, fx: &mut fx::Fx, from: TImplId) {
     for i in g.own_timpls().skip_while(|i| *i < from) {
         fx.alone(|fx| {
             let im = g.timpls[i];
@@ -356,7 +356,7 @@ pub fn derived_fields(g: &'static G, fx: &mut fx::Fx, from: TImplId) {
 
 /// What is `Copy` must be `Clone`, have no `drop`, and only fields that are `Copy`. For what is derived, only the first
 /// is checked here.
-pub fn copies(g: &'static G, fx: &mut fx::Fx) {
+pub fn copies(g: &G, fx: &mut fx::Fx) {
     for i in g.own_adts() {
         fx.alone(|fx| {
             let a = &g.adts[i];
@@ -410,7 +410,7 @@ pub fn copies(g: &'static G, fx: &mut fx::Fx) {
 }
 
 /// Where `Copy` or `Clone` is derived, all fields must have it if the parameters do.
-pub fn copy_fields(g: &'static G, fx: &mut fx::Fx) {
+pub fn copy_fields(g: &G, fx: &mut fx::Fx) {
     // Most fields, without `Fx`: they derive what is asked for themselves.
     let easy = |t: Ty, d: u8| {
         if mods(t) != 0 {

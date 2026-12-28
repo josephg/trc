@@ -55,7 +55,7 @@ fn change(g: &G, at: u32, is_index: bool) -> Change {
     let is_index_there = g.tok(at).kind() == k::LB;
     let sign = if is_index_there { None } else { sign_before(g, at) };
     let start = crate::attr::start_of(g, sign.unwrap_or(at));
-    let is_sign = |q: &u32| matches!(g.tok(*q), k::AND | k::BANG | k::MINUS) || g.tok(*q) == kw(s::MUT);
+    let is_sign = |q: &u32| matches!(g.tok(*q).kind(), k::AND | k::BANG | k::MINUS) || g.tok(*q) == kw(s::MUT);
     let start = (start..).find(|q| !is_sign(q)).unwrap();
     let end = behind_place(g, start);
     let sign = sign.or(Some(end).filter(|q| assigns(g.tok(*q))));

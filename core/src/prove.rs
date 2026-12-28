@@ -333,7 +333,7 @@ impl<'g> Fx<'g> {
         let (kind, params, ret) = if self.pclos.is_empty() {
             let x = &self.g.clos[c];
             let a = self.g.tuple_of(a);
-            (x.kind, self.g.subst(x.params, a), self.g.subst(x.ret, a))
+            (x.kind.peek(), self.g.subst(x.params.peek(), a), self.g.subst(x.ret.peek(), a))
         } else {
             let x = self.clo_of(me);
             (x.kind, x.params, x.ret)
@@ -819,7 +819,7 @@ impl<'g> Fx<'g> {
                     if let Some(p) = im.par.get().filter(|_| v.is_none()) {
                         let (p, w) = g.climb(p, k);
                         (im, v, gv) = (g.timpls[p], w, self.ltl.len() as u32);
-                        self.ltl.resize(self.ltl.len() + im.np as usize, Ty::NONE);
+                        self.room.ltl.resize(self.room.ltl.len() + im.np as usize, Ty::NONE);
                         let old = self.mrlx.replace(im.rlx);
                         self.mat(im.args, ta, gv);
                         self.mrlx = old;
@@ -1045,9 +1045,9 @@ impl<'g> Fx<'g> {
             let x = &g.atys[it];
             let (a, o) = g.own_split(it, a);
             let l = if o == t::UNIT {
-                g.trargs(x.of.expect_trait(), &a).to_vec()
+                g.trargs(x.of.peek().expect_trait(), &a).to_vec()
             } else {
-                [g.trargs(x.of.expect_trait(), &a), g.tuple_of(o)].concat()
+                [g.trargs(x.of.peek().expect_trait(), &a), g.tuple_of(o)].concat()
             };
             let old = std::mem::replace(&mut self.said, true);
             // First what its associated types are: supertraits may name them, and so on without end if they are not
@@ -1433,7 +1433,7 @@ impl<'g> Fx<'g> {
                 continue;
             }
             let it = tr.expect_item();
-            if !g.atys[it].of.is_trait(im.tr) {
+            if !g.atys[it].of.peek().is_trait(im.tr) {
                 continue;
             }
             let (a, t) = self.pair(a);
@@ -1686,7 +1686,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn is_for(&mut self, b: &TImpl, t: Ty, rlx: u64) -> bool {
         let gv = self.ltl.len() as u32;
-        self.ltl.resize(self.ltl.len() + b.np as usize, Ty::NONE);
+        self.room.ltl.resize(self.room.ltl.len() + b.np as usize, Ty::NONE);
         let old = self.mrlx.replace(b.rlx);
         let fits = self.mat(b.args, t, gv) != Answer::No;
         self.mrlx = old;
@@ -1860,7 +1860,7 @@ impl<'g> Fx<'g> {
                 Tk::Closure(..) if !self.pclos.is_empty() => self.clo_of(t).caps.clone(),
                 Tk::Closure(c, a) => {
                     let (c, a) = (&g.clos[c], g.tuple_of(a));
-                    let captured = g.list(c.caps);
+                    let captured = g.list(c.caps.peek());
                     captured.iter().map(|t| g.subst(*t, a)).collect()
                 }
                 _ => return Pick::No,
@@ -2222,7 +2222,7 @@ impl<'g> Fx<'g> {
             let mut l = g.impls_for(tr.expect_trait(), h, || self.second(tr.expect_trait(), args));
             while let Some((c, im)) = l.next(g) {
                 let (gv, lv) = (self.ltl.len() as u32, self.lt.len());
-                self.ltl.resize(self.ltl.len() + im.np as usize, Ty::NONE);
+                self.room.ltl.resize(self.room.ltl.len() + im.np as usize, Ty::NONE);
                 let old = self.mrlx.replace(im.rlx);
                 let mut ok = self.mat(im.args, args, gv) != Answer::No;
                 self.mrlx = old;
@@ -2476,7 +2476,7 @@ impl<'g> Fx<'g> {
                 };
                 let (c, a) = (&self.g.clos[c], self.g.tuple_of(a));
                 self.g
-                    .list(c.caps)
+                    .list(c.caps.peek())
                     .iter()
                     .map(|t| self.builtin(tr, self.g.subst(*t, a)))
                     .min()
@@ -2525,10 +2525,10 @@ impl<'g> Fx<'g> {
     fn other_result(&self, it: ATyId, args: Ty, wanted: &str, is: &str) -> String {
         let g = self.g;
         let x = &g.atys[it];
-        let me = self.sh(self.trself(x.of.expect_trait(), args));
+        let me = self.sh(self.trself(x.of.peek().expect_trait(), args));
         let mut name = crate::typenames::for_label(g, || self.tn(me));
-        if x.of.expect_trait() < g.base.traits {
-            match (g.name(g.traits[x.of.expect_trait()].name), g.name(x.name)) {
+        if x.of.peek().expect_trait() < g.base.traits {
+            match (g.name(g.traits[x.of.peek().expect_trait()].name), g.name(x.name)) {
                 ("FnOnce", "Output") => {
                     if let (0, true, Tk::FnDef(f, _)) = (mods(me), !me.is_local(), g.kind(me)) {
                         name = g.name(g.fns[f].name).into();
@@ -2552,11 +2552,11 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn projection(&self, it: ATyId, args: Ty) -> String {
         let x = &self.g.atys[it];
-        let (of, name) = (self.g.name(self.g.traits[x.of.expect_trait()].name), self.g.name(x.name));
+        let (of, name) = (self.g.name(self.g.traits[x.of.peek().expect_trait()].name), self.g.name(x.name));
         if !args.is_local() {
             return self.g.tyname(self.g.intern(Tk::Proj(it, args)));
         }
-        format!("<{} as {of}>::{name}", self.tn(self.trself(x.of.expect_trait(), args)))
+        format!("<{} as {of}>::{name}", self.tn(self.trself(x.of.peek().expect_trait(), args)))
     }
     /// Proves a bound, unifying it with what proves it; false if inference must get further first.
     pub(super) fn prove(&mut self, tr: Asks, args: Ty, site: Written) -> bool {
@@ -2908,7 +2908,7 @@ impl<'g> Fx<'g> {
         while i < self.pending.len() {
             self.polls = true;
             let o = self.pending[i];
-            let waits = !all && o.watch != NONE && !matches!(self.lt[o.watch as usize], Lt::Link(_));
+            let waits = !all && o.watch != NONE && !matches!(self.lt.at(o.watch as usize), Lt::Link(_));
             if waits
                 || !(if self.telling {
                     self.try_with_others(i)
@@ -3049,7 +3049,7 @@ impl<'g> Fx<'g> {
         if !self.pending.is_empty() && self.lt.iter().any(|x| matches!(x, Lt::FloatVar)) {
             self.single();
         }
-        for x in self.lt.iter_mut() {
+        for x in self.lt.all().iter_mut() {
             match x {
                 Lt::IntVar => *x = Lt::Link(t::I32),
                 Lt::FloatVar => *x = Lt::Link(t::F64),
@@ -3189,7 +3189,7 @@ impl<'g> Fx<'g> {
     /// May `ty` be the type `st` of an impl?
     pub(super) fn may_be(&mut self, st: Ty, ty: Ty) -> bool {
         let gv = self.ltl.len() as u32;
-        self.ltl.resize(self.ltl.len() + t::params() as usize, Ty::NONE);
+        self.room.ltl.resize(self.room.ltl.len() + t::params() as usize, Ty::NONE);
         // Whether the impl says `?Sized` is asked where the call is settled.
         let old = self.mrlx.replace(u64::MAX);
         let ok = self.mat(st, ty, gv) != Answer::No;

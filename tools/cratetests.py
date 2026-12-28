@@ -83,13 +83,13 @@ for old, new in pairs.items():
 os.execv(os.environ["DERUST"], ["derust", *arguments])
 """
 BUILD_SECONDS = 900
-RUN_SECONDS = 120  # a test program of ours, or TIMES what rustc's took if that is more, but MOST at most
+RUN_SECONDS = 120  # a test program of ours, or TIMES what rustc's took if that is more
 CRASHES = 25  # so many tests that crash are looked behind in a program
 ONLY_OURS = "ONLY WITH OURS: "  # before what is told of a test that fails too seldom to be called wrong, but never with rustc
 MORE = 5  # a test that fails so many times more often with ours, of 20 or 60 runs, is wrong: 5 of 20 against none is chance in one of twenty cases
 COUNT_SECONDS = 240  # for counting one test; then what has been counted decides
 ALONE_SECONDS = 60  # one test by itself
-MOST = 300
+MOST = 300  # one of rustc's
 TIMES = 5
 SLOW = 2  # so many times the time of rustc's program is told, if it is more than SLOW_SECONDS
 SLOW_SECONDS = 3
@@ -464,7 +464,7 @@ class Comparison:
                 continue
             if target != DOC:
                 self.ours.skips[mine[target]] = self.skipped.get(target, [])
-                self.ours.allowed[mine[target]] = min(MOST, max(RUN_SECONDS, round(TIMES * self.seconds.get(target, 0))))
+                self.ours.allowed[mine[target]] = max(RUN_SECONDS, round(TIMES * self.seconds.get(target, 0)))
             started = clock()
             found, code, output = self.theirs.documentation(self.ours) if target == DOC else self.ours.tests(mine[target])
             seconds = round(clock() - started, 1)
@@ -478,9 +478,7 @@ class Comparison:
             if len(bad) > MANY:
                 self.good -= len(bad) - MANY
                 self.failures.append((target, f"{len(bad) - MANY} more tests", ""))
-            # Where five times rustc's time is more than MOST, a program that isn't through by then may only be slow: `slow` tells it, and each test was looked at by itself.
-            only_slow = code == "no end" and TIMES * self.seconds.get(target, 0) > MOST and len(bad) <= MANY and not any(failed[0] == target for failed in self.failures)
-            if code not in (0, 101) and not only_slow:
+            if code not in (0, 101):
                 self.failures.append((target, WHOLE, f"{how_it_ended(code)}\n{output[-1500:]}"))
 
     def culprits(self, project, program, code):

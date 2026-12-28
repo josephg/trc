@@ -400,7 +400,7 @@ pub fn operand_start(g: &G, end: u32) -> u32 {
     let mut q = primary_start(g, end);
     loop {
         let before = if g.tok(q - 1) == kw(s::MUT) { q - 2 } else { q - 1 };
-        let prefix = matches!(g.tok(before), k::MINUS | k::BANG | k::STAR | k::AND);
+        let prefix = matches!(g.tok(before).kind(), k::MINUS | k::BANG | k::STAR | k::AND);
         if !prefix || ends_operand(g.tok(before - 1)) {
             return q;
         }
@@ -446,7 +446,7 @@ pub fn left_operand(g: &G, sign: u32) -> u32 {
 #[cold]
 pub fn sign_before(g: &G, last: u32) -> Option<u32> {
     let start = operand_start(g, last + 1);
-    matches!(g.tok(start), k::BANG | k::MINUS).then_some(start + 1)
+    matches!(g.tok(start).kind(), k::BANG | k::MINUS).then_some(start + 1)
 }
 
 /// Where the right operand of an operator like `sign` begins that ends before `end`.
@@ -489,7 +489,7 @@ fn ended_operation(g: &G, last: u32) -> u32 {
     let is_operator = sign.kind() == sign && crate::fx::prec(sign) != 0 || matches!(sign, k::MULEQ..=k::OREQ);
     if is_operator && ends_operand(g.tok(right - 2)) {
         binary_start(g, right)
-    } else if g.tok(right) == k::MINUS {
+    } else if g.tok(right).kind() == k::MINUS {
         right
     } else {
         operation_start(g, last)
@@ -760,7 +760,7 @@ pub fn list(g: &G, start: u32, end: u32) -> Vec<u32> {
 
 /// The only fn of this crate with that name.
 fn the_fn(g: &G, name: u32) -> Option<&Func> {
-    let mut found = g.own_fns().map(|i| g.fns.at(i)).filter(|f| f.name == name);
+    let mut found = g.own_fns().map(|i| &g.fns[i]).filter(|f| f.name == name);
     let first = found.next()?;
     found.next().is_none().then_some(first)
 }
@@ -864,7 +864,7 @@ pub fn value_before(g: &G, end: u32) -> u32 {
     let mut start = primary_start(g, end);
     loop {
         let sign = start - 1 - u32::from(g.tok(start - 1) == kw(s::MUT));
-        if !matches!(g.tok(sign), k::AND | k::STAR | k::MINUS | k::BANG) || ends_operand(g.tok(sign - 1)) {
+        if !matches!(g.tok(sign).kind(), k::AND | k::STAR | k::MINUS | k::BANG) || ends_operand(g.tok(sign - 1)) {
             return start;
         }
         start = sign;

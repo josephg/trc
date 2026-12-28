@@ -845,7 +845,7 @@ impl Fx<'_> {
             if !self.tl.co {
                 return;
             }
-            self.tl.temp(self.p, ty);
+            self.room.tl.temp(self.room.p, ty);
         }
         let (_, to) = self.deref_ty(ty);
         // A method that is looked for once more does not go further.
@@ -895,11 +895,11 @@ impl Fx<'_> {
             if mods(self.sh(was)) == 0 {
                 // A part of a value.
                 if self.tl.val != NONE {
-                    self.tl.val = self.tl.step(self.tl.val, El::Field(f), ty);
+                    self.room.tl.val = self.room.tl.step(self.room.tl.val, El::Field(f), ty);
                 }
                 return;
             }
-            self.tl.temp(self.p, was);
+            self.room.tl.temp(self.room.p, was);
             self.tl_deref(was);
         }
         self.tl.go(El::Field(f), ty);
@@ -961,7 +961,7 @@ impl Fx<'_> {
         self.tl.pend = p;
         if p.is_none() {
             (self.tl.val, self.tl.val_tk) = val;
-            self.tl.temp(self.p, was);
+            self.room.tl.temp(self.room.p, was);
         }
         let mut t = self.sh(was);
         loop {
@@ -1126,7 +1126,7 @@ impl Fx<'_> {
         }
         self.tl.flush();
         let at = self.last_token();
-        self.tl.over(from, self.tl.brief.len() as u32, at, all);
+        self.room.tl.over(from, self.room.tl.brief.len() as u32, at, all);
     }
     /// The body behind a condition ends, and with it all since that began, the last first: what each `let` bound, then
     /// the temporaries that this may borrow from. `chained`, `mark` and `from` are what there was of `Trail::chained`,
@@ -1168,7 +1168,7 @@ impl Fx<'_> {
     pub(super) fn tl_held(&mut self, t: Ty) {
         let v = self.tl.nodes.get(self.tl.val as usize).map_or(Ty::NONE, |n| self.sh(n.ty));
         if v == Ty::NONE || v == t || mods(v) == 0 || self.derefs_to(v, t).is_none() {
-            return self.tl.temp(self.p, t);
+            return self.room.tl.temp(self.room.p, t);
         }
         self.tl_way(v, t);
     }
@@ -1222,7 +1222,7 @@ impl Fx<'_> {
             return;
         }
         let n = self.tl.root(El::Temp, t);
-        self.tl.put(Give, 0, self.tl.val_tk, n, v);
+        self.room.tl.put(Give, 0, self.room.tl.val_tk, n, v);
     }
     /// The value read last, of type `ty`, is a value of its own from here on, if it was that of a place.
     pub(super) fn tl_value(&mut self, ty: Ty) {
@@ -1502,7 +1502,7 @@ impl Fx<'_> {
                 (n, is) = (cast, t);
             }
             let ty = self.ptr_to(is, by);
-            self.tl.point(n, self.tl.val_tk, ty);
+            self.room.tl.point(n, self.room.tl.val_tk, ty);
         }
         // Nothing is in a `[]`, which is there for ever.
         let empty = matches!(self.lk_any(self.tl.nodes[n as usize].ty), Lt::Array(_, Len::ZERO));
@@ -1522,7 +1522,7 @@ impl Fx<'_> {
         if self.tl.pend.is_some() || from == to || self.derefs_to(from, to).is_none() {
             return;
         }
-        self.tl.temp(self.p, from);
+        self.room.tl.temp(self.room.p, from);
         let mut t = from;
         while t != to {
             self.tl_deref(t);
@@ -1668,7 +1668,7 @@ impl Fx<'_> {
         self.tl.flush();
         self.tl.formatted.0 = NONE;
         if said != 0 && self.tl.block != 0 {
-            self.tl.writes(said, self.g.skip_angles(said));
+            self.room.tl.writes(said, self.g.skip_angles(said));
         }
         let to = self.tl.root(El::Temp, ret);
         let tl = &mut *self.tl;
@@ -1703,14 +1703,15 @@ impl Fx<'_> {
         let said = self.tl_said_before();
         self.tl.flush();
         if said != 0 && self.tl.block != 0 {
-            self.tl.writes(said, self.g.skip_angles(said));
+            let end = self.g.skip_angles(said);
+            self.tl.writes(said, end);
         }
         let (at, tk) = (self.tl.args.len() as u32, self.p - 1);
         let to = self.tl.root(El::Temp, t::UNIT);
         self.tl
             .calls
             .push(Called { f: Some(f), gv, args: (at, at), to, said, named: true });
-        self.tl.put(Call, 0, tk, self.tl.calls.len() as u32 - 1, 0);
+        self.room.tl.put(Call, 0, tk, self.room.tl.calls.len() as u32 - 1, 0);
         self.tl.val = NONE;
     }
     /// The fn item `f`, given the types `a`, becomes a pointer of type `ptr`: as if it was called with values of its
@@ -1736,10 +1737,10 @@ impl Fx<'_> {
         let to = self.tl.root(El::Temp, ret);
         let args = (at, self.tl.args.len() as u32);
         self.tl.calls.push(Called { f: Some(f), gv, args, to, said: 0, named: false });
-        self.tl.put(Call, 0, tk, self.tl.calls.len() as u32 - 1, 0);
+        self.room.tl.put(Call, 0, tk, self.room.tl.calls.len() as u32 - 1, 0);
         let n = self.tl.root(El::Temp, ptr);
         self.tl.put(Item, REIFIED, tk, n, to);
-        self.tl.pointed.push(self.tl.calls.len() as u32 - 1);
+        self.room.tl.pointed.push(self.room.tl.calls.len() as u32 - 1);
         self.tl.made(n, tk);
     }
     /// Of an argument of a format string, which is of type `ty`: the pointer that is kept until all arguments are
@@ -1752,7 +1753,7 @@ impl Fx<'_> {
                 return NONE;
             }
             let to = self.ptr_to(ty, REF);
-            self.tl.point(n, self.p - 1, to);
+            self.room.tl.point(n, self.room.p - 1, to);
         }
         std::mem::replace(&mut self.tl.val, NONE)
     }
@@ -1770,7 +1771,7 @@ impl Fx<'_> {
         for n in args.iter().copied().chain([array]) {
             let ty = self.ptr_to(self.tl.nodes[n as usize].ty, REF);
             self.tl.point(n, tk, ty);
-            self.tl.put(Item, how, tk, to, self.tl.val);
+            self.room.tl.put(Item, how, tk, to, self.room.tl.val);
             how = HOLDS_TOO;
         }
         if ext {
@@ -1862,8 +1863,8 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn tl_closure(&mut self, end: usize, tk: u32, ty: Ty) {
         let n = self.tl.root(El::Temp, ty);
-        if let Some(e) = self.tl.l.get_mut(end).filter(|e| e.k == ClosureEnd) {
-            self.tl.closed.push((n, e.node));
+        if let Some(e) = self.room.tl.l.get_mut(end).filter(|e| e.k == ClosureEnd) {
+            self.room.tl.closed.push((n, e.node));
             (e.node, e.ty) = (n, ty.bits());
         }
         self.tl.made(n, tk);
@@ -2037,7 +2038,7 @@ impl Fx<'_> {
                 let t = self.sh(ty);
                 self.ptr_to(t, mode)
             };
-            self.tl.var(self.vars.len() as u32, tk, ty)
+            self.room.tl.var(self.room.vars.len() as u32, tk, ty)
         };
         let (pp, sc) = (self.tl.pp, self.tl.sc);
         if mode != 0 {
@@ -2068,11 +2069,11 @@ impl Fx<'_> {
     pub(super) fn tl_rest(&mut self, l: Option<std::ops::Range<u32>>, i: u32, others: u32) {
         let Some(l) = l else {
             self.tl.ranges.push((i, others - i));
-            return self.tl.part(El::Tail(self.tl.ranges.len() as u32 - 1));
+            return self.room.tl.part(El::Tail(self.room.tl.ranges.len() as u32 - 1));
         };
         self.tl.ranges.push((l.start, l.end));
-        self.tl.part(El::Rest(self.tl.ranges.len() as u32 - 1));
-        self.tl.rests.push(self.tl.pp);
+        self.room.tl.part(El::Rest(self.room.tl.ranges.len() as u32 - 1));
+        self.room.tl.rests.push(self.room.tl.pp);
     }
     /// The operand, of type `ty`, is taken apart by a pattern. `st`: where it begins, if it has no place.
     #[cold]
@@ -2142,8 +2143,9 @@ impl Fx<'_> {
     pub(super) fn tl_look(&mut self) {
         let n = self.tl.pp;
         let named = !matches!(self.tl.nodes[self.tl.nodes[n as usize].root as usize].el, El::Value);
-        self.tl
-            .put(Test, 0, if named { self.tl.sc.tk } else { self.p }, n, t::UNIT.bits());
+        self.room
+            .tl
+            .put(Test, 0, if named { self.room.tl.sc.tk } else { self.room.p }, n, t::UNIT.bits());
     }
     /// What is at the place of the pattern is taken, to be assigned to something.
     #[cold]

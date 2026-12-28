@@ -168,7 +168,7 @@ impl<'g> Fx<'g> {
             for r in g.bounds.slice((t.b0 + t.ns) as usize, (t.nb - t.ns) as usize) {
                 // What a trait says of its own associated types is implied too.
                 if let Tk::Proj(it, a) = g.kind(g.bself(r)) {
-                    if g.atys[it].of.is_trait(b.tr.expect_trait()) && self.own_split(it, a).0 == me {
+                    if g.atys[it].of.peek().is_trait(b.tr.expect_trait()) && self.own_split(it, a).0 == me {
                         continue;
                     }
                 }
@@ -481,7 +481,7 @@ impl<'g> Fx<'g> {
                 Ty::NONE => None,
                 is if mods(is) != 0 => None,
                 is => match g.tys[is] {
-                    Tk::Proj(it, _) if g.atys[it].of.is_trait(im.tr) => Some(it),
+                    Tk::Proj(it, _) if g.atys[it].of.peek().is_trait(im.tr) => Some(it),
                     _ => None,
                 },
             };
@@ -501,7 +501,7 @@ impl<'g> Fx<'g> {
             };
             self.piece_at(im.tok, place, |fx| {
                 match of {
-                    Tk::Proj(it, _) if g.atys[it].of.is_trait(im.tr) => {
+                    Tk::Proj(it, _) if g.atys[it].of.peek().is_trait(im.tr) => {
                         fx.prove_item(b.tr, a, im, it);
                     }
                     _ => {

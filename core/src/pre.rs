@@ -79,6 +79,9 @@ struct Head {
     relocs: (u32, u32),
     unset: (u32, u32),
 }
+crate::plain! {
+    Head { align flags own code bytes relocs unset }
+}
 
 /// What one image has. `from`: its first object, fn, closure and const.
 pub struct Part {
@@ -167,20 +170,7 @@ pub struct Raw {
     /// `Ir::lines` and `Ir::into` of the bodies, `lines::Ready`, the fns that `Known` looks at, and `G::bodies`.
     pub lines: [&'static [u8]; 4],
 }
-/// A list that lies in an image. Never to be dropped or changed.
-pub fn lent<T>(b: &'static [T]) -> Vec<T> {
-    if b.is_empty() {
-        vec![]
-    } else {
-        unsafe { Vec::from_raw_parts(b.as_ptr() as *mut T, b.len(), b.len()) }
-    }
-}
-pub fn bytes<T>(v: &[T]) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
-}
-pub fn list<T>(b: &'static [u8]) -> &'static [T] {
-    unsafe { std::slice::from_raw_parts(b.as_ptr() as *const T, b.len() / std::mem::size_of::<T>()) }
-}
+pub use crate::plain::{bytes, list};
 fn hash(k: &Key) -> usize {
     let h = mix((k[0] as u64) << 32 | k[1] as u64, 0x9E37_79B9_7F4A_7C15);
     mix(h ^ ((k[2] as u64) << 32 | k[3] as u64), 0x9E37_79B9_7F4A_7C15) as usize
@@ -316,8 +306,8 @@ impl G {
     #[inline(never)]
     fn old_ob(&self, i: usize) -> &Obj {
         let (o, h) = self.old_head(i);
-        fn part<T>(l: &'static [T], x: (u32, u32)) -> Vec<T> {
-            lent(&l[x.0 as usize..(x.0 + x.1) as usize])
+        fn part<T: Clone>(l: &[T], x: (u32, u32)) -> Vec<T> {
+            l[x.0 as usize..(x.0 + x.1) as usize].to_vec()
         }
         let new = Box::leak(Box::new(Obj {
             bytes: part(o.bytes, h.bytes),
@@ -403,13 +393,22 @@ impl G {
             return self.consts.add(c);
         }
         let k = next(CON);
-        if let Some(i) = self.made(k).or_else(|| self.made_now(k)) {
-            let i = ConstId::at(i);
-            let x = self.consts.at(i);
+        let had = self.made(k).or_else(|| self.made_now(k)).map(ConstId::at);
+        // With other options than when the image was made a body may have other constants, or the same ones elsewhere
+        // in an expansion: those get rows of their own.
+        let same = |x: &Konst| (x.name, x.module, x.tok, x.np) == (c.name, c.module, c.tok, c.np);
+        if let Some(i) = had.filter(|i| same(&self.consts[*i])) {
+            let x = &self.consts[i];
             // Each of the ways to read a body has numbers of its own, and nobody reads one twice the same way, but
             // where the first time did not end.
             debug_assert!(x.state.get() != ValueIs::Known, "a constant that others may use is written again");
-            *x = c;
+            x.ty.set(c.ty.peek());
+            x.val.set(c.val.peek());
+            x.obj.set(c.obj.peek());
+            x.scalar.set(c.scalar.peek());
+            x.holds.set(c.holds.peek());
+            x.vis.set(c.vis.peek());
+            x.state.set(c.state.peek());
             return i;
         }
         let i = self.consts.add(c);
@@ -663,12 +662,7 @@ impl G {
     }
     /// Puts it in the arena.
     fn stays(&self, k: crate::ir::Kept) -> &'static crate::ir::Kept {
-        let p = self.arena.alloc(std::mem::size_of_val(&k).div_ceil(8)) as *mut crate::ir::Kept;
-        // SAFETY: there is room for it, nobody else has it, and the arena stays.
-        unsafe {
-            p.write(k);
-            &*p
-        }
+        crate::ir::Shelf::new(self.arena.room(std::mem::size_of_val(&k).div_ceil(8))).one(k)
     }
     /// What `Inl::flat` finds for fn or closure `f`: `None`: the image does not know that for this program.
     pub fn old_flat(&self, f: CallableBits, wide: bool) -> Option<Option<&'static crate::ir::Kept>> {
@@ -798,8 +792,8 @@ impl G {
 }
 /// Compiles the fns of the crate just read that have no parameters, and what they use, for its image. `run` makes the
 /// code of all instances.
-pub fn make<C: crate::cg::Gen + 'static>(
-    g: &'static G,
+pub fn make<'g, C: crate::cg::Gen + 'static>(
+    g: &'g G,
     threads: usize,
     c: C,
     run: impl Fn(C, usize) -> (C, Vec<CompileError>),
@@ -906,7 +900,7 @@ pub fn make<C: crate::cg::Gen + 'static>(
             x.has_body() && (x.np != 0 || x.opaques.is_some())
         })
         .collect();
-    let each = |l: &[FnId], f: &(dyn Fn(FnId, &mut crate::fx::Fx<'static>) + Sync)| {
+    let each = |l: &[FnId], f: &(dyn Fn(FnId, &mut crate::fx::Fx<'g>) + Sync)| {
         crate::par::map(
             threads,
             l.len(),

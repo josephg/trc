@@ -234,7 +234,7 @@ impl G {
             Tk::Closure(c, a) => {
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
-                let l: Vec<Ty> = self.list(c.caps).iter().map(|t| self.subst(*t, a)).collect();
+                let l: Vec<Ty> = self.list(c.caps.peek()).iter().map(|t| self.subst(*t, a)).collect();
                 if l.iter().any(|t| self.hasp(*t)) {
                     return false;
                 }
@@ -400,7 +400,7 @@ impl G {
             Tk::Tuple(l) => self.list(l).iter().all(|t| part(*t)),
             Tk::Closure(c, a) if self.coro(t).is_none() && !self.unread(t) => {
                 let (c, a) = (&self.clos[c], self.tuple_of(a));
-                let captured = self.list(c.caps);
+                let captured = self.list(c.caps.peek());
                 captured.iter().all(|t| part(self.subst(*t, a)))
             }
             Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, ..) => self.derives_a_copy(a),
@@ -448,7 +448,7 @@ impl G {
                 Tk::Closure(c, a) if self.coro(args).is_none() && !self.unread(args) => {
                     let c = &self.clos[c];
                     let a = self.tuple_of(a);
-                    self.list(c.caps)
+                    self.list(c.caps.peek())
                         .iter()
                         .all(|x| self.follows(tr.into(), self.subst(*x, a), env, depth + 1))
                 }
@@ -688,8 +688,8 @@ impl G {
             Tk::Dyn(..) => Answer::sure(self.dyn_bounds(t).contains(&Bound { tr: tr.into(), args: t })),
             Tk::Tuple(a) => all(self.list(a)),
             Tk::App(d, a) if self.is_lang(d, La::PHANTOM) => all(self.list(a)),
-            Tk::Closure(c, _) if tr == self.lang_tr(La::UNPIN) && self.clos[c].kind.is_block() => {
-                Answer::sure(matches!(self.clos[c].kind, CloKind::Gen | CloKind::Coroutine))
+            Tk::Closure(c, _) if tr == self.lang_tr(La::UNPIN) && self.clos[c].kind.peek().is_block() => {
+                Answer::sure(matches!(self.clos[c].kind.peek(), CloKind::Gen | CloKind::Coroutine))
             }
             // The captures are a tuple in rustc: one step more.
             Tk::Closure(c, a) => {
@@ -700,13 +700,13 @@ impl G {
                         let c = &self.clos[c];
                         let a = self.tuple_of(a);
                         let l = |a: List| self.list(a);
-                        all(&l(if c.kind.is_block() {
-                            c.real.part(0, c.st)
+                        all(&l(if c.kind.peek().is_block() {
+                            c.real.peek().part(0, c.st.peek())
                         } else {
-                            c.real
+                            c.real.peek()
                         })
                         .iter()
-                        .chain(l(c.inner))
+                        .chain(l(c.inner.peek()))
                         .map(|t| self.subst(*t, a))
                         .collect::<Vec<_>>())
                     }
@@ -746,7 +746,7 @@ impl G {
             }
         }
         let co = self.coro(l).map(|c| {
-            if self.clos[c.0].kind == CloKind::Async {
+            if self.clos[c.0].kind.peek() == CloKind::Async {
                 "future"
             } else {
                 "coroutine"

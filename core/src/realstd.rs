@@ -510,7 +510,7 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
             eprintln!("derust: {why}; the images of the library go to `{}`", d.display());
         }
         // Only what is ours.
-        let mine = || std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir() && m.uid() == unsafe { geteuid() });
+        let mine = || std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir() && m.uid() == crate::system::user());
         let last = d.join("libstd");
         let done = || last.exists().then(|| last.to_string_lossy().into_owned());
         if mine() {
@@ -553,7 +553,7 @@ pub fn image(target: &'static Target, src: Option<&str>, bare: bool) -> Result<S
 /// closed, also in all processes that got it from `one`. So a compiler that is killed does not let others in before the
 /// one that it called is done: that would put its image among theirs.
 fn locked(d: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    use std::os::unix::fs::MetadataExt;
     loop {
         if let Err(e) = std::fs::create_dir(d) {
             if !d.is_dir() {
@@ -561,11 +561,9 @@ fn locked(d: &Path) -> std::io::Result<std::fs::File> {
             }
         }
         let lock = std::fs::File::options().create(true).append(true).open(d.join("lock"))?;
-        // 2: alone, 4: do not wait.
-        if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 {
+        if lock.try_lock().is_err() {
             eprintln!("derust: waiting for another compiler that makes the images of std");
-            while unsafe { flock(lock.as_raw_fd(), 2) } != 0 {
-                let e = std::io::Error::last_os_error();
+            while let Err(e) = lock.lock() {
                 if e.kind() != std::io::ErrorKind::Interrupted {
                     return Err(e);
                 }
@@ -865,10 +863,7 @@ fn note(list: std::ffi::OsString, name: &str, image: &Path) {
 /// than `KEPT`: up to 240 MB each. Only a directory of ours with nothing in it but what we have made: its `lock` says
 /// so, and images begin as such. Links are not followed; if anything else is there, all stays.
 fn old(dir: &Path) {
-    use std::{
-        io::Read,
-        os::{fd::AsRawFd, unix::fs::MetadataExt},
-    };
+    use std::{io::Read, os::unix::fs::MetadataExt};
     let begins = |p: &Path, with: &[u8]| {
         let mut b = vec![0; with.len()];
         std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b == with
@@ -894,7 +889,7 @@ fn old(dir: &Path) {
         let Ok(l) = std::fs::symlink_metadata(d.join("lock")) else {
             continue;
         };
-        if m.is_dir() && m.uid() == unsafe { geteuid() } && l.is_file() {
+        if m.is_dir() && m.uid() == crate::system::user() && l.is_file() {
             others.push((age(&l), d));
         }
     }
@@ -909,7 +904,7 @@ fn old(dir: &Path) {
         let Ok(lock) = std::fs::File::open(d.join("lock")) else {
             continue;
         };
-        if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 || lock.metadata().map_or(true, |m| age(&m) <= limit) {
+        if lock.try_lock().is_err() || lock.metadata().map_or(true, |m| age(&m) <= limit) {
             continue;
         }
         let Ok(all) = std::fs::read_dir(d).and_then(|l| l.collect::<Result<Vec<_>, _>>()) else {
@@ -935,10 +930,6 @@ fn old(dir: &Path) {
         let _ = std::fs::remove_file(d.join("lock"));
         let _ = std::fs::remove_dir(d);
     }
-}
-extern "C" {
-    fn geteuid() -> u32;
-    fn flock(f: i32, how: i32) -> i32;
 }
 /// What `lock` begins with.
 const MARK: &[u8] = b"images of the library of Rust, made by derust\n";

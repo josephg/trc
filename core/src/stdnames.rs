@@ -116,7 +116,7 @@ const BY_PATH: [(La, &str, &str); 12] = [
 /// without a look at that of the trait, are often names of other methods too: these get `gives`, and count when one is
 /// called, see `Fx::leads`. A type with only a private pointer to one, as `Context` to a `Waker`, is not one: what its
 /// methods return is what counts.
-pub fn names_that_drop(g: &'static G) {
+pub fn names_that_drop(g: &G) {
     // The real std: all its crates at once.
     let std = g.all_of_std();
     let show = std::env::var("DERUST_DROPS").is_ok();
@@ -149,8 +149,8 @@ fn mark_drops(g: &G, name: u32, what: &str, show: bool) {
 }
 
 /// Which types need drop, as far as names lead to them.
-struct Drops {
-    g: &'static G,
+struct Drops<'g> {
+    g: &'g G,
     /// By struct or enum: a value has one of a type parameter in it.
     carry: Vec<bool>,
     /// By struct or enum: it needs drop, or gives values that do.
@@ -159,8 +159,8 @@ struct Drops {
     items: Vec<bool>,
 }
 
-impl Drops {
-    fn find(g: &'static G, std: bool) -> Drops {
+impl<'g> Drops<'g> {
+    fn find(g: &'g G, std: bool) -> Self {
         let mut x = Drops {
             g,
             carry: vec![false; g.adts.len()],
@@ -329,7 +329,7 @@ impl Drops {
         };
         for i in 0..g.consts.len() {
             let c = &g.consts[ConstId::new(i)];
-            if self.within(c.ty) && !(c.self_ty == Ty::NONE && hidden(c.module, c.name)) {
+            if self.within(c.ty.peek()) && !(c.self_ty == Ty::NONE && hidden(c.module, c.name)) {
                 mark_drops(g, c.name, "const", show);
             }
         }
@@ -364,9 +364,9 @@ impl Drops {
                 && g.open(vis)
                 && match dk(x) {
                     d::TYPE => self.within(x.ty()),
-                    d::ALIAS => self.within(g.aliases[AliasId::of(x)].ty),
+                    d::ALIAS => self.within(g.aliases[AliasId::of(x)].ty.peek()),
                     d::FN => g.fns[FnId::of(x)].gives,
-                    d::CONST => self.within(g.consts[ConstId::of(x)].ty),
+                    d::CONST => self.within(g.consts[ConstId::of(x)].ty.peek()),
                     _ => false,
                 }
         };
@@ -455,7 +455,7 @@ impl Drops {
 
 /// The preludes of the real std are globs of globs, and each name that a program does not define goes through them:
 /// puts all they have into themselves.
-pub fn flat_preludes(g: &'static G) {
+pub fn flat_preludes(g: &G) {
     let n = g.modules.len();
     for p in *g.prels {
         let mut from = vec![p];

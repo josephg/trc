@@ -21,11 +21,11 @@ impl<'g> Fx<'g> {
             L(r, _) | M(r, _) if rk(r) == ADDR => ri(r),
             // A parameter that is given by its address.
             L(r, _) if rk(r) == LOC && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == ri(r)) => {
-                return self.named.push((ri(r) as u32, self.bound_at));
+                return self.room.named.push((ri(r) as u32, self.room.bound_at));
             }
             _ => return,
         };
-        self.named.push((l as u32, self.bound_at));
+        self.room.named.push((l as u32, self.room.bound_at));
         if self.cmode {
             self.b.locals[l].flags |= NAMED;
         }
@@ -90,14 +90,14 @@ impl<'g> Fx<'g> {
         if self.cmode | self.kctx || self.g.growing.peek() {
             self.name_local(v);
         }
-        if let Some(l) = &mut self.lnt {
-            l.var(self.vars.len(), sym);
+        if let Some(l) = &mut self.room.lnt {
+            l.var(self.room.vars.len(), sym);
         }
         if self.telling {
-            self.let_types.push((self.bound_at, ty));
+            self.room.let_types.push((self.room.bound_at, ty));
         }
         self.vars.push(E::new(ty, v));
-        self.undo.push((sym, self.scope[sym as usize]));
+        self.room.undo.push((sym, self.room.scope[sym as usize]));
         self.scope[sym as usize] = self.vars.len() as u32;
     }
 
@@ -128,7 +128,7 @@ impl<'g> Fx<'g> {
         for i in 0..mark {
             let sym = self.undo[i].0;
             if self.scope[sym as usize] != 0 && !matches!(dk(self.g.names.get(self.module, sym).val), 0 | d::IMPORT) {
-                self.undo.push((sym, self.scope[sym as usize]));
+                self.room.undo.push((sym, self.room.scope[sym as usize]));
                 self.scope[sym as usize] = 0;
             }
         }
@@ -144,11 +144,11 @@ impl<'g> Fx<'g> {
                 hid.push((i, sym));
             }
         }
-        let (from, outer) = (self.p, std::mem::replace(&mut self.tl.block, self.module));
+        let (from, outer) = (self.room.p, std::mem::replace(&mut self.room.tl.block, self.room.module));
         let r = self.block_(want, dst);
         self.tl.block = outer;
         if self.tl_on {
-            self.tl.mods.push((from, self.p, self.module));
+            self.room.tl.mods.push((from, self.room.p, self.room.module));
         }
         for (i, sym) in hid {
             self.psc[i].0 = sym;
@@ -220,9 +220,9 @@ impl<'g> Fx<'g> {
             if self.tl_on {
                 self.tl.flush();
                 self.tl_unused();
-                self.tl.passed(&mut passing, self.p);
+                self.room.tl.passed(&mut passing, self.room.p);
                 if self.div {
-                    self.tl.put(trail::K::Stop, 0, self.p, 0, 0);
+                    self.room.tl.put(trail::K::Stop, 0, self.room.p, 0, 0);
                 }
             }
             if DR {
@@ -251,9 +251,9 @@ impl<'g> Fx<'g> {
                 }
             }
             let (t, at) = (self.t(), self.p);
-            if let Some(l) = &mut self.lnt {
+            if let Some(l) = &mut self.room.lnt {
                 if !matches!(t, k::SEMI | k::HASH) {
-                    l.statement(self.g, at, self.div);
+                    l.statement(self.g, at, self.room.div);
                 }
             }
             if matches!(t, k::SEMI | k::HASH) {
@@ -417,7 +417,7 @@ impl<'g> Fx<'g> {
             } else {
                 self.want(k::SEMI, "`;` or `}`");
                 if self.telling && self.p == end {
-                    self.given_up.push((self.p - 1, e.ty()));
+                    self.room.given_up.push((self.room.p - 1, e.ty()));
                 }
             }
             self.discard::<DR>(e);
@@ -432,16 +432,16 @@ impl<'g> Fx<'g> {
                 self.tl_value(r.ty());
                 self.tl_ends(r.ty());
                 if y24 {
-                    self.tl.passed(&mut passing, self.p);
+                    self.room.tl.passed(&mut passing, self.room.p);
                 } else {
                     self.tl.rest = passing;
                 }
             } else {
                 self.tl.flush();
                 self.tl_unused();
-                self.tl.passed(&mut passing, self.p);
+                self.room.tl.passed(&mut passing, self.room.p);
                 if self.div {
-                    self.tl.put(trail::K::Stop, 0, self.p, 0, 0);
+                    self.room.tl.put(trail::K::Stop, 0, self.room.p, 0, 0);
                 }
             }
         }
@@ -837,7 +837,7 @@ impl<'g> Fx<'g> {
                     self.tl_let(q, ty, trail::K::Unset);
                 }
                 self.fast = 0;
-                self.late.push((self.vars.len() as u32 - 1, l));
+                self.room.late.push((self.room.vars.len() as u32 - 1, l));
                 if DR {
                     self.declare(ty, Var(l), false);
                 }
@@ -850,7 +850,7 @@ impl<'g> Fx<'g> {
             if self.tl_on {
                 let q = self.bound_at;
                 self.tl_let(q, ty, trail::K::Unset);
-                self.tl.told(self.tl.nodes.len() as u32 - 1, told);
+                self.room.tl.told(self.room.tl.nodes.len() as u32 - 1, told);
             }
             if DR {
                 self.declare(ty, v, false);
@@ -869,7 +869,7 @@ impl<'g> Fx<'g> {
         let l = self.newlocal(ty, 0);
         self.newlocal(t::USIZE, 0);
         let d = Dst { p: mk(ADDR, l), off: 0 };
-        let init = std::mem::replace(&mut self.tl.init, (self.p, self.undo.len() as u32));
+        let init = std::mem::replace(&mut self.room.tl.init, (self.room.p, self.room.undo.len() as u32));
         // Without values that need drop only the trail asks which temporaries live on, and few initialisers have some.
         let asks = !DR && self.tl_on && self.may_borrow(self.p);
         if asks {
@@ -956,7 +956,7 @@ impl<'g> Fx<'g> {
             self.push_var(n, ty, v);
             if self.tl_on {
                 self.tl_let(q, ty, trail::K::Let);
-                self.tl.told(self.tl.nodes.len() as u32 - 1, told);
+                self.room.tl.told(self.room.tl.nodes.len() as u32 - 1, told);
             }
             if DR {
                 self.end_let_of(m, old, ty, v);
@@ -1227,7 +1227,7 @@ impl<'g> Fx<'g> {
                 self.tl_let(q, ty, trail::K::Unset);
             }
             self.fast = 0;
-            self.late.push((self.vars.len() as u32 - 1, l));
+            self.room.late.push((self.room.vars.len() as u32 - 1, l));
             if dr {
                 self.declare(ty, Var(l), false);
             }
@@ -1299,7 +1299,7 @@ impl<'g> Fx<'g> {
                 self.err("field bound multiple times in the pattern");
             }
             seen.push(i);
-            let f = self.g.fields[(fields + i) as usize];
+            let f = &self.g.fields[(fields + i) as usize];
             self.see_field(&f, self.p);
             let t = self.let_alts(dr, alt, old);
             let want = self.inst(f.ty, gv);
@@ -1363,7 +1363,7 @@ impl<'g> Fx<'g> {
         }
         let on = self.label();
         if self.tl_on {
-            self.tl.put(trail::K::Else, 0, self.p, 0, 0);
+            self.room.tl.put(trail::K::Else, 0, self.room.p, 0, 0);
             // The values without a name in what did not match end before the block; `over` says it of the other way at
             // the end of the statement.
             if let Some(from) = self.tl.let_from.take() {
@@ -1405,7 +1405,7 @@ impl<'g> Fx<'g> {
         }
         (self.dead, self.ghost) = (true, false);
         if self.tl_on {
-            self.tl.put(trail::K::Join, 0, self.p, 0, 0);
+            self.room.tl.put(trail::K::Join, 0, self.room.p, 0, 0);
         }
         self.bind(on);
         self.want(k::SEMI, "`;`");

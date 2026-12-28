@@ -52,7 +52,7 @@ impl<'g> Fx<'g> {
     }
     /// Type and place of field `fi` (global index) of nominal type `ty` at `p + off`.
     pub(super) fn fplace(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
-        let f = self.g.fields[fi as usize];
+        let f = &self.g.fields[fi as usize];
         let ty = self.sh(ty);
         if self.pk {
             let r = self.fplace1(ty, p, off, fi);
@@ -68,7 +68,7 @@ impl<'g> Fx<'g> {
             return r;
         }
         if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
-            return (self.plain_ty(f.ty), p, off + f.off);
+            return (self.plain_ty(f.ty), p, off + f.off.peek());
         }
         self.fplace1(ty, p, off, fi)
     }
@@ -80,9 +80,9 @@ impl<'g> Fx<'g> {
     }
     #[inline]
     pub(crate) fn fplace1(&mut self, ty: Ty, p: Ref, off: u32, fi: u32) -> (Ty, Ref, u32) {
-        let f = self.g.fields[fi as usize];
+        let f = &self.g.fields[fi as usize];
         if !ty.is_local() && self.g.plain(ty) && !matches!(self.g.itself(ty), Some(Tk::App(..))) {
-            return (self.plain_ty(f.ty), p, off + f.off);
+            return (self.plain_ty(f.ty), p, off + f.off.peek());
         }
         if !ty.is_local() && self.g.canon(ty) {
             let q = self.addr(p, off);
@@ -122,7 +122,7 @@ impl<'g> Fx<'g> {
             };
         }
         if t.is_local() {
-            return match self.lt[t.local_number() as usize] {
+            return match self.lt.at(t.local_number() as usize) {
                 Lt::IntVar | Lt::FloatVar => Cls::Scalar,
                 Lt::Var => {
                     if self.opent.get() == 0 {
@@ -176,17 +176,18 @@ impl<'g> Fx<'g> {
     pub(super) fn newlocal(&mut self, ty: Ty, flags: u8) -> u32 {
         let l = self.b.locals.len() as u32;
         let p = self.pos();
-        self.b.locals.push(Local {
+        self.room.b.locals.push(Local {
             ty,
             start: p,
             end: 0,
             weight: 0,
-            call_s: self.b.ncalls,
-            call_e: self.b.ncalls,
+            call_s: self.room.b.ncalls,
+            call_e: self.room.b.ncalls,
             last_mod: 0,
             loopid: 0,
-            depth: self.loopstack.len() as u8,
+            depth: self.room.loopstack.len() as u8,
             flags,
+            gap: [0; 2],
         });
         l
     }
@@ -195,12 +196,12 @@ impl<'g> Fx<'g> {
         let p = self.pos();
         let depth = self.loopstack.len();
         let nc = self.b.ncalls;
-        let x = &mut self.b.locals[l];
+        let x = &mut self.room.b.locals[l];
         x.end = p;
         x.call_e = nc;
         x.weight = x.weight.saturating_add(1 << (3 * depth.min(5)));
         if depth > x.depth as usize {
-            x.loopid = self.loopstack[x.depth as usize];
+            x.loopid = self.room.loopstack[x.depth as usize];
         }
     }
     /// Registers an operand use at the current position.
@@ -963,10 +964,10 @@ impl<'g> Fx<'g> {
             Var(l) => {
                 let p = self.pos();
                 let fat = self.cls(e.ty()) == Cls::Fat;
-                let x = &mut self.b.locals[l as usize];
+                let x = &mut self.room.b.locals[l as usize];
                 if x.flags & MEM == 0 {
-                    if x.flags & HELD != 0 && !self.loopstack.is_empty() {
-                        self.need_safe = true;
+                    if x.flags & HELD != 0 && !self.room.loopstack.is_empty() {
+                        self.room.need_safe = true;
                     }
                     x.last_mod = p + 1;
                     x.flags |= MEM | (fat as u8) * PAIR;
@@ -1026,7 +1027,7 @@ impl<'g> Fx<'g> {
         self.rt_call(r, ret, base)
     }
     pub(super) fn rt_call(&mut self, r: u32, ret: Ty, base: usize) -> E {
-        self.b.gcalls.push((FRT.nth(r).into(), self.b.gargs.len() as u32, 1));
+        self.room.b.gcalls.push((FRT.nth(r).into(), self.room.b.gargs.len() as u32, 1));
         self.b.gargs.push(t::UNIT);
         self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 0)
     }

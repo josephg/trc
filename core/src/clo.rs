@@ -993,7 +993,7 @@ impl Fx<'_> {
             },
         );
         if self.on() {
-            self.binops.push((self.p - 1, self.binat));
+            self.room.binops.push((self.room.p - 1, self.room.binat));
         }
         self.oblige(Asked::Operator(o).into(), args, Written::before(self.p));
         if o == op::REM {
@@ -1184,7 +1184,7 @@ impl Fx<'_> {
     pub(super) fn cast_fn(&mut self, e: E, from: Ty, to: Ty) -> E {
         if self.is_var(from) && is_int(to) {
             self.narrow_(from);
-            self.later.push((from, self.p - 1, 0));
+            self.room.later.push((from, self.room.p - 1, 0));
             let a = self.s(e);
             return E::new(to, S(self.e1(op::CAST, to, a, from.bits())));
         }
@@ -1293,7 +1293,7 @@ impl Fx<'_> {
             return self.call_val0(e);
         }
         let (given, calls, tk) = (self.tl.given.len(), self.tl.calls.len(), self.p);
-        self.tl.given.push(self.tl.here());
+        self.room.tl.given.push(self.room.tl.here());
         let r = self.call_val0(e);
         self.tl.flush();
         // An own impl of `Fn` was called as a fn.
@@ -1491,7 +1491,7 @@ impl Fx<'_> {
         else if kind == CallBy::FnOnce && f != FPTR {
             self.b.gargs.push(t::UNIT);
         }
-        self.b.gcalls.push((f.into(), a, self.b.gargs.len() as u32 - a));
+        self.room.b.gcalls.push((f.into(), a, self.room.b.gargs.len() as u32 - a));
         if once {
             self.owe_callee(ty, me);
         }
@@ -2341,12 +2341,12 @@ impl Fx<'_> {
                 let n = s.bsym(q, nt.payload());
                 s.bound_at = q;
                 s.push_var(n, ptys[i], vals[i]);
-                if s.tl_on {
+                if s.room.tl_on {
                     s.tl_let(q, ptys[i], trail::K::Param);
-                    s.tl.writes(q + 2, q + 3);
-                    s.tl.asked.push((
-                        s.tl.own,
-                        s.tl.nodes.len() as u32 - 1,
+                    s.room.tl.writes(q + 2, q + 3);
+                    s.room.tl.asked.push((
+                        s.room.tl.own,
+                        s.room.tl.nodes.len() as u32 - 1,
                         if !free {
                             0
                         } else if g.tok(q + 1) == k::COLON {
@@ -2358,17 +2358,17 @@ impl Fx<'_> {
                     // What the closure is for says its types, but a lifetime that is written here holds as well.
                     let named = |q: u32| g.tok(q).kind() == k::LIFE && g.tok(q).payload() != s::UNDERSCORE;
                     if !free && g.tok(q + 1) == k::COLON && (q + 2..g.skip_ty(q + 2)).any(named) {
-                        s.tl.told(s.tl.nodes.len() as u32 - 1, q + 2);
+                        s.room.tl.told(s.room.tl.nodes.len() as u32 - 1, q + 2);
                     }
                 }
             } else {
-                s.bind_base = s.undo.len();
-                if s.tl_on {
+                s.room.bind_base = s.room.undo.len();
+                if s.room.tl_on {
                     s.tl_scrut(ptys[i], pats[i], true);
-                    s.tl.asked.push((s.tl.own, s.tl.sc.node, 0));
+                    s.room.tl.asked.push((s.room.tl.own, s.room.tl.sc.node, 0));
                 }
-                let (own, node) = (s.tl.own, s.tl.sc.node);
-                s.p = pats[i];
+                let (own, node) = (s.room.tl.own, s.room.tl.sc.node);
+                s.room.p = pats[i];
                 let (b0, k0) = (s.pends(), s.pn.len());
                 s.pat1(E::new(ptys[i], vals[i]), 0, 0);
                 s.irrefutable(ptys[i], k0, pats[i], exh::CLOSURE);
@@ -2429,24 +2429,24 @@ impl Fx<'_> {
             self.tl.clos += 1;
             self.tl.own = self.tl.clos; // That of a block before it.
             if self.is_coro && self.coro.kind.is_coroutine() {
-                self.tl.flows.push(self.tl.own);
+                self.room.tl.flows.push(self.room.tl.own);
             }
 
             self.tl.rest = NONE;
             match self.tl.asked_kind.take() {
-                Some(FNONCE) => self.tl.once.push(self.tl.own),
-                Some(FNMUT) => self.tl.changing.push(self.tl.own),
+                Some(FNONCE) => self.room.tl.once.push(self.room.tl.own),
+                Some(FNMUT) => self.room.tl.changing.push(self.room.tl.own),
                 _ => {}
             }
-            self.tl.put(
+            self.room.tl.put(
                 trail::K::Closure,
-                if self.is_coro && self.coro.asy {
+                if self.room.is_coro && self.room.coro.asy {
                     trail::OF_ASYNC
                 } else {
                     mv as u8
                 },
                 tk,
-                self.tl.own,
+                self.room.tl.own,
                 to,
             );
         }
@@ -2502,7 +2502,7 @@ impl Fx<'_> {
             Some(replace(&mut self.coro, NO_CORO))
         };
         let env = self.newlocal(t::USIZE, 0);
-        let dr = replace(&mut self.dr, self.bdr);
+        let dr = replace(&mut self.room.dr, self.room.bdr);
         let outer_d = if self.bdr {
             let d = take(&mut self.d);
             self.begin_env();
@@ -2583,27 +2583,27 @@ impl Fx<'_> {
         (self.tl.sc, self.tl.pp, self.tl.fork, self.tl.from, self.tl.own) = was;
         let id = g.new_clo(Clo {
             tok: g.srcpos(tk),
-            konst: g.tok(tk) == kw(s::CONST),
-            st: 0,
-            inner: List::EMPTY,
-            at: 0,
-            caps: List::EMPTY,
-            real: List::EMPTY,
-            kind: if coro { self.coro.kind } else { CloKind::Unread },
-            params: t::UNIT,
-            ret: t::UNIT,
+            konst: Told::new(g.tok(tk) == kw(s::CONST)).peek(),
+            st: Told::new(0),
+            inner: Told::new(List::EMPTY),
+            at: Told::new(0),
+            caps: Told::new(List::EMPTY),
+            real: Told::new(List::EMPTY),
+            kind: Told::new(if coro { self.coro.kind } else { CloKind::Unread }),
+            params: Told::new(t::UNIT),
+            ret: Told::new(t::UNIT),
             kept: ToldRef::new(None),
-            within: CloInBits::OTHER,
-            up: Maybe::NONE,
+            within: Told::new(CloInBits::OTHER),
+            up: Told::new(None),
             asy: coro && self.coro.asy,
-            sibling: 0,
-            lends: false,
-            lent: Maybe::NONE,
+            sibling: Told::new(0),
+            lends: Told::new(false),
+            lent: Told::new(None),
         });
         for p in &self.pclos[n0..] {
-            let c = g.clos.at(p.id);
-            if c.up.is_none() {
-                c.up = Some(id).into();
+            let c = &g.clos[p.id];
+            if c.up.peek().is_none() {
+                c.up.set(Some(id));
             }
         }
         let l: Vec<Ty> = (0..self.psc.len() as u32).map(|i| Ty::param(i)).collect();
@@ -2612,7 +2612,7 @@ impl Fx<'_> {
             self.tl_closure(ends, tk, ty);
         }
         for k in 0..if coro { self.coro.own.len() } else { 0 } {
-            self.b.gargs[self.coro.own[k] as usize] = ty;
+            self.room.b.gargs[self.room.coro.own[k] as usize] = ty;
         }
         let lent = if coro { self.lent() } else { vec![] };
         let asy = coro && self.coro.asy;
@@ -2729,7 +2729,7 @@ impl Fx<'_> {
             self.p = end;
             self.land(s0);
             if coro {
-                g.clos.at(id).st = items.len() as u32;
+                g.clos[id].st.set(items.len() as u32);
                 let q = self.addr(ds.p, ds.off);
                 let f = self.e1(op::FIELD, ty, q, items.len() as u32);
                 let z = self.imm(0);
@@ -2827,8 +2827,8 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn slow_var(&mut self, i: u32) -> E {
         if self.lnt.is_some() {
-            if let Some(l) = &mut self.lnt {
-                l.used(self.g, i as usize, self.p - 1);
+            if let Some(l) = &mut self.room.lnt {
+                l.used(self.g, i as usize, self.room.p - 1);
             }
         }
         let mut x = self.vars[i as usize];
@@ -2840,7 +2840,7 @@ impl Fx<'_> {
             let r = self.e1(op::FIELD, t::UNIT, mk(LOC, 0), 0);
             let r = self.load(t::USIZE, r, 0);
             self.notes.roots.push((ri(r) as u32, i));
-            self.notes.at.push(self.p - 1);
+            self.room.notes.at.push(self.room.p - 1);
             let e = E::new(x.ty(), L(r, 0));
             if self.dr {
                 self.notes.order.push((ri(r) as u32, i));
@@ -3093,9 +3093,9 @@ impl Fx<'_> {
         let from = self.pos();
         let e = self.rv(e.typed(self.ptr_to(to, kind)));
         if held != kind {
-            let insts = self.b.insts[from as usize..].iter().zip(from..);
+            let insts = self.room.b.insts[from as usize..].iter().zip(from..);
             let loads = insts.filter(|(i, _)| i.op == op::LOAD && mods(i.ty) != 0);
-            self.notes.lent.extend(loads.map(|(_, at)| (at, was)));
+            self.room.notes.lent.extend(loads.map(|(_, at)| (at, was)));
         }
         e
     }
@@ -3780,7 +3780,7 @@ impl Fx<'_> {
         if self.wide {
             let nth = self.pclos.len() as u32;
             if let Some(first) = self.cur.and_then(|f| self.g.nth_closure(f, nth)) {
-                kind = self.g.clos[first].kind.call().unwrap_or(kind);
+                kind = self.g.clos[first].kind.peek().call().unwrap_or(kind);
             }
         }
         if self.dr {
@@ -4355,8 +4355,9 @@ impl Fx<'_> {
             .rev()
             .find(|q| g.tok(*q) == tok(k::IDENT, fun.name))
             .unwrap_or(q);
-        self.simds
-            .push((fun.name, self.ltl[gv as usize..][..fun.np as usize].to_vec(), name));
+        self.room
+            .simds
+            .push((fun.name, self.room.ltl[gv as usize..][..fun.np as usize].to_vec(), name));
     }
     #[cold]
     pub(super) fn check_simds(&mut self) {
@@ -4395,15 +4396,16 @@ impl Fx<'_> {
                 continue;
             }
             if !self.wide {
-                let up = g.clos[c.id].up;
-                let x = g.clos.at(c.id);
-                x.sibling = l[..n].iter().filter(|c| g.clos[c.id].up == up).count() as u32;
-                x.within = match (self.cur, crate::pre::Reading::of()) {
+                let x = &g.clos[c.id];
+                let up = x.up.peek();
+                x.sibling
+                    .set(l[..n].iter().filter(|c| g.clos[c.id].up.peek() == up).count() as u32);
+                let within = match (self.cur, crate::pre::Reading::of()) {
                     (Some(f), _) => CloIn::Fn(f, n as u32),
                     (None, Some(c)) => CloIn::Const(c),
                     (None, None) => CloIn::Other,
-                }
-                .into();
+                };
+                x.within.set(within.into());
             }
             let (params, ret) = (known(self, c.params, c.tok), known(self, c.ret, c.tok));
             let caps: Vec<Ty> = c.caps.iter().map(|t| known(self, *t, c.tok)).collect();
@@ -4414,17 +4416,20 @@ impl Fx<'_> {
                 fail(c.tok, "closure/coroutine type that references itself");
             }
             let caps0 = g.add_list(&caps);
-            let x = g.clos.at(c.id);
+            let x = &g.clos[c.id];
             if c.kind.is_block() {
-                x.inner = g.add_list(&real[x.st as usize..]);
-                x.at = g.states.extend(&c.at);
+                x.inner.set(g.add_list(&real[x.st.peek() as usize..]));
+                x.at.set(g.states.extend(&c.at));
             }
-            x.lends = c.lends == Lends::Kept;
+            x.lends.set(c.lends == Lends::Kept);
             if let Lends::Keeps(closure) = c.lends {
-                x.lent = Some(closure).into();
+                x.lent.set(Some(closure));
             }
-            (x.caps, x.kind, x.params, x.ret) = (caps0, c.kind, params, ret);
-            x.real = if real == caps { caps0 } else { g.add_list(&real) };
+            x.caps.set(caps0);
+            x.params.set(params);
+            x.ret.set(ret);
+            x.real.set(if real == caps { caps0 } else { g.add_list(&real) });
+            x.kind.set(c.kind);
         }
         if let Some(cur) = self.cur.filter(|f| !self.wide && g.fns[*f].np != 0 && !l.is_empty()) {
             let of = l.iter().enumerate().map(|(n, c)| ((cur, n as u32), c.id));

@@ -393,11 +393,11 @@ impl Fx<'_> {
         crate::ceval::need(g, c);
         let k = &g.consts[c];
         if k.np == 0 {
-            return k.scalar || k.holds == 0;
+            return k.scalar.peek() || k.holds.peek() == 0;
         }
         let of_trait = k.home.as_trait().is_some();
         let drops = |a: &Adt| a.drop.is_some();
-        !(of_trait && (g.cells(k.ty) || self.nd(k.ty)) || g.adt(k.ty).is_some_and(drops))
+        !(of_trait && (g.cells(k.ty.peek()) || self.nd(k.ty.peek())) || g.adt(k.ty.peek()).is_some_and(drops))
     }
     /// Is what is written at `q` a constant that has been read, or a part of one, as in `T::PAIR.0`, `(T::PAIR.1).0`
     /// and `T::LIST[1..]`? Or one of a list, `([1, 2][i])`?
@@ -718,13 +718,6 @@ impl Fx<'_> {
         };
         self.sh(r)
     }
-    /// How many parameters struct `a` has, and its fields.
-    fn prom_fields(&self, a: AdtId) -> (u32, &'static [Field]) {
-        let g = self.g;
-        crate::ceval::fields(g, a);
-        let a = &g.adts[a];
-        (a.np as u32, unsafe { &*(g.fields.slice(a.fields as usize, a.nfields as usize) as *const [Field]) })
-    }
     /// How many elements the constant operand `p..q` has, if it is an array that shows it.
     fn prom_len(&mut self, p: u32, q: u32) -> Option<u32> {
         let g = self.g;
@@ -904,10 +897,10 @@ impl Fx<'_> {
                         return None;
                     }
                     crate::ceval::need(g, ConstId::of(v));
-                    if !c.scalar {
+                    if !c.scalar.peek() {
                         return self.no_path();
                     }
-                    (c.val as i128, c.ty)
+                    (c.val.peek() as i128, c.ty.peek())
                 } else {
                     let own = self.pty;
                     let (a, ty) = self.const_args(ConstId::of(v), own, q);
@@ -1199,8 +1192,8 @@ impl Fx<'_> {
                     }
                     // Until then its type may just be written, by a thread for another crate.
                     crate::ceval::need(g, ConstId::of(vd));
-                    self.pt = if c.np == 0 || c.ty.is_prim() {
-                        c.ty
+                    self.pt = if c.np == 0 || c.ty.peek().is_prim() {
+                        c.ty.peek()
                     } else {
                         let ty = self.const_args(ConstId::of(vd), own, q).1;
                         let ty = self.norm(ty, false);
@@ -1208,8 +1201,9 @@ impl Fx<'_> {
                     };
                     self.targs.clear();
                     self.tq.clear();
-                    return (c.ty != t::UNIT
-                        && (!self.nd(c.ty) && !g.cells(c.ty) || c.np == 0 && !c.scalar && c.holds == 0))
+                    return (c.ty.peek() != t::UNIT
+                        && (!self.nd(c.ty.peek()) && !g.cells(c.ty.peek())
+                            || c.np == 0 && !c.scalar.peek() && c.holds.peek() == 0))
                         .then_some(q);
                 }
                 let (td, vd) = if u.kind() == k::LC && !self.nostruct {
@@ -1465,21 +1459,21 @@ impl Fx<'_> {
             module: self.module,
             self_ty: Ty::NONE,
             tok: tk,
-            ty: Ty::NONE,
+            ty: Told::new(Ty::NONE),
             state: Told::new(ValueIs::Evaluating),
             kind: ConstKind::Const,
             unsaf: false,
-            val: 0,
-            obj: 0,
-            scalar: false,
-            holds: 0,
+            val: Told::new(0),
+            obj: Told::new(0),
+            scalar: Told::new(false),
+            holds: Told::new(0),
             import: ExternalBits::NONE,
             igt: 0,
             home: HomeBits::OWN,
             np,
             b0: 0,
             nb: 0,
-            vis: 0,
+            vis: Told::new(0),
             tls: false,
         });
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });
@@ -1514,8 +1508,8 @@ impl Fx<'_> {
             self.p = c.tok;
             self.unsolved();
             self.settle_calls();
-            let k = g.consts.at(c.c);
-            k.ty = ty;
+            let k = &g.consts[c.c];
+            k.ty.set(ty);
             if k.np != 0 {
                 self.b.settle(g);
             }
@@ -1532,5 +1526,14 @@ impl Fx<'_> {
             self.pool.push(c.body);
         }
         crate::ceval::later(g);
+    }
+}
+impl<'g> Fx<'g> {
+    /// How many parameters struct `a` has, and its fields.
+    fn prom_fields(&self, a: AdtId) -> (u32, &'g [Field]) {
+        let g = self.g;
+        crate::ceval::fields(g, a);
+        let a = &g.adts[a];
+        (a.np as u32, g.fields.slice(a.fields as usize, a.nfields as usize))
     }
 }

@@ -317,20 +317,36 @@ struct LinkNote {
     /// All local types, only with DERUST_STRICT.
     copy: Vec<Lt>,
 }
-/// The local types. `sh` may need a new one, `Lt::Ptr`, with nothing but a `&self`: hence the cell. References into it
-/// are never kept.
+/// The local types. `sh` may need a new one, `Lt::Ptr`, with nothing but a `&self`: hence the cell.
 #[derive(Default)]
-struct Lts(std::cell::UnsafeCell<Vec<Lt>>);
-impl std::ops::Deref for Lts {
-    type Target = Vec<Lt>;
-    #[inline]
-    fn deref(&self) -> &Vec<Lt> {
-        unsafe { &*self.0.get() }
+struct Lts(std::cell::RefCell<Vec<Lt>>);
+impl Lts {
+    #[inline(always)]
+    fn at(&self, i: usize) -> Lt {
+        self.0.borrow()[i]
     }
-}
-impl std::ops::DerefMut for Lts {
+    fn get(&self, i: usize) -> Option<Lt> {
+        self.0.borrow().get(i).copied()
+    }
     #[inline]
-    fn deref_mut(&mut self) -> &mut Vec<Lt> {
+    fn set(&self, i: usize, to: Lt) {
+        self.0.borrow_mut()[i] = to;
+    }
+    /// Returns it as a type.
+    #[inline]
+    fn push(&self, x: Lt) -> Ty {
+        let mut all = self.0.borrow_mut();
+        all.push(x);
+        Ty::local(all.len() as u32 - 1)
+    }
+    fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+    fn iter(&self) -> impl Iterator<Item = Lt> + '_ {
+        (0..self.len()).map(|i| self.at(i))
+    }
+    /// For what goes over all of them.
+    fn all(&mut self) -> &mut Vec<Lt> {
         self.0.get_mut()
     }
 }
@@ -546,11 +562,19 @@ struct NamedValue {
 }
 
 pub struct Fx<'g> {
+    pub g: &'g G,
+    /// For what the borrow checker reads elsewhere: see `Fx::read`.
+    pub readers: Vec<Box<Fx<'g>>>,
+    /// Expander of macros, and the symbols of variables bound by the body of one: (name, context) -> index in `scope`.
+    pub x: Box<X<'g>>,
+    pub room: Room,
+}
+/// All of an `Fx` that borrows nothing: a thread keeps it from one crate to the next.
+pub struct Room {
     /// See `both_ways`.
     one_way: Option<wide::Checks>,
     /// `G::nsym` when this was made.
     names: usize,
-    pub g: &'g G,
     /// The crate it was made for: it knows no names of later ones.
     pub p: u32,
     /// Where the expression begins that is being made: the place that a panic in it tells.
@@ -603,8 +627,6 @@ pub struct Fx<'g> {
     pub trees: said::Writer,
     moving: Vec<(Ty, Ty, Ty)>, // see `marks_later`: the type, then the mark and the content of what it was made of
     pub tl: Box<trail::Trail>,
-    /// For what the borrow checker reads elsewhere: see `Fx::read`.
-    readers: Vec<Box<Fx<'g>>>,
     /// Where the variable stands that is bound next.
     pub bound_at: u32,
     scope: Scope,          // symbol -> var index + 1
@@ -1049,8 +1071,6 @@ pub struct Fx<'g> {
     /// Bounds of the signatures read so far, and whose they are: (fn, start, count).
     pub sigb: Vec<Bound>,
     pub sigf: Vec<(FnId, u32, u32)>,
-    /// Expander of macros, and the symbols of variables bound by the body of one: (name, context) -> index in `scope`.
-    x: Box<X<'g>>,
     hy: Box<std::collections::HashMap<(u32, u32), u32, Bh>>,
 }
 
@@ -1102,37 +1122,17 @@ const PREC: [u8; 64] = {
     p
 };
 
-/// Runs `f` with an `Fx` that this thread keeps for such questions, of which there are thousands: a new one means to
-/// clear 32 KB and to get memory for a table of all symbols. Those that read bodies (`body`) are kept apart. After an
-/// error it is not used again.
-pub fn with_kept<R>(g: &G, body: bool, f: impl FnOnce(&mut Fx<'static>) -> R) -> R {
-    thread_local! {
-        static KEPT: [std::cell::RefCell<Vec<Box<Fx<'static>>>>; 2] = const {
-            [const { std::cell::RefCell::new(vec![]) }; 2]
-        };
-    }
-    let g: &'static G = g.forever();
-    // In a project a thread reads for one crate after the other: it keeps those for a few.
-    const FEW: usize = 6;
-    let mut fx = KEPT
-        .with(|k| {
-            let mut l = k[body as usize].borrow_mut();
-            let at = l.iter().rposition(|f| std::ptr::eq(f.g, g))?;
-            Some(l.remove(at))
-        })
-        .filter(|f| f.has_all_names())
-        .unwrap_or_else(|| Box::new(Fx::new(g)));
+/// Runs `f` with an `Fx` that this thread keeps for such questions, see keeps.rs. Those that read bodies (`body`) are
+/// kept apart. After an error it is not used again.
+pub fn with_kept<'g, R>(g: &'g G, body: bool, f: impl FnOnce(&mut Fx<'g>) -> R) -> R {
+    use crate::keeps::{put, take, For};
+    let what = if body { For::Bodies } else { For::Questions };
+    let mut fx = take(what, g);
     if g.body_order == crate::bodies::Order::Alone {
         fx.anew();
     }
     let r = f(&mut fx);
-    fx.put_aside();
-    let old = KEPT.with(|k| {
-        let mut l = k[body as usize].borrow_mut();
-        l.push(fx);
-        (l.len() > FEW).then(|| l.remove(0))
-    });
-    drop(old);
+    put(what, fx);
     r
 }
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
@@ -1142,38 +1142,38 @@ type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)
 /// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
 /// occur are touched.
 struct Scope {
-    l: std::mem::ManuallyDrop<Vec<u32>>,
-    /// Bytes that are lent, if this is for a project, where names come all the time.
-    lent: usize,
+    l: Vec<u32>,
+    /// Does it go to `CLEAN` when it is done? So in a project, where names come all the time.
+    lent: bool,
+    /// `G::watched`
+    watched: bool,
 }
+/// Lists of zeros that nobody has now.
+static CLEAN: std::sync::Mutex<Vec<Vec<u32>>> = std::sync::Mutex::new(vec![]);
 impl Scope {
-    fn new(n: usize) -> Scope {
-        let (l, lent) = if crate::project::on() {
-            let room = (n + (1 << 20)).next_power_of_two();
-            let p = crate::util::lend(room * 4) as *mut u32;
-            (unsafe { Vec::from_raw_parts(p, n, room) }, room * 4)
-        } else {
-            // Room for `own_sym`: the first push would copy all of it.
-            let mut v = vec![0; n + (1 << 13)];
-            v.truncate(n);
-            (v, 0)
-        };
-        Scope { l: std::mem::ManuallyDrop::new(l), lent }
+    fn new(n: usize, watched: bool) -> Scope {
+        let lent = crate::project::on();
+        let old = if lent { CLEAN.lock().unwrap().pop() } else { None };
+        // Room for `own_sym`: the first push would copy all of it.
+        let more = if lent { 1 << 20 } else { 1 << 13 };
+        let mut l = old.unwrap_or_else(|| vec![0; n + more]);
+        l.resize(n, 0);
+        Scope { l, lent, watched }
     }
 }
-impl Drop for Fx<'_> {
+impl Drop for Room {
     /// Each change of `scope` is noted in `undo`: taken back, all of it is 0.
     fn drop(&mut self) {
-        if self.scope.lent != 0 {
+        if self.scope.lent {
             for (sym, old) in std::mem::take(&mut self.undo).into_iter().rev() {
                 if let Some(x) = self.scope.get_mut(sym as usize) {
                     *x = old;
                 }
             }
-            if self.g.watched {
+            if self.scope.watched {
                 assert!(self.scope.iter().all(|x| *x == 0), "a name is left in `Fx::scope`");
             }
-            crate::util::hand_back_clean(self.scope.l.as_mut_ptr() as *mut u8, self.scope.lent);
+            CLEAN.lock().unwrap().push(std::mem::take(&mut self.scope.l));
         }
     }
 }
@@ -1190,6 +1190,19 @@ impl std::ops::DerefMut for Scope {
         &mut self.l
     }
 }
+impl std::ops::Deref for Fx<'_> {
+    type Target = Room;
+    #[inline(always)]
+    fn deref(&self) -> &Room {
+        &self.room
+    }
+}
+impl std::ops::DerefMut for Fx<'_> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Room {
+        &mut self.room
+    }
+}
 impl<'g> Fx<'g> {
     /// Have no names come since it was made, with an edit?
     pub fn has_all_names(&self) -> bool {
@@ -1199,308 +1212,310 @@ impl<'g> Fx<'g> {
         MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Fx {
             g,
-            one_way: None,
-            names: g.nsym.peek(),
-            opat: Written::NOWHERE,
-            huge: false,
-            own_adt: None,
-            tl_on: false,
-            marking: false,
-            nominal_ty: false,
-            exact: false,
-            slo: Default::default(),
-            trees: Default::default(),
-            moving: vec![],
-            tl: Default::default(),
             readers: vec![],
-            bound_at: 0,
-            lents: vec![],
-            named: vec![],
-            cheads: vec![],
-            cut: (0, NOREF),
-            low: crate::par::low(0),
-            tail: 0,
-            branch: (0, 0),
-            p: 0,
-            st: 0,
-            last_text: (NOREF, 0),
-            macs: !g.side.is_null(),
-            sited: if g.mac.decls.peek() { crate::load::X0 } else { NONE },
-            home: NONE,
-            up: Default::default(),
             x: Box::new(X::new(g)),
-            hy: Default::default(),
-            module: 0,
-            self_ty: Ty::NONE,
-            b: Body::default(),
-            ret: t::UNIT,
-            lt: Default::default(),
-            ltps: Default::default(),
-            kept: vec![],
-            ltl: vec![],
-            vars: vec![],
-            scope: Scope::new(g.nsym.peek() + 1),
-            undo: vec![],
-            pls: vec![],
-            loopstack: vec![],
-            cx: vec![],
-            args: vec![],
-            cur: None,
-            asked: Default::default(),
-            binat: 0,
-            binops: vec![],
-            untold: vec![],
-            casts: vec![],
-            castv: vec![],
-            fatv: vec![],
-            movev: vec![],
-            rems: (vec![], false),
-            trial: false,
-            wide: false,
-            cread: false,
-            unsz: false,
-            thunk: false,
-            relaxes: false,
-            openp: 0,
-            reached: [(0, t::UNIT, None); 16],
-            mrlx: None,
-            pk: false,
-            jl: vec![(0, 0)],
-            astuple: false,
-            gone: 0,
-            elem1: 0,
-            none: false,
-            listed: 0,
-            unal: vec![],
-            argof: Def::NONE,
-            argat: 0,
-            argin: (Def::NONE, 0),
-            kpath: (0, 0),
-            reps: vec![],
-            anys: vec![],
-            numeq: vec![],
-            bad: t::UNIT,
-            gat: 0,
-            cargs: false,
-            impls: 0,
-            hid: vec![],
-            hidt: vec![],
-            hiding: false,
-            bare: false,
-            hides: false,
-            unlike: vec![],
-            defs: vec![],
-            known: vec![],
-            stands: Stands::Result,
-            alw: None,
-            aldyn: vec![],
-            opqs: false,
-            chain: (FCLONE, Maybe::NONE),
-            held: vec![],
-            unheld: Default::default(),
-            apb: vec![],
-            iconsts: vec![],
-            early: vec![],
-            roots: vec![],
-            cpin: vec![],
-            cmut: false,
-            marks: vec![],
-            temps: vec![],
-            cold: NONE,
-            pn: vec![],
-            pfi: 0,
-            chk: vec![],
-            eqp: NONE,
-            uns: false,
-            lnt: None,
-            sures: vec![],
-            odds: vec![],
-            anylf: false,
-            stars: vec![],
-            refcasts: vec![],
-            nulls: vec![],
-            smut: 0,
-            raws: vec![],
-            ub: g.ub,
-            theirs: (NONE, false, false),
-            fmt: 0,
-            fmtm: 0,
-            good: vec![],
-            rawp: NONE,
-            uasg: 0,
-            ltat: 0,
-            lits: vec![],
-            neg: NONE,
-            own: None,
-            owna: t::UNIT,
-            inbody: false,
-            holes: false,
-            trown: None,
-            kb: (0, 0),
-            pl: 0,
-            wh: 0,
-            granting: false,
-            supq: 0,
-            scand: 0,
-            dfl: (0, 0),
-            cparq: vec![],
-            spec: false,
-            coh: false,
-            missed: 0,
-            projd: 0,
-            projs: Default::default(),
-            projt: 0,
-            projp: false,
-            derefs: (0, 0),
-            goals: vec![],
-            proofs: vec![],
-            waits: 0,
-            bhd: 0,
-            loose: (0, vec![]),
-            behind: 0,
-            base_of: (0, E::new(Ty::NONE, Unit)),
-            telling: false,
-            calls_told: vec![],
-            results: vec![],
-            given_types: vec![],
-            let_types: vec![],
-            given_up: vec![],
-            taken: None,
-            right_operand: None,
-            origins: vec![],
-            watching: false,
-            within: None,
-            leaning: std::collections::HashMap::new(),
-            seenp: vec![],
-            unasked: vec![],
-            implying: false,
-            nest: 0,
-            said: false,
-            saids: vec![],
-            binds: vec![],
-            implied: vec![],
-            sized: false,
-            rlx: 0,
-            foreign: false,
-            head_rlx: 0,
-            asker: None,
-            pointed_at: Default::default(),
-            need_size: vec![],
-            own_rlx: (None, 0),
-            rlx_read: Default::default(),
-            rlx_impl: (0, 0),
-            szd: 0,
-            lf: 0,
-            forever: false,
-            gener: false,
-            ghost: false,
-            used: false,
-            halfo: false,
-            half_or: 0,
-            stop: 0,
-            ufld: (0, vec![]),
-            whole: false,
-            unsure: false,
-            prom: false,
-            repeats: false,
-            over: false,
-            coro: NO_CORO,
-            aout: Ty::NONE,
-            is_coro: false,
-            lend_ok: false,
-            pt: t::UNIT,
-            mutp: 0,
-            lent_star: 0,
-            block_start: 0,
-            last_call: 0,
-            last_side: 0,
-            dead: false,
-            div: false,
-            nostruct: false,
-            safe: false,
-            need_safe: false,
-            hints: vec![],
-            tried: vec![],
-            assigned_value: 0,
-            never: NONE,
-            risk: (std::cell::Cell::new(NONE), Default::default()),
-            mwant: Ty::NONE,
-            counted: (0, 0),
-            hinted: 0,
-            guess: false,
-            strict: false,
-            opens: vec![],
-            asms: vec![],
-            alt_lo: usize::MAX,
-            again: vec![],
-            choosing: false,
-            choice: vec![],
-            chosen: 0,
-            ends: vec![],
-            ln: 0,
-            cmode: false,
-            kclo: false,
-            inner: false,
-            kctx: false,
-            wrong_move: Default::default(),
-            others: vec![],
-            parts: None,
-            puts_off: PutsOff::Nothing,
-            deferred: false,
-            tycache: vec![std::cell::Cell::new((Tk::Prim, t::UNIT)); 768],
-            ncache: vec![std::cell::Cell::new((0, [Def::NONE; 2])); 1 << NCB],
-            tagc: NOTAG,
-            bind_base: 0,
-            arm: false,
-            lent: vec![],
-            negs: vec![],
-            ptr_casts: vec![],
-            dyns: vec![],
-            wides: vec![],
-            wat: 0,
-            wnext: NONE,
-            whalf: (NOREF, 0, 0, 0),
-            narrow: vec![],
-            rewide: false,
-            late: vec![],
-            incl: false,
-            vbase: 0,
-            fast: 0,
-            notes: Default::default(),
-            scratch: Default::default(),
-            npool: vec![],
-            dr: false,
-            bdr: false,
-            unw: false,
-            d: Default::default(),
-            pclos: vec![],
-            pool: vec![],
-            later: vec![],
-            trans: vec![],
-            named_values: vec![],
-            unsized_values: vec![],
-            simds: vec![],
-            divs: vec![],
-            trying: false,
-            noted: vec![],
-            noting: 0,
-            cinit: Unit,
-            psc: vec![],
-            half: false,
-            pty: Ty::NONE,
-            targs: vec![],
-            rdst: ND,
-            given_item: None,
-            gret: NOREF,
-            opent: Default::default(),
-            polls: false,
-            env: vec![],
-            pending: vec![],
-            fuel: 0,
-            plain: false,
-            tq: vec![],
-            sigb: vec![],
-            sigf: vec![],
+            room: Room {
+                one_way: None,
+                names: g.nsym.peek(),
+                opat: Written::NOWHERE,
+                huge: false,
+                own_adt: None,
+                tl_on: false,
+                marking: false,
+                nominal_ty: false,
+                exact: false,
+                slo: Default::default(),
+                trees: Default::default(),
+                moving: vec![],
+                tl: Default::default(),
+                bound_at: 0,
+                lents: vec![],
+                named: vec![],
+                cheads: vec![],
+                cut: (0, NOREF),
+                low: crate::par::low(0),
+                tail: 0,
+                branch: (0, 0),
+                p: 0,
+                st: 0,
+                last_text: (NOREF, 0),
+                macs: !g.side.is_empty(),
+                sited: if g.mac.decls.peek() { crate::load::X0 } else { NONE },
+                home: NONE,
+                up: Default::default(),
+                hy: Default::default(),
+                module: 0,
+                self_ty: Ty::NONE,
+                b: Body::default(),
+                ret: t::UNIT,
+                lt: Default::default(),
+                ltps: Default::default(),
+                kept: vec![],
+                ltl: vec![],
+                vars: vec![],
+                scope: Scope::new(g.nsym.peek() + 1, g.watched),
+                undo: vec![],
+                pls: vec![],
+                loopstack: vec![],
+                cx: vec![],
+                args: vec![],
+                cur: None,
+                asked: Default::default(),
+                binat: 0,
+                binops: vec![],
+                untold: vec![],
+                casts: vec![],
+                castv: vec![],
+                fatv: vec![],
+                movev: vec![],
+                rems: (vec![], false),
+                trial: false,
+                wide: false,
+                cread: false,
+                unsz: false,
+                thunk: false,
+                relaxes: false,
+                openp: 0,
+                reached: [(0, t::UNIT, None); 16],
+                mrlx: None,
+                pk: false,
+                jl: vec![(0, 0)],
+                astuple: false,
+                gone: 0,
+                elem1: 0,
+                none: false,
+                listed: 0,
+                unal: vec![],
+                argof: Def::NONE,
+                argat: 0,
+                argin: (Def::NONE, 0),
+                kpath: (0, 0),
+                reps: vec![],
+                anys: vec![],
+                numeq: vec![],
+                bad: t::UNIT,
+                gat: 0,
+                cargs: false,
+                impls: 0,
+                hid: vec![],
+                hidt: vec![],
+                hiding: false,
+                bare: false,
+                hides: false,
+                unlike: vec![],
+                defs: vec![],
+                known: vec![],
+                stands: Stands::Result,
+                alw: None,
+                aldyn: vec![],
+                opqs: false,
+                chain: (FCLONE, Maybe::NONE),
+                held: vec![],
+                unheld: Default::default(),
+                apb: vec![],
+                iconsts: vec![],
+                early: vec![],
+                roots: vec![],
+                cpin: vec![],
+                cmut: false,
+                marks: vec![],
+                temps: vec![],
+                cold: NONE,
+                pn: vec![],
+                pfi: 0,
+                chk: vec![],
+                eqp: NONE,
+                uns: false,
+                lnt: None,
+                sures: vec![],
+                odds: vec![],
+                anylf: false,
+                stars: vec![],
+                refcasts: vec![],
+                nulls: vec![],
+                smut: 0,
+                raws: vec![],
+                ub: g.ub,
+                theirs: (NONE, false, false),
+                fmt: 0,
+                fmtm: 0,
+                good: vec![],
+                rawp: NONE,
+                uasg: 0,
+                ltat: 0,
+                lits: vec![],
+                neg: NONE,
+                own: None,
+                owna: t::UNIT,
+                inbody: false,
+                holes: false,
+                trown: None,
+                kb: (0, 0),
+                pl: 0,
+                wh: 0,
+                granting: false,
+                supq: 0,
+                scand: 0,
+                dfl: (0, 0),
+                cparq: vec![],
+                spec: false,
+                coh: false,
+                missed: 0,
+                projd: 0,
+                projs: Default::default(),
+                projt: 0,
+                projp: false,
+                derefs: (0, 0),
+                goals: vec![],
+                proofs: vec![],
+                waits: 0,
+                bhd: 0,
+                loose: (0, vec![]),
+                behind: 0,
+                base_of: (0, E::new(Ty::NONE, Unit)),
+                telling: false,
+                calls_told: vec![],
+                results: vec![],
+                given_types: vec![],
+                let_types: vec![],
+                given_up: vec![],
+                taken: None,
+                right_operand: None,
+                origins: vec![],
+                watching: false,
+                within: None,
+                leaning: std::collections::HashMap::new(),
+                seenp: vec![],
+                unasked: vec![],
+                implying: false,
+                nest: 0,
+                said: false,
+                saids: vec![],
+                binds: vec![],
+                implied: vec![],
+                sized: false,
+                rlx: 0,
+                foreign: false,
+                head_rlx: 0,
+                asker: None,
+                pointed_at: Default::default(),
+                need_size: vec![],
+                own_rlx: (None, 0),
+                rlx_read: Default::default(),
+                rlx_impl: (0, 0),
+                szd: 0,
+                lf: 0,
+                forever: false,
+                gener: false,
+                ghost: false,
+                used: false,
+                halfo: false,
+                half_or: 0,
+                stop: 0,
+                ufld: (0, vec![]),
+                whole: false,
+                unsure: false,
+                prom: false,
+                repeats: false,
+                over: false,
+                coro: NO_CORO,
+                aout: Ty::NONE,
+                is_coro: false,
+                lend_ok: false,
+                pt: t::UNIT,
+                mutp: 0,
+                lent_star: 0,
+                block_start: 0,
+                last_call: 0,
+                last_side: 0,
+                dead: false,
+                div: false,
+                nostruct: false,
+                safe: false,
+                need_safe: false,
+                hints: vec![],
+                tried: vec![],
+                assigned_value: 0,
+                never: NONE,
+                risk: (std::cell::Cell::new(NONE), Default::default()),
+                mwant: Ty::NONE,
+                counted: (0, 0),
+                hinted: 0,
+                guess: false,
+                strict: false,
+                opens: vec![],
+                asms: vec![],
+                alt_lo: usize::MAX,
+                again: vec![],
+                choosing: false,
+                choice: vec![],
+                chosen: 0,
+                ends: vec![],
+                ln: 0,
+                cmode: false,
+                kclo: false,
+                inner: false,
+                kctx: false,
+                wrong_move: Default::default(),
+                others: vec![],
+                parts: None,
+                puts_off: PutsOff::Nothing,
+                deferred: false,
+                tycache: vec![std::cell::Cell::new((Tk::Prim, t::UNIT)); 768],
+                ncache: vec![std::cell::Cell::new((0, [Def::NONE; 2])); 1 << NCB],
+                tagc: NOTAG,
+                bind_base: 0,
+                arm: false,
+                lent: vec![],
+                negs: vec![],
+                ptr_casts: vec![],
+                dyns: vec![],
+                wides: vec![],
+                wat: 0,
+                wnext: NONE,
+                whalf: (NOREF, 0, 0, 0),
+                narrow: vec![],
+                rewide: false,
+                late: vec![],
+                incl: false,
+                vbase: 0,
+                fast: 0,
+                notes: Default::default(),
+                scratch: Default::default(),
+                npool: vec![],
+                dr: false,
+                bdr: false,
+                unw: false,
+                d: Default::default(),
+                pclos: vec![],
+                pool: vec![],
+                later: vec![],
+                trans: vec![],
+                named_values: vec![],
+                unsized_values: vec![],
+                simds: vec![],
+                divs: vec![],
+                trying: false,
+                noted: vec![],
+                noting: 0,
+                cinit: Unit,
+                psc: vec![],
+                half: false,
+                pty: Ty::NONE,
+                targs: vec![],
+                rdst: ND,
+                given_item: None,
+                gret: NOREF,
+                opent: Default::default(),
+                polls: false,
+                env: vec![],
+                pending: vec![],
+                fuel: 0,
+                plain: false,
+                tq: vec![],
+                sigb: vec![],
+                sigf: vec![],
+            },
         }
     }
     fn intern(&self, k: Tk) -> Ty {
@@ -1549,12 +1564,9 @@ impl<'g> Fx<'g> {
         t
     }
     /// It is kept for later, perhaps until the end: what macros have made for it is looked at before that, for lints.
-    pub fn put_aside(&mut self) {
-        self.x.reset();
-    }
     /// `reset` between signatures, most of which only read types.
     pub fn reset_sig(&mut self) {
-        if self.b.insts.is_empty() && self.lt.is_empty() && self.vars.is_empty() && self.b.labels.len() == 1 {
+        if self.b.insts.is_empty() && self.lt.len() == 0 && self.vars.is_empty() && self.b.labels.len() == 1 {
             self.x.reset();
             self.psc.clear();
             self.half = false;
@@ -1606,7 +1618,7 @@ impl<'g> Fx<'g> {
     }
     pub fn reset(&mut self) {
         // Bodies of core may have used `d` before one of a crate that does not.
-        let used = std::mem::replace(&mut self.bdr, self.g.mayd.peek());
+        let used = std::mem::replace(&mut self.room.bdr, self.g.mayd.peek());
         self.dr = self.bdr;
         self.unw = self.bdr && self.g.unwinds;
         self.derefs = (0, 0); // by places, which expansions in another body have as well
@@ -1751,6 +1763,12 @@ impl<'g> Fx<'g> {
         self.p += r as u32;
         r
     }
+    /// The `-` of a number, also behind a `<`.
+    fn eat_minus(&mut self) -> bool {
+        let r = self.t().kind() == k::MINUS;
+        self.p += r as u32;
+        r
+    }
     #[inline]
     fn want(&mut self, t: u32, what: &str) {
         if !self.eat(t) {
@@ -1876,14 +1894,14 @@ impl<'g> Fx<'g> {
         {
             self.drain();
         }
-        if !self.lt.is_empty() {
+        if self.lt.len() != 0 {
             let mut un = false;
             for i in 0..self.lt.len() {
                 let r = self.norm(Ty::local(i as u32), true);
                 un |= r.is_local();
                 self.b.ltres.push(r);
                 if !r.is_local() {
-                    self.lt[i] = Lt::Link(r);
+                    self.lt.set(i, Lt::Link(r));
                 }
             }
             // It is read again, see `late_cast`.

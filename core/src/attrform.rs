@@ -611,7 +611,7 @@ pub fn force_inline(g: &G, p: u32, end: u32) {
         return;
     };
     let close = list + g.tok(list).payload();
-    let variadic = g.tok(close - 1) == k::DOT && g.tok(close - 2) == k::DOT2;
+    let variadic = g.tok(close - 1) == crate::lex::half::DOT && g.tok(close - 2) == k::DOT2;
     for (no, why) in
         [(has("rustc_no_mir_inline"), "#[rustc_no_mir_inline]"), (variadic, "C variadic"), (has("cold"), "cold")]
     {
@@ -1310,11 +1310,12 @@ pub fn later(g: &G, lib: bool) {
                 if g.tok(c.tok - 2) == kw(s::MUT) {
                     fail(p, "extern mutable statics are incompatible with the `linkage` attribute");
                 }
-                let fit = match g.deref(c.ty) {
-                    (CPTR | MPTR, _) if mods(c.ty) != 0 => true,
+                let fit = match g.deref(c.ty.peek()) {
+                    (CPTR | MPTR, _) if mods(c.ty.peek()) != 0 => true,
                     _ => {
-                        mods(c.ty) == 0
-                            && matches!(g.itself(c.ty), Some(Tk::App(a, s)) if s.len() == 1 && g.is_lang(a, La::OPTION)
+                        mods(c.ty.peek()) == 0
+                            && matches!(g.itself(c.ty.peek()), Some(Tk::App(a, s)) if s.len() == 1
+                                && g.is_lang(a, La::OPTION)
                                 && { let t = g.list(s)[0]; mods(t) == 0
                                     && matches!(g.tys[t], Tk::FnPtr(_, _)) })
                     }

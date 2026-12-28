@@ -4,33 +4,33 @@ use super::*;
 impl<'g> Fx<'g> {
     // ------------------------------------------------------------ types
     pub(crate) fn alias_ty(&mut self, a: AliasId) -> Ty {
-        let al = self.g.aliases.at(a);
-        if al.state == AliasIs::NotWellFormed {
+        let al = &self.g.aliases[a];
+        if al.state.peek() == AliasIs::NotWellFormed {
             let at = self.p - 1;
-            al.state = AliasIs::Unread;
+            al.state.set(AliasIs::Unread);
             let e = guard(|| self.alias_ty(a));
             fail(at, e.err().map_or("a type that is not well-formed".into(), |e| e.msg));
         }
-        if al.state == AliasIs::Read {
-            if al.bad != t::UNIT {
-                self.no_size_in_alias(al.bad);
+        if al.state.peek() == AliasIs::Read {
+            if al.bad.peek() != t::UNIT {
+                self.no_size_in_alias(al.bad.peek());
             }
             if al.module != self.module {
-                self.see_ty(al.ty, self.p - 1);
+                self.see_ty(al.ty.peek(), self.p - 1);
             }
-            return al.ty;
+            return al.ty.peek();
         }
         if self.puts_off == PutsOff::ConstantsAndAliases {
             self.deferred = true;
             return t::UNIT;
         }
-        if al.state == AliasIs::Reading {
+        if al.state.peek() == AliasIs::Reading {
             let g = self.g;
             let name = (0..al.tok).rev().find(|q| g.tok(*q) == kw(s::TYPE)).map_or(0, |q| q + 1);
             let name = g.name(g.tok(name).payload());
             fail(al.tok, format!("cycle detected when expanding type alias `{name}`"));
         }
-        al.state = AliasIs::Reading;
+        al.state.set(AliasIs::Reading);
         // It may be inside of a `>>`.
         let half = (std::mem::take(&mut self.half), std::mem::take(&mut self.halfo), self.eqp);
         let save = (
@@ -48,7 +48,8 @@ impl<'g> Fx<'g> {
         let dyns = std::mem::take(&mut self.aldyn);
         let ty = if self.puts_off.constants() {
             guard(|| self.read_alias(a)).unwrap_or_else(|e| {
-                (al.state, self.deferred) = (AliasIs::Unread, true);
+                al.state.set(AliasIs::Unread);
+                self.deferred = true;
                 e.raise()
             })
         } else {
@@ -56,10 +57,11 @@ impl<'g> Fx<'g> {
         };
         let dyns = std::mem::replace(&mut self.aldyn, dyns);
         if !dyns.is_empty() {
-            al.dy = true;
+            al.dy.set(true);
             self.g.aldyns.lock().unwrap().extend(dyns.iter().map(|d| (a, *d)));
         }
-        (self.missed, al.bad) = (missed, std::mem::replace(&mut self.bad, bad));
+        self.missed = missed;
+        al.bad.set(std::mem::replace(&mut self.bad, bad));
         (
             self.p,
             self.module,
@@ -72,19 +74,19 @@ impl<'g> Fx<'g> {
         (self.half, self.halfo, self.eqp) = half;
         if self.puts_off.constants() && self.deferred {
             // As if nobody had asked: whoever needs it reads it again.
-            al.state = AliasIs::Unread;
+            al.state.set(AliasIs::Unread);
             return t::UNIT;
         }
-        al.ty = ty;
-        al.state = AliasIs::Read;
-        if al.bad != t::UNIT {
-            self.no_size_in_alias(al.bad);
+        al.ty.set(ty);
+        al.state.set(AliasIs::Read);
+        if al.bad.peek() != t::UNIT {
+            self.no_size_in_alias(al.bad.peek());
         }
         self.see_ty(ty, self.p - 1);
         ty
     }
     fn read_alias(&mut self, a: AliasId) -> Ty {
-        let al = self.g.aliases[a];
+        let al = &self.g.aliases[a];
         (self.p, self.module, self.self_ty) = (al.tok, al.module, Ty::NONE);
         self.unscope();
         let old = (self.impls, self.stands, self.alw);
@@ -124,7 +126,7 @@ impl<'g> Fx<'g> {
             (self.p, self.half, self.halfo) = (al.tok, false, false);
         }
     }
-    fn read_alias1(&mut self, al: Alias) -> Ty {
+    fn read_alias1(&mut self, al: &Alias) -> Ty {
         if al.gt == 0 {
             // `type A<'a> where &'a u8: Tr = ..`
             if self.g.mine(al.tok) && self.g.tok(al.tok - 3) != kw(s::TYPE) {
@@ -202,7 +204,7 @@ impl<'g> Fx<'g> {
     }
     fn applied_alias1(&mut self, a: AliasId, mut l: Vec<Ty>, tk: u32, open: bool) -> Ty {
         let ty = self.alias_ty(a);
-        if self.g.aliases[a].dy {
+        if self.g.aliases[a].dy.peek() {
             self.alias_dyns(a, tk);
         }
         if ty.is_local() || self.g.life_slots(ty) != 0 {
@@ -230,11 +232,11 @@ impl<'g> Fx<'g> {
             self.g.wfs.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if l.len() < np as usize && !(open && l.is_empty()) {
-            let x = self.g.aliases.at(a);
+            let x = &self.g.aliases[a];
             self.defaults(x.gt, x.module, None, &mut l);
         }
         if l.len() != np as usize && !(open && l.is_empty()) {
-            let x = self.g.aliases.at(a);
+            let x = &self.g.aliases[a];
             let takes = crate::wording::takes(self.g, x.gt);
             let name = self.g.tok_text(self.g.tok(x.tok));
             crate::wording::wrong_count(tk, "type alias", &name, "generic", takes, l.len() as u32).raise();
@@ -272,7 +274,7 @@ impl<'g> Fx<'g> {
     pub fn resolve_aliases(&mut self) {
         let g = self.g;
         for a in g.own_aliases() {
-            if g.aliases[a].state == AliasIs::Read {
+            if g.aliases[a].state.peek() == AliasIs::Read {
                 continue;
             }
             crate::ceval::ran();
@@ -290,7 +292,7 @@ impl<'g> Fx<'g> {
             }
             let Err(e) = guard(|| read(self)) else { continue };
             if g.old.making
-                || g.aliases[a].state != AliasIs::Reading
+                || g.aliases[a].state.peek() != AliasIs::Reading
                 || !(crate::ceval::ran()
                     || e.msg.starts_with("constant evaluation overflows")
                     || e.msg.starts_with("attempt to ")
@@ -304,7 +306,7 @@ impl<'g> Fx<'g> {
             if g.tok(end) != k::SEMI && g.tok(end) != kw(s::WHERE) {
                 fail(end, "expected `;`");
             }
-            g.aliases.at(a).state = AliasIs::NotWellFormed;
+            g.aliases[a].state.set(AliasIs::NotWellFormed);
         }
         (self.missed, self.bad) = (0, t::UNIT);
     }
@@ -653,7 +655,7 @@ impl<'g> Fx<'g> {
                 self.slot_out();
                 let v = {
                     let e = end - (self.g.tok(end - 1) == k::COMMA) as u32;
-                    self.g.tok(e - 1) == k::DOT && self.g.tok(e - 2) == k::DOT2
+                    self.g.tok(e - 1) == half::DOT && self.g.tok(e - 2) == k::DOT2
                 };
                 if v && !c {
                     fail(end - 1, "C-variadic functions must have a compatible calling convention, like `C`");
@@ -683,11 +685,12 @@ impl<'g> Fx<'g> {
                 if t == k::PATH {
                 } else if self.t() != k::PATH {
                     if !self.psc.is_empty() {
-                        if let Some(x) = self.psc.iter().rev().find(|x| x.0 == sym).filter(|x| {
-                            x.2 == cgen::NO_CONST || !matches!(dk(self.first(self.module, sym, 0)), d::TYPE | d::ALIAS)
+                        if let Some(x) = self.room.psc.iter().rev().find(|x| x.0 == sym).filter(|x| {
+                            x.2 == cgen::NO_CONST
+                                || !matches!(dk(self.first(self.room.module, sym, 0)), d::TYPE | d::ALIAS)
                         }) {
                             if x.2 != cgen::NO_CONST {
-                                if self.argat != start || !matches!(self.t(), k::COMMA | k::GT | k::SHR) {
+                                if self.room.argat != start || !matches!(self.t(), k::COMMA | k::GT | k::SHR) {
                                     fail(
                                         start,
                                         format!(
@@ -696,7 +699,7 @@ impl<'g> Fx<'g> {
                                         ),
                                     );
                                 }
-                                self.cargs = true;
+                                self.room.cargs = true;
                             }
                             let r = x.1;
                             if self.trees.on && self.trees.params {
@@ -1024,7 +1027,7 @@ impl<'g> Fx<'g> {
                 }
                 self.p = q;
             }
-            let dots = |s: &Self| s.t() == k::DOT2 && s.peek(1) == k::DOT;
+            let dots = |s: &Self| s.t() == k::DOT2 && s.peek(1) == half::DOT;
             if dots(self) {
                 self.variadic(fun, end);
                 continue;

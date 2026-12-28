@@ -426,7 +426,7 @@ impl<'g> Fx<'g> {
     }
     pub(super) fn field(&mut self, e: E, name: u32, idx: bool) -> E {
         if self.tl_on && self.tl.pend.is_none() && mods(self.sh(e.ty())) != 0 {
-            self.tl.temp(self.p, e.ty());
+            self.room.tl.temp(self.room.p, e.ty());
         }
         let given = e;
         let was = e.ty();
