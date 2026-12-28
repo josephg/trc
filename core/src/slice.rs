@@ -61,7 +61,8 @@ pub fn done(fx: &mut Fx, f: FnId) {
     fx.d.by_table = false;
     say(fx, f, "took");
 }
-fn dump(fx: &Fx) {
+pub fn dump(fx: &Fx) {
+    eprintln!("  loops {:?}", fx.b.loops.iter().skip(1).map(|l| (l.start, l.end)).collect::<Vec<_>>());
     let r = |r: Ref| format!("{}{}", ["%", "l", "&l", "#", "big", "obj"].get(rk(r) as usize >> rk(LOC).trailing_zeros()).unwrap_or(&"?"), ri(r));
     let mut due = fx.b.due.iter().peekable();
     for (n, i) in fx.b.insts.iter().enumerate() {
@@ -125,11 +126,14 @@ pub struct Of<'a> {
     go: std::collections::HashSet<usize>,
     /// By instruction of the lab, the label before it.
     at_label: HashMap<u32, u32>,
+    /// By first instruction of a loop: the label for jumps from within, and where it begins and ends in `ex`. The
+    /// optimiser wants that others only fall into it.
+    heads: HashMap<u32, (u32, usize, usize)>,
+    /// The place in `ex` that is being written.
+    here: usize,
     homes: Vec<Home>,
     in_mem: Vec<bool>,
     vals: HashMap<u32, E>,
-    /// Labels of the lab, as ours.
-    labels: Vec<u32>,
     variants: HashMap<u32, lc::PlaceId>,
 }
 impl<'a> Of<'a> {
@@ -153,11 +157,22 @@ impl<'a> Of<'a> {
             homes: vec![Home::None; code.locals.len()],
             in_mem: vec![false; code.locals.len()],
             vals: HashMap::new(),
-            labels: vec![],
             variants: HashMap::new(),
             ex,
             go: Default::default(),
             at_label: HashMap::new(),
+            heads: HashMap::new(),
+            here: 0,
+        }
+    }
+    /// The label to jump to for the lab's `l`, or for instruction `i`.
+    fn to(&self, l: u32) -> u32 {
+        self.to_inst(self.fun.labels[l as usize].at)
+    }
+    fn to_inst(&self, i: u32) -> u32 {
+        match self.heads.get(&i) {
+            Some(h) if (h.1..h.2).contains(&self.here) => h.0,
+            _ => self.at_label[&i],
         }
     }
     pub fn is_own(&self, l: usize) -> bool {
@@ -385,10 +400,14 @@ impl<'g> Fx<'g> {
                 o.at_label.insert(at, l);
             }
         }
-        o.labels = fun.labels.iter().map(|l| o.at_label[&l.at]).collect();
+        for l in &loops {
+            let head = self.label();
+            o.heads.insert(l.head, (head, l.from, l.to));
+        }
         let mut open: Vec<(usize, u32)> = vec![];
         for p in 0..o.ex.len() {
             let i = o.ex[p];
+            o.here = p;
             while open.last().is_some_and(|l| l.0 == p) {
                 self.end_loop(&mut open);
             }
@@ -396,19 +415,23 @@ impl<'g> Fx<'g> {
                 self.begin_local(o, l)?;
             }
             for l in loops.iter().filter(|l| l.from == p) {
-                let head = o.at_label[&l.head];
+                if let Some(l) = o.at_label.get(&i) {
+                    self.bind(*l);
+                }
                 // A condition that is known leaves it out.
-                if self.dead && self.b.labels[head as usize].refs == 0 {
+                if self.dead {
                     continue;
                 }
+                let head = o.heads[&l.head].0;
                 let id = self.b.loops.len() as u32;
                 let at = self.pos();
                 self.b.loops.push(LoopRange { start: at, end: 0, calls: 0 });
                 self.loopstack.push(id);
                 self.b.labels[head as usize].refs += 1;
                 open.push((l.to, head));
+                self.bind(head);
             }
-            if let Some(l) = o.at_label.get(&i) {
+            if let Some(l) = o.at_label.get(&i).filter(|_| !o.heads.contains_key(&i)) {
                 self.bind(*l);
             }
             if self.dead {
@@ -420,7 +443,7 @@ impl<'g> Fx<'g> {
             self.s_inst(o, i, p)?;
             if let Some(to) = go.get(&p) {
                 if !self.dead {
-                    self.jmp(o.at_label[to]);
+                    self.jmp(o.to_inst(*to));
                 }
             }
         }
@@ -882,19 +905,19 @@ impl<'g> Fx<'g> {
                 return self.drop_before(o, x, next);
             }
             LOp::Jump => {
-                self.jmp(o.labels[x.a as usize]);
+                self.jmp(o.to(x.a));
                 return Ok(());
             }
             LOp::Exit => {
                 let to = o.fun.labels[x.b as usize];
                 self.s_chain(o, x.a, to.chain.map_or(0, |c| c.0 + 1))?;
-                self.jmp(o.labels[x.b as usize]);
+                self.jmp(o.to(x.b));
                 return Ok(());
             }
             LOp::Unless => {
                 let e = self.s_operand(o, a)?;
                 let c = self.s(e);
-                self.br(false, c, o.labels[x.b as usize]);
+                self.br(false, c, o.to(x.b));
                 return Ok(());
             }
             LOp::Switch => {
@@ -912,11 +935,11 @@ impl<'g> Fx<'g> {
                         self.scrut_tag(e);
                         for (k, (v, to)) in cases.iter().enumerate() {
                             if all && k + 1 == cases.len() {
-                                self.jmp(o.labels[to.index()]);
+                                self.jmp(o.to(to.0));
                                 break;
                             }
                             let c = self.s_is(e, *v as u32)?;
-                            self.br(true, c, o.labels[to.index()]);
+                            self.br(true, c, o.to(to.0));
                         }
                         self.tagc = NOTAG;
                         return Ok(());
@@ -927,7 +950,7 @@ impl<'g> Fx<'g> {
                 for (v, to) in cases {
                     let v = self.imm(v as i64);
                     let c = self.bin(op::EQ, e.ty(), r, v);
-                    self.br(true, c, o.labels[to.index()]);
+                    self.br(true, c, o.to(to.0));
                 }
                 return Ok(());
             }

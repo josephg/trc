@@ -537,6 +537,9 @@ impl<'g> Fx<'g> {
         }
         self.finish();
         if std::env::var_os("SLICE_OLD").is_some() {
+            if std::env::var_os("SLICE_DUMP").is_some() && f >= self.g.base.fns {
+                slice::dump(self);
+            }
             slice::say(self, f, "old");
         }
         if !self.others.is_empty() {
