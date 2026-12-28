@@ -18,6 +18,7 @@ compared: `REMOTE=HOST tools/freebsd.sh COMPILER` runs the tests on a FreeBSD ma
 import argparse
 import concurrent.futures
 import glob
+import lzma
 import os
 import re
 import shlex
@@ -79,11 +80,24 @@ def without_places(files):
     return [f for f in files if "// prints places" not in lines(f)]
 
 
+def unpack_inputs(names):
+    """The generated programs of bench/inputs, in target/bench: those that are not there yet. Without bench/inputs, as in the copies of quick.py, nothing."""
+    os.makedirs("target/bench", exist_ok=True)
+    for name in names:
+        packed, to = f"bench/inputs/{name}.rs.xz", f"target/bench/{name}.rs"
+        if os.path.exists(packed) and not is_there(to):
+            with lzma.open(packed) as source, open(f"{to}.{os.getpid()}", "wb") as f:
+                # The frozen `r*` cannot be compiled where `usize` has 32 bits, by rustc neither. All machines have them so.
+                f.write(source.read().replace(b"1 << 40", b"1 << 30"))
+            os.replace(f"{to}.{os.getpid()}", to)
+
+
 class Tests:
     """The lists of tests, by what is done with them."""
 
     def __init__(self):
         chapters = [f"tests/spec_{x}/*.rs" for x in ("closures", "drop", "macros", "traits")]
+        unpack_inputs(["k10", "k100", "r100", "r100cd", "r100m", "m1"])
         bench = ["target/bench/k10.rs", "target/bench/k100.rs"]
         self.all = files("tests/run*/*.rs", *chapters, "tests/lifetimes/good/*.rs", "tests/run_files/*", "tests/panic/*.rs", "tests/core/*.rs") + bench
         self.big = [f"target/bench/{x}.rs" for x in ("r100", "r100cd", "r100m", "m1")]
@@ -267,7 +281,7 @@ class Steps:
         some = shlex.join(self.tests.rejects + files("tests/spec_cfg/*.rs", "tests/spec_privacy/*.rs", "tests/spec_*_err/*"))
         self.add("asserts-rejects", f"tests/asserts.sh {some}", BUILT="1")
         for name, options in [("", ""), ("-O", " -O"), ("-wasm", f" --target {WASM}")]:
-            self.add(f"asserts{name}", f"tests/asserts.sh {shlex.join(self.tests.here)}", BUILT="1", FLAGS=options)
+            self.add(f"asserts{name}", f"tests/asserts.sh {shlex.join(self.tests.here)}", BUILT="1", FLAGS=options, MADE=str(COUNTS["wasm" if WASM in options else "tests"]))
         # A table that is read with a wrong number mostly gives something harmless, and a crash only now and then. Real code finds more of these than our tests.
         compiler, images = os.path.abspath("core/target/asserts/debug/derust"), f"{self.setup.folder}/std-asserts"
         self.add("asserts-bigtree", f"python3 tools/bigtree.py {compiler} -j {self.jobs}", limit=False, DERUST_CACHE=images)
@@ -291,7 +305,8 @@ class Steps:
         self.add("slow-constants", f"python3 tests/slow_constants.py {self.compiler}")
         self.add("many-crates", f"python3 tests/many_crates.py {self.compiler}")
         self.add("makers", f"python3 tests/makers.py {self.compiler}")
-        self.add("both-ways", f"python3 tests/both_ways.py {self.compiler}")
+        # It starts so many processes that it needs more than CPU_SECONDS itself; each of them has a limit of its own.
+        self.add("both-ways", f"python3 tests/both_ways.py {self.compiler} --jobs {self.jobs}", limit=False)
 
     def libraries(self):
         """Programs of several crates, and every test once more as a library with a program on top."""
@@ -345,9 +360,10 @@ def scripts(compiler):
 
 
 def only_ok(command, count):
-    """For scripts that print a line for each file: all others are shown, and `count` must begin with `ok`."""
-    return (f"out=$({command}); grep -v '^ok' <<< \"$out\"; n=$(grep -c '^ok' <<< \"$out\"); "
-            f"echo \"$n of {count} ok\"; [ $n = {count} ]")
+    """For scripts that print a line for each file: `count` must begin with `ok` or with `NOT RUN`, which are counted apart. All others are shown."""
+    return (f"out=$({command}); grep -vE '^(ok|NOT RUN) ' <<< \"$out\"; n=$(grep -c '^ok ' <<< \"$out\"); not=$(grep -c '^NOT RUN ' <<< \"$out\"); "
+            f"echo \"$n of {count} ok\"; [ $not = 0 ] || echo \"NOT RUN: $not of {count}, as $(grep -m1 '^NOT RUN ' <<< \"$out\" | sed 's/^[^:]*: //')\"; "
+            f"[ $n != 0 ] && [ $((n + not)) = {count} ]")
 
 
 # ---- running them ----
@@ -377,15 +393,25 @@ def run_step(setup, step):
     if crashed:
         done = subprocess.CompletedProcess(done.args, 1, crashed + done.stdout)
     seconds = time.time() - started
-    print(f"{name}: {'ok' if done.returncode == 0 else 'FAILED'}, {seconds:.0f} s\n{shorter(done)}", end="", flush=True)
+    print(f"{name}: {'FAILED' if done.returncode else 'NOT RUN' if ran_nothing(done.stdout) else 'ok'}, {seconds:.0f} s\n{shorter(done)}", end="", flush=True)
     return name, done.returncode == 0, seconds, done.stdout
 
 
+def ran_nothing(output):
+    """Did a step that did not fail say only `NOT RUN`? It has not passed either."""
+    lines = output.splitlines()
+    return bool(lines) and all(x.startswith("NOT RUN") for x in lines)
+
+
+# What must not get lost of a step that passed.
+WORTH_SAYING = re.compile(r"WORSE|better: |NOT RUN|NOT COMPARED|not compared|no longer different|NOW AND THEN|WARNING")
+
+
 def shorter(done):
-    """What is shown of a step: of one that passed the last lines, of one that failed the first and the last."""
+    """What is shown of a step: of one that passed the last lines and those worth saying, of one that failed the first and the last."""
     lines = [x[:400] for x in done.stdout.splitlines()]
     if done.returncode == 0:
-        lines = lines[-3:]
+        lines = [x for x in lines[:-3] if WORTH_SAYING.search(x)][:20] + lines[-3:]
     elif len(lines) > 60:
         lines = lines[:40] + ["..."] + lines[-20:]  # a traceback says at its end what is wrong
     return "".join(f"    {x}\n" for x in lines)
@@ -408,8 +434,6 @@ def report_not_run(outputs):
     lacking = [(name, line) for name, output in outputs for line in output.splitlines() if "NOT RUN" in line[:60]]
     for name, line in lacking:
         print(f"{name}: {line[:200]}")
-    if lacking:
-        print(f"{len(lacking)} tests were NOT RUN")
 
 
 def report(results, started):
@@ -417,7 +441,8 @@ def report(results, started):
     slowest = sorted(results, key=lambda r: -r[2])
     print("seconds:", ", ".join(f"{name} {seconds:.0f}" for name, _, seconds, _ in slowest))
     failed = [name for name, passed, _, _ in results if not passed]
-    print(f"{len(results) - len(failed)} of {len(results)} steps passed, {time.time() - started:.0f} s in all")
+    idle = [name for name, passed, _, output in results if passed and ran_nothing(output)]
+    print(f"{len(results) - len(failed) - len(idle)} of {len(results)} steps passed, {len(idle)} did not run, {time.time() - started:.0f} s in all")
     for name in failed:
         print(f"FAILED: {name}; alone: tools/check.py --only {name}")
     return not failed
