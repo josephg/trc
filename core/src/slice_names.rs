@@ -84,6 +84,10 @@ fn split(path: &str) -> (&str, &str) {
     }
     (home, name)
 }
+/// `f#1`, the second fn `f` in this place: its name, and how many are before it.
+fn nth(name: &str) -> (&str, usize) {
+    name.split_once('#').map_or((name, 0), |(name, n)| (name, n.parse().unwrap_or(0)))
+}
 /// The body of the program is compiled under another name than rustc has it.
 fn without_crate(path: &str) -> &str {
     path.split_once("::").map_or("", |p| p.1)
@@ -135,11 +139,26 @@ impl Here<'_, '_> {
             _ => Err(format!("{} rows for {what} {}", l.len(), self.path(id))),
         }
     }
+    /// Items of one name in several blocks of a fn: the paths count them in the order of the text.
+    fn nth_of<X: Copy>(&self, mut l: Vec<X>, n: usize, tok: impl Fn(X) -> u32) -> Vec<X> {
+        if l.len() < 2 {
+            return l;
+        }
+        l.sort_by_key(|x| tok(*x));
+        l.get(n).copied().into_iter().collect()
+    }
     /// The rows of this crate or of others.
     fn trait_(&mut self, id: D) -> Res<TraitId> {
         let g = self.fx.g;
         if let Some(r) = with(g, |n| n.trait_.get(&id).cloned()) {
             return r;
+        }
+        // Of some today's tables have another row.
+        match self.path(id) {
+            "core::clone::Clone" => return Ok(CLONE),
+            "core::marker::Copy" => return Ok(COPY),
+            "core::ops::drop::Drop" => return Ok(DROP),
+            _ => {}
         }
         let (home, name) = split(self.path(id));
         let l = with(g, |n| n.traits.get(name).cloned()).unwrap_or_default();
@@ -175,6 +194,7 @@ impl Here<'_, '_> {
     fn find_fn(&mut self, id: D) -> Res<FnId> {
         let g = self.fx.g;
         let (home, name) = split(self.path(id));
+        let (name, n) = nth(name);
         let own = self.is_own(id);
         let x = self.w.fns.get(&id).ok_or_else(|| format!("fn {} is not in the world", self.path(id)))?;
         if let Container::Trait(t) = x.container {
@@ -188,6 +208,7 @@ impl Here<'_, '_> {
         let Container::Impl(i) = x.container else {
             let l = l.into_iter().filter(|f| g.fns[*f].home.is_own() && g.fns[*f].has_no_type()).collect();
             let l = self.at_home(l, home, own, place);
+            let l = if own { self.nth_of(l, n, |f| g.fns[f].sig) } else { l };
             return self.one(l, "fn", id);
         };
         let i = D(i.0);
@@ -205,6 +226,11 @@ impl Here<'_, '_> {
             });
         }
         self.one(l, "fn", id)
+    }
+    fn is_derived(&self, id: D) -> bool {
+        let g = self.fx.g;
+        let all = with(g, |n| n.fns.get(split(self.path(id)).1).cloned()).unwrap_or_default();
+        all.into_iter().any(|f| f >= g.base.fns && g.fns[f].derived())
     }
     pub fn const_row(&mut self, id: D) -> Res<ConstId> {
         let g = self.fx.g;
@@ -255,10 +281,11 @@ impl Items for Here<'_, '_> {
             return r;
         }
         let (home, name) = split(self.path(id));
-        let l = with(g, |n| n.adts.get(name).cloned()).unwrap_or_default();
+        let l = with(g, |n| n.adts.get(nth(name).0).cloned()).unwrap_or_default();
         let own = self.is_own(id);
         let l = l.into_iter().filter(|a| (*a >= g.base.adts) == own).collect();
         let l = self.at_home(l, home, own, |a| (g.adts[a].module, g.adts[a].tok, g.adts[a].name));
+        let l = if own { self.nth_of(l, nth(name).1, |a| g.adts[a].tok) } else { l };
         let r = self.one(l, "type", id);
         with(g, |n| n.adt.insert(id, r.clone()));
         r
@@ -313,6 +340,8 @@ impl<'g> Fx<'g> {
                             eprintln!("SLICE two bodies for {}: {}", g.name(g.fns[f].name), w.w.name(w.bodies[b.index()].d));
                         }
                     }
+                    // Made by the compiler here, and written out by rustc there.
+                    Err(_) if here.is_derived(body.d) => {}
                     Err(e) => eprintln!("SLICE lost {}: {e}", w.w.name(body.d)),
                 }
             }

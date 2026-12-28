@@ -1,7 +1,6 @@
 //! TRIAL: calls, texts, constants with an address, and closures of the new reader.
 use super::slice::*;
 use super::slice_names::Here;
-use super::slice_types::Params;
 use super::*;
 use derust_run_world::body::code::{self as lc};
 use derust_run_world::body::items as li;
@@ -23,7 +22,10 @@ impl<'g> Fx<'g> {
         let is_static = o.w.consts[&D(id.0)].is_static;
         let c = Here { fx: self, w: o.w, clos: o.closures() }.const_row(D(id.0))?;
         if is_static {
+            // Whether it stands within `unsafe` is the checker's business.
+            let was = std::mem::replace(&mut self.uns, true);
             let e = self.const_place(c);
+            self.uns = was;
             let v = self.addr_of0(e);
             return Ok(E::new(ty, v));
         }
@@ -186,8 +188,17 @@ impl<'g> Fx<'g> {
                 }
             }
             lc::Const::Empty => {}
-            lc::Const::Tree { variant, parts } if !g.adt(ty).is_some_and(|a| a.is_enum()) => {
+            lc::Const::Tree { variant, parts } => {
                 g.layout(ty);
+                if let Some(a) = g.adt(ty).filter(|a| a.is_enum()) {
+                    if let Some((at, kind, value, high)) = g.says(ty, a.variants.nth(*variant)) {
+                        let (at, size) = (at as usize, 1 << (kind & 3));
+                        out[at..at + size].copy_from_slice(&value.to_le_bytes()[..size]);
+                        if let Some(high) = high {
+                            out[at + 8..at + 16].copy_from_slice(&high.to_le_bytes());
+                        }
+                    }
+                }
                 for (n, c) in parts.iter().enumerate() {
                     let (fld, of) = match g.itself(ty) {
                         Some(Tk::Array(of, _)) => (n as u32, of),
@@ -214,7 +225,7 @@ impl<'g> Fx<'g> {
                 let V::S(p) = self.s_lent_constant(o, ty, *c)?.v() else { return no("reference to a constant") };
                 rel.push((base, ri(p) as u32, 0));
             }
-            _ => return no("reference to a constant with a variant"),
+            lc::Const::Param(_) | lc::Const::Format => return no("reference to a constant that an instance tells"),
         }
         Ok(())
     }
@@ -286,7 +297,7 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ closures
     /// Gives each closure of a body its number and its captures' types, before anything is written.
-    pub(super) fn s_closures(&mut self, w: &'static World, code: &lc::Code, params: &Params) -> Res<Vec<Clos>> {
+    pub(super) fn s_closures(&mut self, w: &'static World, code: &lc::Code, body: &li::Body) -> Res<Vec<Clos>> {
         let g = self.g;
         let mut l: Vec<Clos> = vec![Clos { id: CloId::at(0), ty: t::UNIT, caps: vec![] }];
         if code.fns.len() == 1 {
@@ -325,7 +336,7 @@ impl<'g> Fx<'g> {
             }
         }
         for n in 1..code.fns.len() {
-            let mut o = Of::new(w, code, params, n as u32, l.clone());
+            let mut o = Of::new(w, code, body, n as u32, l.clone());
             let f = &code.fns[n];
             let (mut caps, mut real) = (vec![], vec![]);
             for c in &f.captures {
@@ -370,7 +381,7 @@ impl<'g> Fx<'g> {
         Ok(l)
     }
     /// Writes the body of closure `n`, with the state of the fn around it put aside.
-    pub(super) fn s_closure(&mut self, w: &'static World, code: &lc::Code, kinds: &Params, n: usize, clos: &[Clos]) -> Res<()> {
+    pub(super) fn s_closure(&mut self, w: &'static World, code: &lc::Code, body: &li::Body, n: usize, clos: &[Clos]) -> Res<()> {
         use std::mem::{replace, take};
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
@@ -388,7 +399,7 @@ impl<'g> Fx<'g> {
         if some {
             self.b.params.insert(0, env);
         }
-        let mut o = Of::new(w, code, kinds, n as u32, clos.to_vec());
+        let mut o = Of::new(w, code, body, n as u32, clos.to_vec());
         o.env = some.then_some((mk(LOC, env), clos[n].ty));
         let r = self.slice1(&mut o, &ptys, &pls);
         self.pls = pls;

@@ -4,6 +4,7 @@ use super::slice_types::{Params, Types};
 use super::*;
 use crate::places::pn;
 use derust_run_world::body::code::{self as lc, Op as LOp, View};
+use derust_run_world::body::items::Body as Text;
 use derust_run_world::body::Worker;
 use derust_run_world::solver::term::{D, K, T};
 use derust_run_world::world::World;
@@ -132,16 +133,24 @@ pub struct Of<'a> {
     variants: HashMap<u32, lc::PlaceId>,
 }
 impl<'a> Of<'a> {
-    pub fn new(w: &'static World, code: &'a lc::Code, params: &Params, id: u32, clos: Vec<Clos>) -> Of<'a> {
+    pub fn new(w: &'static World, code: &'a lc::Code, body: &Text, id: u32, clos: Vec<Clos>) -> Of<'a> {
         let fun = &code.fns[id as usize];
         let n = fun.insts.len() as u32;
         let ex: Vec<u32> =
             if fun.order.is_empty() { (0..n).collect() } else { fun.order.iter().flat_map(|r| r.0..r.1).collect() };
+        let mut text = body.closures.clone();
+        text.sort_by_key(|c| c.0);
+        let text: Vec<D> = text.into_iter().map(|c| c.1).collect();
         let clos_ty = code.fns.iter().flat_map(|f| &f.insts).filter(|i| i.op == LOp::Closure).filter_map(|i| {
             let K::Closure(d) = w.global().node(i.ty).k else { return None };
             Some((d, clos[i.a as usize].ty))
         });
-        let clos_ty = clos_ty.collect();
+        let mut clos_ty: HashMap<D, Ty> = clos_ty.collect();
+        // One that is made where nobody comes has no instruction, but its type is there. They have their numbers in the
+        // order of the text.
+        if clos_ty.len() + 1 < clos.len() && text.len() + 1 == clos.len() {
+            clos_ty.extend(text.iter().zip(&clos[1..]).map(|(d, c)| (*d, c.ty)));
+        }
         let first = code.locals.iter().position(|l| l.owner.0 == id).unwrap_or(0) as u32;
         Of {
             w,
@@ -153,7 +162,7 @@ impl<'a> Of<'a> {
             clos,
             env: None,
             own: Default::default(),
-            types: Types::new(w.global(), params.clone()),
+            types: Types::new(w.global(), Params::of(&body.generics.kinds)),
             clos_ty,
             homes: vec![Home::None; code.locals.len()],
             in_mem: vec![false; code.locals.len()],
@@ -250,17 +259,17 @@ impl<'g> Fx<'g> {
             lc::Verdict::Missing(what, _) => return no(format!("core/body lacks {what:?}")),
         };
         LAB.set(code.fns.iter().map(|f| f.insts.len()).sum());
-        let params = Params::of(&w.bodies[body.index()].generics.kinds);
+        let body = &w.bodies[body.index()];
         // What today's reader notes while it reads is not wanted: this has a table of its own.
         self.dr = false;
         (self.d.by_table, self.d.table_top) = (self.unw, NONE);
         self.d.table_keep.clear();
         self.pclos.clear();
-        let clos = self.s_closures(w, code, &params)?;
+        let clos = self.s_closures(w, code, body)?;
         for n in 1..code.fns.len() {
-            self.s_closure(w, code, &params, n, &clos)?;
+            self.s_closure(w, code, body, n, &clos)?;
         }
-        let mut o = Of::new(w, code, &params, 0, clos);
+        let mut o = Of::new(w, code, body, 0, clos);
         self.slice1(&mut o, ptys, pls)
     }
     pub(super) fn lty(&mut self, o: &mut Of, t: T) -> Res<Ty> {
