@@ -225,6 +225,21 @@ impl Edits {
     }
 }
 
+/// Whatever an answer has read, and what it says about lifetimes.
+fn each_read(terms: &Global, known: &[Known], f: &mut dyn FnMut(Read, Reader)) {
+    let terms = Terms::new(terms);
+    let mut entries = vec![];
+    for (table, known) in known.iter().enumerate() {
+        for (id, answer) in known.iter() {
+            index(&terms, table, id, answer, &mut entries);
+            let reader = Reader { table: table as u8, id, part: Part::Lifetimes };
+            let lifetimes = answer.made().and_then(|made| made.lifetimes.get());
+            entries.extend(lifetimes.into_iter().flat_map(|l| &l.reads).map(|&read| (read, reader)));
+            entries.drain(..).for_each(|(read, reader)| f(read, reader));
+        }
+    }
+}
+
 impl Tables {
     /// `sized`: the trait `Sized`, if there is one.
     pub fn new(sized: Option<TraitId>) -> Tables {
@@ -425,11 +440,16 @@ impl Tables {
         if self.trial.has(Mistake::NewAnswersUnknown) && !edits.terms.is_empty() && !edits.old.is_empty() {
             entries.clear();
         }
-        // Many only at the beginning.
-        if entries.len() > 1 << 16 {
-            let readers = Readers::new(self.all_reads());
-            self.edits.as_mut().expect("asked above").readers = readers;
+        if edits.readers.len() == 0 {
+            // The beginning: these are all.
+            let each = |f: &mut dyn FnMut(Read, Reader)| entries.iter().for_each(|&(read, reader)| f(read, reader));
+            edits.readers.sort_anew(entries.len(), each);
+        } else if entries.len() > 1 << 16 {
+            let about = edits.readers.len() + entries.len();
+            drop(entries);
+            self.sort_readers(about);
         } else {
+            let edits = self.edits.as_mut().expect("asked above");
             entries.into_iter().for_each(|(read, reader)| edits.readers.add(read, reader));
         }
         // Then the old ones let go.
@@ -470,18 +490,9 @@ impl Tables {
         gone.retain(|&part| edits.let_go(part));
         self.free(gone);
     }
-    fn all_reads(&self) -> Vec<(Read, Reader)> {
-        let terms = Terms::new(&self.terms);
-        let mut entries = vec![];
-        for (table, known) in self.known.iter().enumerate() {
-            for (id, answer) in known.iter() {
-                index(&terms, table, id, answer, &mut entries);
-                let reader = Reader { table: table as u8, id, part: Part::Lifetimes };
-                let lifetimes = answer.made().and_then(|made| made.lifetimes.get());
-                entries.extend(lifetimes.into_iter().flat_map(|l| &l.reads).map(|&read| (read, reader)));
-            }
-        }
-        entries
+    fn sort_readers(&mut self, about: usize) {
+        let edits = self.edits.as_mut().expect("readers are known once there are edits");
+        edits.readers.sort_anew(about, |f| each_read(&self.terms, &self.known, f));
     }
     /// Gives up what was entered and nobody came to hold: the end of a build.
     pub fn sweep(&mut self, is_complete: bool) {
@@ -515,8 +526,7 @@ impl Tables {
         }
         let edits = self.edits.as_ref().expect("asked above");
         if edits.readers.is_untidy() {
-            let readers = Readers::new(self.all_reads());
-            self.edits.as_mut().expect("asked above").readers = readers;
+            self.sort_readers(edits.readers.len());
         }
         // Nobody reads the tables now, so their rows can grow.
         if self.terms.is_crowded() {

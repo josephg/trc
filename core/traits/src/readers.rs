@@ -33,24 +33,37 @@ impl Readers {
         (rustc_hash::FxBuildHasher.hash_one(read) >> 32) as usize & (places - 1)
     }
 
-    /// Sorts them by counting, so it takes as long as there are entries.
-    pub fn new(mut all: Vec<(Read, Reader)>) -> Readers {
-        let places = (all.len().max(64) / 2).next_power_of_two();
-        let mut starts = vec![0u32; places + 1];
-        for (read, _) in &all {
-            starts[Self::place(*read, places) + 1] += 1;
+    /// Sorts all there are, by counting, so it takes as long as there are entries. `each` names them, in the same order
+    /// each time. The arrays are used again: they are the largest there are, and if each time new ones were made beside
+    /// the old, small blocks would settle in the holes, and the process would grow by an array each time.
+    /// `about`: how many there may be.
+    pub fn sort_anew(&mut self, about: usize, each: impl Fn(&mut dyn FnMut(Read, Reader))) {
+        let places = (about.max(64) / 2).next_power_of_two();
+        self.later.clear();
+        self.later_count = 0;
+        // Counted two places further on: so each place can be filled from its beginning, and ends as the next begins.
+        self.starts.clear();
+        self.starts.resize(places + 2, 0);
+        each(&mut |read, _| self.starts[Self::place(read, places) + 2] += 1);
+        for i in 2..self.starts.len() {
+            self.starts[i] += self.starts[i - 1];
         }
-        for i in 1..starts.len() {
-            starts[i] += starts[i - 1];
+        let count = self.starts[places + 1] as usize;
+        if self.entries.capacity() < count || self.entries.capacity() / 2 > count + 1024 {
+            // The old array goes first, and a little room keeps the next ones from needing another.
+            self.entries = Vec::new();
+            self.entries.reserve_exact(count + count / 8);
         }
-        let mut entries = all.clone();
-        let mut next = starts.clone();
-        for entry in all.drain(..) {
-            let at = &mut next[Self::place(entry.0, places)];
-            entries[*at as usize] = entry;
+        self.entries.clear();
+        each(&mut |read, reader| {
+            if self.entries.is_empty() {
+                self.entries.resize(count, (read, reader));
+            }
+            let at = &mut self.starts[Self::place(read, places) + 1];
+            self.entries[*at as usize] = (read, reader);
             *at += 1;
-        }
-        Readers { starts, entries, later: FxHashMap::default(), later_count: 0 }
+        });
+        self.starts.pop();
     }
     pub fn of(&self, read: Read) -> impl Iterator<Item = Reader> + '_ {
         let sorted = if self.starts.is_empty() {
@@ -65,6 +78,9 @@ impl Readers {
     pub fn add(&mut self, read: Read, reader: Reader) {
         self.later.entry(read).or_default().push(reader);
         self.later_count += 1;
+    }
+    pub fn len(&self) -> usize {
+        self.entries.len() + self.later_count
     }
     /// Are there so many later ones that sorting all anew pays?
     pub fn is_untidy(&self) -> bool {

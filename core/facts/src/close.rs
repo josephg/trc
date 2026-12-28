@@ -1,7 +1,6 @@
 //! The end of a build: everything is the caller's own again. Counts, readers, and what nobody needs any more.
 use crate::{
-    edit::Edits, fact::Made, ids::*, readers::Readers, round::Finished, state::Stage, trial::Mistake, Build, Facts,
-    Keeping, Map, World,
+    edit::Edits, fact::Made, ids::*, round::Finished, state::Stage, trial::Mistake, Build, Facts, Keeping, Map, World,
 };
 
 /// What a build did.
@@ -42,7 +41,7 @@ impl<W: World> Facts<W> {
                 self.table.fact(id).old = Some(made);
             }
         }
-        self.edits.as_mut().unwrap().readers = Readers::new(&self.table);
+        self.sort_readers();
         self.give_reasons();
         for id in self.table.numbers() {
             self.sweep(world, id);
@@ -87,6 +86,26 @@ impl<W: World> Facts<W> {
         }
         edits.roots.insert(key, id);
         edits.root_facts.insert(id);
+    }
+
+    fn sort_readers(&mut self) {
+        let each = |f: &mut dyn FnMut(Read, FactId)| {
+            for (id, fact) in self.table.iter() {
+                let reads = fact.made().into_iter().flat_map(|made| &made.reads);
+                reads.for_each(|read| f(*read, id));
+            }
+        };
+        let readers = &mut self.edits.as_mut().unwrap().readers;
+        let about = match readers.len() {
+            0 => self
+                .table
+                .iter()
+                .filter_map(|(_, fact)| fact.made())
+                .map(|made| made.reads.len())
+                .sum(),
+            len => len,
+        };
+        readers.sort_anew(about, each);
     }
 
     // ---- counts
@@ -304,8 +323,7 @@ impl<W: World> Facts<W> {
             world.sweep_new(notes);
         }
         if self.edits.as_ref().unwrap().readers.is_untidy() {
-            let readers = Readers::new(&self.table);
-            self.edits.as_mut().unwrap().readers = readers;
+            self.sort_readers();
         }
     }
 
