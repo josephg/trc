@@ -94,7 +94,7 @@ Not plain are: `const fn`, `async fn`, those with `impl Trait` in the result, wi
 
 **After a build that failed** the next one is as good as the first. What was not made is as if nobody had begun (`shared::Making`), errors of constants go with the instance that had them, and what the inliner gave up is forgotten before the next build (`edits::forget_failed`). `tests/after_errors.py` compares each step with a new process.
 
-**The oracle** is a clean build of the same sources: `tests/engine/ed.py` and `rnd.py` want the same bytes. It has found each mistake here so far, most of them as seven stale line numbers among tens of thousands. `DERUST_BY_CRATE=1` switches the second way off, to find out which one is wrong.
+**The oracle** is a clean build of the same sources: `tests/engine/ed.py` and `rnd.py` want the same bytes. `tools/projectfuzz.py --only-edits` makes rows of right and wrong edits in random projects, and compares exit code, programs, errors and warnings; its `KNOWN` lists what is still wrong after an edit. The oracle has found each mistake here so far, most of them as seven stale line numbers among tens of thousands. `DERUST_BY_CRATE=1` switches the second way off, to find out which one is wrong.
 
 ## When something is found too late
 
