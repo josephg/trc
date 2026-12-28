@@ -15,6 +15,12 @@ pub(crate) struct Arena<X> {
 }
 type Chunk<X> = Box<[OnceLock<X>]>;
 
+/// Where an entry is that has no room in the row.
+struct Place {
+    chunk: usize,
+    at: usize,
+}
+
 fn places<X>(count: usize) -> Chunk<X> {
     (0..count).map(|_| OnceLock::new()).collect()
 }
@@ -32,16 +38,15 @@ impl<X> Arena<X> {
         }
     }
 
-    /// Where an entry is that has no room in the row.
-    fn place(&self, i: usize) -> (usize, usize) {
+    fn place(&self, i: usize) -> Place {
         let i = i - self.row.len();
-        (i / Self::CHUNK, i % Self::CHUNK)
+        Place { chunk: i / Self::CHUNK, at: i % Self::CHUNK }
     }
 
     pub fn push(&self, entry: X) -> u32 {
         let i = self.len.fetch_add(1, Relaxed);
         let place = self.row.get(i as usize).unwrap_or_else(|| {
-            let (chunk, at) = self.place(i as usize);
+            let Place { chunk, at } = self.place(i as usize);
             &self.chunks[chunk].get_or_init(|| places(Self::CHUNK))[at]
         });
         let is_new = place.set(entry).is_ok();
@@ -58,7 +63,7 @@ impl<X> Arena<X> {
         .expect("an entry that was handed out")
     }
     fn get_behind(&self, i: usize) -> Option<&X> {
-        let (chunk, at) = self.place(i);
+        let Place { chunk, at } = self.place(i);
         self.chunks[chunk].get()?[at].get()
     }
 

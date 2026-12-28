@@ -148,26 +148,31 @@ pub(crate) struct Rows<'w, I> {
 #[derive(Default)]
 struct Groups {
     all: Vec<Read>,
-    /// Where each ends, and whether something in it is `Read::own`.
-    ends: Vec<(u32, bool)>,
+    ends: Vec<GroupEnd>,
+}
+/// Where a group ends in the list of all; it begins where the one before ends.
+struct GroupEnd {
+    at: usize,
+    /// Something in it is `Read::own`.
+    is_own: bool,
 }
 impl Groups {
     fn get(&self, i: u32) -> &[Read] {
         let i = i as usize;
-        let start = if i == 0 { 0 } else { self.ends[i - 1].0 };
-        &self.all[start as usize..self.ends[i].0 as usize]
+        let start = i.checked_sub(1).map_or(0, |before| self.ends[before].at);
+        &self.all[start..self.ends[i].at]
     }
     fn is_own(&self, reads: &[Read]) -> bool {
         reads.iter().any(|read| match read.kind() {
             ReadKind::Own => true,
-            ReadKind::Group => self.ends[read.number() as usize].1,
+            ReadKind::Group => self.ends[read.number() as usize].is_own,
             _ => false,
         })
     }
     fn add(&mut self, reads: &[Read]) -> Read {
         let is_own = self.is_own(reads);
         self.all.extend_from_slice(reads);
-        self.ends.push((self.all.len() as u32, is_own));
+        self.ends.push(GroupEnd { at: self.all.len(), is_own });
         Read::of(ReadKind::Group, self.ends.len() as u32 - 1)
     }
 }
