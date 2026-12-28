@@ -4,14 +4,15 @@
 use crate::check::*;
 use crate::code::Const;
 use crate::code::*;
+use crate::door::Door;
 use crate::emit::*;
 use crate::flow::Struct;
+use crate::items::*;
 use crate::path::Path0;
 use crate::sem::Call;
 use crate::solve::Tri;
 use crate::token::{Kind, Tok};
 use crate::types::{Ty, TyKind, D};
-use crate::world::*;
 use traits::term::K;
 
 /// How tight operators bind.
@@ -64,7 +65,7 @@ pub fn binary_op(kind: Kind) -> Option<(BinOp, u8)> {
     })
 }
 
-impl Check<'_, '_> {
+impl<W: Door> Check<'_, '_, W> {
     /// The whole value of a function, a constant or a closure, from the cursor on.
     pub fn read_whole(&mut self, want: Want) -> Val {
         self.tree_expr(Cx::want(want))
@@ -79,7 +80,7 @@ impl Check<'_, '_> {
         if from + 1 < to {
             // The last name tells: a variant or struct begins with a capital letter, a function does not.
             let last = self.s.tape.tok(to - 1);
-            return first.kind == Kind::SelfType || self.world.text(last.sym).starts_with(char::is_uppercase);
+            return first.kind == Kind::SelfType || self.sol.door.text(last.sym).starts_with(char::is_uppercase);
         }
         self.local_named(first).is_none()
             && matches!(self.item_named(Space::Types, first.sym), Some(Def::Adt(_) | Def::Alias(_) | Def::Type(_)))
@@ -228,7 +229,7 @@ impl Check<'_, '_> {
     pub fn is_raw_borrow(&self) -> bool {
         self.peek() == Kind::Ident
             && matches!(self.peek_at(1), Kind::Const | Kind::Mut)
-            && self.world.text(self.tok().sym) == "raw"
+            && self.sol.door.text(self.tok().sym) == "raw"
     }
     /// `&val`, `&mut val`, `&&val`.
     pub fn addr_of(&mut self, val: Val, mutable: bool, double: bool, extend: u32, start: u32) -> Val {
@@ -285,8 +286,8 @@ impl Check<'_, '_> {
     }
     /// `T::NAME(..)` calls what the constant is.
     pub fn is_const_member(&mut self, path: &Path0) -> bool {
-        matches!(path, Path0::Member { name, .. } if self.world.text(name.sym).chars().all(|c| !c.is_lowercase())
-            && self.world.text(name.sym).len() > 1)
+        matches!(path, Path0::Member { name, .. } if self.sol.door.text(name.sym).chars().all(|c| !c.is_lowercase())
+            && self.sol.door.text(name.sym).len() > 1)
     }
     /// Is there a value of this name, where something else is looked for?
     pub fn is_value(&mut self, at: u32) -> bool {
@@ -316,7 +317,7 @@ impl Check<'_, '_> {
     /// The struct or variant that a literal is of.
     pub fn struct_of(&mut self, path: Path0, want: Want, start: u32) -> Option<Struct> {
         let found = match path {
-            Path0::Def(Def::Adt(adt), args) if !self.world.adt(adt).is_enum => Some((adt, 0, args)),
+            Path0::Def(Def::Adt(adt), args) if !self.sol.adt(adt).is_enum => Some((adt, 0, args)),
             Path0::Def(Def::Variant(adt, n), args) => Some((adt, n, args)),
             Path0::Error => None,
             Path0::Missing => {
@@ -330,9 +331,10 @@ impl Check<'_, '_> {
             }
         };
         found.map(|(adt, variant, args)| {
+            let generics = &self.sol.adt(adt).generics;
             let of_type = args
                 .of_type
-                .or_else(|| (args.own != NONE).then(|| self.args_at(args.own, &self.world.adt(adt).generics, 0)));
+                .or_else(|| (args.own != NONE).then(|| self.args_at(args.own, generics, 0)));
             self.struct_begin(adt, variant, of_type, want)
         })
     }
@@ -477,7 +479,7 @@ impl Check<'_, '_> {
     /// Items are in the tables: goes behind one, if one starts here.
     pub fn skip_item(&mut self, close: u32) -> bool {
         let kind = self.peek();
-        if kind == Kind::Ident && self.peek_at(1) == Kind::Not && self.world.text(self.tok().sym) == "macro_rules" {
+        if kind == Kind::Ident && self.peek_at(1) == Kind::Not && self.sol.door.text(self.tok().sym) == "macro_rules" {
             self.jump(self.s.tape.close(self.at + 3) + 1);
             return true;
         }
@@ -496,7 +498,9 @@ impl Check<'_, '_> {
             | Kind::Pub => !matches!(next, Kind::Or | Kind::OrOr),
             Kind::Const | Kind::Unsafe | Kind::Extern => !matches!(next, Kind::OpenBrace),
             Kind::Async => next == Kind::Fn,
-            Kind::Ident => next == Kind::Ident && matches!(self.world.text(self.tok().sym), "union" | "auto" | "macro"),
+            Kind::Ident => {
+                next == Kind::Ident && matches!(self.sol.door.text(self.tok().sym), "union" | "auto" | "macro")
+            }
             _ => false,
         };
         if !is_item {
@@ -606,7 +610,7 @@ impl Check<'_, '_> {
         if self.sol.ty.has_error(ty) {
             return self.error_val();
         }
-        let lang = &self.world.lang;
+        let lang = self.sol.lang;
         let (is_option, args) = match self.sol.ty.kind(ty) {
             TyKind::Adt(adt, args) if adt == lang.option => (true, args),
             TyKind::Adt(adt, args) if adt == lang.result => (false, args),
@@ -656,7 +660,7 @@ impl Check<'_, '_> {
                 let error = self.val(from, Is::Place(error));
                 self.hold(error);
                 let want = self.sol.ty.item(to, 1);
-                let converted = self.call_lang(self.world.lang.from, 0, &[want, from], 1, want);
+                let converted = self.call_lang(self.sol.lang.from, 0, &[want, from], 1, want);
                 self.hold(converted);
                 self.make(ret, 1, 1)
             };
@@ -671,7 +675,7 @@ impl Check<'_, '_> {
     /// The same for any other type, as the library says it: `match Try::branch(val) { Continue(c) => c, Break(b) =>
     /// return FromResidual::from_residual(b) }`.
     fn question_by_trait(&mut self, val: Val) -> Val {
-        let lang = &self.world.lang;
+        let lang = self.sol.lang;
         let args = self.sol.ty.make_list(&[val.ty]);
         let (output, residual) = (self.sol.trait_assoc(lang.try_, 0), self.sol.trait_assoc(lang.try_, 1));
         let of = self.sol.norm(output, args);
@@ -682,7 +686,7 @@ impl Check<'_, '_> {
         };
         let ret = self.settle_if_open(ret);
         self.hold(val);
-        let flow = self.sol.ty.world.lang.control_flow;
+        let flow = self.sol.lang.control_flow;
         let flow = self.sol.ty.mk(K::Adt(D(flow.0)), &[rest, of]);
         let branch = self.call_lang(lang.try_, 1, &[val.ty], 1, flow);
         let pl = self.place(branch, NONE);

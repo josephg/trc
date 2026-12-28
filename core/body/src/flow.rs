@@ -3,13 +3,14 @@
 use crate::check::*;
 use crate::code::Const;
 use crate::code::*;
+use crate::door::Door;
 use crate::emit::*;
 use crate::facts::Span;
+use crate::items::*;
 use crate::pat::{Retry, When};
 use crate::solve::{ClosureSig, Tri};
 use crate::token::{Kind, Symbol, Tok};
 use crate::types::{Ty, TyKind, Tys, D};
-use crate::world::*;
 use traits::term::{flag, prim, K};
 
 /// A condition with its ways out: each label, and how much was scheduled there since the condition began.
@@ -82,7 +83,7 @@ impl Expected {
     }
 }
 
-impl Check<'_, '_> {
+impl<W: Door> Check<'_, '_, W> {
     // `let`.
 
     /// `let x;`
@@ -391,7 +392,7 @@ impl Check<'_, '_> {
         self.unit_val()
     }
     pub fn begin_for(&mut self, name: Option<Symbol>, pat: u32, val: Val) {
-        let lang = &self.world.lang;
+        let lang = self.sol.lang;
         let (of, next_of) = (lang.into_iterator, lang.iterator);
         // The iterator lives as long as the loop.
         self.open_scope();
@@ -416,7 +417,7 @@ impl Check<'_, '_> {
         let item = self.sol.norm(assoc, args);
         self.flush();
         let list = self.sol.ty.make_list(&[item]);
-        let option = self.sol.ty.make(TyKind::Adt(self.world.lang.option, list));
+        let option = self.sol.ty.make(TyKind::Adt(self.sol.lang.option, list));
         let next = self.call_lang(next_of, 0, &[iter_ty], 1, option);
         let pl = self.place(next, NONE);
         let place = self.place_id(pl);
@@ -588,7 +589,7 @@ impl Check<'_, '_> {
             at += 1
         }
         let at = self.s.tape.tok(at).at;
-        let body = self.world.body(self.body);
+        let body = self.sol.door.body(self.body);
         let d = body.closures.iter().find(|c| c.0 == at).map(|c| c.1);
         let d = d.unwrap_or_else(|| {
             self.error(1, self.at);
@@ -704,7 +705,7 @@ impl Check<'_, '_> {
         found
     }
     fn fn_kind(&self, of: TraitId) -> Option<ClosureKind> {
-        let lang = &self.world.lang;
+        let lang = self.sol.lang;
         if of == lang.fn_ {
             Some(ClosureKind::Fn)
         } else if of == lang.fn_mut {
@@ -716,7 +717,12 @@ impl Check<'_, '_> {
         }
     }
     fn is_fn_output(&self, d: D) -> bool {
-        self.world.w.assocs.get(&d).is_some_and(|a| a.of.0 == self.world.lang.fn_once.0)
+        self.sol
+            .door
+            .solver()
+            .assocs
+            .get(&d)
+            .is_some_and(|a| a.of.0 == self.sol.lang.fn_once.0)
     }
     fn tuple_parts(&self, ty: Ty) -> Option<Vec<Ty>> {
         match self.sol.ty.kind(ty) {
@@ -790,7 +796,7 @@ impl Check<'_, '_> {
         };
         self.sol.ty.unify(own_ret, ret);
         let bound_tuple = self.sol.ty.make_tuple(&bound);
-        let how = self.world.global().text("1,0,rust-call");
+        let how = self.sol.door.global().text("1,0,rust-call");
         let sig = self.sol.ty.mk(K::FnPtr(how, count), &[bound_tuple, bound_ret]);
         self.sol.ty.unify(self.sol.s.closures[id as usize].sig_var, sig);
         self.s.f.code.params = all.len() as u32;
@@ -848,7 +854,9 @@ impl Check<'_, '_> {
         let c = &mut self.sol.s.closures[id as usize];
         c.kind = Some(kind);
         let var = c.kind_var;
-        self.sol.ty.unify(var, self.world.prims[(prim::I8 + kind as u8) as usize]);
+        self.sol
+            .ty
+            .unify(var, self.sol.door.solver().prims[(prim::I8 + kind as u8) as usize]);
     }
     pub fn end_closure(&mut self, id: u32, val: Val) -> Val {
         let ret = self.s.f.ret.expect("set when it was begun");
@@ -1025,7 +1033,8 @@ impl Check<'_, '_> {
     pub fn struct_begin(&mut self, adt: AdtId, variant: u32, args: Option<Tys>, want: Want) -> Struct {
         let (ty, args) = self.struct_type(adt, args, want);
         // A bound may tell a closure its types.
-        self.sol.need(&self.world.adt(adt).needs, args);
+        let needs = &self.sol.adt(adt).needs;
+        self.sol.need(needs, args);
         self.flush();
         Struct { ty, args, adt, variant, fields: Vec::new(), wrong: false }
     }
@@ -1060,7 +1069,7 @@ impl Check<'_, '_> {
 }
 
 impl Elements {
-    pub fn want(&self, check: &Check<'_, '_>) -> Want {
+    pub fn want<W: Door>(&self, check: &Check<'_, '_, W>) -> Want {
         check.hint(self.now.unwrap_or(self.to))
     }
 }

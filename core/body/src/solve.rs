@@ -2,12 +2,12 @@
 //! What must hold waits in the solver's `Open`; here is only what the checker knows of it: the token, and which callee
 //! wants to know the impl.
 
-use crate::asked::Asked;
 use crate::code::ClosureKind;
 use crate::coerce::{Candidate, Step};
+use crate::door::{Door, Noted};
 use crate::infer::{Infer, Snapshot};
+use crate::items::*;
 use crate::types::{AssocId, Ty, TyKind, Tys, D};
-use crate::world::*;
 use rustc_hash::FxHashMap;
 use std::sync::atomic::Ordering::Relaxed;
 use traits::env::EnvId;
@@ -76,7 +76,6 @@ enum What<'w> {
 /// What must hold in one body.
 #[derive(Default)]
 pub struct SolveState {
-    pub asked: Asked,
     /// By question of `Open`: the token.
     pub toks: Vec<u32>,
     /// Questions whose impl a callee wants to know, and those that are answered already.
@@ -95,10 +94,9 @@ pub struct SolveState {
     pub candidates: Vec<Candidate>,
 }
 impl SolveState {
-    /// Emptied, for a body in this scope.
-    pub fn clear(&mut self, scope: ScopeId) {
+    /// Emptied, for the next body.
+    pub fn clear(&mut self) {
         let SolveState {
-            asked,
             toks,
             callees,
             impls,
@@ -112,7 +110,6 @@ impl SolveState {
             candidates: _,
         } = self;
         *methods = 0;
-        asked.begin(scope);
         toks.clear();
         callees.clear();
         impls.clear();
@@ -124,9 +121,10 @@ impl SolveState {
     }
 }
 
-pub struct Solver<'w> {
+pub struct Solver<'w, W> {
     pub ty: Infer<'w>,
-    pub world: &'w World,
+    pub door: Noted<'w, W>,
+    pub lang: &'w Lang,
     /// What the body may rely on for its own parameters.
     pub env: EnvId,
     /// In an impl of a trait: that trait for its type.
@@ -136,11 +134,12 @@ pub struct Solver<'w> {
     pub s: SolveState,
 }
 
-impl<'w> Solver<'w> {
-    pub fn new(world: &'w World) -> Self {
+impl<'w, W: Door> Solver<'w, W> {
+    pub fn new(door: &'w W) -> Self {
         Solver {
-            ty: Infer::new(world),
-            world,
+            ty: Infer::new(door.solver(), door.sees()),
+            door: Noted::new(door),
+            lang: door.lang(),
             env: 0,
             own_trait: None,
             open: Open::default(),
@@ -152,31 +151,24 @@ impl<'w> Solver<'w> {
         self.ty.clear();
         self.open.clear();
         self.owed.clear();
-        self.s.clear(scope);
+        self.s.clear();
+        self.door.begin(scope);
         (self.env, self.own_trait) = (env, own_trait);
     }
 
     // Questions to the tables, each noted.
 
-    #[inline]
-    pub fn ask(&mut self, question: Question) {
-        self.s.asked.note(question)
-    }
     pub fn func(&mut self, id: FnId) -> &'w Func {
-        self.ask(Question::Fn(id));
-        self.world.func(id)
+        self.door.func(id)
     }
     pub fn adt(&mut self, id: AdtId) -> &'w Adt {
-        self.ask(Question::Adt(id));
-        self.world.adt(id)
+        self.door.adt(id)
     }
     pub fn trait_(&mut self, id: TraitId) -> &'w Trait {
-        self.ask(Question::Trait(id));
-        self.world.trait_(id)
+        self.door.trait_(id)
     }
     pub fn const_(&mut self, id: ConstId) -> &'w Const {
-        self.ask(Question::Const(id));
-        self.world.const_(id)
+        self.door.const_(id)
     }
     /// The function of a trait of the language, by its number.
     pub fn trait_fn(&mut self, of: TraitId, n: usize) -> FnId {
@@ -356,7 +348,7 @@ impl<'w> Solver<'w> {
         if callee.is_none()
             && let Some(answer) = self.ty.a.known_yes(goal, self.env)
         {
-            return self.ask(Question::Answer(answer));
+            return self.door.relies_on(answer);
         }
         let known = self.ty.a.known(goal, self.env, 0);
         // Most have no variables and hold. Nothing of them is needed later but the number of the answer.
@@ -374,12 +366,12 @@ impl<'w> Solver<'w> {
         }
     }
     fn note_answer(&mut self, goal: Ty) {
-        if self.s.asked.off || goal.is_local() {
+        if self.door.is_off() || goal.is_local() {
             return;
         }
         let a = &self.ty.a;
         if let Some(answer) = a.table().find(a.ts.node(goal), goal, a.cut_env(goal, self.env)) {
-            self.ask(Question::Answer(answer))
+            self.door.relies_on(answer)
         }
     }
     /// Asks what came up since.
@@ -437,7 +429,7 @@ impl<'w> Solver<'w> {
         if v == V::No
             && let K::Trait(d) = self.ty.a.ts.k(goal)
         {
-            self.ask(Question::Impls(TraitId(d.0)))
+            self.door.relies_on_impls(TraitId(d.0))
         }
         Tri::of(v)
     }
@@ -489,7 +481,7 @@ impl<'w> Solver<'w> {
                     }
                 }
             }
-            if self.s.asked.off {
+            if self.door.is_off() {
                 continue;
             }
             let goal = self.ty.resolve(root);
@@ -501,7 +493,7 @@ impl<'w> Solver<'w> {
             if self.ty.a.ts.has(ty, flag::VAR | flag::ERR) || self.ty.a.plainly_sized(ty, self.env) {
                 continue;
             }
-            if self.has(ty, self.world.lang.sized) == Tri::No {
+            if self.has(ty, self.lang.sized) == Tri::No {
                 self.error(277, 0)
             }
         }
@@ -554,7 +546,7 @@ impl<'w> Solver<'w> {
                 if let Some(known) = self.marked(ty, COPIES) {
                     return known;
                 }
-                let is = self.has(ty, self.world.lang.copy);
+                let is = self.has(ty, self.lang.copy);
                 self.mark(ty, COPIES, is)
             }
         }
@@ -622,7 +614,7 @@ impl<'w> Solver<'w> {
                 self.drops(holds)
             }
             TyKind::Adt(adt, tys) => {
-                let lang = &self.world.lang;
+                let lang = self.lang;
                 if adt == lang.box_ || adt == lang.vec || adt == lang.string {
                     return Tri::Yes;
                 }
@@ -673,7 +665,11 @@ impl<'w> Solver<'w> {
     }
     /// It has an `impl Drop` itself.
     pub fn has_drop(&mut self, adt: AdtId) -> bool {
-        self.world.index.by.contains_key(&(D(self.world.lang.drop.0), K::Adt(D(adt.0))))
+        self.door
+            .solver()
+            .index
+            .by
+            .contains_key(&(D(self.lang.drop.0), K::Adt(D(adt.0))))
     }
     pub fn closure(&self, d: D) -> Option<&ClosureSig> {
         self.s.closures.iter().find(|c| c.d == d)

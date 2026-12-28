@@ -1,14 +1,15 @@
 //! Types as a body writes them. Signatures come from the tables.
 
+use crate::door::{Defaults, Door};
 use crate::index::Tape;
+use crate::items::{Def, Generics, ScopeId, Space, TraitId};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol};
-use crate::types::{length, AssocId, IntTy, Ty, TyKind, D};
-use crate::world::{Def, Generics, Question, ScopeId, Space, TraitId};
+use crate::types::{AssocId, Ty, TyKind, D};
 use traits::term::K;
 
-pub struct TyParser<'a, 'w> {
-    pub sol: &'a mut Solver<'w>,
+pub struct TyParser<'a, 'w, W> {
+    pub sol: &'a mut Solver<'w, W>,
     pub scope: ScopeId,
     pub tape: &'a Tape,
     /// The next token.
@@ -24,8 +25,8 @@ pub struct TyParser<'a, 'w> {
 
 type Res<T> = Result<T, String>;
 
-impl<'a, 'w> TyParser<'a, 'w> {
-    pub fn new(sol: &'a mut Solver<'w>, scope: ScopeId, tape: &'a Tape, at: u32) -> Self {
+impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
+    pub fn new(sol: &'a mut Solver<'w, W>, scope: ScopeId, tape: &'a Tape, at: u32) -> Self {
         TyParser {
             sol,
             scope,
@@ -97,7 +98,7 @@ impl<'a, 'w> TyParser<'a, 'w> {
         } else {
             None
         };
-        let left_out = name.is_none_or(|n| self.sol.world.text(n) == "'_");
+        let left_out = name.is_none_or(|n| self.sol.door.text(n) == "'_");
         let mut found = None;
         if left_out {
             // In a `fn` type each one that is left out is bound by it.
@@ -206,7 +207,7 @@ impl<'a, 'w> TyParser<'a, 'w> {
                         let read = self.trait_ref(None);
                         let count = self.binders.pop().expect("pushed").len() as u16;
                         let (of, args, assocs) = read?;
-                        if self.sol.world.w.traits[&D(of.0)].auto {
+                        if self.sol.door.solver().traits[&D(of.0)].auto {
                             autos.push(self.sol.ty.mk(K::DynAuto(D(of.0)), &[]))
                         } else {
                             parts.push(self.sol.ty.mk(K::DynTrait(D(of.0), count), &args[1..]));
@@ -227,7 +228,7 @@ impl<'a, 'w> TyParser<'a, 'w> {
                 // rustc's order: by the item's own hash; the tables' types have it so.
                 autos.sort_by_key(|t| {
                     if let K::DynAuto(d) = self.sol.ty.a.ts.k(*t) {
-                        self.sol.world.defs[d.0 as usize].hash
+                        self.sol.door.auto_trait_order(TraitId(d.0))
                     } else {
                         0
                     }
@@ -287,7 +288,7 @@ impl<'a, 'w> TyParser<'a, 'w> {
         if self.eat(Kind::Extern) {
             abi = "C".into();
             if self.peek() == Kind::Str {
-                if let Literal::Str(name) = self.sol.world.symbols.literal(self.tape.toks[self.at].sym) {
+                if let Literal::Str(name) = self.sol.door.literal_there(self.tape.toks[self.at].sym) {
                     abi = name.replace(' ', "_")
                 }
                 self.at += 1;
@@ -313,7 +314,7 @@ impl<'a, 'w> TyParser<'a, 'w> {
         };
         let tys = read();
         let count = self.binders.pop().expect("pushed").len();
-        let how = self.sol.world.global().text(&format!("{},0,{abi}", u8::from(safe)));
+        let how = self.sol.door.global().text(&format!("{},0,{abi}", u8::from(safe)));
         Ok(self.sol.ty.mk(K::FnPtr(how, count as u16), &tys?))
     }
 
@@ -342,26 +343,28 @@ impl<'a, 'w> TyParser<'a, 'w> {
     }
 
     fn ask(&mut self, space: Space, name: Symbol) -> Option<Def> {
-        self.sol.ask(Question::Name(self.scope, space, name));
-        self.sol.world.name(self.scope, space, name)
+        self.sol.door.name(self.scope, space, name)
     }
 
     /// The length of an array, or a constant as an argument.
     pub fn constant(&mut self) -> Res<Ty> {
         let tok = self.tape.toks[self.at];
-        let world = self.sol.world;
-        let g = world.global();
+
+        let g = self.sol.door.global();
         match self.peek() {
             Kind::Int => {
                 self.at += 1;
-                let &Literal::Int(n, _) = world.symbols.literal(tok.sym) else {
+                let &Literal::Int(n, _) = self.sol.door.literal_there(tok.sym) else {
                     return Err("no number".into());
                 };
-                Ok(length(world, n as u64))
+                Ok(self.sol.ty.length(n as u64))
             }
             Kind::True | Kind::False => {
                 self.at += 1;
-                Ok(g.mk(K::Value(g.text(if tok.kind == Kind::True { "1/1" } else { "0/1" })), &[world.prims[0]]))
+                Ok(g.mk(
+                    K::Value(g.text(if tok.kind == Kind::True { "1/1" } else { "0/1" })),
+                    &[self.sol.ty.plain.bool],
+                ))
             }
             Kind::Underscore => {
                 self.at += 1;
@@ -394,8 +397,7 @@ impl<'a, 'w> TyParser<'a, 'w> {
             self.expect(Kind::PathSep)?;
             name = self.tape.toks[self.at].sym;
             self.at += 1;
-            self.sol.ask(Question::Within(module, Space::Types, name));
-            def = self.sol.world.within(module, Space::Types, name);
+            def = self.sol.door.within(module, Space::Types, name);
         }
         match def {
             Some(Def::Param(n)) => {
@@ -409,20 +411,20 @@ impl<'a, 'w> TyParser<'a, 'w> {
             Some(Def::Adt(adt)) => {
                 let generics = &self.sol.adt(adt).generics;
                 let args = self.generic_args(generics, 0)?;
-                let args = self.fill_up(D(adt.0), generics, args, 0)?;
+                let args = self.fill_up(Defaults::Adt(adt), generics, args, 0)?;
                 let ty = self.sol.ty.mk(K::Adt(D(adt.0)), &args);
                 self.assoc_after(ty)
             }
             Some(Def::Alias(d)) => {
-                let alias = &self.sol.world.aliases[&d];
+                let alias = self.sol.door.alias(d);
                 let args = self.generic_args(&alias.generics, 0)?;
-                let args = self.fill_up(d, &alias.generics, args, 0)?;
+                let args = self.fill_up(Defaults::Alias(d), &alias.generics, args, 0)?;
                 let args = self.sol.ty.make_list(&args);
                 let ty = self.sol.inst(alias.ty, args);
                 self.assoc_after(ty)
             }
-            Some(_) => Err(format!("`{}` is not a type", self.sol.world.text(name))),
-            None => Err(format!("no type `{}`", self.sol.world.text(name))),
+            Some(_) => Err(format!("`{}` is not a type", self.sol.door.text(name))),
+            None => Err(format!("no type `{}`", self.sol.door.text(name))),
         }
     }
 
@@ -441,14 +443,14 @@ impl<'a, 'w> TyParser<'a, 'w> {
     }
     pub fn assoc_of(&mut self, ty: Ty, name: Symbol) -> Option<Ty> {
         for (of, goal) in self.sol.bounds_on(ty) {
-            if let Some((assoc, _)) = self.sol.world.trait_(of).assocs.iter().find(|a| a.0 == name).map(|a| (a.1, ())) {
+            if let Some((assoc, _)) = self.sol.door.trait_(of).assocs.iter().find(|a| a.0 == name).map(|a| (a.1, ())) {
                 let args = self.sol.ty.kids(goal);
                 return Some(self.sol.norm(assoc, args));
             }
         }
         // `Self::Name` in an impl: the trait is known by the scope.
         let trait_ref = self.sol.own_trait?;
-        let (assoc, pattern) = self.sol.world.assoc_named(trait_ref.0, name)?;
+        let (assoc, pattern) = self.sol.door.assoc_named(trait_ref.0, name)?;
         if self.sol.ty.a.ts.kid(trait_ref.1, 0) != ty {
             return None;
         }
@@ -459,12 +461,12 @@ impl<'a, 'w> TyParser<'a, 'w> {
     }
 
     fn assoc(&mut self, of: TraitId, args: &[Ty], name: Symbol) -> Res<Ty> {
-        let (assoc, pattern) = self.sol.world.assoc_named(of, name).ok_or("no such associated type")?;
+        let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or("no such associated type")?;
         let args = self.sol.ty.make_list(args);
         let goal = self.sol.plain_inst(pattern, args);
         // Its own parameters: lifetimes, and what is written.
         let mut all = self.sol.ty.a.ts.kids(goal).to_vec();
-        let kinds = self.sol.world.w.assocs[&D(assoc.0)].kinds.clone();
+        let kinds = self.sol.door.solver().assocs[&D(assoc.0)].kinds.clone();
         let own = Generics { kinds, outer: all.len(), unnamed: 0 };
         let written = self.generic_args(&own, all.len())?;
         all.extend(written);
@@ -513,14 +515,14 @@ impl<'a, 'w> TyParser<'a, 'w> {
     }
 
     /// Adds defaults, or holes, for arguments that were left out. `args` begin with parameter `from`.
-    pub fn fill_up(&mut self, of: D, generics: &Generics, mut args: Vec<Ty>, from: usize) -> Res<Vec<Ty>> {
+    pub fn fill_up(&mut self, of: Defaults, generics: &Generics, mut args: Vec<Ty>, from: usize) -> Res<Vec<Ty>> {
         let kinds = &generics.kinds[from..generics.kinds.len() - generics.unnamed];
         if args.len() > kinds.len() {
             return Err("too many type arguments".into());
         }
         let written = !args.is_empty();
         while args.len() < kinds.len() {
-            let default = self.sol.world.defaults.get(&(of, (from + args.len()) as u32)).copied();
+            let default = self.sol.door.default_of(of, (from + args.len()) as u32);
             let ty = match default {
                 Some(ty) if written || !self.in_expr => {
                     let list = self.sol.ty.make_list(&args);
@@ -548,11 +550,10 @@ impl<'a, 'w> TyParser<'a, 'w> {
             self.expect(Kind::PathSep)?;
             let name = self.tape.toks[self.at].sym;
             self.at += 1;
-            self.sol.ask(Question::Within(module, Space::Types, name));
-            def = self.sol.world.within(module, Space::Types, name);
+            def = self.sol.door.within(module, Space::Types, name);
         }
         let Some(Def::Trait(of)) = def else {
-            return Err(format!("no trait `{}`", self.sol.world.text(name)));
+            return Err(format!("no trait `{}`", self.sol.door.text(name)));
         };
         let placeholder = self_ty.unwrap_or(self.sol.ty.plain.erased);
         let generics = &self.sol.trait_(of).generics;
@@ -569,7 +570,7 @@ impl<'a, 'w> TyParser<'a, 'w> {
             self.expect(Kind::CloseParen)?;
             args.push(self.sol.ty.make_tuple(&params));
             let ret = self.result()?;
-            let output = self.sol.trait_assoc(self.sol.world.lang.fn_once, 0);
+            let output = self.sol.trait_assoc(self.sol.lang.fn_once, 0);
             assocs.push((output, args.clone(), ret));
         } else if self.open_angle() {
             let mut named = Vec::new();
@@ -598,27 +599,18 @@ impl<'a, 'w> TyParser<'a, 'w> {
                 }
             }
             self.close_angle()?;
-            args = self.fill_up(D(of.0), generics, args, 0)?;
+            args = self.fill_up(Defaults::Trait(of), generics, args, 0)?;
             for (name, ty) in named {
-                let (assoc, pattern) = self.sol.world.assoc_named(of, name).ok_or("no such associated type")?;
+                let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or("no such associated type")?;
                 let list = self.sol.ty.make_list(&args);
                 let goal = self.sol.plain_inst(pattern, list);
                 assocs.push((assoc, self.sol.ty.a.ts.kids(goal).to_vec(), ty));
             }
         }
-        let args = self.fill_up(D(of.0), generics, args, 0)?;
+        let args = self.fill_up(Defaults::Trait(of), generics, args, 0)?;
         Ok((of, args, assocs))
     }
 
-    /// A plain type by its name, without a table.
-    pub fn plain_named(&self, name: &str) -> Option<Ty> {
-        let world = self.sol.world;
-        IntTy::from_name(name).map(|int| world.plain_int(int)).or_else(|| match name {
-            "bool" => Some(world.prims[0]),
-            "char" => Some(world.prims[1]),
-            _ => None,
-        })
-    }
     pub fn kind(&self, ty: Ty) -> TyKind {
         self.sol.ty.kind(ty)
     }

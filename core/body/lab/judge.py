@@ -4,6 +4,7 @@
     judge.py                the 11 crates against rustc's facts and against the instructions that the lab writes
     judge.py --quick        the same for three small crates
     judge.py --count        also the instructions of the processor for each body, beside those of the build NAME (--beside NAME)
+    judge.py --asserts      with the checks of the reader's own state turned on
     judge.py --keep NAME    keeps the build under this name
 
 The lab is designs/joined-tuned. What it said and wrote lies in /scratch/derust/tuned, its data in /scratch/derust/joined/out.
@@ -44,10 +45,10 @@ def sources():
     return len(found), digest.hexdigest()[:16]
 
 
-def build():
-    target = f"{OUT}/target"
+def build(asserts):
+    target = f"{OUT}/target{'-asserts' if asserts else ''}"
     command = ["cargo", "build", "--release", "-q", "-p", "derust-body-lab", "--target-dir", target]
-    environment = dict(os.environ, RUSTFLAGS="-Ctarget-cpu=znver3 -Awarnings")
+    environment = dict(os.environ, RUSTFLAGS="-Ctarget-cpu=znver3 -Awarnings" + (" -Cdebug-assertions" if asserts else ""))
     subprocess.run(command, cwd=CORE, env=environment, check=True)
     return f"{target}/release/derust-body-lab"
 
@@ -103,13 +104,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--count", action="store_true")
+    parser.add_argument("--asserts", action="store_true")
     parser.add_argument("--beside", default="imported")
     parser.add_argument("--keep")
     args = parser.parse_args()
     crates = QUICK if args.quick else CRATES
     files, digest = sources()
     print(f"built from {CORE}: {files} files, hash {digest}")
-    binary = build()
+    binary = build(args.asserts)
     if args.keep:
         os.makedirs(f"{OUT}/bin", exist_ok=True)
         shutil.copy2(binary, f"{OUT}/bin/{args.keep}")

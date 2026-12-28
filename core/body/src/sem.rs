@@ -5,11 +5,12 @@ use crate::check::*;
 use crate::code::Const;
 use crate::code::*;
 use crate::coerce::{Adj, NoMethod};
+use crate::door::Door;
 use crate::emit::*;
+use crate::items::*;
 use crate::solve::Tri;
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::types::{IntTy, Ty, TyKind, Tys, D};
-use crate::world::*;
 use traits::term::K;
 
 /// A call whose arguments are read.
@@ -113,7 +114,7 @@ pub fn compares(op: BinOp) -> bool {
     op as u8 >= BinOp::Eq as u8
 }
 
-impl Check<'_, '_> {
+impl<W: Door> Check<'_, '_, W> {
     pub fn is_scalar(&self, ty: Ty) -> bool {
         self.sol.ty.is_int(ty)
             || self.sol.ty.is_float(ty)
@@ -160,7 +161,7 @@ impl Check<'_, '_> {
         let plain = self.sol.ty.plain;
         let (ty, value) = match tok.kind {
             Kind::True | Kind::False => (plain.bool, Const::Int((tok.kind == Kind::True).into())),
-            _ => match *self.world.symbols.literal(tok.sym) {
+            _ => match *self.sol.door.literal_there(tok.sym) {
                 Literal::Int(n, Some(int)) => (self.sol.ty.int(int), Const::Int(n)),
                 Literal::Int(n, None) => {
                     let ty = self.any_wanted(want).and_then(|ty| match self.sol.ty.kind(ty) {
@@ -175,7 +176,7 @@ impl Check<'_, '_> {
                     (ty.unwrap_or_else(|| self.sol.ty.int_var()), Const::Int(n))
                 }
                 Literal::Float(Some(of)) => (
-                    self.world.prims[crate::types::IntTy::Usize.prim() as usize + 1 + of as usize],
+                    self.sol.door.solver().prims[crate::types::IntTy::Usize.prim() as usize + 1 + of as usize],
                     Const::Float(tok.sym),
                 ),
                 Literal::Float(None) => {
@@ -228,8 +229,8 @@ impl Check<'_, '_> {
         let inst = self.emit(Op::Make, 0, variant as u16, ty, list, count);
         self.value(ty, inst)
     }
-    fn is_enum(&self, ty: Ty) -> bool {
-        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.world.adt(adt).is_enum)
+    fn is_enum(&mut self, ty: Ty) -> bool {
+        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_enum)
     }
 
     /// The same for an operand of an expression that may be all of its scope.
@@ -260,7 +261,7 @@ impl Check<'_, '_> {
                     _ => {
                         // It must have a sign, whatever it turns out to be.
                         let args = self.sol.ty.make_list(&[ty]);
-                        self.need_trait(self.world.lang.neg, args, None);
+                        self.need_trait(self.sol.lang.neg, args, None);
                     }
                 }
             }
@@ -288,7 +289,7 @@ impl Check<'_, '_> {
             }
             _ => {}
         }
-        let of = if not { self.world.lang.not } else { self.world.lang.neg };
+        let of = if not { self.sol.lang.not } else { self.sol.lang.neg };
         let args = self.sol.ty.make_list(&[ty]);
         if self.sol.holds(of, args) == Tri::No {
             self.error(600, at);
@@ -324,7 +325,7 @@ impl Check<'_, '_> {
         }
         let over = !self.is_built_in_deref(ty);
         let mut fact = Fact::None;
-        let id = self.sol.trait_fn(self.world.lang.deref, 0);
+        let id = self.sol.trait_fn(self.sol.lang.deref, 0);
         if over && self.facts.is_some() {
             let args = self.sol.ty.make_list(&[ty]);
             fact = Fact::Call(self.fact_call(id, args, first, self.at - 1));
@@ -396,7 +397,7 @@ impl Check<'_, '_> {
     }
     /// The left side has no operator of the language: which impl it is may tell what the right side should be.
     fn overloaded(&mut self, b: &mut Binary) {
-        let of = op_trait(&self.world.lang, b.op, false);
+        let of = op_trait(&self.sol.lang, b.op, false);
         let rhs = self.sol.ty.var();
         let args = self.sol.ty.make_list(&[b.lhs, rhs]);
         if self.sol.holds(of, args) == Tri::No {
@@ -558,7 +559,7 @@ impl Check<'_, '_> {
             {
                 let rhs = self.sol.ty.var();
                 let args = self.sol.ty.make_list(&[ty, rhs]);
-                if self.sol.holds(op_trait(&self.world.lang, op, true), args) == Tri::No {
+                if self.sol.holds(op_trait(&self.sol.lang, op, true), args) == Tri::No {
                     self.error(368, lhs.first)
                 }
             }
@@ -585,7 +586,7 @@ impl Check<'_, '_> {
         };
         let mut want = Want::None;
         if !self.may_be_built_in(op, ty) {
-            let of = op_trait(&self.world.lang, op, true);
+            let of = op_trait(&self.sol.lang, op, true);
             let rhs = self.sol.ty.var();
             let args = self.sol.ty.make_list(&[ty, rhs]);
             if self.sol.holds(of, args) == Tri::No {
@@ -609,7 +610,7 @@ impl Check<'_, '_> {
         (Assigned::To { pl, ty, at, from, op: Some(info) }, want)
     }
     fn assign_callee(&mut self, op: BinOp, args: Tys) -> u32 {
-        let of = op_trait(&self.world.lang, op, true);
+        let of = op_trait(&self.sol.lang, op, true);
         let id = self.sol.trait_fn(of, 0);
         let callee = self.new_callee(Callee::Fn { id, args, by: None });
         self.need_trait(of, args, Some(callee));
@@ -681,7 +682,7 @@ impl Check<'_, '_> {
                 return;
             }
             // A number, and something that is none: `x += &1`.
-            let of = op_trait(&self.world.lang, info.op, true);
+            let of = op_trait(&self.sol.lang, info.op, true);
             let args = self.sol.ty.make_list(&[ty, rhs.ty]);
             if self.sol.holds(of, args) == Tri::No {
                 self.error(277, info.at);
@@ -777,15 +778,15 @@ impl Check<'_, '_> {
     fn field_of(&mut self, val: Val, name: Tok, at: u32, hold: u32) -> Val {
         let fact = val.fact;
         let mut now = val;
-        let index = (name.kind == Kind::Int).then(|| self.world.text(name.sym).parse::<u32>().unwrap_or(u32::MAX));
+        let index = (name.kind == Kind::Int).then(|| self.sol.door.text(name.sym).parse::<u32>().unwrap_or(u32::MAX));
         for _ in 0..32 {
             now.ty = self.settle_if_open(now.ty);
             let found = match self.sol.ty.kind(now.ty) {
                 TyKind::Error => return self.error_val(),
-                TyKind::Adt(adt, args) if !self.world.adt(adt).is_enum && !self.is_box(now.ty) => {
+                TyKind::Adt(adt, args) if !self.sol.adt(adt).is_enum && !self.is_box(now.ty) => {
                     let fields = &self.sol.adt(adt).variants[0].fields;
                     // What is private in another crate is passed over.
-                    let own = self.sol.adt(adt).krate == self.world.krate;
+                    let own = self.sol.adt(adt).krate == self.sol.door.krate();
                     fields.iter().position(|f| f.name == name.sym && (own || f.public)).map(|n| {
                         let ty = self.sol.inst(fields[n].ty, args);
                         (n as u32, ty)
@@ -864,7 +865,7 @@ impl Check<'_, '_> {
                 }
                 _ => {}
             }
-            let of = self.world.lang.index;
+            let of = self.sol.lang.index;
             let any = self.sol.ty.var();
             let args = self.sol.ty.make_list(&[now.ty, any]);
             if self.sol.holds(of, args) != Tri::No {
@@ -940,7 +941,7 @@ impl Check<'_, '_> {
                 base = Val { ty: slice, is: Is::Place(pl), ..val };
             }
         }
-        let of = self.world.lang.index;
+        let of = self.sol.lang.index;
         let want = self.sol.ty.var();
         let args = self.sol.ty.make_list(&[base.ty, want]);
         self.need_trait(of, args, None);
@@ -1116,7 +1117,7 @@ impl Check<'_, '_> {
                     return wrong;
                 }
                 _ => {
-                    let lang = &self.world.lang;
+                    let lang = self.sol.lang;
                     for (of, kind) in [
                         (lang.fn_, ClosureKind::Fn),
                         (lang.fn_mut, ClosureKind::FnMut),
@@ -1138,7 +1139,7 @@ impl Check<'_, '_> {
                             return wrong;
                         };
                         let callee = self.call_closure(now, params, Some(kind), (first, last));
-                        let out = self.sol.trait_assoc(self.world.lang.fn_once, 0);
+                        let out = self.sol.trait_assoc(self.sol.lang.fn_once, 0);
                         let ret = self.sol.norm(out, args);
                         self.flush();
                         return Call {
@@ -1169,7 +1170,7 @@ impl Check<'_, '_> {
     fn call_closure(&mut self, val: Val, params: Ty, kind: Option<ClosureKind>, span: (u32, u32)) -> u32 {
         let closure = self.closure_of(val.ty);
         let kind = kind.or_else(|| closure.and_then(|id| self.sol.s.closures[id as usize].kind));
-        let lang = &self.world.lang;
+        let lang = self.sol.lang;
         let of = match kind {
             Some(ClosureKind::FnMut) => lang.fn_mut,
             Some(ClosureKind::FnOnce) => lang.fn_once,
@@ -1404,12 +1405,12 @@ impl Check<'_, '_> {
     }
 
     pub fn symbol(&self, text: &str) -> Option<Symbol> {
-        self.world.symbols.find(text)
+        self.sol.door.symbol(text)
     }
 
     /// `a..b` and its kin.
     pub fn range(&mut self, from: Option<Val>, to: Option<Val>, closed: bool, first: u32) -> Val {
-        let lang = &self.world.lang;
+        let lang = self.sol.lang;
         let adt = match (from.is_some(), to.is_some(), closed) {
             (true, true, true) => lang.range_inclusive,
             (true, true, false) => lang.range,
@@ -1437,7 +1438,7 @@ impl Check<'_, '_> {
         if adt == lang.range_inclusive {
             let new = self
                 .symbol("new")
-                .and_then(|new| self.world.inherent(K::Adt(D(adt.0)), new).first().copied());
+                .and_then(|new| self.sol.door.inherent(K::Adt(D(adt.0)), new).first().copied());
             let Some(Member::Fn(id)) = new else {
                 return self.error_val();
             };
@@ -1469,7 +1470,7 @@ impl Check<'_, '_> {
             return self.cast_scalar(val, to, at);
         }
         if let (TyKind::Adt(adt, _), TyKind::Int(_)) = (self.sol.ty.kind(from), self.sol.ty.kind(to))
-            && self.world.adt(adt).is_enum
+            && self.sol.adt(adt).is_enum
             && self.sol.adt(adt).variants.iter().all(|v| v.shape == Shape::Unit)
         {
             // The number of the variant.

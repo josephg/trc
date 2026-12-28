@@ -17,10 +17,10 @@ macro_rules! id {
     )* };
 }
 
-mod asked;
 mod check;
 pub mod code;
 mod coerce;
+pub mod door;
 mod drops;
 mod emit;
 mod exhaust;
@@ -29,7 +29,8 @@ mod finish;
 mod flow;
 mod index;
 mod infer;
-pub mod load;
+
+pub mod items;
 mod pat;
 mod path;
 mod sem;
@@ -39,26 +40,27 @@ mod tree;
 pub mod ty_parse;
 pub mod types;
 mod walk;
-pub mod world;
 
 use code::Checked;
+use door::Door;
 use facts::Facts;
-use world::{BodyId, World};
+use items::BodyId;
 
 /// What a thread keeps from body to body.
-pub struct Worker<'w> {
-    kept: check::Kept<'w>,
+pub struct Worker<'w, W> {
+    kept: check::Kept<'w, W>,
 }
 
-impl<'w> Worker<'w> {
-    pub fn new(world: &'w World) -> Self {
-        Worker { kept: check::Kept::new(world) }
+impl<'w, W: Door> Worker<'w, W> {
+    pub fn new(door: &'w W) -> Self {
+        Worker { kept: check::Kept::new(door) }
     }
     /// From here on a body does not say what it relied on.
     pub fn note_nothing(&mut self) {
         self.kept.note_nothing()
     }
-    pub fn check(&mut self, world: &'w World, body: BodyId, facts: Option<&mut Facts>) -> Checked {
-        check::Check::new(world, &mut self.kept, body, facts).run()
+    /// Reads a body. `facts`: where to write what is found of each expression, for a comparison with rustc.
+    pub fn check(&mut self, body: BodyId, facts: Option<&mut Facts>) -> Checked {
+        check::Check::new(&mut self.kept, body, facts).run()
     }
 }

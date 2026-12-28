@@ -3,9 +3,10 @@
 //! It is what a code generator would read next. It has no text and no type variables. The interpreter runs it and
 //! refuses what a code generator would get wrong: a value used twice, a drop of what was moved, a value that is lost.
 
+use crate::door::Question;
+use crate::items::{ConstId, FnId, ImplId};
 use crate::token::Symbol;
 use crate::types::{Ty, Tys};
-use crate::world::{ConstId, FnId, ImplId, Question};
 
 id!(
     /// A closure of this body, by its place in `Code::fns`; 0 is the body itself and no closure.

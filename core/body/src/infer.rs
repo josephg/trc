@@ -2,10 +2,13 @@
 //! them. Nothing here can write code or names, so a trial leaves no trace.
 
 use crate::types::{kind, length, length_of, IntTy, Ty, TyKind, Tys};
-use crate::world::World;
 use traits::env::EnvId;
 use traits::solve::{Asker, Mark, Mode, Rules};
 use traits::term::{flag, prim, D, K};
+use traits::world::World;
+
+/// Lengths of arrays up to this one are known without a search.
+const MOST_LENGTHS: u64 = 64;
 
 /// Types that the checker itself speaks of.
 #[derive(Clone, Copy)]
@@ -22,7 +25,7 @@ pub struct Plain {
 impl Plain {
     pub fn new(world: &World) -> Plain {
         let str = world.prims[prim::STR as usize];
-        let g = world.global();
+        let g = &world.g;
         Plain {
             unit: world.unit,
             bool: world.prims[0],
@@ -44,7 +47,9 @@ pub struct Snapshot {
 
 /// It stays with the worker, and is emptied for each body.
 pub struct Infer<'w> {
-    pub world: &'w World,
+    world: &'w World,
+    /// By number: the terms of the lengths that are used most.
+    lengths: Vec<Ty>,
     pub plain: Plain,
     pub a: Asker<'w>,
     /// Lists of types that belong to no term yet.
@@ -62,11 +67,13 @@ pub struct Infer<'w> {
 }
 
 impl<'w> Infer<'w> {
-    pub fn new(world: &'w World) -> Self {
+    /// `sees`: by number, whether the crate of the bodies sees this one.
+    pub fn new(world: &'w World, sees: &'w [bool]) -> Self {
         let mut a = Asker::new(world, Rules::Old, Mode::Check);
-        a.sees = Some(&world.sees);
+        a.sees = Some(sees);
         Infer {
             world,
+            lengths: (0..=MOST_LENGTHS).map(|n| length(world, &[], n)).collect(),
             plain: Plain::new(world),
             a,
             lists: Vec::new(),
@@ -177,7 +184,7 @@ impl<'w> Infer<'w> {
         }
     }
     pub fn int(&self, int: IntTy) -> Ty {
-        self.world.plain_int(int)
+        self.world.prims[int.prim() as usize]
     }
     pub fn make_ref(&mut self, mutable: bool, to: Ty) -> Ty {
         self.a.ts.reference(mutable, self.plain.erased, to)
@@ -186,11 +193,11 @@ impl<'w> Infer<'w> {
         self.mk(K::Tuple, tys)
     }
     pub fn make_array(&mut self, of: Ty, len: u64) -> Ty {
-        let len = length(self.world, len);
+        let len = length(self.world, &self.lengths, len);
         self.mk(K::Array, &[of, len])
     }
     pub fn len_of(&self, len: Ty) -> Option<u64> {
-        length_of(self.world, self.shallow(len))
+        length_of(self.world, &self.lengths, self.shallow(len))
     }
     pub fn error(&mut self) -> Ty {
         self.plain.error
@@ -399,6 +406,9 @@ impl<'w> Infer<'w> {
             }
         }
         self.nevers = nevers;
+    }
+    pub fn length(&self, n: u64) -> Ty {
+        length(self.world, &self.lengths, n)
     }
     pub fn env(&self, env: EnvId) -> &'w traits::env::Env {
         self.world.envs.get(env)

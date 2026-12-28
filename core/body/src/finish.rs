@@ -4,6 +4,7 @@
 use crate::check::*;
 use crate::code::*;
 use crate::coerce::Adj;
+use crate::door::Door;
 use crate::emit::*;
 use crate::facts::Adjust;
 use crate::sem::compares;
@@ -11,23 +12,23 @@ use crate::solve::Tri;
 use crate::token::Mark;
 use crate::types::{Ty, TyKind, Tys};
 
-impl Check<'_, '_> {
+impl<W: Door> Check<'_, '_, W> {
     pub fn finish(mut self) -> Checked {
         for (ty, tok) in std::mem::take(&mut self.s.repeats) {
             let args = self.sol.ty.make_list(&[ty]);
-            let goal = self.sol.goal(self.world.lang.copy, args);
+            let goal = self.sol.goal(self.sol.lang.copy, args);
             self.sol.register(goal, tok, None);
         }
         self.sol.settle();
         // Before edition 2024, what only a `!` came to is `()`.
-        self.sol.ty.fall_back(self.world.edition < 2024);
+        self.sol.ty.fall_back(self.sol.door.edition() < 2024);
         self.sol.settle();
         self.check_casts();
         self.sol.settle();
         self.settle_closures();
         self.sol.settle();
         // Before edition 2024, what only a `!` came to is `()`.
-        self.sol.ty.fall_back(self.world.edition < 2024);
+        self.sol.ty.fall_back(self.sol.door.edition() < 2024);
         self.sol.settle();
         self.sol.close();
         for (code, at) in std::mem::take(&mut self.sol.s.errors) {
@@ -48,7 +49,7 @@ impl Check<'_, '_> {
                 .into_iter()
                 .map(|(code, at)| Error { code, at })
                 .collect();
-            return Checked { code: None, errors, deps: self.sol.s.asked.list() };
+            return Checked { code: None, errors, deps: self.sol.door.list() };
         }
         self.settle_late();
         // BACK: the impl that a call goes to was found later than the call was written.
@@ -70,7 +71,7 @@ impl Check<'_, '_> {
             self.s.give_back(done);
         }
         let code = Code { fns, ..self.s.out.clone() };
-        Checked { code: Some(code), errors: Vec::new(), deps: self.sol.s.asked.list() }
+        Checked { code: Some(code), errors: Vec::new(), deps: self.sol.door.list() }
     }
 
     fn check_casts(&mut self) {
@@ -195,7 +196,7 @@ impl Check<'_, '_> {
                 },
             };
             // Until edition 2021 a closure takes whole variables.
-            if self.world.edition < 2021 {
+            if self.sol.door.edition() < 2021 {
                 way.clear()
             }
             // An element is not taken alone: all of the array is.
@@ -375,7 +376,7 @@ impl Check<'_, '_> {
                 }
                 Late::Call { f, borrow, callee, ty, fact, expr } => {
                     let kind = self.closure_of(ty).and_then(|id| self.sol.s.closures[id as usize].kind);
-                    let lang = &self.world.lang;
+                    let lang = self.sol.lang;
                     let of = match kind {
                         Some(ClosureKind::FnMut) => {
                             let by_ref = self.sol.ty.make_ref(true, ty);
@@ -406,7 +407,7 @@ impl Check<'_, '_> {
                     let id = self.sol.trait_fn(of, 0);
                     if let (Some(facts), Fact::Adjust(expr, n)) = (&mut self.facts, expr) {
                         let list = &mut facts.exprs[expr as usize].2;
-                        if of == self.world.lang.fn_mut {
+                        if of == self.sol.lang.fn_mut {
                             list[n as usize] = Adjust::RefMut
                         } else {
                             list.truncate(n as usize)

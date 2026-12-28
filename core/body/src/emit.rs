@@ -3,10 +3,11 @@
 use crate::check::{Check, Late};
 use crate::code::*;
 use crate::coerce::Adj;
+use crate::door::Door;
 use crate::facts::Adjust;
+use crate::items::{Def, TraitId};
 use crate::solve::Tri;
 use crate::types::{Ty, TyKind, Tys, D};
-use crate::world::{Def, TraitId};
 use traits::term::K;
 
 pub const NONE: u32 = u32::MAX;
@@ -301,7 +302,7 @@ pub struct Path {
     pub coarse: bool,
 }
 
-impl<'w> Check<'w, '_> {
+impl<'w, W: Door> Check<'w, '_, W> {
     // Instructions.
 
     pub fn unit(&mut self) -> Operand {
@@ -553,7 +554,7 @@ impl<'w> Check<'w, '_> {
             let kind = self.sol.ty.kind(ty);
             let coarse = match (kind, proj) {
                 (TyKind::Ref { .. } | TyKind::Ptr { .. }, _) | (_, Proj::Index(_)) => return None,
-                (TyKind::Adt(adt, _), Proj::Field { .. }) => self.world.adt(adt).is_enum,
+                (TyKind::Adt(adt, _), Proj::Field { .. }) => self.sol.adt(adt).is_enum,
                 (_, Proj::At { .. } | Proj::Sub { .. }) => true,
                 _ => false,
             };
@@ -721,7 +722,7 @@ impl<'w> Check<'w, '_> {
             // BACK: calls of `deref` and `index` that were written become `deref_mut` and `index_mut`, when the use of
             // the place is seen.
             self.s.overs[over as usize].mutable = true;
-            let lang = &self.world.lang;
+            let lang = self.sol.lang;
             let of = if index { lang.index_mut } else { lang.deref_mut };
             let id = self.sol.trait_fn(of, 0);
             if let Callee::Fn { id: was, args, .. } = self.s.out.callees[callee as usize] {
@@ -781,7 +782,7 @@ impl<'w> Check<'w, '_> {
         fact: Fact,
         hold: u32,
     ) -> Val {
-        let lang = &self.world.lang;
+        let lang = self.sol.lang;
         let of = if index.is_some() { lang.index } else { lang.deref };
         let (borrow, before, base) = match borrowed {
             Some(done) => done,
@@ -967,7 +968,7 @@ impl<'w> Check<'w, '_> {
         matches!(self.sol.ty.kind(ty), TyKind::Ref { .. } | TyKind::Ptr { .. }) || self.is_box(ty)
     }
     pub fn is_box(&self, ty: Ty) -> bool {
-        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if adt == self.world.lang.box_)
+        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if adt == self.sol.lang.box_)
     }
     /// The facts of an adjustment whose code is written in another way.
     fn fact_adjusts(&mut self, fact: u32, adj: Adj, from: Ty) {
@@ -1552,7 +1553,7 @@ impl<'w> Check<'w, '_> {
     fn sig_pointer(&mut self, ty: Ty) -> Option<Ty> {
         match self.sol.ty.kind(ty) {
             TyKind::FnDef(id, tys) => {
-                let sig = self.world.w.fns[&D(id.0)].sig.e;
+                let sig = self.sol.door.solver().fns[&D(id.0)].sig.e;
                 Some(self.sol.inst(sig, tys))
             }
             TyKind::Closure(d, _) => {
@@ -1564,7 +1565,7 @@ impl<'w> Check<'w, '_> {
                 let (params, ret) = (self.sol.ty.a.ts.kid(sig, 0), self.sol.ty.a.ts.kid(sig, 1));
                 let mut all = self.sol.ty.a.ts.kids(params).to_vec();
                 all.push(ret);
-                let how = self.world.global().text("1,0,Rust");
+                let how = self.sol.door.global().text("1,0,Rust");
                 Some(self.sol.ty.mk(K::FnPtr(how, count), &all))
             }
             _ => None,
@@ -1576,7 +1577,7 @@ impl<'w> Check<'w, '_> {
     fn stays(&self, ty: Ty) -> bool {
         match self.sol.ty.raw(ty) {
             TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Param(_) => true,
-            TyKind::Adt(adt, _) => adt != self.world.lang.box_,
+            TyKind::Adt(adt, _) => adt != self.sol.lang.box_,
             // Not told yet: then it is the same whatever it will be. One that was told may be a reference by now.
             TyKind::Var(_) => self.sol.ty.open_var(ty).is_some(),
             _ => false,
@@ -1628,11 +1629,11 @@ impl<'w> Check<'w, '_> {
     pub fn closure_of(&self, ty: Ty) -> Option<u32> {
         self.sol.closure_id(ty)
     }
-    pub fn is_unit_def(&self, def: Def) -> bool {
+    pub fn is_unit_def(&mut self, def: Def) -> bool {
         match def {
             Def::Const(_) => true,
             Def::Variant(..) => true,
-            Def::Adt(id) => !self.world.adt(id).is_enum,
+            Def::Adt(id) => !self.sol.adt(id).is_enum,
             _ => false,
         }
     }

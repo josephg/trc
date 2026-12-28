@@ -1,0 +1,271 @@
+//! What a body is told of the things outside of it: names, signatures, types, traits and impls, as rows. `door.rs` says
+//! how it asks for them.
+
+use crate::token::Symbol;
+use crate::types::{AssocId, Ty, D};
+use std::ops::Range;
+use traits::env::EnvId;
+use traits::term::K;
+use traits::world::Sch;
+
+id!(ScopeId, BodyId, FnId, AdtId, TraitId, ImplId, ConstId, ModuleId, AliasId);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Space {
+    Types,
+    Values,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Def {
+    Fn(FnId),
+    Adt(AdtId),
+    Variant(AdtId, u32),
+    Trait(TraitId),
+    Const(ConstId),
+    Module(ModuleId),
+    Alias(AliasId),
+    /// A plain type; or `Self` within an impl.
+    Type(Ty),
+    /// `Self(..)`: the struct that this type is.
+    SelfCtor(Ty),
+    /// A parameter of the item, for a type or a constant.
+    Param(u32),
+    ConstParam(u32),
+}
+
+/// The outermost part of a type, by which inherent impls are kept.
+pub type Head = K;
+
+/// Parameters are numbered through: those of the impl or trait first (in a trait, 0 is `Self`), then the item's own.
+#[derive(Default, Debug)]
+pub struct Generics {
+    /// `r`, `t` or `c` for each: lifetimes have numbers, too.
+    pub kinds: Box<[u8]>,
+    pub outer: usize,
+    /// How many at the end stand for `impl Trait` in a parameter.
+    pub unnamed: usize,
+}
+
+/// How a method takes its receiver, compared with `Self`: a property of its declaration, which no lookup need try out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Receiver {
+    /// It is no method.
+    #[default]
+    None,
+    Value,
+    Ref {
+        mutable: bool,
+    },
+    /// `self: Rc<Self>` and the like.
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Container {
+    None,
+    Impl(ImplId),
+    Trait(TraitId),
+    Constructor(AdtId, u32),
+}
+
+pub struct Func {
+    pub name: Symbol,
+    pub generics: Generics,
+    /// Free lifetimes are erased.
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub receiver: Receiver,
+    pub container: Container,
+    pub public: bool,
+    pub variadic: bool,
+    /// What its use demands, without `T: Sized` and lifetimes; and whose parameters must be `Sized`.
+    pub needs: Vec<Sch>,
+    pub sized: Vec<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
+    Unit,
+    Tuple,
+    Named,
+}
+
+pub struct Field {
+    pub name: Symbol,
+    pub ty: Ty,
+    pub public: bool,
+}
+pub struct Variant {
+    pub name: Symbol,
+    pub shape: Shape,
+    pub fields: Vec<Field>,
+    pub constructor: Option<FnId>,
+}
+pub struct Adt {
+    pub name: Symbol,
+    pub generics: Generics,
+    pub is_enum: bool,
+    pub is_union: bool,
+    pub krate: u32,
+    pub variants: Vec<Variant>,
+    pub needs: Vec<Sch>,
+    /// There is a value of it, whatever its arguments are.
+    pub inhabited: bool,
+}
+pub struct Trait {
+    pub name: Symbol,
+    pub generics: Generics,
+    pub fns: Vec<(Symbol, FnId)>,
+    pub consts: Vec<(Symbol, ConstId)>,
+    pub assocs: Vec<(Symbol, AssocId)>,
+    /// Itself, then all above it, for its own parameters.
+    pub supers: Vec<(TraitId, Ty)>,
+}
+/// An `impl` without a trait.
+pub struct Inherent {
+    pub generics: Generics,
+    pub self_ty: Ty,
+    pub needs: Vec<Sch>,
+    pub krate: u32,
+}
+pub struct Const {
+    pub ty: Ty,
+    pub generics: Generics,
+    pub is_static: bool,
+    pub container: Container,
+}
+pub struct Alias {
+    pub ty: Ty,
+    pub generics: Generics,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Owner {
+    Fn,
+    Const,
+}
+
+/// Something that a method or a path may mean, found by the head of a type and a name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Member {
+    Fn(FnId),
+    Const(ConstId),
+}
+
+pub struct Body {
+    pub d: D,
+    pub owner: Owner,
+    pub scope: ScopeId,
+    pub toks: Range<u32>,
+    pub params: Vec<Param>,
+    pub ret: Ty,
+    pub env: EnvId,
+    pub generics: Generics,
+    /// In an impl of a trait: that trait for this type.
+    pub own_trait: Option<(TraitId, Ty)>,
+    /// The opaque types whose hidden type it tells.
+    pub own: Vec<D>,
+    /// The types of constant parameters.
+    pub const_params: Vec<(u32, Ty)>,
+    /// By where their text begins.
+    pub closures: Vec<(u32, D)>,
+}
+pub struct Param {
+    pub pattern: Range<u32>,
+    pub ty: Ty,
+}
+
+macro_rules! lang {
+    (traits { $($trait_:ident: $trait_path:literal,)* } types { $($adt:ident: $adt_path:literal,)* }) => {
+        /// The items that the language itself knows.
+        #[derive(Clone, Copy, Debug)]
+        pub struct Lang {
+            $(pub $trait_: TraitId,)*
+            $(pub $adt: AdtId,)*
+        }
+        impl Lang {
+            /// Finds them by where they stand. `Err`: the one that is not there.
+            pub fn by_path(find: impl Fn(&str) -> Option<D>) -> Result<Lang, &'static str> {
+                Ok(Lang {
+                    $($trait_: TraitId(find($trait_path).ok_or($trait_path)?.0),)*
+                    $($adt: AdtId(find($adt_path).ok_or($adt_path)?.0),)*
+                })
+            }
+        }
+    };
+}
+
+lang! {
+    traits {
+        copy: "core::marker::Copy",
+        clone: "core::clone::Clone",
+        drop: "core::ops::drop::Drop",
+        default: "core::default::Default",
+        from: "core::convert::From",
+        deref: "core::ops::deref::Deref",
+        deref_mut: "core::ops::deref::DerefMut",
+        index: "core::ops::index::Index",
+        index_mut: "core::ops::index::IndexMut",
+        fn_once: "core::ops::function::FnOnce",
+        fn_mut: "core::ops::function::FnMut",
+        fn_: "core::ops::function::Fn",
+        iterator: "core::iter::traits::iterator::Iterator",
+        into_iterator: "core::iter::traits::collect::IntoIterator",
+        eq: "core::cmp::PartialEq",
+        ord: "core::cmp::PartialOrd",
+        neg: "core::ops::arith::Neg",
+        not: "core::ops::bit::Not",
+        add: "core::ops::arith::Add",
+        sub: "core::ops::arith::Sub",
+        mul: "core::ops::arith::Mul",
+        div: "core::ops::arith::Div",
+        rem: "core::ops::arith::Rem",
+        bit_and: "core::ops::bit::BitAnd",
+        bit_or: "core::ops::bit::BitOr",
+        bit_xor: "core::ops::bit::BitXor",
+        shl: "core::ops::bit::Shl",
+        shr: "core::ops::bit::Shr",
+        add_assign: "core::ops::arith::AddAssign",
+        sub_assign: "core::ops::arith::SubAssign",
+        mul_assign: "core::ops::arith::MulAssign",
+        div_assign: "core::ops::arith::DivAssign",
+        rem_assign: "core::ops::arith::RemAssign",
+        bit_and_assign: "core::ops::bit::BitAndAssign",
+        bit_or_assign: "core::ops::bit::BitOrAssign",
+        bit_xor_assign: "core::ops::bit::BitXorAssign",
+        shl_assign: "core::ops::bit::ShlAssign",
+        shr_assign: "core::ops::bit::ShrAssign",
+        try_: "core::ops::try_trait::Try",
+        from_residual: "core::ops::try_trait::FromResidual",
+        sized: "core::marker::Sized",
+        unsize: "core::marker::Unsize",
+        coerce_unsized: "core::ops::unsize::CoerceUnsized",
+        display: "core::fmt::Display",
+        debug: "core::fmt::Debug",
+        lower_hex: "core::fmt::LowerHex",
+        upper_hex: "core::fmt::UpperHex",
+        octal: "core::fmt::Octal",
+        binary: "core::fmt::Binary",
+        pointer: "core::fmt::Pointer",
+        lower_exp: "core::fmt::LowerExp",
+        upper_exp: "core::fmt::UpperExp",
+    }
+    types {
+        box_: "alloc::boxed::Box",
+        option: "core::option::Option",
+        result: "core::result::Result",
+        vec: "alloc::vec::Vec",
+        string: "alloc::string::String",
+        arguments: "core::fmt::Arguments",
+        range: "core::ops::range::Range",
+        range_inclusive: "core::ops::range::RangeInclusive",
+        range_from: "core::ops::range::RangeFrom",
+        range_to: "core::ops::range::RangeTo",
+        range_to_inclusive: "core::ops::range::RangeToInclusive",
+        range_full: "core::ops::range::RangeFull",
+        manually_drop: "core::mem::manually_drop::ManuallyDrop",
+        phantom: "core::marker::PhantomData",
+        control_flow: "core::ops::control_flow::ControlFlow",
+    }
+}

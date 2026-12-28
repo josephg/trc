@@ -1,16 +1,17 @@
 //! One body while it is checked.
 
 use crate::code::*;
+use crate::door::Door;
 use crate::emit::*;
 use crate::facts::{Facts, Span};
 use crate::index::Tape;
+use crate::items::*;
 use crate::pat::PatNode;
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::ty_parse::TyParser;
 use crate::types::{AssocId, Ty, TyKind, Tys, D};
 use crate::walk::Cx;
-use crate::world::*;
 use traits::term::K;
 
 /// What the surroundings know of an expression's type. rustc: `Expectation`.
@@ -226,23 +227,22 @@ fn clear_code(code: &mut Code) {
 }
 
 /// What a worker keeps.
-pub struct Kept<'w> {
-    sol: Solver<'w>,
+pub struct Kept<'w, W> {
+    sol: Solver<'w, W>,
     body: BodyState,
 }
-impl<'w> Kept<'w> {
-    pub fn new(world: &'w World) -> Self {
-        Kept { sol: Solver::new(world), body: BodyState::default() }
+impl<'w, W: Door> Kept<'w, W> {
+    pub fn new(door: &'w W) -> Self {
+        Kept { sol: Solver::new(door), body: BodyState::default() }
     }
     pub fn note_nothing(&mut self) {
-        self.sol.s.asked.off = true
+        self.sol.door.turn_off()
     }
 }
 
-pub struct Check<'w, 's> {
-    pub world: &'w World,
+pub struct Check<'w, 's, W> {
     pub body: BodyId,
-    pub sol: &'s mut Solver<'w>,
+    pub sol: &'s mut Solver<'w, W>,
     pub s: &'s mut BodyState,
     pub facts: Option<&'s mut Facts>,
     /// The next token.
@@ -261,18 +261,17 @@ pub struct Check<'w, 's> {
     pub no_struct: bool,
 }
 
-impl<'w, 's> Check<'w, 's> {
-    pub fn new(world: &'w World, kept: &'s mut Kept<'w>, body: BodyId, facts: Option<&'s mut Facts>) -> Self {
+impl<'w, 's, W: Door> Check<'w, 's, W> {
+    pub fn new(kept: &'s mut Kept<'w, W>, body: BodyId, facts: Option<&'s mut Facts>) -> Self {
         let Kept { sol, body: s } = kept;
         s.clear();
-        let item = world.body(body);
+        let item = sol.door.body(body);
         sol.begin(item.scope, item.env, item.own_trait);
         sol.ty.a.own.extend_from_slice(&item.own);
-        s.tape.load(world.toks(&item.toks));
+        s.tape.load(sol.door.tokens(&item.toks));
         s.scopes.push((item.scope, 0));
         let own = s.tape.toks.len() as u32 - 1;
         let mut check = Check {
-            world,
             body,
             sol,
             s,
@@ -295,7 +294,7 @@ impl<'w, 's> Check<'w, 's> {
     }
 
     fn whole(&mut self) {
-        let item = self.world.body(self.body);
+        let item = self.sol.door.body(self.body);
         // Types of the item itself speak of its own parameters, but its associated types may be known here.
         let ret = self.sol.normal(item.ret);
         let ret = self.sol.open_opaques(ret);
@@ -305,7 +304,7 @@ impl<'w, 's> Check<'w, 's> {
             let mut taken = Vec::new();
             for param in &item.params {
                 let ty = self.sol.normal(param.ty);
-                let toks = self.world.toks(&param.pattern);
+                let toks = self.sol.door.tokens(&param.pattern);
                 // `self` in any of its forms, a name, or `mut` and a name.
                 let name = match toks {
                     [.., name] if name.kind == Kind::SelfValue => Some(*name),
@@ -480,8 +479,7 @@ impl<'w, 's> Check<'w, 's> {
     }
     pub fn item_named(&mut self, space: Space, sym: Symbol) -> Option<Def> {
         let scope = self.scope_id();
-        self.sol.ask(Question::Name(scope, space, sym));
-        self.world.name(scope, space, sym)
+        self.sol.door.name(scope, space, sym)
     }
     /// In a pattern, does this name mean an item?
     pub fn names_item(&mut self, sym: Symbol) -> bool {
@@ -518,12 +516,12 @@ impl<'w, 's> Check<'w, 's> {
         let open = self.at;
         let close = self.s.tape.close(open);
         self.next();
-        if self.world.text(name.sym) != "format_args" {
+        if self.sol.door.text(name.sym) != "format_args" {
             self.error(2, start);
             self.jump(close + 1);
             return self.error_val();
         }
-        let text = match (self.peek(), self.world.symbols.literal_of(self.tok().sym)) {
+        let text = match (self.peek(), self.sol.door.literal(self.tok().sym)) {
             (Kind::Str, Some(Literal::Str(text))) => text.clone(),
             _ => "".into(),
         };
@@ -539,7 +537,7 @@ impl<'w, 's> Check<'w, 's> {
             }
         });
         self.jump(close + 1);
-        for (n, of) in places(&text, &self.world.lang) {
+        for (n, of) in places(&text, self.sol.lang) {
             let Some(ty) = vals.get(n) else { continue };
             let args = self.sol.ty.make_list(&[*ty]);
             self.need_trait(of, args, None);
@@ -548,7 +546,7 @@ impl<'w, 's> Check<'w, 's> {
         let ty = self
             .sol
             .ty
-            .mk(K::Adt(D(self.world.lang.arguments.0)), &[self.sol.ty.plain.erased]);
+            .mk(K::Adt(D(self.sol.lang.arguments.0)), &[self.sol.ty.plain.erased]);
         let inst = self.emit(Op::Format, 0, vals.len() as u16, ty, list, sym.0);
         self.value(ty, inst)
     }
@@ -569,7 +567,7 @@ impl<'w, 's> Check<'w, 's> {
     pub fn read_ty(&mut self) -> Ty {
         self.with_types(|p| p.ty())
     }
-    pub fn with_types<T: TyLike>(&mut self, read: impl FnOnce(&mut TyParser<'_, 'w>) -> Result<T, String>) -> T {
+    pub fn with_types<T: TyLike>(&mut self, read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Result<T, String>) -> T {
         let start = self.at;
         let scope = self.scope_id();
         let mut parser = TyParser::new(self.sol, scope, &self.s.tape, start);
@@ -696,25 +694,25 @@ fn places(text: &str, lang: &Lang) -> Vec<(usize, TraitId)> {
 
 /// What there is instead of something that could not be read.
 pub trait TyLike {
-    fn wrong(sol: &mut Solver<'_>) -> Self;
+    fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self;
 }
 impl TyLike for Ty {
-    fn wrong(sol: &mut Solver<'_>) -> Ty {
+    fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Ty {
         sol.ty.error()
     }
 }
 impl TyLike for (Ty, Option<(TraitId, Vec<Ty>)>) {
-    fn wrong(sol: &mut Solver<'_>) -> Self {
+    fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
         (sol.ty.error(), None)
     }
 }
 impl TyLike for Vec<Ty> {
-    fn wrong(_: &mut Solver<'_>) -> Vec<Ty> {
+    fn wrong<W: Door>(_: &mut Solver<'_, W>) -> Vec<Ty> {
         Vec::new()
     }
 }
 impl TyLike for (TraitId, Vec<Ty>, Vec<(AssocId, Vec<Ty>, Ty)>) {
-    fn wrong(sol: &mut Solver<'_>) -> Self {
+    fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
         (TraitId(0), vec![sol.ty.error()], Vec::new())
     }
 }

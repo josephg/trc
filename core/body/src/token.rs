@@ -118,7 +118,7 @@ impl Symbols {
     pub fn literal_of(&self, sym: Symbol) -> Option<&Literal> {
         self.literals.get(&sym)
     }
-    pub(crate) fn intern(&mut self, text: &str) -> Symbol {
+    pub fn intern(&mut self, text: &str) -> Symbol {
         if let Some(&sym) = self.numbers.get(text) {
             return sym;
         }

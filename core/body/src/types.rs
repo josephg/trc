@@ -1,7 +1,8 @@
 //! Types as the checker reads them: a view of the solver's terms, made on the fly. Nothing is copied or kept twice.
 
-use crate::world::{AdtId, FnId, TraitId, World};
+use crate::items::{AdtId, FnId, TraitId};
 use traits::term::{prim, Terms, K};
+use traits::world::World;
 
 pub use traits::term::{D, T as Ty};
 
@@ -148,20 +149,18 @@ fn dyn_kind(ts: &Terms, kids: &[Ty]) -> TyKind {
     }
 }
 
-/// A number as the length of an array.
-pub fn length(world: &World, n: u64) -> Ty {
-    match world.lengths.get(n as usize) {
-        Some(ty) => *ty,
-        None => world
-            .g
-            .mk(K::Value(world.g.text(&format!("{n:x}/8"))), &[world.plain_int(IntTy::Usize)]),
-    }
+/// A number as the length of an array. `known`: those of the first numbers.
+pub fn length(world: &World, known: &[Ty], n: u64) -> Ty {
+    known.get(n as usize).copied().unwrap_or_else(|| {
+        let usize_ty = world.prims[IntTy::Usize.prim() as usize];
+        world.g.mk(K::Value(world.g.text(&format!("{n:x}/8"))), &[usize_ty])
+    })
 }
-pub fn length_of(world: &World, ty: Ty) -> Option<u64> {
+pub fn length_of(world: &World, known: &[Ty], ty: Ty) -> Option<u64> {
     if ty.is_local() {
         return None;
     }
-    if let Some(n) = world.lengths.iter().position(|t| *t == ty) {
+    if let Some(n) = known.iter().position(|t| *t == ty) {
         return Some(n as u64);
     }
     let K::Value(text) = world.g.node(ty).k else {
@@ -170,6 +169,3 @@ pub fn length_of(world: &World, ty: Ty) -> Option<u64> {
     let texts = world.g.texts.lock().expect("no thread died with it");
     u64::from_str_radix(texts.1[text as usize].split('/').next()?, 16).ok()
 }
-
-/// The types that a body has beyond those that are known to all: none but variables that nothing told.
-pub type OwnTypes = ();

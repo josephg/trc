@@ -1,6 +1,7 @@
 //! Do the patterns of a `match` cover all there is? By the usual matrix, a column at a time.
 
 use crate::check::Check;
+use crate::door::Door;
 use crate::emit::NONE;
 use crate::pat::{Lit, Pat, PatNode};
 use crate::types::{IntTy, Ty, TyKind};
@@ -21,7 +22,7 @@ enum P {
     Or(Vec<P>),
 }
 
-impl Check<'_, '_> {
+impl<W: Door> Check<'_, '_, W> {
     pub fn is_covered(&mut self, pats: &[u32], ty: Ty) -> bool {
         // Nearly always each arm takes a variant whole, or all: then no type is looked at.
         let mut taken = Vec::new();
@@ -41,7 +42,7 @@ impl Check<'_, '_> {
             Pat::Bind { sub, .. } => sub == NONE || self.takes_all(sub),
             Pat::Ref { sub, .. } => self.takes_all(sub),
             Pat::Tuple { subs } => self.all_take_all(subs),
-            Pat::Ctor { adt, subs, .. } => !self.world.adt(adt).is_enum && self.all_take_all(subs),
+            Pat::Ctor { adt, subs, .. } => !self.sol.door.adt_again(adt).is_enum && self.all_take_all(subs),
             _ => false,
         }
     }
@@ -53,10 +54,10 @@ impl Check<'_, '_> {
     /// Marks the variants of which these patterns take every value; `true` if one takes all there is.
     fn variants_taken(&self, pats: &[u32], taken: &mut Vec<bool>) -> bool {
         pats.iter().any(|&n| match self.s.pats[n as usize].pat {
-            Pat::Ctor { adt, variant, subs, .. } if self.world.adt(adt).is_enum => {
+            Pat::Ctor { adt, variant, subs, .. } if self.sol.door.adt_again(adt).is_enum => {
                 if self.all_take_all(subs) {
                     if taken.is_empty() {
-                        taken.resize(self.world.adt(adt).variants.len(), false)
+                        taken.resize(self.sol.door.adt_again(adt).variants.len(), false)
                     }
                     taken[variant as usize] = true;
                 }
@@ -119,7 +120,9 @@ impl Check<'_, '_> {
             Pat::Or { subs, .. } => P::Or(all(&self.subs(subs))),
             Pat::Tuple { subs } | Pat::Ctor { subs, .. } => {
                 let count = match (pat, self.sol.ty.kind(ty)) {
-                    (Pat::Ctor { adt, variant, .. }, _) => self.world.adt(adt).variants[variant as usize].fields.len(),
+                    (Pat::Ctor { adt, variant, .. }, _) => {
+                        self.sol.door.adt_again(adt).variants[variant as usize].fields.len()
+                    }
                     (_, TyKind::Tuple(tys)) => tys.len as usize,
                     _ => 0,
                 };
@@ -131,7 +134,9 @@ impl Check<'_, '_> {
                     }
                 }
                 match pat {
-                    Pat::Ctor { adt, variant, .. } if self.world.adt(adt).is_enum => P::Variant(variant, parts),
+                    Pat::Ctor { adt, variant, .. } if self.sol.door.adt_again(adt).is_enum => {
+                        P::Variant(variant, parts)
+                    }
                     _ => P::One(parts),
                 }
             }
@@ -158,9 +163,9 @@ impl Check<'_, '_> {
             TyKind::Never => true,
             TyKind::Tuple(tys) => (0..tys.len).any(|i| self.is_empty(self.sol.ty.item(tys, i), depth + 1)),
             TyKind::Array(of, len) => self.sol.ty.len_of(len).is_some_and(|n| n > 0) && self.is_empty(of, depth + 1),
-            TyKind::Adt(adt, _) if self.world.adt(adt).inhabited => false,
+            TyKind::Adt(adt, _) if self.sol.adt(adt).inhabited => false,
             TyKind::Adt(adt, _) => {
-                let count = self.world.adt(adt).variants.len();
+                let count = self.sol.adt(adt).variants.len();
                 (0..count).all(|n| self.variant_is_empty(ty, n as u32, depth))
             }
             _ => false,
@@ -205,7 +210,7 @@ impl Check<'_, '_> {
         let with = |parts: &[Ty]| [rest, parts].concat();
         match self.sol.ty.kind(ty) {
             TyKind::Error => true,
-            TyKind::Adt(adt, _) if self.world.adt(adt).is_enum => {
+            TyKind::Adt(adt, _) if self.sol.adt(adt).is_enum => {
                 let mut by_variant: BTreeMap<u32, Vec<Vec<P>>> = BTreeMap::new();
                 let mut wild = Vec::new();
                 for mut row in flat {
@@ -217,7 +222,7 @@ impl Check<'_, '_> {
                         _ => wild.push(row),
                     }
                 }
-                for n in 0..self.world.adt(adt).variants.len() as u32 {
+                for n in 0..self.sol.adt(adt).variants.len() as u32 {
                     if self.variant_is_empty(ty, n, 0) {
                         continue;
                     }

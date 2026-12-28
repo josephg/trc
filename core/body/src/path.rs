@@ -4,11 +4,12 @@ use crate::check::*;
 use crate::code::Const;
 use crate::code::*;
 use crate::coerce::Source;
+use crate::door::{Defaults, Door};
 use crate::emit::*;
+use crate::items::*;
 use crate::solve::Tri;
 use crate::token::{Kind, Symbol, Tok};
 use crate::types::{Ty, TyKind, Tys, D};
-use crate::world::*;
 use traits::term::K;
 use traits::world::head;
 
@@ -35,7 +36,7 @@ pub struct PathArgs {
     pub own: u32,
 }
 
-impl Check<'_, '_> {
+impl<W: Door> Check<'_, '_, W> {
     /// Passes over `::<..>`, whose parameters are known only when the name is.
     pub fn pass_args(&mut self) -> u32 {
         if self.peek() != Kind::PathSep || !matches!(self.peek_at(1), Kind::Lt | Kind::Shl) {
@@ -45,13 +46,10 @@ impl Check<'_, '_> {
         self.jump(self.s.tape.angle_end(at + 1));
         at
     }
-    fn lookup(&mut self, module: Option<D>, space: Space, name: Symbol) -> Option<Def> {
+    fn lookup(&mut self, module: Option<ModuleId>, space: Space, name: Symbol) -> Option<Def> {
         match module {
             None => self.item_named(space, name),
-            Some(module) => {
-                self.sol.ask(Question::Within(module, space, name));
-                self.world.within(module, space, name)
-            }
+            Some(module) => self.sol.door.within(module, space, name),
         }
     }
 
@@ -68,7 +66,7 @@ impl Check<'_, '_> {
             self.next();
             if self.peek() == Kind::PathSep
                 && self.peek_at(1) == Kind::Ident
-                && let Some((assoc, pattern)) = self.world.assoc_named(of, name.sym)
+                && let Some((assoc, pattern)) = self.sol.door.assoc_named(of, name.sym)
             {
                 let goal = self.sol.plain_inst(pattern, args);
                 let args = self.sol.ty.kids(goal);
@@ -132,8 +130,7 @@ impl Check<'_, '_> {
                     module = Some(d);
                 }
                 Some(Def::Trait(of)) => {
-                    let world = self.world;
-                    let generics = &world.trait_(of).generics;
+                    let generics = &self.sol.door.trait_(of).generics;
                     let written = self.with_types(|p| p.generic_args(generics, 1));
                     let mut args = vec![self.sol.ty.var()];
                     args.extend(written);
@@ -148,25 +145,22 @@ impl Check<'_, '_> {
                     return Path0::Member { self_ty, of: Some((of, args)), name, own };
                 }
                 Some(Def::Adt(adt)) => {
-                    let world = self.world;
-                    self.sol.ask(Question::Adt(adt));
-                    let generics = &world.adt(adt).generics;
+                    let generics = &self.sol.door.adt(adt).generics;
                     let args = self.with_types(|p| {
                         p.in_expr = true;
                         let args = p.generic_args(generics, 0)?;
-                        p.fill_up(D(adt.0), generics, args, 0)
+                        p.fill_up(Defaults::Adt(adt), generics, args, 0)
                     });
                     let ty = self.sol.ty.mk(K::Adt(D(adt.0)), &args);
                     self.expect(Kind::PathSep);
                     return self.path_after(ty);
                 }
                 Some(Def::Alias(d)) => {
-                    let world = self.world;
-                    let alias = &world.aliases[&d];
+                    let alias = self.sol.door.alias(d);
                     let args = self.with_types(|p| {
                         p.in_expr = true;
                         let args = p.generic_args(&alias.generics, 0)?;
-                        p.fill_up(d, &alias.generics, args, 0)
+                        p.fill_up(Defaults::Alias(d), &alias.generics, args, 0)
                     });
                     let args = self.sol.ty.make_list(&args);
                     let ty = self.sol.inst(alias.ty, args);
@@ -267,7 +261,7 @@ impl Check<'_, '_> {
         };
         if let Some((of, args)) = of {
             for (sup, pattern) in &self.sol.trait_(of).supers {
-                let Some(found) = in_trait(self.world.trait_(*sup)) else {
+                let Some(found) = in_trait(self.sol.door.trait_(*sup)) else {
                     continue;
                 };
                 let goal = self.sol.plain_inst(*pattern, args);
@@ -286,15 +280,13 @@ impl Check<'_, '_> {
             return None;
         }
         if let Some(head) = head(&self.sol.ty.a.ts, ty) {
-            self.sol.ask(Question::Inherent(head, name.sym));
-            let world = self.world;
-            for &found in world.inherent(head, name.sym) {
+            for &found in self.sol.door.inherent(head, name.sym) {
                 let container = match found {
                     Member::Fn(id) => self.sol.func(id).container,
                     Member::Const(id) => self.sol.const_(id).container,
                 };
                 let Container::Impl(imp) = container else { continue };
-                let item = &world.inherents[&D(imp.0)];
+                let item = self.sol.door.inherent_impl(imp);
                 if !self.sol.ty.fits(item.self_ty, ty) {
                     continue;
                 }
@@ -313,7 +305,7 @@ impl Check<'_, '_> {
             }
         }
         for (of, goal) in self.sol.bounds_on(ty) {
-            if let Some(found) = in_trait(self.world.trait_(of)) {
+            if let Some(found) = in_trait(self.sol.door.trait_(of)) {
                 let args = self.sol.ty.kids(goal);
                 return Some((found, Source::Known(args), None));
             }
@@ -324,10 +316,8 @@ impl Check<'_, '_> {
             }
         }
         let scope = self.scope_id();
-        self.sol.ask(Question::TraitsWith(scope, name.sym));
         let mut found = None;
-        let world = self.world;
-        for &of in world.traits_with(scope, name.sym) {
+        for &of in self.sol.door.traits_with(scope, name.sym) {
             let item = self.sol.trait_(of);
             let Some(is) = in_trait(item) else { continue };
             let mut args = vec![ty];
@@ -371,7 +361,8 @@ impl Check<'_, '_> {
             (Container::Impl(imp), _) => {
                 let args = self.sol.ty.vars_for(&item.generics.kinds);
                 if let Some(ty) = known {
-                    let own = self.sol.inst(self.world.inherents[&D(imp.0)].self_ty, args);
+                    let own = self.sol.door.inherent_impl(imp).self_ty;
+                    let own = self.sol.inst(own, args);
                     self.sol.ty.unify(own, ty);
                     self.flush();
                 }
@@ -399,7 +390,8 @@ impl Check<'_, '_> {
             args = self.sol.ty.make_list(&all);
         }
         if let (Some(ty), Container::Impl(imp)) = (self_ty, func.container) {
-            let own = self.sol.inst(self.world.inherents[&D(imp.0)].self_ty, args);
+            let own = self.sol.door.inherent_impl(imp).self_ty;
+            let own = self.sol.inst(own, args);
             self.sol.ty.unify(own, ty);
         }
         args
@@ -450,7 +442,8 @@ impl Check<'_, '_> {
             Path0::Def(Def::Const(id), _) => return self.const_val(*id, Tys::NONE),
             Path0::Def(Def::ConstParam(n), _) => {
                 let ty = self
-                    .world
+                    .sol
+                    .door
                     .body(self.body)
                     .const_params
                     .iter()

@@ -3,6 +3,7 @@
 
 use crate::check::Check;
 use crate::code::*;
+use crate::door::Door;
 use crate::emit::*;
 
 /// Ranges in the order in which they run: `pieces` are (at, from, to), each to be run at `at` though it stands at
@@ -230,7 +231,7 @@ impl Walk {
     }
 }
 
-impl Check<'_, '_> {
+impl<W: Door> Check<'_, '_, W> {
     /// Fills in the states of all drops. Gives how many there are, and how many need a flag.
     pub fn settle_drops(&mut self) -> (u64, u64) {
         let mut counts = (0, 0);

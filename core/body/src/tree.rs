@@ -3,15 +3,16 @@
 
 use crate::check::*;
 use crate::code::*;
+use crate::door::Door;
 use crate::emit::*;
 use crate::flow::Cond;
 use crate::index::assign_op;
+use crate::items::*;
 use crate::path::Path0;
 use crate::sem::{Call, To};
 use crate::token::Kind;
 use crate::types::{Ty, TyKind};
 use crate::walk::{binary_op, prec, Cx};
-use crate::world::*;
 
 type N = u32;
 /// Start and length in `kids`.
@@ -156,7 +157,7 @@ impl Nodes {
     }
 }
 
-impl Check<'_, '_> {
+impl<W: Door> Check<'_, '_, W> {
     /// Reads an expression, and walks it.
     pub fn tree_expr(&mut self, cx: Cx) -> Val {
         let size = (self.s.nodes.all.len(), self.s.nodes.kids.len());

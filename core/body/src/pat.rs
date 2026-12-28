@@ -4,12 +4,13 @@
 use crate::check::*;
 use crate::code::Const;
 use crate::code::*;
+use crate::door::Door;
 use crate::emit::*;
+use crate::items::*;
 use crate::path::Path0;
 use crate::solve::Tri;
 use crate::token::{Kind, Literal, Tok};
 use crate::types::{Ty, TyKind, Tys};
-use crate::world::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Lit {
@@ -100,7 +101,7 @@ struct Choice {
     fail: LabelId,
 }
 
-impl Check<'_, '_> {
+impl<W: Door> Check<'_, '_, W> {
     fn pat_node(&mut self, pat: Pat, tok: u32) -> u32 {
         let tok = self.s.tape.tok(tok).at;
         let ty = self.sol.ty.plain.unit;
@@ -195,9 +196,9 @@ impl Check<'_, '_> {
             }
             Kind::Float => {
                 self.next();
-                let ty = match *self.world.symbols.literal(tok.sym) {
+                let ty = match *self.sol.door.literal_there(tok.sym) {
                     Literal::Float(Some(of)) => {
-                        self.world.prims[crate::types::IntTy::Usize.prim() as usize + 1 + of as usize]
+                        self.sol.door.solver().prims[crate::types::IntTy::Usize.prim() as usize + 1 + of as usize]
                     }
                     _ => self.sol.ty.float_var(),
                 };
@@ -286,7 +287,7 @@ impl Check<'_, '_> {
         let plain = self.sol.ty.plain;
         Some(match tok.kind {
             Kind::True | Kind::False => Lit { value: (tok.kind == Kind::True).into(), ty: plain.bool },
-            Kind::Int | Kind::Char | Kind::Byte => match *self.world.symbols.literal(tok.sym) {
+            Kind::Int | Kind::Char | Kind::Byte => match *self.sol.door.literal_there(tok.sym) {
                 Literal::Int(n, ty) => Lit {
                     value: if minus { n.wrapping_neg() } else { n },
                     ty: match ty {
@@ -349,7 +350,7 @@ impl Check<'_, '_> {
         };
         let pat = match path {
             Path0::Def(Def::Variant(adt, variant), _) => Some((adt, variant)),
-            Path0::Def(Def::Adt(adt), _) if !self.world.adt(adt).is_enum => Some((adt, 0)),
+            Path0::Def(Def::Adt(adt), _) if !self.sol.adt(adt).is_enum => Some((adt, 0)),
             Path0::Def(Def::Const(id), _) if subs.is_none() => return self.pat_node(Pat::Const(id, Tys::NONE), start),
             Path0::Member { self_ty, of, name, .. }
                 if subs.is_none()
@@ -522,7 +523,7 @@ impl Check<'_, '_> {
                 let of = if is_slice {
                     self.sol.ty.make(TyKind::Slice(u8_ty))
                 } else {
-                    let Literal::ByteStr(bytes) = self.world.symbols.literal(sym) else {
+                    let Literal::ByteStr(bytes) = self.sol.door.literal_there(sym) else {
                         unreachable!("lexed so")
                     };
                     self.sol.ty.make_array(u8_ty, bytes.len() as u64)
@@ -848,7 +849,7 @@ impl Check<'_, '_> {
             Pat::Bytes(sym) | Pat::Str(sym) => {
                 let str = self.sol.ty.plain.str;
                 let args = self.sol.ty.make_list(&[str, str]);
-                let of = self.world.lang.eq;
+                let of = self.sol.lang.eq;
                 let id = self.sol.trait_fn(of, 0);
                 let callee = self.new_callee(Callee::Fn { id, args, by: None });
                 self.need_trait(of, args, Some(callee));
@@ -860,7 +861,7 @@ impl Check<'_, '_> {
                 self.unless(Operand::value(call as usize), *fail);
             }
             Pat::Ctor { adt, variant, subs, .. } => {
-                if self.world.adt(adt).variants.len() > 1 {
+                if self.sol.adt(adt).variants.len() > 1 {
                     let u32_ty = self.sol.ty.int(crate::types::IntTy::U32);
                     let is = match *variant_of {
                         Some(is) => is,

@@ -1,9 +1,10 @@
 //! Fills the world from the files of `dump/`: everything about items, the bodies of one crate, and what rustc says of
 //! them.
 
-use crate::token::{closing, lex, Kind, Mark, Symbol, Symbols};
-use crate::types::{AssocId, IntTy, Ty, D};
-use crate::world::*;
+use crate::world::{Scope, World};
+use derust_body::items::*;
+use derust_body::token::{closing, lex, Kind, Mark, Symbol, Symbols};
+use derust_body::types::{AssocId, Ty, D};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
 use traits::solve::{Asker, Mode, Rules};
@@ -297,7 +298,7 @@ fn fill(
     for (i, def) in w.defs.iter().enumerate() {
         paths.entry(&def.path).or_insert(D(i as u32));
     }
-    let lang = Lang::find(|name| paths.get(name).copied())?;
+    let lang = Lang::by_path(|name| paths.get(name).copied()).map_err(|name| format!("no {name}"))?;
     // Crates by the solver's numbers.
     let mut seen = vec![false; w.crates.len()];
     for (hash, n) in &w.crates {
@@ -479,7 +480,11 @@ fn fill(
         aliases.insert(d, Alias { ty: erase(&w, ty), generics })
     }
 
-    let defaults = raw.defaults.iter().map(|(k, ty)| (*k, erase(&w, *ty))).collect();
+    let defaults = raw
+        .defaults
+        .iter()
+        .map(|((d, param), ty)| ((d.0, *param), erase(&w, *ty)))
+        .collect();
     let mut inherents = ByItem::<Inherent>::default();
     let mut inherent: FxHashMap<(Head, Symbol), Vec<Member>> = FxHashMap::default();
     for (d, words, ty, clauses, items) in raw.inherents {
@@ -568,21 +573,21 @@ fn fill(
             _ => match kind {
                 "z" => Def::Type(erase(w, ty?)),
                 "Z" => Def::SelfCtor(erase(w, ty?)),
-                "M" => Def::Module(n(0)?),
+                "M" => Def::Module(ModuleId(n(0)?.0)),
                 "S" | "K" => Def::Adt(AdtId(n(0)?.0)),
                 "V" => Def::Variant(AdtId(n(0)?.0), *variant_of.get(&n(1)?)?),
                 "T" => Def::Trait(TraitId(n(0)?.0)),
-                "A" => Def::Alias(n(0)?),
+                "A" => Def::Alias(AliasId(n(0)?.0)),
                 "F" => Def::Fn(FnId(n(0)?.0)),
                 "C" => Def::Const(ConstId(n(0)?.0)),
                 _ => return None,
             },
         })
     };
-    let mut modules: FxHashMap<(D, Space, Symbol), Def> = FxHashMap::default();
+    let mut modules: FxHashMap<(ModuleId, Space, Symbol), Def> = FxHashMap::default();
     for (module, space, name, kind, ds, ty) in &raw.within {
         if let Some(is) = def(&w, kind, ds, *ty) {
-            modules.insert((*module, *space, symbols.intern(name)), is);
+            modules.insert((ModuleId(module.0), *space, symbols.intern(name)), is);
         }
     }
     // One scope for each module, with all names that its bodies use; a body has one within it, for its parameters,
@@ -695,10 +700,6 @@ fn fill(
         let _ = body.names;
     }
     let krate = bodies.first().map_or(0, |b| w.defs[b.d.0 as usize].krate);
-    let usize_ty = w.prims[IntTy::Usize.prim() as usize];
-    let lengths = (0..=64u64)
-        .map(|n| w.g.mk(K::Value(w.g.text(&format!("{n:x}/8"))), &[usize_ty]))
-        .collect();
     w.lang.shrink_to_fit();
     let _ = (Kind::End, Mark(0));
     Ok((
@@ -722,7 +723,6 @@ fn fill(
             inherent,
             odd_methods,
             defaults,
-            lengths,
             edition: raw.edition,
         },
         said,
@@ -763,7 +763,7 @@ fn inhabit(w: &traits::world::World, adts: &mut ByItem<Adt>) {
 }
 
 /// Attributes say nothing to a checker: what they configure out is gone already.
-fn without_attributes(toks: &mut Vec<crate::token::Tok>, from: usize) {
+fn without_attributes(toks: &mut Vec<derust_body::token::Tok>, from: usize) {
     let (mut read, mut write) = (from, from);
     while read < toks.len() {
         let kind = |i: usize| toks.get(i).map_or(Kind::End, |t| t.kind);

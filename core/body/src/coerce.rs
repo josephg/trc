@@ -2,10 +2,11 @@
 //! Like all of `Solver`, it says what is to be done; the code is written elsewhere.
 
 use crate::code::Coercion;
+use crate::door::Door;
+use crate::items::{Container, FnId, Member, Receiver, ScopeId, TraitId};
 use crate::solve::{Solver, Tri};
 use crate::token::Symbol;
 use crate::types::{Ty, TyKind, Tys, D};
-use crate::world::{Container, FnId, Member, Question, Receiver, ScopeId, TraitId};
 use traits::solve::Fit;
 use traits::term::K;
 use traits::world::head;
@@ -74,19 +75,18 @@ pub struct Step {
     unsize: bool,
 }
 
-impl Solver<'_> {
+impl<W: Door> Solver<'_, W> {
     /// `*` of a value of this type; `true` if that is a call of `Deref::deref`.
     pub fn deref(&mut self, ty: Ty) -> Option<(Ty, bool)> {
         let ty = self.ty.shallow(ty);
         match self.ty.raw(ty) {
             TyKind::Ref { to, .. } | TyKind::Ptr { to, .. } => Some((to, false)),
-            TyKind::Adt(adt, tys) if adt == self.world.lang.box_ => Some((self.ty.item(tys, 0), false)),
+            TyKind::Adt(adt, tys) if adt == self.lang.box_ => Some((self.ty.item(tys, 0), false)),
             TyKind::Adt(..) | TyKind::Param(_) | TyKind::Assoc(..) | TyKind::Opaque(..) => {
-                let of = self.world.lang.deref;
+                let of = self.lang.deref;
                 if let TyKind::Adt(adt, _) = self.ty.raw(ty) {
-                    self.ask(Question::Impls(of));
                     // Most types have no impl at all, and none is for every type.
-                    if !self.world.index.by.contains_key(&(D(of.0), K::Adt(D(adt.0)))) {
+                    if !self.door.solver().index.by.contains_key(&(D(of.0), K::Adt(D(adt.0)))) {
                         return None;
                     }
                 } else if self.bounds_on(ty).iter().all(|b| b.0 != of) {
@@ -108,7 +108,7 @@ impl Solver<'_> {
         let (a, b) = (self.ty.shallow(from), self.ty.shallow(to));
         // A reference is borrowed anew also if nothing changes: of `&mut`, only so it can be used again.
         let behind = matches!(self.ty.raw(a), TyKind::Ref { .. })
-            || matches!(self.ty.raw(a), TyKind::Adt(adt, _) if adt == self.world.lang.box_);
+            || matches!(self.ty.raw(a), TyKind::Adt(adt, _) if adt == self.lang.box_);
         if a == b && !behind {
             return Some(Adj::default());
         }
@@ -223,14 +223,14 @@ impl Solver<'_> {
                 ((from || !to) && self.unsizes(x, y)).then_some(Adj { last, ..Adj::default() })
             }
             (TyKind::Adt(p, x), TyKind::Adt(q, y)) if p == q && x.len > 0 && self.unsizes_some(x, y) => {
-                if p == self.world.lang.box_ {
+                if p == self.lang.box_ {
                     return self
                         .unsizes(self.ty.item(x, 0), self.ty.item(y, 0))
                         .then_some(Adj { last, ..Adj::default() });
                 }
                 // `Rc`, `Pin` and the like say so by an impl.
-                let of = self.world.lang.coerce_unsized;
-                if !self.world.index.by.contains_key(&(D(of.0), K::Adt(D(p.0)))) {
+                let of = self.lang.coerce_unsized;
+                if !self.door.solver().index.by.contains_key(&(D(of.0), K::Adt(D(p.0)))) {
                     return None;
                 }
                 let (from, to) = (self.ty.make(a), self.ty.make(b));
@@ -383,11 +383,10 @@ impl Solver<'_> {
         if self.ty.is_open(way.steps[0].ty) {
             return Err(NoMethod::Open);
         }
-        if self.ty.has_open(way.steps[0].ty) || self.world.odd_methods.contains(&name) {
+        if self.ty.has_open(way.steps[0].ty) || self.door.has_odd_method(name) {
             while self.step_on(way)? {}
         }
-        self.ask(Question::TraitsWith(scope, name));
-        for &of in self.world.traits_with(scope, name) {
+        for &of in self.door.traits_with(scope, name) {
             if let Some(id) = self.fn_named(of, name) {
                 self.candidate(id, Source::Trait, false, candidates)
             }
@@ -471,8 +470,7 @@ impl Solver<'_> {
 
     fn inherent(&mut self, ty: Ty, name: Symbol, out: &mut Vec<Candidate>) {
         if let Some(head) = head(&self.ty.a.ts, ty) {
-            self.ask(Question::Inherent(head, name));
-            for &member in self.world.inherent(head, name) {
+            for &member in self.door.inherent(head, name) {
                 if let Member::Fn(id) = member {
                     self.candidate(id, Source::Impl, true, out)
                 }
@@ -550,7 +548,7 @@ impl Solver<'_> {
     /// receiver is just this one.
     fn takes(&mut self, c: &Candidate, ty: Ty, auto: Option<bool>) -> Option<(Source, bool)> {
         // What `Self` would be, if that can be read off the receiver.
-        let own = match (self.world.func(c.id).receiver, auto) {
+        let own = match (self.door.func(c.id).receiver, auto) {
             (Receiver::Value, None) => Some(ty),
             (Receiver::Value, Some(mutable)) => match c.of {
                 Source::Impl => return None, // no type has methods of its own for references to it
@@ -582,9 +580,9 @@ impl Solver<'_> {
     }
     /// The same if `Self` would be this type. `None`: that must be tried out.
     fn takes_self(&mut self, c: &Candidate, own: Ty) -> Option<Option<Source>> {
-        match (self.world.func(c.id).container, c.of) {
+        match (self.door.func(c.id).container, c.of) {
             (Container::Impl(id), _) => {
-                let of = &self.world.inherents[&D(id.0)];
+                let of = self.door.inherent_impl(id);
                 let args = match self.ty.a.fit_type(of.self_ty, &of.generics.kinds, own) {
                     Fit::Args(args) => args,
                     Fit::No => return Some(None),
@@ -603,7 +601,7 @@ impl Solver<'_> {
             }
             (Container::Trait(of), Source::Trait) => {
                 let known = self.ty.make_list(&[own]);
-                let kinds = &self.world.trait_(of).generics.kinds;
+                let kinds = &self.door.trait_(of).generics.kinds;
                 let is = if kinds[1..].iter().all(|kind| *kind == b'r') {
                     let args = self.ty.vars_after(known, kinds);
                     self.holds(of, args)
@@ -635,12 +633,12 @@ impl Solver<'_> {
         let is = self.ty.unify(wanted, recv)
             && match (func.container, c.of) {
                 (Container::Impl(id), _) => {
-                    let needs = &self.world.inherents[&D(id.0)].needs;
+                    let needs = &self.door.inherent_impl(id).needs;
                     self.need(needs, args);
                     self.eval(first) != Tri::No
                 }
                 (Container::Trait(of), Source::Trait) => {
-                    let count = self.world.trait_(of).generics.kinds.len();
+                    let count = self.door.trait_(of).generics.kinds.len();
                     let own = self.ty.list(args)[..count].to_vec();
                     let own = self.ty.make_list(&own);
                     let goal = self.goal(of, own);

@@ -5,18 +5,24 @@
 //!     joined DIR CRATE code               for each body a number made of all its instructions, with types by what they
 //!     are: the same for two builds that write the same
 //!     joined DIR CRATE count ROUNDS       all bodies so many times, for `perf stat`
+mod compare;
+mod load;
+mod world;
+
+use compare::differ;
 use derust_body::code::{Callee, Code, Const};
-use derust_body::facts::{differ, Facts};
-use derust_body::load::load;
+use derust_body::door::Door;
+use derust_body::facts::Facts;
 use derust_body::types::Tys;
-use derust_body::world::World;
 use derust_body::Worker;
+use load::load;
 use rustc_hash::FxBuildHasher;
 use std::collections::BTreeMap;
 use std::hash::BuildHasher;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use traits::term::{Terms, D, K, T};
+use world::World;
 
 static PANIC: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -97,7 +103,7 @@ fn run(args: &[String]) {
                 }
                 let mut facts = Facts::default();
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    let checked = worker.check(&world, body, Some(&mut facts));
+                    let checked = worker.check(body, Some(&mut facts));
                     differ(&world, body, &facts, &checked, said)
                 }));
                 let list = match result {
@@ -149,7 +155,7 @@ fn run(args: &[String]) {
             std::panic::set_hook(Box::new(|_| {}));
             let mut worker = Worker::new(&world);
             for body in world.bodies() {
-                let text = catch_unwind(AssertUnwindSafe(|| worker.check(&world, body, None))).map(|mut checked| {
+                let text = catch_unwind(AssertUnwindSafe(|| worker.check(body, None))).map(|mut checked| {
                     if let Some(code) = &mut checked.code {
                         with_terms(&world, code)
                     }
@@ -172,7 +178,7 @@ fn run(args: &[String]) {
             let mut worker = Worker::new(&world);
             for _ in 0..rounds {
                 for body in world.bodies() {
-                    if catch_unwind(AssertUnwindSafe(|| drop(worker.check(&world, body, None)))).is_err() {
+                    if catch_unwind(AssertUnwindSafe(|| drop(worker.check(body, None)))).is_err() {
                         worker = Worker::new(&world);
                     }
                 }
