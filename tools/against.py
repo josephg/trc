@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What a change does to rustc's tests/ui: which tests are newly refused, accepted or crash, and which messages are nearer to rustc's or farther from them.
 
-    tools/against.py [OURS THEIRS]     two compilers; default: $DERUST and $THEIRS. Ends with 1 if a test got worse
+    tools/against.py [OURS THEIRS]     two compilers; default: $DERUST and $THEIRS. Ends with 3 if a test got worse
 
 By the queue, against the commit of main that the branch stands on:
 
@@ -42,7 +42,7 @@ def main():
     if begins is None:
         sys.exit("\n".join([*said[-20:], "against.py: nothing was compared"]))
     print(*said[begins:], sep="\n")
-    return any(re.match(r"worse than the baseline: [1-9]", row) for row in said)
+    return 3 if any(re.match(r"worse than the baseline: [1-9]", row) for row in said) else 0
 
 
 if __name__ == "__main__":
