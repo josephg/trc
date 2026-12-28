@@ -8,6 +8,7 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::flow::Struct;
 use crate::items::*;
+use crate::pat::Pat;
 use crate::path::Path0;
 use crate::problem::{Missing, Wrong};
 use crate::sem::Call;
@@ -77,7 +78,7 @@ impl<W: Door> Check<'_, '_, W> {
             return None;
         }
         let fields = &self.sol.adt(adt).variants[variant as usize].fields;
-        let parts = fields.iter().map(|f| self.sol.inst(f.ty, tys)).collect();
+        let parts = fields.iter().map(|f| self.sol.inst(f.ty.erased, tys)).collect();
         self.flush();
         Some((adt, variant, parts))
     }
@@ -548,13 +549,21 @@ impl<W: Door> Check<'_, '_, W> {
     fn let_(&mut self) {
         self.next();
         let pat = self.read_pattern();
+        let mut written = None;
         let declared = if self.eat(Kind::Colon) {
-            Some(self.read_ty())
+            let start = self.at;
+            let ty = self.read_ty();
+            written = self.told_type(start);
+            Some(ty)
         } else {
             None
         };
         if !self.eat(Kind::Eq) {
             self.let_nothing(pat, declared);
+            // Without a value there is a name, or several, whose types follow from it.
+            if let Pat::Bind { local, .. } = self.s.pats[pat].pat {
+                self.tell_type(local, written)
+            }
             return;
         }
         let block = self.scope();
@@ -572,6 +581,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             None => val,
         };
+        self.tell_value(&val, written);
         if !has_else {
             self.let_value(pat, val, hold);
             return;

@@ -6,6 +6,9 @@ use derust_traits::{env::Envs, heads::Head, ids::*, items::*, term::*, terms::Te
 use rustc_hash::FxHashSet;
 use std::{fs, io, path::Path, str::SplitAsciiWhitespace};
 
+/// Lifetimes that only the signature of a function binds have numbers from here on.
+pub(crate) const FIRST_LATE: u32 = 1000;
+
 /// What the numbers of a file stand for. 0 is nobody.
 struct Numbered {
     items: Vec<ItemNumber>,
@@ -277,14 +280,13 @@ impl World {
     }
     /// A lifetime parameter that only the signature of a function binds: it gets a number behind those of all items.
     fn late_lifetime(&self, w: &mut Words) -> Kind {
-        const FIRST: u32 = 1000;
         let (function, name) = w.pair();
         let function = w.item_at(function).0;
         let name = match name.parse::<usize>() {
             Ok(_) => w.item_at(name).0.to_string(),
             Err(_) => name.to_string(),
         };
-        Kind::Named(FIRST + self.terms.text(&format!("{function}:{name}")).0)
+        Kind::Named(FIRST_LATE + self.terms.text(&format!("{function}:{name}")).0)
     }
     /// `SAFE,VARIADIC,ABI:LIFETIMES`.
     fn fn_pointer(&self, word: &str) -> Kind {
@@ -494,7 +496,7 @@ impl World {
         bucket.add(&terms, head.erased, id);
     }
 
-    /// The bounds of an item. Those that only say something of lifetimes are left out.
+    /// The bounds of an item. Those that only say something of lifetimes are kept apart.
     fn read_env(&mut self, w: &mut Words) {
         let item = w.item();
         let clauses = w.terms();
@@ -509,7 +511,12 @@ impl World {
             };
             matches!(terms.kind(inner), Kind::Trait(_) | Kind::NotTrait(_) | Kind::Equal)
         };
-        let clauses = clauses.into_iter().filter(counts).collect();
+        let (clauses, others): (Vec<Term>, Vec<Term>) = clauses.into_iter().partition(counts);
+        let outlive = |&clause: &Term| matches!(self.terms.kind(clause), Kind::Outlives | Kind::TypeOutlives);
+        let outlives = self.schemes(others.into_iter().filter(outlive).collect());
+        if !outlives.is_empty() {
+            self.item_outlives.insert(item, outlives);
+        }
         let env = self.envs.add(&self.terms, self.schemes(clauses));
         self.item_envs.insert(item, env);
     }

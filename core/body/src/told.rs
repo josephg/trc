@@ -18,10 +18,13 @@
 //!   this place, which no other operand has but copies of a guard, used that temporary.
 
 use crate::check::Check;
-use crate::code::{LabelId, LocalId, Place, PlaceId};
+use crate::code::{CalleeId, LabelId, LocalId, Operand, Place, PlaceId};
 use crate::door::Door;
 use crate::drops::{in_order, Piece};
-use crate::emit::{FnCx, Is, Position, ScopeNo, Val, What};
+use crate::emit::{FnCx, Is, Pl, Position, ScopeNo, Val, What};
+use crate::items::Generics;
+use crate::pat::PatId;
+use crate::types::Ty;
 use rustc_hash::FxHashMap;
 
 id!(
@@ -46,6 +49,42 @@ pub enum Tell {
     Mention(Place),
     /// `place;`, of a type that is `Copy`: it is read, for nothing.
     Read(Place),
+    /// `let place: T`, or the parameter of a closure: with its lifetimes, the type is this one. So it is for all types
+    /// from here on: `Erased` is a lifetime that is left out, and associated types are not replaced.
+    Typed(Place, Ty),
+    /// The same of a value: `let _: T = value;`, `value as T`.
+    Valued(Operand, Ty),
+    /// `|..| -> T`
+    Result(Ty),
+    /// A type or lifetime that a path names, for what the path leads to.
+    Named(PathTo, PathPart, Ty),
+}
+
+/// What a path has led to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PathTo {
+    Callee(CalleeId),
+    /// The name of a function, or a constant.
+    Value(Operand),
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PathPart {
+    /// `T::name`, `<T as Trait>::name`
+    SelfType,
+    /// An argument of the trait, by its number among the trait's own parameters; `Self` is 0.
+    OfTrait(u32),
+    /// An argument behind the last name, by its number among all parameters of the item.
+    Own(u32),
+}
+
+/// Whose type it is that was read before its place in the code is there.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Written {
+    /// By the token `as`.
+    Cast(u32),
+    Param(PatId),
+    /// Of the closure that begins with this token.
+    Result(u32),
 }
 
 /// How much there was at some moment: values that are dropped, and variables that end.
@@ -86,6 +125,49 @@ impl<W: Door> Check<'_, '_, W> {
         f.telling.list.push((f.code.insts.len() as u32, tell));
         f.events.push(What::Told(id));
     }
+    /// Does somebody want to know, and is this ever reached?
+    pub fn tells_here(&self) -> bool {
+        self.s.f.telling.on && self.s.f.live
+    }
+    /// A variable has this type as it is written.
+    pub fn tell_type(&mut self, local: LocalId, ty: Option<Ty>) {
+        if let Some(ty) = ty.filter(|_| self.tells_here()) {
+            self.tell(Tell::Typed(Place { local, from: 0, len: 0 }, ty))
+        }
+    }
+    /// The same of any value.
+    pub fn tell_value(&mut self, val: &Val, ty: Option<Ty>) {
+        let Some(ty) = ty.filter(|_| self.tells_here()) else { return };
+        match val.is {
+            Is::Op(op) => self.tell(Tell::Valued(op, ty)),
+            Is::Place(Pl { local, from, len, .. }) => self.tell(Tell::Typed(Place { local, from, len }, ty)),
+            // What a reference leads to that has no place of its own.
+            Is::Behind(_) => {}
+        }
+    }
+    pub fn tell_result(&mut self, ty: Option<Ty>) {
+        if let Some(ty) = ty.filter(|_| self.tells_here()) {
+            self.tell(Tell::Result(ty))
+        }
+    }
+    /// The arguments that were just read from `start` on, for the parameters from `from` on.
+    pub fn tell_args(&mut self, start: u32, part: fn(u32) -> PathPart, generics: &Generics, from: usize) {
+        if self.tells_here()
+            && let Some(args) = self.as_written(start, |p| p.generic_args(generics, from))
+        {
+            let args = (from as u32..).zip(args).map(|(n, ty)| (part(n), ty));
+            self.s.path_types.extend(args)
+        }
+    }
+    /// The path that was read last leads there.
+    pub fn tell_path(&mut self, to: PathTo) {
+        if self.tells_here() {
+            for (part, ty) in std::mem::take(&mut self.s.path_types) {
+                self.tell(Tell::Named(to, part, ty))
+            }
+        }
+    }
+
     /// How much there is now.
     pub fn level(&self) -> Level {
         Level { sched: self.s.f.sched.len() as u32, lives: self.s.f.telling.lives.len() as u32 }

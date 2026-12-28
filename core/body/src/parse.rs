@@ -7,6 +7,7 @@ use crate::door::Door;
 use crate::index::assign_op;
 use crate::nodes::*;
 use crate::problem::Missing;
+use crate::told::Written;
 use crate::token::Kind;
 
 /// How tight an operator binds.
@@ -112,7 +113,9 @@ impl<W: Door> Check<'_, '_, W> {
                 match kind {
                     Kind::As if Tight::As >= min => {
                         self.next();
+                        let start = self.at;
                         let to = self.read_ty();
+                        self.keep_written(Written::Cast(sign), start, false);
                         Node::Cast { of: lhs, to, sign }
                     }
                     Kind::AndAnd | Kind::OrOr => {
@@ -578,8 +581,20 @@ impl<W: Door> Check<'_, '_, W> {
         }
         at > self.at && self.s.tape.kind(at) == Kind::Not && self.s.tape.kind(at + 1) == Kind::OpenBrace
     }
+    /// The type that was just read, as it is written: for a borrow checker, or if it `counts` for the reader itself, as
+    /// a lifetime with a name is not bound by a closure.
+    fn keep_written(&mut self, whose: Written, start: u32, counts: bool) {
+        let mut toks = start..self.at;
+        let names_one = counts && toks.any(|at| self.s.tape.kind(at) == Kind::Lifetime);
+        if (names_one || self.tells_here())
+            && let Some(ty) = self.as_written(start, |p| p.ty())
+        {
+            self.s.written.insert(whose, ty);
+        }
+    }
     /// `move |a, b: T| -> U ..`
     fn parse_closure(&mut self) -> Node {
+        let start = self.at;
         let is_move = self.eat(Kind::Move);
         if self.peek() == Kind::OpenParen {
             self.no_rust(self.at);
@@ -591,7 +606,12 @@ impl<W: Door> Check<'_, '_, W> {
             self.next();
             while !matches!(self.peek(), Kind::Or | Kind::OrOr | Kind::End) {
                 let pat = self.read_param_pattern();
-                let ty = self.eat(Kind::Colon).then(|| self.read_ty());
+                let ty = self.eat(Kind::Colon).then(|| {
+                    let start = self.at;
+                    let ty = self.read_ty();
+                    self.keep_written(Written::Param(pat), start, true);
+                    ty
+                });
                 params.push((pat, ty));
                 if !self.eat(Kind::Comma) {
                     break;
@@ -604,7 +624,12 @@ impl<W: Door> Check<'_, '_, W> {
                 self.expect(Kind::Or)
             }
         }
-        let ret = self.eat(Kind::Arrow).then(|| self.read_ty());
+        let ret = self.eat(Kind::Arrow).then(|| {
+            let from = self.at;
+            let ty = self.read_ty();
+            self.keep_written(Written::Result(start), from, false);
+            ty
+        });
         let body = self.parse_expr(Tight::ANY);
         let params = self.s.nodes.add_params(&params);
         Node::Closure(ClosureNode { is_move, params, ret, body })

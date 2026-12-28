@@ -5,7 +5,7 @@
 //!   end P              the variable ends
 //!   look P             it is looked at, and has to be there
 //!   mention P          it is named by `let _ = P`
-//!
+//!   type P: T          with its lifetimes, the type is this; for a value or a part of a path, that is said//!
 //! Of temporaries nothing is told but the place in which arms meet, and that one ends that somebody refers to.
 
 use crate::forms::add_body;
@@ -92,7 +92,7 @@ impl Reader<'_> {
                     }
                     let field = &variant.fields[field as usize];
                     text += &format!(".{}", self.world.symbols.text(field.name));
-                    ty = field.ty
+                    ty = field.ty.erased
                 }
                 (_, proj) => text += &format!(".{proj:?}"),
             }
@@ -343,6 +343,16 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
                 Tell::Look(place) => lines.extend(reader.place(*place).map(|place| format!("look {place}"))),
                 Tell::Mention(place) => lines.extend(reader.place(*place).map(|place| format!("mention {place}"))),
                 Tell::Read(place) => lines.extend(reader.place(*place).map(|place| format!("read {place}"))),
+                Tell::Typed(place, ty) => {
+                    if let Some(place) = reader.place(*place) {
+                        lines.push(format!("type {place}: {}", world.w.show(&reader.terms, *ty)))
+                    }
+                }
+                Tell::Valued(_, ty) => lines.push(format!("type value: {}", world.w.show(&reader.terms, *ty))),
+                Tell::Result(ty) => lines.push(format!("type result: {}", world.w.show(&reader.terms, *ty))),
+                Tell::Named(_, part, ty) => {
+                    lines.push(format!("type {part:?} of path: {}", world.w.show(&reader.terms, *ty)))
+                }
                 Tell::Taken(_) | Tell::Label(_) => {}
             }
         }
@@ -400,7 +410,7 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
         for block in &mut blocks {
             block
                 .lines
-                .retain(|line| !["end ", "look ", "mention "].iter().any(|word| line.starts_with(word)))
+                .retain(|line| !["end ", "look ", "mention ", "type "].iter().any(|word| line.starts_with(word)))
         }
     }
     blocks

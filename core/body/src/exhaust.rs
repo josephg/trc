@@ -227,7 +227,7 @@ impl<W: Door> Check<'_, '_, W> {
             TyKind::Ref { to, .. } => vec![to],
             TyKind::Adt(adt, args) => {
                 let fields = &self.sol.adt(adt).variants[variant as usize].fields;
-                fields.iter().map(|f| self.sol.inst(f.ty, args)).collect()
+                fields.iter().map(|f| self.sol.inst(f.ty.erased, args)).collect()
             }
             _ => Vec::new(),
         }

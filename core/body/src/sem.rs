@@ -9,6 +9,7 @@ use crate::emit::*;
 use crate::items::*;
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Tri;
+use crate::told::PathTo;
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::types::{IntTy, Ty, TyKind, Tys};
 
@@ -818,7 +819,7 @@ impl<W: Door> Check<'_, '_, W> {
                     // What is private in another crate is passed over.
                     let own = self.sol.adt(adt).krate == self.sol.door.krate();
                     fields.iter().position(|f| f.name == name.sym && (own || f.public)).map(|n| {
-                        let ty = self.sol.inst(fields[n].ty, args);
+                        let ty = self.sol.inst(fields[n].ty.erased, args);
                         (n as u32, ty)
                     })
                 }
@@ -1045,6 +1046,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             _ => {
                 let callee = self.new_callee(Callee::Fn { id, args, by: None });
+                self.tell_path(PathTo::Callee(callee));
                 self.need_fn(id, args, Some(callee));
                 self.fact_call(id, args, fact.0, fact.1);
                 To::Callee(callee)

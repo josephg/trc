@@ -287,6 +287,29 @@ pub fn load(dir: &Path, krate: &str) -> Result<(World, Vec<Said>), String> {
     fill(w, raw, std::fs::read_to_string(dir.join(format!("{krate}.rs"))).map_err(fail)?, &sees)
 }
 
+fn is_about_lifetimes(w: &derust_traits_world::World, clause: Scheme) -> bool {
+    matches!(w.terms().kind(clause.written), TermKind::Outlives | TermKind::TypeOutlives)
+}
+/// The lifetimes that have a name in a body: those of its item and of what that stands in, and those that only its
+/// signature names, which have numbers from `World` and the number of the item that is their name.
+fn lifetimes(w: &derust_traits_world::World, body: &RawBody) -> Vec<(String, Ty)> {
+    let mut found = Vec::new();
+    let named = body.names.iter().zip(&body.generics.kinds).zip(0..);
+    for ((name, _), n) in named.filter(|((_, kind), _)| **kind == ParamKind::Lifetime) {
+        found.push((name.to_string(), w.terms().make(TermKind::Named(n), &[])))
+    }
+    let terms = Terms::new(w.terms());
+    for ty in body.params.iter().map(|param| param.2).chain(body.ret) {
+        terms.visit(ty, &mut |term| {
+            if let Some(name) = w.name_of_lifetime(term) {
+                found.push((name.to_string(), term))
+            }
+            true
+        })
+    }
+    found
+}
+
 /// Bounds without `T: Sized`, `T: Destruct` and lifetimes, and the parameters that must be `Sized`.
 fn needs(w: &derust_traits_world::World, clauses: &[Scheme]) -> (Vec<Scheme>, Vec<u32>) {
     let (mut needs, mut sized) = (Vec::new(), Vec::new());
@@ -346,6 +369,7 @@ fn fill(
     let seen: Crates = sees.iter().filter_map(|hash| w.crate_with(*hash)).collect();
     let erased = w.terms().erased();
     let erase = |w: &derust_traits_world::World, ty: Ty| Terms::new(w.terms()).erase(ty);
+    let scheme = |w: &derust_traits_world::World, ty: Ty| Scheme { erased: erase(w, ty), written: ty };
     // Also those that the signature's own `for` binds.
     let open = |w: &derust_traits_world::World, ty: Ty| {
         let mut ts = Terms::new(w.terms());
@@ -375,7 +399,7 @@ fn fill(
                 fields.push(Field {
                     name: symbols.intern(&words[i]),
                     public: words[i + 1] == "1",
-                    ty: erase(&w, ty.next().expect("one for each field")),
+                    ty: scheme(&w, ty.next().expect("one for each field")),
                 });
                 i += 3;
             }
@@ -517,23 +541,23 @@ fn fill(
         } else {
             Container::Impl(w.number_impl(up))
         };
-        consts.insert(ConstId(d.0), Const { ty: erase(&w, ty), generics, is_static: kind != 'c', container });
+        consts.insert(ConstId(d.0), Const { ty: scheme(&w, ty), generics, is_static: kind != 'c', container });
     }
     let mut aliases = FxHashMap::<AliasId, Alias>::default();
     for (d, ty, generics) in raw.aliases {
-        aliases.insert(AliasId(d.0), Alias { ty: erase(&w, ty), generics });
+        aliases.insert(AliasId(d.0), Alias { ty: scheme(&w, ty), generics });
     }
 
     let defaults = raw
         .defaults
         .iter()
-        .map(|((d, param), ty)| ((*d, *param), erase(&w, *ty)))
+        .map(|((d, param), ty)| ((*d, *param), scheme(&w, *ty)))
         .collect();
     let mut inherents = FxHashMap::<ImplId, Inherent>::default();
     let mut inherent: FxHashMap<(Head, Symbol), Vec<Member>> = FxHashMap::default();
     for (d, words, ty, clauses, items) in raw.inherents {
-        let ty = erase(&w, ty);
-        let Some(of) = Head::of(&Terms::new(w.terms()), ty) else {
+        let ty = scheme(&w, ty);
+        let Some(of) = Head::of(&Terms::new(w.terms()), ty.erased) else {
             continue;
         };
         let krate = w.krate_of(d);
@@ -550,6 +574,7 @@ fn fill(
                 generics: generics("0", &words[2], 0),
                 self_ty: ty,
                 needs: needs(&w, &clauses).0,
+                outlives: clauses.iter().copied().filter(|clause| is_about_lifetimes(&w, *clause)).collect(),
                 krate,
             },
         );
@@ -587,7 +612,7 @@ fn fill(
         let Some(func) = fns.get_mut(&id) else { continue };
         let own = own.or_else(|| {
             if let Container::Impl(of) = func.container {
-                inherents.get(&of).map(|i| i.self_ty)
+                inherents.get(&of).map(|i| i.self_ty.erased)
             } else {
                 None
             }
@@ -614,11 +639,14 @@ fn fill(
     let def = |w: &derust_traits_world::World, kind: &str, ds: &[ItemNumber], ty: Option<Ty>| -> Option<Def> {
         let n = |i: usize| ds.get(i).copied();
         Some(match kind.split_once(' ') {
-            Some(("p", name)) => Def::Type(w.terms().primitive(Primitive::ALL.into_iter().find(|p| p.name() == name)?)),
+            Some(("p", name)) => {
+                let ty = w.terms().primitive(Primitive::ALL.into_iter().find(|p| p.name() == name)?);
+                Def::Type(Scheme { erased: ty, written: ty })
+            },
             Some(("P", n)) => Def::Param(n.parse().ok()?),
             Some(("N", n)) => Def::ConstParam(n.parse().ok()?),
             _ => match kind {
-                "z" => Def::Type(erase(w, ty?)),
+                "z" => Def::Type(scheme(w, ty?)),
                 "Z" => Def::SelfCtor(erase(w, ty?)),
                 "M" => Def::Module(ModuleId(n(0)?.0)),
                 "S" | "K" => Def::Adt(AdtId(n(0)?.0)),
@@ -678,7 +706,10 @@ fn fill(
         if let Some(this) = body.this {
             own.names
                 .entry((Space::Types, symbols.intern("Self")))
-                .or_insert(Def::Type(erase(&w, this)));
+                .or_insert(Def::Type(scheme(&w, this)));
+        }
+        for (name, lifetime) in lifetimes(&w, &body) {
+            own.names.insert((Space::Lifetimes, symbols.intern(&name)), Def::Lifetime(lifetime));
         }
         scopes.push(own);
         let scope = ScopeId::new(scopes.len() - 1);
@@ -690,7 +721,7 @@ fn fill(
         };
         let mut params = Vec::new();
         for (lo, hi, ty) in &body.params {
-            params.push(Param { pattern: take(*lo, *hi).0, ty: open(&w, *ty) })
+            params.push(Param { pattern: take(*lo, *hi).0, ty: Scheme { erased: open(&w, *ty), written: *ty } })
         }
         let (range, ok) = take(body.lo, body.hi);
         let mut told = body.said;
@@ -743,8 +774,9 @@ fn fill(
             scope,
             toks: range,
             params,
-            ret: open(&w, ret),
+            ret: Scheme { erased: open(&w, ret), written: ret },
             env,
+            outlives: w.outlives_of(body.d).to_vec(),
             generics: body.generics,
             own_trait,
             own: own.collect(),
@@ -804,7 +836,7 @@ fn inhabit(w: &derust_traits_world::World, adts: &mut FxHashMap<AdtId, Adt>) {
         let found: Vec<AdtId> = open
             .iter()
             .copied()
-            .filter(|d| adts[d].variants.iter().any(|v| v.fields.iter().all(|f| sure(w, adts, f.ty))))
+            .filter(|d| adts[d].variants.iter().any(|v| v.fields.iter().all(|f| sure(w, adts, f.ty.erased))))
             .collect();
         if found.is_empty() {
             return;

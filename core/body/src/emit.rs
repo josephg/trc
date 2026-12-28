@@ -483,7 +483,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                     .get(variant as usize)
                     .and_then(|v| v.fields.get(field as usize))
                 {
-                    Some(field) => self.sol.inst(field.ty, tys),
+                    Some(field) => self.sol.inst(field.ty.erased, tys),
                     None => self.sol.ty.error(),
                 }
             }
@@ -535,7 +535,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let tys: Vec<Ty> = match self.sol.ty.kind(of) {
             TyKind::Adt(adt, args) if !self.is_box(of) => {
                 let fields = &self.sol.adt(adt).variants[variant as usize].fields;
-                fields.iter().map(|field| self.sol.inst_only(field.ty, args)).collect()
+                fields.iter().map(|field| self.sol.inst_only(field.ty.erased, args)).collect()
             }
             TyKind::Tuple(tys) => self.sol.ty.list(tys).to_vec(),
             _ => Vec::new(),

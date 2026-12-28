@@ -10,6 +10,7 @@ use crate::facts::Adjust;
 use crate::problem::{Problem, Wrong};
 use crate::sem::compares;
 use crate::solve::Tri;
+use crate::told::Tell;
 use crate::token::Mark;
 use crate::types::{Ty, TyKind, Tys, TysAt};
 
@@ -499,6 +500,13 @@ impl<W: Door> Check<'_, '_, W> {
             }
             for of in &mut done.code.signature {
                 close(of)
+            }
+        }
+        for done in self.s.done.iter_mut().flatten() {
+            for (_, tell) in &mut done.telling.list {
+                if let Tell::Typed(_, ty) | Tell::Valued(_, ty) | Tell::Result(ty) | Tell::Named(_, _, ty) = tell {
+                    close(ty)
+                }
             }
         }
         for local in &mut self.s.out.locals {

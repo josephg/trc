@@ -8,6 +8,7 @@ use derust_body::problem::{Missing, Problem, Wrong};
 use derust_body::token::{closing, lex, Kind};
 use derust_body::Worker;
 use derust_traits::env::Envs;
+use derust_traits::items::Scheme;
 use derust_traits_world::ItemNumber;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -51,13 +52,15 @@ pub fn add_body(world: &mut World, text: &str, scope: ScopeId) -> Option<BodyId>
     let from = world.toks.len();
     lex(text, 0, &mut world.symbols, &mut world.toks).ok()?;
     crate::load::without_attributes(&mut world.toks, from);
+    let unit = world.global().unit();
     let body = Body {
         owner: Owner::Fn,
         scope,
         toks: from as u32..world.toks.len() as u32,
         params: Vec::new(),
-        ret: world.global().unit(),
+        ret: Scheme { erased: unit, written: unit },
         env: Envs::EMPTY,
+        outlives: Vec::new(),
         generics: Generics::default(),
         own_trait: None,
         own: Vec::new(),

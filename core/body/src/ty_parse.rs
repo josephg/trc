@@ -6,7 +6,8 @@ use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol};
-use crate::types::{mutability, AssocId, Ty, TyKind};
+use crate::types::{mutability, AssocId, Ty, TyKind, Tys};
+use derust_traits::items::Scheme;
 use derust_traits::term::{FnHeader, Kind as TermKind};
 
 pub struct TyParser<'a, 'w, W> {
@@ -22,6 +23,10 @@ pub struct TyParser<'a, 'w, W> {
     /// Lifetimes that a `for<..>` or a `fn` type around this has named, innermost last; and those left out in a `fn`
     /// type.
     binders: Vec<Vec<Symbol>>,
+    /// A variable for each thing that was left out, in order.
+    pub holes: Vec<Ty>,
+    /// The type is read as it is written: how many of the holes it has met. See `written`.
+    is_written: Option<usize>,
 }
 
 type Res<T> = Result<T, Problem>;
@@ -36,7 +41,41 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             half: false,
             in_expr: false,
             binders: Vec::new(),
+            holes: Vec::new(),
+            is_written: None,
         }
+    }
+    /// Gives a type as it is written: with the lifetimes that have a name, and with associated types and aliases as they
+    /// stand. Inference never sees such a type. It has been read before in the common way, and the variables for what is
+    /// left out in it are those `holes`.
+    pub fn written(self, holes: Vec<Ty>) -> Self {
+        TyParser { holes, is_written: Some(0), ..self }
+    }
+    /// For something that is left out.
+    fn hole(&mut self, param: ParamKind) -> Ty {
+        if let Some(met) = &mut self.is_written {
+            *met += 1;
+            // Both readings meet the same ones.
+            return self.holes.get(*met - 1).copied().unwrap_or(self.sol.ty.plain.error);
+        }
+        let hole = self.sol.ty.var_for(param);
+        self.holes.push(hole);
+        hole
+    }
+    /// A declared type for these arguments.
+    fn declared(&mut self, ty: Scheme, args: &[Ty]) -> Ty {
+        if self.is_written.is_some() {
+            return self.sol.ty.a.instantiate(Scheme { erased: ty.written, written: ty.written }, args);
+        }
+        let args = self.sol.ty.make_list(args);
+        self.sol.inst(ty.erased, args)
+    }
+    /// `<args[0] as Trait<..>>::Name`
+    fn associated(&mut self, assoc: AssocId, args: Tys) -> Ty {
+        if self.is_written.is_some() {
+            return self.sol.ty.make(TyKind::Assoc(assoc, args));
+        }
+        self.sol.norm(assoc, args)
     }
 
     pub fn peek(&self) -> Kind {
@@ -125,6 +164,18 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
         }
         match found {
+            None if self.is_written.is_some()
+                && !left_out
+                && let Some(name) = name =>
+            {
+                if self.sol.door.text(name) == "'static" {
+                    return self.sol.ty.mk(TermKind::Static, &[]);
+                }
+                match self.ask(Space::Lifetimes, name) {
+                    Some(Def::Lifetime(lifetime)) => lifetime,
+                    _ => erased,
+                }
+            }
             Some((depth, i)) => self.sol.ty.mk(TermKind::Bound(depth as u16, i as u16), &[]),
             None => erased,
         }
@@ -140,7 +191,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             Kind::Underscore => {
                 self.at += 1;
-                Ok(self.sol.ty.var())
+                Ok(self.hole(ParamKind::Type))
             }
             Kind::Not => {
                 self.at += 1;
@@ -236,9 +287,17 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.at += 1;
         let mut parts = Vec::new();
         let mut autos = Vec::new();
+        let mut lifetime = self.sol.ty.plain.erased;
         loop {
             let paren = self.eat(Kind::OpenParen);
-            if !self.eat(Kind::Lifetime) {
+            if self.peek() == Kind::Lifetime {
+                let is_named = self.sol.door.text(self.tape.toks[self.at].sym) != "'_";
+                if self.is_written.is_some() && is_named {
+                    lifetime = self.lifetime()
+                } else {
+                    self.at += 1
+                }
+            } else {
                 let names = self.for_lifetimes()?;
                 self.binders.push(names);
                 let read = self.trait_ref(None);
@@ -270,7 +329,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 0
             }
         });
-        let mut kids = vec![self.sol.ty.plain.erased];
+        let mut kids = vec![lifetime];
         kids.extend(parts);
         kids.extend(autos);
         Ok(self.sol.ty.mk(TermKind::Dyn, &kids))
@@ -365,6 +424,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.sol.door.name(self.scope, space, name)
     }
 
+    /// `Self`, or a plain type.
+    fn declared_self(&mut self, ty: Scheme) -> Ty {
+        if self.is_written.is_some() {
+            ty.written
+        } else {
+            self.sol.normal(ty.erased)
+        }
+    }
     /// The length of an array, or a constant as an argument.
     pub fn constant(&mut self) -> Res<Ty> {
         let tok = self.tape.toks[self.at];
@@ -387,7 +454,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             Kind::Underscore => {
                 self.at += 1;
-                Ok(self.sol.ty.const_var())
+                Ok(self.hole(ParamKind::Const))
             }
             Kind::Ident if !matches!(self.peek_at(1), Kind::PathSep) => match self.ask(Space::Values, tok.sym) {
                 Some(Def::ConstParam(n)) => {
@@ -423,7 +490,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.assoc_after(ty)
             }
             Some(Def::Type(ty)) => {
-                let ty = self.sol.normal(ty);
+                let ty = self.declared_self(ty);
                 self.assoc_after(ty)
             }
             Some(Def::Adt(adt)) => {
@@ -437,8 +504,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let alias = self.sol.door.alias(d);
                 let args = self.generic_args(&alias.generics, 0)?;
                 let args = self.fill_up(Defaults::Alias(d), &alias.generics, args, 0)?;
-                let args = self.sol.ty.make_list(&args);
-                let ty = self.sol.inst(alias.ty, args);
+                let ty = self.declared(alias.ty, &args);
                 self.assoc_after(ty)
             }
             Some(_) => Err(Wrong::NotAType.into()),
@@ -460,10 +526,15 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.assoc_after(is)
     }
     pub fn assoc_of(&mut self, ty: Ty, name: Symbol) -> Option<Ty> {
+        let ty = if self.is_written.is_some() {
+            self.sol.ty.a.terms.erase(ty)
+        } else {
+            ty
+        };
         for (of, goal) in self.sol.bounds_on(ty) {
             if let Some((assoc, _)) = self.sol.door.trait_(of).assocs.iter().find(|a| a.0 == name).map(|a| (a.1, ())) {
                 let args = self.sol.ty.kids(goal);
-                return Some(self.sol.norm(assoc, args));
+                return Some(self.associated(assoc, args));
             }
         }
         // `Self::Name` in an impl: the trait is known by the scope.
@@ -475,7 +546,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let args = self.sol.ty.kids(trait_ref.1);
         let goal = self.sol.plain_inst(pattern, args);
         let args = self.sol.ty.kids(goal);
-        Some(self.sol.norm(assoc, args))
+        Some(self.associated(assoc, args))
     }
 
     fn assoc(&mut self, of: TraitId, args: &[Ty], name: Symbol) -> Res<Ty> {
@@ -489,11 +560,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let written = self.generic_args(&own, all.len())?;
         all.extend(written);
         while all.len() < own.kinds.len() {
-            let var = self.sol.ty.var_for(own.kinds[all.len()]);
+            let var = self.hole(own.kinds[all.len()]);
             all.push(var);
         }
         let args = self.sol.ty.make_list(&all);
-        Ok(self.sol.norm(assoc, args))
+        Ok(self.associated(assoc, args))
     }
 
     /// `<A, B>` or `::<A, B>`, if it is there, for the parameters from `from` on: with a place for each lifetime.
@@ -543,12 +614,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             let default = self.sol.door.default_of(of, (from + args.len()) as u32);
             let ty = match default {
                 Some(ty) if written || !self.in_expr => {
-                    let list = self.sol.ty.make_list(&args);
-                    self.sol.inst(ty, list)
+                    self.declared(ty, &args)
                 }
                 _ => match kinds[args.len()] {
                     ParamKind::Lifetime => self.lifetime_left_out(),
-                    kind => self.sol.ty.var_for(kind),
+                    kind => self.hole(kind),
                 },
             };
             args.push(ty);
