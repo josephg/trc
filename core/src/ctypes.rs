@@ -254,7 +254,7 @@ impl Types<'_> {
     }
     fn adt(&mut self, t: Ty, a: AdtId, args: &[Ty]) -> Bad {
         let g = self.g;
-        let lang = |x: La| g.lang[x as usize] != 0 && g.is_lang(a, x);
+        let lang = |x: La| g.lang[x as usize].peek() != 0 && g.is_lang(a, x);
         let ad = &g.adts[a];
         let bad = || Type(g.tyname(t));
         if g.is_box(t) {

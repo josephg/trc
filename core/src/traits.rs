@@ -919,12 +919,12 @@ impl G {
     /// The struct or enum that is `l`, where the core is known to have it.
     #[inline]
     pub fn lang_adt(&self, l: La) -> AdtId {
-        AdtId::at(self.lang[l as usize])
+        AdtId::at(self.lang[l as usize].peek())
     }
     /// Is `a` the struct or enum `l`?
     #[inline(always)]
     pub fn is_lang(&self, a: AdtId, l: La) -> bool {
-        a.bits() == self.lang[l as usize]
+        a.bits() == self.lang[l as usize].peek()
     }
     /// The constants of this crate.
     pub fn own_consts(&self) -> impl DoubleEndedIterator<Item = ConstId> + ExactSizeIterator + Clone + use<> {
@@ -937,13 +937,13 @@ impl G {
     /// The trait that is `l`, if the core has it.
     #[inline]
     pub fn lang_trait(&self, l: La) -> Option<TraitId> {
-        let row = self.lang[l as usize];
+        let row = self.lang[l as usize].peek();
         (row != 0).then(|| TraitId::at(row))
     }
     /// The same where it does not matter: `COPY` if there is none.
     #[inline]
     pub fn lang_tr(&self, l: La) -> TraitId {
-        TraitId::at(self.lang[l as usize])
+        TraitId::at(self.lang[l as usize].peek())
     }
     /// The impl that proves `args: tr` for concrete types, if any.
     pub fn select(&self, tr: TraitId, args: Ty, depth: u32) -> Option<Chosen> {

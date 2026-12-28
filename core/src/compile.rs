@@ -770,7 +770,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         prelc: Default::default(),
         prels: Default::default(),
         intrm: Told::new(NONE),
-        lang: Phase::new([0; LANGS.len()]),
+        lang: std::array::from_fn(|_| Told::new(0)),
         dfn0: Told::new(FnId::at(u32::MAX)),
         adtb: Told::new(false),
         wfs: false.into(),
@@ -793,7 +793,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         unions: Default::default(),
         dflts: Default::default(),
         hc: Told::new(false),
-        stands: Phase::new(vec![]),
+        stands: SetOnce::new(vec![]),
         nds: Column::new(LOCAL as usize),
         dtarget: [ByType::new(), ByType::new()],
         objs: fresh(job, 1 << 24),
@@ -1173,11 +1173,11 @@ fn own_lang_items(g: &G) {
         if !g.feat(mac::LANGI) {
             fail(tok, "the attribute `lang` is for the library only");
         }
-        let item = &mut g.lang.get_mut()[lang as usize];
-        if *item != 0 {
+        let item = &g.lang[lang as usize];
+        if item.peek() != 0 {
             fail(tok, "found duplicate lang item");
         }
-        *item = i;
+        item.set(i);
     }
 }
 

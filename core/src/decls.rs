@@ -280,11 +280,13 @@ fn traits(g: &G) {
     } else {
         crate::shared::ground_len(9)
     };
+    let mut stands = vec![];
     for i in (0..library).map(TraitId::new).chain(g.own_traits()).chain(below.copied()) {
         if g.traits[i].is_alias() {
-            all(g, i, i, g.stands.get_mut());
+            all(g, i, i, &mut stands);
         }
     }
+    g.stands.tell(stands);
 }
 
 /// Is there a `=` before the `;` that ends the const whose `:` is at `q`?
@@ -1133,7 +1135,7 @@ fn check_types(g: &G, fx: &mut Fx, traits: bool) {
             }
         }
     }
-    if g.lang[La::COERCE as usize] != 0 {
+    if g.lang[La::COERCE as usize].peek() != 0 {
         fx.alone(|fx| coercions(g, fx));
     }
     copy_fields(g, fx);

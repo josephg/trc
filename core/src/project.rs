@@ -409,7 +409,9 @@ pub fn enter(old: &G, new: &G, base: &Image) {
     );
     new.core.set(old.core.peek());
     new.prel.put(old.prel.peek());
-    *new.lang.get_mut() = *old.lang;
+    for (to, from) in new.lang.iter().zip(&old.lang) {
+        to.set(from.peek());
+    }
     let mut f = flags(old);
     f[4] = old.has_externs.peek();
     for l in below() {

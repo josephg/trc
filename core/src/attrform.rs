@@ -1280,7 +1280,7 @@ pub fn later(g: &G, lib: bool) {
             "panic_handler" => {
                 if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) {
                     handler(g, p, end, f);
-                    if !lib && g.lang[crate::glob::La::VALIST as usize] == 0 {
+                    if !lib && g.lang[crate::glob::La::VALIST as usize].peek() == 0 {
                         fail(p, "unsupported attribute `panic_handler` without the core of Rust");
                     }
                 }

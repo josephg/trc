@@ -187,7 +187,7 @@ fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>) {
     let mut walked = 0;
     let mut walk = (g.mac.procs.peek()).then(|| crate::order::Walk::new(g, files));
     loop {
-        *g.mac.awaited.get_mut() = late.iter().filter_map(|h| Some((h.m, waiting_name(g, h.p)?))).collect();
+        *g.mac.awaited.write().unwrap() = late.iter().filter_map(|h| Some((h.m, waiting_name(g, h.p)?))).collect();
         im.resolve(g, late.is_empty());
         if !g.syms.macs.load(Relaxed) {
             break;

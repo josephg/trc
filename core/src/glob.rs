@@ -1057,7 +1057,7 @@ pub struct G {
     pub own_cells: Mutex<Vec<(u32, ConstId)>>,
     /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::code` would say if only this program
     /// had the row. Of a project: see `G::connect`.
-    pub connected: Phase<HashMap<LinkedBits, External, Bh>>,
+    pub connected: SetOnce<HashMap<LinkedBits, External, Bh>>,
     /// Objects of others that are something else in this program, see `G::change_object`.
     pub changed_objs: Changed,
     /// See `Job::drops`: found too late.
@@ -1219,7 +1219,7 @@ pub struct G {
     pub prelc: [Told<u32>; 4],
     pub prels: [Told<u32>; 4],
     /// What has a `lang` attribute, by `La`: an index in the table of its kind, or 0.
-    pub lang: Phase<[u32; LANGS.len()]>,
+    pub lang: [Told<u32>; LANGS.len()],
     /// `core::intrinsics`, which other crates may not use without its feature; else `NONE`.
     pub intrm: Told<u32>,
     pub unseen: SetOnce<Unseen>,
@@ -1333,7 +1333,7 @@ pub struct G {
     pub selfj: Mutex<Vec<Def>>,
     pub headers: Mutex<crate::decls::HeadersOfImpls>,
     /// Traits and the aliases that stand for them.
-    pub stands: Phase<Vec<(TraitId, TraitId)>>,
+    pub stands: SetOnce<Vec<(TraitId, TraitId)>>,
     /// The attributes about lints: name and end.
     pub lintat: Mutex<Vec<(u32, u32)>>,
     /// The names of macros in `#[doc = name!()]`.

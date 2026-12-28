@@ -21,7 +21,7 @@ impl<'g> Fx<'g> {
         }
     }
     pub(super) fn lang(&self, l: La) -> u32 {
-        self.g.lang[l as usize]
+        self.g.lang[l as usize].peek()
     }
     /// The struct or enum that is `l`, where the core is known to have it.
     pub(super) fn lang_adt(&self, l: La) -> AdtId {
@@ -1689,7 +1689,7 @@ impl<'g> Fx<'g> {
         let l = LANGS
             .iter()
             .enumerate()
-            .position(|(i, _)| self.g.lang[i] == tr.bits() && i >= La::EQ as usize)
+            .position(|(i, _)| self.g.lang[i].peek() == tr.bits() && i >= La::EQ as usize)
             .unwrap() as u32;
         let one = |s: &mut Self, i: usize| {
             let e = s.deref(E::new(ptys[i], pls[i]));

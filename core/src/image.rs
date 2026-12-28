@@ -1113,7 +1113,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 g.prel.peek(),
             ]
             .into_iter()
-            .chain(*g.lang)
+            .chain(g.lang.iter().map(|x| x.peek()))
             .collect(),
         }
     };
@@ -2019,7 +2019,9 @@ impl Image {
         let l = &self.info.lang;
         g.core.set((l[0], l[1]));
         g.prel.put(l[2]);
-        g.lang.get_mut().copy_from_slice(&l[3..]);
+        for (to, row) in g.lang.iter().zip(&l[3..]) {
+            to.set(*row);
+        }
         let (mut exports, mut ctors) = (g.exports.lock().unwrap(), g.ctors.lock().unwrap());
         // By position: expansions are behind all text.
         let log = g.mac.logs.get_mut();

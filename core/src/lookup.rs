@@ -879,7 +879,7 @@ impl G {
     }
     /// Is there a core? Then panics go to its `panic_impl`, and lib/intrins.rs has the parts.
     pub fn has_core(&self) -> bool {
-        self.lang[La::UNWSAID as usize] != 0
+        self.lang[La::UNWSAID as usize].peek() != 0
     }
     /// `name` of module `m` of the real std, if the program stands on that.
     #[cold]

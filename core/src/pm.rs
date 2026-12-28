@@ -260,6 +260,7 @@ impl G {
         self.mac
             .shadow
             .put(self.mac.shadow.peek() | (HIDDEN[self.win.first as usize].load(Relaxed)));
+        let (mut attrs, mut helpers): (Vec<String>, Vec<String>) = (vec![], vec![]);
         for i in self.all(&self.mac.defs) {
             let d = self.mac.defs[i];
             if !d.native.foreign() {
@@ -267,7 +268,7 @@ impl G {
             }
             let m = self.mac_of(i);
             if d.native == Native::Attribute {
-                self.mac.attrs.get_mut().push(self.name(d.name).into());
+                attrs.push(self.name(d.name).into());
                 let known = crate::attr::TESTS.iter().find(|x| x.0 == self.name(d.name)).map_or(0, |x| x.1);
                 self.mac.shadow.put(self.mac.shadow.peek() | known);
             }
@@ -276,11 +277,10 @@ impl G {
                     .shadow
                     .put(self.mac.shadow.peek() | (crate::collect::derive_bit(self, d.name).map_or(0, |b| 1 << b)));
             }
-            self.mac
-                .helpers
-                .get_mut()
-                .extend(parts(self, m)[1].split(' ').filter(|h| !h.is_empty()).map(|h| h.to_string()));
+            helpers.extend(parts(self, m)[1].split(' ').filter(|h| !h.is_empty()).map(|h| h.to_string()));
         }
+        self.mac.attrs.tell(attrs);
+        self.mac.helpers.tell(helpers);
     }
 }
 

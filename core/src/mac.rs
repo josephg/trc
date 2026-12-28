@@ -698,14 +698,14 @@ pub struct Shared {
     /// attributes, and of the helpers of their derives; those derives of the library that one of them has the name of,
     /// as bits.
     pub procs: Told<bool>,
-    pub attrs: Phase<Vec<String>>,
-    pub helpers: Phase<Vec<String>>,
+    pub attrs: SetOnce<Vec<String>>,
+    pub helpers: SetOnce<Vec<String>>,
     /// What attribute macros made, from .. to, of items with derives before them, and these: see `helped`.
     pub helped: std::sync::Mutex<Vec<(u32, u32, Vec<&'static Macro>)>>,
     pub shadow: Told<u32>,
     /// Items that wait for macros in or before them, by module and name. What a glob brings under such a name is
     /// not what is meant.
-    pub awaited: Phase<std::collections::HashSet<(u32, u32)>>,
+    pub awaited: std::sync::RwLock<std::collections::HashSet<(u32, u32)>>,
     /// Per symbol: 1 if some macro is imported or exported under this name.
     pub paths: VArr<Told<u8>>,
 }

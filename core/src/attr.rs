@@ -1531,6 +1531,8 @@ fn number(g: &G, q: u32) {
         fail(q, format!("invalid suffix `{s}` for number literal"));
     }
 }
+/// See `G::connected`.
+type Connected = std::collections::HashMap<LinkedBits, External, Bh>;
 impl G {
     /// The constants `a`, which came first, and `b` are both `#[global_allocator]`.
     #[cold]
@@ -2405,9 +2407,9 @@ impl G {
     }
     /// Sets what `import_of` says. The rows are for all programs of a project, which may each define something else of
     /// that name.
-    fn set_import(&self, f: LinkedBits, import: External) {
+    fn set_import(&self, here: &mut Connected, f: LinkedBits, import: External) {
         if self.win.no != 0 {
-            self.connected.get_mut().insert(f, import);
+            here.insert(f, import);
         } else {
             match f.get() {
                 Linked::Fn(f) => self.fns.at(f).code = FnCode::from(import).into(),
@@ -2677,6 +2679,7 @@ impl G {
         if making {
             *self.old.found.lock().unwrap() = self.declared(l, &names, &lits);
         }
+        let mut here = Connected::default();
         for (i, was) in if known { &ds[1..] } else { &[] }
             .iter()
             .map(|x| (x.0 as usize, Some(&x.1)))
@@ -2722,7 +2725,7 @@ impl G {
             }
             let Some(&f) = f else {
                 if own != import {
-                    self.set_import(id.into(), import);
+                    self.set_import(&mut here, id.into(), import);
                 }
                 continue;
             };
@@ -2733,7 +2736,7 @@ impl G {
                 fail(x.sig, "unsupported: this names a fn of the program that has another ABI");
             }
             let (old, same) = (self.import_of(id.into()), External::Same(f.into()));
-            self.set_import(id.into(), same);
+            self.set_import(&mut here, id.into(), same);
             // Its code is not there yet: `Walk::far` sees to that, but on wasm; and x86-64 calls what is C's through a
             // slot, which is another instruction, unless it was connected when the image was made. And what the image
             // has connected with something else names that.
@@ -2769,10 +2772,13 @@ impl G {
                 fail(x.tok - 1, "unsupported: `extern_weak` for a static of the program");
             }
             let (old, same) = (self.import_of(id.into()), External::Same(c.into()));
-            self.set_import(id.into(), same);
+            self.set_import(&mut here, id.into(), same);
             if old != same && i < self.base.consts.row() {
                 self.old.mask.fetch_or(crate::pre::ALL, Relaxed);
             }
+        }
+        if self.win.no != 0 {
+            self.connected.tell(here);
         }
         true
     }

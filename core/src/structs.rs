@@ -222,7 +222,7 @@ pub fn occur(g: &G) {
         return;
     }
     let mut seen = vec![0u64; g.adts.len() - b];
-    if let Some(x) = seen.get_mut((g.lang[La::PHANTOM as usize] as usize).wrapping_sub(b)) {
+    if let Some(x) = seen.get_mut((g.lang[La::PHANTOM as usize].peek() as usize).wrapping_sub(b)) {
         *x = !0;
     }
     // What is behind something invariant, a projection or an object counts as used, whatever becomes of it there.
