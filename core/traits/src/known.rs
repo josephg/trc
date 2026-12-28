@@ -82,7 +82,7 @@ pub struct Answer {
     /// Empty if nobody wanted them noted. Without those that the goal says itself, see `each_read`.
     pub reads: Box<[Read]>,
     /// What it says about lifetimes, once somebody has asked.
-    pub(crate) lifetimes: OnceLock<OfLifetimes>,
+    pub(crate) lifetimes: OnceLock<Box<OfLifetimes>>,
 }
 
 /// What an answer says about lifetimes, and what that was made from.

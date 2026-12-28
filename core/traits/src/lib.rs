@@ -20,4 +20,5 @@ mod show;
 pub mod solve;
 pub mod term;
 pub mod terms;
+pub mod trial;
 mod variance;

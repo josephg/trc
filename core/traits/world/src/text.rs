@@ -697,7 +697,7 @@ impl Parser<'_, '_> {
 
 /// Somebody who asks within one item. `?x` is a variable, the same one each time.
 pub struct TextBody<'w> {
-    of: &'w TextWorld,
+    pub of: &'w TextWorld,
     params: String,
     pub env: EnvId,
     pub asker: Asker<'w, World>,

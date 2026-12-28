@@ -10,6 +10,7 @@ use crate::{
     reads::{Read, ReadKind},
     term::*,
     terms::Terms,
+    trial::Mistake,
 };
 use rustc_hash::FxHashMap;
 
@@ -90,7 +91,8 @@ impl Search {
 struct Aside {
     lowest: Lowest,
     height: u16,
-    reads: Vec<Read>,
+    /// How much was read before.
+    reads: usize,
     relations: Vec<Relation>,
     lifetimes: Lifetimes,
     placeholders: u32,
@@ -190,7 +192,9 @@ impl<'w, I: Items> Asker<'w, I> {
         }
         let without_reason = |verdict| Found { verdict, by: None, value: None, height: 0 };
         if let Some(&Provisional { found, lowest, read, .. }) = self.search.provisional.get(&key) {
-            self.items.note_some(read);
+            if !self.items.trial.has(Mistake::CycleForgets) {
+                self.items.note_some(read);
+            }
             self.search.lowest.include(lowest);
             self.search.height = self.search.height.max(found.height);
             return found;
@@ -263,12 +267,12 @@ impl<'w, I: Items> Asker<'w, I> {
         self.undo(mark.without_relations());
         self.search.stack.pop();
         let (lowest, mut height) = (self.search.lowest, self.search.height);
-        let mut reads = self.take_back(aside, worked_out);
+        let reads = self.take_back(aside, worked_out);
         if self.mode != Mode::Overlap && is_own && self.items.is_on() {
-            reads.push(Read::own());
+            self.items.note(Read::own());
         }
         // What it rests on is known to this body only, or not known yet.
-        let is_own = is_own || self.items.is_own(&reads);
+        let is_own = is_own || self.items.is_own_since(reads);
         let rests_on_open = lowest.is_below(at) && verdict != Verdict::No;
         self.search.lowest.include(lowest);
         self.search.height = self.search.height.max(if rests_on_open { height } else { height + 1 });
@@ -294,8 +298,11 @@ impl<'w, I: Items> Asker<'w, I> {
                 other.is_plain &= verdict == Verdict::Yes;
             }
             let is_plain = self.counts.trials == trials;
-            let read = self.items.group(reads);
-            self.items.note_some(read);
+            let mut read = self.items.group_since(reads);
+            if self.items.trial.has(Mistake::CycleForgets) {
+                self.items.take_since(reads, &[]);
+                read = None;
+            }
             self.search
                 .provisional
                 .insert(key, Provisional { found, lowest, is_plain, read });
@@ -303,8 +310,7 @@ impl<'w, I: Items> Asker<'w, I> {
         }
         let members = self.end_cycle(at);
         if is_own || !self.settings.use_known {
-            let read = self.items.group(reads);
-            self.items.note_some(read);
+            let read = self.items.group_since(reads);
             if !self.settings.use_known {
                 return found;
             }
@@ -314,8 +320,12 @@ impl<'w, I: Items> Asker<'w, I> {
             }
             return found;
         }
-        self.tidy(&mut reads, goal);
-        let answer = Answer::new(goal, env, found, left, reads.into());
+        let reads = if self.items.is_on() {
+            self.items.take_since(reads, &implied_by(&self.terms, goal))
+        } else {
+            Box::default()
+        };
+        let answer = Answer::new(goal, env, found, left, reads);
         let id = self.table().put(self.terms.node(goal), answer);
         self.note_answer(id);
         // If the cycle holds, so does everybody on it, for each needs all the others.
@@ -336,15 +346,6 @@ impl<'w, I: Items> Asker<'w, I> {
         }
         found
     }
-    /// Leaves out what is there twice, and what the goal itself says that it read: see `Answer::implied`.
-    fn tidy(&self, reads: &mut Vec<Read>, goal: Term) {
-        if reads.is_empty() {
-            return;
-        }
-        self.items.tidy(reads);
-        let implied = implied_by(&self.terms, goal);
-        reads.retain(|read| !implied.contains(&Some(*read)));
-    }
     /// The cycle that begins at this place ends. Those that were on it.
     fn end_cycle(&mut self, at: usize) -> Vec<(Asked, Provisional)> {
         if self.search.provisional.is_empty() {
@@ -357,7 +358,7 @@ impl<'w, I: Items> Asker<'w, I> {
         Aside {
             lowest: std::mem::take(&mut self.search.lowest),
             height: std::mem::take(&mut self.search.height),
-            reads: self.items.swap_reads(vec![]),
+            reads: self.items.begin(),
             relations: std::mem::take(&mut self.for_lifetimes.relations),
             lifetimes: std::mem::replace(&mut self.lifetimes, Lifetimes::Erased),
             placeholders: std::mem::take(&mut self.for_lifetimes.placeholders),
@@ -366,8 +367,8 @@ impl<'w, I: Items> Asker<'w, I> {
             ran_deep: std::mem::take(&mut self.ran_deep),
         }
     }
-    /// Gives back what the goal has read.
-    fn take_back(&mut self, aside: Aside, verdict: Verdict) -> Vec<Read> {
+    /// Says how much had been read before the goal.
+    fn take_back(&mut self, aside: Aside, verdict: Verdict) -> usize {
         self.search.lowest = aside.lowest;
         self.search.height = aside.height;
         self.for_lifetimes.relations = aside.relations;
@@ -376,7 +377,7 @@ impl<'w, I: Items> Asker<'w, I> {
         self.first = aside.first;
         self.verdict_only = aside.verdict_only;
         self.ran_deep |= aside.ran_deep || verdict == Verdict::TooDeep;
-        self.items.swap_reads(aside.reads)
+        aside.reads
     }
     /// The placeholders of a goal count as made before all else, and each lifetime that was left out gets a variable
     /// that can name none of them.

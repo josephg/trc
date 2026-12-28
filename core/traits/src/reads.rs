@@ -2,7 +2,7 @@
 //!
 //! `Rows` stands between the solver and the implementation of `Items`, and notes each row that it hands out. The solver
 //! has no other way to a row, so none can be forgotten.
-use crate::{env::Envs, heads::*, ids::*, items::*, known::*, term::*};
+use crate::{env::Envs, heads::*, ids::*, items::*, known::*, term::*, trial::*};
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::{
     cell::{Cell, RefCell},
@@ -134,9 +134,12 @@ pub(crate) struct Header {
 /// The rows of the project as the solver gets them.
 pub(crate) struct Rows<'w, I> {
     items: &'w I,
+    pub trial: Trial,
     is_on: bool,
     is_quiet: Cell<bool>,
     reads: RefCell<Vec<Read>>,
+    /// Where the last one began to note.
+    begun: Cell<usize>,
     groups: RefCell<Groups>,
 }
 
@@ -161,16 +164,11 @@ impl Groups {
             _ => false,
         })
     }
-    fn add(&mut self, reads: &mut [Read]) -> Option<Read> {
-        if reads.len() <= 1 {
-            return reads.first().copied();
-        }
-        reads.sort_unstable();
+    fn add(&mut self, reads: &[Read]) -> Read {
         let is_own = self.is_own(reads);
-        let mut last = None;
-        self.all.extend(reads.iter().filter(|&&read| last.replace(read) != Some(read)));
+        self.all.extend_from_slice(reads);
         self.ends.push((self.all.len() as u32, is_own));
-        Some(Read::of(ReadKind::Group, self.ends.len() as u32 - 1))
+        Read::of(ReadKind::Group, self.ends.len() as u32 - 1)
     }
 }
 
@@ -178,14 +176,20 @@ impl<'w, I: Items> Rows<'w, I> {
     pub fn new(items: &'w I) -> Self {
         Rows {
             items,
+            trial: Trial::default(),
             is_on: false,
             is_quiet: Cell::new(false),
             reads: RefCell::default(),
+            begun: Cell::new(0),
             groups: RefCell::default(),
         }
     }
     pub fn switch(&mut self, on: bool) {
+        const AT_FIRST: usize = 256;
         self.is_on = on;
+        if on {
+            self.reads.get_mut().reserve(AT_FIRST);
+        }
     }
     #[inline]
     pub fn is_on(&self) -> bool {
@@ -194,7 +198,15 @@ impl<'w, I: Items> Rows<'w, I> {
     #[inline]
     pub fn note(&self, read: Read) {
         if self.is_on && !self.is_quiet.get() {
-            self.reads.borrow_mut().push(read);
+            if self.trial.has(Mistake::NotNoted(read.kind())) {
+                return;
+            }
+            let mut reads = self.reads.borrow_mut();
+            // Many ask the same thing twice in a row. But not if somebody else asked before.
+            let is_first = reads.len() <= self.begun.get() && !self.trial.has(Mistake::BeginningForgotten);
+            if is_first || reads.last() != Some(&read) {
+                reads.push(read);
+            }
         }
     }
     pub fn note_some(&self, read: Option<Read>) {
@@ -210,51 +222,71 @@ impl<'w, I: Items> Rows<'w, I> {
     pub fn be_quiet(&self, quiet: bool) -> bool {
         self.is_quiet.replace(quiet)
     }
-    /// How much was noted.
-    pub fn read_count(&self) -> usize {
-        self.reads.borrow().len()
-    }
-    /// What was noted, and from now on these instead.
-    pub fn swap_reads(&self, others: Vec<Read>) -> Vec<Read> {
-        self.reads.replace(others)
+    /// Somebody begins to work on something, within what others are working on. All note into one list, the innermost
+    /// last, so that no list has to grow. How much was noted before.
+    pub fn begin(&self) -> usize {
+        let count = self.reads.borrow().len();
+        self.begun.set(count);
+        count
     }
     /// All that was noted since there were so many becomes one read, which is noted in its place. `None`: nothing was.
     pub fn group_since(&self, count: usize) -> Option<Read> {
         let mut reads = self.reads.borrow_mut();
-        let read = self.groups.borrow_mut().add(&mut reads[count..])?;
-        reads.truncate(count);
-        reads.push(read);
-        Some(read)
+        if reads.len() > count + 1 {
+            let read = self.groups.borrow_mut().add(&reads[count..]);
+            reads.truncate(count);
+            reads.push(read);
+        }
+        reads.get(count).copied()
     }
-    /// One read that stands for all of these.
-    pub fn group(&self, mut reads: Vec<Read>) -> Option<Read> {
-        self.groups.borrow_mut().add(&mut reads)
+    /// Whether something noted since then is only good for the body that asks.
+    pub fn is_own_since(&self, count: usize) -> bool {
+        self.is_on && self.groups.borrow().is_own(&self.reads.borrow()[count..])
     }
-    /// Whether something among them is only good for the body that asks.
-    pub fn is_own(&self, reads: &[Read]) -> bool {
-        self.groups.borrow().is_own(reads)
-    }
-    /// Each read once, and in the place of groups what is in them.
-    pub fn tidy(&self, reads: &mut Vec<Read>) {
+    /// Takes out what was noted since there were so many: each read once but for `without`, and in the place of groups
+    /// what is in them.
+    pub fn take_since(&self, count: usize, without: &[Option<Read>]) -> Box<[Read]> {
+        const FEW: usize = 16;
+        let mut reads = self.reads.borrow_mut();
+        if reads.len() == count {
+            return Box::default();
+        }
         let is_group = |read: &Read| read.kind() == ReadKind::Group;
-        if reads.iter().any(is_group) {
+        if reads[count..].iter().any(is_group) {
             let groups = self.groups.borrow();
             let mut seen = FxHashSet::default();
-            let mut todo: Vec<u32> = vec![];
-            let mut sift = |read: &Read, todo: &mut Vec<u32>| {
-                let is_group = is_group(read);
-                if is_group && seen.insert(*read) {
-                    todo.push(read.number());
+            let mut at = count;
+            while let Some(&read) = reads.get(at) {
+                if !is_group(&read) {
+                    at += 1;
+                    continue;
                 }
-                !is_group
-            };
-            reads.retain(|read| sift(read, &mut todo));
-            while let Some(group) = todo.pop() {
-                reads.extend(groups.get(group).iter().copied().filter(|read| sift(read, &mut todo)));
+                reads.swap_remove(at);
+                if seen.insert(read) {
+                    reads.extend_from_slice(groups.get(read.number()));
+                }
             }
         }
-        reads.sort_unstable();
-        reads.dedup();
+        if reads.len() - count > FEW {
+            reads[count..].sort_unstable();
+        }
+        let is_sorted = reads.len() - count > FEW;
+        let mut end = count;
+        for i in count..reads.len() {
+            let read = reads[i];
+            let is_there = if is_sorted {
+                end > count && reads[end - 1] == read
+            } else {
+                reads[count..end].contains(&read)
+            };
+            if !is_there && !without.contains(&Some(read)) {
+                reads[end] = read;
+                end += 1;
+            }
+        }
+        let taken = reads[count..end].into();
+        reads.truncate(count);
+        taken
     }
     /// For another body.
     pub fn clear(&self) {
@@ -366,7 +398,11 @@ impl<'w, I: Items> Rows<'w, I> {
         goal: Print,
     ) -> impl Iterator<Item = ImplId> + use<'w, I, H> {
         if self.is_on {
-            heads.clone().for_each(|head| self.note(Read::bucket(of, head)));
+            let is_whole = !self.trial.has(Mistake::IntegersForgotten);
+            heads
+                .clone()
+                .take(if is_whole { usize::MAX } else { 0 })
+                .for_each(|head| self.note(Read::bucket(of, head)));
             self.note_one(ReadKind::Blanket, of.0);
         }
         let items = self.items;

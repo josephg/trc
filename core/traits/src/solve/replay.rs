@@ -24,23 +24,21 @@ impl<I: Items> Asker<'_, I> {
             return Box::new([]);
         }
         self.replayed.push((goal, env));
+        let read_before = self.items.begin();
         self.counts.replays += 1;
-        let reads = self.items.swap_reads(vec![]);
         let rules = self.replay(goal, env);
-        let mut its_reads = self.items.swap_reads(reads);
         self.replayed.pop();
         // One that is within another may lack what rests on that.
         if self.replayed.is_empty() {
             if let Some(id) = id {
-                self.items.tidy(&mut its_reads);
-                let found = OfLifetimes { rules: rules.clone(), reads: its_reads.into() };
-                let _ = table.get(id).lifetimes.set(found);
+                let reads = self.items.take_since(read_before, &[]);
+                let found = OfLifetimes { rules: rules.clone(), reads };
+                let _ = table.get(id).lifetimes.set(Box::new(found));
                 self.items.note(Read::lifetimes(Known::index(self.rules, self.mode), id));
                 return rules;
             }
         }
-        let read = self.items.group(its_reads);
-        self.items.note_some(read);
+        self.items.group_since(read_before);
         rules
     }
     fn replay(&mut self, goal: Term, env: EnvId) -> Box<[Rule]> {

@@ -154,6 +154,10 @@ impl World {
         )
     }
 
+    /// Room for as many terms again as there are.
+    pub fn make_room(&mut self) {
+        self.terms.settle(self.terms.len() as usize);
+    }
     /// Forgets all answers.
     pub fn forget(&mut self) {
         self.terms.forget_notes();

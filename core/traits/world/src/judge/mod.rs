@@ -55,6 +55,8 @@ fn load_with_files(options: &Options, files: Vec<(String, From)>) -> (World, Vec
     for (name, from) in files {
         asked.push(world.read_asked(&options.folder, &name, from).expect("a file of questions"));
     }
+    // As a compiler would by the size of the sources.
+    world.make_room();
     (world, asked)
 }
 

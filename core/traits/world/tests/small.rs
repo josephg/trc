@@ -1,7 +1,8 @@
 //! What the solver must say in small worlds. The verdicts are rustc's: programs of the same form were given to rustc
 //! 1.101 where that is noted, the others follow from the language.
 use derust_traits::{
-    ids::{ImplId, Item},
+    heads::Head,
+    ids::{ImplId, TraitId},
     items::Items,
     known::{Known, Mode, Rules, Source, Verdict, Verdict::*},
     lifetimes::{Rule, Side},
@@ -9,7 +10,8 @@ use derust_traits::{
     overlap::{overlap, Observer, Overlap},
     reads::{Read, ReadKind},
     solve::{Choice, Outcome, Pending, Question, STACK},
-    term::Kind,
+    term::{Kind, Primitive},
+    trial::{Mistake, Trial},
 };
 use derust_traits_world::text::{TextBody, TextWorld};
 
@@ -618,38 +620,76 @@ fn a_no_binds_nothing() {
 }
 
 /// All that the answer to a question has read, also through other answers.
-fn reads_of(world: &TextWorld, goal: &str) -> Vec<Read> {
-    let mut reads = vec![];
-    on_deep_stack(|| {
-        let mut body = world.body("");
-        body.asker.note_reads(true);
-        let goal = body.goal(goal);
-        let question = Question::new(&body.asker.terms, goal).unwrap();
-        body.asker.ask(question, body.env);
-        let known = world.world.known(Rules::Old, Mode::Check);
-        let mut todo = vec![];
-        known.each(|id, answer| todo.extend((answer.goal == goal).then_some(id)));
-        assert_eq!(todo.len(), 1, "the question has one answer");
-        while let Some(id) = todo.pop() {
-            for read in known.get(id).each_read(&body.asker.terms) {
-                if !reads.contains(&read) {
-                    reads.push(read);
-                    todo.extend(read.as_answer().map(|(_, id)| id));
-                }
+fn reads_of(body: &mut TextBody, goal: &str) -> Vec<Read> {
+    let (goal, env) = (body.goal(goal), body.env);
+    body.asker.try_all(vec![Pending::new(goal, env)]);
+    let known = body.of.world.known(Rules::Old, Mode::Check);
+    let (mut todo, mut reads) = (vec![], vec![]);
+    known.each(|id, answer| todo.extend((answer.goal == goal).then_some(id)));
+    assert_eq!(todo.len(), 1, "the question has one answer");
+    while let Some(id) = todo.pop() {
+        for read in known.get(id).each_read(&body.asker.terms) {
+            if !reads.contains(&read) {
+                reads.push(read);
+                todo.extend(read.as_answer().map(|(_, id)| id));
             }
         }
-    });
+    }
     reads
 }
+/// `holds` must be so, and not be so if this mistake is made.
+fn finds(world: &str, mistake: Mistake, holds: impl Fn(&TextWorld, &mut TextBody) -> bool + Sync) {
+    let text = format!("{CORE}{world}");
+    on_deep_stack(|| {
+        for planted in [None, Some(mistake)] {
+            let world = TextWorld::new(&text);
+            let mut body = world.body("");
+            body.asker.note_reads(true);
+            body.asker.plant(Trial(planted));
+            assert_eq!(holds(&world, &mut body), planted.is_none(), "{planted:?}");
+        }
+    });
+}
+fn number(world: &TextWorld, name: &str) -> u32 {
+    world.world.number_of(world.named(name)).0
+}
+
 #[test]
 fn a_cycle_has_read_what_its_members_read() {
-    let world = world("struct A(Box<B>); struct B(Box<A>, C); struct C(u8);");
-    let reads = reads_of(&world, "A: Send");
-    let is_read = |name: &str| {
-        let Item::Adt(id) = world.named(name) else {
-            panic!("no type {name}")
-        };
-        reads.contains(&Read::of(ReadKind::Inside, id.0))
-    };
-    assert_eq!(["A", "B", "C"].map(is_read), [true; 3], "A, B and C: {reads:?}");
+    let world = "struct A(Box<B>); struct B(Box<A>, C); struct C(u8);";
+    finds(world, Mistake::CycleForgets, |world, body| {
+        let reads = reads_of(body, "A: Send");
+        let is_read = |name| reads.contains(&Read::of(ReadKind::Inside, number(world, name)));
+        assert!(is_read("A"));
+        is_read("B") && is_read("C")
+    });
+}
+/// A goal that is asked a second time in a body, now for the sake of an answer, is remembered by its form. What was read
+/// for it the first time counts for the answer too.
+#[test]
+fn a_remembered_goal_has_read_what_it_read_the_first_time() {
+    let world = "trait Find<A>; trait Has<A>; struct Pair<A, B>(A, B); struct Key(u8);
+        impl<A> Find<A> for Key where Pair<Key, A>: Has<A>; impl Has<u8> for Pair<Key, u8>;
+        trait Any; impl<T, A> Any for Vec<T> where Key: Find<A>;";
+    finds(world, Mistake::MemoryForgets, |world, body| {
+        // With a variable of the body, then with one that only the impl for `Any` has.
+        let (goal, env) = (body.goal("Key: Find<?a>"), body.env);
+        body.asker.try_all(vec![Pending::new(goal, env)]);
+        let reads = reads_of(body, "Vec<bool>: Any");
+        assert!(body.asker.counts.remembered > 0, "the test is about a goal that is remembered");
+        reads.contains(&Read::of(ReadKind::Blanket, number(world, "Has")))
+    });
+}
+/// `{integer}: Trait` looks at the impls for each integer type.
+#[test]
+fn an_open_integer_has_read_the_impls_for_all_integers() {
+    finds("trait Small; impl Small for u8;", Mistake::IntegersForgotten, |world, body| {
+        let (goal, env) = (body.goal("?int: Small"), body.env);
+        body.asker.try_all(vec![Pending::new(goal, env)]);
+        let small = TraitId(number(world, "Small"));
+        let reads = body.asker.take_reads();
+        let is_read = |p| reads.contains(&Read::bucket(small, Head::Primitive(p)));
+        assert!(!is_read(Primitive::F32));
+        is_read(Primitive::U8) && is_read(Primitive::I64)
+    });
 }

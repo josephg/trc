@@ -23,9 +23,10 @@ use crate::{
     ids::*,
     items::*,
     known::*,
-    reads::{Read, ReadKind, Rows},
+    reads::{Read, Rows},
     term::*,
     terms::Terms,
+    trial::Trial,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
@@ -338,12 +339,13 @@ impl<'w, I: Items> Asker<'w, I> {
     pub fn note_reads(&mut self, on: bool) {
         self.items.switch(on);
     }
+    /// Makes a mistake on purpose, for a test.
+    pub fn plant(&mut self, trial: Trial) {
+        self.items.trial = trial;
+    }
     /// What was read since this was called last, outside of answers and with the answers that were used, each once.
-    pub fn take_reads(&mut self) -> Vec<Read> {
-        let mut reads = self.items.swap_reads(vec![]);
-        self.items.tidy(&mut reads);
-        reads.retain(|read| read.kind() != ReadKind::Own);
-        reads
+    pub fn take_reads(&mut self) -> Box<[Read]> {
+        self.items.take_since(0, &[Some(Read::own())])
     }
 
     /// Ready for the next body of the same crate, with nothing left of the last one but the memory that it used.

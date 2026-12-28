@@ -472,6 +472,10 @@ impl Global {
         self.texts.lock().unwrap().all[id.0 as usize].to_string()
     }
 
+    /// Makes room where terms are read quickest, for so many more than there are.
+    pub fn settle(&mut self, more: usize) {
+        self.nodes.settle(more);
+    }
     /// Takes away all that was noted in terms because of answers and declarations. Goes together with new tables of
     /// `Known`.
     pub fn forget_notes(&mut self) {

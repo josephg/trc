@@ -1,7 +1,7 @@
 //! Goals with variables that are asked as a whole. What comes of one depends on its form alone, so it is remembered for
 //! others of the same form in the body.
 use super::{empty, steps::Step, Asker, Lowest, Outcome, Pending};
-use crate::{ids::*, items::*, known::*, reads::Read, term::*};
+use crate::{ids::*, items::*, known::*, reads::Read, term::*, trial::Mistake};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
 
@@ -70,7 +70,7 @@ impl<I: Items> Asker<'_, I> {
         let first = std::mem::take(&mut self.first);
         let mark = self.mark();
         let own = variables.len();
-        let read_before = self.items.read_count();
+        let read_before = self.items.begin();
 
         self.wants_first = true;
         let verdict = match self.step_resolved(goal, p.clone()) {
@@ -101,7 +101,9 @@ impl<I: Items> Asker<'_, I> {
     /// What came of a goal of this form before; its bindings are made again.
     fn recall(&mut self, form: Form, variables: &mut Vec<Term>) -> Option<Outcome> {
         let Memo { outcome, learned, read } = self.forms.remembered.get(&form)?.clone();
-        self.items.note_some(read);
+        if !self.items.trial.has(Mistake::MemoryForgets) {
+            self.items.note_some(read);
+        }
         self.counts.remembered += 1;
         for (i, at) in learned.enumerate() {
             let became = self.forms.learned[at];

@@ -166,7 +166,7 @@ pub fn once(options: &Options) {
             }
         }
         row(name_of(rules), &sum);
-        println!("{too_deep} bodies too deep, {:.1?} in the solver", sum.time);
+        println!("{too_deep} bodies too deep, {:.1} ms in the solver", sum.time.as_secs_f64() * 1e3);
         let (mut answers, mut reads) = (0, 0);
         world.known(rules, Mode::Check).each(|_, answer| {
             answers += 1;
