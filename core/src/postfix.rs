@@ -791,7 +791,7 @@ impl<'g> Fx<'g> {
             if matches!(self.t().kind(), k::RP | k::RB | k::RC | k::COMMA) {
                 self.err("expected something after this attribute");
             }
-            if r & crate::collect::OFF == 0 {
+            if !r.cut_out() {
                 return;
             }
             loop {

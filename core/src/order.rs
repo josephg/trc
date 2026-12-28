@@ -9,7 +9,7 @@ use crate::{
     collect::*,
     glob::*,
     lex::*,
-    mac::{at_mac, call_start, dollar, opens, Native, CORE, MACSYM, USED, X},
+    mac::{at_mac, call_start, dollar, opens, Native, CORE, MACSYM, X},
 };
 
 /// The module, and names of modules in it that are not entered yet.
@@ -351,7 +351,7 @@ impl<'g> Walk<'g> {
             .unwrap_or(base + n);
         let old = std::mem::replace(&mut self.place, Place { m, new: vec![] });
         let (p, r) = inner(g, p);
-        if r & OFF == 0 {
+        if !r.cut_out() {
             self.items(c, p, e);
         }
         self.place = old;
@@ -360,20 +360,20 @@ impl<'g> Walk<'g> {
     fn items(&mut self, c: &mut Collect<'g>, mut q: u32, end: u32) {
         let g = self.g;
         while q < end {
-            let mut flags = 0;
+            let mut macros_stay = false;
             if g.tok(q) == k::HASH {
                 let (start, r) = item_attrs(g, q);
-                if r & OFF != 0 {
+                if r.cut_out() {
                     q = g.skip_item(start);
                     continue;
                 }
-                if r & PROC != 0 {
+                if r.foreign() {
                     if let Some(e) = self.attributes(c, q, start, true) {
                         q = e;
                         continue;
                     }
                 }
-                (q, flags) = (start, r);
+                (q, macros_stay) = (start, r.uses_macros());
             }
             if at_mac(g, q) {
                 while g.tok(q).kind() != k::MACID {
@@ -411,8 +411,8 @@ impl<'g> Walk<'g> {
                 };
                 if g.tok(open).kind() == k::LC {
                     let (p, r) = inner(g, open + 1);
-                    flags |= r;
-                    if r & OFF == 0 {
+                    macros_stay |= r.uses_macros();
+                    if !r.cut_out() {
                         let old = self.place.clone();
                         match known {
                             Some(m) => self.place.m = m,
@@ -424,7 +424,7 @@ impl<'g> Walk<'g> {
                 } else if let Some(m) = known {
                     self.file(c, m);
                 }
-                if flags & USED == 0 {
+                if !macros_stay {
                     self.live = live;
                 }
             } else {
@@ -470,11 +470,11 @@ impl<'g> Walk<'g> {
                     // `pub` may also be before a field.
                     if g.item_at(self.vis(start)) {
                         let r = item_attrs(g, q).1;
-                        if r & OFF != 0 {
+                        if r.cut_out() {
                             q = g.skip_item(start);
                             continue;
                         }
-                        if r & PROC != 0 {
+                        if r.foreign() {
                             if let Some(e) = self.attributes(c, q, start, false) {
                                 q = e;
                                 continue;
@@ -669,7 +669,7 @@ impl<'g> Walk<'g> {
                 }
             }) {
                 Foreign::Done => return Some(c.p),
-                Foreign::Rest(_) => return None,
+                Foreign::Rest(_) | Foreign::CutOut => return None,
                 Foreign::Later => {}
             }
         }

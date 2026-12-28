@@ -13,11 +13,7 @@ impl<'g> Fx<'g> {
         if self.g.own(self.p) {
             crate::attr::of_param(self.g, self.p);
         }
-        self.p = if r & crate::collect::OFF == 0 {
-            q
-        } else {
-            self.g.skip_field(q, end)
-        };
+        self.p = if !r.cut_out() { q } else { self.g.skip_field(q, end) };
     }
 
     // ---- calls

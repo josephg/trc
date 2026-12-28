@@ -5,13 +5,17 @@ use crate::keys::{Asks, TraitId};
 /// What the compiler knows of core by its `#[lang = ".."]`.
 macro_rules! langs {
     ($($n:ident $s:literal)*) => {
-        pub const LANGS: &[&str] = &[$($s),*];
+        pub const LANGS: &[&str] = &[$($s),*]; const _: () = assert!(LANGS.len() < 255);
         #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)] #[derive(Clone, Copy,
             PartialEq)] #[repr(u8)] pub enum La {
             $($n),*
         }
         impl La {
             const ALL: [La; LANGS.len()] = [$(La::$n),*];
+            /// The one that `#[lang = ".."]` calls `name`.
+            pub fn named(name: &[u8]) -> Option<La> {
+                LANGS.iter().position(|x| x.as_bytes() == name).map(|i| La::ALL[i])
+            }
         }
     }
 }
@@ -21,9 +25,8 @@ macro_rules! langs {
 pub struct LangBits(u8);
 impl LangBits {
     pub const NONE: LangBits = LangBits(0);
-    /// From the upper half of the flags of its attributes, see `itemattrs::lang`.
-    pub fn of_bits(bits: u8) -> LangBits {
-        LangBits(bits)
+    pub fn of(lang: Option<La>) -> LangBits {
+        LangBits(lang.map_or(0, |lang| lang as u8 + 1))
     }
     #[inline]
     pub fn get(self) -> Option<La> {

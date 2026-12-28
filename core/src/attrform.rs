@@ -4,6 +4,7 @@
 use crate::lex::Token;
 use crate::{
     attr::*,
+    attributes::*,
     fail::CompileError,
     glob::*,
     lex::{k, kw, s, str_bytes, tok},
@@ -381,7 +382,7 @@ fn lang(g: &G, p: u32, end: u32, l: &str) {
         }
     }
     if name == "start" {
-        mark(g, p, end);
+        mark(g, Late::Start, p, end);
     }
 }
 /// How many generic parameters there are in the `<..>` at `q`, if one is.
@@ -1252,32 +1253,22 @@ pub fn marked_main(g: &G) -> Option<Def> {
     let l = g.marks.lock().unwrap();
     let mut l = l
         .iter()
-        .filter(|x| word(g, x.0) == "rustc_main")
-        .filter_map(|x| fn_at(g, fn_behind(g, x.1)?).map(|f| (x.0, f)));
+        .filter(|x| x.0 == Late::Main)
+        .filter_map(|x| fn_at(g, fn_behind(g, x.1.end)?).map(|f| (x.1.at, f)));
     let f = l.next()?;
     if let Some(x) = l.next() {
         fail(x.0, "multiple functions with a `#[rustc_main]` attribute");
     }
     Some(f.1.def())
 }
-/// Is `#[thread_local]` among the attributes from `a` to `b`? `later` comes too soon for items that macros in bodies
-/// make.
-pub fn per_thread(g: &G, a: u32, b: u32) -> bool {
-    a != b
-        && g.marks
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|x| (a..b).contains(&x.0) && word(g, x.0) == "thread_local")
-}
 /// What `attr::other` has marked, now that all signatures are known.
 #[cold]
 #[inline(never)]
 pub fn later(g: &G, lib: bool) {
     let l = g.marks.lock().unwrap().clone();
-    for (p, end) in l {
-        match word(g, p) {
-            "panic_handler" => {
+    for (what, AttrText { at: p, end }) in l {
+        match what {
+            Late::PanicHandler => {
                 if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) {
                     handler(g, p, end, f);
                     if !lib && g.lang[crate::glob::La::VALIST as usize].peek() == 0 {
@@ -1285,7 +1276,7 @@ pub fn later(g: &G, lib: bool) {
                     }
                 }
             }
-            "thread_local" => {
+            Late::ThreadLocal => {
                 let Some(c) = g
                     .own_consts()
                     .filter(|i| g.consts[*i].tok > end)
@@ -1305,25 +1296,25 @@ pub fn later(g: &G, lib: bool) {
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|x| x.0 == LinkedBits::from(c) && x.1 == ALLOCATOR)
+                    .any(|x| x.0 == LinkedBits::from(c) && x.1 == crate::linknames::ALLOCATOR)
                 {
                     fail(crate::attr::head_of(g, g.consts[c].tok - 1), "allocators cannot be `#[thread_local]`");
                 }
                 g.consts.at(c).tls = true;
             }
-            "rustc_must_implement_one_of" => one_of(g, p, end),
-            "lang" => {
+            Late::MustImplementOneOf => one_of(g, p, end),
+            Late::Start => {
                 if let Some(f) = fn_behind(g, end).and_then(|q| fn_at(g, q)) {
                     start(g, p, f);
                 }
             }
-            "no_core" => {
+            Late::NoCore => {
                 if !g.mac.named.lock().unwrap().iter().any(|n| g.name(*n) == "no_core") {
                     fail(p, "the `#[no_core]` attribute is an experimental feature: use of unstable feature `no_core`");
                 }
                 no_core(g);
             }
-            "linkage" => {
+            Late::Linkage => {
                 let Some(c) = g
                     .own_consts()
                     .map(|i| &g.consts[i])
@@ -1352,7 +1343,8 @@ pub fn later(g: &G, lib: bool) {
                     fail(c.tok + 1, "invalid type for variable with `#[linkage]` attribute");
                 }
             }
-            _ => {}
+            // See `marked_main`.
+            Late::Main => {}
         }
     }
 }
@@ -1405,7 +1397,7 @@ fn handler(g: &G, p: u32, end: u32, f: FnId) {
         || g.feat(crate::mac::WITHSTD)
         || g.exports.lock().unwrap().iter().any(|e| {
             e.0 != f.into()
-                && e.1 == HANDLER
+                && e.1 == crate::linknames::HANDLER
                 && e.0
                     .as_fn()
                     .is_some_and(|f| g.unseen.std == NONE || g.crate_of(g.fns[f].module) != g.unseen.std)

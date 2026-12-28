@@ -1300,7 +1300,7 @@ impl Walk<'_> {
             }
             // Else it may be a static of a C library.
             let declared =
-                |c: &ConstId| g.consts[*c].import.is_some() && g.consts[*c].val.peek() != crate::attr::AT_BOUND;
+                |c: &ConstId| g.consts[*c].import.is_some() && g.consts[*c].val.peek() != crate::linknames::AT_BOUND;
             if let Some(c) = g.ob(o).own.filter(|c| declared(c) && g.ob(o).relocs.is_empty()) {
                 g.cells_here().lock().unwrap().push((o as u32, c));
             }
@@ -1355,7 +1355,7 @@ impl Section {
 
 /// Of a program: as `linkme` uses it, statics of several crates are one slice.
 pub fn sections(g: &G) -> Vec<Section> {
-    use crate::attr::{bound, section_name, BOUND, FIRST, SECTION};
+    use crate::linknames::{bound, section_name, BOUND, FIRST, SECTION};
     let firsts = g.firsts.lock().unwrap();
     let mut sections: Vec<Section> = vec![];
     for &(c, _) in firsts.iter().filter(|x| x.1 == BOUND) {

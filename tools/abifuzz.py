@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """abifuzz.py --cc COMPILER [-n COUNT] [-s SEED] [-j JOBS] [-t TARGET] [--tmp DIR] [--keep]
-Random signatures with structs, unions, arrays and many arguments, called in both directions between a program and C compiled by clang (on macOS and for wasm) or gcc: directly, through fn
+Random signatures with structs, unions, enums with data, arrays and many arguments, called in both directions between a program and C compiled by clang (on macOS and for wasm) or gcc: directly, through fn
 pointers and from generic fns. Each side checks every field it gets. `--cc rustc` tests the generator. For wasm32-wasip1 also
 rust-lld, wasm-merge (binaryen), wasm-tools and wasmtime. macOS has no way to import from a library of ours, so there C fns come from `dlsym`.
 Transparent structs stand for what is in them; a fn pointer transmuted to a type where the others are wrapped must work the same, also with our own convention.
@@ -10,6 +10,8 @@ import argparse, glob, os, platform, random, re, shutil, subprocess, sys, tempfi
 from concurrent.futures import ThreadPoolExecutor
 import rustversion  # rustc of the version that we follow
 INTS = [('i8', 'int8_t', 1), ('u8', 'uint8_t', 1), ('i16', 'int16_t', 2), ('u16', 'uint16_t', 2), ('i32', 'int32_t', 4), ('u32', 'uint32_t', 4), ('i64', 'int64_t', 8), ('u64', 'uint64_t', 8), ('usize', 'size_t', 0), ('*const u8', 'const uint8_t *', 0), ("Option<&'static u8>", 'const uint8_t *', 0), ('Option<std::ptr::NonNull<u8>>', 'const uint8_t *', 0), ('Option<extern "C" fn()>', 'const uint8_t *', 0), ('i128', '__int128', 16), ('u128', 'unsigned __int128', 16), ('bool', '_Bool', 1)]
+# The type of an enum's discriminant.
+TAGS = [t for t in INTS if t[0][0] in 'iu'] + [('isize', 'ptrdiff_t', 0)]
 FLOATS = [('f32', 'float', 4), ('f64', 'double', 8)]
 class T: pass
 VECTORS = [('__m128i', 16), ('__m128', 16), ('__m128d', 16)] if platform.machine() == 'x86_64' else [('int32x4_t', 16), ('float32x4_t', 16), ('uint8x8_t', 8), ('float32x2_t', 8)]
@@ -20,7 +22,7 @@ WRAPS = [('W', 'W(', ')', '.0'), ('V', 'V { z: (), w: W(', '), p: PhantomData }'
 # Enums around what may be null: they do not travel like `Option<&str>`.
 HID = {'mu': ("Option<MaybeUninit<&'static str>>", 'Some(MaybeUninit::new(@))', '@.unwrap().un()'), 'wmu': ("Option<W<MaybeUninit<&'static str>>>", 'Some(W(MaybeUninit::new(@)))', '@.unwrap().0.un()'), 'uni': ("Option<Uni>", 'Some(Uni { s: @ })', 'unsafe { @.unwrap().s }')}
 def wide(t):
-    if t.k in ('st', 'un'): return any(wide(f) for _, f in t.f)
+    if t.k in ('st', 'un', 'en'): return any(wide(f) for _, f in t.f)
     inner = getattr(t, 'i', None) if t.k == 'tr' else t.e if t.k == 'arr' else None
     return wide(inner) if inner else t.k == 'vec' and t.size > 16
 class Gen:
@@ -47,6 +49,7 @@ class Gen:
         if s.r.random() < .25:
             t.k = 'un'; t.f = [(f'f{j}', s.field(want, small)) for j in range(s.r.randint(1, 4))]; s.fl = fl
             t.al = max(f.al for _, f in t.f); t.size = (max(f.size for _, f in t.f) + t.al - 1) // t.al * t.al; return t
+        if s.r.random() < .3: s.enum(t, want, small); s.fl = fl; return t
         at = 0
         # Without padding, or aligned to more than its fields.
         t.rep = s.r.choice([''] * 8 + ['packed', 'align(16)'] + ['align(32)', 'align(64)'] * OPT.vectors)
@@ -55,9 +58,46 @@ class Gen:
             if al < f.al and s.strict(f): continue
             at = (at + al - 1) // al * al; t.f.append((f'f{len(t.f)}', f)); at += f.size
         s.fl = fl; t.al = 1 if t.rep == 'packed' else max([int(t.rep[6:-1]) if t.rep else 1] + [f.al for _, f in t.f]); t.size = (at + t.al - 1) // t.al * t.al; return t
+    def enum(s, t, want, small):
+        """An enum with data. For C it is a union of structs that all begin with the discriminant; with `repr(C)` a struct
+        of the discriminant and a union; without data in any variant just an integer. `t.vs`: of each variant the discriminant and where its fields are in `t.f`."""
+        t.k, t.tag, t.outer = 'en', s.r.choice(TAGS), s.r.random() < .3
+        size = t.tag[2] or s.pw
+        low, high = (-1 << 8 * size - 1, (1 << 8 * size - 1) - 1) if t.tag[0][0] == 'i' else (0, (1 << 8 * size) - 1)
+        t.rep, t.vs = s.r.choice([''] * 8 + ['align(16)']), []
+        up = lambda n, al: (n + al - 1) // al * al
+        t.al, bodies = size, []
+        for d in s.r.sample([low, high, 0, 1, 2, 3, 77], s.r.randint(1, 4)):
+            if any(d == v[0] for v in t.vs): continue
+            first, at, al = len(t.f), 0 if t.outer else size, 1 if t.outer else size
+            for _ in range(s.r.choice([0, 1, 1, 2, 3])):
+                f = s.field(want, small)
+                t.f.append((f'f{len(t.f)}', f)); at = up(at, f.al) + f.size; al = max(al, f.al)
+            t.vs.append((d, first, len(t.f))); bodies.append((up(at, al), al))
+        if not t.f: t.rep, t.outer, t.al, t.size = '', False, size, size; return
+        al = max(al for _, al in bodies)
+        size = up(size, al) + up(max(z for z, _ in bodies), al) if t.outer else up(max(z for z, _ in bodies), al)
+        t.al = max(t.al, al, 16 if t.rep else 1); t.size = up(size, t.al)
+    def ctype(s, t):
+        """The definition of a struct, a union or an enum in C, without its name."""
+        fields = lambda l: ' '.join(s.cdecl(f, n) + ';' for n, f in l)
+        if t.k != 'en': return f'{"union" if t.k == "un" else "struct"} {{ {fields(t.f)} }}'
+        if not t.f: return t.tag[1]
+        tag = f'{t.tag[1]} tag;'
+        l = ' '.join(f'struct {{ {"" if t.outer else tag} {fields(t.f[a:b])} }} v{i};' for i, (_, a, b) in enumerate(t.vs))
+        return f'struct {{ {tag} union {{ {l} }} u; }}' if t.outer else f'union {{ {l} }}'
+    def rtype(s, t):
+        """The definition in Rust."""
+        fields = lambda l: ', '.join(f'{n}: {f.rs}' for n, f in l)
+        rep = [t.tag[0]] if t.k == 'en' else []
+        if t.k != 'en' or t.outer: rep.insert(0, 'C')
+        if getattr(t, 'rep', ''): rep.append(t.rep)
+        if t.k == 'en': kind, body = 'enum', ', '.join(f'V{i} {{ {fields(t.f[a:b])} }} = {d}' for i, (d, a, b) in enumerate(t.vs))
+        else: kind, body = 'union' if t.k == 'un' else 'struct', fields(t.f)
+        return f'#[repr({", ".join(rep)})] #[derive(Clone, Copy)] {kind} {t.rs} {{ {body} }}'
     def strict(s, t):
         """Has it a struct in it that says how it is aligned? No packed one may have that in it."""
-        return getattr(t, 'rep', '').startswith('align') or t.k in ('st', 'un') and any(s.strict(f) for _, f in t.f)
+        return getattr(t, 'rep', '').startswith('align') or t.k in ('st', 'un', 'en') and any(s.strict(f) for _, f in t.f)
     def ty(s): t = s.r.choice(s.structs) if s.r.random() < .5 else s.vector() if OPT.vectors and s.r.random() < .5 else s.scalar(); return s.wrap(t) if s.r.random() < .15 else t
     def wrap(s, i): t = T(); (n, t.pre, t.post, t.at), t.k, t.i, t.c, t.size, t.al = s.r.choice(WRAPS), 'tr', i, i.c, i.size, i.al; t.rs = f'{n}<{i.rs}>'; return t
     def other(s, t):
@@ -88,6 +128,7 @@ class Gen:
     def val(s, t):
         if t.k == 'tr': return s.val(t.i)
         if t.k == 'st': return [s.val(f) for _, f in t.f]
+        if t.k == 'en': i = s.r.randrange(len(t.vs)); return i, [s.val(f) for _, f in t.f[slice(*t.vs[i][1:])]]
         # Of a union one field is set and looked at.
         if t.k == 'un': i = s.r.randrange(len(t.f)); return i, s.val(t.f[i][1])
         if t.k == 'arr': return [s.val(t.e) for _ in range(t.n)]
@@ -103,6 +144,12 @@ class Gen:
         if t.k == 'str': return '"' + 'abcdefghi'[:v] + '"'
         if t.k == 'unit': return '()'
         if t.k == 'un': n, f = t.f[v[0]]; x = s.lit(f, v[1], rs); return f'{t.rs} {{ {n}: {x} }}' if rs else f'({t.c}){{.{n} = {x}}}'
+        if t.k == 'en':
+            i, (d, first, end) = v[0], t.vs[v[0]]; l = [(n, s.lit(f, x, rs)) for (n, f), x in zip(t.f[first:end], v[1])]
+            if rs: return f'{t.rs}::V{i} {{ ' + ', '.join(f'{n}: {x}' for n, x in l) + ' }'
+            tag, l = s.tag(t, d), ', '.join(x for _, x in l)
+            if not t.f: return tag
+            return f'({t.c}){{{tag}, {{.v{i} = {{{l}}}}}}}' if t.outer else f'({t.c}){{.v{i} = {{{tag}{", " * bool(l)}{l}}}}}'
         if t.k == 'st': a = [s.lit(f, x, rs) for (_, f), x in zip(t.f, v)]; return f'{t.rs} {{ ' + ', '.join(f'{n}: {x}' for (n, _), x in zip(t.f, a)) + ' }' if rs else f'({t.c}){{' + ', '.join(a) + '}'
         if t.k == 'arr': a = ', '.join(s.lit(t.e, x, rs) for x in v); return f'[{a}]' if rs else f'{{{a}}}'
         if t.k == 'vec': w = ', '.join(f'{x}u64' if rs else f'{x:#x}ull' for x in v); return f'unsafe {{ transmute::<[u64; {len(v)}], {t.rs}>([{w}]) }}' if rs else f'(({t.c})({s.words(t)}){{{w}}})'
@@ -119,22 +166,33 @@ class Gen:
         if t.k == 'str': return [f'if {at}.len() != {v} {{ bad(@); }}'] + [f'if {at}.as_bytes()[{v - 1}] != {96 + v} {{ bad(@); }}'] * (v > 0)
         if t.k == 'unit': return []
         if t.k == 'un': n, f = t.f[v[0]]; l = s.checks(f, v[1], f'{at}.{n}', rs); return [c if c.startswith('unsafe') else f'unsafe {{ {c} }}' for c in l] if rs else l
+        if t.k == 'en':
+            i, (d, first, end) = v[0], t.vs[v[0]]; l = list(zip(t.f[first:end], v[1]))
+            if rs:
+                inner = ' '.join(c for (n, f), x in l for c in s.checks(f, x, n, 1))
+                return [f'match {{ {at} }} {{ {t.rs}::V{i} {{ {", ".join(n for (n, _), _ in l)} }} => {{ {inner} }} #[allow(unreachable_patterns)] _ => {{ bad(@); }} }}']
+            if not t.f: return [f'if ({at} != {s.tag(t, d)}) bad(@);']
+            u = f'{at}.u.v{i}' if t.outer else f'{at}.v{i}'
+            return [f'if ({at if t.outer else u}.tag != {s.tag(t, d)}) bad(@);'] + [c for (n, f), x in l for c in s.checks(f, x, f'{u}.{n}', 0)]
         if t.k == 'st': return [c for (n, f), x in zip(t.f, v) for c in s.checks(f, x, f'{at}.{n}', rs)]
         if t.k == 'arr': return [c for i, x in enumerate(v) for c in s.checks(t.e, x, f'{at}[{i}]', rs)]
         if t.k == 'vec': return [f'if unsafe {{ transmute::<{t.rs}, [u64; {len(v)}]>({at}) }}[{i}] != {x}u64 {{ bad(@); }}' if rs else f'if ((({s.words(t)}){at})[{i}] != {x:#x}ull) bad(@);' for i, x in enumerate(v)]
         if rs and t.rs[0] == 'O': return [f'if usz({at}) != {v} {{ bad(@); }} if ({{ {at} }}).is_none() != {["false", "true"][v == 0]} {{ bad(@); }}']
         return [f'if {at} != {"(" + s.lit(t, v, 1) + ")" if t.rs[0] == "*" else s.lit(t, v, 1)} {{ bad(@); }}' if rs else f'if ({at} != {s.lit(t, v, 0)}) bad(@);']
+    def tag(s, t, d):
+        """The discriminant `d` in C."""
+        i = T(); i.k, (i.rs, i.c, z) = 'int', t.tag; i.size = z or s.pw; return s.lit(i, d, 0)
     def words(s, t): return f'V{t.size}'
     def body(s, l, i): return ' '.join(x.replace('@', str(i)) for x in l)
     def cdecl(s, t, n): return f'{t.e.c} {n}[{t.n}]' if t.k == 'arr' else f'{t.c} {n}'
     def c(s):
         o = ['#include <stdint.h>\n#include <stddef.h>\n#include <stdarg.h>\nstatic int nbad; static void bad(int i) { if (!nbad) nbad = i; }\nint c_bad(void) { return nbad; }']
         if OPT.vectors: o.append(f'#include <{"immintrin" if VECTORS[0][0][0] == "_" else "arm_neon"}.h>\n' + '\n'.join(f'typedef unsigned long long V{z} __attribute__((vector_size({z})));' for z in (8, 16, 32, 64)))
-        for t in s.structs: o.append(f'typedef {"union" if t.k == "un" else "struct"} {{ ' + ' '.join(s.cdecl(f, n) + ';' for n, f in t.f) + f' }} {C_REP[getattr(t, "rep", "")]} {t.c}; _Static_assert(sizeof({t.c}) == {t.size}, "");')
+        for t in s.structs: o.append(f'typedef {s.ctype(t)} {C_REP[getattr(t, "rep", "")]} {t.c}; _Static_assert(sizeof({t.c}) == {t.size}, "");')
         for f in s.fns:
             r, ps = f.ret.c if f.ret else 'void', ', '.join(f'{t.c} a{j}' for j, t in enumerate(f.p)) or 'void'
             ck = s.body([c for j, (t, v) in enumerate(zip(f.p, f.pv)) for c in s.checks(t, v, f'a{j}', 0)], 1000 + f.i)
-            spoil = ' '.join(f'((volatile unsigned char *)&a{j})[0] ^= 0xff;' for j, t in enumerate(f.p) if getattr(t, 'i', t).k in ('st', 'un')) # the copy is the callee's
+            spoil = ' '.join(f'((volatile unsigned char *)&a{j})[0] ^= 0xff;' for j, t in enumerate(f.p) if getattr(t, 'i', t).k in ('st', 'un', 'en')) # the copy is the callee's
             o.append(f'{r} c_{f.i}({ps}) {{ {ck} {spoil} {"return " + s.lit(f.ret, f.rv, 0) + ";" if f.ret else ""} }}')
             call, a = f'{r} (*p)({ps})', ', '.join(s.lit(t, v, 0) for t, v in zip(f.p, f.pv))
             o.append(f'void c_cb{f.i}({call}) {{ {f"{r} x = p({a});" if f.ret else f"p({a});"} {s.body(s.checks(f.ret, f.rv, "x", 0), 2000 + f.i) if f.ret else ""} }}')
@@ -146,7 +204,7 @@ class Gen:
     def rs(s, dl):
         o = ['#![allow(warnings)]\n' + ('#![feature(simd_ffi)]\nuse std::arch::' + ('x86_64' if VECTORS[0][0][0] == '_' else 'aarch64') + '::*;\n' if OPT.vectors else '') + 'use std::{cmp::Reverse, marker::PhantomData, mem::{transmute, ManuallyDrop, MaybeUninit}, num::NonZero, ptr::NonNull};\n#[repr(transparent)] #[derive(Clone, Copy)] enum X<T> { X(T) }\n#[derive(Clone, Copy)] union Uni { s: &\'static str }\ntrait Un<T> { fn un(&self) -> T; } impl<T: Copy> Un<T> for ManuallyDrop<T> { fn un(&self) -> T { **self } } impl<T: Copy> Un<T> for MaybeUninit<T> { fn un(&self) -> T { unsafe { self.assume_init() } } } impl<T: Copy> Un<T> for Reverse<T> { fn un(&self) -> T { self.0 } } impl<T: Copy> Un<T> for X<T> { fn un(&self) -> T { let X::X(x) = *self; x } }\nfn cv<A, B>(x: A) -> B { unsafe { std::mem::transmute_copy(&x) } }\n#[repr(transparent)] #[derive(Clone, Copy)] struct W<T>(T);\n#[repr(transparent)] #[derive(Clone, Copy)] struct V<T> { z: (), w: W<T>, p: PhantomData<u64> }\n#[repr(transparent)] #[derive(Clone, Copy)] struct U<T>(PhantomData<T>, V<T>, [u8; 0]);\nextern "C" { fn putchar(c: i32) -> i32; }\nstatic mut NBAD: i32 = 0;\nfn opt<T>(x: usize) -> T { unsafe { std::mem::transmute_copy(&x) } } fn usz<T>(x: T) -> usize { unsafe { std::mem::transmute_copy(&x) } }\nfn bad(i: i32) { unsafe { if NBAD == 0 { NBAD = i; } } }\nfn num(n: i32) { if n >= 10 { num(n / 10); } unsafe { putchar(48 + n % 10); } }']
         if dl: o.append('extern "C" { fn dlopen(p: *const u8, f: i32) -> *mut u8; fn dlsym(h: *mut u8, p: *const u8) -> *mut u8; }')
-        for t in s.structs: rep = getattr(t, 'rep', ''); o.append(f'#[repr(C{", " + rep if rep else ""})] #[derive(Clone, Copy)] {"union" if t.k == "un" else "struct"} {t.rs} {{ ' + ', '.join(f'{n}: {f.rs}' for n, f in t.f) + ' }')
+        for t in s.structs: o.append(s.rtype(t))
         d, m = ['fn c_bad() -> i32;'], ['fn main() { unsafe {']
         def sym(n, ty): m.append(f'let {n}: {ty} = {{ let p = dlsym(h, b"{n}\\0" as *const u8); *(&p as *const *mut u8 as *const {ty}) }};')
         if dl: m.append('let h = dlopen(b"LIB\\0" as *const u8, 2);'); sym('c_bad', 'extern "C" fn() -> i32')

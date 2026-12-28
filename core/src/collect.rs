@@ -13,23 +13,14 @@
 //! | Module | What is there |
 //! |---|---|
 //! | walk.rs | the walk (1, 3) and its lists: `Chunk`, made of `Piece`s, with a `Hole` where a call of a macro is |
-//! | itemattrs.rs | attributes in front of items as one word of bits, `cfg` |
+//! | itemattrs.rs, attributes.rs | attributes in front of items: reading them, and the list of what they say; `cfg` |
 //! | nested.rs | items in bodies, and macros called in bodies that may make some |
 //! | holes.rs | calls of macros between items, macros as attributes and derives, `expand` and `scopes` |
 //! | enter.rs | the lists into the tables (4), names that are defined twice, intrinsics |
 //! | visible.rs, stability.rs | asked later, of the text of an item: who sees it, which feature it needs |
 pub use crate::walk::CRATE;
-use crate::{attr, glob::*, imports, lex::*, mac::*};
-pub use crate::{
-    attr::{BARE, OFF, PROC},
-    enter::*,
-    holes::*,
-    itemattrs::*,
-    nested::*,
-    stability::*,
-    visible::*,
-    walk::*,
-};
+pub use crate::{enter::*, holes::*, itemattrs::*, nested::*, stability::*, visible::*, walk::*};
+use crate::{glob::*, imports, lex::*, mac::*};
 use std::sync::atomic::Ordering::*;
 /// In edition 2015 the root has an `extern crate std;`, or `core`, unless it is another's name there.
 #[cold]
@@ -86,8 +77,8 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>) {
             .put(g.macs_below().any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at)));
     }
     for m in chunks.iter().flat_map(|c| &c.marks) {
-        if let Mark::Uses(sym, first, start) = m {
-            macro_uses(g, (*sym, *first, *start));
+        if let Mark::Uses(uses) = m {
+            macro_uses(g, uses);
         }
     }
     let files = if g.mac.procs.peek() {
@@ -257,7 +248,7 @@ fn expand_late(g: &G, late: &[Hole]) -> Vec<Piece> {
         for (name, id, at) in r.exports {
             export(g, name, id, at);
         }
-        for u in r.uses {
+        for u in &r.uses {
             macro_uses(g, u);
         }
         pieces.extend(r.pieces);
@@ -368,14 +359,14 @@ pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
     l
 }
 /// Enters the macros of a `#[macro_use] extern crate`, see `Mark::Uses`.
-pub fn macro_uses(g: &G, (sym, first, start): (u32, u32, u32)) {
-    let x = g.krate(g.root.peek(), sym);
+pub fn macro_uses(g: &G, uses: &MacroUses) {
+    let x = g.krate(g.root.peek(), uses.krate);
     if x.is_none() {
         return;
     }
     let mut l = macros_of(g, di(x) as u32);
     // `#[macro_use(a, b)]` takes these only.
-    if let Some(only) = attr::uses(g, first, start) {
+    if let Some(only) = &uses.only {
         if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q).payload())) {
             fail(*q, "imported macro not found");
         }
