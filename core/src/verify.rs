@@ -5,7 +5,7 @@
 //!
 //! `Rule` is the contract: whoever writes instructions keeps to all of it, and whoever reads them relies on nothing
 //! else. A pass that relies on a new rule adds it there. What today's reader of bodies does not keep to stands apart,
-//! in `todays_reader`, and goes with it.
+//! as `Habit`, and goes with it.
 //!
 //! Locals that are read and never set are no fault: the payload of a value that is always `None` is one.
 use crate::inline::kept_from_registers;
