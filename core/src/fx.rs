@@ -718,6 +718,8 @@ pub struct Room {
     pub(super) sures: Vec<(u32, u8, Ty, i64, i64)>,
     /// See known.rs.
     pub(super) odds: Vec<crate::known::Odd>,
+    /// The operator that is read has a `&` among its operands: for rustc it is a call, of which it knows nothing.
+    pub(super) by_ref: bool,
     /// For denied.rs: where raw pointers are dereferenced; where casts of `&T` to these end, and `T`; where calls of
     /// `null` end; the method called on a `static mut`.
 
@@ -1213,7 +1215,7 @@ impl<'g> Fx<'g> {
         Fx {
             g,
             readers: vec![],
-            x: Box::new(X::new(g)),
+            x: Box::new(X::of_evaluator(g)),
             room: Room {
                 one_way: None,
                 names: g.nsym.peek(),
@@ -1329,6 +1331,7 @@ impl<'g> Fx<'g> {
                 lnt: None,
                 sures: vec![],
                 odds: vec![],
+                by_ref: false,
                 anylf: false,
                 stars: vec![],
                 refcasts: vec![],
@@ -1640,6 +1643,7 @@ impl<'g> Fx<'g> {
             self.tl.clear();
         }
         self.sures.clear();
+        self.by_ref = false;
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
         self.cur = None;
         self.head_rlx = 0;

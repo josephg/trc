@@ -614,7 +614,7 @@ pub struct Shared {
     pub mark: AtomicUsize,
     /// How much of it this crate has taken.
     pub taken: AtomicUsize,
-    /// Pieces, or what is left of them, that this crate has and no `X` writes to: from .. to.
+    /// Pieces, or what is left of them, that evaluators of this crate have had and no `X` writes to: from .. to.
     spare: std::sync::Mutex<Vec<(u32, u32)>>,
     /// Only with `DERUST_STRICT`: the pieces that an `X` may still write to.
     held: std::sync::Mutex<Vec<(u32, u32)>>,
@@ -1015,6 +1015,22 @@ struct Skim<'g, const DEEP: bool> {
     cut: bool,   // what is read is cut out by a `cfg`
     /// What is not Rust in the blocks so far, if one goes on behind it.
     broken: Option<Vec<syntax::Broken>>,
+}
+/// The expressions from `q` to `e`, which commas separate: the arguments of a macro of the library.
+pub fn arguments(g: &G, mut q: u32, e: u32) -> Vec<std::ops::Range<u32>> {
+    let mut found = vec![];
+    while q < e {
+        if g.tok(q) == k::COMMA {
+            fail(q, "expected expression, found `,`");
+        }
+        let to = skim(g).frag(fr::EXPR, q);
+        if to < e && g.tok(to) != k::COMMA {
+            fail(to, "expected token: `,`");
+        }
+        found.push(q..to);
+        q = to + 1;
+    }
+    found
 }
 fn skim(g: &G) -> Skim<'_, false> {
     Skim {
@@ -3154,6 +3170,8 @@ pub struct X<'g> {
 /// All of an `X` that borrows nothing, as `Room` is of an `Fx`.
 #[derive(Default)]
 pub struct XRoom {
+    /// See `X::of_evaluator`.
+    of_evaluator: bool,
     /// The piece, and the next free position in it.
     base: u32,
     end: u32,
@@ -3244,7 +3262,7 @@ impl Drop for X<'_> {
             // `Release`, and `Acquire` where it is taken: what this thread has written behind `pos` must not come after
             // what the next one writes there.
             let last = self.g.mac.xnext.0.compare_exchange(self.end as usize, to, Release, Relaxed);
-            if last.is_err() {
+            if last.is_err() && self.of_evaluator {
                 self.g.mac.spare.lock().unwrap().push((self.pos, self.end));
             }
         }
@@ -3287,6 +3305,13 @@ impl<'g> X<'g> {
     pub fn with(g: &'g G, room: XRoom) -> Self {
         X { g, room }
     }
+    /// One for an evaluator: these read bodies in any order, so each may begin in a piece that another one has left,
+    /// wherever that is.
+    pub fn of_evaluator(g: &'g G) -> Self {
+        let mut x = X::new(g);
+        x.of_evaluator = true;
+        x
+    }
     /// All of it but the crate. Its piece goes back to that.
     pub fn put_aside(mut self) -> XRoom {
         self.reset();
@@ -3302,6 +3327,7 @@ impl<'g> X<'g> {
         X {
             g,
             room: XRoom {
+                of_evaluator: false,
                 lines: g.lines,
                 base: 0,
                 end: 0,
@@ -3489,6 +3515,7 @@ impl<'g> X<'g> {
         if self.unfit.0 == self.start {
             self.unfit.0 = new;
         }
+        debug_assert!(new >= self.end, "a piece of the space for expansions lies in front of the one before");
         self.g.mac.hands_over((self.base, self.end), Some((new, end)), self.g.watched);
         if self.jumped == self.jumps.len() {
             self.room
@@ -3500,14 +3527,19 @@ impl<'g> X<'g> {
     }
     /// A piece that has room for `n` tokens behind `old` others: where it begins and ends.
     fn new_piece(&self, old: u32, n: u32) -> (u32, u32) {
+        // Within a body, and among items, what is made later lies behind what was made before. So a piece in front of
+        // the one that is full is not for this one.
         let fits = |x: &(u32, u32)| {
-            x.0 as usize >= self.g.mac.mark.load(Relaxed) && (x.1 - x.0) as usize >= (old + n) as usize + BLOCK
+            x.0 >= self.end
+                && x.0 as usize >= self.g.mac.mark.load(Relaxed)
+                && (x.1 - x.0) as usize >= (old + n) as usize + BLOCK
         };
-        let mut spare = self.g.mac.spare.lock().unwrap();
-        if let Some(i) = spare.iter().rposition(fits) {
-            return spare.swap_remove(i);
+        if self.of_evaluator {
+            let mut spare = self.g.mac.spare.lock().unwrap();
+            if let Some(i) = spare.iter().rposition(fits) {
+                return spare.swap_remove(i);
+            }
         }
-        drop(spare);
         // Larger ones where much is made: the end of each is lost, up to the size of the next expansion.
         let made = self.g.mac.taken.load(Relaxed);
         let least = 4 * (old as usize + n as usize);
@@ -5394,14 +5426,9 @@ impl X<'_> {
             Native::Concat => {
                 self.depth += 1;
                 let mut b = vec![];
-                let mut q = s;
-                while q < e {
-                    q = self.piece(q, true, &mut b);
-                    if q < e {
-                        if g.tok(q) != k::COMMA {
-                            fail(q, "expected `,`");
-                        }
-                        q += 1;
+                for x in arguments(g, s, e) {
+                    if self.piece(x.start, true, &mut b) != x.end {
+                        fail(x.start, "expected a literal");
                     }
                 }
                 self.depth -= 1;
@@ -5483,6 +5510,9 @@ impl X<'_> {
             }
             Native::Env | Native::OptionEnv => {
                 let opt = matches!(n, Native::OptionEnv);
+                if !opt && !(1..3).contains(&arguments(g, s, e).len()) {
+                    fail(call, "`env!()` takes 1 or 2 arguments");
+                }
                 let mut b = vec![];
                 let mut q = self.piece(s, false, &mut b);
                 let v = String::from_utf8_lossy(&b).into_owned();
@@ -5927,10 +5957,7 @@ impl X<'_> {
             }
             return e + 1;
         }
-        if t.kind() == k::MACID
-            || matches!(t.kind(), k::IDENT | k::PATH) && g.tok(q + 1).kind() != k::COMMA
-            || t.kind() == k::KW && at_mac(g, q)
-        {
+        if t.kind() == k::MACID || matches!(t.kind(), k::IDENT | k::PATH | k::KW) && at_mac(g, q) {
             let (s, e, after) = self.call(q);
             self.depth += 1;
             if self.piece(s, any, out) != e {
@@ -6638,7 +6665,7 @@ impl G {
         let again = || {
             let mut m = define(self, self.tok(call).payload(), open, GLOBAL, 0);
             let ctxs = std::mem::take(&mut m.ctxs);
-            let mut x = X::new(self);
+            let mut x = X::of_evaluator(self);
             x.marks = true;
             let made = x.expand_marked(&m, call, self.args_of(call), &ctxs);
             let r = made.and_then(|(first, end)| self.made_from(first + (q - head - 2), first, end, q));

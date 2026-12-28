@@ -728,7 +728,7 @@ impl<'g> Fx<'g> {
         }
     }
     /// The same for the type `t` of a value.
-    fn check_value(&mut self, t: Ty, tk: u32) {
+    pub(super) fn check_value(&mut self, t: Ty, tk: u32) {
         let e = self.open_end(t);
         let i = e.param_number();
         if (i < 64 && self.relaxed_of(self.cur.unwrap().into()) >> i & 1 != 0 || mods(e) == 0 && self.g.open_proj(e))
