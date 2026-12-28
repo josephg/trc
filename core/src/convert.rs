@@ -944,7 +944,7 @@ impl<'g> Fx<'g> {
             if x.variants.run(x.nvariants).any(|v| self.closed(v.def())) {
                 self.bad_cast(from, t::ISIZE);
             }
-            if x.repr >> crate::attr::INT != 0
+            if x.int_type().is_some()
                 && self
                     .g
                     .variants

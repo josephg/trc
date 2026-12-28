@@ -173,7 +173,7 @@ impl Fx<'_> {
             | crate::attr::PACKED
             | crate::attr::UNION
             | if a.is_enum() { crate::attr::C } else { 0 };
-        if a.repr & refused != 0 || a.is_enum() && a.repr >> crate::attr::INT != 0 {
+        if a.repr & refused != 0 || a.is_enum() && a.int_type().is_some() {
             return Err(No::Generic);
         }
         match variants[..] {

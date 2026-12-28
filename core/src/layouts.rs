@@ -384,9 +384,7 @@ impl G {
     /// The element of a vector, a type with `repr(simd)`, and how many it has.
     #[cold]
     pub fn vector(&self, t: Ty) -> Option<(Ty, u32)> {
-        let a = self
-            .adt(t)
-            .filter(|a| a.repr & attr::SIMD != 0 && !a.is_enum() && a.nfields != 0)?;
+        let a = self.adt(t).filter(|a| a.repr & attr::SIMD != 0 && a.nfields != 0)?;
         let l = if let Some(Tk::App(_, s)) = self.itself(t) {
             self.list(s)
         } else {
