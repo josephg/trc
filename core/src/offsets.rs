@@ -160,8 +160,8 @@ impl G {
             }
         }
     }
-    /// A small region of `c` with its token number `k`, between two blocks of the lexer (see `lex1`). `near`: the word
-    /// that was the right one last time.
+    /// A small region of `c` with its token number `k`, between two blocks of the lexer (see `Lexer::note_block`).
+    /// `near`: the word that was the right one last time.
     fn region(&self, c: &Cut, k: u32, near: &Cell<usize>) -> Region {
         if c.n >> 26 != 0 {
             return Region { first: 0, from: c.s, behind: c.n, to: c.e };
