@@ -144,68 +144,6 @@ impl<'g> Fx<'g> {
     }
     #[inline]
     pub(super) fn coerce(&mut self, e: E, want: Ty) -> E {
-        if self.tl_on {
-            return self.coerce_said(e, want);
-        }
-        self.coerce0(e, want)
-    }
-    #[cold]
-    #[inline(never)]
-    fn coerce_said(&mut self, e: E, want: Ty) -> E {
-        // The same type: only a pointer is lent on.
-        if want == Ty::NONE || want == e.ty() && (mods(want) == 0 || self.tl.pend.is_none()) {
-            return e;
-        }
-        if self.sh(e.ty()) == t::NEVER && self.sh(want) != t::NEVER {
-            self.tl_ends(t::NEVER);
-        }
-        // Both may be known better by now than when they were noted: `s.get_unchecked(i)`.
-        let same = |x: Ty| x == e.ty() || self.sh(x) == self.sh(e.ty());
-        if self.tl.pend.is_some()
-            || mods(self.sh(want)) != 0 && self.tl.nodes.get(self.tl.val as usize).is_some_and(|n| same(n.ty))
-        {
-            // Of `let x;` the first assignment has told the type: the next ones lend a `&mut` on.
-            self.tl_coerce(self.sh(want));
-        }
-        let none = self.tl.pend.is_none();
-        let co = std::mem::replace(&mut self.tl.co, true);
-        let was = self.tl.pend;
-        let val = (self.tl.val, self.tl.val_tk);
-        let r = self.coerce0(e, want);
-        self.tl.co = co;
-        if let (Some(a), Some(b)) = (was, self.tl.pend) {
-            if a.tk == b.tk && a.node != b.node {
-                let w = self.sh(want);
-                if mods(w) != 0 {
-                    let m = self.der(w).0;
-                    self.tl_relent(m == MUTREF, if m > MUTREF { w } else { Ty::NONE });
-                }
-            }
-        }
-        if none && self.tl.pend.is_some_and(|p| self.tl.is_temp(p.node)) {
-            let p = self.tl.pend.take();
-            self.tl.unsaid(p);
-        }
-        // `&st` as a `&dyn Fn(&u8)`: neither the fn nor the pointer has lifetimes, but what it takes is asked for.
-        let (w, f) = (self.sh(want), self.sh(e.ty()));
-        if mods(w) != 0 && mods(f) != 0 {
-            let (to, of) = (self.sh(self.der(w).1), self.sh(self.der(f).1));
-            if let (Lt::FnDef(f, a), Lt::Dyn(..)) = (self.lk_any(of), self.lk_any(to)) {
-                if self.life_slots(to) > 1 {
-                    let (_, p, gives) = self.callable(of).unwrap();
-                    let types = self.elems(p);
-                    self.tl_reified(f, a, &types, gives, to);
-                    self.tl.val = NONE;
-                }
-            }
-        }
-        // By which steps it became the other type is for regions.rs. But a fn item had no value before.
-        if none && self.tl.pend.is_none() && !self.tl.is_reified() {
-            (self.tl.val, self.tl.val_tk) = val;
-        }
-        r
-    }
-    fn coerce0(&mut self, e: E, want: Ty) -> E {
         if want == Ty::NONE || want == e.ty() {
             return e;
         }
@@ -230,7 +168,7 @@ impl<'g> Fx<'g> {
         if !self.unify(want, e.ty()) {
             return self.coerce_fn(e, w, f);
         }
-        // `fn(&u8)` as a `fn(&'static u8)`: these are the same to `unify`, but not to regions.rs.
+        // `fn(&u8)` as a `fn(&'static u8)`: these are the same to `unify`, but not the same type.
         let e = if !w.is_local() { e.typed(w) } else { e };
         if let M(..) = e.v() {
             self.pre(e)
@@ -580,28 +518,7 @@ impl<'g> Fx<'g> {
         let (a, b) = (self.imm(a), self.imm(b));
         E::new(ty, S(self.raw(op::FCONST, Mode::NONE, ty, a, b)))
     }
-    /// The type is written at `q`.
-    #[cold]
-    pub(super) fn cast_said(&mut self, e: E, to: Ty, q: u32) -> E {
-        let named = self.tl_named(q);
-        if self.tl_on {
-            self.tl_clo_told();
-        }
-        let from = self.sh(e.ty());
-        let lent = mods(from) != 0 && self.der(from).0 <= MUTREF;
-        let r = if !to.is_prim() && e.ty().is_local() {
-            self.cast_open(e, to)
-        } else {
-            self.cast(e, to)
-        };
-        self.tl_cast(to, named, lent);
-        r
-    }
     pub(super) fn cast(&mut self, e: E, to: Ty) -> E {
-        if self.tl_on {
-            self.tl_coerce(to);
-            self.tl_value(e.ty());
-        }
         let e = self.rv(e);
         let from = self.sh(e.ty());
         let to = self.sh(to);
@@ -1027,7 +944,7 @@ impl<'g> Fx<'g> {
             if (x.variants..x.variants + x.nvariants).any(|v| self.closed(mkdef(d::VARIANT, v))) {
                 self.bad_cast(from, t::ISIZE);
             }
-            if x.repr >> crate::attr::INT != 0
+            if x.int_type().is_some()
                 && self
                     .g
                     .variants
@@ -1082,9 +999,6 @@ impl<'g> Fx<'g> {
                         }
                     }
                 }
-            }
-            if self.tl_on {
-                self.tl_clo_told();
             }
             // `Box::new(f) as Box<_>`: perhaps a `Box<dyn Trait>`.
             let from = self.sh(e.ty());
@@ -1143,13 +1057,7 @@ impl<'g> Fx<'g> {
                 && mods(from) != 0
                 && self.der(from).0 >= CPTR
                 && self.cls(from) == Cls::Fat;
-            return if open {
-                self.late_cast(e, ty)
-            } else if self.tl_on {
-                self.cast_said(e, ty, self.p)
-            } else {
-                self.cast(e, ty)
-            };
+            return if open { self.late_cast(e, ty) } else { self.cast(e, ty) };
         }
         // A thin raw pointer may become another one, or a number.
         let raw =

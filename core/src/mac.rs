@@ -1147,21 +1147,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let mut lets = chain;
         loop {
             let from = q;
-            loop {
-                match self.t(q).kind() {
-                    k::MINUS | k::BANG | k::STAR => q += 1,
-                    k::AND | k::ANDAND => {
-                        q += 1;
-                        if self.is(q, s::MUT) {
-                            q += 1;
-                        } else if self.t(q).kind() == k::IDENT && (self.is(q + 1, s::MUT) || self.is(q + 1, s::CONST)) {
-                            q += 2; // `raw`
-                        }
-                    }
-                    k::HASH if self.t(q + 1).kind() == k::LB => q = self.group(q + 1),
-                    _ => break,
-                }
-            }
+            q = self.signs(q);
             if matches!(self.t(q), k::DOT2 | k::DOT2EQ) {
                 q += 1;
                 if !begins_expr(self.t(q)) || ns && self.t(q).kind() == k::LC {
@@ -1176,31 +1162,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 self.lets = true;
             }
             q = self.operand(q, ns);
-            loop {
-                match self.t(q).kind() {
-                    k::DOT => {
-                        q += 1;
-                        if DEEP && self.t(q).kind() == k::KW {
-                            self.after_dot(q);
-                        }
-                        if !matches!(self.t(q).kind(), k::IDENT | k::INT | k::INTBIG | k::FLOAT)
-                            && !self.is(q, s::AWAIT)
-                            && !self.is(q, s::YIELD)
-                            && !(DEEP && path_kw(self.t(q)))
-                        {
-                            fail(q, format!("unexpected token: {}", crate::wording::token(self.g, q)));
-                        }
-                        q += 1 + (self.t(q).kind() == k::FLOAT && self.t(q + 1).kind() == k::INT) as u32;
-                        if self.t(q) == k::PATH {
-                            q = self.args(q + 1);
-                        }
-                    }
-                    k::LP => q = self.within(q, In::Exprs),
-                    k::LB => q = self.within(q, In::Index),
-                    k::ODD if self.t(q) == odd::QUEST => q += 1,
-                    k::KW if self.is(q, s::AS) => q = self.ty(q + 1, false),
-                    _ => break,
-                }
+            q = self.behind_operand(q);
+            while self.is(q, s::AS) {
+                q = self.ty(q + 1, false);
+                q = self.behind_operand(q);
             }
             match self.t(q).kind() {
                 k::DOT2 | k::DOT2EQ => {
@@ -1225,6 +1190,52 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     self.cmp = cmp;
                     return q;
                 }
+            }
+        }
+    }
+    /// Skips what stands before an operand and belongs to it, as `&mut`.
+    fn signs(&mut self, mut q: u32) -> u32 {
+        loop {
+            match self.t(q).kind() {
+                k::MINUS | k::BANG | k::STAR => q += 1,
+                k::AND | k::ANDAND => {
+                    q += 1;
+                    if self.is(q, s::MUT) {
+                        q += 1;
+                    } else if self.t(q).kind() == k::IDENT && (self.is(q + 1, s::MUT) || self.is(q + 1, s::CONST)) {
+                        q += 2; // `raw`
+                    }
+                }
+                k::HASH if self.t(q + 1).kind() == k::LB => q = self.group(q + 1),
+                _ => return q,
+            }
+        }
+    }
+    /// Skips what stands behind an operand and belongs to it, as `.a(b)?`.
+    fn behind_operand(&mut self, mut q: u32) -> u32 {
+        loop {
+            match self.t(q).kind() {
+                k::DOT => {
+                    q += 1;
+                    if DEEP && self.t(q).kind() == k::KW {
+                        self.after_dot(q);
+                    }
+                    if !matches!(self.t(q).kind(), k::IDENT | k::INT | k::INTBIG | k::FLOAT)
+                        && !self.is(q, s::AWAIT)
+                        && !self.is(q, s::YIELD)
+                        && !(DEEP && path_kw(self.t(q)))
+                    {
+                        fail(q, format!("unexpected token: {}", crate::wording::token(self.g, q)));
+                    }
+                    q += 1 + (self.t(q).kind() == k::FLOAT && self.t(q + 1).kind() == k::INT) as u32;
+                    if self.t(q) == k::PATH {
+                        q = self.args(q + 1);
+                    }
+                }
+                k::LP => q = self.within(q, In::Exprs),
+                k::LB => q = self.within(q, In::Index),
+                k::ODD if self.t(q) == odd::QUEST => q += 1,
+                _ => return q,
             }
         }
     }
@@ -1370,6 +1381,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                         q
                     }
                 }
+                s::BECOME => self.expr(q + 1, ns),
                 s::CONTINUE => q + 1 + (self.t(q + 1).kind() == k::LIFE) as u32,
                 s::LET => {
                     let chain = std::mem::take(&mut self.lets);
@@ -1539,7 +1551,10 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                         self.ty(q + 2, false)
                     }
                 }
-                k::IDENT if self.t(q + 1) == k::COLON => self.bounds(q + 2),
+                k::IDENT if self.t(q + 1) == k::COLON => match self.t(q + 2) {
+                    k::COMMA | k::GT | k::SHR | k::GE | k::SHREQ => q + 2,
+                    _ => self.bounds(q + 2),
+                },
                 _ if DEEP => self.deep_arg(q),
                 _ => self.ty(q, false),
             };
@@ -1660,7 +1675,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     );
                 }
                 if DEEP {
-                    return self.bounds(q + 1);
+                    // That there is no bound is no matter of syntax.
+                    let is_empty = self.cut && !self.bound(q + 1) && !self.modifier(q + 1);
+                    return if is_empty { q + 1 } else { self.bounds(q + 1) };
                 }
                 let at = q
                     + 1
@@ -6095,14 +6112,14 @@ pub fn decl(g: &G, p: u32) -> (u32, u32, u32) {
 
 /// Lexes the macros of `core` behind the source: `src` is the source, `end` the end of the space for its text, `out`
 /// where the tokens go. Returns the number of tokens.
-pub fn lex_prelude(src: crate::atoms::Text, end: usize, out: &mut [u32], syms: &Syms) -> usize {
+pub fn lex_prelude(src: crate::atoms::Text, end: usize, out: &[AtomicU32], syms: &Syms) -> usize {
     src.put(end, PRELUDE.as_bytes());
     let all = &src[..end + PRELUDE.len() + 128];
     let n = lex(all, end, end + PRELUDE.len(), out, syms, None, None).unwrap_or_else(|e| panic!("prelude: {}", e.1));
     assert!(n < PTOKS);
-    for t in &mut out[..n] {
-        if *t == odd::TILDE {
-            *t = odd::TRAP;
+    for t in &out[..n] {
+        if t.load(Relaxed) == odd::TILDE {
+            t.store(odd::TRAP, Relaxed);
         }
     }
     n
@@ -6929,12 +6946,12 @@ impl G {
     fn positions(&self, c: &crate::load::Cut, mut s: usize, e: usize, pos: &mut Vec<u32>) {
         // As its own edition has it.
         let strict = Some(self.crate_at(c.base).edition.as_str() >= "2021");
-        let mut buf = vec![0; e - s + 130];
+        let buf = crate::lex::buffer(e - s + 130);
         while let Err(LexErr(at, m)) = lex(
             &self.src[..c.file.e + PAD],
             s,
             e,
-            &mut buf,
+            &buf,
             &self.syms,
             Some(pos),
             Some(&mut Loose { strict, ..Default::default() }),
@@ -7488,7 +7505,6 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     }
     q != p && g.tok(q).kind() == k::MACID
 }
-pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all
 /// others.
 pub fn macro_imports(g: &G) -> bool {

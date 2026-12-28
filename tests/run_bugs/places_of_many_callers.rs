@@ -64,13 +64,17 @@ macro_rules! asserts { ($x:ident, $m:ident: $($a:ident)*; $b:tt) => { $(asserts!
 trait Same: Sized { fn same_as_ever_a(self) -> Self { self } fn same_as_ever_b(self) -> Self { self } fn same_as_ever_c(self) -> Self { self } fn same_as_ever_d(self) -> Self { self } fn same_as_ever_e(self) -> Self { self } fn same_as_ever_f(self) -> Self { self } fn same_as_ever_g(self) -> Self { self } fn same_as_ever_h(self) -> Self { self } fn same_as_ever_i(self) -> Self { self } fn same_as_ever_j(self) -> Self { self } fn same_as_ever_k(self) -> Self { self } fn same_as_ever_l(self) -> Self { self } fn same_as_ever_m(self) -> Self { self } fn same_as_ever_n(self) -> Self { self } fn same_as_ever_o(self) -> Self { self } fn same_as_ever_p(self) -> Self { self } fn same_as_ever_q(self) -> Self { self } fn same_as_ever_r(self) -> Self { self } fn same_as_ever_s(self) -> Self { self } fn same_as_ever_t(self) -> Self { self } }
 impl Same for &str {}
 fn main() {
-    let threads: Vec<_> = (0..4).map(|_| std::thread::spawn(all)).collect();
+    // On wasm there are no threads, and nobody catches a panic.
+    let is_wasm = cfg!(target_family = "wasm");
+    if is_wasm { (0..4).for_each(|_| all()) }
+    let threads: Vec<_> = (0..if is_wasm { 0 } else { 4 }).map(|_| std::thread::spawn(all)).collect();
     threads.into_iter().for_each(|t| t.join().unwrap());
     let mut l = places(); l.sort(); l.dedup();
     let before = l.clone(); all();
     let sum = l.iter().fold(0u64, |h, x| h.wrapping_mul(31).wrapping_add((x.0 as u64) << 32 | x.1 as u64));
     let last = places();
     println!("{} places, {} asked, {sum}, {}", l.len(), last.len(), last[4 * l.len()..] == before);
+    if is_wasm { return }
     set_hook(Box::new(|_| ()));
     let (x, mut m) = ("", vec![]);
     asserts!(x, m: same_as_ever_a same_as_ever_b same_as_ever_c same_as_ever_d same_as_ever_e same_as_ever_f same_as_ever_g same_as_ever_h same_as_ever_i same_as_ever_j same_as_ever_k same_as_ever_l same_as_ever_m same_as_ever_n same_as_ever_o same_as_ever_p same_as_ever_q same_as_ever_r same_as_ever_s same_as_ever_t; [same_as_ever_a same_as_ever_b same_as_ever_c same_as_ever_d same_as_ever_e same_as_ever_f same_as_ever_g same_as_ever_h same_as_ever_i same_as_ever_j same_as_ever_k same_as_ever_l same_as_ever_m same_as_ever_n same_as_ever_o same_as_ever_p same_as_ever_q same_as_ever_r same_as_ever_s same_as_ever_t]);

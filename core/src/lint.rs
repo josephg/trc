@@ -27,7 +27,8 @@ pub const FORCE: u8 = 5;
 /// Those that are looked for: name, usual level, whether it is one of the group `unused`.
 macro_rules! lints { ($($n:ident $l:ident $u:literal)*) => {
     #[allow(non_camel_case_types, dead_code)] #[repr(u8)] enum L_ { $($n),* }
-    #[allow(non_upper_case_globals)] pub mod l { $(pub const $n: u8 = super::L_::$n as u8;)* }
+    // Nobody finds an `unused_mut` as long as there is no borrow checker.
+    #[allow(non_upper_case_globals, dead_code)] pub mod l { $(pub const $n: u8 = super::L_::$n as u8;)* }
     pub const NAMES: &[(&str, u8, bool)] = &[$((stringify!($n), $l, $u)),*];
 } }
 lints! { warnings WARN false renamed_and_removed_lints WARN false unknown_lints WARN false
@@ -400,8 +401,6 @@ pub struct Facts {
     names: Vec<u32>,
     /// By the place of the name of a variable: is it read, may it be changed?
     vars: HashMap<u32, u8>,
-    /// What the borrow checker knows, by the same place: does it have to be `mut`?
-    muts: HashMap<u32, bool>,
     /// The outermost `unsafe` block around, or 0. By place: whether it is needed.
     pub block: u32,
     /// In the body of an `unsafe fn`, what needs a block is told, see `Fx::risky`.
@@ -480,10 +479,6 @@ impl Facts {
         let next = g.tok(z);
         let to = next.kind() == k::EQ && matches!(prev(q).kind(), k::SEMI | k::LC | k::RC | k::FATARROW);
         *self.vars.entry(*n).or_insert(0) |= if to { 0 } else { READ };
-    }
-    /// The borrow checker has seen the variable whose name is at `q`; `changed`: it has to be `mut`.
-    pub fn checked(&mut self, q: u32, changed: bool) {
-        *self.muts.entry(q).or_insert(false) |= changed;
     }
     /// An `unsafe` block at `q` begins. Returns what is around it.
     fn enter(&mut self, q: u32) -> u32 {
@@ -1107,7 +1102,7 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
         }
     }
     // `#![cfg(..)]` at the start may cut out the whole file.
-    l.retain(|x| guard(|| crate::collect::inner(g, x.0).1 & crate::attr::OFF == 0).unwrap_or(true));
+    l.retain(|x| guard(|| !crate::collect::inner(g, x.0).1.cut_out()).unwrap_or(true));
     if made {
         l.extend(g.expansions());
     }
@@ -1995,17 +1990,6 @@ fn bodies(g: &G, found: &mut Vec<(u32, u8, String)>) -> NamedThere {
         // A name that a macro is given may be that of a type or a constant too.
         if q < X0 && !short && !snake(n) {
             found.push((q, l::non_snake_case, format!("variable `{n}` should have a snake case name")));
-        }
-    }
-    // Only the borrow checker knows: without it nothing is said.
-    for (q, changed) in f.muts {
-        let named = g.tok(q) == kw(s::SELF) || g.name_at(q).is_some_and(|n| !n.starts_with('_'));
-        // `ref mut x`, `&mut x` and `&'a mut self` are something else.
-        let by_mut = g.tok(q - 1) == kw(s::MUT)
-            && g.tok(q - 2) != kw(s::REF)
-            && !matches!(g.tok(q - 2).kind(), k::AND | k::ANDAND | k::LIFE);
-        if !changed && named && by_mut {
-            found.push((q, l::unused_mut, "variable does not need to be mutable".into()));
         }
     }
     for (q, used) in f.blocks.into_inner() {

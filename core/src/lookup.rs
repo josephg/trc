@@ -680,7 +680,7 @@ impl G {
     #[cold]
     pub fn allows(&self, n: u32) -> bool {
         self.files.own().iter().any(|c| {
-            let l = self.toks_at(c.base, c.base + c.n);
+            let l: Vec<u32> = self.toks_at(c.base, c.base + c.n).collect();
             (0..l.len()).any(|i| {
                 l[i] == tok(k::IDENT, n)
                     && match l[..i].iter().rposition(|t| t.kind() == k::LP) {
@@ -696,7 +696,7 @@ impl G {
         self.files
             .own()
             .iter()
-            .any(|c| self.toks_at(c.base, c.base + c.n).contains(&tok(k::IDENT, n)))
+            .any(|c| self.toks_at(c.base, c.base + c.n).any(|t| t == tok(k::IDENT, n)))
     }
     /// Is module `m` one of our core?
     #[inline]

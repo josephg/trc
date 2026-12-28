@@ -1,4 +1,7 @@
-//! The solver. For each loan that something conflicts with later it asks, and stops at the first "no":
+//! The solver of a borrow checker: a compiler writes a log of each body (`log`), and this tells which loans are in the
+//! way. derust has no borrow checker for now, so nobody uses it but its tests and docs/research/polonius-lab.
+//!
+//! For each loan that something conflicts with later it asks, and stops at the first "no":
 //!
 //! 1. Is the conflict before the last use of anything that the loan may have got into? (`ends`)
 //! 2. Is any of that alive at the conflict? (`at_conflict`)
@@ -12,6 +15,8 @@ pub mod flow;
 pub mod follow;
 pub mod live;
 pub mod log;
+#[cfg(test)]
+mod tests;
 use ends::Ends;
 use flow::Flow;
 use follow::Follow;

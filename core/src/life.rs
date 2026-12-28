@@ -975,11 +975,7 @@ impl W<'_> {
         while p < end {
             if self.t(p) == k::HASH {
                 let (q, r) = crate::collect::variant_attrs(g, p);
-                p = if r & crate::collect::OFF != 0 {
-                    g.skip_variant(q)
-                } else {
-                    q
-                };
+                p = if r.cut_out() { g.skip_variant(q) } else { q };
                 continue;
             }
             p += 1;

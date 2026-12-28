@@ -1,13 +1,6 @@
 //! Calls of macros where items are due, which the walk of a chunk leaves as holes: what they make, and the attributes
 //! and derives that are macros.
-use crate::{
-    attr,
-    attr::{OFF, PROC},
-    collect::*,
-    glob::*,
-    lex::*,
-    mac::*,
-};
+use crate::{attr, attributes::*, collect::*, glob::*, lex::*, mac::*};
 use std::sync::atomic::Ordering::*;
 
 /// What became of a hole. `leaks`: it changes what macros the code after it sees.
@@ -18,7 +11,7 @@ pub struct Filled {
     head: u32,
     pub exports: Vec<(u32, u32, u32)>,
     // see `Mark::Uses`
-    pub uses: Vec<(u32, u32, u32)>,
+    pub uses: Vec<MacroUses>,
     // see `Shared::made`
     pub made: Vec<(u32, u32, u32)>,
     leaks: bool,
@@ -44,11 +37,11 @@ impl<'g> Collect<'g> {
         }
     }
 
-    /// A macro where an item is due: `macro_rules!`, or a call, whose expansion `f` reads up to its end. `flags`: from
-    /// `attrs`. `late`: may it wait until it is known?
+    /// A macro where an item is due: `macro_rules!`, or a call, whose expansion `f` reads up to its end. `attributes`:
+    /// in front of it. `late`: may it wait until it is known?
     #[cold]
     #[inline(never)]
-    pub fn mac(&mut self, flags: u32, late: bool, f: &mut dyn FnMut(&mut Self, u32)) {
+    pub fn mac(&mut self, attributes: &Attributes, late: bool, f: &mut dyn FnMut(&mut Self, u32)) {
         let g = self.g;
         let p = self.p;
         if g.tok(p) == tok(k::MACID, s::MACRO_RULES) && g.tok(p + 2).kind() == k::IDENT {
@@ -57,32 +50,28 @@ impl<'g> Collect<'g> {
             }
             let (name, open, after) = rules(g, p);
             let depth = self.x.as_ref().map_or(0, |x| x.depth);
-            if flags & BUILTIN != 0
+            if attributes.has(Attribute::BuiltinMacro { is_named: false })
                 && !crate::inside()
                 && g.core.peek().0 != g.root.peek()
                 && g.names.get(CORE, MACSYM | name).ty.is_none()
             {
-                let mut q = p;
-                while g.tok(q).kind() != k::IDENT || g.name(g.tok(q).payload()) != "rustc_builtin_macro" {
-                    q -= 1;
-                }
-                if g.tok(q + 1).kind() != k::LP {
-                    fail(p, format!("cannot find a built-in macro with name `{}`", g.name(name)));
-                }
+                fail(p, format!("cannot find a built-in macro with name `{}`", g.name(name)));
             }
-            let mut m = Box::new(if flags & BUILTIN != 0 {
+            let mut m = Box::new(if attributes.builtin_macro() {
                 Macro::builtin(name, depth)
             } else {
                 define(g, name, open, GLOBAL, depth)
             });
-            (m.exported, m.inner, m.order) = (flags & EXPORTED != 0, flags & LOCAL_INNER != 0, self.order.into());
+            m.exported = attributes.exports_macro();
+            m.inner = attributes.has(Attribute::MacroExport { local_inner: true });
+            m.order = self.order.into();
             let m: &Macro = Box::leak(m);
             self.p = after;
             if self.x.is_none() {
                 return self.marks.push(Mark::Macro(m, after));
             }
             let id = g.mac.add(m);
-            if flags & EXPORTED != 0 {
+            if attributes.exports_macro() {
                 self.exports.push((name, id, p + 2));
             }
             return self.sc.define(g, name, id, after);
@@ -129,11 +118,11 @@ impl<'g> Collect<'g> {
         self.sc.log(end);
     }
     /// The same in a block of items, such as an impl, which `f` reads. False: all of it must wait.
-    pub fn mac_in(&mut self, flags: u32, f: &mut dyn FnMut(&mut Self, u32) -> bool) -> bool {
+    pub fn mac_in(&mut self, attributes: &Attributes, f: &mut dyn FnMut(&mut Self, u32) -> bool) -> bool {
         if self.x.is_none() {
             return false;
         }
-        self.mac(flags, false, &mut |c, e| {
+        self.mac(attributes, false, &mut |c, e| {
             if !f(c, e) {
                 c.nobody()
             }
@@ -164,7 +153,7 @@ impl<'g> Collect<'g> {
         if !self.g.mac.last.load(Relaxed) {
             return self.unsure = true;
         }
-        unknown(self.g, self.p, 0);
+        unknown(self.g, self.p, false);
         fail(self.p, "expected item")
     }
     /// The item at `start` has foreign derives or attributes, from `first` on: calls the macros, up to the first
@@ -186,7 +175,7 @@ impl<'g> Collect<'g> {
             Ok(am) => am,
             Err(CutOut) => {
                 self.p = start;
-                return Foreign::Rest(OFF);
+                return Foreign::CutOut;
             }
         };
         let n = am.as_ref().map_or(l.len(), |x| x.i);
@@ -231,7 +220,7 @@ impl<'g> Collect<'g> {
         }
         let Some(am) = am else {
             self.p = start;
-            return Foreign::Rest(ds.bits);
+            return Foreign::Rest(ds.own);
         };
         let q = am.name;
         let args: Vec<u32> = if q + 1 == am.end {
@@ -260,10 +249,10 @@ impl<'g> Collect<'g> {
         Foreign::Done
     }
     /// Which of the derives among the attributes `l` are macros?
-    fn foreign_derives(&mut self, l: &[Held]) -> Derives {
+    fn foreign_derives(&mut self, l: &[Held]) -> ForeignDerives {
         let g = self.g;
         let x = self.x.as_mut().unwrap();
-        let mut ds = Derives { run: vec![], bits: 0, lost: None };
+        let mut ds = ForeignDerives { run: vec![], own: Derives::default(), lost: None };
         for (i, h) in l.iter().enumerate() {
             let (a, e) = (h.from, h.to);
             if g.tok(a) != tok(k::IDENT, s::DERIVE) || g.tok(a + 1).kind() != k::LP || no_plain_derive(g, a, e) {
@@ -294,10 +283,10 @@ impl<'g> Collect<'g> {
                 }
                 match (x.named(q, at), bit) {
                     (Some(m), _) if m.native == Native::Derive => ds.run.push((i, at, m)),
-                    (m, Some(b)) if m.is_some() || !x.may_import(q) => ds.bits |= 1 << b,
+                    (m, Some(b)) if m.is_some() || !x.may_import(q) => ds.own.add(b),
                     _ => {
                         if let Some(b) = renamed_derive(g, at) {
-                            ds.bits |= 1 << b;
+                            ds.own.add(b);
                         } else {
                             ds.lost.get_or_insert((i, at, "derive macro"));
                         }
@@ -308,7 +297,7 @@ impl<'g> Collect<'g> {
         ds
     }
     /// The first of the attributes `l` that is a macro. One that is not known is noted in `ds.lost`.
-    fn attr_macro(&mut self, l: &[Held], ds: &mut Derives) -> Result<Option<AttrMacro>, CutOut> {
+    fn attr_macro(&mut self, l: &[Held], ds: &mut ForeignDerives) -> Result<Option<AttrMacro>, CutOut> {
         let g = self.g;
         let last = g.mac.last.load(Relaxed);
         let x = self.x.as_mut().unwrap();
@@ -332,7 +321,7 @@ impl<'g> Collect<'g> {
             if ident && matches!(name, "derive" | "doc" | "link") {
                 continue;
             }
-            let mut r = 0;
+            let mut r = Attributes::default();
             attr(g, a, e, &mut r);
             // Before the derive that has it, a helper could also be a macro.
             let helps = |d: &(usize, u32, &'static Macro)| g.is_helper(d.2, name);
@@ -343,7 +332,7 @@ impl<'g> Collect<'g> {
             {
                 fail(a, format!("`{name}` is ambiguous: an attribute macro and a derive helper attribute"));
             }
-            if r & PROC == 0 {
+            if !r.foreign() {
                 if twin(g, a) {
                     if x.named(a, path_end(g, a, e)).is_some_and(is_attr) {
                         fail(a, format!("`{name}` is ambiguous: a macro and a builtin attribute"));
@@ -364,9 +353,9 @@ impl<'g> Collect<'g> {
             }
             // That of the library.
             if attr::hidden(g, a) && (m.is_some() || !x.may_import(a)) {
-                let mut r = 0;
+                let mut r = Attributes::default();
                 attr::plain(g, a, e, name, &mut r);
-                if r & OFF != 0 {
+                if r.cut_out() {
                     return Err(CutOut);
                 }
                 continue;
@@ -399,8 +388,8 @@ impl<'g> Collect<'g> {
             // What `cfg` leaves out is not called.
             if t == k::HASH && g.tok(q + 1).kind() == k::LB {
                 let (start, r) = item_attrs(g, q);
-                q = if r & OFF != 0 { g.skip_item(start) } else { start };
-                if r & OFF != 0 {
+                q = if r.cut_out() { g.skip_item(start) } else { start };
+                if r.cut_out() {
                     continue;
                 }
             }
@@ -460,12 +449,13 @@ impl<'g> Collect<'g> {
         }
     }
 }
-/// What became of an item with foreign macros: it is read, or some are not known yet, or it is to be read as it is, and
-/// these traits of the library are derived.
+/// What became of an item with foreign macros: it is read, or some are not known yet, or an attribute such as
+/// `#[test]` takes it away, or it is to be read as it is, and these traits of the library are derived.
 pub enum Foreign {
     Done,
     Later,
-    Rest(u32),
+    CutOut,
+    Rest(Derives),
 }
 /// An attribute that holds: its tokens without the brackets, and the `#` of the one that it is written in, which is
 /// another one for those in a `cfg_attr`.
@@ -491,11 +481,11 @@ impl Held {
     }
 }
 /// What is foreign among the derives of an item.
-struct Derives {
+struct ForeignDerives {
     /// The macros to be called: in which attribute, where the name is.
     run: Vec<(usize, u32, &'static Macro)>,
     /// Those of the library that others have the name of.
-    bits: u32,
+    own: Derives,
     /// The first name that is not known (yet): in which attribute, where, and what it should be.
     lost: Option<(usize, u32, &'static str)>,
 }
@@ -550,7 +540,7 @@ fn path_end(g: &G, a: u32, e: u32) -> u32 {
 /// What is left of the attributes `l` when number `i` is called, a macro. Derives of the library and `#[test]` have run
 /// as well if they come before. Here they go in front of what the macro makes of the item (first result), the others
 /// into what it is given (second).
-fn around_macro(g: &G, l: &[Held], ds: &Derives, i: usize) -> (Vec<u32>, Vec<u32>) {
+fn around_macro(g: &G, l: &[Held], ds: &ForeignDerives, i: usize) -> (Vec<u32>, Vec<u32>) {
     let (mut front, mut item) = (vec![], vec![]);
     for (j, x) in l.iter().enumerate().filter(|x| x.0 != i) {
         let derive = g.tok(x.from) == tok(k::IDENT, s::DERIVE);
@@ -740,7 +730,7 @@ fn in_order(g: &G, chunks: &[Chunk], mods: &[Mods], ids: &[u32], serial: bool) -
                             o.exports.push(name);
                         }
                         for u in &r.uses {
-                            macro_uses(g, *u);
+                            macro_uses(g, u);
                         }
                         sc.log.extend(&r.log);
                         sc.head = r.head;

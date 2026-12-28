@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import tempfile
 
+import borrowcheck
 import realcrates
 import rustversion  # rustc of the version that we follow
 
@@ -281,6 +282,7 @@ def main():
     p.add_argument("-j", type=int, default=4)
     p.add_argument("--tmp")
     a = p.parse_args()
+    borrowcheck.or_not_run()
     keep = a.tmp or tempfile.mkdtemp(prefix="borrowfuzz")
     os.makedirs(keep, exist_ok=True)
     folders = crates()

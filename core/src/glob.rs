@@ -361,7 +361,6 @@ pub struct Adt {
     pub wh: u32, // token of `where`, or 0
     pub b0: u32,
     pub nb: u32,
-    pub forever: bool, // `'static` is in the text of its fields, or an alias with lifetimes: known with these
     pub drop: Maybe<TImplId>, // its impl of `Drop`
     pub vis: u32,
     /// Where in `G::tylist` the types like `T::A` in its fields are, and how many: a derived `Copy` or `Clone` needs
@@ -376,7 +375,7 @@ impl Adt {
     /// The type of the discriminant, if `#[repr(..)]` says one.
     #[inline]
     pub fn int_type(&self) -> Option<Ty> {
-        Some(Ty::of_bits(self.repr >> crate::attr::INT)).filter(|t| *t != t::UNIT)
+        Some(Ty::of_bits((self.repr & crate::attr::INT_TYPE) >> crate::attr::INT)).filter(|t| *t != t::UNIT)
     }
     /// `struct name;`, in the crate that is first of all.
     pub fn unit(name: u32) -> Adt {
@@ -405,7 +404,6 @@ impl Adt {
             wh: 0,
             b0: 0,
             nb: 0,
-            forever: false,
             drop: Maybe::NONE,
             vis: 0,
             asks: List::EMPTY,
@@ -487,10 +485,8 @@ pub struct Func {
 
     /// The impl it is in, as `G::impl_at` counts, + 1.
     pub imp: u32,
-    pub forever: bool, // `'static` is in the text of its signature, or an alias with lifetimes
-    pub still: bool,   // no lifetime goes in or out, whatever is given
-    pub gives: bool,   // of core: one who calls it may get a value that needs drop, see `names_that_drop`
-    pub abi: u8,       // if `cabi`: what its `extern` says, by its number in `ABIS`
+    pub gives: bool, // of core: one who calls it may get a value that needs drop, see `names_that_drop`
+    pub abi: u8,     // if `cabi`: what its `extern` says, by its number in `ABIS`
 
     pub vis: u32, // of an inherent impl: where it is visible; else 0; `LEAK`
 }
@@ -593,7 +589,8 @@ pub struct Trait {
     pub auto: bool,  // the type decides, without an impl: `auto trait`, and `FnPtr`
     pub uns: bool,   // `unsafe trait`
     pub konst: bool,
-    // 1 for `attr::MARK`, 2 for `ALWAYS`, 3: an alias, `trait A = B;`; or with 4 for `OVERLAP`, 8 for `COIND`
+    // 1 for `SpecializationMarker`, 2 for `SpecializationTrait`, 3: an alias, `trait A = B;`; or with 4 for `Marker`, 8
+    // for `Coinductive`
     pub spec: u8,
 }
 impl Trait {
@@ -606,12 +603,13 @@ impl Trait {
     pub fn is_alias(&self) -> bool {
         self.spec == 3
     }
-    /// Impls may specialize on it, and it has no items: `attr::MARK`.
+    /// Impls may specialize on it, and it has no items: `Attribute::SpecializationMarker`.
     #[inline(always)]
     pub fn is_mark(&self) -> bool {
         self.spec & 3 == 1
     }
-    /// The same, but it may have items, and `Fx::applies_always` looks at each impl of it: `attr::ALWAYS`.
+    /// The same, but it may have items, and `Fx::applies_always` looks at each impl of it:
+    /// `Attribute::SpecializationTrait`.
     #[inline(always)]
     pub fn is_always(&self) -> bool {
         self.spec & 3 == 2
@@ -621,7 +619,7 @@ impl Trait {
     pub fn may_overlap(&self) -> bool {
         self.spec & 4 != 0
     }
-    /// A type implements it also if that needs itself: `attr::COIND`.
+    /// A type implements it also if that needs itself: `Attribute::Coinductive`.
     #[inline(always)]
     pub fn is_coinductive(&self) -> bool {
         self.spec & 8 != 0
@@ -1029,10 +1027,6 @@ pub struct G {
     pub debug: bool,
     /// Is the library made with the optimisations of `-O`?
     pub libopt: bool,
-    /// `-C borrowck`, see `fx::borrowck`
-    pub bck: u8,
-    /// `-C borrowck=nll`
-    pub nll: bool,
     /// `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`.
     pub ub: bool,
     /// The routines of the runtime are made, which may have no objects.
@@ -1075,8 +1069,8 @@ pub struct G {
     pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
     /// The imports among the statics of this program, see `G::cells`.
     pub own_cells: Mutex<Vec<(u32, ConstId)>>,
-    /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::code` would say if only this program
-    /// had the row. Of a project: see `G::connect`.
+    /// By declared fn, or static `| crate::linknames::OWN`, of any crate below: what `Func::code` would say if only
+    /// this program had the row. Of a project: see `G::connect`.
     pub connected: SetOnce<HashMap<LinkedBits, External, Bh>>,
     /// Objects of others that are something else in this program, see `G::change_object`.
     pub changed_objs: Changed,
@@ -1362,8 +1356,8 @@ pub struct G {
     /// What `#[stable]` and `#[unstable]` say of features: 1 for an unstable one, 2 for one that implies another; since
     /// when, or that; where.
     pub stabs: Mutex<Vec<(String, u8, Vec<u8>, u32)>>,
-    /// Attributes that `attrform::later` looks at, from the name to the end.
-    pub marks: Mutex<Vec<(u32, u32)>>,
+    /// Attributes that `attrform::later` looks at.
+    pub marks: Mutex<Vec<(crate::attributes::Late, crate::attributes::AttrText)>>,
     /// The parameter lists of fns with `#[rustc_force_inline]`.
     pub forced: Mutex<Vec<u32>>,
     /// Where the bodies of naked fns begin.
@@ -1409,9 +1403,6 @@ pub struct G {
     pub own_allocs: [std::sync::OnceLock<&'static crate::ir::Kept>; 4],
     /// Fns with a name for the linker, see `attr::symbol`.
     pub exports: Mutex<Vec<(LinkedBits, u32)>>,
-    /// `#[linkage = "extern_weak"]` of std: where it is. The value of such a static is the address of what has its
-    /// name, or null.
-    pub weaks: Mutex<Vec<u32>>,
     /// Declared intrinsics without a body, see `collect::intrinsics`.
     pub bare: Mutex<Vec<FnId>>,
     /// Were there some?
@@ -1464,7 +1455,7 @@ impl G {
         self.toks.get(i as usize)
     }
     #[inline]
-    pub fn toks_at(&self, a: u32, b: u32) -> &[u32] {
+    pub fn toks_at(&self, a: u32, b: u32) -> impl Iterator<Item = u32> {
         self.toks.part(a as usize, (b - a) as usize)
     }
     /// Writes a text where macros put theirs, at a place that was just taken for it.
@@ -1499,10 +1490,10 @@ crate::zeroed! {
     Glob { target vis next }
     Field { name ty off vis }
     Adt { tail name module tok ty fields nfields kind thin state lang der derive repr variants nvariants gt lt np f0 nf wh
-        b0 nb forever drop vis asks }
+        b0 nb drop vis asks }
     Variant { name adt disc fields nfields tok kind state dflt open }
     Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np has_self sized cabi win vari
-        unsaf asyn inner konst track anon opaques intr inl imp forever still gives abi vis feat }
+        unsaf asyn inner konst track anon opaques intr inl imp gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
     Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }

@@ -647,8 +647,6 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         named_crates: Default::default(),
         old: Phase::new(pre::Old::default()),
         libopt: o.libopt,
-        bck: if plan.making { 0 } else { o.bck },
-        nll: o.nll,
         ub: if plan.making { !o.bare } else { o.asserts && !o.routines },
         opt: if plan.making {
             opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt }
@@ -701,7 +699,6 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         entries: Default::default(),
         forced: Default::default(),
         reading: job.shared(|g| g.reading),
-        weaks: Default::default(),
         marks: Default::default(),
         later: Default::default(),
         bare: Default::default(),
@@ -1708,8 +1705,6 @@ fn builtin(g: &G) {
             anon: false,
             opaques: Maybe::NONE,
             imp: 0,
-            forever: false,
-            still: false,
             gives: false,
             abi: 0,
             intr: 0,

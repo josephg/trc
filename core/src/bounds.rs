@@ -159,7 +159,6 @@ impl<'g> Fx<'g> {
             self.said_life();
         }
         self.lf |= 1;
-        self.forever |= self.t().payload() == s::STATIC;
         self.g.life(self.p);
         if self.inbody && self.t().payload() >= crate::lex::NKW {
             self.g.lifes.lock().unwrap().push(self.p);
@@ -347,8 +346,9 @@ impl<'g> Fx<'g> {
                         self.err("`for<...>` may only modify trait bounds, not lifetime bounds");
                     }
                     self.life();
-                    if let Some(whose) = &whose {
-                        self.demand_lasts(whose);
+                    if whose.is_some() {
+                        // That says nothing of what an associated type is.
+                        self.trees.nodes.pop();
                     } else if self.trees.on {
                         self.trees.lasts();
                     }
@@ -492,7 +492,7 @@ impl<'g> Fx<'g> {
                         }
                     }
                     if let (Some(is), Some(l)) = (is, &mut self.trees.demands) {
-                        l.push(said::Demand::Is(is));
+                        l.push(is);
                     }
                 }
                 _ => return,
@@ -529,7 +529,6 @@ impl<'g> Fx<'g> {
                     self.err("expected identifier")
                 };
                 out.extend([Bound { tr: COPY.into(), args: me }, Bound { tr: CLONE.into(), args: me }]);
-                self.demand_of_constant(me);
                 self.p += 2;
                 let of = self.ty();
                 if self.eat(k::EQ) {
@@ -555,13 +554,10 @@ impl<'g> Fx<'g> {
             }
             if self.eat(k::COLON) {
                 if t.kind() == k::LIFE {
-                    let from = self.p - 2;
                     while self.t().kind() == k::LIFE || self.t() == k::PLUS {
                         self.lf |= 1;
-                        self.forever |= self.t() == tok(k::LIFE, s::STATIC);
                         self.p += 1;
                     }
-                    self.demands_of_life(from);
                 } else {
                     let me = self.psc.iter().rev().find(|x| x.0 == t.payload()).unwrap().1;
                     self.whose_param(me);
@@ -651,13 +647,10 @@ impl<'g> Fx<'g> {
                 if self.peek(1) != k::COLON {
                     fail(self.p + 1, "expected `:`");
                 }
-                let from = self.p;
                 while matches!(self.t().kind(), k::LIFE | k::COLON | k::PLUS) {
                     self.lf |= 1;
-                    self.forever |= self.t() == tok(k::LIFE, s::STATIC);
                     self.p += 1;
                 }
-                self.demands_of_life(from);
             } else {
                 let (q, hr, n) = (self.p, self.for_lifetimes(), out.len());
                 let me = self.whose_bounds(q);

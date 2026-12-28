@@ -4,9 +4,6 @@ use super::*;
 impl<'g> Fx<'g> {
     pub(super) fn deref(&mut self, e: E) -> E {
         let (_, inner) = self.deref_ty(e.ty());
-        if self.tl_on {
-            self.tl_deref(e.ty());
-        }
         let e = match e.v() {
             F(..) => e,
             L(p, _) => self.pointer_in(e, p),
@@ -109,9 +106,7 @@ impl<'g> Fx<'g> {
                         if self.t() == k::PATH && self.at_lt(1) {
                             self.p += 1;
                             let n = self.binds.len();
-                            let was = self.tl.pend.take();
                             self.targs = self.targ_list();
-                            self.tl.pend = was;
                             if self.binds.len() != n {
                                 self.err("associated item constraints are not allowed here");
                             }
@@ -122,9 +117,7 @@ impl<'g> Fx<'g> {
                                 self.expect_call(want);
                             }
                             let from = e.ty();
-                            self.tl.recv = st;
                             e = self.method(e, t.payload());
-                            self.tl.recv = NONE;
                             self.mwant = Ty::NONE;
                             if self.lnt.is_some() {
                                 self.advise_pointer(at, from);
@@ -425,9 +418,6 @@ impl<'g> Fx<'g> {
         (e, numbers.len() < text.len())
     }
     pub(super) fn field(&mut self, e: E, name: u32, idx: bool) -> E {
-        if self.tl_on && self.tl.pend.is_none() && mods(self.sh(e.ty())) != 0 {
-            self.room.tl.temp(self.room.p, e.ty());
-        }
         let given = e;
         let was = e.ty();
         let e = self.autoderef(e);
@@ -473,10 +463,6 @@ impl<'g> Fx<'g> {
                             self.saw_field(a.tok);
                         }
                         if a.repr & crate::attr::UNION != 0 {
-                            if self.tl_on {
-                                let fty = self.tl_type(ty, a.fields + i);
-                                self.tl_field(ty, a.fields + i, fty);
-                            }
                             let (p, o) = self.place(e);
                             return self.union_field(ty, p, o, a.fields + i);
                         }
@@ -484,9 +470,6 @@ impl<'g> Fx<'g> {
                         let of = ty;
                         let (ty, p, o) = self.fplace(ty, p, o, a.fields + i);
                         let v = self.part_v(of, ty, p, o, m);
-                        if self.tl_on {
-                            self.tl_field(of, a.fields + i, ty);
-                        }
                         return E::new(ty, v);
                     }
                 }
@@ -498,9 +481,6 @@ impl<'g> Fx<'g> {
                             self.saw_field(NONE);
                         }
                         let et = self.telem(s, name);
-                        if self.tl_on {
-                            self.tl_field(ty, trail::PART | name, et);
-                        }
                         let ((p, o), m) = self.base(e);
                         let r = self.sub(p, o, ty, name, et);
                         if let (true, L(p, o)) = (m != NOREF, r.v()) {
@@ -622,25 +602,6 @@ impl<'g> Fx<'g> {
     }
     #[inline]
     pub(super) fn index(&mut self, e: E, st: u32) -> E {
-        if self.tl_on {
-            return self.index_said(e, st);
-        }
-        self.index0(e, st)
-    }
-    #[cold]
-    #[inline(never)]
-    fn index_said(&mut self, e: E, st: u32) -> E {
-        let p = self.tl.pend.take();
-        let n = self.tl.l.len();
-        let lb = self.p;
-        // A value without a place, which the index is read behind.
-        let val = (self.tl.val, self.tl.val_tk);
-        let ext = self.d.extm;
-        let r = self.index0(e, st);
-        self.tl_index((p, val), ext, e.ty(), r.ty(), n, lb);
-        r
-    }
-    fn index0(&mut self, e: E, st: u32) -> E {
         let lb = self.p;
         let mut e = self.autoderef(e);
         if self.learn(e.ty()) {
@@ -833,7 +794,7 @@ impl<'g> Fx<'g> {
             if matches!(self.t().kind(), k::RP | k::RB | k::RC | k::COMMA) {
                 self.err("expected something after this attribute");
             }
-            if r & crate::collect::OFF == 0 {
+            if !r.cut_out() {
                 return;
             }
             loop {

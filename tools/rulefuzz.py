@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+import borrowcheck
 from rustversion import VERSION
 
 OURS = {"E0373", "E0381", "E0382", "E0384", "E0499", "E0502", "E0503", "E0505", "E0506", "E0507", "E0509", "E0510", "E0515", "E0521", "E0594",
@@ -150,6 +151,7 @@ def main():
     parser.add_argument("--all", action="store_true")
     parser.add_argument("names", nargs="*")
     args = parser.parse_args()
+    borrowcheck.or_not_run()
     os.environ["RUSTUP_TOOLCHAIN"] = VERSION
     version = subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout
     if f" {VERSION} " not in version:

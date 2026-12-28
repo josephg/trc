@@ -372,7 +372,7 @@ impl Fx<'_> {
             let given = self.p < end || old.is_some();
             let (mut out, args, mut lits) = old.unwrap_or_else(|| {
                 if self.p < end {
-                    self.format(end, false, make, false)
+                    self.format(end, false, make)
                 } else {
                     Default::default()
                 }
@@ -562,8 +562,7 @@ impl Fx<'_> {
         }
         let ns = std::mem::replace(&mut self.nostruct, false);
         let old = std::mem::replace(&mut self.fmtm, at);
-        let keeps = self.tl_on;
-        let (out, args, lits) = self.format(end, line, true, keeps);
+        let (out, args, lits) = self.format(end, line, true);
         (self.nostruct, self.fmtm) = (ns, old);
         self.p += 1;
         if self.dead {
@@ -582,7 +581,7 @@ impl Fx<'_> {
     /// The message and the arguments from the cursor to `end`. `line`: with a line feed at the end, and there may be no
     /// message. Gives what `template` wants if `make`; else it is only checked.
     #[inline(never)]
-    fn format(&mut self, end: u32, line: bool, make: bool, keeps: bool) -> Pieces {
+    fn format(&mut self, end: u32, line: bool, make: bool) -> Pieces {
         let g = self.g;
         let tk = self.p;
         let ext = std::mem::take(&mut self.d.ext);
@@ -598,16 +597,6 @@ impl Fx<'_> {
         // Type and address of each argument, and the text of those that are a string.
         let (mut args, mut names, mut lits): (Vec<(Ty, Ref)>, Vec<(String, usize)>, Vec<Lit>) =
             (vec![], vec![], vec![]);
-        // The last place where an argument calls something, and what the arguments before that point to.
-        let calls = if self.tl_on {
-            (self.p..end)
-                .rev()
-                .find(|q| matches!(g.tok(*q).kind(), k::LP | k::LC | k::MACID) || g.tok(*q) == kw(s::MUT))
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        let (mut held, mut holds) = (vec![], vec![]);
         // Where the arguments begin, for errors.
         let mut starts: Vec<u32> = vec![];
         while self.p < end {
@@ -639,13 +628,6 @@ impl Fx<'_> {
             self.last_text.0 = NOREF;
             starts.push(self.p);
             let a = self.fmt_arg(ext, make);
-            if keeps {
-                holds.extend(self.fmt_held(a.0, q, ext));
-            }
-            if self.tl_on && (calls > self.p || !held.is_empty() || self.tl.here() != NONE) {
-                let n = self.tl_format_arg(a.0, calls > self.p);
-                held.push(n);
-            }
             if a.1 == self.last_text.0 && a.1 != NOREF {
                 *lits.last_mut().unwrap() = Lit::Obj(self.last_text.1);
             }
@@ -690,7 +672,6 @@ impl Fx<'_> {
             );
         }
         let out = p.out;
-        let more = !all.is_empty();
         // What a macro makes names no variables.
         if let Some(s) = all.first() {
             let mut q = tk;
@@ -709,20 +690,10 @@ impl Fx<'_> {
             if self.p != z {
                 self.err("invalid format string");
             }
-            if keeps {
-                holds.extend(self.fmt_held(e.0, a, ext));
-            }
             args.push(e);
             lits.push(Lit::No);
         }
         self.p = end;
-        // One that a call has just made needs no second look.
-        if held.len() > 1 || more || held.len() == 1 && !self.tl.just_made() {
-            self.tl_format_read(&held, end - 1);
-        }
-        if keeps {
-            self.tl_formatted(&holds, ext, tk);
-        }
         for x in &out {
             if let Piece::Arg { arg, kind, width, prec, .. } = x {
                 self.oblige(self.lang_tr(KINDS[*kind as usize]).into(), args[*arg].0, Written::at(starts[*arg]));
@@ -856,26 +827,6 @@ impl Fx<'_> {
         self.store(t::USIZE, d.p, self.g.pw, n);
         E::new(self.g.adts[self.lang_adt(La::ARGUMENTS)].ty, L(d.p, 0))
     }
-    /// What the argument read last, which began at `q` and is of type `ty`, is for the trail: a place or a value,
-    /// unless that is there for ever.
-    fn fmt_held(&mut self, ty: Ty, q: u32, ext: bool) -> Option<u32> {
-        let place = self.tl.shown;
-        if place != NONE {
-            return Some(place);
-        }
-        if ty == t::NEVER || self.lasting(q, false) {
-            return None;
-        }
-        let n = self.tl_placed(ty);
-        if n != NONE && self.tl.passes(n) {
-            if ext {
-                self.tl.lasts(n);
-            } else {
-                self.tl.passing(n);
-            }
-        }
-        (n != NONE).then_some(n)
-    }
     /// The argument at the cursor, as if behind `&`.
     fn fmt_arg(&mut self, ext: bool, make: bool) -> (Ty, Ref) {
         let r = self.fmt_arg1(ext, make);
@@ -888,24 +839,15 @@ impl Fx<'_> {
         (self.d.ext, self.d.under, self.d.extm) = (false, false, ext);
         let ty = self.sh(e.ty());
         if ty == t::NEVER {
-            self.tl.shown = NONE;
             return (ty, self.imm(0));
         }
         // Nobody reads it. A field of a packed struct has to be looked at, but not in the library, whose code would
         // depend on whether any crate has such a struct.
         if !make && !self.incl && matches!(e.v(), Var(_)) && (!self.pk || self.g.in_lib(self.module)) {
-            if self.tl_on {
-                self.tl.shown = self.tl.pend.as_ref().map_or(NONE, |p| p.node);
-                self.tl.take_as(trail::K::Look);
-            }
             return (ty, NOREF);
         }
         if self.pk {
             self.aligned(e);
-        }
-        if self.tl_on {
-            self.tl.shown = self.tl.pend.as_ref().map_or(NONE, |p| p.node);
-            self.tl.take_as(trail::K::Ref);
         }
         self.fmt = self.fmtm;
         let v = self.addr_of(e);
@@ -1087,7 +1029,7 @@ impl Fx<'_> {
             .lock()
             .unwrap()
             .iter()
-            .filter(|x| x.1 >= crate::attr::FIRST)
+            .filter(|x| x.1 >= crate::linknames::FIRST)
             .copied()
             .collect();
         // A linker takes those of the program first, then those of what it stands on.

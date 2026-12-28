@@ -620,100 +620,23 @@ struct Bits {
 fn block(src: &[u8], p: usize) -> &[u8; 64] {
     src[p..].first_chunk().expect("behind a text are zeros")
 }
-#[cfg(target_arch = "aarch64")]
+/// Which bytes may be in names, which are white space, and which end a line: a bit for each.
 #[inline(always)]
 fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
-    use std::arch::aarch64::*;
-    // Nibble-table classification: bit set in LO[c & 15] & HI[c >> 4] when c is an identifier byte.
-    // 1: digits 30-39, 2: 41-4F/61-6F, 4: 50-5A/70-7A, 8: 5F; and for whitespace 16: 09-0D, 32: 20
-    const LO: [u8; 16] = [37, 7, 7, 7, 7, 7, 7, 7, 7, 23, 22, 18, 18, 18, 2, 10];
-    const HI: [u8; 16] = [16, 0, 32, 1, 2, 12, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0];
-    // SAFETY: the instructions are there, by the `cfg` above; what they read is within `b` and the tables.
-    unsafe {
-        let v = vld1q_u8_x4(b.as_ptr());
-        let (lo, hi, m) = (vld1q_u8(LO.as_ptr()), vld1q_u8(HI.as_ptr()), vdupq_n_u8(15));
-        let bit = vreinterpretq_u8_u64(vdupq_n_u64(0x8040_2010_0804_0201));
-        let class = |x| vandq_u8(vqtbl1q_u8(lo, vandq_u8(x, m)), vqtbl1q_u8(hi, vshrq_n_u8::<4>(x)));
-        let c = (class(v.0), class(v.1), class(v.2), class(v.3));
-        let id = |x| vtstq_u8(x, m);
-        let ws = |x| vcgtq_u8(x, m);
-        let nl = |x| vceqq_u8(x, vdupq_n_u8(10));
-        let mask = |a, b, c, d| {
-            let s0 = vpaddq_u8(vandq_u8(a, bit), vandq_u8(b, bit));
-            let s1 = vpaddq_u8(vandq_u8(c, bit), vandq_u8(d, bit));
-            let s = vpaddq_u8(s0, s1);
-            vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vpaddq_u8(s, s)))
-        };
-        (
-            mask(id(c.0), id(c.1), id(c.2), id(c.3)),
-            mask(ws(c.0), ws(c.1), ws(c.2), ws(c.3)),
-            mask(nl(v.0), nl(v.1), nl(v.2), nl(v.3)),
-        )
-    }
+    let within = |c: u8, first: u8, n: u8| c.wrapping_sub(first) < n;
+    (
+        bits(b.map(|c| within(c | 32, b'a', 26) | within(c, b'0', 10) | (c == b'_'))),
+        bits(b.map(|c| within(c, 9, 5) | (c == b' '))),
+        bits(b.map(|c| c == b'\n')),
+    )
 }
-// x86-64 picks its version at compile time, so that it inlines: see .cargo/config.toml.
-#[cfg(all(target_arch = "x86_64", target_feature = "avx512bw", target_feature = "avx512vbmi"))]
+/// The same bools, a bit for each.
 #[inline(always)]
-fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
-    use std::arch::x86_64::*;
-    // Bit 7 set for identifier bytes; VPERMI2B looks up all of ASCII at once.
-    static ID: [u8; 128] = {
-        let mut t = [0; 128];
-        let mut i = 0;
-        while i < 128 {
-            t[i] = (CLASS[i] & 1) << 7 | CLASS[i] & 8;
-            i += 1;
-        }
-        t
-    };
-    // SAFETY: the instructions are there, by the `cfg` above; what they read is within `b` and the tables.
-    unsafe {
-        let v = _mm512_loadu_si512(b.as_ptr().cast());
-        let id = _mm512_permutex2var_epi8(
-            _mm512_loadu_si512(ID.as_ptr().cast()),
-            v,
-            _mm512_loadu_si512(ID.as_ptr().add(64).cast()),
-        );
-        let (hi, ws) = (_mm512_movepi8_mask(v), _mm512_test_epi8_mask(id, _mm512_set1_epi8(8)));
-        (_mm512_movepi8_mask(id) & !hi, ws & !hi, _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(10)))
-    }
-}
-#[cfg(all(
-    target_arch = "x86_64",
-    not(all(target_feature = "avx512bw", target_feature = "avx512vbmi"))
-))]
-#[inline(always)]
-fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
-    use std::arch::x86_64::*;
-    let mut r = (0, 0, 0);
-    for i in 0..4 {
-        // SAFETY: the instructions are there, by the `cfg` above; what they read is within `b` and the tables.
-        unsafe {
-            let v = _mm_loadu_si128(b[i * 16..].as_ptr().cast());
-            let c = |x| _mm_set1_epi8(x);
-            let within = |x, lo, n| {
-                let d = _mm_sub_epi8(x, c(lo));
-                _mm_cmpeq_epi8(_mm_min_epu8(d, c(n)), d)
-            }; // lo..=lo+n
-            let mask = |x| (_mm_movemask_epi8(x) as u64) << (i * 16);
-            let id = _mm_or_si128(
-                _mm_or_si128(within(_mm_or_si128(v, c(32)), b'a' as i8, 25), within(v, b'0' as i8, 9)),
-                _mm_cmpeq_epi8(v, c(b'_' as i8)),
-            );
-            r = (
-                r.0 | mask(id),
-                r.1 | mask(_mm_or_si128(within(v, 9, 4), _mm_cmpeq_epi8(v, c(32)))),
-                r.2 | mask(_mm_cmpeq_epi8(v, c(10))),
-            );
-        }
-    }
-    r
-}
-#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-#[inline(always)]
-fn classify(b: &[u8; 64]) -> (u64, u64, u64) {
-    let bits = |f: fn(u8) -> bool| (0..64).fold(0, |m, i| m | (f(b[i]) as u64) << i);
-    (bits(|c| CLASS[c as usize] & 1 != 0), bits(|c| CLASS[c as usize] & 8 != 0), bits(|c| c == b'\n'))
+fn bits(l: [bool; 64]) -> u64 {
+    // The product has the bits of eight of them side by side in its highest byte.
+    let eight = |l: &[u8; 8]| (u64::from_le_bytes(*l).wrapping_mul(0x0102_0408_1020_4080) >> 56) as u8;
+    let l = l.map(u8::from);
+    u64::from_le_bytes(std::array::from_fn(|i| eight(&l.as_chunks().0[i])))
 }
 /// Punctuation by first byte: token kind, and kind when followed by `=` / by the same byte.
 #[rustfmt::skip]
@@ -734,6 +657,10 @@ static PUNCT: [[u8; 4]; 128] = { // without `!` and `#`: [single, with '=', doub
     p!(b':', COLON); t[b':' as usize][2] = k::PATH as u8; p!(b'.', DOT); t[b'.' as usize][2] = k::DOT2 as u8;
     t };
 
+/// Room for so many tokens that are not to stay.
+pub fn buffer(tokens: usize) -> Vec<AtomicU32> {
+    (0..tokens).map(|_| AtomicU32::new(0)).collect()
+}
 /// Lexes `src[p..end]`; `src` must be followed by at least 128 NUL bytes. Tokens go to `out`.
 /// `pos` optionally receives byte offsets (diagnostics only). Returns the token count (without EOF).
 ///
@@ -743,7 +670,7 @@ pub fn lex(
     src: &[u8],
     begin: usize,
     end: usize,
-    out: &mut [u32],
+    out: &[AtomicU32],
     syms: &Syms,
     pos: Option<&mut Vec<u32>>,
     loose: Option<&mut Loose>,
@@ -758,7 +685,7 @@ pub fn lex(
     };
     if syms.e15 {
         if let Ok(n) = r {
-            unkey(&mut out[..n], syms);
+            unkey(&out[..n], syms);
         }
     }
     r
@@ -815,14 +742,16 @@ pub fn ends(src: &[u8], s: usize, e: usize) -> Vec<u32> {
     o
 }
 /// See `Syms::e15`.
-fn unkey(l: &mut [u32], syms: &Syms) {
+fn unkey(l: &[AtomicU32], syms: &Syms) {
+    let get = |i: usize| l[i].load(Relaxed);
     for i in 0..l.len() {
-        if l[i].kind() != k::KW || !matches!(l[i].payload(), s::ASYNC | s::AWAIT | s::TRY | s::DYN) {
+        let t = get(i);
+        if t.kind() != k::KW || !matches!(t.payload(), s::ASYNC | s::AWAIT | s::TRY | s::DYN) {
             continue;
         }
         // `dyn` is one only before a bound.
-        if l[i] == kw(s::DYN) {
-            if let Some(&n) = l.get(i + 1) {
+        if t == kw(s::DYN) {
+            if let Some(n) = l.get(i + 1).map(|n| n.load(Relaxed)) {
                 if matches!(n.kind(), k::IDENT | k::LIFE)
                     || n == odd::DOLLAR
                     || n == odd::QUEST
@@ -830,19 +759,19 @@ fn unkey(l: &mut [u32], syms: &Syms) {
                         || x == kw(s::CONST))
                     || n.kind() == k::LP
                         && i > 0
-                        && (matches!(l[i - 1].kind(), k::AND | k::LT | k::LIFE | k::ARROW)
-                            || l[i - 1] == kw(s::MUT)
-                            || l[i - 1] == kw(s::FOR))
+                        && (matches!(get(i - 1).kind(), k::AND | k::LT | k::LIFE | k::ARROW)
+                            || get(i - 1) == kw(s::MUT)
+                            || get(i - 1) == kw(s::FOR))
                 {
                     continue;
                 }
             }
         }
-        let mac = l.get(i + 1) == Some(&k::BANG);
+        let mac = l.get(i + 1).is_some_and(|n| n.load(Relaxed) == k::BANG);
         if mac {
             syms.macs.store(true, Relaxed);
         }
-        l[i] = tok(if mac { k::MACID } else { k::IDENT }, l[i].payload());
+        l[i].store(tok(if mac { k::MACID } else { k::IDENT }, t.payload()), Relaxed);
     }
 }
 /// The `name!` of a macro that is called.
@@ -866,7 +795,7 @@ fn lex1<const POS: bool, const AT: bool>(
     src: &[u8],
     begin: usize,
     end: usize,
-    out: &mut [u32],
+    out: &[AtomicU32],
     syms: &Syms,
     mut pos: Option<&mut Vec<u32>>,
     places: &[AtomicU32],
@@ -875,6 +804,7 @@ fn lex1<const POS: bool, const AT: bool>(
     let mut n = 0usize;
     let strict = loose.as_ref().and_then(|l| l.strict).unwrap_or(syms.strict);
     let mut open: Vec<u32> = Vec::with_capacity(64);
+    let token = |i: usize| out[i].load(Relaxed);
     macro_rules! at {
         ($i:expr) => {
             src[$i]
@@ -883,7 +813,7 @@ fn lex1<const POS: bool, const AT: bool>(
     macro_rules! push {
         ($t:expr, $s:expr) => {{
             let t = $t;
-            out[n] = t;
+            out[n].store(t, Relaxed);
             if POS {
                 if let Some(v) = &mut pos {
                     v.push($s as u32)
@@ -921,10 +851,10 @@ fn lex1<const POS: bool, const AT: bool>(
     // The name right before a quote or `#`, if it is not the suffix of another literal.
     macro_rules! before {
         ($st:expr) => {
-            if n > 0 && out[n - 1] == odd::SUFFIX {
+            if n > 0 && token(n - 1) == odd::SUFFIX {
                 None
             } else {
-                prefix(src, begin, $st, n > 2 && out[n - 3] == odd::SUFFIX && out[n - 2] == k::HASH)
+                prefix(src, begin, $st, n > 2 && token(n - 3) == odd::SUFFIX && token(n - 2) == k::HASH)
             }
         };
     }
@@ -936,7 +866,7 @@ fn lex1<const POS: bool, const AT: bool>(
     macro_rules! stale {
         () => {
             if about.0 < n {
-                let next = out[about.0];
+                let next = token(about.0);
                 if next == k::SEMI {
                     return Err(LexErr(about.1, NOTHING));
                 }
@@ -952,8 +882,8 @@ fn lex1<const POS: bool, const AT: bool>(
         let inside = docs || mac.is_some_and(|mac| mac.is_open(&open)); // never if `about.0 == n`
         // Mostly: behind another one, or before an item, a field or a statement. A CR in it: see `load::text`.
         let usual = at!($s + 2) != b'!'
-            && (about.0 == n || !inside && (l == 0 || out[open[l - 1] as usize] == k::LC)
-                && (n == 0 || DOC_AFTER >> (out[n - 1] & 63) & 1 != 0))
+            && (about.0 == n || !inside && (l == 0 || token(open[l - 1] as usize) == k::LC)
+                && (n == 0 || DOC_AFTER >> (token(n - 1) & 63) & 1 != 0))
                     && !(POS && src[$s..e].contains(&b'\r'));
         let m =
             if usual { NONE } else { doc(src, begin, ($s, $s + 3, e), out, n,
@@ -1117,16 +1047,15 @@ fn lex1<const POS: bool, const AT: bool>(
                 let Some(o) = open.pop() else {
                     return Err(LexErr(st, UNMATCHED));
                 };
-                let ot = &mut out[o as usize];
-                if *ot != k::$o {
+                if token(o as usize) != k::$o {
                     open.push(o);
-                    let kinds = open.iter().map(|o| out[*o as usize] & 63).collect();
+                    let kinds = open.iter().map(|o| token(*o as usize) & 63).collect();
                     return Err(wrong_bracket(src, st, end, kinds));
                 }
                 if about.0 == n {
                     return Err(LexErr(about.1, NOTHING));
                 }
-                *ot = tok(k::$o, n as u32 - o);
+                out[o as usize].store(tok(k::$o, n as u32 - o), Relaxed);
                 push!(tok(k::$k, 0), st);
             }};
         }
@@ -1356,7 +1285,7 @@ fn lex1<const POS: bool, const AT: bool>(
                         if d == b'=' {
                             two!(k::NE)
                         } else {
-                            if n > 0 && out[n - 1] & 63 == k::IDENT && !mac.is_some_and(|mac| mac.is_open(&open)) {
+                            if n > 0 && token(n - 1) & 63 == k::IDENT && !mac.is_some_and(|mac| mac.is_open(&open)) {
                                 mac = Some(Called { depth: open.len(), bang: n as u32 });
                             }
                             bang(out, n, syms, loose.is_some() || !open.is_empty());
@@ -1424,7 +1353,7 @@ fn lex1<const POS: bool, const AT: bool>(
         let at = pos.map_or(end, |v| v[o as usize] as usize);
         return Err(LexErr(at, "unclosed bracket"));
     }
-    out[n] = k::EOF;
+    out[n].store(k::EOF, Relaxed);
     if AT {
         places[n].store(end as u32, Relaxed);
     }
@@ -1434,20 +1363,21 @@ fn lex1<const POS: bool, const AT: bool>(
 /// Notes that the last token is directly before a `!`.
 #[cold]
 #[inline(never)]
-fn bang(out: &mut [u32], n: usize, syms: &Syms, inside: bool) {
+fn bang(out: &[AtomicU32], n: usize, syms: &Syms, inside: bool) {
     if n == 0 {
         return;
     }
-    let t = &mut out[n - 1];
-    if *t & 63 != k::IDENT {
+    let place = &out[n - 1];
+    let t = place.load(Relaxed);
+    if t.kind() != k::IDENT {
         return;
     }
-    *t += k::MACID - k::IDENT;
-    if inside && *t >> 6 == s::MACRO_RULES {
+    place.store(tok(k::MACID, t.payload()), Relaxed);
+    if inside && t.payload() == s::MACRO_RULES {
         syms.rules.store(true, Relaxed);
-        syms.spots.lock().unwrap().push(t as *mut u32 as usize);
+        syms.spots.lock().unwrap().push(std::ptr::from_ref(place).addr());
     }
-    if inside && *t >> 6 == s::INCLUDE {
+    if inside && t.payload() == s::INCLUDE {
         syms.includes.store(true, Relaxed);
     }
     if !syms.macs.load(Relaxed) {
@@ -1804,7 +1734,7 @@ fn doc(
     src: &[u8],
     begin: usize,
     (st, s, e): (usize, usize, usize),
-    out: &mut [u32],
+    out: &[AtomicU32],
     n: usize,
     inside: Option<usize>,
     open: &[u32],
@@ -1823,7 +1753,7 @@ fn doc(
         }
         let mut m = n;
         let mut push = |t: u32| {
-            out[m] = t;
+            out[m].store(t, Relaxed);
             m += 1;
         };
         push(k::HASH);
@@ -1837,7 +1767,7 @@ fn doc(
         push(k::RB);
         return Ok(m - n);
     }
-    let t = |i: usize| if i < n { out[i] } else { 0 };
+    let t = |i: usize| if i < n { out[i].load(Relaxed) } else { 0 };
     let prev = if n > 0 { t(n - 1).kind() } else { k::EOF };
     // Is the `{` at `o` that of a type with fields or variants?
     let adt = |o: usize| {

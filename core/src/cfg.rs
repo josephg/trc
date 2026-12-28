@@ -1,8 +1,7 @@
 //! Conditional compilation. A predicate is decided where the code that reads tokens meets the attribute: when items are
 //! collected, when fields are read, when a body is compiled. Tokens are never changed, so what is cut out costs a jump
-//! over it, and code without `cfg` nothing. What is cut out must be tokens with paired brackets; whether it would parse
-//! is not looked at (rustc does).
-use crate::{collect::OFF, glob::*, lex::*};
+//! over it and a look at its syntax (syntax.rs), and code without `cfg` nothing.
+use crate::{attributes::*, glob::*, lex::*};
 use std::sync::{Mutex, OnceLock};
 
 /// What is set: `name` or `name="value"`. As symbols (name, literal or 0), made when the first predicate is met.
@@ -192,12 +191,10 @@ impl G {
             let (q, x) = if self.tok(p) == k::HASH {
                 crate::collect::attrs(self, p)
             } else {
-                (p, 0)
+                (p, Attributes::default())
             };
-            if x & OFF == 0 {
-                let n = (p..q)
-                    .filter(|q| self.tok(*q).kind() == k::IDENT && self.name(self.tok(*q).payload()) == "rustc_splat")
-                    .count();
+            if !x.cut_out() {
+                let n = x.iter().filter(|a| *a == Attribute::Splat).count();
                 if check && (n > 1 || n != 0 && (r != NONE || f.vari || f.cabi || self.rust_call(f))) {
                     fail(p, "`rustc_splat` can be used once in a list of parameters, and not with `extern`");
                 }
@@ -237,7 +234,7 @@ impl G {
         if matches!(self.tok(q).kind(), k::GT | k::SHR | k::GE | k::SHREQ) || self.tok(q) == k::COMMA {
             fail(q - 1, "attribute without generic parameters");
         }
-        if r & OFF == 0 {
+        if !r.cut_out() {
             return q;
         }
         let mut d = 0;
@@ -424,7 +421,7 @@ impl G {
                 crate::collect::attrs(self, p)
             };
             self.attributed(q, end);
-            if r & OFF == 0 {
+            if !r.cut_out() {
                 return q;
             }
             p = skip(q);

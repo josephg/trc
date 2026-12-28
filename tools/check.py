@@ -63,10 +63,10 @@ IMAGE_OPTIONS = [
 LONG = ["selfhost", "unwind-O", "unwind-asserts", "precompiled-panic-abort", "realtests", "asserts", "split", "std-images", "hashes"]
 CPU_SECONDS = 20
 # What finds most in a few minutes: programs that must run, plain and with -O, wrong ones that must be rejected, programs of several crates, real crates, whole projects in one
-# process, and what is not slower than its length. The unit tests are run before, by the build.
-LANDING = """run run-O run-asserts run-wasm-O realtests realtests-O split rejects asserts-rejects bigtree realcrates realcrates-O growth format latefuzz-g latefuzz-g-O tempfuzz
-tempfuzz-O regfuzz-old regfuzz-old-layers second-go trees warnings procmac all-errors messages messages-O messages-wasm crates crates-wasm crates_err many-crates arms projects
-projects-asserts both-ways both-ways-wasm itself same-output""".split()
+# process, and all that is marked `quick` in tests/scripts.txt. The unit tests are run before, by the build.
+LANDING = """run run-O run-asserts run-wasm-O realtests realtests-O split rejects asserts-rejects realcrates realcrates-O latefuzz-g latefuzz-g-O tempfuzz
+tempfuzz-O trees procmac all-errors messages messages-O messages-wasm crates crates-wasm crates_err many-crates projects projects-asserts both-ways
+both-ways-wasm itself same-output""".split()
 
 
 # ---- the tests ----
@@ -134,7 +134,7 @@ class Tests:
                "engine"}  # by hand: it needs the plans and sources of real builds that lie on simbox
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
-        # tests/lifetimes/bad is not run: what rejects those is being built, see docs/research/borrowck-lifetimes.md.
+        # tests/lifetimes/bad is not run: only a borrow checker rejects those.
         known = {f.split("/")[1] for f in self.all + self.rejects}
         return [d for d in files("tests/*/") if d.split("/")[1] not in own | known and d != "tests/__pycache__/"]
 
@@ -170,7 +170,7 @@ class Setup:
     def build(self):
         """The compiler, the one with assertions and the unit tests, each in a directory of its own, so at the same time."""
         compiler = "tools/pgo.sh" if self.pgo else "cd core && cargo build --release"
-        builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test"),
+        builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test && cd ../solve && CARGO_TARGET_DIR=../core/target/unit cargo test"),
                   ("compiler with assertions", "tests/asserts.sh --build")]
         builds = [b for b in builds if not (b[0] == "compiler" and os.environ.get("DERUST") or b[0] == "compiler with assertions" and os.environ.get("ASSERTS"))]
         # In a new tree each cargo would make this folder and move it over that of the others.
@@ -349,8 +349,6 @@ class Steps:
         self.add("realcrates-O", f"python3 tools/realcrates.py {self.compiler} -O -j {self.jobs}")
         # And with all that they need, as cargo builds them.
         self.add("trees", f"python3 tools/realcrates.py {self.compiler} --trees -j {self.jobs}", limit=False)
-        # The same with the borrow checker.
-        self.add("trees-borrowck", f"python3 tools/realcrates.py {self.compiler} --trees --borrowck -j {self.jobs}", limit=False)
         # Their own tests, of a few crates.
         # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
         # Foreign code only runs shut in, for which Linux needs bwrap.
@@ -480,7 +478,8 @@ def steps_of(setup, tests, args):
     unknown = set(LANDING) - {s[0] for s in steps} - {"same-output", "both-ways-wasm"}
     if unknown:
         sys.exit(f"check.py: LANDING names steps that are not there: {', '.join(sorted(unknown))}")
-    return [s for s in steps if args.only in s[0] and (not args.landing or s[0] in LANDING)]
+    landing = {*LANDING, *(name for when, name, _ in scripts(setup.compiler) if when == "quick")}
+    return [s for s in steps if args.only in s[0] and (not args.landing or s[0] in landing)]
 
 
 def check(args, folder):

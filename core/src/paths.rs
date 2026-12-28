@@ -783,9 +783,6 @@ impl<'g> Fx<'g> {
         self.rv(e)
     }
     pub(super) fn close(&mut self, end: u32, e: E) -> E {
-        if self.tl_on {
-            self.tl.flush();
-        }
         if self.p != end {
             self.err("expected `)`");
         }
@@ -828,9 +825,6 @@ impl<'g> Fx<'g> {
             if t.kind() == k::IDENT {
                 let v = self.var_at(start, sym);
                 if v != 0 && !(self.t().kind() == k::LC && !self.nostruct) {
-                    if self.tl_on {
-                        self.tl_var(start, v - 1);
-                    }
                     return P::Var(v - 1);
                 }
                 if let Some((t, c)) = self.cpar(sym) {
@@ -858,9 +852,6 @@ impl<'g> Fx<'g> {
             if sym == s::SELF {
                 let v = self.var_at(start, sym);
                 if v != 0 {
-                    if self.tl_on {
-                        self.tl_var(start, v - 1);
-                    }
                     return P::Var(v - 1);
                 }
                 CompileError::new(start, "cannot find value `self` in this scope")
@@ -1485,9 +1476,6 @@ impl<'g> Fx<'g> {
         }
         let l: Vec<Ty> = (gv..gv + k.np).map(|i| self.norm(self.ltl[i as usize], false)).collect();
         let a = self.tuple(&l);
-        if self.tl_on {
-            self.tl.of_const = a;
-        }
         (a, self.inst(k.ty.peek(), gv))
     }
     /// Const or static `c`, named by a closure in its own value: it is there before the closure is called.
@@ -1687,9 +1675,6 @@ impl<'g> Fx<'g> {
             }
             P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
-        if self.tl_on && dk(def.1) == d::CONST && !self.g.consts[ConstId::of(def.1)].kind.is_static() {
-            self.room.tl.consts.push((tk, self.room.p, ConstId::of(def.1)));
-        }
         if let Some(e) = self.held_path(tk, &mut def) {
             return e;
         }
@@ -1790,8 +1775,6 @@ impl<'g> Fx<'g> {
                 }
                 if kind == Form::Unit {
                     // `None::<&'static T>` is a constant, but its type is written.
-                    let whole = self.tl_whole(tk, ty);
-                    self.tl_ctor(whole, self.p);
                 }
                 if kind == Form::Tuple && nx == k::LP {
                     let end = self.p + self.t().payload() + 1;
@@ -1814,8 +1797,6 @@ impl<'g> Fx<'g> {
                     }
                     self.p += 1;
                     let s0 = self.due();
-                    let whole = self.tl_whole(tk, ty);
-                    self.tl_ctor(whole, self.p - 1);
                     // For rustc `<E>::A(&x)`, `Alias::A(&x)` and `Self::A(&x)` are calls like any other.
                     let ext = ext
                         && !self.d.rel
@@ -1830,7 +1811,6 @@ impl<'g> Fx<'g> {
                             self.arity(n as u32);
                         }
                         self.finit(ty, ds, fields + i);
-                        self.tl_part(whole, trail::El::Field(fields + i));
                         if !self.eat(k::COMMA) && self.t() != k::RP {
                             self.err("expected `,` or `)`");
                         }
@@ -1843,10 +1823,6 @@ impl<'g> Fx<'g> {
                     }
                     self.nostruct = ns;
                     self.land(s0);
-                    if self.tl_on {
-                        self.tl.flush();
-                    }
-                    self.tl_done(whole, tk, ty);
                     return E::new(ty, v);
                 }
                 if kind != Form::Unit {
@@ -1873,11 +1849,6 @@ impl<'g> Fx<'g> {
                 self.no_targs(tk);
                 let e = self.const_ref(ConstId::of(vd), own, tk);
                 let e = E::new(self.plain_ty(e.ty()), e.v());
-                if self.tl_on {
-                    self.tl_static(ConstId::of(vd), tk, e.ty());
-                    let args = self.tl.of_const;
-                    self.tl_constant(ConstId::of(vd), tk, args, e.ty(), NONE);
-                }
                 self.see_ty(e.ty(), tk);
                 let mut q = tk - 1;
                 while matches!(self.g.tok(q).kind(), k::LP | k::NTO) {

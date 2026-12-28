@@ -1,16 +1,24 @@
 //! polab: a laboratory for the last step of the borrow checker.
 mod fuzz;
 mod input;
-mod order;
 mod pack;
 mod perf;
-mod reference;
 mod spoil;
 mod worst;
-mod write;
-/// The solver is the one that is in the compiler.
-#[path = "../../../../core/src/solve/mod.rs"]
+/// The solver is that of the crate `solve`, for the borrow checker to come.
+#[path = "../../../../solve/src/lib.rs"]
 mod solve;
+/// These it shares with the solver's own tests.
+#[path = "../../../../solve/src/tests/body.rs"]
+mod body;
+#[path = "../../../../solve/src/tests/order.rs"]
+mod order;
+#[path = "../../../../solve/src/tests/random.rs"]
+mod random;
+#[path = "../../../../solve/src/tests/reference.rs"]
+mod reference;
+#[path = "../../../../solve/src/tests/write.rs"]
+mod write;
 use input::*;
 use solve::{live, log, Rules};
 use write::Writes;

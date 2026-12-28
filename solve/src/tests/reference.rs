@@ -1,5 +1,5 @@
 //! The reference: both rules point by point, as rustc writes them down, without any thought for speed.
-use crate::input::*;
+use super::body::*;
 use std::collections::HashSet;
 
 /// The graph with a node for each point.
@@ -157,7 +157,12 @@ pub fn alpha(b: &Body) -> Vec<(u32, u32)> {
                 continue;
             }
             let (here, flags) = (&live[o as usize], b.flags[o as usize]);
-            todo.extend(g.at(b, p).iter().filter(|e| (e.kind == REL || e.kind == TEST) && e.a == o).map(|e| (e.b, p)));
+            todo.extend(
+                g.at(b, p)
+                    .iter()
+                    .filter(|e| (e.kind == REL || e.kind == TEST) && e.a == o)
+                    .map(|e| (e.b, p)),
+            );
             todo.extend(always[o as usize].iter().map(|t| (*t, p)));
             if flags & FORWARD != 0 {
                 todo.extend(g.succ[p as usize].iter().filter(|q| here[**q as usize]).map(|q| (o, *q)));

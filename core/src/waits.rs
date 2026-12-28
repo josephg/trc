@@ -9,9 +9,9 @@
 //!   All others wait until the right is given back. So a wait for it is never part of a circle.
 //!
 //! Only who has to wait looks at the list, and that is rare.
+use crate::told::ToldRef;
 use std::cell::Cell;
-use std::marker::PhantomData;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicU32, Ordering::*};
 use std::sync::{Condvar, Mutex, MutexGuard};
 
 struct Waiting {
@@ -163,25 +163,23 @@ impl Drop for Constants {
     }
 }
 
-/// A value that stays for good and one thread makes, or 0. `FAILED`: that did not work, and will not. While somebody
-/// makes it: its number, with a mark in the lowest bits that no address has. Only what is here writes the word.
-#[repr(transparent)]
-pub struct Slot<T: 'static>(AtomicUsize, PhantomData<&'static T>);
+/// A value that stays for good and one thread makes.
+pub struct Slot<T: 'static> {
+    value: ToldRef<T>,
+    /// Who makes it, by `me`, or `EMPTY`, `FAILED` or `FULL`.
+    state: AtomicU32,
+}
 impl<T> Default for Slot<T> {
     fn default() -> Self {
-        Slot(AtomicUsize::new(0), PhantomData)
+        Slot { value: ToldRef::NOTHING, state: AtomicU32::new(EMPTY) }
     }
 }
-// SAFETY: 0 is an empty slot, which refers to nothing.
-unsafe impl<T> crate::zeroed::Zeroed for Slot<T> {}
-const MAKER: usize = 1;
-const FAILED: usize = 2;
-/// What is in a slot with this in it.
-fn value<T>(word: usize) -> Option<&'static T> {
-    const { assert!(std::mem::align_of::<T>() >= 4) };
-    // SAFETY: a word without a mark is 0 or was a `&'static T`, see `Slot`.
-    (word & 3 == 0).then(|| unsafe { (word as *const T).as_ref() }).flatten()
-}
+crate::zeroed! { Slot<T> { value state } }
+const EMPTY: u32 = 0;
+/// That did not work, and will not.
+const FAILED: u32 = u32::MAX;
+/// The value is there, since before this was.
+const FULL: u32 = u32::MAX - 1;
 pub enum Filled<T: 'static> {
     There(&'static T),
     /// Whoever made it has told the error.
@@ -190,30 +188,34 @@ pub enum Filled<T: 'static> {
 }
 /// The slot is for this thread to fill. If it does not, or unwinds, that is noted when this is dropped, so nobody waits
 /// for ever.
-pub struct Claim<'a, T: 'static>(&'a Slot<T>, usize);
+pub struct Claim<'a, T: 'static> {
+    slot: &'a Slot<T>,
+    /// The state that it leaves behind.
+    then: u32,
+}
 impl<T> Claim<'_, T> {
     pub fn fill(mut self, value: &'static T) {
-        self.1 = std::ptr::from_ref(value).expose_provenance();
+        self.slot.value.set(value);
+        self.then = FULL;
     }
 }
 impl<T> Drop for Claim<'_, T> {
     fn drop(&mut self) {
-        self.0 .0.store(self.1, Release);
-        made(self.0.what());
+        self.slot.state.store(self.then, Release);
+        made(self.slot.what());
     }
 }
 impl<T> Slot<T> {
     /// What is in it; if nothing is, `make` fills it. If that unwinds it is empty again, or `FAILED` if `once`.
     pub fn get(&self, once: bool, make: impl FnOnce() -> &'static T) -> Filled<T> {
         loop {
-            let word = self.0.load(Acquire);
-            if let Some(x) = value(word) {
+            if let Some(x) = self.now() {
                 return Filled::There(x);
             }
-            if word == FAILED {
+            if self.state.load(Acquire) == FAILED {
                 return Filled::Failed;
             }
-            if let Some(claim) = self.claim(0, if once { FAILED } else { 0 }) {
+            if let Some(claim) = self.claim(EMPTY, if once { FAILED } else { EMPTY }) {
                 let made = make();
                 claim.fill(made);
                 return Filled::There(made);
@@ -225,32 +227,32 @@ impl<T> Slot<T> {
     }
     /// For who has to fill it now if nobody does or did: also if that has failed.
     pub fn claim_again(&self) -> Option<Claim<'_, T>> {
-        self.claim(0, FAILED).or_else(|| self.claim(FAILED, FAILED))
+        self.claim(EMPTY, FAILED).or_else(|| self.claim(FAILED, FAILED))
     }
-    fn claim(&self, from: usize, otherwise: usize) -> Option<Claim<'_, T>> {
-        let mine = (me() as usize) << 2 | MAKER;
-        self.0.compare_exchange(from, mine, Acquire, Relaxed).ok()?;
-        let claim = Claim(self, otherwise);
+    fn claim(&self, from: u32, otherwise: u32) -> Option<Claim<'_, T>> {
+        self.state.compare_exchange(from, me(), Acquire, Relaxed).ok()?;
+        let claim = Claim { slot: self, then: otherwise };
         crate::jitter::point("fills a slot");
         Some(claim)
     }
     /// What is in it now.
     pub fn now(&self) -> Option<&'static T> {
-        value(self.0.load(Acquire))
+        self.value.get()
     }
     /// Puts `value` in it, where one thread makes it alone, or in place of the same.
     pub fn put(&self, value: &'static T) {
-        self.0.store(std::ptr::from_ref(value).expose_provenance(), Release);
+        self.value.set(value);
+        self.state.store(FULL, Release);
     }
     /// Empties it, between builds.
     pub fn clear(&self) {
-        self.0.store(0, Release);
+        self.value.forget();
+        self.state.store(EMPTY, Release);
     }
     fn what(&self) -> usize {
         std::ptr::from_ref(self).addr()
     }
     fn maker(&self) -> Option<u32> {
-        let word = self.0.load(Acquire);
-        (word & 3 == MAKER).then_some((word >> 2) as u32)
+        Some(self.state.load(Acquire)).filter(|state| !matches!(*state, EMPTY | FAILED | FULL))
     }
 }
