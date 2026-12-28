@@ -271,23 +271,23 @@ lifetime-may-not-live-long-enough BUT E0521: impl<X> AddAssign<u8> for W<X> wher
 ok: impl<X> AddAssign<u8> for W<X> where X:Only {fn add_assign(&mut self,_:u8){}} fn f<'a:'static>(x:&'a u8) { let mut w=W(x); w+=1; }
 lifetime-may-not-live-long-enough BUT E0521: impl<X> AddAssign<u8> for W<X> where X:Only {fn add_assign(&mut self,_:u8){}} fn f<'a>(x:&'a u8) { let mut w=W(x); w+=1; }
 ok: impl<X> PartialEq for W<X> where X:'static {fn eq(&self,_:&Self)->bool{true}} fn f<'a:'static>(x:&'a u8) { W(x)==W(x); }
-lifetime-may-not-live-long-enough BUT ok: impl<X> PartialEq for W<X> where X:'static {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
+lifetime-may-not-live-long-enough: impl<X> PartialEq for W<X> where X:'static {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
 ok: impl<X> PartialEq for W<X> where X:Long {fn eq(&self,_:&Self)->bool{true}} fn f<'a:'static>(x:&'a u8) { W(x)==W(x); }
-lifetime-may-not-live-long-enough BUT ok: impl<X> PartialEq for W<X> where X:Long {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
+lifetime-may-not-live-long-enough: impl<X> PartialEq for W<X> where X:Long {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
 ok: impl<X> PartialEq for W<X> where X:Only {fn eq(&self,_:&Self)->bool{true}} fn f<'a:'static>(x:&'a u8) { W(x)==W(x); }
-lifetime-may-not-live-long-enough BUT ok: impl<X> PartialEq for W<X> where X:Only {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
+lifetime-may-not-live-long-enough: impl<X> PartialEq for W<X> where X:Only {fn eq(&self,_:&Self)->bool{true}} fn f<'a>(x:&'a u8) { W(x)==W(x); }
 ok: impl<X> Index<u8> for W<X> where X:'static {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { W(x)[0]; }
-lifetime-may-not-live-long-enough BUT ok: impl<X> Index<u8> for W<X> where X:'static {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a>(x:&'a u8) { W(x)[0]; }
+lifetime-may-not-live-long-enough: impl<X> Index<u8> for W<X> where X:'static {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a>(x:&'a u8) { W(x)[0]; }
 ok: impl<X> Index<u8> for W<X> where X:Long {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { W(x)[0]; }
-lifetime-may-not-live-long-enough BUT ok: impl<X> Index<u8> for W<X> where X:Long {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a>(x:&'a u8) { W(x)[0]; }
+lifetime-may-not-live-long-enough: impl<X> Index<u8> for W<X> where X:Long {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a>(x:&'a u8) { W(x)[0]; }
 ok: impl<X> Index<u8> for W<X> where X:Only {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { W(x)[0]; }
-lifetime-may-not-live-long-enough BUT ok: impl<X> Index<u8> for W<X> where X:Only {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a>(x:&'a u8) { W(x)[0]; }
+lifetime-may-not-live-long-enough: impl<X> Index<u8> for W<X> where X:Only {type Output=u8;fn index(&self,_:u8)->&u8{&0}} fn f<'a>(x:&'a u8) { W(x)[0]; }
 ok: impl<X> Deref for W<X> where X:'static {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { *W(x); }
-lifetime-may-not-live-long-enough BUT ok: impl<X> Deref for W<X> where X:'static {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a>(x:&'a u8) { *W(x); }
+lifetime-may-not-live-long-enough: impl<X> Deref for W<X> where X:'static {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a>(x:&'a u8) { *W(x); }
 ok: impl<X> Deref for W<X> where X:Long {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { *W(x); }
-lifetime-may-not-live-long-enough BUT ok: impl<X> Deref for W<X> where X:Long {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a>(x:&'a u8) { *W(x); }
+lifetime-may-not-live-long-enough: impl<X> Deref for W<X> where X:Long {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a>(x:&'a u8) { *W(x); }
 ok: impl<X> Deref for W<X> where X:Only {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a:'static>(x:&'a u8) { *W(x); }
-lifetime-may-not-live-long-enough BUT ok: impl<X> Deref for W<X> where X:Only {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a>(x:&'a u8) { *W(x); }
+lifetime-may-not-live-long-enough: impl<X> Deref for W<X> where X:Only {type Target=u8;fn deref(&self)->&u8{&0}} fn f<'a>(x:&'a u8) { *W(x); }
 # `?`, `for`, `.await`
 ok: struct Er; impl<X> From<W<X>> for Er where X:'static {fn from(_:W<X>)->Er{Er}} fn f<'a:'static>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
 lifetime-may-not-live-long-enough BUT E0521: struct Er; impl<X> From<W<X>> for Er where X:'static {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
@@ -296,17 +296,17 @@ lifetime-may-not-live-long-enough BUT E0521: struct Er; impl<X> From<W<X>> for E
 ok: struct Er; impl<X> From<W<X>> for Er where X:Only {fn from(_:W<X>)->Er{Er}} fn f<'a:'static>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
 lifetime-may-not-live-long-enough BUT E0521: struct Er; impl<X> From<W<X>> for Er where X:Only {fn from(_:W<X>)->Er{Er}} fn f<'a>(x:&'a u8)->Result<(),Er> { Err(W(x))? }
 ok: impl<X> Iterator for W<X> where X:'static {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a:'static>(x:&'a u8) { for _ in W(x) {} }
-lifetime-may-not-live-long-enough BUT ok: impl<X> Iterator for W<X> where X:'static {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a>(x:&'a u8) { for _ in W(x) {} }
+lifetime-may-not-live-long-enough: impl<X> Iterator for W<X> where X:'static {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a>(x:&'a u8) { for _ in W(x) {} }
 ok: impl<X> Iterator for W<X> where X:Long {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a:'static>(x:&'a u8) { for _ in W(x) {} }
-lifetime-may-not-live-long-enough BUT ok: impl<X> Iterator for W<X> where X:Long {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a>(x:&'a u8) { for _ in W(x) {} }
+lifetime-may-not-live-long-enough: impl<X> Iterator for W<X> where X:Long {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a>(x:&'a u8) { for _ in W(x) {} }
 ok: impl<X> Iterator for W<X> where X:Only {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a:'static>(x:&'a u8) { for _ in W(x) {} }
-lifetime-may-not-live-long-enough BUT ok: impl<X> Iterator for W<X> where X:Only {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a>(x:&'a u8) { for _ in W(x) {} }
+lifetime-may-not-live-long-enough: impl<X> Iterator for W<X> where X:Only {type Item=u8;fn next(&mut self)->Option<u8>{None}} fn f<'a>(x:&'a u8) { for _ in W(x) {} }
 ok: impl<X> IntoFuture for W<X> where X:'static {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a:'static>(x:&'a u8) { W(x).await }
-lifetime-may-not-live-long-enough BUT ok: impl<X> IntoFuture for W<X> where X:'static {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a>(x:&'a u8) { W(x).await }
+lifetime-may-not-live-long-enough: impl<X> IntoFuture for W<X> where X:'static {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a>(x:&'a u8) { W(x).await }
 ok: impl<X> IntoFuture for W<X> where X:Long {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a:'static>(x:&'a u8) { W(x).await }
-lifetime-may-not-live-long-enough BUT ok: impl<X> IntoFuture for W<X> where X:Long {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a>(x:&'a u8) { W(x).await }
+lifetime-may-not-live-long-enough: impl<X> IntoFuture for W<X> where X:Long {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a>(x:&'a u8) { W(x).await }
 ok: impl<X> IntoFuture for W<X> where X:Only {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a:'static>(x:&'a u8) { W(x).await }
-lifetime-may-not-live-long-enough BUT ok: impl<X> IntoFuture for W<X> where X:Only {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a>(x:&'a u8) { W(x).await }
+lifetime-may-not-live-long-enough: impl<X> IntoFuture for W<X> where X:Only {type Output=();type IntoFuture=std::future::Ready<()>;fn into_future(self)->Self::IntoFuture{std::future::ready(())}} async fn f<'a>(x:&'a u8) { W(x).await }
 # A constructor is named, called, written with its fields; one without fields
 ok: struct C<X:'static>(&'static X); fn f<'a:'static>() { C::<&'a u8>; }
 lifetime-may-not-live-long-enough BUT ok: struct C<X:'static>(&'static X); fn f<'a>() { C::<&'a u8>; }

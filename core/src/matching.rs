@@ -348,7 +348,11 @@ impl Maker<'_, '_> {
     /// The type `a` is one that there can be: who gives it sees to that.
     fn implies(&mut self, here: &mut Sig, a: &Full) {
         let p = self.pattern_of(a);
-        self.fx.implied(a.ty, &p.l, &p.tys, &mut here.outlives, &mut here.types);
+        let mut more = Implied::default();
+        self.fx.implied(a.ty, &p.l, &p.tys, &mut more);
+        here.outlives.append(&mut more.outlives);
+        here.types.append(&mut more.types);
+        here.lasting.append(&mut more.lasting);
     }
     /// Does a given lifetime have to outlive another that it is not known to? `true` if only by way of one that is to
     /// be found.
