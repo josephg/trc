@@ -1,0 +1,41 @@
+rules of the old solver
+bodies of               questions   bindings      tries      steps  impls fit remembered    waiting      clash
+app_units@0.0.0               469        112        266       1572        275        469          0          0
+bytemuck@1.25.2              1329        247        516        552         87         22          0          0
+cgmath@0.18.0               26619       6974      14862      18921       7312       3740          0          0
+dimensioned@0.8.0           51586      10212      17818      21084       4378        214          0          0
+euclid@0.22.14              11626       1963       3082       4058        536        281          0          0
+faer@0.24.4                175065      54841     110302     154097      13572      26127          0          0
+fixed@1.32.0               207986      26182      59217      72052      51757       5858          0          0
+hybrid_array@0.4.16          1333        206        531        747         87         29          0          0
+num_bigint@0.4.8            24099       5678       8946       9520       9981        626          0          0
+num_bigint@0.5.1            24099       5678       8946       9520       9981        626          0          0
+num_complex@0.4.6            7257       1492       2820       3811       2527        221          0          0
+palette@0.7.7               79792      14449      30841      52375       7050       9971          0          0
+rgb@0.8.53                   4632        835       1543       2129        359        117          0          0
+ruint@1.21.1                13278       3838       8028      11944       5158       1802          0          0
+simba@0.10.2                90978      22413      47168      59567       7603      16763          0          0
+uom@0.38.0                 112291      18881      46925     165456      35275       5794          0          0
+all                        832439     174001     361811     587405     155938      72660          0          0
+rules of the new solver
+bodies of               questions   bindings      tries      steps  impls fit remembered    waiting      clash
+app_units@0.0.0               468        112        265       1674        267        479          0          0
+bytemuck@1.25.2              1329        247        516       1096         87         51          0          0
+cgmath@0.18.0               26619       6974      14862      23344       7312       3750          0          0
+dimensioned@0.8.0           51586      10212      17818      32367       4378        216          0          0
+euclid@0.22.14              11626       1963       3082       8169        536        305          0          0
+faer@0.24.4                174381      54841     110296     234432      13559      29877          0          0
+fixed@1.32.0               207954      26182      59206      95410      51757       5898          0          0
+hybrid_array@0.4.16          1332        206        532       1153         87         45          0          0
+num_bigint@0.4.8            24089       5678       8943      11393       9981        650          0          0
+num_bigint@0.5.1            24089       5678       8943      11393       9981        650          0          0
+num_complex@0.4.6            7257       1492       2820       4516       2527        221          0          0
+palette@0.7.7               79728      14449      30785      65713       7050      10390          0          0
+rgb@0.8.53                   4632        835       1543       3185        359        117          0          0
+ruint@1.21.1                13263       3838       8017      13793       5158       1811          0          0
+simba@0.10.2                90960      22413      47150      79756       7603      16856          0          0
+uom@0.38.0                 112291      18881      47042     169402      35275       5794          0          0
+all                        831604     174001     361820     756796     155917      77110          0          0
+moved without being woken: 0
+asked anew when finished: 0 of 877986 by another impl or bound than the body found
+open: 0 questions are not yes at the end, nor were they when rustc last asked; 0 only here

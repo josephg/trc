@@ -1,0 +1,82 @@
+questions of                   asked   old!=   new!= rustc o!=n    unread
+a_exp_rustc_cases_cyc.play         3       1       1         1         0
+a_exp_rustc_cases_cyc.world         0       0       0         0         0
+a_exp_rustc_cases_envimpl.play         8       0       0         0         0
+a_exp_rustc_cases_envimpl.world         0       0       0         0         0
+a_exp_rustc_cases_fnptr.play         3       0       0         0         0
+a_exp_rustc_cases_fnptr.world         2       0       0         0         0
+a_exp_rustc_cases_grow.play         3       0       1         1         0
+a_exp_rustc_cases_grow.world         0       0       0         0         0
+a_exp_rustc_cases_hr.play          6       0       0         0         0
+a_exp_rustc_cases_hr.world         3       0       0         0         0
+a_exp_rustc_cases_lt2.play        10       0       0         0         0
+a_exp_rustc_cases_lt2.world         0       0       0         0         0
+a_exp_rustc_cases_rpit.play        16       0       0         0         3
+a_exp_rustc_cases_rpit.world         0       0       0         0         0
+a_exp_rustc_cases_st.play          5       0       0         0         0
+a_exp_rustc_cases_st.world         2       0       0         0         0
+a_exp_rustc_cases_st_sel.play        11       0       0         0         0
+a_exp_rustc_cases_st_sel.world         3       0       0         0         0
+a_exp_rustc_cases_triv.play         5       0       0         0         0
+a_exp_rustc_cases_triv.world         2       0       0         0         0
+a_exp_rustc_cases_unique.play        13       0       0         0         1
+a_exp_rustc_cases_unique.world         0       0       0         0         0
+b_probes_01_self_unknown_one_impl.play         1       0       0         0         0
+b_probes_01_self_unknown_one_impl.world         0       0       0         0         0
+b_probes_02_arg_unknown_one_impl.play         7       0       0         0         0
+b_probes_02_arg_unknown_one_impl.world         6       0       0         0         0
+b_probes_03_arg_unknown_two_impls.play         4       0       0         0         0
+b_probes_03_arg_unknown_two_impls.world         2       0       0         0         0
+b_probes_04_two_heads_one_fails_nested.play         7       0       0         0         0
+b_probes_04_two_heads_one_fails_nested.world         6       0       0         0         0
+b_probes_05_bound_hides_impl.play        10       0       0         0         0
+b_probes_05_bound_hides_impl.world         0       0       0         0         0
+b_probes_06_known_bound_does_not_hide.play         3       0       0         0         0
+b_probes_06_known_bound_does_not_hide.world         0       0       0         0         0
+b_probes_07_param_bound_hides_projection.play         5       0       0         0         0
+b_probes_07_param_bound_hides_projection.world         0       0       0         0         0
+b_probes_08_two_bounds_by_lifetime.play         5       0       0         0         0
+b_probes_08_two_bounds_by_lifetime.world         0       0       0         0         0
+b_probes_09_hr_fn_and_plain_fn.play        14       0       0         0         0
+b_probes_09_hr_fn_and_plain_fn.world         4       0       0         0         0
+b_probes_10_coinductive_auto.play         6       0       0         0         0
+b_probes_10_coinductive_auto.world         0       0       0         0         0
+b_probes_11_coinductive_ok.play         3       0       0         0         0
+b_probes_11_coinductive_ok.world         2       0       0         0         0
+b_probes_12_inductive_cycle.play         3       1       1         1         0
+b_probes_12_inductive_cycle.world         0       0       0         0         0
+b_probes_13_cycle_as_one_of_two.play        10       0       0         0         0
+b_probes_13_cycle_as_one_of_two.world         2       0       0         0         0
+b_probes_14_int_var.play          26       0       0         0         0
+b_probes_14_int_var.world          8       0       0         0         0
+b_probes_15_int_var_two.play         8       0       0         0         0
+b_probes_15_int_var_two.world         0       0       0         0         0
+b_probes_16_depth_127.play         3       0       0         0         0
+b_probes_16_depth_127.world         2       0       0         0         0
+b_probes_17_endless.play           2       0       1         1         0
+b_probes_17_endless.world          0       0       0         0         0
+b_probes_18_overlap_future.play         0       0       0         0         0
+b_probes_18_overlap_future.world         0       0       0         0         0
+b_probes_19_overlap_local.play         0       0       0         0         0
+b_probes_19_overlap_local.world         0       0       0         0         0
+b_probes_20_opaque_auto.play        15       0       0         0         2
+b_probes_20_opaque_auto.world         0       0       0         0         0
+b_probes_21_depth_order.play         3       1       0         1         0
+b_probes_21_depth_order.world         0       0       0         0         0
+b_probes_view_e.play               0       0       0         0         0
+b_probes_view_m.world              0       0       0         0         0
+b_probes_view_t.play               0       0       0         0         0
+b_probes_view_t.world              0       0       0         0         0
+262 questions, each to both rule sets
+
+where the lab differs from rustc:
+        4 new trait: verdict O for M
+        2 old trait: verdict O for N
+        1 old trait: verdict Y for O
+
+where rustc's two solvers differ:
+        2 verdict old N, new M
+        2 verdict old O, new M
+        1 verdict old O, new Y
+
+not covered: {}
