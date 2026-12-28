@@ -7,6 +7,7 @@
         -v                               every number, not only those that changed
         -o FILE                          keeps all samples, as JSON
         --again                          also what the queue has a result for already
+        --background                     only when nobody else needs the machine
     tools/compare.py --rustc [COMMIT]    this code beside rustc of the version that we follow, and beside rustc at its fastest: programs, projects of many
                                          files and crates, built and checked, from nothing and after an edit. --write puts it into tests/speed_rustc.tsv
     tools/compare.py --show FILE [-v]    prints such a file again
@@ -66,9 +67,9 @@ def send_tools():
     subprocess.run(["ssh", HOST, f"mkdir -p {THERE}/mold && tar xz -C {THERE}/mold --strip-components 1"], input=packed, check=True)
 
 
-def submit(job, sides, again, profile):
+def submit(job, sides, options, profile):
     """The number of the job in the queue. `sides`: {label: COMMIT, or a path on the machine}."""
-    command, words = [Q, "bench", "--on", HOST, "--detach", "--limit", "20m", "--mem", "16G", "--name", f"compare {job}", *(["--again"] if again else [])], []
+    command, words = [Q, "bench", "--on", HOST, "--detach", "--limit", "20m", "--mem", "16G", "--name", f"compare {job}", *options], []
     for label, side in sides.items():
         if "/" in side:
             words.append(f"{label}={side}")
@@ -82,10 +83,10 @@ def submit(job, sides, again, profile):
     return number[1]
 
 
-def run_jobs(jobs, sides, again, profile):
+def run_jobs(jobs, sides, options, profile):
     """All samples of these jobs."""
     found = {"samples": {}, "missing": {}}
-    numbers = {job: submit(job, sides, again, profile) for job in jobs}
+    numbers = {job: submit(job, sides, options, profile) for job in jobs}
     print(f"jobs {', '.join(numbers.values())} of the queue", file=sys.stderr, flush=True)
     for job, number in numbers.items():
         code = subprocess.run([Q, "wait", number], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
@@ -214,6 +215,7 @@ def main():
     parser.add_argument("--rustc", action="store_true")
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--again", action="store_true")
+    parser.add_argument("--background", action="store_true")
     parser.add_argument("-v", action="store_true")
     parser.add_argument("-o", metavar="FILE")
     parser.add_argument("--show", metavar="FILE")
@@ -237,7 +239,7 @@ def main():
         send_tools()
     sides = dict(x.split("=", 1) for x in args.compilers.split(",")) if args.compilers else {"derust": args.commit} if args.rustc else {"base": args.base, "new": args.commit}
     send_inputs()
-    found = run_jobs(jobs, sides, args.again, args.profile)
+    found = run_jobs(jobs, sides, [x for x in ("--again", "--background") if getattr(args, x[2:])], args.profile)
     found.update(labels=list(sides), sides=sides, host=HOST)
     if args.o:
         with open(args.o, "w") as f:
