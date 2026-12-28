@@ -631,7 +631,7 @@ fn numbers() {
                     v.is_nan() && r.is_nan()
                         || v == r && v.is_sign_negative() == r.is_sign_negative()
                         || (v - r).abs() <= r.abs() * 2.3e-16,
-                    "{a} {o} {b}: {v} {r}"
+                    "{a} {o:?} {b}: {v} {r}"
                 );
             }
         }
