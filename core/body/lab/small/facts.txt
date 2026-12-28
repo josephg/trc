@@ -1123,310 +1123,316 @@ D 626 6a4014f183f423710a4423a863136b2b core::programs::drops::reborrowed_pair
 fun 626 reborrowed_pair 0 0 0 1 0 0 0 . 
 D 627 6a4014f183f423714be30bdfbcdd733f core::programs::drops::reborrowed_field
 fun 627 reborrowed_field 0 0 0 1 0 0 0 . 
-D 628 6a4014f183f423719342421d246373ba core::programs::drops::field_of_one
-fun 628 field_of_one 0 0 0 1 0 0 0 . 
-D 629 6a4014f183f423715846d5f4ab63c9b9 core::programs::drops::labeled
-fun 629 labeled 0 0 0 1 0 0 0 . 
-D 630 6a4014f183f42371a8bb34875dd38e65 core::programs::drops::labeled_some
-fun 630 labeled_some 0 0 0 1 0 0 0 . 
-D 631 6a4014f183f423712f323d6af0b7ee5b core::programs::drops::labeled_brackets
-fun 631 labeled_brackets 0 0 0 1 0 0 0 . 
-D 632 6a4014f183f423716dc14ecda156633d core::programs::drops::matched
-fun 632 matched 0 0 0 1 0 0 0 . 
-D 633 6a4014f183f42371eed012928398ad80 core::programs::drops::{impl#0}
-D 634 6a4014f183f4237169ccc80f3691e3e7 core::programs::drops::{impl#0}::me
-D 635 6a4014f183f423718e9b20cc4d12b1ed core::programs::drops::{impl#0}::both
-inh 633 . 29 0 2 me f 634 0 both f 635 0
-fun 634 me i633 1 1 0 0 0 0 . 
-fun 635 both i633 0 1 0 0 0 0 . 
-D 636 6a4014f183f423717b095bbef451fe35 core::programs::drops::id
-fun 636 id 0 0 0 0 0 0 0 t. T
-D 637 6a4014f183f42371e241e25f7f20d379 core::programs::drops::gone
-fun 637 gone 0 0 0 0 0 0 0 t. T
-D 638 6a4014f183f42371b0d59ef73c89dcd6 core::programs::drops::due_args
-fun 638 due_args 0 0 0 1 0 0 0 . 
-D 639 6a4014f183f42371fd20a9cf8488e046 core::programs::drops::due_assign
-fun 639 due_assign 0 0 0 1 0 0 0 . 
-D 640 6a4014f183f42371a431b9165e4507b1 core::programs::drops::assign_flag
-fun 640 assign_flag 0 0 0 0 0 0 0 . 
-D 641 6a4014f183f42371a37328363ace92a0 core::programs::drops::due_assign_flag
-fun 641 due_assign_flag 0 0 0 1 0 0 0 . 
-D 642 6a4014f183f42371988c281da1c7f46f core::programs::drops::due_assign_part
-fun 642 due_assign_part 0 0 0 1 0 0 0 . 
-D 643 6a4014f183f42371010baa4e2237e874 core::programs::drops::put
-fun 643 put 0 0 0 0 0 0 0 . 
-D 644 6a4014f183f42371d08a9c0ed20a486e core::programs::drops::due_assign_ref
-fun 644 due_assign_ref 0 0 0 1 0 0 0 . 
-D 645 6a4014f183f42371bfe580b035cec34a core::programs::drops::due_base_rest
-fun 645 due_base_rest 0 0 0 1 0 0 0 . 
-D 646 6a4014f183f42371f6a87ad43ecac8bf core::programs::drops::due_block_value
-fun 646 due_block_value 0 0 0 1 0 0 0 . 
-D 647 6a4014f183f4237145f0d9a4551f6caf core::programs::drops::branches
-fun 647 branches 0 0 0 0 0 0 0 . 
-D 648 6a4014f183f42371e5d07c83457bd93c core::programs::drops::due_branches
-fun 648 due_branches 0 0 0 1 0 0 0 . 
-D 649 6a4014f183f423710bcaf6d216034ec2 core::programs::drops::call
-fun 649 call 0 0 0 0 0 0 0 t. F
-D 650 6a4014f183f42371108f60c2b009204d core::programs::drops::due_closure_given
-fun 650 due_closure_given 0 0 0 1 0 0 0 . 
-D 651 6a4014f183f423712d05f87d05ac2f88 core::programs::drops::due_closure_once
-fun 651 due_closure_once 0 0 0 1 0 0 0 . 
-D 652 6a4014f183f423715ed11264f75f16ee core::programs::drops::some
-fun 652 some 0 0 0 0 0 0 0 . 
-D 653 6a4014f183f4237187381f39e2c368b1 core::programs::drops::due_if_let
-fun 653 due_if_let 0 0 0 1 0 0 0 . 
-D 654 6a4014f183f4237194b12ffebd5c4e40 core::programs::drops::due_let_temps
-fun 654 due_let_temps 0 0 0 1 0 0 0 . 
-D 655 6a4014f183f423717d0a204059106625 core::programs::drops::due_match_temps
-fun 655 due_match_temps 0 0 0 1 0 0 0 . 
-D 656 6a4014f183f42371f33dc0391c28d15e core::programs::drops::due_ops_in_struct
-fun 656 due_ops_in_struct 0 0 0 1 0 0 0 . 
-D 657 6a4014f183f4237132f8aa4adef959f3 core::programs::drops::due_options
-fun 657 due_options 0 0 0 1 0 0 0 . 
-D 658 6a4014f183f42371d71b0945341d73d1 core::programs::drops::due_parts
-fun 658 due_parts 0 0 0 1 0 0 0 . 
-D 659 6a4014f183f423712c4d26e37c64463b core::programs::drops::due_pattern_let
-fun 659 due_pattern_let 0 0 0 1 0 0 0 . 
-D 660 6a4014f183f42371bae45e5d18ed1ae2 core::programs::drops::returns
-fun 660 returns 0 0 0 0 0 0 0 . 
-D 661 6a4014f183f42371c31e1ac9691664d2 core::programs::drops::due_returns
-fun 661 due_returns 0 0 0 1 0 0 0 . 
-D 662 6a4014f183f42371a37bc2c15ebf721f core::programs::drops::due_self_store
-fun 662 due_self_store 0 0 0 1 0 0 0 . 
-D 663 6a4014f183f42371df70274007722b51 core::programs::drops::question
-fun 663 question 0 0 0 0 0 0 0 . 
-D 664 6a4014f183f423719bd7b111e96f9ed8 core::programs::drops::due_question
-fun 664 due_question 0 0 0 1 0 0 0 . 
-D 665 6a4014f183f42371f9a040a500016e49 core::programs::drops::assign_call_behind
-fun 665 assign_call_behind 0 0 0 1 0 0 0 . 
-D 666 6a4014f183f42371868e372c42ea9d18 core::programs::drops::assign_in_statement
-fun 666 assign_in_statement 0 0 0 1 0 0 0 . 
-D 667 6a4014f183f42371083b80aefdd6085e core::programs::drops::is
-fun 667 is 0 0 0 0 0 0 0 . 
-D 668 6a4014f183f423712a1841aac860f836 core::programs::drops::either
-fun 668 either 0 0 0 0 0 0 0 . 
-D 669 6a4014f183f42371612d18172c862235 core::programs::drops::guard_twice
-fun 669 guard_twice 0 0 0 1 0 0 0 . 
-D 670 6a4014f183f4237173d6f880ce4fb11e core::programs::drops::numbers
-fun 670 numbers 0 0 0 0 0 0 0 . 
-D 671 6a4014f183f42371c03e4d30d2bf52e6 core::programs::drops::guard_apart
-fun 671 guard_apart 0 0 0 1 0 0 0 . 
-D 672 6a4014f183f42371ff821054b0106499 core::programs::drops::moved_after
-fun 672 moved_after 0 0 0 0 0 0 0 . 
-D 673 6a4014f183f4237145a79839ffafe64b core::programs::drops::guard_then_move
-fun 673 guard_then_move 0 0 0 1 0 0 0 . 
-D 674 6a4014f183f42371171ac2d880c06862 core::programs::drops::within
-fun 674 within 0 0 0 0 0 0 0 . 
-D 675 6a4014f183f423716b2328e61c014a96 core::programs::drops::guard_in_guard
-fun 675 guard_in_guard 0 0 0 1 0 0 0 . 
-D 676 6a4014f183f4237173e42dbf99cec6fc core::programs::drops::product
-fun 676 product 0 0 0 0 0 0 0 . 
-D 677 6a4014f183f42371eb978ee5e062a799 core::programs::drops::guard_choices
-fun 677 guard_choices 0 0 0 1 0 0 0 . 
-D 678 6a4014f183f42371fbc8f55df9392f66 core::programs::drops::guard_with_loop
-fun 678 guard_with_loop 0 0 0 1 0 0 0 . 
-D 679 6a4014f183f42371a98c7e4a1448e991 core::programs::drops::parts_between
-fun 679 parts_between 0 0 0 0 0 0 0 . 
-D 680 6a4014f183f42371021b72569428807d core::programs::drops::parts_some
-fun 680 parts_some 0 0 0 0 0 0 0 . 
-D 681 6a4014f183f4237120820436d831974f core::programs::drops::closure_parts
-fun 681 closure_parts 0 0 0 1 0 0 0 . 
-D 682 6a4014f183f42371e59d7f3096ffb50b core::programs::drops::Lent
+D 628 6a4014f183f42371c3f72f1584854f84 core::programs::drops::extended_in_branch
+fun 628 extended_in_branch 0 0 0 1 0 0 0 . 
+D 629 6a4014f183f4237107d67c73f187a0e9 core::programs::drops::extended_in_else
+fun 629 extended_in_else 0 0 0 1 0 0 0 . 
+D 630 6a4014f183f42371ff63989edef4a6f9 core::programs::drops::extended_behind_two
+fun 630 extended_behind_two 0 0 0 1 0 0 0 . 
+D 631 6a4014f183f423719342421d246373ba core::programs::drops::field_of_one
+fun 631 field_of_one 0 0 0 1 0 0 0 . 
+D 632 6a4014f183f423715846d5f4ab63c9b9 core::programs::drops::labeled
+fun 632 labeled 0 0 0 1 0 0 0 . 
+D 633 6a4014f183f42371a8bb34875dd38e65 core::programs::drops::labeled_some
+fun 633 labeled_some 0 0 0 1 0 0 0 . 
+D 634 6a4014f183f423712f323d6af0b7ee5b core::programs::drops::labeled_brackets
+fun 634 labeled_brackets 0 0 0 1 0 0 0 . 
+D 635 6a4014f183f423716dc14ecda156633d core::programs::drops::matched
+fun 635 matched 0 0 0 1 0 0 0 . 
+D 636 6a4014f183f42371eed012928398ad80 core::programs::drops::{impl#0}
+D 637 6a4014f183f4237169ccc80f3691e3e7 core::programs::drops::{impl#0}::me
+D 638 6a4014f183f423718e9b20cc4d12b1ed core::programs::drops::{impl#0}::both
+inh 636 . 29 0 2 me f 637 0 both f 638 0
+fun 637 me i636 1 1 0 0 0 0 . 
+fun 638 both i636 0 1 0 0 0 0 . 
+D 639 6a4014f183f423717b095bbef451fe35 core::programs::drops::id
+fun 639 id 0 0 0 0 0 0 0 t. T
+D 640 6a4014f183f42371e241e25f7f20d379 core::programs::drops::gone
+fun 640 gone 0 0 0 0 0 0 0 t. T
+D 641 6a4014f183f42371b0d59ef73c89dcd6 core::programs::drops::due_args
+fun 641 due_args 0 0 0 1 0 0 0 . 
+D 642 6a4014f183f42371fd20a9cf8488e046 core::programs::drops::due_assign
+fun 642 due_assign 0 0 0 1 0 0 0 . 
+D 643 6a4014f183f42371a431b9165e4507b1 core::programs::drops::assign_flag
+fun 643 assign_flag 0 0 0 0 0 0 0 . 
+D 644 6a4014f183f42371a37328363ace92a0 core::programs::drops::due_assign_flag
+fun 644 due_assign_flag 0 0 0 1 0 0 0 . 
+D 645 6a4014f183f42371988c281da1c7f46f core::programs::drops::due_assign_part
+fun 645 due_assign_part 0 0 0 1 0 0 0 . 
+D 646 6a4014f183f42371010baa4e2237e874 core::programs::drops::put
+fun 646 put 0 0 0 0 0 0 0 . 
+D 647 6a4014f183f42371d08a9c0ed20a486e core::programs::drops::due_assign_ref
+fun 647 due_assign_ref 0 0 0 1 0 0 0 . 
+D 648 6a4014f183f42371bfe580b035cec34a core::programs::drops::due_base_rest
+fun 648 due_base_rest 0 0 0 1 0 0 0 . 
+D 649 6a4014f183f42371f6a87ad43ecac8bf core::programs::drops::due_block_value
+fun 649 due_block_value 0 0 0 1 0 0 0 . 
+D 650 6a4014f183f4237145f0d9a4551f6caf core::programs::drops::branches
+fun 650 branches 0 0 0 0 0 0 0 . 
+D 651 6a4014f183f42371e5d07c83457bd93c core::programs::drops::due_branches
+fun 651 due_branches 0 0 0 1 0 0 0 . 
+D 652 6a4014f183f423710bcaf6d216034ec2 core::programs::drops::call
+fun 652 call 0 0 0 0 0 0 0 t. F
+D 653 6a4014f183f42371108f60c2b009204d core::programs::drops::due_closure_given
+fun 653 due_closure_given 0 0 0 1 0 0 0 . 
+D 654 6a4014f183f423712d05f87d05ac2f88 core::programs::drops::due_closure_once
+fun 654 due_closure_once 0 0 0 1 0 0 0 . 
+D 655 6a4014f183f423715ed11264f75f16ee core::programs::drops::some
+fun 655 some 0 0 0 0 0 0 0 . 
+D 656 6a4014f183f4237187381f39e2c368b1 core::programs::drops::due_if_let
+fun 656 due_if_let 0 0 0 1 0 0 0 . 
+D 657 6a4014f183f4237194b12ffebd5c4e40 core::programs::drops::due_let_temps
+fun 657 due_let_temps 0 0 0 1 0 0 0 . 
+D 658 6a4014f183f423717d0a204059106625 core::programs::drops::due_match_temps
+fun 658 due_match_temps 0 0 0 1 0 0 0 . 
+D 659 6a4014f183f42371f33dc0391c28d15e core::programs::drops::due_ops_in_struct
+fun 659 due_ops_in_struct 0 0 0 1 0 0 0 . 
+D 660 6a4014f183f4237132f8aa4adef959f3 core::programs::drops::due_options
+fun 660 due_options 0 0 0 1 0 0 0 . 
+D 661 6a4014f183f42371d71b0945341d73d1 core::programs::drops::due_parts
+fun 661 due_parts 0 0 0 1 0 0 0 . 
+D 662 6a4014f183f423712c4d26e37c64463b core::programs::drops::due_pattern_let
+fun 662 due_pattern_let 0 0 0 1 0 0 0 . 
+D 663 6a4014f183f42371bae45e5d18ed1ae2 core::programs::drops::returns
+fun 663 returns 0 0 0 0 0 0 0 . 
+D 664 6a4014f183f42371c31e1ac9691664d2 core::programs::drops::due_returns
+fun 664 due_returns 0 0 0 1 0 0 0 . 
+D 665 6a4014f183f42371a37bc2c15ebf721f core::programs::drops::due_self_store
+fun 665 due_self_store 0 0 0 1 0 0 0 . 
+D 666 6a4014f183f42371df70274007722b51 core::programs::drops::question
+fun 666 question 0 0 0 0 0 0 0 . 
+D 667 6a4014f183f423719bd7b111e96f9ed8 core::programs::drops::due_question
+fun 667 due_question 0 0 0 1 0 0 0 . 
+D 668 6a4014f183f42371f9a040a500016e49 core::programs::drops::assign_call_behind
+fun 668 assign_call_behind 0 0 0 1 0 0 0 . 
+D 669 6a4014f183f42371868e372c42ea9d18 core::programs::drops::assign_in_statement
+fun 669 assign_in_statement 0 0 0 1 0 0 0 . 
+D 670 6a4014f183f42371083b80aefdd6085e core::programs::drops::is
+fun 670 is 0 0 0 0 0 0 0 . 
+D 671 6a4014f183f423712a1841aac860f836 core::programs::drops::either
+fun 671 either 0 0 0 0 0 0 0 . 
+D 672 6a4014f183f42371612d18172c862235 core::programs::drops::guard_twice
+fun 672 guard_twice 0 0 0 1 0 0 0 . 
+D 673 6a4014f183f4237173d6f880ce4fb11e core::programs::drops::numbers
+fun 673 numbers 0 0 0 0 0 0 0 . 
+D 674 6a4014f183f42371c03e4d30d2bf52e6 core::programs::drops::guard_apart
+fun 674 guard_apart 0 0 0 1 0 0 0 . 
+D 675 6a4014f183f42371ff821054b0106499 core::programs::drops::moved_after
+fun 675 moved_after 0 0 0 0 0 0 0 . 
+D 676 6a4014f183f4237145a79839ffafe64b core::programs::drops::guard_then_move
+fun 676 guard_then_move 0 0 0 1 0 0 0 . 
+D 677 6a4014f183f42371171ac2d880c06862 core::programs::drops::within
+fun 677 within 0 0 0 0 0 0 0 . 
+D 678 6a4014f183f423716b2328e61c014a96 core::programs::drops::guard_in_guard
+fun 678 guard_in_guard 0 0 0 1 0 0 0 . 
+D 679 6a4014f183f4237173e42dbf99cec6fc core::programs::drops::product
+fun 679 product 0 0 0 0 0 0 0 . 
+D 680 6a4014f183f42371eb978ee5e062a799 core::programs::drops::guard_choices
+fun 680 guard_choices 0 0 0 1 0 0 0 . 
+D 681 6a4014f183f42371fbc8f55df9392f66 core::programs::drops::guard_with_loop
+fun 681 guard_with_loop 0 0 0 1 0 0 0 . 
+D 682 6a4014f183f42371a98c7e4a1448e991 core::programs::drops::parts_between
+fun 682 parts_between 0 0 0 0 0 0 0 . 
+D 683 6a4014f183f42371021b72569428807d core::programs::drops::parts_some
+fun 683 parts_some 0 0 0 0 0 0 0 . 
+D 684 6a4014f183f4237120820436d831974f core::programs::drops::closure_parts
+fun 684 closure_parts 0 0 0 1 0 0 0 . 
+D 685 6a4014f183f42371e59d7f3096ffb50b core::programs::drops::Lent
 T 30 ref 0 6 13
 T 31 adt 131 30
-tya 682 31 0 r. 'a
-D 683 6a4014f183f42371e6670554f8914359 core::programs::drops::by_name
-fun 683 by_name 0 0 0 1 0 0 0 . 
-D 684 6a4014f183f42371249722756c8ec43a core::programs::drops::by_type
-fun 684 by_type 0 0 0 1 0 0 0 . 
-D 685 6a4014f183f42371d5fb466e9f27ebce core::programs::drops::by_alias
-fun 685 by_alias 0 0 0 1 0 0 0 . 
-D 686 6a4014f183f423710dec767b7eeb181f core::told::String
-adtx 686 String s 0,., 1 String 686 n 0 1 len 0 15
-D 687 6a4014f183f4237197036afd8c502527 core::told::{impl#0}::drop
-D 688 6a4014f183f42371e21c5c8f1b19415d core::told::{impl#0}
-fun 687 drop i688 1 1 1 0 0 0 . 
-D 689 6a4014f183f423714d34219985208829 core::told::{impl#1}
-T 32 adt 686
-D 690 6a4014f183f423717bd3775c044f11ad core::told::{impl#1}::new
-D 691 6a4014f183f423717ae2a51d3d65b43c core::told::{impl#1}::push
-inh 689 . 32 0 2 new f 690 1 push f 691 1
-fun 690 new i689 0 1 1 0 0 0 . 
-fun 691 push i689 1 1 1 0 0 0 . 
-D 692 6a4014f183f42371e87f130b6fa37023 core::told::Vec
-adtx 692 Vec s 0,t.,T 1 Vec 692 n 0 2 len 0 15 first 0 1
-D 693 6a4014f183f4237171b90c6f992baad2 core::told::{impl#2}::drop
-D 694 6a4014f183f42371f9084252ece85693 core::told::{impl#2}
-fun 693 drop i694 1 1 1 0 0 1 t. T
-D 695 6a4014f183f42371a936ea533d4db27d core::told::{impl#3}
-T 33 adt 692 1
-D 696 6a4014f183f423711642e223304f7770 core::told::{impl#3}::len
-inh 695 t. 33 1 4 1 len f 696 1
-fun 696 len i695 1 1 1 0 0 1 t. T
-D 697 6a4014f183f4237174d531b11755de10 core::told::P
-adtx 697 P s 0,., 1 P 697 n 0 2 n 0 15 s 0 32
-D 698 6a4014f183f423719670c7689cedd57e core::told::S
-adtx 698 S s 0,., 1 S 698 u 0 0
-D 699 6a4014f183f423712c1dd08283a7bf28 core::told::eat
-fun 699 eat 0 0 0 1 0 0 0 t. T
-D 700 6a4014f183f423718706fa1feb693619 core::told::drop
-fun 700 drop 0 0 0 1 0 0 0 t. T
-D 701 6a4014f183f423716c941e36b013f0fb core::told::id
-fun 701 id 0 0 0 1 0 0 0 t. T
-D 702 6a4014f183f4237156a0768277808eb6 core::told::with_n
-fun 702 with_n 0 0 0 1 0 0 0 . 
-D 703 6a4014f183f42371a4caad54488b570b core::told::with_p
-fun 703 with_p 0 0 0 1 0 0 0 . 
-D 704 6a4014f183f42371578dde3a1b339ad1 core::told::number_first
-fun 704 number_first 0 0 0 1 0 0 0 . 
-D 705 6a4014f183f423717510015a0090fd02 core::told::number_last
-fun 705 number_last 0 0 0 1 0 0 0 . 
-D 706 6a4014f183f423712b653efbeab4dbd1 core::told::both
-fun 706 both 0 0 0 1 0 0 0 . 
-D 707 6a4014f183f423710b992b0d02292836 core::told::copy_field_then_move
-fun 707 copy_field_then_move 0 0 0 1 0 0 0 . 
-D 708 6a4014f183f4237122b1f284f5ac16ba core::told::move_then_copy_field
-fun 708 move_then_copy_field 0 0 0 1 0 0 0 . 
-D 709 6a4014f183f42371ddd0ae751fc97c6a core::told::copy_then_mut
-fun 709 copy_then_mut 0 0 0 1 0 0 0 . 
-D 710 6a4014f183f4237196fe623b8be1919d core::told::mut_then_copy
-fun 710 mut_then_copy 0 0 0 1 0 0 0 . 
-D 711 6a4014f183f42371eaf6de7521cd4a32 core::told::reborrow_arg_two_phase
-fun 711 reborrow_arg_two_phase 0 0 0 1 0 0 0 . 
-D 712 6a4014f183f423719b2f8f6b32c07c4b core::told::explicit_mut_arg
-fun 712 explicit_mut_arg 0 0 0 1 0 0 0 . 
-D 713 6a4014f183f42371a8643c9d58f3dec2 core::told::unit_struct_moved_twice
-fun 713 unit_struct_moved_twice 0 0 0 1 0 0 0 . 
-D 714 6a4014f183f42371a2a842a90c3eb32d core::told::false_edge
-fun 714 false_edge 0 0 0 1 0 0 0 . 
-D 715 6a4014f183f4237138d307d834f0a64e core::told::const_condition
-fun 715 const_condition 0 0 0 1 0 0 0 . 
-D 716 6a4014f183f42371e69cb3bf96a43237 core::told::while_true
-fun 716 while_true 0 0 0 1 0 0 0 . 
-D 717 6a4014f183f4237196c6f60732545ee0 core::told::loop_
-fun 717 loop_ 0 0 0 1 0 0 0 . 
-D 718 6a4014f183f4237160704671871cbaae core::told::dead_code_after_return
-fun 718 dead_code_after_return 0 0 0 1 0 0 0 . 
-D 719 6a4014f183f4237173040c1729f290fb core::told::arms_made_shared
-fun 719 arms_made_shared 0 0 0 1 0 0 0 . 
-D 720 6a4014f183f42371ece3c5741179d835 core::told::unique_capture
-fun 720 unique_capture 0 0 0 1 0 0 0 . 
-D 721 6a4014f183f42371770c0b1a6fc119dd core::told::unique_capture_ok
-fun 721 unique_capture_ok 0 0 0 1 0 0 0 . 
-D 722 6a4014f183f42371cbdf820c8d7e62f6 core::told::capture_part
-fun 722 capture_part 0 0 0 1 0 0 0 . 
-D 723 6a4014f183f423719b272c1b500c3941 core::told::capture_only_wild
-fun 723 capture_only_wild 0 0 0 1 0 0 0 . 
-D 724 6a4014f183f4237111f61be400a4a6b5 core::told::scope_end_no_drop
-fun 724 scope_end_no_drop 0 0 0 1 0 0 0 . 
-D 725 6a4014f183f42371f349e10524e28059 core::told::temp_end_no_drop
-fun 725 temp_end_no_drop 0 0 0 1 0 0 0 . 
-D 726 6a4014f183f42371a35d27a7eaea1cae core::told::let_wild_of_place
-fun 726 let_wild_of_place 0 0 0 1 0 0 0 . 
-D 727 6a4014f183f423718568bf4f8af80ec9 core::told::match_wildcard_only
-fun 727 match_wildcard_only 0 0 0 1 0 0 0 . 
-D 728 6a4014f183f42371968d516c127db4ad core::told::statement_reads_place
-fun 728 statement_reads_place 0 0 0 1 0 0 0 . 
-D 729 6a4014f183f42371a2d4f874b61dcae9 core::told::not_mut_in_loop
-fun 729 not_mut_in_loop 0 0 0 1 0 0 0 . 
-D 730 6a4014f183f42371de24b22e6d4b8f12 core::told::written_type
-fun 730 written_type 0 0 0 1 0 0 0 . 
-D 731 6a4014f183f42371a26fd7ce92c118b0 core::told::cast
-fun 731 cast 0 0 0 1 0 0 0 . 
-D 732 6a4014f183f42371d32edae6a6e3d70e core::told::for_static
-fun 732 for_static 0 0 0 1 0 0 0 t. T
-D 733 6a4014f183f42371e7c9cc804f511727 core::told::turbofish
-fun 733 turbofish 0 0 0 1 0 0 0 . 
-D 734 6a4014f183f423719ab5b5312aff5981 core::told::closure_param_named_life
-fun 734 closure_param_named_life 0 0 0 1 0 0 0 . 
-D 735 6a4014f183f4237143c99f7e69b0fdff core::told::Lent
-D 736 6a4014f183f42371df998484a3f8c3ce core::told::Lent::{constructor#0}
+tya 685 31 0 r. 'a
+D 686 6a4014f183f42371e6670554f8914359 core::programs::drops::by_name
+fun 686 by_name 0 0 0 1 0 0 0 . 
+D 687 6a4014f183f42371249722756c8ec43a core::programs::drops::by_type
+fun 687 by_type 0 0 0 1 0 0 0 . 
+D 688 6a4014f183f42371d5fb466e9f27ebce core::programs::drops::by_alias
+fun 688 by_alias 0 0 0 1 0 0 0 . 
+D 689 6a4014f183f423710dec767b7eeb181f core::told::String
+adtx 689 String s 0,., 1 String 689 n 0 1 len 0 15
+D 690 6a4014f183f4237197036afd8c502527 core::told::{impl#0}::drop
+D 691 6a4014f183f42371e21c5c8f1b19415d core::told::{impl#0}
+fun 690 drop i691 1 1 1 0 0 0 . 
+D 692 6a4014f183f423714d34219985208829 core::told::{impl#1}
+T 32 adt 689
+D 693 6a4014f183f423717bd3775c044f11ad core::told::{impl#1}::new
+D 694 6a4014f183f423717ae2a51d3d65b43c core::told::{impl#1}::push
+inh 692 . 32 0 2 new f 693 1 push f 694 1
+fun 693 new i692 0 1 1 0 0 0 . 
+fun 694 push i692 1 1 1 0 0 0 . 
+D 695 6a4014f183f42371e87f130b6fa37023 core::told::Vec
+adtx 695 Vec s 0,t.,T 1 Vec 695 n 0 2 len 0 15 first 0 1
+D 696 6a4014f183f4237171b90c6f992baad2 core::told::{impl#2}::drop
+D 697 6a4014f183f42371f9084252ece85693 core::told::{impl#2}
+fun 696 drop i697 1 1 1 0 0 1 t. T
+D 698 6a4014f183f42371a936ea533d4db27d core::told::{impl#3}
+T 33 adt 695 1
+D 699 6a4014f183f423711642e223304f7770 core::told::{impl#3}::len
+inh 698 t. 33 1 4 1 len f 699 1
+fun 699 len i698 1 1 1 0 0 1 t. T
+D 700 6a4014f183f4237174d531b11755de10 core::told::P
+adtx 700 P s 0,., 1 P 700 n 0 2 n 0 15 s 0 32
+D 701 6a4014f183f423719670c7689cedd57e core::told::S
+adtx 701 S s 0,., 1 S 701 u 0 0
+D 702 6a4014f183f423712c1dd08283a7bf28 core::told::eat
+fun 702 eat 0 0 0 1 0 0 0 t. T
+D 703 6a4014f183f423718706fa1feb693619 core::told::drop
+fun 703 drop 0 0 0 1 0 0 0 t. T
+D 704 6a4014f183f423716c941e36b013f0fb core::told::id
+fun 704 id 0 0 0 1 0 0 0 t. T
+D 705 6a4014f183f4237156a0768277808eb6 core::told::with_n
+fun 705 with_n 0 0 0 1 0 0 0 . 
+D 706 6a4014f183f42371a4caad54488b570b core::told::with_p
+fun 706 with_p 0 0 0 1 0 0 0 . 
+D 707 6a4014f183f42371578dde3a1b339ad1 core::told::number_first
+fun 707 number_first 0 0 0 1 0 0 0 . 
+D 708 6a4014f183f423717510015a0090fd02 core::told::number_last
+fun 708 number_last 0 0 0 1 0 0 0 . 
+D 709 6a4014f183f423712b653efbeab4dbd1 core::told::both
+fun 709 both 0 0 0 1 0 0 0 . 
+D 710 6a4014f183f423710b992b0d02292836 core::told::copy_field_then_move
+fun 710 copy_field_then_move 0 0 0 1 0 0 0 . 
+D 711 6a4014f183f4237122b1f284f5ac16ba core::told::move_then_copy_field
+fun 711 move_then_copy_field 0 0 0 1 0 0 0 . 
+D 712 6a4014f183f42371ddd0ae751fc97c6a core::told::copy_then_mut
+fun 712 copy_then_mut 0 0 0 1 0 0 0 . 
+D 713 6a4014f183f4237196fe623b8be1919d core::told::mut_then_copy
+fun 713 mut_then_copy 0 0 0 1 0 0 0 . 
+D 714 6a4014f183f42371eaf6de7521cd4a32 core::told::reborrow_arg_two_phase
+fun 714 reborrow_arg_two_phase 0 0 0 1 0 0 0 . 
+D 715 6a4014f183f423719b2f8f6b32c07c4b core::told::explicit_mut_arg
+fun 715 explicit_mut_arg 0 0 0 1 0 0 0 . 
+D 716 6a4014f183f42371a8643c9d58f3dec2 core::told::unit_struct_moved_twice
+fun 716 unit_struct_moved_twice 0 0 0 1 0 0 0 . 
+D 717 6a4014f183f42371a2a842a90c3eb32d core::told::false_edge
+fun 717 false_edge 0 0 0 1 0 0 0 . 
+D 718 6a4014f183f4237138d307d834f0a64e core::told::const_condition
+fun 718 const_condition 0 0 0 1 0 0 0 . 
+D 719 6a4014f183f42371e69cb3bf96a43237 core::told::while_true
+fun 719 while_true 0 0 0 1 0 0 0 . 
+D 720 6a4014f183f4237196c6f60732545ee0 core::told::loop_
+fun 720 loop_ 0 0 0 1 0 0 0 . 
+D 721 6a4014f183f4237160704671871cbaae core::told::dead_code_after_return
+fun 721 dead_code_after_return 0 0 0 1 0 0 0 . 
+D 722 6a4014f183f4237173040c1729f290fb core::told::arms_made_shared
+fun 722 arms_made_shared 0 0 0 1 0 0 0 . 
+D 723 6a4014f183f42371ece3c5741179d835 core::told::unique_capture
+fun 723 unique_capture 0 0 0 1 0 0 0 . 
+D 724 6a4014f183f42371770c0b1a6fc119dd core::told::unique_capture_ok
+fun 724 unique_capture_ok 0 0 0 1 0 0 0 . 
+D 725 6a4014f183f42371cbdf820c8d7e62f6 core::told::capture_part
+fun 725 capture_part 0 0 0 1 0 0 0 . 
+D 726 6a4014f183f423719b272c1b500c3941 core::told::capture_only_wild
+fun 726 capture_only_wild 0 0 0 1 0 0 0 . 
+D 727 6a4014f183f4237111f61be400a4a6b5 core::told::scope_end_no_drop
+fun 727 scope_end_no_drop 0 0 0 1 0 0 0 . 
+D 728 6a4014f183f42371f349e10524e28059 core::told::temp_end_no_drop
+fun 728 temp_end_no_drop 0 0 0 1 0 0 0 . 
+D 729 6a4014f183f42371a35d27a7eaea1cae core::told::let_wild_of_place
+fun 729 let_wild_of_place 0 0 0 1 0 0 0 . 
+D 730 6a4014f183f423718568bf4f8af80ec9 core::told::match_wildcard_only
+fun 730 match_wildcard_only 0 0 0 1 0 0 0 . 
+D 731 6a4014f183f42371968d516c127db4ad core::told::statement_reads_place
+fun 731 statement_reads_place 0 0 0 1 0 0 0 . 
+D 732 6a4014f183f42371a2d4f874b61dcae9 core::told::not_mut_in_loop
+fun 732 not_mut_in_loop 0 0 0 1 0 0 0 . 
+D 733 6a4014f183f42371de24b22e6d4b8f12 core::told::written_type
+fun 733 written_type 0 0 0 1 0 0 0 . 
+D 734 6a4014f183f42371a26fd7ce92c118b0 core::told::cast
+fun 734 cast 0 0 0 1 0 0 0 . 
+D 735 6a4014f183f42371d32edae6a6e3d70e core::told::for_static
+fun 735 for_static 0 0 0 1 0 0 0 t. T
+D 736 6a4014f183f42371e7c9cc804f511727 core::told::turbofish
+fun 736 turbofish 0 0 0 1 0 0 0 . 
+D 737 6a4014f183f423719ab5b5312aff5981 core::told::closure_param_named_life
+fun 737 closure_param_named_life 0 0 0 1 0 0 0 . 
+D 738 6a4014f183f4237143c99f7e69b0fdff core::told::Lent
+D 739 6a4014f183f42371df998484a3f8c3ce core::told::Lent::{constructor#0}
 T 34 ref 0 6 5
-adtx 735 Lent s 0,rt.,'a,T 1 Lent 735 t 736 1 0 0 34
-D 737 6a4014f183f42371d19cbe0a701c3c65 core::told::Forever
-T 35 adt 735 6 26
-tya 737 35 0 r. 'a
-D 738 6a4014f183f42371c4c86edc6466f8e8 core::told::{impl#4}
-T 36 adt 735 6 5
+adtx 738 Lent s 0,rt.,'a,T 1 Lent 738 t 739 1 0 0 34
+D 740 6a4014f183f42371d19cbe0a701c3c65 core::told::Forever
+T 35 adt 738 6 26
+tya 740 35 0 r. 'a
+D 741 6a4014f183f42371c4c86edc6466f8e8 core::told::{impl#4}
+T 36 adt 738 6 5
 T 37 tr 3 5
-D 739 6a4014f183f42371032e1c65afe22892 core::told::{impl#4}::new
-D 740 6a4014f183f42371686a51d6b2c2e2c8 core::told::{impl#4}::names_and_aliases
-inh 738 rt. 36 1 37 2 new f 739 1 names_and_aliases f 740 1
-fun 739 new i738 0 1 1 0 0 2 rt. 'a T
-fun 740 names_and_aliases i738 1 1 1 0 0 2 rt. 'a T
-D 741 6a4014f183f423710006ff0ff3baaf29 core::told::ends_beside_drops
-fun 741 ends_beside_drops 0 0 0 1 0 0 0 . 
-D 742 6a4014f183f42371126b9dec9fe8e5b6 core::told::left_by_break
-fun 742 left_by_break 0 0 0 1 0 0 0 . 
-D 743 6a4014f183f4237144b1af81df3c8c76 core::told::names
-fun 743 names 0 0 0 0 0 0 0 . 
-D 744 6a4014f183f42371f2bec753ab77490e core::told::any
-fun 744 any 0 0 0 0 0 0 0 t. T
+D 742 6a4014f183f42371032e1c65afe22892 core::told::{impl#4}::new
+D 743 6a4014f183f42371686a51d6b2c2e2c8 core::told::{impl#4}::names_and_aliases
+inh 741 rt. 36 1 37 2 new f 742 1 names_and_aliases f 743 1
+fun 742 new i741 0 1 1 0 0 2 rt. 'a T
+fun 743 names_and_aliases i741 1 1 1 0 0 2 rt. 'a T
+D 744 6a4014f183f423710006ff0ff3baaf29 core::told::ends_beside_drops
+fun 744 ends_beside_drops 0 0 0 1 0 0 0 . 
+D 745 6a4014f183f42371126b9dec9fe8e5b6 core::told::left_by_break
+fun 745 left_by_break 0 0 0 1 0 0 0 . 
+D 746 6a4014f183f4237144b1af81df3c8c76 core::told::names
+fun 746 names 0 0 0 0 0 0 0 . 
+D 747 6a4014f183f42371f2bec753ab77490e core::told::any
+fun 747 any 0 0 0 0 0 0 0 t. T
 T 38 tr 6 34
-D 745 6a4014f183f42371ff1331def86434f3 core::marker::{impl#0}
-impl 745 0 rt. 38 0 0 0 
+D 748 6a4014f183f42371ff1331def86434f3 core::marker::{impl#0}
+impl 748 0 rt. 38 0 0 0 
 T 39 ref 1 6 5
 T 40 tr 6 39
-D 746 6a4014f183f42371bdcca31c99f35eab core::marker::{impl#1}
-impl 746 0 rt. 40 0 0 0 
+D 749 6a4014f183f42371bdcca31c99f35eab core::marker::{impl#1}
+impl 749 0 rt. 40 0 0 0 
 T 41 tr 4 18
-D 747 6a4014f183f42371e7a59da771203e38 core::marker::{impl#2}
-impl 747 0 . 41 0 0 0 
+D 750 6a4014f183f42371e7a59da771203e38 core::marker::{impl#2}
+impl 750 0 . 41 0 0 0 
 T 42 tr 36 18
 impl 13 0 . 42 0 0 0 
 T 43 tr 4 12
-D 748 6a4014f183f42371381db29e89ab0911 core::marker::{impl#4}
-impl 748 0 . 43 0 0 0 
+D 751 6a4014f183f42371381db29e89ab0911 core::marker::{impl#4}
+impl 751 0 . 43 0 0 0 
 T 44 tr 36 12
 impl 15 0 . 44 0 0 0 
 T 45 p u32
 T 46 tr 4 45
-D 749 6a4014f183f423712627417e481e5468 core::marker::{impl#6}
-impl 749 0 . 46 0 0 0 
+D 752 6a4014f183f423712627417e481e5468 core::marker::{impl#6}
+impl 752 0 . 46 0 0 0 
 T 47 tr 36 45
 impl 17 0 . 47 0 0 0 
 T 48 p u64
 T 49 tr 4 48
-D 750 6a4014f183f4237101171a08aefdf329 core::marker::{impl#8}
-impl 750 0 . 49 0 0 0 
+D 753 6a4014f183f4237101171a08aefdf329 core::marker::{impl#8}
+impl 753 0 . 49 0 0 0 
 T 50 tr 36 48
 impl 19 0 . 50 0 0 0 
 T 51 tr 4 15
-D 751 6a4014f183f42371d828d627416d4efe core::marker::{impl#10}
-impl 751 0 . 51 0 0 0 
+D 754 6a4014f183f42371d828d627416d4efe core::marker::{impl#10}
+impl 754 0 . 51 0 0 0 
 T 52 tr 36 15
 impl 21 0 . 52 0 0 0 
 T 53 p isize
 T 54 tr 4 53
-D 752 6a4014f183f42371248f756d499dec0d core::marker::{impl#12}
-impl 752 0 . 54 0 0 0 
+D 755 6a4014f183f42371248f756d499dec0d core::marker::{impl#12}
+impl 755 0 . 54 0 0 0 
 T 55 tr 36 53
 impl 23 0 . 55 0 0 0 
 T 56 tr 4 10
-D 753 6a4014f183f42371ae5bbd55e60522d4 core::marker::{impl#14}
-impl 753 0 . 56 0 0 0 
+D 756 6a4014f183f42371ae5bbd55e60522d4 core::marker::{impl#14}
+impl 756 0 . 56 0 0 0 
 T 57 tr 36 10
 impl 25 0 . 57 0 0 0 
 T 58 p char
 T 59 tr 4 58
-D 754 6a4014f183f42371197256c02edcb82e core::marker::{impl#16}
-impl 754 0 . 59 0 0 0 
+D 757 6a4014f183f42371197256c02edcb82e core::marker::{impl#16}
+impl 757 0 . 59 0 0 0 
 T 60 tr 36 58
 impl 27 0 . 60 0 0 0 
 T 61 p f64
 T 62 tr 4 61
-D 755 6a4014f183f42371ff99cba4efdef376 core::marker::{impl#18}
-impl 755 0 . 62 0 0 0 
+D 758 6a4014f183f42371ff99cba4efdef376 core::marker::{impl#18}
+impl 758 0 . 62 0 0 0 
 T 63 tr 36 61
 impl 29 0 . 63 0 0 0 
 T 64 tr 4 34
-D 756 6a4014f183f42371cdd63983f148b960 core::marker::{impl#20}
-impl 756 0 rt. 64 0 0 0 
+D 759 6a4014f183f42371cdd63983f148b960 core::marker::{impl#20}
+impl 759 0 rt. 64 0 0 0 
 T 65 tr 36 34
 impl 31 0 rt. 65 0 0 0 
 T 66 ntr 7 2
-D 757 6a4014f183f42371b73da3b4de55579f core::cell::{impl#0}
-impl 757 0 t. 66 0 1 4 0 
+D 760 6a4014f183f42371b73da3b4de55579f core::cell::{impl#0}
+impl 760 0 t. 66 0 1 4 0 
 T 67 tr 40 1 1
 impl 43 0 t. 67 0 1 4 0 
 T 68 tr 44 18 18
@@ -1478,11 +1484,11 @@ impl 170 0 rt. 91 0 0 1 163 5 1 170
 T 92 tr 165 39
 impl 172 0 rt. 92 0 0 0 
 T 93 tr 173 1
-D 758 6a4014f183f423716b1e5d6c6a2b63d1 core::ops::deref::{impl#3}
+D 761 6a4014f183f423716b1e5d6c6a2b63d1 core::ops::deref::{impl#3}
 T 94 proj 163 1
 T 95 pj 94 5
 T 96 tr 162 1
-impl 758 0 tt. 93 0 2 95 96 1 174 5 1 758
+impl 761 0 tt. 93 0 2 95 96 1 174 5 1 761
 T 97 PC 1
 T 98 array 1 97
 T 99 tr 175 98 15
@@ -1706,22 +1712,22 @@ T 213 ref 0 212 207
 T 214 PT 3
 T 215 ref 0 6 214
 T 216 tr 464 213 215
-D 759 6a4014f183f42371dff03489e507cff9 core::ops::unsize::{impl#0}
+D 762 6a4014f183f42371dff03489e507cff9 core::ops::unsize::{impl#0}
 T 217 ro 212 6
 T 218 tr 5 207 214
-impl 759 0 rrtt. 216 0 2 217 218 0 
+impl 762 0 rrtt. 216 0 2 217 218 0 
 T 219 ref 1 6 207
 T 220 tr 464 39 219
-D 760 6a4014f183f42371bf13e65d477c818a core::ops::unsize::{impl#1}
+D 763 6a4014f183f42371bf13e65d477c818a core::ops::unsize::{impl#1}
 T 221 tr 5 5 207
-impl 760 0 rtt. 220 0 1 221 0 
+impl 763 0 rtt. 220 0 1 221 0 
 T 222 ref 0 6 207
 T 223 tr 465 34 222
-D 761 6a4014f183f4237163536411e155e186 core::ops::unsize::{impl#2}
-impl 761 0 rtt. 223 0 1 221 0 
+D 764 6a4014f183f4237163536411e155e186 core::ops::unsize::{impl#2}
+impl 764 0 rtt. 223 0 1 221 0 
 T 224 tr 465 39 219
-D 762 6a4014f183f423716cff4787ffc9db56 core::ops::unsize::{impl#3}
-impl 762 0 rtt. 224 0 1 221 0 
+D 765 6a4014f183f423716cff4787ffc9db56 core::ops::unsize::{impl#3}
+impl 765 0 rtt. 224 0 1 221 0 
 T 225 tr 160 13
 impl 477 0 . 225 0 0 0 
 T 226 tr 162 20
@@ -1738,12 +1744,12 @@ T 232 adt 559 27
 T 233 tr 567 232
 impl 572 0 . 233 0 0 0 
 T 234 tr 574 1
-D 763 6a4014f183f423710257c30cfde7aad6 core::programs::{impl#0}
-impl 763 0 t. 234 0 1 4 0 
+D 766 6a4014f183f423710257c30cfde7aad6 core::programs::{impl#0}
+impl 766 0 t. 234 0 1 4 0 
 T 235 tr 160 32
-impl 688 0 . 235 0 0 0 
+impl 691 0 . 235 0 0 0 
 T 236 tr 160 33
-impl 694 0 t. 236 0 1 4 0 
+impl 697 0 t. 236 0 1 4 0 
 T 237 proj 443 1
 T 238 tr 3 237
 assoc 443 441 1 - t. 1 238 0 0
@@ -1802,177 +1808,180 @@ assoc 155 154 1 - t. 1 272 0 0
 T 273 tr 3 89
 assoc 152 151 1 - t. 1 273 0 0
 T 274 fnp 1,0,Rust:0 1
-fn 744 1 t. 274 1 4
+fn 747 1 t. 274 1 4
 T 275 ref 1 22 12
 T 276 rb 0:1
-T 277 adt 692 15
+T 277 adt 695 15
 T 278 ref 1 276 277
 T 279 rb 0:2
 T 280 ref 0 279 18
 T 281 fnp 1,0,Rust:3 275 278 280 9
-fn 743 1 . 281 0
+fn 746 1 . 281 0
 T 282 fnp 1,0,Rust:0 10 9
-fn 742 1 . 282 0
+fn 745 1 . 282 0
 T 283 fnp 1,0,Rust:0 9
-fn 741 1 . 283 0
+fn 744 1 . 283 0
 T 284 ref 0 22 45
 T 285 fnp 1,0,Rust:1 36 284 9
-fn 740 1 rt. 285 1 37
+fn 743 1 rt. 285 1 37
 T 286 fnp 1,0,Rust:0 34 36
-fn 739 1 rt. 286 1 37
+fn 742 1 rt. 286 1 37
 T 287 to 5 6
-fn 736 1 rt. 286 2 37 287
-adt 735 s. rt. 0 0 1 34 0 1 34 2 37 287
+fn 739 1 rt. 286 2 37 287
+adt 738 s. rt. 0 0 1 34 0 1 34 2 37 287
+fn 737 1 . 24 0
+fn 736 1 . 24 0
+T 288 to 1 25
+fn 735 1 t. 283 2 4 288
 fn 734 1 . 24 0
 fn 733 1 . 24 0
-T 288 to 1 25
-fn 732 1 t. 283 2 4 288
-fn 731 1 . 24 0
-fn 730 1 . 24 0
-fn 729 1 . 283 0
-fn 728 1 . 283 0
+fn 732 1 . 283 0
+fn 731 1 . 283 0
 T 289 fnp 1,0,Rust:0 32 9
-fn 727 1 . 289 0
+fn 730 1 . 289 0
+fn 729 1 . 289 0
+fn 728 1 . 283 0
+fn 727 1 . 283 0
 fn 726 1 . 289 0
-fn 725 1 . 283 0
-fn 724 1 . 283 0
-fn 723 1 . 289 0
-T 290 adt 697
+T 290 adt 700
 T 291 fnp 1,0,Rust:0 290 9
-fn 722 1 . 291 0
+fn 725 1 . 291 0
 T 292 fnp 1,0,Rust:1 275 9
-fn 721 1 . 292 0
-fn 720 1 . 292 0
+fn 724 1 . 292 0
+fn 723 1 . 292 0
 T 293 ref 0 22 12
 T 294 fnp 1,0,Rust:1 10 275 293 9
-fn 719 1 . 294 0
-fn 718 1 . 283 0
+fn 722 1 . 294 0
+fn 721 1 . 283 0
 T 295 fnp 1,0,Rust:0 12
-fn 717 1 . 295 0
-fn 716 1 . 295 0
-fn 715 1 . 283 0
+fn 720 1 . 295 0
+fn 719 1 . 295 0
+fn 718 1 . 283 0
 T 296 tup 10 10
 T 297 ref 1 22 296
 T 298 fnp 1,0,Rust:1 297 9
-fn 714 1 . 298 0
-fn 713 1 . 283 0
+fn 717 1 . 298 0
+fn 716 1 . 283 0
 T 299 fnp 1,0,Rust:0 277 9
-fn 712 1 . 299 0
+fn 715 1 . 299 0
 T 300 ref 1 22 277
 T 301 fnp 1,0,Rust:1 300 9
-fn 711 1 . 301 0
+fn 714 1 . 301 0
 T 302 fnp 1,0,Rust:0 12 9
-fn 710 1 . 302 0
-fn 709 1 . 302 0
-fn 708 1 . 291 0
-fn 707 1 . 291 0
+fn 713 1 . 302 0
+fn 712 1 . 302 0
+fn 711 1 . 291 0
+fn 710 1 . 291 0
 T 303 fnp 1,0,Rust:1 300 15 9
-fn 706 1 . 303 0
+fn 709 1 . 303 0
 T 304 fnp 1,0,Rust:1 275 12 9
-fn 705 1 . 304 0
+fn 708 1 . 304 0
 T 305 fnp 1,0,Rust:1 12 275 9
-fn 704 1 . 305 0
+fn 707 1 . 305 0
 T 306 fnp 1,0,Rust:0 290 15 9
-fn 703 1 . 306 0
+fn 706 1 . 306 0
 T 307 fnp 1,0,Rust:0 15 290 9
-fn 702 1 . 307 0
+fn 705 1 . 307 0
 T 308 fnp 1,0,Rust:0 1 1
-fn 701 1 t. 308 1 4
+fn 704 1 t. 308 1 4
 T 309 fnp 1,0,Rust:0 1 9
-fn 700 1 t. 309 1 4
-fn 699 1 t. 309 1 4
-adt 698 s. . 0 0 0 0 0 0
-adt 697 s. . 0 0 1 32 0 2 15 32 0
+fn 703 1 t. 309 1 4
+fn 702 1 t. 309 1 4
+adt 701 s. . 0 0 0 0 0 0
+adt 700 s. . 0 0 1 32 0 2 15 32 0
 T 310 ref 0 22 33
 T 311 fnp 1,0,Rust:1 310 15
-fn 696 1 t. 311 1 4
+fn 699 1 t. 311 1 4
 T 312 ref 1 22 33
 T 313 fnp 1,0,Rust:1 312 9
-fn 693 1 t. 313 1 4
-adt 692 s. t. 0 1 1 1 0 2 15 1 1 4
+fn 696 1 t. 313 1 4
+adt 695 s. t. 0 1 1 1 0 2 15 1 1 4
 T 314 ref 1 22 32
 T 315 fnp 1,0,Rust:1 314 58 9
-fn 691 1 . 315 0
+fn 694 1 . 315 0
 T 316 fnp 1,0,Rust:0 32
-fn 690 1 . 316 0
+fn 693 1 . 316 0
 T 317 fnp 1,0,Rust:1 314 9
-fn 687 1 . 317 0
-adt 686 s. . 0 0 1 15 0 1 15 0
-fn 685 1 . 283 0
+fn 690 1 . 317 0
+adt 689 s. . 0 0 1 15 0 1 15 0
+fn 688 1 . 283 0
+fn 687 1 . 283 0
+fn 686 1 . 283 0
 fn 684 1 . 283 0
-fn 683 1 . 283 0
-fn 681 1 . 283 0
 T 318 fnp 1,0,Rust:0 29 10 29
-fn 680 1 . 318 0
+fn 683 1 . 318 0
 T 319 fnp 1,0,Rust:0 29 29
-fn 679 1 . 319 0
-fn 678 1 . 283 0
-fn 677 1 . 283 0
+fn 682 1 . 319 0
+fn 681 1 . 283 0
+fn 680 1 . 283 0
 T 320 tup 12 12 12
 T 321 fnp 1,0,Rust:0 320 9
-fn 676 1 . 321 0
-fn 675 1 . 283 0
+fn 679 1 . 321 0
+fn 678 1 . 283 0
 T 322 tup 12 12
 T 323 fnp 1,0,Rust:0 322 322 9
-fn 674 1 . 323 0
-fn 673 1 . 283 0
+fn 677 1 . 323 0
+fn 676 1 . 283 0
 T 324 tup 14 14
 T 325 fnp 1,0,Rust:0 324 12 9
-fn 672 1 . 325 0
-fn 671 1 . 283 0
-fn 670 1 . 302 0
-fn 669 1 . 283 0
+fn 675 1 . 325 0
+fn 674 1 . 283 0
+fn 673 1 . 302 0
+fn 672 1 . 283 0
 T 326 fnp 1,0,Rust:0 322 12 9
-fn 668 1 . 326 0
+fn 671 1 . 326 0
 T 327 fnp 1,0,Rust:0 12 12 10
-fn 667 1 . 327 0
-fn 666 1 . 283 0
-fn 665 1 . 283 0
-fn 664 1 . 283 0
+fn 670 1 . 327 0
+fn 669 1 . 283 0
+fn 668 1 . 283 0
+fn 667 1 . 283 0
 T 328 adt 131 29
 T 329 fnp 1,0,Rust:0 10 328
-fn 663 1 . 329 0
+fn 666 1 . 329 0
+fn 665 1 . 283 0
+fn 664 1 . 283 0
+T 330 fnp 1,0,Rust:0 10 13
+fn 663 1 . 330 0
 fn 662 1 . 283 0
 fn 661 1 . 283 0
-T 330 fnp 1,0,Rust:0 10 13
-fn 660 1 . 330 0
+fn 660 1 . 283 0
 fn 659 1 . 283 0
 fn 658 1 . 283 0
 fn 657 1 . 283 0
 fn 656 1 . 283 0
-fn 655 1 . 283 0
+T 331 fnp 1,0,Rust:0 12 14
+fn 655 1 . 331 0
 fn 654 1 . 283 0
 fn 653 1 . 283 0
-T 331 fnp 1,0,Rust:0 12 14
-fn 652 1 . 331 0
-fn 651 1 . 283 0
-fn 650 1 . 283 0
 T 332 fnp 1,0,Rust:0 1 12
 T 333 tr 182 1 9
 T 334 proj 183 1 9
 T 335 pj 334 12
-fn 649 1 t. 332 3 4 333 335
+fn 652 1 t. 332 3 4 333 335
 T 336 proj 183 1 5
 T 337 tr 3 336
 assoc 183 182 1 FnOnceOutput tt. 1 337 0 0
+fn 651 1 . 283 0
+fn 650 1 . 330 0
+fn 649 1 . 283 0
 fn 648 1 . 283 0
-fn 647 1 . 330 0
-fn 646 1 . 283 0
-fn 645 1 . 283 0
-fn 644 1 . 283 0
+fn 647 1 . 283 0
 T 338 ref 1 22 29
 T 339 fnp 1,0,Rust:1 338 13 9
-fn 643 1 . 339 0
+fn 646 1 . 339 0
+fn 645 1 . 283 0
+fn 644 1 . 283 0
+fn 643 1 . 282 0
 fn 642 1 . 283 0
 fn 641 1 . 283 0
-fn 640 1 . 282 0
-fn 639 1 . 283 0
-fn 638 1 . 283 0
-fn 637 1 t. 309 1 4
-fn 636 1 t. 308 1 4
+fn 640 1 t. 309 1 4
+fn 639 1 t. 308 1 4
 T 340 fnp 1,0,Rust:0 13 13 29
-fn 635 1 . 340 0
-fn 634 1 . 319 0
+fn 638 1 . 340 0
+fn 637 1 . 319 0
+fn 635 1 . 283 0
+fn 634 1 . 283 0
+fn 633 1 . 283 0
 fn 632 1 . 283 0
 fn 631 1 . 283 0
 fn 630 1 . 283 0
@@ -8027,2454 +8036,2559 @@ e 45784 45790 304 -
 e 45784 45788 555 -
 n v step F 539
 end
-D 735 6a4014f183f423719342421d246373ba core::programs::drops::field_of_one
+D 735 6a4014f183f42371c3f72f1584854f84 core::programs::drops::extended_in_branch
 env 735 0
-body 735 45824 45855 f 0 698 0 0 . 
+body 735 45830 45997 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 45824 45855 304 -
-e 45834 45844 7 -
-e 45835 45844 6 -
-e 45835 45842 428 -
-e 45835 45839 505 -
-n v make F 537
-e 45840 45841 6 -
-b 45830 45831 7
-e 45846 45852 304 -
-e 45846 45850 555 -
-n v step F 539
-end
-D 736 6a4014f183f423715846d5f4ab63c9b9 core::programs::drops::labeled
-env 736 0
-body 736 45881 45920 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 45881 45920 304 -
-d 45891 45909 7 -
-e 45897 45907 7 -
-e 45898 45907 6 -
-e 45898 45905 428 -
-e 45898 45902 505 -
-n v make F 537
-e 45903 45904 6 -
-b 45887 45888 7
-e 45911 45917 304 -
-e 45911 45915 555 -
-n v step F 539
-end
-D 737 6a4014f183f42371a8bb34875dd38e65 core::programs::drops::labeled_some
-env 737 0
-body 737 45951 45996 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 45951 45996 304 -
-T 623 adt 56 7
-e 45961 45985 623 -
-T 624 fnd 505 7
-e 45961 45965 624 -
+d 45830 45997 304 -
+e 45868 45966 504 -
+e 45871 45899 26 -
+e 45885 45899 616 -
+e 45885 45889 618 -
 n v Some V 56 506
-d 45966 45984 7 -
-e 45972 45982 7 -
-e 45973 45982 6 -
-e 45973 45980 428 -
-e 45973 45977 505 -
+e 45890 45898 504 -
+e 45891 45898 428 -
+e 45891 45895 505 -
 n v make F 537
-e 45978 45979 6 -
-b 45957 45958 623
-e 45987 45993 304 -
-e 45987 45991 555 -
+e 45896 45897 6 -
+b 45880 45881 504
+d 45900 45948 504 -
+e 45922 45930 504 -
+e 45923 45930 428 -
+e 45923 45927 505 -
+e 45928 45929 6 -
+d 45954 45966 504 DR
+e 45956 45964 504 -
+e 45957 45964 428 -
+e 45957 45961 505 -
+e 45962 45963 6 -
+b 45848 45849 504
+e 45980 45986 304 -
+e 45980 45984 555 -
 n v step F 539
 end
-D 738 6a4014f183f423712f323d6af0b7ee5b core::programs::drops::labeled_brackets
+D 736 6a4014f183f4237107d67c73f187a0e9 core::programs::drops::extended_in_else
+env 736 0
+body 736 46032 46204 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 46032 46204 304 -
+e 46070 46173 504 -
+e 46073 46106 26 -
+e 46092 46106 616 -
+e 46092 46096 618 -
+n v Some V 56 506
+e 46097 46105 504 -
+e 46098 46105 428 -
+e 46098 46102 505 -
+n v make F 537
+e 46103 46104 6 -
+n t Option S 56
+d 46107 46155 504 -
+e 46129 46137 504 -
+e 46130 46137 428 -
+e 46130 46134 505 -
+e 46135 46136 6 -
+d 46161 46173 504 DR
+e 46163 46171 504 -
+e 46164 46171 428 -
+e 46164 46168 505 -
+e 46169 46170 6 -
+b 46050 46051 504
+e 46187 46193 304 -
+e 46187 46191 555 -
+n v step F 539
+end
+D 737 6a4014f183f42371ff63989edef4a6f9 core::programs::drops::extended_behind_two
+env 737 0
+body 737 46242 46470 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 46242 46470 304 -
+e 46280 46439 504 -
+e 46283 46372 26 -
+e 46283 46311 26 -
+e 46297 46311 616 -
+e 46297 46301 618 -
+n v Some V 56 506
+e 46302 46310 504 -
+e 46303 46310 428 -
+e 46303 46307 505 -
+n v make F 537
+e 46308 46309 6 -
+b 46292 46293 504
+e 46339 46372 26 -
+e 46358 46372 616 -
+e 46358 46362 618 -
+e 46363 46371 504 -
+e 46364 46371 428 -
+e 46364 46368 505 -
+e 46369 46370 6 -
+n t Option S 56
+d 46373 46421 504 -
+e 46395 46403 504 -
+e 46396 46403 428 -
+e 46396 46400 505 -
+e 46401 46402 6 -
+d 46427 46439 504 DR
+e 46429 46437 504 -
+e 46430 46437 428 -
+e 46430 46434 505 -
+e 46435 46436 6 -
+b 46260 46261 504
+e 46453 46459 304 -
+e 46453 46457 555 -
+n v step F 539
+end
+D 738 6a4014f183f423719342421d246373ba core::programs::drops::field_of_one
 env 738 0
-body 738 46031 46074 f 0 698 0 0 . 
+body 738 46501 46532 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 46031 46074 304 -
-d 46041 46063 7 -
-e 46048 46060 7 -
-e 46050 46059 6 -
-e 46050 46057 428 -
-e 46050 46054 505 -
+d 46501 46532 304 -
+e 46511 46521 7 -
+e 46512 46521 6 -
+e 46512 46519 428 -
+e 46512 46516 505 -
 n v make F 537
-e 46055 46056 6 -
-b 46037 46038 7
-e 46065 46071 304 -
-e 46065 46069 555 -
+e 46517 46518 6 -
+b 46507 46508 7
+e 46523 46529 304 -
+e 46523 46527 555 -
 n v step F 539
 end
-D 739 6a4014f183f423716dc14ecda156633d core::programs::drops::matched
+D 739 6a4014f183f423715846d5f4ab63c9b9 core::programs::drops::labeled
 env 739 0
-body 739 46100 46199 f 0 698 0 0 . 
+body 739 46558 46597 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 46100 46199 304 -
-e 46122 46168 6 -
-e 46128 46137 6 -
-e 46128 46135 428 -
-e 46128 46132 505 -
+d 46558 46597 304 -
+d 46568 46586 7 -
+e 46574 46584 7 -
+e 46575 46584 6 -
+e 46575 46582 428 -
+e 46575 46579 505 -
 n v make F 537
-e 46133 46134 6 -
-e 46145 46146 6 -
-b 46148 46149 6
-d 46153 46166 6 -
-e 46155 46161 304 -
-e 46155 46159 555 -
+e 46580 46581 6 -
+b 46564 46565 7
+e 46588 46594 304 -
+e 46588 46592 555 -
 n v step F 539
-e 46163 46164 6 -
-b 46118 46119 6
-e 46182 46188 304 -
-e 46182 46186 555 -
 end
-D 740 6a4014f183f4237169ccc80f3691e3e7 core::programs::drops::{impl#0}::me
+D 740 6a4014f183f42371a8bb34875dd38e65 core::programs::drops::labeled_some
 env 740 0
-D 741 6a4014f183f42371eed012928398ad80 core::programs::drops::{impl#0}
-body 740 46250 46282 f 558 698 741 0 . 
+body 740 46628 46673 f 0 698 0 0 . 
 own 0
-param 46237 46241 558 0 558
-ret 558 558
-b 46237 46241 558
-d 46250 46282 558 -
-e 46252 46280 558 -
-n t Two S 659
-e 46261 46267 428 -
-e 46261 46265 558 -
-e 46272 46278 428 -
-e 46272 46276 558 -
-end
-D 742 6a4014f183f423718e9b20cc4d12b1ed core::programs::drops::{impl#0}::both
-env 742 0
-body 742 46322 46338 f 558 698 741 0 . 
-own 0
-param 46303 46304 428 0 428
-param 46309 46310 428 0 428
-ret 558 558
-b 46303 46304 428
-b 46309 46310 428
-d 46322 46338 558 -
-e 46324 46336 558 -
-n t Two S 659
-e 46330 46331 428 -
-e 46333 46334 428 -
-end
-D 743 6a4014f183f423717b095bbef451fe35 core::programs::drops::id
-env 743 1 46
-body 743 46377 46390 f 0 698 0 0 t. T
-own 0
-param 46366 46367 45 0 45
-ret 45 45
-b 46366 46367 45
-d 46377 46390 45 -
-e 46379 46385 304 -
-e 46379 46383 555 -
+ret 304 304
+d 46628 46673 304 -
+T 623 adt 56 7
+e 46638 46662 623 -
+T 624 fnd 505 7
+e 46638 46642 624 -
+n v Some V 56 506
+d 46643 46661 7 -
+e 46649 46659 7 -
+e 46650 46659 6 -
+e 46650 46657 428 -
+e 46650 46654 505 -
+n v make F 537
+e 46655 46656 6 -
+b 46634 46635 623
+e 46664 46670 304 -
+e 46664 46668 555 -
 n v step F 539
-e 46387 46388 45 -
 end
-D 744 6a4014f183f42371e241e25f7f20d379 core::programs::drops::gone
-env 744 1 46
-body 744 46416 46418 f 0 698 0 0 t. T
+D 741 6a4014f183f423712f323d6af0b7ee5b core::programs::drops::labeled_brackets
+env 741 0
+body 741 46708 46751 f 0 698 0 0 . 
 own 0
-param 46410 46411 45 0 45
 ret 304 304
-b 46410 46411 45
-d 46416 46418 304 -
+d 46708 46751 304 -
+d 46718 46740 7 -
+e 46725 46737 7 -
+e 46727 46736 6 -
+e 46727 46734 428 -
+e 46727 46731 505 -
+n v make F 537
+e 46732 46733 6 -
+b 46714 46715 7
+e 46742 46748 304 -
+e 46742 46746 555 -
+n v step F 539
 end
-D 745 6a4014f183f42371b0d59ef73c89dcd6 core::programs::drops::due_args
+D 742 6a4014f183f423716dc14ecda156633d core::programs::drops::matched
+env 742 0
+body 742 46777 46876 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 46777 46876 304 -
+e 46799 46845 6 -
+e 46805 46814 6 -
+e 46805 46812 428 -
+e 46805 46809 505 -
+n v make F 537
+e 46810 46811 6 -
+e 46822 46823 6 -
+b 46825 46826 6
+d 46830 46843 6 -
+e 46832 46838 304 -
+e 46832 46836 555 -
+n v step F 539
+e 46840 46841 6 -
+b 46795 46796 6
+e 46859 46865 304 -
+e 46859 46863 555 -
+end
+D 743 6a4014f183f4237169ccc80f3691e3e7 core::programs::drops::{impl#0}::me
+env 743 0
+D 744 6a4014f183f42371eed012928398ad80 core::programs::drops::{impl#0}
+body 743 46927 46959 f 558 698 744 0 . 
+own 0
+param 46914 46918 558 0 558
+ret 558 558
+b 46914 46918 558
+d 46927 46959 558 -
+e 46929 46957 558 -
+n t Two S 659
+e 46938 46944 428 -
+e 46938 46942 558 -
+e 46949 46955 428 -
+e 46949 46953 558 -
+end
+D 745 6a4014f183f423718e9b20cc4d12b1ed core::programs::drops::{impl#0}::both
 env 745 0
-body 745 46445 46546 f 0 698 0 0 . 
+body 745 46999 47015 f 558 698 744 0 . 
+own 0
+param 46980 46981 428 0 428
+param 46986 46987 428 0 428
+ret 558 558
+b 46980 46981 428
+b 46986 46987 428
+d 46999 47015 558 -
+e 47001 47013 558 -
+n t Two S 659
+e 47007 47008 428 -
+e 47010 47011 428 -
+end
+D 746 6a4014f183f423717b095bbef451fe35 core::programs::drops::id
+env 746 1 46
+body 746 47054 47067 f 0 698 0 0 t. T
+own 0
+param 47043 47044 45 0 45
+ret 45 45
+b 47043 47044 45
+d 47054 47067 45 -
+e 47056 47062 304 -
+e 47056 47060 555 -
+n v step F 539
+e 47064 47065 45 -
+end
+D 747 6a4014f183f42371e241e25f7f20d379 core::programs::drops::gone
+env 747 1 46
+body 747 47093 47095 f 0 698 0 0 t. T
+own 0
+param 47087 47088 45 0 45
+ret 304 304
+b 47087 47088 45
+d 47093 47095 304 -
+end
+D 748 6a4014f183f42371b0d59ef73c89dcd6 core::programs::drops::due_args
+env 748 0
+body 748 47122 47223 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 46445 46546 304 -
-e 46467 46515 558 -
-T 625 fnd 742
-e 46467 46476 625 -
+d 47122 47223 304 -
+e 47144 47192 558 -
+T 625 fnd 745
+e 47144 47153 625 -
 ts both 0
 n t Two S 659
-e 46477 46484 428 -
-e 46477 46481 505 -
+e 47154 47161 428 -
+e 47154 47158 505 -
 n v make F 537
-e 46482 46483 6 -
-d 46486 46514 428 -
-e 46496 46503 428 -
-e 46496 46500 505 -
-e 46501 46502 6 -
-b 46492 46493 428
-e 46505 46512 428 -
-e 46505 46509 505 -
-e 46510 46511 6 -
-b 46463 46464 558
-e 46529 46535 304 -
-e 46529 46533 555 -
+e 47159 47160 6 -
+d 47163 47191 428 -
+e 47173 47180 428 -
+e 47173 47177 505 -
+e 47178 47179 6 -
+b 47169 47170 428
+e 47182 47189 428 -
+e 47182 47186 505 -
+e 47187 47188 6 -
+b 47140 47141 558
+e 47206 47212 304 -
+e 47206 47210 555 -
 n v step F 539
 end
-D 746 6a4014f183f42371fd20a9cf8488e046 core::programs::drops::due_assign
-env 746 0
-body 746 46575 46693 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 46575 46693 304 -
-e 46601 46608 428 -
-e 46601 46605 505 -
-n v make F 537
-e 46606 46607 6 -
-b 46597 46598 428
-e 46630 46637 428 -
-e 46630 46634 505 -
-e 46635 46636 6 -
-b 46626 46627 428
-e 46651 46662 304 -
-e 46655 46662 428 -
-e 46655 46659 505 -
-e 46660 46661 6 -
-e 46651 46652 428 -
-e 46676 46682 304 -
-e 46676 46680 555 -
-n v step F 539
-end
-D 747 6a4014f183f42371a431b9165e4507b1 core::programs::drops::assign_flag
-env 747 0
-body 747 46726 46874 f 0 698 0 0 . 
-own 0
-param 46717 46718 26 0 26
-ret 304 304
-b 46717 46718 26
-d 46726 46874 304 -
-e 46752 46759 428 -
-e 46752 46756 505 -
-n v make F 537
-e 46757 46758 6 -
-b 46748 46749 428
-e 46773 46790 304 -
-e 46776 46777 26 -
-d 46778 46790 304 -
-e 46780 46787 304 -
-T 626 fnd 744 428
-e 46780 46784 626 -
-n v gone F 744
-e 46785 46786 428 -
-e 46811 46818 428 -
-e 46811 46815 505 -
-e 46816 46817 6 -
-b 46807 46808 428
-e 46832 46843 304 -
-e 46836 46843 428 -
-e 46836 46840 505 -
-e 46841 46842 6 -
-e 46832 46833 428 -
-e 46857 46863 304 -
-e 46857 46861 555 -
-n v step F 539
-end
-D 748 6a4014f183f42371a37328363ace92a0 core::programs::drops::due_assign_flag
-env 748 0
-body 748 46908 46950 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 46908 46950 304 -
-e 46910 46927 304 -
-T 627 fnd 747
-e 46910 46921 627 -
-n v assign_flag F 747
-e 46922 46926 26 -
-e 46929 46947 304 -
-e 46929 46940 627 -
-e 46941 46946 26 -
-end
-D 749 6a4014f183f42371988c281da1c7f46f core::programs::drops::due_assign_part
+D 749 6a4014f183f42371fd20a9cf8488e046 core::programs::drops::due_assign
 env 749 0
-body 749 46984 47157 f 0 698 0 0 . 
+body 749 47252 47370 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 46984 47157 304 -
-e 47010 47040 558 -
-n t Two S 659
-e 47019 47026 428 -
-e 47019 47023 505 -
+d 47252 47370 304 -
+e 47278 47285 428 -
+e 47278 47282 505 -
 n v make F 537
-e 47024 47025 6 -
-e 47031 47038 428 -
-e 47031 47035 505 -
-e 47036 47037 6 -
-b 47006 47007 558
-e 47062 47069 428 -
-e 47062 47066 505 -
-e 47067 47068 6 -
-b 47058 47059 428
-e 47083 47096 304 -
-e 47089 47096 428 -
-e 47089 47093 505 -
-e 47094 47095 6 -
-e 47083 47086 428 -
-e 47083 47084 558 -
-e 47110 47119 304 -
-e 47110 47114 626 -
-n v gone F 744
-e 47115 47118 428 -
-e 47115 47116 558 -
-e 47133 47146 304 -
-e 47139 47146 428 -
-e 47139 47143 505 -
-e 47144 47145 6 -
-e 47133 47136 428 -
-e 47133 47134 558 -
+e 47283 47284 6 -
+b 47274 47275 428
+e 47307 47314 428 -
+e 47307 47311 505 -
+e 47312 47313 6 -
+b 47303 47304 428
+e 47328 47339 304 -
+e 47332 47339 428 -
+e 47332 47336 505 -
+e 47337 47338 6 -
+e 47328 47329 428 -
+e 47353 47359 304 -
+e 47353 47357 555 -
+n v step F 539
 end
-D 750 6a4014f183f42371010baa4e2237e874 core::programs::drops::put
+D 750 6a4014f183f42371a431b9165e4507b1 core::programs::drops::assign_flag
 env 750 0
-body 750 47192 47204 f 0 698 0 0 . 
+body 750 47403 47551 f 0 698 0 0 . 
+own 0
+param 47394 47395 26 0 26
+ret 304 304
+b 47394 47395 26
+d 47403 47551 304 -
+e 47429 47436 428 -
+e 47429 47433 505 -
+n v make F 537
+e 47434 47435 6 -
+b 47425 47426 428
+e 47450 47467 304 -
+e 47453 47454 26 -
+d 47455 47467 304 -
+e 47457 47464 304 -
+T 626 fnd 747 428
+e 47457 47461 626 -
+n v gone F 747
+e 47462 47463 428 -
+e 47488 47495 428 -
+e 47488 47492 505 -
+e 47493 47494 6 -
+b 47484 47485 428
+e 47509 47520 304 -
+e 47513 47520 428 -
+e 47513 47517 505 -
+e 47518 47519 6 -
+e 47509 47510 428 -
+e 47534 47540 304 -
+e 47534 47538 555 -
+n v step F 539
+end
+D 751 6a4014f183f42371a37328363ace92a0 core::programs::drops::due_assign_flag
+env 751 0
+body 751 47585 47627 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 47585 47627 304 -
+e 47587 47604 304 -
+T 627 fnd 750
+e 47587 47598 627 -
+n v assign_flag F 750
+e 47599 47603 26 -
+e 47606 47624 304 -
+e 47606 47617 627 -
+e 47618 47623 26 -
+end
+D 752 6a4014f183f42371988c281da1c7f46f core::programs::drops::due_assign_part
+env 752 0
+body 752 47661 47834 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 47661 47834 304 -
+e 47687 47717 558 -
+n t Two S 659
+e 47696 47703 428 -
+e 47696 47700 505 -
+n v make F 537
+e 47701 47702 6 -
+e 47708 47715 428 -
+e 47708 47712 505 -
+e 47713 47714 6 -
+b 47683 47684 558
+e 47739 47746 428 -
+e 47739 47743 505 -
+e 47744 47745 6 -
+b 47735 47736 428
+e 47760 47773 304 -
+e 47766 47773 428 -
+e 47766 47770 505 -
+e 47771 47772 6 -
+e 47760 47763 428 -
+e 47760 47761 558 -
+e 47787 47796 304 -
+e 47787 47791 626 -
+n v gone F 747
+e 47792 47795 428 -
+e 47792 47793 558 -
+e 47810 47823 304 -
+e 47816 47823 428 -
+e 47816 47820 505 -
+e 47821 47822 6 -
+e 47810 47813 428 -
+e 47810 47811 558 -
+end
+D 753 6a4014f183f42371010baa4e2237e874 core::programs::drops::put
+env 753 0
+body 753 47869 47881 f 0 698 0 0 . 
 own 0
 T 628 ref 1 2 558
-D 751 6a4014f183f42371874a993d45459866 core::programs::drops::put::'_
-T 629 rl 750:751
+D 754 6a4014f183f42371874a993d45459866 core::programs::drops::put::'_
+T 629 rl 753:754
 T 630 ref 1 629 558
-param 47173 47174 628 0 630
-param 47186 47187 428 0 428
+param 47850 47851 628 0 630
+param 47863 47864 428 0 428
 ret 304 304
-b 47173 47174 628
-b 47186 47187 428
-d 47192 47204 304 -
-e 47194 47201 304 -
-e 47200 47201 428 -
-e 47194 47197 428 -
-e 47194 47195 628 D
+b 47850 47851 628
+b 47863 47864 428
+d 47869 47881 304 -
+e 47871 47878 304 -
+e 47877 47878 428 -
+e 47871 47874 428 -
+e 47871 47872 628 D
 end
-D 752 6a4014f183f42371d08a9c0ed20a486e core::programs::drops::due_assign_ref
-env 752 0
-body 752 47237 47388 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 47237 47388 304 -
-e 47263 47293 558 -
-n t Two S 659
-e 47272 47279 428 -
-e 47272 47276 505 -
-n v make F 537
-e 47277 47278 6 -
-e 47284 47291 428 -
-e 47284 47288 505 -
-e 47289 47290 6 -
-b 47259 47260 558
-e 47307 47327 304 -
-T 631 fnd 750
-e 47307 47310 631 -
-n v put F 750
-e 47311 47317 628 D2
-e 47316 47317 558 -
-e 47319 47326 428 -
-e 47319 47323 505 -
-e 47324 47325 6 -
-e 47349 47356 428 -
-e 47349 47353 505 -
-e 47354 47355 6 -
-b 47345 47346 428
-e 47370 47377 304 -
-e 47376 47377 428 -
-e 47370 47373 428 -
-e 47370 47371 558 -
-end
-D 753 6a4014f183f42371bfe580b035cec34a core::programs::drops::due_base_rest
-env 753 0
-body 753 47420 47521 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 47420 47521 304 -
-e 47434 47490 558 -
-n t Two S 659
-e 47443 47454 428 -
-T 632 fnd 743 428
-e 47443 47445 632 -
-n v id F 743
-e 47446 47453 428 -
-e 47446 47450 505 -
-n v make F 537
-e 47451 47452 6 -
-e 47458 47488 558 -
-e 47467 47474 428 -
-e 47467 47471 505 -
-e 47472 47473 6 -
-e 47479 47486 428 -
-e 47479 47483 505 -
-e 47484 47485 6 -
-e 47504 47510 304 -
-e 47504 47508 555 -
-n v step F 539
-end
-D 754 6a4014f183f42371f6a87ad43ecac8bf core::programs::drops::due_block_value
-env 754 0
-body 754 47555 47653 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 47555 47653 304 -
-d 47577 47622 428 -
-e 47587 47594 428 -
-e 47587 47591 505 -
-n v make F 537
-e 47592 47593 6 -
-b 47583 47584 428
-e 47604 47611 428 -
-e 47604 47608 505 -
-e 47609 47610 6 -
-b 47600 47601 428
-e 47613 47620 428 -
-e 47613 47617 505 -
-e 47618 47619 6 -
-b 47573 47574 428
-e 47636 47642 304 -
-e 47636 47640 555 -
-n v step F 539
-end
-D 755 6a4014f183f4237145f0d9a4551f6caf core::programs::drops::branches
+D 755 6a4014f183f42371d08a9c0ed20a486e core::programs::drops::due_assign_ref
 env 755 0
-body 755 47688 47903 f 0 698 0 0 . 
-own 0
-param 47674 47675 26 0 26
-ret 428 428
-b 47674 47675 26
-d 47688 47903 428 -
-e 47710 47717 428 -
-e 47710 47714 505 -
-n v make F 537
-e 47715 47716 6 -
-b 47706 47707 428
-e 47755 47878 428 -
-e 47758 47759 26 -
-d 47760 47844 428 -
-e 47790 47797 428 -
-e 47790 47794 505 -
-e 47795 47796 6 -
-b 47786 47787 428
-e 47819 47826 428 -
-e 47819 47823 505 -
-e 47824 47825 6 -
-d 47850 47878 428 -
-e 47860 47867 428 -
-e 47860 47864 505 -
-e 47865 47866 6 -
-b 47856 47857 428
-e 47869 47876 428 -
-e 47869 47873 505 -
-e 47874 47875 6 -
-b 47735 47736 428
-e 47892 47893 428 -
-end
-D 756 6a4014f183f42371e5d07c83457bd93c core::programs::drops::due_branches
-env 756 0
-body 756 47934 47970 f 0 698 0 0 . 
+body 755 47914 48065 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 47934 47970 304 -
-e 47936 47950 428 -
-T 633 fnd 755
-e 47936 47944 633 -
-n v branches F 755
-e 47945 47949 26 -
-e 47952 47967 428 -
-e 47952 47960 633 -
-e 47961 47966 26 -
+d 47914 48065 304 -
+e 47940 47970 558 -
+n t Two S 659
+e 47949 47956 428 -
+e 47949 47953 505 -
+n v make F 537
+e 47954 47955 6 -
+e 47961 47968 428 -
+e 47961 47965 505 -
+e 47966 47967 6 -
+b 47936 47937 558
+e 47984 48004 304 -
+T 631 fnd 753
+e 47984 47987 631 -
+n v put F 753
+e 47988 47994 628 D2
+e 47993 47994 558 -
+e 47996 48003 428 -
+e 47996 48000 505 -
+e 48001 48002 6 -
+e 48026 48033 428 -
+e 48026 48030 505 -
+e 48031 48032 6 -
+b 48022 48023 428
+e 48047 48054 304 -
+e 48053 48054 428 -
+e 48047 48050 428 -
+e 48047 48048 558 -
 end
-D 757 6a4014f183f423710bcaf6d216034ec2 core::programs::drops::call
+D 756 6a4014f183f42371bfe580b035cec34a core::programs::drops::due_base_rest
+env 756 0
+body 756 48097 48198 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 48097 48198 304 -
+e 48111 48167 558 -
+n t Two S 659
+e 48120 48131 428 -
+T 632 fnd 746 428
+e 48120 48122 632 -
+n v id F 746
+e 48123 48130 428 -
+e 48123 48127 505 -
+n v make F 537
+e 48128 48129 6 -
+e 48135 48165 558 -
+e 48144 48151 428 -
+e 48144 48148 505 -
+e 48149 48150 6 -
+e 48156 48163 428 -
+e 48156 48160 505 -
+e 48161 48162 6 -
+e 48181 48187 304 -
+e 48181 48185 555 -
+n v step F 539
+end
+D 757 6a4014f183f42371f6a87ad43ecac8bf core::programs::drops::due_block_value
+env 757 0
+body 757 48232 48330 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 48232 48330 304 -
+d 48254 48299 428 -
+e 48264 48271 428 -
+e 48264 48268 505 -
+n v make F 537
+e 48269 48270 6 -
+b 48260 48261 428
+e 48281 48288 428 -
+e 48281 48285 505 -
+e 48286 48287 6 -
+b 48277 48278 428
+e 48290 48297 428 -
+e 48290 48294 505 -
+e 48295 48296 6 -
+b 48250 48251 428
+e 48313 48319 304 -
+e 48313 48317 555 -
+n v step F 539
+end
+D 758 6a4014f183f4237145f0d9a4551f6caf core::programs::drops::branches
+env 758 0
+body 758 48365 48580 f 0 698 0 0 . 
+own 0
+param 48351 48352 26 0 26
+ret 428 428
+b 48351 48352 26
+d 48365 48580 428 -
+e 48387 48394 428 -
+e 48387 48391 505 -
+n v make F 537
+e 48392 48393 6 -
+b 48383 48384 428
+e 48432 48555 428 -
+e 48435 48436 26 -
+d 48437 48521 428 -
+e 48467 48474 428 -
+e 48467 48471 505 -
+e 48472 48473 6 -
+b 48463 48464 428
+e 48496 48503 428 -
+e 48496 48500 505 -
+e 48501 48502 6 -
+d 48527 48555 428 -
+e 48537 48544 428 -
+e 48537 48541 505 -
+e 48542 48543 6 -
+b 48533 48534 428
+e 48546 48553 428 -
+e 48546 48550 505 -
+e 48551 48552 6 -
+b 48412 48413 428
+e 48569 48570 428 -
+end
+D 759 6a4014f183f42371e5d07c83457bd93c core::programs::drops::due_branches
+env 759 0
+body 759 48611 48647 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 48611 48647 304 -
+e 48613 48627 428 -
+T 633 fnd 758
+e 48613 48621 633 -
+n v branches F 758
+e 48622 48626 26 -
+e 48629 48644 428 -
+e 48629 48637 633 -
+e 48638 48643 26 -
+end
+D 760 6a4014f183f423710bcaf6d216034ec2 core::programs::drops::call
 T 634 proj 575 45 304
 T 635 pj 634 6
-D 758 6a4014f183f42371b6b521d1a3b4bb18 core::ops::function::FnOnce
-T 636 tr 758 45 304
-env 757 4 635 636 280 46
-body 757 48020 48035 f 0 698 0 0 t. F
+D 761 6a4014f183f42371b6b521d1a3b4bb18 core::ops::function::FnOnce
+T 636 tr 761 45 304
+env 760 4 635 636 280 46
+body 760 48697 48712 f 0 698 0 0 t. F
 own 0
-param 48007 48008 45 0 45
+param 48684 48685 45 0 45
 ret 6 6
-b 48007 48008 45
-d 48020 48035 6 -
-e 48022 48028 304 -
-e 48022 48026 555 -
+b 48684 48685 45
+d 48697 48712 6 -
+e 48699 48705 304 -
+e 48699 48703 555 -
 n v step F 539
-e 48030 48033 6 -
-c 48030 48033 711 2 45 304
-e 48030 48031 45 -
+e 48707 48710 6 -
+c 48707 48710 711 2 45 304
+e 48707 48708 45 -
 end
-D 759 6a4014f183f42371108f60c2b009204d core::programs::drops::due_closure_given
-env 759 0
-body 759 48071 48230 f 0 698 0 0 . 
+D 762 6a4014f183f42371108f60c2b009204d core::programs::drops::due_closure_given
+env 762 0
+body 762 48748 48907 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 48071 48230 304 -
-e 48093 48100 428 -
-e 48093 48097 505 -
+d 48748 48907 304 -
+e 48770 48777 428 -
+e 48770 48774 505 -
 n v make F 537
-e 48098 48099 6 -
-b 48089 48090 428
-e 48122 48129 428 -
-e 48122 48126 505 -
-e 48127 48128 6 -
-b 48118 48119 428
-e 48151 48199 6 -
+e 48775 48776 6 -
+b 48766 48767 428
+e 48799 48806 428 -
+e 48799 48803 505 -
+e 48804 48805 6 -
+b 48795 48796 428
+e 48828 48876 6 -
 T 637 tup 428 6
-D 760 6a4014f183f42371a3b106d061f5d535 core::programs::drops::due_closure_given::{closure#0}
-T 638 clo 760 6 507 637
-T 639 fnd 757 638
-e 48151 48155 639 -
-n v call F 757
-e 48156 48198 638 -
-k 48156 48198 760 FnOnce 2 va vb.0:0
-d 48164 48198 6 -
-e 48174 48181 428 -
-e 48174 48178 505 -
-e 48179 48180 6 -
-b 48170 48171 428
-e 48183 48191 304 -
-e 48183 48187 604 -
+D 763 6a4014f183f42371a3b106d061f5d535 core::programs::drops::due_closure_given::{closure#0}
+T 638 clo 763 6 507 637
+T 639 fnd 760 638
+e 48828 48832 639 -
+n v call F 760
+e 48833 48875 638 -
+k 48833 48875 763 FnOnce 2 va vb.0:0
+d 48841 48875 6 -
+e 48851 48858 428 -
+e 48851 48855 505 -
+e 48856 48857 6 -
+b 48847 48848 428
+e 48860 48868 304 -
+e 48860 48864 604 -
 n v look F 656
-e 48188 48190 504 DR
-e 48189 48190 428 -
-e 48193 48196 6 -
-e 48193 48194 428 -
-b 48147 48148 6
-e 48213 48219 304 -
-e 48213 48217 555 -
+e 48865 48867 504 DR
+e 48866 48867 428 -
+e 48870 48873 6 -
+e 48870 48871 428 -
+b 48824 48825 6
+e 48890 48896 304 -
+e 48890 48894 555 -
 n v step F 539
 end
-D 761 6a4014f183f423712d05f87d05ac2f88 core::programs::drops::due_closure_once
-env 761 0
-body 761 48265 48442 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 48265 48442 304 -
-e 48287 48294 428 -
-e 48287 48291 505 -
-n v make F 537
-e 48292 48293 6 -
-b 48283 48284 428
-e 48316 48323 428 -
-e 48316 48320 505 -
-e 48321 48322 6 -
-b 48312 48313 428
-D 762 6a4014f183f42371dd0e4543d2e1a274 core::programs::drops::due_closure_once::{closure#0}
-T 640 clo 762 6 599 602
-e 48345 48394 640 -
-k 48345 48394 762 FnOnce 2 va vb
-d 48353 48394 304 -
-e 48363 48370 428 -
-e 48363 48367 505 -
-e 48368 48369 6 -
-b 48359 48360 428
-e 48380 48381 428 -
-b 48376 48377 428
-e 48383 48391 304 -
-e 48383 48387 604 -
-n v look F 656
-e 48388 48390 504 DR
-e 48389 48390 428 -
-b 48341 48342 640
-e 48408 48411 304 -
-c 48408 48411 711 2 640 304
-e 48408 48409 640 -
-e 48425 48431 304 -
-e 48425 48429 555 -
-n v step F 539
-end
-D 763 6a4014f183f423715ed11264f75f16ee core::programs::drops::some
-env 763 0
-body 763 48480 48545 f 0 698 0 0 . 
-own 0
-param 48459 48460 6 0 6
-ret 436 436
-b 48459 48460 6
-d 48480 48545 436 -
-e 48494 48535 436 -
-e 48497 48503 26 -
-e 48497 48498 6 -
-e 48502 48503 6 -
-d 48504 48512 436 -
-e 48506 48510 436 -
-n v None V 56 60
-d 48518 48535 436 -
-e 48520 48533 436 -
-e 48520 48524 438 -
-n v Some V 56 506
-e 48525 48532 428 -
-e 48525 48529 505 -
-n v make F 537
-e 48530 48531 6 -
-end
-D 764 6a4014f183f4237187381f39e2c368b1 core::programs::drops::due_if_let
+D 764 6a4014f183f423712d05f87d05ac2f88 core::programs::drops::due_closure_once
 env 764 0
-body 764 48574 48775 f 0 698 0 0 . 
+body 764 48942 49119 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 48574 48775 304 -
-e 48612 48744 428 -
-e 48615 48648 26 -
-e 48629 48648 436 -
-T 641 fnd 763
-e 48629 48633 641 -
-n v some F 763
-e 48634 48647 6 -
-e 48634 48645 428 -
-e 48634 48636 632 -
-n v id F 743
-e 48637 48644 428 -
-e 48637 48641 505 -
+d 48942 49119 304 -
+e 48964 48971 428 -
+e 48964 48968 505 -
 n v make F 537
-e 48642 48643 6 -
-n v Some V 56 506
-b 48624 48625 428
-d 48649 48727 428 -
-e 48679 48686 428 -
-e 48679 48683 505 -
-e 48684 48685 6 -
-b 48675 48676 428
-e 48708 48709 428 -
-d 48733 48744 428 -
-e 48735 48742 428 -
-e 48735 48739 505 -
-e 48740 48741 6 -
-b 48592 48593 428
-e 48758 48764 304 -
-e 48758 48762 555 -
-n v step F 539
-end
-D 765 6a4014f183f4237194b12ffebd5c4e40 core::programs::drops::due_let_temps
-env 765 0
-body 765 48807 48934 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 48807 48934 304 -
-ts me 0
-e 48845 48903 558 -
-e 48845 48898 558 -
-n t Two S 659
-e 48854 48861 428 -
-e 48854 48858 505 -
-n v make F 537
-e 48859 48860 6 -
-e 48865 48896 558 -
-T 642 fnd 743 558
-e 48865 48867 642 -
-n v id F 743
-e 48868 48895 558 -
-e 48877 48884 428 -
-e 48877 48881 505 -
-e 48882 48883 6 -
-e 48889 48893 428 -
-e 48889 48890 432 -
-n v R K 533
-e 48891 48892 6 -
-b 48825 48826 558
-e 48917 48923 304 -
-e 48917 48921 555 -
-n v step F 539
-end
-D 766 6a4014f183f423717d0a204059106625 core::programs::drops::due_match_temps
-env 766 0
-body 766 48968 49164 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 48968 49164 304 -
-e 49006 49133 428 -
-e 49012 49025 6 -
-e 49012 49023 428 -
-e 49012 49014 632 -
-n v id F 743
-e 49015 49022 428 -
-e 49015 49019 505 -
-n v make F 537
-e 49020 49021 6 -
-d 49053 49081 428 -
-e 49063 49070 428 -
-e 49063 49067 505 -
-e 49068 49069 6 -
-b 49059 49060 428
-e 49072 49079 428 -
-e 49072 49076 505 -
-e 49077 49078 6 -
-e 49107 49114 428 -
-e 49107 49111 505 -
-e 49112 49113 6 -
-b 48986 48987 428
-e 49147 49153 304 -
-e 49147 49151 555 -
-n v step F 539
-end
-D 767 6a4014f183f42371f33dc0391c28d15e core::programs::drops::due_ops_in_struct
-env 767 0
-body 767 49200 49398 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 49200 49398 304 -
-e 49238 49367 558 -
-n t Two S 659
-d 49267 49295 428 -
-e 49277 49284 428 -
-e 49277 49281 505 -
-n v make F 537
-e 49282 49283 6 -
-b 49273 49274 428
-e 49286 49293 428 -
-e 49286 49290 505 -
-e 49291 49292 6 -
-d 49320 49348 428 -
-e 49330 49337 428 -
-e 49330 49334 505 -
-e 49335 49336 6 -
-b 49326 49327 428
-e 49339 49346 428 -
-e 49339 49343 505 -
-e 49344 49345 6 -
-b 49218 49219 558
-e 49381 49387 304 -
-e 49381 49385 555 -
-n v step F 539
-end
-D 768 6a4014f183f4237132f8aa4adef959f3 core::programs::drops::due_options
-env 768 0
-body 768 49428 49614 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 49428 49614 304 -
-T 643 adt 56 558
-e 49450 49486 643 -
-T 644 fnd 505 558
-e 49450 49454 644 -
-n v Some V 56 506
-e 49455 49485 558 -
-n t Two S 659
-e 49464 49471 428 -
-e 49464 49468 505 -
-n v make F 537
-e 49469 49470 6 -
-e 49476 49483 428 -
-e 49476 49480 505 -
-e 49481 49482 6 -
-b 49446 49447 643
-e 49508 49515 428 -
-e 49508 49512 505 -
-e 49513 49514 6 -
-b 49504 49505 428
-e 49529 49584 304 -
-e 49535 49536 643 -
-b 49550 49551 428
-e 49562 49570 304 -
-e 49562 49566 604 -
+e 48969 48970 6 -
+b 48960 48961 428
+e 48993 49000 428 -
+e 48993 48997 505 -
+e 48998 48999 6 -
+b 48989 48990 428
+D 765 6a4014f183f42371dd0e4543d2e1a274 core::programs::drops::due_closure_once::{closure#0}
+T 640 clo 765 6 599 602
+e 49022 49071 640 -
+k 49022 49071 765 FnOnce 2 va vb
+d 49030 49071 304 -
+e 49040 49047 428 -
+e 49040 49044 505 -
+e 49045 49046 6 -
+b 49036 49037 428
+e 49057 49058 428 -
+b 49053 49054 428
+e 49060 49068 304 -
+e 49060 49064 604 -
 n v look F 656
-e 49567 49569 504 DR
-e 49568 49569 428 -
+e 49065 49067 504 DR
+e 49066 49067 428 -
+b 49018 49019 640
+e 49085 49088 304 -
+c 49085 49088 711 2 640 304
+e 49085 49086 640 -
+e 49102 49108 304 -
+e 49102 49106 555 -
+n v step F 539
+end
+D 766 6a4014f183f423715ed11264f75f16ee core::programs::drops::some
+env 766 0
+body 766 49157 49222 f 0 698 0 0 . 
+own 0
+param 49136 49137 6 0 6
+ret 436 436
+b 49136 49137 6
+d 49157 49222 436 -
+e 49171 49212 436 -
+e 49174 49180 26 -
+e 49174 49175 6 -
+e 49179 49180 6 -
+d 49181 49189 436 -
+e 49183 49187 436 -
 n v None V 56 60
-d 49580 49582 304 -
-e 49597 49603 304 -
-e 49597 49601 555 -
-n v step F 539
-end
-D 769 6a4014f183f42371d71b0945341d73d1 core::programs::drops::due_parts
-env 769 0
-body 769 49642 49770 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 49642 49770 304 -
-T 645 tup 428 558 428
-e 49664 49714 645 -
-e 49665 49672 428 -
-e 49665 49669 505 -
-n v make F 537
-e 49670 49671 6 -
-e 49674 49704 558 -
-n t Two S 659
-e 49683 49690 428 -
-e 49683 49687 505 -
-e 49688 49689 6 -
-e 49695 49702 428 -
-e 49695 49699 505 -
-e 49700 49701 6 -
-e 49706 49713 428 -
-e 49706 49710 505 -
-e 49711 49712 6 -
-b 49660 49661 645
-e 49728 49739 304 -
-e 49728 49732 626 -
-n v gone F 744
-e 49733 49738 428 -
-e 49733 49736 558 -
-e 49733 49734 645 -
-e 49753 49759 304 -
-e 49753 49757 555 -
-n v step F 539
-end
-D 770 6a4014f183f423712c4d26e37c64463b core::programs::drops::due_pattern_let
-env 770 0
-body 770 49804 49937 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 49804 49937 304 -
-e 49854 49906 558 -
-n t Two S 659
-e 49863 49870 428 -
-e 49863 49867 505 -
-n v make F 537
-e 49868 49869 6 -
-e 49874 49904 558 -
-e 49883 49890 428 -
-e 49883 49887 505 -
-e 49888 49889 6 -
-e 49895 49902 428 -
-e 49895 49899 505 -
-e 49900 49901 6 -
-b 49828 49829 428
-e 49920 49926 304 -
-e 49920 49924 555 -
-n v step F 539
-end
-D 771 6a4014f183f42371bae45e5d18ed1ae2 core::programs::drops::returns
-env 771 0
-body 771 49971 50120 f 0 698 0 0 . 
-own 0
-param 49957 49958 26 0 26
-ret 428 428
-b 49957 49958 26
-d 49971 50120 428 -
-e 49993 50000 428 -
-e 49993 49997 505 -
-n v make F 537
-e 49998 49999 6 -
-b 49989 49990 428
-e 50022 50029 428 -
-e 50022 50026 505 -
-e 50027 50028 6 -
-b 50018 50019 428
-e 50043 50061 304 -
-e 50046 50047 26 -
-d 50048 50061 426 N
-e 50050 50058 426 -
-e 50057 50058 428 -
-e 50082 50089 428 -
-e 50082 50086 505 -
-e 50087 50088 6 -
-b 50078 50079 428
-e 50103 50110 428 -
-e 50103 50107 505 -
-e 50108 50109 6 -
-end
-D 772 6a4014f183f42371c31e1ac9691664d2 core::programs::drops::due_returns
-env 772 0
-body 772 50150 50184 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 50150 50184 304 -
-e 50152 50165 428 -
-T 646 fnd 771
-e 50152 50159 646 -
-n v returns F 771
-e 50160 50164 26 -
-e 50167 50181 428 -
-e 50167 50174 646 -
-e 50175 50180 26 -
-end
-D 773 6a4014f183f42371a37bc2c15ebf721f core::programs::drops::due_self_store
-env 773 0
-body 773 50217 50379 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 50217 50379 304 -
-e 50243 50250 428 -
-e 50243 50247 505 -
-n v make F 537
-e 50248 50249 6 -
-b 50239 50240 428
-e 50276 50306 558 -
-n t Two S 659
-e 50285 50292 428 -
-e 50285 50289 505 -
-e 50290 50291 6 -
-e 50297 50304 428 -
-e 50297 50301 505 -
-e 50302 50303 6 -
-b 50272 50273 558
-e 50320 50327 304 -
-e 50326 50327 428 -
-e 50320 50323 428 -
-e 50320 50321 558 -
-e 50341 50348 304 -
-e 50345 50348 428 -
-e 50345 50346 558 -
-e 50341 50342 428 -
-e 50362 50368 304 -
-e 50362 50366 555 -
-n v step F 539
-end
-D 774 6a4014f183f42371df70274007722b51 core::programs::drops::question
-env 774 0
-body 774 50424 50575 f 0 698 0 0 . 
-own 0
-param 50400 50401 26 0 26
-ret 643 643
-b 50400 50401 26
-d 50424 50575 643 -
-e 50446 50453 428 -
-e 50446 50450 505 -
-n v make F 537
-e 50451 50452 6 -
-b 50442 50443 428
-d 50475 50483 428 -
-n v branch F 681
-e 50475 50482 436 -
-e 50475 50479 641 -
-n v some F 763
-e 50480 50481 6 -
-n t Break V 509 513
-n v from_residual F 682
-n t Continue V 509 511
-e 50475 50483 428 -
-b 50471 50472 428
-d 50505 50533 428 -
-e 50505 50532 436 -
-e 50505 50509 641 -
-e 50510 50531 6 -
-e 50513 50514 26 -
-d 50515 50520 6 -
-e 50517 50518 6 -
-d 50526 50531 6 -
-e 50528 50529 6 -
-e 50505 50533 428 -
-b 50501 50502 428
-e 50547 50565 643 -
-e 50547 50551 644 -
+d 49195 49212 436 -
+e 49197 49210 436 -
+e 49197 49201 438 -
 n v Some V 56 506
-e 50552 50564 558 -
-n t Two S 659
-e 50558 50559 428 -
-e 50561 50562 428 -
-end
-D 775 6a4014f183f423719bd7b111e96f9ed8 core::programs::drops::due_question
-env 775 0
-body 775 50606 50642 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 50606 50642 304 -
-e 50608 50622 643 -
-T 647 fnd 774
-e 50608 50616 647 -
-n v question F 774
-e 50617 50621 26 -
-e 50624 50639 643 -
-e 50624 50632 647 -
-e 50633 50638 26 -
-end
-D 776 6a4014f183f42371f9a040a500016e49 core::programs::drops::assign_call_behind
-env 776 0
-body 776 50679 50797 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 50679 50797 304 -
-e 50705 50712 428 -
-e 50705 50709 505 -
+e 49202 49209 428 -
+e 49202 49206 505 -
 n v make F 537
-e 50710 50711 6 -
-b 50701 50702 428
-e 50734 50740 429 -
-e 50739 50740 428 -
-b 50730 50731 429
-e 50754 50766 304 -
+e 49207 49208 6 -
+end
+D 767 6a4014f183f4237187381f39e2c368b1 core::programs::drops::due_if_let
+env 767 0
+body 767 49251 49452 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 49251 49452 304 -
+e 49289 49421 428 -
+e 49292 49325 26 -
+e 49306 49325 436 -
+T 641 fnd 766
+e 49306 49310 641 -
+n v some F 766
+e 49311 49324 6 -
+e 49311 49322 428 -
+e 49311 49313 632 -
+n v id F 746
+e 49314 49321 428 -
+e 49314 49318 505 -
+n v make F 537
+e 49319 49320 6 -
+n v Some V 56 506
+b 49301 49302 428
+d 49326 49404 428 -
+e 49356 49363 428 -
+e 49356 49360 505 -
+e 49361 49362 6 -
+b 49352 49353 428
+e 49385 49386 428 -
+d 49410 49421 428 -
+e 49412 49419 428 -
+e 49412 49416 505 -
+e 49417 49418 6 -
+b 49269 49270 428
+e 49435 49441 304 -
+e 49435 49439 555 -
+n v step F 539
+end
+D 768 6a4014f183f4237194b12ffebd5c4e40 core::programs::drops::due_let_temps
+env 768 0
+body 768 49484 49611 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 49484 49611 304 -
+ts me 0
+e 49522 49580 558 -
+e 49522 49575 558 -
+n t Two S 659
+e 49531 49538 428 -
+e 49531 49535 505 -
+n v make F 537
+e 49536 49537 6 -
+e 49542 49573 558 -
+T 642 fnd 746 558
+e 49542 49544 642 -
+n v id F 746
+e 49545 49572 558 -
+e 49554 49561 428 -
+e 49554 49558 505 -
+e 49559 49560 6 -
+e 49566 49570 428 -
+e 49566 49567 432 -
+n v R K 533
+e 49568 49569 6 -
+b 49502 49503 558
+e 49594 49600 304 -
+e 49594 49598 555 -
+n v step F 539
+end
+D 769 6a4014f183f423717d0a204059106625 core::programs::drops::due_match_temps
+env 769 0
+body 769 49645 49841 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 49645 49841 304 -
+e 49683 49810 428 -
+e 49689 49702 6 -
+e 49689 49700 428 -
+e 49689 49691 632 -
+n v id F 746
+e 49692 49699 428 -
+e 49692 49696 505 -
+n v make F 537
+e 49697 49698 6 -
+d 49730 49758 428 -
+e 49740 49747 428 -
+e 49740 49744 505 -
+e 49745 49746 6 -
+b 49736 49737 428
+e 49749 49756 428 -
+e 49749 49753 505 -
+e 49754 49755 6 -
+e 49784 49791 428 -
+e 49784 49788 505 -
+e 49789 49790 6 -
+b 49663 49664 428
+e 49824 49830 304 -
+e 49824 49828 555 -
+n v step F 539
+end
+D 770 6a4014f183f42371f33dc0391c28d15e core::programs::drops::due_ops_in_struct
+env 770 0
+body 770 49877 50075 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 49877 50075 304 -
+e 49915 50044 558 -
+n t Two S 659
+d 49944 49972 428 -
+e 49954 49961 428 -
+e 49954 49958 505 -
+n v make F 537
+e 49959 49960 6 -
+b 49950 49951 428
+e 49963 49970 428 -
+e 49963 49967 505 -
+e 49968 49969 6 -
+d 49997 50025 428 -
+e 50007 50014 428 -
+e 50007 50011 505 -
+e 50012 50013 6 -
+b 50003 50004 428
+e 50016 50023 428 -
+e 50016 50020 505 -
+e 50021 50022 6 -
+b 49895 49896 558
+e 50058 50064 304 -
+e 50058 50062 555 -
+n v step F 539
+end
+D 771 6a4014f183f4237132f8aa4adef959f3 core::programs::drops::due_options
+env 771 0
+body 771 50105 50291 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 50105 50291 304 -
+T 643 adt 56 558
+e 50127 50163 643 -
+T 644 fnd 505 558
+e 50127 50131 644 -
+n v Some V 56 506
+e 50132 50162 558 -
+n t Two S 659
+e 50141 50148 428 -
+e 50141 50145 505 -
+n v make F 537
+e 50146 50147 6 -
+e 50153 50160 428 -
+e 50153 50157 505 -
+e 50158 50159 6 -
+b 50123 50124 643
+e 50185 50192 428 -
+e 50185 50189 505 -
+e 50190 50191 6 -
+b 50181 50182 428
+e 50206 50261 304 -
+e 50212 50213 643 -
+b 50227 50228 428
+e 50239 50247 304 -
+e 50239 50243 604 -
+n v look F 656
+e 50244 50246 504 DR
+e 50245 50246 428 -
+n v None V 56 60
+d 50257 50259 304 -
+e 50274 50280 304 -
+e 50274 50278 555 -
+n v step F 539
+end
+D 772 6a4014f183f42371d71b0945341d73d1 core::programs::drops::due_parts
+env 772 0
+body 772 50319 50447 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 50319 50447 304 -
+T 645 tup 428 558 428
+e 50341 50391 645 -
+e 50342 50349 428 -
+e 50342 50346 505 -
+n v make F 537
+e 50347 50348 6 -
+e 50351 50381 558 -
+n t Two S 659
+e 50360 50367 428 -
+e 50360 50364 505 -
+e 50365 50366 6 -
+e 50372 50379 428 -
+e 50372 50376 505 -
+e 50377 50378 6 -
+e 50383 50390 428 -
+e 50383 50387 505 -
+e 50388 50389 6 -
+b 50337 50338 645
+e 50405 50416 304 -
+e 50405 50409 626 -
+n v gone F 747
+e 50410 50415 428 -
+e 50410 50413 558 -
+e 50410 50411 645 -
+e 50430 50436 304 -
+e 50430 50434 555 -
+n v step F 539
+end
+D 773 6a4014f183f423712c4d26e37c64463b core::programs::drops::due_pattern_let
+env 773 0
+body 773 50481 50614 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 50481 50614 304 -
+e 50531 50583 558 -
+n t Two S 659
+e 50540 50547 428 -
+e 50540 50544 505 -
+n v make F 537
+e 50545 50546 6 -
+e 50551 50581 558 -
+e 50560 50567 428 -
+e 50560 50564 505 -
+e 50565 50566 6 -
+e 50572 50579 428 -
+e 50572 50576 505 -
+e 50577 50578 6 -
+b 50505 50506 428
+e 50597 50603 304 -
+e 50597 50601 555 -
+n v step F 539
+end
+D 774 6a4014f183f42371bae45e5d18ed1ae2 core::programs::drops::returns
+env 774 0
+body 774 50648 50797 f 0 698 0 0 . 
+own 0
+param 50634 50635 26 0 26
+ret 428 428
+b 50634 50635 26
+d 50648 50797 428 -
+e 50670 50677 428 -
+e 50670 50674 505 -
+n v make F 537
+e 50675 50676 6 -
+b 50666 50667 428
+e 50699 50706 428 -
+e 50699 50703 505 -
+e 50704 50705 6 -
+b 50695 50696 428
+e 50720 50738 304 -
+e 50723 50724 26 -
+d 50725 50738 426 N
+e 50727 50735 426 -
+e 50734 50735 428 -
 e 50759 50766 428 -
 e 50759 50763 505 -
 e 50764 50765 6 -
-e 50754 50756 428 -
-e 50755 50756 429 -
-e 50780 50786 304 -
-e 50780 50784 555 -
+b 50755 50756 428
+e 50780 50787 428 -
+e 50780 50784 505 -
+e 50785 50786 6 -
+end
+D 775 6a4014f183f42371c31e1ac9691664d2 core::programs::drops::due_returns
+env 775 0
+body 775 50827 50861 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 50827 50861 304 -
+e 50829 50842 428 -
+T 646 fnd 774
+e 50829 50836 646 -
+n v returns F 774
+e 50837 50841 26 -
+e 50844 50858 428 -
+e 50844 50851 646 -
+e 50852 50857 26 -
+end
+D 776 6a4014f183f42371a37bc2c15ebf721f core::programs::drops::due_self_store
+env 776 0
+body 776 50894 51056 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 50894 51056 304 -
+e 50920 50927 428 -
+e 50920 50924 505 -
+n v make F 537
+e 50925 50926 6 -
+b 50916 50917 428
+e 50953 50983 558 -
+n t Two S 659
+e 50962 50969 428 -
+e 50962 50966 505 -
+e 50967 50968 6 -
+e 50974 50981 428 -
+e 50974 50978 505 -
+e 50979 50980 6 -
+b 50949 50950 558
+e 50997 51004 304 -
+e 51003 51004 428 -
+e 50997 51000 428 -
+e 50997 50998 558 -
+e 51018 51025 304 -
+e 51022 51025 428 -
+e 51022 51023 558 -
+e 51018 51019 428 -
+e 51039 51045 304 -
+e 51039 51043 555 -
 n v step F 539
 end
-D 777 6a4014f183f42371868e372c42ea9d18 core::programs::drops::assign_in_statement
+D 777 6a4014f183f42371df70274007722b51 core::programs::drops::question
 env 777 0
-body 777 50835 50928 f 0 698 0 0 . 
+body 777 51101 51252 f 0 698 0 0 . 
+own 0
+param 51077 51078 26 0 26
+ret 643 643
+b 51077 51078 26
+d 51101 51252 643 -
+e 51123 51130 428 -
+e 51123 51127 505 -
+n v make F 537
+e 51128 51129 6 -
+b 51119 51120 428
+d 51152 51160 428 -
+n v branch F 681
+e 51152 51159 436 -
+e 51152 51156 641 -
+n v some F 766
+e 51157 51158 6 -
+n t Break V 509 513
+n v from_residual F 682
+n t Continue V 509 511
+e 51152 51160 428 -
+b 51148 51149 428
+d 51182 51210 428 -
+e 51182 51209 436 -
+e 51182 51186 641 -
+e 51187 51208 6 -
+e 51190 51191 26 -
+d 51192 51197 6 -
+e 51194 51195 6 -
+d 51203 51208 6 -
+e 51205 51206 6 -
+e 51182 51210 428 -
+b 51178 51179 428
+e 51224 51242 643 -
+e 51224 51228 644 -
+n v Some V 56 506
+e 51229 51241 558 -
+n t Two S 659
+e 51235 51236 428 -
+e 51238 51239 428 -
+end
+D 778 6a4014f183f423719bd7b111e96f9ed8 core::programs::drops::due_question
+env 778 0
+body 778 51283 51319 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 50835 50928 304 -
-e 50861 50866 558 -
-e 50861 50864 597 -
-n v two F 658
-b 50857 50858 558
-e 50880 50897 304 -
-e 50886 50897 428 -
-e 50886 50888 632 -
-n v id F 743
-e 50889 50896 428 -
-e 50889 50893 505 -
+d 51283 51319 304 -
+e 51285 51299 643 -
+T 647 fnd 777
+e 51285 51293 647 -
+n v question F 777
+e 51294 51298 26 -
+e 51301 51316 643 -
+e 51301 51309 647 -
+e 51310 51315 26 -
+end
+D 779 6a4014f183f42371f9a040a500016e49 core::programs::drops::assign_call_behind
+env 779 0
+body 779 51356 51474 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 51356 51474 304 -
+e 51382 51389 428 -
+e 51382 51386 505 -
 n v make F 537
-e 50894 50895 6 -
-e 50880 50883 428 -
-e 50880 50881 558 -
-e 50911 50917 304 -
-e 50911 50915 555 -
+e 51387 51388 6 -
+b 51378 51379 428
+e 51411 51417 429 -
+e 51416 51417 428 -
+b 51407 51408 429
+e 51431 51443 304 -
+e 51436 51443 428 -
+e 51436 51440 505 -
+e 51441 51442 6 -
+e 51431 51433 428 -
+e 51432 51433 429 -
+e 51457 51463 304 -
+e 51457 51461 555 -
 n v step F 539
 end
-D 778 6a4014f183f42371083b80aefdd6085e core::programs::drops::is
-env 778 0
-body 778 50972 51004 f 0 698 0 0 . 
-own 0
-param 50943 50944 6 0 6
-param 50951 50957 6 0 6
-ret 26 26
-b 50943 50944 6
-b 50951 50957 6
-d 50972 51004 26 -
-e 50982 50989 428 -
-e 50982 50986 505 -
-n v make F 537
-e 50987 50988 6 -
-b 50978 50979 428
-e 50991 51002 26 -
-e 50991 50992 6 -
-e 50996 51002 6 -
-end
-D 779 6a4014f183f423712a1841aac860f836 core::programs::drops::either
-env 779 0
-body 779 51051 51197 f 0 698 0 0 . 
-own 0
-param 51023 51024 443 0 443
-param 51038 51044 6 0 6
-ret 304 304
-b 51023 51024 443
-b 51038 51044 6
-d 51051 51197 304 -
-e 51065 51187 304 -
-e 51071 51072 443 -
-b 51092 51093 6
-b 51104 51105 6
-e 51110 51123 26 -
-T 648 fnd 778
-e 51110 51112 648 -
-n v is F 778
-e 51113 51114 6 -
-e 51116 51122 6 -
-e 51127 51138 304 -
-e 51127 51131 626 -
-n v gone F 744
-e 51132 51137 428 -
-e 51132 51133 432 -
-n v R K 533
-e 51134 51136 6 -
-e 51161 51172 304 -
-e 51161 51165 626 -
-e 51166 51171 428 -
-e 51166 51167 432 -
-e 51168 51170 6 -
-end
-D 780 6a4014f183f42371612d18172c862235 core::programs::drops::guard_twice
+D 780 6a4014f183f42371868e372c42ea9d18 core::programs::drops::assign_in_statement
 env 780 0
-body 780 51227 51331 f 0 698 0 0 . 
+body 780 51512 51605 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 51227 51331 304 -
-e 51241 51258 304 -
-T 649 fnd 779
-e 51241 51247 649 -
-n v either F 779
-e 51248 51254 443 -
-e 51249 51250 6 -
-e 51252 51253 6 -
-e 51256 51257 6 -
-e 51272 51289 304 -
-e 51272 51278 649 -
-e 51279 51285 443 -
-e 51280 51281 6 -
-e 51283 51284 6 -
-e 51287 51288 6 -
-e 51303 51320 304 -
-e 51303 51309 649 -
-e 51310 51316 443 -
-e 51311 51312 6 -
-e 51314 51315 6 -
-e 51318 51319 6 -
+d 51512 51605 304 -
+e 51538 51543 558 -
+e 51538 51541 597 -
+n v two F 658
+b 51534 51535 558
+e 51557 51574 304 -
+e 51563 51574 428 -
+e 51563 51565 632 -
+n v id F 746
+e 51566 51573 428 -
+e 51566 51570 505 -
+n v make F 537
+e 51571 51572 6 -
+e 51557 51560 428 -
+e 51557 51558 558 -
+e 51588 51594 304 -
+e 51588 51592 555 -
+n v step F 539
 end
-D 781 6a4014f183f4237173d6f880ce4fb11e core::programs::drops::numbers
+D 781 6a4014f183f42371083b80aefdd6085e core::programs::drops::is
 env 781 0
-body 781 51359 51528 f 0 698 0 0 . 
+body 781 51649 51681 f 0 698 0 0 . 
 own 0
-param 51351 51352 6 0 6
-ret 304 304
-b 51351 51352 6
-d 51359 51528 304 -
-e 51373 51518 304 -
-e 51379 51380 6 -
-e 51408 51416 26 -
-e 51408 51410 648 -
-n v is F 778
-e 51411 51412 6 -
-e 51414 51415 6 -
-e 51420 51431 304 -
-e 51420 51424 626 -
-n v gone F 744
-e 51425 51430 428 -
-e 51425 51426 432 -
-n v R K 533
-e 51427 51429 6 -
-e 51458 51469 304 -
-e 51458 51462 626 -
-e 51463 51468 428 -
-e 51463 51464 432 -
-e 51465 51467 6 -
-e 51492 51503 304 -
-e 51492 51496 626 -
-e 51497 51502 428 -
-e 51497 51498 432 -
-e 51499 51501 6 -
+param 51620 51621 6 0 6
+param 51628 51634 6 0 6
+ret 26 26
+b 51620 51621 6
+b 51628 51634 6
+d 51649 51681 26 -
+e 51659 51666 428 -
+e 51659 51663 505 -
+n v make F 537
+e 51664 51665 6 -
+b 51655 51656 428
+e 51668 51679 26 -
+e 51668 51669 6 -
+e 51673 51679 6 -
 end
-D 782 6a4014f183f42371c03e4d30d2bf52e6 core::programs::drops::guard_apart
+D 782 6a4014f183f423712a1841aac860f836 core::programs::drops::either
 env 782 0
-body 782 51558 51597 f 0 698 0 0 . 
+body 782 51728 51874 f 0 698 0 0 . 
+own 0
+param 51700 51701 443 0 443
+param 51715 51721 6 0 6
+ret 304 304
+b 51700 51701 443
+b 51715 51721 6
+d 51728 51874 304 -
+e 51742 51864 304 -
+e 51748 51749 443 -
+b 51769 51770 6
+b 51781 51782 6
+e 51787 51800 26 -
+T 648 fnd 781
+e 51787 51789 648 -
+n v is F 781
+e 51790 51791 6 -
+e 51793 51799 6 -
+e 51804 51815 304 -
+e 51804 51808 626 -
+n v gone F 747
+e 51809 51814 428 -
+e 51809 51810 432 -
+n v R K 533
+e 51811 51813 6 -
+e 51838 51849 304 -
+e 51838 51842 626 -
+e 51843 51848 428 -
+e 51843 51844 432 -
+e 51845 51847 6 -
+end
+D 783 6a4014f183f42371612d18172c862235 core::programs::drops::guard_twice
+env 783 0
+body 783 51904 52008 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 51558 51597 304 -
-e 51560 51570 304 -
-T 650 fnd 781
-e 51560 51567 650 -
-n v numbers F 781
-e 51568 51569 6 -
-e 51572 51582 304 -
-e 51572 51579 650 -
-e 51580 51581 6 -
-e 51584 51594 304 -
-e 51584 51591 650 -
-e 51592 51593 6 -
+d 51904 52008 304 -
+e 51918 51935 304 -
+T 649 fnd 782
+e 51918 51924 649 -
+n v either F 782
+e 51925 51931 443 -
+e 51926 51927 6 -
+e 51929 51930 6 -
+e 51933 51934 6 -
+e 51949 51966 304 -
+e 51949 51955 649 -
+e 51956 51962 443 -
+e 51957 51958 6 -
+e 51960 51961 6 -
+e 51964 51965 6 -
+e 51980 51997 304 -
+e 51980 51986 649 -
+e 51987 51993 443 -
+e 51988 51989 6 -
+e 51991 51992 6 -
+e 51995 51996 6 -
 end
-D 783 6a4014f183f42371ff821054b0106499 core::programs::drops::moved_after
-env 783 0
-body 783 51661 51879 f 0 698 0 0 . 
+D 784 6a4014f183f4237173d6f880ce4fb11e core::programs::drops::numbers
+env 784 0
+body 784 52036 52205 f 0 698 0 0 . 
+own 0
+param 52028 52029 6 0 6
+ret 304 304
+b 52028 52029 6
+d 52036 52205 304 -
+e 52050 52195 304 -
+e 52056 52057 6 -
+e 52085 52093 26 -
+e 52085 52087 648 -
+n v is F 781
+e 52088 52089 6 -
+e 52091 52092 6 -
+e 52097 52108 304 -
+e 52097 52101 626 -
+n v gone F 747
+e 52102 52107 428 -
+e 52102 52103 432 -
+n v R K 533
+e 52104 52106 6 -
+e 52135 52146 304 -
+e 52135 52139 626 -
+e 52140 52145 428 -
+e 52140 52141 432 -
+e 52142 52144 6 -
+e 52169 52180 304 -
+e 52169 52173 626 -
+e 52174 52179 428 -
+e 52174 52175 432 -
+e 52176 52178 6 -
+end
+D 785 6a4014f183f42371c03e4d30d2bf52e6 core::programs::drops::guard_apart
+env 785 0
+body 785 52235 52274 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 52235 52274 304 -
+e 52237 52247 304 -
+T 650 fnd 784
+e 52237 52244 650 -
+n v numbers F 784
+e 52245 52246 6 -
+e 52249 52259 304 -
+e 52249 52256 650 -
+e 52257 52258 6 -
+e 52261 52271 304 -
+e 52261 52268 650 -
+e 52269 52270 6 -
+end
+D 786 6a4014f183f42371ff821054b0106499 core::programs::drops::moved_after
+env 786 0
+body 786 52338 52556 f 0 698 0 0 . 
 own 0
 T 651 tup 436 436
-param 51621 51622 651 0 651
-param 51648 51654 6 0 6
+param 52298 52299 651 0 651
+param 52325 52331 6 0 6
 ret 304 304
-b 51621 51622 651
-b 51648 51654 6
-d 51661 51879 304 -
-e 51675 51869 304 -
-e 51681 51682 651 -
+b 52298 52299 651
+b 52325 52331 6
+d 52338 52556 304 -
+e 52352 52546 304 -
+e 52358 52359 651 -
 n v Some V 56 506
-b 51707 51708 428
-b 51725 51726 428
-e 51732 51747 26 -
-e 51732 51734 648 -
-n v is F 778
-e 51735 51738 6 -
-e 51735 51736 428 -
-e 51740 51746 6 -
-d 51751 51826 304 -
-e 51773 51779 304 -
-e 51773 51777 555 -
+b 52384 52385 428
+b 52402 52403 428
+e 52409 52424 26 -
+e 52409 52411 648 -
+n v is F 781
+e 52412 52415 6 -
+e 52412 52413 428 -
+e 52417 52423 6 -
+d 52428 52503 304 -
+e 52450 52456 304 -
+e 52450 52454 555 -
 n v step F 539
-e 51801 51808 304 -
-e 51801 51805 626 -
-n v gone F 744
-e 51806 51807 428 -
-e 51848 51854 304 -
-e 51848 51852 555 -
+e 52478 52485 304 -
+e 52478 52482 626 -
+n v gone F 747
+e 52483 52484 428 -
+e 52525 52531 304 -
+e 52525 52529 555 -
 end
-D 784 6a4014f183f4237145a79839ffafe64b core::programs::drops::guard_then_move
-env 784 0
-body 784 51913 52155 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 51913 52155 304 -
-e 51927 51973 304 -
-T 652 fnd 783
-e 51927 51938 652 -
-n v moved_after F 783
-e 51939 51969 651 -
-e 51940 51953 436 -
-e 51940 51944 438 -
-n v Some V 56 506
-e 51945 51952 428 -
-e 51945 51949 505 -
-n v make F 537
-e 51950 51951 6 -
-e 51955 51968 436 -
-e 51955 51959 438 -
-e 51960 51967 428 -
-e 51960 51964 505 -
-e 51965 51966 6 -
-e 51971 51972 6 -
-e 51987 52033 304 -
-e 51987 51998 652 -
-e 51999 52029 651 -
-e 52000 52013 436 -
-e 52000 52004 438 -
-e 52005 52012 428 -
-e 52005 52009 505 -
-e 52010 52011 6 -
-e 52015 52028 436 -
-e 52015 52019 438 -
-e 52020 52027 428 -
-e 52020 52024 505 -
-e 52025 52026 6 -
-e 52031 52032 6 -
-e 52047 52084 304 -
-e 52047 52058 652 -
-e 52059 52080 651 -
-e 52060 52064 436 -
-n v None V 56 60
-e 52066 52079 436 -
-e 52066 52070 438 -
-e 52071 52078 428 -
-e 52071 52075 505 -
-e 52076 52077 6 -
-e 52082 52083 6 -
-e 52098 52144 304 -
-e 52098 52109 652 -
-e 52110 52140 651 -
-e 52111 52124 436 -
-e 52111 52115 438 -
-e 52116 52123 428 -
-e 52116 52120 505 -
-e 52121 52122 6 -
-e 52126 52139 436 -
-e 52126 52130 438 -
-e 52131 52138 428 -
-e 52131 52135 505 -
-e 52136 52137 6 -
-e 52142 52143 6 -
-end
-D 785 6a4014f183f42371171ac2d880c06862 core::programs::drops::within
-env 785 0
-body 785 52204 52629 f 0 698 0 0 . 
-own 0
-param 52174 52175 443 0 443
-param 52189 52190 443 0 443
-ret 304 304
-b 52174 52175 443
-b 52189 52190 443
-d 52204 52629 304 -
-e 52218 52619 304 -
-e 52224 52225 443 -
-b 52245 52246 6
-b 52257 52258 6
-e 52283 52516 26 -
-e 52289 52290 443 -
-b 52318 52319 6
-b 52330 52331 6
-e 52336 52344 26 -
-e 52336 52338 648 -
-n v is F 778
-e 52339 52340 6 -
-e 52342 52343 6 -
-d 52348 52458 26 -
-e 52386 52394 428 -
-e 52386 52390 505 -
-n v make F 537
-e 52391 52393 6 -
-b 52382 52383 428
-e 52424 52432 26 -
-e 52424 52426 648 -
-e 52427 52428 6 -
-e 52430 52431 6 -
-e 52488 52493 26 -
-d 52520 52571 304 -
-e 52542 52553 304 -
-e 52542 52546 626 -
-n v gone F 744
-e 52547 52552 428 -
-e 52547 52548 432 -
-n v R K 533
-e 52549 52551 6 -
-e 52593 52604 304 -
-e 52593 52597 626 -
-e 52598 52603 428 -
-e 52598 52599 432 -
-e 52600 52602 6 -
-end
-D 786 6a4014f183f423716b2328e61c014a96 core::programs::drops::guard_in_guard
-env 786 0
-body 786 52662 52745 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 52662 52745 304 -
-e 52676 52698 304 -
-T 653 fnd 785
-e 52676 52682 653 -
-n v within F 785
-e 52683 52689 443 -
-e 52684 52685 6 -
-e 52687 52688 6 -
-e 52691 52697 443 -
-e 52692 52693 6 -
-e 52695 52696 6 -
-e 52712 52734 304 -
-e 52712 52718 653 -
-e 52719 52725 443 -
-e 52720 52721 6 -
-e 52723 52724 6 -
-e 52727 52733 443 -
-e 52728 52729 6 -
-e 52731 52732 6 -
-end
-D 787 6a4014f183f4237173e42dbf99cec6fc core::programs::drops::product
+D 787 6a4014f183f4237145a79839ffafe64b core::programs::drops::guard_then_move
 env 787 0
-body 787 52785 53014 f 0 698 0 0 . 
+body 787 52590 52832 f 0 698 0 0 . 
 own 0
-param 52765 52766 560 0 560
 ret 304 304
-b 52765 52766 560
-d 52785 53014 304 -
-e 52799 53004 304 -
-e 52805 52806 560 -
-b 52826 52827 6
-b 52845 52846 6
-e 52858 52866 26 -
-e 52858 52860 648 -
-n v is F 778
-e 52861 52862 6 -
-e 52864 52865 6 -
-e 52870 52881 304 -
-e 52870 52874 626 -
-n v gone F 744
-e 52875 52880 428 -
-e 52875 52876 432 -
-n v R K 533
-e 52877 52879 6 -
-b 52907 52908 6
-b 52916 52917 6
-e 52932 52940 26 -
-e 52932 52934 648 -
-e 52935 52936 6 -
-e 52938 52939 6 -
-e 52944 52955 304 -
-e 52944 52948 626 -
-e 52949 52954 428 -
-e 52949 52950 432 -
-e 52951 52953 6 -
-e 52978 52989 304 -
-e 52978 52982 626 -
-e 52983 52988 428 -
-e 52983 52984 432 -
-e 52985 52987 6 -
+d 52590 52832 304 -
+e 52604 52650 304 -
+T 652 fnd 786
+e 52604 52615 652 -
+n v moved_after F 786
+e 52616 52646 651 -
+e 52617 52630 436 -
+e 52617 52621 438 -
+n v Some V 56 506
+e 52622 52629 428 -
+e 52622 52626 505 -
+n v make F 537
+e 52627 52628 6 -
+e 52632 52645 436 -
+e 52632 52636 438 -
+e 52637 52644 428 -
+e 52637 52641 505 -
+e 52642 52643 6 -
+e 52648 52649 6 -
+e 52664 52710 304 -
+e 52664 52675 652 -
+e 52676 52706 651 -
+e 52677 52690 436 -
+e 52677 52681 438 -
+e 52682 52689 428 -
+e 52682 52686 505 -
+e 52687 52688 6 -
+e 52692 52705 436 -
+e 52692 52696 438 -
+e 52697 52704 428 -
+e 52697 52701 505 -
+e 52702 52703 6 -
+e 52708 52709 6 -
+e 52724 52761 304 -
+e 52724 52735 652 -
+e 52736 52757 651 -
+e 52737 52741 436 -
+n v None V 56 60
+e 52743 52756 436 -
+e 52743 52747 438 -
+e 52748 52755 428 -
+e 52748 52752 505 -
+e 52753 52754 6 -
+e 52759 52760 6 -
+e 52775 52821 304 -
+e 52775 52786 652 -
+e 52787 52817 651 -
+e 52788 52801 436 -
+e 52788 52792 438 -
+e 52793 52800 428 -
+e 52793 52797 505 -
+e 52798 52799 6 -
+e 52803 52816 436 -
+e 52803 52807 438 -
+e 52808 52815 428 -
+e 52808 52812 505 -
+e 52813 52814 6 -
+e 52819 52820 6 -
 end
-D 788 6a4014f183f42371eb978ee5e062a799 core::programs::drops::guard_choices
+D 788 6a4014f183f42371171ac2d880c06862 core::programs::drops::within
 env 788 0
-body 788 53046 53153 f 0 698 0 0 . 
+body 788 52881 53306 f 0 698 0 0 . 
 own 0
+param 52851 52852 443 0 443
+param 52866 52867 443 0 443
 ret 304 304
-d 53046 53153 304 -
-e 53060 53078 304 -
-T 654 fnd 787
-e 53060 53067 654 -
-n v product F 787
-e 53068 53077 560 -
-e 53069 53070 6 -
-e 53072 53073 6 -
-e 53075 53076 6 -
-e 53092 53110 304 -
-e 53092 53099 654 -
-e 53100 53109 560 -
-e 53101 53102 6 -
+b 52851 52852 443
+b 52866 52867 443
+d 52881 53306 304 -
+e 52895 53296 304 -
+e 52901 52902 443 -
+b 52922 52923 6
+b 52934 52935 6
+e 52960 53193 26 -
+e 52966 52967 443 -
+b 52995 52996 6
+b 53007 53008 6
+e 53013 53021 26 -
+e 53013 53015 648 -
+n v is F 781
+e 53016 53017 6 -
+e 53019 53020 6 -
+d 53025 53135 26 -
+e 53063 53071 428 -
+e 53063 53067 505 -
+n v make F 537
+e 53068 53070 6 -
+b 53059 53060 428
+e 53101 53109 26 -
+e 53101 53103 648 -
 e 53104 53105 6 -
 e 53107 53108 6 -
-e 53124 53142 304 -
-e 53124 53131 654 -
-e 53132 53141 560 -
-e 53133 53134 6 -
-e 53136 53137 6 -
-e 53139 53140 6 -
-end
-D 789 6a4014f183f42371fbc8f55df9392f66 core::programs::drops::guard_with_loop
-env 789 0
-body 789 53187 53723 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 53187 53723 304 -
-e 53225 53688 6 -
-e 53231 53237 443 -
-e 53232 53233 6 -
-e 53235 53236 6 -
-b 53261 53262 6
-b 53273 53274 6
-d 53303 53589 26 -
-e 53341 53348 428 -
-e 53341 53345 505 -
-n v make F 537
-e 53346 53347 6 -
-b 53337 53338 428
-e 53394 53398 26 -
-b 53386 53391 26
-d 53428 53475 304 -
-e 53434 53439 26 -
-d 53440 53475 304 -
-e 53450 53457 428 -
-e 53450 53454 505 -
-e 53455 53456 6 -
-b 53446 53447 428
-e 53459 53472 304 -
-e 53467 53472 26 -
-e 53459 53464 26 -
-T 655 fnp 1,0,rust-call:0 468 26
-D 790 6a4014f183f42371f8e77d0e26b1ee4b core::programs::drops::guard_with_loop::{closure#0}
-T 656 clo 790 475 655 304
-e 53512 53529 656 -
-k 53512 53529 790 Fn 0 
-n t i32 p i32
-b 53513 53514 6
-e 53521 53529 26 -
-e 53521 53523 648 -
-n v is F 778
-e 53524 53525 6 -
-e 53527 53528 6 -
-b 53508 53509 656
-e 53559 53563 26 -
-c 53559 53563 687 2 656 468
-e 53559 53560 656 R
-e 53561 53562 6 -
-d 53593 53642 6 -
-e 53619 53620 6 -
-e 53668 53669 6 -
-b 53205 53206 6
-e 53702 53712 304 -
-e 53702 53706 626 -
-n v gone F 744
-e 53707 53711 428 -
-e 53707 53708 432 -
+e 53165 53170 26 -
+d 53197 53248 304 -
+e 53219 53230 304 -
+e 53219 53223 626 -
+n v gone F 747
+e 53224 53229 428 -
+e 53224 53225 432 -
 n v R K 533
-e 53709 53710 6 -
+e 53226 53228 6 -
+e 53270 53281 304 -
+e 53270 53274 626 -
+e 53275 53280 428 -
+e 53275 53276 432 -
+e 53277 53279 6 -
 end
-D 791 6a4014f183f42371a98c7e4a1448e991 core::programs::drops::parts_between
+D 789 6a4014f183f423716b2328e61c014a96 core::programs::drops::guard_in_guard
+env 789 0
+body 789 53339 53422 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 53339 53422 304 -
+e 53353 53375 304 -
+T 653 fnd 788
+e 53353 53359 653 -
+n v within F 788
+e 53360 53366 443 -
+e 53361 53362 6 -
+e 53364 53365 6 -
+e 53368 53374 443 -
+e 53369 53370 6 -
+e 53372 53373 6 -
+e 53389 53411 304 -
+e 53389 53395 653 -
+e 53396 53402 443 -
+e 53397 53398 6 -
+e 53400 53401 6 -
+e 53404 53410 443 -
+e 53405 53406 6 -
+e 53408 53409 6 -
+end
+D 790 6a4014f183f4237173e42dbf99cec6fc core::programs::drops::product
+env 790 0
+body 790 53462 53691 f 0 698 0 0 . 
+own 0
+param 53442 53443 560 0 560
+ret 304 304
+b 53442 53443 560
+d 53462 53691 304 -
+e 53476 53681 304 -
+e 53482 53483 560 -
+b 53503 53504 6
+b 53522 53523 6
+e 53535 53543 26 -
+e 53535 53537 648 -
+n v is F 781
+e 53538 53539 6 -
+e 53541 53542 6 -
+e 53547 53558 304 -
+e 53547 53551 626 -
+n v gone F 747
+e 53552 53557 428 -
+e 53552 53553 432 -
+n v R K 533
+e 53554 53556 6 -
+b 53584 53585 6
+b 53593 53594 6
+e 53609 53617 26 -
+e 53609 53611 648 -
+e 53612 53613 6 -
+e 53615 53616 6 -
+e 53621 53632 304 -
+e 53621 53625 626 -
+e 53626 53631 428 -
+e 53626 53627 432 -
+e 53628 53630 6 -
+e 53655 53666 304 -
+e 53655 53659 626 -
+e 53660 53665 428 -
+e 53660 53661 432 -
+e 53662 53664 6 -
+end
+D 791 6a4014f183f42371eb978ee5e062a799 core::programs::drops::guard_choices
 env 791 0
-body 791 53764 53851 f 0 698 0 0 . 
+body 791 53723 53830 f 0 698 0 0 . 
 own 0
-param 53749 53750 558 0 558
-ret 558 558
-b 53749 53750 558
-d 53764 53851 558 -
-T 657 fnp 1,0,rust-call:0 304 558
-D 792 6a4014f183f423716259b1e4e173ed9d core::programs::drops::parts_between::{closure#0}
-T 658 clo 792 6 657 602
-e 53786 53824 658 -
-k 53786 53824 792 FnOnce 2 vt.0:0 vt.0:1
-e 53789 53824 558 -
-n t Two S 659
-e 53798 53801 428 -
-e 53798 53799 558 -
-d 53806 53822 428 -
-e 53808 53815 428 -
-e 53808 53812 505 -
-n v make F 537
+ret 304 304
+d 53723 53830 304 -
+e 53737 53755 304 -
+T 654 fnd 790
+e 53737 53744 654 -
+n v product F 790
+e 53745 53754 560 -
+e 53746 53747 6 -
+e 53749 53750 6 -
+e 53752 53753 6 -
+e 53769 53787 304 -
+e 53769 53776 654 -
+e 53777 53786 560 -
+e 53778 53779 6 -
+e 53781 53782 6 -
+e 53784 53785 6 -
+e 53801 53819 304 -
+e 53801 53808 654 -
+e 53809 53818 560 -
+e 53810 53811 6 -
 e 53813 53814 6 -
-e 53817 53820 428 -
-e 53817 53818 558 -
-b 53782 53783 658
-e 53838 53841 558 -
-c 53838 53841 711 2 658 304
-e 53838 53839 658 -
+e 53816 53817 6 -
 end
-D 793 6a4014f183f42371021b72569428807d core::programs::drops::parts_some
-env 793 0
-body 793 53901 54024 f 0 698 0 0 . 
+D 792 6a4014f183f42371fbc8f55df9392f66 core::programs::drops::guard_with_loop
+env 792 0
+body 792 53864 54400 f 0 698 0 0 . 
 own 0
-param 53874 53875 558 0 558
-param 53882 53886 26 0 26
+ret 304 304
+d 53864 54400 304 -
+e 53902 54365 6 -
+e 53908 53914 443 -
+e 53909 53910 6 -
+e 53912 53913 6 -
+b 53938 53939 6
+b 53950 53951 6
+d 53980 54266 26 -
+e 54018 54025 428 -
+e 54018 54022 505 -
+n v make F 537
+e 54023 54024 6 -
+b 54014 54015 428
+e 54071 54075 26 -
+b 54063 54068 26
+d 54105 54152 304 -
+e 54111 54116 26 -
+d 54117 54152 304 -
+e 54127 54134 428 -
+e 54127 54131 505 -
+e 54132 54133 6 -
+b 54123 54124 428
+e 54136 54149 304 -
+e 54144 54149 26 -
+e 54136 54141 26 -
+T 655 fnp 1,0,rust-call:0 468 26
+D 793 6a4014f183f42371f8e77d0e26b1ee4b core::programs::drops::guard_with_loop::{closure#0}
+T 656 clo 793 475 655 304
+e 54189 54206 656 -
+k 54189 54206 793 Fn 0 
+n t i32 p i32
+b 54190 54191 6
+e 54198 54206 26 -
+e 54198 54200 648 -
+n v is F 781
+e 54201 54202 6 -
+e 54204 54205 6 -
+b 54185 54186 656
+e 54236 54240 26 -
+c 54236 54240 687 2 656 468
+e 54236 54237 656 R
+e 54238 54239 6 -
+d 54270 54319 6 -
+e 54296 54297 6 -
+e 54345 54346 6 -
+b 53882 53883 6
+e 54379 54389 304 -
+e 54379 54383 626 -
+n v gone F 747
+e 54384 54388 428 -
+e 54384 54385 432 -
+n v R K 533
+e 54386 54387 6 -
+end
+D 794 6a4014f183f42371a98c7e4a1448e991 core::programs::drops::parts_between
+env 794 0
+body 794 54441 54528 f 0 698 0 0 . 
+own 0
+param 54426 54427 558 0 558
 ret 558 558
-b 53874 53875 558
-b 53882 53886 26
-d 53901 54024 558 -
-T 659 tup 27 428 428
-D 794 6a4014f183f42371a9d5150e669affb8 core::programs::drops::parts_some::{closure#0}
-T 660 clo 794 6 657 659
-e 53939 53997 660 -
-k 53939 53997 794 FnOnce 3 Itake vt.0:0 vt.0:1
-d 53942 53997 558 -
-e 53944 53968 304 -
-e 53947 53951 26 -
-d 53952 53968 304 -
-e 53962 53965 428 -
-e 53962 53963 558 -
-b 53958 53959 428
-e 53969 53995 558 -
+b 54426 54427 558
+d 54441 54528 558 -
+T 657 fnp 1,0,rust-call:0 304 558
+D 795 6a4014f183f423716259b1e4e173ed9d core::programs::drops::parts_between::{closure#0}
+T 658 clo 795 6 657 602
+e 54463 54501 658 -
+k 54463 54501 795 FnOnce 2 vt.0:0 vt.0:1
+e 54466 54501 558 -
 n t Two S 659
-e 53978 53981 428 -
-e 53978 53979 558 -
-e 53986 53993 428 -
-e 53986 53990 505 -
+e 54475 54478 428 -
+e 54475 54476 558 -
+d 54483 54499 428 -
+e 54485 54492 428 -
+e 54485 54489 505 -
 n v make F 537
-e 53991 53992 6 -
-b 53919 53920 660
-e 54011 54014 558 -
-c 54011 54014 711 2 660 304
-e 54011 54012 660 -
+e 54490 54491 6 -
+e 54494 54497 428 -
+e 54494 54495 558 -
+b 54459 54460 658
+e 54515 54518 558 -
+c 54515 54518 711 2 658 304
+e 54515 54516 658 -
 end
-D 795 6a4014f183f4237120820436d831974f core::programs::drops::closure_parts
-env 795 0
-body 795 54056 54176 f 0 698 0 0 . 
-own 0
-ret 304 304
-d 54056 54176 304 -
-e 54070 54090 558 -
-T 661 fnd 791
-e 54070 54083 661 -
-n v parts_between F 791
-e 54084 54089 558 -
-e 54084 54087 597 -
-n v two F 658
-e 54104 54127 558 -
-T 662 fnd 793
-e 54104 54114 662 -
-n v parts_some F 793
-e 54115 54120 558 -
-e 54115 54118 597 -
-e 54122 54126 26 -
-e 54141 54165 558 -
-e 54141 54151 662 -
-e 54152 54157 558 -
-e 54152 54155 597 -
-e 54159 54164 26 -
-end
-D 796 6a4014f183f42371e6670554f8914359 core::programs::drops::by_name
+D 796 6a4014f183f42371021b72569428807d core::programs::drops::parts_some
 env 796 0
-body 796 54241 54367 f 0 698 0 0 . 
+body 796 54578 54701 f 0 698 0 0 . 
+own 0
+param 54551 54552 558 0 558
+param 54559 54563 26 0 26
+ret 558 558
+b 54551 54552 558
+b 54559 54563 26
+d 54578 54701 558 -
+T 659 tup 27 428 428
+D 797 6a4014f183f42371a9d5150e669affb8 core::programs::drops::parts_some::{closure#0}
+T 660 clo 797 6 657 659
+e 54616 54674 660 -
+k 54616 54674 797 FnOnce 3 Itake vt.0:0 vt.0:1
+d 54619 54674 558 -
+e 54621 54645 304 -
+e 54624 54628 26 -
+d 54629 54645 304 -
+e 54639 54642 428 -
+e 54639 54640 558 -
+b 54635 54636 428
+e 54646 54672 558 -
+n t Two S 659
+e 54655 54658 428 -
+e 54655 54656 558 -
+e 54663 54670 428 -
+e 54663 54667 505 -
+n v make F 537
+e 54668 54669 6 -
+b 54596 54597 660
+e 54688 54691 558 -
+c 54688 54691 711 2 660 304
+e 54688 54689 660 -
+end
+D 798 6a4014f183f4237120820436d831974f core::programs::drops::closure_parts
+env 798 0
+body 798 54733 54853 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 54241 54367 304 -
-e 54263 54277 616 -
-e 54263 54267 618 -
+d 54733 54853 304 -
+e 54747 54767 558 -
+T 661 fnd 794
+e 54747 54760 661 -
+n v parts_between F 794
+e 54761 54766 558 -
+e 54761 54764 597 -
+n v two F 658
+e 54781 54804 558 -
+T 662 fnd 796
+e 54781 54791 662 -
+n v parts_some F 796
+e 54792 54797 558 -
+e 54792 54795 597 -
+e 54799 54803 26 -
+e 54818 54842 558 -
+e 54818 54828 662 -
+e 54829 54834 558 -
+e 54829 54832 597 -
+e 54836 54841 26 -
+end
+D 799 6a4014f183f42371e6670554f8914359 core::programs::drops::by_name
+env 799 0
+body 799 54918 55044 f 0 698 0 0 . 
+own 0
+ret 304 304
+d 54918 55044 304 -
+e 54940 54954 616 -
+e 54940 54944 618 -
 n v Some V 56 506
-e 54268 54276 504 -
-e 54269 54276 428 -
-e 54269 54273 505 -
+e 54945 54953 504 -
+e 54946 54953 428 -
+e 54946 54950 505 -
 n v make F 537
-e 54274 54275 6 -
-b 54259 54260 616
-e 54299 54336 616 -
-e 54299 54326 618 -
+e 54951 54952 6 -
+b 54936 54937 616
+e 54976 55013 616 -
+e 54976 55003 618 -
 n t crate M 57
 m 57 t option M 58
 m 58 t Option S 56
-e 54327 54335 504 -
-e 54328 54335 428 -
-e 54328 54332 505 -
-e 54333 54334 6 -
-b 54295 54296 616
-e 54350 54356 304 -
-e 54350 54354 555 -
+e 55004 55012 504 -
+e 55005 55012 428 -
+e 55005 55009 505 -
+e 55010 55011 6 -
+b 54972 54973 616
+e 55027 55033 304 -
+e 55027 55031 555 -
 n v step F 539
 end
-D 797 6a4014f183f42371249722756c8ec43a core::programs::drops::by_type
-env 797 0
-body 797 54393 54441 f 0 698 0 0 . 
+D 800 6a4014f183f42371249722756c8ec43a core::programs::drops::by_type
+env 800 0
+body 800 55070 55118 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 54393 54441 304 -
-e 54403 54430 616 -
-e 54403 54420 618 -
+d 55070 55118 304 -
+e 55080 55107 616 -
+e 55080 55097 618 -
 ts Some 0
 n t Option S 56
-e 54421 54429 504 -
-e 54422 54429 428 -
-e 54422 54426 505 -
+e 55098 55106 504 -
+e 55099 55106 428 -
+e 55099 55103 505 -
 n v make F 537
-e 54427 54428 6 -
-b 54399 54400 616
-e 54432 54438 304 -
-e 54432 54436 555 -
+e 55104 55105 6 -
+b 55076 55077 616
+e 55109 55115 304 -
+e 55109 55113 555 -
 n v step F 539
 end
-D 798 6a4014f183f42371d5fb466e9f27ebce core::programs::drops::by_alias
-env 798 0
-body 798 54468 54509 f 0 698 0 0 . 
+D 801 6a4014f183f42371d5fb466e9f27ebce core::programs::drops::by_alias
+env 801 0
+body 801 55145 55186 f 0 698 0 0 . 
 own 0
 ret 304 304
-d 54468 54509 304 -
-e 54478 54498 616 -
-e 54478 54488 618 -
+d 55145 55186 304 -
+e 55155 55175 616 -
+e 55155 55165 618 -
 ts Some 0
-D 799 6a4014f183f42371e59d7f3096ffb50b core::programs::drops::Lent
-n t Lent A 799
-e 54489 54497 504 DR
-e 54490 54497 428 -
-e 54490 54494 505 -
+D 802 6a4014f183f42371e59d7f3096ffb50b core::programs::drops::Lent
+n t Lent A 802
+e 55166 55174 504 DR
+e 55167 55174 428 -
+e 55167 55171 505 -
 n v make F 537
-e 54495 54496 6 -
-b 54474 54475 616
-e 54500 54506 304 -
-e 54500 54504 555 -
+e 55172 55173 6 -
+b 55151 55152 616
+e 55177 55183 304 -
+e 55177 55181 555 -
 n v step F 539
 end
-D 800 6a4014f183f4237197036afd8c502527 core::told::{impl#0}::drop
-env 800 0
-D 801 6a4014f183f423710dec767b7eeb181f core::told::String
-T 663 adt 801
-D 802 6a4014f183f42371a11261f41235b046 core::told
-D 803 6a4014f183f42371e21c5c8f1b19415d core::told::{impl#0}
-body 800 55117 55119 f 663 802 803 0 . 
+D 803 6a4014f183f4237197036afd8c502527 core::told::{impl#0}::drop
+env 803 0
+D 804 6a4014f183f423710dec767b7eeb181f core::told::String
+T 663 adt 804
+D 805 6a4014f183f42371a11261f41235b046 core::told
+D 806 6a4014f183f42371e21c5c8f1b19415d core::told::{impl#0}
+body 803 55794 55796 f 663 805 806 0 . 
 own 0
 T 664 ref 1 2 663
-D 804 6a4014f183f4237139b28b71bc752cb5 core::told::{impl#0}::drop::'_
-T 665 rl 800:804
+D 807 6a4014f183f4237139b28b71bc752cb5 core::told::{impl#0}::drop::'_
+T 665 rl 803:807
 T 666 ref 1 665 663
-param 55106 55115 664 1 666
+param 55783 55792 664 1 666
 ret 304 304
-b 55111 55115 664
-d 55117 55119 304 -
+b 55788 55792 664
+d 55794 55796 304 -
 end
-D 805 6a4014f183f423717bd3775c044f11ad core::told::{impl#1}::new
-env 805 0
-D 806 6a4014f183f423714d34219985208829 core::told::{impl#1}
-body 805 55175 55196 f 663 802 806 0 . 
+D 808 6a4014f183f423717bd3775c044f11ad core::told::{impl#1}::new
+env 808 0
+D 809 6a4014f183f423714d34219985208829 core::told::{impl#1}
+body 808 55852 55873 f 663 805 809 0 . 
 own 0
 ret 663 663
-d 55175 55196 663 -
-e 55177 55194 663 -
-n t String S 801
-e 55191 55192 18 -
+d 55852 55873 663 -
+e 55854 55871 663 -
+n t String S 804
+e 55868 55869 18 -
 end
-D 807 6a4014f183f423717ae2a51d3d65b43c core::told::{impl#1}::push
-env 807 0
-body 807 55237 55239 f 663 802 806 0 . 
+D 810 6a4014f183f423717ae2a51d3d65b43c core::told::{impl#1}::push
+env 810 0
+body 810 55914 55916 f 663 805 809 0 . 
 own 0
-D 808 6a4014f183f42371ca7cff281f8cd4b9 core::told::{impl#1}::push::'_
-T 667 rl 807:808
+D 811 6a4014f183f42371ca7cff281f8cd4b9 core::told::{impl#1}::push::'_
+T 667 rl 810:811
 T 668 ref 1 667 663
-param 55217 55226 664 1 668
-param 55228 55229 30 0 30
+param 55894 55903 664 1 668
+param 55905 55906 30 0 30
 ret 304 304
-b 55222 55226 664
-b 55228 55229 30
-d 55237 55239 304 -
+b 55899 55903 664
+b 55905 55906 30
+d 55914 55916 304 -
 end
-D 809 6a4014f183f4237171b90c6f992baad2 core::told::{impl#2}::drop
-env 809 1 46
-D 810 6a4014f183f42371e87f130b6fa37023 core::told::Vec
-T 669 adt 810 45
-D 811 6a4014f183f42371f9084252ece85693 core::told::{impl#2}
-body 809 55389 55391 f 669 802 811 1 t. T
+D 812 6a4014f183f4237171b90c6f992baad2 core::told::{impl#2}::drop
+env 812 1 46
+D 813 6a4014f183f42371e87f130b6fa37023 core::told::Vec
+T 669 adt 813 45
+D 814 6a4014f183f42371f9084252ece85693 core::told::{impl#2}
+body 812 56066 56068 f 669 805 814 1 t. T
 own 0
 T 670 ref 1 2 669
-D 812 6a4014f183f4237199458cad6966c219 core::told::{impl#2}::drop::'_
-T 671 rl 809:812
+D 815 6a4014f183f4237199458cad6966c219 core::told::{impl#2}::drop::'_
+T 671 rl 812:815
 T 672 ref 1 671 669
-param 55378 55387 670 1 672
+param 56055 56064 670 1 672
 ret 304 304
-b 55383 55387 670
-d 55389 55391 304 -
+b 56060 56064 670
+d 56066 56068 304 -
 end
-D 813 6a4014f183f423711642e223304f7770 core::told::{impl#3}::len
-env 813 1 46
-D 814 6a4014f183f42371a936ea533d4db27d core::told::{impl#3}
-body 813 55454 55466 f 669 802 814 1 t. T
+D 816 6a4014f183f423711642e223304f7770 core::told::{impl#3}::len
+env 816 1 46
+D 817 6a4014f183f42371a936ea533d4db27d core::told::{impl#3}
+body 816 56131 56143 f 669 805 817 1 t. T
 own 0
 T 673 ref 0 2 669
-D 815 6a4014f183f42371f2738c0b731c3401 core::told::{impl#3}::len::'_
-T 674 rl 813:815
+D 818 6a4014f183f42371f2738c0b731c3401 core::told::{impl#3}::len::'_
+T 674 rl 816:818
 T 675 ref 0 674 669
-param 55438 55443 673 1 675
+param 56115 56120 673 1 675
 ret 18 18
-b 55439 55443 673
-d 55454 55466 18 -
-e 55456 55464 18 -
-e 55456 55460 673 D
+b 56116 56120 673
+d 56131 56143 18 -
+e 56133 56141 18 -
+e 56133 56137 673 D
 end
-D 816 6a4014f183f423712c1dd08283a7bf28 core::told::eat
-env 816 1 46
-body 816 55581 55583 f 0 802 0 0 t. T
+D 819 6a4014f183f423712c1dd08283a7bf28 core::told::eat
+env 819 1 46
+body 819 56258 56260 f 0 805 0 0 t. T
 own 0
-param 55571 55576 45 0 45
+param 56248 56253 45 0 45
 ret 304 304
-b 55571 55576 45
-d 55581 55583 304 -
+b 56248 56253 45
+d 56258 56260 304 -
 end
-D 817 6a4014f183f423718706fa1feb693619 core::told::drop
-env 817 1 46
-body 817 55613 55615 f 0 802 0 0 t. T
+D 820 6a4014f183f423718706fa1feb693619 core::told::drop
+env 820 1 46
+body 820 56290 56292 f 0 805 0 0 t. T
 own 0
-param 55603 55608 45 0 45
+param 56280 56285 45 0 45
 ret 304 304
-b 55603 55608 45
-d 55613 55615 304 -
+b 56280 56285 45
+d 56290 56292 304 -
 end
-D 818 6a4014f183f423716c941e36b013f0fb core::told::id
-env 818 1 46
-body 818 55648 55657 f 0 802 0 0 t. T
+D 821 6a4014f183f423716c941e36b013f0fb core::told::id
+env 821 1 46
+body 821 56325 56334 f 0 805 0 0 t. T
 own 0
-param 55633 55638 45 0 45
+param 56310 56315 45 0 45
 ret 45 45
-b 55633 55638 45
-d 55648 55657 45 -
-e 55650 55655 45 -
+b 56310 56315 45
+d 56325 56334 45 -
+e 56327 56332 45 -
 end
-D 819 6a4014f183f4237156a0768277808eb6 core::told::with_n
-env 819 0
-body 819 55692 55694 f 0 802 0 0 . 
-own 0
-param 55676 55677 18 0 18
-D 820 6a4014f183f4237174d531b11755de10 core::told::P
-T 676 adt 820
-param 55686 55687 676 0 676
-ret 304 304
-b 55676 55677 18
-b 55686 55687 676
-d 55692 55694 304 -
-end
-D 821 6a4014f183f42371a4caad54488b570b core::told::with_p
-env 821 0
-body 821 55729 55731 f 0 802 0 0 . 
-own 0
-param 55713 55714 676 0 676
-param 55719 55720 18 0 18
-ret 304 304
-b 55713 55714 676
-b 55719 55720 18
-d 55729 55731 304 -
-end
-D 822 6a4014f183f42371578dde3a1b339ad1 core::told::number_first
+D 822 6a4014f183f4237156a0768277808eb6 core::told::with_n
 env 822 0
-body 822 55777 55779 f 0 802 0 0 . 
+body 822 56369 56371 f 0 805 0 0 . 
 own 0
-param 55756 55757 6 0 6
-D 823 6a4014f183f4237191c5db07f0f3755e core::told::number_first::'_
-T 677 rl 822:823
-T 678 ref 1 677 6
-param 55764 55765 305 0 678
+param 56353 56354 18 0 18
+D 823 6a4014f183f4237174d531b11755de10 core::told::P
+T 676 adt 823
+param 56363 56364 676 0 676
 ret 304 304
-b 55756 55757 6
-b 55764 55765 305
-d 55777 55779 304 -
+b 56353 56354 18
+b 56363 56364 676
+d 56369 56371 304 -
 end
-D 824 6a4014f183f423717510015a0090fd02 core::told::number_last
+D 824 6a4014f183f42371a4caad54488b570b core::told::with_p
 env 824 0
-body 824 55824 55826 f 0 802 0 0 . 
+body 824 56406 56408 f 0 805 0 0 . 
 own 0
-D 825 6a4014f183f42371346c433975638bf7 core::told::number_last::'_
-T 679 rl 824:825
+param 56390 56391 676 0 676
+param 56396 56397 18 0 18
+ret 304 304
+b 56390 56391 676
+b 56396 56397 18
+d 56406 56408 304 -
+end
+D 825 6a4014f183f42371578dde3a1b339ad1 core::told::number_first
+env 825 0
+body 825 56454 56456 f 0 805 0 0 . 
+own 0
+param 56433 56434 6 0 6
+D 826 6a4014f183f4237191c5db07f0f3755e core::told::number_first::'_
+T 677 rl 825:826
+T 678 ref 1 677 6
+param 56441 56442 305 0 678
+ret 304 304
+b 56433 56434 6
+b 56441 56442 305
+d 56454 56456 304 -
+end
+D 827 6a4014f183f423717510015a0090fd02 core::told::number_last
+env 827 0
+body 827 56501 56503 f 0 805 0 0 . 
+own 0
+D 828 6a4014f183f42371346c433975638bf7 core::told::number_last::'_
+T 679 rl 827:828
 T 680 ref 1 679 6
-param 55803 55804 305 0 680
-param 55816 55817 6 0 6
+param 56480 56481 305 0 680
+param 56493 56494 6 0 6
 ret 304 304
-b 55803 55804 305
-b 55816 55817 6
-d 55824 55826 304 -
+b 56480 56481 305
+b 56493 56494 6
+d 56501 56503 304 -
 end
-D 826 6a4014f183f423712b653efbeab4dbd1 core::told::both
-env 826 0
-body 826 55873 55875 f 0 802 0 0 . 
-own 0
-T 681 adt 810 18
-T 682 ref 1 2 681
-D 827 6a4014f183f42371e1d0527dd002ea90 core::told::both::'_
-T 683 rl 826:827
-T 684 ref 1 683 681
-param 55843 55844 682 0 684
-param 55863 55864 18 0 18
-ret 304 304
-b 55843 55844 682
-b 55863 55864 18
-d 55873 55875 304 -
-end
-D 828 6a4014f183f423710b992b0d02292836 core::told::copy_field_then_move
-env 828 0
-body 828 55914 55932 f 0 802 0 0 . 
-own 0
-param 55908 55909 676 0 676
-ret 304 304
-b 55908 55909 676
-d 55914 55932 304 -
-e 55916 55930 304 -
-T 685 fnd 819
-e 55916 55922 685 -
-n v with_n F 819
-e 55923 55926 18 -
-e 55923 55924 676 -
-e 55928 55929 676 -
-end
-D 829 6a4014f183f4237122b1f284f5ac16ba core::told::move_then_copy_field
+D 829 6a4014f183f423712b653efbeab4dbd1 core::told::both
 env 829 0
-body 829 55971 55982 f 0 802 0 0 . 
+body 829 56550 56552 f 0 805 0 0 . 
 own 0
-param 55965 55966 676 0 676
+T 681 adt 813 18
+T 682 ref 1 2 681
+D 830 6a4014f183f42371e1d0527dd002ea90 core::told::both::'_
+T 683 rl 829:830
+T 684 ref 1 683 681
+param 56520 56521 682 0 684
+param 56540 56541 18 0 18
 ret 304 304
-b 55965 55966 676
-d 55971 55982 304 -
-d 55973 55980 426 N
+b 56520 56521 682
+b 56540 56541 18
+d 56550 56552 304 -
 end
-D 830 6a4014f183f42371ddd0ae751fc97c6a core::told::copy_then_mut
-env 830 0
-body 830 56020 56047 f 0 802 0 0 . 
-own 0
-param 56008 56013 6 0 6
-ret 304 304
-b 56012 56013 6
-d 56020 56047 304 -
-e 56022 56045 304 -
-T 686 fnd 822
-e 56022 56034 686 -
-n v number_first F 822
-e 56035 56036 6 -
-e 56038 56044 305 D2
-e 56043 56044 6 -
-end
-D 831 6a4014f183f4237196fe623b8be1919d core::told::mut_then_copy
+D 831 6a4014f183f423710b992b0d02292836 core::told::copy_field_then_move
 env 831 0
-body 831 56085 56096 f 0 802 0 0 . 
+body 831 56591 56609 f 0 805 0 0 . 
 own 0
-param 56073 56078 6 0 6
+param 56585 56586 676 0 676
 ret 304 304
-b 56077 56078 6
-d 56085 56096 304 -
-d 56087 56094 426 N
+b 56585 56586 676
+d 56591 56609 304 -
+e 56593 56607 304 -
+T 685 fnd 822
+e 56593 56599 685 -
+n v with_n F 822
+e 56600 56603 18 -
+e 56600 56601 676 -
+e 56605 56606 676 -
 end
-D 832 6a4014f183f42371eaf6de7521cd4a32 core::told::reborrow_arg_two_phase
+D 832 6a4014f183f4237122b1f284f5ac16ba core::told::move_then_copy_field
 env 832 0
-body 832 56151 56171 f 0 802 0 0 . 
+body 832 56648 56659 f 0 805 0 0 . 
 own 0
-D 833 6a4014f183f423714737aa6c6a970883 core::told::reborrow_arg_two_phase::'_
-T 687 rl 832:833
-T 688 ref 1 687 681
-param 56131 56132 682 0 688
+param 56642 56643 676 0 676
 ret 304 304
-b 56131 56132 682
-d 56151 56171 304 -
-e 56153 56169 304 -
-T 689 fnd 826
-e 56153 56157 689 -
-n v both F 826
-e 56158 56159 682 D2
-ts len 0
-e 56161 56168 18 -
-c 56161 56168 813 1 18
-e 56161 56162 682 DR
+b 56642 56643 676
+d 56648 56659 304 -
+d 56650 56657 426 N
 end
-D 834 6a4014f183f423719b2f8f6b32c07c4b core::told::explicit_mut_arg
+D 833 6a4014f183f42371ddd0ae751fc97c6a core::told::copy_then_mut
+env 833 0
+body 833 56697 56724 f 0 805 0 0 . 
+own 0
+param 56685 56690 6 0 6
+ret 304 304
+b 56689 56690 6
+d 56697 56724 304 -
+e 56699 56722 304 -
+T 686 fnd 825
+e 56699 56711 686 -
+n v number_first F 825
+e 56712 56713 6 -
+e 56715 56721 305 D2
+e 56720 56721 6 -
+end
+D 834 6a4014f183f4237196fe623b8be1919d core::told::mut_then_copy
 env 834 0
-body 834 56219 56230 f 0 802 0 0 . 
+body 834 56762 56773 f 0 805 0 0 . 
 own 0
-param 56200 56205 681 0 681
+param 56750 56755 6 0 6
 ret 304 304
-b 56204 56205 681
-d 56219 56230 304 -
-d 56221 56228 426 N
+b 56754 56755 6
+d 56762 56773 304 -
+d 56764 56771 426 N
 end
-D 835 6a4014f183f42371a8643c9d58f3dec2 core::told::unit_struct_moved_twice
+D 835 6a4014f183f42371eaf6de7521cd4a32 core::told::reborrow_arg_two_phase
 env 835 0
-body 835 56268 56279 f 0 802 0 0 . 
+body 835 56828 56848 f 0 805 0 0 . 
+own 0
+D 836 6a4014f183f423714737aa6c6a970883 core::told::reborrow_arg_two_phase::'_
+T 687 rl 835:836
+T 688 ref 1 687 681
+param 56808 56809 682 0 688
+ret 304 304
+b 56808 56809 682
+d 56828 56848 304 -
+e 56830 56846 304 -
+T 689 fnd 829
+e 56830 56834 689 -
+n v both F 829
+e 56835 56836 682 D2
+ts len 0
+e 56838 56845 18 -
+c 56838 56845 816 1 18
+e 56838 56839 682 DR
+end
+D 837 6a4014f183f423719b2f8f6b32c07c4b core::told::explicit_mut_arg
+env 837 0
+body 837 56896 56907 f 0 805 0 0 . 
+own 0
+param 56877 56882 681 0 681
+ret 304 304
+b 56881 56882 681
+d 56896 56907 304 -
+d 56898 56905 426 N
+end
+D 838 6a4014f183f42371a8643c9d58f3dec2 core::told::unit_struct_moved_twice
+env 838 0
+body 838 56945 56956 f 0 805 0 0 . 
 own 0
 ret 304 304
-d 56268 56279 304 -
-d 56270 56277 426 N
+d 56945 56956 304 -
+d 56947 56954 426 N
 end
-D 836 6a4014f183f42371a2a842a90c3eb32d core::told::false_edge
-env 836 0
-body 836 56324 56335 f 0 802 0 0 . 
+D 839 6a4014f183f42371a2a842a90c3eb32d core::told::false_edge
+env 839 0
+body 839 57001 57012 f 0 805 0 0 . 
 own 0
 T 690 tup 26 26
 T 691 ref 1 2 690
-D 837 6a4014f183f423710796d95deb690397 core::told::false_edge::'_
-T 692 rl 836:837
+D 840 6a4014f183f423710796d95deb690397 core::told::false_edge::'_
+T 692 rl 839:840
 T 693 ref 1 692 690
-param 56302 56303 691 0 693
+param 56979 56980 691 0 693
 ret 304 304
-b 56302 56303 691
-d 56324 56335 304 -
-d 56326 56333 426 N
+b 56979 56980 691
+d 57001 57012 304 -
+d 57003 57010 426 N
 end
-D 838 6a4014f183f4237138d307d834f0a64e core::told::const_condition
-env 838 0
-body 838 56365 56376 f 0 802 0 0 . 
-own 0
-ret 304 304
-d 56365 56376 304 -
-d 56367 56374 426 N
-end
-D 839 6a4014f183f42371e69cb3bf96a43237 core::told::while_true
-env 839 0
-body 839 56408 56419 f 0 802 0 0 . 
-own 0
-ret 6 6
-d 56408 56419 6 -
-d 56410 56417 426 N
-end
-D 840 6a4014f183f4237196c6f60732545ee0 core::told::loop_
-env 840 0
-body 840 56446 56481 f 0 802 0 0 . 
-own 0
-ret 6 6
-d 56446 56481 6 -
-b 56452 56453 6
-d 56455 56477 304 -
-e 56462 56467 304 -
-e 56466 56467 6 -
-e 56462 56463 6 -
-e 56469 56474 426 -
-e 56478 56479 6 -
-end
-D 841 6a4014f183f4237160704671871cbaae core::told::dead_code_after_return
+D 841 6a4014f183f4237138d307d834f0a64e core::told::const_condition
 env 841 0
-body 841 56518 56619 f 0 802 0 0 . 
+body 841 57042 57053 f 0 805 0 0 . 
 own 0
 ret 304 304
-d 56518 56619 426 N
-e 56540 56541 6 -
-b 56536 56537 6
-e 56559 56565 305 -
-e 56564 56565 6 -
-b 56555 56556 305
-e 56575 56581 426 -
-e 56591 56596 304 -
-e 56595 56596 6 -
-e 56591 56592 6 -
-e 56606 56612 304 -
-T 694 fnd 816 305
-e 56606 56609 694 -
-n v eat F 816
-e 56610 56611 305 -
+d 57042 57053 304 -
+d 57044 57051 426 N
 end
-D 842 6a4014f183f4237173040c1729f290fb core::told::arms_made_shared
+D 842 6a4014f183f42371e69cb3bf96a43237 core::told::while_true
 env 842 0
-body 842 56689 56786 f 0 802 0 0 . 
+body 842 57085 57096 f 0 805 0 0 . 
 own 0
-param 56652 56653 26 0 26
-D 843 6a4014f183f423713f788d271b594719 core::told::arms_made_shared::'a
-T 695 rl 842:843
-T 696 ref 1 695 6
-param 56661 56662 305 0 696
-T 697 ref 0 695 6
-param 56677 56678 7 0 697
+ret 6 6
+d 57085 57096 6 -
+d 57087 57094 426 N
+end
+D 843 6a4014f183f4237196c6f60732545ee0 core::told::loop_
+env 843 0
+body 843 57123 57158 f 0 805 0 0 . 
+own 0
+ret 6 6
+d 57123 57158 6 -
+b 57129 57130 6
+d 57132 57154 304 -
+e 57139 57144 304 -
+e 57143 57144 6 -
+e 57139 57140 6 -
+e 57146 57151 426 -
+e 57155 57156 6 -
+end
+D 844 6a4014f183f4237160704671871cbaae core::told::dead_code_after_return
+env 844 0
+body 844 57195 57296 f 0 805 0 0 . 
+own 0
 ret 304 304
-b 56652 56653 26
-b 56661 56662 305
-b 56677 56678 7
-d 56689 56786 304 -
-e 56713 56747 7 DR
-e 56719 56720 26 -
-e 56731 56732 305 DR
-e 56743 56744 7 DR
-b 56703 56704 7
+d 57195 57296 426 N
+e 57217 57218 6 -
+b 57213 57214 6
+e 57236 57242 305 -
+e 57241 57242 6 -
+b 57232 57233 305
+e 57252 57258 426 -
+e 57268 57273 304 -
+e 57272 57273 6 -
+e 57268 57269 6 -
+e 57283 57289 304 -
+T 694 fnd 819 305
+e 57283 57286 694 -
+n v eat F 819
+e 57287 57288 305 -
+end
+D 845 6a4014f183f4237173040c1729f290fb core::told::arms_made_shared
+env 845 0
+body 845 57366 57463 f 0 805 0 0 . 
+own 0
+param 57329 57330 26 0 26
+D 846 6a4014f183f423713f788d271b594719 core::told::arms_made_shared::'a
+T 695 rl 845:846
+T 696 ref 1 695 6
+param 57338 57339 305 0 696
+T 697 ref 0 695 6
+param 57354 57355 7 0 697
+ret 304 304
+b 57329 57330 26
+b 57338 57339 305
+b 57354 57355 7
+d 57366 57463 304 -
+e 57390 57424 7 DR
+e 57396 57397 26 -
+e 57408 57409 305 DR
+e 57420 57421 7 DR
+b 57380 57381 7
 n t i32 p i32
-e 56757 56763 304 -
-T 698 fnd 816 7
-e 56757 56760 698 -
-n v eat F 816
-e 56761 56762 7 -
-e 56773 56779 304 -
-e 56773 56776 694 -
-e 56777 56778 305 -
+e 57434 57440 304 -
+T 698 fnd 819 7
+e 57434 57437 698 -
+n v eat F 819
+e 57438 57439 7 -
+e 57450 57456 304 -
+e 57450 57453 694 -
+e 57454 57455 305 -
 u 7
 end
-D 844 6a4014f183f42371ece3c5741179d835 core::told::unique_capture
-env 844 0
-body 844 56826 56848 f 0 802 0 0 . 
-own 0
-D 845 6a4014f183f42371d6011ac17bc65cf2 core::told::unique_capture::'_
-T 699 rl 844:845
-T 700 ref 1 699 6
-param 56813 56814 305 0 700
-ret 304 304
-b 56813 56814 305
-d 56826 56848 304 -
-D 846 6a4014f183f423710f52ac113d2ee4f1 core::told::unique_capture::{closure#0}
-T 701 clo 846 584 599 586
-e 56836 56845 701 -
-k 56836 56845 846 FnMut 1 Mx.*
-e 56839 56845 304 -
-e 56844 56845 6 -
-e 56839 56841 6 -
-e 56840 56841 305 -
-b 56832 56833 701
-end
-D 847 6a4014f183f42371770c0b1a6fc119dd core::told::unique_capture_ok
+D 847 6a4014f183f42371ece3c5741179d835 core::told::unique_capture
 env 847 0
-body 847 56891 56958 f 0 802 0 0 . 
+body 847 57503 57525 f 0 805 0 0 . 
 own 0
-D 848 6a4014f183f42371ab589a0512adf253 core::told::unique_capture_ok::'_
-T 702 rl 847:848
-T 703 ref 1 702 6
-param 56878 56879 305 0 703
+D 848 6a4014f183f42371d6011ac17bc65cf2 core::told::unique_capture::'_
+T 699 rl 847:848
+T 700 ref 1 699 6
+param 57490 57491 305 0 700
 ret 304 304
-b 56878 56879 305
-d 56891 56958 304 -
-D 849 6a4014f183f42371f8a5acfa6bd7fe85 core::told::unique_capture_ok::{closure#0}
-T 704 clo 849 584 599 586
-e 56913 56922 704 -
-k 56913 56922 849 FnMut 1 Mx.*
-e 56916 56922 304 -
-e 56921 56922 6 -
-e 56916 56918 6 -
-e 56917 56918 305 -
-b 56909 56910 704
-e 56932 56935 304 -
-c 56932 56935 690 2 704 304
-e 56932 56933 704 M
-e 56945 56951 304 -
-e 56945 56948 694 -
-n v eat F 816
-e 56949 56950 305 -
+b 57490 57491 305
+d 57503 57525 304 -
+D 849 6a4014f183f423710f52ac113d2ee4f1 core::told::unique_capture::{closure#0}
+T 701 clo 849 584 599 586
+e 57513 57522 701 -
+k 57513 57522 849 FnMut 1 Mx.*
+e 57516 57522 304 -
+e 57521 57522 6 -
+e 57516 57518 6 -
+e 57517 57518 305 -
+b 57509 57510 701
 end
-D 850 6a4014f183f42371cbdf820c8d7e62f6 core::told::capture_part
+D 850 6a4014f183f42371770c0b1a6fc119dd core::told::unique_capture_ok
 env 850 0
-body 850 56993 57036 f 0 802 0 0 . 
+body 850 57568 57635 f 0 805 0 0 . 
 own 0
-param 56983 56988 676 0 676
+D 851 6a4014f183f42371ab589a0512adf253 core::told::unique_capture_ok::'_
+T 702 rl 850:851
+T 703 ref 1 702 6
+param 57555 57556 305 0 703
 ret 304 304
-b 56987 56988 676
-d 56993 57036 304 -
+b 57555 57556 305
+d 57568 57635 304 -
+D 852 6a4014f183f42371f8a5acfa6bd7fe85 core::told::unique_capture_ok::{closure#0}
+T 704 clo 852 584 599 586
+e 57590 57599 704 -
+k 57590 57599 852 FnMut 1 Mx.*
+e 57593 57599 304 -
+e 57598 57599 6 -
+e 57593 57595 6 -
+e 57594 57595 305 -
+b 57586 57587 704
+e 57609 57612 304 -
+c 57609 57612 690 2 704 304
+e 57609 57610 704 M
+e 57622 57628 304 -
+e 57622 57625 694 -
+n v eat F 819
+e 57626 57627 305 -
+end
+D 853 6a4014f183f42371cbdf820c8d7e62f6 core::told::capture_part
+env 853 0
+body 853 57670 57713 f 0 805 0 0 . 
+own 0
+param 57660 57665 676 0 676
+ret 304 304
+b 57664 57665 676
+d 57670 57713 304 -
 T 705 fnp 1,0,rust-call:0 304 18
 T 706 tup 19
-D 851 6a4014f183f42371c0d3c0299f2b9f53 core::told::capture_part::{closure#0}
-T 707 clo 851 475 705 706
-e 57003 57013 707 -
-k 57003 57013 851 Fn 1 Ip.0:0
-e 57006 57013 18 -
-e 57006 57009 18 -
-e 57006 57007 676 -
-e 57012 57013 18 -
-b 56999 57000 707
+D 854 6a4014f183f42371c0d3c0299f2b9f53 core::told::capture_part::{closure#0}
+T 707 clo 854 475 705 706
+e 57680 57690 707 -
+k 57680 57690 854 Fn 1 Ip.0:0
+e 57683 57690 18 -
+e 57683 57686 18 -
+e 57683 57684 676 -
+e 57689 57690 18 -
+b 57676 57677 707
 ts push 0
-e 57015 57028 304 -
-e 57015 57018 663 2
-e 57015 57016 676 -
-e 57024 57027 30 -
-e 57030 57033 18 -
-c 57030 57033 687 2 707 304
-e 57030 57031 707 R
+e 57692 57705 304 -
+e 57692 57695 663 2
+e 57692 57693 676 -
+e 57701 57704 30 -
+e 57707 57710 18 -
+c 57707 57710 687 2 707 304
+e 57707 57708 707 R
 end
-D 852 6a4014f183f423719b272c1b500c3941 core::told::capture_only_wild
-env 852 0
-body 852 57077 57169 f 0 802 0 0 . 
-own 0
-param 57066 57067 663 0 663
-ret 304 304
-b 57066 57067 663
-d 57077 57169 304 -
-T 708 ref 0 2 663
-e 57095 57097 708 -
-e 57096 57097 663 -
-b 57091 57092 708
-D 853 6a4014f183f423712d6f913d68884a21 core::told::capture_only_wild::{closure#0}
-T 709 clo 853 475 599 304
-e 57115 57132 709 -
-k 57115 57132 853 Fn 0 
-d 57118 57132 304 -
-e 57128 57129 708 -
-b 57111 57112 709
-e 57142 57149 304 -
-T 710 fnd 817 663
-e 57142 57146 710 -
-n v drop F 817
-e 57147 57148 663 -
-e 57159 57162 304 -
-c 57159 57162 687 2 709 304
-e 57159 57160 709 R
-end
-D 854 6a4014f183f4237111f61be400a4a6b5 core::told::scope_end_no_drop
-env 854 0
-body 854 57201 57212 f 0 802 0 0 . 
-own 0
-ret 304 304
-d 57201 57212 304 -
-d 57203 57210 426 N
-end
-D 855 6a4014f183f42371f349e10524e28059 core::told::temp_end_no_drop
+D 855 6a4014f183f423719b272c1b500c3941 core::told::capture_only_wild
 env 855 0
-body 855 57243 57254 f 0 802 0 0 . 
+body 855 57754 57846 f 0 805 0 0 . 
 own 0
+param 57743 57744 663 0 663
 ret 304 304
-d 57243 57254 304 -
-d 57245 57252 426 N
+b 57743 57744 663
+d 57754 57846 304 -
+T 708 ref 0 2 663
+e 57772 57774 708 -
+e 57773 57774 663 -
+b 57768 57769 708
+D 856 6a4014f183f423712d6f913d68884a21 core::told::capture_only_wild::{closure#0}
+T 709 clo 856 475 599 304
+e 57792 57809 709 -
+k 57792 57809 856 Fn 0 
+d 57795 57809 304 -
+e 57805 57806 708 -
+b 57788 57789 709
+e 57819 57826 304 -
+T 710 fnd 820 663
+e 57819 57823 710 -
+n v drop F 820
+e 57824 57825 663 -
+e 57836 57839 304 -
+c 57836 57839 687 2 709 304
+e 57836 57837 709 R
 end
-D 856 6a4014f183f42371a35d27a7eaea1cae core::told::let_wild_of_place
-env 856 0
-body 856 57295 57306 f 0 802 0 0 . 
-own 0
-param 57284 57285 663 0 663
-ret 304 304
-b 57284 57285 663
-d 57295 57306 304 -
-d 57297 57304 426 N
-end
-D 857 6a4014f183f423718568bf4f8af80ec9 core::told::match_wildcard_only
+D 857 6a4014f183f4237111f61be400a4a6b5 core::told::scope_end_no_drop
 env 857 0
-body 857 57349 57360 f 0 802 0 0 . 
+body 857 57878 57889 f 0 805 0 0 . 
 own 0
-param 57338 57339 663 0 663
 ret 304 304
-b 57338 57339 663
-d 57349 57360 304 -
-d 57351 57358 426 N
+d 57878 57889 304 -
+d 57880 57887 426 N
 end
-D 858 6a4014f183f42371968d516c127db4ad core::told::statement_reads_place
+D 858 6a4014f183f42371f349e10524e28059 core::told::temp_end_no_drop
 env 858 0
-body 858 57396 57407 f 0 802 0 0 . 
+body 858 57920 57931 f 0 805 0 0 . 
 own 0
 ret 304 304
-d 57396 57407 304 -
-d 57398 57405 426 N
+d 57920 57931 304 -
+d 57922 57929 426 N
 end
-D 859 6a4014f183f42371a2d4f874b61dcae9 core::told::not_mut_in_loop
+D 859 6a4014f183f42371a35d27a7eaea1cae core::told::let_wild_of_place
 env 859 0
-body 859 57437 57471 f 0 802 0 0 . 
+body 859 57972 57983 f 0 805 0 0 . 
 own 0
+param 57961 57962 663 0 663
 ret 304 304
-d 57437 57471 304 -
-d 57439 57469 426 N
-b 57450 57451 6
-e 57453 57458 304 -
-e 57457 57458 6 -
-e 57453 57454 6 -
-e 57460 57466 304 -
-T 711 fnd 816 6
-e 57460 57463 711 -
-n v eat F 816
-e 57464 57465 6 -
+b 57961 57962 663
+d 57972 57983 304 -
+d 57974 57981 426 N
 end
-D 860 6a4014f183f42371de24b22e6d4b8f12 core::told::written_type
+D 860 6a4014f183f423718568bf4f8af80ec9 core::told::match_wildcard_only
 env 860 0
-body 860 57511 57522 f 0 802 0 0 . 
+body 860 58026 58037 f 0 805 0 0 . 
 own 0
-D 861 6a4014f183f42371fb5fc4b23a97f294 core::told::written_type::'a
-T 712 rl 860:861
-T 713 ref 0 712 1
-param 57500 57501 3 0 713
+param 58015 58016 663 0 663
 ret 304 304
-b 57500 57501 3
-d 57511 57522 304 -
-d 57513 57520 426 N
+b 58015 58016 663
+d 58026 58037 304 -
+d 58028 58035 426 N
 end
-D 862 6a4014f183f42371a26fd7ce92c118b0 core::told::cast
+D 861 6a4014f183f42371968d516c127db4ad core::told::statement_reads_place
+env 861 0
+body 861 58073 58084 f 0 805 0 0 . 
+own 0
+ret 304 304
+d 58073 58084 304 -
+d 58075 58082 426 N
+end
+D 862 6a4014f183f42371a2d4f874b61dcae9 core::told::not_mut_in_loop
 env 862 0
-body 862 57554 57565 f 0 802 0 0 . 
-own 0
-D 863 6a4014f183f423715f54bc978a750cd7 core::told::cast::'a
-T 714 rl 862:863
-T 715 ref 0 714 1
-param 57543 57544 3 0 715
-ret 304 304
-b 57543 57544 3
-d 57554 57565 304 -
-d 57556 57563 426 N
-end
-D 864 6a4014f183f42371d32edae6a6e3d70e core::told::for_static
-T 716 to 45 440
-env 864 2 716 46
-body 864 57602 57604 f 0 802 0 0 t. T
+body 862 58114 58148 f 0 805 0 0 . 
 own 0
 ret 304 304
-d 57602 57604 304 -
+d 58114 58148 304 -
+d 58116 58146 426 N
+b 58127 58128 6
+e 58130 58135 304 -
+e 58134 58135 6 -
+e 58130 58131 6 -
+e 58137 58143 304 -
+T 711 fnd 819 6
+e 58137 58140 711 -
+n v eat F 819
+e 58141 58142 6 -
 end
-D 865 6a4014f183f42371e7c9cc804f511727 core::told::turbofish
+D 863 6a4014f183f42371de24b22e6d4b8f12 core::told::written_type
+env 863 0
+body 863 58188 58199 f 0 805 0 0 . 
+own 0
+D 864 6a4014f183f42371fb5fc4b23a97f294 core::told::written_type::'a
+T 712 rl 863:864
+T 713 ref 0 712 1
+param 58177 58178 3 0 713
+ret 304 304
+b 58177 58178 3
+d 58188 58199 304 -
+d 58190 58197 426 N
+end
+D 865 6a4014f183f42371a26fd7ce92c118b0 core::told::cast
 env 865 0
-body 865 57641 57652 f 0 802 0 0 . 
+body 865 58231 58242 f 0 805 0 0 . 
 own 0
-D 866 6a4014f183f42371cff9c1c8796df87d core::told::turbofish::'a
-T 717 rl 865:866
-T 718 ref 0 717 1
-param 57630 57631 3 0 718
+D 866 6a4014f183f423715f54bc978a750cd7 core::told::cast::'a
+T 714 rl 865:866
+T 715 ref 0 714 1
+param 58220 58221 3 0 715
 ret 304 304
-b 57630 57631 3
-d 57641 57652 304 -
-d 57643 57650 426 N
+b 58220 58221 3
+d 58231 58242 304 -
+d 58233 58240 426 N
 end
-D 867 6a4014f183f423719ab5b5312aff5981 core::told::closure_param_named_life
-env 867 0
-body 867 57704 57768 f 0 802 0 0 . 
+D 867 6a4014f183f42371d32edae6a6e3d70e core::told::for_static
+T 716 to 45 440
+env 867 2 716 46
+body 867 58279 58281 f 0 805 0 0 t. T
 own 0
-D 868 6a4014f183f42371ec1bd83d4e9041d9 core::told::closure_param_named_life::'a
-T 719 rl 867:868
-T 720 ref 0 719 1
-param 57693 57694 3 0 720
 ret 304 304
-b 57693 57694 3
-d 57704 57768 304 -
+d 58279 58281 304 -
+end
+D 868 6a4014f183f42371e7c9cc804f511727 core::told::turbofish
+env 868 0
+body 868 58318 58329 f 0 805 0 0 . 
+own 0
+D 869 6a4014f183f42371cff9c1c8796df87d core::told::turbofish::'a
+T 717 rl 868:869
+T 718 ref 0 717 1
+param 58307 58308 3 0 718
+ret 304 304
+b 58307 58308 3
+d 58318 58329 304 -
+d 58320 58327 426 N
+end
+D 870 6a4014f183f423719ab5b5312aff5981 core::told::closure_param_named_life
+env 870 0
+body 870 58381 58445 f 0 805 0 0 . 
+own 0
+D 871 6a4014f183f42371ec1bd83d4e9041d9 core::told::closure_param_named_life::'a
+T 719 rl 870:871
+T 720 ref 0 719 1
+param 58370 58371 3 0 720
+ret 304 304
+b 58370 58371 3
+d 58381 58445 304 -
 T 721 tup 3 536
 T 722 fnp 1,0,rust-call:1 721 304
-D 869 6a4014f183f42371f064029b52e03aee core::told::closure_param_named_life::{closure#0}
-T 723 clo 869 475 722 304
-e 57722 57744 723 -
-k 57722 57744 869 Fn 0 
+D 872 6a4014f183f42371f064029b52e03aee core::told::closure_param_named_life::{closure#0}
+T 723 clo 872 475 722 304
+e 58399 58421 723 -
+k 58399 58421 872 Fn 0 
 n t u8 p u8
-b 57723 57724 3
-b 57734 57735 3
-d 57742 57744 304 -
-b 57718 57719 723
-e 57754 57761 304 -
+b 58400 58401 3
+b 58411 58412 3
+d 58419 58421 304 -
+b 58395 58396 723
+e 58431 58438 304 -
 T 724 tup 3 3
-c 57754 57761 687 2 723 724
-e 57754 57755 723 R
-e 57756 57757 3 -
-e 57759 57760 3 DR
+c 58431 58438 687 2 723 724
+e 58431 58432 723 R
+e 58433 58434 3 -
+e 58436 58437 3 DR
 end
-D 870 6a4014f183f42371032e1c65afe22892 core::told::{impl#4}::new
-env 870 1 412
-D 871 6a4014f183f4237143c99f7e69b0fdff core::told::Lent
-T 725 adt 871 38 39
-D 872 6a4014f183f42371c4c86edc6466f8e8 core::told::{impl#4}
-body 870 57997 58009 f 725 802 872 2 rt. 'a T
+D 873 6a4014f183f42371032e1c65afe22892 core::told::{impl#4}::new
+env 873 1 412
+D 874 6a4014f183f4237143c99f7e69b0fdff core::told::Lent
+T 725 adt 874 38 39
+D 875 6a4014f183f42371c4c86edc6466f8e8 core::told::{impl#4}
+body 873 58674 58686 f 725 805 875 2 rt. 'a T
 own 0
-param 57971 57973 41 0 40
-T 726 adt 871 2 39
+param 58648 58650 41 0 40
+T 726 adt 874 2 39
 ret 726 725
-b 57971 57973 41
-d 57997 58009 726 -
-e 57999 58007 726 -
-D 873 6a4014f183f42371df998484a3f8c3ce core::told::Lent::{constructor#0}
-T 727 fnd 873 2 39
-e 57999 58003 727 -
-n v Lent K 871
-e 58004 58006 41 DR
+b 58648 58650 41
+d 58674 58686 726 -
+e 58676 58684 726 -
+D 876 6a4014f183f42371df998484a3f8c3ce core::told::Lent::{constructor#0}
+T 727 fnd 876 2 39
+e 58676 58680 727 -
+n v Lent K 874
+e 58681 58683 41 DR
 end
-D 874 6a4014f183f42371686a51d6b2c2e2c8 core::told::{impl#4}::names_and_aliases
-env 874 1 412
-body 874 58066 58362 f 725 802 872 2 rt. 'a T
+D 877 6a4014f183f42371686a51d6b2c2e2c8 core::told::{impl#4}::names_and_aliases
+env 877 1 412
+body 877 58743 59039 f 725 805 875 2 rt. 'a T
 own 0
-param 58047 58051 726 0 725
-D 875 6a4014f183f423715d486811931b918b core::told::{impl#4}::names_and_aliases::'b
-T 728 rl 874:875
+param 58724 58728 726 0 725
+D 878 6a4014f183f423715d486811931b918b core::told::{impl#4}::names_and_aliases::'b
+T 728 rl 877:878
 T 729 ref 0 728 10
-param 58053 58055 11 0 729
+param 58730 58732 11 0 729
 ret 304 304
-b 58047 58051 726
-b 58053 58055 11
-d 58066 58362 304 -
-e 58097 58103 41 -
-e 58097 58101 726 -
-b 58084 58087 41
-D 876 6a4014f183f423712c77b621c774a0e6 core::told::{impl#4}::T
+b 58724 58728 726
+b 58730 58732 11
+d 58743 59039 304 -
+e 58774 58780 41 -
+e 58774 58778 726 -
+b 58761 58764 41
+D 879 6a4014f183f423712c77b621c774a0e6 core::told::{impl#4}::T
 n t T P 1
-e 58135 58144 726 -
-e 58135 58139 727 -
-n v Lent K 871
-e 58140 58143 41 DR
-b 58121 58126 726
+e 58812 58821 726 -
+e 58812 58816 727 -
+n v Lent K 874
+e 58817 58820 41 DR
+b 58798 58803 726
 n t Self z 725
 T 730 tup 11 41
-e 58188 58197 730 -
-e 58189 58191 11 -
-e 58193 58196 41 DR
-b 58162 58167 730
+e 58865 58874 730 -
+e 58866 58868 11 -
+e 58870 58873 41 DR
+b 58839 58844 730
 n t u32 p u32
-T 731 adt 871 2 3
+T 731 adt 874 2 3
 T 732 adt 56 731
-e 58244 58256 732 -
+e 58921 58933 732 -
 n t Option S 56
-b 58215 58220 732
-D 877 6a4014f183f42371d19cbe0a701c3c65 core::told::Forever
-n t Forever A 877
+b 58892 58897 732
+D 880 6a4014f183f42371d19cbe0a701c3c65 core::told::Forever
+n t Forever A 880
 T 733 fnp 1,0,Rust:1 3 536 304
-e 58298 58303 733 -
-D 878 6a4014f183f42371f2bec753ab77490e core::told::any
-T 734 fnd 878 733
-e 58298 58301 734 -
-n v any F 878
-b 58274 58278 733
+e 58975 58980 733 -
+D 881 6a4014f183f42371f2bec753ab77490e core::told::any
+T 734 fnd 881 733
+e 58975 58978 734 -
+n v any F 881
+b 58951 58955 733
 n t u8 p u8
-T 735 adt 871 2 10
-e 58327 58351 735 -
-T 736 fnd 870 2 10
-e 58327 58347 736 -
+T 735 adt 874 2 10
+e 59004 59028 735 -
+T 736 fnd 873 2 10
+e 59004 59024 736 -
 ts new 0
-n t Lent S 871
-e 58348 58350 11 DR
-b 58321 58324 735
+n t Lent S 874
+e 59025 59027 11 DR
+b 58998 59001 735
 u 40
 u 725
 T 737 tup 729 41
 u 737
-T 738 adt 871 728 447
+T 738 adt 874 728 447
 T 739 adt 56 738
 u 739
 T 740 ref 0 728 1
 T 741 fnp 1,0,Rust:1 740 536 304
 u 741
 end
-D 879 6a4014f183f423710006ff0ff3baaf29 core::told::ends_beside_drops
-env 879 0
-body 879 58456 58550 f 0 802 0 0 . 
+D 882 6a4014f183f423710006ff0ff3baaf29 core::told::ends_beside_drops
+env 882 0
+body 882 59133 59227 f 0 805 0 0 . 
 own 0
 ret 304 304
-d 58456 58550 304 -
+d 59133 59227 304 -
 T 742 tup 7 708
-b 58470 58471 742
-e 58489 58502 663 -
-T 743 fnd 805
-e 58489 58500 743 -
+b 59147 59148 742
+e 59166 59179 663 -
+T 743 fnd 808
+e 59166 59177 743 -
 ts new 0
-n t String S 801
-b 58485 58486 663
-e 58520 58521 6 -
-b 58516 58517 6
-e 58531 58543 304 -
-e 58535 58543 742 -
-e 58536 58538 7 -
-e 58537 58538 6 -
-e 58540 58542 708 -
-e 58541 58542 663 -
-e 58531 58532 742 -
+n t String S 804
+b 59162 59163 663
+e 59197 59198 6 -
+b 59193 59194 6
+e 59208 59220 304 -
+e 59212 59220 742 -
+e 59213 59215 7 -
+e 59214 59215 6 -
+e 59217 59219 708 -
+e 59218 59219 663 -
+e 59208 59209 742 -
 end
-D 880 6a4014f183f42371126b9dec9fe8e5b6 core::told::left_by_break
-env 880 0
-body 880 58619 58685 f 0 802 0 0 . 
+D 883 6a4014f183f42371126b9dec9fe8e5b6 core::told::left_by_break
+env 883 0
+body 883 59296 59362 f 0 805 0 0 . 
 own 0
-param 58610 58611 26 0 26
+param 59287 59288 26 0 26
 ret 304 304
-b 58610 58611 26
-d 58619 58685 304 -
-d 58629 58679 304 -
-e 58644 58645 6 -
-b 58640 58641 6
-d 58647 58677 304 -
-e 58657 58658 6 -
-b 58653 58654 6
-e 58660 58675 304 -
-e 58663 58664 26 -
-d 58665 58675 426 N
-e 58667 58672 426 -
+b 59287 59288 26
+d 59296 59362 304 -
+d 59306 59356 304 -
+e 59321 59322 6 -
+b 59317 59318 6
+d 59324 59354 304 -
+e 59334 59335 6 -
+b 59330 59331 6
+e 59337 59352 304 -
+e 59340 59341 26 -
+d 59342 59352 426 N
+e 59344 59349 426 -
 end
-D 881 6a4014f183f4237144b1af81df3c8c76 core::told::names
-env 881 0
-body 881 58808 59020 f 0 802 0 0 . 
+D 884 6a4014f183f4237144b1af81df3c8c76 core::told::names
+env 884 0
+body 884 59485 59697 f 0 805 0 0 . 
 own 0
-D 882 6a4014f183f42371fa902ee7ac94c041 core::told::names::'_
-T 744 rl 881:882
+D 885 6a4014f183f42371fa902ee7ac94c041 core::told::names::'_
+T 744 rl 884:885
 T 745 ref 1 744 6
-param 58764 58765 305 0 745
-D 883 6a4014f183f4237136f9428155119ad8 core::told::names::'_#1
-T 746 rl 881:883
+param 59441 59442 305 0 745
+D 886 6a4014f183f4237136f9428155119ad8 core::told::names::'_#1
+T 746 rl 884:886
 T 747 ref 1 746 681
-param 58777 58778 682 0 747
-D 884 6a4014f183f4237163e56741308f861c core::told::names::'a
-T 748 rl 881:884
+param 59454 59455 682 0 747
+D 887 6a4014f183f4237163e56741308f861c core::told::names::'a
+T 748 rl 884:887
 T 749 ref 0 748 1
-param 58797 58798 3 0 749
+param 59474 59475 3 0 749
 ret 304 304
-b 58764 58765 305
-b 58777 58778 682
-b 58797 58798 3
-d 58808 59020 304 -
-e 58818 58836 304 -
-T 750 fnd 864 1
-e 58818 58834 750 -
-n v for_static F 864
+b 59441 59442 305
+b 59454 59455 682
+b 59474 59475 3
+d 59485 59697 304 -
+e 59495 59513 304 -
+T 750 fnd 867 1
+e 59495 59511 750 -
+n v for_static F 867
 n t u8 p u8
 T 751 adt 56 3
-e 58871 58878 751 -
+e 59548 59555 751 -
 T 752 fnd 505 3
-e 58871 58875 752 -
+e 59548 59552 752 -
 n v Some V 56 506
-e 58876 58877 3 DR
-b 58850 58852 751
+e 59553 59554 3 DR
+b 59527 59529 751
 n t Option S 56
-e 58888 58910 304 -
-T 753 fnd 821
-e 58888 58894 753 -
-n v with_p F 821
-e 58895 58900 676 -
-T 754 fnd 878 676
-e 58895 58898 754 -
-n v any F 878
+e 59565 59587 304 -
+T 753 fnd 824
+e 59565 59571 753 -
+n v with_p F 824
+e 59572 59577 676 -
+T 754 fnd 881 676
+e 59572 59575 754 -
+n v any F 881
 ts len 0
-e 58902 58909 18 -
-c 58902 58909 813 1 18
-e 58902 58903 682 DR
-e 58920 58937 304 -
-T 755 fnd 824
-e 58920 58931 755 -
-n v number_last F 824
-e 58932 58933 305 D2
-e 58935 58936 6 -
-e 58947 58957 304 -
-e 58947 58951 689 -
-n v both F 826
-e 58952 58953 682 D2
-e 58955 58956 18 -
-D 885 6a4014f183f423719670c7689cedd57e core::told::S
-T 756 adt 885
-e 58975 58976 756 -
-D 886 6a4014f183f423714aa780e2dedf0632 core::told::S::{constructor#0}
-n v S K 885
-b 58971 58972 756
-e 58986 58996 304 -
-e 58986 58989 711 -
-n v eat F 816
-e 58990 58995 6 -
-T 757 fnd 818 6
-e 58990 58992 757 -
-n v id F 818
-e 58993 58994 6 -
-e 59006 59013 304 -
-T 758 fnd 817 6
-e 59006 59010 758 -
-n v drop F 817
-e 59011 59012 6 -
+e 59579 59586 18 -
+c 59579 59586 816 1 18
+e 59579 59580 682 DR
+e 59597 59614 304 -
+T 755 fnd 827
+e 59597 59608 755 -
+n v number_last F 827
+e 59609 59610 305 D2
+e 59612 59613 6 -
+e 59624 59634 304 -
+e 59624 59628 689 -
+n v both F 829
+e 59629 59630 682 D2
+e 59632 59633 18 -
+D 888 6a4014f183f423719670c7689cedd57e core::told::S
+T 756 adt 888
+e 59652 59653 756 -
+D 889 6a4014f183f423714aa780e2dedf0632 core::told::S::{constructor#0}
+n v S K 888
+b 59648 59649 756
+e 59663 59673 304 -
+e 59663 59666 711 -
+n v eat F 819
+e 59667 59672 6 -
+T 757 fnd 821 6
+e 59667 59669 757 -
+n v id F 821
+e 59670 59671 6 -
+e 59683 59690 304 -
+T 758 fnd 820 6
+e 59683 59687 758 -
+n v drop F 820
+e 59688 59689 6 -
 T 759 adt 56 749
 u 759
 end
-env 878 1 46
-body 878 59042 59053 f 0 802 0 0 t. T
+env 881 1 46
+body 881 59719 59730 f 0 805 0 0 t. T
 own 0
 ret 45 45
-d 59042 59053 45 -
-d 59044 59051 426 N
+d 59719 59730 45 -
+d 59721 59728 426 N
 end
 T 760 fnp 1,0,Rust:0 45 45
-fn 818 1 t. 760 1 46
-adt 885 s. . 0 0 0 0 0 0
+fn 821 1 t. 760 1 46
+adt 888 s. . 0 0 0 0 0 0
 T 761 ref 1 535 6
 T 762 fnp 1,0,Rust:1 761 6 304
-fn 824 1 . 762 0
+fn 827 1 . 762 0
 T 763 fnp 1,0,Rust:0 676 18 304
-fn 821 1 . 763 0
+fn 824 1 . 763 0
 T 764 fnp 1,0,Rust:0 304
-fn 864 1 t. 764 2 46 716
+fn 867 1 t. 764 2 46 716
 T 765 fnp 1,0,Rust:0 663
-fn 805 1 . 765 0
+fn 808 1 . 765 0
 T 766 fnp 1,0,Rust:0 40 725
-fn 870 1 rt. 766 1 412
+fn 873 1 rt. 766 1 412
 T 767 fnp 1,0,Rust:0 45
-fn 878 1 t. 767 1 46
+fn 881 1 t. 767 1 46
 T 768 to 39 38
-fn 873 1 rt. 766 2 412 768
-adt 871 s. rt. 0 0 1 40 0 1 40 2 412 768
+fn 876 1 rt. 766 2 412 768
+adt 874 s. rt. 0 0 1 40 0 1 40 2 412 768
 T 769 fnp 1,0,Rust:0 45 304
-fn 817 1 t. 769 1 46
-fn 816 1 t. 769 1 46
+fn 820 1 t. 769 1 46
+fn 819 1 t. 769 1 46
 T 770 ref 1 535 681
 T 771 fnp 1,0,Rust:1 770 18 304
-fn 826 1 . 771 0
+fn 829 1 . 771 0
 T 772 fnp 1,0,Rust:1 6 761 304
-fn 822 1 . 772 0
+fn 825 1 . 772 0
 T 773 fnp 1,0,Rust:0 18 676 304
-fn 819 1 . 773 0
-adt 820 s. . 0 0 1 663 0 2 18 663 0
-adt 810 s. t. 0 45 1 45 0 2 18 45 1 46
-adt 801 s. . 0 0 1 18 0 1 18 0
+fn 822 1 . 773 0
+adt 823 s. . 0 0 1 663 0 2 18 663 0
+adt 813 s. t. 0 45 1 45 0 2 18 45 1 46
+adt 804 s. . 0 0 1 18 0 1 18 0
 T 774 fnp 1,0,Rust:0 558 26 558
-fn 793 1 . 774 0
+fn 796 1 . 774 0
 T 775 fnp 1,0,Rust:0 558 558
-fn 791 1 . 775 0
+fn 794 1 . 775 0
 T 776 fnp 1,0,Rust:0 560 304
-fn 787 1 . 776 0
+fn 790 1 . 776 0
 T 777 fnp 1,0,Rust:0 443 443 304
-fn 785 1 . 777 0
+fn 788 1 . 777 0
 T 778 fnp 1,0,Rust:0 651 6 304
-fn 783 1 . 778 0
+fn 786 1 . 778 0
 T 779 fnp 1,0,Rust:0 6 304
-fn 781 1 . 779 0
+fn 784 1 . 779 0
 T 780 fnp 1,0,Rust:0 443 6 304
-fn 779 1 . 780 0
+fn 782 1 . 780 0
 T 781 fnp 1,0,Rust:0 6 6 26
-fn 778 1 . 781 0
+fn 781 1 . 781 0
 T 782 fnp 1,0,Rust:0 26 643
-fn 774 1 . 782 0
+fn 777 1 . 782 0
 T 783 fnp 1,0,Rust:0 26 428
-fn 771 1 . 783 0
+fn 774 1 . 783 0
 T 784 fnp 1,0,Rust:0 6 436
-fn 763 1 . 784 0
+fn 766 1 . 784 0
 T 785 fnp 1,0,Rust:0 45 6
-fn 757 1 t. 785 3 46 636 635
-D 887 6a4014f183f42371728f30b263ec058e core::marker::Tuple
-T 786 tr 887 39
-T 787 tr 758 45 39
-trait 758 fd. FnOnce tt. 1 280 4 280 412 786 787 1 575 2 Output call_once
-T 788 tr 887 45
-trait 887 d. Tuple t. 1 280 2 280 788 0 0 
-fn 755 1 . 783 0
-fn 743 1 t. 760 1 46
+fn 760 1 t. 785 3 46 636 635
+D 890 6a4014f183f42371728f30b263ec058e core::marker::Tuple
+T 786 tr 890 39
+T 787 tr 761 45 39
+trait 761 fd. FnOnce tt. 1 280 4 280 412 786 787 1 575 2 Output call_once
+T 788 tr 890 45
+trait 890 d. Tuple t. 1 280 2 280 788 0 0 
+fn 758 1 . 783 0
+fn 746 1 t. 760 1 46
 T 789 ref 1 535 558
 T 790 fnp 1,0,Rust:1 789 428 304
-fn 750 1 . 790 0
+fn 753 1 . 790 0
 T 791 fnp 1,0,Rust:0 26 304
-fn 747 1 . 791 0
-fn 744 1 t. 769 1 46
+fn 750 1 . 791 0
+fn 747 1 t. 769 1 46
 T 792 fnp 1,0,Rust:0 428 428 558
-fn 742 1 . 792 0
+fn 745 1 . 792 0
 T 793 fnp 1,0,Rust:0 559
 fn 660 1 . 793 0
 T 794 fnp 1,0,Rust:0 558 6 606
@@ -10519,20 +10633,20 @@ adt 614 s. t. 0 45 1 45 0 1 45 1 46
 fn 549 1 . 799 0
 T 809 fnp 1,0,Rust:0 6 428
 fn 537 1 . 809 0
-D 888 6a4014f183f4237165a8c4fa4197d7a7 core::forever::Has::IT
-trait 601 . - t. 1 280 2 280 503 1 888 1 IT
-assoc 888 601 0 - t. 0 0 0
+D 891 6a4014f183f4237165a8c4fa4197d7a7 core::forever::Has::IT
+trait 601 . - t. 1 280 2 280 503 1 891 1 IT
+assoc 891 601 0 - t. 0 0 0
 adt 585 s. . 0 0 0 0 0 0
 adt 583 s. . 0 0 1 436 0 2 6 436 0
 adt 578 s. t. 0 45 1 45 0 2 45 45 1 46
 T 810 proj 575 45 39
 T 811 tr 33 810
-assoc 575 758 1 FnOnceOutput tt. 1 811 0 0
-D 889 6a4014f183f42371fb4d53bf000333d3 core::ops::function::FnMut
-T 812 tr 889 45 39
+assoc 575 761 1 FnOnceOutput tt. 1 811 0 0
+D 892 6a4014f183f42371fb4d53bf000333d3 core::ops::function::FnMut
+T 812 tr 892 45 39
 T 813 tr 574 45 39
 trait 574 fd. Fn tt. 2 280 812 5 280 812 412 786 813 0 1 call
-trait 889 fd. FnMut tt. 2 280 787 5 280 787 412 786 812 0 1 call_mut
+trait 892 fd. FnMut tt. 2 280 787 5 280 787 412 786 812 0 1 call_mut
 adt 565 e. . 0 0 0 22 0 0
 T 814 fnp 1,0,Rust:0 45 47
 fn 32 1 t. 814 1 46
@@ -11967,6 +12081,28 @@ pub mod programs {
         pub fn reborrowed_some() { let x = &*&Some(&make(1)); step(); }
         pub fn reborrowed_pair() { let x = &*&(make(1), &*&make(2)); step(); }
         pub fn reborrowed_field() { let x = &*&(1, &make(1).0); step(); }
+        pub fn extended_in_branch() {
+            let x =
+                if let Some(y) = Some(&make(1)) {
+                    &make(2)
+                } else { &make(3) };
+            step();
+        }
+        pub fn extended_in_else() {
+            let x =
+                if let Option::None = Some(&make(1)) {
+                    &make(2)
+                } else { &make(3) };
+            step();
+        }
+        pub fn extended_behind_two() {
+            let x =
+                if let Some(y) = Some(&make(1)) &&
+                        let Option::None = Some(&make(2)) {
+                    &make(3)
+                } else { &make(4) };
+            step();
+        }
         pub fn field_of_one() { let x = &make(1).0; step(); }
         pub fn labeled() { let x = 'a: { &make(1).0 }; step(); }
         pub fn labeled_some() { let x = Some('a: { &make(1).0 }); step(); }

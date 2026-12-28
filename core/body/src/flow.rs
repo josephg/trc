@@ -19,6 +19,7 @@ use derust_traits::term::{Flags, Kind as TermKind, Primitive};
 
 /// A condition with its ways out: each label, and how much was scheduled there since the condition began.
 pub struct Cond {
+    /// Counted from the level of the scope that the condition has.
     fails: Vec<(LabelId, Level)>,
     names: u32,
 }
@@ -207,7 +208,7 @@ impl<W: Door> Check<'_, '_, W> {
         Cond { fails: Vec::new(), names: self.names_len() }
     }
     fn fail_label(&mut self, c: &mut Cond) -> LabelId {
-        let level = self.level();
+        let level = self.level().since(self.scope_level());
         if let Some((label, at)) = c.fails.last()
             && at.sched == level.sched
         {
@@ -242,7 +243,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.drop_to(self.scope_level(), true);
         self.goto(end);
         for (label, level) in c.fails.into_iter().rev() {
-            self.drop_to(level, false);
+            self.drop_to(self.scope_level().plus(level), false);
             self.put(label);
         }
         self.close_scope();
