@@ -8,7 +8,7 @@
 macro_rules! id {
     ($($(#[$doc:meta])* $name:ident),* $(,)?) => { $(
         $(#[$doc])*
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+        #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
         pub struct $name(pub u32);
         impl $name {
             pub fn new(index: usize) -> Self { $name(index as u32) }
@@ -18,6 +18,22 @@ macro_rules! id {
 }
 
 mod check;
+/// The same for a number that may be absent: an `Option` of it needs no more room.
+macro_rules! id_or_none {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => { $(
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(std::num::NonZeroU32);
+        impl $name {
+            pub fn new(index: usize) -> Self { $name(std::num::NonZeroU32::MIN.saturating_add(index as u32)) }
+            pub fn index(self) -> usize { self.0.get() as usize - 1 }
+        }
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.index().fmt(f) }
+        }
+    )* };
+}
+
 pub mod code;
 mod coerce;
 pub mod door;
@@ -31,8 +47,11 @@ mod index;
 mod infer;
 
 pub mod items;
+mod nodes;
+mod parse;
 mod pat;
 mod path;
+mod paths;
 pub mod problem;
 mod sem;
 mod solve;
@@ -41,6 +60,7 @@ mod tree;
 pub mod ty_parse;
 pub mod types;
 mod walk;
+mod write;
 
 use code::Checked;
 use door::Door;

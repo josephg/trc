@@ -1,214 +1,69 @@
-//! Expressions. Each statement is read into a small tree first, in a buffer that is used again, and then walked. Blocks
-//! within it are left as they are: their statements get trees of their own when the walk comes to them.
+//! Walks the tree of a statement: gives types, writes code. What each construct means is in `sem.rs` and `flow.rs`;
+//! here is what order its parts are taken in, and what is wanted of each.
 
 use crate::check::*;
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
 use crate::flow::Cond;
-use crate::index::assign_op;
 use crate::items::*;
+use crate::nodes::*;
+use crate::parse::Tight;
+use crate::pat::PatId;
 use crate::path::Path0;
-use crate::problem::{Missing, Wrong};
+use crate::problem::Wrong;
 use crate::sem::{Call, To};
-use crate::token::Kind;
+use crate::token::{Kind, Symbol};
 use crate::types::{Ty, TyKind};
-use crate::walk::{binary_op, prec, Cx};
+use crate::walk::Cx;
 
-type N = u32;
-/// Start and length in `kids`.
-type L = (u32, u32);
-
-#[derive(Clone, Copy)]
-pub enum Node {
-    Error,
-    Lit,
-    SelfValue,
-    Path,
-    Macro,
-    Block,
-    Group(N),
-    Unit,
-    Tuple(L),
-    Array(L),
-    /// The token of the length.
-    Repeat(N, u32),
-    Unary {
-        not: bool,
-        of: N,
-    },
-    Deref(N),
-    Addr {
-        mutable: bool,
-        double: bool,
-        of: N,
-    },
-    RawAddr {
-        mutable: bool,
-        of: N,
-    },
-    Binary {
-        op: BinOp,
-        sign: u32,
-        l: N,
-        r: N,
-    },
-    Logic {
-        and: bool,
-        l: N,
-        r: N,
-    },
-    Range {
-        from: N,
-        to: N,
-        closed: bool,
-    },
-    Assign {
-        op: Option<BinOp>,
-        sign: u32,
-        l: N,
-        r: N,
-    },
-    Cast {
-        of: N,
-        to: Ty,
-        sign: u32,
-    },
-    Question(N),
-    Index(N, N),
-    Call(N, L),
-    /// The token of the name; type arguments may follow it.
-    Method {
-        recv: N,
-        name: u32,
-        args: L,
-    },
-    Field(N, u32),
-    /// Branches, and a block if there is an `else`.
-    If(L),
-    Branch {
-        conds: L,
-        block: u32,
-    },
-    Let {
-        pat: u32,
-        of: N,
-    },
-    Match {
-        of: N,
-        arms: L,
-    },
-    Arm {
-        pat: u32,
-        guard: N,
-        body: N,
-    },
-    /// `name`: the token of the label, or `NONE`.
-    Loop {
-        name: u32,
-        block: u32,
-    },
-    While {
-        name: u32,
-        conds: L,
-        block: u32,
-    },
-    For {
-        name: u32,
-        pat: u32,
-        of: N,
-        block: u32,
-    },
-    Labeled {
-        name: u32,
-        block: u32,
-    },
-    Return(N),
-    Break {
-        name: u32,
-        of: N,
-    },
-    Continue(u32),
-    /// Pairs of a pattern and a type (plus one, or 0) in `kids`; the type of the result likewise.
-    Closure {
-        is_move: bool,
-        params: L,
-        ret: u32,
-        body: N,
-    },
-    /// `..base` or `NONE`.
-    Struct {
-        fields: L,
-        base: N,
-    },
-    /// Token of the name; `NONE` for `S { name }`.
-    Init(u32, N),
-}
-
-#[derive(Default)]
-pub struct Nodes {
-    all: Vec<(Node, u32, u32)>,
-    kids: Vec<u32>,
-}
-
-impl Nodes {
-    pub fn clear(&mut self) {
-        self.all.clear();
-        self.kids.clear();
-    }
+/// A closure among arguments that is walked after the others.
+struct LateArg {
+    n: u32,
+    arg: NodeId,
+    closure: ClosureId,
 }
 
 impl<W: Door> Check<'_, '_, W> {
     /// Reads an expression, and walks it.
     pub fn tree_expr(&mut self, cx: Cx) -> Val {
-        let size = (self.s.nodes.all.len(), self.s.nodes.kids.len());
-        let own = self.own_at == self.at;
-        let n = self.p_expr(cx.min);
+        let mark = self.s.nodes.mark();
+        let node = self.parse_expr(Tight::ANY);
         let end = self.at;
-        self.own_at = if own { n } else { NONE };
-        let val = self.ready(n, cx);
-        self.s.nodes.all.truncate(size.0);
-        self.s.nodes.kids.truncate(size.1);
+        self.own_scope = None;
+        let val = self.ready(node, cx);
+        self.s.nodes.truncate(mark);
         self.jump(end);
         val
     }
 
     /// Reads a statement of the block that ends at `close`, and walks it. `Some`: it was the value of the block.
-    pub fn tree_statement(&mut self, close: u32, want: Want, extend: u32) -> Option<Val> {
-        let size = (self.s.nodes.all.len(), self.s.nodes.kids.len());
+    pub fn tree_statement(&mut self, close: u32, want: Want, extend: Option<ScopeNo>) -> Option<Val> {
+        let mark = self.s.nodes.mark();
         let start = self.at;
-        let block_like = matches!(
-            self.peek(),
-            Kind::OpenBrace | Kind::Unsafe | Kind::If | Kind::Match | Kind::Loop | Kind::While | Kind::For
-        ) || self.peek() == Kind::Lifetime;
-        let mut n = if block_like { self.p_primary() } else { self.p_expr(0) };
-        let mut ends = block_like;
-        if block_like && matches!(self.peek(), Kind::Dot | Kind::Question) {
-            n = self.p_postfix(n);
-            n = self.p_infix(n, 0);
-            ends = false;
-        }
+        let (node, ends) = self.parse_statement();
         let end = self.at;
-        let is_tail = end == close;
+        let is_value = end == close;
         let semi = self.peek() == Kind::Semi;
+        // Without a `;` its value is `()`.
+        let is_whole = ends && !semi;
         self.open_scope();
         let unit = self.sol.ty.plain.unit;
-        self.own_at = if is_tail { n } else { NONE };
-        let cx = if is_tail {
+        self.own_scope = is_value.then_some(node);
+        let cx = if is_value {
             Cx { want, extend, ..Cx::NONE }
-        } else if ends && !semi {
+        } else if is_whole {
             Cx::want(Want::Is(unit))
         } else {
             Cx::NONE
         };
-        let val = self.ready(n, cx);
-        self.s.nodes.all.truncate(size.0);
-        self.s.nodes.kids.truncate(size.1);
+        let val = self.ready(node, cx);
+        self.s.nodes.truncate(mark);
         self.jump(end);
-        if is_tail {
+        if is_value {
             return Some(self.tail_value(val, want, start));
         }
-        if ends && !semi {
+        if is_whole {
             self.fit(val, unit, false);
         } else {
             self.discard(val)
@@ -220,1249 +75,786 @@ impl<W: Door> Check<'_, '_, W> {
         None
     }
 
-    // Reading.
-
-    fn add(&mut self, node: Node, first: u32) -> N {
-        self.s.nodes.all.push((node, first, self.at - 1));
-        self.s.nodes.all.len() as u32 - 1
+    fn node(&self, id: NodeId) -> Node {
+        self.s.nodes[id].node
     }
-    fn kids(&mut self, list: &[u32]) -> L {
-        self.s.nodes.kids.extend_from_slice(list);
-        ((self.s.nodes.kids.len() - list.len()) as u32, list.len() as u32)
+    fn first(&self, id: NodeId) -> u32 {
+        self.s.nodes[id].first
     }
-    fn kid(&self, list: L, i: u32) -> u32 {
-        self.s.nodes.kids[(list.0 + i) as usize]
-    }
-    fn first(&self, n: N) -> u32 {
-        self.s.nodes.all[n as usize].1
-    }
-
-    fn p_expr(&mut self, min: u8) -> N {
-        let lhs = self.p_prefix();
-        self.p_infix(lhs, min)
-    }
-    fn p_infix(&mut self, mut lhs: N, min: u8) -> N {
-        let first = self.first(lhs);
-        loop {
-            let kind = self.peek();
-            let sign = self.at;
-            if let Some((op, p)) = binary_op(kind) {
-                if p < min {
-                    return lhs;
-                }
-                self.next();
-                let r = self.p_expr(p + 1);
-                lhs = self.add(Node::Binary { op, sign, l: lhs, r }, first);
-                continue;
-            }
-            match kind {
-                Kind::As if prec::AS >= min => {
-                    self.next();
-                    let to = self.read_ty();
-                    lhs = self.add(Node::Cast { of: lhs, to, sign }, first);
-                }
-                Kind::AndAnd | Kind::OrOr => {
-                    let and = kind == Kind::AndAnd;
-                    let p = if and { prec::AND } else { prec::OR };
-                    if p < min || self.peek_at(1) == Kind::Let {
-                        return lhs;
-                    }
-                    self.next();
-                    let r = self.p_expr(p + 1);
-                    lhs = self.add(Node::Logic { and, l: lhs, r }, first);
-                }
-                Kind::DotDot | Kind::DotDotEq if prec::RANGE >= min => {
-                    self.next();
-                    let to = if self.starts_expr() {
-                        self.p_expr(prec::RANGE + 1)
-                    } else {
-                        NONE
-                    };
-                    lhs = self.add(Node::Range { from: lhs, to, closed: kind == Kind::DotDotEq }, first);
-                }
-                _ => {
-                    let Some(op) = assign_op(kind) else { return lhs };
-                    if min > prec::ASSIGN {
-                        return lhs;
-                    }
-                    self.next();
-                    let r = self.p_expr(0);
-                    return self.add(Node::Assign { op, sign, l: lhs, r }, first);
-                }
-            }
-        }
-    }
-    fn p_prefix(&mut self) -> N {
-        let first = self.at;
-        match self.peek() {
-            Kind::Minus | Kind::Not => {
-                let not = self.peek() == Kind::Not;
-                self.next();
-                let of = self.p_prefix();
-                self.add(Node::Unary { not, of }, first)
-            }
-            Kind::Star => {
-                self.next();
-                let of = self.p_prefix();
-                self.add(Node::Deref(of), first)
-            }
-            Kind::And | Kind::AndAnd => {
-                let double = self.peek() == Kind::AndAnd;
-                self.next();
-                if !double && self.is_raw_borrow() {
-                    let mutable = self.peek_at(1) == Kind::Mut;
-                    self.jump(self.at + 2);
-                    let of = self.p_prefix();
-                    return self.add(Node::RawAddr { mutable, of }, first);
-                }
-                let mutable = self.eat(Kind::Mut);
-                let of = self.p_prefix();
-                self.add(Node::Addr { mutable, double, of }, first)
-            }
-            Kind::DotDot | Kind::DotDotEq => {
-                let closed = self.peek() == Kind::DotDotEq;
-                self.next();
-                let to = if self.starts_expr() {
-                    self.p_expr(prec::RANGE + 1)
-                } else {
-                    NONE
-                };
-                self.add(Node::Range { from: NONE, to, closed }, first)
-            }
-            _ => {
-                let of = self.p_primary();
-                self.p_postfix(of)
-            }
-        }
-    }
-    fn p_postfix(&mut self, mut of: N) -> N {
-        let first = self.first(of);
-        loop {
-            match self.peek() {
-                Kind::Question => {
-                    self.next();
-                    of = self.add(Node::Question(of), first);
-                }
-                Kind::OpenBracket => {
-                    let close = self.s.tape.close(self.at);
-                    self.next();
-                    let index = self.inside(|this| this.p_expr(0));
-                    self.close(close);
-                    of = self.add(Node::Index(of, index), first);
-                }
-                Kind::OpenParen => {
-                    let args = self.p_list();
-                    of = self.add(Node::Call(of, args), first);
-                }
-                Kind::Dot => {
-                    let name = self.at + 1;
-                    if self.s.tape.kind(name) == Kind::Await {
-                        self.error(Missing::Await, name)
-                    }
-                    self.next();
-                    self.next();
-                    if self.s.tape.kind(name) != Kind::Ident || !matches!(self.peek(), Kind::OpenParen | Kind::PathSep)
-                    {
-                        of = self.add(Node::Field(of, name), first);
-                        continue;
-                    }
-                    if self.peek() == Kind::PathSep {
-                        self.jump(self.s.tape.angle_end(self.at + 1))
-                    }
-                    let args = self.p_list();
-                    of = self.add(Node::Method { recv: of, name, args }, first);
-                }
-                _ => return of,
-            }
-        }
-    }
-    /// `(a, b)` or `[a, b]`.
-    fn p_list(&mut self) -> L {
-        let close = self.s.tape.close(self.at);
-        self.next();
-        let mut list = Vec::new();
-        self.inside(|this| {
-            while this.at < close {
-                let n = this.p_expr(0);
-                list.push(n);
-                if !this.eat(Kind::Comma) {
-                    break;
-                }
-            }
-        });
-        self.close(close);
-        self.kids(&list)
-    }
-    fn p_conds(&mut self) -> L {
-        let before = std::mem::replace(&mut self.no_struct, true);
-        let mut list = Vec::new();
-        loop {
-            let first = self.at;
-            let n = if self.eat(Kind::Let) {
-                let pat = self.inside(|this| this.read_pattern());
-                self.expect(Kind::Eq);
-                let of = self.p_expr(prec::AND + 1);
-                self.add(Node::Let { pat, of }, first)
-            } else {
-                self.p_expr(0)
-            };
-            list.push(n);
-            if !self.eat(Kind::AndAnd) {
-                break;
-            }
-        }
-        self.no_struct = before;
-        self.kids(&list)
-    }
-    fn p_block(&mut self) -> u32 {
-        let open = self.at;
-        if self.peek() == Kind::OpenBrace {
-            self.jump(self.s.tape.close(open) + 1)
-        } else {
-            self.no_rust(open)
-        }
-        open
-    }
-    fn p_label(&mut self) -> u32 {
-        if self.peek() != Kind::Lifetime || self.peek_at(1) == Kind::Colon {
-            return NONE;
-        }
-        self.next();
-        self.at - 1
-    }
-
-    fn p_primary(&mut self) -> N {
-        let first = self.at;
-        let mut name = NONE;
-        if self.peek() == Kind::Lifetime && self.peek_at(1) == Kind::Colon {
-            name = first;
-            self.next();
-            self.next();
-        }
-        let kind = self.peek();
-        let node = match kind {
-            _ if kind.is_literal() => {
-                self.next();
-                Node::Lit
-            }
-            Kind::OpenNone | Kind::OpenParen => {
-                let close = self.s.tape.close(first);
-                self.next();
-                if self.at == close {
-                    self.next();
-                    return self.add(Node::Unit, first);
-                }
-                let mut list = Vec::new();
-                let mut comma = false;
-                self.inside(|this| {
-                    while this.at < close {
-                        let n = this.p_expr(0);
-                        list.push(n);
-                        comma = this.eat(Kind::Comma);
-                        if !comma {
-                            break;
-                        }
-                    }
-                });
-                self.close(close);
-                if list.len() == 1 && !comma {
-                    Node::Group(list[0])
-                } else {
-                    Node::Tuple(self.kids(&list))
-                }
-            }
-            Kind::OpenBracket => {
-                let close = self.s.tape.close(first);
-                self.next();
-                let mut list = Vec::new();
-                let mut len = NONE;
-                self.inside(|this| {
-                    while this.at < close {
-                        let n = this.p_expr(0);
-                        list.push(n);
-                        if this.eat(Kind::Semi) {
-                            len = this.at;
-                            this.jump(close);
-                        }
-                        if !this.eat(Kind::Comma) {
-                            break;
-                        }
-                    }
-                });
-                self.close(close);
-                if len != NONE {
-                    Node::Repeat(list[0], len)
-                } else {
-                    Node::Array(self.kids(&list))
-                }
-            }
-            Kind::Unsafe if self.peek_at(1) == Kind::OpenBrace => {
-                self.next();
-                self.p_block();
-                Node::Block
-            }
-            Kind::OpenBrace => {
-                let block = self.p_block();
-                if name != NONE {
-                    Node::Labeled { name, block }
-                } else {
-                    Node::Block
-                }
-            }
-            Kind::If => {
-                let mut list = Vec::new();
-                loop {
-                    let first = self.at;
-                    self.next();
-                    let conds = self.p_conds();
-                    let block = self.p_block();
-                    list.push(self.add(Node::Branch { conds, block }, first));
-                    if !self.eat(Kind::Else) {
-                        break;
-                    }
-                    if self.peek() == Kind::If {
-                        continue;
-                    }
-                    let first = self.at;
-                    self.p_block();
-                    list.push(self.add(Node::Block, first));
-                    break;
-                }
-                Node::If(self.kids(&list))
-            }
-            Kind::Match => {
-                self.next();
-                let before = std::mem::replace(&mut self.no_struct, true);
-                let of = self.p_expr(0);
-                self.no_struct = before;
-                let close = self.s.tape.close(self.at);
-                self.next();
-                let mut list = Vec::new();
-                self.inside(|this| {
-                    while this.at < close {
-                        let first = this.at;
-                        let pat = this.read_pattern();
-                        let guard = if this.eat(Kind::If) { this.p_expr(0) } else { NONE };
-                        this.expect(Kind::FatArrow);
-                        let block_like = matches!(
-                            this.peek(),
-                            Kind::OpenBrace
-                                | Kind::Unsafe
-                                | Kind::If
-                                | Kind::Match
-                                | Kind::Loop
-                                | Kind::While
-                                | Kind::For
-                        );
-                        let mut body = if block_like { this.p_primary() } else { this.p_expr(0) };
-                        let more = block_like && matches!(this.peek(), Kind::Dot | Kind::Question);
-                        if more {
-                            body = this.p_postfix(body);
-                            body = this.p_infix(body, 0);
-                        }
-                        list.push(this.add(Node::Arm { pat, guard, body }, first));
-                        if !this.eat(Kind::Comma) && (!block_like || more) && this.at < close {
-                            this.no_rust(this.at);
-                            break;
-                        }
-                    }
-                });
-                self.jump(close + 1);
-                Node::Match { of, arms: self.kids(&list) }
-            }
-            Kind::Loop => {
-                self.next();
-                Node::Loop { name, block: self.p_block() }
-            }
-            Kind::While => {
-                self.next();
-                let conds = self.p_conds();
-                Node::While { name, conds, block: self.p_block() }
-            }
-            Kind::For => {
-                self.next();
-                let pat = self.read_pattern();
-                self.expect(Kind::In);
-                let before = std::mem::replace(&mut self.no_struct, true);
-                let of = self.p_expr(0);
-                self.no_struct = before;
-                Node::For { name, pat, of, block: self.p_block() }
-            }
-            Kind::Return => {
-                self.next();
-                Node::Return(if self.starts_expr() { self.p_expr(0) } else { NONE })
-            }
-            Kind::Break => {
-                self.next();
-                let name = self.p_label();
-                Node::Break { name, of: if self.starts_expr() { self.p_expr(0) } else { NONE } }
-            }
-            Kind::Continue => {
-                self.next();
-                Node::Continue(self.p_label())
-            }
-            Kind::Or | Kind::OrOr | Kind::Move => {
-                let is_move = self.eat(Kind::Move);
-                let mut params = Vec::new();
-                if !self.eat(Kind::OrOr) {
-                    self.next();
-                    while self.peek() != Kind::Or && self.peek() != Kind::End {
-                        params.push(self.read_param_pattern());
-                        params.push(if self.eat(Kind::Colon) { self.read_ty().0 + 1 } else { 0 });
-                        if !self.eat(Kind::Comma) {
-                            break;
-                        }
-                    }
-                    self.expect(Kind::Or);
-                }
-                let ret = if self.eat(Kind::Arrow) { self.read_ty().0 + 1 } else { 0 };
-                let body = self.p_expr(0);
-                let params = self.kids(&params);
-                Node::Closure { is_move, params, ret, body }
-            }
-            Kind::Ident if self.peek_at(1) == Kind::OpenBrace && !self.no_struct && self.text_here() == "try" => {
-                self.error(Missing::TryBlock, first);
-                self.next();
-                self.p_block();
-                Node::Error
-            }
-            Kind::Ident | Kind::PathSep | Kind::Crate if self.at_macro() => {
-                while self.peek() != Kind::Not {
-                    self.next()
-                }
-                self.jump(self.s.tape.close(self.at + 1) + 1);
-                Node::Macro
-            }
-            Kind::SelfValue if self.peek_at(1) != Kind::PathSep => {
-                self.next();
-                Node::SelfValue
-            }
-            Kind::Ident
-            | Kind::SelfType
-            | Kind::Lt
-            | Kind::Shl
-            | Kind::PathSep
-            | Kind::Crate
-            | Kind::Super
-            | Kind::SelfValue => {
-                // Its names are looked up when the walk comes here, as only then all variables are there.
-                self.p_path();
-                if self.peek() == Kind::OpenBrace && !self.no_struct && self.is_struct_literal() {
-                    return self.p_struct(first);
-                }
-                Node::Path
-            }
-            Kind::Underscore => {
-                self.next();
-                Node::Path
-            }
-            _ => {
-                self.no_rust(first);
-                if !kind.is_close() && kind != Kind::End {
-                    self.next()
-                }
-                Node::Error
-            }
-        };
-        self.add(node, first)
-    }
-    fn p_path(&mut self) {
-        if matches!(self.peek(), Kind::Lt | Kind::Shl) {
-            self.jump(self.s.tape.angle_end(self.at))
-        } else if self.peek() != Kind::PathSep {
-            self.next()
-        }
-        while self.peek() == Kind::PathSep {
-            self.next();
-            match self.peek() {
-                Kind::Lt | Kind::Shl => self.jump(self.s.tape.angle_end(self.at)),
-                Kind::OpenParen => self.jump(self.s.tape.close(self.at) + 1),
-                _ => self.next(),
-            }
-        }
-    }
-    fn p_struct(&mut self, first: u32) -> N {
-        let close = self.s.tape.close(self.at);
-        self.next();
-        let mut list = Vec::new();
-        let mut base = NONE;
-        self.inside(|this| {
-            while this.at < close {
-                if this.eat(Kind::DotDot) {
-                    // `S { a, .. } = s` takes a value apart.
-                    if this.at < close {
-                        base = this.p_expr(0)
-                    }
-                    break;
-                }
-                let name = this.at;
-                this.next();
-                let of = if this.eat(Kind::Colon) { this.p_expr(0) } else { NONE };
-                list.push(this.add(Node::Init(name, of), name));
-                if !this.eat(Kind::Comma) {
-                    break;
-                }
-            }
-        });
-        self.close(close);
-        let fields = self.kids(&list);
-        self.add(Node::Struct { fields, base }, first)
-    }
-
-    // Walking.
-
     /// Puts the cursor behind the text of a node.
-    fn go(&mut self, n: N) {
-        self.jump(self.s.nodes.all[n as usize].2 + 1)
+    fn go(&mut self, id: NodeId) {
+        self.jump(self.s.nodes[id].last + 1)
+    }
+    /// The value of a node whose parts are walked.
+    fn node_done(&mut self, id: NodeId, val: Val) -> Val {
+        self.done(val, self.first(id))
+    }
+    fn name_at(&self, tok: Option<u32>) -> Option<Symbol> {
+        tok.map(|at| self.s.tape.tok(at).sym)
     }
 
-    /// An expression where pieces of code may be put in another order.
-    fn ready(&mut self, n: N, cx: Cx) -> Val {
-        if let Node::Assign { op, l, r, .. } = self.s.nodes.all[n as usize].0 {
-            if op.is_none() && self.t_is_pattern(l) || self.s.tape.kind(self.first(l)) == Kind::Underscore {
-                return self.t_take_apart(n, l, r);
+    /// Walks an expression where pieces of code may be put in another order.
+    fn ready(&mut self, id: NodeId, cx: Cx) -> Val {
+        if let Node::Assign { op, lhs, rhs, .. } = self.node(id) {
+            if op.is_none() && self.is_pattern(lhs) || self.s.tape.kind(self.first(lhs)) == Kind::Underscore {
+                return self.take_apart(id, lhs, rhs);
             }
             self.flush_waits();
             self.end_label();
         }
-        self.node(n, cx)
+        self.walk(id, cx)
     }
 
-    /// On the left of a `=`: something that takes a value apart.
-    fn t_is_pattern(&mut self, n: N) -> bool {
-        match self.s.nodes.all[n as usize].0 {
-            Node::Tuple(_) | Node::Array(_) | Node::Group(_) | Node::Unit | Node::Struct { .. } => true,
-            Node::Call(f, _) => {
-                let (node, first, last) = self.s.nodes.all[f as usize];
-                matches!(node, Node::Path) && self.is_ctor(first, last + 1)
-            }
-            _ => false,
-        }
-    }
-
-    fn node(&mut self, n: N, cx: Cx) -> Val {
-        let (node, first, last) = self.s.nodes.all[n as usize];
+    fn walk(&mut self, id: NodeId, cx: Cx) -> Val {
         // Asked now, as nodes within it may be all of scopes of their own.
-        let own = std::mem::replace(&mut self.own_at, NONE) == n;
-        let plain = self.sol.ty.plain;
-        match node {
+        let own = self.own_scope.take() == Some(id);
+        match self.node(id) {
             Node::Error => self.error_val(),
-            Node::Lit => {
-                self.jump(first);
-                let tok = self.tok();
-                self.next();
-                let val = self.literal(tok, cx.want);
-                self.done(val, first)
-            }
-            Node::SelfValue => {
-                self.jump(first);
-                let tok = self.tok();
-                self.next();
-                let Some(local) = self.local_named(tok) else {
-                    self.error(Wrong::NoSelf, first);
-                    return self.error_val();
-                };
-                let val = Val { place: true, ..self.local_val(local) };
-                self.done(val, first)
-            }
-            Node::Macro => {
-                self.jump(first);
-                let val = self.builtin_macro(first);
-                self.done(val, first)
-            }
-            Node::Path => {
-                self.jump(first);
-                if self.peek() == Kind::Underscore {
-                    self.no_rust(first);
-                    self.next();
-                    return self.error_val();
-                }
-                // A `{` behind it is not of a literal: that would be another node.
-                let before = std::mem::replace(&mut self.no_struct, true);
-                let path = self.read_path();
-                self.no_struct = before;
-                self.jump(last + 1);
-                let val = self.path_val(path, first);
-                self.done(val, first)
-            }
-            Node::Block => {
-                self.jump(if self.s.tape.kind(first) == Kind::Unsafe {
-                    first + 1
-                } else {
-                    first
-                });
-                let val = self.block(cx.want, cx.extend);
-                Val { first, last, ..val }
-            }
-            Node::Group(of) => {
-                if own {
-                    self.own_at = of
-                }
-                let val = if matches!(self.s.nodes.all[of as usize].0, Node::Assign { .. }) {
-                    self.ready(of, cx)
-                } else {
-                    self.node(of, cx)
-                };
-                self.go(n);
-                if self.s.tape.kind(first) == Kind::OpenNone {
-                    return Val { first, last, ..val };
-                }
-                self.wider(val, first, last)
-            }
+            Node::Literal => self.walk_literal(id, cx),
+            Node::SelfValue => self.walk_self(id),
+            Node::Macro => self.walk_macro(id),
+            Node::Path => self.walk_path(id),
+            Node::Block => self.walk_block(id, cx),
+            Node::Group(of) => self.walk_group(id, of, cx, own),
             Node::Unit => {
-                self.go(n);
+                self.go(id);
                 let val = self.unit_val();
-                self.done(val, first)
+                self.node_done(id, val)
             }
-            Node::Tuple(list) => {
-                let wants = match self.wanted(cx.want).map(|ty| self.sol.ty.kind(ty)) {
-                    Some(TyKind::Tuple(tys)) => Some(tys),
-                    _ => None,
-                };
-                let mut tys = Vec::new();
-                for i in 0..list.1 {
-                    let want = wants.filter(|w| i < w.len).map(|w| self.sol.ty.item(w, i));
-                    let hint = want.map_or(Want::None, |ty| self.hint(ty));
-                    let val = self.node(self.kid(list, i), Cx { want: hint, extend: cx.extend, ..Cx::NONE });
-                    let val = match want {
-                        Some(ty) => self.fit(val, ty, false),
-                        None => val,
-                    };
-                    tys.push(val.ty);
-                    self.hold_for(val, own);
-                }
-                self.go(n);
-                let ty = self.sol.ty.make_tuple(&tys);
-                let val = self.make(ty, 0, list.1);
-                self.done(val, first)
-            }
-            Node::Array(list) => {
-                let of = self.item_wanted(cx.want);
-                let mut elements = self.elements(of);
-                elements.own = own;
-                for i in 0..list.1 {
-                    let hint = elements.want(self);
-                    let begin = self.position();
-                    let val = self.node(self.kid(list, i), Cx { want: hint, extend: cx.extend, ..Cx::NONE });
-                    self.element(&mut elements, val, begin);
-                }
-                self.go(n);
-                let val = self.elements_done(elements);
-                self.done(val, first)
-            }
-            Node::Repeat(of, len) => {
-                let item = match cx.want {
-                    Want::Is(_) => self.item_wanted(cx.want),
-                    _ => None,
-                };
-                let hint = item.map_or(Want::None, |ty| self.hint(ty));
-                let val = self.node(of, Cx::want(hint));
-                let val = match item {
-                    Some(ty) => self.fit(val, ty, false),
-                    None => val,
-                };
-                self.jump(len);
-                let count = self.array_len();
-                self.go(n);
-                let val = self.repeat(val, count);
-                self.done(val, first)
-            }
-            Node::Unary { not, of } => {
-                let val = self.node(of, Cx::want(cx.want));
-                self.go(n);
-                let val = self.negate(val, not, first);
-                self.done(val, first)
-            }
-            Node::Deref(of) => {
-                let val = self.node(of, Cx { hold: cx.hold, ..Cx::NONE });
-                self.go(n);
-                let val = self.deref_of(val, first, cx.hold);
-                self.done(val, first)
-            }
-            Node::Addr { mutable, double, of } => {
-                let mut want = Want::None;
-                if !double
-                    && let Some(ty) = self.wanted(cx.want)
-                    && let TyKind::Ref { to, .. } = self.sol.ty.kind(ty)
-                {
-                    let to = self.sol.ty.shallow(to);
-                    let is_place = matches!(
-                        self.s.nodes.all[of as usize].0,
-                        Node::Path | Node::SelfValue | Node::Deref(_) | Node::Field(..) | Node::Index(..)
-                    );
-                    want = if is_place { Want::Is(to) } else { self.hint(to) };
-                }
-                let val = self.node(of, Cx { want, extend: cx.extend, hold: cx.extend, min: 0 });
-                self.go(n);
-                self.addr_of(val, mutable, double, cx.extend, first)
-            }
-            Node::RawAddr { mutable, of } => {
-                let val = self.node(of, Cx::NONE);
-                self.go(n);
-                let val = self.borrow(val, if mutable { Borrow::RawMut } else { Borrow::RawConst }, NONE);
-                self.done(val, first)
-            }
-            Node::Binary { op, sign, l, r } => {
-                let lhs = self.node(l, Cx::NONE);
-                let b = self.binary(op, lhs, sign);
-                let number =
-                    matches!(self.s.nodes.all[r as usize].0, Node::Lit) && self.s.tape.kind(self.first(r)) == Kind::Int;
-                let want = self.want_right(&b, number);
-                let rhs = self.node(r, Cx::want(want));
-                self.go(n);
-                let val = self.binary_done(b, rhs);
-                self.done(val, first)
-            }
-            Node::Logic { and, l, r } => {
-                let sched = self.s.f.sched.len();
-                let lhs = self.node(l, Cx::want(Want::Is(plain.bool)));
-                let val = self.logic(lhs, and, sched, |this| {
-                    this.own_at = r;
-                    this.node(r, Cx::want(Want::Is(plain.bool)))
-                });
-                self.go(n);
-                self.done(val, first)
-            }
-            Node::Range { from, to, closed } => {
-                let of = match self.wanted(cx.want).map(|ty| self.sol.ty.kind(ty)) {
-                    Some(TyKind::Adt(_, args)) if args.len == 1 => Want::Is(self.sol.ty.item(args, 0)),
-                    _ => Want::None,
-                };
-                let from = if from == NONE {
-                    None
-                } else {
-                    let val = self.node(from, Cx::want(of));
-                    Some(self.range_from(val))
-                };
-                let want = from.map_or(Want::None, |val| Want::Is(val.ty));
-                let to = if to == NONE {
-                    None
-                } else {
-                    Some(self.node(to, Cx::want(want)))
-                };
-                self.go(n);
-                let val = self.range(from, to, closed, first);
-                self.done(val, first)
-            }
-            Node::Assign { op, sign, l, r } => {
-                let begin = self.position();
-                let lhs = self.node(l, Cx::NONE);
-                let (to, want) = self.assign(lhs, op, begin, sign);
-                let rhs = self.node(r, Cx::want(want));
-                self.go(n);
-                self.assign_done(to, rhs, first);
-                let val = self.unit_val();
-                self.done(val, first)
-            }
-            Node::Cast { of, to, sign } => {
-                let val = self.node(of, Cx::want(Want::Cast(to)));
-                self.go(n);
-                let val = self.cast(val, to, sign);
-                self.done(val, first)
-            }
-            Node::Question(of) => {
-                let val = self.node(of, Cx::NONE);
-                self.go(n);
-                let val = self.question(val);
-                self.done(val, first);
-                self.done(val, first)
-            }
-            Node::Index(of, index) => {
-                let val = self.node(of, Cx { hold: cx.hold, ..Cx::NONE });
-                self.jump(self.first(index));
-                let base = self.index(val, cx.hold);
-                let index = self.node(index, Cx::NONE);
-                self.go(n);
-                let val = self.index_done(base, index, cx.hold);
-                self.done(val, first)
-            }
-            Node::Field(of, name) => {
-                let val = self.node(of, Cx { hold: cx.hold, ..Cx::NONE });
-                self.go(n);
-                let name_tok = self.s.tape.tok(name);
-                let val = self.field(val, name_tok, name, cx.hold);
-                self.done(val, first)
-            }
-            Node::Method { recv, name, args } => {
-                let val = self.node(recv, Cx::NONE);
-                self.jump(name + 1);
-                let ty_args = self.pass_args();
-                let name_tok = self.s.tape.tok(name);
-                let val = Val { first, ..val };
-                let val = match self.call_method(val, name_tok, ty_args, cx.want, name, last, own) {
-                    Some(call) => self.t_args(call, args, NONE, n, own),
-                    None => self.t_nothing(args),
-                };
-                self.go(n);
-                self.done(val, first)
-            }
-            Node::Call(f, args) => {
-                if matches!(self.s.nodes.all[f as usize].0, Node::Path) {
-                    let (_, at, end) = self.s.nodes.all[f as usize];
-                    self.jump(at);
-                    let path = self.read_path();
-                    self.jump(end + 1);
-                    if !matches!(
-                        path,
-                        Path0::Local(_)
-                            | Path0::Missing
-                            | Path0::Error
-                            | Path0::Def(Def::Const(_) | Def::ConstParam(_), _)
-                    ) && !self.is_const_member(&path)
-                    {
-                        let wrong = self.s.errors.len();
-                        let Some((id, ty_args)) = self.path_fn(&path, end) else {
-                            if self.s.errors.len() == wrong && !matches!(path, Path0::Member { .. }) {
-                                self.error(Wrong::NotCallable, first)
-                            }
-                            return self.t_nothing(args);
-                        };
-                        let call = self.call_fn(id, ty_args, cx.want, first, (first, last));
-                        let val = self.t_args(call, args, cx.extend, n, own);
-                        return self.done(val, first);
-                    }
-                    let val = self.path_val(path, at);
-                    let val = self.done(val, at);
-                    let call = self.call_value(val, args.1, last);
-                    let val = self.t_args(call, args, NONE, n, own);
-                    return self.done(val, first);
-                }
-                let val = self.node(f, Cx::NONE);
-                let call = self.call_value(val, args.1, last);
-                let val = self.t_args(call, args, NONE, n, own);
-                self.done(val, first)
-            }
-            Node::Closure { is_move, params, ret, body } => {
-                self.jump(first);
-                let (id, made) = self.reserve_closure();
-                let val = self.t_closure(id, n, is_move, params, ret, body, cx.want);
-                self.done(Val { ty: val.ty, ..made }, first)
-            }
-            Node::Struct { fields, base } => {
-                self.jump(first);
-                let path = self.read_path();
-                let mut s = self.struct_of(path, cx.want, first);
-                for i in 0..fields.1 {
-                    let (Node::Init(name, of), ..) = self.s.nodes.all[self.kid(fields, i) as usize] else {
-                        unreachable!("made so")
-                    };
-                    let name_tok = self.s.tape.tok(name);
-                    self.jump(name + 1);
-                    let field = s.as_mut().and_then(|s| self.struct_field(s, name_tok, name));
-                    let want = field.map_or(Want::None, |ty| self.hint(ty));
-                    let val = if of != NONE {
-                        self.node(of, Cx { want, extend: cx.extend, ..Cx::NONE })
-                    } else {
-                        self.field_by_name(name_tok, name)
-                    };
-                    match field {
-                        Some(ty) => {
-                            let val = self.fit(val, ty, false);
-                            self.hold_for(val, own)
-                        }
-                        None => {
-                            self.use_val(val);
-                        }
-                    }
-                }
-                let base = if base == NONE {
-                    None
-                } else {
-                    let want = s.as_ref().map_or(Want::None, |s| Want::Is(s.ty));
-                    let val = self.node(base, Cx::want(want));
-                    s.as_ref().map(|s| s.ty).map(|ty| self.fit(val, ty, false))
-                };
-                self.go(n);
-                let val = match s {
-                    Some(s) => self.struct_end(s, base, first),
-                    None => self.error_val(),
-                };
-                self.done(val, first)
-            }
-            Node::Return(of) => {
-                let want = self.s.f.ret.map_or(Want::None, |ty| self.hint(ty));
-                let val = if of == NONE {
-                    None
-                } else {
-                    Some(self.node(of, Cx::want(want)))
-                };
-                self.return_(val, first);
-                self.go(n);
-                self.never(first)
-            }
-            Node::Break { name, of } => {
-                self.jump(first + 1);
-                let name = self.t_name(name);
-                let target = self.break_target(name, first);
-                let val = if of == NONE {
-                    None
-                } else {
-                    let want = target.map_or(Want::None, |n| self.break_want(n));
-                    Some(self.node(of, Cx::want(want)))
-                };
-                self.break_to(target, val, first);
-                self.go(n);
-                self.never(first)
-            }
-            Node::Continue(name) => {
-                self.go(n);
-                let name = self.t_name(name);
-                self.continue_(name, first);
-                self.never(first)
-            }
-            Node::If(list) => self.t_if(n, list, cx),
-            Node::Match { of, arms } => self.t_match(n, of, arms, cx),
-            Node::Loop { name, block } => {
-                let outer = self.s.f.diverges;
-                let name = self.t_name(name);
-                self.jump(block);
-                self.begin_loop(name, Some(cx.want));
-                self.loop_body(block);
-                let val = self.end_loop(outer);
-                self.t_loop_done(n, val)
-            }
-            Node::While { name, conds, block } => {
-                let outer = self.s.f.diverges;
-                let name = self.t_name(name);
-                self.begin_loop(name, None);
-                let mut c = self.open_cond();
-                self.t_conds(&mut c, conds);
-                self.loop_body(block);
-                let val = self.end_while(c, outer);
-                self.t_loop_done(n, val)
-            }
-            Node::For { name, pat, of, block } => {
-                let outer = self.s.f.diverges;
-                let val = self.node(of, Cx::NONE);
-                let names = self.names_len();
-                let name = self.t_name(name);
-                self.jump(block);
-                self.begin_for(name, pat, val);
-                self.loop_body(block);
-                self.forget_names(names);
-                let val = self.end_for(outer);
-                self.t_loop_done(n, val)
-            }
-            Node::Labeled { name, block } => {
-                let outer = self.s.f.diverges;
-                let name = self.t_name(name);
-                self.jump(block);
-                self.begin_labeled(name, cx.want);
-                let val = self.block(cx.want, NONE);
-                let val = self.end_labeled(val, outer);
-                self.t_loop_done(n, val)
-            }
-            Node::Branch { .. } | Node::Let { .. } | Node::Arm { .. } | Node::Init(..) => {
-                unreachable!("within others only")
+            Node::Tuple(list) => self.walk_tuple(id, list, cx, own),
+            Node::Array(list) => self.walk_array(id, list, cx, own),
+            Node::Repeat { of, len } => self.walk_repeat(id, of, len, cx),
+            Node::Negate(of) => self.walk_sign(id, of, false, cx),
+            Node::Not(of) => self.walk_sign(id, of, true, cx),
+            Node::Deref(of) => self.walk_deref(id, of, cx),
+            Node::Borrow { mutable, double, of } => self.walk_borrow(id, of, mutable, double, cx),
+            Node::RawBorrow { mutable, of } => self.walk_raw_borrow(id, of, mutable),
+            Node::Binary { op, sign, lhs, rhs } => self.walk_binary(id, op, sign, lhs, rhs),
+            Node::Logic { and, lhs, rhs } => self.walk_logic(id, and, lhs, rhs),
+            Node::Range { from, to, closed } => self.walk_range(id, from, to, closed, cx),
+            Node::Assign { op, sign, lhs, rhs } => self.walk_assign(id, op, sign, lhs, rhs),
+            Node::Cast { of, to, sign } => self.walk_cast(id, of, to, sign),
+            Node::Question(of) => self.walk_question(id, of),
+            Node::Index { of, index } => self.walk_index(id, of, index, cx),
+            Node::Field { of, name } => self.walk_field(id, of, name, cx),
+            Node::Method { receiver, name, args } => self.walk_method(id, receiver, name, args, cx, own),
+            Node::Call { callee, args } => self.walk_call(id, callee, args, cx, own),
+            Node::Closure(closure) => self.walk_new_closure(id, closure, cx),
+            Node::Struct { fields, base } => self.walk_struct(id, fields, base, cx, own),
+            Node::Return(of) => self.walk_return(id, of),
+            Node::Break { name, of } => self.walk_break(id, name, of),
+            Node::Continue { name } => self.walk_continue(id, name),
+            Node::If(branches) => self.walk_if(id, branches, cx),
+            Node::Match { of, arms } => self.walk_match(id, of, arms, cx),
+            Node::Loop { name, block } => self.walk_loop(id, name, block, cx),
+            Node::While { name, conds, block } => self.walk_while(id, name, conds, block),
+            Node::For { name, pat, of, block } => self.walk_for(id, name, pat, of, block),
+            Node::Labeled { name, block } => self.walk_labeled(id, name, block, cx),
+            Node::Branch { .. } | Node::Let { .. } | Node::Arm { .. } | Node::Init { .. } => {
+                unreachable!("walked with what is around them")
             }
         }
     }
-    fn item_wanted(&mut self, want: Want) -> Option<Ty> {
-        self.any_wanted(want).and_then(|ty| match self.sol.ty.kind(ty) {
-            TyKind::Array(of, _) | TyKind::Slice(of) => Some(of),
-            _ => None,
-        })
+
+    // Names and what stands for itself.
+
+    fn walk_literal(&mut self, id: NodeId, cx: Cx) -> Val {
+        self.jump(self.first(id));
+        let tok = self.tok();
+        self.next();
+        let val = self.literal(tok, cx.want);
+        self.node_done(id, val)
     }
-    fn t_name(&self, at: u32) -> Option<crate::token::Symbol> {
-        (at != NONE).then(|| self.s.tape.tok(at).sym)
+    fn walk_macro(&mut self, id: NodeId) -> Val {
+        let first = self.first(id);
+        self.jump(first);
+        let val = self.builtin_macro(first);
+        self.done(val, first)
     }
-    fn t_loop_done(&mut self, n: N, val: Val) -> Val {
-        let (_, first, last) = self.s.nodes.all[n as usize];
-        self.go(n);
-        if self.sol.ty.kind(val.ty) == TyKind::Never {
-            self.s.f.diverges = true
+    fn walk_self(&mut self, id: NodeId) -> Val {
+        let first = self.first(id);
+        self.jump(first);
+        let tok = self.tok();
+        self.next();
+        let Some(local) = self.local_named(tok) else {
+            self.error(Wrong::NoSelf, first);
+            return self.error_val();
+        };
+        let val = Val { place: true, ..self.local_val(local) };
+        self.done(val, first)
+    }
+    /// The path that a node is; the cursor is behind it afterwards.
+    fn path_of_node(&mut self, id: NodeId) -> Path0 {
+        self.jump(self.first(id));
+        // A `{` behind it is not of a literal: that would be another node.
+        let before = std::mem::replace(&mut self.no_struct, true);
+        let path = self.read_path();
+        self.no_struct = before;
+        self.go(id);
+        path
+    }
+    fn walk_path(&mut self, id: NodeId) -> Val {
+        let first = self.first(id);
+        if self.s.tape.kind(first) == Kind::Underscore {
+            self.jump(first);
+            self.no_rust(first);
+            self.next();
+            return self.error_val();
         }
+        let path = self.path_of_node(id);
+        let val = self.path_val(path, first);
+        self.done(val, first)
+    }
+    fn walk_block(&mut self, id: NodeId, cx: Cx) -> Val {
+        let NodeAt { first, last, .. } = self.s.nodes[id];
+        self.jump(if self.s.tape.kind(first) == Kind::Unsafe {
+            first + 1
+        } else {
+            first
+        });
+        let val = self.block(cx.want, cx.extend);
         Val { first, last, ..val }
     }
+    fn walk_group(&mut self, id: NodeId, of: NodeId, cx: Cx, own: bool) -> Val {
+        let NodeAt { first, last, .. } = self.s.nodes[id];
+        self.own_scope = own.then_some(of);
+        let val = self.ready(of, cx);
+        self.go(id);
+        if self.s.tape.kind(first) == Kind::OpenNone {
+            return Val { first, last, ..val };
+        }
+        self.wider(val, first, last)
+    }
 
-    fn t_is_closure(&self, n: N) -> bool {
-        match self.s.nodes.all[n as usize].0 {
-            Node::Closure { .. } => true,
-            Node::Group(of) => self.t_is_closure(of),
-            _ => false,
+    // What is built from parts.
+
+    fn walk_tuple(&mut self, id: NodeId, list: NodeList, cx: Cx, own: bool) -> Val {
+        let wants = match self.wanted(cx.want).map(|ty| self.sol.ty.kind(ty)) {
+            Some(TyKind::Tuple(tys)) => Some(tys),
+            _ => None,
+        };
+        let mut tys = Vec::new();
+        for i in 0..list.len() {
+            let want = wants.filter(|w| i < w.len).map(|w| self.sol.ty.item(w, i));
+            let hint = want.map_or(Want::None, |ty| self.hint(ty));
+            let val = self.walk(self.s.nodes.nth(list, i), Cx { want: hint, extend: cx.extend, ..Cx::NONE });
+            let val = match want {
+                Some(ty) => self.fit(val, ty, false),
+                None => val,
+            };
+            tys.push(val.ty);
+            self.hold_for(val, own);
+        }
+        self.go(id);
+        let ty = self.sol.ty.make_tuple(&tys);
+        let val = self.make(ty, 0, list.len());
+        self.node_done(id, val)
+    }
+
+    /// The type of the elements, if an array or slice is wanted.
+    fn item_wanted(&mut self, want: Want) -> Option<Ty> {
+        match self.any_wanted(want).map(|ty| self.sol.ty.kind(ty)) {
+            Some(TyKind::Array(of, _) | TyKind::Slice(of)) => Some(of),
+            _ => None,
         }
     }
-    /// Arguments that are no closures come first, as in rustc. No text is passed over for that: the tree has it all.
-    fn t_args(&mut self, mut call: Call, args: L, extend: u32, n: N, own: bool) -> Val {
-        call.own = own;
-        let extend = if matches!(call.to, To::Make { .. }) {
-            extend
-        } else {
-            NONE
+    fn walk_array(&mut self, id: NodeId, list: NodeList, cx: Cx, own: bool) -> Val {
+        let of = self.item_wanted(cx.want);
+        let mut elements = self.elements(of);
+        elements.own = own;
+        for i in 0..list.len() {
+            let want = elements.want(self);
+            let val = self.walk(self.s.nodes.nth(list, i), Cx { want, extend: cx.extend, ..Cx::NONE });
+            self.element(&mut elements, val);
+        }
+        self.go(id);
+        let val = self.elements_done(elements);
+        self.node_done(id, val)
+    }
+    fn walk_repeat(&mut self, id: NodeId, of: NodeId, len: u32, cx: Cx) -> Val {
+        let item = match cx.want {
+            Want::Is(_) => self.item_wanted(cx.want),
+            _ => None,
         };
-        let last_other = (0..args.1).rev().find(|i| !self.t_is_closure(self.kid(args, *i)));
+        let hint = item.map_or(Want::None, |ty| self.hint(ty));
+        let val = self.walk(of, Cx::want(hint));
+        let val = match item {
+            Some(ty) => self.fit(val, ty, false),
+            None => val,
+        };
+        self.jump(len);
+        let count = self.array_len();
+        self.go(id);
+        let val = self.repeat(val, count);
+        self.node_done(id, val)
+    }
+
+    fn walk_struct(&mut self, id: NodeId, fields: NodeList, base: Option<NodeId>, cx: Cx, own: bool) -> Val {
+        let first = self.first(id);
+        self.jump(first);
+        let path = self.read_path();
+        let mut made = self.struct_of(path, cx.want, first);
+        for i in 0..fields.len() {
+            let Node::Init { name, of } = self.node(self.s.nodes.nth(fields, i)) else {
+                unreachable!("a struct has only these")
+            };
+            let name_tok = self.s.tape.tok(name);
+            self.jump(name + 1);
+            let field = made.as_mut().and_then(|made| self.struct_field(made, name_tok, name));
+            let want = field.map_or(Want::None, |ty| self.hint(ty));
+            let val = match of {
+                Some(of) => self.walk(of, Cx { want, extend: cx.extend, ..Cx::NONE }),
+                None => self.field_by_name(name_tok, name),
+            };
+            match field {
+                Some(ty) => {
+                    let val = self.fit(val, ty, false);
+                    self.hold_for(val, own)
+                }
+                None => {
+                    self.use_val(val);
+                }
+            }
+        }
+        let ty = made.as_ref().map(|made| made.ty);
+        let base = base.and_then(|base| {
+            let val = self.walk(base, Cx::want(ty.map_or(Want::None, Want::Is)));
+            ty.map(|ty| self.fit(val, ty, false))
+        });
+        self.go(id);
+        let val = match made {
+            Some(made) => self.struct_end(made, base, first),
+            None => self.error_val(),
+        };
+        self.done(val, first)
+    }
+
+    // Operators.
+
+    /// `-x`, `!x`
+    fn walk_sign(&mut self, id: NodeId, of: NodeId, not: bool, cx: Cx) -> Val {
+        let val = self.walk(of, Cx::want(cx.want));
+        self.go(id);
+        let val = self.negate(val, not, self.first(id));
+        self.node_done(id, val)
+    }
+    fn walk_deref(&mut self, id: NodeId, of: NodeId, cx: Cx) -> Val {
+        let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
+        self.go(id);
+        let val = self.deref_of(val, self.first(id), cx.hold);
+        self.node_done(id, val)
+    }
+    fn walk_borrow(&mut self, id: NodeId, of: NodeId, mutable: bool, double: bool, cx: Cx) -> Val {
+        let mut want = Want::None;
+        if !double
+            && let Some(ty) = self.wanted(cx.want)
+            && let TyKind::Ref { to, .. } = self.sol.ty.kind(ty)
+        {
+            let to = self.sol.ty.shallow(to);
+            let is_place = matches!(
+                self.node(of),
+                Node::Path | Node::SelfValue | Node::Deref(_) | Node::Field { .. } | Node::Index { .. }
+            );
+            want = if is_place { Want::Is(to) } else { self.hint(to) };
+        }
+        let val = self.walk(of, Cx { want, extend: cx.extend, hold: cx.extend });
+        self.go(id);
+        self.addr_of(val, mutable, double, cx.extend, self.first(id))
+    }
+    fn walk_raw_borrow(&mut self, id: NodeId, of: NodeId, mutable: bool) -> Val {
+        let val = self.walk(of, Cx::NONE);
+        self.go(id);
+        let val = self.borrow(val, if mutable { Borrow::RawMut } else { Borrow::RawConst }, None);
+        self.node_done(id, val)
+    }
+    fn walk_binary(&mut self, id: NodeId, op: BinOp, sign: u32, lhs: NodeId, rhs: NodeId) -> Val {
+        let lhs = self.walk(lhs, Cx::NONE);
+        let b = self.binary(op, lhs, sign);
+        let is_number = matches!(self.node(rhs), Node::Literal) && self.s.tape.kind(self.first(rhs)) == Kind::Int;
+        let want = self.want_right(&b, is_number);
+        let rhs = self.walk(rhs, Cx::want(want));
+        self.go(id);
+        let val = self.binary_done(b, rhs);
+        self.node_done(id, val)
+    }
+    fn walk_logic(&mut self, id: NodeId, and: bool, lhs: NodeId, rhs: NodeId) -> Val {
+        let bool = Want::Is(self.sol.ty.plain.bool);
+        let sched = self.s.f.sched.len();
+        let lhs = self.walk(lhs, Cx::want(bool));
+        let val = self.logic(lhs, and, sched, |this| {
+            this.own_scope = Some(rhs);
+            this.walk(rhs, Cx::want(bool))
+        });
+        self.go(id);
+        self.node_done(id, val)
+    }
+    fn walk_range(&mut self, id: NodeId, from: Option<NodeId>, to: Option<NodeId>, closed: bool, cx: Cx) -> Val {
+        let of = match self.wanted(cx.want).map(|ty| self.sol.ty.kind(ty)) {
+            Some(TyKind::Adt(_, args)) if args.len == 1 => Want::Is(self.sol.ty.item(args, 0)),
+            _ => Want::None,
+        };
+        let from = from.map(|from| {
+            let val = self.walk(from, Cx::want(of));
+            self.range_from(val)
+        });
+        let want = from.map_or(Want::None, |val| Want::Is(val.ty));
+        let to = to.map(|to| self.walk(to, Cx::want(want)));
+        self.go(id);
+        let val = self.range(from, to, closed, self.first(id));
+        self.node_done(id, val)
+    }
+    fn walk_assign(&mut self, id: NodeId, op: Option<BinOp>, sign: u32, lhs: NodeId, rhs: NodeId) -> Val {
+        let begin = self.position();
+        let lhs = self.walk(lhs, Cx::NONE);
+        let (to, want) = self.assign(lhs, op, begin, sign);
+        let rhs = self.walk(rhs, Cx::want(want));
+        self.go(id);
+        self.assign_done(to, rhs, self.first(id));
+        let val = self.unit_val();
+        self.node_done(id, val)
+    }
+    fn walk_cast(&mut self, id: NodeId, of: NodeId, to: Ty, sign: u32) -> Val {
+        let val = self.walk(of, Cx::want(Want::Cast(to)));
+        self.go(id);
+        let val = self.cast(val, to, sign);
+        self.node_done(id, val)
+    }
+    fn walk_question(&mut self, id: NodeId, of: NodeId) -> Val {
+        let val = self.walk(of, Cx::NONE);
+        self.go(id);
+        let val = self.question(val);
+        // rustc has two expressions here: the `match`, and what comes out of it.
+        self.node_done(id, val);
+        self.node_done(id, val)
+    }
+    fn walk_index(&mut self, id: NodeId, of: NodeId, index: NodeId, cx: Cx) -> Val {
+        let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
+        self.jump(self.first(index));
+        let base = self.index(val, cx.hold);
+        let index = self.walk(index, Cx::NONE);
+        self.go(id);
+        let val = self.index_done(base, index, cx.hold);
+        self.node_done(id, val)
+    }
+    fn walk_field(&mut self, id: NodeId, of: NodeId, name: u32, cx: Cx) -> Val {
+        let val = self.walk(of, Cx { hold: cx.hold, ..Cx::NONE });
+        self.go(id);
+        let val = self.field(val, self.s.tape.tok(name), name, cx.hold);
+        self.node_done(id, val)
+    }
+
+    // Calls.
+
+    fn walk_method(&mut self, id: NodeId, receiver: NodeId, name: u32, args: NodeList, cx: Cx, own: bool) -> Val {
+        let NodeAt { first, last, .. } = self.s.nodes[id];
+        let val = self.walk(receiver, Cx::NONE);
+        self.jump(name + 1);
+        let ty_args = self.pass_args();
+        let val = Val { first, ..val };
+        let val = match self.call_method(val, self.s.tape.tok(name), ty_args, cx.want, name, last, own) {
+            Some(call) => self.walk_args(call, args, None, id, own),
+            None => self.args_of_nothing(args),
+        };
+        self.go(id);
+        self.done(val, first)
+    }
+    fn walk_call(&mut self, id: NodeId, callee: NodeId, args: NodeList, cx: Cx, own: bool) -> Val {
+        let NodeAt { first, last, .. } = self.s.nodes[id];
+        let val = if matches!(self.node(callee), Node::Path) {
+            let NodeAt { first: at, last: end, .. } = self.s.nodes[callee];
+            let path = self.path_of_node(callee);
+            if self.names_function(&path) {
+                let wrong = self.s.errors.len();
+                let Some((function, ty_args)) = self.path_fn(&path, end) else {
+                    if self.s.errors.len() == wrong && !matches!(path, Path0::Member { .. }) {
+                        self.error(Wrong::NotCallable, first)
+                    }
+                    return self.args_of_nothing(args);
+                };
+                let call = self.call_fn(function, ty_args, cx.want, first, (first, last));
+                let val = self.walk_args(call, args, cx.extend, id, own);
+                return self.done(val, first);
+            }
+            let val = self.path_val(path, at);
+            self.done(val, at)
+        } else {
+            self.walk(callee, Cx::NONE)
+        };
+        let call = self.call_value(val, args.len(), last);
+        let val = self.walk_args(call, args, None, id, own);
+        self.done(val, first)
+    }
+    /// A path that is called, and is no value that can be.
+    fn names_function(&self, path: &Path0) -> bool {
+        let is_value = matches!(
+            path,
+            Path0::Local(_) | Path0::Missing | Path0::Error | Path0::Def(Def::Const(_) | Def::ConstParam(_), _)
+        );
+        !is_value && !self.is_const_member(path)
+    }
+
+    /// The closure that an argument is, in brackets or not.
+    fn closure_in(&self, id: NodeId) -> Option<(NodeId, ClosureNode)> {
+        match self.node(id) {
+            Node::Closure(closure) => Some((id, closure)),
+            Node::Group(of) => self.closure_in(of),
+            _ => None,
+        }
+    }
+    /// Arguments that are no closures come first, as in rustc.
+    fn walk_args(&mut self, mut call: Call, args: NodeList, extend: Option<ScopeNo>, id: NodeId, own: bool) -> Val {
+        call.own = own;
+        let extend = extend.filter(|_| matches!(call.to, To::Make { .. }));
+        let nth = |this: &Self, n: u32| this.s.nodes.nth(args, n);
+        let last_other = (0..args.len()).rev().find(|n| self.closure_in(nth(self, *n)).is_none());
         let mut later = Vec::new();
         let mut settled = false;
-        for i in 0..args.1 {
-            let arg = self.kid(args, i);
-            let is_closure = self.t_is_closure(arg);
-            if is_closure && last_other.is_some_and(|last| last > i) {
+        for n in 0..args.len() {
+            let arg = nth(self, n);
+            let is_closure = self.closure_in(arg).is_some();
+            if is_closure && last_other.is_some_and(|last| last > n) {
                 self.jump(self.first(arg));
                 let (closure, val) = self.reserve_closure();
                 self.hold(val);
                 call.given += 1;
-                later.push((i, arg, closure));
+                later.push(LateArg { n, arg, closure });
                 continue;
             }
             if is_closure && !settled {
                 self.sol.settle();
                 settled = true;
             }
-            let want = self.arg_want(&call, i);
-            let val = self.node(arg, Cx { want, extend, ..Cx::NONE });
-            self.arg(&mut call, i, val);
+            let want = self.arg_want(&call, n);
+            let val = self.walk(arg, Cx { want, extend, ..Cx::NONE });
+            self.arg(&mut call, n, val);
         }
-        if !later.is_empty() {
-            self.sol.settle()
-        }
-        let base = self.s.f.waits.len() - call.given as usize;
-        for (i, arg, id) in later {
-            let want = self.arg_want(&call, i);
-            let mut of = arg;
-            while let Node::Group(inner) = self.s.nodes.all[of as usize].0 {
-                of = inner
-            }
-            let (Node::Closure { is_move, params, ret, body }, ..) = self.s.nodes.all[of as usize] else {
-                unreachable!("seen")
-            };
-            let val = self.t_closure(id, of, is_move, params, ret, body, want);
-            self.go(arg);
-            let val = self.done(val, self.first(arg));
-            self.late_closure(&mut call, i, base + i as usize, val);
-        }
-        self.go(n);
+        self.walk_late_args(&mut call, later);
+        self.go(id);
         self.call_done(call)
     }
-    fn t_nothing(&mut self, args: L) -> Val {
-        for i in 0..args.1 {
-            let val = self.node(self.kid(args, i), Cx::NONE);
+    fn walk_late_args(&mut self, call: &mut Call, later: Vec<LateArg>) {
+        if later.is_empty() {
+            return;
+        }
+        self.sol.settle();
+        let base = self.s.f.waits.len() - call.given as usize;
+        for LateArg { n, arg, closure } in later {
+            let want = self.arg_want(call, n);
+            let (id, node) = self.closure_in(arg).expect("it was one before");
+            let val = self.walk_closure(closure, id, node, want);
+            self.go(arg);
+            let val = self.node_done(arg, val);
+            self.late_closure(call, n, base + n as usize, val);
+        }
+    }
+    /// The arguments of a call that is wrong.
+    fn args_of_nothing(&mut self, args: NodeList) -> Val {
+        for i in 0..args.len() {
+            let val = self.walk(self.s.nodes.nth(args, i), Cx::NONE);
             self.use_val(val);
         }
         self.error_val()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn t_closure(&mut self, id: u32, n: N, is_move: bool, params: L, ret: u32, body: N, want: Want) -> Val {
-        let (_, first, _) = self.s.nodes.all[n as usize];
+    fn walk_new_closure(&mut self, id: NodeId, node: ClosureNode, cx: Cx) -> Val {
+        self.jump(self.first(id));
+        let (closure, made) = self.reserve_closure();
+        let val = self.walk_closure(closure, id, node, cx.want);
+        self.node_done(id, Val { ty: val.ty, ..made })
+    }
+    fn walk_closure(&mut self, closure: ClosureId, id: NodeId, node: ClosureNode, want: Want) -> Val {
+        let first = self.first(id);
         self.jump(first);
-        self.begin_closure(id, is_move, want);
-        let pats: Vec<u32> = (0..params.1 / 2).map(|i| self.kid(params, i * 2)).collect();
-        let ty = |n: u32| n.checked_sub(1).map(Ty);
-        let tys: Vec<Option<Ty>> = (0..params.1 / 2).map(|i| ty(self.kid(params, i * 2 + 1))).collect();
-        let want = self.closure_params(id, &pats, &tys, ty(ret));
-        self.own_at = body;
-        let val = self.ready(body, Cx::want(want));
-        self.go(n);
-        let val = self.end_closure(id, val);
-        self.closure_fact(id, first);
+        self.begin_closure(closure, node.is_move, want);
+        let (pats, tys): (Vec<PatId>, Vec<Option<Ty>>) = self.s.nodes.params(node.params).iter().copied().unzip();
+        let want = self.closure_params(closure, &pats, &tys, node.ret);
+        self.own_scope = Some(node.body);
+        let val = self.ready(node.body, Cx::want(want));
+        self.go(id);
+        let val = self.end_closure(closure, val);
+        self.closure_fact(closure, first);
         val
     }
 
-    fn t_conds(&mut self, c: &mut Cond, conds: L) {
-        for i in 0..conds.1 {
-            let n = self.kid(conds, i);
-            if let Node::Let { pat, of } = self.s.nodes.all[n as usize].0 {
-                let val = self.node(of, Cx::NONE);
-                self.cond_let(c, pat, val);
+    // Ways out.
+
+    fn walk_return(&mut self, id: NodeId, of: Option<NodeId>) -> Val {
+        let first = self.first(id);
+        let want = self.s.f.ret.map_or(Want::None, |ty| self.hint(ty));
+        let val = of.map(|of| self.walk(of, Cx::want(want)));
+        self.return_(val, first);
+        self.go(id);
+        self.never(first)
+    }
+    fn walk_break(&mut self, id: NodeId, name: Option<u32>, of: Option<NodeId>) -> Val {
+        let first = self.first(id);
+        self.jump(first + 1);
+        let target = self.break_target(self.name_at(name), first);
+        let val = of.map(|of| {
+            let want = target.map_or(Want::None, |n| self.break_want(n));
+            self.walk(of, Cx::want(want))
+        });
+        self.break_to(target, val, first);
+        self.go(id);
+        self.never(first)
+    }
+    fn walk_continue(&mut self, id: NodeId, name: Option<u32>) -> Val {
+        let first = self.first(id);
+        self.go(id);
+        self.continue_(self.name_at(name), first);
+        self.never(first)
+    }
+
+    // Loops.
+
+    fn walk_loop(&mut self, id: NodeId, name: Option<u32>, block: u32, cx: Cx) -> Val {
+        let outer = self.s.f.diverges;
+        self.jump(block);
+        self.begin_loop(self.name_at(name), Some(cx.want));
+        self.loop_body(block);
+        let val = self.end_loop(outer);
+        self.loop_done(id, val)
+    }
+    fn walk_while(&mut self, id: NodeId, name: Option<u32>, conds: NodeList, block: u32) -> Val {
+        let outer = self.s.f.diverges;
+        self.begin_loop(self.name_at(name), None);
+        let mut cond = self.open_cond();
+        self.walk_conds(&mut cond, conds);
+        self.loop_body(block);
+        let val = self.end_while(cond, outer);
+        self.loop_done(id, val)
+    }
+    fn walk_for(&mut self, id: NodeId, name: Option<u32>, pat: PatId, of: NodeId, block: u32) -> Val {
+        let outer = self.s.f.diverges;
+        let val = self.walk(of, Cx::NONE);
+        let names = self.names_len();
+        self.jump(block);
+        self.begin_for(self.name_at(name), pat, val);
+        self.loop_body(block);
+        self.forget_names(names);
+        let val = self.end_for(outer);
+        self.loop_done(id, val)
+    }
+    fn walk_labeled(&mut self, id: NodeId, name: u32, block: u32, cx: Cx) -> Val {
+        let outer = self.s.f.diverges;
+        self.jump(block);
+        self.begin_labeled(self.name_at(Some(name)), cx.want);
+        let val = self.block(cx.want, None);
+        let val = self.end_labeled(val, outer);
+        self.loop_done(id, val)
+    }
+    fn loop_done(&mut self, id: NodeId, val: Val) -> Val {
+        let NodeAt { first, last, .. } = self.s.nodes[id];
+        self.go(id);
+        if self.sol.ty.kind(val.ty) == TyKind::Never {
+            self.s.f.diverges = true
+        }
+        Val { first, last, ..val }
+    }
+
+    // Branches.
+
+    fn walk_conds(&mut self, cond: &mut Cond, conds: NodeList) {
+        for i in 0..conds.len() {
+            let id = self.s.nodes.nth(conds, i);
+            if let Node::Let { pat, of } = self.node(id) {
+                let val = self.walk(of, Cx::NONE);
+                self.cond_let(cond, pat, val);
             } else {
                 self.open_scope();
-                self.own_at = n;
-                let val = self.node(n, Cx::want(Want::Is(self.sol.ty.plain.bool)));
-                self.cond_bool(c, val);
+                self.own_scope = Some(id);
+                let val = self.walk(id, Cx::want(Want::Is(self.sol.ty.plain.bool)));
+                self.cond_bool(cond, val);
             }
             if i > 0 {
-                self.go(n);
-                self.cond_fact(self.first(self.kid(conds, 0)));
+                self.go(id);
+                self.cond_fact(self.first(self.s.nodes.nth(conds, 0)));
             }
         }
     }
-    fn t_if(&mut self, n: N, list: L, cx: Cx) -> Val {
-        let (_, first, _) = self.s.nodes.all[n as usize];
-        let (mut m, want) = self.arms(cx.want);
+    fn walk_if(&mut self, id: NodeId, branches: NodeList, cx: Cx) -> Val {
+        let first = self.first(id);
+        let (mut merge, want) = self.arms(cx.want);
+        // By branch: whether its condition and its block never end.
         let mut diverges = Vec::new();
         let outer = self.s.f.diverges;
-        for i in 0..list.1 {
-            let branch = self.kid(list, i);
-            let (node, open, _) = self.s.nodes.all[branch as usize];
+        for i in 0..branches.len() {
+            let NodeAt { node, first: open, .. } = self.s.nodes[self.s.nodes.nth(branches, i)];
             let Node::Branch { conds, block } = node else {
                 self.jump(open);
                 let val = self.block(want, cx.extend);
-                self.merge_value(&mut m, val);
+                self.merge_value(&mut merge, val);
                 break;
             };
-            let mut c = self.open_cond();
+            let mut cond = self.open_cond();
             self.s.f.diverges = false;
-            self.t_conds(&mut c, conds);
+            self.walk_conds(&mut cond, conds);
             let cond_diverges = std::mem::replace(&mut self.s.f.diverges, false);
             self.jump(block);
             let val = self.block(want, cx.extend);
-            self.merge_value(&mut m, val);
+            self.merge_value(&mut merge, val);
             diverges.push((cond_diverges, self.s.f.diverges));
-            self.close_cond(c, m.end);
+            self.close_cond(cond, merge.end);
             self.s.f.diverges = false;
-            if i + 1 == list.1 {
-                self.no_else(&mut m, first)
+            if i + 1 == branches.len() {
+                self.no_else(&mut merge, first)
             }
         }
-        let mut all = self.s.f.diverges;
-        for (cond, then) in diverges.into_iter().rev() {
-            all = cond || then && all
-        }
-        self.go(n);
-        let val = self.merge_done(m);
-        for i in 1..list.1 {
-            let branch = self.kid(list, i);
-            if matches!(self.s.nodes.all[branch as usize].0, Node::Branch { .. }) {
-                self.done(val, self.first(branch));
+        let last = self.s.f.diverges;
+        let all = diverges.iter().rev().fold(last, |rest, (cond, then)| *cond || *then && rest);
+        self.go(id);
+        let val = self.merge_done(merge);
+        // Each `if` behind an `else` is an expression, too.
+        for i in 1..branches.len() {
+            let branch = self.s.nodes.nth(branches, i);
+            if matches!(self.node(branch), Node::Branch { .. }) {
+                self.node_done(branch, val);
             }
         }
         self.s.f.diverges = outer || all;
         self.done(val, first)
     }
 
-    fn t_match(&mut self, n: N, of: N, arms: L, cx: Cx) -> Val {
-        let (_, first, _) = self.s.nodes.all[n as usize];
-        let scrut = self.node(of, Cx::NONE);
-        let Some(mut m) = self.match_begin(scrut, cx.want, arms.1 == 0) else {
-            self.go(n);
+    fn arm_node(&self, arms: NodeList, i: u32) -> (PatId, Option<NodeId>, NodeId) {
+        match self.node(self.s.nodes.nth(arms, i)) {
+            Node::Arm { pat, guard, body } => (pat, guard, body),
+            _ => unreachable!("a match has only arms"),
+        }
+    }
+    fn walk_match(&mut self, id: NodeId, of: NodeId, arms: NodeList, cx: Cx) -> Val {
+        let first = self.first(id);
+        let of = self.walk(of, Cx::NONE);
+        let Some(mut m) = self.match_begin(of, cx.want, arms.len() == 0) else {
+            self.go(id);
             return self.never(first);
         };
+        // The patterns may tell a type that is open: then all of them are looked at before the first arm.
         let open = self.sol.ty.has_open(m.ty);
         let names = self.names_len();
         if open {
-            for i in 0..arms.1 {
-                let (Node::Arm { pat, .. }, ..) = self.s.nodes.all[self.kid(arms, i) as usize] else {
-                    unreachable!("made so")
-                };
+            for i in 0..arms.len() {
+                let (pat, ..) = self.arm_node(arms, i);
                 self.arm_pattern(&mut m, pat);
                 self.forget_names(names);
             }
         }
-        for i in 0..arms.1 {
-            let (Node::Arm { pat, guard, body }, at, _) = self.s.nodes.all[self.kid(arms, i) as usize] else {
-                unreachable!("made so")
-            };
-            self.jump(at);
+        for i in 0..arms.len() {
+            let (pat, guard, body) = self.arm_node(arms, i);
+            self.jump(self.first(self.s.nodes.nth(arms, i)));
             if open {
                 self.declare_names(pat)
             } else {
                 self.arm_pattern(&mut m, pat)
             }
-            let mut a = self.arm_begin(&mut m, pat, guard != NONE);
-            if guard != NONE {
-                self.guard_begin(&mut a);
-                self.own_at = guard;
-                let val = self.node(guard, Cx::want(Want::Is(self.sol.ty.plain.bool)));
-                self.guard_end(&mut a, val);
+            let mut arm = self.arm_begin(&mut m, pat, guard.is_some());
+            if let Some(guard) = guard {
+                self.guard_begin(&mut arm);
+                self.own_scope = Some(guard);
+                let val = self.walk(guard, Cx::want(Want::Is(self.sol.ty.plain.bool)));
+                self.guard_end(&mut arm, val);
             }
-            self.arm_body(&m, &mut a);
+            self.arm_body(&m, &mut arm);
             let val = self.ready(body, Cx { want: m.want, extend: cx.extend, ..Cx::NONE });
-            self.arm_end(&mut m, a, val);
+            self.arm_end(&mut m, arm, val);
             self.forget_names(names);
         }
-        self.go(n);
+        self.go(id);
         let val = self.match_done(m);
         self.done(val, first)
     }
 
-    /// `(a, b) = ..`
-    fn t_take_apart(&mut self, n: N, l: N, r: N) -> Val {
-        let (_, first, _) = self.s.nodes.all[n as usize];
-        let rhs = self.node(r, Cx::NONE);
-        let pl = self.place(rhs, NONE);
-        self.t_give(l, Val { is: Is::Place(pl), ..rhs });
-        self.go(n);
-        let val = self.unit_val();
-        self.done(val, first)
+    // `(a, b) = ..`
+
+    /// On the left of a `=`: something that takes a value apart.
+    fn is_pattern(&mut self, id: NodeId) -> bool {
+        match self.node(id) {
+            Node::Tuple(_) | Node::Array(_) | Node::Group(_) | Node::Unit | Node::Struct { .. } => true,
+            Node::Call { callee, .. } => {
+                let NodeAt { node, first, last } = self.s.nodes[callee];
+                matches!(node, Node::Path) && self.is_ctor(first, last + 1)
+            }
+            _ => false,
+        }
     }
-    fn t_give(&mut self, n: N, val: Val) {
-        let (node, first, _) = self.s.nodes.all[n as usize];
-        let Is::Place(pl) = val.is else {
-            unreachable!("it is a place")
-        };
-        let ty = self.settle_if_open(val.ty);
-        match node {
-            Node::Path if self.s.tape.kind(first) == Kind::Underscore => {}
-            Node::Group(of) => self.t_give(of, val),
-            Node::Struct { fields: list, .. } | Node::Call(_, list) if self.t_is_pattern(n) => {
-                self.jump(first);
-                let named = !matches!(node, Node::Call(..));
-                let Some((adt, variant, parts)) = self.ctor_given(ty) else {
-                    return;
-                };
-                let is_rest = |this: &Self, i: u32| {
-                    matches!(
-                        this.s.nodes.all[this.kid(list, i) as usize].0,
-                        Node::Range { from: NONE, to: NONE, closed: false }
-                    )
-                };
-                let rest = (0..list.1).find(|i| is_rest(self, *i));
-                if !named && (list.1 as usize != parts.len()) && (rest.is_none() || list.1 as usize > parts.len() + 1) {
-                    return self.error(Wrong::PatternCount, first);
-                }
-                for i in 0..list.1 {
-                    if rest == Some(i) {
-                        continue;
-                    }
-                    let kid = self.kid(list, i);
-                    let (at, of) = match self.s.nodes.all[kid as usize].0 {
-                        Node::Init(name, of) => (Some(name), of),
-                        _ => (None, kid),
-                    };
-                    let n = match at {
-                        Some(name) => {
-                            self.jump(name);
-                            self.field_given(adt, variant)
-                        }
-                        None => Some(if rest.is_some_and(|rest| i > rest) {
-                            i as usize + parts.len() - list.1 as usize
-                        } else {
-                            i as usize
-                        }),
-                    };
-                    let Some(n) = n else { continue };
-                    let part = self.project(pl, Proj::Field { variant, field: n as u32 });
-                    let part = self.val(parts[n], Is::Place(part));
-                    if of == NONE {
-                        let name = at.expect("a field");
-                        let tok = self.s.tape.tok(name);
-                        let lhs = self.field_by_name(tok, name);
-                        self.give_place(lhs, part, name);
-                    } else {
-                        self.t_give(of, part)
-                    }
-                }
-            }
-            Node::Unit | Node::Tuple(_) | Node::Array(_) => {
-                let list = match node {
-                    Node::Tuple(list) | Node::Array(list) => list,
-                    _ => (0, 0),
-                };
-                let is_rest = |this: &Self, i: u32| {
-                    matches!(
-                        this.s.nodes.all[this.kid(list, i) as usize].0,
-                        Node::Range { from: NONE, to: NONE, closed: false }
-                    )
-                };
-                let rest = (0..list.1).find(|i| is_rest(self, *i));
-                let is_tuple = !matches!(node, Node::Array(_));
-                let Some(parts) = self.parts_given(ty, is_tuple, list.1 as usize, rest.is_some()) else {
-                    return self.mismatch(Val { first, ..val });
-                };
-                for i in 0..list.1 {
-                    if rest == Some(i) {
-                        continue;
-                    }
-                    let part =
-                        self.part_given(pl, &parts, is_tuple, i as usize, list.1 as usize, rest.map(|r| r as usize));
-                    self.t_give(self.kid(list, i), part);
-                }
-            }
+    fn take_apart(&mut self, id: NodeId, lhs: NodeId, rhs: NodeId) -> Val {
+        let rhs = self.walk(rhs, Cx::NONE);
+        let pl = self.place(rhs, None);
+        self.give(lhs, pl, rhs);
+        self.go(id);
+        let val = self.unit_val();
+        self.node_done(id, val)
+    }
+    /// Where a `..` stands among these.
+    fn rest_among(&self, list: NodeList) -> Option<u32> {
+        (0..list.len()).find(|i| {
+            matches!(self.node(self.s.nodes.nth(list, *i)), Node::Range { from: None, to: None, closed: false })
+        })
+    }
+    /// Gives the value `val`, which is at `pl`, to what stands on the left.
+    fn give(&mut self, id: NodeId, pl: Pl, val: Val) {
+        let val = Val { ty: self.settle_if_open(val.ty), is: Is::Place(pl), ..val };
+        match self.node(id) {
+            Node::Path if self.s.tape.kind(self.first(id)) == Kind::Underscore => {}
+            Node::Group(of) => self.give(of, pl, val),
+            Node::Struct { fields, .. } => self.give_fields(id, fields, true, pl, val),
+            Node::Call { args, .. } if self.is_pattern(id) => self.give_fields(id, args, false, pl, val),
+            Node::Unit => self.give_items(id, NodeList::default(), true, pl, val),
+            Node::Tuple(list) => self.give_items(id, list, true, pl, val),
+            Node::Array(list) => self.give_items(id, list, false, pl, val),
             _ => {
-                let lhs = self.node(n, Cx::NONE);
-                self.go(n);
-                self.give_place(lhs, Val { ty, ..val }, first);
+                let lhs = self.walk(id, Cx::NONE);
+                self.go(id);
+                self.give_place(lhs, val, self.first(id));
             }
+        }
+    }
+    /// To the fields of a struct or variant.
+    fn give_fields(&mut self, id: NodeId, list: NodeList, named: bool, pl: Pl, val: Val) {
+        self.jump(self.first(id));
+        let Some((adt, variant, parts)) = self.ctor_given(val.ty) else {
+            return;
+        };
+        let count = list.len() as usize;
+        let rest = self.rest_among(list);
+        if !named && count != parts.len() && (rest.is_none() || count > parts.len() + 1) {
+            return self.error(Wrong::PatternCount, self.first(id));
+        }
+        for i in (0..list.len()).filter(|i| rest != Some(*i)) {
+            let item = self.s.nodes.nth(list, i);
+            let (n, of) = match self.node(item) {
+                Node::Init { name, of } => {
+                    self.jump(name);
+                    (self.field_given(adt, variant), of.ok_or(name))
+                }
+                _ if rest.is_some_and(|rest| i > rest) => (Some(i as usize + parts.len() - count), Ok(item)),
+                _ => (Some(i as usize), Ok(item)),
+            };
+            let Some(n) = n else { continue };
+            let part = self.project(pl, Proj::Field { variant, field: n as u32 });
+            let val = self.val(parts[n], Is::Place(part));
+            match of {
+                Ok(of) => self.give(of, part, val),
+                // `S { name } = ..`
+                Err(name) => {
+                    let lhs = self.field_by_name(self.s.tape.tok(name), name);
+                    self.give_place(lhs, val, name);
+                }
+            }
+        }
+    }
+    /// To the items of a tuple or array.
+    fn give_items(&mut self, id: NodeId, list: NodeList, is_tuple: bool, pl: Pl, val: Val) {
+        let count = list.len() as usize;
+        let rest = self.rest_among(list).map(|rest| rest as usize);
+        let Some(parts) = self.parts_given(val.ty, is_tuple, count, rest.is_some()) else {
+            return self.mismatch(Val { first: self.first(id), ..val });
+        };
+        for i in (0..count).filter(|i| rest != Some(*i)) {
+            let part = self.part_given(pl, &parts, is_tuple, i, count, rest);
+            let Is::Place(at) = part.is else {
+                unreachable!("a part of a place is one")
+            };
+            self.give(self.s.nodes.nth(list, i as u32), at, part);
         }
     }
 }

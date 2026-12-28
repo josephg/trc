@@ -16,54 +16,20 @@ use crate::token::{Kind, Tok};
 use crate::types::{Ty, TyKind, D};
 use traits::term::K;
 
-/// How tight operators bind.
-pub mod prec {
-    pub const ASSIGN: u8 = 0;
-    pub const RANGE: u8 = 1;
-    pub const OR: u8 = 2;
-    pub const AND: u8 = 3;
-    pub const AS: u8 = 11;
-}
-
 /// What the surroundings of an expression say of it.
 #[derive(Clone, Copy)]
 pub struct Cx {
     pub want: Want,
-    /// Operators that bind less tight than this belong to the surroundings.
-    pub min: u8,
     /// The scope to which temporaries live that `&` in it makes: that of the block, for `let x = &..`.
-    pub extend: u32,
+    pub extend: Option<ScopeNo>,
     /// The same for a temporary that the value itself becomes.
-    pub hold: u32,
+    pub hold: Option<ScopeNo>,
 }
 impl Cx {
-    pub const NONE: Cx = Cx { want: Want::None, min: 0, extend: NONE, hold: NONE };
+    pub const NONE: Cx = Cx { want: Want::None, extend: None, hold: None };
     pub fn want(want: Want) -> Cx {
         Cx { want, ..Cx::NONE }
     }
-}
-
-pub fn binary_op(kind: Kind) -> Option<(BinOp, u8)> {
-    use BinOp::*;
-    Some(match kind {
-        Kind::EqEq => (Eq, 4),
-        Kind::Ne => (Ne, 4),
-        Kind::Lt => (Lt, 4),
-        Kind::Le => (Le, 4),
-        Kind::Gt => (Gt, 4),
-        Kind::Ge => (Ge, 4),
-        Kind::Or => (BitOr, 5),
-        Kind::Caret => (BitXor, 6),
-        Kind::And => (BitAnd, 7),
-        Kind::Shl => (Shl, 8),
-        Kind::Shr => (Shr, 8),
-        Kind::Plus => (Add, 9),
-        Kind::Minus => (Sub, 9),
-        Kind::Star => (Mul, 10),
-        Kind::Slash => (Div, 10),
-        Kind::Percent => (Rem, 10),
-        _ => return None,
-    })
 }
 
 impl<W: Door> Check<'_, '_, W> {
@@ -72,7 +38,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.tree_expr(Cx::want(want))
     }
     pub fn at_end_of_value(&self) -> bool {
-        self.s.f.id != 0 || self.peek() == Kind::End
+        self.s.f.id != ClosureId(0) || self.peek() == Kind::End
     }
 
     /// Is the path `from..to` a struct or variant?
@@ -161,17 +127,17 @@ impl<W: Door> Check<'_, '_, W> {
         if !self.is_place(&lhs) {
             return self.error(Wrong::AssignToNoPlace, start);
         }
-        let to = self.place(lhs, NONE);
+        let to = self.place(lhs, None);
         self.for_writing(to.over);
         let val = self.fit(Val { first: start, ..val }, lhs.ty, false);
         let mut op = self.use_val(val);
         if matches!(op.view(), View::Move(_)) {
-            op = Operand::value(self.emit(Op::Use, 0, 0, val.ty, op.bits(), 0) as usize)
+            op = self.emit_use(val.ty, op)
         }
         let place = self.place_id(to);
         self.note_use(to, place, How::Mut);
         self.drop_old(to, place, lhs.ty);
-        self.emit(Op::Store, 0, 0, lhs.ty, place.0, op.bits());
+        self.emit_store(lhs.ty, place, op);
         self.now_full(to, lhs.ty);
         let unit = self.unit_val();
         self.done(unit, start);
@@ -194,7 +160,7 @@ impl<W: Door> Check<'_, '_, W> {
         let mut op = self.use_val(lhs);
         if self.s.f.sched.len() > sched {
             if let View::Copy(_) = op.view() {
-                op = Operand::value(self.emit(Op::Use, 0, 0, bool, op.bits(), 0) as usize)
+                op = self.emit_use(bool, op)
             }
             // The temporaries of the left side end with it.
             self.drop_since(sched);
@@ -204,13 +170,13 @@ impl<W: Door> Check<'_, '_, W> {
         let end = self.label();
         if and {
             let no = self.constant(bool, Const::Int(0));
-            self.emit(Op::Store, 0, 0, bool, place.0, no.bits());
+            self.emit_store(bool, place, no);
             self.unless(op, end);
         } else {
             let on = self.label();
             self.unless(op, on);
             let yes = self.constant(bool, Const::Int(1));
-            self.emit(Op::Store, 0, 0, bool, place.0, yes.bits());
+            self.emit_store(bool, place, yes);
             self.goto(end);
             self.put(on);
         }
@@ -219,7 +185,7 @@ impl<W: Door> Check<'_, '_, W> {
         let rhs = rhs(self);
         let rhs = self.fit(rhs, bool, false);
         let op = self.use_val(rhs);
-        self.emit(Op::Store, 0, 0, bool, place.0, op.bits());
+        self.emit_store(bool, place, op);
         self.close_scope();
         self.s.f.diverges = diverges;
         self.put(end);
@@ -233,7 +199,7 @@ impl<W: Door> Check<'_, '_, W> {
             && self.sol.door.text(self.tok().sym) == "raw"
     }
     /// `&val`, `&mut val`, `&&val`.
-    pub fn addr_of(&mut self, val: Val, mutable: bool, double: bool, extend: u32, start: u32) -> Val {
+    pub fn addr_of(&mut self, val: Val, mutable: bool, double: bool, extend: Option<ScopeNo>, start: u32) -> Val {
         let one = self.borrow(val, if mutable { Borrow::Mut } else { Borrow::Shared }, extend);
         let one = self.done(one, start);
         if !double {
@@ -241,9 +207,9 @@ impl<W: Door> Check<'_, '_, W> {
         }
         // Its text begins with the second half of the `&&`.
         if let Some(facts) = &mut self.facts
-            && let Some(entry) = facts.exprs.get_mut(one.fact as usize)
+            && let Some(fact) = one.fact
         {
-            entry.0.first.at += 1
+            facts.exprs[fact.index()].0.first.at += 1
         }
         let two = self.borrow(one, Borrow::Shared, extend);
         self.done(two, start)
@@ -286,7 +252,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.tape.kind(at) == Kind::Not && self.s.tape.kind(at + 1).is_open()
     }
     /// `T::NAME(..)` calls what the constant is.
-    pub fn is_const_member(&mut self, path: &Path0) -> bool {
+    pub fn is_const_member(&self, path: &Path0) -> bool {
         matches!(path, Path0::Member { name, .. } if self.sol.door.text(name.sym).chars().all(|c| !c.is_lowercase())
             && self.sol.door.text(name.sym).len() > 1)
     }
@@ -297,7 +263,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     pub fn never(&mut self, start: u32) -> Val {
         let ty = self.sol.ty.plain.never;
-        let val = self.val(ty, Is::Op(Operand::value(DEAD as usize)));
+        let val = self.val(ty, Is::Op(Operand::NOTHING));
         self.done(val, start)
     }
     /// `{` behind a path: a struct literal, not a block. Seen from the first two tokens.
@@ -333,9 +299,7 @@ impl<W: Door> Check<'_, '_, W> {
         };
         found.map(|(adt, variant, args)| {
             let generics = &self.sol.adt(adt).generics;
-            let of_type = args
-                .of_type
-                .or_else(|| (args.own != NONE).then(|| self.args_at(args.own, generics, 0)));
+            let of_type = args.of_type.or_else(|| args.own.map(|own| self.args_at(own, generics, 0)));
             self.struct_begin(adt, variant, of_type, want)
         })
     }
@@ -351,7 +315,7 @@ impl<W: Door> Check<'_, '_, W> {
     // Blocks.
 
     /// `{ .. }`, with the brackets.
-    pub fn block(&mut self, want: Want, extend: u32) -> Val {
+    pub fn block(&mut self, want: Want, extend: Option<ScopeNo>) -> Val {
         let open = self.at;
         let close = self.s.tape.close(open);
         let names = self.names_len();
@@ -375,14 +339,12 @@ impl<W: Door> Check<'_, '_, W> {
             Some(val) => {
                 let op = self.use_val(val);
                 let op = match op.view() {
-                    View::Move(_) | View::Copy(_) if self.s.f.sched.len() > mark => {
-                        Operand::value(self.emit(Op::Use, 0, 0, val.ty, op.bits(), 0) as usize)
-                    }
+                    View::Move(_) | View::Copy(_) if self.s.f.sched.len() > mark => self.emit_use(val.ty, op),
                     _ => op,
                 };
                 Val { is: Is::Op(op), ..val }
             }
-            None if self.s.f.diverges => self.val(self.sol.ty.plain.never, Is::Op(Operand::value(DEAD as usize))),
+            None if self.s.f.diverges => self.val(self.sol.ty.plain.never, Is::Op(Operand::NOTHING)),
             None => {
                 let val = self.unit_val();
                 let val = Val { first: open, last: open, ..val };
@@ -398,7 +360,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// Statements up to `close`. `extend`: where temporaries of its value live.
-    fn statements(&mut self, close: u32, want: Want, extend: u32) -> Option<Val> {
+    fn statements(&mut self, close: u32, want: Want, extend: Option<ScopeNo>) -> Option<Val> {
         while self.at < close {
             if self.eat(Kind::Semi) {
                 continue;
@@ -444,7 +406,7 @@ impl<W: Door> Check<'_, '_, W> {
             _ => val,
         };
         // What is done to the block's value later is not done to this expression.
-        let val = Val { fact: NONE, ..val };
+        let val = Val { fact: None, ..val };
         let mark = self.s.f.marks.last().copied().unwrap_or(0) as usize;
         let val = self.block_value(Some(val), want, mark.min(self.block_mark()), start);
         self.close_scope();
@@ -477,7 +439,7 @@ impl<W: Door> Check<'_, '_, W> {
             return;
         }
         let op = self.use_val(val);
-        self.place(Val { is: Is::Op(op), ..val }, NONE);
+        self.place(Val { is: Is::Op(op), ..val }, None);
     }
 
     /// Items are in the tables: goes behind one, if one starts here.
@@ -547,13 +509,13 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let block = self.scope();
         self.open_scope();
-        let hold = if self.binds_by_ref(pat) { block } else { NONE };
+        let hold = if self.binds_by_ref(pat) { Some(block) } else { None };
         let want = declared.map_or(Want::None, |ty| self.hint(ty));
-        let cx = Cx { want, min: 0, extend: block, hold };
+        let cx = Cx { want, extend: Some(block), hold };
         let val = self.tree_expr(cx);
         let has_else = self.peek() == Kind::Else;
         let val = match declared {
-            Some(ty) if hold == NONE => self.fit(val, ty, false),
+            Some(ty) if hold.is_none() => self.fit(val, ty, false),
             Some(ty) => {
                 self.sol.ty.try_unify(ty, val.ty);
                 val
@@ -569,7 +531,7 @@ impl<W: Door> Check<'_, '_, W> {
         let diverges = std::mem::replace(&mut self.s.f.diverges, false);
         let start = self.at;
         let never = self.sol.ty.plain.never;
-        let val = self.block(Want::Is(never), NONE);
+        let val = self.block(Want::Is(never), None);
         self.s.f.diverges = diverges;
         if !self.sol.ty.try_unify(val.ty, self.sol.ty.plain.never) {
             self.mismatch(Val { first: start, ..val })
@@ -595,7 +557,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// `a && let P = b` up to here is an expression, too.
     pub fn cond_fact(&mut self, start: u32) {
         let diverges = self.s.f.diverges;
-        let val = self.val(self.sol.ty.plain.bool, Is::Op(Operand::value(DEAD as usize)));
+        let val = self.val(self.sol.ty.plain.bool, Is::Op(Operand::NOTHING));
         self.done(val, start);
         self.s.f.diverges = diverges;
     }
@@ -604,7 +566,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn loop_body(&mut self, block: u32) {
         self.jump(block);
         let unit = self.sol.ty.plain.unit;
-        let val = self.block(Want::Is(unit), NONE);
+        let val = self.block(Want::Is(unit), None);
         self.fit(val, unit, false);
     }
 
@@ -643,17 +605,17 @@ impl<W: Door> Check<'_, '_, W> {
             }
             _ => return self.question_by_trait(Val { ty, ..val }),
         };
-        let pl = self.place(Val { ty, ..val }, NONE);
+        let pl = self.place(Val { ty, ..val }, None);
         let place = self.place_id(pl);
         self.note_use(pl, place, How::Read);
         let u32_ty = self.sol.ty.int(crate::types::IntTy::U32);
         let bool = self.sol.ty.plain.bool;
         let good = u32::from(is_option);
-        let variant = self.emit(Op::Variant, 0, 0, u32_ty, place.0, 0);
+        let variant = self.emit_variant(place);
         let value = self.constant(u32_ty, Const::Int(good.into()));
-        let is = self.emit(Op::Bin, BinOp::Ne as u8, 0, bool, Operand::value(variant as usize).bits(), value.bits());
+        let is = self.emit_bin(BinOp::Ne, bool, variant, value);
         let on = self.label();
-        self.unless(Operand::value(is as usize), on);
+        self.unless(is, on);
         if let Some(to) = to {
             let error = if is_option {
                 let op = self.constant(ret, Const::Tree { variant: 0, parts: Vec::new() });
@@ -693,21 +655,14 @@ impl<W: Door> Check<'_, '_, W> {
         let flow = self.sol.lang.control_flow;
         let flow = self.sol.ty.mk(K::Adt(D(flow.0)), &[rest, of]);
         let branch = self.call_lang(lang.try_, 1, &[val.ty], 1, flow);
-        let pl = self.place(branch, NONE);
+        let pl = self.place(branch, None);
         let place = self.place_id(pl);
         let u32_ty = self.sol.ty.int(crate::types::IntTy::U32);
-        let variant = self.emit(Op::Variant, 0, 0, u32_ty, place.0, 0);
+        let variant = self.emit_variant(place);
         let zero = self.constant(u32_ty, Const::Int(1));
-        let is = self.emit(
-            Op::Bin,
-            BinOp::Eq as u8,
-            0,
-            self.sol.ty.plain.bool,
-            Operand::value(variant as usize).bits(),
-            zero.bits(),
-        );
+        let is = self.emit_bin(BinOp::Eq, self.sol.ty.plain.bool, variant, zero);
         let on = self.label();
-        self.unless(Operand::value(is as usize), on);
+        self.unless(is, on);
         let part = self.project(pl, Proj::Field { variant: 1, field: 0 });
         let part = self.val(rest, Is::Place(part));
         self.hold(part);
