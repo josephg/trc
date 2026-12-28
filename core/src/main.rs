@@ -42,8 +42,6 @@ mod ir;
 mod keys;
 #[expect(unsafe_code)]
 mod lex;
-#[expect(unsafe_code)]
-mod macho;
 
 mod arm64;
 mod arrays;
@@ -147,6 +145,7 @@ mod lint;
 mod load;
 mod lookup;
 mod mac;
+mod macho;
 mod malformed;
 mod marks;
 mod mention;
