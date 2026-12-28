@@ -157,6 +157,13 @@ impl Bucket {
             None => {}
         }
     }
+    pub fn remove(&mut self, id: ImplId) {
+        self.all.retain(|entry| entry.id != id);
+        self.sorted = (self.all.len() > Self::UNSORTED).then(|| Sorted::new(&self.all));
+    }
+    pub fn all(&self) -> impl Iterator<Item = ImplId> + '_ {
+        self.all.iter().map(|entry| entry.id)
+    }
     pub fn is_empty(&self) -> bool {
         self.all.is_empty()
     }

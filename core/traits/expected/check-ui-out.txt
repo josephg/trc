@@ -4090,7 +4090,7 @@ traits_issue_79458.play           13       0       0         0         0
 traits_issue_79458.world           0       0       0         0         0
 traits_issue_8153.play            23       0       0         0         0
 traits_issue_8153.world            6       0       0         0         0
-traits_issue_82830.play            5       4       4         0         0
+traits_issue_82830.play            5       1       1         0         0
 traits_issue_82830.world           0       0       0         0         0
 traits_issue_83538_tainted_cache_after_cycle.play         3       0       0         0         0
 traits_issue_83538_tainted_cache_after_cycle.world         0       0       0         0         0
@@ -4885,13 +4885,12 @@ where the lab differs from rustc:
        10 new trait: verdict N for M
         8 new trait: verdict N for Y
         5 new trait: verdict O for M
-        3 new trait: verdict O for Y
+        1 new trait: verdict O for Y
        12 new trait: verdict Y for M
         1 new trait: verdict Y for N
         2 new wf: verdict M for N
         3 new wf: verdict N for M
         1 new wf: verdict N for Y
-        1 new wf: verdict O for Y
         6 new wf: verdict Y for N
         4 old assoc: bindings, N
         2 old assoc: verdict M for N
@@ -4910,13 +4909,12 @@ where the lab differs from rustc:
         1 old trait: verdict N for O
         5 old trait: verdict N for Y
         5 old trait: verdict O for N
-        3 old trait: verdict O for Y
+        1 old trait: verdict O for Y
         1 old trait: verdict Y for M
         4 old trait: verdict Y for N
         1 old wf: bindings, N
         2 old wf: verdict M for N
         1 old wf: verdict N for Y
-        1 old wf: verdict O for Y
         6 old wf: verdict Y for N
 
 where rustc's two solvers differ:

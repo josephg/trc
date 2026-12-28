@@ -22,6 +22,8 @@ pub struct Stopped;
 
 /// What one thread has done in a round.
 pub(crate) struct Finished<W: World> {
+    /// Which round of the build it was.
+    pub round: u32,
     pub made: Vec<FactId>,
     /// Those that came out as before.
     pub same: usize,
@@ -38,6 +40,7 @@ pub(crate) struct Finished<W: World> {
 impl<W: World> Default for Finished<W> {
     fn default() -> Self {
         Finished {
+            round: 0,
             made: vec![],
             same: 0,
             kept: vec![],

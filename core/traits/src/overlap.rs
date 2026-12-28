@@ -1,6 +1,6 @@
 //! May two impls fit the same types? Asked as rustc asks it: with the rules of the new solver, for all of time, so that
 //! an impl which another crate may still add counts as one that is there.
-use crate::{env::Envs, ids::*, items::*, known::*, lifetimes::Side, solve::*, term::*};
+use crate::{env::Envs, ids::*, items::*, known::*, lifetimes::Side, reads::Read, solve::*, term::*, trial::Trial};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Overlap {
@@ -25,34 +25,62 @@ const LIMIT: u16 = 128;
 const FUEL: u64 = 100_000;
 
 pub fn overlap<I: Items>(items: &I, from: Observer, a: ImplId, b: ImplId, trace: Option<fn(&str)>) -> Overlap {
+    overlap_in(items, from, a, b, trace, None)
+}
+/// The same, and all that the answer rests on. None of it is kept in the tables of answers, as it counts impls that
+/// nobody has written yet.
+pub fn overlap_with_reads<I: Items>(
+    items: &I,
+    from: Observer,
+    a: ImplId,
+    b: ImplId,
+    trial: Trial,
+) -> (Overlap, Box<[Read]>) {
+    let mut reads = vec![];
+    let overlap = overlap_in(items, from, a, b, None, Some((&mut reads, trial)));
+    reads.sort_unstable();
+    reads.dedup();
+    (overlap, reads.into())
+}
+fn overlap_in<I: Items>(
+    items: &I,
+    from: Observer,
+    a: ImplId,
+    b: ImplId,
+    trace: Option<fn(&str)>,
+    mut reads: Option<(&mut Vec<Read>, Trial)>,
+) -> Overlap {
+    let trial = reads.as_ref().map(|(_, trial)| *trial);
     let asker = |mode| {
         let mut asker = Asker::new(items, Rules::New, mode);
         asker.set_here(from.here);
         asker.sees = from.sees;
         asker.settings = Settings { limit: LIMIT, fuel: FUEL, strict_view: true, trace, ..Settings::default() };
+        if let Some(trial) = trial {
+            asker.note_reads(true);
+            asker.plant(trial);
+        }
         asker
     };
-    if from.negative_counts && (asker(Mode::Overlap).promise_apart(a, b) || asker(Mode::Overlap).promise_apart(b, a)) {
-        return Overlap::Apart;
+    let mut keep = |asker: &mut Asker<I>| {
+        if let Some((reads, _)) = &mut reads {
+            reads.extend(asker.take_reads());
+        }
+    };
+    if from.negative_counts {
+        for (a, b) in [(a, b), (b, a)] {
+            let mut asker = asker(Mode::Overlap);
+            let is_apart = asker.promise_apart(a, b);
+            keep(&mut asker);
+            if is_apart {
+                return Overlap::Apart;
+            }
+        }
     }
     let mut asker = asker(Mode::Overlap);
-    let Some(Meeting { goals, .. }) = asker.meet(a, b) else {
-        return Overlap::Apart;
-    };
-    // Each alone and not deep: a no near the surface must be found before a goal that never ends has used up the
-    // search.
-    const NEAR: u16 = 8;
-    asker.settings = Settings { limit: NEAR, trace: None, ..asker.settings };
-    if goals.iter().any(|goal| asker.probe(goal.clone()) == Verdict::No) {
-        return Overlap::Apart;
-    }
-    asker.settings = Settings { limit: LIMIT, trace, ..asker.settings };
-    asker.forget_forms();
-    match asker.try_all(goals).verdict {
-        Verdict::No => Overlap::Apart,
-        Verdict::TooDeep => Overlap::TooDeep,
-        Verdict::Yes | Verdict::Maybe => Overlap::May,
-    }
+    let overlap = asker.may_overlap(a, b, trace);
+    keep(&mut asker);
+    overlap
 }
 
 /// Two impls whose headers were made equal.
@@ -69,6 +97,25 @@ fn is_outlives(kind: Kind) -> bool {
 }
 
 impl<I: Items> Asker<'_, I> {
+    fn may_overlap(&mut self, a: ImplId, b: ImplId, trace: Option<fn(&str)>) -> Overlap {
+        let Some(Meeting { goals, .. }) = self.meet(a, b) else {
+            return Overlap::Apart;
+        };
+        // Each alone and not deep: a no near the surface must be found before a goal that never ends has used up the
+        // search.
+        const NEAR: u16 = 8;
+        self.settings = Settings { limit: NEAR, trace: None, ..self.settings };
+        if goals.iter().any(|goal| self.probe(goal.clone()) == Verdict::No) {
+            return Overlap::Apart;
+        }
+        self.settings = Settings { limit: LIMIT, trace, ..self.settings };
+        self.forget_forms();
+        match self.try_all(goals).verdict {
+            Verdict::No => Overlap::Apart,
+            Verdict::TooDeep => Overlap::TooDeep,
+            Verdict::Yes | Verdict::Maybe => Overlap::May,
+        }
+    }
     /// `None`: the headers cannot be equal.
     fn meet(&mut self, a: ImplId, b: ImplId) -> Option<Meeting> {
         let mut goals = vec![];
@@ -92,7 +139,7 @@ impl<I: Items> Asker<'_, I> {
 
     /// Whether something that the second impl needs is known not to hold because of an impl that says so, given all
     /// that the first one needs.
-    fn promise_apart(mut self, a: ImplId, b: ImplId) -> bool {
+    fn promise_apart(&mut self, a: ImplId, b: ImplId) -> bool {
         /// Behind the parameters of all impls.
         const FIRST_UNKNOWN: u32 = 1000;
         let Some(Meeting { arguments: [of_a, of_b], .. }) = self.meet(a, b) else {

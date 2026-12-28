@@ -72,7 +72,7 @@ struct Found<K, T> {
 }
 impl<K: Hash + Eq + Clone, T> Found<K, T> {
     fn new() -> Self {
-        Found { by: Mutex::default(), all: Arena::new() }
+        Found { by: Mutex::default(), all: Arena::new(0) }
     }
     fn get(&self, key: K, make: impl FnOnce() -> T) -> &T {
         let there = self.by.lock().unwrap().get(&key).copied();

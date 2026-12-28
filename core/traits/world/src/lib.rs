@@ -5,8 +5,9 @@
 pub mod asked;
 mod by_item;
 mod read;
+mod rows;
 pub mod text;
-mod variance;
+pub mod variance;
 
 use by_item::ByItem;
 use derust_traits::{

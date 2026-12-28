@@ -1,0 +1,15 @@
+[package]
+name = "derust-traits-edits"
+version = "0.1.0"
+edition = "2021"
+description = "Edits of a project and what they do to answers about traits: whether these are right, and whether what nobody needs goes"
+publish = false
+
+[dependencies]
+derust-traits = { path = "..", features = ["trial"] }
+derust-traits-world = { path = "../world" }
+derust-facts = { path = "../../facts", features = ["trial"] }
+rustc-hash = "2"
+
+[lints.rust]
+unsafe_code = "forbid"

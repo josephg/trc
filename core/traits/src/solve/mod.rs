@@ -284,6 +284,8 @@ pub struct Asker<'w, I> {
     search: Search,
     /// Proofs that are gone over for their lifetimes, each within the one before.
     replayed: Vec<(Term, EnvId)>,
+    /// Which of them the innermost one rests on.
+    replays_rest_on: Lowest,
     forms: Forms,
     /// Only the verdict and the bindings are of interest, not the nested goals that are left.
     verdict_only: bool,
@@ -324,6 +326,7 @@ impl<'w, I: Items> Asker<'w, I> {
             is_stuck: false,
             search: Search::default(),
             replayed: vec![],
+            replays_rest_on: Lowest::default(),
             forms: Forms::default(),
             verdict_only: false,
             first: Choice::Undecided,
@@ -346,7 +349,7 @@ impl<'w, I: Items> Asker<'w, I> {
     }
     /// What was read since this was called last, outside of answers and with the answers that were used, each once.
     pub fn take_reads(&mut self) -> Box<[Read]> {
-        self.items.take_since(0, &[Some(Read::own())])
+        self.items.take_since(0, &[Some(Read::own()), Some(Read::late())])
     }
 
     /// Ready for the next body of the same crate, with nothing left of the last one but the memory that it used.

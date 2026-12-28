@@ -2,7 +2,7 @@
 //!  Terms without inference variables are global and shared by all threads (`Global`). A term with a variable belongs
 //! to the body that owns the variable: its number has the top bit set and means something only in the `Terms` of that
 //! body.
-use crate::{arena::Arena, ids::*, shared::Entered, shared::SharedIds};
+use crate::{arena::Arena, ids::*, shared::Entered, shared::SharedIds, trial::*};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::{
     hash::BuildHasher,
@@ -388,7 +388,11 @@ pub struct Global {
 #[derive(Default)]
 struct Texts {
     numbers: FxHashMap<Box<str>, TextId>,
-    all: Vec<Box<str>>,
+    /// Empty places have numbers that are free.
+    all: Vec<Option<Box<str>>>,
+    free: Vec<TextId>,
+    /// Those that were given out since `take_new_texts` was called last.
+    new: Vec<TextId>,
 }
 
 /// Terms that are asked for everywhere.
@@ -407,7 +411,7 @@ impl Default for Global {
 impl Global {
     pub fn new() -> Self {
         let terms = Global {
-            nodes: Arena::new(),
+            nodes: Arena::new(1 << 12),
             ids: SharedIds::new(),
             texts: Mutex::default(),
             common: OnceLock::new(),
@@ -458,11 +462,11 @@ impl Global {
     }
     /// The term with this number, as `Debug` shows it.
     pub fn nth(&self, number: u32) -> Option<Term> {
-        (number < self.len()).then_some(Term(number))
+        self.nodes.find(number).map(|_| Term(number))
     }
     /// How many terms there are.
     pub fn len(&self) -> u32 {
-        self.nodes.len()
+        self.nodes.count()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -473,13 +477,23 @@ impl Global {
         if let Some(&there) = texts.numbers.get(text) {
             return there;
         }
-        let new = TextId(texts.all.len() as u32);
-        texts.all.push(text.into());
+        let new = match texts.free.pop() {
+            Some(id) => {
+                texts.all[id.0 as usize] = Some(text.into());
+                id
+            }
+            None => {
+                texts.all.push(Some(text.into()));
+                TextId(texts.all.len() as u32 - 1)
+            }
+        };
         texts.numbers.insert(text.into(), new);
+        texts.new.push(new);
         new
     }
     pub fn text_of(&self, id: TextId) -> String {
-        self.texts.lock().unwrap().all[id.0 as usize].to_string()
+        let texts = self.texts.lock().unwrap();
+        texts.all[id.0 as usize].as_deref().unwrap_or("?").to_string()
     }
 
     /// Makes room where terms are read quickest, for so many more than there are.
@@ -489,10 +503,114 @@ impl Global {
     /// Takes away all that was noted in terms because of answers and declarations. Goes together with new tables of
     /// `Known`.
     pub fn forget_notes(&mut self) {
-        for i in 0..self.nodes.len() {
-            let node = self.nodes.get(i);
+        for (_, node) in self.nodes.iter() {
             node.marks.store(0, Relaxed);
             node.note.store(0, Relaxed);
         }
+    }
+}
+
+// ---- giving terms up, see `tables.rs`
+impl Kind {
+    /// The text that a term of this kind names.
+    pub(crate) fn text(self) -> Option<TextId> {
+        match self {
+            Kind::Value(text) | Kind::Pattern(text) => Some(text),
+            Kind::FnPointer(header, _) => Some(header.abi),
+            _ => None,
+        }
+    }
+}
+impl Global {
+    /// Those that every project has.
+    pub(crate) fn pinned(&self) -> impl Iterator<Item = Term> + '_ {
+        let Common { erased, unit, primitives } = self.common();
+        [*erased, *unit].into_iter().chain(primitives.iter().copied())
+    }
+    /// For tests: all that are there.
+    pub fn all(&self) -> impl Iterator<Item = Term> + '_ {
+        self.iter().map(|(term, _)| term)
+    }
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (Term, &Node)> {
+        self.nodes.iter().map(|(i, node)| (Term(i), node))
+    }
+    /// One more than the highest number.
+    pub(crate) fn end(&self) -> u32 {
+        self.nodes.len()
+    }
+    pub(crate) fn text_end(&mut self) -> usize {
+        self.texts.get_mut().unwrap().all.len()
+    }
+    pub(crate) fn take_new(&mut self) -> Vec<Term> {
+        self.nodes.take_new().into_iter().map(Term).collect()
+    }
+    /// `None`: it was given up.
+    pub(crate) fn find_node(&self, term: Term) -> Option<&Node> {
+        self.nodes.find(term.0)
+    }
+    /// Gives a term up that nobody holds. Its children are still held by it.
+    pub(crate) fn take(&mut self, term: Term, trial: Trial) -> (Kind, Children) {
+        let Node { kind, children, .. } = self.nodes.take(term.0);
+        self.ids.remove(hash_of(kind, &children), term.0);
+        // The type that it refers to knows the reference by its number.
+        if let (Kind::Ref(mutability), &[_, to]) = (kind, &children[..]) {
+            let shift = reference_shift(mutability);
+            let is_goal = matches!(self.kind(to), Kind::Assoc(_));
+            let note = self.nodes.get_mut(to.0).note.get_mut();
+            if !is_goal && (*note >> shift) as u32 == term.0 && !trial.has(Mistake::ReferenceStays) {
+                *note &= !(0xFFFF_FFFF << shift);
+            }
+        }
+        (kind, children)
+    }
+    pub(crate) fn take_new_texts(&mut self) -> Vec<TextId> {
+        std::mem::take(&mut self.texts.get_mut().unwrap().new)
+    }
+    pub(crate) fn has_text(&self, id: TextId) -> bool {
+        self.texts
+            .lock()
+            .unwrap()
+            .all
+            .get(id.0 as usize)
+            .is_some_and(|text| text.is_some())
+    }
+    /// Whether each reference that a type knows is there and is one to it.
+    pub(crate) fn check_notes(&self) -> Result<(), String> {
+        for (term, node) in self.iter() {
+            let is_goal = matches!(node.kind, Kind::Assoc(_) | Kind::Trait(_) | Kind::NotTrait(_))
+                || matches!(node.kind, Kind::ForAll(_) | Kind::WellFormed);
+            let note = node.note.load(Relaxed);
+            for mutability in [Mutability::Not, Mutability::Mut] {
+                let known = (note >> reference_shift(mutability)) as u32;
+                if is_goal || known == 0 {
+                    continue;
+                }
+                let there = self.find_node(Term(known));
+                if !there.is_some_and(|n| n.is(Kind::Ref(mutability), &[self.erased(), term])) {
+                    return Err(format!("the type {term:?} knows a reference {known} that is not one to it"));
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn text_count(&self) -> usize {
+        self.texts.lock().unwrap().numbers.len()
+    }
+    pub(crate) fn take_text(&mut self, id: TextId) {
+        let texts = self.texts.get_mut().unwrap();
+        if let Some(text) = texts.all[id.0 as usize].take() {
+            texts.numbers.remove(&text);
+            texts.free.push(id);
+        }
+    }
+    pub(crate) fn is_crowded(&self) -> bool {
+        self.nodes.is_crowded()
+    }
+}
+/// Where in the note of a type the reference to it stands.
+pub(crate) fn reference_shift(mutability: Mutability) -> u32 {
+    match mutability {
+        Mutability::Not => 0,
+        Mutability::Mut => 32,
     }
 }
