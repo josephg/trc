@@ -68,10 +68,10 @@ impl Collect<'_> {
     /// A type `name`, whose fields are at the cursor, as long as no more is known of it.
     pub(super) fn bare_adt(&self, name: u32, vis: VisRef) -> Adt {
         Adt {
-            module: self.m.bits(),
+            module: self.m.in_row(),
             tok: self.p,
             variants: VariantId::new(self.found.variants.len()),
-            vis: vis.bits(),
+            vis: vis.in_row(),
             ..Adt::unit(name)
         }
     }
@@ -225,7 +225,7 @@ impl Collect<'_> {
         let id = AliasId::new(self.found.aliases.len());
         let tok = self.p;
         self.found.aliases.push(Alias {
-            module: self.m.bits(),
+            module: self.m.in_row(),
             tok,
             ty: Told::new(t::UNIT),
             state: Told::new(AliasIs::Unread),

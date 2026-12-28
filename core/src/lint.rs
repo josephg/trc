@@ -1986,7 +1986,7 @@ impl crate::fx::Fx<'_> {
         if same {
             return;
         }
-        let public = |module: u32, name: u32| g.open(g.names.get(module, name).tvis);
+        let public = |module: ModId, name: u32| g.open(g.names.get(module, name).tvis);
         let of = &g.traits[im.tr];
         let lint = if public(of.module, of.name)
             && self.adt_of(g.trargs(im.tr, &im.args)[0]).is_none_or(|a| {

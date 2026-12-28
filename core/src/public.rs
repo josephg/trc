@@ -40,20 +40,20 @@ pub fn read(g: &G, items: &mut Items) -> Vec<(u32, u8, String)> {
 struct Reach {
     given: HashSet<Def>,
     /// The modules by the token of their name.
-    modules: HashMap<u32, u32>,
-    root: u32,
+    modules: HashMap<u32, ModId>,
+    root: ModId,
 }
 impl Reach {
     fn new(s: &Scan) -> Reach {
         let g = s.g;
         let root = g.root.peek();
-        let mut names: HashMap<u32, Vec<u32>> = HashMap::default();
+        let mut names: HashMap<ModId, Vec<u32>> = HashMap::default();
         for e in g.names.new_ones() {
             if let Some(m) = e.owner().as_module() {
                 names.entry(m).or_default().push(e.sym());
             }
         }
-        let modules = (root..g.modules.len() as u32).map(|m| (g.modules[m as usize].tok, m)).collect();
+        let modules = g.own_modules().map(|m| (g.modules[m].tok, m)).collect();
         let mut reach = Reach { given: HashSet::default(), modules, root };
         let mut open = vec![root];
         let mut seen = HashSet::from_iter([root]);
@@ -61,20 +61,20 @@ impl Reach {
             // A name of its own hides what a `*` brings.
             for name in given_names(g, m, &names) {
                 for ns in 0..2 {
-                    let (x, vis) = g.lookup_vis(m, name, ns, 0);
-                    if x.is_none() || vis != 0 {
+                    let (x, vis) = g.lookup_vis(m, name, ns, ModId::TOP);
+                    if x.is_none() || vis != ModId::TOP {
                         continue;
                     }
                     reach.given.insert(x);
-                    if dk(x) == d::MOD && di(x) as u32 >= root && seen.insert(di(x) as u32) {
-                        open.push(di(x) as u32);
+                    if dk(x) == d::MOD && ModId::of(x) >= root && seen.insert(ModId::of(x)) {
+                        open.push(ModId::of(x));
                     }
                 }
             }
         }
         reach
     }
-    fn module(&self, s: &Scan, x: &Item) -> Option<u32> {
+    fn module(&self, s: &Scan, x: &Item) -> Option<ModId> {
         if x.module == 0 || x.module == NONE {
             Some(self.root)
         } else {
@@ -96,15 +96,15 @@ impl Reach {
     }
 }
 /// The names in module `m` and in those of this crate that it takes all from.
-fn given_names(g: &G, m: u32, names: &HashMap<u32, Vec<u32>>) -> HashSet<u32> {
+fn given_names(g: &G, m: ModId, names: &HashMap<ModId, Vec<u32>>) -> HashSet<u32> {
     let (mut from, mut i) = (vec![m], 0);
     while i < from.len() {
-        let mut next = g.modules[from[i] as usize].globs;
+        let mut next = g.modules[from[i]].globs;
         i += 1;
         while next != 0 {
             let glob = g.globs[next as usize - 1];
             next = glob.next;
-            let of = di(glob.target) as u32;
+            let of = ModId::at(di(glob.target) as u32);
             if dk(glob.target) == d::MOD && of >= g.root.peek() && !from.contains(&of) {
                 from.push(of);
             }

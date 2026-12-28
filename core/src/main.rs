@@ -283,34 +283,37 @@ fn main() {
 
 /// Sets the prelude to that of `edition`.
 pub fn prelude_of(g: &G, edition: &str) {
-    let m = |m: u32, n: &str| g.syms.find(n).map_or(0, |s| di(g.lookup(m, s, 0)) as u32);
-    let list = |root: u32| match m(root, "prelude") {
-        0 => None,
-        p => Some(["rust_2015", "rust_2018", "rust_2021", "rust_2024"].map(|x| m(p, x))),
+    let m = |m: ModId, n: &str| {
+        let found = g.lookup(m, g.syms.find(n)?, 0);
+        (di(found) != 0).then(|| ModId::of(found))
     };
-    if let Some(l) = list(g.core.peek().0) {
+    let list = |root: ModId| {
+        let all = m(root, "prelude")?;
+        Some(["rust_2015", "rust_2018", "rust_2021", "rust_2024"].map(|x| m(all, x)))
+    };
+    if let Some(l) = list(g.core.peek().first) {
         for (i, m) in l.into_iter().enumerate() {
             g.prelc[i].set(m);
             g.prels[i].set(m);
         }
     }
     // The real std is a crate of its own.
-    let std = g.names.get(0, lex::s::STD).ty;
-    if std.is_some() && di(std) as u32 != g.core.peek().0 {
-        if let Some(l) = list(di(std) as u32) {
+    let std = g.names.get(ModId::TOP, lex::s::STD).ty;
+    if std.is_some() && ModId::of(std) != g.core.peek().first {
+        if let Some(l) = list(ModId::of(std)) {
             for (i, m) in l.into_iter().enumerate() {
                 g.prels[i].set(m);
             }
         }
     }
     // It says `no_std` and brings in its own.
-    if std == mkdef(d::MOD, g.root.peek()) {
+    if std == g.root.peek().def() {
         g.mac.feats.remove(Feature::NoStd);
     }
     g.prel
         .put(if g.feat(Feature::NoStd) { &g.prelc } else { &g.prels }[edition_ix(edition)].peek());
-    let p = g.prelc[3].peek();
-    g.intrm.put(if p == 0 { NONE } else { m(g.core.peek().0, "intrinsics") });
+    let is_there = g.prelc[3].peek().is_some();
+    g.intrm.put(is_there.then(|| m(g.core.peek().first, "intrinsics")).flatten());
 }
 
 /// `--library`: this crate is a part of the real library (alloc, std, or what they stand on), which may do what others

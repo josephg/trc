@@ -205,7 +205,7 @@ impl Collect<'_> {
     }
     /// Makes the block at `at` a module, and goes into it.
     fn enter_block(&mut self, at: u32, statements: &[Statement]) {
-        let (id, ty) = self.new_module(Module { block: true, parent: self.m.bits(), tok: at, ..Default::default() });
+        let (id, ty) = self.new_module(Module { block: true, parent: self.m.in_row(), tok: at, ..Default::default() });
         self.name_block(at, ty, at);
         self.m = id;
         if !self.in_chunk() {
@@ -230,9 +230,9 @@ impl Collect<'_> {
     fn veiled(&mut self, writer: Context) -> ModuleRef {
         let is_it = |n: &&Name| n.module == ModuleRef::TOP && n.sym == BLOCK | writer.0;
         if let Some(n) = self.found.names.iter().rev().find(is_it) {
-            return ModuleRef::own(di(n.ty) as u32);
+            return ModuleRef::of(ModId::of(n.ty));
         }
-        let parent = self.m.bits();
+        let parent = self.m.in_row();
         let (id, ty) =
             self.new_module(Module { block: true, veiled: true, parent, tok: writer.0, ..Default::default() });
         self.name_block(writer.0, ty, writer.0);

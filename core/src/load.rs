@@ -63,14 +63,14 @@ pub struct File {
     pub rank: AtomicU32,
     lines: OnceLock<Vec<u32>>,
     // `include!`d into this module, or `NONE`
-    inc: u32,
+    inc: Option<ModId>,
     /// Where the `include!` is, or 0.
     pub by: u32,
 }
 impl File {
     /// Does it hold items? Not one that an `include!` in a body puts there.
     pub fn items(&self) -> bool {
-        self.at != 0 || self.inc != NONE || self.by == 0
+        self.at != 0 || self.inc.is_some() || self.by == 0
     }
 }
 /// Text `s..e` of `file` became the `n` tokens from `base` on. `offs`: their offsets, on demand.
@@ -190,11 +190,11 @@ pub struct Files {
     pub late: Mutex<Vec<&'static Cut>>,
     /// Where the files go that macros name, one after the other.
     room: Mutex<Room>,
-    dirs: Mutex<HashMap<u32, Dir>>,
+    dirs: Mutex<HashMap<ModId, Dir>>,
     /// Modules whose files a macro named, for `order`, which takes them from here.
-    pub named: Mutex<Vec<(u32, &'static Cut)>>,
+    pub named: Mutex<Vec<(ModId, &'static Cut)>>,
     /// By the place of the name: module, first token and end.
-    pub placed: Mutex<HashMap<u64, (u32, u32, u32)>>,
+    pub placed: Mutex<HashMap<u64, (ModId, u32, u32)>>,
     /// Those found there again in this round.
     pub reused: Mutex<Vec<(u32, u32)>>,
     /// Are bodies read by now? What earlier goes found.
@@ -480,7 +480,7 @@ fn read(g: &G, t: &Task, room: &mut Room) -> (&'static File, usize) {
             at: t.tok,
             rank: u32::MAX.into(),
             lines: OnceLock::new(),
-            inc: NONE,
+            inc: None,
             by: 0,
         })),
         p,
@@ -819,7 +819,7 @@ impl G {
 impl File {
     /// Is it the root of a crate, or that of a module, and nothing that a macro asked for?
     pub fn is_module(&self) -> bool {
-        self.inc == NONE && self.by == 0 && !self.path.starts_with('<')
+        self.inc.is_none() && self.by == 0 && !self.path.starts_with('<')
     }
     /// One of an image.
     pub fn old(path: &'static str, s: usize, e: usize, rank: u32) -> File {
@@ -834,7 +834,7 @@ impl File {
             at: 0,
             rank: rank.into(),
             lines: OnceLock::new(),
-            inc: NONE,
+            inc: None,
             by: 0,
         }
     }
@@ -1004,7 +1004,7 @@ pub fn load(
         at: 0,
         rank: 0.into(),
         lines: OnceLock::new(),
-        inc: NONE,
+        inc: None,
         by: 0,
     }));
     first()?;
@@ -1092,7 +1092,7 @@ fn own_file(g: &G, name: &str, text: &str, rank: u32) -> Result<Vec<Chunk>, Comp
         at: 0,
         rank: rank.into(),
         lines: OnceLock::new(),
-        inc: NONE,
+        inc: None,
         by: 0,
     }));
     let c = lex_whole(g, file, s, &mut room)?;
@@ -1143,24 +1143,24 @@ impl G {
             d.insert(mods.up[0], Dir::File(f));
         }
         for p in &c.paths {
-            d.insert(mods.base + p.module, Dir::Path(p.path));
+            d.insert(ModId::at(mods.base + p.module), Dir::Path(p.path));
         }
     }
     /// The same for module `m` that a macro made, with `#[path]`.
-    pub fn note_path(&self, m: u32, path: u32) {
+    pub fn note_path(&self, m: ModId, path: u32) {
         self.files.dirs.lock().unwrap().insert(m, Dir::Path(path));
     }
     /// Reads the file of module `m`, that a macro declared by `kid` in module `up`. Returns where its tokens start and
     /// end.
-    pub fn load_late(&self, m: u32, up: u32, kid: Kid) -> (u32, u32) {
+    pub fn load_late(&self, m: ModId, up: ModId, kid: Kid) -> (u32, u32) {
         let Kid { tok, name, path } = kid;
         let path = path.unwrap_or(NONE);
         let mut around = vec![];
         let (mut x, mut file) = (up, None);
         // Out of a file that `include!` put there: relative to that.
-        let inc = self.cut(self.srcpos(tok)).map(|c| c.file).filter(|f| f.inc != NONE);
+        let inc = self.cut(self.srcpos(tok)).map(|c| c.file).filter(|f| f.inc.is_some());
         let mut at = loop {
-            if let Some(f) = inc.filter(|f| f.inc == x) {
+            if let Some(f) = inc.filter(|f| f.inc == Some(x)) {
                 file.get_or_insert(f);
                 break (f.dir.clone(), 0);
             }
@@ -1171,14 +1171,14 @@ impl G {
                     break (f.dir.clone(), f.rel);
                 }
                 Some(Dir::Path(p)) => around.push((0, p)),
-                None if self.modules[x as usize].block => {
+                None if self.modules[x].block => {
                     if path == NONE && around.iter().all(|a| a.1 == NONE) {
                         fail(tok, IN_BLOCK)
                     }
                 }
-                None => around.push((self.modules[x as usize].name, NONE)),
+                None => around.push((self.modules[x].name, NONE)),
             }
-            x = self.modules[x as usize].parent;
+            x = self.modules[x].parent;
         };
         for (n, p) in around.into_iter().rev() {
             at = inner_dir(self, at, n, p);
@@ -1203,11 +1203,11 @@ impl G {
     /// name may come. Each is read once, and the image of a library has all of them, as its bodies are compiled later
     /// and elsewhere: what is not known when that is made is noted, and then all is done again. `into`: the module that
     /// gets the items in it, or `NONE`.
-    pub fn asset(&self, at: u32, name: &str, into: u32) -> Result<&'static Cut, String> {
+    pub fn asset(&self, at: u32, name: &str, into: Option<ModId>) -> Result<&'static Cut, String> {
         let q = self.srcpos(at);
         let not_set = name.strip_prefix(ENV).map(|n| format!("{UNSET}{n}"));
         let is =
-            |c: &&'static Cut| (c.file.path == name || Some(c.file.path) == not_set.as_deref()) && c.file.inc == NONE;
+            |c: &&'static Cut| (c.file.path == name || Some(c.file.path) == not_set.as_deref()) && c.file.inc.is_none();
         if !self.mine(q) {
             let k = self.crate_at(q).root;
             return self
@@ -1221,7 +1221,7 @@ impl G {
                 .ok_or_else(|| format!("couldn't find `{name}` in the library"));
         }
         let mut room = self.files.room.lock().unwrap_or_else(|e| e.into_inner());
-        if into == NONE {
+        if into.is_none() {
             if let Some(c) = self.files.late.lock().unwrap().iter().find(|c| is(c)) {
                 return Ok(c);
             }
@@ -1257,7 +1257,7 @@ impl G {
         // An earlier go would have had it, but for an error that comes now.
         // The names in one with tokens need their numbers before any body is read. Another one may come late, unless
         // the image is there by now, which must have it.
-        let needed = into == NONE && (toks || self.files.kept.peek());
+        let needed = into.is_none() && (toks || self.files.kept.peek());
         if needed && self.files.fixed.load(Relaxed) && !self.files.known.iter().any(|x| x == name) {
             self.files.wanted.lock().unwrap().push(name.into());
             if toks {
@@ -1266,7 +1266,7 @@ impl G {
         }
         let (s, p) = if toks { head(self, s, e) } else { (s, s) };
         // Before an expression a first line `#!..` is an error.
-        let p = if into == NONE { s } else { p };
+        let p = if into.is_none() { s } else { p };
         let file: &'static File = Box::leak(Box::new(File {
             dir: dir_of(&path),
             path: path.leak(),
@@ -1300,7 +1300,7 @@ impl G {
             crate::attrform::files_of_docs(self);
         }
         let get = |q: u32, n: &str| {
-            let _ = guard(|| self.asset(q, n, NONE));
+            let _ = guard(|| self.asset(q, n, None));
         };
         let root = self.cut(self.base.tok).map_or(0, |c| c.base);
         for n in self.files.known.iter() {
@@ -1383,7 +1383,7 @@ impl G {
         match t.payload() {
             s::ENV => {
                 let (n, _) = self.plain_str(a, b)?;
-                let c = self.asset(q, &format!("{ENV}{n}"), NONE).ok()?;
+                let c = self.asset(q, &format!("{ENV}{n}"), None).ok()?;
                 o = String::from_utf8_lossy(&self.src[c.s..c.e]).into();
             }
             s::CONCAT => {

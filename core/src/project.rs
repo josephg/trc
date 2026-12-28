@@ -157,7 +157,7 @@ pub struct Left {
     binders: Vec<(Bound, u32)>,
     pub log: (ToldRef<&'static [(u32, u32)]>, &'static [(u32, u32)]),
     pub made: Vec<(u32, u32, u32)>,
-    renamed: Vec<(u32, u32)>,
+    renamed: Vec<(u32, ModId)>,
     pub files: Option<One<Libs>>,
     pub by_trait: Vec<(TraitId, TImplId)>,
     /// Names that this crate gives to macros that are programs.
@@ -423,10 +423,10 @@ pub fn enter(old: &G, new: &G, base: &Image) {
             roots: below()
                 .map(|l| NameSlot {
                     key: l.krate.dollar as u64 + 1,
-                    ty: mkdef(d::MOD, l.krate.root),
-                    tvis: 0,
+                    ty: l.krate.root.def(),
+                    tvis: ModId::TOP,
                     val: Def::NONE,
-                    vvis: 0,
+                    vvis: ModId::TOP,
                 })
                 .collect(),
             sees: new.sees.clone(),

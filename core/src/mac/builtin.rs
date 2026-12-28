@@ -142,7 +142,7 @@ impl<'g> X<'g> {
     fn file(&self, call: u32, path: &str) -> &'g [u8] {
         let asset = self
             .g
-            .asset(call, &format!("{}{path}", crate::load::TEXT), NONE)
+            .asset(call, &format!("{}{path}", crate::load::TEXT), None)
             .unwrap_or_else(|e| fail(call, format!("couldn't read `{path}`: {e}")));
         &self.g.src[asset.s..asset.e]
     }
@@ -150,7 +150,7 @@ impl<'g> X<'g> {
     fn variable(&self, call: u32, name: &str) -> Option<&'g [u8]> {
         let asset = self
             .g
-            .asset(call, &format!("{}{name}", crate::load::ENV), NONE)
+            .asset(call, &format!("{}{name}", crate::load::ENV), None)
             .unwrap_or_else(|e| fail(call, e));
         let is_set = !asset.file.path.starts_with(crate::load::UNSET);
         is_set.then(|| &self.g.src[asset.s..asset.e])
@@ -290,7 +290,7 @@ impl<'g> X<'g> {
         let g = self.g;
         let has_items = self.scope.is_some() && !self.wants_expr;
         let file = g
-            .asset(call, path, if has_items { self.module } else { NONE })
+            .asset(call, path, has_items.then_some(self.module))
             .unwrap_or_else(|e| fail(call, format!("couldn't read `{path}`: {e}")));
         let (first, mut end) = (file.base, file.base + file.n);
         if !has_items {
