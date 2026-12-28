@@ -868,6 +868,7 @@ pub fn doc(g: &G, p: u32, end: u32) {
         while g.tok(q).kind() == k::NTO {
             q += 1;
         }
+        q = crate::attr::name_of_macro(g, q);
         // `crate::name!()`
         if (g.tok(q) == kw(s::CRATE) || dollar(g.tok(q))) && g.tok(q + 1) == k::PATH {
             q += 2;
@@ -1056,6 +1057,16 @@ fn plain_text(g: &G, q: u32, out: &mut String) -> Option<u32> {
     }
     Some(end + 1)
 }
+/// Is the argument in `x` a literal, or a macro that may give one?
+fn is_piece(g: &G, x: &std::ops::Range<u32>) -> bool {
+    let is_negative = g.tok(x.start) == k::MINUS;
+    let t = g.tok(x.start + is_negative as u32);
+    let is_number = matches!(t.kind(), k::INT | k::INTBIG | k::FLOAT);
+    t.kind() == k::NTO
+        || crate::mac::at_mac(g, x.start)
+        || x.len() == 1 + is_negative as usize
+            && (is_number || !is_negative && crate::mac::literal(t) && t.kind() != k::BSTR)
+}
 /// Rejects `#[doc = name!()]` if nothing anywhere is a macro `name`: these are not expanded.
 #[cold]
 pub fn doc_macros(g: &G) {
@@ -1077,6 +1088,23 @@ pub fn doc_macros(g: &G) {
         let n = g.tok(q).payload();
         if matches!(g.name(n), "include_str") && g.own(q) && g.tok(q + 1) == k::BANG && opens(g.tok(q + 2)) {
             text_exists(g, q);
+        }
+        // One of the crate with such a name takes what it likes.
+        let own = || {
+            g.all(&g.mac.list)
+                .any(|i| g.mac_of(i).name == n && matches!(g.mac_of(i).native, crate::mac::Native::No))
+        };
+        if matches!(g.name(n), "concat" | "env") && g.own(q) && g.tok(q + 1) == k::BANG && opens(g.tok(q + 2)) && !own()
+        {
+            let l = crate::mac::arguments(g, q + 3, q + 2 + g.tok(q + 2).payload());
+            if g.name(n) == "env" && !(1..3).contains(&l.len()) {
+                fail(q, "`env!()` takes 1 or 2 arguments");
+            }
+            if g.name(n) == "concat" {
+                if let Some(x) = l.iter().find(|x| !is_piece(g, x)) {
+                    fail(x.start, "expected a literal");
+                }
+            }
         }
         if known(n) || crate::lint::regions(g, true).into_iter().any(|x| named(n, x)) {
             continue;
