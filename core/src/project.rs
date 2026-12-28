@@ -11,6 +11,7 @@ use crate::{
     drive::{self, Job, Stop},
     glob::*,
     image::{self, Free, Image},
+    limits,
     load::{self, Libs},
     opts, par, pm,
     shared::{self, Lists, One, Sees, Window},
@@ -279,7 +280,8 @@ impl Code {
         g.taken.tell(code.taken);
         g.done.tell(code.done);
         g.made.tell(code.made.shared());
-        g.calls.tell(code.calls.shared());
+        let end = ENDS.get().and_then(|ends| *ends.last()?).unwrap_or(usize::MAX);
+        g.calls.tell(code.calls.shared().up_to(end));
         g.pbatch.tell(code.batches.shared());
     }
     /// That of the way in which `new` makes code. The first is in the tables of `old`, the library.
@@ -328,6 +330,13 @@ macro_rules! windowed {
         13 iitems 14 bounds 15 cands 16 lib_impls }
     };
 }
+/// The tables without windows, in which all crates take row by row.
+macro_rules! common {
+    ($m:ident) => {
+        $m! { impl_links item_links tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies
+        type_at arena objcode calls }
+    };
+}
 /// The ground is there: nothing is added to what it has.
 fn settle(g: &G) {
     macro_rules! lens { ($($n:literal $f:ident)*) => { $(shared::set_ground_len($n, g.$f.len());)* } }
@@ -339,7 +348,24 @@ fn settle(g: &G) {
     let next = &g.mac.xnext.0;
     next.store(next.load(Relaxed).next_multiple_of(1 << shared::PIECE), Relaxed);
     let _ = g.all_declared.set(g.all_declared());
+    let library = place(g);
+    for (of, used) in [
+        (limits::Shared::Types, g.tys.len()),
+        (limits::Shared::Text, library.text),
+        (limits::Shared::Tokens, library.toks),
+        (limits::Shared::MadeText, g.mac.text.0.load(Relaxed)),
+        (limits::Shared::Expansions, next.load(Relaxed)),
+        (limits::Shared::Symbols, g.syms.count()),
+        (limits::Shared::Buffers, g.old.parts.len()),
+        (limits::Shared::Code, 0),
+    ] {
+        limits::begins_at(of, used);
+    }
+    macro_rules! ends { ($($f:ident)*) => { vec![$(limits::room(stringify!($f), g.$f.len()),)*] } }
+    let _ = ENDS.set(common! { ends });
 }
+/// Where the tables of `common` end, if `DERUST_TABLES` says so.
+static ENDS: OnceLock<Vec<Option<usize>>> = OnceLock::new();
 /// How many rows the longest table of the ground has.
 fn longest(g: &G) -> usize {
     let mut n = g.mac.defs.len().max(g.mac.scopes.len());
@@ -359,12 +385,15 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.scopes = w.of(&old.mac.scopes, 19);
     new.mac.paths = old.mac.paths.shared();
     (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
-    macro_rules! same { ($($f:ident)*) => { $(new.$f = old.$f.shared();)* } }
-    same! { impl_links item_links tylist offs lxs shapes clos states tsym patsym insts kinsts objs gbodies kbodies type_at
-    arena objcode }
+    let mut ends = ENDS.get().into_iter().flatten().copied();
+    macro_rules! same { ($($f:ident)*) => { $(
+        let end = ends.next().flatten().unwrap_or(usize::MAX);
+        new.$f = old.$f.shared().up_to(end).into();
+    )* } }
+    common! { same }
     new.lists = old.lists;
     // Until `Code::choose`, as are `codes`, `taken` and `done`. No code is made before that.
-    (new.made, new.calls) = (SetOnce::new(old.made.shared()), SetOnce::new(old.calls.shared()));
+    new.made = SetOnce::new(old.made.shared());
     new.pbatch = SetOnce::new(old.pbatch.shared());
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);
@@ -631,12 +660,13 @@ fn sizes(all: &[Call]) -> Vec<usize> {
 }
 /// Gives a crate a window with so many rows, for one go. `first`: the number of its first go, if this is not that. It
 /// is asked for when the go begins, so that a crate is behind all that it needs.
-fn take_window(rows: usize, first: Option<u16>) -> Result<u16, String> {
+fn take_window(rows: usize, first: Option<u16>) -> Result<u16, Stop> {
     let mut next = NEXT.lock().unwrap();
     let (row, no) = *next;
     let n = shared::rows(rows.max(LEAST));
-    if no >= shared::CRATES || row + n > shared::ITEMS {
-        return Err(FULL.into());
+    if no >= limits::end(limits::Shared::Crates) || row + n > limits::end(limits::Shared::Rows) {
+        limits::note_full(FULL);
+        return Err(Stop::Full);
     }
     let first = first.unwrap_or(no as u16);
     shared::add_window(Window { no: no as u16, rows: (row as u32, (row + n) as u32), first });
@@ -649,6 +679,8 @@ const FULL: &str = "the project is too big for one process: its tables are full"
 fn divide(g: &G, sizes: &[usize]) -> Vec<usize> {
     let total: usize = sizes.iter().sum();
     let row = shared::rows(longest(g));
+    limits::begins_at(limits::Shared::Rows, row);
+    limits::begins_at(limits::Shared::Crates, 1);
     let room = (FIRST_BUILD - row) / 2;
     // For each 1000 bytes of text. Of 1247 crates in six plans the median needs 0.6, and one in a hundred more than 12.
     let share = (room.saturating_sub(sizes.len() * LEAST) * 1000 / total.max(1)).min(50);
@@ -706,6 +738,9 @@ struct Project {
     done: Vec<AtomicU16>,
     /// Is all of it right and there, checks too?
     ended: Vec<AtomicBool>,
+    /// Does this process wait for edits? Then an earlier build may have filled its tables, and another process begins
+    /// with empty ones. Else the project has no room in any.
+    stays: AtomicBool,
     /// The files that each call has read, as they were.
     files: Vec<Mutex<Vec<Stamp>>>,
     /// What this build has to do for each call.
@@ -769,27 +804,29 @@ impl Project {
             }
             externs.extend(self.std.iter().filter(|x| !c.o.externs.iter().any(|e| e.0 == x.0)).cloned());
             let rows = self.rows[i].load(Relaxed);
-            let no = take_window(rows, first).map_err(fails)?;
+            let no = take_window(rows, first)?;
             first = first.or(Some(no));
             shared::set_rank(no, self.ranks[i]);
             let sees = Sees::new(below.keys().copied().collect(), no);
             let below = sees.list.iter().filter_map(|no| below.remove(no)).collect();
-            let r = drive::once(Job {
-                o: &own,
-                base: Some(self.on.clone()),
-                externs,
-                procs: procs.clone(),
-                given: None,
-                assets: assets.clone(),
-                drops: true,
-                lenient,
-                prev: Some(self.ground.clone()),
-                win: *shared::crate_window(no),
-                below,
-                sees,
-                env: Some(c.env),
-                debug: Some(c.debug),
-                only_lib: lib,
+            let r = caught(no, || {
+                drive::once(Job {
+                    o: &own,
+                    base: Some(self.on.clone()),
+                    externs,
+                    procs: procs.clone(),
+                    given: None,
+                    assets: assets.clone(),
+                    drops: true,
+                    lenient,
+                    prev: Some(self.ground.clone()),
+                    win: *shared::crate_window(no),
+                    below,
+                    sees,
+                    env: Some(c.env),
+                    debug: Some(c.debug),
+                    only_lib: lib,
+                })
             });
             match r {
                 Ok(g) => {
@@ -850,6 +887,20 @@ impl Project {
         }
         Err(fails(format!("`{}` needs more files each time it is read", c.o.name)))
     }
+}
+/// `work()`, for the crate with window `no`. An error that nobody has caught on the way, as when a table is full, is
+/// told here: the thread is one of the pool, and all wait for what it does.
+fn caught<R>(no: u16, work: impl FnOnce() -> Result<R, Stop>) -> Result<R, Stop> {
+    guard(work).unwrap_or_else(|e| {
+        if e.msg == crate::instances::ELSEWHERE {
+            return Err(Stop::Elsewhere);
+        }
+        if shared::is_full(no, 0) {
+            return Err(Stop::Room);
+        }
+        opts::error(&e.msg, "");
+        Err(Stop::Failed)
+    })
 }
 /// Reads all libraries of the file, and compiles the program `o` with them.
 pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
@@ -929,10 +980,26 @@ const SHORTLY: u128 = 20_000_000;
 impl Project {
     /// Does all that is due. The exit code.
     fn build(&'static self, start: std::time::Instant) -> i32 {
+        crate::internal::forget();
         self.start();
         par::pool(self.threads);
         pm::rest();
         let failed = self.failed.lock().unwrap().take();
+        // Whatever else was found: it may come from that.
+        if limits::full().is_some() {
+            return self.is_full();
+        }
+        // Bodies make constants, for which each crate has so much room: with more it goes from its beginning.
+        if failed.is_some() {
+            let done = |i: &usize| self.done[*i].load(Relaxed);
+            let l: Vec<usize> = (0..self.all.len())
+                .filter(|i| done(i) != 0 && shared::is_full(done(i), 0))
+                .collect();
+            if !l.is_empty() {
+                self.reread(&l);
+                return self.again(1);
+            }
+        }
         static BUILT: AtomicBool = AtomicBool::new(false);
         let is_first = !BUILT.swap(true, Relaxed);
         if matches!(failed, Some((_, Stop::More))) {
@@ -959,6 +1026,31 @@ impl Project {
             );
         }
         0
+    }
+    /// The tables are full: says so, and gives the exit code.
+    #[cold]
+    fn is_full(&self) -> i32 {
+        limits::tell();
+        if self.stays.load(Relaxed) {
+            AGAIN
+        } else {
+            1
+        }
+    }
+    /// All of the crates `l`, and of those that need them, is due.
+    #[cold]
+    fn reread(&self, l: &[usize]) {
+        let users = self.all_users();
+        let mut due = self.due.lock().unwrap();
+        for i in l {
+            if Self::says() {
+                eprintln!("log rows were too few for the bodies of {}", self.all[*i].o.name);
+            }
+            for i in users[*i].iter().chain([i]) {
+                due[*i] = Need::All;
+                self.ended[*i].store(false, Relaxed);
+            }
+        }
     }
     /// Notes which files crate `i` has read, once that is done.
     fn note_files(&self, i: usize, g: &G, began: u128) {
@@ -1156,11 +1248,18 @@ impl Project {
             self.rows[i].store(rows, Relaxed);
             wanted += shared::rows(rows.max(LEAST));
         }
+        let (row, no) = *NEXT.lock().unwrap();
+        let many = due.iter().filter(|d| **d == Need::All).count();
         // With room for another go of some.
-        if NEXT.lock().unwrap().0 + wanted + wanted / 4 > shared::ITEMS {
-            opts::error(FULL, "");
-            return AGAIN;
+        if row + wanted + wanted / 4 > limits::end(limits::Shared::Rows)
+            || no + many + many / 4 > limits::end(limits::Shared::Crates)
+        {
+            limits::note_full(FULL);
         }
+        if limits::full().is_some() {
+            return self.is_full();
+        }
+        crate::edits::forget_failed(&self.ground);
         *self.due.lock().unwrap() = due;
         self.build(start)
     }
@@ -1168,6 +1267,7 @@ impl Project {
     /// milliseconds. Ends with the input.
     fn serve(&'static self, mut last: i32) -> i32 {
         pm::stay();
+        self.stays.store(true, Relaxed);
         println!("built {last} 0");
         for l in std::io::stdin().lines() {
             match l.as_deref() {
@@ -1242,9 +1342,10 @@ impl Project {
         let kind = self.all[i].kind;
         let began = self.now();
         let need = self.due.lock().unwrap()[i];
+        let no = self.done[i].load(Acquire);
         let (what, r) = match kind {
-            _ if need == Need::Bodies => ("bodies", self.check_some(i)),
-            _ if need == Need::Link => ("link", self.link_again(i)),
+            _ if need == Need::Bodies => ("bodies", caught(no, || self.check_some(i))),
+            _ if need == Need::Link => ("link", caught(no, || self.link_again(i))),
             Kind::Lib => ("front", self.compile(i, true)),
             Kind::Program => ("program", self.compile(i, false)),
             Kind::Run => ("run", self.execute(i)),
@@ -1327,7 +1428,7 @@ impl Project {
     fn check(&'static self, i: usize) {
         let g = self.table(i);
         let began = self.now();
-        match drive::check(&g, &self.all[i].o, self.threads) {
+        match caught(g.win.no, || drive::check(&g, &self.all[i].o, self.threads)) {
             Ok(()) => self.ended[i].store(true, Relaxed),
             Err(e) => self.fail(i, e),
         }
@@ -1593,6 +1694,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         failed: Default::default(),
         files: all.iter().map(|_| Default::default()).collect(),
         ended: all.iter().map(|_| Default::default()).collect(),
+        stays: Default::default(),
         due: Mutex::new(vec![Need::All; all.len()]),
         fns: all.iter().map(|_| Default::default()).collect(),
         rows,
@@ -1609,7 +1711,11 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
 
 /// The lists that all crates of a project enter things in, for the ground.
 pub fn lists() -> One<Lists> {
-    One::new(Lists { impls: Names::fixed(1 << 19), lock: Default::default() })
+    limits::begins_at(limits::Shared::Impls, 0);
+    One::new(Lists {
+        impls: Names::fixed(limits::end(limits::Shared::Impls)),
+        lock: Default::default(),
+    })
 }
 /// With `PROJECT_MEMORY=1`: how much memory each table has, and what else is large.
 #[cfg(target_os = "linux")]

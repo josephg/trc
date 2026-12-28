@@ -3,6 +3,7 @@
 //! whoever parses just moves its cursor there and back. Beside each such token is
 //! where it comes from, see side.rs.
 use crate::follow::Ended;
+use crate::limits;
 use crate::load::{PAD, X0};
 use crate::marks::Extent;
 use crate::shared::One;
@@ -3585,13 +3586,18 @@ impl<'g> X<'g> {
             new = self.g.mac.xnext.0.fetch_add(size, Acquire);
         }
         self.g.mac.taken.fetch_add(size, Relaxed);
-        if shared && new + size <= XMAX {
+        let end = limits::end(limits::Shared::Expansions);
+        if shared && new + size <= end {
             debug_assert!(new % (1 << crate::shared::PIECE) == 0, "a piece of the space for expansions has two owners");
             // Those of the library too: somebody else may have had them, and given them back.
             crate::shared::note_pieces(no, new, size);
         }
-        if new + size > XMAX || size > 1 << 27 {
-            fail(if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space");
+        let (at, much) = (if old > 0 { self.g.tok(self.start) } else { 0 }, "macro expansions take too much space");
+        if new + size > end {
+            limits::is_full_at(at, much);
+        }
+        if size > 1 << 27 {
+            fail(at, much);
         }
         (new as u32, (new + size) as u32)
     }
@@ -7013,16 +7019,21 @@ impl G {
         let o = *self.syms.names.row(sym as usize) as usize;
         &self.src[o..]
     }
+    /// A place for `n` bytes of text that no file has; behind it is room for whoever reads more than it wants.
+    pub fn room_for_text(&self, n: usize) -> usize {
+        let at = self.mac.text.0.fetch_add(n, Relaxed);
+        if at + n + 128 > self.src.len().min(limits::end(limits::Shared::MadeText)) {
+            limits::is_full("macros make too much text");
+        }
+        at
+    }
     /// A symbol for the text of a new literal.
     pub fn new_text(&self, b: &[u8]) -> u32 {
-        let o = self.mac.text.0.fetch_add(b.len() + 1, Relaxed);
-        if o + b.len() + 128 > self.src.len() {
-            fail(0, "macros make too much text");
-        }
+        let o = self.room_for_text(b.len() + 1);
         self.put_text(o, b);
         self.syms
             .fresh(o as u32)
-            .unwrap_or_else(|| fail(0, "macros make too many literals"))
+            .unwrap_or_else(|| limits::is_full("macros make too many literals"))
     }
     /// The symbol of a name, which may be a new one. From `nsym` on `Fx::scope` has no place for it, nor needs one: it
     /// always comes with a context.
@@ -7035,10 +7046,7 @@ impl G {
         {
             return None;
         }
-        let o = self.mac.text.0.fetch_add(s.len() + 1, Relaxed);
-        if o + s.len() + 128 > self.src.len() {
-            fail(0, "macros make too much text");
-        }
+        let o = self.room_for_text(s.len() + 1);
         self.put_text(o, s.as_bytes());
         let sym = self
             .syms
@@ -7329,10 +7337,7 @@ impl G {
     }
     /// Puts a text where macros put theirs, with nothing close behind it.
     pub fn new_room(&self, t: &str) -> usize {
-        let o = self.mac.text.0.fetch_add(t.len() + 64, Relaxed);
-        if o + t.len() + 128 > self.src.len() {
-            fail(0, "macros make too much text");
-        }
+        let o = self.room_for_text(t.len() + 64);
         self.put_text(o, t.as_bytes());
         o
     }

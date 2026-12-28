@@ -73,6 +73,8 @@ pub struct Done {
     maps: [std::sync::Mutex<
         std::collections::HashMap<(CallableBits, Ty), &'static Place, std::hash::BuildHasherDefault<Mix>>,
     >; 64],
+    /// Those that were given up because of an error.
+    given_up: std::sync::Mutex<Vec<CallableBits>>,
 }
 impl Done {
     /// What was made of these is not right any more.
@@ -80,6 +82,10 @@ impl Done {
         self.maps
             .iter()
             .for_each(|m| m.lock().unwrap().retain(|k, _| !stale.contains(&k.0)));
+    }
+    /// Those that were given up since this was asked.
+    pub fn given_up(&self) -> Vec<CallableBits> {
+        std::mem::take(&mut self.given_up.lock().unwrap())
     }
     pub fn slot(&self, f: CallableBits, t: Ty) -> &'static Place {
         self.maps[(f.bits() ^ t.bits().wrapping_mul(7)) as usize & 63]
@@ -91,7 +97,7 @@ impl Done {
 }
 impl Default for Done {
     fn default() -> Self {
-        Done { maps: std::array::from_fn(|_| Default::default()) }
+        Done { maps: std::array::from_fn(|_| Default::default()), given_up: Default::default() }
     }
 }
 #[derive(Default)]
@@ -1007,7 +1013,7 @@ impl<'g> Inl<'g> {
             self.endless |= self.path.iter().filter(|x| x.0 == f).count() >= 30;
             return Finished::NotYet;
         }
-        let mut patience = None;
+        let (mut patience, mut tired) = (None, 0);
         loop {
             match slot.now() {
                 Finished::NotYet => {
@@ -1017,7 +1023,7 @@ impl<'g> Inl<'g> {
                 }
                 Finished::Making => {
                     if self.path.is_empty() {
-                        std::thread::yield_now();
+                        crate::par::wait(&mut tired);
                         let since = patience.get_or_insert_with(crate::waits::Patience::new);
                         since.spent(|| "the finished body of a fn".into());
                     } else {
@@ -1029,13 +1035,16 @@ impl<'g> Inl<'g> {
                 p => return p,
             }
         }
-        struct Fail(&'static Place);
-        impl Drop for Fail {
+        struct Fail<'g>(&'static Place, &'g Done, CallableBits);
+        impl Drop for Fail<'_> {
             fn drop(&mut self) {
+                if std::thread::panicking() {
+                    self.1.given_up.lock().unwrap().push(self.2);
+                }
                 let _ = self.0.change(Finished::Making, Finished::Never);
             }
         }
-        let _f = Fail(slot);
+        let _f = Fail(slot, &g.done[self.sort], f);
         let mut r = Finished::Never;
         // The others of a circle that ends here.
         let mut others = vec![];

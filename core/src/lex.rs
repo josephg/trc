@@ -1,5 +1,6 @@
 //! Lexer. A token is one u32: 6-bit kind + 26-bit payload. No positions are stored: diagnostics
 //! re-lex. Open brackets carry the distance to their partner, so any `{...}` can be skipped in O(1).
+use crate::limits;
 use crate::memory::rows;
 use crate::{glob::fail, shared::One, unicode, util::*};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
@@ -167,6 +168,8 @@ pub const XMAX: usize = 1 << 30;
 pub const UNMATCHED: &str = "unmatched closing bracket";
 /// Symbols that macros may add, see `Syms::fresh`.
 const FRESH: usize = 1 << 25;
+/// More threads than ever enter a symbol at the same time.
+const AT_ONCE: usize = 1 << 10;
 /// Lock-free symbol table in levels, each four times the size of the one before. A name lives within `WIN` slots of its
 /// home, in the first level where these are not all taken by others. Slots are never freed, so all threads agree on
 /// where that is, and nothing ever moves. Names of up to 8 bytes are their own key (exact); longer ones use a 63-bit
@@ -176,6 +179,8 @@ pub struct Syms {
     /// Every new name writes this, every name read needs the fields around it.
     next: One<Alone<AtomicU32>>,
     pub names: VArr<u32>,
+    /// So many symbols there may be: the tables of `G` with a row for each have no room for more.
+    most: usize,
     /// The keys of the names from `first` on, those that are new here; 0 for one that is in no table. An image has
     /// them, and to look for them in the table would touch all of it.
     keys: VArr<u64>,
@@ -300,7 +305,7 @@ impl Syms {
                         let free = slots.near(key).iter().find(|s| s.key.load(Relaxed) == 0);
                         free.map(|s| (level, s))
                     })
-                    .expect("symbol table full");
+                    .unwrap_or_else(|| limits::is_full("too many names"));
                 if level != 0 {
                     self.deep.store(true, Relaxed);
                 }
@@ -316,7 +321,13 @@ impl Syms {
     pub fn new(src_len: usize, old: usize) -> Self {
         // Large files have a name per 500 bytes and more, those of 1 MB one per 400, small ones written by hand one per
         // 130. Room to spare costs a few page faults, too little a second probe for some names.
+        let rows = old + src_len + (1 << 24);
         let t = Syms {
+            most: if crate::project::on() {
+                rows.max(crate::shared::ITEMS)
+            } else {
+                rows
+            },
             tabs: Self::levels(
                 (src_len / 400)
                     .max(if crate::project::on() { 1 << 18 } else { 4096 })
@@ -401,7 +412,7 @@ impl Syms {
     /// are.
     pub fn fresh(&self, off: u32) -> Option<u32> {
         let id = self.next.0.fetch_add(1, Relaxed);
-        if id as usize >= FRESH {
+        if id as usize >= self.end() {
             return None;
         }
         self.names.set(id as usize, off);
@@ -423,6 +434,10 @@ impl Syms {
                 return Some(id);
             }
             if cur == 0 {
+                // Before the place is taken: others wait for the number of a name that is there.
+                if self.count() + AT_ONCE > self.end() {
+                    limits::is_full("too many names");
+                }
                 if s.key.compare_exchange(0, key, AcqRel, Acquire).is_err() {
                     continue;
                 }
@@ -528,7 +543,12 @@ impl Syms {
         self.tabs[1..]
             .iter()
             .find_map(|level| self.probe(*level, key, off))
-            .expect("symbol table full")
+            .unwrap_or_else(|| limits::is_full("too many names"))
+    }
+    /// The number that no symbol reaches.
+    #[inline]
+    fn end(&self) -> usize {
+        self.most.min(limits::end(limits::Shared::Symbols))
     }
 }
 
@@ -1695,8 +1715,8 @@ fn wide_name(src: &[u8], p: usize, syms: &Syms) -> (u32, usize) {
             // Names are where the source is, but this one is not in there.
             let (room, text) = syms.room.zip(syms.text).expect("set by `text_at`");
             let at = room.0.fetch_add(n.len() + 16, Relaxed);
-            if at + n.len() + 128 > text.len() {
-                fail(0, "too many names that are not in NFC");
+            if at + n.len() + 128 > text.len().min(limits::end(limits::Shared::MadeText)) {
+                limits::is_full("too many names that are not in NFC");
             }
             text.put(at, n.as_bytes());
             return (syms.intern(key_of(format!("{n}\0\0\0\0\0\0\0\0").as_bytes(), 0, n.len()), at as u32), e);

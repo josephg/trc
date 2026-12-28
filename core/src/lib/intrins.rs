@@ -647,14 +647,15 @@ mod intrinsics_ {
     }
     #[cfg(not(target_family = "wasm"))]
     unsafe impl Sync for Known {}
-    /// As many as there is room for before memory is asked for. The next list has room for four times as many, and so on.
+    /// As many as there is room for before memory is asked for. The next list has room for four times as many, and so
+    /// on.
     #[cfg(not(target_family = "wasm"))]
     const PLACES: usize = 4096;
     #[cfg(not(target_family = "wasm"))]
     static KNOWN: [Known; PLACES] =
         [const { Known { state: AtomicU32::new(0), at: UnsafeCell::new(MU::uninit()) } }; PLACES];
-    /// The lists behind `KNOWN`, null as long as there is none. All of them have room for more places than a program can
-    /// have.
+    /// The lists behind `KNOWN`, null as long as there is none. All of them have room for more places than a program
+    /// can have.
     #[cfg(not(target_family = "wasm"))]
     static MORE: [AtomicPtr<Known>; 12] = [const { AtomicPtr::new(ptr::null_mut()) }; 12];
     /// As `rt_report` writes it.
@@ -692,8 +693,8 @@ mod intrinsics_ {
             &*(at as *const Location<'static>)
         }
     }
-    /// The one that is equal to `l` and stays. It is in the first list that has it, or a free slot, among the few where its
-    /// hash leads: so all threads find the same.
+    /// The one that is equal to `l` and stays. It is in the first list that has it, or a free slot, among the few where
+    /// its hash leads: so all threads find the same.
     #[cfg(not(target_family = "wasm"))]
     fn known(l: Place) -> &'static Location<'static> {
         const NEAR: usize = 16;

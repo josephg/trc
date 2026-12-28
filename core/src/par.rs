@@ -416,8 +416,10 @@ pub fn wait(n: &mut u32) {
     *n += 1;
     match *n {
         0..30 => std::hint::spin_loop(),
-        30..40 => std::thread::yield_now(),
-        _ => std::thread::sleep(std::time::Duration::from_micros(20)),
+        30..100 => std::thread::yield_now(),
+        100..500 => std::thread::sleep(std::time::Duration::from_micros(20)),
+        // That one has much to do.
+        _ => std::thread::sleep(std::time::Duration::from_micros(500)),
     }
 }
 /// `par` in a project: whoever has nothing else to do helps. All numbers below `n` are used, if need be by the caller.

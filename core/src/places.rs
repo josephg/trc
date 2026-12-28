@@ -387,6 +387,7 @@ impl Sites {
 /// A `panic::Location`: that of the token at `q`; and the object with the name of its file, which it begins with a
 /// pointer to.
 pub fn location(g: &G, q: u32) -> (Vec<u8>, u32) {
+    g.objs.has_room();
     let (file, line, col) = g.cut(q).map_or((0, 0, 0), |c| {
         let o = *g.paths.lock().unwrap().entry(c.file.s as u64).or_insert_with(|| {
             if let Some(o) = g.made([crate::pre::PATH, 0, c.file.s as u32, 0]) {
@@ -452,6 +453,7 @@ pub fn follow(g: &G, is: impl Fn(u32) -> bool) {
 /// What `__dso_handle` stands for: one for all, kept among the paths, of which none has such a number.
 #[cold]
 pub fn dso_handle(g: &G) -> u32 {
+    g.objs.has_room();
     *g.paths
         .lock()
         .unwrap()

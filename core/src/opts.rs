@@ -156,6 +156,7 @@ fn last_line(level: &str, text: &str) -> String {
 /// `code`: `E0308`, if the error has one. `at`: what stands below the first line, which `parts` has in pieces.
 pub fn tell_with(level: &str, code: Option<&str>, msg: &str, at: &str, parts: &[Part]) {
     codes::count(level, code);
+    crate::limits::is_told(msg);
     eprint!("{}", rendered(level, code, msg, at, parts));
 }
 /// The text for that, in the form that is asked for.
