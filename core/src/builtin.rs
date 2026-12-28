@@ -307,6 +307,10 @@ pub mod intr {
     /// Only for lib/intrins.rs: is a constant being computed (by `SIZEOF`); the number of a variant.
     pub const CONSTS: u8 = 239;
     pub const NUMBER: u8 = 238;
+    /// The same: ends with an error, as an intrinsic is not for this type; does each processor of the program have
+    /// AVX, or else at least `cmpxchg16b`?
+    pub const UNFIT: u8 = 64;
+    pub const AVX: u8 = 65;
     /// What the lanes of a vector are.
     pub const LANES: u8 = 233;
     /// `write_box_via_move`: `import` is the fn with its body.

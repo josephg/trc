@@ -803,7 +803,7 @@ impl G {
             .unwrap()
             .iter()
             .find(|x| *x.1 == o)
-            .map(|x| x.0 .0)
+            .map(|x| x.0.of)
             .or_else(|| self.old_vtable(o))
     }
     #[cold]
@@ -820,14 +820,17 @@ impl G {
         if o < self.base.objs {
             return true;
         }
-        let Some((t, tr, l)) = self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| *x.0) else {
+        let Some(key) = self.vtabs.lock().unwrap().iter().find(|x| *x.1 == o).map(|x| *x.0) else {
             return false;
         };
         let Some(b) = self.dyn_ref(d, d) else { return true };
-        tr.is_some_and(|tr| {
+        key.asks.is_some_and(|tr| {
             self.begins(
-                Bound { tr, args: l },
-                Bound { tr: b.tr, args: self.on_self(t, &self.trargs(b.tr.expect_trait(), &b.args)[1..]) },
+                Bound { tr, args: key.args },
+                Bound {
+                    tr: b.tr,
+                    args: self.on_self(key.of, &self.trargs(b.tr.expect_trait(), &b.args)[1..]),
+                },
             )
         })
     }
@@ -871,16 +874,24 @@ impl G {
             let l = self.trargs(b.tr.expect_trait(), &b.args);
             self.on_self(t, &l[1..])
         };
-        let key = (t, b.map(|b| b.tr), b.map_or(Ty::NONE, |b| own(&b)));
+        let key = VtableKey {
+            of: t,
+            asks: b.map(|b| b.tr),
+            args: b.map_or(Ty::NONE, |b| own(&b)),
+            other_overflow: crate::pre::other().overflow,
+        };
         if let Some(o) = self.vtabs.lock().unwrap().get(&key) {
             return *o;
         }
-        if let Some(o) = self.made([crate::pre::VTABLE, key.0.bits(), key.1.map_or(NONE, Asks::bits), key.2.bits()]) {
-            return o;
+        if !key.other_overflow {
+            let asks = key.asks.map_or(NONE, Asks::bits);
+            if let Some(o) = self.made([crate::pre::VTABLE, key.of.bits(), asks, key.args.bits()]) {
+                return o;
+            }
         }
-        self.for_data(|| self.new_vtable(t, b, key, depth))
+        self.for_vtable(|| self.new_vtable(t, b, key, depth))
     }
-    fn new_vtable(&self, t: Ty, b: Option<Bound>, key: (Ty, Option<Asks>, Ty), depth: u32) -> u32 {
+    fn new_vtable(&self, t: Ty, b: Option<Bound>, key: VtableKey, depth: u32) -> u32 {
         let own = |b: &Bound| {
             let l = self.trargs(b.tr.expect_trait(), &b.args);
             self.on_self(t, &l[1..])

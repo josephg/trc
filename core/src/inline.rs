@@ -650,6 +650,8 @@ pub fn kept_from_registers(g: &G, extra: &[u32], ty: Ty) -> bool {
     let ty = g.inner(ty);
     mods(ty) != 0 && g.is_fat(ty) || g.layout(ty).kind != 0
 }
+/// See `Inl::sort`.
+pub const SORTS: usize = 8;
 pub struct Inl<'g> {
     pub g: &'g G,
     /// What `gains` found.
@@ -669,8 +671,8 @@ pub struct Inl<'g> {
     own: Vec<Own>,
     /// What `callee` found last, by fn and arguments: 0: nothing, 1: a body that comes later than this one in the
     /// order, 2: none, else a body.
-    seen: [Vec<(CallableBits, Ty, Packed)>; 4],
-    /// Which of these: 1 for `pre::quiet`, 2 with `few`.
+    seen: [Vec<(CallableBits, Ty, Packed)>; SORTS],
+    /// Which of these: 1 and 4 for what `pre::other` says, 2 with `few`.
     sort: usize,
     /// The limit is `FEW`.
     pub few: bool,
@@ -718,7 +720,7 @@ impl<'g> Inl<'g> {
             leaf: Default::default(),
             leafs: vec![],
             own: vec![],
-            seen: [const { vec![] }; 4],
+            seen: [const { vec![] }; SORTS],
             alone: None,
             sort: 0,
             few: false,
@@ -909,7 +911,7 @@ impl<'g> Inl<'g> {
         self.takes(f);
         let t = if t == self.empty { t::UNIT } else { t };
         // What it calls of the library has the checks of `ub_checks()` or not, as its own crate wants.
-        if !self.g.old.odd.is_empty() && self.g.is_odd(f).is_some_and(|l| l != crate::pre::quiet()) {
+        if !self.g.old.odd.is_empty() && self.is_apart(f) {
             return None;
         }
         let c = (f.bits().wrapping_mul(0x9E37_79B1) ^ t.bits().wrapping_mul(0x85EB_CA77)) as usize >> 13 & 4095;
@@ -951,6 +953,15 @@ impl<'g> Inl<'g> {
             return None;
         }
         Some(k)
+    }
+    /// Has the code of `f`, a fn of a crate of the program, other checks than what it would be put into?
+    #[cold]
+    fn is_apart(&self, f: CallableBits) -> bool {
+        let here = crate::pre::other();
+        self.g
+            .fn_of(f)
+            .is_some_and(|f| f >= NBF && !self.g.in_lib(self.g.fns[f].module))
+            && self.g.checks_of(f, here) != here
     }
     /// The result may not depend on who asks first. So nobody takes in a fn of a circle, and what is in one is found
     /// by Tarjan's algorithm: `path` has the fns being made here, each with the first of them that it reaches. Another
@@ -1205,7 +1216,8 @@ impl<'g> Inl<'g> {
         self.path.clear();
         self.ring.clear();
         self.endless = false;
-        self.sort = crate::pre::quiet() as usize | (self.few as usize) << 1;
+        let other = crate::pre::other();
+        self.sort = other.ub as usize | (self.few as usize) << 1 | (other.overflow as usize) << 2;
         if self.seen[self.sort].is_empty() {
             self.seen[self.sort] = vec![(FCLONE.into(), t::UNIT, Packed::default()); 4096];
         }
@@ -2332,7 +2344,7 @@ impl<'g> Inl<'g> {
                     let mut y = if m & 2 != 0 { self.m(b, &w, i.b) } else { i.b };
                     let mut o = o;
                     // The checks of a fn go with it.
-                    if (b.lib & crate::pre::NOCHK != 0 || self.s.lib & !b.lib & crate::pre::CHECKED != 0)
+                    if (b.lib & crate::pre::NOCHK != 0 || self.s.lib & crate::pre::CHECKED != 0 && b.nochk(g))
                         && kind(g, ty) & FL == 0
                     {
                         o = crate::cg::wraps(o);
