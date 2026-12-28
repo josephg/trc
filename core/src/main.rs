@@ -27,8 +27,6 @@ mod told;
 #[expect(unsafe_code)]
 mod util;
 #[expect(unsafe_code)]
-mod waits;
-#[expect(unsafe_code)]
 mod zeroed;
 
 // Exceptions, which are to go.
@@ -200,6 +198,7 @@ mod used;
 mod v128;
 mod verify;
 mod visible;
+mod waits;
 mod walk;
 mod wasm;
 mod wasmlink;
