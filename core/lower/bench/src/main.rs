@@ -1,0 +1,170 @@
+//! What `core/lower` costs for the real bodies of a crate, beside the reader that made their code.
+//!
+//!     derust-lower-bench DIR CRATE count READS LOWERS   for `perf stat`: all bodies read so many times, then lowered so
+//!                                                       many times. The code of each is kept, as it would be in a project
+//!     derust-lower-bench DIR CRATE time ROUNDS          ns a body: reading, the first lowering, each further one
+//!     derust-lower-bench DIR CRATE shape                what came out, how much memory the code takes, who was refused
+mod layouts;
+
+use derust_lower::{Body, Lowerer, Refused, Wanted};
+use derust_run_world::body::Worker;
+use derust_run_world::body::code::{Checked, Code, Verdict};
+use derust_run_world::body::items::BodyId;
+use derust_run_world::body::types::Ty as Term;
+use derust_run_world::load::load;
+use derust_run_world::world::World;
+use layouts::Layouts;
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::time::Instant;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let run = std::thread::Builder::new().stack_size(1 << 30).spawn(move || run(&args));
+    run.expect("a thread").join().expect("no panic");
+}
+
+struct Read {
+    body: BodyId,
+    code: Code,
+}
+fn read_all(world: &World) -> Vec<Read> {
+    let mut worker = Worker::new(world);
+    let mut out = Vec::new();
+    for body in world.bodies() {
+        match catch_unwind(AssertUnwindSafe(|| worker.check(body, None))) {
+            Ok(Checked { verdict: Verdict::Code(code), .. }) => out.push(Read { body, code }),
+            Ok(_) => {}
+            Err(_) => worker = Worker::new(world),
+        }
+    }
+    out
+}
+fn wanted<'a>(world: &'a World, read: &'a Read) -> Wanted<'a> {
+    let body = &world.bodies[read.body.index()];
+    Wanted { code: &read.code, params: &body.generics.kinds, ret: Term(body.ret.0), unwinds: true }
+}
+/// How many were not refused.
+fn lower_all(world: &World, all: &[Read], lowerer: &mut Lowerer, layouts: &mut Layouts) -> usize {
+    all.iter().filter(|read| lowerer.lower(layouts, wanted(world, read)).is_ok()).count()
+}
+
+fn run(args: &[String]) {
+    let (world, _) = load(Path::new(&args[0]), &args[1]).unwrap_or_else(|why| panic!("{}: {why}", args[1]));
+    std::panic::set_hook(Box::new(|_| {}));
+    let number = |n: usize| args[n].parse::<usize>().expect("a number");
+    match &*args[2] {
+        "count" => {
+            let mut all = Vec::new();
+            for _ in 0..number(3) {
+                all = read_all(&world);
+            }
+            let (mut lowerer, mut layouts) = (Lowerer::default(), Layouts::new(&world));
+            let mut done = 0;
+            for _ in 0..number(4) {
+                done = lower_all(&world, &all, &mut lowerer, &mut layouts);
+            }
+            println!("{} {done}", all.len());
+        }
+        "time" => {
+            // The answers of the solver are there from the first reading.
+            drop(read_all(&world));
+            let mut rows: Vec<[f64; 3]> = Vec::new();
+            for _ in 0..number(3) {
+                let start = Instant::now();
+                let all = read_all(&world);
+                let read = start.elapsed();
+                let (mut lowerer, mut layouts) = (Lowerer::default(), Layouts::new(&world));
+                let start = Instant::now();
+                lower_all(&world, &all, &mut lowerer, &mut layouts);
+                let first = start.elapsed();
+                let start = Instant::now();
+                let done = lower_all(&world, &all, &mut lowerer, &mut layouts);
+                let again = start.elapsed();
+                rows.push([
+                    read.as_nanos() as f64 / all.len() as f64,
+                    first.as_nanos() as f64 / done as f64,
+                    again.as_nanos() as f64 / done as f64,
+                ]);
+            }
+            let median = |i: usize| {
+                let mut all: Vec<f64> = rows.iter().map(|row| row[i]).collect();
+                all.sort_by(f64::total_cmp);
+                all[all.len() / 2]
+            };
+            println!("TIME {} read {:.0} first {:.0} again {:.0}", args[1], median(0), median(1), median(2));
+        }
+        "shape" => shape(&args[1], &world),
+        other => panic!("{other}: count, time or shape"),
+    }
+}
+
+fn shape(name: &str, world: &World) {
+    let all = read_all(world);
+    let (mut lowerer, mut layouts) = (Lowerer::default(), Layouts::new(world));
+    let mut refused: BTreeMap<String, usize> = BTreeMap::new();
+    let mut out: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut bytes: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut done = 0;
+    for read in &all {
+        memory_of(&read.code, &mut |what, size| *bytes.entry(what).or_default() += size);
+        match lowerer.lower(&mut layouts, wanted(world, read)) {
+            Ok(lowered) => {
+                done += 1;
+                for body in lowered.bodies.iter() {
+                    counts(body, &mut |what, n| *out.entry(what).or_default() += n);
+                }
+            }
+            Err(why) => {
+                let why = match why {
+                    Refused::Type(_) => "Type".to_string(),
+                    why => format!("{why:?}"),
+                };
+                *refused.entry(why).or_default() += 1;
+            }
+        }
+    }
+    println!("SHAPE {name} bodies {} lowered {done} refused {refused:?}", all.len());
+    let show = |all: &BTreeMap<&str, usize>, by: usize| {
+        let list: Vec<String> = all.iter().map(|(what, n)| format!("{what} {:.2}", *n as f64 / by as f64)).collect();
+        list.join(", ")
+    };
+    println!("  a body: {}", show(&out, done));
+    println!("  bytes of code a body: {:.0}: {}", bytes.values().sum::<usize>() as f64 / all.len() as f64, show(&bytes, all.len()));
+}
+fn counts(body: &Body, tell: &mut impl FnMut(&'static str, usize)) {
+    tell("instructions", body.insts.len());
+    tell("locals", body.locals.len());
+    tell("labels", body.labels.len() - 1);
+    tell("extra", body.extra.len());
+    tell("nodes", body.nodes.len());
+    tell("due", body.due.len());
+    tell("told", body.told.len());
+    tell("generic callees", body.gcalls.len());
+    tell("loops", body.loops.len() - 1);
+    tell("flags", body.locals.iter().filter(|local| local.flags & derust_lower::ir::local::DROP_FLAG != 0).count());
+}
+/// What the lists of a body take, exactly as long as they are, and the heads of the lists.
+fn memory_of(code: &Code, tell: &mut impl FnMut(&'static str, usize)) {
+    fn of<T>(list: &[T]) -> usize {
+        size_of_val(list)
+    }
+    tell("heads", size_of::<Code>() + size_of_val(&*code.fns));
+    tell("locals", of(&code.locals));
+    tell("places", of(&code.places));
+    tell("steps", of(&code.projs));
+    tell("constants", of(&code.consts));
+    tell("callees", of(&code.callees));
+    tell("joins", of(&code.joins) + code.joins.iter().map(|join| of(&join.changes)).sum::<usize>());
+    tell("operands", of(&code.lists));
+    tell("cases", of(&code.cases));
+    tell("type arguments", of(&code.tys));
+    for f in &code.fns {
+        tell("instructions", of(&f.insts));
+        tell("their tokens", of(&f.at));
+        tell("labels", of(&f.labels) + of(&f.order));
+        tell("drops", of(&f.drops) + of(&f.parts) + of(&f.unwind));
+        tell("closures", of(&f.captures) + of(&f.signature));
+    }
+}

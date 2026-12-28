@@ -44,6 +44,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "derust-lower-bench"
+version = "0.1.0"
+dependencies = [
+ "derust-lower",
+ "derust-run-world",
+ "rustc-hash",
+]
+
+[[package]]
 name = "derust-plan"
 version = "0.1.0"
 dependencies = [

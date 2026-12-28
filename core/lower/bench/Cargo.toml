@@ -1,0 +1,13 @@
+[package]
+name = "derust-lower-bench"
+version = "0.1.0"
+edition = "2024"
+description = "What core/lower costs for the real bodies of the labs"
+
+[dependencies]
+derust-lower = { path = ".." }
+derust-run-world = { path = "../../run-world" }
+rustc-hash = "2"
+
+[lints.rust]
+unsafe_code = "forbid"
