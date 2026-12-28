@@ -9,6 +9,9 @@ DERUST_JITTER is set for the builds with eight threads: with a compiler that has
 Then a process that stays builds the project, and again after each of a row of edits (`EDITS`), right and wrong ones, and those that go back. After each a new process builds the same text.
 Exit code, programs, errors with their places and warnings have to be equal. `--only-edits` does nothing else and needs no rustc: `--only-edits -n 4 --edits 500` is a run for a night, which
 also tells how the memory grows. Faults of the engine that are in `KNOWN` are counted and do not fail; with `--known` it fails, too, when one of them is gone.
+What the edits can't show: changed types, signatures (but for new names of fns), impls and macros, files of new modules; a changed plan or environment, and what a build script prints; files that
+a macro reads by itself; `-g`, other targets and real projects. Of messages only the first line and the places are compared; warnings only of the crates just edited, if the build succeeds;
+if several crates have errors, only those that both builds tell something of.
 `-n 1 -s SEED` makes a project again, `--keep` keeps those that fail: `src/`, `plan`, and `calls` for a shell. `--reduce` makes them small first, as long as the fault is of the same kind."""
 import argparse
 import os
