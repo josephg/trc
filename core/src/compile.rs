@@ -115,7 +115,6 @@ impl Clock {
 ///
 /// Errors of a phase are told at its end, and the next one does not begin: it relies on what this one has found right.
 pub fn compile<C: Gen + 'static>(job: Job) -> Result<Arc<G>, Stop> {
-    let o = job.o;
     let mut clock = Clock::new();
     let at = match job.prev.as_deref() {
         // Among those of all, in the order in which they are read.
