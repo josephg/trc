@@ -385,6 +385,34 @@ pub enum ClosureKind {
 }
 
 impl FnCode {
+    /// As new, but the lists keep their memory.
+    pub(crate) fn clear(&mut self) {
+        // All fields by name: a new one cannot be forgotten.
+        let FnCode {
+            insts,
+            at,
+            order,
+            labels,
+            drops,
+            parts,
+            unwind,
+            params,
+            kind,
+            closure,
+            captures,
+            signature,
+        } = self;
+        insts.clear();
+        at.clear();
+        order.clear();
+        labels.clear();
+        drops.clear();
+        parts.clear();
+        unwind.clear();
+        captures.clear();
+        signature.clear();
+        (*params, *kind, *closure) = (0, None, None);
+    }
     /// How many drops only a flag can tell of.
     pub fn flags(&self) -> usize {
         let is_flag = |inst: &&Inst| inst.op == Op::Drop && inst.flags == DropState::Flag as u8;
@@ -453,8 +481,9 @@ pub struct Error {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Verdict {
-    Code(Code),
+pub enum Verdict<'a> {
+    /// It lies in the worker's own lists until the next body: whoever keeps it makes a copy.
+    Code(&'a Code),
     /// There is at least one.
     Wrong(Vec<Error>),
     /// The first thing in it that the reader does not know yet, and its place in the text.
@@ -463,10 +492,10 @@ pub enum Verdict {
 
 /// The whole answer for one body.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Checked {
-    pub verdict: Verdict,
+pub struct Checked<'a> {
+    pub verdict: Verdict<'a>,
     /// Everything that was asked but of the solver, without doubles.
-    pub asked: Vec<Question>,
+    pub asked: &'a [Question],
     /// What the solver has read for it.
     pub reads: Box<[Read]>,
 }

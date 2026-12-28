@@ -5,6 +5,8 @@
 //!     derust-body-lab DIR CRATE code               for each body a number made of all its instructions, with types by
 //!     what they
 //!     are: the same for two builds that write the same
+//!     derust-body-lab DIR CRATE notes              whether a body is the same without notes of what it has asked
+//!     derust-body-lab DIR CRATE verdicts FILE      functions that rustc takes or refuses: see `verdicts.rs`
 //!     derust-body-lab DIR CRATE count ROUNDS       all bodies so many times, for `perf stat`
 //!     derust-body-lab DIR CRATE read LEAST FILE..       reads forms of Rust, for their syntax alone: see `forms.rs`
 mod compare;
@@ -12,6 +14,7 @@ mod forms;
 mod growth;
 mod load;
 mod order;
+mod verdicts;
 mod world;
 
 use compare::differ;
@@ -160,31 +163,24 @@ fn run(args: &[String]) {
                 println!("  {n:5} {kind}")
             }
         }
+        "notes" => std::process::exit(i32::from(!notes_change_nothing(&world))),
         "code" => {
             std::panic::set_hook(Box::new(|_| {}));
             let mut worker = Worker::new(&world);
             let (mut flags, mut nodes) = (0, 0);
             for body in world.bodies() {
-                let text =
-                    catch_unwind(AssertUnwindSafe(|| worker.check(body, None))).map(|checked| match checked.verdict {
-                        Verdict::Code(mut code) => {
-                            flags += code.fns.iter().map(|f| f.flags()).sum::<usize>();
-                            nodes += code.fns.iter().map(|f| f.drops.len()).sum::<usize>();
-                            with_terms(&world, &mut code);
-                            // As the lab wrote it.
-                            written(
-                                &world,
-                                &format!("Some({code:?}) []")
-                                    .replace(", tys: []", "")
-                                    .replace(", closure: None", ""),
-                            )
-                        }
-                        Verdict::Wrong(_) | Verdict::Missing(..) if said[body.index()].odd.is_empty() => {
-                            "refused".into()
-                        }
-                        // Nothing was compared for it, so the lab's list of refused bodies lacks it.
-                        Verdict::Wrong(_) | Verdict::Missing(..) => "left-out".into(),
-                    });
+                let text = catch_unwind(AssertUnwindSafe(|| match worker.check(body, None).verdict {
+                    Verdict::Code(code) => {
+                        flags += code.fns.iter().map(|f| f.flags()).sum::<usize>();
+                        nodes += code.fns.iter().map(|f| f.drops.len()).sum::<usize>();
+                        // As the lab wrote it.
+                        let text = format!("Some({:?}) []", with_terms(&world, code.clone()));
+                        written(&world, &text.replace(", tys: []", "").replace(", closure: None", ""))
+                    }
+                    Verdict::Wrong(_) | Verdict::Missing(..) if said[body.index()].odd.is_empty() => "refused".into(),
+                    // Nothing was compared for it, so the lab's list of refused bodies lacks it.
+                    Verdict::Wrong(_) | Verdict::Missing(..) => "left-out".into(),
+                }));
                 if text.is_err() {
                     worker = Worker::new(&world)
                 }
@@ -204,7 +200,11 @@ fn run(args: &[String]) {
         "order" => {
             let wanted = std::fs::read_to_string(&args[3]).expect("the order of rustc's programs");
             let mut worker = Worker::new(&world);
-            std::process::exit(i32::from(!order::compare(&world, &wanted, |body| worker.check(body, None))));
+            std::process::exit(i32::from(!order::compare(&world, &wanted, &mut worker)));
+        }
+        "verdicts" => {
+            let text = std::fs::read_to_string(&args[3]).expect("the functions of `verdicts.rs`");
+            std::process::exit(i32::from(!verdicts::compare(world, &text)))
         }
         "grow" => std::process::exit(i32::from(!growth::grow(world))),
         "count" => {
@@ -224,8 +224,39 @@ fn run(args: &[String]) {
     }
 }
 
+/// Reads each body with notes and without, by workers that take turns: only the notes may differ. `false`: something
+/// else does, or no notes were there to compare.
+fn notes_change_nothing(world: &World) -> bool {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut workers = [Worker::new(world), Worker::new(world)];
+    workers[1].note_nothing();
+    let (mut asked, mut read, mut different) = (0, 0, 0);
+    for body in world.bodies() {
+        let [with, without] = [0, 1].map(|which| {
+            let said = catch_unwind(AssertUnwindSafe(|| {
+                let checked = workers[which].check(body, None);
+                (format!("{:?}", checked.verdict), checked.asked.len(), checked.reads.len())
+            }));
+            if said.is_err() {
+                workers[which] = Worker::new(world);
+                if which == 1 {
+                    workers[which].note_nothing()
+                }
+            }
+            said.unwrap_or_default()
+        });
+        (asked, read) = (asked + with.1, read + with.2);
+        if with.0 != without.0 || (without.1, without.2) != (0, 0) {
+            different += 1;
+            println!("with and without notes differ: {}", world.name_of(body))
+        }
+    }
+    println!("{asked} questions and {read} reads noted, {different} bodies differ without notes");
+    different == 0 && asked > 0 && read > 0
+}
+
 /// With each list of type arguments as one term, as the first builds of this lab wrote them.
-fn with_terms(world: &World, code: &mut Code) {
+fn with_terms(world: &World, mut code: Code) -> Code {
     let term = |kind: TermKind, tys: Tys| {
         let TysAt::List(at) = tys.at else { return tys };
         let list = &code.tys[at as usize..][..tys.len as usize];
@@ -252,6 +283,7 @@ fn with_terms(world: &World, code: &mut Code) {
         }
     }
     code.tys.clear();
+    code
 }
 /// Numbers of terms and impls differ from build to build: in their place, what they stand for.
 fn written(world: &World, text: &str) -> String {

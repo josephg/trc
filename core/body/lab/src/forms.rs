@@ -14,7 +14,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// The bodies of all functions in a text, with their brackets, and how many were left out as they stand in a macro.
 /// `None`: it cannot be cut into tokens.
-fn functions(world: &mut World, text: &str) -> Option<(Vec<String>, usize)> {
+pub fn functions(world: &mut World, text: &str) -> Option<(Vec<String>, usize)> {
     let mut toks = Vec::new();
     lex(text, 0, &mut world.symbols, &mut toks).ok()?;
     let (mut found, mut in_macros) = (Vec::new(), 0);

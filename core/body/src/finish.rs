@@ -23,7 +23,8 @@ struct Taken {
 }
 
 impl<W: Door> Check<'_, '_, W> {
-    pub fn finish(mut self) -> Checked {
+    /// `None`: the code of the body and its closures lies in `BodyState::out`.
+    pub fn finish(mut self) -> Option<Verdict<'static>> {
         for (ty, tok) in std::mem::take(&mut self.s.repeats) {
             let args = self.sol.ty.make_list(&[ty]);
             let goal = self.sol.goal(self.sol.lang.copy, args);
@@ -55,8 +56,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.exhaust = exhaust;
         }
         if !self.s.errors.is_empty() {
-            let refusal = self.refusal();
-            return self.checked(refusal);
+            return Some(self.refusal());
         }
         self.settle_late();
         // BACK: the impl that a call goes to was found later than the call was written.
@@ -68,32 +68,24 @@ impl<W: Door> Check<'_, '_, W> {
         self.copy_guards();
         self.settle_drops();
         if !self.s.errors.is_empty() {
-            let refusal = self.refusal();
-            return self.checked(refusal);
+            return Some(self.refusal());
         }
         self.close_types();
-        let mut fns = Vec::with_capacity(self.s.done.len());
         for id in 0..self.s.done.len() {
-            let done = self.s.done[id].take().expect("every function that was begun has ended");
-            // The lists stay here for the next body; what goes out has the size it needs.
-            let mut code = done.code.clone();
+            let mut done = self.s.done[id].take().expect("every function that was begun has ended");
+            let mut code = std::mem::take(&mut done.code);
             let pieces: Vec<_> = done.moved.iter().map(|m| m.insts).collect();
             code.closure = (id > 0).then(|| self.sol.s.closures[id].item);
             code.order = crate::drops::in_order(code.insts.len() as u32, &pieces);
             debug_assert_eq!(crate::guards::leads_back(&done, &code, &self.s.out.cases), None, "a jump leads back");
-            fns.push(code);
+            self.s.out.fns.push(code);
             self.s.give_back(done);
         }
-        let code = Code { fns, ..self.s.out.clone() };
-        self.checked(Verdict::Code(code))
-    }
-    /// With what the body has relied on until now.
-    fn checked(&mut self, verdict: Verdict) -> Checked {
-        Checked { verdict, asked: self.sol.door.list(), reads: self.sol.ty.a.take_reads() }
+        None
     }
 
     /// What is not known yet goes before errors: they may only follow from it.
-    fn refusal(&mut self) -> Verdict {
+    fn refusal(&mut self) -> Verdict<'static> {
         let mut errors = Vec::new();
         for (problem, at) in std::mem::take(&mut self.s.errors) {
             match problem {

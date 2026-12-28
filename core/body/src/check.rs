@@ -131,6 +131,8 @@ pub struct BodyState {
     pub done: Vec<Option<Box<FnCx>>>,
     /// Emptied, for the next functions: their lists keep their memory.
     spare: Vec<Box<FnCx>>,
+    /// The same for the code of functions that has gone out.
+    spare_code: Vec<FnCode>,
     /// Closures in the order in which they end.
     pub ended: Vec<ClosureId>,
     pub overs: Vec<Over>,
@@ -152,7 +154,6 @@ pub struct BodyState {
     /// How many names there were when each closure began.
     pub closure_names: Vec<u32>,
     pub nodes: crate::nodes::Nodes,
-    /// By term of the body: what it is in the end.
     /// Emptied before each use.
     pub walk: crate::drops::Walk,
 }
@@ -175,6 +176,7 @@ impl BodyState {
             outer,
             done,
             spare,
+            spare_code,
             ended,
             overs,
             late,
@@ -195,6 +197,10 @@ impl BodyState {
         }
         tape.clear();
         scopes.clear();
+        spare_code.extend(out.fns.drain(..).map(|mut code| {
+            code.clear();
+            code
+        }));
         clear_code(out);
         path.clear();
         loose.clear();
@@ -221,12 +227,14 @@ impl BodyState {
         expected.clear();
         closure_names.clear();
         nodes.clear();
+        lend_lists(f, spare_code);
     }
 }
 
 impl BodyState {
     pub fn new_fn(&mut self, id: ClosureId) -> Box<FnCx> {
         let mut f = self.spare.pop().unwrap_or_default();
+        lend_lists(&mut f, &mut self.spare_code);
         (f.id, f.live) = (id, true);
         f
     }
@@ -236,6 +244,14 @@ impl BodyState {
     }
 }
 
+/// The lists of a function whose code went out are with that, and are given to the next one.
+fn lend_lists(f: &mut FnCx, spare: &mut Vec<FnCode>) {
+    if f.code.insts.capacity() == 0
+        && let Some(code) = spare.pop()
+    {
+        f.code = code
+    }
+}
 fn clear_code(code: &mut Code) {
     let Code { fns, locals, places, projs, consts, callees, joins, lists, cases, tys } = code;
     fns.clear();
@@ -258,6 +274,14 @@ pub struct Kept<'w, W> {
 impl<'w, W: Door> Kept<'w, W> {
     pub fn new(door: &'w W) -> Self {
         Kept { sol: Solver::new(door), body: BodyState::default() }
+    }
+    /// What a body came to and what it has relied on. `refused`: see `Check::finish`.
+    pub fn checked(&mut self, refused: Option<Verdict<'static>>) -> Checked<'_> {
+        Checked {
+            verdict: refused.unwrap_or(Verdict::Code(&self.body.out)),
+            reads: self.sol.ty.a.take_reads(),
+            asked: self.sol.door.list(),
+        }
     }
     pub fn note_nothing(&mut self) {
         self.sol.note(false)
@@ -316,7 +340,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.whole();
         self.s.errors.clone()
     }
-    pub fn run(mut self) -> Checked {
+    pub fn run(mut self) -> Option<Verdict<'static>> {
         self.whole();
         self.finish()
     }

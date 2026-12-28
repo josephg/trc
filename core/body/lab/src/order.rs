@@ -8,7 +8,8 @@
 use crate::world::World;
 use derust_body::code::*;
 use derust_body::door::Door;
-use derust_body::items::{BodyId, FnId};
+use derust_body::items::FnId;
+use derust_body::Worker;
 use derust_body::types::{kind, TyKind};
 use rustc_hash::FxHashMap;
 use derust_traits::terms::Terms;
@@ -93,11 +94,11 @@ pub fn told(
 }
 
 /// The code of each function of the crate that has any, with its name.
-pub fn codes(world: &World, mut check: impl FnMut(BodyId) -> Checked) -> FxHashMap<FnId, (String, Code)> {
-    let bodies = world.bodies().filter_map(|body| match check(body).verdict {
+pub fn codes(world: &World, worker: &mut Worker<World>) -> FxHashMap<FnId, (String, Code)> {
+    let bodies = world.bodies().filter_map(|body| match worker.check(body, None).verdict {
         Verdict::Code(code) => {
             let item = world.items_of_bodies[body.index()];
-            Some((FnId(item.0), (world.name_of(body).to_string(), code)))
+            Some((FnId(item.0), (world.name_of(body).to_string(), code.clone())))
         }
         _ => None,
     });
@@ -557,8 +558,8 @@ fn constant(code: &Code, at: ConstIx) -> Value {
 }
 
 /// Compares with `order.txt`, what rustc's programs do: by line `NAME N: 1 2 !`. Prints the counts.
-pub fn compare(world: &World, wanted: &str, check: impl FnMut(BodyId) -> Checked) -> bool {
-    let codes = codes(world, check);
+pub fn compare(world: &World, wanted: &str, worker: &mut Worker<World>) -> bool {
+    let codes = codes(world, worker);
     let flags: usize = codes.values().flat_map(|(_, code)| &code.fns).map(FnCode::flags).sum();
     let mut programs: Vec<(&str, Vec<&str>)> = Vec::new();
     for line in wanted.lines() {

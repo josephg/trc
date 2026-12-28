@@ -97,6 +97,19 @@ fn values_are_dropped_as_by_rustc() {
     assert_eq!(end, "55 of 55 programs as rustc's, 0 not known; 483 runs, 4 flags", "{said}");
 }
 
+/// Both ways give the same code, and with notes there are some.
+#[test]
+fn notes_change_nothing() {
+    said("notes", &["notes"]);
+}
+
+/// Errors stand in the lines where rustc has them, and what it takes is taken.
+#[test]
+fn verdicts_are_those_of_rustc() {
+    let functions = concat!(env!("CARGO_MANIFEST_DIR"), "/small/verdicts.rs");
+    said("verdicts", &["verdicts", functions]);
+}
+
 #[test]
 fn drops_grow_in_line_with_the_function() {
     said("grow", &["grow"]);

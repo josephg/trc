@@ -196,8 +196,8 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn is_off(&self) -> bool {
         self.off
     }
-    pub fn list(&self) -> Vec<Question> {
-        self.list.clone()
+    pub fn list(&self) -> &[Question] {
+        &self.list
     }
 
     #[inline]

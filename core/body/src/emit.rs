@@ -282,30 +282,7 @@ impl FnCx {
             outer_paths,
             is_move,
         } = self;
-        let FnCode {
-            insts,
-            at,
-            order,
-            labels: places,
-            drops,
-            parts,
-            unwind,
-            params,
-            kind,
-            closure,
-            captures,
-            signature,
-        } = code;
-        insts.clear();
-        at.clear();
-        order.clear();
-        places.clear();
-        drops.clear();
-        parts.clear();
-        unwind.clear();
-        captures.clear();
-        signature.clear();
-        (*params, *kind, *closure) = (0, None, None);
+        code.clear();
         waits.clear();
         moves.clear();
         sched.clear();
