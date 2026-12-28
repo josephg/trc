@@ -15,7 +15,7 @@ use derust_traits::items::Scheme;
 use derust_traits::known::{Source, Verdict};
 use derust_traits::open::{Open, QuestionId, Related, Try};
 use derust_traits::solve::{Choice, Declared, Outcome, Own, Pending};
-use derust_traits::term::{Flags, Kind as TermKind, Primitive};
+use derust_traits::term::{Flags, Kind as TermKind, Mutability, Primitive};
 use derust_traits::terms::{Noted as Mark, Terms};
 use rustc_hash::FxHashMap;
 
@@ -138,6 +138,8 @@ pub struct SolveState {
     /// did, as rustc's does, and leaves the refusal to the borrow checker.
     not_general: Vec<u32>,
     drops: FxHashMap<Ty, Tri>,
+    /// The same for which are `Copy`.
+    copies: FxHashMap<Ty, Tri>,
     /// It has to do with a type that has itself in it: see `Within`.
     pub endless: bool,
     pub methods: u64,
@@ -160,6 +162,7 @@ impl SolveState {
             errors,
             not_general,
             drops,
+            copies,
             endless,
             methods,
             unstable,
@@ -168,6 +171,7 @@ impl SolveState {
         } = self;
         *methods = 0;
         *endless = false;
+        copies.clear();
         toks.clear();
         callees.clear();
         impls.clear();
@@ -491,6 +495,7 @@ impl<'w, W: Door> Solver<'w, W> {
         if callee.is_none() && self.ty.a.known_yes(goal, self.env).is_some() {
             return;
         }
+        let goal = self.with_types_replaced(goal, tok);
         let known = self.ty.a.known(goal, self.env);
         // Most have no variables and hold. Nothing of them is needed later.
         if let Some(Outcome { verdict: Verdict::Yes, choice }) = known {
@@ -507,8 +512,28 @@ impl<'w, W: Door> Solver<'w, W> {
             self.s.callees.push((q, callee))
         }
     }
+    /// A question with variables is tried several times, so its associated types are replaced before the first, as in
+    /// rustc. What comes up with that is asked too. Not under a `for<..>`, which the solver has to enter for it.
+    fn with_types_replaced(&mut self, goal: Ty, tok: u32) -> Ty {
+        let is_plain = matches!(self.ty.a.terms.kind(goal), TermKind::Trait(_) | TermKind::Equal);
+        if !is_plain || !goal.is_local() || !self.ty.a.terms.has(goal, Flags::ASSOC) {
+            return goal;
+        }
+        let mut out = Vec::new();
+        let goal = self.ty.a.normalize_goal(goal, &Pending::new(goal, self.env), &mut out);
+        for more in out {
+            self.put(more.goal, tok, None)
+        }
+        goal
+    }
     /// Asks what came up since.
+    #[inline]
     pub fn flush(&mut self, tok: u32) {
+        if !self.s.fresh.is_empty() {
+            self.register_fresh(tok)
+        }
+    }
+    fn register_fresh(&mut self, tok: u32) {
         for i in 0..self.s.fresh.len() {
             self.register(self.s.fresh[i], tok, None)
         }
@@ -642,37 +667,33 @@ impl<'w, W: Door> Solver<'w, W> {
 
     pub fn is_copy(&mut self, ty: Ty) -> Tri {
         let ty = self.ty.shallow(ty);
-        match self.ty.raw(ty) {
-            TyKind::Bool
-            | TyKind::Char
-            | TyKind::Never
-            | TyKind::Int(_)
-            | TyKind::Float(_)
-            | TyKind::FnDef(..)
-            | TyKind::FnPtr(_)
-            | TyKind::Ptr { .. }
-            | TyKind::Error => Tri::Yes,
-            TyKind::Ref { mutable, .. } => {
-                if mutable {
-                    Tri::No
-                } else {
-                    Tri::Yes
-                }
-            }
-            TyKind::Var(_) => {
-                if self.ty.is_open(ty) {
-                    Tri::Maybe
-                } else {
-                    Tri::Yes
-                }
-            }
-            TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(..) => Tri::No,
-            TyKind::Tuple(tys) if tys.len == 0 => Tri::Yes,
+        match self.ty.a.terms.kind(ty) {
+            TermKind::Primitive(Primitive::Str) | TermKind::Slice | TermKind::Dyn => Tri::No,
+            TermKind::Primitive(_)
+            | TermKind::Function(_)
+            | TermKind::FnPointer(..)
+            | TermKind::Pointer(_)
+            | TermKind::Ref(Mutability::Not)
+            | TermKind::Error => Tri::Yes,
+            TermKind::Ref(Mutability::Mut) => Tri::No,
+            TermKind::TypeVar(_) => Tri::Maybe,
+            // Of a number that is not told yet, whichever it is; a constant's is never asked.
+            kind if kind.variable().is_some() => Tri::Yes,
+            TermKind::Tuple if ty == self.ty.plain.unit => Tri::Yes,
             _ => {
                 if let Some(known) = self.marked(ty, Mark::Copy) {
                     return known;
                 }
+                // One that hangs on the bounds in scope is kept with the body, but not one that the body itself
+                // defines.
+                let is_kept = !ty.is_local() && !self.ty.a.terms.has(ty, Flags::OPAQUE);
+                if is_kept && let Some(known) = self.s.copies.get(&ty) {
+                    return *known;
+                }
                 let is = self.has(ty, self.lang.copy);
+                if is_kept && !self.may_be_marked(ty) {
+                    self.s.copies.insert(ty, is);
+                }
                 self.mark(ty, Mark::Copy, is)
             }
         }

@@ -290,7 +290,8 @@ impl Found {
                 continue;
             }
             // May the borrow checker ask the finished question anew, or must the proof that the body found be kept?
-            let is_finished = matches!(a.terms.kind(end.goal), Kind::Trait(_)) && !a.terms.has(end.goal, Flags::VAR);
+            let is_finished =
+                matches!(a.terms.kind(end.goal), Kind::Trait(_)) && !a.terms.global.has(end.goal, Flags::VAR);
             let Some(question) = solve::Question::new(&a.terms, end.goal).filter(|_| is_finished) else {
                 continue;
             };

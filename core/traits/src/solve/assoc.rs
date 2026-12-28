@@ -25,7 +25,32 @@ impl<I: Items> Asker<'_, I> {
         if !self.terms.has(term, what) {
             return term;
         }
-        self.normalize_in(term, p, out, what, &mut Replaced::default())
+        if !self.may_remember_normal(term, p.depth) {
+            return self.normalize_in(term, p, out, what, &mut Replaced::default());
+        }
+        if let Some(there) = self.known_normal(term, p.env) {
+            return there;
+        }
+        let before = out.len();
+        let new = self.normalize_in(term, p, out, what, &mut Replaced::default());
+        if out.len() == before {
+            self.remember_normal(term, p.env, new);
+        }
+        new
+    }
+    /// A term without variables with its associated types replaced, if nothing has to be asked for that.
+    pub(super) fn plainly_normal(&mut self, term: Term, env: EnvId, depth: u16) -> Option<Term> {
+        if !self.may_remember_normal(term, depth) {
+            return None;
+        }
+        let mark = self.mark();
+        let mut out = vec![];
+        let is = self.normalize(term, &Pending::new(term, env), &mut out);
+        if out.is_empty() && !is.is_local() {
+            return Some(is);
+        }
+        self.undo(mark);
+        None
     }
     pub(super) fn normalize_all(&mut self, all: &[Term], p: &Pending, out: &mut Vec<Pending>) -> Vec<Term> {
         all.iter().map(|&t| self.normalize(t, p, out)).collect()
@@ -250,7 +275,7 @@ impl<I: Items> Asker<'_, I> {
     }
 
     /// Replaces the associated types in a goal, but not the one that is itself the question.
-    pub(super) fn normalize_goal(&mut self, goal: Term, p: &Pending, out: &mut Vec<Pending>) -> Term {
+    pub fn normalize_goal(&mut self, goal: Term, p: &Pending, out: &mut Vec<Pending>) -> Term {
         const ANY: Flags = Flags::ASSOC.or(Flags::OPAQUE);
         if !self.terms.has(goal, ANY) {
             return goal;

@@ -438,31 +438,5 @@ fn empty<A, B>(table: &mut FxHashMap<A, B>) {
     }
 }
 
-/// What parts of a type were replaced by. Mostly few.
-#[derive(Default)]
-struct Replaced {
-    few: Vec<(Term, Term)>,
-    many: FxHashMap<Term, Term>,
-}
-
-impl Replaced {
-    const FEW: usize = 16;
-
-    fn get(&self, term: Term) -> Option<Term> {
-        if let Some(&(_, to)) = self.few.iter().find(|(from, _)| *from == term) {
-            return Some(to);
-        }
-        if self.many.is_empty() {
-            None
-        } else {
-            self.many.get(&term).copied()
-        }
-    }
-    fn insert(&mut self, from: Term, to: Term) {
-        if self.few.len() < Self::FEW {
-            self.few.push((from, to));
-        } else {
-            self.many.insert(from, to);
-        }
-    }
-}
+/// What parts of a type were replaced by.
+type Replaced = crate::few::FewMap<Term, Term, 6>;

@@ -698,6 +698,38 @@ fn a_remembered_goal_has_read_what_it_read_the_first_time() {
         reads.contains(&Read::of(ReadKind::Blanket, number(world, "Has")))
     });
 }
+/// A question that names an associated type is answered at once if it has no variables, and as if it was worked on.
+#[test]
+fn the_short_way_with_associated_types() {
+    let world = world("trait Find<A>; struct Key(u8);");
+    let params = "<I: Iterator, J: Iterator> where <I as Iterator>::Item == u8, Vec<<J as Iterator>::Item>: Debug";
+    let goals = [
+        ("<I as Iterator>::Item: Clone", Yes),
+        ("<J as Iterator>::Item: Clone", No),
+        ("<J as Iterator>::Item: Sized", Yes),
+        ("Vec<<J as Iterator>::Item>: Debug", Yes),
+        ("Option<<J as Iterator>::Item>: Clone", No),
+        ("<Iter<'_, <J as Iterator>::Item> as Iterator>::Item: Copy", Yes),
+        ("<Vec<u8> as Iterator>::Item: Clone", No),
+    ];
+    on_deep_stack(|| {
+        for (text, verdict) in goals {
+            let mut body = world.body(params);
+            let (goal, env) = (body.goal(text), body.env);
+            let first = body.asker.known(goal, env);
+            // It has no item, so something is left to be asked: that takes the long way.
+            assert_eq!(first.is_some(), text != "<Vec<u8> as Iterator>::Item: Clone", "{text}");
+            assert_eq!(body.asker.known(goal, env), first, "{text}");
+            let mut other = world.body(params);
+            let (goal, env) = (other.goal(text), other.env);
+            other.asker.settings.use_known = false;
+            assert_eq!(other.asker.known(goal, env), None, "{text}");
+            let long = other.asker.try_all(vec![Pending::new(goal, env)]);
+            assert_eq!(long.verdict, verdict, "{text}");
+            assert!(first.is_none_or(|short| short == long), "{text}: {first:?} {long:?}");
+        }
+    });
+}
 /// `{integer}: Trait` looks at the impls for each integer type.
 #[test]
 fn an_open_integer_has_read_the_impls_for_all_integers() {

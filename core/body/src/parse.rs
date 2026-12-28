@@ -246,11 +246,12 @@ impl<W: Door> Check<'_, '_, W> {
     fn parse_list(&mut self) -> (NodeList, bool) {
         let close = self.s.tape.close(self.at);
         self.next();
-        let mut list = Vec::new();
+        let list = self.s.nodes.begin_list();
         let mut comma = false;
         self.inside(|this| {
             while this.at < close {
-                list.push(this.parse_expr(Tight::ANY));
+                let node = this.parse_expr(Tight::ANY);
+                this.s.nodes.put_in_list(node);
                 comma = this.eat(Kind::Comma);
                 if !comma {
                     break;
@@ -258,7 +259,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         });
         self.close(close);
-        (self.s.nodes.add_list(&list), comma)
+        (self.s.nodes.end_list(list), comma)
     }
 
     /// Where a struct literal has to stand in brackets, as its `{` would begin a block.
@@ -271,23 +272,24 @@ impl<W: Door> Check<'_, '_, W> {
     /// `a && let P = b && c`
     fn parse_conds(&mut self) -> NodeList {
         let before = std::mem::replace(&mut self.no_struct, true);
-        let mut list = Vec::new();
+        let list = self.s.nodes.begin_list();
         loop {
             let first = self.at;
-            list.push(if self.eat(Kind::Let) {
+            let node = if self.eat(Kind::Let) {
                 let pat = self.inside(|this| this.read_pattern());
                 self.expect(Kind::Eq);
                 let of = self.parse_expr(Tight::And.above());
                 self.add(Node::Let { pat, of }, first)
             } else {
                 self.parse_expr(Tight::ANY)
-            });
+            };
+            self.s.nodes.put_in_list(node);
             if !self.eat(Kind::AndAnd) {
                 break;
             }
         }
         self.no_struct = before;
-        self.s.nodes.add_list(&list)
+        self.s.nodes.end_list(list)
     }
     /// Passes over a block. Gives its first token.
     fn parse_block(&mut self) -> u32 {
@@ -436,7 +438,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn parse_struct(&mut self) -> Node {
         let close = self.s.tape.close(self.at);
         self.next();
-        let mut list = Vec::new();
+        let list = self.s.nodes.begin_list();
         let mut base = None;
         self.inside(|this| {
             while this.at < close {
@@ -448,14 +450,15 @@ impl<W: Door> Check<'_, '_, W> {
                 let name = this.at;
                 this.next();
                 let of = this.eat(Kind::Colon).then(|| this.parse_expr(Tight::ANY));
-                list.push(this.add(Node::Init { name, of }, name));
+                let node = this.add(Node::Init { name, of }, name);
+                this.s.nodes.put_in_list(node);
                 if !this.eat(Kind::Comma) {
                     break;
                 }
             }
         });
         self.close(close);
-        Node::Struct { fields: self.s.nodes.add_list(&list), base }
+        Node::Struct { fields: self.s.nodes.end_list(list), base }
     }
 
     /// `()`, `(a)`, `(a, b)`
@@ -473,11 +476,12 @@ impl<W: Door> Check<'_, '_, W> {
     fn parse_array(&mut self) -> Node {
         let close = self.s.tape.close(self.at);
         self.next();
-        let mut list = Vec::new();
+        let list = self.s.nodes.begin_list();
         let mut len = None;
         self.inside(|this| {
             while this.at < close {
-                list.push(this.parse_expr(Tight::ANY));
+                let node = this.parse_expr(Tight::ANY);
+                this.s.nodes.put_in_list(node);
                 if this.eat(Kind::Semi) {
                     len = Some(this.at);
                     this.jump(close);
@@ -488,20 +492,22 @@ impl<W: Door> Check<'_, '_, W> {
             }
         });
         self.close(close);
+        let list = self.s.nodes.end_list(list);
         match len {
-            Some(len) => Node::Repeat { of: list[0], len },
-            None => Node::Array(self.s.nodes.add_list(&list)),
+            Some(len) => Node::Repeat { of: self.s.nodes.nth(list, 0), len },
+            None => Node::Array(list),
         }
     }
 
     fn parse_if(&mut self) -> Node {
-        let mut list = Vec::new();
+        let list = self.s.nodes.begin_list();
         loop {
             let first = self.at;
             self.next();
             let conds = self.parse_conds();
             let block = self.parse_block();
-            list.push(self.add(Node::Branch { conds, block }, first));
+            let node = self.add(Node::Branch { conds, block }, first);
+            self.s.nodes.put_in_list(node);
             if !self.eat(Kind::Else) {
                 break;
             }
@@ -510,21 +516,22 @@ impl<W: Door> Check<'_, '_, W> {
             }
             let first = self.at;
             self.parse_block();
-            list.push(self.add(Node::Block, first));
+            let node = self.add(Node::Block, first);
+            self.s.nodes.put_in_list(node);
             break;
         }
-        Node::If(self.s.nodes.add_list(&list))
+        Node::If(self.s.nodes.end_list(list))
     }
     fn parse_match(&mut self) -> Node {
         self.next();
         let of = self.parse_before_block();
         let close = self.s.tape.close(self.at);
         self.next();
-        let mut list = Vec::new();
+        let list = self.s.nodes.begin_list();
         self.inside(|this| {
             while this.at < close {
                 let (arm, ends) = this.parse_arm();
-                list.push(arm);
+                this.s.nodes.put_in_list(arm);
                 if !this.eat(Kind::Comma) && !ends && this.at < close {
                     this.no_rust(this.at);
                     break;
@@ -532,7 +539,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         });
         self.jump(close + 1);
-        Node::Match { of, arms: self.s.nodes.add_list(&list) }
+        Node::Match { of, arms: self.s.nodes.end_list(list) }
     }
     /// An arm of a `match`; and whether it ends without a comma.
     fn parse_arm(&mut self) -> (NodeId, bool) {

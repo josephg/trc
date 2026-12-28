@@ -139,7 +139,7 @@ impl Envs {
 
     /// `sized`: the trait `Sized`, if there is one.
     pub fn new(terms: &Global, sized: Option<TraitId>) -> Self {
-        let envs = Envs { all: Arena::new(0), ids: RwLock::default(), sized };
+        let envs = Envs { all: Arena::new(1 << 7), ids: RwLock::default(), sized };
         envs.add(terms, vec![]);
         envs
     }

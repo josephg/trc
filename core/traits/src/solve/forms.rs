@@ -16,6 +16,8 @@ pub(super) struct Forms {
     stack: Vec<Form>,
     /// Since the last of them began.
     lowest: Lowest,
+    /// Terms without variables, and what they are with their associated types replaced, if no goal came up with that.
+    normal: FxHashMap<Form, Term>,
 }
 
 /// What came of a goal of some form.
@@ -35,6 +37,7 @@ impl Default for Forms {
             learned: vec![],
             stack: vec![],
             lowest: Lowest::default(),
+            normal: FxHashMap::default(),
         }
     }
 }
@@ -42,6 +45,7 @@ impl Default for Forms {
 impl Forms {
     pub fn clear(&mut self) {
         empty(&mut self.remembered);
+        empty(&mut self.normal);
         self.learned.clear();
     }
 }
@@ -140,6 +144,24 @@ impl<I: Items> Asker<'_, I> {
         self.forms.clear();
     }
 
+    /// Whether what a term without variables comes to may be remembered for the body, and taken from there. Not within
+    /// a search, whose answer must have read all that it rests on itself, nor while nothing is noted; and not deeper
+    /// down, where what is known may be too deep.
+    pub(super) fn may_remember_normal(&self, term: Term, depth: u16) -> bool {
+        let is_plain = !term.is_local() && !self.terms.has(term, Flags::PLACEHOLDER.or(Flags::OPAQUE));
+        let is_outermost =
+            depth == 0 && self.search.depth() == 0 && !self.items.is_quiet() && !self.relates_lifetimes();
+        is_plain && is_outermost && self.settings.use_known && self.own.is_empty() && self.mode != Mode::Overlap
+    }
+    pub(super) fn known_normal(&self, term: Term, env: EnvId) -> Option<Term> {
+        self.forms.normal.get(&(term, env)).copied()
+    }
+    pub(super) fn remember_normal(&mut self, term: Term, env: EnvId, is: Term) {
+        if !is.is_local() {
+            self.forms.normal.insert((term, env), is);
+        }
+    }
+
     fn var_kind(&self, variable: Term) -> VarKind {
         kind_of_var(self.terms.kind(variable)).expect("a variable")
     }
@@ -163,6 +185,9 @@ impl<I: Items> Asker<'_, I> {
     }
     /// With the variables in their slots; new ones where there are too few.
     fn fill_slots(&mut self, term: Term, variables: &mut Vec<Term>) -> Term {
+        if !self.terms.has(term, Flags::SLOT) {
+            return term;
+        }
         let mut needed = vec![];
         self.terms.visit(term, &mut |t| {
             if let Kind::Slot(kind, i) = self.terms.kind(t) {

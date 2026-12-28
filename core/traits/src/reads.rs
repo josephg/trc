@@ -246,6 +246,9 @@ impl<'w, I: Items> Rows<'w, I> {
     pub fn be_quiet(&self, quiet: bool) -> bool {
         self.is_quiet.replace(quiet)
     }
+    pub fn is_quiet(&self) -> bool {
+        self.is_quiet.get()
+    }
     /// Somebody begins to work on something, within what others are working on. All note into one list, the innermost
     /// last, so that no list has to grow. How much was noted before.
     pub fn begin(&self) -> usize {

@@ -245,6 +245,13 @@ impl Flags {
     pub const fn any_of(self, others: Flags) -> bool {
         self.0 & others.0 != 0
     }
+    /// Only terms of a body can have one of these: what has a variable or slot in it is entered there, never in the
+    /// project's table. So of any other term nobody need look for them.
+    pub(crate) const OF_BODY: Flags = Flags::VAR.or(Flags::SLOT).or(Flags::LIFETIME_VAR);
+    #[inline]
+    pub(crate) const fn without(self, others: Flags) -> Flags {
+        Flags(self.0 & !others.0)
+    }
 
     fn of(kind: Kind) -> Flags {
         match kind {
@@ -369,7 +376,9 @@ impl Node {
         }
     }
     pub fn is(&self, kind: Kind, children: &[Term]) -> bool {
-        self.kind == kind && *self.children == *children
+        // One by one: most have one or two, for which a call that compares memory takes longer than the comparison.
+        let same = |(a, b): (&Term, &Term)| a == b;
+        self.kind == kind && self.children.len() == children.len() && self.children.iter().zip(children).all(same)
     }
 }
 
@@ -439,6 +448,12 @@ impl Global {
     }
     pub fn primitive(&self, which: Primitive) -> Term {
         self.common().primitives[which as usize]
+    }
+    /// Whether something with these flags is in a term of the table. Unlike `Terms::has` it also finds the variables
+    /// that the tests write into the table, in the questions of a file and in what is compared: an `Asker` gets
+    /// neither.
+    pub fn has(&self, term: Term, flags: Flags) -> bool {
+        self.node(term).flags.any_of(flags)
     }
 
     #[inline]

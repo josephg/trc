@@ -7,6 +7,7 @@ ok    other order, 8 threads, same answer: 0 of 543172
       height differs for 0
 ok    asked alone, no table: 0 of 5597 
 ok    few bounds as good as all: 0 of 162629 
+ok    short ways as good as the rules: 0 of 1395101 
 ok    same from every crate that asks: 0 of 553821 
 -- rules of the new solver
 ok    other order, 1 threads, same answer: 0 of 544885 
@@ -17,6 +18,7 @@ ok    other order, 8 threads, same answer: 0 of 544885
       height differs for 0
 ok    asked alone, no table: 0 of 5615 
 ok    few bounds as good as all: 0 of 162629 
+ok    short ways as good as the rules: 0 of 1395101 
 ok    same from every crate that asks: 0 of 555562 
 -- once
 ok    overlap, 32215 pairs from 28 crates

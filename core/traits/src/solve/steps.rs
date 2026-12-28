@@ -566,9 +566,18 @@ impl<I: Items> Asker<'_, I> {
         self.known_at(goal, env, 0)
     }
     pub(crate) fn known_at(&mut self, goal: Term, env: EnvId, depth: u16) -> Option<Outcome> {
-        const ODD: Flags = Flags::ASSOC.or(Flags::OPAQUE).or(Flags::PLACEHOLDER);
+        const ODD: Flags = Flags::OPAQUE.or(Flags::PLACEHOLDER);
         if goal.is_local() || self.relates_lifetimes() || self.terms.has(goal, ODD) {
             return None;
+        }
+        if self.terms.has(goal, Flags::ASSOC) {
+            // As `step_in` does it, with nothing around it that would have to be set up for that.
+            if !matches!(self.terms.kind(goal), Kind::Trait(_)) {
+                return None;
+            }
+            let goal = self.plainly_normal(goal, env, depth)?;
+            let found = self.answer(goal, env, depth);
+            return Some(Outcome { verdict: found.verdict, choice: found.by.into() });
         }
         let surely = |choice| Some(Outcome { verdict: Verdict::Yes, choice });
         match self.terms.kind(goal) {

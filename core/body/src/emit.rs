@@ -13,7 +13,7 @@ use crate::solve::Tri;
 use crate::told::{Level, TellId, Telling};
 use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
-use derust_traits::term::Kind as TermKind;
+use derust_traits::term::{Kind as TermKind, Primitive};
 
 id_or_none!(
     /// A scope that is open, counted from the outermost one of the function.
@@ -1494,11 +1494,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
     /// Is nothing done to a value of this type that is to have this very type? A reference is borrowed again, `!`
     /// becomes anything, and rustc notes for a `Box<dyn T>` that it becomes one.
     fn stays(&self, ty: Ty) -> bool {
-        match self.sol.ty.raw(ty) {
-            TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Char | TyKind::Param(_) => true,
-            TyKind::Adt(adt, _) => adt != self.sol.lang.box_,
+        match self.sol.ty.a.terms.kind(ty) {
+            TermKind::Primitive(p) => !matches!(p, Primitive::Str | Primitive::Never),
+            TermKind::Param(_) => true,
+            TermKind::Adt(adt) => adt != self.sol.lang.box_,
             // Not told yet: then it is the same whatever it will be. One that was told may be a reference by now.
-            TyKind::Var(_) => self.sol.ty.open_var(ty).is_some(),
+            TermKind::TypeVar(_) | TermKind::IntVar(_) => self.sol.ty.open_var(ty).is_some(),
             _ => false,
         }
     }
@@ -1537,7 +1538,16 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
 
     /// If something of a type is open, lets waiting obligations tell what they can.
+    #[inline]
     pub fn settle_if_open(&mut self, ty: Ty) -> Ty {
+        // Only a type of the body can be open.
+        if ty.is_local() {
+            self.settle_open(ty)
+        } else {
+            ty
+        }
+    }
+    fn settle_open(&mut self, ty: Ty) -> Ty {
         if self.sol.has_news() && self.sol.ty.has_open(ty) {
             self.sol.settle()
         }

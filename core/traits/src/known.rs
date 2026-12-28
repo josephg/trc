@@ -189,7 +189,7 @@ impl Known {
     pub fn tables() -> [Known; Self::TABLES] {
         std::array::from_fn(|i| Known {
             which: i as u8,
-            all: Arena::new(0),
+            all: Arena::new(1 << 8),
             ids: SharedIds::new(),
             raced: AtomicU64::new(0),
             with_lifetimes: Mutex::default(),
