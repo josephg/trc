@@ -74,7 +74,7 @@ impl Fx<'_> {
         let g = self.g;
         let a = g.adt(t)?;
         let marked = || {
-            g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH && g.feat(crate::mac::RUSTC)
+            g.tok(crate::attr::attr_of(g, a.tok, "rustc_insignificant_dtor")) == k::HASH && g.feat(Feature::RustcAttrs)
         };
         if !(g.in_lib(a.module) && FREES.contains(&g.name(a.name)) || g.own(a.tok) && marked()) {
             return None;

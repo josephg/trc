@@ -163,7 +163,7 @@ impl G {
             while x != me {
                 x = if mods(x) != 0 {
                     let (k, i) = self.deref(x);
-                    if k > MUTREF && !self.feat(crate::mac::SELFPTR) {
+                    if k > MUTREF && !self.feat(Feature::ArbitrarySelfTypesPointers) {
                         self.no_recv(tk, t);
                     }
                     i

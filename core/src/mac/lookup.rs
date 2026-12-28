@@ -217,7 +217,7 @@ impl<'g> X<'g> {
                 if found.is_none() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) {
                     found = core();
                 }
-                if !near && g.feat(BARE) && !self.in_bare(q) {
+                if !near && g.feat(Feature::NoImplicitPrelude) && !self.in_bare(q) {
                     found = None;
                 }
             }
@@ -488,7 +488,7 @@ impl<'g> X<'g> {
             .flat_map(|c| c.base..c.base + c.n)
             .filter(|i| is(*i) && crate::collect::item_attr(g, *i, "macro_export").is_some());
         let Some(i) = at.next() else { self.missing(q) };
-        Box::leak(Box::new(define(g, sym, rules(g, i).1, GLOBAL, 0)))
+        Box::leak(Box::new(define(g, sym, rules(g, i).open, GLOBAL, 0)))
     }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q).payload());

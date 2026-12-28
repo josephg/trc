@@ -17,7 +17,7 @@ pub fn check(g: &G, fx: &mut Fx, lib: bool) -> bool {
         start(g, None, true);
     } else if g.testing.peek() {
         tests(g);
-        if !g.feat(mac::NOMAIN) {
+        if !g.feat(Feature::NoMain) {
             // Only native programs get the arguments that way.
             start(g, None, g.pw == 8);
         }
@@ -26,7 +26,7 @@ pub fn check(g: &G, fx: &mut Fx, lib: bool) -> bool {
         && g.firsts.lock().unwrap().iter().any(|x| x.1 >= crate::linknames::FIRST)
     {
         fail(0, "unsupported: code that runs before `main`, in a program without that of Rust");
-    } else if !lib && g.main.peek().is_some() && !g.feat(mac::NOMAIN) {
+    } else if !lib && g.main.peek().is_some() && !g.feat(Feature::NoMain) {
         return main_fn(g);
     }
     false

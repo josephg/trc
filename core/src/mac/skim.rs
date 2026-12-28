@@ -1,20 +1,35 @@
 //! Where a piece of Rust ends: an expression, a type, a pattern, an item. This is the grammar that macro fragments
 //! need, and others use it to skip code (`G::skip_expr` and its kin).
-//!  `Skim` looks at each token outside brackets once and builds nothing. What is in brackets is checked when the
+//!
+//! `Skim` looks at each token outside brackets once and builds nothing. What is in brackets is checked when the
 //! expansion is parsed, or by syntax.rs, which looks into them (`DEEP`).
 use super::*;
+
+/// How much of the `>>`, `>=` or `>>=` at the cursor is used up: generic arguments end with a `>` each.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Used {
+    Nothing,
+    /// The first `>`.
+    One,
+    /// Both of the `>>=`.
+    Two,
+}
 
 /// Finds where a fragment ends. It looks at each token outside brackets once and builds nothing: what is in brackets is
 /// checked when the expansion is parsed.
 pub(super) struct Skim<'g, const DEEP: bool> {
     pub(super) g: &'g G,
-    pub(super) half: bool,  // the first `>` of the `>>`, `>=` or `>>=` at the cursor is used up
-    pub(super) eq: bool,    // both of the `>>=` are
-    pub(super) halfo: bool, // same for `<<`
-    pub(super) cmp: bool,   // was the last expression a comparison?
-    pub(super) groups: u32, // that `inside` was called for
-    pub(super) lets: bool,  // a `let` may follow: this is a condition
-    pub(super) cut: bool,   // what is read is cut out by a `cfg`
+    pub(super) used: Used,
+    /// The first `<` of the `<<` at the cursor is used up.
+    pub(super) is_in_shl: bool,
+    /// Was the last expression a comparison?
+    pub(super) is_comparison: bool,
+    /// Brackets that `inside` was called for.
+    pub(super) groups: u32,
+    /// A `let` may follow: this is a condition.
+    pub(super) lets: bool,
+    /// What is read is cut out by a `cfg`.
+    pub(super) cut: bool,
     /// What is not Rust in the blocks so far, if one goes on behind it.
     pub(super) broken: Option<Vec<syntax::Broken>>,
 }
@@ -26,7 +41,7 @@ pub fn arguments(g: &G, mut q: u32, e: u32) -> Vec<std::ops::Range<u32>> {
         if g.tok(q) == k::COMMA {
             fail(q, "expected expression, found `,`");
         }
-        let to = skim(g).frag(fr::EXPR, q);
+        let to = skim(g).frag(Fragment::Expr, q);
         if to < e && g.tok(to) != k::COMMA {
             fail(to, "expected token: `,`");
         }
@@ -37,45 +52,30 @@ pub fn arguments(g: &G, mut q: u32, e: u32) -> Vec<std::ops::Range<u32>> {
 }
 
 pub(super) fn skim(g: &G) -> Skim<'_, false> {
-    Skim {
-        g,
-        half: false,
-        eq: false,
-        halfo: false,
-        cmp: false,
-        groups: 0,
-        lets: false,
-        cut: false,
-        broken: None,
-    }
+    Skim::new(g)
 }
 
 impl<const DEEP: bool> Skim<'_, DEEP> {
-    #[inline]
-    /// What of the token at the cursor is used up, for a captured range.
-    pub(super) fn used(&self) -> u32 {
-        if self.eq {
-            HALF | BOTH
-        } else if self.half {
-            HALF
-        } else {
-            0
+    pub(super) fn new(g: &G) -> Skim<'_, DEEP> {
+        Skim {
+            g,
+            used: Used::Nothing,
+            is_in_shl: false,
+            is_comparison: false,
+            groups: 0,
+            lets: false,
+            cut: false,
+            broken: None,
         }
     }
+    /// The token at `q`, or what is left of the one at the cursor.
     pub(super) fn t(&self, q: u32) -> u32 {
-        let t = self.g.tok(q);
-        if t == k::SHR && self.half {
-            k::GT
-        } else if t == k::SHL && self.halfo {
-            k::LT
-        } else if self.half && matches!(t, k::GE | k::SHREQ) {
-            if t == k::GE || self.eq {
-                k::EQ
-            } else {
-                k::GE
-            }
-        } else {
-            t
+        match (self.g.tok(q), self.used) {
+            (k::SHL, _) if self.is_in_shl => k::LT,
+            (k::SHR, Used::One | Used::Two) => k::GT,
+            (k::GE, Used::One | Used::Two) | (k::SHREQ, Used::Two) => k::EQ,
+            (k::SHREQ, Used::One) => k::GE,
+            (t, _) => t,
         }
     }
     pub(super) fn group(&self, q: u32) -> u32 {
@@ -96,8 +96,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             + (matches!(t.kind(), k::CHAR | k::BYTE | k::STR | k::BSTR) && self.g.tok(q + 1) == odd::SUFFIX) as u32
     }
     /// Kind of the fragment whose `NTO` is at `q`.
-    pub(super) fn nt(&self, q: u32) -> u32 {
-        self.g.tok(q + self.g.tok(q).payload()).payload()
+    pub(super) fn nt(&self, q: u32) -> Fragment {
+        self.g.fragment_at(q)
     }
     pub(super) fn want(&self, q: u32, t: u32, what: &str) -> u32 {
         if self.t(q) != t {
@@ -106,7 +106,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         q + 1
     }
     pub(super) fn body(&mut self, q: u32) -> u32 {
-        if self.t(q).kind() != k::LC && !(self.t(q).kind() == k::NTO && self.nt(q) == fr::BLOCK) {
+        if self.t(q).kind() != k::LC && !(self.t(q).kind() == k::NTO && self.nt(q) == Fragment::Block) {
             if DEEP {
                 let end = begins_expr(self.t(q)).then(|| guard(|| self.expr(q, false)).ok()).flatten();
                 crate::follow::no_block(self.g, q, end).raise();
@@ -174,7 +174,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     q += 1;
                 }
                 _ => {
-                    self.cmp = cmp;
+                    self.is_comparison = cmp;
                     return q;
                 }
             }
@@ -318,7 +318,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             k::LB => self.within(q, In::Array),
             k::LC | k::LIFE => self.block_like(q),
             k::OR | k::OROR => self.closure(q, ns),
-            k::NTO if matches!(self.nt(q), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK | fr::PATH) => self.group(q),
+            k::NTO
+                if matches!(
+                    self.nt(q),
+                    Fragment::Expr | Fragment::Expr2021 | Fragment::Literal | Fragment::Block | Fragment::Path
+                ) =>
+            {
+                self.group(q)
+            }
             k::IDENT if t == GENI && self.g.gen_at(q) => self.body(q + 1 + self.is(q + 1, s::MOVE) as u32),
             k::IDENT | k::MACID | k::PATH | k::LT | k::SHL => self.path_expr(q, ns),
             k::KW => match t.payload() {
@@ -452,7 +459,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
         loop {
             let t = self.t(q);
-            if t.kind() == k::NTO && matches!(self.nt(q), fr::PATH | fr::TY) {
+            if t.kind() == k::NTO && matches!(self.nt(q), Fragment::Path | Fragment::Ty) {
                 return self.group(q);
             }
             if !matches!(t.kind(), k::IDENT | k::MACID) && !path_kw(t) {
@@ -484,27 +491,26 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         match self.g.tok(q) {
             k::LT => q + 1,
             k::SHL => {
-                self.halfo = !self.halfo;
-                q + !self.halfo as u32
+                self.is_in_shl = !self.is_in_shl;
+                q + !self.is_in_shl as u32
             }
             _ => fail(q, "expected `<`"),
         }
     }
     pub(super) fn gt(&mut self, q: u32) -> u32 {
-        match self.g.tok(q) {
-            k::GT => q + 1,
-            k::SHR => {
-                self.half = !self.half;
-                q + !self.half as u32
-            }
-            k::GE if !self.half => {
-                self.half = true;
+        match (self.g.tok(q), self.used) {
+            (k::GT, _) => q + 1,
+            (k::SHR | k::GE | k::SHREQ, Used::Nothing) => {
+                self.used = Used::One;
                 q
             }
-            k::SHREQ if !self.eq => {
-                self.eq = self.half;
-                self.half = true;
+            (k::SHREQ, Used::One) => {
+                self.used = Used::Two;
                 q
+            }
+            (k::SHR, _) => {
+                self.used = Used::Nothing;
+                q + 1
             }
             _ => fail(q, "expected `>`"),
         }
@@ -513,7 +519,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     pub(super) fn eats_eq(&mut self, q: u32) -> bool {
         let r = self.t(q) == k::EQ;
         if r {
-            (self.half, self.eq) = (false, false);
+            self.used = Used::Nothing;
         }
         r
     }
@@ -530,7 +536,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 k::MINUS => q + 2,
                 k::LC => self.within(q, In::Block),
                 k::KW if literal(t) => q + 1,
-                k::NTO if matches!(self.nt(q), fr::LITERAL | fr::EXPR | fr::EXPR21 | fr::BLOCK) => self.group(q),
+                k::NTO
+                    if matches!(
+                        self.nt(q),
+                        Fragment::Literal | Fragment::Expr | Fragment::Expr2021 | Fragment::Block
+                    ) =>
+                {
+                    self.group(q)
+                }
                 k::IDENT if self.t(q + 1) == k::EQ => {
                     if DEEP {
                         self.const_arg_or_type(q + 2)
@@ -597,7 +610,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     pub(super) fn bound(&self, q: u32) -> bool {
         let t = self.t(q);
         matches!(t.kind(), k::LIFE | k::LP | k::IDENT | k::MACID | k::PATH | k::LT | k::SHL)
-            || t.kind() == k::NTO && !matches!(self.nt(q), fr::TY | fr::EXPR)
+            || t.kind() == k::NTO && !matches!(self.nt(q), Fragment::Ty | Fragment::Expr)
             || t == odd::QUEST
             || path_kw(t)
             || t == kw(s::FOR)
@@ -642,7 +655,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             k::LP => self.within(q, In::Types),
             k::LB => self.within(q, In::ArrayType),
             k::BANG => q + 1,
-            k::NTO if matches!(self.nt(q), fr::TY | fr::PATH) => self.group(q),
+            k::NTO if matches!(self.nt(q), Fragment::Ty | Fragment::Path) => self.group(q),
             k::KW if t == kw(s::UNDERSCORE) => q + 1,
             k::KW if t == kw(s::DYN) || t == kw(s::IMPL) => {
                 // Modifiers of bounds are a part of the type, though they are not stable.
@@ -786,13 +799,13 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 q += 1 + three as u32;
                 return if self.bound_starts(q) { self.range_end(q) } else { q };
             }
-            k::NTO if matches!(self.nt(q), fr::PAT | fr::PATP) => return self.group(q),
+            k::NTO if matches!(self.nt(q), Fragment::Pat | Fragment::PatParam) => return self.group(q),
             _ => q = self.range_end(q),
         }
         if matches!(self.t(q).kind(), k::LP | k::LC)
             && !literal(self.g.tok(q - 1))
             && (self.g.tok(q - 1).kind() != k::NTC && !closes(self.g.tok(q - 1))
-                || self.t(from).kind() == k::NTO && self.nt(from) == fr::PATH)
+                || self.t(from).kind() == k::NTO && self.nt(from) == Fragment::Path)
         {
             return self.within(
                 q,
@@ -824,7 +837,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
         match t.kind() {
             k::MINUS if literal(self.t(q + 1)) || self.t(q + 1).kind() == k::NTO => self.range_end(q + 1),
-            k::NTO if matches!(self.nt(q), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::PATH) => self.group(q),
+            k::NTO
+                if matches!(self.nt(q), Fragment::Expr | Fragment::Expr2021 | Fragment::Literal | Fragment::Path) =>
+            {
+                self.group(q)
+            }
             k::IDENT | k::MACID | k::PATH | k::LT | k::SHL | k::KW if t.kind() != k::KW || path_kw(t) => {
                 let q = self.path(q, false);
                 self.call(q)
@@ -847,7 +864,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         q
     }
     pub(super) fn vis(&self, q: u32) -> u32 {
-        if self.t(q).kind() == k::NTO && self.nt(q) == fr::VIS {
+        if self.t(q).kind() == k::NTO && self.nt(q) == Fragment::Vis {
             return self.group(q);
         }
         if !self.is(q, s::PUB) {
@@ -868,11 +885,11 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     /// The end of the item at `q`, or `None` if there is none.
     fn item(&mut self, q: u32) -> Option<u32> {
-        if self.t(q).kind() == k::NTO && self.nt(q) == fr::ITEM {
+        if self.t(q).kind() == k::NTO && self.nt(q) == Fragment::Item {
             return Some(self.group(q));
         }
         let mut q = self.attrs(q);
-        if self.t(q).kind() == k::NTO && self.nt(q) == fr::ITEM {
+        if self.t(q).kind() == k::NTO && self.nt(q) == Fragment::Item {
             return Some(self.group(q));
         }
         q = self.vis(q);
@@ -930,7 +947,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     match self.t(q).kind() {
                         k::SEMI => return Some(q + 1),
                         k::LC if !semi && d <= 0 => return Some(self.group(q)),
-                        k::NTO if !semi && d <= 0 && self.nt(q) == fr::BLOCK => return Some(self.group(q)),
+                        k::NTO if !semi && d <= 0 && self.nt(q) == Fragment::Block => return Some(self.group(q)),
                         k::LT => {
                             d += 1;
                             q += 1
@@ -966,7 +983,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     /// Without the `;` that follows, unless the statement is an item.
     fn stmt(&mut self, q: u32) -> u32 {
-        if self.t(q).kind() == k::NTO && self.nt(q) == fr::STMT {
+        if self.t(q).kind() == k::NTO && self.nt(q) == Fragment::Stmt {
             return self.group(q);
         }
         if self.t(q) == k::SEMI {
@@ -1010,7 +1027,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         self.expr(q, false)
     }
     fn meta(&mut self, q: u32) -> u32 {
-        if self.t(q).kind() == k::NTO && self.nt(q) == fr::META {
+        if self.t(q).kind() == k::NTO && self.nt(q) == Fragment::Meta {
             return self.group(q);
         }
         if self.is(q, s::UNSAFE) && self.t(q + 1).kind() == k::LP {
@@ -1029,19 +1046,19 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     /// Is this token one that a fragment of this kind may start with? If so and there is none, that is an error, not a
     /// mismatch.
-    pub(super) fn starts(&self, kind: u32, q: u32) -> bool {
+    pub(super) fn starts(&self, kind: Fragment, q: u32) -> bool {
         let t = self.t(q);
         if t.kind() == k::NTO {
-            return self.fits(kind, q) != b'n';
+            return self.fits(kind, q) != Fits::No;
         }
         match kind {
-            fr::BLOCK => t.kind() == k::LC,
-            fr::EXPR => (begins_expr(t) || t == kw(s::UNDERSCORE)) && t != kw(s::LET),
-            fr::EXPR21 => begins_expr(t) && t != kw(s::LET) && t != kw(s::CONST),
-            fr::IDENT => matches!(t.kind(), k::IDENT | k::MACID) || t.kind() == k::KW && t != kw(s::UNDERSCORE),
-            fr::LIFETIME => t.kind() == k::LIFE,
-            fr::LITERAL => literal(t) || t == k::MINUS,
-            fr::PAT | fr::PATP => {
+            Fragment::Block => t.kind() == k::LC,
+            Fragment::Expr => (begins_expr(t) || t == kw(s::UNDERSCORE)) && t != kw(s::LET),
+            Fragment::Expr2021 => begins_expr(t) && t != kw(s::LET) && t != kw(s::CONST),
+            Fragment::Ident => matches!(t.kind(), k::IDENT | k::MACID) || t.kind() == k::KW && t != kw(s::UNDERSCORE),
+            Fragment::Lifetime => t.kind() == k::LIFE,
+            Fragment::Literal => literal(t) || t == k::MINUS,
+            Fragment::Pat | Fragment::PatParam => {
                 literal(t)
                     || matches!(
                         t.kind(),
@@ -1059,51 +1076,47 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                             | k::LT
                             | k::SHL
                     )
-                    || t == k::OR && kind == fr::PAT
+                    || t == k::OR && kind == Fragment::Pat
             }
-            fr::PATH | fr::META => matches!(t.kind(), k::IDENT | k::MACID | k::KW | k::PATH),
-            fr::TY => begins_type(t),
-            fr::VIS => matches!(t.kind(), k::COMMA | k::KW) || begins_type(t),
+            Fragment::Path | Fragment::Meta => matches!(t.kind(), k::IDENT | k::MACID | k::KW | k::PATH),
+            Fragment::Ty => begins_type(t),
+            Fragment::Vis => matches!(t.kind(), k::COMMA | k::KW) || begins_type(t),
             _ => t != k::EOF && !closes(t),
         }
     }
-    fn fits(&self, kind: u32, q: u32) -> u8 {
-        let nt = self.nt(q);
-        let r = FITS[nt as usize][kind as usize];
-        if r != b'?' {
-            return r;
+    /// Can the matched fragment at `q` be matched as `kind`?
+    fn fits(&self, kind: Fragment, q: u32) -> Fits {
+        let fits = self.nt(q).fits(kind);
+        if fits != Fits::Depends {
+            return fits;
         }
         let (a, e) = (self.g.tok(q + 1), q + self.g.tok(q).payload());
-        if kind == fr::LITERAL {
-            return if literal(a) && q + 2 == e || a == k::MINUS && literal(self.g.tok(q + 2)) && q + 3 == e {
-                b'y'
-            } else {
-                b'n'
-            };
+        if kind == Fragment::Literal {
+            let is_one = literal(a) && q + 2 == e || a == k::MINUS && literal(self.g.tok(q + 2)) && q + 3 == e;
+            return if is_one { Fits::Yes } else { Fits::No };
         }
-        if (matches!(a.kind(), k::IDENT | k::PATH) || path_kw(a))
-            && (kind == fr::PATH || !(q + 1..e).any(|q| matches!(self.g.tok(q), k::LT | k::SHL)))
-        {
-            b'y'
+        let has_arguments = || (q + 1..e).any(|q| matches!(self.g.tok(q), k::LT | k::SHL));
+        if (matches!(a.kind(), k::IDENT | k::PATH) || path_kw(a)) && (kind == Fragment::Path || !has_arguments()) {
+            Fits::Yes
         } else {
-            b'e'
+            Fits::Fails
         }
     }
     /// The end of the fragment at `q`, for which `starts` holds.
-    pub(super) fn frag(&mut self, kind: u32, q: u32) -> u32 {
+    pub(super) fn frag(&mut self, kind: Fragment, q: u32) -> u32 {
         let t = self.t(q);
-        if t.kind() == k::NTO && self.fits(kind, q) == b'e' {
+        if t.kind() == k::NTO && self.fits(kind, q) == Fits::Fails {
             fail(q, format!("expected {}, found a matched fragment", self.g.frag_name(kind)));
         }
         match kind {
-            fr::TT => {
+            Fragment::Tt => {
                 if opens(t) {
                     self.group(q)
                 } else {
                     self.behind(q, t)
                 }
             }
-            fr::EXPR | fr::EXPR21 => {
+            Fragment::Expr | Fragment::Expr2021 => {
                 if (k::IDENT..=k::BSTR).contains(&t.kind())
                     && t.kind() != k::KW
                     && matches!(self.t(q + 1).kind(), k::COMMA | k::SEMI | k::RP | k::RB | k::RC | k::FATARROW)
@@ -1113,9 +1126,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     self.expr(q, false)
                 }
             }
-            fr::IDENT | fr::LIFETIME => q + 1,
-            fr::BLOCK => self.group(q),
-            fr::LITERAL => {
+            Fragment::Ident | Fragment::Lifetime => q + 1,
+            Fragment::Block => self.group(q),
+            Fragment::Literal => {
                 if t.kind() == k::NTO {
                     return self.group(q);
                 }
@@ -1125,19 +1138,19 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
                 self.behind(q, self.t(q))
             }
-            fr::PAT => self.pat(q, true),
-            fr::PATP => self.pat(q, false),
-            fr::PATH => self.path(q, true),
-            fr::META => self.meta(q),
-            fr::STMT => {
-                if t.kind() == k::NTO && self.nt(q) == fr::ITEM {
+            Fragment::Pat => self.pat(q, true),
+            Fragment::PatParam => self.pat(q, false),
+            Fragment::Path => self.path(q, true),
+            Fragment::Meta => self.meta(q),
+            Fragment::Stmt => {
+                if t.kind() == k::NTO && self.nt(q) == Fragment::Item {
                     self.group(q)
                 } else {
                     self.stmt(q)
                 }
             }
-            fr::ITEM => self.item(q).unwrap_or_else(|| fail(q, "expected an item keyword")),
-            fr::TY => self.ty(q, true),
+            Fragment::Item => self.item(q).unwrap_or_else(|| fail(q, "expected an item keyword")),
+            Fragment::Ty => self.ty(q, true),
             _ => self.vis(q),
         }
     }

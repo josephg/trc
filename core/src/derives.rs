@@ -4,7 +4,7 @@ use crate::marks::Extent;
 use crate::{
     attr, fx,
     glob::{self, *},
-    lex, mac,
+    lex,
 };
 
 /// Makes the headers of derived impls: trait and type, one fn without tokens, and a bound for each parameter.
@@ -17,7 +17,7 @@ pub fn derives(g: &G) {
         TraitId::at(di(g.lookup(di(g.lookup(g.core.peek().0, h, 0)) as u32, s, 0)) as u32)
     });
     // In core most are `derive_const`; programs without the feature are kept from them in `const_call`.
-    let dconst = g.feat(mac::DERIVEC) || g.core.peek().1 == u32::MAX;
+    let dconst = g.feat(Feature::DeriveConst) || g.core.peek().1 == u32::MAX;
     for i in g.own_adts() {
         let a = *g.adts.at(i);
         if a.np != 0 && (a.der & 127 != 0 || a.derive & 3 != 0) {
@@ -330,7 +330,7 @@ pub fn derived_fields(g: &G, fx: &mut fx::Fx, from: TImplId) {
                     attr::name_at(g, a),
                 );
             }
-            let konst = g.feat(mac::DERIVEC) && !g.in_lib(g.root.peek()) && derived_const(g, a, DERIVES[bit].0);
+            let konst = g.feat(Feature::DeriveConst) && !g.in_lib(g.root.peek()) && derived_const(g, a, DERIVES[bit].0);
             attr::each_field(g, a, false, |f| {
                 let t = fx.nz(g.subst(f.ty, l));
                 if konst

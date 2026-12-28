@@ -97,7 +97,7 @@ pub fn llvm(g: &G, (f, n): (LinkedBits, u32), b: u32) -> bool {
     if x.has_body() {
         return false;
     }
-    g.needs(x.sig, crate::mac::LLVMI);
+    g.needs(x.sig, Feature::LinkLlvmIntrinsics);
     (x.intr, x.cabi, x.code) = (intr::OTHER, false, FnCode::Llvm(n).into());
     true
 }
@@ -528,8 +528,7 @@ impl G {
                         continue;
                     }
                     own_name_is_ascii(n, lit, x.tok - 1);
-                    if n == "main" && !self.feat(crate::mac::NOMAIN)
-                        || names.insert(n, linked).is_some() && !self.codeless
+                    if n == "main" && !self.feat(Feature::NoMain) || names.insert(n, linked).is_some() && !self.codeless
                     {
                         fail(x.tok - 1, format!("symbol `{n}` is already defined"));
                     }
@@ -567,7 +566,7 @@ impl G {
                     continue;
                 }
                 own_name_is_ascii(n, lit, x.sig - 1);
-                if n == "main" && !self.feat(crate::mac::NOMAIN)
+                if n == "main" && !self.feat(Feature::NoMain)
                     || names.insert(n, linked).is_some() && (lit == HANDLER || !self.codeless)
                 {
                     fail(

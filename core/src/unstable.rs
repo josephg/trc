@@ -1,93 +1,253 @@
 //! Unstable features of the language: which there are, which of them the crate has asked for, and the error for code
 //! that needs another one.
-//!  Files are read in parallel and `#![feature]` may be in another one than its use. So uses are noted (`G::needs`),
+//!
+//! Files are read in parallel and `#![feature]` may be in another one than its use. So uses are noted (`G::needs`),
 //! and looked at once all items are collected (`G::check_features`); from then on the answer is known at once. The
 //! library may use what it likes.
-use crate::{glob::*, load::X0, mac::*};
-use std::sync::atomic::Ordering::*;
+use crate::{glob::*, mac::in_prelude};
+use std::sync::atomic::{AtomicU64, Ordering::*};
 
-/// Features for which it is checked that the crate has them, and the error.
-pub const FEATS: &[(&str, u64, &str)] = &[
-    ("macro_metavar_expr", METAVAR, "meta-variable expressions are unstable"),
-    ("macro_metavar_expr_concat", CONCAT, "the `concat` meta-variable expression is unstable"),
-    ("decl_macro", DECL, "`macro` is experimental"),
-    ("cfg_eval", CFGEVAL, "`cfg_eval` is an experimental feature"),
-    ("coroutines", COROF, "the `coroutine` attribute is an experimental feature"),
-    ("gen_blocks", GENB, "gen blocks are experimental"),
-    ("yield_expr", YIELDF, "yield syntax is experimental"),
+/// What the compiler asks about a crate in many places, so that each has a bit in `Features`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+pub enum Feature {
+    MacroMetavarExpr,
+    MacroMetavarExprConcat,
+    DeclMacro,
+    RustcAttrs,
+    RegisterTool,
+    ImplRestriction,
+    FinalAssociatedFunctions,
+    ConstTraitImpl,
+    DeriveConst,
+    StagedApi,
+    AllowInternalUnsafe,
+    AllowInternalUnstable,
+    CoverageAttribute,
+    Fundamental,
+    LargeAssignments,
+    MustNotSuspend,
+    Sanitize,
+    TransparentUnions,
+    LangItems,
+    StmtExprAttributes,
+    FnStatic,
+    MinSpecialization,
+    TryBlocks,
+    TryBlocksHeterogeneous,
+    /// `default` before something else than a fn.
+    Specialization,
+    AdtConstParams,
+    ConstParamTyTrait,
+    ConstClosures,
+    OffsetOfEnum,
+    ArbitrarySelfTypesPointers,
+    UnboxedClosures,
+    FnTraits,
+    TraitAlias,
+    UnsizedFnParams,
+    SuperLet,
+    WithNegativeCoherence,
+    MarkerTraitAttr,
+    UnsizedConstParams,
+    DropckEyepatch,
+    ReprSimd,
+    LinkLlvmIntrinsics,
+    AbiUnadjusted,
+    F16,
+    F128,
+    CfgTargetHasReliableF16F128,
+    TypeAliasImplTrait,
+    ImplTraitInAssocType,
+    Splat,
+    ExternTypes,
+    CfgEval,
+    Linkage,
+    ThreadLocal,
+    Coroutines,
+    GenBlocks,
+    YieldExpr,
+    // No features, but what else a crate says of itself as a whole.
+    /// Some module has `#![no_implicit_prelude]`.
+    NoImplicitPrelude,
+    /// `#![no_std]` or `#![no_core]`.
+    NoStd,
+    /// `extern crate std`.
+    ExternStd,
+    /// `#![no_main]`.
+    NoMain,
+}
+
+impl Feature {
+    /// What a crate has that names the feature `name`.
+    pub fn named(name: &str) -> &'static [Feature] {
+        FEATURES.iter().find(|row| row.0 == name).map_or(&[], |row| row.1)
+    }
+    /// The error for whoever uses it without the feature.
+    fn error(self) -> &'static str {
+        FEATURES.iter().find(|row| row.1.contains(&self)).map_or("", |row| row.2)
+    }
+}
+
+/// A set of them.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Features(pub u64);
+
+const _: () = assert!((Feature::NoMain as u32) < u64::BITS);
+
+impl Features {
+    pub fn has(self, feature: Feature) -> bool {
+        self.0 >> feature as u32 & 1 != 0
+    }
+}
+
+/// Those of the crate that is being compiled. Several threads read its files.
+#[derive(Default)]
+pub struct Found(AtomicU64);
+
+impl Found {
+    pub fn all(&self) -> Features {
+        Features(self.0.load(Relaxed))
+    }
+    pub fn has(&self, feature: Feature) -> bool {
+        self.all().has(feature)
+    }
+    pub fn add(&self, feature: Feature) {
+        self.0.fetch_or(1 << feature as u32, Relaxed);
+    }
+    pub fn remove(&self, feature: Feature) {
+        self.0.fetch_and(!(1 << feature as u32), Relaxed);
+    }
+}
+
+/// Something at token `at` that needs an unstable feature.
+pub struct Use {
+    at: u32,
+    needs: Needed,
+}
+
+#[derive(Clone, Copy)]
+enum Needed {
+    Feature(Feature),
+    Gate(&'static Gate),
+}
+
+/// The names of features, what a crate has that names them, and the error for one that does not.
+const FEATURES: &[(&str, &[Feature], &str)] = &[
+    ("macro_metavar_expr", &[Feature::MacroMetavarExpr], "meta-variable expressions are unstable"),
+    (
+        "macro_metavar_expr_concat",
+        &[Feature::MacroMetavarExprConcat],
+        "the `concat` meta-variable expression is unstable",
+    ),
+    ("decl_macro", &[Feature::DeclMacro], "`macro` is experimental"),
+    ("cfg_eval", &[Feature::CfgEval], "`cfg_eval` is an experimental feature"),
+    ("coroutines", &[Feature::Coroutines], "the `coroutine` attribute is an experimental feature"),
+    ("gen_blocks", &[Feature::GenBlocks], "gen blocks are experimental"),
+    ("yield_expr", &[Feature::YieldExpr], "yield syntax is experimental"),
     (
         "thread_local",
-        TLS,
+        &[Feature::ThreadLocal],
         "the `thread_local` attribute is an experimental feature, and does not currently handle destructors",
     ),
-    ("linkage", LINKAGE, "the `linkage` attribute is experimental and not portable across platforms"),
-    ("extern_types", EXTTY, "extern types are experimental"),
-    ("splat", SPLAT, "the `rustc_splat` attribute is an experimental feature"),
-    ("cmp_splat", SPLAT, ""),
-    ("rustc_attrs", RUSTC, "use of an internal attribute"),
-    ("register_tool", TOOL, "cannot find this tool, of which an attribute is used here"),
-    ("impl_restriction", IMPLR, "`impl` restrictions are experimental"),
-    ("final_associated_functions", FINALF, "`final` on trait functions is experimental"),
-    ("const_trait_impl", CONSTT, "const trait impls are experimental"),
-    ("derive_const", DERIVEC, "use of unstable library feature `derive_const`"),
-    ("staged_api", STAGED, "stability attributes may not be used outside of the standard library"),
-    ("allow_internal_unsafe", AIUNSAFE, "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint"),
+    ("linkage", &[Feature::Linkage], "the `linkage` attribute is experimental and not portable across platforms"),
+    ("extern_types", &[Feature::ExternTypes], "extern types are experimental"),
+    ("splat", &[Feature::Splat], "the `rustc_splat` attribute is an experimental feature"),
+    ("cmp_splat", &[Feature::Splat], ""),
+    ("rustc_attrs", &[Feature::RustcAttrs], "use of an internal attribute"),
+    ("register_tool", &[Feature::RegisterTool], "cannot find this tool, of which an attribute is used here"),
+    ("impl_restriction", &[Feature::ImplRestriction], "`impl` restrictions are experimental"),
+    (
+        "final_associated_functions",
+        &[Feature::FinalAssociatedFunctions],
+        "`final` on trait functions is experimental",
+    ),
+    ("const_trait_impl", &[Feature::ConstTraitImpl], "const trait impls are experimental"),
+    ("derive_const", &[Feature::DeriveConst], "use of unstable library feature `derive_const`"),
+    ("staged_api", &[Feature::StagedApi], "stability attributes may not be used outside of the standard library"),
+    (
+        "allow_internal_unsafe",
+        &[Feature::AllowInternalUnsafe],
+        "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint",
+    ),
     (
         "allow_internal_unstable",
-        AIUNSTABLE,
+        &[Feature::AllowInternalUnstable],
         "the `allow_internal_unstable` attribute side-steps feature gating and stability checks",
     ),
-    ("coverage_attribute", COVERAGE, "the `coverage` attribute is an experimental feature"),
-    ("fundamental", FUNDAMENTAL, "the `fundamental` attribute is an experimental feature"),
-    ("large_assignments", MOVELIMIT, "the `move_size_limit` attribute is an experimental feature"),
-    ("must_not_suspend", SUSPEND, "the `must_not_suspend` attribute is an experimental feature"),
-    ("sanitize", SANITIZE, "the `sanitize` attribute is an experimental feature"),
-    ("transparent_unions", TUNION, "transparent unions are unstable"),
-    ("repr_simd", SIMDR, "SIMD types are experimental and possibly buggy"),
-    ("link_llvm_intrinsics", LLVMI, "linking to LLVM intrinsics is experimental"),
-    ("abi_unadjusted", UNADJ, "the extern \"unadjusted\" ABI is an implementation detail and perma-unstable"),
-    ("lang_items", LANGI, "lang items are subject to change"),
-    ("stmt_expr_attributes", EXPRA, "attributes on expressions are experimental"),
-    ("fn_static", FNSTATIC, "use of unstable library feature `fn_static`"),
-    ("specialization", SPECIAL | SPECALL, "specialization is experimental"),
-    ("min_specialization", SPECIAL, "specialization is experimental"),
-    ("try_blocks", TRYB, "`try` expression is experimental"),
-    ("try_blocks_heterogeneous", TRYH, "`try bikeshed` expression is experimental"),
-    ("adt_const_params", ADTC, "types of constants need `adt_const_params`"),
-    ("min_adt_const_params", ADTC, ""),
-    ("unsized_const_params", ADTC | UCP, ""),
-    ("const_param_ty_trait", CPTT, "use of unstable library feature `const_param_ty_trait`"),
-    ("const_closures", CONSTCLO, "const closures are experimental"),
-    ("offset_of_enum", OFFENUM, "using enums in offset_of is experimental"),
-    ("arbitrary_self_types_pointers", SELFPTR, "raw pointers as the type of `self` are experimental"),
-    ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change"),
-    ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"),
-    ("trait_alias", ALIAS, "trait aliases are experimental"),
-    ("super_let", SUPERLET, "`super let` is experimental"),
-    ("unsized_fn_params", UNSZ, ""),
+    ("coverage_attribute", &[Feature::CoverageAttribute], "the `coverage` attribute is an experimental feature"),
+    ("fundamental", &[Feature::Fundamental], "the `fundamental` attribute is an experimental feature"),
+    (
+        "large_assignments",
+        &[Feature::LargeAssignments],
+        "the `move_size_limit` attribute is an experimental feature",
+    ),
+    ("must_not_suspend", &[Feature::MustNotSuspend], "the `must_not_suspend` attribute is an experimental feature"),
+    ("sanitize", &[Feature::Sanitize], "the `sanitize` attribute is an experimental feature"),
+    ("transparent_unions", &[Feature::TransparentUnions], "transparent unions are unstable"),
+    ("repr_simd", &[Feature::ReprSimd], "SIMD types are experimental and possibly buggy"),
+    ("link_llvm_intrinsics", &[Feature::LinkLlvmIntrinsics], "linking to LLVM intrinsics is experimental"),
+    (
+        "abi_unadjusted",
+        &[Feature::AbiUnadjusted],
+        "the extern \"unadjusted\" ABI is an implementation detail and perma-unstable",
+    ),
+    ("lang_items", &[Feature::LangItems], "lang items are subject to change"),
+    ("stmt_expr_attributes", &[Feature::StmtExprAttributes], "attributes on expressions are experimental"),
+    ("fn_static", &[Feature::FnStatic], "use of unstable library feature `fn_static`"),
+    ("specialization", &[Feature::MinSpecialization, Feature::Specialization], "specialization is experimental"),
+    ("min_specialization", &[Feature::MinSpecialization], "specialization is experimental"),
+    ("try_blocks", &[Feature::TryBlocks], "`try` expression is experimental"),
+    ("try_blocks_heterogeneous", &[Feature::TryBlocksHeterogeneous], "`try bikeshed` expression is experimental"),
+    ("adt_const_params", &[Feature::AdtConstParams], "types of constants need `adt_const_params`"),
+    ("min_adt_const_params", &[Feature::AdtConstParams], ""),
+    ("unsized_const_params", &[Feature::AdtConstParams, Feature::UnsizedConstParams], ""),
+    (
+        "const_param_ty_trait",
+        &[Feature::ConstParamTyTrait],
+        "use of unstable library feature `const_param_ty_trait`",
+    ),
+    ("const_closures", &[Feature::ConstClosures], "const closures are experimental"),
+    ("offset_of_enum", &[Feature::OffsetOfEnum], "using enums in offset_of is experimental"),
+    (
+        "arbitrary_self_types_pointers",
+        &[Feature::ArbitrarySelfTypesPointers],
+        "raw pointers as the type of `self` are experimental",
+    ),
+    (
+        "unboxed_closures",
+        &[Feature::UnboxedClosures],
+        "the precise format of `Fn`-family traits' type parameters is subject to change",
+    ),
+    ("fn_traits", &[Feature::FnTraits], "use of unstable library feature `fn_traits`"),
+    ("trait_alias", &[Feature::TraitAlias], "trait aliases are experimental"),
+    ("super_let", &[Feature::SuperLet], "`super let` is experimental"),
+    ("unsized_fn_params", &[Feature::UnsizedFnParams], ""),
     (
         "with_negative_coherence",
-        NEGCO,
+        &[Feature::WithNegativeCoherence],
         "to use `strict_coherence` on this trait, the `with_negative_coherence` feature must be enabled",
     ),
     (
         "dropck_eyepatch",
-        EYEPATCH,
+        &[Feature::DropckEyepatch],
         "the `may_dangle` attribute has unstable semantics and may be removed in the future",
     ),
-    ("marker_trait_attr", MARKER, "the `marker` attribute is an experimental feature"),
+    ("marker_trait_attr", &[Feature::MarkerTraitAttr], "the `marker` attribute is an experimental feature"),
     (
         "cfg_target_has_reliable_f16_f128",
-        RELY,
+        &[Feature::CfgTargetHasReliableF16F128],
         "`cfg(target_has_reliable_f*)` is experimental and subject to change",
     ),
-    ("f16", FF16, "the type `f16` is unstable"),
-    ("f128", FF128, "the type `f128` is unstable"),
-    ("type_alias_impl_trait", TAIT, "`impl Trait` in type aliases is unstable"),
-    ("impl_trait_in_assoc_type", ITIAT, "`impl Trait` in associated types is unstable"),
+    ("f16", &[Feature::F16], "the type `f16` is unstable"),
+    ("f128", &[Feature::F128], "the type `f128` is unstable"),
+    ("type_alias_impl_trait", &[Feature::TypeAliasImplTrait], "`impl Trait` in type aliases is unstable"),
+    ("impl_trait_in_assoc_type", &[Feature::ImplTraitInAssocType], "`impl Trait` in associated types is unstable"),
 ];
-/// More of them, which nothing else asks for: `G::gate`.
-const GATES: &[(&str, &str)] = &[
+
+/// A feature that only `G::gate` asks for: its name and the error.
+type Gate = (&'static str, &'static str);
+const GATES: &[Gate] = &[
     ("associated_type_defaults", "associated type defaults are unstable"),
     ("intrinsics", "the `rustc_intrinsic` attribute is used to declare intrinsics as function items"),
     ("auto_traits", "auto traits are experimental and possibly buggy"),
@@ -134,189 +294,57 @@ pub const CFGS: &[(&str, &str)] = &[
     ("target_has_threads", "cfg_target_has_threads"),
     ("target_object_format", "cfg_target_object_format"),
 ];
-const GATE: u64 = 3 << 62;
-// Each feature has a bit of its own, also after a merge.
-const _: () = {
-    let all = [
-        TLS,
-        COROF,
-        GENB,
-        YIELDF,
-        METAVAR,
-        CONCAT,
-        DECL,
-        RUSTC,
-        TOOL,
-        IMPLR,
-        FINALF,
-        CONSTT,
-        DERIVEC,
-        STAGED,
-        AIUNSAFE,
-        AIUNSTABLE,
-        COVERAGE,
-        FUNDAMENTAL,
-        MOVELIMIT,
-        SUSPEND,
-        SANITIZE,
-        TUNION,
-        LANGI,
-        EXPRA,
-        FNSTATIC,
-        SPECIAL,
-        TRYB,
-        TRYH,
-        SPECALL,
-        ADTC,
-        CPTT,
-        CONSTCLO,
-        OFFENUM,
-        SELFPTR,
-        UNBOXED,
-        FNTR,
-        ALIAS,
-        BARE,
-        NOSTD,
-        UNSZ,
-        SUPERLET,
-        NEGCO,
-        MARKER,
-        UCP,
-        EYEPATCH,
-        SIMDR,
-        LLVMI,
-        UNADJ,
-        WITHSTD,
-        FF16,
-        FF128,
-        RELY,
-        TAIT,
-        ITIAT,
-        SPLAT,
-        EXTTY,
-        CFGEVAL,
-        LINKAGE,
-        NOMAIN,
-    ];
-    let (mut i, mut seen) = (0, 0);
-    while i < all.len() {
-        assert!(seen & all[i] == 0 && all[i].is_power_of_two());
-        seen |= all[i];
-        i += 1;
-    }
-};
-pub const METAVAR: u64 = 1;
-pub const CONCAT: u64 = 2;
-pub const DECL: u64 = 4;
-pub const RUSTC: u64 = 8;
-pub const TOOL: u64 = 16;
-pub const IMPLR: u64 = 32;
-pub const FINALF: u64 = 64;
-pub const CONSTT: u64 = 128;
-pub const DERIVEC: u64 = 256;
-pub const STAGED: u64 = 1 << 9;
-pub const AIUNSAFE: u64 = 1 << 10;
-pub const AIUNSTABLE: u64 = 1 << 11;
-pub const COVERAGE: u64 = 1 << 12;
-pub const FUNDAMENTAL: u64 = 1 << 13;
-pub const MOVELIMIT: u64 = 1 << 14;
-pub const SUSPEND: u64 = 1 << 15;
-pub const SANITIZE: u64 = 1 << 16;
-pub const TUNION: u64 = 1 << 17;
-pub const LANGI: u64 = 1 << 18;
-pub const EXPRA: u64 = 1 << 19;
-pub const FNSTATIC: u64 = 1 << 20;
-pub const SPECIAL: u64 = 1 << 21;
-pub const TRYB: u64 = 1 << 22;
-pub const TRYH: u64 = 1 << 23;
-/// `default` before something else than a fn.
-pub const SPECALL: u64 = 1 << 24;
-pub const ADTC: u64 = 1 << 25;
-pub const CPTT: u64 = 1 << 26;
-pub const CONSTCLO: u64 = 1 << 27;
-pub const OFFENUM: u64 = 1 << 28;
-pub const SELFPTR: u64 = 1 << 29;
-pub const UNBOXED: u64 = 1 << 30;
-pub const FNTR: u64 = 1 << 31;
-pub const ALIAS: u64 = 1 << 32;
-/// No feature: some module has `#![no_implicit_prelude]`.
-pub const BARE: u64 = 1 << 33;
-/// No feature: `#![no_std]`.
-pub const NOSTD: u64 = 1 << 34;
-pub const UNSZ: u64 = 1 << 35;
-pub const SUPERLET: u64 = 1 << 36;
-pub const NEGCO: u64 = 1 << 37;
-pub const MARKER: u64 = 1 << 38;
-pub const UCP: u64 = 1 << 39;
-pub const EYEPATCH: u64 = 1 << 40;
-pub const SIMDR: u64 = 1 << 41;
-pub const LLVMI: u64 = 1 << 42;
-pub const UNADJ: u64 = 1 << 43;
-/// No feature: `extern crate std`.
-pub const WITHSTD: u64 = 1 << 44;
-pub const FF16: u64 = 1 << 45;
-pub const FF128: u64 = 1 << 46;
-pub const RELY: u64 = 1 << 47;
-pub const TAIT: u64 = 1 << 48;
-pub const ITIAT: u64 = 1 << 49;
-pub const SPLAT: u64 = 1 << 50;
-pub const EXTTY: u64 = 1 << 51;
-pub const CFGEVAL: u64 = 1 << 52;
-pub const LINKAGE: u64 = 1 << 53;
-pub const TLS: u64 = 1 << 55;
-pub const COROF: u64 = 1 << 56;
-pub const GENB: u64 = 1 << 57;
-pub const YIELDF: u64 = 1 << 58;
-/// No feature: `#![no_main]`.
-pub const NOMAIN: u64 = 1 << 54;
 
 impl G {
     /// Notes that what is at `q` needs an unstable feature. Once all items are collected, it is known if the crate has
     /// that.
     #[cold]
-    pub fn needs(&self, q: u32, f: u64) {
+    pub fn needs(&self, q: u32, feature: Feature) {
+        self.uses(Use { at: q, needs: Needed::Feature(feature) });
+    }
+    /// The same for a feature of `GATES`.
+    #[cold]
+    #[inline(never)]
+    pub fn gate(&self, q: u32, name: &str) {
+        let gate = GATES.iter().find(|gate| gate.0 == name).unwrap();
+        self.uses(Use { at: q, needs: Needed::Gate(gate) });
+    }
+    #[cold]
+    fn uses(&self, found: Use) {
+        let q = found.at;
         if self.core.peek().1 == u32::MAX || crate::inside() || !self.own(q) {
             return;
         }
         // The macros of a library may use what they like.
-        let w = self.written(q);
-        if !self.mine(w) || w < X0 && w >= X0 - PTOKS as u32 {
+        let written = self.written(q);
+        if !self.mine(written) || in_prelude(written) {
             return;
         }
         if self.mac.xitems.load(Relaxed) == 0 {
-            self.mac.needs.lock().unwrap().push((q, f));
+            self.mac.needs.lock().unwrap().push(found);
         } else {
-            self.has(q, f);
+            self.check_use(&found);
         }
     }
-    /// The same for a feature of `GATES`, which has no bit.
-    #[cold]
-    #[inline(never)]
-    pub fn gate(&self, q: u32, n: &str) {
-        self.needs(q, GATE | GATES.iter().position(|x| x.0 == n).unwrap() as u64);
-    }
-    fn has(&self, q: u32, f: u64) {
-        if f & GATE == GATE {
-            let (n, m) = GATES[(f & !GATE) as usize];
-            if !self.feature(n) {
-                self.fault(CompileError::new(q, m));
-            }
-            return;
-        }
-        if self.mac.feats.load(Relaxed) & f == 0 {
-            self.fault(CompileError::new(q, FEATS.iter().find(|x| x.1 & f != 0).unwrap().2));
+    fn check_use(&self, found: &Use) {
+        let (has, error) = match found.needs {
+            Needed::Feature(feature) => (self.feat(feature), feature.error()),
+            Needed::Gate((name, error)) => (self.feature(name), *error),
+        };
+        if !has {
+            self.fault(CompileError::new(found.at, error));
         }
     }
-    /// Does the crate have feature `f`?
-    pub fn feat(&self, f: u64) -> bool {
-        self.mac.feats.load(Relaxed) & f != 0
+    /// Does the crate have this feature?
+    pub fn feat(&self, feature: Feature) -> bool {
+        self.mac.feats.has(feature)
     }
-    /// Now it is known.
+    /// All items are collected: now it is known.
     pub fn check_features(&self) {
-        let mut l = std::mem::take(&mut *self.mac.needs.lock().unwrap());
-        l.sort_by_key(|x| self.order(self.srcpos(x.0)));
-        for (q, f) in l {
-            self.has(q, f);
+        let mut uses = std::mem::take(&mut *self.mac.needs.lock().unwrap());
+        uses.sort_by_key(|found| self.order(self.srcpos(found.at)));
+        for found in &uses {
+            self.check_use(found);
         }
     }
 }

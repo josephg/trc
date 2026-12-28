@@ -124,17 +124,7 @@ fn cuts_of_program(g: &G) -> Vec<&crate::load::Cut> {
 fn look_through(g: &G, c: &crate::load::Cut, broken: Option<Vec<Broken>>) -> (Vec<Broken>, Option<CompileError>) {
     let (start, end) = (c.base, c.base + c.n);
     let end = (start..end).find(|q| g.tok(*q).kind() == k::EOF).unwrap_or(end);
-    let mut x = Skim::<true> {
-        g,
-        half: false,
-        eq: false,
-        halfo: false,
-        cmp: false,
-        groups: 0,
-        lets: false,
-        cut: false,
-        broken,
-    };
+    let mut x = Skim::<true> { broken, ..Skim::new(g) };
     let last = guard(|| x.items(start, end, Around::Module))
         .err()
         .filter(|e| e.tok != 0 && !e.msg.starts_with("internal"));
@@ -219,14 +209,14 @@ impl G {
     }
     /// The fragment of `kind` at `q`, which a macro takes and does not use.
     #[cold]
-    pub fn unused(&self, q: u32, kind: u32) {
+    pub fn unused(&self, q: u32, kind: Fragment) {
         known(self, || {
             let mut x = cut(self);
             let q = x.attrs(q);
             match kind {
-                crate::mac::fr::ITEM => x.one_item(q, Around::Module),
-                crate::mac::fr::TY => x.ty(q, true),
-                crate::mac::fr::BLOCK => {
+                crate::mac::Fragment::Item => x.one_item(q, Around::Module),
+                crate::mac::Fragment::Ty => x.ty(q, true),
+                crate::mac::Fragment::Block => {
                     x.inside(q, In::Block);
                     q
                 }
@@ -258,17 +248,7 @@ pub fn unclosed_params(g: &G, open: u32) {
     }
 }
 fn cut(g: &G) -> Skim<'_, true> {
-    Skim {
-        g,
-        half: false,
-        eq: false,
-        halfo: false,
-        cmp: false,
-        groups: 0,
-        lets: false,
-        cut: true,
-        broken: None,
-    }
+    Skim { cut: true, ..Skim::new(g) }
 }
 /// Features with syntax that this parser takes for wrong. Of all others it knows the syntax, or where to give up.
 const UNREAD: [&str; 13] = [
@@ -351,8 +331,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         if self.groups > MOST {
             give_up();
         }
-        let old = (self.half, self.eq, self.halfo, self.cmp);
-        (self.half, self.eq, self.halfo) = (false, false, false);
+        let old = (self.used, self.is_in_shl, self.is_comparison);
+        (self.used, self.is_in_shl) = (Used::Nothing, false);
         let (a, end) = (q + 1, self.close(q));
         match what {
             In::Exprs => self.list(a, end, Ended::Value, "`)`", |x, q| {
@@ -389,8 +369,8 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         }
         self.back(old);
     }
-    fn back(&mut self, old: (bool, bool, bool, bool)) {
-        (self.half, self.eq, self.halfo, self.cmp) = old;
+    fn back(&mut self, old: (Used, bool, bool)) {
+        (self.used, self.is_in_shl, self.is_comparison) = old;
     }
 
     /// Things with commas between them.
@@ -548,13 +528,13 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let close = if self.t(end).kind() == k::RP { "`)`" } else { "`]`" };
         if self.t(p).kind() == k::NTO {
             let (of, behind) = (self.nt(p), self.group(p));
-            if of == fr::META && close == "`)`" {
+            if of == Fragment::Meta && close == "`)`" {
                 fail(p, "expected identifier, found metavariable");
             }
-            if of == fr::META && behind != end {
+            if of == Fragment::Meta && behind != end {
                 self.wrong(behind, close);
             }
-            if of != fr::PATH {
+            if of != Fragment::Path {
                 return;
             }
             p = behind;
@@ -826,7 +806,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     if ends_reading(&error) {
                         broken.push(Broken { error, from: q, to: end });
                     }
-                    (self.half, self.eq, self.halfo, self.lets) = (false, false, false, false);
+                    (self.used, self.is_in_shl, self.lets) = (Used::Nothing, false, false);
                     return;
                 }
             }

@@ -368,14 +368,7 @@ impl Fx<'_> {
             } else {
                 self.p - 1
             };
-            self.g.needs(
-                p,
-                if sym == s::F16 {
-                    crate::mac::FF16
-                } else {
-                    crate::mac::FF128
-                },
-            );
+            self.g.needs(p, if sym == s::F16 { Feature::F16 } else { Feature::F128 });
         }
         r
     }

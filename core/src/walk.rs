@@ -468,7 +468,7 @@ impl<'g> Collect<'g> {
     fn gen_(&mut self) -> bool {
         let r = self.t() == GENI && self.g.gen_fn(self.p);
         if r {
-            self.g.needs(self.p, GENB);
+            self.g.needs(self.p, Feature::GenBlocks);
             self.p += 1;
         }
         r
@@ -858,7 +858,7 @@ impl<'g> Collect<'g> {
         let mut t = self.t();
         // `impl(crate) trait`: see `may_impl`.
         if t == kw(s::IMPL) && g.tok(self.p + 1).kind() == k::LP && self.is_restriction() {
-            g.needs(self.p, IMPLR);
+            g.needs(self.p, Feature::ImplRestriction);
             self.p += 1;
             self.area();
             t = self.t();
@@ -877,13 +877,13 @@ impl<'g> Collect<'g> {
             && (g.tok(self.p + 1) == kw(s::IMPL)
                 || g.tok(self.p + 1) == kw(s::UNSAFE) && g.tok(self.p + 2) == kw(s::IMPL));
         if part {
-            g.needs(self.p, SPECALL);
+            g.needs(self.p, Feature::Specialization);
             self.p += 1;
             t = self.t();
         }
         let ctr = t.kind() == k::KW && g.const_trait(self.p);
         if ctr {
-            g.needs(self.p, CONSTT);
+            g.needs(self.p, Feature::ConstTraitImpl);
             self.p += 1;
             t = self.t();
         }
@@ -961,7 +961,9 @@ impl<'g> Collect<'g> {
     fn module(&mut self, h: &Head) {
         let g = self.g;
         let name = self.ident();
-        if matches!(g.name(name), "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer") || g.feat(TOOL) {
+        if matches!(g.name(name), "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer")
+            || g.feat(Feature::RegisterTool)
+        {
             crate::attrform::hidden_tool(g, h.at);
         }
         if self.t().kind() != k::LC {
@@ -1264,7 +1266,7 @@ impl<'g> Collect<'g> {
         }
         if h.uni {
             if a.repr & attr::TRANSPARENT != 0 {
-                g.needs(h.start, TUNION);
+                g.needs(h.start, Feature::TransparentUnions);
             }
             a.repr |= attr::UNION;
             g.unions.store(true, Relaxed);
@@ -1403,7 +1405,7 @@ impl<'g> Collect<'g> {
             fail(self.p, "auto traits cannot have super traits or lifetime bounds");
         }
         if matches!(self.t(), k::EQ | k::GE | k::SHREQ) {
-            g.needs(at, ALIAS);
+            g.needs(at, Feature::TraitAlias);
             if h.uns {
                 fail(at, "trait aliases cannot be `unsafe`");
             }
@@ -1521,7 +1523,7 @@ impl<'g> Collect<'g> {
         }
         if sym == s::STD {
             g.std.store(true, Relaxed);
-            g.mac.feats.fetch_or(WITHSTD, Relaxed);
+            g.mac.feats.add(Feature::ExternStd);
         }
         // What there is of the library needs no crate yet.
         if !own && matches!(g.name(sym), "core" | "std" | "alloc") && g.krate(g.root.peek(), sym).is_none() {
@@ -1931,7 +1933,7 @@ impl<'g> Collect<'g> {
     #[cold]
     fn extern_type(&mut self, vis: u32) {
         let g = self.g;
-        g.needs(self.p, EXTTY);
+        g.needs(self.p, Feature::ExternTypes);
         self.p += 1;
         let at = self.p;
         let name = self.ident();
@@ -2033,7 +2035,14 @@ impl<'g> Collect<'g> {
                 self.o.fns[di(x.1)].tr |= fn_bits(&attributes);
             }
             if dflt {
-                self.g.needs(start, if dk(x.1) == d::FN { SPECIAL } else { SPECALL });
+                self.g.needs(
+                    start,
+                    if dk(x.1) == d::FN {
+                        Feature::MinSpecialization
+                    } else {
+                        Feature::Specialization
+                    },
+                );
                 self.g.dflts.lock().unwrap().push(match dk(x.1) {
                     d::FN => self.o.fns[di(x.1)].sig,
                     d::CONST => self.o.consts[di(x.1)].tok,
@@ -2073,7 +2082,7 @@ impl<'g> Collect<'g> {
             if self.t() == kw(s::FINAL)
                 && matches!(self.g.tok(self.p + 1), x if x == kw(s::FN) || x == kw(s::UNSAFE) || x == kw(s::EXTERN))
             {
-                self.g.needs(self.p, FINALF);
+                self.g.needs(self.p, Feature::FinalAssociatedFunctions);
                 self.p += 1;
                 let mut q = self.p;
                 while !matches!(self.g.tok(q).kind(), k::LC | k::SEMI | k::EOF) {
@@ -2428,8 +2437,8 @@ impl<'g> Collect<'g> {
     #[cold]
     fn decl(&mut self, h: &Head) {
         let (g, p) = (self.g, h.at - 1);
-        let (name, open, after) = decl(g, p);
-        g.needs(p, DECL);
+        let Definition { name, open, after } = decl(g, p);
+        g.needs(p, Feature::DeclMacro);
         g.syms.macs.store(true, Relaxed);
         let m = if h.attributes.builtin_macro() {
             Macro::builtin(name, 0)

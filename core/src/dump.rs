@@ -2,10 +2,9 @@
 //! alignment of a type; for the others only the place and the arguments are checked, and the error says that they are
 //! not supported.
 use crate::attr::{malformed, placed, refuse, stays, ADTS, CONST, FNS, IMPL, STATIC, TRAIT, TYPE};
-use crate::glob::{fail, guard, show, CompileError, Ty, G};
+use crate::glob::{fail, guard, show, CompileError, Feature, Ty, G};
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
-use crate::mac::RUSTC;
 
 /// Where rustc tells what it was asked for.
 #[derive(Clone, Copy, PartialEq)]
@@ -48,7 +47,7 @@ pub fn attribute(g: &G, p: u32, end: u32, name: &str) {
     if p + 1 != end {
         malformed(g, p, end);
     }
-    g.needs(p, RUSTC);
+    g.needs(p, Feature::RustcAttrs);
     if !g.feature("rustc_attrs") {
         return;
     }
@@ -69,7 +68,7 @@ fn layout_attribute(g: &G, p: u32, end: u32) {
     if !list {
         malformed(g, p, end);
     }
-    g.needs(p, RUSTC);
+    g.needs(p, Feature::RustcAttrs);
     let mut q = p + 2;
     while q + 1 < end {
         let known = g.tok(q).kind() == k::IDENT && LAYOUT.contains(&g.name(g.tok(q).payload()));

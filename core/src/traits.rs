@@ -1029,7 +1029,7 @@ impl G {
             let (a, b) = (&self.timpls[a], &self.timpls[b]);
             self.matr(b.args, a.args, &mut vec![Ty::NONE; b.np as usize], b.rlx)
         };
-        if self.feat(crate::mac::SPECIAL)
+        if self.feat(Feature::MinSpecialization)
             && self.timpls[c].par.get().is_none()
             && self.timpls[p].par.get().is_none()
             && fits(c, p)

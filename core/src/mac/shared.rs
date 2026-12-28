@@ -19,11 +19,10 @@ pub struct Shared {
     pub xitems: AtomicU32,
     /// End of the text of literals made by macros.
     pub text: One<Alone<AtomicUsize>>,
-    /// The features of the crate (`FEATS`), and what needs one: position, feature.
-    pub feats: std::sync::atomic::AtomicU64,
-    /// All of them.
+    /// The features of the crate that have a bit, the names of all, and what has to have one.
+    pub feats: unstable::Found,
     pub named: std::sync::Mutex<Vec<u32>>,
-    pub needs: std::sync::Mutex<Vec<(u32, u64)>>,
+    pub needs: std::sync::Mutex<Vec<unstable::Use>>,
     /// Where the crate starts: its first `#![..]`.
     pub top: AtomicU32,
     /// `#![recursion_limit]`
@@ -118,7 +117,7 @@ impl Shared {
             text: One::new(Alone(AtomicUsize::new(text))),
             limit: AtomicU32::new(128),
             cut: Default::default(),
-            feats: 0.into(),
+            feats: Default::default(),
             named: Default::default(),
             decls: Told::new(false),
             own: Default::default(),
