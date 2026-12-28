@@ -1,2 +1,0 @@
-# real Go code: go/types, dependencies built beforehand, one thread, compile step only
-cd $(go env GOROOT)/src/go/types; go build . ; for i in 1 2 3 4 5; do T=$(mktemp -d); go list -export -deps -f '{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}' . > $T/cfg 2>/dev/null; F=$(go list -f '{{join .GoFiles " "}}' .); [ $i = 1 ] && cat $F | wc -l; GOMAXPROCS=1 /usr/bin/time -p $(go env GOTOOLDIR)/compile -c=1 -N -l -p go/types -std -complete -importcfg $T/cfg -o $T/o $F 2>&1 | grep real; done

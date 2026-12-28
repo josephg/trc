@@ -1,4 +1,4 @@
-"""Commands that run at the same time, where the first that fails ends the others: used by tools/landing.py and tools/check.py.
+"""Commands that run at the same time, where the first that fails ends the others: used by tools/check.py.
 
     tools/together.py --stop PID FOLDER    stops that process and all its children, if it works in FOLDER (Linux)
 """

@@ -21,7 +21,7 @@ Variants of rustc: +O0 +O1 +O2 +O3 (as users get them), +O2c (with overflow chec
 Rounds are interleaved, one program at a time. All outputs must agree. Prints the time of each program (median in a
 layout, mean over layouts), with `perf` also cycles and instructions, then each ratio with its 95 % interval
 (tools/stats.py).
-Linux: `./quiet bench/runtime/run.py -c 2 -k 8 ..`
+Linux: `q bench -- bench/runtime/run.py -c 2 -k 8 ..`
 """
 import argparse
 import hashlib

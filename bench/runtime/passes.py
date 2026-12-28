@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What does each pass of the optimiser bring? Each is switched off in turn, for the programs of this directory.
 
-    bench/runtime/passes.py run DERUST OUT.json PROGRAM,..    calls run.py; Linux: `./quiet bench/runtime/passes.py run ..`
+    bench/runtime/passes.py run DERUST OUT.json PROGRAM,..    calls run.py; on a machine that is quiet: `q bench`
     bench/runtime/passes.py table FILE.json..                 one table of the results of several such portions
 
     bench/runtime/passes.py cost DERUST FILE.rs..             what each pass costs the compiler, with -j 1

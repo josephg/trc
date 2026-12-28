@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""What a compiler needs for crates of others, in millions of instructions, with one thread. A part of tools/creeprun.py.
+"""What a compiler needs for crates of others, in millions of instructions, with one thread.
 
 The programs in target/bench are one file each and use no crates; these have macros in the expansions of macros, features and
-dependencies. tools/creep.py copies tests/bigtree to target/realcost/bigtree and its crates to target/cargo-home. Cargo compiles
+dependencies. Cargo compiles
 a crate with what it needs, and its call of the compiler is then made again, alone.
 
-    tools/realcost.py COMPILER      for tools/quick.py: fails if a crate needs far more than in the last rows of tests/compile_speed.tsv.
+    tools/realcost.py COMPILER      fails if a crate needs far more than in the last rows of tests/compile_speed.tsv.
                                     COMPILER may be a plain build, those of the account are PGO builds.
 """
 import os
@@ -21,7 +21,7 @@ FORCED = "--force-warn=unused_crate_dependencies"  # cargo asks for that since 1
 HERE = os.path.abspath("target/realcost")
 CARGO_HOME = os.path.abspath("target/cargo-home")
 ACCOUNT = "tests/compile_speed.tsv"
-MOST = 1.6  # times the least of them; that of quick.py, without LTO, needs 1.3 times what a PGO build does. tools/creep.py finds the small steps
+MOST = 1.6  # times the least of them; a build without LTO needs 1.3 times what a PGO build does. tools/compare.py finds the small steps
 LATE = 5  # rows of the account that have the number
 RUNS = 3
 
@@ -100,7 +100,7 @@ def main():
     global CARGO_HOME
     compiler = os.path.abspath(sys.argv[1])
     CARGO_HOME = os.environ.get("CARGO_HOME", CARGO_HOME)
-    # Without the self-checks that quick.py asks for. The rows up to 28 December 2026 were taken with the borrow checker.
+    # Without the self-checks that check.py asks for. The rows up to 28 December 2026 were taken with the borrow checker.
     os.environ.pop("DERUST_STRICT", None)
     shutil.copytree("tests/bigtree", f"{HERE}/bigtree", dirs_exist_ok=True)
     known = least_of_late(ACCOUNT)
