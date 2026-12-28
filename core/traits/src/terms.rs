@@ -248,7 +248,7 @@ impl<'w> Terms<'w> {
         };
         let mut same = true;
         for place in new.iter_mut() {
-            let child = std::mem::replace(place, term);
+            let child = *place;
             *place = f(self, child);
             same &= *place == child;
         }
