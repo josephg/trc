@@ -111,13 +111,23 @@ impl<'w> Terms<'w> {
 
     // ---- what a term with variables came to be
 
+    /// Of one that is there.
+    #[inline]
+    fn of_bits(&self, bits: u32) -> Term {
+        let local = Term::local(bits as usize);
+        if local.bits() == bits {
+            local
+        } else {
+            self.global.term(bits)
+        }
+    }
     /// What the term was with all bindings put in, and how many bindings there had been then.
     pub(crate) fn resolved(&self, term: Term) -> (u32, Term) {
         if !term.is_local() {
             return (0, term);
         }
         let note = self.node(term).note.load(Relaxed);
-        ((note >> 32) as u32, Term::from_bits(note as u32))
+        ((note >> 32) as u32, self.of_bits(note as u32))
     }
     pub(crate) fn set_resolved(&self, term: Term, bindings: u32, to: Term) {
         if term.is_local() {
@@ -190,7 +200,7 @@ impl<'w> Terms<'w> {
         let there = (note.load(Relaxed) >> shift) as u32;
         // No reference is the very first term, so 0 says that there is none yet.
         if there != 0 {
-            return Term::from_bits(there);
+            return self.global.term(there);
         }
         let made = self.global.make(Kind::Ref(mutability), &[erased, to]);
         note.fetch_or(u64::from(made.bits()) << shift, Relaxed);

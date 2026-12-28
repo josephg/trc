@@ -6,7 +6,7 @@
 //!    asked again. Whoever read one that came out differently is told.
 //! 3. The bodies that are due are made, in a second round.
 use crate::{lab::*, template::*};
-use derust_facts::{self as facts, Counts, FactId, Facts, Holds, Keeping, Options, Stopped};
+use derust_facts::{self as facts, Counts, FactId, Facts, Keeping, Options, Stopped};
 use derust_traits::{
     env::Envs,
     heads::{Bucket, Head},
@@ -113,21 +113,13 @@ pub enum Value {
         is_shaky: bool,
     },
 }
-/// What the tables count: their entries, and that somebody has read something.
-pub enum Shared {
-    Entry(Held),
-    Read(Read),
-}
-facts::holds! { impl Holds<Shared> for enum Key { Row(place), Body(number), Hidden(item), Pair(number) } }
+facts::holds! { impl Holds<Held> for enum Key { Row(place), Body(number), Hidden(item), Pair(number) } }
 facts::holds_nothing!(Place);
-/// Still by hand: the terms of rows and rules do not say themselves that they are held.
-impl Holds<facts::Held<Shared>> for Value {
-    fn each_held(&self, found: &mut dyn FnMut(facts::Held<Shared>)) {
-        let (held, reads) = held_by(self);
-        reads.iter().for_each(|&read| found(Shared::Read(read).into()));
-        held.into_iter().for_each(|what| found(Shared::Entry(what).into()));
-    }
-}
+type InFacts = facts::Held<Held>;
+facts::holds! { impl Holds<InFacts> for enum Value {
+    Row(row), Body { ends, reads, is_shaky }, Pair { overlap, reads, is_shaky }, Hidden { row, ends, reads, is_shaky },
+} }
+facts::holds! { impl Holds<InFacts> for struct Told { verdict, choice, bindings, rules } }
 /// What may change and is no row.
 #[derive(Hash)]
 enum Other {
@@ -361,7 +353,7 @@ fn plain<I: Items>(a: &mut Asker<I>, term: Term) -> Term {
 impl facts::World for World {
     type Key = Key;
     type Value = Value;
-    type Shared = Shared;
+    type Shared = Held;
     type Notes = ();
 
     fn make<'b>(&'b self, key: &'b Key, ask: &mut facts::Asker<'_, 'b, World>) -> Result<Value, Stopped> {
@@ -429,49 +421,16 @@ impl facts::World for World {
     fn keeping(_: &Key) -> Keeping {
         Keeping::Owner
     }
-    fn hold(&mut self, shared: Shared) {
-        match shared {
-            Shared::Entry(what) => self.lab.tables.hold(what),
-            Shared::Read(read) => self.lab.tables.hold_read(read),
-        }
+    fn hold(&mut self, what: Held) {
+        self.lab.tables.hold(what);
     }
-    fn release(&mut self, shared: Shared) {
-        match shared {
-            Shared::Entry(what) => self.lab.tables.release(what),
-            Shared::Read(read) => self.lab.tables.release_read(read),
-        }
+    fn release(&mut self, what: Held) {
+        self.lab.tables.release(what);
     }
     fn count_new(&mut self, (): &()) {
         self.lab.tables.absorb();
     }
     fn sweep_new(&mut self, (): ()) {}
-}
-fn ends_hold(ends: &[End], hold: &mut impl FnMut(Term)) {
-    for told in ends.iter().flatten() {
-        told.bindings.into_iter().for_each(&mut *hold);
-        let rules = told.rules.iter().flat_map(|rules| rules.iter());
-        rules.for_each(|rule| rule.each_term(hold));
-    }
-}
-pub fn held_by(value: &Value) -> (Vec<Held>, &[Read]) {
-    let mut held = vec![];
-    let mut hold = |term| held.push(Held::Term(term));
-    match value {
-        Value::Row(row) => {
-            row.iter().for_each(|row| row.each_term(&mut hold));
-            (held, &[])
-        }
-        Value::Hidden { row, ends, reads, .. } => {
-            Row::Opaque(row.clone()).each_term(&mut hold);
-            ends_hold(ends, &mut hold);
-            (held, reads)
-        }
-        Value::Pair { reads, .. } => (held, reads),
-        Value::Body { ends, reads, .. } => {
-            ends_hold(ends, &mut hold);
-            (held, reads)
-        }
-    }
 }
 
 pub struct Project {
@@ -731,13 +690,8 @@ impl Project {
     pub fn check(&self) -> Result<(), String> {
         self.facts.check();
         let mut held = self.world.lab.held_by_rows();
-        let mut reads = vec![];
-        for (_, _, value) in self.facts.iter() {
-            let (terms, its_reads) = held_by(value.expect("a complete build"));
-            held.extend(terms);
-            reads.extend_from_slice(its_reads);
-        }
-        self.world.lab.tables.check(&held, &reads)
+        self.facts.each_held(&mut |what| held.push(what));
+        self.world.lab.tables.check(&held)
     }
 }
 

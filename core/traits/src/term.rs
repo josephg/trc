@@ -2,7 +2,8 @@
 //!  Terms without inference variables are global and shared by all threads (`Global`). A term with a variable belongs
 //! to the body that owns the variable: its number has the top bit set and means something only in the `Terms` of that
 //! body.
-use crate::{arena::Arena, ids::*, shared::Entered, shared::SharedIds, trial::*};
+use crate::{arena::Arena, ids::*, shared::Entered, shared::SharedIds, tables::Held, trial::*};
+use derust_holding::{holds, holds_nothing, Generation, Holds, Weak};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::{
     hash::BuildHasher,
@@ -12,8 +13,27 @@ use std::{
     },
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct Term(u32);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Term {
+    bits: u32,
+    /// Of a term of the project.
+    generation: Generation,
+}
+impl std::hash::Hash for Term {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.bits.hash(state);
+    }
+}
+impl std::fmt::Debug for Term {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Term({})", self.bits)
+    }
+}
+impl<T: From<Held>> Holds<T> for Term {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        found(Held::Term(*self).into())
+    }
+}
 
 impl Term {
     const LOCAL: u32 = 1 << 31;
@@ -21,25 +41,30 @@ impl Term {
     /// Whether it has inference variables and so belongs to one body.
     #[inline]
     pub fn is_local(self) -> bool {
-        self.0 & Self::LOCAL != 0
+        self.bits & Self::LOCAL != 0
+    }
+    pub(crate) fn generation(self) -> Generation {
+        self.generation
+    }
+    /// One of the project, by both.
+    pub(crate) fn of_generation(number: u32, generation: Generation) -> Self {
+        Term { bits: number, generation }
     }
     pub(crate) fn local(place: usize) -> Self {
-        Term(place as u32 | Self::LOCAL)
+        Term { bits: place as u32 | Self::LOCAL, generation: Generation::default() }
     }
     pub(crate) fn place(self) -> usize {
-        (self.0 & !Self::LOCAL) as usize
+        (self.bits & !Self::LOCAL) as usize
     }
+    /// For a place that has no room for more. `Terms::of_bits` leads back.
     pub(crate) fn bits(self) -> u32 {
-        self.0
+        self.bits
     }
     /// Its place among the terms of the project, for tables beside those. Not of one that belongs to a body.
     #[inline]
     pub fn number(self) -> u32 {
         debug_assert!(!self.is_local());
-        self.0
-    }
-    pub(crate) fn from_bits(bits: u32) -> Self {
-        Term(bits)
+        self.bits
     }
 }
 
@@ -134,6 +159,21 @@ pub enum Kind {
     /// A goal that the solver does not handle.
     Other,
 }
+
+holds! { impl<T: From<Held>> Holds<T> for enum Kind {
+    Erased, Static, Named(number), LifetimeVar(number), Bound(outwards, number), Placeholder(number),
+    Primitive(which), Adt(id), Foreign(id), Array, Slice, Ref(mutability), Pointer(mutability), Tuple,
+    FnPointer(header, lifetimes), Function(id), Closure(id), AsyncClosure(id), Coroutine(id), Witness(id), Dyn,
+    DynTrait(id, lifetimes), DynAssoc(id, lifetimes), DynAuto(id), Assoc(id), Opaque(id), Alias(id), Param(number),
+    Pattern(text), UnsafeBinder(lifetimes), Error,
+    TypeVar(number), IntVar(number), FloatVar(number), ConstVar(number), Slot(kind, number),
+    Value(text), Unevaluated(id),
+    Trait(id), NotTrait(id), Equal, Outlives, TypeOutlives, ConstHasType, WellFormed, DynCompatible(id), Subtype,
+        Coerce,
+    ConstEqual, Ambiguous, ForAll(lifetimes), Other,
+} }
+holds! { impl<T: From<Held>> Holds<T> for struct FnHeader { abi, safe, variadic } }
+holds_nothing!(Mutability, VarKind, Primitive, Flags, Params);
 
 impl Kind {
     /// Whether the children stand inside a binder of this node.
@@ -315,7 +355,7 @@ impl From<&[Term]> for Children {
         if all.len() > Self::FEW {
             return Children::Many(all.into());
         }
-        let mut few = [Term(0); Self::FEW];
+        let mut few = [Term::local(0); Self::FEW];
         few[..all.len()].copy_from_slice(all);
         Children::Few(all.len() as u8, few)
     }
@@ -344,11 +384,18 @@ pub(crate) struct Node {
     pub marks: AtomicU8,
     /// For a goal and an associated type: where its answer is, see `Known`. For any other type of the project: the
     /// references to it, see `Terms::reference`. For a term of a body: what it came to be, see `Terms::resolved`.
-    pub note: AtomicU64,
+    /// The term holds nothing of it: what goes is taken out here.
+    pub note: Weak<AtomicU64>,
+}
+holds! { impl<T: From<Held>> Holds<T> for struct Node { kind, children, params, flags, outer, marks, note } }
+impl<T: From<Held>> Holds<T> for Children {
+    fn each_held(&self, found: &mut dyn FnMut(T)) {
+        (**self).each_held(found);
+    }
 }
 
 // With the lock around it a node takes one cache line.
-const _: () = assert!(size_of::<OnceLock<Node>>() == 64);
+const _: () = assert!(Generation::ARE_CHECKED || size_of::<OnceLock<Node>>() == 64);
 
 impl Node {
     pub fn new<'a>(kind: Kind, children: &[Term], node_of: impl Fn(Term) -> &'a Node) -> Node {
@@ -372,7 +419,7 @@ impl Node {
             flags,
             outer,
             marks: AtomicU8::new(0),
-            note: AtomicU64::new(0),
+            note: Weak(AtomicU64::new(0)),
         }
     }
     pub fn is(&self, kind: Kind, children: &[Term]) -> bool {
@@ -458,7 +505,7 @@ impl Global {
 
     #[inline]
     pub(crate) fn node(&self, term: Term) -> &Node {
-        self.nodes.get(term.0)
+        self.nodes.get_of(term.bits, term.generation)
     }
     #[inline]
     pub fn kind(&self, term: Term) -> Kind {
@@ -473,16 +520,28 @@ impl Global {
         let hash = hash_of(kind, children);
         let same = |i| self.nodes.get(i).is(kind, children);
         if let Some(there) = self.ids.find(hash, same) {
-            return Term(there);
+            return self.term(there);
         }
         let make = || self.nodes.push(Node::new(kind, children, |t| self.node(t)));
         match self.ids.enter(hash, same, make) {
-            Entered::New(i) | Entered::There(i) => Term(i),
+            Entered::New(i) | Entered::There(i) => self.term(i),
         }
+    }
+    /// In test builds: panics if the number means another term by now.
+    #[inline]
+    pub(crate) fn check(&self, term: Term) {
+        if Generation::ARE_CHECKED {
+            self.nodes.get_of(term.bits, term.generation);
+        }
+    }
+    /// The one that has this number now, and that is there.
+    #[inline(always)]
+    pub(crate) fn term(&self, number: u32) -> Term {
+        Term { bits: number, generation: self.nodes.generation(number) }
     }
     /// The term with this number, as `Debug` shows it.
     pub fn nth(&self, number: u32) -> Option<Term> {
-        self.nodes.find(number).map(|_| Term(number))
+        self.nodes.find(number).map(|_| self.term(number))
     }
     /// How many terms there are.
     pub fn len(&self) -> u32 {
@@ -531,16 +590,6 @@ impl Global {
 }
 
 // ---- giving terms up, see `tables.rs`
-impl Kind {
-    /// The text that a term of this kind names.
-    pub(crate) fn text(self) -> Option<TextId> {
-        match self {
-            Kind::Value(text) | Kind::Pattern(text) => Some(text),
-            Kind::FnPointer(header, _) => Some(header.abi),
-            _ => None,
-        }
-    }
-}
 impl Global {
     /// Those that every project has.
     pub(crate) fn pinned(&self) -> impl Iterator<Item = Term> + '_ {
@@ -552,7 +601,7 @@ impl Global {
         self.iter().map(|(term, _)| term)
     }
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Term, &Node)> {
-        self.nodes.iter().map(|(i, node)| (Term(i), node))
+        self.nodes.iter().map(|(i, node)| (self.term(i), node))
     }
     /// One more than the highest number.
     pub(crate) fn end(&self) -> u32 {
@@ -562,26 +611,29 @@ impl Global {
         self.texts.get_mut().unwrap().all.len()
     }
     pub(crate) fn take_new(&mut self) -> Vec<Term> {
-        self.nodes.take_new().into_iter().map(Term).collect()
+        let new = self.nodes.take_new();
+        new.into_iter().map(|number| self.term(number)).collect()
     }
     /// `None`: it was given up.
     pub(crate) fn find_node(&self, term: Term) -> Option<&Node> {
-        self.nodes.find(term.0)
+        let node = self.nodes.find(term.bits)?;
+        (self.nodes.generation(term.bits) == term.generation).then_some(node)
     }
     /// Gives a term up that nobody holds. Its children are still held by it.
-    pub(crate) fn take(&mut self, term: Term, trial: Trial) -> (Kind, Children) {
-        let Node { kind, children, .. } = self.nodes.take(term.0);
-        self.ids.remove(hash_of(kind, &children), term.0);
+    pub(crate) fn take(&mut self, term: Term, trial: Trial) -> Node {
+        self.nodes.generation(term.bits).check(term.generation);
+        let node = self.nodes.take(term.bits);
+        self.ids.remove(hash_of(node.kind, &node.children), term.bits);
         // The type that it refers to knows the reference by its number.
-        if let (Kind::Ref(mutability), &[_, to]) = (kind, &children[..]) {
+        if let (Kind::Ref(mutability), &[_, to]) = (node.kind, &node.children[..]) {
             let shift = reference_shift(mutability);
             let is_goal = matches!(self.kind(to), Kind::Assoc(_));
-            let note = self.nodes.get_mut(to.0).note.get_mut();
-            if !is_goal && (*note >> shift) as u32 == term.0 && !trial.has(Mistake::ReferenceStays) {
+            let note = self.nodes.get_mut(to.bits).note.get_mut();
+            if !is_goal && (*note >> shift) as u32 == term.bits && !trial.has(Mistake::ReferenceStays) {
                 *note &= !(0xFFFF_FFFF << shift);
             }
         }
-        (kind, children)
+        node
     }
     pub(crate) fn take_new_texts(&mut self) -> Vec<TextId> {
         std::mem::take(&mut self.texts.get_mut().unwrap().new)
@@ -605,7 +657,7 @@ impl Global {
                 if is_goal || known == 0 {
                     continue;
                 }
-                let there = self.find_node(Term(known));
+                let there = self.nodes.find(known);
                 if !there.is_some_and(|n| n.is(Kind::Ref(mutability), &[self.erased(), term])) {
                     return Err(format!("the type {term:?} knows a reference {known} that is not one to it"));
                 }

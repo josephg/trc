@@ -25,3 +25,5 @@ pub mod term;
 pub mod terms;
 pub mod trial;
 mod variance;
+
+pub use derust_holding::Generation;

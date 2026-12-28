@@ -1,5 +1,6 @@
 //! The bounds in scope. What each mentions is worked out once, when a set of bounds is entered, and kept with it.
-use crate::{arena::Arena, ids::*, items::Scheme, term::*, trial::*};
+use crate::{arena::Arena, ids::*, items::Scheme, tables::Held, term::*, trial::*};
+use derust_holding::{holds, holds_nothing, Holds, Weak};
 use hashbrown::HashTable;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::{
@@ -15,8 +16,9 @@ pub struct Env {
     parts: Box<[Part]>,
     cuts: Cuts,
     /// The sets that were cut down to this one. They only know it: who asks under it holds it.
-    cut_from: Mutex<Vec<EnvId>>,
+    cut_from: Weak<Mutex<Vec<EnvId>>>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Env { clauses, sized, parts, cuts, cut_from } }
 
 /// Bounds that hang together: each shares a parameter with another one of them, and none with any bound outside.
 #[derive(Debug)]
@@ -27,6 +29,7 @@ struct Part {
     /// One of them can be met by goals without parameters.
     always: bool,
 }
+holds_nothing!(Part);
 
 /// The sets that a set was cut down to, by the parts that are left.
 #[derive(Debug)]
@@ -34,6 +37,8 @@ enum Cuts {
     Few(Box<[OnceLock<EnvId>]>),
     Many(RwLock<FxHashMap<Box<[bool]>, EnvId>>),
 }
+// It only knows them.
+holds_nothing!(Cuts);
 
 impl Cuts {
     const FEW: usize = 5;
@@ -102,7 +107,7 @@ impl Env {
             clauses,
             sized: are_sized,
             parts: parts.into(),
-            cut_from: Mutex::default(),
+            cut_from: Weak::default(),
         }
     }
 
@@ -224,14 +229,16 @@ impl Envs {
     pub(crate) fn find(&self, id: EnvId) -> Option<&Env> {
         self.all.find(id.0)
     }
-    /// Gives a set up that nobody holds: its bounds, which it held.
-    pub(crate) fn take(&mut self, id: EnvId, trial: Trial) -> Vec<Scheme> {
+    /// Gives a set up that nobody holds: what it held.
+    pub(crate) fn take(&mut self, id: EnvId, trial: Trial) -> Vec<Held> {
         let env = self.all.take(id.0);
+        let mut held = vec![];
+        env.each_held(&mut |part| held.push(part));
         let hash = FxBuildHasher.hash_one(&env.clauses[..]);
         if let Ok(entry) = self.ids.get_mut().unwrap().find_entry(hash, |&i| i == id) {
             entry.remove();
         }
-        for from in env.cut_from.into_inner().unwrap() {
+        for from in env.cut_from.0.into_inner().unwrap() {
             // One that is gone may have left its number to another, which then does not know this one.
             if self.all.find(from.0).is_some() && !trial.has(Mistake::CutStays) {
                 self.all.get_mut(from.0).cuts.forget(id);
@@ -242,7 +249,7 @@ impl Envs {
                 self.all.get_mut(cut.0).cut_from.get_mut().unwrap().retain(|from| *from != id);
             }
         }
-        env.clauses
+        held
     }
     pub(crate) fn is_crowded(&self) -> bool {
         self.all.is_crowded()

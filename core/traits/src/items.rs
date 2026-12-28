@@ -1,5 +1,7 @@
 //! What the solver asks about items, and in what form it wants the answers.
+use crate::tables::Held;
 use crate::{env::Envs, heads::Bucket, heads::Head, ids::*, known::Known, known::Mode, known::Rules, term::*};
+use derust_holding::{holds, holds_nothing};
 use rustc_hash::FxHashMap;
 
 /// All that the solver knows of the project comes through this.
@@ -45,6 +47,7 @@ pub struct Scheme {
     /// With the lifetimes as they are written.
     pub written: Term,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Scheme { erased, written } }
 
 /// The items that the solver itself has to find.
 #[derive(Clone, Copy, Debug, Default)]
@@ -135,6 +138,10 @@ pub struct Trait {
     pub clauses: Vec<Scheme>,
     pub items: Vec<AssocId>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Trait {
+    is_auto, is_coinductive, is_marker, is_implicit, is_fundamental, is_dyn_compatible, is_alias, lang, params, supers,
+    clauses, items,
+} }
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Assoc {
@@ -151,6 +158,7 @@ pub struct Assoc {
     /// What it demands of its arguments.
     pub clauses: Vec<Scheme>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Assoc { of, lang, is_type, params, bounds, inner_bounds, clauses } }
 
 /// How a type depends on one of its arguments.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -186,6 +194,10 @@ pub struct Adt {
     pub fields: Vec<Scheme>,
     pub clauses: Vec<Scheme>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Adt {
+    is_struct, is_phantom, is_manually_drop, has_unsafe_fields, is_fundamental, params, variances, sized, meta_sized,
+    discriminant, last, fields, clauses,
+} }
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Opaque {
@@ -198,6 +210,7 @@ pub struct Opaque {
     /// What it demands of its arguments.
     pub clauses: Vec<Scheme>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Opaque { hidden, bounds, inner_bounds, clauses } }
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct FnItem {
@@ -207,6 +220,7 @@ pub struct FnItem {
     pub signature: Scheme,
     pub clauses: Vec<Scheme>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct FnItem { is_callable, signature, clauses } }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CoroutineKind {
@@ -224,6 +238,7 @@ pub struct Coroutine {
     /// The types that it keeps while it rests.
     pub hidden: Vec<Scheme>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Coroutine { kind, is_movable, hidden } }
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Impl {
@@ -243,6 +258,9 @@ pub struct Impl {
     pub wider: Vec<ImplId>,
     pub values: FxHashMap<AssocId, AssocValue>,
 }
+holds! { impl<T: From<Held>> Holds<T> for struct Impl {
+    krate, of, is_negative, is_default, is_for_unsized, params, head, clauses, wider, values,
+} }
 
 /// What an associated type or constant is for an impl.
 #[derive(Clone, PartialEq, Debug)]
@@ -254,3 +272,5 @@ pub struct AssocValue {
     /// It stands in the impl itself, and not in the trait or in a wider impl.
     pub is_own: bool,
 }
+holds_nothing!(ParamKind, LangTrait, LangAssoc, Variance, CoroutineKind);
+holds! { impl<T: From<Held>> Holds<T> for struct AssocValue { value, is_final, is_own } }

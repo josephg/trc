@@ -49,6 +49,7 @@ pub enum Choice {
     Nothing,
     Is(Source),
 }
+derust_holding::holds_nothing!(Choice);
 
 impl Choice {
     pub fn or(self, other: Choice) -> Choice {
