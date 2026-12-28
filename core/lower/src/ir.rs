@@ -159,6 +159,9 @@ pub mod left {
 pub const NEVER: u16 = 1;
 /// `Inst::x` of a `FILL` with what is at an address.
 pub const FROM_ADDRESS: u16 = 1;
+/// `Inst::a` of an `FNADDR`: not the address of a fn, but of the table that the first type of `b`, a tuple, has for the
+/// second.
+pub const TABLE: u32 = 1;
 /// The largest offset in a `STORE`.
 pub const FAR: u32 = u16::MAX as u32;
 

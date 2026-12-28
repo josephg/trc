@@ -166,7 +166,8 @@ impl Rows {
         if self.params == params && !self.by_term.is_empty() {
             return;
         }
-        self.params = params.to_vec();
+        self.params.clear();
+        self.params.extend_from_slice(params);
         // Lifetimes alone change nothing, so most items share one table.
         let key: &[u8] = if params.iter().all(|kind| *kind == b'r') { &[] } else { params };
         self.now = match self.of_items.get(key) {

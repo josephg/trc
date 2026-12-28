@@ -881,20 +881,38 @@ impl<T: Target> Pass<'_, T> {
         let same = from.scalar == to.scalar || !floats && from.scalar & 3 == 3 && to.scalar & 3 == 3;
         Ok(Way::One(if same { r } else { self.w.one(Out::CAST, to.ty, r, from.ty.0) }))
     }
-    /// `&[T; n]` as `&[T]`.
+    /// `&[T; n]` as `&[T]`, `&T` as `&dyn Trait`, and the same in a `Box`.
     fn unsize(&mut self, value: Value, to: RowId) -> Res<Way> {
         let from = value.row()?;
-        if self.s.rows.row(from).form != Form::Pointer || self.s.rows.row(to).form != Form::Pointer {
-            return no(Refused::Unsize);
-        }
-        let (array, slice) = (self.s.rows.inner(self.t, from)?, self.s.rows.inner(self.t, to)?);
-        let is_array = matches!(self.s.rows.row(array).form, Form::Array | Form::OpenArray);
-        if !is_array || self.s.rows.row(slice).form != Form::Slice {
-            return no(Refused::Unsize);
-        }
-        let at = self.one(value)?;
-        let length = self.length_of(array);
-        Ok(Way::Two(at, length))
+        let forms = (self.s.rows.row(from).form, self.s.rows.row(to).form);
+        let in_box = match forms {
+            (Form::Pointer, Form::Pointer) => None,
+            (Form::Box { offset, wide: false }, Form::Box { offset: to, wide: true }) => Some((offset, to)),
+            _ => return no(Refused::Unsize),
+        };
+        let (sized, unsized_) = (self.s.rows.inner(self.t, from)?, self.s.rows.inner(self.t, to)?);
+        let at = match (in_box, value.way) {
+            (None, _) => self.one(value)?,
+            (Some((before, _)), Way::Memory(at, offset)) => self.w.load(self.k.usize_, at, offset + before),
+            _ => return no(Refused::NotInMemory),
+        };
+        let more = match (self.s.rows.row(sized).form, self.s.rows.row(unsized_).form) {
+            (Form::Array | Form::OpenArray, Form::Slice) => self.length_of(sized),
+            // To another trait it is a step in the table, and a struct may end in what loses its size.
+            (Form::Unsized | Form::Slice, _) | (_, Form::Slice) => return no(Refused::Unsize),
+            (_, Form::Unsized) => {
+                let both = self.t.tuple(&[self.s.rows.row(sized).ty, self.s.rows.row(unsized_).ty]);
+                self.w.raw(Out::FNADDR, 0, self.k.usize_, ir::TABLE, both.0)
+            }
+            _ => return no(Refused::Unsize),
+        };
+        let Some((_, offset)) = in_box else {
+            return Ok(Way::Two(at, more));
+        };
+        let (room, before) = self.room(to)?;
+        self.w.store(self.k.usize_, room, before + offset, at);
+        self.w.store(self.k.usize_, room, before + offset + 8, more);
+        Ok(Way::Memory(room, before))
     }
 }
 
