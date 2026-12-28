@@ -9,7 +9,8 @@
     unboxed_closures,
     fundamental,
     auto_traits,
-    negative_impls
+    negative_impls,
+    freeze_impls
 )]
 #![feature(arbitrary_self_types, const_trait_impl)]
 #![allow(internal_features, unused, incomplete_features)]
@@ -52,6 +53,21 @@ pub mod marker {
     impl<T: PointeeSized> crate::clone::Clone for &T {
         fn clone(&self) -> Self {
             *self
+        }
+    }
+}
+pub mod cell {
+    #[lang = "unsafe_cell"]
+    pub struct UnsafeCell<T> {
+        value: T,
+    }
+    impl<T> !crate::marker::Freeze for UnsafeCell<T> {}
+    pub struct Cell<T> {
+        value: UnsafeCell<T>,
+    }
+    impl<T> Cell<T> {
+        pub const fn new(value: T) -> Cell<T> {
+            Cell { value: UnsafeCell { value } }
         }
     }
 }
@@ -192,4 +208,5 @@ pub mod values {
     /// Where a panic may be asked for.
     pub fn step() {}
 }
+pub mod forever;
 pub mod programs;

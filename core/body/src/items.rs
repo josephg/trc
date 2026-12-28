@@ -266,6 +266,7 @@ lang! {
         range_full: "core::ops::range::RangeFull",
         manually_drop: "core::mem::manually_drop::ManuallyDrop",
         phantom: "core::marker::PhantomData",
+        unsafe_cell: "core::cell::UnsafeCell",
         control_flow: "core::ops::control_flow::ControlFlow",
     }
 }

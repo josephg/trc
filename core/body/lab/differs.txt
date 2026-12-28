@@ -1,0 +1,30 @@
+# Bodies that the lab reads in another way, for judge.py, which wants each of them to differ and no other.
+# `&` of a constant value is a reference to a constant (src/forever.rs), where the lab borrows a temporary:
+bstr::utf8::{impl#14}::next
+hashbrown::control::group::sse2::{impl#3}::static_empty
+rayon::vec::{impl#20}::drop
+clap_builder::builder::value_parser::{impl#35}::parse
+clap_builder::builder::value_parser::{impl#87}::parse_ref
+clap_builder::builder::value_parser::{impl#100}::parse_ref_
+clap_builder::parser::arg_matcher::{impl#2}::start_custom_group
+clap_builder::parser::parser::{impl#1}::parse
+clap_builder::parser::parser::{impl#1}::parse_short_arg
+clap_builder::parser::parser::{impl#1}::parse_opt_value
+regex_automata::dfa::dense::{impl#3}::get_prefilter
+regex_automata::hybrid::dfa::{impl#21}::get_prefilter
+regex_automata::meta::regex::{impl#35}::get_prefilter
+regex_automata::nfa::thompson::backtrack::{impl#3}::get_prefilter
+regex_automata::nfa::thompson::pikevm::{impl#3}::get_prefilter
+regex_automata::util::captures::{impl#13}::pattern_names
+regex_automata::util::captures::{impl#26}::empty
+syn::path::printing::print_parenthesized_generic_arguments
+tokio::runtime::task::raw::vtable
+tokio::sync::task::atomic_waker::{impl#2}::do_register
+# Only the value of the constant behind the `&` tells which of both it is (`Missing::ConstantByValue`):
+serde_json::value::{impl#9}::default
+time::serde::visitor::{impl#0}::visit_str
+time::serde::visitor::{impl#2}::visit_str
+time::serde::visitor::{impl#3}::visit_str
+time::serde::visitor::{impl#4}::visit_str
+time::serde::visitor::{impl#5}::visit_str
+time::serde::visitor::{impl#6}::visit_str
