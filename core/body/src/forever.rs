@@ -7,12 +7,12 @@
 //! The instructions that computed the value were written before its `&` was read. Those that may panic stay, as in
 //! rustc: `&(u8::MAX + 1)` panics where it stands. What has no value, as `1 / 0`, is no constant.
 //!
-//! Not here: functions that rustc lets run for this (`#[rustc_promotable]`, such as `Duration::from_secs`), but for
-//! `a..=b`; the door does not tell which they are.
+//! A call is a constant if rustc has marked its function for this (`#[rustc_promotable]`, such as `size_of` and
+//! what `a..=b` calls).
 
 use crate::{
     check::Check,
-    code::{BinOp, Coercion, Const, ConstIx, Inst, Op, Operand, Proj, View},
+    code::{BinOp, Callee, Coercion, Const, ConstIx, Inst, Op, Operand, Proj, View},
     door::Door,
     emit::Pl,
     items::Container,
@@ -46,7 +46,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         let nop = Inst::of(Op::Nop, self.sol.ty.plain.unit);
         for inst in spent {
             let inst = &mut self.s.f.code.insts[inst];
-            if matches!(inst.op, Op::Make | Op::Repeat | Op::Coerce) {
+            if matches!(inst.op, Op::Make | Op::Repeat | Op::Coerce | Op::Call) {
                 *inst = nop
             }
         }
@@ -126,12 +126,12 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                 }
                 return self.constant_of(held, &mut Vec::new());
             }
-            // The one call that is written as an operator. The third field: it is not at its end.
-            Op::Call if self.is_new_range(inst.ty) => {
-                let mut parts = self.constants_of(inst.a, inst.n.into(), spent)?;
-                parts.push(self.new_const(self.sol.ty.plain.bool, Const::Int(0)));
-                Const::Tree { variant: 0, parts }
-            }
+            Op::Call => match self.s.out.callees[inst.b as usize] {
+                Callee::Fn { id, args, .. } if self.sol.door.func(id).is_promotable => {
+                    Const::Call { of: id, args, parts: self.constants_of(inst.a, inst.n.into(), spent)? }
+                }
+                _ => return Err(Not::Constant),
+            },
             _ => return Err(Not::Constant),
         };
         spent.push(at);
@@ -194,19 +194,16 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             .closure_id(closure)
             .is_some_and(|id| !self.sol.s.closures[id.index()].mentions)
     }
-    fn is_new_range(&self, ty: Ty) -> bool {
-        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if adt == self.sol.lang.range_inclusive)
-    }
 
     fn may_stay(&mut self, at: ConstIx) -> Result<ConstIx, Not> {
         match (self.has(at, Has::Cell), self.has(at, Has::Drop)) {
-            (Tri::No, Tri::No) => Ok(at),
-            (Tri::Yes, _) | (_, Tri::Yes) => Err(Not::Constant),
-            _ => Err(Not::Told(Missing::ConstantByValue)),
+            (Ok(false), Ok(false)) => Ok(at),
+            (Ok(true), _) | (_, Ok(true)) => Err(Not::Constant),
+            (Err(missing), _) | (_, Err(missing)) => Err(Not::Told(missing)),
         }
     }
-    /// `Maybe`: the value of a constant with a name would have to be known.
-    fn has(&mut self, at: ConstIx, what: Has) -> Tri {
+    /// `Err`: the door does not know a constant whose value has to tell.
+    fn has(&mut self, at: ConstIx, what: Has) -> Result<bool, Missing> {
         let (ty, value) = self.s.out.consts[at.index()].clone();
         // All of a temporary is dropped, whichever field is meant.
         if let (Has::Drop, Const::Field { of, .. }) = (what, &value) {
@@ -217,10 +214,10 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             Has::Drop => self.sol.drops(ty) != Tri::No,
         };
         if !by_type {
-            return Tri::No;
+            return Ok(false);
         }
         match value {
-            Const::Empty | Const::Tree { .. } if self.has_itself(ty, what) => Tri::Yes,
+            Const::Empty | Const::Tree { .. } if self.has_itself(ty, what) => Ok(true),
             Const::Tree { parts, .. } => self.any_has(&parts, what),
             Const::Bin { sides, .. } => self.any_has(&sides, what),
             Const::Un { of, .. }
@@ -230,21 +227,24 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             | Const::Field { of, .. } => self.has(of, what),
             // rustc goes by the type for one of a trait, as each impl has its own.
             Const::Item(id, _) => match self.sol.const_(id).container {
-                Container::Trait(_) => Tri::Yes,
-                _ if self.always_has(ty, what) => Tri::Yes,
-                _ => Tri::Maybe,
+                Container::Trait(_) => Ok(true),
+                _ if self.always_has(ty, what) => Ok(true),
+                _ => self.sol.door.qualities(id).map(|has| match what {
+                    Has::Cell => has.cell,
+                    Has::Drop => has.drops,
+                }),
             },
-            Const::Param(_) => Tri::Yes,
-            Const::Int(_) | Const::Float(_) | Const::Str(_) | Const::Empty | Const::Format | Const::Ref(_) => Tri::No,
+            Const::Param(_) | Const::Call { .. } => Ok(true),
+            Const::Int(_) | Const::Float(_) | Const::Str(_) | Const::Empty | Const::Format | Const::Ref(_) => Ok(false),
         }
     }
-    fn any_has(&mut self, parts: &[ConstIx], what: Has) -> Tri {
-        let mut any = Tri::No;
+    fn any_has(&mut self, parts: &[ConstIx], what: Has) -> Result<bool, Missing> {
+        let mut any = Ok(false);
         for part in parts {
             match self.has(*part, what) {
-                Tri::Yes => return Tri::Yes,
-                Tri::Maybe => any = Tri::Maybe,
-                Tri::No => {}
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                missing => any = missing,
             }
         }
         any

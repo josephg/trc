@@ -5,6 +5,7 @@
     judge.py --quick        the same for three small crates
     judge.py --count        also the instructions of the processor for each body, beside those of the build NAME (--beside NAME)
     judge.py --asserts      with the checks of the reader's own state turned on
+    judge.py --accept       also writes a new list for differs.txt, of the bodies whose instructions are not the lab's
     judge.py --keep NAME    keeps the build under this name
 
 The lab is designs/joined-tuned. What it said and wrote lies in /scratch/derust/tuned, its data in /scratch/derust/joined/out.
@@ -27,8 +28,7 @@ OUT = "/scratch/derust/core-body"
 CRATES = """bstr@1.12.1 hashbrown@0.17.2 serde_json@1.0.157 itertools@0.15.0 time@0.3.55 rayon@1.12.0 clap_builder@4.6.7 serde_core@1.0.230
 regex_automata@0.4.19 syn@3.0.12 tokio@1.54.1""".split()
 QUICK = ["bstr@1.12.1", "hashbrown@0.17.2", "serde_json@1.0.157"]
-# The lab has 7 more right; differs.txt names them.
-BODIES, RIGHT = 22_463, 21_664
+BODIES, RIGHT = 22_463, 21_671
 # The comparison leaves some facts out on purpose, so a change of one of them is not found.
 SPOILT = 498
 
@@ -77,8 +77,9 @@ def bodies_of(said):
 
 
 def known_to_differ():
+    """By body: the hash of the instructions that it has instead of the lab's."""
     lines = read(f"{HERE}/differs.txt").splitlines()
-    return {line for line in lines if not line.startswith("#")}
+    return {name: digest for digest, name in (line.split(" ", 1) for line in lines if not line.startswith("#"))}
 
 
 def is_refused(text):
@@ -91,29 +92,27 @@ def judge(binary, crate):
     right, total = map(int, re.search(r"^\S+: (\d+) of (\d+) right", said, re.M).groups())
     spoilt = run(binary, crate, "spoil")
     missed, _ = map(int, re.search(r"^\S+: (\d+) of (\d+) right", spoilt, re.M).groups())
-    differ, listed, seen = [], known_to_differ(), set()
+    differ, listed, others = [], known_to_differ(), {}
     theirs = bodies_of(read(f"{LAB}/said/{LAB_BUILD}/{crate}--tree"))
     known, refused = set(theirs), {name for name, text in theirs if is_refused(text)}
     # The lab had no name for what it could not read, and called it an error.
     for name, text in bodies_of(said):
         if (name, text) not in known and not (text.startswith("    missing") and name in refused):
-            seen.add(name)
             lab = next((x for n, x in theirs if n == name), "right")
-            if name not in listed:
-                differ.append(f"said of {name}:\n{text}\n  the lab:\n{lab}")
+            differ.append(f"said of {name}:\n{text}\n  the lab:\n{lab}")
     code = run(binary, crate, "code").splitlines()
     old = read(f"{LAB}/code/{LAB_BUILD}/{crate}").splitlines()
     for ours, lab in zip(code, old):
         name = ours.split(" ", 2)[2]
         if ours != lab and not ours.startswith("left-out ") and not (ours.startswith("refused ") and name in refused):
-            seen.add(name)
-            if name not in listed:
-                differ.append(f"code: {ours}\n   lab {lab}")
+            others[name] = ours.split(" ")[0]
+            if listed.get(name) != others[name]:
+                differ.append(f"code: {ours}\n   lab {lab}\n   differs.txt: {listed.get(name)}")
     if len(code) != len(old):
         differ.append(f"code of {len(code)} bodies, of the lab {len(old)}")
     names = {line.split(" ", 2)[2] for line in code}
-    differ += [f"{name} is in differs.txt, but is as in the lab" for name in sorted((listed & names) - seen)]
-    return crate, total, right, missed, len(code), differ
+    differ += [f"{name} is in differs.txt, but is as in the lab" for name in sorted((set(listed) & names) - set(others))]
+    return crate, total, right, missed, len(code), differ, others
 
 
 def count(binary, crate):
@@ -134,6 +133,7 @@ def main():
     parser.add_argument("--count", action="store_true")
     parser.add_argument("--asserts", action="store_true")
     parser.add_argument("--beside", default="imported")
+    parser.add_argument("--accept", action="store_true")
     parser.add_argument("--keep")
     parser.add_argument("-j", type=int, default=int(os.environ.get("CORES", 2)), help="how many crates at once")
     args = parser.parse_args()
@@ -150,13 +150,18 @@ def main():
         shutil.copy2(binary, f"{OUT}/bin/{args.keep}")
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda x: judge(binary, x), crates))
-    bodies, right, missed, written, differ = 0, 0, 0, 0, []
-    for crate, total, good, unseen, code, other in results:
+    bodies, right, missed, written, differ, others = 0, 0, 0, 0, [], {}
+    for crate, total, good, unseen, code, other, instead in results:
+        others |= instead
         print(f"  {crate:24} {good:6} of {total:6} right, {unseen:4} spoilt facts not found, {code:6} compared with the lab, {len(other)} differ")
         bodies, right, missed, written, differ = bodies + total, right + good, missed + unseen, written + code, differ + other
     print(f"{right} of {bodies} bodies right; of {bodies} spoilt ones {missed} not found; instructions of {written} compared, {len(differ)} differ")
     for text in differ[:20]:
         print(text[:600])
+    if args.accept:
+        with open(f"{OUT}/differs.txt", "w") as f:
+            f.write("".join(f"{others[name]} {name}\n" for name in sorted(others)))
+        print(f"{len(others)} bodies that differ from the lab: {OUT}/differs.txt")
     if args.count:
         for crate in ("serde_json@1.0.157", "regex_automata@0.4.19", "syn@3.0.12", "rayon@1.12.0", "clap_builder@4.6.7"):
             new, old = count(binary, crate), count(f"{OUT}/bin/{args.beside}", crate)

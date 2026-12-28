@@ -82,6 +82,9 @@ fn item<'tcx>(o: &mut Out<'tcx>, d: DefId) {
                 open(tcx, d),
                 names(tcx, d)
             ));
+            if tcx.lookup_const_stability(d).is_some_and(|s| s.promotable) {
+                o.line(format!("promotable {n}"))
+            }
         }
         DefKind::Struct | DefKind::Enum | DefKind::Union => {
             let n = o.meet('a', d);
@@ -165,6 +168,14 @@ fn item<'tcx>(o: &mut Out<'tcx>, d: DefId) {
                 o.def(p)
             });
             o.line(format!("con {n} {} {kind} {t} {up} {}", tcx.item_name(d), generics(tcx, d)));
+            // One of a trait is judged by its type, and so is each whose type tells enough.
+            let of_trait = tcx.opt_associated_item(d).is_some() && tcx.def_kind(tcx.parent(d)) == DefKind::Trait;
+            let ty = tcx.type_of(d).instantiate_identity().skip_norm_wip();
+            let env = ty::TypingEnv::non_body_analysis(tcx, d);
+            if kind == 'c' && !of_trait && (!ty.is_freeze(tcx, env) || ty.needs_drop(tcx, env)) {
+                let has = tcx.mir_const_qualif(d);
+                o.line(format!("qualities {n} {} {}", has.has_mut_interior as u8, has.needs_drop as u8))
+            }
         }
         DefKind::TyAlias => {
             let n = o.def(d);

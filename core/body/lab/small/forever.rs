@@ -19,6 +19,8 @@ const N: i32 = 3;
 const CELL: Cell<i32> = Cell::new(1);
 const NO_CELL: Option<Cell<i32>> = None;
 const NO_DROP: Option<R> = None;
+const SOME_CELL: Option<Cell<i32>> = Some(Cell::new(1));
+const SOME_DROP: Option<R> = Some(R(1));
 const PAIR: (i32, u8) = (1, 2);
 pub trait Has {
     const IT: Option<Cell<i32>>;
@@ -113,6 +115,12 @@ pub mod yes {
     pub fn empty() -> &'static mut [i32; 0] {
         &mut []
     }
+    pub fn no_cell_by_name() -> &'static Option<Cell<i32>> {
+        &NO_CELL
+    }
+    pub fn no_drop_by_name() -> &'static Option<R> {
+        &NO_DROP
+    }
     pub fn block() -> &'static i32 {
         &{ 1 + 2 }
     }
@@ -130,6 +138,12 @@ pub mod no {
     }
     pub fn some_cell() {
         let x: &Option<Cell<i32>> = &Some(CELL);
+    }
+    pub fn some_cell_by_name() {
+        let x: &Option<Cell<i32>> = &SOME_CELL;
+    }
+    pub fn some_drop_by_name() {
+        let x: &Option<R> = &SOME_DROP;
     }
     pub fn of_a_trait<T: Has>() {
         let x: &Option<Cell<i32>> = &T::IT;
@@ -153,15 +167,9 @@ pub mod no {
         let x: &dyn Fn() -> i32 = &move || n;
     }
 }
-/// rustc looks at the value, which the reader does not have: it says so by name.
+/// rustc looks at a number that the reader does not have: it says so by name.
 pub mod by_value {
     use super::*;
-    pub fn no_cell() -> &'static Option<Cell<i32>> {
-        &NO_CELL
-    }
-    pub fn no_drop() -> &'static Option<R> {
-        &NO_DROP
-    }
     pub fn divisor() -> &'static i32 {
         &(6 / N)
     }

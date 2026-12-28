@@ -317,6 +317,12 @@ pub enum Const {
     },
     /// As often as the type of this constant says.
     Repeat(ConstIx),
+    /// Of a function that is `is_promotable`.
+    Call {
+        of: FnId,
+        args: Tys,
+        parts: Vec<ConstIx>,
+    },
     /// Of a tuple or struct.
     Field {
         of: ConstIx,

@@ -11,7 +11,7 @@ SMALL_LIST="$X/list.rs" rustc +$V --edition 2024 --cap-lints=allow run.rs -o "$X
 #![allow(unused, arithmetic_overflow, unconditional_panic)]
 pub use std::{cell, ops, option};
 pub mod ops_function { pub use std::ops::Fn; }
-pub mod values { pub struct R(i32); impl Drop for R { fn drop(&mut self) {} } pub fn make(n: i32) -> R { R(n) } }
+pub mod values { pub struct R(pub i32); impl Drop for R { fn drop(&mut self) {} } pub fn make(n: i32) -> R { R(n) } }
 fn main() {}
 R
 echo 'pub mod forever {'; sed -e '/^\/\/!/d; s/crate::ops::function::/crate::ops_function::/; s/crate::ops::range::/crate::ops::/' -e '/^pub mod no {/,/^}/ s/: &\(.*\) = /: \&'"'static"' \1 = /' forever.rs; echo '}'; } > "$X/forever.rs"
