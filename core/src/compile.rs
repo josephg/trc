@@ -424,7 +424,9 @@ fn put_together<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize, mut clo
         if missing.is_empty() {
             break order;
         }
-        // `reach` makes all that it is asked for, or there is an error.
+        // `reach` makes all that it is asked for, or there is an error. Several may refer to the same one.
+        missing.sort_unstable();
+        missing.dedup();
         if let Some(i) = missing.iter().find(|i| !asked.insert(**i)) {
             panic!("instance {i} has no code although it was asked for");
         }
