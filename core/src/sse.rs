@@ -722,7 +722,7 @@ impl Cg<X64> {
         let k = g.layout(g.inner(ret)).kind;
         if b.extra[ins.b as usize] & GRET != 0 {
             if k != 0 && sret != NOREF {
-                let h = !self.home[ri(sret)];
+                let h = self.home[ri(sret)].in_frame();
                 self.mem(true, k & 7, Self::A, SP, h);
             }
             return;

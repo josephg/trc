@@ -320,7 +320,7 @@ impl Plan<'_> {
 
 impl Vecs {
     /// `free`: registers that nobody else in this fn uses. `certain`: the program is only for processors with AVX.
-    pub fn plan(&mut self, g: &G, b: &Ir, home: &[i32], free: u32, certain: bool) {
+    pub fn plan(&mut self, g: &G, b: &Ir, home: &[crate::cg::LivesBits], free: u32, certain: bool) {
         self.of.clear();
         self.all.clear();
         self.steps.clear();
@@ -356,7 +356,7 @@ impl Vecs {
         let mut candidates = vec![];
         for (l, x) in b.locals.iter().enumerate() {
             let pair = x.flags & PAIR != 0 || l != 0 && b.locals[l - 1].flags & PAIR != 0;
-            if x.flags & MEM == 0 || x.flags & DFLAG != 0 || pair || x.ty == Ty::NONE || home[l] >= 0 {
+            if x.flags & MEM == 0 || x.flags & DFLAG != 0 || pair || x.ty == Ty::NONE || !home[l].is_in_frame() {
                 continue;
             }
             let layout = g.layout(res(g, b.ltres, x.ty));
@@ -568,7 +568,7 @@ where
             let (l, r, bytes) = self.vecs.all[set.trailing_zeros() as usize];
             set &= set - 1;
             if r != NONE {
-                let off = !self.home[l as usize];
+                let off = self.home[l as usize].in_frame();
                 self.vec_mem(store, r, bytes, Self::SP, off);
             }
         }
