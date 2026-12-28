@@ -936,7 +936,8 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
     // Where a reference is what was meant nothing else is proposed.
     let implementers = unmet
         .filter(|unmet| unmet.borrowed.is_none())
-        .and_then(|unmet| unless_wrong(|| crate::implementers::remark(g, unmet)).flatten());
+        // This may be told while code is made, but what found the error knew no hidden types.
+        .and_then(|unmet| unless_wrong(|| crate::fail::hiding(|| crate::implementers::remark(g, unmet))).flatten());
     let cast = e.more.as_ref().and_then(|more| more.cast.as_ref()).map(|(from, to)| Remark {
         level: "note",
         text: format!("required for the cast from `{from}` to `{to}`"),
