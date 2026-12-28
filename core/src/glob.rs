@@ -376,7 +376,7 @@ impl Adt {
     /// The type of the discriminant, if `#[repr(..)]` says one.
     #[inline]
     pub fn int_type(&self) -> Option<Ty> {
-        Some(Ty::of_bits(self.repr >> crate::attr::INT)).filter(|t| *t != t::UNIT)
+        Some(Ty::of_bits((self.repr & crate::attr::INT_TYPE) >> crate::attr::INT)).filter(|t| *t != t::UNIT)
     }
     /// `struct name;`, in the crate that is first of all.
     pub fn unit(name: u32) -> Adt {

@@ -722,7 +722,7 @@ pub fn signatures(g: &G, lib: bool) {
     g.ready.put(3);
     for a in own_adts(g) {
         g.alone(|| {
-            if a.repr & attr::TRANSPARENT != 0 || a.repr & attr::SIMD != 0 && !a.is_enum() {
+            if a.repr & attr::TRANSPARENT != 0 || a.repr & attr::SIMD != 0 {
                 attr::thin(g, a);
             }
             if a.repr & (attr::C | attr::PACKED) == attr::C | attr::PACKED {

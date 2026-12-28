@@ -1911,7 +1911,7 @@ pub fn uses(g: &G, p: u32, end: u32) -> Option<Vec<u32>> {
     }
 }
 /// `Adt::repr`: in the bits `LOG` log2 of the alignment that `ALIGNED` asks for at least, or `PACKED` allows at most
-/// for fields; from bit `INT` on the integer type for the discriminant, or 0.
+/// for fields; in the bits `INT_TYPE` the integer type for the discriminant, or 0: see `Adt::int_type`.
 pub const LOG: u32 = 31;
 pub const ALIGNED: u32 = 32;
 pub const PACKED: u32 = 64;
@@ -1920,16 +1920,22 @@ pub const TRANSPARENT: u32 = 256;
 /// Not from an attribute: it is a union.
 pub const UNION: u32 = 512;
 pub const INT: u32 = 10;
+pub const INT_TYPE: u32 = 31 << INT;
 /// Nor is this: there is an impl of `CoerceUnsized` for it.
-pub const COERCE: u32 = 1 << INT;
+pub const COERCE: u32 = 1 << 15;
 /// One of `LegacyReceiver`.
-pub const RECV: u32 = 2 << INT;
-/// `repr(simd)`: a vector of the array in it. An enum has part of its integer type there, as with the two above.
-pub const SIMD: u32 = 4 << INT;
+pub const RECV: u32 = 1 << 16;
+/// `repr(simd)`: a vector of the array in it.
+pub const SIMD: u32 = 1 << 17;
 /// `#[fundamental]`.
-pub const LIKEREF: u32 = 8 << INT;
+pub const LIKEREF: u32 = 1 << 18;
 /// `type T;` of an `extern` block.
-pub const FOREIGN: u32 = 16 << INT;
+pub const FOREIGN: u32 = 1 << 19;
+const _: () =
+    assert!(apart(&[LOG, ALIGNED, PACKED, C, TRANSPARENT, UNION, INT_TYPE, COERCE, RECV, SIMD, LIKEREF, FOREIGN]));
+const _: () = assert!(t::U128.bits() <= INT_TYPE >> INT);
+/// The fields of such a type stay in the order in which they are written. That is only promised for the first two.
+pub const IN_ORDER: u32 = C | INT_TYPE | COERCE | RECV | SIMD | LIKEREF | FOREIGN;
 /// What `#[repr(..)]` among the attributes at `p..end` says about `a`.
 #[cold]
 pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
@@ -2022,7 +2028,7 @@ pub fn repr(g: &G, p: u32, end: u32, a: &Adt) -> u32 {
                     if !en {
                         fail(at, "attribute should be applied to an enum");
                     }
-                    if r >> INT != 0 && r >> INT != x.bits() {
+                    if r & INT_TYPE != 0 && r & INT_TYPE != x.bits() << INT {
                         fail(at, "conflicting representation hints");
                     }
                     r |= x.bits() << INT;
@@ -2076,7 +2082,7 @@ pub fn llvm(g: &G, (f, n): (LinkedBits, u32), b: u32) -> bool {
 /// Has a `transparent` type at most one field that is not empty?
 #[cold]
 pub fn thin(g: &G, a: &Adt) {
-    if a.repr & SIMD != 0 && !a.is_enum() {
+    if a.repr & SIMD != 0 {
         if a.nf != 1 {
             fail(
                 a.tok,
@@ -2199,7 +2205,7 @@ impl G {
                 } else {
                     &[]
                 };
-                a.repr & what & if a.is_enum() { !SIMD } else { !0 } != 0
+                a.repr & what != 0
                     || (a.f0..a.f0 + a.nf).any(|i| self.inside(self.subst(self.fields[i as usize].ty, l), what))
             }
             _ => false,
