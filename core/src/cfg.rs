@@ -15,13 +15,13 @@ struct Set {
 pub struct Cfg {
     pub seen: crate::checkcfg::Seen,
     set: OnceLock<Set>,
-    old: Mutex<Vec<(u32, &'static Set)>>,
+    old: Mutex<Vec<(ModId, &'static Set)>>,
 }
 impl G {
     /// Is the crate whose code this thread reads of edition 2024 or later?
     pub fn since2024(&self) -> bool {
         let m = crate::image::away();
-        if m == 0 { self.crates.last() } else { self.crate_with(m) }
+        m.map_or_else(|| self.crates.last(), |m| self.crate_with(m))
             .unwrap()
             .edition
             .as_str()
@@ -29,10 +29,9 @@ impl G {
     }
     /// Any thread may be the first to ask, also while others are lexing: adding symbols is safe at any time.
     fn cfgs(&self) -> &Set {
-        let m = crate::image::away();
-        if m == 0 {
+        let Some(m) = crate::image::away() else {
             return self.cfg.set.get_or_init(|| self.cfg_set(self.crates.last().unwrap()));
-        }
+        };
         let mut l = self.cfg.old.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(x) = l.iter().find(|x| x.0 == m) {
             return x.1;

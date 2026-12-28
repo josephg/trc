@@ -11,7 +11,7 @@ struct BodyNames {
     ahead: Vec<u32>,
     /// Is there a glob of a module of this crate? And the modules of others that have one.
     has_globs: bool,
-    libs: Vec<u32>,
+    libs: Vec<ModId>,
     /// Was there a call of a macro that defines others? They are found when the body is read.
     calls_definer: bool,
 }
@@ -220,7 +220,7 @@ impl Collect<'_> {
     /// Does the body itself, or a glob of a library in it, say what macro `sym` is?
     fn is_settled(&self, sym: u32, names: &BodyNames) -> bool {
         let from = self.m.settled();
-        let has = |m: &u32| self.g.lookup_vis(*m, MACSYM | sym, 0, from).0.is_some();
+        let has = |m: &ModId| self.g.lookup_vis(*m, MACSYM | sym, 0, from).0.is_some();
         names.local.contains(&sym) || names.libs.iter().any(has)
     }
     /// What the imports and `macro`s in the body at `q..end` say of names.
@@ -259,11 +259,11 @@ impl Collect<'_> {
         let (mods, new): (Vec<_>, Vec<_>) = x.uses.split_off(before).into_iter().partition(NotedUse::is_module);
         x.uses.extend(mods);
         // What is in modules of other crates is known.
-        let is_of_library = |noted: &&NotedUse| di(noted.def) < g.root.peek() as usize;
+        let is_of_library = |noted: &&NotedUse| ModId::of(noted.def) < g.root.peek();
         let globs = new.iter().filter(|noted| noted.brings == Brings::All);
         names
             .libs
-            .extend(globs.clone().filter(is_of_library).map(|noted| di(noted.def) as u32));
+            .extend(globs.clone().filter(is_of_library).map(|noted| ModId::of(noted.def)));
         let has_globs = globs.clone().any(|noted| !is_of_library(&noted)) || g.mac.last.load(Relaxed);
         names.has_globs |= has_globs;
         while q < end && g.tok(q) != k::SEMI {

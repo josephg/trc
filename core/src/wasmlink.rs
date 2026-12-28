@@ -111,7 +111,7 @@ fn of_library(g: &G) -> Range<usize> {
     } else {
         crate::shared::ground_len(g.fns.table)
     };
-    let first = |m: u32| {
+    let first = |m: ModId| {
         let (mut a, mut b) = (NBF.row(), end);
         while a < b {
             let c = (a + b) / 2;

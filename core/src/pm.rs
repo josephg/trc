@@ -174,7 +174,7 @@ fn with_vars(c: &mut Command, vars: &str) {
 }
 /// Enters what is in `l`: each crate is a module above all others that has only macros. Returns them, for the names in
 /// the root.
-pub fn enter(g: &G, l: &[Lib]) -> Vec<u32> {
+pub fn enter(g: &G, l: &[Lib]) -> Vec<ModId> {
     if l.is_empty() {
         return vec![];
     }
@@ -1156,7 +1156,7 @@ pub fn call(g: &G, m: &Macro, call: u32, a: &[u32], b: &[u32], place: u64, first
     }
     // A body of a library that is read again here asks again: it may have been left out of what the library was
     // compiled to.
-    let again = crate::image::away() != 0;
+    let again = crate::image::away().is_some();
     if !first && !again {
         fail(call, format!("unsupported: a call of the foreign macro `{}` here", g.name(m.name)));
     }
@@ -1248,7 +1248,7 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
         [&x, &y],
         [
             i,
-            kind | (if crate::image::away() != 0 {
+            kind | (if crate::image::away().is_some() {
                 0
             } else {
                 SPENT[0].load(Relaxed) as u32

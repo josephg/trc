@@ -2106,7 +2106,7 @@ impl Emit for Cg<X64> {
             !(f.cabi
                 && crate::inside()
                 && g.in_core(f.module)
-                && matches!(g.name(g.modules[f.module as usize].name), "soft_" | "cmp_"))
+                && matches!(g.name(g.modules[f.module].name), "soft_" | "cmp_"))
         });
         if f.is_some_and(|f| {
             if !f.code.is_ours() || g.win.no != 0 {

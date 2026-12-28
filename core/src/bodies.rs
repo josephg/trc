@@ -553,7 +553,7 @@ fn main_missing(g: &G) -> CompileError {
         foreign_main(g);
         fail(
             end_of_root(g),
-            if g.modules[g.root.peek() as usize].globs != 0 && g.clash(g.root.peek(), lex::s::MAIN, 1) {
+            if g.modules[g.root.peek()].globs != 0 && g.clash(g.root.peek(), lex::s::MAIN, 1) {
                 "`main` is ambiguous"
             } else if g.feat(Feature::NoMain) {
                 no_main(g)

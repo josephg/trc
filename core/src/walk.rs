@@ -192,8 +192,8 @@ impl<'g> Collect<'g> {
         x
     }
     /// Goes to module `m` and the textual scope `scope`, to ask only.
-    pub fn go_to(&mut self, m: u32, scope: TextScope) {
-        self.m = ModuleRef::own(m);
+    pub fn go_to(&mut self, m: ModId, scope: TextScope) {
+        self.m = ModuleRef::of(m);
         let now = &mut self.hole().now;
         (now.scope, now.order) = (Scope::at(scope), NONE);
     }

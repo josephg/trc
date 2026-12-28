@@ -290,7 +290,7 @@ impl G {
         }
     }
     /// Has the associated type declared before `q` a `where Self: Sized`?
-    fn type_wants_sized(&self, mut q: u32, m: u32) -> bool {
+    fn type_wants_sized(&self, mut q: u32, m: ModId) -> bool {
         let mut wh = false;
         loop {
             let t = self.tok(q);
@@ -1677,7 +1677,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn odd_call(&mut self, f: FnId, x: Ty, e: E, nt: u32) -> E {
         let fun = &self.g.fns[f];
-        if fun.vis != 0 {
+        if fun.vis != Vis::EVERYWHERE {
             self.see_sig(f, nt);
         }
         let gv = if fun.of_trait().is_some() {

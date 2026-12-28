@@ -969,7 +969,7 @@ impl Fx<'_> {
         let Some((ty, field)) = found else {
             return (false, error);
         };
-        if !g.sees(g.fields[field].vis & !LEAK, self.module) {
+        if !g.sees(g.fields[field].vis.module(), self.module) {
             return (true, error.label("private field, not a method"));
         }
         let error = error.label("field, not a method");

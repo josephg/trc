@@ -4,6 +4,7 @@
 //! In front of an expansion there are two tokens for each of its contexts. The first is the call, and beside it is the
 //! context or place of the macro's own tokens that this context stands for; the second says which macro it is, and has
 //! a `BodyOf` beside it.
+use crate::keys::ModId;
 use crate::{glob::G, lex::Token, load::X0};
 
 /// The tokens that one expansion wrote itself, and not got as arguments: by the first of the two tokens for it. A macro
@@ -105,7 +106,7 @@ pub enum DefinedIn {
     /// It is a `macro_rules!` in a fn, with this number in `X::locals`: it sees variables and labels of that.
     Body(u32),
     /// It is a `macro` in this module, and sees its names.
-    Module(u32),
+    Module(ModId),
 }
 impl DefinedIn {
     const MODULE: u32 = 1 << 25;
@@ -115,13 +116,13 @@ impl DefinedIn {
         match self {
             DefinedIn::Items => Self::ITEMS,
             DefinedIn::Body(number) => number,
-            DefinedIn::Module(module) => Self::MODULE | module,
+            DefinedIn::Module(module) => Self::MODULE | module.bits(),
         }
     }
     pub fn read(word: u32) -> DefinedIn {
         match word {
             Self::ITEMS => DefinedIn::Items,
-            Self::MODULE.. => DefinedIn::Module(word - Self::MODULE),
+            Self::MODULE.. => DefinedIn::Module(ModId::at(word - Self::MODULE)),
             _ => DefinedIn::Body(word),
         }
     }
@@ -172,7 +173,13 @@ fn packs_what_it_reads() {
             assert_eq!(Side::read(side.pack()), side);
         }
     }
-    for home in [DefinedIn::Items, DefinedIn::Body(0), DefinedIn::Body(7), DefinedIn::Module(0), DefinedIn::Module(7)] {
+    for home in [
+        DefinedIn::Items,
+        DefinedIn::Body(0),
+        DefinedIn::Body(7),
+        DefinedIn::Module(ModId::TOP),
+        DefinedIn::Module(ModId::at(7)),
+    ] {
         assert_eq!(DefinedIn::read(home.pack()), home);
     }
 }

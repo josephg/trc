@@ -97,7 +97,7 @@ impl<'g> InOrder<'g> {
                     Mark::Macro(m, after) => self.define(m, *ids.next().unwrap(), *after),
                     Mark::Hole => {
                         let hole = left.next().unwrap();
-                        let module = ModuleRef::own(mods.module(hole.module));
+                        let module = ModuleRef::of(mods.module(hole.module));
                         self.fill(Hole { module, ..*hole }, fill_all);
                     }
                 }

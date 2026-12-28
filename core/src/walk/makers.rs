@@ -148,7 +148,7 @@ impl Makers {
         let mut makers = Makers { names: vec![false; g.syms.count()], has_any: false, local: vec![] };
         // A `macro_rules!` that its crate keeps to itself is not meant here; a `macro` may be, by its path.
         for m in g.macs_below().map(|i| &g.mac.defs[i]) {
-            if m.items && (m.exported || g.core.peek().0 == 0 || m.path) {
+            if m.items && (m.exported || !g.has_our_core() || m.path) {
                 makers.add(m.name);
             }
         }
@@ -239,7 +239,7 @@ impl Makers {
                 for i in imports(chunks).filter(|i| i.name != i.sym) {
                     if self.has(i.sym) && self.add(i.name) {
                         has_more = true;
-                        if VisRef::of_bits(i.vis) == VisRef::EVERYWHERE {
+                        if VisRef::of_row(i.vis) == VisRef::EVERYWHERE {
                             renamed.push((i.name, g.root.peek()));
                         }
                     }

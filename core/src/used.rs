@@ -88,8 +88,8 @@ pub fn unused(g: &G, methods: &[(u32, Option<TraitId>)]) -> Vec<(u32, String)> {
 }
 /// Each `use m::*` of a module that has nothing to be seen from there.
 fn nothing(g: &G) -> Vec<(u32, String)> {
-    let modules = |m: u32| {
-        let mut next = g.modules[m as usize].globs;
+    let modules = |m: ModId| {
+        let mut next = g.modules[m].globs;
         std::iter::from_fn(move || {
             if next == 0 {
                 return None;
@@ -100,15 +100,15 @@ fn nothing(g: &G) -> Vec<(u32, String)> {
         })
     };
     // Where the `*` is told of, the module with the `use`, and the one that it names.
-    let mut l: Vec<(u32, u32, u32)> = vec![];
+    let mut l: Vec<(u32, ModId, ModId)> = vec![];
     for im in (0..g.imports.len())
         .map(|i| &g.imports[i])
         .filter(|im| im.flags & GLOB != 0 && g.mine(im.tok))
     {
         let target = modules(im.module)
-            .find(|x| dk(*x) == d::MOD && g.modules[di(*x)].name == im.sym)
-            .map(|x| di(x) as u32);
-        if let Some(m) = target.filter(|m| g.own(g.modules[*m as usize].tok) && g.modules[*m as usize].globs == 0) {
+            .find(|x| dk(*x) == d::MOD && g.modules[ModId::of(*x)].name == im.sym)
+            .map(ModId::of);
+        if let Some(m) = target.filter(|m| g.own(g.modules[*m].tok) && g.modules[*m].globs == 0) {
             l.push((im.tok, im.module, m));
         }
     }
@@ -122,7 +122,7 @@ fn nothing(g: &G) -> Vec<(u32, String)> {
         });
     });
     l.into_iter()
-        .map(|x| (x.0, format!("unused import: `{}::*`", g.name(g.modules[x.2 as usize].name))))
+        .map(|x| (x.0, format!("unused import: `{}::*`", g.name(g.modules[x.2].name))))
         .collect()
 }
 /// Imports of what their names mean without them.
@@ -544,9 +544,9 @@ impl Scan<'_> {
         !own.is_empty() && own.iter().all(|(ns, d)| self.without(m, l.name, *ns, *d) == *d)
     }
     /// What the name `sym` means in module `m` if that does not say so itself, `it` being what it says.
-    fn without(&self, m: u32, sym: u32, ns: usize, it: Def) -> Def {
+    fn without(&self, m: ModId, sym: u32, ns: usize, it: Def) -> Def {
         let g = self.g;
-        let x = &g.modules[m as usize];
+        let x = &g.modules[m];
         let mut r = if x.globs != 0 {
             g.lookup_globs::<false, false>(m, sym, ns, m).0
         } else {
@@ -599,7 +599,7 @@ impl Scan<'_> {
             let macros = if krate.is_none() {
                 vec![]
             } else {
-                crate::collect::macros_of(g, di(krate) as u32)
+                crate::collect::macros_of(g, ModId::of(krate))
             };
             // Those of a proc macro crate are not known here.
             if !macros.is_empty() && !macros.iter().any(|m| used(m.0 & !crate::mac::MACSYM)) {

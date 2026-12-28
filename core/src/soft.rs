@@ -360,7 +360,7 @@ impl Fx<'_> {
     }
     /// The name `f16` or `f128` before here as a type.
     #[cold]
-    pub(super) fn odd_float(&self, m: u32, sym: u32) -> Def {
+    pub(super) fn odd_float(&self, m: ModId, sym: u32) -> Def {
         let r = self.g.first(m, sym, 0);
         if r == crate::glob::prim(sym) {
             let p = if self.g.tok(self.p).payload() == sym {

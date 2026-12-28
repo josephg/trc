@@ -40,7 +40,7 @@ pub struct Shared {
     /// The items and imports of the source are, those that macros make come later.
     pub entered: std::sync::atomic::AtomicBool,
     /// Items whose names a `macro` wrote: module, name; 0 for all that a glob import finds.
-    pub own: Phase<std::collections::HashSet<(u32, u32)>>,
+    pub own: Phase<std::collections::HashSet<(ModId, u32)>>,
     /// Have the macros of `core` been entered?
     pub core: Told<bool>,
     /// Is there a `#[macro_use] extern crate`? Its macros are under `EXT | MACSYM | name` in the root.
@@ -56,7 +56,7 @@ pub struct Shared {
     pub covers: SetOnce<Vec<u32>>,
     /// Names of macros that make items, or may, which a `pub use a as b` of a crate gave them: each with the root of
     /// that crate.
-    pub renamed: Phase<Vec<(u32, u32)>>,
+    pub renamed: Phase<Vec<(u32, ModId)>>,
     /// Per symbol: does a macro of this name make items? Only used for calls in bodies; empty if there are none.
     pub items: SetOnce<Vec<bool>>,
     /// Those of `items` that are there only because nothing known defines them.
@@ -80,7 +80,7 @@ pub struct Shared {
     pub shadow: Told<u32>,
     /// Items that wait for macros in or before them, by module and name. What a glob brings under such a name is
     /// not what is meant.
-    pub awaited: std::sync::RwLock<std::collections::HashSet<(u32, u32)>>,
+    pub awaited: std::sync::RwLock<std::collections::HashSet<(ModId, u32)>>,
     /// Per symbol: 1 if some macro is imported or exported under this name.
     pub paths: VArr<Told<u8>>,
 }

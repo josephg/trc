@@ -23,7 +23,7 @@ impl<'g> Fx<'g> {
         r
     }
     #[inline]
-    pub(super) fn lookup(&self, m: u32, sym: u32, ns: usize) -> Def {
+    pub(super) fn lookup(&self, m: ModId, sym: u32, ns: usize) -> Def {
         self.cached(m, sym, ns, || {
             let r = self.g.lookup(m, sym, ns);
             self.one(m, sym, ns, r);
@@ -31,7 +31,7 @@ impl<'g> Fx<'g> {
         })
     }
     #[inline]
-    pub(super) fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def {
+    pub(super) fn scoped(&self, m: ModId, sym: u32, ns: usize) -> Def {
         let r = self.lookup(m, sym, ns);
         if r.is_some() {
             return r;
@@ -40,9 +40,9 @@ impl<'g> Fx<'g> {
     }
     /// `scoped` for what is not in the module itself.
     #[inline(never)]
-    pub(super) fn around(&self, mut m: u32, sym: u32, ns: usize) -> Def {
-        while self.g.modules[m as usize].block {
-            m = self.g.modules[m as usize].parent;
+    pub(super) fn around(&self, mut m: ModId, sym: u32, ns: usize) -> Def {
+        while self.g.modules[m].block {
+            m = self.g.modules[m].parent;
             let r = self.lookup(m, sym, ns);
             if r.is_some() {
                 return r;
@@ -54,20 +54,16 @@ impl<'g> Fx<'g> {
                 return r;
             }
         }
-        if self.g.prel.peek() == 0 {
+        if self.g.prel.peek().is_none() {
             return Def::NONE;
         }
         // The one of std is globs of globs.
-        let p = self.g.prel_in(m);
-        if p == NONE {
-            Def::NONE
-        } else {
-            self.cached(p, sym, ns, || self.g.lookup(p, sym, ns))
-        }
+        let Some(p) = self.g.prel_in(m) else { return Def::NONE };
+        self.cached(p, sym, ns, || self.g.lookup(p, sym, ns))
     }
     /// `r` is what `sym` was found to be in module `m`: fails if globs also give something else.
-    pub(super) fn one(&self, m: u32, sym: u32, ns: usize, r: Def) {
-        if r.is_some() && self.g.modules[m as usize].globs != 0 && sym < SCOPE && self.g.clash(m, sym, ns) {
+    pub(super) fn one(&self, m: ModId, sym: u32, ns: usize, r: Def) {
+        if r.is_some() && self.g.modules[m].globs != 0 && sym < SCOPE && self.g.clash(m, sym, ns) {
             fail(self.p.max(1) - 1, format!("`{}` is ambiguous", self.g.name(sym)));
         }
     }
@@ -78,9 +74,9 @@ impl<'g> Fx<'g> {
     }
     pub(super) fn member(&self, x: Def, sym: u32, ns: usize) -> Def {
         let r = match dk(x) {
-            d::MOD => match self.inside_of(di(x) as u32, sym, ns) {
+            d::MOD => match self.inside_of(ModId::of(x), sym, ns) {
                 Ok(r) => r,
-                Err(_) => self.private_in(di(x) as u32, sym, ns, self.p - 1),
+                Err(_) => self.private_in(ModId::of(x), sym, ns, self.p - 1),
             },
             d::TYPE => self.assoc(x.ty(), sym),
             _ => Def::NONE,
@@ -95,7 +91,7 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn of_older(&self, x: Def) -> bool {
         match dk(x) {
-            d::MOD => (di(x) as u32) < self.g.staged.peek(),
+            d::MOD => ModId::of(x) < self.g.staged.peek(),
             d::TYPE => self.g.older_type(x.ty()),
             // A trait, for example: `using` asks whether the item itself is.
             _ => true,
@@ -115,8 +111,8 @@ impl<'g> Fx<'g> {
     /// The answer to `ask` about the item `x`, which is asked for once: `cached` with 1 for no and 2 for yes. `what`
     /// is `NEWITEM`, `NEWCONST` or `UNSTABLE`.
     #[inline]
-    pub(super) fn asked_once(&self, x: u32, what: u32, ask: impl FnOnce() -> bool) -> bool {
-        self.cached(x, what, 0, || Def::of_bits(1 + ask() as u32)) == Def::of_bits(2)
+    pub(super) fn asked_once(&self, x: Def, what: u32, ask: impl FnOnce() -> bool) -> bool {
+        self.cached(Owner::of_item(x), what, 0, || Def::of_bits(1 + ask() as u32)) == Def::of_bits(2)
     }
     #[inline]
     pub(super) fn newfn(&self, f: FnId) -> bool {
@@ -124,22 +120,22 @@ impl<'g> Fx<'g> {
     }
     #[inline(never)]
     fn using1(&self, x: Def, tk: u32) {
-        if self.asked_once(x.bits(), NEWITEM, || crate::collect::unstable_item(self.g, x, self.p)) {
+        if self.asked_once(x, NEWITEM, || crate::collect::unstable_item(self.g, x, self.p)) {
             crate::collect::stable(self.g, x, tk);
         }
     }
     /// Name `sym` in module `m`; an error if it cannot be seen from here.
     #[inline]
-    fn inside_of(&self, m: u32, sym: u32, ns: usize) -> Result<Def, ()> {
+    fn inside_of(&self, m: ModId, sym: u32, ns: usize) -> Result<Def, ()> {
         // All of a module around this one can be seen.
         if self.g.sees(m, self.module) {
             return Ok(self.lookup(m, sym, ns));
         }
         // Not in what is cached: core's own fns may be read here before.
-        if m == self.g.intrm.peek() && !self.of_lib() {
+        if Some(m) == self.g.intrm.peek() && !self.of_lib() {
             self.g.by_accident(m, sym, self.p.max(1) - 1);
         }
-        if m == self.g.intrm.peek()
+        if Some(m) == self.g.intrm.peek()
             && !self.of_lib()
             && self.g.gated(m, sym)
             && self.g.lookup_vis(m, sym, ns, self.module).0.is_some()
@@ -150,8 +146,8 @@ impl<'g> Fx<'g> {
             );
         }
         // Under a key of its own is what every module can see.
-        let mut v = 0;
-        let r = self.cached(m | FAR, sym, ns, || {
+        let mut v = ModId::TOP;
+        let r = self.cached(Owner::from_afar(m), sym, ns, || {
             let r;
             (r, v) = self.g.lookup_vis(m, sym, ns, self.module);
             self.one(m, sym, ns, r);
@@ -176,7 +172,7 @@ impl<'g> Fx<'g> {
     }
     /// The same for what `sym` is in module `m`.
     #[cold]
-    fn private_in(&self, m: u32, sym: u32, ns: usize, tk: u32) -> ! {
+    fn private_in(&self, m: ModId, sym: u32, ns: usize, tk: u32) -> ! {
         let x = self.g.lookup(m, sym, ns);
         crate::wording::private(self.g, m, sym, x, tk).raise()
     }
@@ -184,10 +180,10 @@ impl<'g> Fx<'g> {
     pub(super) fn usable(&self, x: Def) -> bool {
         self.g.sees(
             match dk(x) {
-                d::FN => self.g.fns[FnId::of(x)].vis,
+                d::FN => self.g.fns[FnId::of(x)].vis.module(),
                 d::CONST => self.g.consts[ConstId::of(x)].vis.peek(),
-                _ => 0,
-            } & !LEAK,
+                _ => ModId::TOP,
+            },
             self.module,
         )
     }
@@ -232,13 +228,13 @@ impl<'g> Fx<'g> {
     /// Use of field `f`: is it private, or its type?
     #[inline]
     pub(super) fn see_field(&self, f: &Field, tk: u32) {
-        if !self.g.open(f.vis) && f.vis != self.module {
+        if !self.g.sees_all(f.vis, self.module) {
             self.see_field1(f, tk);
         }
     }
     #[cold]
     fn see_field1(&self, f: &Field, tk: u32) {
-        if !self.sees_at(self.g.real(f.vis & !LEAK), tk) {
+        if !self.sees_at(self.g.real(f.vis.module()), tk) {
             let g = self.g;
             let name = if f.name < NKW {
                 f.name.to_string()
@@ -255,7 +251,7 @@ impl<'g> Fx<'g> {
     /// The same for a field that a struct expression or pattern names: `rustc` looks at that after all bodies.
     #[inline]
     pub(super) fn see_named(&self, f: &Field, tk: u32) {
-        if !self.g.open(f.vis) && f.vis != self.module {
+        if !self.g.sees_all(f.vis, self.module) {
             if let Err(e) = guard(|| self.see_field1(f, tk)) {
                 self.g.lasts.lock().unwrap().push(e);
             }
@@ -274,7 +270,7 @@ impl<'g> Fx<'g> {
     pub(super) fn both(&self, x: Def, sym: u32) -> P {
         // A private constructor does not matter before a `{`.
         let v = if dk(x) == d::MOD {
-            match self.inside_of(di(x) as u32, sym, 1) {
+            match self.inside_of(ModId::of(x), sym, 1) {
                 Ok(r) => {
                     if self.of_older(x) {
                         self.using(r, self.p - 1);
@@ -285,7 +281,7 @@ impl<'g> Fx<'g> {
                     if self.t().kind() == k::LC {
                         Def::NONE
                     } else {
-                        self.private_in(di(x) as u32, sym, 1, self.p - 1)
+                        self.private_in(ModId::of(x), sym, 1, self.p - 1)
                     }
                 }
             }
@@ -295,7 +291,7 @@ impl<'g> Fx<'g> {
         let ty = match self.t().kind() {
             // `if name == names::A {`, with a type of that name that cannot be seen from here: the brace is that of the
             // block.
-            k::LC if v.is_some() && dk(x) == d::MOD => self.inside_of(di(x) as u32, sym, 0).unwrap_or(Def::NONE),
+            k::LC if v.is_some() && dk(x) == d::MOD => self.inside_of(ModId::of(x), sym, 0).unwrap_or(Def::NONE),
             k::LC => self.member(x, sym, 0),
             _ if v.is_none() => self.member(x, sym, 0),
             _ => Def::NONE,
@@ -304,7 +300,7 @@ impl<'g> Fx<'g> {
     }
     /// Like `G::first`. Primitive names get their own keys: they would otherwise miss everywhere, every time.
     #[inline]
-    pub(super) fn first(&self, m: u32, sym: u32, ns: usize) -> Def {
+    pub(super) fn first(&self, m: ModId, sym: u32, ns: usize) -> Def {
         if sym < s::NPRE {
             if sym.wrapping_sub(s::F16) < 2 && ns == 0 {
                 return self.odd_float(m, sym);

@@ -91,7 +91,7 @@ struct Laying {
     in_item: bool,
     /// In the bounds of an associated type: that, and the lifetimes it has.
     item: Option<(Ty, Vec<u32>)>,
-    im: Option<usize>,
+    im: Option<WrittenId>,
     /// How many items that the impl gives are around what is laid out.
     deep: u32,
     /// What the header says: `Self: Tr<'a, X>`; of a fn of a trait that trait.
@@ -109,7 +109,7 @@ struct Laying {
     bound_out: Option<Option<u32>>,
 }
 impl Laying {
-    fn new(im: Option<usize>, me: Ty) -> Self {
+    fn new(im: Option<WrittenId>, me: Ty) -> Self {
         Laying {
             n: 0,
             this: None,
@@ -235,7 +235,7 @@ impl Fx<'_> {
         r
     }
     /// The defaults of the parameters in the list at `gt` of an item in module `m`.
-    fn defaults_of(&mut self, gt: u32, m: u32) -> Defaults {
+    fn defaults_of(&mut self, gt: u32, m: ModId) -> Defaults {
         let mut l = vec![];
         if gt & !GC != 0 {
             self.g.generics(gt, |_, _| l.push(None));
@@ -262,7 +262,7 @@ impl Fx<'_> {
         Rc::new(l)
     }
     /// The header of impl `im`: what it is for, and the trait. Each lifetime that is left out in it has a number.
-    fn header_trees(&mut self, im: usize) -> Option<Rc<HeaderTrees>> {
+    fn header_trees(&mut self, im: WrittenId) -> Option<Rc<HeaderTrees>> {
         if let Some(x) = self.known_lives.header_trees.get(&im) {
             return x.clone();
         }
@@ -273,7 +273,7 @@ impl Fx<'_> {
         self.known_lives.header_trees.insert(im, r.clone());
         r
     }
-    fn read_header(&mut self, im: usize) -> Option<HeaderTrees> {
+    fn read_header(&mut self, im: WrittenId) -> Option<HeaderTrees> {
         let g = self.g;
         let x = g.impl_at(im);
         self.reset();
@@ -338,7 +338,7 @@ impl Fx<'_> {
             }
         }
     }
-    fn read_item_tree(&mut self, im: usize, name: u32) -> Option<ItemTree> {
+    fn read_item_tree(&mut self, im: WrittenId, name: u32) -> Option<ItemTree> {
         let g = self.g;
         let list = self.item_type(im, name)?;
         let around = self.psc.len();
@@ -916,7 +916,7 @@ impl Fx<'_> {
     }
     /// Which item of the impl `im` around it, with this header, says what `it` is for these types, if that impl does:
     /// for its own parameters.
-    fn item_of_own(&mut self, header: &HeaderTrees, im: Option<usize>, it: ATyId, of: &[Ty]) -> Option<usize> {
+    fn item_of_own(&mut self, header: &HeaderTrees, im: Option<WrittenId>, it: ATyId, of: &[Ty]) -> Option<usize> {
         let g = self.g;
         let (tr, x) = (g.trait_of(it), g.impl_at(im?));
         if x.for_tok == 0 || g.timpls[x.id].tr != tr {
@@ -946,7 +946,7 @@ impl Fx<'_> {
         known
     }
     /// What the header of impl `im` gives its trait, as a demand of what it is for. `w` has its trees.
-    fn lay_header(&mut self, im: usize, w: &mut Laying) -> Result<(), Gap> {
+    fn lay_header(&mut self, im: WrittenId, w: &mut Laying) -> Result<(), Gap> {
         let g = self.g;
         let x = g.impl_at(im);
         let Some((header, lifes)) = w.this.clone() else {
@@ -1021,7 +1021,7 @@ impl Fx<'_> {
         self.with_types(out, f)
     }
     /// The header of impl `i`, laid out where that is.
-    fn header_laid(&mut self, i: usize) -> Option<Rc<HeaderLaid>> {
+    fn header_laid(&mut self, i: WrittenId) -> Option<Rc<HeaderLaid>> {
         if let Some(x) = self.known_lives.laid_headers.get(&i) {
             return x.clone();
         }
@@ -1033,7 +1033,7 @@ impl Fx<'_> {
         r
     }
     /// What `f` finds out with the names and bounds of impl `i`.
-    fn in_impl<R>(&mut self, i: usize, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+    fn in_impl<R>(&mut self, i: WrittenId, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let g = self.g;
         let x = g.impl_at(i);
         self.read_in(x.module, |fx| {
@@ -1050,7 +1050,7 @@ impl Fx<'_> {
             f(fx)
         })
     }
-    fn lay_out_header(&mut self, i: usize) -> Result<HeaderLaid, Gap> {
+    fn lay_out_header(&mut self, i: WrittenId) -> Result<HeaderLaid, Gap> {
         let header = self.header_trees(i).ok_or("header not read")?;
         self.start_record(&[], Some(i));
         let mut w = Laying::new(Some(i), header.me);
@@ -1074,7 +1074,7 @@ impl Fx<'_> {
         Ok(HeaderLaid { header, lifes, n: w.n, me, of, said, items })
     }
     /// The header of trait impl number `i` and what it asks for.
-    fn laid_needs(&mut self, i: usize) -> Result<Needs, Gap> {
+    fn laid_needs(&mut self, i: WrittenId) -> Result<Needs, Gap> {
         let x = self.header_laid(i).ok_or("header not laid out")?;
         let of = x.of.clone().ok_or("no trait")?;
         self.start_record(&[], Some(i));
@@ -1497,7 +1497,7 @@ impl Fx<'_> {
         // A constant in the type, as in `[u8; f(1)]`, is read as code: not into the body, which is done.
         let body = std::mem::take(&mut self.b);
         self.marking = false;
-        let im = self.cur.and_then(|f| (self.g.fns[f].imp as usize).checked_sub(1));
+        let im = self.cur.and_then(|f| self.g.fns[f].imp.get());
         let laid = guard(|| {
             let (ty, tree) = self.tree_at(q).ok_or("a type in a body not read")?;
             self.start_record(&[], im);

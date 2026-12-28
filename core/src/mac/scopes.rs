@@ -5,7 +5,7 @@ use super::*;
 /// Is `p` in module or block `m`, and in no other module in that? Yes if that is not known, as for a module with a file
 /// of its own.
 #[cold]
-pub(super) fn is_in_module(g: &G, p: u32, m: u32) -> bool {
+pub(super) fn is_in_module(g: &G, p: u32, m: ModId) -> bool {
     // The brackets of a module that has some.
     let open = |k: &Module| if k.block { k.tok } else { k.tok + 1 };
     let holds = |k: &Module| {
@@ -13,20 +13,22 @@ pub(super) fn is_in_module(g: &G, p: u32, m: u32) -> bool {
         k.tok != 0 && k.tok < X0 && g.tok(o).kind() == k::LC && (o..o + g.tok(o).payload()).contains(&p)
     };
     let mut near = m;
-    while g.modules[near as usize].block {
-        let k = &g.modules[near as usize];
+    while g.modules[near].block {
+        let k = &g.modules[near];
         if k.tok != 0 && k.tok < X0 && !holds(k) {
             return false;
         }
         near = k.parent;
     }
-    let inner = (g.root.peek() as usize + 1..g.modules.len())
+    let inner = g
+        .own_modules()
+        .skip(1)
         .filter(|i| !g.modules[*i].block && holds(&g.modules[*i]))
         .max_by_key(|i| g.modules[*i].tok);
-    let k = &g.modules[near as usize];
+    let k = &g.modules[near];
     let written = near != g.root.peek() && k.tok != 0 && k.tok < X0 && g.tok(open(k)).kind() == k::LC;
     if written {
-        inner == Some(near as usize)
+        inner == Some(near)
     } else {
         inner.is_none() || near != g.root.peek() && k.tok == 0
     }

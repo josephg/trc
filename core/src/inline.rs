@@ -6673,15 +6673,15 @@ impl<'g> Inl<'g> {
         if self.root.is_some_and(own) || self.path.iter().any(|x| own(x.0)) {
             return None;
         }
-        let module = |m: u32, n: &str| {
+        let module = |m: ModId, n: &str| {
             let x = g.names.get(m, g.syms.find(n)?).ty;
-            (dk(x) == d::MOD).then_some(di(x) as u32)
+            (dk(x) == d::MOD).then(|| ModId::of(x))
         };
-        let func = |m: u32, n: &str| {
+        let func = |m: ModId, n: &str| {
             let x = g.names.get(m, g.syms.find(n)?).val;
             (dk(x) == d::FN).then_some(di(x) as u32)
         };
-        let m = module(g.core.peek().0, "intrinsics_")?;
+        let m = module(g.core.peek().first, "intrinsics_")?;
         let l = module(m, "loops")?;
         Some((
             FnId::at(func(module(m, "bytes")?, "memset")?),

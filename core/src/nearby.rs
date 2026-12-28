@@ -73,7 +73,7 @@ impl<'g> Fx<'g> {
 }
 impl G {
     /// The roots of the crate with this one and of all that it uses, also through others. The library is left out.
-    fn crates_seen_by(&self, root: u32) -> Vec<u32> {
+    fn crates_seen_by(&self, root: ModId) -> Vec<ModId> {
         let mut seen = vec![root];
         let mut next = 0;
         while let Some(&r) = seen.get(next) {

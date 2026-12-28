@@ -359,12 +359,12 @@ impl G {
                     track: false,
                     anon: false,
                     opaques: Maybe::NONE,
-                    imp: 0,
+                    imp: Maybe::NONE,
                     gives: false,
                     abi: 0,
                     intr: 0,
                     inl: 0,
-                    vis: 0,
+                    vis: Vis::EVERYWHERE,
                 })
             })
     }

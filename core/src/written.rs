@@ -715,7 +715,7 @@ impl<'g> Fx<'g> {
                     }
                     if sym != s::SELFTY && !self.at_lt(0) {
                         let m = if start >= self.sited {
-                            self.g.near(start, if self.home == NONE { self.module } else { self.home }, sym)
+                            self.g.near(start, self.home.unwrap_or(self.module), sym)
                         } else {
                             self.module
                         };
@@ -895,7 +895,7 @@ impl<'g> Fx<'g> {
         } else {
             self.first(self.module, sym, 0)
         };
-        if self.g.modules[self.module as usize].globs != 0 && t.kind() == k::IDENT {
+        if self.g.modules[self.module].globs != 0 && t.kind() == k::IDENT {
             self.using(cur, self.p - 1);
         }
         let mut sup = t == kw(s::SUPER) || t == kw(s::SELF);
@@ -1287,13 +1287,14 @@ impl<'g> Fx<'g> {
                 g.names.get(t.module, t.name).tvis
             }
             _ if !fun.home.is_own() => return,
-            _ if fun.self_ty != Ty::NONE => fun.vis,
+            _ if fun.self_ty != Ty::NONE => {
+                assert!(!fun.vis.leaks());
+                fun.vis.module()
+            }
             _ => g.names.get(fun.module, fun.name).vvis,
         };
-        // As a module this would be one far behind the table.
-        assert!(v & LEAK == 0);
         if l.iter().chain([&fun.ret]).any(|t| g.hidden(*t, v).is_some()) {
-            fun.vis |= LEAK;
+            fun.vis = fun.vis.leaking(true);
         }
     }
 }

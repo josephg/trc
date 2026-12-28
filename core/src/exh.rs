@@ -42,7 +42,8 @@ struct Cx<'a> {
     /// What the bounds in scope say of a type.
     nz: Option<&'a std::cell::RefCell<&'a mut dyn FnMut(Ty) -> Ty>>,
     n: &'a [Pn],
-    module: u32,
+    /// Which fields one sees: those that this module does, or all.
+    module: Option<ModId>,
     fuel: u32,
     tk: u32,
     /// Only values count that the last row covers, which is no row like the others: see `useful`.
@@ -64,10 +65,10 @@ impl Fx<'_> {
     /// Has this type no value, as far as one can see here?
     #[cold]
     pub(super) fn has_none(&self, ty: Ty) -> bool {
-        self.none_from(ty, self.module)
+        self.none_from(ty, Some(self.module))
     }
-    /// The same as seen from a module, or if that is `NONE` by one who sees all fields.
-    pub(super) fn none_from(&self, ty: Ty, module: u32) -> bool {
+    /// The same as seen from a module, or if there is none by one who sees all fields.
+    pub(super) fn none_from(&self, ty: Ty, module: Option<ModId>) -> bool {
         Cx { g: self.g, nz: None, n: &[], module, fuel: 0, tk: 0, led: false }.empty(ty, 0)
     }
     /// All patterns of a `match` have been read, those of arms with guards are gone; the nodes of the others start at
@@ -148,7 +149,7 @@ impl Fx<'_> {
                 rows.push(vec![i as u32]);
                 i += c.nodes[i].len as usize;
             }
-            let (g, module) = (self.g, self.module);
+            let (g, module) = (self.g, Some(self.module));
             let mut nz = |t| {
                 let t = self.nz(t);
                 self.norm(t, true)
@@ -456,7 +457,7 @@ impl Cx<'_> {
                     _ => ty,
                 };
                 col(
-                    if (v.is_none() && !g.sees(x.vis & !LEAK, self.module)
+                    if (v.is_none() && self.module.is_some_and(|m| !g.sees(x.vis.module(), m))
                         || self.led && a < g.base.adts && !g.only_std())
                         && self.empty(ty, 0)
                     {
@@ -517,7 +518,7 @@ impl Cx<'_> {
         };
         f.run(n).any(|i| {
             let x = &g.fields[i];
-            (v.is_some() || self.module == NONE || g.sees(x.vis & !LEAK, self.module))
+            (v.is_some() || self.module.is_none_or(|m| g.sees(x.vis.module(), m)))
                 && self.empty(g.subst(x.ty, args), depth + 1)
         })
     }
@@ -858,7 +859,7 @@ impl Fx<'_> {
                     g: self.g,
                     nz: None,
                     n,
-                    module: self.module,
+                    module: Some(self.module),
                     fuel: 1_000_000,
                     tk: m.l[0].tk,
                     led: true,

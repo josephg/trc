@@ -337,7 +337,7 @@ pub fn private_item(g: &G, x: Def, sym: u32, tok: u32) -> CompileError {
 
 /// The error where `sym` of module `m`, which is `x`, is named from where it cannot be seen.
 #[cold]
-pub fn private(g: &G, m: u32, sym: u32, x: Def, tok: u32) -> CompileError {
+pub fn private(g: &G, m: ModId, sym: u32, x: Def, tok: u32) -> CompileError {
     let imported = (0..g.imports.len()).any(|i| g.imports[i].module == m && g.imports[i].name == sym);
     let import = if imported { " import" } else { "" };
     CompileError::new(tok, format!("{}{import} `{}` is private", kind_of_def(g, x), g.name(sym))).with_code(603)

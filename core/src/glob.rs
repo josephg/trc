@@ -16,7 +16,7 @@
 //! | `aliases`, `traits`                |            | `Def`; of a trait also `Bound::tr`, `Func::home`  |
 //! | `atys` associated and opaque types | `AType`    | `Def`, `Tk::Proj` |
 //! | `bounds`                           | `Bound`    | `b0` and `nb` of an item: a run |
-//! | `impls`, of any kind, in the text  | `Impl`     | `Func::imp` (+ 1), by `G::impl_at` |
+//! | `impls`, of any kind, in the text  | `Impl`     | `Func::imp`, by `G::impl_at` |
 //! | `timpls`, of traits                | `TImpl`    | `Impl::id`, `Chosen::im`, `Func::home`               |
 //! | `insts` fns for certain types      | `Instance` | `CodeRef`, index of `pbatch` |
 //! | `kinsts` constants likewise        | `KInst`    | `kmap` |
@@ -37,7 +37,7 @@
 //!   `Reloc::target` is that or an object, and says in its upper 2 bits what is meant, see `cg::RelocTarget`;
 //! - `Instance::f`: a fn or a closure, see `keys::Callable`; below `NBF` a fn that the compiler makes, as `FDROP`;
 //! - `Bound::tr`: a trait or an associated type, see `keys::Asked`;
-//! - `vis`: a module, with `LEAK` or without;
+//! - `vis`: a module, in a `Vis` with a mark or without;
 //! - `Owner`, whose a name in `Names` is: a module, a type or a trait. See there for `BLOCK`, `HEAD`, `SCOPE` and
 //!   `EXT`.
 //!
@@ -180,14 +180,14 @@ pub struct Module {
     pub name: u32,
     // of its name or `{`, in the crate that is compiled
     pub tok: u32,
-    pub parent: u32,
+    pub parent: ModId,
     pub globs: u32, // head of glob list + 1
     pub open: u32,  // glob imports not resolved yet
 }
 #[derive(Clone, Copy)]
 pub struct Glob {
     pub target: Def,
-    pub vis: u32,
+    pub vis: ModId,
     pub next: u32,
 }
 #[derive(Clone)]
@@ -195,7 +195,7 @@ pub struct Field {
     pub name: u32,
     pub ty: Ty,
     pub off: Told<u32>,
-    pub vis: u32, // module in which it is visible, `LEAK`
+    pub vis: Vis,
 }
 /// What can be said of types that are not known to their end. The order counts: the least of several is what is said of
 /// all together.
@@ -341,7 +341,7 @@ crate::zeroed_by! {
 pub struct Adt {
     pub tail: Ty, // `G::tail_type`, in terms of its own parameters: known with the fields
     pub name: u32,
-    pub module: u32,
+    pub module: ModId,
     pub tok: u32,
     pub ty: Ty,
     pub fields: FieldId,
@@ -364,7 +364,7 @@ pub struct Adt {
     pub b0: BoundId,
     pub nb: u32,
     pub drop: Maybe<TImplId>, // its impl of `Drop`
-    pub vis: u32,
+    pub vis: ModId,
     /// Where in `G::tylist` the types like `T::A` in its fields are, and how many: a derived `Copy` or `Clone` needs
     /// these to have it, too, see `derives::asks`.
     pub asks: List,
@@ -384,7 +384,7 @@ impl Adt {
         Adt {
             tail: t::UNIT,
             name,
-            module: 0,
+            module: ModId::TOP,
             tok: 0,
             ty: t::UNIT,
             fields: FieldId::default(),
@@ -407,7 +407,7 @@ impl Adt {
             b0: BoundId::default(),
             nb: 0,
             drop: Maybe::NONE,
-            vis: 0,
+            vis: ModId::TOP,
             asks: List::EMPTY,
         }
     }
@@ -454,7 +454,7 @@ pub struct Variant {
 #[derive(Clone, Copy)]
 pub struct Func {
     pub name: u32,
-    pub module: u32,
+    pub module: ModId,
     pub self_ty: Ty,
     pub sig: u32,
     pub code: FnCodeBits,
@@ -485,12 +485,12 @@ pub struct Func {
     pub inl: u8,               // `inline::HINT_` or `NEVER`
     pub intr: u8,              // in `INTRINSICS`, + 1; else 0
 
-    /// The impl it is in, as `G::impl_at` counts, + 1.
-    pub imp: u32,
+    /// The impl it is in.
+    pub imp: Maybe<WrittenId>,
     pub gives: bool, // of core: one who calls it may get a value that needs drop, see `names_that_drop`
     pub abi: u8,     // if `cabi`: what its `extern` says, by its number in `ABIS`
 
-    pub vis: u32, // of an inherent impl: where it is visible; else 0; `LEAK`
+    pub vis: Vis, // of an inherent impl: where it is visible; else everywhere
 }
 /// A macro of this crate: its fn, where its attribute is, 1 `proc_macro`, 2 `proc_macro_attribute`, 3
 /// `proc_macro_derive`; its name and helper attributes.
@@ -571,7 +571,7 @@ impl Func {
 pub struct Trait {
     pub lang: LangBits,
     pub name: u32,
-    pub module: u32,
+    pub module: ModId,
     pub gt: u32,
     pub lt: u32,
     pub tok: u32, // after the parameters
@@ -839,7 +839,7 @@ pub struct InstRow {
 #[derive(Clone)]
 pub struct Konst {
     pub name: u32,
-    pub module: u32,
+    pub module: ModId,
     pub self_ty: Ty,
     pub tok: u32, // at `:`
     pub ty: Told<Ty>,
@@ -849,14 +849,16 @@ pub struct Konst {
     pub val: Told<i64>,
     pub obj: Told<u32>,
     pub scalar: Told<bool>,
+    /// Promoted, but an operator overflows: its place panics.
+    pub over: Told<bool>,
     pub holds: Told<u8>, // see `ceval::holds`
 
     pub igt: u32,
     pub home: HomeBits,
     pub np: u32,
     pub b0: BoundId,
-    pub nb: u32,        // as in `Func`; with parameters, only instances have a value
-    pub vis: Told<u32>, // likewise
+    pub nb: u32,          // as in `Func`; with parameters, only instances have a value
+    pub vis: Told<ModId>, // likewise
 
     pub import: ExternalBits, // `val` 1: see `G::weaks`
 
@@ -876,7 +878,7 @@ pub struct KInst {
 }
 #[derive(Clone)]
 pub struct Alias {
-    pub module: u32,
+    pub module: ModId,
     pub tok: u32,
     pub ty: Told<Ty>, // over its parameters
     pub state: Told<AliasIs>,
@@ -899,12 +901,12 @@ pub struct Step {
 /// `use up::sym as name`.
 #[derive(Clone, Copy)]
 pub struct Import {
-    pub module: u32,
+    pub module: ModId,
     pub up: u32,
     pub sym: u32,
     pub tok: u32, // of `sym`
     pub name: u32,
-    pub vis: u32,
+    pub vis: ModId,
     pub flags: u8,
 }
 /// `use up::sym::*`; only types and modules count.
@@ -915,7 +917,7 @@ pub const XCRATE: u8 = 4;
 /// `items`: start of its `n` items in `G::assoc`; `id`: of a trait, else row 0.
 #[derive(Clone, Copy)]
 pub struct Impl {
-    pub module: u32,
+    pub module: ModId,
     pub gt: u32,
     pub lt: u32,
     pub ty_tok: u32,
@@ -1094,7 +1096,7 @@ pub struct G {
     pub sources: SetOnce<Words>,
 
     // ---- The tables of items. The map on top says what refers to them.
-    pub modules: VArr<Module>,
+    pub modules: VArr<Module, ModId>,
     pub globs: VArr<Glob>,
     pub names: Phase<Names>,
     pub imports: VArr<Import>,
@@ -1112,7 +1114,7 @@ pub struct G {
     /// Those of the crates below, whose `items` are not there any more.
     pub lib_impls: VArr<Impl, ImplId>,
     /// Items of impls: name and definition, of a type the token of its value; and where it is visible.
-    pub assoc: VArr<(u32, Def, u32)>,
+    pub assoc: VArr<(u32, Def, ModId)>,
     pub timpls: VArr<TImpl, TImplId>,
     /// By impl of a trait the next one in its list, + 1. A column of its own: in a project other crates enter theirs
     /// while a row is read. Only `G::list_impl` writes it, and `G::next_impl` reads it.
@@ -1221,30 +1223,30 @@ pub struct G {
 
     // ---- Crates: this one, those it stands on, and the library.
     /// The root module of the crate being compiled. Those with lower numbers belong to crates it depends on.
-    pub root: Told<u32>,
+    pub root: Told<ModId>,
     /// All crates, the one being compiled last.
     pub crates: Phase<Vec<crate::image::Crate>>,
     /// What was there before this crate.
     pub base: Phase<crate::image::Base>,
     /// See pre.rs.
     pub old: Phase<crate::pre::Old>,
-    /// Our core, if there is one: its module (or 0) and how many it has.
-    pub core: Told<(u32, u32)>,
+    /// Our core, if there is one: its module and those in it.
+    pub core: Told<ModuleRun>,
     /// The module of its prelude.
-    pub prel: Told<u32>,
+    pub prel: Told<Option<ModId>>,
     /// The preludes of core and of std, by edition, as bodies of other crates are compiled here too; the same if std
     /// is a part of core.
-    pub prelc: [Told<u32>; 4],
-    pub prels: [Told<u32>; 4],
+    pub prelc: [Told<Option<ModId>>; 4],
+    pub prels: [Told<Option<ModId>>; 4],
     /// What has a `lang` attribute, by `La`: an index in the table of its kind, or 0.
     pub lang: [Told<u32>; LANGS.len()],
-    /// `core::intrinsics`, which other crates may not use without its feature; else `NONE`.
-    pub intrm: Told<u32>,
+    /// `core::intrinsics`, which other crates may not use without its feature.
+    pub intrm: Told<Option<ModId>>,
     pub unseen: SetOnce<Unseen>,
     /// May names of crates be in the root besides those of the library: was this one given others, or stands on some?
     pub others: Told<bool>,
     /// The modules up to here are of crates that say of their items what is unstable: the library, or all other crates.
-    pub staged: Told<u32>,
+    pub staged: Told<ModId>,
     /// Do crates before this one declare fns in `extern` blocks?
     pub has_externs: Told<bool>,
     /// Edition 2015, in which `use a::b` and `::a::b` start at the root: is this crate of it, and is any crate?
@@ -1328,7 +1330,7 @@ pub struct G {
     /// What `note_life` was told, per `LifeIn`.
     pub lifeq: Mutex<[Vec<u32>; LifeIn::Const as usize + 1]>,
     /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
-    pub vispaths: std::sync::Mutex<Vec<(u32, u32, u32)>>,
+    pub vispaths: std::sync::Mutex<Vec<(u32, ModId, ModId)>>,
     /// Where the `default` items of this crate are: of fns `sig`, of consts `tok`, of types the token behind the name.
     pub dflts: Mutex<Vec<u32>>,
     /// Bounds on the parameters of associated types in impls: impl, item; and which of these may have no size.
@@ -1395,7 +1397,7 @@ pub struct G {
     /// sections, and the bounds of these.
     pub firsts: Mutex<Vec<(ConstId, u32)>>,
     /// The root modules of the crates that this one has looked for by their names, see `drive::unnamed`.
-    pub named_crates: std::sync::RwLock<std::collections::BTreeSet<u32>>,
+    pub named_crates: std::sync::RwLock<std::collections::BTreeSet<ModId>>,
     /// `--crate-type proc-macro`
     pub procmac: Told<bool>,
     /// With `--test`.
@@ -1501,7 +1503,7 @@ crate::zeroed! {
         unsaf asyn inner konst track anon opaques intr inl imp gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
     Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
-    Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
+    Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
     AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
