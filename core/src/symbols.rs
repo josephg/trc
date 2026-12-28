@@ -4,7 +4,7 @@
 use crate::{
     glob::*,
     lex::{k, kw, s},
-    link::{Batch, FnPlace},
+    link::{Batch, BatchOf, FnPlace},
     memory::Stretch,
     par::par,
     util::*,
@@ -48,17 +48,15 @@ pub fn symbols(
     g: &G,
     batches: &[Batch],
     bases: &[usize],
-    batch_of: &[u32],
+    batch_of: &BatchOf,
     fnpos: &VArr<FnPlace, FnId>,
     more: &[(usize, &str)],
     threads: usize,
 ) -> Symbols {
     // Which instance a batch is the code of.
     let mut whose = vec![NONE; batches.len()];
-    for (i, k) in batch_of.iter().enumerate() {
-        if *k != u32::MAX {
-            whose[*k as usize] = i as u32;
-        }
+    for (i, batch) in batch_of.all() {
+        whose[batch.row()] = i;
     }
     let n = batches.len().div_ceil(UNITS);
     let next = AtomicUsize::new(0);
@@ -85,7 +83,7 @@ pub fn symbols(
                 let own = |f: FnId| {
                     let x = &g.fns[f];
                     let (batch, at) = fnpos[f].batch()?;
-                    (x.has_body() && x.np == 0 && batch as usize == k).then(|| (base + at - b.start, f))
+                    (x.has_body() && x.np == 0 && batch.row() == k).then(|| (base + at - b.start, f))
                 };
                 fns.clear();
                 fns.extend(b.fns().filter_map(own));

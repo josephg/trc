@@ -1517,7 +1517,7 @@ fn print_routines<C: Gen>(g: &G, cgs: &[C], batches: &[link::Batch], fnpos: &VAr
     println!("{} {}", g.target.arch as u32, l.len());
     for &f in &l {
         let Some((batch, s)) = fnpos[f].batch() else { continue };
-        let b = batches[batch as usize];
+        let b = batches[batch.row()];
         let c = &cgs[b.worker as usize];
         let e = b
             .fns()
@@ -1740,7 +1740,7 @@ fn builtin(g: &G) {
 }
 
 /// What tells a crate from others: all that it is made from. Not in which image, or by how many threads.
-fn crate_id(g: &G, c: &Crate, libs: &[(String, u64)], files: &[&load::File]) -> u64 {
+fn crate_id(g: &G, c: &Crate, libs: &[(String, link::LibKind)], files: &[&load::File]) -> u64 {
     let mut b: Vec<u8> = image::ID.to_le_bytes().to_vec();
     let mut s = |x: &str| {
         b.extend(x.len().to_le_bytes());
@@ -1759,7 +1759,7 @@ fn crate_id(g: &G, c: &Crate, libs: &[(String, u64)], files: &[&load::File]) -> 
     s(if c.outer { "outer" } else { "" });
     for (n, k) in libs {
         s(n);
-        s(&k.to_string());
+        s(&k.number().to_string());
     }
     s("");
     for (n, id) in &c.externs {

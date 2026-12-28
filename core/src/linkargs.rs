@@ -1,10 +1,7 @@
 //! What `-C link-arg` and `-C link-args` ask of a linker, which we have none of: we do it, or know that it changes
 //! nothing for a finished program, or say that we cannot. Cargo passes the `cargo:rustc-link-arg` of build scripts in
 //! the same way.
-use crate::{
-    link::{ARCHIVE, FRAMEWORK, LIB, SHARED, STATIC},
-    undefined::Unresolved,
-};
+use crate::{link::LibKind, undefined::Unresolved};
 
 /// What to do with an argument that is neither carried out nor in the lists below: `true` is an error, `false` a
 /// warning. This is the only place that decides it.
@@ -13,7 +10,7 @@ const UNKNOWN_IS_ERROR: bool = true;
 #[derive(Default)]
 pub struct Args {
     /// As from `-l`: name or file, kind.
-    pub libs: Vec<(String, u64)>,
+    pub libs: Vec<(String, LibKind)>,
     pub dirs: Vec<String>,
     /// Where the loader looks for libraries.
     pub rpath: Vec<String>,
@@ -89,18 +86,18 @@ fn number(s: &str, hex: bool) -> Option<u64> {
 
 fn read(given: &[(bool, &str)]) -> Args {
     let mut o = Args::default();
-    let mut kind = LIB;
+    let mut kind = LibKind::Dynamic;
     let mut l = single(given).into_iter();
     while let Some(x) = l.next() {
         match x {
             "-Bstatic" | "-static-libgcc" => {
                 if x == "-Bstatic" {
-                    kind = STATIC;
+                    kind = LibKind::Static;
                 }
                 continue;
             }
             "-Bdynamic" => {
-                kind = LIB;
+                kind = LibKind::Dynamic;
                 continue;
             }
             "--unresolved-symbols=ignore-all"
@@ -134,11 +131,11 @@ fn read(given: &[(bool, &str)]) -> Args {
             _ => {}
         }
         if x.ends_with(".a") && !x.starts_with('-') {
-            o.libs.push((x.into(), ARCHIVE));
+            o.libs.push((x.into(), LibKind::Archive));
             continue;
         }
         if !x.starts_with('-') && (x.ends_with(".so") || x.ends_with(".dylib") || x.contains(".so.")) {
-            o.libs.push((x.into(), SHARED));
+            o.libs.push((x.into(), LibKind::Shared));
             continue;
         }
         // `--name=value`, `--name value`, `-nvalue`.
@@ -177,7 +174,7 @@ fn read(given: &[(bool, &str)]) -> Args {
             // `-l:file` is a file with that very name.
             "-l" | "--library" if v.starts_with(':') => o.unknown.push(format!("-l{v}")),
             "-l" | "--library" => o.libs.push((v.into(), kind)),
-            "-framework" => o.libs.push((v.into(), FRAMEWORK)),
+            "-framework" => o.libs.push((v.into(), LibKind::Framework)),
             "-L" | "--library-path" | "-F" => o.dirs.push(v.into()),
             "-rpath" | "--rpath" | "-R" => o.rpath.push(v.into()),
             "--export" | "--export-if-defined" => o.exports.push((v.into(), name == "--export")),
@@ -239,12 +236,12 @@ mod tests {
         assert_eq!(
             libs,
             [
-                ("z", LIB),
-                ("ssl", LIB),
-                ("x", STATIC),
-                ("Metal", FRAMEWORK),
-                ("./libk.a", ARCHIVE),
-                ("/l/libm.so.1", SHARED)
+                ("z", LibKind::Dynamic),
+                ("ssl", LibKind::Dynamic),
+                ("x", LibKind::Static),
+                ("Metal", LibKind::Framework),
+                ("./libk.a", LibKind::Archive),
+                ("/l/libm.so.1", LibKind::Shared)
             ]
         );
         assert_eq!(

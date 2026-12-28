@@ -168,6 +168,8 @@ keys! {
     ImplId
     /// A row of `G::kinsts`: a constant for certain arguments.
     KInstId
+    /// A batch of code of one program, see `link::Batch`: an index into `link::Order::batches`.
+    BatchId
     /// A row of `G::modules`: a module, or a block with items in it. As a visibility it is the module in which
     /// something can be seen.
     ModId = MOD

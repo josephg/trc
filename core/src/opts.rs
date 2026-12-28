@@ -77,7 +77,7 @@ pub struct Opts {
     pub forced: Vec<String>,
     pub base: Option<String>,
     /// Other libraries to link (`-l`), as in `link::native_libs`.
-    pub libs: Vec<(String, u64)>,
+    pub libs: Vec<(String, crate::link::LibKind)>,
     /// Shall the bytes of a library depend only on what it is made from (`--reproducible`)? Those of a program always
     /// do.
     pub repro: bool,
@@ -1046,7 +1046,7 @@ pub fn parse(args: &[String]) -> Opts {
     // `[KIND[:MODIFIERS]=]NAME[:RENAME]`
     for l in all("-l") {
         let (k, n) = l.split_once('=').unwrap_or(("dylib", l));
-        let k = crate::link::kind(k.split(':').next().unwrap())
+        let k = crate::link::LibKind::named(k.split(':').next().unwrap())
             .unwrap_or_else(|| bad(format!("unknown library kind `{k}`, expected one of: static, dylib, framework")));
         if n.is_empty() {
             bad("library name must not be empty".into());

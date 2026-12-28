@@ -96,7 +96,7 @@ pub struct Crate {
     pub tok: u32,
     pub xtok: u32,
     // other libraries it links, see `link::own_libs`
-    pub libs: Vec<(String, u64)>,
+    pub libs: Vec<(String, crate::link::LibKind)>,
     // crates of macros: name, file
     pub procs: Vec<(String, String)>,
     // see `pm::vars`
@@ -333,7 +333,7 @@ impl Info {
             }
             o.l(&c.libs, |o, x| {
                 o.s(&x.0);
-                o.n(x.1);
+                o.n(x.1.number());
             });
             o.l(&c.procs, |o, x| {
                 o.s(&x.0);
@@ -376,7 +376,7 @@ impl Info {
                     dollar: i.n()? as u32,
                     tok: i.n()? as u32,
                     xtok: i.n()? as u32,
-                    libs: i.l(|i| Some((i.s()?, i.n()?)))?,
+                    libs: i.l(|i| Some((i.s()?, crate::link::LibKind::of_number(i.n()?)?)))?,
                     procs: i.l(|i| Some((i.s()?, i.s()?)))?,
                     vars: i.s()?,
                     feats: crate::unstable::Features(i.n()?),
