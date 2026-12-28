@@ -1577,7 +1577,7 @@ impl<'g> Collect<'g> {
         });
         let Some(n) = n else { return };
         if st {
-            self.o.exports.push((f | attr::OWN, n));
+            self.o.exports.push((f | crate::linknames::OWN, n));
         } else {
             self.o.exports.push((f, n));
         }
@@ -1649,12 +1649,12 @@ impl<'g> Collect<'g> {
     }
     /// Notes if static `c` is the global allocator, or in a section that may matter.
     fn special(&mut self, attributes: &Attributes, c: Def) {
-        let c = di(c) as u32 | attr::OWN;
+        let c = di(c) as u32 | crate::linknames::OWN;
         if attributes.has(Attribute::GlobalAllocator) {
-            self.o.exports.push((c, attr::ALLOCATOR));
+            self.o.exports.push((c, crate::linknames::ALLOCATOR));
         }
         if let Some(name) = attributes.section() {
-            self.o.exports.push((c, attr::early_rank(self.g, name)));
+            self.o.exports.push((c, crate::linknames::early_rank(self.g, name)));
         }
     }
     /// Fn `f` is `name` of module `from` on wasm: both are its name for the linker, with a zero between them.

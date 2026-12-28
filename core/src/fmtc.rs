@@ -1087,7 +1087,7 @@ impl Fx<'_> {
             .lock()
             .unwrap()
             .iter()
-            .filter(|x| x.1 >= crate::attr::FIRST)
+            .filter(|x| x.1 >= crate::linknames::FIRST)
             .copied()
             .collect();
         // A linker takes those of the program first, then those of what it stands on.

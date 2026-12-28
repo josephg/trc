@@ -489,9 +489,9 @@ pub fn eval(g: &G, c: ConstId) {
                     val: false,
                 },
             );
-        } else if crate::attr::bound(g, g.link_name_of(kc)).is_some() {
-            kc.val.set(crate::attr::AT_BOUND);
-            g.firsts.lock().unwrap().push((c, crate::attr::BOUND));
+        } else if crate::linknames::bound(g, g.link_name_of(kc)).is_some() {
+            kc.val.set(crate::linknames::AT_BOUND);
+            g.firsts.lock().unwrap().push((c, crate::linknames::BOUND));
         } else {
             g.cells.lock().unwrap().push((kc.obj.peek(), c));
         }

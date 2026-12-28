@@ -1066,8 +1066,8 @@ pub struct G {
     pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
     /// The imports among the statics of this program, see `G::cells`.
     pub own_cells: Mutex<Vec<(u32, ConstId)>>,
-    /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::code` would say if only this program
-    /// had the row. Of a project: see `G::connect`.
+    /// By declared fn, or static `| crate::linknames::OWN`, of any crate below: what `Func::code` would say if only
+    /// this program had the row. Of a project: see `G::connect`.
     pub connected: SetOnce<HashMap<LinkedBits, External, Bh>>,
     /// Objects of others that are something else in this program, see `G::change_object`.
     pub changed_objs: Changed,

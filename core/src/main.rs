@@ -105,6 +105,7 @@ mod life;
 mod lines;
 mod link;
 mod linkargs;
+mod linknames;
 mod lint;
 mod load;
 mod lookup;

@@ -1296,7 +1296,7 @@ pub fn later(g: &G, lib: bool) {
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|x| x.0 == LinkedBits::from(c) && x.1 == ALLOCATOR)
+                    .any(|x| x.0 == LinkedBits::from(c) && x.1 == crate::linknames::ALLOCATOR)
                 {
                     fail(crate::attr::head_of(g, g.consts[c].tok - 1), "allocators cannot be `#[thread_local]`");
                 }
@@ -1397,7 +1397,7 @@ fn handler(g: &G, p: u32, end: u32, f: FnId) {
         || g.feat(crate::mac::WITHSTD)
         || g.exports.lock().unwrap().iter().any(|e| {
             e.0 != f.into()
-                && e.1 == HANDLER
+                && e.1 == crate::linknames::HANDLER
                 && e.0
                     .as_fn()
                     .is_some_and(|f| g.unseen.std == NONE || g.crate_of(g.fns[f].module) != g.unseen.std)
