@@ -694,6 +694,7 @@ where
         self.level = level;
     }
     fn func(&mut self, g: &G, b: &Ir, is_main: bool) -> (u32, u32) {
+        crate::verify::given(g, b);
         let (n0, r0) = (self.code.n, self.relocs.len());
         if n0 + b.insts.len() * 96 + 16384 >= self.code.bytes() {
             fail(0, "program too large");

@@ -1489,7 +1489,9 @@ impl<'a> Ir<'a> {
             if t == Ty::NONE {
                 "?".into()
             } else {
-                let t = res(g, self.ltres, t);
+                // Of a closure whose fn is still read there are none.
+                let is_open = t.is_local() && t.local_number() as usize >= self.ltres.len();
+                let t = if is_open { t } else { res(g, self.ltres, t) };
                 if t.is_local() {
                     format!("?{:x}", t.bits())
                 } else {
