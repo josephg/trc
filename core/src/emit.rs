@@ -289,7 +289,8 @@ impl<'g> Fx<'g> {
         x.depth = depth as u8;
         x.weight = 1 << (3 * depth.min(5));
         self.b.unsorted = true;
-        self.b.insts[i as usize].cross(i, l, &mut self.b.bigcross);
+        let b = &mut self.room.b;
+        b.insts[i as usize].cross(i, l, &mut b.bigcross);
         self.use_local(l as usize);
     }
     /// `st` in the source. Tokens of macros are only there while the body is read, but instances are made later.
