@@ -1,0 +1,11 @@
+[package]
+name = "derust-plan"
+version = "0.1.0"
+edition = "2021"
+description = "Which calls of the compiler a project needs, from its Cargo.toml and Cargo.lock"
+
+[dependencies]
+# These three are what cargo itself reads with: the same TOML, versions and patterns, without serde.
+glob = "0.3"
+semver = "1"
+toml = { version = "1", default-features = false, features = ["parse"] }
