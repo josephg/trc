@@ -126,7 +126,7 @@ def planned(text):
     calls = []
     for line in text.strip("\n").split("\n"):  # splitlines() would also split at 0x1c to 0x1e
         kind, _, *rest = line.split("\x1f")
-        pairs = [word[1:].partition("=")[::2] for word in rest if word.startswith("\x1e")]
+        pairs = [word[1:].replace("\x1b", "\x1f").partition("=")[::2] for word in rest if word.startswith("\x1e")]
         folder = next(word[1:] for word in rest if word.startswith("\x1d"))
         calls.append(Call(kind == "R", [word for word in rest if word[:1] not in ("\x1c", "\x1d", "\x1e")], dict(pairs), folder))
     return calls

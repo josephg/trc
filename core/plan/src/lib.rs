@@ -490,7 +490,8 @@ impl Plan {
     }
 }
 impl Call {
-    /// Its line. `is_old`: a script that need not run again, as its output is still there. `number`: which line a call
+    /// Its line. A value that has 0x1f itself, as `CARGO_ENCODED_RUSTFLAGS`, has 0x1b for that.
+    /// `is_old`: a script that need not run again, as its output is still there. `number`: which line a call
     /// has; what has none is not to be done.
     pub fn text(&self, is_old: bool, number: impl Fn(usize) -> Option<usize>) -> String {
         let kind = match self.kind {
@@ -505,7 +506,11 @@ impl Call {
         };
         let mut l = vec![kind.to_string(), needs.join(" ")];
         l.extend(self.words.iter().cloned());
-        l.extend(self.variables.iter().map(|(n, v)| format!("\x1e{n}={v}")));
+        l.extend(
+            self.variables
+                .iter()
+                .map(|(n, v)| format!("\x1e{n}={}", v.replace('\x1f', "\x1b"))),
+        );
         l.push(format!("\x1d{}", self.folder.display()));
         if !is_old {
             l.extend(

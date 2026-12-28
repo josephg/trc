@@ -1,7 +1,7 @@
 //! Compiles a whole project in one process: libraries, macros, build scripts and programs, from a plan of all calls.
-//! docs/design/engine.md; how the crates share the tables is in shared.rs.
-//!  `DERUST_TREE` names a file with one call a line, its arguments parted by 0x1f, each crate after those it needs; an
-//! argument that begins with 0x1e is a variable of the environment, one with 0x1d the directory. All are libraries; the
+//! docs/design/engine.md; how the crates share the tables is in shared.rs. `DERUST_TREE` names a file with one call a
+//! line, its arguments parted by 0x1f, each crate after those it needs; an argument that begins with 0x1e is a variable
+//! of the environment, with 0x1b for each 0x1f in its value, one with 0x1d the directory. All are libraries; the
 //! program is the call itself. `DERUST_WORLD` names a file with a whole build: each line begins with `L` for a library,
 //! `P` for a program, `R` for one to run (a build script) or `O` for such a one whose output is still there, and which
 //! lines have to be done before it. An argument that begins with 0x1c says which build script's output counts for the
@@ -589,7 +589,9 @@ fn call<'a>(mut parts: impl Iterator<Item = &'a str>, world: bool) -> Call {
     for a in parts {
         match a.chars().next() {
             Some('\x1c') => hears.extend(Hears::parse(&a[1..])),
-            Some('\x1e') => env.vars.extend(a[1..].split_once('=').map(|x| (x.0.into(), x.1.into()))),
+            Some('\x1e') => env
+                .vars
+                .extend(a[1..].split_once('=').map(|x| (x.0.into(), x.1.replace('\x1b', "\x1f")))),
             Some('\x1d') => env.dir = a[1..].into(),
             _ => words.push(a.to_string()),
         }

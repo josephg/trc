@@ -35,10 +35,10 @@ THREADS = "16"
 # name: (program, how it is called, edits: {what: (file, text, text with @ for the number)})
 PROJECTS = {
     "bigtree": ("bigtree", [], {"an edit in the program": ("src/main.rs", "fn main() {", "fn main() { std::hint::black_box(@);")}),
-    "ripgrep": ("rg", ["--version"], {
+    "ripgrep": ("rg", ["--help"], {
         "an edit in the program": ("crates/core/main.rs", "fn main() -> ExitCode {", "fn main() -> ExitCode { std::hint::black_box(@);"),
         "an edit in a library": ("crates/globset/src/lib.rs", "    pub fn is_empty(&self) -> bool {", "    pub fn is_empty(&self) -> bool { std::hint::black_box(@);")}),
-    "starship": ("starship", ["--version"], {"an edit in the program": ("src/main.rs", "fn main() {", "fn main() { std::hint::black_box(@);")}),
+    "starship": ("starship", ["--help"], {"an edit in the program": ("src/main.rs", "fn main() {", "fn main() { std::hint::black_box(@);")}),
 }
 WAYS = ["cargo + rustc", "cargo + derust", "derust build", "derust, no process"]
 
