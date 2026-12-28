@@ -243,6 +243,8 @@ pub struct Wasm {
     dying: Vec<(u32, u8)>,
     pub fp: u32,
     frame: u32,
+    /// Of this fn: see `cg::LARGEST_FRAME`.
+    too_large: bool,
     osp: u32, // where the stack was before a frame that is aligned to `al`
     al: u32,
     leaf: bool,
@@ -330,6 +332,7 @@ impl Gen for Wasm {
             osp: 0,
             al: 0,
             frame: 0,
+            too_large: false,
             leaf: false,
             cold: false,
             ctrl: vec![],
@@ -465,8 +468,13 @@ impl Gen for Wasm {
             }
         }));
         self.nest(g, b);
+        self.too_large = false;
         let sig = self.homes(g, b, rt);
         self.enter(g, b);
+        if self.too_large {
+            // Its memory has no room for that.
+            self.op(0);
+        }
         self.place = NONE;
         if b.track && g.loud {
             // 0 if it was called through a pointer: then it is the place of this fn.
@@ -1795,8 +1803,13 @@ impl Wasm {
                     self.al = self.al.max(al);
                 }
                 let at = (mem as u64).next_multiple_of(al as u64);
-                mem = crate::cg::in_frame(at + lay.size as u64);
-                self.home[i] = !(at as i32);
+                if at + lay.size as u64 > crate::cg::LARGEST_FRAME as u64 {
+                    self.too_large = true;
+                    self.home[i] = !0;
+                } else {
+                    self.home[i] = !(at as i32);
+                    mem = at as u32 + lay.size;
+                }
                 framed = 1;
                 pair = l.flags & PAIR != 0;
                 continue;

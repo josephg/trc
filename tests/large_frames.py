@@ -73,13 +73,18 @@ fn main() {
 }
 """
 
-# Two values that fit, which together don't: places in a frame are numbers of 32 bits with a sign.
+# Two values that fit, which together don't: places in a frame are numbers of 32 bits with a sign. As with rustc such a fn compiles, and
+# overflows its stack when it is called, whichever that is. One that is not called does no harm.
 TOO_LARGE = """
 use std::{hint::black_box, mem::MaybeUninit};
-fn main() {
+#[inline(never)]
+fn two() {
     let a = MaybeUninit::<[u8; %d]>::uninit();
     let b = MaybeUninit::<[u8; %d]>::uninit();
     black_box((a.as_ptr(), b.as_ptr()));
+}
+fn main() {
+    if std::env::args().count() > 1 { two(); }
 }
 """
 
@@ -142,14 +147,15 @@ def main():
         code, err = run(program)
         if code != 0:
             bad.append(f"-O: large values that only go to the heap: code {code}, {err.strip()[-200:]!r}")
-        for size, fits in [(1_000_000_000, True), (1_200_000_000, False)]:
+        for size in [1_000_000_000, 1_200_000_000]:
             with open(source, "w") as f:
                 f.write(TOO_LARGE % (size, size))
             for level in ["-Copt-level=0", "-Copt-level=3"]:
-                done = subprocess.run([compiler, source, "-o", program, *args, level], capture_output=True, text=True)
-                said = "error: the local variables of a function take more than 2 GB" in done.stderr
-                if (done.returncode, said) != ((0, False) if fits else (1, True)):
-                    bad.append(f"a frame of 2 * {size} bytes: code {done.returncode}, {done.stderr.strip()[:200]!r}")
+                subprocess.run([compiler, source, "-o", program, *args, level], check=True)
+                send(program)
+                if run(program)[0] != 0:
+                    bad.append(f"a frame of 2 * {size} bytes that nobody needs does harm")
+                bad.append(check(program, "two", "main"))
     if REMOTE:
         remote(f"rm -f {THERE}", check=True)
     bad = [x for x in bad if x]
