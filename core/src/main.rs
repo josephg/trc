@@ -192,7 +192,6 @@ mod unicode;
 mod definitions;
 mod follow;
 mod forms;
-mod slot;
 mod uncalled;
 mod undefined;
 mod unimplemented;
