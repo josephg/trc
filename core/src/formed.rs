@@ -117,7 +117,10 @@ impl Fx<'_> {
                     continue;
                 };
                 let l: Vec<u32> = std::iter::once(*y).chain(p.l.iter().copied()).collect();
-                self.implied(me.with_pointer(REF), &l, &p.tys, &mut outlives, &mut types);
+                let mut more = Implied::default();
+                self.implied(me.with_pointer(REF), &l, &p.tys, &mut more);
+                outlives.append(&mut more.outlives);
+                types.append(&mut more.types);
             }
         }
         let mut l = vec![];
@@ -241,8 +244,9 @@ impl Fx<'_> {
     }
     /// What the type `t` asks that is not known. `field`: only what has to live for ever.
     fn unformed(&mut self, env: &Env, t: Ty, p: &Pat, field: bool) -> Option<String> {
-        let (mut outlives, mut types) = (vec![], vec![]);
-        self.implied(t, &p.l, &p.tys, &mut outlives, &mut types);
+        let mut asks = Implied::default();
+        self.implied(t, &p.l, &p.tys, &mut asks);
+        let Implied { outlives, types, .. } = asks;
         let known = |a: u32, b: u32| env.known.get(a as usize).and_then(|l| l.get(b as usize)).is_none_or(|x| *x);
         for (a, b) in outlives {
             if b & PERHAPS != 0 || field && b != STATIC || known(a, b) {

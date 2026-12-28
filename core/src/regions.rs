@@ -119,6 +119,9 @@ pub struct Lives {
     /// The places of the made-up calls by which a fn becomes a pointer, and the parameters of closures. What their
     /// types say of themselves is for who calls to see to.
     assumed: Vec<u32>,
+    /// Which items have to outlive which lifetime, see `Maker::items_outlive`; is it time to answer that?
+    items_last: Vec<(Full, u32, u32, Why)>,
+    at_end: bool,
     /// The lifetimes that leave a body in what it gives back without a type that says so: which body, 0 for that of the
     /// fn, and which lifetime.
     pub(super) leaving: Vec<(u32, u32)>,
@@ -239,6 +242,10 @@ impl Lives {
             a.l = a.l.iter().map(|x| if *x == UNKNOWN { self.fresh() } else { *x }).collect();
         }
         a
+    }
+    /// Does each of them have to outlive the other?
+    fn same(&self, x: u32, y: u32) -> bool {
+        x == y || x < BOUND && y < BOUND && self.reach(x)[y as usize] != NONE && self.reach(y)[x as usize] != NONE
     }
     /// The lifetime `r` stands for any in closure `c`.
     fn make_any(&mut self, r: u32, c: u32) {
@@ -453,6 +460,7 @@ impl Maker<'_, '_> {
         }
         self.values(&mut s, sig);
         self.all_hold(&mut s, sig);
+        self.items_outlive(&mut s);
         self.answered(&s);
         s
     }
@@ -1482,14 +1490,14 @@ impl Maker<'_, '_> {
     }
     /// The type itself must be one that there can be.
     fn ask_form(&mut self, s: &mut Lives, ty: Ty, p: &Pat, tk: u32) {
-        let (mut outlives, mut types) = (vec![], vec![]);
-        self.fx.implied(ty, &p.l, &p.tys, &mut outlives, &mut types);
-        for (x, y) in outlives {
+        let mut asks = Implied::default();
+        self.fx.implied(ty, &p.l, &p.tys, &mut asks);
+        for (x, y) in asks.outlives {
             if y & PERHAPS == 0 {
                 s.edge(x, y, tk, Why::Predicate);
             }
         }
-        for (t, y) in types {
+        for (t, y) in asks.types {
             if t != Ty::NONE {
                 s.types.push((t, y, tk));
             }
@@ -3640,19 +3648,40 @@ impl Maker<'_, '_> {
     /// All in a type outlives `y`.
     #[track_caller]
     pub(super) fn all_outlive(&mut self, s: &mut Lives, ty: Ty, l: &[u32], y: u32, tk: u32, why: Why) {
-        // `where T::Item<'a>: 'b` says it of the whole, and nothing of `'a`.
+        // `&'b <T as Tr<'a>>::Item` says it of the item with that `'a`. Which lifetimes are the same is known at the
+        // end.
         let sig = s.sig.clone();
-        let lasting = sig
-            .iter()
-            .flat_map(|c| &c.lasting)
-            .filter(|x| x.0 == ty && x.1.len() == l.len());
-        if let [(_, own, to)] = lasting.collect::<Vec<_>>()[..] {
-            for (x, y) in own.iter().zip(l).filter(|(x, _)| **x < BOUND) {
-                s.edge(*x, *y, tk, Why::Predicate);
-                s.edge(*y, *x, tk, Why::Predicate);
-            }
-            return s.edge(*to, y, tk, why);
+        if !s.at_end && sig.iter().flat_map(|c| &c.lasting).any(|x| x.0 == ty && x.1.len() == l.len()) {
+            return s.items_last.push((Full { ty, l: l.into() }, y, tk, why));
         }
+        self.parts_outlive(s, ty, l, y, tk, why)
+    }
+    /// The items of which something is known as a whole: do they live as long as they have to by that, or else by their
+    /// parts?
+    fn items_outlive(&mut self, s: &mut Lives) {
+        let Some(sig) = s.sig.clone() else { return };
+        s.at_end = true;
+        let known = outlived(&sig);
+        for (a, y, tk, why) in std::mem::take(&mut s.items_last) {
+            // The lifetimes from outside that `y` has to outlive itself. Either way will do, so it is the one that is
+            // long enough for these.
+            let asked = (y < BOUND).then(|| s.reach(y));
+            let enough = |to: u32| {
+                asked.as_ref().is_some_and(|by| {
+                    (0..sig.n).all(|b| b != y && by[b as usize] == NONE || known[to as usize][b as usize])
+                })
+            };
+            let whole = sig.lasting.iter().find(|(ty, own, to)| {
+                let same = |(x, y): (&u32, &u32)| s.same(*x, *y);
+                *ty == a.ty && own.len() == a.l.len() && own.iter().zip(a.l.iter()).all(same) && enough(*to)
+            });
+            match whole {
+                Some((_, _, to)) => s.edge(*to, y, tk, why),
+                None => self.parts_outlive(s, a.ty, &a.l, y, tk, why),
+            }
+        }
+    }
+    fn parts_outlive(&mut self, s: &mut Lives, ty: Ty, l: &[u32], y: u32, tk: u32, why: Why) {
         let (mut lifes, mut types) = (vec![], vec![]);
         self.not_told(ty, l, &mut lifes, &mut types);
         // Those that a pointer to a fn binds are not in it.
@@ -3922,18 +3951,22 @@ impl Maker<'_, '_> {
         // A fn that becomes a pointer takes what its own parameters say of their lifetimes for granted: `'b: 'a` in a
         // `&mut Cx<'a, 'b>` with a field `&'a mut Of<'b>`. Who calls the pointer sees to that.
         // Nor does rustc ask that of one that is only named.
-        let (mut granted, mut granted_types) = (vec![], vec![]);
+        let mut granted = Implied::default();
         if c.named || self.fx.tl.pointed.binary_search(&(s.call.0 as u32)).is_ok() {
             let types = self.g.list(fun.params);
             for (p, t) in sig.params.iter().zip(types) {
-                self.fx.implied(*t, &p.l, &p.tys, &mut granted, &mut granted_types);
+                self.fx.implied(*t, &p.l, &p.tys, &mut granted);
             }
         }
-        for (a, b) in sig.outlives.iter().filter(|x| x.1 & PERHAPS == 0 && !granted.contains(x)) {
+        for (a, b) in sig
+            .outlives
+            .iter()
+            .filter(|x| x.1 & PERHAPS == 0 && !granted.outlives.contains(x))
+        {
             s.edge(at(*a), at(*b), tk, Why::Predicate);
         }
         // That it may outlive any asks for nothing.
-        for (i, b) in sig.types.iter().filter(|x| x.1 & PERHAPS == 0 && !granted_types.contains(x)) {
+        for (i, b) in sig.types.iter().filter(|x| x.1 & PERHAPS == 0 && !granted.types.contains(x)) {
             let i = i.param_number();
             let Some(l) = parts.get(i as usize) else { continue };
             self.all_outlive(s, args[i as usize], l, at(*b), tk, Why::Predicate);
@@ -5057,10 +5090,10 @@ impl Maker<'_, '_> {
             return;
         }
         let p = self.pattern_of(a);
-        let (mut outlives, mut types) = (vec![], vec![]);
-        self.fx.implied(a.ty, &p.l, &p.tys, &mut outlives, &mut types);
-        s.given.extend(outlives.into_iter().filter(|x| x.1 & PERHAPS == 0));
-        s.given_types.extend(types);
+        let mut more = Implied::default();
+        self.fx.implied(a.ty, &p.l, &p.tys, &mut more);
+        s.given.extend(more.outlives.into_iter().filter(|x| x.1 & PERHAPS == 0));
+        s.given_types.extend(more.types);
     }
     /// In the type `b` of closure `own`: a new lifetime for each that is any and is asked for as one from outside, by
     /// `a` or, for what it returns, by its parameters.

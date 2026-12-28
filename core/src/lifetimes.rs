@@ -205,8 +205,18 @@ pub struct Fields {
     /// As in `Sig`.
     pub outlives: Vec<(u32, u32)>,
     pub types: Vec<(Ty, u32)>,
+    pub lasting: Vec<(Ty, Vec<u32>, u32)>,
     /// What the struct or enum asks of traits, as a fn does: `asks` and `whole`.
     pub sig: Rc<Sig>,
+}
+
+/// What follows from a type that there is, as in `Sig`.
+#[derive(Default)]
+pub struct Implied {
+    pub outlives: Vec<(u32, u32)>,
+    pub types: Vec<(Ty, u32)>,
+    /// `&'b <T as Tr<'a>>::Item`: that this item, with this `'a`, outlives `'b`.
+    pub lasting: Vec<(Ty, Vec<u32>, u32)>,
 }
 
 /// The header of an impl of a trait, in terms of its own parameters: the type, the arguments of the trait, and the
@@ -1220,7 +1230,11 @@ impl Fx<'_> {
         let types: Vec<Ty> = g.list(fun.params).iter().copied().chain([fun.ret]).collect();
         let l: Vec<Pat> = r.params.iter().chain([&r.ret]).cloned().collect();
         for (t, p) in types.iter().zip(&l) {
-            self.implied(*t, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+            let mut more = Implied::default();
+            self.implied(*t, &p.l, &p.tys, &mut more);
+            r.outlives.append(&mut more.outlives);
+            r.types.append(&mut more.types);
+            r.lasting.append(&mut more.lasting);
         }
         self.end_record();
         for t in &types {
@@ -1480,14 +1494,7 @@ impl Fx<'_> {
     }
     /// What a type that exists says of its lifetimes: all in `&'a T` outlive `'a`, and what a struct asks for holds.
     /// `l` is as in `Pat`.
-    pub(super) fn implied(
-        &mut self,
-        t: Ty,
-        l: &[u32],
-        tys: &[Ty],
-        out: &mut Vec<(u32, u32)>,
-        types: &mut Vec<(Ty, u32)>,
-    ) {
+    pub(super) fn implied(&mut self, t: Ty, l: &[u32], tys: &[Ty], out: &mut Implied) {
         let t = self.own_item(t);
         let o = self.opened(t);
         // `<T as Tr<'a>>::Of` may be known here, as `&'a T`: what that says holds, though which lifetimes it has is not
@@ -1497,7 +1504,7 @@ impl Fx<'_> {
             if u != t && !u.is_local() && !self.opened(u).open {
                 let (mut l, mut tys) = (vec![], vec![]);
                 self.unknown(u, &mut l, &mut tys);
-                self.implied(u, &l, &tys, out, types);
+                self.implied(u, &l, &tys, out);
             }
             return;
         }
@@ -1510,7 +1517,7 @@ impl Fx<'_> {
                 let (mut l, mut tys) = (vec![], vec![]);
                 self.unknown(t, &mut l, &mut tys);
                 if !matches!(l[..], [x, ..] if matches!(slot(x), Slot::Proj(_))) {
-                    self.implied(t, &l, &tys, out, types);
+                    self.implied(t, &l, &tys, out);
                 }
                 return;
             }
@@ -1521,14 +1528,14 @@ impl Fx<'_> {
             let n = self.entries(*t);
             let part = &l[at.min(l.len())..(at + n).min(l.len())];
             at += n;
-            self.implied(*t, part, tys, out, types);
+            self.implied(*t, part, tys, out);
             parts.push(part);
         }
         // An object of a `trait Tr: 'static` lives for ever, whatever its type says.
         if let ([x, ..], Tk::Dyn(d, ..)) = (own, self.g.itself(t).unwrap_or(Tk::Prim)) {
             let tr = self.g.shape(d).0;
             if *x != STATIC && *x < BOUND && tr.is_some_and(|tr| self.trait_lives(tr, 0) == 1) {
-                out.push((*x, STATIC | PERHAPS));
+                out.outlives.push((*x, STATIC | PERHAPS));
             }
         }
         // The text says `T::Elem`, which a bound says is `L` or `Vec<L>`: then it is `L` that lives so long.
@@ -1539,14 +1546,21 @@ impl Fx<'_> {
             while let Some(x) = l.next() {
                 match slot(*x) {
                     Slot::Region(x) if x >= BOUND || x == STATIC => {}
-                    Slot::Region(x) => out.push((x, y)),
-                    Slot::Param(i) => types.push((Ty::param(i), y)),
-                    // `<T as Tr<'a>>::Item: 'b` says nothing of the `'a`, which stands behind it.
+                    Slot::Region(x) => out.outlives.push((x, y)),
+                    Slot::Param(i) => out.types.push((Ty::param(i), y)),
+                    // `<T as Tr<'a>>::Item: 'b` says nothing of the `'a`, which stands behind it, but that it is
+                    // said of the one with this `'a`.
                     Slot::Proj(i) => {
                         let of = tys.get(i as usize).copied();
-                        types.push((of.unwrap_or(Ty::NONE), y));
+                        out.types.push((of.unwrap_or(Ty::NONE), y));
                         let behind = of.map_or(0, |t| g.opened(t).n as usize);
-                        l = l.as_slice().get(behind..).unwrap_or(&[]).iter();
+                        let (own, rest) = l.as_slice().split_at(behind.min(l.len()));
+                        if let Some(of) =
+                            of.filter(|_| !own.is_empty() && own.iter().all(|x| *x < BOUND) && y < PERHAPS)
+                        {
+                            out.lasting.push((of, own.to_vec(), y));
+                        }
+                        l = rest.iter();
                     }
                 }
             }
@@ -1564,7 +1578,7 @@ impl Fx<'_> {
             if let [y] = own.iter().filter(|x| **x < BOUND || **x == UNKNOWN).collect::<Vec<_>>()[..] {
                 all(parts[0], *y);
                 if parts[0].iter().any(|x| matches!(slot(*x), Slot::Proj(_))) {
-                    self.params_live(o.parts[0], *y, types);
+                    self.params_live(o.parts[0], *y, &mut out.types);
                 }
             }
             return;
@@ -1590,6 +1604,14 @@ impl Fx<'_> {
                 all(&[x], y);
             }
         }
+        let mut whole = vec![];
+        for (of, own, y) in &f.lasting {
+            let own: Option<Vec<u32>> = own.iter().map(|x| to(*x).filter(|x| *x < BOUND)).collect();
+            if let (Some(own), Some(y)) = (own, to(*y).filter(|y| *y < PERHAPS)) {
+                let types: Vec<Ty> = o.parts.iter().copied().collect();
+                whole.push((g.subst(*of, &types), own, y));
+            }
+        }
         for (i, y) in &f.types {
             if let Some(y) = to(*y) {
                 let i = i.param_number() as usize;
@@ -1611,8 +1633,9 @@ impl Fx<'_> {
                 }
             }
         }
+        out.lasting.extend(whole);
         for (t, y) in named {
-            self.params_live(t, y, types);
+            self.params_live(t, y, &mut out.types);
         }
     }
     /// What the bounds of this fn say that the associated type `t` is, or `t`.
@@ -2019,12 +2042,18 @@ impl Fx<'_> {
         loop {
             let old = r.outlives.len() + r.types.len();
             for (f, p) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&r.l) {
-                self.implied(f.ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+                let mut more = Implied::default();
+                self.implied(f.ty, &p.l, &p.tys, &mut more);
+                r.outlives.append(&mut more.outlives);
+                r.types.append(&mut more.types);
+                r.lasting.append(&mut more.lasting);
             }
             r.outlives.sort();
             r.outlives.dedup();
             r.types.sort();
             r.types.dedup();
+            r.lasting.sort();
+            r.lasting.dedup();
             // What one asks that contains itself, `struct N<'a, 'b>(&'b N<'b, 'a>)`, holds for that too.
             if !own || r.outlives.len() + r.types.len() == old {
                 break;
