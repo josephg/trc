@@ -30,7 +30,7 @@ pub fn wanted(fx: &Fx, f: FnId) -> bool {
 macro_rules! switches { ($($name:ident $text:literal)*) => { $(
     pub static $name: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os($text).is_some());
 )* } }
-switches! { SAY "SLICE" DUMP "SLICE_DUMP" BY_0E "SLICE_BY_0E" ASKED "SLICE_ASKED" SUM "CORE_SUM" OLD "SLICE_OLD" WHERE "CORE_WHERE" EACH_BODY "CORE_EACH" }
+switches! { SAY "SLICE" DUMP "SLICE_DUMP" BY_0E "SLICE_BY_0E" ASKED "SLICE_ASKED" SUM "CORE_SUM" OLD "SLICE_OLD" WHERE "CORE_WHERE" EACH_BODY "CORE_EACH" WHO "CORE_WHO" }
 /// `CORE_EACH=1`: of each body in the order of the work how many tokens it has and what entering and checking took.
 pub static BODIES: std::sync::Mutex<Vec<(u32, u64)>> = std::sync::Mutex::new(vec![]);
 
@@ -413,7 +413,7 @@ impl<'g> Fx<'g> {
             None => {
                 if *SAY {
                     eprintln!("SLICE alone {} {}", g.name(g.fns[f].name), f.bits());
-                    if *WHERE {
+                    if *WHO {
                         eprintln!("{}", std::backtrace::Backtrace::force_capture());
                     }
                 }
