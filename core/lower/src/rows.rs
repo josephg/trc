@@ -5,12 +5,19 @@ use crate::target::{Callee, Refused, Target, no};
 use derust_body::items::FnId;
 use derust_body::types::Ty as Term;
 use rustc_hash::FxHashMap;
+use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct RowId(u32);
+pub struct RowId(NonZeroU32);
 impl RowId {
-    const NOT_YET: RowId = RowId(u32::MAX);
-    const LIFETIME: RowId = RowId(u32::MAX - 1);
+    const LIFETIME: RowId = RowId(NonZeroU32::MAX);
+    fn new(index: usize) -> RowId {
+        RowId(NonZeroU32::MIN.saturating_add(index as u32))
+    }
+    #[inline]
+    fn index(self) -> usize {
+        self.0.get() as usize - 1
+    }
 }
 
 /// How a value is held.
@@ -96,7 +103,7 @@ pub struct Variant {
 
 struct Kept {
     row: Row,
-    inner: RowId,
+    inner: Option<RowId>,
     /// By variant, where its fields begin; 0 for others. Empty: not asked yet.
     fields: Vec<u32>,
     variants: Vec<Variant>,
@@ -104,7 +111,7 @@ struct Kept {
 #[derive(Clone, Copy)]
 struct KeptField {
     ty: Ty,
-    row: RowId,
+    row: Option<RowId>,
     number: u32,
     offset: u32,
 }
@@ -121,7 +128,7 @@ pub struct Part {
 pub struct Rows {
     /// By the parameters of the item, as the same term means another type in another item; by term.
     of_items: FxHashMap<Box<[u8]>, usize>,
-    by_term: Vec<Vec<RowId>>,
+    by_term: Vec<Vec<Option<RowId>>>,
     params: Vec<u8>,
     /// Which of `by_term` is that of the body.
     now: usize,
@@ -151,35 +158,35 @@ impl Rows {
     }
     #[inline]
     pub fn row(&self, id: RowId) -> &Row {
-        &self.rows[id.0 as usize].row
+        &self.rows[id.index()].row
     }
     /// The row of a term that is a type.
     #[inline]
-    pub fn of(&mut self, target: &mut impl Target, term: Term) -> Result<RowId, Box<Refused>> {
+    pub fn of(&mut self, target: &mut impl Target, term: Term) -> Result<RowId, Refused> {
         match self.by_term[self.now].get(term.0 as usize) {
-            Some(row) if row.0 < RowId::LIFETIME.0 => Ok(*row),
-            _ => Ok(self.find(target, term)?.ok_or(Refused::Broken("a lifetime for a type"))?),
+            Some(Some(row)) if *row != RowId::LIFETIME => Ok(*row),
+            _ => self.find(target, term)?.ok_or(Refused::NotAType),
         }
     }
     /// `None`: it is a lifetime.
     #[inline]
-    pub fn of_argument(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Box<Refused>> {
+    pub fn of_argument(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Refused> {
         match self.by_term[self.now].get(term.0 as usize) {
-            Some(row) if row.0 < RowId::LIFETIME.0 => Ok(Some(*row)),
+            Some(Some(row)) if *row != RowId::LIFETIME => Ok(Some(*row)),
             _ => self.find(target, term),
         }
     }
     #[cold]
-    fn find(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Box<Refused>> {
+    fn find(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Refused> {
         if term.is_local() {
-            return no(Refused::Broken("a type that is open"));
+            return no(Refused::NotAType);
         }
         let at = term.0 as usize;
         let table = &mut self.by_term[self.now];
         if table.len() <= at {
-            table.resize((at + 1).next_multiple_of(1 << 10), RowId::NOT_YET);
+            table.resize((at + 1).next_multiple_of(1 << 10), None);
         }
-        if table[at] == RowId::LIFETIME {
+        if table[at] == Some(RowId::LIFETIME) {
             return Ok(None);
         }
         let ty = target.ty(term, &self.params)?;
@@ -187,59 +194,59 @@ impl Rows {
             Some(ty) => self.of_ty(target, ty)?,
             None => RowId::LIFETIME,
         };
-        self.by_term[self.now][at] = row;
+        self.by_term[self.now][at] = Some(row);
         Ok(ty.map(|_| row))
     }
-    pub fn of_ty(&mut self, target: &mut impl Target, ty: Ty) -> Result<RowId, Box<Refused>> {
+    pub fn of_ty(&mut self, target: &mut impl Target, ty: Ty) -> Result<RowId, Refused> {
         if let Some(row) = self.by_ty.get(&ty) {
             return Ok(*row);
         }
         let row = target.row(ty)?;
-        let id = RowId(self.rows.len() as u32);
-        self.rows.push(Kept { row, inner: RowId::NOT_YET, fields: Vec::new(), variants: Vec::new() });
+        let id = RowId::new(self.rows.len());
+        self.rows.push(Kept { row, inner: None, fields: Vec::new(), variants: Vec::new() });
         self.by_ty.insert(ty, id);
         Ok(id)
     }
     /// What a pointer, box, array or slice leads to.
     #[inline]
-    pub fn inner(&mut self, target: &mut impl Target, id: RowId) -> Result<RowId, Box<Refused>> {
-        let kept = &self.rows[id.0 as usize];
-        if kept.inner != RowId::NOT_YET {
-            return Ok(kept.inner);
+    pub fn inner(&mut self, target: &mut impl Target, id: RowId) -> Result<RowId, Refused> {
+        let kept = &self.rows[id.index()];
+        if let Some(inner) = kept.inner {
+            return Ok(inner);
         }
         let ty = target.inner(kept.row.ty)?;
         let inner = self.of_ty(target, ty)?;
-        self.rows[id.0 as usize].inner = inner;
+        self.rows[id.index()].inner = Some(inner);
         Ok(inner)
     }
     #[inline]
-    pub fn field(&mut self, target: &mut impl Target, id: RowId, variant: u32, n: u32) -> Result<Part, Box<Refused>> {
-        let kept = &self.rows[id.0 as usize];
+    pub fn field(&mut self, target: &mut impl Target, id: RowId, variant: u32, n: u32) -> Result<Part, Refused> {
+        let kept = &self.rows[id.index()];
         let first = match kept.fields.get(variant as usize) {
             Some(first) if *first != u32::MAX => *first,
             _ => self.find_fields(target, id, variant)?,
         };
         let at = (first + n) as usize;
         let KeptField { ty, row, number, offset } =
-            *self.fields.get(at).ok_or(Refused::Broken("a field that is not there"))?;
-        if row != RowId::NOT_YET {
+            *self.fields.get(at).ok_or(Refused::NoSuchPart)?;
+        if let Some(row) = row {
             return Ok(Part { row, number, offset });
         }
         let row = self.of_ty(target, ty)?;
-        self.fields[at].row = row;
+        self.fields[at].row = Some(row);
         Ok(Part { row, number, offset })
     }
     #[cold]
-    fn find_fields(&mut self, target: &mut impl Target, id: RowId, variant: u32) -> Result<u32, Box<Refused>> {
+    fn find_fields(&mut self, target: &mut impl Target, id: RowId, variant: u32) -> Result<u32, Refused> {
         let list = target.fields(self.row(id).ty, variant)?;
         let first = self.fields.len() as u32;
         self.fields.extend(list.into_iter().map(|field| KeptField {
             ty: field.ty,
-            row: RowId::NOT_YET,
+            row: None,
             number: field.number,
             offset: field.offset,
         }));
-        let fields = &mut self.rows[id.0 as usize].fields;
+        let fields = &mut self.rows[id.index()].fields;
         if fields.len() <= variant as usize {
             fields.resize(variant as usize + 1, u32::MAX);
         }
@@ -247,15 +254,15 @@ impl Rows {
         Ok(first)
     }
     #[inline]
-    pub fn variant(&mut self, target: &mut impl Target, id: RowId, n: u32) -> Result<Variant, Box<Refused>> {
-        let kept = &mut self.rows[id.0 as usize];
+    pub fn variant(&mut self, target: &mut impl Target, id: RowId, n: u32) -> Result<Variant, Refused> {
+        let kept = &mut self.rows[id.index()];
         if kept.variants.is_empty() {
             kept.variants = target.variants(kept.row.ty)?;
         }
-        Ok(kept.variants.get(n as usize).copied().ok_or(Refused::Broken("a variant that is not there"))?)
+        kept.variants.get(n as usize).copied().ok_or(Refused::NoSuchPart)
     }
     #[inline]
-    pub fn callee(&mut self, target: &mut impl Target, id: FnId) -> Result<Callee, Box<Refused>> {
+    pub fn callee(&mut self, target: &mut impl Target, id: FnId) -> Result<Callee, Refused> {
         if let Some(Some(callee)) = self.callees.get(id.index()) {
             return Ok(*callee);
         }

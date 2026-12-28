@@ -7,26 +7,27 @@ use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId, Rows};
 use crate::target::{Constants, Known, Refused, Target, no};
-use crate::write::Writer;
+use crate::write::{Room, Writer};
 use derust_body::code::{
     BinOp, By, ClosureId, Code, Coercion, Const, ConstIx, DropState, FnCode, Inst, InstId, Op, Operand,
     PlaceId, View,
 };
 use derust_body::types::Ty as Term;
 
-pub type Res<T> = Result<T, Box<Refused>>;
+pub type Res<T> = Result<T, Refused>;
 
 /// What a thread keeps from body to body.
 #[derive(Default)]
 pub struct Lowerer {
-    pub(crate) s: State,
+    s: State,
+    room: Room,
     bodies: Vec<Body>,
+    known: Option<Known>,
 }
 #[derive(Default)]
 pub(crate) struct State {
     pub rows: Rows,
     pub order: Order,
-    pub w: Writer,
     pub homes: Vec<Home>,
     /// By instruction of the reader, what it gave.
     pub values: Vec<Value>,
@@ -77,15 +78,14 @@ impl Lowerer {
             if self.function(target, wanted, n, false)? == Changed::Yes {
                 self.function(target, wanted, n, true)?;
             }
-            std::mem::swap(&mut self.s.w.b, &mut self.bodies[n]);
         }
         Ok(Lowered { bodies: &mut self.bodies[..count] })
     }
     fn function(&mut self, target: &mut impl Target, wanted: Wanted, n: usize, careful: bool) -> Res<Changed> {
-        let known = target.known();
+        let known = self.known.get_or_insert_with(|| target.known());
         let fun = &wanted.code.fns[n];
-        self.s.w.clear(known.unit, known.floats, wanted.unwinds);
         let mut pass = Pass {
+            w: Writer::new(&mut self.bodies[n], &mut self.room, known.unit, known.floats, wanted.unwinds),
             code: wanted.code,
             fun,
             id: ClosureId::new(n),
@@ -133,7 +133,8 @@ pub(crate) struct Pass<'a, T> {
     pub pinned: bool,
     pub t: &'a mut T,
     pub s: &'a mut State,
-    pub k: Known,
+    pub w: Writer<'a>,
+    pub k: &'a Known,
 }
 
 impl<T: Target> Pass<'_, T> {
@@ -152,7 +153,7 @@ impl<T: Target> Pass<'_, T> {
         self.s.order.arrange(self.code, self.fun)?;
         if self.s.order.run.is_empty() {
             // A closure that is made where nobody comes.
-            self.s.w.trap_never();
+            self.w.trap_never();
             return Ok(());
         }
         self.place_labels()?;
@@ -160,34 +161,34 @@ impl<T: Target> Pass<'_, T> {
             let inst = self.s.order.run[place as usize];
             (self.here, self.inst) = (place, inst);
             self.arrive()?;
-            if self.s.w.dead {
+            if self.w.dead {
                 continue;
             }
             self.step(self.fun.insts[inst as usize])?;
             self.go_on();
         }
         self.end_loops(u32::MAX);
-        if self.s.w.dead { Ok(()) } else { no(Refused::Broken("a fn without an end")) }
+        if self.w.dead { Ok(()) } else { no(Refused::NoEnd) }
     }
 
     /// Parameters come as today's reader of bodies takes them.
     fn begin_params(&mut self, ret: RowId) -> Res<()> {
-        self.s.w.b.ret = self.s.rows.row(ret).ty;
+        self.w.b.ret = self.s.rows.row(ret).ty;
         if self.id != ClosureId(0) {
             // What it holds comes first, by address.
-            let env = self.s.w.new_local(self.k.usize_, 0);
+            let env = self.w.new_local(self.k.usize_, 0);
             if !self.fun.captures.is_empty() {
                 let ty = self.t.closure(self.id);
                 let row = self.s.rows.of_ty(self.t, ty)?;
                 self.env = Some((Ref::local(env), row));
-                self.s.w.b.params.push(env);
+                self.w.b.params.push(env);
             }
         }
         let row = *self.s.rows.row(ret);
         if row.class == Class::Memory {
-            let at = Ref::local(self.s.w.new_local(self.k.usize_, 0));
-            self.s.w.b.result_at = Some(at);
-            self.ret_at = Some(if row.passing == Passing::ByAddress { at } else { self.s.w.new_memory(row.ty) });
+            let at = Ref::local(self.w.new_local(self.k.usize_, 0));
+            self.w.b.result_at = Some(at);
+            self.ret_at = Some(if row.passing == Passing::ByAddress { at } else { self.w.new_memory(row.ty) });
         }
         let first = match self.id {
             ClosureId(0) => 0,
@@ -214,7 +215,7 @@ impl<T: Target> Pass<'_, T> {
     fn param(&mut self, n: usize) -> Res<()> {
         let id = self.row_of(self.code.locals[n].ty)?;
         let row = *self.s.rows.row(id);
-        let w = &mut self.s.w;
+        let w = &mut self.w;
         let spot = match row.class {
             _ if matches!(row.form, Form::Slice | Form::Unsized) => return no(Refused::Unsized),
             Class::Unit => Spot::Nothing,
@@ -284,7 +285,7 @@ impl<T: Target> Pass<'_, T> {
             }
             _ => {}
         }
-        Ok((self.s.w.new_memory(ty), 0))
+        Ok((self.w.new_memory(ty), 0))
     }
 
     fn step(&mut self, x: Inst) -> Res<()> {
@@ -297,7 +298,7 @@ impl<T: Target> Pass<'_, T> {
                 let way = match value.way {
                     Way::Memory(at, offset) => {
                         let to = self.room(row)?;
-                        self.s.w.copy(self.s.rows.row(row).ty, to.0, to.1, at, offset);
+                        self.w.copy(self.s.rows.row(row).ty, to.0, to.1, at, offset);
                         Way::Memory(to.0, to.1)
                     }
                     way => self.held(way, row, true),
@@ -310,11 +311,11 @@ impl<T: Target> Pass<'_, T> {
                 let (row, r) = (value.row()?, self.one(value)?);
                 let ty = self.s.rows.row(row).ty;
                 let r = if x.flags == Inst::NOT {
-                    if ty == self.k.bool_ { self.not(r) } else { self.s.w.one(Out::NOT, ty, r, 0) }
+                    if ty == self.k.bool_ { self.not(r) } else { self.w.one(Out::NOT, ty, r, 0) }
                 } else {
                     self.due_now()?;
-                    self.s.w.uses(r);
-                    let r = self.s.w.raw_panics(Out::NEG, ir::goes::OPEN, ty, r.0, 0);
+                    self.w.uses(r);
+                    let r = self.w.raw_panics(Out::NEG, ir::goes::OPEN, ty, r.0, 0);
                     self.tell(told::NEGATE);
                     r
                 };
@@ -333,10 +334,10 @@ impl<T: Target> Pass<'_, T> {
                     Some(Coercion::Unsize) => self.unsize(value, to)?,
                     Some(Coercion::FnPointer | Coercion::ClosurePointer) => {
                         let of = self.s.rows.row(value.row()?).ty;
-                        Way::One(self.s.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.0))
+                        Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.0))
                     }
                     Some(Coercion::ConstPointer | Coercion::UnsafePointer) => self.held(value.way, to, false),
-                    None => return no(Refused::Broken("a coercion without a kind")),
+                    None => return no(Refused::NoSuchKind),
                 };
                 self.gives(way, to);
             }
@@ -344,14 +345,14 @@ impl<T: Target> Pass<'_, T> {
                 let place = self.place(PlaceId(x.a))?;
                 let row = self.row_of(x.ty)?;
                 let way = match place.spot {
-                    Spot::At(at, offset) => Way::One(self.s.w.address(at, offset)),
+                    Spot::At(at, offset) => Way::One(self.w.address(at, offset)),
                     Spot::Long(at, length) => Way::Two(at, length),
                     // An address that is aligned to everything small, as today.
                     Spot::Nothing => {
                         let is_unit = self.s.rows.row(place.row).ty == self.k.unit;
-                        Way::One(self.s.w.number(if is_unit { 1 } else { 8 }))
+                        Way::One(self.w.number(if is_unit { 1 } else { 8 }))
                     }
-                    Spot::Registers(_) => return no(Refused::Broken("a reference to a register")),
+                    Spot::Registers(_) => return no(Refused::NotInMemory),
                 };
                 let way = self.held(way, row, false);
                 self.gives(way, row);
@@ -372,13 +373,13 @@ impl<T: Target> Pass<'_, T> {
                 let length = self.length(place)?;
                 let index = self.operand(b)?;
                 let index = self.one(index)?;
-                if let (Some(index), Some(length)) = (self.s.w.known(index), self.s.w.known(length))
+                if let (Some(index), Some(length)) = (self.w.known(index), self.w.known(length))
                     && (index as u64) < length as u64
                 {
                     return Ok(());
                 }
                 self.due_now()?;
-                self.s.w.two(Out::CHKIDX, self.k.usize_, index, length);
+                self.w.two(Out::CHKIDX, self.k.usize_, index, length);
                 self.tell(told::INDEX);
             }
             Op::Store => {
@@ -395,7 +396,7 @@ impl<T: Target> Pass<'_, T> {
                         Coercion::Unsize => self.unsize(value, to)?,
                         Coercion::FnPointer | Coercion::ClosurePointer => {
                             let of = self.s.rows.row(value.row()?).ty;
-                            Way::One(self.s.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.0))
+                            Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.0))
                         }
                         Coercion::ConstPointer | Coercion::UnsafePointer => value.way,
                     };
@@ -407,40 +408,40 @@ impl<T: Target> Pass<'_, T> {
             Op::Format => self.format(x)?,
             Op::Jump => {
                 let label = self.label_of(x.a);
-                self.s.w.jump(label);
+                self.w.jump(label);
             }
             Op::Exit => {
                 self.leave(chain_of(x.a), x.n as usize)?;
                 let label = self.label_of(x.b);
-                self.s.w.jump(label);
+                self.w.jump(label);
             }
             Op::Unless => {
                 let condition = self.operand(a)?;
                 let condition = self.one(condition)?;
                 let label = self.label_of(x.b);
-                self.s.w.branch(false, condition, label);
+                self.w.branch(false, condition, label);
             }
             Op::Switch => self.switch(x, a)?,
             Op::Return => self.return_(x, a)?,
-            Op::Unreachable => self.s.w.trap_never(),
+            Op::Unreachable => self.w.trap_never(),
         }
         Ok(())
     }
 
     pub fn tell(&mut self, kind: u32) {
         let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
-        self.s.w.tell(token, kind);
+        self.w.tell(token, kind);
     }
 
     fn return_(&mut self, x: Inst, a: Operand) -> Res<()> {
-        let ret = self.ret.ok_or(Refused::Broken("a return without a type"))?;
+        let ret = self.ret.ok_or(Refused::NotAType)?;
         let ty = self.s.rows.row(ret).ty;
         let value = self.operand(a)?;
         // It is read before the drops, which may free what it is in.
         if let Some(at) = self.ret_at {
             self.write(Place { spot: Spot::At(at, 0), row: ret }, Value { row: Some(ret), ..value })?;
             self.leave(chain_of(x.b), usize::MAX)?;
-            let w = &mut self.s.w;
+            let w = &mut self.w;
             match w.b.result_at {
                 Some(to) if to != at => {
                     w.uses(at);
@@ -459,9 +460,9 @@ impl<T: Target> Pass<'_, T> {
             Way::Two(r, s) => (r, s),
             _ => (Ref::NONE, Ref::NONE),
         };
-        self.s.w.goes_to_argument(first, 0);
+        self.w.goes_to_argument(first, 0);
         self.leave(chain_of(x.b), usize::MAX)?;
-        let w = &mut self.s.w;
+        let w = &mut self.w;
         for r in [first, second] {
             if r != Ref::NONE {
                 w.uses(r);
@@ -486,8 +487,8 @@ impl<T: Target> Pass<'_, T> {
             }
             _ => {
                 let variant = self.s.rows.variant(self.t, id, variant)?;
-                let n = variant.writes.ok_or(Refused::Broken("a struct in a register"))?;
-                let r = self.s.w.number(n);
+                let n = variant.writes.ok_or(Refused::DoesNotFit)?;
+                let r = self.w.number(n);
                 self.gives(Way::One(r), id);
                 return Ok(());
             }
@@ -522,7 +523,7 @@ impl<T: Target> Pass<'_, T> {
                 let size = self.t.size(self.s.rows.row(row).ty);
                 Place { spot: Spot::At(at, offset + n * size), row }
             } else {
-                let n = self.s.w.number(n as i64);
+                let n = self.w.number(n as i64);
                 self.element(of, n)?
             }
         } else {
@@ -545,17 +546,17 @@ impl<T: Target> Pass<'_, T> {
         }
         let inner = self.s.rows.inner(self.t, id)?;
         let ty = self.s.rows.row(inner).ty;
-        let to = self.s.w.new_memory(row.ty);
+        let to = self.w.new_memory(row.ty);
         let (from, is_address) = match value.way {
             Way::One(r) => (r, false),
-            Way::Memory(at, offset) => (self.s.w.address(at, offset), true),
+            Way::Memory(at, offset) => (self.w.address(at, offset), true),
             _ => {
-                let at = self.s.w.new_memory(ty);
+                let at = self.w.new_memory(ty);
                 self.write(Place { spot: Spot::At(at, 0), row: inner }, value)?;
                 (at, true)
             }
         };
-        self.s.w.fill(ty, to, from, is_address, row.count);
+        self.w.fill(ty, to, from, is_address, row.count);
         self.gives(Way::Memory(to, 0), id);
         Ok(())
     }
@@ -567,7 +568,7 @@ impl<T: Target> Pass<'_, T> {
         for (n, capture) in self.code.fns[id.index()].captures.iter().enumerate() {
             let place = self.place(capture.place)?;
             // Where it lies in the closure is known once all closures are.
-            let base = self.s.w.address(at, offset);
+            let base = self.w.address(at, offset);
             let part = self.s.rows.field(self.t, row, 0, n as u32)?;
             let value = if capture.by == By::Move {
                 let value = self.read(place);
@@ -575,15 +576,15 @@ impl<T: Target> Pass<'_, T> {
                 value
             } else {
                 let way = match place.spot {
-                    Spot::At(at, offset) => Way::One(self.s.w.address(at, offset)),
+                    Spot::At(at, offset) => Way::One(self.w.address(at, offset)),
                     Spot::Long(at, length) => Way::Two(at, length),
-                    Spot::Nothing => Way::One(self.s.w.number(8)),
-                    Spot::Registers(_) => return no(Refused::Broken("a reference to a register")),
+                    Spot::Nothing => Way::One(self.w.number(8)),
+                    Spot::Registers(_) => return no(Refused::NotInMemory),
                 };
                 Value { way, row: Some(part.row) }
             };
             if value.way != Way::Nothing {
-                let to = self.s.w.one(Out::FIELD, ty, base, part.number);
+                let to = self.w.one(Out::FIELD, ty, base, part.number);
                 self.write(Place { spot: Spot::At(to, 0), row: part.row }, value)?;
             }
         }
@@ -602,18 +603,18 @@ impl<T: Target> Pass<'_, T> {
                 if row.class != Class::One {
                     return no(Refused::WideNumber);
                 }
-                Way::One(self.s.w.number(*n as i64))
+                Way::One(self.w.number(*n as i64))
             }
             Const::Float(text) => {
                 let bits = self.t.float(*text, row.ty)?;
-                Way::One(self.s.w.number(bits))
+                Way::One(self.w.number(bits))
             }
-            Const::Empty if row.class == Class::Memory => Way::Memory(self.s.w.new_memory(row.ty), 0),
+            Const::Empty if row.class == Class::Memory => Way::Memory(self.w.new_memory(row.ty), 0),
             Const::Empty => Way::Nothing,
             Const::Str(text) => {
                 let (object, length) = self.t.text(*text)?;
                 match length {
-                    Some(length) => Way::Two(Ref::object(object), self.s.w.number(length as i64)),
+                    Some(length) => Way::Two(Ref::object(object), self.w.number(length as i64)),
                     None => Way::One(Ref::object(object)),
                 }
             }
@@ -625,16 +626,16 @@ impl<T: Target> Pass<'_, T> {
                     }
                 }
                 match self.t.constant(*item, &self.s.arg_types, row.ty)? {
-                    Constants::Number(n) => Way::One(self.s.w.number(n)),
+                    Constants::Number(n) => Way::One(self.w.number(n)),
                     Constants::Object(object, offset) => {
                         self.read(Place { spot: Spot::At(Ref::object(object), offset), row: id }).way
                     }
                     Constants::Static(object) => Way::One(Ref::object(object)),
                     Constants::Late(which, args) if row.class == Class::One && row.form == Form::Other => {
-                        Way::One(self.s.w.raw(Out::ACONST, 0, row.ty, which, args))
+                        Way::One(self.w.raw(Out::ACONST, 0, row.ty, which, args))
                     }
                     Constants::Late(which, args) => {
-                        let at = self.s.w.raw(Out::ACADDR, 0, self.k.usize_, which, args);
+                        let at = self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args);
                         self.read(Place { spot: Spot::At(at, 0), row: id }).way
                     }
                 }
@@ -642,12 +643,12 @@ impl<T: Target> Pass<'_, T> {
             Const::Param(term) => {
                 let param = self.row_of(*term)?;
                 if row.class != Class::One {
-                    return no(Refused::Constant("a parameter that is no scalar"));
+                    return no(Refused::ConstantParameter);
                 }
                 let param = self.s.rows.row(param).ty;
-                Way::One(self.s.w.raw(Out::ACONST, 0, row.ty, self.k.const_param, param.0))
+                Way::One(self.w.raw(Out::ACONST, 0, row.ty, self.k.const_param, param.0))
             }
-            Const::Format => return no(Refused::Constant("a format")),
+            Const::Format => return no(Refused::Literal),
             Const::Ref(inner) => self.lent_constant(*inner)?,
             Const::Tree { variant, parts } => return self.constant_tree(id, *variant, parts),
             Const::Un { .. }
@@ -656,7 +657,7 @@ impl<T: Target> Pass<'_, T> {
             | Const::Coerce { .. }
             | Const::Repeat(_)
             | Const::Call { .. }
-            | Const::Field { .. } => return no(Refused::Broken("a computed constant that no reference leads to")),
+            | Const::Field { .. } => return no(Refused::ComputedConstant),
         };
         Ok(Value { way, row: Some(id) })
     }
@@ -666,7 +667,7 @@ impl<T: Target> Pass<'_, T> {
         let way = match row.class {
             Class::Unit => Way::Nothing,
             Class::Memory => {
-                let at = self.s.w.new_memory(row.ty);
+                let at = self.w.new_memory(row.ty);
                 for (n, part) in parts.iter().enumerate() {
                     let value = self.constant(*part)?;
                     self.put_part(id, variant, n as u32, (at, 0), value)?;
@@ -678,7 +679,7 @@ impl<T: Target> Pass<'_, T> {
             }
             _ => {
                 let variant = self.s.rows.variant(self.t, id, variant)?;
-                Way::One(self.s.w.number(variant.writes.ok_or(Refused::Broken("a struct in a register"))?))
+                Way::One(self.w.number(variant.writes.ok_or(Refused::DoesNotFit)?))
             }
         };
         Ok(Value { way, row: Some(id) })
@@ -691,11 +692,11 @@ impl<T: Target> Pass<'_, T> {
         if let Const::Item(..) = what
             && let Way::Memory(at, offset) = self.constant(at)?.way
         {
-            return Ok(Way::One(self.s.w.address(at, offset)));
+            return Ok(Way::One(self.w.address(at, offset)));
         }
         let row = *self.s.rows.row(id);
         if !row.laid {
-            return no(Refused::Constant("a reference to one of a type that is open"));
+            return no(Refused::ReferenceToOpenConstant);
         }
         let mut bytes = vec![0; self.t.size(row.ty) as usize];
         let mut addresses = Vec::new();
@@ -708,7 +709,7 @@ impl<T: Target> Pass<'_, T> {
         let (ty, what) = &self.code.consts[at.index()];
         let id = self.row_of(*ty)?;
         let scalar = self.s.rows.row(id).scalar;
-        let computed = Refused::Constant("a reference to one that is computed");
+        let computed = Refused::ReferenceToComputedConstant;
         if self.s.rows.row(id).class != Class::One || scalar & FLOAT != 0 {
             return no(computed);
         }
@@ -750,10 +751,10 @@ impl<T: Target> Pass<'_, T> {
             }
             Const::Ref(inner) => {
                 let Way::One(r) = self.lent_constant(*inner)? else {
-                    return no(Refused::Constant("a reference"));
+                    return no(Refused::ReferenceToOpenConstant);
                 };
                 if r.kind() != ir::Kind::Object {
-                    return no(Refused::Constant("a reference to one that is not known yet"));
+                    return no(Refused::ReferenceToOpenConstant);
                 }
                 addresses.push((offset, r.n()));
             }
@@ -772,21 +773,21 @@ impl<T: Target> Pass<'_, T> {
                 let n = self.number_of(at)?;
                 put(offset, n, size);
             }
-            _ => return no(Refused::Constant("a reference to one with an item or a variant in it")),
+            _ => return no(Refused::ReferenceToConstantWithItem),
         }
         Ok(())
     }
 
     /// An operator on two scalars.
     fn binary(&mut self, x: Inst, a: Operand, b: Operand) -> Res<()> {
-        let op = operator_of(BinOp::of_byte(x.flags).ok_or(Refused::Broken("an operator without a kind"))?);
+        let op = operator_of(BinOp::of_byte(x.flags).ok_or(Refused::NoSuchKind)?);
         let left = self.operand(a)?;
         let id = self.row_of(x.ty)?;
         if let Way::Variant(r) = left.way {
             // Which variant is there: seen by its scalar, without the number.
             let right = self.operand(b)?;
             let right = self.one(right)?;
-            let n = self.s.w.known(right).ok_or(Refused::Broken("a variant that is no constant"))?;
+            let n = self.w.known(right).ok_or(Refused::VariantAsValue)?;
             let is = self.is_variant(left.row()?, r, n as u32)?;
             let is = if op == Out::NE { self.not(is) } else { is };
             self.gives(Way::One(is), id);
@@ -798,7 +799,7 @@ impl<T: Target> Pass<'_, T> {
             return no(Refused::WideNumber);
         }
         if row.class == Class::Unit {
-            let r = self.s.w.number(matches!(op, Out::EQ | Out::LE | Out::GE) as i64);
+            let r = self.w.number(matches!(op, Out::EQ | Out::LE | Out::GE) as i64);
             self.gives(Way::One(r), id);
             return Ok(());
         }
@@ -808,31 +809,31 @@ impl<T: Target> Pass<'_, T> {
         Ok(())
     }
     pub fn operator(&mut self, op: Out, ty: Ty, scalar: u8, left: Ref, right: Ref) -> Res<Ref> {
-        if let (Some(a), Some(b)) = (self.s.w.known(left), self.s.w.known(right))
+        if let (Some(a), Some(b)) = (self.w.known(left), self.w.known(right))
             && let Some(n) = folded(op, a, b, scalar)
         {
-            return Ok(self.s.w.number(n));
+            return Ok(self.w.number(n));
         }
         if op == Out::REM && scalar & FLOAT != 0 {
             return no(Refused::FloatRemainder);
         }
         if !op.is_checked() {
-            return Ok(self.s.w.two(op, ty, left, right));
+            return Ok(self.w.two(op, ty, left, right));
         }
         self.due_now()?;
-        let r = self.s.w.two(op, ty, left, right);
+        let r = self.w.two(op, ty, left, right);
         self.tell(told::OPERATOR);
         Ok(r)
     }
     pub fn not(&mut self, condition: Ref) -> Ref {
-        if let Some(n) = self.s.w.known(condition) {
-            return self.s.w.number(1 - n);
+        if let Some(n) = self.w.known(condition) {
+            return self.w.number(1 - n);
         }
-        if self.s.w.negate(condition, self.k.floats) {
+        if self.w.negate(condition, self.k.floats) {
             return condition;
         }
-        let one = self.s.w.number(1);
-        self.s.w.two(Out::XOR, self.k.bool_, condition, one)
+        let one = self.w.number(1);
+        self.w.two(Out::XOR, self.k.bool_, condition, one)
     }
 
     fn cast(&mut self, value: Value, to: RowId) -> Res<Way> {
@@ -846,7 +847,7 @@ impl<T: Target> Pass<'_, T> {
             }
             (Form::Pointer, Form::Pointer, _) if to.class == Class::Two => return no(Refused::Cast),
             (Form::FnName | Form::Closure, ..) => {
-                let r = self.s.w.raw(Out::FNADDR, 0, self.k.usize_, 0, from.ty.0);
+                let r = self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, from.ty.0);
                 return Ok(Way::One(r));
             }
             _ => {}
@@ -860,12 +861,12 @@ impl<T: Target> Pass<'_, T> {
         }
         let r = self.one(value)?;
         let floats = (from.scalar | to.scalar) & FLOAT != 0;
-        if !floats && let Some(n) = self.s.w.known(r) {
-            return Ok(Way::One(self.s.w.number(wrapped(n, to.scalar))));
+        if !floats && let Some(n) = self.w.known(r) {
+            return Ok(Way::One(self.w.number(wrapped(n, to.scalar))));
         }
         // Of the same width, or both of 8 bytes: the register is already as it should be.
         let same = from.scalar == to.scalar || !floats && from.scalar & 3 == 3 && to.scalar & 3 == 3;
-        Ok(Way::One(if same { r } else { self.s.w.one(Out::CAST, to.ty, r, from.ty.0) }))
+        Ok(Way::One(if same { r } else { self.w.one(Out::CAST, to.ty, r, from.ty.0) }))
     }
     /// `&[T; n]` as `&[T]`.
     fn unsize(&mut self, value: Value, to: RowId) -> Res<Way> {
@@ -891,7 +892,7 @@ pub(crate) fn chain_of(bits: u32) -> Option<derust_body::code::DropId> {
     bits.checked_sub(1).map(derust_body::code::DropId)
 }
 pub(crate) fn state_of(byte: u8) -> Res<DropState> {
-    Ok(DropState::of_byte(byte).ok_or(Refused::Broken("a drop without a state"))?)
+    DropState::of_byte(byte).ok_or(Refused::NoSuchKind)
 }
 pub(crate) fn moved(operand: Operand) -> Option<PlaceId> {
     match operand.view() {

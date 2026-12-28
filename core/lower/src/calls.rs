@@ -26,7 +26,7 @@ impl<T: Target> Pass<'_, T> {
                 let callee = self.s.rows.callee(self.t, id)?;
                 self.arguments(list)?;
                 let target = if callee.generic {
-                    let at = self.s.w.b.gargs.len() as u32;
+                    let at = self.w.b.gargs.len() as u32;
                     self.type_arguments(args)?;
                     self.generic(callee.number, at)
                 } else {
@@ -38,7 +38,7 @@ impl<T: Target> Pass<'_, T> {
                 let inst = self.emit(target, ret, Types::IfNeeded)?;
                 if let Some(kind) = callee.told {
                     let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
-                    self.s.w.tell_at(inst, token, kind);
+                    self.w.tell_at(inst, token, kind);
                 }
                 Ok(())
             }
@@ -57,14 +57,14 @@ impl<T: Target> Pass<'_, T> {
         for term in &self.code.tys[args.at as usize..][..args.len as usize] {
             if let Some(row) = self.s.rows.of_argument(self.t, *term)? {
                 let ty = self.s.rows.row(row).ty;
-                self.s.w.b.gargs.push(ty);
+                self.w.b.gargs.push(ty);
             }
         }
         Ok(())
     }
     /// The number of a callee with the type arguments from `at` on.
     fn generic(&mut self, number: u32, at: u32) -> u32 {
-        let b = &mut self.s.w.b;
+        let b = &mut self.w.b;
         b.gcalls.push((number, at, b.gargs.len() as u32 - at));
         ir::GENERIC | (b.gcalls.len() as u32 - 1)
     }
@@ -88,16 +88,16 @@ impl<T: Target> Pass<'_, T> {
             Way::Memory(at, offset) => {
                 let row = *self.s.rows.row(id);
                 let at = if is_copy {
-                    let to = self.s.w.new_memory(row.ty);
-                    self.s.w.copy(row.ty, to, 0, at, offset);
+                    let to = self.w.new_memory(row.ty);
+                    self.w.copy(row.ty, to, 0, at, offset);
                     to
                 } else {
-                    self.s.w.address(at, offset)
+                    self.w.address(at, offset)
                 };
                 let ty = if row.passing == Passing::ByAddress { Ty::NONE } else { row.ty };
                 self.s.args.push((at, ty));
             }
-            Way::Variant(_) => return no(Refused::Broken("a variant as an argument")),
+            Way::Variant(_) => return no(Refused::VariantAsValue),
         }
         Ok(())
     }
@@ -110,11 +110,11 @@ impl<T: Target> Pass<'_, T> {
         let (mut to, mut way) = (Ref::NONE, Way::Nothing);
         if row.class == Class::Memory {
             let (at, offset) = self.room(ret)?;
-            to = self.s.w.address(at, offset);
+            to = self.w.address(at, offset);
             way = Way::Memory(at, offset);
         }
         self.due_now()?;
-        let w = &mut self.s.w;
+        let w = &mut self.w;
         if to != Ref::NONE {
             w.uses(to);
         }
@@ -139,14 +139,14 @@ impl<T: Target> Pass<'_, T> {
         self.s.args = args;
         if row.ty == self.k.never {
             // Nothing comes back, so what follows is no panic, only a trap.
-            self.s.w.raw(Out::TRAP, 0, self.k.unit, 0, 1);
-            self.s.w.dead = true;
+            self.w.raw(Out::TRAP, 0, self.k.unit, 0, 1);
+            self.w.dead = true;
             return Ok(r.n());
         }
         let way = match row.class {
             Class::Unit => Way::Nothing,
             Class::One => Way::One(r),
-            Class::Two => Way::Two(r, self.s.w.raw(Out::RET2, goes::OPEN, self.k.usize_, r.0, 0)),
+            Class::Two => Way::Two(r, self.w.raw(Out::RET2, goes::OPEN, self.k.usize_, r.0, 0)),
             Class::Memory => way,
         };
         self.s.values[self.inst as usize] = Value { way, row: Some(ret) };
@@ -156,15 +156,15 @@ impl<T: Target> Pass<'_, T> {
     fn clone_of(&mut self, ret: RowId) -> Res<()> {
         let row = *self.s.rows.row(ret);
         if matches!(row.class, Class::One | Class::Two) && !row.drops {
-            let (at, _) = self.s.args.pop().ok_or(Refused::Broken("a clone of nothing"))?;
-            self.s.w.b.gcalls.pop();
+            let (at, _) = self.s.args.pop().ok_or(Refused::CallWithoutArguments)?;
+            self.w.b.gcalls.pop();
             let value = self.read(Place { spot: Spot::At(at, 0), row: ret });
             self.s.values[self.inst as usize] = value;
             return Ok(());
         }
         // It stands for a copy where an instance needs no more.
-        let at = self.s.w.b.gargs.len() as u32 - 1;
-        self.s.w.b.gcalls.pop();
+        let at = self.w.b.gargs.len() as u32 - 1;
+        self.w.b.gcalls.pop();
         let target = self.generic(self.k.clone, at);
         self.emit(target, ret, Types::IfNeeded)?;
         Ok(())
@@ -187,7 +187,7 @@ impl<T: Target> Pass<'_, T> {
             id = self.s.rows.inner(self.t, id)?;
             let spot = match way {
                 Way::One(at) => Spot::At(at, 0),
-                _ => return no(Refused::Callee("a call of an object")),
+                _ => return no(Refused::Object),
             };
             place = Place { spot, row: id };
             if self.s.rows.row(id).form == Form::Pointer {
@@ -200,11 +200,11 @@ impl<T: Target> Pass<'_, T> {
         let row = *self.s.rows.row(id);
         match row.form {
             Form::FnName => {
-                let first = self.s.w.b.gargs.len() as u32;
+                let first = self.w.b.gargs.len() as u32;
                 let (callee, args) = self.t.fn_named(row.ty)?;
                 self.arguments(list)?;
                 let target = if callee.generic {
-                    self.s.w.b.gargs.extend(args);
+                    self.w.b.gargs.extend(args);
                     self.generic(callee.number, first)
                 } else {
                     callee.number
@@ -217,47 +217,47 @@ impl<T: Target> Pass<'_, T> {
                 let pointer = self.one(pointer)?;
                 self.s.args.push((pointer, Ty::NONE));
                 self.arguments(list)?;
-                let first = self.s.w.b.gargs.len() as u32;
-                self.s.w.b.gargs.push(row.ty);
+                let first = self.w.b.gargs.len() as u32;
+                self.w.b.gargs.push(row.ty);
                 let target = self.generic(self.k.call_pointer, first);
                 self.emit(target, ret, Types::Always)?;
                 Ok(())
             }
             Form::Closure | Form::Param => {
                 let at = match place.spot {
-                    Spot::At(at, offset) => self.s.w.address(at, offset),
-                    _ => self.s.w.number(1),
+                    Spot::At(at, offset) => self.w.address(at, offset),
+                    _ => self.w.number(1),
                 };
                 let is_owed = kind == CallBy::Once && row.drops;
                 self.s.args.push((at, Ty::NONE));
                 self.arguments(list)?;
-                let first = self.s.w.b.gargs.len() as u32;
-                self.s.w.b.gargs.push(row.ty);
+                let first = self.w.b.gargs.len() as u32;
+                self.w.b.gargs.push(row.ty);
                 if row.form == Form::Param {
-                    let (_, args) = by.ok_or(Refused::Broken("a parameter that is called as a value"))?;
+                    let (_, args) = by.ok_or(Refused::NotCallable)?;
                     let tuple = self.code.tys[args.at as usize..][..args.len as usize].last();
-                    let tuple = self.row_of(*tuple.ok_or(Refused::Broken("a call without arguments"))?)?;
+                    let tuple = self.row_of(*tuple.ok_or(Refused::CallWithoutArguments)?)?;
                     let tuple = self.s.rows.row(tuple).ty;
-                    self.s.w.b.gargs.extend([tuple, self.k.call_by[kind as usize]]);
+                    self.w.b.gargs.extend([tuple, self.k.call_by[kind as usize]]);
                 } else if kind == CallBy::Once {
-                    self.s.w.b.gargs.push(self.k.unit);
+                    self.w.b.gargs.push(self.k.unit);
                 }
-                if is_owed && self.s.w.unwinds {
+                if is_owed && self.w.unwinds {
                     self.owe_callee(id, at)?;
                 }
                 let target = self.generic(self.k.call_value, first);
                 let inst = self.emit(target, ret, Types::Always)?;
                 if row.form == Form::Param {
                     let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
-                    self.s.w.tell_at(inst, token, told::MAYBE_CALL);
+                    self.w.tell_at(inst, token, told::MAYBE_CALL);
                 }
-                if is_owed && !self.s.w.dead {
+                if is_owed && !self.w.dead {
                     self.drop_callee(id, at)?;
                 }
                 self.pinned = false;
                 Ok(())
             }
-            _ => no(Refused::Callee("a call of what is no fn")),
+            _ => no(Refused::NotCallable),
         }
     }
 
@@ -274,7 +274,7 @@ impl<T: Target> Pass<'_, T> {
             let (value, shown) = match value.way {
                 Way::One(_) => (value, self.s.rows.inner(self.t, id)?),
                 _ => {
-                    let at = self.s.w.new_memory(self.s.rows.row(id).ty);
+                    let at = self.w.new_memory(self.s.rows.row(id).ty);
                     self.write(Place { spot: Spot::At(at, 0), row: id }, value)?;
                     (Value { way: Way::One(at), row: Some(id) }, id)
                 }
@@ -286,26 +286,26 @@ impl<T: Target> Pass<'_, T> {
         let (at, offset) = self.room(ret)?;
         let word = self.k.usize_;
         let (text, args) = self.t.format(derust_body::token::Symbol(x.b), &types)?;
-        self.s.w.store(word, at, offset, Ref::object(text));
+        self.w.store(word, at, offset, Ref::object(text));
         let second = match args {
-            Err(length) => self.s.w.number((length as i64) << 1 | 1),
+            Err(length) => self.w.number((length as i64) << 1 | 1),
             Ok(args) => {
                 let ty = self.t.format_args(args.len() as u32);
-                let array = self.s.w.new_memory(ty);
+                let array = self.w.new_memory(ty);
                 for (n, arg) in args.iter().enumerate() {
                     let offset = 16 * n as u32;
                     let FormatArg::Show { arg, by } = *arg else {
-                        return no(Refused::Callee("a width among the arguments of a text"));
+                        return no(Refused::FormatWidth);
                     };
                     let value = self.one(parts[arg as usize])?;
-                    self.s.w.store(word, array, offset, value);
-                    let show = self.s.w.raw(Out::FNADDR, 0, word, 0, by.0);
-                    self.s.w.store(word, array, offset + 8, show);
+                    self.w.store(word, array, offset, value);
+                    let show = self.w.raw(Out::FNADDR, 0, word, 0, by.0);
+                    self.w.store(word, array, offset + 8, show);
                 }
                 array
             }
         };
-        self.s.w.store(word, at, offset + 8, second);
+        self.w.store(word, at, offset + 8, second);
         parts.clear();
         self.s.parts = parts;
         self.s.values[self.inst as usize] = Value { way: Way::Memory(at, offset), row: Some(ret) };

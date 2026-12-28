@@ -57,7 +57,7 @@ pub fn ends(op: Op) -> bool {
 }
 
 impl Order {
-    pub fn arrange(&mut self, code: &Code, fun: &FnCode) -> Result<(), Box<Refused>> {
+    pub fn arrange(&mut self, code: &Code, fun: &FnCode) -> Result<(), Refused> {
         let count = fun.insts.len() as u32;
         self.run.clear();
         self.go.clear();
@@ -127,7 +127,7 @@ impl Order {
 
     /// Loops stay in one piece, with what is not in them behind; else what stood first comes first.
     #[cold]
-    fn by_blocks(&mut self, code: &Code, fun: &FnCode) -> Result<(), Box<Refused>> {
+    fn by_blocks(&mut self, code: &Code, fun: &FnCode) -> Result<(), Refused> {
         let run = std::mem::take(&mut self.run);
         let blocks = Blocks::of(self, code, fun, &run);
         let count = blocks.list.len();

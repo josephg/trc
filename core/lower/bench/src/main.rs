@@ -6,7 +6,7 @@
 //!     derust-lower-bench DIR CRATE shape                what came out, how much memory the code takes, who was refused
 mod layouts;
 
-use derust_lower::{Body, Lowerer, Refused, Wanted};
+use derust_lower::{Body, Lowerer, Wanted};
 use derust_run_world::body::Worker;
 use derust_run_world::body::code::{Checked, Code, Verdict};
 use derust_run_world::body::items::BodyId;
@@ -130,11 +130,7 @@ fn shape(name: &str, world: &World) {
                 }
             }
             Err(why) => {
-                let why = match *why {
-                    Refused::Type(_) => "Type".to_string(),
-                    why => format!("{why:?}"),
-                };
-                *refused.entry(why).or_default() += 1;
+                *refused.entry(format!("{why:?}")).or_default() += 1;
             }
         }
     }

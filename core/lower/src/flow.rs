@@ -48,13 +48,13 @@ impl<T: Target> Pass<'_, T> {
         for label in &self.fun.labels {
             let at = &mut self.s.label_at[label.at as usize];
             if *at == NO_LABEL {
-                *at = self.s.w.new_label();
+                *at = self.w.new_label();
             }
         }
         for (_, to) in &self.s.order.go {
             let at = &mut self.s.label_at[*to as usize];
             if *at == NO_LABEL {
-                *at = self.s.w.new_label();
+                *at = self.w.new_label();
             }
         }
         if !self.s.order.loops.is_empty() {
@@ -146,9 +146,9 @@ impl<T: Target> Pass<'_, T> {
         }
         let label = self.s.label_at[inst as usize];
         if label != NO_LABEL {
-            self.s.w.bind(label);
+            self.w.bind(label);
         }
-        if self.s.order.loops.is_empty() || self.s.w.dead {
+        if self.s.order.loops.is_empty() || self.w.dead {
             return Ok(());
         }
         // The outer ones first, each with a label of its own behind the one that others jump to.
@@ -158,8 +158,8 @@ impl<T: Target> Pass<'_, T> {
             if span.from != place {
                 break;
             }
-            let inner = self.s.w.new_label();
-            self.s.w.begin_loop(inner);
+            let inner = self.w.new_label();
+            self.w.begin_loop(inner);
             self.s.open.push((span.to, span.head, inner));
         }
         Ok(())
@@ -167,17 +167,17 @@ impl<T: Target> Pass<'_, T> {
     /// Those that end before this place.
     pub fn end_loops(&mut self, place: u32) {
         while let Some((_, _, inner)) = self.s.open.pop_if(|(to, ..)| *to <= place) {
-            self.s.w.end_loop(inner);
+            self.w.end_loop(inner);
         }
     }
     /// Behind an instruction: jumps if something else follows than what stands there.
     pub fn go_on(&mut self) {
-        if self.s.order.go.is_empty() || self.s.w.dead {
+        if self.s.order.go.is_empty() || self.w.dead {
             return;
         }
         if let Ok(at) = self.s.order.go.binary_search_by_key(&self.here, |go| go.0) {
             let to = self.label_at(self.s.order.go[at].1);
-            self.s.w.jump(to);
+            self.w.jump(to);
         }
     }
     /// The label to jump to from here for one of the reader's.
@@ -196,11 +196,11 @@ impl<T: Target> Pass<'_, T> {
             let is: Ref = if let Way::Variant(r) = value.way {
                 self.is_variant(value.row()?, r, *n as u32)?
             } else {
-                let (r, n) = (self.one(value)?, self.s.w.number(*n as i64));
+                let (r, n) = (self.one(value)?, self.w.number(*n as i64));
                 self.operator(crate::ir::Op::EQ, row.ty, row.scalar, r, n)?
             };
             let label = self.label_of(label.0);
-            self.s.w.branch(true, is, label);
+            self.w.branch(true, is, label);
         }
         Ok(())
     }

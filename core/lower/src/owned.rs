@@ -50,7 +50,7 @@ impl<T: Target> Pass<'_, T> {
 
     fn new_path(&mut self, parent: u32, field: u32, row: RowId) -> u32 {
         let ty = self.s.rows.row(row).ty;
-        self.s.w.b.paths.push(Path { parent, field, ty });
+        self.w.b.paths.push(Path { parent, field, ty });
         let owned = &mut self.s.owned;
         owned.rows.push(row);
         owned.parts.push(Vec::new());
@@ -59,7 +59,7 @@ impl<T: Target> Pass<'_, T> {
     }
     fn part_of(&mut self, path: u32, field: u32, row: RowId) -> u32 {
         let of = &self.s.owned.parts[path as usize];
-        if let Some(part) = of.iter().find(|part| self.s.w.b.paths[**part as usize].field == field) {
+        if let Some(part) = of.iter().find(|part| self.w.b.paths[**part as usize].field == field) {
             return *part;
         }
         let part = self.new_path(path, field, row);
@@ -90,7 +90,7 @@ impl<T: Target> Pass<'_, T> {
                         (self.row_of(self.code.locals[n].ty)?, n < first + self.fun.params as usize)
                     }
                     Root::Capture(n) => {
-                        let (_, closure) = self.env.ok_or(Refused::Broken("a closure without captures"))?;
+                        let (_, closure) = self.env.ok_or(Refused::NoSuchCapture)?;
                         (self.s.rows.field(self.t, closure, 0, n as u32)?.row, true)
                     }
                 };
@@ -172,18 +172,18 @@ impl<T: Target> Pass<'_, T> {
                 continue;
             }
             let mut root = path;
-            while self.s.w.b.paths[root as usize].parent != NONE {
-                root = self.s.w.b.paths[root as usize].parent;
+            while self.w.b.paths[root as usize].parent != NONE {
+                root = self.w.b.paths[root as usize].parent;
             }
-            let there = self.s.w.b.paths[root as usize].field == THERE;
-            let ty = self.s.w.b.paths[path as usize].ty;
-            let flag = self.s.w.new_local(ty, ir::local::MEMORY | ir::local::DROP_FLAG);
-            let local = &mut self.s.w.b.locals[flag as usize];
+            let there = self.w.b.paths[root as usize].field == THERE;
+            let ty = self.w.b.paths[path as usize].ty;
+            let flag = self.w.new_local(ty, ir::local::MEMORY | ir::local::DROP_FLAG);
+            let local = &mut self.w.b.locals[flag as usize];
             (local.end, local.weight) = (ir::local::TO_THE_END, 1);
             local.starts = if there { ir::local::ON } else { ir::local::OFF };
             self.s.owned.flags[path as usize] = flag;
             // A flag that only a panic reads, and no instruction names, gets no place in the frame.
-            self.s.w.raw(Out::DSET, there as u16, self.k.unit, flag, 0);
+            self.w.raw(Out::DSET, there as u16, self.k.unit, flag, 0);
         }
         Ok(())
     }
@@ -224,12 +224,12 @@ impl<T: Target> Pass<'_, T> {
         let (a, b) = match flags[..] {
             [] => return Ok(()),
             [flag] => (flag, 0),
-            _ => (self.s.w.b.extra.len() as u32, flags.len() as u32),
+            _ => (self.w.b.extra.len() as u32, flags.len() as u32),
         };
         if b != 0 {
-            self.s.w.b.extra.extend(flags);
+            self.w.b.extra.extend(flags);
         }
-        self.s.w.raw(Out::DSET, there as u16, self.k.unit, a, b);
+        self.w.raw(Out::DSET, there as u16, self.k.unit, a, b);
         Ok(())
     }
 
@@ -248,7 +248,7 @@ impl<T: Target> Pass<'_, T> {
                         DropState::Full => Is::There,
                         DropState::Empty => Is::Gone,
                         DropState::Flag => Is::Asked,
-                        DropState::Parts => return no(Refused::Broken("parts of a part")),
+                        DropState::Parts => return no(Refused::NoSuchKind),
                     };
                     told.extend(self.paths_of(part.place, false)?.into_iter().map(|path| (path, is)));
                 }
@@ -256,7 +256,7 @@ impl<T: Target> Pass<'_, T> {
             }
         };
         let Some(path) = self.paths_of(place, false)?.first().copied() else {
-            return no(Refused::Broken("a flag for what is behind a reference"));
+            return no(Refused::FlagBehindReference);
         };
         let mut list = vec![];
         self.walk(path, is, &told, &mut list);
@@ -265,9 +265,9 @@ impl<T: Target> Pass<'_, T> {
             [(_, left::LIVE)] => Some(ALL),
             [(_, flag)] => Some((left::IF_FLAG, flag)),
             _ => {
-                let at = self.s.w.b.extra.len() as u32;
-                self.s.w.b.extra.push(list.len() as u32);
-                self.s.w.b.extra.extend(list.iter().flat_map(|(path, is)| [*path, *is]));
+                let at = self.w.b.extra.len() as u32;
+                self.w.b.extra.push(list.len() as u32);
+                self.w.b.extra.extend(list.iter().flat_map(|(path, is)| [*path, *is]));
                 Some((left::PARTS, at))
             }
         })
@@ -303,16 +303,16 @@ impl<T: Target> Pass<'_, T> {
         }
         self.due_now()?;
         match place.spot {
-            Spot::At(at, offset) => self.s.w.drop_at(row.ty, at, offset, x, b),
+            Spot::At(at, offset) => self.w.drop_at(row.ty, at, offset, x, b),
             Spot::Nothing => {}
-            _ => return no(Refused::Broken("a drop of what is in no memory")),
+            _ => return no(Refused::NotInMemory),
         }
         self.is_moved(id)
     }
     /// `Op::Drop`. If the value makes room for the next one, that gets there also if the drop panics.
     pub fn drop_place(&mut self, x: Inst) -> Res<()> {
         let (place, parts) = (PlaceId(x.a), (x.b, x.b + x.n as u32));
-        if self.s.w.unwinds
+        if self.w.unwinds
             && let Some(value) = self.fun.replacement(InstId::new(self.inst as usize))
         {
             self.wait_for(place, value)?;
@@ -337,9 +337,9 @@ impl<T: Target> Pass<'_, T> {
         };
         self.due_now()?;
         let ty = self.s.rows.row(to.row).ty;
-        let up = self.s.w.due;
+        let up = self.w.due;
         let node = Node { ty, at, offset, x: Node::TO, b: NONE, up };
-        let nodes = &mut self.s.w.b.nodes;
+        let nodes = &mut self.w.b.nodes;
         nodes.push(node);
         nodes.push(Node { at: from, offset: before, x: Node::FROM, up: nodes.len() as u32 - 1, ..node });
         let top = nodes.len() as u32 - 1;
@@ -353,7 +353,7 @@ impl<T: Target> Pass<'_, T> {
             let Some(id) = chain else { break };
             let node = self.fun.drops[id.index()];
             chain = node.next;
-            if self.s.w.unwinds {
+            if self.w.unwinds {
                 self.due_from(chain)?;
             }
             self.drop_one(node.place, node.state, node.parts)?;
@@ -366,7 +366,7 @@ impl<T: Target> Pass<'_, T> {
     /// The next instruction may panic: what is due then is that of the instruction that is written.
     #[inline]
     pub fn due_now(&mut self) -> Res<()> {
-        if !self.s.w.unwinds || self.fun.unwind.is_empty() || self.pinned || self.is_leaving() {
+        if !self.w.unwinds || self.fun.unwind.is_empty() || self.pinned || self.is_leaving() {
             return Ok(());
         }
         let inst = self.inst;
@@ -389,13 +389,13 @@ impl<T: Target> Pass<'_, T> {
     /// From here on a panic drops what this node says.
     pub fn set_due(&mut self, node: u32) {
         self.chain = None;
-        self.s.w.due = node;
-        self.s.w.kept.clear();
+        self.w.due = node;
+        self.w.kept.clear();
         let mut next = node;
         while next != NONE {
-            let Node { at, up, .. } = self.s.w.b.nodes[next as usize];
-            if let Some(local) = self.s.w.findable(at) {
-                self.s.w.kept.push(local);
+            let Node { at, up, .. } = self.w.b.nodes[next as usize];
+            if let Some(local) = self.w.findable(at) {
+                self.w.kept.push(local);
             }
             next = up;
         }
@@ -419,8 +419,8 @@ impl<T: Target> Pass<'_, T> {
                 let place = self.place(node.place)?;
                 let row = *self.s.rows.row(place.row);
                 if let (Spot::At(at, offset), true) = (place.spot, row.drops) {
-                    self.s.w.b.nodes.push(Node { ty: row.ty, at, offset, x: x as u32, b, up });
-                    up = self.s.w.b.nodes.len() as u32 - 1;
+                    self.w.b.nodes.push(Node { ty: row.ty, at, offset, x: x as u32, b, up });
+                    up = self.w.b.nodes.len() as u32 - 1;
                 }
             }
             self.s.owned.nodes[id.index()] = Some(up);
@@ -432,10 +432,10 @@ impl<T: Target> Pass<'_, T> {
     /// once.
     pub fn owe_callee(&mut self, row: RowId, at: Ref) -> Res<()> {
         self.due_now()?;
-        let up = self.s.w.due;
+        let up = self.w.due;
         let ty = self.s.rows.row(row).ty;
-        self.s.w.b.nodes.push(Node { ty, at, offset: 0, x: left::OF_CALLEE as u32, b: NONE, up });
-        let top = self.s.w.b.nodes.len() as u32 - 1;
+        self.w.b.nodes.push(Node { ty, at, offset: 0, x: left::OF_CALLEE as u32, b: NONE, up });
+        let top = self.w.b.nodes.len() as u32 - 1;
         self.set_due(top);
         self.pinned = true;
         Ok(())
@@ -444,7 +444,7 @@ impl<T: Target> Pass<'_, T> {
         self.pinned = false;
         self.due_now()?;
         let ty = self.s.rows.row(row).ty;
-        self.s.w.drop_at(ty, at, 0, left::OF_CALLEE, NONE);
+        self.w.drop_at(ty, at, 0, left::OF_CALLEE, NONE);
         Ok(())
     }
 }

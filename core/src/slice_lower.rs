@@ -20,6 +20,8 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 thread_local! {
+    /// What `Refused::Type` stands for.
+    static WHY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static LOWERER: Cell<Option<Lowerer>> = const { Cell::new(None) };
 }
 
@@ -29,9 +31,10 @@ struct Asked<'a, 'g> {
     clos: Vec<Clos>,
     by_item: HashMap<D, Ty>,
 }
-type Res<X> = Result<X, Box<Refused>>;
-fn other(why: String) -> Box<Refused> {
-    Box::new(Refused::Type(why))
+type Res<X> = Result<X, Refused>;
+fn other(why: String) -> Refused {
+    WHY.set(why);
+    Refused::Type
 }
 fn out(ty: Ty) -> li::Ty {
     li::Ty(ty.bits())
@@ -50,10 +53,10 @@ impl<'g> Asked<'_, 'g> {
         let g = self.fx.g;
         let fun = &g.fns[f];
         if fun.cabi || fun.vari {
-            return Err(Refused::Callee("a C fn").into());
+            return Err(Refused::ForeignFn);
         }
         if fun.intr != 0 && !fun.has_body() {
-            return Err(Refused::Callee("an intrinsic").into());
+            return Err(Refused::Intrinsic);
         }
         let told = if !g.loud || !fun.track && fun.home.as_trait().is_none() {
             None
@@ -183,7 +186,7 @@ impl Target for Asked<'_, '_> {
             let list = g.tuple_of(ty).iter().enumerate();
             return Ok(list.map(|(n, ty)| Field { ty: out(*ty), number: n as u32, offset: offset(n as u32) }).collect());
         }
-        let a = g.adt(ty).ok_or(Refused::Broken("fields of what has none"))?;
+        let a = g.adt(ty).ok_or(Refused::NoSuchPart)?;
         let of = a.is_enum().then(|| a.variants.nth(variant));
         let mut list: Vec<_> = g.all_fields(ty).into_iter().filter(|f| f.0 == of).collect();
         list.sort_by_key(|f| f.1);
@@ -191,7 +194,7 @@ impl Target for Asked<'_, '_> {
     }
     fn variants(&mut self, ty: li::Ty) -> Res<Vec<Variant>> {
         let (g, ty) = (self.fx.g, back(ty));
-        let a = *g.adt(ty).ok_or(Refused::Broken("variants of what has none"))?;
+        let a = *g.adt(ty).ok_or(Refused::NoSuchPart)?;
         let (class, laid) = (self.fx.cls(ty), self.fx.conc(ty));
         let one = |n: u32| {
             let v = a.variants.nth(n);
@@ -211,12 +214,12 @@ impl Target for Asked<'_, '_> {
                 Is::Out(at, kind, value, count) => (Tells::NotIn { value, count }, at, kind),
             };
             let writes = match g.says(ty, v) {
-                Some((.., Some(_))) => return Err(Refused::WideNumber.into()),
+                Some((.., Some(_))) => return Err(Refused::WideNumber),
                 Some((to, how, value, None)) => Some((to, how, value)),
                 None => None,
             };
             if kind & ODD != 0 {
-                return Err(Refused::WideNumber.into());
+                return Err(Refused::WideNumber);
             }
             let (at, kind) = writes.map_or((at, kind), |(to, how, _)| (to, how));
             Ok(Variant { number: v.bits(), tells, at, kind, writes: writes.map(|w| w.2) })
@@ -247,7 +250,7 @@ impl Target for Asked<'_, '_> {
     }
     fn fn_named(&mut self, ty: li::Ty) -> Res<(Callee, Vec<li::Ty>)> {
         let g = self.fx.g;
-        let Some(Tk::FnDef(f, a)) = g.itself(back(ty)) else { return Err(Refused::Broken("a fn's name").into()) };
+        let Some(Tk::FnDef(f, a)) = g.itself(back(ty)) else { return Err(Refused::NoSuchKind) };
         Ok((self.callee_of(f)?, g.tuple_of(a).iter().map(|ty| out(*ty)).collect()))
     }
     fn constant(&mut self, id: items_of::ConstId, args: &[li::Ty], ty: li::Ty) -> Res<Constants> {
@@ -269,19 +272,19 @@ impl Target for Asked<'_, '_> {
         let before = self.fx.b.insts.len();
         let e = self.fx.const_place(c);
         if self.fx.b.insts.len() != before {
-            return Err(Refused::Constant("one that needs instructions").into());
+            return Err(Refused::ConstantElsewhere);
         }
         let _ = ty;
         Ok(match e.v() {
             V::S(r) if !is_static => match self.fx.b.cval(r) {
                 Some(n) => Constants::Number(n),
                 None if rk(r) == OBJ => Constants::Static(ri(r) as u32),
-                None => return Err(Refused::Constant("a scalar that is no number").into()),
+                None => return Err(Refused::ConstantElsewhere),
             },
             V::L(p, 0) | V::M(p, 0) if rk(p) == OBJ && is_static => Constants::Static(ri(p) as u32),
             V::L(p, off) | V::M(p, off) if rk(p) == OBJ && !is_static => Constants::Object(ri(p) as u32, off),
             V::Unit if !is_static => Constants::Number(0),
-            _ => return Err(Refused::Constant("one in another place").into()),
+            _ => return Err(Refused::ConstantElsewhere),
         })
     }
     fn float(&mut self, text: Symbol, ty: li::Ty) -> Res<i64> {
@@ -291,7 +294,7 @@ impl Target for Asked<'_, '_> {
         let (bytes, is_str) = match self.w.symbols.literal(text) {
             Literal::Str(s) => (s.as_bytes().to_vec(), true),
             Literal::ByteStr(s) => (s.to_vec(), false),
-            _ => return Err(Refused::Constant("a text of another kind").into()),
+            _ => return Err(Refused::Literal),
         };
         let n = bytes.len() as u32;
         let object = self.fx.g.new_obj(Obj { cst: false, ..Obj::constant(bytes, 1) });
@@ -314,10 +317,10 @@ impl Target for Asked<'_, '_> {
     }
     fn format(&mut self, text: Symbol, args: &[li::Ty]) -> Res<(u32, Result<Vec<FormatArg>, u32>)> {
         let Literal::Str(text) = self.w.symbols.literal(text) else {
-            return Err(Refused::Constant("a format that is no text").into());
+            return Err(Refused::Literal);
         };
         let object = |bytes: Vec<u8>| self.fx.g.new_obj(Obj { cst: false, ..Obj::constant(bytes, 1) });
-        match self.fx.l_arguments(text, args.len()).ok_or(Refused::Constant("a name in a format"))? {
+        match self.fx.l_arguments(text, args.len()).ok_or(Refused::FormatName)? {
             Err(bytes) => {
                 let n = bytes.len() as u32;
                 Ok((object(bytes), Err(n)))
@@ -325,7 +328,7 @@ impl Target for Asked<'_, '_> {
             Ok((bytes, slots)) => {
                 let object = object(bytes);
                 let show = |(arg, kind): (usize, u8)| {
-                    let by = self.fx.l_shows(kind, back(args[arg])).ok_or(Refused::Callee("a width in a format"))?;
+                    let by = self.fx.l_shows(kind, back(args[arg])).ok_or(Refused::FormatWidth)?;
                     Ok(FormatArg::Show { arg: arg as u32, by: out(by) })
                 };
                 Ok((object, Ok(slots.into_iter().map(show).collect::<Res<_>>()?)))
@@ -372,6 +375,7 @@ impl<'g> Fx<'g> {
                 taken(&mut self.b, &mut done.bodies[0], tok);
                 self.dead = true;
             }
+            Err(Refused::Type) => return no(format!("LOWER type: {}", WHY.take())),
             Err(why) => return no(format!("LOWER {why:?}")),
         }
         if code.fns.len() == 1 {

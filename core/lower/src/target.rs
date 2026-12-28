@@ -7,38 +7,63 @@ use derust_body::items::{ConstId, FnId};
 use derust_body::token::Symbol;
 use derust_body::types::Ty as Term;
 
-/// Why a body gets no instructions here. Each has a name, so that the list can only get shorter.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// Why a body gets no instructions here. Each kind has a name, so that the list can only get shorter. It says no more,
+/// as every step gives one of these or what it made, and that has to fit into two registers.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Refused {
+    // Not built yet.
     /// Integers of 128 bits, `f16` and `f128`: routines do their work.
     WideNumber,
     /// The rest of a division of floats: a routine.
     FloatRemainder,
     /// To `dyn`, or to a struct that ends in something without a size.
     Unsize,
+    /// A call by the table of an object.
+    Object,
     /// A cast that is none between numbers, thin pointers and arrays.
     Cast,
     /// A struct with `repr(packed)`.
     Packed,
     /// A parameter or local whose type has no size.
     Unsized,
-    /// An intrinsic without a body, or a fn that is not Rust's.
-    Callee(&'static str),
-    /// A type that the compiler can't name yet, and why.
-    Type(String),
-    /// A constant of a kind that is not known here.
-    Constant(&'static str),
+    /// An intrinsic without a body.
+    Intrinsic,
+    /// A fn that is not Rust's.
+    ForeignFn,
+    /// A type that the compiler can't name yet.
+    Type,
     /// A loop with two ways in.
     Loop,
-    /// The code names something that is not there.
-    Broken(&'static str),
+    FormatWidth,
+    FormatName,
+    ConstantParameter,
+    /// A constant that lies neither in an object nor in a register.
+    ConstantElsewhere,
+    ReferenceToOpenConstant,
+    ReferenceToComputedConstant,
+    ReferenceToConstantWithItem,
+    // The code says what cannot be: a fault of the reader or of this pass.
+    NoEnd,
+    NoSuchKind,
+    NoSuchPart,
+    NoSuchValue,
+    NoSuchCapture,
+    NotAType,
+    NotAScalar,
+    NotInMemory,
+    NotCallable,
+    DoesNotFit,
+    VariantAsValue,
+    CallWithoutArguments,
+    FlagBehindReference,
+    ComputedConstant,
+    Literal,
 }
 
-/// An answer. A refusal is rare, so it takes little room.
-pub type Asked<T> = Result<T, Box<Refused>>;
+pub type Asked<T> = Result<T, Refused>;
 #[cold]
 pub(crate) fn no<T>(why: Refused) -> Asked<T> {
-    Err(Box::new(why))
+    Err(why)
 }
 
 /// Types that instructions name by themselves.

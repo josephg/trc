@@ -4,20 +4,19 @@
 use crate::ir::*;
 
 /// Where a fn is written: its instructions, and what is known at this point.
-#[derive(Default)]
-pub struct Writer {
-    pub b: Body,
+pub struct Writer<'a> {
+    pub b: &'a mut Body,
     /// Behind the last label.
     block_start: u32,
     last_call: u32,
     /// The loops around, the outermost first.
-    around: Vec<u32>,
+    around: &'a mut Vec<u32>,
     /// Nobody gets here.
     pub dead: bool,
     /// With unwinding: which of `Body::nodes` is due if the next instruction panics, and the locals that lead to what
     /// that drops.
     pub due: u32,
-    pub kept: Vec<u32>,
+    pub kept: &'a mut Vec<u32>,
     pub unwinds: bool,
     behind_drop: bool,
     unit: Ty,
@@ -25,14 +24,32 @@ pub struct Writer {
     floats: [Ty; 2],
 }
 
-impl Writer {
-    pub fn clear(&mut self, unit: Ty, floats: [Ty; 2], unwinds: bool) {
-        self.floats = floats;
-        self.b.clear();
-        self.around.clear();
-        self.kept.clear();
-        (self.block_start, self.last_call, self.dead) = (0, 0, false);
-        (self.due, self.unwinds, self.behind_drop, self.unit) = (NONE, unwinds, false, unit);
+/// Lists of a writer that keep their memory.
+#[derive(Default)]
+pub struct Room {
+    around: Vec<u32>,
+    kept: Vec<u32>,
+}
+
+impl<'a> Writer<'a> {
+    pub fn new(b: &'a mut Body, room: &'a mut Room, unit: Ty, floats: [Ty; 2], unwinds: bool) -> Self {
+        let Room { around, kept } = room;
+        b.clear();
+        around.clear();
+        kept.clear();
+        Writer {
+            b,
+            block_start: 0,
+            last_call: 0,
+            around,
+            dead: false,
+            due: NONE,
+            kept,
+            unwinds,
+            behind_drop: false,
+            unit,
+            floats,
+        }
     }
     #[inline]
     pub fn position(&self) -> u32 {

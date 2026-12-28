@@ -32,7 +32,7 @@ struct Layout {
     size: u32,
     align: u32,
 }
-type Res<X> = Result<X, Box<Refused>>;
+type Res<X> = Result<X, Refused>;
 
 fn ty(term: T) -> Ty {
     Ty(term.0)
@@ -366,7 +366,7 @@ impl Target for Layouts<'_> {
     }
     fn variants(&mut self, of: Ty) -> Res<Vec<Variant>> {
         let t = term(of);
-        let K::Adt(d) = self.k(t) else { return Err(Refused::Broken("variants of what has none").into()) };
+        let K::Adt(d) = self.k(t) else { return Err(Refused::NoSuchPart) };
         let count = self.w.adt(AdtId(d.0)).variants.len() as u32;
         let niche = count == 2 && self.has_niche(t);
         let end = self.layout(t).map_or(0, |laid| laid.size.saturating_sub(laid.align));
@@ -404,7 +404,7 @@ impl Target for Layouts<'_> {
         }
     }
     fn fn_named(&mut self, of: Ty) -> Res<(Callee, Vec<Ty>)> {
-        let K::FnDef(d) = self.k(term(of)) else { return Err(Refused::Broken("a fn's name").into()) };
+        let K::FnDef(d) = self.k(term(of)) else { return Err(Refused::NoSuchKind) };
         let callee = self.callee(FnId(d.0))?;
         let mut args = vec![];
         for kid in self.kids(term(of)) {
@@ -424,14 +424,14 @@ impl Target for Layouts<'_> {
     fn float(&mut self, text: Symbol, _: Ty) -> Res<i64> {
         let text = self.w.symbols.text(text).replace('_', "");
         let text = text.trim_end_matches("f32").trim_end_matches("f64");
-        Ok(text.parse::<f64>().map_err(|_| Refused::Constant("a float"))?.to_bits() as i64)
+        Ok(text.parse::<f64>().map_err(|_| Refused::Literal)?.to_bits() as i64)
     }
     fn text(&mut self, text: Symbol) -> Res<(u32, Option<u32>)> {
         let w = self.w;
         Ok(match w.symbols.literal(text) {
             Literal::Str(s) => (self.new_object(s.as_bytes()), Some(s.len() as u32)),
             Literal::ByteStr(s) => (self.new_object(s), None),
-            _ => return Err(Refused::Constant("a text of another kind").into()),
+            _ => return Err(Refused::Literal),
         })
     }
     fn object(&mut self, _: Ty, bytes: Vec<u8>, _: Vec<(u32, u32)>) -> u32 {
@@ -452,7 +452,7 @@ impl Target for Layouts<'_> {
         let w = self.w;
         let bytes = match w.symbols.literal(text) {
             Literal::Str(s) => s.as_bytes(),
-            _ => return Err(Refused::Constant("a format that is no text").into()),
+            _ => return Err(Refused::Literal),
         };
         let object = self.new_object(bytes);
         if args.is_empty() {

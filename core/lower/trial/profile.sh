@@ -5,9 +5,9 @@ export RUSTFLAGS="-Ctarget-cpu=znver3 -Awarnings"
 cargo build --release -q -p derust-lower-bench --target-dir target/lower || exit 1
 B=target/lower/release/derust-lower-bench; T=$(mktemp -d); E=${2:-instructions:u}
 $B /scratch/derust/joined/out $1 count 1 1 2>&1 | tail -3
-perf record -q -e $E -c 7919 -o $T/p $B /scratch/derust/joined/out $1 count 1 40 2>/dev/null
+perf record -q -D 1500 -e $E -c 40009 -o $T/p $B /scratch/derust/joined/out $1 count 1 500 2>/dev/null
 echo "== by function as compiled"; perf report -i $T/p --stdio --no-inline -s sym 2>/dev/null | grep -v "^#" | grep . | head -${N:-30}
-if [ -n "$HOT" ]; then perf annotate -i $T/p --stdio -l --no-source -s "$(perf report -i $T/p --stdio --no-inline -s sym 2>/dev/null | grep -oE "_R\S*$HOT\S*" | head -1)" 2>/dev/null | grep -E "^ +[0-9]+\.[0-9]+" | sort -rn | head -40; fi
+if [ -n "$HOT" ]; then perf annotate -i $T/p --stdio -l --no-source -s "$(perf report -i $T/p --stdio --no-inline -s sym 2>/dev/null | grep -oE "_R\S*$HOT\S*" | head -1)" 2>/dev/null | grep -E "^ +[0-9]+\.[0-9]+" | cat; fi
 echo "== by line"; perf script -i $T/p -F ip --no-inline 2>/dev/null | awk '{print $1}' > $T/ips
 python3 - $T/ips $B <<'P'
 import collections, subprocess, sys, re
