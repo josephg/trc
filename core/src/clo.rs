@@ -1004,6 +1004,10 @@ impl Fx<'_> {
             let v = self.poison(ty);
             return E::new(ty, v);
         }
+        // Of any number it is known that this fails: which one it is, is asked at the end.
+        if shift || o == op::DIV || o == op::REM {
+            self.may_fail(o, l.ty(), a, b);
+        }
         E::new(ty, S(self.e2(o, l.ty(), a, b)))
     }
     /// The left operand of an operator turns out to be of a type that has it by an impl, `&i32` say: then the body is
