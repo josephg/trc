@@ -901,7 +901,7 @@ impl G {
                 }))
             }
             Thin::LikeOption => {
-                let (v, w) = (&self.variants[a.variants], &self.variants[a.variants.nth(1 as u32)]);
+                let (v, w) = (&self.variants[a.variants], &self.variants[a.variants.nth(1)]);
                 if v.nfields > 1 && w.nfields > 1 {
                     return None;
                 }

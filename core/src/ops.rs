@@ -1128,7 +1128,7 @@ impl<'g> Fx<'g> {
         if self.dr {
             self.is_variant(p, off, o.ty(), opt.variants.nth(1), 0);
         }
-        let (ity, p, off) = self.fplace(o.ty(), p, off, self.g.variants[opt.variants.nth(1 as u32)].fields);
+        let (ity, p, off) = self.fplace(o.ty(), p, off, self.g.variants[opt.variants.nth(1)].fields);
         self.learn(ity);
         self.for_body(E::new(ity, L(p, off)), pat, mark, (m0, m), (head, brk), div)
     }
@@ -1329,7 +1329,7 @@ impl<'g> Fx<'g> {
         let ok = self.label();
         self.br(true, c, ok);
         let div = self.div;
-        let (rty, rp, ro) = self.fplace(fty, p, o, self.g.variants[a.variants.nth(1 as u32)].fields);
+        let (rty, rp, ro) = self.fplace(fty, p, o, self.g.variants[a.variants.nth(1)].fields);
         let rty = self.sh(rty);
         let to = self.cx.iter().rposition(|c| c.label >= TRYBIKE);
         let whole = to.map_or(self.ret, |i| self.cx[i].hint);
