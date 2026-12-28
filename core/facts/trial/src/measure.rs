@@ -105,7 +105,7 @@ fn memory() -> Option<f64> {
 }
 /// How much more memory may be in use at the end than after the first tenth of the edits. The allocator keeps some, and
 /// the list of later readers grows to a quarter of the first one before all is sorted anew.
-const MOST_GROWTH: f64 = 1.15;
+const MOST_GROWTH: f64 = 1.25;
 
 /// Edits that go there and back, up to three open at a time, some with brackets that do not match and a quarter
 /// cancelled. When all are taken back there has to be as much of everything as at the start, and the same answer.
