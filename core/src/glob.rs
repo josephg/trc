@@ -376,7 +376,7 @@ impl Adt {
     /// The type of the discriminant, if `#[repr(..)]` says one.
     #[inline]
     pub fn int_type(&self) -> Option<Ty> {
-        Some(Ty::of_bits(self.repr >> crate::attr::INT)).filter(|t| *t != t::UNIT)
+        Some(Ty::of_bits((self.repr & crate::attr::INT_TYPE) >> crate::attr::INT)).filter(|t| *t != t::UNIT)
     }
     /// `struct name;`, in the crate that is first of all.
     pub fn unit(name: u32) -> Adt {
@@ -984,6 +984,17 @@ impl Obj {
 /// The bounds in scope with all that follows from them, and which of these only a trait says, as in `Fx::saids`.
 pub type Gathered = std::sync::Arc<(Vec<Bound>, Vec<u32>)>;
 
+/// Which vtable it is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VtableKey {
+    /// The type that it is for.
+    pub of: Ty,
+    /// The trait, and the arguments of that behind `Self`.
+    pub asks: Option<Asks>,
+    pub args: Ty,
+    /// See `pre::Other::overflow`.
+    pub other_overflow: bool,
+}
 pub struct G {
     // ---- What is compiled, and for what: options and the target.
     pub path: String,
@@ -1152,7 +1163,8 @@ pub struct G {
     pub inners: Column<AtomicU32>,
     /// See `G::tail`; 0: not asked yet.
     pub tails: Column<AtomicU8>,
-    /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`.
+    /// Per type, memoised (`publish`): `drop_target` + 1. The second is for `pre::quiet`; what differs in the checks
+    /// for overflow has none.
     pub dtarget: [ByType<Told<Option<(CodeRef, u32)>>>; 2],
     /// Per type, memoised: the address of the list `dyn_bounds`.
     pub dynb: ByType<ToldRef<Box<[Bound]>>>,
@@ -1177,7 +1189,7 @@ pub struct G {
     pub wclos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
     /// The closures of first bodies, of those fns that may have a second one. For those of the image see `nth_closure`.
     pub first_clos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
-    pub done: SetOnce<crate::shared::One<[crate::inline::Done; 4]>>,
+    pub done: SetOnce<crate::shared::One<[crate::inline::Done; crate::inline::SORTS]>>,
     pub arena: VArr<u64>,
     pub sels: VArr<Sel>,
     pub selmap: Ids,
@@ -1202,7 +1214,7 @@ pub struct G {
     pub objs: VArr<ToldRef<Obj>>,
     pub objlock: crate::shared::One<Mutex<()>>,
     pub strs: crate::shared::One<Mutex<HashMap<(u32, bool), u32, Bh>>>,
-    pub vtabs: crate::shared::One<Mutex<HashMap<(Ty, Option<Asks>, Ty), u32>>>,
+    pub vtabs: crate::shared::One<Mutex<HashMap<VtableKey, u32>>>,
     /// Objects that stand for the code of a fn, and the way back.
     pub fnobjs: crate::shared::One<Mutex<(Vec<(u32, CodeRef)>, HashMap<CodeRef, u32, Bh>)>>,
     /// Objects that stand for the slot where the loader puts the address of a static from an `extern` block, and that

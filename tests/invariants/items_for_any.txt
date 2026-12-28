@@ -1,0 +1,11 @@
+#head
+#![allow(warnings)]
+fn main() {}
+#end
+ok: #2021 trait Show{fn s(&self)->i64;} impl Show for i32{fn s(&self)->i64{1}} impl<T:Show+?Sized> Show for &T{fn s(&self)->i64{1}} trait G{type A<'a>:Show where Self:'a; fn g<'a>(&'a self)->Self::A<'a>;} struct H(i32); impl G for H{type A<'a>=&'a i32; fn g<'a>(&'a self)->&'a i32{&self.0}} fn gg<T:for<'a> G<A<'a>:Copy>>(t:&T)->i64{let a=t.g(); let b=a; a.s()+b.s()} fn f() { gg(&H(21)); }
+ok: #2021 trait G{type A<'a> where Self:'a; fn g<'a>(&'a self)->Self::A<'a>;} struct H(i32); impl G for H{type A<'a>=&'a i32; fn g<'a>(&'a self)->&'a i32{&self.0}} fn gg<T:G>(t:&T) where for<'a> T::A<'a>:Copy {} fn f() { gg(&H(21)); }
+implementation-of-P-is-not-general-enough: #2021 trait P{} struct D<'a>(&'a i32); impl P for D<'static>{} trait G{type A<'a> where Self:'a;} struct H; impl G for H{type A<'a>=D<'a>;} fn gg<T:for<'a> G<A<'a>:P>>(t:&T) {} fn f() { gg(&H); }
+implementation-of-P-is-not-general-enough: #2021 trait P{} struct D<'a>(&'a i32); impl P for D<'static>{} trait G{type A<'a> where Self:'a;} struct H; impl G for H{type A<'a>=D<'a>;} fn gg<T:G>(t:&T) where for<'a> T::A<'a>:P {} fn f() { gg(&H); }
+E0597: #2021 trait P{} struct D<'a>(&'a i32); impl P for D<'static>{} trait G{type A<'a> where Self:'a;} struct H; impl G for H{type A<'a>=D<'a>;} fn gg<'x,T:G>(t:&'x T) where T::A<'x>:P {} fn f() { gg(&H); let h=H; gg(&h); }
+E0310 BUT ok: #2021 trait P{} struct D<'a>(&'a i32); impl P for D<'static>{} trait G{type A<'a> where Self:'a;} struct H; impl G for H{type A<'a>=D<'a>;} fn gg<T:G>(t:&T) where T::A<'static>:P {} fn f() { gg(&H); }
+ok: #2021 trait P{} struct D<'a>(&'a i32); impl<'a> P for D<'a>{} trait G{type A<'a> where Self:'a;} struct H; impl G for H{type A<'a>=D<'a>;} fn gg<T:for<'a> G<A<'a>:P>>(t:&T) {} fn f() { gg(&H); }

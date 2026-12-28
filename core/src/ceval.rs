@@ -1792,7 +1792,9 @@ pub fn inst(g: &G, c: ConstId, args: Ty) -> u32 {
         return i;
     }
     let depth = ACTIVE.with(|a| a.borrow().len());
-    let i = crate::fail::explained(|| inst1(g, c, args, h, depth), |error| with_instance(g, c, args, error));
+    // Its value is there once, whatever checks the code has that asks first.
+    let i =
+        crate::fail::explained(|| g.for_data(|| inst1(g, c, args, h, depth)), |error| with_instance(g, c, args, error));
     if depth == 0 && DUE.replace(false) {
         later(g);
     }

@@ -1029,8 +1029,15 @@ fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
         let l = g
             .crates
             .iter()
-            .filter(|c| c.root != root && !g.in_lib(c.root) && c.has("ub_checks") != g.ub)
-            .map(|c| c.root)
+            .filter(|c| c.root != root && !g.in_lib(c.root))
+            .map(|c| {
+                let other = pre::Other {
+                    ub: c.has("ub_checks") != g.ub,
+                    overflow: c.has("overflow_checks") == g.opt.has(opt::WRAP),
+                };
+                (c.root, other)
+            })
+            .filter(|x| x.1 != Default::default())
             .collect();
         g.old.get_mut().odd = l;
     }

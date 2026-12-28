@@ -1,6 +1,6 @@
 //! polab spoil SEED TOP FILE.., spoil-check SEED FILE..: real bodies with conflicts put in, as if their authors had made mistakes. Real bodies are nearly all free of errors,
 //! and so say little about what the later questions cost; these say what somebody meets who has just written an error into a large function.
-use crate::fuzz::Random;
+use crate::random::Random;
 use crate::input::*;
 use crate::{log::Log, write::Writes};
 use crate::perf::Counters;

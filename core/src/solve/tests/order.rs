@@ -1,7 +1,7 @@
-//! Puts the blocks of a body in the order that a compiler gives them which writes its log while it goes through the source: ahead, except for the
-//! edges back to the start of a loop, and each loop in one piece. rustc numbers its blocks in another way.
-//! It is the "weak topological order" of Bourdoncle (1993).
-use crate::input::*;
+//! Puts the blocks of a body in the order that a compiler gives them which writes its log while it goes through the
+//! source: ahead, except for the edges back to the start of a loop, and each loop in one piece. rustc numbers its
+//! blocks in another way. It is the "weak topological order" of Bourdoncle (1993).
+use super::body::*;
 
 struct Search<'a> {
     b: &'a Body,
@@ -78,9 +78,19 @@ pub fn reorder(b: &Body) -> Body {
             point[p as usize] = next;
             next += 1;
         }
-        new.events.extend(b.events[block.start as usize..block.end as usize].iter().map(|e| Event { point: point[e.point as usize], ..*e }));
+        new.events.extend(
+            b.events[block.start as usize..block.end as usize]
+                .iter()
+                .map(|e| Event { point: point[e.point as usize], ..*e }),
+        );
         new.succ.extend(b.succ_of(*x).iter().map(|y| place[*y as usize]));
-        new.blocks.push(Block { first, start, end: new.events.len() as u32, succ_start, succ_end: new.succ.len() as u32 });
+        new.blocks.push(Block {
+            first,
+            start,
+            end: new.events.len() as u32,
+            succ_start,
+            succ_end: new.succ.len() as u32,
+        });
     }
     for l in [&mut new.nll, &mut new.alpha] {
         l.iter_mut().for_each(|x| x.1 = point[x.1 as usize]);

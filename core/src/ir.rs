@@ -1295,6 +1295,17 @@ impl Body {
         cval(&self.bigs, r)
     }
 }
+/// The mark that all instances have whose code is for a crate with other checks for overflow than the program. One with
+/// `NOCHK` still has none, but can take in what has them.
+fn other_overflow(g: &crate::glob::G) -> u8 {
+    if !crate::pre::other().overflow {
+        0
+    } else if g.checks_overflow() {
+        crate::pre::CHECKED
+    } else {
+        crate::pre::NOCHK
+    }
+}
 /// How a `Kept` lies in an image: how long its lists are, and the rest of it. The lists follow, in this order, each
 /// from a new word on.
 #[repr(C)]
@@ -1692,11 +1703,7 @@ impl<'a> Ir<'a> {
                 g.subst(t, args)
             });
         }
-        let b = Ir {
-            ltres: &own.ltres,
-            lib: self.lib | crate::project::checks_of_args(g, targs),
-            ..*self
-        };
+        let b = Ir { ltres: &own.ltres, lib: self.lib | other_overflow(g), ..*self };
         for &p in self.params {
             if p >> 30 != PM_PTR {
                 own.params.push(p);
