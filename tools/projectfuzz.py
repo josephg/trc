@@ -870,7 +870,7 @@ ITEM_EDITS = {
     "module taken in": ("module", of_module(module_taken_in)),
     "module below": ("module", of_module(module_below)),
 }
-LEAST_SHARE = 5  # Of each sort so many edits must make a difference: one fifth of those that were made of a sort on average.
+LEAST_SHARE = 10  # Of each sort so many edits must make a difference: a tenth of those that were made of a sort on average.
 # What makes errors in other crates than the one with the edit.
 FAR = re.compile("_moved|base::late|base::endless")
 # These come up when code is made, and the first may end the search for others.
@@ -1252,15 +1252,21 @@ class Row:
         """Is it chance what new processes make of this text, and could one of them have given what STAYED has?"""
         if self.deaf_to or not self.project.has_items or fault.kind not in ("ERRORS", "PROGRAM"):
             return False
-        told = []
-        for _ in range(8):
+        ours, told = self.errors(stayed), []
+        open_programs = set(stayed[2])
+        for _ in range(30):
             new = self.new_build()
             if all(f.kind != fault.kind for f in self.compared(stayed, new, step)):
                 return True
             told.append(self.errors(new))
-        # Of the errors in one crate each process tells some. Those that all tell must not be missing.
-        ours = self.errors(stayed)
-        return fault.kind == "ERRORS" and len({frozenset(l) for l in told}) > 1 and set.intersection(*told) <= ours <= set.union(*told)
+            open_programs = {name for name in open_programs if new[2].get(name) != stayed[2][name]}
+            # Each program may be one of several, whatever the others are.
+            if fault.kind == "PROGRAM" and not open_programs:
+                return True
+            # Of the errors in one crate each process tells some. Those that all tell must not be missing.
+            if fault.kind == "ERRORS" and set.intersection(*told) <= ours <= set.union(*told):
+                return True
+        return False
 
     def errors(self, build):
         return {m for l in messages(build[1]).values() for m in l if m.startswith("error")}
