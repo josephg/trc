@@ -18,7 +18,7 @@ use crate::{
     link::{self, FnPlace},
     lint,
     load::{self, X0},
-    mac, memory, mention, opt, opts, par, pm, pre, prelude_of, project, realstd,
+    mac, madetext, memory, mention, opt, opts, par, pm, pre, prelude_of, project, realstd,
     report::{report, tell, told, Errors},
     routines, shared,
     stdnames::{flat_preludes, lang_items, names_that_drop},
@@ -550,7 +550,7 @@ fn all_there(g: &G) -> Result<(), Stop> {
 
 /// The text of the first file, in its place among the tables, and its length.
 fn read(job: &Job, at: image::Free) -> Result<(memory::Stretch, usize, image::Free), Stop> {
-    let (input, room) = (&job.o.input[..], load::MADE + mac::TEXT);
+    let (input, room) = (&job.o.input[..], load::MADE + madetext::TEXT);
     if let Some(old) = job.prev.as_deref() {
         // Among the text of all, straight from the file.
         let fails = |e: String| {
@@ -600,12 +600,12 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
     let (o, target) = (job.o, job.o.target);
     // Typically 0.53 bytes of tokens per byte of source. Behind those of the root file is room for other files, the
     // macros of `core` and expansions.
-    let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + mac::TEXT >> 6)) * 4);
+    let (own, room) = (len * 4, (2 * lex::XMAX - len + (load::MADE + madetext::TEXT >> 6)) * 4);
     let toks = if let Some(old) = job.prev.as_deref() {
         old.toks
     } else {
         // `own` and `room` together.
-        let n = 2 * lex::XMAX + (load::MADE + mac::TEXT >> 6);
+        let n = 2 * lex::XMAX + (load::MADE + madetext::TEXT >> 6);
         let p = memory::reserve_more(at.toks * 4, own, len / 2, room);
         Words::over(&memory::all(p)[..n])
     };
@@ -1026,7 +1026,7 @@ fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
         } else {
             pm::vars(&g)
         },
-        feats: 0,
+        feats: Default::default(),
         named: "",
         limit: 0,
         params: 0,
@@ -1054,7 +1054,7 @@ fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
     g.staged.put(
         if g.crates
             .iter()
-            .any(|c| c.root >= g.old.modules && c.root != root && c.feats & mac::STAGED != 0)
+            .any(|c| c.root >= g.old.modules && c.root != root && c.feats.has(Feature::StagedApi))
         {
             root
         } else {
@@ -1204,7 +1204,7 @@ fn own_lang_items(g: &G) {
     let adts = g.own_adts();
     let adts = adts.map(|i| (i.bits(), g.adts[i].lang, g.adts[i].tok));
     for (i, lang, tok) in traits.chain(adts).filter_map(|x| Some((x.0, x.1.get()?, x.2))) {
-        if !g.feat(mac::LANGI) {
+        if !g.feat(Feature::LangItems) {
             fail(tok, "the attribute `lang` is for the library only");
         }
         let item = &g.lang[lang as usize];

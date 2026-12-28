@@ -1,11 +1,5 @@
 //! Attributes other than those that `collect::attrs` knows by their number: found by text, as they are rare.
-use crate::{
-    attributes::*,
-    collect::*,
-    glob::*,
-    lex::*,
-    mac::{fr, AIUNSAFE, AIUNSTABLE, COVERAGE, MOVELIMIT, RUSTC, SANITIZE, STAGED, SUSPEND},
-};
+use crate::{attributes::*, collect::*, glob::*, lex::*, mac::Fragment};
 use std::sync::atomic::Ordering::*;
 
 /// Do any two of these have a bit in common?
@@ -78,20 +72,20 @@ const LOOKED: &[&str] = &[
     "ptr_swap",
     "ptr_swap_nonoverlapping",
 ];
-/// Those of them that need a feature, by its bit in `mac::FEATS`.
-const GATED: &[(&str, u64)] = &[
-    ("allow_internal_unsafe", AIUNSAFE),
-    ("allow_internal_unstable", AIUNSTABLE),
-    ("coverage", COVERAGE),
-    ("move_size_limit", MOVELIMIT),
-    ("must_not_suspend", SUSPEND),
-    ("pattern_complexity_limit", RUSTC),
-    ("sanitize", SANITIZE),
-    ("stable", STAGED),
-    ("unstable", STAGED),
-    ("unstable_feature_bound", STAGED),
-    ("rustc_const_stable", STAGED),
-    ("rustc_const_unstable", STAGED),
+/// Those of them that need a feature.
+const GATED: &[(&str, Feature)] = &[
+    ("allow_internal_unsafe", Feature::AllowInternalUnsafe),
+    ("allow_internal_unstable", Feature::AllowInternalUnstable),
+    ("coverage", Feature::CoverageAttribute),
+    ("move_size_limit", Feature::LargeAssignments),
+    ("must_not_suspend", Feature::MustNotSuspend),
+    ("pattern_complexity_limit", Feature::RustcAttrs),
+    ("sanitize", Feature::Sanitize),
+    ("stable", Feature::StagedApi),
+    ("unstable", Feature::StagedApi),
+    ("unstable_feature_bound", Feature::StagedApi),
+    ("rustc_const_stable", Feature::StagedApi),
+    ("rustc_const_unstable", Feature::StagedApi),
 ];
 /// The same with `rustc_` before it: for messages, lints, stability, constants, and what may be implemented where.
 /// `scalable_vector`: such a type is a struct like others, and its instructions are not known.
@@ -256,7 +250,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut Attributes) {
     }
     // A `$x:meta`, `unsafe(..)`.
     if t.kind() == k::NTO {
-        if !matches!(g.tok(p + t.payload()).payload(), fr::META | fr::PATH) {
+        if !matches!(g.fragment_at(p), Fragment::Meta | Fragment::Path) {
             fail(p, "expected identifier, found metavariable");
         }
         return attr(g, p + 1, p + t.payload(), r);
@@ -326,7 +320,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut Attributes) {
             return;
         }
         if n == "lint" || registered(g, g.tok(first), "register_attribute_tool") {
-            return g.needs(p, crate::mac::TOOL);
+            return g.needs(p, Feature::RegisterTool);
         }
         // `core::prelude::v1::derive`: as if it were there without the path.
         if let Some((q, m)) = lib_path(g, p, end) {
@@ -431,7 +425,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         }
         // The checks of `assert_unsafe_precondition!`: taken in they would leave no room for what they guard.
         "rustc_no_mir_inline" => {
-            g.needs(p, crate::mac::RUSTC);
+            g.needs(p, Feature::RustcAttrs);
             if !r.of_variant {
                 r.add(Attribute::Inline(Inline::Never));
             }
@@ -445,7 +439,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         }
         "global_allocator" => r.add(Attribute::GlobalAllocator),
         "rustc_builtin_macro" => {
-            g.needs(p, crate::mac::RUSTC);
+            g.needs(p, Feature::RustcAttrs);
             r.add(Attribute::BuiltinMacro { is_named: g.tok(p + 1).kind() == k::LP });
         }
         "default" if r.of_variant => {
@@ -461,30 +455,30 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         // What a `cfg` cuts out no derive sees anyway.
         "cfg_eval" if p + 1 == end && g.writes("cfg_eval") => {}
         "rustc_strict_coherence" => {
-            g.needs(p, crate::mac::RUSTC);
-            g.needs(end + 1, crate::mac::NEGCO);
+            g.needs(p, Feature::RustcAttrs);
+            g.needs(end + 1, Feature::WithNegativeCoherence);
         }
         "rustc_specialization_trait" => {
-            g.needs(p, crate::mac::RUSTC);
+            g.needs(p, Feature::RustcAttrs);
             r.add(Attribute::SpecializationTrait);
         }
         "rustc_allow_lifetime_dependent_specialization" | "rustc_unsafe_specialization_marker" => {
-            g.needs(p, crate::mac::RUSTC);
+            g.needs(p, Feature::RustcAttrs);
             r.add(Attribute::SpecializationMarker);
         }
         "rustc_coinductive" => {
-            g.needs(p, crate::mac::RUSTC);
+            g.needs(p, Feature::RustcAttrs);
             r.add(Attribute::Coinductive);
         }
         "fundamental" => {
-            g.needs(p, crate::mac::FUNDAMENTAL);
+            g.needs(p, Feature::Fundamental);
             r.add(Attribute::Fundamental);
         }
         "marker" => {
             if p + 1 != end {
                 malformed(g, p, end);
             }
-            g.needs(p, crate::mac::MARKER);
+            g.needs(p, Feature::MarkerTraitAttr);
             if !lib && !of_trait(g, end) {
                 refuse(g, end, p, "the `marker` attribute can only be used on traits");
             }
@@ -493,7 +487,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         // What a value drops may be gone already: only a borrow checker would ask.
         "may_dangle" => {
             if !lib {
-                g.needs(p, crate::mac::EYEPATCH);
+                g.needs(p, Feature::DropckEyepatch);
                 if !of_drop(g, end) {
                     refuse(
                         g,
@@ -509,7 +503,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
             if p + 1 != end {
                 malformed(g, p, end);
             }
-            g.mac.feats.fetch_or(crate::mac::BARE, Relaxed);
+            g.mac.feats.add(Feature::NoImplicitPrelude);
             r.add(Attribute::NoPrelude);
         }
         "link" => {
@@ -560,8 +554,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
                 }
                 let n = g.name(t.payload());
                 g.mac.named.lock().unwrap().push(t.payload());
-                if let Some(f) = crate::mac::FEATS.iter().find(|x| x.0 == n) {
-                    g.mac.feats.fetch_or(f.1, Relaxed);
+                for feature in Feature::named(n) {
+                    g.mac.feats.add(*feature);
                 }
                 if !lib {
                     known(g, q, n);
@@ -581,7 +575,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         }
         "no_std" | "no_core" if n == "no_std" || lib => {
             if on_top(g, p) {
-                g.mac.feats.fetch_or(crate::mac::NOSTD, Relaxed);
+                g.mac.feats.add(Feature::NoStd);
             }
         }
         // As if without a prelude: what the compiler itself needs of the library stays that of core.
@@ -590,7 +584,8 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
                 malformed(g, p, end);
             }
             if on_top(g, p) {
-                g.mac.feats.fetch_or(crate::mac::NOSTD | crate::mac::BARE, Relaxed);
+                g.mac.feats.add(Feature::NoStd);
+                g.mac.feats.add(Feature::NoImplicitPrelude);
                 r.add(Attribute::NoPrelude);
                 mark(g, Late::NoCore, p, end);
             }
@@ -599,10 +594,10 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         "prelude_import" if lib || g.core.peek().1 == u32::MAX => {}
         // How a type is written in checks of calls that we do not make.
         "cfi_encoding" if lib => {}
-        "register_tool" | "register_attribute_tool" | "register_lint_tool" => g.needs(p, crate::mac::TOOL),
+        "register_tool" | "register_attribute_tool" | "register_lint_tool" => g.needs(p, Feature::RegisterTool),
         // Of a macro: `semiopaque` is what a `macro_rules!` is, `opaque` a `macro`.
         "rustc_macro_transparency" => {
-            g.needs(p, crate::mac::RUSTC);
+            g.needs(p, Feature::RustcAttrs);
             match &str_bytes(g.lit(value(g, p, end)), 0)[..] {
                 b"semiopaque" | b"semitransparent" | b"transparent" => r.add(Attribute::SemiOpaque),
                 b"opaque" => {}
@@ -640,7 +635,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         // An old name of `macro_use`.
         "macro_escape" if p + 1 == end => r.add(Attribute::MacroEscape),
         "rustc_splat" => {
-            g.needs(p, crate::mac::SPLAT);
+            g.needs(p, Feature::Splat);
             let (mut q, mut d) = (p - 2, 0);
             if matches!(g.tok(q - 1).kind(), k::LP | k::COMMA | k::RB) {
                 loop {
@@ -671,7 +666,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         "rustc_scalable_vector" if g.target.arch != crate::target::Arch::Arm64 => {
             fail(p, "scalable vectors are not supported on this architecture")
         }
-        _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, crate::mac::RUSTC),
+        _ if n.strip_prefix("rustc_").is_some_and(|n| RUSTC_IGNORED.contains(&n)) => g.needs(p, Feature::RustcAttrs),
         // Of std: the fns that core and alloc call without knowing them, and what says nothing here or, for `linkage`,
         // only to the linker.
         "panic_handler" if lib => r.add(Attribute::Symbol(Symbol::PanicHandler)),
@@ -684,20 +679,20 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
             mark(g, Late::PanicHandler, p, end);
         }
         "rustc_main" if !lib => {
-            g.needs(p, crate::mac::RUSTC);
+            g.needs(p, Feature::RustcAttrs);
             mark(g, Late::Main, p, end);
         }
         "rustc_must_implement_one_of" if !lib => {
-            g.needs(p, crate::mac::RUSTC);
+            g.needs(p, Feature::RustcAttrs);
             mark(g, Late::MustImplementOneOf, p, end);
         }
         // Whatever needs to see what a `cfg` leaves sees it anyway.
-        "cfg_eval" => g.needs(p, crate::mac::CFGEVAL),
+        "cfg_eval" => g.needs(p, Feature::CfgEval),
         // A macro of std's own, for its documentation.
         "rustdoc_skip_body" if lib => {}
         "no_main" => {
             if on_top(g, p) && !lib {
-                g.mac.feats.fetch_or(crate::mac::NOMAIN, Relaxed);
+                g.mac.feats.add(Feature::NoMain);
             }
         }
         // Of assembler, for stack probes. Nothing in Rust names these fns.
@@ -710,7 +705,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         }
         "compiler_builtins" if lib => {}
         "coroutine" => {
-            g.needs(p, crate::mac::COROF);
+            g.needs(p, Feature::Coroutines);
             if !starts_closure(g, end + 1) {
                 placed(g, p, end, 0);
                 refuse(g, end, p, "the `coroutine` attribute can only be used on closures");
@@ -720,7 +715,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
             if p + 1 != end {
                 malformed(g, p, end);
             }
-            g.needs(p, crate::mac::RUSTC);
+            g.needs(p, Feature::RustcAttrs);
             if !starts_closure(g, end + 1) {
                 refuse(g, end, p, "the `rustc_capture_analysis` attribute can only be used on closures");
             }
@@ -732,7 +727,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
             if g.tok(p + 1).kind() != k::LP || p + 2 + g.tok(p + 1).payload() != end {
                 malformed(g, p, end);
             }
-            g.needs(p, crate::mac::TAIT);
+            g.needs(p, Feature::TypeAliasImplTrait);
             if fn_behind(g, end).is_none() && const_behind(g, end).is_none() {
                 refuse(g, end, p, "`#[define_opaque]` attribute cannot be used here");
             }
@@ -743,7 +738,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
         }
         // Of other libraries and programs. What says how names clash is nothing to us, as there is one of each.
         "linkage" if !lib => {
-            g.needs(p, crate::mac::LINKAGE);
+            g.needs(p, Feature::Linkage);
             placed(g, p, end, FNS | STATIC);
             if fn_behind(g, end).is_some() && crate::attrform::is_const(g, end) {
                 refuse(g, end, p, "`const fn` are incompatible with the `linkage` attribute");
@@ -770,7 +765,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
             if lib => {}
         "lang" if lib => {}
         "thread_local" => {
-            g.needs(p, crate::mac::TLS);
+            g.needs(p, Feature::ThreadLocal);
             placed(g, p, end, STATIC);
             r.add(Attribute::ThreadLocal);
             mark(g, Late::ThreadLocal, p, end);
@@ -1830,7 +1825,7 @@ pub fn repr(g: &G, p: u32, attributes: &Attributes, a: &Adt) -> u32 {
                     if a.is_enum() {
                         fail(at, "attribute should be applied to a struct");
                     }
-                    g.needs(at, crate::mac::SIMDR);
+                    g.needs(at, Feature::ReprSimd);
                     r |= SIMD;
                 }
                 _ => {

@@ -467,7 +467,7 @@ impl Fx<'_> {
         let g = self.g;
         let Some(f) = g
             .real_std("rt", "begin_panic", 1)
-            .filter(|_| !g.feat(crate::mac::NOSTD))
+            .filter(|_| !g.feat(Feature::NoStd))
             .map(FnId::of)
         else {
             return false;

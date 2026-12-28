@@ -372,7 +372,7 @@ pub fn attr(g: &G, p: u32, end: u32, r: &mut Attributes) {
 /// The same for one that stands for `sym`.
 pub fn attr_as(g: &G, p: u32, end: u32, r: &mut Attributes, sym: u32) {
     if sym == s::DERIVE_CONST {
-        g.needs(p + 1, DERIVEC);
+        g.needs(p + 1, Feature::DeriveConst);
     }
     match sym {
         s::REPR | s::INLINE if r.of_variant && !crate::inside() => {
@@ -456,7 +456,7 @@ fn inline_word(g: &G, p: u32, end: u32) -> Option<Inline> {
 }
 /// `lang = ".."` at `p`.
 fn lang(g: &G, p: u32, end: u32, r: &mut Attributes) {
-    g.needs(p, LANGI);
+    g.needs(p, Feature::LangItems);
     if !crate::inside() && g.own(p) {
         crate::attrform::check(g, p, end, "lang", false);
         if crate::attrform::coreless(g) {

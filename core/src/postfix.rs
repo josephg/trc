@@ -143,7 +143,7 @@ impl<'g> Fx<'g> {
                     } else if t == kw(s::AWAIT) {
                         e = self.suspend(e);
                     } else if t == kw(s::YIELD) {
-                        self.g.needs(self.p - 1, crate::mac::YIELDF);
+                        self.g.needs(self.p - 1, Feature::YieldExpr);
                         e = self.yield_(Some(e));
                     } else {
                         self.p -= 1;

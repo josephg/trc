@@ -600,7 +600,7 @@ pub fn left_over(g: &G, q: u32, else_: &str) -> String {
         return else_.to_string();
     }
     let what = if t.kind() == k::NTO {
-        format!("`{}` metavariable", g.frag_name(g.tok(q + t.payload()).payload()))
+        format!("`{}` metavariable", g.frag_name(g.fragment_at(q)))
     } else {
         format!("`{}`", g.tok_text(t))
     };

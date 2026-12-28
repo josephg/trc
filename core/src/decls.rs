@@ -8,7 +8,7 @@ use crate::{
     fx::{Fx, PutsOff},
     glob::{self, *},
     impls::{coercions, for_proj, impl_types, inherent_impl, link_impl, plain_heads, trait_impl},
-    inside, lex, life, mac,
+    inside, lex, life,
     overlaps::{cands, overlaps, twins},
     structs::{discs, drop_bounds, finite, laid, occur, occur_lifetimes, packed_tail, unions},
     subt,
@@ -311,7 +311,7 @@ fn self_by_value(g: &G) {
             let no = |tk| fail(tk, "the size for values of type `Self` cannot be known at compilation time");
             for f in g.fns.slice(t.f0, t.nf as usize).iter().filter(|f| !f.sized) {
                 let params = g.list(f.params);
-                let as_values = f.has_body() && !g.feat(mac::UNSZ);
+                let as_values = f.has_body() && !g.feat(Feature::UnsizedFnParams);
                 for (i, ty) in params.iter().chain([&f.ret]).enumerate() {
                     if g.holds_self(*ty, as_values) {
                         g.alone(|| {
@@ -712,7 +712,7 @@ pub fn signatures(g: &G, lib: bool) {
     plain_owners(g, &mut fx);
     adt_bounds(g, &mut fx);
     // What a constant means may depend on which impl goes before the other.
-    let special = traits && g.feat(mac::SPECIAL);
+    let special = traits && g.feat(Feature::MinSpecialization);
     if special {
         overlaps(g, &mut fx);
     }
@@ -1091,10 +1091,10 @@ fn check_impls(g: &G, fx: &mut Fx, first_derived: TImplId, traits: bool) {
             fx.alone(|fx| fx.check_impl(i, &g.timpls[i]));
         }
     }
-    if g.feat(mac::CONSTT) {
+    if g.feat(Feature::ConstTraitImpl) {
         g.alone(|| fx::cond::places(g));
     }
-    if g.feat(mac::STAGED) && !inside() {
+    if g.feat(Feature::StagedApi) && !inside() {
         g.alone(|| attrform::staged(g));
     }
     subt("check impls");

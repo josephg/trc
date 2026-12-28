@@ -24,10 +24,11 @@ use crate::{
     marks::Extent,
     shared::One,
     side::{BodyOf, Context, Origin, Side},
+    unstable,
     util::{Alone, Phase, SetOnce, VArr},
 };
 use std::cell::Cell;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use syntax::In;
@@ -38,6 +39,7 @@ mod define;
 mod doubts;
 mod expander;
 mod foreign;
+mod fragment;
 mod fragments;
 mod imports;
 mod lookup;
@@ -55,9 +57,8 @@ pub mod syntax;
 mod tokens;
 mod writing;
 
-pub use crate::{madetext::TEXT, spelled::PTEXT, unstable::*};
 pub use {
     builtin::*, define::*, expander::*, fragments::*, imports::*, lookup::*, rule::*, scopes::*, shared::*, skim::*,
     tokens::*,
 };
-use {matching::*, placing::*, space::*};
+use {matching::*, placing::*, space::*, writing::*};

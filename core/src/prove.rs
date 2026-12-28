@@ -1320,7 +1320,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub fn denied(&mut self, a: &TImpl, b: &TImpl) -> bool {
         let (g, a_, b_) = (self.g, a, b);
-        if !g.feat(crate::mac::NEGCO) {
+        if !g.feat(Feature::WithNegativeCoherence) {
             return false;
         }
         self.reset();

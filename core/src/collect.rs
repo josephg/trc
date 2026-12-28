@@ -25,7 +25,7 @@ use std::sync::atomic::Ordering::*;
 /// In edition 2015 the root has an `extern crate std;`, or `core`, unless it is another's name there.
 #[cold]
 fn old_root(g: &G, root: u32) {
-    let sym = if g.feat(NOSTD) { s::CORE } else { s::STD };
+    let sym = if g.feat(Feature::NoStd) { s::CORE } else { s::STD };
     let x = g.outside(root, sym);
     if x.is_none() || dk(x) != d::MOD || g.names.get(root, sym).ty.is_some() {
         return;
@@ -39,12 +39,14 @@ fn old_root(g: &G, root: u32) {
 fn no_std(g: &G) {
     let root = |sym| di(g.names.get(0, sym).ty) as u32;
     let (alloc, std) = (root(s::ALLOC), root(s::STD));
-    if std == 0 || std == g.core.peek().0 || !g.feat(NOSTD) || g.std.load(Relaxed) {
+    if std == 0 || std == g.core.peek().0 || !g.feat(Feature::NoStd) || g.std.load(Relaxed) {
         return;
     }
     let n = g.crates.len() - 1;
     let k = g.crates.iter().position(|c| c.root == std).unwrap();
-    let used = g.crates[k + 1..n].iter().any(|c| c.feats & (NOSTD | WITHSTD) != NOSTD);
+    let used = g.crates[k + 1..n]
+        .iter()
+        .any(|c| !c.feats.has(Feature::NoStd) || c.feats.has(Feature::ExternStd));
     g.unseen.tell(Unseen {
         name: true,
         alloc: if g.allocs.load(Relaxed) || k + 1 < n {
@@ -106,7 +108,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>) {
     if !crate::inside() && g.crates.last().unwrap().edition == "2015" && !crate::attrform::coreless(g) {
         old_root(g, root);
     }
-    if crate::inside() || g.feat(NOSTD) {
+    if crate::inside() || g.feat(Feature::NoStd) {
         crate::prelude_of(g, &g.crates.last().unwrap().edition);
         if !crate::inside() {
             no_std(g);
@@ -288,12 +290,12 @@ fn find_main(g: &G) {
         f = x;
     }
     // The program has one for the linker.
-    if g.feat(NOMAIN) {
+    if g.feat(Feature::NoMain) {
         f = g.symbol_fn("main").map_or(Def::NONE, FnId::def);
     }
     // With `#![no_main]` the program starts as it says itself, with `--test` too: nobody calls the tests then.
     let makes_main = if g.testing.peek() {
-        !g.feat(NOMAIN)
+        !g.feat(Feature::NoMain)
     } else {
         g.procmac.peek()
     };
@@ -323,7 +325,7 @@ fn find_main(g: &G) {
         g.main.put(Some(FnId::of(f)));
         // Room for the fn that calls it and does what comes before and after, see `Fx::start`.
         let m = g.fns[FnId::of(f)];
-        if !g.feat(NOMAIN) && g.real_std("rt", "lang_start", 1).is_some() {
+        if !g.feat(Feature::NoMain) && g.real_std("rt", "lang_start", 1).is_some() {
             g.start.put(Some(g.fns.push(Func { code: FnCode::Start(0).into(), ..m })));
         }
     }

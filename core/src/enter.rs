@@ -413,7 +413,7 @@ impl Placed<'_> {
     }
     fn fns(&self) {
         let Placed { g, p, b, .. } = *self;
-        let staged = g.feat(STAGED);
+        let staged = g.feat(Feature::StagedApi);
         for (i, x) in p.fns.iter().enumerate() {
             let c = x.tr & CDEF != 0;
             let (home, self_ty, igt, _) =

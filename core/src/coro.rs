@@ -200,7 +200,7 @@ impl Fx<'_> {
     pub(super) fn async_block(&mut self, kind: CloKind, dst: Dst) -> E {
         let tk = self.p - 1;
         if kind != CloKind::Async {
-            self.g.needs(tk, crate::mac::GENB);
+            self.g.needs(tk, Feature::GenBlocks);
         }
         let mv = self.eat(kw(s::MOVE));
         if self.kctx && !self.g.in_core(self.module) {

@@ -21,7 +21,8 @@ kinds! { EOF IDENT KW INT INTBIG FLOAT CHAR BYTE STR BSTR LIFE
  EQEQ NE LT GT LE GE ANDAND OROR BANG
  MACID /* identifier directly before a `!`: only macros have that */ ODD // see `odd`
 
- NTO NTC // invisible brackets around a macro fragment; `NTO` like the others, payload of `NTC`: its kind, see `mac::fr`
+ // invisible brackets around a macro fragment; `NTO` like the others, payload of `NTC`: its kind, see `mac::Fragment`
+ NTO NTC
 }
 /// `ODD` tokens: legal only within macros. `TRAP` starts what `panic!` stands for: TRAP `(` message and arguments `)`.
 pub mod odd {
@@ -88,7 +89,7 @@ ALLOW "allow" WARN "warn" DENY "deny" EXPECT "expect" INLINE "inline"
 COLD "cold" MUST_USE "must_use" REPR "repr" DOC "doc" BUILTIN "builtin"
 FNONCE "FnOnce" FNMUT "FnMut" TFN "Fn" OUTPUT "Output" TDROP "Drop" FDROP "drop"
 MACRO_RULES "macro_rules" MACRO_USE "macro_use" MACRO_EXPORT "macro_export"
-// Kinds of macro fragments, in the order of `mac::fr`
+// Kinds of macro fragments, in the order of `mac::Fragment`
 FR_BLOCK "block" FR_EXPR "expr" FR_EXPR21 "expr_2021" FR_IDENT "ident" FR_ITEM "item"
 FR_LIFETIME "lifetime" FR_LITERAL "literal" FR_META "meta"
 FR_PAT "pat" FR_PATP "pat_param" FR_PATH "path" FR_STMT "stmt" FR_TT "tt" FR_TY "ty" FR_VIS "vis"

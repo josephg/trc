@@ -101,8 +101,8 @@ pub struct Crate {
     pub procs: Vec<(String, String)>,
     // see `pm::vars`
     pub vars: String,
-    // see `mac::FEATS`; known when its image is made
-    pub feats: u64,
+    // known when its image is made
+    pub feats: crate::unstable::Features,
     // the names of all its features
     pub named: &'static str,
     // `#![recursion_limit]`, also then
@@ -340,7 +340,7 @@ impl Info {
                 o.s(&x.1);
             });
             o.s(&c.vars);
-            o.n(c.feats);
+            o.n(c.feats.0);
             o.n(c.limit as u64);
             o.n(c.params as u64);
             o.s(c.named);
@@ -388,7 +388,7 @@ impl Info {
                     libs: i.l(|i| Some((i.s()?, i.n()?)))?,
                     procs: i.l(|i| Some((i.s()?, i.s()?)))?,
                     vars: i.s()?,
-                    feats: i.n()?,
+                    feats: crate::unstable::Features(i.n()?),
                     limit: i.n()? as u32,
                     params: i.n()? as u32,
                     named: i.str()?,
@@ -770,7 +770,7 @@ pub fn leave(g: &G, id: u64) {
     let c = g.crates.get_mut().last_mut().unwrap();
     c.id = id;
     c.libs = libs;
-    c.feats = g.mac.feats.load(Relaxed);
+    c.feats = g.mac.feats.all();
     c.limit = g.mac.limit.load(Relaxed);
     c.params = t::params();
     c.named = named.leak();
@@ -1033,7 +1033,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             below: base.map(|b| (place(&b.path), b.head.sum)),
             krate: Crate {
                 libs: crate::link::own_libs(g),
-                feats: g.mac.feats.load(std::sync::atomic::Ordering::Relaxed),
+                feats: g.mac.feats.all(),
                 limit: g.mac.limit.load(std::sync::atomic::Ordering::Relaxed),
                 params: t::params(),
                 named: g

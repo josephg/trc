@@ -246,7 +246,7 @@ fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     } else {
         g.crate_at(p)
     };
-    if !own && c.feats & crate::mac::STAGED != 0 {
+    if !own && c.feats.has(Feature::StagedApi) {
         return false;
     }
     let Some((q, end)) = at else { return false };
