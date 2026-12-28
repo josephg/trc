@@ -168,7 +168,7 @@ impl<'g> Collect<'g> {
                 (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
                 let m = x.find(call_start(g, q));
                 let held = x.held(&m);
-                makes |= m.0.as_deref().is_some_and(|m| m.rules());
+                makes |= m.0.as_deref().is_some_and(|m| m.defines());
                 if bare && !last && self.brings(sym, end) {
                     return true;
                 }
@@ -269,7 +269,7 @@ impl<'g> Collect<'g> {
         let x = self.x.as_mut().unwrap();
         (q..end)
             .filter(|q| at_mac(g, *q) && called(g, *q) && g.tok(*q) != tok(k::MACID, s::MACRO_RULES))
-            .any(|q| x.find(q).0.is_some_and(|m| m.rules()))
+            .any(|q| x.find(q).0.is_some_and(|m| m.defines()))
     }
     /// Does the expansion that is read import `sym`, before the item that ends at `q` or behind it? That is not
     /// resolved yet, and must not leave the call to the library's macro.
@@ -548,7 +548,7 @@ impl<'g> Collect<'g> {
             }
             // Those that a `macro` in it defines. It is defined once more with the other items.
             if self.g.tok(q) == kw(s::MACRO) {
-                let (name, open, _) = decl(self.g, q);
+                let Definition { name, open, .. } = decl(self.g, q);
                 let m = define(self.g, name, open, HYGIENIC + self.m, self.x.as_ref().unwrap().depth);
                 self.g.mac.decls.put(true);
                 let id = self.g.mac.add(Box::leak(Box::new(m)));
@@ -812,7 +812,7 @@ impl Makers {
                 .any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES) && g.tok(q + 2) == crate::lex::odd::DOLLAR)
         };
         let local = self.local.iter().filter(|l| namer(l.1)).map(|l| l.0);
-        let marked = marked(chunks).filter(|m| m.rules() && namer(m.open)).map(|m| m.name);
+        let marked = marked(chunks).filter(|m| m.defines() && namer(m.open)).map(|m| m.name);
         let made: Vec<u32> = local.chain(marked).collect();
         if made.is_empty() {
             return;

@@ -51,7 +51,7 @@ fn defined(g: &G, name: u32, open: u32) -> Option<Defined> {
     let macro_ = guard(|| define(g, name, open, GLOBAL, 0)).ok()?;
     let mut rules = vec![];
     let mut q = open + 1;
-    for _ in &macro_.arms {
+    for _ in &macro_.rules {
         let written = close(g, q) + 2;
         rules.push((q, tells_error(g, written)));
         q = close(g, written) + 2;
@@ -101,9 +101,9 @@ fn calls(g: &G, all: &mut [Defined]) {
             for d in all.iter_mut().filter(|d| d.macro_.name == t.payload()) {
                 let taken = d
                     .macro_
-                    .arms
+                    .rules
                     .iter()
-                    .position(|arm| guard(|| x.run::<false>(arm, open + 1, end, q)).unwrap_or(false));
+                    .position(|rule| guard(|| x.matcher.fits(g, rule, open + 1..end, q)).unwrap_or(false));
                 if let Some(i) = taken {
                     (d.rules[i].1, d.called) = (true, true);
                 }

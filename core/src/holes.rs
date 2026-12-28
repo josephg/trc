@@ -48,7 +48,7 @@ impl<'g> Collect<'g> {
             if !late {
                 fail(p, "macro definition is not supported in `trait`s or `impl`s");
             }
-            let (name, open, after) = rules(g, p);
+            let Definition { name, open, after } = rules(g, p);
             let depth = self.x.as_ref().map_or(0, |x| x.depth);
             if attributes.has(Attribute::BuiltinMacro { is_named: false })
                 && !crate::inside()

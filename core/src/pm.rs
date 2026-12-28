@@ -7,7 +7,7 @@ use crate::load::X0;
 use crate::{
     glob::*,
     lex::*,
-    mac::{Macro, Native},
+    mac::{Fragment, Macro, Native},
     memory::map_shared,
     side::{Context, Origin, Side},
 };
@@ -953,7 +953,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                     x & 3
                 } else {
                     match f.t.get(i - 1 + (w >> 5) as usize) {
-                        Some(c) if c & 31 == W_CLOSE | 3 << 3 && c >> 5 <= crate::mac::fr::VIS + 1 => c >> 3,
+                        Some(c) if c & 31 == W_CLOSE | 3 << 3 && (c >> 5) as usize <= Fragment::ALL.len() => c >> 3,
                         _ => return bad("brackets that do not match"),
                     }
                 };
@@ -971,7 +971,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                     put(if d < 3 {
                         [k::RP, k::RC, k::RB][d as usize]
                     } else {
-                        tok(k::NTC, (d >> 2) - 1)
+                        Fragment::ALL[(d >> 2) as usize - 1].close()
                     });
                     let n = o.t.len() - 1 - at;
                     if n >= 1 << 26 {

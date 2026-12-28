@@ -28,7 +28,7 @@ use crate::{
     util::{Alone, Phase, SetOnce, VArr},
 };
 use std::cell::Cell;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 use syntax::In;
@@ -39,6 +39,7 @@ mod define;
 mod doubts;
 mod expander;
 mod foreign;
+mod fragment;
 mod fragments;
 mod imports;
 mod lookup;
@@ -60,4 +61,4 @@ pub use {
     builtin::*, define::*, expander::*, fragments::*, imports::*, lookup::*, rule::*, scopes::*, shared::*, skim::*,
     tokens::*,
 };
-use {matching::*, placing::*, space::*};
+use {matching::*, placing::*, space::*, writing::*};

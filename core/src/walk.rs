@@ -2437,7 +2437,7 @@ impl<'g> Collect<'g> {
     #[cold]
     fn decl(&mut self, h: &Head) {
         let (g, p) = (self.g, h.at - 1);
-        let (name, open, after) = decl(g, p);
+        let Definition { name, open, after } = decl(g, p);
         g.needs(p, Feature::DeclMacro);
         g.syms.macs.store(true, Relaxed);
         let m = if h.attributes.builtin_macro() {

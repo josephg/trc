@@ -367,7 +367,8 @@ impl Fx<'_> {
         M >> (t & 63) & 1 != 0
             || t == kw(s::TRUE)
             || t == kw(s::FALSE)
-            || t.kind() == k::NTO && matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK)
+            || t.kind() == k::NTO
+                && matches!(self.nt_kind(), Fragment::Expr | Fragment::Expr2021 | Fragment::Literal | Fragment::Block)
     }
     /// The list of parameters of the item `of`, and its module.
     fn params_of(&self, of: Def) -> Option<ParamList> {

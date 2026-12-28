@@ -23,6 +23,17 @@ pub struct X<'g> {
     pub room: XRoom,
 }
 
+/// An expansion that starts with `$p!`, where `$p` is a path, or with a statement: no expression.
+#[derive(Clone, Copy)]
+pub struct Unfit {
+    /// Its first token.
+    pub first: u32,
+    /// Where the rule has the variable.
+    pub variable: u32,
+    /// `Path` or `Stmt`.
+    pub kind: Fragment,
+}
+
 /// All of an `X` that borrows nothing, as `Room` is of an `Fx`.
 #[derive(Default)]
 pub struct XRoom {
@@ -36,33 +47,18 @@ pub struct XRoom {
     /// The changes to another piece since `reset`, and how many of them were made since the last `again`.
     pub(super) jumps: Vec<Jump>,
     pub(super) jumped: usize,
-    /// The last expansion that starts with `$p!`, where `$p` is a path, or with a statement, where that is written, and
-    /// which of the two: no expression.
-    pub unfit: (u32, u32, u32),
+    /// The last expansion that is no expression by what it starts with.
+    pub unfit: Option<Unfit>,
     /// What this expansion is of; those in bodies, if there are foreign macros: start, end, and what they are of.
     call: u32,
     notes: Vec<(u32, u32, u64)>,
-    pub(super) cur: Vec<Th>,
-    pub(super) nxt: Vec<Th>,
-    pub(super) bb: Vec<Th>,
-    pub(super) ev: Vec<Ev>,
-    pub(super) order: Vec<u32>,
-    /// Matched fragments: per variable and level of repetition, `(first, number)` in the next level, or `(start, end)`
-    /// in the last.
-    pub(super) lv: Vec<Vec<(u32, u32)>>,
-    /// Repetitions around the transcriber: which one it is at, and how many there are.
-    pub(super) reps: Vec<(u32, u32)>,
-    /// Per variable: where the transcriber is, (level, index).
-    pub(super) at: Vec<(u32, u32)>,
+    pub(super) matcher: Matcher,
+    pub(super) lists: Lists,
     /// Expansions being read, one within the other.
     pub depth: u32,
     /// `G::lines`
     pub(super) lines: bool,
     pub marks: bool,
-    /// Where the rule that got furthest did not match.
-    pub(super) far: u32,
-    /// After an error: which step of a rule was looked at last.
-    pub(super) seen: Option<u32>,
     pub locals: Vec<LocalMac>,
     /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
     home_of: Vec<(Context, u32)>,
@@ -136,21 +132,13 @@ impl<'g> X<'g> {
                 start: 0,
                 jumps: vec![],
                 jumped: 0,
-                unfit: (0, 0, 0),
+                unfit: None,
                 call: 0,
                 notes: vec![],
-                cur: vec![],
-                nxt: vec![],
-                bb: vec![],
-                ev: vec![],
-                order: vec![],
-                lv: vec![],
-                reps: vec![],
-                at: vec![],
                 depth: 0,
                 marks: false,
-                far: 0,
-                seen: None,
+                matcher: Matcher::default(),
+                lists: Lists::default(),
                 locals: vec![],
                 home_of: vec![],
                 module: 0,
@@ -177,7 +165,7 @@ impl<'g> X<'g> {
             self.jumped = 0;
         }
         self.go_back();
-        self.unfit.0 = 0;
+        self.unfit = None;
         self.depth = 0;
         self.home.set((NONE, false));
         self.notes.clear();
@@ -300,7 +288,7 @@ impl<'g> X<'g> {
     }
     /// Defines the `macro_rules!` at `p` in a fn; returns what `live` becomes, and the position after it.
     pub fn local(&mut self, p: u32, undo: u32, loops: u32) -> (u32, u32) {
-        let (name, open, after) = rules(self.g, p);
+        let Definition { name, open, after } = rules(self.g, p);
         let m = define(self.g, name, open, self.locals.len() as u32, self.depth);
         self.room
             .locals
@@ -323,34 +311,33 @@ impl<'g> X<'g> {
                 self.native(m.native, call, open)
             };
         }
-        let (s, e) = (open + 1, open + self.g.tok(open).payload());
-        self.far = call;
-        for arm in &m.arms {
-            if !self.run::<false>(arm, s, e, call) {
-                continue;
+        let g = self.g;
+        let given = open + 1..open + g.tok(open).payload();
+        self.matcher.farthest = call;
+        for rule in &m.rules {
+            if self.matcher.fits(g, rule, given.clone(), call) {
+                self.check_unused(rule);
+                self.begin(call, m.at.load(Relaxed), BodyOf { open: m.open, inner: m.inner }, &m.ctxs);
+                self.write(m, rule);
+                return self.done(m.ctxs.len());
             }
-            if !arm.idle.is_empty() {
-                self.idle(arm);
-            }
-            self.begin(call, m.at.load(Relaxed), BodyOf { open: m.open, inner: m.inner }, &m.ctxs);
-            self.reps.clear();
-            self.at.clear();
-            self.at.resize(arm.vars.len(), (0, 0));
-            self.write(m, arm, 0, arm.out.len());
-            return self.done(m.ctxs.len());
         }
-        let error = if self.far >= s && self.far < e {
-            CompileError::new(self.far, format!("no rules expected {}", no_rule::given(self.g, self.far)))
+        self.fits_no_rule(m, given, call)
+    }
+    #[cold]
+    fn fits_no_rule(&mut self, m: &Macro, given: Range<u32>, call: u32) -> ! {
+        let g = self.g;
+        let farthest = self.matcher.farthest;
+        let at_end = "unexpected end of macro invocation";
+        let error = if given.contains(&farthest) {
+            CompileError::new(farthest, format!("no rules expected {}", no_rule::given(g, farthest)))
+        } else if given.is_empty() {
+            CompileError::new(call, at_end)
         } else {
-            let text = "unexpected end of macro invocation";
-            if s < e {
-                CompileError::new(e - 1, text).marking(crate::marks::Extent::Behind)
-            } else {
-                CompileError::new(call, text)
-            }
+            CompileError::new(given.end - 1, at_end).marking(Extent::Behind)
         };
-        let stuck = guard(|| self.stuck(m, s..e, call)).ok().flatten();
-        no_rule::explained(self.g, error, m, stuck).raise()
+        let stuck = guard(|| self.matcher.stuck(g, &m.rules, given, call)).ok().flatten();
+        no_rule::explained(g, error, m, stuck).raise()
     }
     /// Expands the call of `m`, which has no `ctxs`: then with `marks` all that it writes has the place it is from
     /// beside it.
@@ -362,22 +349,19 @@ impl<'g> X<'g> {
         (open, end): (u32, u32),
         ctxs: &[Option<Context>],
     ) -> Option<(u32, u32)> {
-        let arm = m.arms.iter().find(|arm| self.run::<false>(arm, open + 1, end, call))?;
-        if !arm.idle.is_empty() {
-            self.idle(arm);
-        }
+        let g = self.g;
+        let rule = m.rules.iter().find(|rule| self.matcher.fits(g, rule, open + 1..end, call))?;
+        self.check_unused(rule);
         self.begin(call, GLOBAL, BodyOf { open: m.open, inner: false }, ctxs);
-        self.at.resize(arm.vars.len(), (0, 0));
-        self.write(m, arm, 0, arm.out.len());
+        self.write(m, rule);
         Some(self.done(ctxs.len()))
     }
-    /// What `arm` takes and throws away has to be Rust all the same.
-    #[cold]
-    fn idle(&self, arm: &Arm) {
-        for v in arm.idle.iter().map(|v| &arm.vars[*v as usize]) {
-            for &(q, _) in &self.lv[(v.base + v.depth) as usize] {
-                if self.g.reads_cut(q) {
-                    self.g.unused(q, v.kind);
+    /// What `rule` takes and throws away has to be Rust all the same.
+    fn check_unused(&self, rule: &Rule) {
+        for id in &rule.unused {
+            for captured in self.matcher.matched.fragments(*id) {
+                if self.g.reads_cut(captured.start.at()) {
+                    self.g.unused(captured.start.at(), rule[*id].kind);
                 }
             }
         }

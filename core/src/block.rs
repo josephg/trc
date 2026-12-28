@@ -1087,7 +1087,7 @@ impl<'g> Fx<'g> {
             let x = self.nt_kind();
             self.p += 1;
             x
-        } == fr::PATH
+        } == Fragment::Path
             || t.kind() != k::LP && matches!(self.t().kind(), k::PATH | k::LC | k::LP)
         {
             self.p -= 1;

@@ -169,9 +169,11 @@ impl<'g> Fx<'g> {
     /// something is assigned to.
     #[cold]
     pub(super) fn rest_kind(&self, q: u32, set: bool) {
-        match self.g.tok(q + self.g.tok(q).payload()).payload() {
-            fr::EXPR | fr::EXPR21 if !set => fail(q + 1, "arbitrary expressions aren't allowed in patterns"),
-            fr::PAT | fr::PATP if set => fail(q + 1, "expected expression, found `pat` metavariable"),
+        match self.g.fragment_at(q) {
+            Fragment::Expr | Fragment::Expr2021 if !set => {
+                fail(q + 1, "arbitrary expressions aren't allowed in patterns")
+            }
+            Fragment::Pat | Fragment::PatParam if set => fail(q + 1, "expected expression, found `pat` metavariable"),
             _ => {}
         }
     }
@@ -269,15 +271,13 @@ impl<'g> Fx<'g> {
         if s == e {
             fail(q, format!("expected {what}, found the end of a macro expansion"));
         }
-        if s == self.x.unfit.0 && what == "expression" {
-            fail(
-                self.x.unfit.1,
-                if self.x.unfit.2 == fr::STMT {
-                    "expected expression, found `stmt` metavariable"
-                } else {
-                    "cannot use a `path` macro fragment here"
-                },
-            );
+        if let Some(unfit) = self.x.unfit.filter(|unfit| unfit.first == s && what == "expression") {
+            let error = if unfit.kind == Fragment::Stmt {
+                "expected expression, found `stmt` metavariable"
+            } else {
+                "cannot use a `path` macro fragment here"
+            };
+            fail(unfit.variable, error);
         }
         self.x.depth += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
@@ -336,7 +336,7 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn path_in(&mut self, q: u32) -> P {
         self.p = q;
-        if self.t().kind() != k::NTO || self.nt_kind() != fr::PATH {
+        if self.t().kind() != k::NTO || self.nt_kind() != Fragment::Path {
             self.no_expr();
         }
         let end = q + self.t().payload();
@@ -348,8 +348,8 @@ impl<'g> Fx<'g> {
         self.p += 1;
         r
     }
-    pub(super) fn nt_kind(&self) -> u32 {
-        self.g.tok(self.p + self.t().payload()).payload()
+    pub(super) fn nt_kind(&self) -> Fragment {
+        self.g.fragment_at(self.p)
     }
     /// An operand that starts with a token only macros have.
     #[inline(never)]
@@ -360,10 +360,10 @@ impl<'g> Fx<'g> {
             if self.g.tok(end + 1) == k::EQ && self.takes_apart(self.p) {
                 return self.destructure(self.p, end + 1);
             }
-            if self.nt_kind() == fr::PATH && (self.nostruct || self.g.tok(end + 1).kind() != k::LC) {
+            if self.nt_kind() == Fragment::Path && (self.nostruct || self.g.tok(end + 1).kind() != k::LC) {
                 return self.path_expr(want, dst);
             }
-            if matches!(self.nt_kind(), fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK) {
+            if matches!(self.nt_kind(), Fragment::Expr | Fragment::Expr2021 | Fragment::Literal | Fragment::Block) {
                 return self.inside(|s| s.expr(want, dst));
             }
             self.err("expected expression, found a matched fragment");
@@ -392,7 +392,7 @@ impl<'g> Fx<'g> {
     pub(super) fn mac_ty(&mut self) -> Ty {
         let t = self.t();
         if t.kind() == k::NTO {
-            if matches!(self.nt_kind(), fr::TY | fr::PATH) {
+            if matches!(self.nt_kind(), Fragment::Ty | Fragment::Path) {
                 return self.inside(|s| s.ty_unsized());
             }
             self.err("expected type, found a matched fragment");
@@ -534,7 +534,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn mac_pat(&mut self, e: E, mode: u32, fl: u32) {
         if self.t().kind() == k::NTO {
-            if matches!(self.nt_kind(), fr::PAT | fr::PATP) {
+            if matches!(self.nt_kind(), Fragment::Pat | Fragment::PatParam) {
                 return self.inside(|s| s.pattern(e, mode, fl));
             }
             return self.inside(|s| s.pat1(e, mode, fl));

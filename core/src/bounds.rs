@@ -437,7 +437,7 @@ impl<'g> Fx<'g> {
                     }
                     let sized = self.g.traits[b.tr.expect_trait()].is(La::TSIZED);
                     if part {
-                        self.want(tok(k::NTC, fr::PATH), "the end of a macro fragment");
+                        self.want(Fragment::Path.close(), "the end of a macro fragment");
                     }
                     if sized {
                         self.sized |= me == t::PARAM0;

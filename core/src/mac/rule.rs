@@ -1,72 +1,151 @@
-//! A macro as it is kept: each rule is two short programs, one that matches (`Op`) and one that writes (`Out`).
+//! A macro as it is kept: each rule is two short programs, one that matches the arguments of a call (`Take`) and one
+//! that writes the expansion (`Put`).
 use super::*;
+use std::ops::Index;
 
-/// One step of a matcher. Repetitions: `Seq`, what is repeated, then `Again` or `Sep`, `After`.
+/// A variable of a rule, by its number among them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct VarId(pub u32);
+
+/// A `$(..)` in the matcher of a rule, likewise.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct RepeatId(pub u32);
+
+/// One step of a matcher. A repetition is `Repeat`, what is repeated, and then either `Again`, or `Separator` and
+/// `AfterSeparator`.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Op {
-    Tok(u32),
-    // the same, where some name is raw: with its place, for `G::rawed`
-    Name(u32, u32),
+pub(super) enum Take {
+    Token(u32),
+    /// A name, in a program where some name is raw: with its place, for `G::rawed`.
+    Name {
+        name: u32,
+        at: u32,
+    },
+    /// A bracket of this kind.
     Open(u32),
-    Seq { end: u32, id: u32, opt: bool },
-    Again { first: u32, id: u32, once: bool },
-    Sep(u32),
-    After { first: u32, id: u32 },
-    Frag(u32, u32),
+    /// `behind`: the first step after the repetition.
+    Repeat {
+        id: RepeatId,
+        behind: u32,
+        is_optional: bool,
+    },
+    /// Once more from step `first` on, or not. `is_once`: it was `$(..)?`.
+    Again {
+        id: RepeatId,
+        first: u32,
+        is_once: bool,
+    },
+    Separator(u32),
+    AfterSeparator {
+        id: RepeatId,
+        first: u32,
+    },
+    Fragment(Fragment, VarId),
     End,
 }
 
-/// One step of a transcriber. `Run`: tokens copied as they are, brackets with their partners. `Rep` ends before `end`;
-/// `sep` is the position of the separator, or 0. `Nt`: an invisible group within the macro's body. `Count`, `Index`,
-/// `Len`: variable, depth, where it is. `Concat`: its name.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Out {
-    Run(u32, u32),
-    Open(u32, u32),
+/// One step of a writer.
+#[derive(Clone, Debug)]
+pub(super) enum Put {
+    /// Tokens copied as they are, brackets with their partners.
+    Run(Range<u32>),
+    /// A bracket of this kind, whose partner is step `close`.
+    Open {
+        kind: u32,
+        close: u32,
+    },
     Close(u32),
-    Var(u32, u32),
-    Rep { end: u32, sep: u32, vars: (u32, u32) },
+    Variable(VarId, Placing),
+    /// What is up to step `end`, as often as these variables say. `separator`: its token.
+    Repeat {
+        end: u32,
+        separator: Option<u32>,
+        variables: Vec<VarId>,
+    },
+    /// `$crate`, by the place of the `crate`.
     Crate(u32),
-    Nt(u32, u32),
-    Count(u32, u32, u32),
-    Index(u32, u32),
-    Len(u32, u32),
-    Concat(u32),
+    /// A fragment of another macro, from its `NTO` to behind its `NTC`, that is in the body of this one.
+    Fragment(Range<u32>),
+    /// `${count($x, depth)}`. For this and the next ones `at` is the place of the name.
+    Count {
+        variable: VarId,
+        depth: u32,
+        at: u32,
+    },
+    /// `${index(depth)}`
+    Index {
+        depth: u32,
+        at: u32,
+    },
+    /// `${len(depth)}`
+    Len {
+        depth: u32,
+        at: u32,
+    },
+    /// `${concat(..)}` and `${concat_str(..)}`
+    Concat {
+        at: u32,
+    },
 }
 
-pub(super) struct MVar {
-    pub(super) sym: u32,
+pub(super) struct Variable {
+    pub name: u32,
     /// The expansion that wrote the name, see `G::ctx`.
-    pub(super) ctx: Option<Context>,
-    pub(super) kind: u32,
-    pub(super) depth: u32,
-    pub(super) base: u32, // of its levels in `X::lv`
+    pub written_by: Option<Context>,
+    pub kind: Fragment,
+    /// Repetitions around it.
+    pub depth: u32,
+    /// The first of its `depth` lists in `Matched`.
+    pub lists: u32,
 }
 
-pub(super) struct Rep {
-    pub(super) depth: u32,
-    pub(super) vars: Vec<u32>,
+pub(super) struct Repeat {
+    /// Repetitions around it.
+    pub depth: u32,
+    /// The variables in it, also deeper within.
+    pub variables: Vec<VarId>,
 }
 
-pub(super) struct Arm {
-    pub(super) ops: Vec<Op>,
-    pub(super) out: Vec<Out>,
-    pub(super) rvars: Vec<u32>,
-    pub(super) vars: Vec<MVar>,
-    pub(super) reps: Vec<Rep>,
-    pub(super) nlv: usize,
+#[derive(Default)]
+pub(super) struct Rule {
+    pub takes: Vec<Take>,
+    pub puts: Vec<Put>,
+    pub variables: Vec<Variable>,
+    pub repeats: Vec<Repeat>,
+    /// How many lists `Matched` has for all its variables together.
+    pub lists: u32,
     /// Fragments that it takes and does not use.
-    pub(super) idle: Vec<u32>,
+    pub unused: Vec<VarId>,
     /// Where in what it writes there is an `r#name`, once it has written something: before, places in the source may
     /// not be known yet.
-    pub(super) raws: std::sync::OnceLock<Vec<u32>>,
+    raws: std::sync::OnceLock<Vec<u32>>,
 }
 
-impl Arm {
-    pub(super) fn raws(&self, g: &G) -> &[u32] {
+impl Index<VarId> for Rule {
+    type Output = Variable;
+    #[inline]
+    fn index(&self, id: VarId) -> &Variable {
+        &self.variables[id.0 as usize]
+    }
+}
+
+impl Index<RepeatId> for Rule {
+    type Output = Repeat;
+    #[inline]
+    fn index(&self, id: RepeatId) -> &Repeat {
+        &self.repeats[id.0 as usize]
+    }
+}
+
+impl Rule {
+    /// All variables with their numbers.
+    pub fn each_variable(&self) -> impl Iterator<Item = (VarId, &Variable)> {
+        (0..).map(VarId).zip(&self.variables)
+    }
+    pub fn raws(&self, g: &G) -> &[u32] {
         let find = || {
-            let runs = self.out.iter().filter_map(|o| match o {
-                Out::Run(s, n) => Some(*s..s + n),
+            let runs = self.puts.iter().filter_map(|put| match put {
+                Put::Run(run) => Some(run.clone()),
                 _ => None,
             });
             runs.flatten().filter(|q| g.is_raw(*q)).collect()
@@ -75,9 +154,11 @@ impl Arm {
     }
 }
 
+/// What a macro is, if not one by rules.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
 pub enum Native {
+    /// It has rules.
     No,
     Stringify,
     Concat,
@@ -94,9 +175,9 @@ pub enum Native {
     Env,
     OptionEnv,
     ConcatBytes,
-    // `#[rustc_builtin_macro]`: what the compiler has under this name
+    /// `#[rustc_builtin_macro]`: what the compiler has under this name.
     Item,
-    // programs of their own, see `pm`
+    // Programs of their own, see pm.rs.
     Derive,
     Attribute,
     Bang,
@@ -110,7 +191,7 @@ impl Native {
 
 pub struct Macro {
     pub name: u32,
-    pub(super) arms: Vec<Arm>,
+    pub(super) rules: Vec<Rule>,
     pub native: Native,
     /// Number of expansions that the definition is in: within its fn, or else within the source.
     pub(super) depth: u32,
@@ -121,18 +202,20 @@ pub struct Macro {
     pub at: AtomicU32,
     /// The different contexts of the tokens of the body, `None` for all from the source.
     pub ctxs: Vec<Option<Context>>,
-    /// Outside of fns: where it comes in the order of the source, see `X::until`. Is there a `macro_rules` in its
-    /// rules, and what other macros?
+    /// Outside of fns: where it comes in the order of the source, see `X::until`.
     pub order: AtomicU32,
-    pub(super) rules: bool,
+    /// Is there a `macro_rules` in its rules?
+    pub(super) defines: bool,
+    /// The names of the other macros that are called there.
     pub(super) calls: Vec<u32>,
     /// Does it call what a variable names, `$name!(..)`?
     pub calls_named: bool,
     /// Can it be seen in its rules that they make items?
     pub items: bool,
-    /// Its opening bracket; of a foreign one, the symbol of a text: the path of its program and its helper attributes.
-    /// The symbol that `$crate` becomes: that of the crate it is in.
+    /// Its opening bracket, or 0; of a foreign one, the symbol of a text: the path of its program and its helper
+    /// attributes.
     pub open: u32,
+    /// The symbol that `$crate` becomes: that of the crate it is in.
     pub(super) dollar: u32,
 }
 
@@ -140,7 +223,7 @@ impl Macro {
     pub(super) fn new(name: u32, native: Native, depth: u32, at: u32) -> Self {
         Macro {
             name,
-            arms: vec![],
+            rules: vec![],
             native,
             depth,
             exported: false,
@@ -148,7 +231,7 @@ impl Macro {
             at: at.into(),
             ctxs: vec![],
             order: 0.into(),
-            rules: false,
+            defines: false,
             items: false,
             calls: vec![],
             calls_named: false,
@@ -158,10 +241,11 @@ impl Macro {
     }
     /// Can it be seen in the rules that expansions define macros? `known`: names of macros that do.
     pub fn makes(&self, known: &[bool]) -> bool {
-        self.rules || self.calls.iter().any(|c| known[*c as usize])
+        self.defines || self.calls.iter().any(|c| known[*c as usize])
     }
-    pub fn rules(&self) -> bool {
-        self.rules
+    /// The same without what it calls.
+    pub fn defines(&self) -> bool {
+        self.defines
     }
     pub fn makes_items(&self, known: &[bool]) -> bool {
         self.items || self.calls.iter().any(|c| known[*c as usize])

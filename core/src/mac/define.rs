@@ -1,307 +1,528 @@
 //! Reads the rules of a macro. All that can be wrong with them by themselves is found here, as in rustc.
 use super::*;
 
-pub(super) struct Def_<'g> {
-    pub(super) g: &'g G,
-    pub(super) arm: Arm,
-    uses: Vec<u32>,
-    /// The bracket that opens what is written.
-    open: u32,
+/// Where a definition is: its name, the bracket that opens its rules, and the token behind it.
+#[derive(Clone, Copy)]
+pub struct Definition {
+    pub name: u32,
+    pub open: u32,
+    pub after: u32,
 }
 
-impl Def_<'_> {
-    fn new_arm() -> Arm {
-        Arm {
-            ops: vec![],
-            out: vec![],
-            rvars: vec![],
-            vars: vec![],
-            reps: vec![],
-            nlv: 0,
-            idle: vec![],
-            raws: Default::default(),
+/// The `macro_rules!` at `p`.
+pub fn rules(g: &G, p: u32) -> Definition {
+    let (name, open) = (g.tok(p + 2), p + 3);
+    if name.kind() != k::IDENT {
+        fail(p + 2, "expected identifier");
+    }
+    if !is_bracket(g.tok(open)) {
+        fail(open, "expected one of `(`, `[`, or `{`");
+    }
+    let mut after = g.behind_tree(open);
+    if g.tok(open).kind() != k::LC {
+        if g.tok(after) != k::SEMI {
+            fail(after, "expected `;`");
+        }
+        after += 1;
+    }
+    Definition { name: name.payload(), open, after }
+}
+
+/// The `macro` at `p`.
+pub fn decl(g: &G, p: u32) -> Definition {
+    let (name, open) = (g.tok(p + 1), p + 2);
+    if name.kind() != k::IDENT {
+        fail(p + 1, "expected identifier");
+    }
+    let mut after = g.behind_tree(open);
+    match g.tok(open).kind() {
+        k::LC => {}
+        // `macro name(..) {..}`
+        k::LP if g.tok(after).kind() == k::LC => after = g.behind_tree(after),
+        k::LP => fail(after, "expected `{`"),
+        _ => fail(open, "expected one of `(` or `{`"),
+    }
+    Definition { name: name.payload(), open, after }
+}
+
+/// Does a visible bracket open here?
+pub(super) fn is_bracket(t: u32) -> bool {
+    matches!(t.kind(), k::LP | k::LB | k::LC)
+}
+
+/// The macro `name`, whose rules are between `open` and its partner. `at`, `depth`: see `Macro`.
+pub fn define(g: &G, name: u32, open: u32, at: u32, depth: u32) -> Macro {
+    let mut m = Macro::new(name, Native::No, depth, at);
+    m.open = open;
+    m.dollar = if in_prelude(open) {
+        g.crates[0].dollar
+    } else {
+        g.crate_at(open).dollar
+    };
+    let is_new = g.tok(open - 2) == kw(s::MACRO);
+    // `macro name(..) { .. }` is a rule without brackets around it.
+    let is_bare = is_new && g.tok(open).kind() == k::LP;
+    let (mut p, end) = if is_bare {
+        (open, g.behind_tree(open))
+    } else {
+        (open + 1, open + g.tok(open).payload())
+    };
+    if p == end {
+        fail(open, "macros must contain at least one rule");
+    }
+    while p < end {
+        if !is_bracket(g.tok(p)) {
+            p = behind_other_rule(g, p, end);
+            continue;
+        }
+        let mut reader = Reader { g, rule: Rule::default(), body: 0 };
+        let close = p + g.tok(p).payload();
+        reader.matcher(p + 1, close, &mut vec![]);
+        reader.rule.takes.push(Take::End);
+        reader.rule.check_behind(g, p);
+        let body = if is_bare {
+            close + 1
+        } else {
+            if g.tok(close + 1) != k::FATARROW {
+                fail(close + 1, "expected `=>`");
+            }
+            close + 2
+        };
+        if !is_bare && body >= end || !is_bracket(g.tok(body)) {
+            fail(body, "macro rhs must be delimited");
+        }
+        let close = body + g.tok(body).payload();
+        reader.body = body;
+        reader.body(body + 1..close, false, &mut vec![]);
+        let mut rule = reader.rule;
+        rule.find_unused();
+        rule.place_variables(g);
+        m.rules.push(rule);
+        p = close + 1;
+        if p < end {
+            let (sign, error) = if is_new {
+                (k::COMMA, "expected `,` between macro rules")
+            } else {
+                (k::SEMI, "expected `;` between macro rules")
+            };
+            if g.tok(p) != sign {
+                fail(p, error);
+            }
+            p += 1;
+        }
+        m.note_written(g, body + 1..close);
+    }
+    if m.ctxs.is_empty() {
+        m.ctxs.push(None);
+    }
+    m
+}
+
+/// Behind the rule for attributes or derives at `p`, `attr(..) {..} => {..}`. No attribute finds such a rule, so its
+/// use is an error.
+fn behind_other_rule(g: &G, mut p: u32, end: u32) -> u32 {
+    let kind = [("attr", "macro_attr", "attributes"), ("derive", "macro_derive", "derives")]
+        .into_iter()
+        .find(|x| g.tok(p).kind() == k::IDENT && g.name(g.tok(p).payload()) == x.0);
+    match kind {
+        None => fail(p, "expected macro matcher"),
+        Some((_, feature, _)) if g.feature(feature) => {}
+        Some((_, _, what)) => fail(p, format!("`macro_rules!` {what} are unstable")),
+    }
+    p += 1;
+    while p < end && g.tok(p) != k::SEMI {
+        p = g.behind_tree(p);
+    }
+    p + 1
+}
+
+impl Macro {
+    /// Notes what a rule writes, as far as others ask for it: these are its tokens.
+    fn note_written(&mut self, g: &G, body: Range<u32>) {
+        for q in body.clone() {
+            let t = g.tok(q);
+            if g.item_kw(q) {
+                self.items = true;
+            }
+            if t.kind() == k::MACID {
+                self.calls_named |= g.tok(q - 1) == odd::DOLLAR;
+                if t.payload() == s::MACRO_RULES {
+                    self.defines = true;
+                } else if !self.calls.contains(&t.payload()) {
+                    self.calls.push(t.payload());
+                }
+            }
+        }
+        if body.end >= X0 {
+            for q in body {
+                let context = g.ctx(q);
+                if !self.ctxs.contains(&context) {
+                    self.ctxs.push(context);
+                }
+            }
         }
     }
-    /// `$( .. ) sep op` at `q`, the `$`: (position after it, separator or 0, operator).
-    fn rep(&self, q: u32) -> (u32, u32, u32) {
+}
+
+/// Makes a rule from its tokens.
+struct Reader<'g> {
+    g: &'g G,
+    rule: Rule,
+    /// The bracket that opens what is written.
+    body: u32,
+}
+
+/// What a `$` in the part of a rule that writes begins.
+enum Dollar {
+    Repeat,
+    Variable(VarId),
+    Crate,
+    /// `$$`
+    Dollar,
+    /// `${..}`
+    Expression,
+    /// A token like others.
+    Nothing,
+}
+
+impl Reader<'_> {
+    /// What is behind the brackets of the `$(..)` at `q`: the separator, the sign that says how often, and the token
+    /// after it.
+    fn repeat_signs(&self, q: u32) -> (Option<u32>, u32, u32) {
         let g = self.g;
-        let op = |t| matches!(t, k::STAR | k::PLUS | odd::QUEST);
-        let a = q + 1 + g.tok(q + 1).payload() + 1;
-        if op(g.tok(a)) {
-            return (a + 1, 0, g.tok(a));
+        let is_sign = |t| matches!(t, k::STAR | k::PLUS | odd::QUEST);
+        let first = g.behind_tree(q + 1);
+        if is_sign(g.tok(first)) {
+            return (None, g.tok(first), first + 1);
         }
-        let b = a + g.glued(a, g.tok(a)).tokens;
-        if opens(g.tok(a)) || closes(g.tok(a)) || !op(g.tok(b)) {
-            fail(a, "expected one of: `*`, `+`, or `?`");
+        let second = first + g.glued(first, g.tok(first)).tokens;
+        if opens(g.tok(first)) || closes(g.tok(first)) || !is_sign(g.tok(second)) {
+            fail(first, "expected one of: `*`, `+`, or `?`");
         }
-        if g.tok(b) == odd::QUEST {
-            fail(a, "the `?` macro repetition operator does not take a separator");
+        if g.tok(second) == odd::QUEST {
+            fail(first, "the `?` macro repetition operator does not take a separator");
         }
-        (b + 1, a, g.tok(b))
+        (Some(first), g.tok(second), second + 1)
     }
-    fn matcher(&mut self, mut q: u32, end: u32, reps: &mut Vec<u32>) {
+
+    // ------------------------------------------------------------ what is matched
+    /// Reads the matcher in `q..end`. `around`: the repetitions around it.
+    fn matcher(&mut self, mut q: u32, end: u32, around: &mut Vec<RepeatId>) {
         let g = self.g;
         while q < end {
             let t = g.tok(q);
-            // Documentation comments match nothing.
-            if t == k::HASH {
-                let b = q + 1 + (g.tok(q + 1) == k::BANG) as u32;
-                if b + 3 < end
-                    && g.tok(b).kind() == k::LB
-                    && g.tok(b + 3).kind() == k::STR
-                    && g.lit(g.tok(b + 3).payload())[0] == b'/'
-                {
-                    if let Some(Op::Frag(
-                        fr::EXPR | fr::EXPR21 | fr::STMT | fr::PAT | fr::PATP | fr::PATH | fr::TY | fr::VIS,
-                        _,
-                    )) = self.arm.ops.last()
-                    {
-                        fail(q, "a fragment is followed by a documentation comment, which is not allowed");
-                    }
-                    q = b + 5;
-                    continue;
-                }
-            }
-            if t == odd::DOLLAR && g.tok(q + 1).kind() == k::LP {
-                let (after, sep, op) = self.rep(q);
-                let id = self.arm.reps.len() as u32;
-                self.arm.reps.push(Rep { depth: reps.len() as u32, vars: vec![] });
-                let at = self.arm.ops.len();
-                self.arm.ops.push(Op::End);
-                reps.push(id);
-                self.matcher(q + 2, q + 1 + g.tok(q + 1).payload(), reps);
-                reps.pop();
-                let first = at as u32 + 1;
-                if sep == 0 && self.nullable(at + 1) {
-                    fail(q + 1, "repetition matches empty token tree");
-                }
-                if sep != 0 {
-                    self.arm.ops.push(Op::Sep(g.glued(sep, norm(g.tok(sep))).is));
-                    self.arm.ops.push(Op::After { first, id });
-                } else {
-                    self.arm.ops.push(Op::Again { first, id, once: op == odd::QUEST });
-                }
-                self.arm.ops[at] = Op::Seq { end: self.arm.ops.len() as u32, id, opt: op != k::PLUS };
-                q = after;
+            if let Some(behind) = self.comment(q, end) {
+                q = behind;
+            } else if t == odd::DOLLAR && g.tok(q + 1).kind() == k::LP {
+                q = self.matched_repeat(q, around);
             } else if t == odd::DOLLAR && q + 1 < end {
-                let n = norm(g.tok(q + 1));
-                if !matches!(n.kind(), k::IDENT | k::KW) || q + 1 >= end {
-                    fail(q + 1, "expected identifier or `(` after `$`");
-                }
-                if n == kw(s::CRATE) {
-                    self.arm.ops.push(Op::Tok(n));
-                    q += 2;
-                    continue;
-                }
-                let f = norm(g.tok(q + 3));
-                if q + 3 >= end || g.tok(q + 2) != k::COLON || !matches!(f.kind(), k::IDENT | k::KW) {
-                    fail(q, "missing fragment specifier");
-                }
-                if f.payload().wrapping_sub(s::FR_BLOCK) > fr::VIS || f.kind() != k::IDENT {
-                    fail(q + 3, format!("invalid fragment specifier `{}`", g.name(f.payload())));
-                }
-                if self.arm.vars.iter().any(|v| v.sym == n.payload() && v.ctx == g.ctx(q + 1)) {
-                    fail(q + 1, "duplicate matcher binding");
-                }
-                let mut kind = f.payload() - s::FR_BLOCK;
-                // Until 2021 a `pat` had no `|` outside of brackets.
-                if kind == fr::PAT
-                    && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q)
-                    && g.edition_of(q) < "2021"
-                {
-                    kind = fr::PATP;
-                }
-                // Until 2024 an `expr` did not begin with `const` or `_`.
-                if kind == fr::EXPR
-                    && !(crate::load::X0 - PTOKS as u32..crate::load::X0).contains(&q)
-                    && g.edition_of(q) < "2024"
-                {
-                    kind = fr::EXPR21;
-                }
-                let v = self.arm.vars.len() as u32;
-                self.arm.vars.push(MVar {
-                    sym: n.payload(),
-                    ctx: g.ctx(q + 1),
-                    kind,
-                    depth: reps.len() as u32,
-                    base: self.arm.nlv as u32,
-                });
-                self.arm.nlv += reps.len() + 1;
-                for r in &*reps {
-                    self.arm.reps[*r as usize].vars.push(v);
-                }
-                self.arm.ops.push(Op::Frag(kind, v));
-                q += 4;
-            } else if matches!(t.kind(), k::LP | k::LB | k::LC) {
-                self.arm.ops.push(Op::Open(t.kind()));
-                self.matcher(q + 1, q + t.payload(), reps);
-                q += t.payload();
-                self.arm.ops.push(Op::Tok(g.tok(q)));
-                q += 1;
+                q = self.matched_variable(q, end, around);
+            } else if is_bracket(t) {
+                let close = q + t.payload();
+                self.rule.takes.push(Take::Open(t.kind()));
+                self.matcher(q + 1, close, around);
+                self.rule.takes.push(Take::Token(g.tok(close)));
+                q = close + 1;
             } else if t == odd::SUFFIX {
                 fail(q, "unsupported: a literal with a suffix in the pattern of a macro");
             } else {
-                let Sign { is: t, tokens: n } = g.glued(q, t);
-                self.arm
-                    .ops
+                let Sign { is: t, tokens } = g.glued(q, t);
+                self.rule
+                    .takes
                     .push(if norm(t).kind() == k::IDENT && g.syms.raws.load(Relaxed) != 0 {
-                        Op::Name(norm(t), q)
+                        Take::Name { name: norm(t), at: q }
+                    } else if t.kind() == k::NTO {
+                        // No token of a call is like that.
+                        Take::Token(u32::MAX)
                     } else {
-                        Op::Tok(if t.kind() == k::NTO { u32::MAX } else { norm(t) })
+                        Take::Token(norm(t))
                     });
-                q += n;
+                q += tokens;
             }
         }
     }
+    /// Documentation comments match nothing: the token behind the one at `q`.
+    fn comment(&self, q: u32, end: u32) -> Option<u32> {
+        let g = self.g;
+        if g.tok(q) != k::HASH {
+            return None;
+        }
+        let open = q + 1 + (g.tok(q + 1) == k::BANG) as u32;
+        let text = open + 3;
+        let is_comment = text < end
+            && g.tok(open).kind() == k::LB
+            && g.tok(text).kind() == k::STR
+            && g.lit(g.tok(text).payload())[0] == b'/';
+        if !is_comment {
+            return None;
+        }
+        if matches!(self.rule.takes.last(), Some(Take::Fragment(kind, _)) if behind::is_open_ended(*kind)) {
+            fail(q, "a fragment is followed by a documentation comment, which is not allowed");
+        }
+        Some(open + 5)
+    }
+    /// The `$(..)` at `q`; returns the token behind.
+    fn matched_repeat(&mut self, q: u32, around: &mut Vec<RepeatId>) -> u32 {
+        let g = self.g;
+        let (separator, sign, after) = self.repeat_signs(q);
+        let id = RepeatId(self.rule.repeats.len() as u32);
+        self.rule.repeats.push(Repeat { depth: around.len() as u32, variables: vec![] });
+        let at = self.rule.takes.len();
+        // Its place, until it is known where it ends.
+        self.rule.takes.push(Take::End);
+        around.push(id);
+        self.matcher(q + 2, q + 1 + g.tok(q + 1).payload(), around);
+        around.pop();
+        let first = at as u32 + 1;
+        if let Some(separator) = separator {
+            self.rule
+                .takes
+                .push(Take::Separator(g.glued(separator, norm(g.tok(separator))).is));
+            self.rule.takes.push(Take::AfterSeparator { first, id });
+        } else {
+            if self.is_nullable(at + 1) {
+                fail(q + 1, "repetition matches empty token tree");
+            }
+            self.rule.takes.push(Take::Again { first, id, is_once: sign == odd::QUEST });
+        }
+        let behind = self.rule.takes.len() as u32;
+        self.rule.takes[at] = Take::Repeat { behind, id, is_optional: sign != k::PLUS };
+        after
+    }
+    /// The `$name:kind` or `$crate` at `q`; returns the token behind.
+    fn matched_variable(&mut self, q: u32, end: u32, around: &[RepeatId]) -> u32 {
+        let g = self.g;
+        let name = norm(g.tok(q + 1));
+        if !matches!(name.kind(), k::IDENT | k::KW) {
+            fail(q + 1, "expected identifier or `(` after `$`");
+        }
+        if name == kw(s::CRATE) {
+            self.rule.takes.push(Take::Token(name));
+            return q + 2;
+        }
+        let kind = norm(g.tok(q + 3));
+        if q + 3 >= end || g.tok(q + 2) != k::COLON || !matches!(kind.kind(), k::IDENT | k::KW) {
+            fail(q, "missing fragment specifier");
+        }
+        let Some(kind) = Fragment::named(kind.payload()).filter(|_| kind.kind() == k::IDENT) else {
+            fail(q + 3, format!("invalid fragment specifier `{}`", g.name(kind.payload())))
+        };
+        let (name, written_by) = (name.payload(), g.ctx(q + 1));
+        if self.rule.variables.iter().any(|v| v.name == name && v.written_by == written_by) {
+            fail(q + 1, "duplicate matcher binding");
+        }
+        let id = VarId(self.rule.variables.len() as u32);
+        let depth = around.len() as u32;
+        self.rule.variables.push(Variable {
+            name,
+            written_by,
+            kind: self.kind_by_edition(kind, q),
+            depth,
+            lists: self.rule.lists,
+        });
+        self.rule.lists += depth;
+        for repeat in around {
+            self.rule.repeats[repeat.0 as usize].variables.push(id);
+        }
+        self.rule.takes.push(Take::Fragment(self.rule[id].kind, id));
+        q + 4
+    }
+    /// Until 2021 a `pat` had no `|` outside of brackets, and until 2024 an `expr` did not begin with `const` or `_`.
+    fn kind_by_edition(&self, kind: Fragment, q: u32) -> Fragment {
+        let is_before = |edition: &str| !in_prelude(q) && self.g.edition_of(q) < edition;
+        match kind {
+            Fragment::Pat if is_before("2021") => Fragment::PatParam,
+            Fragment::Expr if is_before("2024") => Fragment::Expr2021,
+            _ => kind,
+        }
+    }
     /// Can everything from step `i` on match nothing?
-    fn nullable(&self, mut i: usize) -> bool {
-        while i < self.arm.ops.len() {
-            match self.arm.ops[i] {
-                Op::Frag(fr::VIS, _) => i += 1,
-                Op::Seq { end, opt, .. } => {
-                    if !opt && !self.nullable_to(i + 1, end as usize) {
+    fn is_nullable(&self, mut i: usize) -> bool {
+        let takes = &self.rule.takes;
+        while i < takes.len() {
+            match takes[i] {
+                Take::Fragment(Fragment::Vis, _) => i += 1,
+                Take::Repeat { behind, is_optional, .. } => {
+                    let behind = behind as usize;
+                    if !is_optional && !takes[i + 1..behind].iter().all(Self::may_be_nothing) {
                         return false;
                     }
-                    i = end as usize;
+                    i = behind;
                 }
                 _ => return false,
             }
         }
         true
     }
-    fn nullable_to(&self, i: usize, end: usize) -> bool {
-        (i..end).all(|i| {
-            matches!(
-                self.arm.ops[i],
-                Op::Frag(fr::VIS, _) | Op::Seq { .. } | Op::Again { .. } | Op::Sep(_) | Op::After { .. }
-            )
-        })
+    fn may_be_nothing(take: &Take) -> bool {
+        matches!(
+            take,
+            Take::Fragment(Fragment::Vis, _)
+                | Take::Repeat { .. }
+                | Take::Again { .. }
+                | Take::Separator(_)
+                | Take::AfterSeparator { .. }
+        )
     }
+
+    // ------------------------------------------------------------ what is written
     /// The variable whose name is at `q`. Names from two expansions are two variables, as with `let`.
-    fn var(&self, q: u32) -> Option<u32> {
-        let t = norm(self.g.tok(q));
-        if !matches!(t.kind(), k::IDENT | k::KW) {
+    fn variable(&self, q: u32) -> Option<VarId> {
+        let name = norm(self.g.tok(q));
+        if !matches!(name.kind(), k::IDENT | k::KW) {
             return None;
         }
-        let vars = &self.arm.vars;
-        let first = vars.iter().position(|v| v.sym == t.payload())?;
-        if vars[first + 1..].iter().all(|v| v.sym != t.payload()) {
-            return Some(first as u32);
+        let mut same = self.rule.each_variable().filter(|(_, v)| v.name == name.payload());
+        let (first, _) = same.next()?;
+        if same.next().is_none() {
+            return Some(first);
         }
-        let ctx = self.g.ctx(q);
-        vars.iter().position(|v| v.sym == t.payload() && v.ctx == ctx).map(|x| x as u32)
+        let context = self.g.ctx(q);
+        self.rule
+            .each_variable()
+            .find(|(_, v)| v.name == name.payload() && v.written_by == context)
+            .map(|(id, _)| id)
     }
-    /// Is there anything but tokens to copy in `q..end`?
-    fn plain(&self, q: u32, end: u32) -> bool {
-        (q..end).all(|q| self.g.tok(q) != odd::DOLLAR && self.g.tok(q).kind() != k::NTO)
+    /// Are there only tokens to copy in `tokens`?
+    fn is_plain(&self, mut tokens: Range<u32>) -> bool {
+        tokens.all(|q| self.g.tok(q) != odd::DOLLAR && self.g.tok(q).kind() != k::NTO)
     }
-    fn body(&mut self, mut q: u32, end: u32, inarg: bool, used: &mut Vec<u32>) {
+    /// What the `$` at `q` begins.
+    fn dollar(&self, q: u32, end: u32) -> Dollar {
         let g = self.g;
-        let mut run = q;
-        let q0 = q;
-        macro_rules! flush {
-            () => {
-                if q > run {
-                    self.arm.out.push(Out::Run(run, q - run));
-                }
-            };
+        if q + 1 >= end {
+            return Dollar::Nothing;
         }
+        let next = g.tok(q + 1);
+        if next.kind() == k::LP {
+            return Dollar::Repeat;
+        }
+        if let Some(variable) = self.variable(q + 1) {
+            return Dollar::Variable(variable);
+        }
+        match next.kind() {
+            _ if next == kw(s::CRATE) => Dollar::Crate,
+            _ if next == odd::DOLLAR => Dollar::Dollar,
+            k::LC => Dollar::Expression,
+            k::IDENT | k::MACID | k::KW | k::NTO => Dollar::Nothing,
+            _ if !g.own(q) => Dollar::Nothing,
+            k::LB => fail(q + 1, "expected `(` or `{`, found `[`"),
+            _ => fail(q + 1, "expected an identifier behind `$`"),
+        }
+    }
+    /// The tokens `run` are copied as they are.
+    fn copied(&mut self, run: Range<u32>) {
+        if !run.is_empty() {
+            self.rule.puts.push(Put::Run(run));
+        }
+    }
+    /// Reads the tokens `body` of what is written. `in_call`: they are in the arguments of a macro. Adds the variables
+    /// in there to `used`.
+    fn body(&mut self, body: Range<u32>, in_call: bool, used: &mut Vec<VarId>) {
+        let g = self.g;
+        let end = body.end;
+        // What has not been written since is copied together.
+        let mut run = body.start;
+        let mut q = body.start;
         while q < end {
             let t = g.tok(q);
-            match t.kind() {
-                k::ODD if t == odd::DOLLAR => {
-                    let n = g.tok(q + 1);
-                    if n.kind() == k::LP && q + 1 < end {
-                        flush!();
-                        let (after, sep, _) = self.rep(q);
-                        let at = self.arm.out.len();
-                        self.arm.out.push(Out::Crate(0));
-                        let mut l = vec![];
-                        self.body(q + 2, q + 1 + n.payload(), inarg, &mut l);
-                        l.sort_unstable();
-                        l.dedup();
-                        l.retain(|v| self.arm.vars[*v as usize].depth != 0);
-                        let v0 = self.arm.rvars.len() as u32;
-                        self.arm.rvars.extend(&l);
-                        self.arm.out[at] = Out::Rep { end: self.arm.out.len() as u32, sep, vars: (v0, l.len() as u32) };
-                        used.extend(l);
-                        q = after;
-                        run = q;
-                    } else if let (true, Some(v)) = (q + 1 < end, self.var(q + 1)) {
-                        flush!();
-                        let mode = if inarg {
-                            INARG
-                        } else {
-                            misfit::mode(g, q, self.arm.vars[v as usize].kind, self.open)
-                        };
-                        self.arm.out.push(Out::Var(v, mode));
-                        used.push(v);
-                        q += 2;
-                        run = q;
-                    } else if n == kw(s::CRATE) && q + 1 < end {
-                        flush!();
-                        self.arm.out.push(Out::Crate(q + 1));
-                        q += 2;
-                        run = q;
-                    } else if n == odd::DOLLAR && q + 1 < end {
-                        flush!();
+            if t == odd::DOLLAR {
+                let dollar = self.dollar(q, end);
+                if matches!(dollar, Dollar::Nothing) {
+                    q += 1;
+                    continue;
+                }
+                self.copied(run..q);
+                (run, q) = match dollar {
+                    // The second one is copied.
+                    Dollar::Dollar => {
                         g.needs(q, Feature::MacroMetavarExpr);
-                        run = q + 1;
-                        q += 2;
-                    } else if n.kind() == k::LC && q + 1 < end {
-                        flush!();
-                        self.metavar(q + 2, q + 1 + n.payload(), used);
-                        q += n.payload() + 2;
-                        run = q;
-                    } else if q + 1 < end && !matches!(n.kind(), k::IDENT | k::MACID | k::KW | k::NTO) && g.own(q) {
-                        fail(
-                            q + 1,
-                            if n.kind() == k::LB {
-                                "expected `(` or `{`, found `[`"
-                            } else {
-                                "expected an identifier behind `$`"
-                            },
-                        );
-                    } else {
-                        q += 1;
+                        (q + 1, q + 2)
                     }
-                }
-                k::NTO => {
-                    flush!();
-                    q += t.payload() + 1;
-                    self.arm.out.push(Out::Nt(q - t.payload() - 1, q));
-                    run = q;
-                }
-                k::LP | k::LB | k::LC => {
-                    let e = q + t.payload();
-                    if self.plain(q + 1, e) {
-                        q = e + 1;
-                        continue;
+                    dollar => {
+                        let after = self.written_dollar(dollar, q, in_call, used);
+                        (after, after)
                     }
-                    flush!();
-                    // The arguments of a macro, or the rules of one being defined.
-                    let name = |t: u32| matches!(t.kind(), k::MACID | k::IDENT) || t.kind() == k::KW;
-                    let mac = q >= q0 + 2 && g.tok(q - 1) == k::BANG && name(g.tok(q - 2))
-                        || q >= q0 + 3
-                            && name(g.tok(q - 1))
-                            && g.tok(q - 2) == k::BANG
-                            && g.tok(q - 3) == tok(k::MACID, s::MACRO_RULES);
-                    let at = self.arm.out.len();
-                    self.arm.out.push(Out::Open(t.kind(), 0));
-                    self.body(q + 1, e, inarg || mac, used);
-                    self.arm.out[at] = Out::Open(t.kind(), self.arm.out.len() as u32);
-                    self.arm.out.push(Out::Close(g.tok(e)));
-                    q = e + 1;
-                    run = q;
+                };
+            } else if t.kind() == k::NTO {
+                self.copied(run..q);
+                let after = g.behind_tree(q);
+                self.rule.puts.push(Put::Fragment(q..after));
+                (run, q) = (after, after);
+            } else if is_bracket(t) {
+                let close = q + t.payload();
+                if self.is_plain(q + 1..close) {
+                    q = close + 1;
+                    continue;
                 }
-                _ => q += 1,
+                self.copied(run..q);
+                let is_call = self.is_call(body.start, q);
+                let at = self.rule.puts.len();
+                self.rule.puts.push(Put::Open { kind: t.kind(), close: 0 });
+                self.body(q + 1..close, in_call || is_call, used);
+                self.rule.puts[at] = Put::Open { kind: t.kind(), close: self.rule.puts.len() as u32 };
+                self.rule.puts.push(Put::Close(g.tok(close)));
+                (run, q) = (close + 1, close + 1);
+            } else {
+                q += 1;
             }
         }
-        flush!();
+        self.copied(run..end);
     }
-    /// `${..}`, with `p..end` in the braces.
+    /// Are in the bracket at `q` the arguments of a macro, or the rules of one being defined? What it belongs to begins
+    /// at `start`.
+    fn is_call(&self, start: u32, q: u32) -> bool {
+        let g = self.g;
+        let is_name = |q: u32| matches!(g.tok(q).kind(), k::MACID | k::IDENT | k::KW);
+        q >= start + 2 && g.tok(q - 1) == k::BANG && is_name(q - 2)
+            || q >= start + 3
+                && is_name(q - 1)
+                && g.tok(q - 2) == k::BANG
+                && g.tok(q - 3) == tok(k::MACID, s::MACRO_RULES)
+    }
+    /// What the `$` at `q` begins is written, which is no token; returns the token behind.
+    fn written_dollar(&mut self, dollar: Dollar, q: u32, in_call: bool, used: &mut Vec<VarId>) -> u32 {
+        let g = self.g;
+        match dollar {
+            Dollar::Repeat => {
+                let (separator, _, after) = self.repeat_signs(q);
+                let at = self.rule.puts.len();
+                self.rule.puts.push(Put::Repeat { end: 0, separator, variables: vec![] });
+                let mut variables = vec![];
+                self.body(q + 2..q + 1 + g.tok(q + 1).payload(), in_call, &mut variables);
+                variables.sort_unstable();
+                variables.dedup();
+                variables.retain(|v| self.rule[*v].depth != 0);
+                used.extend(&variables);
+                self.rule.puts[at] = Put::Repeat { end: self.rule.puts.len() as u32, separator, variables };
+                after
+            }
+            Dollar::Variable(variable) => {
+                let placing = if in_call {
+                    Placing::InCall
+                } else {
+                    Placing::Code(misfit::place(g, q, self.rule[variable].kind, self.body))
+                };
+                self.rule.puts.push(Put::Variable(variable, placing));
+                used.push(variable);
+                q + 2
+            }
+            Dollar::Crate => {
+                self.rule.puts.push(Put::Crate(q + 1));
+                q + 2
+            }
+            Dollar::Expression => {
+                let close = q + 1 + g.tok(q + 1).payload();
+                let put = self.expression(q + 2, close, used);
+                self.rule.puts.extend(put);
+                close + 1
+            }
+            Dollar::Dollar | Dollar::Nothing => unreachable!(),
+        }
+    }
+    /// `${..}`, with `p..end` in the braces: `${ignore(..)}` writes nothing.
     #[cold]
-    fn metavar(&mut self, p: u32, end: u32, used: &mut Vec<u32>) {
+    fn expression(&self, p: u32, end: u32, used: &mut Vec<VarId>) -> Option<Put> {
         let g = self.g;
         if g.tok(p).kind() != k::IDENT || p == end {
             fail(p, "expected identifier");
@@ -310,232 +531,99 @@ impl Def_<'_> {
         if g.tok(p + 1).kind() != k::LP || p + 1 == end {
             fail(p, "expected `(`");
         }
-        let (mut q, e) = (p + 2, p + 1 + g.tok(p + 1).payload());
-        if e + 1 != end {
-            fail(e + 1, "unexpected trailing tokens");
+        let close = p + 1 + g.tok(p + 1).payload();
+        if close + 1 != end {
+            fail(close + 1, "unexpected trailing tokens");
         }
-        g.needs(
-            p,
-            if what.starts_with("concat") {
-                Feature::MacroMetavarExprConcat
-            } else {
-                Feature::MacroMetavarExpr
-            },
-        );
-        let depth = |q: &mut u32| {
-            if *q == e {
-                return 0;
-            }
-            let t = g.tok(*q);
-            if t.kind() == k::INTBIG {
-                fail(*q, "only unsuffixes integer literals are supported in meta-variable expressions");
-            }
-            if t.kind() != k::INT {
-                fail(*q, "meta-variable expression depth must be a literal");
-            }
-            *q += 1;
-            t.payload()
+        let feature = if what.starts_with("concat") {
+            Feature::MacroMetavarExprConcat
+        } else {
+            Feature::MacroMetavarExpr
         };
-        let var = |q: &mut u32| {
-            if *q == e || g.tok(*q) != odd::DOLLAR {
-                fail(*q, "meta-variables within meta-variable expressions must be referenced using a dollar sign");
-            }
-            *q += 2;
-            self.var(*q - 1)
-                .unwrap_or_else(|| fail(*q - 1, "this is not a variable of the macro"))
-        };
-        let o = match what {
+        g.needs(p, feature);
+        let mut q = p + 2;
+        let put = match what {
             "count" => {
-                let v = var(&mut q);
-                let d = if g.tok(q) == k::COMMA {
+                let variable = self.named_variable(&mut q, close);
+                let mut depth = 0;
+                if g.tok(q) == k::COMMA {
                     q += 1;
-                    if q == e {
+                    if q == close {
                         fail(p, "`count` followed by a comma must have an associated index indicating its depth");
                     }
-                    depth(&mut q)
-                } else {
-                    0
-                };
-                used.push(v);
-                Out::Count(v, d, p)
+                    depth = self.depth(&mut q, close);
+                }
+                used.push(variable);
+                Some(Put::Count { variable, depth, at: p })
             }
             "ignore" => {
-                used.push(var(&mut q));
-                if q != e {
-                    fail(q, "unexpected trailing tokens");
-                }
-                return;
+                used.push(self.named_variable(&mut q, close));
+                None
             }
-            "index" => Out::Index(depth(&mut q), p),
-            "len" => Out::Len(depth(&mut q), p),
+            "index" => Some(Put::Index { depth: self.depth(&mut q, close), at: p }),
+            "len" => Some(Put::Len { depth: self.depth(&mut q, close), at: p }),
             "concat" | "concat_str" => {
-                let mut n = 0;
-                loop {
-                    let t = g.tok(q);
-                    if q < e && t == odd::DOLLAR {
-                        used.push(var(&mut q));
-                    } else if q < e
-                        && (matches!(norm(t).kind(), k::IDENT | k::KW) || t.kind() == k::STR)
-                        && !g.is_raw(q)
-                    {
-                        q += 1;
-                    } else {
-                        fail(q, "expected identifier or string literal");
-                    }
-                    n += 1;
-                    if q == e {
-                        break;
-                    }
-                    if g.tok(q) != k::COMMA {
-                        fail(q, "expected comma");
-                    }
-                    q += 1;
-                }
-                if n < 2 {
-                    fail(p, "`concat` must have at least two elements");
-                }
-                Out::Concat(p)
+                q = self.concatenated(p, close, used);
+                Some(Put::Concat { at: p })
             }
             _ => fail(p, "unrecognized metavariable expression"),
         };
-        if q != e {
+        if q != close {
             fail(q, "unexpected trailing tokens");
         }
-        self.arm.out.push(o);
+        put
     }
-}
-
-/// Reads the rules between `q`, their opening bracket, and its partner.
-pub fn define(g: &G, name: u32, q: u32, at: u32, depth: u32) -> Macro {
-    let mut m = Macro::new(name, Native::No, depth, at);
-    (m.open, m.dollar) = (
-        q,
-        if q < X0 && q >= X0 - PTOKS as u32 {
-            g.crates[0].dollar
-        } else {
-            g.crate_at(q).dollar
-        },
-    );
-    // `macro name(..) { .. }` is a rule without brackets around it.
-    let new = g.tok(q - 2) == kw(s::MACRO);
-    let one = new && g.tok(q).kind() == k::LP;
-    let (mut p, end) = if one {
-        (q, q + g.tok(q).payload() + 1)
-    } else {
-        (q + 1, q + g.tok(q).payload())
-    };
-    if p == end {
-        fail(q, "macros must contain at least one rule");
+    /// The depth that a metavariable expression has at `q`, or 0 if its arguments end there.
+    fn depth(&self, q: &mut u32, close: u32) -> u32 {
+        if *q == close {
+            return 0;
+        }
+        let t = self.g.tok(*q);
+        if t.kind() == k::INTBIG {
+            fail(*q, "only unsuffixes integer literals are supported in meta-variable expressions");
+        }
+        if t.kind() != k::INT {
+            fail(*q, "meta-variable expression depth must be a literal");
+        }
+        *q += 1;
+        t.payload()
     }
-    while p < end {
-        let mut d = Def_ { g, arm: Def_::new_arm(), uses: vec![], open: 0 };
-        if !matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
-            let kind = [("attr", "macro_attr", "attributes"), ("derive", "macro_derive", "derives")]
-                .into_iter()
-                .find(|x| g.tok(p).kind() == k::IDENT && g.name(g.tok(p).payload()) == x.0);
-            match kind {
-                None => fail(p, "expected macro matcher"),
-                Some(x) if g.feature(x.1) => {}
-                Some(x) => fail(p, format!("`macro_rules!` {} are unstable", x.2)),
-            }
-            // No attribute finds such a rule, so its use is an error. `attr(..) {..} => {..}`
-            p += 1;
-            while p < end && g.tok(p) != k::SEMI {
-                p += if opens(g.tok(p)) { g.tok(p).payload() } else { 0 } + 1;
-            }
-            p += 1;
-            continue;
+    /// The variable that a metavariable expression has at `q`.
+    fn named_variable(&self, q: &mut u32, close: u32) -> VarId {
+        if *q == close || self.g.tok(*q) != odd::DOLLAR {
+            fail(*q, "meta-variables within meta-variable expressions must be referenced using a dollar sign");
         }
-        let e = p + g.tok(p).payload();
-        d.matcher(p + 1, e, &mut vec![]);
-        d.arm.ops.push(Op::End);
-        d.check_follow(p);
-        if !one && g.tok(e + 1) != k::FATARROW {
-            fail(e + 1, "expected `=>`");
-        }
-        let b = e + 1 + !one as u32;
-        if !one && b >= end || !matches!(g.tok(b).kind(), k::LP | k::LB | k::LC) {
-            fail(b, "macro rhs must be delimited");
-        }
-        let e = b + g.tok(b).payload();
-        let mut used = std::mem::take(&mut d.uses);
-        d.open = b;
-        d.body(b + 1, e, false, &mut used);
-        d.modes();
-        m.arms.push(d.arm);
-        p = e + 1;
-        if p < end {
-            if g.tok(p) != if new { k::COMMA } else { k::SEMI } {
-                fail(
-                    p,
-                    if new {
-                        "expected `,` between macro rules"
-                    } else {
-                        "expected `;` between macro rules"
-                    },
-                );
-            }
-            p += 1;
-        }
-        for q in b + 1..e {
+        *q += 2;
+        self.variable(*q - 1)
+            .unwrap_or_else(|| fail(*q - 1, "this is not a variable of the macro"))
+    }
+    /// Checks the arguments of the `${concat(..)}` whose name is at `p`; returns where they end.
+    fn concatenated(&self, p: u32, close: u32, used: &mut Vec<VarId>) -> u32 {
+        let g = self.g;
+        let mut q = p + 2;
+        let mut number = 0;
+        loop {
             let t = g.tok(q);
-            if g.item_kw(q) {
-                m.items = true;
+            let is_name = || matches!(norm(t).kind(), k::IDENT | k::KW) || t.kind() == k::STR;
+            if q < close && t == odd::DOLLAR {
+                used.push(self.named_variable(&mut q, close));
+            } else if q < close && is_name() && !g.is_raw(q) {
+                q += 1;
+            } else {
+                fail(q, "expected identifier or string literal");
             }
-            if t.kind() == k::MACID {
-                m.calls_named |= g.tok(q - 1) == crate::lex::odd::DOLLAR;
-                if t.payload() == s::MACRO_RULES {
-                    m.rules = true;
-                } else if !m.calls.contains(&t.payload()) {
-                    m.calls.push(t.payload());
-                }
+            number += 1;
+            if q == close {
+                break;
             }
+            if g.tok(q) != k::COMMA {
+                fail(q, "expected comma");
+            }
+            q += 1;
         }
-        if e >= X0 {
-            for q in b + 1..e {
-                let w = g.ctx(q);
-                if !m.ctxs.contains(&w) {
-                    m.ctxs.push(w);
-                }
-            }
+        if number < 2 {
+            fail(p, "`concat` must have at least two elements");
         }
-    }
-    if m.ctxs.is_empty() {
-        m.ctxs.push(None);
-    }
-    m
-}
-
-/// Name, opening bracket and position after the `macro_rules!` at `p`.
-pub fn rules(g: &G, p: u32) -> (u32, u32, u32) {
-    let n = g.tok(p + 2);
-    if !matches!(n.kind(), k::IDENT) {
-        fail(p + 2, "expected identifier");
-    }
-    if !matches!(g.tok(p + 3).kind(), k::LP | k::LB | k::LC) {
-        fail(p + 3, "expected one of `(`, `[`, or `{`");
-    }
-    let e = p + 3 + g.tok(p + 3).payload() + 1;
-    if g.tok(p + 3).kind() == k::LC {
-        return (n.payload(), p + 3, e);
-    }
-    if g.tok(e) != k::SEMI {
-        fail(e, "expected `;`");
-    }
-    (n.payload(), p + 3, e + 1)
-}
-
-/// The same for `macro` at `p`.
-pub fn decl(g: &G, p: u32) -> (u32, u32, u32) {
-    let (n, t) = (g.tok(p + 1), g.tok(p + 2));
-    if n.kind() != k::IDENT {
-        fail(p + 1, "expected identifier");
-    }
-    let e = p + 2 + t.payload() + 1;
-    match t.kind() {
-        k::LC => (n.payload(), p + 2, e),
-        k::LP if g.tok(e).kind() == k::LC => (n.payload(), p + 2, e + g.tok(e).payload() + 1),
-        k::LP => fail(e, "expected `{`"),
-        _ => fail(p + 2, "expected one of `(` or `{`"),
+        q
     }
 }

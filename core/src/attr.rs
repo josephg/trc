@@ -1,5 +1,5 @@
 //! Attributes other than those that `collect::attrs` knows by their number: found by text, as they are rare.
-use crate::{attributes::*, collect::*, glob::*, lex::*, mac::fr};
+use crate::{attributes::*, collect::*, glob::*, lex::*, mac::Fragment};
 use std::sync::atomic::Ordering::*;
 
 /// Do any two of these have a bit in common?
@@ -250,7 +250,7 @@ pub fn other(g: &G, p: u32, end: u32, r: &mut Attributes) {
     }
     // A `$x:meta`, `unsafe(..)`.
     if t.kind() == k::NTO {
-        if !matches!(g.tok(p + t.payload()).payload(), fr::META | fr::PATH) {
+        if !matches!(g.fragment_at(p), Fragment::Meta | Fragment::Path) {
             fail(p, "expected identifier, found metavariable");
         }
         return attr(g, p + 1, p + t.payload(), r);

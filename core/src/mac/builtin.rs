@@ -298,7 +298,7 @@ impl X<'_> {
             if s == e || !begins_expr(g.tok(s)) {
                 fail(s, "expected expression");
             }
-            let x = skim(g).frag(fr::EXPR, s);
+            let x = skim(g).frag(Fragment::Expr, s);
             // A lint; what follows counts for nothing.
             if x != e && !g.writes("incomplete_include") {
                 fail(call, "include macro expected single expression in source");
@@ -337,7 +337,7 @@ impl X<'_> {
                 }
             } else {
                 a = q;
-                b = skim(g).frag(fr::EXPR, q);
+                b = skim(g).frag(Fragment::Expr, q);
                 q = b;
                 if q < e {
                     if g.tok(q) == k::COMMA {
@@ -472,7 +472,7 @@ pub fn prelude(g: &G, p: u32, n: u32) {
     g.mac.core.put(true);
     let mut q = p;
     while q < p + n {
-        let (name, open, after) = rules(g, q);
+        let Definition { name, open, after } = rules(g, q);
         add(name, define(g, name, open, GLOBAL, 0));
         q = after;
     }
