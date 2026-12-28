@@ -353,7 +353,7 @@ impl Fx<'_> {
             (None, None) => (open(self, a)?, known(self, b)?),
             _ => return None,
         };
-        self.ptr_casts.push((is, wants, from, to, self.p - 1));
+        self.room.ptr_casts.push((is, wants, from, to, self.room.p - 1));
         let (Some((_, n)), Some(_)) = (list, slice) else {
             return Some(e.typed(to));
         };

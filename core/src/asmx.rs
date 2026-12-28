@@ -674,7 +674,7 @@ impl Fx<'_> {
             self.leave(s0);
             self.pop_scope(mark);
             if self.tl_on {
-                self.tl.put(trail::K::Arm, 0, self.p, 0, 0);
+                self.room.tl.put(trail::K::Arm, 0, self.room.p, 0, 0);
             }
             if !self.dead {
                 self.jmp(out);
@@ -690,7 +690,7 @@ impl Fx<'_> {
         }
         if self.tl_on {
             for _ in blocks {
-                self.tl.put(trail::K::Join, 0, self.p, 0, 0);
+                self.room.tl.put(trail::K::Join, 0, self.room.p, 0, 0);
             }
         }
         self.bind(out);

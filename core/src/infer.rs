@@ -759,7 +759,7 @@ impl<'g> Fx<'g> {
     pub(crate) fn link(&mut self, v: Ty, to: Ty) {
         let i = v.local_number();
         if self.noting != 0 {
-            self.noted.push((i, self.lt.at(i as usize)));
+            self.room.noted.push((i, self.room.lt.at(i as usize)));
         }
         self.lt.set(i as usize, Lt::Link(to));
     }
@@ -1230,7 +1230,7 @@ impl<'g> Fx<'g> {
             Lt::App(_, a) => a.as_own().unwrap_or_else(|| {
                 let s = self.ltl.len() as u32;
                 for i in 0..a.len() {
-                    self.ltl.push(self.telem(a, i));
+                    self.room.ltl.push(self.telem(a, i));
                 }
                 s
             }),

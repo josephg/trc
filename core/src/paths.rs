@@ -82,7 +82,7 @@ impl<'g> Fx<'g> {
                         self.trees.is(said::Of::Bind(n));
                         self.trees.end(node);
                     }
-                    self.binds.push((n, Ty::NONE, own, self.p));
+                    self.room.binds.push((n, Ty::NONE, own, self.room.p));
                     self.skip_bounds();
                     if !self.eat(k::COMMA) {
                         break;
@@ -1688,7 +1688,7 @@ impl<'g> Fx<'g> {
             P::Method(ty, name) => return self.method_value(ty, name, tk),
         };
         if self.tl_on && dk(def.1) == d::CONST && !self.g.consts[ConstId::of(def.1)].kind.is_static() {
-            self.tl.consts.push((tk, self.p, ConstId::of(def.1)));
+            self.room.tl.consts.push((tk, self.room.p, ConstId::of(def.1)));
         }
         if let Some(e) = self.held_path(tk, &mut def) {
             return e;
@@ -1787,6 +1787,11 @@ impl<'g> Fx<'g> {
                     if self.adt_of(w) == self.adt_of(ty) && !self.unsized_(w) {
                         self.unify(ty, w);
                     }
+                }
+                if kind == Form::Unit {
+                    // `None::<&'static T>` is a constant, but its type is written.
+                    let whole = self.tl_whole(tk, ty);
+                    self.tl_ctor(whole, self.p);
                 }
                 if kind == Form::Tuple && nx == k::LP {
                     let end = self.p + self.t().payload() + 1;

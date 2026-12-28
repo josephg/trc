@@ -9,36 +9,20 @@ use crate::{
     },
     glob::*,
     ir::*,
+    keeps,
     lex::*,
     routines::UMULH,
 };
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
-// Boxed: they are large, and move for each constant.
-thread_local! { static POOL: RefCell<Vec<Box<Fx<'static>>>> = const { RefCell::new(Vec::new()) }; }
-
 /// Keeps one that is no longer needed: to make another takes as long as compiling a fn.
-pub fn done(mut fx: Box<Fx<'static>>) {
-    /// In a project a thread evaluates for one crate after the other.
-    const FEW: usize = 6;
+pub fn done(mut fx: Box<Fx>) {
     fx.tl_on = false;
-    fx.put_aside();
-    let old = POOL.with(|p| {
-        let mut l = p.borrow_mut();
-        l.push(fx);
-        (l.len() > FEW).then(|| l.remove(0))
-    });
-    drop(old);
+    keeps::put(keeps::For::Constants, *fx);
 }
-/// An evaluator; not one that belongs to an earlier compilation.
-pub fn evaluator(g: &'static G) -> Box<Fx<'static>> {
-    POOL.with(|p| {
-        let mut l = p.borrow_mut();
-        let at = l.iter().rposition(|f| std::ptr::eq(f.g, g))?;
-        Some(l.remove(at))
-    })
-    .filter(|f| f.has_all_names())
-    .unwrap_or_else(|| Box::new(Fx::new(g)))
+/// An evaluator.
+pub fn evaluator(g: &G) -> Box<Fx<'_>> {
+    Box::new(keeps::take(keeps::For::Constants, g))
 }
 
 /// What a value of an evaluator points into: nothing, as it is a number; memory of the evaluator, a place in `Mem`s; or
@@ -218,7 +202,7 @@ fn hold() -> Option<Held> {
     Some(Held(l))
 }
 /// The IR of fn `f` for constants that call it. Under the lock.
-fn read_for_constants(g: &'static G, f: FnId, wide: bool) -> &'static Kept {
+fn read_for_constants(g: &G, f: FnId, wide: bool) -> &'static Kept {
     let mut fx = evaluator(g);
     (fx.wide, fx.cread) = (wide, true);
     crate::image::within(g, g.fns[f].module, || fx.func(f));
@@ -368,7 +352,7 @@ fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
     })
 }
 /// Reads const `c`, and gives its value if that is known now.
-fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
+fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
     let kc = &g.consts[c];
     let v = twice(fx, |fx| {
         fx.lf = 0;
@@ -409,7 +393,6 @@ fn initial(g: &'static G, c: ConstId, fx: &mut Fx<'static>) -> Option<i64> {
 /// Closure `x` is in const `c` of an image: has that read again, for its IR.
 #[cold]
 pub fn closure(g: &G, c: ConstId, x: CloId) {
-    let g: &'static G = g.forever();
     outer(g, || {
         if g.clo_kept(x).is_some() {
             return;
@@ -464,7 +447,6 @@ pub fn eval(g: &G, c: ConstId) {
     g.consts[c].state.set(ValueIs::Evaluating);
     let _shown = Shown(crate::glob::show(false));
     let _asked = Asked(g, c);
-    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let v = initial(g, c, &mut fx);
     let ty = kc.ty.peek();
@@ -539,8 +521,8 @@ pub fn eval(g: &G, c: ConstId) {
         fx.store_init(ty);
         let o = run(
             g,
-            &body(g, fx.opqs, &mut fx.b),
-            &fx.marks,
+            &body(g, fx.opqs, &mut fx.room.b),
+            &fx.room.marks,
             kc.tok,
             false,
             if kc.kind.is_static() { kc.obj.peek() } else { NONE },
@@ -575,8 +557,8 @@ pub fn eval(g: &G, c: ConstId) {
         fx.store_init(ty);
         kc.obj.set(run(
             g,
-            &body(g, fx.opqs, &mut fx.b),
-            &fx.marks,
+            &body(g, fx.opqs, &mut fx.room.b),
+            &fx.room.marks,
             kc.tok,
             !kc.kind.is_static(),
             if kc.kind.is_static() { kc.obj.peek() } else { NONE },
@@ -1152,7 +1134,6 @@ pub fn declare(g: &G, c: ConstId) {
     if kc.obj.peek() != 0 {
         return;
     }
-    let g: &'static G = g.forever();
     let cycle = || fail(kc.tok, format!("cycle while evaluating the type of static `{}`", g.name(kc.name)));
     if kc.state.get() != ValueIs::Unknown {
         cycle()
@@ -1175,7 +1156,6 @@ pub fn type_of(g: &G, c: ConstId) -> Ty {
         let _held = hold();
         let kc = &g.consts[c];
         if kc.state.get() == ValueIs::Unknown {
-            let g: &'static G = g.forever();
             let mut fx = evaluator(g);
             // `ty` is still NONE, unless it was read before: then other threads may be looking at it
             g.consts[c].state.set(ValueIs::Evaluating);
@@ -1235,7 +1215,6 @@ pub fn anon128(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) ->
 fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
     let _none = crate::pre::Reading::none();
     let _shown = Shown(crate::glob::show(false));
-    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let mut p1 = p;
     let v = twice(&mut fx, |fx| {
@@ -1255,7 +1234,7 @@ fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: 
         0
     } else {
         fx.store_init(ty);
-        let o = outer(g, || run(g, &body(g, fx.opqs, &mut fx.b), &fx.marks, p, false, NONE));
+        let o = outer(g, || run(g, &body(g, fx.opqs, &mut fx.room.b), &fx.room.marks, p, false, NONE));
         valid(g, ty, o, p);
         o
     };
@@ -1447,7 +1426,6 @@ pub fn early_sig(g: &G, f: FnId) {
         fail(g.fns[f].sig, format!("cycle detected when computing the signature of `{}`", g.name(g.fns[f].name)));
     }
     BUSY.with(|b| b.borrow_mut().push(f));
-    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     crate::image::within(g, g.fns[f].module, || crate::decls::sig_batch(g, &mut fx, f.run(1), false));
     BUSY.with(|b| b.borrow_mut().pop());
@@ -1490,7 +1468,6 @@ fn read_fields(g: &G, adt: AdtId) {
         cyclic(g, &a);
     }
     x.state = FieldsAre::Reading;
-    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     // Those of all variants, in one range of `G::fields`. Others may be read in between.
     let mut l: Vec<Field> = vec![];
@@ -1748,7 +1725,6 @@ pub fn build(g: &G, c: ConstId) {
         g.consts[c].state.set(ValueIs::Known);
         return;
     }
-    let g: &'static G = g.forever();
     let mut fx = evaluator(g);
     let mut has = false;
     twice(&mut fx, |fx| {
@@ -1890,12 +1866,12 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> u32 {
                 if let Some(i) = g.kmap.find(h, eq) {
                     return i;
                 }
-                let g: &'static G = g.forever();
                 let mut fx = evaluator(g);
                 let _none = crate::pre::Reading::none();
                 fx.whole_tree(ty, args);
                 fx.finish();
-                r.obj.put(run(g, &body(g, fx.opqs, &mut fx.b), &fx.marks, 0, false, NONE));
+                r.obj
+                    .put(run(g, &body(g, fx.opqs, &mut fx.room.b), &fx.room.marks, 0, false, NONE));
                 done(fx);
                 add(r)
             });
@@ -2674,7 +2650,7 @@ impl Vm<'_> {
         if let Some(c) = self.codes.get(&(f, args)) {
             return c.clone();
         }
-        let g: &'static G = self.g.forever();
+        let g: &G = self.g;
         if f.is_closure() {
             let x = &g.clos[f.expect_closure()];
             if !x.konst && !routine(g, x.tok) {

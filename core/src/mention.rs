@@ -143,9 +143,9 @@ fn own_call(g: &G, f: CallableBits) -> u32 {
         .unwrap_or(fun.sig)
 }
 
-struct Walk {
-    g: &'static G,
-    fx: Option<crate::fx::Fx<'static>>,
+struct Walk<'g> {
+    g: &'g G,
+    fx: Option<crate::fx::Fx<'g>>,
     seen: HashSet<Item>,
     todo: Vec<Item>,
     objs: HashSet<u32>,
@@ -153,7 +153,7 @@ struct Walk {
 }
 /// Evaluates every constant that is mentioned by what the program needs. The errors.
 #[cold]
-pub fn walk(g: &'static G, lib: bool) -> Vec<CompileError> {
+pub fn walk(g: &G, lib: bool) -> Vec<CompileError> {
     let l = std::mem::take(&mut *g.said.lock().unwrap());
     if l.is_empty() {
         return vec![];
@@ -168,7 +168,7 @@ pub fn walk(g: &'static G, lib: bool) -> Vec<CompileError> {
 }
 /// The first error of what `main` and the exported fns of the crate need, whether code for it is left or not.
 #[cold]
-pub fn main(g: &'static G) -> Option<CompileError> {
+pub fn main(g: &G) -> Option<CompileError> {
     let _shown = Shown(show(true));
     let mut l: Vec<Item> = g
         .exports
@@ -182,7 +182,7 @@ pub fn main(g: &'static G) -> Option<CompileError> {
     l.extend(g.main.peek().map(|f| Item::Fn(f.into(), t::UNIT)));
     from(g, l).into_iter().next()
 }
-fn from(g: &'static G, todo: Vec<Item>) -> Vec<CompileError> {
+fn from(g: &G, todo: Vec<Item>) -> Vec<CompileError> {
     let mut w = Walk { g, fx: None, seen: HashSet::new(), todo, objs: HashSet::new(), errs: vec![] };
     while let Some(i) = w.todo.pop() {
         if w.seen.len() > MANY {
@@ -203,7 +203,7 @@ fn from(g: &'static G, todo: Vec<Item>) -> Vec<CompileError> {
     }
     w.errs
 }
-impl Walk {
+impl Walk<'_> {
     fn visit(&mut self, i: Item) {
         let g = self.g;
         match i {

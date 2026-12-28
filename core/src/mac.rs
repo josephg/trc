@@ -620,9 +620,9 @@ pub struct Shared {
     pub mark: AtomicUsize,
     /// How much of it this crate has taken.
     pub taken: AtomicUsize,
-    /// Room that `in_body` had for its last expansion, from where to where: it needs none of it any more.
-    spare: std::sync::Mutex<(u32, u32)>,
-    /// Only with `DERUST_STRICT`: the pieces that an `X` or `spare` may still write to.
+    /// Pieces, or what is left of them, that this crate has and no `X` writes to: from .. to.
+    spare: std::sync::Mutex<Vec<(u32, u32)>>,
+    /// Only with `DERUST_STRICT`: the pieces that an `X` may still write to.
     held: std::sync::Mutex<Vec<(u32, u32)>>,
     /// Where expansions lie that nobody writes over any more, from .. to.
     kept: std::sync::Mutex<Vec<(u32, u32)>>,
@@ -3165,6 +3165,11 @@ struct Jump {
 /// Expands macros into a piece of the token space that belongs to it alone.
 pub struct X<'g> {
     g: &'g G,
+    pub room: XRoom,
+}
+/// All of an `X` that borrows nothing, as `Room` is of an `Fx`.
+#[derive(Default)]
+pub struct XRoom {
     /// The piece, and the next free position in it.
     base: u32,
     end: u32,
@@ -3222,13 +3227,25 @@ pub struct X<'g> {
     /// What names mean: (textual scope, name, module).
     known: Box<[Cell<((u32, u32, u32), Option<&'static Macro>)>]>,
 }
+impl std::ops::Deref for X<'_> {
+    type Target = XRoom;
+    #[inline(always)]
+    fn deref(&self) -> &XRoom {
+        &self.room
+    }
+}
+impl std::ops::DerefMut for X<'_> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut XRoom {
+        &mut self.room
+    }
+}
 impl Drop for X<'_> {
     /// Gives back what is left of the last piece, if nobody has taken one behind it. A program may stand on hundreds of
     /// crates that make a few tokens each.
-    ///
-    /// Who has a piece: this `X`, or `Shared::spare` between two calls of `in_body`, which has to take `end` out of the
-    /// `X` that it filled. Tokens in front of `pos` stay: the image, messages and other threads name them. Nobody names
-    /// one behind it: it was never written, or `reset` has said that it may be written again.
+    ///  Who has a piece: this `X`, or `Shared::spare`. Tokens in front of `pos` stay: the image, messages and other
+    /// threads name them. Nobody names one behind it: it was never written, or `reset` has said that it may be written
+    /// again.
     fn drop(&mut self) {
         if self.end != 0 {
             self.note_kept();
@@ -3242,7 +3259,10 @@ impl Drop for X<'_> {
             };
             // `Release`, and `Acquire` where it is taken: what this thread has written behind `pos` must not come after
             // what the next one writes there.
-            let _ = self.g.mac.xnext.0.compare_exchange(self.end as usize, to, Release, Relaxed);
+            let last = self.g.mac.xnext.0.compare_exchange(self.end as usize, to, Release, Relaxed);
+            if last.is_err() {
+                self.g.mac.spare.lock().unwrap().push((self.pos, self.end));
+            }
         }
     }
 }
@@ -3279,42 +3299,59 @@ impl Shared {
     }
 }
 impl<'g> X<'g> {
+    /// With what `put_aside` gave, of the same crate.
+    pub fn with(g: &'g G, room: XRoom) -> Self {
+        X { g, room }
+    }
+    /// All of it but the crate. Its piece goes back to that.
+    pub fn put_aside(mut self) -> XRoom {
+        self.reset();
+        if self.end != 0 {
+            self.note_kept();
+            self.g.mac.hands_over((self.base, self.end), None, self.g.watched);
+            self.g.mac.spare.lock().unwrap().push((self.pos, self.end));
+            (self.base, self.pos, self.start, self.end) = (0, 0, 0, 0);
+        }
+        std::mem::take(&mut self.room)
+    }
     pub fn new(g: &'g G) -> Self {
         X {
             g,
-            lines: g.lines,
-            base: 0,
-            end: 0,
-            pos: 0,
-            start: 0,
-            jumps: vec![],
-            jumped: 0,
-            unfit: (0, 0, 0),
-            call: 0,
-            notes: vec![],
-            cur: vec![],
-            nxt: vec![],
-            bb: vec![],
-            ev: vec![],
-            order: vec![],
-            lv: vec![],
-            reps: vec![],
-            at: vec![],
-            depth: 0,
-            marks: false,
-            far: 0,
-            seen: None,
-            locals: vec![],
-            home_of: vec![],
-            module: 0,
-            live: 0,
-            scope: None,
-            until: NONE,
-            first: false,
-            expr: false,
-            home: Cell::new((NONE, false)),
-            uses: vec![],
-            known: vec![Cell::new(((NONE, 0, 0), None)); KNOWN].into(),
+            room: XRoom {
+                lines: g.lines,
+                base: 0,
+                end: 0,
+                pos: 0,
+                start: 0,
+                jumps: vec![],
+                jumped: 0,
+                unfit: (0, 0, 0),
+                call: 0,
+                notes: vec![],
+                cur: vec![],
+                nxt: vec![],
+                bb: vec![],
+                ev: vec![],
+                order: vec![],
+                lv: vec![],
+                reps: vec![],
+                at: vec![],
+                depth: 0,
+                marks: false,
+                far: 0,
+                seen: None,
+                locals: vec![],
+                home_of: vec![],
+                module: 0,
+                live: 0,
+                scope: None,
+                until: NONE,
+                first: false,
+                expr: false,
+                home: Cell::new((NONE, false)),
+                uses: vec![],
+                known: vec![Cell::new(((NONE, 0, 0), None)); KNOWN].into(),
+            },
         }
     }
     /// Lints look at the expansions in bodies of the program once all are read.
@@ -3445,7 +3482,7 @@ impl<'g> X<'g> {
         let (new, end) = match known {
             Some(piece) if piece.1 - piece.0 >= old + n + BLOCK as u32 => piece,
             _ => {
-                self.jumps.truncate(self.jumped);
+                self.room.jumps.truncate(self.room.jumped);
                 self.new_piece(old, n)
             }
         };
@@ -3469,14 +3506,23 @@ impl<'g> X<'g> {
         }
         self.g.mac.hands_over((self.base, self.end), Some((new, end)), self.g.watched);
         if self.jumped == self.jumps.len() {
-            self.jumps
-                .push(Jump { at: self.start, from: (self.base, self.end), to: (new, end) });
+            self.room
+                .jumps
+                .push(Jump { at: self.room.start, from: (self.room.base, self.room.end), to: (new, end) });
         }
         self.jumped += 1;
         (self.base, self.start, self.pos, self.end) = (new, new, new + old, end);
     }
     /// A piece that has room for `n` tokens behind `old` others: where it begins and ends.
     fn new_piece(&self, old: u32, n: u32) -> (u32, u32) {
+        let fits = |x: &(u32, u32)| {
+            x.0 as usize >= self.g.mac.mark.load(Relaxed) && (x.1 - x.0) as usize >= (old + n) as usize + BLOCK
+        };
+        let mut spare = self.g.mac.spare.lock().unwrap();
+        if let Some(i) = spare.iter().rposition(fits) {
+            return spare.swap_remove(i);
+        }
+        drop(spare);
         // Larger ones where much is made: the end of each is lost, up to the size of the next expansion.
         let made = self.g.mac.taken.load(Relaxed);
         let least = 4 * (old as usize + n as usize);
@@ -3559,7 +3605,7 @@ impl<'g> X<'g> {
         if self.scope.is_some() {
             crate::pm::note(self.start, self.pos, of);
         } else {
-            self.notes.push((self.start, self.pos, of));
+            self.room.notes.push((self.room.start, self.room.pos, of));
         }
     }
     /// Which token is at `p`, however often and wherever the macros that made it are expanded: a hash.
@@ -4315,7 +4361,9 @@ impl<'g> X<'g> {
     pub fn local(&mut self, p: u32, undo: u32, loops: u32) -> (u32, u32) {
         let (name, open, after) = rules(self.g, p);
         let m = define(self.g, name, open, self.locals.len() as u32, self.depth);
-        self.locals.push(LocalMac { m: Rc::new(m), prev: self.live, undo, loops });
+        self.room
+            .locals
+            .push(LocalMac { m: Rc::new(m), prev: self.room.live, undo, loops });
         (self.locals.len() as u32, after)
     }
 
@@ -4559,7 +4607,7 @@ impl<'g> X<'g> {
                     return false;
                 }
                 (_, 0) => {
-                    std::mem::swap(&mut self.cur, &mut self.nxt);
+                    std::mem::swap(&mut self.room.cur, &mut self.room.nxt);
                     if sk.half {
                         (sk.half, sk.eq) = (false, false);
                     }
@@ -6624,14 +6672,10 @@ impl G {
             let ctxs = std::mem::take(&mut m.ctxs);
             let mut x = X::new(self);
             x.marks = true;
-            // The room of the one before: with many warnings there are thousands of these.
-            let (a, e) = std::mem::take(&mut *self.mac.spare.lock().unwrap());
-            (x.base, x.pos, x.start, x.end) = (a, a, a, e);
             let made = x.expand_marked(&m, call, self.args_of(call), &ctxs);
-            // Taken from `x`, which would give the rest of it back.
-            let room = (x.base, std::mem::take(&mut x.end));
             let r = made.and_then(|(first, end)| self.made_from(first + (q - head - 2), first, end, q));
-            *self.mac.spare.lock().unwrap() = room;
+            // Nobody asks for it again: with many warnings there are thousands of these, all in one place.
+            x.put_aside();
             r
         };
         crate::glob::guard(again).ok().flatten()

@@ -284,6 +284,11 @@ impl<'g> Fx<'g> {
     pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
         let given = self.tl.given.len();
         if self.tl_on {
+            if self.tl.pend.is_none() && self.tl.val != NONE {
+                // A part of a value without a name: `{ a }.0 += b`.
+                let (n, at, ty) = (self.tl.val, self.tl.val_tk, self.ptr_to(pl.ty(), MUTREF));
+                self.tl.point(n, at, ty);
+            }
             self.tl_relent(true, Ty::NONE);
             self.tl.arg();
         }
@@ -757,7 +762,7 @@ impl<'g> Fx<'g> {
             self.tl_held(t);
             // What was promoted is there for ever.
             if self.lent_star == NONE {
-                self.tl.lasting(self.tl.longer.len(), from);
+                self.room.tl.lasting(self.room.tl.longer.len(), from);
             }
         }
         if !bx {
@@ -1389,7 +1394,7 @@ impl<'g> Fx<'g> {
             }
         }
         if let Some(i) = self.cx.iter().rposition(|c| c.label >= TRYBIKE) {
-            self.tl.put(trail::K::May, 0, self.p, i as u32, 0);
+            self.room.tl.put(trail::K::May, 0, self.room.p, i as u32, 0);
         }
         r
     }

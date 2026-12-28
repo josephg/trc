@@ -148,11 +148,11 @@ impl Fx<'_> {
         // `&*p`, `&mut *p`
         let amp = tk - 1 - (g.tok(tk - 1) == kw(s::MUT)) as u32;
         let st = std::mem::replace(
-            &mut self.st,
+            &mut self.room.st,
             if !borrow {
                 tk
-            } else if self.fmt != 0 {
-                self.fmt
+            } else if self.room.fmt != 0 {
+                self.room.fmt
             } else if g.tok(amp) == k::AND {
                 amp
             } else {
@@ -174,7 +174,7 @@ impl Fx<'_> {
         // between is not always run.
         if al != 0 && !none {
             let now = self.pos();
-            self.good.retain(|x| x.2 <= now && x.2 >= self.block_start);
+            self.room.good.retain(|x| x.2 <= now && x.2 >= self.room.block_start);
             if self
                 .good
                 .iter()

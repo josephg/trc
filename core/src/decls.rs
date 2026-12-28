@@ -16,7 +16,7 @@ use crate::{
 use std::sync::atomic::Ordering::*;
 
 /// Resolves some signatures and publishes their parameter lists. Returns the deferred ones.
-pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, lazy: bool) -> Vec<FnId> {
+pub fn sig_batch(g: &G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, lazy: bool) -> Vec<FnId> {
     let mut out = Vec::with_capacity(1024);
     // Of each fn, where its parameters are there.
     let mut lists = vec![];
@@ -69,7 +69,7 @@ pub fn sig_batch(g: &'static G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, laz
 
 /// Reads the signatures of all fns. Aliases come first; whatever needs a constant evaluated comes last, as that may ask
 /// for signatures.
-fn fn_signatures(g: &'static G, fx: &mut Fx) {
+fn fn_signatures(g: &G, fx: &mut Fx) {
     let own = g.own_fns().filter(|f| *f < g.dfn0.peek());
     fx.resolve_aliases();
     subt(" aliases");
@@ -79,7 +79,7 @@ fn fn_signatures(g: &'static G, fx: &mut Fx) {
 
 /// Those with constants. Each is finished before the next begins, as such a constant may read signatures too, also one
 /// that has been read.
-fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<FnId>) {
+fn late_signatures(g: &G, fx: &mut Fx, late: Vec<FnId>) {
     for f in late {
         sig_batch(g, fx, f.run(1), false);
     }
@@ -87,7 +87,6 @@ fn late_signatures(g: &'static G, fx: &mut Fx, late: Vec<FnId>) {
 
 /// Resolves supertraits and other bounds of trait `i`, and those on its associated types.
 pub fn trait_bounds(g: &G, i: TraitId) {
-    let g: &'static G = g.forever();
     let t = *g.traits.at(i);
     if t.state != BoundsAre::Unread {
         return;
@@ -244,7 +243,7 @@ pub fn read_trait(g: &G, i: TraitId) {
     }
 }
 
-fn traits(g: &'static G) {
+fn traits(g: &G) {
     if g.core.0 == g.root.peek() {
         for i in 0..NBT.bits() {
             trait_bounds(g, TraitId::at(i));
@@ -336,7 +335,7 @@ fn self_by_value(g: &G) {
 
 /// Checks the defaults of associated types: what their traits ask of the types must hold for them, whatever `Self` is.
 #[cold]
-fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
+fn default_types(g: &G, fx: &mut Fx, tr: TraitId) {
     /// `t` with `new` in the place of `old`, as one of the types in a trait reference.
     fn put(g: &G, t: Ty, old: Ty, new: Ty) -> Ty {
         if t == old {
@@ -383,7 +382,7 @@ fn default_types(g: &'static G, fx: &mut Fx, tr: TraitId) {
 
 /// Checks that types outside of bodies meet the bounds of the structs and enums they apply (if `full`), that the traits
 /// of which they name associated types are implemented, and that the bounds of items meet those of the traits in them.
-fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
+fn well_formed(g: &G, fx: &mut Fx, full: bool) {
     // Hardly any trait asks for something other than its supertraits.
     let ask = |t: &Trait| t.nb > t.ns;
     // What is asked of an associated type of a trait of its own may lead back to where it is asked.
@@ -600,7 +599,7 @@ fn well_formed(g: &'static G, fx: &mut Fx, full: bool) {
 /// `f(fx, i, out)` for all `i < n`. What needs a constant evaluated or an alias resolved (`Fx::deferred`: `f` must then
 /// write nothing) comes after the others; `before` gets the numbers of these first.
 fn each<R>(
-    g: &'static G,
+    g: &G,
     fx: &mut Fx,
     n: usize,
     f: impl Fn(&mut fx::Fx, usize, &mut Vec<R>),
@@ -685,7 +684,7 @@ fn placed<R>(tok: u32, f: impl FnOnce() -> R) -> R {
 /// 7. constants and statics, lifetimes.
 ///
 /// `G::ready` says how far this is, for those who ask from within a constant. `lib`: there is no `main`.
-pub fn signatures(g: &'static G, lib: bool) {
+pub fn signatures(g: &G, lib: bool) {
     let mut fx = Fx::new(g);
     let own_traits = g.traits.len() > NBT.row();
     let impls = g.impls.slice(0, g.impls.len());
@@ -893,7 +892,7 @@ fn link_header(g: &G, impls: &[Impl], i: usize) {
 
 /// Reads the headers of all impls that have not been read early. Returns the items of one name in inherent impls that
 /// may be for the same type.
-fn impl_headers(g: &'static G, fx: &mut Fx, impls: &[Impl]) -> Vec<(Def, Def, u32)> {
+fn impl_headers(g: &G, fx: &mut Fx, impls: &[Impl]) -> Vec<(Def, Def, u32)> {
     let early = g.headers.lock().unwrap().begin();
     let is_early = |i: usize| early.read.get(i).is_some_and(|read| *read);
     let deferred = std::cell::RefCell::new(vec![]);
@@ -940,7 +939,7 @@ fn what_drops(g: &G) {
     }
 }
 
-fn associated_types(g: &'static G, fx: &mut Fx, impls: &[Impl]) {
+fn associated_types(g: &G, fx: &mut Fx, impls: &[Impl]) {
     for (i, im) in impls.iter().enumerate().filter(|x| x.1.for_tok != 0) {
         if g.lost_impl(i) {
             continue;
@@ -959,7 +958,7 @@ fn associated_types(g: &'static G, fx: &mut Fx, impls: &[Impl]) {
 }
 
 /// `impl Bar<<Foo as T>::A>`: now it is known what type that is.
-fn plain_owners(g: &'static G, fx: &mut Fx) {
+fn plain_owners(g: &G, fx: &mut Fx) {
     for x in std::mem::take(&mut *g.selfj.lock().unwrap()) {
         fx.alone(|fx| {
             fx.reset();
@@ -982,7 +981,7 @@ fn plain_owners(g: &'static G, fx: &mut Fx) {
 }
 
 /// Reads the bounds of structs and enums.
-fn adt_bounds(g: &'static G, fx: &mut Fx) {
+fn adt_bounds(g: &G, fx: &mut Fx) {
     for i in g.own_adts() {
         let a = *g.adts.at(i);
         if a.np == 0 && a.wh == 0 {
@@ -1017,7 +1016,7 @@ fn adt_bounds(g: &'static G, fx: &mut Fx) {
 
 /// Reads the types of all fields, and the discriminants of enums. The derived impls, from `first_derived` on, get the
 /// bounds that depend on fields.
-fn fields(g: &'static G, first_derived: TImplId) {
+fn fields(g: &G, first_derived: TImplId) {
     // A constant that one of these needs may need others.
     for i in g.own_adts() {
         if g.reading(|| placed(g.adts[i].tok, || ceval::fields(g, i))).is_none() {
@@ -1039,7 +1038,7 @@ fn fields(g: &'static G, first_derived: TImplId) {
 }
 
 /// Lays all structs and enums out.
-fn layouts(g: &'static G) {
+fn layouts(g: &G) {
     let adts = g.own_adts();
     // One with an opaque type in it that a fn defines is laid out when that is known.
     let waits = |i: AdtId, a: &Adt| {
@@ -1081,7 +1080,7 @@ fn layouts(g: &'static G) {
 }
 
 /// Have the impls what their traits ask for? Derived ones begin at `first_derived`.
-fn check_impls(g: &'static G, fx: &mut Fx, first_derived: TImplId, traits: bool) {
+fn check_impls(g: &G, fx: &mut Fx, first_derived: TImplId, traits: bool) {
     // What a trait says of its own is wrong there, not where an impl takes it.
     if traits {
         for i in g.own_atys() {
@@ -1110,7 +1109,7 @@ fn check_impls(g: &'static G, fx: &mut Fx, first_derived: TImplId, traits: bool)
 }
 
 /// Do types meet the bounds of what they are made of?
-fn check_types(g: &'static G, fx: &mut Fx, traits: bool) {
+fn check_types(g: &G, fx: &mut Fx, traits: bool) {
     if g.packed.load(Relaxed) {
         for a in own_adts(g).iter().filter(|a| a.repr & attr::PACKED != 0 && a.tail != t::UNIT) {
             g.alone(|| packed_tail(g, a));
@@ -1147,7 +1146,7 @@ fn check_types(g: &'static G, fx: &mut Fx, traits: bool) {
 }
 
 /// Bounds without a parameter in them, `where u8: Tr`, must hold.
-fn check_flat_bounds(g: &'static G, fx: &mut Fx) {
+fn check_flat_bounds(g: &G, fx: &mut Fx) {
     let mut flats = std::mem::take(&mut *g.flats.lock().unwrap());
     flats.sort_by_key(|x| x.0);
     for (at, b) in flats {
@@ -1155,7 +1154,7 @@ fn check_flat_bounds(g: &'static G, fx: &mut Fx) {
     }
 }
 
-fn check_flat_bound(g: &'static G, fx: &mut Fx, at: u32, b: Bound) {
+fn check_flat_bound(g: &G, fx: &mut Fx, at: u32, b: Bound) {
     fx.reset();
     let args = fx.nz(b.args);
     if g.holds(b.tr, args, 0) {
@@ -1170,7 +1169,7 @@ fn check_flat_bound(g: &'static G, fx: &mut Fx, at: u32, b: Bound) {
 }
 
 /// Evaluates the constants and statics, and checks them. `needs_std`: see `entry::check`.
-fn constants(g: &'static G, fx: &mut Fx, lib: bool, needs_std: bool, traits: bool) {
+fn constants(g: &G, fx: &mut Fx, lib: bool, needs_std: bool, traits: bool) {
     ceval::all(g);
     for c in own_consts(g) {
         g.alone(|| {

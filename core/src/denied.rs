@@ -215,8 +215,8 @@ impl Fx<'_> {
             return;
         }
         let Some(c) = first_cast(g, q + 1, self.p) else { return };
-        if let Some(x) = self.refcasts.iter().rev().find(|x| x.0 == c) {
-            self.sures.push((q, TO_MUT, x.1, lent as i64, 0));
+        if let Some(x) = self.room.refcasts.iter().rev().find(|x| x.0 == c) {
+            self.room.sures.push((q, TO_MUT, x.1, lent as i64, 0));
         }
     }
     /// A reference to `ty` becomes a raw pointer; the cursor is behind the cast.
@@ -224,7 +224,7 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn ref_cast(&mut self, ty: Ty) {
         if self.listens(self.p - 1) && self.refcasts.last() != Some(&(self.p, ty)) {
-            self.refcasts.push((self.p, ty));
+            self.room.refcasts.push((self.room.p, ty));
         }
     }
     /// `let _ = x`, with `x` of type `ty`.

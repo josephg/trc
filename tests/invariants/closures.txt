@@ -25,3 +25,4 @@ E0373: fn f() { std::thread::spawn(||1); let v=1u8; std::thread::spawn(||use_(&v
 ok: fn f()->Box<dyn Fn()->u8> { let v=1u8; Box::new(move||v) }
 ok: fn f() { let x=String::new(); let c=||{ let _=x; }; drop(x); c(); }
 E0505: fn f() { let x=String::new(); let c=||{ let _y=&x; }; drop(x); c(); }
+ok: trait Trait<'a> { fn id<T>(value: &'a T) -> &'static T; } struct Foo<'a>(&'a ()) where (): Trait<'a>; impl Trait<'static> for () { fn id<T>(value: &'static T) -> &'static T { value } } fn f_() { let bar: for<'a, 'b> fn(Foo<'a>, &'b ()) = |_, _| {}; }

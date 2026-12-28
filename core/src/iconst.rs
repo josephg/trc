@@ -718,13 +718,6 @@ impl Fx<'_> {
         };
         self.sh(r)
     }
-    /// How many parameters struct `a` has, and its fields.
-    fn prom_fields(&self, a: AdtId) -> (u32, &'static [Field]) {
-        let g = self.g;
-        crate::ceval::fields(g, a);
-        let a = &g.adts[a];
-        (a.np as u32, g.forever().fields.slice(a.fields as usize, a.nfields as usize))
-    }
     /// How many elements the constant operand `p..q` has, if it is an array that shows it.
     fn prom_len(&mut self, p: u32, q: u32) -> Option<u32> {
         let g = self.g;
@@ -1533,5 +1526,14 @@ impl Fx<'_> {
             self.pool.push(c.body);
         }
         crate::ceval::later(g);
+    }
+}
+impl<'g> Fx<'g> {
+    /// How many parameters struct `a` has, and its fields.
+    fn prom_fields(&self, a: AdtId) -> (u32, &'g [Field]) {
+        let g = self.g;
+        crate::ceval::fields(g, a);
+        let a = &g.adts[a];
+        (a.np as u32, g.fields.slice(a.fields as usize, a.nfields as usize))
     }
 }

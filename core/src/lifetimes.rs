@@ -205,6 +205,8 @@ pub struct Fields {
     /// As in `Sig`.
     pub outlives: Vec<(u32, u32)>,
     pub types: Vec<(Ty, u32)>,
+    /// What the struct or enum asks of traits, as a fn does: `asks` and `whole`.
+    pub sig: Rc<Sig>,
 }
 
 /// The header of an impl of a trait, in terms of its own parameters: the type, the arguments of the trait, and the
@@ -997,7 +999,7 @@ impl Fx<'_> {
                 e.raise();
             }
             let at = self.g.srcpos(e.tok);
-            self.tl.known.unread.push((
+            self.room.tl.known.unread.push((
                 by,
                 format!("{} ({}:{})", e.msg, self.g.cut(at).map_or("", |c| c.file.path), self.g.place(at).0),
             ))
@@ -1442,6 +1444,9 @@ impl Fx<'_> {
         if let Some(tr) = fun.of_trait().filter(|_| fun.self_ty.is_row() && mods(fun.self_ty) == 0) {
             if matches!(g.itself(fun.self_ty), Some(Tk::Param(_))) {
                 self.lives_by(fun.self_ty, tr, types);
+                // `trait Sub: Tr<Item: 'static>`: that holds in its own fns.
+                let said = self.lasting_params(tr);
+                types.extend(said.into_iter().filter(|x| x.1 == STATIC && super::lay::item_of(g, x.0)));
             }
         }
     }
@@ -2217,4 +2222,26 @@ pub(super) fn own_list(g: &G, sig: u32) -> u32 {
             return q;
         }
     }
+}
+/// Behind the first type of the list that begins at `list`, with a `<` or the first half of a `<<`.
+pub(super) fn skip_first(g: &G, list: u32) -> u32 {
+    if g.tok(list) != k::SHL {
+        return g.skip_ty(list + 1);
+    }
+    // `<<T as Tr>::Item, ..>`: behind the `>` that ends the second `<` comes the rest of the path.
+    let (mut q, mut deep) = (list + 1, 1);
+    while deep > 0 {
+        match g.tok(q) {
+            k::LT => deep += 1,
+            k::SHL => deep += 2,
+            k::GT => deep -= 1,
+            k::SHR => deep -= 2,
+            _ => {}
+        }
+        q += 1;
+    }
+    while g.tok(q) == k::PATH {
+        q = g.skip_ty(q + 1);
+    }
+    q
 }
