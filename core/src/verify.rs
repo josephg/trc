@@ -318,7 +318,7 @@ fn faults(types: &dyn Types, b: &Ir, step: Step, sized: bool) -> Vec<Fault> {
         return wrong;
     }
     let flow = Flow::of(b, &mut wrong);
-    let c = Check { types, b, step, flow: &flow };
+    let c = Check { types, b, step, flow: &flow, nest: &Nest::of(b) };
     c.kinds(&mut wrong);
     c.operands(&mut wrong);
     c.labels(&mut wrong);
@@ -411,11 +411,46 @@ fn numbers(b: &Ir, step: Step, wrong: &mut Vec<Fault>) {
     }
 }
 
+/// Which loops are around each instruction. What it says is right if they lie within one another or apart.
+struct Nest {
+    /// The innermost one, or 0.
+    of: Vec<u32>,
+    /// Of each loop the one around it, or 0.
+    around: Vec<u32>,
+}
+impl Nest {
+    fn of(b: &Ir) -> Nest {
+        let mut order: Vec<u32> = (1..b.loops.len() as u32).collect();
+        let range = |l: u32| &b.loops[l as usize];
+        order.sort_by_key(|l| (range(*l).start, std::cmp::Reverse(range(*l).end)));
+        let mut nest = Nest { of: vec![0; b.insts.len()], around: vec![0; b.loops.len()] };
+        let (mut next, mut open) = (order.into_iter().peekable(), 0);
+        for p in 0..b.insts.len() as u32 {
+            loop {
+                while open != 0 && range(open).end <= p {
+                    open = nest.around[open as usize];
+                }
+                let Some(l) = next.next_if(|l| range(*l).start <= p) else { break };
+                nest.around[l as usize] = open;
+                open = l;
+            }
+            nest.of[p as usize] = open;
+        }
+        nest
+    }
+    /// Those around instruction `p`, the innermost first.
+    fn around(&self, p: usize) -> impl Iterator<Item = u32> + '_ {
+        let some = |l: u32| (l != 0).then_some(l);
+        std::iter::successors(some(self.of[p]), move |l| some(self.around[*l as usize]))
+    }
+}
+
 struct Check<'a> {
     types: &'a dyn Types,
     b: &'a Ir<'a>,
     step: Step,
     flow: &'a Flow,
+    nest: &'a Nest,
 }
 impl Check<'_> {
     fn kinds(&self, wrong: &mut Vec<Fault>) {
@@ -520,13 +555,11 @@ impl Check<'_> {
         if self.in_memory(l) {
             return;
         }
-        let cut = |o: &LoopRange| {
-            (o.start as usize..o.end as usize).contains(&p)
-                && o.start >= x.start
-                && x.end < o.end
-                && self.b.loops[x.loopid as usize].end < o.end
+        let cut = |o: u32| {
+            let o = &self.b.loops[o as usize];
+            o.start >= x.start && x.end < o.end && self.b.loops[x.loopid as usize].end < o.end
         };
-        if self.b.loops.iter().skip(1).any(cut) {
+        if self.nest.around(p).any(cut) {
             wrong.push((Rule::Ranges, format!("%{p}: l{l} does not reach to the end of the loop")));
         }
     }
@@ -538,10 +571,7 @@ impl Check<'_> {
             refs[l] += 1;
             let to = place[l];
             if to != NONE && to as usize <= p && self.flow.of[p] != NONE {
-                let is_start = |x: &LoopRange| {
-                    x.start <= to && (p as u32) < x.end && b.insts[x.start as usize..to as usize].iter().all(|i| i.op() == op::NOP)
-                };
-                if !b.loops.iter().skip(1).any(is_start) {
+                if !self.nest.around(p).any(|x| self.is_start(x, to)) {
                     wrong.push((Rule::Forward, format!("%{p}: jumps back to L{l}, which begins no loop around it")));
                 }
             }
@@ -556,22 +586,24 @@ impl Check<'_> {
             }
         }
     }
+    /// Does loop `x` begin at instruction `to`, or with nothing before that?
+    fn is_start(&self, x: u32, to: u32) -> bool {
+        let start = self.b.loops[x as usize].start;
+        start <= to && self.b.insts[start as usize..to as usize].iter().all(|i| i.op() == op::NOP)
+    }
     fn loops(&self, wrong: &mut Vec<Fault>) {
         let b = self.b;
-        for (k, l) in b.loops.iter().enumerate().skip(1) {
-            let apart = |o: &LoopRange| o.end <= l.start || l.end <= o.start;
-            let within = |o: &LoopRange| o.start <= l.start && l.end <= o.end;
-            if l.start > l.end || !b.loops[1..k].iter().all(|o| apart(o) || within(o)) {
+        for (l, around) in b.loops.iter().zip(&self.nest.around).skip(1) {
+            if l.start > l.end || *around != 0 && b.loops[*around as usize].end < l.end {
                 let what = format!("the loop from %{} is neither within another one nor apart", l.start);
                 wrong.push((Rule::Loops, what));
             }
         }
         for (p, i) in b.insts.iter().enumerate() {
             let Some(to) = target(b, i).map(|l| self.flow.place[l]).filter(|to| *to != NONE) else { continue };
-            let is_start = |l: &LoopRange| b.insts[l.start as usize..to as usize].iter().all(|i| i.op() == op::NOP);
-            let enters =
-                |l: &LoopRange| l.start < to && to < l.end && !(l.start..l.end).contains(&(p as u32)) && !is_start(l);
-            if self.flow.of[p] != NONE && b.loops.iter().skip(1).any(enters) {
+            let is_outside = |l: u32| !(b.loops[l as usize].start..b.loops[l as usize].end).contains(&(p as u32));
+            let enters = |l: u32| is_outside(l) && !self.is_start(l, to);
+            if self.flow.of[p] != NONE && self.nest.around(to as usize).any(enters) {
                 wrong.push((Rule::Loops, format!("%{p}: jumps into a loop")));
             }
         }
@@ -818,7 +850,8 @@ mod tests {
         match rule {
             Rule::Numbers => b.insts[BRANCH].b = 9,
             Rule::Kinds => b.insts[START] = Inst::new(op::YIELD, t::UNIT, OUT, 0),
-            Rule::Types => b.insts[START].ty = Ty::local(0),
+            // It is in the list, where nobody has said what it is.
+            Rule::Types => (b.insts[START].ty, b.ltres) = (Ty::local(0), vec![Ty::local(0)]),
             Rule::Order => b.insts[MINUS].a = tmp(CALL_),
             Rule::Values => b.insts[MINUS].a = tmp(START),
             Rule::EveryWay => b.insts[12].b = tmp(MINUS),
@@ -853,12 +886,13 @@ mod tests {
     }
     #[test]
     fn each_rule_is_checked() {
-        for &rule in Rule::ALL {
+        let missed = Rule::ALL.iter().filter_map(|&rule| {
             let mut b = sound();
             break_(rule, &mut b);
             let found = broken(&b, Step::Finished);
-            assert!(found.contains(&rule), "{rule:?} is broken, and found is {found:?}");
-        }
+            (!found.contains(&rule)).then_some((rule, found))
+        });
+        assert_eq!(missed.collect::<Vec<_>>(), [], "rules that are broken, and what was found instead");
     }
     #[test]
     fn a_kind_that_is_early_is_none_before_its_step() {
