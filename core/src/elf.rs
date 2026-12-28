@@ -863,7 +863,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     let pointer_to = |import: usize| pointers + import * 8;
     let (dynamic_at, vars_at, state_at) = (pointers + dynamic_at, pointers + vars_at, pointers + state_at);
     for &(object, import) in &statics {
-        p.object_at[object] = pointer_to(import) as u64;
+        p.object_at[object] = ObjectAt::in_image(pointer_to(import));
     }
 
     let (batches, bases) = (&p.batches[..], &p.bases[..]);
@@ -968,8 +968,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     // written at the end.
     let mut own_pointers: Vec<(usize, u64)> = vec![];
     let mut numbers: Vec<(usize, u64)> = vec![];
-    for &i in p.objects.iter().filter(|i| p.object_at[**i] != 0) {
-        let from = p.thread.bytes(i, p.object_at[i]);
+    for &i in &p.objects {
+        let Some(from) = p.thread.bytes(i, p.object_at[i]) else {
+            continue;
+        };
         for &(offset, to, add) in &g.ob(i).relocs {
             let (at, add) = (from + offset as usize, add as i32 as i64);
             if let Some(x) = statics.iter().find(|x| x.0 == to as usize) {
@@ -977,8 +979,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                 continue;
             }
             let to = p.object_at[to as usize];
-            match number(to) {
-                None => own_pointers.push((at, to.wrapping_add_signed(add))),
+            match to.number() {
+                None => own_pointers.push((at, (to.offset() as u64).wrapping_add_signed(add))),
                 Some(n) => numbers.push((at, n.wrapping_add_signed(add))),
             }
         }
@@ -1214,8 +1216,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     c_objects.put(img, &ours, &stub_of, &|i| pointer_to(i) as i64);
     for &i in &p.objects {
         // Large zeros are behind the end of the file.
-        if p.object_at[i] != 0 && p.object_at[i] < p.file_end as u64 {
-            put(p.object_at[i] as usize, &g.ob(i).bytes);
+        let at = p.object_at[i];
+        if !at.is_left_out() && at.number().is_none() && at.offset() < p.file_end {
+            put(at.offset(), &g.ob(i).bytes);
         }
     }
     for &(i, at) in thread.objects.iter().filter(|x| x.1 < thread.at + thread.file) {
@@ -1430,11 +1433,11 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                         }
                 }
                 RelocTarget::Address(x) => code(x),
-                RelocTarget::Object(x) => match number(p.object_at[x]) {
-                    None => p.object_at[x] as usize,
+                RelocTarget::Object(x) => match p.object_at[x].number() {
+                    None => p.object_at[x].offset(),
                     Some(n) => {
                         // One in the copies of a thread is already asked for as a number.
-                        if n & THREAD == 0 {
+                        if !p.object_at[x].is_of_thread() {
                             load_number(img, field);
                         }
                         img.put_word(field, n as u32);

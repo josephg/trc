@@ -322,7 +322,7 @@ mod mac {
 
 fn undefined<C: Gen>(g: &G, code: &Code<C>, missing: &[&str]) -> ! {
     let places = extern_name_places(g, missing[0]);
-    let mut error = CompileError::new(places.declared, format!("undefined symbol: `{}`", missing[0]));
+    let mut error = CompileError::new(places.declared.unwrap_or(0), format!("undefined symbol: `{}`", missing[0]));
     for name in missing {
         if *name != missing[0] {
             error = error.note(format!("undefined symbol: `{name}`"));
@@ -397,12 +397,12 @@ fn referrers<C: Gen>(g: &G, code: &Code<C>, targets: &[RelocTarget]) -> Vec<Stri
 
 /// The fn or instance that has its code at `at` in batch `k`, which is `b`.
 fn owner<C>(g: &G, code: &Code<C>, k: usize, b: &Batch, at: u32) -> Option<CodeRef> {
-    if let Some(i) = code.order.batch_of.iter().position(|x| *x as usize == k) {
-        return Some(CodeRef::of_instance(i as u32));
+    if let Some((i, _)) = code.order.batch_of.all().find(|x| x.1.row() == k) {
+        return Some(CodeRef::of_instance(i));
     }
     let begins = |f: FnId| {
         let (batch, from) = code.places[f].batch()?;
-        (g.fns[f].has_body() && g.fns[f].np == 0 && batch as usize == k && from <= at).then_some((from, f))
+        (g.fns[f].has_body() && g.fns[f].np == 0 && batch.row() == k && from <= at).then_some((from, f))
     };
     b.fns().filter_map(begins).max_by_key(|x| x.0).map(|x| CodeRef::of_fn(x.1))
 }

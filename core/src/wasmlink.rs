@@ -274,8 +274,7 @@ struct Numbers<'g> {
     of_fn: Vec<u32>,
     /// That of the first fn in each batch.
     of_batch: Vec<u32>,
-    /// `Order::batch_of`: the batch of each instance.
-    batch_of: Vec<u32>,
+    batch_of: BatchOf,
     /// The signatures of all behind `OWN`.
     sigs: Vec<Sig>,
     /// Fns from outside that only code calls which never runs. A module does not start if an import does not exist, but
@@ -367,7 +366,7 @@ impl<'g> Numbers<'g> {
         // Fns that have the number of another: of their instance, or of what they declare.
         for &f in g.lates.lock().unwrap().iter().chain(&o.fns_of_image) {
             if let Where::Instance(i) = places[f].get() {
-                of_fn[f.row()] = of_batch[o.batch_of[i as usize] as usize];
+                of_fn[f.row()] = of_batch[o.batch_of.get(i).expect("a fn that is named is in the program").row()];
             }
         }
         for &f in declared {
@@ -405,7 +404,7 @@ impl<'g> Numbers<'g> {
     #[inline(always)]
     fn code(&self, code: CodeRef) -> u32 {
         match code.as_instance() {
-            Some(i) => self.of_batch[self.batch_of[i as usize] as usize],
+            Some(i) => self.of_batch[self.batch_of.get(i).expect("code that is called is in the program").row()],
             None => self.of_fn[code.bits() as usize],
         }
     }
@@ -609,9 +608,9 @@ pub fn link(
     let mut reached = declared.clone();
     drop_dead_imports(g, cgs, &o, fnpos, &code_objects, &mut reached);
     let named = if g.opt.has(crate::opt::INLINE) {
-        merge(g, cgs, fnpos, batches.len(), &mut o)
+        Some(merge(g, cgs, fnpos, batches.len(), &mut o))
     } else {
-        vec![]
+        None
     };
     let ends = linker_statics(g, cgs, &o);
 
@@ -646,7 +645,7 @@ pub fn link(
     let mut l: Vec<_> = code_objects
         .iter()
         .filter(|x| match x.1.as_instance() {
-            Some(i) => numbers.batch_of[i as usize] != u32::MAX,
+            Some(i) => numbers.batch_of.get(i).is_some(),
             None => fnpos[FnId::at(x.1.bits())] != FnPlace::UNMADE,
         })
         .map(|x| (numbers.code(x.1), x.0))
@@ -691,8 +690,7 @@ pub fn link(
     section(&mut o, sect::MEMORY, 1, &s);
     // Those of `HELP` that say where a panic comes from are made once, for programs that tell it; those without
     // messages have the globals for them too.
-    let told =
-        g.loud || (0..g.insts.len()).any(|i| numbers.batch_of[i] != u32::MAX && routine_of(g.inst(i).f).is_some());
+    let told = g.loud || numbers.batch_of.all().any(|(i, _)| routine_of(g.inst(i as usize).f).is_some());
     let exported = global_section(g, &mut o, &memory, told);
 
     let out = g.exported();
@@ -767,7 +765,7 @@ pub fn link(
     let data = behind_code + d.len();
     let names = if g.symbols {
         // Which code is whose: as it was before `merge`.
-        let batch_of = if named.is_empty() { &numbers.batch_of } else { &named };
+        let batch_of = named.as_ref().unwrap_or(&numbers.batch_of);
         name_section(g, cgs, &all, batch_of, fnpos, &numbers, threads)
     } else {
         vec![]
@@ -1011,7 +1009,7 @@ fn name_section(
     g: &G,
     cgs: &[Wasm],
     all: &[Batch],
-    batch_of: &[u32],
+    batch_of: &BatchOf,
     fnpos: &VArr<FnPlace, FnId>,
     numbers: &Numbers,
     threads: usize,
@@ -1056,7 +1054,7 @@ fn name_section(
 /// Of instances with the same code only the first stays: those of a generic fn for two types with the same layout, for
 /// example. The first `ours` batches have none, and those without arguments are none without the code of the image,
 /// where the result has to be the same. The result: `Order::batch_of` without those that are gone.
-fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut Order) -> Vec<u32> {
+fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut Order) -> BatchOf {
     // For each batch the one that stays in its place.
     let mut is: Vec<u32> = (0..o.batches.len() as u32).collect();
     // Where a relocation leads, by batch and not by instance: a kind and a number.
@@ -1069,7 +1067,9 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
                     _ => None,
                 });
                 match instance {
-                    Some(i) => (t >> 30, is[o.batch_of[i as usize] as usize] as u64),
+                    Some(i) => {
+                        (t >> 30, is[o.batch_of.get(i).expect("code that is called is in the program").row()] as u64)
+                    }
                     None => ((t >> 30) + 5, x.bits() as u64),
                 }
             }
@@ -1092,11 +1092,9 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
                 .all(|(p, q)| p.at - a.start == q.at - b.start && to(is, x, p.target) == to(is, y, q.target))
     };
     let mut able = vec![false; o.batches.len()];
-    for (i, p) in o.batch_of.iter().enumerate() {
-        if *p != u32::MAX {
-            let x = g.inst(i);
-            able[*p as usize] = *p as usize >= ours && x.f.as_fn().is_none_or(|f| f < NBF || g.fns[f].np != 0);
-        }
+    for (i, batch) in o.batch_of.all() {
+        let x = g.inst(i as usize);
+        able[batch.row()] = batch.row() >= ours && x.f.as_fn().is_none_or(|f| f < NBF || g.fns[f].np != 0);
     }
     // Only those whose bytes are there twice are looked at any further, and all bytes only of those that end the same.
     let again = |mut l: Vec<(u64, u32)>| -> Vec<(u64, u32)> {
@@ -1166,20 +1164,11 @@ fn merge(g: &G, cgs: &[Wasm], fnpos: &VArr<FnPlace, FnId>, ours: usize, o: &mut 
             at[is[k] as usize]
         };
     }
+    let new = |batch: BatchId| BatchId::at(at[batch.row()]);
     let named = o
         .batch_of
-        .iter()
-        .map(|p| {
-            if *p != u32::MAX && is[*p as usize] == *p {
-                at[*p as usize]
-            } else {
-                u32::MAX
-            }
-        })
-        .collect();
-    for p in o.batch_of.iter_mut().filter(|p| **p != u32::MAX) {
-        *p = at[*p as usize];
-    }
+        .changed(|batch| (is[batch.row()] == batch.bits()).then(|| new(batch)));
+    o.batch_of = o.batch_of.changed(|batch| Some(new(batch)));
     o.batches = all;
     named
 }

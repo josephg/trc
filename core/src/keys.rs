@@ -168,6 +168,8 @@ keys! {
     ImplId
     /// A row of `G::kinsts`: a constant for certain arguments.
     KInstId
+    /// A batch of code of one program, see `link::Batch`: an index into `link::Order::batches`.
+    BatchId
 }
 /// A key in a row that may have none, in 4 bytes: 0, or the number of the row + 1. Whoever wants to know asks `get`.
 #[derive(Clone, Copy, PartialEq, Eq)]

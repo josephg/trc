@@ -1412,8 +1412,8 @@ pub struct G {
     pub bare: Mutex<Vec<FnId>>,
     /// Were there some?
     pub owned: AtomicBool,
-    /// Libraries that `#[link]` names, see `link::LIB`, and where.
-    pub libs: Mutex<Vec<(u32, String, u64)>>,
+    /// Libraries that `#[link]` names, see `link::LibKind`, and where.
+    pub libs: Mutex<Vec<(u32, String, crate::link::LibKind)>>,
     /// Are there static libraries, which may call fns of ours?
     pub has_static: Told<bool>,
     /// By `unwind::part`: these instances, or `NONE`.

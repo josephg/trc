@@ -1,5 +1,5 @@
 //! Attributes other than those that `collect::attrs` knows by their number: found by text, as they are rare.
-use crate::{attributes::*, collect::*, glob::*, lex::*, mac::Fragment};
+use crate::{attributes::*, collect::*, glob::*, lex::*, link::LibKind, mac::Fragment};
 use std::sync::atomic::Ordering::*;
 
 /// Do any two of these have a bit in common?
@@ -1603,7 +1603,7 @@ fn link(g: &G, p: u32, end: u32) {
     if g.tok(p + 1).kind() != k::LP {
         fail(p, "malformed `link` attribute input");
     }
-    let (mut q, mut name, mut wasm, mut kind, mut on) = (p + 2, None, false, 0, true);
+    let (mut q, mut name, mut wasm, mut kind, mut on) = (p + 2, None, false, LibKind::Dynamic, true);
     while q < end - 1 {
         let n = g.name(g.tok(q).payload());
         if n == "cfg" && g.tok(q + 1).kind() == k::LP {
@@ -1627,7 +1627,7 @@ fn link(g: &G, p: u32, end: u32) {
         } else if n == "wasm_import_module" {
             wasm = true;
         } else if n == "kind" {
-            kind = crate::link::kind(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| no_link_kind(g, q, &v));
+            kind = LibKind::named(std::str::from_utf8(&v).unwrap_or("")).unwrap_or_else(|| no_link_kind(g, q, &v));
         } else if v.windows(9).any(|w| w == b"as-needed") && g.own(p) && !g.feature("native_link_modifiers_as_needed") {
             fail(q, "linking modifier `as-needed` is unstable");
         }

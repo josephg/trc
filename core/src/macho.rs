@@ -645,10 +645,10 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     let stub_of = |import: usize| routines.stubs + import * STUB;
     let (state_at, personality_at) = (data + state_at, data + personality_at);
     for &(object, import) in &statics {
-        object_at[object] = pointer_to(import) as u64;
+        object_at[object] = ObjectAt::in_image(pointer_to(import));
     }
 
-    let (batches, bases, batch_of) = (&batches[..], &bases[..], &batch_of[..]);
+    let (batches, bases, batch_of) = (&batches[..], &bases[..], &batch_of);
     let addresses = CodeAddresses {
         g,
         batches,
@@ -720,13 +720,15 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     if let Some(bootstrap) = bootstrap {
         // Descriptors: a fn, a key that the loader makes, and where the static is among those of a thread.
         for &(object, at) in &thread.objects {
-            let descriptor = object_at[object] as usize;
+            let descriptor = object_at[object].offset();
             slots.push((descriptor, bind(bootstrap, 0)));
             numbers.push((descriptor + 16, (at - thread.at) as u64));
         }
     }
-    for &i in objects.iter().filter(|i| object_at[**i] != 0) {
-        let from = thread.bytes(i, object_at[i]);
+    for &i in &objects {
+        let Some(from) = thread.bytes(i, object_at[i]) else {
+            continue;
+        };
         for &(offset, to, add) in &g.ob(i).relocs {
             let (at, add) = (from + offset as usize, add as i32 as i64);
             if let Some(x) = statics.iter().find(|x| x.0 == to as usize) {
@@ -734,8 +736,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
                 continue;
             }
             let to = object_at[to as usize];
-            match number(to) {
-                None => slots.push((at, to.wrapping_add_signed(add))),
+            match to.number() {
+                None => slots.push((at, (to.offset() as u64).wrapping_add_signed(add))),
                 Some(n) => numbers.push((at, n.wrapping_add_signed(add))),
             }
         }
@@ -946,8 +948,9 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
 
     for &i in &objects {
         // Large zeros are behind the end of the file.
-        if object_at[i] != 0 && object_at[i] < file_end as u64 {
-            put(thread.bytes(i, object_at[i]), &g.ob(i).bytes);
+        let at = object_at[i];
+        if let Some(bytes) = thread.bytes(i, at).filter(|_| at.offset() < file_end) {
+            put(bytes, &g.ob(i).bytes);
         }
     }
     for (at, n) in &numbers {
@@ -976,8 +979,8 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
             match r.refers_to() {
                 RelocTarget::Code(x) => or(at, jump(at, code(x))),
                 RelocTarget::Address(x) => put_address(code(x)),
-                RelocTarget::Object(x) => match number(object_at[x]) {
-                    None => put_address(object_at[x] as usize),
+                RelocTarget::Object(x) => match object_at[x].number() {
+                    None => put_address(object_at[x].offset()),
                     // `movz r, n` and a `nop`: it is a power of two, so all its bits are in one half.
                     Some(n) => {
                         let n = n as u32;

@@ -14,6 +14,7 @@ use crate::{
     impls::reveal_impls,
     inline::Inl,
     instances::{body_slot, instances, own_body, seen, DUMP},
+    keys::BatchId,
     lex, life,
     link::{self, Batch, FnPlace},
     mac, mention, opt, opts,
@@ -257,7 +258,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 if alone {
                     w.fx.anew();
                 }
-                self.body(w, f, i as u32);
+                self.body(w, f, BatchId::at(i as u32));
             }
         }
         b.finish(&w.code);
@@ -265,7 +266,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     }
 
     /// The body of fn `f`, which is in batch `batch`.
-    fn body(&self, w: &mut Worker<'a, C>, f: FnId, batch: u32) {
+    fn body(&self, w: &mut Worker<'a, C>, f: FnId, batch: BatchId) {
         let (g, errs) = (self.g, self.errs);
         let (generic, opaque) = (g.fns[f].np != 0, g.fns[f].opaques.is_some());
         let place = |place| self.places.set(f, place);
@@ -348,7 +349,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         })
     }
     /// Reads fn `f`, which has no parameters, and makes its code.
-    fn code(&self, fx: &mut Fx<'a>, inl: &mut Option<Inl<'a>>, code: &mut C, f: FnId, batch: u32) -> FnPlace {
+    fn code(&self, fx: &mut Fx<'a>, inl: &mut Option<Inl<'a>>, code: &mut C, f: FnId, batch: BatchId) -> FnPlace {
         let g = self.g;
         fx.func(f);
         // With opaque types it is compiled after all bodies are checked, as an instance.
