@@ -66,7 +66,7 @@ CPU_SECONDS = 20
 # process, and all that is marked `quick` in tests/scripts.txt. The unit tests are run before, by the build.
 LANDING = """run run-O run-asserts run-wasm-O realtests realtests-O split rejects asserts-rejects realcrates realcrates-O latefuzz-g latefuzz-g-O tempfuzz
 tempfuzz-O trees procmac all-errors messages messages-O messages-wasm crates crates-wasm crates_err many-crates projects projects-asserts both-ways
-both-ways-wasm itself same-output core-traits""".split()
+both-ways-wasm itself same-output core-traits facts""".split()
 
 
 # ---- the tests ----
@@ -360,6 +360,9 @@ class Steps:
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
         # It starts two compilers for each of 18,000 tests, and so needs more than CPU_SECONDS itself.
         self.add("skipcheck-upstream", f"python3 tools/skipcheck.py {self.compiler} --upstream", limit=False)
+        # They build the trial of core/facts, and one process of it takes all cores for a while.
+        self.add("facts", "python3 tools/facts.py --short", limit=False)
+        self.add("facts-long", "python3 tools/facts.py", limit=False)
         self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}", limit=False)
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
