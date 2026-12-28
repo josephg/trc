@@ -656,7 +656,7 @@ fn close(g: &G) {
     }
     // `const { .. }` and promoted operands come back only when the body around them is read again.
     let forgotten = |i: &Inst| {
-        i.op == op::ACADDR
+        i.op() == op::ACADDR
             && (b.consts.row()..g.consts.len()).contains(&(i.a as usize))
             && matches!(g.consts[ConstId::at(i.a)].name, s::UNDERSCORE | s::REF)
     };

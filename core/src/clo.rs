@@ -933,8 +933,8 @@ impl Fx<'_> {
     /// An operator whose left operand has a type not known yet. As in rustc nothing follows until it is, not even that
     /// both operands have the same type.
     #[cold]
-    pub(super) fn open_op(&mut self, o: u8, l: E, r: E) -> E {
-        let cmp = (op::EQ..=op::GE).contains(&o);
+    pub(super) fn open_op(&mut self, o: Op, l: E, r: E) -> E {
+        let cmp = o.is_comparison();
         self.narrow_(l.ty());
         let shift = o == op::SHL || o == op::SHR;
         let ty = if cmp {
@@ -986,7 +986,7 @@ impl Fx<'_> {
     /// The left operand of an operator turns out to be of a type that has it by an impl, `&i32` say: then the body is
     /// read once more, as for `late_cast`.
     #[cold]
-    fn late_op(&mut self, o: u8, x: Ty, y: Ty, out: Ty, tk: u32) -> bool {
+    fn late_op(&mut self, o: Op, x: Ty, y: Ty, out: Ty, tk: u32) -> bool {
         let traits = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
         let Some(&(_, at)) = self.binops.iter().rev().find(|b| b.0 == tk) else {
             return false;
@@ -994,7 +994,7 @@ impl Fx<'_> {
         if matches!(self.lk_any(x), Lt::IntVar | Lt::FloatVar) || self.prim(x) {
             return false;
         }
-        if (op::EQ..=op::GE).contains(&o) {
+        if o.is_comparison() {
             let own = if mods(x) != 0 {
                 self.der(x).0 <= MUTREF
             } else {
@@ -1014,7 +1014,7 @@ impl Fx<'_> {
     }
     /// The same for the right operand of a number.
     #[cold]
-    fn late_right(&mut self, o: u8, x: Ty, y: Ty, out: Ty, tk: u32) -> bool {
+    fn late_right(&mut self, o: Op, x: Ty, y: Ty, out: Ty, tk: u32) -> bool {
         let traits = [La::MUL, La::DIV, La::REM, La::ADD, La::SUB, La::SHL, La::SHR, La::BITAND, La::BITXOR, La::BITOR];
         let Some(&(_, at)) = self.binops.iter().rev().find(|b| b.0 == tk) else {
             return false;
@@ -1044,7 +1044,7 @@ impl Fx<'_> {
     /// there are impls for that: then it says nothing of an `r` that is not known yet.
     #[cold]
     #[inline(never)]
-    pub(super) fn compares_late(&mut self, o: u8, l: Ty, r: Ty) -> bool {
+    pub(super) fn compares_late(&mut self, o: Op, l: Ty, r: Ty) -> bool {
         self.on() && self.is_var(r) && self.is_number(l) && self.others_compare(o, l) && !self.learn(r)
     }
     /// Is it the type of a parameter of a closure, `|x|`, that nothing has told so far? A number may be added to a `T`
@@ -1062,9 +1062,13 @@ impl Fx<'_> {
     }
     /// Does the crate of this body see an impl by which `o` compares the number `t` with something else than its own
     /// type?
-    fn others_compare(&mut self, o: u8, t: Ty) -> bool {
+    fn others_compare(&mut self, o: Op, t: Ty) -> bool {
         let g = self.g;
-        let tr = self.lang_tr(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD });
+        let tr = self.lang_tr(if matches!(o, op::EQ | op::NE) {
+            La::EQ
+        } else {
+            La::PARTIAL_ORD
+        });
         let of_others = |t: Ty| {
             let mut l = g.impls_for(tr, g.head(t), || None);
             std::iter::from_fn(move || l.next(g))
@@ -1085,14 +1089,14 @@ impl Fx<'_> {
     }
     /// Decides an operator once its left operand is known.
     #[cold]
-    pub(super) fn prove_op(&mut self, o: u8, a: Ty, tk: u32) -> bool {
+    pub(super) fn prove_op(&mut self, o: Op, a: Ty, tk: u32) -> bool {
         let l = self.elems(a);
         let (x, y) = (self.sh(l[0]), self.sh(l[1]));
         let shift = o == op::SHL || o == op::SHR;
         if self.is_var(x) {
             return false;
         }
-        if (op::EQ..=op::GE).contains(&o) && self.on() && self.is_number(x) {
+        if o.is_comparison() && self.on() && self.is_number(x) {
             if self.is_var(y) && self.others_compare(o, x) {
                 return false;
             }
@@ -1105,7 +1109,7 @@ impl Fx<'_> {
             }
         }
         // One of 128 bits is in two registers, which an open type is not.
-        if o < op::EQ && self.is_number(x) && !self.wide(x) {
+        if !o.is_comparison() && self.is_number(x) && !self.wide(x) {
             if self.is_untold(y) {
                 return false;
             }
@@ -1135,11 +1139,11 @@ impl Fx<'_> {
             self.unlike(tk, x, y).raise();
         }
         let x = self.sh(x);
-        let cmp = (op::EQ..=op::GE).contains(&o);
+        let cmp = o.is_comparison();
         let ptr = mods(x) != 0 && self.der(x).0 > MUTREF && self.cls(x) == Cls::Scalar
             || matches!(self.lk_any(x), Lt::FnPtr(_, _));
         if !(is_int(x)
-            || is_float(x) && (cmp || o <= op::SUB)
+            || is_float(x) && (cmp || matches!(o, op::MUL | op::DIV | op::REM | op::ADD | op::SUB))
             || x == t::BOOL && (cmp || matches!(o, op::AND | op::OR | op::XOR))
             || cmp && (x == t::CHAR || x == t::NEVER || ptr))
         {
@@ -2492,7 +2496,7 @@ impl Fx<'_> {
         // `pre` marked the loads of fat pointers for `captures`.
         for i in 0..self.b.insts.len() {
             let x = self.b.insts[i];
-            if x.op == op::LOAD && mods(x.ty) != 0 && self.is_fat(x.ty) {
+            if x.op() == op::LOAD && mods(x.ty) != 0 && self.is_fat(x.ty) {
                 self.b.insts[i].ty = t::USIZE;
             }
         }
@@ -2731,7 +2735,7 @@ impl Fx<'_> {
         let own = match rk(p) {
             TMP => {
                 let i = &self.b.insts[ri(p)];
-                matches!(i.op, op::CALL | op::CALLG) || i.op == op::LOAD && self.is_raw(i.ty)
+                matches!(i.op(), op::CALL | op::CALLG) || i.op() == op::LOAD && self.is_raw(i.ty)
             }
             LOC => self.is_raw(self.b.locals[ri(p)].ty),
             _ => true,
@@ -2793,7 +2797,7 @@ impl Fx<'_> {
                         .insts
                         .iter()
                         .rev()
-                        .find(|x| x.op == op::SET && x.a == ri(q) as u32)
+                        .find(|x| x.op() == op::SET && x.a == ri(q) as u32)
                         .map_or(q, |x| x.b)
                 } else {
                     q
@@ -2801,7 +2805,8 @@ impl Fx<'_> {
                 let m = self.der(t).0;
                 if m <= MUTREF
                     && rk(q) == TMP
-                    && matches!(self.b.insts[ri(q)], Inst { op: op::LOAD, ty, .. } if mods(ty) != 0)
+                    && self.b.insts[ri(q)].op() == op::LOAD
+                    && mods(self.b.insts[ri(q)].ty) != 0
                 {
                     self.note(q, 0, if m == MUTREF { WRITE } else { READ }, Ty::NONE, NOREF);
                 }
@@ -2839,10 +2844,10 @@ impl Fx<'_> {
                         break x.1;
                     }
                     let x = self.b.insts[i as usize];
-                    if !matches!(x.op, op::PADD | op::FIELD | op::ELEM) && (x.op != op::LOAD || mods(x.ty) == 0) {
+                    if !matches!(x.op(), op::PADD | op::FIELD | op::ELEM) && (x.op() != op::LOAD || mods(x.ty) == 0) {
                         return e;
                     }
-                    let t = if x.op == op::LOAD { self.box_at(i) } else { Ty::NONE };
+                    let t = if x.op() == op::LOAD { self.box_at(i) } else { Ty::NONE };
                     l.push((x, t, self.dr && self.d.boxes.contains(&r)));
                     r = x.a;
                 }
@@ -2855,7 +2860,7 @@ impl Fx<'_> {
                     {
                         return e;
                     }
-                    let mut sets = self.b.insts.iter().filter(|x| x.op == op::SET && x.a == ri(r) as u32);
+                    let mut sets = self.b.insts.iter().filter(|x| x.op() == op::SET && x.a == ri(r) as u32);
                     match (sets.next(), sets.next()) {
                         (Some(x), None) => r = x.b,
                         _ => return e,
@@ -2866,10 +2871,10 @@ impl Fx<'_> {
         };
         let L(mut r, _) = self.slow_var(var).v() else { return e };
         for (x, t, own) in l.iter().rev() {
-            r = if x.op == op::ELEM {
-                self.e2(x.op, x.ty, r, x.b)
+            r = if x.op() == op::ELEM {
+                self.e2(x.op(), x.ty, r, x.b)
             } else {
-                self.e1(x.op, x.ty, r, x.b)
+                self.e1(x.op(), x.ty, r, x.b)
             };
             if *t != Ty::NONE {
                 self.note_box(r, *t);
@@ -2940,7 +2945,7 @@ impl Fx<'_> {
         let e = self.rv(e.typed(self.ptr_to(to, kind)));
         if held != kind {
             let insts = self.room.b.insts[from as usize..].iter().zip(from..);
-            let loads = insts.filter(|(i, _)| i.op == op::LOAD && mods(i.ty) != 0);
+            let loads = insts.filter(|(i, _)| i.op() == op::LOAD && mods(i.ty) != 0);
             self.room.notes.lent.extend(loads.map(|(_, at)| (at, was)));
         }
         e
@@ -3007,7 +3012,7 @@ impl Fx<'_> {
         blank(&mut lm, b.locals.len(), (0, 0, 0));
         blank(&mut nset, b.locals.len(), 0);
         for i in &b.insts {
-            if i.op == op::SET {
+            if i.op() == op::SET {
                 let x = &mut nset[i.a as usize];
                 *x = x.saturating_add(1);
             }
@@ -3133,7 +3138,7 @@ impl Fx<'_> {
                     }
                 }};
             }
-            match ins.op {
+            match ins.op() {
                 op::LOAD => {
                     let m = at!(ins.a);
                     if m.0 == 0 || im[i].0 != 0 {
@@ -3144,7 +3149,7 @@ impl Fx<'_> {
                     // The length that belongs to the address just loaded.
                     if ty == t::USIZE && i != 0 {
                         let q = b.insts[i - 1];
-                        if q.op == op::LOAD
+                        if q.op() == op::LOAD
                             && q.a == ins.a
                             && q.b + self.g.pw == ins.b
                             && mods(q.ty) != 0
@@ -3245,7 +3250,7 @@ impl Fx<'_> {
                     if m.0 != 0 {
                         used!(
                             (m.0, m.1 + x[1], m.2),
-                            if ins.op == op::COPY {
+                            if ins.op() == op::COPY {
                                 ins.ty
                             } else {
                                 let e = self.norm(ins.ty, true);
@@ -3263,7 +3268,7 @@ impl Fx<'_> {
                     if m.0 == 0 {
                         continue;
                     }
-                    if ins.op == op::COPY {
+                    if ins.op() == op::COPY {
                         lent!(
                             (m.0, m.1 + x[3], m.2),
                             ins.ty,
@@ -3303,28 +3308,13 @@ impl Fx<'_> {
                         val!(ins.b);
                     }
                 }
-                op::RET | op::RETG => {
-                    if ins.a != NOREF {
-                        val!(ins.a);
-                    }
-                    if ins.b != NOREF {
-                        val!(ins.b);
-                    }
-                }
-                op::CAST | op::NEG | op::NOT | op::WNEG | op::UN | op::BITS | op::ALOAD | op::BRT | op::BRF => {
-                    val!(ins.a)
-                }
-                op::ACAS => {
-                    val!(ins.a);
-                    for j in 0..2 {
-                        val!(b.extra[ins.b as usize + j]);
+                // It looks at nothing, though what is there may be used from then on.
+                op::HIDE => {}
+                _ => {
+                    for r in ins.refs(&b.extra) {
+                        val!(r);
                     }
                 }
-                op::MUL..=op::GE | op::UMULH | op::PICK | op::ROR | op::ASTORE..=op::AMIN | op::CHKIDX..=op::CHKNE => {
-                    val!(ins.a);
-                    val!(ins.b);
-                }
-                _ => {}
             }
         }
         for &(r, off, mode, ty) in &notes.uses {
@@ -3562,14 +3552,14 @@ impl Fx<'_> {
             let r = r as usize;
             let Some(it) = items.get(of[a] as usize) else {
                 for i in [r - 1, r] {
-                    (b.insts[i].op, b.insts[i].ty, b.insts[i].b) = (op::PADD, t::UNIT, 0);
+                    (b.insts[i].op, b.insts[i].ty, b.insts[i].b) = (op::PADD.into(), t::UNIT, 0);
                 }
                 continue;
             };
             (b.insts[r - 1].ty, b.insts[r - 1].b) = (clo, of[a]);
             if it.val {
                 (b.insts[r].op, b.insts[r].ty, b.insts[r].b) = (
-                    op::PADD,
+                    op::PADD.into(),
                     t::UNIT,
                     if nodes[it.at.node as usize].par == NONE {
                         0u32.wrapping_sub(it.at.off)
@@ -3587,8 +3577,8 @@ impl Fx<'_> {
             let x = &mut b.insts[i];
             // Not really used?
             let Some(it) = items.get(of[a as usize - 1] as usize) else {
-                if x.op == op::LOAD {
-                    (x.op, x.ty, x.b) = (op::PADD, t::UNIT, 0);
+                if x.op() == op::LOAD {
+                    (x.op, x.ty, x.b) = (op::PADD.into(), t::UNIT, 0);
                 }
                 continue;
             };
@@ -3607,7 +3597,7 @@ impl Fx<'_> {
                 continue;
             }
             (x.op, x.ty, x.b) = (
-                op::PADD,
+                op::PADD.into(),
                 t::UNIT,
                 if last && it.val {
                     0u32.wrapping_sub(it.at.off)
@@ -3941,7 +3931,7 @@ impl Fx<'_> {
         let mut l: Vec<(u32, (u32, u32))> = vec![];
         let mut r = vec![];
         for i in &b.insts {
-            if i.op != op::MOVEP || l.iter().any(|x| x.0 == i.a) || self.size_of(self.b.paths[i.a as usize].ty) != 0 {
+            if i.op() != op::MOVEP || l.iter().any(|x| x.0 == i.a) || self.size_of(self.b.paths[i.a as usize].ty) != 0 {
                 continue;
             }
             let (_, x, (p, o)) = self.path_places().nth(i.a as usize).unwrap();

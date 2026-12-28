@@ -33,7 +33,7 @@ impl Fx<'_> {
     /// `return` ends like this, with nothing left to do but the drops: jumps to them. Not if another one ends in
     /// another way.
     pub(super) fn to_far(&mut self, end: Inst) -> bool {
-        let same = |x: &Inst| (x.op, x.ty, x.a, x.b) == (end.op, end.ty, end.a, end.b);
+        let same = |x: &Inst| (x.op(), x.ty, x.a, x.b) == (end.op(), end.ty, end.a, end.b);
         if !self.b.far.end.as_ref().is_none_or(same) {
             return false;
         }
@@ -147,7 +147,7 @@ impl Fx<'_> {
                 self.u(r);
             }
         }
-        self.raw(end.op, end.x, end.ty, end.a, end.b);
+        self.raw(end.op(), end.x, end.ty, end.a, end.b);
         self.dead = true;
     }
     /// Behind `elab`.
@@ -167,7 +167,7 @@ impl Fx<'_> {
             .filter(|o| {
                 b.insts
                     .get(o.end as usize)
-                    .is_some_and(|i| matches!(i.op, op::RET | op::RETG | op::JMP))
+                    .is_some_and(|i| matches!(i.op(), op::RET | op::RETG | op::JMP))
             })
             .collect();
         // Of each instruction that another way goes on at: where that is now, and its label.
@@ -176,7 +176,7 @@ impl Fx<'_> {
         for (k, o) in ends.iter().enumerate() {
             let same = |x: &&Out| {
                 let (i, j) = (b.insts[o.end as usize], b.insts[x.end as usize]);
-                (i.op, i.ty, i.a, i.b) == (j.op, j.ty, j.a, j.b)
+                (i.op(), i.ty, i.a, i.b) == (j.op(), j.ty, j.a, j.b)
             };
             // Nothing jumps into a loop.
             let outside = |x: &&Out| {
@@ -206,7 +206,7 @@ impl Fx<'_> {
                     moved.insert(i, j);
                 }
             }
-            let l = if b.insts[to as usize].op == op::LABEL {
+            let l = if b.insts[to as usize].op() == op::LABEL {
                 b.insts[to as usize].a
             } else {
                 let l = b.labels.len() as u32;
@@ -225,11 +225,11 @@ impl Fx<'_> {
 /// Room for a label, which stands before each drop on a way out.
 fn slot(b: &Body, i: u32) -> bool {
     let x = b.insts[i as usize];
-    x.op == op::NOP && x.x == Mode::NONE
+    x.op() == op::NOP && x.x == Mode::NONE
 }
 fn leave_out(b: &mut Body, i: usize) {
     let x = b.insts[i];
-    let refs = match x.op {
+    let refs = match x.op() {
         op::DROP | op::PADD => [x.a, NOREF],
         op::RET | op::RETG => [x.a, x.b],
         _ => [NOREF; 2],
@@ -242,11 +242,11 @@ fn leave_out(b: &mut Body, i: usize) {
             }
         }
     }
-    if x.op == op::DROP {
+    if x.op() == op::DROP {
         b.ncalls -= 1;
         b.ndrops -= 1;
     }
-    if x.op == op::JMP {
+    if x.op() == op::JMP {
         b.labels[x.a as usize].refs -= 1;
     }
     b.insts[i] = Inst::NOP;
@@ -280,10 +280,10 @@ fn common(b: &Body, nodes: &[u32], o: Out, x: Out) -> Option<Common> {
     while i > o.start && j > x.start {
         (i, j) = (i - 1, j - 1);
         let (p, q) = (b.insts[i as usize], b.insts[j as usize]);
-        if p.op != q.op || p.x != q.x || p.ty != q.ty {
+        if p.op() != q.op() || p.x != q.x || p.ty != q.ty {
             break;
         }
-        match p.op {
+        match p.op() {
             op::NOP => {
                 if drops != 0 && made.is_none() && slot(b, j) {
                     best = Some(Common { from: i, to: j });

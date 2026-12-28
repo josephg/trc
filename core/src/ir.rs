@@ -1,5 +1,7 @@
 //! Per-function linear IR. 16-byte instructions; operands are tagged refs so locals, constants and
 //! addresses never need instructions of their own.
+pub(crate) use crate::op;
+pub use crate::op::{Op, OpByte};
 use crate::plain::{bytes, bytes_of, list, read, Plain};
 use crate::{
     glob::{t, Ty, FL, KF16, KF32},
@@ -41,75 +43,6 @@ pub mod un {
     pub const TRUNC: u32 = 9;
     pub const RINT: u32 = 10;
     pub const ROUND: u32 = 11;
-}
-macro_rules! ops {
-    ($($n:ident)*) => {
-        #[allow(clippy::upper_case_acronyms, non_camel_case_types)] #[repr(u8)] enum O_ {
-            $($n),*
-        } pub const OPS: &[&str] = &[$(stringify!($n)),*];
-        pub mod op { use super::O_; $(pub const $n: u8 = O_::$n as u8;)* }
-    }
-}
-ops! {
-  MUL DIV REM ADD SUB SHL SHR AND XOR OR // checked; token order
-  WMUL WADD WSUB                         // wrapping
-  EQ NE LT GT LE GE                      // token order; ty = operand type
-  NEG NOT WNEG
-  CAST      // a: value, b: source type, ty: target
-  SET       // local a = b
-  LOAD      // ty, a = ptr, b = offset
-  STORE     // ty, a = ptr, b = value, x = offset
-  PADD      // a = ptr, b = byte offset (constant)
-  FIELD     // a = ptr, b = field index, ty = aggregate type (layout not yet known)
-  ELEM      // a = ptr, b = index ref, ty = element type
-  COPY FILL // extra[a..]: dst, doff, src, soff | dst, doff, val, count (FILL with x = 1: val is an address)
-  CHKIDX    // trap unless a < b (unsigned)
-  CHKLE     // trap unless a <= b
-  CHKNE // trap unless a != b; ty = operand type
-  CALL      // ty = ret, a = fn or GENF | gcalls index, b = extra[nargs, sret, args..]
-  CALLG     // call in a generic body with operands whose register class depends on the instance:
-            // extra[nargs, sret, args.., types..]; an argument with a type (!= NONE) is the address of the value
-  RET2      // second result register of the preceding call
-  LABEL JMP BRT BRF // a = label | a = label | a = cond, b = label
-  RET       // a, b = values or NOREF
-  RETG      // ty = generic return type, a = address of the value, b = saved sret pointer
-  // Of the enum of type ty at address a: is it of variant b (of all) | its discriminant, as 64 bits | says that it is
-  // of variant b, at a + x
-  ISVAR DISC SETVAR
-  SIZEOF    // size of ty
-  ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
-  FNADDR    // address of the code of b, a fn item or closure type
-  // x: a `Trap`; a = data object with the text | a, b = tokens of the condition | 0, 0. Which:
-  // `At::kind`. 0, 1: `intrinsics::abort`
-  TRAP
-  NOP
-  FCONST    // a float literal: a = as f64, b = as f32 (constants with the bits)
-  UMULH     // the high half of the product of two u64
-  PICK      // address: a, an ACADDR, or if the value there has a cell in it or needs drop b, that of a copy
-  UN        // `un` b of a, of 32 or 64 bits
-  ROR       // a rotated right by b, which is of the same type
-  BITS      // the bits of a as a value of ty: from an integer to a float, or back
-  // Atomic, on arm64 and x86-64: load from a, b = 1: an ordinary one will do; store b (sequentially consistent on
-  // x86-64, at least release on arm64). Then those that give the old value, sequentially consistent: *a changed by b;
-  // `AMAX` and `AMIN` by the sign of ty; AAND to AMIN only on arm64.
-  ALOAD ASTORE AXCHG AADD AAND AOR AXOR AMAX AMIN
-  ACAS      // *a = extra[b + 1] if it is extra[b]; gives the old value
-  FENCE     // a = 1: only loads before it
-  HIDE      // nobody knows what now happens to the memory at a; no instruction, see `black_box`
-  // For `Fx::elab` only: the value at path a (see `Path`) is there | was moved away, or is not there yet (b = token) |
-  // is of variant b, or not if b has the top bit
-  INITP MOVEP VARP
-  DROP      // drops the value of type ty at address a. Before `elab`: b = path or NONE; after: see DF_*
-  DSET      // drop flag (a local) a = x, or b flags at extra[a..]
-  YIELD     // for `Fx::states` only: an async body stops here, and goes on at label a
-  WHEN      // the `SET`s behind it that say `OnlyIf::True` happen only if a is true, those with `OnlyIf::False` if not
-  // the address of the copy that this thread has of the `#[thread_local]` static a, an `OBJ`; not for wasm, where there
-  // is one thread
-  THREAD
-            // Only computes, and one is enough for a body, before its loops: a thread runs a call to its end. That
-            // holds for a coroutine too: `Fx::states` has made one body for a single poll of it, which returns at each
-            // `YIELD`, before any body is taken in or `values` sees it. What the program itself keeps across an
-            // `.await` is in the state, as with rustc.
 }
 /// `DROP`: unless ty is a closure that is only `FnOnce`, whose call has done it | b is the flag that decides |
 /// extra[b..] says what is left: count, then per path, parents first, (path, `ST_*` or flag local).
@@ -201,7 +134,8 @@ crate::plain_keys! {
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Inst {
-    pub op: u8,
+    /// Ask `op()`.
+    pub op: OpByte,
     pub uses: u8,
     pub x: Mode,
     pub ty: Ty,
@@ -274,13 +208,18 @@ mod says {
 }
 impl Inst {
     /// Nothing.
-    pub const NOP: Inst = Inst { op: op::NOP, uses: 0, x: Mode::NONE, ty: t::UNIT, a: 0, b: 0 };
-    pub const fn new(op: u8, ty: Ty, a: u32, b: u32) -> Inst {
-        Inst { op, uses: 0, x: Mode::NONE, ty, a, b }
+    pub const NOP: Inst = Inst { op: OpByte::of(op::NOP), uses: 0, x: Mode::NONE, ty: t::UNIT, a: 0, b: 0 };
+    pub const fn new(op: Op, ty: Ty, a: u32, b: u32) -> Inst {
+        Inst { op: OpByte::of(op), uses: 0, x: Mode::NONE, ty, a, b }
+    }
+    /// What it is.
+    #[inline(always)]
+    pub fn op(&self) -> Op {
+        self.op.get()
     }
     /// What this `NOP` says.
     pub fn note(&self) -> Note {
-        debug_assert!(self.op == op::NOP);
+        debug_assert!(self.op() == op::NOP);
         match self.x.0 {
             1 => Note::DeadBranch,
             2 => Note::DeadDrop,
@@ -290,7 +229,7 @@ impl Inst {
         }
     }
     pub fn trap(&self) -> Trap {
-        debug_assert!(self.op == op::TRAP);
+        debug_assert!(self.op() == op::TRAP);
         match self.x.0 {
             1 => Trap::Never,
             2 => Trap::NoValue,
@@ -299,11 +238,11 @@ impl Inst {
     }
     /// Is it a `TRAP` that nothing gets to?
     pub fn is_never(&self) -> bool {
-        self.op == op::TRAP && self.trap() == Trap::Never
+        self.op() == op::TRAP && self.trap() == Trap::Never
     }
     /// When this `SET` happens.
     pub fn only_if(&self) -> OnlyIf {
-        debug_assert!(self.op == op::SET);
+        debug_assert!(self.op() == op::SET);
         match self.x.0 {
             1 => OnlyIf::True,
             2 => OnlyIf::False,
@@ -312,21 +251,21 @@ impl Inst {
     }
     /// Is it a `SET` that a `WHEN` is about?
     pub fn is_arm(&self) -> bool {
-        self.op == op::SET && self.only_if() != OnlyIf::Always
+        self.op() == op::SET && self.only_if() != OnlyIf::Always
     }
     /// What this `DSET` makes of its flags.
     pub fn flag_value(&self) -> bool {
-        debug_assert!(self.op == op::DSET);
+        debug_assert!(self.op() == op::DSET);
         self.x.0 != 0
     }
     /// See `Mode::WHOLE`.
     pub fn is_whole(&self) -> bool {
-        debug_assert!(self.op == op::COPY);
+        debug_assert!(self.op() == op::COPY);
         self.x == Mode::WHOLE
     }
     /// See `Mode::FROM_ADDRESS`.
     pub fn is_from_address(&self) -> bool {
-        debug_assert!(self.op == op::FILL);
+        debug_assert!(self.op() == op::FILL);
         self.x == Mode::FROM_ADDRESS
     }
     /// This `DROP` drops this instead.
@@ -344,11 +283,11 @@ impl Inst {
     /// So many bytes behind its address a `STORE` or `SETVAR` writes.
     #[inline(always)]
     pub fn offset(&self) -> u32 {
-        debug_assert!(matches!(self.op, op::STORE | op::SETVAR), "op {} has no offset", self.op);
+        debug_assert!(matches!(self.op(), op::STORE | op::SETVAR), "op {:?} has no offset", self.op());
         self.x.0 as u32
     }
     fn drop_bits(&self) -> u16 {
-        debug_assert!(self.op == op::DROP, "op {} drops nothing", self.op);
+        debug_assert!(self.op() == op::DROP, "op {:?} drops nothing", self.op());
         self.x.0
     }
     /// What this `DROP` drops. Before `elab` always `All`, and then `b` is a path.
@@ -367,7 +306,7 @@ impl Inst {
     #[inline(always)]
     fn has_own_x(&self) -> bool {
         use op::*;
-        matches!(self.op, STORE | SETVAR | DROP | NOP | TRAP | COPY | FILL | SET | DSET)
+        matches!(self.op(), STORE | SETVAR | DROP | NOP | TRAP | COPY | FILL | SET | DSET)
     }
     /// Where its value goes. What gives none is `Open`.
     #[inline]
@@ -391,7 +330,7 @@ impl Inst {
         }
     }
     pub fn set_goes(&mut self, to: Goes) {
-        debug_assert!(!self.has_own_x(), "op {} gives no value", self.op);
+        debug_assert!(!self.has_own_x(), "op {:?} gives no value", self.op());
         self.x = Mode(match to {
             Goes::Open => 0,
             Goes::Branch => says::BRANCH,
@@ -437,14 +376,14 @@ impl Inst {
 /// `before`, with only such behind it as surely write elsewhere: no label, no call, no write through a pointer.
 pub fn writer_before<'a>(before: &'a [Inst], extra: &[u32], place: Ref) -> Option<&'a Inst> {
     const NEAR: usize = 16;
-    let target = |i: &Inst| match i.op {
+    let target = |i: &Inst| match i.op() {
         op::STORE => Some(i.a),
         op::COPY => Some(extra[i.a as usize]),
         _ => None,
     };
     let elsewhere = |i: &&Inst| match target(i) {
         Some(t) => rk(t) == ADDR && t != place,
-        None => matches!(i.op, op::NOP | op::ACADDR),
+        None => matches!(i.op(), op::NOP | op::ACADDR),
     };
     before
         .iter()
@@ -1030,12 +969,12 @@ impl Body {
         };
         for i in &mut self.insts {
             slot(&mut i.ty);
-            if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) {
+            if i.op().has_type_in_b() {
                 let mut t = Ty::of_bits(i.b);
                 slot(&mut t);
                 i.b = t.bits();
             }
-            if i.op == op::CALLG {
+            if i.op() == op::CALLG {
                 let x = i.b as usize;
                 let n = (self.extra[x] & NARGS) as usize;
                 for x in &mut self.extra[x + 2 + n..x + 2 + 2 * n] {
@@ -1044,7 +983,7 @@ impl Body {
                     *x = t.bits();
                 }
             }
-            if i.op == op::FILL {
+            if i.op() == op::FILL {
                 let n = &mut self.extra[i.a as usize + 3];
                 if let Some(mut t) = Len::of_bits(*n).ty() {
                     slot(&mut t);
@@ -1083,12 +1022,12 @@ impl Body {
         };
         for i in &mut self.insts {
             f(&mut i.ty);
-            if matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) {
+            if i.op().has_type_in_b() {
                 let mut t = Ty::of_bits(i.b);
                 f(&mut t);
                 i.b = t.bits();
             }
-            if i.op == op::CALLG {
+            if i.op() == op::CALLG {
                 let x = i.b as usize;
                 let n = (self.extra[x] & NARGS) as usize;
                 for x in &mut self.extra[x + 2 + n..x + 2 + 2 * n] {
@@ -1097,7 +1036,7 @@ impl Body {
                     *x = t.bits();
                 }
             }
-            if i.op == op::FILL {
+            if i.op() == op::FILL {
                 let n = &mut self.extra[i.a as usize + 3];
                 if let Some(mut t) = Len::of_bits(*n).ty() {
                     f(&mut t);
@@ -1563,9 +1502,9 @@ impl<'a> Ir<'a> {
             s += &format!("  l{i}: {} {}..{} w{} f{}\n", ty(l.ty), l.start, l.end as i32, l.weight, l.flags);
         }
         for (i, x) in self.insts.iter().enumerate() {
-            let n = OPS[x.op as usize];
+            let n = format!("{:?}", x.op());
             s += &format!("  %{i} {n}.{} {}", x.uses, ty(x.ty));
-            s += &match x.op {
+            s += &match x.op() {
                 op::CALL | op::CALLG => {
                     let e = &self.extra[x.b as usize..];
                     let k = (e[0] & NARGS) as usize;
@@ -1596,7 +1535,7 @@ impl<'a> Ir<'a> {
                         e[2..2 + k]
                             .iter()
                             .enumerate()
-                            .map(|(j, a)| if x.op == op::CALLG && e[2 + k + j] != u32::MAX {
+                            .map(|(j, a)| if x.op() == op::CALLG && e[2 + k + j] != u32::MAX {
                                 format!("{}:{}", r(*a), ty(Ty::of_bits(e[2 + k + j])))
                             } else {
                                 r(*a)
@@ -1622,12 +1561,12 @@ impl<'a> Ir<'a> {
                     format!(" [{} + {}] = [{} + {}]", r(e[0]), e[1], r(e[2]), e[3])
                 }
                 op::RET | op::RETG => format!(" {} {}", r(x.a), r(x.b)),
-                _ if x.op <= op::GE || x.op == op::ELEM || (op::CHKIDX..=op::CHKNE).contains(&x.op) => {
+                _ if matches!(x.op(), op::binary!()) || x.op() == op::ELEM || matches!(x.op(), op::check!()) => {
                     format!(" {} {}", r(x.a), r(x.b))
                 }
                 _ => format!(" {:x} {:x}", x.a, x.b),
             };
-            if x.x != Mode::NONE && x.op != op::STORE {
+            if x.x != Mode::NONE && x.op() != op::STORE {
                 s += &format!("   x{:x}", x.x.0);
             }
             s += "\n";
@@ -1642,7 +1581,7 @@ impl<'a> Ir<'a> {
     pub fn below(&self, r: Ref, n: u32) -> bool {
         rk(r) == TMP && r != NOREF && {
             let i = self.insts[ri(r)];
-            i.op == op::AND && self.cval(i.b).is_some_and(|v| (0..n as i64).contains(&v))
+            i.op() == op::AND && self.cval(i.b).is_some_and(|v| (0..n as i64).contains(&v))
         }
     }
     /// Evaluates what follows a `Note::DeadBranch`: that may fail.
@@ -1654,7 +1593,7 @@ impl<'a> Ir<'a> {
         }
         let mut on = false;
         for i in self.insts {
-            match i.op {
+            match i.op() {
                 op::NOP if i.note() == Note::DeadBranch => on = true,
                 op::LABEL | op::JMP | op::RET | op::RETG | op::TRAP => on = false,
                 op::ACONST | op::ACADDR if on => {
@@ -1673,7 +1612,7 @@ impl<'a> Ir<'a> {
     pub fn drops(&self, g: &crate::glob::G) -> bool {
         self.insts
             .iter()
-            .any(|i| i.op == op::DROP && g.needs_drop(crate::glob::res(g, self.ltres, i.ty)))
+            .any(|i| i.op() == op::DROP && g.needs_drop(crate::glob::res(g, self.ltres, i.ty)))
     }
     /// The instance that `instance` has put in `own`, but for the number of calls.
     pub fn with<'b>(&self, own: &'b Own) -> Ir<'b>
@@ -1759,7 +1698,7 @@ fn value(v: i64, k: u8) -> f64 {
 /// Folds an operation on floats. That of `f32` may be done in `f64` and rounded once more: for these five that is
 /// exact.
 #[cold]
-fn ffold(o: u8, a: i64, b: i64, k: u8) -> Option<i64> {
+fn ffold(o: Op, a: i64, b: i64, k: u8) -> Option<i64> {
     let (x, y) = (value(a, k), value(b, k));
     let r = match o {
         op::MUL => x * y,
@@ -1806,7 +1745,7 @@ pub fn fcast(v: i64, from: u8, to: u8) -> i64 {
 }
 /// Why `fold` gives nothing for these operands of type `ty`, in the words of rustc.
 #[cold]
-pub fn unfolded(o: u8, a: i64, b: i64, k: u8, ty: &str) -> String {
+pub fn unfolded(o: Op, a: i64, b: i64, k: u8, ty: &str) -> String {
     let signed = k & 4 != 0;
     let bits = 8u32 << (k & 3);
     let value = |v: i64| {
@@ -1833,7 +1772,7 @@ pub fn unfolded(o: u8, a: i64, b: i64, k: u8, ty: &str) -> String {
 }
 /// The same for operands of 128 bits.
 #[cold]
-pub fn unfolded128(o: u8, a: u128, b: u128, signed: bool) -> String {
+pub fn unfolded128(o: Op, a: u128, b: u128, signed: bool) -> String {
     let value = |v: u128| match (signed, v) {
         (true, v) if v as i128 == i128::MAX => "`i128::MAX`".into(),
         (true, v) if v as i128 == i128::MIN => "`i128::MIN`".into(),
@@ -1846,7 +1785,7 @@ pub fn unfolded128(o: u8, a: u128, b: u128, signed: bool) -> String {
 }
 /// Why operation `o` of `x` and `y` fails. `by_zero`: `y` is 0. `shift`: how far is shifted, if it is.
 #[cold]
-fn failure(o: u8, by_zero: bool, is_negated: bool, (x, y): (String, String), shift: i64) -> String {
+fn failure(o: Op, by_zero: bool, is_negated: bool, (x, y): (String, String), shift: i64) -> String {
     match o {
         op::DIV if by_zero => format!("attempt to divide {x} by zero"),
         op::REM if by_zero => format!("attempt to calculate the remainder of {x} with a divisor of zero"),
@@ -1868,7 +1807,7 @@ fn failure(o: u8, by_zero: bool, is_negated: bool, (x, y): (String, String), shi
     }
 }
 /// Folds a checked integer operation, or one on floats; None if it would panic.
-pub fn fold(o: u8, a: i64, b: i64, k: u8) -> Option<i64> {
+pub fn fold(o: Op, a: i64, b: i64, k: u8) -> Option<i64> {
     if k & FL != 0 {
         return ffold(o, a, b, k);
     }
@@ -1910,7 +1849,7 @@ pub fn fold(o: u8, a: i64, b: i64, k: u8) -> Option<i64> {
         op::GE => (x >= y) as i128,
         _ => return None,
     };
-    if (op::EQ..=op::GE).contains(&o) {
+    if o.is_comparison() {
         return Some(r as i64);
     }
     let v = r as i64;

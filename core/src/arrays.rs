@@ -90,7 +90,7 @@ fn data(g: &G, b: &Body, x: &Arr, size: usize) -> Option<Mem> {
             mems.push((r, Mem::new(n as usize)));
             Some((mems.len() - 1, o))
         };
-        match i.op {
+        match i.op() {
             op::NOP if i.note() != Note::DeadBranch => {}
             op::FCONST => {}
             op::FIELD => {
@@ -120,7 +120,7 @@ fn data(g: &G, b: &Body, x: &Arr, size: usize) -> Option<Mem> {
                 let v = match rk(i.b) {
                     TMP => {
                         let f = b.insts[ri(i.b)];
-                        if f.op != op::FCONST {
+                        if f.op() != op::FCONST {
                             return None;
                         }
                         b.cval(if l.kind == KF32 { f.b } else { f.a })?
@@ -176,7 +176,7 @@ pub fn arrays(g: &G, b: &mut Body) {
                                              // The outer ones first.
     for x in l.iter().rev() {
         let i = b.insts[x.a as usize];
-        if i.op == op::NOP {
+        if i.op() == op::NOP {
             continue;
         }
         let t = res(g, &b.ltres, x.ty);
@@ -241,21 +241,7 @@ fn read_there(b: &mut Body, whole: &[(u32, u32)]) {
                 bad[k - 1] = true;
             }
         };
-        match i.op {
-            op::NOP
-            | op::LABEL
-            | op::JMP
-            | op::INITP
-            | op::MOVEP
-            | op::VARP
-            | op::TRAP
-            | op::FENCE
-            | op::SIZEOF
-            | op::ACONST
-            | op::ACADDR
-            | op::FNADDR
-            | op::THREAD
-            | op::FCONST => {}
+        match i.op() {
             op::LOAD | op::ISVAR | op::DISC => {
                 if rk(i.a) == LOC {
                     no(of(&from, i.a));
@@ -285,32 +271,11 @@ fn read_there(b: &mut Body, whole: &[(u32, u32)]) {
                     no(of(&from, e[2]));
                 }
             }
-            op::FILL => {
-                let e = &b.extra[i.a as usize..];
-                no(of(&from, e[0]));
-                no(of(&from, e[2]));
-            }
-            op::CALL | op::CALLG => {
-                let e = &b.extra[i.b as usize..];
-                for r in &e[1..2 + (e[0] & NARGS) as usize] {
-                    no(of(&from, *r));
-                }
-            }
             op::SET => {
                 no(of(&from, mk(LOC, i.a)));
                 no(of(&from, i.b));
             }
-            op::BRT | op::BRF => no(of(&from, i.a)),
-            op::ACAS => {
-                no(of(&from, i.a));
-                let e = &b.extra[i.b as usize..];
-                no(of(&from, e[0]));
-                no(of(&from, e[1]));
-            }
-            _ => {
-                no(of(&from, i.a));
-                no(of(&from, i.b));
-            }
+            _ => i.refs(&b.extra).for_each(|r| no(of(&from, r))),
         }
     }
     // What a panic would drop, or put in its place, has to be in the frame.
@@ -340,7 +305,7 @@ fn read_there(b: &mut Body, whole: &[(u32, u32)]) {
     }
     for n in first..b.insts.len() {
         let i = b.insts[n];
-        match i.op {
+        match i.op() {
             op::LOAD | op::ISVAR | op::DISC | op::PADD | op::FIELD | op::ELEM => {
                 if let Some(r) = new(i.a) {
                     b.insts[n].a = r;

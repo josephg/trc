@@ -221,7 +221,7 @@ impl Wasm {
             .map(|j| {
                 (
                     b.extra[x + 2 + j],
-                    if b.insts[i].op == op::CALLG && b.extra[x + 2 + n + j] != NONE {
+                    if b.insts[i].op() == op::CALLG && b.extra[x + 2 + n + j] != NONE {
                         let t = g.inner(res(g, b.ltres, Ty::of_bits(b.extra[x + 2 + n + j])));
                         g.layout(t).kind
                     } else {

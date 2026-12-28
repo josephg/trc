@@ -120,6 +120,7 @@ mod neon;
 mod nested;
 mod nudge;
 mod objs;
+mod op;
 mod opt;
 mod opts;
 mod order;

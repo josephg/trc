@@ -132,16 +132,6 @@ pub fn absorb(
     sites.absorb(s, at);
     l
 }
-/// The operator without a check for overflow.
-pub const fn wraps(o: u8) -> u8 {
-    match o {
-        op::ADD => op::WADD,
-        op::SUB => op::WSUB,
-        op::MUL => op::WMUL,
-        op::NEG => op::WNEG,
-        o => o,
-    }
-}
 /// What the driver and the linkers need of a code generator.
 pub trait Gen: Send + Sync + Sized {
     fn new(cap: usize, sure: usize) -> Self;
@@ -711,7 +701,7 @@ where
         if b.lib & crate::pre::NAKED != 0 {
             self.start = n0 as u32;
             for i in b.insts {
-                if matches!(i.op, op::CALL | op::CALLG) && b.extra[i.b as usize] & SIMDC != 0 {
+                if matches!(i.op(), op::CALL | op::CALLG) && b.extra[i.b as usize] & SIMDC != 0 {
                     self.start = self.blob(g, b, i.b as usize) as u32;
                 }
             }
@@ -1297,7 +1287,7 @@ where
         if n.a != mk(TMP, i as u32) || !self.modes {
             return false;
         }
-        let off = match n.op {
+        let off = match n.op() {
             op::LOAD if n.uses != 0 => n.b,
             // The value has to be there already.
             op::STORE
@@ -1687,7 +1677,7 @@ where
             if let Some(s) = step {
                 self.vec_sync(true, s.out);
             }
-            match ins.op {
+            match ins.op() {
                 op::LABEL => {
                     self.lazy = 0;
                     let l = Self::label(b, ins.a);
@@ -1698,7 +1688,7 @@ where
                 }
                 op::JMP => {
                     if !(i + 1 < n
-                        && b.insts[i + 1].op == op::LABEL
+                        && b.insts[i + 1].op() == op::LABEL
                         && Self::label(b, b.insts[i + 1].a) == Self::label(b, ins.a))
                     {
                         self.jump(b, ins.a);
@@ -1774,7 +1764,7 @@ where
                     }
                     if ins.uses != 0 {
                         let d = self.dst(b, i);
-                        if ins.op == op::ACONST {
+                        if ins.op() == op::ACONST {
                             self.movi(d, g.kinsts[v].val);
                         } else {
                             let o = crate::ceval::obj(g, v);
@@ -1985,7 +1975,7 @@ where
                 op::FILL => {
                     // the same where it is a constant, `[const { MaybeUninit::uninit() }; N]`
                     let v = b.extra[ins.a as usize + 2];
-                    if rk(v) == TMP && b.insts[ri(v)].op == op::ACADDR && {
+                    if rk(v) == TMP && b.insts[ri(v)].op() == op::ACADDR && {
                         let k = b.insts[ri(v)];
                         let o = crate::ceval::obj(
                             g,
@@ -2012,7 +2002,7 @@ where
                 }
                 op::DSET => self.set_flags(b, *ins),
                 op::CHKIDX | op::CHKLE | op::CHKNE => {
-                    let k = if ins.op == op::CHKNE {
+                    let k = if ins.op() == op::CHKNE {
                         g.layout(res(g, b.ltres, ins.ty)).kind
                     } else {
                         KPTR
@@ -2025,13 +2015,12 @@ where
                 _ => {
                     // Pure or trapping value producers.
                     if ins.uses == 0
-                        && matches!(ins.op, op::LOAD | op::PADD | op::FIELD | op::ELEM | op::CAST | op::FCONST
-                            | op::UMULH | op::ISVAR | op::DISC | op::PICK | op::UN | op::ROR | op::BITS
-                                | op::WMUL..=op::GE | op::AND..=op::OR | op::NOT | op::WNEG)
+                        && ins.op().only_gives()
+                        && !matches!(ins.op(), op::SIZEOF | op::ACONST | op::ACADDR | op::FNADDR | op::THREAD)
                     {
                         self.drop_ops(b, i);
                     } else if ins.goes() != Goes::Branch {
-                        if ins.op == op::ISVAR || ins.op == op::DISC {
+                        if ins.op() == op::ISVAR || ins.op() == op::DISC {
                             self.variant_op(g, b, i);
                         } else {
                             self.value(g, b, i);
@@ -2157,7 +2146,7 @@ where
         self.free |= self.temps() | Self::FTEMPS | self.extra;
         self.lazy = 0;
         let mut j = i + 1;
-        while j < b.insts.len() && b.insts[j].op != op::LABEL {
+        while j < b.insts.len() && b.insts[j].op() != op::LABEL {
             j += 1;
         }
         j
@@ -2242,7 +2231,7 @@ where
     pub fn drop_ops(&mut self, b: &Ir, i: usize) {
         let ins = b.insts[i];
         self.drop1(b, ins.a);
-        if matches!(ins.op, op::ELEM | op::UMULH | op::PICK | op::ROR | op::WMUL..=op::GE | op::AND..=op::OR) {
+        if ins.op().reads_b() {
             self.drop1(b, ins.b);
         }
     }
@@ -2324,11 +2313,11 @@ where
             && r != NOREF
             && rk(r) == ADDR
             && j < i
-            && b.insts[j + 1..i].iter().all(|x| x.op == op::NOP)
+            && b.insts[j + 1..i].iter().all(|x| x.op() == op::NOP)
             && g.layout(t).size <= 16
             && {
                 let c = b.insts[j];
-                matches!(c.op, op::CALL | op::CALLG)
+                matches!(c.op(), op::CALL | op::CALLG)
                     && b.extra[c.b as usize + 1] == r
                     && g.layout(crate::cabi::callee(g, b, c.a).1).size == g.layout(t).size
             }
@@ -2363,7 +2352,7 @@ where
         }
         let mut n = (b.extra[x] & NARGS) as usize;
         let mut sret = b.extra[x + 1];
-        let typed = ins.op == op::CALLG;
+        let typed = ins.op() == op::CALLG;
         let (mut code, mut ptr, mut more, mut cres, mut c, mut virt) =
             (CodeRef::NONE, (NOREF, 0), 0, None, false, (NOREF, 0, 0));
         let rt = if typed {
@@ -2575,7 +2564,7 @@ where
             }
             return;
         }
-        if ins.uses != 0 || (i + 1 < b.insts.len() && b.insts[i + 1].op == op::RET2) {
+        if ins.uses != 0 || (i + 1 < b.insts.len() && b.insts[i + 1].op() == op::RET2) {
             self.result(b, i);
         }
     }
@@ -3133,7 +3122,7 @@ where
     }
     /// `BRT` or `BRF` on an `ISVAR`.
     pub fn branch_variant(&mut self, g: &G, b: &Ir, c: Inst, ins: Inst) {
-        let t = ins.op == op::BRT;
+        let t = ins.op() == op::BRT;
         match self.on_variant(g, b, c) {
             Ok(x) => {
                 if x == t {
@@ -3147,7 +3136,7 @@ where
     fn variant_op(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = b.insts[i];
         let t = res(g, b.ltres, ins.ty);
-        match ins.op {
+        match ins.op() {
             op::ISVAR => {
                 let c = self.on_variant(g, b, ins);
                 let d = self.dst(b, i);

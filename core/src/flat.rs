@@ -125,8 +125,8 @@ impl From<'_> {
     }
 }
 impl Flat {
-    fn put(&mut self, op: u8, x: Mode, ty: Ty, a: u32, b: u32) -> Ref {
-        self.b.insts.push(Inst { op, uses: 1, x, ty, a, b });
+    fn put(&mut self, op: Op, x: Mode, ty: Ty, a: u32, b: u32) -> Ref {
+        self.b.insts.push(Inst { op: op.into(), uses: 1, x, ty, a, b });
         mk(TMP, self.b.insts.len() as u32 - 1)
     }
     fn copy(&mut self, ty: Ty, d: Ref, s: Ref) {
@@ -223,7 +223,7 @@ impl Flat {
             let depth = f.depth + open.len() as u8;
             let mut j = *i;
             j.ty = f.ty(g, i.ty);
-            match i.op {
+            match i.op() {
                 op::NOP if i.note() != Note::DeadBranch => continue,
                 op::DSET | op::INITP | op::MOVEP | op::VARP => continue,
                 // Constants are looked for up to the next one of these: those of a callee are not meant.
@@ -231,7 +231,7 @@ impl Flat {
                 op::LABEL | op::JMP | op::TRAP => unread = false,
                 op::RET | op::RETG if !top => {
                     let (x, y) = (f.r(&self.map, i.a), f.r(&self.map, i.b));
-                    if i.op == op::RETG {
+                    if i.op() == op::RETG {
                         let c = class(g, self.rlx, j.ty);
                         if f.gret {
                             if c != Class::Unit {
@@ -289,7 +289,7 @@ impl Flat {
                     });
                     if k.extra[x] & (CCALL | SIMDC) == 0 && !unread && self.b.insts.len() < FULL {
                         let (c, t) = gc.unwrap_or((FnId::at(i.a).into(), t::UNIT));
-                        let two = n + 1 < k.insts.len() && k.insts[n + 1].op == op::RET2;
+                        let two = n + 1 < k.insts.len() && k.insts[n + 1].op() == op::RET2;
                         let was = self.b.notes.lines.last().map(|l| (l.spot, l.into));
                         let r = self.call(inl, f, i, c, t, told, depth);
                         if let Some((spot, into)) = was {
@@ -305,11 +305,11 @@ impl Flat {
                         }
                     }
                     let e = self.b.extra.len();
-                    let len = 2 + if i.op == op::CALLG { 2 * na } else { na };
+                    let len = 2 + if i.op() == op::CALLG { 2 * na } else { na };
                     self.b.extra.extend(&k.extra[x..x + len]);
                     // What a constant would call instead: these bodies are not for constants.
                     self.b.extra[e] &= !CHOICE;
-                    if i.op == op::CALLG {
+                    if i.op() == op::CALLG {
                         for t in &mut self.b.extra[e + 2 + na..] {
                             *t = f.ty(g, Ty::of_bits(*t)).bits();
                         }
@@ -326,7 +326,7 @@ impl Flat {
                     let e = i.a as usize;
                     j.a = self.b.extra.len() as u32;
                     self.b.extra.extend(&k.extra[e..e + 4]);
-                    if i.op == op::FILL {
+                    if i.op() == op::FILL {
                         let n = self.b.extra.last_mut().unwrap();
                         if let Some(t) = Len::of_bits(*n).ty() {
                             *n = Len::of_ty(f.ty(g, t)).bits();
@@ -338,13 +338,13 @@ impl Flat {
                     j.b = self.b.extra.len() as u32;
                     self.b.extra.extend(&k.extra[e..e + 2]);
                 }
-                op::CAST | op::ACONST | op::ACADDR | op::FNADDR => j.b = f.ty(g, Ty::of_bits(i.b)).bits(),
+                o if o.has_type_in_b() => j.b = f.ty(g, Ty::of_bits(i.b)).bits(),
                 op::FCONST => (j.a, j.b) = (f.r(&self.map, i.a), f.r(&self.map, i.b)),
                 _ => {}
             }
             let (map, extra) = (&self.map, &mut self.b.extra);
-            each_ref(&mut j, extra, |r| *r = f.r(map, *r));
-            if i.op == op::SET {
+            j.each_ref(extra, |r| *r = f.r(map, *r));
+            if i.op() == op::SET {
                 j.a = f.l0 + i.a;
             }
             self.b.insts.push(j);
@@ -420,8 +420,12 @@ impl Flat {
         {
             return None;
         }
-        if !k.insts.last().is_some_and(|i| matches!(i.op, op::RET | op::RETG))
-            || k.insts.iter().filter(|i| matches!(i.op, op::RET | op::RETG | op::TRAP)).count() != 1
+        if !k.insts.last().is_some_and(|i| matches!(i.op(), op::RET | op::RETG))
+            || k.insts
+                .iter()
+                .filter(|i| matches!(i.op(), op::RET | op::RETG | op::TRAP))
+                .count()
+                != 1
         {
             return None;
         }
@@ -430,7 +434,7 @@ impl Flat {
         if (k.lib ^ self.own) & crate::pre::NOCHK != 0
             && k.insts
                 .iter()
-                .any(|i| crate::cg::wraps(i.op) != i.op || matches!(i.op, op::SHL | op::SHR))
+                .any(|i| i.op().wraps() != i.op() || matches!(i.op(), op::SHL | op::SHR))
         {
             return None;
         }
@@ -519,7 +523,7 @@ impl Flat {
         for j in 0..na {
             let r = f.r(&self.map, e[2 + j]);
             let r = self.now(g, r, depth)?;
-            let t = if i.op == op::CALLG { e[2 + na + j] } else { NONE };
+            let t = if i.op() == op::CALLG { e[2 + na + j] } else { NONE };
             if t == NONE {
                 args.push(Arg::Val(r));
                 continue;
@@ -690,7 +694,7 @@ impl Inl<'_> {
             || k.cabi
             || k.late
             || !k.hops.is_empty()
-            || !k.insts.iter().any(|i| matches!(i.op, op::CALL | op::CALLG))
+            || !k.insts.iter().any(|i| matches!(i.op(), op::CALL | op::CALLG))
         {
             return None;
         }

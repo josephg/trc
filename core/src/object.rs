@@ -2238,7 +2238,7 @@ impl Fx<'_> {
         }
     }
     /// `a`, if it is so to `b`, or `b`.
-    fn choose(&mut self, a: Ref, b: i64, how: u8) -> Ref {
+    fn choose(&mut self, a: Ref, b: i64, how: Op) -> Ref {
         let b = self.imm(b);
         let (r, end) = (self.newlocal(t::USIZE, 0), self.label());
         self.set(r, a);

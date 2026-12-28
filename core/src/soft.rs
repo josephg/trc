@@ -189,7 +189,7 @@ pub fn convert(v: u128, f: (u32, u32), to: (u32, u32)) -> u128 {
     }) | (v >> (f.0 + f.1 - 1) & 1) << (to.0 + to.1 - 1)
 }
 /// `a o b` of two `f128` in a constant, when nothing has code of the routines yet; `%` is left to them.
-pub fn quad(o: u8, a: u128, b: u128) -> Option<u128> {
+pub fn quad(o: Op, a: u128, b: u128) -> Option<u128> {
     const S: u128 = 1 << 127;
     const INF: u128 = 0x7fff << 112;
     let b = if o == op::SUB { b ^ S } else { b };
@@ -314,7 +314,7 @@ pub fn native(name: &str, l: &[u128]) -> Option<u128> {
     })
 }
 /// A comparison of two `f128`.
-pub fn quads(o: u8, a: u128, b: u128) -> bool {
+pub fn quads(o: Op, a: u128, b: u128) -> bool {
     let nan = |v: u128| v << 1 > 0x7fff << 113;
     if nan(a) || nan(b) {
         return o == op::NE;
@@ -420,14 +420,14 @@ impl Fx<'_> {
     }
     /// `a o b` for two `f16`.
     #[cold]
-    pub(super) fn half_op(&mut self, o: u8, a: Ref, b: Ref) -> Ref {
+    pub(super) fn half_op(&mut self, o: Op, a: Ref, b: Ref) -> Ref {
         if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) {
             return self.imm(fold(o, x, y, KF16).unwrap());
         }
         let x = self.half_up(a);
         let y = if a == b { x } else { self.half_up(b) };
         let r = self.bin(o, t::F32, x, y);
-        if o >= op::EQ {
+        if o.is_comparison() {
             r
         } else {
             self.half_down(r)
@@ -450,7 +450,7 @@ impl Fx<'_> {
         self.bin(op::XOR, t::U16, a, m)
     }
     #[cold]
-    pub(super) fn quad_op(&mut self, o: u8, l: E, r: E) -> E {
+    pub(super) fn quad_op(&mut self, o: Op, l: E, r: E) -> E {
         let (a, b) = (self.halves(l), self.halves(r));
         if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) {
             if let Some(v) = quad(o, x, y) {
@@ -471,7 +471,7 @@ impl Fx<'_> {
         )
     }
     #[cold]
-    pub(super) fn quad_cmp(&mut self, o: u8, a: (Ref, Ref), b: (Ref, Ref)) -> Ref {
+    pub(super) fn quad_cmp(&mut self, o: Op, a: (Ref, Ref), b: (Ref, Ref)) -> Ref {
         if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) {
             return self.imm(quads(o, x, y) as i64);
         }
@@ -549,10 +549,10 @@ impl Fx<'_> {
 /// A literal takes the type it is cast to.
 fn from_lit(s: &Fx, e: E) -> bool {
     let S(mut l) = e.v() else { return false };
-    while rk(l) == TMP && s.b.insts[ri(l)].op == op::NEG {
+    while rk(l) == TMP && s.b.insts[ri(l)].op() == op::NEG {
         l = s.b.insts[ri(l)].a;
     }
-    rk(l) == TMP && s.b.insts[ri(l)].op == op::FCONST
+    rk(l) == TMP && s.b.insts[ri(l)].op() == op::FCONST
 }
 #[test]
 fn numbers() {

@@ -3,12 +3,9 @@
 //! themselves.
 use super::*;
 use crate::{
-    lint::{head, l, open},
+    lint::{head, l, open, Doubt},
     X0,
 };
-
-/// In place of an operation in `Fx::sures`: `clone` or `deref` was called for a reference to a reference.
-pub const DOUBLED: u8 = 241;
 
 impl Fx<'_> {
     /// The name of a field, just read, is one of the struct or union whose `Adt::tok` is `adt`; `NONE`: of a tuple.
@@ -70,7 +67,7 @@ impl Fx<'_> {
         {
             return;
         }
-        self.sures.push((q, DOUBLED, ty, ret.bits() as i64, 0));
+        self.sures.push((q, Doubt::Doubled, ty, ret.bits() as i64, 0));
         let (from, to) = (self.norm(ty, true), self.norm(ret, true));
         if from == to && mods(from) != 0 && self.der(from).0 == REF {
             self.lnt.as_mut().unwrap().same = (self.p - 1, q);
@@ -137,12 +134,12 @@ impl Fx<'_> {
     /// Or, for a `Drop::drop`, does it drop a whole value of the type?
     fn calls_itself(&self, i: &Inst, f: FnId) -> bool {
         let g = self.g;
-        if i.op == op::DROP {
+        if i.op() == op::DROP {
             return !matches!(i.left(), crate::ir::Left::IfFlag(_))
                 && g.fns[f].home.as_impl().is_some_and(|im| g.timpls[im].tr == DROP)
                 && self.norm(i.ty, true) == g.fns[f].self_ty;
         }
-        if !matches!(i.op, op::CALL | op::CALLG)
+        if !matches!(i.op(), op::CALL | op::CALLG)
             || self.b.extra[i.b as usize] & (crate::ir::CCALL | crate::ir::SIMDC) != 0
         {
             return false;
@@ -180,7 +177,7 @@ impl Fx<'_> {
         let insts = &self.b.insts;
         let mut at = vec![usize::MAX; self.b.labels.len()];
         for (i, x) in insts.iter().enumerate() {
-            if x.op == op::LABEL {
+            if x.op() == op::LABEL {
                 at[x.a as usize] = i;
             }
         }
@@ -212,7 +209,7 @@ impl Fx<'_> {
             let mut i = from;
             loop {
                 let Some(x) = insts.get(i) else { return true };
-                match x.op {
+                match x.op() {
                     op::RET | op::RETG | op::TRAP | op::YIELD => return true,
                     op::JMP => {
                         todo.push((place(x.a), false));

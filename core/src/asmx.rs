@@ -567,7 +567,7 @@ impl Fx<'_> {
                     .b
                     .insts
                     .get(ri(later[i]))
-                    .is_none_or(|x| rk(later[i]) != TMP || x.op != op::FNADDR)
+                    .is_none_or(|x| rk(later[i]) != TMP || x.op() != op::FNADDR)
                     && rk(later[i]) != OBJ)
                     .then_some(1)
             };
@@ -829,7 +829,7 @@ impl Fx<'_> {
                 .b
                 .insts
                 .get(ri(r))
-                .filter(|k| rk(r) == TMP && k.op == op::FNADDR)
+                .filter(|k| rk(r) == TMP && k.op() == op::FNADDR)
                 .and_then(|k| match g.kind(Ty::of_bits(k.b)) {
                     Tk::FnDef(f, _) => Some(f),
                     _ => None,

@@ -3,6 +3,7 @@
 
 use crate::{
     glob::{d, di, dk, mkdef, Def},
+    op::{Op, OpByte},
     types::Ty,
 };
 
@@ -218,7 +219,7 @@ pub enum Asked {
     Item(ATyId),
     /// Only in `Fx::pending`: this operator is there for operands whose types are not known yet. The arguments are the
     /// types of both and of the result.
-    Operator(u8),
+    Operator(Op),
 }
 /// `Asked` in 4 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -242,7 +243,7 @@ impl Asks {
         } else if self.0 < Self::OPERATOR {
             Asked::Item(ATyId(self.0 & !Self::ITEM))
         } else {
-            Asked::Operator((self.0 - Self::OPERATOR) as u8)
+            Asked::Operator(OpByte::from_bits(self.0 - Self::OPERATOR).get())
         }
     }
     #[inline(always)]
@@ -262,8 +263,8 @@ impl Asks {
         (self.0 & Self::OPERATOR == Self::ITEM).then_some(ATyId(self.0 & !Self::ITEM))
     }
     #[inline(always)]
-    pub fn as_operator(self) -> Option<u8> {
-        (self.0 >= Self::OPERATOR).then(|| (self.0 - Self::OPERATOR) as u8)
+    pub fn as_operator(self) -> Option<Op> {
+        (self.0 >= Self::OPERATOR).then(|| OpByte::from_bits(self.0 - Self::OPERATOR).get())
     }
     /// The same as `as_trait` and `as_item` where it is known to be one.
     #[inline]

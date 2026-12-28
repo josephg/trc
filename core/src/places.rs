@@ -233,7 +233,7 @@ impl Sites {
             let (l, col) = g.place(q);
             var(self.rec.to_mut(), (s.at - at) as u64);
             let kind = match a.what() {
-                pn::OP => op_kind(ins.op) + if s.i & BY0 != 0 { pn::ZERO } else { 0 },
+                pn::OP => op_kind(ins.op()) + if s.i & BY0 != 0 { pn::ZERO } else { 0 },
                 pn::MAY => pn::CALL,
                 k => k,
             };
@@ -484,7 +484,7 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     }
     let call = a.what() >= pn::CALL;
     let kind = match a.what() {
-        pn::OP => op_kind(ins.op) + if zero { pn::ZERO } else { 0 },
+        pn::OP => op_kind(ins.op()) + if zero { pn::ZERO } else { 0 },
         k => k,
     };
     let ty = if (pn::INDEX..=pn::ORDER).contains(&kind) {
@@ -498,7 +498,7 @@ pub fn record(g: &G, b: &Ir, i: usize, zero: bool) -> Option<u32> {
     };
     let own = if kind == pn::TEXT || kind == pn::COND { ins.a } else { 0 };
     // The same place may be compiled with the routine and, for a number that is known, without.
-    let two = !call && matches!(ins.op, op::CALL | op::CALLG);
+    let two = !call && matches!(ins.op(), op::CALL | op::CALLG);
     let key = (q, kind << 8 | ty | (two as u32) << 16, own);
     if let Some(o) = g.recs.lock().unwrap().get(&key) {
         return Some(*o);
@@ -563,14 +563,14 @@ pub fn kind_at<'a>(b: &'a Ir, i: u32) -> Option<(u32, &'a Inst)> {
     let ins = &b.insts[a.i as usize];
     Some((
         match a.what() {
-            pn::OP => op_kind(ins.op) + if i & BY0 != 0 { pn::ZERO } else { 0 },
+            pn::OP => op_kind(ins.op()) + if i & BY0 != 0 { pn::ZERO } else { 0 },
             k => k,
         },
         ins,
     ))
 }
 /// What the operator does when it fails.
-fn op_kind(o: u8) -> u32 {
+fn op_kind(o: Op) -> u32 {
     match o {
         op::ADD => pn::ADD,
         op::SUB => pn::SUB,
