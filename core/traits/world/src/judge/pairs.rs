@@ -121,7 +121,7 @@ pub fn apart(options: &Options) {
         let mut world = World::read_one(&options.folder, name).expect("the files of a program");
         let file = options.folder.join(format!("{name}.pairs"));
         let Some(pairs) = Pairs::read(&mut world, &file).expect("a file of pairs") else {
-            return vec![];
+            return None;
         };
         let look = |pair: &Pair| {
             let Some((_, got)) = ask(&world, &pairs, pair) else {
@@ -137,11 +137,14 @@ pub fn apart(options: &Options) {
             let [a, b] = pair.impls.map(|item| world.path(item));
             ((pair.is_own, what), format!("{what}, {name}: {a} {b}"))
         };
-        pairs.pairs.iter().map(look).collect()
+        Some(pairs.pairs.iter().map(look).collect::<Vec<_>>())
     });
     let mut results = Results::new();
     let mut examples = vec![];
-    for (key, example) in found.into_iter().flatten() {
+    for (name, _) in names.iter().zip(&found).filter(|(_, found)| found.is_none()) {
+        println!("      {name}: the crate itself is not in the data");
+    }
+    for (key, example) in found.into_iter().flatten().flatten() {
         *results.entry(key).or_default() += 1;
         if [REFUSES, ACCEPTS].contains(&key.1) {
             examples.push(example);

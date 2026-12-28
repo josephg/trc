@@ -6,8 +6,8 @@
 //! - As soon as one side is known, the other gets the same shape. Where that has unbound variables, it gets others, and
 //!   these wait in the same way; but where a type may not vary they are the same.
 //! - Two known types are compared part by part.
-//!  rustc does the same while it checks types. Whether one `for<..>` is general enough for the other is left to the
-//! borrow checker, as there; only the direct coercion of one function pointer to another looks at it before.
+//! - Whether one `for<..>` is general enough for the other is left to the borrow checker, as rustc does. Only a direct
+//!   coercion of a function pointer to another one looks at it while types are checked, which is not asked here.
 use super::{steps::Step, variables::Value, Asker, Pending};
 use crate::{items::*, term::*};
 use rustc_hash::FxHashSet;

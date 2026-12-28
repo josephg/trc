@@ -90,11 +90,13 @@ fn main() {
             .stack_size(STACK)
             .spawn_scoped(scope, run)
             .expect("a thread");
-        thread.join().unwrap_or(false)
+        thread.join().unwrap_or_else(|_| std::process::exit(CRASHED))
     });
     if !holds {
         std::process::exit(1);
     }
 }
 
+/// As Rust itself ends after a panic. What does not hold ends with 1.
+const CRASHED: i32 = 101;
 const BOTH_RULES: [Rules; 2] = [Rules::Old, Rules::New];

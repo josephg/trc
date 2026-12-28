@@ -50,11 +50,11 @@ fn play(world: &World, asked: &Asked, body: &Body, rules: Rules, watched: bool) 
     let mut a = Asker::new(world, rules, Mode::Check);
     a.settings.fuel = FUEL;
     a.sees = world.seen_from(&asked.name);
-    a.own = own(world, &body.own);
+    a.own = own(&body.own);
     let env = world.env_of(body.item);
     let mut open = Open::default();
     let mut cost = Cost::default();
-    let mut variables = BTreeMap::new();
+    let mut variables = Entered::new();
     let mut said: Vec<Option<Answered>> = vec![];
     let mut asked_before: FxHashMap<Term, usize> = FxHashMap::default();
     let mut ids: Vec<QuestionId> = vec![];
@@ -141,12 +141,15 @@ fn row(name: &str, cost: &Cost) {
 }
 
 /// All bodies once under each set of rules, on one thread and without tests: to measure the solver. What it takes to
-/// read the files is measured with `--only nobody`.
+/// read the files is measured with `--just read`.
 pub fn once(options: &Options) {
-    let (world, asked) = load_with_questions(options);
+    let (world, asked) = load_with_bodies(options);
+    if options.just.is_some() {
+        return;
+    }
     for rules in crate::BOTH_RULES {
         let (mut sum, mut too_deep) = (Cost::default(), 0);
-        for asked in asked.iter().filter(|a| a.from == From::Play) {
+        for asked in &asked {
             for body in &asked.bodies {
                 let (ends, cost) = play(&world, asked, body, rules, false);
                 too_deep += u64::from(ends.iter().any(|end| end.verdict == Verdict::TooDeep));
@@ -164,8 +167,7 @@ pub fn all(options: &Options) -> bool {
     /// Bodies with more events are not watched: that takes the square of their number.
     const WATCHED: usize = 400;
     const THREADS: usize = 6;
-    let (mut world, asked) = load_with_questions(options);
-    let asked: Vec<Asked> = asked.into_iter().filter(|a| a.from == From::Play).collect();
+    let (mut world, asked) = load_with_bodies(options);
     let (mut open_as_in_rustc, mut only_here, mut other_when_asked_anew, mut asked_anew, mut missed) = (0, 0, 0, 0, 0);
     let mut time = Duration::ZERO;
     for rules in crate::BOTH_RULES {
@@ -242,7 +244,7 @@ impl Found {
     fn look_at(&mut self, world: &World, asked: &Asked, body: &Body, rules: Rules, ends: &[End]) {
         let mut a = Asker::new(world, rules, Mode::Check);
         a.sees = world.seen_from(&asked.name);
-        a.own = own(world, &body.own);
+        a.own = own(&body.own);
         let env = world.env_of(body.item);
         let within = world.path(body.item);
         for end in ends {

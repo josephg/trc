@@ -232,8 +232,7 @@ enum Lifetimes {
 }
 
 /// Asks, for one body after the other. It belongs to one thread, has the variables of the body, and keeps nothing for
-/// the
-/// project: that is in `Items::known`.
+/// the project: that is in `Items::known`.
 ///
 /// It goes as deep as the types and proofs do, so its thread needs a large stack: `STACK`.
 pub struct Asker<'w, I> {

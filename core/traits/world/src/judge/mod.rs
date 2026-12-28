@@ -43,9 +43,15 @@ pub fn load(options: &Options) -> World {
     world
 }
 pub fn load_with_questions(options: &Options) -> (World, Vec<Asked>) {
+    load_with_files(options, files(options))
+}
+pub fn load_with_bodies(options: &Options) -> (World, Vec<Asked>) {
+    load_with_files(options, files(options).into_iter().filter(|(_, from)| *from == From::Play).collect())
+}
+fn load_with_files(options: &Options, files: Vec<(String, From)>) -> (World, Vec<Asked>) {
     let mut world = load(options);
     let mut asked = vec![];
-    for (name, from) in files(options) {
+    for (name, from) in files {
         asked.push(world.read_asked(&options.folder, &name, from).expect("a file of questions"));
     }
     (world, asked)
@@ -75,13 +81,11 @@ pub fn on_threads<X: Sync, Y: Send>(threads: usize, all: &[X], f: impl Fn(&X) ->
     results.into_iter().map(|(_, result)| result).collect()
 }
 
-/// Opaque types and coroutines have numbers of their own kinds; an item is one of the two.
-pub fn own(world: &World, items: &[ItemNumber]) -> Vec<Own> {
-    let own = |&ItemNumber(i): &ItemNumber| match world.coroutine(CoroutineId(i)) {
-        Some(_) => Own::Coroutine(CoroutineId(i)),
-        None => Own::Opaque(OpaqueId(i)),
-    };
-    items.iter().map(own).collect()
+/// What a body defines. The files don't say whether an item is an opaque type or a coroutine; as no item is both, it
+/// does no harm to name it as either.
+pub fn own(items: &[ItemNumber]) -> Vec<Own> {
+    let either = |&ItemNumber(i): &ItemNumber| [Own::Opaque(OpaqueId(i)), Own::Coroutine(CoroutineId(i))];
+    items.iter().flat_map(either).collect()
 }
 /// Somebody who asks what the crate of a file asks.
 pub fn asker<'w>(world: &'w World, asked: &Asked, question: &Question, rules: Rules) -> Asker<'w, World> {
@@ -93,7 +97,7 @@ pub fn asker<'w>(world: &'w World, asked: &Asked, question: &Question, rules: Ru
     let mut asker = Asker::new(world, rules, mode);
     asker.sees = world.seen_from(&asked.name);
     if question.asker == asked::Asker::Body {
-        asker.own = own(world, asked.own_of(question.within));
+        asker.own = own(asked.own_of(question.within));
     }
     asker
 }
@@ -104,28 +108,33 @@ pub fn env_of(world: &World, question: &Question) -> EnvId {
     }
 }
 
-/// The term with variables of this asker for those that it had in the file; the same one for the same number.
-pub fn enter(a: &mut Asker<World>, known: &mut BTreeMap<u32, Term>, term: Term) -> Term {
-    let mut wanted = BTreeMap::new();
+/// The variables of a file, by number and kind: rustc numbers each kind by itself.
+pub type Entered = BTreeMap<(u32, VarKind), Term>;
+
+fn numbered(kind: Kind) -> Option<(u32, VarKind)> {
+    match kind {
+        Kind::TypeVar(i) => Some((i, VarKind::Type)),
+        Kind::IntVar(i) => Some((i, VarKind::Integer)),
+        Kind::FloatVar(i) => Some((i, VarKind::Float)),
+        Kind::ConstVar(i) => Some((i, VarKind::Const)),
+        _ => None,
+    }
+}
+/// The term with variables of this asker for those that it had in the file, for each the same one every time.
+pub fn enter(a: &mut Asker<World>, entered: &mut Entered, term: Term) -> Term {
+    let mut wanted = vec![];
     a.terms.visit(term, &mut |t| {
-        let kind = match a.terms.kind(t) {
-            Kind::TypeVar(i) => Some((i, VarKind::Type)),
-            Kind::IntVar(i) => Some((i, VarKind::Integer)),
-            Kind::FloatVar(i) => Some((i, VarKind::Float)),
-            Kind::ConstVar(i) => Some((i, VarKind::Const)),
-            _ => None,
-        };
-        wanted.extend(kind);
+        wanted.extend(numbered(a.terms.kind(t)));
         a.terms.has(t, Flags::VAR)
     });
-    for (i, kind) in wanted {
-        known.entry(i).or_insert_with(|| a.variable(kind));
+    for variable in wanted {
+        entered.entry(variable).or_insert_with(|| a.variable(variable.1));
     }
     a.terms.map(term, &mut |terms, t, _| {
         if !terms.has(t, Flags::VAR) {
             return Some(t);
         }
-        terms.kind(t).variable().map(|i| known[&i])
+        numbered(terms.kind(t)).map(|variable| entered[&variable])
     })
 }
 /// With variables numbered by first use and lifetimes erased: the form in which bindings are compared.
@@ -163,7 +172,7 @@ pub struct Got {
 
 pub fn answer(a: &mut Asker<World>, question: &Question, env: EnvId) -> Got {
     let goal = a.terms.erase(question.goal);
-    let mut variables = BTreeMap::new();
+    let mut variables = Entered::new();
     let goal = enter(a, &mut variables, goal);
     let is_trait = matches!(a.terms.kind(goal), Kind::Trait(_) | Kind::ForAll(_));
     let Outcome { verdict, choice } = a.try_all(vec![Pending::new(goal, env)]);

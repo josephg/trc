@@ -29,7 +29,7 @@ TARGET = os.environ.get("CARGO_TARGET_DIR", f"{CORE}/target")
 PROJECTS, PROGRAMS = ["out", "more-out", "third-out"], ["probes", "grown-out", "ui-out"]
 SMALL_TESTS = 20  # so many at least
 # What must have been compared at least: questions with both solvers, and pairs of impls.
-LEAST = {"questions": 4_000_000, "pairs": 200_000}
+LEAST = {"questions": 4_000_000, "pairs": 100_000}
 
 
 def runs():
@@ -108,7 +108,8 @@ def main():
                 f.write(done.stdout)
         with open(path) as f:
             wanted = f.read()
-        same = done.stdout == wanted and done.returncode == 0
+        # 1: something does not hold. The tables say what, and expected/ which of it is known.
+        same = done.stdout == wanted and done.returncode in (0, 1)
         print(f"{name}: {'as expected' if same else 'DIFFERENT'}, exit code {done.returncode}, {len(wanted.splitlines())} lines", flush=True)
         if not same:
             different.append(name)

@@ -386,8 +386,7 @@ impl<'w, I: Items> Asker<'w, I> {
         true
     }
     /// If there are only impls, and none goes before another. One is chosen as it is; of several, two that may hold
-    /// settle
-    /// it: nothing further on can change that.
+    /// settle it: nothing further on can change that.
     fn select_impl(
         &mut self,
         g: &TraitGoal,
