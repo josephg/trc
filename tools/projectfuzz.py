@@ -787,6 +787,8 @@ KNOWN = {
     "a build fails and names no error": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and f.is_silent, False),
     # The same words, but nothing is wrong any more.
     "a mended project fails and names no error": (lambda f, s: f.kind == "EXIT" and not f.more and not f.less and "failed: Elsewhere" in f.what, False),
+    # An error left the `Mutex` of `other_inst` in pre.rs broken. Seen once in about 6,000 edits.
+    "the process ends, as an error has broken a lock": (lambda f, s: f.kind == "DIED" and "pre.rs" in f.what and "PoisonError" in f.what, False),
     "a full table asks for a new process": (lambda f, s: f.kind == "RESTART" and "tables are full" in f.what, False),
 }
 
