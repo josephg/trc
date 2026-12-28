@@ -4,6 +4,9 @@
 # Else a branch that changes core/ also meets rustc's tests (tools/against.py), and none may get worse, unless one of its commits says why: a line `Worse tests: REASON`.
 # Nothing changes here before all has passed; if it fails, mend the branch and call this again.
 set -euo pipefail
+
+# A function, as bash reads a script while it runs: this file may change meanwhile, by the landing itself.
+land() {
 [ $# -ge 2 ] || { sed -n 2,5p "$0"; exit 2; }
 root=$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)"); cd "$root"
 branch=$(git rev-parse --verify "$1^{commit}") main=$(git rev-parse main)
@@ -30,3 +33,6 @@ cd "$root"
 git merge --quiet --ff-only "$merge"
 git push origin main
 echo "landed: $(git log -1 --format='%h %s')"
+}
+
+land "$@"; exit
