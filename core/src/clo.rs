@@ -1943,7 +1943,7 @@ impl Fx<'_> {
         if matches!(self.t().kind(), k::OR | k::COMMA) {
             self.err("expected something after this attribute");
         }
-        if r & crate::collect::OFF == 0 {
+        if !r.cut_out() {
             return false;
         }
         while !matches!(self.t().kind(), k::OR | k::COMMA | k::EOF) {

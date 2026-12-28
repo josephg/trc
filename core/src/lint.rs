@@ -1107,7 +1107,7 @@ pub fn regions(g: &G, made: bool) -> Vec<(u32, u32)> {
         }
     }
     // `#![cfg(..)]` at the start may cut out the whole file.
-    l.retain(|x| guard(|| crate::collect::inner(g, x.0).1 & crate::attr::OFF == 0).unwrap_or(true));
+    l.retain(|x| guard(|| !crate::collect::inner(g, x.0).1.cut_out()).unwrap_or(true));
     if made {
         l.extend(g.expansions());
     }

@@ -694,7 +694,6 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         entries: Default::default(),
         forced: Default::default(),
         reading: job.shared(|g| g.reading),
-        weaks: Default::default(),
         marks: Default::default(),
         later: Default::default(),
         bare: Default::default(),

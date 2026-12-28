@@ -7483,7 +7483,6 @@ pub fn at_mac(g: &G, p: u32) -> bool {
     }
     q != p && g.tok(q).kind() == k::MACID
 }
-pub use crate::attr::{BUILTIN, EXPORTED, LOCAL_INNER, SEMI, USED};
 /// Resolves imports of macros; is there progress? Those of the prelude, as in `use format_args as f`, stand behind all
 /// others.
 pub fn macro_imports(g: &G) -> bool {
