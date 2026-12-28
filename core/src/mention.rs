@@ -45,11 +45,11 @@ fn may_fail(g: &G, mut p: u32) -> bool {
 pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
     let (mut on, ty) = (!dead, |t: Ty| res(g, b.ltres, t));
     for i in b.insts {
-        match i.op {
+        match i.op() {
             op::LABEL => on = !dead,
             op::NOP if i.note() == Note::DeadBranch => on = true,
             op::NOP if i.note() == Note::DeadDrop && on => out.push(Item::Drop(ty(i.ty))),
-            op::JMP | op::RET | op::RETG | op::TRAP => on = false,
+            o if o.ends() => on = false,
             _ if !on => {}
             op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(Ty::of_bits(i.b)))),
             op::FNADDR if i.a == 0 => match g.tys[ty(Ty::of_bits(i.b))] {
@@ -86,7 +86,7 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
 /// unlike those of the fns that it calls.
 pub fn values(g: &G, b: &Ir) {
     for i in b.insts {
-        if matches!(i.op, op::ACONST | op::ACADDR) {
+        if matches!(i.op(), op::ACONST | op::ACADDR) {
             crate::ceval::inst(g, ConstId::at(i.a), res(g, b.ltres, Ty::of_bits(i.b)));
         }
     }
@@ -106,9 +106,9 @@ pub fn endless(g: &G, raw: &Kept, b: &Ir, f: CallableBits) {
     let next = |b: &Ir, out: &mut Vec<Ty>| {
         let mut on = false;
         for i in b.insts {
-            match i.op {
+            match i.op() {
                 op::NOP if i.note() == Note::DeadBranch => on = true,
-                op::LABEL | op::JMP | op::RET | op::RETG | op::TRAP => on = false,
+                o if o == op::LABEL || o.ends() => on = false,
                 op::CALL | op::CALLG if on && i.a & GENF != 0 => {
                     let c = b.gcalls[(i.a & !GENF) as usize];
                     if c.0 == f && c.2 == TUPLE {

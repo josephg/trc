@@ -15,7 +15,7 @@ fn root_of(b: &Body, mut q: u32) -> u32 {
 fn by_flag(b: &Body) -> Vec<bool> {
     let (mut moved, mut known) = (vec![false; b.paths.len()], vec![true; b.paths.len()]);
     for x in &b.insts {
-        match x.op {
+        match x.op() {
             op::MOVEP => moved[root_of(b, x.a) as usize] = true,
             op::VARP => known[root_of(b, x.a) as usize] = false,
             _ => {}
@@ -582,7 +582,7 @@ impl Fx<'_> {
         });
         settled.set(n, [boxes.len(), through.len(), placed.len()]);
     }
-    fn ev(&mut self, o: u8, a: u32, b: u32) {
+    fn ev(&mut self, o: Op, a: u32, b: u32) {
         if !self.dead || self.ghost {
             self.raw(o, Mode::NONE, t::UNIT, a, b);
             self.d.moved = true;
@@ -643,7 +643,7 @@ impl Fx<'_> {
                 break;
             }
             let i = &self.b.insts[ri(p)];
-            match i.op {
+            match i.op() {
                 op::ELEM | op::FIELD | op::PADD => {}
                 op::LOAD | op::CALL | op::CALLG => {
                     ptr = i.ty != Ty::NONE && mods(i.ty) != 0;
@@ -734,10 +734,8 @@ impl Fx<'_> {
     /// Behind each instruction, in a body that may own something: if a panic may come out of it, notes what is to be
     /// dropped then.
     #[inline]
-    pub(super) fn may_unwind(&mut self, o: u8) {
-        if (o <= op::SHR
-            || o >= op::CHKIDX && o <= op::CHKNE
-            || matches!(o, op::CALL | op::CALLG | op::DROP | op::NEG | op::TRAP))
+    pub(super) fn may_unwind(&mut self, o: Op) {
+        if o.may_panic()
             && self.unw
             && !self.dead
             && !self.cmode
@@ -1311,16 +1309,16 @@ impl Fx<'_> {
     /// has moved.
     #[cold]
     pub(super) fn through(&self, mut p: Ref) -> bool {
-        while rk(p) == TMP && matches!(self.b.insts[ri(p)].op, op::FIELD | op::PADD | op::ELEM) {
+        while rk(p) == TMP && matches!(self.b.insts[ri(p)].op(), op::FIELD | op::PADD | op::ELEM) {
             p = self.b.insts[ri(p)].a;
         }
-        rk(p) == TMP && self.b.insts[ri(p)].op == op::LOAD
+        rk(p) == TMP && self.b.insts[ri(p)].op() == op::LOAD
     }
     /// Would building a value at `d` overwrite one in flight, which an exit from here on has yet to drop?
     pub(super) fn clash(&self, d: Dst, m: usize) -> bool {
         // Where offsets are not known yet, a part has an address of its own.
         let base = |mut p: Ref| {
-            while rk(p) == TMP && matches!(self.b.insts[ri(p)].op, op::FIELD | op::PADD | op::ELEM) {
+            while rk(p) == TMP && matches!(self.b.insts[ri(p)].op(), op::FIELD | op::PADD | op::ELEM) {
                 p = self.b.insts[ri(p)].a;
             }
             p
@@ -1341,7 +1339,7 @@ impl Fx<'_> {
                 let d = self.memlocal(e.ty());
                 self.put(d, e);
                 if let M(q, 0) = e.v() {
-                    if !self.cmode && rk(q) == TMP && self.b.insts[ri(q)].op == op::ACADDR {
+                    if !self.cmode && rk(q) == TMP && self.b.insts[ri(q)].op() == op::ACADDR {
                         self.b.shared.push((ri(d.p) as u32, q));
                     }
                 }
@@ -1845,7 +1843,7 @@ impl Fx<'_> {
         }
         for i in 0..self.b.insts.len() {
             let x = &mut self.b.insts[i];
-            if x.op == op::DROP && x.ty == Ty::NONE {
+            if x.op() == op::DROP && x.ty == Ty::NONE {
                 if kind == CallBy::FnOnce {
                     x.ty = clo;
                 } else {
@@ -1921,7 +1919,7 @@ impl Fx<'_> {
                 LOC | ADDR => b.lroot.get(ri(r)).map_or(NONE, |q| q.wrapping_sub(1)),
                 _ => NONE,
             };
-            match i.op {
+            match i.op() {
                 op::FIELD | op::PADD | op::ELEM => of[n] = root(&of, i.a),
                 // What a box in it points to is a part of it.
                 op::LOAD if i.ty == Ty::NONE || i.ty == t::USIZE || mods(i.ty) != 0 => of[n] = root(&of, i.a),
@@ -1940,7 +1938,7 @@ impl Fx<'_> {
                         lent[q as usize] = true;
                     }
                 }
-                _ => crate::inline::each_ref(&mut i.clone(), &mut extra, |r| {
+                _ => i.clone().each_ref(&mut extra, |r| {
                     let q = root(&of, *r);
                     if q != NONE {
                         lent[q as usize] = true;
@@ -1957,9 +1955,9 @@ impl Fx<'_> {
     fn only_copied(&mut self) {
         for i in 0..self.b.insts.len() {
             let x = self.b.insts[i];
-            if x.op == op::MOVEP && x.b != NONE && self.builtin(COPY, self.b.paths[x.a as usize].ty) == Answer::Yes {
+            if x.op() == op::MOVEP && x.b != NONE && self.builtin(COPY, self.b.paths[x.a as usize].ty) == Answer::Yes {
                 let x = &mut self.b.insts[i];
-                (x.op, x.a, x.b) = (op::NOP, 0, 0);
+                (x.op, x.a, x.b) = (op::NOP.into(), 0, 0);
             }
         }
     }
@@ -2015,7 +2013,7 @@ impl Fx<'_> {
             }
         };
         for x in &b.insts {
-            match x.op {
+            match x.op() {
                 op::MOVEP => {
                     up(&mut used, x.a);
                     up(&mut own, x.a);
@@ -2092,7 +2090,7 @@ impl Fx<'_> {
                 }
                 b.due.get(nd).is_some_and(|d| d.0 == i)
                     || matches!(
-                        b.insts[i as usize].op,
+                        b.insts[i as usize].op(),
                         op::LABEL
                             | op::JMP
                             | op::BRT
@@ -2106,7 +2104,7 @@ impl Fx<'_> {
                             | op::VARP
                             | op::DROP
                     )
-                    || strict && b.insts[i as usize].op == op::NOP
+                    || strict && b.insts[i as usize].op() == op::NOP
             })
             .collect();
         let (mut nodes, mut due, mut chain, mut sets): (
@@ -2125,7 +2123,7 @@ impl Fx<'_> {
         let mut reached = vec![false; b.labels.len()];
         let mut flag = vec![NONE; np];
         let mut late: Vec<(u32, u32)> = vec![];
-        let lent = if evs.iter().any(|&i| self.b.insts[i as usize].op == op::VARP) {
+        let lent = if evs.iter().any(|&i| self.b.insts[i as usize].op() == op::VARP) {
             self.lent_out()
         } else {
             vec![]
@@ -2253,7 +2251,7 @@ impl Fx<'_> {
                     && live
                     && b.due.get(nd).is_some_and(|d| {
                         d.0 == i
-                            && !((x.op != op::DROP || x.b == NONE)
+                            && !((x.op() != op::DROP || x.b == NONE)
                                 && tos.is_empty()
                                 && run.last().map_or(NONE, |r| r.0) == d.1
                                 && was == cur)
@@ -2262,7 +2260,7 @@ impl Fx<'_> {
                     // What a drop is about is gone if it panics, or the new value is there instead.
                     then.clone_from(&cur);
                     let cur = &mut then;
-                    if x.op == op::DROP && x.b != NONE {
+                    if x.op() == op::DROP && x.b != NONE {
                         below(x.b, &mut |q| put(cur, q, false, false));
                     }
                     let cut = |run: &mut Vec<(u32, u32, u32)>, lowest: &mut Vec<u32>, k: usize| {
@@ -2413,10 +2411,10 @@ impl Fx<'_> {
                         due.push((i, top));
                     }
                 }
-                match x.op {
+                match x.op() {
                     _ if live
                         && !matches!(
-                            x.op,
+                            x.op(),
                             op::LABEL
                                 | op::JMP
                                 | op::BRT
@@ -2442,9 +2440,9 @@ impl Fx<'_> {
                     }
                     // A branch that is not taken: what would be dropped there, see `mention`.
                     op::NOP if !live => ghost = x.note() == Note::DeadBranch,
-                    _ if !live && ghost => match x.op {
+                    _ if !live && ghost => match x.op() {
                         op::INITP | op::MOVEP => {
-                            let on = x.op == op::INITP;
+                            let on = x.op() == op::INITP;
                             below(x.a, &mut |q| put(&mut cur, q, on, true));
                         }
                         op::DROP => {
@@ -2462,20 +2460,27 @@ impl Fx<'_> {
                                 below(x.b, &mut |q| put(&mut cur, q, false, false));
                             }
                         }
-                        op::JMP | op::RET | op::RETG | op::TRAP => ghost = false,
+                        o if o.ends() => ghost = false,
                         _ => {}
                     },
                     _ if !live => {
-                        if last && x.op == op::DROP {
+                        if last && x.op() == op::DROP {
                             late.push((i, NONE));
                         }
                     }
                     op::JMP | op::BRT | op::BRF | op::YIELD => {
-                        let l = label(b, if matches!(x.op, op::JMP | op::YIELD) { x.a } else { x.b });
+                        let l = label(
+                            b,
+                            if matches!(x.op(), op::JMP | op::YIELD) {
+                                x.a
+                            } else {
+                                x.b
+                            },
+                        );
                         if join(&mut at, &mut reached, l, &cur) && seen[l] {
                             again = true;
                         }
-                        live = x.op != op::JMP;
+                        live = x.op() != op::JMP;
                     }
                     op::RET | op::RETG | op::TRAP => live = false,
                     op::INITP => {
@@ -2545,24 +2550,24 @@ impl Fx<'_> {
         let mut k = 0;
         for &i in &evs {
             let x = b.insts[i as usize];
-            if !matches!(x.op, op::INITP | op::MOVEP | op::VARP) {
+            if !matches!(x.op(), op::INITP | op::MOVEP | op::VARP) {
                 continue;
             }
             let mut l = vec![];
-            if x.op != op::VARP {
+            if x.op() != op::VARP {
                 below(x.a, &mut |q| {
                     if flag[q as usize] != NONE {
                         l.push(flag[q as usize]);
                     }
                 });
             }
-            let on = Mode::flag(x.op == op::INITP);
+            let on = Mode::flag(x.op() == op::INITP);
             let y = &mut b.insts[i as usize];
             match l[..] {
-                [] => (y.op, y.a, y.b) = (op::NOP, 0, 0),
-                [f] => (y.op, y.x, y.a, y.b) = (op::DSET, on, f, 0),
+                [] => (y.op, y.a, y.b) = (op::NOP.into(), 0, 0),
+                [f] => (y.op, y.x, y.a, y.b) = (op::DSET.into(), on, f, 0),
                 _ => {
-                    (y.op, y.x, y.a, y.b) = (op::DSET, on, b.extra.len() as u32, l.len() as u32);
+                    (y.op, y.x, y.a, y.b) = (op::DSET.into(), on, b.extra.len() as u32, l.len() as u32);
                     b.extra.extend(l);
                 }
             }

@@ -180,6 +180,7 @@ fn reserve_one(bytes: usize) -> Stretch {
 /// No page is larger.
 pub const PAGE: usize = 1 << 16;
 /// Zeroing one huge page costs about as much as this many bytes' worth of faults on small ones.
+#[cfg(target_os = "linux")]
 const SMALL: usize = 256 << 10;
 #[cfg(target_os = "linux")]
 extern "C" {

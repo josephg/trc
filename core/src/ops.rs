@@ -301,13 +301,13 @@ impl<'g> Fx<'g> {
         self.call_tr(self.lang_tr(l), 0, &[t], base, ND, Ty::NONE)
     }
     /// Enums without fields that derive the comparison: registers are compared.
-    fn cmp_tag(&self, o: u8, t: Ty) -> bool {
+    fn cmp_tag(&self, o: Op, t: Ty) -> bool {
         !t.is_local()
             && mods(t) == 0
             && !t.is_prim()
             && self
                 .adt_of(t)
-                .is_some_and(|a| self.g.adts[a].der >> if o <= op::NE { 0 } else { 2 } & 1 != 0)
+                .is_some_and(|a| self.g.adts[a].der >> if matches!(o, op::EQ | op::NE) { 0 } else { 2 } & 1 != 0)
             && self.is_cenum(t)
     }
     /// The value of `e`, which is only looked at: nothing is moved.
@@ -408,7 +408,7 @@ impl<'g> Fx<'g> {
     pub(super) fn over_cmp(&mut self, tk: u32, l: E) -> E {
         self.gated("cannot call non-const operator");
         let (st, at) = (self.st, self.p - 1);
-        let o = (tk - k::EQEQ) as u8 + op::EQ;
+        let o = Op::of_token(tk);
         let lt = self.sh(l.ty());
         let tag = self.cmp_tag(o, lt);
         let place = l;
@@ -424,7 +424,11 @@ impl<'g> Fx<'g> {
         let w = if tag {
             lt
         } else {
-            let tr = self.lang_tr(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD });
+            let tr = self.lang_tr(if matches!(o, op::EQ | op::NE) {
+                La::EQ
+            } else {
+                La::PARTIAL_ORD
+            });
             self.other(tr, lt)
         };
         let r = self.binary(4, w, ND);
@@ -435,7 +439,12 @@ impl<'g> Fx<'g> {
             r
         };
         // For most types only one impl orders them, and that tells the type on the right: `slice < &vec`.
-        let r = if o > op::NE && w != Ty::NONE && !tag && self.refs_differ(w, r.ty()) && !self.ordered(lt, r.ty()) {
+        let r = if !matches!(o, op::EQ | op::NE)
+            && w != Ty::NONE
+            && !tag
+            && self.refs_differ(w, r.ty())
+            && !self.ordered(lt, r.ty())
+        {
             self.coerce(r, w)
         } else {
             r
@@ -488,7 +497,7 @@ impl<'g> Fx<'g> {
             && self.sh(self.der(w).1) != self.sh(self.der(f).1)
     }
     /// Compares two places or values, whatever they are.
-    pub(super) fn cmp_places(&mut self, o: u8, mut l: E, mut r: E) -> E {
+    pub(super) fn cmp_places(&mut self, o: Op, mut l: E, mut r: E) -> E {
         loop {
             let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
             if mods(a) == 0 || mods(b) == 0 || self.der(a).0 > MUTREF || self.der(b).0 > MUTREF {
@@ -568,7 +577,7 @@ impl<'g> Fx<'g> {
         mods(to) == 0 && self.adt_of(to).is_some() && !self.has_lang(La::EQ, to)
     }
     /// Calls the method of `PartialEq` or `PartialOrd` for these two.
-    fn cmp_call(&mut self, o: u8, l: E, r: E) -> E {
+    fn cmp_call(&mut self, o: Op, l: E, r: E) -> E {
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
         let base = self.args.len();
         self.push_ref(l);
@@ -589,7 +598,7 @@ impl<'g> Fx<'g> {
     }
     /// Raw pointers with something besides the address: that counts where the address is the same.
     #[cold]
-    pub(super) fn fat_cmp(&mut self, o: u8, l: E, r: E) -> E {
+    pub(super) fn fat_cmp(&mut self, o: Op, l: E, r: E) -> E {
         let r = self.rv(r);
         let (F(a, m), F(b, n)) = (self.unpack(l).v(), self.unpack(r).v()) else {
             unreachable!()
@@ -1599,7 +1608,7 @@ impl<'g> Fx<'g> {
         self.variants(&ad, ty, a, &[], &mut |s, fi| {
             let Some(fi) = fi else {
                 let wide = s.wide_disc(ty);
-                let cmp = |s: &mut Self, o: u8| {
+                let cmp = |s: &mut Self, o: Op| {
                     if let Some(w) = wide {
                         return s.wcmp(o, E::new(w, M(a.0, a.1)), E::new(w, M(b.0, b.1)));
                     }

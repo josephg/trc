@@ -387,7 +387,7 @@ impl<'g> Fx<'g> {
     }
     /// Does the operator `o` take no value of type `ty`, as a `char`?
     #[inline]
-    pub(super) fn operand_is_no_number(&self, ty: Ty, o: u8) -> bool {
+    pub(super) fn operand_is_no_number(&self, ty: Ty, o: Op) -> bool {
         let ty = self.sh(ty);
         ty == t::CHAR || mods(ty) != 0 || ty == t::BOOL && !matches!(o, op::AND | op::OR | op::XOR)
     }
@@ -437,10 +437,10 @@ impl<'g> Fx<'g> {
         let r = self.s(e);
         // As with integers, a literal takes the target type.
         let mut l = r;
-        while rk(l) == TMP && self.b.insts[ri(l)].op == op::NEG {
+        while rk(l) == TMP && self.b.insts[ri(l)].op() == op::NEG {
             l = self.b.insts[ri(l)].a;
         }
-        if from.is_local() && rk(l) == TMP && self.b.insts[ri(l)].op == op::FCONST && self.is_flo(to) {
+        if from.is_local() && rk(l) == TMP && self.b.insts[ri(l)].op() == op::FCONST && self.is_flo(to) {
             self.must(to, from);
         }
         if self.sh(from) == to {
@@ -529,12 +529,12 @@ impl<'g> Fx<'g> {
                 // What `big` makes where literals may be too large: it is of the type `to`.
                 if let (S(r), true) = (e.v(), is_int(to)) {
                     let mut l = r;
-                    while rk(l) == TMP && matches!(self.b.insts[ri(l)].op, op::NEG | op::NOT) {
+                    while rk(l) == TMP && matches!(self.b.insts[ri(l)].op(), op::NEG | op::NOT) {
                         l = self.b.insts[ri(l)].a;
                     }
                     if rk(l) == TMP {
                         let i = self.b.insts[ri(l)];
-                        if i.op == op::CAST && i.b == t::I64.bits() && self.b.cval(i.a).is_some() {
+                        if i.op() == op::CAST && i.b == t::I64.bits() && self.b.cval(i.a).is_some() {
                             self.must(to, from);
                             return E::new(to, S(r));
                         }
@@ -568,7 +568,7 @@ impl<'g> Fx<'g> {
                 if mods(to) != 0 && self.der(to).0 >= CPTR && self.cls(to) == Cls::Scalar {
                     let S(r) = e.v() else { return e.typed(to) };
                     let mut l = r;
-                    while rk(l) == TMP && matches!(self.b.insts[ri(l)].op, op::NEG | op::NOT) {
+                    while rk(l) == TMP && matches!(self.b.insts[ri(l)].op(), op::NEG | op::NOT) {
                         l = self.b.insts[ri(l)].a;
                     }
                     if self.b.cval(l).is_some() {
