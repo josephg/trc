@@ -189,7 +189,7 @@ impl Here<'_, '_> {
         let w = self.w;
         if let Some(i) = w.inherents.get(&id) {
             let mut types = Types::new(w.global(), Params::of(&i.generics.kinds));
-            return Ok((None, vec![types.of(self, i.self_ty)?]));
+            return Ok((None, vec![types.of(self, i.self_ty.erased)?]));
         }
         let i = w.w.impl_(id);
         let mut types = Types::new(w.global(), Params::of(&i.params));

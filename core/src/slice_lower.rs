@@ -561,7 +561,7 @@ impl<'g> Fx<'g> {
         code: &lc::Code,
         body: &items_of::Body,
     ) -> super::slice::Res<()> {
-        let (unwinds, params, ret) = (self.unw, &*body.generics.kinds, body.ret);
+        let (unwinds, params, ret) = (self.unw, &*body.generics.kinds, body.ret.erased);
         // Types of closures are new each time that a body is read.
         // In the second reading, for arguments without a size, pointers to parameters are of another class.
         let is_usual = code.fns.len() == 1 && !self.wide;

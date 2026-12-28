@@ -99,8 +99,8 @@ impl<'w> Layouts<'w> {
                 // Hardly any struct ends so, and only by its own parameter or by a slice.
                 !adt.is_enum
                     && last.is_some_and(|last| {
-                        matches!(self.k(last), K::Param(_) | K::Slice | K::Primitive(P::Str)) && {
-                            let last = self.with(last, t);
+                        matches!(self.k(last.erased), K::Param(_) | K::Slice | K::Primitive(P::Str)) && {
+                            let last = self.with(last.erased, t);
                             last != t && matches!(self.k(last), K::Slice | K::Dyn | K::Primitive(P::Str))
                         }
                     })
@@ -135,7 +135,7 @@ impl<'w> Layouts<'w> {
             K::Adt(d) => {
                 let adt = &self.w.adts[&d];
                 let fields = adt.variants.get(variant as usize).map_or(&[][..], |v| &v.fields);
-                fields.iter().map(|field| self.with(field.ty, t)).collect()
+                fields.iter().map(|field| self.with(field.ty.erased, t)).collect()
             }
             _ => vec![],
         }

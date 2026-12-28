@@ -54,7 +54,7 @@ fn wanted<'a>(world: &'a World, read: &'a Read) -> Wanted<'a> {
     Wanted {
         code: &read.code,
         params: &body.generics.kinds,
-        ret: body.ret,
+        ret: body.ret.erased,
         unwinds: true,
         overflow: Overflow::Checked,
     }
@@ -230,7 +230,7 @@ fn turn(name: &str, world: &World, same: &Path) {
         let mut lower = |body: BodyId, code: &Code| {
             let Some(class) = class(body) else { return };
             let params = &world.bodies[body.index()].generics.kinds;
-            let ret = world.bodies[body.index()].ret;
+            let ret = world.bodies[body.index()].ret.erased;
             let start = Instant::now();
             let is_done = lowerer
                 .lower(&mut layouts, Wanted { code, params, ret, unwinds: true, overflow: Overflow::Checked })
