@@ -140,6 +140,24 @@ fn row(name: &str, cost: &Cost) {
     );
 }
 
+/// All bodies once under each set of rules, on one thread and without tests: to measure the solver. What it takes to
+/// read the files is measured with `--only nobody`.
+pub fn once(options: &Options) {
+    let (world, asked) = load_with_questions(options);
+    for rules in crate::BOTH_RULES {
+        let (mut sum, mut too_deep) = (Cost::default(), 0);
+        for asked in asked.iter().filter(|a| a.from == From::Play) {
+            for body in &asked.bodies {
+                let (ends, cost) = play(&world, asked, body, rules, false);
+                too_deep += u64::from(ends.iter().any(|end| end.verdict == Verdict::TooDeep));
+                sum += cost;
+            }
+        }
+        row(name_of(rules), &sum);
+        println!("{too_deep} bodies too deep, {:.1?} in the solver", sum.time);
+    }
+}
+
 /// Whether all holds that must: no question moves without being woken, a finished one asked anew says the same, and
 /// none is left open that rustc could answer.
 pub fn all(options: &Options) -> bool {

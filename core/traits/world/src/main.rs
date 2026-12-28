@@ -13,6 +13,7 @@ const USAGE: &str = "derust-traits-world COMMAND FOLDER [--only CRATE,..] [--sho
   check FOLDER [--apart]        every answer against rustc's; --apart: each program in a world of its own
   one FOLDER CRATE play|world N one question, step by step
   bodies FOLDER                 the questions of bodies in their order, open ones waiting
+  once FOLDER                   the same on one thread and without tests, to measure the solver
   habits FOLDER [--just NAME]   what must always hold: order, threads, alone, few-bounds, crates, edits, lifetimes, overlap
   pairs FOLDER                  pairs of impls, each program in a world of its own
   pair FOLDER CRATE IMPL IMPL   two impls, step by step
@@ -71,6 +72,7 @@ fn main() {
                 compare::one(&options, word(2), from, word(4).parse().expect("the number of a question"));
             }
             "bodies" => return bodies::all(&options),
+            "once" => bodies::once(&options),
             "habits" => return habits::all(&options),
             "pairs" => pairs::apart(&options),
             "pair" => pairs::one(&options, word(2), word(3), word(4)),

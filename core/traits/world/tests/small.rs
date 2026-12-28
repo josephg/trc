@@ -139,7 +139,8 @@ fn associated_types() {
     on_deep_stack(|| {
         let mut body = world.body("");
         let goal = body.goal("<Map<Iter<'_, u8>, fn(&u8) -> ?a> as Iterator>::Item == ?b");
-        assert_eq!(body.asker.try_all(vec![Pending::new(goal, body.env)]).verdict, Yes);
+        // Whether `?a` is `Sized` is not known yet; what the item is, is.
+        assert_eq!(body.asker.try_all(vec![Pending::new(goal, body.env)]).verdict, Maybe);
         let string = body.ty("String");
         let a = body.ty("?a");
         assert!(body.asker.unify(a, string));
@@ -174,11 +175,10 @@ fn goals_for_all_lifetimes() {
         ("Static: Takes<&u8>", Yes),
         ("for<'a> Same: Pair<&'a u8, &'a u8>", Yes),
         ("for<'a, 'b> Same: Pair<&'a u8, &'b u8>", No),
-        ("for<'a> fn(&'a u8): Fn<(&'a u8,)>", Yes),
-        ("for<'a> fn(&'static u8): Fn<(&'a u8,)>", Yes),
+        ("for<'b> for<'a> fn(&'a u8): Fn<(&'b u8,)>", Yes),
+        ("for<'b> for<'a> fn(&'static u8, &'a u8): Fn<(&'b u8, &'b u8)>", No),
     ];
-    // The last one: which lifetime a pointer takes is asked when the lifetimes count, not here.
-    check(&world, "", &wanted[..wanted.len() - 1]);
+    check(&world, "", &wanted);
     check(
         &world,
         "<F> where for<'a> F: Fn<(&'a u8,)>",
