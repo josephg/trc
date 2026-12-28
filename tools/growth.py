@@ -257,6 +257,8 @@ KINDS = {addresses_that_wait: 3000, values_in_far_locals: 9000, calls_beside_vec
 # For each closure the borrow checker goes through all that the fn knows of the others: to be mended with loans-fast.
 SQUARE = {arms_that_move, questions, captures, set_later, bounds_that_follow}
 # In the last one the lists of bounds have to be copied for each fn.
+# With `-O`, and by time: what copies much memory takes few instructions.
+TIMED = {calls_beside_vectors}
 # With the warnings that rustc gives without being asked.
 LINTED = {items_cut_out, parts_cut_out, shared_imports}
 # A kind that gives two texts, a library and a program, is one with an error: what is said of it takes the time.
@@ -303,7 +305,7 @@ class Meter:
         self.time("empty", "fn main() {}")
         self.empty = self.time("empty", "fn main() {}")
 
-    def time(self, name, text, options=()):
+    def time(self, name, text, options=(), timed=False):
         refused = isinstance(text, tuple)
         if refused:
             library, text = text
@@ -312,7 +314,7 @@ class Meter:
         with open(path, "w") as f:
             f.write(text)
         command = [self.compiler, path, "-o", os.path.join(self.folder, "out"), "-j", "1", *self.options, *options]
-        return instructions(command, self.folder, refused) if self.counts else seconds(command, refused)
+        return instructions(command, self.folder, refused) if self.counts and not timed else seconds(command, refused)
 
     def library(self, text):
         path, out = os.path.join(self.folder, "library.rs"), os.path.join(self.folder, "liblibrary.rlib")
@@ -323,8 +325,8 @@ class Meter:
 
     def grows(self, kind, small):
         """The time at both sizes."""
-        options = ["--warnings"] if kind in LINTED else []
-        a, b = (max(0.0005, self.time(kind.__name__, kind(n), options) - self.empty) for n in (small, small * FACTOR))
+        options = ["--warnings"] if kind in LINTED else ["-O"] if kind in TIMED else []
+        a, b = (max(0.0005, self.time(kind.__name__, kind(n), options, kind in TIMED) - self.empty) for n in (small, small * FACTOR))
         return a, b
 
 
