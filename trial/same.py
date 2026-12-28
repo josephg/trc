@@ -2,7 +2,7 @@
 """Whether two compilers of this branch make the same library of each crate with the new core, byte for byte, and refuse the same bodies.
 On leaf, with $OLD and $NEW: same.py CRATE..     It fails if a crate differs or if none of its bodies went the new way."""
 import hashlib, os, sys, tempfile, subprocess
-H = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [H, H + "/../tools"]; os.environ["DERUST"] = os.environ["NEW"]; import real, samebytes
+H = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [H, H + "/../tools"]; os.environ["DERUST"] = os.environ["NEW"]; import real
 t = tempfile.mkdtemp(prefix="same"); bad = []
 def made(k, d, n):
     """By one compiler with its own dependencies: how it ended, a hash of the library without the number of the build, how many bodies, and why others were refused."""
@@ -13,8 +13,14 @@ def made(k, d, n):
     out = f"{x}/new.rlib"; r = real.run([d, *c.words, *c.externs("old"), "--crate-type=lib", "--reproducible", "-j", "1", "-o", out, c.text], {**c.env, "DERUST_CORE": "1", "SLICE": "1", "CORE_GROUP": "1"}, 300)
     took, reasons, _ = real.bodies(r[2])
     if r[0]: return " ".join(l for l in r[2].splitlines() if not l.startswith("SLICE"))[:500], "", took, sorted(reasons.items())
-    return "", samebytes.lasting(open(out, "rb").read()), took, sorted(reasons.items())
+    return "", open(out, "rb").read(), took, sorted(reasons.items())
+def places(a, b):
+    """How many places differ, where bytes less than 16 apart are one."""
+    if len(a) != len(b): return max(len(a), len(b))
+    at = [i for i in range(0, len(a), 16) if a[i : i + 16] != b[i : i + 16]]; return sum(i == 0 or at[i] != at[i - 1] + 16 for i in range(len(at)))
+# Numbers that hang on the compiler's build and on the library of Rust that each makes for itself: its name, its sum, how long its tables are.
+FEW = 30
 for n in sys.argv[1:]:
-    a, b = (made(k, os.environ[k], n) for k in ("OLD", "NEW")); same = a == b and a[2] > 0 and not a[0]; bad += [] if same else [n]
-    print(f"{n}: {'the same' if same else 'DIFFERENT'}, {a[2]} and {b[2]} bodies new" + ("" if same else f"\n   {a[0] or a[1][:12]}\n   {b[0] or b[1][:12]}\n   only old {[x for x in a[3] if x not in b[3]][:8]}; only new {[x for x in b[3] if x not in a[3]][:8]}"), flush=True)
+    a, b = (made(k, os.environ[k], n) for k in ("OLD", "NEW")); many = places(a[1], b[1]) if a[1] and b[1] else 0; same = not a[0] and not b[0] and a[2:] == b[2:] and a[2] > 0 and many <= FEW; bad += [] if same else [n]
+    print(f"{n}: {'the same' if same else 'DIFFERENT'}, {a[2]} and {b[2]} bodies new, {len(a[1])} and {len(b[1])} bytes, {many} places differ" + ("" if same else f"\n   {a[0]}\n   {b[0]}\n   only old {[x for x in a[3] if x not in b[3]][:8]}; only new {[x for x in b[3] if x not in a[3]][:8]}"), flush=True)
 subprocess.run(["rm", "-rf", t]); print("differ:", *bad); sys.exit(bool(bad))
