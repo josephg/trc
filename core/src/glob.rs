@@ -266,7 +266,7 @@ impl DiscIs {
 crate::zeroed_by! {
     DiscIs = DiscIs::Unknown;
 }
-/// How far the value of a `Konst` is, or with parameters its IR. Others may be waiting for it: in ceval.rs it is
+/// How far the value of a `Konst` is, or with parameters its IR. Others may be waiting for it: in ceval/named.rs it is
 /// told to other threads: what the rest of the row says is there with `Known`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -1290,9 +1290,9 @@ pub struct G {
     pub kbodies: VArr<ToldRef<crate::ir::Kept>, ConstId>,
     /// The IR of `const fn`s that constants have called.
     pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(CallableBits, bool), &'static crate::ir::Kept>>>,
-    /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
+    /// Instances of constants by the numbers that they depend on, see `ceval::instances`.
     pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(ConstId, Vec<i64>), KInstId>>>,
-    /// Statics that have an object but no value yet, see `ceval::settle`.
+    /// Statics that have an object but no value yet, see `ceval::turn`.
     pub declared: Mutex<Vec<ConstId>>,
     pub objs: VArr<ToldRef<Obj>>,
     pub objlock: crate::shared::One<Mutex<()>>,

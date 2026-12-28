@@ -1583,7 +1583,7 @@ impl<'g> Fx<'g> {
                 return E::new(k.ty.peek(), v);
             }
         }
-        // No constant can read it. `ceval::publish` or the writers of files make an address in a constant that of the
+        // No constant can read it. `machine::publish` or the writers of files make an address in a constant that of the
         // static, not of its slot.
         if self.cmode {
             return E::new(k.ty.peek(), L(mk(OBJ, k.obj.peek()), 0));
