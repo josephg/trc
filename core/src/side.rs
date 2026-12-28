@@ -97,6 +97,36 @@ impl BodyOf {
     }
 }
 
+/// Where a macro is defined: names in its rules may mean what they do there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DefinedIn {
+    /// It is a `macro_rules!` outside of fns, or none that has rules.
+    Items,
+    /// It is a `macro_rules!` in a fn, with this number in `X::locals`: it sees variables and labels of that.
+    Body(u32),
+    /// It is a `macro` in this module, and sees its names.
+    Module(u32),
+}
+impl DefinedIn {
+    const MODULE: u32 = 1 << 25;
+    const ITEMS: u32 = (1 << 26) - 1;
+    /// It has room in the payload of a token.
+    pub fn pack(self) -> u32 {
+        match self {
+            DefinedIn::Items => Self::ITEMS,
+            DefinedIn::Body(number) => number,
+            DefinedIn::Module(module) => Self::MODULE | module,
+        }
+    }
+    pub fn read(word: u32) -> DefinedIn {
+        match word {
+            Self::ITEMS => DefinedIn::Items,
+            Self::MODULE.. => DefinedIn::Module(word - Self::MODULE),
+            _ => DefinedIn::Body(word),
+        }
+    }
+}
+
 impl G {
     /// All that is beside the token at `q` of an expansion: for whoever copies it.
     #[inline]
@@ -126,10 +156,10 @@ impl G {
     pub fn call_of(&self, c: Context) -> u32 {
         self.tok(c.0)
     }
-    /// `Macro::at` of that macro.
+    /// Where that macro is defined.
     #[inline]
-    pub fn defined_at(&self, c: Context) -> u32 {
-        self.tok(c.0 + 1).payload()
+    pub fn defined_in(&self, c: Context) -> DefinedIn {
+        DefinedIn::read(self.tok(c.0 + 1).payload())
     }
 }
 
@@ -141,5 +171,8 @@ fn packs_what_it_reads() {
             let side = Side { origin, is_raw };
             assert_eq!(Side::read(side.pack()), side);
         }
+    }
+    for home in [DefinedIn::Items, DefinedIn::Body(0), DefinedIn::Body(7), DefinedIn::Module(0), DefinedIn::Module(7)] {
+        assert_eq!(DefinedIn::read(home.pack()), home);
     }
 }

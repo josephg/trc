@@ -1,6 +1,6 @@
 //! Enters what the walks have found in the tables of `G`: each list gets a stretch of its table, each name an entry in
 //! `Names`.
-use crate::{collect::*, glob::*, lex::*, mac::*, walk::INNER};
+use crate::{collect::*, glob::*, lex::*, linknames, mac::*};
 use std::sync::atomic::Ordering::*;
 
 /// Where the numbers in a piece start, by table.
@@ -29,14 +29,21 @@ pub struct Mods {
     pub up: Vec<u32>,
 }
 impl Mods {
-    /// The number of module or visibility `m`, for an item in module `of`.
+    /// The number of module `m`.
     #[inline]
-    pub fn get(&self, g: &G, m: u32, of: u32) -> u32 {
-        match m & IN {
-            0 => self.base + m,
-            UP => *self.up.get((m & !IN) as usize).unwrap_or_else(|| fail(0, "expected item")),
-            AT => m & !IN,
-            _ => within(g, of, m & !IN),
+    pub fn module(&self, m: ModuleRef) -> u32 {
+        match m.get() {
+            Near::Own(number) => self.base + number,
+            Near::Out(levels) => *self.up.get(levels as usize).unwrap_or_else(|| fail(0, "expected item")),
+            Near::Final(number) => number,
+        }
+    }
+    /// The number of the module in which an item in module `of` is visible.
+    #[inline]
+    pub fn vis(&self, g: &G, vis: VisRef, of: u32) -> u32 {
+        match vis.get() {
+            Seen::In(m) => self.module(m),
+            Seen::Path(p) => within(g, of, p),
         }
     }
 }
@@ -221,11 +228,11 @@ fn declared(g: &G, x: &Func) {
 }
 /// Enters the `macro`s of a piece.
 pub fn decls(g: &G, p: &Piece, mods: &Mods) {
-    for &(m, at, vis, tok) in &p.macros {
-        let at = mods.get(g, at, 0);
-        let vis = mods.get(g, vis, at);
-        if m.at.load(Relaxed) != GLOBAL {
-            m.at.store(HYGIENIC + at, Relaxed);
+    for &FoundMacro { is: m, module, vis, tok } in &p.macros {
+        let at = mods.module(module);
+        let vis = mods.vis(g, vis, at);
+        if m.defined_in() != DefinedIn::Items {
+            m.set_defined_in(DefinedIn::Module(at));
             g.mac.decls.put(true);
         }
         g.names.get_mut().reserve(1);
@@ -252,7 +259,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     let bases: Vec<Base> = list
         .iter()
         .map(|(_, p)| {
-            if p.hc {
+            if p.has_lone_copy {
                 g.hc.put(true);
             }
             names += p.entries();
@@ -297,15 +304,15 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
 }
 /// Notes which names the expansion `p` defines that a `macro` has written: `Shared::own`.
 fn note_own(g: &G, p: &Piece, mods: &Mods) {
-    let names = p.names.iter().map(|x| (x.m, x.sym, x.tok));
+    let names = p.names.iter().map(|x| (x.module, x.sym, x.tok));
     let imports = p
         .imports
         .iter()
-        .map(|x| (x.module, if x.flags & GLOB != 0 { 0 } else { x.name }, x.tok));
-    let macros = p.macros.iter().map(|x| (x.1, x.0.name, x.3));
+        .map(|x| (ModuleRef::of_bits(x.module), if x.flags & GLOB != 0 { 0 } else { x.name }, x.tok));
+    let macros = p.macros.iter().map(|x| (x.module, x.is.name, x.tok));
     for (m, sym, tok) in names.chain(imports).chain(macros) {
         if tok != NONE && g.site(tok, NONE) != NONE {
-            g.mac.own.get_mut().insert((mods.get(g, m, 0), sym));
+            g.mac.own.get_mut().insert((mods.module(m), sym));
         }
     }
 }
@@ -387,6 +394,15 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(Owner, u32)> {
     x.imports();
     x.bad
 }
+/// A name in a piece, as it goes into `Names`: with the final numbers.
+struct Entered {
+    module: u32,
+    sym: u32,
+    ty: Def,
+    val: Def,
+    vis: u32,
+    tok: u32,
+}
 /// A piece whose lists have got their places.
 struct Placed<'a> {
     g: &'a G,
@@ -398,29 +414,29 @@ struct Placed<'a> {
 }
 impl Placed<'_> {
     #[inline]
-    fn module(&self, m: u32) -> u32 {
-        self.mods.get(self.g, m, 0)
+    fn module(&self, bits: u32) -> u32 {
+        self.mods.module(ModuleRef::of_bits(bits))
     }
-    /// What an item of trait `tr` - 1 of the piece has from that, if not 0: the trait, the type `Self`, the list of
-    /// parameters and their number. Items of a trait have its parameters, `Self` first.
-    fn of_trait(&self, tr: u32) -> (HomeBits, Ty, u32, u32) {
-        if tr == 0 {
-            (HomeBits::OWN, Ty::NONE, 0, 0)
-        } else {
-            let t = &self.p.traits[tr as usize - 1];
-            (Home::Trait(self.b.trait_at(tr - 1)).into(), t::PARAM0, t.gt, t.np)
+    /// What an item of trait `tr` of the piece has from that: the trait, the type `Self`, the list of parameters and
+    /// their number. Items of a trait have its parameters, `Self` first.
+    fn of_trait(&self, tr: Maybe<TraitId>) -> (HomeBits, Ty, u32, u32) {
+        match tr.get() {
+            None => (HomeBits::OWN, Ty::NONE, 0, 0),
+            Some(tr) => {
+                let t = &self.p.traits[tr.row()];
+                (Home::Trait(self.b.trait_at(tr.bits())).into(), t::PARAM0, t.gt, t.np)
+            }
         }
     }
     fn fns(&self) {
         let Placed { g, p, b, .. } = *self;
         let staged = g.feat(Feature::StagedApi);
         for (i, x) in p.fns.iter().enumerate() {
-            let c = x.tr & CDEF != 0;
-            let (home, self_ty, igt, _) =
-                self.of_trait(x.tr & !(CDEF | INNER | KONST | INTRF | UNSAFE | RUST | ASYNC | TRACKED | FEATF | WIN));
-            let cabi = c || home.is_own() && x.body == 0 && x.tr & RUST == 0;
+            let is = |mark| x.marks.has(mark);
+            let (home, self_ty, igt, _) = self.of_trait(x.of_trait);
+            let cabi = is(FnMark::C) || home.is_own() && x.body.is_none() && !is(FnMark::RustBlock);
             let abi = if cabi { g.fn_abi(x.sig, x.abi) } else { 0 };
-            let feat = x.tr & (FEATF | UNSAFE) == FEATF && x.body != 0;
+            let feat = is(FnMark::TargetFeature) && !is(FnMark::Unsafe) && x.body.is_some();
             // Has it this attribute?
             let has = |n| {
                 let word = g.word_before(x.sig);
@@ -437,35 +453,30 @@ impl Placed<'_> {
                 FnId::at(b.fns + i as u32),
                 Func {
                     name: x.name,
-                    module: self.module(x.module),
+                    module: self.mods.module(x.module),
                     self_ty,
                     sig: x.sig,
-                    code: if x.body != 0 {
-                        FnCode::Text(x.body)
-                    } else {
-                        FnCode::None
-                    }
-                    .into(),
+                    code: x.body.map_or(FnCode::None, FnCode::Text).into(),
                     params: List::EMPTY,
                     ret: t::UNIT,
                     has_self: false,
                     sized: false,
                     cabi,
                     abi,
-                    win: x.tr & WIN != 0,
+                    win: is(FnMark::Win),
                     vari: false,
-                    unsaf: x.tr & UNSAFE != 0 || feat,
+                    unsaf: is(FnMark::Unsafe) || feat,
                     feat,
-                    asyn: x.tr & ASYNC != 0,
-                    inner: x.tr & INNER != 0,
-                    konst: x.tr & KONST != 0,
-                    track: x.tr & TRACKED != 0,
+                    asyn: is(FnMark::Async),
+                    inner: is(FnMark::HasItems),
+                    konst: is(FnMark::Const),
+                    track: is(FnMark::TrackCaller),
                     anon: false,
                     opaques: Maybe::NONE,
                     imp: 0,
                     gives: false,
                     inl: x.inl | if new { NEWFN } else { 0 },
-                    intr: if x.tr & INTRF != 0 {
+                    intr: if is(FnMark::Intrinsic) {
                         INTRINSICS.iter().position(|n| *n == g.name(x.name)).map_or(0, |i| i as u8 + 1)
                     } else {
                         0
@@ -482,7 +493,7 @@ impl Placed<'_> {
                 },
             );
         }
-        let bare = |x: &Fun| x.tr & (INTRF | CDEF) == INTRF;
+        let bare = |x: &FoundFn| x.marks.has(FnMark::Intrinsic) && !x.marks.has(FnMark::C);
         if p.fns.iter().any(bare) {
             g.bare.lock().unwrap().extend(
                 (0..p.fns.len())
@@ -497,59 +508,54 @@ impl Placed<'_> {
         if p.exports.is_empty() {
             return;
         }
-        let early = |x: &(u32, u32)| {
-            (crate::linknames::FIRST..crate::linknames::HANDLER).contains(&x.1)
-                || x.1 & 15 << 28 == crate::linknames::SECTION
+        let is_early = |x: &Export| {
+            (linknames::FIRST..linknames::HANDLER).contains(&x.name) || x.name & 15 << 28 == linknames::SECTION
         };
-        g.firsts.lock().unwrap().extend(
-            p.exports
-                .iter()
-                .filter(|x| early(x))
-                .map(|x| (ConstId::at((x.0 & !crate::linknames::OWN) + b.consts), x.1)),
-        );
-        g.exports.lock().unwrap().extend(
-            p.exports
-                .iter()
-                .filter(|x| !early(x) && !crate::linknames::llvm(g, (LinkedBits::of_bits(x.0), x.1), b.fns))
-                .map(|x| {
-                    (
-                        LinkedBits::of_bits(
-                            x.0 + if x.0 & crate::linknames::OWN != 0 {
-                                b.consts
-                            } else {
-                                b.fns
-                            },
-                        ),
-                        x.1,
-                    )
-                }),
-        );
+        let (early, others): (Vec<Export>, Vec<Export>) = p.exports.iter().partition(|x| is_early(x));
+        let firsts = early.iter().map(|x| (x.item.expect_static().nth(b.consts), x.name));
+        g.firsts.lock().unwrap().extend(firsts);
+        let linked = others.iter().filter(|x| !linknames::llvm(g, (x.item, x.name), b.fns)).map(|x| {
+            let item = match x.item.get() {
+                Linked::Fn(f) => f.nth(b.fns).into(),
+                Linked::Static(c) => c.nth(b.consts).into(),
+            };
+            (item, x.name)
+        });
+        g.exports.lock().unwrap().extend(linked);
     }
     fn consts(&self) {
         let Placed { g, p, b, .. } = *self;
         for (i, x) in p.consts.iter().enumerate() {
-            let (home, self_ty, igt, np) = self.of_trait(x.tr);
+            let (home, self_ty, igt, np) = self.of_trait(x.of_trait);
+            let static_kind = |is_mut| {
+                if is_mut {
+                    ConstKind::StaticMut
+                } else {
+                    ConstKind::Static
+                }
+            };
+            let (kind, unsaf, import, is_weak, tls) = match x.kind {
+                FoundConstKind::Const => (ConstKind::Const, false, ExternalBits::NONE, false, false),
+                FoundConstKind::Static { is_mut, is_thread_local } => {
+                    (static_kind(is_mut), is_mut, ExternalBits::NONE, false, is_thread_local)
+                }
+                FoundConstKind::Foreign { is_mut, is_safe, is_weak } => {
+                    (static_kind(is_mut), is_mut || !is_safe, External::Declared.into(), is_weak, false)
+                }
+            };
             g.consts.set(
                 ConstId::at(b.consts + i as u32),
                 Konst {
                     name: x.name,
-                    module: self.module(x.module),
+                    module: self.mods.module(x.module),
                     self_ty,
                     tok: x.tok,
-                    import: if x.kind & 4 != 0 {
-                        External::Declared.into()
-                    } else {
-                        ExternalBits::NONE
-                    },
+                    import,
                     ty: Told::new(Ty::NONE),
                     state: Told::new(ValueIs::Unknown),
-                    kind: match x.kind & 3 {
-                        0 => ConstKind::Const,
-                        1 => ConstKind::Static,
-                        _ => ConstKind::StaticMut,
-                    },
-                    unsaf: x.kind & 3 == 2 || x.kind & 12 == 4,
-                    val: Told::new((x.kind & (WEAK | 4) == WEAK | 4) as i64),
+                    kind,
+                    unsaf,
+                    val: Told::new(is_weak as i64),
                     obj: Told::new(0),
                     scalar: Told::new(false),
                     holds: Told::new(0),
@@ -559,7 +565,7 @@ impl Placed<'_> {
                     b0: BoundId::default(),
                     nb: 0,
                     vis: Told::new(0),
-                    tls: x.kind & (WEAK | 4) == WEAK,
+                    tls,
                 },
             );
         }
@@ -569,7 +575,7 @@ impl Placed<'_> {
         for (i, x) in p.adts.iter().enumerate() {
             let (id, ty) = (AdtId::at(b.adts + i as u32), Ty::at(b.ty + i as u32));
             let m = self.module(x.module);
-            let vis = mods.get(g, x.vis, m);
+            let vis = mods.vis(g, VisRef::of_bits(x.vis), m);
             g.adts
                 .set(id, Adt { module: m, ty, variants: x.variants.nth(b.variants), vis, ..*x });
             g.new_adt(ty, id, x.is_enum(), vis);
@@ -634,8 +640,8 @@ impl Placed<'_> {
         for (i, x) in p.impls.iter().enumerate() {
             let module = self.module(x.module);
             for y in &p.assoc[x.items as usize..(x.items + x.n) as usize] {
-                if dk(y.1) == d::FN {
-                    g.fns.at(FnId::of(b.item(y.1))).imp = g.base.impls + b.impls + i as u32 + 1;
+                if dk(y.item) == d::FN {
+                    g.fns.at(FnId::of(b.item(y.item))).imp = g.base.impls + b.impls + i as u32 + 1;
                 }
             }
             g.impls.set(
@@ -643,10 +649,11 @@ impl Placed<'_> {
                 Impl { module, items: x.items + b.assoc, id: TImplId::at(b.timpls + x.id.bits()), ..*x },
             );
             for j in x.items as usize..(x.items + x.n) as usize {
-                let (n, y, v) = p.assoc[j];
+                let FoundAssoc { name, item, vis } = p.assoc[j];
+                let is_near = vis == VisRef::within(ModuleRef::of_bits(x.module));
                 g.assoc.set(
                     b.assoc as usize + j,
-                    (n, b.item(y), if v == x.module { module } else { mods.get(g, v, module) }),
+                    (name, b.item(item), if is_near { module } else { mods.vis(g, vis, module) }),
                 );
             }
         }
@@ -658,17 +665,17 @@ impl Placed<'_> {
             if dk(n.val) == d::CONST {
                 g.mark(n.sym, 1);
             }
-            let e = g.names.at(n.m, n.sym);
+            let e = g.names.at(n.module, n.sym);
             let vis = if dk(n.val) == d::CTOR {
                 ctor_vis(g, &g.adts[AdtId::of(n.val)])
             } else {
                 n.vis
             };
             if (n.ty.is_some() && !e.define(0, n.ty, n.vis)) | (n.val.is_some() && !e.define(1, n.val, vis)) {
-                self.bad.push((n.m.into(), n.sym));
+                self.bad.push((n.module.into(), n.sym));
             }
             if dk(n.ty) == d::TRAIT {
-                g.names.at(n.m, SCOPE | di(n.ty) as u32).widen(g, 0, n.ty, n.vis);
+                g.names.at(n.module, SCOPE | di(n.ty) as u32).widen(g, 0, n.ty, n.vis);
             }
         }
     }
@@ -685,7 +692,7 @@ impl Placed<'_> {
                 Import {
                     module: m,
                     up: if x.up != 0 { x.up + b.steps } else { 0 },
-                    vis: mods.get(g, x.vis, m),
+                    vis: mods.vis(g, VisRef::of_bits(x.vis), m),
                     ..*x
                 },
             );
@@ -741,7 +748,7 @@ impl Base {
         self.atys += p.atys.len() as u32;
         self.titems += p.titems.len() as u32;
         self.impls += p.impls.len() as u32;
-        self.timpls += p.ntimpls;
+        self.timpls += p.trait_impls;
         self.assoc += p.assoc.len() as u32;
         self.imports += p.imports.len() as u32;
         self.steps += p.steps.len() as u32;
@@ -778,8 +785,8 @@ impl Base {
             _ => 0,
         })
     }
-    fn name(&self, g: &G, mods: &Mods, x: &Name) -> Name {
-        let m = mods.get(g, x.m, 0);
+    fn name(&self, g: &G, mods: &Mods, x: &Name) -> Entered {
+        let module = mods.module(x.module);
         let ty = x.ty.nth(match dk(x.ty) {
             d::MOD => mods.base,
             d::TYPE => self.ty,
@@ -793,7 +800,7 @@ impl Base {
             d::CTOR => self.adts,
             _ => 0,
         });
-        Name { m, ty, val, vis: mods.get(g, x.vis, m), ..*x }
+        Entered { module, sym: x.sym, ty, val, vis: mods.vis(g, x.vis, module), tok: x.tok }
     }
 }
 /// Reports the names in `bad` that are defined twice. Which definition of a name came first is not known:
@@ -806,7 +813,7 @@ fn twice(g: &G, list: &[(usize, Piece)], bases: &[Base], mods: &[Mods], bad: &[(
             let n = b.name(g, &mods[*c], x);
             for (ns, x) in [n.ty, n.val].into_iter().enumerate() {
                 if x.is_some() {
-                    all.push(((n.m.into(), n.sym, ns), x, n.tok));
+                    all.push(((n.module.into(), n.sym, ns), x, n.tok));
                 }
             }
         }

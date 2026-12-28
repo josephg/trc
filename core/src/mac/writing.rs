@@ -55,7 +55,7 @@ impl X<'_> {
             }
         };
         Side {
-            origin: Origin::Body(Context(self.start + 2 * nth as u32)),
+            origin: Origin::Body(Context(self.space.start + 2 * nth as u32)),
             is_raw: self.g.is_raw(q),
         }
     }
@@ -69,11 +69,11 @@ impl X<'_> {
         }
         self.meet(g.tok(from));
         if n == 1 {
-            self.set(self.pos, norm(g.tok(from)), self.from(from));
+            self.set(self.space.pos, norm(g.tok(from)), self.from(from));
             if self.lines {
-                self.came(self.pos, from, 1);
+                self.came(self.space.pos, from, 1);
             }
-            self.pos += 1;
+            self.space.pos += 1;
         } else if from < X0 || self.marks {
             self.set_all(from, n, |i| Side::place(from + i));
         } else {
@@ -83,17 +83,17 @@ impl X<'_> {
     /// Closes the bracket written at `start + at`.
     pub(super) fn close(&mut self, at: u32, t: u32) {
         self.own1(t);
-        let open = self.start + at;
-        let inside = self.pos - 1 - open;
+        let open = self.space.start + at;
+        let inside = self.space.pos - 1 - open;
         self.g.toks.set(open as usize, tok(self.g.tok(open).kind(), inside));
     }
     /// Token `t` is about to be written: does it make the one before the name of a macro?
     #[inline]
     pub(super) fn meet(&mut self, t: u32) {
-        if t == k::BANG && self.pos > self.start {
-            let last = self.g.tok(self.pos - 1);
+        if t == k::BANG && self.space.pos > self.space.start {
+            let last = self.g.tok(self.space.pos - 1);
             if last.kind() == k::IDENT {
-                self.g.toks.set(self.pos as usize - 1, last + (k::MACID - k::IDENT));
+                self.g.toks.set(self.space.pos as usize - 1, last + (k::MACID - k::IDENT));
             }
         }
     }
@@ -115,7 +115,7 @@ impl Writer<'_, '_> {
                 Put::Crate(q) => {
                     self.token(kw(self.m.dollar), *q);
                     if self.x.lines {
-                        self.x.came(self.x.pos - 1, q - 1, 1);
+                        self.x.came(self.x.space.pos - 1, q - 1, 1);
                     }
                 }
                 Put::Fragment(tokens) => self.x.flat(tokens.start, tokens.end, Some(self.m)),
@@ -153,27 +153,27 @@ impl Writer<'_, '_> {
         x.need(n);
         x.meet(g.tok(from));
         if m.ctxs.len() == 1 {
-            let side = Side::body(Context(x.start));
+            let side = Side::body(Context(x.space.start));
             x.set_all(from, n, |_| side);
             if g.syms.raws.load(Relaxed) != 0 {
                 for q in self.rule.raws(g).iter().filter(|q| run.contains(q)) {
-                    let at = x.pos - (run.end - q);
+                    let at = x.space.pos - (run.end - q);
                     g.side.set(at as usize, Side { is_raw: true, ..side }.pack());
                 }
             }
         } else {
             for i in 0..n {
-                x.set(x.pos + i, g.tok(from + i), x.own(m, from + i));
+                x.set(x.space.pos + i, g.tok(from + i), x.own(m, from + i));
             }
             if x.lines {
-                x.came(x.pos, from, n);
+                x.came(x.space.pos, from, n);
             }
-            x.pos += n;
+            x.space.pos += n;
         }
     }
     /// Writes the bracket of step `i`, what is in it, and its partner, step `close`.
     fn brackets(&mut self, i: usize, kind: u32, close: usize) {
-        let at = self.x.pos - self.x.start;
+        let at = self.x.space.pos - self.x.space.start;
         self.x.own1(kind);
         self.steps(i + 1..close);
         let Put::Close(token) = self.rule.puts[close] else {
@@ -189,8 +189,8 @@ impl Writer<'_, '_> {
             };
             let t = self.x.g.tok(open);
             if opens(t) {
-                self.x.came(self.x.start + at, open, 1);
-                self.x.came(self.x.pos - 1, open + t.payload(), 1);
+                self.x.came(self.x.space.start + at, open, 1);
+                self.x.came(self.x.space.pos - 1, open + t.payload(), 1);
             }
         }
     }
@@ -250,7 +250,7 @@ impl Writer<'_, '_> {
     }
     /// The expansion begins with a fragment, by step `i`, that is none.
     fn is_no_expression(&mut self, i: usize, kind: Fragment) {
-        self.x.unfit = Some(Unfit { first: self.x.pos, variable: self.place_of(i), kind });
+        self.x.unfit = Some(Unfit { first: self.x.space.pos, variable: self.place_of(i), kind });
     }
     /// Step `i` has written a statement. It ends with that, also without a `;`: is one needed to say so? An expression
     /// that is the last one may be the value of the block.
@@ -436,7 +436,7 @@ impl Writer<'_, '_> {
     #[cold]
     fn place_of(&self, i: usize) -> u32 {
         let (g, m, rule) = (self.x.g, self.m, self.rule);
-        let call = g.tok(self.x.start);
+        let call = g.tok(self.x.space.start);
         let Some(number) = m.rules.iter().position(|other| std::ptr::eq(other, rule)) else {
             return call;
         };

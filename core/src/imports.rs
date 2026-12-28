@@ -497,7 +497,7 @@ impl Imports {
     /// Rejects those that name neither anything nor a macro.
     pub fn check(&self, g: &G) {
         // Names that this crate does not have are in none of its imports, unless a macro of another one made them.
-        let made = g.mac.taken.load(std::sync::atomic::Ordering::Relaxed) != 0;
+        let made = g.mac.space.taken.load(std::sync::atomic::Ordering::Relaxed) != 0;
         let has = |n: &str| {
             if made {
                 g.syms.find(n)
@@ -567,7 +567,7 @@ impl Imports {
                 g.alone(|| bare15(g, &g.imports[i]));
             }
         }
-        if g.globs.len() != 0 || g.mac.taken.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        if g.globs.len() != 0 || g.mac.space.taken.load(std::sync::atomic::Ordering::Relaxed) != 0 {
             let mut seen = (NONE, NONE);
             for i in 0..g.imports.len() {
                 let im = &g.imports[i];

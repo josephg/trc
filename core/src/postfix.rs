@@ -651,7 +651,7 @@ impl<'g> Fx<'g> {
         };
         // Range index?
         let from = if self.macs { self.range_in() } else { vec![] };
-        let (end0, end) = (end, from.last().map_or(end, |x| x.1));
+        let (end0, end) = (end, from.last().map_or(end, |back| back.end));
         let mut lo = None;
         if !matches!(self.t(), k::DOT2 | k::DOT2EQ) {
             let w = if self.t().kind() == k::LP && self.has_comma(self.p + 1, self.p + self.t().payload()) {

@@ -1,5 +1,5 @@
 //! Where an error is told: its token may be in an expansion, but a message names places in the source.
-use crate::{glob::*, lex::*, load::X0, mac::*};
+use crate::{glob::*, lex::*, load::X0};
 
 /// What an item says that has no `;` behind the token that it tells, see `G::no_semi`.
 pub const NO_SEMI: &str = "no `;`";
@@ -48,7 +48,7 @@ impl G {
         };
         let line = |q: u32| self.place(self.srcpos(q)).0;
         while !(ends(q) && (self.tok(q) == k::EOF || line(q) != line(q - 1))) {
-            q += if opens(self.tok(q)) { self.tok(q).payload() } else { 0 } + 1;
+            q = self.behind_tree(q);
         }
         q
     }
@@ -60,32 +60,21 @@ impl G {
             return;
         }
         self.name_params(e);
-        if e.msg == NO_SEMI {
-            *e = CompileError::new(self.no_semi(e.tok), "expected `;`");
-        }
-        if e.at.is_none() && e.tok < X0 && e.msg.starts_with("malformed `") {
-            let name = e.tok;
-            *e =
-                crate::fail::guard(|| crate::malformed::explained(self, e.clone(), name)).unwrap_or_else(|_| e.clone());
-        }
-        if e.at.is_none() && e.tok != NONE {
-            let begins = e.more.as_ref().and_then(|more| more.begins);
-            e.tok = begins.unwrap_or_else(|| crate::spans::begin(self, &e.msg, e.tok));
-        }
-        let q = e.tok;
+        self.move_to_beginning(e);
+        let mut q = e.tok;
         e.tok = self.srcpos(q);
         if e.at.is_some() || q == NONE {
             return;
         }
-        e.spot = e.tok;
-        let mut q = q;
         // The text is wrong: who reads on in it to guess what was meant may run into an error of its own.
-        let known = crate::fail::guard(|| crate::mistakes::known_mistake(self, &e.msg, q)).unwrap_or(None);
+        let known = guard(|| crate::mistakes::known_mistake(self, &e.msg, q)).unwrap_or(None);
         if let Some((_, at)) = known {
             q = at;
             e.tok = self.srcpos(at);
-            e.spot = e.tok;
-            crate::mistakes::mark_parentheses(self, e, at);
+        }
+        e.spot = e.tok;
+        if known.is_some() {
+            crate::mistakes::mark_parentheses(self, e, q);
         }
         // An error that says all itself has no more words for the place either.
         let is_said = e.more.as_ref().is_some_and(|more| more.is_unlabelled);
@@ -95,25 +84,45 @@ impl G {
             None => crate::wording::with_found(self, &e.msg, q),
         };
         let written = std::mem::replace(&mut e.msg, found);
-        // What is missing at the end of a line, or of the file, is behind what is there.
-        if q < X0 && q > 1 && q >= self.base.tok + 2 && self.mine(q - 2) {
-            let more = matches!(self.tok(q).kind(), k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB);
-            let ends = self.tok(q).kind() == k::EOF
-                || !more
-                    && (written == "expected `;`"
-                        || written == "expected `,`"
-                        || written.starts_with("expected `;` or"))
-                    && self.place(q - 1).0 != self.place(q).0;
-            if ends && !is_said {
-                e.tok = q - 1;
-                e.spot = q - 1;
-                e.at = self.cut(q - 1).map(|c| (c.file, self.offset(q - 1)));
+        if q >= X0 {
+            self.blame_macro(e, q);
+        } else if !is_said && self.is_missed_before(&written, q) {
+            e.tok = q - 1;
+            e.spot = q - 1;
+            e.at = self.cut(q - 1).map(|c| (c.file, self.offset(q - 1)));
+        }
+    }
+    /// What finds an error knows a token of what is wrong, but it is told where that begins.
+    fn move_to_beginning(&self, e: &mut CompileError) {
+        if e.msg == NO_SEMI {
+            *e = CompileError::new(self.no_semi(e.tok), "expected `;`");
+        }
+        if e.at.is_none() && e.tok < X0 && e.msg.starts_with("malformed `") {
+            let name = e.tok;
+            *e = guard(|| crate::malformed::explained(self, e.clone(), name)).unwrap_or_else(|_| e.clone());
+        }
+        if e.at.is_none() && e.tok != NONE {
+            let begins = e.more.as_ref().and_then(|more| more.begins);
+            e.tok = begins.unwrap_or_else(|| crate::spans::begin(self, &e.msg, e.tok));
+        }
+    }
+    /// Does the error `msg` at `q` belong to the token before? What is missing at the end of a line, or of the file, is
+    /// behind what is there.
+    fn is_missed_before(&self, msg: &str, q: u32) -> bool {
+        if q <= 1 || q < self.base.tok + 2 || !self.mine(q - 2) {
+            return false;
+        }
+        match self.tok(q).kind() {
+            k::EOF => true,
+            k::COMMA | k::COLON | k::EQ | k::FATARROW | k::DOT | k::RP | k::RB => false,
+            _ => {
+                (msg == "expected `;`" || msg == "expected `,`" || msg.starts_with("expected `;` or"))
+                    && self.place(q - 1).0 != self.place(q).0
             }
-            return;
         }
-        if q < X0 {
-            return;
-        }
+    }
+    /// The error is at `q` in an expansion: finds where a macro of this crate has that.
+    fn blame_macro(&self, e: &mut CompileError, q: u32) {
         if self.tok(q).kind() == k::IDENT && self.tok(e.tok).kind() == k::STR {
             // `x` of `{x}` in a text.
             let name = self.name(self.tok(q).payload());
@@ -125,11 +134,9 @@ impl G {
             }
         }
         let q = self.of_macro(q, &e.msg);
-        if let Ok(p) = guard(|| self.text_of(q)) {
-            if p != e.tok {
-                e.spot = p;
-                e.at = self.cut(p).map(|c| (c.file, self.offset(p)));
-            }
+        if let Some(p) = guard(|| self.text_of(q)).ok().filter(|p| *p != e.tok) {
+            e.spot = p;
+            e.at = self.cut(p).map(|c| (c.file, self.offset(p)));
         }
     }
     /// The token to blame instead of the one at `q` in an expansion, where a macro and its arguments wrote what is

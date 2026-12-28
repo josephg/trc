@@ -799,15 +799,19 @@ impl Fx<'_> {
     /// What `f` makes of the expansion `s..e` of the call of a macro whose path begins at `q`, and the end of the call.
     fn in_mac<R>(&mut self, q: u32, f: impl FnOnce(&mut Self, u32, u32) -> Option<R>) -> Option<(R, u32)> {
         let p = std::mem::replace(&mut self.p, q);
-        let (s, e, after) = self.expand();
+        let made = self.expand();
         self.p = p;
-        self.early.push((q, (s, e, after)));
+        self.early.push((q, made));
         self.x.depth += 1;
         let ns = std::mem::replace(&mut self.nostruct, false);
-        let r = if s == e { None } else { f(self, s, e) };
+        let r = if made.first == made.end {
+            None
+        } else {
+            f(self, made.first, made.end)
+        };
         self.nostruct = ns;
         self.x.depth -= 1;
-        r.map(|r| (r, after))
+        r.map(|r| (r, made.after))
     }
     fn prom_mac(&mut self, q: u32) -> Option<u32> {
         self.in_mac(q, |s, a, e| s.prom_expr(a).filter(|r| *r == e)).map(|r| r.1)

@@ -1,10 +1,51 @@
 //! Where tokens are in the text: byte offset, line and column. The lexer does not keep that, so the stretch of text
 //! around a token is lexed once more when somebody asks.
-use crate::{glob::*, lex::*, load::PAD};
+use crate::{
+    glob::*,
+    lex::*,
+    load::{Cut, PAD},
+};
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::sync::atomic::Ordering::*;
 
-// The word where `G::around` was last.
-thread_local! { static NEAR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// A part of the source that the lexer can begin with, and its tokens, which count from the first one of the file.
+#[derive(Clone, Copy, Debug)]
+struct Region {
+    first: u32,
+    from: usize,
+    /// The token behind the last one.
+    behind: u32,
+    to: usize,
+}
+
+/// The tokens of the region that was asked for last.
+struct Known {
+    /// `G::id`
+    of: usize,
+    first: u32,
+    offsets: Vec<u32>,
+}
+
+/// A place that was asked for.
+#[derive(Clone, Copy)]
+struct Placed {
+    token: u32,
+    offset: usize,
+    /// The line, and where it begins.
+    line: (u32, usize),
+    column: usize,
+}
+
+thread_local! {
+    /// The word where `G::last_block` was last.
+    static NEAR: Cell<usize> = const { Cell::new(0) };
+    static KNOWN: RefCell<Known> = const { RefCell::new(Known { of: 0, first: 0, offsets: vec![] }) };
+    /// The last two that were asked for, and whose (`G::id`): the next is mostly close behind one of them.
+    static PLACED: Cell<(usize, [Placed; 2])> = const {
+        Cell::new((0, [Placed { token: 0, offset: 0, line: (0, 0), column: 0 }; 2]))
+    };
+}
 
 impl G {
     /// Where character `n` of the value of the string literal `q` is in the source.
@@ -44,40 +85,28 @@ impl G {
     }
     /// Byte offset of the token at `q` in the source.
     pub fn offset(&self, q: u32) -> usize {
-        // The stretch of source that was looked at last: its word; whose, its first token, and where those in it are.
-        thread_local! {
-            static LAST: std::cell::RefCell<(usize, u32, Vec<u32>)> = const { std::cell::RefCell::new((0, 0, vec![])) };
-        }
         let Some(c) = self.cut(q) else { return 0 };
-        match self.put(q) {
-            0 => {}
-            p => return p,
+        if let Some(offset) = self.kept_offset(q) {
+            return offset;
         }
-        if let Some(v) = c.offs.get() {
-            return v.get((q - c.base) as usize).map_or(c.e, |p| *p as usize);
+        let of = |offsets: &[u32], first: u32| offsets.get((q - first) as usize).map_or(c.e, |at| *at as usize);
+        if let Some(all) = c.offs.get() {
+            return of(all, c.base);
         }
-        let (n, s, m, e) = NEAR.with(|near| self.around(c, q - c.base, near));
-        LAST.with_borrow_mut(|(of, first, l)| {
-            if *of != self.id || q < *first || q - *first >= l.len() as u32 {
-                (*of, *first) = (self.id, c.base + n);
-                l.clear();
-                self.positions(c, s, e, l);
+        let region = NEAR.with(|near| self.region(c, q - c.base, near));
+        KNOWN.with_borrow_mut(|known| {
+            if known.of != self.id || q < known.first || q - known.first >= known.offsets.len() as u32 {
+                (known.of, known.first) = (self.id, c.base + region.first);
+                known.offsets.clear();
+                self.positions(c, region.from, region.to, &mut known.offsets);
                 // A documentation comment in the arguments of a macro is an attribute there, which only shows from
                 // their start.
-                if l.len() as u32 != m - n {
-                    l.clear();
-                    return c
-                        .offs
-                        .get_or_init(|| {
-                            let mut l = vec![];
-                            self.positions(c, c.s, c.e, &mut l);
-                            l
-                        })
-                        .get((q - c.base) as usize)
-                        .map_or(c.e, |p| *p as usize);
+                if known.offsets.len() as u32 != region.behind - region.first {
+                    known.offsets.clear();
+                    return of(self.offsets_in(c), c.base);
                 }
             }
-            l.get((q - *first) as usize).map_or(c.e, |p| *p as usize)
+            of(&known.offsets, known.first)
         })
     }
     /// The value of the call at `call` depends on where it is.
@@ -126,79 +155,80 @@ impl G {
                     l[i as usize] as usize,
                     "place of token {i} of {}: {:?}",
                     c.file.path,
-                    self.around(c, i, &Default::default())
+                    self.region(c, i, &Default::default())
                 );
             }
         }
     }
-    /// A small stretch of `c` with its token number `k`: how many are before it and its end, and its bounds, see
-    /// `lex1`. `near`: the word that was the right one last time.
-    fn around(&self, c: &crate::load::Cut, k: u32, near: &std::cell::Cell<usize>) -> (u32, usize, u32, usize) {
-        let (lo, hi) = (c.s >> 6, (c.e.max(c.s + 1) - 1) >> 6);
+    /// A small region of `c` with its token number `k`, between two blocks of the lexer (see `lex1`). `near`: the word
+    /// that was the right one last time.
+    fn region(&self, c: &Cut, k: u32, near: &Cell<usize>) -> Region {
         if c.n >> 26 != 0 {
-            return (0, c.s, c.n, c.e);
+            return Region { first: 0, from: c.s, behind: c.n, to: c.e };
         }
-        // The block of word `i`, whose place within it is that of the block at `c.s`.
-        let at = |i: usize| {
-            let m = self.syms.blocks[i].load(Relaxed);
-            let b = (i << 6) + (c.s & 63);
-            (m, m << 6 >> 6, b + (m >> 26) as usize)
+        let words = Self::words(c);
+        let last = self.last_block(&words, k, near);
+        // The block of word `i`, whose place within it is that of the block at `c.s`: its first token and where that
+        // is.
+        let block = |i: usize| {
+            let word = self.syms.blocks[i].load(Relaxed);
+            (word != 0).then(|| (word << 6 >> 6, (i << 6) + (c.s & 63) + (word >> 26) as usize))
         };
-        // Can a token not start there? What comes may belong to the name before it: `r"`, or a letter that is not
-        // ASCII.
-        let bad = |p: usize| crate::lex::word(self.src[p - 1]) && matches!(self.src[p], b'"' | b'\'' | b'#' | 128..);
-        // Those count too, but are no place to begin: only the text tells, so it is asked at the end and not at each
-        // step.
-        let n = |i: usize| self.syms.blocks[i].load(Relaxed) << 6 >> 6;
-        let is = |i: &usize| self.syms.blocks[*i].load(Relaxed) != 0;
-        let (mut a, mut b) = (lo, hi + 1);
-        // From one place to the next it is mostly not far, in either direction.
-        let (m, mut step, mut up) = (near.get(), 0, false);
-        if m > lo && m < b && is(&m) {
-            (step, up) = (1, n(m) <= k);
-            if up {
-                a = m;
-            } else {
-                b = m;
-            }
+        // What comes there may belong to the name before it: `r"`, or a letter that is not ASCII. Only the text tells,
+        // so it is not asked by `last_block`.
+        let may_begin = |(_, at): &(u32, usize)| {
+            !(crate::lex::word(self.src[at - 1]) && matches!(self.src[*at], b'"' | b'\'' | b'#' | 128..))
+        };
+        let before = (words.start + 1..=last).rev().filter_map(block).find(may_begin);
+        let after = (last + 1..words.end).filter_map(block).find(may_begin);
+        let (first, from) = before.unwrap_or((0, c.s));
+        let (behind, to) = after.unwrap_or((c.n, c.e));
+        Region { first, from, behind, to }
+    }
+    /// The words of the lexer that `c` is in.
+    fn words(c: &Cut) -> Range<usize> {
+        c.s >> 6..((c.e.max(c.s + 1) - 1) >> 6) + 1
+    }
+    /// The last of `words` whose block begins with token `k` or one before it.
+    fn last_block(&self, words: &Range<usize>, k: u32, near: &Cell<usize>) -> usize {
+        let first_token = |i: usize| self.syms.blocks[i].load(Relaxed) << 6 >> 6;
+        let has_block = |i: &usize| self.syms.blocks[*i].load(Relaxed) != 0;
+        // It is `low` or behind it, and before `high`.
+        let Range { start: mut low, end: mut high } = words.clone();
+        // From one place to the next it is mostly not far, in either direction. With a step of 0 it goes by halves.
+        let (last, mut step, mut is_up) = (near.get(), 0, false);
+        if last > low && last < high && has_block(&last) {
+            (step, is_up) = (1, first_token(last) <= k);
+            *(if is_up { &mut low } else { &mut high }) = last;
         }
-        while b - a > 1 {
-            let m = if step == 0 {
-                (a + b) / 2
-            } else if up {
-                (a + step).min(b - 1)
+        while high - low > 1 {
+            let middle = if step == 0 {
+                (low + high) / 2
+            } else if is_up {
+                (low + step).min(high - 1)
             } else {
-                b.saturating_sub(step).max(a + 1)
+                high.saturating_sub(step).max(low + 1)
             };
             step *= 2;
-            let found = (a + 1..=m).rev().find(is);
-            let Some(i) = found.filter(|i| n(*i) > k) else {
-                a = m;
-                if !up {
+            let found = (low + 1..=middle).rev().find(has_block);
+            // Once it has gone too far, the rest goes by halves.
+            if let Some(behind) = found.filter(|i| first_token(*i) > k) {
+                high = behind;
+                if is_up {
                     step = 0;
                 }
-                continue;
-            };
-            b = i;
-            if up {
-                step = 0;
+            } else {
+                low = middle;
+                if !is_up {
+                    step = 0;
+                }
             }
         }
-        near.set(a);
-        let end = (b..=hi)
-            .filter(is)
-            .map(at)
-            .find(|x| !bad(x.2))
-            .map_or((c.n, c.e), |x| (x.1, x.2));
-        (lo + 1..=a)
-            .rev()
-            .filter(is)
-            .map(at)
-            .find(|x| !bad(x.2))
-            .map_or((0, c.s, end.0, end.1), |x| (x.1, x.2, end.0, end.1))
+        near.set(low);
+        low
     }
     /// Where all tokens of `c` begin, which need not be known to anybody else yet.
-    pub fn offsets_in(&self, c: &'static crate::load::Cut) -> &'static [u32] {
+    pub fn offsets_in(&self, c: &'static Cut) -> &'static [u32] {
         c.offs.get_or_init(|| {
             let mut pos = vec![];
             self.positions(c, c.s, c.e, &mut pos);
@@ -209,16 +239,12 @@ impl G {
     #[cold]
     pub fn offsets(&self, q: u32) {
         if let Some(c) = self.cut(q) {
-            c.offs.get_or_init(|| {
-                let mut pos = vec![];
-                self.positions(c, c.s, c.e, &mut pos);
-                pos
-            });
+            self.offsets_in(c);
         }
     }
     /// Byte offsets of the tokens that start in `s..e` of the file of `c`, where one starts at `s`. May start within
     /// brackets.
-    fn positions(&self, c: &crate::load::Cut, mut s: usize, e: usize, pos: &mut Vec<u32>) {
+    fn positions(&self, c: &Cut, mut s: usize, e: usize, pos: &mut Vec<u32>) {
         // As its own edition has it.
         let strict = Some(self.crate_at(c.base).edition.as_str() >= "2021");
         let buf = crate::lex::buffer(e - s + 130);
@@ -248,51 +274,41 @@ impl G {
         self.place_in(c, q)
     }
     /// The same for one that is in `c`.
-    pub fn place_in(&self, c: &'static crate::load::Cut, q: u32) -> (usize, usize) {
-        // A token, where it is, its line, where that begins, and its column. Of whom, and the last two asked for: the
-        // next is mostly close behind one of them.
-        type At = (u32, usize, (u32, usize), usize);
-        thread_local! {
-            static LAST: std::cell::Cell<(usize, [At; 2])> = const {
-                std::cell::Cell::new((0, [(0, 0, (0, 0), 0); 2]))
-            };
-        }
-        let (of, last) = LAST.get();
-        let same = of == self.id;
-        let p = match self.put(q) {
-            0 => self.offset(q),
-            p => p,
-        };
-        let near = last.iter().find(|x| same && x.0 >= c.base && p.wrapping_sub(x.1) < 64);
-        let l = match near {
-            Some(x) => match crate::lex::newlines(&self.src, x.1) & !(!0 << (p - x.1)) {
-                0 => x.2,
-                m => (x.2 .0 + m.count_ones(), x.1 + 64 - m.leading_zeros() as usize),
+    pub fn place_in(&self, c: &'static Cut, q: u32) -> (usize, usize) {
+        let (of, last) = PLACED.get();
+        let is_ours = of == self.id;
+        let offset = self.kept_offset(q).unwrap_or_else(|| self.offset(q));
+        let near = last
+            .iter()
+            .find(|x| is_ours && x.token >= c.base && offset.wrapping_sub(x.offset) < 64);
+        let line = match near {
+            Some(x) => match crate::lex::newlines(&self.src, x.offset) & !(!0 << (offset - x.offset)) {
+                0 => x.line,
+                ends => (x.line.0 + ends.count_ones(), x.offset + 64 - ends.leading_zeros() as usize),
             },
-            None => self.line_in(c, p),
+            None => self.line_in(c, offset),
         };
-        let col = match near {
-            Some(x) if x.2 == l => x.3 + self.chars(x.1, p),
-            _ => 1 + self.chars(l.1, p),
+        let column = match near {
+            Some(x) if x.line == line => x.column + self.chars(x.offset, offset),
+            _ => 1 + self.chars(line.1, offset),
         };
-        let new = (q, p, l, col);
+        let new = Placed { token: q, offset, line, column };
         // Those of another one must not stay: from now on they would count as ours.
-        LAST.set((
-            self.id,
-            if !same {
-                [new; 2]
-            } else if p < last[0].1 {
-                [last[0], new]
-            } else {
-                [new, last[0]]
-            },
-        ));
-        (l.0 as usize, col)
+        let last = if !is_ours {
+            [new; 2]
+        } else if offset < last[0].offset {
+            [last[0], new]
+        } else {
+            [new, last[0]]
+        };
+        PLACED.set((self.id, last));
+        (line.0 as usize, column)
     }
-    /// Where the lexer has put the token at `q`, if it was told to keep that, or 0.
+    /// Where the lexer has put the token at `q`, if it was told to keep that.
     #[inline]
-    fn put(&self, q: u32) -> usize {
-        self.syms.places.1.get(q as usize).map_or(0, |at| at.load(Relaxed) as usize)
+    fn kept_offset(&self, q: u32) -> Option<usize> {
+        let at = self.syms.places.1.get(q as usize)?.load(Relaxed);
+        (at != 0).then_some(at as usize)
     }
     /// How many characters are in this part of the text.
     fn chars(&self, a: usize, b: usize) -> usize {

@@ -676,14 +676,14 @@ impl Work<'_> {
             let Some(Kid { tok, name, path }) = c.kid else { continue };
             // The last one is the module itself.
             let l0 = &around[..around.len() - 1];
-            if path == NONE && l0.iter().rev().take_while(|x| x.1 == NONE).any(|x| x.0 == NONE) {
+            if path.is_none() && l0.iter().rev().take_while(|x| x.path.is_none()).any(|x| x.name.is_none()) {
                 fail(tok, IN_BLOCK);
             }
             let at = l0
                 .iter()
-                .filter(|x| x.0 != NONE)
-                .fold((file.dir.clone(), file.rel), |d, x| inner_dir(self.g, d, x.0, x.1));
-            l.push(Task { id: first + id, tok, name, path, at, up: file });
+                .filter_map(|x| Some((x.name?, x.path.unwrap_or(NONE))))
+                .fold((file.dir.clone(), file.rel), |d, (name, path)| inner_dir(self.g, d, name, path));
+            l.push(Task { id: first + id, tok, name, path: path.unwrap_or(NONE), at, up: file });
             id += 1;
         }
         self.left.fetch_add(n, SeqCst);
@@ -703,7 +703,7 @@ impl Work<'_> {
             }
             let c = lex_whole(g, file, p, room).unwrap_or_else(|e| e.raise());
             cuts.push(c);
-            let l = collect::walk(g, c.base, c.base + c.n, collect::FILE);
+            let l = collect::walk(g, c.base, c.base + c.n, collect::Begins::File);
             let k = self.kids(file, &l);
             (file, l, k)
         });
@@ -1011,7 +1011,7 @@ pub fn load(
     let own = lex_at(g, root, p, at.toks + p - at.text)?;
     let all = g.files.cuts.get_mut();
     all.push(own); // before the walk, for the line of an error in it
-    let mut chunks = guard(|| collect::walk(g, own.base, own.base + own.n, collect::CRATE))?;
+    let mut chunks = guard(|| collect::walk(g, own.base, own.base + own.n, collect::Begins::Crate))?;
     g.files.dirs.lock().unwrap().insert(g.root.peek(), Dir::File(root));
     if chunks.iter().any(|c| c.kid.is_some()) {
         let w = Work {
@@ -1099,7 +1099,7 @@ fn own_file(g: &G, name: &str, text: &str, rank: u32) -> Result<Vec<Chunk>, Comp
     let all = g.files.cuts.get_mut();
     all.push(c);
     all.sort_unstable_by_key(|c| c.base);
-    Ok(collect::walk(g, c.base, c.base + c.n, collect::MIDDLE))
+    Ok(collect::walk(g, c.base, c.base + c.n, collect::Begins::Middle))
 }
 /// Puts the chunks of all files in the order of the source, or returns the first error in it. `first`: the number of
 /// the first file that `chunks` name.
@@ -1123,7 +1123,7 @@ fn in_order(g: &G, chunks: Vec<Chunk>, first: usize, got: &mut [Option<Got>]) ->
         rank += 1;
         file.rank.store(rank, Relaxed);
         // `#![cfg]` takes the whole module away.
-        if l[0].off {
+        if l[0].is_off {
             out.last_mut().unwrap().unname();
         }
         l[0].file = Some(file);
@@ -1133,27 +1133,28 @@ fn in_order(g: &G, chunks: Vec<Chunk>, first: usize, got: &mut [Option<Got>]) ->
     Ok(out)
 }
 impl G {
-    /// Notes where modules have their files: chunk `c` starts in module `cur`, and `num` gives the number of one of its
-    /// modules.
-    pub fn note_dirs(&self, c: &Chunk, cur: u32, num: impl Fn(u32) -> u32) {
+    /// Notes where the modules of chunk `c`, whose numbers are `mods`, have their files.
+    pub fn note_dirs(&self, c: &Chunk, mods: &collect::Mods) {
         if c.file.is_none() && c.paths.is_empty() {
             return;
         }
         let mut d = self.files.dirs.lock().unwrap();
         if let Some(f) = c.file {
-            d.insert(cur, Dir::File(f));
+            d.insert(mods.up[0], Dir::File(f));
         }
-        for &(m, p) in &c.paths {
-            d.insert(num(m), Dir::Path(p));
+        for p in &c.paths {
+            d.insert(mods.base + p.module, Dir::Path(p.path));
         }
     }
     /// The same for module `m` that a macro made, with `#[path]`.
     pub fn note_path(&self, m: ModId, path: u32) {
         self.files.dirs.lock().unwrap().insert(m, Dir::Path(path));
     }
-    /// Reads the file of module `m`, called `name`, that a macro declared at `tok` in module `up`. Returns where its
-    /// tokens start and end.
-    pub fn load_late(&self, m: ModId, up: u32, name: u32, path: u32, tok: u32) -> (u32, u32) {
+    /// Reads the file of module `m`, that a macro declared by `kid` in module `up`. Returns where its tokens start and
+    /// end.
+    pub fn load_late(&self, m: ModId, up: ModId, kid: Kid) -> (u32, u32) {
+        let Kid { tok, name, path } = kid;
+        let path = path.unwrap_or(NONE);
         let mut around = vec![];
         let (mut x, mut file) = (up, None);
         // Out of a file that `include!` put there: relative to that.
@@ -1347,7 +1348,7 @@ impl G {
                 }
             };
             // Not `expansions`: the rest of a piece that was given back may be another crate's by now.
-            for (s, e) in self.mac.kept() {
+            for (s, e) in self.mac.space.kept() {
                 look(s, e);
             }
             for c in self.files.cuts.iter() {

@@ -171,7 +171,7 @@ pub struct Cand {
 /// `G::outside`. The roots of all crates are below it.
 #[derive(Clone, Copy, Default)]
 pub struct Module {
-    // a block with items in it, see `Collect::inside`; `parent` is what it is in, which may be another one
+    // a block with items in it, see walk/bodies.rs; `parent` is what it is in, which may be another one
     pub block: bool,
     // one of `Collect::veiled`: `tok` is where its expansion begins
     pub veiled: bool,
@@ -1072,7 +1072,7 @@ pub struct G {
     pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
     /// The imports among the statics of this program, see `G::cells`.
     pub own_cells: Mutex<Vec<(u32, ConstId)>>,
-    /// By declared fn, or static `| crate::linknames::OWN`, of any crate below: what `Func::code` would say if only
+    /// By declared fn, or static as in `LinkedBits`, of any crate below: what `Func::code` would say if only
     /// this program had the row. Of a project: see `G::connect`.
     pub connected: SetOnce<HashMap<LinkedBits, External, Bh>>,
     /// Objects of others that are something else in this program, see `G::change_object`.

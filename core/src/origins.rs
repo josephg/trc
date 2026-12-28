@@ -5,26 +5,28 @@ use crate::{
     lex::*,
     load::X0,
     mac::*,
-    side::{Context, Origin},
+    side::{Context, DefinedIn, Origin},
 };
 
 impl G {
     /// The module of the `macro` that wrote the token at `q`, or `m`. What a `macro_rules!` writes counts as written
     /// where it is called.
     #[cold]
-    pub fn site(&self, q: u32, m: ModId) -> u32 {
-        self.scribe(q).map_or(m, |w| self.defined_at(w) - HYGIENIC)
+    pub fn site(&self, q: u32, m: ModId) -> ModId {
+        match self.scribe(q).map(|c| self.defined_in(c)) {
+            Some(DefinedIn::Module(module)) => module,
+            _ => m,
+        }
     }
     /// The context of the token at `q` or of the innermost call around it that a `macro` wrote.
     #[cold]
     pub fn scribe(&self, mut q: u32) -> Option<Context> {
         loop {
-            let w = self.ctx(q)?;
-            let at = self.defined_at(w);
-            if at >= HYGIENIC && at != GLOBAL {
-                return Some(w);
+            let context = self.ctx(q)?;
+            if let DefinedIn::Module(_) = self.defined_in(context) {
+                return Some(context);
             }
-            q = self.call_of(w);
+            q = self.call_of(context);
         }
     }
     /// Goes back from expansion to call until the position is less than `lim`.
@@ -211,7 +213,7 @@ impl G {
     pub fn in_body(&self, q: u32, head: Context) -> Option<u32> {
         let (call, open) = (self.call_of(head), self.body_of(head).open);
         let again = || {
-            let mut m = define(self, self.tok(call).payload(), open, GLOBAL, 0);
+            let mut m = define(self, self.tok(call).payload(), open, DefinedIn::Items, 0);
             let ctxs = std::mem::take(&mut m.ctxs);
             let mut x = X::of_evaluator(self);
             x.marks = true;

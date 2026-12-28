@@ -220,7 +220,7 @@ pub fn carry_out(g: &G, left: &Left, plan: Plan, edit: &mut Edit) {
             .map(|x| x.1 + (q - x.0))
     };
     // Where a scope of macros begins, or ends, in the new tokens too.
-    let last = g.scope_at(old.base);
+    let last = g.scope_at(old.base).bits();
     let scopes = |l: &[(u32, u32)]| {
         let mut more = vec![(new.base, last)];
         more.extend(

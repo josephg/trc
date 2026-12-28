@@ -123,7 +123,7 @@ impl G {
     }
     /// The space that expansions made for this crate have, from .. to.
     pub fn expansions(&self) -> Vec<(u32, u32)> {
-        let end = self.mac.xnext.0.load(Relaxed) as u32;
+        let end = self.mac.space.next.0.load(Relaxed) as u32;
         if self.win.no == 0 {
             return if end > self.base.xtok {
                 vec![(self.base.xtok, end)]
@@ -345,7 +345,7 @@ fn settle(g: &G) {
     shared::set_ground_len(18, g.mac.list.len());
     shared::set_ground_len(19, g.mac.scopes.len());
     // Each piece of the space for expansions has one owner.
-    let next = &g.mac.xnext.0;
+    let next = &g.mac.space.next.0;
     next.store(next.load(Relaxed).next_multiple_of(1 << shared::PIECE), Relaxed);
     let _ = g.all_declared.set(g.all_declared());
     let library = place(g);
@@ -384,7 +384,7 @@ pub fn tables(old: &G, new: &mut G) {
     new.mac.list = w.of(&old.mac.list, 18);
     new.mac.scopes = w.of(&old.mac.scopes, 19);
     new.mac.paths = old.mac.paths.shared();
-    (new.mac.xnext, new.mac.text) = (old.mac.xnext, old.mac.text);
+    (new.mac.space.next, new.mac.text) = (old.mac.space.next, old.mac.text);
     let mut ends = ENDS.get().into_iter().flatten().copied();
     macro_rules! same { ($($f:ident)*) => { $(
         let end = ends.next().flatten().unwrap_or(usize::MAX);
@@ -1741,7 +1741,7 @@ fn memory(g: &G) {
     impl_links item_links    tylist natures lay found offs lxi lxs clos states tsym patsym insts pbatch kinsts objs gbodies kbodies type_at calls objcode }
     out.push((kb(g.arena.memory(g.arena.len())), "arena (bodies)".into()));
     let toks = g.toks.memory();
-    let own = (g.mac.xnext.0.load(Relaxed) - X0 as usize) * 4;
+    let own = (g.mac.space.next.0.load(Relaxed) - X0 as usize) * 4;
     out.push((kb(toks.cut(0, X0 as usize * 4)), "tokens of files".into()));
     out.push((kb(toks.cut(X0 as usize * 4, own)), "expansions".into()));
     out.push((kb(g.side.behind(X0 as usize).memory().cut(0, own)), "sides".into()));
