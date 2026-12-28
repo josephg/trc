@@ -1081,7 +1081,7 @@ impl si::Items for G {
 
 impl G {
     /// The feature that an attribute `unstable` names.
-    fn feature(&self, attribute: Option<(u32, u32)>) -> Option<Symbol> {
+    fn feature_of(&self, attribute: Option<(u32, u32)>) -> Option<Symbol> {
         crate::stability::feature_named(self, attribute?).map(text::literal)
     }
     fn needs_of(&self, l: &[Bound], kinds: &[ParamKind]) -> Vec<Scheme> {
@@ -1316,7 +1316,7 @@ impl Door for G {
                 variadic: x.vari,
                 is_promotable,
                 needs,
-                unstable: (f < self.base.fns).then(|| crate::stability::fn_attr(self, f, "unstable")).and_then(|a| self.feature(a)),
+                unstable: (f < self.base.fns).then(|| crate::stability::fn_attr(self, f, "unstable")).and_then(|a| self.feature_of(a)),
             }
         })
     }
