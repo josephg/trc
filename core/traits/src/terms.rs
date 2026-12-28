@@ -4,6 +4,20 @@ use hashbrown::HashTable;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::Ordering::Relaxed;
 
+/// Properties of a type that are worked out once and kept with it, by where their two bits stand in `Node::marks`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Noted {
+    /// See `solve/marks.rs`.
+    Sized = 0,
+    Formed = 2,
+    /// The solver does not use these: they are for who reads bodies.
+    Copy = 4,
+    NeedsDrop = 6,
+}
+
+const HOLDS: u8 = 1;
+const HOLDS_NOT: u8 = 2;
+
 /// Terms with the variables of one body.
 #[derive(Default)]
 struct Local {
@@ -101,6 +115,21 @@ impl<'w> Terms<'w> {
                 .note
                 .store(u64::from(bindings) << 32 | u64::from(to.bits()), Relaxed);
         }
+    }
+
+    // ---- what others note with a type
+
+    /// Whether the type has a property, if somebody has noted that.
+    pub fn noted(&self, term: Term, what: Noted) -> Option<bool> {
+        match self.node(term).marks.load(Relaxed) >> what as u8 & (HOLDS | HOLDS_NOT) {
+            0 => None,
+            bits => Some(bits == HOLDS),
+        }
+    }
+    /// For a type with variables it is right only as long as it cannot change with them.
+    pub fn note(&self, term: Term, what: Noted, holds: bool) {
+        let bits = if holds { HOLDS } else { HOLDS_NOT };
+        self.node(term).marks.fetch_or(bits << what as u8, Relaxed);
     }
 
     // ---- making terms

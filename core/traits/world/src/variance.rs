@@ -7,17 +7,6 @@ use derust_traits::{
     term::*,
 };
 
-/// What a use at `inner` within a use at `outer` comes to.
-fn within(outer: Variance, inner: Variance) -> Variance {
-    use Variance::*;
-    match (outer, inner) {
-        (Bivariant, _) | (_, Bivariant) => Bivariant,
-        (Covariant, _) => inner,
-        (Invariant, _) | (Contravariant, Invariant) => Invariant,
-        (Contravariant, Covariant) => Contravariant,
-        (Contravariant, Contravariant) => Covariant,
-    }
-}
 /// What two uses come to.
 fn both(a: Variance, b: Variance) -> Variance {
     match (a, b) {
@@ -63,42 +52,20 @@ impl World {
     }
 
     fn note_uses(&self, term: Term, at: Variance, known: &ByItem<AdtId, Box<[Variance]>>, mine: &mut [Variance]) {
-        use Variance::*;
+        let kind = self.terms.kind(term);
+        if let Kind::Param(i) | Kind::Named(i) = kind {
+            if let Some(mine) = mine.get_mut(i as usize) {
+                *mine = both(*mine, at);
+            }
+        }
+        let of_adt = match kind {
+            Kind::Adt(id) => known.get(id).map_or(&[][..], |v| v),
+            _ => &[],
+        };
         let children = self.terms.children(term);
-        let mut note = |child: Term, how: Variance| self.note_uses(child, within(at, how), known, mine);
-        match self.terms.kind(term) {
-            Kind::Param(i) | Kind::Named(i) => {
-                if let Some(mine) = mine.get_mut(i as usize) {
-                    *mine = both(*mine, at);
-                }
-            }
-            Kind::Adt(id) => {
-                let variances = known.get(id).map_or(&[][..], |v| v);
-                for (i, &child) in children.iter().enumerate() {
-                    note(child, variances.get(i).copied().unwrap_or(Invariant));
-                }
-            }
-            Kind::Ref(Mutability::Mut) => {
-                note(children[0], Covariant);
-                note(children[1], Invariant);
-            }
-            Kind::FnPointer(..) => {
-                let (output, inputs) = children.split_last().expect("what it gives back");
-                inputs.iter().for_each(|&input| note(input, Contravariant));
-                note(*output, Covariant);
-            }
-            Kind::Array | Kind::Dyn => {
-                note(children[0], Covariant);
-                children[1..].iter().for_each(|&child| note(child, Invariant));
-            }
-            Kind::Ref(Mutability::Not)
-            | Kind::Pointer(Mutability::Not)
-            | Kind::Slice
-            | Kind::Tuple
-            | Kind::Pattern(_) => {
-                children.iter().for_each(|&child| note(child, Covariant));
-            }
-            _ => children.iter().for_each(|&child| note(child, Invariant)),
+        for (i, &child) in children.iter().enumerate() {
+            let inner = Variance::of_child(kind, i, children.len(), of_adt);
+            self.note_uses(child, at.within(inner), known, mine);
         }
     }
 }

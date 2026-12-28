@@ -1,0 +1,157 @@
+//! Making two terms equal.
+use super::{variables::Value, Asker, Own, Relation};
+use crate::{items::*, known::*, term::*};
+use rustc_hash::FxHashSet;
+
+impl<I: Items> Asker<'_, I> {
+    /// Makes two terms equal, if they can be. A failure leaves what was bound until then: see `trying_to`.
+    pub fn unify(&mut self, a: Term, b: Term) -> bool {
+        self.unified = (0, FxHashSet::default());
+        self.unify_in(a, b)
+    }
+    fn unify_in(&mut self, a: Term, b: Term) -> bool {
+        const FEW: u32 = 64;
+        self.unified.0 += 1;
+        if self.unified.0 > FEW && !self.unified.1.insert((a, b)) {
+            return true;
+        }
+        let (a, b) = (self.shallow(a), self.shallow(b));
+        if a == b {
+            return true;
+        }
+        let (kind_a, kind_b) = (self.terms.kind(a), self.terms.kind(b));
+        if kind_a.is_lifetime() && kind_b.is_lifetime() {
+            if matches!((kind_a, kind_b), (Kind::Bound(..), _) | (_, Kind::Bound(..))) {
+                return false;
+            }
+            if self.relates_lifetimes() {
+                self.for_lifetimes.relations.push(Relation::equal(a, b));
+            }
+            return true;
+        }
+        if kind_a == Kind::Error || kind_b == Kind::Error || self.is_nobodys_business(kind_a, kind_b) {
+            return true;
+        }
+        use Kind::*;
+        match (kind_a, kind_b) {
+            (TypeVar(i), TypeVar(j))
+            | (IntVar(i), IntVar(j))
+            | (FloatVar(i), FloatVar(j))
+            | (ConstVar(i), ConstVar(j)) => {
+                if i > j {
+                    self.bind(i, b)
+                } else {
+                    self.bind(j, a)
+                }
+            }
+            (TypeVar(i), _) => self.bind(i, b),
+            (_, TypeVar(j)) => self.bind(j, a),
+            (IntVar(i), Primitive(p)) if p.is_integer() => self.bind(i, b),
+            (Primitive(p), IntVar(j)) if p.is_integer() => self.bind(j, a),
+            (FloatVar(i), Primitive(p)) if p.is_float() => self.bind(i, b),
+            (Primitive(p), FloatVar(j)) if p.is_float() => self.bind(j, a),
+            (ConstVar(i), Value(_) | Param(_) | Assoc(_) | Unevaluated(_) | Placeholder(_)) => self.bind(i, b),
+            (Value(_) | Param(_) | Assoc(_) | Unevaluated(_) | Placeholder(_), ConstVar(j)) => self.bind(j, a),
+            _ => kind_a == kind_b && self.unify_known(a, b),
+        }
+    }
+    /// Two terms of one kind, neither of them a variable.
+    fn unify_known(&mut self, a: Term, b: Term) -> bool {
+        const MAY_VARY: Flags = Flags::VAR.or(Flags::PLACEHOLDER).or(Flags::ERROR);
+        let len = self.terms.children(a).len();
+        if len != self.terms.children(b).len() {
+            return false;
+        }
+        if !self.relates_lifetimes() && !self.terms.has(a, MAY_VARY) && !self.terms.has(b, MAY_VARY) {
+            return false;
+        }
+        (0..len).all(|i| {
+            let (x, y) = (self.terms.child(a, i), self.terms.child(b, i));
+            self.unify_in(x, y)
+        })
+    }
+    /// When impls are compared, what is behind an opaque type or a constant that is not worked out counts as anything.
+    fn is_nobodys_business(&self, a: Kind, b: Kind) -> bool {
+        if self.mode != Mode::Overlap {
+            return false;
+        }
+        let one_is = |is: fn(Kind) -> bool| is(a) || is(b);
+        one_is(|k| matches!(k, Kind::Unevaluated(_))) && !one_is(|k| matches!(k, Kind::ConstVar(_)))
+            || one_is(|k| matches!(k, Kind::Opaque(_))) && !one_is(|k| matches!(k, Kind::TypeVar(_)))
+    }
+
+    pub(crate) fn unify_children(&mut self, a: Term, b: Term) -> bool {
+        let len = self.terms.children(a).len();
+        len == self.terms.children(b).len()
+            && (0..len).all(|i| {
+                let (x, y) = (self.terms.child(a, i), self.terms.child(b, i));
+                self.unify(x, y)
+            })
+    }
+
+    /// Binds an unbound variable.
+    fn bind(&mut self, i: u32, term: Term) -> bool {
+        const NAMES: Flags = Flags::VAR.or(Flags::PLACEHOLDER).or(Flags::LIFETIME_VAR);
+        let term = self.resolve(term);
+        let node = self.terms.node(term);
+        if node.outer > 0 {
+            return false;
+        }
+        let Value::Free(level) = self.variables.value(i) else {
+            unreachable!("a variable is bound once")
+        };
+        let (mut names_itself, mut names_later, mut younger) = (false, false, vec![]);
+        if node.flags.any_of(NAMES) {
+            self.terms.visit(term, &mut |t| {
+                if let Some(j) = self.terms.kind(t).variable() {
+                    names_itself |= j == i;
+                    if matches!(self.variables.value(j), Value::Free(other) if other > level) {
+                        younger.push(j);
+                    }
+                } else {
+                    names_later |= self.for_lifetimes.is_later(&self.terms, t, level);
+                }
+                !names_itself && self.terms.has(t, NAMES)
+            });
+        }
+        if names_itself {
+            return false;
+        }
+        for j in younger {
+            self.variables.set(j, Value::Free(level));
+        }
+        let term = if names_later {
+            self.without_later(term, level)
+        } else {
+            term
+        };
+        self.variables.set(i, Value::Is(term));
+        true
+    }
+
+    /// Like `unify`, where the body demands it. An opaque type that this body defines is whatever the body makes of it,
+    /// which is not for the solver to say: then the two are taken as equal, or, against a variable, as not yet decided
+    /// (`is_stuck`).
+    pub fn settle(&mut self, a: Term, b: Term) -> bool {
+        self.is_stuck = false;
+        if !self.own.is_empty() {
+            let (a, b) = (self.shallow(a), self.shallow(b));
+            if a != b && (self.is_own_opaque(a) || self.is_own_opaque(b)) {
+                let is_open = self.is_type_var(a) || self.is_type_var(b);
+                if is_open && self.rules == Rules::Old {
+                    return self.unify(a, b);
+                }
+                self.is_stuck = self.terms.has(a, Flags::VAR) || self.terms.has(b, Flags::VAR);
+                return !self.is_stuck;
+            }
+        }
+        self.unify(a, b)
+    }
+    /// Whether the last `settle` said no only because it is not decided yet.
+    pub fn is_stuck(&self) -> bool {
+        self.is_stuck
+    }
+    fn is_own_opaque(&self, term: Term) -> bool {
+        matches!(self.terms.kind(term), Kind::Opaque(id) if self.own.contains(&Own::Opaque(id)))
+    }
+}

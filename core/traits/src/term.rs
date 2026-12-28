@@ -324,7 +324,7 @@ pub(crate) struct Node {
     pub flags: Flags,
     /// How many binders outside of it it refers to.
     pub outer: u8,
-    /// See `marks.rs`.
+    /// See `terms::Noted`.
     pub marks: AtomicU8,
     /// For a goal and an associated type: where its answer is, see `Known`. For any other type of the project: the
     /// references to it, see `Terms::reference`. For a term of a body: what it came to be, see `Terms::resolved`.
