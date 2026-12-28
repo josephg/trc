@@ -10,10 +10,13 @@ pub struct Arena<X> {
     row: Box<[OnceLock<X>]>,
     /// For the numbers behind the row. All have one size: with chunks that double, the entry that opens a new one waits
     /// for the making of as many as there are already, which is milliseconds in a large project.
-    chunks: Box<[OnceLock<Chunk<X>>]>,
+    chunks: Chunks<X>,
+    /// Behind those, for large projects: `CHUNKS` more for each entry.
+    more: Box<[OnceLock<Chunks<X>>]>,
     len: AtomicU32,
 }
 type Chunk<X> = Box<[OnceLock<X>]>;
+type Chunks<X> = Box<[OnceLock<Chunk<X>>]>;
 
 /// Where an entry is that has no room in the row.
 struct Place {
@@ -27,13 +30,15 @@ fn places<X>(count: usize) -> Chunk<X> {
 
 impl<X> Arena<X> {
     const CHUNK: usize = 1 << 12;
-    /// Room for 67 million entries.
-    const CHUNKS: usize = 1 << 14;
+    const CHUNKS: usize = 1 << 7;
+    /// Room for 67 million entries, without touching memory for them now: a process may see a single small crate.
+    const MORE: usize = 1 << 7;
 
     pub fn new() -> Self {
         Arena {
             row: places(Self::CHUNK),
-            chunks: (0..Self::CHUNKS).map(|_| OnceLock::new()).collect(),
+            chunks: places(Self::CHUNKS),
+            more: places(Self::MORE - 1),
             len: AtomicU32::new(0),
         }
     }
@@ -47,7 +52,14 @@ impl<X> Arena<X> {
         let i = self.len.fetch_add(1, Relaxed);
         let place = self.row.get(i as usize).unwrap_or_else(|| {
             let Place { chunk, at } = self.place(i as usize);
-            &self.chunks[chunk].get_or_init(|| places(Self::CHUNK))[at]
+            let chunk = match self.chunks.get(chunk) {
+                Some(chunk) => chunk,
+                None => {
+                    let more = &self.more[chunk / Self::CHUNKS - 1];
+                    &more.get_or_init(|| places(Self::CHUNKS))[chunk % Self::CHUNKS]
+                }
+            };
+            &chunk.get_or_init(|| places(Self::CHUNK))[at]
         });
         let is_new = place.set(entry).is_ok();
         assert!(is_new, "each number is given out once");
@@ -64,7 +76,11 @@ impl<X> Arena<X> {
     }
     fn get_behind(&self, i: usize) -> Option<&X> {
         let Place { chunk, at } = self.place(i);
-        self.chunks[chunk].get()?[at].get()
+        let chunk = match self.chunks.get(chunk) {
+            Some(chunk) => chunk,
+            None => &self.more[chunk / Self::CHUNKS - 1].get()?[chunk % Self::CHUNKS],
+        };
+        chunk.get()?[at].get()
     }
 
     pub fn len(&self) -> u32 {
@@ -78,10 +94,9 @@ impl<X> Arena<X> {
             return;
         }
         let mut row = std::mem::take(&mut self.row).into_vec();
-        for chunk in &mut self.chunks {
-            let Some(chunk) = chunk.take() else { break };
-            row.extend(chunk);
-        }
+        let behind = self.more.iter_mut().filter_map(OnceLock::take).flat_map(<[_]>::into_vec);
+        let chunks = std::mem::replace(&mut self.chunks, places(Self::CHUNKS)).into_vec();
+        chunks.into_iter().chain(behind).filter_map(OnceLock::into_inner).for_each(|chunk| row.extend(chunk));
         row.truncate(len);
         row.resize_with(len + more, OnceLock::new);
         self.row = row.into();
