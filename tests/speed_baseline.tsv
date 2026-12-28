@@ -1,0 +1,602 @@
+What	baseline, on simbox	noise %
+empty -j1 ms	16.09	4.5
+empty -j1 M	5.00	0.4
+empty -j1 MB	31.68	1.2
+empty -j8 ms	16.28	4.9
+empty -j8 MB	31.56	1.1
+empty borrowck -j1 ms	16.25	8.5
+empty borrowck -j1 M	5.05	0.4
+empty borrowck -j1 MB	32.59	1.5
+empty borrowck -j8 ms	16.76	2.8
+empty borrowck -j8 MB	32.46	1.2
+r100f -j1 ms	212.31	0.3
+r100f -j1 M	1252.91	0.0
+r100f -j1 MB	99.43	0.4
+r100f -j1: read ms	0.02	0.0
+r100f -j1: setup ms	0.13	8.3
+r100f -j1: lex ms	15.25	2.2
+r100f -j1: collect ms	9.73	1.3
+r100f -j1: sigs ms	12.65	1.4
+r100f -j1: bodies ms	151.11	0.5
+r100f -j1: link ms	3.71	4.0
+r100f -j1: write ms	1.17	17.1
+r100f -j8 ms	79.83	1.7
+r100f -j8 MB	119.83	0.3
+r100f -j8: read ms	0.06	0.0
+r100f -j8: setup ms	0.20	15.0
+r100f -j8: lex ms	3.83	2.3
+r100f -j8: collect ms	9.76	1.5
+r100f -j8: sigs ms	12.43	0.9
+r100f -j8: bodies ms	27.05	2.1
+r100f -j8: link ms	3.35	1.9
+r100f -j8: write ms	1.38	2.2
+r100f borrowck -j1 ms	463.68	0.3
+r100f borrowck -j1 M	2370.84	0.0
+r100f borrowck -j1 MB	133.49	0.2
+r100f borrowck -j1: read ms	0.02	0.0
+r100f borrowck -j1: setup ms	0.13	3.4
+r100f borrowck -j1: lex ms	15.21	0.6
+r100f borrowck -j1: collect ms	9.75	0.5
+r100f borrowck -j1: sigs ms	13.15	0.8
+r100f borrowck -j1: bodies ms	399.75	0.3
+r100f borrowck -j1: link ms	3.65	9.2
+r100f borrowck -j1: write ms	1.60	5.4
+r100f borrowck -j8 ms	123.15	0.9
+r100f borrowck -j8 MB	179.63	0.1
+r100f borrowck -j8: read ms	0.06	20.0
+r100f borrowck -j8: setup ms	0.21	15.0
+r100f borrowck -j8: lex ms	3.88	3.5
+r100f borrowck -j8: collect ms	9.74	3.3
+r100f borrowck -j8: sigs ms	12.98	1.2
+r100f borrowck -j8: bodies ms	66.19	1.1
+r100f borrowck -j8: link ms	3.61	11.0
+r100f borrowck -j8: write ms	1.31	5.3
+n100l -j1 ms	432.33	1.0
+n100l -j1 M	2284.62	0.0
+n100l -j1 MB	141.61	0.4
+n100l -j1: read ms	0.02	0.0
+n100l -j1: setup ms	0.13	7.1
+n100l -j1: lex ms	15.11	0.8
+n100l -j1: collect ms	4.14	4.4
+n100l -j1: sigs ms	12.36	1.1
+n100l -j1: bodies ms	372.23	0.7
+n100l -j1: link ms	6.82	9.4
+n100l -j1: write ms	2.13	38.5
+n100l -j8 ms	113.53	2.0
+n100l -j8 MB	167.90	0.3
+n100l -j8: read ms	0.06	0.0
+n100l -j8: setup ms	0.21	12.5
+n100l -j8: lex ms	3.61	1.4
+n100l -j8: collect ms	4.20	1.4
+n100l -j8: sigs ms	12.20	0.4
+n100l -j8: bodies ms	59.08	1.0
+n100l -j8: link ms	6.32	5.3
+n100l -j8: write ms	2.11	7.7
+n100l borrowck -j1 ms	724.26	0.5
+n100l borrowck -j1 M	3582.49	0.0
+n100l borrowck -j1 MB	167.14	0.4
+n100l borrowck -j1: read ms	0.02	0.0
+n100l borrowck -j1: setup ms	0.13	10.7
+n100l borrowck -j1: lex ms	15.16	1.4
+n100l borrowck -j1: collect ms	4.15	0.4
+n100l borrowck -j1: sigs ms	12.70	0.6
+n100l borrowck -j1: bodies ms	662.34	0.5
+n100l borrowck -j1: link ms	7.22	11.1
+n100l borrowck -j1: write ms	2.16	3.6
+n100l borrowck -j8 ms	164.80	1.7
+n100l borrowck -j8 MB	216.52	0.3
+n100l borrowck -j8: read ms	0.06	20.0
+n100l borrowck -j8: setup ms	0.21	18.9
+n100l borrowck -j8: lex ms	3.67	2.1
+n100l borrowck -j8: collect ms	4.21	1.1
+n100l borrowck -j8: sigs ms	12.56	1.3
+n100l borrowck -j8: bodies ms	102.36	1.2
+n100l borrowck -j8: link ms	7.07	3.1
+n100l borrowck -j8: write ms	2.34	4.3
+r1m -j1 ms	1008.05	0.9
+r1m -j1 M	6528.14	0.0
+r1m -j1 MB	269.19	0.2
+r1m -j1: read ms	0.02	25.0
+r1m -j1: setup ms	0.13	8.0
+r1m -j1: lex ms	129.91	1.2
+r1m -j1: collect ms	31.52	1.7
+r1m -j1: sigs ms	77.15	1.0
+r1m -j1: bodies ms	707.87	1.2
+r1m -j1: link ms	24.20	4.2
+r1m -j1: write ms	8.84	2.9
+r1m -j8 ms	317.68	0.6
+r1m -j8 MB	326.88	0.6
+r1m -j8: read ms	0.06	9.1
+r1m -j8: setup ms	0.22	9.3
+r1m -j8: lex ms	26.87	0.6
+r1m -j8: collect ms	34.35	4.3
+r1m -j8: sigs ms	76.33	0.7
+r1m -j8: bodies ms	123.96	0.7
+r1m -j8: link ms	17.19	2.0
+r1m -j8: write ms	6.94	2.1
+r1m borrowck -j1 ms	2803.42	0.4
+r1m borrowck -j1 M	14576.86	0.0
+r1m borrowck -j1 MB	455.93	0.2
+r1m borrowck -j1: read ms	0.02	0.0
+r1m borrowck -j1: setup ms	0.13	10.7
+r1m borrowck -j1: lex ms	130.94	0.9
+r1m borrowck -j1: collect ms	30.95	2.2
+r1m borrowck -j1: sigs ms	77.97	0.5
+r1m borrowck -j1: bodies ms	2490.98	0.5
+r1m borrowck -j1: link ms	24.11	3.7
+r1m borrowck -j1: write ms	8.64	1.2
+r1m borrowck -j8 ms	624.50	0.9
+r1m borrowck -j8 MB	671.07	0.3
+r1m borrowck -j8: read ms	0.06	9.1
+r1m borrowck -j8: setup ms	0.24	18.4
+r1m borrowck -j8: lex ms	26.41	0.5
+r1m borrowck -j8: collect ms	34.12	5.6
+r1m borrowck -j8: sigs ms	77.43	1.8
+r1m borrowck -j8: bodies ms	408.92	0.9
+r1m borrowck -j8: link ms	17.24	1.6
+r1m borrowck -j8: write ms	6.48	2.6
+n1ml -j1 ms	3843.00	1.0
+n1ml -j1 M	20929.99	0.0
+n1ml -j1 MB	580.49	0.3
+n1ml -j1: read ms	0.02	0.0
+n1ml -j1: setup ms	0.13	8.3
+n1ml -j1: lex ms	130.06	1.0
+n1ml -j1: collect ms	36.84	3.5
+n1ml -j1: sigs ms	123.40	0.5
+n1ml -j1: bodies ms	3392.38	0.9
+n1ml -j1: link ms	87.44	0.7
+n1ml -j1: write ms	18.14	2.4
+n1ml -j8 ms	849.32	0.8
+n1ml -j8 MB	653.23	0.3
+n1ml -j8: read ms	0.06	20.0
+n1ml -j8: setup ms	0.19	25.0
+n1ml -j8: lex ms	26.66	1.0
+n1ml -j8: collect ms	37.61	1.8
+n1ml -j8: sigs ms	122.87	1.4
+n1ml -j8: bodies ms	508.53	1.4
+n1ml -j8: link ms	85.90	1.3
+n1ml -j8: write ms	14.11	3.1
+n1ml borrowck -j1 ms	6791.18	0.4
+n1ml borrowck -j1 M	34923.14	0.0
+n1ml borrowck -j1 MB	792.26	0.3
+n1ml borrowck -j1: read ms	0.02	0.0
+n1ml borrowck -j1: setup ms	0.13	8.3
+n1ml borrowck -j1: lex ms	128.94	1.6
+n1ml borrowck -j1: collect ms	36.84	0.6
+n1ml borrowck -j1: sigs ms	127.09	0.4
+n1ml borrowck -j1: bodies ms	6333.50	0.4
+n1ml borrowck -j1: link ms	95.09	2.4
+n1ml borrowck -j1: write ms	18.06	3.5
+n1ml borrowck -j8 ms	1372.78	0.7
+n1ml borrowck -j8 MB	993.27	0.4
+n1ml borrowck -j8: read ms	0.06	0.0
+n1ml borrowck -j8: setup ms	0.19	10.5
+n1ml borrowck -j8: lex ms	26.65	0.8
+n1ml borrowck -j8: collect ms	38.05	3.3
+n1ml borrowck -j8: sigs ms	126.84	0.7
+n1ml borrowck -j8: bodies ms	997.50	0.9
+n1ml borrowck -j8: link ms	94.51	2.1
+n1ml borrowck -j8: write ms	13.47	4.9
+tokio -j1 ms	191.11	0.4
+tokio -j1 M	1285.46	0.0
+tokio -j1 MB	129.37	0.3
+tokio -j8 ms	134.05	1.8
+tokio -j8 MB	135.62	0.3
+tokio borrowck -j1 ms	320.08	0.5
+tokio borrowck -j1 M	1845.60	0.0
+tokio borrowck -j1 MB	145.73	0.3
+tokio borrowck -j8 ms	160.84	1.7
+tokio borrowck -j8 MB	167.88	0.2
+syn -j1 ms	111.82	9.0
+syn -j1 M	702.70	0.0
+syn -j1 MB	118.01	0.2
+syn -j8 ms	66.18	1.0
+syn -j8 MB	122.00	0.6
+syn borrowck -j1 ms	230.56	1.0
+syn borrowck -j1 M	1329.07	0.0
+syn borrowck -j1 MB	132.53	0.3
+syn borrowck -j8 ms	101.75	5.4
+syn borrowck -j8 MB	154.12	0.8
+clap_builder -j1 ms	59.82	0.8
+clap_builder -j1 M	239.75	0.0
+clap_builder -j1 MB	83.43	0.3
+clap_builder -j8 ms	36.56	1.5
+clap_builder -j8 MB	88.49	0.6
+clap_builder borrowck -j1 ms	114.49	1.1
+clap_builder borrowck -j1 M	495.01	0.0
+clap_builder borrowck -j1 MB	92.58	0.4
+clap_builder borrowck -j8 ms	50.39	1.5
+clap_builder borrowck -j8 MB	108.36	0.3
+reqwest -j1 ms	64.86	1.1
+reqwest -j1 M	246.26	0.4
+reqwest -j1 MB	126.86	0.3
+reqwest -j8 ms	52.90	0.7
+reqwest -j8 MB	131.10	0.4
+reqwest borrowck -j1 ms	88.66	0.9
+reqwest borrowck -j1 M	352.43	0.2
+reqwest borrowck -j1 MB	139.41	0.4
+reqwest borrowck -j8 ms	61.50	1.4
+reqwest borrowck -j8 MB	153.26	0.3
+winnow -j1 ms	47.44	2.9
+winnow -j1 M	197.73	0.0
+winnow -j1 MB	71.80	0.2
+winnow -j8 ms	31.97	1.0
+winnow -j8 MB	77.43	0.3
+winnow borrowck -j1 ms	89.02	1.1
+winnow borrowck -j1 M	399.00	0.0
+winnow borrowck -j1 MB	80.07	0.2
+winnow borrowck -j8 ms	45.60	2.6
+winnow borrowck -j8 MB	91.40	0.2
+chrono -j1 ms	49.70	0.7
+chrono -j1 M	197.21	0.0
+chrono -j1 MB	82.83	0.3
+chrono -j8 ms	35.75	1.7
+chrono -j8 MB	87.70	0.3
+chrono borrowck -j1 ms	79.26	1.5
+chrono borrowck -j1 M	318.14	0.0
+chrono borrowck -j1 MB	89.91	0.5
+chrono borrowck -j8 ms	44.85	2.6
+chrono borrowck -j8 MB	102.37	0.2
+nix -j1 ms	138.27	0.9
+nix -j1 M	1105.99	0.0
+nix -j1 MB	111.20	0.4
+nix -j8 ms	114.26	11.0
+nix -j8 MB	116.76	0.5
+nix borrowck -j1 ms	194.76	1.2
+nix borrowck -j1 M	1317.45	0.0
+nix borrowck -j1 MB	124.64	0.3
+nix borrowck -j8 ms	126.55	1.1
+nix borrowck -j8 MB	136.93	0.5
+serde_core -j1 ms	90.67	1.4
+serde_core -j1 M	770.88	0.0
+serde_core -j1 MB	75.48	0.5
+serde_core -j8 ms	46.08	0.4
+serde_core -j8 MB	81.39	0.6
+serde_core borrowck -j1 ms	218.40	8.1
+serde_core borrowck -j1 M	1482.14	0.0
+serde_core borrowck -j1 MB	91.49	0.5
+serde_core borrowck -j8 ms	70.62	1.1
+serde_core borrowck -j8 MB	106.87	0.3
+regex_automata -j1 ms	68.33	1.8
+regex_automata -j1 M	280.40	0.1
+regex_automata -j1 MB	87.62	2.0
+regex_automata -j8 ms	39.33	0.6
+regex_automata -j8 MB	89.45	0.8
+regex_automata borrowck -j1 ms	136.17	0.8
+regex_automata borrowck -j1 M	594.01	0.0
+regex_automata borrowck -j1 MB	101.58	2.0
+regex_automata borrowck -j8 ms	57.65	8.3
+regex_automata borrowck -j8 MB	113.73	0.9
+hyper -j1 ms	71.82	26.1
+hyper -j1 M	333.66	0.1
+hyper -j1 MB	106.89	0.2
+hyper -j8 ms	53.08	2.0
+hyper -j8 MB	112.75	0.5
+hyper borrowck -j1 ms	113.73	0.6
+hyper borrowck -j1 M	535.55	0.0
+hyper borrowck -j1 MB	117.10	0.2
+hyper borrowck -j8 ms	67.41	1.8
+hyper borrowck -j8 MB	136.94	0.3
+wasmparser -j1 ms	194.12	0.5
+wasmparser -j1 M	1537.31	0.1
+wasmparser -j1 MB	130.23	0.1
+wasmparser -j8 ms	126.61	1.6
+wasmparser -j8 MB	137.68	0.3
+wasmparser borrowck -j1 ms	420.53	0.4
+wasmparser borrowck -j1 M	2730.18	0.0
+wasmparser borrowck -j1 MB	160.55	0.1
+wasmparser borrowck -j8 ms	168.82	1.6
+wasmparser borrowck -j8 MB	193.79	1.1
+zerocopy -j1 ms	408.17	0.5
+zerocopy -j1 M	5179.47	0.0
+zerocopy -j1 MB	130.13	0.2
+zerocopy -j8 ms	337.70	0.2
+zerocopy -j8 MB	135.44	0.3
+zerocopy borrowck -j1 ms	625.58	3.1
+zerocopy borrowck -j1 M	7378.37	0.0
+zerocopy borrowck -j1 MB	155.66	0.1
+zerocopy borrowck -j8 ms	389.25	7.7
+zerocopy borrowck -j8 MB	172.21	0.3
+proptest -j1 ms	98.50	0.9
+proptest -j1 M	579.13	0.0
+proptest -j1 MB	111.20	0.2
+proptest -j8 ms	64.53	0.9
+proptest -j8 MB	116.21	0.4
+proptest borrowck -j1 ms	178.62	0.4
+proptest borrowck -j1 M	1015.85	0.0
+proptest borrowck -j1 MB	125.62	0.3
+proptest borrowck -j8 ms	85.43	6.2
+proptest borrowck -j8 MB	146.00	0.3
+serde_json -j1 ms	43.39	2.2
+serde_json -j1 M	182.27	0.0
+serde_json -j1 MB	73.06	0.4
+serde_json -j8 ms	31.19	1.3
+serde_json -j8 MB	78.40	0.7
+serde_json borrowck -j1 ms	92.67	0.5
+serde_json borrowck -j1 M	376.39	0.0
+serde_json borrowck -j1 MB	82.94	0.6
+serde_json borrowck -j8 ms	45.88	3.0
+serde_json borrowck -j8 MB	97.21	0.5
+cargo ripgrep-16.0.0 ms	762.28	0.9
+cargo ripgrep-16.0.0 cpu ms	3049.41	0.9
+cargo ripgrep-16.0.0 M	11340.42	0.1
+cargo ripgrep-16.0.0 MB	330.66	0.5
+runs ripgrep-16.0.0 ms	61.99	1.1
+runs ripgrep-16.0.0 M	475.20	0.0
+runs ripgrep-16.0.0 program MB	14.95	0.0
+cargo ripgrep-16.0.0 borrowck ms	836.10	1.2
+cargo ripgrep-16.0.0 borrowck cpu ms	3974.95	0.9
+cargo ripgrep-16.0.0 borrowck M	14502.09	0.1
+cargo ripgrep-16.0.0 borrowck MB	348.41	0.4
+cargo ripgrep-16.0.0 -O ms	909.17	0.8
+cargo ripgrep-16.0.0 -O cpu ms	3358.60	0.6
+cargo ripgrep-16.0.0 -O M	13071.50	1.9
+cargo ripgrep-16.0.0 -O MB	403.73	3.6
+runs ripgrep-16.0.0 -O ms	23.01	1.3
+runs ripgrep-16.0.0 -O M	93.83	0.0
+runs ripgrep-16.0.0 -O program MB	17.13	0.0
+cargo fd-find-10.5.2 ms	1190.78	0.4
+cargo fd-find-10.5.2 cpu ms	4917.34	0.8
+cargo fd-find-10.5.2 M	17492.38	0.2
+cargo fd-find-10.5.2 MB	553.78	0.3
+runs fd-find-10.5.2 ms	17.83	3.6
+runs fd-find-10.5.2 M	43.28	0.1
+runs fd-find-10.5.2 program MB	15.14	0.0
+cargo fd-find-10.5.2 borrowck ms	1288.44	1.8
+cargo fd-find-10.5.2 borrowck cpu ms	6251.59	1.0
+cargo fd-find-10.5.2 borrowck M	21167.20	0.1
+cargo fd-find-10.5.2 borrowck MB	573.48	0.4
+cargo fd-find-10.5.2 -O ms	1280.35	0.4
+cargo fd-find-10.5.2 -O cpu ms	5054.02	0.7
+cargo fd-find-10.5.2 -O M	19293.48	0.2
+cargo fd-find-10.5.2 -O MB	515.25	0.6
+runs fd-find-10.5.2 -O ms	15.25	1.3
+runs fd-find-10.5.2 -O M	25.11	0.3
+runs fd-find-10.5.2 -O program MB	6.08	0.0
+cargo grex-1.4.6 ms	1026.62	4.2
+cargo grex-1.4.6 cpu ms	4442.26	1.6
+cargo grex-1.4.6 M	19844.92	0.1
+cargo grex-1.4.6 MB	368.32	0.5
+runs grex-1.4.6 ms	16.00	4.3
+runs grex-1.4.6 M	62.90	0.0
+runs grex-1.4.6 program MB	11.02	0.0
+cargo grex-1.4.6 borrowck ms	1152.26	0.8
+cargo grex-1.4.6 borrowck cpu ms	6255.83	2.1
+cargo grex-1.4.6 borrowck M	25409.88	0.1
+cargo grex-1.4.6 borrowck MB	373.33	0.3
+cargo grex-1.4.6 -O ms	1288.74	1.0
+cargo grex-1.4.6 -O cpu ms	4587.85	1.9
+cargo grex-1.4.6 -O M	20446.53	0.2
+cargo grex-1.4.6 -O MB	321.48	0.6
+runs grex-1.4.6 -O ms	14.31	11.7
+runs grex-1.4.6 -O M	36.37	0.2
+runs grex-1.4.6 -O program MB	3.94	0.0
+cargo just-1.60.0 ms	2394.36	0.8
+cargo just-1.60.0 cpu ms	11390.06	0.7
+cargo just-1.60.0 M	45650.15	0.1
+cargo just-1.60.0 MB	637.60	0.4
+cargo just-1.60.0 borrowck ms	2647.36	1.2
+cargo just-1.60.0 borrowck cpu ms	14226.86	1.3
+cargo just-1.60.0 borrowck M	53681.39	0.0
+cargo just-1.60.0 borrowck MB	641.01	0.2
+cargo just-1.60.0 -O ms	2891.45	0.7
+cargo just-1.60.0 -O cpu ms	11573.57	0.9
+cargo just-1.60.0 -O M	49596.66	0.1
+cargo just-1.60.0 -O MB	594.44	0.3
+cargo tokei-15.0.0 ms	4091.84	0.8
+cargo tokei-15.0.0 cpu ms	16407.83	0.6
+cargo tokei-15.0.0 M	69779.13	0.1
+cargo tokei-15.0.0 MB	532.73	0.2
+runs tokei-15.0.0 ms	50.63	2.9
+runs tokei-15.0.0 M	2795.49	0.1
+runs tokei-15.0.0 program MB	17.60	0.0
+cargo tokei-15.0.0 borrowck ms	4491.62	0.9
+cargo tokei-15.0.0 borrowck cpu ms	21288.03	2.1
+cargo tokei-15.0.0 borrowck M	85795.20	0.1
+cargo tokei-15.0.0 borrowck MB	536.72	0.5
+cargo tokei-15.0.0 -O ms	4362.57	1.1
+cargo tokei-15.0.0 -O cpu ms	16975.37	1.1
+cargo tokei-15.0.0 -O M	72893.06	0.0
+cargo tokei-15.0.0 -O MB	525.44	0.3
+runs tokei-15.0.0 -O ms	25.84	2.3
+runs tokei-15.0.0 -O M	1006.18	0.1
+runs tokei-15.0.0 -O program MB	6.70	0.0
+cargo miniserve-0.35.0 ms	9307.40	1.1
+cargo miniserve-0.35.0 cpu ms	46460.78	1.7
+cargo miniserve-0.35.0 M	174623.21	0.1
+cargo miniserve-0.35.0 MB	1077.27	0.4
+cargo miniserve-0.35.0 -O ms	11268.42	0.8
+cargo miniserve-0.35.0 -O cpu ms	56840.18	0.6
+cargo miniserve-0.35.0 -O M	234583.56	0.1
+cargo miniserve-0.35.0 -O MB	996.15	0.9
+cargo bigtree ms	6662.98	0.4
+cargo bigtree cpu ms	32743.66	1.1
+cargo bigtree M	117844.64	0.1
+cargo bigtree MB	1022.03	0.1
+cargo bigtree -O ms	6750.47	0.9
+cargo bigtree -O cpu ms	32277.35	1.7
+cargo bigtree -O M	117420.04	0.1
+cargo bigtree -O MB	960.70	0.2
+engine ripgrep-16.0.0 -j8 ms	265.56	8.1
+engine ripgrep-16.0.0 -j8 cpu ms	1150.34	7.4
+engine ripgrep-16.0.0 -j8 M	5965.81	0.2
+engine ripgrep-16.0.0 -j8 MB	402.61	0.6
+engine ripgrep-16.0.0 -j16 ms	262.61	5.8
+engine ripgrep-16.0.0 -j16 cpu ms	1706.08	4.8
+engine ripgrep-16.0.0 -j16 M	6201.00	0.5
+engine ripgrep-16.0.0 -j16 MB	437.50	0.8
+engine ripgrep-16.0.0 borrowck -j8 ms	334.75	3.1
+engine ripgrep-16.0.0 borrowck -j8 cpu ms	1826.57	1.4
+engine ripgrep-16.0.0 borrowck -j8 M	8983.81	0.6
+engine ripgrep-16.0.0 borrowck -j8 MB	447.02	3.5
+engine ripgrep-16.0.0 borrowck -j16 ms	318.39	4.7
+engine ripgrep-16.0.0 borrowck -j16 cpu ms	2782.03	1.0
+engine ripgrep-16.0.0 borrowck -j16 M	9218.03	1.5
+engine ripgrep-16.0.0 borrowck -j16 MB	478.89	0.8
+engine grex-1.4.6 -j8 ms	368.48	2.2
+engine grex-1.4.6 -j8 cpu ms	1646.47	2.2
+engine grex-1.4.6 -j8 M	10018.35	0.4
+engine grex-1.4.6 -j8 MB	422.52	0.2
+engine grex-1.4.6 -j16 ms	367.94	0.7
+engine grex-1.4.6 -j16 cpu ms	2177.98	1.2
+engine grex-1.4.6 -j16 M	10111.59	1.4
+engine grex-1.4.6 -j16 MB	461.05	1.2
+engine grex-1.4.6 borrowck -j8 ms	422.26	1.5
+engine grex-1.4.6 borrowck -j8 cpu ms	2597.45	3.1
+engine grex-1.4.6 borrowck -j8 M	14755.37	0.6
+engine grex-1.4.6 borrowck -j8 MB	462.31	1.5
+engine grex-1.4.6 borrowck -j16 ms	426.95	2.1
+engine grex-1.4.6 borrowck -j16 cpu ms	3734.03	1.0
+engine grex-1.4.6 borrowck -j16 M	15260.69	0.5
+engine grex-1.4.6 borrowck -j16 MB	497.80	0.8
+engine miniserve-0.35.0 -j8 ms	2547.36	0.9
+engine miniserve-0.35.0 -j8 cpu ms	18408.77	0.9
+engine miniserve-0.35.0 -j8 M	98589.95	0.0
+engine miniserve-0.35.0 -j8 MB	1707.23	0.6
+engine miniserve-0.35.0 -j16 ms	2647.84	1.0
+engine miniserve-0.35.0 -j16 cpu ms	21216.03	0.9
+engine miniserve-0.35.0 -j16 M	98839.14	0.0
+engine miniserve-0.35.0 -j16 MB	1881.04	0.4
+engine bigtree -j8 ms	1252.64	1.2
+engine bigtree -j8 cpu ms	7699.15	1.8
+engine bigtree -j8 M	49834.16	0.1
+engine bigtree -j8 MB	1470.34	0.2
+engine bigtree -j16 ms	1224.69	1.1
+engine bigtree -j16 cpu ms	11167.82	0.6
+engine bigtree -j16 M	50073.96	0.1
+engine bigtree -j16 MB	1579.92	0.6
+edit grex-1.4.6: before all MB	412.70	1.1
+edit grex-1.4.6: nothing ms	2.78	0.9
+edit grex-1.4.6: nothing grows MB	0.00	100.0
+edit grex-1.4.6: body in the program ms	35.34	1.6
+edit grex-1.4.6: body in the program grows MB	7.46	12.8
+edit grex-1.4.6: lines move in the program ms	35.63	2.1
+edit grex-1.4.6: lines move in the program grows MB	9.18	4.3
+edit grex-1.4.6: body in a library ms	55.54	16.0
+edit grex-1.4.6: body in a library grows MB	41.17	5.9
+edit grex-1.4.6: new fn in a library ms	71.44	4.9
+edit grex-1.4.6: new fn in a library grows MB	38.09	2.7
+edit grex-1.4.6 borrowck: before all MB	453.72	1.9
+edit grex-1.4.6 borrowck: nothing ms	2.72	4.3
+edit grex-1.4.6 borrowck: nothing grows MB	0.00	100.0
+edit grex-1.4.6 borrowck: body in the program ms	39.38	5.0
+edit grex-1.4.6 borrowck: body in the program grows MB	7.99	10.9
+edit grex-1.4.6 borrowck: lines move in the program ms	39.06	3.7
+edit grex-1.4.6 borrowck: lines move in the program grows MB	8.95	3.0
+edit grex-1.4.6 borrowck: body in a library ms	56.07	13.9
+edit grex-1.4.6 borrowck: body in a library grows MB	40.15	3.1
+edit grex-1.4.6 borrowck: new fn in a library ms	76.32	9.5
+edit grex-1.4.6 borrowck: new fn in a library grows MB	39.08	2.2
+cargo edit grex-1.4.6: body in the program ms	314.19	5.1
+cargo edit grex-1.4.6: nothing ms	56.74	1.4
+edit bigtree: before all MB	1467.09	0.8
+edit bigtree: nothing ms	17.65	1.7
+edit bigtree: nothing grows MB	0.00	100.0
+edit bigtree: body in the program ms	111.90	1.5
+edit bigtree: body in the program grows MB	36.50	6.9
+edit bigtree: lines move in the program ms	110.78	1.6
+edit bigtree: lines move in the program grows MB	36.84	2.1
+edit bigtree: body in a library ms	67.14	1.9
+edit bigtree: body in a library grows MB	19.21	2.8
+edit bigtree: lines move in a library ms	139.65	3.7
+edit bigtree: lines move in a library grows MB	91.96	3.4
+edit bigtree: generic body in a library ms	138.66	6.1
+edit bigtree: generic body in a library grows MB	90.01	3.8
+edit bigtree: type error in a library ms	26.26	3.1
+edit bigtree: type error in a library grows MB	44.95	4.0
+edit bigtree: type error in a library, mended ms	139.36	6.1
+edit bigtree: new fn in a library ms	324.15	4.5
+edit bigtree: new fn in a library grows MB	118.57	1.1
+edit bigtree: new field in a library ms	258.59	3.1
+edit bigtree: new field in a library grows MB	92.17	1.6
+edit bigtree: new field in a library, mended ms	327.58	4.1
+cargo edit bigtree: body in the program ms	489.66	1.1
+cargo edit bigtree: nothing ms	118.10	0.6
+bench find ms	898.60	0.4
+bench find M	12793.87	0.0
+bench format ms	273.62	0.8
+bench format M	3592.03	0.0
+bench grid ms	678.63	1.1
+bench grid M	12195.57	0.0
+bench hash ms	251.97	2.5
+bench hash M	3058.25	0.0
+bench iter ms	254.42	2.0
+bench iter M	3850.65	0.0
+bench list ms	446.73	0.8
+bench list M	2216.52	0.0
+bench matmul ms	767.92	0.6
+bench matmul M	14837.09	0.0
+bench modular ms	676.05	0.4
+bench modular M	4864.64	0.0
+bench nbody ms	470.75	0.8
+bench nbody M	6440.27	0.0
+bench parse ms	679.14	0.4
+bench parse M	8937.56	0.0
+bench particles ms	1042.22	0.7
+bench particles M	5508.60	0.0
+bench print ms	103.33	26.3
+bench print M	1081.74	0.0
+bench recurse ms	287.68	1.1
+bench recurse M	3515.83	0.0
+bench sha ms	1067.50	0.4
+bench sha M	18253.39	0.0
+bench sieve ms	608.21	1.4
+bench sieve M	7629.49	0.0
+bench sort ms	744.85	0.3
+bench sort M	8292.84	0.0
+bench trace ms	644.39	0.3
+bench trace M	6588.33	0.0
+bench vec_map ms	120.12	8.1
+bench vec_map M	1093.82	0.0
+bench vec_matrix ms	158.32	2.4
+bench vec_matrix M	2782.45	0.0
+bench vec_sort ms	305.25	2.4
+bench vec_sort M	4762.66	0.0
+bench vec_tree ms	396.92	0.8
+bench vec_tree M	5264.73	0.0
+bench vm ms	428.74	1.0
+bench vm M	6276.27	0.0
+bench find -O ms	138.00	3.1
+bench find -O M	2317.47	0.0
+bench format -O ms	195.30	2.0
+bench format -O M	2639.66	0.0
+bench grid -O ms	309.32	3.4
+bench grid -O M	4269.01	0.0
+bench hash -O ms	191.97	4.1
+bench hash -O M	2387.59	0.0
+bench iter -O ms	136.07	3.6
+bench iter -O M	1899.86	0.0
+bench list -O ms	374.60	1.6
+bench list -O M	997.04	0.0
+bench matmul -O ms	215.48	1.3
+bench matmul -O M	5204.80	0.0
+bench modular -O ms	157.95	1.6
+bench modular -O M	1407.62	0.0
+bench nbody -O ms	214.57	1.5
+bench nbody -O M	2864.27	0.0
+bench parse -O ms	234.33	2.7
+bench parse -O M	4035.31	0.0
+bench particles -O ms	184.24	1.3
+bench particles -O M	1679.41	0.0
+bench print -O ms	107.83	9.0
+bench print -O M	1079.88	0.0
+bench recurse -O ms	280.56	2.2
+bench recurse -O M	3164.87	0.0
+bench sha -O ms	299.12	0.6
+bench sha -O M	7163.85	0.0
+bench sieve -O ms	416.26	1.1
+bench sieve -O M	4316.62	0.0
+bench sort -O ms	387.84	0.5
+bench sort -O M	1829.48	0.0
+bench trace -O ms	111.06	3.5
+bench trace -O M	1873.35	0.0
+bench vec_map -O ms	87.03	4.2
+bench vec_map -O M	573.86	0.0
+bench vec_matrix -O ms	39.24	8.8
+bench vec_matrix -O M	763.18	0.0
+bench vec_sort -O ms	139.18	5.3
+bench vec_sort -O M	1789.33	0.0
+bench vec_tree -O ms	277.93	2.7
+bench vec_tree -O M	3641.05	0.0
+bench vm -O ms	269.00	2.4
+bench vm -O M	4650.27	0.0

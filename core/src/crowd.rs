@@ -324,7 +324,15 @@ impl G {
     pub fn list_impl(&self, tr: TraitId, head: u32, id: TImplId) {
         let to_id = Maybe::from(Some(id)).bits();
         if let Some(l) = &self.lists {
-            let _one = l.lock.lock().unwrap();
+            let one = l.lock.lock().unwrap();
+            // Before anything is changed. If the table is full, who waits for the lock must not find it broken.
+            let e = match guard(|| l.impls.at(Owner::of_trait(tr), head)) {
+                Ok(e) => e,
+                Err(full) => {
+                    drop(one);
+                    full.raise()
+                }
+            };
             let (n, first) = self.names.listed(tr, head);
             // The library's part of the list stays behind all others.
             let (mut before, mut link) = (None, first);
@@ -335,7 +343,6 @@ impl G {
             if let Some(before) = before {
                 self.impl_links.row(before).set(to_id);
             }
-            let e = l.impls.at(Owner::of_trait(tr), head);
             e.put(0, n + 1);
             e.put(1, if before.is_none() { to_id } else { first });
             return;

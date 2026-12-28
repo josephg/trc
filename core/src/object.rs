@@ -40,6 +40,7 @@ impl G {
         l.extend(items.iter().map(|i| i.bits()));
         l.push(autos.len() as u32);
         l.extend(autos.iter().map(|a| a.bits()));
+        self.shapes.has_room();
         let mut m = self.shapemap.lock().unwrap();
         // Those from an image are not in the map yet.
         if m.is_empty() {

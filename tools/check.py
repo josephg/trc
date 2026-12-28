@@ -63,10 +63,10 @@ IMAGE_OPTIONS = [
 LONG = ["selfhost", "unwind-O", "unwind-asserts", "precompiled-panic-abort", "realtests", "asserts", "split", "std-images", "hashes"]
 CPU_SECONDS = 20
 # What finds most in a few minutes: programs that must run, plain and with -O, wrong ones that must be rejected, programs of several crates, real crates, whole projects in one
-# process, and what is not slower than its length. The unit tests are run before, by the build.
-LANDING = """run run-O run-asserts run-wasm-O realtests realtests-O split rejects asserts-rejects bigtree realcrates realcrates-O growth format latefuzz-g latefuzz-g-O tempfuzz
-tempfuzz-O regfuzz-old regfuzz-old-layers second-go trees warnings procmac all-errors messages messages-O messages-wasm crates crates-wasm crates_err many-crates arms projects
-projects-asserts both-ways both-ways-wasm itself same-output""".split()
+# process, and all that is marked `quick` in tests/scripts.txt. The unit tests are run before, by the build.
+LANDING = """run run-O run-asserts run-wasm-O realtests realtests-O split rejects asserts-rejects realcrates realcrates-O latefuzz-g latefuzz-g-O tempfuzz
+tempfuzz-O trees procmac all-errors messages messages-O messages-wasm crates crates-wasm crates_err many-crates projects projects-asserts both-ways
+both-ways-wasm itself same-output""".split()
 
 
 # ---- the tests ----
@@ -480,7 +480,8 @@ def steps_of(setup, tests, args):
     unknown = set(LANDING) - {s[0] for s in steps} - {"same-output", "both-ways-wasm"}
     if unknown:
         sys.exit(f"check.py: LANDING names steps that are not there: {', '.join(sorted(unknown))}")
-    return [s for s in steps if args.only in s[0] and (not args.landing or s[0] in LANDING)]
+    landing = {*LANDING, *(name for when, name, _ in scripts(setup.compiler) if when == "quick")}
+    return [s for s in steps if args.only in s[0] and (not args.landing or s[0] in landing)]
 
 
 def check(args, folder):

@@ -33,7 +33,7 @@ Behind the code, made by `places::Table`, one part per fn that has records:
 
 `rt_report` (core/src/lib/routines.rs, compiled into the compiler by tools/routines.sh) looks for the return address of the call of the panic stub. If the fn is `track_caller`, its part says how to find its own return address, and the search goes on with that. So nothing is passed to such fns, and none costs more than others. This only works because we know the frames of all code in between: a `track_caller` fn that is called through a pointer or by foreign code has no record; then the place is that of the fn itself, which stands before its records, as rustc has it by a shim. One that is passed as a closure is called without anything in between, but rustc has a method of `FnOnce`, `FnMut` or `Fn` there, and names that: `Fx::tell_method` notes it at each call of a value whose type is a parameter, and only an instance that calls such a fn makes a record of it (`places::told_place`). In a `dyn FnMut` it is told as in a `dyn Fn`, as both have the same code. Only a pointer to a fn declared in an `extern` block names the definition where rustc names the declaration (rustc's test track-caller-ffi).
 
-`panic::Location::caller` asks the same reader, and keeps each answer in a table of 4096, so that it is `&'static`.
+`panic::Location::caller` asks the same reader, and keeps each answer, so that it is `&'static`: in a table of 4,096, and behind it as many larger ones from `mmap` as are needed.
 
 A panic while the message of another is being made (`panics/panic-in-message-fmt`) prints a short message and aborts. The flag for that is one per program, not per thread: when there are threads it has to be per thread.
 

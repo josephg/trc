@@ -1,3 +1,40 @@
+// Who may use `unsafe`: these files, by DECISIONS.md, 28 December. In all others the compiler refuses it, and it also
+// says if one of these needs it no more. `tools/idiom.py --new` refuses a branch that allows it in another place.
+#![deny(unsafe_code, unfulfilled_lint_expectations)]
+
+// What the system, the processor and the allocator ask for.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[expect(unsafe_code)]
+mod crash;
+#[expect(unsafe_code)]
+mod heap;
+#[expect(unsafe_code)]
+mod sha;
+#[expect(unsafe_code)]
+mod system;
+
+// Until the design of ownership replaces them.
+#[expect(unsafe_code)]
+mod memory;
+#[expect(unsafe_code)]
+mod par;
+#[expect(unsafe_code)]
+mod plain;
+#[expect(unsafe_code)]
+mod shared;
+#[expect(unsafe_code)]
+mod told;
+#[expect(unsafe_code)]
+mod util;
+#[expect(unsafe_code)]
+mod zeroed;
+
+// Exceptions, which are to go.
+#[expect(unsafe_code)]
+mod finished;
+#[expect(unsafe_code)]
+mod ir;
+
 mod arm64;
 mod arrays;
 mod asm;
@@ -23,8 +60,6 @@ mod collect;
 mod column;
 mod compile;
 mod conversions;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod crash;
 mod decls;
 mod derives;
 mod drive;
@@ -74,19 +109,16 @@ mod elf;
 mod enter;
 mod fail;
 mod features;
-mod finished;
 mod flat;
 mod fx;
 mod glob;
 mod heads;
-mod heap;
 mod holes;
 mod ids;
 mod image;
 mod imports;
 mod inline;
 mod insts;
-mod ir;
 mod itemattrs;
 mod jitter;
 mod jobs;
@@ -101,6 +133,7 @@ mod layouts;
 mod lenient;
 mod lex;
 mod life;
+mod limits;
 mod lines;
 mod link;
 mod linkargs;
@@ -111,7 +144,6 @@ mod mac;
 mod macho;
 mod malformed;
 mod marks;
-mod memory;
 mod mention;
 mod metavars;
 mod mistakes;
@@ -125,16 +157,13 @@ mod opts;
 mod order;
 mod other_type;
 mod outlive;
-mod par;
 mod placeholders;
 mod places;
-mod plain;
 mod pm;
 mod pre;
 mod realstd;
 mod reflect;
 mod side;
-mod told;
 mod traits;
 mod typenames;
 mod types;
@@ -142,8 +171,6 @@ mod vecs;
 #[rustfmt::skip] // generated
 mod routines;
 mod project;
-mod sha;
-mod shared;
 mod simdcheck;
 mod similar;
 mod similar_macros;
@@ -155,7 +182,6 @@ mod stability;
 mod stdpack;
 mod stores;
 mod symbols;
-mod system;
 mod target;
 mod transmute;
 #[rustfmt::skip] // generated
@@ -170,7 +196,6 @@ mod unimplemented;
 mod unmet;
 mod unwind;
 mod used;
-mod util;
 mod v128;
 mod verify;
 mod visible;
@@ -182,7 +207,6 @@ mod why;
 mod wording;
 mod words;
 mod x64;
-mod zeroed;
 
 use compile::compile;
 use drive::drive;

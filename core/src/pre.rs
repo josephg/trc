@@ -365,6 +365,7 @@ impl G {
     }
     /// Object with a key of its own.
     pub fn new_obj(&self, o: Obj) -> u32 {
+        self.objs.has_room();
         let _g = self.objlock.lock().unwrap();
         self.objs.push(ToldRef::new(Some(Box::leak(Box::new(o)))))
     }

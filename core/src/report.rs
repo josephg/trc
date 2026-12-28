@@ -72,6 +72,10 @@ impl Errors {
                 return Err(Stop::Elsewhere);
             }
         }
+        // They may come from that, and the next go has more rows.
+        if !errs.is_empty() && crate::shared::is_full(g.win.no, 0) {
+            return Err(Stop::Room);
+        }
         errs.retain(|e| !g.is_consequence(e));
         if g.lenient.on {
             errs.extract_if(.., |e| e.has_code("E0046")).for_each(|e| g.keep(e));

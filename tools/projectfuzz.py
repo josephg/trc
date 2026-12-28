@@ -5,7 +5,7 @@ A project has 3 to 30 libraries with random edges, of which some exist in two ve
 statics, thread locals, destructors, panics, closures, macros, traits, C libraries that call back, made files, build scripts, allocators. Each crate has options of its own.
 The calls are those that cargo makes. They are done by rustc, by DERUST with a process for each, and by DERUST in one process: with one thread and with eight, in the order of the
 plan and in others. All programs must say the same, and those of one process must be the same files each time. Some libraries have tests, whose programs are made too.
-Then a process that stays builds the project, and again after each of a few edits: it must give the files of a new build. DERUST_JITTER is set for the builds with eight threads:
+Then a process that stays builds the project, and again after each of a few edits, of which some have an error at first: it must give the files of a new build. DERUST_JITTER is set for the builds with eight threads:
 with a compiler that has debug assertions threads meet by it that seldom do.
 `-n 1 -s SEED` makes a project again, `--keep` keeps those that fail: `src/`, `plan`, and `calls` for a shell. `--reduce` makes them small first, as long as the fault is of the same kind."""
 import argparse
@@ -612,20 +612,46 @@ def edit(project, chance, texts=True):
     return file
 
 
+def broken(project, chance):
+    """Writes a source with an error, mostly: within a body, or a new fn that is wrong. The next build with the old text must not know of it. Gives its path."""
+    file = chance.choice([f"src/{c.name}.rs" for c in project.calls if f"src/{c.name}.rs" in project.files])
+    text = project.files[file]
+    numbers = list(re.finditer(r"\b\d{3,}\b", text))
+    if numbers and chance.random() < 0.7:
+        m = chance.choice(numbers)
+        text = text[: m.start()] + '("no number")' + text[m.end() :]
+    else:
+        text += '\npub fn is_wrong() -> u8 { "no number" }\n'
+    (project.top / file).write_text(text)
+    return file
+
+
 def edited(project, args, times=3):
     """What a process that stays gives after edits, against a new one: what is wrong, or None."""
     chance, kept = random.Random(project.seed), dict(project.files)
     out = project.folder("one")
     (project.top / "plan").write_text(project.plan(out))
     env = {**os.environ, "DERUST_WORLD": str(project.top / "plan"), "DERUST_STAY": "1", "RUSTC_BOOTSTRAP": "1"}
-    after, changed = [], []
+    after, changed, edits = [], [], 0
     told = project.top / "told"
     with open(told, "w") as messages, subprocess.Popen([args.derust, "x.rs", THREADS], env=env, cwd=project.top, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=messages, text=True) as p:
         clock = threading.Timer(SECONDS, p.kill)
         clock.start()
         answer = p.stdout.readline()
-        while answer.startswith("built 0 ") and len(changed) < times:
+        while answer.startswith("built 0 ") and edits < times:
             time.sleep(0.05)  # a file that was changed just before it was read is read again
+            if chance.random() < 0.5:
+                file = broken(project, chance)
+                changed.append(f"{file} with an error")
+                for _ in range(chance.randint(1, 2)):
+                    p.stdin.write("build\n")
+                    p.stdin.flush()
+                    answer = p.stdout.readline()
+                (project.top / file).write_text(project.files[file])
+                if not re.match("built [01] ", answer):
+                    break
+                time.sleep(0.05)
+            edits += 1
             changed.append(edit(project, chance, "texts" not in args.without))
             p.stdin.write("build\n")
             p.stdin.flush()
@@ -642,7 +668,7 @@ def edited(project, args, times=3):
         new = project.bytes()
         other = [name for name in new if made.get(name) != new[name]]
         if other:
-            wrong = f"after the edits of {changed[: n + 1]} {other[0]} is another file than from a new process"
+            wrong = f"after edit {n + 1} of {changed} {other[0]} is another file than from a new process"
         if wrong:
             break
     project.files = kept

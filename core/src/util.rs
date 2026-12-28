@@ -32,6 +32,7 @@ pub struct VArr<T, K = usize> {
 #[derive(Default)]
 pub struct Alone<T>(pub T);
 pub const FRONT: usize = 128;
+const FULL: &str = "the program is too big: a table of the compiler is full";
 /// A lock for sections of a few dozen instructions: waiting for one must not put the thread to sleep. What it is for
 /// are atomics beside it.
 #[derive(Default)]
@@ -66,12 +67,6 @@ impl Drop for Held<'_> {
 // SAFETY: rows that threads may share and send. Only `at` gives a row to be changed, and only between the phases.
 unsafe impl<T: Send + Sync, K> Sync for VArr<T, K> {}
 unsafe impl<T: Send + Sync, K> Send for VArr<T, K> {}
-/// Macros can make any amount of code of a few lines.
-#[cold]
-#[inline(never)]
-fn full() -> ! {
-    crate::glob::fail(0, "the program is too big: a table of the compiler is full")
-}
 #[cold]
 #[inline(never)]
 #[track_caller]
@@ -128,6 +123,26 @@ impl<T: Zeroed> VArr<T, usize> {
     }
 }
 impl<T, K: Key> VArr<T, K> {
+    /// Macros can make any amount of code of a few lines. Whoever asks how long the table is does not hear of rows that
+    /// nobody got. If it is the window of a crate, that crate gets a larger one: `Stop::Room`.
+    #[cold]
+    #[inline(never)]
+    fn full(&self) -> ! {
+        self.count().store(self.cap, Release);
+        if self.table != 0 {
+            crate::glob::fail(0, FULL)
+        }
+        crate::limits::is_full(FULL)
+    }
+    /// For who holds a lock when it adds a few rows, before it takes that: the lock would break for all others if it
+    /// found the table full. `AT_ONCE` rows are left for all threads together that have asked at the same time.
+    #[inline]
+    pub fn has_room(&self) {
+        const AT_ONCE: usize = 1 << 10;
+        if self.len() + AT_ONCE > self.cap {
+            crate::limits::is_full(FULL);
+        }
+    }
     #[inline]
     pub fn len(&self) -> usize {
         self.count().load(Acquire)
@@ -136,7 +151,7 @@ impl<T, K: Key> VArr<T, K> {
     pub fn push(&self, v: T) -> K::New {
         let n = self.count().load(Relaxed);
         if n >= self.cap {
-            full();
+            self.full();
         }
         // SAFETY: there is room, and nobody looks at the row before the number below says that it is there.
         unsafe { self.ptr.add(n).write(v) };
@@ -148,7 +163,7 @@ impl<T, K: Key> VArr<T, K> {
     pub fn add(&self, v: T) -> K::New {
         let n = self.count().fetch_add(1, AcqRel);
         if n >= self.cap {
-            full();
+            self.full();
         }
         // SAFETY: there is room, and no other thread has this number.
         unsafe { self.ptr.add(n).write(v) };
@@ -161,7 +176,7 @@ impl<T, K: Key> VArr<T, K> {
     {
         let n = self.count().fetch_add(v.len(), AcqRel);
         if v.len() > self.cap.saturating_sub(n) {
-            full();
+            self.full();
         }
         for (i, x) in v.iter().enumerate() {
             // SAFETY: there is room, and no other thread has these numbers.
@@ -173,7 +188,7 @@ impl<T, K: Key> VArr<T, K> {
     pub fn claim(&self, n: usize) -> K::New {
         let i = self.count().fetch_add(n, AcqRel);
         if i + n > self.cap {
-            full();
+            self.full();
         }
         K::new(i)
     }
@@ -185,7 +200,7 @@ impl<T, K: Key> VArr<T, K> {
     {
         let i = self.count().fetch_add(n, AcqRel);
         if i + n > self.cap {
-            full();
+            self.full();
         }
         // SAFETY: there is room, all 0, a value of `T`; nobody else has these numbers, and a table stays.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.add(i), n) }
@@ -230,7 +245,7 @@ impl<T, K: Key> VArr<T, K> {
     pub fn set_len(&self, n: usize) {
         self.count().store(n, Release);
         if n > self.cap {
-            full();
+            self.full();
         }
     }
     /// `set` for a table that is filled in any order, a row for each of another one. It is as long as its last row.
@@ -257,6 +272,10 @@ impl<T, K> VArr<T, K> {
             room: self.room.clone(),
             key: PhantomData,
         }
+    }
+    /// The same table, which ends at row `end` if that is before its end.
+    pub fn up_to(self, end: usize) -> Self {
+        VArr { cap: self.cap.min(end), ..self }
     }
     /// The same table, with all that is and will be in it.
     pub fn shared(&self) -> Self {
@@ -431,6 +450,11 @@ impl<T> Deref for SetOnce<T> {
     #[inline]
     fn deref(&self) -> &T {
         self.told.get().unwrap_or(&self.before)
+    }
+}
+impl<T> From<T> for SetOnce<T> {
+    fn from(before: T) -> Self {
+        SetOnce::new(before)
     }
 }
 /// Something that is written only in serial phases, when no other thread looks at it. Whoever asks to write it within
