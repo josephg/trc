@@ -9,9 +9,9 @@
 //!    variable in behind.rs, misfit.rs and placing.rs.
 //! 2. A call is found by its name (lookup.rs, doubts.rs). `macro_rules!` go by the order of the text (scopes.rs), the
 //!    others by modules, as items do (imports.rs).
-//! 3. `X` expands the call (expander.rs): matching.rs matches the arguments, writing.rs writes the expansion, into the
-//!    piece of the token space that this `X` has (space.rs). What is no `macro_rules!` goes to builtin.rs or
-//!    foreign.rs.
+//! 3. `X` expands the call (expander.rs): matching.rs matches the arguments, writing.rs writes the expansion, with the
+//!    fragments as fragment.rs puts them, into the piece of the token space that this `X` has (space.rs). What is no
+//!    `macro_rules!` goes to builtin.rs or foreign.rs.
 //! 4. If no rule fits, no_rule.rs tells why.
 //!
 //! skim.rs is the grammar that says where a fragment ends. Nothing else in here knows it.
@@ -60,6 +60,6 @@ mod writing;
 pub use crate::side::DefinedIn;
 pub use {
     builtin::*, define::*, expander::*, fragments::*, imports::*, lookup::*, rule::*, scopes::*, shared::*, skim::*,
-    tokens::*,
+    space::*, tokens::*,
 };
-use {matching::*, placing::*, space::*, writing::*};
+use {matching::*, placing::*, writing::*};

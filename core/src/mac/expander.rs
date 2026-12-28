@@ -55,16 +55,7 @@ pub struct Unfit {
 /// All of an `X` that borrows nothing, as `Room` is of an `Fx`.
 #[derive(Default)]
 pub struct XRoom {
-    /// See `X::of_evaluator`.
-    pub(super) of_evaluator: bool,
-    /// The piece, and the next free position in it.
-    pub(super) base: u32,
-    pub(super) end: u32,
-    pub(super) pos: u32,
-    pub(super) start: u32,
-    /// The changes to another piece since `reset`, and how many of them were made since the last `again`.
-    pub(super) jumps: Vec<Jump>,
-    pub(super) jumped: usize,
+    pub(super) space: Space,
     /// The last expansion that is no expression by what it starts with.
     pub unfit: Option<Unfit>,
     /// What this expansion is of; those in bodies, if there are foreign macros: start, end, and what they are of.
@@ -123,32 +114,21 @@ impl<'g> X<'g> {
     /// wherever that is.
     pub fn of_evaluator(g: &'g G) -> Self {
         let mut x = X::new(g);
-        x.of_evaluator = true;
+        x.space.of_evaluator = true;
         x
     }
     /// All of it but the crate. Its piece goes back to that.
     pub fn put_aside(mut self) -> XRoom {
         self.reset();
-        if self.end != 0 {
-            self.note_kept();
-            self.g.mac.hands_over((self.base, self.end), None, self.g.watched);
-            self.g.mac.spare.lock().unwrap().push((self.pos, self.end));
-            (self.base, self.pos, self.start, self.end) = (0, 0, 0, 0);
-        }
+        self.give_back();
         std::mem::take(&mut self.room)
     }
     pub fn new(g: &'g G) -> Self {
         X {
             g,
             room: XRoom {
-                of_evaluator: false,
+                space: Space::default(),
                 lines: g.lines,
-                base: 0,
-                end: 0,
-                pos: 0,
-                start: 0,
-                jumps: vec![],
-                jumped: 0,
                 unfit: None,
                 call: 0,
                 notes: vec![],
@@ -173,14 +153,10 @@ impl<'g> X<'g> {
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) {
-        if self.g.lint.keeps() && self.pos != self.base {
+        if self.g.lint.keeps() && self.space.is_used() {
             self.keep();
         }
-        // Straight behind `again` the same body is read once more, and is to come to the same pieces.
-        if self.pos != self.base || self.jumped != 0 {
-            self.jumps.clear();
-            self.jumped = 0;
-        }
+        self.space.forget_jumps();
         self.go_back();
         self.unfit = None;
         self.depth = 0;
@@ -205,18 +181,18 @@ impl<'g> X<'g> {
         }
     }
     pub fn pos(&self) -> u32 {
-        self.pos
+        self.space.pos
     }
     /// Starts an expansion of the call at `call` with one context per entry of `ctxs`. `body`: where the macro is.
     pub(super) fn begin(&mut self, call: u32, defined_in: DefinedIn, body: BodyOf, ctxs: &[Option<Context>]) {
-        self.start = self.pos;
+        self.space.start = self.space.pos;
         self.call = call;
         self.need(2 * ctxs.len() as u32);
         for c in ctxs {
-            self.set(self.pos, call, Side::within(*c));
-            self.set(self.pos + 1, tok(CONTEXT, defined_in.pack()), Side::place(0));
-            self.g.side.set(self.pos as usize + 1, body.pack());
-            self.pos += 2;
+            self.set(self.space.pos, call, Side::within(*c));
+            self.set(self.space.pos + 1, tok(CONTEXT, defined_in.pack()), Side::place(0));
+            self.g.side.set(self.space.pos as usize + 1, body.pack());
+            self.space.pos += 2;
         }
     }
     /// The first token of the expansion, after `n` contexts, and its end.
@@ -225,15 +201,16 @@ impl<'g> X<'g> {
         if self.g.mac.procs.peek() {
             self.note_expansion();
         }
-        (self.start + 2 * n as u32, self.pos - 1)
+        (self.space.start + 2 * n as u32, self.space.pos - 1)
     }
     #[cold]
     fn note_expansion(&mut self) {
         let of = self.place(self.call);
         if self.scope.is_some() {
-            crate::pm::note(self.start, self.pos, of);
+            crate::pm::note(self.space.start, self.space.pos, of);
         } else {
-            self.room.notes.push((self.room.start, self.room.pos, of));
+            let (from, to) = (self.space.start, self.space.pos);
+            self.notes.push((from, to, of));
         }
     }
     /// Which token is at `p`, however often and wherever the macros that made it are expanded: a hash.

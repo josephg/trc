@@ -1347,7 +1347,7 @@ impl G {
                 }
             };
             // Not `expansions`: the rest of a piece that was given back may be another crate's by now.
-            for (s, e) in self.mac.kept() {
+            for (s, e) in self.mac.space.kept() {
                 look(s, e);
             }
             for c in self.files.cuts.iter() {

@@ -55,7 +55,7 @@ impl X<'_> {
     }
     /// Writes invisible brackets, and with `inside` what is in them.
     fn in_brackets(&mut self, kind: Fragment, inside: impl FnOnce(&mut Self)) {
-        let at = self.pos - self.start;
+        let at = self.space.pos - self.space.start;
         self.own1(k::NTO);
         inside(self);
         self.close(at, kind.close());
@@ -63,7 +63,7 @@ impl X<'_> {
     /// Writes a fragment that is no argument of a macro any more.
     fn in_code(&mut self, tokens: Tokens, kind: Fragment, place: Place) {
         let g = self.g;
-        if !kind.is_plain() && self.pos > self.start && g.tok(self.pos - 1) == k::DOT {
+        if !kind.is_plain() && self.space.pos > self.space.start && g.tok(self.space.pos - 1) == k::DOT {
             fail(tokens.start, format!("unexpected token: `{}` metavariable", g.frag_name(kind)));
         }
         // `$a;` with a macro call in it is one as a statement, which may make several.
@@ -129,7 +129,7 @@ impl X<'_> {
             end -= 1;
         }
         // `x @ $p` can only be a pattern.
-        if self.pos > self.start && self.g.tok(self.pos - 1) == k::AT {
+        if self.space.pos > self.space.start && self.g.tok(self.space.pos - 1) == k::AT {
             return false;
         }
         let last = self.g.tok(end - 1);
@@ -195,7 +195,7 @@ impl X<'_> {
                 q = close + 1;
                 continue;
             }
-            let at = self.pos - self.start;
+            let at = self.space.pos - self.space.start;
             self.push(t.kind(), side);
             self.came_from(q);
             match m.filter(|_| is_call) {
@@ -212,7 +212,7 @@ impl X<'_> {
             self.close(at, g.tok(close));
             // It is from there too: `stringify!` asks for the space behind it.
             if m.is_none() {
-                self.set(self.pos - 1, g.tok(close), self.from(close));
+                self.set(self.space.pos - 1, g.tok(close), self.from(close));
             }
             self.came_from(close);
             q = close + 1;
@@ -222,7 +222,7 @@ impl X<'_> {
     #[inline]
     fn came_from(&self, q: u32) {
         if self.lines {
-            self.came(self.pos - 1, q, 1);
+            self.came(self.space.pos - 1, q, 1);
         }
     }
     /// Does the fragment whose `NTO` is at `q`, among tokens that begin at `start`, keep its brackets in code?

@@ -128,7 +128,7 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>) {
     }
     g.mac.made.get_mut().sort_unstable();
     g.check_features();
-    g.mac.xitems.store(g.mac.mark(), Relaxed);
+    g.mac.xitems.store(g.mac.space.mark(), Relaxed);
 }
 /// Enters the modules of the chunks in the order of the source. What the numbers of modules in each chunk mean.
 fn number_modules(g: &G, chunks: &[Chunk]) -> Vec<Mods> {
@@ -230,7 +230,7 @@ fn waiting_name(g: &G, p: u32) -> Option<u32> {
 }
 /// Expands the holes `late` as far as their macros are known by now, and enters the macros that this defines.
 fn expand_late(g: &G, late: &[Hole]) -> Vec<Piece> {
-    let (new, nfiles) = (g.mac.mark(), g.files.late.lock().unwrap().len());
+    let (new, nfiles) = (g.mac.space.mark(), g.files.late.lock().unwrap().len());
     let filled = expand(g, late);
     let mut files: Vec<(u32, u32)> = g.files.late.lock().unwrap()[nfiles..]
         .iter()

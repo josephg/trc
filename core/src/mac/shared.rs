@@ -13,19 +13,9 @@ pub struct Passed {
 
 /// What all threads know about macros, apart from the tokens.
 pub struct Shared {
-    /// End of the token space that is taken, and of the part of it that holds items; the rest is private to one worker.
-    pub xnext: One<Alone<AtomicUsize>>,
-    /// Where `mark` was called last: this crate gets nothing below that. In a project others give back what they have
-    /// taken before, at any time.
-    pub mark: AtomicUsize,
-    /// How much of it this crate has taken.
-    pub taken: AtomicUsize,
-    /// Pieces, or what is left of them, that evaluators of this crate have had and no `X` writes to: from .. to.
-    pub(super) spare: std::sync::Mutex<Vec<(u32, u32)>>,
-    /// Only with `DERUST_STRICT`: the pieces that an `X` may still write to.
-    pub(super) held: std::sync::Mutex<Vec<(u32, u32)>>,
-    /// Where expansions lie that nobody writes over any more, from .. to.
-    pub(super) kept: std::sync::Mutex<Vec<(u32, u32)>>,
+    pub space: SharedSpace,
+    /// The end of the part of the token space that holds items, once these are collected; what comes behind is private
+    /// to one worker.
     pub xitems: AtomicU32,
     /// End of the text of literals made by macros.
     pub text: One<Alone<AtomicUsize>>,
@@ -110,16 +100,11 @@ impl Shared {
     /// Text from `text` on, for at most `n` macros and symbols.
     pub fn new(text: usize, n: usize) -> Self {
         Shared {
-            spare: Default::default(),
-            held: Default::default(),
-            kept: Default::default(),
             covers: SetOnce::new(vec![]),
             renamed: Phase::new(vec![]),
             last: false.into(),
             entered: false.into(),
-            xnext: One::new(Alone(AtomicUsize::new(X0 as usize))),
-            mark: AtomicUsize::new(0),
-            taken: AtomicUsize::new(0),
+            space: SharedSpace::new(),
             xitems: AtomicU32::new(0),
             top: AtomicU32::new(0),
             text: One::new(Alone(AtomicUsize::new(text))),
