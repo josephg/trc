@@ -192,6 +192,16 @@ impl Fx<'_> {
             && !self.g.feat(crate::mac::ADTC);
         let ty = self.ty();
         if !self.deferred && (path || !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty)) {
+            // Which parameters of the item it names.
+            let mut named = (at..self.p).filter(|q| self.psc.iter().any(|x| tok(k::IDENT, x.0) == self.g.tok(*q)));
+            if let Some(q) = named.next() {
+                let e =
+                    CompileError::new(q, "the type of const parameters must not depend on other generic parameters");
+                if q == at || self.g.feat(crate::mac::ADTC) {
+                    e.raise();
+                }
+                self.g.fault(e);
+            }
             fail(at, {
                 let n = self.tn(ty);
                 if self.g.feat(crate::mac::ADTC) && self.conc(ty) && self.adt_of(ty).is_some() {
@@ -200,8 +210,6 @@ impl Fx<'_> {
                     "using function pointers as const generic parameters is forbidden".into()
                 } else if self.g.tok(at) == k::STAR {
                     "using raw pointers as const generic parameters is forbidden".into()
-                } else if self.g.hasp(ty) {
-                    "the type of const parameters must not depend on other generic parameters".into()
                 } else {
                     format!("`{n}` is forbidden as the type of a const generic parameter")
                 }
@@ -800,6 +808,10 @@ impl Fx<'_> {
                 return self.ln(Len::of_ty(n));
             }
             self.err("generic parameters may not be used in const operations");
+        }
+        if t == kw(s::UNDERSCORE) && !(self.holes && self.inbody) {
+            let of = crate::mistakes::item_with(self.g, self.p);
+            self.err(format!("the placeholder `_` is not allowed within types on item signatures for {of}"));
         }
         if self.holes && self.inbody && (t == kw(s::UNDERSCORE) || t.kind() == k::LP && self.shut_hole()) {
             self.p += 1 + if t.kind() == k::LP { t.payload() } else { 0 };

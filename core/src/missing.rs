@@ -314,7 +314,15 @@ impl Fx<'_> {
                         })
                         .raise()
                 }
-                let code = code_of(what, of_types.is_some());
+                let mut code = code_of(what, of_types.is_some());
+                // Something else has that name.
+                let is_there = || {
+                    let sym = self.g.tok(q).payload();
+                    self.scoped(self.module, sym, 1).is_some() || crate::forms::BUILTIN.contains(&name)
+                };
+                if what == "type" && is_there() {
+                    code = 573;
+                }
                 let e = CompileError::new(q, msg).with_code(code);
                 if code == 423 {
                     self.among_types(e, of_types, q, q + 1).raise()

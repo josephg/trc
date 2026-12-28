@@ -27,7 +27,7 @@ const ATTRIBUTES: [&str; 11] = [
     "test",
     "test_case",
 ];
-const DERIVES: [&str; 9] = ["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"];
+pub const DERIVES: [&str; 9] = ["Clone", "Copy", "Debug", "Default", "Eq", "Hash", "Ord", "PartialEq", "PartialOrd"];
 
 /// Is there a macro `name` that could be called at `tok`?
 pub fn is_macro(g: &G, tok: u32, name: &str) -> bool {

@@ -68,7 +68,7 @@ impl<'g> Fx<'g> {
     /// `r` is what `sym` was found to be in module `m`: fails if globs also give something else.
     pub(super) fn one(&self, m: u32, sym: u32, ns: usize, r: Def) {
         if r.is_some() && self.g.modules[m as usize].globs != 0 && sym < SCOPE && self.g.clash(m, sym, ns) {
-            fail(self.p.max(1) - 1, format!("`{}` is ambiguous", self.g.name(sym)));
+            self.g.ambiguous(self.p.max(1) - 1, sym, m).raise();
         }
     }
     /// Associated item or variant `sym` of a nominal type.
@@ -246,7 +246,10 @@ impl<'g> Fx<'g> {
                 g.name(f.name).to_string()
             };
             let mut adts = g.all(&g.adts).map(|i| &g.adts[i]);
-            let of = adts.find(|a| g.fields.slice(a.f0 as usize, a.nf as usize).iter().any(|x| std::ptr::eq(x, f)));
+            let fields = |a: &Adt| g.fields.slice(a.f0 as usize, a.nf as usize);
+            // `f` may be a copy.
+            let is_it = |x: &Field| std::ptr::eq(x, f) || (x.name, x.ty, x.vis) == (f.name, f.ty, f.vis);
+            let of = adts.find(|a| fields(a).iter().any(is_it));
             let of = of.map_or("type `_`".into(), |a| format!("{} `{}`", crate::wording::adt_kind(a), g.name(a.name)));
             fail(tk, format!("field `{name}` of {of} is private"));
         }
@@ -257,6 +260,11 @@ impl<'g> Fx<'g> {
     pub(super) fn see_named(&self, f: &Field, tk: u32) {
         if !self.g.open(f.vis) && f.vis != self.module {
             if let Err(e) = guard(|| self.see_field1(f, tk)) {
+                let e = if e.msg.starts_with("field `") {
+                    e.with_code(451)
+                } else {
+                    e
+                };
                 self.g.lasts.lock().unwrap().push(e);
             }
         }

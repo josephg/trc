@@ -135,7 +135,7 @@ impl G {
                 ),
             );
         }
-        if FOREIGN.contains(&&s[..]) {
+        if FOREIGN.contains(&&s[..]) || s == "rust-invalid" {
             fail(p, format!("\"{s}\" is not a supported ABI for the current target"));
         }
         fail(p, format!("invalid ABI: found `{s}`"))

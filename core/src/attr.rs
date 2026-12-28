@@ -1470,7 +1470,13 @@ pub fn lints(g: &G, p: u32, end: u32) {
             )
             && !registered(g, t, "register_lint_tool")
         {
-            return refuse(g, end, q, format!("unknown tool name `{}` found in scoped lint", g.name(t.payload())));
+            let mut behind = q + 1;
+            while g.tok(behind) == k::PATH && g.tok(behind + 1).kind() == k::IDENT {
+                behind += 2;
+            }
+            let path: String = (q..behind).map(|q| g.tok_text(g.tok(q))).collect();
+            let name = g.name(t.payload());
+            return refuse(g, end, q, format!("unknown tool name `{name}` found in scoped lint: `{path}`"));
         }
         while g.tok(q + 1) == k::PATH && g.tok(q + 2).kind() == k::IDENT {
             q += 2;

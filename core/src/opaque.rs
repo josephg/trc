@@ -92,7 +92,14 @@ impl Fx<'_> {
         }
         let at = self.impls;
         if at == 0 {
-            fail(start, format!("`impl Trait` is not allowed in {}", crate::spans::kind_of_place(self.g, start)));
+            let place = crate::spans::kind_of_place(self.g, start);
+            if place == "type aliases" {
+                let open = crate::around::opener(self.g, start);
+                let is_impl = crate::spans::head_words(self.g, open).contains(&kw(s::IMPL));
+                let place = if is_impl { "associated types" } else { place };
+                fail(start, format!("`impl Trait` in {place} is unstable"));
+            }
+            fail(start, format!("`impl Trait` is not allowed in {place}"));
         }
         if at & NEST != 0 {
             fail(start, "nested `impl Trait` is not allowed");

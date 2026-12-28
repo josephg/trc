@@ -195,7 +195,18 @@ impl<'g> Fx<'g> {
                 self.nominal_ty = false;
                 r
             }
-            [] => fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.tn(ty))),
+            [] => {
+                // `<T>::Name`: which trait is meant?
+                let before = self.g.tok(tk - 2);
+                if matches!(before.kind(), k::GT | k::SHR) && tk < crate::X0 {
+                    let start = crate::spans::open_angle(self.g, tk - 2);
+                    CompileError::new(start, "ambiguous associated type")
+                        .with_code(223)
+                        .marking(crate::marks::Extent::UpTo(tk + 1))
+                        .raise();
+                }
+                fail(tk, format!("associated type `{}` not found for `{}`", self.g.name(sym), self.tn(ty)))
+            }
             _ => fail(tk, format!("ambiguous associated type `{}` in bounds of `{}`", self.g.name(sym), self.tn(ty))),
         }
     }

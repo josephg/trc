@@ -186,6 +186,17 @@ impl G {
     }
 }
 
+impl G {
+    /// The error of the name `sym` at `tok`, which several globs of module `m` give. In another crate that is only a
+    /// lint, as its author has to mend it.
+    #[cold]
+    pub fn ambiguous(&self, tok: u32, sym: u32, m: u32) -> CompileError {
+        let own = self.own(self.modules[self.real(m) as usize].tok) && m >= self.root.peek();
+        let lint = if own { "" } else { " [ambiguous_glob_imports]" };
+        CompileError::new(tok, format!("`{}` is ambiguous{lint}", self.name(sym)))
+    }
+}
+
 /// The text of a binary operator that a trait stands for.
 pub fn operator(g: &G, t: u32) -> Option<String> {
     (k::MULEQ..=k::GE).contains(&t).then(|| g.tok_text(t))

@@ -28,7 +28,11 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let name = g.name(g.tok(self.p - 1).payload());
         if def.is_none() {
-            fail(start, format!("cannot find trait `{name}` in this scope"));
+            // There is a macro of that name.
+            let is_derive = crate::similar_macros::DERIVES.contains(&&name[..]);
+            CompileError::new(start, format!("cannot find trait `{name}` in this scope"))
+                .with_code(if is_derive { 404 } else { 405 })
+                .raise();
         }
         if !matches!(dk(def), d::MOD | d::TYPE | d::VARIANT | d::ALIAS | d::ATYPE) {
             CompileError::new(start, format!("cannot find trait `{name}` in this scope"))

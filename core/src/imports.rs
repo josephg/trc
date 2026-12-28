@@ -476,7 +476,11 @@ impl Imports {
                 }
                 let im = &g.imports[*i as usize];
                 if x == mkdef(d::MOD, im.module) {
-                    fail(im.tok, "unresolved import: cannot glob-import a module into itself");
+                    let start = crate::spans::path_start(g, im.tok);
+                    CompileError::new(start, format!("unresolved import `{}`", path_of(g, im)))
+                        .marking(Extent::Import)
+                        .label("cannot glob-import a module into itself")
+                        .raise();
                 }
                 if im.module >= g.root.peek() && crate::collect::older(g, x) {
                     self.fine.path(g, im, x);
@@ -613,7 +617,7 @@ impl Imports {
             }
             let x = last.1;
             if dk(x) == d::MOD && g.modules[di(x)].globs != 0 && (0..2).any(|ns| g.clash(di(x) as u32, im.sym, ns)) {
-                g.fault(CompileError::new(im.tok, format!("`{}` is ambiguous", g.name(im.sym))));
+                g.fault(g.ambiguous(im.tok, im.sym, di(x) as u32));
             }
         }
         // A `use` may bring a module with the name of a tool.
@@ -701,7 +705,7 @@ impl Imports {
             };
             if new[0].0.is_none() && new[1].0.is_none() {
                 let im = &g.imports[self.first_around(g, i)];
-                fail(crate::spans::path_start(g, im.tok), "cannot determine resolution for the import");
+                undecided(g, im);
             }
             let e = g.names.get(im.module, im.name);
             for (ns, has) in [e.ty, e.val].into_iter().enumerate() {
@@ -712,7 +716,7 @@ impl Imports {
                     && has != new[ns].0
                     && !(ns == 1 && im.flags & TYPE_ONLY != 0)
                 {
-                    fail(crate::spans::path_start(g, im.tok), "cannot determine resolution for the import");
+                    undecided(g, im);
                 }
             }
         }
@@ -761,9 +765,19 @@ fn named_twice(g: &G, i: u32) -> CompileError {
         .with_code(match (external, item != 0) {
             (false, false) => 252,
             (false, true) => 255,
+            (true, false) if is_twice_external(g, i) => 259,
             (true, false) => 254,
             (true, true) => 260,
         })
+}
+/// Is there another `extern crate` that gives import `i` its name?
+#[cold]
+fn is_twice_external(g: &G, i: u32) -> bool {
+    let own = &g.imports[i as usize];
+    let same = (0..g.imports.len())
+        .map(|i| &g.imports[i])
+        .filter(|x| (x.module, x.name) == (own.module, own.name));
+    same.filter(|x| x.flags & XCRATE != 0).count() > 1
 }
 /// The last `self` in `a::{b, self}`, whose `a` is at `q`: the import has only that place.
 #[cold]
@@ -801,6 +815,27 @@ fn missing_name(g: &G, sym: u32, parent: Option<u32>, path_text: &str, last: boo
         Some(parent) => format!("could not find `{name}` in `{}`", g.name(parent)),
     }
 }
+/// Fails: what `im` brings depends on itself.
+#[cold]
+fn undecided(g: &G, im: &Import) -> ! {
+    CompileError::new(crate::spans::path_start(g, im.tok), format!("unresolved import `{}`", path_of(g, im)))
+        .marking(Extent::Import)
+        .raise()
+}
+/// The path of `im` as it is written.
+#[cold]
+fn path_of(g: &G, im: &Import) -> String {
+    let start = crate::spans::path_start(g, im.tok);
+    (start..im.tok + 1).map(|q| g.tok_text(g.tok(q))).collect()
+}
+/// Is one of the items in trait `tr` called `sym`?
+#[cold]
+fn is_item_of_trait(g: &G, tr: TraitId, sym: u32) -> bool {
+    let of = &g.traits[tr];
+    (0..of.nf).any(|i| g.fns[of.f0.nth(i)].name == sym)
+        || of.t0.run(of.nt).any(|i| g.atys[i].name == sym)
+        || (0..of.nc).any(|i| g.consts[of.c0.nth(i)].name == sym)
+}
 /// Fails: `im` finds nothing. Which name of its path is the wrong one?
 #[cold]
 fn unresolved(g: &G, im: &Import) -> ! {
@@ -822,6 +857,12 @@ fn unresolved(g: &G, im: &Import) -> ! {
         let last = i + 1 == steps.len();
         if up != 0 && !matches!(sym, s::SELF | s::SUPER | s::CRATE) {
             let parent = path(g, im.module, up, false);
+            let is_item = || is_item_of_trait(g, TraitId::at(di(parent) as u32), sym);
+            if last && dk(parent) == d::TRAIT && is_item() {
+                CompileError::new(crate::spans::path_start(g, tok), "`use` associated items of traits is unstable")
+                    .marking(Extent::Import)
+                    .raise();
+            }
             if dk(parent) == d::MOD {
                 let m = di(parent) as u32;
                 let hidden = (0..2).map(|ns| g.lookup_vis(m, sym, ns, im.module).0).find(|x| x.is_some());

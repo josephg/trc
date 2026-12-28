@@ -157,6 +157,30 @@ impl<'g> Fx<'g> {
             self.expr1::<false>(want, dst)
         }
     }
+    /// The cursor is behind the type `ty` of a cast of a `from`, the `as` of which is at `at`.
+    fn cast_has_size(&mut self, from: Ty, ty: Ty, at: u32) {
+        if self.lacking(ty) && !self.granted(self.lang_tr(La::TSIZED), ty) {
+            self.cast_without_size(from, ty, at);
+        }
+        self.with_size(ty, at + 1);
+    }
+    #[cold]
+    fn cast_without_size(&mut self, from: Ty, ty: Ty, at: u32) -> ! {
+        let start = crate::spans::operand_start(self.g, at);
+        let text = format!("cast to unsized type: `{}` as `{}`", self.tn(from), self.tn(ty));
+        let way = vec![crate::fail::Edit::before(at + 1, "&")];
+        CompileError::new(start, text)
+            .with_code(620)
+            .marking(crate::marks::Extent::UpTo(self.p))
+            .remark(crate::fail::Remark {
+                level: "help",
+                text: "consider casting to a reference instead".into(),
+                ways: vec![way],
+                applicability: crate::fail::Applicability::MaybeIncorrect,
+                ..crate::fail::Remark::default()
+            })
+            .raise()
+    }
     /// The cursor is at the sign of an assignment to `left`, which begins at `start` and is no place.
     #[cold]
     fn no_place(&mut self, left: E, start: u32) -> ! {
@@ -463,7 +487,10 @@ impl<'g> Fx<'g> {
                 let at = self.p;
                 self.p += 1;
                 let from = if self.tl_on { self.tl.here() } else { NONE };
-                let ty = self.ty();
+                let ty = self.ty_unsized();
+                if !ty.is_prim() && mods(ty) == 0 || ty == t::STR {
+                    self.cast_has_size(l.ty(), ty, at);
+                }
                 if mods(ty) != 0 && l.ty().is_local() {
                     self.address(at, l.ty());
                 }

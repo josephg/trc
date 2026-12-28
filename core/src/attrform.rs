@@ -423,7 +423,9 @@ fn start(g: &G, p: u32, f: FnId) {
     }
     let has: Vec<String> = g.list(x.params).iter().chain([&x.ret]).map(|t| g.tyname(*t)).collect();
     if has != ["fn() -> \u{E000}0\u{E001}", "isize", "*const *const u8", "u8", "isize"] {
-        fail(x.sig, "lang item `start` function has wrong type");
+        CompileError::new(x.sig, "lang item `start` function has wrong type")
+            .with_code(308)
+            .raise();
     }
     fail(p, "unsupported: a `start` lang item of a program");
 }
@@ -1319,7 +1321,7 @@ pub fn later(g: &G, lib: bool) {
             }
             "no_core" => {
                 if !g.mac.named.lock().unwrap().iter().any(|n| g.name(*n) == "no_core") {
-                    fail(p, "the `#[no_core]` attribute is an experimental feature: use of unstable feature `no_core`");
+                    fail(p, "the `no_core` attribute is an experimental feature");
                 }
                 no_core(g);
             }
@@ -1388,7 +1390,9 @@ fn handler(g: &G, p: u32, end: u32, f: FnId) {
         || (x.sig..x.sig + g.tok(x.sig).payload())
             .any(|q| g.tok(q).kind() == k::LIFE && g.name(g.tok(q).payload()).ends_with("static"))
     {
-        fail(x.sig, "`#[panic_handler]` function has wrong type");
+        CompileError::new(x.sig, "`#[panic_handler]` function has wrong type")
+            .with_code(308)
+            .raise();
     }
     let mangled = std::cell::Cell::new(0);
     beside(g, p, end, |q| {

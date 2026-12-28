@@ -1676,6 +1676,57 @@ impl<'g> Fx<'g> {
                 && matches!(t.payload(), s::UNSAFE | s::IF | s::MATCH | s::LOOP | s::WHILE | s::FOR | s::TRY)
             || t == kw(s::CONST) && self.g.tok(p + 1).kind() == k::LC
     }
+    /// A `break` has the value at the cursor, but what it leaves is a `while` or a `for`.
+    #[cold]
+    fn value_from_loop(&self) -> ! {
+        let g = self.g;
+        let label = Some(g.tok(self.p - 1)).filter(|t| t.kind() == k::LIFE);
+        let start = self.p - 1 - label.is_some() as u32;
+        let mut open = crate::around::opener(g, start);
+        let found = loop {
+            if open < 2 || g.tok(open).kind() == k::EOF {
+                break None;
+            }
+            let words = crate::spans::head_words(g, open);
+            let at = words.iter().position(|word| [s::WHILE, s::FOR].iter().any(|x| *word == kw(*x)));
+            if let Some(at) = at {
+                let word = open - 1 - at as u32;
+                if label.is_none_or(|label| g.tok(word - 1) == k::COLON && g.tok(word - 2) == label) {
+                    break Some((word, words[at]));
+                }
+            }
+            open = crate::around::opener(g, open);
+        };
+        let kind = if found.is_some_and(|(_, word)| word == kw(s::FOR)) {
+            "for"
+        } else {
+            "while"
+        };
+        let mut e = CompileError::new(start, format!("`break` with value from a `{kind}` loop"))
+            .marking(crate::marks::Extent::Expr)
+            .label("can only break with a value inside `loop` or breakable block");
+        if let Some((word, _)) = found {
+            let said = format!("you can't `break` with a value in a `{kind}` loop");
+            let head = if label.is_some() { word - 2 } else { word };
+            let end = crate::around::opener(g, start).max(word + 1);
+            let _ = end;
+            e = e.beside(head, crate::marks::Extent::Scrutinee, said);
+        }
+        let way = vec![crate::fail::Edit {
+            from: start,
+            to: crate::marks::behind(g, start, crate::marks::Extent::Expr, ""),
+            is_behind: false,
+            with: "break".into(),
+        }];
+        e.remark(crate::fail::Remark {
+            level: "help",
+            text: format!("use `break` on its own without a value inside this `{kind}` loop"),
+            ways: vec![way],
+            applicability: crate::fail::Applicability::MaybeIncorrect,
+            ..crate::fail::Remark::default()
+        })
+        .raise()
+    }
     /// Leaves loop or block `i` with the value at the cursor, if any; `whole`: a labelled block, with its own value.
     pub(super) fn break_(&mut self, i: usize, whole: bool) {
         let m = self.cx[i].sofar();
@@ -1695,7 +1746,7 @@ impl<'g> Fx<'g> {
         } else {
             let ns = std::mem::replace(&mut self.nostruct, false);
             if !self.cx[i].is_loop {
-                self.err("break with value outside `loop`");
+                self.value_from_loop();
             }
             let (w, mut d) = self.mw(&m);
             if open || self.dr && self.clash(d, self.cx[i].due) {
