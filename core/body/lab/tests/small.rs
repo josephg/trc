@@ -43,7 +43,7 @@ fn all_bodies_are_as_rustc_says() {
     assert!(all > 200, "only {all} bodies were compared");
     // Those that only a value could tell are told apart below.
     let by_value = said.lines().filter(|l| l.contains("::forever::by_value::")).count() as u32;
-    assert_eq!((right + by_value, by_value), (all, 4), "{said}");
+    assert_eq!((right + by_value, by_value), (all, 2), "{said}");
 }
 
 #[test]
@@ -83,5 +83,5 @@ fn what_lives_for_ever_is_a_constant() {
         assert!(right, "{name}: {code}");
         counts[kind] += 1;
     }
-    assert_eq!(counts, [29, 11, 4], "functions of `yes`, `no` and `by_value`");
+    assert_eq!(counts, [31, 13, 2], "functions of `yes`, `no` and `by_value`");
 }

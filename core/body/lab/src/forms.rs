@@ -11,11 +11,12 @@ use derust_body::Worker;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// The bodies of all functions in a text, with their brackets. `None`: it cannot be cut into tokens.
-fn functions(world: &mut World, text: &str) -> Option<Vec<String>> {
+/// The bodies of all functions in a text, with their brackets, and how many were left out as they stand in a macro.
+/// `None`: it cannot be cut into tokens.
+fn functions(world: &mut World, text: &str) -> Option<(Vec<String>, usize)> {
     let mut toks = Vec::new();
     lex(text, 0, &mut world.symbols, &mut toks).ok()?;
-    let mut found = Vec::new();
+    let (mut found, mut in_macros) = (Vec::new(), 0);
     let mut at = 0;
     while at < toks.len() {
         let is_fn = toks[at].kind == Kind::Fn && toks.get(at + 1).is_some_and(|t| t.kind == Kind::Ident);
@@ -35,12 +36,13 @@ fn functions(world: &mut World, text: &str) -> Option<Vec<String>> {
             let end = closing(&toks, at)?;
             // Within a macro that is declared or called here, it is no text of Rust yet.
             if toks[at..end].iter().any(|t| matches!(t.kind, Kind::Dollar | Kind::DotDotDot)) {
+                in_macros += 1;
                 continue;
             }
             found.push(text[toks[at].at as usize..=toks[end].at as usize].to_string());
         }
     }
-    Some(found)
+    Some((found, in_macros))
 }
 
 /// Puts a body without a name into the world, in the scope of its first one.
@@ -89,17 +91,19 @@ fn form(worker: &mut Worker<'_, World>, body: BodyId) -> Result<Option<Missing>,
 /// `least`: so many there have to be.
 pub fn read(mut world: World, least: usize, paths: &[String]) -> bool {
     let mut bodies = Vec::new();
-    let mut uncut = 0;
+    let (mut uncut, mut in_macros) = (0, 0);
     for path in paths {
         let text = std::fs::read_to_string(path).expect("a file with text");
         let forms = if path.ends_with(".txt") {
             let lines = text.lines().filter(|l| !l.is_empty() && !l.starts_with("//"));
-            Some(lines.map(|l| format!("{{ {l} }}")).collect())
+            Some((lines.map(|l| format!("{{ {l} }}")).collect(), 0))
         } else {
             functions(&mut world, &text)
         };
         uncut += usize::from(forms.is_none());
-        for form in forms.unwrap_or_default() {
+        let (forms, left_out) = forms.unwrap_or_default();
+        in_macros += left_out;
+        for form in forms {
             match add_body(&mut world, &form) {
                 Some(body) => bodies.push((body, path, form)),
                 None => uncut += 1,
@@ -131,7 +135,8 @@ pub fn read(mut world: World, least: usize, paths: &[String]) -> bool {
         }
     }
     println!(
-        "{} forms read, {failed} called wrong, {crashed} crashes; {uncut} texts not cut into tokens",
+        "{} forms read, {failed} called wrong, {crashed} crashes; \
+         left out: {uncut} texts that are not cut into tokens, {in_macros} functions with a `$` or `...`, as in a macro",
         bodies.len()
     );
     for (what, n) in missing {

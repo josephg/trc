@@ -2,6 +2,7 @@
 
 use derust_body::door::{Defaults, Door};
 use derust_body::items::*;
+use derust_body::problem::Missing;
 use derust_body::token::{Symbol, Symbols, Tok};
 use derust_body::types::{Ty, D};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -34,6 +35,7 @@ pub struct World {
     pub traits: ByItem<Trait>,
     pub inherents: ByItem<Inherent>,
     pub consts: ByItem<Const>,
+    pub qualities: FxHashMap<D, Qualities>,
     pub aliases: ByItem<Alias>,
     pub inherent: FxHashMap<(Head, Symbol), Vec<Member>>,
     /// Names of methods that take `Self` in a way of their own, as `self: Rc<Self>`: a type may have such a method for
@@ -94,6 +96,9 @@ impl Door for World {
     }
     fn const_(&self, id: ConstId) -> &Const {
         &self.consts[&D(id.0)]
+    }
+    fn qualities(&self, id: ConstId) -> Result<Qualities, Missing> {
+        self.qualities.get(&D(id.0)).copied().ok_or(Missing::ConstantByValue)
     }
     fn alias(&self, id: AliasId) -> &Alias {
         &self.aliases[&D(id.0)]
