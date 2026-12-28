@@ -1455,9 +1455,21 @@ impl Maker<'_, '_> {
     /// What must hold so that there can be the types of this body. Each comes in with a place: a variable, a value
     /// without a name, one that is cast or built. So nobody else asks for what a type demands.
     fn all_hold(&mut self, s: &mut Lives, here: &Sig) {
+        for (tr, left, right, tk) in std::mem::take(&mut self.fx.tl.compared) {
+            let (Some(mut a), Some(b)) = (self.held(s, left), self.held(s, right)) else {
+                continue;
+            };
+            // It is only looked at, by way of a pointer.
+            if mods(a.ty) != 0 && mods(b.ty) == 0 && self.g.deref(a.ty).0 == REF {
+                a = Full { ty: self.g.deref(a.ty).1, l: a.l[1..].into() };
+            }
+            self.required(s, tr, &[], &[a, b], tk);
+        }
         let mut asked = std::collections::HashSet::new();
         for (a, tk) in std::mem::take(&mut s.entered) {
-            if !a.l.is_empty() && !a.ty.is_local() && asked.insert((a.ty, a.l.clone())) {
+            // `St<T>` has no lifetime, but asks how long `T` lives.
+            let some = !a.l.is_empty() || self.g.hasp(a.ty);
+            if some && !a.ty.is_local() && asked.insert((a.ty, a.l.clone())) {
                 self.formed(s, &a, tk);
                 self.bounds_hold(s, here, &a, tk);
             }
@@ -1470,7 +1482,7 @@ impl Maker<'_, '_> {
     /// The traits that the structs and enums in `a` ask for.
     fn bounds_hold(&mut self, s: &mut Lives, here: &Sig, a: &Full, tk: u32) {
         let o = self.g.opened(a.ty);
-        if a.l.is_empty() || o.open {
+        if a.l.is_empty() && !self.g.hasp(a.ty) || o.open {
             return;
         }
         let (own, parts) = self.segments(a);
@@ -1601,6 +1613,9 @@ impl Maker<'_, '_> {
         let r = if ty == Ty::NONE {
             None
         } else if self.slots(ty) == 0 {
+            if x.el == El::Over {
+                self.over_asks(s, n);
+            }
             Some(Full { ty, l: [].into() })
         } else if x.par == NONE || self.ty(x.par) == t::NEVER {
             // Of what there never is, as `a` in `let (a, b) = return;`, all is new, too.
@@ -2937,10 +2952,26 @@ impl Maker<'_, '_> {
         (l.len() as u32 == self.slots(ty)).then_some(Full { ty, l: l.into() })
     }
     /// The place `n`, of type `ty`, to which an own `Deref` or `Index` leads.
+    /// The impl of `Index` or `Deref` by which the place `n` is reached asks something, also where no lifetime is in
+    /// what it gives.
+    fn over_asks(&mut self, s: &mut Lives, n: u32) {
+        let Some(up) = self
+            .held(s, self.nodes[n as usize].par)
+            .filter(|a| !a.l.is_empty() && mods(a.ty) == 0)
+        else {
+            return;
+        };
+        let by = self.fx.tl.indices.get(&n).copied().map(|by| self.full(by));
+        let of = match by {
+            Some(Ty::NONE) => return,
+            Some(by) => vec![up, self.new_lives(s, by)],
+            None => vec![up],
+        };
+        let tr = self.fx.lang_tr(if by.is_some() { La::INDEX } else { La::DEREF });
+        self.required(s, tr, &[], &of, s.here);
+    }
     fn over(&mut self, s: &mut Lives, n: u32, ty: Ty) -> Full {
-        if self.slots(ty) == 0 {
-            return Full { ty, l: [].into() };
-        }
+        self.over_asks(s, n);
         let by = self.fx.tl.indices.get(&n).copied();
         let known = self.held(s, self.nodes[n as usize].par).and_then(|up| {
             // A range of a slice or an array is a slice of the same.
@@ -3017,6 +3048,11 @@ impl Maker<'_, '_> {
         } else {
             (La::FUTURE, La::INTO_FUTURE)
         };
+        // An `impl Iterator` says itself that it is one.
+        if !self.is_opaque(a.ty) {
+            let tr = self.fx.lang_tr(into);
+            self.required(s, tr, &[], std::slice::from_ref(&a), e.tk);
+        }
         let first = self.g.traits[self.fx.lang_tr(gives)].t0;
         let name = self.g.atys[first].name;
         let tr = &self.g.traits[self.fx.lang_tr(into)];

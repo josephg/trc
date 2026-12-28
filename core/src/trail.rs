@@ -307,6 +307,8 @@ pub struct Trail {
     pub closed: Vec<(u32, u32)>,
     /// The calls that stand for a fn that became a pointer, see `REIFIED`.
     pub pointed: Vec<u32>,
+    /// Each comparison by an impl: its trait, both operands (the left one perhaps as a pointer to it) and where.
+    pub compared: Vec<(TraitId, u32, u32, u32)>,
     /// Blocks with items of their own that have been read, the inner ones first: from where, to where, and their
     /// module.
     pub mods: Vec<(u32, u32, u32)>,
@@ -366,6 +368,7 @@ impl Trail {
         self.asked.clear();
         self.closed.clear();
         self.pointed.clear();
+        self.compared.clear();
         self.mods.clear();
         self.block = 0;
         self.written.clear();
@@ -1593,6 +1596,13 @@ impl Fx<'_> {
         }
         if self.tl_holds(right) {
             self.tl.put(Look, 0, tk, right, NONE);
+        }
+    }
+    /// The operands `left` and the one read last are compared by the trait `tr`.
+    pub(super) fn tl_compared(&mut self, tr: TraitId, left: &Left, tk: u32) {
+        let right = self.tl.here();
+        if left.node != NONE && right != NONE {
+            self.tl.compared.push((tr, left.node, right, tk));
         }
     }
     /// The value `n` becomes a raw pointer at `tk`: that lends for no longer, but it is used here.

@@ -495,6 +495,8 @@ impl<'g> Fx<'g> {
         };
         let r = self.binary(4, w, ND);
         if self.tl_on {
+            let tr = self.lang_tr(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD });
+            self.tl_compared(tr, &left, at);
             self.tl_operands(left, at);
         }
         self.st = st;
