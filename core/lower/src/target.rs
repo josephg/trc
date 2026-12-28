@@ -2,7 +2,7 @@
 
 use crate::ir::Ty;
 use crate::rows::{Row, Variant};
-use derust_body::code::{Code, ClosureId};
+use derust_body::code::{ClosureId, Code};
 use derust_body::items::{ConstId, FnId};
 use derust_body::token::Symbol;
 use derust_body::types::Ty as Term;
@@ -128,9 +128,15 @@ pub enum Constants {
 /// One word pair that `fmt::Arguments` gets: which argument, and the fn that shows it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FormatArg {
-    Show { arg: u32, by: Ty },
+    Show {
+        arg: u32,
+        by: Ty,
+    },
     /// It is a width or a precision: made by this fn.
-    Count { arg: u32, by: u32 },
+    Count {
+        arg: u32,
+        by: u32,
+    },
 }
 
 pub trait Target {

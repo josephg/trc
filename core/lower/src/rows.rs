@@ -176,7 +176,11 @@ impl Rows {
         self.params.clear();
         self.params.extend_from_slice(params);
         // Lifetimes alone change nothing, so most items share one table.
-        let key: &[u8] = if params.iter().all(|kind| *kind == b'r') { &[] } else { params };
+        let key: &[u8] = if params.iter().all(|kind| *kind == b'r') {
+            &[]
+        } else {
+            params
+        };
         self.now = match self.of_items.get(key) {
             Some(now) => *now,
             None => {
@@ -188,10 +192,24 @@ impl Rows {
     }
     /// How many types, lists of fields, enums, terms and fns it has asked for.
     pub fn asked(&self) -> [usize; 5] {
-        let enums = self.rows.iter().filter(|kept| kept.row.form == Form::Enum && kept.parts.is_some()).count();
-        let structs = self.rows.iter().filter(|kept| kept.row.form != Form::Enum && kept.parts.is_some()).count();
+        let enums = self
+            .rows
+            .iter()
+            .filter(|kept| kept.row.form == Form::Enum && kept.parts.is_some())
+            .count();
+        let structs = self
+            .rows
+            .iter()
+            .filter(|kept| kept.row.form != Form::Enum && kept.parts.is_some())
+            .count();
         let lists = structs + self.variants.iter().filter(|kept| kept.fields.is_some()).count();
-        let terms = self.by_term.iter().flat_map(|t| t.pages.iter().flatten()).flat_map(|page| page.iter()).flatten().count();
+        let terms = self
+            .by_term
+            .iter()
+            .flat_map(|t| t.pages.iter().flatten())
+            .flat_map(|page| page.iter())
+            .flatten()
+            .count();
         [self.rows.len(), lists, enums, terms, self.callees.iter().flatten().count()]
     }
     #[inline]
@@ -304,7 +322,8 @@ impl Rows {
             None => {
                 let list = target.variants(kept.row.ty)?;
                 let first = self.variants.len() as u32;
-                self.variants.extend(list.into_iter().map(|variant| KeptVariant { variant, fields: None }));
+                self.variants
+                    .extend(list.into_iter().map(|variant| KeptVariant { variant, fields: None }));
                 self.rows[id.index()].parts = Some(first);
                 first
             }

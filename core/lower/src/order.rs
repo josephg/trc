@@ -103,15 +103,25 @@ impl Order {
         self.by_blocks(code, fun)
     }
     fn place_of(&self, inst: u32) -> u32 {
-        if self.place.is_empty() { inst } else { self.place[inst as usize] }
+        if self.place.is_empty() {
+            inst
+        } else {
+            self.place[inst as usize]
+        }
     }
     /// Do loops lie within one another or apart, and does nothing jump into one?
     fn is_nested(&self) -> bool {
         let is_apart = |a: &Span, b: &Span| b.from >= a.to || b.to <= a.to;
         let enters = |l: &Span, from: u32, to: u32| from < l.from && to > l.from && to < l.to;
         let loops = &self.loops;
-        loops.iter().enumerate().all(|(i, a)| loops[i + 1..].iter().all(|b| is_apart(a, b)))
-            && self.forward.iter().all(|(from, to)| !loops.iter().any(|l| enters(l, *from, *to)))
+        loops
+            .iter()
+            .enumerate()
+            .all(|(i, a)| loops[i + 1..].iter().all(|b| is_apart(a, b)))
+            && self
+                .forward
+                .iter()
+                .all(|(from, to)| !loops.iter().any(|l| enters(l, *from, *to)))
     }
 
     /// Loops stay in one piece, with what is not in them behind; else what stood first comes first.
@@ -151,8 +161,9 @@ impl Order {
         }
         within.sort_by_key(|(.., size)| std::cmp::Reverse(*size));
         // By block the loops around it, the outermost first.
-        let around: Vec<Vec<usize>> =
-            (0..count).map(|block| (0..within.len()).filter(|l| within[*l].1[block]).collect()).collect();
+        let around: Vec<Vec<usize>> = (0..count)
+            .map(|block| (0..within.len()).filter(|l| within[*l].1[block]).collect())
+            .collect();
         let mut waits = vec![0; count];
         for block in (0..count).filter(|block| reached[*block]) {
             for next in blocks.list[block].next.iter().filter(|next| !back.contains(&(block, **next))) {

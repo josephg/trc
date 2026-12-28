@@ -87,7 +87,12 @@ impl<T: Target> Pass<'_, T> {
             if first == u32::MAX || !self.is_own(local) {
                 continue;
             }
-            let around = self.s.order.loops.iter().find(|l| l.from <= first && first < l.to && last >= l.to);
+            let around = self
+                .s
+                .order
+                .loops
+                .iter()
+                .find(|l| l.from <= first && first < l.to && last >= l.to);
             if let Some(around) = around {
                 self.s.begins.push((around.from, local as u32));
             }
@@ -119,7 +124,10 @@ impl<T: Target> Pass<'_, T> {
             Op::Borrow | Op::Variant | Op::Len | Op::Bounds | Op::Store | Op::Drop => place(code, x.a, each),
             Op::Join => place(code, code.joins[x.a as usize].place.0, each),
             Op::Closure => {
-                code.fns[x.a as usize].captures.iter().for_each(|capture| place(code, capture.place.0, each));
+                code.fns[x.a as usize]
+                    .captures
+                    .iter()
+                    .for_each(|capture| place(code, capture.place.0, each));
             }
             Op::Exit | Op::Return => {
                 let mut chain = crate::lower::chain_of(if x.op == Op::Exit { x.a } else { x.b });
@@ -160,7 +168,14 @@ impl<T: Target> Pass<'_, T> {
             self.w.bind(label);
         }
         // The outer ones first, each with a label of its own behind the one that others jump to.
-        while let Some(span) = self.s.order.loops.get(self.next_loop).copied().filter(|span| span.from == place) {
+        while let Some(span) = self
+            .s
+            .order
+            .loops
+            .get(self.next_loop)
+            .copied()
+            .filter(|span| span.from == place)
+        {
             self.next_loop += 1;
             if !self.w.dead {
                 let inner = self.w.new_label();

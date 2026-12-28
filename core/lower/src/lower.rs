@@ -9,8 +9,7 @@ use crate::rows::{Class, Form, Passing, RowId, Rows};
 use crate::target::{Constants, Known, Refused, Target, no};
 use crate::write::{Room, Writer};
 use derust_body::code::{
-    BinOp, By, ClosureId, Code, Coercion, Const, ConstIx, DropState, FnCode, Inst, InstId, Op, Operand,
-    PlaceId, View,
+    BinOp, By, ClosureId, Code, Coercion, Const, ConstIx, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
 };
 use derust_body::types::Ty as Term;
 
@@ -201,7 +200,11 @@ impl<T: Target> Pass<'_, T> {
         if row.class == Class::Memory {
             let at = Ref::local(self.w.new_local(self.k.usize_, 0));
             self.w.b.result_at = Some(at);
-            self.ret_at = Some(if row.passing == Passing::ByAddress { at } else { self.w.new_memory(row.ty) });
+            self.ret_at = Some(if row.passing == Passing::ByAddress {
+                at
+            } else {
+                self.w.new_memory(row.ty)
+            });
         }
         let first = match self.id {
             ClosureId(0) => 0,
@@ -214,9 +217,7 @@ impl<T: Target> Pass<'_, T> {
         // All of them are there from the start, so none goes to memory before the last one has its registers.
         for n in params {
             let Home { spot, row, in_memory } = self.s.homes[n];
-            if in_memory
-                && let (Some(spot @ Spot::Registers(_)), Some(row)) = (spot, row)
-            {
+            if in_memory && let (Some(spot @ Spot::Registers(_)), Some(row)) = (spot, row) {
                 let value = self.read(Place { spot, row });
                 self.s.homes[n].spot = None;
                 let place = self.begin_local(n)?;
@@ -324,7 +325,11 @@ impl<T: Target> Pass<'_, T> {
                 let (row, r) = (value.row()?, self.one(value)?);
                 let ty = self.s.rows.row(row).ty;
                 let r = if x.flags == Inst::NOT {
-                    if ty == self.k.bool_ { self.not(r) } else { self.w.one(Out::NOT, ty, r, 0) }
+                    if ty == self.k.bool_ {
+                        self.not(r)
+                    } else {
+                        self.w.one(Out::NOT, ty, r, 0)
+                    }
                 } else {
                     self.due_now()?;
                     self.w.uses(r);
@@ -856,7 +861,11 @@ impl<T: Target> Pass<'_, T> {
         }
         match (from.form, to.form, value.way) {
             (Form::Pointer, Form::Pointer, Way::Two(at, length)) => {
-                return Ok(if to.class == Class::Two { Way::Two(at, length) } else { Way::One(at) });
+                return Ok(if to.class == Class::Two {
+                    Way::Two(at, length)
+                } else {
+                    Way::One(at)
+                });
             }
             (Form::Pointer, Form::Pointer, _) if to.class == Class::Two => return no(Refused::Cast),
             (Form::FnName | Form::Closure, ..) => {
@@ -879,7 +888,11 @@ impl<T: Target> Pass<'_, T> {
         }
         // Of the same width, or both of 8 bytes: the register is already as it should be.
         let same = from.scalar == to.scalar || !floats && from.scalar & 3 == 3 && to.scalar & 3 == 3;
-        Ok(Way::One(if same { r } else { self.w.one(Out::CAST, to.ty, r, from.ty.0) }))
+        Ok(Way::One(if same {
+            r
+        } else {
+            self.w.one(Out::CAST, to.ty, r, from.ty.0)
+        }))
     }
     /// `&[T; n]` as `&[T]`, `&T` as `&dyn Trait`, and the same in a `Box`.
     fn unsize(&mut self, value: Value, to: RowId) -> Res<Way> {
@@ -935,7 +948,11 @@ pub(crate) fn moved(operand: Operand) -> Option<PlaceId> {
 /// `n` as a scalar of this kind has it in a register.
 pub(crate) fn wrapped(n: i64, scalar: u8) -> i64 {
     let unused = 64 - (8 << (scalar & 3));
-    if scalar & 4 != 0 { n << unused >> unused } else { ((n as u64) << unused >> unused) as i64 }
+    if scalar & 4 != 0 {
+        n << unused >> unused
+    } else {
+        ((n as u64) << unused >> unused) as i64
+    }
 }
 fn operator_of(op: BinOp) -> Out {
     match op {

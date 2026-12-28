@@ -94,7 +94,11 @@ impl<T: Target> Pass<'_, T> {
                 } else {
                     self.w.address(at, offset)
                 };
-                let ty = if row.passing == Passing::ByAddress { Ty::NONE } else { row.ty };
+                let ty = if row.passing == Passing::ByAddress {
+                    Ty::NONE
+                } else {
+                    row.ty
+                };
                 self.s.args.push((at, ty));
             }
             Way::Variant(_) => return no(Refused::VariantAsValue),
@@ -120,7 +124,8 @@ impl<T: Target> Pass<'_, T> {
         }
         let at = w.b.extra.len() as u32;
         let count = args.len() as u32;
-        w.b.extra.extend([count | if in_registers { ir::RESULT_AT_ADDRESS } else { 0 }, to.0]);
+        w.b.extra
+            .extend([count | if in_registers { ir::RESULT_AT_ADDRESS } else { 0 }, to.0]);
         for (n, (r, _)) in args.iter().enumerate() {
             if n < 8 && !typed {
                 w.goes_to_argument(*r, n as u16);
@@ -183,7 +188,11 @@ impl<T: Target> Pass<'_, T> {
         // Behind references is what is called.
         while self.s.rows.row(id).form == Form::Pointer {
             let is_mut = self.t.is_mut(self.s.rows.row(id).ty);
-            through = Some(if is_mut && through != Some(CallBy::Shared) { CallBy::Mut } else { CallBy::Shared });
+            through = Some(if is_mut && through != Some(CallBy::Shared) {
+                CallBy::Mut
+            } else {
+                CallBy::Shared
+            });
             id = self.s.rows.inner(self.t, id)?;
             let spot = match way {
                 Way::One(at) => Spot::At(at, 0),

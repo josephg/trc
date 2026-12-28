@@ -55,7 +55,16 @@ impl<'w> Layouts<'w> {
             bool_: int(0),
             usize_: int(prim::USIZE),
             floats: [int(17), int(18)],
-            ints: [int(u8_), int(u8_ + 1), int(u8_ + 2), int(u8_ + 3), int(i8_), int(i8_ + 1), int(i8_ + 2), int(i8_ + 3)],
+            ints: [
+                int(u8_),
+                int(u8_ + 1),
+                int(u8_ + 2),
+                int(u8_ + 3),
+                int(i8_),
+                int(i8_ + 1),
+                int(i8_ + 2),
+                int(i8_ + 3),
+            ],
             call_value: NUMBERS,
             call_pointer: NUMBERS + 1,
             clone: NUMBERS + 2,
@@ -206,7 +215,9 @@ impl<'w> Layouts<'w> {
         let K::Adt(d) = self.k(t) else { return false };
         self.w.adt(AdtId(d.0)).variants.len() == 2
             && first[0].is_empty()
-            && first[1].first().is_some_and(|part| matches!(self.k(*part), K::Ref(_) | K::FnPtr(..)))
+            && first[1]
+                .first()
+                .is_some_and(|part| matches!(self.k(*part), K::Ref(_) | K::FnPtr(..)))
     }
     fn is_plain_enum(&self, t: T) -> bool {
         let K::Adt(d) = self.k(t) else { return false };
@@ -253,10 +264,8 @@ impl Target for Layouts<'_> {
         self.known
     }
     fn ty(&mut self, t: T, _: &[u8]) -> Res<Option<Ty>> {
-        let is_lifetime = matches!(
-            self.k(t),
-            K::Erased | K::Static | K::Named(_) | K::LVar(_) | K::Bound(..) | K::Place(_)
-        );
+        let is_lifetime =
+            matches!(self.k(t), K::Erased | K::Static | K::Named(_) | K::LVar(_) | K::Bound(..) | K::Place(_));
         Ok((!is_lifetime).then_some(ty(t)))
     }
     fn row(&mut self, of: Ty) -> Res<Row> {
@@ -319,7 +328,11 @@ impl Target for Layouts<'_> {
             K::Dyn => Form::Unsized,
             K::Adt(d) if d.0 == self.w.lang.box_.0 => {
                 let of = self.terms.kid(t, 0);
-                passing = if laid.is_some() { Passing::OneRegister } else { Passing::ByInstance };
+                passing = if laid.is_some() {
+                    Passing::OneRegister
+                } else {
+                    Passing::ByInstance
+                };
                 Form::Box { offset: 0, wide: self.is_unsized(of) }
             }
             K::Adt(d) => {
@@ -377,7 +390,9 @@ impl Target for Layouts<'_> {
     }
     fn variants(&mut self, of: Ty) -> Res<Vec<Variant>> {
         let t = term(of);
-        let K::Adt(d) = self.k(t) else { return Err(Refused::NoSuchPart) };
+        let K::Adt(d) = self.k(t) else {
+            return Err(Refused::NoSuchPart);
+        };
         let count = self.w.adt(AdtId(d.0)).variants.len() as u32;
         let niche = count == 2 && self.has_niche(t);
         let end = self.layout(t).map_or(0, |laid| laid.size.saturating_sub(laid.align));
@@ -399,7 +414,8 @@ impl Target for Layouts<'_> {
     fn callee(&mut self, id: FnId) -> Res<Callee> {
         let func = self.w.func(id);
         let in_trait = matches!(func.container, Container::Trait(_));
-        let is_clone = func.container == Container::Trait(self.w.lang.clone) && self.w.symbols.text(func.name) == "clone";
+        let is_clone =
+            func.container == Container::Trait(self.w.lang.clone) && self.w.symbols.text(func.name) == "clone";
         Ok(Callee {
             number: id.0,
             generic: func.generics.kinds.iter().any(|kind| *kind != b'r'),
@@ -415,7 +431,9 @@ impl Target for Layouts<'_> {
         }
     }
     fn fn_named(&mut self, of: Ty) -> Res<(Callee, Vec<Ty>)> {
-        let K::FnDef(d) = self.k(term(of)) else { return Err(Refused::NoSuchKind) };
+        let K::FnDef(d) = self.k(term(of)) else {
+            return Err(Refused::NoSuchKind);
+        };
         let callee = self.callee(FnId(d.0))?;
         let mut args = vec![];
         for kid in self.kids(term(of)) {

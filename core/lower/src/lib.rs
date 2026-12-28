@@ -18,4 +18,4 @@ mod write;
 pub use ir::Body;
 pub use lower::{Lowered, Lowerer, Wanted};
 pub use rows::{Class, Form, Passing, Row, Tells, Variant};
-pub use target::{Callee, CallBy, Constants, Field, FormatArg, Known, Refused, Target};
+pub use target::{CallBy, Callee, Constants, Field, FormatArg, Known, Refused, Target};

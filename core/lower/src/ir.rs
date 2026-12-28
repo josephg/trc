@@ -46,7 +46,9 @@ impl Ref {
         Ref::new(Kind::Big, n)
     }
     pub fn small(n: i64) -> Option<Ref> {
-        (-(1 << 28)..1 << 28).contains(&n).then(|| Ref::new(Kind::Small, n as u32 & 0x1fff_ffff))
+        (-(1 << 28)..1 << 28)
+            .contains(&n)
+            .then(|| Ref::new(Kind::Small, n as u32 & 0x1fff_ffff))
     }
     #[inline]
     pub fn kind(self) -> Kind {

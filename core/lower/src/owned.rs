@@ -201,12 +201,20 @@ impl<T: Target> Pass<'_, T> {
     /// The value at this place is there from now on.
     #[inline]
     pub fn is_there(&mut self, place: PlaceId) -> Res<()> {
-        if self.s.owned.active { self.tell_flags(place, true) } else { Ok(()) }
+        if self.s.owned.active {
+            self.tell_flags(place, true)
+        } else {
+            Ok(())
+        }
     }
     /// It is gone.
     #[inline]
     pub fn is_moved(&mut self, place: PlaceId) -> Res<()> {
-        if self.s.owned.active { self.tell_flags(place, false) } else { Ok(()) }
+        if self.s.owned.active {
+            self.tell_flags(place, false)
+        } else {
+            Ok(())
+        }
     }
     #[inline(never)]
     fn tell_flags(&mut self, place: PlaceId, there: bool) -> Res<()> {
@@ -434,7 +442,10 @@ impl<T: Target> Pass<'_, T> {
         self.due_now()?;
         let up = self.w.due;
         let ty = self.s.rows.row(row).ty;
-        self.w.b.nodes.push(Node { ty, at, offset: 0, x: left::OF_CALLEE as u32, b: NONE, up });
+        self.w
+            .b
+            .nodes
+            .push(Node { ty, at, offset: 0, x: left::OF_CALLEE as u32, b: NONE, up });
         let top = self.w.b.nodes.len() as u32 - 1;
         self.set_due(top);
         self.pinned = true;

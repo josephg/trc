@@ -1,0 +1,17 @@
+What today's compiler tells a user and finds by looking at instructions, or while it writes them: with core/lower a body that nobody wants
+has none, so each has to come from the reader or from `Code`. Read in the code on 29 December 2026, by going through all uses of `insts`, `cval`
+and `DROP` in the files that belong to Fx; not proved to be complete. For 6a and 6c.
+
+error or lint                              where today                                        looks at
+E0382 use of moved value                   drops.rs `elab` (2602), marks of INITP, MOVEP       a dataflow over the finished body   -> borrow checker, on Code
+"type annotations needed" of a mark        drops.rs `elab` (2600)                              the same marks                      -> the reader has it (E0282)
+E0507, E0508 move out of what is borrowed  drops.rs `unowned` (627 to 699)                     address and offset of the place     -> borrow checker, on places
+E0793 reference to a packed field          emit.rs `aligned`, `in_packed`, `unal`              address and offset of the place     -> Code: Borrow of a place through a packed type
+arithmetic_overflow (deny)                 lint.rs `doubt`, `doubts`; known.rs `may_fail`      two operands that are numbers, last SET of a local -> Code: Bin, Un
+unconditional_panic (deny)                 the same, and known.rs `may_miss`                   CHKIDX with known numbers; DIV by 0 -> Code: Bounds, Bin
+unconditional_recursion (warn)             habits.rs `endless_calls`                           all ways through the body            -> Code
+E0493 drop of a value in a constant        body.rs `const_drops`                               DROPs of the body, and what was lent -> Code: Drop, chains
+constants named in a body that fail        mention.rs `values`, `note`; Note::DeadBranch       ACONST, ACADDR, also in dead branches -> Code: Const::Item, callees
+errors while a constant is evaluated       ceval/machine                                       instructions of const fns: on demand  -> stays; wants the body lowered
+errors that only an instance has           instances.rs, layouts.rs                            instructions of the instance          -> stays; the body is wanted then
+an implicit autoref of a raw pointer       denied.rs `of_array` (154)                          whether a length is a constant        -> the reader: the type is an array

@@ -279,7 +279,8 @@ impl<T: Target> Pass<'_, T> {
         if row.form == Form::Array {
             self.w.number(row.count as i64)
         } else {
-            self.w.raw(Out::ACONST, 0, self.k.usize_, self.k.const_param, row.count & !(1 << 31))
+            self.w
+                .raw(Out::ACONST, 0, self.k.usize_, self.k.const_param, row.count & !(1 << 31))
         }
     }
 
@@ -457,7 +458,11 @@ impl<T: Target> Pass<'_, T> {
         if !row.laid && row.class == Class::Memory {
             return Ok(self.w.one(Out::ISVAR, row.ty, r, variant.number));
         }
-        let ty = if row.class == Class::One { row.ty } else { self.k.ints[(variant.kind & 7) as usize] };
+        let ty = if row.class == Class::One {
+            row.ty
+        } else {
+            self.k.ints[(variant.kind & 7) as usize]
+        };
         let (yes, value, count) = match variant.tells {
             Tells::Always => return Ok(self.w.number(1)),
             Tells::Never => return Ok(self.w.number(0)),
@@ -477,12 +482,17 @@ impl<T: Target> Pass<'_, T> {
         let row = *self.s.rows.row(id);
         let variant = self.s.rows.variant(self.t, id, n)?;
         if !row.laid {
-            let (at, offset) = if offset > ir::FAR { (self.w.address(at, offset), 0) } else { (at, offset) };
+            let (at, offset) = if offset > ir::FAR {
+                (self.w.address(at, offset), 0)
+            } else {
+                (at, offset)
+            };
             self.w.uses(at);
             self.w.raw(Out::SETVAR, offset as u16, row.ty, at.0, variant.number);
         } else if let Some(value) = variant.writes {
             let value = self.w.number(value);
-            self.w.store(self.k.ints[(variant.kind & 7) as usize], at, offset + variant.at, value);
+            self.w
+                .store(self.k.ints[(variant.kind & 7) as usize], at, offset + variant.at, value);
         }
         Ok(())
     }
@@ -496,6 +506,10 @@ impl Way {
             Way::Two(a, b) => (Some(a), Some(b)),
             Way::Nothing | Way::Variant(_) => (None, None),
         };
-        [first, second].into_iter().flatten().filter(|r| r.kind() == ir::Kind::Local).map(Ref::n)
+        [first, second]
+            .into_iter()
+            .flatten()
+            .filter(|r| r.kind() == ir::Kind::Local)
+            .map(Ref::n)
     }
 }

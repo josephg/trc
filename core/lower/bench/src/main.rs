@@ -47,12 +47,19 @@ fn read_all(world: &World) -> Vec<Read> {
 }
 fn wanted<'a>(world: &'a World, read: &'a Read) -> Wanted<'a> {
     let body = &world.bodies[read.body.index()];
-    Wanted { code: &read.code, params: &body.generics.kinds, ret: Term(body.ret.0), unwinds: true }
+    Wanted {
+        code: &read.code,
+        params: &body.generics.kinds,
+        ret: Term(body.ret.0),
+        unwinds: true,
+    }
 }
 /// How many were not refused.
 fn lower_all(world: &World, all: &[Read], lowerer: &mut Lowerer, layouts: &mut Layouts) -> usize {
     let mut lower = |read| lowerer.lower(layouts, wanted(world, read)).is_ok();
-    all.iter().filter(|read| catch_unwind(AssertUnwindSafe(|| lower(read))).unwrap_or(false)).count()
+    all.iter()
+        .filter(|read| catch_unwind(AssertUnwindSafe(|| lower(read))).unwrap_or(false))
+        .count()
 }
 
 fn run(args: &[String]) {
@@ -132,7 +139,10 @@ fn run(args: &[String]) {
                 let _ = lowerer.lower(&mut target, wanted(&world, read));
             }
             let each = tally.map(|(n, ns)| format!("{n} of {} ns", ns / n.max(1)));
-            println!("ASKED {} terms {}, types {}, fields and variants {}, fns {}, others {}", args[1], each[0], each[1], each[2], each[3], each[4]);
+            println!(
+                "ASKED {} terms {}, types {}, fields and variants {}, fns {}, others {}",
+                args[1], each[0], each[1], each[2], each[3], each[4]
+            );
         }
         "each" => {
             // The dearest bodies: ns, the reader's instructions, ns for each of them.
@@ -181,17 +191,26 @@ fn run(args: &[String]) {
 fn turn(name: &str, world: &World, same: &Path) {
     const LONGEST: [usize; 4] = [23, 125, 467, usize::MAX];
     let same = std::fs::read_to_string(same).expect("which bodies are right");
-    let same: Vec<Vec<usize>> =
-        same.lines().map(|l| l.split(' ').map(|n| n.parse().expect("a number")).collect()).collect();
+    let same: Vec<Vec<usize>> = same
+        .lines()
+        .map(|l| l.split(' ').map(|n| n.parse().expect("a number")).collect())
+        .collect();
     assert_eq!(same.len(), world.bodies.len());
     let class = |body: BodyId| {
-        let [_, _, tokens, right, _] = same[body.index()][..] else { panic!("five numbers") };
+        let [_, _, tokens, right, _] = same[body.index()][..] else {
+            panic!("five numbers")
+        };
         (right == 1).then(|| LONGEST.iter().position(|most| tokens <= *most).expect("the last is endless"))
     };
     // Only so many of a hundred bodies are wanted, as in a project of many crates: any, but always the same.
     let share: u64 = std::env::var("SHARE").map_or(100, |n| n.parse().expect("a number"));
-    let class = |body: BodyId| class(body).filter(|_| (body.0 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32 < (share << 32) / 100);
-    let clock = (0..1000).map(|_| Instant::now().elapsed().as_nanos() as u64).min().expect("some");
+    let class = |body: BodyId| {
+        class(body).filter(|_| (body.0 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32 < (share << 32) / 100)
+    };
+    let clock = (0..1000)
+        .map(|_| Instant::now().elapsed().as_nanos() as u64)
+        .min()
+        .expect("some");
     let (mut lowerer, mut layouts) = (Lowerer::default(), Layouts::new(world));
     let start = Instant::now();
     let kept = read_all(world);
@@ -272,11 +291,18 @@ fn shape(name: &str, world: &World) {
     println!("SHAPE {name} bodies {} lowered {done} refused {refused:?}", all.len());
     println!("  asked for types, lists of fields, enums, terms, fns: {:?}", lowerer.asked());
     let show = |all: &BTreeMap<&str, usize>, by: usize| {
-        let list: Vec<String> = all.iter().map(|(what, n)| format!("{what} {:.2}", *n as f64 / by as f64)).collect();
+        let list: Vec<String> = all
+            .iter()
+            .map(|(what, n)| format!("{what} {:.2}", *n as f64 / by as f64))
+            .collect();
         list.join(", ")
     };
     println!("  a body: {}", show(&out, done));
-    println!("  bytes of code a body: {:.0}: {}", bytes.values().sum::<usize>() as f64 / all.len() as f64, show(&bytes, all.len()));
+    println!(
+        "  bytes of code a body: {:.0}: {}",
+        bytes.values().sum::<usize>() as f64 / all.len() as f64,
+        show(&bytes, all.len())
+    );
 }
 fn counts(body: &Body, tell: &mut impl FnMut(&'static str, usize)) {
     tell("instructions", body.insts.len());
@@ -288,7 +314,13 @@ fn counts(body: &Body, tell: &mut impl FnMut(&'static str, usize)) {
     tell("told", body.told.len());
     tell("generic callees", body.gcalls.len());
     tell("loops", body.loops.len() - 1);
-    tell("flags", body.locals.iter().filter(|local| local.flags & derust_lower::ir::local::DROP_FLAG != 0).count());
+    tell(
+        "flags",
+        body.locals
+            .iter()
+            .filter(|local| local.flags & derust_lower::ir::local::DROP_FLAG != 0)
+            .count(),
+    );
 }
 /// What the lists of a body take, exactly as long as they are, and the heads of the lists.
 fn memory_of(code: &Code, tell: &mut impl FnMut(&'static str, usize)) {
