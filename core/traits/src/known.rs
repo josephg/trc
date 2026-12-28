@@ -1,5 +1,8 @@
 //! What is known once for the whole project: answers to questions without inference variables.
-use crate::{arena::Arena, heads::Head, ids::*, lifetimes::Rule, shared::Entered, shared::SharedIds, term::*};
+use crate::{
+    arena::Arena, ids::*, lifetimes::Rule, reads::Read, shared::Entered, shared::SharedIds, solve::implied_by, term::*,
+    terms::Terms,
+};
 use rustc_hash::FxBuildHasher;
 use std::{
     hash::BuildHasher,
@@ -58,19 +61,6 @@ pub enum Source {
     Object(u16),
 }
 
-/// What an answer read, so that an edit can tell whether it still holds.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Read {
-    /// The impls of a trait for types with this head.
-    Bucket(TraitId, Head),
-    /// The impls of a trait for any type.
-    Blanket(TraitId),
-    Impl(ImplId),
-    Fields(AdtId),
-    Hidden(OpaqueId),
-    Answer(AnswerId),
-}
-
 /// What an answer says.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Found {
@@ -89,12 +79,29 @@ pub struct Answer {
     pub found: Found,
     /// For `TooDeep`: the levels that were allowed.
     pub(crate) allowed: u16,
+    /// Empty if nobody wanted them noted. Without those that the goal says itself, see `each_read`.
     pub reads: Box<[Read]>,
     /// What it says about lifetimes, once somebody has asked.
-    pub(crate) lifetimes: OnceLock<Box<[Rule]>>,
+    pub(crate) lifetimes: OnceLock<Box<OfLifetimes>>,
+}
+
+/// What an answer says about lifetimes, and what that was made from.
+#[derive(Debug)]
+pub(crate) struct OfLifetimes {
+    pub rules: Box<[Rule]>,
+    /// For the edits, which come next.
+    #[allow(dead_code)]
+    pub reads: Box<[Read]>,
 }
 
 impl Answer {
+    /// All that it has read.
+    pub fn each_read(&self, terms: &Terms) -> impl Iterator<Item = Read> + '_ {
+        implied_by(terms, self.goal)
+            .into_iter()
+            .flatten()
+            .chain(self.reads.iter().copied())
+    }
     pub(crate) fn new(goal: Term, env: EnvId, found: Found, allowed: u16, reads: Box<[Read]>) -> Self {
         Answer { goal, env, found, allowed, reads, lifetimes: OnceLock::new() }
     }

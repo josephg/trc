@@ -1,7 +1,7 @@
 //! Reads the files of the driver. Each line is a word that says what it is, then numbers: `D n HASH PATH` numbers an
 //! item and `T n ..` a term for the rest of the file, and what follows speaks of these. A list is its length and its
 //! members.
-use crate::{asked::Asked, ImplRow, ItemNumber, World};
+use crate::{asked::Asked, ItemNumber, World};
 use derust_traits::{env::Envs, heads::Head, ids::*, items::*, term::*, terms::Terms};
 use rustc_hash::FxHashSet;
 use std::{fs, io, path::Path, str::SplitAsciiWhitespace};
@@ -13,7 +13,9 @@ struct Numbered {
 }
 
 /// What is left of a line.
-pub(crate) struct Words<'a> {
+pub struct Words<'a> {
+    /// The whole line.
+    pub line: &'a str,
     words: SplitAsciiWhitespace<'a>,
     numbered: &'a Numbered,
 }
@@ -136,13 +138,13 @@ impl World {
     }
 
     /// Reads one file. What it says about items goes into the world, all other lines to `other`, with their first word.
-    pub(crate) fn read(&mut self, path: &Path, mut other: impl FnMut(&mut World, &str, &mut Words)) -> io::Result<()> {
+    pub fn read(&mut self, path: &Path, mut other: impl FnMut(&mut World, &str, &mut Words)) -> io::Result<()> {
         let text = fs::read_to_string(path)?;
         let mut numbered = Numbered { items: vec![ItemNumber(0)], terms: vec![self.terms.erased()] };
         for line in text.lines() {
             let mut words = line.split_ascii_whitespace();
             let what = words.next().unwrap_or("");
-            let mut words = Words { words, numbered: &numbered };
+            let mut words = Words { line, words, numbered: &numbered };
             match what {
                 "D" => {
                     words.next();
@@ -179,7 +181,7 @@ impl World {
         let new = ItemNumber(self.items.len() as u32);
         let krate = self.krate((hash >> 64) as u64);
         self.by_hash.insert(hash, new);
-        self.items.push(crate::ItemInfo { path: path.into(), krate });
+        self.items.push(crate::ItemInfo { hash, path: path.into(), krate });
         new
     }
     fn krate(&mut self, id: u64) -> CrateId {
@@ -439,14 +441,6 @@ impl World {
         }
     }
 
-    /// The number of an impl, also of one that is only read later.
-    fn number_impl(&mut self, item: ItemNumber) -> ImplId {
-        let impls = &mut self.impls;
-        *self.impl_ids.entry(item).or_insert_with(|| {
-            impls.push(ImplRow { item, row: None });
-            ImplId(impls.len() as u32 - 1)
-        })
-    }
     fn read_impl(&mut self, w: &mut Words) {
         const DEFAULT: usize = 1;
         const UNSIZED: usize = 2;

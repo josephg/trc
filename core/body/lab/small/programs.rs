@@ -7,6 +7,8 @@ use crate::option::Option::{self, None, Some};
 use crate::result::Result::{self, Err, Ok};
 use crate::values::{make, step, R};
 
+pub trait Any {}
+impl<T> Any for T {}
 pub struct Two {
     a: R,
     b: R,
@@ -28,8 +30,21 @@ pub fn mixed() -> Mixed {
     Mixed { a: make(1), n: 7 }
 }
 
+pub struct Three(i32, i32, i32);
 pub mod plain {
     use super::*;
+    pub fn apart() -> i32 {
+        let (mut x, mut y, mut z) = (0, 0, 0);
+        Three(x, .., z) = Three(7, 8, 9);
+        Three(x, y, _) = Three(1, 2, 3);
+        Three(.., z) = Three(4, 5, 6);
+        x + y + z
+    }
+    pub fn lent_dyn() {
+        let f: &dyn Fn(i32) -> i32 = &|x| x;
+        let n: &dyn Any = &0;
+        let m: &dyn Any = &(1, 2.0);
+    }
     pub fn sums(a: i32, b: i32) -> i32 {
         let mut x = a + b * 2;
         x -= 1;
@@ -101,6 +116,19 @@ pub mod plain {
     }
     pub fn unsized_one(xs: &[i32; 3]) -> &[i32] {
         xs
+    }
+}
+/// What the reader does not know and says so.
+pub mod missing {
+    pub fn item_hides_variable() -> i32 {
+        let f = || 1;
+        {
+            let n = f();
+            fn f() -> i32 {
+                2
+            }
+            n
+        }
     }
 }
 pub mod drops {
@@ -211,6 +239,19 @@ pub mod drops {
     }
     pub fn reborrowed() {
         let x = &*&&make(1);
+        step();
+    }
+    // The value of the inner `&` lives on, and what is borrowed within it does not.
+    pub fn reborrowed_some() {
+        let x = &*&Some(&make(1));
+        step();
+    }
+    pub fn reborrowed_pair() {
+        let x = &*&(make(1), &*&make(2));
+        step();
+    }
+    pub fn reborrowed_field() {
+        let x = &*&(1, &make(1).0);
         step();
     }
     pub fn field_of_one() {
@@ -450,6 +491,144 @@ pub mod drops {
     pub fn assign_in_statement() {
         let mut t = two();
         t.b = id(make(3));
+        step();
+    }
+
+    // `|` with a guard: it runs for each alternative that fits, and its values are dropped each time.
+    fn is(n: i32, wanted: i32) -> bool {
+        let r = make(n);
+        n == wanted
+    }
+    fn either(p: (i32, i32), wanted: i32) {
+        match p {
+            (x, _) | (_, x) if is(x, wanted) => gone(R(10)),
+            _ => gone(R(20)),
+        }
+    }
+    pub fn guard_twice() {
+        either((1, 2), 1);
+        either((1, 2), 2);
+        either((1, 2), 3);
+    }
+    fn numbers(n: i32) {
+        match n {
+            4 | 5 if is(n, 5) => gone(R(10)),
+            4 | 6 => gone(R(20)),
+            _ => gone(R(30)),
+        }
+    }
+    pub fn guard_apart() {
+        numbers(4);
+        numbers(5);
+        numbers(6);
+    }
+    fn moved_after(t: (Option<R>, Option<R>), wanted: i32) {
+        match t {
+            (Some(x), _) | (_, Some(x)) if is(x.0, wanted) => {
+                step();
+                gone(x)
+            }
+            _ => step(),
+        }
+    }
+    pub fn guard_then_move() {
+        moved_after((Some(make(1)), Some(make(2))), 1);
+        moved_after((Some(make(1)), Some(make(2))), 2);
+        moved_after((None, Some(make(2))), 2);
+        moved_after((Some(make(1)), Some(make(2))), 3);
+    }
+    fn within(p: (i32, i32), q: (i32, i32)) {
+        match p {
+            (x, _) | (_, x)
+                if match q {
+                    (y, _) | (_, y) if is(y, x) => {
+                        let r = make(30);
+                        is(y, 2)
+                    }
+                    _ => false,
+                } =>
+            {
+                gone(R(10))
+            }
+            _ => gone(R(20)),
+        }
+    }
+    pub fn guard_in_guard() {
+        within((1, 2), (2, 1));
+        within((3, 1), (1, 1));
+    }
+    fn product(t: (i32, i32, i32)) {
+        match t {
+            (x, _, 1 | 2) | (_, x, 2 | 3) if is(x, 9) => gone(R(10)),
+            (4 | 5, x, _) | (x, 4 | 5, _) if is(x, 5) => gone(R(11)),
+            _ => gone(R(20)),
+        }
+    }
+    pub fn guard_choices() {
+        product((4, 5, 2));
+        product((5, 4, 3));
+        product((9, 4, 1));
+    }
+    pub fn guard_with_loop() {
+        let n = match (3, 4) {
+            (x, _) | (_, x)
+                if {
+                    let r = make(x);
+                    let mut again = true;
+                    while again {
+                        let s = make(7);
+                        again = false;
+                    }
+                    let f = |y: i32| is(y, 4);
+                    f(x)
+                } =>
+            {
+                x
+            }
+            _ => 0,
+        };
+        gone(R(n));
+    }
+
+    // Two parts of one variable in a closure (`closure_parts` of branch `core-run`).
+    fn parts_between(t: Two) -> Two {
+        let f = || Two {
+            a: t.a,
+            b: {
+                make(5);
+                t.b
+            },
+        };
+        f()
+    }
+    fn parts_some(t: Two, take: bool) -> Two {
+        let f = || {
+            if take {
+                let z = t.a;
+            }
+            Two { a: t.b, b: make(7) }
+        };
+        f()
+    }
+    pub fn closure_parts() {
+        parts_between(two());
+        parts_some(two(), true);
+        parts_some(two(), false);
+    }
+
+    // Only what is named as a constructor makes temporaries live longer.
+    type Lent<'a> = Option<&'a R>;
+    pub fn by_name() {
+        let x = Some(&make(1));
+        let y = crate::option::Option::Some(&make(2));
+        step();
+    }
+    pub fn by_type() {
+        let x = <Option<_>>::Some(&make(1));
+        step();
+    }
+    pub fn by_alias() {
+        let x = Lent::Some(&make(1));
         step();
     }
 }

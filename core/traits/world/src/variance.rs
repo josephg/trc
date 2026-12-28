@@ -19,7 +19,7 @@ fn both(a: Variance, b: Variance) -> Variance {
 
 impl World {
     /// To be called when all files are read.
-    pub(crate) fn work_out_variances(&mut self) {
+    pub fn work_out_variances(&mut self) {
         let mut found: ByItem<AdtId, Box<[Variance]>> = ByItem::default();
         for (id, adt) in self.adts.iter() {
             // These are so by decree.

@@ -1,40 +1,60 @@
 //! TRIAL: calls, texts, constants with an address, and closures of the new reader.
 use super::slice::*;
 use super::slice_names::Here;
-use super::slice_types::Params;
 use super::*;
 use derust_run_world::body::code::{self as lc};
 use derust_run_world::body::items as li;
 use derust_run_world::body::token::{Literal, Symbol};
-use derust_run_world::body::types::Tys;
-use derust_run_world::solver::term::D;
+use derust_run_world::body::types::{Ty as Term, Tys, TysAt};
 use derust_run_world::world::World;
+
+/// The type arguments that stand in a finished body.
+fn written(code: &lc::Code, args: Tys) -> &[Term] {
+    match args.at {
+        TysAt::List(at) => &code.tys[at as usize..][..args.len as usize],
+        TysAt::Term(_) => unreachable!("in a finished body they are in its list"),
+    }
+}
 
 impl<'g> Fx<'g> {
     /// The fn that the world calls `id`, with its type arguments.
     fn s_fn(&mut self, o: &mut Of, id: li::FnId, args: Tys) -> Res<(FnId, Vec<Ty>)> {
         use super::slice_types::Items;
-        let args = self.largs(o, &o.code.tys[args.at as usize..][..args.len as usize])?;
-        Here { fx: self, w: o.w, clos: o.closures() }.func(D(id.0), args)
+        let args = self.largs(o, written(o.code, args))?;
+        Here { fx: self, w: o.w, clos: o.closures() }.func(id, args)
     }
     /// A `const` or `static`: its value, or its address.
     pub(super) fn s_item(&mut self, o: &mut Of, id: li::ConstId, args: Tys, ty: Ty) -> Res<E> {
-        let args = self.largs(o, &o.code.tys[args.at as usize..][..args.len as usize])?;
-        let is_static = o.w.consts[&D(id.0)].is_static;
-        let c = Here { fx: self, w: o.w, clos: o.closures() }.const_row(D(id.0))?;
+        let e = self.s_item_place(o, id, args, ty, false)?;
+        Ok(self.pre0::<false>(e))
+    }
+    /// The same; `lent`: for a reference, so a `const` where it lies, if it lies somewhere.
+    fn s_item_place(&mut self, o: &mut Of, id: li::ConstId, args: Tys, ty: Ty, lent: bool) -> Res<E> {
+        let args = self.largs(o, written(o.code, args))?;
+        let is_static = o.w.consts[&id].is_static;
+        let c = Here { fx: self, w: o.w, clos: o.closures() }.const_row(id)?;
         if is_static {
+            // Whether it stands within `unsafe` is the checker's business.
+            let was = std::mem::replace(&mut self.uns, true);
             let e = self.const_place(c);
+            self.uns = was;
             let v = self.addr_of0(e);
             return Ok(E::new(ty, v));
         }
-        let e = if args.is_empty() {
+        if lent && args.is_empty() {
+            crate::ceval::need(self.g, c);
+            let k = &self.g.consts[c];
+            if k.number().is_none() {
+                return Ok(E::new(ty, V::L(mk(OBJ, k.obj.peek()), 0)));
+            }
+        }
+        Ok(if args.is_empty() {
             self.const_place(c)
         } else {
             let args = self.g.intern_tuple(&args);
             crate::ceval::need(self.g, c);
             self.const_for(c, args, ty)
-        };
-        Ok(self.pre0::<false>(e))
+        })
     }
     pub(super) fn s_call(&mut self, f: FnId, targs: &[Ty], l: &[E], ret: Ty) -> Res<E> {
         let g = self.g;
@@ -169,7 +189,7 @@ impl<'g> Fx<'g> {
                 out.copy_from_slice(&float_bits(ty, o.w.symbols.text(*s))?.to_le_bytes()[..k]);
             }
             lc::Const::Item(id, args) => {
-                let e = self.s_item(o, *id, *args, ty)?;
+                let e = self.s_item_place(o, *id, *args, ty, true)?;
                 match e.v() {
                     V::Unit => {}
                     V::S(r) if self.b.cval(r).is_some() => {
@@ -182,12 +202,26 @@ impl<'g> Fx<'g> {
                         out.copy_from_slice(&x.bytes[off as usize..end as usize]);
                         rel.extend(x.relocs.iter().filter(|r| (off..end).contains(&r.0)).map(|r| (r.0 - off + base, r.1, r.2)));
                     }
+                    V::S(p) if rk(p) == OBJ => rel.push((base, ri(p) as u32, 0)),
+                    V::F(p, n) if rk(p) == OBJ && self.b.cval(n).is_some() => {
+                        rel.push((base, ri(p) as u32, 0));
+                        out[8..].copy_from_slice(&self.b.cval(n).unwrap().to_le_bytes());
+                    }
                     _ => return no("reference to a const that is not known yet"),
                 }
             }
             lc::Const::Empty => {}
-            lc::Const::Tree { variant, parts } if !g.adt(ty).is_some_and(|a| a.is_enum()) => {
+            lc::Const::Tree { variant, parts } => {
                 g.layout(ty);
+                if let Some(a) = g.adt(ty).filter(|a| a.is_enum()) {
+                    if let Some((at, kind, value, high)) = g.says(ty, a.variants.nth(*variant)) {
+                        let (at, size) = (at as usize, 1 << (kind & 3));
+                        out[at..at + size].copy_from_slice(&value.to_le_bytes()[..size]);
+                        if let Some(high) = high {
+                            out[at + 8..at + 16].copy_from_slice(&high.to_le_bytes());
+                        }
+                    }
+                }
                 for (n, c) in parts.iter().enumerate() {
                     let (fld, of) = match g.itself(ty) {
                         Some(Tk::Array(of, _)) => (n as u32, of),
@@ -214,15 +248,86 @@ impl<'g> Fx<'g> {
                 let V::S(p) = self.s_lent_constant(o, ty, *c)?.v() else { return no("reference to a constant") };
                 rel.push((base, ri(p) as u32, 0));
             }
-            _ => return no("reference to a constant with a variant"),
+            lc::Const::Repeat(c) => {
+                let Some(Tk::Array(of, _)) = g.itself(ty) else { return no("repeat") };
+                let size = g.layout(of).size as usize;
+                for at in (0..out.len()).step_by(size.max(1)) {
+                    self.s_bytes(o, *c, &mut out[at..at + size], base + at as u32, rel)?;
+                }
+            }
+            lc::Const::Field { of, field } => {
+                let whole = self.lty(o, o.code.consts[of.index()].0)?;
+                let (mut b, mut inner) = (vec![0; g.layout(whole).size as usize], vec![]);
+                self.s_bytes(o, *of, &mut b, 0, &mut inner)?;
+                let field = if let Some(Tk::Array(..)) = g.itself(whole) { *field } else { self.s_field(whole, 0, *field)?.0 };
+                let at = g.field_off(whole, field) as usize;
+                out.copy_from_slice(&b[at..at + out.len()]);
+                let within = |r: &&(u32, u32, u32)| (at..at + out.len()).contains(&(r.0 as usize));
+                rel.extend(inner.iter().filter(within).map(|r| (r.0 - at as u32 + base, r.1, r.2)));
+            }
+            lc::Const::Un { not, of } => {
+                let (of, v) = self.s_number(o, *of)?;
+                let top = 1u128 << (8 * out.len() - 1);
+                let v = match (*not, is_float(of)) {
+                    (true, _) if of == t::BOOL => v ^ 1,
+                    (true, _) => !v,
+                    (_, true) => v ^ top,
+                    _ => v.wrapping_neg(),
+                };
+                let k = out.len();
+                out.copy_from_slice(&v.to_le_bytes()[..k]);
+            }
+            lc::Const::Bin { op, sides } => {
+                let ((of, a), (_, b)) = (self.s_number(o, sides[0])?, self.s_number(o, sides[1])?);
+                let op = operator(*op).wraps();
+                let v = if is_float(of) {
+                    if !matches!(of, t::F32 | t::F64) {
+                        return no("a computed constant of f16 or f128");
+                    }
+                    fold(op, a as i64, b as i64, g.layout(of).kind).map(|v| v as u128)
+                } else if matches!(op, op::SHL | op::SHR) {
+                    wide::fold128(op, a, b & (8 * g.layout(of).size as u128 - 1), is_signed(of))
+                } else {
+                    wide::fold128(op, a, b, is_signed(of))
+                };
+                let k = out.len();
+                out.copy_from_slice(&v.ok_or("a computed constant that panics")?.to_le_bytes()[..k]);
+            }
+            lc::Const::Cast(of) => {
+                let (of, v) = self.s_number(o, *of)?;
+                let v = if !is_float(of) && !is_float(ty) {
+                    v
+                } else if wide::is_wide(of) || wide::is_wide(ty) || is_soft(of) || is_soft(ty) {
+                    return no("a computed cast of an odd type");
+                } else {
+                    fcast(v as i64, g.layout(of).kind, g.layout(ty).kind) as u128
+                };
+                let k = out.len();
+                out.copy_from_slice(&v.to_le_bytes()[..k]);
+            }
+            lc::Const::Coerce { .. } => return no("a constant that is coerced"),
+            lc::Const::Call { .. } => return no("a constant that a fn gives"),
+            lc::Const::Param(_) | lc::Const::Format => return no("reference to a constant that an instance tells"),
         }
         Ok(())
+    }
+    /// The type of a constant that is a number, and its bits, continued to 128 as the type says.
+    fn s_number(&mut self, o: &mut Of, c: lc::ConstIx) -> Res<(Ty, u128)> {
+        let ty = self.lty(o, o.code.consts[c.index()].0)?;
+        if self.cls(ty) != Cls::Scalar && !self.wide(ty) || mods(ty) != 0 {
+            return no("a computed constant that is no number");
+        }
+        let mut b = vec![0; self.g.layout(ty).size as usize];
+        self.s_bytes(o, c, &mut b, 0, &mut vec![])?;
+        let less = is_signed(ty) && b.last().is_some_and(|b| *b > 127);
+        b.resize(16, if less { 255 } else { 0 });
+        Ok((ty, u128::from_le_bytes(b.try_into().expect("16 bytes"))))
     }
     pub(super) fn s_lent_constant(&mut self, o: &mut Of, ty: Ty, c: lc::ConstIx) -> Res<E> {
         let g = self.g;
         if let lc::Const::Item(id, args) = o.code.consts[c.index()].1 {
             let of = self.lty(o, o.code.consts[c.index()].0)?;
-            let e = self.s_item(o, id, args, of)?;
+            let e = self.s_item_place(o, id, args, of, true)?;
             if let V::M(p, off) | V::L(p, off) = e.v() {
                 return Ok(E::new(ty, V::S(self.addr(p, off))));
             }
@@ -274,7 +379,7 @@ impl<'g> Fx<'g> {
             }
             lc::Callee::Value => self.s_call_value(o, l[0], &l[1..], ret, None),
             lc::Callee::Closure { of, .. } => {
-                let by = match o.w.symbols.text(o.w.fns[&D(of.0)].name) {
+                let by = match o.w.symbols.text(o.w.fns[&of].name) {
                     "call" => CallBy::Fn,
                     "call_mut" => CallBy::FnMut,
                     _ => CallBy::FnOnce,
@@ -286,7 +391,7 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ closures
     /// Gives each closure of a body its number and its captures' types, before anything is written.
-    pub(super) fn s_closures(&mut self, w: &'static World, code: &lc::Code, params: &Params) -> Res<Vec<Clos>> {
+    pub(super) fn s_closures(&mut self, w: &'static World, code: &lc::Code, body: &li::Body) -> Res<Vec<Clos>> {
         let g = self.g;
         let mut l: Vec<Clos> = vec![Clos { id: CloId::at(0), ty: t::UNIT, caps: vec![] }];
         if code.fns.len() == 1 {
@@ -325,7 +430,7 @@ impl<'g> Fx<'g> {
             }
         }
         for n in 1..code.fns.len() {
-            let mut o = Of::new(w, code, params, n as u32, l.clone());
+            let mut o = Of::new(w, code, body, n as u32, l.clone());
             let f = &code.fns[n];
             let (mut caps, mut real) = (vec![], vec![]);
             for c in &f.captures {
@@ -370,7 +475,7 @@ impl<'g> Fx<'g> {
         Ok(l)
     }
     /// Writes the body of closure `n`, with the state of the fn around it put aside.
-    pub(super) fn s_closure(&mut self, w: &'static World, code: &lc::Code, kinds: &Params, n: usize, clos: &[Clos]) -> Res<()> {
+    pub(super) fn s_closure(&mut self, w: &'static World, code: &lc::Code, body: &li::Body, n: usize, clos: &[Clos]) -> Res<()> {
         use std::mem::{replace, take};
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
@@ -388,9 +493,13 @@ impl<'g> Fx<'g> {
         if some {
             self.b.params.insert(0, env);
         }
-        let mut o = Of::new(w, code, kinds, n as u32, clos.to_vec());
+        let mut o = Of::new(w, code, body, n as u32, clos.to_vec());
         o.env = some.then_some((mk(LOC, env), clos[n].ty));
         let r = self.slice1(&mut o, &ptys, &pls);
+        if std::env::var_os("SLICE_DUMP").is_some() {
+            eprintln!("CLOSURE {n} {}", clos[n].caps.iter().map(|c| self.tn(*c)).collect::<Vec<_>>().join(", "));
+            dump(self);
+        }
         self.pls = pls;
         self.pclos[n - 1].body = replace(&mut self.b, outer);
         (self.ret, self.rdst, self.gret, self.loopstack) = was;

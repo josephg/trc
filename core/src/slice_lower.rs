@@ -14,7 +14,9 @@ use derust_lower::{
 use derust_run_world::body::code as lc;
 use derust_run_world::body::items::{self as items_of, Container};
 use derust_run_world::body::token::{Literal, Symbol};
-use derust_run_world::solver::term::{D, T};
+use derust_run_world::solver::ids;
+use derust_run_world::solver::items::ParamKind;
+use derust_run_world::solver::term::Term as T;
 use derust_run_world::world::World;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -32,8 +34,9 @@ thread_local! {
 struct Asked<'a, 'g> {
     fx: &'a mut Fx<'g>,
     w: &'static World,
+    body: &'a items_of::Body,
     clos: Vec<Clos>,
-    by_item: HashMap<D, Ty>,
+    by_item: HashMap<ids::ClosureId, Ty>,
 }
 type Res<X> = Result<X, Refused>;
 fn other(why: String) -> Refused {
@@ -91,7 +94,7 @@ impl Target for Asked<'_, '_> {
             call_by: [CallBy::FnOnce, CallBy::FnMut, CallBy::Fn].map(|by| out(by.tag())),
         }
     }
-    fn ty(&mut self, term: T, params: &[u8]) -> Res<Option<li::Ty>> {
+    fn ty(&mut self, term: T, params: &[ParamKind]) -> Res<Option<li::Ty>> {
         let mut types = Types::new(self.w.global(), Params::of(params));
         let list = types.args(&mut self.here(), &[term]).map_err(other)?;
         Ok(list.first().map(|ty| out(*ty)))
@@ -257,17 +260,17 @@ impl Target for Asked<'_, '_> {
         Ok(list)
     }
     fn callee(&mut self, id: items_of::FnId) -> Res<Callee> {
-        if let Some(items_of::Func { container: Container::Constructor(a, v), .. }) = self.w.fns.get(&D(id.0)) {
-            let a = self.here().adt(D(a.0)).map_err(other)?;
+        if let Some(items_of::Func { container: Container::Constructor(a, v), .. }) = self.w.fns.get(&id) {
+            let a = self.here().adt(*a).map_err(other)?;
             let ad = &self.fx.g.adts[a];
             let def = if ad.is_enum() { mkdef(d::VARIANT, ad.variants.nth(*v).bits()) } else { mkdef(d::CTOR, a.bits()) };
             return self.callee_of(self.fx.g.ctor_fn(def));
         }
-        let f = self.here().fn_row(D(id.0)).map_err(other)?;
+        let f = self.here().fn_row(id).map_err(other)?;
         self.callee_of(f)
     }
     fn call_by(&mut self, method: items_of::FnId) -> By {
-        match self.w.symbols.text(self.w.fns[&D(method.0)].name) {
+        match self.w.symbols.text(self.w.fns[&method].name) {
             "call" => By::Shared,
             "call_mut" => By::Mut,
             _ => By::Once,
@@ -280,8 +283,8 @@ impl Target for Asked<'_, '_> {
     }
     fn constant(&mut self, id: items_of::ConstId, args: &[li::Ty], ty: li::Ty) -> Res<Constants> {
         let g = self.fx.g;
-        let is_static = self.w.consts[&D(id.0)].is_static;
-        let c = self.here().const_row(D(id.0)).map_err(other)?;
+        let is_static = self.w.consts[&id].is_static;
+        let c = self.here().const_row(id).map_err(other)?;
         if !args.is_empty() {
             let args = g.intern_tuple(&args.iter().map(|ty| back(*ty)).collect::<Vec<_>>());
             crate::ceval::need(g, c);
@@ -295,7 +298,10 @@ impl Target for Asked<'_, '_> {
             });
         }
         let before = self.fx.b.insts.len();
+        // Whether it stands within `unsafe` is the checker's business.
+        let was = std::mem::replace(&mut self.fx.uns, true);
         let e = self.fx.const_place(c);
+        self.fx.uns = was;
         if self.fx.b.insts.len() != before {
             return Err(Refused::ConstantElsewhere);
         }
@@ -363,11 +369,11 @@ impl Target for Asked<'_, '_> {
     fn format_args(&mut self, count: u32) -> li::Ty {
         out(self.fx.l_format_args(count))
     }
-    fn closures(&mut self, code: &lc::Code, params: &[u8]) -> Res<()> {
+    fn closures(&mut self, code: &lc::Code, params: &[ParamKind]) -> Res<()> {
         self.fx.pclos.clear();
-        let params = Params::of(params);
-        self.clos = self.fx.s_closures(self.w, code, &params).map_err(other)?;
-        self.by_item = Of::new(self.w, code, &params, 0, self.clos.clone()).closures().clone();
+        let _ = params;
+        self.clos = self.fx.s_closures(self.w, code, self.body).map_err(other)?;
+        self.by_item = Of::new(self.w, code, self.body, 0, self.clos.clone()).closures().clone();
         Ok(())
     }
     fn closure(&mut self, id: lc::ClosureId) -> li::Ty {
@@ -377,11 +383,11 @@ impl Target for Asked<'_, '_> {
 
 impl<'g> Fx<'g> {
     /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
-    pub(super) fn s_lower(&mut self, w: &'static World, code: &lc::Code, params: &[u8], ret: T) -> super::slice::Res<()> {
-        let unwinds = self.unw;
+    pub(super) fn s_lower(&mut self, w: &'static World, code: &lc::Code, body: &items_of::Body) -> super::slice::Res<()> {
+        let (unwinds, params, ret) = (self.unw, &*body.generics.kinds, body.ret);
         // Types of closures are new each time that a body is read.
         let mut lowerer = LOWERER.with(|l| l.take()).filter(|_| code.fns.len() == 1).unwrap_or_default();
-        let mut asked = Asked { fx: self, w, clos: vec![], by_item: HashMap::new() };
+        let mut asked = Asked { fx: self, w, body, clos: vec![], by_item: HashMap::new() };
         let wanted = Wanted { code, params, ret, unwinds };
         let done = if std::env::var_os("SLICE_ASKED").is_some() {
             let mut tally = Default::default();

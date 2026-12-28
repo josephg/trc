@@ -2,12 +2,12 @@
 
 use crate::door::{Defaults, Door};
 use crate::index::Tape;
-use crate::items::{Def, Generics, ScopeId, Space, TraitId};
+use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol};
-use crate::types::{AssocId, Ty, TyKind, D};
-use traits::term::K;
+use crate::types::{mutability, AssocId, Ty, TyKind};
+use derust_traits::term::{FnHeader, Kind as TermKind};
 
 pub struct TyParser<'a, 'w, W> {
     pub sol: &'a mut Solver<'w, W>,
@@ -125,7 +125,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
         }
         match found {
-            Some((depth, i)) => self.sol.ty.mk(K::Bound(depth as u16, i as u16), &[]),
+            Some((depth, i)) => self.sol.ty.mk(TermKind::Bound(depth as u16, i as u16), &[]),
             None => erased,
         }
     }
@@ -154,7 +154,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     self.expect(Kind::Const)?
                 }
                 let to = self.ty()?;
-                Ok(self.sol.ty.mk(K::Ptr(mutable), &[to]))
+                Ok(self.sol.ty.mk(TermKind::Pointer(mutability(mutable)), &[to]))
             }
             Kind::OpenParen => self.tuple_ty(),
             Kind::OpenBracket => {
@@ -162,9 +162,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let of = self.ty()?;
                 let ty = if self.eat(Kind::Semi) {
                     let len = self.constant()?;
-                    self.sol.ty.mk(K::Array, &[of, len])
+                    self.sol.ty.mk(TermKind::Array, &[of, len])
                 } else {
-                    self.sol.ty.mk(K::Slice, &[of])
+                    self.sol.ty.mk(TermKind::Slice, &[of])
                 };
                 self.expect(Kind::CloseBracket)?;
                 Ok(ty)
@@ -205,9 +205,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let life = self.lifetime();
         let mutable = self.eat(Kind::Mut);
         let to = self.ty()?;
-        let ty = self.sol.ty.mk(K::Ref(mutable), &[life, to]);
+        let ty = self.sol.ty.mk(TermKind::Ref(mutability(mutable)), &[life, to]);
         Ok(match outer {
-            Some(life) => self.sol.ty.mk(K::Ref(false), &[life, ty]),
+            Some(life) => self.sol.ty.mk(TermKind::Ref(mutability(false)), &[life, ty]),
             None => ty,
         })
     }
@@ -244,14 +244,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let read = self.trait_ref(None);
                 let count = self.binders.pop().expect("pushed").len() as u16;
                 let (of, args, assocs) = read?;
-                if self.sol.door.solver().traits[&D(of.0)].auto {
-                    autos.push(self.sol.ty.mk(K::DynAuto(D(of.0)), &[]))
+                if self.sol.door.is_auto(of) {
+                    autos.push(self.sol.ty.mk(TermKind::DynAuto(of), &[]))
                 } else {
-                    parts.push(self.sol.ty.mk(K::DynTrait(D(of.0), count), &args[1..]));
+                    parts.push(self.sol.ty.mk(TermKind::DynTrait(of, count), &args[1..]));
                     for (assoc, trait_args, ty) in assocs {
                         let mut kids = trait_args[1..].to_vec();
                         kids.push(ty);
-                        parts.push(self.sol.ty.mk(K::DynProj(D(assoc.0), count), &kids));
+                        parts.push(self.sol.ty.mk(TermKind::DynAssoc(assoc, count), &kids));
                     }
                 }
             }
@@ -264,8 +264,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         // rustc's order: by the item's own hash; the tables' types have it so.
         autos.sort_by_key(|t| {
-            if let K::DynAuto(d) = self.sol.ty.a.ts.k(*t) {
-                self.sol.door.auto_trait_order(TraitId(d.0))
+            if let TermKind::DynAuto(d) = self.sol.ty.a.terms.kind(*t) {
+                self.sol.door.auto_trait_order(d)
             } else {
                 0
             }
@@ -273,7 +273,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let mut kids = vec![self.sol.ty.plain.erased];
         kids.extend(parts);
         kids.extend(autos);
-        Ok(self.sol.ty.mk(K::Dyn, &kids))
+        Ok(self.sol.ty.mk(TermKind::Dyn, &kids))
     }
 
     /// `<T>` or `<T as Trait<..>>`, with the brackets.
@@ -295,7 +295,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             Some(binder) => {
                 binder.push(Symbol(u32::MAX));
                 let i = binder.len() as u16 - 1;
-                self.sol.ty.mk(K::Bound(0, i), &[])
+                self.sol.ty.mk(TermKind::Bound(0, i), &[])
             }
             None => self.sol.ty.plain.erased,
         }
@@ -333,8 +333,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         };
         let tys = read();
         let count = self.binders.pop().expect("pushed").len();
-        let how = self.sol.door.global().text(&format!("{},0,{abi}", u8::from(safe)));
-        Ok(self.sol.ty.mk(K::FnPtr(how, count as u16), &tys?))
+        let header = FnHeader { abi: self.sol.door.global().text(&abi), safe, variadic: false };
+        Ok(self.sol.ty.mk(TermKind::FnPointer(header, count as u16), &tys?))
     }
 
     /// `-> ty`, or `()`.
@@ -380,8 +380,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             Kind::True | Kind::False => {
                 self.at += 1;
-                Ok(g.mk(
-                    K::Value(g.text(if tok.kind == Kind::True { "1/1" } else { "0/1" })),
+                Ok(g.make(
+                    TermKind::Value(g.text(if tok.kind == Kind::True { "1/1" } else { "0/1" })),
                     &[self.sol.ty.plain.bool],
                 ))
             }
@@ -392,7 +392,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             Kind::Ident if !matches!(self.peek_at(1), Kind::PathSep) => match self.ask(Space::Values, tok.sym) {
                 Some(Def::ConstParam(n)) => {
                     self.at += 1;
-                    Ok(self.sol.ty.mk(K::Param(n), &[]))
+                    Ok(self.sol.ty.mk(TermKind::Param(n), &[]))
                 }
                 _ => Err(Missing::ConstantOfType.into()),
             },
@@ -419,7 +419,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         match def {
             Some(Def::Param(n)) => {
-                let ty = self.sol.ty.mk(K::Param(n), &[]);
+                let ty = self.sol.ty.mk(TermKind::Param(n), &[]);
                 self.assoc_after(ty)
             }
             Some(Def::Type(ty)) => {
@@ -430,7 +430,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let generics = &self.sol.adt(adt).generics;
                 let args = self.generic_args(generics, 0)?;
                 let args = self.fill_up(Defaults::Adt(adt), generics, args, 0)?;
-                let ty = self.sol.ty.mk(K::Adt(D(adt.0)), &args);
+                let ty = self.sol.ty.mk(TermKind::Adt(adt), &args);
                 self.assoc_after(ty)
             }
             Some(Def::Alias(d)) => {
@@ -469,7 +469,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         // `Self::Name` in an impl: the trait is known by the scope.
         let trait_ref = self.sol.own_trait?;
         let (assoc, pattern) = self.sol.door.assoc_named(trait_ref.0, name)?;
-        if self.sol.ty.a.ts.kid(trait_ref.1, 0) != ty {
+        if self.sol.ty.a.terms.child(trait_ref.1, 0) != ty {
             return None;
         }
         let args = self.sol.ty.kids(trait_ref.1);
@@ -483,8 +483,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let args = self.sol.ty.make_list(args);
         let goal = self.sol.plain_inst(pattern, args);
         // Its own parameters: lifetimes, and what is written.
-        let mut all = self.sol.ty.a.ts.kids(goal).to_vec();
-        let kinds = self.sol.door.solver().assocs[&D(assoc.0)].kinds.clone();
+        let mut all = self.sol.ty.a.terms.children(goal).to_vec();
+        let kinds = self.sol.door.assoc_params(assoc);
         let own = Generics { kinds, outer: all.len(), unnamed: 0 };
         let written = self.generic_args(&own, all.len())?;
         all.extend(written);
@@ -510,14 +510,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             if self.peek() == Kind::Lifetime {
                 let life = self.lifetime();
                 // One that belongs to a call counts for nothing here.
-                if kinds.get(args.len()) == Some(&b'r') {
+                if kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
                     args.push(life)
                 }
             } else {
-                while kinds.get(args.len()) == Some(&b'r') {
+                while kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
                     args.push(self.sol.ty.plain.erased)
                 }
-                let arg = if kinds.get(args.len()) == Some(&b'c') {
+                let arg = if kinds.get(args.len()) == Some(&ParamKind::Const) {
                     self.constant()?
                 } else {
                     self.ty()?
@@ -547,7 +547,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     self.sol.inst(ty, list)
                 }
                 _ => match kinds[args.len()] {
-                    b'r' => self.lifetime_left_out(),
+                    ParamKind::Lifetime => self.lifetime_left_out(),
                     kind => self.sol.ty.var_for(kind),
                 },
             };
@@ -599,14 +599,14 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     named.push((name, self.ty()?));
                 } else if self.peek() == Kind::Lifetime {
                     let life = self.lifetime();
-                    if generics.kinds.get(args.len()) == Some(&b'r') {
+                    if generics.kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
                         args.push(life)
                     }
                 } else {
-                    while generics.kinds.get(args.len()) == Some(&b'r') {
+                    while generics.kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
                         args.push(self.sol.ty.plain.erased)
                     }
-                    args.push(if generics.kinds.get(args.len()) == Some(&b'c') {
+                    args.push(if generics.kinds.get(args.len()) == Some(&ParamKind::Const) {
                         self.constant()?
                     } else {
                         self.ty()?
@@ -622,7 +622,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or(Wrong::NoSuchAssocType)?;
                 let list = self.sol.ty.make_list(&args);
                 let goal = self.sol.plain_inst(pattern, list);
-                assocs.push((assoc, self.sol.ty.a.ts.kids(goal).to_vec(), ty));
+                assocs.push((assoc, self.sol.ty.a.terms.children(goal).to_vec(), ty));
             }
         }
         let args = self.fill_up(Defaults::Trait(of), generics, args, 0)?;

@@ -4,6 +4,7 @@ use crate::ir::Ty;
 use crate::target::{Callee, Field, Refused, Target, no};
 use derust_body::items::FnId;
 use derust_body::types::Ty as Term;
+use derust_traits::items::ParamKind;
 use rustc_hash::FxHashMap;
 use std::num::NonZeroU32;
 
@@ -137,11 +138,11 @@ impl Terms {
     const PAGE: usize = 1 << 8;
     #[inline]
     fn get(&self, term: Term) -> Option<RowId> {
-        let at = term.0 as usize;
+        let at = term.number() as usize;
         self.pages.get(at / Self::PAGE)?.as_ref()?[at % Self::PAGE]
     }
     fn set(&mut self, term: Term, row: RowId) {
-        let at = term.0 as usize;
+        let at = term.number() as usize;
         if self.pages.len() <= at / Self::PAGE {
             self.pages.resize_with(at / Self::PAGE + 1, || None);
         }
@@ -153,9 +154,9 @@ impl Terms {
 #[derive(Default)]
 pub struct Rows {
     /// By the parameters of the item, as the same term means another type in another item; by term.
-    of_items: FxHashMap<Box<[u8]>, usize>,
+    of_items: FxHashMap<Box<[ParamKind]>, usize>,
     by_term: Vec<Terms>,
-    params: Vec<u8>,
+    params: Vec<ParamKind>,
     /// Which of `by_term` is that of the body.
     now: usize,
     by_ty: FxHashMap<Ty, RowId>,
@@ -169,14 +170,14 @@ pub struct Rows {
 
 impl Rows {
     /// The next body has these parameters.
-    pub fn begin(&mut self, params: &[u8]) {
+    pub fn begin(&mut self, params: &[ParamKind]) {
         if self.params == params && !self.by_term.is_empty() {
             return;
         }
         self.params.clear();
         self.params.extend_from_slice(params);
         // Lifetimes alone change nothing, so most items share one table.
-        let key: &[u8] = if params.iter().all(|kind| *kind == b'r') {
+        let key: &[ParamKind] = if params.iter().all(|kind| *kind == ParamKind::Lifetime) {
             &[]
         } else {
             params
@@ -332,14 +333,14 @@ impl Rows {
     }
     #[inline]
     pub fn callee(&mut self, target: &mut impl Target, id: FnId) -> Result<Callee, Refused> {
-        if let Some(Some(callee)) = self.callees.get(id.index()) {
+        if let Some(Some(callee)) = self.callees.get(id.0 as usize) {
             return Ok(*callee);
         }
         let callee = target.callee(id)?;
-        if self.callees.len() <= id.index() {
-            self.callees.resize(id.index() + 1, None);
+        if self.callees.len() <= id.0 as usize {
+            self.callees.resize(id.0 as usize + 1, None);
         }
-        self.callees[id.index()] = Some(callee);
+        self.callees[id.0 as usize] = Some(callee);
         Ok(callee)
     }
 }

@@ -6,6 +6,7 @@ use derust_body::code::{ClosureId, Code};
 use derust_body::items::{ConstId, FnId};
 use derust_body::token::Symbol;
 use derust_body::types::Ty as Term;
+use derust_traits::items::ParamKind;
 
 /// Why a body gets no instructions here. Each kind has a name, so that the list can only get shorter. It says no more,
 /// as every step gives one of these or what it made, and that has to fit into two registers.
@@ -143,9 +144,9 @@ pub enum FormatArg {
 
 pub trait Target {
     fn known(&self) -> Known;
-    /// The compiler's type for a term within an item with these parameters (`r`, `t` or `c` for each). `None`: it is a
+    /// The compiler's type for a term within an item with these parameters. `None`: it is a
     /// lifetime.
-    fn ty(&mut self, term: Term, params: &[u8]) -> Asked<Option<Ty>>;
+    fn ty(&mut self, term: Term, params: &[ParamKind]) -> Asked<Option<Ty>>;
     /// What there is to know of a type.
     fn row(&mut self, ty: Ty) -> Asked<Row>;
     /// What a pointer, box, array or slice leads to.
@@ -176,6 +177,6 @@ pub trait Target {
     /// An array of so many `fmt::Argument`.
     fn format_args(&mut self, count: u32) -> Ty;
     /// Before the closures of a body are written: gives each its type.
-    fn closures(&mut self, code: &Code, params: &[u8]) -> Asked<()>;
+    fn closures(&mut self, code: &Code, params: &[ParamKind]) -> Asked<()>;
     fn closure(&mut self, id: ClosureId) -> Ty;
 }

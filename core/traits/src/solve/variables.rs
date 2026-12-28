@@ -132,12 +132,12 @@ impl Variables {
 
 /// How things stood when a try began.
 #[derive(Clone, Copy)]
-pub(super) struct Mark {
+pub(crate) struct Mark {
     values: usize,
     trail: usize,
     bound: usize,
     lifetime_vars: usize,
-    pub relations: usize,
+    pub(super) relations: usize,
 }
 
 impl Mark {
@@ -174,7 +174,7 @@ impl<I: Items> Asker<'_, I> {
         })
     }
     /// How many variables there are.
-    pub(crate) fn variables(&self) -> usize {
+    pub fn variables(&self) -> usize {
         self.variables.values.len()
     }
     /// The variables that were bound, in order. `Open` learns of bindings from it.
@@ -212,7 +212,7 @@ impl<I: Items> Asker<'_, I> {
         new
     }
     /// Adds the unbound variables of a resolved term.
-    pub(crate) fn unbound(&self, term: Term, all: &mut Vec<u32>) {
+    pub fn unbound(&self, term: Term, all: &mut Vec<u32>) {
         self.terms.visit(term, &mut |t| {
             if let Some(i) = self.terms.kind(t).variable() {
                 if !all.contains(&i) {
@@ -246,7 +246,7 @@ impl<I: Items> Asker<'_, I> {
         holds
     }
 
-    pub(super) fn mark(&self) -> Mark {
+    pub(crate) fn mark(&self) -> Mark {
         Mark {
             values: self.variables.values.len(),
             trail: self.variables.trail.len(),
@@ -255,7 +255,7 @@ impl<I: Items> Asker<'_, I> {
             relations: self.for_lifetimes.relations.len(),
         }
     }
-    pub(super) fn undo(&mut self, mark: Mark) {
+    pub(crate) fn undo(&mut self, mark: Mark) {
         let variables = &mut self.variables;
         if variables.trail.len() > mark.trail {
             variables.undone_at = variables.bindings;

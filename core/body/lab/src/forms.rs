@@ -6,14 +6,15 @@ use crate::world::World;
 use derust_body::items::{Body, BodyId, Generics, Owner, ScopeId};
 use derust_body::problem::{Missing, Problem, Wrong};
 use derust_body::token::{closing, lex, Kind};
-use derust_body::types::D;
 use derust_body::Worker;
+use derust_traits::env::Envs;
+use derust_traits_world::ItemNumber;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// The bodies of all functions in a text, with their brackets, and how many were left out as they stand in a macro.
 /// `None`: it cannot be cut into tokens.
-fn functions(world: &mut World, text: &str) -> Option<(Vec<String>, usize)> {
+pub fn functions(world: &mut World, text: &str) -> Option<(Vec<String>, usize)> {
     let mut toks = Vec::new();
     lex(text, 0, &mut world.symbols, &mut toks).ok()?;
     let (mut found, mut in_macros) = (Vec::new(), 0);
@@ -51,13 +52,12 @@ pub fn add_body(world: &mut World, text: &str, scope: ScopeId) -> Option<BodyId>
     lex(text, 0, &mut world.symbols, &mut world.toks).ok()?;
     crate::load::without_attributes(&mut world.toks, from);
     let body = Body {
-        d: D(0),
         owner: Owner::Fn,
         scope,
         toks: from as u32..world.toks.len() as u32,
         params: Vec::new(),
-        ret: world.w.unit,
-        env: 0,
+        ret: world.global().unit(),
+        env: Envs::EMPTY,
         generics: Generics::default(),
         own_trait: None,
         own: Vec::new(),
@@ -65,6 +65,7 @@ pub fn add_body(world: &mut World, text: &str, scope: ScopeId) -> Option<BodyId>
         closures: Vec::new(),
     };
     world.bodies.push(body);
+    world.items_of_bodies.push(ItemNumber(0));
     Some(BodyId::new(world.bodies.len() - 1))
 }
 

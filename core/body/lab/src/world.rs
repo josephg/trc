@@ -4,11 +4,16 @@ use derust_body::door::{Defaults, Door};
 use derust_body::items::*;
 use derust_body::problem::Missing;
 use derust_body::token::{Symbol, Symbols, Tok};
-use derust_body::types::{Ty, D};
+use derust_body::types::{AssocId, OpaqueId, Ty};
+use derust_traits::env::Envs;
+use derust_traits::heads::Bucket;
+use derust_traits::ids::{CoroutineId, Crates, Item};
+use derust_traits::items::{self, Items};
+use derust_traits::known::{Known, Mode, Rules};
+use derust_traits::term::Global;
+use derust_traits_world::ItemNumber;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::ops::{Deref, Range};
-use traits::term::Global;
-use traits::world::ByItem;
+use std::ops::Range;
 
 #[derive(Default)]
 pub struct Scope {
@@ -20,42 +25,40 @@ pub struct Scope {
 
 pub struct World {
     /// What the solver knows.
-    pub w: traits::world::World,
+    pub w: derust_traits_world::World,
     pub text: String,
     pub symbols: Symbols,
     pub lang: Lang,
-    pub krate: u32,
-    pub sees: Vec<bool>,
+    pub krate: CrateId,
+    pub sees: Crates,
     pub toks: Vec<Tok>,
     pub scopes: Vec<Scope>,
     pub modules: FxHashMap<(ModuleId, Space, Symbol), Def>,
     pub bodies: Vec<Body>,
-    pub fns: ByItem<Func>,
-    pub adts: ByItem<Adt>,
-    pub traits: ByItem<Trait>,
-    pub inherents: ByItem<Inherent>,
-    pub consts: ByItem<Const>,
-    pub qualities: FxHashMap<D, Qualities>,
-    pub aliases: ByItem<Alias>,
+    /// Whose they are.
+    pub items_of_bodies: Vec<ItemNumber>,
+    pub fns: FxHashMap<FnId, Func>,
+    pub adts: FxHashMap<AdtId, Adt>,
+    pub traits: FxHashMap<TraitId, Trait>,
+    pub inherents: FxHashMap<ImplId, Inherent>,
+    pub consts: FxHashMap<ConstId, Const>,
+    pub qualities: FxHashMap<ConstId, Qualities>,
+    pub aliases: FxHashMap<AliasId, Alias>,
     pub inherent: FxHashMap<(Head, Symbol), Vec<Member>>,
     /// Names of methods that take `Self` in a way of their own, as `self: Rc<Self>`: a type may have such a method for
     /// the sake of what it leads to.
     pub odd_methods: FxHashSet<Symbol>,
     /// By item and parameter: what it is if it is left out.
-    pub defaults: FxHashMap<(u32, u32), Ty>,
+    pub defaults: FxHashMap<(ItemNumber, u32), Ty>,
     pub edition: u32,
 }
-/// Of the solver's world, terms and items are used as they are there.
-impl Deref for World {
-    type Target = traits::world::World;
-    fn deref(&self) -> &Self::Target {
-        &self.w
-    }
-}
-
 impl World {
     pub fn global(&self) -> &Global {
-        &self.w.g
+        self.w.terms()
+    }
+    /// The path of the function or constant that a body belongs to.
+    pub fn name_of(&self, body: BodyId) -> &str {
+        self.w.path(self.items_of_bodies[body.index()])
     }
     pub fn bodies(&self) -> impl ExactSizeIterator<Item = BodyId> + use<> {
         (0..self.bodies.len()).map(BodyId::new)
@@ -65,10 +68,55 @@ impl World {
     }
 }
 
-impl Door for World {
-    fn solver(&self) -> &traits::world::World {
-        &self.w
+impl Items for World {
+    fn terms(&self) -> &Global {
+        self.w.terms()
     }
+    fn envs(&self) -> &Envs {
+        self.w.envs()
+    }
+    fn known(&self, rules: Rules, mode: Mode) -> &Known {
+        self.w.known(rules, mode)
+    }
+    fn trait_(&self, id: TraitId) -> Option<&items::Trait> {
+        self.w.trait_(id)
+    }
+    fn assoc(&self, id: AssocId) -> Option<&items::Assoc> {
+        self.w.assoc(id)
+    }
+    fn adt(&self, id: AdtId) -> Option<&items::Adt> {
+        self.w.adt(id)
+    }
+    fn opaque(&self, id: OpaqueId) -> Option<&items::Opaque> {
+        self.w.opaque(id)
+    }
+    fn signature(&self, id: FnId) -> Option<&items::FnItem> {
+        self.w.signature(id)
+    }
+    fn coroutine(&self, id: CoroutineId) -> Option<&items::Coroutine> {
+        self.w.coroutine(id)
+    }
+    fn impl_(&self, id: ImplId) -> &items::Impl {
+        self.w.impl_(id)
+    }
+    fn impls(&self, of: TraitId, head: Option<Head>) -> &Bucket {
+        self.w.impls(of, head)
+    }
+    fn has_special(&self, of: TraitId) -> bool {
+        self.w.has_special(of)
+    }
+    fn lang(&self) -> &items::Lang {
+        self.w.lang()
+    }
+    fn crate_of(&self, item: Item) -> CrateId {
+        self.w.crate_of(item)
+    }
+    fn name(&self, item: Item) -> String {
+        self.w.name(item)
+    }
+}
+
+impl Door for World {
     fn name(&self, from: ScopeId, space: Space, name: Symbol) -> Option<Def> {
         self.up(from).find_map(|scope| scope.names.get(&(space, name)).copied())
     }
@@ -86,34 +134,37 @@ impl Door for World {
     }
 
     fn func(&self, id: FnId) -> &Func {
-        &self.fns[&D(id.0)]
+        &self.fns[&id]
     }
     fn adt(&self, id: AdtId) -> &Adt {
-        &self.adts[&D(id.0)]
+        &self.adts[&id]
     }
     fn trait_(&self, id: TraitId) -> &Trait {
-        &self.traits[&D(id.0)]
+        &self.traits[&id]
     }
     fn const_(&self, id: ConstId) -> &Const {
-        &self.consts[&D(id.0)]
+        &self.consts[&id]
     }
     fn qualities(&self, id: ConstId) -> Result<Qualities, Missing> {
-        self.qualities.get(&D(id.0)).copied().ok_or(Missing::ConstantByValue)
+        self.qualities.get(&id).copied().ok_or(Missing::ConstantByValue)
     }
     fn alias(&self, id: AliasId) -> &Alias {
-        &self.aliases[&D(id.0)]
+        &self.aliases[&id]
     }
     fn inherent_impl(&self, id: ImplId) -> &Inherent {
-        &self.inherents[&D(id.0)]
+        &self.inherents[&id]
     }
     fn default_of(&self, item: Defaults, param: u32) -> Option<Ty> {
-        // Items of all kinds are numbered together here.
-        let (Defaults::Adt(AdtId(n)) | Defaults::Trait(TraitId(n)) | Defaults::Alias(AliasId(n))) = item;
-        self.defaults.get(&(n, param)).copied()
+        let item = match item {
+            Defaults::Adt(id) => Item::Adt(id),
+            Defaults::Trait(id) => Item::Trait(id),
+            Defaults::Alias(id) => Item::Alias(id),
+        };
+        self.defaults.get(&(self.w.number_of(item), param)).copied()
     }
     /// As rustc has it: by the hash of the trait's path.
     fn auto_trait_order(&self, id: TraitId) -> u128 {
-        self.w.defs[id.0 as usize].hash
+        self.w.hash_of(self.w.number_of(Item::Trait(id)))
     }
 
     fn body(&self, id: BodyId) -> &Body {
@@ -128,10 +179,10 @@ impl Door for World {
     fn lang(&self) -> &Lang {
         &self.lang
     }
-    fn krate(&self) -> u32 {
+    fn krate(&self) -> CrateId {
         self.krate
     }
-    fn sees(&self) -> &[bool] {
+    fn sees(&self) -> &Crates {
         &self.sees
     }
     fn edition(&self) -> u32 {

@@ -14,6 +14,9 @@ differences from rustc among them, which its NOTES.md explains.
 
 It fails if a table differs, if fewer questions were compared than LEAST says, or if the program was not built from the
 sources beside this file.
+
+Each comparison is made twice with --full, the second time with notes of all that was read, as in a process that takes in
+edits: the answers must be the same.
 """
 import argparse
 import difflib
@@ -27,14 +30,20 @@ CORE = os.path.dirname(HERE)
 TARGET = os.environ.get("CARGO_TARGET_DIR", f"{CORE}/target")
 PROJECTS, PROGRAMS = ["out", "more-out", "third-out"], ["probes", "grown-out"]
 DATA = "/scratch/derust/traits/ext"
-SMALL_TESTS = 26  # so many at least
+SMALL_TESTS = 29  # so many at least
 # What must have been compared at least, in a landing and in all: questions with both solvers, and pairs of impls.
 LEAST = {"questions": 3_900_000, "pairs": 0}
-LEAST_IN_ALL = {"questions": 4_000_000, "pairs": 100_000}
+LEAST_IN_ALL = {"questions": 8_000_000, "pairs": 130_000}
 
 
 def runs(full):
-    """The name of each run and its arguments."""
+    """The name of each run, which is that of its table, and its arguments."""
+    yield from runs_without_notes(full)
+    if full:
+        yield from ((name, [*args, "--reads"]) for name, args in runs_without_notes(full) if not name.startswith("habits"))
+
+
+def runs_without_notes(full):
     for folder in PROJECTS:
         yield f"check-{folder}", ["check", folder]
     for folder in PROGRAMS:
@@ -125,7 +134,7 @@ def comparison(args):
             wanted = f.read()
         # 1: something does not hold. The tables say what, and expected/ which of it is known.
         same = done.stdout == wanted and done.returncode in (0, 1)
-        print(f"{name}: {'as expected' if same else 'DIFFERENT'}, exit code {done.returncode}, {len(wanted.splitlines())} lines", flush=True)
+        print(f"{name}{' with notes' if '--reads' in more else ''}: {'as expected' if same else 'DIFFERENT'}, exit code {done.returncode}, {len(wanted.splitlines())} lines", flush=True)
         if not same:
             different.append(name)
             lines = difflib.unified_diff(wanted.splitlines(), done.stdout.splitlines(), "expected", "now", lineterm="", n=0)

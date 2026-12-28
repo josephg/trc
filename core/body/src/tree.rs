@@ -10,7 +10,7 @@ use crate::items::*;
 use crate::nodes::*;
 use crate::parse::Tight;
 use crate::pat::PatId;
-use crate::path::Path0;
+use crate::path::{Path0, PathArgs};
 use crate::problem::Wrong;
 use crate::sem::{Call, To};
 use crate::token::{Kind, Symbol};
@@ -112,7 +112,7 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Error => self.error_val(),
             Node::Literal => self.walk_literal(id, cx),
             Node::SelfValue => self.walk_self(id),
-            Node::Macro => self.walk_macro(id),
+            Node::Macro => self.walk_macro(id, cx),
             Node::Path => self.walk_path(id),
             Node::Block => self.walk_block(id, cx),
             Node::Group(of) => self.walk_group(id, of, cx, own),
@@ -165,10 +165,10 @@ impl<W: Door> Check<'_, '_, W> {
         let val = self.literal(tok, cx.want);
         self.node_done(id, val)
     }
-    fn walk_macro(&mut self, id: NodeId) -> Val {
+    fn walk_macro(&mut self, id: NodeId, cx: Cx) -> Val {
         let first = self.first(id);
         self.jump(first);
-        let val = self.builtin_macro(first);
+        let val = self.builtin_macro(first, cx.extend);
         self.done(val, first)
     }
     fn walk_self(&mut self, id: NodeId) -> Val {
@@ -357,11 +357,12 @@ impl<W: Door> Check<'_, '_, W> {
             );
             want = if is_place { Want::Is(to) } else { self.hint(to) };
         }
-        // What `&` is taken of lives as long as this value has to: `&*&&a()`.
-        let extend = cx.extend.or(cx.hold);
-        let val = self.walk(of, Cx { want, extend, hold: extend });
+        // What `&` is taken of lives as long as this value has to: `&*&&a()`. That goes for the operand itself, and
+        // for what is within it only if no `*` is between: in `&*&Some(&a())` the inner temporary ends early.
+        let hold = cx.extend.or(cx.hold);
+        let val = self.walk(of, Cx { want, extend: cx.extend, hold });
         self.go(id);
-        self.addr_of(val, mutable, double, extend, self.first(id))
+        self.addr_of(val, mutable, double, hold, self.first(id))
     }
     fn walk_raw_borrow(&mut self, id: NodeId, of: NodeId, mutable: bool) -> Val {
         let val = self.walk(of, Cx::NONE);
@@ -474,7 +475,11 @@ impl<W: Door> Check<'_, '_, W> {
                     return self.args_of_nothing(args);
                 };
                 let call = self.call_fn(function, ty_args, cx.want, first, (first, last));
-                let val = self.walk_args(call, args, cx.extend, id, own);
+                // rustc: only what is named as a constructor makes temporaries live longer.
+                let extend = cx
+                    .extend
+                    .filter(|_| !matches!(path, Path0::Def(_, PathArgs { by_type: true, .. })));
+                let val = self.walk_args(call, args, extend, id, own);
                 return self.done(val, first);
             }
             let val = self.path_val(path, at);
@@ -753,11 +758,11 @@ impl<W: Door> Check<'_, '_, W> {
                 self.guard_begin(&mut arm);
                 self.own_scope = Some(guard);
                 let val = self.walk(guard, Cx::want(Want::Is(self.sol.ty.plain.bool)));
-                self.guard_end(&mut arm, val);
+                self.guard_end(&m, &mut arm, val);
             }
             self.arm_body(&m, &mut arm);
             let val = self.ready(body, Cx { want: m.want, extend: cx.extend, ..Cx::NONE });
-            self.arm_end(&mut m, arm, val);
+            self.arm_end(&mut m, val);
             self.forget_names(names);
         }
         self.go(id);

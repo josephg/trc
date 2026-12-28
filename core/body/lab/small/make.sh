@@ -18,6 +18,15 @@ echo 'pub mod forever {'; sed -e '/^\/\/!/d; s/crate::ops::function::/crate::ops
 rustc +$V --edition 2024 --cap-lints=allow --error-format=short "$X/forever.rs" --emit=metadata -o "$X/forever.meta" 2> "$X/forever.err" && { echo "no function is refused"; exit 1; }
 WANTED=$(sed -n '/^pub mod no {/,/^}/p' forever.rs | grep -c "pub fn"); FOUND=$(grep -c "E0716" "$X/forever.err"); ALL=$(grep -c "error\[" "$X/forever.err")
 [ "$WANTED/$WANTED" = "$FOUND/$ALL" ] || { echo "of $WANTED functions rustc refuses $FOUND, with $ALL errors:"; cat "$X/forever.err"; exit 1; }
+# which functions are refused, and in which lines
+{ cat verdicts.rs; echo 'use names::*; fn main() {} pub mod clone { pub use std::clone::Clone; } pub mod ops { pub mod deref { pub use std::ops::Deref; } }'
+  echo "#[path = \"$HERE/names.rs\"] pub mod names;"; } > "$X/verdicts.rs"
+rustc +$V --edition 2024 --cap-lints=allow --error-format=short "$X/verdicts.rs" --emit=metadata -o "$X/verdicts.meta" 2> "$X/verdicts.err" || true
+sed -n 's/^\([0-9]*\):.*\/\/~ \(E[0-9]*\)$/\1 \2/p' <<L > "$X/wanted"
+$(grep -n '//~ E' verdicts.rs)
+L
+sed -n 's/^[^:]*:\([0-9]*\):.*error\[\(E[0-9]*\)\].*/\1 \2/p' "$X/verdicts.err" | sort -n | uniq > "$X/found"
+diff "$X/wanted" "$X/found" || { echo "verdicts.rs says < and rustc >"; cat "$X/verdicts.err"; exit 1; }
 # what rustc says of each body
 DEV=${DEV:-/scratch/derust/joined/dev-$TRIPLE}; LIB=$(rustc +$V --print sysroot)/lib
 RUSTC_BOOTSTRAP=1 rustc +$V --edition 2024 --cap-lints=allow -Copt-level=1 ../dump/main.rs -o "$X/dump" -L "$DEV/rustc-dev/lib/rustlib/$TRIPLE/lib" -Clink-arg=-L"$LIB" -Clink-arg=-Wl,-rpath,"$LIB"

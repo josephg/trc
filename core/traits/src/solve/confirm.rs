@@ -115,7 +115,6 @@ impl<I: Items> Asker<'_, I> {
         out: &mut Vec<Pending>,
     ) -> Option<Vec<Term>> {
         let an_impl = self.items.impl_(id);
-        self.note(Read::Impl(id));
         let arguments = match self.fit_goal(an_impl, goal) {
             Fit::Args(arguments) => arguments,
             Fit::No => return None,
@@ -177,7 +176,8 @@ impl<I: Items> Asker<'_, I> {
         let items = its_trait.items.iter().filter_map(|&item| self.items.assoc(item));
         let types = items.filter(|item| item.is_type && item.params.len() == its_trait.params.len());
         let of_types = types.flat_map(|item| item.bounds.iter().chain(&item.inner_bounds));
-        for &clause in its_trait.supers.iter().chain(of_types) {
+        let owed: Vec<Scheme> = its_trait.supers.iter().chain(of_types).copied().collect();
+        for clause in owed {
             if self.relates_lifetimes() || !is_outlives(self.terms.kind(clause.erased)) {
                 let nested = self.instantiate(clause, &arguments);
                 out.push(p.nested(nested));

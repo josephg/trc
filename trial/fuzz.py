@@ -1,5 +1,5 @@
 """dropfuzz's and tempfuzz's programs, rustc as the judge. usage: fuzz.py drop|box|unwind|temp COUNT [SEED]. LEAST as in cases.py"""
-import os, re, tempfile, collections, sys
+import json, os, re, tempfile, collections, sys
 from concurrent.futures import ThreadPoolExecutor
 H = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, H + "/../tools")
 import dropfuzz as F, types
@@ -65,7 +65,8 @@ with ThreadPoolExecutor(int(os.environ.get("CORES", 4))) as pool:
             elif " lost " in l or " two bodies " in l or "changed" in l: M[l[:140]] += 1
         if what not in ("same", "known", "rustc refuses", "rustc cannot read its own text"): print("  ", seed, what, say)
 if FNS: print("fns that differ, by cause:", dict(FNS))
-print(dict(C)); print(M.most_common(25))
+print(dict(C)); print(M.most_common(12))
 print("most memory in MB, output in MB, by whom:", world.MOST)
 wrong = C["differs"] + C["build"] + C["no world"]; least = int(os.environ.get("LEAST", 0))
+WHY = collections.Counter({k: n for k, n in M.items() if not k.startswith("SLICE")}); print("SUM", json.dumps(dict(valid=N - C["rustc refuses"] - C["rustc cannot read its own text"], wrong=wrong, known=C["known"], new=took, old=old, why=WHY.most_common())))
 print(f"RESULT {KIND} programs {N} wrong {wrong} bodies new {took} old {old} least {least}"); sys.exit(wrong > 0 or took < least or not C["same"] + C["known"])

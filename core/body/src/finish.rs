@@ -11,7 +11,7 @@ use crate::problem::{Problem, Wrong};
 use crate::sem::compares;
 use crate::solve::Tri;
 use crate::token::Mark;
-use crate::types::{Ty, TyKind, Tys};
+use crate::types::{Ty, TyKind, Tys, TysAt};
 
 /// What a closure takes for one use of a variable.
 struct Taken {
@@ -23,7 +23,8 @@ struct Taken {
 }
 
 impl<W: Door> Check<'_, '_, W> {
-    pub fn finish(mut self) -> Checked {
+    /// `None`: the code of the body and its closures lies in `BodyState::out`.
+    pub fn finish(mut self) -> Option<Verdict<'static>> {
         for (ty, tok) in std::mem::take(&mut self.s.repeats) {
             let args = self.sol.ty.make_list(&[ty]);
             let goal = self.sol.goal(self.sol.lang.copy, args);
@@ -55,7 +56,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.exhaust = exhaust;
         }
         if !self.s.errors.is_empty() {
-            return Checked { verdict: self.refusal(), asked: self.sol.door.list() };
+            return Some(self.refusal());
         }
         self.settle_late();
         // BACK: the impl that a call goes to was found later than the call was written.
@@ -64,27 +65,27 @@ impl<W: Door> Check<'_, '_, W> {
                 *by = Some(id)
             }
         }
+        self.copy_guards();
         self.settle_drops();
         if !self.s.errors.is_empty() {
-            return Checked { verdict: self.refusal(), asked: self.sol.door.list() };
+            return Some(self.refusal());
         }
         self.close_types();
-        let mut fns = Vec::with_capacity(self.s.done.len());
         for id in 0..self.s.done.len() {
-            let done = self.s.done[id].take().expect("every function that was begun has ended");
-            // The lists stay here for the next body; what goes out has the size it needs.
-            let mut code = done.code.clone();
+            let mut done = self.s.done[id].take().expect("every function that was begun has ended");
+            let mut code = std::mem::take(&mut done.code);
             let pieces: Vec<_> = done.moved.iter().map(|m| m.insts).collect();
+            code.closure = (id > 0).then(|| self.sol.s.closures[id].item);
             code.order = crate::drops::in_order(code.insts.len() as u32, &pieces);
-            fns.push(code);
+            debug_assert_eq!(crate::guards::leads_back(&done, &code, &self.s.out.cases), None, "a jump leads back");
+            self.s.out.fns.push(code);
             self.s.give_back(done);
         }
-        let code = Code { fns, ..self.s.out.clone() };
-        Checked { verdict: Verdict::Code(code), asked: self.sol.door.list() }
+        None
     }
 
     /// What is not known yet goes before errors: they may only follow from it.
-    fn refusal(&mut self) -> Verdict {
+    fn refusal(&mut self) -> Verdict<'static> {
         let mut errors = Vec::new();
         for (problem, at) in std::mem::take(&mut self.s.errors) {
             match problem {
@@ -482,22 +483,13 @@ impl<W: Door> Check<'_, '_, W> {
     /// Each type with a variable is replaced by the one it came to be, which all bodies share. Of nearly all
     /// instructions only the number is looked at.
     fn close_types(&mut self) {
-        // BACK: one look at each instruction, as an open type stands in it by its own number.
-        let mut known = std::mem::take(&mut self.s.closed);
-        known.clear();
+        // BACK: one look at each instruction, as an open type stands in it by its own number. The solver keeps with a
+        // type what it came to be.
         let ty = &mut self.sol.ty;
         let mut close = |of: &mut Ty| {
-            if !of.is_local() {
-                return;
+            if of.is_local() {
+                *of = ty.resolve(*of)
             }
-            let n = (of.0 & !(1 << 31)) as usize;
-            if known.len() <= n {
-                known.resize(n + 1, Ty::NONE)
-            }
-            if known[n] == Ty::NONE {
-                known[n] = ty.resolve(*of)
-            }
-            *of = known[n];
         };
         for done in self.s.done.iter_mut().flatten() {
             for inst in &mut done.code.insts {
@@ -526,7 +518,6 @@ impl<W: Door> Check<'_, '_, W> {
                 }
             }
         }
-        self.s.closed = known;
         // Type arguments go with the body, in one list.
         for n in 0..self.s.out.callees.len() {
             self.s.out.callees[n] = match self.s.out.callees[n] {
@@ -552,7 +543,7 @@ impl<W: Door> Check<'_, '_, W> {
             let ty = self.sol.ty.resolve(ty);
             self.s.out.tys.push(ty);
         }
-        Tys { at, len: args.len, skip: Tys::LIST }
+        Tys { at: TysAt::List(at), len: args.len }
     }
 }
 

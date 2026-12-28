@@ -3,12 +3,6 @@
 version = 4
 
 [[package]]
-name = "allocator-api2"
-version = "0.2.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
-
-[[package]]
 name = "derust"
 version = "0.1.0"
 dependencies = [
@@ -22,8 +16,8 @@ dependencies = [
 name = "derust-body"
 version = "0.1.0"
 dependencies = [
+ "derust-traits",
  "rustc-hash",
- "traits",
 ]
 
 [[package]]
@@ -31,8 +25,9 @@ name = "derust-body-lab"
 version = "0.1.0"
 dependencies = [
  "derust-body",
+ "derust-traits",
+ "derust-traits-world",
  "rustc-hash",
- "traits",
 ]
 
 [[package]]
@@ -54,6 +49,7 @@ name = "derust-lower"
 version = "0.1.0"
 dependencies = [
  "derust-body",
+ "derust-traits",
  "rustc-hash",
 ]
 
@@ -80,8 +76,9 @@ name = "derust-run-world"
 version = "0.1.0"
 dependencies = [
  "derust-body",
+ "derust-traits",
+ "derust-traits-world",
  "rustc-hash",
- "traits",
 ]
 
 [[package]]
@@ -101,18 +98,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "equivalent"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
-
-[[package]]
-name = "foldhash"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -123,11 +108,6 @@ name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
-dependencies = [
- "allocator-api2",
- "equivalent",
- "foldhash",
-]
 
 [[package]]
 name = "proc-macro2"
@@ -233,14 +213,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
-]
-
-[[package]]
-name = "traits"
-version = "0.0.0"
-dependencies = [
- "hashbrown",
- "rustc-hash",
 ]
 
 [[package]]

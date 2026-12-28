@@ -3,13 +3,12 @@
 
 use crate::code::Coercion;
 use crate::door::Door;
-use crate::items::{Container, FnId, Member, Receiver, ScopeId, TraitId};
+use crate::items::{Container, FnId, Head, Member, ParamKind, Receiver, ScopeId, TraitId};
 use crate::solve::{Solver, Tri};
 use crate::token::Symbol;
-use crate::types::{Ty, TyKind, Tys, D};
-use traits::solve::Fit;
-use traits::term::K;
-use traits::world::head;
+use crate::types::{Ty, TyKind, Tys};
+use derust_traits::solve::Fit;
+use derust_traits::term::Kind as TermKind;
 
 /// What is done to a value: so many dereferences, then a borrow, then a coercion.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -86,7 +85,7 @@ impl<W: Door> Solver<'_, W> {
                 let of = self.lang.deref;
                 if let TyKind::Adt(adt, _) = self.ty.raw(ty) {
                     // Most types have no impl at all, and none is for every type.
-                    if !self.door.solver().index.by.contains_key(&(D(of.0), K::Adt(D(adt.0)))) {
+                    if !self.door.has_impls(of, adt) {
                         return None;
                     }
                 } else if self.bounds_on(ty).iter().all(|b| b.0 != of) {
@@ -151,7 +150,7 @@ impl<W: Door> Solver<'_, W> {
                         all.push(ret);
                         return self.fits_sig(&all, sig, Coercion::ClosurePointer);
                     }
-                    TyKind::FnPtr(own) if self.ty.a.ts.k(a) != self.ty.a.ts.k(b) => {
+                    TyKind::FnPtr(own) if self.ty.a.terms.kind(a) != self.ty.a.terms.kind(b) => {
                         let all = self.ty.list(own).to_vec();
                         return self.fits_sig(&all, sig, Coercion::UnsafePointer);
                     }
@@ -185,7 +184,6 @@ impl<W: Door> Solver<'_, W> {
     }
 
     fn fits_sig(&mut self, all: &[Ty], sig: Tys, last: Coercion) -> Option<Adj> {
-        let trial = self.trial();
         // Lifetimes that the pointer's own `for` binds equal any.
         let erased = vec![self.ty.plain.erased; 64];
         let sig: Vec<Ty> = self
@@ -193,19 +191,16 @@ impl<W: Door> Solver<'_, W> {
             .list(sig)
             .to_vec()
             .into_iter()
-            .map(|ty| self.ty.a.ts.open(ty, &erased))
+            .map(|ty| self.ty.a.terms.open(ty, &erased))
             .collect();
-        if sig.len() != all.len()
-            || !sig.iter().zip(all).all(|(a, b)| {
-                let b = self.ty.a.ts.open(*b, &erased);
-                self.ty.unify(*a, b)
-            })
-        {
-            self.undo(trial);
-            return None;
-        }
-        self.keep(trial);
-        Some(Adj { last: Some(last), ..Adj::default() })
+        self.trying_to(|sol| {
+            let fits = sig.len() == all.len()
+                && sig.iter().zip(all).all(|(a, b)| {
+                    let b = sol.ty.a.terms.open(*b, &erased);
+                    sol.ty.unify(*a, b)
+                });
+            fits.then_some(Adj { last: Some(last), ..Adj::default() })
+        })
     }
 
     /// `&[T; n]` to `&[T]`, `&T` to `&dyn Trait`, the same for `&mut`, raw pointers, `Box` and whatever else has
@@ -230,7 +225,7 @@ impl<W: Door> Solver<'_, W> {
                 }
                 // `Rc`, `Pin` and the like say so by an impl.
                 let of = self.lang.coerce_unsized;
-                if !self.door.solver().index.by.contains_key(&(D(of.0), K::Adt(D(p.0)))) {
+                if !self.door.has_impls(of, p) {
                     return None;
                 }
                 let (from, to) = (self.ty.make(a), self.ty.make(b));
@@ -260,30 +255,32 @@ impl<W: Door> Solver<'_, W> {
         let (x, y) = (self.ty.shallow(x), self.ty.shallow(y));
         match (self.ty.raw(x), self.ty.raw(y)) {
             (TyKind::Array(x, _), TyKind::Slice(y)) => self.ty.try_unify(x, y),
-            (TyKind::Str | TyKind::Slice(_) | TyKind::Error | TyKind::Var(_), TyKind::Dyn(..)) => false,
+            (TyKind::Str | TyKind::Slice(_) | TyKind::Error, TyKind::Dyn(..)) => false,
+            // Of a number that is not told yet, whichever it is becomes one.
+            (TyKind::Var(_), TyKind::Dyn(..)) if self.ty.is_open(x) => false,
             // rustc says so also of `dyn T` to itself.
             (TyKind::Dyn(p, _), TyKind::Dyn(q, _)) if p == q => self.ty.try_unify(x, y) || self.fewer_auto(x, y),
             (_, TyKind::Dyn(..)) => {
-                for i in 1..self.ty.a.ts.kids(y).len() {
-                    let part = self.ty.a.ts.kid(y, i);
+                for i in 1..self.ty.a.terms.children(y).len() {
+                    let part = self.ty.a.terms.child(y, i);
                     let mut kids = vec![x];
-                    kids.extend_from_slice(self.ty.a.ts.kids(part));
-                    let goal = match self.ty.a.ts.k(part) {
-                        K::DynTrait(d, n) => {
-                            let goal = self.ty.mk(K::Trait(d), &kids);
+                    kids.extend_from_slice(self.ty.a.terms.children(part));
+                    let goal = match self.ty.a.terms.kind(part) {
+                        TermKind::DynTrait(d, n) => {
+                            let goal = self.ty.mk(TermKind::Trait(d), &kids);
                             if n > 0 {
-                                self.ty.mk(K::For(n), &[goal])
+                                self.ty.mk(TermKind::ForAll(n), &[goal])
                             } else {
                                 goal
                             }
                         }
-                        K::DynAuto(d) => self.ty.mk(K::Trait(d), &kids),
-                        K::DynProj(d, n) => {
+                        TermKind::DynAuto(d) => self.ty.mk(TermKind::Trait(d), &kids),
+                        TermKind::DynAssoc(d, n) => {
                             let value = kids.pop().expect("its value comes last");
-                            let alias = self.ty.mk(K::Proj(d), &kids);
-                            let goal = self.ty.mk(K::Eq, &[alias, value]);
+                            let alias = self.ty.mk(TermKind::Assoc(d), &kids);
+                            let goal = self.ty.mk(TermKind::Equal, &[alias, value]);
                             if n > 0 {
-                                self.ty.mk(K::For(n), &[goal])
+                                self.ty.mk(TermKind::ForAll(n), &[goal])
                             } else {
                                 goal
                             }
@@ -300,21 +297,17 @@ impl<W: Door> Solver<'_, W> {
     /// `dyn T + Send` to `dyn T`.
     fn fewer_auto(&mut self, x: Ty, y: Ty) -> bool {
         let without = |this: &Self, t: Ty| {
-            this.ty.a.ts.kids(t)[1..]
+            this.ty.a.terms.children(t)[1..]
                 .iter()
                 .copied()
-                .filter(|p| !matches!(this.ty.a.ts.k(*p), K::DynAuto(_)))
+                .filter(|p| !matches!(this.ty.a.terms.kind(*p), TermKind::DynAuto(_)))
                 .collect::<Vec<_>>()
         };
         let (a, b) = (without(self, x), without(self, y));
         a.len() == b.len()
-            && self
-                .ty
-                .a
-                .ts
-                .kids(y)
-                .iter()
-                .all(|p| !matches!(self.ty.a.ts.k(*p), K::DynAuto(_)) || self.ty.a.ts.kids(x).contains(p))
+            && self.ty.a.terms.children(y).iter().all(|p| {
+                !matches!(self.ty.a.terms.kind(*p), TermKind::DynAuto(_)) || self.ty.a.terms.children(x).contains(p)
+            })
             && a.iter().zip(&b).all(|(a, b)| self.ty.try_unify(*a, *b))
     }
 
@@ -469,7 +462,7 @@ impl<W: Door> Solver<'_, W> {
     }
 
     fn inherent(&mut self, ty: Ty, name: Symbol, out: &mut Vec<Candidate>) {
-        if let Some(head) = head(&self.ty.a.ts, ty) {
+        if let Some(head) = Head::of(&self.ty.a.terms, ty) {
             for &member in self.door.inherent(head, name) {
                 if let Member::Fn(id) = member {
                     self.candidate(id, Source::Impl, true, out)
@@ -501,17 +494,17 @@ impl<W: Door> Solver<'_, W> {
     /// Functions of this name in the traits of a `dyn` type, and in those above them.
     pub fn dyn_members(&mut self, ty: Ty, name: Symbol) -> Vec<(FnId, Tys)> {
         let mut out = Vec::new();
-        for i in 1..self.ty.a.ts.kids(ty).len() {
-            let part = self.ty.a.ts.kid(ty, i);
-            let K::DynTrait(d, n) = self.ty.a.ts.k(part) else {
+        for i in 1..self.ty.a.terms.children(ty).len() {
+            let part = self.ty.a.terms.child(ty, i);
+            let TermKind::DynTrait(d, n) = self.ty.a.terms.kind(part) else {
                 continue;
             };
             let mut kids = vec![ty];
-            kids.extend_from_slice(self.ty.a.ts.kids(part));
+            kids.extend_from_slice(self.ty.a.terms.children(part));
             let erased = vec![self.ty.plain.erased; n as usize];
-            let kids: Vec<Ty> = kids.into_iter().map(|t| self.ty.a.ts.open(t, &erased)).collect();
+            let kids: Vec<Ty> = kids.into_iter().map(|t| self.ty.a.terms.open(t, &erased)).collect();
             let own = self.ty.make_list(&kids);
-            for (sup, pattern) in &self.trait_(TraitId(d.0)).supers {
+            for (sup, pattern) in &self.trait_(d).supers {
                 let Some(id) = self.fn_named(*sup, name) else { continue };
                 let goal = self.plain_inst(*pattern, own);
                 let goal = self.normal(goal);
@@ -592,25 +585,24 @@ impl<W: Door> Solver<'_, W> {
                 if of.needs.is_empty() {
                     return Some(Some(Source::Known(args)));
                 }
-                let trial = self.trial();
-                let first = self.s.fresh.len();
-                self.need(&of.needs, args);
-                let is = self.eval(first) != Tri::No;
-                self.undo(trial);
+                let is = self.trying(|sol| {
+                    let first = sol.s.fresh.len();
+                    sol.need(&of.needs, args);
+                    sol.eval(first) != Tri::No
+                });
                 Some(is.then_some(Source::Known(args)))
             }
             (Container::Trait(of), Source::Trait) => {
                 let known = self.ty.make_list(&[own]);
                 let kinds = &self.door.trait_(of).generics.kinds;
-                let is = if kinds[1..].iter().all(|kind| *kind == b'r') {
+                let is = if kinds[1..].iter().all(|kind| *kind == ParamKind::Lifetime) {
                     let args = self.ty.vars_after(known, kinds);
                     self.holds(of, args)
                 } else {
-                    let trial = self.trial();
-                    let args = self.ty.vars_after(known, kinds);
-                    let is = self.holds(of, args);
-                    self.undo(trial);
-                    is
+                    self.trying(|sol| {
+                        let args = sol.ty.vars_after(known, kinds);
+                        sol.holds(of, args)
+                    })
                 };
                 Some((is != Tri::No).then_some(Source::Known(known)))
             }
@@ -626,29 +618,29 @@ impl<W: Door> Solver<'_, W> {
         if !self.ty.fits(param, recv) {
             return false;
         }
-        let trial = self.trial();
-        let first = self.s.fresh.len();
-        let args = self.method_args(c.id, c.of);
-        let wanted = self.inst(param, args);
-        let is = self.ty.unify(wanted, recv)
-            && match (func.container, c.of) {
+        self.trying(|sol| {
+            let first = sol.s.fresh.len();
+            let args = sol.method_args(c.id, c.of);
+            let wanted = sol.inst(param, args);
+            if !sol.ty.unify(wanted, recv) {
+                return false;
+            }
+            match (func.container, c.of) {
                 (Container::Impl(id), _) => {
-                    let needs = &self.door.inherent_impl(id).needs;
-                    self.need(needs, args);
-                    self.eval(first) != Tri::No
+                    let needs = &sol.door.inherent_impl(id).needs;
+                    sol.need(needs, args);
                 }
                 (Container::Trait(of), Source::Trait) => {
-                    let count = self.door.trait_(of).generics.kinds.len();
-                    let own = self.ty.list(args)[..count].to_vec();
-                    let own = self.ty.make_list(&own);
-                    let goal = self.goal(of, own);
-                    self.s.fresh.push(goal);
-                    self.eval(first) != Tri::No
+                    let count = sol.door.trait_(of).generics.kinds.len();
+                    let own = sol.ty.list(args)[..count].to_vec();
+                    let own = sol.ty.make_list(&own);
+                    let goal = sol.goal(of, own);
+                    sol.s.fresh.push(goal);
                 }
-                _ => true,
-            };
-        self.undo(trial);
-        is
+                _ => return true,
+            }
+            sol.eval(first) != Tri::No
+        })
     }
 
     /// Type arguments for a method: what is known of them, and variables.

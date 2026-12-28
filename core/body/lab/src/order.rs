@@ -8,10 +8,11 @@
 use crate::world::World;
 use derust_body::code::*;
 use derust_body::door::Door;
-use derust_body::items::{BodyId, FnId};
+use derust_body::items::FnId;
 use derust_body::types::{kind, TyKind};
+use derust_body::Worker;
+use derust_traits::terms::Terms;
 use rustc_hash::FxHashMap;
-use traits::term::Terms;
 
 /// The part of a value that was moved out of it is `None`.
 #[derive(Clone, Debug)]
@@ -93,11 +94,11 @@ pub fn told(
 }
 
 /// The code of each function of the crate that has any, with its name.
-pub fn codes(world: &World, mut check: impl FnMut(BodyId) -> Checked) -> FxHashMap<FnId, (String, Code)> {
-    let bodies = world.bodies().filter_map(|body| match check(body).verdict {
+pub fn codes(world: &World, worker: &mut Worker<World>) -> FxHashMap<FnId, (String, Code)> {
+    let bodies = world.bodies().filter_map(|body| match worker.check(body, None).verdict {
         Verdict::Code(code) => {
-            let d = world.body(body).d;
-            Some((FnId(d.0), (world.w.name(d).to_string(), code)))
+            let item = world.items_of_bodies[body.index()];
+            Some((FnId(item.0), (world.name_of(body).to_string(), code.clone())))
         }
         _ => None,
     });
@@ -393,7 +394,7 @@ impl Run<'_> {
             Op::Make => {
                 let terms = Terms::new(self.world.global());
                 let speaks = matches!(kind(&terms, ty), TyKind::Adt(adt, _)
-                    if self.world.symbols.text(self.world.adt(adt).name) == "R");
+                    if self.world.symbols.text(Door::adt(self.world, adt).name) == "R");
                 Value::Tree { variant: n.into(), parts: self.operands(code, id, a, b)?, speaks }
             }
             Op::Closure => {
@@ -459,6 +460,13 @@ impl Run<'_> {
                 let is = self.operand(code, id, Operand::of_bits(a))?;
                 return Ok(matches!(is, Value::Number(0)).then_some(LabelId(b)));
             }
+            Op::Switch => {
+                let Value::Number(is) = self.operand(code, id, Operand::of_bits(a))? else {
+                    return mistake("a choice by what is no number is not known here".into());
+                };
+                let cases = &code.cases[b as usize..][..n.into()];
+                return Ok(cases.iter().find(|(value, _)| *value == is).map(|(_, label)| *label));
+            }
             Op::Exit => {
                 self.chain(code, id, chain(a), n.into())?;
                 return Ok(Some(LabelId(b)));
@@ -469,7 +477,7 @@ impl Run<'_> {
                 self.chain(code, id, chain(b), usize::MAX)?;
                 value
             }
-            Op::Un | Op::Repeat | Op::Len | Op::Format | Op::Switch | Op::Unreachable => {
+            Op::Un | Op::Repeat | Op::Len | Op::Format | Op::Unreachable => {
                 return mistake(format!("{op:?} is not known here"))
             }
         };
@@ -550,8 +558,8 @@ fn constant(code: &Code, at: ConstIx) -> Value {
 }
 
 /// Compares with `order.txt`, what rustc's programs do: by line `NAME N: 1 2 !`. Prints the counts.
-pub fn compare(world: &World, wanted: &str, check: impl FnMut(BodyId) -> Checked) -> bool {
-    let codes = codes(world, check);
+pub fn compare(world: &World, wanted: &str, worker: &mut Worker<World>) -> bool {
+    let codes = codes(world, worker);
     let flags: usize = codes.values().flat_map(|(_, code)| &code.fns).map(FnCode::flags).sum();
     let mut programs: Vec<(&str, Vec<&str>)> = Vec::new();
     for line in wanted.lines() {

@@ -160,6 +160,7 @@ pub fn all(options: &Options) {
     let sums = if options.apart {
         on_threads(THREADS, &files(options), |(name, from)| {
             let mut world = World::read_one(&options.folder, name).expect("the files of a program");
+            world.note_reads = options.reads;
             let asked = world.read_asked(&options.folder, name, *from).expect("a file of questions");
             let start = Instant::now();
             let sum = check_file(&world, &asked, options.show);

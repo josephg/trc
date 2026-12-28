@@ -6,5 +6,6 @@ description = "TRIAL: the world of a program from rustc's driver, for core/src/s
 
 [dependencies]
 derust-body = { path = "../body" }
+derust-traits = { path = "../traits" }
+derust-traits-world = { path = "../traits/world" }
 rustc-hash = "2"
-traits = { path = "../body/lab/solver" }

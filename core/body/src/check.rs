@@ -4,6 +4,7 @@ use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
 use crate::facts::{Facts, Span};
+use crate::guards::GuardCopy;
 use crate::index::Tape;
 use crate::items::*;
 use crate::nodes::NodeId;
@@ -13,9 +14,9 @@ use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::ty_parse::TyParser;
-use crate::types::{AssocId, Ty, TyKind, Tys, D};
+use crate::types::{AssocId, Ty, TyKind, Tys};
 use crate::walk::Cx;
-use traits::term::K;
+use derust_traits::term::Kind as TermKind;
 
 /// What the surroundings know of an expression's type. rustc: `Expectation`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -113,7 +114,7 @@ pub struct Exhaust {
 pub struct BodyState {
     pub tape: Tape,
     /// By symbol: the place of its last name in `names`, plus one.
-    latest: Vec<u32>,
+    pub latest: Vec<u32>,
     names: Vec<Name>,
     /// Scopes of blocks that have items, with the number of names when each began.
     pub scopes: Vec<(ScopeId, u32)>,
@@ -121,6 +122,7 @@ pub struct BodyState {
     /// By local: its path, if it is dropped; and whether it is the place of a join.
     pub path: Vec<Option<PathId>>,
     pub loose: Vec<bool>,
+    pub guard_copies: Vec<GuardCopy>,
     /// Of each local: if it is a temporary, the value that was stored there.
     pub holds: Vec<Operand>,
     pub paths: Paths,
@@ -129,6 +131,8 @@ pub struct BodyState {
     pub done: Vec<Option<Box<FnCx>>>,
     /// Emptied, for the next functions: their lists keep their memory.
     spare: Vec<Box<FnCx>>,
+    /// The same for the code of functions that has gone out.
+    spare_code: Vec<FnCode>,
     /// Closures in the order in which they end.
     pub ended: Vec<ClosureId>,
     pub overs: Vec<Over>,
@@ -150,8 +154,6 @@ pub struct BodyState {
     /// How many names there were when each closure began.
     pub closure_names: Vec<u32>,
     pub nodes: crate::nodes::Nodes,
-    /// By term of the body: what it is in the end.
-    pub closed: Vec<Ty>,
     /// Emptied before each use.
     pub walk: crate::drops::Walk,
 }
@@ -167,12 +169,14 @@ impl BodyState {
             out,
             path,
             loose,
+            guard_copies,
             holds,
             paths,
             f,
             outer,
             done,
             spare,
+            spare_code,
             ended,
             overs,
             late,
@@ -186,7 +190,6 @@ impl BodyState {
             expected,
             closure_names,
             nodes,
-            closed: _,
             walk: _,
         } = self;
         for name in names.drain(..) {
@@ -194,9 +197,14 @@ impl BodyState {
         }
         tape.clear();
         scopes.clear();
+        spare_code.extend(out.fns.drain(..).map(|mut code| {
+            code.clear();
+            code
+        }));
         clear_code(out);
         path.clear();
         loose.clear();
+        guard_copies.clear();
         holds.clear();
         paths.clear();
         for mut f in outer.drain(..).chain(done.drain(..).flatten()) {
@@ -219,12 +227,14 @@ impl BodyState {
         expected.clear();
         closure_names.clear();
         nodes.clear();
+        lend_lists(f, spare_code);
     }
 }
 
 impl BodyState {
     pub fn new_fn(&mut self, id: ClosureId) -> Box<FnCx> {
         let mut f = self.spare.pop().unwrap_or_default();
+        lend_lists(&mut f, &mut self.spare_code);
         (f.id, f.live) = (id, true);
         f
     }
@@ -234,6 +244,14 @@ impl BodyState {
     }
 }
 
+/// The lists of a function whose code went out are with that, and are given to the next one.
+fn lend_lists(f: &mut FnCx, spare: &mut Vec<FnCode>) {
+    if f.code.insts.capacity() == 0
+        && let Some(code) = spare.pop()
+    {
+        f.code = code
+    }
+}
 fn clear_code(code: &mut Code) {
     let Code { fns, locals, places, projs, consts, callees, joins, lists, cases, tys } = code;
     fns.clear();
@@ -257,8 +275,16 @@ impl<'w, W: Door> Kept<'w, W> {
     pub fn new(door: &'w W) -> Self {
         Kept { sol: Solver::new(door), body: BodyState::default() }
     }
+    /// What a body came to and what it has relied on. `refused`: see `Check::finish`.
+    pub fn checked(&mut self, refused: Option<Verdict<'static>>) -> Checked<'_> {
+        Checked {
+            verdict: refused.unwrap_or(Verdict::Code(&self.body.out)),
+            reads: self.sol.ty.a.take_reads(),
+            asked: self.sol.door.list(),
+        }
+    }
     pub fn note_nothing(&mut self) {
-        self.sol.door.turn_off()
+        self.sol.note(false)
     }
 }
 
@@ -314,7 +340,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.whole();
         self.s.errors.clone()
     }
-    pub fn run(mut self) -> Checked {
+    pub fn run(mut self) -> Option<Verdict<'static>> {
         self.whole();
         self.finish()
     }
@@ -578,8 +604,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     // Macros.
 
     /// `format_args!(..)` and `offset_of!(..)`, which are all that is left when macros are expanded. The cursor is at
-    /// the name.
-    pub fn builtin_macro(&mut self, start: u32) -> Val {
+    /// the name. `extend`: how long what the arguments refer to has to live, if longer than the statement.
+    pub fn builtin_macro(&mut self, start: u32, extend: Option<ScopeNo>) -> Val {
         while self.peek() != Kind::Not && self.peek() != Kind::End {
             self.next()
         }
@@ -602,8 +628,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let mut vals = Vec::new();
         self.inside(|this| {
             while this.eat(Kind::Comma) && this.at < close {
-                let val = this.tree_expr(Cx::NONE);
-                let by_ref = this.borrow(val, Borrow::Shared, None);
+                let val = this.tree_expr(Cx { extend, hold: extend, ..Cx::NONE });
+                let by_ref = this.borrow(val, Borrow::Shared, extend);
                 vals.push(val.ty);
                 this.hold(by_ref);
             }
@@ -618,7 +644,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let ty = self
             .sol
             .ty
-            .mk(K::Adt(D(self.sol.lang.arguments.0)), &[self.sol.ty.plain.erased]);
+            .mk(TermKind::Adt(self.sol.lang.arguments), &[self.sol.ty.plain.erased]);
         let inst = self.emit_format(ty, list, vals.len(), sym);
         self.value(ty, inst)
     }

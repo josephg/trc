@@ -11,7 +11,9 @@ use crate::write::{Room, Writer};
 use derust_body::code::{
     BinOp, By, ClosureId, Code, Coercion, Const, ConstIx, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
 };
-use derust_body::types::Ty as Term;
+use derust_body::items::ConstId;
+use derust_body::types::{Ty as Term, Tys, TysAt};
+use derust_traits::items::ParamKind;
 
 pub type Res<T> = Result<T, Refused>;
 
@@ -58,8 +60,8 @@ pub struct Lowered<'a> {
 #[derive(Clone, Copy)]
 pub struct Wanted<'a> {
     pub code: &'a Code,
-    /// The parameters of its item: `r`, `t` or `c` for each.
-    pub params: &'a [u8],
+    /// The parameters of its item.
+    pub params: &'a [ParamKind],
     pub ret: Term,
     pub unwinds: bool,
 }
@@ -157,7 +159,7 @@ pub(crate) struct Pass<'a, T> {
     pub k: &'a Known,
 }
 
-impl<T: Target> Pass<'_, T> {
+impl<'a, T: Target> Pass<'a, T> {
     fn run(&mut self, ret: Term) -> Res<()> {
         self.survey()?;
         // A body that was refused may have left some.
@@ -273,6 +275,14 @@ impl<T: Target> Pass<'_, T> {
         Ok(())
     }
 
+    /// Type arguments of a callee or constant.
+    pub fn types_of(&self, list: Tys) -> &'a [Term] {
+        match list.at {
+            TysAt::List(at) => &self.code.tys[at as usize..][..list.len as usize],
+            // Finished code has them all in its own list.
+            TysAt::Term(_) => &[],
+        }
+    }
     pub fn row_of(&mut self, term: Term) -> Res<RowId> {
         self.s.rows.of(self.t, term)
     }
@@ -646,28 +656,20 @@ impl<T: Target> Pass<'_, T> {
                     None => Way::One(Ref::object(object)),
                 }
             }
-            Const::Item(item, args) => {
-                self.s.arg_types.clear();
-                for term in &self.code.tys[args.at as usize..][..args.len as usize] {
-                    if let Some(row) = self.s.rows.of_argument(self.t, *term)? {
-                        self.s.arg_types.push(self.s.rows.row(row).ty);
-                    }
+            Const::Item(item, args) => match self.item(*item, *args, row.ty)? {
+                Constants::Number(n) => Way::One(self.w.number(n)),
+                Constants::Object(object, offset) => {
+                    self.read(Place { spot: Spot::At(Ref::object(object), offset), row: id }).way
                 }
-                match self.t.constant(*item, &self.s.arg_types, row.ty)? {
-                    Constants::Number(n) => Way::One(self.w.number(n)),
-                    Constants::Object(object, offset) => {
-                        self.read(Place { spot: Spot::At(Ref::object(object), offset), row: id }).way
-                    }
-                    Constants::Static(object) => Way::One(Ref::object(object)),
-                    Constants::Late(which, args) if row.class == Class::One && row.form == Form::Other => {
-                        Way::One(self.w.raw(Out::ACONST, 0, row.ty, which, args))
-                    }
-                    Constants::Late(which, args) => {
-                        let at = self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args);
-                        self.read(Place { spot: Spot::At(at, 0), row: id }).way
-                    }
+                Constants::Static(object) => Way::One(Ref::object(object)),
+                Constants::Late(which, args) if row.class == Class::One && row.form == Form::Other => {
+                    Way::One(self.w.raw(Out::ACONST, 0, row.ty, which, args))
                 }
-            }
+                Constants::Late(which, args) => {
+                    let at = self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args);
+                    self.read(Place { spot: Spot::At(at, 0), row: id }).way
+                }
+            },
             Const::Param(term) => {
                 let param = self.row_of(*term)?;
                 if row.class != Class::One {
@@ -688,6 +690,15 @@ impl<T: Target> Pass<'_, T> {
             | Const::Field { .. } => return no(Refused::ComputedConstant),
         };
         Ok(Value { way, row: Some(id) })
+    }
+    fn item(&mut self, id: ConstId, args: Tys, ty: Ty) -> Res<Constants> {
+        self.s.arg_types.clear();
+        for term in self.types_of(args) {
+            if let Some(row) = self.s.rows.of_argument(self.t, *term)? {
+                self.s.arg_types.push(self.s.rows.row(row).ty);
+            }
+        }
+        self.t.constant(id, &self.s.arg_types, ty)
     }
     #[inline(never)]
     fn constant_tree(&mut self, id: RowId, variant: u32, parts: &[ConstIx]) -> Res<Value> {
@@ -801,6 +812,10 @@ impl<T: Target> Pass<'_, T> {
                 let n = self.number_of(at)?;
                 put(offset, n, size);
             }
+            Const::Item(item, args) => match self.item(*item, *args, row.ty)? {
+                Constants::Number(n) if size <= 8 => put(offset, n, size),
+                _ => return no(Refused::ReferenceToConstantWithItem),
+            },
             _ => return no(Refused::ReferenceToConstantWithItem),
         }
         Ok(())

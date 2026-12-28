@@ -8,9 +8,13 @@ use derust_lower::{
 };
 use derust_run_world::body::code::{ClosureId, Code, Op};
 use derust_run_world::body::door::Door;
-use derust_run_world::body::items::{AdtId, ConstId, Container, FnId};
+use derust_run_world::body::items::{ConstId, Container, FnId};
 use derust_run_world::body::token::{Literal, Symbol};
-use derust_run_world::solver::term::{D, K, T, Terms, flag, prim};
+use derust_run_world::solver::heads::Head;
+use derust_run_world::solver::ids::AdtId;
+use derust_run_world::solver::items::{Items, ParamKind};
+use derust_run_world::solver::term::{Flags, Kind as K, Mutability, Primitive as P, Term as T};
+use derust_run_world::solver::terms::Terms;
 use derust_run_world::world::World;
 use rustc_hash::FxHashMap;
 
@@ -36,40 +40,26 @@ struct Layout {
 type Res<X> = Result<X, Refused>;
 
 fn ty(term: T) -> Ty {
-    Ty(term.0)
-}
-fn term(ty: Ty) -> T {
-    T(ty.0)
+    Ty(term.number())
 }
 /// Terms that are no types of a program, for what calls name by a type.
 const NUMBERS: u32 = 1 << 30;
 
 impl<'w> Layouts<'w> {
     pub fn new(w: &'w World) -> Self {
-        let prims = &w.w.prims;
-        let int = |p: u8| ty(prims[p as usize]);
-        let [i8_, u8_] = [prim::I8, prim::U8];
+        let int = |p: P| ty(w.global().primitive(p));
         let known = Known {
-            unit: ty(w.w.unit),
-            never: int(prim::NEVER),
-            bool_: int(0),
-            usize_: int(prim::USIZE),
-            floats: [int(17), int(18)],
-            ints: [
-                int(u8_),
-                int(u8_ + 1),
-                int(u8_ + 2),
-                int(u8_ + 3),
-                int(i8_),
-                int(i8_ + 1),
-                int(i8_ + 2),
-                int(i8_ + 3),
-            ],
+            unit: ty(w.global().unit()),
+            never: int(P::Never),
+            bool_: int(P::Bool),
+            usize_: int(P::Usize),
+            floats: [int(P::F32), int(P::F64)],
+            ints: [P::U8, P::U16, P::U32, P::U64, P::I8, P::I16, P::I32, P::I64].map(int),
             call_value: NUMBERS,
             call_pointer: NUMBERS + 1,
             clone: NUMBERS + 2,
             const_param: NUMBERS + 3,
-            call_by: [int(u8_), int(u8_ + 1), int(u8_ + 2)],
+            call_by: [P::U8, P::U16, P::U32].map(int),
         };
         Layouts {
             w,
@@ -80,28 +70,32 @@ impl<'w> Layouts<'w> {
             closures: Vec::new(),
             bytes: Vec::new(),
             objects: 0,
-            argument: w.w.unit,
+            argument: w.global().unit(),
         }
     }
+    /// The term that is the compiler's type here.
+    fn term(&self, ty: Ty) -> T {
+        self.w.global().nth(ty.0).expect("types are terms here")
+    }
     fn k(&self, t: T) -> K {
-        self.terms.k(t)
+        self.terms.kind(t)
     }
     fn kids(&self, t: T) -> Vec<T> {
-        self.terms.kids(t).to_vec()
+        self.terms.children(t).to_vec()
     }
     /// Those that are no lifetimes and no predicates: the fields of a tuple, or of a closure.
     fn is_unsized(&mut self, t: T) -> bool {
         match self.k(t) {
-            K::Slice | K::Dyn | K::Prim(prim::STR) => true,
+            K::Slice | K::Dyn | K::Primitive(P::Str) => true,
             K::Adt(d) => {
-                let adt = self.w.adt(AdtId(d.0));
+                let adt = &self.w.adts[&d];
                 let last = adt.variants.last().and_then(|v| v.fields.last()).map(|f| f.ty);
                 // Hardly any struct ends so, and only by its own parameter or by a slice.
                 !adt.is_enum
                     && last.is_some_and(|last| {
-                        matches!(self.k(last), K::Param(_) | K::Slice | K::Prim(prim::STR)) && {
+                        matches!(self.k(last), K::Param(_) | K::Slice | K::Primitive(P::Str)) && {
                             let last = self.with(last, t);
-                            last != t && matches!(self.k(last), K::Slice | K::Dyn | K::Prim(prim::STR))
+                            last != t && matches!(self.k(last), K::Slice | K::Dyn | K::Primitive(P::Str))
                         }
                     })
             }
@@ -110,15 +104,15 @@ impl<'w> Layouts<'w> {
     }
     /// The type of a field for the arguments of the struct `of`.
     fn with(&mut self, field: T, of: T) -> T {
-        if !self.terms.has(field, flag::PARAM | flag::NAMED) {
+        if !self.terms.has(field, Flags::PARAM.or(Flags::NAMED)) {
             return field;
         }
         let args = self.kids(of);
-        self.terms.map(field, 0, &mut |ts, t, _| {
-            if !ts.has(t, flag::PARAM | flag::NAMED) {
+        self.terms.map(field, &mut |ts, t, _| {
+            if !ts.has(t, Flags::PARAM.or(Flags::NAMED)) {
                 return Some(t);
             }
-            match ts.k(t) {
+            match ts.kind(t) {
                 K::Param(n) | K::Named(n) => args.get(n as usize).copied(),
                 _ => None,
             }
@@ -129,11 +123,11 @@ impl<'w> Layouts<'w> {
             K::Tuple => self.kids(t),
             K::Closure(_) => {
                 // Its last argument is the tuple of what it holds.
-                let holds = *self.terms.kids(t).last().expect("kind, signature, captures");
+                let holds = *self.terms.children(t).last().expect("kind, signature, captures");
                 self.kids(holds)
             }
             K::Adt(d) => {
-                let adt = self.w.adt(AdtId(d.0));
+                let adt = &self.w.adts[&d];
                 let fields = adt.variants.get(variant as usize).map_or(&[][..], |v| &v.fields);
                 fields.iter().map(|field| self.with(field.ty, t)).collect()
             }
@@ -142,8 +136,7 @@ impl<'w> Layouts<'w> {
     }
     fn count(&self, length: T) -> Option<u32> {
         let K::Value(text) = self.k(length) else { return None };
-        let texts = self.w.global().texts.lock().expect("no thread died with it");
-        u32::from_str_radix(texts.1[text as usize].split('/').next()?, 16).ok()
+        u32::from_str_radix(self.w.global().text_of(text).split('/').next()?, 16).ok()
     }
     fn in_order(&mut self, parts: &[T]) -> Option<(Layout, Vec<u32>)> {
         let laid = parts.iter().map(|part| self.layout(*part)).collect::<Option<Vec<_>>>()?;
@@ -169,20 +162,20 @@ impl<'w> Layouts<'w> {
     fn find_layout(&mut self, t: T) -> Laid {
         let word = |size: u32| Some(Layout { size, align: size.clamp(1, 8) });
         match self.k(t) {
-            K::Prim(p) => word(match p {
-                0 | 4 | 10 => 1,
-                5 | 11 | 16 => 2,
-                1 | 6 | 12 | 17 => 4,
-                8 | 14 | 19 => 16,
-                prim::STR | prim::NEVER => 0,
+            K::Primitive(p) => word(match p {
+                P::Bool | P::I8 | P::U8 => 1,
+                P::I16 | P::U16 | P::F16 => 2,
+                P::Char | P::I32 | P::U32 | P::F32 => 4,
+                P::I128 | P::U128 | P::F128 => 16,
+                P::Str | P::Never => 0,
                 _ => 8,
             }),
-            K::Ref(_) | K::Ptr(_) => {
-                let to = *self.terms.kids(t).last()?;
+            K::Ref(_) | K::Pointer(_) => {
+                let to = *self.terms.children(t).last()?;
                 Some(Layout { size: if self.is_unsized(to) { 16 } else { 8 }, align: 8 })
             }
-            K::FnPtr(..) => word(8),
-            K::FnDef(_) => word(0),
+            K::FnPointer(..) => word(8),
+            K::Function(_) => word(0),
             K::Array => {
                 let kids = self.kids(t);
                 let (of, count) = (self.layout(kids[0])?, self.count(kids[1])?);
@@ -193,7 +186,7 @@ impl<'w> Layouts<'w> {
                 Some(self.in_order(&parts)?.0)
             }
             K::Adt(d) => {
-                let count = self.w.adt(AdtId(d.0)).variants.len() as u32;
+                let count = self.w.adts[&d].variants.len() as u32;
                 let mut whole = Layout { size: 0, align: 1 };
                 for variant in 0..count {
                     let parts = self.parts(t, variant);
@@ -213,19 +206,19 @@ impl<'w> Layouts<'w> {
         let mut first = [self.parts(t, 0), self.parts(t, 1)];
         first.sort_by_key(|parts| parts.len());
         let K::Adt(d) = self.k(t) else { return false };
-        self.w.adt(AdtId(d.0)).variants.len() == 2
+        self.w.adts[&d].variants.len() == 2
             && first[0].is_empty()
             && first[1]
                 .first()
-                .is_some_and(|part| matches!(self.k(*part), K::Ref(_) | K::FnPtr(..)))
+                .is_some_and(|part| matches!(self.k(*part), K::Ref(_) | K::FnPointer(..)))
     }
     fn is_plain_enum(&self, t: T) -> bool {
         let K::Adt(d) = self.k(t) else { return false };
-        let adt = self.w.adt(AdtId(d.0));
+        let adt = &self.w.adts[&d];
         adt.is_enum && adt.variants.iter().all(|v| v.fields.is_empty())
     }
-    fn has_drop(&self, d: D) -> bool {
-        self.w.w.index.by.contains_key(&(D(self.w.lang.drop.0), K::Adt(d)))
+    fn has_drop(&self, d: AdtId) -> bool {
+        self.w.impls(self.w.lang.drop, Some(Head::Adt(d))).len() != 0
     }
     fn drops(&mut self, t: T, depth: u32) -> bool {
         if let Some(drops) = self.dropped.get(&t) {
@@ -237,13 +230,13 @@ impl<'w> Layouts<'w> {
     }
     fn find_drops(&mut self, t: T, depth: u32) -> bool {
         match self.k(t) {
-            K::Prim(_) | K::Ref(_) | K::Ptr(_) | K::FnPtr(..) | K::FnDef(_) => false,
+            K::Primitive(_) | K::Ref(_) | K::Pointer(_) | K::FnPointer(..) | K::Function(_) => false,
             K::Array | K::Slice => {
-                let of = self.terms.kid(t, 0);
+                let of = self.terms.children(t)[0];
                 self.drops(of, depth)
             }
             K::Adt(d) => {
-                let count = self.w.adt(AdtId(d.0)).variants.len() as u32;
+                let count = self.w.adts[&d].variants.len() as u32;
                 self.has_drop(d)
                     || depth > 6
                     || (0..count).any(|v| self.parts(t, v).into_iter().any(|part| self.drops(part, depth + 1)))
@@ -263,47 +256,50 @@ impl Target for Layouts<'_> {
     fn known(&self) -> Known {
         self.known
     }
-    fn ty(&mut self, t: T, _: &[u8]) -> Res<Option<Ty>> {
-        let is_lifetime =
-            matches!(self.k(t), K::Erased | K::Static | K::Named(_) | K::LVar(_) | K::Bound(..) | K::Place(_));
+    fn ty(&mut self, t: T, _: &[ParamKind]) -> Res<Option<Ty>> {
+        let is_lifetime = matches!(
+            self.k(t),
+            K::Erased | K::Static | K::Named(_) | K::LifetimeVar(_) | K::Bound(..) | K::Placeholder(_)
+        );
         Ok((!is_lifetime).then_some(ty(t)))
     }
     fn row(&mut self, of: Ty) -> Res<Row> {
-        let t = term(of);
+        let t = self.term(of);
         let laid = self.layout(t);
         let (mut class, mut scalar, mut passing, mut count) = (Class::Memory, 0, Passing::ByAddress, 0);
         let mut set = |c: Class, s: u8| (class, scalar) = (c, s);
         let form = match self.k(t) {
-            K::Prim(p) => {
+            K::Primitive(p) => {
                 match p {
-                    0 => set(Class::One, 8),
-                    1 => set(Class::One, 8 | 2),
-                    prim::STR => {}
-                    prim::NEVER => set(Class::Unit, 0),
-                    8 | 14 | 16 | 19 => {}
-                    9 => set(Class::One, 8 | 4 | 3),
-                    prim::USIZE => set(Class::One, 8 | 3),
-                    17 => set(Class::One, 16 | 8 | 2),
-                    18 => set(Class::One, 16 | 8 | 3),
-                    p if p < prim::U8 => set(Class::One, 8 | 4 | (p - prim::I8)),
-                    p => set(Class::One, 8 | (p - prim::U8)),
+                    P::Bool | P::U8 => set(Class::One, 8),
+                    P::Never => set(Class::Unit, 0),
+                    P::Str | P::I128 | P::U128 | P::F16 | P::F128 => {}
+                    P::Char | P::U32 => set(Class::One, 8 | 2),
+                    P::U16 => set(Class::One, 8 | 1),
+                    P::U64 | P::Usize => set(Class::One, 8 | 3),
+                    P::I8 => set(Class::One, 8 | 4),
+                    P::I16 => set(Class::One, 8 | 4 | 1),
+                    P::I32 => set(Class::One, 8 | 4 | 2),
+                    P::I64 | P::Isize => set(Class::One, 8 | 4 | 3),
+                    P::F32 => set(Class::One, 16 | 8 | 2),
+                    P::F64 => set(Class::One, 16 | 8 | 3),
                 }
-                if p == prim::STR { Form::Unsized } else { Form::Other }
+                if p == P::Str { Form::Unsized } else { Form::Other }
             }
-            K::Ref(_) | K::Ptr(_) => {
+            K::Ref(_) | K::Pointer(_) => {
                 let wide = laid.is_some_and(|laid| laid.size == 16);
                 set(if wide { Class::Two } else { Class::One }, 8 | 3);
                 Form::Pointer
             }
-            K::FnPtr(..) => {
+            K::FnPointer(..) => {
                 set(Class::One, 8 | 3);
                 Form::FnPointer
             }
-            K::FnDef(_) => {
+            K::Function(_) => {
                 set(Class::Unit, 0);
                 Form::FnName
             }
-            K::Tuple if self.terms.kids(t).is_empty() => {
+            K::Tuple if self.terms.children(t).is_empty() => {
                 set(Class::Unit, 0);
                 Form::Fields
             }
@@ -315,7 +311,7 @@ impl Target for Layouts<'_> {
                 Form::Closure
             }
             K::Array => {
-                let length = self.terms.kid(t, 1);
+                let length = self.terms.children(t)[1];
                 match self.count(length) {
                     Some(n) => {
                         count = n;
@@ -326,8 +322,8 @@ impl Target for Layouts<'_> {
             }
             K::Slice => Form::Slice,
             K::Dyn => Form::Unsized,
-            K::Adt(d) if d.0 == self.w.lang.box_.0 => {
-                let of = self.terms.kid(t, 0);
+            K::Adt(d) if d == self.w.lang.box_ => {
+                let of = self.terms.children(t)[0];
                 passing = if laid.is_some() {
                     Passing::OneRegister
                 } else {
@@ -336,15 +332,15 @@ impl Target for Layouts<'_> {
                 Form::Box { offset: 0, wide: self.is_unsized(of) }
             }
             K::Adt(d) => {
-                let adt = self.w.adt(AdtId(d.0));
+                let adt = &self.w.adts[&d];
                 count = adt.variants.len() as u32;
                 if self.is_plain_enum(t) && count > 0 {
                     set(if count == 1 { Class::Unit } else { Class::One }, 8);
                 } else if !adt.is_enum && adt.variants[0].fields.len() == 1 {
                     let part = self.parts(t, 0)[0];
                     passing = match self.k(part) {
-                        K::Prim(prim::STR) | K::Slice => Passing::ByAddress,
-                        K::Prim(_) | K::Ref(_) | K::Ptr(_) => match self.layout(part) {
+                        K::Primitive(P::Str) | K::Slice => Passing::ByAddress,
+                        K::Primitive(_) | K::Ref(_) | K::Pointer(_) => match self.layout(part) {
                             Some(Layout { size: 16, .. }) => Passing::TwoRegisters,
                             _ => Passing::OneRegister,
                         },
@@ -371,29 +367,29 @@ impl Target for Layouts<'_> {
         Ok(Row { ty: of, form, class, scalar, passing, laid, packed: false, drops, count })
     }
     fn inner(&mut self, of: Ty) -> Res<Ty> {
-        let t = term(of);
-        let kids = self.terms.kids(t);
+        let t = self.term(of);
+        let kids = self.terms.children(t);
         Ok(ty(match self.k(t) {
             K::Ref(_) => kids[1],
             _ => kids[0],
         }))
     }
     fn is_mut(&mut self, pointer: Ty) -> bool {
-        matches!(self.k(term(pointer)), K::Ref(true) | K::Ptr(true))
+        matches!(self.k(self.term(pointer)), K::Ref(Mutability::Mut) | K::Pointer(Mutability::Mut))
     }
     fn fields(&mut self, of: Ty, variant: u32, out: &mut Vec<Field>) -> Res<()> {
-        let parts = self.parts(term(of), variant);
+        let parts = self.parts(self.term(of), variant);
         let offsets = self.in_order(&parts).map_or(vec![0; parts.len()], |(_, offsets)| offsets);
         let list = parts.into_iter().zip(offsets).enumerate();
         out.extend(list.map(|(n, (part, offset))| Field { ty: ty(part), number: n as u32, offset }));
         Ok(())
     }
     fn variants(&mut self, of: Ty) -> Res<Vec<Variant>> {
-        let t = term(of);
+        let t = self.term(of);
         let K::Adt(d) = self.k(t) else {
             return Err(Refused::NoSuchPart);
         };
-        let count = self.w.adt(AdtId(d.0)).variants.len() as u32;
+        let count = self.w.adts[&d].variants.len() as u32;
         let niche = count == 2 && self.has_niche(t);
         let end = self.layout(t).map_or(0, |laid| laid.size.saturating_sub(laid.align));
         let one = |n: u32| {
@@ -418,7 +414,7 @@ impl Target for Layouts<'_> {
             func.container == Container::Trait(self.w.lang.clone) && self.w.symbols.text(func.name) == "clone";
         Ok(Callee {
             number: id.0,
-            generic: func.generics.kinds.iter().any(|kind| *kind != b'r'),
+            generic: func.generics.kinds.iter().any(|kind| *kind != ParamKind::Lifetime),
             is_clone,
             told: in_trait.then_some(derust_lower::ir::told::MAYBE_CALL),
         })
@@ -431,12 +427,12 @@ impl Target for Layouts<'_> {
         }
     }
     fn fn_named(&mut self, of: Ty) -> Res<(Callee, Vec<Ty>)> {
-        let K::FnDef(d) = self.k(term(of)) else {
+        let K::Function(d) = self.k(self.term(of)) else {
             return Err(Refused::NoSuchKind);
         };
-        let callee = self.callee(FnId(d.0))?;
+        let callee = self.callee(d)?;
         let mut args = vec![];
-        for kid in self.kids(term(of)) {
+        for kid in self.kids(self.term(of)) {
             args.extend(self.ty(kid, &[])?);
         }
         Ok((callee, args))
@@ -467,15 +463,15 @@ impl Target for Layouts<'_> {
         self.new_object(&bytes)
     }
     fn size(&mut self, of: Ty) -> u32 {
-        self.layout(term(of)).map_or(0, |laid| laid.size)
+        self.layout(self.term(of)).map_or(0, |laid| laid.size)
     }
     fn array(&mut self, of: Ty, _: u32) -> Ty {
         // Hardly ever asked for: as a slice it has the same elements.
-        ty(self.w.global().mk(K::Slice, &[term(of)]))
+        ty(self.w.global().make(K::Slice, &[self.term(of)]))
     }
     fn tuple(&mut self, of: &[Ty]) -> Ty {
-        let kids: Vec<T> = of.iter().map(|ty| term(*ty)).collect();
-        ty(self.w.global().mk(K::Tuple, &kids))
+        let kids: Vec<T> = of.iter().map(|ty| self.term(*ty)).collect();
+        ty(self.w.global().make(K::Tuple, &kids))
     }
     fn format(&mut self, text: Symbol, args: &[Ty]) -> Res<(u32, Result<Vec<FormatArg>, u32>)> {
         let w = self.w;
@@ -493,9 +489,9 @@ impl Target for Layouts<'_> {
     fn format_args(&mut self, _: u32) -> Ty {
         ty(self.argument)
     }
-    fn closures(&mut self, code: &Code, _: &[u8]) -> Res<()> {
+    fn closures(&mut self, code: &Code, _: &[ParamKind]) -> Res<()> {
         self.closures.clear();
-        self.closures.resize(code.fns.len(), self.w.w.unit);
+        self.closures.resize(code.fns.len(), self.w.global().unit());
         for x in code.fns.iter().flat_map(|f| &f.insts).filter(|x| x.op == Op::Closure) {
             self.closures[x.a as usize] = x.ty;
         }

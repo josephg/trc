@@ -54,7 +54,7 @@ impl<T: Target> Pass<'_, T> {
         }
     }
     fn type_arguments(&mut self, args: Tys) -> Res<()> {
-        for term in &self.code.tys[args.at as usize..][..args.len as usize] {
+        for term in self.types_of(args) {
             if let Some(row) = self.s.rows.of_argument(self.t, *term)? {
                 let ty = self.s.rows.row(row).ty;
                 self.w.b.gargs.push(ty);
@@ -244,7 +244,7 @@ impl<T: Target> Pass<'_, T> {
                 self.w.b.gargs.push(row.ty);
                 if row.form == Form::Param {
                     let (_, args) = by.ok_or(Refused::NotCallable)?;
-                    let tuple = self.code.tys[args.at as usize..][..args.len as usize].last();
+                    let tuple = self.types_of(args).last();
                     let tuple = self.row_of(*tuple.ok_or(Refused::CallWithoutArguments)?)?;
                     let tuple = self.s.rows.row(tuple).ty;
                     self.w.b.gargs.extend([tuple, self.k.call_by[kind as usize]]);

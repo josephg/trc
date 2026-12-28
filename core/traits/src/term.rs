@@ -32,6 +32,12 @@ impl Term {
     pub(crate) fn bits(self) -> u32 {
         self.0
     }
+    /// Its place among the terms of the project, for tables beside those. Not of one that belongs to a body.
+    #[inline]
+    pub fn number(self) -> u32 {
+        debug_assert!(!self.is_local());
+        self.0
+    }
     pub(crate) fn from_bits(bits: u32) -> Self {
         Term(bits)
     }
@@ -229,6 +235,8 @@ impl Flags {
     pub const ERROR: Flags = Flags(1 << 7);
     pub const LIFETIME_VAR: Flags = Flags(1 << 8);
     pub const SLOT: Flags = Flags(1 << 9);
+    /// Something with a declaration that marks rest on: a type, a function, the trait of a `dyn` type.
+    pub const DECLARED: Flags = Flags(1 << 10);
 
     pub const fn or(self, other: Flags) -> Flags {
         Flags(self.0 | other.0)
@@ -250,6 +258,7 @@ impl Flags {
             Kind::LifetimeVar(_) => Flags::LIFETIME_VAR.or(Flags::LIFETIME),
             Kind::Error => Flags::ERROR,
             Kind::Slot(..) => Flags::SLOT,
+            Kind::Adt(_) | Kind::Function(_) | Kind::DynTrait(..) => Flags::DECLARED,
             _ => Flags::NONE,
         }
     }
@@ -447,6 +456,10 @@ impl Global {
             Entered::New(i) | Entered::There(i) => Term(i),
         }
     }
+    /// The term with this number, as `Debug` shows it.
+    pub fn nth(&self, number: u32) -> Option<Term> {
+        (number < self.len()).then_some(Term(number))
+    }
     /// How many terms there are.
     pub fn len(&self) -> u32 {
         self.nodes.len()
@@ -465,10 +478,14 @@ impl Global {
         texts.numbers.insert(text.into(), new);
         new
     }
-    pub(crate) fn text_of(&self, id: TextId) -> String {
+    pub fn text_of(&self, id: TextId) -> String {
         self.texts.lock().unwrap().all[id.0 as usize].to_string()
     }
 
+    /// Makes room where terms are read quickest, for so many more than there are.
+    pub fn settle(&mut self, more: usize) {
+        self.nodes.settle(more);
+    }
     /// Takes away all that was noted in terms because of answers and declarations. Goes together with new tables of
     /// `Known`.
     pub fn forget_notes(&mut self) {

@@ -4,8 +4,10 @@ use super::slice_types::{Params, Types};
 use super::*;
 use crate::places::pn;
 use derust_run_world::body::code::{self as lc, Op as LOp, View};
+use derust_run_world::body::items::Body as Text;
 use derust_run_world::body::Worker;
-use derust_run_world::solver::term::{D, K, T};
+use derust_run_world::solver::ids::ClosureId;
+use derust_run_world::solver::term::Term as T;
 use derust_run_world::world::World;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -18,6 +20,8 @@ thread_local! {
     pub static MOVED: Cell<bool> = const { Cell::new(false) };
     pub static STRICT: Cell<bool> = const { Cell::new(false) };
 }
+/// How often the compiler has begun: its tables are new ones each time.
+pub static GOES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn wanted(fx: &Fx, f: FnId) -> bool {
     !OFF.get() && std::env::var_os("SLICE_OLD").is_none() && f >= fx.g.base.fns && !fx.g.fns[f].derived() && world().is_some() && {
         let name = fx.g.name(fx.g.fns[f].name);
@@ -69,6 +73,8 @@ pub fn dump(fx: &Fx) {
         eprintln!("  node {n} {} at {} + {} x{} b{} up {}", fx.tn(x.ty), r(x.p), x.off, x.x, x.b as i32, x.up as i32);
     }
     eprintln!("  extra {:?}", fx.b.extra);
+    let calls = fx.b.gcalls.iter().map(|c| (c.0.bits(), fx.b.gargs[c.1 as usize..][..c.2 as usize].iter().map(|t| fx.tn(*t)).collect::<Vec<_>>()));
+    eprintln!("  generic calls {:?}", calls.collect::<Vec<_>>());
     eprintln!("  paths {:?}", fx.b.paths.iter().map(|p| (p.par as i32, p.fld as i32)).collect::<Vec<_>>());
 }
 pub fn say(fx: &Fx, f: FnId, what: &str) {
@@ -111,10 +117,13 @@ pub struct Of<'a> {
     pub clos: Vec<Clos>,
     /// Of a closure that holds something: where that is, and its type.
     pub env: Option<(Ref, Ty)>,
+    /// By capture that a panic may have to drop: a local with its address, set at the beginning, as nodes are used on ways
+    /// that have nothing else in common.
+    pub held: Vec<Option<Ref>>,
     pub own: slice_own::Own,
     types: Types<'static>,
     /// By closure, its type.
-    clos_ty: HashMap<D, Ty>,
+    clos_ty: HashMap<ClosureId, Ty>,
     /// The instructions in the order in which they run, and where each is in that.
     pub ex: Vec<u32>,
     /// Places in `ex` behind which it goes on elsewhere.
@@ -132,16 +141,12 @@ pub struct Of<'a> {
     variants: HashMap<u32, lc::PlaceId>,
 }
 impl<'a> Of<'a> {
-    pub fn new(w: &'static World, code: &'a lc::Code, params: &Params, id: u32, clos: Vec<Clos>) -> Of<'a> {
+    pub fn new(w: &'static World, code: &'a lc::Code, body: &Text, id: u32, clos: Vec<Clos>) -> Of<'a> {
         let fun = &code.fns[id as usize];
         let n = fun.insts.len() as u32;
         let ex: Vec<u32> =
             if fun.order.is_empty() { (0..n).collect() } else { fun.order.iter().flat_map(|r| r.0..r.1).collect() };
-        let clos_ty = code.fns.iter().flat_map(|f| &f.insts).filter(|i| i.op == LOp::Closure).filter_map(|i| {
-            let K::Closure(d) = w.global().node(i.ty).k else { return None };
-            Some((d, clos[i.a as usize].ty))
-        });
-        let clos_ty = clos_ty.collect();
+        let clos_ty = code.fns.iter().zip(&clos).filter_map(|(f, c)| Some((f.closure?, c.ty))).collect();
         let first = code.locals.iter().position(|l| l.owner.0 == id).unwrap_or(0) as u32;
         Of {
             w,
@@ -152,8 +157,9 @@ impl<'a> Of<'a> {
             caps: clos[id as usize].caps.clone(),
             clos,
             env: None,
+            held: vec![],
             own: Default::default(),
-            types: Types::new(w.global(), params.clone()),
+            types: Types::new(w.global(), Params::of(&body.generics.kinds)),
             clos_ty,
             homes: vec![Home::None; code.locals.len()],
             in_mem: vec![false; code.locals.len()],
@@ -182,10 +188,6 @@ impl<'a> Of<'a> {
     fn projs(&self, p: lc::Place) -> &'a [lc::Proj] {
         &self.code.projs[p.from as usize..][..p.len as usize]
     }
-    pub fn same_place(&self, a: lc::PlaceId, b: lc::PlaceId) -> bool {
-        let (a, b) = (self.code.places[a.index()], self.code.places[b.index()]);
-        a.local == b.local && self.projs(a) == self.projs(b)
-    }
     /// Which capture a variable of a fn around this closure is in, and how many steps of the way are done by that.
     pub fn captured(&self, p: lc::Place) -> Res<(usize, usize)> {
         for (k, c) in self.fun.captures.iter().enumerate() {
@@ -197,7 +199,7 @@ impl<'a> Of<'a> {
         no("a variable of the fn around it that is not captured")
     }
     /// By item, the types of the closures of the body.
-    pub fn closures(&self) -> &HashMap<D, Ty> {
+    pub fn closures(&self) -> &HashMap<ClosureId, Ty> {
         &self.clos_ty
     }
     /// The closure that instruction `i` makes.
@@ -232,7 +234,6 @@ impl<'g> Fx<'g> {
         AT.set([ticks(), 0, 0, 0]);
         let checked = worker.check(body, None);
         AT.set([AT.get()[0], ticks(), 0, 0]);
-        WORKER.with(|x| x.set(Some(worker)));
         if std::env::var_os("SLICE_DUMP").is_some() {
             if let lc::Verdict::Code(c) = &checked.verdict {
                 eprintln!("NEW {}\n  places {:?}\n  projs {:?}\n  consts {:?}\n  callees {:?}", g.name(g.fns[f].name), c.places, c.projs, c.consts, c.callees);
@@ -245,25 +246,27 @@ impl<'g> Fx<'g> {
             }
         }
         let code = match &checked.verdict {
-            lc::Verdict::Code(code) => code,
-            lc::Verdict::Wrong(e) => return no(format!("ERRORS {:?}", e.iter().map(|e| e.wrong).collect::<Vec<_>>())),
-            lc::Verdict::Missing(what, _) => return no(format!("core/body lacks {what:?}")),
+            lc::Verdict::Code(code) => Ok((*code).clone()),
+            lc::Verdict::Wrong(e) => no(format!("ERRORS {:?}", e.iter().map(|e| e.wrong).collect::<Vec<_>>())),
+            lc::Verdict::Missing(what, _) => no(format!("core/body lacks {what:?}")),
         };
+        WORKER.with(|x| x.set(Some(worker)));
+        let code = &code?;
         LAB.set(code.fns.iter().map(|f| f.insts.len()).sum());
-        let params = Params::of(&w.bodies[body.index()].generics.kinds);
+        let body = &w.bodies[body.index()];
         // What today's reader notes while it reads is not wanted: this has a table of its own.
         self.dr = false;
         (self.d.by_table, self.d.table_top) = (self.unw, NONE);
         self.d.table_keep.clear();
         self.pclos.clear();
         if std::env::var_os("SLICE_BY_0E").is_none() {
-            return self.s_lower(w, code, &w.bodies[body.index()].generics.kinds, w.bodies[body.index()].ret);
+            return self.s_lower(w, code, body);
         }
-        let clos = self.s_closures(w, code, &params)?;
+        let clos = self.s_closures(w, code, body)?;
         for n in 1..code.fns.len() {
-            self.s_closure(w, code, &params, n, &clos)?;
+            self.s_closure(w, code, body, n, &clos)?;
         }
-        let mut o = Of::new(w, code, &params, 0, clos);
+        let mut o = Of::new(w, code, body, 0, clos);
         self.slice1(&mut o, ptys, pls)
     }
     pub(super) fn lty(&mut self, o: &mut Of, t: T) -> Res<Ty> {
@@ -349,6 +352,17 @@ impl<'g> Fx<'g> {
                 }
             };
         }
+        if let (Some((env, clo)), true) = (o.env, self.d.by_table) {
+            for (k, c) in fun.captures.iter().enumerate() {
+                let is_held = c.by == lc::By::Move && self.nd(o.caps[k]);
+                o.held.push(is_held.then(|| {
+                    let at = self.e1(op::FIELD, clo, env, k as u32);
+                    let l = self.newlocal(t::USIZE, 0);
+                    self.set(l, at);
+                    mk(LOC, l)
+                }));
+            }
+        }
         for at in fun.labels.iter().map(|l| l.at).chain(go.values().copied()) {
             if !o.at_label.contains_key(&at) {
                 let l = self.label();
@@ -396,7 +410,6 @@ impl<'g> Fx<'g> {
                 self.due_before(o, i)?;
             }
             self.s_inst(o, i, p)?;
-            self.note_fresh(o, i);
             if let Some(to) = go.get(&p) {
                 if !self.dead {
                     self.jmp(o.to_inst(*to));
@@ -624,7 +637,8 @@ impl<'g> Fx<'g> {
             }
             lc::Const::Format => return no("a constant format"),
             lc::Const::Ref(c) => return self.s_lent_constant(o, ty, *c),
-            _ => return no("a computed constant"),
+            // Those that are computed stand behind a reference, see `s_bytes`.
+            _ => return no("a computed constant that nothing refers to"),
         })
     }
     fn s_made(&mut self, ty: Ty, variant: u32, l: &[E]) -> Res<E> {
@@ -746,25 +760,7 @@ impl<'g> Fx<'g> {
             }
             LOp::Bin => {
                 let (l, r) = (self.s_operand(o, a)?, self.s_operand(o, b)?);
-                use lc::BinOp::*;
-                let k = match lc::BinOp::of_byte(x.flags).unwrap() {
-                    Add => op::ADD,
-                    Sub => op::SUB,
-                    Mul => op::MUL,
-                    Div => op::DIV,
-                    Rem => op::REM,
-                    BitAnd => op::AND,
-                    BitOr => op::OR,
-                    BitXor => op::XOR,
-                    Shl => op::SHL,
-                    Shr => op::SHR,
-                    Eq => op::EQ,
-                    Ne => op::NE,
-                    Lt => op::LT,
-                    Le => op::LE,
-                    Gt => op::GT,
-                    Ge => op::GE,
-                };
+                let k = operator(lc::BinOp::of_byte(x.flags).unwrap());
                 let ty = self.lty(o, x.ty)?;
                 self.s_bin(k, ty, l, r)
             }
@@ -895,16 +891,14 @@ impl<'g> Fx<'g> {
                 return self.write(o, j.place, e);
             }
             LOp::Drop => {
-                let next = o.ex.get(p + 1).map(|n| o.fun.insts[*n as usize]);
-                return self.drop_before(o, x, next);
+                return self.drop_before(o, i);
             }
             LOp::Jump => {
                 self.jmp(o.to(x.a));
                 return Ok(());
             }
             LOp::Exit => {
-                // Only for `SLICE_BY_0E`, which does not know the new form of drops.
-                self.s_chain(o, x.a, 0)?;
+                self.s_chain(o, x.a, Some(x.n))?;
                 self.jmp(o.to(x.b));
                 return Ok(());
             }
@@ -970,8 +964,7 @@ impl<'g> Fx<'g> {
                     self.put(d, e);
                     e = E::new(e.ty(), V::M(d.p, 0));
                 }
-                self.s_chain(o, x.b, 0)?;
-                self.drop_env(o)?;
+                self.s_chain(o, x.b, None)?;
                 self.ret_(e);
                 return Ok(());
             }
@@ -1007,7 +1000,7 @@ impl<'g> Fx<'g> {
     fn s_bin(&mut self, o: Op, ty: Ty, l: E, r: E) -> E {
         let of = l.ty();
         if self.wide(of) {
-            return self.warith(o, l, r);
+            return if o.is_comparison() { E::new(ty, V::S(self.wcmp(o, l, r))) } else { self.warith(o, l, r) };
         }
         if of == t::F16 {
             let (l, r) = (self.s(l), self.s(r));
@@ -1038,6 +1031,27 @@ impl<'g> Fx<'g> {
     }
 }
 
+pub fn operator(o: lc::BinOp) -> Op {
+    use lc::BinOp::*;
+    match o {
+        Add => op::ADD,
+        Sub => op::SUB,
+        Mul => op::MUL,
+        Div => op::DIV,
+        Rem => op::REM,
+        BitAnd => op::AND,
+        BitOr => op::OR,
+        BitXor => op::XOR,
+        Shl => op::SHL,
+        Shr => op::SHR,
+        Eq => op::EQ,
+        Ne => op::NE,
+        Lt => op::LT,
+        Le => op::LE,
+        Gt => op::GT,
+        Ge => op::GE,
+    }
+}
 /// The bits of a literal.
 pub fn float_bits(ty: Ty, text: &str) -> Res<u128> {
     let text = text.replace('_', "");

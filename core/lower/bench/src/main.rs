@@ -12,9 +12,8 @@ mod timed;
 
 use derust_lower::{Body, Lowerer, Wanted};
 use derust_run_world::body::Worker;
-use derust_run_world::body::code::{Checked, Code, Verdict};
+use derust_run_world::body::code::{Code, Verdict};
 use derust_run_world::body::items::BodyId;
-use derust_run_world::body::types::Ty as Term;
 use derust_run_world::load::load;
 use derust_run_world::world::World;
 use layouts::Layouts;
@@ -37,9 +36,12 @@ fn read_all(world: &World) -> Vec<Read> {
     let mut worker = Worker::new(world);
     let mut out = Vec::new();
     for body in world.bodies() {
-        match catch_unwind(AssertUnwindSafe(|| worker.check(body, None))) {
-            Ok(Checked { verdict: Verdict::Code(code), .. }) => out.push(Read { body, code }),
-            Ok(_) => {}
+        let read = catch_unwind(AssertUnwindSafe(|| match worker.check(body, None).verdict {
+            Verdict::Code(code) => Some(code.clone()),
+            _ => None,
+        }));
+        match read {
+            Ok(code) => out.extend(code.map(|code| Read { body, code })),
             Err(_) => worker = Worker::new(world),
         }
     }
@@ -47,12 +49,7 @@ fn read_all(world: &World) -> Vec<Read> {
 }
 fn wanted<'a>(world: &'a World, read: &'a Read) -> Wanted<'a> {
     let body = &world.bodies[read.body.index()];
-    Wanted {
-        code: &read.code,
-        params: &body.generics.kinds,
-        ret: Term(body.ret.0),
-        unwinds: true,
-    }
+    Wanted { code: &read.code, params: &body.generics.kinds, ret: body.ret, unwinds: true }
 }
 /// How many were not refused.
 fn lower_all(world: &World, all: &[Read], lowerer: &mut Lowerer, layouts: &mut Layouts) -> usize {
@@ -116,7 +113,7 @@ fn run(args: &[String]) {
             // The body of the fn whose path ends so, for a debugger that counts each step: `begin` and `end` are called
             // around a lowering for which all types are known.
             let all = read_all(&world);
-            let is_it = |read: &&Read| world.w.name(world.bodies[read.body.index()].d).ends_with(&*args[3]);
+            let is_it = |read: &&Read| world.name_of(read.body).ends_with(&*args[3]);
             let read = all.iter().find(is_it).expect("a body of this name");
             let (mut lowerer, mut layouts) = (Lowerer::default(), Layouts::new(&world));
             for _ in 0..3 {
@@ -159,7 +156,7 @@ fn run(args: &[String]) {
                 };
                 let least = std::iter::repeat_with(once).take(7).min().expect("seven");
                 let insts = read.code.fns.iter().map(|f| f.insts.len()).sum();
-                rows.push((least, insts, world.w.name(world.bodies[read.body.index()].d)));
+                rows.push((least, insts, world.name_of(read.body)));
             }
             let sum: u128 = rows.iter().map(|row| row.0).sum();
             println!("EACH {} ns a body {:.0}", args[1], sum as f64 / rows.len() as f64);
@@ -224,7 +221,7 @@ fn turn(name: &str, world: &World, same: &Path) {
         let mut lower = |body: BodyId, code: &Code| {
             let Some(class) = class(body) else { return };
             let params = &world.bodies[body.index()].generics.kinds;
-            let ret = Term(world.bodies[body.index()].ret.0);
+            let ret = world.bodies[body.index()].ret;
             let start = Instant::now();
             let is_done = lowerer.lower(&mut layouts, Wanted { code, params, ret, unwinds: true }).is_ok();
             let took = start.elapsed().as_nanos() as u64;
@@ -238,10 +235,13 @@ fn turn(name: &str, world: &World, same: &Path) {
         } else {
             let mut worker = Worker::new(world);
             for body in world.bodies() {
-                match catch_unwind(AssertUnwindSafe(|| worker.check(body, None))) {
-                    Ok(Checked { verdict: Verdict::Code(code), .. }) => lower(body, &code),
-                    Ok(_) => {}
-                    Err(_) => worker = Worker::new(world),
+                let read_and_lower = AssertUnwindSafe(|| {
+                    if let Verdict::Code(code) = worker.check(body, None).verdict {
+                        lower(body, code);
+                    }
+                });
+                if catch_unwind(read_and_lower).is_err() {
+                    worker = Worker::new(world);
                 }
             }
         }
@@ -272,7 +272,7 @@ fn shape(name: &str, world: &World) {
         let whole = AssertUnwindSafe(|| lowerer.lower(&mut layouts, wanted(world, read)).map(|_| ()));
         if catch_unwind(whole).is_err() {
             *refused.entry("PANIC".into()).or_default() += 1;
-            println!("PANIC in {}", world.w.name(world.bodies[read.body.index()].d));
+            println!("PANIC in {}", world.name_of(read.body));
             lowerer = Lowerer::default();
             continue;
         }

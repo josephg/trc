@@ -56,7 +56,7 @@ pub struct Lang {
     pub dyn_metadata: Option<AdtId>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ParamKind {
     Lifetime,
     Type,

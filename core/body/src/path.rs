@@ -10,10 +10,9 @@ use crate::items::*;
 use crate::problem::Wrong;
 use crate::solve::Tri;
 use crate::token::{Kind, Symbol, Tok};
-use crate::types::{Ty, TyKind, Tys, D};
+use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
-use traits::term::K;
-use traits::world::head;
+use derust_traits::term::Kind as TermKind;
 
 #[derive(Clone, Debug)]
 pub enum Path0 {
@@ -36,6 +35,8 @@ pub enum Path0 {
 pub struct PathArgs {
     pub of_type: Option<Tys>,
     pub own: Option<u32>,
+    /// It is a variant that was looked up in a type, as in `Self::A` or `<T>::A`, and not by its own name.
+    pub by_type: bool,
 }
 
 /// The function or constant of this name that a trait declares.
@@ -143,7 +144,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Some(def) => {
                 let own = self.pass_args();
-                Path0::Def(def, PathArgs { of_type: None, own })
+                Path0::Def(def, PathArgs { of_type: None, own, by_type: false })
             }
             None => {
                 self.pass_args();
@@ -176,9 +177,12 @@ impl<W: Door> Check<'_, '_, W> {
                     let args = p.generic_args(generics, 0)?;
                     p.fill_up(Defaults::Adt(adt), generics, args, 0)
                 });
-                let ty = self.sol.ty.mk(K::Adt(D(adt.0)), &args);
+                let ty = self.sol.ty.mk(TermKind::Adt(adt), &args);
                 self.expect(Kind::PathSep);
-                return self.path_after(ty);
+                return match self.path_after(ty) {
+                    Path0::Def(def, args) => Path0::Def(def, PathArgs { by_type: false, ..args }),
+                    path => path,
+                };
             }
             Some(Def::Alias(d)) => {
                 let alias = self.sol.door.alias(d);
@@ -200,7 +204,7 @@ impl<W: Door> Check<'_, '_, W> {
                 return self.path_after(ty);
             }
             Some(Def::Param(n)) => {
-                let ty = self.sol.ty.mk(K::Param(n), &[]);
+                let ty = self.sol.ty.mk(TermKind::Param(n), &[]);
                 self.expect(Kind::PathSep);
                 return self.path_after(ty);
             }
@@ -223,7 +227,7 @@ impl<W: Door> Check<'_, '_, W> {
             return Path0::Missing;
         };
         self.flush();
-        Path0::Def(Def::Adt(adt), PathArgs { of_type: Some(args), own: None })
+        Path0::Def(Def::Adt(adt), PathArgs { of_type: Some(args), own: None, by_type: false })
     }
     /// Behind `Type::`.
     fn path_after(&mut self, mut ty: Ty) -> Path0 {
@@ -238,7 +242,10 @@ impl<W: Door> Check<'_, '_, W> {
                     // Arguments behind the variant are those of the enum.
                     let own = self.pass_args();
                     let args = own.map_or(args, |own| self.args_at(own, &item.generics, 0));
-                    return Path0::Def(Def::Variant(adt, variant as u32), PathArgs { of_type: Some(args), own: None });
+                    return Path0::Def(
+                        Def::Variant(adt, variant as u32),
+                        PathArgs { of_type: Some(args), own: None, by_type: true },
+                    );
                 }
             }
             if self.peek() == Kind::PathSep && self.peek_at(1) == Kind::Ident {
@@ -310,7 +317,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// An item of an impl without a trait that fits the type.
     fn inherent_member(&mut self, ty: Ty, name: Tok) -> Option<Member> {
-        if let Some(head) = head(&self.sol.ty.a.ts, ty) {
+        if let Some(head) = Head::of(&self.sol.ty.a.terms, ty) {
             for &found in self.sol.door.inherent(head, name.sym) {
                 let container = match found {
                     Member::Fn(id) => self.sol.func(id).container,
@@ -321,15 +328,15 @@ impl<W: Door> Check<'_, '_, W> {
                 if !self.sol.ty.fits(item.self_ty, ty) {
                     continue;
                 }
-                let trial = self.sol.trial();
-                let first = self.sol.s.fresh.len();
-                let args = self.sol.ty.vars_for(&item.generics.kinds);
-                let own = self.sol.inst(item.self_ty, args);
-                let fits = self.sol.ty.unify(own, ty) && {
-                    self.sol.need(&item.needs, args);
-                    self.sol.eval(first) != Tri::No
-                };
-                self.sol.undo(trial);
+                let fits = self.sol.trying(|sol| {
+                    let first = sol.s.fresh.len();
+                    let args = sol.ty.vars_for(&item.generics.kinds);
+                    let own = sol.inst(item.self_ty, args);
+                    sol.ty.unify(own, ty) && {
+                        sol.need(&item.needs, args);
+                        sol.eval(first) != Tri::No
+                    }
+                });
                 if fits {
                     return Some(found);
                 }
@@ -473,7 +480,7 @@ impl<W: Door> Check<'_, '_, W> {
                     .iter()
                     .find(|c| c.0 == *n)
                     .map_or(self.sol.ty.plain.error, |c| c.1);
-                let param = self.sol.ty.mk(K::Param(*n), &[]);
+                let param = self.sol.ty.mk(TermKind::Param(*n), &[]);
                 let op = self.constant(ty, Const::Param(param));
                 return self.val(ty, Is::Op(op));
             }

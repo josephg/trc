@@ -5,6 +5,7 @@ use derust_run_world::body::code::{ClosureId, Code};
 use derust_run_world::body::items::{ConstId, FnId};
 use derust_run_world::body::token::Symbol;
 use derust_run_world::body::types::Ty as Term;
+use derust_run_world::solver::items::ParamKind;
 use std::time::Instant;
 
 pub struct Timed<'t, T> {
@@ -27,7 +28,7 @@ impl<T: Target> Target for Timed<'_, T> {
     fn known(&self) -> Known {
         self.target.known()
     }
-    fn ty(&mut self, term: Term, params: &[u8]) -> Result<Option<Ty>, Refused> {
+    fn ty(&mut self, term: Term, params: &[ParamKind]) -> Result<Option<Ty>, Refused> {
         self.timed(0, |t| t.ty(term, params))
     }
     fn row(&mut self, ty: Ty) -> Result<Row, Refused> {
@@ -81,7 +82,7 @@ impl<T: Target> Target for Timed<'_, T> {
     fn format_args(&mut self, count: u32) -> Ty {
         self.timed(4, |t| t.format_args(count))
     }
-    fn closures(&mut self, code: &Code, params: &[u8]) -> Result<(), Refused> {
+    fn closures(&mut self, code: &Code, params: &[ParamKind]) -> Result<(), Refused> {
         self.timed(4, |t| t.closures(code, params))
     }
     fn closure(&mut self, id: ClosureId) -> Ty {

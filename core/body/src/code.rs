@@ -7,7 +7,8 @@ use crate::door::Question;
 use crate::items::{ConstId, FnId, ImplId};
 use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
-use crate::types::{Ty, Tys};
+use crate::types::{ClosureItem, Ty, Tys};
+use derust_traits::reads::Read;
 
 id!(
     /// A closure of this body, by its place in `Code::fns`; 0 is the body itself and no closure.
@@ -330,7 +331,7 @@ pub enum Const {
         args: Tys,
         parts: Vec<ConstIx>,
     },
-    /// Of a tuple or struct.
+    /// Of a tuple or struct, or an element of an array.
     Field {
         of: ConstIx,
         field: u32,
@@ -384,6 +385,34 @@ pub enum ClosureKind {
 }
 
 impl FnCode {
+    /// As new, but the lists keep their memory.
+    pub(crate) fn clear(&mut self) {
+        // All fields by name: a new one cannot be forgotten.
+        let FnCode {
+            insts,
+            at,
+            order,
+            labels,
+            drops,
+            parts,
+            unwind,
+            params,
+            kind,
+            closure,
+            captures,
+            signature,
+        } = self;
+        insts.clear();
+        at.clear();
+        order.clear();
+        labels.clear();
+        drops.clear();
+        parts.clear();
+        unwind.clear();
+        captures.clear();
+        signature.clear();
+        (*params, *kind, *closure) = (0, None, None);
+    }
     /// How many drops only a flag can tell of.
     pub fn flags(&self) -> usize {
         let is_flag = |inst: &&Inst| inst.op == Op::Drop && inst.flags == DropState::Flag as u8;
@@ -420,6 +449,8 @@ pub struct FnCode {
     pub params: u32,
     /// For closures.
     pub kind: Option<ClosureKind>,
+    /// Which closure it is, as `Body::closures` names it; none for the body itself.
+    pub closure: Option<ClosureItem>,
     pub captures: Vec<Capture>,
     /// The types in the closure's signature: parameters, then the result. Empty for the body itself.
     pub signature: Vec<Ty>,
@@ -450,8 +481,9 @@ pub struct Error {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Verdict {
-    Code(Code),
+pub enum Verdict<'a> {
+    /// It lies in the worker's own lists until the next body: whoever keeps it makes a copy.
+    Code(&'a Code),
     /// There is at least one.
     Wrong(Vec<Error>),
     /// The first thing in it that the reader does not know yet, and its place in the text.
@@ -460,8 +492,10 @@ pub enum Verdict {
 
 /// The whole answer for one body.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Checked {
-    pub verdict: Verdict,
-    /// Everything that was asked, in any order, without doubles.
-    pub asked: Vec<Question>,
+pub struct Checked<'a> {
+    pub verdict: Verdict<'a>,
+    /// Everything that was asked but of the solver, without doubles.
+    pub asked: &'a [Question],
+    /// What the solver has read for it.
+    pub reads: Box<[Read]>,
 }

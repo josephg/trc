@@ -4,7 +4,9 @@
 //! associated types are, is asked through `Items`; nothing else here depends on where the terms come from.
 use crate::glob::*;
 use crate::types::*;
-use derust_run_world::solver::term::{prim, Global, D, K, T};
+use derust_run_world::solver::ids;
+use derust_run_world::solver::items::ParamKind;
+use derust_run_world::solver::term::{Global, Kind, Mutability, Primitive, Term};
 use std::collections::HashMap;
 
 /// Why something can't be translated.
@@ -14,27 +16,26 @@ pub type Res<T> = Result<T, String>;
 /// declaration, those of an impl or trait first.
 pub trait Items {
     fn g(&self) -> &G;
-    fn adt(&mut self, id: D) -> Res<AdtId>;
-    fn func(&mut self, id: D, args: Vec<Ty>) -> Res<(FnId, Vec<Ty>)>;
-    fn closure(&mut self, id: D) -> Res<Ty>;
+    fn adt(&mut self, id: ids::AdtId) -> Res<AdtId>;
+    fn func(&mut self, id: ids::FnId, args: Vec<Ty>) -> Res<(FnId, Vec<Ty>)>;
+    fn closure(&mut self, id: ids::ClosureId) -> Res<Ty>;
     /// `<args[0] as Trait<args[1..]>>::Name`, as far as it can be worked out.
-    fn assoc(&mut self, id: D, args: &[Ty]) -> Res<Ty>;
+    fn assoc(&mut self, id: ids::AssocId, args: &[Ty]) -> Res<Ty>;
     /// What `impl Trait` in the result of a fn stands for.
-    fn opaque(&mut self, id: D, args: &[Ty]) -> Res<Ty>;
+    fn opaque(&mut self, id: ids::OpaqueId, args: &[Ty]) -> Res<Ty>;
 }
 
 /// The parameters of an item: the solver numbers lifetimes too, today's types do not.
 #[derive(Clone, Default)]
 pub struct Params(Vec<Option<u32>>);
 impl Params {
-    /// `kinds`: `r`, `t` or `c` for each.
-    pub fn of(kinds: &[u8]) -> Params {
+    pub fn of(kinds: &[ParamKind]) -> Params {
         let mut next = 0;
         Params(
             kinds
                 .iter()
                 .map(|k| {
-                    (*k != b'r').then(|| {
+                    (*k != ParamKind::Lifetime).then(|| {
                         next += 1;
                         next - 1
                     })
@@ -50,21 +51,17 @@ impl Params {
     }
 }
 
-pub fn is_lifetime(k: K) -> bool {
-    matches!(k, K::Erased | K::Static | K::Named(_) | K::LVar(_) | K::Bound(..) | K::Place(_))
-}
-
 /// Terms within one item, and what they came to.
 pub struct Types<'w> {
     terms: &'w Global,
     params: Params,
-    known: HashMap<T, Ty>,
+    known: HashMap<Term, Ty>,
 }
 impl<'w> Types<'w> {
     pub fn new(terms: &'w Global, params: Params) -> Self {
         Types { terms, params, known: HashMap::new() }
     }
-    pub fn of(&mut self, items: &mut dyn Items, term: T) -> Res<Ty> {
+    pub fn of(&mut self, items: &mut dyn Items, term: Term) -> Res<Ty> {
         if let Some(ty) = self.known.get(&term) {
             return Ok(*ty);
         }
@@ -76,39 +73,38 @@ impl<'w> Types<'w> {
         Ok(ty)
     }
     /// Those that are no lifetimes.
-    pub fn args(&mut self, items: &mut dyn Items, terms: &[T]) -> Res<Vec<Ty>> {
-        let is_type = |t: &&T| t.is_local() || !is_lifetime(self.terms.node(**t).k);
-        let terms: Vec<T> = terms.iter().filter(is_type).copied().collect();
+    pub fn args(&mut self, items: &mut dyn Items, terms: &[Term]) -> Res<Vec<Ty>> {
+        let is_type = |t: &&Term| t.is_local() || !self.terms.kind(**t).is_lifetime();
+        let terms: Vec<Term> = terms.iter().filter(is_type).copied().collect();
         terms.into_iter().map(|t| self.of(items, t)).collect()
     }
-    fn translate(&mut self, items: &mut dyn Items, term: T) -> Res<Ty> {
+    fn translate(&mut self, items: &mut dyn Items, term: Term) -> Res<Ty> {
         let terms = self.terms;
-        let node = terms.node(term);
-        let kids = &node.kids[..];
-        Ok(match node.k {
-            K::Prim(p) => plain(p),
-            K::Param(n) => self.params.get(n)?,
-            K::Tuple => {
+        let kids = terms.children(term);
+        Ok(match terms.kind(term) {
+            Kind::Primitive(p) => plain(p),
+            Kind::Param(n) => self.params.get(n)?,
+            Kind::Tuple => {
                 let list = self.args(items, kids)?;
                 tuple(items.g(), &list)
             }
-            K::Array => {
+            Kind::Array => {
                 let (of, len) = (self.of(items, kids[0])?, self.of(items, kids[1])?);
                 items.g().array(of, len)
             }
-            K::Slice => {
+            Kind::Slice => {
                 let of = self.of(items, kids[0])?;
                 items.g().intern(Tk::Slice(of))
             }
-            K::Ref(mutable) => {
+            Kind::Ref(how) => {
                 let to = self.of(items, kids[1])?;
-                items.g().ptr_to(to, if mutable { MUTREF } else { REF })
+                items.g().ptr_to(to, if how == Mutability::Mut { MUTREF } else { REF })
             }
-            K::Ptr(mutable) => {
+            Kind::Pointer(how) => {
                 let to = self.of(items, kids[0])?;
-                items.g().ptr_to(to, if mutable { MPTR } else { CPTR })
+                items.g().ptr_to(to, if how == Mutability::Mut { MPTR } else { CPTR })
             }
-            K::Adt(id) => {
+            Kind::Adt(id) => {
                 let list = self.args(items, kids)?;
                 let id = items.adt(id)?;
                 let g = items.g();
@@ -118,20 +114,18 @@ impl<'w> Types<'w> {
                 }
                 if list.is_empty() { g.adts[id].ty } else { g.intern_app(id, &list) }
             }
-            K::FnDef(id) => {
+            Kind::Function(id) => {
                 let list = self.args(items, kids)?;
                 let (id, list) = items.func(id, list)?;
                 let g = items.g();
                 g.intern(Tk::FnDef(id, tuple(g, &list)))
             }
-            K::FnPtr(how, _) => {
+            Kind::FnPointer(how, _) => {
                 let mut list = self.args(items, kids)?;
-                let how = self.terms.texts.lock().expect("no thread died with it").1[how as usize].clone();
-                let how: Vec<&str> = how.split(',').collect();
-                if how[1] != "0" {
+                if how.variadic {
                     return Err("a pointer to a variadic fn".into());
                 }
-                match how[2] {
+                match &*terms.text_of(how.abi) {
                     "Rust" => {}
                     "C" => list.push(t::CABI),
                     other => return Err(format!("a pointer to an extern \"{other}\" fn")),
@@ -139,21 +133,21 @@ impl<'w> Types<'w> {
                 let g = items.g();
                 g.intern(Tk::FnPtr(g.intern_tuple(&list), t::UNMARKED))
             }
-            K::Closure(id) => items.closure(id)?,
-            K::Proj(id) => {
+            Kind::Closure(id) => items.closure(id)?,
+            Kind::Assoc(id) => {
                 let list = self.args(items, kids)?;
                 items.assoc(id, &list)?
             }
-            K::Opaque(id) => {
+            Kind::Opaque(id) => {
                 let list = self.args(items, kids)?;
                 items.opaque(id, &list)?
             }
-            K::Value(text) => {
+            Kind::Value(text) => {
                 let of = self.of(items, kids[0])?;
-                let text = self.terms.texts.lock().expect("no thread died with it").1[text as usize].clone();
+                let text = terms.text_of(text);
                 constant(items.g(), of, &text)?
             }
-            K::Dyn => return Err("dyn".into()),
+            Kind::Dyn => return Err("dyn".into()),
             other => {
                 let name = format!("{other:?}");
                 return Err(format!("a type that is {}", name.split('(').next().unwrap_or("")));
@@ -162,19 +156,29 @@ impl<'w> Types<'w> {
     }
 }
 
-fn plain(p: u8) -> Ty {
+fn plain(p: Primitive) -> Ty {
+    use Primitive::*;
     match p {
-        0 => t::BOOL,
-        1 => t::CHAR,
-        prim::STR => t::STR,
-        prim::NEVER => t::NEVER,
-        16 => t::F16,
-        17 => t::F32,
-        18 => t::F64,
-        19 => t::F128,
-        // i8 to i128, isize, u8 to u128, usize
-        p => [t::I8, t::I16, t::I32, t::I64, t::I128, t::ISIZE, t::U8, t::U16, t::U32, t::U64, t::U128, t::USIZE]
-            [(p - prim::I8) as usize],
+        Bool => t::BOOL,
+        Char => t::CHAR,
+        Str => t::STR,
+        Never => t::NEVER,
+        I8 => t::I8,
+        I16 => t::I16,
+        I32 => t::I32,
+        I64 => t::I64,
+        I128 => t::I128,
+        Isize => t::ISIZE,
+        U8 => t::U8,
+        U16 => t::U16,
+        U32 => t::U32,
+        U64 => t::U64,
+        U128 => t::U128,
+        Usize => t::USIZE,
+        F16 => t::F16,
+        F32 => t::F32,
+        F64 => t::F64,
+        F128 => t::F128,
     }
 }
 
