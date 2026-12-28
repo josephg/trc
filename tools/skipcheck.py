@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """skipcheck.py COMPILER [-v] : what `cfg` cuts out must be skipped exactly. Puts some 500 statements, items, arms, fields, variants .. behind
 `#[cfg(off)]` in several places, each in a program of its own (1,900), and compares with rustc: 2.5 minutes. -v: which of them rustc rejects.
+skipcheck.py COMPILER --upstream [FILTER] : takes the tests of rustc in tests/ui instead, puts all but the attributes of the crate into a module that a `cfg` cuts out, and
+compares the verdicts with rustc: 5 minutes with 16 cores. Most syntax that needs a feature is there. What is wrong ends with exit code 1.
 skipcheck.py COMPILER --write FILE : one program with all that rustc takes; tests/run_cfg/off_forms.rs is made this way."""
-import subprocess,sys,os,tempfile
+import glob,re,subprocess,sys,os,tempfile
 from concurrent.futures import ThreadPoolExecutor
 import rustversion  # rustc of the version that we follow
 cc=sys.argv[1]; d=tempfile.mkdtemp()
@@ -49,6 +51,40 @@ def one(i):
     for e in '.a','.b':
         if os.path.exists(f+e): os.remove(f+e)
     return i,a,b
+def cut_tests(folder, filter):
+    """(name, program) for each file of tests/ui that is a crate of its own: only the attributes at its start stay outside of what is cut out."""
+    top=re.compile(r'(?:\s|//[^\n]*\n|/\*.*?\*/|#!\[(?:[^\[\]"]|"[^"]*"|\[[^\[\]]*\])*\])*',re.S)
+    for path in sorted(glob.glob(f'{folder}/tests/ui/**/*.rs',recursive=True)):
+        name=os.path.relpath(path,folder+'/tests/ui')
+        if filter not in name or '/auxiliary/' in path: continue
+        text=open(path,encoding='utf-8',errors='surrogateescape').read()
+        head=top.match(text).end()
+        # What decides about the whole crate, or is no matter of syntax, must not get in the way.
+        attributes=[a for a in re.findall(r'#!\[feature\((?:[^()]*)\)\]',text[:head])]
+        edition=re.search(r'//@ *edition: *(\d+)',text)
+        yield name,edition[1] if edition else '2015','\n'.join(attributes)+'\n#[cfg(any())] mod cut {\n'+text[head:]+'\n}\nfn main() {}\n'
+def cut_verdicts(job):
+    k,(name,edition,text)=job
+    f=f'{d}/u{k}.rs'; open(f,'w',encoding='utf-8',errors='surrogateescape').write(text)
+    env=dict(os.environ,RUSTC_BOOTSTRAP='1'); said=[]
+    for c in (['rustc','--emit=metadata'],[cc,'-j','1']):
+        try: r=subprocess.run(c+['--edition',edition,'-Awarnings',f,'-o',f+'.out'],capture_output=True,text=True,errors='replace',timeout=60,env=env)
+        except subprocess.TimeoutExpired: said.append('hangs'); continue
+        said.append('' if r.returncode==0 else (re.search(r'^error.*',r.stderr,re.M) or [f'exit code {r.returncode}'])[0])
+    for x in (f,f+'.out'):
+        if os.path.exists(x): os.remove(x)
+    return name,*said
+if '--upstream' in sys.argv:
+    folder=subprocess.run([sys.executable,os.path.dirname(os.path.abspath(__file__))+'/rusttests.py'],capture_output=True,text=True,check=True).stdout.strip()
+    jobs=list(cut_tests(folder,sys.argv[-1] if sys.argv[-1]!='--upstream' else ''))
+    refused=accepted=0
+    with ThreadPoolExecutor(int(os.environ.get('CORES',6))) as ex:
+        for name,theirs,ours in ex.map(cut_verdicts,enumerate(jobs)):
+            if bool(theirs)==bool(ours): continue
+            refused+=not theirs; accepted+=bool(theirs)
+            print('wrongly refused: ' if ours else 'wrongly accepted:',name,'|',ours or theirs)
+    print(len(jobs),'tests',refused,'wrongly refused',accepted,'wrongly accepted')
+    sys.exit(refused+accepted!=0)
 n=bad=0
 if '--write' not in sys.argv:
   with ThreadPoolExecutor(6) as ex:
@@ -58,6 +94,7 @@ if '--write' not in sys.argv:
             n+=not b.startswith('ERR'); continue
         if a!=b: bad+=1; print(P[i],'|',a,'|',b)
   print(len(P),'programs',bad,'bad;',n,'that rustc rejects are accepted')
+  sys.exit(bad+n!=0)
 if '--write' in sys.argv:
     ok=lambda body: subprocess.run(['rustc','--edition','2021','-Awarnings','--emit=metadata','-o',d+'/m','-'],input=H+body,capture_output=True,text=True).returncode==0
     def keep(l,f):

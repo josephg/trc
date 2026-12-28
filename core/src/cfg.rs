@@ -1,7 +1,6 @@
 //! Conditional compilation. A predicate is decided where the code that reads tokens meets the attribute: when items are
 //! collected, when fields are read, when a body is compiled. Tokens are never changed, so what is cut out costs a jump
-//! over it, and code without `cfg` nothing. What is cut out must be tokens with paired brackets; whether it would parse
-//! is not looked at (rustc does).
+//! over it and a look at its syntax (syntax.rs), and code without `cfg` nothing.
 use crate::{attributes::*, glob::*, lex::*};
 use std::sync::{Mutex, OnceLock};
 
