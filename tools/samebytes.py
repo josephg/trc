@@ -463,12 +463,19 @@ def compare(job):
     return part, len(sides[0].files), sum(code == 1 for _, code, _ in sides[0].calls), len(first), others, [f"{name}: {x}" for x in wrong]
 
 
-def is_unsteady(job):
-    """Does OLD alone not always do the same? Then a difference says nothing of NEW. It is a fault, too, but another one."""
-    (compilers, base), part, work, arguments = job
-    with tempfile.TemporaryDirectory(dir=base) as folder:
-        first = side_of(compilers[0], folder, work, arguments)
-        return any(any(differences(first, side_of(compilers[0], folder, work, arguments))) for _ in range(3 if part == "real" else 100))
+def differs_alone(job):
+    """Does one compiler alone do another thing the second time?"""
+    return bool(compare(job)[-1])
+
+
+def unsteady(pool, jobs):
+    """{id of a job: how often OLD alone and NEW alone did not do the same twice, of how many times}, for those where that happened. Then a difference says
+    nothing of the change. It is a fault, too, but another one. Most such cases are races, and need a machine that is as busy as it was: so all are repeated at once."""
+    times = {id(job): 3 if job[1] == "real" else max(100, min(800, 6400 // len(jobs))) for job in jobs}
+    again = [((((compiler, compiler), job[0][1]), *job[1:]), (id(job), who)) for job in jobs for who, compiler in enumerate(job[0][0]) for _ in range(times[id(job)])]
+    random.Random(1).shuffle(again)
+    found = collections.Counter(what for (_, what), differs in zip(again, pool.map(differs_alone, [job for job, _ in again], chunksize=2)) if differs)
+    return {job: (found[job, 0], found[job, 1], n) for job, n in times.items() if found[job, 0] or found[job, 1]}
 
 
 def sampled(jobs, every):
@@ -562,8 +569,9 @@ def main():
                 tables += others
         suspects = {id(job): job for job, _ in wrong}
         # If there are many, it is the change.
-        unsteady = {i for i, x in zip(suspects, pool.map(is_unsteady, suspects.values())) if x} if len(suspects) <= 40 else set()
-        wrong = [("UNSTEADY, also with OLD alone: " if id(job) in unsteady else "") + x for job, x in wrong]
+        alone = unsteady(pool, list(suspects.values())) if 0 < len(suspects) <= 40 else {}
+        said = {job: f"UNSTEADY, alone OLD differs from itself {old} times of {n}, NEW {new}: " for job, (old, new, n) in alone.items()}
+        wrong = [said.get(id(job), "") + x for job, x in wrong]
     print("\n".join(x.replace("\n", " ") for x in (wrong if args.v else wrong[:40])))
     for x in tables if args.v else tables[:4]:
         print(f"not the same library: {x}")

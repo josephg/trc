@@ -819,7 +819,7 @@ fn no_holes(g: &G) {
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
         AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
-        TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
+        TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown }
         KInst { c args scalar over holds val obj }
         MDef { name open at depth exported inner items path native }
     }

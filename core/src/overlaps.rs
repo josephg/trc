@@ -180,7 +180,7 @@ fn negative(g: &G, fx: &mut Fx, i: TImplId) {
     }
     for j in g.all(&g.timpls) {
         let b = g.timpls[j];
-        if j == i || b.tr != a.tr {
+        if j == i || b.tr != a.tr || b.shown {
             continue;
         }
         if b.neg {

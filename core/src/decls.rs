@@ -160,6 +160,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         let x = *x;
         let rlx = (fx.rlx & !fx.szd) & !1 | !x.sized as u64;
         let id = g.timpls.push(TImpl {
+            shown: false,
             tr: i,
             args: me,
             np: t.np,

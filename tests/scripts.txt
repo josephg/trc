@@ -15,6 +15,7 @@ quick routines tools/routines.sh {cc} --check
 quick names python3 tests/names.py {cc}
 quick moves python3 tests/moves.py {cc}
 quick stable python3 tests/stable.py {cc}
+quick steady python3 tests/steady.py {cc}
 quick growth python3 tools/growth.py {cc}
 quick body-order python3 tests/body_order.py {cc}
 quick same-image python3 tools/sameimage.py {cc} tests/realstd/backtrace_lines.rs tests/realstd/panic_parens.rs tests/realstd/thread_locals.rs

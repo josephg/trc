@@ -364,6 +364,15 @@ impl G {
         let mut l: Vec<TImplId> = of(k).collect();
         if k != ANY {
             l.extend(of(ANY));
+        }
+        // These came later.
+        if self.reveals.load(std::sync::atomic::Ordering::Relaxed) && crate::fail::shown() {
+            l.extend(self.own_timpls().filter(|i| {
+                let im = &self.timpls[*i];
+                im.shown && im.tr == tr && self.head(self.trargs(tr, &im.args)[0]) == h
+            }));
+        }
+        if k != ANY || self.reveals.load(std::sync::atomic::Ordering::Relaxed) {
             l.sort_unstable();
         }
         Impls { next: None, some: Some(l) }
@@ -377,7 +386,7 @@ impl G {
                 .iter()
                 .enumerate()
                 .map(|(i, im)| (i + from, im))
-                .filter(|x| !x.1.part && (!x.1.neg || self.is_auto(x.1.tr)))
+                .filter(|x| !x.1.part && !x.1.shown && (!x.1.neg || self.is_auto(x.1.tr)))
                 .map(|(i, im)| {
                     ((im.tr, self.head(self.trargs(im.tr, &im.args)[0]), self.second(im.tr, im.args)), i as u32)
                 })

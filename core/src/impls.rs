@@ -282,6 +282,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     g.timpls.set(
         im.id,
         TImpl {
+            shown: false,
             tr: tr,
             args,
             np,
@@ -632,12 +633,14 @@ fn plain_head(g: &G, fx: &mut Fx, im: &Impl, args: Ty) {
     }
 }
 
-/// An impl for the opaque type of an alias is one for the type behind it, too: instances know only that.
+/// An impl for the opaque type of an alias is one for the type behind it, too: instances know only that. So there is a
+/// copy of it for that type, which only this crate sees, and only while it makes code: each crate makes its own, also
+/// of the impls of others, as these may not have theirs yet. See `G::sees_impl`.
 pub fn reveal_impls(g: &G) {
     let others = g.oimpls.lock().unwrap().clone();
     for i in others.into_iter().chain(g.own_timpls()) {
         let x = g.timpls[i];
-        if !g.hasj(x.args) || x.neg || x.part {
+        if !g.hasj(x.args) || x.neg || x.part || x.shown {
             continue;
         }
         let old = glob::show(true);
@@ -649,7 +652,8 @@ pub fn reveal_impls(g: &G) {
         if head(&a) == head(&x.args) {
             continue;
         }
-        let id = g.timpls.push(TImpl { args: a, ..x });
+        let id = g.timpls.push(TImpl { args: a, shown: true, ..x });
+        g.reveals.store(true, std::sync::atomic::Ordering::Relaxed);
         g.list_impl(x.tr, HEAD | g.head(g.trargs(x.tr, &a)[0]), id);
     }
 }
