@@ -152,6 +152,8 @@ impl Known {
         })
     }
     /// Which of the tables has the answers for these rules. In code more is visible, so it has its own.
+    /// `Mode::Overlap` has none: it counts impls that nobody has written, so its answers stay with the `Asker`, which
+    /// only looks up lifetimes here after it has gone back to `Mode::Check`.
     pub fn index(rules: Rules, mode: Mode) -> usize {
         rules as usize + if mode == Mode::Code { 2 } else { 0 }
     }

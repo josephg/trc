@@ -1,0 +1,68 @@
+questions of                   asked   old!=   new!= rustc o!=n    unread
+app_deep@0.0.0.play             1687       0       0        18        32
+app_deep@0.0.0.world            4186       0       0         0         0
+app_diesel@0.0.0.play           3155       0       0         0        14
+app_diesel@0.0.0.world          1942       0       0         0         0
+app_math@0.0.0.play              704       0       0        10         5
+app_math@0.0.0.world            1564       0       0         0         0
+app_std@0.0.0.play              1987       0       0         1        29
+app_std@0.0.0.world             7021       0       0         0         0
+app_web@0.0.0.play              1353       0       0         9        35
+app_web@0.0.0.world             3095       0       0         0         0
+axum@0.8.9.play                47367       0       0        26       318
+axum@0.8.9.world               17022       0       0         0         0
+bevy_ecs@0.20.1.play          168745       0       0        70      1015
+bevy_ecs@0.20.1.world          68444       0       0         0         0
+bstr@1.12.1.play                7172       0       0        20        38
+bstr@1.12.1.world               2190       0       0         0         0
+chumsky@0.14.2.play            41311       0       0        21       145
+chumsky@0.14.2.world           20020       0       0         0         0
+clap_builder@4.6.7.play        25252       0       0        14       212
+clap_builder@4.6.7.world        8928       0       0         0         0
+diesel@2.4.1.play             378265       0       0       462       640
+diesel@2.4.1.world            270999       0       0         0         0
+frunk@0.5.0.play                2228       0       0         0         0
+frunk@0.5.0.world               1499       0       0         0         0
+frunk_core@0.5.0.play          32526       0       0         0         4
+frunk_core@0.5.0.world         12498       0       0         0         0
+generic_array@1.4.5.play        3416       0       0         2        25
+generic_array@1.4.5.world       1193       0       0         0         0
+hashbrown@0.17.2.play           9473       0       0         6        44
+hashbrown@0.17.2.world          3734       0       0         0         0
+itertools@0.15.0.play          22288       0       0        21       146
+itertools@0.15.0.world         10234       0       0         0         0
+nalgebra@0.35.0.play           83196       2       2        60       363
+nalgebra@0.35.0.world          45462       0       0         0         0
+ndarray@0.17.2.play            51769       0       0        51       131
+ndarray@0.17.2.world           27565       0       0         0         0
+nom@8.0.0.play                 34209       0       0       128       687
+nom@8.0.0.world                16783       0       0         0         0
+rayon@1.12.0.play              27473       0       0        26       175
+rayon@1.12.0.world             13683       0       0         0         0
+regex_automata@0.4.19.play     44573       0       0        52       215
+regex_automata@0.4.19.world     13110       0       0         0         0
+serde_core@1.0.230.play        33528       0       0       128       714
+serde_core@1.0.230.world       13331       0       0         0         0
+serde_json@1.0.157.play        16279       0       0        17        87
+serde_json@1.0.157.world        5879       0       0         0         0
+syn@3.0.12.play                67335       0       0         6      1088
+syn@3.0.12.world               23389       0       0         0         0
+time@0.3.55.play               36987       0       0        60       393
+time@0.3.55.world               9758       0       0         0         0
+tokio@1.54.1.play              65644       0       0       188       851
+tokio@1.54.1.world             14626       0       0         0         0
+tower@0.5.3.play                3556       0       0         6        20
+tower@0.5.3.world               1201       0       0         0         0
+typenum@1.20.1.play             4940       0       0         0         0
+typenum@1.20.1.world            1491       0       0         0         0
+1837265 questions, each to both rule sets
+
+where the lab differs from rustc:
+        2 new assoc: bindings, M
+        2 old assoc: bindings, M
+
+where rustc's two solvers differ:
+      225 verdict old M, new Y
+     1177 verdict old Y, new M
+
+not covered: {}
