@@ -1,0 +1,12 @@
+[package]
+name = "derust-traits"
+version = "0.1.0"
+edition = "2021"
+description = "Answers questions about traits and associated types, by the rules of rustc's solvers"
+
+[dependencies]
+rustc-hash = "2"
+hashbrown = { version = "0.17", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"
