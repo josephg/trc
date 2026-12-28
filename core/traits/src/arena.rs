@@ -6,7 +6,7 @@ use std::sync::{
     OnceLock,
 };
 
-pub(crate) struct Arena<X> {
+pub struct Arena<X> {
     row: Box<[OnceLock<X>]>,
     /// For the numbers behind the row. All have one size: with chunks that double, the entry that opens a new one waits
     /// for the making of as many as there are already, which is milliseconds in a large project.

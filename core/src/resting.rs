@@ -11,7 +11,7 @@ use super::*;
 macro_rules! left_over {
     ($fx:ident; rest { $($rest:ident: $value:expr),* $(,)? } empty { $($empty:ident)* } other { $($other:ident)* }) => {{
         // Nor may there be more that borrows.
-        let Fx { g: _, readers: _, x: _, room } = $fx;
+        let Fx { g: _, readers: _, reader: _, x: _, room } = $fx;
         let Room { $($rest,)* $($empty,)* $($other: _,)* } = room;
         $(if *$rest != $value {
             return Some(stringify!($rest));

@@ -1142,6 +1142,8 @@ pub struct G {
     pub left: std::sync::OnceLock<crate::project::Left>,
     /// Of the ground: see `G::ground_declared`.
     pub all_declared: std::sync::OnceLock<[Vec<u32>; 2]>,
+    /// TRIAL: the door of the new core.
+    pub today: std::sync::OnceLock<Box<crate::today::Today>>,
     pub lists: Option<crate::shared::One<crate::shared::Lists>>,
     pub env: Option<&'static crate::project::Env>,
     pub orders: std::sync::Arc<crate::opts::Given>,

@@ -17,7 +17,7 @@ use derust_run_world::body::token::{Literal, Symbol};
 use derust_run_world::solver::ids;
 use derust_run_world::solver::items::ParamKind;
 use derust_run_world::solver::term::Term as T;
-use derust_run_world::world::World;
+use derust_run_world::body::door::Door;
 use std::cell::Cell;
 use std::collections::HashMap;
 
@@ -33,7 +33,7 @@ thread_local! {
 
 struct Asked<'a, 'g> {
     fx: &'a mut Fx<'g>,
-    w: &'static World,
+    w: &'g G,
     body: &'a items_of::Body,
     clos: Vec<Clos>,
     by_item: HashMap<ids::ClosureId, Ty>,
@@ -54,7 +54,7 @@ const ODD: u8 = crate::layouts::BOTHW | crate::layouts::MIXW;
 
 impl<'g> Asked<'_, 'g> {
     fn here(&mut self) -> Here<'_, 'g> {
-        Here { fx: self.fx, w: self.w, clos: &self.by_item }
+        Here { fx: self.fx, clos: &self.by_item }
     }
     fn callee_of(&self, f: FnId) -> Res<Callee> {
         let g = self.fx.g;
@@ -95,7 +95,7 @@ impl Target for Asked<'_, '_> {
         }
     }
     fn ty(&mut self, term: T, params: &[ParamKind]) -> Res<Option<li::Ty>> {
-        let mut types = Types::new(self.w.global(), Params::of(params));
+        let mut types = Types::new(derust_run_world::solver::items::Items::terms(self.w), Params::of(params));
         let list = types.args(&mut self.here(), &[term]).map_err(other)?;
         Ok(list.first().map(|ty| out(*ty)))
     }
@@ -260,17 +260,17 @@ impl Target for Asked<'_, '_> {
         Ok(list)
     }
     fn callee(&mut self, id: items_of::FnId) -> Res<Callee> {
-        if let Some(items_of::Func { container: Container::Constructor(a, v), .. }) = self.w.fns.get(&id) {
-            let a = self.here().adt(*a).map_err(other)?;
+        if let &items_of::Func { container: Container::Constructor(a, v), .. } = self.w.func(id) {
+            let a = self.here().adt(a).map_err(other)?;
             let ad = &self.fx.g.adts[a];
-            let def = if ad.is_enum() { mkdef(d::VARIANT, ad.variants.nth(*v).bits()) } else { mkdef(d::CTOR, a.bits()) };
+            let def = if ad.is_enum() { mkdef(d::VARIANT, ad.variants.nth(v).bits()) } else { mkdef(d::CTOR, a.bits()) };
             return self.callee_of(self.fx.g.ctor_fn(def));
         }
         let f = self.here().fn_row(id).map_err(other)?;
         self.callee_of(f)
     }
     fn call_by(&mut self, method: items_of::FnId) -> By {
-        match self.w.symbols.text(self.w.fns[&method].name) {
+        match Door::symbols(self.w).text(self.w.func(method).name) {
             "call" => By::Shared,
             "call_mut" => By::Mut,
             _ => By::Once,
@@ -283,7 +283,7 @@ impl Target for Asked<'_, '_> {
     }
     fn constant(&mut self, id: items_of::ConstId, args: &[li::Ty], ty: li::Ty) -> Res<Constants> {
         let g = self.fx.g;
-        let is_static = self.w.consts[&id].is_static;
+        let is_static = self.w.const_(id).is_static;
         let c = self.here().const_row(id).map_err(other)?;
         if !args.is_empty() {
             let args = g.intern_tuple(&args.iter().map(|ty| back(*ty)).collect::<Vec<_>>());
@@ -319,10 +319,10 @@ impl Target for Asked<'_, '_> {
         })
     }
     fn float(&mut self, text: Symbol, ty: li::Ty) -> Res<i64> {
-        super::slice::float_bits(back(ty), self.w.symbols.text(text)).map(|n| n as i64).map_err(other)
+        super::slice::float_bits(back(ty), Door::symbols(self.w).text(text)).map(|n| n as i64).map_err(other)
     }
     fn text(&mut self, text: Symbol) -> Res<(u32, Option<u32>)> {
-        let (bytes, is_str) = match self.w.symbols.literal(text) {
+        let (bytes, is_str) = match Door::symbols(self.w).literal(text) {
             Literal::Str(s) => (s.as_bytes().to_vec(), true),
             Literal::ByteStr(s) => (s.to_vec(), false),
             _ => return Err(Refused::Literal),
@@ -347,7 +347,7 @@ impl Target for Asked<'_, '_> {
         out(super::slice_types::tuple(self.fx.g, &list))
     }
     fn format(&mut self, text: Symbol, args: &[li::Ty]) -> Res<(u32, Result<Vec<FormatArg>, u32>)> {
-        let Literal::Str(text) = self.w.symbols.literal(text) else {
+        let Literal::Str(text) = Door::symbols(self.w).literal(text) else {
             return Err(Refused::Literal);
         };
         let object = |bytes: Vec<u8>| self.fx.g.new_obj(Obj { cst: false, ..Obj::constant(bytes, 1) });
@@ -383,7 +383,7 @@ impl Target for Asked<'_, '_> {
 
 impl<'g> Fx<'g> {
     /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
-    pub(super) fn s_lower(&mut self, w: &'static World, code: &lc::Code, body: &items_of::Body) -> super::slice::Res<()> {
+    pub(super) fn s_lower(&mut self, w: &'g G, code: &lc::Code, body: &items_of::Body) -> super::slice::Res<()> {
         let (unwinds, params, ret) = (self.unw, &*body.generics.kinds, body.ret);
         // Types of closures are new each time that a body is read.
         let mut lowerer = LOWERER.with(|l| l.take()).filter(|_| code.fns.len() == 1).unwrap_or_default();

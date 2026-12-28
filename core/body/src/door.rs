@@ -18,6 +18,10 @@ use rustc_hash::FxHashSet;
 /// - Each thing is named once: a trait that is in scope in two ways stands in `traits_with` once.
 /// - Numbers are given out by the implementation. A body only compares them.
 pub trait Door: Items {
+    /// TRIAL: whether types say which lifetimes a `for<..>` in them binds. Without that all are erased.
+    fn binds_lifetimes(&self) -> bool {
+        true
+    }
     /// What a name means in this scope and those around it, but for variables.
     fn name(&self, from: ScopeId, space: Space, name: Symbol) -> Option<Def>;
     /// What `module::name` means.
@@ -339,6 +343,9 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn bounds(&self, env: EnvId) -> &'w Env {
         let envs: &'w Envs = self.door.envs();
         envs.get(env)
+    }
+    pub fn binds_lifetimes(&self) -> bool {
+        self.door.binds_lifetimes()
     }
     pub fn body(&self, id: BodyId) -> &'w Body {
         self.door.body(id)

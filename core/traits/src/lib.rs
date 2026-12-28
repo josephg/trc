@@ -5,7 +5,7 @@
 //! Questions without inference variables are answered once for the project (`known.rs`).
 #![forbid(unsafe_code)]
 
-mod arena;
+pub mod arena;
 pub mod env;
 pub mod heads;
 pub mod ids;

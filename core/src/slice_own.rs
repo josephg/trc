@@ -57,7 +57,7 @@ impl<'g> Fx<'g> {
         let n = first.nth(field).bits();
         Ok((n, g.all_fields(ty).into_iter().find(|x| x.1 == n).ok_or("no such field")?.2))
     }
-    fn child_of(&mut self, o: &mut Of, par: u32, fld: u32, ty: Ty) -> u32 {
+    fn child_of(&mut self, o: &mut Of<'_, 'g>, par: u32, fld: u32, ty: Ty) -> u32 {
         if let Some(q) = o.own.kids[par as usize].iter().find(|q| self.b.paths[**q as usize].fld == fld) {
             return *q;
         }
@@ -65,14 +65,14 @@ impl<'g> Fx<'g> {
         o.own.kids[par as usize].push(q);
         q
     }
-    fn new_of(&mut self, o: &mut Of, p: Path) -> u32 {
+    fn new_of(&mut self, o: &mut Of<'_, 'g>, p: Path) -> u32 {
         self.b.paths.push(p);
         o.own.kids.push(vec![]);
         o.own.flags.push(NONE);
         self.b.paths.len() as u32 - 1
     }
     /// The paths of a place that this body owns: several for a run of elements. None if it is behind a reference.
-    pub(super) fn s_paths(&mut self, o: &mut Of, p: lc::PlaceId) -> Res<Vec<u32>> {
+    pub(super) fn s_paths(&mut self, o: &mut Of<'_, 'g>, p: lc::PlaceId) -> Res<Vec<u32>> {
         let place = o.code.places[p.index()];
         let mut projs = &o.code.projs[place.from as usize..][..place.len as usize];
         let (mut q, mut ty);
@@ -111,7 +111,7 @@ impl<'g> Fx<'g> {
         }
         Ok(vec![q])
     }
-    fn env_path(&mut self, o: &mut Of) -> u32 {
+    fn env_path(&mut self, o: &mut Of<'_, 'g>) -> u32 {
         if let Some(q) = o.own.roots.get(&ENV) {
             return *q;
         }
@@ -119,14 +119,14 @@ impl<'g> Fx<'g> {
         o.own.roots.insert(ENV, q);
         q
     }
-    fn below(o: &Of, q: u32, f: &mut dyn FnMut(u32)) {
+    fn below(o: &Of<'_, 'g>, q: u32, f: &mut dyn FnMut(u32)) {
         f(q);
         for c in &o.own.kids[q as usize] {
             Self::below(o, *c, f);
         }
     }
     /// Before anything is written: all that is moved, and which of it needs a flag.
-    pub(super) fn find_flags(&mut self, o: &mut Of) -> Res<()> {
+    pub(super) fn find_flags(&mut self, o: &mut Of<'_, 'g>) -> Res<()> {
         if !self.bdr {
             return Ok(());
         }
@@ -183,7 +183,7 @@ impl<'g> Fx<'g> {
         }
         Ok(())
     }
-    fn s_asked(&mut self, o: &mut Of, p: lc::PlaceId, s: lc::DropState, parts: (u32, u32), l: &mut Vec<u32>) -> Res<()> {
+    fn s_asked(&mut self, o: &mut Of<'_, 'g>, p: lc::PlaceId, s: lc::DropState, parts: (u32, u32), l: &mut Vec<u32>) -> Res<()> {
         match s {
             lc::DropState::Flag => {
                 let ty = self.type_at(o, p)?;
@@ -212,7 +212,7 @@ impl<'g> Fx<'g> {
         }
         Ok(())
     }
-    pub(super) fn type_at(&mut self, o: &mut Of, p: lc::PlaceId) -> Res<Ty> {
+    pub(super) fn type_at(&mut self, o: &mut Of<'_, 'g>, p: lc::PlaceId) -> Res<Ty> {
         let place = o.code.places[p.index()];
         let mut ty = self.lty(o, o.code.locals[place.local.index()].ty)?;
         for x in &o.code.projs[place.from as usize..][..place.len as usize] {
@@ -229,7 +229,7 @@ impl<'g> Fx<'g> {
         Ok(ty)
     }
     /// The value at `p` is there from now on, or gone: tells the flags.
-    pub(super) fn tell_flags(&mut self, o: &mut Of, p: lc::PlaceId, on: bool) -> Res<()> {
+    pub(super) fn tell_flags(&mut self, o: &mut Of<'_, 'g>, p: lc::PlaceId, on: bool) -> Res<()> {
         if o.own.flags.iter().all(|f| *f == NONE) || self.dead {
             return Ok(());
         }
@@ -237,7 +237,7 @@ impl<'g> Fx<'g> {
         self.set_flags(o, &q, on);
         Ok(())
     }
-    fn set_flags(&mut self, o: &Of, q: &[u32], on: bool) {
+    fn set_flags(&mut self, o: &Of<'_, 'g>, q: &[u32], on: bool) {
         let mut l = vec![];
         for q in q {
             Self::below(o, *q, &mut |q| {
@@ -259,7 +259,7 @@ impl<'g> Fx<'g> {
         self.raw(op::DSET, Mode::flag(on), t::UNIT, a, b);
     }
     /// What is left of path `q`, of which `told` says more; `None`: nothing.
-    fn left_of(&mut self, o: &Of, q: u32, is: Is, told: &[(u32, Is)]) -> Option<Left> {
+    fn left_of(&mut self, o: &Of<'_, 'g>, q: u32, is: Is, told: &[(u32, Is)]) -> Option<Left> {
         fn walk(o: &Of, q: u32, is: Is, told: &[(u32, Is)], l: &mut Vec<(u32, u32)>) {
             let is = told.iter().find(|x| x.0 == q).map_or(is, |x| x.1);
             let s = match is {
@@ -293,7 +293,7 @@ impl<'g> Fx<'g> {
             }
         })
     }
-    fn left_at(&mut self, o: &mut Of, p: lc::PlaceId, s: lc::DropState, parts: (u32, u32)) -> Res<Option<Left>> {
+    fn left_at(&mut self, o: &mut Of<'_, 'g>, p: lc::PlaceId, s: lc::DropState, parts: (u32, u32)) -> Res<Option<Left>> {
         use lc::DropState::*;
         if s == Empty {
             return Ok(None);
@@ -334,7 +334,7 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ what a panic drops
     /// The node for a place in a chain; it and what is behind it are made when they are first asked for.
-    fn node_at(&mut self, o: &mut Of, at: u32) -> Res<u32> {
+    fn node_at(&mut self, o: &mut Of<'_, 'g>, at: u32) -> Res<u32> {
         if let Some(n) = o.own.nodes.get(&at) {
             return Ok(*n);
         }
@@ -390,7 +390,7 @@ impl<'g> Fx<'g> {
         }
     }
     /// The same for the place `at` of a chain.
-    fn set_due(&mut self, o: &mut Of, at: u32) -> Res<()> {
+    fn set_due(&mut self, o: &mut Of<'_, 'g>, at: u32) -> Res<()> {
         if self.d.by_table && o.own.now != Some(at) {
             let n = self.node_at(o, at)?;
             self.set_top(n);
@@ -399,7 +399,7 @@ impl<'g> Fx<'g> {
         Ok(())
     }
     /// Before instruction `i` of the reader.
-    pub(super) fn due_before(&mut self, o: &mut Of, i: u32) -> Res<()> {
+    pub(super) fn due_before(&mut self, o: &mut Of<'_, 'g>, i: u32) -> Res<()> {
         let n = o.fun.unwind.partition_point(|x| x.0 <= i);
         let at = n.checked_sub(1).and_then(|n| o.fun.unwind[n].1).map_or(0, |d| d.0 + 1);
         self.set_due(o, at)
@@ -423,7 +423,7 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ drops
     /// The first `count` drops of a chain, or all.
-    pub(super) fn s_chain(&mut self, o: &mut Of, mut from: u32, count: Option<u16>) -> Res<()> {
+    pub(super) fn s_chain(&mut self, o: &mut Of<'_, 'g>, mut from: u32, count: Option<u16>) -> Res<()> {
         for _ in 0..count.unwrap_or(u16::MAX) {
             if from == 0 {
                 return if count.is_none() { Ok(()) } else { no("a chain that is too short") };
@@ -435,7 +435,7 @@ impl<'g> Fx<'g> {
         }
         Ok(())
     }
-    pub(super) fn one_drop(&mut self, o: &mut Of, p: lc::PlaceId, s: lc::DropState, parts: (u32, u32)) -> Res<()> {
+    pub(super) fn one_drop(&mut self, o: &mut Of<'_, 'g>, p: lc::PlaceId, s: lc::DropState, parts: (u32, u32)) -> Res<()> {
         let ty = self.type_at(o, p)?;
         if !self.nd(ty) {
             return Ok(());
@@ -451,7 +451,7 @@ impl<'g> Fx<'g> {
     }
     /// `Op::Drop` before instruction `next`, which may store a new value there: a panic in the drop puts that in the
     /// place all the same, as rustc does.
-    pub(super) fn drop_before(&mut self, o: &mut Of, i: u32) -> Res<()> {
+    pub(super) fn drop_before(&mut self, o: &mut Of<'_, 'g>, i: u32) -> Res<()> {
         let x = o.fun.insts[i as usize];
         let (p, s) = (lc::PlaceId(x.a), lc::DropState::of_byte(x.flags).unwrap());
         let parts = (x.b, x.b + x.n as u32);

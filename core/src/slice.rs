@@ -1,5 +1,5 @@
 //! TRIAL: bodies read by `core/body`, its places turned into addresses.
-use super::slice_names::{world, Here};
+use super::slice_names::{is_on, Here};
 use super::slice_types::{Params, Types};
 use super::*;
 use crate::places::pn;
@@ -8,12 +8,11 @@ use derust_run_world::body::items::Body as Text;
 use derust_run_world::body::Worker;
 use derust_run_world::solver::ids::ClosureId;
 use derust_run_world::solver::term::Term as T;
-use derust_run_world::world::World;
+use derust_run_world::body::door::Door;
 use std::cell::Cell;
 use std::collections::HashMap;
 
 thread_local! {
-    static WORKER: Cell<Option<Worker<'static, World>>> = const { Cell::new(None) };
     static NOT: String = std::env::var("SLICE_NOT").unwrap_or_default();
     pub static OFF: Cell<bool> = const { Cell::new(false) };
     pub static LAB: Cell<usize> = const { Cell::new(0) };
@@ -23,7 +22,7 @@ thread_local! {
 /// How often the compiler has begun: its tables are new ones each time.
 pub static GOES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn wanted(fx: &Fx, f: FnId) -> bool {
-    !OFF.get() && std::env::var_os("SLICE_OLD").is_none() && f >= fx.g.base.fns && !fx.g.fns[f].derived() && world().is_some() && {
+    is_on() && !OFF.get() && f >= fx.g.base.fns && !fx.g.fns[f].derived() && fx.pp_is_plain() && {
         let name = fx.g.name(fx.g.fns[f].name);
         !NOT.with(|n| n.split(',').any(|n| n == name))
     }
@@ -57,6 +56,15 @@ pub fn done(fx: &mut Fx, f: FnId) {
     fx.need_safe = false;
     fx.d.by_table = false;
     say(fx, f, "took");
+}
+fn dump_new(g: &G, f: FnId, c: &lc::Code) {
+    eprintln!("NEW {}\n  places {:?}\n  projs {:?}\n  consts {:?}\n  callees {:?}", g.name(g.fns[f].name), c.places, c.projs, c.consts, c.callees);
+    for (k, f) in c.fns.iter().enumerate() {
+        eprintln!(" fn {k} order {:?} labels {:?}\n  drops {:?}\n  parts {:?} unwind {:?} captures {:?}", f.order, f.labels, f.drops, f.parts, f.unwind, f.captures);
+        f.insts.iter().enumerate().for_each(|(n, i)| {
+            eprintln!("  {n} {:?} f{} n{} a {:?} b {:?}", i.op, i.flags, i.n, lc::Operand::of_bits(i.a), lc::Operand::of_bits(i.b))
+        });
+    }
 }
 pub fn dump(fx: &Fx) {
     eprintln!("  loops {:?}", fx.b.loops.iter().skip(1).map(|l| (l.start, l.end)).collect::<Vec<_>>());
@@ -106,8 +114,8 @@ pub struct Clos {
     pub ty: Ty,
     pub caps: Vec<Ty>,
 }
-pub struct Of<'a> {
-    pub w: &'static World,
+pub struct Of<'a, 'g> {
+    pub w: &'g G,
     pub code: &'a lc::Code,
     pub fun: &'a lc::FnCode,
     /// Which of `code.fns` it is, its first local, and the types of its captures.
@@ -121,7 +129,7 @@ pub struct Of<'a> {
     /// that have nothing else in common.
     pub held: Vec<Option<Ref>>,
     pub own: slice_own::Own,
-    types: Types<'static>,
+    types: Types<'g>,
     /// By closure, its type.
     clos_ty: HashMap<ClosureId, Ty>,
     /// The instructions in the order in which they run, and where each is in that.
@@ -140,8 +148,8 @@ pub struct Of<'a> {
     vals: HashMap<u32, E>,
     variants: HashMap<u32, lc::PlaceId>,
 }
-impl<'a> Of<'a> {
-    pub fn new(w: &'static World, code: &'a lc::Code, body: &Text, id: u32, clos: Vec<Clos>) -> Of<'a> {
+impl<'a, 'g> Of<'a, 'g> {
+    pub fn new(w: &'g G, code: &'a lc::Code, body: &Text, id: u32, clos: Vec<Clos>) -> Of<'a, 'g> {
         let fun = &code.fns[id as usize];
         let n = fun.insts.len() as u32;
         let ex: Vec<u32> =
@@ -159,7 +167,7 @@ impl<'a> Of<'a> {
             env: None,
             held: vec![],
             own: Default::default(),
-            types: Types::new(w.global(), Params::of(&body.generics.kinds)),
+            types: Types::new(derust_run_world::solver::items::Items::terms(w), Params::of(&body.generics.kinds)),
             clos_ty,
             homes: vec![Home::None; code.locals.len()],
             in_mem: vec![false; code.locals.len()],
@@ -223,59 +231,53 @@ impl<'a> Of<'a> {
     }
 }
 impl<'g> Fx<'g> {
-    pub fn s_slice(&mut self, f: FnId, ptys: &[Ty], pls: &[V]) -> Res<()> {
+    /// Is this the plain form of the body, the only one that the new way makes?
+    fn pp_is_plain(&self) -> bool {
+        !self.wide && !self.thunk && !self.trial && !self.kctx
+    }
+    pub fn s_slice(&mut self, f: FnId, ptys: &[Ty], _: &[V]) -> Res<()> {
         let g = self.g;
-        let w = world().unwrap();
-        let Some(body) = self.s_body_of(w, f) else {
-            return no("not in the world");
-        };
-        // One for all bodies, as a thread of the compiler would keep it.
-        let mut worker = WORKER.with(|x| x.take()).unwrap_or_else(|| Worker::new(w));
+        let body = self.s_body_of(f, ptys)?;
+        let mut worker = self.reader.take().unwrap_or_else(|| {
+            let mut worker = Box::new(Worker::new(g));
+            worker.note_nothing();
+            worker
+        });
         AT.set([ticks(), 0, 0, 0]);
         let checked = worker.check(body, None);
         AT.set([AT.get()[0], ticks(), 0, 0]);
-        if std::env::var_os("SLICE_DUMP").is_some() {
-            if let lc::Verdict::Code(c) = &checked.verdict {
-                eprintln!("NEW {}\n  places {:?}\n  projs {:?}\n  consts {:?}\n  callees {:?}", g.name(g.fns[f].name), c.places, c.projs, c.consts, c.callees);
-                for (k, f) in c.fns.iter().enumerate() {
-                    eprintln!(" fn {k} order {:?} labels {:?}\n  drops {:?}\n  parts {:?} unwind {:?} captures {:?}", f.order, f.labels, f.drops, f.parts, f.unwind, f.captures);
-                    f.insts.iter().enumerate().for_each(|(n, i)| {
-                        eprintln!("  {n} {:?} f{} n{} a {:?} b {:?}", i.op, i.flags, i.n, lc::Operand::of_bits(i.a), lc::Operand::of_bits(i.b))
-                    });
+        let done = match &checked.verdict {
+            lc::Verdict::Code(code) => {
+                LAB.set(code.fns.iter().map(|f| f.insts.len()).sum());
+                if std::env::var_os("SLICE_DUMP").is_some() {
+                    dump_new(g, f, code);
                 }
+                // What today's reader notes while it reads is not wanted: this has a table of its own.
+                self.dr = false;
+                (self.d.by_table, self.d.table_top) = (self.unw, NONE);
+                self.d.table_keep.clear();
+                self.pclos.clear();
+                self.s_lower(g, code, Door::body(g, body))
             }
-        }
-        let code = match &checked.verdict {
-            lc::Verdict::Code(code) => Ok((*code).clone()),
-            lc::Verdict::Wrong(e) => no(format!("ERRORS {:?}", e.iter().map(|e| e.wrong).collect::<Vec<_>>())),
+            lc::Verdict::Wrong(e) => {
+                let at = e.first().map_or(0, |e| e.at);
+                let text = &g.src[at as usize..];
+                let text = String::from_utf8_lossy(&text[..text.len().min(70)]).replace('\n', " ");
+                no(format!("ERRORS {:?} at {text}", e.iter().map(|e| e.wrong).collect::<Vec<_>>()))
+            }
             lc::Verdict::Missing(what, _) => no(format!("core/body lacks {what:?}")),
         };
-        WORKER.with(|x| x.set(Some(worker)));
-        let code = &code?;
-        LAB.set(code.fns.iter().map(|f| f.insts.len()).sum());
-        let body = &w.bodies[body.index()];
-        // What today's reader notes while it reads is not wanted: this has a table of its own.
-        self.dr = false;
-        (self.d.by_table, self.d.table_top) = (self.unw, NONE);
-        self.d.table_keep.clear();
-        self.pclos.clear();
-        if std::env::var_os("SLICE_BY_0E").is_none() {
-            return self.s_lower(w, code, body);
-        }
-        let clos = self.s_closures(w, code, body)?;
-        for n in 1..code.fns.len() {
-            self.s_closure(w, code, body, n, &clos)?;
-        }
-        let mut o = Of::new(w, code, body, 0, clos);
-        self.slice1(&mut o, ptys, pls)
+        drop(checked);
+        self.reader = Some(worker);
+        done
     }
-    pub(super) fn lty(&mut self, o: &mut Of, t: T) -> Res<Ty> {
-        o.types.of(&mut Here { fx: self, w: o.w, clos: &o.clos_ty }, t)
+    pub(super) fn lty(&mut self, o: &mut Of<'_, 'g>, t: T) -> Res<Ty> {
+        o.types.of(&mut Here { fx: self, clos: &o.clos_ty }, t)
     }
-    pub(super) fn largs(&mut self, o: &mut Of, l: &[T]) -> Res<Vec<Ty>> {
-        o.types.args(&mut Here { fx: self, w: o.w, clos: &o.clos_ty }, l)
+    pub(super) fn largs(&mut self, o: &mut Of<'_, 'g>, l: &[T]) -> Res<Vec<Ty>> {
+        o.types.args(&mut Here { fx: self, clos: &o.clos_ty }, l)
     }
-    pub(super) fn slice1(&mut self, o: &mut Of, ptys: &[Ty], pls: &[V]) -> Res<()> {
+    pub(super) fn slice1(&mut self, o: &mut Of<'_, 'g>, ptys: &[Ty], pls: &[V]) -> Res<()> {
         let (code, fun) = (o.code, o.fun);
         // Which locals have to be in memory.
         for (n, l) in code.locals.iter().enumerate() {
@@ -432,7 +434,7 @@ impl<'g> Fx<'g> {
         self.b.loops[id].calls = self.b.ncalls;
     }
     /// Tells the local of each place that `i` names.
-    fn each_place(&self, o: &Of, i: lc::Inst, f: &mut dyn FnMut(usize)) {
+    fn each_place(&self, o: &Of<'_, 'g>, i: lc::Inst, f: &mut dyn FnMut(usize)) {
         fn operand(c: &lc::Code, x: u32, f: &mut dyn FnMut(usize)) {
             if let View::Copy(p) | View::Move(p) = lc::Operand::of_bits(x).view() {
                 place(c, p.0, f);
@@ -490,7 +492,7 @@ impl<'g> Fx<'g> {
             _ => {}
         }
     }
-    pub(super) fn begin_local(&mut self, o: &mut Of, l: usize) -> Res<()> {
+    pub(super) fn begin_local(&mut self, o: &mut Of<'_, 'g>, l: usize) -> Res<()> {
         if !o.is_own(l) || !matches!(o.homes[l], Home::None) {
             return Ok(());
         }
@@ -511,7 +513,7 @@ impl<'g> Fx<'g> {
         Ok(())
     }
     /// The place, as `L`, `Var` or, without a size, `F`.
-    pub(super) fn place_of(&mut self, o: &mut Of, p: lc::PlaceId) -> Res<E> {
+    pub(super) fn place_of(&mut self, o: &mut Of<'_, 'g>, p: lc::PlaceId) -> Res<E> {
         let place = o.code.places[p.index()];
         let g = self.g;
         let mut projs = o.projs(place);
@@ -605,14 +607,14 @@ impl<'g> Fx<'g> {
         let p = self.e2(op::ELEM, el, p, i);
         Ok(E::new(el, V::L(p, off)))
     }
-    fn constant(&mut self, o: &mut Of, c: lc::ConstIx) -> Res<E> {
+    fn constant(&mut self, o: &mut Of<'_, 'g>, c: lc::ConstIx) -> Res<E> {
         let (ty, what) = &o.code.consts[c.index()];
         let ty = self.lty(o, *ty)?;
         Ok(match what {
             lc::Const::Int(n) if self.wide(ty) => self.wlit(ty, *n),
             lc::Const::Int(n) => E::new(ty, V::S(self.imm(*n as i64))),
             lc::Const::Float(s) => {
-                let v = float_bits(ty, o.w.symbols.text(*s))?;
+                let v = float_bits(ty, Door::symbols(o.w).text(*s))?;
                 if self.wide(ty) { self.wlit(ty, v) } else { E::new(ty, V::S(self.imm(v as i64))) }
             }
             lc::Const::Empty => match self.cls(ty) {
@@ -691,7 +693,7 @@ impl<'g> Fx<'g> {
         Ok(E::new(ty, V::M(d.p, 0)))
     }
     /// Reads it now or as late as the instruction that uses it: the lab promises that nothing is between.
-    pub(super) fn s_operand(&mut self, o: &mut Of, x: lc::Operand) -> Res<E> {
+    pub(super) fn s_operand(&mut self, o: &mut Of<'_, 'g>, x: lc::Operand) -> Res<E> {
         match x.view() {
             View::Value(_) if x == lc::Operand::NOTHING => no("a value of code that is never reached"),
             View::Value(n) => {
@@ -712,7 +714,7 @@ impl<'g> Fx<'g> {
             View::Const(c) => self.constant(o, c),
         }
     }
-    fn write(&mut self, o: &mut Of, p: lc::PlaceId, e: E) -> Res<()> {
+    fn write(&mut self, o: &mut Of<'_, 'g>, p: lc::PlaceId, e: E) -> Res<()> {
         let to = self.place_of(o, p)?;
         match to.v() {
             V::Unit => {}
@@ -732,7 +734,7 @@ impl<'g> Fx<'g> {
         }
         Ok(())
     }
-    fn s_inst(&mut self, o: &mut Of, i: u32, p: usize) -> Res<()> {
+    fn s_inst(&mut self, o: &mut Of<'_, 'g>, i: u32, p: usize) -> Res<()> {
         let g = self.g;
         let x = o.fun.insts[i as usize];
         let (a, b) = (lc::Operand::of_bits(x.a), lc::Operand::of_bits(x.b));

@@ -114,6 +114,10 @@ impl Symbols {
     pub fn text(&self, sym: Symbol) -> &str {
         &self.texts[sym.index()]
     }
+    /// TRIAL: the spelling with this number, if there are so many.
+    pub fn nth(&self, n: u32) -> Option<&str> {
+        self.texts.get(n as usize).map(|t| &**t)
+    }
     /// `None`: this spelling is nowhere in the program.
     pub fn find(&self, text: &str) -> Option<Symbol> {
         self.numbers.get(text).copied()

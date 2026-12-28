@@ -6,7 +6,7 @@ use derust_run_world::body::code::{self as lc};
 use derust_run_world::body::items as li;
 use derust_run_world::body::token::{Literal, Symbol};
 use derust_run_world::body::types::{Ty as Term, Tys, TysAt};
-use derust_run_world::world::World;
+use derust_run_world::body::door::Door;
 
 /// The type arguments that stand in a finished body.
 fn written(code: &lc::Code, args: Tys) -> &[Term] {
@@ -18,21 +18,21 @@ fn written(code: &lc::Code, args: Tys) -> &[Term] {
 
 impl<'g> Fx<'g> {
     /// The fn that the world calls `id`, with its type arguments.
-    fn s_fn(&mut self, o: &mut Of, id: li::FnId, args: Tys) -> Res<(FnId, Vec<Ty>)> {
+    fn s_fn(&mut self, o: &mut Of<'_, 'g>, id: li::FnId, args: Tys) -> Res<(FnId, Vec<Ty>)> {
         use super::slice_types::Items;
         let args = self.largs(o, written(o.code, args))?;
-        Here { fx: self, w: o.w, clos: o.closures() }.func(id, args)
+        Here { fx: self, clos: o.closures() }.func(id, args)
     }
     /// A `const` or `static`: its value, or its address.
-    pub(super) fn s_item(&mut self, o: &mut Of, id: li::ConstId, args: Tys, ty: Ty) -> Res<E> {
+    pub(super) fn s_item(&mut self, o: &mut Of<'_, 'g>, id: li::ConstId, args: Tys, ty: Ty) -> Res<E> {
         let e = self.s_item_place(o, id, args, ty, false)?;
         Ok(self.pre0::<false>(e))
     }
     /// The same; `lent`: for a reference, so a `const` where it lies, if it lies somewhere.
-    fn s_item_place(&mut self, o: &mut Of, id: li::ConstId, args: Tys, ty: Ty, lent: bool) -> Res<E> {
+    fn s_item_place(&mut self, o: &mut Of<'_, 'g>, id: li::ConstId, args: Tys, ty: Ty, lent: bool) -> Res<E> {
         let args = self.largs(o, written(o.code, args))?;
-        let is_static = o.w.consts[&id].is_static;
-        let c = Here { fx: self, w: o.w, clos: o.closures() }.const_row(id)?;
+        let is_static = o.w.const_(id).is_static;
+        let c = Here { fx: self, clos: o.closures() }.const_row(id)?;
         if is_static {
             // Whether it stands within `unsafe` is the checker's business.
             let was = std::mem::replace(&mut self.uns, true);
@@ -90,7 +90,7 @@ impl<'g> Fx<'g> {
         Ok(e)
     }
     /// A call of a closure or of something else that is `Fn`: `e` is what the trait's fn has for `self`.
-    pub(super) fn s_call_value(&mut self, o: &mut Of, mut e: E, l: &[E], ret: Ty, by: Option<CallBy>) -> Res<E> {
+    pub(super) fn s_call_value(&mut self, o: &mut Of<'_, 'g>, mut e: E, l: &[E], ret: Ty, by: Option<CallBy>) -> Res<E> {
         let g = self.g;
         let mut kind = by.unwrap_or(CallBy::Fn);
         let mut ty = e.ty();
@@ -164,8 +164,8 @@ impl<'g> Fx<'g> {
         self.b.gcalls.push((f.into(), at, args.len() as u32));
         Ok(self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1))
     }
-    pub(super) fn s_text(&mut self, w: &World, s: Symbol, ty: Ty) -> Res<E> {
-        let (bytes, is_str) = match w.symbols.literal(s) {
+    pub(super) fn s_text(&mut self, w: &G, s: Symbol, ty: Ty) -> Res<E> {
+        let (bytes, is_str) = match Door::symbols(w).literal(s) {
             Literal::Str(s) => (s.as_bytes().to_vec(), true),
             Literal::ByteStr(s) => (s.to_vec(), false),
             _ => return no("a text of another kind"),
@@ -175,7 +175,7 @@ impl<'g> Fx<'g> {
         Ok(E::new(ty, if is_str { V::F(mk(OBJ, o), n) } else { V::S(mk(OBJ, o)) }))
     }
     /// The bytes of a constant, and the addresses in it.
-    fn s_bytes(&mut self, o: &mut Of, c: lc::ConstIx, out: &mut [u8], base: u32, rel: &mut Vec<(u32, u32, u32)>) -> Res<()> {
+    fn s_bytes(&mut self, o: &mut Of<'_, 'g>, c: lc::ConstIx, out: &mut [u8], base: u32, rel: &mut Vec<(u32, u32, u32)>) -> Res<()> {
         let g = self.g;
         let (ty, what) = &o.code.consts[c.index()];
         let ty = self.lty(o, *ty)?;
@@ -186,7 +186,7 @@ impl<'g> Fx<'g> {
             }
             lc::Const::Float(s) => {
                 let k = out.len();
-                out.copy_from_slice(&float_bits(ty, o.w.symbols.text(*s))?.to_le_bytes()[..k]);
+                out.copy_from_slice(&float_bits(ty, Door::symbols(o.w).text(*s))?.to_le_bytes()[..k]);
             }
             lc::Const::Item(id, args) => {
                 let e = self.s_item_place(o, *id, *args, ty, true)?;
@@ -312,7 +312,7 @@ impl<'g> Fx<'g> {
         Ok(())
     }
     /// The type of a constant that is a number, and its bits, continued to 128 as the type says.
-    fn s_number(&mut self, o: &mut Of, c: lc::ConstIx) -> Res<(Ty, u128)> {
+    fn s_number(&mut self, o: &mut Of<'_, 'g>, c: lc::ConstIx) -> Res<(Ty, u128)> {
         let ty = self.lty(o, o.code.consts[c.index()].0)?;
         if self.cls(ty) != Cls::Scalar && !self.wide(ty) || mods(ty) != 0 {
             return no("a computed constant that is no number");
@@ -323,7 +323,7 @@ impl<'g> Fx<'g> {
         b.resize(16, if less { 255 } else { 0 });
         Ok((ty, u128::from_le_bytes(b.try_into().expect("16 bytes"))))
     }
-    pub(super) fn s_lent_constant(&mut self, o: &mut Of, ty: Ty, c: lc::ConstIx) -> Res<E> {
+    pub(super) fn s_lent_constant(&mut self, o: &mut Of<'_, 'g>, ty: Ty, c: lc::ConstIx) -> Res<E> {
         let g = self.g;
         if let lc::Const::Item(id, args) = o.code.consts[c.index()].1 {
             let of = self.lty(o, o.code.consts[c.index()].0)?;
@@ -345,9 +345,9 @@ impl<'g> Fx<'g> {
         Ok(E::new(ty, V::S(mk(OBJ, i))))
     }
     /// `Op::Format`: a text with references to its arguments.
-    pub(super) fn s_format(&mut self, o: &mut Of, x: lc::Inst) -> Res<E> {
+    pub(super) fn s_format(&mut self, o: &mut Of<'_, 'g>, x: lc::Inst) -> Res<E> {
         let g = self.g;
-        let Literal::Str(text) = o.w.symbols.literal(Symbol(x.b)) else { return no("a text that is none") };
+        let Literal::Str(text) = Door::symbols(o.w).literal(Symbol(x.b)) else { return no("a text that is none") };
         let mut l = vec![];
         for n in 0..x.n as usize {
             let e = self.s_operand(o, o.code.lists[x.a as usize + n])?;
@@ -365,7 +365,7 @@ impl<'g> Fx<'g> {
         self.s_arguments(text, &l, false).ok_or("a name in a text".into())
     }
     /// `Op::Call`.
-    pub(super) fn s_called(&mut self, o: &mut Of, x: lc::Inst) -> Res<E> {
+    pub(super) fn s_called(&mut self, o: &mut Of<'_, 'g>, x: lc::Inst) -> Res<E> {
         let ret = self.lty(o, x.ty)?;
         let mut l = vec![];
         for n in 0..x.n as usize {
@@ -379,7 +379,7 @@ impl<'g> Fx<'g> {
             }
             lc::Callee::Value => self.s_call_value(o, l[0], &l[1..], ret, None),
             lc::Callee::Closure { of, .. } => {
-                let by = match o.w.symbols.text(o.w.fns[&of].name) {
+                let by = match Door::symbols(o.w).text(o.w.func(of).name) {
                     "call" => CallBy::Fn,
                     "call_mut" => CallBy::FnMut,
                     _ => CallBy::FnOnce,
@@ -391,7 +391,7 @@ impl<'g> Fx<'g> {
 
     // ------------------------------------------------------------ closures
     /// Gives each closure of a body its number and its captures' types, before anything is written.
-    pub(super) fn s_closures(&mut self, w: &'static World, code: &lc::Code, body: &li::Body) -> Res<Vec<Clos>> {
+    pub(super) fn s_closures(&mut self, w: &'g G, code: &lc::Code, body: &li::Body) -> Res<Vec<Clos>> {
         let g = self.g;
         let mut l: Vec<Clos> = vec![Clos { id: CloId::at(0), ty: t::UNIT, caps: vec![] }];
         if code.fns.len() == 1 {
@@ -475,7 +475,7 @@ impl<'g> Fx<'g> {
         Ok(l)
     }
     /// Writes the body of closure `n`, with the state of the fn around it put aside.
-    pub(super) fn s_closure(&mut self, w: &'static World, code: &lc::Code, body: &li::Body, n: usize, clos: &[Clos]) -> Res<()> {
+    pub(super) fn s_closure(&mut self, w: &'g G, code: &lc::Code, body: &li::Body, n: usize, clos: &[Clos]) -> Res<()> {
         use std::mem::{replace, take};
         let mut inner = self.pool.pop().unwrap_or_default();
         inner.clear();
@@ -512,7 +512,7 @@ impl<'g> Fx<'g> {
         self.d.table_keep.clear();
     }
     /// `Op::Closure`: takes the captures.
-    pub(super) fn s_make_closure(&mut self, o: &mut Of, x: lc::Inst) -> Res<E> {
+    pub(super) fn s_make_closure(&mut self, o: &mut Of<'_, 'g>, x: lc::Inst) -> Res<E> {
         let f = o.made(x);
         let clo = o.clos[x.a as usize].ty;
         let d = self.memlocal(clo);

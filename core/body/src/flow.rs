@@ -900,7 +900,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// Lifetimes that were left out become bound by the closure.
     fn bind_lives(&mut self, ty: Ty, count: &mut u16) -> Ty {
-        if !self.sol.ty.a.terms.has(ty, Flags::LIFETIME) {
+        if !self.sol.ty.a.terms.has(ty, Flags::LIFETIME) || !self.sol.door.binds_lifetimes() {
             return ty;
         }
         self.sol.ty.a.terms.map(ty, &mut |ts, t, depth| {

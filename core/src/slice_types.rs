@@ -23,6 +23,8 @@ pub trait Items {
     fn assoc(&mut self, id: ids::AssocId, args: &[Ty]) -> Res<Ty>;
     /// What `impl Trait` in the result of a fn stands for.
     fn opaque(&mut self, id: ids::OpaqueId, args: &[Ty]) -> Res<Ty>;
+    /// A `dyn` type, which today's tables have to know already.
+    fn dyn_(&mut self, term: Term) -> Res<Ty>;
 }
 
 /// The parameters of an item: the solver numbers lifetimes too, today's types do not.
@@ -147,7 +149,7 @@ impl<'w> Types<'w> {
                 let text = terms.text_of(text);
                 constant(items.g(), of, &text)?
             }
-            Kind::Dyn => return Err("dyn".into()),
+            Kind::Dyn => items.dyn_(term)?,
             other => {
                 let name = format!("{other:?}");
                 return Err(format!("a type that is {}", name.split('(').next().unwrap_or("")));

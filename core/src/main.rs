@@ -214,6 +214,7 @@ mod waits;
 mod walk;
 mod wasm;
 mod wasmlink;
+mod today;
 mod wanted;
 mod why;
 mod wording;
