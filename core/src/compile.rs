@@ -694,6 +694,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         kdefs: Default::default(),
         uses: Default::default(),
         oimpls: Default::default(),
+        reveals: Default::default(),
         dumps: Default::default(),
         asm_statics: job.shared(|g| g.asm_statics),
         entries: Default::default(),

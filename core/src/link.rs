@@ -992,9 +992,13 @@ pub fn order<C: Gen>(
         }
         w.follow_objects();
     }
-    // What assembly defines: only the slots point to it, see `connect_asm_statics`.
-    for object in g.asm_statics.lock().unwrap().values() {
-        w.reach(*object as usize);
+    // What assembly defines: only the slots point to it, see `connect_statics`. In a project the table is for all
+    // crates, also those that this program does not stand on, and has what has been read by now; there the walk comes
+    // to the slots.
+    if g.win.no == 0 {
+        for object in g.asm_statics.lock().unwrap().values() {
+            w.reach(*object as usize);
+        }
     }
     let wasm = g.target.arch == crate::target::Arch::Wasm32;
     if wasm {

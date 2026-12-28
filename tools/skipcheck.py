@@ -62,7 +62,8 @@ def one(i):
 VALID={'rfcs/rfc-2565-param-attrs/param-attrs-builtin-attrs.rs':'the lexer refuses comments with `///` where nothing can have them, also there',
     'feature-gates/feature-gate-stmt_expr_attributes.rs':'the same','lint/unused/useless-comment.rs':'the same',
     'self/self_type_macro_name.rs':'`Self!()`','span/macro-ty-params.rs':'`foo::<T>!()`',
-    'pattern/mut_preserve_binding_mode_2021.rs':'the feature is not supported','pattern/mut_preserve_binding_mode_2024.rs':'the same','pattern/skipped-ref-pats-issue-125058.rs':'the same'}
+    'pattern/mut_preserve_binding_mode_2021.rs':'the feature is not supported','pattern/mut_preserve_binding_mode_2024.rs':'the same','pattern/skipped-ref-pats-issue-125058.rs':'the same',
+    'pattern/rfc-3627-match-ergonomics-2024/experimental/cannot-mutably-deref-shared-ref.rs#classic2024':'the same','pattern/rfc-3627-match-ergonomics-2024/experimental/cannot-mutably-deref-shared-ref.rs#structural2024':'the same'}
 def cut_tests(folder, filter):
     """(name, program) for each file of tests/ui that is a crate of its own: only the attributes at its start stay outside of what is cut out."""
     top=re.compile(r'(?:\s|//[^\n]*\n|/\*.*?\*/|#!\[(?:[^\[\]"]|"[^"]*"|\[[^\[\]]*\])*\])*',re.S)
@@ -74,7 +75,12 @@ def cut_tests(folder, filter):
         # What decides about the whole crate, or is no matter of syntax, must not get in the way.
         attributes=[a for a in re.findall(r'#!\[(?:feature|register_\w*tool)\([^()]*\)\]',text[:head])]
         edition=re.search(r'//@ *edition: *(\d+)',text)
-        yield name,edition[1] if edition else '2015','\n'.join(attributes)+'\n#[cfg(any())] mod cut {\n'+text[head:]+'\n}\nfn main() {}\n'
+        year=edition[1] if edition else '2015'; body='\n#[cfg(any())] mod cut {\n'+text[head:]+'\n}\nfn main() {}\n'
+        yield name,year,'\n'.join(attributes)+body
+        # A revision that asks for a feature by `cfg_attr` is a test of its own.
+        asked={}
+        for revision,feature in re.findall(r'#!\[cfg_attr\((\w+), *(feature\([^()]*\))\)\]',text[:head]): asked.setdefault(revision,[]).append(f'#![{feature}]')
+        for revision,more in asked.items(): yield f'{name}#{revision}',year,'\n'.join(attributes+more)+body
 def cut_verdicts(job):
     k,(name,edition,text)=job
     f=f'{d}/u{k}.rs'; open(f,'w',encoding='utf-8',errors='surrogateescape').write(text)

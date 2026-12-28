@@ -1101,8 +1101,9 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     fn one_item(&mut self, from: u32, around: Around) -> u32 {
         let mut q = self.vis(from);
-        let t = self.t(q);
         self.no_default(q);
+        q = self.impl_restriction(q);
+        let t = self.t(q);
         if matches!(t.kind(), k::MACID | k::PATH) || t.kind() == k::IDENT && self.t(q + 1) == k::PATH || path_kw(t) {
             return self.item_call(q);
         }
@@ -1180,6 +1181,26 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         // The rest of it has to be right first.
         self.belongs(q, t.payload(), around);
         end
+    }
+    /// Skips `impl(in path)` at `q`, before a trait: only there it may be implemented.
+    fn impl_restriction(&mut self, q: u32) -> u32 {
+        if !self.is(q, s::IMPL) || self.t(q + 1).kind() != k::LP {
+            return q;
+        }
+        let e = self.group(q + 1);
+        let t = self.t(e);
+        let is_trait = [s::TRAIT, s::UNSAFE, s::CONST].iter().any(|word| t == kw(*word))
+            || t == tok(k::IDENT, s::AUTO) && self.is(e + 1, s::TRAIT);
+        if !is_trait {
+            return q;
+        }
+        let is_place = [s::CRATE, s::SELF, s::SUPER].iter().any(|word| self.is(q + 2, *word));
+        if !self.is(q + 2, s::IN) && !(is_place && self.t(q + 3) == k::RP) {
+            // Told by rustc in words of its own.
+            give_up();
+        }
+        self.needs(q, "an `impl` restriction", "impl_restriction");
+        e
     }
     /// Only some items may be `default`.
     fn no_default(&self, q: u32) {
@@ -1471,7 +1492,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let t = self.t(q);
         if t.kind() == k::LIFE {
             // `'static + Trait` begins a type, though not a right one.
-            if self.cut {
+            if self.cut && self.t(q + 1) == k::PLUS {
                 return self.bounds(q);
             }
             fail(q, "lifetimes are not permitted in this context");
@@ -1904,10 +1925,6 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let mut q = if generic { self.params(q) } else { q };
         if self.is(q, s::CONST) {
             q += 1;
-        }
-        // `impl(crate) trait`
-        if self.t(q).kind() == k::LP && self.t(self.group(q)).kind() == k::KW {
-            give_up();
         }
         // `!` is also a type.
         if self.t(q) == k::BANG && begins_type(self.t(q + 1)) {

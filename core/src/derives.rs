@@ -143,6 +143,7 @@ pub fn derives(g: &G) {
             }
             let head = HEAD | g.head(ty);
             g.timpls.push(TImpl {
+                shown: false,
                 tr,
                 args,
                 np: a.np,

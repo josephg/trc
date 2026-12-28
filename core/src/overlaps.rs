@@ -136,8 +136,8 @@ pub fn overlaps(g: &G, fx: &mut Fx) {
     }
     if special {
         // `default impl`s are in no list.
-        for i in g.all(&g.timpls).filter(|i| g.timpls[*i].part) {
-            for j in g.all(&g.timpls) {
+        for i in g.all_impls().filter(|i| g.timpls[*i].part) {
+            for j in g.all_impls() {
                 let b = g.timpls[j];
                 if j != i && b.tr == g.timpls[i].tr && !b.neg && (!b.part || j < i) && i.max(j) >= first {
                     compare(g, fx, special, &mut pairs, i, j);
@@ -178,7 +178,7 @@ fn negative(g: &G, fx: &mut Fx, i: TImplId) {
     {
         conflict(&a, None);
     }
-    for j in g.all(&g.timpls) {
+    for j in g.all_impls() {
         let b = g.timpls[j];
         if j == i || b.tr != a.tr {
             continue;

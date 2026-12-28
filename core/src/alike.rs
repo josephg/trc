@@ -159,7 +159,7 @@ impl Fx<'_> {
         let is_pointer = mods(known) == 0
             && (matches!(self.lk_any(known), Lt::FnPtr(..))
                 || !known.is_local() && matches!(g.itself(known), Some(Tk::FnPtr(..))));
-        let of_trait = |tr: TraitId| g.all(&g.timpls).map(|i| &g.timpls[i]).filter(move |im| im.tr == tr);
+        let of_trait = |tr: TraitId| g.all_impls().map(|i| &g.timpls[i]).filter(move |im| im.tr == tr);
         of_trait(tr).any(|im| {
             if im.args.is_local() {
                 return false;

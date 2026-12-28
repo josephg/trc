@@ -964,12 +964,14 @@ impl G {
             let x = &self.sels[i as usize];
             (x.tr, x.args) == (tr, args)
         };
-        if let Some(i) = self.selmap.find(h, eq) {
+        // The table is for what holds without knowing what is behind opaque types.
+        let reveals = self.reveals.load(std::sync::atomic::Ordering::Relaxed) && shown();
+        if let Some(i) = self.selmap.find(h, eq).filter(|_| !reveals) {
             return self.sels[i as usize];
         }
         let (s, last) = Goals::with(self, tr, args, || self.find_impl(tr, args, depth));
         // Nor is it the last word that there is no impl for a closure, see `no_proj`.
-        if last && (s.im.is_some() || shown() || !self.hasc(args)) {
+        if last && !reveals && (s.im.is_some() || shown() || !self.hasc(args)) {
             self.selmap.add(h, eq, || self.sels.push(s));
         }
         s

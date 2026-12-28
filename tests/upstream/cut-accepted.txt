@@ -76,7 +76,6 @@ generic-const-items/misplaced-where-clause.rs
 generics/single-colon-path-not-const-generics.rs
 half-open-range-patterns/half-open-range-pats-inclusive-dotdotdot-bad-syntax.rs
 half-open-range-patterns/half-open-range-pats-inclusive-no-end.rs
-impl-restriction/feature-gate-impl-restriction.rs
 impl-restriction/recover-incorrect-impl-restriction.rs
 impl-restriction/trait-alias-cannot-be-impl-restricted.rs
 impl-trait/extra-impl-in-trait-impl.rs
@@ -172,7 +171,6 @@ parser/range-3.rs
 parser/range-4.rs
 parser/range-inclusive-extra-equals.rs
 parser/range_inclusive.rs
-parser/recover/recover-assoc-lifetime-constraint.rs
 parser/recover/recover-quantified-closure.rs
 parser/removed-syntax/removed-syntax-box-patterns.rs
 parser/self-in-function-arg.rs
