@@ -2221,24 +2221,25 @@ impl Fx<'_> {
                             while b.paths[r as usize].par != NONE {
                                 r = b.paths[r as usize].par;
                             }
-                            let kind = match b.paths[r as usize].fld {
-                                LIVE_IN => 2,
-                                COND => 1,
-                                _ => 0,
+                            let starts = match b.paths[r as usize].fld {
+                                LIVE_IN => Starts::ON,
+                                COND => Starts::OFF,
+                                _ => Starts::UNASKED,
                             };
                             flag[x.0 as usize] = b.locals.len() as u32;
                             b.locals.push(Local {
                                 ty: b.paths[x.0 as usize].ty,
                                 start: 0,
-                                end: u32::MAX,
+                                end: TO_THE_END,
                                 weight: 1,
                                 call_s: 0,
                                 call_e: 0,
                                 last_mod: 0,
                                 loopid: 0,
-                                depth: kind,
+                                depth: 0,
                                 flags: MEM | DFLAG,
-                                gap: [0; 2],
+                                starts,
+                                gap: [0],
                             });
                         }
                         x.1 = flag[x.0 as usize];

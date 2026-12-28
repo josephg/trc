@@ -1525,7 +1525,8 @@ impl Fx<'_> {
             loopid: 0,
             depth: 0,
             flags: 0,
-            gap: [0; 2],
+            starts: Starts::UNASKED,
+            gap: [0],
         });
         out[st as usize].uses = 1;
         out.push(ins(op::SET, 0, Mode::NONE, t::UNIT, sl, st));
@@ -1762,7 +1763,7 @@ impl Fx<'_> {
                 continue;
             }
             (l.start, l.last_mod) = (to(l.start), to(l.last_mod));
-            if l.end != 0 && l.end != u32::MAX {
+            if l.end != 0 && l.end != TO_THE_END {
                 l.end = to(l.end);
             }
         }

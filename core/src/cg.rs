@@ -2868,8 +2868,8 @@ where
     #[inline(never)]
     pub fn flags(&mut self, b: &Ir) {
         for (i, l) in b.locals.iter().enumerate() {
-            if l.flags & DFLAG != 0 && l.depth != 0 && self.home[i] != i32::MAX {
-                let r = self.bit(l.depth != 1);
+            if l.flags & DFLAG != 0 && l.starts != Starts::UNASKED && self.home[i] != i32::MAX {
+                let r = self.bit(l.starts == Starts::ON);
                 self.mem(true, 8, r, Self::SP, !self.home[i]);
             }
         }

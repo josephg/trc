@@ -187,7 +187,8 @@ impl<'g> Fx<'g> {
             loopid: 0,
             depth: self.room.loopstack.len() as u8,
             flags,
-            gap: [0; 2],
+            starts: Starts::UNASKED,
+            gap: [0],
         });
         l
     }
@@ -223,7 +224,7 @@ impl<'g> Fx<'g> {
             ADDR => {
                 let x = &mut self.b.locals[ri(r)];
                 x.flags |= MEM;
-                x.end = u32::MAX;
+                x.end = TO_THE_END;
             }
             _ => {}
         }
@@ -240,7 +241,7 @@ impl<'g> Fx<'g> {
             ADDR => {
                 let x = &mut self.b.locals[ri(p)];
                 x.flags |= MEM;
-                x.end = u32::MAX;
+                x.end = TO_THE_END;
                 return None;
             }
             LOC => ri(p) as u32,
@@ -964,14 +965,14 @@ impl<'g> Fx<'g> {
                     }
                     x.last_mod = p + 1;
                     x.flags |= MEM | (fat as u8) * PAIR;
-                    x.end = u32::MAX;
+                    x.end = TO_THE_END;
                     if fat {
                         x.ty = t::USIZE; // else it has room for both, after `let s;`
 
                         let y = &mut self.b.locals[l as usize + 1];
                         y.last_mod = p + 1;
                         y.flags |= MEM;
-                        y.end = u32::MAX;
+                        y.end = TO_THE_END;
                     }
                 }
                 S(mk(ADDR, l))

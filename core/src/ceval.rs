@@ -2807,7 +2807,7 @@ impl Vm<'_> {
         if b.ndrops != 0 {
             for (l, x) in b.locals.iter().zip(&mut loc) {
                 if l.flags & DFLAG != 0 {
-                    x.v = (l.depth == 2) as i64;
+                    x.v = (l.starts == Starts::ON) as i64;
                 }
             }
         }

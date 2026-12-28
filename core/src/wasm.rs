@@ -1940,7 +1940,7 @@ impl Wasm {
         }
         if b.ndrops != 0 {
             for (i, l) in b.locals.iter().enumerate() {
-                if l.flags & DFLAG != 0 && l.depth == 2 && self.home[i] != i32::MAX {
+                if l.flags & DFLAG != 0 && l.starts == Starts::ON && self.home[i] != i32::MAX {
                     self.i32(1);
                     self.set(self.home[i] as u32);
                 }

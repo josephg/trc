@@ -305,6 +305,8 @@ struct Loc {
     flags: u8,
     /// In how many loops it is made.
     depth: u8,
+    /// Of a drop flag.
+    starts: Starts,
     /// Its address is a value somewhere.
     esc: bool,
     reads: u32,
@@ -1274,7 +1276,9 @@ impl<'g> Inl<'g> {
     }
     fn local(&mut self, ty: Ty, flags: u8) -> u32 {
         let depth = self.s.open.len() as u8;
-        self.s.locals.push(Loc { ty, flags, depth, esc: false, reads: 0 });
+        self.s
+            .locals
+            .push(Loc { ty, flags, depth, starts: Starts::UNASKED, esc: false, reads: 0 });
         self.s.locals.len() as u32 - 1
     }
     fn label(&mut self) -> u32 {
@@ -1665,9 +1669,12 @@ impl<'g> Inl<'g> {
         if own {
             for l in 0..b.locals.len() {
                 let y = b.locals[l];
-                if y.flags & DFLAG != 0 && y.depth != 0 && (y.ty == Ty::NONE || g.needs_drop(res(g, b.ltres, y.ty))) {
+                if y.flags & DFLAG != 0
+                    && y.starts != Starts::UNASKED
+                    && (y.ty == Ty::NONE || g.needs_drop(res(g, b.ltres, y.ty)))
+                {
                     let l = self.dflag(b, w, l as u32);
-                    self.put(op::DSET, Mode::flag(y.depth == 2), t::UNIT, l, 0);
+                    self.put(op::DSET, Mode::flag(y.starts == Starts::ON), t::UNIT, l, 0);
                 }
             }
         }
@@ -6454,7 +6461,8 @@ impl<'g> Inl<'g> {
                 self.s.locals.push(Loc {
                     ty: Ty::NONE,
                     flags: if on { MEM | DFLAG } else { 0 },
-                    depth: y.depth,
+                    depth: 0,
+                    starts: y.starts,
                     esc: true,
                     reads: 0,
                 });
@@ -6465,6 +6473,7 @@ impl<'g> Inl<'g> {
                 ty,
                 flags: y.flags & (MEM | PAIR) | if pair { MEM } else { 0 },
                 depth: 0,
+                starts: Starts::UNASKED,
                 esc: y.flags & PAIR != 0 || pair,
                 reads: 0,
             });
@@ -7020,7 +7029,8 @@ impl<'g> Inl<'g> {
                     } else {
                         y.flags
                     },
-                    gap: [0; 2],
+                    starts: y.starts,
+                    gap: [0],
                 });
             }
             (locals[l].reads & !NUM) as usize
@@ -7070,7 +7080,7 @@ impl<'g> Inl<'g> {
             }
             for l in &mut o.locals {
                 if l.flags & DFLAG != 0 {
-                    (l.start, l.end, l.weight) = (0, u32::MAX, 1);
+                    (l.start, l.end, l.weight) = (0, TO_THE_END, 1);
                     o.ndrops = 1;
                 }
             }
@@ -7082,7 +7092,7 @@ impl<'g> Inl<'g> {
             let x = &mut o.locals[n];
             x.start = 0;
             if x.flags & MEM != 0 {
-                x.end = u32::MAX;
+                x.end = TO_THE_END;
             }
         }
         o.sret = b.sret;
@@ -7217,7 +7227,8 @@ impl<'g> Inl<'g> {
                                 loopid: 0,
                                 depth: d,
                                 flags: 0,
-                                gap: [0; 2],
+                                starts: Starts::UNASKED,
+                                gap: [0],
                             });
                             out[t].cross(t as u32, l, &mut o.bigcross);
                         }
@@ -7310,7 +7321,7 @@ impl<'g> Inl<'g> {
                     *r = mk(ADDR, l as u32);
                     let x = &mut o.locals[l];
                     x.flags |= MEM;
-                    x.end = u32::MAX;
+                    x.end = TO_THE_END;
                     x.weight = 1;
                     x.start = x.start.min(p);
                 }
@@ -7498,7 +7509,7 @@ impl<'g> Inl<'g> {
             for n in &o.nodes {
                 let x = &mut o.locals[ri(n.p)];
                 x.flags = x.flags & !READ | MEM;
-                (x.start, x.end, x.weight) = (0, u32::MAX, 1);
+                (x.start, x.end, x.weight) = (0, TO_THE_END, 1);
             }
         }
         // The only `RET` is at the end, but for the ends of loops.

@@ -461,10 +461,25 @@ pub const NAMED: u8 = 16; // in a constant: has a name, so it is gone when the c
                           // in a constant: a temporary that nothing extends. It is gone then too if it has a cell in it
                           // or, with `NAMED`, in any case, unless it is of size 0
 pub const BRIEF: u8 = 64;
-// drop flag of a value of type `ty`: nothing at all if that needs no drop. `depth`: 1 or 2 if it starts as 0 or 1.
-// Without a type it is there in any case
+// drop flag of a value of type `ty`: nothing at all if that needs no drop. Without a type it is there in any case. See
+// `Local::starts`
 pub const DFLAG: u8 = 8;
 pub const OWNED: u8 = 32; // the address of an argument, which is the callee's
+/// How a drop flag is at the beginning of the body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(transparent)]
+pub struct Starts(u8);
+impl Starts {
+    /// Nobody asks before something has set it. The same for what is no flag.
+    pub const UNASKED: Starts = Starts(0);
+    pub const OFF: Starts = Starts(1);
+    pub const ON: Starts = Starts(2);
+}
+crate::plain_keys! {
+    Starts: u8;
+}
+/// `Local::end` of one that is there until the end, as all that must live in memory.
+pub const TO_THE_END: u32 = u32::MAX;
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Local {
@@ -476,10 +491,13 @@ pub struct Local {
     pub call_e: u32,
     pub last_mod: u32,
     pub loopid: u32,
+    /// In how many loops it is.
     pub depth: u8,
     pub flags: u8,
+    /// Of a `DFLAG`.
+    pub starts: Starts,
     /// Nothing: so that all its bytes have a value, for images.
-    pub gap: [u8; 2],
+    pub gap: [u8; 1],
 }
 /// Flag in `CALLG`'s nargs: the result has parameter type and is expected at `sret` whatever its class.
 pub const GRET: u32 = 1 << 31;
@@ -750,8 +768,8 @@ pub struct Ir<'a> {
 }
 /// A list of a stored body: its own, or one in the file of an image, which is there for good.
 type List<T> = std::borrow::Cow<'static, [T]>;
-/// A finished body, which stays: see `slot.rs`. The buffers in which it was built stay with the body pass, already
-/// grown, for the next one. Its instances read it with their own `ltres` and `params`, as an `Ir`.
+/// A finished body, which stays. Only tests use it so far. The buffers in which it was built stay with the body pass,
+/// already grown, for the next one. Its instances read it with their own `ltres` and `params`, as an `Ir`.
 #[derive(Clone)]
 pub struct Stored {
     insts: List<Inst>,
@@ -893,7 +911,7 @@ impl Ir<'_> {
 }
 crate::plain! {
     Inst { op uses x ty a b }
-    Local { ty start end weight call_s call_e last_mod loopid depth flags gap }
+    Local { ty start end weight call_s call_e last_mod loopid depth flags starts gap }
     LoopRange { start end calls }
     Lab { refs alias }
     Path { par fld ty }
