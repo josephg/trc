@@ -669,15 +669,7 @@ impl<'g> Fx<'g> {
         }
         let ns = std::mem::replace(&mut self.nostruct, false);
         self.counted = (self.p, fun.params_behind(skip) | (fun.vari as u32) << 31);
-        let gt = |t: u32| matches!(t, k::GT | k::SHR);
-        let said = if self.tl_on
-            && (gt(g.tok(self.p - 1))
-                || g.tok(self.p - 2) == k::PATH && (gt(g.tok(self.p - 3)) || g.tok(self.p - 3) == kw(s::SELFTY)))
-        {
-            self.tl_said()
-        } else {
-            0
-        };
+        let said = self.tl_said_before();
         self.p += 1;
         // The receiver is an argument that was read already.
         let given = self.tl.given.len();
