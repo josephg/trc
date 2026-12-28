@@ -38,6 +38,7 @@ KNOWN = f"{ROOT}/tests/speed_baseline.tsv"
 INPUTS = os.path.expanduser("~/src/derust-results/benchmarks/baseline/inputs.tar.xz")  # crates and sources, as target/speed on simbox has them
 QUICK = ["files", "crates"]
 MOLD = "https://github.com/rui314/mold/releases/download/v3.1.0/mold-3.1.0-x86_64-linux.tar.gz"
+MEASUREME = "12.0.3"
 MOLD_IS = "9254744b9abdc64614d3a1fdd9b651344f5e41d2519e1a17dc41ff65a37bd76d"
 BESIDE = f"{ROOT}/tests/speed_rustc.tsv"
 FLOOR = {"ms": 0.03, "M": 0.005, "MB": 0.02}  # less is never told
@@ -51,8 +52,10 @@ def send_inputs():
             subprocess.run(["ssh", HOST, f"mkdir -p {THERE} && tar xJ -C {THERE}"], stdin=f, check=True)
 
 
-def send_mold():
-    """A fast linker for rustc, always the same."""
+def send_tools():
+    """What the comparison with rustc needs besides, always the same: a fast linker, and the reader of rustc's profiles."""
+    reader = f"cargo install --locked --git https://github.com/rust-lang/measureme --tag {MEASUREME} summarize --root {THERE}/measureme"
+    subprocess.run(["ssh", HOST, f"test -x {THERE}/measureme/bin/summarize || ~/.cargo/bin/{reader}"], check=True)
     if subprocess.run(["ssh", HOST, f"test -e {THERE}/mold/libexec/mold/ld"]).returncode == 0:
         return
     packed = subprocess.run(["curl", "-sSfL", MOLD], capture_output=True, check=True).stdout
@@ -161,7 +164,7 @@ def summary(found, labels):
 def beside_rustc(found, write):
     """Seconds of each side, and how many times as long as derust the others take."""
     sides = list(dict.fromkeys(side for by_side in found["samples"].values() for side in by_side))
-    sides.sort(key=["derust", "derust borrowck", "rustc", "rustc fast", "rustc fast, lines"].index)
+    sides.sort(key=["derust", "rustc", "rustc fast", "rustc fast, lines"].index)
     lines = [["What", *(f"{x} s" for x in sides), *(f"{x} / derust" for x in sides[1:])]]
     for name, by_side in found["samples"].items():
         if not name.endswith(" ms") or name.endswith(" cpu ms"):
@@ -172,6 +175,11 @@ def beside_rustc(found, write):
     widths = [max(len(row[i]) for row in lines) for i in range(len(lines[0]))]
     for row in lines:
         print("  ".join(f"{x:<{w}}" if i == 0 else f"{x:>{w}}" for i, (x, w) in enumerate(zip(row, widths))))
+    print("derust has no borrow checker, and rustc's times include its own. Of rustc's processor time that is:")
+    for name, by_side in found["samples"].items():
+        if name.endswith(" %"):
+            lines.append([name, f"{by_side['rustc'][0]:.1f}"])
+            print(f"  {name[:-2]}: {by_side['rustc'][0]:.1f} %")
     for name, why in found["missing"].items():
         print(f"NOT MEASURED {name}: {why}")
     if write:
@@ -224,7 +232,7 @@ def main():
     if unknown:
         sys.exit(f"compare.py: no such job: {', '.join(unknown)}")
     if args.rustc:
-        send_mold()
+        send_tools()
     sides = dict(x.split("=", 1) for x in args.compilers.split(",")) if args.compilers else {"derust": args.commit} if args.rustc else {"base": args.base, "new": args.commit}
     send_inputs()
     found = run_jobs(jobs, sides, args.again, args.profile)

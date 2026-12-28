@@ -407,7 +407,7 @@ def edits_with_cargo(samples, compilers, program, edit):
 # derust writes only lines for debuggers, where rustc also writes types and variables: `rustc fast, lines` does as much as derust.
 MOLD = f"{HERE}/mold/libexec/mold"
 FAST = f"-Zthreads=8 -Clinker-features=-lld -Clink-arg=-B{MOLD}"
-OURS = {"derust": "no", "derust borrowck": "yes"}  # the borrow checker
+# derust has no borrow checker for now; rustc always runs its own. `borrowck_share` says how much of rustc's time that is.
 MAIN = {"ripgrep-16.0.0": ("crates/core/main.rs", "fn main() -> ExitCode {")}  # of the others: src/main.rs
 RUSTC_CRATES = ["tokio", "syn", "regex_automata", "serde_core", "clap_builder", "zerocopy"]
 
@@ -415,13 +415,14 @@ RUSTC_CRATES = ["tokio", "syn", "regex_automata", "serde_core", "clap_builder", 
 def beside(compilers):
     """{side: (compiler, environment)}. Cargo has its own defaults here, incremental builds too."""
     derust = compilers["derust"]
-    KEYS.update({side: KEYS["derust"] for side in [*OURS, "rustc", "rustc fast", "rustc fast, lines"]})
+    KEYS.update({side: KEYS["derust"] for side in ("rustc", "rustc fast", "rustc fast, lines")})
     fast = f"{WORK}/rustc-fast"
     with open(fast, "w") as f:
         # Not for what build scripts try out: they would find a nightly rustc, and crates would choose other code.
         f.write(f'#!/bin/bash\n[ -z "$NUM_JOBS" ] || exec rustc "$@"\ncase " $* " in *" -vV "*|*" --print"*) exec rustc "$@";; esac\nRUSTC_BOOTSTRAP=1 exec rustc {FAST} "$@"\n')
     os.chmod(fast, 0o755)
-    sides = {side: (derust, {"DERUST_BORROWCK": how}) for side, how in OURS.items()}
+    # An older one still has one, which is off unless somebody asks.
+    sides = {"derust": (derust, {"DERUST_BORROWCK": "no"})}
     sides.update({"rustc": ("rustc", {}), "rustc fast": (fast, {}), "rustc fast, lines": (fast, {"CARGO_PROFILE_DEV_DEBUG": "line-tables-only"})})
     if not os.path.exists(f"{MOLD}/ld"):
         raise Failed(f"{MOLD}/ld is not there: tools/compare.py --rustc puts it there")
@@ -478,14 +479,43 @@ def rustc_crates(samples, compilers, chosen):
     sides, calls = beside(compilers), {}
     sides.pop("rustc fast, lines")  # crates of others are only compiled once: the default is what one waits for
     for side, (compiler, more) in sides.items():
-        # The borrow checker refuses some of bigtree, so what these crates need is built without it.
-        calls[side] = calls_of_crates(side, compiler, chosen, **({"DERUST_BORROWCK": "no"} if more else {}))
+        calls[side] = calls_of_crates(side, compiler, chosen, **more)
     for name in chosen:
         for side in in_turns(list(sides), 4):
             words, folder, env = calls[side][name]
             for what in ("build", "check"):
                 command = [x.replace(",link", "") if what == "check" and "dep-info" in x else x for x in words]
                 attempt(samples, f"{what} crate {name}", side, lambda: samples.add_run(f"{what} crate {name}", side, measured(command, folder, dict(env, **sides[side][1])), ("ms", "cpu ms", "MB")))
+
+
+SUMMARIZE = f"{HERE}/measureme/bin/summarize"  # reads what `rustc -Zself-profile` writes
+# The borrow checker, and the questions about types that only it asks.
+OF_BORROWCK = re.compile(r"mir_borrowck|type_op_\w+|implied_outlives_bounds\w*")
+
+
+def borrowck_share(samples, compilers, name):
+    """How much of its processor time rustc spends in its borrow checker, in % of all crates of a program together. Not what it needs MIR for besides."""
+    if not os.path.exists(SUMMARIZE):
+        raise Failed(f"{SUMMARIZE} is not there: tools/compare.py --rustc puts it there")
+    profiles, wrapper = f"{WORK}/profiles", f"{WORK}/rustc-profiled"
+    with open(wrapper, "w") as f:
+        f.write(f'#!/bin/bash\n[ -z "$NUM_JOBS" ] || exec rustc "$@"\ncase " $* " in *" -vV "*|*" --print"*) exec rustc "$@";; esac\nRUSTC_BOOTSTRAP=1 exec rustc -Zself-profile={profiles} "$@"\n')
+    os.chmod(wrapper, 0o755)
+    for command in ("build", "check"):
+        shutil.rmtree(profiles, ignore_errors=True)
+        os.makedirs(profiles)
+        measured(["cargo", command, "--offline", "--locked", *FEATURES.get(name, []), "--target-dir", f"{WORK}/profiled-{command}"], folder_of(name), our("derust", RUSTC=wrapper))
+        own = every = 0
+        for file in glob.glob(f"{profiles}/*.mm_profdata"):
+            subprocess.run([SUMMARIZE, "summarize", "--json", file.removesuffix(".mm_profdata")], cwd=profiles, check=True, stdout=subprocess.DEVNULL)
+            with open(file.removesuffix(".mm_profdata") + ".json") as f:
+                for query in json.load(f)["query_data"]:
+                    ns = query["self_time"]["secs"] * 1e9 + query["self_time"]["nanos"]
+                    every += ns
+                    own += ns if OF_BORROWCK.fullmatch(query["label"]) else 0
+        if not own:
+            raise Failed("no borrow checker in rustc's profile: its queries have other names now")
+        samples.add(f"rustc's borrow checker, {command} {name} %", "rustc", 100 * own / every)
 
 
 # ---- how fast programs run ----
@@ -539,6 +569,7 @@ JOBS = {
     "edits:bigtree": lambda *x: edits(*x, "bigtree", EDITS),
     **{f"rustc:{command} {name}": lambda *x, name=name, command=command, rounds=rounds: rustc_programs(*x, name, command, rounds)
        for name, rounds in (("ripgrep-16.0.0", 3), ("grex-1.4.6", 3), ("just-1.60.0", 2), ("bigtree", 2), ("r100f", 3), ("n100l", 3)) for command in ("build", "check")},
+    **{f"rustc:share {name}": lambda *x, name=name: borrowck_share(*x, name) for name in ("ripgrep-16.0.0", "grex-1.4.6", "just-1.60.0", "bigtree")},
     "rustc:crates 1": lambda *x: rustc_crates(*x, RUSTC_CRATES[::2]),
     "rustc:crates 2": lambda *x: rustc_crates(*x, RUSTC_CRATES[1::2]),
     **{f"run{option}:{i + 1}": lambda *x, option=option, names=names: runtime(*x, option.replace("-O", " -O"), names) for option in ("", "-O") for i, names in enumerate(RUNTIME)},
