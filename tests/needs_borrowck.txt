@@ -1096,6 +1096,16 @@ tests/reject_borrowck/written_11.rs
 tests/reject_borrowck/written_12.rs
 tests/reject_borrowck/written_13.rs
 tests/reject_borrowck/wrong_move_then_const.rs
+tests/reject_borrowck/around_at.rs
+tests/reject_borrowck/callee_first.rs
+tests/reject_borrowck/ends_with_let.rs
+tests/reject_borrowck/let_nothing.rs
+tests/reject_borrowck/used_in_assign.rs
+tests/reject_borrowck/used_in_index.rs
+tests/reject_borrowck/borrows_in_matches.rs
+tests/reject_borrowck/dropped_in_parts.rs
+tests/reject_borrowck/lent_in_last_expression.rs
+tests/reject_borrowck/temporaries_of_super_let.rs
 tests/reject_bugs/alias_default_lifetime.rs
 tests/reject_bugs/alias_defaults.rs
 tests/reject_bugs/argument_of_wrapped_fn.rs
