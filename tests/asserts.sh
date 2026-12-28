@@ -1,6 +1,6 @@
 #!/bin/bash
 # asserts.sh FILES.. : builds the compiler with its debug assertions, among them that no table is read outside of its bounds, and has it compile each
-# file with -j 2 and the options of its line `// flags: ..`. Whether the file is accepted does not matter here, only that no assertion fails and the compiler does not crash. That
+# file with -j 2 and the options of its line `// flags: ..`. Whether the file is accepted does not matter here, only that no assertion fails and the compiler does not crash; but at least $MADE of them have to compile, if that is given. That
 # no number overflows is checked too: what wraps on purpose says so. At most $JOBS at once. With --build it only builds, which takes more than 20 s of CPU time;
 # with $BUILT it does not, and fails if the source has changed since: run checks in a worktree that nobody edits.
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
@@ -17,7 +17,7 @@ one() {
   n=$T/$(tr / _ <<< "$1"); m=$1; [ -d "$1" ] && m=$1/main.rs
   own=$(sed -n '1s,^// flags: ,,p' "$m")
   perl -e 'alarm 60; exec @ARGV' $T/derust $FLAGS $own "$m" -j 2 -o $n.out > $n.log 2>&1; r=$?
-  if grep -q 'panicked at src/' $n.log; then echo "BAD $1: $(grep -A1 'panicked at src/' $n.log | head -2 | tr '\n' ' ')"; elif [ $r -gt 100 ]; then echo "BAD $1: exit $r"; else echo ok; fi
+  if grep -q 'panicked at src/' $n.log; then echo "BAD $1: $(grep -A1 'panicked at src/' $n.log | head -2 | tr '\n' ' ')"; elif [ $r -gt 100 ]; then echo "BAD $1: exit $r"; elif [ $r = 0 ]; then echo "ok made"; else echo "ok rejected"; fi
   rm -rf $n.*
 }
 export -f one
@@ -25,4 +25,5 @@ export -f one
 echo 'fn main() {}' > $T/lib.rs; for o in "" "$FLAGS"; do perl -e 'alarm 600; exec @ARGV' $T/derust $o $T/lib.rs -o $T/lib.out > $T/lib.log 2>&1; DERUST_PLACES=1 perl -e 'alarm 60; exec @ARGV' $T/derust $o $T/lib.rs -j 2 -o $T/lib.out > $T/lib.log 2>&1 || { echo "BAD places of the library: $(head -3 $T/lib.log | tr '\n' ' ')"; exit 1; }; done
 [ $# = 0 ] && { echo "the library is right, and there are no files"; exit 0; }
 printf '%s\0' "$@" | xargs -0 -n 1 -P ${JOBS:-4} bash -c 'one "$0"' > $T/all
-grep -v '^ok' $T/all; n=$(grep -c '^ok' $T/all); echo "no assertion failed: $n of $# ok"; [ $n = $# ]
+grep -v '^ok' $T/all; n=$(grep -c '^ok' $T/all); made=$(grep -c '^ok made' $T/all); echo "no assertion failed: $n of $# ok, $made of them compile"
+[ $made -ge ${MADE:-0} ] || { echo "FAIL: with $MADE or more this has seen what it is for"; exit 1; }; [ $n = $# ]

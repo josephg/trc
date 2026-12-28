@@ -8,9 +8,9 @@
 . "$(dirname "$0")/../tools/rustversion.sh"
 export RUSTC_BOOTSTRAP=1 # some of the tests need a feature
 cc=$1; shift; export cc known="$(dirname "$0")/reject_lines.txt"; $cc --make-std > /dev/null 2>&1; ulimit -t 20 -f 100000
-# Where the borrow checker is off, which it is unless DERUST_BORROWCK turns it on, the programs in tests/needs_borrowck.txt are left out: only it rejects them.
+# Where the borrow checker is off, which it is unless DERUST_BORROWCK turns it on, the programs in tests/needs_borrowck.txt are left out: only it rejects them. Those are `NOT RUN`, not `ok`.
 case ${DERUST_BORROWCK:-no} in no|off) false;; esac || without=$(cat "$(dirname "$0")/needs_borrowck.txt"); export without
-one() { [ -z "$without" ] || ! grep -qxF "$1" <<<"$without" || { echo "ok $1: only the borrow checker rejects it"; return; }
+one() { [ -z "$without" ] || ! grep -qxF "$1" <<<"$without" || { echo "NOT RUN $1: only the borrow checker rejects it"; return; }
   [ -d "$1" ] && set -- "$1/main.rs"; edition=$(sed -n 's|^// edition: *\([0-9]*\).*|\1|p' "$1" | head -1); d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; o=$d/o
   gaps=$(sed -n "s|^$1:\([0-9]*\) .*|\1|p" "$known" | sort -u); marked=$(awk '/\/\/~\^* ERROR/ { t = $0; sub(/.*\/\/~/, "", t); sub(/ ERROR.*/, "", t); print NR - length(t) }' "$1" | sort -u)
   [ "$NO_ORACLE" ] || { RUSTC_ICE=0 RUSTC_BOOTSTRAP=1 rustc --edition ${edition:-2021} -A warnings $(sed -n 's|^// rustc: ||p;s|^// flags: ||p' "$1") --emit=obj "$1" -o $o 2>/dev/null; r=$?

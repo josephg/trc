@@ -60,12 +60,14 @@ def main():
             return program, flags, [digest(image, number, program, flags) for image in images]
 
         for program, flags, results in pool.map(compare, enumerate(cases)):
+            # One that all reject alike has compared nothing.
             if results[0].startswith("exit") and len(set(results)) == 1:
-                print(f"not compared: {program} {' '.join(flags)}: {results[0]}", flush=True)
+                bad += 1
+                print(f"NOT COMPARED: {program} {' '.join(flags)}: {results[0]}", flush=True)
             elif len(set(results)) > 1:
                 bad += 1
                 print(f"DIFFERENT {program} {' '.join(flags)}: {results}", flush=True)
-    print(f"{len(cases)} cases, {len(THREADS)} images, {bad} different")
+    print(f"{len(cases)} cases, {len(THREADS)} images, {bad} different or not compared")
     sys.exit(bad != 0)
 
 
