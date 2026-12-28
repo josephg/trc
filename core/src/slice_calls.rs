@@ -184,6 +184,8 @@ impl<'g> Fx<'g> {
                 let l: Vec<_> = l.into_iter().filter(is_it).collect();
                 match l[..] {
                     [f] => Ok((f, args)),
+                    // `panic!()` where the crate of the cases is not there. What it says is not compared.
+                    _ if name == "fail" => Ok((g.core_fn_at("panicking", "panic").ok_or("no panic")?, args)),
                     _ => no(format!("fn {name}: {}", l.len())),
                 }
             }
@@ -402,7 +404,7 @@ impl<'g> Fx<'g> {
         Ok(E::new(ty, V::S(mk(OBJ, i))))
     }
     /// `println!` and `format!`: `args` is a tuple of references.
-    fn s_format(&mut self, text: &str, args: E, ret: Ty, print: bool) -> Res<E> {
+    fn s_format(&mut self, text: &str, args: E, ret: Ty, print: bool, line: bool) -> Res<E> {
         let g = self.g;
         let tys = if args.ty() == t::UNIT { vec![] } else { g.tuple_of(args.ty()).to_vec() };
         let mut l = vec![];
@@ -417,7 +419,7 @@ impl<'g> Fx<'g> {
             let V::S(r) = self.pre0::<false>(E::new(ty, at)).v() else { return no("an argument without a size") };
             l.push((g.deref(ty).1, r));
         }
-        let e = self.s_arguments(text, &l, print).ok_or("a name in a text")?;
+        let e = self.s_arguments(text, &l, line).ok_or("a name in a text")?;
         let (name, home) = if print { ("_print", "std::io::stdio") } else { ("format", "alloc::fmt") };
         let f = NAMES.with(|n| n.borrow().as_ref().unwrap().fns.get(name).cloned().unwrap_or_default());
         let f = f.into_iter().find(|f| g.path_of(g.fns[*f].module) == home).ok_or(format!("no {home}::{name}"))?;
@@ -436,12 +438,13 @@ impl<'g> Fx<'g> {
         }
         let tys = lt::TypesOf { world: o.w, own: &o.code.types };
         match o.code.callees[x.b as usize] {
-            lc::Callee::Fn { id, .. } if matches!(o.w.text(o.w.func(id).name), "print_these" | "format_these") => {
-                let print = o.w.text(o.w.func(id).name) == "print_these";
+            lc::Callee::Fn { id, .. } if matches!(o.w.text(o.w.func(id).name), "print_these" | "print_same_line" | "format_these") => {
+                let name = o.w.text(o.w.func(id).name);
+                let (print, line) = (name != "format_these", name == "print_these");
                 let View::Const(c) = o.code.lists[x.a as usize].view() else { return no("a text that is no literal") };
                 let lc::Const::Str(s) = o.code.consts[c.index()].1 else { return no("a text that is no literal") };
                 let common::token::Literal::Str(text) = o.w.symbols.literal(s) else { return no("text") };
-                self.s_format(&text.to_string(), l[1], ret, print)
+                self.s_format(&text.to_string(), l[1], ret, print, line)
             }
             lc::Callee::Fn { id, args, .. } => {
                 let args = tys.list(args).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;

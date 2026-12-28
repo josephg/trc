@@ -199,6 +199,8 @@ pub struct Drops {
     /// TRIAL, slice.rs: what a panic drops comes from the new reader's table: the node on top, and what `keep` is else.
     pub by_table: bool,
     pub table_top: u32,
+    /// The last instruction that may panic was a drop.
+    pub table_drop: bool,
     pub table_keep: Vec<u32>,
     /// Is a pattern binding what it finds?
     pub binds: bool,

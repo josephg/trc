@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 thread_local! {
+    static NOT: String = std::env::var("SLICE_NOT").unwrap_or_default();
     pub static OFF: Cell<bool> = const { Cell::new(false) };
     pub static LAB: Cell<usize> = const { Cell::new(0) };
     pub static MOVED: Cell<bool> = const { Cell::new(false) };
@@ -33,7 +34,10 @@ fn world() -> Option<&'static lw::World> {
 pub fn wanted(fx: &Fx, f: FnId) -> bool {
     !OFF.get() && std::env::var_os("SLICE_OLD").is_none() && f >= fx.g.base.fns && !fx.g.fns[f].derived() && world().is_some() && {
         let m = fx.g.fns[f].module;
-        m == fx.g.root.peek() && fx.g.name(fx.g.fns[f].name) != "log"
+        let name = fx.g.name(fx.g.fns[f].name);
+        // Those whose text for the lab is not what is compiled.
+        let not = NOT.with(|n| n.split(',').any(|n| n == name));
+        m == fx.g.root.peek() && name != "log" && !not
     }
 }
 pub fn missing(fx: &Fx, f: FnId, what: String) {
@@ -358,6 +362,12 @@ impl<'g> Fx<'g> {
             }
         }
         self.find_flags(o)?;
+        if o.ex.is_empty() {
+            // A closure that is made where nobody comes.
+            self.raw(op::TRAP, Trap::Never.into(), t::UNIT, 0, 0);
+            self.dead = true;
+            return Ok(());
+        }
         let order = slice_order::order(code, fun, &o.ex)?;
         o.ex = order.ex;
         let (go, mut loops): (HashMap<usize, u32>, _) = (order.go.into_iter().collect(), order.loops);

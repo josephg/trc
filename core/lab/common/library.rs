@@ -152,6 +152,8 @@ pub fn fail(text: &str) -> !;
 macro_rules! show { ($($e:expr),* $(,)?) => { { $( Show::show(&$e); )* newline() } }; }
 // TRIAL: the arguments are evaluated and lent as rustc does it; what the text says is for who writes the code.
 macro_rules! println { () => { newline() }; ($f:expr $(, $a:expr)* $(,)?) => { print_these($f, ($(&$a,)*)) }; }
+macro_rules! print { ($f:expr $(, $a:expr)* $(,)?) => { print_same_line($f, ($(&$a,)*)) }; }
+pub fn print_same_line<T>(text: &str, args: T);
 macro_rules! format { ($f:expr $(, $a:expr)* $(,)?) => { format_these($f, ($(&$a,)*)) }; }
 pub fn print_these<T>(text: &str, args: T);
 pub fn format_these<T>(text: &str, args: T) -> String;
