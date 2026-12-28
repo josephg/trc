@@ -46,7 +46,8 @@ def sources():
 
 
 def build(asserts):
-    target = f"{OUT}/target{'-asserts' if asserts else ''}"
+    """In this work tree, as others may build theirs at the same time."""
+    target = f"{CORE}/target/body{'-asserts' if asserts else ''}"
     command = ["cargo", "build", "--release", "-q", "-p", "derust-body-lab", "--target-dir", target]
     environment = dict(os.environ, RUSTFLAGS="-Ctarget-cpu=znver3 -Awarnings" + (" -Cdebug-assertions" if asserts else ""))
     subprocess.run(command, cwd=CORE, env=environment, check=True)
@@ -122,16 +123,20 @@ def main():
     parser.add_argument("--asserts", action="store_true")
     parser.add_argument("--beside", default="imported")
     parser.add_argument("--keep")
+    parser.add_argument("-j", type=int, default=int(os.environ.get("CORES", 2)), help="how many crates at once")
     args = parser.parse_args()
     crates = QUICK if args.quick else CRATES
+    lacking = [x for x in (DATA, f"{LAB}/said/{LAB_BUILD}", f"{LAB}/code/{LAB_BUILD}") if not os.path.isdir(x)]
+    if lacking:
+        print(f"NOT RUN: {', '.join(lacking)}: not on this machine, but on leaf")
+        return 0
     files, digest = sources()
     print(f"built from {CORE}: {files} files, hash {digest}")
     binary = build(args.asserts)
     if args.keep:
         os.makedirs(f"{OUT}/bin", exist_ok=True)
         shutil.copy2(binary, f"{OUT}/bin/{args.keep}")
-    at_once = int(os.environ.get("CORES", 2))
-    with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+    with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         results = list(pool.map(lambda x: judge(binary, x), crates))
     bodies, right, missed, written, differ = 0, 0, 0, 0, []
     for crate, total, good, unseen, code, other in results:
