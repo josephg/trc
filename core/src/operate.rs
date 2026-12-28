@@ -385,14 +385,6 @@ impl<'g> Fx<'g> {
             _ => {}
         }
     }
-    /// `<` at `q` is followed by `-`: together they are a token that nothing takes.
-    #[cold]
-    #[inline(never)]
-    fn no_arrow(&self, q: u32) {
-        if self.g.touches_next(q) {
-            fail(q, "unexpected token: `<-`");
-        }
-    }
     #[inline]
     pub(super) fn binary(&mut self, min: u8, want: Ty, dst: Dst) -> E {
         if self.dr {
@@ -586,8 +578,8 @@ impl<'g> Fx<'g> {
                     if self.eqp == at {
                         fail(at, "invalid left-hand side of assignment");
                     }
-                    if t == k::LT && self.t() == k::MINUS {
-                        self.no_arrow(at);
+                    if t == k::LT && self.t() == half::MINUS {
+                        fail(at, "unexpected token: `<-`");
                     }
                     if !self.castv.is_empty() {
                         self.told_op(at, l.ty());

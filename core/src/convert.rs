@@ -464,7 +464,7 @@ impl<'g> Fx<'g> {
         }
         let before = self.g.tok(self.p.max(2) - 2);
         let is_binary = crate::spans::ends_operand(self.g.tok(self.p.max(3) - 3));
-        if matches!(before, k::BANG | k::MINUS) && !is_binary {
+        if matches!(before.kind(), k::BANG | k::MINUS) && !is_binary {
             self.no_unary(t, self.p - 1);
         }
         let m = format!(

@@ -128,7 +128,7 @@ impl Unlike<'_> {
     }
     /// The operator `sign` before it.
     fn prefixed(&self, sign: &str) -> Vec<Edit> {
-        let is_operand = matches!(self.g.tok(self.from), k::MINUS | k::STAR | k::BANG | k::AND)
+        let is_operand = matches!(self.g.tok(self.from).kind(), k::MINUS | k::STAR | k::BANG | k::AND)
             || !needs_parens(self.g, self.from, self.to);
         if is_operand {
             self.around(sign, "")

@@ -655,7 +655,7 @@ impl<'g> Fx<'g> {
                 self.slot_out();
                 let v = {
                     let e = end - (self.g.tok(end - 1) == k::COMMA) as u32;
-                    self.g.tok(e - 1) == k::DOT && self.g.tok(e - 2) == k::DOT2
+                    self.g.tok(e - 1) == half::DOT && self.g.tok(e - 2) == k::DOT2
                 };
                 if v && !c {
                     fail(end - 1, "C-variadic functions must have a compatible calling convention, like `C`");
@@ -1026,7 +1026,7 @@ impl<'g> Fx<'g> {
                 }
                 self.p = q;
             }
-            let dots = |s: &Self| s.t() == k::DOT2 && s.peek(1) == k::DOT;
+            let dots = |s: &Self| s.t() == k::DOT2 && s.peek(1) == half::DOT;
             if dots(self) {
                 self.variadic(fun, end);
                 continue;
