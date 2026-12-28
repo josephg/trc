@@ -14,6 +14,7 @@ pub mod known;
 pub mod lifetimes;
 pub mod open;
 pub mod overlap;
+pub mod reads;
 mod shared;
 mod show;
 pub mod solve;

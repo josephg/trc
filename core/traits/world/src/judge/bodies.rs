@@ -18,6 +18,8 @@ pub struct Cost {
     waiting: u64,
     clashes: u64,
     missed: u64,
+    /// What the bodies themselves have read, each thing once for each body.
+    reads: u64,
 }
 
 impl std::ops::AddAssign for Cost {
@@ -32,6 +34,7 @@ impl std::ops::AddAssign for Cost {
         self.waiting += other.waiting;
         self.clashes += other.clashes;
         self.missed += other.missed;
+        self.reads += other.reads;
     }
 }
 
@@ -49,6 +52,7 @@ fn play(world: &World, asked: &Asked, body: &Body, rules: Rules, watched: bool) 
     const FUEL: u64 = 3_000_000;
     let mut a = Asker::new(world, rules, Mode::Check);
     a.settings.fuel = FUEL;
+    a.note_reads(world.note_reads);
     a.sees = world.seen_from(&asked.name);
     a.own = own(&body.own);
     let env = world.env_of(body.item);
@@ -106,6 +110,11 @@ fn play(world: &World, asked: &Asked, body: &Body, rules: Rules, watched: bool) 
     cost.steps = a.counts.steps;
     cost.fit = a.counts.fit;
     cost.remembered = a.counts.remembered;
+    if world.note_reads {
+        let start = Instant::now();
+        cost.reads = a.take_reads().len() as u64;
+        cost.time += start.elapsed();
+    }
     if !a.counts.gaps.is_empty() {
         eprintln!("{} {:?}", world.path(body.item), a.counts.gaps);
     }
@@ -158,6 +167,12 @@ pub fn once(options: &Options) {
         }
         row(name_of(rules), &sum);
         println!("{too_deep} bodies too deep, {:.1?} in the solver", sum.time);
+        let (mut answers, mut reads) = (0, 0);
+        world.known(rules, Mode::Check).each(|_, answer| {
+            answers += 1;
+            reads += answer.reads.len();
+        });
+        println!("{answers} answers with {reads} reads, bodies with {} reads", sum.reads);
     }
 }
 

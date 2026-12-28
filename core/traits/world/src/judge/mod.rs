@@ -38,7 +38,8 @@ pub fn files(options: &Options) -> Vec<(String, From)> {
 }
 pub fn load(options: &Options) -> World {
     let start = Instant::now();
-    let world = World::read_all(&options.folder).expect("the files of the world");
+    let mut world = World::read_all(&options.folder).expect("the files of the world");
+    world.note_reads = options.reads;
     eprintln!("{}, read in {:.1?}", world.summary(), start.elapsed());
     world
 }
@@ -95,6 +96,7 @@ pub fn asker<'w>(world: &'w World, asked: &Asked, question: &Question, rules: Ru
         Mode::Check
     };
     let mut asker = Asker::new(world, rules, mode);
+    asker.note_reads(world.note_reads);
     asker.sees = world.seen_from(&asked.name);
     if question.asker == asked::Asker::Body {
         asker.own = own(asked.own_of(question.within));

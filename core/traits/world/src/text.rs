@@ -467,6 +467,10 @@ impl TextWorld {
         world.impls.push(ImplRow { item, row: Some(row) });
     }
 
+    pub fn named(&self, name: &str) -> Item {
+        self.names[name]
+    }
+
     // ---- questions
 
     /// The bounds of an item with these parameters, `<T: Clone> where Vec<T>: Send`.

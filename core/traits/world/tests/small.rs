@@ -1,12 +1,13 @@
 //! What the solver must say in small worlds. The verdicts are rustc's: programs of the same form were given to rustc
 //! 1.101 where that is noted, the others follow from the language.
 use derust_traits::{
-    ids::ImplId,
+    ids::{ImplId, Item},
     items::Items,
     known::{Known, Mode, Rules, Source, Verdict, Verdict::*},
     lifetimes::{Rule, Side},
     open::{Open, Related},
     overlap::{overlap, Observer, Overlap},
+    reads::{Read, ReadKind},
     solve::{Choice, Outcome, Pending, Question, STACK},
     term::Kind,
 };
@@ -614,4 +615,41 @@ fn a_no_binds_nothing() {
     assert_eq!(open.all().len(), 0);
     let Outcome { verdict, .. } = body.asker.try_all(vec![]);
     assert_eq!(verdict, Yes);
+}
+
+/// All that the answer to a question has read, also through other answers.
+fn reads_of(world: &TextWorld, goal: &str) -> Vec<Read> {
+    let mut reads = vec![];
+    on_deep_stack(|| {
+        let mut body = world.body("");
+        body.asker.note_reads(true);
+        let goal = body.goal(goal);
+        let question = Question::new(&body.asker.terms, goal).unwrap();
+        body.asker.ask(question, body.env);
+        let known = world.world.known(Rules::Old, Mode::Check);
+        let mut todo = vec![];
+        known.each(|id, answer| todo.extend((answer.goal == goal).then_some(id)));
+        assert_eq!(todo.len(), 1, "the question has one answer");
+        while let Some(id) = todo.pop() {
+            for read in known.get(id).each_read(&body.asker.terms) {
+                if !reads.contains(&read) {
+                    reads.push(read);
+                    todo.extend(read.as_answer().map(|(_, id)| id));
+                }
+            }
+        }
+    });
+    reads
+}
+#[test]
+fn a_cycle_has_read_what_its_members_read() {
+    let world = world("struct A(Box<B>); struct B(Box<A>, C); struct C(u8);");
+    let reads = reads_of(&world, "A: Send");
+    let is_read = |name: &str| {
+        let Item::Adt(id) = world.named(name) else {
+            panic!("no type {name}")
+        };
+        reads.contains(&Read::of(ReadKind::Inside, id.0))
+    };
+    assert_eq!(["A", "B", "C"].map(is_read), [true; 3], "A, B and C: {reads:?}");
 }

@@ -1,8 +1,17 @@
 //! Goals without inference variables: each has one answer for the project, unless it hangs on what the asking body
 //! defines.
 use super::{assoc::Projected, empty, select::Selected, Asker, Choice, Lifetimes, Lowest, Own, Pending, Relation};
-use crate::{env::Envs, ids::*, items::*, known::*, term::*, terms::Terms};
-use rustc_hash::{FxHashMap, FxHashSet};
+use crate::{
+    env::Envs,
+    heads::Head,
+    ids::*,
+    items::*,
+    known::*,
+    reads::{Read, ReadKind},
+    term::*,
+    terms::Terms,
+};
+use rustc_hash::FxHashMap;
 
 /// A question that `Asker::ask` can answer: about a trait, also under `for<..>`, about what an associated type stands
 /// for, or whether a type makes sense; without inference variables.
@@ -34,18 +43,25 @@ pub(super) struct Search {
     lowest: Lowest,
     /// Levels of nested questions below the one that is worked on.
     height: u16,
-    reads: Vec<Read>,
     /// Answers that hang on what the body itself defines, or that hold for this asker alone, and the levels that were
     /// allowed.
-    own: FxHashMap<Asked, (Found, u16)>,
+    own: FxHashMap<Asked, OwnAnswer>,
 }
 
-#[derive(Clone, Copy)]
+struct OwnAnswer {
+    found: Found,
+    /// The levels that were allowed.
+    allowed: u16,
+    /// It gets no number, so whoever relies on it has read all that it has: this stands for it.
+    read: Option<Read>,
+}
+
 struct Provisional {
     found: Found,
     lowest: Lowest,
     /// No choice was made on the way.
     is_plain: bool,
+    read: Option<Read>,
 }
 
 impl Default for Search {
@@ -55,7 +71,6 @@ impl Default for Search {
             provisional: FxHashMap::default(),
             lowest: Lowest::default(),
             height: 0,
-            reads: vec![],
             own: FxHashMap::default(),
         }
     }
@@ -65,7 +80,6 @@ impl Search {
     pub fn clear(&mut self) {
         empty(&mut self.own);
         empty(&mut self.provisional);
-        self.reads.clear();
     }
     pub fn depth(&self) -> usize {
         self.stack.len()
@@ -89,10 +103,9 @@ impl<'w, I: Items> Asker<'w, I> {
     pub(crate) fn table(&self) -> &'w Known {
         self.items.known(self.rules, self.mode)
     }
-    pub(super) fn note(&mut self, read: Read) {
-        if self.settings.note_reads {
-            self.search.reads.push(read);
-        }
+    /// Of an answer in the table that is used now.
+    fn note_answer(&self, id: AnswerId) {
+        self.items.note(Read::answer(Known::index(self.rules, self.mode), id));
     }
     /// Only those bounds that a goal can come to.
     pub fn cut_env(&self, goal: Term, env: EnvId) -> EnvId {
@@ -124,14 +137,18 @@ impl<'w, I: Items> Asker<'w, I> {
         const ODD: Flags = Flags::ASSOC.or(Flags::OPAQUE).or(Flags::PLACEHOLDER);
         let settings = &self.settings;
         let is_odd = self.relates_lifetimes() || !self.own.is_empty() || self.mode == Mode::Overlap;
-        if goal.is_local() || is_odd || settings.note_reads || !settings.use_known || settings.limit < Known::LOW {
+        if goal.is_local() || is_odd || !settings.use_known || settings.limit < Known::LOW {
             return None;
         }
         let node = self.terms.node(goal);
         if node.flags.any_of(ODD) || !matches!(node.kind, Kind::Trait(_)) {
             return None;
         }
-        self.table().yes(node, self.cut_env(goal, env))
+        let known = self.table().yes(node, self.cut_env(goal, env));
+        if let Some(id) = known {
+            self.note_answer(id);
+        }
+        known
     }
 
     /// The one answer to a question.
@@ -172,7 +189,8 @@ impl<'w, I: Items> Asker<'w, I> {
             return found;
         }
         let without_reason = |verdict| Found { verdict, by: None, value: None, height: 0 };
-        if let Some(&Provisional { found, lowest, .. }) = self.search.provisional.get(&key) {
+        if let Some(&Provisional { found, lowest, read, .. }) = self.search.provisional.get(&key) {
+            self.items.note_some(read);
             self.search.lowest.include(lowest);
             self.search.height = self.search.height.max(found.height);
             return found;
@@ -195,8 +213,8 @@ impl<'w, I: Items> Asker<'w, I> {
             return None;
         }
         let (found, allowed, answer) = if is_own {
-            let &(found, allowed) = self.search.own.get(&(goal, env))?;
-            (found, allowed, None)
+            let own = self.search.own.get(&(goal, env))?;
+            (own.found, own.allowed, None)
         } else {
             let table = self.table();
             let id = table.find(self.terms.node(goal), goal, env)?;
@@ -214,8 +232,9 @@ impl<'w, I: Items> Asker<'w, I> {
         }
         self.counts.hits += 1;
         self.search.height = self.search.height.max(found.height + 1);
-        if let Some(id) = answer {
-            self.note(Read::Answer(id));
+        match answer {
+            Some(id) => self.note_answer(id),
+            None => self.items.note_some(self.search.own[&(goal, env)].read),
         }
         Some(found)
     }
@@ -245,6 +264,11 @@ impl<'w, I: Items> Asker<'w, I> {
         self.search.stack.pop();
         let (lowest, mut height) = (self.search.lowest, self.search.height);
         let mut reads = self.take_back(aside, worked_out);
+        if self.mode != Mode::Overlap && is_own && self.items.is_on() {
+            reads.push(Read::own());
+        }
+        // What it rests on is known to this body only, or not known yet.
+        let is_own = is_own || self.items.is_own(&reads);
         let rests_on_open = lowest.is_below(at) && verdict != Verdict::No;
         self.search.lowest.include(lowest);
         self.search.height = self.search.height.max(if rests_on_open { height } else { height + 1 });
@@ -258,10 +282,6 @@ impl<'w, I: Items> Asker<'w, I> {
             }
         }
         let found = Found { verdict, by, value: finished, height };
-        if self.settings.note_reads {
-            let mut seen = FxHashSet::default();
-            reads.retain(|read| seen.insert(*read));
-        }
         self.trace(|a| {
             let value = found.value.map_or(String::new(), |v| a.show(v));
             format!("{}= {verdict:?} {by:?} {} {value}", " ".repeat(at), a.show(goal))
@@ -274,57 +294,70 @@ impl<'w, I: Items> Asker<'w, I> {
                 other.is_plain &= verdict == Verdict::Yes;
             }
             let is_plain = self.counts.trials == trials;
-            self.search.provisional.insert(key, Provisional { found, lowest, is_plain });
+            let read = self.items.group(reads);
+            self.items.note_some(read);
+            self.search
+                .provisional
+                .insert(key, Provisional { found, lowest, is_plain, read });
             return found;
         }
-        self.end_cycle(at, found, is_own, left);
-        if !self.settings.use_known {
-            return found;
-        }
-        if is_own {
-            let is_better = |old: &(Found, u16)| old.0.verdict == Verdict::TooDeep && left > old.1;
+        let members = self.end_cycle(at);
+        if is_own || !self.settings.use_known {
+            let read = self.items.group(reads);
+            self.items.note_some(read);
+            if !self.settings.use_known {
+                return found;
+            }
+            let is_better = |old: &OwnAnswer| old.found.verdict == Verdict::TooDeep && left > old.allowed;
             if self.search.own.get(&key).is_none_or(is_better) {
-                self.search.own.insert(key, (found, left));
+                self.search.own.insert(key, OwnAnswer { found, allowed: left, read });
             }
+            return found;
+        }
+        self.tidy(&mut reads, goal);
+        let answer = Answer::new(goal, env, found, left, reads.into());
+        let id = self.table().put(self.terms.node(goal), answer);
+        self.note_answer(id);
+        // If the cycle holds, so does everybody on it, for each needs all the others.
+        if found.verdict != Verdict::Yes {
+            return found;
+        }
+        let of_member: &[Read] = if self.items.is_on() {
+            &[Read::answer(Known::index(self.rules, self.mode), id)]
         } else {
-            let answer = Answer::new(goal, env, found, left, reads.into());
-            let id = self.table().put(self.terms.node(goal), answer);
-            self.note(Read::Answer(id));
-        }
-        found
-    }
-    /// The cycle that begins with this answer ends here. If it holds, so does everybody on it, for each needs all the
-    /// others.
-    fn end_cycle(&mut self, at: usize, found: Found, is_own: bool, left: u16) {
-        if self.search.provisional.is_empty() {
-            return;
-        }
-        let mut members = vec![];
-        self.search.provisional.retain(|&key, x| {
-            let is_member = !x.lowest.is_below(at);
-            if is_member {
-                members.push((key, *x));
-            }
-            !is_member
-        });
-        let is_shared = !is_own && self.settings.use_known && !self.settings.note_reads;
-        if found.verdict != Verdict::Yes || !is_shared {
-            return;
-        }
+            &[]
+        };
         for ((goal, env), member) in members {
             if member.is_plain && member.found.verdict == Verdict::Yes && !self.is_about_own(goal) {
                 let found = Found { height: found.height, ..member.found };
-                self.table()
-                    .put(self.terms.node(goal), Answer::new(goal, env, found, left, Box::new([])));
+                let answer = Answer::new(goal, env, found, left, of_member.into());
+                self.table().put(self.terms.node(goal), answer);
             }
         }
+        found
+    }
+    /// Leaves out what is there twice, and what the goal itself says that it read: see `Answer::implied`.
+    fn tidy(&self, reads: &mut Vec<Read>, goal: Term) {
+        if reads.is_empty() {
+            return;
+        }
+        self.items.tidy(reads);
+        let implied = implied_by(&self.terms, goal);
+        reads.retain(|read| !implied.contains(&Some(*read)));
+    }
+    /// The cycle that begins at this place ends. Those that were on it.
+    fn end_cycle(&mut self, at: usize) -> Vec<(Asked, Provisional)> {
+        if self.search.provisional.is_empty() {
+            return vec![];
+        }
+        self.search.provisional.extract_if(|_, x| !x.lowest.is_below(at)).collect()
     }
 
     fn put_aside(&mut self) -> Aside {
         Aside {
             lowest: std::mem::take(&mut self.search.lowest),
             height: std::mem::take(&mut self.search.height),
-            reads: std::mem::take(&mut self.search.reads),
+            reads: self.items.swap_reads(vec![]),
             relations: std::mem::take(&mut self.for_lifetimes.relations),
             lifetimes: std::mem::replace(&mut self.lifetimes, Lifetimes::Erased),
             placeholders: std::mem::take(&mut self.for_lifetimes.placeholders),
@@ -343,7 +376,7 @@ impl<'w, I: Items> Asker<'w, I> {
         self.first = aside.first;
         self.verdict_only = aside.verdict_only;
         self.ran_deep |= aside.ran_deep || verdict == Verdict::TooDeep;
-        std::mem::replace(&mut self.search.reads, aside.reads)
+        self.items.swap_reads(aside.reads)
     }
     /// The placeholders of a goal count as made before all else, and each lifetime that was left out gets a variable
     /// that can name none of them.
@@ -444,4 +477,18 @@ fn swap_placeholders(terms: &mut Terms, term: Term, from: &[Term], to: &[Term]) 
         }
         from.iter().position(|&f| f == t).map(|i| to[i])
     })
+}
+
+/// What the answer to a goal has read in any case.
+pub(crate) fn implied_by(terms: &Terms, goal: Term) -> [Option<Read>; 4] {
+    match terms.kind(goal) {
+        Kind::Trait(id) | Kind::NotTrait(id) => [
+            Some(Read::of(ReadKind::Trait, id.0)),
+            Some(Read::of(ReadKind::Blanket, id.0)),
+            Some(Read::of(ReadKind::Special, id.0)),
+            Head::of(terms, terms.child(goal, 0)).map(|head| Read::bucket(id, head)),
+        ],
+        Kind::Assoc(id) => [Some(Read::of(ReadKind::Assoc, id.0)), None, None, None],
+        _ => [None; 4],
+    }
 }

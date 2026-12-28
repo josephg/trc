@@ -5,6 +5,7 @@
                                     half a minute: a step of tools/check.py --landing
     core/traits/check.py --full     the whole comparison with both solvers of rustc, about four minutes: a step of tools/check.py
     core/traits/check.py --only X   only the runs whose name has X in it
+    core/traits/check.py --reads    with one of these: each answer notes what it reads, and must be the same
     core/traits/check.py --write    with one of these: writes what comes out into expected/, once a difference is understood
 
 It builds from this folder, asks what rustc asked, and compares each table with expected/. The questions and rustc's answers
@@ -86,6 +87,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--reads", action="store_true")
     parser.add_argument("--only", default="")
     parser.add_argument("--data", default=DATA)
     args = parser.parse_args()
@@ -114,6 +116,7 @@ def comparison(args):
     for name, (command, folder, *more) in runs(args.full or args.only):
         if args.only not in name:
             continue
+        more += ["--reads"] if args.reads else []
         done = subprocess.run([program, command, f"{args.data}/{folder}", *more], capture_output=True, text=True)
         path = f"{HERE}/expected/{name}.txt"
         for what, n in compared(done.stdout).items():

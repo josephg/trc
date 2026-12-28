@@ -1,6 +1,12 @@
 //! What must hold whatever is asked, tried on real questions.
 use super::{speed::*, *};
-use derust_traits::{heads::Head, items::Scheme, lifetimes::*, solve};
+use derust_traits::{
+    heads::Head,
+    items::Scheme,
+    lifetimes::*,
+    reads::{Read, ReadKind},
+    solve,
+};
 use derust_traits_world::asked::{RelationKind as Said, Said as Answer};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -241,7 +247,7 @@ fn edits(world: &mut World, asked: &[Asked]) -> u64 {
     for asked in asked {
         for question in &asked.questions {
             let mut a = asker(world, asked, question, Rules::Old);
-            a.settings.note_reads = true;
+            a.note_reads(true);
             answer(&mut a, question, env_of(world, question));
         }
     }
@@ -254,7 +260,7 @@ fn edits(world: &mut World, asked: &[Asked]) -> u64 {
     let all = answers(&all);
     let reads: usize = all.iter().map(|(_, a)| a.reads.len()).sum();
     let reads_later = |&&(id, a): &&(AnswerId, &derust_traits::known::Answer)| {
-        a.reads.iter().any(|r| matches!(r, Read::Answer(other) if *other >= id))
+        a.reads.iter().any(|r| r.as_answer().is_some_and(|(_, other)| other >= id))
     };
     let later = all.iter().filter(reads_later).count();
     println!(
@@ -281,24 +287,25 @@ fn edits(world: &mut World, asked: &[Asked]) -> u64 {
         let an_impl = shared.impl_(gone);
         let terms = Terms::new(shared.terms());
         let list = match Head::of(&terms, terms.child(an_impl.head.erased, 0)) {
-            Some(head) => Read::Bucket(an_impl.of, head),
-            None => Read::Blanket(an_impl.of),
+            Some(head) => Read::bucket(an_impl.of, head),
+            None => Read::of(ReadKind::Blanket, an_impl.of.0),
         };
         let sieve = Asker::new(shared, Rules::Old, Mode::Check);
         let (mut dead, mut fitting) = (FxHashSet::default(), FxHashSet::default());
         for (id, answer) in &all {
             let reads = |dead: &FxHashSet<AnswerId>, what: Read| {
                 answer
-                    .reads
-                    .iter()
-                    .any(|&read| read == what || matches!(read, Read::Answer(other) if dead.contains(&other)))
+                    .each_read(&terms)
+                    .any(|read| read == what || read.as_answer().is_some_and(|(_, other)| dead.contains(&other)))
             };
             if reads(&dead, list) {
                 dead.insert(*id);
             }
             // Finer: the goal itself says whether the impl could have mattered.
             let is_about = terms.kind(answer.goal) == Kind::Trait(an_impl.of);
-            if reads(&fitting, Read::Impl(gone)) || is_about && sieve.may_fit(an_impl.head.erased, answer.goal) {
+            if reads(&fitting, Read::of(ReadKind::Impl, gone.0))
+                || is_about && sieve.may_fit(an_impl.head.erased, answer.goal)
+            {
                 fitting.insert(*id);
             }
         }

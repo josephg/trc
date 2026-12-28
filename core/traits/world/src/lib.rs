@@ -57,6 +57,9 @@ pub struct World {
     sees: FxHashMap<Box<str>, Crates>,
     crate_names: FxHashMap<CrateId, Box<str>>,
     item_envs: FxHashMap<ItemNumber, EnvId>,
+
+    /// Whether those who ask note what they read, as in a process that takes in edits.
+    pub note_reads: bool,
 }
 
 struct ImplRow {
@@ -96,6 +99,7 @@ impl World {
             sees: FxHashMap::default(),
             crate_names: FxHashMap::default(),
             item_envs: FxHashMap::default(),
+            note_reads: false,
         }
     }
 

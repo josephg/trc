@@ -184,7 +184,7 @@ impl<'w, I: Items> Asker<'w, I> {
 
     fn variances_of(&self, kind: Kind) -> &'w [Variance] {
         match kind {
-            Kind::Adt(id) => self.items.adt(id).map_or(&[], |adt| &adt.variances),
+            Kind::Adt(id) => self.items.adt(id).map_or(&[], |adt| adt.variances),
             _ => &[],
         }
     }

@@ -19,10 +19,18 @@ mod unify;
 mod unsize;
 mod variables;
 
-use crate::{ids::*, items::*, known::*, term::*, terms::Terms};
+use crate::{
+    ids::*,
+    items::*,
+    known::*,
+    reads::{Read, ReadKind, Rows},
+    term::*,
+    terms::Terms,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
+pub(crate) use answers::implied_by;
 pub use answers::Question;
 pub use fit::Fit;
 pub use placeholders::{Relation, RelationKind};
@@ -79,8 +87,6 @@ pub struct Settings {
     pub fuel: u64,
     /// Look at what the crate sees even for goals without variables. The answer then is good for that crate only.
     pub strict_view: bool,
-    /// Note in each answer what it read.
-    pub note_reads: bool,
     /// For tests: do not use what is known already.
     pub use_known: bool,
     /// For tests: keep only the bounds that a goal can come to.
@@ -97,7 +103,6 @@ impl Default for Settings {
             limit: 512,
             fuel: 1_000_000,
             strict_view: false,
-            note_reads: false,
             use_known: true,
             cut_bounds: true,
             without: None,
@@ -254,7 +259,7 @@ enum Lifetimes {
 ///
 /// It goes as deep as the types and proofs do, so its thread needs a large stack: `STACK`.
 pub struct Asker<'w, I> {
-    pub items: &'w I,
+    pub(crate) items: Rows<'w, I>,
     pub terms: Terms<'w>,
     rules: Rules,
     mode: Mode,
@@ -302,7 +307,7 @@ const NESTING: u32 = 1500;
 impl<'w, I: Items> Asker<'w, I> {
     pub fn new(items: &'w I, rules: Rules, mode: Mode) -> Self {
         Asker {
-            items,
+            items: Rows::new(items),
             terms: Terms::new(items.terms()),
             rules,
             mode,
@@ -328,6 +333,19 @@ impl<'w, I: Items> Asker<'w, I> {
             counts: Counts::default(),
         }
     }
+    /// Whether each answer notes what it has read, and this asker what it has read itself. For a process that takes in
+    /// edits.
+    pub fn note_reads(&mut self, on: bool) {
+        self.items.switch(on);
+    }
+    /// What was read since this was called last, outside of answers and with the answers that were used, each once.
+    pub fn take_reads(&mut self) -> Vec<Read> {
+        let mut reads = self.items.swap_reads(vec![]);
+        self.items.tidy(&mut reads);
+        reads.retain(|read| read.kind() != ReadKind::Own);
+        reads
+    }
+
     /// Ready for the next body of the same crate, with nothing left of the last one but the memory that it used.
     pub fn next_body(&mut self) {
         self.terms.clear();
@@ -336,6 +354,7 @@ impl<'w, I: Items> Asker<'w, I> {
         self.for_lifetimes.clear();
         self.search.clear();
         self.forms.clear();
+        self.items.clear();
         self.first = Choice::Undecided;
         self.ran_deep = false;
         self.counts = Counts::default();
