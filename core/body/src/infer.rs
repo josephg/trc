@@ -116,7 +116,13 @@ impl<'w, W: Items> Infer<'w, W> {
     pub fn kind(&self, ty: Ty) -> TyKind {
         self.raw(self.shallow(ty))
     }
+    /// What it is, without its parts: quicker than `kind` for who only asks which kind it is.
+    #[inline]
+    pub fn head(&self, ty: Ty) -> TermKind {
+        self.a.terms.kind(self.shallow(ty))
+    }
     /// With all that is known put in.
+    #[inline]
     pub fn resolve(&mut self, ty: Ty) -> Ty {
         self.a.resolve(ty)
     }
@@ -296,6 +302,7 @@ impl<'w, W: Items> Infer<'w, W> {
         self.a.unbound(ty, &mut all);
         all.first().copied()
     }
+    #[inline]
     pub fn has_open(&mut self, ty: Ty) -> bool {
         self.a.terms.has(ty, Flags::VAR) && {
             let ty = self.resolve(ty);

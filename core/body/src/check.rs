@@ -15,7 +15,7 @@ use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::told::{PathPart, Written};
 use crate::ty_parse::TyParser;
-use crate::types::{AssocId, Ty, TyKind, Tys};
+use crate::types::{AssocId, Ty, Tys};
 use crate::walk::Cx;
 use derust_traits::term::Kind as TermKind;
 use rustc_hash::FxHashMap;
@@ -766,7 +766,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     pub fn done_to(&mut self, val: Val, first: u32, last: u32) -> Val {
         let mut val = Val { first, last, fact: None, ..val };
-        if val.ty == self.sol.ty.plain.never || self.sol.ty.kind(val.ty) == TyKind::Never {
+        if self.sol.ty.shallow(val.ty) == self.sol.ty.plain.never {
             self.s.f.diverges = true
         }
         if self.facts.is_some() {

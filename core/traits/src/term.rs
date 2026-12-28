@@ -376,7 +376,9 @@ impl Node {
         }
     }
     pub fn is(&self, kind: Kind, children: &[Term]) -> bool {
-        self.kind == kind && *self.children == *children
+        // One by one: most have one or two, for which a call that compares memory takes longer than the comparison.
+        let same = |(a, b): (&Term, &Term)| a == b;
+        self.kind == kind && self.children.len() == children.len() && self.children.iter().zip(children).all(same)
     }
 }
 

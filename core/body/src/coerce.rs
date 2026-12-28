@@ -127,13 +127,35 @@ impl<W: Door> Solver<'_, W> {
     /// Makes a value of type `from` one of type `to`, if Rust does that unseen.
     pub fn coerce(&mut self, from: Ty, to: Ty) -> Option<Adj> {
         let (a, b) = (self.ty.shallow(from), self.ty.shallow(to));
-        // A reference is borrowed anew also if nothing changes: of `&mut`, only so it can be used again.
-        let behind = matches!(self.ty.raw(a), TyKind::Ref { .. })
-            || matches!(self.ty.raw(a), TyKind::Adt(adt, _) if adt == self.lang.box_);
-        if a == b && !behind {
-            return Some(Adj::default());
+        let ka = self.ty.raw(a);
+        if a == b {
+            // A reference is borrowed anew also if nothing changes: of `&mut`, only so it can be used again.
+            let quick = match ka {
+                TyKind::Ref { mutable, to } => {
+                    let same = Adj { derefs: 1, auto: Some(mutable), ..Adj::default() };
+                    (!self.may_unsize_to_itself(to)).then_some(same)
+                }
+                TyKind::Adt(adt, _) if adt == self.lang.box_ => None,
+                _ => Some(Adj::default()),
+            };
+            if let Some(quick) = quick {
+                debug_assert!(!matches!(ka, TyKind::Ref { .. }) || self.coerce_to_other(a, ka, b) == Some(quick));
+                return Some(quick);
+            }
         }
-        let (ka, kb) = (self.ty.raw(a), self.ty.raw(b));
+        self.coerce_to_other(a, ka, b)
+    }
+    /// rustc takes `dyn T` to itself, and a struct that ends in such, for a loss of size.
+    fn may_unsize_to_itself(&self, ty: Ty) -> bool {
+        match self.ty.kind(ty) {
+            TyKind::Dyn(..) => true,
+            TyKind::Adt(_, args) => args.len > 0,
+            _ => false,
+        }
+    }
+    /// The full rules.
+    fn coerce_to_other(&mut self, a: Ty, ka: TyKind, b: Ty) -> Option<Adj> {
+        let kb = self.ty.raw(b);
         if ka == TyKind::Never {
             self.ty.mark_never(b);
             return Some(Adj { never: true, ..Adj::default() });

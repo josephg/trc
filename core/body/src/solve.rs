@@ -15,7 +15,7 @@ use derust_traits::items::Scheme;
 use derust_traits::known::{Source, Verdict};
 use derust_traits::open::{Open, QuestionId, Related, Try};
 use derust_traits::solve::{Choice, Declared, Outcome, Own, Pending};
-use derust_traits::term::{Flags, Kind as TermKind, Primitive};
+use derust_traits::term::{Flags, Kind as TermKind, Mutability, Primitive};
 use derust_traits::terms::{Noted as Mark, Terms};
 use rustc_hash::FxHashMap;
 
@@ -508,7 +508,13 @@ impl<'w, W: Door> Solver<'w, W> {
         }
     }
     /// Asks what came up since.
+    #[inline]
     pub fn flush(&mut self, tok: u32) {
+        if !self.s.fresh.is_empty() {
+            self.register_fresh(tok)
+        }
+    }
+    fn register_fresh(&mut self, tok: u32) {
         for i in 0..self.s.fresh.len() {
             self.register(self.s.fresh[i], tok, None)
         }
@@ -642,32 +648,19 @@ impl<'w, W: Door> Solver<'w, W> {
 
     pub fn is_copy(&mut self, ty: Ty) -> Tri {
         let ty = self.ty.shallow(ty);
-        match self.ty.raw(ty) {
-            TyKind::Bool
-            | TyKind::Char
-            | TyKind::Never
-            | TyKind::Int(_)
-            | TyKind::Float(_)
-            | TyKind::FnDef(..)
-            | TyKind::FnPtr(_)
-            | TyKind::Ptr { .. }
-            | TyKind::Error => Tri::Yes,
-            TyKind::Ref { mutable, .. } => {
-                if mutable {
-                    Tri::No
-                } else {
-                    Tri::Yes
-                }
-            }
-            TyKind::Var(_) => {
-                if self.ty.is_open(ty) {
-                    Tri::Maybe
-                } else {
-                    Tri::Yes
-                }
-            }
-            TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(..) => Tri::No,
-            TyKind::Tuple(tys) if tys.len == 0 => Tri::Yes,
+        match self.ty.a.terms.kind(ty) {
+            TermKind::Primitive(Primitive::Str) | TermKind::Slice | TermKind::Dyn => Tri::No,
+            TermKind::Primitive(_)
+            | TermKind::Function(_)
+            | TermKind::FnPointer(..)
+            | TermKind::Pointer(_)
+            | TermKind::Ref(Mutability::Not)
+            | TermKind::Error => Tri::Yes,
+            TermKind::Ref(Mutability::Mut) => Tri::No,
+            TermKind::TypeVar(_) => Tri::Maybe,
+            // Of a number that is not told yet, whichever it is; a constant's is never asked.
+            kind if kind.variable().is_some() => Tri::Yes,
+            TermKind::Tuple if ty == self.ty.plain.unit => Tri::Yes,
             _ => {
                 if let Some(known) = self.marked(ty, Mark::Copy) {
                     return known;

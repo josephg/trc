@@ -12,6 +12,7 @@ use crate::solve::{Tri, Within};
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::told::PathTo;
 use crate::types::{IntTy, Ty, TyKind, Tys};
+use derust_traits::term::{Kind as TermKind, Primitive};
 
 /// A call whose arguments are read.
 pub struct Call {
@@ -188,13 +189,18 @@ impl<W: Door> Check<'_, '_, W> {
         is
     }
     fn ends_unsized_within(&mut self, ty: Ty, within: &mut Within<bool>) -> bool {
+        const STR: TermKind = TermKind::Primitive(Primitive::Str);
+        match self.sol.ty.head(ty) {
+            TermKind::Slice | STR | TermKind::Dyn => return true,
+            TermKind::Adt(_) => {}
+            _ => return false,
+        }
         match self.sol.ty.kind(ty) {
-            TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..) => true,
             // Only an argument can bring one in.
             TyKind::Adt(adt, args)
                 if (0..args.len).any(|n| {
-                    let arg = self.sol.ty.kind(self.sol.ty.item(args, n));
-                    matches!(arg, TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..) | TyKind::Adt(..))
+                    let arg = self.sol.ty.head(self.sol.ty.item(args, n));
+                    matches!(arg, TermKind::Slice | STR | TermKind::Dyn | TermKind::Adt(_))
                 }) =>
             {
                 let item = self.sol.adt(adt);

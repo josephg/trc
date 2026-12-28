@@ -192,10 +192,15 @@ impl<I: Items> Asker<'_, I> {
         self.variables.shallow(&self.terms, term)
     }
     /// With all bindings put in.
+    #[inline]
     pub fn resolve(&mut self, term: Term) -> Term {
-        if !self.terms.has(term, Flags::VAR) {
-            return term;
+        if self.terms.has(term, Flags::VAR) {
+            self.put_bindings_in(term)
+        } else {
+            term
         }
+    }
+    fn put_bindings_in(&mut self, term: Term) -> Term {
         // Without a new binding a term that had nothing to put in still has nothing, for undoing takes only away. What
         // another one came to be holds until something is undone.
         let now = self.variables.bindings;
