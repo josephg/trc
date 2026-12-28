@@ -441,7 +441,7 @@ impl Cx<'_> {
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
             _ => return vec![],
         };
-        crate::ceval::fields(g, a);
+        crate::fields::need(g, a);
         let (f, n) = match v {
             None => (g.adts[a].fields, g.adts[a].nfields),
             Some(v) => (g.variants[v].fields, g.variants[v].nfields),
@@ -508,7 +508,7 @@ impl Cx<'_> {
             Tk::Struct(a) | Tk::Enum(a) => (a, &[]),
             _ => return false,
         };
-        crate::ceval::fields(g, a);
+        crate::fields::need(g, a);
         if g.is_union(c.ty) {
             return false;
         }

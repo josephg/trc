@@ -440,7 +440,7 @@ pub fn follow(g: &G, is: impl Fn(u32) -> bool) {
             changed.bytes[n + 8 + from..n + 8 + n].copy_from_slice(&new[from..]);
         }
         if changed.bytes != g.ob(o as usize).bytes {
-            crate::ceval::fill(g, o, changed);
+            g.fill_obj(o, changed);
         }
     };
     for (o, q) in g.located.lock().unwrap().iter().filter(|x| is(x.1)) {

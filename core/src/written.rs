@@ -274,7 +274,6 @@ impl<'g> Fx<'g> {
             if g.aliases[a].state.peek() == AliasIs::Read {
                 continue;
             }
-            crate::ceval::ran();
             let read = |fx: &mut Self| {
                 fx.reset();
                 (fx.missed, fx.bad) = (1, t::UNIT);
@@ -290,7 +289,7 @@ impl<'g> Fx<'g> {
             let Err(e) = guard(|| read(self)) else { continue };
             if g.old.making
                 || g.aliases[a].state.peek() != AliasIs::Reading
-                || !(crate::ceval::ran()
+                || !(e.is_of_run
                     || e.msg.starts_with("constant evaluation overflows")
                     || e.msg.starts_with("attempt to ")
                     || e.msg.starts_with("the size for values of")

@@ -1399,8 +1399,8 @@ impl<'g> Fx<'g> {
         if self.conc(a) {
             let v = crate::ceval::inst(g, c, a);
             let x = &g.kinsts[v]; // `obj` may still change if it is a scalar
-            if x.scalar {
-                return E::new(ty, S(self.imm(x.val)));
+            if let Some(v) = x.number() {
+                return E::new(ty, S(self.imm(v)));
             }
             return self.const_use(E::new(ty, L(mk(OBJ, x.obj.get()), 0)), x.holds);
         }
@@ -1413,12 +1413,12 @@ impl<'g> Fx<'g> {
         }
         let r = self.raw(op::ACADDR, Mode::NONE, t::USIZE, c.bits(), a.bits());
         self.roots.push((r, ty));
-        self.const_use(E::new(ty, L(r, 0)), 3)
+        self.const_use(E::new(ty, L(r, 0)), Holds::ANYTHING)
     }
     /// The const at the place `e`, in which there may be what `holds` says. One that `&` can change is copied at once,
     /// others when they are (`own`). One that is not known yet is copied by its type; if it turns out to hold neither,
     /// `PICK` takes the shared one. What needs drop waits for `addr_of`, since nobody may borrow it.
-    pub(super) fn const_use(&mut self, e: E, holds: u8) -> E {
+    pub(super) fn const_use(&mut self, e: E, holds: Holds) -> E {
         let t = self.sh(e.ty());
         if self.cmode || self.is_var(t) || self.cls(t) != Cls::Agg {
             return self.pre(e);
@@ -1427,12 +1427,12 @@ impl<'g> Fx<'g> {
         if !nd && !cells {
             return self.pre(e);
         }
-        if holds == 0 {
+        if holds == Holds::NOTHING {
             return e;
         }
         let L(p, _) = e.v() else { return self.pre(e) };
         let late = rk(p) != OBJ;
-        if late && nd || !cells || holds & 1 == 0 {
+        if late && nd || !cells || !holds.has(Holds::CELL) {
             return self.pre(e);
         }
         let L(q, _) = self.temp(e).v() else { unreachable!() };
@@ -1494,7 +1494,7 @@ impl<'g> Fx<'g> {
         }
         let r = self.raw(op::ACADDR, Mode::NONE, t::USIZE, c.bits(), none.bits());
         self.roots.push((r, k.ty.peek()));
-        self.const_use(E::new(k.ty.peek(), L(r, 0)), 3)
+        self.const_use(E::new(k.ty.peek(), L(r, 0)), Holds::ANYTHING)
     }
     pub(super) fn const_place(&mut self, c: ConstId) -> E {
         let k = &self.g.consts[c];
@@ -1537,8 +1537,8 @@ impl<'g> Fx<'g> {
             crate::ceval::need(self.g, c);
         }
         let c = &self.g.consts[c];
-        if c.scalar.peek() && !c.kind.is_static() {
-            return E::new(c.ty.peek(), S(self.imm(c.val.peek())));
+        if let Some(v) = c.number().filter(|_| !c.kind.is_static()) {
+            return E::new(c.ty.peek(), S(self.imm(v)));
         }
         let p = mk(OBJ, c.obj.peek());
         E::new(
@@ -1700,7 +1700,7 @@ impl<'g> Fx<'g> {
         match dk(vd) {
             d::FN => {
                 if !self.g.sigs.peek() {
-                    crate::ceval::early_sig(self.g, FnId::of(vd));
+                    crate::decls::early_sig(self.g, FnId::of(vd));
                 }
                 let b = self.args.len();
                 let f = &self.g.fns[FnId::of(vd)];

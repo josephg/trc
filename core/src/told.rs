@@ -97,6 +97,7 @@ words! {
     ModId: AtomicU32, x => x.bits(), b => ModId::at(b);
     ModuleRun: AtomicU64, x => (x.first.bits() as u64) << 32 | x.n as u64,
         b => ModuleRun { first: ModId::at((b >> 32) as u32), n: b as u32 };
+    Holds: AtomicU8, x => x.bits(), b => Holds::of_bits(b);
     Nature: AtomicU8, x => x.bits(), b => Nature::of_bits(b);
     Ty: AtomicU32, x => x.bits(), b => Ty::of_bits(b);
     CallableBits: AtomicU32, x => x.bits(), b => CallableBits::of_bits(b);

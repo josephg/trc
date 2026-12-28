@@ -1154,7 +1154,7 @@ impl G {
                 self.lay_ok(ty, (f.size as u64).saturating_mul(self.count(n)), f.lg)
             }
             Tk::Struct(a) | Tk::Enum(a) => {
-                crate::ceval::fields(self, a);
+                crate::fields::need(self, a);
                 let ad = self.adts[a];
                 let _in = Inside::enter(self, ty, &ad);
                 if ad.np != 0 {
@@ -1177,7 +1177,7 @@ impl G {
                 l
             }
             Tk::App(a, s) => {
-                crate::ceval::fields(self, a);
+                crate::fields::need(self, a);
                 let ad = self.adts[a];
                 let _in = Inside::enter(self, ty, &ad);
                 let args = self.list(s);
@@ -1242,7 +1242,7 @@ impl G {
         if x.state.peek() == DiscIs::Known {
             x.disc.peek()
         } else {
-            crate::ceval::disc(self, v)
+            crate::discriminants::need(self, v)
         }
     }
     /// Is `t` an enum without fields, held in a register? May be asked before its layout can be computed.
@@ -1265,7 +1265,7 @@ impl G {
             self.variants.slice(a.variants, a.nvariants as usize).iter()
         };
         if vs().any(|v| v.kind != Form::Unit) {
-            crate::ceval::fields(self, a);
+            crate::fields::need(self, a);
         }
         self.adts[a].drop.is_none()
             && !self.adts[a].int_type().is_some_and(crate::fx::wide::is_wide)
@@ -1277,7 +1277,7 @@ impl G {
     /// What a constructor of `a` needs, if constants are evaluated before all fields and discriminants are known.
     #[cold]
     pub fn early(&self, a: AdtId) {
-        crate::ceval::fields(self, a);
+        crate::fields::need(self, a);
         let x = self.adts[a];
         if x.np != 0 {
             if x.is_enum() {

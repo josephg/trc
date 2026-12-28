@@ -363,6 +363,10 @@ impl G {
     pub fn old_code(&self, o: usize) -> CodeRef {
         self.old_head(o).1.code
     }
+    /// Gives object `o` this value. Its place is a new one: another thread may be looking at the old.
+    pub fn fill_obj(&self, o: u32, x: Obj) {
+        self.objs.row(o as usize).set(Box::leak(Box::new(x)));
+    }
     /// Object with a key of its own.
     pub fn new_obj(&self, o: Obj) -> u32 {
         self.objs.has_room();

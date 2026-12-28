@@ -20,7 +20,7 @@ impl Fx<'_> {
         let want = if self.unsized_(want) { Ty::NONE } else { want };
         let e = self.apart(want, false);
         if let L(..) = e.v() {
-            self.const_use(e, 3)
+            self.const_use(e, Holds::ANYTHING)
         } else {
             e
         }
@@ -1014,7 +1014,7 @@ impl Fx<'_> {
                     self.tq.clear();
                     return (c.ty.peek() != t::UNIT
                         && (!self.nd(c.ty.peek()) && !g.cells(c.ty.peek())
-                            || c.np == 0 && !c.scalar.peek() && c.holds.peek() == 0))
+                            || c.np == 0 && !c.scalar.peek() && c.holds.peek() == Holds::NOTHING))
                         .then_some(q);
                 }
                 let (td, vd) = if u.kind() == k::LC && !self.nostruct {
@@ -1280,7 +1280,7 @@ impl Fx<'_> {
             obj: Told::new(0),
             scalar: Told::new(false),
             over: Told::new(false),
-            holds: Told::new(0),
+            holds: Told::new(Holds::NOTHING),
             import: ExternalBits::NONE,
             igt: 0,
             home: HomeBits::OWN,
@@ -1346,7 +1346,7 @@ impl<'g> Fx<'g> {
     /// How many parameters struct `a` has, and its fields.
     fn prom_fields(&self, a: AdtId) -> (u32, &'g [Field]) {
         let g = self.g;
-        crate::ceval::fields(g, a);
+        crate::fields::need(g, a);
         let a = &g.adts[a];
         (a.np as u32, g.fields.slice(a.fields, a.nfields as usize))
     }

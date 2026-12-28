@@ -2,7 +2,7 @@
 //! them. A constant argument is the type `Tk::Val`, so that it is inferred, substituted and compared as types are; a
 //! parameter is `Tk::Param` as others are. Only an array type looks into them: see `Len`.
 use super::*;
-use crate::ceval::{Around, TypeParam};
+use crate::ceval::{Around, TypeParam, Unnamed};
 
 /// In place of the type of a const parameter: not known here.
 const ANYT: Ty = t::NEVER;
@@ -562,14 +562,21 @@ impl Fx<'_> {
             params: &params,
             bounds: &bounds,
         };
+        let constant = Unnamed {
+            p,
+            module: self.module,
+            around,
+            ty: if int { t::I64 } else { ty },
+            is_operand: one,
+        };
         if is_wide(ty) {
             self.chk.truncate(checks);
-            return (ty, crate::ceval::anon128(self.g, p, self.module, around, ty, one).0);
+            return (ty, constant.number(self.g).0);
         }
         if !int && !self.plain(ty) {
             return if (ty == want || want == Ty::NONE && ty != t::UNIT) && self.as_tree(ty) {
                 self.chk.truncate(checks);
-                (ty, crate::ceval::anon_tree(self.g, p, self.module, around, ty, one).bits() as i128)
+                (ty, constant.argument(self.g).bits() as i128)
             } else {
                 (t::UNIT, 0)
             };
@@ -579,9 +586,7 @@ impl Fx<'_> {
         // the end of a body does.
         let known = self.b.cval(r).filter(|_| self.chk.len() == checks && self.pos() == n0);
         self.chk.truncate(checks);
-        let v = known.unwrap_or_else(|| {
-            crate::ceval::anon(self.g, p, self.module, around, if int { t::I64 } else { ty }, one).0
-        });
+        let v = known.unwrap_or_else(|| constant.number(self.g).0 as i64);
         (if int { t::NEVER } else { ty }, v as i128)
     }
     /// A constant without a name is read, in the scope of what is around it.

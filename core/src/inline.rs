@@ -1252,7 +1252,7 @@ impl<'g> Inl<'g> {
         } else {
             let i = self.s.ins[ri(a)];
             let v = crate::ceval::inst(g, ConstId::at(i.a), Ty::of_bits(i.b));
-            if g.kinsts[v].holds != 0 {
+            if g.kinsts[v].holds != Holds::NOTHING {
                 return None;
             }
             g.ob(crate::ceval::obj(g, v) as usize)
@@ -2217,7 +2217,8 @@ impl<'g> Inl<'g> {
                 }
                 op::PICK => {
                     let k = b.insts[ri(i.a)];
-                    let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), rt(Ty::of_bits(k.b)))].holds != 0;
+                    let own =
+                        g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), rt(Ty::of_bits(k.b)))].holds != Holds::NOTHING;
                     self.at(b, &w, if own { i.b } else { i.a })
                 }
                 op::ISVAR | op::DISC | op::SETVAR => {

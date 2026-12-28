@@ -2,7 +2,9 @@
 //! allowed. `signatures` does it in order; bodies come after that, in `instances.rs` and `fx.rs`.
 use crate::lex::Token;
 use crate::{
-    attr, attrform, cabi, ceval, collect,
+    attr, attrform, cabi,
+    ceval::{self, Evaluator},
+    collect,
     derives::{copies, copy_fields, derived_bounds, derived_fields, derives},
     entry, fx,
     fx::{Fx, PutsOff},
@@ -13,7 +15,7 @@ use crate::{
     structs::{discs, drop_bounds, finite, laid, occur, occur_lifetimes, packed_tail, unions},
     subt,
 };
-use std::sync::atomic::Ordering::*;
+use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 /// Resolves some signatures and publishes their parameter lists. Returns the deferred ones.
 pub fn sig_batch(g: &G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, lazy: bool) -> Vec<FnId> {
@@ -67,6 +69,32 @@ pub fn sig_batch(g: &G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, lazy: bool)
     }
     late
 }
+/// Reads the signature of `f`, for a constant that comes before all are read. That happens again later, with the same
+/// result.
+#[cold]
+pub fn early_sig(g: &G, f: FnId) {
+    if f < g.base.fns.max(NBF) {
+        return;
+    }
+    thread_local! {
+        /// Those that this thread is reading, each for the one before.
+        static READING: RefCell<Vec<FnId>> = const { RefCell::new(vec![]) };
+    }
+    if READING.with(|all| all.borrow().contains(&f)) {
+        let name = g.name(g.fns[f].name);
+        fail(g.fns[f].sig, format!("cycle detected when computing the signature of `{name}`"));
+    }
+    struct Read;
+    impl Drop for Read {
+        fn drop(&mut self) {
+            READING.with(|all| all.borrow_mut().pop());
+        }
+    }
+    READING.with(|all| all.borrow_mut().push(f));
+    let _read = Read;
+    let mut fx = Evaluator::new(g);
+    crate::image::within(g, g.fns[f].module, || sig_batch(g, &mut fx, f.run(1), false));
+}
 
 /// Reads the signatures of all fns. Aliases come first; whatever needs a constant evaluated comes last, as that may ask
 /// for signatures.
@@ -93,7 +121,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
         return;
     }
     g.traits.at(i).state = BoundsAre::Reading;
-    let mut fx = ceval::evaluator(g);
+    let mut fx = Evaluator::new(g);
     (fx.rlx, fx.szd, fx.sized) = (0, 0, false);
     fx.implied.clear();
     fx.enter_trait(i, &t);
@@ -178,7 +206,7 @@ pub fn trait_bounds(g: &G, i: TraitId) {
             par: Maybe::NONE,
         });
         g.list_impl(i, HEAD | g.head(t::PARAM0), id);
-        return ceval::done(fx);
+        return;
     }
     let (b0, nb) = (x.b0.nth(na), x.nb - na);
     for f in t.f0.run(t.nf) {
@@ -204,7 +232,6 @@ pub fn trait_bounds(g: &G, i: TraitId) {
             (x.b0, x.nb) = (g.bounds.extend(&l), l.len() as u32);
         }
     }
-    ceval::done(fx);
 }
 
 /// Do the supertraits of trait `at`, as far as they are read, lead to `i`? The first trait of the cycle; `min` is that
@@ -1017,7 +1044,7 @@ fn adt_bounds(g: &G, fx: &mut Fx) {
 fn fields(g: &G, first_derived: TImplId) {
     // A constant that one of these needs may need others.
     for i in g.own_adts() {
-        if g.reading(|| placed(g.adts[i].tok, || ceval::fields(g, i))).is_none() {
+        if g.reading(|| placed(g.adts[i].tok, || crate::fields::need(g, i))).is_none() {
             g.lose_adt(i);
         }
     }
