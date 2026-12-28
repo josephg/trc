@@ -1,0 +1,538 @@
+//! The end of a body: what was told late is filled in, in rustc's order. Goes through the lists of what stayed open,
+//! never through tokens or all instructions.
+
+use crate::check::*;
+use crate::code::*;
+use crate::coerce::Adj;
+use crate::door::Door;
+use crate::emit::*;
+use crate::facts::Adjust;
+use crate::problem::{Problem, Wrong};
+use crate::sem::compares;
+use crate::solve::Tri;
+use crate::token::Mark;
+use crate::types::{Ty, TyKind, Tys};
+
+impl<W: Door> Check<'_, '_, W> {
+    pub fn finish(mut self) -> Checked {
+        for (ty, tok) in std::mem::take(&mut self.s.repeats) {
+            let args = self.sol.ty.make_list(&[ty]);
+            let goal = self.sol.goal(self.sol.lang.copy, args);
+            self.sol.register(goal, tok, None);
+        }
+        self.sol.settle();
+        // Before edition 2024, what only a `!` came to is `()`.
+        self.sol.ty.fall_back(self.sol.door.edition() < 2024);
+        self.sol.settle();
+        self.check_casts();
+        self.sol.settle();
+        self.settle_closures();
+        self.sol.settle();
+        // Before edition 2024, what only a `!` came to is `()`.
+        self.sol.ty.fall_back(self.sol.door.edition() < 2024);
+        self.sol.settle();
+        self.sol.close();
+        for (wrong, at) in std::mem::take(&mut self.sol.s.errors) {
+            self.error_at(wrong, at)
+        }
+        if self.s.errors.is_empty() {
+            let mut exhaust = std::mem::take(&mut self.s.exhaust);
+            for Exhaust { pats, ty, tok, wrong } in exhaust.drain(..) {
+                // BACK: whether patterns cover all is asked at the end, as rustc is silent about it after any error.
+                if !self.is_covered(&pats, ty) {
+                    self.error_at(wrong, tok)
+                }
+            }
+            self.s.exhaust = exhaust;
+        }
+        if !self.s.errors.is_empty() {
+            return Checked { verdict: self.refusal(), asked: self.sol.door.list() };
+        }
+        self.settle_late();
+        // BACK: the impl that a call goes to was found later than the call was written.
+        for (callee, id) in self.sol.impls_of_callees() {
+            if let Callee::Fn { by, .. } = &mut self.s.out.callees[callee as usize] {
+                *by = Some(id)
+            }
+        }
+        self.settle_drops();
+        self.close_types();
+        let mut fns = Vec::with_capacity(self.s.done.len());
+        for id in 0..self.s.done.len() {
+            let done = self.s.done[id].take().expect("every function that was begun has ended");
+            // The lists stay here for the next body; what goes out has the size it needs.
+            let mut code = done.code.clone();
+            let pieces: Vec<_> = done.moved.iter().map(|m| (m.at, m.from, m.to)).collect();
+            code.order = crate::drops::in_order(code.insts.len() as u32, &pieces);
+            fns.push(code);
+            self.s.give_back(done);
+        }
+        let code = Code { fns, ..self.s.out.clone() };
+        Checked { verdict: Verdict::Code(code), asked: self.sol.door.list() }
+    }
+
+    /// What is not known yet goes before errors: they may only follow from it.
+    fn refusal(&mut self) -> Verdict {
+        let mut errors = Vec::new();
+        for (problem, at) in std::mem::take(&mut self.s.errors) {
+            match problem {
+                Problem::Missing(what) => return Verdict::Missing(what, at),
+                Problem::Wrong(wrong) => errors.push(Error { wrong, at }),
+            }
+        }
+        Verdict::Wrong(errors)
+    }
+
+    fn check_casts(&mut self) {
+        for (wrong, at) in std::mem::take(&mut self.s.bad_casts) {
+            self.error_at(wrong, at)
+        }
+        let mut late = std::mem::take(&mut self.s.late);
+        for item in &mut late {
+            let Late::Cast { f, inst, val, to, tok } = item else {
+                continue;
+            };
+            let from = self.sol.ty.shallow(val.ty);
+            let to = self.sol.ty.shallow(*to);
+            if self.sol.ty.has_error(from) || self.sol.ty.has_error(to) {
+                continue;
+            }
+            // First as a coercion, which a cast may be, then what only a cast can do.
+            match self.sol.coerce(from, to) {
+                Some(Adj { last, derefs, auto, .. }) => {
+                    if *inst != DEAD && (last.is_some() || derefs > 0) {
+                        let inst = self.inst(*f, *inst);
+                        (inst.op, inst.flags) = (Op::Cast, last.map_or(0, |l| l as u8));
+                    }
+                    let _ = auto;
+                }
+                None => match self.bad_cast(from, to) {
+                    Some(wrong) => self.error_at(wrong, *tok),
+                    None => {
+                        if *inst != DEAD {
+                            self.inst(*f, *inst).op = Op::Cast
+                        }
+                    }
+                },
+            }
+            self.sol.flush(*tok);
+        }
+        self.s.late = late;
+    }
+    fn inst(&mut self, f: u32, inst: u32) -> &mut Inst {
+        &mut self.s.done[f as usize].as_mut().expect("it has ended").code.insts[inst as usize]
+    }
+
+    // Closures.
+
+    fn settle_closures(&mut self) {
+        for id in std::mem::take(&mut self.s.ended) {
+            // BACK: what a closure takes hangs on copy or move, so on all types.
+            let kind = self.captures(id);
+            let kind = match self.sol.s.closures[id as usize].kind {
+                Some(kind) => kind,
+                None => {
+                    self.closure_kind(id, kind);
+                    kind
+                }
+            };
+            let (params, ret) = (self.sol.s.closures[id as usize].params, self.sol.s.closures[id as usize].ret);
+            if let Some(done) = &mut self.s.done[id as usize] {
+                done.code.kind = Some(kind);
+                let mut signature = match self.sol.ty.kind(params) {
+                    TyKind::Tuple(tys) => self.sol.ty.list(tys).to_vec(),
+                    _ => Vec::new(),
+                };
+                signature.push(ret);
+                done.code.signature = signature;
+            }
+            // What waits for it can go on, also what closures around this one ask.
+            self.sol.settle();
+        }
+    }
+
+    fn place_types(&mut self, place: Place) -> Vec<Ty> {
+        let mut ty = self.s.out.locals[place.local.index()].ty;
+        let mut all = vec![ty];
+        for i in place.from..place.from + place.len {
+            ty = self.proj_ty(ty, self.s.out.projs[i as usize]);
+            all.push(ty);
+        }
+        self.sol.s.fresh.clear();
+        all
+    }
+
+    /// What a closure takes, and how, from the uses in its body. rustc: `upvar.rs`. Gives the kind that follows.
+    fn captures(&mut self, id: u32) -> ClosureKind {
+        let Some(mut done) = self.s.done[id as usize].take() else {
+            return ClosureKind::Fn;
+        };
+        let mut kind = ClosureKind::Fn;
+        // By variable, in the order in which they are named; within one, places of which none is part of another.
+        let mut found: Vec<(LocalId, Vec<(Vec<Proj>, By)>)> =
+            done.mentions.iter().map(|local| (*local, Vec::new())).collect();
+        for Use { place, how } in &done.uses {
+            let place = self.s.out.places[place.index()];
+            let types = self.place_types(place);
+            let mut way = self.s.out.projs[place.from as usize..][..place.len as usize].to_vec();
+            let mut by = match *how {
+                How::Read | How::Capture(By::Ref) => By::Ref,
+                How::Mut | How::Capture(By::Mut) => By::Mut,
+                How::Capture(By::Move) => {
+                    if self.sol.is_copy(types[way.len()]) == Tri::Yes {
+                        By::Ref
+                    } else {
+                        By::Move
+                    }
+                }
+                How::Value(ty) => {
+                    if self.sol.is_copy(ty) == Tri::Yes {
+                        By::Ref
+                    } else {
+                        By::Move
+                    }
+                }
+                How::Call(ty) => match self.closure_of(ty).and_then(|id| self.sol.s.closures[id as usize].kind) {
+                    Some(ClosureKind::FnMut) => By::Mut,
+                    Some(ClosureKind::FnOnce) => {
+                        if self.sol.is_copy(ty) == Tri::Yes {
+                            By::Ref
+                        } else {
+                            By::Move
+                        }
+                    }
+                    _ => By::Ref,
+                },
+            };
+            // Until edition 2021 a closure takes whole variables.
+            if self.sol.door.edition() < 2021 {
+                way.clear()
+            }
+            // An element is not taken alone: all of the array is.
+            if let Some(at) = way
+                .iter()
+                .position(|p| matches!(p, Proj::Index(_) | Proj::At { .. } | Proj::Sub { .. }))
+            {
+                way.truncate(at)
+            }
+            // Behind a shared reference, parts make no difference.
+            if let Some(at) = way.iter().rposition(|p| *p == Proj::Deref)
+                && matches!(self.sol.ty.kind(types[at]), TyKind::Ref { mutable: false, .. } | TyKind::Ptr { .. })
+            {
+                way.truncate(at + 1)
+            }
+            match by {
+                By::Move => kind = ClosureKind::FnOnce,
+                By::Mut => {
+                    if kind == ClosureKind::Fn {
+                        kind = ClosureKind::FnMut
+                    }
+                }
+                By::Ref => {}
+            }
+            if done.is_move {
+                by = By::Move
+            }
+            if by == By::Move {
+                if let Some(at) = way.iter().position(|p| *p == Proj::Deref) {
+                    way.truncate(at)
+                }
+                // Out of what has a `Drop` of its own nothing can be taken, but copied.
+                let copies = self.sol.is_copy(types[way.len()]) == Tri::Yes;
+                if !copies {
+                    for (i, ty) in types.iter().enumerate().take(way.len()) {
+                        if let TyKind::Adt(adt, _) = self.sol.ty.kind(*ty)
+                            && self.sol.has_drop(adt)
+                        {
+                            way.truncate(i);
+                            break;
+                        }
+                    }
+                }
+            }
+            let slot = match found.iter().position(|(local, _)| *local == place.local) {
+                Some(at) => at,
+                None => {
+                    found.push((place.local, Vec::new()));
+                    found.len() - 1
+                }
+            };
+            let list = &mut found[slot].1;
+            if let Some(whole) = list.iter_mut().find(|(other, _)| way.starts_with(other)) {
+                whole.1 = stronger(whole.1, by);
+                continue;
+            }
+            // It may be the whole of several parts.
+            let mut by = by;
+            list.retain(|(other, has)| {
+                let part = other.starts_with(&way);
+                if part {
+                    by = stronger(by, *has)
+                }
+                !part
+            });
+            list.push((way, by));
+        }
+        let mut captures = Vec::new();
+        let mut holds = Vec::new();
+        for (local, mut list) in found {
+            list.sort_by(|(a, _), (b, _)| {
+                a.iter()
+                    .zip(b)
+                    .find_map(|(a, b)| match (a, b) {
+                        (Proj::Field { field: x, .. }, Proj::Field { field: y, .. }) if x != y => Some(x.cmp(y)),
+                        _ => None,
+                    })
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for (way, by) in list {
+                let from = self.s.out.projs.len() as u32;
+                self.s.out.projs.extend_from_slice(&way);
+                let place = Place { local, from, len: way.len() as u32 };
+                self.s.out.places.push(place);
+                let ty = *self.place_types(place).last().expect("one at least");
+                holds.push(match by {
+                    By::Move => ty,
+                    by => self.sol.ty.make_ref(by == By::Mut, ty),
+                });
+                let place = PlaceId::new(self.s.out.places.len() - 1);
+                captures.push(Capture { place, by });
+                // For the function around, the closure's making is a use.
+                if self.s.out.locals[local.index()].owner.0 != done.parent
+                    && let Some(parent) = &mut self.s.done[done.parent as usize]
+                {
+                    parent.uses.push(Use { place, how: How::Capture(by) });
+                }
+            }
+        }
+        // `false`: a closure that would hold itself has no type.
+        let tuple = self.sol.ty.make_tuple(&holds);
+        if !self.sol.ty.unify(self.sol.s.closures[id as usize].holds_var, tuple) {
+            self.error_at(Wrong::Mismatch, self.sol.s.closures[id as usize].tok)
+        }
+        done.code.captures = captures;
+        self.s.done[id as usize] = Some(done);
+        kind
+    }
+
+    // Choices.
+
+    fn settle_late(&mut self) {
+        let mut late = std::mem::take(&mut self.s.late);
+        for item in late.drain(..) {
+            match item {
+                Late::Copy { f, inst, ty } => {
+                    if self.sol.is_copy(ty) == Tri::Yes {
+                        let inst = self.inst(f, inst);
+                        if let View::Move(place) = Operand::of_bits(inst.a).view() {
+                            inst.a = Operand::copy(place).bits()
+                        }
+                    }
+                }
+                Late::Cast { .. } => {}
+                Late::Bin { f, call, op, lhs, rhs, borrows, callee, fact, sides } => {
+                    if !self.is_scalar(lhs) || !self.is_scalar(rhs) {
+                        continue;
+                    }
+                    let list = self.inst(f, call).a as usize;
+                    let (a, b) = (self.s.out.lists[list], self.s.out.lists[list + 1]);
+                    if let Some((x, y)) = borrows
+                        && compares(op)
+                    {
+                        for (inst, ty) in [(x, lhs), (y, rhs)] {
+                            let inst = self.inst(f, inst);
+                            *inst =
+                                Inst { op: Op::Use, flags: 0, ty, a: Operand::copy(PlaceId(inst.a)).bits(), ..*inst };
+                        }
+                    }
+                    let inst = self.inst(f, call);
+                    *inst = Inst { op: Op::Bin, flags: op as u8, n: 0, a: a.bits(), b: b.bits(), ..*inst };
+                    self.forget_call(callee, fact);
+                    for side in sides {
+                        self.forget_adjust(side)
+                    }
+                }
+                Late::Assign { f, borrow, call, op, lhs, rhs, place, callee, fact, side, order } => {
+                    if !self.is_scalar(lhs) || !self.is_scalar(rhs) {
+                        continue;
+                    }
+                    let list = self.inst(f, call).a as usize;
+                    let right = self.s.out.lists[list + 1];
+                    self.inst(f, borrow).op = Op::Nop;
+                    let inst = self.inst(f, call);
+                    *inst = Inst {
+                        op: Op::Bin,
+                        flags: op as u8,
+                        n: 0,
+                        ty: lhs,
+                        a: Operand::copy(place).bits(),
+                        b: right.bits(),
+                    };
+                    let store = self.inst(f, call + 1);
+                    *store = Inst {
+                        op: Op::Store,
+                        flags: 0,
+                        n: 0,
+                        ty: lhs,
+                        a: place.0,
+                        b: Operand::value(call as usize).bits(),
+                    };
+                    if let (Some((at, from, to, head)), Some(done)) = (order, &mut self.s.done[f as usize]) {
+                        swap(&mut done.code, &mut done.moved, at, from, to, head)
+                    }
+                    self.forget_call(callee, fact);
+                    self.forget_adjust(side);
+                }
+                Late::Call { f, borrow, callee, ty, fact, expr } => {
+                    let kind = self.closure_of(ty).and_then(|id| self.sol.s.closures[id as usize].kind);
+                    let lang = self.sol.lang;
+                    let of = match kind {
+                        Some(ClosureKind::FnMut) => {
+                            let by_ref = self.sol.ty.make_ref(true, ty);
+                            let inst = self.inst(f, borrow);
+                            (inst.flags, inst.ty) = (Borrow::Mut as u8, by_ref);
+                            lang.fn_mut
+                        }
+                        Some(ClosureKind::FnOnce) => {
+                            let copy = self.sol.is_copy(ty) == Tri::Yes;
+                            let inst = self.inst(f, borrow);
+                            let place = PlaceId(inst.a);
+                            *inst = Inst {
+                                op: Op::Use,
+                                flags: 0,
+                                ty,
+                                a: if copy {
+                                    Operand::copy(place)
+                                } else {
+                                    Operand::moved(place)
+                                }
+                                .bits(),
+                                ..*inst
+                            };
+                            lang.fn_once
+                        }
+                        _ => continue,
+                    };
+                    let id = self.sol.trait_fn(of, 0);
+                    if let (Some(facts), Fact::Adjust(expr, n)) = (&mut self.facts, expr) {
+                        let list = &mut facts.exprs[expr as usize].2;
+                        if of == self.sol.lang.fn_mut {
+                            list[n as usize] = Adjust::RefMut
+                        } else {
+                            list.truncate(n as usize)
+                        }
+                    }
+                    if let Callee::Closure { of, .. } = &mut self.s.out.callees[callee as usize] {
+                        *of = id
+                    }
+                    if let Some(facts) = &mut self.facts
+                        && let Some(call) = facts.calls.get_mut(fact as usize)
+                    {
+                        call.1 = id
+                    }
+                }
+            }
+        }
+        self.s.late = late;
+    }
+    fn forget_adjust(&mut self, side: Fact) {
+        if let (Some(facts), Fact::Adjust(expr, n)) = (&mut self.facts, side) {
+            facts.exprs[expr as usize].2.truncate(n as usize)
+        }
+    }
+    /// It is no call after all.
+    fn forget_call(&mut self, callee: u32, fact: u32) {
+        self.sol.s.callees.retain(|(_, c)| *c != callee);
+        self.sol.s.impls.retain(|(c, _)| *c != callee);
+        if let Some(facts) = &mut self.facts
+            && let Some(call) = facts.calls.get_mut(fact as usize)
+        {
+            call.0.first.mark = Mark(1)
+        }
+    }
+
+    /// Each type with a variable is replaced by the one it came to be, which all bodies share. Of nearly all
+    /// instructions only the number is looked at.
+    fn close_types(&mut self) {
+        // BACK: one look at each instruction, as an open type stands in it by its own number.
+        let mut known = std::mem::take(&mut self.s.closed);
+        known.clear();
+        let ty = &mut self.sol.ty;
+        let mut close = |of: &mut Ty| {
+            if !of.is_local() {
+                return;
+            }
+            let n = (of.0 & !(1 << 31)) as usize;
+            if known.len() <= n {
+                known.resize(n + 1, Ty::NONE)
+            }
+            if known[n] == Ty::NONE {
+                known[n] = ty.resolve(*of)
+            }
+            *of = known[n];
+        };
+        for done in self.s.done.iter_mut().flatten() {
+            for inst in &mut done.code.insts {
+                close(&mut inst.ty)
+            }
+            for of in &mut done.code.signature {
+                close(of)
+            }
+        }
+        for local in &mut self.s.out.locals {
+            close(&mut local.ty)
+        }
+        for (of, _) in &mut self.s.out.consts {
+            close(of)
+        }
+        if let Some(facts) = &mut self.facts {
+            for e in &mut facts.exprs {
+                close(&mut e.1)
+            }
+            for b in &mut facts.binds {
+                close(&mut b.1)
+            }
+            for c in &mut facts.calls {
+                for of in &mut c.2 {
+                    close(of)
+                }
+            }
+        }
+        self.s.closed = known;
+        // Type arguments go with the body, in one list.
+        for n in 0..self.s.out.callees.len() {
+            self.s.out.callees[n] = match self.s.out.callees[n] {
+                Callee::Fn { id, args, by } => Callee::Fn { id, args: self.close_args(args), by },
+                Callee::Closure { of, args } => Callee::Closure { of, args: self.close_args(args) },
+                Callee::Value => Callee::Value,
+            };
+        }
+        for n in 0..self.s.out.consts.len() {
+            if let crate::code::Const::Item(id, tys) = self.s.out.consts[n].1 {
+                self.s.out.consts[n].1 = crate::code::Const::Item(id, self.close_args(tys))
+            }
+        }
+    }
+    fn close_args(&mut self, args: Tys) -> Tys {
+        let at = self.s.out.tys.len() as u32;
+        for i in 0..args.len {
+            let ty = self.sol.ty.item(args, i);
+            let ty = self.sol.ty.resolve(ty);
+            self.s.out.tys.push(ty);
+        }
+        Tys { at, len: args.len, skip: Tys::LIST }
+    }
+}
+
+fn stronger(a: By, b: By) -> By {
+    let rank = |by| match by {
+        By::Ref => 0,
+        By::Mut => 1,
+        By::Move => 2,
+    };
+    if rank(a) >= rank(b) {
+        a
+    } else {
+        b
+    }
+}

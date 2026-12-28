@@ -1,0 +1,67 @@
+//! Reads the bodies of functions, constants and closures in one pass: names, types, calls and drops, and writes their
+//! instructions. No part of the compiler uses it yet; `designs/CORE.md` says what it is for.
+//!
+//! It began as the lab of `designs/joined-tuned`. `lab/judge.py` compares it with rustc and with that lab.
+#![forbid(unsafe_code)]
+
+/// A number that names one thing of one kind.
+macro_rules! id {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => { $(
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+        pub struct $name(pub u32);
+        impl $name {
+            pub fn new(index: usize) -> Self { $name(index as u32) }
+            pub fn index(self) -> usize { self.0 as usize }
+        }
+    )* };
+}
+
+mod check;
+pub mod code;
+mod coerce;
+pub mod door;
+mod drops;
+mod emit;
+mod exhaust;
+pub mod facts;
+mod finish;
+mod flow;
+mod index;
+mod infer;
+
+pub mod items;
+mod pat;
+mod path;
+pub mod problem;
+mod sem;
+mod solve;
+pub mod token;
+mod tree;
+pub mod ty_parse;
+pub mod types;
+mod walk;
+
+use code::Checked;
+use door::Door;
+use facts::Facts;
+use items::BodyId;
+
+/// What a thread keeps from body to body.
+pub struct Worker<'w, W> {
+    kept: check::Kept<'w, W>,
+}
+
+impl<'w, W: Door> Worker<'w, W> {
+    pub fn new(door: &'w W) -> Self {
+        Worker { kept: check::Kept::new(door) }
+    }
+    /// From here on a body does not say what it relied on.
+    pub fn note_nothing(&mut self) {
+        self.kept.note_nothing()
+    }
+    /// Reads a body. `facts`: where to write what is found of each expression, for a comparison with rustc.
+    pub fn check(&mut self, body: BodyId, facts: Option<&mut Facts>) -> Checked {
+        check::Check::new(&mut self.kept, body, facts).run()
+    }
+}
