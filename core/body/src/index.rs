@@ -21,6 +21,8 @@ pub struct Tape {
     outer: Vec<Group>,
     /// Of what was indexed last: what stands in no bracket.
     pub top: Group,
+    /// The highest number of a name that may be a variable, among all that was indexed.
+    pub last_name: usize,
 }
 
 pub const END: Tok = Tok { kind: Kind::End, mark: Mark(0), at: 0, sym: Symbol(0) };
@@ -30,6 +32,7 @@ impl Tape {
         self.toks.clear();
         self.group.clear();
         self.groups.clear();
+        self.last_name = 0;
     }
 
     pub fn kind(&self, at: u32) -> Kind {
@@ -46,12 +49,6 @@ impl Tape {
         self.group(open).close
     }
 
-    /// Appends the tokens of the body and an end.
-    pub fn load(&mut self, toks: &[Tok]) {
-        self.toks.extend_from_slice(toks);
-        self.index(0);
-    }
-
     /// Indexes the tokens from `from` on, and puts an end behind them. Brackets are balanced: the tables were filled.
     pub fn index(&mut self, from: usize) {
         self.group.resize(self.toks.len(), 0);
@@ -59,6 +56,7 @@ impl Tape {
         for i in from..self.toks.len() {
             let kind = self.toks[i].kind;
             match kind {
+                Kind::Ident | Kind::SelfValue => self.last_name = self.last_name.max(self.toks[i].sym.index()),
                 Kind::Semi => now.last_semi = i as u32,
                 Kind::Comma => now.last_comma = i as u32,
                 Kind::Eq => now.last_eq = i as u32,

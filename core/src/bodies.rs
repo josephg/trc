@@ -455,6 +455,9 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if g.own_atys().len() != 0 && errs.none() {
             errs.check(g, || g.endless());
         }
+        if o.core_survey {
+            eprint!("{}", crate::door::survey::report(g, errs.none()));
+        }
         show(true);
         if errs.none() {
             errs.check(g, || g.leaked());

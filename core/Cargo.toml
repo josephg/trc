@@ -10,6 +10,10 @@ members = ["body", "body/lab", "facts", "facts/trial", "traits", "traits/world",
 [dependencies]
 # What `derust build` has to do, from Cargo.toml: a part of its own.
 derust-plan = { path = "plan" }
+# The new reader of bodies and its solver, see src/door.rs.
+derust-body = { path = "body" }
+derust-traits = { path = "traits" }
+rustc-hash = "2"
 # Short lists without an allocation, and without a line of `unsafe`: `util::Few`.
 tinyvec = { version = "=1.13.3", default-features = false, features = ["alloc"] }
 

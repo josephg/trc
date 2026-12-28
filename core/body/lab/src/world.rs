@@ -3,7 +3,7 @@
 use derust_body::door::{Defaults, Door};
 use derust_body::items::*;
 use derust_body::problem::Missing;
-use derust_body::token::{Symbol, Symbols, Tok};
+use derust_body::token::{LiteralRead, Symbol, Symbols, Tok};
 use derust_body::types::{AssocId, OpaqueId};
 use derust_traits::env::Envs;
 use derust_traits::heads::Bucket;
@@ -171,11 +171,17 @@ impl Door for World {
     fn body(&self, id: BodyId) -> &Body {
         &self.bodies[id.index()]
     }
-    fn tokens(&self, of: &Range<u32>) -> &[Tok] {
-        &self.toks[of.start as usize..of.end as usize]
+    fn tokens(&self, of: &Range<u32>, to: &mut Vec<Tok>) {
+        to.extend_from_slice(&self.toks[of.start as usize..of.end as usize])
     }
-    fn symbols(&self) -> &Symbols {
-        &self.symbols
+    fn text(&self, of: Symbol) -> &str {
+        self.symbols.text(of)
+    }
+    fn literal(&self, of: Symbol) -> Option<LiteralRead<'_>> {
+        self.symbols.literal_of(of).map(LiteralRead::Kept)
+    }
+    fn symbol(&self, text: &str) -> Option<Symbol> {
+        self.symbols.find(text)
     }
     fn lang(&self) -> &Lang {
         &self.lang

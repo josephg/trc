@@ -1,0 +1,209 @@
+//! The parameters of items and what is asked of them.
+use super::*;
+
+impl G {
+    /// Of the lists at these `<`, names and kinds. `me`: the first is the `Self` of a trait.
+    pub(super) fn listed_params(&self, me: bool, lists: &[u32]) -> Vec<(u32, ParamKind)> {
+        let mut l = vec![];
+        if me {
+            l.push((s::SELFTY, ParamKind::Type));
+        }
+        for q in lists.iter().filter(|q| **q & !GC != 0) {
+            self.generics(*q, |sym, at| {
+                let is_const = self.tok(at - 1) == kw(s::CONST);
+                l.push((sym, if is_const { ParamKind::Const } else { ParamKind::Type }))
+            });
+        }
+        l
+    }
+    /// The same for bodies, with the types of those that are constants. `lists`: of the impl or trait, and its own.
+    pub(super) fn generics_at(&self, module: ModId, of_trait: bool, lists: [u32; 2]) -> bi::Generics {
+        let kinds = Self::only_kinds(&self.listed_params(of_trait, &lists));
+        let consts = if kinds.contains(&ParamKind::Const) {
+            let all = crate::fx::parameters(self, module, lists, of_trait);
+            let numbered = all.iter().enumerate();
+            numbered
+                .filter_map(|(n, p)| Some(bi::ConstParam { number: n as u32, ty: self.term(p.1?) }))
+                .collect()
+        } else {
+            Box::default()
+        };
+        bi::Generics { kinds, outer: 0, unnamed: 0, consts }
+    }
+    pub(super) fn adt_kinds(&self, a: AdtId) -> &[(u32, ParamKind)] {
+        self.answers()
+            .type_params
+            .get(a.bits(), || self.listed_params(false, &[self.adts[a].gt]))
+    }
+    pub(super) fn only_kinds(l: &[(u32, ParamKind)]) -> Box<[ParamKind]> {
+        l.iter().map(|x| x.1).collect()
+    }
+    /// As what the header of an impl uses parameter `i`.
+    pub(super) fn used_as(&self, ty: Ty, i: u32) -> Option<ParamKind> {
+        if mods(ty) != 0 {
+            return self.used_as(self.deref(ty).1, i);
+        }
+        let any = |l: &[Ty]| l.iter().find_map(|t| self.used_as(*t, i));
+        match self.tys[ty] {
+            Tk::Param(n) => (n == i).then_some(ParamKind::Type),
+            Tk::Array(of, n) => match n.ty() {
+                Some(n) if n == Ty::param(i) => Some(ParamKind::Const),
+                _ => self.used_as(of, i),
+            },
+            Tk::Slice(of) | Tk::Ptr(of) => self.used_as(of, i),
+            Tk::App(a, l) => {
+                let l = self.list(l);
+                let own = l.iter().position(|t| *t == Ty::param(i));
+                own.map(|n| self.adt_kinds(a).get(n).map_or(ParamKind::Type, |x| x.1))
+                    .or_else(|| any(l))
+            }
+            Tk::Tuple(l) => any(self.list(l)),
+            Tk::FnPtr(l, _) | Tk::Dyn(_, l, _) => self.used_as(l, i),
+            Tk::Proj(it, args) if !self.opaque(it) => {
+                let (of, _) = self.own_split(it, args);
+                any(self.trargs(self.trait_of(it), &of))
+            }
+            _ => None,
+        }
+    }
+    pub(super) fn impl_kinds(&self, i: TImplId) -> Box<[ParamKind]> {
+        let im = &self.timpls[i];
+        let bounds = self.bounds.slice(im.b0, im.nb as usize);
+        let marked = |n: u32| {
+            bounds
+                .windows(2)
+                .any(|b| b[0].tr == COPY && b[1].tr == CLONE && b[0].args == Ty::param(n) && b[1].args == b[0].args)
+        };
+        (0..im.np)
+            .map(|n| {
+                if !marked(n) {
+                    return ParamKind::Type;
+                }
+                let used = self.trargs(im.tr, &im.args).iter().find_map(|t| self.used_as(*t, n));
+                used.unwrap_or(ParamKind::Const)
+            })
+            .collect()
+    }
+    /// Without the two marks of a constant parameter.
+    pub(super) fn clauses(&self, l: &[Bound], kinds: &[ParamKind], out: &mut Vec<Scheme>) {
+        let w = &self.answers().terms;
+        for b in l {
+            let goal = match b.tr.get() {
+                Asked::Trait(tr) => {
+                    let is_mark = (tr == COPY || tr == CLONE)
+                        && b.args.is_param()
+                        && kinds.get(b.args.param_number() as usize) == Some(&ParamKind::Const);
+                    if is_mark {
+                        continue;
+                    }
+                    let (id, args) = (ids::TraitId(tr.bits()), self.terms_of(self.trargs(tr, &b.args)));
+                    // `trait A = B + C;` is not known to the solver: who asks for `A` asks for these.
+                    if self.traits[tr].is_alias() {
+                        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
+                        for c in &si::Items::trait_(self, id).expect("each has a row").clauses {
+                            let c = same(asker.instantiate(*c, &args));
+                            if !out.contains(&c) {
+                                out.push(c);
+                            }
+                        }
+                        continue;
+                    }
+                    w.make(Kind::Trait(id), &args)
+                }
+                Asked::Item(it) => {
+                    let (of, is) = self.pair(b.args);
+                    let of = w.make(Kind::Assoc(ids::AssocId(it.bits())), &self.proj_args(it, of));
+                    w.make(Kind::Equal, &[of, self.term(is)])
+                }
+                Asked::Operator(_) => continue,
+            };
+            if !out.iter().any(|c| c.erased == goal) {
+                out.push(same(goal));
+            }
+        }
+    }
+    /// The type that a clause is about: `A` in `A: B` and in `<A as B>::C == D`.
+    pub(super) fn subject(&self, clause: Scheme) -> Term {
+        let w = &self.answers().terms;
+        let first = w.children(clause.erased)[0];
+        if w.kind(clause.erased) == Kind::Equal {
+            w.children(first)[0]
+        } else {
+            first
+        }
+    }
+    /// With all that the traits in them demand of `Self`, also of its associated types.
+    pub(super) fn elaborated(&self, l: Vec<Scheme>) -> Vec<Scheme> {
+        let w = &self.answers().terms;
+        // Most have nothing above them.
+        let mut asker = None;
+        let (mut all, mut next) = (l, 0);
+        while let Some(goal) = all.get(next).map(|c| c.erased) {
+            next += 1;
+            let Kind::Trait(id) = w.kind(goal) else { continue };
+            let args = w.children(goal);
+            // `trait A: B<Item: C>` says something of an associated type, which is known wherever `A` is.
+            let x = self.trait_ready(TraitId::at(id.0));
+            let row = si::Items::trait_(self, id).expect("each has a row");
+            let mut of_items = vec![];
+            let bounds = self.bounds.slice(x.b0.nth(x.ns), x.na.saturating_sub(x.ns) as usize);
+            self.clauses(bounds, &row.params, &mut of_items);
+            for c in row.supers.iter().chain(&of_items) {
+                let asker = asker.get_or_insert_with(|| Asker::new(self, Rules::Old, Mode::Check));
+                let c = same(asker.instantiate(*c, args));
+                if !all.contains(&c) {
+                    all.push(c);
+                }
+            }
+        }
+        all
+    }
+    pub(super) fn is_sized(&self, ty: Term) -> Option<Scheme> {
+        let t = self.answers();
+        Some(same(t.terms.make(Kind::Trait(t.lang.sized?), &[ty])))
+    }
+    /// `T: Sized` for the parameters that have it: `relaxed` has a bit for each that has not.
+    pub(super) fn sized_params(&self, kinds: &[ParamKind], relaxed: u64, out: &mut Vec<Scheme>) {
+        for n in self.sized_numbers(kinds, relaxed) {
+            out.extend(self.is_sized(self.answers().terms.make(Kind::Param(n), &[])));
+        }
+    }
+    pub(super) fn sized_numbers(&self, kinds: &[ParamKind], relaxed: u64) -> Vec<u32> {
+        let has = |n: &u32| kinds[*n as usize] == ParamKind::Type && (*n >= 64 || relaxed >> n & 1 == 0);
+        (0..kinds.len() as u32).filter(has).collect()
+    }
+    pub(super) fn trait_ready(&self, tr: TraitId) -> Trait {
+        if self.traits[tr].state == BoundsAre::Unread {
+            crate::decls::trait_bounds(self, tr);
+        }
+        self.traits[tr]
+    }
+    /// Which of its parameters may have no size.
+    pub(super) fn relaxed_params(&self, f: FnId) -> u64 {
+        let fun = &self.fns[f];
+        if f < NBF {
+            return u64::MAX;
+        }
+        let said = match fun.of_trait() {
+            Some(t) if !fun.derived() => (!fun.sized && !self.self_sized(t)) as u64,
+            _ if fun.home.is_impl() => self.timpls[fun.home.expect_impl()].rlx,
+            _ => 0,
+        };
+        // Constructors have numbers of their own here.
+        if fun.derived() {
+            return said;
+        }
+        let (relaxed, sized) = self.relaxed_read(fun);
+        (said | relaxed) & !sized
+    }
+    pub(super) fn relaxed_type(&self, a: AdtId) -> u64 {
+        let x = &self.adts[a];
+        if x.gt & !GC == 0 {
+            return 0;
+        }
+        (0..x.np.min(64))
+            .filter(|i| crate::fx::relaxed(self, a, *i))
+            .map(|i| 1 << i)
+            .sum()
+    }
+}

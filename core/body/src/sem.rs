@@ -242,6 +242,10 @@ impl<W: Door> Check<'_, '_, W> {
                     let array = self.sol.ty.make_array(u8_ty, bytes.len() as u64);
                     (self.sol.ty.make_ref(false, array), Const::Str(tok.sym))
                 }
+                Literal::Bad => {
+                    self.error(Wrong::Syntax, self.at);
+                    (self.sol.ty.error(), Const::Empty)
+                }
                 Literal::CStr => {
                     self.error(Missing::CStringLiteral, self.at);
                     (self.sol.ty.error(), Const::Empty)
@@ -1487,7 +1491,7 @@ impl<W: Door> Check<'_, '_, W> {
             return Val { ty: to, ..self.error_val() };
         }
         let val = Val { ty: from, ..val };
-        if self.is_scalar(from) && !self.sol.ty.has_open(to) && self.sol.ty.open_var(from).is_none() {
+        if self.is_scalar(from) && !self.sol.ty.has_open(to) && !self.sol.ty.has_open(from) {
             return self.cast_scalar(val, to, at);
         }
         if let (TyKind::Adt(adt, _), TyKind::Int(_)) = (self.sol.ty.kind(from), self.sol.ty.kind(to))

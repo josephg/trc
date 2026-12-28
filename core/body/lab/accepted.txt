@@ -13,4 +13,4 @@ clap_builder@4.6.7 dcf715f05f4515c8
 serde_core@1.0.230 94735fa94ddeeb32
 regex_automata@0.4.19 69f44694c949355a
 syn@3.0.12 895803a0f53b70b3
-tokio@1.54.1 2cf18faa7c1a03a0
+tokio@1.54.1 d83b0a0bfeea59ae

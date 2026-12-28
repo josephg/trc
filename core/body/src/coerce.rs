@@ -601,7 +601,17 @@ impl<W: Door> Solver<'_, W> {
         for inherent in [true, false] {
             let mut found: Option<Method> = None;
             for c in candidates.iter().filter(|c| c.inherent == inherent) {
-                if found.is_some_and(|f| f.id == c.id) {
+                if let Some(before) = &mut found
+                    && before.id == c.id
+                {
+                    // Two bounds of one trait, `T: A<u8> + A<char>`: only the arguments tell which is meant. So nothing
+                    // but `Self` is taken from them, as in rustc (`collapse_candidates_to_trait_pick`).
+                    if let (Source::Known(one), Some((Source::Known(other), _))) = (before.of, self.takes(c, ty, auto))
+                        && self.ty.list(one) != self.ty.list(other)
+                    {
+                        let own = self.ty.item(one, 0);
+                        before.of = Source::Known(self.ty.make_list(&[own]));
+                    }
                     continue;
                 }
                 let Some((of, exact)) = self.takes(c, ty, auto) else {

@@ -151,6 +151,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         } else {
             None
         };
+        if !self.sol.door.binds_lifetimes() {
+            return erased;
+        }
         let left_out = name.is_none_or(|n| self.sol.door.text(n) == "'_");
         let mut found = None;
         if left_out {
@@ -306,7 +309,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let names = self.for_lifetimes()?;
                 self.binders.push(names);
                 let read = self.trait_ref(None);
-                let count = self.binders.pop().expect("pushed").len() as u16;
+                let count = self.end_binder();
                 let (of, args, assocs) = read?;
                 if self.sol.door.is_auto(of) {
                     autos.push(self.sol.ty.mk(TermKind::DynAuto(of), &[]))
@@ -354,7 +357,19 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.close_angle()?;
         Ok((ty, of))
     }
+    /// How many lifetimes the `for` binds that ends here.
+    fn end_binder(&mut self) -> u16 {
+        let binder = self.binders.pop().expect("pushed");
+        if self.sol.door.binds_lifetimes() {
+            binder.len() as u16
+        } else {
+            0
+        }
+    }
     fn lifetime_left_out(&mut self) -> Ty {
+        if !self.sol.door.binds_lifetimes() {
+            return self.sol.ty.plain.erased;
+        }
         match self.binders.last_mut() {
             Some(binder) => {
                 binder.push(Symbol(u32::MAX));
@@ -371,7 +386,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if self.eat(Kind::Extern) {
             abi = "C".into();
             if self.peek() == Kind::Str {
-                if let Literal::Str(name) = self.sol.door.literal_there(self.tape.toks[self.at].sym) {
+                if let Literal::Str(name) = &*self.sol.door.literal_there(self.tape.toks[self.at].sym) {
                     abi = name.replace(' ', "_")
                 }
                 self.at += 1;
@@ -396,9 +411,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             Ok(tys)
         };
         let tys = read();
-        let count = self.binders.pop().expect("pushed").len();
+        let count = self.end_binder();
         let header = FnHeader { abi: self.sol.door.global().text(&abi), safe, variadic: false };
-        Ok(self.sol.ty.mk(TermKind::FnPointer(header, count as u16), &tys?))
+        Ok(self.sol.ty.mk(TermKind::FnPointer(header, count), &tys?))
     }
 
     /// `-> ty`, or `()`.
@@ -454,7 +469,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         match self.peek() {
             Kind::Int => {
                 self.at += 1;
-                let &Literal::Int(n, _) = self.sol.door.literal_there(tok.sym) else {
+                let Literal::Int(n, _) = *self.sol.door.literal_there(tok.sym) else {
                     return Err(Wrong::Syntax.into());
                 };
                 match of.map(|ty| (self.kind(ty), ty)) {
@@ -482,6 +497,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     self.at += 1;
                     Ok(self.sol.ty.mk(TermKind::Param(n), &[]))
                 }
+                Some(Def::Const(id)) => match self.sol.door.constant_term(id) {
+                    Some(value) => {
+                        self.at += 1;
+                        Ok(value)
+                    }
+                    None => Err(Missing::ConstantOfType.into()),
+                },
                 _ => Err(Missing::ConstantOfType.into()),
             },
             Kind::OpenBrace if self.peek_at(2) == Kind::CloseBrace => {

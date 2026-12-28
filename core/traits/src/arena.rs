@@ -7,11 +7,14 @@ use std::sync::{
     Mutex, OnceLock,
 };
 
-pub(crate) struct Arena<X> {
+pub struct Arena<X> {
     row: Box<[OnceLock<X>]>,
-    /// For the numbers behind the row. All have one size: with chunks that double, the entry that opens a new one waits
-    /// for the making of as many as there are already, which is milliseconds in a large project.
-    chunks: Box<[OnceLock<Chunk<X>>]>,
+    /// For the numbers behind the row. They double up to a size that takes no time to make: with chunks that double on
+    /// and on, the entry that opens a new one waits for the making of as many as there are already, which is
+    /// milliseconds in a large project.
+    chunks: Chunks<X>,
+    /// Behind those, for large projects: `CHUNKS` more for each entry.
+    more: Box<[OnceLock<Chunks<X>>]>,
     len: AtomicU32,
     free: Mutex<Free>,
     /// How many are free, so that nobody needs the lock if there is none.
@@ -27,6 +30,7 @@ struct Free {
     used: Vec<u32>,
 }
 type Chunk<X> = Box<[OnceLock<X>]>;
+type Chunks<X> = Box<[OnceLock<Chunk<X>>]>;
 
 /// Where an entry is that has no room in the row.
 struct Place {
@@ -39,15 +43,20 @@ fn places<X>(count: usize) -> Chunk<X> {
 }
 
 impl<X> Arena<X> {
-    const CHUNK: usize = 1 << 12;
-    /// Room for 67 million entries.
-    const CHUNKS: usize = 1 << 14;
+    /// The first chunk has so many places, the next ones twice as many each, those from `GROWING` on all `CHUNK`.
+    const FIRST: usize = 1 << 7;
+    const GROWING: usize = 5;
+    const CHUNK: usize = Self::FIRST << Self::GROWING;
+    const CHUNKS: usize = 1 << 7;
+    /// Room for 67 million entries, without touching memory for them now: a process may see a single small crate.
+    const MORE: usize = 1 << 7;
 
-    /// `room`: for so many in the row at the start.
+    /// `room`: for so many in the row at the start. Making it writes to each.
     pub fn new(room: usize) -> Self {
         Arena {
             row: places(room),
-            chunks: (0..Self::CHUNKS).map(|_| OnceLock::new()).collect(),
+            chunks: places(Self::CHUNKS),
+            more: places(Self::MORE - 1),
             len: AtomicU32::new(0),
             free: Mutex::default(),
             free_count: AtomicU32::new(0),
@@ -56,15 +65,31 @@ impl<X> Arena<X> {
     }
 
     fn place(&self, i: usize) -> Place {
-        let i = i - self.row.len();
-        Place { chunk: i / Self::CHUNK, at: i % Self::CHUNK }
+        // Counted so that the first of each chunk that grows is a power of two times `FIRST`.
+        let i = i - self.row.len() + Self::FIRST;
+        if i < Self::CHUNK {
+            let chunk = (i / Self::FIRST).ilog2() as usize;
+            return Place { chunk, at: i - (Self::FIRST << chunk) };
+        }
+        let i = i - Self::CHUNK;
+        Place { chunk: Self::GROWING + i / Self::CHUNK, at: i % Self::CHUNK }
+    }
+    fn size_of(chunk: usize) -> usize {
+        Self::FIRST << chunk.min(Self::GROWING)
     }
 
     pub fn push(&self, entry: X) -> u32 {
         let i = self.reused().unwrap_or_else(|| self.len.fetch_add(1, Relaxed));
         let place = self.row.get(i as usize).unwrap_or_else(|| {
             let Place { chunk, at } = self.place(i as usize);
-            &self.chunks[chunk].get_or_init(|| places(Self::CHUNK))[at]
+            let there = match self.chunks.get(chunk) {
+                Some(there) => there,
+                None => {
+                    let more = &self.more[chunk / Self::CHUNKS - 1];
+                    &more.get_or_init(|| places(Self::CHUNKS))[chunk % Self::CHUNKS]
+                }
+            };
+            &there.get_or_init(|| places(Self::size_of(chunk)))[at]
         });
         let is_new = place.set(entry).is_ok();
         assert!(is_new, "each number is given out once");
@@ -102,7 +127,16 @@ impl<X> Arena<X> {
             return &mut self.row[i as usize];
         }
         let Place { chunk, at } = self.place(i as usize);
-        &mut self.chunks[chunk].get_mut().expect("an entry that was handed out")[at]
+        let chunk = match chunk.checked_sub(Self::CHUNKS) {
+            None => &mut self.chunks[chunk],
+            Some(behind) => {
+                let more = self.more[behind / Self::CHUNKS]
+                    .get_mut()
+                    .expect("an entry that was handed out");
+                &mut more[behind % Self::CHUNKS]
+            }
+        };
+        &mut chunk.get_mut().expect("an entry that was handed out")[at]
     }
     pub fn get_mut(&mut self, i: u32) -> &mut X {
         self.place_mut(i).get_mut().expect("an entry that was handed out")
@@ -127,7 +161,11 @@ impl<X> Arena<X> {
     }
     fn get_behind(&self, i: usize) -> Option<&X> {
         let Place { chunk, at } = self.place(i);
-        self.chunks[chunk].get()?[at].get()
+        let chunk = match self.chunks.get(chunk) {
+            Some(chunk) => chunk,
+            None => &self.more[chunk / Self::CHUNKS - 1].get()?[chunk % Self::CHUNKS],
+        };
+        chunk.get()?[at].get()
     }
 
     /// One more than the highest number that was given out.
@@ -150,12 +188,41 @@ impl<X> Arena<X> {
             return;
         }
         let mut row = std::mem::take(&mut self.row).into_vec();
-        for chunk in &mut self.chunks {
-            let Some(chunk) = chunk.take() else { break };
-            row.extend(chunk);
-        }
+        let behind = self.more.iter_mut().filter_map(OnceLock::take).flat_map(<[_]>::into_vec);
+        let chunks = std::mem::replace(&mut self.chunks, places(Self::CHUNKS)).into_vec();
+        chunks
+            .into_iter()
+            .chain(behind)
+            .filter_map(OnceLock::into_inner)
+            .for_each(|chunk| row.extend(chunk));
         row.truncate(len);
         row.resize_with(len + more, OnceLock::new);
         self.row = row.into();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers in the row, in chunks that grow, in those that no longer do and behind the first table of them all lead
+    /// to what was entered, also after some were taken out and after all went into the row.
+    #[test]
+    fn numbers_lead_to_entries() {
+        for room in [0, 1, 300] {
+            let mut arena = Arena::new(room);
+            let count = (Arena::<u32>::CHUNK * (Arena::<u32>::CHUNKS + 2)) as u32;
+            for i in 0..count {
+                assert_eq!(arena.push(i * 3), i);
+            }
+            assert!((0..count).all(|i| *arena.get(i) == i * 3));
+            for i in [0, room as u32, 130, 5000, count - 1] {
+                assert_eq!(arena.take(i), i * 3);
+                assert_eq!(arena.find(i), None);
+                assert_eq!(arena.push(i * 3), i);
+            }
+            arena.settle(10);
+            assert!(!arena.is_crowded() && (0..count).all(|i| *arena.get(i) == i * 3));
+        }
     }
 }

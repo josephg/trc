@@ -1,0 +1,227 @@
+//! The door of the new parts (`core/body`, `core/traits`) over the tables of the compiler: `derust_body::door::Door`
+//! and `derust_traits::items::Items` for `G`. Each row is made from today's rows when it is first asked for, and stays.
+//!
+//! What it doesn't tell yet: lifetimes, also those that `for<..>` binds (`binds_lifetimes`), and which parameters are
+//! lifetimes. So types come erased and those parameters are not counted, as in today's rows.
+use crate::glob::*;
+use crate::lex::{k, kw, s, Token as _};
+use derust_body::door::{Defaults, Door};
+use derust_body::items::{self as bi, Def as BodyDef, Head, Member, ModuleId, Space};
+use derust_body::token::{LiteralRead, Symbol, Tok};
+use derust_traits::env::Envs;
+use derust_traits::heads::Bucket;
+use derust_traits::ids;
+use derust_traits::items::{self as si, LangAssoc, LangTrait, ParamKind, Scheme, Variance};
+use derust_traits::known::{Known, Mode, Rules};
+use derust_traits::solve::Asker;
+use derust_traits::term::{FnHeader, Global, Kind, Mutability, Primitive, Term};
+use derust_traits::terms::Terms;
+use numbers::{FnRow, ImplRow};
+use std::collections::HashSet;
+use table::{Found, Table};
+
+#[path = "door/body.rs"]
+mod body;
+#[path = "door/numbers.rs"]
+mod numbers;
+#[path = "door/params.rs"]
+mod params;
+#[path = "door/solver.rs"]
+mod solver;
+#[path = "door/survey.rs"]
+pub mod survey;
+#[path = "door/table.rs"]
+mod table;
+#[path = "door/terms.rs"]
+mod terms;
+#[path = "door/tokens.rs"]
+mod tokens;
+#[path = "door/types.rs"]
+pub mod types;
+
+// Its planted mistakes are for its own tests. Cargo turns them on for our unit tests as well, if it builds all in one
+// go; those are no compiler that anybody gets.
+#[cfg(not(test))]
+const _: () = assert!(!derust_traits::trial::IS_ON);
+
+/// All that the new parts have been told about a crate, and what the solver has found out from it.
+pub struct Answers {
+    terms: Global,
+    envs: Envs,
+    known: [Known; Known::TABLES],
+    lang: si::Lang,
+    body_lang: bi::Lang,
+    sees: ids::Crates,
+    edition: u32,
+    /// Those that the crate has turned on.
+    features: HashSet<u32>,
+    /// Traits of which some impl is for some of the types of another one.
+    special: HashSet<ids::TraitId>,
+    /// Blocks with items in them, by where they begin.
+    blocks: Vec<(u32, ModId)>,
+
+    by_type: Found<Ty, Term>,
+    /// How a field of a tuple is named.
+    numbers: Found<u32, String>,
+    type_params: Table<Vec<(u32, ParamKind)>>,
+    // For the solver.
+    traits: Table<si::Trait>,
+    assocs: Table<si::Assoc>,
+    adts: Table<si::Adt>,
+    opaques: Table<si::Opaque>,
+    fns: Found<ids::FnId, si::FnItem>,
+    impls: Found<ids::ImplId, si::Impl>,
+    buckets: Found<(ids::TraitId, Option<Head>), Bucket>,
+    // For bodies.
+    body_fns: Found<ids::FnId, bi::Func>,
+    body_adts: Table<bi::Adt>,
+    body_traits: Table<bi::Trait>,
+    consts: Table<bi::Const>,
+    aliases: Table<bi::Alias>,
+    inherent_impls: Found<ids::ImplId, bi::Inherent>,
+    inherent: Found<(Head, Symbol), Vec<Member>>,
+    defaults: Found<(Defaults, u32), Option<Scheme>>,
+    in_scope: Found<body::WithName, Vec<ids::TraitId>>,
+    bodies: Table<body::Entered>,
+}
+
+const PRIMITIVES: [(Ty, Primitive); 20] = [
+    (t::NEVER, Primitive::Never),
+    (t::BOOL, Primitive::Bool),
+    (t::CHAR, Primitive::Char),
+    (t::STR, Primitive::Str),
+    (t::I8, Primitive::I8),
+    (t::I16, Primitive::I16),
+    (t::I32, Primitive::I32),
+    (t::I64, Primitive::I64),
+    (t::I128, Primitive::I128),
+    (t::ISIZE, Primitive::Isize),
+    (t::U8, Primitive::U8),
+    (t::U16, Primitive::U16),
+    (t::U32, Primitive::U32),
+    (t::U64, Primitive::U64),
+    (t::U128, Primitive::U128),
+    (t::USIZE, Primitive::Usize),
+    (t::F16, Primitive::F16),
+    (t::F32, Primitive::F32),
+    (t::F64, Primitive::F64),
+    (t::F128, Primitive::F128),
+];
+fn primitive(ty: Ty) -> Option<Primitive> {
+    PRIMITIVES.iter().find(|p| p.0 == ty).map(|p| p.1)
+}
+fn type_of(primitive: Primitive) -> Ty {
+    PRIMITIVES.iter().find(|p| p.1 == primitive).expect("all are in the list").0
+}
+
+/// Lifetimes are erased in all types here, so what is written is no more than that.
+fn same(term: Term) -> Scheme {
+    Scheme { erased: term, written: term }
+}
+/// Whether the solver may find this impl.
+fn is_listed(g: &G, im: &TImpl) -> bool {
+    !(im.part || im.shown || im.neg && !g.is_auto(im.tr))
+}
+
+impl Answers {
+    /// `None`: a crate without our core, which lacks some item that the new parts know by its path.
+    fn new(g: &G) -> Option<Answers> {
+        let trait_id = |tr: TraitId| ids::TraitId(tr.bits());
+        let body_lang = bi::Lang::by_path(|path| item_at(g, path)).ok()?;
+        let lang = si::Lang {
+            sized: g.lang_trait(La::TSIZED).map(trait_id),
+            copy: Some(trait_id(COPY)),
+            future: g.lang_trait(La::FUTURE).map(trait_id),
+            dyn_metadata: Some(g.lang[La::DYNMETA as usize].peek()).filter(|n| *n != 0).map(ids::AdtId),
+        };
+        let special = g
+            .all_impls()
+            .map(|i| &g.timpls[i])
+            .filter(|im| im.par.is_some() && is_listed(g, im));
+        let blocks = g.own_modules().filter(|m| g.modules[*m].block).map(|m| (g.modules[m].tok, m));
+        let mut blocks: Vec<_> = blocks.collect();
+        blocks.sort_unstable_by_key(|b| b.0);
+        // Nine crates have come to a term for each 30 of their tokens, small ones to more.
+        let own_tokens: usize = g
+            .files
+            .all()
+            .into_iter()
+            .filter(|c| c.base >= g.base.tok)
+            .map(|c| c.n as usize)
+            .sum();
+        let terms = Global::with_room((own_tokens / 24).max(1 << 11));
+        Some(Answers {
+            envs: Envs::new(&terms, lang.sized),
+            terms,
+            known: Known::tables(),
+            lang,
+            body_lang,
+            sees: [numbers::crate_number(false), numbers::crate_number(true)]
+                .into_iter()
+                .collect(),
+            edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
+            features: g.mac.named.lock().unwrap().iter().copied().collect(),
+            special: special.map(|im| trait_id(im.tr)).collect(),
+            blocks,
+            by_type: Found::new(),
+            numbers: Found::new(),
+            type_params: Table::new(),
+            traits: Table::new(),
+            assocs: Table::new(),
+            adts: Table::new(),
+            opaques: Table::new(),
+            fns: Found::new(),
+            impls: Found::new(),
+            buckets: Found::new(),
+            body_fns: Found::new(),
+            body_adts: Table::new(),
+            body_traits: Table::new(),
+            consts: Table::new(),
+            aliases: Table::new(),
+            inherent_impls: Found::new(),
+            inherent: Found::new(),
+            defaults: Found::new(),
+            in_scope: Found::new(),
+            bodies: Table::new(),
+        })
+    }
+}
+
+/// The trait or type of the library with this path.
+fn item_at(g: &G, path: &str) -> Option<u32> {
+    let known = match path {
+        "core::marker::Copy" => Some(COPY),
+        "core::clone::Clone" => Some(CLONE),
+        "core::ops::drop::Drop" => Some(DROP),
+        "core::ops::function::FnOnce" => Some(FNONCE),
+        "core::ops::function::FnMut" => Some(FNMUT),
+        "core::ops::function::Fn" => Some(FN),
+        "core::marker::Sized" => g.lang_trait(La::TSIZED),
+        _ => None,
+    };
+    if let Some(tr) = known {
+        return Some(tr.bits());
+    }
+    if path == "alloc::boxed::Box" {
+        return Some(g.lang[La::BOX as usize].peek()).filter(|n| *n != 0);
+    }
+    let (home, name) = path.rsplit_once("::")?;
+    let name = g.syms.find(name)?;
+    let is_home = |m: ModId| g.in_lib(m) && g.path_of(g.real(m)) == home;
+    let mut traits = TraitId::at(0).run(g.base.traits.bits());
+    let mut adts = AdtId::at(0).run(g.base.adts.bits());
+    let of_trait = traits.find(|t| g.traits[*t].name == name && is_home(g.traits[*t].module));
+    let mut of_adt = || adts.find(|a| g.adts[*a].name == name && is_home(g.adts[*a].module));
+    of_trait.map(|t| t.bits()).or_else(|| of_adt().map(|a| a.bits()))
+}
+
+impl G {
+    /// Can the new parts work for this crate at all? Once all its declarations are read.
+    pub fn has_door(&self) -> bool {
+        self.door.get_or_init(|| Answers::new(self).map(Box::new)).is_some()
+    }
+    #[inline]
+    fn answers(&self) -> &Answers {
+        self.door.get().and_then(|d| d.as_deref()).expect("`has_door` comes first")
+    }
+}
