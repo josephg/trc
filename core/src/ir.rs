@@ -768,7 +768,7 @@ pub struct Ir<'a> {
 }
 /// A list of a stored body: its own, or one in the file of an image, which is there for good.
 type List<T> = std::borrow::Cow<'static, [T]>;
-/// A finished body, which stays. Only tests use it so far. The buffers in which it was built stay with the body pass,
+/// A finished body, which stays: see `slot.rs`. The buffers in which it was built stay with the body pass,
 /// already grown, for the next one. Its instances read it with their own `ltres` and `params`, as an `Ir`.
 #[derive(Clone)]
 pub struct Stored {
