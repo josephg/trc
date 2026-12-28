@@ -85,7 +85,7 @@ impl Done {
     }
     /// Those that were given up since this was asked.
     pub fn given_up(&self) -> Vec<CallableBits> {
-        std::mem::take(&mut self.given_up.lock().unwrap())
+        self.given_up.lock().unwrap().drain(..).collect()
     }
     pub fn slot(&self, f: CallableBits, t: Ty) -> &'static Place {
         self.maps[(f.bits() ^ t.bits().wrapping_mul(7)) as usize & 63]
