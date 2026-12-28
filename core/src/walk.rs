@@ -343,6 +343,7 @@ fn bare_aty(tr: TraitId, tok: u32) -> AType {
         nw: 0,
         rlx: false,
         sized: false,
+        has_size: false,
         stands: StandsBits::RESULT,
         alias: Maybe::NONE,
     }
