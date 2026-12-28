@@ -33,13 +33,9 @@ mod zeroed;
 
 // Exceptions, which are to go.
 #[expect(unsafe_code)]
-mod atoms;
-#[expect(unsafe_code)]
 mod finished;
 #[expect(unsafe_code)]
 mod ir;
-#[expect(unsafe_code)]
-mod lex;
 
 mod arm64;
 mod arrays;
@@ -101,6 +97,7 @@ mod crash {
 }
 mod around;
 mod assoc;
+mod atoms;
 mod builtin;
 mod calls;
 mod crowd;
@@ -136,6 +133,7 @@ mod labels;
 mod layout;
 mod layouts;
 mod lenient;
+mod lex;
 mod life;
 mod lines;
 mod link;

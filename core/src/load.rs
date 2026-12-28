@@ -556,9 +556,9 @@ fn text(g: &G, s: usize, e: usize) -> Result<(), LexErr> {
         i = j;
     }
     if (cr != 0 || bad) && t.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n') {
-        let mut buf = vec![0; e - s + 130];
+        let buf = lex::buffer(e - s + 130);
         if let Err(x) =
-            lex::lex(&g.src[..e + PAD], s, e, &mut buf, &g.syms, Some(&mut vec![]), Some(&mut Default::default()))
+            lex::lex(&g.src[..e + PAD], s, e, &buf, &g.syms, Some(&mut vec![]), Some(&mut Default::default()))
         {
             if x.1.starts_with("bare CR") {
                 return Err(x);
@@ -630,8 +630,8 @@ pub fn turned(g: &G) -> Vec<(u32, u8, (&'static File, usize))> {
 }
 /// The error with its place, which for some takes another go.
 fn lex_err(g: &G, file: &'static File, p: usize, e: LexErr) -> CompileError {
-    let mut buf = vec![0; file.e - p + 130];
-    let e = lex::lex(&g.src[..file.e + PAD], p, file.e, &mut buf, &g.syms, Some(&mut vec![]), None)
+    let buf = lex::buffer(file.e - p + 130);
+    let e = lex::lex(&g.src[..file.e + PAD], p, file.e, &buf, &g.syms, Some(&mut vec![]), None)
         .err()
         .unwrap_or(e);
     let is_of_brackets = e.1.ends_with(" bracket") || e.1 == "unexpected closing delimiter";
