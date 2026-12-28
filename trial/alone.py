@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Which bodies are checked outside of their group, or twice: alone.py CRATE.. on leaf, with $DERUST."""
+import collections, os, re, sys, tempfile, subprocess
+H = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, H); import real
+t = tempfile.mkdtemp(prefix="alone")
+for n in sys.argv[1:]:
+    c = real.Crate(t, n); print(c.expand() or "", end=""); c.compile("old"); s = c.compile("core", plain=True)[2]
+    ahead = re.findall(r"^SLICE ahead (\S+) (\d+)", s, re.M); alone = re.findall(r"^SLICE alone (\S+) (\d+)", s, re.M); both = set(ahead) & set(alone); m = collections.Counter(alone)
+    print(f"{n}: {len(ahead)} in groups, {len(alone)} alone, {len(both)} both; most often alone {m.most_common(8)}")
+subprocess.run(["rm", "-rf", t])

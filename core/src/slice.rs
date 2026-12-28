@@ -361,6 +361,9 @@ impl<'g> Fx<'g> {
     }
     /// Reads and checks a body, which waits in `ahead` until `s_slice` lowers it.
     pub fn s_check(&mut self, f: FnId, ptys: &[Ty]) {
+        if *SAY {
+            eprintln!("SLICE ahead {} {}", self.g.name(self.g.fns[f].name), f.bits());
+        }
         let mut at = if *SUM { ticks() } else { 0 };
         let begin = if *EACH_BODY { ticks() } else { 0 };
         let read = self.s_checked(f, ptys, &mut at);
@@ -408,6 +411,9 @@ impl<'g> Fx<'g> {
         let read = match ready {
             Some(Waiting { read, .. }) => read,
             None => {
+                if *SAY {
+                    eprintln!("SLICE alone {} {}", g.name(g.fns[f].name), f.bits());
+                }
                 let mut at = if *SUM { ticks() } else { 0 };
                 self.s_checked(f, ptys, &mut at)
             }
