@@ -107,7 +107,7 @@ def release():
 
 def main():
     if platform.machine() != "x86_64" or not shutil.which("perf") or subprocess.run(["perf", "stat", "-e", "instructions:u", "true"], capture_output=True).returncode:
-        return print("compile_cost.py: only on x86-64 Linux with perf")
+        return print("NOT RUN: compile_cost: only on x86-64 Linux with perf")
     found = measure(os.path.abspath(sys.argv[1]))
     if "--write" in sys.argv:
         write("iter", found)

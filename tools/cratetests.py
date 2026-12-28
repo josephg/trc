@@ -708,6 +708,9 @@ def main():
             empty += not result.all
             if result.all and result.good < min(values[column + 1], result.all):
                 worse.append(f"{name}: {result.good} of {result.all}, it was {values[column + 1]}")
+            # The list was made on Linux. Fewer tests with rustc mean that some are no longer built, or that nothing was compared.
+            if sys.platform == "linux" and not (args.update or args.list) and result.all + len(result.unsteady) < values[column]:
+                worse.append(f"{name}: only {result.all} tests pass with rustc, there were {values[column]}: {'; '.join(f'{k}: {v[-200:]}' for k, v in list(result.errors.items())[:2])}")
             if result.all and not args.target and args.lints is None and (args.update or args.list):
                 values[column:column + 2] = result.all, result.good
                 known[name, version] = values
