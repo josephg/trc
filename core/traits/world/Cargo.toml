@@ -1,0 +1,13 @@
+[package]
+name = "derust-traits-world"
+version = "0.1.0"
+edition = "2021"
+description = "The items of real projects as rustc describes them, and the comparison of the solver with both of rustc's"
+publish = false
+
+[dependencies]
+derust-traits = { path = ".." }
+rustc-hash = "2"
+
+[lints.rust]
+unsafe_code = "forbid"

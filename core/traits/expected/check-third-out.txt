@@ -1,0 +1,54 @@
+questions of                   asked   old!=   new!= rustc o!=n    unread
+ark_ff@0.6.0.play              19062       0       0        25        77
+ark_ff@0.6.0.world              8814       0       0         0         0
+ark_std@0.6.0.play               753       0       0         0         5
+ark_std@0.6.0.world              238       0       0         0         0
+bitvec@1.1.1.play              32461       0       0        43       155
+bitvec@1.1.1.world             13826       0       0         0         0
+combine@4.6.10.play            41404       0       0       110       376
+combine@4.6.10.world           19303       0       0         0         0
+crypto_bigint@0.7.12.play      35164       0       0       109       138
+crypto_bigint@0.7.12.world      6156       0       0         0         0
+either@1.19.0.play              2534       0       0         0        28
+either@1.19.0.world             1167       0       0         0         0
+elliptic_curve@0.14.3.play      4092       0       0         2        25
+elliptic_curve@0.14.3.world      2009       0       0         0         0
+glam@0.34.4.play              120458       0       0        86       133
+glam@0.34.4.world              41945       0       0         0         0
+heapless@0.9.4.play            11139       0       0        23        76
+heapless@0.9.4.world            4848       0       0         0         0
+munge@0.4.7.play                 195       0       0         0         0
+munge@0.4.7.world                 63       0       0         0         0
+p256@0.14.0.play                2840       0       0         2         4
+p256@0.14.0.world                844       0       0         0         0
+primeorder@0.14.0.play          4319       0       0        12        16
+primeorder@0.14.0.world         1683       0       0         0         0
+rend@0.5.4.play                70538       0       0         0         0
+rend@0.5.4.world               27396       0       0         0         0
+rhai@1.28.0.play              136620       0       0       360      2359
+rhai@1.28.0.world              47893       0       0         0         0
+rkyv@0.8.18.play               42089       0       0        36       125
+rkyv@0.8.18.world              16589       0       0         0         0
+sea_query@1.0.2.play           25872       0       0         8        43
+sea_query@1.0.2.world          10267       0       0         0         0
+serde_with@3.25.0.play         32696       0       0        26       625
+serde_with@3.25.0.world        15425       0       0         0         0
+sqlx_core@0.9.1.play           18784       3       3        29       457
+sqlx_core@0.9.1.world           5017       0       0         0         0
+wide@1.8.0.play                88728       0       0         0       120
+wide@1.8.0.world               22654       0       0         0         0
+winnow@1.0.5.play              19181       0       0       103       493
+winnow@1.0.5.world              6409       0       0         0         0
+zerocopy@0.8.66.play           29843       0       0        60       259
+zerocopy@0.8.66.world          12917       0       0         0         0
+1004235 questions, each to both rule sets
+
+where the lab differs from rustc:
+        3 new assoc: verdict Y for M
+        3 old assoc: verdict Y for M
+
+where rustc's two solvers differ:
+       96 verdict old M, new Y
+      938 verdict old Y, new M
+
+not covered: {}

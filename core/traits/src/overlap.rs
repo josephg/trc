@@ -1,0 +1,230 @@
+//! May two impls fit the same types? Asked as rustc asks it: with the rules of the new solver, for all of time, so that
+//! an impl which another crate may still add counts as one that is there.
+use crate::{env::Envs, ids::*, items::*, known::*, lifetimes::Side, solve::*, term::*};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Overlap {
+    /// No type fits both.
+    Apart,
+    May,
+    /// Not shown apart within the depth allowed, which counts as `May`.
+    TooDeep,
+}
+
+/// Who asks whether impls overlap.
+#[derive(Clone, Copy)]
+pub struct Observer<'w> {
+    pub here: CrateId,
+    /// What it sees; `None`: all.
+    pub sees: Option<&'w Crates>,
+    /// Whether it has `feature(with_negative_coherence)`, as core and alloc do: then an impl that says no is a proof.
+    pub negative_counts: bool,
+}
+
+const LIMIT: u16 = 128;
+const FUEL: u64 = 100_000;
+
+pub fn overlap<I: Items>(items: &I, from: Observer, a: ImplId, b: ImplId, trace: Option<fn(&str)>) -> Overlap {
+    let asker = |mode| {
+        let mut asker = Asker::new(items, Rules::New, mode);
+        asker.set_here(from.here);
+        asker.sees = from.sees;
+        asker.settings = Settings { limit: LIMIT, fuel: FUEL, strict_view: true, trace, ..Settings::default() };
+        asker
+    };
+    if from.negative_counts && (asker(Mode::Overlap).promise_apart(a, b) || asker(Mode::Overlap).promise_apart(b, a)) {
+        return Overlap::Apart;
+    }
+    let mut asker = asker(Mode::Overlap);
+    let Some(Meeting { goals, .. }) = asker.meet(a, b) else {
+        return Overlap::Apart;
+    };
+    // Each alone and not deep: a no near the surface must be found before a goal that never ends has used up the
+    // search.
+    const NEAR: u16 = 8;
+    asker.settings = Settings { limit: NEAR, trace: None, ..asker.settings };
+    if goals.iter().any(|goal| asker.probe(goal.clone()) == Verdict::No) {
+        return Overlap::Apart;
+    }
+    asker.settings = Settings { limit: LIMIT, trace, ..asker.settings };
+    asker.forget_forms();
+    match asker.try_all(goals).verdict {
+        Verdict::No => Overlap::Apart,
+        Verdict::TooDeep => Overlap::TooDeep,
+        Verdict::Yes | Verdict::Maybe => Overlap::May,
+    }
+}
+
+/// Two impls whose headers were made equal.
+struct Meeting {
+    /// What must then hold.
+    goals: Vec<Pending>,
+    /// The arguments of both.
+    arguments: [Vec<Term>; 2],
+}
+
+/// Whether a clause is about lifetimes only, which do not tell impls apart.
+fn is_outlives(kind: Kind) -> bool {
+    matches!(kind, Kind::Outlives | Kind::TypeOutlives)
+}
+
+impl<I: Items> Asker<'_, I> {
+    /// `None`: the headers cannot be equal.
+    fn meet(&mut self, a: ImplId, b: ImplId) -> Option<Meeting> {
+        let mut goals = vec![];
+        let mut enter = |id| {
+            let an_impl = self.items.impl_(id);
+            let arguments = self.fresh(&an_impl.params);
+            let head = self.instantiate(an_impl.head, &arguments);
+            let head = self.normalize(head, &Pending::new(head, Envs::EMPTY), &mut goals);
+            for &clause in &an_impl.clauses {
+                if !is_outlives(self.terms.kind(clause.erased)) {
+                    let goal = self.instantiate(clause, &arguments);
+                    goals.push(Pending::new(goal, Envs::EMPTY));
+                }
+            }
+            (head, arguments)
+        };
+        let ((head_a, of_a), (head_b, of_b)) = (enter(a), enter(b));
+        self.unify_children(head_a, head_b)
+            .then_some(Meeting { goals, arguments: [of_a, of_b] })
+    }
+
+    /// Whether something that the second impl needs is known not to hold because of an impl that says so, given all
+    /// that the first one needs.
+    fn promise_apart(mut self, a: ImplId, b: ImplId) -> bool {
+        /// Behind the parameters of all impls.
+        const FIRST_UNKNOWN: u32 = 1000;
+        let Some(Meeting { arguments: [of_a, of_b], .. }) = self.meet(a, b) else {
+            return false;
+        };
+        // What is still open becomes some type that nothing is known of.
+        let mut open = vec![];
+        for &argument in of_a.iter().chain(&of_b) {
+            let argument = self.resolve(argument);
+            self.unbound(argument, &mut open);
+        }
+        for (i, variable) in (FIRST_UNKNOWN..).zip(open) {
+            let unknown = self.terms.make(Kind::Param(i), &[]);
+            self.plug(variable, unknown);
+        }
+        let given = self.all_that_it_needs(a, &of_a).into_iter().filter(|goal| !goal.is_local());
+        let given = given.map(|goal| Scheme { erased: goal, written: goal }).collect();
+        let env = self.items.envs().add(self.items.terms(), given);
+        let needs = self.all_that_it_needs(b, &of_b);
+        self.set_mode(Mode::Check);
+
+        // The first impl may promise that a type holds no lifetime but 'static.
+        let mut lasting = vec![];
+        for clause in &self.items.impl_(a).clauses {
+            let written = clause.written;
+            if self.terms.kind(written) == Kind::TypeOutlives
+                && self.terms.kind(self.terms.child(written, 1)) == Kind::Static
+            {
+                let of = Scheme {
+                    erased: self.terms.child(clause.erased, 0),
+                    written: self.terms.child(written, 0),
+                };
+                let of = self.instantiate(of, &of_a);
+                lasting.push(self.resolve(of));
+            }
+        }
+        needs.into_iter().any(|goal| {
+            let Kind::Trait(id) = self.terms.kind(goal) else {
+                return false;
+            };
+            let arguments = self.terms.children(goal).to_vec();
+            let not = self.terms.make(Kind::NotTrait(id), &arguments);
+            let Some(question) = Question::new(&self.terms, not) else {
+                return false;
+            };
+            // One that asks more of lifetimes says nothing of a type that is not known.
+            self.probe(Pending::new(not, env)) == Verdict::Yes
+                && self
+                    .rules_of(question, env)
+                    .iter()
+                    .all(|rule| matches!(rule.0, Side::Type(t) if lasting.contains(&t)))
+        })
+    }
+    /// The conditions of an impl, with all supertraits.
+    fn all_that_it_needs(&mut self, id: ImplId, arguments: &[Term]) -> Vec<Term> {
+        let mut all = vec![];
+        for &clause in &self.items.impl_(id).clauses {
+            let goal = self.instantiate(clause, arguments);
+            let goal = self.resolve(goal);
+            match self.terms.kind(self.terms.inside_for(goal)) {
+                Kind::Trait(_) => {
+                    for above in self.supertraits(goal) {
+                        if !all.contains(&above) {
+                            all.push(above);
+                        }
+                    }
+                }
+                Kind::Equal => all.push(goal),
+                _ => {}
+            }
+        }
+        all
+    }
+
+    // ---- who may add an impl
+
+    /// Whether all impls that could ever be written for this are known here. `false`: a crate that uses this one may
+    /// add one, or a crate that this one uses.
+    pub(crate) fn is_knowable(&self, goal: Term) -> bool {
+        let (Some(here), Kind::Trait(id)) = (self.here(), self.terms.kind(goal)) else {
+            return true;
+        };
+        let arguments = self.terms.children(goal);
+        if arguments.iter().any(|&t| self.first_own(t, Owner::LaterCrate).is_some()) {
+            return false;
+        }
+        if self.items.crate_of(Item::Trait(id)) == here || self.items.trait_(id).is_some_and(|t| t.is_fundamental) {
+            return true;
+        }
+        arguments.iter().find_map(|&t| self.first_own(t, Owner::Crate(here))) == Some(First::Own)
+    }
+    /// The orphan rule on one argument: what decides whether it belongs to the crate. `None`: nothing in it.
+    fn first_own(&self, term: Term, whose: Owner) -> Option<First> {
+        let term = self.shallow(term);
+        let own = |item| (whose == Owner::Crate(self.items.crate_of(item))).then_some(First::Own);
+        // It may become anything: also a type of a crate that is written later.
+        let unknown = || match whose {
+            Owner::LaterCrate => Some(First::Own),
+            Owner::Crate(_) => Some(First::Unknown),
+        };
+        match self.terms.kind(term) {
+            Kind::TypeVar(_) | Kind::IntVar(_) | Kind::FloatVar(_) | Kind::Param(_) => unknown(),
+            Kind::Assoc(_) | Kind::Opaque(_) | Kind::Alias(_) if self.terms.has(term, Flags::VAR) => unknown(),
+            Kind::Ref(_) => self.first_own(self.terms.child(term, 1), whose),
+            Kind::Adt(id) => own(Item::Adt(id)).or_else(|| {
+                let adt = self.items.adt(id).filter(|adt| adt.is_fundamental)?;
+                let first_type = adt.params.iter().position(|&p| p == ParamKind::Type)?;
+                self.first_own(self.terms.child(term, first_type), whose)
+            }),
+            Kind::Foreign(id) => own(Item::Foreign(id)),
+            Kind::Closure(id) => own(Item::Closure(id)),
+            Kind::AsyncClosure(id) => own(Item::AsyncClosure(id)),
+            Kind::Coroutine(id) | Kind::Witness(id) => own(Item::Coroutine(id)),
+            Kind::Dyn => crate::heads::main_trait(&self.terms, term).and_then(|(id, _)| own(Item::Trait(id))),
+            _ => None,
+        }
+    }
+}
+
+/// For which crate the orphan rule is asked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Crate(CrateId),
+    /// Some crate that is still to be written.
+    LaterCrate,
+}
+
+/// What an argument comes to first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum First {
+    /// A type of that crate.
+    Own,
+    /// A type that is not known yet.
+    Unknown,
+}
