@@ -392,7 +392,7 @@ fn play(events: &[Do]) -> bool {
         match *event {
             Do::Sub(sub, sup) => {
                 let (sub, sup) = (body.ty(sub), body.ty(sup));
-                if open.relate(&mut body.asker, sub, sup, body.env) == Related::No {
+                if open.relate(&mut body.asker, sub, sup, body.env) != Related::Holds {
                     return false;
                 }
             }
@@ -489,6 +489,23 @@ fn subtypes_of_known_types() {
     }
 }
 
+/// Not general enough is not the same as not fitting: rustc goes on with it if it stands within another type, and
+/// refuses it later. What was open is bound in the first case only.
+#[test]
+fn not_general_enough_is_told_apart() {
+    let world = world("");
+    let mut body = world.body("");
+    let mut open = Open::default();
+    let mut relate = |body: &mut TextBody, sub: &str, sup: &str| {
+        let (sub, sup) = (body.ty(sub), body.ty(sup));
+        open.relate(&mut body.asker, sub, sup, body.env)
+    };
+    assert_eq!(relate(&mut body, "(Vec<fn(&'static u8)>, u8)", "(Vec<for<'a> fn(&'a u8)>, ?a)"), Related::NotGeneral);
+    assert_eq!(body.show("?a"), "u8");
+    assert_eq!(relate(&mut body, "(?b, Vec<fn(&'static u8)>)", "(u8, Vec<for<'a> fn(&'a u16)>)"), Related::No);
+    assert_eq!(body.show("?b"), "?1");
+}
+
 /// With `let mut x = mk(); let mut y = x;`, which each of these programs begins with. rustc 1.101 says the same.
 #[test]
 fn the_order_of_what_becomes_known() {
@@ -510,7 +527,7 @@ fn two_open_sides_wait() {
         let mut body = world.body("");
         let mut open = Open::default();
         let (x, y, z) = (body.ty("?x"), body.ty("?y"), body.ty("?z"));
-        assert!(matches!(open.relate(&mut body.asker, x, y, body.env), Related::Waits(_)));
+        assert_eq!(open.relate(&mut body.asker, x, y, body.env), Related::Holds);
         open.run(&mut body.asker);
         // It costs nothing while other things become known.
         let (steps, tries) = (body.asker.counts.steps, open.tries);
@@ -540,12 +557,12 @@ fn what_is_related_in_a_try_is_taken_back() {
     let mut open = Open::default();
     let (x, y, z, vec) = (body.ty("?x"), body.ty("?y"), body.ty("?z"), body.ty("Vec<?z>"));
     let env = body.env;
-    assert!(matches!(open.relate(&mut body.asker, x, y, env), Related::Waits(_)));
+    assert_eq!(open.relate(&mut body.asker, x, y, env), Related::Holds);
     let goal = body.goal("?z: Clone");
     open.trying(&mut body.asker, |open, asker| {
         open.add(asker, goal, env);
-        assert!(matches!(open.relate(asker, y, z, env), Related::Waits(_)));
-        assert!(matches!(open.relate(asker, vec, x, env), Related::Waits(_)));
+        assert_eq!(open.relate(asker, y, z, env), Related::Holds);
+        assert_eq!(open.relate(asker, vec, x, env), Related::Holds);
         assert_ne!(asker.shallow(x), x);
     });
     assert_eq!((body.asker.shallow(x), body.asker.shallow(y), open.all().len()), (x, y, 1));
@@ -574,13 +591,13 @@ fn what_may_not_vary_stays_one() {
     };
     assert_eq!(relate(&mut body, "Cell<?a>", "?b"), Related::Holds);
     assert_eq!(body.show("?b"), "Cell<?0>");
-    assert!(matches!(relate(&mut body, "Vec<?a>", "?c"), Related::Waits(_)));
+    assert_eq!(relate(&mut body, "Vec<?a>", "?c"), Related::Holds);
     assert_ne!(body.show("?c"), "Vec<?0>");
     // `&mut` does not vary either, and what a function takes varies the other way round.
     assert_eq!(relate(&mut body, "&mut ?a", "?d"), Related::Holds);
     let before = open.count_open();
     let (sub, sup) = (body.ty("fn(?e)"), body.ty("?f"));
-    assert!(matches!(open.relate(&mut body.asker, sub, sup, body.env), Related::Waits(_)));
+    assert_eq!(open.relate(&mut body.asker, sub, sup, body.env), Related::Holds);
     assert_eq!(open.count_open(), before + 1);
     let waiting = open.all().last().unwrap().goal;
     assert_eq!(body.asker.terms.kind(waiting), Kind::Subtype);

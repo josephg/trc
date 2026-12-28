@@ -31,10 +31,20 @@ pub struct Waiting {
 /// What `Open::relate` came to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Related {
+    /// It holds, or will if what is still open turns out right: that waits as questions of its own.
     Holds,
+    /// The types fit, and what was open is bound, but a `for<..>` is not general enough, as in `fn(&'static u8)` for
+    /// `for<'a> fn(&'a u8)`. The program is refused (E0308) if this is kept. What to do within a try is for the caller
+    /// to say, as in rustc 1.101:
+    /// - If one function pointer is coerced to another, and in the arms of a `match` that are function pointers, it is
+    ///   a no.
+    /// - In method lookup it is a no: another method may be found.
+    /// - If it stands within another type, coercions and arms go on as if it held, and the borrow checker refuses it.
+    ///   So the
+    ///   next way, such as `Deref`, is not tried: else wrong programs would be accepted.
+    NotGeneral,
+    /// The types do not fit. Nothing is bound.
     No,
-    /// Two types are still open.
-    Waits(QuestionId),
 }
 
 /// A question that waits for a variable, in the list of all that do.
@@ -126,7 +136,7 @@ impl Open {
     }
 
     /// Demands that `sub` is a subtype of `sup`. If one of them is known, the other has the same shape from now on; two
-    /// open ones are not made one, but wait until one is known. If it says no, nothing is bound.
+    /// open ones are not made one, but wait until one is known.
     ///  At the end of a body rustc 1.101 does nothing special for two that are still open: when variables that `!` came
     /// to have become `!`, and numbers `i32` and `f64`, it goes on with what waits (`run`), and what then waits still
     /// is E0282.
@@ -140,20 +150,22 @@ impl Open {
         if sub == sup {
             return Related::Holds;
         }
-        let goal = a.terms.make(Kind::Subtype, &[sub, sup]);
-        let mut verdict = Verdict::Maybe;
+        let mut compared = None;
         a.trying_to(|a| {
-            verdict = a.try_goal(Pending::new(goal, env), Choice::Undecided).verdict;
-            verdict != Verdict::No
+            compared = a.compare_types(sub, sup);
+            compared.is_some()
         });
-        match verdict {
-            Verdict::Yes => Related::Holds,
-            Verdict::No => Related::No,
-            Verdict::Maybe | Verdict::TooDeep => {
-                let id = self.enter(goal, env, None);
-                self.list(a, id);
-                Related::Waits(id)
-            }
+        let Some(Compared { open, is_general }) = compared else {
+            return Related::No;
+        };
+        for goal in open {
+            let id = self.enter(goal, env, None);
+            self.list(a, id);
+        }
+        if is_general {
+            Related::Holds
+        } else {
+            Related::NotGeneral
         }
     }
 

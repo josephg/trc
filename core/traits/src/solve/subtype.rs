@@ -5,9 +5,8 @@
 //! - Two unbound variables wait. They never become equal by themselves, also not at the end of a body.
 //! - As soon as one side is known, the other gets the same shape. Where that has unbound variables, it gets others, and
 //!   these wait in the same way; but where a type may not vary they are the same.
-//! - Two known types are compared part by part. A `for<..>` that is not general enough is a no. rustc says so while it
-//!   checks types if one function pointer is coerced to another, and later, in the borrow checker, if they stand within
-//!   another type: the program is refused either way.
+//! - Two known types are compared part by part. Whether each `for<..>` is general enough is an answer of its own, as
+//!   rustc looks at it in some places only: see `Related::NotGeneral`.
 use super::{steps::Step, Asker, Pending};
 use crate::{items::*, term::*};
 use rustc_hash::FxHashSet;
@@ -28,29 +27,40 @@ struct Outlives {
     shorter: Term,
 }
 
+/// What came of comparing two types that fit each other but for their lifetimes.
+pub(crate) struct Compared {
+    /// Goals about the pairs of unbound variables that wait now.
+    pub open: Vec<Term>,
+    /// Whether each `for<..>` of the subtype is as general as the one that it stands for.
+    pub is_general: bool,
+}
+
 impl<'w, I: Items> Asker<'w, I> {
     pub(super) fn step_subtype(&mut self, goal: Term, p: Pending) -> Step {
         let (sub, sup) = (self.shallow(self.terms.child(goal, 0)), self.shallow(self.terms.child(goal, 1)));
-        if sub == sup {
-            return Step::Done;
-        }
-        if self.is_type_var(sub) && self.is_type_var(sup) {
+        if sub != sup && self.is_type_var(sub) && self.is_type_var(sup) {
             return Step::Wait(p.waiting(goal));
         }
+        match self.compare_types(sub, sup) {
+            // This is no try any more: what is not general enough here is an error, at the latest in the borrow
+            // checker.
+            Some(Compared { open, is_general: true }) if open.is_empty() => Step::Done,
+            Some(Compared { open, is_general: true }) => {
+                Step::More(open.into_iter().map(|goal| p.nested(goal)).collect())
+            }
+            _ => Step::No,
+        }
+    }
+    /// Makes `sub` a subtype of `sup` as far as they are known; `None` if it cannot be one.
+    pub(crate) fn compare_types(&mut self, sub: Term, sup: Term) -> Option<Compared> {
         let mut relating = Relating::default();
         // The lifetimes of the binders are of no interest afterwards.
         let (levels, placeholders) = (self.for_lifetimes.levels.len(), self.for_lifetimes.placeholders);
-        let holds =
-            self.relate_in(sub, sup, Variance::Covariant, &mut relating) && self.are_general(&relating.outlives);
+        let fits = self.relate_in(sub, sup, Variance::Covariant, &mut relating);
+        let is_general = self.are_general(&relating.outlives);
         self.for_lifetimes.levels.truncate(levels);
         self.for_lifetimes.placeholders = placeholders;
-        if !holds {
-            return Step::No;
-        }
-        if relating.goals.is_empty() {
-            return Step::Done;
-        }
-        Step::More(relating.goals.into_iter().map(|goal| p.nested(goal)).collect())
+        fits.then_some(Compared { open: relating.goals, is_general })
     }
 
     /// `at`: how the two stand to each other. `Covariant`: `a` is the subtype.
