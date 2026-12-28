@@ -2012,10 +2012,20 @@ impl Fx<'_> {
         let around = g.lifes_of(g.traits[tr].lt).len() as u32;
         let own = around + 1..=around + g.own_life_count(it);
         w.item = Some((itself, own.chain(1..=around).collect()));
-        let mut said = self.lay_demands(&demands, &Scope::of(lifes), &mut w)?;
+        let scope = Scope::of(lifes);
+        let mut said = self.lay_demands(&demands, &scope, &mut w)?;
+        let own = if list == 0 {
+            Said::default()
+        } else {
+            let demands = self.demands_by(|fx| fx.read_demands(&[list, g.find_where(a.tok)]));
+            self.lay_demands(&demands.ok_or("what an associated type asks not read")?, &scope, &mut w)?
+        };
         let mut around = self.trait_laid(tr).said.asks.clone();
         around.extend(w.of.take());
         self.fill_said(&mut said, &around);
+        let outlives = said.types.iter().filter(|x| x.0 == itself).map(|x| x.1).collect();
+        let lasts = lifetimes::ItemLasts { outlives, between: own.outlives };
+        self.tl.known.item_lasts.insert(it, Rc::new(lasts));
         Ok(said.asks)
     }
     /// The associated type whose bounds are laid out, which has no text in them.
@@ -2027,6 +2037,10 @@ impl Fx<'_> {
         for x in out.l[at..].iter_mut().filter(|x| **x == UNKNOWN) {
             *x = own.next().copied().unwrap_or(UNKNOWN);
         }
+    }
+    pub(super) fn known_item_lasts(&mut self, it: ATyId) -> Rc<lifetimes::ItemLasts> {
+        self.known_item(it);
+        self.tl.known.item_lasts.get(&it).cloned().unwrap_or_default()
     }
     /// The associated type `it` as its trait sees it: `<Self as Tr<T>>::Item<U>`. What `known_item` says is of that, or
     /// of what is in it, as in `type Item: Iterator<Item: Copy>`.

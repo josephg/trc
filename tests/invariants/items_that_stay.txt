@@ -11,3 +11,8 @@ E0284,E0284 BUT type-annotations-needed-another-bound-differs-from-this-one: #20
 ok: #2021 fn em(c:&Cf,f:&Sf<String,String>,d:&Dg<usize>)->Result<(),u8>{ Rd::new(d,c).rn(f,&mut 1) }
 ok: #2021 struct Wf<S>(Sf<String,S>); impl<'a,S:AsRef<str>+'a> Fi<'a> for Wf<S>{type Id=usize; type Nm=String; type So=&'a str; fn nm(&'a self,i:usize)->Result<String,u8>{self.0.nm(i).map_err(From::from)}}
 ok: #2021 fn ei<'f,F:Fi<'f>>(f:&'f F,i:F::Id)->Option<F::Nm>{ f.nm(i).ok() } fn em<'f,F:Fi<'f>>(f:&'f F,v:Vec<F::Id>)->Vec<Option<F::Nm>>{ v.into_iter().map(|i|ei(f,i)).collect() }
+ok: pub trait Kv<'a>{type Slice:Vl<Self::Get>+?Sized; type Get:?Sized+'static;} pub trait Vl<T:?Sized>{fn zget(&self,i:usize)->Option<&T>;} pub struct Cur<'l,'a,K:Kv<'a>+?Sized>{k:&'l K::Slice,n:usize} impl<'l,'a,K:Kv<'a>+?Sized> Cur<'l,'a,K>{ pub fn key(&self)->&'l K::Get { self.k.zget(self.n).unwrap() } }
+ok: pub trait Kv<'a> { type Slice: Vl<Self::Get>; type Get: 'static; } pub trait Vl<T> { fn zget(&self) -> &T; } pub struct Cur<'l, 'a, K: Kv<'a>> { k: &'l K::Slice, x: &'a u8 } impl<'l, 'a, K: Kv<'a>> Cur<'l, 'a, K> { pub fn key(&self) -> &'l K::Get { self.k.zget() } }
+ok: trait U<'a>{type C:'static; fn c(&'a mut self)->Self::C;} fn f<T:for<'a> U<'a>>(mut t:T){ let a=t.c(); let b=t.c(); drop(a); }
+E0505 BUT E0502: trait U { type C<'a, 'b>: 'a where Self: 'a; fn c<'a, 'b>(&'a self, _: &'b u8) -> Self::C<'a, 'b>; } fn f<T: U>(mut t: T) { let x = 0u8; let c = t.c(&x); let d = &mut t; drop(c); drop(d); }
+E0506 BUT missing-required-bound-on-C-where-Self-a-as: trait U { type C<'a, 'b>; fn c<'a, 'b>(&'a self, _: &'b u8) -> Self::C<'a, 'b>; } fn f<T: U>(t: T) { let mut x = 0u8; let c = t.c(&x); x = 1; drop(c); }

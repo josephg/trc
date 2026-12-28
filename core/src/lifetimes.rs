@@ -210,6 +210,14 @@ pub struct Fields {
     pub sig: Rc<Sig>,
 }
 
+/// What the trait says of the lifetimes of an associated type: the numbers are those of its trait's, and then its own.
+#[derive(Default)]
+pub struct ItemLasts {
+    /// `type Item<'a>: 'a + 'static`: what a value of it outlives.
+    pub outlives: Vec<u32>,
+    /// `type Item<'a, 'b: 'a>`, also in its `where`.
+    pub between: Vec<(u32, u32)>,
+}
 /// What follows from a type that there is, as in `Sig`.
 #[derive(Default)]
 pub struct Implied {
@@ -280,6 +288,8 @@ pub struct Known {
     pub hidden: HashMap<ATyId, Rc<Vec<Pat>>>,
     /// Per associated type: see `known_item`.
     pub items: HashMap<ATyId, Option<Rc<Vec<Ask>>>>,
+    /// See `known_item_lasts`.
+    pub item_lasts: HashMap<ATyId, Rc<ItemLasts>>,
     /// Per trait: see `trait_laid`.
     pub traits_laid: HashMap<TraitId, Rc<lay::TraitLaid>>,
     /// See `Fx::heard`.

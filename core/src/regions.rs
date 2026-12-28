@@ -933,25 +933,47 @@ impl Maker<'_, '_> {
                 self.dormant_args(it, at, t, &mut out);
             }
         }
-        if let Some(sig) = sig.filter(|c| !c.lasting.is_empty()) {
-            self.lasting_items(sig, t, &mut 0, &mut out);
-        }
+        self.lasting_items(sig, t, &mut 0, &mut out);
         out
     }
-    /// The items in `t`, which begins at slot `at`, that `for<'a> T::Of<'a>: 'static` is said of: their lifetimes are
-    /// those of no borrow.
-    fn lasting_items(&mut self, sig: &Sig, t: Ty, at: &mut usize, out: &mut Vec<std::ops::Range<usize>>) {
+    /// The same of the associated types in `t`, which begins at slot `at`. What is said that one outlives decides, in a
+    /// `where` here (`for<'a> T::Of<'a>: 'static`) or by its trait (`type Of<'a>: 'a`): with `'static` nothing in it is
+    /// of a borrow, and with one lifetime alone only that is.
+    fn lasting_items(&mut self, sig: Option<&Sig>, t: Ty, at: &mut usize, out: &mut Vec<std::ops::Range<usize>>) {
         if t == Ty::NONE {
             return;
         }
-        let n = self.slots(t) as usize;
+        let g = self.g;
+        let (from, n) = (*at, self.slots(t) as usize);
         let for_all = |x: &&(Ty, Vec<u32>, u32)| x.2 == STATIC && x.1.iter().all(|l| *l > BOUND && *l != UNKNOWN);
         // Of `<T::Of<'a> as Id>::Same` it is said of what that is.
-        let same = |x: &(Ty, Vec<u32>, u32)| x.0 == t || x.1.len() == n && self.g.hasj(x.0) && self.fx.nz(x.0) == t;
-        if sig.lasting.iter().filter(for_all).any(same) {
-            out.push(*at..*at + n);
+        let same = |x: &(Ty, Vec<u32>, u32)| x.0 == t || x.1.len() == n && g.hasj(x.0) && self.fx.nz(x.0) == t;
+        let here = sig.is_some_and(|c| c.lasting.iter().filter(for_all).any(same));
+        let (mut lasts, mut with) = (vec![], vec![]);
+        if let (false, Some(Tk::Proj(it, _))) = (here || n == 0, g.itself(t)) {
+            if !g.is_hidden(it) {
+                // The slots begin with its own lifetimes, then come those of its trait.
+                let (own, around) = (g.own_life_count(it), g.trait_life_count(it));
+                let slot_of = |x: u32| if x > around { x - around - 1 } else { own + x - 1 };
+                let slot = |x: &u32| (*x != STATIC).then(|| slot_of(*x) as usize);
+                let said = self.fx.known_item_lasts(it);
+                lasts = said.outlives.iter().filter(|x| **x < BOUND).map(slot).collect();
+                // `type Of<'a, 'b: 'a>: 'a`: a value with this `'a` needs the `'b`, too.
+                with = said.between.iter().map(|(x, y)| (slot(x), slot(y))).collect();
+            }
         }
-        let o = self.g.opened(t);
+        if here || lasts.contains(&None) {
+            out.push(from..from + n);
+        } else if let [Some(only), more @ ..] = &lasts[..] {
+            if more.iter().all(|x| *x == Some(*only)) {
+                let mut needed = vec![Some(*only)];
+                while let Some((x, _)) = with.iter().find(|(x, y)| needed.contains(y) && !needed.contains(x)) {
+                    needed.push(*x);
+                }
+                out.extend((0..n).filter(|i| !needed.contains(&Some(*i))).map(|i| from + i..from + i + 1));
+            }
+        }
+        let o = g.opened(t);
         *at += o.n as usize;
         for t in o.parts {
             self.lasting_items(sig, t, at, out);
