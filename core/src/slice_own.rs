@@ -415,7 +415,8 @@ impl<'g> Fx<'g> {
         }
         let top = self.d.table_top;
         // Behind a drop it has to be said again: one of a value in parts leaves the table at its last part.
-        let behind = std::mem::replace(&mut self.d.table_drop, self.b.insts[i as usize].op() == op::DROP);
+        let drops = self.b.insts[i as usize].op() == op::DROP;
+        let behind = std::mem::replace(&mut self.d.table_drop, drops);
         let last = self.b.due.last().map_or(NONE, |d| d.1);
         if last != top || behind && top != NONE {
             self.b.due.push((i, top));
