@@ -429,6 +429,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let first = self.tape.toks[self.at];
         self.at += 1;
         let mut def = self.ask(Space::Types, first.sym);
+        // `char` beside `use core::char`.
+        if matches!(def, Some(Def::Module(_)))
+            && self.peek() != Kind::PathSep
+            && let Some(plain) = self.sol.primitive_named(first.sym)
+        {
+            return Ok(plain);
+        }
         while let Some(Def::Module(module)) = def {
             self.expect(Kind::PathSep)?;
             let name = self.tape.toks[self.at].sym;

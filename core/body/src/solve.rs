@@ -690,6 +690,12 @@ impl<'w, W: Door> Solver<'w, W> {
         }
         is
     }
+    /// The plain type of this name.
+    pub fn primitive_named(&self, name: crate::token::Symbol) -> Option<Ty> {
+        let text = self.door.text(name);
+        let found = derust_traits::term::Primitive::ALL.into_iter().find(|p| p.name() == text)?;
+        Some(self.door.global().primitive(found))
+    }
     /// It has an `impl Drop` itself.
     pub fn has_drop(&mut self, adt: AdtId) -> bool {
         self.door.has_impls(self.lang.drop, adt)

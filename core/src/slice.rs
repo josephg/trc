@@ -27,7 +27,42 @@ pub fn wanted(fx: &Fx, f: FnId) -> bool {
         !NOT.with(|n| n.split(',').any(|n| n == name))
     }
 }
+/// Switches, asked once.
+macro_rules! switches { ($($name:ident $text:literal)*) => { $(
+    pub static $name: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os($text).is_some());
+)* } }
+switches! { SAY "SLICE" DUMP "SLICE_DUMP" BY_0E "SLICE_BY_0E" ASKED "SLICE_ASKED" SUM "CORE_SUM" OLD "SLICE_OLD" WHERE "CORE_WHERE" }
+
+/// `CORE_SUM=1`: what the parts take, summed over bodies and threads.
+pub static PARTS: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+pub static TYPES: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
+pub const NAMES: [&str; 10] =
+    ["enter", "check", "lower", "copy", "finish", "given up", "read again", "bodies new", "bodies old", "types translated"];
+pub fn part(n: usize, ns: u64) {
+    PARTS[n].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn sum() {
+    if *SUM && is_on() {
+        let l = PARTS.iter().zip(NAMES).map(|(p, name)| {
+            let n = p.load(std::sync::atomic::Ordering::Relaxed);
+            if name.contains("bodies") || name.contains("types") { format!("{name} {n}") } else { format!("{name} {:.2} ms", n as f64 / 1e6) }
+        });
+        let l: Vec<String> = l.collect();
+        eprintln!("CORESUM {}, different ones {}", l.join(", "), TYPES.lock().unwrap().as_ref().map_or(0, |t| t.len()));
+    }
+}
+/// The time since `at`, which is now from here on.
+pub fn lap(at: &mut u64, n: usize) {
+    if *SUM {
+        let now = ticks();
+        part(n, now - *at);
+        *at = now;
+    }
+}
 pub fn missing(fx: &Fx, f: FnId, what: String) {
+    if !*SAY {
+        return;
+    }
     eprintln!("SLICE missing {}: {what}", fx.g.name(fx.g.fns[f].name));
 }
 /// Nothing of it stays for today's reader.
@@ -38,20 +73,20 @@ pub fn undo(fx: &mut Fx) {
     fx.need_safe = false;
 }
 pub fn done(fx: &mut Fx, f: FnId) {
-    if std::env::var_os("SLICE_BY_0E").is_some() {
-        let a = AT.get();
-        AT.set([a[0], a[1], ticks(), a[3]]);
-    }
+    let mut at = if *SUM { ticks() } else { 0 };
     if fx.need_safe {
         eprintln!("SLICE changed {}: an operand was changed before it was used", fx.g.name(fx.g.fns[f].name));
     }
     fx.need_safe = false;
-    if std::env::var_os("SLICE_DUMP").is_some() {
+    if *DUMP {
         dump(fx);
     }
     STRICT.set(true);
     fx.finish();
-    cost(fx, f, "new");
+    lap(&mut at, 4);
+    if *SUM {
+        part(7, 1);
+    }
     STRICT.set(false);
     fx.need_safe = false;
     fx.d.by_table = false;
@@ -86,7 +121,7 @@ pub fn dump(fx: &Fx) {
     eprintln!("  paths {:?}", fx.b.paths.iter().map(|p| (p.par as i32, p.fld as i32)).collect::<Vec<_>>());
 }
 pub fn say(fx: &Fx, f: FnId, what: &str) {
-    if std::env::var_os("SLICE").is_some() && f >= fx.g.base.fns {
+    if *SAY && f >= fx.g.base.fns {
         eprintln!("SLICE {what} {} lab {} insts {} locals {} moved {}", fx.g.name(fx.g.fns[f].name), LAB.get(), fx.b.insts.len(), fx.b.locals.len(), MOVED.take() as u8);
     }
 }
@@ -237,19 +272,20 @@ impl<'g> Fx<'g> {
     }
     pub fn s_slice(&mut self, f: FnId, ptys: &[Ty], _: &[V]) -> Res<()> {
         let g = self.g;
+        let mut at = if *SUM { ticks() } else { 0 };
         let body = self.s_body_of(f, ptys)?;
+        lap(&mut at, 0);
         let mut worker = self.reader.take().unwrap_or_else(|| {
             let mut worker = Box::new(Worker::new(g));
             worker.note_nothing();
             worker
         });
-        AT.set([ticks(), 0, 0, 0]);
         let checked = worker.check(body, None);
-        AT.set([AT.get()[0], ticks(), 0, 0]);
+        lap(&mut at, 1);
         let done = match &checked.verdict {
             lc::Verdict::Code(code) => {
                 LAB.set(code.fns.iter().map(|f| f.insts.len()).sum());
-                if std::env::var_os("SLICE_DUMP").is_some() {
+                if *DUMP {
                     dump_new(g, f, code);
                 }
                 // What today's reader notes while it reads is not wanted: this has a table of its own.
@@ -268,6 +304,7 @@ impl<'g> Fx<'g> {
             lc::Verdict::Missing(what, _) => no(format!("core/body lacks {what:?}")),
         };
         drop(checked);
+        lap(&mut at, 3);
         self.reader = Some(worker);
         done
     }

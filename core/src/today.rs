@@ -876,7 +876,10 @@ impl si::Items for G {
                 is_manually_drop: x.is(La::MANUALLY),
                 has_unsafe_fields: false,
                 is_fundamental: x.is(La::BOX) || x.is(La::PIN),
-                variances: kinds.iter().map(|_| Variance::Covariant).collect(),
+                variances: kinds
+                    .iter()
+                    .map(|k| if *k == ParamKind::Const { Variance::Invariant } else { Variance::Covariant })
+                    .collect(),
                 params: kinds,
                 sized,
                 meta_sized: sized,

@@ -102,8 +102,12 @@ impl Target for Asked<'_, '_> {
     fn row(&mut self, ty: li::Ty) -> Res<Row> {
         let (g, ty) = (self.fx.g, back(ty));
         let fx = &*self.fx;
+        if *super::slice::SUM {
+            super::slice::part(9, 1);
+            super::slice::TYPES.lock().unwrap().get_or_insert_default().insert(ty.bits());
+        }
         // Its layout by itself, for a comparison with the stand-in of the bench.
-        if fx.conc(ty) && !g.no_size(ty) {
+        if *super::slice::ASKED && fx.conc(ty) && !g.no_size(ty) {
             let start = std::time::Instant::now();
             g.layout(ty);
             LAYOUTS.set((LAYOUTS.get().0 + 1, LAYOUTS.get().1 + (start.elapsed().as_nanos() as u64).saturating_sub(20)));
@@ -384,12 +388,13 @@ impl Target for Asked<'_, '_> {
 impl<'g> Fx<'g> {
     /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
     pub(super) fn s_lower(&mut self, w: &'g G, code: &lc::Code, body: &items_of::Body) -> super::slice::Res<()> {
+        let mut at = if *super::slice::SUM { super::slice::ticks() } else { 0 };
         let (unwinds, params, ret) = (self.unw, &*body.generics.kinds, body.ret);
         // Types of closures are new each time that a body is read.
         let mut lowerer = LOWERER.with(|l| l.take()).filter(|_| code.fns.len() == 1).unwrap_or_default();
         let mut asked = Asked { fx: self, w, body, clos: vec![], by_item: HashMap::new() };
         let wanted = Wanted { code, params, ret, unwinds };
-        let done = if std::env::var_os("SLICE_ASKED").is_some() {
+        let done = if *super::slice::ASKED {
             let mut tally = Default::default();
             let done = lowerer.lower(&mut timed::Timed { target: asked, tally: &mut tally }, wanted);
             let layouts = LAYOUTS.take();
@@ -398,10 +403,7 @@ impl<'g> Fx<'g> {
         } else {
             lowerer.lower(&mut asked, wanted)
         };
-        super::slice::AT.set({
-            let a = super::slice::AT.get();
-            [a[0], a[1], super::slice::ticks(), a[3]]
-        });
+        super::slice::lap(&mut at, 2);
         match done {
             Ok(done) => {
                 for n in 1..code.fns.len() {

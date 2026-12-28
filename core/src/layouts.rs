@@ -1212,7 +1212,12 @@ impl G {
                 x = self.lx(r);
                 l
             }
-            _ => fail(0, "type has no size"),
+            _ => {
+                if *crate::fx::slice::WHERE {
+                    eprintln!("NO SIZE {} {:?} {}", self.tyname(ty), self.itself(ty), std::backtrace::Backtrace::force_capture());
+                }
+                fail(0, "type has no size")
+            }
         };
         if x.niche.is_some() || x.un || x.enc.kind != 0 || x.enc.one != NONE {
             self.lxi.row(ty).set(self.lxs.extend(&[x.keep()]) + 1);

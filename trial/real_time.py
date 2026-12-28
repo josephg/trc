@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""What whole crates cost: today's compiler and the same one with DERUST_CORE=1, by turns, each time in a new process. On simbox, with $DERUST:
+    real_time.py ROUNDS CRATE..
+The text is expanded by rustc. Both make a library with instructions, without the borrow checker, lints capped. Before that each is compiled
+once with VERIFY and the bodies are counted; what the new core does not take is read by it and then once more by today's reader."""
+import collections, os, re, statistics, subprocess, sys, tempfile
+H = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [H, H + "/../tools"]; import real, comparerun as c
+THREADS = [int(x) for x in os.environ.get("THREADS", "1").split(",")]
+def call(crate, how, jobs, core, more=()):
+    w = [*crate.words, *crate.externs(how), "--crate-type=lib", "-C", "borrowck=no", "-o", f"{crate.t}/none.rlib", crate.text, "--time", "-j", str(jobs), *more]
+    e = {**os.environ, **crate.env, **({"DERUST_CORE": "1"} if core else {}), **({"CORE_SUM": "1", "CORE_TIME": "1"} if core == "sum" else {})}
+    r = c.measured(["taskset", "-c", c.CORES[jobs], real.D, *w], None, e); phases = dict(re.findall(r"(\w+) ([\d.]+)", r["said"].splitlines()[-1].split("| ")[0]))
+    return {"M": r["M"], "ms": r["ms"], "cpu ms": r["cpu ms"], **{k: float(v) for k, v in phases.items()}}, r["said"]
+def main():
+    rounds = int(sys.argv[1]); names = sys.argv[2:]; t = tempfile.mkdtemp(prefix="realtime"); os.makedirs(c.WORK); total = collections.defaultdict(lambda: [0, 0])
+    try:
+        for n in names:
+            crate = real.Crate(t, n); bad = crate.expand()
+            if bad: print(n, bad); continue
+            took, why, _ = real.bodies(crate.compile("core")[2]); crate.compile("old"); print(f"== {n}: {took} bodies new, {sum(why.values())} given up and read again by today's reader")
+            for j in THREADS:
+                got = {False: collections.defaultdict(list), True: collections.defaultdict(list)}; call(crate, "old", j, False); call(crate, "old", j, True)
+                for i in range(rounds):
+                    for core in (False, True) if i % 2 else (True, False):
+                        for k, v in call(crate, "old", j, core)[0].items(): got[core][k].append(v)
+                a, b = [{k: statistics.median(v) for k, v in got[x].items()} for x in (False, True)]
+                for k in ("bodies", "total", "ms", "cpu ms", "M"):
+                    if k in a: total[j, k][0] += a[k]; total[j, k][1] += b[k]; low = min(got[False][k]), min(got[True][k]); print(f"   -j{j} {k:8} today {a[k]:9.2f}  new {b[k]:9.2f}  x {b[k] / a[k]:.3f}   (least of {rounds}: {low[0]:.2f} {low[1]:.2f})", flush=True)
+                for l in call(crate, "old", j, "sum")[1].splitlines():
+                    if l.startswith("CORE"): print(f"   -j{j} {l}")
+        for (j, k), (a, b) in total.items(): print(f"all -j{j} {k:8} today {a:9.2f}  new {b:9.2f}  x {b / a:.3f}")
+    finally: subprocess.run(["rm", "-rf", t, c.WORK])
+main()

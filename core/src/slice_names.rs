@@ -58,6 +58,8 @@ impl Items for Here<'_, '_> {
         if ty.is_local() { Err("an associated type that stays open".into()) } else { Ok(ty) }
     }
     fn opaque(&mut self, id: ids::OpaqueId, args: &[Ty]) -> Res<Ty> {
+        // What it is, is known when the fn that defines it is read: until then this body is like a generic one.
+        (self.fx.opqs, self.fx.gener) = (true, true);
         let args = super::slice_types::tuple(self.fx.g, args);
         Ok(self.fx.g.intern(Tk::Proj(ATyId::at(id.0), args)))
     }

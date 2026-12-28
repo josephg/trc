@@ -94,6 +94,17 @@ impl<W: Door> Check<'_, '_, W> {
             if last {
                 return self.last_of_path(def, start);
             }
+            // `char::from(x)` beside `use core::char`: what the module does not have, the type has.
+            if module.is_none()
+                && let Some(Def::Module(within)) = def
+                && let Some(plain) = self.sol.primitive_named(tok.sym)
+                && self.peek() == Kind::PathSep
+                && let next = self.s.tape.tok(self.at + 1).sym
+                && self.sol.door.within(within, Space::Values, next).is_none()
+                && self.sol.door.within(within, Space::Types, next).is_none()
+            {
+                return self.path_within(Some(Def::Type(plain)), start);
+            }
             let Some(Def::Module(within)) = def else {
                 return self.path_within(def, start);
             };

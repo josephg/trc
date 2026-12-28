@@ -496,7 +496,7 @@ impl<'g> Fx<'g> {
         let mut o = Of::new(w, code, body, n as u32, clos.to_vec());
         o.env = some.then_some((mk(LOC, env), clos[n].ty));
         let r = self.slice1(&mut o, &ptys, &pls);
-        if std::env::var_os("SLICE_DUMP").is_some() {
+        if *DUMP {
             eprintln!("CLOSURE {n} {}", clos[n].caps.iter().map(|c| self.tn(*c)).collect::<Vec<_>>().join(", "));
             dump(self);
         }

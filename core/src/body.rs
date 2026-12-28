@@ -441,6 +441,7 @@ impl<'g> Fx<'g> {
         }
         let pls = self.params(ptys, fret, fun.cabi);
         if slice::wanted(self, f) {
+            let mut at = if *slice::SUM { slice::ticks() } else { 0 };
             match self.s_slice(f, ptys, &pls) {
                 Ok(()) => {
                     self.pls = pls;
@@ -449,9 +450,14 @@ impl<'g> Fx<'g> {
                 Err(what) => {
                     slice::missing(self, f, what);
                     slice::undo(self);
+                    slice::lap(&mut at, 5);
                     slice::OFF.set(true);
                     self.func1(f);
                     slice::OFF.set(false);
+                    slice::lap(&mut at, 6);
+                    if *slice::SUM {
+                        slice::part(8, 1);
+                    }
                     return;
                 }
             }
@@ -549,8 +555,8 @@ impl<'g> Fx<'g> {
         if cost {
             slice::cost(self, f, "old");
         }
-        if std::env::var_os("SLICE_OLD").is_some() {
-            if std::env::var_os("SLICE_DUMP").is_some() && f >= self.g.base.fns {
+        if *slice::OLD {
+            if *slice::DUMP && f >= self.g.base.fns {
                 slice::dump(self);
             }
             slice::say(self, f, "old");

@@ -17,24 +17,32 @@ CRATES = {
     "anstyle": ("anstyle-1.0.15", ["std"], []), "num_conv": ("num-conv-0.2.2", [], []), "powerfmt": ("powerfmt-0.2.1", ["std", "alloc"], []), "bytes": ("bytes-1.12.2", ["std"], []),
     "hashbrown": ("hashbrown-0.17.2", ["alloc", "inline-more"], []), "itertools": ("itertools-0.15.0", ["use_std", "use_alloc"], ["either"]), "serde_core": ("serde_core-1.0.230", ["std", "result"], []),
     "zmij": ("zmij-1.0.23", [], []), "serde_json": ("serde_json-1.0.157", ["std"], ["itoa", "memchr", "serde_core", "zmij"]),
-    "bstr": ("bstr-1.12.1", ["std", "alloc"], ["memchr"]), "regex_syntax": ("regex-syntax-0.8.12", ["std", "unicode"], []), "aho_corasick": ("aho-corasick-1.1.5", ["std", "perf-literal"], ["memchr"]),
-    "regex_automata": ("regex-automata-0.4.19", ["std", "syntax", "perf", "unicode", "meta", "nfa", "dfa", "hybrid"], ["aho_corasick", "memchr", "regex_syntax"]),
+    "bstr": ("bstr-1.12.1", ["std", "alloc"], ["memchr"]), "regex_syntax": ("regex-syntax-0.8.12", ["std", "unicode", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment"], []), "aho_corasick": ("aho-corasick-1.1.5", ["std", "perf-literal"], ["memchr"]),
+    "clap_builder": ("clap_builder-4.6.7", ["std", "color", "help", "usage", "error-context", "suggestions"], ["anstream", "anstyle", "clap_lex", "strsim"]),
+    "is_terminal_polyfill": ("is_terminal_polyfill-1.70.2", [], []), "anstyle_query": ("anstyle-query-1.1.6", [], []), "colorchoice": ("colorchoice-1.0.6", [], []),
+    "anstyle_parse": ("anstyle-parse-1.0.1", ["utf8"], ["utf8parse"]), "anstream": ("anstream-1.0.1", ["auto", "wincon"], ["anstyle", "anstyle_parse", "anstyle_query", "colorchoice", "is_terminal_polyfill", "utf8parse"]),
+    "regex_automata": ("regex-automata-0.4.19", ["std", "syntax", "perf", "unicode", "meta", "nfa", "nfa-thompson", "nfa-pikevm", "nfa-backtrack", "dfa", "dfa-build", "dfa-search", "dfa-onepass", "hybrid", "alloc", "perf-inline", "perf-literal", "perf-literal-substring", "perf-literal-multisubstring", "unicode-word-boundary", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment"], ["aho_corasick", "memchr", "regex_syntax"]),
 }
+# Those whose text the labs have mended by hand.
+LAB = {"itertools": "itertools@0.15.0", "regex_automata": "regex_automata@0.4.19", "clap_builder": "clap_builder@4.6.7"}
 def edition(folder): return re.search(r'^edition\s*=\s*"(\d+)"', open(f"{R}/{folder}/Cargo.toml").read(), re.M)
-def gates(text):
+def gates(text, old=False):
     """rustc's expanded text as text that can be compiled again."""
     # rustc writes `no_std` beside the `extern crate std` that it has put in.
-    if re.search(r"#\[macro_use\]\s*extern crate std;", text): text = text.replace("#![no_std]", "", 1)
+    if re.search(r"#\[prelude_import\]\s*use (::)?std::", text): text = re.sub(r"(?m)^extern crate std;$", "", text.replace("#![no_std]", "", 1), count=1)
+    # What `is_x86_feature_detected!` becomes has no name outside of std. The machine has it.
+    text = re.sub(r"::std_detect::detect::__is_feature_detected::\w+\(\)", "true", text)
     written = set(re.findall(r"\w+", " ".join(re.findall(r"#!\[feature\(([^)]*)\)\]", text))))
     text = re.sub(r"#\[prelude_import\]\s*use [^;]*;|#\[macro_use\]\s*extern crate (std|core);", "", text).replace("#![feature(prelude_import)]", "")
     text = re.sub(r"(?m)^\s*#\[(default|rustc_test_marker = \"[^\"]*\")\]", "", text)
     # The harness of `--test` has fns and statics of one name, which only its marks keep apart.
-    tests = r"\b(\w+)(?=: test::TestDescAndFn\b)"
-    if re.search(tests, text):
-        head, tail = text[: text.rindex("test::test_main_static(")], text[text.rindex("test::test_main_static(") :]
-        text = re.sub(tests, r"\1__told", head) + re.sub(r"(\w)(?=[,\]])", r"\1__told", tail)
+    tests = r"\b(\w+)(?=:\s+(?:::)?test::TestDescAndFn\b)"
+    if re.search(tests, text): text = re.sub(r"(?<![\w:])test::(?=\w)", "::test::", text.replace("extern crate test;", "")) + "\nextern crate test;\n"
+    paths = re.findall(r"test::StaticTestName\(\"([\w:]+)\"\)", text); main = re.search(r"(::test::test_main\w*\()&\[.*?\]\)", text, re.S)
+    if main: text = re.sub(tests, r"\1__told", text[: main.start()]) + main[1] + "&[" + ", ".join(f"&crate::{p}__told" for p in paths) + "])" + text[main.end() :]
     text = re.sub(r"#!\[(deny|forbid|warn)\([^\]]*\)\]", "", text)
     if not re.search(r"^\s*(pub )?extern crate alloc\b", text, re.M): text += "\nextern crate alloc;\n"
+    if old and "::core::" in text: text += "\nextern crate core;\n"
     return f"#![feature({','.join(f for f in FEATURES if f not in written and f != 'prelude_import')})]\n{text}"
 class Crate:
     def __init__(self, t, name):
@@ -50,20 +58,25 @@ class Crate:
                 if bad: return bad
                 for how in "rustc", "old", "core":
                     r = need.compile(how)
-                    if r[0]: return f"{n} with {how}: {r[2][-1200:]}"
+                    if r[0]: return f"{n} with {how}: {" ".join(l for l in r[2].splitlines() if not l.startswith("SLICE"))[:1200]}"
         if self.name == "serde_core":
             os.makedirs(f"{self.t}/out", exist_ok=True); self.env["OUT_DIR"] = f"{self.t}/out"
             open(f"{self.t}/out/private.rs", "w").write("#[doc(hidden)]\npub mod __private1 {\n    #[doc(hidden)]\n    pub use crate::private::*;\n}\n")
         lib = next(p for p in (f"{R}/{self.folder}/src/lib.rs", f"{R}/{self.folder}/{self.name}.rs") if os.path.exists(p))
-        r = run([*RUSTC, *self.words, "--crate-type=lib", *(["--test"] if self.test else []), "-Zunpretty=expanded", *self.externs("rustc"), lib], self.env, 120)
+        r = (0, "", "") if self.what in LAB else run([*RUSTC, *self.words, "--crate-type=lib", *(["--test"] if self.test else []), "-Zunpretty=expanded", *self.externs("rustc"), lib], self.env, 120)
         if r[0]: return r[2][-1500:]
-        open(self.text, "w").write(gates(r[1]))
+        text = gates(r[1], self.edition == "2015") if self.what not in LAB else gates(open(f"/scratch/derust/joined/out/{LAB[self.what]}.rs").read())
+        for _ in range(4):
+            open(self.text, "w").write(text); r = self.compile("rustc"); more = set(re.findall(r"unstable library feature `(\w+)`", r[2])); less = set(re.findall(r"unknown feature `(\w+)`", r[2]))
+            if not more | less: break
+            first, rest = text.split("\n", 1); have = set(first[len("#![feature(") : -2].split(",")); text = f"#![feature({','.join(sorted((have | more) - less))})]\n{rest}"
     def compile(self, how, more=(), core=None, source=None, name=None):
         """Exit code and what was said."""
         out = f"{self.t}/{how}"; os.makedirs(out, exist_ok=True); c = [*RUSTC] if how.startswith("rustc") else [D]
         if source: words = ["--crate-name", name, "--edition=2021", "--cap-lints=allow", "--extern", f"{self.name}={out}/lib{self.name}.rlib", "-L", out, "-o", f"{out}/{name}", source]
         else: words = [*self.words, *self.externs(how), *(["--crate-type=bin", "-o", f"{out}/{self.name}_test"] if self.test else ["--crate-type=lib", "-o", f"{out}/lib{self.name}.rlib"]), self.text]
-        return run([*c, *words, *more], {**self.env, "VERIFY": "1", **({"DERUST_CORE": "1", "SLICE": "1", **(core or {})} if how.startswith("core") else {})}, 300)
+        return run([*c, *words, *more], {**self.env, **({"VERIFY": "1"} if how.startswith("core") and not NO_VERIFY else {}), **({"DERUST_CORE": "1", "SLICE": "1", "CORE_WHERE": "1", **(core or {})} if how.startswith("core") else {})}, 300)
+NO_VERIFY = os.environ.get("NO_VERIFY")
 def shown(r): return re.sub(r"finished in [\d.]+s|thread '([^']*)' \(\d+\)|0x[0-9a-f]{6,}", r"\1", r[1]), r[0]
 def bodies(err):
     took = len(re.findall(r"^SLICE took", err, re.M)); why = collections.Counter(); each = collections.defaultdict(list)
@@ -82,6 +95,7 @@ def one(t, what, optimised):
             if how == "core" and not more:
                 took, why, each = bodies(r[2]); count = (took, sum(why.values())); lines.append(f"   bodies: {took} new, {count[1]} old")
                 for k, n in why.most_common(60 if VERBOSE else 12): lines.append(f"     {n:4} {k}   [{'; '.join(each[k][: 6 if VERBOSE else 2])}]"[:900])
+            if how == "core" and "NO SIZE" in r[2]: lines += [l for l in r[2].splitlines() if l.startswith("NO SIZE")][:3] + [l[:150] for l in r[2].splitlines() if " derust::" in l][3:16]
             if r[0]:
                 said = [l for l in r[2].splitlines() if not l.startswith("SLICE")]; lines.append(f"   {how}{tag}: does not compile ({r[0]}) " + "\n     ".join(said[:9])[:900]); fine &= how != "core"; continue
             if c.test: results[how] = shown(run([f"{t}/{how}{tag}/{c.name}_test", "--test-threads=1"], None, 120))
