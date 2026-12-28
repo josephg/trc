@@ -257,10 +257,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         let ahead = fx::slice::ready() && *fx::slice::GROUP > 1 && !alone;
         for group in all.chunks(if ahead { *fx::slice::GROUP } else { usize::MAX }) {
             if ahead {
-                // An error comes again when the body is read in its turn, and is told there.
-                if guard(|| w.fx.s_ahead(group)).is_err() {
-                    w.fx.anew();
-                }
+                w.fx.s_ahead(group);
             }
             for &f in group {
                 if alone {

@@ -444,7 +444,13 @@ impl<'g> Fx<'g> {
         for &f in group {
             if wanted(self, f) && self.g.fns[f].opaques.is_none() && self.g.fns[f].has_body() {
                 crate::glob::GENERIC.set(self.g.fns[f].np != 0);
-                self.func1(f);
+                // An error comes again when the body is read in its turn, and is told there.
+                if let Err(e) = crate::glob::guard(|| self.func1(f)) {
+                    if *SAY {
+                        eprintln!("SLICE broke off {} {}: {}", self.g.name(self.g.fns[f].name), f.bits(), e.msg);
+                    }
+                    self.anew();
+                }
                 crate::glob::GENERIC.set(false);
             }
         }
