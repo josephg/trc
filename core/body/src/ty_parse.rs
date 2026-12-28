@@ -137,19 +137,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.at += 1;
                 Ok(self.sol.ty.plain.never)
             }
-            Kind::And | Kind::AndAnd => {
-                let double = self.peek() == Kind::AndAnd;
-                self.at += 1;
-                let outer = if double { Some(self.lifetime_left_out()) } else { None };
-                let life = self.lifetime();
-                let mutable = self.eat(Kind::Mut);
-                let to = self.ty()?;
-                let ty = self.sol.ty.mk(K::Ref(mutable), &[life, to]);
-                Ok(match outer {
-                    Some(life) => self.sol.ty.mk(K::Ref(false), &[life, ty]),
-                    None => ty,
-                })
-            }
+            Kind::And | Kind::AndAnd => self.ref_ty(),
             Kind::Star => {
                 self.at += 1;
                 let mutable = self.eat(Kind::Mut);
@@ -159,23 +147,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let to = self.ty()?;
                 Ok(self.sol.ty.mk(K::Ptr(mutable), &[to]))
             }
-            Kind::OpenParen => {
-                self.at += 1;
-                let mut tys = Vec::new();
-                let mut comma = true;
-                while self.peek() != Kind::CloseParen {
-                    tys.push(self.ty()?);
-                    comma = self.eat(Kind::Comma);
-                    if !comma {
-                        break;
-                    }
-                }
-                self.expect(Kind::CloseParen)?;
-                if tys.len() == 1 && !comma {
-                    return Ok(tys[0]);
-                }
-                Ok(self.sol.ty.make_tuple(&tys))
-            }
+            Kind::OpenParen => self.tuple_ty(),
             Kind::OpenBracket => {
                 self.at += 1;
                 let of = self.ty()?;
@@ -196,49 +168,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.fn_ptr(names)
             }
             Kind::Fn | Kind::Unsafe | Kind::Extern => self.fn_ptr(Vec::new()),
-            Kind::Dyn => {
-                self.at += 1;
-                let mut parts = Vec::new();
-                let mut autos = Vec::new();
-                loop {
-                    let paren = self.eat(Kind::OpenParen);
-                    if !self.eat(Kind::Lifetime) {
-                        let names = self.for_lifetimes()?;
-                        self.binders.push(names);
-                        let read = self.trait_ref(None);
-                        let count = self.binders.pop().expect("pushed").len() as u16;
-                        let (of, args, assocs) = read?;
-                        if self.sol.door.solver().traits[&D(of.0)].auto {
-                            autos.push(self.sol.ty.mk(K::DynAuto(D(of.0)), &[]))
-                        } else {
-                            parts.push(self.sol.ty.mk(K::DynTrait(D(of.0), count), &args[1..]));
-                            for (assoc, trait_args, ty) in assocs {
-                                let mut kids = trait_args[1..].to_vec();
-                                kids.push(ty);
-                                parts.push(self.sol.ty.mk(K::DynProj(D(assoc.0), count), &kids));
-                            }
-                        }
-                    }
-                    if paren {
-                        self.expect(Kind::CloseParen)?
-                    }
-                    if !self.eat(Kind::Plus) {
-                        break;
-                    }
-                }
-                // rustc's order: by the item's own hash; the tables' types have it so.
-                autos.sort_by_key(|t| {
-                    if let K::DynAuto(d) = self.sol.ty.a.ts.k(*t) {
-                        self.sol.door.auto_trait_order(TraitId(d.0))
-                    } else {
-                        0
-                    }
-                });
-                let mut kids = vec![self.sol.ty.plain.erased];
-                kids.extend(parts);
-                kids.extend(autos);
-                Ok(self.sol.ty.mk(K::Dyn, &kids))
-            }
+            Kind::Dyn => self.dyn_ty(),
             Kind::Lt | Kind::Shl => {
                 self.open_angle();
                 let self_ty = self.ty()?;
@@ -258,6 +188,85 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             _ => Err(Wrong::Syntax.into()),
         }
     }
+    /// `&'a mut T`, `&&T`
+    fn ref_ty(&mut self) -> Res<Ty> {
+        let double = self.peek() == Kind::AndAnd;
+        self.at += 1;
+        let outer = if double { Some(self.lifetime_left_out()) } else { None };
+        let life = self.lifetime();
+        let mutable = self.eat(Kind::Mut);
+        let to = self.ty()?;
+        let ty = self.sol.ty.mk(K::Ref(mutable), &[life, to]);
+        Ok(match outer {
+            Some(life) => self.sol.ty.mk(K::Ref(false), &[life, ty]),
+            None => ty,
+        })
+    }
+
+    /// `(A, B)`, or `(A)`, which is `A`.
+    fn tuple_ty(&mut self) -> Res<Ty> {
+        self.at += 1;
+        let mut tys = Vec::new();
+        let mut comma = true;
+        while self.peek() != Kind::CloseParen {
+            tys.push(self.ty()?);
+            comma = self.eat(Kind::Comma);
+            if !comma {
+                break;
+            }
+        }
+        self.expect(Kind::CloseParen)?;
+        if tys.len() == 1 && !comma {
+            return Ok(tys[0]);
+        }
+        Ok(self.sol.ty.make_tuple(&tys))
+    }
+
+    /// `dyn Trait<..> + Send + 'a`
+    fn dyn_ty(&mut self) -> Res<Ty> {
+        self.at += 1;
+        let mut parts = Vec::new();
+        let mut autos = Vec::new();
+        loop {
+            let paren = self.eat(Kind::OpenParen);
+            if !self.eat(Kind::Lifetime) {
+                let names = self.for_lifetimes()?;
+                self.binders.push(names);
+                let read = self.trait_ref(None);
+                let count = self.binders.pop().expect("pushed").len() as u16;
+                let (of, args, assocs) = read?;
+                if self.sol.door.solver().traits[&D(of.0)].auto {
+                    autos.push(self.sol.ty.mk(K::DynAuto(D(of.0)), &[]))
+                } else {
+                    parts.push(self.sol.ty.mk(K::DynTrait(D(of.0), count), &args[1..]));
+                    for (assoc, trait_args, ty) in assocs {
+                        let mut kids = trait_args[1..].to_vec();
+                        kids.push(ty);
+                        parts.push(self.sol.ty.mk(K::DynProj(D(assoc.0), count), &kids));
+                    }
+                }
+            }
+            if paren {
+                self.expect(Kind::CloseParen)?
+            }
+            if !self.eat(Kind::Plus) {
+                break;
+            }
+        }
+        // rustc's order: by the item's own hash; the tables' types have it so.
+        autos.sort_by_key(|t| {
+            if let K::DynAuto(d) = self.sol.ty.a.ts.k(*t) {
+                self.sol.door.auto_trait_order(TraitId(d.0))
+            } else {
+                0
+            }
+        });
+        let mut kids = vec![self.sol.ty.plain.erased];
+        kids.extend(parts);
+        kids.extend(autos);
+        Ok(self.sol.ty.mk(K::Dyn, &kids))
+    }
+
     /// `<T>` or `<T as Trait<..>>`, with the brackets.
     #[allow(clippy::type_complexity)]
     pub fn qualified(&mut self) -> Res<(Ty, Option<(TraitId, Vec<Ty>)>)> {

@@ -10,8 +10,9 @@ use crate::items::*;
 use crate::path::Path0;
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Tri;
-use crate::token::{Kind, Literal, Tok};
+use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::types::{Ty, TyKind, Tys};
+use std::cmp::Ordering;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Lit {
@@ -29,12 +30,12 @@ pub enum Pat {
         tok: Tok,
         by_ref: Option<bool>,
         mutable: bool,
-        sub: u32,
+        sub: Option<PatId>,
         local: LocalId,
         how: Option<bool>,
     },
     Lit(Lit),
-    Str(crate::token::Symbol),
+    Str(Symbol),
     Range {
         from: Option<Lit>,
         to: Option<Lit>,
@@ -42,29 +43,29 @@ pub enum Pat {
     },
     Const(ConstId, Tys),
     /// A byte string.
-    Bytes(crate::token::Symbol),
-    Float(crate::token::Symbol, Ty),
+    Bytes(Symbol),
+    Float(Symbol, Ty),
     /// `subs`: a range of `pat_lists`; each knows its field. `named`: `{ .. }`; `rest`: with `..`
     Ctor {
         adt: AdtId,
         variant: u32,
-        subs: (u32, u32),
+        subs: PatList,
         named: bool,
         rest: bool,
     },
     Tuple {
-        subs: (u32, u32),
+        subs: PatList,
     },
     Ref {
         mutable: bool,
-        sub: u32,
+        sub: PatId,
     },
     Slice {
-        subs: (u32, u32),
+        subs: PatList,
     },
     /// `which`: the local that knows which one fitted, if they bind something or a guard follows.
     Or {
-        subs: (u32, u32),
+        subs: PatList,
         which: Option<LocalId>,
     },
 }
@@ -76,7 +77,61 @@ pub struct PatNode {
     /// Of what it is matched with, behind `derefs` references that the pattern does not write.
     pub ty: Ty,
     pub derefs: u32,
-    pub field: u32,
+    /// A path that means nothing: what stands in it is only bound.
+    broken: bool,
+    pub field: PatField,
+}
+
+id_or_none!(PatId);
+
+/// Patterns within another, as a range of `Pats::lists`.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct PatList {
+    from: u32,
+    len: u32,
+}
+
+/// Which field of the pattern around it a pattern is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PatField {
+    /// It has none: a `..`, or there are too many patterns.
+    None,
+    /// `S { name: .. }`, until the type is known, and later if there is no such field.
+    Named(Symbol),
+    At(u32),
+}
+
+/// All patterns of a body.
+#[derive(Default)]
+pub struct Pats {
+    nodes: Vec<PatNode>,
+    lists: Vec<PatId>,
+}
+
+impl std::ops::Index<PatId> for Pats {
+    type Output = PatNode;
+    fn index(&self, id: PatId) -> &PatNode {
+        &self.nodes[id.index()]
+    }
+}
+impl std::ops::IndexMut<PatId> for Pats {
+    fn index_mut(&mut self, id: PatId) -> &mut PatNode {
+        &mut self.nodes[id.index()]
+    }
+}
+
+impl Pats {
+    pub fn clear(&mut self) {
+        self.nodes.clear();
+        self.lists.clear();
+    }
+    pub fn list(&self, PatList { from, len }: PatList) -> &[PatId] {
+        &self.lists[from as usize..][..len as usize]
+    }
+    fn add_list(&mut self, subs: &[PatId]) -> PatList {
+        self.lists.extend_from_slice(subs);
+        PatList { from: (self.lists.len() - subs.len()) as u32, len: subs.len() as u32 }
+    }
 }
 
 /// A name that a pattern binds. `here`: in this alternative, not only in another.
@@ -103,22 +158,21 @@ struct Choice {
 }
 
 impl<W: Door> Check<'_, '_, W> {
-    fn pat_node(&mut self, pat: Pat, tok: u32) -> u32 {
+    fn pat_node(&mut self, pat: Pat, tok: u32) -> PatId {
         let tok = self.s.tape.tok(tok).at;
         let ty = self.sol.ty.plain.unit;
-        self.s.pats.push(PatNode { pat, tok, ty, derefs: 0, field: NONE });
-        self.s.pats.len() as u32 - 1
+        self.s
+            .pats
+            .nodes
+            .push(PatNode { pat, tok, ty, derefs: 0, broken: false, field: PatField::None });
+        PatId::new(self.s.pats.nodes.len() - 1)
     }
-    fn pat_list(&mut self, subs: &[u32]) -> (u32, u32) {
-        self.s.pat_lists.extend_from_slice(subs);
-        ((self.s.pat_lists.len() - subs.len()) as u32, subs.len() as u32)
-    }
-    pub fn subs(&self, (from, len): (u32, u32)) -> Vec<u32> {
-        self.s.pat_lists[from as usize..][..len as usize].to_vec()
+    pub fn subs(&self, list: PatList) -> Vec<PatId> {
+        self.s.pats.list(list).to_vec()
     }
 
     /// A pattern with its `|`.
-    pub fn read_pattern(&mut self) -> u32 {
+    pub fn read_pattern(&mut self) -> PatId {
         let start = self.at;
         self.eat(Kind::Or);
         let first = self.read_one();
@@ -129,11 +183,11 @@ impl<W: Door> Check<'_, '_, W> {
         while self.eat(Kind::Or) {
             all.push(self.read_one())
         }
-        let subs = self.pat_list(&all);
+        let subs = self.s.pats.add_list(&all);
         self.pat_node(Pat::Or { subs, which: None }, start)
     }
 
-    fn read_list(&mut self, open: u32) -> (u32, u32) {
+    fn read_list(&mut self, open: u32) -> PatList {
         let close = self.s.tape.close(open);
         self.jump(open + 1);
         let mut all = Vec::new();
@@ -147,10 +201,10 @@ impl<W: Door> Check<'_, '_, W> {
             self.no_rust(self.at)
         }
         self.jump(close + 1);
-        self.pat_list(&all)
+        self.s.pats.add_list(&all)
     }
 
-    pub fn read_one(&mut self) -> u32 {
+    pub fn read_one(&mut self) -> PatId {
         let start = self.at;
         let tok = self.tok();
         match tok.kind {
@@ -181,9 +235,9 @@ impl<W: Door> Check<'_, '_, W> {
             Kind::OpenParen => {
                 let comma = self.s.tape.group(start).last_comma > 0;
                 let subs = self.read_list(start);
-                let only = self.s.pat_lists[subs.0 as usize..].first().copied();
+                let only = self.s.pats.list(subs).first().copied();
                 match only {
-                    Some(one) if subs.1 == 1 && !comma && !matches!(self.s.pats[one as usize].pat, Pat::Rest) => one,
+                    Some(one) if subs.len == 1 && !comma && !matches!(self.s.pats[one].pat, Pat::Rest) => one,
                     _ => self.pat_node(Pat::Tuple { subs }, start),
                 }
             }
@@ -260,13 +314,17 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    fn pat_bind(&mut self) -> u32 {
+    fn pat_bind(&mut self) -> PatId {
         let start = self.at;
         let by_ref = self.eat(Kind::Ref);
         let mutable = self.eat(Kind::Mut);
         let tok = self.tok();
         self.expect(Kind::Ident);
-        let sub = if self.eat(Kind::At) { self.read_one() } else { NONE };
+        let sub = if self.eat(Kind::At) {
+            Some(self.read_one())
+        } else {
+            None
+        };
         let by_ref = by_ref.then_some(mutable);
         self.pat_node(
             Pat::Bind {
@@ -316,7 +374,7 @@ impl<W: Door> Check<'_, '_, W> {
         })
     }
 
-    fn pat_path(&mut self) -> u32 {
+    fn pat_path(&mut self) -> PatId {
         let start = self.at;
         let before = std::mem::replace(&mut self.no_struct, false);
         let path = self.read_path();
@@ -343,18 +401,18 @@ impl<W: Door> Check<'_, '_, W> {
                         self.pat_bind()
                     };
                     // Until the type is known, the field is its name.
-                    let name = match self.s.pats[sub as usize].pat {
+                    let name = match self.s.pats[sub].pat {
                         Pat::Bind { tok, .. } if field.kind != Kind::Ident => tok.sym,
                         _ => field.sym,
                     };
-                    self.s.pats[sub as usize].field = name.0;
+                    self.s.pats[sub].field = PatField::Named(name);
                     all.push(sub);
                     if !self.eat(Kind::Comma) {
                         break;
                     }
                 }
                 self.jump(close + 1);
-                Some((true, self.pat_list(&all), rest))
+                Some((true, self.s.pats.add_list(&all), rest))
             }
             _ => None,
         };
@@ -393,18 +451,14 @@ impl<W: Door> Check<'_, '_, W> {
         };
         let Some((adt, variant)) = pat else {
             // The names in it are bound all the same, to avoid errors that only follow.
-            let subs = subs.map_or((0, 0), |s| s.1);
-            let all = self.subs(subs);
+            let subs = subs.map_or(PatList::default(), |s| s.1);
             let node = self.pat_node(Pat::Tuple { subs }, start);
-            for sub in all {
-                self.s.pats[sub as usize].field = 0
-            }
-            self.s.pats[node as usize].derefs = NONE;
+            self.s.pats[node].broken = true;
             return node;
         };
-        let (named, subs, rest) = subs.unwrap_or((false, (0, 0), false));
+        let (named, subs, rest) = subs.unwrap_or((false, PatList::default(), false));
         let shape = self.sol.adt(adt).variants[variant as usize].shape;
-        let alone = !named && subs.1 == 0 && self.s.tape.kind(self.at - 1) != Kind::CloseParen;
+        let alone = !named && subs.len == 0 && self.s.tape.kind(self.at - 1) != Kind::CloseParen;
         let wrong = match shape {
             Shape::Tuple if alone && single => Some(Wrong::BindsLikeStatic),
             Shape::Tuple if alone => Some(Wrong::NoPattern),
@@ -421,12 +475,8 @@ impl<W: Door> Check<'_, '_, W> {
         }
         if let Some(wrong) = wrong {
             self.error(wrong, start);
-            let all = self.subs(subs);
             let node = self.pat_node(Pat::Tuple { subs }, start);
-            for sub in all {
-                self.s.pats[sub as usize].field = 0
-            }
-            self.s.pats[node as usize].derefs = NONE;
+            self.s.pats[node].broken = true;
             return node;
         }
         self.pat_node(Pat::Ctor { adt, variant, subs, named, rest }, start)
@@ -439,7 +489,7 @@ impl<W: Door> Check<'_, '_, W> {
     // Types.
 
     /// Gives a pattern its types, makes its variables, and declares their names.
-    pub fn type_pattern(&mut self, pat: u32, ty: Ty) {
+    pub fn type_pattern(&mut self, pat: PatId, ty: Ty) {
         let mut bound = Vec::new();
         self.type_pat(pat, ty, None, &mut bound);
         for Bound { tok, local, .. } in bound {
@@ -449,11 +499,11 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// `mode`: rustc's default binding mode, `Some(mutable)` behind a reference that the pattern does not write.
-    fn type_pat(&mut self, n: u32, ty: Ty, mut mode: Option<bool>, bound: &mut Vec<Bound>) {
-        let node = self.s.pats[n as usize];
+    fn type_pat(&mut self, n: PatId, ty: Ty, mut mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let node = self.s.pats[n];
         let mut ty = self.settle_if_open(ty);
         let mut derefs = 0;
-        if node.derefs == NONE {
+        if node.broken {
             // A path that means nothing: said before.
             let Pat::Tuple { subs } = node.pat else {
                 unreachable!("made so")
@@ -462,7 +512,7 @@ impl<W: Door> Check<'_, '_, W> {
             for sub in self.subs(subs) {
                 self.type_pat(sub, error, None, bound)
             }
-            self.s.pats[n as usize] = PatNode { pat: Pat::Error, derefs: 0, ty: error, ..node };
+            self.s.pats[n] = PatNode { pat: Pat::Error, broken: false, ty: error, ..node };
             return;
         }
         let peels = !matches!(
@@ -483,264 +533,312 @@ impl<W: Door> Check<'_, '_, W> {
                 mode = Some(mutable && mode != Some(false));
             }
         }
-        self.s.pats[n as usize].ty = ty;
-        self.s.pats[n as usize].derefs = derefs;
+        self.s.pats[n].ty = ty;
+        self.s.pats[n].derefs = derefs;
         let tok = node.tok;
         match node.pat {
             Pat::Wild | Pat::Rest | Pat::Error => {}
-            Pat::Bind { tok: name, by_ref, mutable, sub, .. } => {
-                if mode.is_some() && (by_ref.is_some() || mutable) {
-                    self.error_at(self.mode_problem(), tok)
-                }
-                let how = by_ref.or(mode);
-                let local_ty = match how {
-                    Some(mutable) => self.sol.ty.make_ref(mutable, ty),
-                    None => ty,
-                };
-                let local = match bound.iter_mut().find(|b| (b.tok.sym, b.tok.mark) == (name.sym, name.mark)) {
-                    // Another alternative of `|` has made it, or else it is there twice.
-                    Some(known) => {
-                        let local = known.local;
-                        if std::mem::replace(&mut known.here, true) {
-                            self.error_at(Wrong::NameTwiceInPattern, tok)
-                        }
-                        let first = self.s.out.locals[local.index()].ty;
-                        if !self.sol.ty.try_unify(first, local_ty) {
-                            self.error_at(Wrong::Mismatch, tok)
-                        }
-                        local
-                    }
-                    None => {
-                        let local = self.new_local(local_ty, Some(name.sym));
-                        bound.push(Bound { tok: name, local, here: true });
-                        self.fact_bind(name, local_ty);
-                        local
-                    }
-                };
-                self.s.pats[n as usize].pat = Pat::Bind { tok: name, by_ref, mutable, sub, local, how };
-                if sub != NONE {
-                    self.type_pat(sub, ty, mode, bound)
-                }
-            }
+            Pat::Bind { .. } => self.type_bind(n, ty, mode, bound),
             Pat::Lit(lit) => self.same(lit.ty, ty, tok),
             Pat::Str(_) => self.same(self.sol.ty.plain.str_ref, ty, tok),
             Pat::Float(_, is) => self.same(is, ty, tok),
-            Pat::Bytes(sym) => {
-                // A slice if that is what it is matched with, else an array.
-                let u8_ty = self.sol.ty.int(crate::types::IntTy::U8);
-                let is_slice = matches!(self.sol.ty.kind(ty), TyKind::Ref { to, .. }
-                    if matches!(self.sol.ty.kind(to), TyKind::Slice(_)));
-                let of = if is_slice {
-                    self.sol.ty.make(TyKind::Slice(u8_ty))
-                } else {
-                    let Literal::ByteStr(bytes) = self.sol.door.literal_there(sym) else {
-                        unreachable!("lexed so")
-                    };
-                    self.sol.ty.make_array(u8_ty, bytes.len() as u64)
-                };
-                let is = self.sol.ty.make_ref(false, of);
-                self.same(is, ty, tok);
-            }
-            Pat::Range { from, to, .. } => {
-                for lit in [from, to].into_iter().flatten() {
-                    if self.sol.ty.is_int(lit.ty)
-                        || self.sol.ty.is_float(lit.ty)
-                        || self.sol.ty.kind(lit.ty) == TyKind::Char
-                    {
-                        self.same(lit.ty, ty, tok)
-                    } else {
-                        self.error_at(Wrong::RangeOfOthers, tok)
-                    }
-                }
-            }
+            Pat::Bytes(sym) => self.type_bytes(sym, tok, ty),
+            Pat::Range { from, to, .. } => self.type_range(from, to, tok, ty),
             Pat::Const(id, args) => {
                 let is = self.sol.const_(id).ty;
                 let is = self.sol.inst(is, args);
                 self.same(is, ty, tok);
             }
-            Pat::Ctor { adt, variant, subs, named, rest } => {
-                let item = self.sol.adt(adt);
-                let args = self.sol.ty.vars_for(&item.generics.kinds);
-                let whole = self.sol.ty.make(TyKind::Adt(adt, args));
-                let fits = self.sol.ty.try_unify(whole, ty);
-                if !fits {
-                    self.wrong_type(ty, tok)
+            Pat::Ctor { .. } => self.type_ctor(n, ty, mode, bound),
+            Pat::Tuple { subs } => self.type_tuple(subs, tok, ty, mode, bound),
+            Pat::Ref { mutable, sub } => self.type_ref(mutable, sub, tok, ty, mode, bound),
+            Pat::Slice { subs } => self.type_slice(subs, tok, ty, mode, bound),
+            Pat::Or { subs, .. } => self.type_or(subs, tok, ty, mode, bound),
+        }
+    }
+    fn type_bind(&mut self, n: PatId, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let PatNode { pat: Pat::Bind { tok: name, by_ref, mutable, sub, .. }, tok, .. } = self.s.pats[n] else {
+            unreachable!("only for these")
+        };
+        if mode.is_some() && (by_ref.is_some() || mutable) {
+            self.error_at(self.mode_problem(), tok)
+        }
+        let how = by_ref.or(mode);
+        let local_ty = match how {
+            Some(mutable) => self.sol.ty.make_ref(mutable, ty),
+            None => ty,
+        };
+        let local = match bound.iter_mut().find(|b| (b.tok.sym, b.tok.mark) == (name.sym, name.mark)) {
+            // Another alternative of `|` has made it, or else it is there twice.
+            Some(known) => {
+                let local = known.local;
+                if std::mem::replace(&mut known.here, true) {
+                    self.error_at(Wrong::NameTwiceInPattern, tok)
                 }
-                let fields = &item.variants[variant as usize].fields;
-                let all = self.subs(subs);
-                if named {
-                    let mut seen = vec![false; fields.len()];
-                    for &sub in &all {
-                        let name = self.s.pats[sub as usize].field;
-                        let at = fields.iter().position(|f| f.name.0 == name);
-                        let field_ty = match at {
-                            Some(i) => {
-                                if std::mem::replace(&mut seen[i], true) {
-                                    self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub as usize].tok)
-                                }
-                                self.s.pats[sub as usize].field = i as u32;
-                                self.sol.inst(fields[i].ty, args)
-                            }
-                            None => {
-                                self.error_at(Wrong::NoSuchFieldInPattern, self.s.pats[sub as usize].tok);
-                                self.sol.ty.error()
-                            }
-                        };
-                        self.type_pat(sub, field_ty, mode, bound);
-                    }
-                    // A field that is not there hides that others are missing.
-                    let unknown = all.iter().any(|sub| self.s.pats[*sub as usize].field as usize >= fields.len());
-                    if !rest && !unknown && seen.contains(&false) {
-                        self.error_at(Wrong::PatternLeavesOutField, tok)
-                    }
-                } else {
-                    let places = self.spread(&all, fields.len());
-                    let count = all
-                        .iter()
-                        .filter(|s| !matches!(self.s.pats[**s as usize].pat, Pat::Rest))
-                        .count();
-                    if places.is_none() && (count > 0 || !fields.is_empty()) {
-                        self.error_at(Wrong::PatternCount, tok)
-                    }
-                    for (i, &sub) in all.iter().enumerate() {
-                        let at = places.as_ref().map_or(NONE, |p| p[i]);
-                        let field_ty = match fields.get(at as usize) {
-                            Some(field) => self.sol.inst(field.ty, args),
-                            None => self.sol.ty.error(),
-                        };
-                        self.s.pats[sub as usize].field = at;
-                        self.type_pat(sub, field_ty, mode, bound);
-                    }
+                let first = self.s.out.locals[local.index()].ty;
+                if !self.sol.ty.try_unify(first, local_ty) {
+                    self.error_at(Wrong::Mismatch, tok)
                 }
-                self.flush();
+                local
             }
-            Pat::Tuple { subs } => {
-                let all = self.subs(subs);
-                if self.sol.ty.is_open(ty) && !all.iter().any(|s| matches!(self.s.pats[*s as usize].pat, Pat::Rest)) {
-                    let parts: Vec<Ty> = all.iter().map(|_| self.sol.ty.var()).collect();
-                    let tuple = self.sol.ty.make_tuple(&parts);
-                    self.sol.ty.unify(ty, tuple);
-                }
-                let parts = match self.sol.ty.kind(ty) {
-                    TyKind::Tuple(tys) => Some(self.sol.ty.list(tys).to_vec()),
-                    _ => None,
-                };
-                let places = parts.as_ref().and_then(|parts| self.spread(&all, parts.len()));
-                if places.is_none() {
-                    self.wrong_type(ty, tok)
-                }
-                for (i, sub) in all.into_iter().enumerate() {
-                    let at = places.as_ref().map_or(NONE, |p| p[i]);
-                    let part = match &parts {
-                        Some(parts) if at != NONE => parts[at as usize],
-                        _ => self.sol.ty.error(),
-                    };
-                    self.s.pats[sub as usize].field = at;
-                    self.type_pat(sub, part, mode, bound);
-                }
+            None => {
+                let local = self.new_local(local_ty, Some(name.sym));
+                bound.push(Bound { tok: name, local, here: true });
+                self.fact_bind(name, local_ty);
+                local
             }
-            Pat::Ref { mutable, sub } => {
-                if mode.is_some() {
-                    self.error_at(self.mode_problem(), tok)
-                }
-                if self.sol.ty.is_open(ty) {
-                    let to = self.sol.ty.var();
-                    let is = self.sol.ty.make_ref(mutable, to);
-                    self.sol.ty.unify(ty, is);
-                }
-                let to = match self.sol.ty.kind(ty) {
-                    TyKind::Ref { mutable: is, to } if is == mutable => to,
-                    _ => {
-                        self.wrong_type(ty, tok);
-                        self.sol.ty.error()
-                    }
-                };
-                self.type_pat(sub, to, None, bound);
-            }
-            Pat::Slice { subs } => {
-                let all = self.subs(subs);
-                let rest = all.iter().any(|s| self.is_rest(*s));
-                let count = all.len() as u64 - u64::from(rest);
-                let (of, len) = match self.sol.ty.kind(ty) {
-                    TyKind::Array(of, len) => (of, Some(len)),
-                    TyKind::Slice(of) => (of, None),
-                    TyKind::Error => (self.sol.ty.error(), None),
-                    _ => {
-                        self.error_at(
-                            if self.sol.ty.is_open(ty) {
-                                Wrong::TypeNotKnown
-                            } else {
-                                Wrong::SliceOfOthers
-                            },
-                            tok,
-                        );
-                        (self.sol.ty.error(), None)
-                    }
-                };
-                let len = len.map(|len| self.sol.ty.len_of(len).unwrap_or(count));
-                if let Some(len) = len
-                    && (count > len || !rest && count < len)
-                {
-                    self.error_at(if rest { Wrong::SliceTooShort } else { Wrong::SliceCount }, tok)
-                }
-                for sub in all {
-                    let part = if self.is_rest(sub) {
-                        match len {
-                            Some(len) => self.sol.ty.make_array(of, len.saturating_sub(count)),
-                            None => self.sol.ty.make(TyKind::Slice(of)),
-                        }
-                    } else {
-                        of
-                    };
-                    self.type_pat(sub, part, mode, bound);
-                }
-            }
-            Pat::Or { subs, .. } => {
-                let mut first: Option<Vec<(Tok, LocalId)>> = None;
-                let from = bound.len();
-                for sub in self.subs(subs) {
-                    // Each alternative binds the same names; those of the first are found by the others.
-                    let mut own: Vec<Bound> = bound[from..].iter().map(|b| Bound { here: false, ..*b }).collect();
-                    let had = own.len();
-                    self.type_pat(sub, ty, mode, &mut own);
-                    let mut names = Vec::new();
-                    self.names_of(sub, &mut names);
-                    match &first {
-                        None => first = Some(names),
-                        Some(first) => {
-                            let missing: Vec<u32> = first
-                                .iter()
-                                .filter(|(t, _)| !names.iter().any(|(u, _)| u.sym == t.sym))
-                                .map(|_| self.s.pats[sub as usize].tok)
-                                .chain(
-                                    names
-                                        .iter()
-                                        .filter(|(t, _)| !first.iter().any(|(u, _)| u.sym == t.sym))
-                                        .map(|_| tok),
-                                )
-                                .collect();
-                            for at in missing {
-                                self.error_at(Wrong::NotInAllAlternatives, at)
-                            }
-                        }
-                    }
-                    bound.extend_from_slice(&own[had..]);
-                }
+        };
+        self.s.pats[n].pat = Pat::Bind { tok: name, by_ref, mutable, sub, local, how };
+        if let Some(sub) = sub {
+            self.type_pat(sub, ty, mode, bound)
+        }
+    }
+
+    fn type_bytes(&mut self, sym: Symbol, tok: u32, ty: Ty) {
+        // A slice if that is what it is matched with, else an array.
+        let u8_ty = self.sol.ty.int(crate::types::IntTy::U8);
+        let is_slice = matches!(self.sol.ty.kind(ty), TyKind::Ref { to, .. }
+                    if matches!(self.sol.ty.kind(to), TyKind::Slice(_)));
+        let of = if is_slice {
+            self.sol.ty.make(TyKind::Slice(u8_ty))
+        } else {
+            let Literal::ByteStr(bytes) = self.sol.door.literal_there(sym) else {
+                unreachable!("lexed so")
+            };
+            self.sol.ty.make_array(u8_ty, bytes.len() as u64)
+        };
+        let is = self.sol.ty.make_ref(false, of);
+        self.same(is, ty, tok);
+    }
+
+    fn type_range(&mut self, from: Option<Lit>, to: Option<Lit>, tok: u32, ty: Ty) {
+        for lit in [from, to].into_iter().flatten() {
+            if self.sol.ty.is_int(lit.ty) || self.sol.ty.is_float(lit.ty) || self.sol.ty.kind(lit.ty) == TyKind::Char {
+                self.same(lit.ty, ty, tok)
+            } else {
+                self.error_at(Wrong::RangeOfOthers, tok)
             }
         }
     }
-    pub fn is_rest(&self, n: u32) -> bool {
-        match self.s.pats[n as usize].pat {
+
+    fn type_ctor(&mut self, n: PatId, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let PatNode { pat: Pat::Ctor { adt, variant, subs, named, rest }, tok, .. } = self.s.pats[n] else {
+            unreachable!("only for these")
+        };
+        let item = self.sol.adt(adt);
+        let args = self.sol.ty.vars_for(&item.generics.kinds);
+        let whole = self.sol.ty.make(TyKind::Adt(adt, args));
+        let fits = self.sol.ty.try_unify(whole, ty);
+        if !fits {
+            self.wrong_type(ty, tok)
+        }
+        let fields = &item.variants[variant as usize].fields;
+        let all = self.subs(subs);
+        if named {
+            let seen = self.type_named(&all, fields, args, mode, bound);
+            // A field that is not there hides that others are missing.
+            let unknown = all.iter().any(|sub| !matches!(self.s.pats[*sub].field, PatField::At(_)));
+            if !rest && !unknown && seen.contains(&false) {
+                self.error_at(Wrong::PatternLeavesOutField, tok)
+            }
+        } else {
+            self.type_places(&all, fields, args, tok, mode, bound)
+        }
+        self.flush();
+    }
+    /// `{ name: pattern }`. Gives which fields are there.
+    fn type_named(
+        &mut self,
+        all: &[PatId],
+        fields: &[Field],
+        args: Tys,
+        mode: Option<bool>,
+        bound: &mut Vec<Bound>,
+    ) -> Vec<bool> {
+        let mut seen = vec![false; fields.len()];
+        for &sub in all {
+            let name = self.s.pats[sub].field;
+            let at = fields.iter().position(|f| name == PatField::Named(f.name));
+            let field_ty = match at {
+                Some(i) => {
+                    if std::mem::replace(&mut seen[i], true) {
+                        self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub].tok)
+                    }
+                    self.s.pats[sub].field = PatField::At(i as u32);
+                    self.sol.inst(fields[i].ty, args)
+                }
+                None => {
+                    self.error_at(Wrong::NoSuchFieldInPattern, self.s.pats[sub].tok);
+                    self.sol.ty.error()
+                }
+            };
+            self.type_pat(sub, field_ty, mode, bound);
+        }
+        seen
+    }
+    /// `(pattern, pattern)`
+    fn type_places(
+        &mut self,
+        all: &[PatId],
+        fields: &[Field],
+        args: Tys,
+        tok: u32,
+        mode: Option<bool>,
+        bound: &mut Vec<Bound>,
+    ) {
+        let places = self.spread(all, fields.len());
+        let count = all.iter().filter(|s| !matches!(self.s.pats[**s].pat, Pat::Rest)).count();
+        if places.is_none() && (count > 0 || !fields.is_empty()) {
+            self.error_at(Wrong::PatternCount, tok)
+        }
+        for (i, &sub) in all.iter().enumerate() {
+            let at = places.as_ref().map_or(PatField::None, |p| p[i]);
+            let field_ty = match at {
+                PatField::At(at) => self.sol.inst(fields[at as usize].ty, args),
+                _ => self.sol.ty.error(),
+            };
+            self.s.pats[sub].field = at;
+            self.type_pat(sub, field_ty, mode, bound);
+        }
+    }
+
+    fn type_tuple(&mut self, subs: PatList, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let all = self.subs(subs);
+        if self.sol.ty.is_open(ty) && !all.iter().any(|s| matches!(self.s.pats[*s].pat, Pat::Rest)) {
+            let parts: Vec<Ty> = all.iter().map(|_| self.sol.ty.var()).collect();
+            let tuple = self.sol.ty.make_tuple(&parts);
+            self.sol.ty.unify(ty, tuple);
+        }
+        let parts = match self.sol.ty.kind(ty) {
+            TyKind::Tuple(tys) => Some(self.sol.ty.list(tys).to_vec()),
+            _ => None,
+        };
+        let places = parts.as_ref().and_then(|parts| self.spread(&all, parts.len()));
+        if places.is_none() {
+            self.wrong_type(ty, tok)
+        }
+        for (i, sub) in all.into_iter().enumerate() {
+            let at = places.as_ref().map_or(PatField::None, |p| p[i]);
+            let part = match (&parts, at) {
+                (Some(parts), PatField::At(at)) => parts[at as usize],
+                _ => self.sol.ty.error(),
+            };
+            self.s.pats[sub].field = at;
+            self.type_pat(sub, part, mode, bound);
+        }
+    }
+
+    fn type_ref(&mut self, mutable: bool, sub: PatId, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        if mode.is_some() {
+            self.error_at(self.mode_problem(), tok)
+        }
+        if self.sol.ty.is_open(ty) {
+            let to = self.sol.ty.var();
+            let is = self.sol.ty.make_ref(mutable, to);
+            self.sol.ty.unify(ty, is);
+        }
+        let to = match self.sol.ty.kind(ty) {
+            TyKind::Ref { mutable: is, to } if is == mutable => to,
+            _ => {
+                self.wrong_type(ty, tok);
+                self.sol.ty.error()
+            }
+        };
+        self.type_pat(sub, to, None, bound);
+    }
+
+    fn type_slice(&mut self, subs: PatList, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let all = self.subs(subs);
+        let rest = all.iter().any(|s| self.is_rest(*s));
+        let count = all.len() as u64 - u64::from(rest);
+        let (of, len) = match self.sol.ty.kind(ty) {
+            TyKind::Array(of, len) => (of, Some(len)),
+            TyKind::Slice(of) => (of, None),
+            TyKind::Error => (self.sol.ty.error(), None),
+            _ => {
+                self.error_at(
+                    if self.sol.ty.is_open(ty) {
+                        Wrong::TypeNotKnown
+                    } else {
+                        Wrong::SliceOfOthers
+                    },
+                    tok,
+                );
+                (self.sol.ty.error(), None)
+            }
+        };
+        let len = len.map(|len| self.sol.ty.len_of(len).unwrap_or(count));
+        if let Some(len) = len
+            && (count > len || !rest && count < len)
+        {
+            self.error_at(if rest { Wrong::SliceTooShort } else { Wrong::SliceCount }, tok)
+        }
+        for sub in all {
+            let part = if self.is_rest(sub) {
+                match len {
+                    Some(len) => self.sol.ty.make_array(of, len.saturating_sub(count)),
+                    None => self.sol.ty.make(TyKind::Slice(of)),
+                }
+            } else {
+                of
+            };
+            self.type_pat(sub, part, mode, bound);
+        }
+    }
+
+    fn type_or(&mut self, subs: PatList, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
+        let mut first: Option<Vec<(Tok, LocalId)>> = None;
+        let from = bound.len();
+        for sub in self.subs(subs) {
+            // Each alternative binds the same names; those of the first are found by the others.
+            let mut own: Vec<Bound> = bound[from..].iter().map(|b| Bound { here: false, ..*b }).collect();
+            let had = own.len();
+            self.type_pat(sub, ty, mode, &mut own);
+            let mut names = Vec::new();
+            self.names_of(sub, &mut names);
+            match &first {
+                None => first = Some(names),
+                Some(first) => {
+                    let missing: Vec<u32> = first
+                        .iter()
+                        .filter(|(t, _)| !names.iter().any(|(u, _)| u.sym == t.sym))
+                        .map(|_| self.s.pats[sub].tok)
+                        .chain(
+                            names
+                                .iter()
+                                .filter(|(t, _)| !first.iter().any(|(u, _)| u.sym == t.sym))
+                                .map(|_| tok),
+                        )
+                        .collect();
+                    for at in missing {
+                        self.error_at(Wrong::NotInAllAlternatives, at)
+                    }
+                }
+            }
+            bound.extend_from_slice(&own[had..]);
+        }
+    }
+
+    pub fn is_rest(&self, n: PatId) -> bool {
+        match self.s.pats[n].pat {
             Pat::Rest => true,
-            Pat::Bind { sub, .. } if sub != NONE => matches!(self.s.pats[sub as usize].pat, Pat::Rest),
+            Pat::Bind { sub: Some(sub), .. } => matches!(self.s.pats[sub].pat, Pat::Rest),
             _ => false,
         }
     }
     /// Which part each pattern of a list is for, when `..` may stand for some.
-    fn spread(&self, all: &[u32], count: usize) -> Option<Vec<u32>> {
-        match all.iter().position(|s| matches!(self.s.pats[*s as usize].pat, Pat::Rest)) {
-            None => (all.len() == count).then(|| (0..count as u32).collect()),
-            Some(at) => (all.len() - 1 <= count).then(|| (0..all.len()).map(|i| if i < at { i } else if i == at { NONE as usize } else { i + count - all.len() } as u32).collect()),
+    fn spread(&self, all: &[PatId], count: usize) -> Option<Vec<PatField>> {
+        let at = |i: usize| PatField::At(i as u32);
+        match all.iter().position(|s| matches!(self.s.pats[*s].pat, Pat::Rest)) {
+            None => (all.len() == count).then(|| (0..count).map(at).collect()),
+            Some(rest) => (all.len() - 1 <= count).then(|| {
+                let place = |i: usize| match i.cmp(&rest) {
+                    Ordering::Less => at(i),
+                    Ordering::Equal => PatField::None,
+                    Ordering::Greater => at(i + count - all.len()),
+                };
+                (0..all.len()).map(place).collect()
+            }),
         }
     }
     fn same(&mut self, is: Ty, ty: Ty, tok: u32) {
@@ -753,17 +851,17 @@ impl<W: Door> Check<'_, '_, W> {
             self.error_at(Wrong::Mismatch, tok)
         }
     }
-    pub fn names_of(&self, n: u32, out: &mut Vec<(Tok, LocalId)>) {
-        match self.s.pats[n as usize].pat {
+    pub fn names_of(&self, n: PatId, out: &mut Vec<(Tok, LocalId)>) {
+        match self.s.pats[n].pat {
             Pat::Bind { tok, sub, local, .. } => {
                 out.push((tok, local));
-                if sub != NONE {
+                if let Some(sub) = sub {
                     self.names_of(sub, out)
                 }
             }
             Pat::Ref { sub, .. } => self.names_of(sub, out),
             // All alternatives have the same.
-            Pat::Or { subs, .. } => self.names_of(self.s.pat_lists[subs.0 as usize], out),
+            Pat::Or { subs, .. } => self.names_of(self.s.pats.list(subs)[0], out),
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } => {
                 for sub in self.subs(subs) {
                     self.names_of(sub, out)
@@ -772,15 +870,15 @@ impl<W: Door> Check<'_, '_, W> {
             _ => {}
         }
     }
-    pub fn binds(&self, n: u32) -> bool {
+    pub fn binds(&self, n: PatId) -> bool {
         let mut names = Vec::new();
         self.names_of(n, &mut names);
         !names.is_empty()
     }
     /// It has a `ref` that is written, so a temporary that it is matched with lives as long as the variable.
-    pub fn binds_by_ref(&self, n: u32) -> bool {
-        match self.s.pats[n as usize].pat {
-            Pat::Bind { by_ref, sub, .. } => by_ref.is_some() || sub != NONE && self.binds_by_ref(sub),
+    pub fn binds_by_ref(&self, n: PatId) -> bool {
+        match self.s.pats[n].pat {
+            Pat::Bind { by_ref, sub, .. } => by_ref.is_some() || sub.is_some_and(|sub| self.binds_by_ref(sub)),
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } | Pat::Or { subs, .. } => {
                 self.subs(subs).into_iter().any(|s| self.binds_by_ref(s))
             }
@@ -790,18 +888,22 @@ impl<W: Door> Check<'_, '_, W> {
 
     // Tests.
 
-    fn behind(&mut self, n: u32, mut pl: Pl) -> Pl {
-        for _ in 0..self.s.pats[n as usize].derefs {
+    fn behind(&mut self, n: PatId, mut pl: Pl) -> Pl {
+        for _ in 0..self.s.pats[n].derefs {
             pl = self.project(pl, Proj::Deref)
         }
         pl
     }
-    fn part(&mut self, n: u32, sub: u32, i: usize, subs: &[u32], pl: Pl) -> Pl {
-        match self.s.pats[n as usize].pat {
-            Pat::Ctor { variant, .. } => {
-                self.project(pl, Proj::Field { variant, field: self.s.pats[sub as usize].field })
-            }
-            Pat::Tuple { .. } => self.project(pl, Proj::Field { variant: 0, field: self.s.pats[sub as usize].field }),
+    fn field_part(&mut self, pl: Pl, variant: u32, sub: PatId) -> Pl {
+        let PatField::At(field) = self.s.pats[sub].field else {
+            unreachable!("only those with a field are looked at")
+        };
+        self.project(pl, Proj::Field { variant, field })
+    }
+    fn part(&mut self, n: PatId, sub: PatId, i: usize, subs: &[PatId], pl: Pl) -> Pl {
+        match self.s.pats[n].pat {
+            Pat::Ctor { variant, .. } => self.field_part(pl, variant, sub),
+            Pat::Tuple { .. } => self.field_part(pl, 0, sub),
             _ => {
                 let rest = subs.iter().position(|s| self.is_rest(*s));
                 let behind = (subs.len() - i) as u32;
@@ -809,7 +911,7 @@ impl<W: Door> Check<'_, '_, W> {
                     pl,
                     match rest {
                         Some(at) if at == i => Proj::Sub { from: i as u32, to: behind - 1 },
-                        Some(at) if at < i => match self.sol.ty.kind(self.s.pats[n as usize].ty) {
+                        Some(at) if at < i => match self.sol.ty.kind(self.s.pats[n].ty) {
                             TyKind::Array(_, len) => Proj::At {
                                 index: self.sol.ty.len_of(len).unwrap_or(0) as u32 - behind,
                                 from_end: false,
@@ -826,18 +928,18 @@ impl<W: Door> Check<'_, '_, W> {
     /// Goes to `fail` if the pattern does not fit. `variant`: that of the whole, once read.
     pub fn test(
         &mut self,
-        n: u32,
+        n: PatId,
         pl: Pl,
         fail: &mut LabelId,
-        variant_of: &mut Option<u32>,
-        mut retry: Option<&mut Retry>,
+        variant_of: &mut Option<Operand>,
+        retry: Option<&mut Retry>,
     ) {
         let pl = self.behind(n, pl);
-        let PatNode { pat, ty, .. } = self.s.pats[n as usize];
+        let PatNode { pat, ty, .. } = self.s.pats[n];
         match pat {
             Pat::Wild | Pat::Rest | Pat::Error => {}
             Pat::Bind { sub, .. } => {
-                if sub != NONE {
+                if let Some(sub) = sub {
                     self.test(sub, pl, fail, &mut None, retry)
                 }
             }
@@ -863,120 +965,128 @@ impl<W: Door> Check<'_, '_, W> {
                 let value = self.constant(ty, Const::Item(id, args));
                 self.compare(BinOp::Eq, pl, value, ty, *fail);
             }
-            Pat::Bytes(sym) | Pat::Str(sym) => {
-                let str = self.sol.ty.plain.str;
-                let args = self.sol.ty.make_list(&[str, str]);
-                let of = self.sol.lang.eq;
-                let id = self.sol.trait_fn(of, 0);
-                let callee = self.new_callee(Callee::Fn { id, args, by: None });
-                self.need_trait(of, args, Some(callee));
-                let place = self.place_id(pl);
-                self.note_use(pl, place, How::Read);
-                let value = self.constant(self.sol.ty.plain.str_ref, Const::Str(sym));
-                let list = self.list(&[Operand::copy(place), value]);
-                let call = self.emit(Op::Call, 0, 2, self.sol.ty.plain.bool, list, callee);
-                self.unless(Operand::value(call as usize), *fail);
-            }
+            Pat::Bytes(sym) | Pat::Str(sym) => self.test_text(sym, pl, *fail),
             Pat::Ctor { adt, variant, subs, .. } => {
-                if self.sol.adt(adt).variants.len() > 1 {
-                    let u32_ty = self.sol.ty.int(crate::types::IntTy::U32);
-                    let is = match *variant_of {
-                        Some(is) => is,
-                        None => {
-                            let place = self.place_id(pl);
-                            self.note_use(pl, place, How::Read);
-                            self.emit(Op::Variant, 0, 0, u32_ty, place.0, 0)
-                        }
-                    };
-                    if self.s.f.live {
-                        *variant_of = Some(is)
-                    }
-                    let value = self.constant(u32_ty, Const::Int(variant.into()));
-                    let fits = self.emit(
-                        Op::Bin,
-                        BinOp::Eq as u8,
-                        0,
-                        self.sol.ty.plain.bool,
-                        Operand::value(is as usize).bits(),
-                        value.bits(),
-                    );
-                    self.unless(Operand::value(fits as usize), *fail);
-                }
-                self.test_parts(n, subs, pl, fail, retry);
+                self.test_variant(adt, variant, pl, *fail, variant_of);
+                self.test_parts(n, subs, pl, fail, retry)
             }
             Pat::Tuple { subs } => self.test_parts(n, subs, pl, fail, retry),
             Pat::Ref { sub, .. } => {
                 let pl = self.project(pl, Proj::Deref);
                 self.test(sub, pl, fail, &mut None, retry);
             }
-            Pat::Slice { subs } => {
-                if let TyKind::Slice(_) = self.sol.ty.kind(ty) {
-                    let all = self.subs(subs);
-                    let rest = all.iter().any(|s| self.is_rest(*s));
-                    let count = all.len() as u64 - u64::from(rest);
-                    if count > 0 || !rest {
-                        let usize_ty = self.sol.ty.int(crate::types::IntTy::Usize);
-                        let place = self.place_id(pl);
-                        self.note_use(pl, place, How::Read);
-                        let len = self.emit(Op::Len, 0, 0, usize_ty, place.0, 0);
-                        let value = self.constant(usize_ty, Const::Int(count.into()));
-                        let op = if rest { BinOp::Ge } else { BinOp::Eq };
-                        let fits = self.emit(
-                            Op::Bin,
-                            op as u8,
-                            0,
-                            self.sol.ty.plain.bool,
-                            Operand::value(len as usize).bits(),
-                            value.bits(),
-                        );
-                        self.unless(Operand::value(fits as usize), *fail);
-                    }
-                }
-                self.test_parts(n, subs, pl, fail, retry);
-            }
-            Pat::Or { subs, .. } => {
-                let which = (self.binds(n) || retry.is_some())
-                    .then(|| self.new_local(self.sol.ty.int(crate::types::IntTy::Usize), None));
-                self.s.pats[n as usize].pat = Pat::Or { subs, which };
-                let fits = self.label();
-                let all = self.subs(subs);
-                let mut labels = Vec::new();
-                let live = self.s.f.live;
-                // Its state begins here, before the ways part.
-                let again = retry.is_some().then(|| self.label());
-                for (i, &sub) in all.iter().enumerate() {
-                    if retry.is_some() && i > 0 {
-                        // The guard comes back here, also if the first way always fits.
-                        labels.push(self.loop_head());
-                        self.s.f.live = live;
-                    }
-                    let mut next = if i + 1 == all.len() { *fail } else { self.label() };
-                    // The variant is read first, by the first one, so all may use it.
-                    self.test(sub, pl, &mut next, variant_of, retry.as_deref_mut());
-                    if let Some(which) = which {
-                        let ty = self.sol.ty.int(crate::types::IntTy::Usize);
-                        let place = self.place_id(Pl::of(which));
-                        let value = self.constant(ty, Const::Int(i as u128));
-                        self.emit(Op::Store, 0, 0, ty, place.0, value.bits());
-                    }
-                    self.goto(fits);
-                    if i + 1 < all.len() {
-                        self.put(next)
-                    }
-                }
-                if let (Some(retry), Some(which), Some(label)) = (retry, which, again) {
-                    retry.choices.push(Choice { label, which, ways: labels, fail: *fail });
-                    *fail = label;
-                }
-                self.put(fits);
-            }
+            Pat::Slice { subs } => self.test_slice(n, subs, pl, fail, retry),
+            Pat::Or { subs, .. } => self.test_or(n, subs, pl, fail, variant_of, retry),
         }
     }
-    fn test_parts(&mut self, n: u32, subs: (u32, u32), pl: Pl, fail: &mut LabelId, mut retry: Option<&mut Retry>) {
+    fn test_text(&mut self, sym: Symbol, pl: Pl, fail: LabelId) {
+        let str = self.sol.ty.plain.str;
+        let args = self.sol.ty.make_list(&[str, str]);
+        let of = self.sol.lang.eq;
+        let id = self.sol.trait_fn(of, 0);
+        let callee = self.new_callee(Callee::Fn { id, args, by: None });
+        self.need_trait(of, args, Some(callee));
+        let place = self.place_id(pl);
+        self.note_use(pl, place, How::Read);
+        let value = self.constant(self.sol.ty.plain.str_ref, Const::Str(sym));
+        let list = self.list(&[Operand::copy(place), value]);
+        let call = self.emit_call(self.sol.ty.plain.bool, callee, list, 2);
+        self.unless(Operand::result(call), fail);
+    }
+
+    /// Tests which variant it is, if there are several.
+    fn test_variant(&mut self, adt: AdtId, variant: u32, pl: Pl, fail: LabelId, variant_of: &mut Option<Operand>) {
+        if self.sol.adt(adt).variants.len() < 2 {
+            return;
+        }
+        let u32_ty = self.sol.ty.int(crate::types::IntTy::U32);
+        let is = match *variant_of {
+            Some(is) => is,
+            None => {
+                let place = self.place_id(pl);
+                self.note_use(pl, place, How::Read);
+                self.emit_variant(place)
+            }
+        };
+        if self.s.f.live {
+            *variant_of = Some(is)
+        }
+        let value = self.constant(u32_ty, Const::Int(variant.into()));
+        let fits = self.emit_bin(BinOp::Eq, self.sol.ty.plain.bool, is, value);
+        self.unless(fits, fail);
+    }
+
+    fn test_slice(&mut self, n: PatId, subs: PatList, pl: Pl, fail: &mut LabelId, retry: Option<&mut Retry>) {
+        let ty = self.s.pats[n].ty;
+        if let TyKind::Slice(_) = self.sol.ty.kind(ty) {
+            let all = self.subs(subs);
+            let rest = all.iter().any(|s| self.is_rest(*s));
+            let count = all.len() as u64 - u64::from(rest);
+            if count > 0 || !rest {
+                let usize_ty = self.sol.ty.int(crate::types::IntTy::Usize);
+                let place = self.place_id(pl);
+                self.note_use(pl, place, How::Read);
+                let len = self.emit_len(place);
+                let value = self.constant(usize_ty, Const::Int(count.into()));
+                let op = if rest { BinOp::Ge } else { BinOp::Eq };
+                let fits = self.emit_bin(op, self.sol.ty.plain.bool, len, value);
+                self.unless(fits, *fail);
+            }
+        }
+        self.test_parts(n, subs, pl, fail, retry);
+    }
+
+    /// One alternative after the other; the variant is read by the first.
+    fn test_or(
+        &mut self,
+        n: PatId,
+        subs: PatList,
+        pl: Pl,
+        fail: &mut LabelId,
+        variant_of: &mut Option<Operand>,
+        mut retry: Option<&mut Retry>,
+    ) {
+        let which = (self.binds(n) || retry.is_some())
+            .then(|| self.new_local(self.sol.ty.int(crate::types::IntTy::Usize), None));
+        self.s.pats[n].pat = Pat::Or { subs, which };
+        let fits = self.label();
+        let all = self.subs(subs);
+        let mut labels = Vec::new();
+        let live = self.s.f.live;
+        // Its state begins here, before the ways part.
+        let again = retry.is_some().then(|| self.label());
+        for (i, &sub) in all.iter().enumerate() {
+            if retry.is_some() && i > 0 {
+                // The guard comes back here, also if the first way always fits.
+                labels.push(self.loop_head());
+                self.s.f.live = live;
+            }
+            let mut next = if i + 1 == all.len() { *fail } else { self.label() };
+            // The variant is read first, by the first one, so all may use it.
+            self.test(sub, pl, &mut next, variant_of, retry.as_deref_mut());
+            if let Some(which) = which {
+                let ty = self.sol.ty.int(crate::types::IntTy::Usize);
+                let place = self.place_id(Pl::of(which));
+                let value = self.constant(ty, Const::Int(i as u128));
+                self.emit_store(ty, place, value);
+            }
+            self.goto(fits);
+            if i + 1 < all.len() {
+                self.put(next)
+            }
+        }
+        if let (Some(retry), Some(which), Some(label)) = (retry, which, again) {
+            retry.choices.push(Choice { label, which, ways: labels, fail: *fail });
+            *fail = label;
+        }
+        self.put(fits);
+    }
+
+    fn test_parts(&mut self, n: PatId, subs: PatList, pl: Pl, fail: &mut LabelId, mut retry: Option<&mut Retry>) {
         let all = self.subs(subs);
         for (i, &sub) in all.iter().enumerate() {
             if self.is_plain(sub)
-                || self.s.pats[sub as usize].field == NONE && !matches!(self.s.pats[n as usize].pat, Pat::Slice { .. })
+                || self.s.pats[sub].field == PatField::None && !matches!(self.s.pats[n].pat, Pat::Slice { .. })
             {
                 continue;
             }
@@ -985,15 +1095,15 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     /// A name or wildcard: there is nothing to test.
-    fn is_plain(&self, n: u32) -> bool {
-        matches!(self.s.pats[n as usize].pat, Pat::Wild | Pat::Rest | Pat::Error | Pat::Bind { sub: NONE, .. })
+    fn is_plain(&self, n: PatId) -> bool {
+        matches!(self.s.pats[n].pat, Pat::Wild | Pat::Rest | Pat::Error | Pat::Bind { sub: None, .. })
     }
 
     fn compare(&mut self, op: BinOp, pl: Pl, value: Operand, ty: Ty, fail: LabelId) {
         let place = self.place_id(pl);
         self.note_use(pl, place, How::Value(ty));
-        let fits = self.emit(Op::Bin, op as u8, 0, self.sol.ty.plain.bool, Operand::copy(place).bits(), value.bits());
-        self.unless(Operand::value(fits as usize), fail);
+        let fits = self.emit_bin(op, self.sol.ty.plain.bool, Operand::copy(place), value);
+        self.unless(fits, fail);
     }
     /// Behind an arm with a guard: where its failures go, the last choice of `|` first.
     pub fn try_again(&mut self, retry: Retry) {
@@ -1010,24 +1120,24 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// Gives the variables of a pattern that fits their values. `guard`: only what the guard may see: copies and
     /// references; for others their names stand for the place. `after`: what `guard` left out.
-    pub fn bind(&mut self, n: u32, pl: Pl, when: When) {
+    pub fn bind(&mut self, n: PatId, pl: Pl, when: When) {
         let mut locals = Vec::new();
         self.bind_in(n, pl, when, false, &mut locals);
         if when == When::Guard {
             return;
         }
         for local in locals {
-            if self.s.path[local.index()] == NONE && self.sol.drops(self.s.out.locals[local.index()].ty) != Tri::No {
-                self.schedule(local, true, NONE)
+            if self.s.path[local.index()].is_none() && self.sol.drops(self.s.out.locals[local.index()].ty) != Tri::No {
+                self.schedule(local, true, None)
             }
         }
     }
-    fn bind_in(&mut self, n: u32, pl: Pl, when: When, or: bool, locals: &mut Vec<LocalId>) {
-        if !matches!(self.s.pats[n as usize].pat, Pat::Bind { .. }) && !self.binds(n) {
+    fn bind_in(&mut self, n: PatId, pl: Pl, when: When, or: bool, locals: &mut Vec<LocalId>) {
+        if !matches!(self.s.pats[n].pat, Pat::Bind { .. }) && !self.binds(n) {
             return;
         }
         let pl = self.behind(n, pl);
-        let PatNode { pat, ty, .. } = self.s.pats[n as usize];
+        let PatNode { pat, ty, .. } = self.s.pats[n];
         match pat {
             Pat::Bind { sub, local, how, .. } => {
                 let late = how.is_none() && self.sol.is_copy(ty) != Tri::Yes;
@@ -1036,7 +1146,7 @@ impl<W: Door> Check<'_, '_, W> {
                     When::Guard if late => {
                         let val = if or {
                             // Which place it is depends on the alternative, so there is a reference to it.
-                            let by_ref = self.borrow(val, Borrow::Shared, NONE);
+                            let by_ref = self.borrow(val, Borrow::Shared, None);
                             let known = self.s.alias.iter().find(|(l, _)| *l == local).map(|(_, val)| *val);
                             let temp = match known {
                                 Some(Val { is: Is::Place(pl), .. }) => pl.local,
@@ -1061,8 +1171,8 @@ impl<W: Door> Check<'_, '_, W> {
                             {
                                 self.elements_of(pl, ty)
                             }
-                            Some(true) => self.borrow(val, Borrow::Mut, NONE),
-                            Some(false) => self.borrow(val, Borrow::Shared, NONE),
+                            Some(true) => self.borrow(val, Borrow::Mut, None),
+                            Some(false) => self.borrow(val, Borrow::Shared, None),
                             None => val,
                         };
                         self.store_new(local, val);
@@ -1071,7 +1181,7 @@ impl<W: Door> Check<'_, '_, W> {
                         }
                     }
                 }
-                if sub != NONE {
+                if let Some(sub) = sub {
                     self.bind_in(sub, pl, when, or, locals)
                 }
             }
@@ -1082,8 +1192,8 @@ impl<W: Door> Check<'_, '_, W> {
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } => {
                 let all = self.subs(subs);
                 for (i, &sub) in all.iter().enumerate() {
-                    if matches!(self.s.pats[sub as usize].pat, Pat::Rest)
-                        || self.s.pats[sub as usize].field == NONE && !matches!(pat, Pat::Slice { .. })
+                    if matches!(self.s.pats[sub].pat, Pat::Rest)
+                        || self.s.pats[sub].field == PatField::None && !matches!(pat, Pat::Slice { .. })
                     {
                         continue;
                     }
@@ -1139,22 +1249,22 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn store_new(&mut self, local: LocalId, val: Val) {
         let op = self.use_val(val);
         let place = self.place_id(Pl::of(local));
-        self.emit(Op::Store, 0, 0, val.ty, place.0, op.bits());
+        self.emit_store(val.ty, place, op);
     }
 
     /// A pattern that has to fit: of `let`, a parameter, or `for`.
-    pub fn bind_sure(&mut self, pat: u32, val: Val) {
+    pub fn bind_sure(&mut self, pat: PatId, val: Val) {
         self.type_pattern(pat, val.ty);
         let ty = val.ty;
         self.s
             .exhaust
-            .push(Exhaust { pats: vec![pat], ty, tok: self.s.pats[pat as usize].tok, wrong: Wrong::CanFail });
+            .push(Exhaust { pats: vec![pat], ty, tok: self.s.pats[pat].tok, wrong: Wrong::CanFail });
         if let Is::Place(pl) = val.is {
             self.bind_or(pat, pl);
         }
     }
     /// Binds; an alternative with bindings has to be found out first, though one is sure to fit.
-    pub fn bind_or(&mut self, pat: u32, pl: Pl) {
+    pub fn bind_or(&mut self, pat: PatId, pl: Pl) {
         if self.has_or(pat) {
             let fail = self.label();
             self.test(pat, pl, &mut { fail }, &mut None, None);
@@ -1170,10 +1280,10 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.bind(pat, pl, When::All);
     }
-    fn has_or(&self, n: u32) -> bool {
-        match self.s.pats[n as usize].pat {
+    fn has_or(&self, n: PatId) -> bool {
+        match self.s.pats[n].pat {
             Pat::Or { .. } => true,
-            Pat::Bind { sub, .. } => sub != NONE && self.has_or(sub),
+            Pat::Bind { sub, .. } => sub.is_some_and(|sub| self.has_or(sub)),
             Pat::Ref { sub, .. } => self.has_or(sub),
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } => {
                 self.subs(subs).into_iter().any(|s| self.has_or(s))

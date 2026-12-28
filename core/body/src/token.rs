@@ -63,6 +63,11 @@ impl Kind {
     pub fn is_close(self) -> bool {
         matches!(self, Kind::CloseParen | Kind::CloseBracket | Kind::CloseBrace | Kind::CloseNone)
     }
+    /// A path, or a type in brackets before one.
+    pub fn begins_path(self) -> bool {
+        use Kind::*;
+        matches!(self, Ident | SelfType | Lt | Shl | PathSep | Crate | Super | SelfValue)
+    }
     pub fn is_literal(self) -> bool {
         matches!(
             self,

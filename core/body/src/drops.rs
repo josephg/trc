@@ -5,36 +5,46 @@ use crate::check::Check;
 use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
+use crate::paths::{PathId, Paths};
 
-/// Ranges in the order in which they run: `pieces` are (at, from, to), each to be run at `at` though it stands at
-/// `from`.
-pub fn in_order(len: u32, pieces: &[(u32, u32, u32)]) -> Vec<(u32, u32)> {
+/// A piece of a list that runs at `at`, though it stands at `from..to`.
+#[derive(Clone, Copy)]
+pub struct Piece {
+    pub at: u32,
+    pub from: u32,
+    pub to: u32,
+}
+
+/// Where something else goes on than what stands there. Those of one place come in this order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    LeavesOut,
+    PutsIn,
+}
+
+/// Position, what happens there, where the piece begins, and its number.
+type Mark = (u32, Turn, u32, usize);
+
+/// Ranges in the order in which they run. Empty: as they stand.
+pub fn in_order(len: u32, pieces: &[Piece]) -> Vec<(u32, u32)> {
     if pieces.is_empty() {
         return Vec::new();
     }
-    // Where something is put in (1) or left out (0).
-    let mut marks: Vec<(u32, u32, u32, usize)> = Vec::new();
-    for (i, &(at, from, to)) in pieces.iter().enumerate() {
+    let mut marks: Vec<Mark> = Vec::new();
+    for (i, &Piece { at, from, to }) in pieces.iter().enumerate() {
         // Without events of its own, or with none between, it makes no difference.
         if at == from || from == to {
             continue;
         }
-        marks.push((at, 1, from, i));
-        marks.push((from, 0, from, i));
+        marks.push((at, Turn::PutsIn, from, i));
+        marks.push((from, Turn::LeavesOut, from, i));
     }
     marks.sort();
     let mut out = Vec::new();
-    run(0, len, usize::MAX, pieces, &marks, &mut out);
+    run((0, len), None, pieces, &marks, &mut out);
     out
 }
-fn run(
-    from: u32,
-    to: u32,
-    own: usize,
-    pieces: &[(u32, u32, u32)],
-    marks: &[(u32, u32, u32, usize)],
-    out: &mut Vec<(u32, u32)>,
-) {
+fn run((from, to): (u32, u32), own: Option<usize>, pieces: &[Piece], marks: &[Mark], out: &mut Vec<(u32, u32)>) {
     let push = |a: u32, b: u32, out: &mut Vec<(u32, u32)>| {
         if a < b {
             out.push((a, b))
@@ -42,67 +52,99 @@ fn run(
     };
     let mut now = from;
     let mut i = marks.partition_point(|m| m.0 < from);
-    while let Some(&(pos, puts, _, n)) = marks.get(i) {
+    while let Some(&(pos, turn, _, n)) = marks.get(i) {
         if pos >= to {
             break;
         }
         i += 1;
-        if n == own || pos < now {
+        if own == Some(n) || pos < now {
             continue;
         }
         push(now, pos, out);
         now = pos;
-        let (_, start, end) = pieces[n];
-        if puts == 1 {
-            run(start, end, n, pieces, marks, out)
-        } else {
-            now = end;
-            i = marks.partition_point(|m| m.0 < end);
+        let piece = pieces[n];
+        match turn {
+            Turn::PutsIn => run((piece.from, piece.to), Some(n), pieces, marks, out),
+            Turn::LeavesOut => {
+                now = piece.to;
+                i = marks.partition_point(|m| m.0 < now);
+            }
         }
     }
     push(now, to, out);
 }
 
+/// A path, and whether its value is there.
+type Change = (PathId, bool);
+
+/// When something could look at the state: the range of events, and how many instructions before it may panic or leave.
+type Moment = (u32, u32);
+
 #[derive(Default, Clone)]
 struct LabelState {
+    /// How long `Walk::log` was, and which step it was, when the state that counts for it began.
     log: usize,
     step: u32,
     reached: bool,
-    diff: Vec<(u32, bool)>,
+    /// What the ways that came there have changed since.
+    diff: Vec<Change>,
 }
 
+/// An instruction that drops, with the state of what it drops.
 struct Dropped {
-    path: u32,
-    inst: u32,
+    path: PathId,
+    inst: InstId,
     full: bool,
-    gone: Vec<u32>,
+    gone: Vec<PathId>,
+}
+
+/// How a node of the chains was found at the moments when something could look.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    full: bool,
+    empty: bool,
+    in_parts: bool,
 }
 
 #[derive(Default)]
 pub struct Walk {
+    /// By path.
     full: Vec<bool>,
-    /// Ways that meet do not agree on it: a flag at run time tells.
+    /// By path: ways that meet do not agree on it, so a flag at run time tells.
     flagged: Vec<bool>,
-    log: Vec<(u32, bool)>,
-    /// By root: when it last changed, when it was scheduled, and the nodes that stand for it.
-    last: Vec<(u32, u32)>,
+    /// What was changed, with the state before.
+    log: Vec<Change>,
+    /// By root: when it was looked at last, when it was scheduled, and the nodes that stand for it.
+    last: Vec<Moment>,
     entered: Vec<u32>,
-    nodes: Vec<Vec<u32>>,
-    seen: Vec<u8>,
+    nodes: Vec<Vec<DropId>>,
+    /// By node.
+    seen: Vec<Seen>,
     labels: Vec<LabelState>,
     drops: Vec<Dropped>,
+    /// By path: the last comparison that has met it.
     stamps: Vec<u32>,
     stamp: u32,
+    step: u32,
 }
-
-const FULL: u8 = 1;
-const EMPTY: u8 = 2;
-const PARTS: u8 = 4;
 
 impl Walk {
     /// As new, but the lists keep their memory.
     fn clear(&mut self) {
-        let Walk { full, flagged, log, last, entered, nodes, seen, labels, drops, stamps, stamp } = self;
+        let Walk {
+            full,
+            flagged,
+            log,
+            last,
+            entered,
+            nodes,
+            seen,
+            labels,
+            drops,
+            stamps,
+            stamp,
+            step,
+        } = self;
         full.clear();
         flagged.clear();
         log.clear();
@@ -115,9 +157,10 @@ impl Walk {
         labels.clear();
         drops.clear();
         stamps.clear();
-        *stamp = 0;
+        (*stamp, *step) = (0, 0);
     }
-    fn grow(&mut self, paths: usize) {
+    /// Ready for one more function: with `paths` in all, and so many nodes and labels of its own.
+    fn begin(&mut self, paths: usize, nodes: usize, labels: usize) {
         self.full.resize(paths, false);
         self.flagged.resize(paths, false);
         self.last.resize(paths, (0, 0));
@@ -126,192 +169,256 @@ impl Walk {
             self.nodes.resize(paths, Vec::new())
         }
         self.stamps.resize(paths, 0);
+        self.seen.clear();
+        self.seen.resize(nodes, Seen::default());
+        self.labels.clear();
+        self.labels.resize(labels, LabelState::default());
+        self.step = 0;
     }
-    fn root(paths: &[Path], mut path: u32) -> u32 {
-        while paths[path as usize].parent != NONE {
-            path = paths[path as usize].parent
+
+    fn any_gone(&self, paths: &Paths, path: PathId) -> bool {
+        paths
+            .children(path)
+            .any(|child| !self.full[child.index()] || self.any_gone(paths, child))
+    }
+    fn any_flagged(&self, paths: &Paths, path: PathId) -> bool {
+        self.flagged[path.index()] || paths.children(path).any(|child| self.any_flagged(paths, child))
+    }
+    /// The outermost parts that are gone.
+    fn gone(&self, paths: &Paths, path: PathId, out: &mut Vec<PathId>) {
+        for child in paths.children(path) {
+            if self.full[child.index()] {
+                self.gone(paths, child, out)
+            } else {
+                out.push(child)
+            }
         }
-        path
     }
-    fn each_child(paths: &[Path], path: u32, f: &mut dyn FnMut(u32)) {
-        let mut child = paths[path as usize].child;
-        while child != NONE {
-            f(child);
-            child = paths[child as usize].next;
-        }
-    }
-    fn any_gone(&self, paths: &[Path], path: u32) -> bool {
-        let mut gone = false;
-        Self::each_child(paths, path, &mut |child| gone |= !self.full[child as usize] || self.any_gone(paths, child));
-        gone
-    }
+
     /// What the nodes of this root have seen until now, if something could look since the last change.
-    fn observe(&mut self, paths: &[Path], root: u32, now: (u32, u32)) {
-        if self.last[root as usize] == now {
+    fn observe(&mut self, paths: &Paths, root: PathId, now: Moment) {
+        let at = root.index();
+        if self.last[at] == now {
             return;
         }
-        self.last[root as usize] = now;
-        if self.nodes[root as usize].is_empty() {
+        self.last[at] = now;
+        if self.nodes[at].is_empty() {
             return;
         }
-        let is = if !self.full[root as usize] {
-            EMPTY
-        } else if self.any_gone(paths, root) {
-            PARTS
-        } else {
-            FULL
-        };
-        for &node in &self.nodes[root as usize] {
-            self.seen[node as usize] |= is
+        let full = self.full[at];
+        let in_parts = full && self.any_gone(paths, root);
+        for node in &self.nodes[at] {
+            let seen = &mut self.seen[node.index()];
+            seen.empty |= !full;
+            seen.in_parts |= in_parts;
+            seen.full |= full && !in_parts;
         }
     }
-    fn set(&mut self, paths: &[Path], path: u32, full: bool, now: (u32, u32)) {
-        self.observe(paths, Self::root(paths, path), now);
+    fn set(&mut self, paths: &Paths, path: PathId, full: bool, now: Moment) {
+        self.observe(paths, paths.root(path), now);
         self.set_all(paths, path, full);
     }
-    fn set_all(&mut self, paths: &[Path], path: u32, full: bool) {
-        if self.full[path as usize] != full {
+    fn set_all(&mut self, paths: &Paths, path: PathId, full: bool) {
+        if self.full[path.index()] != full {
             self.log.push((path, !full));
-            self.full[path as usize] = full;
+            self.full[path.index()] = full;
         }
-        let mut child = paths[path as usize].child;
-        while child != NONE {
-            self.set_all(paths, child, full);
-            child = paths[child as usize].next;
+        for child in paths.children(path) {
+            self.set_all(paths, child, full)
         }
     }
-    /// What is different from when the label's state began.
-    fn diff(&mut self, paths: &[Path], from: usize, step: u32) -> Vec<(u32, bool)> {
+
+    /// Marks these paths, so that `is_marked` knows them until the next call.
+    fn mark(&mut self, changes: &[Change]) {
         self.stamp += 1;
+        for (path, _) in changes {
+            self.stamps[path.index()] = self.stamp
+        }
+    }
+    fn is_marked(&self, path: PathId) -> bool {
+        self.stamps[path.index()] == self.stamp
+    }
+    /// What is different from when the log had length `from`, at step `step`.
+    fn diff(&mut self, paths: &Paths, from: usize, step: u32) -> Vec<Change> {
+        self.mark(&[]);
         let mut out = Vec::new();
         for i in from..self.log.len() {
             let (path, before) = self.log[i];
-            if std::mem::replace(&mut self.stamps[path as usize], self.stamp) == self.stamp {
+            if self.is_marked(path) {
                 continue;
             }
+            self.stamps[path.index()] = self.stamp;
+            let full = self.full[path.index()];
             // What was scheduled later is gone where the label is.
-            if self.full[path as usize] != before && self.entered[Self::root(paths, path) as usize] <= step {
-                out.push((path, self.full[path as usize]))
+            if full != before && self.entered[paths.root(path).index()] <= step {
+                out.push((path, full))
             }
         }
         out
     }
-    fn edge(&mut self, paths: &[Path], label: u32) {
-        let LabelState { log, step, reached, .. } = self.labels[label as usize];
-        let diff = self.diff(paths, log.min(self.log.len()), step);
-        let state = &mut self.labels[label as usize];
+    /// One more way leads to a label.
+    fn edge(&mut self, paths: &Paths, label: LabelId) {
+        let LabelState { log, step, reached, .. } = self.labels[label.index()];
+        let new = self.diff(paths, log.min(self.log.len()), step);
         if !reached {
-            state.reached = true;
-            state.diff = diff;
+            let state = &mut self.labels[label.index()];
+            (state.reached, state.diff) = (true, new);
             return;
         }
-        self.stamp += 1;
-        for (path, _) in &diff {
-            self.stamps[*path as usize] = self.stamp
-        }
-        for (path, _) in &state.diff {
-            if self.stamps[*path as usize] != self.stamp {
-                self.flagged[*path as usize] = true
+        // What only one of the ways has changed is there on one, and gone on the other.
+        let old = std::mem::take(&mut self.labels[label.index()].diff);
+        for (some, others) in [(&new, &old), (&old, &new)] {
+            self.mark(some);
+            for (path, _) in others {
+                if !self.is_marked(*path) {
+                    self.flagged[path.index()] = true
+                }
             }
         }
-        self.stamp += 1;
-        for (path, _) in &state.diff {
-            self.stamps[*path as usize] = self.stamp
+        self.labels[label.index()].diff = old;
+    }
+    /// The state that counts for a label begins.
+    fn open(&mut self, label: LabelId, like: Option<LabelId>, reached: bool) {
+        let (log, step) = match like {
+            None => (self.log.len(), self.step),
+            Some(like) => (self.labels[like.index()].log, self.labels[like.index()].step),
+        };
+        self.labels[label.index()] = LabelState { log, step, reached, diff: Vec::new() };
+    }
+    /// The label is here: from now on the state is the one of the ways that lead to it.
+    fn place(&mut self, paths: &Paths, label: LabelId, now: Moment) {
+        let LabelState { log, reached, diff, .. } = std::mem::take(&mut self.labels[label.index()]);
+        while self.log.len() > log {
+            let (path, before) = self.log[self.log.len() - 1];
+            self.observe(paths, paths.root(path), now);
+            self.log.pop();
+            self.full[path.index()] = before;
         }
-        for (path, _) in &diff {
-            if self.stamps[*path as usize] != self.stamp {
-                self.flagged[*path as usize] = true
-            }
+        if !reached {
+            return;
+        }
+        for (path, full) in diff {
+            self.observe(paths, paths.root(path), now);
+            self.log.push((path, self.full[path.index()]));
+            self.full[path.index()] = full;
         }
     }
-    fn any_flagged(&self, paths: &[Path], path: u32) -> bool {
-        let mut is = self.flagged[path as usize];
-        Self::each_child(paths, path, &mut |child| is |= self.any_flagged(paths, child));
-        is
+    /// `captured`: what a closure that is made here takes; `is_once`: whether a closure can be called only once.
+    fn event(
+        &mut self,
+        paths: &Paths,
+        event: What,
+        now: Moment,
+        captured: &[PathId],
+        is_once: impl Fn(ClosureId) -> bool,
+    ) {
+        match event {
+            What::Full(path) => self.set(paths, path, true, now),
+            What::Empty(path) => self.set(paths, path, false, now),
+            What::Flagged(path) => self.flagged[path.index()] = true,
+            What::Drop(path, inst) => {
+                let mut gone = Vec::new();
+                self.gone(paths, path, &mut gone);
+                self.drops.push(Dropped { path, inst, full: self.full[path.index()], gone });
+                self.set(paths, path, false, now);
+            }
+            What::Enter(path, node) => {
+                self.observe(paths, path, now);
+                self.nodes[path.index()].push(node);
+                self.entered[path.index()] = self.step;
+            }
+            What::Leave(path, node) => {
+                self.observe(paths, path, now);
+                self.nodes[path.index()].retain(|other| *other != node);
+            }
+            What::Capture(_) => {
+                for path in captured {
+                    self.set(paths, *path, false, now)
+                }
+            }
+            What::Call(path, closure) => {
+                if is_once(closure) {
+                    self.set(paths, path, false, now)
+                }
+            }
+            What::Open { label, like } => self.open(label, like, false),
+            What::Loop(label) => self.open(label, None, true),
+            What::Edge(label) => self.edge(paths, label),
+            What::Place { label, from_above } => {
+                if from_above {
+                    self.edge(paths, label)
+                }
+                self.place(paths, label, now)
+            }
+        }
     }
 }
 
 impl<W: Door> Check<'_, '_, W> {
-    /// Fills in the states of all drops. Gives how many there are, and how many need a flag.
-    pub fn settle_drops(&mut self) -> (u64, u64) {
-        let mut counts = (0, 0);
+    /// Fills in the states of all drops.
+    pub fn settle_drops(&mut self) {
         // One for all functions of the body, as each path is of one of them.
         let mut walk = std::mem::take(&mut self.s.walk);
         walk.clear();
         for id in 0..self.s.done.len() {
-            let Some(done) = self.s.done[id].take() else { continue };
+            let Some(mut done) = self.s.done[id].take() else {
+                continue;
+            };
             // Only instructions that drop and nodes of the chains get anything from the walk.
-            if !done
+            if done
                 .events
                 .iter()
-                .any(|event| matches!(event.kind, EventKind::Enter | EventKind::Drop))
+                .any(|event| matches!(event.what, What::Enter(..) | What::Drop(..)))
             {
-                self.s.done[id] = Some(done);
-                continue;
+                let captured = self.captured_paths(id, &mut done);
+                self.walk_events(&mut walk, &done, &captured);
+                self.settle_insts(&mut walk, &mut done);
+                self.settle_nodes(&walk, &mut done);
             }
-            // Captures by value empty what they take: their paths have to be there before the walk.
-            let mut f = self.s.new_fn(id as u32);
-            f.outer_paths.extend_from_slice(&done.outer_paths);
-            let before = std::mem::replace(&mut self.s.f, f);
-            self.s.give_back(before);
-            let mut captured: Vec<Vec<u32>> = Vec::new();
-            for event in &done.events {
-                if event.kind != EventKind::Capture {
-                    continue;
-                }
-                let captures = self
-                    .s
-                    .done
-                    .get(event.a as usize)
-                    .and_then(|d| d.as_ref())
-                    .map(|d| d.code.captures.clone())
-                    .unwrap_or_default();
-                let mut paths = Vec::new();
-                for capture in captures.iter().filter(|c| c.by == By::Move) {
-                    let Place { local, from, len } = self.s.out.places[capture.place.index()];
-                    if let Some(path) = self.path_of(Pl { local, from, len, over: NONE }) {
-                        paths.push(path)
-                    }
-                }
-                captured.push(paths);
-            }
-            let outer = std::mem::take(&mut self.s.f.outer_paths);
             self.s.done[id] = Some(done);
-            let found = self.walk_events(&mut walk, id, &outer, captured);
-            counts.0 += found.0;
-            counts.1 += found.1;
         }
         self.s.walk = walk;
-        counts
     }
 
-    fn walk_events(
-        &mut self,
-        walk: &mut Walk,
-        id: usize,
-        outer: &[(crate::code::LocalId, u32)],
-        captured: Vec<Vec<u32>>,
-    ) -> (u64, u64) {
-        let mut done = self.s.done[id].take().expect("put back");
-        if done.events.is_empty() {
-            self.s.done[id] = Some(done);
-            return (0, 0);
+    /// By closure that is made in this function: the paths of what it takes by value. They have to be there before the
+    /// walk, as it needs all paths.
+    fn captured_paths(&mut self, id: usize, done: &mut FnCx) -> Vec<Vec<PathId>> {
+        // Paths are looked up as from within the function.
+        let mut f = self.s.new_fn(ClosureId::new(id));
+        f.outer_paths = std::mem::take(&mut done.outer_paths);
+        let before = std::mem::replace(&mut self.s.f, f);
+        self.s.give_back(before);
+        let mut captured = Vec::new();
+        for event in &done.events {
+            let What::Capture(closure) = event.what else { continue };
+            let captures = match self.s.done.get(closure.index()) {
+                Some(Some(closure)) => closure.code.captures.clone(),
+                _ => Vec::new(),
+            };
+            let mut paths = Vec::new();
+            for capture in captures.iter().filter(|c| c.by == By::Move) {
+                let Place { local, from, len } = self.s.out.places[capture.place.index()];
+                paths.extend(self.path_of(Pl { from, len, ..Pl::of(local) }))
+            }
+            captured.push(paths);
         }
-        walk.grow(self.s.paths.len());
-        walk.seen.clear();
-        walk.seen.resize(done.code.drops.len(), 0);
-        walk.labels.clear();
-        walk.labels.resize(done.code.labels.len(), LabelState::default());
+        done.outer_paths = std::mem::take(&mut self.s.f.outer_paths);
+        captured
+    }
+
+    fn walk_events(&self, walk: &mut Walk, done: &FnCx, captured: &[Vec<PathId>]) {
+        let paths = &self.s.paths;
+        walk.begin(paths.len(), done.code.drops.len(), done.code.labels.len());
         // What a closure captures is there when it is called.
-        for &(_, root) in outer {
-            walk.set_all(&self.s.paths, root, true)
+        for &(_, root) in &done.outer_paths {
+            walk.set_all(paths, root, true)
         }
         walk.log.clear();
-        let pieces: Vec<_> = done.moved.iter().map(|m| (m.event_at, m.event_from, m.event_to)).collect();
-        for &(at, from, _) in &pieces {
-            for event in &done.events[at as usize..from as usize] {
-                if event.kind == EventKind::Enter {
-                    walk.flagged[event.a as usize] = true
+        let pieces: Vec<Piece> = done.moved.iter().map(|m| m.events).collect();
+        for piece in &pieces {
+            for event in &done.events[piece.at as usize..piece.from as usize] {
+                if let What::Enter(path, _) = event.what {
+                    walk.flagged[path.index()] = true
                 }
             }
         }
@@ -320,141 +427,79 @@ impl<W: Door> Check<'_, '_, W> {
             order.push((0, done.events.len() as u32))
         }
         // The captures are found in the order of the text.
-        let mut nth = vec![0u32; if captured.is_empty() { 0 } else { done.events.len() }];
-        let mut n = 0;
-        for (i, event) in done.events.iter().enumerate() {
-            if event.kind == EventKind::Capture {
-                nth[i] = n;
-                n += 1;
-            }
-        }
-        let mut step = 0;
-        for (epoch, (from, to)) in order.into_iter().enumerate() {
+        let made: Vec<u32> = if captured.is_empty() {
+            Vec::new()
+        } else {
+            let places = done.events.iter().zip(0..);
+            places
+                .filter(|(event, _)| matches!(event.what, What::Capture(_)))
+                .map(|(_, i)| i)
+                .collect()
+        };
+        let is_once = |id: ClosureId| self.sol.s.closures[id.index()].kind == Some(ClosureKind::FnOnce);
+        for (range, (from, to)) in order.into_iter().enumerate() {
             for i in from..to {
-                let Event { kind, a, b, seq } = done.events[i as usize];
-                let now = (epoch as u32 + 1, seq);
-                step += 1;
-                let paths = &self.s.paths;
-                match kind {
-                    EventKind::Full => walk.set(paths, a, true, now),
-                    EventKind::Empty => walk.set(paths, a, false, now),
-                    EventKind::Flagged => walk.flagged[a as usize] = true,
-                    EventKind::Drop => {
-                        let mut gone = Vec::new();
-                        walk.gone(paths, a, &mut gone);
-                        walk.drops.push(Dropped { path: a, inst: b, full: walk.full[a as usize], gone });
-                        walk.set(paths, a, false, now);
-                    }
-                    EventKind::Enter => {
-                        walk.observe(paths, a, now);
-                        walk.nodes[a as usize].push(b);
-                        walk.entered[a as usize] = step;
-                    }
-                    EventKind::Leave => {
-                        walk.observe(paths, a, now);
-                        walk.nodes[a as usize].retain(|node| *node != b);
-                    }
-                    EventKind::Capture => {
-                        for path in &captured[nth[i as usize] as usize] {
-                            walk.set(paths, *path, false, now)
-                        }
-                    }
-                    EventKind::Call => {
-                        if self.sol.s.closures[b as usize].kind == Some(ClosureKind::FnOnce) {
-                            walk.set(paths, a, false, now)
-                        }
-                    }
-                    EventKind::Open => {
-                        walk.labels[a as usize] = if b == NONE {
-                            LabelState { log: walk.log.len(), step, reached: false, diff: Vec::new() }
-                        } else {
-                            let LabelState { log, step, .. } = walk.labels[b as usize];
-                            LabelState { log, step, reached: false, diff: Vec::new() }
-                        };
-                    }
-                    EventKind::Loop => {
-                        walk.labels[a as usize] =
-                            LabelState { log: walk.log.len(), step, reached: true, diff: Vec::new() }
-                    }
-                    EventKind::Edge => walk.edge(paths, a),
-                    EventKind::Place => {
-                        if b == 1 {
-                            walk.edge(paths, a)
-                        }
-                        let LabelState { log, reached, diff, .. } = std::mem::take(&mut walk.labels[a as usize]);
-                        while walk.log.len() > log {
-                            let (path, before) = walk.log[walk.log.len() - 1];
-                            walk.observe(paths, Walk::root(paths, path), now);
-                            walk.log.pop();
-                            walk.full[path as usize] = before;
-                        }
-                        if !reached {
-                            continue;
-                        }
-                        for (path, full) in diff {
-                            walk.observe(paths, Walk::root(paths, path), now);
-                            walk.log.push((path, walk.full[path as usize]));
-                            walk.full[path as usize] = full;
-                        }
-                    }
-                }
+                let Event { what, seq } = done.events[i as usize];
+                let takes = match what {
+                    What::Capture(_) => &captured[made.binary_search(&i).expect("found above")][..],
+                    _ => &[],
+                };
+                walk.step += 1;
+                walk.event(paths, what, (range as u32 + 1, seq), takes, is_once);
             }
         }
-        let mut counts = (0, 0);
+    }
+
+    /// The state of what each instruction drops.
+    fn settle_insts(&mut self, walk: &mut Walk, done: &mut FnCx) {
         for Dropped { path, inst, full, gone } in std::mem::take(&mut walk.drops) {
             let mut parts = Vec::new();
-            let state = if walk.flagged[path as usize] {
+            let state = if walk.flagged[path.index()] {
                 DropState::Flag
             } else if !full {
                 DropState::Empty
-            } else if self.parts_of(walk, path, &gone, &mut parts) {
-                if parts.is_empty() {
-                    DropState::Full
-                } else {
-                    DropState::Parts
-                }
-            } else {
+            } else if !self.parts_of(walk, path, &gone, &mut parts) {
                 DropState::Flag
+            } else if parts.is_empty() {
+                DropState::Full
+            } else {
+                DropState::Parts
             };
             if state != DropState::Parts {
                 parts.clear()
             }
             // BACK: every instruction that drops gets its state when all that comes before and behind it is known.
-            let slot = &mut done.code.insts[inst as usize];
+            let slot = &mut done.code.insts[inst.index()];
             slot.flags = state as u8;
             slot.n = parts.len() as u16;
             slot.b = done.code.parts.len() as u32;
             done.code.parts.extend(parts);
-            counts.0 += 1;
-            counts.1 += u64::from(state == DropState::Flag);
         }
-        // The nodes of the chains, by the root that each stands for.
+    }
+
+    /// The nodes of the chains, by the root that each stands for.
+    fn settle_nodes(&self, walk: &Walk, done: &mut FnCx) {
         for event in &done.events {
-            if event.kind != EventKind::Enter {
-                continue;
-            }
-            let node = &mut done.code.drops[event.b as usize];
+            let What::Enter(path, node) = event.what else { continue };
+            let seen = walk.seen[node.index()];
             // BACK: so does every node of the chains.
-            node.state = if walk.any_flagged(&self.s.paths, event.a) {
+            done.code.drops[node.index()].state = if walk.any_flagged(&self.s.paths, path) || seen.in_parts {
                 DropState::Flag
             } else {
-                match walk.seen[event.b as usize] {
-                    0 | EMPTY => DropState::Empty,
-                    FULL => DropState::Full,
-                    _ => DropState::Flag,
+                match (seen.full, seen.empty) {
+                    (true, true) => DropState::Flag,
+                    (true, false) => DropState::Full,
+                    (false, _) => DropState::Empty,
                 }
             };
         }
-        self.s.done[id] = Some(done);
-        counts
     }
 
     /// The parts that are gone or may be. `false`: they cannot be named, as they are of an enum or array.
-    fn parts_of(&mut self, walk: &Walk, path: u32, gone: &[u32], out: &mut Vec<Part>) -> bool {
-        let mut children = Vec::new();
-        Walk::each_child(&self.s.paths, path, &mut |child| children.push(child));
+    fn parts_of(&mut self, walk: &Walk, path: PathId, gone: &[PathId], out: &mut Vec<Part>) -> bool {
+        let children: Vec<PathId> = self.s.paths.children(path).collect();
         for child in children {
-            let state = if walk.flagged[child as usize] {
+            let state = if walk.flagged[child.index()] {
                 DropState::Flag
             } else if gone.contains(&child) {
                 DropState::Empty
@@ -464,7 +509,7 @@ impl<W: Door> Check<'_, '_, W> {
                 }
                 continue;
             };
-            if self.s.paths[child as usize].coarse {
+            if self.s.paths[child].coarse {
                 return false;
             }
             let place = self.path_place(child);
@@ -472,30 +517,17 @@ impl<W: Door> Check<'_, '_, W> {
         }
         true
     }
-    fn path_place(&mut self, path: u32) -> PlaceId {
+    fn path_place(&mut self, path: PathId) -> PlaceId {
         let mut way = Vec::new();
         let mut now = path;
-        while self.s.paths[now as usize].parent != NONE {
-            way.push(self.s.paths[now as usize].key);
-            now = self.s.paths[now as usize].parent;
+        while let Some(parent) = self.s.paths[now].parent {
+            way.push(self.s.paths[now].key);
+            now = parent;
         }
-        let mut pl = Pl::of(self.s.paths[now as usize].local);
+        let mut pl = Pl::of(self.s.paths[now].local);
         for proj in way.into_iter().rev() {
             pl = self.project(pl, proj)
         }
         self.place_id(pl)
-    }
-}
-
-impl Walk {
-    /// The outermost parts that are gone.
-    fn gone(&self, paths: &[Path], path: u32, out: &mut Vec<u32>) {
-        Self::each_child(paths, path, &mut |child| {
-            if self.full[child as usize] {
-                self.gone(paths, child, out)
-            } else {
-                out.push(child)
-            }
-        });
     }
 }
