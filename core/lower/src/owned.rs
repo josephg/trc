@@ -8,7 +8,7 @@ use crate::lower::{Pass, Res, moved, state_of};
 use crate::places::{Spot, Way};
 use crate::rows::{Form, RowId};
 use crate::target::{Refused, Target, no};
-use derust_body::code::{By, DropId, DropState, Inst, Op, Operand, PlaceId, Proj};
+use derust_body::code::{By, DropId, DropState, Inst, InstId, Op, Operand, PlaceId, Proj};
 
 /// `Path::field` of a root: it is there from the start.
 const THERE: u32 = 1;
@@ -312,9 +312,10 @@ impl<T: Target> Pass<'_, T> {
     /// `Op::Drop`. If the value makes room for the next one, that gets there also if the drop panics.
     pub fn drop_place(&mut self, x: Inst) -> Res<()> {
         let (place, parts) = (PlaceId(x.a), (x.b, x.b + x.n as u32));
-        let next = self.fun.insts.get(self.inst as usize + 1).filter(|next| next.op == Op::Store && next.a == x.a);
-        if let (Some(next), true) = (next, self.s.w.unwinds) {
-            self.wait_for(place, Operand::of_bits(next.b))?;
+        if self.s.w.unwinds
+            && let Some(value) = self.fun.replacement(InstId::new(self.inst as usize))
+        {
+            self.wait_for(place, value)?;
         }
         self.drop_one(place, state_of(x.flags)?, parts)?;
         self.pinned = false;
@@ -346,15 +347,10 @@ impl<T: Target> Pass<'_, T> {
         self.pinned = true;
         Ok(())
     }
-    /// The drops of a chain, up to where `to` stands in it.
-    pub fn leave(&mut self, mut chain: Option<DropId>, to: Option<DropId>) -> Res<()> {
-        if chain == to {
-            return Ok(());
-        }
-        while chain != to {
-            let Some(id) = chain else {
-                return no(Refused::Broken("a chain that does not get there"));
-            };
+    /// The first `count` drops of a chain.
+    pub fn leave(&mut self, mut chain: Option<DropId>, count: usize) -> Res<()> {
+        for _ in 0..count {
+            let Some(id) = chain else { break };
             let node = self.fun.drops[id.index()];
             chain = node.next;
             if self.s.w.unwinds {

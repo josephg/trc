@@ -26,14 +26,59 @@ pub enum Missing {
     Become,
     /// `c".."`
     CStringLiteral,
+    /// `for<'a> |x| ..`
+    ClosureBinder,
+    /// `use || ..`
+    UseClosure,
+    /// `gen { .. }`
+    GenBlock,
+    /// `for await x in y`
+    ForAwait,
+    /// `x.match { .. }`
+    PostfixMatch,
+    /// `move(x)`, within a closure.
+    MoveExpression,
+    /// `do yeet x`
+    Yeet,
+    /// `reuse a::b;`
+    Delegation,
+    /// `&pin mut x`
+    Pinned,
+    /// `!` as a pattern.
+    NeverPattern,
+    /// `mut ref x`
+    MutRefPattern,
+    /// `(a if b)` as a pattern.
+    GuardPattern,
+    /// `dyn` as a name, in edition 2015.
+    DynAsName,
+    /// `let a: S<T>= b`, where `>=` or `>>=` ends a type.
+    EqBehindAngle,
+    /// `let x: impl T`
+    ImplInBody,
+    /// `unsafe<'a> T`
+    UnsafeBinder,
     /// `super let`
     SuperLet,
     /// An attribute on a statement or an expression.
     AttributeInBody,
     /// A closure that the door has no number for.
     ClosureOutOfTable,
-    /// `unsafe<'a> T`
-    UnsafeBinder,
+    /// A `break` or the like that drops more than 65,535 values.
+    TooManyDrops,
+    /// `&C`, where only the value of `C` tells whether it lives for ever: of its type, some values change behind a `&`
+    /// or are dropped.
+    ConstantByValue,
+    /// `&(1 / C)`, a constant only if `C` is not 0.
+    DivisorByName,
+    /// `&C[1]`
+    ElementOfConstant,
+    /// `if let` and `&& let` in the guard of an arm.
+    LetInGuard,
+    /// `A..=B` in a pattern, where an end is a constant with a name.
+    NameInRange,
+    /// `-1.0`, `1.0..=2.0` in a pattern.
+    FloatInRange,
     /// `ref`, `mut` or `&` in a pattern below a reference that was not written, before edition 2024.
     BindingModeUnderReference,
 }
@@ -45,13 +90,15 @@ macro_rules! wrongs {
         pub enum Wrong {
             /// The text is no Rust. rustc has no code for it.
             Syntax,
+            /// `ref`, `mut` or `&` in a pattern below a reference that was not written. rustc has no code for it.
+            BindingMode,
             $($(#[$doc])* $name,)*
         }
         impl Wrong {
             /// rustc's number for it.
             pub fn code(self) -> Option<u16> {
                 match self {
-                    Wrong::Syntax => None,
+                    Wrong::Syntax | Wrong::BindingMode => None,
                     $(Wrong::$name => Some($code),)*
                 }
             }

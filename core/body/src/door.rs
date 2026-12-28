@@ -1,6 +1,7 @@
 //! The only way out of a body: `Door` says what it can ask, and `Noted` writes down each question before it asks.
 
 use crate::items::*;
+use crate::problem::Missing;
 use crate::token::{Literal, Symbol, Symbols, Tok};
 use crate::types::{AssocId, Ty};
 use rustc_hash::FxHashSet;
@@ -31,6 +32,8 @@ pub trait Door: Sync {
     fn adt(&self, id: AdtId) -> &Adt;
     fn trait_(&self, id: TraitId) -> &Trait;
     fn const_(&self, id: ConstId) -> &Const;
+    /// Asked of a constant whose type does not tell. `Err`: this door can't say it yet.
+    fn qualities(&self, id: ConstId) -> Result<Qualities, Missing>;
     fn alias(&self, id: AliasId) -> &Alias;
     fn inherent_impl(&self, id: ImplId) -> &Inherent;
     /// What parameter `param` is if it is left out.
@@ -69,6 +72,7 @@ pub enum Question {
     Adt(AdtId),
     Trait(TraitId),
     Const(ConstId),
+    Qualities(ConstId),
     Alias(AliasId),
     InherentImpl(ImplId),
     /// An answer of the solver: its number.
@@ -223,7 +227,9 @@ impl<'w, W: Door> Noted<'w, W> {
             }
             Question::TraitsWith(scope, name) if self.scope == Some(scope) => self.traits_with.first(name.0),
             Question::Inherent(head, name) => self.first_inherent(head, name),
-            Question::Name(..) | Question::Within(..) | Question::TraitsWith(..) => self.others.insert(question),
+            Question::Name(..) | Question::Within(..) | Question::TraitsWith(..) | Question::Qualities(_) => {
+                self.others.insert(question)
+            }
         };
         if first {
             self.list.push(question)
@@ -284,6 +290,10 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn const_(&mut self, id: ConstId) -> &'w Const {
         self.note(Question::Const(id));
         self.door.const_(id)
+    }
+    pub fn qualities(&mut self, id: ConstId) -> Result<Qualities, Missing> {
+        self.note(Question::Qualities(id));
+        self.door.qualities(id)
     }
     pub fn alias(&mut self, id: AliasId) -> &'w Alias {
         self.note(Question::Alias(id));

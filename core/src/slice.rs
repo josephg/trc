@@ -624,6 +624,7 @@ impl<'g> Fx<'g> {
             }
             lc::Const::Format => return no("a constant format"),
             lc::Const::Ref(c) => return self.s_lent_constant(o, ty, *c),
+            _ => return no("a computed constant"),
         })
     }
     fn s_made(&mut self, ty: Ty, variant: u32, l: &[E]) -> Res<E> {
@@ -902,8 +903,8 @@ impl<'g> Fx<'g> {
                 return Ok(());
             }
             LOp::Exit => {
-                let to = o.fun.labels[x.b as usize];
-                self.s_chain(o, x.a, to.chain.map_or(0, |c| c.0 + 1))?;
+                // Only for `SLICE_BY_0E`, which does not know the new form of drops.
+                self.s_chain(o, x.a, 0)?;
                 self.jmp(o.to(x.b));
                 return Ok(());
             }

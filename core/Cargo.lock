@@ -36,6 +36,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "derust-facts"
+version = "0.1.0"
+dependencies = [
+ "rustc-hash",
+]
+
+[[package]]
+name = "derust-facts-trial"
+version = "0.1.0"
+dependencies = [
+ "derust-facts",
+]
+
+[[package]]
 name = "derust-lower"
 version = "0.1.0"
 dependencies = [

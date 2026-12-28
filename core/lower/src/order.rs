@@ -297,7 +297,7 @@ mod tests {
         let inst = |&(op, a, b): &(Op, u32, u32)| Inst { a, b, ..Inst::of(op, Ty(0)) };
         FnCode {
             insts: insts.iter().map(inst).collect(),
-            labels: labels.iter().map(|at| Label { at: *at, chain: None }).collect(),
+            labels: labels.iter().map(|at| Label { at: *at }).collect(),
             ..FnCode::default()
         }
     }

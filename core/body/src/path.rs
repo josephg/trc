@@ -102,7 +102,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// `<T as Trait<..>>::name`, `<T>::name`
     fn qualified_path(&mut self) -> Path0 {
-        let (ty, of) = self.with_types(|p| p.qualified());
+        let end = self.s.tape.angle_end(self.at);
+        let (ty, of) = self.with_types_to(Some(end), |p| p.qualified());
         self.expect(Kind::PathSep);
         let Some((of, args)) = of else {
             return self.path_after(ty);
@@ -144,7 +145,10 @@ impl<W: Door> Check<'_, '_, W> {
                 let own = self.pass_args();
                 Path0::Def(def, PathArgs { of_type: None, own })
             }
-            None => Path0::Missing,
+            None => {
+                self.pass_args();
+                Path0::Missing
+            }
         }
     }
     /// Goes on behind a name that is no module: with an item of a type or trait.

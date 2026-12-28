@@ -54,3 +54,5 @@ quick after-errors python3 tests/after_errors.py {cc} -j 4
 quick edits python3 tools/projectfuzz.py {cc} --only-edits --known -n 12 --edits 25 -j 4
 full skipcheck python3 tools/skipcheck.py {cc}
 quick bodies python3 core/body/lab/judge.py -j 4
+quick bodies-small cargo test -q --manifest-path core/Cargo.toml -p derust-body-lab --target-dir core/target/body
+quick bodies-ui core/body/lab/ui.sh

@@ -55,6 +55,8 @@ struct Raw {
     within: Vec<(D, Space, Box<str>, String, Vec<D>, Option<Ty>)>,
     bodies: Vec<RawBody>,
     edition: u32,
+    promotable: FxHashSet<D>,
+    qualities: FxHashMap<D, Qualities>,
     defaults: FxHashMap<(D, u32), Ty>,
     seen: FxHashSet<(u8, D)>,
 }
@@ -131,6 +133,13 @@ impl Raw {
                         generics("0", w(6), 0),
                     ))
                 }
+            }
+            "promotable" => {
+                self.promotable.insert(look(w(1)).0);
+            }
+            "qualities" => {
+                let has = Qualities { cell: w(2) == "1", drops: w(3) == "1" };
+                self.qualities.insert(look(w(1)).0, has);
             }
             "dfl" => {
                 self.defaults.entry((look(w(1)).0, num(2))).or_insert(look(w(3)).1);
@@ -289,7 +298,7 @@ fn needs(w: &traits::world::World, clauses: &[Sch]) -> (Vec<Sch>, Vec<u32>) {
 
 fn fill(
     mut w: traits::world::World,
-    raw: Raw,
+    mut raw: Raw,
     text: String,
     sees: &FxHashSet<u64>,
 ) -> Result<(World, Vec<Said>), String> {
@@ -297,6 +306,22 @@ fn fill(
     let mut paths: FxHashMap<&str, D> = FxHashMap::default();
     for (i, def) in w.defs.iter().enumerate() {
         paths.entry(&def.path).or_insert(D(i as u32));
+    }
+    // The lab's data are older than these two rows, and are left as they are: here they stand by path.
+    if raw.promotable.is_empty() && raw.qualities.is_empty() {
+        for line in include_str!("../qualities.txt").lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match (words[0], words.get(1).and_then(|path| paths.get(path))) {
+                ("promotable", Some(d)) => {
+                    raw.promotable.insert(*d);
+                }
+                ("qualities", Some(d)) => {
+                    raw.qualities
+                        .insert(*d, Qualities { cell: words[2] == "1", drops: words[3] == "1" });
+                }
+                _ => {}
+            }
+        }
     }
     let lang = Lang::by_path(|name| paths.get(name).copied()).map_err(|name| format!("no {name}"))?;
     // Crates by the solver's numbers.
@@ -391,6 +416,7 @@ fn fill(
             container,
             public,
             variadic: how.split(',').nth(1) == Some("1"),
+            is_promotable: raw.promotable.contains(&d),
             needs,
             sized,
         })
@@ -719,6 +745,7 @@ fn fill(
             traits,
             inherents,
             consts,
+            qualities: raw.qualities,
             aliases,
             inherent,
             odd_methods,
@@ -763,7 +790,7 @@ fn inhabit(w: &traits::world::World, adts: &mut ByItem<Adt>) {
 }
 
 /// Attributes say nothing to a checker: what they configure out is gone already.
-fn without_attributes(toks: &mut Vec<derust_body::token::Tok>, from: usize) {
+pub fn without_attributes(toks: &mut Vec<derust_body::token::Tok>, from: usize) {
     let (mut read, mut write) = (from, from);
     while read < toks.len() {
         let kind = |i: usize| toks.get(i).map_or(Kind::End, |t| t.kind);

@@ -110,32 +110,44 @@ pub struct Wait {
 #[derive(Clone, Copy)]
 /// `operand`: it waits for others, so it goes before the temporaries of the statement, also those that come later.
 pub struct Sched {
-    pub node: DropId,
     pub local: LocalId,
     operand: bool,
 }
 
-/// Something that changes what is there, or what looks at it.
+/// Something that changes what is there, or what looks at it. `depth`: how many scopes are around that scope.
 #[derive(Clone, Copy, Debug)]
 pub enum What {
     /// The value of a path is there now, or gone.
     Full(PathId),
     Empty(PathId),
-    /// This instruction drops the path.
-    Drop(PathId, InstId),
-    /// Only a flag can tell, whatever is seen.
-    Flagged(PathId),
-    /// This node of the chains stands for the path, from here on or no longer.
-    Enter(PathId, DropId),
-    Leave(PathId, DropId),
+    /// This instruction may panic, or leaves the scope or the function.
+    Look(InstId),
+    /// This instruction drops the path; `stored`: the next one puts another value there.
+    Drop {
+        path: PathId,
+        inst: InstId,
+        stored: bool,
+    },
+    /// The scope at `depth` drops the path when it ends, before all that it had before.
+    Enter {
+        path: PathId,
+        depth: u32,
+    },
+    /// No scope drops it any longer.
+    Leave(PathId),
     /// The closure is made, and takes what it captures.
     Capture(ClosureId),
     /// The path is called; gone if this closure, which it is, is `FnOnce`.
     Call(PathId, ClosureId),
-    /// The state that counts for the label begins; `like`: it is that of another label.
+    /// The state that counts for the label begins.
     Open {
         label: LabelId,
-        like: Option<LabelId>,
+        depth: u32,
+    },
+    /// The same: it is that of another label.
+    Like {
+        label: LabelId,
+        like: LabelId,
     },
     /// Control goes to the label.
     Edge(LabelId),
@@ -145,14 +157,10 @@ pub enum What {
         from_above: bool,
     },
     /// The label is here, and control will come back.
-    Loop(LabelId),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Event {
-    pub what: What,
-    /// How many instructions before it may panic or leave the function.
-    pub seq: u32,
+    Loop {
+        label: LabelId,
+        depth: u32,
+    },
 }
 
 /// How much was written of a function.
@@ -182,7 +190,6 @@ impl Moved {
 #[derive(Clone, Copy)]
 pub struct LabelInfo {
     pub used: bool,
-    tracked: bool,
 }
 
 /// Where `break` and `continue` go.
@@ -232,16 +239,13 @@ pub struct FnCx {
     pub moving: bool,
     pub sched: Vec<Sched>,
     pub marks: Vec<u32>,
-    /// By scope: how many nodes and labels there were when it began.
-    pub since: Vec<(u32, u32)>,
     pub labels: Vec<LabelInfo>,
     /// The number of instructions when the last label was put.
     pub last_label: u32,
     pub breaks: Vec<Breakable>,
     pub ret: Option<Ty>,
     pub ret_merge: Option<Merge>,
-    pub events: Vec<Event>,
-    pub seq: u32,
+    pub events: Vec<What>,
     pub moved: Vec<Moved>,
     pub uses: Vec<Use>,
     pub mentions: Vec<LocalId>,
@@ -266,14 +270,12 @@ impl FnCx {
             moving,
             sched,
             marks,
-            since,
             labels,
             last_label,
             breaks,
             ret,
             ret_merge,
             events,
-            seq,
             moved,
             uses,
             mentions,
@@ -307,7 +309,6 @@ impl FnCx {
         moves.clear();
         sched.clear();
         marks.clear();
-        since.clear();
         labels.clear();
         breaks.clear();
         events.clear();
@@ -316,7 +317,7 @@ impl FnCx {
         mentions.clear();
         outer_paths.clear();
         (*id, *parent, *live, *diverges, *moving, *is_move) = (ClosureId(0), ClosureId(0), false, false, false, false);
-        (*flushed, *flushed_drops, *last_label, *seq) = (0, 0, 0, 0);
+        (*flushed, *flushed_drops, *last_label) = (0, 0, 0);
         (*ret, *ret_merge) = (None, None);
     }
 }
@@ -459,6 +460,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.s.out.locals.push(Local { ty, owner: self.s.f.id, name });
         self.s.path.push(None);
         self.s.loose.push(false);
+        self.s.holds.push(Operand::NOTHING);
         LocalId::new(self.s.out.locals.len() - 1)
     }
     pub fn place_id(&mut self, pl: Pl) -> PlaceId {
@@ -524,15 +526,34 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 (_, Proj::At { .. } | Proj::Sub { .. }) => true,
                 _ => false,
             };
+            let of = ty;
             ty = self.proj_ty(ty, proj);
+            let known = self.s.paths.len();
             path = self.s.paths.part(path, proj, coarse);
+            if self.s.paths.len() > known
+                && let Proj::Field { variant, .. } = proj
+                && self.sol.drops(ty) != Tri::No
+            {
+                self.s.paths[path].fields = self.fields_that_drop(of, variant)
+            }
         }
         self.sol.s.fresh.clear();
         Some(path)
     }
+    fn fields_that_drop(&mut self, of: Ty, variant: u32) -> u32 {
+        let tys: Vec<Ty> = match self.sol.ty.kind(of) {
+            TyKind::Adt(adt, args) if !self.is_box(of) => {
+                let fields = &self.sol.adt(adt).variants[variant as usize].fields;
+                fields.iter().map(|field| self.sol.inst_only(field.ty, args)).collect()
+            }
+            TyKind::Tuple(tys) => self.sol.ty.list(tys).to_vec(),
+            _ => Vec::new(),
+        };
+        tys.into_iter().map(|ty| u32::from(self.sol.drops(ty) != Tri::No)).sum()
+    }
     pub fn event(&mut self, what: What) {
         if self.s.f.live {
-            self.s.f.events.push(Event { what, seq: self.s.f.seq })
+            self.s.f.events.push(what)
         }
     }
 
@@ -610,6 +631,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 let pl = Pl::of(local);
                 let place = self.place_id(pl);
                 self.emit_store(val.ty, place, op);
+                self.s.holds[local.index()] = op;
                 if self.sol.drops(val.ty) != Tri::No {
                     self.schedule_temp(local, hold)
                 }
@@ -636,14 +658,16 @@ impl<'w, W: Door> Check<'w, '_, W> {
         };
         let is = match val.is {
             Is::Behind(op) if !raw => Is::Op(op),
-            // A constant lives for ever; of `&mut`, only the empty array does.
+            // Of `&mut`, only the empty array lives for ever.
             Is::Op(op)
-                if let View::Const(at) = op.view()
-                    && (!mutable
-                        || matches!(self.sol.ty.kind(val.ty), TyKind::Array(_, len)
-                            if self.sol.ty.len_of(len) == Some(0)))
-                    && self.sol.drops(val.ty) == Tri::No =>
+                if (!mutable
+                    || matches!(self.sol.ty.kind(val.ty), TyKind::Array(_, len)
+                        if self.sol.ty.len_of(len) == Some(0)))
+                    && let Some(at) = self.constant_behind(op, val.first) =>
             {
+                Is::Op(self.constant(ty, Const::Ref(at)))
+            }
+            Is::Place(pl) if !mutable && let Some(at) = self.constant_field(pl, val.first) => {
                 Is::Op(self.constant(ty, Const::Ref(at)))
             }
             _ => {
@@ -967,31 +991,15 @@ impl<'w, W: Door> Check<'w, '_, W> {
 
     // Scopes.
 
-    fn head(&self) -> Option<DropId> {
-        self.s.f.sched.last().map(|s| s.node)
-    }
-    fn set_unwind(&mut self) {
-        let (at, head) = (self.s.f.code.insts.len() as u32, self.head());
-        let unwind = &mut self.s.f.code.unwind;
-        if let Some(last) = unwind.last_mut()
-            && last.0 == at
-        {
-            last.1 = head;
-        } else if unwind.last().map_or(None, |last| last.1) != head {
-            unwind.push((at, head));
-        }
-    }
     pub fn open_scope(&mut self) {
         self.flush_waits();
-        self.s.f.marks.push(self.s.f.sched.len() as u32);
-        self.s.f.since.truncate(self.s.f.marks.len() - 1);
-        self.s
-            .f
-            .since
-            .push((self.s.f.code.drops.len() as u32, self.s.f.code.labels.len() as u32));
+        self.s.f.marks.push(self.s.f.sched.len() as u32)
     }
     pub fn scope(&self) -> ScopeNo {
         ScopeNo::new(self.s.f.marks.len() - 1)
+    }
+    fn depth(&self) -> u32 {
+        self.s.f.marks.len().saturating_sub(1) as u32
     }
 
     /// From here on, the local is dropped at the end of scope `scope`, or of the innermost one.
@@ -1004,49 +1012,17 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.s.path[local.index()] = Some(path);
         self.event(if full { What::Full(path) } else { What::Empty(path) });
         // The scope that begins within it, if there is one.
-        let inner = scope.map(|scope| scope.index() + 1);
-        match inner.and_then(|inner| Some((inner, *self.s.f.marks.get(inner)?))) {
-            Some((inner, mark)) => self.enter_below(local, path, inner, mark),
-            None => self.enter(local, path),
-        }
-        self.set_unwind();
-    }
-    /// Puts a local under what was scheduled since `mark`: it lives longer, as it belongs to a scope further out.
-    fn enter_below(&mut self, local: LocalId, path: PathId, inner: usize, mark: u32) {
-        let below = if mark == 0 {
-            None
-        } else {
-            Some(self.s.f.sched[mark as usize - 1].node)
+        let inner = scope.map_or(self.s.f.marks.len(), |scope| scope.index() + 1);
+        let Some(&mark) = self.s.f.marks.get(inner) else {
+            self.enter(local, path);
+            return;
         };
-        let node = DropId::new(self.s.f.code.drops.len());
-        let place = self.place_id(Pl::of(local));
-        // BACK: what was written since that scope leads past the new one. Its value may not have been there then, or it
-        // is made in one branch only: a flag tells.
-        let (nodes, labels) = self.s.f.since[inner];
-        let mut passed = false;
-        for drop in &mut self.s.f.code.drops[nodes as usize..] {
-            if drop.next == below {
-                (drop.next, passed) = (Some(node), true)
-            }
-        }
-        for label in &mut self.s.f.code.labels[labels as usize..] {
-            if label.chain == below {
-                (label.chain, passed) = (Some(node), true)
-            }
-        }
-        self.s
-            .f
-            .code
-            .drops
-            .push(DropNode { next: below, place, state: DropState::Empty, parts: (0, 0) });
-        self.s.f.sched.insert(mark as usize, Sched { node, local, operand: false });
+        // It goes under what was scheduled since: it lives longer.
+        self.s.f.sched.insert(mark as usize, Sched { local, operand: false });
         for mark in &mut self.s.f.marks[inner..] {
             *mark += 1
         }
-        self.event(What::Enter(path, node));
-        if passed {
-            self.event(What::Flagged(path))
-        }
+        self.event(What::Enter { path, depth: inner as u32 - 1 })
     }
     /// The last one scheduled is an operand that waits.
     fn mark_operand(&mut self, own: bool) {
@@ -1078,7 +1054,6 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
         self.schedule(local, true, None);
         self.enter_again(above);
-        self.set_unwind();
     }
     /// The last one of the list first.
     fn enter_again(&mut self, list: Vec<(LocalId, bool)>) {
@@ -1088,41 +1063,38 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
     }
     fn enter(&mut self, local: LocalId, path: PathId) {
-        let node = DropId::new(self.s.f.code.drops.len());
-        let place = self.place_id(Pl::of(local));
-        let next = self.head();
-        self.s
-            .f
-            .code
-            .drops
-            .push(DropNode { next, place, state: DropState::Empty, parts: (0, 0) });
-        self.s.f.sched.push(Sched { node, local, operand: false });
-        self.event(What::Enter(path, node));
+        self.s.f.sched.push(Sched { local, operand: false });
+        self.event(What::Enter { path, depth: self.depth() })
     }
     pub fn unschedule(&mut self) {
         let last = self.s.f.sched.pop().expect("something is scheduled");
         // Also in code that is never reached: the scope ends for what was reached before.
         let path = self.s.path[last.local.index()].expect("it is scheduled");
-        self.s
-            .f
-            .events
-            .push(Event { what: What::Leave(path, last.node), seq: self.s.f.seq });
-        self.set_unwind();
+        self.s.f.events.push(What::Leave(path))
     }
     /// Drops what was scheduled since there were `len`. If `stay`, another way out will need it still.
     pub fn drop_to(&mut self, len: u32, stay: bool) {
         let mut i = self.s.f.sched.len() as u32;
         while i > len {
             i -= 1;
-            let Sched { local, node, .. } = self.s.f.sched[i as usize];
-            let place = self.s.f.code.drops[node.index()].place;
-            let inst = self.emit_drop(DropState::Empty, place);
-            if let Some(inst) = inst {
-                let path = self.s.path[local.index()].expect("it is scheduled");
-                self.event(What::Drop(path, inst))
-            }
+            let Sched { local, .. } = self.s.f.sched[i as usize];
+            // It is out of the way before it is dropped.
             if !stay {
                 self.unschedule()
+            }
+            let path = self.s.path[local.index()].expect("it is scheduled");
+            if !self.s.f.live {
+                continue;
+            }
+            let place = match self.s.paths[path].place {
+                Some(place) => place,
+                None => {
+                    let place = self.place_id(Pl::of(local));
+                    *self.s.paths[path].place.insert(place)
+                }
+            };
+            if let Some(inst) = self.emit_drop(DropState::Empty, place) {
+                self.event(What::Drop { path, inst, stored: false })
             }
         }
     }
@@ -1145,15 +1117,14 @@ impl<'w, W: Door> Check<'w, '_, W> {
             }
         }
         if self.s.f.live {
-            self.enter_again(kept);
-            self.set_unwind();
+            self.enter_again(kept)
         }
     }
     pub fn close_scope(&mut self) {
         let mark = self.s.f.marks.pop().expect("a scope is open");
         self.drop_to(mark, false);
     }
-    /// Drops what is at a place that is written next. `None`: there is nothing to do.
+    /// Drops what is at a place. The `Store` of the new value has to be written next.
     pub fn drop_old(&mut self, pl: Pl, place: PlaceId, ty: Ty) {
         if self.sol.drops(ty) == Tri::No {
             return;
@@ -1165,8 +1136,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
             DropState::Full
         };
         let inst = self.emit_drop(state, place);
-        if let (Some(inst), Some(path)) = (inst, path) {
-            self.event(What::Drop(path, inst))
+        match (inst, path) {
+            (Some(inst), Some(path)) => self.event(What::Drop { path, inst, stored: true }),
+            (Some(inst), None) => self.event(What::Look(inst)),
+            (None, _) => {}
         }
     }
     pub fn now_full(&mut self, pl: Pl, ty: Ty) {
@@ -1189,32 +1162,26 @@ impl<'w, W: Door> Check<'w, '_, W> {
         // Operands that wait get their place now, so that it is there also on the way over the label.
         self.flush_waits();
         let label = LabelId::new(self.s.f.code.labels.len());
-        let chain = self.head();
-        self.s.f.code.labels.push(Label { at: 0, chain });
-        let tracked = !self.s.f.sched.is_empty() || !self.s.f.outer_paths.is_empty() || self.s.f.id != ClosureId(0);
-        self.s.f.labels.push(LabelInfo { used: false, tracked });
-        if tracked {
-            self.event(What::Open { label, like: None })
-        }
+        self.s.f.code.labels.push(Label { at: 0 });
+        self.s.f.labels.push(LabelInfo { used: false });
+        self.event(What::Open { label, depth: self.depth() });
         label
     }
     fn edge(&mut self, label: LabelId) {
         self.s.f.labels[label.index()].used = true;
-        if self.s.f.labels[label.index()].tracked {
-            self.event(What::Edge(label))
-        }
+        self.event(What::Edge(label))
     }
     /// Goes there from the same scope, or out of scopes, whose values are dropped on the way.
     pub fn goto(&mut self, label: LabelId) {
         if !self.s.f.live {
             return;
         }
-        let (head, chain) = (self.head(), self.s.f.code.labels[label.index()].chain);
         let ty = self.sol.ty.plain.never;
-        if head == chain {
+        if self.s.f.sched.is_empty() {
             self.emit(Inst { a: label.0, ..Inst::of(Op::Jump, ty) });
         } else {
-            self.emit(Inst { a: chain_bits(head), b: label.0, ..Inst::of(Op::Exit, ty) });
+            // What there is to drop on the way is told by the walk over the events; mostly nothing.
+            self.emit(Inst { b: label.0, ..Inst::of(Op::Exit, ty) });
         }
         self.edge(label);
         self.s.f.live = false;
@@ -1242,12 +1209,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.flush_waits();
         let at = self.s.f.code.insts.len() as u32;
         self.s.f.code.labels[label.index()].at = at;
-        let LabelInfo { used, tracked } = self.s.f.labels[label.index()];
         let before = self.s.f.live;
-        self.s.f.live |= used;
-        if tracked {
-            self.event(What::Place { label, from_above: before })
-        }
+        self.s.f.live |= self.s.f.labels[label.index()].used;
+        self.event(What::Place { label, from_above: before });
         self.s.f.last_label = at;
     }
     /// A label here, to which later code goes back.
@@ -1255,13 +1219,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.flush_waits();
         let label = LabelId::new(self.s.f.code.labels.len());
         let at = self.s.f.code.insts.len() as u32;
-        let chain = self.head();
-        self.s.f.code.labels.push(Label { at, chain });
-        let tracked = !self.s.f.sched.is_empty() || self.s.f.id != ClosureId(0);
-        self.s.f.labels.push(LabelInfo { used: true, tracked });
-        if tracked {
-            self.event(What::Loop(label))
-        }
+        self.s.f.code.labels.push(Label { at });
+        self.s.f.labels.push(LabelInfo { used: true });
+        self.event(What::Loop { label, depth: self.depth() });
         self.s.f.last_label = at;
         label
     }
@@ -1277,12 +1237,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
     /// What was written since `from` runs at `at`.
     pub fn move_code(&mut self, at: Position, from: Position) {
         self.end_label();
-        let to = self.position();
-        if at.inst == from.inst || from.inst == to.inst {
-            return;
-        }
-        let head = self.head();
-        swap(&mut self.s.f.code, &mut self.s.f.moved, Sides { lhs: at, rhs: from, end: to, head });
+        // BACK: the right side of an assignment runs before the left, which was written first.
+        let sides = Sides { lhs: at, rhs: from, end: self.position() };
+        swap(&mut self.s.f.moved, sides)
     }
 
     /// The same for a piece that leaves nothing behind.
@@ -1300,11 +1257,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         if !self.s.f.live {
             return;
         }
-        let inst = Inst {
-            a: op.bits(),
-            b: chain_bits(self.head()),
-            ..Inst::of(Op::Return, self.sol.ty.plain.never)
-        };
+        let inst = Inst { a: op.bits(), b: 0, ..Inst::of(Op::Return, self.sol.ty.plain.never) };
         self.emit(inst);
         self.s.f.live = false;
     }
@@ -1410,16 +1363,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
     fn label_like(&mut self, label: LabelId) -> LabelId {
         // The state that counts for the first one began earlier; it counts for both.
         let new = LabelId::new(self.s.f.code.labels.len());
-        let chain = self.s.f.code.labels[label.index()].chain;
-        self.s.f.code.labels.push(Label { at: 0, chain });
-        let tracked = self.s.f.labels[label.index()].tracked;
-        self.s.f.labels.push(LabelInfo { used: false, tracked });
-        if tracked {
-            self.s
-                .f
-                .events
-                .push(Event { what: What::Open { label: new, like: Some(label) }, seq: self.s.f.seq })
-        }
+        self.s.f.code.labels.push(Label { at: 0 });
+        self.s.f.labels.push(LabelInfo { used: false });
+        self.s.f.events.push(What::Like { label: new, like: label });
         new
     }
 
@@ -1597,33 +1543,9 @@ impl Pl {
 }
 
 /// The right side runs before the left one.
-pub fn swap(code: &mut FnCode, moved: &mut Vec<Moved>, sides: Sides) {
-    let Sides { lhs: at, rhs: from, end: to, head } = sides;
-    if at.inst == from.inst || from.inst == to.inst {
-        return;
-    }
-    // BACK: the right side of an assignment runs before the left, which was written first; so do its ways out have to
-    // be changed.
-    moved.push(Moved::new(at, from, to));
-    // A panic or a way out in the piece that runs last finds the values of the other.
-    let unwind = &mut code.unwind;
-    let last = unwind.partition_point(|(i, _)| *i < from.inst);
-    let there = unwind[..last].last().map_or(None, |(_, chain)| *chain);
-    if unwind.get(last).is_none_or(|(i, _)| *i > from.inst) {
-        unwind.insert(last, (from.inst, there))
-    }
-    let first = unwind.partition_point(|(i, _)| *i < at.inst);
-    for entry in &mut unwind[first..last] {
-        entry.1 = head
-    }
-    if unwind[first].0 > at.inst {
-        unwind.insert(first, (at.inst, head))
-    }
-    for inst in &mut code.insts[at.inst as usize..from.inst as usize] {
-        match inst.op {
-            Op::Exit => inst.a = chain_bits(head),
-            Op::Return => inst.b = chain_bits(head),
-            _ => {}
-        }
+pub fn swap(moved: &mut Vec<Moved>, sides: Sides) {
+    let Sides { lhs, rhs, end } = sides;
+    if lhs.inst != rhs.inst && rhs.inst != end.inst {
+        moved.push(Moved::new(lhs, rhs, end))
     }
 }

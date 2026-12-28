@@ -684,11 +684,12 @@ impl<W: Door> Check<'_, '_, W> {
             op = self.emit_use(ty, op);
         }
         self.note_use(pl, place, How::Mut);
-        self.drop_old(pl, place, ty);
-        self.emit_store(ty, place, op);
+        // It is on its way out of there while the old value is dropped.
         if let Some(path) = held.and_then(|local: LocalId| self.s.path[local.index()]) {
             self.event(What::Empty(path))
         }
+        self.drop_old(pl, place, ty);
+        self.emit_store(ty, place, op);
         self.now_full(pl, ty);
     }
     /// `lhs += rhs` where the left side is a number: built in, if the right side is one, too.
@@ -735,7 +736,6 @@ impl<W: Door> Check<'_, '_, W> {
         let op = self.use_val(rhs);
         self.end_label();
         let to = self.position();
-        let head = self.s.f.sched.last().map(|s| s.node);
         let by_ref = self.val(ty, Is::Place(pl));
         let by_ref = self.borrow(by_ref, Borrow::TwoPhase, None);
         let Is::Op(lhs) = by_ref.is else {
@@ -760,7 +760,7 @@ impl<W: Door> Check<'_, '_, W> {
                 callee,
                 fact,
                 side,
-                order: Sides { lhs: at, rhs: from, end: to, head },
+                order: Sides { lhs: at, rhs: from, end: to },
             }));
         }
     }
@@ -775,7 +775,6 @@ impl<W: Door> Check<'_, '_, W> {
         let list = self.unwait_list(2);
         self.end_label();
         let to = self.position();
-        let head = self.s.f.sched.last().map(|s| s.node);
         let unit = self.sol.ty.plain.unit;
         let call = self.emit_call(unit, callee, list, 2);
         let rhs_ty = self.settle_if_open(want);
@@ -800,7 +799,7 @@ impl<W: Door> Check<'_, '_, W> {
                 callee,
                 fact,
                 side: info.side,
-                order: Sides { lhs: at, rhs: from, end: to, head },
+                order: Sides { lhs: at, rhs: from, end: to },
             }));
         }
     }

@@ -1,6 +1,6 @@
 //! Values that may have to be dropped, and their parts, as trees.
 
-use crate::code::{LocalId, Proj};
+use crate::code::{LocalId, PlaceId, Proj};
 use std::ops::{Index, IndexMut};
 
 id_or_none!(PathId);
@@ -17,6 +17,11 @@ pub struct Path {
     next: Option<PathId>,
     /// Of an enum or array: `parts` cannot name it, as it may not be there.
     pub coarse: bool,
+    /// How many fields with something to drop its struct, tuple or variant has, itself included; 0 if it has nothing to
+    /// drop, or if its parent is there without it, as a `Box` is.
+    pub fields: u32,
+    /// Where it is, once something has asked.
+    pub place: Option<PlaceId>,
 }
 
 /// All of one body.
@@ -44,8 +49,16 @@ impl Paths {
     }
     /// The whole value of a variable.
     pub fn add_root(&mut self, local: LocalId) -> PathId {
-        self.0
-            .push(Path { local, parent: None, key: Proj::Deref, child: None, next: None, coarse: false });
+        self.0.push(Path {
+            local,
+            parent: None,
+            key: Proj::Deref,
+            child: None,
+            next: None,
+            coarse: false,
+            fields: 0,
+            place: None,
+        });
         PathId::new(self.0.len() - 1)
     }
     /// The part `key` of `parent`; `coarse` if it is made now and cannot be named.
@@ -55,13 +68,39 @@ impl Paths {
         }
         let new = PathId::new(self.0.len());
         let Path { local, child, .. } = self[parent];
-        self.0
-            .push(Path { local, parent: Some(parent), key, child: None, next: child, coarse });
+        self.0.push(Path {
+            local,
+            parent: Some(parent),
+            key,
+            child: None,
+            next: child,
+            coarse,
+            fields: 0,
+            place: None,
+        });
         self[parent].child = Some(new);
         new
     }
     pub fn children(&self, path: PathId) -> impl Iterator<Item = PathId> + '_ {
         std::iter::successors(self[path].child, |child| self[*child].next)
+    }
+    /// Is all that its parent had to drop gone with it and those beside it?
+    pub fn is_last(&self, path: PathId, is_gone: impl Fn(PathId) -> bool) -> bool {
+        let Path { parent: Some(parent), key: Proj::Field { variant, .. }, fields: count @ 1.., .. } = self[path]
+        else {
+            return false;
+        };
+        let beside = self.children(parent).filter(|child| {
+            let Path { key, fields, .. } = self[*child];
+            fields > 0 && matches!(key, Proj::Field { variant: of, .. } if of == variant) && is_gone(*child)
+        });
+        beside.count() == count as usize
+    }
+    pub fn first_child(&self, path: PathId) -> Option<PathId> {
+        self[path].child
+    }
+    pub fn next_child(&self, path: PathId) -> Option<PathId> {
+        self[path].next
     }
     pub fn root(&self, mut path: PathId) -> PathId {
         while let Some(parent) = self[path].parent {

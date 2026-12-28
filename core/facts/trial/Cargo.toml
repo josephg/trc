@@ -1,0 +1,12 @@
+[package]
+name = "derust-facts-trial"
+version = "0.1.0"
+edition = "2024"
+description = "The first user of derust-facts: a small language, a second implementation that gives the right answer, and edits"
+publish = false
+
+[dependencies]
+derust-facts = { path = "..", features = ["trial"] }
+
+[lints.rust]
+unsafe_code = "forbid"

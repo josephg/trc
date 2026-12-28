@@ -653,6 +653,35 @@ impl<'w, W: Door> Solver<'w, W> {
             _ => Tri::No,
         }
     }
+    /// Of a field, where what it waits for is of no interest.
+    pub fn inst_only(&mut self, ty: Ty, args: Tys) -> Ty {
+        let first = self.s.fresh.len();
+        let ty = self.inst(ty, args);
+        self.s.fresh.truncate(first);
+        ty
+    }
+    /// Can nothing in it be changed through a `&`? What is behind another reference does not count.
+    pub fn is_frozen(&mut self, ty: Ty) -> bool {
+        let ty = self.ty.shallow(ty);
+        match self.ty.raw(ty) {
+            // A number whose type is not told yet is.
+            TyKind::Var(_) => !self.ty.is_open(ty),
+            TyKind::Dyn(..) | TyKind::Param(_) | TyKind::Assoc(..) | TyKind::Opaque(..) => false,
+            TyKind::Tuple(tys) => (0..tys.len).all(|i| self.is_frozen(self.ty.item(tys, i))),
+            TyKind::Array(of, _) | TyKind::Slice(of) => self.is_frozen(of),
+            TyKind::Closure(d, _) => self.closure(d).is_some_and(|c| !c.mentions),
+            TyKind::Adt(adt, _) if adt == self.lang.phantom => true,
+            TyKind::Adt(adt, _) if adt == self.lang.unsafe_cell => false,
+            TyKind::Adt(adt, tys) => {
+                let item = self.adt(adt);
+                item.variants.iter().flat_map(|v| &v.fields).all(|field| {
+                    let ty = self.inst_only(field.ty, tys);
+                    self.is_frozen(ty)
+                })
+            }
+            _ => true,
+        }
+    }
     fn any_drops(&mut self, tys: Vec<Ty>) -> Tri {
         let mut is = Tri::No;
         for ty in tys {

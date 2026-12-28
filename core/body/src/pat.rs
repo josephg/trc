@@ -198,7 +198,10 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         if self.at != close {
-            self.no_rust(self.at)
+            match self.peek() {
+                Kind::If => self.error(Missing::GuardPattern, self.at),
+                _ => self.no_rust(self.at),
+            }
         }
         self.jump(close + 1);
         self.s.pats.add_list(&all)
@@ -218,7 +221,15 @@ impl<W: Door> Check<'_, '_, W> {
                 self.next();
                 self.pat_node(Pat::Wild, start)
             }
-            Kind::DotDot if !matches!(self.peek_at(1), Kind::Int | Kind::Char | Kind::Byte | Kind::Minus) => {
+            Kind::DotDot if self.peek_at(1).begins_path() => {
+                self.error(Missing::NameInRange, start);
+                self.next();
+                self.pass_path();
+                self.pat_node(Pat::Error, start)
+            }
+            Kind::DotDot
+                if !matches!(self.peek_at(1), Kind::Int | Kind::Float | Kind::Char | Kind::Byte | Kind::Minus) =>
+            {
                 self.next();
                 self.pat_node(Pat::Rest, start)
             }
@@ -249,7 +260,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.next();
                 self.pat_node(Pat::Bytes(tok.sym), start)
             }
-            Kind::Float => {
+            Kind::Float if !matches!(self.peek_at(1), Kind::DotDot | Kind::DotDotEq) => {
                 self.next();
                 let ty = match *self.sol.door.literal_there(tok.sym) {
                     Literal::Float(Some(of)) => {
@@ -264,6 +275,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.pat_node(Pat::Str(tok.sym), start)
             }
             Kind::Int
+            | Kind::Float
             | Kind::Char
             | Kind::Byte
             | Kind::True
@@ -290,27 +302,71 @@ impl<W: Door> Check<'_, '_, W> {
                 let to = if self.peek().is_literal() || self.peek() == Kind::Minus {
                     self.pat_lit()
                 } else {
+                    if self.peek().begins_path() {
+                        self.error(Missing::NameInRange, self.at);
+                        self.pass_range_end();
+                    }
                     None
                 };
                 self.pat_node(Pat::Range { from, to, closed }, start)
+            }
+            Kind::Mut if self.peek_at(1) == Kind::Ref => {
+                self.error(Missing::MutRefPattern, start);
+                self.next();
+                self.pat_bind()
+            }
+            Kind::Not => {
+                self.error(Missing::NeverPattern, start);
+                self.next();
+                self.pat_node(Pat::Error, start)
             }
             Kind::Ref | Kind::Mut => self.pat_bind(),
             Kind::Ident
                 if !matches!(
                     self.peek_at(1),
-                    Kind::PathSep | Kind::OpenParen | Kind::OpenBrace | Kind::Not | Kind::Lt
+                    Kind::PathSep
+                        | Kind::OpenParen
+                        | Kind::OpenBrace
+                        | Kind::Not
+                        | Kind::Lt
+                        | Kind::DotDot
+                        | Kind::DotDotEq
                 ) && !self.names_ctor(tok.sym) =>
             {
                 self.pat_bind()
             }
-            Kind::Ident | Kind::SelfType | Kind::Lt | Kind::PathSep | Kind::Crate | Kind::Super | Kind::SelfValue => {
-                self.pat_path()
+            Kind::Ident | Kind::PathSep | Kind::Crate if self.at_macro() => {
+                self.error(Missing::Macro, start);
+                while self.peek() != Kind::Not {
+                    self.next()
+                }
+                self.jump(self.s.tape.close(self.at + 1) + 1);
+                self.pat_node(Pat::Error, start)
+            }
+            kind if kind.begins_path() => {
+                let pat = self.pat_path();
+                if !matches!(self.peek(), Kind::DotDot | Kind::DotDotEq) {
+                    return pat;
+                }
+                self.error(Missing::NameInRange, start);
+                self.next();
+                self.pass_range_end();
+                self.pat_node(Pat::Error, start)
             }
             _ => {
                 self.no_rust(start);
                 self.next();
                 self.pat_node(Pat::Error, start)
             }
+        }
+    }
+
+    /// Passes over the upper end of a range that is not read yet.
+    fn pass_range_end(&mut self) {
+        if self.eat(Kind::Minus) || self.peek().is_literal() {
+            self.next()
+        } else if self.peek().begins_path() {
+            self.pass_path()
         }
     }
 
@@ -344,7 +400,7 @@ impl<W: Door> Check<'_, '_, W> {
         if self.sol.door.edition() < 2024 {
             Missing::BindingModeUnderReference.into()
         } else {
-            Wrong::Syntax.into()
+            Wrong::BindingMode.into()
         }
     }
 
@@ -367,6 +423,10 @@ impl<W: Door> Check<'_, '_, W> {
                 Literal::Byte(b) => Lit { value: b.into(), ty: self.sol.ty.int(crate::types::IntTy::U8) },
                 _ => return None,
             },
+            Kind::Float => {
+                self.error(Missing::FloatInRange, self.at - 1);
+                return None;
+            }
             _ => {
                 self.no_rust(self.at - 1);
                 return None;

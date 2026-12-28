@@ -37,6 +37,8 @@ pub(crate) struct State {
     /// Loops that are open: the place where each ends, its first instruction, and the label for jumps back.
     pub open: Vec<(u32, u32, u32)>,
     pub owned: Owned,
+    /// By capture of the closure, where it is, if a chain of drops names it.
+    pub captures: Vec<Option<Place>>,
     /// Operands of the instruction that is written, and arguments of the call.
     pub parts: Vec<Value>,
     pub args: Vec<(Ref, Ty)>,
@@ -137,11 +139,15 @@ pub(crate) struct Pass<'a, T> {
 impl<T: Target> Pass<'_, T> {
     fn run(&mut self, ret: Term) -> Res<()> {
         self.find_homes();
+        // A body that was refused may have left some.
+        self.s.args.clear();
+        self.s.parts.clear();
         self.s.values.clear();
         self.s.values.resize(self.fun.insts.len(), Value::NONE);
         let ret = self.row_of(ret)?;
         self.ret = Some(ret);
         self.begin_params(ret)?;
+        self.find_captures()?;
         self.find_flags()?;
         self.s.order.arrange(self.code, self.fun)?;
         if self.s.order.run.is_empty() {
@@ -404,8 +410,7 @@ impl<T: Target> Pass<'_, T> {
                 self.s.w.jump(label);
             }
             Op::Exit => {
-                let to = self.fun.labels[x.b as usize].chain;
-                self.leave(chain_of(x.a), to)?;
+                self.leave(chain_of(x.a), x.n as usize)?;
                 let label = self.label_of(x.b);
                 self.s.w.jump(label);
             }
@@ -434,7 +439,7 @@ impl<T: Target> Pass<'_, T> {
         // It is read before the drops, which may free what it is in.
         if let Some(at) = self.ret_at {
             self.write(Place { spot: Spot::At(at, 0), row: ret }, Value { row: Some(ret), ..value })?;
-            self.leave(chain_of(x.b), None)?;
+            self.leave(chain_of(x.b), usize::MAX)?;
             let w = &mut self.s.w;
             match w.b.result_at {
                 Some(to) if to != at => {
@@ -455,7 +460,7 @@ impl<T: Target> Pass<'_, T> {
             _ => (Ref::NONE, Ref::NONE),
         };
         self.s.w.goes_to_argument(first, 0);
-        self.leave(chain_of(x.b), None)?;
+        self.leave(chain_of(x.b), usize::MAX)?;
         let w = &mut self.s.w;
         for r in [first, second] {
             if r != Ref::NONE {
@@ -645,6 +650,13 @@ impl<T: Target> Pass<'_, T> {
             Const::Format => return no(Refused::Constant("a format")),
             Const::Ref(inner) => self.lent_constant(*inner)?,
             Const::Tree { variant, parts } => return self.constant_tree(id, *variant, parts),
+            Const::Un { .. }
+            | Const::Bin { .. }
+            | Const::Cast(_)
+            | Const::Coerce { .. }
+            | Const::Repeat(_)
+            | Const::Call { .. }
+            | Const::Field { .. } => return no(Refused::Broken("a computed constant that no reference leads to")),
         };
         Ok(Value { way, row: Some(id) })
     }
@@ -691,6 +703,31 @@ impl<T: Target> Pass<'_, T> {
         addresses.sort_unstable();
         Ok(Way::One(Ref::object(self.t.object(row.ty, bytes, addresses))))
     }
+    /// The value of a scalar that is computed of constants.
+    fn number_of(&mut self, at: ConstIx) -> Res<i64> {
+        let (ty, what) = &self.code.consts[at.index()];
+        let id = self.row_of(*ty)?;
+        let scalar = self.s.rows.row(id).scalar;
+        let computed = Refused::Constant("a reference to one that is computed");
+        if self.s.rows.row(id).class != Class::One || scalar & FLOAT != 0 {
+            return no(computed);
+        }
+        let n = match what {
+            Const::Int(n) => *n as i64,
+            Const::Un { not: false, of } => self.number_of(*of)?.wrapping_neg(),
+            Const::Un { not: true, of } if self.s.rows.row(id).ty == self.k.bool_ => 1 - self.number_of(*of)?,
+            Const::Un { not: true, of } => !self.number_of(*of)?,
+            Const::Cast(of) => self.number_of(*of)?,
+            Const::Bin { op, sides } => {
+                let of = self.row_of(self.code.consts[sides[0].index()].0)?;
+                let scalar = self.s.rows.row(of).scalar;
+                let [a, b] = [self.number_of(sides[0])?, self.number_of(sides[1])?];
+                wrapping(operator_of(*op), a, b, scalar).ok_or(computed)?
+            }
+            _ => return no(computed),
+        };
+        Ok(wrapped(n, scalar))
+    }
     fn bytes_of(&mut self, at: ConstIx, all: &mut [u8], offset: u32, addresses: &mut Vec<(u32, u32)>) -> Res<()> {
         let (ty, what) = &self.code.consts[at.index()];
         let id = self.row_of(*ty)?;
@@ -731,6 +768,10 @@ impl<T: Target> Pass<'_, T> {
                     self.bytes_of(*part, all, offset + at, addresses)?;
                 }
             }
+            Const::Un { .. } | Const::Bin { .. } | Const::Cast(_) => {
+                let n = self.number_of(at)?;
+                put(offset, n, size);
+            }
             _ => return no(Refused::Constant("a reference to one with an item or a variant in it")),
         }
         Ok(())
@@ -738,25 +779,7 @@ impl<T: Target> Pass<'_, T> {
 
     /// An operator on two scalars.
     fn binary(&mut self, x: Inst, a: Operand, b: Operand) -> Res<()> {
-        let op = match BinOp::of_byte(x.flags) {
-            Some(BinOp::Add) => Out::ADD,
-            Some(BinOp::Sub) => Out::SUB,
-            Some(BinOp::Mul) => Out::MUL,
-            Some(BinOp::Div) => Out::DIV,
-            Some(BinOp::Rem) => Out::REM,
-            Some(BinOp::BitAnd) => Out::AND,
-            Some(BinOp::BitOr) => Out::OR,
-            Some(BinOp::BitXor) => Out::XOR,
-            Some(BinOp::Shl) => Out::SHL,
-            Some(BinOp::Shr) => Out::SHR,
-            Some(BinOp::Eq) => Out::EQ,
-            Some(BinOp::Ne) => Out::NE,
-            Some(BinOp::Lt) => Out::LT,
-            Some(BinOp::Le) => Out::LE,
-            Some(BinOp::Gt) => Out::GT,
-            Some(BinOp::Ge) => Out::GE,
-            None => return no(Refused::Broken("an operator without a kind")),
-        };
+        let op = operator_of(BinOp::of_byte(x.flags).ok_or(Refused::Broken("an operator without a kind"))?);
         let left = self.operand(a)?;
         let id = self.row_of(x.ty)?;
         if let Way::Variant(r) = left.way {
@@ -881,6 +904,38 @@ pub(crate) fn moved(operand: Operand) -> Option<PlaceId> {
 pub(crate) fn wrapped(n: i64, scalar: u8) -> i64 {
     let unused = 64 - (8 << (scalar & 3));
     if scalar & 4 != 0 { n << unused >> unused } else { ((n as u64) << unused >> unused) as i64 }
+}
+fn operator_of(op: BinOp) -> Out {
+    match op {
+        BinOp::Add => Out::ADD,
+        BinOp::Sub => Out::SUB,
+        BinOp::Mul => Out::MUL,
+        BinOp::Div => Out::DIV,
+        BinOp::Rem => Out::REM,
+        BinOp::BitAnd => Out::AND,
+        BinOp::BitOr => Out::OR,
+        BinOp::BitXor => Out::XOR,
+        BinOp::Shl => Out::SHL,
+        BinOp::Shr => Out::SHR,
+        BinOp::Eq => Out::EQ,
+        BinOp::Ne => Out::NE,
+        BinOp::Lt => Out::LT,
+        BinOp::Le => Out::LE,
+        BinOp::Gt => Out::GT,
+        BinOp::Ge => Out::GE,
+    }
+}
+/// The same, but a number that does not fit is cut off: whoever computes it has panicked before.
+fn wrapping(op: Out, a: i64, b: i64, scalar: u8) -> Option<i64> {
+    match op {
+        Out::ADD => Some(a.wrapping_add(b)),
+        Out::SUB => Some(a.wrapping_sub(b)),
+        Out::MUL => Some(a.wrapping_mul(b)),
+        Out::SHL => Some(a.wrapping_shl(b as u32)),
+        Out::SHR => Some(a.wrapping_shr(b as u32)).filter(|_| scalar & 4 != 0 || a >= 0),
+        Out::REM => a.checked_rem(b).filter(|_| scalar & 4 != 0 || a >= 0 && b > 0),
+        _ => folded(op, a, b, scalar),
+    }
 }
 /// What an operator gives for two numbers, if that is no panic.
 fn folded(op: Out, a: i64, b: i64, scalar: u8) -> Option<i64> {

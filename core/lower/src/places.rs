@@ -114,8 +114,31 @@ impl<T: Target> Pass<'_, T> {
         }
         Ok(place)
     }
+    /// What this closure drops at its end is found at its beginning: chains share the address wherever they are used.
+    pub fn find_captures(&mut self) -> Res<()> {
+        self.s.captures.clear();
+        if self.env.is_none() {
+            return Ok(());
+        }
+        for node in &self.fun.drops {
+            let named = self.code.places[node.place.index()];
+            if !self.is_own(named.local.index()) {
+                let (n, _) = self.captured(named)?;
+                if self.s.captures.is_empty() {
+                    self.s.captures.resize(self.fun.captures.len(), None);
+                }
+                if self.s.captures[n].is_none() {
+                    self.s.captures[n] = Some(self.capture(n)?);
+                }
+            }
+        }
+        Ok(())
+    }
     /// What capture `n` of this closure stands for.
     pub fn capture(&mut self, n: usize) -> Res<Place> {
+        if let Some(Some(place)) = self.s.captures.get(n) {
+            return Ok(*place);
+        }
         let (at, closure) = self.env.ok_or(Refused::Broken("a closure without captures"))?;
         let part = self.s.rows.field(self.t, closure, 0, n as u32)?;
         let spot = if self.s.rows.row(part.row).class == Class::Unit {
