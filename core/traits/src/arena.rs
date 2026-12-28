@@ -29,14 +29,16 @@ fn places<X>(count: usize) -> Chunk<X> {
 }
 
 impl<X> Arena<X> {
-    const CHUNK: usize = 1 << 12;
-    const CHUNKS: usize = 1 << 7;
+    /// Not many: making them writes to each, and a project has some ten arenas.
+    const FIRST: usize = 1 << 8;
+    const CHUNK: usize = 1 << 10;
+    const CHUNKS: usize = 1 << 8;
     /// Room for 67 million entries, without touching memory for them now: a process may see a single small crate.
-    const MORE: usize = 1 << 7;
+    const MORE: usize = 1 << 8;
 
     pub fn new() -> Self {
         Arena {
-            row: places(Self::CHUNK),
+            row: places(Self::FIRST),
             chunks: places(Self::CHUNKS),
             more: places(Self::MORE - 1),
             len: AtomicU32::new(0),

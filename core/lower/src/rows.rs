@@ -128,21 +128,26 @@ pub struct Part {
     pub offset: u32,
 }
 
-/// By term, its row. The numbers of terms go over the whole project, and a crate names few of them, mostly neighbours:
-/// so in pages that are made when they are needed.
-#[derive(Default)]
-struct Terms {
-    pages: Vec<Option<Box<[Option<RowId>; Terms::PAGE]>>>,
+const PAGE: usize = 1 << 7;
+/// By the number of a term or fn. These numbers go over the whole project, and a crate names few of them, mostly
+/// neighbours: so in pages that are made when they are needed.
+struct Paged<X> {
+    pages: Vec<Option<Box<[Option<X>; PAGE]>>>,
 }
-impl Terms {
-    const PAGE: usize = 1 << 8;
+impl<X> Default for Paged<X> {
+    fn default() -> Self {
+        Paged { pages: Vec::new() }
+    }
+}
+impl<X: Copy> Paged<X> {
+    const PAGE: usize = PAGE;
     #[inline]
-    fn get(&self, term: Term) -> Option<RowId> {
-        let at = term.number() as usize;
+    fn get(&self, at: u32) -> Option<X> {
+        let at = at as usize;
         self.pages.get(at / Self::PAGE)?.as_ref()?[at % Self::PAGE]
     }
-    fn set(&mut self, term: Term, row: RowId) {
-        let at = term.number() as usize;
+    fn set(&mut self, at: u32, row: X) {
+        let at = at as usize;
         if self.pages.len() <= at / Self::PAGE {
             self.pages.resize_with(at / Self::PAGE + 1, || None);
         }
@@ -155,7 +160,7 @@ impl Terms {
 pub struct Rows {
     /// By the parameters of the item, as the same term means another type in another item; by term.
     of_items: FxHashMap<Box<[ParamKind]>, usize>,
-    by_term: Vec<Terms>,
+    by_term: Vec<Paged<RowId>>,
     params: Vec<ParamKind>,
     /// Which of `by_term` is that of the body.
     now: usize,
@@ -165,7 +170,7 @@ pub struct Rows {
     variants: Vec<KeptVariant>,
     /// For what `Target` tells of a type.
     told: Vec<Field>,
-    callees: Vec<Option<Callee>>,
+    callees: Paged<Callee>,
 }
 
 impl Rows {
@@ -185,7 +190,7 @@ impl Rows {
         self.now = match self.of_items.get(key) {
             Some(now) => *now,
             None => {
-                self.by_term.push(Terms::default());
+                self.by_term.push(Paged::default());
                 self.of_items.insert(key.into(), self.by_term.len() - 1);
                 self.by_term.len() - 1
             }
@@ -211,7 +216,10 @@ impl Rows {
             .flat_map(|page| page.iter())
             .flatten()
             .count();
-        [self.rows.len(), lists, enums, terms, self.callees.iter().flatten().count()]
+        {
+            let fns = self.callees.pages.iter().flatten().flat_map(|page| page.iter()).flatten().count();
+            [self.rows.len(), lists, enums, terms, fns]
+        }
     }
     #[inline]
     pub fn row(&self, id: RowId) -> &Row {
@@ -220,7 +228,7 @@ impl Rows {
     /// The row of a term that is a type.
     #[inline]
     pub fn of(&mut self, target: &mut impl Target, term: Term) -> Result<RowId, Refused> {
-        match self.by_term[self.now].get(term) {
+        match self.by_term[self.now].get(term.number()) {
             Some(row) if row != RowId::LIFETIME => Ok(row),
             _ => self.find(target, term)?.ok_or(Refused::NotAType),
         }
@@ -228,7 +236,7 @@ impl Rows {
     /// `None`: it is a lifetime.
     #[inline]
     pub fn of_argument(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Refused> {
-        match self.by_term[self.now].get(term) {
+        match self.by_term[self.now].get(term.number()) {
             Some(row) => Ok(Some(row).filter(|row| *row != RowId::LIFETIME)),
             None => self.find(target, term),
         }
@@ -243,7 +251,7 @@ impl Rows {
             Some(ty) => self.of_ty(target, ty)?,
             None => RowId::LIFETIME,
         };
-        self.by_term[self.now].set(term, row);
+        self.by_term[self.now].set(term.number(), row);
         Ok(ty.map(|_| row))
     }
     pub fn of_ty(&mut self, target: &mut impl Target, ty: Ty) -> Result<RowId, Refused> {
@@ -333,14 +341,11 @@ impl Rows {
     }
     #[inline]
     pub fn callee(&mut self, target: &mut impl Target, id: FnId) -> Result<Callee, Refused> {
-        if let Some(Some(callee)) = self.callees.get(id.0 as usize) {
-            return Ok(*callee);
+        if let Some(callee) = self.callees.get(id.0) {
+            return Ok(callee);
         }
         let callee = target.callee(id)?;
-        if self.callees.len() <= id.0 as usize {
-            self.callees.resize(id.0 as usize + 1, None);
-        }
-        self.callees[id.0 as usize] = Some(callee);
+        self.callees.set(id.0, callee);
         Ok(callee)
     }
 }

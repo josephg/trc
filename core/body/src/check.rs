@@ -436,7 +436,13 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         if let Some(most) = names.map(|t| t.sym.index()).max()
             && self.s.latest.len() <= most
         {
-            self.s.latest.resize(most + 1, 0)
+            let more = (most + 1).next_power_of_two();
+            if from == 0 {
+                // No body has begun, so all in it is 0. As a new list, only pages with names that occur are touched.
+                self.s.latest = vec![0; more]
+            } else {
+                self.s.latest.resize(more, 0)
+            }
         }
     }
 

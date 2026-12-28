@@ -104,6 +104,7 @@ pub struct Today {
     body_lang: bi::Lang,
     sees: ids::Crates,
     numbers: Found<u32, String>,
+    defaults: Found<(Defaults, u32), Option<Term>>,
     edition: u32,
 
     /// How many rows there were when the bodies began.
@@ -206,6 +207,7 @@ impl Today {
             body_lang,
             sees: [ids::CrateId(0), ids::CrateId(1)].into_iter().collect(),
             numbers: Found::new(),
+            defaults: Found::new(),
             edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
             nf,
             nc,
@@ -561,7 +563,21 @@ impl G {
     }
     /// Which of its parameters may have no size.
     fn relaxed_params(&self, f: FnId) -> u64 {
-        crate::fx::with_kept(self, false, |fx| fx.relaxed_of(f))
+        let fun = &self.fns[f];
+        if f < NBF {
+            return u64::MAX;
+        }
+        let said = match fun.of_trait() {
+            Some(t) if !fun.derived() => (!fun.sized && !self.self_sized(t)) as u64,
+            _ if fun.home.is_impl() => self.timpls[fun.home.expect_impl()].rlx,
+            _ => 0,
+        };
+        // Constructors have numbers of their own here.
+        if fun.derived() {
+            return said;
+        }
+        let (relaxed, sized) = self.relaxed_read(fun);
+        (said | relaxed) & !sized
     }
     fn relaxed_type(&self, a: AdtId) -> u64 {
         let x = &self.adts[a];
@@ -1071,6 +1087,37 @@ impl G {
     }
 }
 
+impl G {
+    fn make_default(&self, item: Defaults, param: u32) -> Option<Term> {
+        let (gt, module, me) = match item {
+            Defaults::Adt(a) => {
+                let x = &self.adts[AdtId::at(a.0)];
+                (x.gt, x.module, None)
+            }
+            Defaults::Trait(tr) => {
+                let x = &self.traits[TraitId::at(tr.0)];
+                (x.gt, x.module, Some(t::PARAM0))
+            }
+            Defaults::Alias(a) => {
+                let x = &self.aliases[AliasId::at(a.0)];
+                (x.gt, x.module, None)
+            }
+        };
+        if gt & !GC == 0 {
+            return None;
+        }
+        let first = me.is_some() as u32;
+        let has = (gt & !GC..self.skip_angles(gt & !GC)).any(|q| self.tok(q) == k::EQ);
+        if !has {
+            return None;
+        }
+        let mut l: Vec<Ty> = (first..param).map(Ty::param).collect();
+        let n = l.len();
+        crate::fx::with_kept(self, false, |fx| fx.defaults(gt, module, me, &mut l));
+        l.get(n).map(|ty| self.term(*ty))
+    }
+}
+
 impl Door for G {
     fn binds_lifetimes(&self) -> bool {
         false
@@ -1426,32 +1473,7 @@ impl Door for G {
         })
     }
     fn default_of(&self, item: Defaults, param: u32) -> Option<Term> {
-        let (gt, module, me) = match item {
-            Defaults::Adt(a) => {
-                let x = &self.adts[AdtId::at(a.0)];
-                (x.gt, x.module, None)
-            }
-            Defaults::Trait(tr) => {
-                let x = &self.traits[TraitId::at(tr.0)];
-                (x.gt, x.module, Some(t::PARAM0))
-            }
-            Defaults::Alias(a) => {
-                let x = &self.aliases[AliasId::at(a.0)];
-                (x.gt, x.module, None)
-            }
-        };
-        if gt & !GC == 0 {
-            return None;
-        }
-        let first = me.is_some() as u32;
-        let has = (gt & !GC..self.skip_angles(gt & !GC)).any(|q| self.tok(q) == k::EQ);
-        if !has {
-            return None;
-        }
-        let mut l: Vec<Ty> = (first..param).map(Ty::param).collect();
-        let n = l.len();
-        crate::fx::with_kept(self, false, |fx| fx.defaults(gt, module, me, &mut l));
-        l.get(n).map(|ty| self.term(*ty))
+        *self.today().defaults.get((item, param), || self.make_default(item, param))
     }
     fn auto_trait_order(&self, id: ids::TraitId) -> u128 {
         id.0 as u128
