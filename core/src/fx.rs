@@ -768,8 +768,8 @@ pub struct Room {
     d: drops::Drops,
     pclos: Vec<clo::PClo>,
     iconsts: Vec<iconst::IConst>,
-    early: Vec<(u32, (u32, u32, u32))>, // macro calls that `prom_primary` has expanded: where, and what `expand` says
-    roots: Vec<(Ref, Ty)>,              // addresses of constants that are not known yet, and their types
+    early: Vec<(u32, Expansion)>, // macro calls that `prom_primary` has expanded: where, and what `expand` says
+    roots: Vec<(Ref, Ty)>,        // addresses of constants that are not known yet, and their types
     /// What the references lead to that a constant in a pattern is being followed through.
     cpin: Vec<(u32, u32, Ty)>,
     /// May the constant contain a `&mut`?

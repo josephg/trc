@@ -58,7 +58,7 @@ impl X<'_> {
             fail(call, format!("recursion limit reached while expanding `{}`", self.g.name(m.name)));
         }
         let r = crate::pm::call(self.g, m, call, a, b, self.place(call), self.first);
-        self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
+        self.begin(call, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
         let (front, before) = front.map_or((&[][..], vec![]), |(p, l)| (l, self.g.same_items(p, &r.t)));
         self.need((r.t.len() + front.len() * before.len()) as u32);
         for (i, (t, s)) in r.t.iter().zip(&r.s).enumerate() {
@@ -112,7 +112,7 @@ impl X<'_> {
             return vec![];
         }
         let mut l = vec![];
-        self.begin(first, GLOBAL, BodyOf::NO_TEXT, &[None]);
+        self.begin(first, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
         for q in first..end {
             let e = g.offset(q);
             while s < e {

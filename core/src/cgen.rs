@@ -142,7 +142,7 @@ impl Fx<'_> {
             k::IDENT => self.cpar(t.payload()).map(|(a, b)| (a, b, q + 1)),
             // A macro may give the parameter.
             k::MACID => {
-                let (s, e, after) = self.expand_early(q);
+                let Expansion { first: s, end: e, after } = self.expand_early(q);
                 if s == e || self.g.tok(s).kind() == k::LC && self.g.tok(q - 1).kind() == k::LC {
                     return None;
                 }
@@ -152,7 +152,7 @@ impl Fx<'_> {
         }
     }
     /// What the call at `q` makes; who reads it as an expression takes that.
-    fn expand_early(&mut self, q: u32) -> (u32, u32, u32) {
+    fn expand_early(&mut self, q: u32) -> Expansion {
         if let Some(x) = self.early.iter().find(|x| x.0 == q) {
             return x.1;
         }
@@ -165,8 +165,8 @@ impl Fx<'_> {
     /// The position behind the calls at `q..end` that make nothing.
     fn nothing(&mut self, mut q: u32, end: u32) -> u32 {
         while q < end && self.g.tok(q).kind() == k::MACID {
-            let (s, e, after) = self.expand_early(q);
-            if self.nothing(s, e) != e {
+            let Expansion { first, end, after } = self.expand_early(q);
+            if self.nothing(first, end) != end {
                 break;
             }
             q = after;

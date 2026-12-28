@@ -26,19 +26,14 @@ fn imports_of(g: &G, prel: bool) -> bool {
             (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
             new = x.is_some();
             if x.is_none() {
-                let mut h = macs
+                let scope = macs
                     .log
                     .iter()
                     .filter(|l| l.0 <= tk && (l.0 >= X0) == (tk >= X0) && g.mine(l.0))
                     .max_by_key(|l| l.0)
-                    .map_or(0, |l| l.1);
-                while h != 0 {
-                    let y = macs.scopes[h as usize - 1];
-                    if y.0 == sym {
-                        x = mkdef(d::MACRO, y.1);
-                        break;
-                    }
-                    h = y.2;
+                    .map_or(TextScope::EMPTY, |l| TextScope::of_bits(l.1));
+                if let Some(id) = scope.find(g, sym) {
+                    x = mkdef(d::MACRO, id as u32);
                 }
             }
             // One that a block sees, and one that every module has.
@@ -85,7 +80,7 @@ fn imports_of(g: &G, prel: bool) -> bool {
         if old == x {
             if im.name == sym && im.module == g.root.peek() && im.up != 0 {
                 let m = g.mac_of(di(x));
-                if m.exported && m.name == sym && m.at.load(Relaxed) == GLOBAL && g.own(m.open) {
+                if m.exported && m.name == sym && m.defined_in() == DefinedIn::Items && g.own(m.open) {
                     fail(tk.max(m.open), format!("the name `{}` is defined multiple times", g.name(im.name)));
                 }
             }

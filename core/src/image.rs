@@ -821,7 +821,7 @@ fn no_holes(g: &G) {
         AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
         TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown }
         KInst { c args scalar over holds val obj }
-        MDef { name open at depth exported inner items path native }
+        MDef { name open defined_in depth exported inner items path native }
     }
     fn clear<T: Row, K: Key>(v: &VArr<T, K>, base: u32) {
         let mut hole = vec![true; std::mem::size_of::<T>()];

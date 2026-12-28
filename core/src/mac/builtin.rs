@@ -141,7 +141,7 @@ impl X<'_> {
                 let set = !c.file.path.starts_with(crate::load::UNSET);
                 let t = string(&g.src[c.s..c.e]);
                 if opt {
-                    self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
+                    self.begin(call, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
                     let name = |n: &str| tok(k::IDENT, g.sym_of(n, false));
                     let mut l = vec![kw(g.crates[0].dollar), k::PATH, name("option"), k::PATH, name("Option"), k::PATH];
                     // `None::<&'static str>`
@@ -183,7 +183,7 @@ impl X<'_> {
             }
             _ => unreachable!(),
         };
-        self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
+        self.begin(call, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
         self.own1(t);
         self.done(1)
     }
@@ -205,7 +205,7 @@ impl X<'_> {
                 return close + 1;
             }
             k::MACID | k::IDENT | k::PATH if at_mac(g, q) => {
-                let (s, e, after) = self.call(q);
+                let Expansion { first: s, end: e, after } = self.call(q);
                 self.depth += 1;
                 whole(self.bytes(s, inner, out), e);
                 self.depth -= 1;
@@ -305,7 +305,7 @@ impl X<'_> {
             }
             e = x;
         }
-        self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
+        self.begin(call, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
         self.flat(s, e, None);
         self.done(1)
     }
@@ -356,7 +356,7 @@ impl X<'_> {
         let Some((a, b)) = hit else {
             fail(call, "none of the predicates in this `cfg_select` evaluated to true")
         };
-        self.begin(call, GLOBAL, BodyOf::NO_TEXT, &[None]);
+        self.begin(call, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
         self.flat(a, b, None);
         self.done(1)
     }
@@ -373,7 +373,7 @@ impl X<'_> {
             return e + 1;
         }
         if t.kind() == k::MACID || matches!(t.kind(), k::IDENT | k::PATH | k::KW) && at_mac(g, q) {
-            let (s, e, after) = self.call(q);
+            let Expansion { first: s, end: e, after } = self.call(q);
             self.depth += 1;
             if self.piece(s, any, out) != e {
                 fail(q, "expected a literal");
@@ -467,13 +467,20 @@ pub fn prelude(g: &G, p: u32, n: u32) {
     .enumerate()
     {
         let name = s::STRINGIFY + i as u32;
-        add(name, Macro { exported: true, ctxs: vec![None], ..Macro::new(name, native, 0, GLOBAL) });
+        add(
+            name,
+            Macro {
+                exported: true,
+                ctxs: vec![None],
+                ..Macro::new(name, native, 0, DefinedIn::Items)
+            },
+        );
     }
     g.mac.core.put(true);
     let mut q = p;
     while q < p + n {
         let Definition { name, open, after } = rules(g, q);
-        add(name, define(g, name, open, GLOBAL, 0));
+        add(name, define(g, name, open, DefinedIn::Items, 0));
         q = after;
     }
 }

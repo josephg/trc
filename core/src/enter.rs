@@ -224,8 +224,8 @@ pub fn decls(g: &G, p: &Piece, mods: &Mods) {
     for &(m, at, vis, tok) in &p.macros {
         let at = mods.get(g, at, 0);
         let vis = mods.get(g, vis, at);
-        if m.at.load(Relaxed) != GLOBAL {
-            m.at.store(HYGIENIC + at, Relaxed);
+        if m.defined_in() != DefinedIn::Items {
+            m.set_defined_in(DefinedIn::Module(at));
             g.mac.decls.put(true);
         }
         g.names.get_mut().reserve(1);

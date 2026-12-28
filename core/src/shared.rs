@@ -47,7 +47,7 @@ impl<T> Deref for One<T> {
 
 /// Rows of a window are given out by this many.
 const STEP: usize = 12;
-/// Items have at most this many numbers: modules are told from other scopes by the bits above, see `mac::HYGIENIC`.
+/// Items have at most this many numbers: modules are told from other scopes by the bits above, see `side::DefinedIn`.
 pub const ITEMS: usize = 1 << 25;
 /// As many crates as there may be in a project.
 /// Each time that a crate is read again after an edit counts.

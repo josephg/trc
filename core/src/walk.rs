@@ -164,7 +164,7 @@ impl Piece {
 pub struct Hole {
     pub p: u32,
     pub m: u32,
-    pub scope: u32,
+    pub scope: TextScope,
     pub depth: u32,
     pub order: u32,
     pub rules: bool,
@@ -173,9 +173,9 @@ pub struct Hole {
 }
 impl Hole {
     /// What was in scope before it.
-    pub fn before(&self, g: &G) -> u32 {
+    pub fn before(&self, g: &G) -> TextScope {
         if self.own {
-            g.mac.scopes[self.scope as usize - 1].2
+            self.scope.before(g)
         } else {
             self.scope
         }
@@ -280,7 +280,7 @@ pub struct Collect<'g> {
     // of the expansion being read
     pub rest: Rest,
     // the call that waited before, and its place in the scope
-    pub again: (u32, u32),
+    pub again: (u32, TextScope),
     pub exports: Vec<(u32, u32, u32)>,
     pub uses: Vec<MacroUses>,
     pub order: u32,
@@ -417,7 +417,7 @@ impl<'g> Collect<'g> {
         end
     }
     /// Goes to module `m` and the textual scope `h`, to ask only.
-    pub fn at(&mut self, m: u32, h: u32) {
+    pub fn at(&mut self, m: u32, h: TextScope) {
         (self.m, self.sc, self.order) = (m, Scope::at(h), NONE);
     }
     pub fn forget(&mut self) {
@@ -438,7 +438,7 @@ impl<'g> Collect<'g> {
             unsure: false,
             rest: Default::default(),
             sc: Default::default(),
-            again: (0, 0),
+            again: (0, TextScope::EMPTY),
             exports: vec![],
             uses: vec![],
             order: 0,
@@ -1573,7 +1573,7 @@ impl<'g> Collect<'g> {
         let x = &mut self.x;
         let n = attr::symbol(g, attributes, ext, &mut |q| {
             let (x, mut b) = (x.as_mut()?, vec![]);
-            (x.module, x.scope, x.until) = (m, Some(scope), until);
+            x.look_from(m, scope, until);
             x.piece(q, true, &mut b);
             Some(g.new_text(format!("{:?}", String::from_utf8_lossy(&b)).as_bytes()))
         });
@@ -1591,7 +1591,7 @@ impl<'g> Collect<'g> {
         let g = self.g;
         let (m, scope, until) = (self.m, self.sc.head, self.order);
         let Some(x) = &mut self.x else { return };
-        (x.module, x.scope, x.until) = (m, Some(scope), until);
+        x.look_from(m, scope, until);
         // `{ builtin # global_asm(..) }`
         let mut q = self.o.fns[f].body + 4;
         let end = q + g.tok(q).payload();
@@ -2443,11 +2443,11 @@ impl<'g> Collect<'g> {
         let m = if h.attributes.builtin_macro() {
             Macro::builtin(name, 0)
         } else {
-            define(g, name, open, GLOBAL, self.x.as_ref().map_or(0, |x| x.depth))
+            define(g, name, open, DefinedIn::Items, self.x.as_ref().map_or(0, |x| x.depth))
         };
         // Until its module is known: is it to have the hygiene of a `macro`?
         if m.native == Native::No && !h.attributes.has(Attribute::SemiOpaque) {
-            m.at.store(HYGIENIC, Relaxed);
+            m.set_defined_in(DefinedIn::Module(0));
         }
         self.o.macros.push((Box::leak(Box::new(m)), self.m, h.vis, p + 1));
         self.p = after;

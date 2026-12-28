@@ -246,11 +246,11 @@ impl X<'_> {
 
 impl G {
     /// Are `tokens` one fragment in its invisible brackets?
-    fn is_fragment(&self, tokens: &Tokens) -> bool {
+    pub fn is_fragment(&self, tokens: &Range<u32>) -> bool {
         !tokens.is_empty() && self.tok(tokens.start).kind() == k::NTO && self.behind_tree(tokens.start) == tokens.end
     }
     /// `tokens` without the invisible brackets around all of them.
-    fn within_fragments(&self, mut tokens: Tokens) -> Tokens {
+    pub fn within_fragments(&self, mut tokens: Range<u32>) -> Range<u32> {
         while self.is_fragment(&tokens) {
             tokens = tokens.start + 1..tokens.end - 1;
         }

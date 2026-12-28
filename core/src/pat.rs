@@ -1268,11 +1268,11 @@ impl Fx<'_> {
     #[inline]
     pub(super) fn rest_at(&mut self, q: u32, set: bool) -> u32 {
         match self.g.tok(q).kind() {
-            k::MACID => self.mac_rest(q, set),
+            k::MACID => self.mac_rest(q, set).map_or(0, |after| after - q),
             k::IDENT | k::KW | k::PATH
                 if self.g.tok(q + 1) == k::PATH && self.g.tok(self.call_at(q)).kind() == k::MACID =>
             {
-                self.mac_rest(q, set)
+                self.mac_rest(q, set).map_or(0, |after| after - q)
             }
             k::DOT2 if matches!(self.g.tok(q + 1).kind(), k::COMMA | k::RP | k::RB | k::RC) => 1,
             k::NTO if self.g.tok(q + 1) == k::DOT2 && self.g.tok(q + 2).kind() == k::NTC => {
@@ -1322,10 +1322,10 @@ impl Fx<'_> {
                 (a, b) = (a + 1, b - 1);
             } else if t == k::MACID {
                 let x = s.mac_ahead(a);
-                if x.2 != b || x.0 == x.1 {
+                if x.after != b || x.first == x.end {
                     return (a, b);
                 }
-                (a, b) = (x.0, x.1);
+                (a, b) = (x.first, x.end);
             } else {
                 return (a, b);
             }

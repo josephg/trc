@@ -165,10 +165,10 @@ impl<'g> Collect<'g> {
                 b.local.push(g.tok(q + 2).payload());
             } else if hot(g, q) && !(bare && self.settled(sym, &b)) {
                 let x = self.x.as_mut().unwrap();
-                (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
+                x.look_from(self.m, self.sc.head, self.order);
                 let m = x.find(call_start(g, q));
                 let held = x.held(&m);
-                makes |= m.0.as_deref().is_some_and(|m| m.defines());
+                makes |= m.found.as_deref().is_some_and(|m| m.defines());
                 if bare && !last && self.brings(sym, end) {
                     return true;
                 }
@@ -178,7 +178,7 @@ impl<'g> Collect<'g> {
                         && !((b.globs || makes) && bare)
                         && !(last && (q < args || g.mac.guess.get(sym as usize) == Some(&true)))
                 {
-                    if m.0.is_some() || !bare || !self.maker(start, q) {
+                    if m.found.is_some() || !bare || !self.maker(start, q) {
                         return true;
                     }
                     makes = true;
@@ -230,21 +230,21 @@ impl<'g> Collect<'g> {
             if g.tok(q) == kw(s::USE) {
                 let x = self.x.as_mut().unwrap();
                 let n = x.uses.len();
-                x.note_use(self.m, q + 1, Def::NONE);
+                x.note_use(self.m, q + 1);
                 // The modules stay: paths of the next ones may begin with them.
-                let (mods, new): (Vec<_>, Vec<_>) =
-                    x.uses.split_off(n).into_iter().partition(|u| u.1 != NONE && u.1 & IS_MOD != 0);
+                let (mods, new): (Vec<_>, Vec<_>) = x.uses.split_off(n).into_iter().partition(NotedUse::is_module);
                 x.uses.extend(mods);
                 // What is in modules of other crates is known.
-                let globs = new.iter().filter(|x| x.1 == NONE);
-                let lib = |x: &&(u32, u32, Def)| x.2.is_some() && di(x.2) < g.root.peek() as usize;
-                b.libs.extend(globs.clone().filter(lib).map(|x| di(x.2) as u32));
-                let any = globs.clone().any(|x| di(x.2) >= g.root.peek() as usize) || g.mac.last.load(Relaxed);
+                let globs = new.iter().filter(|noted| noted.brings == Brings::All);
+                let is_of_library = |noted: &&NotedUse| di(noted.def) < g.root.peek() as usize;
+                b.libs
+                    .extend(globs.clone().filter(is_of_library).map(|noted| di(noted.def) as u32));
+                let any = globs.clone().any(|noted| !is_of_library(&noted)) || g.mac.last.load(Relaxed);
                 b.globs |= any;
                 while q < end && g.tok(q) != k::SEMI {
                     if g.tok(q).kind() == k::IDENT {
                         let s = g.tok(q).payload();
-                        if any || new.iter().any(|x| x.1 == s) {
+                        if any || new.iter().any(|noted| noted.brings == Brings::Macro(s)) {
                             b.local.push(s);
                         } else {
                             b.ahead.push(s);
@@ -252,7 +252,10 @@ impl<'g> Collect<'g> {
                     }
                     q += 1;
                 }
-                b.local.extend(new.iter().map(|x| x.1));
+                b.local.extend(new.iter().filter_map(|noted| match noted.brings {
+                    Brings::Macro(name) => Some(name),
+                    _ => None,
+                }));
             }
             if g.tok(q) == kw(s::MACRO) && g.tok(q + 1).kind() == k::IDENT {
                 b.local.push(g.tok(q + 1).payload());
@@ -269,7 +272,7 @@ impl<'g> Collect<'g> {
         let x = self.x.as_mut().unwrap();
         (q..end)
             .filter(|q| at_mac(g, *q) && called(g, *q) && g.tok(*q) != tok(k::MACID, s::MACRO_RULES))
-            .any(|q| x.find(q).0.is_some_and(|m| m.defines()))
+            .any(|q| x.find(q).found.is_some_and(|m| m.defines()))
     }
     /// Does the expansion that is read import `sym`, before the item that ends at `q` or behind it? That is not
     /// resolved yet, and must not leave the call to the library's macro.
@@ -315,15 +318,15 @@ impl<'g> Collect<'g> {
     /// The call of a macro at `p` in a body: the items in what it makes.
     fn made(&mut self, p: u32) {
         let x = self.x.as_mut().unwrap();
-        (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
+        x.look_from(self.m, self.sc.head, self.order);
         // What reads the body says that there is none. In the first round no import is there yet, so that nobody knows.
         let f = x.find(p);
-        let Some(m) = &f.0 else {
+        let Some(m) = &f.found else {
             self.unsure |= p >= crate::load::X0 || !self.g.mac.entered.load(Relaxed);
             return;
         };
         // The walk in order.rs has not come there yet.
-        if x.held(&f) || !self.g.mac.last.load(Relaxed) && x.hides(m, f.1, p) {
+        if x.held(&f) || !self.g.mac.last.load(Relaxed) && x.hides(m, f.name, p) {
             self.unsure = true;
             return;
         }
@@ -333,11 +336,11 @@ impl<'g> Collect<'g> {
         let own = |q: u32| {
             self.g.tok(q).kind() == k::MACID && !(s::STRINGIFY..=s::OPTION_ENV).contains(&self.g.tok(q).payload())
         };
-        if file && (f.2..f.2 + self.g.tok(f.2).payload()).any(|q| own(q) && x.find(q).0.is_none()) {
+        if file && (f.open..f.open + self.g.tok(f.open).payload()).any(|q| own(q) && x.find(q).found.is_none()) {
             return;
         }
         x.expr = file;
-        let (s, e, after) = x.call(p);
+        let Expansion { first: s, end: e, after } = x.call(p);
         x.expr = false;
         x.depth += 1;
         let n = self.made.len();
@@ -533,9 +536,9 @@ impl<'g> Collect<'g> {
             let (x, m) = (self.x.as_mut().unwrap(), self.m);
             let n = x.uses.len();
             for u in l.iter().filter(is_use) {
-                x.note_use(m, u.1 + 1, Def::NONE);
+                x.note_use(m, u.1 + 1);
             }
-            let mods: Vec<_> = x.uses.drain(n..).filter(|u| u.1 != NONE && u.1 & IS_MOD != 0).collect();
+            let mods: Vec<_> = x.uses.drain(n..).filter(NotedUse::is_module).collect();
             x.uses.extend(mods);
         }
         for x in l.iter().filter(|x| x.0 == b && x.2 == ITEM) {
@@ -544,15 +547,19 @@ impl<'g> Collect<'g> {
                 q += self.g.tok(q + 1).payload() + 2;
             }
             if self.g.tok(q) == kw(s::USE) {
-                self.x.as_mut().unwrap().note_use(self.m, q + 1, Def::NONE);
+                self.x.as_mut().unwrap().note_use(self.m, q + 1);
             }
             // Those that a `macro` in it defines. It is defined once more with the other items.
             if self.g.tok(q) == kw(s::MACRO) {
                 let Definition { name, open, .. } = decl(self.g, q);
-                let m = define(self.g, name, open, HYGIENIC + self.m, self.x.as_ref().unwrap().depth);
+                let m = define(self.g, name, open, DefinedIn::Module(self.m), self.x.as_ref().unwrap().depth);
                 self.g.mac.decls.put(true);
                 let id = self.g.mac.add(Box::leak(Box::new(m)));
-                self.x.as_mut().unwrap().uses.push((self.m, name, mkdef(d::MACRO, id)));
+                self.x.as_mut().unwrap().uses.push(NotedUse {
+                    block: self.m,
+                    brings: Brings::Macro(name),
+                    def: mkdef(d::MACRO, id),
+                });
             }
         }
     }

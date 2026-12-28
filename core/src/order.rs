@@ -9,7 +9,7 @@ use crate::{
     collect::*,
     glob::*,
     lex::*,
-    mac::{at_mac, call_start, dollar, opens, Native, CORE, MACSYM, X},
+    mac::{at_mac, call_start, dollar, logged, opens, Expansion, Native, TextScope, CORE, MACSYM, X},
 };
 
 /// The module, and names of modules in it that are not entered yet.
@@ -545,8 +545,8 @@ impl<'g> Walk<'g> {
                     }
                 } else {
                     let x = c.x.as_mut().unwrap();
-                    x.scope = Some(0);
-                    x.note_use(self.place.m, q + 1, Def::NONE);
+                    x.scope = Some(TextScope::EMPTY);
+                    x.note_use(self.place.m, q + 1);
                 }
             }
             q += if opens(t) { t.payload() } else { 0 } + 1;
@@ -575,18 +575,18 @@ impl<'g> Walk<'g> {
     /// Says where names are looked up for what is at `p`.
     fn at(&self, c: &mut Collect<'g>, p: u32, sym: Option<u32>) -> bool {
         let r = self.g.srcpos(p);
-        let i = self.log.partition_point(|x| x.0 <= r);
-        let h = if i == 0 { 0 } else { self.log[i - 1].1 };
-        c.at(self.place.m, h);
+        let scope = logged(&self.log, r).unwrap_or_default();
+        c.at(self.place.m, scope);
         let x = c.x.as_mut().unwrap();
-        (x.module, x.live, x.until, x.scope) = (self.place.m, self.live, NONE, Some(h));
+        x.look_from(self.place.m, scope, NONE);
+        x.live = self.live;
         // What this walk has defined may be entered elsewhere, too.
         let Some(sym) = sym else { return false };
-        if x.textual(sym, 0) {
-            x.scope = Some(0);
+        if x.is_local(sym) {
+            x.scope = Some(TextScope::EMPTY);
             return true;
         }
-        x.textual(sym, h)
+        scope.find(self.g, sym).is_some()
     }
     /// In a module that is not entered yet: is the path at `p` one that does not start there?
     fn outside(&self, p: u32) -> bool {
@@ -631,12 +631,12 @@ impl<'g> Walk<'g> {
             } else {
                 self.place.new.is_empty() || self.outside(p)
             };
-        if !sure || x.find(p).0.is_none() {
+        if !sure || x.find(p).found.is_none() {
             self.wait(c, q, 0, items);
             return after;
         }
         x.expr = !items;
-        let (s, e, _) = x.call(p);
+        let Expansion { first: s, end: e, .. } = x.call(p);
         x.expr = false;
         self.seen_in(s, e);
         let x = c.x.as_mut().unwrap();

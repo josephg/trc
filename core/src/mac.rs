@@ -57,6 +57,7 @@ pub mod syntax;
 mod tokens;
 mod writing;
 
+pub use crate::side::DefinedIn;
 pub use {
     builtin::*, define::*, expander::*, fragments::*, imports::*, lookup::*, rule::*, scopes::*, shared::*, skim::*,
     tokens::*,

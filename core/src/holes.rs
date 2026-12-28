@@ -8,7 +8,7 @@ pub struct Filled {
     pub pieces: Vec<Piece>,
     pub log: Vec<(u32, u32)>,
     // the scope behind it
-    head: u32,
+    head: TextScope,
     pub exports: Vec<(u32, u32, u32)>,
     // see `Mark::Uses`
     pub uses: Vec<MacroUses>,
@@ -60,7 +60,7 @@ impl<'g> Collect<'g> {
             let mut m = Box::new(if attributes.builtin_macro() {
                 Macro::builtin(name, depth)
             } else {
-                define(g, name, open, GLOBAL, depth)
+                define(g, name, open, DefinedIn::Items, depth)
             });
             m.exported = attributes.exports_macro();
             m.inner = attributes.has(Attribute::MacroExport { local_inner: true });
@@ -97,7 +97,7 @@ impl<'g> Collect<'g> {
         let Some(x) = &mut self.x else {
             return self.hole(p, (open..after).any(|q| g.tok(q) == tok(k::MACID, s::MACRO_RULES)));
         };
-        (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
+        x.look_from(self.m, self.sc.head, self.order);
         if x.waits(p) {
             if late {
                 return self.hole(p, false);
@@ -108,7 +108,7 @@ impl<'g> Collect<'g> {
             }
             return self.unsure = true;
         }
-        let (s, e, _) = x.call(p);
+        let Expansion { first: s, end: e, .. } = x.call(p);
         x.depth += 1;
         self.p = s;
         self.sc.log(s);
@@ -169,7 +169,7 @@ impl<'g> Collect<'g> {
         let docs = x.docs(first, end);
         let l = held(g, first, start, &docs);
         let docs: Vec<(u32, u32)> = docs.into_iter().filter(|d| d.0 > start).collect();
-        (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
+        x.look_from(self.m, self.sc.head, self.order);
         let mut ds = self.foreign_derives(&l);
         let am = match self.attr_macro(&l, &mut ds) {
             Ok(am) => am,
@@ -380,7 +380,7 @@ impl<'g> Collect<'g> {
     pub fn waits(&mut self) -> bool {
         let g = self.g;
         let x = self.x.as_mut().unwrap();
-        (x.module, x.scope, x.until) = (self.m, Some(self.sc.head), self.order);
+        x.look_from(self.m, self.sc.head, self.order);
         let end = self.p + g.tok(self.p).payload();
         let mut q = self.p + 1;
         while q < end {
@@ -402,7 +402,7 @@ impl<'g> Collect<'g> {
                 if x.held(&f) {
                     return true;
                 }
-                q = f.2;
+                q = f.open;
                 continue;
             }
             q += if opens(t) { t.payload() } else { 0 } + 1;
@@ -413,7 +413,7 @@ impl<'g> Collect<'g> {
     fn fill(&mut self, h: &Hole) -> Filled {
         (self.p, self.m, self.order) = (h.p, h.m, h.order);
         let before = h.before(self.g);
-        self.again = if h.own { (h.p, h.scope) } else { (0, 0) };
+        self.again = if h.own { (h.p, h.scope) } else { (0, TextScope::EMPTY) };
         self.sc = Scope::at(before);
         self.x.as_mut().unwrap().depth = h.depth;
         self.whole(h.p);
@@ -434,7 +434,7 @@ impl<'g> Collect<'g> {
         let leaks = !self.exports.is_empty()
             || !self.uses.is_empty()
             || if h.own {
-                Scope::real(self.g, self.sc.head) != Scope::real(self.g, before)
+                self.sc.head.real(self.g) != before.real(self.g)
             } else {
                 self.sc.head != before
             };
@@ -629,24 +629,18 @@ fn strip(g: &G, mut q: u32, end: u32, docs: &[(u32, u32)], o: &mut Vec<u32>) {
 /// depends on who is first.
 pub fn link(g: &G, h: &Hole, r: &Filled) -> bool {
     if h.own && h.before(g) != r.head {
-        g.mac.scopes.at(h.scope as usize - 1).2 = r.head;
+        h.scope.set_before(g, r.head);
     }
     h.own
 }
 /// What was still to be expanded before a call must not have made another macro of its name.
 pub fn passed(g: &G) {
-    let mut l = std::mem::take(&mut *g.mac.passed.lock().unwrap());
-    l.sort_unstable();
-    for (q, sym, mut h, open) in l {
-        while h != 0 {
-            let x = g.mac.scopes[h as usize - 1];
-            if x.0 == sym {
-                if g.mac_of(x.1 as usize).open != open {
-                    fail(q, format!("`{}` is ambiguous", g.name(sym)));
-                }
-                break;
-            }
-            h = x.2;
+    let mut calls = std::mem::take(&mut *g.mac.passed.lock().unwrap());
+    calls.sort_unstable();
+    for passed in calls {
+        let last = passed.scope.find(g, passed.name);
+        if last.is_some_and(|id| g.mac_of(id).open != passed.open) {
+            fail(passed.call, format!("`{}` is ambiguous", g.name(passed.name)));
         }
     }
 }
@@ -655,12 +649,9 @@ pub fn passed(g: &G) {
 pub fn shorten(g: &G) {
     // Others have done that with theirs.
     let first = if g.win.no == 0 { 0 } else { g.win.rows.0 };
-    for i in first..g.mac.scopes.len() as u32 {
-        let to = Scope::real(g, g.mac.scopes[i as usize].2);
-        g.mac.scopes.at(i as usize).2 = to;
-    }
-    for x in g.mac.log.get_mut() {
-        x.1 = Scope::real(g, x.1);
+    TextScope::shorten(g, first);
+    for entry in g.mac.log.get_mut() {
+        entry.1 = TextScope::of_bits(entry.1).real(g).bits();
     }
 }
 /// Fills holes.

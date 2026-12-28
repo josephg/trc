@@ -74,9 +74,10 @@ pub fn collect(g: &G, mut chunks: Vec<Chunk>) {
     let root = g.root.peek();
     let mut mods = number_modules(g, &chunks);
     if macros {
-        g.mac
-            .decls
-            .put(g.macs_below().any(|i| (HYGIENIC..GLOBAL).contains(&g.mac.defs[i].at)));
+        g.mac.decls.put(
+            g.macs_below()
+                .any(|i| matches!(DefinedIn::read(g.mac.defs[i].defined_in), DefinedIn::Module(_))),
+        );
     }
     for m in chunks.iter().flat_map(|c| &c.marks) {
         if let Mark::Uses(uses) = m {
@@ -269,7 +270,7 @@ fn not_found(g: &G, h: &Hole) {
         }
         if at_mac(g, h.p)
             || g.tok(q).kind() == k::EOF
-            || g.tok(q).payload() != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).0.is_none()
+            || g.tok(q).payload() != s::MACRO_RULES && opens(g.tok(q + 2)) && x.find(call_start(g, q)).found.is_none()
         {
             x.missing(q);
         }
