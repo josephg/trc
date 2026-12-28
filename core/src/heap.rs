@@ -21,10 +21,13 @@ const TOO_MUCH: usize = 2 << 30;
 const CHUNK: usize = 1 << 20;
 
 /// A free block starts with the address of the next one in its list.
+/// SAFETY: `p` is a block of ours, so it has room for two addresses and is aligned for them. Who reads or writes there
+/// has it alone: nobody uses it any more, and it is in no list of another thread.
 unsafe fn next(p: *mut u8) -> *mut *mut u8 {
     p as *mut *mut u8
 }
 /// The first block of a list that lies with the others has behind it the address of the next such list.
+/// SAFETY: as for `next`. Once the list lies with the others, only who has their lock may read or write there.
 unsafe fn next_list(p: *mut u8) -> *mut *mut u8 {
     (p as *mut *mut u8).add(1)
 }
