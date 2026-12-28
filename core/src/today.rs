@@ -175,8 +175,8 @@ fn same(term: Term) -> Scheme {
 
 impl Today {
     fn new(g: &G) -> Today {
-        // By what crates have come to: about a term for each two tokens of its own.
-        let terms = Global::with_room(own_tokens(g) / 2 + (1 << 12));
+        // Nine crates have come to a term for each 30 of their tokens, small ones to more.
+        let terms = Global::with_room((own_tokens(g) / 24).max(1 << 11));
         let say = |what: &str, at: &mut std::time::Instant| {
             if std::env::var_os("CORE_TIME").is_some() {
                 eprintln!("CORE   {what} {:.2} ms", at.elapsed().as_secs_f64() * 1e3);
