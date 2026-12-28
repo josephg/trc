@@ -125,6 +125,7 @@ mod itemattrs;
 mod jitter;
 mod jobs;
 mod json;
+mod keeper;
 mod keeps;
 mod keys;
 mod keywords;
@@ -241,6 +242,7 @@ fn main() {
     std::env::remove_var("DERUST_TREE");
     let world = std::env::var("DERUST_WORLD").ok();
     std::env::remove_var("DERUST_WORLD");
+    keeper::serve();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if world.is_none() && tree.is_none() && front::is_for_project(&args) {
         std::process::exit(front::run(&args));

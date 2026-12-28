@@ -1322,7 +1322,8 @@ impl Project {
     fn serve(&'static self, mut last: i32) -> i32 {
         pm::stay();
         self.stays.store(true, Relaxed);
-        println!("built {last} 0");
+        opts::end_of_report();
+        println!("built {} 0", crate::internal::tell(last));
         for l in std::io::stdin().lines() {
             match l.as_deref() {
                 Ok("build") => {
@@ -1335,7 +1336,8 @@ impl Project {
                     crate::codes::forget();
                     last = self.again(last);
                     opts::end_of_report();
-                    println!("built {last} {:.2}", start.elapsed().as_secs_f64() * 1e3);
+                    let code = crate::internal::tell(last);
+                    println!("built {code} {:.2}", start.elapsed().as_secs_f64() * 1e3);
                     if last == AGAIN {
                         pm::end();
                         return last;
@@ -1490,7 +1492,8 @@ impl Project {
         crate::compile::check_some(&self.table(i), &l)?;
         // Else they are checked again the next time, whatever has changed then.
         self.fns[i].lock().unwrap().clear();
-        Ok(())
+        // They may ask for other files now.
+        Self::note_read(&self.table(i), &self.known(i).o)
     }
     fn link_again(&self, i: usize) -> Result<(), Stop> {
         drive::link_again(&self.table(i), &self.known(i).o, self.threads)

@@ -5,11 +5,13 @@
 //! Each call has a folder of its own, named by a hash of all that decides it but the text of its files. In it lies a
 //! `record`: the files and variables that it was made from. As long as these are the same, a build script need not run
 //! again and a macro not be made again; and if that holds for all that the user asked for, there is nothing to do.
+use crate::keeper::Wanted;
 use derust_plan::script::{heard, Hears, Told};
 use derust_plan::{Around, Call, Command, Compiler, Error, Kind, Options, Plan, Result};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::fmt::Write as _;
-use std::io::{BufRead, Write as _};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{self, Stdio};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -131,10 +133,14 @@ fn place(c: &Call) -> &Path {
 fn output(c: &Call) -> PathBuf {
     place(c).join("output")
 }
-/// The files and variables that the compiler has read for a crate, from the rule for make that it wrote.
+/// The rule for make that the compiler writes for a crate.
+fn rule(c: &Call) -> PathBuf {
+    let name = option(c, "--crate-name").unwrap_or("");
+    c.makes.with_file_name(format!("{name}{}.d", option(c, "extra-filename").unwrap_or("")))
+}
+/// The files and variables that the compiler has read for a crate.
 fn read_by(c: &Call) -> Option<(Vec<PathBuf>, Vec<String>)> {
-    let name = format!("{}{}.d", option(c, "--crate-name")?, option(c, "extra-filename").unwrap_or(""));
-    let text = std::fs::read_to_string(c.makes.with_file_name(name)).ok()?;
+    let text = std::fs::read_to_string(rule(c)).ok()?;
     let (mut files, mut variables) = (vec![], vec![]);
     for line in text.lines().skip(1) {
         if let Some(v) = line.strip_prefix("# env-dep:") {
@@ -305,11 +311,12 @@ impl Build {
         for (c, _) in self.plan.calls.iter().zip(&parts).filter(|x| *x.1 == Part::Do) {
             let folder = if c.kind == Kind::Run { &c.makes } else { c.makes.parent().unwrap_or(&c.makes) };
             cannot("make the folder", folder, std::fs::create_dir_all(folder))?;
-            let _ = std::fs::remove_file(place(c).join("record"));
+            // It may be left half made. A library is only in memory, and good or not by its files.
+            if c.kind != Kind::Library {
+                let _ = std::fs::remove_file(place(c).join("record"));
+            }
         }
-        let path = self.plan.folder.join("plan");
-        cannot("write", &path, std::fs::write(&path, self.text(&parts)))?;
-        let (code, told) = self.engine(&path)?;
+        let (code, told) = self.engine(&state, &self.text(&parts))?;
         self.note(&parts, code == 0);
         if code != 0 {
             return Ok(code);
@@ -330,20 +337,53 @@ impl Build {
         calls.map(|(c, p)| c.text(*p == Part::Old, |i| numbers[i]) + "\n").collect()
     }
     /// Has the engine build a plan: the exit code, and what it told.
-    fn engine(&self, plan: &Path) -> Result<(i32, String)> {
+    fn engine(&self, state: &State, plan: &str) -> Result<(i32, String)> {
+        // What changes with each command says nothing.
+        let of_shell = ["PWD", "OLDPWD", "SHLVL", "_"];
+        let mut variables: Vec<(String, String)> = self.around.environment.clone().into_iter().collect();
+        variables.retain(|v| !of_shell.contains(&v.0.as_str()));
+        if self.may_keep() {
+            let whole = self.plan.text();
+            let threads = self.options.jobs.unwrap_or(self.around.cores);
+            let mut h = DefaultHasher::new();
+            (&whole, &variables, threads, &self.around.compiler.says).hash(&mut h);
+            let mut fixed = self.plan.calls.iter().zip(&state.is_fresh).filter(|x| matches!(x.0.kind, Kind::Run | Kind::Macro));
+            let r = crate::keeper::build(&Wanted {
+                folder: &self.plan.folder,
+                compiler: &self.around.compiler.path,
+                key: h.finish(),
+                may_stay: fixed.all(|x| *x.1),
+                threads,
+                plan,
+                variables: &variables,
+            });
+            match r {
+                Ok((code, told)) => {
+                    show(&told);
+                    return Ok((code, told));
+                }
+                Err(e) => eprintln!("warning: no process stays for the next build: {e}"),
+            }
+        }
+        self.engine_once(plan)
+    }
+    /// Does a process stay behind? Not on a machine that builds each thing once, or if the user does not want it.
+    fn may_keep(&self) -> bool {
+        let is_set = |n: &str| self.around.environment.contains_key(n);
+        !is_set("CI") && self.around.environment.get("DERUST_KEEP").is_none_or(|v| v != "0")
+    }
+    fn engine_once(&self, text: &str) -> Result<(i32, String)> {
+        let plan = self.plan.folder.join("plan");
+        cannot("write", &plan, std::fs::write(&plan, text))?;
         let mut command = process::Command::new(&self.around.compiler.path);
         command.args(["x.rs".to_string(), format!("-j{}", self.options.jobs.unwrap_or(self.around.cores))]);
         command.env("DERUST_WORLD", plan).env_remove("RUSTFLAGS").stdin(Stdio::null()).stderr(Stdio::piped());
         let child = command.spawn();
         let mut child = child.or_else(|e| said(format!("cannot start the compiler: {e}")))?;
-        let mut told = String::new();
-        let mut from = std::io::BufReader::new(child.stderr.take().expect("it was asked for"));
-        let mut line = vec![];
-        while from.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-            let _ = std::io::stderr().write_all(&line);
-            told.push_str(&String::from_utf8_lossy(&line));
-            line.clear();
-        }
+        let mut told = vec![];
+        let _ = child.stderr.take().expect("it was asked for").read_to_end(&mut told);
+        let told = String::from_utf8_lossy(&told).into_owned();
+        show(&told);
         let status = child.wait().or_else(|e| said(format!("the compiler was lost: {e}")))?;
         match status.code() {
             Some(code) => Ok((code, told)),
@@ -353,12 +393,21 @@ impl Build {
     /// Writes down what each call that was done was made from.
     fn note(&self, parts: &[Part], is_whole: bool) {
         let mut told: HashMap<usize, Told> = HashMap::new();
+        // After a build that failed only what has been made since it began.
+        let is_made = |c: &Call| {
+            let file = match c.kind {
+                Kind::Run => output(c),
+                Kind::Library => rule(c),
+                Kind::Macro | Kind::Program => c.makes.clone(),
+            };
+            is_whole || stamp(&file).is_some_and(|s| s.0 >= self.began_at)
+        };
         for (i, (c, p)) in self.plan.calls.iter().zip(parts).enumerate() {
             if c.kind == Kind::Run && *p != Part::No {
                 let text = std::fs::read_to_string(output(c)).unwrap_or_default();
                 told.extend(Told::parse(&text, &c.makes, &c.package).ok().map(|t| (i, t)));
             }
-            if *p != Part::Do || !is_whole {
+            if *p != Part::Do || !is_made(c) {
                 continue;
             }
             let Some(mut record) = says(&c.hears, &told).map(Record) else { continue };
@@ -420,6 +469,13 @@ impl Build {
     }
 }
 
+/// Shows what the engine told. Which crate of the plan has failed it says for those who work on it: the errors say that
+/// to all others, if there are any.
+fn show(told: &str) {
+    let is_known = told.lines().any(|l| l.starts_with("error"));
+    let lines = told.split_inclusive('\n').filter(|l| !is_known || !l.starts_with("project: crate "));
+    eprint!("{}", lines.collect::<String>());
+}
 /// Lets cargo download what is missing, and choose versions if there are none.
 fn fetch(options: &Options, around: &Around, wanted: &derust_plan::Wanted) -> Result<()> {
     let manifest = derust_plan::manifest(options, &around.folder)?;

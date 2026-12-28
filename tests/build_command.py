@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """`derust build`, `check` and `run` in a small workspace: tests/build_command.py COMPILER
 
-After each step the program has to print what the one of cargo with rustc prints, and only what the step reaches may be done again: build scripts note when
-they run. The packages are all in the workspace, so nothing is downloaded."""
+After each step the program has to print what the one of cargo with rustc prints; what derust tells has to be what it tells in a clean build without
+a process that stays; and only what the step reaches may be done again: build scripts note when they run. The packages are all in the workspace, so nothing is downloaded."""
 import os
 import subprocess
 import sys
@@ -143,6 +143,13 @@ class Test:
             os.remove(f"{self.folder}/notes")
         return done.returncode, done.stdout, done.stderr, notes
 
+    @staticmethod
+    def of_compiler(told):
+        """The errors and warnings, each with its place. Which of two crates that are wrong is told first, or at all, is up to the threads; and a process
+        that stays tells some notes only once."""
+        lines = told.splitlines()
+        return {(line, place) for line, place in zip(lines, lines[1:]) if line.startswith(("error", "warning")) and place.strip().startswith("-->") and "Cargo.toml" not in place}
+
     def step(self, what, words, ran, has=None, **more):
         """`ran`: the build scripts that have to run now, or None for any. `has`: what the output must have, or for errors what is told."""
         if words[0] == "run":
@@ -150,6 +157,10 @@ class Test:
         time.sleep(0.1)  # what changed a moment before a build counts as changed the next time too
         code, out, told, notes = self.call(self.compiler, words, **more)
         wrong = []
+        clean = tempfile.mkdtemp(dir=self.folder)
+        alone = self.call(self.compiler, words[:1] + ["--target-dir", clean] + words[1:], **{**more, "DERUST_KEEP": "0"})
+        if (alone[0], self.of_compiler(alone[2])) != (code, self.of_compiler(told)):
+            wrong.append(f"a clean build ends with {alone[0]} and tells:\n{alone[2][-1500:]}")
         if words[0] == "run" and (code, out) != wanted[:2]:
             wrong.append(f"cargo: {wanted[:2]}\n  derust: {(code, out)}\n  cargo told: {wanted[2][-600:]}")
         if ran is not None and notes != ran:
@@ -192,6 +203,17 @@ def main():
         t.replace("app/src/main.rs", "\n    let x: u8 = \"no\";", "\n    let unused = 1;")
         t.step("a warning", ["run"], [], "unused variable")
         t.step("the warning is told again", ["build"], [], "unused variable")
+        t.replace("libone/src/lib.rs", "let mut l =", "let _small: u8 = 256;\n    let mut l =")
+        t.step("a lint in a library that is an error", ["build"], None, "literal out of range")
+        t.replace("libone/src/lib.rs", "let _small: u8 = 256;", "let _small: u8 = 255;")
+        t.step("mended", ["run"], ["app"])
+        t.replace("app/src/main.rs", "fn main() {", "mod more;\nfn main() {\n    more::f();")
+        t.write("app/src/more.rs", 'pub fn f() { println!("more"); }\n')
+        t.step("a new file", ["run"], [])
+        t.write("app/src/more.rs", 'pub fn f() { println!("{}", include_str!("../text.txt")); }\n')
+        t.step("a body that asks for another file", ["run"], [])
+        t.write("app/text.txt", "third text\n")
+        t.step("that file", ["run"], ["app"])
         t.step("the whole workspace, but for one", ["check", "--workspace", "--exclude", "libwin"], None, "Finished")
         t.step("an option that is not known", ["build", "--timings"], [], "`--timings` is not supported")
         t.replace("app/Cargo.toml", 'version.workspace = true', 'version = "2.0.0"')
