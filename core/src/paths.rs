@@ -1394,8 +1394,12 @@ impl<'g> Fx<'g> {
     /// One that depends on type parameters: known now if its arguments are, else an instruction for the instance.
     #[inline(never)]
     fn const_gen(&mut self, c: ConstId, own: Ty, tk: u32) -> E {
-        let g = self.g;
         let (a, ty) = self.const_args(c, own, tk);
+        self.const_for(c, a, ty)
+    }
+    /// The same for the arguments `a`, a tuple, and of type `ty`.
+    pub(super) fn const_for(&mut self, c: ConstId, a: Ty, ty: Ty) -> E {
+        let g = self.g;
         if self.conc(a) {
             let v = crate::ceval::inst(g, c, a);
             let x = &g.kinsts[v]; // `obj` may still change if it is a scalar

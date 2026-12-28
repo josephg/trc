@@ -1,32 +1,14 @@
 """dropfuzz's and tempfuzz's programs, rustc as the judge. The lab gets the same program without what it can't read: the
 fns named in NOT, whose bodies stay with today's reader. usage: fuzz.py drop|box|unwind|temp COUNT [SEED]. LEAST as in cases.py"""
-import subprocess, os, re, tempfile, collections, sys
+import os, re, tempfile, collections, sys
 from concurrent.futures import ThreadPoolExecutor
 H = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, H + "/../tools")
 import dropfuzz as F, types
 # It runs when it is imported; only its fns are wanted.
 P = types.ModuleType("tempfuzz"); exec(re.sub(r"\n(if __name__.*\n\s+)?(sys\.exit\()?main\(\)\)?\s*$", "\n", open(H + "/../tools/tempfuzz.py").read()), P.__dict__)
 D = os.environ["DERUST"]; T = tempfile.mkdtemp(); KIND, N = sys.argv[1], int(sys.argv[2]); S = int(sys.argv[3]) if len(sys.argv) > 3 else 0
-MOST = {}
-def run(c, e={}, t=20):
-    """A program gets no more than 2 GB of memory; it and the compilers may write 400 MB. Who used how much is kept."""
-    import resource as R, time
-    ours = c[0] in ("rustc", D); kind = os.path.basename(c[0]).split(".")[-1] if not ours else os.path.basename(c[0])
-    def limits():
-        if not ours: R.setrlimit(R.RLIMIT_AS, (2 << 30, 2 << 30))
-        R.setrlimit(R.RLIMIT_FSIZE, (400 << 20, 400 << 20))
-    out = tempfile.TemporaryFile(dir=T); err = tempfile.TemporaryFile(dir=T)
-    p = subprocess.Popen(c, stdout=out, stderr=err, env={**os.environ, **e}, preexec_fn=limits); end = time.time() + t; code = None
-    while True:
-        pid, status, use = os.wait4(p.pid, os.WNOHANG)
-        if pid: break
-        if time.time() > end: p.kill(); _, status, use = os.wait4(p.pid, 0); code = "timeout"; break
-        time.sleep(0.004)
-    p.returncode = os.waitstatus_to_exitcode(status); code = code or p.returncode
-    m = (use.ru_maxrss >> 10, os.fstat(out.fileno()).st_size >> 20, " ".join(c[-3:]))
-    if m[0] > MOST.get(kind, (0,))[0]: MOST[kind] = m
-    out.seek(0); err.seek(0); o, r = out.read(30 << 20), err.read(5 << 20); out.close(); err.close()
-    return code, o, r.decode(errors="replace")
+import world; from world import run
+W = world.World(T)
 if KIND == "box":
     F.BOX = True; F.TYPES += [f"Box<{t}>" for t in F.BOXED] + ["Vec<D>", "Vec<D>"]
     for l in (F.READS, F.PARTS): l.update({f"Box<{t}>": l[t] for t in F.BOXED})

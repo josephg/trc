@@ -4,7 +4,7 @@
 //! value and for each part that is moved anywhere in the body.
 use super::slice::*;
 use super::*;
-use common::code::{self as lc, Op as LOp, View};
+use derust_run_world::body::code::{self as lc, Op as LOp, View};
 use std::collections::HashMap;
 use crate::fx::drops::CONTENT;
 use crate::glob::NONE;
@@ -159,7 +159,7 @@ impl<'g> Fx<'g> {
                 }
             });
             if i.op == LOp::Closure {
-                l.extend(o.closure_of(i.ty)?.1.captures.iter().filter(|c| c.by == lc::By::Move).map(|c| c.place));
+                l.extend(o.made(i).captures.iter().filter(|c| c.by == lc::By::Move).map(|c| c.place));
             }
             for p in l {
                 let ty = self.type_at(o, p)?;

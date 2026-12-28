@@ -34,8 +34,12 @@ pub mod slice;
 mod slice_calls;
 #[path = "slice_order.rs"]
 mod slice_order;
+#[path = "slice_names.rs"]
+mod slice_names;
 #[path = "slice_own.rs"]
 mod slice_own;
+#[path = "slice_types.rs"]
+pub mod slice_types;
 #[path = "implcheck.rs"]
 mod implcheck;
 #[path = "infer.rs"]

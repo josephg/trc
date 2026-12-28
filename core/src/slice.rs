@@ -1,44 +1,27 @@
-//! TRIAL (core-review), thrown away: bodies read by the lab's one-pass reader, its places turned into addresses.
+//! TRIAL: bodies read by `core/body`, its places turned into addresses.
+use super::slice_names::{world, Here};
+use super::slice_types::{Params, Types};
 use super::*;
 use crate::places::pn;
-use common::code::{self as lc, Op as LOp, View};
-use common::types as lt;
-use common::world as lw;
+use derust_run_world::body::code::{self as lc, Op as LOp, View};
+use derust_run_world::body::Worker;
+use derust_run_world::solver::term::{D, K, T};
+use derust_run_world::world::World;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 thread_local! {
-    static WORKER: Cell<Option<onepass::Worker>> = const { Cell::new(None) };
+    static WORKER: Cell<Option<Worker<'static, World>>> = const { Cell::new(None) };
     static NOT: String = std::env::var("SLICE_NOT").unwrap_or_default();
     pub static OFF: Cell<bool> = const { Cell::new(false) };
     pub static LAB: Cell<usize> = const { Cell::new(0) };
     pub static MOVED: Cell<bool> = const { Cell::new(false) };
     pub static STRICT: Cell<bool> = const { Cell::new(false) };
 }
-static WORLD: OnceLock<Option<lw::World>> = OnceLock::new();
-fn world() -> Option<&'static lw::World> {
-    WORLD
-        .get_or_init(|| {
-            let p = std::env::var("SLICE").ok()?;
-            let text = std::fs::read_to_string(&p).ok()?;
-            match lw::World::of(&text) {
-                Ok(w) => Some(w),
-                Err(e) => {
-                    eprintln!("SLICE world: {e}");
-                    None
-                }
-            }
-        })
-        .as_ref()
-}
 pub fn wanted(fx: &Fx, f: FnId) -> bool {
     !OFF.get() && std::env::var_os("SLICE_OLD").is_none() && f >= fx.g.base.fns && !fx.g.fns[f].derived() && world().is_some() && {
-        let m = fx.g.fns[f].module;
         let name = fx.g.name(fx.g.fns[f].name);
-        // Those whose text for the lab is not what is compiled.
-        let not = NOT.with(|n| n.split(',').any(|n| n == name));
-        m == fx.g.root.peek() && name != "log" && !not
+        !NOT.with(|n| n.split(',').any(|n| n == name))
     }
 }
 pub fn missing(fx: &Fx, f: FnId, what: String) {
@@ -93,7 +76,7 @@ pub fn say(fx: &Fx, f: FnId, what: &str) {
         eprintln!("SLICE {what} {} lab {} insts {} locals {} moved {}", fx.g.name(fx.g.fns[f].name), LAB.get(), fx.b.insts.len(), fx.b.locals.len(), MOVED.take() as u8);
     }
 }
-pub type Res<T> = Result<T, String>;
+pub use super::slice_types::Res;
 pub fn no<T>(what: impl Into<String>) -> Res<T> {
     Err(what.into())
 }
@@ -118,7 +101,7 @@ pub struct Clos {
     pub caps: Vec<Ty>,
 }
 pub struct Of<'a> {
-    pub w: &'static lw::World,
+    pub w: &'static World,
     pub code: &'a lc::Code,
     pub fun: &'a lc::FnCode,
     /// Which of `code.fns` it is, its first local, and the types of its captures.
@@ -129,7 +112,9 @@ pub struct Of<'a> {
     /// Of a closure that holds something: where that is, and its type.
     pub env: Option<(Ref, Ty)>,
     pub own: slice_own::Own,
-    tys: HashMap<lt::Ty, Ty>,
+    types: Types<'static>,
+    /// By closure, its type.
+    clos_ty: HashMap<D, Ty>,
     /// The instructions in the order in which they run, and where each is in that.
     pub ex: Vec<u32>,
     /// Places in `ex` behind which it goes on elsewhere.
@@ -147,11 +132,16 @@ pub struct Of<'a> {
     variants: HashMap<u32, lc::PlaceId>,
 }
 impl<'a> Of<'a> {
-    pub fn new(w: &'static lw::World, code: &'a lc::Code, id: u32, clos: Vec<Clos>) -> Of<'a> {
+    pub fn new(w: &'static World, code: &'a lc::Code, params: &Params, id: u32, clos: Vec<Clos>) -> Of<'a> {
         let fun = &code.fns[id as usize];
         let n = fun.insts.len() as u32;
         let ex: Vec<u32> =
             if fun.order.is_empty() { (0..n).collect() } else { fun.order.iter().flat_map(|r| r.0..r.1).collect() };
+        let clos_ty = code.fns.iter().flat_map(|f| &f.insts).filter(|i| i.op == LOp::Closure).filter_map(|i| {
+            let K::Closure(d) = w.global().node(i.ty).k else { return None };
+            Some((d, clos[i.a as usize].ty))
+        });
+        let clos_ty = clos_ty.collect();
         let first = code.locals.iter().position(|l| l.owner.0 == id).unwrap_or(0) as u32;
         Of {
             w,
@@ -163,7 +153,8 @@ impl<'a> Of<'a> {
             clos,
             env: None,
             own: Default::default(),
-            tys: HashMap::new(),
+            types: Types::new(w.global(), params.clone()),
+            clos_ty,
             homes: vec![Home::None; code.locals.len()],
             in_mem: vec![false; code.locals.len()],
             vals: HashMap::new(),
@@ -205,11 +196,13 @@ impl<'a> Of<'a> {
         }
         no("a variable of the fn around it that is not captured")
     }
-    pub fn closure_of(&self, ty: lt::Ty) -> Res<(usize, &'a lc::FnCode)> {
-        match (lt::TypesOf { world: self.w, own: &self.code.types }).kind(ty) {
-            lt::TyKind::Closure(c) => Ok((c.index(), &self.code.fns[c.index()])),
-            _ => no("a closure of another type"),
-        }
+    /// By item, the types of the closures of the body.
+    pub fn closures(&self) -> &HashMap<D, Ty> {
+        &self.clos_ty
+    }
+    /// The closure that instruction `i` makes.
+    pub fn made(&self, i: lc::Inst) -> &'a lc::FnCode {
+        &self.code.fns[i.a as usize]
     }
     pub fn each_operand(&self, i: lc::Inst, f: &mut dyn FnMut(lc::Operand)) {
         let c = self.code;
@@ -222,30 +215,27 @@ impl<'a> Of<'a> {
             }
             LOp::Bounds | LOp::Store | LOp::Join => f(b),
             LOp::Make => c.lists[i.a as usize..][..i.b as usize].iter().for_each(|x| f(*x)),
-            LOp::Call => c.lists[i.a as usize..][..i.n as usize].iter().for_each(|x| f(*x)),
+            LOp::Call | LOp::Format => c.lists[i.a as usize..][..i.n as usize].iter().for_each(|x| f(*x)),
             _ => {}
         }
     }
 }
 impl<'g> Fx<'g> {
     pub fn s_slice(&mut self, f: FnId, ptys: &[Ty], pls: &[V]) -> Res<()> {
-        use onepass::OnePass;
-        use common::lab::Lab as _;
         let g = self.g;
         let w = world().unwrap();
-        let Some(lf) = slice_calls::lab_fn(g, w, f).filter(|f| w.func(*f).body.is_some()) else {
-            return no("not in the lab");
+        let Some(body) = self.s_body_of(w, f) else {
+            return no("not in the world");
         };
-        let lab = OnePass { tree: true };
         // One for all bodies, as a thread of the compiler would keep it.
-        let mut worker = WORKER.with(|x| x.take()).unwrap_or_else(|| lab.worker(w));
+        let mut worker = WORKER.with(|x| x.take()).unwrap_or_else(|| Worker::new(w));
         AT.set([ticks(), 0, 0, 0]);
-        let checked = lab.check(&mut worker, w, w.func(lf).body.unwrap(), None);
+        let checked = worker.check(body, None);
         AT.set([AT.get()[0], ticks(), 0, 0]);
         WORKER.with(|x| x.set(Some(worker)));
         if std::env::var_os("SLICE_DUMP").is_some() {
-            if let Some(c) = &checked.code {
-                eprintln!("LAB {}\n  places {:?}\n  projs {:?}", g.name(g.fns[f].name), c.places, c.projs);
+            if let lc::Verdict::Code(c) = &checked.verdict {
+                eprintln!("NEW {}\n  places {:?}\n  projs {:?}\n  consts {:?}\n  callees {:?}", g.name(g.fns[f].name), c.places, c.projs, c.consts, c.callees);
                 for (k, f) in c.fns.iter().enumerate() {
                     eprintln!(" fn {k} order {:?} labels {:?}\n  drops {:?}\n  parts {:?} unwind {:?} captures {:?}", f.order, f.labels, f.drops, f.parts, f.unwind, f.captures);
                     f.insts.iter().enumerate().for_each(|(n, i)| {
@@ -254,88 +244,30 @@ impl<'g> Fx<'g> {
                 }
             }
         }
-        LAB.set(checked.code.as_ref().map_or(0, |c| c.fns.iter().map(|f| f.insts.len()).sum()));
-        let Some(code) = &checked.code else { return no(format!("errors {:?}", checked.errors)) };
+        let code = match &checked.verdict {
+            lc::Verdict::Code(code) => code,
+            lc::Verdict::Wrong(e) => return no(format!("ERRORS {:?}", e.iter().map(|e| e.wrong).collect::<Vec<_>>())),
+            lc::Verdict::Missing(what, _) => return no(format!("core/body lacks {what:?}")),
+        };
+        LAB.set(code.fns.iter().map(|f| f.insts.len()).sum());
+        let params = Params::of(&w.bodies[body.index()].generics.kinds);
         // What today's reader notes while it reads is not wanted: this has a table of its own.
         self.dr = false;
         (self.d.by_table, self.d.table_top) = (self.unw, NONE);
         self.d.table_keep.clear();
         self.pclos.clear();
-        let clos = self.s_closures(w, code)?;
+        let clos = self.s_closures(w, code, &params)?;
         for n in 1..code.fns.len() {
-            self.s_closure(w, code, n, &clos)?;
+            self.s_closure(w, code, &params, n, &clos)?;
         }
-        let mut o = Of::new(w, code, 0, clos);
+        let mut o = Of::new(w, code, &params, 0, clos);
         self.slice1(&mut o, ptys, pls)
     }
-    /// The type `t` of the lab's tables, whose parameters are not those of the body.
-    pub(super) fn lty_world(&mut self, o: &mut Of, t: lt::Ty) -> Res<Ty> {
-        self.lty(o, t)
+    pub(super) fn lty(&mut self, o: &mut Of, t: T) -> Res<Ty> {
+        o.types.of(&mut Here { fx: self, w: o.w, clos: &o.clos_ty }, t)
     }
-    pub(super) fn lty(&mut self, o: &mut Of, t: lt::Ty) -> Res<Ty> {
-        if let Some(t) = o.tys.get(&t) {
-            return Ok(*t);
-        }
-        let g = self.g;
-        let tys = lt::TypesOf { world: o.w, own: &o.code.types };
-        use lt::{IntTy::*, TyKind as K};
-        let r = match tys.kind(t) {
-            K::Bool => t::BOOL,
-            K::Char => t::CHAR,
-            K::Str => t::STR,
-            K::Never => t::NEVER,
-            K::Int(i) => match i {
-                I8 => t::I8,
-                I16 => t::I8.nth(1),
-                I32 => t::I8.nth(2),
-                I64 => t::I64,
-                Isize => t::ISIZE,
-                U8 => t::U8,
-                U16 => t::U8.nth(1),
-                U32 => t::U8.nth(2),
-                U64 => t::U64,
-                Usize => t::USIZE,
-            },
-            K::Tuple(l) => {
-                let l: Vec<Ty> = tys.list(l).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
-                if l.is_empty() { t::UNIT } else { g.intern_tuple(&l) }
-            }
-            K::Array(of, n) => g.intern(Tk::Array(self.lty(o, of)?, Len::of(n as u32))),
-            K::Slice(of) => g.intern(Tk::Slice(self.lty(o, of)?)),
-            K::Ref { mutable, to } => {
-                let t = self.lty(o, to)?;
-                self.ptr_to(t, if mutable { MUTREF } else { REF })
-            },
-            K::Adt(a, l) => {
-                let l: Vec<Ty> = tys.list(l).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
-                let id = self.s_adt(o.w, a)?;
-                let mut l = l;
-                // An allocator, of which the lab knows nothing.
-                for _ in l.len()..g.adts[id].np as usize {
-                    l.push(g.adts[g.lang_adt(La::GLOBAL)].ty);
-                }
-                if l.is_empty() { g.adts[id].ty } else { g.intern_app(id, &l) }
-            }
-            K::Param(n) => Ty::param(n),
-            K::Closure(c) => o.clos[c.index()].ty,
-            K::FnDef(f, l) => {
-                let l: Vec<Ty> = tys.list(l).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
-                let (f, l) = self.s_fn(o, f, l)?;
-                g.intern(Tk::FnDef(f, if l.is_empty() { t::UNIT } else { g.intern_tuple(&l) }))
-            }
-            K::FnPtr(l) => {
-                let l: Vec<Ty> = tys.list(l).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
-                g.intern(Tk::FnPtr(g.intern_tuple(&l), t::UNMARKED))
-            }
-            K::Assoc(a, l) => {
-                let l: Vec<Ty> = tys.list(l).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
-                self.s_assoc(o.w, a, &l)?
-            }
-            K::Dyn(..) => return no("dyn"),
-            _ => return no("type"),
-        };
-        o.tys.insert(t, r);
-        Ok(r)
+    pub(super) fn largs(&mut self, o: &mut Of, l: &[T]) -> Res<Vec<Ty>> {
+        o.types.args(&mut Here { fx: self, w: o.w, clos: &o.clos_ty }, l)
     }
     pub(super) fn slice1(&mut self, o: &mut Of, ptys: &[Ty], pls: &[V]) -> Res<()> {
         let (code, fun) = (o.code, o.fun);
@@ -356,7 +288,7 @@ impl<'g> Fx<'g> {
                 }
             }
             if i.op == LOp::Closure {
-                for c in &o.closure_of(i.ty)?.1.captures {
+                for c in &o.made(*i).captures {
                     let p = code.places[c.place.index()];
                     if c.by != lc::By::Move && !o.projs(p).contains(&lc::Proj::Deref) {
                         o.in_mem[p.local.index()] = true;
@@ -533,12 +465,12 @@ impl<'g> Fx<'g> {
             }
             LOp::Exit => drops(o, i.a, f),
             LOp::Closure => {
-                for x in &o.closure_of(i.ty).unwrap().1.captures {
+                for x in &o.made(i).captures {
                     place(c, x.place.0, f);
                 }
             }
             LOp::Make => list(i.a, i.b, f),
-            LOp::Call => list(i.a, i.n as u32, f),
+            LOp::Call | LOp::Format => list(i.a, i.n as u32, f),
             _ => {}
         }
     }
@@ -661,7 +593,12 @@ impl<'g> Fx<'g> {
         let (ty, what) = &o.code.consts[c.index()];
         let ty = self.lty(o, *ty)?;
         Ok(match what {
+            lc::Const::Int(n) if self.wide(ty) => self.wlit(ty, *n),
             lc::Const::Int(n) => E::new(ty, V::S(self.imm(*n as i64))),
+            lc::Const::Float(s) => {
+                let v = float_bits(ty, o.w.symbols.text(*s))?;
+                if self.wide(ty) { self.wlit(ty, v) } else { E::new(ty, V::S(self.imm(v as i64))) }
+            }
             lc::Const::Empty => match self.cls(ty) {
                 Cls::Unit => E::new(ty, V::Unit),
                 _ => {
@@ -673,8 +610,16 @@ impl<'g> Fx<'g> {
                 let l: Vec<E> = parts.iter().map(|c| self.constant(o, *c)).collect::<Res<_>>()?;
                 return self.s_made(ty, *variant, &l);
             }
-            lc::Const::Str(s) => return self.s_text(o.w, *s),
-            lc::Const::Item(_) => return no("const item"),
+            lc::Const::Str(s) => return self.s_text(o.w, *s, ty),
+            lc::Const::Item(id, args) => return self.s_item(o, *id, *args, ty),
+            lc::Const::Param(p) => {
+                let p = self.lty(o, *p)?;
+                if self.cls(ty) != Cls::Scalar {
+                    return no("a constant parameter that is no scalar");
+                }
+                E::new(ty, V::S(self.raw(op::ACONST, Mode::NONE, ty, crate::ceval::CPAR.bits(), p.bits())))
+            }
+            lc::Const::Format => return no("a constant format"),
             lc::Const::Ref(c) => return self.s_lent_constant(o, ty, *c),
         })
     }
@@ -730,7 +675,9 @@ impl<'g> Fx<'g> {
     /// Reads it now or as late as the instruction that uses it: the lab promises that nothing is between.
     pub(super) fn s_operand(&mut self, o: &mut Of, x: lc::Operand) -> Res<E> {
         match x.view() {
+            View::Value(_) if x == lc::Operand::NOTHING => no("a value of code that is never reached"),
             View::Value(n) => {
+                let n = n.index() as u32;
                 if o.variants.contains_key(&n) {
                     return no("the number of a variant as a value");
                 }
@@ -815,12 +762,21 @@ impl<'g> Fx<'g> {
                     Ge => op::GE,
                 };
                 let ty = self.lty(o, x.ty)?;
-                let (l, r, of) = (self.s(l), self.s(r), l.ty());
-                E::new(ty, V::S(self.bin(k, of, l, r)))
+                self.s_bin(k, ty, l, r)
             }
             LOp::Un => {
                 let e = self.s_operand(o, a)?;
+                if self.wide(e.ty()) {
+                    let e = if x.flags == lc::Inst::NEGATE { self.wneg(e, false) } else { self.wnot(e) };
+                    o.vals.insert(i, e);
+                    return Ok(());
+                }
                 let r = self.s(e);
+                if e.ty() == t::F16 {
+                    let r = self.half_neg(r);
+                    o.vals.insert(i, E::new(t::F16, V::S(r)));
+                    return Ok(());
+                }
                 let r = match (x.flags, e.ty() == t::BOOL) {
                     (0, _) => {
                         let r = self.e1(op::NEG, e.ty(), r, 0);
@@ -855,23 +811,36 @@ impl<'g> Fx<'g> {
             LOp::Repeat => {
                 let ty = self.lty(o, x.ty)?;
                 let e = self.s_operand(o, a)?;
-                let d = self.memlocal(ty);
-                if self.cls(e.ty()) != Cls::Scalar {
-                    return no("repeat");
+                let Some(Tk::Array(el, n)) = g.itself(ty) else { return no("repeat") };
+                if self.cls(ty) == Cls::Unit {
+                    o.vals.insert(i, E::new(ty, V::Unit));
+                    return Ok(());
                 }
-                let r = self.s(e);
-                let n = Len::of(x.b).bits();
-                (self.u(d.p), self.u(r));
-                let at = self.b.extra.len() as u32;
-                self.b.extra.extend([d.p, 0, r, n]);
-                self.raw(op::FILL, Mode::NONE, e.ty(), at, 0);
+                let d = self.memlocal(ty);
+                let (r, how) = match e.v() {
+                    V::S(r) => (r, Mode::NONE),
+                    V::M(p, off) | V::L(p, off) => (self.addr(p, off), Mode::FROM_ADDRESS),
+                    V::F(..) => {
+                        let t = self.memlocal(el);
+                        self.put(t, e);
+                        (t.p, Mode::FROM_ADDRESS)
+                    }
+                    V::Unit => (self.imm(0), Mode::NONE),
+                    _ => return no("repeat"),
+                };
+                if e.v() != V::Unit {
+                    (self.u(d.p), self.u(r));
+                    let at = self.b.extra.len() as u32;
+                    self.b.extra.extend([d.p, 0, r, n.bits()]);
+                    self.raw(op::FILL, how, el, at, 0);
+                }
                 self.last_side = self.pos();
                 E::new(ty, V::M(d.p, 0))
             }
             LOp::Call => self.s_called(o, x)?,
             LOp::Variant => {
                 let next = o.ex.get(p + 1).map(|n| o.fun.insts[*n as usize]);
-                if next.is_some_and(|n| n.op == LOp::Switch && n.a == lc::Operand::value(i as usize).bits()) {
+                if next.is_some_and(|n| n.op == LOp::Switch && n.a == lc::Operand::result(Some(lc::InstId::new(i as usize))).bits()) {
                     o.variants.insert(i, lc::PlaceId(x.a));
                     return Ok(());
                 }
@@ -944,8 +913,8 @@ impl<'g> Fx<'g> {
             LOp::Switch => {
                 let cases = o.code.cases[x.b as usize..][..x.n as usize].to_vec();
                 let go_on = o.go.contains(&p);
-                if let View::Value(n) = a.view() {
-                    if let Some(at) = o.variants.get(&n).copied() {
+                if let (View::Value(n), true) = (a.view(), a != lc::Operand::NOTHING) {
+                    if let Some(at) = o.variants.get(&(n.index() as u32)).copied() {
                         // Nobody comes to what is behind the last one.
                         let all = !go_on
                             && o.ex.get(p + 1).is_some_and(|n| {
@@ -967,6 +936,15 @@ impl<'g> Fx<'g> {
                     }
                 }
                 let e = self.s_operand(o, a)?;
+                if self.wide(e.ty()) {
+                    for (v, to) in cases {
+                        let v = self.wlit(e.ty(), v);
+                        let c = self.s_bin(op::EQ, t::BOOL, e, v);
+                        let c = self.s(c);
+                        self.br(true, c, o.to(to.0));
+                    }
+                    return Ok(());
+                }
                 let r = self.s(e);
                 for (v, to) in cases {
                     let v = self.imm(v as i64);
@@ -1003,7 +981,8 @@ impl<'g> Fx<'g> {
                 let ty = self.lty(o, x.ty)?;
                 self.s_coerce(e, lc::Coercion::of_byte(x.flags).unwrap(), ty)?
             }
-            LOp::Closure => self.s_make_closure(o, x.ty)?,
+            LOp::Closure => self.s_make_closure(o, x)?,
+            LOp::Format => self.s_format(o, x)?,
         };
         o.vals.insert(i, v);
         Ok(())
@@ -1011,11 +990,28 @@ impl<'g> Fx<'g> {
     fn s_coerce(&mut self, e: E, how: lc::Coercion, ty: Ty) -> Res<E> {
         Ok(match how {
             lc::Coercion::Unsize => self.coerce(e, ty),
-            _ => {
+            lc::Coercion::FnPointer | lc::Coercion::ClosurePointer => {
                 let e = self.reify(e);
                 E::new(ty, e.v())
             }
+            lc::Coercion::ConstPointer | lc::Coercion::UnsafePointer => {
+                let e = self.pre0::<false>(e);
+                E::new(ty, e.v())
+            }
         })
+    }
+    fn s_bin(&mut self, o: Op, ty: Ty, l: E, r: E) -> E {
+        let of = l.ty();
+        if self.wide(of) {
+            return self.warith(o, l, r);
+        }
+        if of == t::F16 {
+            let (l, r) = (self.s(l), self.s(r));
+            return E::new(ty, V::S(self.half_op(o, l, r)));
+        }
+        let l = self.s(l);
+        let r = if self.wide(r.ty()) { self.wamount(r, if o == op::SHL { pn::SHL } else { pn::SHR }) } else { self.s(r) };
+        E::new(ty, V::S(self.bin(o, of, l, r)))
     }
     fn length(&mut self, e: E) -> Res<Ref> {
         match (self.g.itself(e.ty()), e.v()) {
@@ -1038,7 +1034,25 @@ impl<'g> Fx<'g> {
     }
 }
 
-pub use common::ticks::ticks;
+/// The bits of a literal.
+pub fn float_bits(ty: Ty, text: &str) -> Res<u128> {
+    let text = text.replace('_', "");
+    let text = ["f16", "f32", "f64", "f128"].iter().find_map(|s| text.strip_suffix(s)).unwrap_or(&text);
+    let bad = |_| format!("the literal {text}");
+    Ok(match ty {
+        t::F32 => text.parse::<f32>().map_err(bad)?.to_bits() as u128,
+        t::F64 => text.parse::<f64>().map_err(bad)?.to_bits() as u128,
+        t::F16 => soft::parse(text, soft::HALF),
+        t::F128 => soft::parse(text, soft::QUAD),
+        _ => return no("a float of another type"),
+    })
+}
+
+/// Nanoseconds.
+pub fn ticks() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+}
 thread_local! {
     /// At the start, after the check, after the lowering; what the names of the trial took in that.
     pub static AT: Cell<[u64; 4]> = const { Cell::new([0; 4]) };

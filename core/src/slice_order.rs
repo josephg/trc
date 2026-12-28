@@ -1,7 +1,7 @@
 //! TRIAL: puts the instructions of the new reader in an order that `verify.rs` allows: each jump back goes to the
 //! beginning of a loop around it. Loops stay in one piece; else what stood first comes first.
 use super::slice::*;
-use common::code::{self as lc, Op as LOp};
+use derust_run_world::body::code::{self as lc, Op as LOp};
 
 pub struct Order {
     pub ex: Vec<u32>,

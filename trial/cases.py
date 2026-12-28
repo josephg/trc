@@ -1,14 +1,11 @@
 """Programs of the lab against rustc: output and exit code, with and without -O, and again with a panic at the n-th
 `tick()`. Fails if a program differs, or if fewer bodies than LEAST came from the new reader."""
-import subprocess, os, glob, collections, tempfile, sys
+import os, glob, collections, tempfile, sys, world
+from world import run
 from concurrent.futures import ThreadPoolExecutor
 D = os.environ["DERUST"]; H = os.path.dirname(os.path.abspath(__file__)); T = tempfile.mkdtemp()
 WHAT = sys.argv[1:] or ["cases/gen*.rs", "cases/hard*.rs"]
 STEP = "STEP" in os.environ; LEAST = int(os.environ.get("LEAST", 0)); SHOW = int(os.environ.get("SHOW", 12))
-def run(cmd, env=None, t=60):
-    try:
-        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, **(env or {})}, timeout=t); return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
-    except subprocess.TimeoutExpired: return 99, "", "timeout"
 r = run(["rustc", "+1.101.0", "--edition=2024", "--crate-type=rlib", "--crate-name=lab", "-o", f"{T}/liblab.rlib", f"{H}/cases/lab.rs"])
 if r[0]: sys.exit("rustc and lab.rs: " + r[2])
 def lab(o):
@@ -16,6 +13,7 @@ def lab(o):
     l = [x for x in glob.glob(f"{T}/d{len(o)}/*lab*") if x.endswith(".rlib")]
     if r[0] or not l: sys.exit("lab.rs: " + r[2])
     return l[0]
+W = world.World(T, f"{H}/cases/lab.rs")
 LIB = {(): lab([]), ("-O",): lab(["-O"])}
 def one(p):
     n = os.path.basename(p)[:-3]
@@ -32,9 +30,10 @@ def one(p):
                 if want[k][0] == 0: del want[k]; break
                 k = k + 1 if STEP else k * 2
         return want
-    old = []
+    old = []; at, why = W.of(p)
+    if not at: return n, "no world", why, [], 0
     for o in LIB:
-        c, _, e = run([D, "-j1", *o, "--edition", "2024", "--extern", f"lab={LIB[o]}", p, "-o", f"{T}/{n}.n"], {"SLICE": p, "VERIFY": "1"})
+        c, _, e = run([D, "-j1", *o, "--edition", "2024", "--extern", f"lab={LIB[o]}", p, "-o", f"{T}/{n}.n"], {"SLICE": at, "VERIFY": "1"})
         l = [l for l in e.splitlines() if l.startswith("SLICE ")]
         if not o: log = l
         if c: bad = bad or ("build", " ".join(o) + e[-700:]); continue
@@ -49,6 +48,7 @@ def one(p):
         run([D, "-j1", "--edition", "2024", "--extern", f"lab={LIB[()]}", p, "-o", f"{T}/{n}.o"])
         l = [k for k, a in wanted(()).items() if run([f"{T}/{n}.o"], {"LAB_TICK": str(k)}, 10)[:2] != a[:2]]
         print(f"   {n}: new reader wrong at ticks {old}, today's at {l}")
+    if not bad: W.drop(at)
     for x in ("n", "r0", "r1"):
         try: os.remove(f"{T}/{n}.{x}")
         except OSError: pass
@@ -69,5 +69,6 @@ for k, (a, b, c) in kinds.items():
     print("   missing", b.most_common(20))
     for x in c[:SHOW]: print("   ", *x)
 wrong = sum(len(c) for _, _, c in kinds.values())
+print("most memory in MB, output in MB, by whom:", world.MOST)
 print(f"RESULT programs {len(files)} wrong {wrong} bodies new {total['bodies new']} of {total['bodies new'] + total['bodies old']}, least {LEAST}")
 sys.exit(1 if wrong or not files or total["bodies new"] < LEAST else 0)

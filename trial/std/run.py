@@ -1,13 +1,16 @@
 """Programs with std and println! against rustc, with and without -O. LEAST: fewer bodies from the new reader fail."""
-import subprocess, os, glob, tempfile, sys
+import os, glob, tempfile, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + "/.."); import world; from world import run
 D = os.environ["DERUST"]; T = tempfile.mkdtemp(); bad = took = miss = n = 0
 H = os.path.dirname(os.path.abspath(__file__)) + "/" + os.environ.get("DIR", ".")
-def run(c, e={}): p = subprocess.run(c, capture_output=True, env={**os.environ, **e}, timeout=100); return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
+W = world.World(T)
 for f in sorted(glob.glob(H + "/*.rs")):
+    at, why = W.of(f, "s_" + os.path.basename(f)[:-3])
+    if not at: bad += 1; print("NO WORLD", f, why); continue
     for o in [], ["-O"]:
         r = run(["rustc", "+1.101.0", *o, "--edition=2024", "-Awarnings", f, "-o", T + "/r"])
         if r[0]: print(f, r[2][-900:]); bad += 1; break
-        c = run([D, "-j1", *o, "--edition", "2024", f, "-o", T + "/n"], {"SLICE": f, "VERIFY": "1"}); n += 1
+        c = run([D, "-j1", *o, "--edition", "2024", f, "-o", T + "/n"], {"SLICE": at, "VERIFY": "1"}); n += 1
         l = [x for x in c[2].splitlines() if x.startswith("SLICE")]
         if not o: took += sum("took" in x for x in l); miss += sum("missing" in x for x in l); print("\n".join(x for x in l if "took" not in x))
         if c[0]: print("BUILD", f, o, c[2][-900:]); bad += 1; continue

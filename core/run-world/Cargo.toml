@@ -1,0 +1,10 @@
+[package]
+name = "derust-run-world"
+version = "0.1.0"
+edition = "2024"
+description = "TRIAL: the world of a program from rustc's driver, for core/src/slice.rs"
+
+[dependencies]
+derust-body = { path = "../body" }
+rustc-hash = "2"
+traits = { path = "../body/lab/solver" }
