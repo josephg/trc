@@ -459,6 +459,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.s.out.locals.push(Local { ty, owner: self.s.f.id, name });
         self.s.path.push(None);
         self.s.loose.push(false);
+        self.s.holds.push(Operand::NOTHING);
         LocalId::new(self.s.out.locals.len() - 1)
     }
     pub fn place_id(&mut self, pl: Pl) -> PlaceId {
@@ -610,6 +611,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 let pl = Pl::of(local);
                 let place = self.place_id(pl);
                 self.emit_store(val.ty, place, op);
+                self.s.holds[local.index()] = op;
                 if self.sol.drops(val.ty) != Tri::No {
                     self.schedule_temp(local, hold)
                 }
@@ -636,14 +638,16 @@ impl<'w, W: Door> Check<'w, '_, W> {
         };
         let is = match val.is {
             Is::Behind(op) if !raw => Is::Op(op),
-            // A constant lives for ever; of `&mut`, only the empty array does.
+            // Of `&mut`, only the empty array lives for ever.
             Is::Op(op)
-                if let View::Const(at) = op.view()
-                    && (!mutable
-                        || matches!(self.sol.ty.kind(val.ty), TyKind::Array(_, len)
-                            if self.sol.ty.len_of(len) == Some(0)))
-                    && self.sol.drops(val.ty) == Tri::No =>
+                if (!mutable
+                    || matches!(self.sol.ty.kind(val.ty), TyKind::Array(_, len)
+                        if self.sol.ty.len_of(len) == Some(0)))
+                    && let Some(at) = self.constant_behind(op, val.first) =>
             {
+                Is::Op(self.constant(ty, Const::Ref(at)))
+            }
+            Is::Place(pl) if !mutable && let Some(at) = self.constant_field(pl, val.first) => {
                 Is::Op(self.constant(ty, Const::Ref(at)))
             }
             _ => {

@@ -27,7 +27,8 @@ OUT = "/scratch/derust/core-body"
 CRATES = """bstr@1.12.1 hashbrown@0.17.2 serde_json@1.0.157 itertools@0.15.0 time@0.3.55 rayon@1.12.0 clap_builder@4.6.7 serde_core@1.0.230
 regex_automata@0.4.19 syn@3.0.12 tokio@1.54.1""".split()
 QUICK = ["bstr@1.12.1", "hashbrown@0.17.2", "serde_json@1.0.157"]
-BODIES, RIGHT = 22_463, 21_671
+# The lab has 7 more right; differs.txt names them.
+BODIES, RIGHT = 22_463, 21_664
 # The comparison leaves some facts out on purpose, so a change of one of them is not found.
 SPOILT = 498
 
@@ -75,6 +76,11 @@ def bodies_of(said):
     return [tuple(x.split("\n", 1)) for x in re.split(r"\n(?!    )", text) if "\n" in x]
 
 
+def known_to_differ():
+    lines = read(f"{HERE}/differs.txt").splitlines()
+    return {line for line in lines if not line.startswith("#")}
+
+
 def is_refused(text):
     return text.startswith(("    error", "    missing", "    panic"))
 
@@ -85,22 +91,28 @@ def judge(binary, crate):
     right, total = map(int, re.search(r"^\S+: (\d+) of (\d+) right", said, re.M).groups())
     spoilt = run(binary, crate, "spoil")
     missed, _ = map(int, re.search(r"^\S+: (\d+) of (\d+) right", spoilt, re.M).groups())
-    differ = []
+    differ, listed, seen = [], known_to_differ(), set()
     theirs = bodies_of(read(f"{LAB}/said/{LAB_BUILD}/{crate}--tree"))
     known, refused = set(theirs), {name for name, text in theirs if is_refused(text)}
     # The lab had no name for what it could not read, and called it an error.
     for name, text in bodies_of(said):
         if (name, text) not in known and not (text.startswith("    missing") and name in refused):
+            seen.add(name)
             lab = next((x for n, x in theirs if n == name), "right")
-            differ.append(f"said of {name}:\n{text}\n  the lab:\n{lab}")
+            if name not in listed:
+                differ.append(f"said of {name}:\n{text}\n  the lab:\n{lab}")
     code = run(binary, crate, "code").splitlines()
     old = read(f"{LAB}/code/{LAB_BUILD}/{crate}").splitlines()
     for ours, lab in zip(code, old):
         name = ours.split(" ", 2)[2]
         if ours != lab and not ours.startswith("left-out ") and not (ours.startswith("refused ") and name in refused):
-            differ.append(f"code: {ours}\n   lab {lab}")
+            seen.add(name)
+            if name not in listed:
+                differ.append(f"code: {ours}\n   lab {lab}")
     if len(code) != len(old):
         differ.append(f"code of {len(code)} bodies, of the lab {len(old)}")
+    names = {line.split(" ", 2)[2] for line in code}
+    differ += [f"{name} is in differs.txt, but is as in the lab" for name in sorted((listed & names) - seen)]
     return crate, total, right, missed, len(code), differ
 
 

@@ -53,6 +53,12 @@ pub mod index {
         where
             Idx: Sized;
     }
+    impl<T, const N: usize> Index<usize> for [T; N] {
+        type Output = T;
+        fn index(&self, at: usize) -> &T {
+            &self[at]
+        }
+    }
     #[lang = "index_mut"]
     pub trait IndexMut<Idx: PointeeSized>: Index<Idx> + PointeeSized {
         fn index_mut(&mut self, index: Idx) -> &mut Self::Output
@@ -209,6 +215,10 @@ pub mod unsize {
     pub trait CoerceUnsized<T: PointeeSized> {}
     impl<'a, 'b: 'a, T: PointeeSized + Unsize<U>, U: PointeeSized> CoerceUnsized<&'a U> for &'b T {}
     impl<'a, T: PointeeSized + Unsize<U>, U: PointeeSized> CoerceUnsized<&'a mut U> for &'a mut T {}
+    #[lang = "dispatch_from_dyn"]
+    pub trait DispatchFromDyn<T> {}
+    impl<'a, T: PointeeSized + Unsize<U>, U: PointeeSized> DispatchFromDyn<&'a U> for &'a T {}
+    impl<'a, T: PointeeSized + Unsize<U>, U: PointeeSized> DispatchFromDyn<&'a mut U> for &'a mut T {}
 }
 pub mod range {
     #[lang = "RangeFull"]

@@ -6,6 +6,18 @@ OUT=${OUT:-/scratch/derust/core-body}; X=$OUT/small; rm -rf "$X/out" "$X/meta"; 
 # the order of drops
 { echo "const LIST: &[fn()] = &["; sed -n '/^pub mod drops {/,$ s/^ *pub fn \([a-z_]*\)().*/programs::drops::\1,/p' programs.rs; echo "];"; } > "$X/list.rs"
 SMALL_LIST="$X/list.rs" rustc +$V --edition 2024 --cap-lints=allow run.rs -o "$X/run"; "$X/run" > "$X/order.txt"
+# which values live for ever: with `&'static` each of `no` must be refused, and nothing else
+{ cat <<'R'
+#![allow(unused, arithmetic_overflow, unconditional_panic)]
+pub use std::{cell, ops, option};
+pub mod ops_function { pub use std::ops::Fn; }
+pub mod values { pub struct R(i32); impl Drop for R { fn drop(&mut self) {} } pub fn make(n: i32) -> R { R(n) } }
+fn main() {}
+R
+echo 'pub mod forever {'; sed -e '/^\/\/!/d; s/crate::ops::function::/crate::ops_function::/; s/crate::ops::range::/crate::ops::/' -e '/^pub mod no {/,/^}/ s/: &\(.*\) = /: \&'"'static"' \1 = /' forever.rs; echo '}'; } > "$X/forever.rs"
+rustc +$V --edition 2024 --cap-lints=allow --error-format=short "$X/forever.rs" --emit=metadata -o "$X/forever.meta" 2> "$X/forever.err" && { echo "no function is refused"; exit 1; }
+WANTED=$(sed -n '/^pub mod no {/,/^}/p' forever.rs | grep -c "pub fn"); FOUND=$(grep -c "E0716" "$X/forever.err"); ALL=$(grep -c "error\[" "$X/forever.err")
+[ "$WANTED/$WANTED" = "$FOUND/$ALL" ] || { echo "of $WANTED functions rustc refuses $FOUND, with $ALL errors:"; cat "$X/forever.err"; exit 1; }
 # what rustc says of each body
 DEV=${DEV:-/scratch/derust/joined/dev-$TRIPLE}; LIB=$(rustc +$V --print sysroot)/lib
 RUSTC_BOOTSTRAP=1 rustc +$V --edition 2024 --cap-lints=allow -Copt-level=1 ../dump/main.rs -o "$X/dump" -L "$DEV/rustc-dev/lib/rustlib/$TRIPLE/lib" -Clink-arg=-L"$LIB" -Clink-arg=-Wl,-rpath,"$LIB"
