@@ -24,8 +24,17 @@ impl<T: Target> Pass<'_, T> {
         match self.code.callees[x.b as usize] {
             Callee::Fn { id, args, .. } => {
                 let callee = self.s.rows.callee(self.t, id)?;
+                if let Some(what) = callee.intrinsic
+                    && let Some(way) = self.intrinsic(what, args, list, ret)?
+                {
+                    self.s.values[self.inst as usize] = Value { way, row: Some(ret) };
+                    return Ok(());
+                }
+                if !callee.has_body {
+                    return no(Refused::Intrinsic);
+                }
                 self.arguments(list)?;
-                let target = self.named(callee, args)?;
+                let target = self.named(callee, args, ret)?;
                 if callee.is_clone {
                     return self.clone_of(ret);
                 }
@@ -48,11 +57,14 @@ impl<T: Target> Pass<'_, T> {
         }
     }
     /// How a call names this fn with these arguments.
-    pub fn named(&mut self, callee: crate::target::Callee, args: Tys) -> Res<u32> {
+    pub fn named(&mut self, callee: crate::target::Callee, args: Tys, ret: RowId) -> Res<u32> {
         if !callee.generic {
             return Ok(callee.number);
         }
         let at = self.w.b.gargs.len() as u32;
+        if callee.takes_result {
+            self.w.b.gargs.push(self.s.rows.row(ret).ty);
+        }
         self.type_arguments(args)?;
         Ok(self.generic(callee.number, at))
     }

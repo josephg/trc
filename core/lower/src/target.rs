@@ -1,6 +1,6 @@
 //! What the pass asks of the compiler. All of it is cold: `Rows` keeps the answers.
 
-use crate::ir::{Body, Ty};
+use crate::ir::{Body, Op, Ty};
 use crate::rows::{Row, Variant};
 use derust_body::code::{ClosureId, Code};
 use derust_body::items::{ConstId, FnId};
@@ -27,7 +27,7 @@ pub enum Refused {
     Packed,
     /// A parameter or local whose type has no size.
     Unsized,
-    /// An intrinsic without a body.
+    /// An intrinsic for which core has no body.
     Intrinsic,
     /// A fn that is not Rust's.
     ForeignFn,
@@ -73,6 +73,7 @@ pub struct Known {
     pub never: Ty,
     pub bool_: Ty,
     pub usize_: Ty,
+    pub isize_: Ty,
     pub floats: [Ty; 2],
     /// Of 1 to 8 bytes, without a sign and with one.
     pub ints: [Ty; 8],
@@ -89,6 +90,8 @@ pub struct Known {
     pub routines: [u32; Routine::COUNT],
     /// What a `SIZEOF` asks to know whether an instance has checks for overflow.
     pub asks_overflow: u32,
+    /// The same for the size of a type.
+    pub asks_size: u32,
     /// By `CallBy`: what stands for it among type arguments.
     pub call_by: [Ty; 3],
 }
@@ -144,6 +147,31 @@ pub struct Callee {
     pub is_clone: bool,
     /// A panic in it tells the place of the call: surely, or if the fn that is found for a trait says so.
     pub told: Option<u32>,
+    /// It may be written in place of a call.
+    pub intrinsic: Option<Intrinsic>,
+    /// There is something to call.
+    pub has_body: bool,
+    /// The type of its result comes before its type arguments.
+    pub takes_result: bool,
+}
+/// What a fn of core does, if it is a few instructions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Intrinsic {
+    /// What a `SIZEOF` with this number says of the type argument.
+    Asks(u32),
+    Transmute,
+    /// Of the enum behind a reference.
+    Discriminant,
+    /// The value behind a pointer.
+    Read,
+    /// A pointer so many elements further.
+    Offset,
+    /// Arithmetic that is never checked.
+    Wraps(Op),
+    /// Ends the program without a word.
+    Stop,
+    /// Nobody gets there.
+    Nowhere,
 }
 
 pub struct Field {

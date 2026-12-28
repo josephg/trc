@@ -8,7 +8,7 @@ use crate::layouts::Is;
 use crate::places::pn;
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Known, Lowerer, Overflow, Passing,
+    CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
     Refused, Routine, Row, Target, Tells, Variant, Wanted,
 };
 use derust_run_world::body::code as lc;
@@ -89,10 +89,34 @@ impl<'g> Asked<'_, 'g> {
         let g = self.fx.g;
         let fun = &g.fns[f];
         if fun.cabi || fun.vari {
+            WHY.set(g.name(fun.name).into());
             return Err(Refused::ForeignFn);
         }
         if fun.intr != 0 && !fun.has_body() {
-            return Err(Refused::Intrinsic);
+            if let Some(same) = fun.code.same().filter(|_| fun.intr == crate::builtin::intr::TWIN) {
+                return Ok(Callee { takes_result: true, ..self.callee_of(same)? });
+            }
+            // Its name leads to the body that core gives it here.
+            let def = g.names.get(fun.module, fun.name).val;
+            let body = (dk(def) == d::FN).then(|| FnId::of(def)).filter(|b| *b != f);
+            let body = body.filter(|b| g.fns[*b].has_body() && g.fns[*b].np == fun.np);
+            let intrinsic = self.intrinsic_of(fun.intr);
+            let Some(body) = body else {
+                WHY.set(g.name(fun.name).into());
+                intrinsic.ok_or(Refused::Intrinsic)?;
+                let (number, generic) = (f.bits(), fun.np != 0);
+                let is_clone = false;
+                return Ok(Callee {
+                    number,
+                    generic,
+                    is_clone,
+                    told: None,
+                    intrinsic,
+                    has_body: false,
+                    takes_result: false,
+                });
+            };
+            return self.callee_of(body);
         }
         let told = if !g.loud || !fun.track && fun.home.as_trait().is_none() {
             None
@@ -108,6 +132,26 @@ impl<'g> Asked<'_, 'g> {
             generic: fun.np != 0,
             is_clone: f == g.traits[CLONE].f0,
             told,
+            intrinsic: self.intrinsic_of(fun.intr),
+            has_body: true,
+            takes_result: false,
+        })
+    }
+    /// Those of which `core/lower` knows the instructions.
+    fn intrinsic_of(&self, number: u8) -> Option<Intrinsic> {
+        use crate::builtin::intr;
+        Some(match number {
+            intr::SIZE | intr::ALIGN | intr::NEEDS_DROP => Intrinsic::Asks(number as u32),
+            intr::TRANSMUTE => Intrinsic::Transmute,
+            intr::DISCR => Intrinsic::Discriminant,
+            intr::READ => Intrinsic::Read,
+            intr::OFFSET => Intrinsic::Offset,
+            intr::WADD..=intr::UMUL => {
+                Intrinsic::Wraps([li::Op::WADD, li::Op::WSUB, li::Op::WMUL][(number - intr::WADD) as usize % 3])
+            }
+            intr::HALT => Intrinsic::Stop,
+            intr::NOWHERE => Intrinsic::Nowhere,
+            _ => return None,
         })
     }
     /// The value of a constant that lies in an object: that of a wide number may help the operators.
@@ -132,6 +176,7 @@ impl Target for Asked<'_, '_> {
             never: out(t::NEVER),
             bool_: out(t::BOOL),
             usize_: out(t::USIZE),
+            isize_: out(t::ISIZE),
             floats: [out(t::F32), out(t::F64)],
             ints: [ints[0], ints[1], ints[2], ints[3], signed[0], signed[1], signed[2], signed[3]],
             call_value: FCALL.bits(),
@@ -142,6 +187,7 @@ impl Target for Asked<'_, '_> {
             wide: out(t::U128),
             routines: std::array::from_fn(|n| FRT.nth(ROUTINES[n].1).bits()),
             asks_overflow: crate::builtin::intr::OFLOW as u32,
+            asks_size: crate::builtin::intr::SIZE as u32,
             call_by: [CallBy::FnOnce, CallBy::FnMut, CallBy::Fn].map(|by| out(by.tag())),
         }
     }
@@ -153,6 +199,20 @@ impl Target for Asked<'_, '_> {
     fn row(&mut self, ty: li::Ty) -> Res<Row> {
         let (g, ty) = (self.fx.g, back(ty));
         let fx = &*self.fx;
+        // A constant argument stands among types, but nothing is of it.
+        if mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Val(..))) {
+            return Ok(Row {
+                ty: out(ty),
+                form: Form::Other,
+                class: Class::Unit,
+                scalar: 0,
+                passing: Passing::Nothing,
+                laid: false,
+                packed: false,
+                drops: false,
+                count: 0,
+            });
+        }
         // Its layout by itself, for a comparison with the stand-in of the bench.
         if fx.conc(ty) && !g.no_size(ty) {
             let start = std::time::Instant::now();
@@ -546,6 +606,9 @@ impl<'g> Fx<'g> {
                 self.dead = true;
             }
             Err(Refused::Type) => return no(format!("LOWER type: {}", WHY.take())),
+            Err(why @ (Refused::Intrinsic | Refused::ForeignFn)) => {
+                return no(format!("LOWER {why:?} {}", WHY.take()));
+            }
             Err(why) => return no(format!("LOWER {why:?}")),
         }
         if is_usual {

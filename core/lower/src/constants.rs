@@ -259,7 +259,7 @@ impl<T: Target> Pass<'_, T> {
                 for value in values {
                     self.argument(value, true)?;
                 }
-                let target = self.named(callee, *args)?;
+                let target = self.named(callee, *args, id)?;
                 let to = (row.class == Class::Memory).then(|| (self.w.new_memory(row.ty), 0));
                 self.emit_to(target, id, Types::IfNeeded, to)?.1
             }

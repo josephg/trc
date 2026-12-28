@@ -7,6 +7,7 @@
 mod calls;
 mod constants;
 mod flow;
+mod intrinsics;
 pub mod ir;
 mod lower;
 mod order;
@@ -20,4 +21,4 @@ mod write;
 pub use ir::Body;
 pub use lower::{Lowered, Lowerer, Wanted};
 pub use rows::{Class, Form, Passing, Row, Tells, Variant};
-pub use target::{CallBy, Callee, Constants, Field, FormatArg, Known, Overflow, Refused, Routine, Target};
+pub use target::{CallBy, Callee, Constants, Field, FormatArg, Intrinsic, Known, Overflow, Refused, Routine, Target};

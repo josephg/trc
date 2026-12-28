@@ -53,6 +53,7 @@ impl<'w> Layouts<'w> {
             never: int(P::Never),
             bool_: int(P::Bool),
             usize_: int(P::Usize),
+            isize_: int(P::Isize),
             floats: [int(P::F32), int(P::F64)],
             ints: [P::U8, P::U16, P::U32, P::U64, P::I8, P::I16, P::I32, P::I64].map(int),
             call_value: NUMBERS,
@@ -63,6 +64,7 @@ impl<'w> Layouts<'w> {
             wide: int(P::U128),
             routines: std::array::from_fn(|n| NUMBERS + 6 + n as u32),
             asks_overflow: 1,
+            asks_size: 2,
             call_by: [P::U8, P::U16, P::U32].map(int),
         };
         Layouts {
@@ -426,6 +428,9 @@ impl Target for Layouts<'_> {
             generic: func.generics.kinds.iter().any(|kind| *kind != ParamKind::Lifetime),
             is_clone,
             told: in_trait.then_some(derust_lower::ir::told::MAYBE_CALL),
+            intrinsic: None,
+            has_body: true,
+            takes_result: false,
         })
     }
     fn call_by(&mut self, method: FnId) -> CallBy {
