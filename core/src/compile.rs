@@ -375,10 +375,7 @@ pub fn check_some(g: &G, fns: &[FnId]) -> Result<(), Stop> {
     let errs = Errors::default();
     let mut fx = fx::Fx::new(g);
     for f in fns {
-        let read = errs.in_body(&mut fx, *f, |fx| {
-            fx.func(*f);
-            fx.publish();
-        });
+        let read = errs.in_body(&mut fx, *f, |fx| fx.read_fn(*f, fx::BodyForm::Checked));
         // For the code that is made of it next.
         if read.is_some() {
             crate::instances::body_slot(g, *f).put(fx.b.keep(g));

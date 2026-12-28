@@ -1,5 +1,6 @@
 //! Bodies, ready to be run.
 use super::*;
+use crate::fx::BodyForm;
 use std::rc::Rc;
 
 /// A body with what the interpreter asks of it all the time.
@@ -189,9 +190,7 @@ fn body_of(g: &G, f: FnId, wide: bool) -> &'static Kept {
 /// In its turn.
 fn read(g: &G, f: FnId, wide: bool) -> &'static Kept {
     let mut fx = Evaluator::new(g);
-    (fx.wide, fx.cread) = (wide, true);
-    crate::image::within(g, g.fns[f].module, || fx.func(f));
-    fx.wide = false;
+    crate::image::within(g, g.fns[f].module, || fx.read_fn(f, BodyForm::Constant { wide }));
     // What it is comes from the body as others see it: its closures have other numbers there, but look the same.
     let mut last = g.fns[f].opaques.get().filter(|_| fx.opqs);
     while let Some(it) = last {
@@ -199,7 +198,6 @@ fn read(g: &G, f: FnId, wide: bool) -> &'static Kept {
         last = g.atys[it].before();
     }
     let kept = fx.b.keep(g);
-    fx.cread = false;
     drop(fx);
     g.cbodies.lock().unwrap().insert((f.into(), wide), kept);
     kept

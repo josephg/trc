@@ -9,7 +9,7 @@ use crate::{
     cg::Gen,
     compile::Size,
     dump,
-    fx::{self, Fx},
+    fx::{self, BodyForm, Fx},
     glob::{self, *},
     impls::reveal_impls,
     inline::Inl,
@@ -237,8 +237,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     fn keep(&self, w: &mut Worker<'a, C>, f: FnId, and: impl FnOnce(&Fx)) {
         let g = self.g;
         let read = self.errs.in_body(&mut w.fx, f, |fx| {
-            fx.func(f);
-            fx.publish();
+            fx.read_fn(f, BodyForm::Checked);
             and(fx);
         });
         if read.is_some() {
@@ -274,10 +273,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             return self.for_all(w, f, opaque);
         }
         if self.only_check {
-            errs.in_body(&mut w.fx, f, |fx| {
-                fx.func(f);
-                fx.publish();
-            });
+            errs.in_body(&mut w.fx, f, |fx| fx.read_fn(f, BodyForm::Checked));
             return;
         }
         // Those `read_short` has read.
@@ -326,10 +322,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         };
         // It stays, though most bodies of libraries are never needed: to read the others twice takes longer, a tenth of
         // all in a program that uses most of its libraries. That costs memory, 110 MB for bigtree.
-        let read = errs.in_body(&mut w.fx, f, |fx| {
-            fx.func(f);
-            fx.publish();
-        });
+        let read = errs.in_body(&mut w.fx, f, |fx| fx.read_fn(f, BodyForm::Checked));
         if read.is_some() {
             claim.fill(w.fx.b.keep(g));
         }
@@ -351,10 +344,9 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// Reads fn `f`, which has no parameters, and makes its code.
     fn code(&self, fx: &mut Fx<'a>, inl: &mut Option<Inl<'a>>, code: &mut C, f: FnId, batch: BatchId) -> FnPlace {
         let g = self.g;
-        fx.func(f);
+        fx.read_fn(f, BodyForm::Checked);
         // With opaque types it is compiled after all bodies are checked, as an instance.
         if fx.opqs {
-            fx.publish();
             body_slot(g, f.into()).put(fx.b.keep(g));
             g.lates.lock().unwrap().push(f);
             return self.instance_of(f);

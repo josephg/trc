@@ -28,6 +28,9 @@ mod call;
 mod convert;
 #[path = "emit.rs"]
 mod emit;
+#[path = "reading.rs"]
+mod reading;
+pub use reading::BodyForm;
 #[path = "implcheck.rs"]
 mod implcheck;
 #[path = "infer.rs"]
