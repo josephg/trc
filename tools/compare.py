@@ -31,7 +31,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOST = "simbox"
 THERE = "/scratch/derust/speed"
 Q = os.environ.get("Q", os.path.expanduser("~/src/derust/queue/bin/q"))
-PROFILE = "release"
 KNOWN = f"{ROOT}/tests/speed_baseline.tsv"
 INPUTS = os.path.expanduser("~/src/derust-results/benchmarks/baseline/inputs.tar.xz")  # crates and sources, as target/speed on simbox has them
 QUICK = ["files", "crates"]
@@ -46,14 +45,14 @@ def send_inputs():
             subprocess.run(["ssh", HOST, f"mkdir -p {THERE} && tar xJ -C {THERE}"], stdin=f, check=True)
 
 
-def submit(job, sides, again):
+def submit(job, sides, again, profile):
     """The number of the job in the queue. `sides`: {label: COMMIT, or a path on the machine}."""
     command, words = [Q, "bench", "--on", HOST, "--detach", "--limit", "20m", "--mem", "16G", "--name", f"compare {job}", *(["--again"] if again else [])], []
     for label, side in sides.items():
         if "/" in side:
             words.append(f"{label}={side}")
         else:
-            command += ["--build", f"SIDE_{label}={side}:{PROFILE}"]
+            command += ["--build", f"SIDE_{label}={side}:{profile}"]
             words.append(f"{label}=$SIDE_{label}")
     done = subprocess.run([*command, "--", f"python3 tools/comparerun.py {job} {' '.join(words)}"], cwd=ROOT, capture_output=True, text=True)
     number = re.match(r"#(\d+)", done.stdout)
@@ -62,10 +61,10 @@ def submit(job, sides, again):
     return number[1]
 
 
-def run_jobs(jobs, sides, again):
+def run_jobs(jobs, sides, again, profile):
     """All samples of these jobs."""
     found = {"samples": {}, "missing": {}}
-    numbers = {job: submit(job, sides, again) for job in jobs}
+    numbers = {job: submit(job, sides, again, profile) for job in jobs}
     print(f"jobs {', '.join(numbers.values())} of the queue", file=sys.stderr, flush=True)
     for job, number in numbers.items():
         code = subprocess.run([Q, "wait", number], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
@@ -171,6 +170,7 @@ def main():
     parser.add_argument("--show", metavar="FILE")
     parser.add_argument("--noise", nargs="+", metavar="FILE")
     parser.add_argument("--compilers", help="LABEL=COMMIT,.. or LABEL=PATH, on simbox: other sides than these two, the first is the base")
+    parser.add_argument("--profile", default="release", help="of the builds: `iter` is quicker to build, for instructions; what the baseline needed is of `release`")
     args = parser.parse_args()
     if args.noise:
         return write_noise(args.noise)
@@ -185,7 +185,7 @@ def main():
         sys.exit(f"compare.py: no such job: {', '.join(unknown)}")
     sides = dict(x.split("=", 1) for x in args.compilers.split(",")) if args.compilers else {"base": args.base, "new": args.commit}
     send_inputs()
-    found = run_jobs(jobs, sides, args.again)
+    found = run_jobs(jobs, sides, args.again, args.profile)
     found.update(labels=list(sides), sides=sides, host=HOST)
     if args.o:
         with open(args.o, "w") as f:
