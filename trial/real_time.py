@@ -30,7 +30,7 @@ def main():
                 if j == 1:
                     os.environ["SLICE_ASKED"] = "1"; said = call(crate, "old", j, True)[1]; del os.environ["SLICE_ASKED"]; tally = collections.Counter()
                     for l in re.findall(r"^ASKED (.*)", said, re.M):
-                        for n, v in enumerate(l.split()): tally[n] += int(v)
+                        for x, v in enumerate(l.split()): tally[x] += int(v)
                     print("   -j1 core/lower asks: " + ", ".join(f"{w} {tally[2 * i]} in {tally[2 * i + 1] / 1e6:.2f} ms" for i, w in enumerate(["terms", "types", "fields and variants", "fns", "others", "layouts by themselves"])))
                 if j == 1 and n in os.environ.get("PERF", "").split(","):
                     for core in False, True:
