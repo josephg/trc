@@ -37,6 +37,8 @@ COMMANDS = {
     "tokei-15.0.0": ("tokei", ["SOURCES"]),
     "grex-1.4.6": ("grex", ["-d", "-w", "-r", *(f"ab{i * 7919 % 1000}x{i}" for i in range(150))]),
 }
+# fd-find without jemalloc: that is C, and to configure and make it takes most of the time.
+FEATURES = {"fd-find-10.5.2": ["--no-default-features", "--features", "completions"]}
 # (what, crate, file, old, new, does it compile?). The first are bodies, the last change items.
 EDITS = [
     ("body in the program", "bigtree", "src/main.rs", "fn main() {", 'fn main() { println!("{}", 6 * 7);', True),
@@ -54,7 +56,7 @@ GREX_EDITS = [
     ("body in a library", "strsim", "src/lib.rs", "pub fn levenshtein(a: &str, b: &str) -> usize {", "pub fn levenshtein(a: &str, b: &str) -> usize {\n    let _more = 1 + 1;", True),
     ("new fn in a library", "strsim", "src/lib.rs", "pub fn levenshtein(a: &str, b: &str) -> usize {", "pub fn new_one() -> u32 { 7 }\npub fn levenshtein(a: &str, b: &str) -> usize {", True),
 ]
-SMALL, LARGE = [("empty", 3), ("r100f", 12), ("n100l", 12)], [("r1m", 5), ("n1ml", 5)]
+FILES = {"small": [("empty", 3), ("r100f", 12), ("n100l", 12)], "r1m": [("r1m", 5)], "n1ml": [("n1ml", 5)]}
 RUNTIME = [["find", "format", "grid", "hash", "iter", "list", "matmul", "modular"], ["nbody", "parse", "particles", "print", "recurse", "sha", "sieve", "sort"], ["trace", "vec_map", "vec_matrix", "vec_sort", "vec_tree", "vm"]]
 AGAIN = 75  # exit code of a process that stays when its tables are full
 
@@ -197,7 +199,7 @@ def programs(samples, compilers, program):
         def build():
             shutil.rmtree(places[label], ignore_errors=True)
             env = our(label, RUSTC=compilers[label], DERUST_BORROWCK=borrowck)
-            samples.add_run(f"cargo {name}", label, measured(["cargo", "build", "--offline", "--locked", *options, "--target-dir", places[label]], folder_of(program), env))
+            samples.add_run(f"cargo {name}", label, measured(["cargo", "build", "--offline", "--locked", *FEATURES.get(program, []), *options, "--target-dir", places[label]], folder_of(program), env))
 
         for label in in_turns(list(compilers), rounds):
             attempt(samples, f"cargo {name}", label, build)
@@ -429,8 +431,7 @@ def warm(compilers):
 
 PROGRAMS = ["ripgrep-16.0.0", "fd-find-10.5.2", "grex-1.4.6", "just-1.60.0", "tokei-15.0.0", "miniserve-0.35.0", "bigtree"]
 JOBS = {
-    "files:small": lambda *x: files(*x, SMALL),
-    "files:large": lambda *x: files(*x, LARGE),
+    **{f"files:{size}": lambda *x, chosen=chosen: files(*x, chosen) for size, chosen in FILES.items()},
     "crates:1": lambda *x: crates(*x, CRATES[::2]),
     "crates:2": lambda *x: crates(*x, CRATES[1::2]),
     **{f"programs:{name}": lambda *x, name=name: programs(*x, name) for name in PROGRAMS},

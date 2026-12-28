@@ -23,6 +23,7 @@ import re
 import statistics
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOST = "simbox"
@@ -62,7 +63,7 @@ def run_jobs(jobs, compilers):
     found = {"samples": {}, "missing": {}}
     words = " ".join(f"{label}={path}" for label, path in compilers.items())
     for job in jobs:
-        print(f"{job} ..", file=sys.stderr, flush=True)
+        print(time.strftime("%H:%M:%S"), job, file=sys.stderr, flush=True)
         out = f"target/speed/{os.getpid()}.json"
         command = f"cd {THERE} && export TMPDIR=$PWD/target/tmp && TURN_NAME='compare {job}' ./quiet python3 target/speed/tree/tools/comparerun.py {job} {out} {words} >&2 && cat {out} && rm {out}"
         done = subprocess.run(["ssh", HOST, command], stdin=subprocess.DEVNULL, capture_output=True, text=True)
