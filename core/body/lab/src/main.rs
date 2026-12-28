@@ -275,7 +275,8 @@ fn notes_change_nothing(world: &World) -> bool {
                 let fault = (which == 2)
                     .then(|| told::fault_of(&Terms::new(world.global()), &code))
                     .flatten();
-                let told = code.fns.iter_mut().map(|f| std::mem::take(&mut f.told).len()).sum();
+                let told = code.fns.iter().map(|f| f.told.len()).sum();
+                code.fns.iter_mut().for_each(|f| f.told.clear());
                 (format!("{code:?}"), notes, told, fault)
             }));
             said.unwrap_or_else(|_| {
