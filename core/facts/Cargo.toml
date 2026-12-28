@@ -1,0 +1,15 @@
+[package]
+name = "derust-facts"
+version = "0.1.0"
+edition = "2024"
+description = "Facts that know what they were made from: a clean build, edits, cancelled builds, and freeing"
+
+[dependencies]
+rustc-hash = "2"
+
+[features]
+# Planted mistakes, and threads that step aside at odd moments: for `trial`, which shows that its checks find them.
+trial = []
+
+[lints.rust]
+unsafe_code = "forbid"

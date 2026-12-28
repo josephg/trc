@@ -5,7 +5,8 @@ edition = "2021"
 
 [workspace]
 # Not used by the compiler yet; the others it depends on, so they need no line here.
-members = ["traits"]
+# Those named `trial` or `world` are tests.
+members = ["facts", "facts/trial", "traits"]
 
 [dependencies]
 # What `derust build` has to do, from Cargo.toml: a part of its own.
