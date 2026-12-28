@@ -1,7 +1,6 @@
 //! Impls that are for the same type: errors, but for specialization, where one goes before the other.
 use crate::lex::Token;
 use crate::{decls::has_init, fx::Fx, glob::*, lex, lint, mac, structs::same_bounds};
-use std::sync::atomic::Ordering::*;
 
 impl G {
     /// Of the head of the impl whose type is at `tok`: 1 there are lifetimes in what it is for, 2 `'static` is
@@ -63,7 +62,7 @@ type Pairs = Vec<(TImplId, TImplId)>;
 /// Rejects impls of one trait that could apply to the same type. With specialization it finds instead which impl goes
 /// before which.
 pub fn overlaps(g: &G, fx: &mut Fx) {
-    let special = g.feat(mac::SPECIAL);
+    let special = g.feat(Feature::MinSpecialization);
     let first = g.base.timpls;
     let of_self = |x: &TImpl| g.trargs(x.tr, &x.args)[0];
     let head = |x: &TImpl| g.head(of_self(x));
@@ -145,7 +144,7 @@ pub fn overlaps(g: &G, fx: &mut Fx) {
             }
         }
         inherit(g, &pairs);
-        if !g.feat(mac::SPECALL) {
+        if !g.feat(Feature::Specialization) {
             for i in g.own_timpls() {
                 let (a, t) = (g.timpls[i], &g.traits[g.timpls[i].tr]);
                 if !a.neg && !t.may_overlap() && (a.par.is_some() || t.is_always()) {
@@ -153,7 +152,7 @@ pub fn overlaps(g: &G, fx: &mut Fx) {
                 }
             }
         }
-    } else if g.mac.feats.load(Relaxed) & mac::RUSTC != 0 {
+    } else if g.feat(Feature::RustcAttrs) {
         for a in g.timpls.slice(first, g.own_timpls().len()) {
             if g.traits[a.tr].is_always() {
                 fail(a.tok, "implementing `rustc_specialization_trait` traits is unstable");
@@ -413,7 +412,7 @@ pub fn cands(g: &G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, Def, u32
     // Two expansions of a `macro m() {}` do not mean the same by a name.
     let is_other = |at: u32, other: u32| {
         let is_modern = |q: u32| g.ctx(q).is_some() && of_modern_macro(g, q);
-        g.feat(mac::DECL) && g.ctx(at) != g.ctx(other) && (is_modern(at) || is_modern(other))
+        g.feat(Feature::DeclMacro) && g.ctx(at) != g.ctx(other) && (is_modern(at) || is_modern(other))
     };
     for (_, name, at, other) in bad.into_iter().filter(|x| !is_other(x.2, x.3)) {
         g.fault(duplicate(g, name, at, other));

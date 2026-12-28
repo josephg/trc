@@ -832,7 +832,7 @@ fn coded(
     }
     c
 }
-use crate::mac::PTEXT;
+use crate::spelled::PTEXT;
 /// Would the operator `p` and the token `next` be other tokens if they were written together, as `:` and `::`? Then
 /// whoever wrote them, or a macro that made them, kept them apart.
 fn parted(p: &str, next: u32) -> bool {

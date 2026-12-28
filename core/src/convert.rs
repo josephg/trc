@@ -472,14 +472,7 @@ impl<'g> Fx<'g> {
             fail(tk, "invalid suffix for float literal")
         };
         if suf.wrapping_sub(s::F16) < 2 {
-            self.g.needs(
-                tk,
-                if suf == s::F16 {
-                    crate::mac::FF16
-                } else {
-                    crate::mac::FF128
-                },
-            );
+            self.g.needs(tk, if suf == s::F16 { Feature::F16 } else { Feature::F128 });
         }
         let ty = if suf != 0 {
             t::F32.nth(suf - s::F32)

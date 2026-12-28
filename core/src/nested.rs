@@ -716,7 +716,7 @@ impl Makers {
                 }
             }
         }
-        if g.mac.feats.load(Relaxed) & DECL != 0 {
+        if g.feat(Feature::DeclMacro) {
             in_brackets(g, chunks, |q| {
                 if g.tok(q) == kw(s::MACRO) && g.tok(q + 1).kind() == k::IDENT {
                     self.local.push((g.tok(q + 1).payload(), q + 2, g.skip_item(q)));

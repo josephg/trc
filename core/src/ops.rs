@@ -10,7 +10,7 @@ impl<'g> Fx<'g> {
     }
     /// May this text call fns of traits in constants? What a library has was checked there, with its features.
     pub(super) fn ctraits(&self) -> bool {
-        !self.g.own(self.p) || self.g.feat(crate::mac::CONSTT)
+        !self.g.own(self.p) || self.g.feat(Feature::ConstTraitImpl)
     }
     /// What rustc only allows in constants with one of its features for traits, which its core uses.
     #[inline]

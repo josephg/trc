@@ -438,13 +438,13 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// Adds the error for a program without a `main`.
     pub fn check_main(&self, o: &opts::Opts) {
         let (g, errs) = (self.g, self.errs);
-        let needs_none = o.lib || o.cdylib || g.feat(mac::NOMAIN) && g.target.arch == target::Arch::Wasm32;
+        let needs_none = o.lib || o.cdylib || g.feat(Feature::NoMain) && g.target.arch == target::Arch::Wasm32;
         if g.main.peek().is_some() || needs_none {
             return;
         }
         if errs.none() && !g.lenient.on {
             errs.list().push(main_missing(g));
-        } else if !g.feat(mac::NOMAIN) && (g.lenient.on || mac::syntax::first(g).is_none()) {
+        } else if !g.feat(Feature::NoMain) && (g.lenient.on || mac::syntax::first(g).is_none()) {
             // Behind an error of syntax rustc does not come to look for it. There is none if this go is lenient, but
             // what was put in the place of wrong types would look like one.
             errs.list().push(without_main(g));
@@ -555,7 +555,7 @@ fn main_missing(g: &G) -> CompileError {
             end_of_root(g),
             if g.modules[g.root.peek() as usize].globs != 0 && g.clash(g.root.peek(), lex::s::MAIN, 1) {
                 "`main` is ambiguous"
-            } else if g.feat(mac::NOMAIN) {
+            } else if g.feat(Feature::NoMain) {
                 no_main(g)
             } else {
                 without_main(g).raise()

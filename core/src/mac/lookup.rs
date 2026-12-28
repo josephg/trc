@@ -217,7 +217,7 @@ impl<'g> X<'g> {
                 if found.is_none() && (q >= X0 || !g.name(sym).starts_with("__") || crate::inside()) {
                     found = core();
                 }
-                if !near && g.feat(BARE) && !self.in_bare(q) {
+                if !near && g.feat(Feature::NoImplicitPrelude) && !self.in_bare(q) {
                     found = None;
                 }
             }

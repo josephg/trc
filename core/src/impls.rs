@@ -245,7 +245,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
         items.fill(Def::NONE);
     }
     // In a crate with specialization `inherit` asks what is missing.
-    let special = g.feat(mac::SPECIAL);
+    let special = g.feat(Feature::MinSpecialization);
     if !im.neg && !special {
         g.alone(|| nothing_missing(g, im, tr, &t, &items));
     }
@@ -335,10 +335,10 @@ fn only_by_compiler(g: &G, im: &Impl, tr: TraitId) {
     }
     // `FnOnce`, `FnMut` and `Fn`.
     if tr > CLONE && tr < DROP && !g.in_core(im.module) && g.own(im.ty_tok) {
-        if !g.feat(mac::UNBOXED) {
+        if !g.feat(Feature::UnboxedClosures) {
             fail(im.ty_tok, format!("manual implementations of `{}` are experimental", g.name(t.name)));
         }
-        g.needs(im.ty_tok, mac::FNTR);
+        g.needs(im.ty_tok, Feature::FnTraits);
     }
 }
 
@@ -376,7 +376,7 @@ fn qualifiers(g: &G, im: &Impl, tr: TraitId, t: &Trait) {
         fail(im.ty_tok, format!("const `impl` for trait `{}` which is not `const`", name()));
     }
     let own = t.tok != 0 && g.own(t.tok);
-    if own && g.feat(mac::IMPLR) && !collect::may_impl(g, t, im.module) {
+    if own && g.feat(Feature::ImplRestriction) && !collect::may_impl(g, t, im.module) {
         fail(im.ty_tok, format!("trait `{}` cannot be implemented here: its `impl` restriction says where", name()));
     }
 }
@@ -437,7 +437,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
             match dk(x) {
                 d::FN => {
                     let declared = &g.fns[FnId::of(of_trait)];
-                    if g.feat(mac::FINALF) && collect::is_final(g, declared) {
+                    if g.feat(Feature::FinalAssociatedFunctions) && collect::is_final(g, declared) {
                         let name = g.name(name);
                         fail(
                             at(),
@@ -838,7 +838,7 @@ pub fn impl_types(g: &G, fx: &mut Fx, im: &Impl, id: TImplId) {
             fx.gat_value(im, id, it);
         }
         (fx.impls, fx.stands) = (
-            if fx.has_feat(mac::ITIAT) || inside() {
+            if fx.has_feat(Feature::ImplTraitInAssocType) || inside() {
                 fx::opaque::RET | fx::opaque::ALI
             } else {
                 0
@@ -995,8 +995,8 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     } else {
         0
     };
-    let mut own = g.core.peek().0 == g.root.peek() || g.feat(mac::RUSTC) && allowed(g, im);
-    let ty = if own || g.feat(mac::EXTTY) || g.edition(fx.p) < "2021" || {
+    let mut own = g.core.peek().0 == g.root.peek() || g.feat(Feature::RustcAttrs) && allowed(g, im);
+    let ty = if own || g.feat(Feature::ExternTypes) || g.edition(fx.p) < "2021" || {
         let mut q = fx.p;
         while g.tok(q).kind() == lex::k::NTO {
             q += 1;

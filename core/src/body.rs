@@ -351,7 +351,7 @@ impl<'g> Fx<'g> {
             self.drops_on();
         }
         self.openp = if self.wide { self.relaxed_of(f) } else { 0 };
-        self.unsz = self.has_feat(crate::mac::UNSZ) && !fun.asyn;
+        self.unsz = self.has_feat(Feature::UnsizedFnParams) && !fun.asyn;
         if fun.np != 0 && !fun.derived() {
             self.module = fun.module;
             self.generics(fun.igt, fun.gt, fun.of_trait().is_some());
@@ -385,7 +385,7 @@ impl<'g> Fx<'g> {
         (self.inner, self.kctx) = (
             fun.inner,
             fun.konst
-                && !(self.g.feat(crate::mac::RUSTC)
+                && !(self.g.feat(Feature::RustcAttrs)
                     && crate::collect::fn_attr(self.g, f, "rustc_do_not_const_check").is_some()),
         );
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, me, fret);

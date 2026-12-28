@@ -245,7 +245,7 @@ impl Def_<'_> {
                         run = q;
                     } else if n == odd::DOLLAR && q + 1 < end {
                         flush!();
-                        g.needs(q, METAVAR);
+                        g.needs(q, Feature::MacroMetavarExpr);
                         run = q + 1;
                         q += 2;
                     } else if n.kind() == k::LC && q + 1 < end {
@@ -314,7 +314,14 @@ impl Def_<'_> {
         if e + 1 != end {
             fail(e + 1, "unexpected trailing tokens");
         }
-        g.needs(p, if what.starts_with("concat") { CONCAT } else { METAVAR });
+        g.needs(
+            p,
+            if what.starts_with("concat") {
+                Feature::MacroMetavarExprConcat
+            } else {
+                Feature::MacroMetavarExpr
+            },
+        );
         let depth = |q: &mut u32| {
             if *q == e {
                 return 0;

@@ -675,7 +675,7 @@ impl<'g> Fx<'g> {
         }
         // They may wait for another variable than the one that an argument gives.
         let mut early = obliged && self.pending.len() > own;
-        let from = if g.feat(crate::mac::SPLAT) {
+        let from = if g.feat(Feature::Splat) {
             self.counted.0 = 0;
             self.splat_args(fun, skip, gv, h)
         } else {
@@ -859,7 +859,7 @@ impl<'g> Fx<'g> {
         gv: u32,
         want: Ty,
     ) -> E {
-        if self.kctx && (!fun.konst || !fun.home.is_own() || self.g.feat(crate::mac::CONSTT)) && !self.of_lib() {
+        if self.kctx && (!fun.konst || !fun.home.is_own() || self.g.feat(Feature::ConstTraitImpl)) && !self.of_lib() {
             self.const_call(fun, gv);
         }
         if self.kctx
@@ -871,7 +871,7 @@ impl<'g> Fx<'g> {
         {
             self.const_stable(f);
         }
-        if self.kctx && fun.konst && f >= self.g.base.fns && self.g.feat(crate::mac::STAGED) && !self.of_lib() {
+        if self.kctx && fun.konst && f >= self.g.base.fns && self.g.feat(Feature::StagedApi) && !self.of_lib() {
             self.const_exposed(f);
         }
         // The expected type is only a hint, so it comes last, for results nothing else determines.
@@ -1209,7 +1209,7 @@ impl<'g> Fx<'g> {
             }
             self.non_const(fun);
         }
-        if g.feat(crate::mac::CONSTT) {
+        if g.feat(Feature::ConstTraitImpl) {
             self.ccall(fun, gv);
         }
         let Some(tr) = fun.of_trait() else { return };

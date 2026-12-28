@@ -623,7 +623,7 @@ impl G {
     #[inline]
     pub fn prel_in(&self, m: u32) -> u32 {
         if m >= self.root.peek() {
-            if self.feat(crate::mac::BARE) && self.bare(m) {
+            if self.feat(Feature::NoImplicitPrelude) && self.bare(m) {
                 NONE
             } else {
                 self.prel.peek()
@@ -638,10 +638,10 @@ impl G {
     fn prel_of(&self, m: u32) -> u32 {
         let r = self.crate_of(m);
         self.crate_with(r).map_or(self.prel.peek(), |c| {
-            if c.feats & crate::mac::BARE != 0 && self.bare(m) {
+            if c.feats.has(Feature::NoImplicitPrelude) && self.bare(m) {
                 NONE
             } else {
-                (if c.feats & crate::mac::NOSTD != 0 {
+                (if c.feats.has(Feature::NoStd) {
                     &self.prelc
                 } else {
                     &self.prels

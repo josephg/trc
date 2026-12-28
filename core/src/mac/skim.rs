@@ -1,6 +1,7 @@
 //! Where a piece of Rust ends: an expression, a type, a pattern, an item. This is the grammar that macro fragments
 //! need, and others use it to skip code (`G::skip_expr` and its kin).
-//!  `Skim` looks at each token outside brackets once and builds nothing. What is in brackets is checked when the
+//!
+//! `Skim` looks at each token outside brackets once and builds nothing. What is in brackets is checked when the
 //! expansion is parsed, or by syntax.rs, which looks into them (`DEEP`).
 use super::*;
 

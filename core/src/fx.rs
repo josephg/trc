@@ -1651,7 +1651,7 @@ impl<'g> Fx<'g> {
         self.cmut = false;
         self.marks.clear();
         self.cold = NONE;
-        self.foreign = self.g.feat(crate::mac::EXTTY);
+        self.foreign = self.g.feat(Feature::ExternTypes);
         self.pk = self.g.packed.load(std::sync::atomic::Ordering::Relaxed);
         if self.pk {
             self.unal.clear();

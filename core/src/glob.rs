@@ -51,6 +51,7 @@ pub use crate::atoms::Words;
 pub use crate::told::{Told, ToldRef};
 pub use crate::{
     builtin::*, calls::*, fail::*, ids::*, insts::CodeRef, keys::*, layouts::*, lookup::*, traits::*, types::*,
+    unstable::Feature,
 };
 use crate::{
     column::{ByType, Column},

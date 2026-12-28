@@ -189,12 +189,12 @@ impl Fx<'_> {
         let path = matches!(self.t(), k::LT | k::SHL)
             && !self.g.in_core(self.module)
             && self.g.own(at)
-            && !self.g.feat(crate::mac::ADTC);
+            && !self.g.feat(Feature::AdtConstParams);
         let ty = self.ty();
         if !self.deferred && (path || !(t::BOOL..t::STR).contains(&ty) && !self.adt_const(ty)) {
             fail(at, {
                 let n = self.tn(ty);
-                if self.g.feat(crate::mac::ADTC) && self.conc(ty) && self.adt_of(ty).is_some() {
+                if self.g.feat(Feature::AdtConstParams) && self.conc(ty) && self.adt_of(ty).is_some() {
                     format!("`{n}` can't be used as a const parameter type")
                 } else if self.g.tok(at) == kw(s::FN) || n.starts_with("fn(") {
                     "using function pointers as const generic parameters is forbidden".into()
@@ -219,9 +219,9 @@ impl Fx<'_> {
         let g = self.g;
         let lib = g.in_core(self.module) || !g.own(self.p);
         !ty.is_local()
-            && (lib || g.feat(crate::mac::ADTC))
+            && (lib || g.feat(Feature::AdtConstParams))
             && (mods(ty) == 0 && g.is_cenum(ty)
-                || self.conc(ty) && self.in_tree(ty, lib || g.feat(crate::mac::UCP), &mut vec![]))
+                || self.conc(ty) && self.in_tree(ty, lib || g.feat(Feature::UnsizedConstParams), &mut vec![]))
     }
     /// The same where a parameter of this type is given.
     fn as_tree(&self, ty: Ty) -> bool {

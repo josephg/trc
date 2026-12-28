@@ -77,7 +77,7 @@ impl<'g> Fx<'g> {
         let old = self.binds.len();
         let fns = is_fn_trait(tr)
             || matches!(self.t().kind(), k::LP | k::LT) && self.async_fns(tr)
-            || self.t().kind() == k::LP && self.has_feat(crate::mac::UNBOXED);
+            || self.t().kind() == k::LP && self.has_feat(Feature::UnboxedClosures);
         if self.trees.on && !(self.at_lt(0) && self.peek(1).kind() == k::LIFE) {
             self.said_left_out(self.g.traits[tr].lt);
         }
@@ -87,7 +87,7 @@ impl<'g> Fx<'g> {
         let mut calls = false;
         let l = if self.at_lt(0) {
             if fns && !value && !self.g.in_core(self.module) {
-                self.g.needs(start, crate::mac::UNBOXED);
+                self.g.needs(start, Feature::UnboxedClosures);
             }
             self.argof = cur;
             self.targ_list()
@@ -1062,7 +1062,7 @@ impl<'g> Fx<'g> {
         }
         l.append(&mut self.apb);
         self.rlx &= !self.szd;
-        let (value, unsz) = (fun.has_body(), self.has_feat(crate::mac::UNSZ));
+        let (value, unsz) = (fun.has_body(), self.has_feat(Feature::UnsizedFnParams));
         let mut at = 0;
         let looked = crate::glob::guard(|| {
             for t in sig {

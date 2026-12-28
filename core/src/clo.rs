@@ -553,7 +553,7 @@ impl Fx<'_> {
         for ty in self.g.list(fun.params) {
             let number = ty.param_number();
             let Some(arg) = args.get(number as usize) else { continue };
-            if number < 64 && self.relaxed_of(f) >> number & 1 != 0 && !self.has_feat(crate::mac::UNSZ) {
+            if number < 64 && self.relaxed_of(f) >> number & 1 != 0 && !self.has_feat(Feature::UnsizedFnParams) {
                 self.unsized_values.push((*arg, tk));
             }
         }
@@ -763,10 +763,10 @@ impl Fx<'_> {
             {
                 self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name)));
             }
-            if self.g.feat(crate::mac::RUSTC) && self.g.forced.lock().unwrap().contains(&f.sig) {
+            if self.g.feat(Feature::RustcAttrs) && self.g.forced.lock().unwrap().contains(&f.sig) {
                 self.err("cannot coerce functions which must be inlined to function pointers");
             }
-            if self.g.feat(crate::mac::SPLAT) && self.g.splat(f, false) != NONE {
+            if self.g.feat(Feature::Splat) && self.g.splat(f, false) != NONE {
                 self.err("unsupported: a pointer to a fn with `rustc_splat`");
             }
             let n = l.len() + self.g.fn_marks(f)
@@ -1481,13 +1481,13 @@ impl Fx<'_> {
         // A body of a library keeps to the features of that.
         self.g.in_core(self.module)
             || crate::image::away() == 0 && !self.g.own(self.p)
-            || self.has_feat(crate::mac::FNTR)
+            || self.has_feat(Feature::FnTraits)
     }
     /// Has the crate that is read, which may be another one, this feature?
-    pub fn has_feat(&self, f: u64) -> bool {
+    pub fn has_feat(&self, f: Feature) -> bool {
         match crate::image::away() {
             0 => self.g.feat(f),
-            m => self.g.crates.iter().any(|c| c.root == m && c.feats & f != 0),
+            m => self.g.crates.iter().any(|c| c.root == m && c.feats.has(f)),
         }
     }
     /// A method of a `Fn` trait, the arguments of which are at `ltl[gv..]`, is called: they are about a tuple.
@@ -1505,7 +1505,7 @@ impl Fx<'_> {
     /// The path at the cursor names a member of trait `tr`.
     pub(super) fn fn_member(&self, tr: TraitId) {
         if is_fn_trait(tr) && !self.fn_methods() {
-            self.g.needs(self.p - 1, crate::mac::FNTR);
+            self.g.needs(self.p - 1, Feature::FnTraits);
         }
     }
     /// The call, with the arguments at the cursor, of a value that has a `Fn` trait by an impl, or what it refers to:
@@ -1903,7 +1903,7 @@ impl Fx<'_> {
         let g = self.g;
         let konst = self.eat(kw(s::CONST));
         if konst {
-            self.g.needs(self.p - 1, crate::mac::CONSTCLO);
+            self.g.needs(self.p - 1, Feature::ConstClosures);
             if !self.kctx && !self.g.in_core(self.module) {
                 self.err("cannot use `const` closures outside of const contexts");
             }
@@ -2467,7 +2467,7 @@ impl Fx<'_> {
         if self.notes.changes != 0 {
             self.tell_changes(tk, self.notes.changes);
         }
-        if g.feat(crate::mac::RUSTC) && crate::attr::shows_captures(g, tk) {
+        if g.feat(Feature::RustcAttrs) && crate::attr::shows_captures(g, tk) {
             self.show_captures(tk, &nodes, &items);
         }
         // It may also have a `&mut` of the closure's to itself: that is all the same to a call by value.

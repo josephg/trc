@@ -117,7 +117,7 @@ pub struct Macro {
     pub exported: bool,
     /// `#[macro_export(local_inner_macros)]`: macros called by name in its rules are those at the root of its crate.
     pub inner: bool,
-    /// If defined in a fn: index in `X::locals`, else `GLOBAL`, or for a `macro` `DECL` and its module.
+    /// If defined in a fn: index in `X::locals`, else `GLOBAL`, or for a `macro` `HYGIENIC` and its module.
     pub at: AtomicU32,
     /// The different contexts of the tokens of the body, `None` for all from the source.
     pub ctxs: Vec<Option<Context>>,

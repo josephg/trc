@@ -397,7 +397,7 @@ impl Open {
                 v
             };
             if ns == 0 && dk(x) == d::TRAIT && g.fn_ptr_trait(TraitId::at(di(x) as u32)) && !g.in_core(im.module) {
-                g.needs(im.tok, crate::mac::FNSTATIC);
+                g.needs(im.tok, Feature::FnStatic);
             }
             if ns == 0 && dk(x) == d::TRAIT {
                 let e = g.names.at(im.module, SCOPE | di(x) as u32);
@@ -512,7 +512,7 @@ impl Imports {
             for i in 0..g.imports.len() {
                 let im = &g.imports[i];
                 if Some(im.sym) == cp {
-                    g.needs(im.tok, crate::mac::CPTT);
+                    g.needs(im.tok, Feature::ConstParamTyTrait);
                 }
                 if im.up == 0 || im.sym != n && g.steps[im.up as usize - 1].sym != n || g.in_core(im.module) {
                     continue;
@@ -965,7 +965,7 @@ fn bare15(g: &G, im: &Import) {
         return;
     }
     let r = g.root.peek();
-    if sym == s::CORE && g.crates.iter().any(|c| c.root == r && c.feats & crate::mac::NOSTD != 0)
+    if sym == s::CORE && g.crates.iter().any(|c| c.root == r && c.feats.has(Feature::NoStd))
         || g.names.get(r, MACSYM | sym).ty.is_some()
     {
         return;
@@ -1061,7 +1061,7 @@ fn item_tok(g: &G, x: Def, m: u32) -> u32 {
 /// In edition 2015 the root has the name `std`, or `core`, before anything is defined.
 #[cold]
 fn twice15(g: &G) {
-    let sym = if g.feat(crate::mac::NOSTD) { s::CORE } else { s::STD };
+    let sym = if g.feat(Feature::NoStd) { s::CORE } else { s::STD };
     let x = g.names.get(g.root.peek(), sym).ty;
     if x.is_none() || g.writes("no_core") {
         return;

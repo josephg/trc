@@ -1,5 +1,5 @@
 //! What the text says of who may do what: `pub(in ..)`, `impl(..) trait`, `final fn`.
-use crate::{attr, glob::*, lex::*, mac::*};
+use crate::{attr, glob::*, lex::*};
 
 /// The module that the path of a `pub(in ..)` or `pub(super)` at `q` in module `m` names: one of those around it.
 pub fn within(g: &G, m: u32, mut q: u32) -> u32 {
@@ -66,7 +66,7 @@ pub fn within_check(g: &G) {
         }
     }
     // Where the traits may be implemented is also a path.
-    if g.feat(IMPLR) {
+    if g.feat(Feature::ImplRestriction) {
         for t in g.own_traits() {
             may_impl(g, &g.traits[t], g.root.peek());
         }
