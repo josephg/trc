@@ -307,6 +307,10 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         check
     }
 
+    pub fn problems(mut self) -> Vec<(Problem, u32)> {
+        self.whole();
+        self.s.errors.clone()
+    }
     pub fn run(mut self) -> Checked {
         self.whole();
         self.finish()
@@ -454,23 +458,39 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         }
     }
     fn unknown_construct(&self, tok: u32) -> Option<Missing> {
-        let before = self.s.tape.tok(tok.saturating_sub(1));
-        let word = if before.kind == Kind::Ident {
-            self.sol.door.text(before.sym)
-        } else {
-            ""
+        let word_at = |at: u32| match self.s.tape.tok(at) {
+            Tok { kind: Kind::Ident, sym, .. } => self.sol.door.text(sym),
+            _ => "",
         };
-        Some(match (self.s.tape.kind(tok), self.s.tape.kind(tok + 1)) {
-            (Kind::Const, Kind::OpenBrace) => Missing::ConstBlock,
-            (Kind::Const, Kind::Or | Kind::OrOr | Kind::Move) => Missing::ConstClosure,
-            (Kind::Static, Kind::Or | Kind::OrOr | Kind::Move) => Missing::StaticClosure,
-            (Kind::Async, _) => Missing::AsyncBlock,
-            (Kind::Pound, _) => Missing::AttributeInBody,
-            (Kind::Not, _) if before.kind == Kind::Ident => Missing::Macro,
-            (Kind::OpenBrace, _) if word == "try" => Missing::TryBlock,
-            _ if word == "yield" => Missing::Yield,
-            _ if word == "become" => Missing::Become,
-            _ => return None,
+        let before = self.s.tape.kind(tok.saturating_sub(1));
+        let word = word_at(tok.saturating_sub(1));
+        let after = self.s.tape.kind(tok + 1);
+        let closure = matches!(after, Kind::Or | Kind::OrOr | Kind::Move);
+        Some(match self.s.tape.kind(tok) {
+            Kind::Const if after == Kind::OpenBrace => Missing::ConstBlock,
+            Kind::Const => Missing::ConstClosure,
+            Kind::Static if closure => Missing::StaticClosure,
+            Kind::Use if closure => Missing::UseClosure,
+            Kind::For if after == Kind::Lt => Missing::ClosureBinder,
+            Kind::Async => Missing::AsyncBlock,
+            Kind::Await if before == Kind::For => Missing::ForAwait,
+            Kind::Match if before == Kind::Dot => Missing::PostfixMatch,
+            Kind::OpenParen if before == Kind::Move => Missing::MoveExpression,
+            Kind::Pound => Missing::AttributeInBody,
+            Kind::Not if before == Kind::Ident => Missing::Macro,
+            Kind::Lt if before == Kind::Unsafe => Missing::UnsafeBinder,
+            Kind::Impl => Missing::ImplInBody,
+            Kind::Dyn => Missing::DynAsName,
+            _ if word_at(tok) == "yeet" || word == "yeet" => Missing::Yeet,
+            _ => match word {
+                "try" | "bikeshed" => Missing::TryBlock,
+                "yield" => Missing::Yield,
+                "gen" => Missing::GenBlock,
+                "become" => Missing::Become,
+                "reuse" => Missing::Delegation,
+                "pin" => Missing::Pinned,
+                _ => return None,
+            },
         })
     }
 
@@ -618,6 +638,14 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.with_types(|p| p.ty())
     }
     pub fn with_types<T: TyLike>(&mut self, read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Result<T, Problem>) -> T {
+        self.with_types_to(None, read)
+    }
+    /// `end`: where to go on if there is something wrong; else behind the type, as far as brackets and names tell.
+    pub fn with_types_to<T: TyLike>(
+        &mut self,
+        end: Option<u32>,
+        read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Result<T, Problem>,
+    ) -> T {
         let start = self.at;
         let scope = self.scope_id();
         let mut parser = TyParser::new(self.sol, scope, &self.s.tape, start);
@@ -636,7 +664,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                     Some(missing) if matches!(problem, Problem::Wrong(_)) => self.error(missing, tok),
                     _ => self.error(problem, tok),
                 }
-                let end = self.s.tape.type_end(start);
+                let end = end.unwrap_or_else(|| self.s.tape.type_end(start));
                 self.jump(end.max(at));
                 T::wrong(self.sol)
             }

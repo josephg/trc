@@ -218,8 +218,16 @@ impl<W: Door> Check<'_, '_, W> {
         self.next();
         match self.s.tape.kind(name) {
             Kind::Ident if matches!(self.peek(), Kind::OpenParen | Kind::PathSep) => {}
-            Kind::Await => {
-                self.error(Missing::Await, name);
+            Kind::Await | Kind::Match => {
+                let is_await = self.s.tape.kind(name) == Kind::Await;
+                self.error(
+                    if is_await {
+                        Missing::Await
+                    } else {
+                        Missing::PostfixMatch
+                    },
+                    name,
+                );
                 return Node::Field { of, name };
             }
             _ => return Node::Field { of, name },
@@ -333,6 +341,11 @@ impl<W: Door> Check<'_, '_, W> {
                 let conds = self.parse_conds();
                 Node::While { name, conds, block: self.parse_block() }
             }
+            Kind::For if self.peek_at(1) == Kind::Lt && matches!(self.peek_at(2), Kind::Lifetime | Kind::Gt) => {
+                self.no_rust(first);
+                self.jump(self.s.tape.angle_end(first + 1));
+                Node::Error
+            }
             Kind::For => {
                 self.next();
                 let pat = self.read_pattern();
@@ -363,7 +376,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn parse_named(&mut self) -> Node {
         let first = self.at;
         match self.peek() {
-            Kind::Ident if self.peek_at(1) == Kind::OpenBrace && !self.no_struct && self.text_here() == "try" => {
+            Kind::Ident if self.peek_at(1) == Kind::OpenBrace && self.text_here() == "try" => {
                 self.error(Missing::TryBlock, first);
                 self.next();
                 self.parse_block();
@@ -401,7 +414,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
     }
-    fn pass_path(&mut self) {
+    pub fn pass_path(&mut self) {
         if matches!(self.peek(), Kind::Lt | Kind::Shl) {
             self.jump(self.s.tape.angle_end(self.at))
         } else if self.peek() != Kind::PathSep {
@@ -522,16 +535,31 @@ impl<W: Door> Check<'_, '_, W> {
     fn parse_arm(&mut self) -> (NodeId, bool) {
         let first = self.at;
         let pat = self.read_pattern();
-        let guard = self.eat(Kind::If).then(|| self.parse_expr(Tight::ANY));
+        let guard = self.eat(Kind::If).then(|| self.parse_guard());
         self.expect(Kind::FatArrow);
         let (body, ends) = self.parse_statement();
         (self.add(Node::Arm { pat, guard, body }, first), ends)
+    }
+    fn parse_guard(&mut self) -> NodeId {
+        loop {
+            let guard = if self.eat(Kind::Let) {
+                self.error(Missing::LetInGuard, self.at - 1);
+                self.read_pattern();
+                self.expect(Kind::Eq);
+                self.parse_expr(Tight::And.above())
+            } else {
+                self.parse_expr(Tight::ANY)
+            };
+            if !self.eat(Kind::AndAnd) {
+                return guard;
+            }
+        }
     }
     /// An expression that is a statement or an arm: one that ends with its block goes on only by `.` or `?`. Gives
     /// whether it ended so.
     pub fn parse_statement(&mut self) -> (NodeId, bool) {
         let labeled = self.peek() == Kind::Lifetime;
-        if !ends_with_block(self.peek()) && !labeled {
+        if !ends_with_block(self.peek()) && !labeled && !self.at_macro_block() {
             return (self.parse_expr(Tight::ANY), false);
         }
         let node = self.parse_primary();
@@ -542,13 +570,26 @@ impl<W: Door> Check<'_, '_, W> {
         (self.parse_infix(node, Tight::ANY), false)
     }
 
+    /// `m! { .. }`
+    fn at_macro_block(&self) -> bool {
+        let mut at = self.at;
+        while matches!(self.s.tape.kind(at), Kind::Ident | Kind::PathSep | Kind::Crate) {
+            at += 1
+        }
+        at > self.at && self.s.tape.kind(at) == Kind::Not && self.s.tape.kind(at + 1) == Kind::OpenBrace
+    }
     /// `move |a, b: T| -> U ..`
     fn parse_closure(&mut self) -> Node {
         let is_move = self.eat(Kind::Move);
+        if self.peek() == Kind::OpenParen {
+            self.no_rust(self.at);
+            self.jump(self.s.tape.close(self.at) + 1);
+            return Node::Error;
+        }
         let mut params = Vec::new();
         if !self.eat(Kind::OrOr) {
             self.next();
-            while self.peek() != Kind::Or && self.peek() != Kind::End {
+            while !matches!(self.peek(), Kind::Or | Kind::OrOr | Kind::End) {
                 let pat = self.read_param_pattern();
                 let ty = self.eat(Kind::Colon).then(|| self.read_ty());
                 params.push((pat, ty));
@@ -556,7 +597,12 @@ impl<W: Door> Check<'_, '_, W> {
                     break;
                 }
             }
-            self.expect(Kind::Or);
+            // `|a||b| ..`: the second half begins another closure.
+            if self.peek() == Kind::OrOr {
+                self.s.tape.halve(self.at)
+            } else {
+                self.expect(Kind::Or)
+            }
         }
         let ret = self.eat(Kind::Arrow).then(|| self.read_ty());
         let body = self.parse_expr(Tight::ANY);
