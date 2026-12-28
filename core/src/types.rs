@@ -255,16 +255,19 @@ impl Tk {
     }
 }
 impl G {
-    /// Writes the types of this crate as `Tk::words` has them, for an image. No other thread may read them now.
+    /// Writes the types as `Tk::words` has them, for an image. No other thread may read them now. Those of the images
+    /// below are so already; those that are built in are of no crate.
     pub fn clean_types(&self) {
         const SIZE: usize = std::mem::size_of::<Tk>();
         const { assert!(SIZE == 16) };
         let rows = self.tys.memory(self.tys.len());
-        for i in self.base.tys as usize..self.tys.len() {
+        for i in 0..self.tys.len() {
             let k = self.tys[Ty::at(i as u32)];
             let at = crate::util::FRONT + i * SIZE;
             for (n, w) in k.words().into_iter().enumerate() {
-                rows.put_word(at + 4 * n, w);
+                if rows.word(at + 4 * n) != w {
+                    rows.put_word(at + 4 * n, w);
+                }
             }
             // The words above are in the order in which the compiler lays the fields.
             debug_assert!(self.tys[Ty::at(i as u32)] == k, "a type is laid out in another way");
