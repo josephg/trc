@@ -30,3 +30,4 @@ warnings tests/said_warnings/needless_tokens.rs
 warnings tests/said_warnings/needless_tokens.txt
 warnings tests/said_warnings/only_written.rs
 warnings tests/said_warnings/only_written.txt
+bck-land10 tests/reject_open/valid_subtype_of_open_type.rs (valid; E0308 only with the borrow checker on: a gap of type inference)
