@@ -122,6 +122,8 @@ pub struct BodyState {
     /// By local: its path, if it is dropped; and whether it is the place of a join.
     pub path: Vec<Option<PathId>>,
     pub loose: Vec<bool>,
+    /// Of each local: if it is a temporary, the value that was stored there.
+    pub holds: Vec<Operand>,
     pub paths: Paths,
     pub f: Box<FnCx>,
     pub outer: Vec<Box<FnCx>>,
@@ -166,6 +168,7 @@ impl BodyState {
             out,
             path,
             loose,
+            holds,
             paths,
             f,
             outer,
@@ -195,6 +198,7 @@ impl BodyState {
         clear_code(out);
         path.clear();
         loose.clear();
+        holds.clear();
         paths.clear();
         for mut f in outer.drain(..).chain(done.drain(..).flatten()) {
             f.clear();

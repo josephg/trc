@@ -41,7 +41,9 @@ fn all_bodies_are_as_rustc_says() {
     let said = said("check", &["check", "--show", "1000"]);
     let (right, all) = right(&said);
     assert!(all > 200, "only {all} bodies were compared");
-    assert_eq!(right, all, "{said}");
+    // Those that only a value could tell are told apart below.
+    let by_value = said.lines().filter(|l| l.contains("::forever::by_value::")).count() as u32;
+    assert_eq!((right + by_value, by_value), (all, 2), "{said}");
 }
 
 #[test]
@@ -56,4 +58,30 @@ fn a_wrong_fact_is_found() {
 fn no_form_of_rust_is_called_wrong() {
     let forms = concat!(env!("CARGO_MANIFEST_DIR"), "/small/forms.txt");
     said("read", &["read", "650", forms]);
+}
+
+/// What `forever.rs` says of each function there, by the code of it: a reference to a constant, a borrowed temporary,
+/// or that the reader can't tell.
+#[test]
+fn what_lives_for_ever_is_a_constant() {
+    let said = said("forever", &["code", "--only", "forever::"]);
+    let mut lines = said.lines();
+    let mut counts = [0; 3];
+    while let Some(line) = lines.next() {
+        let name = line.split(' ').next_back().unwrap_or_default();
+        let Some((_, name)) = name.split_once("forever::") else {
+            continue;
+        };
+        let code = lines.next().expect("the code of it");
+        let borrows = code.contains("op: Borrow");
+        let (kind, right) = match name.split_once("::") {
+            Some(("yes", _)) => (0, code.contains(", Ref(") && !borrows),
+            Some(("no", _)) => (1, borrows),
+            Some(("by_value", _)) => (2, code == "refused"),
+            _ => continue,
+        };
+        assert!(right, "{name}: {code}");
+        counts[kind] += 1;
+    }
+    assert_eq!(counts, [31, 13, 2], "functions of `yes`, `no` and `by_value`");
 }

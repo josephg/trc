@@ -1,0 +1,26 @@
+# Bodies whose instructions are not the lab's, each with the hash of its own; judge.py --accept writes the list. All by one cause until now: `&` of a
+# constant value is a reference to a constant (src/forever.rs), where the lab borrows a temporary.
+db3517a0717dae91 bstr::utf8::{impl#14}::next
+9848955cd7a70455 clap_builder::builder::value_parser::{impl#100}::parse_ref_
+5435be31c28f9372 clap_builder::builder::value_parser::{impl#35}::parse
+2e8fae7dfd116db4 clap_builder::builder::value_parser::{impl#87}::parse_ref
+9ef835cc2e0a4bec clap_builder::parser::arg_matcher::{impl#2}::start_custom_group
+59ad09e6a850472b clap_builder::parser::parser::{impl#1}::parse
+9ef595fa66a613ce clap_builder::parser::parser::{impl#1}::parse_opt_value
+a1e41d36faa37c8a clap_builder::parser::parser::{impl#1}::parse_short_arg
+49fe1ab7bf8b53a2 hashbrown::control::group::sse2::{impl#3}::static_empty
+58f3a51315e32d0f rayon::slice::sort::merge_sort
+cc8d7ae77eb3a08b rayon::vec::{impl#20}::drop
+3108f0456c95eb86 regex_automata::dfa::dense::{impl#3}::get_prefilter
+3108f0456c95eb86 regex_automata::hybrid::dfa::{impl#21}::get_prefilter
+d3cde605e2ec71ba regex_automata::meta::regex::{impl#35}::get_prefilter
+59ec87b0d75afffe regex_automata::nfa::thompson::backtrack::{impl#3}::get_prefilter
+3108f0456c95eb86 regex_automata::nfa::thompson::pikevm::{impl#3}::get_prefilter
+281715ed65f93b6f regex_automata::util::captures::{impl#13}::pattern_names
+ba664a5e3107ea54 regex_automata::util::captures::{impl#26}::empty
+2d23c92c3118d5e9 serde_json::value::{impl#9}::default
+d2947a16abfc83b8 syn::path::printing::print_parenthesized_generic_arguments
+d93c0428647fab98 tokio::runtime::park::unparker_to_raw_waker
+fefa4890177b198e tokio::runtime::task::raw::vtable
+473a19a811783426 tokio::sync::task::atomic_waker::{impl#2}::do_register
+f9f9606d134eac5e tokio::util::wake::waker_vtable

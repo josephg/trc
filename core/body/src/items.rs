@@ -79,6 +79,8 @@ pub struct Func {
     pub container: Container,
     pub public: bool,
     pub variadic: bool,
+    /// `#[rustc_promotable]`: a call with constants is a constant behind a `&`.
+    pub is_promotable: bool,
     /// What its use demands, without `T: Sized` and lifetimes; and whose parameters must be `Sized`.
     pub needs: Vec<Sch>,
     pub sized: Vec<u32>,
@@ -134,6 +136,13 @@ pub struct Const {
     pub generics: Generics,
     pub is_static: bool,
     pub container: Container,
+}
+/// What the value of a constant has in it. rustc: `mir_const_qualif`, by the constant's own body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Qualities {
+    /// Something that can be changed behind a `&`.
+    pub cell: bool,
+    pub drops: bool,
 }
 pub struct Alias {
     pub ty: Ty,
@@ -266,6 +275,7 @@ lang! {
         range_full: "core::ops::range::RangeFull",
         manually_drop: "core::mem::manually_drop::ManuallyDrop",
         phantom: "core::marker::PhantomData",
+        unsafe_cell: "core::cell::UnsafeCell",
         control_flow: "core::ops::control_flow::ControlFlow",
     }
 }

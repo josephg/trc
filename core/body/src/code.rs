@@ -299,6 +299,35 @@ pub enum Const {
         variant: u32,
         parts: Vec<ConstIx>,
     },
+    // Computed, always behind a `Ref`. What can panic was written as an instruction, too, and runs before the
+    // reference is made: here a number that does not fit the type is cut off.
+    Un {
+        not: bool,
+        of: ConstIx,
+    },
+    Bin {
+        op: BinOp,
+        sides: [ConstIx; 2],
+    },
+    /// To the type of this constant, which may be the one that it has; an enum gives the number of its variant.
+    Cast(ConstIx),
+    Coerce {
+        coercion: Coercion,
+        of: ConstIx,
+    },
+    /// As often as the type of this constant says.
+    Repeat(ConstIx),
+    /// Of a function that is `is_promotable`.
+    Call {
+        of: FnId,
+        args: Tys,
+        parts: Vec<ConstIx>,
+    },
+    /// Of a tuple or struct.
+    Field {
+        of: ConstIx,
+        field: u32,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

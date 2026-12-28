@@ -533,8 +533,12 @@ impl<W: Door> Check<'_, '_, W> {
             };
         }
         for n in 0..self.s.out.consts.len() {
-            if let crate::code::Const::Item(id, tys) = self.s.out.consts[n].1 {
-                self.s.out.consts[n].1 = crate::code::Const::Item(id, self.close_args(tys))
+            use crate::code::Const::{Call, Item};
+            if let Item(_, tys) | Call { args: tys, .. } = self.s.out.consts[n].1 {
+                let closed = self.close_args(tys);
+                if let Item(_, tys) | Call { args: tys, .. } = &mut self.s.out.consts[n].1 {
+                    *tys = closed
+                }
             }
         }
     }

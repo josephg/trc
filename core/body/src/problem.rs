@@ -64,6 +64,13 @@ pub enum Missing {
     AttributeInBody,
     /// A closure that the door has no number for.
     ClosureOutOfTable,
+    /// `&C`, where only the value of `C` tells whether it lives for ever: of its type, some values change behind a `&`
+    /// or are dropped.
+    ConstantByValue,
+    /// `&(1 / C)`, a constant only if `C` is not 0.
+    DivisorByName,
+    /// `&C[1]`
+    ElementOfConstant,
     /// `if let` and `&& let` in the guard of an arm.
     LetInGuard,
     /// `A..=B` in a pattern, where an end is a constant with a name.
