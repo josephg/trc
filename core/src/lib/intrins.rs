@@ -5,6 +5,7 @@ mod intrinsics_ {
     #![allow(warnings)]
     use crate::{
         any::TypeId,
+        arch::asm,
         cmp::Ordering as Order,
         ffi::{VaArgSafe, VaList},
         intrinsics::{
@@ -46,9 +47,34 @@ mod intrinsics_ {
         nowhere()
     }
     #[rustc_intrinsic]
+    #[inline]
     pub fn breakpoint() {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            asm!("int3")
+        }
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            asm!("brk #0xf000")
+        }
+        #[cfg(target_arch = "wasm32")]
         stop()
     }
+    /// An error of the program, in the code of whoever calls this: of `Both`, a type and an intrinsic, this is not for
+    /// that.
+    #[rustc_intrinsic]
+    fn unfit<Both>() -> bool;
+    /// What `intrinsic` does for a type that it is not for.
+    fn wrong<T, F>(_intrinsic: F) -> ! {
+        if unfit::<(T, F)>() {
+            nowhere()
+        }
+        stop()
+    }
+    /// Has each processor that the program is for AVX? It is an error of the program if one may not even have
+    /// `cmpxchg16b`, for `intrinsic`. What asks has no code in the image of the library, which is for any processor.
+    #[rustc_intrinsic]
+    fn avx_or_cmpxchg16b<F>() -> bool;
     /// The code of `asm!`, and the block with what goes in and what comes out.
     #[rustc_intrinsic]
     pub unsafe fn asm_(block: *mut u8, code: *const u8);
@@ -830,7 +856,7 @@ mod intrinsics_ {
 
     // Integers: which one it is only a trait can say that all types have, and of which only that for integers is worth
     // anything.
-    macro_rules! ops { ($($n:ident($($a:ident)*) $r:ty;)*) => {
+    macro_rules! ops { ($($n:ident($($a:ident)*) $r:ty, $of:ident;)*) => {
     trait Num: Copy {
         $( fn $n($($a: Self),*) -> $r; )*
         fn shl(x: Self, n: u32) -> Self;
@@ -838,29 +864,29 @@ mod intrinsics_ {
         fn int(x: Self) -> u32;
     }
     impl<T: Copy> Num for T {
-        $( default fn $n($($a: T),*) -> $r { stop() } )*
-        default fn shl(x: T, n: u32) -> T { stop() }
-        default fn shr(x: T, n: u32) -> T { stop() }
-        default fn int(x: T) -> u32 { stop() }
+        $( default fn $n($($a: T),*) -> $r { wrong::<T, _>($of::<T>) } )*
+        default fn shl(x: T, n: u32) -> T { wrong::<T, _>(unchecked_shl::<T, u32>) }
+        default fn shr(x: T, n: u32) -> T { wrong::<T, _>(unchecked_shr::<T, u32>) }
+        default fn int(x: T) -> u32 { wrong::<T, _>(unchecked_shl::<u32, T>) }
     }
 } }
     ops! {
-        ctpop(x) u32;
-        ctlz(x) u32;
-        cttz(x) u32;
-        bswap(x) Self;
-        bitreverse(x) Self;
-        cmp(x y) Order;
-        oadd(x y) (Self, bool);
-        osub(x y) (Self, bool);
-        omul(x y) (Self, bool);
-        wadd(x y) Self;
-        wsub(x y) Self;
-        wmul(x y) Self;
-        sadd(x y) Self;
-        ssub(x y) Self;
-        div(x y) Self;
-        rem(x y) Self;
+        ctpop(x) u32, ctpop;
+        ctlz(x) u32, ctlz;
+        cttz(x) u32, cttz;
+        bswap(x) Self, bswap;
+        bitreverse(x) Self, bitreverse;
+        cmp(x y) Order, three_way_compare;
+        oadd(x y) (Self, bool), add_with_overflow;
+        osub(x y) (Self, bool), sub_with_overflow;
+        omul(x y) (Self, bool), mul_with_overflow;
+        wadd(x y) Self, wrapping_add;
+        wsub(x y) Self, wrapping_sub;
+        wmul(x y) Self, wrapping_mul;
+        sadd(x y) Self, saturating_add;
+        ssub(x y) Self, saturating_sub;
+        div(x y) Self, unchecked_div;
+        rem(x y) Self, unchecked_rem;
     }
     macro_rules! plain {
         ($t:ident) => {
@@ -1308,10 +1334,10 @@ mod intrinsics_ {
     }
     impl<T: Copy> Fused for T {
         default fn fma(a: T, b: T, c: T) -> T {
-            stop()
+            wrong::<T, _>(fma::<T>)
         }
         default fn powi(a: T, x: i32) -> T {
-            stop()
+            wrong::<T, _>(powi::<T>)
         }
     }
     impl Fused for f16 {
@@ -1367,22 +1393,22 @@ mod intrinsics_ {
     }
     impl<T: Copy> Real for T {
         default fn add(a: T, b: T) -> T {
-            stop()
+            wrong::<T, _>(fadd_fast::<T>)
         }
         default fn sub(a: T, b: T) -> T {
-            stop()
+            wrong::<T, _>(fsub_fast::<T>)
         }
         default fn mul(a: T, b: T) -> T {
-            stop()
+            wrong::<T, _>(fmul_fast::<T>)
         }
         default fn div(a: T, b: T) -> T {
-            stop()
+            wrong::<T, _>(fdiv_fast::<T>)
         }
         default fn rem(a: T, b: T) -> T {
-            stop()
+            wrong::<T, _>(frem_fast::<T>)
         }
         default fn to<I: Copy>(a: T) -> I {
-            stop()
+            wrong::<T, _>(float_to_int_unchecked::<T, I>)
         }
     }
     /// To an integer of type `Self`.
@@ -1394,16 +1420,16 @@ mod intrinsics_ {
     }
     impl<T: Copy> Whole for T {
         default fn f32(x: f32) -> T {
-            stop()
+            wrong::<T, _>(float_to_int_unchecked::<f32, T>)
         }
         default fn f64(x: f64) -> T {
-            stop()
+            wrong::<T, _>(float_to_int_unchecked::<f64, T>)
         }
         default fn f16(x: f16) -> T {
-            stop()
+            wrong::<T, _>(float_to_int_unchecked::<f16, T>)
         }
         default fn f128(x: f128) -> T {
-            stop()
+            wrong::<T, _>(float_to_int_unchecked::<f128, T>)
         }
     }
     macro_rules! whole {
@@ -1453,14 +1479,14 @@ mod intrinsics_ {
     macro_rules! libm { ($($n:ident $s:ident $d:ident $q:ident)*) => {
     unsafe extern "C" { $( fn $s(x: f32) -> f32; fn $d(x: f64) -> f64; fn $q(x: f128) -> f128; )* }
     trait Libm: Copy { $( fn $n(self) -> Self; )* }
-    impl<T: Copy> Libm for T { $( default fn $n(self) -> T { stop() } )* }
+    impl<T: Copy> Libm for T { $( default fn $n(self) -> T { wrong::<T, _>(super::$n::<T>) } )* }
     impl Libm for f32 { $( fn $n(self) -> f32 { unsafe { $s(self) } } )* }
     impl Libm for f64 { $( fn $n(self) -> f64 { unsafe { $d(self) } } )* }
     impl Libm for f16 { $( fn $n(self) -> f16 { unsafe { $s(self as f32) as f16 } } )* }
     impl Libm for f128 { $( fn $n(self) -> f128 { unsafe { $q(self) } } )* }
 } }
     mod libm_ {
-        use super::stop;
+        use super::wrong;
         libm! { sin sinf sin sinf128 cos cosf cos cosf128 exp expf exp expf128
         exp2 exp2f exp2 exp2f128 log logf log logf128 log10 log10f log10 log10f128 log2 log2f log2 log2f128 }
         macro_rules! calls { ($($n:ident $m:ident)*) => { $( pub fn $m<T: Copy>(x: T) -> T { Libm::$n(x) } )* } }
@@ -1484,6 +1510,67 @@ mod intrinsics_ {
         unsafe fn nand(p: *mut Self, v: Self) -> Self;
         unsafe fn or(p: *mut Self, v: Self) -> Self;
         unsafe fn xor(p: *mut Self, v: Self) -> Self;
+        /// With a sign, whatever the type says, and without.
+        unsafe fn max(p: *mut Self, v: Self) -> Self;
+        unsafe fn min(p: *mut Self, v: Self) -> Self;
+        unsafe fn umax(p: *mut Self, v: Self) -> Self;
+        unsafe fn umin(p: *mut Self, v: Self) -> Self;
+    }
+    macro_rules! no_atom { ($($n:ident($($a:ident: $t:ty),*) $r:ty, $of:expr;)*) => { impl<T: Copy> Atom for T {
+        $( default unsafe fn $n($($a: $t),*) -> $r { wrong::<T, _>($of) } )*
+    } } }
+    no_atom! {
+        load(p: *const T) T, atomic_load::<T, { SeqCst }, false>;
+        store(p: *mut T, v: T) (), atomic_store::<T, { SeqCst }, false>;
+        xchg(p: *mut T, v: T) T, atomic_xchg::<T, { SeqCst }>;
+        cxchg(p: *mut T, old: T, v: T) (T, bool), atomic_cxchg::<T, { SeqCst }, { SeqCst }>;
+        xadd(p: *mut T, v: T) T, atomic_xadd::<T, T, { SeqCst }>;
+        xsub(p: *mut T, v: T) T, atomic_xsub::<T, T, { SeqCst }>;
+        and(p: *mut T, v: T) T, atomic_and::<T, T, { SeqCst }>;
+        nand(p: *mut T, v: T) T, atomic_nand::<T, T, { SeqCst }>;
+        or(p: *mut T, v: T) T, atomic_or::<T, T, { SeqCst }>;
+        xor(p: *mut T, v: T) T, atomic_xor::<T, T, { SeqCst }>;
+        max(p: *mut T, v: T) T, atomic_max::<T, { SeqCst }>;
+        min(p: *mut T, v: T) T, atomic_min::<T, { SeqCst }>;
+        umax(p: *mut T, v: T) T, atomic_umax::<T, { SeqCst }>;
+        umin(p: *mut T, v: T) T, atomic_umin::<T, { SeqCst }>;
+    }
+    /// A pointer is a number here.
+    macro_rules! pointers { ($($c:ident: $($n:ident)*;)*) => { $( impl<P> Atom for *$c P {
+        unsafe fn load(p: *const Self) -> Self { conv(<usize as Atom>::load(p as *const usize)) }
+        unsafe fn store(p: *mut Self, v: Self) { <usize as Atom>::store(p as *mut usize, conv(v)) }
+        unsafe fn cxchg(p: *mut Self, old: Self, v: Self) -> (Self, bool) {
+            let (x, ok) = <usize as Atom>::cxchg(p as *mut usize, conv(old), conv(v)); (conv(x), ok)
+        }
+        $( unsafe fn $n(p: *mut Self, v: Self) -> Self { conv(<usize as Atom>::$n(p as *mut usize, conv(v))) } )*
+    } )* } }
+    pointers! {
+        const: xchg xadd xsub and nand or xor max min umax umin;
+        mut: xchg xadd xsub and nand or xor max min umax umin;
+    }
+    /// The greater and the smaller of two, by the types that have a sign and none.
+    macro_rules! by_sign {
+        ($t:ident $s:ident $u:ident) => {
+            #[inline]
+            unsafe fn max(p: *mut $t, v: $t) -> $t {
+                Greatest::max(p as *mut $s, v as $s) as $t
+            }
+            #[inline]
+            unsafe fn min(p: *mut $t, v: $t) -> $t {
+                Greatest::min(p as *mut $s, v as $s) as $t
+            }
+            #[inline]
+            unsafe fn umax(p: *mut $t, v: $t) -> $t {
+                Greatest::max(p as *mut $u, v as $u) as $t
+            }
+            #[inline]
+            unsafe fn umin(p: *mut $t, v: $t) -> $t {
+                Greatest::min(p as *mut $u, v as $u) as $t
+            }
+        };
+    }
+    /// The same by the sign of the type.
+    trait Greatest: Atom {
         unsafe fn max(p: *mut Self, v: Self) -> Self;
         unsafe fn min(p: *mut Self, v: Self) -> Self;
     }
@@ -1499,7 +1586,7 @@ mod intrinsics_ {
             }
         }};
     }
-    macro_rules! atoms { ($($t:ident)*) => { $( impl Atom for $t {
+    macro_rules! atoms { ($($t:ident $s:ident $u:ident;)*) => { $( impl Atom for $t {
     #[cfg(target_arch = "wasm32")] #[inline] unsafe fn load(p: *const $t) -> $t { *p }
     #[cfg(target_arch = "wasm32")] #[inline] unsafe fn store(p: *mut $t, v: $t) { *p = v }
     #[cfg(target_arch = "wasm32")] #[inline] unsafe fn xchg(p: *mut $t, v: $t) -> $t { let old = *p; *p = v; old }
@@ -1533,114 +1620,248 @@ mod intrinsics_ {
     #[cfg(target_arch = "aarch64")] #[inline] unsafe fn xor(p: *mut $t, v: $t) -> $t {
         atomic_xor::<$t, $t, { SeqCst }>(p, v)
     }
+    #[cfg(not(target_arch = "aarch64"))] unsafe fn and(p: *mut $t, v: $t) -> $t { retry!(p old old & v) }
+    #[cfg(not(target_arch = "aarch64"))] unsafe fn or(p: *mut $t, v: $t) -> $t { retry!(p old old | v) }
+    #[cfg(not(target_arch = "aarch64"))] unsafe fn xor(p: *mut $t, v: $t) -> $t { retry!(p old old ^ v) }
+    #[inline] unsafe fn xsub(p: *mut $t, v: $t) -> $t { Self::xadd(p, wrapping_sub(0 as $t, v)) }
+    unsafe fn nand(p: *mut $t, v: $t) -> $t { retry!(p old !(old & v)) }
+    by_sign! { $t $s $u }
+}
+    impl Greatest for $t {
     #[cfg(target_arch = "aarch64")] #[inline] unsafe fn max(p: *mut $t, v: $t) -> $t {
         atomic_max::<$t, { SeqCst }>(p, v)
     }
     #[cfg(target_arch = "aarch64")] #[inline] unsafe fn min(p: *mut $t, v: $t) -> $t {
         atomic_min::<$t, { SeqCst }>(p, v)
     }
-    #[cfg(not(target_arch = "aarch64"))] unsafe fn and(p: *mut $t, v: $t) -> $t { retry!(p old old & v) }
-    #[cfg(not(target_arch = "aarch64"))] unsafe fn or(p: *mut $t, v: $t) -> $t { retry!(p old old | v) }
-    #[cfg(not(target_arch = "aarch64"))] unsafe fn xor(p: *mut $t, v: $t) -> $t { retry!(p old old ^ v) }
     #[cfg(not(target_arch = "aarch64"))] unsafe fn max(p: *mut $t, v: $t) -> $t {
         retry!(p old if old > v { old } else { v })
     }
     #[cfg(not(target_arch = "aarch64"))] unsafe fn min(p: *mut $t, v: $t) -> $t {
         retry!(p old if old < v { old } else { v })
     }
-    #[inline] unsafe fn xsub(p: *mut $t, v: $t) -> $t { Self::xadd(p, wrapping_sub(0 as $t, v)) }
-    unsafe fn nand(p: *mut $t, v: $t) -> $t { retry!(p old !(old & v)) }
 } )* } }
-    atoms! { i8 i16 i32 i64 isize u8 u16 u32 u64 usize }
-    // The value of a type of 1, 2, 4 or 8 bytes as an integer; only the greater and the smaller of two ask for its
-    // sign.
-    macro_rules! sized {
-    ($t:ident $r:ident $a:ident $b:ident $c:ident $d:ident $($call:tt)*) => {
-        match size_of::<$t>() {
-            1 => sized!(@ $r $a $($call)*),
-            2 => sized!(@ $r $b $($call)*),
-            4 => sized!(@ $r $c $($call)*),
-            8 => sized!(@ $r $d $($call)*),
-            _ => stop(),
+    atoms! {
+        i8 i8 u8; i16 i16 u16; i32 i32 u32; i64 i64 u64; isize isize usize;
+        u8 i8 u8; u16 i16 u16; u32 i32 u32; u64 i64 u64; usize isize usize;
+    }
+    /// Those of 16 bytes: loads, stores and one exchange, of which all else is made. They have the strongest order.
+    #[cfg(target_arch = "x86_64")]
+    mod wide {
+        use super::*;
+        use crate::arch::x86_64::__m128i;
+        fn has_avx<F>(_intrinsic: F) -> bool {
+            avx_or_cmpxchg16b::<F>()
         }
-    };
-    (@ value $i:ident $f:ident $p:ident $($v:ident)*) => { cut(&<$i as Atom>::$f($p as *mut $i, $(cut(&$v)),*)) };
-    (@ pair $i:ident $f:ident $p:ident $($v:ident)*) => { { let (x, ok) = <$i as Atom>::$f($p as *mut $i,
-        $(cut(&$v)),*); (cut(&x), ok) } } }
+        #[inline]
+        pub unsafe fn load(p: *const u128) -> u128 {
+            if has_avx(atomic_load::<u128, { SeqCst }, false>) {
+                // Then all moves of 16 aligned bytes are atomic, and this may be memory that cannot be written.
+                let v: __m128i;
+                asm!("movdqa {v}, [{p}]", p = in(reg) p, v = out(xmm_reg) v, options(nostack, preserves_flags));
+                conv(v)
+            } else {
+                cxchg(p as *mut u128, 0, 0)
+            }
+        }
+        #[inline]
+        pub unsafe fn store(p: *mut u128, v: u128) {
+            if has_avx(atomic_store::<u128, { SeqCst }, false>) {
+                let v: __m128i = conv(v);
+                asm!("movdqa [{p}], {v}", "mfence", p = in(reg) p, v = in(xmm_reg) v,
+                    options(nostack, preserves_flags));
+            } else {
+                let mut old = 0;
+                loop {
+                    let x = cxchg(p, old, v);
+                    if x == old {
+                        return;
+                    }
+                    old = x;
+                }
+            }
+        }
+        /// What was there; if that is `old`, it is `v` now. `core::arch` calls it where a program has asked whether the
+        /// processor has the instruction.
+        #[inline]
+        pub unsafe fn cxchg(p: *mut u128, old: u128, v: u128) -> u128 {
+            let (mut lo, mut hi) = (old as u64, (old >> 64) as u64);
+            // `rbx` cannot be an operand.
+            asm!(
+                "xchg rsi, rbx",
+                "lock cmpxchg16b [rdi]",
+                "mov rbx, rsi",
+                in("rdi") p,
+                inout("rsi") v as u64 => _,
+                in("rcx") (v >> 64) as u64,
+                inout("rax") lo,
+                inout("rdx") hi,
+                options(nostack),
+            );
+            (hi as u128) << 64 | lo as u128
+        }
+    }
+    /// The same. All processors of Apple have LSE and LSE2, with which pairs of registers are read and written at once.
+    #[cfg(target_arch = "aarch64")]
+    mod wide {
+        use super::*;
+        #[inline]
+        pub unsafe fn load(p: *const u128) -> u128 {
+            let (lo, hi): (u64, u64);
+            asm!(
+                "ldar {lo}, [{p}]",
+                "ldp {lo}, {hi}, [{p}]",
+                "dmb ishld",
+                p = in(reg) p,
+                lo = out(reg) lo,
+                hi = out(reg) hi,
+                options(nostack, preserves_flags),
+            );
+            (hi as u128) << 64 | lo as u128
+        }
+        #[inline]
+        pub unsafe fn store(p: *mut u128, v: u128) {
+            asm!(
+                "dmb ish",
+                "stp {lo}, {hi}, [{p}]",
+                "dmb ish",
+                p = in(reg) p,
+                lo = in(reg) v as u64,
+                hi = in(reg) (v >> 64) as u64,
+                options(nostack, preserves_flags),
+            );
+        }
+        #[inline]
+        pub unsafe fn cxchg(p: *mut u128, old: u128, v: u128) -> u128 {
+            let (mut lo, mut hi) = (old as u64, (old >> 64) as u64);
+            asm!(
+                "caspal x2, x3, x4, x5, [{p}]",
+                p = in(reg) p,
+                inout("x2") lo,
+                inout("x3") hi,
+                in("x4") v as u64,
+                in("x5") (v >> 64) as u64,
+                options(nostack, preserves_flags),
+            );
+            (hi as u128) << 64 | lo as u128
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    macro_rules! wide_atoms { ($($t:ident)*) => { $( impl Atom for $t {
+    unsafe fn load(p: *const $t) -> $t { if in_const() { *p } else { wide::load(p as *const u128) as $t } }
+    unsafe fn store(p: *mut $t, v: $t) { if in_const() { *p = v } else { wide::store(p as *mut u128, v as u128) } }
+    unsafe fn cxchg(p: *mut $t, old: $t, v: $t) -> ($t, bool) {
+        if in_const() {
+            let x = *p; if x == old { *p = v; } return (x, x == old);
+        }
+        let x = wide::cxchg(p as *mut u128, old as u128, v as u128) as $t; (x, x == old)
+    }
+    unsafe fn xchg(p: *mut $t, v: $t) -> $t { retry!(p old v) }
+    unsafe fn xadd(p: *mut $t, v: $t) -> $t { retry!(p old wrapping_add(old, v)) }
+    unsafe fn xsub(p: *mut $t, v: $t) -> $t { retry!(p old wrapping_sub(old, v)) }
+    unsafe fn and(p: *mut $t, v: $t) -> $t { retry!(p old old & v) }
+    unsafe fn nand(p: *mut $t, v: $t) -> $t { retry!(p old !(old & v)) }
+    unsafe fn or(p: *mut $t, v: $t) -> $t { retry!(p old old | v) }
+    unsafe fn xor(p: *mut $t, v: $t) -> $t { retry!(p old old ^ v) }
+    by_sign! { $t i128 u128 }
+}
+    impl Greatest for $t {
+    unsafe fn max(p: *mut $t, v: $t) -> $t { retry!(p old if old > v { old } else { v }) }
+    unsafe fn min(p: *mut $t, v: $t) -> $t { retry!(p old if old < v { old } else { v }) }
+} )* } }
+    #[cfg(not(target_arch = "wasm32"))]
+    wide_atoms! { i128 u128 }
+    #[cfg(target_arch = "wasm32")]
+    atoms! { i128 i128 u128; u128 i128 u128; }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_load<T: Copy, const ORD: AtomicOrdering, const VOLATILE: bool>(src: *const T) -> T {
         if in_const() {
             return *src;
         }
-        sized!(T value u8 u16 u32 u64 load src)
+        Atom::load(src)
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_store<T: Copy, const ORD: AtomicOrdering, const VOLATILE: bool>(dst: *mut T, val: T) {
         if in_const() {
             *dst = val;
             return;
         }
-        sized!(T value u8 u16 u32 u64 store dst val)
+        Atom::store(dst, val)
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_xchg<T: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: T) -> T {
-        sized!(T value u8 u16 u32 u64 xchg dst src)
+        Atom::xchg(dst, src)
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_cxchg<T: Copy, const ORD_SUCC: AtomicOrdering, const ORD_FAIL: AtomicOrdering>(
         dst: *mut T,
         old: T,
         src: T,
     ) -> (T, bool) {
-        sized!(T pair u8 u16 u32 u64 cxchg dst old src)
+        Atom::cxchg(dst, old, src)
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_cxchgweak<T: Copy, const ORD_SUCC: AtomicOrdering, const ORD_FAIL: AtomicOrdering>(
         dst: *mut T,
         old: T,
         src: T,
     ) -> (T, bool) {
-        sized!(T pair u8 u16 u32 u64 cxchg dst old src)
+        Atom::cxchg(dst, old, src)
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_xadd<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T {
-        sized!(T value u8 u16 u32 u64 xadd dst src)
+        Atom::xadd(dst, cut(&src))
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_xsub<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T {
-        sized!(T value u8 u16 u32 u64 xsub dst src)
+        Atom::xsub(dst, cut(&src))
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_and<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T {
-        sized!(T value u8 u16 u32 u64 and dst src)
+        Atom::and(dst, cut(&src))
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_nand<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T {
-        sized!(T value u8 u16 u32 u64 nand dst src)
+        Atom::nand(dst, cut(&src))
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_or<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T {
-        sized!(T value u8 u16 u32 u64 or dst src)
+        Atom::or(dst, cut(&src))
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_xor<T: Copy, U: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: U) -> T {
-        sized!(T value u8 u16 u32 u64 xor dst src)
+        Atom::xor(dst, cut(&src))
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_max<T: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: T) -> T {
-        sized!(T value i8 i16 i32 i64 max dst src)
+        Atom::max(dst, src)
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_min<T: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: T) -> T {
-        sized!(T value i8 i16 i32 i64 min dst src)
+        Atom::min(dst, src)
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_umax<T: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: T) -> T {
-        sized!(T value u8 u16 u32 u64 max dst src)
+        Atom::umax(dst, src)
     }
     #[rustc_intrinsic]
+    #[inline]
     pub const unsafe fn atomic_umin<T: Copy, const ORD: AtomicOrdering>(dst: *mut T, src: T) -> T {
-        sized!(T value u8 u16 u32 u64 min dst src)
+        Atom::umin(dst, src)
     }
     #[rustc_intrinsic]
     pub const unsafe fn atomic_fence<const ORD: AtomicOrdering>() {

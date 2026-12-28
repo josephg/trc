@@ -155,10 +155,10 @@ impl Fx<'_> {
                 return Some(self.call_end(fun.code.same().expect("a twin is connected"), base, ND, gv, Ty::NONE));
             }
             intr::CONSTS => {
-                let r = self.raw(op::SIZEOF, Mode::NONE, t::U8, intr::CONSTS as u32, 0);
+                let r = self.raw(op::SIZEOF, Mode::NONE, t::U8, fun.intr as u32, 0);
                 return Some(E::new(ret, S(r)));
             }
-            intr::LANES | intr::VARIANTS => {
+            intr::LANES | intr::VARIANTS | intr::AVX | intr::UNFIT => {
                 let ty = self.sh(self.ltl[gv as usize]);
                 let r = self.raw(op::SIZEOF, Mode::NONE, ty, fun.intr as u32, 0);
                 return Some(E::new(ret, S(r)));
@@ -445,7 +445,7 @@ impl Fx<'_> {
                 return Some(Self::unit());
             }
             what if what >= intr::ALOAD => {
-                return self.atomic(what, ty, base, gv + fun.np as u32 - 1 - (what <= intr::ASTORE) as u32)
+                return self.atomic(fun, ty, base, gv + fun.np as u32 - 1 - (what <= intr::ASTORE) as u32)
             }
             what => {
                 let mut to = ret;
@@ -751,8 +751,8 @@ impl Fx<'_> {
         }
     }
     #[cold]
-    fn not_atomic(&self, ty: Ty) -> ! {
-        let (name, start) = self.called();
+    fn not_atomic(&self, name: u32, ty: Ty) -> ! {
+        let (_, start) = self.called();
         let msg = format!(
             "invalid monomorphization of `{}` intrinsic: expected basic integer or pointer type, found `{}`",
             self.g.name(name),
@@ -761,7 +761,8 @@ impl Fx<'_> {
         CompileError::new(start, msg).with_code(511).raise()
     }
     /// wasm has no threads: there core says what they do, as also where a loop is needed.
-    fn atomic(&mut self, what: u8, ty: Ty, base: usize, ord: u32) -> Option<E> {
+    fn atomic(&mut self, fun: &Func, ty: Ty, base: usize, ord: u32) -> Option<E> {
+        let what = fun.intr;
         if !self.of_lib()
             && (ty == t::BOOL
                 || ty == t::CHAR
@@ -776,14 +777,14 @@ impl Fx<'_> {
                         )
                     ))
         {
-            self.not_atomic(ty);
+            self.not_atomic(fun.name, ty);
         }
         let arch = self.g.target.arch;
         if !self.g.in_core(self.module)
             && self.conc(ty)
             && !(is_int(ty) || mods(ty) != 0 && matches!(self.g.deref(ty).0, CPTR | MPTR))
         {
-            self.not_atomic(ty);
+            self.not_atomic(fun.name, ty);
         }
         if arch == Arch::Wasm32
             || arch == Arch::X64 && (intr::AAND..=intr::AUMIN).contains(&what)
