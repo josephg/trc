@@ -2,12 +2,21 @@
 //! refers to the old version any more, and what it has filled is given back here. Its numbers are not used again.
 //! docs/design/engine.md.
 use crate::{edits, glob::*, project, shared, util::VArr};
-use std::collections::HashSet;
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Mutex,
+};
 
 /// Gives back what the versions of crates in `dead` have, by the numbers of their windows, and what was made for types
 /// with one of `closures` in them, whose bodies were read again. `g`: any crate of the project that is not among them.
 /// No thread may be at work. All of this can wait: nobody asks for any of it.
-pub fn bury(g: &'static G, dead: &HashSet<u16>, mut closures: HashSet<u32>) {
+pub fn bury(g: &'static G, mut dead: HashSet<u16>, mut closures: HashSet<u32>) {
+    // After a build that has failed some come twice.
+    static BURIED: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
+    let mut buried = BURIED.lock().unwrap();
+    dead.retain(|no| buried.insert(*no));
+    drop(buried);
+    let dead = &dead;
     if dead.is_empty() {
         if !closures.is_empty() {
             edits::drop_code(g, |_| false, &edits::Gone::new(g, &closures, dead));
@@ -69,6 +78,8 @@ pub fn bury(g: &'static G, dead: &HashSet<u16>, mut closures: HashSet<u32>) {
             h.let_go();
         }
         shared::forget_names(*no);
+        shared::forget_rows(*no);
+        unsafe { project::drop_version(*no) };
     }
 }
 
@@ -78,10 +89,8 @@ pub fn close_up(g: &'static G) {
     if all - empty < needed + needed / 4 + 8 {
         return;
     }
-    // The rows that somebody has: of the library, and of crates.
-    let last = project::last_row() as usize;
     crate::ir::close_up(g, |f| {
-        for row in 0..last {
+        for row in project::filled_rows().into_iter().flat_map(|x| x.0 as usize..x.1 as usize) {
             for t in [&g.gbodies, &g.kbodies] {
                 let mut p = t.raw_get(row as u32) as usize;
                 if p > 4 {
@@ -166,5 +175,8 @@ impl G {
         clear(&self.tails);
         clear(&self.dynb);
         self.dtarget.iter().for_each(clear);
+        let (p, n) = self.names.memory();
+        crate::util::clear(p, n * std::mem::size_of::<crate::ids::NameSlot>());
+        self.selmap.let_go();
     }
 }

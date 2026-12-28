@@ -24,6 +24,11 @@ static ON: AtomicBool = AtomicBool::new(false);
 pub fn on() -> bool {
     ON.load(Relaxed)
 }
+/// Will this process build again?
+static STAYS: AtomicBool = AtomicBool::new(false);
+pub fn stays() -> bool {
+    STAYS.load(Relaxed)
+}
 /// What a crate is compiled with besides its options: variables of the environment, and the directory that paths begin
 /// in.
 #[derive(Default)]
@@ -218,6 +223,32 @@ pub fn last_row() -> u32 {
 /// The crate with window `no`, if it was ever read.
 pub fn version(no: u16) -> Option<&'static G> {
     CRATE[no as usize].get().copied()
+}
+/// Drops the lists that version `no` of a crate has for itself, and what it has left for others.
+/// # Safety
+/// Only once, and nobody may ask for it again. When a thread drops an `Fx` that it has kept for this version, that
+/// still looks at some plain values in `G` and at what all share: so the memory of `G` itself stays as it is, and no
+/// other one gets its address.
+pub unsafe fn drop_version(no: u16) {
+    if let Some(l) = LEFT[no as usize].get() {
+        std::ptr::drop_in_place(&raw const *l as *mut Left);
+    }
+    if let Some(g) = CRATE[no as usize].get() {
+        let p = &raw const **g as *mut G;
+        // An `X` in such an `Fx` gives back its space through this.
+        std::ptr::drop_in_place(&raw mut **(*p).mac);
+        std::ptr::drop_in_place(p);
+    }
+}
+/// The rows that crates have filled, those of the library too.
+pub fn filled_rows() -> Vec<(u32, u32)> {
+    let last = NEXT.lock().unwrap().1 as u16;
+    let mut l = vec![(0, GROUND.get().map_or(0, |g| longest(g) as u32))];
+    for no in 1..last {
+        let a = shared::crate_window(no).rows.0;
+        l.push((a, (a + shared::rows_used(no) as u32).max(a)));
+    }
+    l
 }
 /// The ground is there: nothing is added to what it has.
 fn settle(g: &'static G) {
@@ -682,6 +713,7 @@ pub fn sees(no: u16) -> Sees {
 /// Threads come to readers of hundreds of crates one after the other: what one gives back the next one takes, without
 /// asking the system each time.
 fn keep_memory() {
+    STAYS.store(std::env::var_os("DERUST_STAY").is_some(), Relaxed);
     crate::heap::share();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
@@ -1088,7 +1120,8 @@ impl Project {
         };
         let (dead, closures) = std::mem::take(&mut *self.dead.lock().unwrap());
         let g = self.table(i);
-        crate::bury::bury(g, &dead, closures);
+        let versions = dead.len();
+        crate::bury::bury(g, dead, closures);
         drive::sweep(g, &self.all[i].o);
         crate::bury::close_up(g);
         if std::env::var_os("PROJECT_LOG").is_some() {
@@ -1098,7 +1131,7 @@ impl Project {
                 "log tidied in {:.2?}: {} versions; IR {ir} MB, {needed} needed, {empty} empty; code {code} MB, {free} \
                     free, {} buffers; {} instances, {} types, {} closures, {} rows",
                 start.elapsed(),
-                dead.len(),
+                versions,
                 g.codes.count(),
                 g.insts.len(),
                 g.tys.len(),

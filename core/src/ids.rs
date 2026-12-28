@@ -117,6 +117,14 @@ impl<const P: usize> Ids<P> {
             self.add(h, eq, new)
         }
     }
+    /// Gives back the memory of the tables: nobody asks any more.
+    pub fn let_go(&self) {
+        for t in &self.tab {
+            let t = t.load(Relaxed);
+            let n = unsafe { (*t).load(Relaxed) } as usize + 2;
+            crate::util::clear(t, n * 8);
+        }
+    }
     /// What is new in part `i`, and what is in the tables `more`, as one table, for an image.
     pub fn dump(&self, i: usize, more: impl Iterator<Item = *const u64>) -> Vec<u64> {
         let mut l: Vec<u64> = vec![];
@@ -406,6 +414,9 @@ impl Names {
                     *self.slots.add(self.find((e.key >> 32) as u32, e.key as u32 - 1)) = e;
                 }
             }
+        }
+        if crate::project::on() {
+            crate::util::clear(old.0, (old.1 + 1) * std::mem::size_of::<NameSlot>());
         }
         (self.slots as *mut u8, c * std::mem::size_of::<NameSlot>())
     }

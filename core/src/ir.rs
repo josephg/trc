@@ -552,8 +552,12 @@ pub fn close_up(g: &crate::glob::G, mut owners: impl FnMut(&mut dyn FnMut(&mut u
         let from = at(*k);
         let words = unsafe { *start.add(from) } as u32 as usize;
         if left < words {
-            // None is left if all are nearly full: then it stays where it is.
-            let Some(i) = free.pop() else { return };
+            // Without an empty one there is a new one: more than that come free in return.
+            let i = free.pop().unwrap_or_else(|| {
+                let p = g.arena.alloc(PART);
+                needed.push(0);
+                unsafe { p.offset_from(start) as usize / PART }
+            });
             (to, left) = (i * PART, PART);
         }
         unsafe {
@@ -572,7 +576,7 @@ pub fn close_up(g: &crate::glob::G, mut owners: impl FnMut(&mut dyn FnMut(&mut u
         (to, left) = (to + words, left - words);
     });
     let mut empty = vec![];
-    let mut i = 0;
+    let (mut i, n) = (0, needed.len());
     while i < n {
         let long = (needed[i] as usize).div_ceil(PART).max(1);
         if needed[i] == 0 {

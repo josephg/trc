@@ -502,8 +502,34 @@ fn fill(g: &G, f: &mut From, room: &mut Room) -> std::io::Result<(usize, usize)>
         }
     }
     let (at, e) = (room.s, room.s + n);
+    if crate::project::stays() && n != 0 {
+        if let Some(old) = known(g, &g.src[at..e]) {
+            // What comes next has to find zeros behind it.
+            unsafe { std::ptr::write_bytes((g.src.as_ptr() as *mut u8).add(at), 0, n) };
+            return Ok((old, old + n));
+        }
+        learn(&g.src[at..e], at);
+    }
     room.s = (e + PAD).min(room.e);
     Ok((at, e))
+}
+/// In a process that stays: where each text is that was ever read, by a hash. A crate is read again and again, mostly
+/// with the same files, and no text is given back, as symbols lie in it.
+static TEXTS: Mutex<std::collections::BTreeMap<u64, (usize, usize)>> = Mutex::new(std::collections::BTreeMap::new());
+fn hash_of(t: &[u8]) -> u64 {
+    let (l, rest) = t.as_chunks::<8>();
+    let mix = |h: u64, x: u64| (h.rotate_left(23) ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let h = l.iter().fold(t.len() as u64, |h, x| mix(h, u64::from_le_bytes(*x)));
+    rest.iter().fold(h, |h, x| mix(h, *x as u64))
+}
+/// Where `t` already is.
+pub fn known(g: &G, t: &[u8]) -> Option<usize> {
+    let (s, n) = *TEXTS.lock().unwrap().get(&hash_of(t))?;
+    (g.src[s..s + n] == *t).then_some(s)
+}
+/// `t` is at `s`, for good.
+pub fn learn(t: &[u8], s: usize) {
+    TEXTS.lock().unwrap().insert(hash_of(t), (s, t.len()));
 }
 /// Lexes a file in one go into `room`.
 fn lex_whole(g: &G, file: &'static File, p: usize, room: &mut Room) -> Result<&'static Cut, CompileError> {
@@ -1003,10 +1029,14 @@ static NOW: std::sync::RwLock<std::collections::BTreeMap<u32, &'static Vec<(u32,
 static EDITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Reads the file of `old` once more, which has `text` now.
 pub fn again(g: &'static G, old: &'static Cut, text: &[u8]) -> Result<&'static Cut, CompileError> {
-    let s = crate::shared::take_text(text.len() + PAD);
-    unsafe {
-        std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len());
-    }
+    let s = known(g, text).unwrap_or_else(|| {
+        let s = crate::shared::take_text(text.len() + PAD);
+        unsafe {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), (g.src.as_ptr() as *mut u8).add(s), text.len());
+        }
+        learn(text, s);
+        s
+    });
     let (s, p) = head(g, s, s + text.len());
     let f = old.file;
     let e = s + text.len() - (text.len() - text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text).len());

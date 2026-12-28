@@ -749,7 +749,8 @@ pub struct G {
     pub syms: Phase<Syms>,
     /// Number of symbols in the source.
     pub nsym: Phase<usize>,
-    pub mac: Box<Shared>,
+    /// Not dropped with the rest: see `project::drop_version`.
+    pub mac: std::mem::ManuallyDrop<Box<Shared>>,
     /// Macros: tokens from position `X0` on are expansions, each with a `side` word. See `mac`.
     pub side: Phase<*mut u32>,
     /// With `lines`: for each token from `X0` on that a macro wrote, where that was written; else 0.

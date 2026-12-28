@@ -478,14 +478,28 @@ fn read(job: &Job, at: image::Free) -> Result<(&'static [u8], usize, image::Free
         let path = project::real(job.env, input);
         let mut f = std::fs::File::open(&path).map_err(|e| fails(e.to_string()))?;
         let len = f.metadata().map_err(|e| fails(e.to_string()))?.len() as usize;
+        // One that gets shorter meanwhile is like one that is changed: the next build sees that.
+        let mut read = |to: &mut [u8]| std::io::Read::read_exact(&mut f, to).map_err(|e| fails(e.to_string()));
+        let mut text = vec![];
+        if project::stays() {
+            text = vec![0; len];
+            read(&mut text)?;
+        }
+        let there = load::known(old, &text).filter(|_| len != 0);
         let at = guard(|| image::Free {
-            text: shared::take_text(len + load::PAD),
+            text: there.unwrap_or_else(|| shared::take_text(len + load::PAD)),
             toks: shared::take_tokens(job.win.no, len + load::PAD + load::GAPS),
         })
         .map_err(|e| fails(e.msg))?;
-        let to = unsafe { std::slice::from_raw_parts_mut(old.src.as_ptr().add(at.text) as *mut u8, len) };
-        // One that gets shorter meanwhile is like one that is changed: the next build sees that.
-        std::io::Read::read_exact(&mut f, to).map_err(|e| fails(e.to_string()))?;
+        if there.is_none() {
+            let to = unsafe { std::slice::from_raw_parts_mut(old.src.as_ptr().add(at.text) as *mut u8, len) };
+            if text.is_empty() {
+                read(to)?;
+            } else {
+                to.copy_from_slice(&text);
+                load::learn(&text, at.text);
+            }
+        }
         return Ok((old.src, len, at));
     }
     let r = match &job.given {
@@ -738,10 +752,10 @@ fn globals(job: &Job, plan: &Plan, src: &'static [u8], len: usize, at: image::Fr
         told: Default::default(),
         bodies: Default::default(),
         ready_lines: Default::default(),
-        mac: Box::new(mac::Shared::new(
+        mac: std::mem::ManuallyDrop::new(Box::new(mac::Shared::new(
             load::MADE + mac::PRELUDE.len() + 128,
             if job.prev.is_some() { 1 } else { cap },
-        )),
+        ))),
         cfg: Default::default(),
         root: Phase::new(0),
         base: Default::default(),

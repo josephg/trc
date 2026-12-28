@@ -346,6 +346,12 @@ pub fn clear_pieces(g: &G, no: u16) {
         }
     }
 }
+/// Crate `no` has no rows any more.
+pub fn forget_rows(no: u16) {
+    for t in 0..TABLES {
+        ends()[no as usize * TABLES + t].store(crate_window(no).rows.0 as usize, Relaxed);
+    }
+}
 /// Nobody asks crate `no` for its names any more.
 pub fn forget_names(no: u16) {
     let (p, mask) = names_of(no);

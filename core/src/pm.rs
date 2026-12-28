@@ -63,6 +63,22 @@ fn host(path: &str) -> Option<String> {
 }
 /// What macros are in the file at `path`; `None` if that is no crate of macros.
 pub fn open(name: &str, path: &str) -> Option<Lib> {
+    /// In a project many crates ask, and again in each build: by path, the version of the file and what is in it.
+    static OPENED: Mutex<BTreeMap<String, ((u64, i64, i64, u64), Lib)>> = Mutex::new(BTreeMap::new());
+    if !crate::project::on() {
+        return read_table(name, path);
+    }
+    let now = version(path);
+    if let Some((then, l)) = OPENED.lock().unwrap().get(path) {
+        if *then == now {
+            return Some(Lib { name: name.into(), ..l.clone() });
+        }
+    }
+    let l = read_table(name, path)?;
+    OPENED.lock().unwrap().insert(path.into(), (now, l.clone()));
+    Some(l)
+}
+fn read_table(name: &str, path: &str) -> Option<Lib> {
     let file = std::fs::File::open(path).ok()?;
     let md = file.metadata().ok()?;
     if !md.is_file() || md.len() == 0 {

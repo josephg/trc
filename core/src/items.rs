@@ -494,7 +494,9 @@ impl Scan<'_> {
             own.iter().filter(|c| c.file.is_module()).map(|c| (c.file.path, *c)).collect();
         let is_now = |c: &load::Cut| last.get(c.file.path).is_none_or(|x| std::ptr::eq(x.file, c.file));
         let mut l: Vec<_> = own.into_iter().filter(|c| is_now(c)).map(|c| (c.base, c.base + c.n)).collect();
-        l.extend(g.expansions());
+        // Of the expansions those that have made items. What is behind them was made while bodies were read.
+        let items = g.mac.xitems.load(std::sync::atomic::Ordering::Relaxed);
+        l.extend(g.expansions().into_iter().map(|x| (x.0, x.1.min(items))).filter(|x| x.0 < x.1));
         l
     }
     /// Is that the start of `macro_rules! name { .. }`? Then its end.
@@ -575,7 +577,8 @@ impl Scan<'_> {
                 let t = g.tok(q);
                 // Attributes and definitions of macros do nothing by themselves.
                 if t == k::HASH && g.tok(q + 1) & 63 == k::LB {
-                    q += 2 + (g.tok(q + 1) >> 6);
+                    // What a `cfg` leaves out, as the tests in it, is only text.
+                    q = crate::lint::cut_out(g, q, b).unwrap_or(q + 2 + (g.tok(q + 1) >> 6));
                     continue;
                 }
                 if let Some(e) = Self::rules(g, q) {
@@ -601,11 +604,12 @@ impl Scan<'_> {
                             if std::env::var_os("PROJECT_LOG").is_some() {
                                 let of = l.first().map(|x| &g.fns[x.2 as usize]);
                                 eprintln!(
-                                    "log all of `{}`: it has `{}` in line {}, {:?}",
+                                    "log all of `{}`: it has `{}` in line {}, {:?}, after {:?}",
                                     g.crates.last().map_or("", |c| &c.name),
                                     g.name(t >> 6),
                                     g.place(q).0,
-                                    of.map(|x| (g.name(x.name), x.asyn, x.opaques != 0, x.konst, x.inner, x.derived()))
+                                    of.map(|x| (g.name(x.name), x.asyn, x.opaques != 0, x.konst, x.inner, x.derived())),
+                                    (q.saturating_sub(4)..q + 3).map(|p| (g.tok(p) & 63, g.tok(p) >> 6)).collect::<Vec<_>>()
                                 );
                             }
                             return Found::All;
