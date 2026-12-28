@@ -57,7 +57,7 @@ fn operands(b: &Ir, i: usize, to: &mut Vec<Ref>) {
 }
 impl Trees {
     fn waits(&self, b: &Ir, r: Ref) -> bool {
-        rk(r) == TMP && b.insts[ri(r)].x & CROSS == 0 && self.deep[ri(r)] != 0
+        rk(r) == TMP && !b.insts[ri(r)].crosses() && self.deep[ri(r)] != 0
     }
     /// Writes `i`, after what it needs.
     fn emit(&mut self, b: &Ir, i: usize) {
@@ -122,10 +122,7 @@ impl Trees {
                 what |= 8;
             }
             // A constant or an address of one can fail.
-            if what & 8 != 0
-                && ins.uses != 0
-                && ins.x & CROSS == 0
-                && !matches!(ins.op, op::ACONST | op::ACADDR | op::PICK)
+            if what & 8 != 0 && ins.uses != 0 && !ins.crosses() && !matches!(ins.op, op::ACONST | op::ACADDR | op::PICK)
             {
                 let (mut m, mut d) = (
                     if matches!(ins.op, op::LOAD | op::ISVAR | op::DISC) {
@@ -140,7 +137,7 @@ impl Trees {
                         continue;
                     }
                     match rk(r) {
-                        TMP if b.insts[ri(r)].x & CROSS != 0 => m |= local(b, cross(b, ri(r))),
+                        TMP if b.insts[ri(r)].crosses() => m |= local(b, cross(b, ri(r))),
                         TMP if self.deep[ri(r)] != 0 => {
                             m |= self.reads[ri(r)];
                             d = d.max(self.deep[ri(r)] + 1);
@@ -168,8 +165,8 @@ impl Trees {
                     o if crate::inline::writes(o) => MEMORY,
                     _ => 0,
                 };
-                if what & 8 != 0 && ins.x & CROSS != 0 && ins.uses != 0
-                    || matches!(ins.op, op::MUL..=op::SHR | op::NEG | op::CALL | op::CALLG) && ins.x & CROSS != 0
+                if what & 8 != 0 && ins.crosses() && ins.uses != 0
+                    || matches!(ins.op, op::MUL..=op::SHR | op::NEG | op::CALL | op::CALLG) && ins.crosses()
                 {
                     m | local(b, cross(b, i))
                 } else {
@@ -181,7 +178,7 @@ impl Trees {
                 && b.insts[if seq.is_empty() { p } else { seq[p] as usize }].op == op::RET2;
             let changes = if two {
                 let j = if seq.is_empty() { p } else { seq[p] as usize };
-                if b.insts[j].x & CROSS != 0 {
+                if b.insts[j].crosses() {
                     changes | local(b, cross(b, j))
                 } else {
                     changes
@@ -224,7 +221,7 @@ impl Trees {
                     .rposition(|r| {
                         *r != NOREF && rk(*r) == TMP && {
                             let x = b.insts[ri(*r)];
-                            x.x & CROSS == 0
+                            !x.crosses()
                                 && if self.deep[ri(*r)] != 0 {
                                     self.reads[ri(*r)] & STACK != 0
                                 } else {
@@ -246,7 +243,7 @@ impl Trees {
                 } else if k >= first
                     && k < last
                     && k < early
-                    && (rk(r) != TMP || b.insts[ri(r)].uses > 1 || b.insts[ri(r)].x & CROSS != 0)
+                    && (rk(r) != TMP || b.insts[ri(r)].uses > 1 || b.insts[ri(r)].crosses())
                 {
                     self.out.push(EARLY | (k as u32) << 26 | i as u32);
                 }

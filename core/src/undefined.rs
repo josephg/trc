@@ -249,7 +249,7 @@ mod mac {
         for folder in crate::image::DIRS.lock().unwrap().iter() {
             places.push(format!("{folder}{in_folder}"));
         }
-        for sdk in sdk {
+        if let Some(sdk) = sdk {
             places.extend([format!("{sdk}{stem}"), format!("{sdk}{without_version}")]);
         }
         places.iter().find_map(|p| std::fs::read_to_string(format!("{p}.tbd")).ok())

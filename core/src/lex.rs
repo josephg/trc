@@ -59,8 +59,10 @@ pub mod half {
     pub const DOT: u32 = tok(k::DOT, 1);
 }
 
-macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel_case_types,
+macro_rules! syms { ($cnt:ident: $($n:ident $s:literal)*) => { #[allow(non_camel_case_types, dead_code,
     clippy::upper_case_acronyms)] #[repr(u32)] enum S_ {$($n),*, N_}
+  /// Some are only there for their text and number.
+  #[allow(dead_code)]
   pub mod s { use super::S_; $(pub const $n: u32 = S_::$n as u32;)* pub const $cnt: u32 = S_::N_ as u32; }
   pub static PRE: &[&str] = &[$($s),*]; } }
 syms! { NPRE:
@@ -162,8 +164,6 @@ pub const fn kw(sym: u32) -> u32 {
 /// Largest token position + 1, source and expansions together: `Def` has 28 bits for one. So far behind each token is
 /// its `side` word, see `mac`.
 pub const XMAX: usize = 1 << 30;
-/// PROTOTYPE: only what signatures need has to fit in 28 bits. The expansions of the bodies of programs are behind it.
-pub const SIGS: usize = 1 << 28;
 pub const UNMATCHED: &str = "unmatched closing bracket";
 /// Symbols that macros may add, see `Syms::fresh`.
 const FRESH: usize = 1 << 25;

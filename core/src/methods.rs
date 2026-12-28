@@ -816,6 +816,10 @@ impl<'g> Fx<'g> {
                     }
                     let i = FnId::of(f);
                     let f = &self.g.fns[i];
+                    // `as_flattened` is there for a `[[T; N]]` only, and a trait may have one for other slices.
+                    if !self.may_be(f.self_ty, x) {
+                        return false;
+                    }
                     let asks = f.np != 0 && self.g.hasj(f.ret) && self.asks(f.ret);
                     return f.has_self
                         && self.g.by(f) == rm
