@@ -290,6 +290,7 @@ fn shape(name: &str, world: &World) {
     }
     println!("SHAPE {name} bodies {} lowered {done} refused {refused:?}", all.len());
     println!("  asked for types, lists of fields, enums, terms, fns: {:?}", lowerer.asked());
+    println!("  written twice {}, blocks moved {} (each body was lowered twice here)", lowerer.twice, lowerer.moved);
     let show = |all: &BTreeMap<&str, usize>, by: usize| {
         let list: Vec<String> = all
             .iter()

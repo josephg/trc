@@ -22,6 +22,9 @@ pub struct Lowerer {
     room: Room,
     bodies: Vec<Body>,
     known: Option<Known>,
+    /// How many fns were written twice, and in how many blocks had to be moved.
+    pub twice: usize,
+    pub moved: usize,
 }
 #[derive(Default)]
 pub(crate) struct State {
@@ -79,6 +82,7 @@ impl Lowerer {
             // Hardly ever a variable changes between the place where its value is taken and the one where it is used.
             // Then the fn is written once more, with a copy of each such value.
             if self.function(target, wanted, n, false)? == Changed::Yes {
+                self.twice += 1;
                 self.function(target, wanted, n, true)?;
             }
         }
@@ -109,7 +113,9 @@ impl Lowerer {
             k: known,
         };
         pass.run(fun.signature.last().copied().unwrap_or(wanted.ret))?;
-        Ok(pass.changed)
+        let changed = pass.changed;
+        self.moved += self.s.order.moved as usize;
+        Ok(changed)
     }
 }
 
