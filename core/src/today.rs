@@ -27,13 +27,22 @@ use std::hash::Hash;
 use std::sync::{Mutex, OnceLock};
 
 /// Rows by number, each made once.
-struct Rows<T>(Vec<OnceLock<Box<T>>>);
+struct Rows<T>(Vec<OnceLock<Box<T>>>, u32);
 impl<T> Rows<T> {
     fn new(n: usize) -> Self {
-        Rows((0..n).map(|_| OnceLock::new()).collect())
+        Rows((0..n).map(|_| OnceLock::new()).collect(), 0)
+    }
+    /// Those before `first` are of the library, which is counted.
+    fn from(n: usize, first: u32) -> Self {
+        Rows(Self::new(n).0, first)
     }
     fn get(&self, i: u32, make: impl FnOnce() -> T) -> &T {
-        self.0[i as usize].get_or_init(|| Box::new(crate::fx::slice::row(make)))
+        self.0[i as usize].get_or_init(|| {
+            if *crate::fx::slice::SUM && i < self.1 {
+                crate::fx::slice::part(16, 1);
+            }
+            Box::new(crate::fx::slice::row(make))
+        })
     }
 }
 /// The same by another key.
@@ -227,20 +236,20 @@ impl Today {
             special,
             by_type: Mutex::default(),
             dyns: Mutex::default(),
-            kinds: Rows::new(na as usize),
-            straits: Rows::new(nt),
-            sassocs: Rows::new(g.atys.len()),
-            sadts: Rows::new(na as usize),
-            sopaques: Rows::new(g.atys.len()),
-            sfns: Rows::new((nf + nv + na) as usize),
-            simpls: Rows::new((ni + nf + nc + 2 * na) as usize),
+            kinds: Rows::from(na as usize, g.base.adts.bits()),
+            straits: Rows::from(nt, g.base.traits.bits()),
+            sassocs: Rows::from(g.atys.len(), g.base.atys.bits()),
+            sadts: Rows::from(na as usize, g.base.adts.bits()),
+            sopaques: Rows::from(g.atys.len(), g.base.atys.bits()),
+            sfns: Rows::from((nf + nv + na) as usize, g.base.fns.bits()),
+            simpls: Rows::from((ni + nf + nc + 2 * na) as usize, g.base.timpls.bits()),
             buckets: Found::new(),
-            fns: Rows::new((nf + nv + na) as usize),
-            adts: Rows::new(na as usize),
-            traits: Rows::new(nt),
-            consts: Rows::new(nc as usize),
-            aliases: Rows::new(g.aliases.len()),
-            inherents: Rows::new((nf + nc) as usize),
+            fns: Rows::from((nf + nv + na) as usize, g.base.fns.bits()),
+            adts: Rows::from(na as usize, g.base.adts.bits()),
+            traits: Rows::from(nt, g.base.traits.bits()),
+            consts: Rows::from(nc as usize, g.base.consts.bits()),
+            aliases: Rows::from(g.aliases.len(), g.base.aliases.bits()),
+            inherents: Rows::from((nf + nc) as usize, g.base.fns.bits()),
             inherent: Found::new(),
             in_scope: Found::new(),
             bodies: Rows::new(nf as usize),
@@ -321,9 +330,16 @@ impl G {
         if let Some(there) = t.by_type.lock().unwrap().get(&ty) {
             return *there;
         }
+        if *crate::fx::slice::SUM && self.of_library(ty) {
+            crate::fx::slice::part(16, 1);
+        }
         let new = crate::fx::slice::row(|| self.make_term(ty));
         t.by_type.lock().unwrap().insert(ty, new);
         new
+    }
+    /// Its row was there before this crate.
+    fn of_library(&self, ty: Ty) -> bool {
+        ty.base().bits() < self.base.tys
     }
     fn terms_of(&self, l: &[Ty]) -> Vec<Term> {
         l.iter().map(|t| self.term(*t)).collect()
@@ -711,7 +727,12 @@ impl G {
         let mut said = vec![];
         self.clauses(env, &kinds, &mut said);
         self.sized_params(&kinds, self.relaxed_params(f), &mut said);
+        let start = std::time::Instant::now();
         let all = self.elaborated(said);
+        let env = t.envs.add(&t.terms, all);
+        if *crate::fx::slice::SUM {
+            crate::fx::slice::part(15, start.elapsed().as_nanos() as u64);
+        }
         let first_token = t.toks[open..=close].iter();
         let may_begin = |k: TokKind| matches!(k, TokKind::Or | TokKind::OrOr | TokKind::Move | TokKind::Static | TokKind::For);
         let closures = first_token.filter(|x| may_begin(x.kind)).map(|x| (x.at, nb::types::ClosureItem(x.at))).collect();
@@ -721,7 +742,7 @@ impl G {
             toks: open as u32..close as u32 + 1,
             params,
             ret: self.term(ret),
-            env: t.envs.add(&t.terms, all),
+            env,
             generics: bi::Generics { kinds, outer: fun.nig as usize, unnamed: 0 },
             own_trait,
             own: vec![],

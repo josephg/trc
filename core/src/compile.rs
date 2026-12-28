@@ -193,6 +193,11 @@ impl Build<'_> {
         g.strict.put(mention::strict(g));
         g.growing.put(g.codeless && crate::growing::occur(g));
         self.clock.mark("sigs");
+        // TRIAL: apart from the bodies, as a finished compiler has nothing of it. A project of one crate only.
+        if fx::slice::ready() {
+            g.today();
+            self.clock.mark("door");
+        }
         if self.plan.in_order {
             self.threads = self.plan.threads;
         }

@@ -33,12 +33,16 @@ macro_rules! switches { ($($name:ident $text:literal)*) => { $(
 )* } }
 switches! { SAY "SLICE" DUMP "SLICE_DUMP" BY_0E "SLICE_BY_0E" ASKED "SLICE_ASKED" SUM "CORE_SUM" OLD "SLICE_OLD" WHERE "CORE_WHERE" }
 
+/// The door is made ready, which is told apart in the times.
+pub fn ready() -> bool {
+    is_on()
+}
 /// `CORE_SUM=1`: what the parts take, summed over bodies and threads.
 pub static PARTS: [std::sync::atomic::AtomicU64; 20] = [const { std::sync::atomic::AtomicU64::new(0) }; 20];
 pub static TYPES: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
 pub const NAMES: [&str; 20] = [
     "enter", "check", "lower", "copy", "finish", "given up", "read again", "bodies new", "bodies old", "types translated",
-    "rows in enter", "rows in check", "rows in lower", "rows made", "door", "rows for types there", "", "", "", "",
+    "rows in enter", "rows in check", "rows in lower", "rows made", "door", "bounds in scope", "rows made of the library", "", "", "",
 ];
 pub fn part(n: usize, ns: u64) {
     PARTS[n].fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
@@ -47,7 +51,7 @@ pub fn sum() {
     if *SUM && is_on() {
         let l = PARTS.iter().zip(NAMES).map(|(p, name)| {
             let n = p.load(std::sync::atomic::Ordering::Relaxed);
-            if name.contains("bodies") || name.contains("types") || name == "rows made" { format!("{name} {n}") } else { format!("{name} {:.2} ms", n as f64 / 1e6) }
+            if name.contains("bodies") || name.contains("types") || name.starts_with("rows made") { format!("{name} {n}") } else { format!("{name} {:.2} ms", n as f64 / 1e6) }
         });
         let l: Vec<String> = l.filter(|x| !x.starts_with(' ')).collect();
         eprintln!("CORESUM {}, different ones {}", l.join(", "), TYPES.lock().unwrap().as_ref().map_or(0, |t| t.len()));

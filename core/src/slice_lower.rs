@@ -390,8 +390,8 @@ impl<'g> Fx<'g> {
     pub(super) fn s_lower(&mut self, w: &'g G, code: &lc::Code, body: &items_of::Body) -> super::slice::Res<()> {
         let mut at = if *super::slice::SUM { super::slice::ticks() } else { 0 };
         let (unwinds, params, ret) = (self.unw, &*body.generics.kinds, body.ret);
-        // Types of closures are new each time that a body is read.
-        let mut lowerer = LOWERER.with(|l| l.take()).filter(|_| code.fns.len() == 1).unwrap_or_default();
+        // It stays for all bodies: here each is read once, and a closure has a number that no other one gets.
+        let mut lowerer = LOWERER.with(|l| l.take()).unwrap_or_default();
         let mut asked = Asked { fx: self, w, body, clos: vec![], by_item: HashMap::new() };
         let wanted = Wanted { code, params, ret, unwinds };
         let done = if *super::slice::ASKED {
@@ -420,9 +420,7 @@ impl<'g> Fx<'g> {
             Err(Refused::Type) => return no(format!("LOWER type: {}", WHY.take())),
             Err(why) => return no(format!("LOWER {why:?}")),
         }
-        if code.fns.len() == 1 {
-            LOWERER.with(|l| l.set(Some(lowerer)));
-        }
+        LOWERER.with(|l| l.set(Some(lowerer)));
         Ok(())
     }
 }

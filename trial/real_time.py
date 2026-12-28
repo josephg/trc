@@ -24,8 +24,19 @@ def main():
                     for core in (False, True) if i % 2 else (True, False):
                         for k, v in call(crate, "old", j, core)[0].items(): got[core][k].append(v)
                 a, b = [{k: statistics.median(v) for k, v in got[x].items()} for x in (False, True)]
-                for k in ("bodies", "total", "ms", "cpu ms", "M"):
+                for k in ("door", "bodies", "total", "ms", "cpu ms", "M"):
+                    if k not in a and k in b: print(f"   -j{j} {k:8} new {b[k]:9.2f}"); sums[j]["the phase " + k] += b[k]
                     if k in a: total[j, k][0] += a[k]; total[j, k][1] += b[k]; low = min(got[False][k]), min(got[True][k]); print(f"   -j{j} {k:8} today {a[k]:9.2f}  new {b[k]:9.2f}  x {b[k] / a[k]:.3f}   (least of {rounds}: {low[0]:.2f} {low[1]:.2f})", flush=True)
+                if j == 1:
+                    os.environ["SLICE_ASKED"] = "1"; said = call(crate, "old", j, True)[1]; del os.environ["SLICE_ASKED"]; tally = collections.Counter()
+                    for l in re.findall(r"^ASKED (.*)", said, re.M):
+                        for n, v in enumerate(l.split()): tally[n] += int(v)
+                    print("   -j1 core/lower asks: " + ", ".join(f"{w} {tally[2 * i]} in {tally[2 * i + 1] / 1e6:.2f} ms" for i, w in enumerate(["terms", "types", "fields and variants", "fns", "others", "layouts by themselves"])))
+                if j == 1 and n in os.environ.get("PERF", "").split(","):
+                    for core in False, True:
+                        w = [*crate.words, *crate.externs("old"), "--crate-type=lib", "-C", "borrowck=no", "-o", f"{t}/none.rlib", crate.text, "-j", "1"]; e = {**os.environ, **crate.env, **({"DERUST_CORE": "1"} if core else {})}
+                        subprocess.run(["perf", "record", "-q", "-F", "20000", "-e", "cycles:u", "-o", f"{t}/perf", real.D, *w], env=e, capture_output=True)
+                        r = subprocess.run(["perf", "report", "-i", f"{t}/perf", "--stdio", "-q", "--percent-limit", "0.35", "-F", "overhead,sym"], capture_output=True, text=True); print(f"   PROFILE {n} {'new' if core else 'today'}\n" + "\n".join(l[:130] for l in r.stdout.splitlines() if l.strip())[:9000] + r.stderr[:300])
                 parts = collections.defaultdict(list); order = []
                 for _ in range(5):
                     for l in call(crate, "old", j, "sum")[1].splitlines():
