@@ -67,7 +67,7 @@ fn what_lives_for_ever_is_a_constant() {
     let said = said("forever", &["code", "--only", "forever::"]);
     let mut lines = said.lines();
     let mut counts = [0; 3];
-    while let Some(line) = lines.next() {
+    while let Some(line) = lines.next().filter(|line| !line.starts_with("in all")) {
         let name = line.split(' ').next_back().unwrap_or_default();
         let Some((_, name)) = name.split_once("forever::") else {
             continue;
@@ -84,4 +84,19 @@ fn what_lives_for_ever_is_a_constant() {
         counts[kind] += 1;
     }
     assert_eq!(counts, [31, 13, 2], "functions of `yes`, `no` and `by_value`");
+}
+
+/// `order.txt` is what rustc's programs do, so it says what is right. The instructions that `judge.py` accepts only
+/// show that nothing changes by accident.
+#[test]
+fn values_are_dropped_as_by_rustc() {
+    let said = said("order", &["order", concat!(env!("CARGO_MANIFEST_DIR"), "/small/order.txt")]);
+    let end = said.lines().last().unwrap_or_default();
+    // More programs change this line.
+    assert_eq!(end, "45 of 45 programs as rustc's, 0 not known; 338 runs, 3 flags", "{said}");
+}
+
+#[test]
+fn drops_grow_in_line_with_the_function() {
+    said("grow", &["grow"]);
 }

@@ -65,6 +65,9 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         self.settle_drops();
+        if !self.s.errors.is_empty() {
+            return Checked { verdict: self.refusal(), asked: self.sol.door.list() };
+        }
         self.close_types();
         let mut fns = Vec::with_capacity(self.s.done.len());
         for id in 0..self.s.done.len() {
@@ -405,7 +408,7 @@ impl<W: Door> Check<'_, '_, W> {
             b: Operand::result(Some(call)).bits(),
         };
         if let Some(done) = &mut self.s.done[f.index()] {
-            swap(&mut done.code, &mut done.moved, order)
+            swap(&mut done.moved, order)
         }
         self.forget_call(callee, fact);
         self.forget_adjust(side);

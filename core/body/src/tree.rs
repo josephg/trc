@@ -357,9 +357,11 @@ impl<W: Door> Check<'_, '_, W> {
             );
             want = if is_place { Want::Is(to) } else { self.hint(to) };
         }
-        let val = self.walk(of, Cx { want, extend: cx.extend, hold: cx.extend });
+        // What `&` is taken of lives as long as this value has to: `&*&&a()`.
+        let extend = cx.extend.or(cx.hold);
+        let val = self.walk(of, Cx { want, extend, hold: extend });
         self.go(id);
-        self.addr_of(val, mutable, double, cx.extend, self.first(id))
+        self.addr_of(val, mutable, double, extend, self.first(id))
     }
     fn walk_raw_borrow(&mut self, id: NodeId, of: NodeId, mutable: bool) -> Val {
         let val = self.walk(of, Cx::NONE);
@@ -639,7 +641,7 @@ impl<W: Door> Check<'_, '_, W> {
         let outer = self.s.f.diverges;
         self.jump(block);
         self.begin_labeled(self.name_at(Some(name)), cx.want);
-        let val = self.block(cx.want, None);
+        let val = self.block(cx.want, cx.extend);
         let val = self.end_labeled(val, outer);
         self.loop_done(id, val)
     }

@@ -239,4 +239,217 @@ pub mod drops {
         };
         step();
     }
+
+    // The programs of `trial/due` on branch `core-slice`, but for those with a `Vec`, a `Box`, an array or a loop.
+    impl Two {
+        fn me(self) -> Two {
+            Two { b: self.b, a: self.a }
+        }
+        fn both(a: R, b: R) -> Two {
+            Two { a, b }
+        }
+    }
+    fn id<T>(x: T) -> T {
+        step();
+        x
+    }
+    fn gone<T>(x: T) {}
+    pub fn due_args() {
+        let p = Two::both(make(1), {
+            let t = make(2);
+            make(3)
+        });
+        step();
+    }
+    pub fn due_assign() {
+        let mut x = make(1);
+        let y = make(2);
+        x = make(3);
+        step();
+    }
+    fn assign_flag(b: bool) {
+        let mut x = make(1);
+        if b {
+            gone(x);
+        }
+        let y = make(2);
+        x = make(3);
+        step();
+    }
+    pub fn due_assign_flag() {
+        assign_flag(true);
+        assign_flag(false);
+    }
+    pub fn due_assign_part() {
+        let mut p = Two { a: make(1), b: make(2) };
+        let y = make(3);
+        p.a = make(4);
+        gone(p.b);
+        p.b = make(5);
+    }
+    fn put(p: &mut Two, r: R) {
+        p.a = r;
+    }
+    pub fn due_assign_ref() {
+        let mut p = Two { a: make(1), b: make(2) };
+        put(&mut p, make(4));
+        let o = make(6);
+        p.b = o;
+    }
+    pub fn due_base_rest() {
+        Two { a: id(make(3)), ..Two { a: make(5), b: make(6) } };
+        step();
+    }
+    pub fn due_block_value() {
+        let x = {
+            let a = make(1);
+            let b = make(2);
+            make(3)
+        };
+        step();
+    }
+    fn branches(b: bool) -> R {
+        let z = make(9);
+        let x = if b {
+            let a = make(1);
+            make(2)
+        } else {
+            let c = make(3);
+            make(4)
+        };
+        x
+    }
+    pub fn due_branches() {
+        branches(true);
+        branches(false);
+    }
+    fn call<F: FnOnce() -> i32>(f: F) -> i32 {
+        step();
+        f()
+    }
+    pub fn due_closure_given() {
+        let a = make(1);
+        let b = make(2);
+        let n = call(move || {
+            let t = make(3);
+            look(&a);
+            b.0
+        });
+        step();
+    }
+    pub fn due_closure_once() {
+        let a = make(1);
+        let b = make(2);
+        let f = move || {
+            let t = make(7);
+            let c = a;
+            look(&b);
+        };
+        f();
+        step();
+    }
+    fn some(n: i32) -> Option<R> {
+        if n == 1 {
+            None
+        } else {
+            Some(make(n))
+        }
+    }
+    pub fn due_if_let() {
+        let x = if let Some(d) = some(id(make(5)).0) {
+            let q = make(6);
+            d
+        } else {
+            make(7)
+        };
+        step();
+    }
+    pub fn due_let_temps() {
+        let v = Two { a: make(2), ..id(Two { a: make(3), b: R(4) }) }.me();
+        step();
+    }
+    pub fn due_match_temps() {
+        let n = match id(make(1)).0 {
+            1 => {
+                let k = make(5);
+                make(2)
+            }
+            _ => make(3),
+        };
+        step();
+    }
+    pub fn due_ops_in_struct() {
+        let p = Two {
+            a: {
+                let t = make(1);
+                make(2)
+            },
+            b: {
+                let u = make(3);
+                make(4)
+            },
+        };
+        step();
+    }
+    pub fn due_options() {
+        let o = Some(Two { a: make(1), b: make(2) });
+        let z = make(3);
+        match o {
+            Some(Two { a, .. }) => look(&a),
+            None => {}
+        }
+        step();
+    }
+    pub fn due_parts() {
+        let p = (make(1), Two { a: make(2), b: make(3) }, make(4));
+        gone(p.1.a);
+        step();
+    }
+    pub fn due_pattern_let() {
+        let Two { a, .. } = Two { a: make(1), ..Two { a: make(2), b: make(3) } };
+        step();
+    }
+    fn returns(b: bool) -> R {
+        let a = make(1);
+        let c = make(2);
+        if b {
+            return c;
+        }
+        let d = make(3);
+        make(4)
+    }
+    pub fn due_returns() {
+        returns(true);
+        returns(false);
+    }
+    pub fn due_self_store() {
+        let mut v = make(1);
+        let mut p = Two { a: make(2), b: make(3) };
+        p.a = v;
+        v = p.b;
+        step();
+    }
+    fn question(b: bool) -> Option<Two> {
+        let w = make(2);
+        let a = some(3)?;
+        let b = some(if b { 1 } else { 4 })?;
+        Some(Two { a, b })
+    }
+    pub fn due_question() {
+        question(true);
+        question(false);
+    }
+
+    // The value that waits, in a temporary.
+    pub fn assign_call_behind() {
+        let mut r = make(1);
+        let x = &mut r;
+        *x = make(2);
+        step();
+    }
+    pub fn assign_in_statement() {
+        let mut t = two();
+        t.b = id(make(3));
+        step();
+    }
 }

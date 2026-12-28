@@ -3,6 +3,7 @@
 use crate::check::Check;
 use crate::code::*;
 use crate::door::Door;
+use crate::emit::What;
 use crate::token::Symbol;
 use crate::types::{IntTy, Ty};
 
@@ -63,10 +64,12 @@ impl<W: Door> Check<'_, '_, W> {
             self.flush_drops()
         }
         self.s.f.moving = false;
-        if panics {
-            self.s.f.seq += 1
+        let id = self.write(inst);
+        // Before anything was scheduled there is nothing to know.
+        if panics && (!self.s.f.events.is_empty() || self.s.f.id != ClosureId(0)) {
+            self.s.f.events.push(What::Look(id))
         }
-        Some(self.write(inst))
+        Some(id)
     }
     fn emit_value(&mut self, inst: Inst) -> Operand {
         Operand::result(self.emit(inst))
