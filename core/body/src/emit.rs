@@ -10,6 +10,7 @@ use crate::items::{Def, TraitId};
 use crate::paths::PathId;
 use crate::problem::Wrong;
 use crate::solve::Tri;
+use crate::told::{Level, TellId, Telling};
 use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
 use derust_traits::term::Kind as TermKind;
@@ -161,6 +162,8 @@ pub enum What {
         label: LabelId,
         depth: u32,
     },
+    /// Nothing about drops: see `told.rs`.
+    Told(TellId),
 }
 
 /// How much was written of a function.
@@ -178,6 +181,12 @@ pub struct Moved {
 }
 
 impl Moved {
+    /// Where it runs, and where it stands from and to.
+    pub fn positions(&self) -> [Position; 3] {
+        let Moved { insts, events } = self;
+        [(insts.at, events.at), (insts.from, events.from), (insts.to, events.to)]
+            .map(|(inst, event)| Position { inst, event })
+    }
     /// What stands at `from..to` runs at `at`.
     pub fn new(at: Position, from: Position, to: Position) -> Moved {
         Moved {
@@ -201,7 +210,7 @@ pub struct Breakable {
     pub is_loop: bool,
     pub broken: bool,
     /// Of a `for`: where it goes when there is no next one, and how much was scheduled there.
-    pub way_out: Option<(LabelId, u32)>,
+    pub way_out: Option<(LabelId, Level)>,
 }
 
 /// Several values that become one: arms, `break`, `return`. rustc: `CoerceMany`.
@@ -238,7 +247,8 @@ pub struct FnCx {
     pub flushed_drops: usize,
     pub moving: bool,
     pub sched: Vec<Sched>,
-    pub marks: Vec<u32>,
+    pub marks: Vec<Level>,
+    pub telling: Telling,
     pub labels: Vec<LabelInfo>,
     /// The number of instructions when the last label was put.
     pub last_label: u32,
@@ -270,6 +280,7 @@ impl FnCx {
             moving,
             sched,
             marks,
+            telling,
             labels,
             last_label,
             breaks,
@@ -287,6 +298,7 @@ impl FnCx {
         moves.clear();
         sched.clear();
         marks.clear();
+        telling.clear(false);
         labels.clear();
         breaks.clear();
         events.clear();
@@ -344,6 +356,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                     && self.is_loose(place)
                 {
                     // The place of a join: it stays there.
+                    self.begin_life(self.s.out.places[place.index()].local, None);
                     self.schedule(self.s.out.places[place.index()].local, true, None);
                     self.mark_operand(own);
                     self.s.f.waits[i].done = true;
@@ -351,6 +364,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 }
                 let local = self.new_local(ty, None);
                 let place = self.place_id(Pl::of(local));
+                self.begin_life(local, None);
                 self.write(Inst { a: place.0, b: op.bits(), ..Inst::of(Op::Store, ty) });
                 self.schedule(local, true, None);
                 self.mark_operand(own);
@@ -418,8 +432,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         };
         self.event(What::Empty(path));
         // Nothing came after it in this scope: it need not be known any longer.
-        let mark = self.s.f.marks.last().copied().unwrap_or(0);
-        if self.s.f.sched.len() as u32 > mark
+        if self.s.f.sched.len() as u32 > self.scope_level().sched
             && let Some(last) = self.s.f.sched.last()
             && last.local == local
         {
@@ -470,7 +483,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                     .get(variant as usize)
                     .and_then(|v| v.fields.get(field as usize))
                 {
-                    Some(field) => self.sol.inst(field.ty, tys),
+                    Some(field) => self.sol.inst(field.ty.erased, tys),
                     None => self.sol.ty.error(),
                 }
             }
@@ -522,7 +535,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let tys: Vec<Ty> = match self.sol.ty.kind(of) {
             TyKind::Adt(adt, args) if !self.is_box(of) => {
                 let fields = &self.sol.adt(adt).variants[variant as usize].fields;
-                fields.iter().map(|field| self.sol.inst_only(field.ty, args)).collect()
+                fields.iter().map(|field| self.sol.inst_only(field.ty.erased, args)).collect()
             }
             TyKind::Tuple(tys) => self.sol.ty.list(tys).to_vec(),
             _ => Vec::new(),
@@ -600,12 +613,14 @@ impl<'w, W: Door> Check<'w, '_, W> {
                     // The place of a join will do.
                     let local = self.s.out.places[place.index()].local;
                     self.s.f.moving = false;
+                    self.begin_life(local, hold);
                     if self.sol.drops(val.ty) != Tri::No {
                         self.schedule_temp(local, hold)
                     }
                     return Pl::of(local);
                 }
                 let local = self.new_local(val.ty, None);
+                self.begin_life(local, hold);
                 let pl = Pl::of(local);
                 let place = self.place_id(pl);
                 self.emit_store(val.ty, place, op);
@@ -618,6 +633,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             Is::Behind(op) => {
                 let ty = self.sol.ty.make_ref(false, val.ty);
                 let local = self.new_local(ty, None);
+                self.begin_life(local, hold);
                 let place = self.place_id(Pl::of(local));
                 self.emit_store(ty, place, op);
                 self.project(Pl::of(local), Proj::Deref)
@@ -767,6 +783,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let list = self.list(&ops);
         let call = self.emit_call(ty, callee, list, ops.len() as u32);
         let temp = self.new_local(ty, None);
+        self.begin_life(temp, hold);
         let place = self.place_id(Pl::of(temp));
         self.emit_store(ty, place, Operand::result(call));
         self.s.overs.push(Over {
@@ -971,7 +988,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
 
     pub fn open_scope(&mut self) {
         self.flush_waits();
-        self.s.f.marks.push(self.s.f.sched.len() as u32)
+        self.s.f.marks.push(self.level());
+        self.tell_open();
     }
     pub fn scope(&self) -> ScopeNo {
         ScopeNo::new(self.s.f.marks.len() - 1)
@@ -996,9 +1014,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
             return;
         };
         // It goes under what was scheduled since: it lives longer.
-        self.s.f.sched.insert(mark as usize, Sched { local, operand: false });
+        self.s.f.sched.insert(mark.sched as usize, Sched { local, operand: false });
         for mark in &mut self.s.f.marks[inner..] {
-            *mark += 1
+            mark.sched += 1
         }
         self.event(What::Enter { path, depth: inner as u32 - 1 })
     }
@@ -1014,7 +1032,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
     /// A temporary of a statement. Operands that wait are dropped before it, in rustc's order: they belong to the
     /// expression that takes them, which is within the statement.
     fn schedule_temp(&mut self, local: LocalId, hold: Option<ScopeNo>) {
-        let mark = self.s.f.marks.last().copied().unwrap_or(0) as usize;
+        let mark = self.scope_level().sched as usize;
         if hold.is_some()
             || !self.s.f.live
             || self.s.f.sched.len() == mark
@@ -1031,6 +1049,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
             above.push((local, true));
         }
         self.schedule(local, true, None);
+        let others: Vec<LocalId> = above.iter().map(|(local, _)| *local).collect();
+        self.end_life_after(local, &others);
         self.enter_again(above);
     }
     /// The last one of the list first.
@@ -1051,11 +1071,13 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.s.f.events.push(What::Leave(path))
     }
     /// Drops what was scheduled since there were `len`. If `stay`, another way out will need it still.
-    pub fn drop_to(&mut self, len: u32, stay: bool) {
+    pub fn drop_to(&mut self, level: Level, stay: bool) {
         let mut i = self.s.f.sched.len() as u32;
-        while i > len {
+        let mut lives = self.level().lives as usize;
+        while i > level.sched {
             i -= 1;
             let Sched { local, .. } = self.s.f.sched[i as usize];
+            lives = self.end_lives(lives, Some(local), level);
             // It is out of the way before it is dropped.
             if !stay {
                 self.unschedule()
@@ -1075,32 +1097,43 @@ impl<'w, W: Door> Check<'w, '_, W> {
                 self.event(What::Drop { path, inst, stored: false })
             }
         }
+        self.end_lives(lives, None, level);
     }
     /// Drops what was scheduled since there were `len`, but for operands that wait.
-    pub fn drop_since(&mut self, len: usize) {
-        let mut kept = Vec::new();
-        while self.s.f.sched.len() > len {
-            let Sched { local, operand, .. } = self.s.f.sched[self.s.f.sched.len() - 1];
-            if self
-                .s
-                .f
-                .waits
+    pub fn drop_since(&mut self, level: Level) {
+        let waits = &self.s.f.waits;
+        let is_waiting = |local: LocalId| {
+            waits
                 .iter()
                 .any(|w| matches!(w.op.view(), View::Move(place) if self.s.out.places[place.index()].local == local))
-            {
-                self.unschedule();
-                kept.push((local, operand));
+        };
+        let since = &self.s.f.sched[level.sched as usize..];
+        let kept: Vec<_> = since
+            .iter()
+            .filter(|s| is_waiting(s.local))
+            .map(|s| (s.local, s.operand))
+            .collect();
+        let is_kept = |local: LocalId| kept.iter().any(|(is, _)| *is == local);
+        if kept.is_empty() {
+            self.drop_to(level, false);
+            return self.forget_lives(level, is_kept);
+        }
+        while let Some(&Sched { local, .. }) = self.s.f.sched[level.sched as usize..].last() {
+            if is_kept(local) {
+                self.unschedule()
             } else {
-                self.drop_to(self.s.f.sched.len() as u32 - 1, false)
+                self.drop_to(Level { sched: self.s.f.sched.len() as u32 - 1, ..self.level() }, false)
             }
         }
+        self.forget_lives(level, is_kept);
         if self.s.f.live {
-            self.enter_again(kept)
+            self.enter_again(kept.iter().rev().copied().collect())
         }
     }
     pub fn close_scope(&mut self) {
-        let mark = self.s.f.marks.pop().expect("a scope is open");
-        self.drop_to(mark, false);
+        let level = self.s.f.marks.pop().expect("a scope is open");
+        self.drop_to(level, false);
+        self.tell_close(level);
     }
     /// Drops what is at a place. The `Store` of the new value has to be written next.
     pub fn drop_old(&mut self, pl: Pl, place: PlaceId, ty: Ty) {
@@ -1190,6 +1223,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let before = self.s.f.live;
         self.s.f.live |= self.s.f.labels[label.index()].used;
         self.event(What::Place { label, from_above: before });
+        self.tell_label(label);
         self.s.f.last_label = at;
     }
     /// A label here, to which later code goes back.
@@ -1200,6 +1234,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.s.f.code.labels.push(Label { at });
         self.s.f.labels.push(LabelInfo { used: true });
         self.event(What::Loop { label, depth: self.depth() });
+        self.tell_label(label);
         self.s.f.last_label = at;
         label
     }
@@ -1358,6 +1393,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
         for (i, &(label, local, from, adj)) in m.levels.iter().enumerate() {
             self.put(label);
+            self.begin_life(local, None);
             let to = m.levels.get(i + 1).map_or(m.local, |level| level.1);
             let val = self.val(from, Is::Place(Pl::of(local)));
             let val = self.adjust(val, adj, self.s.out.locals[to.index()].ty, false, None);
@@ -1376,6 +1412,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             return self.val(ty, is);
         }
         // It is read once, so it can be moved also if it could be copied.
+        self.begin_life(m.local, None);
         let place = self.place_id(Pl::of(m.local));
         self.val(ty, Is::Op(Operand::moved(place)))
     }

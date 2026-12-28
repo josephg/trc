@@ -635,7 +635,7 @@ impl<'w, W: Door> Solver<'w, W> {
                     let mut parts = Vec::new();
                     if !item.is_union {
                         for field in item.variants.iter().flat_map(|v| &v.fields) {
-                            parts.push(self.inst(field.ty, tys))
+                            parts.push(self.inst(field.ty.erased, tys))
                         }
                     }
                     // What fields wait for is of no interest here: a variable drops, perhaps.
@@ -672,7 +672,7 @@ impl<'w, W: Door> Solver<'w, W> {
             TyKind::Adt(adt, tys) => {
                 let item = self.adt(adt);
                 item.variants.iter().flat_map(|v| &v.fields).all(|field| {
-                    let ty = self.inst_only(field.ty, tys);
+                    let ty = self.inst_only(field.ty.erased, tys);
                     self.is_frozen(ty)
                 })
             }

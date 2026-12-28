@@ -17,6 +17,7 @@ id!(ScopeId, BodyId, ModuleId);
 pub enum Space {
     Types,
     Values,
+    Lifetimes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -29,9 +30,11 @@ pub enum Def {
     Module(ModuleId),
     Alias(AliasId),
     /// A plain type; or `Self` within an impl.
-    Type(Ty),
+    Type(Scheme),
     /// `Self(..)`: the struct that this type is.
     SelfCtor(Ty),
+    /// A lifetime with a name, but for those that a `for<..>` in the body binds.
+    Lifetime(Ty),
     /// A parameter of the item, for a type or a constant.
     Param(u32),
     ConstParam(u32),
@@ -72,7 +75,7 @@ pub enum Container {
 pub struct Func {
     pub name: Symbol,
     pub generics: Generics,
-    /// Free lifetimes are erased.
+    /// All lifetimes are erased. With them, and with what is demanded of them, they are in `Items::signature`.
     pub params: Vec<Ty>,
     pub ret: Ty,
     pub receiver: Receiver,
@@ -95,7 +98,7 @@ pub enum Shape {
 
 pub struct Field {
     pub name: Symbol,
-    pub ty: Ty,
+    pub ty: Scheme,
     pub public: bool,
 }
 pub struct Variant {
@@ -127,12 +130,14 @@ pub struct Trait {
 /// An `impl` without a trait.
 pub struct Inherent {
     pub generics: Generics,
-    pub self_ty: Ty,
+    pub self_ty: Scheme,
     pub needs: Vec<Scheme>,
+    /// `T: 'static`, `'a: 'b`. Those of functions and types are in `Items::signature` and `Items::adt`.
+    pub outlives: Vec<Scheme>,
     pub krate: CrateId,
 }
 pub struct Const {
-    pub ty: Ty,
+    pub ty: Scheme,
     pub generics: Generics,
     pub is_static: bool,
     pub container: Container,
@@ -145,7 +150,7 @@ pub struct Qualities {
     pub drops: bool,
 }
 pub struct Alias {
-    pub ty: Ty,
+    pub ty: Scheme,
     pub generics: Generics,
 }
 
@@ -167,8 +172,10 @@ pub struct Body {
     pub scope: ScopeId,
     pub toks: Range<u32>,
     pub params: Vec<Param>,
-    pub ret: Ty,
+    pub ret: Scheme,
     pub env: EnvId,
+    /// What its item demands of lifetimes, which `env` leaves out.
+    pub outlives: Vec<Scheme>,
     pub generics: Generics,
     /// In an impl of a trait: that trait for this type.
     pub own_trait: Option<(TraitId, Ty)>,
@@ -181,7 +188,7 @@ pub struct Body {
 }
 pub struct Param {
     pub pattern: Range<u32>,
-    pub ty: Ty,
+    pub ty: Scheme,
 }
 
 macro_rules! lang {

@@ -7,6 +7,7 @@ use crate::door::Question;
 use crate::items::{ConstId, FnId, ImplId};
 use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
+use crate::told::Tell;
 use crate::types::{ClosureItem, Ty, Tys};
 use derust_traits::reads::Read;
 
@@ -401,6 +402,7 @@ impl FnCode {
             closure,
             captures,
             signature,
+            told,
         } = self;
         insts.clear();
         at.clear();
@@ -411,6 +413,7 @@ impl FnCode {
         unwind.clear();
         captures.clear();
         signature.clear();
+        told.clear();
         (*params, *kind, *closure) = (0, None, None);
     }
     /// How many drops only a flag can tell of.
@@ -454,6 +457,8 @@ pub struct FnCode {
     pub captures: Vec<Capture>,
     /// The types in the closure's signature: parameters, then the result. Empty for the body itself.
     pub signature: Vec<Ty>,
+    /// Scopes and places for a borrow checker, if `Worker::tell` asked for them. See `told.rs`.
+    pub told: Vec<(u32, Tell)>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]

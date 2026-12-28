@@ -8,11 +8,13 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::flow::Struct;
 use crate::items::*;
+use crate::pat::Pat;
 use crate::path::Path0;
 use crate::problem::{Missing, Wrong};
 use crate::sem::Call;
 use crate::solve::Tri;
 use crate::token::{Kind, Tok};
+use crate::told::{Level, Tell};
 use crate::types::{Ty, TyKind};
 use derust_traits::term::Kind as TermKind;
 use std::ops::Range;
@@ -76,7 +78,7 @@ impl<W: Door> Check<'_, '_, W> {
             return None;
         }
         let fields = &self.sol.adt(adt).variants[variant as usize].fields;
-        let parts = fields.iter().map(|f| self.sol.inst(f.ty, tys)).collect();
+        let parts = fields.iter().map(|f| self.sol.inst(f.ty.erased, tys)).collect();
         self.flush();
         Some((adt, variant, parts))
     }
@@ -161,18 +163,19 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// `lhs && rhs`, `lhs || rhs`.
-    pub fn logic(&mut self, lhs: Val, and: bool, sched: usize, rhs: impl FnOnce(&mut Self) -> Val) -> Val {
+    pub fn logic(&mut self, lhs: Val, and: bool, level: Level, rhs: impl FnOnce(&mut Self) -> Val) -> Val {
         let bool = self.sol.ty.plain.bool;
         let lhs = self.fit(lhs, bool, false);
         let mut op = self.use_val(lhs);
-        if self.s.f.sched.len() > sched {
+        if self.s.f.sched.len() > level.sched as usize {
             if let View::Copy(_) = op.view() {
                 op = self.emit_use(bool, op)
             }
             // The temporaries of the left side end with it.
-            self.drop_since(sched);
+            self.drop_since(level);
         }
         let local = self.new_local(bool, None);
+        self.begin_life(local, None);
         let place = self.place_id(Pl::of(local));
         let end = self.label();
         if and {
@@ -330,9 +333,9 @@ impl<W: Door> Check<'_, '_, W> {
         let diverges = std::mem::replace(&mut self.s.f.diverges, false);
         self.open_scope();
         self.next();
-        let mark = self.s.f.sched.len();
+        let level = self.level();
         let tail = self.inside(|this| this.statements(close, want, extend, names));
-        let val = self.block_value(tail, want, mark, open);
+        let val = self.block_value(tail, want, level, open);
         self.close_scope();
         self.close(close);
         self.forget_names(names);
@@ -341,12 +344,18 @@ impl<W: Door> Check<'_, '_, W> {
         val
     }
     /// The value of a block, taken out of what is dropped when it ends.
-    pub fn block_value(&mut self, tail: Option<Val>, want: Want, mark: usize, open: u32) -> Val {
+    pub fn block_value(&mut self, tail: Option<Val>, want: Want, level: Level, open: u32) -> Val {
         match tail {
             Some(val) => {
                 let op = self.use_val(val);
                 let op = match op.view() {
-                    View::Move(_) | View::Copy(_) if self.s.f.sched.len() > mark => self.emit_use(val.ty, op),
+                    View::Move(_) | View::Copy(_) if self.s.f.sched.len() > level.sched as usize => {
+                        self.emit_use(val.ty, op)
+                    }
+                    View::Move(place) | View::Copy(place) => {
+                        self.tell_taken(place);
+                        op
+                    }
                     _ => op,
                 };
                 Val { is: Is::Op(op), ..val }
@@ -415,14 +424,15 @@ impl<W: Door> Check<'_, '_, W> {
         };
         // What is done to the block's value later is not done to this expression.
         let val = Val { fact: None, ..val };
-        let mark = self.s.f.marks.last().copied().unwrap_or(0) as usize;
-        let val = self.block_value(Some(val), want, mark.min(self.block_mark()), start);
+        let (own, block) = (self.scope_level(), self.block_level());
+        let level = if own.sched < block.sched { own } else { block };
+        let val = self.block_value(Some(val), want, level, start);
         self.close_scope();
         val
     }
     /// What was scheduled when the block around the innermost scope began.
-    fn block_mark(&self) -> usize {
-        self.s.f.marks.iter().rev().nth(1).copied().unwrap_or(0) as usize
+    fn block_level(&self) -> Level {
+        self.s.f.marks.iter().rev().nth(1).copied().unwrap_or_default()
     }
 
     /// The value of a statement: nothing takes it.
@@ -441,6 +451,7 @@ impl<W: Door> Check<'_, '_, W> {
         {
             let place = self.place_id(pl);
             self.note_use(pl, place, How::Value(val.ty));
+            self.tell_place(&val, Tell::Read);
             return;
         }
         if matches!(val.is, Is::Behind(_)) {
@@ -538,13 +549,21 @@ impl<W: Door> Check<'_, '_, W> {
     fn let_(&mut self) {
         self.next();
         let pat = self.read_pattern();
+        let mut written = None;
         let declared = if self.eat(Kind::Colon) {
-            Some(self.read_ty())
+            let start = self.at;
+            let ty = self.read_ty();
+            written = self.told_type(start);
+            Some(ty)
         } else {
             None
         };
         if !self.eat(Kind::Eq) {
             self.let_nothing(pat, declared);
+            // Without a value there is a name, or several, whose types follow from it.
+            if let Pat::Bind { local, .. } = self.s.pats[pat].pat {
+                self.tell_type(local, written)
+            }
             return;
         }
         let block = self.scope();
@@ -562,6 +581,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             None => val,
         };
+        self.tell_value(&val, written);
         if !has_else {
             self.let_value(pat, val, hold);
             return;

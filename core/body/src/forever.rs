@@ -277,7 +277,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                 let variants = &self.sol.adt(adt).variants;
                 variants.iter().all(|variant| {
                     variant.fields.iter().any(|field| {
-                        let ty = self.sol.inst_only(field.ty, tys);
+                        let ty = self.sol.inst_only(field.ty.erased, tys);
                         self.always_has(ty, what)
                     })
                 })

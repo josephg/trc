@@ -5,15 +5,20 @@
 //!     derust-body-lab DIR CRATE code               for each body a number made of all its instructions, with types by
 //!     what they
 //!     are: the same for two builds that write the same
-//!     derust-body-lab DIR CRATE notes              whether a body is the same without notes of what it has asked
+//!     derust-body-lab DIR CRATE notes              whether a body is the same without notes of what it has asked,
+//!                                              and with all that a borrow checker wants, and whether that is whole
+//!     derust-body-lab DIR CRATE lines REFUSED FILE..  what a borrow checker is told: see `lines.rs`
+//!     derust-body-lab DIR CRATE written LEAST      the types of `let` and `as` with their lifetimes, against rustc
 //!     derust-body-lab DIR CRATE verdicts FILE      functions that rustc takes or refuses: see `verdicts.rs`
 //!     derust-body-lab DIR CRATE count ROUNDS [--no-notes]  all bodies so many times, for `perf stat`
 //!     derust-body-lab DIR CRATE read LEAST FILE..       reads forms of Rust, for their syntax alone: see `forms.rs`
 mod compare;
 mod forms;
 mod growth;
+mod lines;
 mod load;
 mod order;
+mod told;
 mod verdicts;
 mod world;
 
@@ -175,7 +180,13 @@ fn run(args: &[String]) {
                         nodes += code.fns.iter().map(|f| f.drops.len()).sum::<usize>();
                         // As the lab wrote it.
                         let text = format!("Some({:?}) []", with_terms(&world, code.clone()));
-                        written(&world, &text.replace(", tys: []", "").replace(", closure: None", ""))
+                        written(
+                            &world,
+                            &text
+                                .replace(", tys: []", "")
+                                .replace(", told: []", "")
+                                .replace(", closure: None", ""),
+                        )
                     }
                     Verdict::Wrong(_) | Verdict::Missing(..) if said[body.index()].odd.is_empty() => "refused".into(),
                     // Nothing was compared for it, so the lab's list of refused bodies lacks it.
@@ -201,6 +212,17 @@ fn run(args: &[String]) {
             let wanted = std::fs::read_to_string(&args[3]).expect("the order of rustc's programs");
             let mut worker = Worker::new(&world);
             std::process::exit(i32::from(!order::compare(&world, &wanted, &mut worker)));
+        }
+        "lines" => {
+            let wanted: Vec<_> = args[3..]
+                .iter()
+                .map(|path| std::fs::read_to_string(path).expect("a file"))
+                .collect();
+            std::process::exit(i32::from(!lines::compare(world, &wanted)))
+        }
+        "written" => {
+            let least = args[3].parse().expect("a number");
+            std::process::exit(i32::from(!lines::compare_written(&world, &said, least)))
         }
         "verdicts" => {
             let text = std::fs::read_to_string(&args[3]).expect("the functions of `verdicts.rs`");
@@ -231,35 +253,58 @@ fn run(args: &[String]) {
     }
 }
 
-/// Reads each body with notes and without, by workers that take turns: only the notes may differ. `false`: something
-/// else does, or no notes were there to compare.
+/// Reads each body with notes and without, and with what a borrow checker wants, by workers that take turns: only what
+/// was asked for may differ. `false`: something else does, or nothing was there to compare; or what is told of scopes
+/// is not whole.
 fn notes_change_nothing(world: &World) -> bool {
     std::panic::set_hook(Box::new(|_| {}));
-    let mut workers = [Worker::new(world), Worker::new(world)];
-    workers[1].note_nothing();
-    let (mut asked, mut read, mut different) = (0, 0, 0);
+    let new_worker = |which: usize| {
+        let mut worker = Worker::new(world);
+        if which > 0 {
+            worker.note_nothing()
+        }
+        worker.tell(which == 2);
+        worker
+    };
+    let mut workers = [0, 1, 2].map(new_worker);
+    let (mut asked, mut read, mut told, mut different, mut faults) = (0, 0, 0, 0, 0);
     for body in world.bodies() {
-        let [with, without] = [0, 1].map(|which| {
+        let said = [0, 1, 2].map(|which| {
             let said = catch_unwind(AssertUnwindSafe(|| {
                 let checked = workers[which].check(body, None);
-                (format!("{:?}", checked.verdict), checked.asked.len(), checked.reads.len())
+                let notes = (checked.asked.len(), checked.reads.len());
+                let Verdict::Code(code) = checked.verdict else {
+                    return (format!("{:?}", checked.verdict), notes, 0, None);
+                };
+                let mut code = code.clone();
+                let fault = (which == 2)
+                    .then(|| told::fault_of(&Terms::new(world.global()), &code))
+                    .flatten();
+                let told = code.fns.iter().map(|f| f.told.len()).sum();
+                code.fns.iter_mut().for_each(|f| f.told.clear());
+                (format!("{code:?}"), notes, told, fault)
             }));
-            if said.is_err() {
-                workers[which] = Worker::new(world);
-                if which == 1 {
-                    workers[which].note_nothing()
-                }
-            }
-            said.unwrap_or_default()
+            said.unwrap_or_else(|_| {
+                workers[which] = new_worker(which);
+                Default::default()
+            })
         });
-        (asked, read) = (asked + with.1, read + with.2);
-        if with.0 != without.0 || (without.1, without.2) != (0, 0) {
+        let [(with, notes, none, _), (without, no_notes, none_either, _), (telling, _, all, fault)] = said;
+        (asked, read, told) = (asked + notes.0, read + notes.1, told + all);
+        if with != without || with != telling || no_notes != (0, 0) || none + none_either != 0 {
             different += 1;
-            println!("with and without notes differ: {}", world.name_of(body))
+            println!("not the same with and without notes: {}", world.name_of(body))
+        }
+        if let Some(fault) = fault {
+            faults += 1;
+            println!("{}: {fault}", world.name_of(body))
         }
     }
-    println!("{asked} questions and {read} reads noted, {different} bodies differ without notes");
-    different == 0 && asked > 0 && read > 0
+    println!(
+        "{asked} questions and {read} reads noted, {told} things told; {different} bodies differ without notes or by \
+         telling, in {faults} what is told is not whole"
+    );
+    different + faults == 0 && asked > 0 && read > 0 && told > 0
 }
 
 /// With each list of type arguments as one term, as the first builds of this lab wrote them.
