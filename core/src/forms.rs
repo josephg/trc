@@ -149,7 +149,7 @@ impl<'a> Reader<'a> {
             let dots = close(g, list).saturating_sub(2);
             if dots <= list
                 || g.tok(dots) != k::DOT2
-                || g.tok(dots + 1) != k::DOT
+                || g.tok(dots + 1) != crate::lex::half::DOT
                 || !matches!(g.tok(dots - 1).kind(), k::LP | k::COMMA)
             {
                 continue;

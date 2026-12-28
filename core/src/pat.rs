@@ -710,7 +710,8 @@ impl Fx<'_> {
                 }
                 self.pat1(e, 0, fl);
                 if q < crate::load::X0
-                    && (q..self.p).any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ) && self.g.tok(q + 1) != k::DOT)
+                    && (q..self.p)
+                        .any(|q| matches!(self.g.tok(q), k::DOT2 | k::DOT2EQ) && self.g.tok(q + 1) != half::DOT)
                     && !matches!(self.g.tok(q).kind(), k::LP | k::LB | k::NTO | k::MACID)
                     && self.g.tok(self.p - 1).kind() != k::RP
                     && self.g.tok(self.p - 1).kind() != k::RC
@@ -1169,7 +1170,11 @@ impl Fx<'_> {
         let lo = from.then(|| self.patval(e.ty()));
         let mut t = self.t();
         let ty = self.sh(e.ty());
-        if t == k::DOT2 && self.peek(1) == k::DOT {
+        // `a...b`
+        if t == k::DOT2 && self.peek(1) == half::DOT {
+            if lo.is_none() {
+                self.err("range-to patterns with `...` are not allowed");
+            }
             if self.g.edition_of(self.p) >= "2021" {
                 self.err("`...` range patterns are not allowed");
             }
@@ -1182,16 +1187,6 @@ impl Fx<'_> {
             return self.is_num(v, ty, lo, fl);
         }
         self.p += 1;
-        // `a...b`
-        let t = if t == k::DOT2 && self.t() == k::DOT {
-            if self.g.crate_at(self.p).edition.as_str() >= "2021" {
-                fail(self.p - 1, "`...` range patterns are not allowed");
-            }
-            self.p += 1;
-            k::DOT2EQ
-        } else {
-            t
-        };
         let u = self.t();
         let ends = matches!(u.kind(), k::IDENT | k::INT..=k::BSTR | k::MINUS | k::PATH | k::LT | k::SHL | k::NTO)
             && u.kind() != k::KW
