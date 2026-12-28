@@ -50,13 +50,12 @@ mod intrinsics_ {
     #[rustc_intrinsic]
     #[inline]
     pub fn breakpoint() {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(not(target_arch = "wasm32"))]
         unsafe {
-            asm!("int3")
-        }
-        #[cfg(target_arch = "aarch64")]
-        unsafe {
-            asm!("brk #0xf000")
+            #[cfg(target_arch = "x86_64")]
+            asm!("int3");
+            #[cfg(target_arch = "aarch64")]
+            asm!("brk #0xf000");
         }
         #[cfg(target_arch = "wasm32")]
         stop()
@@ -1734,7 +1733,8 @@ mod intrinsics_ {
         use super::*;
         #[inline]
         pub unsafe fn load(p: *const u128) -> u128 {
-            let (lo, hi): (u64, u64);
+            let lo: u64;
+            let hi: u64;
             asm!(
                 "ldar {lo}, [{p}]",
                 "ldp {lo}, {hi}, [{p}]",
