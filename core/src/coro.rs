@@ -1764,6 +1764,7 @@ impl Fx<'_> {
         }
         (b.insts, b.extra, b.stops) = (out, extra, true);
         self.b = b;
+        self.verify(Step::States);
         (tys, there, only)
     }
     /// What is left of what this body holds, as `DROP` instruction `x` of the whole says, in the order it is dropped

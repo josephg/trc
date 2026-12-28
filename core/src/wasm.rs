@@ -434,6 +434,7 @@ impl Gen for Wasm {
         crate::wasmlink::link(g, cgs, batches, fnpos, o, threads)
     }
     fn func(&mut self, g: &G, b: &Ir, _: bool) -> (u32, u32) {
+        crate::verify::given(g, b);
         if self.code.n + b.insts.len() * 96 + 16384 >= self.code.bytes() {
             fail(0, "program too large");
         }
