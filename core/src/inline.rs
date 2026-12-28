@@ -947,9 +947,9 @@ impl<'g> Inl<'g> {
             if !matches!(r, Finished::NotYet) && (!matches!(r, Finished::Ring) || self.ring.is_empty()) {
                 self.seen[self.sort][c] = (f, t, r.into());
             }
-            return if let Finished::There(k) = r { Some(k) } else { None };
+            return self.there(r);
         }
-        let Finished::There(k) = e.2.into() else { return None };
+        let k = self.there(e.2.into())?;
         if f < self.g.base.fns.into()
             && self.own_fn(f)
             && self.alone != Some((f, t))
@@ -959,6 +959,18 @@ impl<'g> Inl<'g> {
             return None;
         }
         Some(k)
+    }
+    /// The body that `r` has. Whether `r` is endless this thread may only know from another one, which came first.
+    #[inline]
+    fn there(&mut self, r: Finished) -> Option<&'static Kept> {
+        match r {
+            Finished::There(k) => Some(k),
+            Finished::Endless => {
+                self.endless |= !self.path.is_empty();
+                None
+            }
+            _ => None,
+        }
     }
     /// Has the code of `f`, a fn of a crate of the program, other checks than what it would be put into?
     #[cold]
@@ -1115,8 +1127,12 @@ impl<'g> Inl<'g> {
                     r = Finished::Ring;
                 }
                 others.extend(self.ring.extract_if(.., |x| x.2 >= me));
-                if ok && !matches!(r, Finished::Ring) && !self.endless {
-                    r = Finished::There(self.s.out.store(g));
+                if ok && !matches!(r, Finished::Ring) {
+                    r = if self.endless {
+                        Finished::Endless
+                    } else {
+                        Finished::There(self.s.out.store(g))
+                    };
                 }
                 self.endless &= !self.path.is_empty();
             }
