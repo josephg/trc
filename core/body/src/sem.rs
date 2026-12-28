@@ -9,8 +9,8 @@ use crate::emit::*;
 use crate::items::*;
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Tri;
-use crate::told::PathTo;
 use crate::token::{Kind, Literal, Symbol, Tok};
+use crate::told::PathTo;
 use crate::types::{IntTy, Ty, TyKind, Tys};
 
 /// A call whose arguments are read.

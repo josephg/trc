@@ -25,6 +25,9 @@ pub struct Said {
     /// Kind, and each capture as text.
     pub closures: Vec<(u32, u32, ClosureItem, Box<str>, Vec<String>)>,
     pub odd: Vec<Box<str>>,
+    /// The types of `let` and `as` with their lifetimes, and how many are left out as they have a hole.
+    pub written: Vec<Ty>,
+    pub with_holes: usize,
     /// Where the body is in the text.
     pub at: (u32, u32),
 }
@@ -40,8 +43,9 @@ struct RawBody {
     up: ItemNumber,
     generics: Generics,
     names: Vec<Box<str>>,
-    params: Vec<(u32, u32, Ty)>,
-    ret: Option<Ty>,
+    /// With the type as rustc has it for the body, and as it is written.
+    params: Vec<(u32, u32, Scheme)>,
+    ret: Option<Scheme>,
     used: Vec<(Space, Box<str>, String, Vec<ItemNumber>, Option<Ty>)>,
     traits: Vec<(Box<str>, Vec<ItemNumber>)>,
     said: Said,
@@ -90,6 +94,11 @@ impl Raw {
         let item = |word: &str| numbered.item_at(&or_none(word));
         let term = |word: &str| numbered.term_at(&or_none(word));
         let w = |i: usize| words.get(i).copied().unwrap_or("");
+        // The lab's data are older than the second one.
+        let both = |erased: usize, written: usize| Scheme {
+            erased: term(w(erased)),
+            written: term(if w(written).is_empty() { w(erased) } else { w(written) }),
+        };
         let owned = |from: usize| words[from.min(words.len())..].iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let num = |i: usize| w(i).parse::<u32>().unwrap_or(0);
         match what {
@@ -184,10 +193,10 @@ impl Raw {
             _ => {
                 let Some(body) = self.bodies.last_mut() else { return };
                 match what {
-                    "param" => body.params.push((num(1), num(2), term(w(3)))),
+                    "param" => body.params.push((num(1), num(2), both(3, 5))),
                     "own" => body.own = (0..num(1) as usize).map(|i| item(w(2 + i))).collect(),
                     "cpt" => body.const_params.push((num(1), term(w(2)))),
-                    "ret" => body.ret = Some(term(w(1))),
+                    "ret" => body.ret = Some(both(1, 2)),
                     "n" | "m" => {
                         let i = if what == "n" { 1 } else { 2 };
                         let space = if w(i) == "t" { Space::Types } else { Space::Values };
@@ -232,6 +241,8 @@ impl Raw {
                         w(4).into(),
                         owned(6).into_iter().filter(|c| !c.is_empty()).collect(),
                     )),
+                    "u" => body.said.written.push(term(w(1))),
+                    "uh" => body.said.with_holes = num(1) as usize,
                     "odd" => body.said.odd.push(w(1).into()),
                     _ => {}
                 }
@@ -300,7 +311,7 @@ fn lifetimes(w: &derust_traits_world::World, body: &RawBody) -> Vec<(String, Ty)
     }
     let terms = Terms::new(w.terms());
     for ty in body.params.iter().map(|param| param.2).chain(body.ret) {
-        terms.visit(ty, &mut |term| {
+        terms.visit(ty.written, &mut |term| {
             if let Some(name) = w.name_of_lifetime(term) {
                 found.push((name.to_string(), term))
             }
@@ -574,7 +585,11 @@ fn fill(
                 generics: generics("0", &words[2], 0),
                 self_ty: ty,
                 needs: needs(&w, &clauses).0,
-                outlives: clauses.iter().copied().filter(|clause| is_about_lifetimes(&w, *clause)).collect(),
+                outlives: clauses
+                    .iter()
+                    .copied()
+                    .filter(|clause| is_about_lifetimes(&w, *clause))
+                    .collect(),
                 krate,
             },
         );
@@ -642,7 +657,7 @@ fn fill(
             Some(("p", name)) => {
                 let ty = w.terms().primitive(Primitive::ALL.into_iter().find(|p| p.name() == name)?);
                 Def::Type(Scheme { erased: ty, written: ty })
-            },
+            }
             Some(("P", n)) => Def::Param(n.parse().ok()?),
             Some(("N", n)) => Def::ConstParam(n.parse().ok()?),
             _ => match kind {
@@ -709,7 +724,8 @@ fn fill(
                 .or_insert(Def::Type(scheme(&w, this)));
         }
         for (name, lifetime) in lifetimes(&w, &body) {
-            own.names.insert((Space::Lifetimes, symbols.intern(&name)), Def::Lifetime(lifetime));
+            own.names
+                .insert((Space::Lifetimes, symbols.intern(&name)), Def::Lifetime(lifetime));
         }
         scopes.push(own);
         let scope = ScopeId::new(scopes.len() - 1);
@@ -721,7 +737,7 @@ fn fill(
         };
         let mut params = Vec::new();
         for (lo, hi, ty) in &body.params {
-            params.push(Param { pattern: take(*lo, *hi).0, ty: Scheme { erased: open(&w, *ty), written: *ty } })
+            params.push(Param { pattern: take(*lo, *hi).0, ty: Scheme { erased: open(&w, ty.erased), ..*ty } })
         }
         let (range, ok) = take(body.lo, body.hi);
         let mut told = body.said;
@@ -774,7 +790,7 @@ fn fill(
             scope,
             toks: range,
             params,
-            ret: Scheme { erased: open(&w, ret), written: ret },
+            ret: Scheme { erased: open(&w, ret.erased), ..ret },
             env,
             outlives: w.outlives_of(body.d).to_vec(),
             generics: body.generics,
@@ -836,7 +852,12 @@ fn inhabit(w: &derust_traits_world::World, adts: &mut FxHashMap<AdtId, Adt>) {
         let found: Vec<AdtId> = open
             .iter()
             .copied()
-            .filter(|d| adts[d].variants.iter().any(|v| v.fields.iter().all(|f| sure(w, adts, f.ty.erased))))
+            .filter(|d| {
+                adts[d]
+                    .variants
+                    .iter()
+                    .any(|v| v.fields.iter().all(|f| sure(w, adts, f.ty.erased)))
+            })
             .collect();
         if found.is_empty() {
             return;

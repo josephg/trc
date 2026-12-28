@@ -9,8 +9,8 @@ use crate::emit::*;
 use crate::items::*;
 use crate::problem::Wrong;
 use crate::solve::Tri;
-use crate::told::{PathPart, PathTo};
 use crate::token::{Kind, Symbol, Tok};
+use crate::told::{PathPart, PathTo};
 use crate::types::{Ty, TyKind, Tys};
 use crate::write::ListAt;
 use derust_traits::term::Kind as TermKind;
@@ -113,7 +113,9 @@ impl<W: Door> Check<'_, '_, W> {
         {
             self.s.path_types.push((PathPart::SelfType, ty));
             let args = of.map_or(Vec::new(), |(_, args)| args);
-            self.s.path_types.extend((0..).zip(args).skip(1).map(|(n, ty)| (PathPart::OfTrait(n), ty)))
+            self.s
+                .path_types
+                .extend((0..).zip(args).skip(1).map(|(n, ty)| (PathPart::OfTrait(n), ty)))
         }
         self.expect(Kind::PathSep);
         let Some((of, args)) = of else {

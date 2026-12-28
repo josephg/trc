@@ -7,8 +7,8 @@ use crate::door::Door;
 use crate::index::assign_op;
 use crate::nodes::*;
 use crate::problem::Missing;
-use crate::told::Written;
 use crate::token::Kind;
+use crate::told::Written;
 
 /// How tight an operator binds.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

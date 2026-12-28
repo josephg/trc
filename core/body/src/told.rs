@@ -49,11 +49,13 @@ pub enum Tell {
     Mention(Place),
     /// `place;`, of a type that is `Copy`: it is read, for nothing.
     Read(Place),
-    /// `let place: T`, or the parameter of a closure: with its lifetimes, the type is this one. So it is for all types
+    /// `let name: T;`, or the parameter of a closure: with its lifetimes, the type is this one. So it is for all types
     /// from here on: `Erased` is a lifetime that is left out, and associated types are not replaced.
-    Typed(Place, Ty),
+    Typed(LocalId, Ty),
     /// The same of a value: `let _: T = value;`, `value as T`.
     Valued(Operand, Ty),
+    /// The same of the value that lies in a place now, and is read or looked at next.
+    ValuedAt(Place, Ty),
     /// `|..| -> T`
     Result(Ty),
     /// A type or lifetime that a path names, for what the path leads to.
@@ -132,15 +134,17 @@ impl<W: Door> Check<'_, '_, W> {
     /// A variable has this type as it is written.
     pub fn tell_type(&mut self, local: LocalId, ty: Option<Ty>) {
         if let Some(ty) = ty.filter(|_| self.tells_here()) {
-            self.tell(Tell::Typed(Place { local, from: 0, len: 0 }, ty))
+            self.tell(Tell::Typed(local, ty))
         }
     }
     /// The same of any value.
     pub fn tell_value(&mut self, val: &Val, ty: Option<Ty>) {
-        let Some(ty) = ty.filter(|_| self.tells_here()) else { return };
+        let Some(ty) = ty.filter(|_| self.tells_here()) else {
+            return;
+        };
         match val.is {
             Is::Op(op) => self.tell(Tell::Valued(op, ty)),
-            Is::Place(Pl { local, from, len, .. }) => self.tell(Tell::Typed(Place { local, from, len }, ty)),
+            Is::Place(Pl { local, from, len, .. }) => self.tell(Tell::ValuedAt(Place { local, from, len }, ty)),
             // What a reference leads to that has no place of its own.
             Is::Behind(_) => {}
         }

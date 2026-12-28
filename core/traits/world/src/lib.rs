@@ -127,7 +127,9 @@ impl World {
     }
     /// The name of a lifetime that only the signature of a function names.
     pub fn name_of_lifetime(&self, lifetime: Term) -> Option<&str> {
-        let Kind::Named(n) = self.terms.kind(lifetime) else { return None };
+        let Kind::Named(n) = self.terms.kind(lifetime) else {
+            return None;
+        };
         let text = self.terms.text_of(TextId(n.checked_sub(read::FIRST_LATE)?));
         let (_, name) = text.split_once(':')?;
         self.path(ItemNumber(name.parse().ok()?)).rsplit("::").next()

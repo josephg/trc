@@ -112,6 +112,12 @@ fn a_borrow_checker_is_told_what_it_needs() {
     said("lines", &["lines", &format!("{folder}/small/refused.rs"), &theirs, &ours]);
 }
 
+/// Types of `let` and `as` come with the lifetimes that rustc has read in them.
+#[test]
+fn types_are_told_as_they_are_written() {
+    said("written", &["written", "8"]);
+}
+
 /// Errors stand in the lines where rustc has them, and what it takes is taken.
 #[test]
 fn verdicts_are_those_of_rustc() {

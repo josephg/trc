@@ -86,3 +86,16 @@ fn statement_reads_place() {
     x;
     eat(r);
 }
+
+fn written_type<'a>(x: &'a u8) {
+    let _: Option<&'static u8> = Some(x);
+}
+
+fn cast<'a>(x: &'a u8) {
+    let y = x as *const u8;
+    let z = x as &'static u8;
+}
+
+fn turbofish<'a>(x: &'a u8) {
+    for_static::<&'a u8>();
+}

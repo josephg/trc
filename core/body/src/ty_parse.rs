@@ -45,9 +45,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             is_written: None,
         }
     }
-    /// Gives a type as it is written: with the lifetimes that have a name, and with associated types and aliases as they
-    /// stand. Inference never sees such a type. It has been read before in the common way, and the variables for what is
-    /// left out in it are those `holes`.
+    /// Gives a type as it is written: with the lifetimes that have a name, and with associated types and aliases as
+    /// they stand. Inference never sees such a type. It has been read before in the common way, and the variables for
+    /// what is left out in it are those `holes`.
     pub fn written(self, holes: Vec<Ty>) -> Self {
         TyParser { holes, is_written: Some(0), ..self }
     }
@@ -65,7 +65,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// A declared type for these arguments.
     fn declared(&mut self, ty: Scheme, args: &[Ty]) -> Ty {
         if self.is_written.is_some() {
-            return self.sol.ty.a.instantiate(Scheme { erased: ty.written, written: ty.written }, args);
+            return self
+                .sol
+                .ty
+                .a
+                .instantiate(Scheme { erased: ty.written, written: ty.written }, args);
         }
         let args = self.sol.ty.make_list(args);
         self.sol.inst(ty.erased, args)
@@ -613,9 +617,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         while args.len() < kinds.len() {
             let default = self.sol.door.default_of(of, (from + args.len()) as u32);
             let ty = match default {
-                Some(ty) if written || !self.in_expr => {
-                    self.declared(ty, &args)
-                }
+                Some(ty) if written || !self.in_expr => self.declared(ty, &args),
                 _ => match kinds[args.len()] {
                     ParamKind::Lifetime => self.lifetime_left_out(),
                     kind => self.hole(kind),

@@ -10,8 +10,8 @@ use crate::facts::Adjust;
 use crate::problem::{Problem, Wrong};
 use crate::sem::compares;
 use crate::solve::Tri;
-use crate::told::Tell;
 use crate::token::Mark;
+use crate::told::Tell;
 use crate::types::{Ty, TyKind, Tys, TysAt};
 
 /// What a closure takes for one use of a variable.
@@ -504,7 +504,12 @@ impl<W: Door> Check<'_, '_, W> {
         }
         for done in self.s.done.iter_mut().flatten() {
             for (_, tell) in &mut done.telling.list {
-                if let Tell::Typed(_, ty) | Tell::Valued(_, ty) | Tell::Result(ty) | Tell::Named(_, _, ty) = tell {
+                if let Tell::Typed(_, ty)
+                | Tell::Valued(_, ty)
+                | Tell::ValuedAt(_, ty)
+                | Tell::Result(ty)
+                | Tell::Named(_, _, ty) = tell
+                {
                     close(ty)
                 }
             }

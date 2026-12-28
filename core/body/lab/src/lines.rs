@@ -9,6 +9,7 @@
 //! Of temporaries nothing is told but the place in which arms meet, and that one ends that somebody refers to.
 
 use crate::forms::add_body;
+use crate::load::Said;
 use crate::world::World;
 use derust_body::code::*;
 use derust_body::door::Door;
@@ -19,6 +20,7 @@ use derust_body::Worker;
 use derust_traits::term::Kind as TermKind;
 use derust_traits::terms::Terms;
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// The functions of `small/told.rs` with other names than their programs have.
 const RENAMED: [(&str, &str); 6] = [
@@ -101,6 +103,17 @@ impl Reader<'_> {
     }
     fn place_at(&self, id: PlaceId) -> Option<String> {
         self.place(self.code.places[id.index()])
+    }
+    fn type_text(&self, ty: Ty) -> String {
+        let mut text = self.world.w.show(&self.terms, ty);
+        self.terms.visit(ty, &mut |t| {
+            // Its number hangs on what else the files name.
+            if let (TermKind::Named(n), Some(name)) = (self.terms.kind(t), self.world.w.name_of_lifetime(t)) {
+                text = text.replace(&format!("'r{n}"), name)
+            }
+            true
+        });
+        text
     }
     /// A number whose type was not known at first is in the chains of drops, too.
     fn needs_drop(&self, ty: Ty) -> bool {
@@ -348,16 +361,19 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
                 Tell::Look(place) => lines.extend(reader.place(*place).map(|place| format!("look {place}"))),
                 Tell::Mention(place) => lines.extend(reader.place(*place).map(|place| format!("mention {place}"))),
                 Tell::Read(place) => lines.extend(reader.place(*place).map(|place| format!("read {place}"))),
-                Tell::Typed(place, ty) => {
-                    if let Some(place) = reader.place(*place) {
-                        lines.push(format!("type {place}: {}", world.w.show(&reader.terms, *ty)))
+                Tell::Typed(local, ty) => {
+                    if let Some(name) = reader.name(*local) {
+                        lines.push(format!("type {name}: {}", reader.type_text(*ty)))
                     }
                 }
-                Tell::Valued(_, ty) => lines.push(format!("type value: {}", world.w.show(&reader.terms, *ty))),
-                Tell::Result(ty) => lines.push(format!("type result: {}", world.w.show(&reader.terms, *ty))),
-                Tell::Named(_, part, ty) => {
-                    lines.push(format!("type {part:?} of path: {}", world.w.show(&reader.terms, *ty)))
+                Tell::Valued(_, ty) => lines.push(format!("type value: {}", reader.type_text(*ty))),
+                Tell::ValuedAt(place, ty) => {
+                    if let Some(place) = reader.place(*place) {
+                        lines.push(format!("type value in {place}: {}", reader.type_text(*ty)))
+                    }
                 }
+                Tell::Result(ty) => lines.push(format!("type result: {}", reader.type_text(*ty))),
+                Tell::Named(_, part, ty) => lines.push(format!("type {part:?} of path: {}", reader.type_text(*ty))),
                 Tell::Taken(_) | Tell::Label(_) => {}
             }
         }
@@ -505,7 +521,7 @@ fn plain(text: &str) -> String {
 /// that one there which is as far in the text.
 fn replace_bodies(world: &mut World, text: &str) {
     for function in text.split("\nfn ").skip(1) {
-        let name = &function[..function.find('(').expect("parameters")];
+        let name = &function[..function.find(['(', '<']).expect("parameters")];
         let text = &function[function.find("{\n").expect("a body")..=function.rfind('}').expect("its end")];
         let known = world
             .bodies()
@@ -559,4 +575,69 @@ pub fn compare(mut world: World, files: &[String]) -> bool {
     }
     println!("{compared} programs, {wrong} are told differently");
     wrong == 0 && compared > 0
+}
+
+/// The types of `let` and `as` as they are written, against rustc's: in each body the same ones, in any order. `least`:
+/// so many there have to be.
+pub fn compare_written(world: &World, said: &[Said], least: usize) -> bool {
+    let mut worker = Worker::new(world);
+    worker.tell(true);
+    let terms = Terms::new(world.global());
+    let (mut compared, mut with_name, mut wrong) = (0, 0, 0);
+    for (body, said) in world.bodies().zip(said) {
+        let ours = catch_unwind(AssertUnwindSafe(|| match worker.check(body, None).verdict {
+            Verdict::Code(code) => Some(written_types(&terms, code)),
+            _ => None,
+        }));
+        let Ok(Some(mut ours)) = ours else { continue };
+        let mut lacking = Vec::new();
+        for ty in said.written.iter().filter(|ty| has_lifetimes(&terms, **ty)) {
+            match ours.iter().position(|is| is == ty) {
+                Some(at) => drop(ours.swap_remove(at)),
+                None => lacking.push(*ty),
+            }
+        }
+        compared += said.written.len();
+        let is_named = |ty: &&Ty| {
+            let mut found = false;
+            terms.visit(**ty, &mut |t| {
+                found |= matches!(terms.kind(t), TermKind::Named(_) | TermKind::Static);
+                true
+            });
+            found
+        };
+        with_name += said.written.iter().filter(is_named).count();
+        if !lacking.is_empty() || ours.len() != said.with_holes {
+            wrong += 1;
+            let show = |all: &[Ty]| all.iter().map(|ty| world.w.show(&terms, *ty)).collect::<Vec<_>>().join("; ");
+            let (name, lacks, has) = (world.name_of(body), show(&lacking), show(&ours));
+            println!("{name}: lacks [{lacks}], has [{has}], {} with holes", said.with_holes)
+        }
+    }
+    println!("{compared} written types, {with_name} with a lifetime that has a name; {wrong} bodies are wrong");
+    wrong == 0 && compared >= least
+}
+fn written_types(terms: &Terms, code: &Code) -> Vec<Ty> {
+    let mut types = Vec::new();
+    for (id, f) in code.fns.iter().enumerate() {
+        let own = (0..code.locals.len()).filter(|local| code.locals[*local].owner.index() == id);
+        let params: Vec<LocalId> = own.take(f.params as usize).map(LocalId::new).collect();
+        types.extend(f.told.iter().filter_map(|(_, tell)| match tell {
+            // rustc keeps those of a closure's parameters elsewhere.
+            Tell::Typed(local, _) if params.contains(local) => None,
+            Tell::Typed(_, ty) | Tell::Valued(_, ty) | Tell::ValuedAt(_, ty) => Some(*ty),
+            _ => None,
+        }))
+    }
+    types.retain(|ty| has_lifetimes(terms, *ty));
+    types
+}
+/// rustc keeps no type of `as` that has none.
+fn has_lifetimes(terms: &Terms, ty: Ty) -> bool {
+    let mut found = false;
+    terms.visit(ty, &mut |t| {
+        found |= terms.kind(t).is_lifetime();
+        !found
+    });
+    found
 }
