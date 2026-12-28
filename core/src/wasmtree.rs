@@ -2,6 +2,7 @@
 //! needs it, so that it is made on the stack just where it is used. That can only be later than the IR says, and never
 //! behind something that changes what it reads. Calls, writes, checks and all else keep their order.
 use super::*;
+use crate::op::{Does, Gives, Reads};
 
 /// In a mask: it loads from memory; it needs something that is on the stack already. The other bits: one for every 62
 /// locals.
@@ -34,25 +35,21 @@ fn local(b: &Ir, l: usize) -> u64 {
 fn operands(b: &Ir, i: usize, to: &mut Vec<Ref>) {
     to.clear();
     let ins = b.insts[i];
-    match ins.op {
-        op::CALL | op::CALLG => {
+    match ins.op().row().reads {
+        Reads::Called => {
             let e = &b.extra[ins.b as usize..];
             to.extend(&e[2..2 + (e[0] & NARGS) as usize]);
             to.push(e[1]);
         }
-        op::COPY | op::FILL => {
+        Reads::Moved => {
             let e = &b.extra[ins.a as usize..];
             to.extend([e[0], e[2]]);
         }
-        o => {
-            let r = crate::inline::reads(o);
-            if r & 1 != 0 {
-                to.push(ins.a);
-            }
-            if r & 2 != 0 {
-                to.push(ins.b);
-            }
-        }
+        Reads::Nothing => {}
+        Reads::A => to.push(ins.a),
+        Reads::B => to.push(ins.b),
+        Reads::Both | Reads::Given => to.extend([ins.a, ins.b]),
+        Reads::Swapped => unreachable!("wasm has no threads"),
     }
 }
 impl Trees {
@@ -63,14 +60,14 @@ impl Trees {
     fn emit(&mut self, b: &Ir, i: usize) {
         self.deep[i] = 0;
         let mut l = [NOREF; 2];
-        let r = crate::inline::reads(b.insts[i].op);
-        if r & 1 != 0 {
+        let o = b.insts[i].op();
+        if o.reads_a() {
             l[0] = b.insts[i].a;
         }
-        if r & 2 != 0 {
+        if o.reads_b() {
             l[1] = b.insts[i].b;
         }
-        if matches!(b.insts[i].op, op::WSUB | op::SUB)
+        if matches!(b.insts[i].op(), op::WSUB | op::SUB)
             && matches!(rk(l[0]), LOC | IMM)
             && self.waits(b, l[1])
             && self.reads[ri(l[1])] & STACK == 0
@@ -102,36 +99,36 @@ impl Trees {
             let i = if seq.is_empty() { p } else { seq[p] as usize };
             p += 1;
             let ins = b.insts[i];
-            if ins.op == op::NOP {
+            if ins.op() == op::NOP {
                 continue;
             }
             operands(b, i, &mut ops);
-            let mut what = crate::inline::reads(ins.op);
+            let mut only_gives = ins.op().only_gives();
             // Arithmetic that cannot fail.
-            if ins.op <= op::SHR
-                && match ins.op {
+            if matches!(ins.op(), op::checked!())
+                && match ins.op() {
                     op::DIV | op::REM => b.cval(ins.b).is_some_and(|v| v != 0 && v != -1),
                     op::SHL | op::SHR if !nochk => {
                         let n = g.layout(res(g, b.ltres, ins.ty)).size * 8;
                         b.cval(ins.b).is_some_and(|v| (0..n as i64).contains(&v)) || b.below(ins.b, n)
                     }
-                    _ => nochk || ins.op < op::SHL && g.layout(res(g, b.ltres, ins.ty)).kind & FL != 0,
+                    _ => {
+                        nochk
+                            || !matches!(ins.op(), op::SHL | op::SHR)
+                                && g.layout(res(g, b.ltres, ins.ty)).kind & FL != 0
+                    }
                 }
-                || ins.op == op::NEG && nochk
+                || ins.op() == op::NEG && nochk
             {
-                what |= 8;
+                only_gives = true;
             }
             // A constant or an address of one can fail.
-            if what & 8 != 0 && ins.uses != 0 && !ins.crosses() && !matches!(ins.op, op::ACONST | op::ACADDR | op::PICK)
+            if only_gives
+                && ins.uses != 0
+                && !ins.crosses()
+                && !matches!(ins.op().row().does, Does::Evaluates | Does::Copies)
             {
-                let (mut m, mut d) = (
-                    if matches!(ins.op, op::LOAD | op::ISVAR | op::DISC) {
-                        MEMORY
-                    } else {
-                        0
-                    },
-                    1,
-                );
+                let (mut m, mut d) = (if ins.op().row().does == Does::Loads { MEMORY } else { 0 }, 1);
                 for &r in &ops {
                     if r == NOREF {
                         continue;
@@ -155,27 +152,26 @@ impl Trees {
                     continue;
                 }
             }
-            let ends = matches!(ins.op, op::LABEL | op::JMP | op::BRT | op::BRF | op::RET | op::RETG | op::TRAP);
+            let ends = matches!(ins.op().row().does, Does::Leads | Does::Returns | Does::Stops);
             let changes = if ends {
                 !0
             } else {
-                let m = match ins.op {
+                let m = match ins.op() {
                     op::SET => local(b, ins.a as usize),
-                    op::STORE | op::COPY => MEMORY,
-                    o if crate::inline::writes(o) => MEMORY,
+                    o if o.may_write() => MEMORY,
                     _ => 0,
                 };
-                if what & 8 != 0 && ins.crosses() && ins.uses != 0
-                    || matches!(ins.op, op::MUL..=op::SHR | op::NEG | op::CALL | op::CALLG) && ins.crosses()
+                if only_gives && ins.crosses() && ins.uses != 0
+                    || ins.op().may_panic() && ins.op().gives() != Gives::Nothing && ins.crosses()
                 {
                     m | local(b, cross(b, i))
                 } else {
                     m
                 }
             };
-            let two = matches!(ins.op, op::CALL | op::CALLG)
+            let two = matches!(ins.op(), op::CALL | op::CALLG)
                 && p < n
-                && b.insts[if seq.is_empty() { p } else { seq[p] as usize }].op == op::RET2;
+                && b.insts[if seq.is_empty() { p } else { seq[p] as usize }].op() == op::RET2;
             let changes = if two {
                 let j = if seq.is_empty() { p } else { seq[p] as usize };
                 if b.insts[j].crosses() {
@@ -202,7 +198,7 @@ impl Trees {
                 self.wait.truncate(k);
             }
             // Operands that need no computing go on the stack before those that do, where they can be taken from there.
-            let early = match ins.op {
+            let early = match ins.op() {
                 op::STORE => 1,
                 op::SET if b.locals[ins.a as usize].flags & MEM != 0 => 1,
                 op::CALL => ops.len().min(31),
@@ -231,7 +227,7 @@ impl Trees {
                     })
                     .map_or(0, |k| k + 1)
             };
-            if ins.op == op::SET && early != 0 && first == 0 && self.waits(b, ins.b) {
+            if ins.op() == op::SET && early != 0 && first == 0 && self.waits(b, ins.b) {
                 self.out.push(EARLY | i as u32);
             }
             for (k, &r) in ops.iter().enumerate() {

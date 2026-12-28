@@ -64,7 +64,7 @@ impl Inl<'_> {
         let mut any = false;
         for n in 0..self.s.ins.len() {
             let i = self.s.ins[n];
-            if i.op != op::COPY {
+            if i.op() != op::COPY {
                 continue;
             }
             let (d, f) = (self.s.extra[i.a as usize], self.s.extra[i.a as usize + 2]);
@@ -89,7 +89,7 @@ impl Inl<'_> {
         }
         for n in 0..self.s.ins.len() {
             let i = self.s.ins[n];
-            if i.op != op::COPY {
+            if i.op() != op::COPY {
                 continue;
             }
             let e = i.a as usize;
@@ -125,7 +125,7 @@ impl Inl<'_> {
                     };
                     self.s.extra[e + 2] = v;
                     self.s.extra[e + 3] = k;
-                    self.s.ins[n] = Inst { op: op::FILL, x: Mode::NONE, ty, ..i };
+                    self.s.ins[n] = Inst { op: op::FILL.into(), x: Mode::NONE, ty, ..i };
                     Same::Fill(e as u32, ty)
                 }
                 Same::Obj(o, at) => {
@@ -157,7 +157,7 @@ impl Inl<'_> {
         let s = &mut *self.s;
         for (n, i) in s.ins.iter().enumerate() {
             let own = |r: Ref| r != NOREF && rk(r) == ADDR;
-            match i.op {
+            match i.op() {
                 op::NOP => {}
                 op::LOAD => {
                     if own(i.a) {
@@ -180,7 +180,7 @@ impl Inl<'_> {
                         m.at = n as u32;
                         m.same = if e[1] != 0 {
                             Same::Else
-                        } else if i.op == op::FILL {
+                        } else if i.op() == op::FILL {
                             if !i.is_from_address()
                                 && matches!(rk(e[2]), IMM | crate::ir::BIG)
                                 && e[2] != NOREF
@@ -200,7 +200,7 @@ impl Inl<'_> {
                         };
                     }
                     if own(e[2]) {
-                        if i.op == op::COPY {
+                        if i.op() == op::COPY {
                             ms[ri(e[2])].reads += 1;
                         } else {
                             ms[ri(e[2])].leak = true;
@@ -209,7 +209,7 @@ impl Inl<'_> {
                 }
                 _ => {
                     let mut i = *i;
-                    let sret = if matches!(i.op, op::CALL | op::CALLG) {
+                    let sret = if matches!(i.op(), op::CALL | op::CALLG) {
                         s.extra[i.b as usize + 1]
                     } else {
                         NOREF
@@ -218,7 +218,7 @@ impl Inl<'_> {
                         ms[ri(sret)].writes += 2;
                     }
                     let mut first = own(sret);
-                    each_ref(&mut i, &mut s.extra, |r| {
+                    i.each_ref(&mut s.extra, |r| {
                         if own(*r) {
                             if first && *r == sret {
                                 first = false;

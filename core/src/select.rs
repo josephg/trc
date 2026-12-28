@@ -51,44 +51,33 @@ struct Arm {
 }
 
 pub fn empty(i: &Inst) -> bool {
-    i.op == op::NOP && i.a == 0
+    i.op() == op::NOP && i.a == 0
 }
-/// Costs little, and nothing happens if it is computed in vain.
-pub const fn cheap(o: u8) -> bool {
-    matches!(
-        o,
-        op::WMUL | op::WADD | op::WSUB | op::AND | op::OR | op::XOR | op::EQ
-            ..=op::GE | op::NOT | op::WNEG | op::CAST | op::PADD | op::ELEM
-    )
-}
-
 /// How far `may` looks.
 const NEAR: usize = 24;
-/// What an instruction means for `may`: there is more to do than that | nothing | the same if nobody needs it | the
-/// others are what they are.
-const STOPS: u8 = 0;
-const PASS: u8 = 1;
-const IDLE: u8 = 2;
-const SETS: u8 = 3;
-const JUMPS: u8 = 4;
-const ENDS: u8 = 5;
-const LOOK: [u8; 256] = {
-    let mut l = [STOPS; 256];
-    let mut o = 0;
-    while o < READS.len() {
-        if READS[o] & 8 != 0 {
-            l[o] = IDLE;
-        }
-        if cheap(crate::cg::wraps(o as u8)) {
-            l[o] = PASS;
-        }
-        o += 1;
+/// What an instruction means for `may`.
+enum Look {
+    /// There is more to do than that.
+    Stops,
+    Passes,
+    /// The same, if nobody needs it.
+    Idle,
+    Sets,
+    Jumps,
+    Ends,
+}
+fn look(o: Op) -> Look {
+    match o {
+        // Whether these can panic here is asked later.
+        op::NOP | op::DIV | op::REM | op::SHL | op::SHR => Look::Passes,
+        op::SET => Look::Sets,
+        op::JMP => Look::Jumps,
+        op::LABEL => Look::Ends,
+        _ if o.wraps().is_cheap() => Look::Passes,
+        _ if o.only_gives() => Look::Idle,
+        _ => Look::Stops,
     }
-    (l[op::NOP as usize], l[op::DIV as usize], l[op::REM as usize], l[op::SHL as usize], l[op::SHR as usize]) =
-        (PASS, PASS, PASS, PASS, PASS);
-    (l[op::SET as usize], l[op::JMP as usize], l[op::LABEL as usize]) = (SETS, JUMPS, ENDS);
-    l
-};
+}
 
 impl Inl<'_> {
     /// Changes the branches of the body in `ins` that only choose.
@@ -97,7 +86,7 @@ impl Inl<'_> {
         for n in 0..self.s.brs.len() {
             let k = self.s.brs[n] as usize;
             // It may be gone by now.
-            if !matches!(self.s.ins[k].op, op::BRT | op::BRF) {
+            if !matches!(self.s.ins[k].op(), op::BRT | op::BRF) {
                 continue;
             }
             if !self.may(k) || self.s.due_near(k) {
@@ -119,26 +108,26 @@ impl Inl<'_> {
         while j < self.s.ins.len().min(k + NEAR) {
             let i = &self.s.ins[j];
             j += 1;
-            match LOOK[i.op as usize] {
-                STOPS => return false,
-                SETS => found = true,
-                IDLE => {
+            match look(i.op()) {
+                Look::Stops => return false,
+                Look::Sets => found = true,
+                Look::Idle => {
                     if self.s.to[j - 1] != 0 {
                         return false;
                     }
                 }
-                JUMPS => {
+                Look::Jumps => {
                     if end != NONE || self.s.refs[to as usize] != 1 {
                         return false;
                     }
                     j = self.skip(j);
-                    if !self.s.ins.get(j).is_some_and(|x| x.op == op::LABEL && x.a == to) {
+                    if !self.s.ins.get(j).is_some_and(|x| x.op() == op::LABEL && x.a == to) {
                         return false;
                     }
                     end = i.a;
                     j += 1;
                 }
-                ENDS => {
+                Look::Ends => {
                     return if end == NONE {
                         found || i.a == to
                     } else {
@@ -168,11 +157,11 @@ impl Inl<'_> {
         let two = if self.leads(one.end, i.b) {
             Arm::default()
         } else {
-            if next.op != op::JMP || self.s.refs[i.b as usize] != 1 {
+            if next.op() != op::JMP || self.s.refs[i.b as usize] != 1 {
                 return;
             }
             let l = self.skip(one.end + 1);
-            if !self.s.ins.get(l).is_some_and(|x| x.op == op::LABEL && x.a == i.b) {
+            if !self.s.ins.get(l).is_some_and(|x| x.op() == op::LABEL && x.a == i.b) {
                 return;
             }
             let Some(two) = self.arm(l + 1) else { return };
@@ -189,15 +178,15 @@ impl Inl<'_> {
         let reads = |j: u32, l: &[(u32, OnlyIf)]| {
             let mut found = false;
             let mut x = self.s.ins[j as usize];
-            each_ref(&mut x, &mut [], |r| found |= rk(*r) == LOC && l.iter().any(|j| of(j.0) == ri(*r) as u32));
+            x.each_ref(&mut [], |r| found |= rk(*r) == LOC && l.iter().any(|j| of(j.0) == ri(*r) as u32));
             found
         };
         let c = ri(i.a);
         // The test moves along, so that it is right before what reads it.
         let moves = self.back(k) == Some(c)
             && self.s.to[c] == 1
-            && match self.s.ins[c].op {
-                op::EQ..=op::GE => kind(self.g, self.s.ins[c].ty) & FL == 0,
+            && match self.s.ins[c].op() {
+                op::comparison!() => kind(self.g, self.s.ins[c].ty) & FL == 0,
                 o => o == op::ISVAR,
             };
         // What its own arm sets before, and it reads, would come later than it: `w = 0; x = w`.
@@ -220,7 +209,7 @@ impl Inl<'_> {
         // `BRF` jumps around the first arm if the test says no. Those for yes come first, whichever arm they are from:
         // `expand` makes jumps of this again, and takes what follows one for no to be in the same arm. Only those of
         // one arm happen, so it does not matter for them which are first.
-        let (yes, no) = if i.op == op::BRF {
+        let (yes, no) = if i.op() == op::BRF {
             (&one.sets, &late)
         } else {
             (&late, &one.sets)
@@ -240,14 +229,14 @@ impl Inl<'_> {
         for (new, &(j, x)) in new.iter_mut().zip(l.iter()) {
             let mut n = self.s.ins[j as usize];
             if j == k as u32 {
-                (n.op, n.b) = (op::WHEN, 0);
+                (n.op, n.b) = (op::WHEN.into(), 0);
             }
-            if n.op == op::SET {
+            if n.op() == op::SET {
                 n.x = x.into();
             } else if self.s.wraps {
-                n.op = crate::cg::wraps(n.op);
+                n.op = n.op().wraps().into();
             }
-            each_ref(&mut n, &mut [], |r| {
+            n.each_ref(&mut [], |r| {
                 if rk(*r) == TMP {
                     if let Some(p) = l.iter().position(|x| x.0 as usize == ri(*r)) {
                         *r = mk(TMP, (from + p) as u32);
@@ -255,7 +244,7 @@ impl Inl<'_> {
                 }
             });
             // A reference is not 0, and a value computed in vain may be: neither the type before nor after may say so.
-            if n.op == op::CAST && one.calc.iter().chain(two.calc.iter()).any(|p| p.0 == j) {
+            if n.op() == op::CAST && one.calc.iter().chain(two.calc.iter()).any(|p| p.0 == j) {
                 (n.ty, n.b) = (plain(n.ty), plain(Ty::of_bits(n.b)).bits());
             }
             *new = (n, self.s.to[j as usize]);
@@ -288,8 +277,8 @@ impl Inl<'_> {
     fn leads(&self, mut k: usize, l: u32) -> bool {
         loop {
             match self.s.ins.get(k) {
-                Some(i) if matches!(i.op, op::LABEL | op::JMP) && i.a == l => return true,
-                Some(i) if i.op == op::LABEL || empty(i) => k += 1,
+                Some(i) if matches!(i.op(), op::LABEL | op::JMP) && i.a == l => return true,
+                Some(i) if i.op() == op::LABEL || empty(i) => k += 1,
                 _ => return false,
             }
         }
@@ -300,7 +289,7 @@ impl Inl<'_> {
             return false;
         }
         let Some(c) = self.cval(i.b) else { return false };
-        match i.op {
+        match i.op() {
             op::SHL | op::SHR => (0..8i64 << (kind(self.g, i.ty) & 3)).contains(&c),
             op::DIV | op::REM => !is_signed(i.ty) && c > 0 && c & (c - 1) == 0,
             _ => false,
@@ -314,7 +303,7 @@ impl Inl<'_> {
         loop {
             k = self.skip(k);
             let i = *s.ins.get(k)?;
-            match i.op {
+            match i.op() {
                 op::SET => {
                     let l = &s.locals[i.a as usize];
                     if l.flags & MEM != 0
@@ -327,13 +316,13 @@ impl Inl<'_> {
                     }
                     a.sets.push(k as u32, OnlyIf::Always);
                 }
-                o if (cheap(if s.wraps { crate::cg::wraps(o) } else { o }) || self.shifts(&i))
+                o if ((if s.wraps { o.wraps() } else { o }).is_cheap() || self.shifts(&i))
                     && !float(i.ty)
                     && a.calc.len() < EXTRA =>
                 {
                     // It goes in front of what was set already.
                     let mut late = false;
-                    each_ref(&mut { i }, &mut [], |r| {
+                    { i }.each_ref(&mut [], |r| {
                         late |= rk(*r) == LOC && a.sets.iter().any(|j| s.ins[j.0 as usize].a == ri(*r) as u32)
                     });
                     if late
@@ -359,10 +348,10 @@ impl State {
     fn unneeded(&mut self, from: usize, to: usize) {
         for k in (from..to.min(self.ins.len())).rev() {
             let i = self.ins[k];
-            let gone = if READS[i.op as usize] & 8 != 0 {
+            let gone = if i.op().only_gives() {
                 self.to[k] == 0
             } else {
-                i.op == op::SET && self.locals[i.a as usize].reads == 0 && self.locals[i.a as usize].flags & MEM == 0
+                i.op() == op::SET && self.locals[i.a as usize].reads == 0 && self.locals[i.a as usize].flags & MEM == 0
             };
             if !gone {
                 continue;
@@ -374,7 +363,7 @@ impl State {
     /// Instruction `k` uses nothing any more.
     pub fn uncount(&mut self, k: usize) {
         let (to, locals) = (&mut self.to, &mut self.locals);
-        each_ref(&mut { self.ins[k] }, &mut self.extra, |r| match rk(*r) {
+        { self.ins[k] }.each_ref(&mut self.extra, |r| match rk(*r) {
             TMP => to[ri(*r)] -= 1,
             LOC => locals[ri(*r)].reads -= 1,
             _ => {}

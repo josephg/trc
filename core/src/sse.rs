@@ -3,7 +3,6 @@
 use crate::{
     cg::*,
     glob::*,
-    inline::each_ref,
     ir::*,
     neon::{by_name, bytes, constant, lanes, splat, types},
     x64::{Map, Opcode, Operands, Prefix, X64},
@@ -130,9 +129,9 @@ fn only_signs(g: &G, b: &Ir, i: usize, args: &[(Ref, u8)], ps: &[Ty], sret: Ref,
     {
         return None;
     }
-    let next = (i + 1..b.insts.len()).find(|j| b.insts[*j].op != op::NOP)?;
+    let next = (i + 1..b.insts.len()).find(|j| b.insts[*j].op() != op::NOP)?;
     let c = b.insts[next];
-    let takes = matches!(c.op, op::CALL | op::CALLG)
+    let takes = matches!(c.op(), op::CALL | op::CALLG)
         && b.extra[c.b as usize] & SIMDC != 0
         && crate::vecs::callee_name(g, b, &c) == "simd_bitmask"
         && b.extra[c.b as usize + 2] == sret;
@@ -143,10 +142,8 @@ fn only_signs(g: &G, b: &Ir, i: usize, args: &[(Ref, u8)], ps: &[Ty], sret: Ref,
     // Nobody else looks at it: it is there where it is made and where it is taken.
     let (mut places, mut extra) = (0, b.extra.to_vec());
     for ins in b.insts {
-        places += (matches!(ins.op, op::SET | op::SETVAR) && ins.a == ri(sret) as u32) as usize * 3;
-        each_ref(&mut { *ins }, &mut extra, |r| {
-            places += (matches!(rk(*r), ADDR | LOC) && ri(*r) == ri(sret)) as usize
-        });
+        places += (matches!(ins.op(), op::SET | op::SETVAR) && ins.a == ri(sret) as u32) as usize * 3;
+        { *ins }.each_ref(&mut extra, |r| places += (matches!(rk(*r), ADDR | LOC) && ri(*r) == ri(sret)) as usize);
     }
     (places == 2).then_some(next)
 }
@@ -282,7 +279,7 @@ impl Cg<X64> {
         // Reference, and the kind of a number that is in memory there.
         let mut args: Vec<(Ref, u8)> = (0..n)
             .map(|j| {
-                let t = if ins.op == op::CALLG {
+                let t = if ins.op() == op::CALLG {
                     b.extra[x + 2 + n + j]
                 } else {
                     NONE
@@ -757,7 +754,7 @@ impl Cg<X64> {
             // It was written to memory just before, for the call.
             let same_kind = |x: &Inst| g.layout(g.inner(res(g, b.ltres, x.ty))).kind & 3 == lane.kind & 3;
             writer_before(&b.insts[..i], b.extra, arg.0)
-                .filter(|x| x.op == op::STORE && x.offset() == 0 && same_kind(x))
+                .filter(|x| x.op() == op::STORE && x.offset() == 0 && same_kind(x))
                 .and_then(|x| b.cval(x.b))
         } else {
             None

@@ -510,7 +510,7 @@ pub fn eval(g: &G, c: ConstId) {
     if fx.cmut {
         held_cell(g, kc);
     }
-    if v.is_some() && fx.b.insts.iter().any(|i| i.op != op::NOP) {
+    if v.is_some() && fx.b.insts.iter().any(|i| i.op() != op::NOP) {
         fx.store_init(ty);
         let o = run(
             g,
@@ -1222,7 +1222,7 @@ fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: 
         r
     });
     fx.finish();
-    let v = v.filter(|_| num && fx.b.insts.iter().all(|i| i.op == op::NOP));
+    let v = v.filter(|_| num && fx.b.insts.iter().all(|i| i.op() == op::NOP));
     let o = if v.is_some() {
         0
     } else {
@@ -1972,7 +1972,7 @@ pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<KInstId> {
     let on = |t: Ty| t != Ty::NONE && t.is_local();
     (!b.insts
         .iter()
-        .any(|i| on(i.ty) || matches!(i.op, op::SIZEOF | op::ACONST) && on(Ty::of_bits(i.b)))
+        .any(|i| on(i.ty) || matches!(i.op(), op::SIZEOF | op::ACONST) && on(Ty::of_bits(i.b)))
         && depends(g, &b).is_some())
     .then(|| inst(g, c, args))
 }
@@ -1991,7 +1991,7 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
     }
     let (mut r, mut jumps) = (vec![], false);
     for i in b.insts {
-        match i.op {
+        match i.op() {
             // What is perhaps never reached is not asked for.
             op::SIZEOF if on(i.ty) && !jumps => r.push(g.about(i.a, res(g, b.ltres, i.ty))),
             op::ACONST if on(Ty::of_bits(i.b)) && !on(i.ty) && !jumps => {
@@ -2011,7 +2011,7 @@ fn depends(g: &G, b: &Ir) -> Option<Vec<i64>> {
             op::FILL => return None,
             op::BRF | op::BRT | op::JMP | op::RET => jumps = true,
             _ => {
-                if on(i.ty) || matches!(i.op, op::CAST | op::ACONST | op::ACADDR | op::FNADDR) && on(Ty::of_bits(i.b)) {
+                if on(i.ty) || i.op().has_type_in_b() && on(Ty::of_bits(i.b)) {
                     return None;
                 }
             }
@@ -2189,7 +2189,7 @@ impl<'a> Code<'a> {
         }
         let mut at = vec![0; b.labels.len()];
         for (i, x) in b.insts.iter().enumerate() {
-            if x.op == op::LABEL {
+            if x.op() == op::LABEL {
                 at[x.a as usize] = i as u32;
             }
         }
@@ -2315,7 +2315,7 @@ impl Vm<'_> {
     }
     /// An operation on these numbers fails.
     #[cold]
-    fn unfolded(&mut self, o: u8, a: i64, b: i64, ty: Ty) -> i64 {
+    fn unfolded(&mut self, o: Op, a: i64, b: i64, ty: Ty) -> i64 {
         let g = self.g;
         self.fails_as(|| crate::ir::unfolded(o, a, b, g.layout(ty).kind, &g.tyname(ty)))
     }
@@ -2585,7 +2585,7 @@ impl Vm<'_> {
     #[cold]
     fn far(&self, b: &Ir, pc: usize, at: u64) {
         let of = b.insts[pc].a;
-        let Some(i) = b.insts[pc + 1..].iter().find(|i| i.op == op::ELEM && i.b == of) else {
+        let Some(i) = b.insts[pc + 1..].iter().find(|i| i.op() == op::ELEM && i.b == of) else {
             return;
         };
         let t = if i.ty.is_local() {
@@ -2868,13 +2868,13 @@ impl Vm<'_> {
             }
             let ty = rt(i.ty);
             if nochk && kd(ty) & FL == 0 {
-                i.op = crate::cg::wraps(i.op);
+                i.op = i.op().wraps().into();
             }
-            match i.op {
-                op::MUL..=op::GE => {
+            match i.op() {
+                op::binary!() => {
                     let (x, y) = (val!(i.a), val!(i.b));
                     if x.un | y.un != 0 {
-                        if y.v == 0 && !y.is_pointer() && y.un == 0 && matches!(i.op, op::OR | op::WADD) {
+                        if y.v == 0 && !y.is_pointer() && y.un == 0 && matches!(i.op(), op::OR | op::WADD) {
                             tmp[pc] = x;
                             pc += 1;
                             continue;
@@ -2884,22 +2884,24 @@ impl Vm<'_> {
                     // `x | 0` and `x + 0` copy a local, see `Fx::safe`.
                     if x.is_pointer() || y.is_pointer() {
                         // Only core compares or subtracts pointers here. Those into different objects have some order.
-                        let r = match i.op {
+                        let r = match i.op() {
                             op::EQ | op::NE if x.is_pointer() != y.is_pointer() => {
                                 let (p, n) = if x.is_pointer() { (x, y.v) } else { (y, x.v) };
                                 self.not_at(p, n);
-                                Some((i.op == op::NE) as i64)
+                                Some((i.op() == op::NE) as i64)
                             }
-                            op::EQ | op::NE if x.within == y.within => Some(((x.v == y.v) == (i.op == op::EQ)) as i64),
+                            op::EQ | op::NE if x.within == y.within => {
+                                Some(((x.v == y.v) == (i.op() == op::EQ)) as i64)
+                            }
                             // Such as the names of two types in a `TypeId`.
                             op::EQ | op::NE if x.within.is_object() && y.within.is_object() => {
-                                Some((i.op == op::NE) as i64)
+                                Some((i.op() == op::NE) as i64)
                             }
                             // One half of a comparison of two of them as `u128`.
                             op::XOR if x.within == y.within && x.v == y.v => Some(0),
                             op::XOR if x.within.is_object() && y.within.is_object() => Some(1),
-                            op::LT..=op::GE if x.is_pointer() && y.is_pointer() => fold(
-                                i.op,
+                            op::LT | op::GT | op::LE | op::GE if x.is_pointer() && y.is_pointer() => fold(
+                                i.op(),
                                 (x.within.0 as i64) << 32 | x.v as u32 as i64,
                                 (y.within.0 as i64) << 32 | y.v as u32 as i64,
                                 11,
@@ -2929,20 +2931,21 @@ impl Vm<'_> {
                             pc += 1;
                             continue;
                         }
-                        if y.is_pointer() || y.v != 0 || i.op != op::OR && i.op != op::WADD {
+                        if y.is_pointer() || y.v != 0 || i.op() != op::OR && i.op() != op::WADD {
                             self.bad("pointers cannot be compared or computed with in constants");
                         }
                         tmp[pc] = x;
                         pc += 1;
                         continue;
                     }
-                    let y = if nochk && matches!(i.op, op::SHL | op::SHR) {
+                    let y = if nochk && matches!(i.op(), op::SHL | op::SHR) {
                         Cv { v: y.v & ((8 << (kd(ty) & 3)) - 1), ..y }
                     } else {
                         y
                     };
-                    tmp[pc] =
-                        Cv::number(fold(i.op, x.v, y.v, kd(ty)).unwrap_or_else(|| self.unfolded(i.op, x.v, y.v, ty)))
+                    tmp[pc] = Cv::number(
+                        fold(i.op(), x.v, y.v, kd(ty)).unwrap_or_else(|| self.unfolded(i.op(), x.v, y.v, ty)),
+                    )
                 }
                 op::NEG if kd(ty) & FL != 0 => tmp[pc] = Cv::number(num!(i.a).v ^ 1 << ((8 << (kd(ty) & 3)) - 1)),
                 op::FCONST => tmp[pc] = val!(if kd(ty) == KF32 { i.b } else { i.a }),
@@ -3092,7 +3095,7 @@ impl Vm<'_> {
                     let mut d = val!(x[0]);
                     d.v += x[1] as i64;
                     let mut src = val!(x[2]);
-                    if i.op == op::COPY {
+                    if i.op() == op::COPY {
                         src.v += x[3] as i64;
                         self.copy(d, src, ty, 1);
                     } else if l.kind != 0 && !i.is_from_address() {
@@ -3265,7 +3268,7 @@ impl Vm<'_> {
                     continue;
                 }
                 op::BRT | op::BRF => {
-                    if (cond!(i.a) != 0) == (i.op == op::BRT) {
+                    if (cond!(i.a) != 0) == (i.op() == op::BRT) {
                         let to = c.labels[i.b as usize] as usize;
                         if to <= pc {
                             if self.depth == 0 {
@@ -3403,7 +3406,7 @@ impl Vm<'_> {
                     }
                     for j in skip..n {
                         let a = val!(b.extra[x + 2 + j]);
-                        let t = if i.op == op::CALLG {
+                        let t = if i.op() == op::CALLG {
                             b.extra[x + 2 + n + j]
                         } else {
                             NONE

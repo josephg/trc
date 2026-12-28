@@ -830,8 +830,9 @@ impl Fx<'_> {
                 return Some(self.with_flag(ty, r, c));
             }
             _ => {
+                const KINDS: [Op; 7] = [op::AXCHG, op::AADD, op::AAND, op::AOR, op::AXOR, op::AMAX, op::AMIN];
                 let w = if what >= intr::AUMAX { what - 2 } else { what };
-                self.e2(w - intr::AXCHG + op::AXCHG, ty, a[0], a[1])
+                self.e2(KINDS[(w - intr::AXCHG) as usize], ty, a[0], a[1])
             }
         };
         self.last_side = self.pos();
@@ -854,7 +855,7 @@ impl Fx<'_> {
             _ => self.e1(op::CAST, to, a, from.bits()),
         }
     }
-    pub(super) fn k1(&mut self, o: u8, ty: Ty, a: Ref, v: i64) -> Ref {
+    pub(super) fn k1(&mut self, o: Op, ty: Ty, a: Ref, v: i64) -> Ref {
         let v = self.imm(v);
         self.bin(o, ty, a, v)
     }

@@ -3,7 +3,8 @@
 //! and types are known; and all that the passes and codegen take for granted: a pass that breaks such a rule makes
 //! wrong code without a word, and mostly somewhere else. Who writes one that relies on a new rule adds it here. Locals
 //! that are read and never set are no fault: the payload of a value that is always `None` is one.
-use crate::inline::{each_ref, kept_from_registers};
+use crate::inline::kept_from_registers;
+use crate::op::Gives;
 use crate::{glob::*, ir::*};
 
 pub static ON: std::sync::LazyLock<bool> =
@@ -45,7 +46,7 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
         if !is(i.ty) {
             wrong.push(format!("%{p}: a type that is not known"));
         }
-        match i.op {
+        match i.op() {
             op::LABEL => {
                 let l = i.a as usize;
                 at[l] = true;
@@ -70,7 +71,7 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
         }
         // A choice is made of jumps again where the body is taken in: first all for yes, then all for no.
         if i.is_arm() {
-            let before = if p == 0 { op::NOP } else { b.insts[p - 1].op };
+            let before = if p == 0 { op::NOP } else { b.insts[p - 1].op() };
             let is_first = before == op::WHEN;
             if !is_first && !b.insts[p - 1].is_arm() {
                 wrong.push(format!("%{p}: depends on a test that is not before it"));
@@ -79,7 +80,7 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
                 wrong.push(format!("%{p}: is for yes, behind one for no"));
             }
         }
-        if i.op == op::CALLG && is(i.ty) {
+        if i.op() == op::CALLG && is(i.ty) {
             let e = &b.extra[i.b as usize..];
             if e[1] != NOREF && rk(e[1]) != ADDR && kept_from_registers(g, e, res(g, b.ltres, i.ty)) {
                 wrong.push(format!("%{p}: its result goes from registers to what is no local"));
@@ -108,7 +109,7 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
                 }
             }
         };
-        each_ref(&mut i, &mut extra, |r| {
+        i.each_ref(&mut extra, |r| {
             let r = *r;
             match rk(r) {
                 TMP => {
@@ -119,19 +120,7 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
                     }
                     uses[t] += 1;
                     let y = b.insts[t];
-                    if matches!(
-                        y.op,
-                        op::NOP
-                            | op::WHEN
-                            | op::LABEL
-                            | op::JMP
-                            | op::BRT
-                            | op::BRF
-                            | op::STORE
-                            | op::SET
-                            | op::COPY
-                            | op::FILL
-                    ) {
+                    if y.op().gives() == Gives::Nothing {
                         wrong.push(format!("%{p}: uses %{t}, which has no value"));
                     }
                     if meet(&idom, &deep, made[t], cur) != made[t] {
@@ -176,7 +165,7 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
                 _ => {}
             }
         });
-        match i.op {
+        match i.op() {
             op::SET => {
                 let l = i.a as usize;
                 if !has(l, p) {
@@ -187,7 +176,7 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
                 }
             }
             op::JMP | op::BRT | op::BRF => {
-                let l = if i.op == op::JMP { i.a } else { i.b } as usize;
+                let l = if i.op() == op::JMP { i.a } else { i.b } as usize;
                 refs[l] += 1;
                 if !at[l] {
                     to[l] = Some(match to[l] {
@@ -195,7 +184,7 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
                         None => cur,
                     });
                 }
-                if i.op == op::JMP {
+                if i.op() == op::JMP {
                     dead = true;
                 } else {
                     idom.push(cur);
@@ -214,21 +203,8 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
     }
     for a in b.at {
         if let Some(i) = b.insts.get(a.i as usize) {
-            if !(matches!(
-                i.op,
-                op::ADD
-                    | op::SUB
-                    | op::MUL
-                    | op::DIV
-                    | op::REM
-                    | op::SHL
-                    | op::SHR
-                    | op::NEG
-                    | op::TRAP
-                    | op::CALL
-                    | op::CALLG
-            ) || (op::CHKIDX..=op::CHKNE).contains(&i.op))
-            {
+            // What a `drop` panics with is not ours to tell.
+            if !i.op().may_panic() || i.op() == op::DROP {
                 wrong.push(format!("%{}: has a place, but does not panic", a.i));
             }
         }
@@ -276,7 +252,7 @@ fn taken_for_granted(g: &G, b: &Ir, sized: bool, wrong: &mut Vec<String>) {
     };
     let mut place = vec![0; b.labels.len()];
     for (p, i) in b.insts.iter().enumerate() {
-        if i.op == op::LABEL {
+        if i.op() == op::LABEL {
             place[i.a as usize] = p as u32;
         }
     }
@@ -293,9 +269,9 @@ fn taken_for_granted(g: &G, b: &Ir, sized: bool, wrong: &mut Vec<String>) {
                 wrong.push(format!("%{p}: {n} bytes at l{} + {off}, which is not as long", ri(r)));
             }
         };
-        match i.op {
+        match i.op() {
             // Codegen looks for it behind the call, in the second register.
-            op::RET2 if p == 0 || !matches!(b.insts[p - 1].op, op::CALL | op::CALLG) => {
+            op::RET2 if p == 0 || !matches!(b.insts[p - 1].op(), op::CALL | op::CALLG) => {
                 wrong.push(format!("%{p}: a second result that is not behind its call"));
             }
             op::COPY if known(i.ty) => {
@@ -327,11 +303,11 @@ fn taken_for_granted(g: &G, b: &Ir, sized: bool, wrong: &mut Vec<String>) {
             }
             op::SET if rk(i.b) == TMP && i.b != NOREF => {
                 let value = b.insts[ri(i.b)];
-                // A comparison has the type of what it compares, an address that of what is there.
-                let from = match value.op {
-                    op::EQ..=op::GE | op::ISVAR => t::BOOL,
-                    op::ELEM | op::FIELD | op::PADD => t::USIZE,
-                    _ => value.ty,
+                let from = match value.op().gives() {
+                    Gives::Own => value.ty,
+                    Gives::Bool => t::BOOL,
+                    Gives::Discriminant => t::I64,
+                    Gives::Word | Gives::Nothing => t::USIZE,
                 };
                 let to = b.locals[i.a as usize].ty;
                 let is_float = |t: Ty| known(t) && g.layout(res(g, b.ltres, t)).kind & FL != 0;
@@ -342,19 +318,19 @@ fn taken_for_granted(g: &G, b: &Ir, sized: bool, wrong: &mut Vec<String>) {
             _ => {}
         }
         // The flags that it sets have to get to the branch.
-        let is_test = (op::EQ..=op::GE).contains(&i.op) || i.op == op::ISVAR;
+        let is_test = i.op().is_comparison() || i.op() == op::ISVAR;
         if is_test && i.goes() == Goes::Branch {
             let next = b.insts.get(p + 1);
             let is_read =
-                next.is_some_and(|n| matches!(n.op, op::BRT | op::BRF | op::WHEN) && n.a == mk(TMP, p as u32));
+                next.is_some_and(|n| matches!(n.op(), op::BRT | op::BRF | op::WHEN) && n.a == mk(TMP, p as u32));
             if !is_read || i.uses != 1 {
                 wrong.push(format!("%{p}: a test that is not before the only branch on it"));
             }
         }
         // Values from before a loop are there in all of it: nothing gets in but at its start.
-        if matches!(i.op, op::JMP | op::BRT | op::BRF) {
-            let to = place[if i.op == op::JMP { i.a } else { i.b } as usize];
-            let is_start = |l: &LoopRange| b.insts[l.start as usize..to as usize].iter().all(|i| i.op == op::NOP);
+        if matches!(i.op(), op::JMP | op::BRT | op::BRF) {
+            let to = place[if i.op() == op::JMP { i.a } else { i.b } as usize];
+            let is_start = |l: &LoopRange| b.insts[l.start as usize..to as usize].iter().all(|i| i.op() == op::NOP);
             let enters =
                 |l: &LoopRange| l.start < to && to < l.end && !(l.start..l.end).contains(&(p as u32)) && !is_start(l);
             if b.loops.iter().skip(1).any(enters) {

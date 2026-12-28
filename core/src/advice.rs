@@ -3,19 +3,9 @@
 //! known.
 use super::*;
 use crate::{
-    lint::{assigns, begins, close, extent, l, open, regions},
+    lint::{assigns, begins, close, extent, l, open, regions, Doubt},
     X0,
 };
-
-/// In place of an operation in `Fx::sures`, below those of denied.rs. An argument is dropped or forgotten, a `for` loop
-/// iterates, a closure for `map` gives nothing.
-pub const GIVEN: u8 = 246;
-pub const ITERATED: u8 = 245;
-pub const MAPPED: u8 = 244;
-/// A method was called for a value that nothing holds, which gives a pointer into it.
-pub const POINTED: u8 = 243;
-/// `x as T`.
-pub const CASTED: u8 = 242;
 
 /// Where the path of the call begins whose arguments begin at `from`.
 fn callee(g: &G, from: u32) -> u32 {
@@ -189,13 +179,13 @@ impl Fx<'_> {
                 if !is_arm(g, q, from, end) {
                     self.room
                         .sures
-                        .push((q, GIVEN, self.room.ltl[gv as usize], (name == "forget") as i64, 0));
+                        .push((q, Doubt::Given, self.room.ltl[gv as usize], (name == "forget") as i64, 0));
                 }
             }
             "map" if !fun.home.is_own() && fun.np >= 3 && module == "iterator" && g.tok(end + 1) == k::SEMI => {
                 let q = begins(g, end);
                 if g.tok(q) != kw(s::LET) && g.tok(q) != kw(s::RETURN) && !assigns(g, q, end) {
-                    self.room.sures.push((q, MAPPED, self.room.ltl[gv as usize + 1], 0, 0));
+                    self.room.sures.push((q, Doubt::Mapped, self.room.ltl[gv as usize + 1], 0, 0));
                 }
             }
             _ => {}
@@ -320,7 +310,7 @@ impl Fx<'_> {
             return;
         }
         if is_temporary(g, q - 2) && !in_argument(g, q) {
-            self.sures.push((q, POINTED, ty, 0, 0));
+            self.sures.push((q, Doubt::Pointed, ty, 0, 0));
         }
     }
     /// Does a value of type `ty` own the memory that its pointers go to?
@@ -352,7 +342,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn advise_for(&mut self, keyword: u32, q: u32, ty: Ty) {
         if self.listens(q) && self.g.mine(self.g.written(keyword)) {
-            self.sures.push((q, ITERATED, ty, 0, 0));
+            self.sures.push((q, Doubt::Iterated, ty, 0, 0));
         }
     }
     /// A fn item was cast to an integer; the cursor is behind the type.
@@ -374,7 +364,7 @@ impl Fx<'_> {
         if !(g.lint.wants(l::trivial_casts) || g.lint.wants(l::trivial_numeric_casts)) || g.old.making || !g.mine(at) {
             return;
         }
-        self.sures.push((at, CASTED, from, to.bits() as i64, 0));
+        self.sures.push((at, Doubt::Cast, from, to.bits() as i64, 0));
     }
     /// Would the value at `at` become a `to` by itself, also without the cast?
     fn settle_cast(&mut self, at: u32, from: Ty, to: Ty) {
@@ -444,13 +434,13 @@ impl Fx<'_> {
     }
     /// The types are known now.
     #[cold]
-    pub(super) fn settle_advice(&mut self, q: u32, o: u8, ty: Ty, x: i64) {
+    pub(super) fn settle_advice(&mut self, q: u32, o: Doubt, ty: Ty, x: i64) {
         let g = self.g;
         let ty = self.norm(ty, true);
         let (outer, inner) = if mods(ty) != 0 { self.der(ty) } else { (0, ty) };
         let is_ref = matches!(outer, REF | MUTREF);
         match o {
-            POINTED => {
+            Doubt::Pointed => {
                 if self.owns(ty) {
                     denied::found(
                         g,
@@ -463,7 +453,7 @@ impl Fx<'_> {
                     );
                 }
             }
-            GIVEN => {
+            Doubt::Given => {
                 let (name, lint) = match (x == 0, is_ref) {
                     (true, true) => ("drop", l::dropping_references),
                     (true, false) => ("drop", l::dropping_copy_types),
@@ -480,7 +470,7 @@ impl Fx<'_> {
                 };
                 denied::found(g, q, lint, format!("calls to `std::mem::{name}` with {what} does nothing"));
             }
-            ITERATED => {
+            Doubt::Iterated => {
                 let Some(a) = self.adt_of(if is_ref { inner } else { ty }) else {
                     return;
                 };
@@ -498,13 +488,14 @@ impl Fx<'_> {
                     format!("for loop over {what}. This is more readably written as an `if let` statement"),
                 );
             }
-            CASTED => self.settle_cast(q, ty, Ty::of_bits(x as u32)),
-            habits::DOUBLED => self.settle_double(q, ty, Ty::of_bits(x as u32)),
-            _ => {
+            Doubt::Cast => self.settle_cast(q, ty, Ty::of_bits(x as u32)),
+            Doubt::Doubled => self.settle_double(q, ty, Ty::of_bits(x as u32)),
+            Doubt::Mapped => {
                 if ty == t::UNIT {
                     denied::found(g, q, l::map_unit_fn, "`Iterator::map` call that discard the iterator's values");
                 }
             }
+            _ => unreachable!("{o:?} is told elsewhere"),
         }
     }
 }

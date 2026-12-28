@@ -62,7 +62,8 @@ def one(i):
 VALID={'rfcs/rfc-2565-param-attrs/param-attrs-builtin-attrs.rs':'the lexer refuses comments with `///` where nothing can have them, also there',
     'feature-gates/feature-gate-stmt_expr_attributes.rs':'the same','lint/unused/useless-comment.rs':'the same',
     'self/self_type_macro_name.rs':'`Self!()`','span/macro-ty-params.rs':'`foo::<T>!()`',
-    'pattern/mut_preserve_binding_mode_2021.rs':'the feature is not supported','pattern/mut_preserve_binding_mode_2024.rs':'the same','pattern/skipped-ref-pats-issue-125058.rs':'the same'}
+    'pattern/mut_preserve_binding_mode_2021.rs':'the feature is not supported','pattern/mut_preserve_binding_mode_2024.rs':'the same','pattern/skipped-ref-pats-issue-125058.rs':'the same',
+    'pattern/rfc-3627-match-ergonomics-2024/experimental/cannot-mutably-deref-shared-ref.rs#classic2024':'the same','pattern/rfc-3627-match-ergonomics-2024/experimental/cannot-mutably-deref-shared-ref.rs#structural2024':'the same'}
 def cut_tests(folder, filter):
     """(name, program) for each file of tests/ui that is a crate of its own: only the attributes at its start stay outside of what is cut out."""
     top=re.compile(r'(?:\s|//[^\n]*\n|/\*.*?\*/|#!\[(?:[^\[\]"]|"[^"]*"|\[[^\[\]]*\])*\])*',re.S)

@@ -4,7 +4,7 @@
 //! at: was it surely that value? In doubt nothing is said.
 use crate::fx::Fx;
 use crate::glob::{t, Ty, G};
-use crate::ir::{fold, op, ri, rk, Ref, ADDR, BIG, IMM, LOC, MEM, NOREF, TMP};
+use crate::ir::{fold, op, ri, rk, Op, Ref, ADDR, BIG, IMM, LOC, MEM, NOREF, TMP};
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::load::X0;
@@ -14,7 +14,7 @@ use crate::load::X0;
 pub struct Odd {
     at: u32,
     q: u32,
-    op: u8,
+    op: Op,
     ty: Ty,
     a: Ref,
     b: Ref,
@@ -36,7 +36,7 @@ impl Fx<'_> {
                 break;
             }
             let i = self.b.insts.get((self.b.locals[ri(r)].last_mod as usize).wrapping_sub(1))?;
-            if i.op != op::SET || i.a as usize != ri(r) {
+            if i.op() != op::SET || i.a as usize != ri(r) {
                 return None;
             }
             r = i.b;
@@ -49,10 +49,10 @@ impl Fx<'_> {
             return self.b.cval(r);
         }
         let i = &self.b.insts[ri(r)];
-        match i.op {
-            op::MUL..=op::SHR => {
+        match i.op() {
+            op::checked!() => {
                 let y = self.folded(i.b, left - 1)?;
-                fold(i.op, self.folded(i.a, left - 1)?, y, 8 | 7)
+                fold(i.op(), self.folded(i.a, left - 1)?, y, 8 | 7)
             }
             op::NEG => fold(op::SUB, 0, self.folded(i.a, left - 1)?, 8 | 7),
             _ => None,
@@ -60,7 +60,7 @@ impl Fx<'_> {
     }
     /// The next instruction is the checked operation `o` of `a` and `b`.
     #[inline]
-    pub(super) fn may_fail(&mut self, o: u8, ty: Ty, a: Ref, b: Ref) {
+    pub(super) fn may_fail(&mut self, o: Op, ty: Ty, a: Ref, b: Ref) {
         let alone = matches!(o, op::DIV | op::REM | op::SHL | op::SHR);
         if rk(b) != LOC && rk(a) != LOC && !alone && !ty.is_local() {
             return;
@@ -105,7 +105,7 @@ impl Fx<'_> {
     }
     #[cold]
     #[inline(never)]
-    fn odd(&mut self, op: u8, ty: Ty, a: Ref, b: Ref, x: i64, y: i64) {
+    fn odd(&mut self, op: Op, ty: Ty, a: Ref, b: Ref, x: i64, y: i64) {
         let q = self.p - 1;
         if self.doubts_here(q) {
             self.room
@@ -122,7 +122,7 @@ impl Fx<'_> {
                 - (i.a == i.b && rk(i.b) == LOC) as usize;
             let sure = |r: Ref| r == NOREF || self.set_once(r, i.at as usize, CHAIN);
             if sure(i.a) && sure(i.b) && self.gets_to(i.at as usize) && told(self.g, i.q, vars, i.a == NOREF) {
-                self.sures.push((i.q, i.op, i.ty, i.x, i.y));
+                self.sures.push((i.q, crate::lint::Doubt::Op(i.op), i.ty, i.x, i.y));
             }
         }
     }
@@ -143,12 +143,12 @@ impl Fx<'_> {
         if self.b.params.contains(&(ri(r) as u32)) {
             return None;
         }
-        let sets = |i: &crate::ir::Inst| i.op == op::SET && i.a as usize == ri(r);
+        let sets = |i: &crate::ir::Inst| i.op() == op::SET && i.a as usize == ri(r);
         let def = self.b.insts[..at].iter().rposition(sets)?;
         let near = || {
             self.b.insts[def..at]
                 .iter()
-                .all(|i| matches!(i.op, op::SET | op::NOP | op::CAST | op::EQ..=op::GE | op::NOT))
+                .all(|i| matches!(i.op(), op::SET | op::NOP | op::CAST | op::comparison!() | op::NOT))
         };
         (self.b.insts.iter().filter(|i| sets(i)).count() == 1 || near()).then_some(def)
     }
@@ -156,7 +156,7 @@ impl Fx<'_> {
     fn gets_to(&self, at: usize) -> bool {
         let (mut here, mut led) = (true, vec![]);
         for (p, i) in self.b.insts[..at].iter().enumerate() {
-            match i.op {
+            match i.op() {
                 op::LABEL => here |= led.contains(&i.a),
                 _ if !here => {}
                 op::JMP => {
@@ -164,7 +164,7 @@ impl Fx<'_> {
                     here = false;
                 }
                 op::BRT | op::BRF => match self.value(i.a, p, 8) {
-                    Some(v) if (v != 0) == (i.op == op::BRT) => {
+                    Some(v) if (v != 0) == (i.op() == op::BRT) => {
                         led.push(self.target(i.b));
                         here = false;
                     }
@@ -198,12 +198,12 @@ impl Fx<'_> {
             }
             TMP => {
                 let i = &self.b.insts[ri(r)];
-                match i.op {
-                    op::MUL..=op::GE => {
+                match i.op() {
+                    op::binary!() => {
                         let (x, y) = (self.value(i.a, ri(r), left - 1)?, self.value(i.b, ri(r), left - 1)?);
                         let ty = self.sh(i.ty);
                         // A number that nothing says the type of is an `i32`.
-                        fold(i.op, x, y, self.kind(if ty.is_local() { t::I32 } else { ty }))
+                        fold(i.op(), x, y, self.kind(if ty.is_local() { t::I32 } else { ty }))
                     }
                     op::NOT if i.ty == t::BOOL => Some((self.value(i.a, ri(r), left - 1)? == 0) as i64),
                     _ => None,
@@ -217,9 +217,9 @@ impl Fx<'_> {
         let between = &self.b.insts[p..at];
         let meets = |l: u32| {
             let l = self.target(l);
-            between.iter().any(|i| i.op == op::LABEL && i.a == l)
+            between.iter().any(|i| i.op() == op::LABEL && i.a == l)
         };
-        between.iter().any(|i| match i.op {
+        between.iter().any(|i| match i.op() {
             op::BRT | op::BRF => !meets(i.b),
             op::JMP => !meets(i.a),
             op::RET | op::RETG | op::TRAP => true,
@@ -236,16 +236,14 @@ impl Fx<'_> {
             // Not what a call has put there or may have changed.
             ADDR => !self.b.insts[..at]
                 .iter()
-                .any(|i| matches!(i.op, op::CALL | op::CALLG) && self.call_has(i, r)),
+                .any(|i| matches!(i.op(), op::CALL | op::CALLG) && self.call_has(i, r)),
             LOC => self
                 .setter(r, at)
                 .is_some_and(|def| self.from_consts(self.b.insts[def].b, def, left - 1)),
             TMP => {
                 let i = &self.b.insts[ri(r)];
-                match i.op {
-                    op::MUL..=op::GE => {
-                        self.from_consts(i.a, ri(r), left - 1) && self.from_consts(i.b, ri(r), left - 1)
-                    }
+                match i.op() {
+                    op::binary!() => self.from_consts(i.a, ri(r), left - 1) && self.from_consts(i.b, ri(r), left - 1),
                     op::NEG
                     | op::NOT
                     | op::WNEG
