@@ -288,6 +288,7 @@ impl<'a> Copier<'a> {
                 let (inst, tell) = self.f.telling.list[id.index()];
                 let tell = match tell {
                     Tell::Label(label) => Tell::Label(self.label(label)),
+                    Tell::Valued(op, ty) => Tell::Valued(self.new_operand(op), ty),
                     tell => tell,
                 };
                 // One at the end of the guard stands behind its last instruction.

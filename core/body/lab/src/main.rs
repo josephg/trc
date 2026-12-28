@@ -8,6 +8,7 @@
 //!     derust-body-lab DIR CRATE notes              whether a body is the same without notes of what it has asked,
 //!                                              and with all that a borrow checker wants, and whether that is whole
 //!     derust-body-lab DIR CRATE lines REFUSED FILE..  what a borrow checker is told: see `lines.rs`
+//!     derust-body-lab DIR CRATE written LEAST      the types of `let` and `as` with their lifetimes, against rustc
 //!     derust-body-lab DIR CRATE verdicts FILE      functions that rustc takes or refuses: see `verdicts.rs`
 //!     derust-body-lab DIR CRATE count ROUNDS [--no-notes]  all bodies so many times, for `perf stat`
 //!     derust-body-lab DIR CRATE read LEAST FILE..       reads forms of Rust, for their syntax alone: see `forms.rs`
@@ -218,6 +219,10 @@ fn run(args: &[String]) {
                 .map(|path| std::fs::read_to_string(path).expect("a file"))
                 .collect();
             std::process::exit(i32::from(!lines::compare(world, &wanted)))
+        }
+        "written" => {
+            let least = args[3].parse().expect("a number");
+            std::process::exit(i32::from(!lines::compare_written(&world, &said, least)))
         }
         "verdicts" => {
             let text = std::fs::read_to_string(&args[3]).expect("the functions of `verdicts.rs`");

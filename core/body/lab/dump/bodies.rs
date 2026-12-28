@@ -288,8 +288,11 @@ pub fn bodies(tcx: TyCtxt<'_>, name: &str) {
         let r = tcx.typeck(b);
         if matches!(kind, DefKind::Fn | DefKind::AssocFn) {
             let s = r.liberated_fn_sigs()[tcx.local_def_id_to_hir_id(b)];
-            for (p, t) in body.params.iter().zip(s.inputs()) {
+            // The same with its lifetimes.
+            let written = tcx.liberate_late_bound_regions(d, tcx.fn_sig(d).instantiate_identity().skip_norm_wip());
+            for ((p, t), written) in body.params.iter().zip(s.inputs()).zip(written.inputs()) {
                 let t = o.ty(*t);
+                let written = o.ty(*written);
                 let a = if p.pat.span.from_expansion() {
                     "0 0".into()
                 } else {
@@ -298,10 +301,10 @@ pub fn bodies(tcx: TyCtxt<'_>, name: &str) {
                 let imp = matches!(p.pat.kind, hir::PatKind::Binding(_, _, i, None)
                     if i.name == rustc_span::symbol::kw::SelfLower
                         && sm.span_to_snippet(p.span).is_ok_and(|s| s.contains('&'))) as u8;
-                o.line(format!("param {a} {t} {imp}"))
+                o.line(format!("param {a} {t} {imp} {written}"))
             }
-            let t = o.ty(s.output());
-            o.line(format!("ret {t}"))
+            let (t, written) = (o.ty(s.output()), o.ty(written.output()));
+            o.line(format!("ret {t} {written}"))
         } else {
             let t = tcx.type_of(d).instantiate_identity().skip_norm_wip();
             let t = o.ty(t);
@@ -320,6 +323,21 @@ pub fn bodies(tcx: TyCtxt<'_>, name: &str) {
             v.visit_pat(p.pat)
         }
         v.visit_expr(body.value);
+        // Types as they are written, of `let` and `as`. One in which a type is left out is only counted.
+        let mut holes = 0;
+        for (_, user) in r.user_provided_types().items_in_stable_order() {
+            let ty::UserTypeKind::Ty(t) = user.value.kind else { continue };
+            let t = rustc_type_ir::TypeFoldable::fold_with(t, &mut LeftOut(tcx));
+            if t.has_type_flags(ty::TypeFlags::HAS_CANONICAL_BOUND) {
+                holes += 1;
+                continue;
+            }
+            let t = o.ty(t);
+            o.line(format!("u {t}"))
+        }
+        if holes > 0 {
+            o.line(format!("uh {holes}"))
+        }
         o.line("end".into());
     }
     let mut n = 0;
@@ -344,6 +362,20 @@ pub fn bodies(tcx: TyCtxt<'_>, name: &str) {
         }
     }
     std::fs::write(path(name, "counts"), told).unwrap();
+}
+
+/// Erases the lifetimes that are left out in a type as it is written.
+struct LeftOut<'tcx>(TyCtxt<'tcx>);
+impl<'tcx> ty::TypeFolder<TyCtxt<'tcx>> for LeftOut<'tcx> {
+    fn cx(&self) -> TyCtxt<'tcx> {
+        self.0
+    }
+    fn fold_region(&mut self, r: ty::Region<'tcx>) -> ty::Region<'tcx> {
+        match r.kind() {
+            ty::ReBound(ty::BoundVarIndexKind::Canonical, _) => self.0.lifetimes.re_erased,
+            _ => r,
+        }
+    }
 }
 
 /// The macro or the like that a piece of text comes from.

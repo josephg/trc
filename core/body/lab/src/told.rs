@@ -137,6 +137,11 @@ fn fault(terms: &Terms, code: &Code, id: usize) -> Option<String> {
                                     return Some(format!("{:?} is looked at and does not live, at {n}", place.local));
                                 }
                             }
+                            Tell::Typed(..)
+                            | Tell::Valued(..)
+                            | Tell::ValuedAt(..)
+                            | Tell::Result(_)
+                            | Tell::Named(..) => {}
                             Tell::Label(_) => unreachable!("handled above"),
                         }
                     }

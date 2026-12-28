@@ -2,6 +2,8 @@
 //! with `solve/src/tests/told.txt`, or, for those that need scopes, with `told.txt` beside this file. Those that rustc
 //! refuses for their borrows can't stand here: their texts are in `refused.rs`, and here is a function of that name with
 //! the same parameters and closures.
+use crate::option::Option::{self, Some};
+
 pub struct String {
     len: usize,
 }
@@ -140,6 +142,37 @@ pub fn not_mut_in_loop() {
         eat(x);
     }
 }
+// Those with lifetimes.
+pub fn written_type<'a>(x: &'a u8) {
+    loop {}
+}
+pub fn cast<'a>(x: &'a u8) {
+    loop {}
+}
+pub fn for_static<T: 'static>() {}
+pub fn turbofish<'a>(x: &'a u8) {
+    loop {}
+}
+pub fn closure_param_named_life<'a>(a: &'a u8) {
+    let c = |x: &'a u8, y: &u8| {};
+    c(a, a);
+}
+/// More than one name, and one that stands for something else.
+pub struct Lent<'a, T>(&'a T);
+pub type Forever<'a> = Lent<'a, &'static u8>;
+impl<'a, T> Lent<'a, T> {
+    pub fn new(of: &'a T) -> Lent<'a, T> {
+        Lent(of)
+    }
+    pub fn names_and_aliases<'b>(self, of: &'b u32) {
+        let own: &'a T = self.0;
+        let again: Self = Lent(own);
+        let there: (&'b u32, &'_ T) = (of, own);
+        let alias: Option<Forever<'b>> = Option::None;
+        let same: fn(&'b u8, &u8) = any();
+        let new = Lent::<'b, u32>::new(of);
+    }
+}
 /// The order of two ends, one of which has a drop.
 pub fn ends_beside_drops() {
     let r;
@@ -160,7 +193,9 @@ pub fn left_by_break(c: bool) {
     }
 }
 /// The reader finds the names that some body here uses.
-fn names(x: &mut i32, v: &mut Vec<usize>) {
+fn names<'a>(x: &mut i32, v: &mut Vec<usize>, y: &'a u8) {
+    for_static::<u8>();
+    let of: Option<&'a u8> = Some(y);
     with_p(any(), v.len());
     number_last(x, 1);
     both(v, 1);

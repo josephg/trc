@@ -81,3 +81,36 @@ end c
 end y
 end x
 -> 0
+
+= written type: lifetime may not live long enough
+0:
+read x
+type value: Option<&'static u8>
+end x
+
+= cast: lifetime may not live long enough
+0:
+t1 = lend x.*
+type value: *const u8
+write y
+type value in x: &'static u8
+read x
+write z from x
+end z
+end y
+end x
+
+= turbofish: lifetime may not live long enough
+0:
+type Own(0) of path: &'a u8
+end x
+
+= closure param named life: ok
+0:
+write c
+t1 = lend c
+read a
+read a
+use t1
+end c
+end a

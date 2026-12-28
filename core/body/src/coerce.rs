@@ -576,7 +576,7 @@ impl<W: Door> Solver<'_, W> {
         match (self.door.func(c.id).container, c.of) {
             (Container::Impl(id), _) => {
                 let of = self.door.inherent_impl(id);
-                let args = match self.ty.a.fit_type(of.self_ty, &of.generics.kinds, own) {
+                let args = match self.ty.a.fit_type(of.self_ty.erased, &of.generics.kinds, own) {
                     Fit::Args(args) => args,
                     Fit::No => return Some(None),
                     Fit::Unify => return None,

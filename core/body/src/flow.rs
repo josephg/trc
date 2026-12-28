@@ -13,7 +13,7 @@ use crate::pat::{Pat, PatId};
 use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, Tri};
 use crate::token::{Kind, Symbol, Tok};
-use crate::told::{Level, Tell};
+use crate::told::{Level, Tell, Written};
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
 use derust_traits::term::{Flags, Kind as TermKind, Primitive};
 
@@ -104,6 +104,8 @@ impl<W: Door> Check<'_, '_, W> {
         self.type_pattern(pat, ty);
         for (_, local) in self.pattern_names(pat) {
             self.begin_life(local, None);
+            let written = self.s.written.remove(&Written::Param(pat));
+            self.tell_type(local, written);
             if self.sol.drops(ty) != Tri::No {
                 self.schedule(local, false, None)
             }
@@ -844,7 +846,10 @@ impl<W: Door> Check<'_, '_, W> {
                     (wanted, *ty)
                 }
                 // Each lifetime that is left out in it may be any.
-                (Some(ty), None) => (self.bind_lives(*ty, &mut count), *ty),
+                (Some(ty), None) => {
+                    let written = self.s.written.get(&Written::Param(pats[i])).copied();
+                    (self.bind_lives(written.unwrap_or(*ty), &mut count), *ty)
+                }
                 (None, Some(both)) => both,
                 (None, None) => {
                     let var = self.sol.ty.var();
@@ -886,6 +891,8 @@ impl<W: Door> Check<'_, '_, W> {
         }
         for (pat, local, ty, is_plain) in plain {
             self.begin_life(local, None);
+            let written = self.s.written.remove(&Written::Param(pat));
+            self.tell_type(local, written);
             if self.sol.drops(ty) != Tri::No {
                 self.schedule(local, true, None)
             }
@@ -910,7 +917,7 @@ impl<W: Door> Check<'_, '_, W> {
         if !self.sol.ty.a.terms.has(ty, Flags::LIFETIME) {
             return ty;
         }
-        self.sol.ty.a.terms.map(ty, &mut |ts, t, depth| {
+        let bound = self.sol.ty.a.terms.map(ty, &mut |ts, t, depth| {
             if !ts.has(t, Flags::LIFETIME) {
                 Some(t)
             } else if ts.kind(t) == TermKind::Erased {
@@ -919,7 +926,10 @@ impl<W: Door> Check<'_, '_, W> {
             } else {
                 None
             }
-        })
+        });
+        // One with a name is some lifetime from outside.
+        let bound = self.sol.ty.a.terms.erase(bound);
+        self.sol.normal(bound)
     }
     /// Its kind is told: by who asked for it, or at the end by what it captures.
     pub fn closure_kind(&mut self, id: ClosureId, kind: ClosureKind) {
@@ -1126,7 +1136,7 @@ impl<W: Door> Check<'_, '_, W> {
             s.wrong = true;
             return None;
         };
-        let ty = self.sol.inst(fields[n].ty, s.args);
+        let ty = self.sol.inst(fields[n].ty.erased, s.args);
         self.flush();
         if s.fields.contains(&(n as u32)) {
             self.error(Wrong::FieldTwice, at);

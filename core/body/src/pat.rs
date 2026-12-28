@@ -588,7 +588,7 @@ impl<W: Door> Check<'_, '_, W> {
             Pat::Bytes(sym) => self.type_bytes(sym, tok, ty),
             Pat::Range { from, to, .. } => self.type_range(from, to, tok, ty),
             Pat::Const(id, args) => {
-                let is = self.sol.const_(id).ty;
+                let is = self.sol.const_(id).ty.erased;
                 let is = self.sol.inst(is, args);
                 self.same(is, ty, tok);
             }
@@ -708,7 +708,7 @@ impl<W: Door> Check<'_, '_, W> {
                         self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub].tok)
                     }
                     self.s.pats[sub].field = PatField::At(i as u32);
-                    self.sol.inst(fields[i].ty, args)
+                    self.sol.inst(fields[i].ty.erased, args)
                 }
                 None => {
                     self.error_at(Wrong::NoSuchFieldInPattern, self.s.pats[sub].tok);
@@ -737,7 +737,7 @@ impl<W: Door> Check<'_, '_, W> {
         for (i, &sub) in all.iter().enumerate() {
             let at = places.as_ref().map_or(PatField::None, |p| p[i]);
             let field_ty = match at {
-                PatField::At(at) => self.sol.inst(fields[at as usize].ty, args),
+                PatField::At(at) => self.sol.inst(fields[at as usize].ty.erased, args),
                 _ => self.sol.ty.error(),
             };
             self.s.pats[sub].field = at;
