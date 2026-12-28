@@ -4,19 +4,19 @@ use crate::items::*;
 use crate::problem::Missing;
 use crate::token::{Literal, Symbol, Symbols, Tok};
 use crate::types::{AssocId, Ty};
+use derust_traits::env::{Env, Envs};
+use derust_traits::ids::Crates;
+use derust_traits::items::{FnItem, Items};
+use derust_traits::term::Global;
 use rustc_hash::FxHashSet;
-use traits::term::Global;
 
-/// All that a body can ask about things outside of itself. Whoever implements it notes nothing: `Noted` does.
+/// All that a body can ask about things outside of itself, beside what the solver asks for it. Whoever implements it notes nothing: `Noted` does.
 ///
 /// - Answers do not change while `self` is lent. A row may be made when it is first asked for.
 /// - `None` and an empty list say that there is no such thing, and never that it is not known.
 /// - Each thing is named once: a trait that is in scope in two ways stands in `traits_with` once.
 /// - Numbers are given out by the implementation. A body only compares them.
-pub trait Door: Sync {
-    /// What the solver asks. It becomes `derust_traits::items::Items` with the solver of `core/traits`.
-    fn solver(&self) -> &traits::world::World;
-
+pub trait Door: Items {
     /// What a name means in this scope and those around it, but for variables.
     fn name(&self, from: ScopeId, space: Space, name: Symbol) -> Option<Def>;
     /// What `module::name` means.
@@ -46,9 +46,9 @@ pub trait Door: Sync {
     fn symbols(&self) -> &Symbols;
     fn lang(&self) -> &Lang;
     /// Of the crate that the body belongs to.
-    fn krate(&self) -> u32;
-    /// By number: whether the crate sees this one.
-    fn sees(&self) -> &[bool];
+    fn krate(&self) -> CrateId;
+    /// The crates that it sees.
+    fn sees(&self) -> &Crates;
     fn edition(&self) -> u32;
 }
 
@@ -60,7 +60,8 @@ pub enum Defaults {
     Alias(AliasId),
 }
 
-/// One thing that a body asked. A body lists all it relied on, those answered with "nothing" included.
+/// One thing that a body asked. A body lists all it relied on, those answered with "nothing" included. What it asked
+/// the solver is not among them: the solver has a list of its own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Question {
     Name(ScopeId, Space, Symbol),
@@ -75,10 +76,11 @@ pub enum Question {
     Qualities(ConstId),
     Alias(AliasId),
     InherentImpl(ImplId),
-    /// An answer of the solver: its number.
-    Answer(u32),
-    /// The impls of a trait, for a question that was tried and came to nothing.
-    Impls(TraitId),
+    /// Whether there is any impl of a trait for types with this head.
+    Impls(TraitId, Head),
+    /// Whether a type is `Copy`, and whether it has something to drop: both hang on what is in it.
+    IsCopy(Ty),
+    Drops(Ty),
 }
 
 /// Marks numbers that were seen in this round, in a byte each: they are looked up all over the row, so it should be
@@ -123,7 +125,7 @@ pub struct Noted<'w, W> {
     traits_with: Seen,
     inherents: Seen,
     /// By name: the head it was looked up for first in this round, which is mostly the only one.
-    heads: Vec<Head>,
+    heads: Vec<Option<Head>>,
     fns: Seen,
     adts: Seen,
     traits: Seen,
@@ -131,8 +133,6 @@ pub struct Noted<'w, W> {
     aliases: Seen,
     inherent_impls: Seen,
     odd_methods: Seen,
-    impls: Seen,
-    answers: Seen,
     others: FxHashSet<Question>,
 }
 
@@ -154,8 +154,6 @@ impl<'w, W: Door> Noted<'w, W> {
             aliases: Seen::default(),
             inherent_impls: Seen::default(),
             odd_methods: Seen::default(),
-            impls: Seen::default(),
-            answers: Seen::default(),
             others: FxHashSet::default(),
         }
     }
@@ -175,8 +173,6 @@ impl<'w, W: Door> Noted<'w, W> {
             aliases,
             inherent_impls,
             odd_methods,
-            impls,
-            answers,
             ..
         } = self;
         for seen in [
@@ -190,15 +186,12 @@ impl<'w, W: Door> Noted<'w, W> {
             aliases,
             inherent_impls,
             odd_methods,
-            impls,
-            answers,
         ] {
             seen.next_round()
         }
     }
-    /// From here on it notes nothing.
-    pub fn turn_off(&mut self) {
-        self.off = true
+    pub fn turn(&mut self, on: bool) {
+        self.off = !on
     }
     pub fn is_off(&self) -> bool {
         self.off
@@ -220,16 +213,18 @@ impl<'w, W: Door> Noted<'w, W> {
             Question::Alias(id) => self.aliases.first(id.0),
             Question::InherentImpl(id) => self.inherent_impls.first(id.0),
             Question::OddMethod(name) => self.odd_methods.first(name.0),
-            Question::Impls(id) => self.impls.first(id.0),
-            Question::Answer(n) => self.answers.first(n),
             Question::Name(scope, space, name) if self.scope == Some(scope) => {
                 self.names.first(name.0 * 2 + space as u32)
             }
             Question::TraitsWith(scope, name) if self.scope == Some(scope) => self.traits_with.first(name.0),
             Question::Inherent(head, name) => self.first_inherent(head, name),
-            Question::Name(..) | Question::Within(..) | Question::TraitsWith(..) | Question::Qualities(_) => {
-                self.others.insert(question)
-            }
+            Question::Name(..)
+            | Question::Within(..)
+            | Question::TraitsWith(..)
+            | Question::Qualities(_)
+            | Question::Impls(..)
+            | Question::IsCopy(_)
+            | Question::Drops(_) => self.others.insert(question),
         };
         if first {
             self.list.push(question)
@@ -239,20 +234,20 @@ impl<'w, W: Door> Noted<'w, W> {
     fn first_inherent(&mut self, head: Head, name: Symbol) -> bool {
         let n = name.index();
         if self.heads.len() <= n {
-            self.heads.resize(n + 1, Head::Err)
+            self.heads.resize(n + 1, None)
         }
         if self.inherents.first(name.0) {
-            self.heads[n] = head;
+            self.heads[n] = Some(head);
             return true;
         }
-        self.heads[n] != head && self.others.insert(Question::Inherent(head, name))
+        self.heads[n] != Some(head) && self.others.insert(Question::Inherent(head, name))
     }
 
     // What is asked. Each has a `Question` of the same name.
 
     pub fn name(&mut self, from: ScopeId, space: Space, name: Symbol) -> Option<Def> {
         self.note(Question::Name(from, space, name));
-        self.door.name(from, space, name)
+        Door::name(self.door, from, space, name)
     }
     pub fn within(&mut self, module: ModuleId, space: Space, name: Symbol) -> Option<Def> {
         self.note(Question::Within(module, space, name));
@@ -276,16 +271,16 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn adt(&mut self, id: AdtId) -> &'w Adt {
         self.note(Question::Adt(id));
-        self.door.adt(id)
+        Door::adt(self.door, id)
     }
     /// One that this body has asked for before.
     pub fn adt_again(&self, id: AdtId) -> &'w Adt {
         debug_assert!(self.off || self.adts.has(id.0), "{id:?} was not noted");
-        self.door.adt(id)
+        Door::adt(self.door, id)
     }
     pub fn trait_(&mut self, id: TraitId) -> &'w Trait {
         self.note(Question::Trait(id));
-        self.door.trait_(id)
+        Door::trait_(self.door, id)
     }
     pub fn const_(&mut self, id: ConstId) -> &'w Const {
         self.note(Question::Const(id));
@@ -312,22 +307,48 @@ impl<'w, W: Door> Noted<'w, W> {
         });
         self.door.default_of(item, param)
     }
-    /// The body relies on this answer of the solver.
-    pub fn relies_on(&mut self, answer: u32) {
-        self.note(Question::Answer(answer))
+    pub fn has_impls(&mut self, of: TraitId, adt: AdtId) -> bool {
+        let head = Head::Adt(adt);
+        self.note(Question::Impls(of, head));
+        !self.door.impls(of, Some(head)).is_empty()
     }
-    /// It relies on there being no impl that fits.
-    pub fn relies_on_impls(&mut self, of: TraitId) {
-        self.note(Question::Impls(of))
+    /// The body relies on what somebody has found out of this type before.
+    pub fn relies_on_type(&mut self, question: Question) {
+        self.note(question)
+    }
+
+    // What the solver knows of declarations, for which a row of the body says less.
+
+    pub fn is_auto(&mut self, id: TraitId) -> bool {
+        self.note(Question::Trait(id));
+        Items::trait_(self.door, id).is_some_and(|t| t.is_auto)
+    }
+    /// The parameters of an associated type: those of its trait, then its own.
+    pub fn assoc_params(&mut self, id: AssocId) -> Box<[ParamKind]> {
+        let Some(assoc) = self.door.assoc(id) else {
+            return Box::default();
+        };
+        self.note(Question::Trait(assoc.of));
+        assoc.params.clone()
+    }
+    /// The trait that declares it, which never changes.
+    pub fn trait_of(&self, id: AssocId) -> Option<TraitId> {
+        self.door.assoc(id).map(|assoc| assoc.of)
+    }
+    pub fn signature(&mut self, id: FnId) -> Option<&'w FnItem> {
+        self.note(Question::Fn(id));
+        self.door.signature(id)
     }
 
     // What belongs to the body, or never changes.
 
-    pub fn solver(&self) -> &'w traits::world::World {
-        self.door.solver()
-    }
     pub fn global(&self) -> &'w Global {
-        &self.door.solver().g
+        self.door.terms()
+    }
+    /// The bounds of a set in scope.
+    pub fn bounds(&self, env: EnvId) -> &'w Env {
+        let envs: &'w Envs = self.door.envs();
+        envs.get(env)
     }
     pub fn body(&self, id: BodyId) -> &'w Body {
         self.door.body(id)
@@ -349,13 +370,10 @@ impl<'w, W: Door> Noted<'w, W> {
         self.door.symbols().find(text)
     }
     pub fn lang(&self) -> &'w Lang {
-        self.door.lang()
+        Door::lang(self.door)
     }
-    pub fn krate(&self) -> u32 {
+    pub fn krate(&self) -> CrateId {
         self.door.krate()
-    }
-    pub fn sees(&self) -> &'w [bool] {
-        self.door.sees()
     }
     pub fn edition(&self) -> u32 {
         self.door.edition()

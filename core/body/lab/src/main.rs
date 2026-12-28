@@ -16,9 +16,8 @@ mod world;
 
 use compare::differ;
 use derust_body::code::{Callee, Code, Const, Verdict};
-use derust_body::door::Door;
 use derust_body::facts::Facts;
-use derust_body::types::Tys;
+use derust_body::types::{Tys, TysAt};
 use derust_body::Worker;
 use load::load;
 use rustc_hash::FxBuildHasher;
@@ -26,7 +25,9 @@ use std::collections::BTreeMap;
 use std::hash::BuildHasher;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use traits::term::{Terms, D, K, T};
+use derust_traits::ids::ImplId;
+use derust_traits::term::Kind as TermKind;
+use derust_traits::terms::Terms;
 use world::World;
 
 static PANIC: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -57,7 +58,7 @@ fn run(args: &[String]) {
             continue;
         }
         // Each kind of fact in turn, wherever there is one.
-        let unit = world.w.g.mk(traits::term::K::Slice, &[world.w.unit]);
+        let unit = world.global().make(TermKind::Slice, &[world.global().unit()]);
         let at = n / 4;
         match n % 4 {
             0 if !body.calls.is_empty() => {
@@ -99,8 +100,7 @@ fn run(args: &[String]) {
             }));
             let mut worker = Worker::new(&world);
             for body in world.bodies() {
-                let item = world.body(body);
-                let name = world.w.name(item.d);
+                let name = world.name_of(body);
                 if after("--only").is_some_and(|only| !name.contains(only.as_str())) {
                     continue;
                 }
@@ -194,8 +194,8 @@ fn run(args: &[String]) {
                 } else {
                     format!("{:016x}", FxBuildHasher.hash_one(&text))
                 };
-                println!("{hash} {} {}", text.len(), world.w.name(world.body(body).d));
-                if after("--only").is_some_and(|only| world.w.name(world.body(body).d).contains(only.as_str())) {
+                println!("{hash} {} {}", text.len(), world.name_of(body));
+                if after("--only").is_some_and(|only| world.name_of(body).contains(only.as_str())) {
                     println!("{text}")
                 }
             }
@@ -226,22 +226,19 @@ fn run(args: &[String]) {
 
 /// With each list of type arguments as one term, as the first builds of this lab wrote them.
 fn with_terms(world: &World, code: &mut Code) {
-    let term = |k: K, tys: Tys| {
-        let list = &code.tys[tys.at as usize..][..tys.len as usize];
-        Tys {
-            at: if list.iter().any(|ty| ty.is_local()) {
-                u32::MAX
-            } else {
-                world.global().mk(k, list).0
-            },
-            len: tys.len,
-            skip: 0,
+    let term = |kind: TermKind, tys: Tys| {
+        let TysAt::List(at) = tys.at else { return tys };
+        let list = &code.tys[at as usize..][..tys.len as usize];
+        // An open type is one of the body.
+        if list.is_empty() || list.iter().any(|ty| ty.is_local()) {
+            return Tys { at: TysAt::List(0), len: tys.len };
         }
+        Tys { at: TysAt::Term(world.global().make(kind, list)), len: tys.len }
     };
     for callee in &mut code.callees {
         match callee {
-            Callee::Fn { id, args, .. } => *args = term(K::FnDef(D(id.0)), *args),
-            Callee::Closure { of, args } => *args = term(K::FnDef(D(of.0)), *args),
+            Callee::Fn { id, args, .. } => *args = term(TermKind::Function(*id), *args),
+            Callee::Closure { of, args } => *args = term(TermKind::Function(*of), *args),
             Callee::Value => {}
         }
     }
@@ -251,36 +248,44 @@ fn with_terms(world: &World, code: &mut Code) {
     }
     for (_, value) in &mut code.consts {
         if let Const::Item(_, tys) = value {
-            *tys = term(K::Tuple, *tys)
+            *tys = term(TermKind::Tuple, *tys)
         }
     }
     code.tys.clear();
 }
-/// Numbers of terms differ from build to build: in their place, what they stand for.
+/// Numbers of terms and impls differ from build to build: in their place, what they stand for.
 fn written(world: &World, text: &str) -> String {
     let ts = Terms::new(world.global());
     let mut out = String::new();
-    let mut rest = text;
-    while let Some((at, mark)) = ["T(", "Tys { at: "]
+    let text = text.replace("Tys { at: ", "");
+    let mut rest = &*text;
+    while let Some((at, mark)) = ["Term(Term(", "Term(", "List(", "ImplId("]
         .iter()
-        .filter_map(|mark| rest.find(mark).map(|at| (at, mark)))
-        .min()
+        .filter_map(|mark| rest.find(mark).map(|at| (at, *mark)))
+        .min_by_key(|(at, _)| *at)
     {
-        let from = at + mark.len();
         out.push_str(&rest[..at]);
-        rest = &rest[from..];
+        rest = &rest[at + mark.len()..];
         let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
-        match rest[..end].parse::<u32>() {
-            // An open type is one of the body.
-            Ok(n) if n < 1 << 31 && n < world.global().len() && !rest[end..].starts_with(", len: 0") => {
-                out.push_str(&ts.show(T(n), &|d| world.w.name(d).to_string()))
-            }
-            _ => out.push('?'),
-        }
+        let number = rest[..end].parse::<u32>().expect("the number of something");
         rest = &rest[end..];
-        // An empty list is one wherever it stands.
-        if let Some(skip) = rest.strip_prefix(", len: 0, skip: ") {
-            rest = skip.trim_start_matches(|c: char| c.is_ascii_digit())
+        match mark {
+            "ImplId(" => out.push_str(&world.w.impl_item(ImplId(number)).0.to_string()),
+            // Types of the body, or none at all.
+            "List(" => out.push('?'),
+            _ => match world.global().nth(number) {
+                Some(term) => out.push_str(&world.w.show(&ts, term)),
+                None => out.push('?'),
+            },
+        }
+        // Several types: how many there are, if there are any.
+        if matches!(mark, "Term(Term(" | "List(") {
+            rest = rest.trim_start_matches(')').strip_prefix(", len: ").expect("the length of a list");
+            let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+            if &rest[..end] != "0" {
+                out.push_str(&format!(", len: {}, skip: 0", &rest[..end]))
+            }
+            rest = &rest[end..];
         }
     }
     out + rest

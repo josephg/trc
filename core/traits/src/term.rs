@@ -450,6 +450,10 @@ impl Global {
             Entered::New(i) | Entered::There(i) => Term(i),
         }
     }
+    /// The term with this number, as `Debug` shows it.
+    pub fn nth(&self, number: u32) -> Option<Term> {
+        (number < self.len()).then_some(Term(number))
+    }
     /// How many terms there are.
     pub fn len(&self) -> u32 {
         self.nodes.len()
@@ -468,7 +472,7 @@ impl Global {
         texts.numbers.insert(text.into(), new);
         new
     }
-    pub(crate) fn text_of(&self, id: TextId) -> String {
+    pub fn text_of(&self, id: TextId) -> String {
         self.texts.lock().unwrap().all[id.0 as usize].to_string()
     }
 

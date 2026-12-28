@@ -13,9 +13,9 @@ use crate::problem::{Missing, Wrong};
 use crate::sem::Call;
 use crate::solve::Tri;
 use crate::token::{Kind, Tok};
-use crate::types::{Ty, TyKind, D};
+use crate::types::{Ty, TyKind};
 use std::ops::Range;
-use traits::term::K;
+use derust_traits::term::Kind as TermKind;
 
 /// What the surroundings of an expression say of it.
 #[derive(Clone, Copy)]
@@ -635,7 +635,7 @@ impl<W: Door> Check<'_, '_, W> {
             TyKind::Error => None,
             _ if self.sol.ty.is_open(ret) => {
                 // A closure's result: it is told by what it returns.
-                let vars = self.sol.ty.vars_for(if is_option { b"t" } else { b"tt" });
+                let vars = self.sol.ty.vars_for(&[ParamKind::Type; 2][..if is_option { 1 } else { 2 }]);
                 let is = self
                     .sol
                     .ty
@@ -693,7 +693,7 @@ impl<W: Door> Check<'_, '_, W> {
         let ret = self.settle_if_open(ret);
         self.hold(val);
         let flow = self.sol.lang.control_flow;
-        let flow = self.sol.ty.mk(K::Adt(D(flow.0)), &[rest, of]);
+        let flow = self.sol.ty.mk(TermKind::Adt(flow), &[rest, of]);
         let branch = self.call_lang(lang.try_, 1, &[val.ty], 1, flow);
         let pl = self.place(branch, None);
         let place = self.place_id(pl);

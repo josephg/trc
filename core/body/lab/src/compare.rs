@@ -6,9 +6,12 @@ use derust_body::code::{By, Checked, ClosureKind, Proj, Verdict};
 use derust_body::facts::{Adjust, Facts, Span};
 use derust_body::items::{BodyId, Container, FnId};
 use derust_body::token::{end_of, Kind, Mark, NO_MARK};
-use derust_body::types::{kind, Ty, TyKind, D};
+use derust_body::types::{kind, Ty, TyKind};
+use derust_traits::ids::Item;
+use derust_traits::items::Items;
+use derust_traits::term::Kind as TermKind;
+use derust_traits::terms::Terms;
 use rustc_hash::FxHashMap;
-use traits::term::{Terms, K, T};
 
 /// As the driver writes it.
 fn letter(adjust: Adjust) -> char {
@@ -49,9 +52,9 @@ fn same_adjusts(shared: bool, ours: &str, theirs: &str) -> bool {
 
 /// Lifetimes within `for`, and the marks of a function's kind that no body can see, count for nothing here.
 fn plain(ts: &mut Terms, ty: Ty) -> Ty {
-    let erased = ts.g.mk(K::Erased, &[]);
-    ts.map_each(ty, &mut |ts, t| match ts.k(t) {
-        K::Bound(..) | K::Static | K::Named(_) => Some(erased),
+    let erased = ts.global.erased();
+    ts.map_each(ty, &mut |ts, t| match ts.kind(t) {
+        TermKind::Bound(..) | TermKind::Static | TermKind::Named(_) => Some(erased),
         _ => None,
     })
 }
@@ -60,7 +63,7 @@ fn plain(ts: &mut Terms, ty: Ty) -> Ty {
 pub fn differ(world: &World, body: BodyId, facts: &Facts, checked: &Checked, said: &Said) -> Vec<String> {
     let mut out = Vec::new();
     let mut ts = Terms::new(world.global());
-    let show = |ts: &Terms, t: T| ts.show(t, &|d| world.w.name(d).into());
+    let show = |ts: &Terms, t: Ty| world.w.show(ts, t);
     let own = |mark: Mark| mark == NO_MARK;
     let place = |span: &Span| (span.first.at, end_of(span.last, &world.symbols));
     let text = |lo: u32, hi: u32| {
@@ -100,7 +103,7 @@ pub fn differ(world: &World, body: BodyId, facts: &Facts, checked: &Checked, sai
             continue;
         }
         let args: Vec<Ty> = args.iter().map(|ty| plain(&mut ts, *ty)).collect();
-        by_start.entry(span.first.at).or_default().push(ts.mk(K::FnDef(D(id.0)), &args));
+        by_start.entry(span.first.at).or_default().push(ts.make(TermKind::Function(*id), &args));
         calls.entry(place(span)).or_default().push((*id, args));
     }
     for (lo, hi, ty, adjusts) in &said.exprs {
@@ -111,7 +114,7 @@ pub fn differ(world: &World, body: BodyId, facts: &Facts, checked: &Checked, sai
             continue;
         }
         // The name of a function that is called is no expression here, but part of the call.
-        if let K::FnDef(d) = ts.k(ty) {
+        if let TermKind::Function(d) = ts.kind(ty) {
             if by_start.get(lo).is_some_and(|all| all.contains(&ty)) {
                 continue;
             }
@@ -150,16 +153,16 @@ pub fn differ(world: &World, body: BodyId, facts: &Facts, checked: &Checked, sai
     for (lo, hi, d, args) in &said.calls {
         let args: Vec<Ty> = args.iter().map(|ty| plain(&mut ts, *ty)).collect();
         let ours = calls.get(&(*lo, *hi));
-        if ours.is_some_and(|all| all.iter().any(|(id, own)| id.0 == d.0 && *own == args)) {
+        if ours.is_some_and(|all| all.iter().any(|(id, own)| *id == *d && *own == args)) {
             continue;
         }
-        let name = |d: u32, args: &[Ty]| {
-            format!("{}<{}>", world.w.name(D(d)), args.iter().map(|t| show(&ts, *t)).collect::<Vec<_>>().join(", "))
+        let name = |id: FnId, args: &[Ty]| {
+            format!("{}<{}>", world.w.name(Item::Function(id)), args.iter().map(|t| show(&ts, *t)).collect::<Vec<_>>().join(", "))
         };
         let what = ours.map_or("nothing".into(), |all| {
-            all.iter().map(|(id, args)| name(id.0, args)).collect::<Vec<_>>().join(" | ")
+            all.iter().map(|(id, args)| name(*id, args)).collect::<Vec<_>>().join(" | ")
         });
-        out.push(format!("call {} is {}, found {what}", text(*lo, *hi), name(d.0, &args)));
+        out.push(format!("call {} is {}, found {what}", text(*lo, *hi), name(*d, &args)));
     }
     for (lo, hi, d, how, captures) in &said.closures {
         let Some((_, id, _)) = facts.closures.iter().find(|c| c.2 == *d) else {
@@ -180,7 +183,7 @@ pub fn differ(world: &World, body: BodyId, facts: &Facts, checked: &Checked, sai
             for proj in way {
                 ty = match (kind(&ts, ty), proj) {
                     (TyKind::Ref { to, .. }, Proj::Deref) => to,
-                    (TyKind::Tuple(_), Proj::Field { field, .. }) => ts.kid(ty, *field as usize),
+                    (TyKind::Tuple(_), Proj::Field { field, .. }) => ts.child(ty, *field as usize),
                     _ => return true,
                 }
             }

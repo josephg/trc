@@ -69,7 +69,7 @@ pub fn grow(mut world: World) -> bool {
     let bodies: Vec<_> = world.bodies().collect();
     let model = bodies
         .into_iter()
-        .find(|body| world.w.name(world.body(*body).d).ends_with("::drops::moved"));
+        .find(|body| world.name_of(*body).ends_with("::drops::moved"));
     let scope = world.body(model.expect("the program whose names are used")).scope;
     const SIZES: [usize; 2] = [1_000, 10_000];
     let cases = cases();

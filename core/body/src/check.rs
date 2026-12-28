@@ -14,9 +14,9 @@ use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::ty_parse::TyParser;
-use crate::types::{AssocId, Ty, TyKind, Tys, D};
+use crate::types::{AssocId, Ty, TyKind, Tys};
 use crate::walk::Cx;
-use traits::term::K;
+use derust_traits::term::Kind as TermKind;
 
 /// What the surroundings know of an expression's type. rustc: `Expectation`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -153,7 +153,6 @@ pub struct BodyState {
     pub closure_names: Vec<u32>,
     pub nodes: crate::nodes::Nodes,
     /// By term of the body: what it is in the end.
-    pub closed: Vec<Ty>,
     /// Emptied before each use.
     pub walk: crate::drops::Walk,
 }
@@ -189,7 +188,6 @@ impl BodyState {
             expected,
             closure_names,
             nodes,
-            closed: _,
             walk: _,
         } = self;
         for name in names.drain(..) {
@@ -262,7 +260,7 @@ impl<'w, W: Door> Kept<'w, W> {
         Kept { sol: Solver::new(door), body: BodyState::default() }
     }
     pub fn note_nothing(&mut self) {
-        self.sol.door.turn_off()
+        self.sol.note(false)
     }
 }
 
@@ -622,7 +620,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let ty = self
             .sol
             .ty
-            .mk(K::Adt(D(self.sol.lang.arguments.0)), &[self.sol.ty.plain.erased]);
+            .mk(TermKind::Adt(self.sol.lang.arguments), &[self.sol.ty.plain.erased]);
         let inst = self.emit_format(ty, list, vals.len(), sym);
         self.value(ty, inst)
     }

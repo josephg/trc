@@ -6,8 +6,9 @@ description = "Compares what core/body makes of real bodies with what rustc says
 
 [dependencies]
 derust-body = { path = ".." }
+derust-traits = { path = "../../traits" }
+derust-traits-world = { path = "../../traits/world" }
 rustc-hash = "2"
-traits = { path = "solver" }
 
 [lints.rust]
 unsafe_code = "forbid"

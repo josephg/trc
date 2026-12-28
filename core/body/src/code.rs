@@ -7,7 +7,8 @@ use crate::door::Question;
 use crate::items::{ConstId, FnId, ImplId};
 use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
-use crate::types::{Ty, Tys, D};
+use crate::types::{ClosureItem, Ty, Tys};
+use derust_traits::reads::Read;
 
 id!(
     /// A closure of this body, by its place in `Code::fns`; 0 is the body itself and no closure.
@@ -421,7 +422,7 @@ pub struct FnCode {
     /// For closures.
     pub kind: Option<ClosureKind>,
     /// Which closure it is, as `Body::closures` names it; none for the body itself.
-    pub closure: Option<D>,
+    pub closure: Option<ClosureItem>,
     pub captures: Vec<Capture>,
     /// The types in the closure's signature: parameters, then the result. Empty for the body itself.
     pub signature: Vec<Ty>,
@@ -464,6 +465,8 @@ pub enum Verdict {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Checked {
     pub verdict: Verdict,
-    /// Everything that was asked, in any order, without doubles.
+    /// Everything that was asked but of the solver, without doubles.
     pub asked: Vec<Question>,
+    /// What the solver has read for it.
+    pub reads: Box<[Read]>,
 }

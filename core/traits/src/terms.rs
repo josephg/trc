@@ -76,6 +76,11 @@ impl<'w> Terms<'w> {
         &self.node(term).children
     }
     #[inline]
+    pub fn kind_and_children(&self, term: Term) -> (Kind, &[Term]) {
+        let node = self.node(term);
+        (node.kind, &node.children)
+    }
+    #[inline]
     pub fn child(&self, term: Term, i: usize) -> Term {
         self.node(term).children[i]
     }
@@ -92,7 +97,7 @@ impl<'w> Terms<'w> {
         self.local.nodes.len()
     }
     /// A goal without the `for<..>` around it.
-    pub(crate) fn inside_for(&self, goal: Term) -> Term {
+    pub fn inside_for(&self, goal: Term) -> Term {
         match self.kind(goal) {
             Kind::ForAll(_) => self.child(goal, 0),
             _ => goal,
@@ -154,6 +159,11 @@ impl<'w> Terms<'w> {
             hash_of(node.kind, &node.children)
         });
         Term::local(new)
+    }
+    /// A term of this kind with the children of another one.
+    pub fn make_with_children_of(&mut self, kind: Kind, other: Term) -> Term {
+        let children = self.node(other).children.clone();
+        self.make(kind, &children)
     }
     /// A term of the body without children, which only the caller will find again.
     pub(crate) fn make_unlisted(&mut self, kind: Kind) -> Term {
@@ -244,7 +254,7 @@ impl<'w> Terms<'w> {
         }
     }
     /// Like `map`, for an `f` that says something else at every place, such as a new lifetime.
-    pub(crate) fn map_each(&mut self, term: Term, f: &mut impl FnMut(&mut Self, Term) -> Option<Term>) -> Term {
+    pub fn map_each(&mut self, term: Term, f: &mut impl FnMut(&mut Self, Term) -> Option<Term>) -> Term {
         if let Some(new) = f(self, term) {
             return new;
         }

@@ -3,22 +3,27 @@
 
 use crate::world::{Scope, World};
 use derust_body::items::*;
-use derust_body::token::{closing, lex, Kind, Mark, Symbol, Symbols};
-use derust_body::types::{AssocId, Ty, D};
+use derust_body::token::{closing, lex, Kind, Symbol, Symbols};
+use derust_body::types::{AssocId, ClosureItem, OpaqueId, Ty};
+use derust_traits::heads::Head;
+use derust_traits::ids::{CoroutineId, Crates};
+use derust_traits::items::{Items, LangTrait, Scheme};
+use derust_traits::known::{Mode, Rules};
+use derust_traits::solve::{Asker, Own};
+use derust_traits::term::{Kind as TermKind, Mutability, Primitive};
+use derust_traits::terms::Terms;
+use derust_traits_world::{ItemNumber, Words};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
-use traits::solve::{Asker, Mode, Rules};
-use traits::term::{Terms, K, T};
-use traits::world::{head, ByItem, Lang as TraitLang, Sch};
 
 /// What rustc says of one body. Places are offsets in the text.
 #[derive(Default)]
 pub struct Said {
     pub exprs: Vec<(u32, u32, Ty, Box<str>)>,
     pub binds: Vec<(u32, u32, Ty)>,
-    pub calls: Vec<(u32, u32, D, Vec<Ty>)>,
+    pub calls: Vec<(u32, u32, FnId, Vec<Ty>)>,
     /// Kind, and each capture as text.
-    pub closures: Vec<(u32, u32, D, Box<str>, Vec<String>)>,
+    pub closures: Vec<(u32, u32, ClosureItem, Box<str>, Vec<String>)>,
     pub odd: Vec<Box<str>>,
     /// Where the body is in the text.
     pub at: (u32, u32),
@@ -26,74 +31,86 @@ pub struct Said {
 
 #[derive(Default)]
 struct RawBody {
-    d: D,
+    d: ItemNumber,
     lo: u32,
     hi: u32,
     kind: u8,
     this: Option<Ty>,
-    module: D,
-    up: D,
+    module: ItemNumber,
+    up: ItemNumber,
     generics: Generics,
     names: Vec<Box<str>>,
     params: Vec<(u32, u32, Ty)>,
     ret: Option<Ty>,
-    used: Vec<(Space, Box<str>, String, Vec<D>, Option<Ty>)>,
-    traits: Vec<(Box<str>, Vec<D>)>,
+    used: Vec<(Space, Box<str>, String, Vec<ItemNumber>, Option<Ty>)>,
+    traits: Vec<(Box<str>, Vec<ItemNumber>)>,
     said: Said,
     const_params: Vec<(u32, Ty)>,
-    own: Vec<D>,
+    own: Vec<ItemNumber>,
 }
 
 #[derive(Default)]
 struct Raw {
-    fns: Vec<(D, Vec<String>, D)>,
-    adts: Vec<(D, Vec<String>, Vec<D>, Vec<Ty>)>,
-    traits: Vec<(D, Vec<String>, Vec<D>)>,
-    inherents: Vec<(D, Vec<String>, Ty, Vec<Ty>, Vec<(Box<str>, char, D, bool)>)>,
-    consts: Vec<(D, char, Ty, D, Generics)>,
-    aliases: Vec<(D, Ty, Generics)>,
-    within: Vec<(D, Space, Box<str>, String, Vec<D>, Option<Ty>)>,
+    fns: Vec<(ItemNumber, Vec<String>, ItemNumber)>,
+    adts: Vec<(ItemNumber, Vec<String>, Vec<ItemNumber>, Vec<Ty>)>,
+    traits: Vec<(ItemNumber, Vec<String>, Vec<ItemNumber>)>,
+    inherents: Vec<(ItemNumber, Vec<String>, Ty, Vec<Ty>, Vec<(Box<str>, char, ItemNumber, bool)>)>,
+    consts: Vec<(ItemNumber, char, Ty, ItemNumber, Generics)>,
+    aliases: Vec<(ItemNumber, Ty, Generics)>,
+    within: Vec<(ItemNumber, Space, Box<str>, String, Vec<ItemNumber>, Option<Ty>)>,
     bodies: Vec<RawBody>,
     edition: u32,
-    promotable: FxHashSet<D>,
-    qualities: FxHashMap<D, Qualities>,
-    defaults: FxHashMap<(D, u32), Ty>,
-    seen: FxHashSet<(u8, D)>,
+    promotable: FxHashSet<ItemNumber>,
+    qualities: FxHashMap<ItemNumber, Qualities>,
+    defaults: FxHashMap<(ItemNumber, u32), Ty>,
+    seen: FxHashSet<(u8, ItemNumber)>,
 }
 
+fn param_kind(letter: char) -> ParamKind {
+    match letter {
+        'r' => ParamKind::Lifetime,
+        't' => ParamKind::Type,
+        'c' => ParamKind::Const,
+        _ => panic!("a parameter of the kind {letter}"),
+    }
+}
 fn generics(outer: &str, kinds: &str, unnamed: usize) -> Generics {
     Generics {
-        kinds: kinds.trim_end_matches('.').bytes().collect(),
+        kinds: kinds.trim_end_matches('.').chars().map(param_kind).collect(),
         outer: outer.parse().unwrap_or(0),
         unnamed,
     }
 }
 
 impl Raw {
-    fn line(&mut self, what: &str, look: &mut dyn FnMut(&str) -> (D, T), line: &str) {
-        let words: Vec<&str> = line.split(' ').collect();
+    fn line(&mut self, what: &str, numbered: &Words) {
+        let words: Vec<&str> = numbered.line.split(' ').collect();
+        // What is not there is number 0, which stands for nobody.
+        let or_none = |word: &str| if word.parse::<u32>().is_ok() { word } else { "0" }.to_string();
+        let item = |word: &str| numbered.item_at(&or_none(word));
+        let term = |word: &str| numbered.term_at(&or_none(word));
         let w = |i: usize| words.get(i).copied().unwrap_or("");
         let owned = |from: usize| words[from.min(words.len())..].iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let num = |i: usize| w(i).parse::<u32>().unwrap_or(0);
         match what {
             "fun" => {
-                let d = look(w(1)).0;
+                let d = item(w(1));
                 if self.seen.insert((0, d)) {
-                    let up = look(w(3).trim_start_matches(['t', 'i'])).0;
+                    let up = item(w(3).trim_start_matches(['t', 'i']));
                     self.fns.push((d, owned(0), up));
                 }
             }
             "adtx" => {
-                let d = look(w(1)).0;
+                let d = item(w(1));
                 if self.seen.insert((1, d)) {
                     let (mut ds, mut tys, mut i) = (Vec::new(), Vec::new(), 6);
                     for _ in 0..num(5) {
-                        ds.push(look(w(i + 1)).0);
-                        ds.push(look(w(i + 3)).0);
+                        ds.push(item(w(i + 1)));
+                        ds.push(item(w(i + 3)));
                         let fields = num(i + 4) as usize;
                         i += 5;
                         for _ in 0..fields {
-                            tys.push(look(w(i + 2)).1);
+                            tys.push(term(w(i + 2)));
                             i += 3;
                         }
                     }
@@ -101,66 +118,66 @@ impl Raw {
                 }
             }
             "traitx" => {
-                let d = look(w(1)).0;
+                let d = item(w(1));
                 if self.seen.insert((2, d)) {
-                    let ds = (0..num(4) as usize).map(|i| look(w(5 + 3 * i + 2)).0).collect();
+                    let ds = (0..num(4) as usize).map(|i| item(w(5 + 3 * i + 2))).collect();
                     self.traits.push((d, owned(0), ds));
                 }
             }
             "inh" => {
-                let d = look(w(1)).0;
+                let d = item(w(1));
                 if self.seen.insert((3, d)) {
                     let clauses = num(4) as usize;
-                    let list = (0..clauses).map(|i| look(w(5 + i)).1).collect();
+                    let list = (0..clauses).map(|i| term(w(5 + i))).collect();
                     let at = 5 + clauses;
                     let items = (0..num(at) as usize)
                         .map(|i| at + 1 + 4 * i)
                         .map(|i| {
-                            (w(i).into(), w(i + 1).chars().next().unwrap_or('?'), look(w(i + 2)).0, w(i + 3) == "1")
+                            (w(i).into(), w(i + 1).chars().next().unwrap_or('?'), item(w(i + 2)), w(i + 3) == "1")
                         })
                         .collect();
-                    self.inherents.push((d, owned(0), look(w(3)).1, list, items));
+                    self.inherents.push((d, owned(0), term(w(3)), list, items));
                 }
             }
             "con" => {
-                let d = look(w(1)).0;
+                let d = item(w(1));
                 if self.seen.insert((4, d)) {
                     self.consts.push((
                         d,
                         w(3).chars().next().unwrap_or('c'),
-                        look(w(4)).1,
-                        look(w(5)).0,
+                        term(w(4)),
+                        item(w(5)),
                         generics("0", w(6), 0),
                     ))
                 }
             }
             "promotable" => {
-                self.promotable.insert(look(w(1)).0);
+                self.promotable.insert(item(w(1)));
             }
             "qualities" => {
                 let has = Qualities { cell: w(2) == "1", drops: w(3) == "1" };
-                self.qualities.insert(look(w(1)).0, has);
+                self.qualities.insert(item(w(1)), has);
             }
             "dfl" => {
-                self.defaults.entry((look(w(1)).0, num(2))).or_insert(look(w(3)).1);
+                self.defaults.entry((item(w(1)), num(2))).or_insert(term(w(3)));
             }
             "tya" => {
-                let d = look(w(1)).0;
+                let d = item(w(1));
                 if self.seen.insert((5, d)) {
-                    self.aliases.push((d, look(w(2)).1, generics(w(3), w(4), 0)))
+                    self.aliases.push((d, term(w(2)), generics(w(3), w(4), 0)))
                 }
             }
             "edition" => self.edition = num(1),
             "body" => {
-                let this = (w(5) != "0").then(|| look(w(5)).1);
+                let this = (w(5) != "0").then(|| term(w(5)));
                 self.bodies.push(RawBody {
-                    d: look(w(1)).0,
+                    d: item(w(1)),
                     lo: num(2),
                     hi: num(3),
                     kind: w(4).as_bytes()[0],
                     this,
-                    module: look(w(6)).0,
-                    up: look(w(7)).0,
+                    module: item(w(6)),
+                    up: item(w(7)),
                     generics: generics(w(8), w(9), 0),
                     names: words[10.min(words.len())..].iter().map(|s| (*s).into()).collect(),
                     ..RawBody::default()
@@ -169,21 +186,21 @@ impl Raw {
             _ => {
                 let Some(body) = self.bodies.last_mut() else { return };
                 match what {
-                    "param" => body.params.push((num(1), num(2), look(w(3)).1)),
-                    "own" => body.own = (0..num(1) as usize).map(|i| look(w(2 + i)).0).collect(),
-                    "cpt" => body.const_params.push((num(1), look(w(2)).1)),
-                    "ret" => body.ret = Some(look(w(1)).1),
+                    "param" => body.params.push((num(1), num(2), term(w(3)))),
+                    "own" => body.own = (0..num(1) as usize).map(|i| item(w(2 + i))).collect(),
+                    "cpt" => body.const_params.push((num(1), term(w(2)))),
+                    "ret" => body.ret = Some(term(w(1))),
                     "n" | "m" => {
                         let i = if what == "n" { 1 } else { 2 };
                         let space = if w(i) == "t" { Space::Types } else { Space::Values };
                         let kind = w(i + 2).to_string();
                         let (mut ds, mut ty) = (Vec::new(), None);
                         match &*kind {
-                            "z" | "Z" => ty = Some(look(w(i + 3)).1),
+                            "z" | "Z" => ty = Some(term(w(i + 3))),
                             "p" | "P" | "N" => {}
                             _ => {
                                 for j in i + 3..words.len() {
-                                    ds.push(look(w(j)).0)
+                                    ds.push(item(w(j)))
                                 }
                             }
                         }
@@ -195,25 +212,25 @@ impl Raw {
                         if what == "n" {
                             body.used.push((space, w(2).into(), kind, ds, ty))
                         } else {
-                            let module = look(w(1)).0;
+                            let module = item(w(1));
                             self.within.push((module, space, w(3).into(), kind, ds, ty));
                         }
                     }
                     "ts" => body
                         .traits
-                        .push((w(1).into(), (0..num(2) as usize).map(|i| look(w(3 + i)).0).collect())),
-                    "e" => body.said.exprs.push((num(1), num(2), look(w(3)).1, w(4).into())),
-                    "b" => body.said.binds.push((num(1), num(2), look(w(3)).1)),
+                        .push((w(1).into(), (0..num(2) as usize).map(|i| item(w(3 + i))).collect())),
+                    "e" => body.said.exprs.push((num(1), num(2), term(w(3)), w(4).into())),
+                    "b" => body.said.binds.push((num(1), num(2), term(w(3)))),
                     "c" => body.said.calls.push((
                         num(1),
                         num(2),
-                        look(w(3)).0,
-                        (0..num(4) as usize).map(|i| look(w(5 + i)).1).collect(),
+                        FnId(item(w(3)).0),
+                        (0..num(4) as usize).map(|i| term(w(5 + i))).collect(),
                     )),
                     "k" => body.said.closures.push((
                         num(1),
                         num(2),
-                        look(w(3)).0,
+                        ClosureItem(item(w(3)).0),
                         w(4).into(),
                         owned(6).into_iter().filter(|c| !c.is_empty()).collect(),
                     )),
@@ -228,7 +245,7 @@ impl Raw {
 /// The world of one crate, from `dir`: std, all other crates, and its own text.
 pub fn load(dir: &Path, krate: &str) -> Result<(World, Vec<Said>), String> {
     let fail = |e: std::io::Error| e.to_string();
-    let mut w = traits::world::World::new();
+    let mut w = derust_traits_world::World::new();
     let mut raw = Raw::default();
     let own = format!("{krate}+own");
     // Only what the crate itself sees is of interest: the first line of its own file says which crates.
@@ -266,30 +283,30 @@ pub fn load(dir: &Path, krate: &str) -> Result<(World, Vec<Said>), String> {
                 continue;
             }
         }
-        w.read(&path, |_, what, look, line| raw.line(what, look, line)).map_err(fail)?;
+        w.read(&path, |_, what, words| raw.line(what, words)).map_err(fail)?;
     }
+    w.work_out_variances();
     fill(w, raw, std::fs::read_to_string(dir.join(format!("{krate}.rs"))).map_err(fail)?, &sees)
 }
 
 /// Bounds without `T: Sized`, `T: Destruct` and lifetimes, and the parameters that must be `Sized`.
-fn needs(w: &traits::world::World, clauses: &[Sch]) -> (Vec<Sch>, Vec<u32>) {
+fn needs(w: &derust_traits_world::World, clauses: &[Scheme]) -> (Vec<Scheme>, Vec<u32>) {
     let (mut needs, mut sized) = (Vec::new(), Vec::new());
     for clause in clauses {
-        let node = w.g.node(clause.e);
-        match node.k {
-            K::Trait(d) => match w.traits.get(&d).map(|t| t.lang) {
-                Some(TraitLang::Sized) => {
-                    if let K::Param(n) = w.g.node(node.kids[0]).k {
+        match w.terms().kind(clause.erased) {
+            TermKind::Trait(id) => match w.trait_(id).and_then(|t| t.lang) {
+                Some(LangTrait::Sized) => {
+                    if let TermKind::Param(n) = w.terms().kind(w.terms().children(clause.erased)[0]) {
                         sized.push(n)
                     } else {
                         needs.push(*clause)
                     }
                 }
                 // Every type has these.
-                Some(TraitLang::MetaSized | TraitLang::Destruct) => {}
+                Some(LangTrait::MetaSized | LangTrait::Destruct) => {}
                 _ => needs.push(*clause),
             },
-            K::Eq | K::For(_) => needs.push(*clause),
+            TermKind::Equal | TermKind::ForAll(_) => needs.push(*clause),
             _ => {}
         }
     }
@@ -297,21 +314,23 @@ fn needs(w: &traits::world::World, clauses: &[Sch]) -> (Vec<Sch>, Vec<u32>) {
 }
 
 fn fill(
-    mut w: traits::world::World,
+    mut w: derust_traits_world::World,
     mut raw: Raw,
     text: String,
     sees: &FxHashSet<u64>,
 ) -> Result<(World, Vec<Said>), String> {
     let mut symbols = Symbols::default();
-    let mut paths: FxHashMap<&str, D> = FxHashMap::default();
-    for (i, def) in w.defs.iter().enumerate() {
-        paths.entry(&def.path).or_insert(D(i as u32));
+    let mut paths: FxHashMap<String, ItemNumber> = FxHashMap::default();
+    for (item, path) in w.paths() {
+        if !paths.contains_key(path) {
+            paths.insert(path.to_string(), item);
+        }
     }
     // The lab's data are older than these two rows, and are left as they are: here they stand by path.
     if raw.promotable.is_empty() && raw.qualities.is_empty() {
         for line in include_str!("../qualities.txt").lines() {
             let words: Vec<&str> = line.split(' ').collect();
-            match (words[0], words.get(1).and_then(|path| paths.get(path))) {
+            match (words[0], words.get(1).and_then(|path| paths.get(*path))) {
                 ("promotable", Some(d)) => {
                     raw.promotable.insert(*d);
                 }
@@ -323,26 +342,22 @@ fn fill(
             }
         }
     }
-    let lang = Lang::by_path(|name| paths.get(name).copied()).map_err(|name| format!("no {name}"))?;
+    let lang = Lang::by_path(|name| paths.get(name).map(|item| item.0)).map_err(|name| format!("no {name}"))?;
+    let own_crate = w.krate_of(raw.bodies.first().map_or(ItemNumber(0), |b| b.d));
     // Crates by the solver's numbers.
-    let mut seen = vec![false; w.crates.len()];
-    for (hash, n) in &w.crates {
-        if sees.contains(hash) {
-            seen[*n as usize] = true
-        }
-    }
-    let erased = w.erased;
-    let erase = |w: &traits::world::World, ty: Ty| Terms::new(&w.g).erase(ty);
+    let seen: Crates = sees.iter().filter_map(|hash| w.crate_with(*hash)).collect();
+    let erased = w.terms().erased();
+    let erase = |w: &derust_traits_world::World, ty: Ty| Terms::new(w.terms()).erase(ty);
     // Also those that the signature's own `for` binds.
-    let open = |w: &traits::world::World, ty: Ty| {
-        let mut ts = Terms::new(&w.g);
+    let open = |w: &derust_traits_world::World, ty: Ty| {
+        let mut ts = Terms::new(w.terms());
         let ty = ts.erase(ty);
         ts.open(ty, &vec![erased; 64])
     };
 
-    let mut adts = ByItem::<Adt>::default();
-    let mut constructors: FxHashMap<D, (AdtId, u32)> = FxHashMap::default();
-    let mut variant_of: FxHashMap<D, u32> = FxHashMap::default();
+    let mut adts = FxHashMap::<AdtId, Adt>::default();
+    let mut constructors: FxHashMap<FnId, (AdtId, u32)> = FxHashMap::default();
+    let mut variant_of: FxHashMap<ItemNumber, u32> = FxHashMap::default();
     for (d, words, ds, tys) in raw.adts {
         let mut variants = Vec::new();
         let (mut i, mut ty) = (6, tys.into_iter());
@@ -367,21 +382,21 @@ fn fill(
                 i += 3;
             }
             let constructor = (shape == Shape::Tuple).then(|| {
-                constructors.insert(ctor, (AdtId(d.0), v));
+                constructors.insert(FnId(ctor.0), (AdtId(d.0), v));
                 FnId(ctor.0)
             });
             variants.push(Variant { name, shape, fields, constructor });
         }
         let g: Vec<&str> = words[4].split(',').collect();
-        let needs = needs(&w, w.adts.get(&d).map_or(&[], |a| &a.clauses)).0;
+        let needs = needs(&w, w.adt(AdtId(d.0)).map_or(&[], |a| &a.clauses)).0;
         adts.insert(
-            d,
+            AdtId(d.0),
             Adt {
                 name: symbols.intern(&words[2]),
                 generics: generics(g[0], g[1], 0),
                 is_enum: words[3] == "e",
                 is_union: words[3] == "u",
-                krate: w.defs[d.0 as usize].krate,
+                krate: w.krate_of(d),
                 variants,
                 needs,
                 inhabited: false,
@@ -390,19 +405,17 @@ fn fill(
     }
 
     inhabit(&w, &mut adts);
-    let mut fns = ByItem::<Func>::default();
-    let func = |w: &traits::world::World,
-                d: D,
+    let mut fns = FxHashMap::<FnId, Func>::default();
+    let func = |w: &derust_traits_world::World,
+                id: FnId,
                 name: Symbol,
                 container: Container,
                 has_self: bool,
                 public: bool,
                 generics: Generics| {
-        let item = w.fns.get(&d)?;
-        let node = w.g.node(item.sig.x);
-        let K::FnPtr(how, _) = node.k else { return None };
-        let how = w.g.texts.lock().expect("nobody else is here").1[how as usize].clone();
-        let mut tys: Vec<Ty> = node.kids.iter().map(|ty| open(w, *ty)).collect();
+        let item = w.signature(id)?;
+        let TermKind::FnPointer(header, _) = w.terms().kind(item.signature.written) else { return None };
+        let mut tys: Vec<Ty> = w.terms().children(item.signature.written).iter().map(|ty| open(w, *ty)).collect();
         let ret = tys.pop()?;
         let (needs, sized) = needs(w, &item.clauses);
         // How exactly is told when all types and traits are there.
@@ -415,8 +428,8 @@ fn fill(
             receiver,
             container,
             public,
-            variadic: how.split(',').nth(1) == Some("1"),
-            is_promotable: raw.promotable.contains(&d),
+            variadic: header.variadic,
+            is_promotable: raw.promotable.contains(&ItemNumber(id.0)),
             needs,
             sized,
         })
@@ -424,26 +437,26 @@ fn fill(
     for (d, words, up) in raw.fns {
         let container = match words[3].as_bytes()[0] {
             b't' => Container::Trait(TraitId(up.0)),
-            b'i' => Container::Impl(ImplId(up.0)),
+            b'i' => Container::Impl(w.number_impl(up)),
             _ => Container::None,
         };
         let g = generics(&words[9], &words[10], words[7].parse().unwrap_or(0));
-        if let Some(f) = func(&w, d, symbols.intern(&words[2]), container, words[4] == "1", words[6] == "1", g) {
-            fns.insert(d, f);
+        if let Some(f) = func(&w, FnId(d.0), symbols.intern(&words[2]), container, words[4] == "1", words[6] == "1", g) {
+            fns.insert(FnId(d.0), f);
         }
     }
-    for (d, (adt, variant)) in &constructors {
-        let item = &adts[&D(adt.0)];
+    for (id, (adt, variant)) in &constructors {
+        let item = &adts[adt];
         let g = Generics { kinds: item.generics.kinds.clone(), outer: 0, unnamed: 0 };
         if let Some(f) =
-            func(&w, *d, item.variants[*variant as usize].name, Container::Constructor(*adt, *variant), false, true, g)
+            func(&w, *id, item.variants[*variant as usize].name, Container::Constructor(*adt, *variant), false, true, g)
         {
-            fns.insert(*d, f);
+            fns.insert(*id, f);
         }
     }
 
-    let mut traits = ByItem::<Trait>::default();
-    let mut consts = ByItem::<Const>::default();
+    let mut traits = FxHashMap::<TraitId, Trait>::default();
+    let mut consts = FxHashMap::<ConstId, Const>::default();
     for (d, words, ds) in raw.traits {
         let g: Vec<&str> = words[3].split(',').collect();
         let mut item = Trait {
@@ -468,63 +481,63 @@ fn fill(
             .iter()
             .enumerate()
             .map(|(n, k)| {
-                if *k == b'r' {
+                if *k == ParamKind::Lifetime {
                     erased
                 } else {
-                    w.g.mk(K::Param(n as u32), &[])
+                    w.terms().make(TermKind::Param(n as u32), &[])
                 }
             })
             .collect();
-        let own = w.g.mk(K::Trait(d), &params);
+        let own = w.terms().make(TermKind::Trait(TraitId(d.0)), &params);
         let mut asker = Asker::new(&w, Rules::Old, Mode::Check);
         for goal in asker.supertraits(own) {
-            let node = w.g.node(goal);
-            let (inner, count) = if let K::For(n) = node.k {
-                (node.kids[0], n)
-            } else {
-                (goal, 0)
+            let count = match w.terms().kind(goal) {
+                TermKind::ForAll(n) => n,
+                _ => 0,
             };
-            let inner = asker.ts.open(inner, &vec![erased; count as usize]);
-            if let K::Trait(of) = w.g.node(inner).k {
-                item.supers.push((TraitId(of.0), inner))
+            let inner = asker.terms.inside_for(goal);
+            let inner = asker.terms.open(inner, &vec![erased; count as usize]);
+            if let TermKind::Trait(of) = w.terms().kind(inner) {
+                item.supers.push((of, inner))
             }
         }
-        traits.insert(d, item);
+        traits.insert(TraitId(d.0), item);
     }
     for (d, kind, ty, up, generics) in raw.consts {
-        let container = if up == D(0) {
+        let container = if up == ItemNumber(0) {
             Container::None
-        } else if traits.contains_key(&up) {
+        } else if traits.contains_key(&TraitId(up.0)) {
             Container::Trait(TraitId(up.0))
         } else {
-            Container::Impl(ImplId(up.0))
+            Container::Impl(w.number_impl(up))
         };
-        consts.insert(d, Const { ty: erase(&w, ty), generics, is_static: kind != 'c', container });
+        consts.insert(ConstId(d.0), Const { ty: erase(&w, ty), generics, is_static: kind != 'c', container });
     }
-    let mut aliases = ByItem::<Alias>::default();
+    let mut aliases = FxHashMap::<AliasId, Alias>::default();
     for (d, ty, generics) in raw.aliases {
-        aliases.insert(d, Alias { ty: erase(&w, ty), generics })
+        aliases.insert(AliasId(d.0), Alias { ty: erase(&w, ty), generics });
     }
 
     let defaults = raw
         .defaults
         .iter()
-        .map(|((d, param), ty)| ((d.0, *param), erase(&w, *ty)))
+        .map(|((d, param), ty)| ((*d, *param), erase(&w, *ty)))
         .collect();
-    let mut inherents = ByItem::<Inherent>::default();
+    let mut inherents = FxHashMap::<ImplId, Inherent>::default();
     let mut inherent: FxHashMap<(Head, Symbol), Vec<Member>> = FxHashMap::default();
     for (d, words, ty, clauses, items) in raw.inherents {
         let ty = erase(&w, ty);
-        let Some(of) = head(&Terms::new(&w.g), ty) else {
+        let Some(of) = Head::of(&Terms::new(w.terms()), ty) else {
             continue;
         };
-        let krate = w.defs[d.0 as usize].krate;
-        if !seen.get(krate as usize).copied().unwrap_or(false) {
+        let krate = w.krate_of(d);
+        if !seen.contains(krate) {
             continue;
         }
-        let clauses: Vec<Sch> = clauses.into_iter().map(|c| Sch { e: erase(&w, c), x: c }).collect();
+        let clauses: Vec<Scheme> =
+            clauses.into_iter().map(|c| Scheme { erased: erase(&w, c), written: c }).collect();
         inherents.insert(
-            d,
+            w.number_impl(d),
             Inherent {
                 generics: generics("0", &words[2], 0),
                 self_ty: ty,
@@ -534,8 +547,7 @@ fn fill(
         );
         for (name, kind, of_item, public) in items {
             // What is private in another crate does not exist here.
-            if !public && Some(&krate) != w.defs.get(raw.bodies.first().map_or(0, |b| b.d.0) as usize).map(|d| &d.krate)
-            {
+            if !public && krate != own_crate {
                 continue;
             }
             let list = inherent.entry((of, symbols.intern(&name))).or_default();
@@ -554,7 +566,7 @@ fn fill(
         .flat_map(|(_, of)| {
             of.fns
                 .iter()
-                .map(|f| (f.1, of.supers.first().map(|own| w.g.node(own.1).kids[0])))
+                .map(|f| (f.1, of.supers.first().map(|own| w.terms().children(own.1)[0])))
         })
         .chain(inherent.values().flatten().filter_map(|member| {
             if let Member::Fn(id) = member {
@@ -564,10 +576,10 @@ fn fill(
             }
         }));
     for (id, own) in methods {
-        let Some(func) = fns.get_mut(&D(id.0)) else { continue };
+        let Some(func) = fns.get_mut(&id) else { continue };
         let own = own.or_else(|| {
             if let Container::Impl(of) = func.container {
-                inherents.get(&D(of.0)).map(|i| i.self_ty)
+                inherents.get(&of).map(|i| i.self_ty)
             } else {
                 None
             }
@@ -578,10 +590,11 @@ fn fill(
         let (Some(own), Some(&param)) = (own, func.params.first()) else {
             continue;
         };
-        let node = w.g.node(param);
-        func.receiver = match node.k {
+        func.receiver = match w.terms().kind(param) {
             _ if param == own => Receiver::Value,
-            K::Ref(mutable) if node.kids[1] == own => Receiver::Ref { mutable },
+            TermKind::Ref(mutability) if w.terms().children(param)[1] == own => {
+                Receiver::Ref { mutable: mutability == Mutability::Mut }
+            }
             _ => Receiver::Other,
         };
         if func.receiver == Receiver::Other {
@@ -590,10 +603,10 @@ fn fill(
     }
 
     // Names.
-    let def = |w: &traits::world::World, kind: &str, ds: &[D], ty: Option<Ty>| -> Option<Def> {
+    let def = |w: &derust_traits_world::World, kind: &str, ds: &[ItemNumber], ty: Option<Ty>| -> Option<Def> {
         let n = |i: usize| ds.get(i).copied();
         Some(match kind.split_once(' ') {
-            Some(("p", name)) => Def::Type(w.prims[traits::term::PRIMS.iter().position(|p| *p == name)?]),
+            Some(("p", name)) => Def::Type(w.terms().primitive(Primitive::ALL.into_iter().find(|p| p.name() == name)?)),
             Some(("P", n)) => Def::Param(n.parse().ok()?),
             Some(("N", n)) => Def::ConstParam(n.parse().ok()?),
             _ => match kind {
@@ -619,9 +632,10 @@ fn fill(
     // One scope for each module, with all names that its bodies use; a body has one within it, for its parameters,
     // `Self`, and names that mean something else to it, as items in blocks do.
     let mut scopes: Vec<Scope> = Vec::new();
-    let mut scope_of: FxHashMap<D, ScopeId> = FxHashMap::default();
+    let mut scope_of: FxHashMap<ItemNumber, ScopeId> = FxHashMap::default();
     let mut toks = Vec::new();
     let mut bodies = Vec::new();
+    let mut items_of_bodies = Vec::new();
     let mut said = Vec::new();
     for body in raw.bodies {
         let outer = *scope_of.entry(body.module).or_insert_with(|| {
@@ -703,18 +717,20 @@ fn fill(
                 && !(text[e.0 as usize..].starts_with(['"', 'r'])
                     && text[..e.0 as usize].trim_end().ends_with("format_args!("))
         });
-        let env = w.item_envs.get(&body.d).copied().unwrap_or(0);
-        let own_trait = w.impl_of.get(&body.up).and_then(|i| {
-            let goal = w.impls[*i as usize].head.e;
-            if let K::Trait(of) = w.g.node(goal).k {
-                Some((TraitId(of.0), goal))
-            } else {
-                None
+        let env = w.env_of(body.d);
+        let own_trait = w.impl_id(body.up).and_then(|id| {
+            let goal = w.impl_(id).head.erased;
+            match w.terms().kind(goal) {
+                TermKind::Trait(of) => Some((of, goal)),
+                _ => None,
             }
+        });
+        let own = body.own.iter().map(|item| match w.opaque(OpaqueId(item.0)) {
+            Some(_) => Own::Opaque(OpaqueId(item.0)),
+            None => Own::Coroutine(CoroutineId(item.0)),
         });
         let ret = body.ret.ok_or("a body without a result")?;
         bodies.push(Body {
-            d: body.d,
             owner: if body.kind == b'f' { Owner::Fn } else { Owner::Const },
             scope,
             toks: range,
@@ -723,34 +739,33 @@ fn fill(
             env,
             generics: body.generics,
             own_trait,
-            own: body.own,
+            own: own.collect(),
             const_params: body.const_params.iter().map(|c| (c.0, erase(&w, c.1))).collect(),
             closures,
         });
+        items_of_bodies.push(body.d);
         said.push(told);
         let _ = body.names;
     }
-    let krate = bodies.first().map_or(0, |b| w.defs[b.d.0 as usize].krate);
-    w.lang.shrink_to_fit();
-    let _ = (Kind::End, Mark(0));
     Ok((
         World {
             w,
             text,
             symbols,
             lang,
-            krate,
+            krate: own_crate,
             sees: seen,
             toks,
             scopes,
             modules,
             bodies,
+            items_of_bodies,
             fns,
             adts,
             traits,
             inherents,
             consts,
-            qualities: raw.qualities,
+            qualities: raw.qualities.into_iter().map(|(item, has)| (ConstId(item.0), has)).collect(),
             aliases,
             inherent,
             odd_methods,
@@ -763,21 +778,22 @@ fn fill(
 
 /// Finds the types of which there is a value for sure: some variant has only fields that are. In rounds, as they name
 /// each other.
-fn inhabit(w: &traits::world::World, adts: &mut ByItem<Adt>) {
-    fn sure(w: &traits::world::World, adts: &ByItem<Adt>, ty: Ty) -> bool {
-        let node = w.g.node(ty);
-        match node.k {
-            K::Prim(p) => p != traits::term::prim::NEVER,
-            K::Ref(_) | K::Ptr(_) | K::Slice | K::Dyn | K::FnPtr(..) | K::FnDef(_) => true,
-            K::Tuple => node.kids.iter().all(|ty| sure(w, adts, *ty)),
-            K::Array => sure(w, adts, node.kids[0]),
-            K::Adt(d) => adts.get(&d).is_some_and(|adt| adt.inhabited),
+fn inhabit(w: &derust_traits_world::World, adts: &mut FxHashMap<AdtId, Adt>) {
+    fn sure(w: &derust_traits_world::World, adts: &FxHashMap<AdtId, Adt>, ty: Ty) -> bool {
+        let children = w.terms().children(ty);
+        match w.terms().kind(ty) {
+            TermKind::Primitive(p) => p != Primitive::Never,
+            TermKind::Ref(_) | TermKind::Pointer(_) | TermKind::Slice | TermKind::Dyn => true,
+            TermKind::FnPointer(..) | TermKind::Function(_) => true,
+            TermKind::Tuple => children.iter().all(|ty| sure(w, adts, *ty)),
+            TermKind::Array => sure(w, adts, children[0]),
+            TermKind::Adt(id) => adts.get(&id).is_some_and(|adt| adt.inhabited),
             _ => false,
         }
     }
-    let mut open: Vec<D> = adts.iter().map(|(d, _)| *d).collect();
+    let mut open: Vec<AdtId> = adts.keys().copied().collect();
     loop {
-        let found: Vec<D> = open
+        let found: Vec<AdtId> = open
             .iter()
             .copied()
             .filter(|d| adts[d].variants.iter().any(|v| v.fields.iter().all(|f| sure(w, adts, f.ty))))

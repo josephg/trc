@@ -1,5 +1,6 @@
 //! Tokens. They are plain: nothing here says where a bracket ends or what a name means.
 
+use derust_traits::term::Primitive;
 use rustc_hash::FxHashMap;
 
 id!(
@@ -92,8 +93,8 @@ impl Kind {
 pub enum Literal {
     /// `5`, `0xffu8`: value, and the type written behind it.
     Int(u128, Option<crate::types::IntTy>),
-    /// The type written behind it, `f16` to `f128` as 0 to 3.
-    Float(Option<u8>),
+    /// The type written behind it.
+    Float(Option<Primitive>),
     ByteStr(Box<[u8]>),
     CStr,
     Str(Box<str>),
@@ -265,10 +266,9 @@ pub fn lex(text: &str, base: u32, symbols: &mut Symbols, out: &mut Vec<Tok>) -> 
                 }
                 let sym = symbols.intern(&text[start..i]);
                 if float {
-                    let of = ["f16", "f32", "f64", "f128"]
-                        .iter()
-                        .position(|f| text[start..i].ends_with(f))
-                        .map(|n| n as u8);
+                    let of = Primitive::ALL
+                        .into_iter()
+                        .find(|p| p.is_float() && text[start..i].ends_with(p.name()));
                     symbols.literals.insert(sym, Literal::Float(of));
                     Kind::Float
                 } else {

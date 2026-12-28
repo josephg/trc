@@ -13,8 +13,8 @@ use crate::pat::{Pat, PatId};
 use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, Tri};
 use crate::token::{Kind, Symbol, Tok};
-use crate::types::{Ty, TyKind, Tys, D};
-use traits::term::{flag, prim, K};
+use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
+use derust_traits::term::{Flags, Kind as TermKind, Primitive};
 
 /// A condition with its ways out: each label, and how much was scheduled there since the condition began.
 pub struct Cond {
@@ -638,7 +638,7 @@ impl<W: Door> Check<'_, '_, W> {
             // The body itself has number 0.
             let unit = self.sol.ty.plain.unit;
             self.sol.s.closures.push(ClosureSig {
-                d: D(0),
+                item: ClosureItem(0),
                 ty: unit,
                 kind_var: unit,
                 sig_var: unit,
@@ -657,10 +657,10 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let at = self.s.tape.tok(at).at;
         let body = self.sol.door.body(self.body);
-        let d = body.closures.iter().find(|c| c.0 == at).map(|c| c.1);
-        let d = d.unwrap_or_else(|| {
+        let item = body.closures.iter().find(|c| c.0 == at).map(|c| c.1);
+        let item = item.unwrap_or_else(|| {
             self.error(Missing::ClosureOutOfTable, self.at);
-            D(0)
+            ClosureItem(0)
         });
         let (kind_var, sig_var, holds_var) = (self.sol.ty.var(), self.sol.ty.var(), self.sol.ty.var());
         let (params, ret) = (self.sol.ty.var(), self.sol.ty.var());
@@ -670,17 +670,17 @@ impl<W: Door> Check<'_, '_, W> {
             .iter()
             .enumerate()
             .map(|(n, k)| {
-                if *k == b'r' {
+                if *k == ParamKind::Lifetime {
                     self.sol.ty.plain.erased
                 } else {
-                    self.sol.ty.mk(K::Param(n as u32), &[])
+                    self.sol.ty.mk(TermKind::Param(n as u32), &[])
                 }
             })
             .collect();
         args.extend([kind_var, sig_var, holds_var]);
-        let ty = self.sol.ty.mk(K::Closure(d), &args);
+        let ty = self.sol.ty.mk(TermKind::Closure(item), &args);
         self.sol.s.closures.push(ClosureSig {
-            d,
+            item,
             ty,
             kind_var,
             sig_var,
@@ -707,7 +707,7 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = self.sol.ty.shallow(ty);
         match self.sol.ty.kind(ty) {
             TyKind::FnPtr(tys) => {
-                let K::FnPtr(_, count) = self.sol.ty.a.ts.k(ty) else {
+                let TermKind::FnPointer(_, count) = self.sol.ty.a.terms.kind(ty) else {
                     unreachable!("seen")
                 };
                 let params: Vec<Ty> = self.sol.ty.list(tys)[..tys.len as usize - 1].to_vec();
@@ -715,18 +715,18 @@ impl<W: Door> Check<'_, '_, W> {
                 found.params = Some(params);
             }
             TyKind::Dyn(..) => {
-                for i in 1..self.sol.ty.a.ts.kids(ty).len() {
-                    let part = self.sol.ty.a.ts.kid(ty, i);
-                    match self.sol.ty.a.ts.k(part) {
-                        K::DynTrait(d, count) => {
-                            let Some(kind) = self.fn_kind(TraitId(d.0)) else {
+                for i in 1..self.sol.ty.a.terms.children(ty).len() {
+                    let part = self.sol.ty.a.terms.child(ty, i);
+                    match self.sol.ty.a.terms.kind(part) {
+                        TermKind::DynTrait(d, count) => {
+                            let Some(kind) = self.fn_kind(d) else {
                                 continue;
                             };
-                            let args = self.sol.ty.a.ts.kid(part, 0);
+                            let args = self.sol.ty.a.terms.child(part, 0);
                             found.tell(kind, count, self.tuple_parts(args));
                         }
-                        K::DynProj(d, _) if self.is_fn_output(d) => {
-                            found.ret = self.sol.ty.a.ts.kids(part).last().copied()
+                        TermKind::DynAssoc(d, _) if self.is_fn_output(d) => {
+                            found.ret = self.sol.ty.a.terms.children(part).last().copied()
                         }
                         _ => {}
                     }
@@ -736,28 +736,28 @@ impl<W: Door> Check<'_, '_, W> {
                 let goals = if self.sol.ty.is_open(ty) {
                     self.sol.waiting(ty)
                 } else {
-                    self.sol.ty.a.item_facts(ty).into_iter().map(|f| f.0).collect()
+                    self.sol.ty.a.declared_facts(ty).into_iter().map(|f| f.fact).collect()
                 };
                 for goal in goals {
-                    let ts = &self.sol.ty.a.ts;
-                    let (count, inner) = match ts.k(goal) {
-                        K::For(n) => (n, ts.kid(goal, 0)),
+                    let ts = &self.sol.ty.a.terms;
+                    let (count, inner) = match ts.kind(goal) {
+                        TermKind::ForAll(n) => (n, ts.child(goal, 0)),
                         _ => (0, goal),
                     };
-                    match ts.k(inner) {
-                        K::Trait(d) => {
-                            if let Some(kind) = self.fn_kind(TraitId(d.0)) {
-                                let args = self.sol.ty.a.ts.kid(inner, 1);
+                    match ts.kind(inner) {
+                        TermKind::Trait(d) => {
+                            if let Some(kind) = self.fn_kind(d) {
+                                let args = self.sol.ty.a.terms.child(inner, 1);
                                 found.tell(kind, count, self.tuple_parts(args));
                             }
                         }
-                        K::Eq => {
-                            let (alias, value) = (ts.kid(inner, 0), ts.kid(inner, 1));
-                            let K::Proj(d) = ts.k(alias) else { continue };
+                        TermKind::Equal => {
+                            let (alias, value) = (ts.child(inner, 0), ts.child(inner, 1));
+                            let TermKind::Assoc(d) = ts.kind(alias) else { continue };
                             if !self.is_fn_output(d) {
                                 continue;
                             }
-                            let args = ts.kid(alias, 1);
+                            let args = ts.child(alias, 1);
                             if found.params.is_none() {
                                 (found.count, found.params) = (count, self.tuple_parts(args))
                             }
@@ -783,13 +783,8 @@ impl<W: Door> Check<'_, '_, W> {
             None
         }
     }
-    fn is_fn_output(&self, d: D) -> bool {
-        self.sol
-            .door
-            .solver()
-            .assocs
-            .get(&d)
-            .is_some_and(|a| a.of.0 == self.sol.lang.fn_once.0)
+    fn is_fn_output(&self, of: AssocId) -> bool {
+        self.sol.door.trait_of(of) == Some(self.sol.lang.fn_once)
     }
     fn tuple_parts(&self, ty: Ty) -> Option<Vec<Ty>> {
         match self.sol.ty.kind(ty) {
@@ -833,7 +828,7 @@ impl<W: Door> Check<'_, '_, W> {
         let mut all: Vec<Ty> = Vec::new();
         for (i, ty) in tys.iter().enumerate() {
             let wanted = params.as_ref().map(|tys| tys[i]);
-            let open = wanted.map(|ty| self.sol.ty.a.ts.open(ty, &erased));
+            let open = wanted.map(|ty| self.sol.ty.a.terms.open(ty, &erased));
             let (with, without) = match (ty, wanted.zip(open)) {
                 (Some(ty), Some((wanted, open))) => {
                     if !self.sol.ty.try_unify(*ty, open) {
@@ -858,13 +853,13 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.ty.unify(own_params, tuple);
         let (bound_ret, ret) = match (ret, expected.ret) {
             (Some(ret), _) => (ret, ret),
-            (None, Some(ret)) => (ret, self.sol.ty.a.ts.open(ret, &erased)),
+            (None, Some(ret)) => (ret, self.sol.ty.a.terms.open(ret, &erased)),
             _ => (own_ret, own_ret),
         };
         self.sol.ty.unify(own_ret, ret);
         let bound_tuple = self.sol.ty.make_tuple(&bound);
-        let how = self.sol.door.global().text("1,0,rust-call");
-        let sig = self.sol.ty.mk(K::FnPtr(how, count), &[bound_tuple, bound_ret]);
+        let closure_fn = self.sol.ty.plain.closure_fn;
+        let sig = self.sol.ty.mk(TermKind::FnPointer(closure_fn, count), &[bound_tuple, bound_ret]);
         self.sol.ty.unify(self.sol.s.closures[id.index()].sig_var, sig);
         self.s.f.code.params = all.len() as u32;
         let mut plain = Vec::new();
@@ -902,15 +897,15 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// Lifetimes that were left out become bound by the closure.
     fn bind_lives(&mut self, ty: Ty, count: &mut u16) -> Ty {
-        if !self.sol.ty.a.ts.has(ty, flag::REGION) {
+        if !self.sol.ty.a.terms.has(ty, Flags::LIFETIME) {
             return ty;
         }
-        self.sol.ty.a.ts.map(ty, 0, &mut |ts, t, depth| {
-            if !ts.has(t, flag::REGION) {
+        self.sol.ty.a.terms.map(ty, &mut |ts, t, depth| {
+            if !ts.has(t, Flags::LIFETIME) {
                 Some(t)
-            } else if ts.k(t) == K::Erased {
+            } else if ts.kind(t) == TermKind::Erased {
                 *count += 1;
-                Some(ts.mk(K::Bound(depth, *count - 1), &[]))
+                Some(ts.make(TermKind::Bound(depth, *count - 1), &[]))
             } else {
                 None
             }
@@ -921,9 +916,13 @@ impl<W: Door> Check<'_, '_, W> {
         let c = &mut self.sol.s.closures[id.index()];
         c.kind = Some(kind);
         let var = c.kind_var;
-        self.sol
-            .ty
-            .unify(var, self.sol.door.solver().prims[(prim::I8 + kind as u8) as usize]);
+        // The solver knows the kinds by these types, as rustc does.
+        let as_type = match kind {
+            ClosureKind::Fn => Primitive::I8,
+            ClosureKind::FnMut => Primitive::I16,
+            ClosureKind::FnOnce => Primitive::I32,
+        };
+        self.sol.ty.unify(var, self.sol.door.global().primitive(as_type));
     }
     pub fn end_closure(&mut self, id: ClosureId, val: Val) -> Val {
         let ret = self.s.f.ret.expect("set when it was begun");
@@ -981,7 +980,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn closure_fact(&mut self, id: ClosureId, first: u32) {
         let span = Span { first: self.s.tape.tok(first), last: self.s.tape.tok(self.at - 1) };
         if let Some(facts) = &mut self.facts {
-            facts.closures.push((span, id, self.sol.s.closures[id.index()].d))
+            facts.closures.push((span, id, self.sol.s.closures[id.index()].item))
         }
     }
     pub fn read_param_pattern(&mut self) -> PatId {

@@ -249,7 +249,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.next();
                 let ty = match *self.sol.door.literal_there(tok.sym) {
                     Literal::Float(Some(of)) => {
-                        self.sol.door.solver().prims[crate::types::IntTy::Usize.prim() as usize + 1 + of as usize]
+                        self.sol.door.global().primitive(of)
                     }
                     _ => self.sol.ty.float_var(),
                 };

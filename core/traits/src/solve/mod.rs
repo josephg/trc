@@ -37,6 +37,7 @@ pub use fit::Fit;
 pub use placeholders::{Relation, RelationKind};
 pub use select::Declared;
 pub(crate) use subtype::Compared;
+pub(crate) use variables::Mark;
 use {answers::Search, forms::Forms, placeholders::ForLifetimes, variables::Variables};
 
 /// What a goal about a trait was found to hold by, so far.

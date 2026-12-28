@@ -11,7 +11,7 @@ use derust_body::door::Door;
 use derust_body::items::{BodyId, FnId};
 use derust_body::types::{kind, TyKind};
 use rustc_hash::FxHashMap;
-use traits::term::Terms;
+use derust_traits::terms::Terms;
 
 /// The part of a value that was moved out of it is `None`.
 #[derive(Clone, Debug)]
@@ -96,8 +96,8 @@ pub fn told(
 pub fn codes(world: &World, mut check: impl FnMut(BodyId) -> Checked) -> FxHashMap<FnId, (String, Code)> {
     let bodies = world.bodies().filter_map(|body| match check(body).verdict {
         Verdict::Code(code) => {
-            let d = world.body(body).d;
-            Some((FnId(d.0), (world.w.name(d).to_string(), code)))
+            let item = world.items_of_bodies[body.index()];
+            Some((FnId(item.0), (world.name_of(body).to_string(), code)))
         }
         _ => None,
     });
@@ -393,7 +393,7 @@ impl Run<'_> {
             Op::Make => {
                 let terms = Terms::new(self.world.global());
                 let speaks = matches!(kind(&terms, ty), TyKind::Adt(adt, _)
-                    if self.world.symbols.text(self.world.adt(adt).name) == "R");
+                    if self.world.symbols.text(Door::adt(self.world, adt).name) == "R");
                 Value::Tree { variant: n.into(), parts: self.operands(code, id, a, b)?, speaks }
             }
             Op::Closure => {

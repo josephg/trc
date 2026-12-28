@@ -2,13 +2,16 @@
 //! how it asks for them.
 
 use crate::token::Symbol;
-use crate::types::{AssocId, Ty, D};
+use crate::types::{AssocId, ClosureItem, Ty};
+use derust_traits::items::Scheme;
+use derust_traits::solve::Own;
 use std::ops::Range;
-use traits::env::EnvId;
-use traits::term::K;
-use traits::world::Sch;
 
-id!(ScopeId, BodyId, FnId, AdtId, TraitId, ImplId, ConstId, ModuleId, AliasId);
+pub use derust_traits::heads::Head;
+pub use derust_traits::ids::{AdtId, AliasId, ConstId, CrateId, EnvId, FnId, ImplId, TraitId};
+pub use derust_traits::items::ParamKind;
+
+id!(ScopeId, BodyId, ModuleId);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Space {
@@ -34,14 +37,11 @@ pub enum Def {
     ConstParam(u32),
 }
 
-/// The outermost part of a type, by which inherent impls are kept.
-pub type Head = K;
-
 /// Parameters are numbered through: those of the impl or trait first (in a trait, 0 is `Self`), then the item's own.
 #[derive(Default, Debug)]
 pub struct Generics {
-    /// `r`, `t` or `c` for each: lifetimes have numbers, too.
-    pub kinds: Box<[u8]>,
+    /// Lifetimes have numbers, too.
+    pub kinds: Box<[ParamKind]>,
     pub outer: usize,
     /// How many at the end stand for `impl Trait` in a parameter.
     pub unnamed: usize,
@@ -82,7 +82,7 @@ pub struct Func {
     /// `#[rustc_promotable]`: a call with constants is a constant behind a `&`.
     pub is_promotable: bool,
     /// What its use demands, without `T: Sized` and lifetimes; and whose parameters must be `Sized`.
-    pub needs: Vec<Sch>,
+    pub needs: Vec<Scheme>,
     pub sized: Vec<u32>,
 }
 
@@ -109,9 +109,9 @@ pub struct Adt {
     pub generics: Generics,
     pub is_enum: bool,
     pub is_union: bool,
-    pub krate: u32,
+    pub krate: CrateId,
     pub variants: Vec<Variant>,
-    pub needs: Vec<Sch>,
+    pub needs: Vec<Scheme>,
     /// There is a value of it, whatever its arguments are.
     pub inhabited: bool,
 }
@@ -128,8 +128,8 @@ pub struct Trait {
 pub struct Inherent {
     pub generics: Generics,
     pub self_ty: Ty,
-    pub needs: Vec<Sch>,
-    pub krate: u32,
+    pub needs: Vec<Scheme>,
+    pub krate: CrateId,
 }
 pub struct Const {
     pub ty: Ty,
@@ -163,7 +163,6 @@ pub enum Member {
 }
 
 pub struct Body {
-    pub d: D,
     pub owner: Owner,
     pub scope: ScopeId,
     pub toks: Range<u32>,
@@ -173,12 +172,12 @@ pub struct Body {
     pub generics: Generics,
     /// In an impl of a trait: that trait for this type.
     pub own_trait: Option<(TraitId, Ty)>,
-    /// The opaque types whose hidden type it tells.
-    pub own: Vec<D>,
+    /// The opaque types whose hidden type it tells, and its coroutines.
+    pub own: Vec<Own>,
     /// The types of constant parameters.
     pub const_params: Vec<(u32, Ty)>,
     /// By where their text begins.
-    pub closures: Vec<(u32, D)>,
+    pub closures: Vec<(u32, ClosureItem)>,
 }
 pub struct Param {
     pub pattern: Range<u32>,
@@ -195,10 +194,10 @@ macro_rules! lang {
         }
         impl Lang {
             /// Finds them by where they stand. `Err`: the one that is not there.
-            pub fn by_path(find: impl Fn(&str) -> Option<D>) -> Result<Lang, &'static str> {
+            pub fn by_path(find: impl Fn(&str) -> Option<u32>) -> Result<Lang, &'static str> {
                 Ok(Lang {
-                    $($trait_: TraitId(find($trait_path).ok_or($trait_path)?.0),)*
-                    $($adt: AdtId(find($adt_path).ok_or($adt_path)?.0),)*
+                    $($trait_: TraitId(find($trait_path).ok_or($trait_path)?),)*
+                    $($adt: AdtId(find($adt_path).ok_or($adt_path)?),)*
                 })
             }
         }
