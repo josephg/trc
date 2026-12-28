@@ -1668,6 +1668,11 @@ static MIXED_CHECKS: AtomicBool = AtomicBool::new(false);
 pub fn mixed_checks() -> bool {
     MIXED_CHECKS.load(Relaxed)
 }
+/// Has some crate of the project the checks of `ub_checks()`? Not if this is no project.
+static UB_CHECKS: AtomicBool = AtomicBool::new(false);
+pub fn has_ub_checks() -> bool {
+    UB_CHECKS.load(Relaxed)
+}
 /// Reads the library and divides the tables.
 fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     if let Some(c) = all.iter().find(|c| !c.kind.is_script() && c.o.target.name != o.target.name) {
@@ -1723,6 +1728,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         .filter(|c| !c.kind.is_script())
         .map(|c| c.o.opt.has(crate::opt::WRAP));
     let first = wraps.next();
+    let asks = |c: &Call| !c.kind.is_script() && c.o.asserts && !c.o.routines;
+    UB_CHECKS.store(all.iter().any(asks), Relaxed);
     let mut levels = all.iter().filter(|c| !c.kind.is_script()).map(|c| c.o.opt);
     let first_level = levels.next();
     MIXED_LEVELS.store(levels.any(|l| Some(l) != first_level), Relaxed);

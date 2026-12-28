@@ -972,7 +972,6 @@ class Fault:
         self.is_silent = False  # Has one of them failed without any error?
         self.is_only_place = False  # Do the messages differ in nothing but lines and columns?
         self.is_only_often = False  # Have both the same messages, but one of them more often?
-        self.is_chance = False  # Does a new process that is asked again give the same as the one that stays?
         if more or less:
             only = f"only here: {min(self.more)}" if more else f"missing: {min(self.less)}"
             self.what += f"{sum(self.more.values())} messages too many, {sum(self.less.values())} missing; {only}"
@@ -988,9 +987,6 @@ KNOWN = {
     "an error that comes up when code is made tells the line from before an edit": (lambda f, s: f.kind == "ERRORS" and f.is_only_place and not f.is_only_often, False),
     # Two threads read it. A new process does that, too.
     "an error is told twice, or once more as `error in a dependency`": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and (f.more or f.less) and f.is_only_often, False),
-    # The next two are only looked at with `--items`.
-    "a program is one of several by chance, in new processes too": (lambda f, s: f.kind in ("PROGRAM", "AGAIN") and f.is_chance and not f.more and not f.less, False),
-    "which errors are told, or how many, changes from run to run, in new processes too": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and f.is_chance, False),
     # `project: crate .. failed: Elsewhere`, and the check that has the error never tells it. Seldom, and a new process does it, too.
     "a build fails and names no error": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and f.is_silent, False),
     # The same words, but nothing is wrong any more.
@@ -1220,18 +1216,14 @@ class Row:
                 stayed = code, text, project.bytes()
                 self.memory.append(stays.memory())
                 if not self.deaf_to and self.chance.random() < 0.2:
-                    once_more = *stays.build(), project.bytes()
-                    again = self.compared(once_more, stayed, Step(set(), set()))
+                    again = self.compared((*stays.build(), project.bytes()), stayed, Step(set(), set()))
                     for f in again:
-                        f.is_chance = self.by_chance(f, once_more, step)
                         f.kind = "AGAIN"
                     self.note(again, number, step)
                 new = self.new_build()
                 self.count(step, before, new)
                 before = new
                 faults = self.compared(stayed, new, step)
-                for f in faults:
-                    f.is_chance = self.by_chance(f, stayed, step)
                 are_known = self.note(faults, number, step)
                 if not are_known:
                     # What comes of it later is no other fault.
@@ -1247,26 +1239,6 @@ class Row:
         finally:
             stays.end()
         return self
-
-    def by_chance(self, fault, stayed, step):
-        """Is it chance what new processes make of this text, and could one of them have given what STAYED has?"""
-        if self.deaf_to or not self.project.has_items or fault.kind not in ("ERRORS", "PROGRAM"):
-            return False
-        ours, told = self.errors(stayed), []
-        open_programs = set(stayed[2])
-        for _ in range(30):
-            new = self.new_build()
-            if all(f.kind != fault.kind for f in self.compared(stayed, new, step)):
-                return True
-            told.append(self.errors(new))
-            open_programs = {name for name in open_programs if new[2].get(name) != stayed[2][name]}
-            # Each program may be one of several, whatever the others are.
-            if fault.kind == "PROGRAM" and not open_programs:
-                return True
-            # Of the errors in one crate each process tells some. Those that all tell must not be missing.
-            if fault.kind == "ERRORS" and set.intersection(*told) <= ours <= set.union(*told):
-                return True
-        return False
 
     def errors(self, build):
         return {m for l in messages(build[1]).values() for m in l if m.startswith("error")}
