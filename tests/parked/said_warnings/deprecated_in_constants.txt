@@ -1,0 +1,71 @@
+warning: use of deprecated associated function `min_value`: replaced by the `MIN` associated constant on this type
+ --> deprecated_in_constants.rs:6:87
+  |
+6 | macro_rules! imp { ($($t:ident)*) => { $(impl Contiguous for $t { const MIN: $t = $t::min_value(); })* } }
+  |                                                                                       ^^^^^^^^^
+  |
+  = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated function `old`
+ --> deprecated_in_constants.rs:8:18
+  |
+8 | const A: usize = old() + OLD;
+  |                  ^^^
+
+warning: use of deprecated constant `OLD`
+ --> deprecated_in_constants.rs:8:26
+  |
+8 | const A: usize = old() + OLD;
+  |                          ^^^
+
+warning: use of deprecated associated function `max_value`: replaced by the `MAX` associated constant on this type
+ --> deprecated_in_constants.rs:9:22
+  |
+9 | static B: u32 = u32::max_value();
+  |                      ^^^^^^^^^
+
+warning: use of deprecated function `old`
+  --> deprecated_in_constants.rs:10:15
+   |
+10 | type T = [u8; old()];
+   |               ^^^
+
+warning: use of deprecated constant `OLD`
+  --> deprecated_in_constants.rs:11:17
+   |
+11 | type U = [u8; { OLD }];
+   |                 ^^^
+
+warning: use of deprecated function `old`
+  --> deprecated_in_constants.rs:12:14
+   |
+12 | enum E { X = old() as isize, Y = 5 }
+   |              ^^^
+
+warning: use of deprecated constant `OLD`
+  --> deprecated_in_constants.rs:13:38
+   |
+13 | fn f(x: usize) -> bool { matches!(x, OLD) || const { old() == 2 } || [0u8; old()].len() == 3 }
+   |                                      ^^^
+
+warning: use of deprecated function `old`
+  --> deprecated_in_constants.rs:13:54
+   |
+13 | fn f(x: usize) -> bool { matches!(x, OLD) || const { old() == 2 } || [0u8; old()].len() == 3 }
+   |                                                      ^^^
+
+warning: use of deprecated function `old`
+  --> deprecated_in_constants.rs:13:76
+   |
+13 | fn f(x: usize) -> bool { matches!(x, OLD) || const { old() == 2 } || [0u8; old()].len() == 3 }
+   |                                                                            ^^^
+
+warning: use of deprecated associated function `max_value`: replaced by the `MAX` associated constant on this type
+  --> deprecated_in_constants.rs:14:35
+   |
+14 | pub fn main() { const C: u8 = u8::max_value(); println!("{} {}", C, f(A)); }
+   |                                   ^^^^^^^^^
+
+warning: 11 warnings emitted
+
+exit 0
