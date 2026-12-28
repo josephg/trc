@@ -9,7 +9,9 @@ DERUST_JITTER is set for the builds with eight threads: with a compiler that has
 Then a process that stays builds the project, and again after each of a row of edits (`EDITS`), right and wrong ones, and those that go back. After each a new process builds the same text.
 Exit code, programs, errors with their places and warnings have to be equal. `--only-edits` does nothing else and needs no rustc: `--only-edits -n 4 --edits 500` is a run for a night, which
 also tells how the memory grows. Faults of the engine that are in `KNOWN` are counted and do not fail; with `--known` it fails, too, when one of them is gone.
-What the edits can't show: changed types, signatures (but for new names of fns), impls and macros, files of new modules; a changed plan or environment, and what a build script prints; files that
+`--items` adds edits of types, signatures, impls, macros and modules, right and wrong ones (`ITEM_EDITS`), and tells how many of each sort changed a program or the errors; too few are a fault.
+It is for a run by night, not for landings: today's engine will be replaced (designs/CORE.md, 10a). `--planted` shows for each sort that an engine that misses such an edit is found out.
+What the edits can't show: a changed plan or environment, and what a build script prints; files that
 a macro reads by itself; `-g`, other targets and real projects. Of messages only the first line and the places are compared; warnings only of the crates just edited, if the build succeeds;
 if several crates have errors, only those that both builds tell something of.
 `-n 1 -s SEED` makes a project again, `--keep` keeps those that fail: `src/`, `plan`, and `calls` for a shell. `--reduce` makes them small first, as long as the fault is of the same kind."""
@@ -88,7 +90,7 @@ class Library:
 
 def calls_of(chance, needs, count, argument):
     """Expressions of type u64 that use what is in `needs`."""
-    all_calls = [(alias, part) for alias, library in needs for part in library.parts]
+    all_calls = [(alias, part) for alias, library in needs for part in library.parts for _ in range(6 if part == "items" else 1)]
     names = dict(needs)
     return [call_of(chance, names[alias], part, alias, argument) for alias, part in (chance.choice(all_calls) for _ in range(count))] if all_calls else []
 
@@ -98,6 +100,8 @@ def call_of(chance, library, part, alias, argument):
     if part == "signs":
         call = chance.choice(signs_of(library)).call(chance, f"{alias}::")
         return f"{call}.bytes().fold({argument}, |h: u64, b| h.rotate_left(5) ^ b as u64)"
+    if part == "items":
+        return chance.choice(USES_OF_ITEMS).format(p=alias, a=argument)
     return PARTS[part][1](chance, alias, argument)
 
 
@@ -255,6 +259,46 @@ PARTS = {
 }
 
 
+# How the calls of `items` use them. A crate that is to be edited says little more than this of the one below.
+USES_OF_ITEMS = [
+    'format!("{{:?}}", {p}::Kept::of({a})).len() as u64 + std::mem::size_of::<{p}::Kept>() as u64',
+    "match {p}::Way::of({a}) {{ {p}::Way::Stays => 1, {p}::Way::Goes(n) => n as u64, {p}::Way::Turns {{ by }} => by as u64 }}",
+    "match {p}::Way::of({a}) {{ {p}::Way::Goes(n) => n as u64, _ => std::mem::size_of::<{p}::Way>() as u64 }}",
+    "(u64::from({p}::taken(({a}) as u8, 7u16)) ^ {p}::passes({a}))",
+    "{{ use {p}::{{Pick, Seen}}; {p}::Kept::of({a}).seen() ^ {p}::Kept::of({a}).pick() }}",
+    "({p}::Seen::seen(&7) ^ {p}::Seen::seen(&vec![{p}::Kept::of({a})]))",  # 7 is a u64, as long as no other number has the trait
+    "(u64::from({p}::Kept::of({a})) ^ {p}::Kept::of({a}).to_string().len() as u64)",
+    "({p}::rule!({a}) ^ {p}::rule!(two {a}))",
+    "{p}::inside({a})",
+]
+
+
+def items(l, inner):
+    """What `ITEM_EDITS` change: types, signatures, impls, rules of a macro, and a module with a file of its own."""
+    return f"""#[derive(Clone, Debug, Default, PartialEq)] pub struct Kept {{ pub a: u64, pub b: u8 }}
+impl Kept {{ pub fn of(x: u64) -> Kept {{ Kept {{ a: x, ..Default::default() }} }} }}
+#[derive(Clone, Copy, Debug, PartialEq)] pub enum Way {{ Stays, Goes(u8), Turns {{ by: u16 }} }}
+impl Way {{ pub fn of(x: u64) -> Way {{ match x % 3 {{ 0 => Way::Stays, 1 => Way::Goes(x as _), _ => Way::Turns {{ by: x as _ }} }} }} }}
+pub fn taken<T: Into<u64> + Copy>(x: T, n: u16) -> u64 {{ let y = x.into(); let y = y as u64 ^ std::mem::size_of_val(&y) as u64; let n: u64 = n.into(); (y.rotate_left(7) ^ n{summed(inner('y'))}) as _ }}
+fn passed(x: u64) -> u64 {{ x ^ 90 }}
+pub fn passes(x: u64) -> u64 {{ passed(x) }}
+pub trait Seen {{ fn seen(&self) -> u64 {{ {l.constant} }} }}
+impl Seen for u64 {{ fn seen(&self) -> u64 {{ *self ^ 21 }} }}
+impl Seen for Kept {{ fn seen(&self) -> u64 {{ self.a % 97 }} }}
+impl<T: Seen> Seen for Vec<T> {{ fn seen(&self) -> u64 {{ self.iter().map(|x| x.seen()).fold(3, u64::wrapping_add) }} }}
+pub trait Pick {{ fn pick(self) -> u64; }}
+impl Pick for &Kept {{ fn pick(self) -> u64 {{ self.a ^ 33 }} }}
+impl From<Kept> for u64 {{ fn from(k: Kept) -> u64 {{ k.a.rotate_left(11) }} }}
+impl std::fmt::Display for Kept {{ fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{ write!(f, "<{{}}>", self.a) }} }}
+#[macro_export] macro_rules! rule {{ (two $x:expr) => {{ $crate::rule!($x) ^ 2 }}; ($x:expr) => {{ ($x).wrapping_add({l.constant}) }}; }}
+mod {l.id}_inner;
+pub use {l.id}_inner::inside;"""
+
+
+def inner_module(constant):
+    return f"pub fn inside(x: u64) -> u64 {{ x.wrapping_mul({constant}) ^ file!().rsplit('/').next().map_or(0, |f| f.len() as u64) }}\n"
+
+
 class Call:
     """One line of a plan. `file`: what it makes, below the folder for all output, without its ending."""
 
@@ -269,9 +313,11 @@ def c_library(source):
 
 
 class Project:
-    def __init__(self, seed, without=()):
+    def __init__(self, seed, without=(), items=False):
+        """`items`: with what `ITEM_EDITS` change. All else is another project then, too."""
         self.chance = chance = random.Random(seed)
         self.seed = seed
+        self.has_items = items
         self.way = None  # the one of `examine` in which it failed
         self.files = {}  # below the folder of the project
         self.c = {}  # name of the library: text
@@ -307,10 +353,15 @@ class Project:
             options += ["-C", f"debug-assertions={chance.choice(['on', 'off'])}"]
         options += [w for f in ("more", "other") if chance.random() < 0.3 for w in ("--cfg", f'feature="{f}"')]
         l = Library(i, name, version, chance.choice(["2018", "2021", "2021", "2024"]), options, chance.sample(parts, chance.randint(1, min(6, len(parts)))), needs, chance.randrange(1, 1 << 20))
+        if self.has_items:
+            l.parts = ["items", *l.parts]
+            if "derived" in parts and "derived" not in l.parts and chance.random() < 0.3:
+                l.parts.append("derived")
+            self.files[f"src/{l.id}_inner.rs"] = inner_module(l.constant)
         # Some only hand on what is below.
         exports = "".join(f"pub use {alias} as below_{alias};\n" for alias, _ in needs if chance.random() < 0.3)
         inner = lambda argument: calls_of(chance, needs, chance.choice([0, 1, 1, 2]), argument)
-        self.files[f"src/{l.id}.rs"] = "#![allow(unused, static_mut_refs, macro_expanded_macro_exports_accessed_by_absolute_paths)]\n" + exports + "\n".join(PARTS[p][0](l, inner) for p in l.parts) + "\n"
+        self.files[f"src/{l.id}.rs"] = "#![allow(unused, static_mut_refs, macro_expanded_macro_exports_accessed_by_absolute_paths)]\n" + exports + "\n".join((items if p == "items" else PARTS[p][0])(l, inner) for p in l.parts) + "\n"
         extra = []
         if "signs" in l.parts:
             self.files[f"src/{l.id}_signs.rs"] = "#[macro_export] " + signs.COUNT + "".join(m.text for m in signs_of(l))
@@ -374,7 +425,7 @@ class Project:
         if chance.random() < 0.3:
             options += ["-C", f"debug-assertions={chance.choice(['on', 'off'])}"]
         counts = chance.random() < 0.35
-        lines = [f'println!("{k} {{}}", {call});' for k, call in enumerate(calls_of(chance, needs, chance.randint(4, 14), "x"))]
+        lines = [f'println!("{k} {{}}", {call});' for k, call in enumerate(calls_of(chance, needs, chance.randint(4, 14) + (12 if self.has_items else 0), "x"))]
         # What a crate makes at one place must not depend on whose code came first.
         lines.insert(chance.randrange(len(lines) + 1), 'println!("record {}", base::record());')
         text = "#![allow(unused)]\n" + ("#[global_allocator] static COUNTS: base::Counts = base::Counts;\n" if counts else "")
@@ -645,6 +696,114 @@ def without_bracket(text, chance):
         return text[:at] + text[at + 1 :]
 
 
+def swapped(*pairs):
+    """Writes one of the texts that a pair begins with as the other one."""
+
+    def change(text, chance):
+        there = [(a, b) for a, b in pairs if a in text]
+        if there:
+            return text.replace(*chance.choice(there), 1)
+
+    return change
+
+
+def there_or_not(line):
+    """Takes the line out, or puts it at the end."""
+    return lambda text, chance: text.replace(line, "", 1) if line in text else text + line
+
+
+def without_line(*begins):
+    def change(text, chance):
+        lines = [l for l in text.splitlines(True) if l.startswith(begins)]
+        if lines:
+            return text.replace(chance.choice(lines), "", 1)
+
+    return change
+
+
+FIELD = re.compile(r"pub (\w+): ([^,{}]+?)(, | \})")
+FIELD_TYPES = ["u8", "u16", "u32", "String", "[u8; 3]", "Option<Box<u8>>"]
+
+
+def at_field(put):
+    """Writes something else for a field of `Kept`, given its name, its type and the sign behind it."""
+
+    def change(text, chance):
+        struct = re.search(r"pub struct Kept \{ .*?\}", text)
+        fields = list(FIELD.finditer(text, struct.start(), struct.end())) if struct else []
+        if fields:
+            m = chance.choice(fields)
+            return text[: m.start()] + put(chance, *m.groups()) + text[m.end() :]
+
+    return change
+
+
+def another_result(text, chance):
+    m = re.search(r"pub fn taken.*?-> (\w+) \{", text)
+    if m:
+        return text[: m.start(1)] + chance.choice([t for t in ("u8", "u16", "u32", "u64") if t != m[1]]) + text[m.end(1) :]
+
+
+def more_parameters(text, chance):
+    """Of a fn that only this crate calls, with the call."""
+    n = chance.randrange(1, 10**6)
+    if "fn passed(x: u64" in text and "{ passed(x" in text and f"m{n}:" not in text:
+        return text.replace("fn passed(x: u64", f"fn passed(x: u64, m{n}: u64", 1).replace("{ x ^ ", f"{{ x ^ m{n} ^ ", 1).replace("{ passed(x", f"{{ passed(x, {n}", 1)
+
+
+def by_type_parameter(text, chance):
+    if "Copy>(x: T, n: u16)" in text and "let n: u64 = n.into();" in text:
+        return text.replace("Copy>(x: T, n: u16)", "Copy, N: Into<u64>>(x: T, n: N)", 1).replace("let n: u64 = n.into();", "let n = n.into() ^ std::mem::size_of::<N>() as u64 * 50;", 1)
+
+
+def in_file(change):
+    """An edit of the source of a crate alone."""
+
+    def edit(text, file, chance):
+        new = change(text[file], chance)
+        return {} if new is None else {file: new}
+
+    return edit
+
+
+def of_module(change):
+    """An edit of the module `inner`: CHANGE is given the text of the crate, the name of the module and its file, if it has one."""
+
+    def edit(text, file, chance):
+        name = Path(file).stem + "_inner"
+        own = next((f for f in (f"src/{name}.rs", f"src/{name}/mod.rs") if f in text), None)
+        return change(text, file, name, own, chance) if own else {}
+
+    return edit
+
+
+def new_module(text, file, chance):
+    """With a file; what the crate hands on comes from there now."""
+    use = re.search(r"pub use (\w+)::inside;", text[file])
+    name = f"{Path(file).stem}_new{chance.randrange(10**6)}"
+    return {file: text[file].replace(use[0], f"mod {name};\npub use {name}::inside;", 1), f"src/{name}.rs": inner_module(chance.randrange(100, 999))} if use else {}
+
+
+def moved_module(text, file, name, own, chance):
+    return {own: GONE, f"src/{name}.rs" if own.endswith("mod.rs") else f"src/{name}/mod.rs": text[own]}
+
+
+def module_twice(text, file, name, own, chance):
+    return {f"src/{name}.rs": text[own], f"src/{name}/mod.rs": text[own]}
+
+
+def module_taken_in(text, file, name, own, chance):
+    if f"mod {name};" in text[file] and "mod deeper" not in text[own]:
+        return {own: GONE, file: text[file].replace(f"mod {name};", f"mod {name} {{ {text[own].strip()} }}", 1)}
+    return {}
+
+
+def module_below(text, file, name, own, chance):
+    if "mod deeper" in text[own]:
+        return {f"src/{name}/deeper.rs": f"pub const D: u64 = {chance.randrange(1000, 9999)};\n"}
+    return {own: "mod deeper;\n" + text[own].replace("{ x.", "{ (x ^ deeper::D).", 1), f"src/{name}/deeper.rs": "pub const D: u64 = 77;\n"}
+
+
 CRATE, BASE_FILE, NAMED, READ, C = "crate", "base", "named by a macro", "read by a build script", "C"
 GONE = object()
 # Per sort of edit: of which files, and what it makes of the text; None if it can't.
@@ -670,6 +829,48 @@ EDITS = {
     "file of a build script": (READ, lambda text, chance: str(int(text) + 1)),
     "C library": (C, lambda text, chance: re.sub(r"state = (\d+)", lambda m: f"state = {int(m[1]) + 1}", text)),
 }
+# With `--items`, for a project that has them: a kind, and what an edit gives for (all texts, the file of a crate, chance): {file: its new text, or GONE}, with nothing in it if it can't.
+ITEM_EDITS = {
+    "field added": ("type", in_file(swapped(*((f"pub struct Kept {{ ", f"pub struct Kept {{ pub f{i}: {t}, ") for i, t in enumerate(FIELD_TYPES))))),
+    "field removed": ("type", in_file(at_field(lambda chance, name, type, end: end.strip(", ")))),
+    "field changed": ("type", in_file(at_field(lambda chance, name, type, end: f"pub {name}: {chance.choice([t for t in FIELD_TYPES if t != type])}{end}"))),
+    "wrong field": ("type", in_file(swapped(("pub struct Kept { ", "pub struct Kept { pub way: Way, "), ("pub struct Kept { ", "pub struct Kept { pub no: Nobody, ")))),
+    "variant added": ("type", in_file(lambda text, chance: text.replace("pub enum Way { ", f"pub enum Way {{ New{chance.randrange(10**6)}, ", 1))),
+    "variant removed": ("type", in_file(swapped(("{ Stays, Goes(u8), ", "{ Stays, "), ("Stays, Goes", "Goes")))),
+    "variant changed": ("type", in_file(swapped(("Goes(u8)", "Goes(u32)"), ("Goes(u32)", "Goes(u8)"), ("{ by: u16 }", "{ by: u64 }"), ("{ by: u64 }", "{ by: u16 }")))),
+    "parameter added": ("signature", in_file(more_parameters)),
+    "wrong parameter": ("signature", in_file(swapped(("(x: T, n", "(x: T, more: u8, n")))),
+    "parameter of another type": ("signature", in_file(swapped(("pub fn passes(x: u64)", "pub fn passes(x: u32)"), ("(x: T, n: u16)", "(x: T, n: u8)"), ("(x: T, n: u8)", "(x: T, n: u16)")))),
+    "result": ("signature", in_file(another_result)),
+    "wrong result": ("signature", in_file(swapped(("pub fn passes(x: u64) -> u64", "pub fn passes(x: u64) -> String"), ("pub fn passes(x: u64) -> u64", "pub fn passes(x: u64)")))),
+    "bound": ("signature", in_file(swapped(("<T: Into<u64> ", "<T: Into<u128> "), ("<T: Into<u128> ", "<T: Into<u64> ")))),
+    "wrong bound": ("signature", in_file(swapped(("+ Copy", "+ Copy + std::fmt::Write"), ("Into<u64> + Copy", "Copy")))),
+    "type parameter": ("signature", in_file(by_type_parameter)),
+    "wrong type parameter": ("signature", in_file(swapped(("pub fn taken<T", "pub fn taken<U: Default, T")))),
+    "new impl": ("impl", in_file(there_or_not("impl Seen for u8 {}\n"))),  # now `seen(&7)` is of no known type
+    "impl of a foreign trait": ("impl", in_file(there_or_not("impl Drop for Kept { fn drop(&mut self) { base::note(self.a ^ 5) } }\n"))),
+    "impl removed": ("impl", in_file(without_line("impl Seen for Kept", "impl<T: Seen> Seen for Vec", "impl Pick for &Kept"))),
+    "impl of a foreign trait removed": ("impl", in_file(without_line("impl From<Kept>", "impl std::fmt::Display for Kept"))),
+    "impl changed": ("impl", in_file(swapped(*((a, b) for x, y in (("{ self.a % 97 }", "{ self.a % 89 }"), ("impl Seen for u64 { fn seen(&self) -> u64 { *self ^ 21 } }", "impl Seen for u64 {}"), ("k.a.rotate_left(11)", "k.a ^ 11")) for a, b in ((x, y), (y, x)))))),
+    "impl that is chosen": ("impl", in_file(there_or_not("impl Pick for Kept { fn pick(self) -> u64 { self.a ^ 44 } }\n"))),
+    "own method that is chosen": ("impl", in_file(there_or_not("impl Kept { pub fn seen(&self) -> u64 { self.a ^ 55 } }\n"))),
+    "impl with another bound": ("impl", in_file(swapped(("impl<T: Seen> Seen", "impl<T: Seen + Copy> Seen"), ("impl<T: Seen + Copy> Seen", "impl<T: Seen> Seen")))),
+    "wrong impl": ("impl", in_file(lambda text, chance: text + chance.choice(["impl<T: std::fmt::Debug> Seen for T {}\n", "impl Pick for Way {}\n", "impl Seen for Way { fn nobody(&self) {} }\n"]))),
+    "rule in front": ("macro", in_file(lambda text, chance: text.replace("macro_rules! rule { ", f"macro_rules! rule {{ ($x:ident) => {{ $x.rotate_left({chance.randrange(1, 60)}) }}; ", 1))),
+    "rule changed": ("macro", in_file(swapped(("($x).wrapping_add(", "($x).wrapping_sub("), ("($x).wrapping_sub(", "($x).wrapping_add("), (" ^ 2 }", " ^ 6 }"), (" ^ 6 }", " ^ 2 }")))),
+    "rule removed": ("macro", in_file(swapped(("(two $x:expr) => { $crate::rule!($x) ^ 2 }; ", "")))),
+    "wrong rule": ("macro", in_file(swapped(("{ ($x).wrapping", "{ nobody($x).wrapping"), ("(two $x:expr)", "(two $x:nothing)")))),
+    "procedural macro": ("macro", in_file(swapped(("x.into_iter().count()", "(x.into_iter().count() + 7)"), ("(x.into_iter().count() + 7)", "x.into_iter().count()"), ("all.len())", "all.len() * 3)"), ("all.len() * 3)", "all.len())")))),
+    "wrong procedural macro": ("macro", in_file(swapped(('format!("({}u64 + ', 'format!("({}u64 + nobody + '), ("let all: Vec<TokenTree> =", 'if true { panic!("not today") } let all: Vec<TokenTree> =')))),
+    "new module": ("module", new_module),
+    "module changed": ("module", of_module(lambda text, file, name, own, chance: {own: at_number(lambda n: str(int(n) + 1))(text[own], chance)} if NUMBER.search(text[own]) else {})),
+    "module moves": ("module", of_module(moved_module)),
+    "module at two places": ("module", of_module(module_twice)),
+    "module gone": ("module", of_module(lambda text, file, name, own, chance: {own: GONE})),
+    "module taken in": ("module", of_module(module_taken_in)),
+    "module below": ("module", of_module(module_below)),
+}
+LEAST_SHARE = 10  # Of each sort so many edits must make a difference: a tenth of those that were made of a sort on average.
 # What makes errors in other crates than the one with the edit.
 FAR = re.compile("_moved|base::late|base::endless")
 # These come up when code is made, and the first may end the search for others.
@@ -771,6 +972,7 @@ class Fault:
         self.is_silent = False  # Has one of them failed without any error?
         self.is_only_place = False  # Do the messages differ in nothing but lines and columns?
         self.is_only_often = False  # Have both the same messages, but one of them more often?
+        self.is_chance = False  # Does a new process that is asked again give the same as the one that stays?
         if more or less:
             only = f"only here: {min(self.more)}" if more else f"missing: {min(self.less)}"
             self.what += f"{sum(self.more.values())} messages too many, {sum(self.less.values())} missing; {only}"
@@ -786,6 +988,9 @@ KNOWN = {
     "an error that comes up when code is made tells the line from before an edit": (lambda f, s: f.kind == "ERRORS" and f.is_only_place and not f.is_only_often, False),
     # Two threads read it. A new process does that, too.
     "an error is told twice, or once more as `error in a dependency`": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and (f.more or f.less) and f.is_only_often, False),
+    # The next two are only looked at with `--items`.
+    "a program is one of several by chance, in new processes too": (lambda f, s: f.kind in ("PROGRAM", "AGAIN") and f.is_chance and not f.more and not f.less, False),
+    "which errors are told, or how many, changes from run to run, in new processes too": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and f.is_chance, False),
     # `project: crate .. failed: Elsewhere`, and the check that has the error never tells it. Seldom, and a new process does it, too.
     "a build fails and names no error": (lambda f, s: f.kind in ("ERRORS", "AGAIN") and f.is_silent, False),
     # The same words, but nothing is wrong any more.
@@ -809,8 +1014,11 @@ class Step:
 class Row:
     """A row of edits of one project, right and wrong ones, in one process that stays, against new ones: `faults`, and `known`, the names of those in `KNOWN` with how often each was met."""
 
-    def __init__(self, project, args, length):
-        self.args, self.length, self.chance = args, length, random.Random(project.seed)
+    def __init__(self, project, args, length, deaf_to=None):
+        """`deaf_to`: a planted fault. The only sort of edit here is this one of `ITEM_EDITS`, and the process that stays is told nothing of it."""
+        self.args, self.length, self.chance, self.deaf_to = args, length, random.Random(project.seed), deaf_to
+        self.sorts = [deaf_to] if deaf_to else [*EDITS, *ITEM_EDITS, "older"] if project.has_items else [*EDITS, "older"]
+        self.made, self.changed = Counter(), Counter()  # by sort in `ITEM_EDITS`, of the steps with one edit: all, and those that changed a program or the errors
         self.project = project = project.copy()
         # Of crates that somebody works on all is said.
         for i, c in enumerate(project.calls):
@@ -834,43 +1042,62 @@ class Row:
             if file not in text:
                 path.unlink()
                 continue
+            path.parent.mkdir(exist_ok=True)
             path.write_text(text[file])
             if file.startswith("c/"):
                 c_library(path)
         self.text = text
 
     def step(self, goes_back):
+        """(what is changed, the texts after it), or None if no edit can be made. `put` has to follow."""
         chance, last = self.chance, self.good[-1]
         if goes_back or self.wrong and chance.random() < 0.7:
-            step = Step({f for f in {*last, *self.text} if last.get(f) != self.text.get(f)}, {"back"})
-            self.put(last)
-            return step
+            return Step({f for f in {*last, *self.text} if last.get(f) != self.text.get(f)}, {"back"}), last
         text, step = dict(self.text), Step(set(), set())
-        several = chance.random() < 0.15
+        several = not self.deaf_to and chance.random() < 0.15
+        tries = 0
         while len(step.sorts) < (chance.randint(2, 3) if several else 1):
-            sort = chance.choice([*EDITS, "older"])
-            if sort == "older":
-                file, old = chance.choice(files_of(self.project, CRATE)), chance.choice(self.good)
-                new = old[file]
-            else:
-                of, change = EDITS[sort]
-                there = [f for f in files_of(self.project, of) if f in text]
-                if several and (of in (READ, C) or sort.startswith("column")) or not there:
-                    continue
-                file = chance.choice(there)
-                new = change(text[file], chance)
-            if new is None or new == text[file] and sort != "touched" or file in step.files:
+            tries += 1
+            if tries > 1000:
+                return None
+            sort = chance.choice(self.sorts)
+            new = self.item_edit(sort, text) if sort in ITEM_EDITS else self.edit_of_one_file(sort, text, several)
+            if not new or not step.files.isdisjoint(new):
                 continue
-            if new is GONE:
-                del text[file]
-            else:
-                text[file] = new
-            step.files.add(file)
+            for file, put in new.items():
+                if put is GONE:
+                    del text[file]
+                else:
+                    text[file] = put
+            step.files.update(new)
             step.sorts.add(sort)
             if sort == "touched":
-                os.utime(self.project.top / file)
-        self.put(text)
-        return step
+                for file in new:
+                    os.utime(self.project.top / file)
+        return step, text
+
+    def edit_of_one_file(self, sort, text, several):
+        """{file: its new text, or GONE}, or None"""
+        chance = self.chance
+        if sort == "older":
+            file, old = chance.choice(files_of(self.project, CRATE)), chance.choice(self.good)
+            new = old[file]
+        else:
+            of, change = EDITS[sort]
+            there = [f for f in files_of(self.project, of) if f in text]
+            if several and (of in (READ, C) or sort.startswith("column")) or not there:
+                return None
+            file = chance.choice(there)
+            new = change(text[file], chance)
+        return None if new is None or new == text[file] and sort != "touched" else {file: new}
+
+    def item_edit(self, sort, text):
+        """The same, in the first crate, by chance, in which it can be made."""
+        crates = [f for f in files_of(self.project, CRATE) if f == "src/mac.rs" or "pub trait Seen" in text[f]]
+        for file in self.chance.sample(crates, len(crates)):
+            new = ITEM_EDITS[sort][1](text, file, self.chance)
+            if new and any(put != text.get(f) for f, put in new.items()):
+                return new
 
     def new_build(self):
         """What `Stays.build` gives and the programs, by a new process. The files of the other one stay as they are."""
@@ -937,7 +1164,7 @@ class Row:
         is_silent = not a or not b
         # If several crates have errors, one may end before another has told its own. It must be one that can have some.
         changed = {f for f in {*self.good[-1], *self.text} if self.good[-1].get(f) != self.text.get(f)}
-        is_far = "src/mac.rs" in changed or any(FAR.search(self.text.get(f, "")) for f in changed)
+        is_far = self.project.has_items or "src/mac.rs" in changed or any(FAR.search(self.text.get(f, "")) for f in changed)
         if a and b and (is_far or len(changed) > 1):
             every_text = "".join(self.text.values())
             due = [says for call, says in WHEN_MADE.items() if call in every_text]
@@ -969,11 +1196,20 @@ class Row:
                 self.faults.append(f"INVALID: {code}, {said(text)}")
                 return self
             self.programs = project.bytes()  # of the build before
+            before = code, text, self.programs  # by a new process
             for number in range(1, self.length + 1):
                 time.sleep(0.05)  # a file that was changed just before it was read is read again
-                step = self.step(goes_back)
+                found = self.step(goes_back)
+                if not found:
+                    break
+                step, after = found
                 self.edits.append(f"{number}: {step}")
-                code, text = stays.build()
+                if self.deaf_to in step.sorts:
+                    code, text = stays.build()
+                    self.put(after)
+                else:
+                    self.put(after)
+                    code, text = stays.build()
                 if code in (None, 75):
                     ends = Fault("DIED" if code is None else "RESTART", said(text) or f"exit {stays.process.poll()}")
                     goes_back = False
@@ -983,13 +1219,19 @@ class Row:
                     code, text = stays.build()
                 stayed = code, text, project.bytes()
                 self.memory.append(stays.memory())
-                if self.chance.random() < 0.2:
-                    again = self.compared((*stays.build(), project.bytes()), stayed, Step(set(), set()))
+                if not self.deaf_to and self.chance.random() < 0.2:
+                    once_more = *stays.build(), project.bytes()
+                    again = self.compared(once_more, stayed, Step(set(), set()))
                     for f in again:
+                        f.is_chance = self.by_chance(f, once_more, step)
                         f.kind = "AGAIN"
                     self.note(again, number, step)
                 new = self.new_build()
+                self.count(step, before, new)
+                before = new
                 faults = self.compared(stayed, new, step)
+                for f in faults:
+                    f.is_chance = self.by_chance(f, stayed, step)
                 are_known = self.note(faults, number, step)
                 if not are_known:
                     # What comes of it later is no other fault.
@@ -1005,6 +1247,36 @@ class Row:
         finally:
             stays.end()
         return self
+
+    def by_chance(self, fault, stayed, step):
+        """Is it chance what new processes make of this text, and could one of them have given what STAYED has?"""
+        if self.deaf_to or not self.project.has_items or fault.kind not in ("ERRORS", "PROGRAM"):
+            return False
+        ours, told = self.errors(stayed), []
+        open_programs = set(stayed[2])
+        for _ in range(30):
+            new = self.new_build()
+            if all(f.kind != fault.kind for f in self.compared(stayed, new, step)):
+                return True
+            told.append(self.errors(new))
+            open_programs = {name for name in open_programs if new[2].get(name) != stayed[2][name]}
+            # Each program may be one of several, whatever the others are.
+            if fault.kind == "PROGRAM" and not open_programs:
+                return True
+            # Of the errors in one crate each process tells some. Those that all tell must not be missing.
+            if fault.kind == "ERRORS" and set.intersection(*told) <= ours <= set.union(*told):
+                return True
+        return False
+
+    def errors(self, build):
+        return {m for l in messages(build[1]).values() for m in l if m.startswith("error")}
+
+    def count(self, step, before, after):
+        """Has this edit made a difference? Both are what new processes gave."""
+        for sort in step.sorts & {*ITEM_EDITS} if len(step.sorts) == 1 else ():
+            errors = [self.errors(build) for build in (before, after)]
+            self.made[sort] += 1
+            self.changed[sort] += (before[0], errors[0]) != (after[0], errors[1]) or after[0] == 0 and before[2] != after[2]
 
     def growth(self):
         l = self.memory
@@ -1068,7 +1340,7 @@ def examine(project, args, only=None):
 
 def case(seed, args):
     with tempfile.TemporaryDirectory(prefix=f"project-{seed}-") as folder:
-        project = Project(seed, args.without)
+        project = Project(seed, args.without, args.items)
         project.write(Path(folder))
         fault = examine(project, args)
         if fault and args.reduce and fault[0] != "INVALID":
@@ -1085,11 +1357,11 @@ def case(seed, args):
         return seed, len(project.calls), fault
 
 
-def row(seed, args):
+def row(seed, args, deaf_to=None):
     with tempfile.TemporaryDirectory(prefix=f"edits-{seed}-") as folder:
-        project = Project(seed, args.without)
+        project = Project(seed, args.without, args.items or deaf_to is not None)
         project.top = Path(folder)
-        r = Row(project, args, args.edits).go()
+        r = Row(project, args, args.edits, deaf_to).go()
         if r.faults and args.keep:
             to = Path(args.keep) / str(seed)
             shutil.rmtree(to, ignore_errors=True)
@@ -1098,10 +1370,38 @@ def row(seed, args):
         return r
 
 
+def told_of_items(rows):
+    """Prints how many edits of each sort in `ITEM_EDITS` were made and made a difference. True if one did so too seldom."""
+    made, changed = sum((r.made for r in rows), Counter()), sum((r.changed for r in rows), Counter())
+    least = max(1, sum(made.values()) // len(ITEM_EDITS) // LEAST_SHARE)
+    few = [sort for sort in ITEM_EDITS if changed[sort] < least]
+    for sort, (kind, _) in ITEM_EDITS.items():
+        print(f"{kind}, {sort}: {changed[sort]} of {made[sort]} edits changed a program or the errors{f', and it has to be {least}' if sort in few else ''}")
+    return bool(few)
+
+
+def planted(args):
+    """For each sort in `ITEM_EDITS`: is it found out if the process that stays is told nothing of the edits?"""
+
+    def first(sort):
+        for seed in range(args.seed, args.seed + args.n):
+            r = row(seed, args, deaf_to=sort)
+            if r.edits and r.faults:
+                return f"{sort}: found in project {seed}, {r.faults[0]}"
+
+    with ThreadPoolExecutor(args.jobs) as pool:
+        found = dict(zip(ITEM_EDITS, pool.map(first, ITEM_EDITS)))
+    for sort, what in found.items():
+        print(what or f"{sort}: NOT FOUND in {args.n} projects")
+    print(f"{sum(map(bool, found.values()))} of {len(found)} planted faults were found")
+    return not all(found.values())
+
+
 def only_edits(args):
-    known, faults, edits, invalid = Counter(), 0, 0, 0
+    known, faults, edits, invalid, rows = Counter(), 0, 0, 0, []
     with ThreadPoolExecutor(args.jobs) as pool:
         for r in pool.map(lambda s: row(s, args), range(args.seed, args.seed + args.n)):
+            rows.append(r)
             known += r.known
             faults += len(r.faults) if r.edits else 0
             invalid += not r.edits
@@ -1112,9 +1412,10 @@ def only_edits(args):
         if args.known and is_met and not known[name]:
             print("    It is not there any more: take it out of `KNOWN`.")
             faults += 1
+    has_few = args.items and told_of_items(rows)
     print(f"{args.n} projects ({invalid} invalid), {edits} edits: {faults} faults that are not known")
     # Now and then rustc refuses a project, too. Without --only-edits it is asked.
-    return faults > 0 or invalid > args.n / 10
+    return faults > 0 or invalid > args.n / 10 or has_few
 
 
 def main():
@@ -1128,6 +1429,8 @@ def main():
     parser.add_argument("--edits", type=int, default=4, metavar="N", help="so many edits of each project, against new processes")
     parser.add_argument("--only-edits", action="store_true", help="nothing but these; tells all faults and how the memory grows")
     parser.add_argument("--known", action="store_true", help="with --only-edits: it is a fault, too, if one that is in `KNOWN` for every run is not met")
+    parser.add_argument("--items", action="store_true", help="also edits of types, signatures, impls, macros and modules (`ITEM_EDITS`), in other projects")
+    parser.add_argument("--planted", action="store_true", help="for each sort in `ITEM_EDITS`: a process that is told nothing of such edits has to be found out")
     parser.add_argument("-v", "--verbose", action="store_true", help="each fault after an edit, also known ones")
     parser.add_argument("--without", type=lambda x: x.split(","), default=[], help=f"parts to leave out: {', '.join(PARTS)}, tests")
     args = parser.parse_args()
@@ -1135,6 +1438,8 @@ def main():
     if shutil.disk_usage(tempfile.gettempdir()).free < 2 << 30:
         sys.exit("projectfuzz: less than 2 GB are free: all would fail")
     subprocess.run([args.derust, "--make-std"], capture_output=True, timeout=600)
+    if args.planted:
+        sys.exit(planted(args))
     if args.only_edits:
         sys.exit(only_edits(args))
     count, crates = Counter(), 0
