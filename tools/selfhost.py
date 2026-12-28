@@ -53,10 +53,12 @@ def build(compiler, folder, optimised):
 
 
 def flags(file):
-    """The options that a test wants for itself."""
+    """The options and the edition that a test wants for itself."""
     with open(file, errors="replace") as f:
-        first = f.readline()
-    return shlex.split(first[len("// flags: "):]) if first.startswith("// flags: ") else []
+        text = f.read()
+    own = shlex.split(text.split("\n", 1)[0][len("// flags: "):]) if text.startswith("// flags: ") else []
+    edition = re.search(r"(?m)^// edition: *(\d+)", text)
+    return own + (["--edition", edition[1]] if edition else [])
 
 
 def compile_test(compiler, cache, file, options, output):
