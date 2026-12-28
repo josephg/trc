@@ -14,7 +14,7 @@ lifetime-may-not-live-long-enough: fn f<'a,'b,L:for<'x> Lf<&'x u8>>(l:&L,x:&'a u
 E0212: fn f<T>(a:T,b:&T)->T::Output where T:for<'a> Add<&'a T> { a+b }
 E0212: fn f<T>(a:T,b:T)->T::Output where T:for<'a> Add<&'a T> { a+&b }
 ok: fn f<'a,T>(a:T,b:&'a T)->T::Output where T:Add<&'a T> { a+b }
-E0597 BUT E0310: fn f<'a,T>(a:T,b:T)->T::Output where T:Add<&'a T> { a+&b }
+E0597: fn f<'a,T>(a:T,b:T)->T::Output where T:Add<&'a T> { a+&b }
 ok: fn f<T:Clone>(a:&T,b:&T)->T where T:for<'a> Add<&'a T,Output=T> { a.clone()+b }
 ok: fn f<T>(a:T,b:T)->T where T:for<'a> Add<&'a T,Output=T> { let c=a+&b; drop(b); c }
 E0505: fn f<T>(a:T,b:T) where T:for<'a> Add<&'a T> { let c=a+&b; drop(b); drop(c); }

@@ -527,7 +527,8 @@ impl Fx<'_> {
         let around = self.psc.len();
         let gat = self.gat;
         let mut names = vec![];
-        let q = if g.tok(list) == k::EQ {
+        let own = g.tok(list) != k::EQ && g.tok(list) != kw(s::WHERE);
+        let mut q = if !own {
             list
         } else {
             g.generics(list, |name, at| {
@@ -543,6 +544,15 @@ impl Fx<'_> {
             self.gat = list;
             g.skip_angles(list)
         };
+        // `type Item where Self: Copy = u8;`, as it once was.
+        let front = if g.tok(q) == kw(s::WHERE) { q } else { 0 };
+        while front != 0 && !matches!(g.tok(q), k::EQ | k::SEMI | k::EOF) {
+            q = match g.tok(q) {
+                k::LT => g.skip_angles(q),
+                t if matches!(t.kind(), k::LP | k::LB | k::NTO) => q + t.payload() + 1,
+                _ => q + 1,
+            };
+        }
         // Glued to what ends the list, as in `type Item<'a>=&'a u8;`.
         let starts = matches!(g.tok(q), k::EQ | k::GE | k::SHREQ);
         (self.p, self.half, self.halfo) = (q + 1, false, false);
@@ -555,7 +565,7 @@ impl Fx<'_> {
                     hidden = std::mem::take(&mut fx.trees.hidden);
                     let (nodes, wh) = (fx.trees.nodes.len(), if fx.t() == kw(s::WHERE) { fx.p } else { 0 });
                     (fx.trees.gives, fx.trees.demands) = (false, Some(vec![]));
-                    fx.read_demands(&[if q == list { 0 } else { list }, wh]);
+                    fx.read_demands(&[if own { list } else { 0 }, front, wh]);
                     demands = fx.trees.demands.take()?;
                     fx.trees.nodes.truncate(nodes);
                     Some(())
@@ -1939,6 +1949,10 @@ impl Fx<'_> {
             ..Default::default()
         })
     }
+    /// The type that impl number `i` is for.
+    pub(super) fn type_of_header(&mut self, i: usize) -> Option<Ty> {
+        Some(self.header_laid(i)?.header.me)
+    }
     /// The header of impl number `i` as a signature, with what follows from its types, and what the trait is given.
     pub(super) fn sig_of_impl(&mut self, i: usize) -> Option<Sig> {
         let x = self.header_laid(i)?;
@@ -1994,7 +2008,7 @@ impl Fx<'_> {
         let g = self.g;
         self.tl.known.items.insert(it, None);
         let r = if g.tok(g.atys[it].tok) == k::COLON {
-            let laid = self.read_in(g.traits[g.trait_of(it)].module, |fx| fx.lay_out_item(it));
+            let laid = self.read_in(g.traits[g.trait_of(it)].module, |fx| fx.lay_out_item(it, true));
             self.or_gap(laid, String::new).map(|said| Rc::new(said.asks))
         } else {
             None
@@ -2008,12 +2022,27 @@ impl Fx<'_> {
         if g.tok(g.atys[it].tok) != k::COLON {
             return vec![];
         }
-        let laid = self.read_in(g.traits[g.trait_of(it)].module, |fx| fx.lay_out_item(it));
+        let laid = self.read_in(g.traits[g.trait_of(it)].module, |fx| fx.lay_out_item(it, true));
         let said = self.or_gap(laid, String::new).unwrap_or_default();
         let itself = self.item_itself(it);
         said.lasting.iter().filter(|x| x.0 == itself).map(|x| x.2).collect()
     }
-    fn lay_out_item(&mut self, it: ATyId) -> Result<Said, Gap> {
+    /// What is known where a trait says something of its associated type `it`: `type Item<'a> where Self: 'a`.
+    pub(super) fn sig_of_item(&mut self, it: ATyId) -> Option<Sig> {
+        let g = self.g;
+        let mut r = (*self.sig_of_trait(g.trait_of(it))).clone();
+        let laid = self.read_in(g.traits[g.trait_of(it)].module, |fx| fx.lay_out_item(it, false));
+        let said = self.or_gap(laid, String::new)?;
+        r.n += g.own_life_count(it);
+        r.outlives.extend(said.outlives);
+        r.types.extend(said.types);
+        let (asks, whole): (Vec<Ask>, Vec<Ask>) = said.asks.into_iter().partition(|a| a.own.is_empty());
+        r.asks.extend(asks);
+        r.whole.extend(whole);
+        Some(r)
+    }
+    /// The bounds on an associated type, or `of_itself` is false: what its own list and `where` ask.
+    fn lay_out_item(&mut self, it: ATyId, of_itself: bool) -> Result<Said, Gap> {
         let g = self.g;
         let (a, tr) = (&g.atys[it], g.trait_of(it));
         self.enter_trait(tr, &g.traits[tr]);
@@ -2030,7 +2059,13 @@ impl Fx<'_> {
             self.gat = a.gt & !GC;
         }
         let itself = self.item_itself(it);
-        let demands = self.demands_by(|fx| fx.demands_of(itself, a.tok + 1));
+        let demands = self.demands_by(|fx| {
+            if of_itself {
+                fx.demands_of(itself, a.tok + 1)
+            } else {
+                fx.read_demands(&[g.own_life_list(it), g.find_where(a.tok)])
+            }
+        });
         let demands = demands.ok_or("the bounds of an associated type not read")?;
         self.start_record(&[], None);
         let (mut w, mut lifes) = self.in_trait(tr);

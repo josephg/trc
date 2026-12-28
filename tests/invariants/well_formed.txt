@@ -27,7 +27,7 @@ E0597: fn f<'a>() { let l=1u8; let y=Some::<&'static u8>(&l); }
 E0597 BUT ok: fn f<'a>() { let l=1u8; let c=Some::<&'static u8>; c(&l); }
 E0597: fn f() { let l=1u8; let (y,_):(&'static u8,u8)=(&l,1); }
 E0597: fn f() { let l=1u8; let _:&'static u8=&l; }
-E0478 BUT ok: trait Wed<'t>:'t {} struct We<'k,'s>(Box<dyn Wed<'k>+'s>);
+E0478: trait Wed<'t>:'t {} struct We<'k,'s>(Box<dyn Wed<'k>+'s>);
 ok: enum En<'a,T>{A(Req<'a,T>)} struct Req<'a,T:'a>(&'a T);
 ok: struct S1<'a,'b>{x:&'a &'b u8}
 E0491: trait Tx{type A;} impl<'a> Tx for &'a u8{type A=&'static &'a u8;}

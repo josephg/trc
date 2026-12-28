@@ -370,7 +370,7 @@ impl Maker<'_, '_> {
                 let mut x = b;
                 while x != a {
                     let e = &s.edges[by[x as usize] as usize];
-                    if matches!(e.why, Why::Predicate | Why::Same | Why::Header) {
+                    if matches!(e.why, Why::Predicate | Why::Same | Why::Item | Why::Header) {
                         return Some(e.tk);
                     }
                     x = e.long;

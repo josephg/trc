@@ -274,6 +274,10 @@ pub struct Known {
     pub traits_laid: HashMap<TraitId, Rc<lay::TraitLaid>>,
     /// See `Fx::heard`.
     pub unread: Vec<(&'static std::panic::Location<'static>, String)>,
+    /// Is one of these an error in the text?
+    pub misread: bool,
+    /// What the fields of a struct ask is added to its bounds, but not what an object asks in them.
+    pub in_fields: bool,
     /// See `dropck.rs`: per type, and per struct or enum.
     pub drops: HashMap<Ty, Option<Rc<[bool]>>>,
     /// Per type: does its drop use what closures in it have captured?
@@ -999,6 +1003,7 @@ impl Fx<'_> {
                 e.raise();
             }
             let at = self.g.srcpos(e.tok);
+            self.tl.known.misread = true;
             self.tl.known.unread.push((
                 by,
                 format!("{} ({}:{})", e.msg, self.g.cut(at).map_or("", |c| c.file.path), self.g.place(at).0),
@@ -1475,6 +1480,31 @@ impl Fx<'_> {
             .and_then(|c| c.items.iter().find(|x| x.0 == t))
             .map_or(t, |x| x.1)
     }
+    /// The same for the types that the associated type `t` is given: `<&'a Vec<T> as Tr>::Of` says `T: 'a`, too. `own`
+    /// are its slots.
+    fn implied_in_args(&mut self, t: Ty, own: &[u32], out: &mut Vec<(u32, u32)>, types: &mut Vec<(Ty, u32)>) {
+        let g = self.g;
+        let Some(Tk::Proj(it, a)) = g.itself(t).filter(|_| mods(t) == 0) else {
+            return;
+        };
+        if g.is_hidden(it) {
+            return;
+        }
+        let mut own = own.iter().skip((g.own_life_count(it) + g.trait_life_count(it)) as usize);
+        let (of, more) = self.item_args(it, a);
+        let of = g.trargs(g.trait_of(it), &of).to_vec();
+        let (mut lives, mut lasting) = (vec![], vec![]);
+        for t in of.into_iter().chain(more) {
+            let mut p = Pat::default();
+            self.unknown(t, &mut p.l, &mut p.tys);
+            for x in p.l.iter_mut().filter(|x| **x == UNKNOWN) {
+                *x = own.next().copied().unwrap_or(UNKNOWN);
+            }
+            self.implied(t, &p.l, &p.tys, &mut lives, &mut lasting);
+        }
+        out.extend(lives.into_iter().filter(|x| x.1 != UNKNOWN));
+        types.extend(lasting.into_iter().filter(|x| x.1 != UNKNOWN));
+    }
     /// What a type that exists says of its lifetimes: all in `&'a T` outlive `'a`, and what a struct asks for holds.
     /// `l` is as in `Pat`.
     pub(super) fn implied(
@@ -1490,6 +1520,9 @@ impl Fx<'_> {
         // `<T as Tr<'a>>::Of` may be known here, as `&'a T`: what that says holds, though which lifetimes it has is not
         // known.
         if o.open && !t.is_local() && matches!(self.g.kind(t), Tk::Proj(..)) {
+            if let [_, own @ ..] = l {
+                self.implied_in_args(t, own, out, types);
+            }
             let u = self.known_here(t);
             if u != t && !u.is_local() && !self.opened(u).open {
                 let (mut l, mut tys) = (vec![], vec![]);
@@ -1504,6 +1537,7 @@ impl Fx<'_> {
         // Or the type is as it is known, and `l` as the text has it.
         if let ([x, own @ ..], [of]) = (l, tys) {
             if matches!(slot(*x), Slot::Proj(_)) && own.len() == self.opened(*of).n as usize {
+                self.implied_in_args(*of, own, out, types);
                 let (mut l, mut tys) = (vec![], vec![]);
                 self.unknown(t, &mut l, &mut tys);
                 if !matches!(l[..], [x, ..] if matches!(slot(x), Slot::Proj(_))) {
@@ -1521,11 +1555,24 @@ impl Fx<'_> {
             self.implied(*t, part, tys, out, types);
             parts.push(part);
         }
-        // An object of a `trait Tr: 'static` lives for ever, whatever its type says.
-        if let ([x, ..], Tk::Dyn(d, ..)) = (own, self.g.itself(t).unwrap_or(Tk::Prim)) {
-            let tr = self.g.shape(d).0;
-            if *x != STATIC && *x < BOUND && tr.is_some_and(|tr| self.trait_lives(tr, 0) == 1) {
-                out.push((*x, STATIC | PERHAPS));
+        // An object of a `trait Tr<'a>: 'a` lives as long as that, whatever its type says.
+        if let ([x, lifes @ ..], Tk::Dyn(d, ..)) = (own, self.g.itself(t).unwrap_or(Tk::Prim)) {
+            let tr = self
+                .g
+                .shape(d)
+                .0
+                .filter(|_| *x != STATIC && *x < BOUND && !self.tl.known.in_fields);
+            if let Some(tr) = tr.filter(|tr| self.trait_lives(*tr, 0) != 0) {
+                let n = self.g.traits[tr].np as usize - 1;
+                let given = Ask {
+                    lifes: lifes.to_vec(),
+                    types: o.parts.iter().take(n).copied().collect(),
+                    args: parts.iter().take(n).map(|l| Pat { l: l.to_vec(), tys: tys.to_vec() }).collect(),
+                    ..Ask::plain(t::PARAM0, tr)
+                };
+                let mut lives = vec![];
+                self.selves_live(&given, 0, &mut lives);
+                out.extend(lives.into_iter().filter(|y| *y < BOUND).map(|y| (*x, y)));
             }
         }
         // The text says `T::Elem`, which a bound says is `L` or `Vec<L>`: then it is `L` that lives so long.
@@ -1743,6 +1790,26 @@ impl Fx<'_> {
             }
         }
         None
+    }
+    /// How long the types of the trait in `a` live, as it says itself or one above it.
+    fn selves_live(&mut self, a: &Ask, depth: u32, out: &mut Vec<u32>) {
+        if self.trait_lives(a.tr, 0) == 1 {
+            return out.push(STATIC);
+        }
+        for (t, y) in &self.sig_of_trait(a.tr).types {
+            if *t == t::PARAM0 {
+                let given = a.lifes.get((*y as usize).wrapping_sub(1)).copied();
+                out.push(if *y == STATIC { STATIC } else { given.unwrap_or(UNKNOWN) });
+            }
+        }
+        if depth > 8 {
+            return;
+        }
+        for sup in self.known_supers(a.tr).iter() {
+            if let Some(sup) = self.ask_of(sup, a) {
+                self.selves_live(&sup, depth + 1, out);
+            }
+        }
     }
     /// What the associated type `name` is as the bound `a` says, or a trait above its trait: `trait Digits<'a>:
     /// Iterator<Item = &'a u8>`.
@@ -2016,7 +2083,9 @@ impl Fx<'_> {
         loop {
             let old = r.outlives.len() + r.types.len();
             for (f, p) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&r.l) {
+                self.tl.known.in_fields = true;
                 self.implied(f.ty, &p.l, &p.tys, &mut r.outlives, &mut r.types);
+                self.tl.known.in_fields = false;
             }
             r.outlives.sort();
             r.outlives.dedup();

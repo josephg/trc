@@ -16,6 +16,9 @@ static ERRORS: AtomicBool = AtomicBool::new(false);
 static CRASHES: Mutex<Vec<String>> = Mutex::new(vec![]);
 static UNDECIDED: Mutex<Vec<String>> = Mutex::new(vec![]);
 
+pub fn has_errors() -> bool {
+    ERRORS.load(Relaxed)
+}
 /// From now on a crash takes the place of no error.
 pub fn errors_are_known() {
     ERRORS.store(true, Relaxed);

@@ -45,7 +45,18 @@ impl Items {
     pub fn check(&self, fx: &mut Fx) {
         while let Some(l) = self.list.chunks(FEW).nth(self.next.fetch_add(1, Relaxed)) {
             for x in l {
-                let found = guard(|| fx.declaration(*x)).unwrap_or_else(|e| vec![e]);
+                let found = match guard(|| fx.declaration(*x)) {
+                    Ok(found) => found,
+                    // An error in its text is told already, or will be: that no more can be said of it is no news.
+                    Err(e)
+                        if fx.tl.known.misread
+                            && crate::internal::has_errors()
+                            && e.msg.starts_with(borrowck::UNDECIDED) =>
+                    {
+                        vec![]
+                    }
+                    Err(e) => vec![e],
+                };
                 if !found.is_empty() {
                     self.errs.lock().unwrap().extend(found);
                 }
@@ -66,6 +77,8 @@ struct Place {
     /// Its lifetimes and type parameters, each for itself.
     own: Vec<u32>,
     params: Vec<Ty>,
+    /// How many more lifetimes there are in its types, of which nothing is known: any will do.
+    any: u32,
     errs: Vec<CompileError>,
 }
 impl Place {
@@ -75,17 +88,15 @@ impl Place {
             own: (1..here.n).collect(),
             params: (0..np).map(Ty::param).collect(),
             here: Rc::new(here),
+            any: 0,
             errs: vec![],
         }
     }
     fn lives(&self) -> Lives {
         let mut s = Lives::given(self.here.n);
         s.sig = Some(self.here.clone());
+        (0..self.any).for_each(|_| drop(s.fresh()));
         s
-    }
-    /// What its type parameters hold: nobody knows, so nothing.
-    fn none(&self) -> Vec<&'static [u32]> {
-        vec![&[]; self.params.len()]
     }
 }
 /// A trait with what it is given, `Self` first.
@@ -104,7 +115,8 @@ impl Fx<'_> {
                 self.enter_wf_adt(a);
                 self.known_here_by(|m| m.adt(a))
             }
-            Item::Impl(i) => {
+            // One whose header has an error is not known, and nor is one that says of an item that it is itself.
+            Item::Impl(i) if !self.is_broken(g.impl_at(i)) => {
                 self.enter_header(i);
                 self.known_here_by(|m| m.header(i))
             }
@@ -113,7 +125,7 @@ impl Fx<'_> {
                 self.assume_self(tr);
                 self.known_here_by(|m| m.trait_(tr))
             }
-            Item::Fn(f) if self.has_text(f) && g.fns[f].constructs().is_none() => {
+            Item::Fn(f) if self.has_text(f) && g.fns[f].constructs().is_none() && !self.is_unread(&g.fns[f]) => {
                 let fun = &g.fns[f];
                 self.enter_wf(0, 0, Some(fun), fun.sig);
                 self.module = fun.module;
@@ -133,6 +145,25 @@ impl Fx<'_> {
             _ => None,
         };
         place.map_or(vec![], |p| p.errs)
+    }
+    /// The same for a fn: it does not have the parameters that it declares.
+    fn is_unread(&self, fun: &Func) -> bool {
+        let list = own_list(self.g, fun.sig);
+        list != 0 && crate::internal::has_errors() && self.g.generics(list, |_, _| {}).0 > fun.np as u32
+    }
+    fn is_broken(&self, x: &Impl) -> bool {
+        let g = self.g;
+        if x.for_tok == 0 {
+            return false;
+        }
+        let ti = &g.timpls[x.id];
+        let items = (0..g.traits[ti.tr].nt).map(|k| g.traits[ti.tr].t0.nth(k));
+        let itself = |it: ATyId| {
+            let is = g.iitems[(ti.items + g.iitem(it.def(), ti.tr)) as usize];
+            is.is_some()
+                && matches!(g.itself(is.ty()), Some(Tk::Proj(x, a)) if mods(is.ty()) == 0 && x == it && a == ti.args)
+        };
+        ti.tok == 0 || items.into_iter().any(itself)
     }
     /// The bounds of impl number `i` hold.
     fn enter_header(&mut self, i: usize) {
@@ -173,6 +204,7 @@ impl Maker<'_, '_> {
         let mut here = Sig {
             asks: f.sig.asks.clone(),
             whole: f.sig.whole.clone(),
+            names: f.sig.names.clone(),
             n: f.n,
             ..Default::default()
         };
@@ -184,7 +216,7 @@ impl Maker<'_, '_> {
         for ((x, p), at) in g.fields.slice(a.f0 as usize, a.nf as usize).iter().zip(&f.l).zip(&f.at) {
             self.type_at(&mut place, x.ty, p, *at);
         }
-        self.wheres(&mut place, a.tok);
+        self.wheres(&mut place, (a.b0, a.nb), a.tok);
         Some(place)
     }
     /// The header of an impl and its associated types. What the type and the arguments of the trait ask of lifetimes is
@@ -196,8 +228,9 @@ impl Maker<'_, '_> {
         let (me, of) = (here.me.clone()?, here.of_impl.clone());
         let Some(of) = of.filter(|_| x.for_tok != 0) else {
             let np = if x.gt == 0 { 0 } else { g.generics(x.gt, |_, _| {}).0 };
-            let ty = self.type_of_impl(x)?;
+            let ty = self.fx.type_of_header(i)?;
             let mut place = Place::new(here, np);
+            self.granted(&mut place, ty, &me);
             self.type_at(&mut place, ty, &me, x.ty_tok);
             return Some(place);
         };
@@ -228,13 +261,14 @@ impl Maker<'_, '_> {
                     a
                 }
                 None => {
+                    self.granted(&mut place, *ty, p);
                     self.type_at(&mut place, *ty, p, at);
-                    self.asked(&mut s, p, *ty, &place.own, &place.none(), &place.params)?
+                    self.own_type(&mut s, p, *ty, &mut place)?
                 }
             };
             given.of.push(a);
         }
-        self.wheres(&mut place, x.ty_tok);
+        self.wheres(&mut place, (ti.b0, ti.nb), x.ty_tok);
         if ti.neg {
             return Some(place);
         }
@@ -246,11 +280,22 @@ impl Maker<'_, '_> {
             let Some(item) = laid.items.iter().find(|x| x.name == a.name) else {
                 continue;
             };
+            // What an `impl Trait` is and has the fn says that defines it.
+            let mut hidden = vec![];
+            self.opaques_in(item.ty, &mut 0, &mut hidden);
+            if !hidden.is_empty() {
+                continue;
+            }
             let mut here = (*place.here).clone();
             here.n = item.n;
             here.outlives.extend_from_slice(&item.outlives);
             here.types.extend_from_slice(&item.types);
             let mut inner = Place::new(here, np + a.np);
+            // Those of the item come before the ones that nothing is known of.
+            inner.any = place.any;
+            let behind = |x: &u32| if (n..BOUND).contains(x) { x - n + item.n } else { *x };
+            let of = given.of.iter().map(|x| Full { ty: x.ty, l: x.l.iter().map(behind).collect() });
+            let given = Given { tr: ti.tr, lifes: given.lifes.clone(), of: of.collect() };
             if self.type_at(&mut inner, item.ty, &item.p, item.at) {
                 let own: Vec<u32> = item.own.iter().copied().filter(|x| *x >= n).collect();
                 self.item_holds(&mut inner, &given, it, &own, (item.ty, &item.p), item.at);
@@ -259,21 +304,21 @@ impl Maker<'_, '_> {
         }
         Some(place)
     }
-    /// The type that an impl without a trait is for.
-    fn type_of_impl(&self, x: &Impl) -> Option<Ty> {
-        let g = self.g;
-        let ty = g.items(x).iter().find_map(|i| match dk(i.1) {
-            d::FN => Some(g.fns[FnId::of(i.1)].self_ty),
-            d::CONST => Some(g.consts[ConstId::of(i.1)].self_ty),
-            _ => None,
-        });
-        ty.filter(|t| *t != Ty::NONE)
-    }
     fn trait_(&mut self, tr: TraitId) -> Option<Place> {
         let g = self.g;
         let t = &g.traits[tr];
         let mut place = Place::new((*self.fx.sig_of_trait(tr)).clone(), t.np);
-        self.wheres(&mut place, t.tok);
+        self.wheres(&mut place, (t.b0, t.nb), t.tok);
+        for it in (0..t.nt).map(|k| t.t0.nth(k)).filter(|it| g.tok(g.atys[*it].tok) == k::COLON) {
+            let a = &g.atys[it];
+            let (Some(here), Some(asks)) = (self.fx.sig_of_item(it), self.fx.known_item(it)) else {
+                continue;
+            };
+            self.fx.assume_all(g.bounds.slice(a.w0 as usize, a.nw as usize));
+            let mut inner = Place::new(here, t.np + a.np);
+            self.asks_hold(&mut inner, &asks, g.bounds.slice(a.b0 as usize, a.nb as usize), a.tok + 1);
+            place.errs.append(&mut inner.errs);
+        }
         Some(place)
     }
     /// The signature of a fn. What its types ask of lifetimes is asked of who calls it.
@@ -283,15 +328,19 @@ impl Maker<'_, '_> {
         let sig = self.fx.known_sig(f)?;
         let mut place = Place::new((*sig).clone(), fun.np as u32);
         let types: Vec<Ty> = g.list(fun.params).to_vec();
+        let shows = sig.hides.is_none() && sig.out.is_none();
+        for (ty, p) in types.iter().zip(&sig.params).chain(shows.then_some((&fun.ret, &sig.ret))) {
+            self.granted(&mut place, *ty, p);
+        }
         for (i, (ty, p)) in types.iter().zip(&sig.params).enumerate() {
             let at = crate::spans::sig_type(g, fun.sig, i as u32);
             self.type_at(&mut place, *ty, p, at);
         }
-        if sig.hides.is_none() && sig.out.is_none() {
+        if shows {
             let at = fun.sig + g.tok(fun.sig).payload() + 2;
             self.type_at(&mut place, fun.ret, &sig.ret, at);
         }
-        self.wheres(&mut place, fun.sig);
+        self.wheres(&mut place, (fun.b0, fun.nb.into()), fun.sig);
         Some(place)
     }
     fn constant_type(&mut self, c: ConstId) -> Option<Place> {
@@ -303,6 +352,32 @@ impl Maker<'_, '_> {
     }
 
     // ------------------------------------------------------------ what is asked
+    /// The type `ty` that an item names, where `p` says its lifetimes.
+    fn own_type(&mut self, s: &mut Lives, p: &Pat, ty: Ty, place: &mut Place) -> Option<Full> {
+        let known = self.known_as(ty, &place.params)?;
+        let lost = s.lost.len();
+        let mut r = self.in_own_terms(s, p, known);
+        if r.is_none() {
+            // An impl may say what it is.
+            s.lost.truncate(lost);
+            r = self.asked(s, p, ty, &place.own, &vec![&[][..]; place.params.len()], &place.params);
+        }
+        if r.is_none() {
+            s.lose([ty, known]);
+        }
+        place.any = s.n - place.here.n;
+        r
+    }
+    /// What the type `ty` asks of lifetimes is known here, since who names the item sees to it.
+    fn granted(&mut self, place: &mut Place, ty: Ty, p: &Pat) {
+        let mut s = place.lives();
+        if let Some(a) = self.own_type(&mut s, p, ty, place) {
+            let q = self.pattern_of(&a);
+            let mut here = (*place.here).clone();
+            self.fx.implied(a.ty, &q.l, &q.tys, &mut here.outlives, &mut here.types);
+            (place.known, place.here) = (outlived(&here), Rc::new(here));
+        }
+    }
     /// The type `ty` stands at `tk`. True if all holds that it asks.
     fn type_at(&mut self, place: &mut Place, ty: Ty, p: &Pat, tk: u32) -> bool {
         let g = self.g;
@@ -310,12 +385,16 @@ impl Maker<'_, '_> {
             return true;
         }
         let mut s = place.lives();
-        let Some(a) = self.asked(&mut s, p, ty, &place.own, &place.none(), &place.params) else {
+        let Some(a) = self.own_type(&mut s, p, ty, place) else {
             self.answered(&s);
             return true;
         };
         self.answered(&s);
-        let wrong = self.wrong_in(place, &a, tk);
+        self.is_well(place, &a, tk)
+    }
+    /// The same for a type whose lifetimes are known.
+    fn is_well(&mut self, place: &mut Place, a: &Full, tk: u32) -> bool {
+        let wrong = self.wrong_in(place, a, tk);
         if let Some(wrong) = &wrong {
             self.refuse(place, *wrong, tk);
         }
@@ -392,11 +471,12 @@ impl Maker<'_, '_> {
                 CompileError::new(tk, msg).with_code(code)
             }
             Wrong::Same => CompileError::new(tk, "incompatible lifetime on type"),
+            Wrong::Item => CompileError::new(tk, "mismatched types"),
             Wrong::Life => CompileError::new(tk, "lifetime bound not satisfied"),
             Wrong::Unlike(x) => {
-                let name = place.here.names.iter().find(|n| n.1 == x).map_or("'_", |n| self.g.name(n.0));
+                let name = place.here.names.iter().find(|n| n.1 == x).map_or("_", |n| self.g.name(n.0));
                 let msg = format!(
-                    "cannot infer an appropriate lifetime for lifetime parameter `{name}` due to conflicting \
+                    "cannot infer an appropriate lifetime for lifetime parameter `'{name}` due to conflicting \
                         requirements"
                 );
                 CompileError::new(tk, msg).with_code(803)
@@ -413,9 +493,34 @@ impl Maker<'_, '_> {
         });
     }
     /// The types in the bounds of the place, and what the traits there ask of their arguments.
-    fn wheres(&mut self, place: &mut Place, tk: u32) {
-        let here = place.here.clone();
-        for a in here.asks.iter().chain(&here.whole) {
+    fn wheres(&mut self, place: &mut Place, bounds: (u32, u32), tk: u32) {
+        let asks: Vec<Ask> = place.here.asks.iter().chain(&place.here.whole).cloned().collect();
+        self.asks_hold(place, &asks, self.g.bounds.slice(bounds.0 as usize, bounds.1 as usize), tk);
+    }
+    /// The same for these `asks`, of which `bounds` has the types.
+    fn asks_hold(&mut self, place: &mut Place, asks: &[Ask], bounds: &[Bound], tk: u32) {
+        let g = self.g;
+        // `St<T>: Copy` says nothing of lifetimes, and is not in `asks`.
+        for b in bounds.iter().filter(|b| b.tr.is_trait() && !is_fn_trait(b.tr)) {
+            let tr = b.tr.expect_trait();
+            let types = g.trargs(tr, &b.args).to_vec();
+            if g.traits[tr].lt != 0
+                || types.iter().any(|t| self.slots(*t) != 0)
+                || types
+                    .iter()
+                    .all(|t| matches!(g.itself(*t), Some(Tk::Param(_) | Tk::Proj(..)) if mods(*t) == 0))
+                || asks
+                    .iter()
+                    .any(|a| a.tr == tr && a.who == types[0] && given_these(g, a, &types[1..]))
+            {
+                continue;
+            }
+            let given: Vec<Full> = types.into_iter().map(|ty| Full { ty, l: [].into() }).collect();
+            if given.iter().all(|a| self.is_well(place, a, tk)) {
+                self.trait_holds(place, &Given { tr, lifes: vec![], of: given }, tk, false);
+            }
+        }
+        for a in asks {
             // What `Fn(&u8)` takes has any lifetime, and asks nothing here.
             if a.names_nothing(self.g) || !a.sugar.is_empty() || is_fn_trait(a.tr) {
                 continue;
@@ -426,6 +531,18 @@ impl Maker<'_, '_> {
             } else {
                 let Some(q) = self.bound_whole(a) else { continue };
                 p = q;
+            }
+            // `T: Iterator<Item = St<&'a u8>>`
+            for (name, p) in &a.items {
+                let is = bounds.iter().find_map(|b| {
+                    let it = b.tr.as_item().filter(|it| g.atys[*it].name == *name)?;
+                    let l = g.tuple_of(b.args);
+                    (g.trargs(g.trait_of(it), &l[0])[0] == a.who).then_some(l[1])
+                });
+                let any = p.l.iter().any(|x| matches!(slot(*x), Slot::Region(BOUND..)));
+                if let Some(ty) = is.filter(|_| !any) {
+                    self.type_at(place, ty, p, tk);
+                }
             }
             let given = std::iter::once((a.who, &p)).chain(a.types.iter().copied().zip(&a.args));
             let mut all = vec![];
@@ -438,12 +555,14 @@ impl Maker<'_, '_> {
                     break;
                 }
                 let mut s = place.lives();
-                let Some(full) = self.asked(&mut s, p, ty, &place.own, &place.none(), &place.params) else {
+                let Some(full) = self.own_type(&mut s, p, ty, place) else {
                     break;
                 };
                 all.push(full);
             }
-            if all.len() == a.types.len() + 1 && a.lifes.iter().all(|x| *x < BOUND) {
+            // `Self: Tr` in the trait itself does not name its parameters.
+            let whole = all.len() == a.types.len() + 1 && all.len() == self.g.traits[a.tr].np as usize;
+            if whole && a.lifes.iter().all(|x| *x < BOUND) {
                 self.trait_holds(place, &Given { tr: a.tr, lifes: a.lifes.clone(), of: all }, tk, false);
             }
         }
@@ -494,7 +613,7 @@ impl Maker<'_, '_> {
         let g = self.g;
         let a = &g.atys[it];
         let mut s = place.lives();
-        let Some(is) = self.asked(&mut s, p, ty, &place.own, &place.none(), &place.params) else {
+        let Some(is) = self.own_type(&mut s, p, ty, place) else {
             return self.answered(&s);
         };
         let lifes: Vec<u32> = x.lifes.iter().chain(own).copied().collect();
@@ -535,15 +654,23 @@ impl Maker<'_, '_> {
         });
         let here = place.here.clone();
         for b in g.bounds.slice(a.b0 as usize, a.nb as usize) {
-            if !b.tr.is_trait() {
-                continue;
-            }
-            let mut l = g.trargs(b.tr.expect_trait(), &b.args).to_vec();
+            // `Item: Tr<..>`, or `Item: Tr<Of = ..>` with the pair of what `Of` is of and what it is.
+            let (of, is) = match b.tr.as_item() {
+                Some(it) if g.atys[it].np == 0 => {
+                    let l = g.tuple_of(b.args);
+                    (l[0], Some((g.trait_of(it), l[1])))
+                }
+                Some(_) => continue,
+                None => (b.args, None),
+            };
+            let mut l = g.trargs(is.map_or_else(|| b.tr.expect_trait(), |x| x.0), &of).to_vec();
             if l[0] != itself {
                 continue;
             }
             l[0] = stands;
-            let b = Bound { tr: b.tr, args: if l.len() == 1 { l[0] } else { g.intern_tuple(&l) } };
+            let of = self.fx.args_of_trait(&l);
+            let args = is.map_or(of, |x| g.intern_tuple(&[of, x.1]));
+            let b = Bound { tr: b.tr, args };
             self.bound_asks(&mut s, &here, &b, &sig, &lifes, &parts, &types, tk);
         }
         self.answered(&s);
@@ -563,6 +690,7 @@ impl Maker<'_, '_> {
                     let e = &s.edges[by[x as usize] as usize];
                     match e.why {
                         Why::Same if e.short == STATIC => return Some(Wrong::Same),
+                        Why::Item => return Some(Wrong::Item),
                         Why::Same | Why::Header => return Some(Wrong::Unlike(a)),
                         _ => {}
                     }
@@ -585,6 +713,8 @@ impl Maker<'_, '_> {
 enum Wrong {
     /// A lifetime would have to be `'static`, and not only to outlive it.
     Same,
+    /// The same for an associated type that a bound says.
+    Item,
     /// No lifetimes will do for the impl, because of this one.
     Unlike(u32),
     /// A lifetime does not live long enough, one of this type, or what this reference is to.

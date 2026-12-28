@@ -42,6 +42,8 @@ pub enum Why {
     Predicate,
     /// An impl for `(&'a u8, &'a u8)` or `&'static u8`: two have to be the same.
     Same,
+    /// The same for an associated type, as in `T: Tr<Of = &'a u8>`.
+    Item,
     /// `impl<'x: 'y, 'y> Tr for (&'x u8, &'y u8)`.
     Header,
     /// The value of one way of an `if` or `match`.
@@ -54,7 +56,7 @@ impl Why {
         match self {
             Why::Return => 0,
             Why::Cast | Why::Argument | Why::Assign | Why::Told => 2,
-            Why::Predicate | Why::Same | Why::Header => 4,
+            Why::Predicate | Why::Same | Why::Item | Why::Header => 4,
             Why::Way | Why::Boring => 5,
         }
     }
@@ -493,17 +495,9 @@ impl Maker<'_, '_> {
             if ty == Ty::NONE {
                 continue;
             }
-            let mut l = self.said_or_looked_up(s, p, ty);
+            let mut l = self.in_own_terms(s, p, ty);
             if l.is_none() && self.names_hidden(i) {
                 // `type A = impl Tr` in the fn that defines it.
-                l = Some(self.new_lives(s, ty));
-            }
-            // `Q::Db` of a `Q: for<'f> Sub<'f>` with `trait Sub<'f>: Base<Db = Self::Of>` has any `'f`.
-            if l.is_none()
-                && p.tys
-                    .iter()
-                    .any(|t| self.g.opened(*t).n == 0 && lives_in_item(self.g, self.fx.nz(*t)))
-            {
                 l = Some(self.new_lives(s, ty));
             }
             if l.is_none() {
@@ -511,6 +505,16 @@ impl Maker<'_, '_> {
             }
             s.of[n as usize] = Some(l);
         }
+    }
+    /// The type `ty` of a signature or another item for the item itself, where `p` says its lifetimes.
+    pub(super) fn in_own_terms(&mut self, s: &mut Lives, p: &Pat, ty: Ty) -> Option<Full> {
+        let l = self.said_or_looked_up(s, p, ty);
+        // `Q::Db` of a `Q: for<'f> Sub<'f>` with `trait Sub<'f>: Base<Db = Self::Of>` has any `'f`.
+        let any = |t: &Ty| self.g.opened(*t).n == 0 && lives_in_item(self.g, self.fx.nz(*t));
+        if l.is_none() && p.tys.clone().iter().any(any) {
+            return Some(self.new_lives(s, ty));
+        }
+        l
     }
     /// Is there an `impl Trait` in the type of parameter `i` of the fn that is read?
     fn names_hidden(&self, i: u32) -> bool {
@@ -896,7 +900,7 @@ impl Maker<'_, '_> {
     }
     /// Where the slots of each `impl Trait` in `t` are, from `at` on, how many it has with those of its arguments, and
     /// its number.
-    fn opaques_in(&self, t: Ty, at: &mut usize, out: &mut Vec<(usize, usize, ATyId)>) {
+    pub(super) fn opaques_in(&self, t: Ty, at: &mut usize, out: &mut Vec<(usize, usize, ATyId)>) {
         if t == Ty::NONE {
             return;
         }
@@ -2453,9 +2457,13 @@ impl Maker<'_, '_> {
     fn required(&mut self, s: &mut Lives, tr: TraitId, lifes: &[u32], of: &[Full], tk: u32) {
         // Those that a closure takes and gives are not in its type.
         let hold = |x: &Full| x.l.len() + s.clos.contains_key(&x.ty) as usize;
-        if lifes.len() + of.iter().map(hold).sum::<usize>() > 0 || of.iter().any(|x| self.g.hasp(x.ty)) {
+        if lifes.len() + of.iter().map(hold).sum::<usize>() > 0 || self.of_params(tr, of) {
             self.impl_asks(s, tr, lifes, of, tk);
         }
+    }
+    /// May an impl ask of the parameters in `of` how long they live? Of impls that overlap any will do.
+    fn of_params(&self, tr: TraitId, of: &[Full]) -> bool {
+        !self.g.traits[tr].may_overlap() && of.iter().any(|x| self.g.hasp(x.ty))
     }
     /// The same if there is one lifetime, which may have to be `'static`.
     pub(super) fn impl_asks(&mut self, s: &mut Lives, tr: TraitId, lifes: &[u32], of: &[Full], tk: u32) {
@@ -2990,7 +2998,7 @@ impl Maker<'_, '_> {
         }
     }
     /// The type `t` in terms of an item, for these arguments.
-    fn known_as(&mut self, t: Ty, args: &[Ty]) -> Option<Ty> {
+    pub(super) fn known_as(&mut self, t: Ty, args: &[Ty]) -> Option<Ty> {
         if !self.g.hasp(t) && !self.g.hasj(t) {
             return Some(t);
         }
@@ -4574,7 +4582,7 @@ impl Maker<'_, '_> {
         }
         is.l = to.into();
         let a = Full { ty: is.ty, l: l.into() };
-        self.relate(s, &a, &is, INV, tk, Why::Predicate);
+        self.relate(s, &a, &is, INV, tk, Why::Item);
     }
     /// The bound among `asks` that says what the associated type `it` is for these types, and what it says. With `Q:
     /// Add<Output = Q> + Div<R, Output = P>` two have the same name.

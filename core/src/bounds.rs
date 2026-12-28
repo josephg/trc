@@ -361,7 +361,12 @@ impl<'g> Fx<'g> {
                     self.relax(me);
                 }
                 k::ODD => self.p += odd::wrongs(self.t()),
-                k::IDENT if self.t().payload() == s::SIZED && self.g.lexical(self.module, s::SIZED, 0).is_none() => {
+                // `St<&'a u8>: Sized` names lifetimes, which are kept as with any other trait.
+                k::IDENT
+                    if self.t().payload() == s::SIZED
+                        && (whose.is_none() || me.is_param())
+                        && self.g.lexical(self.module, s::SIZED, 0).is_none() =>
+                {
                     self.sized |= me == t::PARAM0;
                     self.says_sized(me);
                     if me == t::NEVER || !me.is_param() {
