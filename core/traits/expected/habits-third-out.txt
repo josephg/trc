@@ -23,7 +23,7 @@ ok    overlap, 28676 pairs from 21 crates
           3676 other pairs,               same: apart
            306 other pairs,               same: overlap
          24694 with an impl of the crate, same: apart
-      142316 answers read 466918 things; 0 read an answer with a number not below their own
+      142316 answers read 467082 things; 0 read an answer with a number not below their own
 ok    edits: 0 answers changed that were not called dead 
       on average, for one impl taken away: 44 dead by list, 34 dead if goal and header are compared, 20 changed
 ok    lifetimes, old solver: 32315 questions, 27790 without any relation, differ: {}

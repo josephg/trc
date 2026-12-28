@@ -113,7 +113,7 @@ pub enum LangAssoc {
     OfAsyncFn,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Trait {
     pub is_auto: bool,
     /// A question that comes up again within itself holds.
@@ -136,7 +136,7 @@ pub struct Trait {
     pub items: Vec<AssocId>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Assoc {
     pub of: TraitId,
     pub lang: Option<LangAssoc>,
@@ -162,7 +162,7 @@ pub enum Variance {
     Invariant,
 }
 
-#[derive(Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Adt {
     pub is_struct: bool,
     /// `PhantomData`.
@@ -187,7 +187,7 @@ pub struct Adt {
     pub clauses: Vec<Scheme>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Opaque {
     /// The type behind it, if that is known.
     pub hidden: Option<Scheme>,
@@ -199,7 +199,7 @@ pub struct Opaque {
     pub clauses: Vec<Scheme>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct FnItem {
     /// Whether its type has the traits `Fn`: it is safe and has no target features of its own.
     pub is_callable: bool,
@@ -216,7 +216,7 @@ pub enum CoroutineKind {
     AsyncGen,
 }
 
-#[derive(Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Coroutine {
     pub kind: CoroutineKind,
     /// Not `static`: it is `Unpin`.
@@ -225,7 +225,7 @@ pub struct Coroutine {
     pub hidden: Vec<Scheme>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Impl {
     pub krate: CrateId,
     pub of: TraitId,
@@ -245,7 +245,7 @@ pub struct Impl {
 }
 
 /// What an associated type or constant is for an impl.
-#[derive(Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct AssocValue {
     /// `None`: it is missing, or a constant that is not worked out.
     pub value: Option<Scheme>,

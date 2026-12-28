@@ -16,6 +16,8 @@ pub enum Mistake {
     KeepsItselfAlive,
     /// What a fact reads that it did not read before is not known to the edits after it.
     NewReadsUnknown,
+    /// What is marked between two rounds waits until somebody asks.
+    MarksWait,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]

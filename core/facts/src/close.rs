@@ -1,7 +1,7 @@
 //! The end of a build: everything is the caller's own again. Counts, readers, and what nobody needs any more.
 use crate::{
     edit::Edits, fact::Made, ids::*, readers::Readers, round::Finished, state::Stage, trial::Mistake, Build, Facts,
-    Keeping, World,
+    Keeping, Map, World,
 };
 
 /// What a build did.
@@ -159,6 +159,37 @@ impl<W: World> Facts<W> {
             }
         }
     }
+    /// What was made in one round must not have read a fact that came out differently in a later one: it would count as
+    /// clean and be made of something that is gone. For what a fact asks the world itself, `tell_readers` looks.
+    fn look_for_early(&self, finished: &[Finished<W>]) {
+        let last = finished.iter().map(|thread| thread.round).max().unwrap_or(0);
+        if last == 0 {
+            return;
+        }
+        let mut changed: Map<FactId, u32> = Map::default();
+        for thread in finished.iter().filter(|thread| thread.round > 0) {
+            for &id in &thread.made {
+                let fact = self.table.get(id).expect("it was made");
+                let old = fact.old.as_ref().map(|old| &old.value);
+                let new = fact.new.get().map(|new| &new.value);
+                if let (Some(old), Some(new)) = (old, new)
+                    && !W::is_same(old, new)
+                {
+                    changed.insert(id, thread.round);
+                }
+            }
+        }
+        for thread in finished.iter().filter(|thread| thread.round < last && !changed.is_empty()) {
+            for &id in &thread.made {
+                let fact = self.table.get(id).expect("it was made");
+                let reads = fact.new.get().into_iter().flat_map(|made| &made.reads);
+                for read in reads.filter_map(|read| read.fact()) {
+                    let is_later = changed.get(&read).is_some_and(|round| *round > thread.round);
+                    assert!(!is_later, "{:?} has read in this build what changed after it", fact.key);
+                }
+            }
+        }
+    }
     /// What the next build has to begin with, after one that was cancelled.
     fn left_over(&mut self, born: &[FactId]) -> Vec<FactId> {
         let born = self.kept_by_roots(born);
@@ -209,6 +240,9 @@ impl<W: World> Build<'_, W> {
         let is_cancelled = self.is_cancelled();
         let Build { facts, finished, mut counts, .. } = self;
         let has_edits = facts.edits.is_some();
+        if has_edits && !is_cancelled {
+            facts.look_for_early(&finished);
+        }
         let mut all = Finished::<W>::default();
         let mut notes = vec![];
         for thread in finished {

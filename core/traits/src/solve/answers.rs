@@ -105,6 +105,12 @@ impl<'w, I: Items> Asker<'w, I> {
     pub(crate) fn table(&self) -> &'w Known {
         self.items.known(self.rules, self.mode)
     }
+    /// Whoever uses something that is late is late himself.
+    pub(super) fn hand_up(&self, is_late: bool) {
+        if is_late && !self.items.trial.has(Mistake::LateUnsaid) {
+            self.items.note(Read::late());
+        }
+    }
     /// Of an answer in the table that is used now.
     fn note_answer(&self, id: AnswerId) {
         self.items.note(Read::answer(Known::index(self.rules, self.mode), id));
@@ -222,8 +228,11 @@ impl<'w, I: Items> Asker<'w, I> {
         } else {
             let table = self.table();
             let id = table.find(self.terms.node(goal), goal, env)?;
-            let answer = table.get(id);
-            (answer.found, answer.allowed, Some(id))
+            let made = table.get(id).made()?;
+            if made.is_late {
+                self.items.use_late(Read::answer(Known::index(self.rules, self.mode), id));
+            }
+            (made.found, made.allowed, Some(id))
         };
         // One that was too deep serves for everybody who may go no deeper, any other if it lies no deeper than allowed.
         let serves = if found.verdict == Verdict::TooDeep {
@@ -273,6 +282,8 @@ impl<'w, I: Items> Asker<'w, I> {
         }
         // What it rests on is known to this body only, or not known yet.
         let is_own = is_own || self.items.is_own_since(reads);
+        // How deep it may go hangs on who asks first. Only answers are kept for others that do not.
+        let is_own = is_own || verdict == Verdict::TooDeep;
         let rests_on_open = lowest.is_below(at) && verdict != Verdict::No;
         self.search.lowest.include(lowest);
         self.search.height = self.search.height.max(if rests_on_open { height } else { height + 1 });
@@ -326,8 +337,10 @@ impl<'w, I: Items> Asker<'w, I> {
             Box::default()
         };
         let answer = Answer::new(goal, env, found, left, reads);
+        let is_late = answer.is_late(false);
         let id = self.table().put(self.terms.node(goal), answer);
         self.note_answer(id);
+        self.hand_up(is_late);
         // If the cycle holds, so does everybody on it, for each needs all the others.
         if found.verdict != Verdict::Yes {
             return found;

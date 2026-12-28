@@ -180,10 +180,7 @@ impl<'w> Terms<'w> {
             return self.make(Kind::Ref(mutability), &[erased, to]);
         }
         let note = &self.global.node(to).note;
-        let shift = match mutability {
-            Mutability::Not => 0,
-            Mutability::Mut => 32,
-        };
+        let shift = reference_shift(mutability);
         let there = (note.load(Relaxed) >> shift) as u32;
         // No reference is the very first term, so 0 says that there is none yet.
         if there != 0 {

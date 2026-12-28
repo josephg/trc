@@ -11,6 +11,8 @@ pub const IS_ON: bool = cfg!(feature = "trial");
 pub enum Mistake {
     /// This kind of thing is not noted as read.
     NotNoted(ReadKind),
+    /// What a goal says itself that it has read is not looked at.
+    GoalsUnread,
     /// What a member of a cycle has read is lost, as its answer gets no number.
     CycleForgets,
     /// What is read for a remembered goal counts only for the first who asked.
@@ -19,6 +21,34 @@ pub enum Mistake {
     IntegersForgotten,
     /// Two that ask the same thing in a row count as one, though the second works on something else.
     BeginningForgotten,
+    /// Whoever has read this kind of thing does not hold it.
+    NotHeld(ReadKind),
+    /// Answers that were made after the first edit are not known to those after it.
+    NewAnswersUnknown,
+    /// For auto traits, too, only impls whose header fits a goal count for it.
+    AutoTraitsAreCompared,
+    /// Marks stay when a declaration changes.
+    MarksStay,
+    /// Marks go, but not the answers that relied on them.
+    MarksUnread,
+    /// Who uses an answer that hangs on what is behind an opaque type does not say that he hangs on it too.
+    LateUntouched,
+    /// An answer does not say so itself if only one that it uses hangs on such a thing.
+    LateUnsaid,
+    /// Answers that hang on what is behind an opaque type stay when that may change in the middle of a build.
+    LateStays,
+    /// Readers of an answer that nobody could give again are not told.
+    MissingUntold,
+    /// Only the answers that read the changed thing itself are emptied.
+    ReadersNotEmptied,
+    /// A type still names the reference to it that is gone.
+    ReferenceStays,
+    /// A set of bounds still names the one that it was cut down to and that is gone.
+    CutStays,
+    /// A goal still says yes after its answer was emptied.
+    YesStays,
+    /// A goal still names its answer, which is gone.
+    AnswerNoteStays,
 }
 
 #[derive(Clone, Copy, Default, Debug)]

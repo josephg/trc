@@ -60,6 +60,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "derust-traits-edits"
+version = "0.1.0"
+dependencies = [
+ "derust-facts",
+ "derust-traits",
+ "derust-traits-world",
+ "rustc-hash",
+]
+
+[[package]]
 name = "derust-traits-world"
 version = "0.1.0"
 dependencies = [

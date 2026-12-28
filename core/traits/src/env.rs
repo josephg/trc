@@ -1,10 +1,10 @@
 //! The bounds in scope. What each mentions is worked out once, when a set of bounds is entered, and kept with it.
-use crate::{arena::Arena, ids::*, items::Scheme, term::*};
+use crate::{arena::Arena, ids::*, items::Scheme, term::*, trial::*};
 use hashbrown::HashTable;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::{
     hash::BuildHasher,
-    sync::{OnceLock, RwLock},
+    sync::{Mutex, OnceLock, RwLock},
 };
 
 #[derive(Debug)]
@@ -14,6 +14,8 @@ pub struct Env {
     sized: Params,
     parts: Box<[Part]>,
     cuts: Cuts,
+    /// The sets that were cut down to this one. They only know it: who asks under it holds it.
+    cut_from: Mutex<Vec<EnvId>>,
 }
 
 /// Bounds that hang together: each shares a parameter with another one of them, and none with any bound outside.
@@ -35,6 +37,23 @@ enum Cuts {
 
 impl Cuts {
     const FEW: usize = 5;
+
+    fn all(&self) -> Vec<EnvId> {
+        match self {
+            Cuts::Few(cuts) => cuts.iter().filter_map(|cut| cut.get().copied()).collect(),
+            Cuts::Many(cuts) => cuts.read().unwrap().values().copied().collect(),
+        }
+    }
+    fn forget(&mut self, gone: EnvId) {
+        match self {
+            Cuts::Few(cuts) => {
+                for cut in cuts.iter_mut().filter(|cut| cut.get() == Some(&gone)) {
+                    cut.take();
+                }
+            }
+            Cuts::Many(cuts) => cuts.get_mut().unwrap().retain(|_, cut| *cut != gone),
+        }
+    }
 
     fn new(parts: usize) -> Self {
         if parts <= Self::FEW {
@@ -78,7 +97,13 @@ impl Env {
             part.clauses.sort();
             parts.push(part);
         }
-        Env { cuts: Cuts::new(parts.len()), clauses, sized: are_sized, parts: parts.into() }
+        Env {
+            cuts: Cuts::new(parts.len()),
+            clauses,
+            sized: are_sized,
+            parts: parts.into(),
+            cut_from: Mutex::default(),
+        }
     }
 
     pub fn clauses(&self) -> &[Scheme] {
@@ -114,7 +139,7 @@ impl Envs {
 
     /// `sized`: the trait `Sized`, if there is one.
     pub fn new(terms: &Global, sized: Option<TraitId>) -> Self {
-        let envs = Envs { all: Arena::new(), ids: RwLock::default(), sized };
+        let envs = Envs { all: Arena::new(0), ids: RwLock::default(), sized };
         envs.add(terms, vec![]);
         envs
     }
@@ -142,7 +167,7 @@ impl Envs {
     }
     /// How many sets there are.
     pub fn len(&self) -> u32 {
-        self.all.len()
+        self.all.count()
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -157,7 +182,9 @@ impl Envs {
             if env.parts.iter().all(stays) {
                 id
             } else {
-                self.add(terms, env.only(stays))
+                let cut = self.add(terms, env.only(stays));
+                self.get(cut).cut_from.lock().unwrap().push(id);
+                cut
             }
         };
         match &env.cuts {
@@ -179,5 +206,67 @@ impl Envs {
                 new
             }
         }
+    }
+}
+
+// ---- giving sets up, see `tables.rs`
+impl Envs {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (EnvId, &Env)> {
+        self.all.iter().map(|(i, env)| (EnvId(i), env))
+    }
+    pub(crate) fn end(&self) -> u32 {
+        self.all.len()
+    }
+    pub(crate) fn take_new(&mut self) -> Vec<EnvId> {
+        self.all.take_new().into_iter().map(EnvId).collect()
+    }
+    /// `None`: it was given up.
+    pub(crate) fn find(&self, id: EnvId) -> Option<&Env> {
+        self.all.find(id.0)
+    }
+    /// Gives a set up that nobody holds: its bounds, which it held.
+    pub(crate) fn take(&mut self, id: EnvId, trial: Trial) -> Vec<Scheme> {
+        let env = self.all.take(id.0);
+        let hash = FxBuildHasher.hash_one(&env.clauses[..]);
+        if let Ok(entry) = self.ids.get_mut().unwrap().find_entry(hash, |&i| i == id) {
+            entry.remove();
+        }
+        for from in env.cut_from.into_inner().unwrap() {
+            // One that is gone may have left its number to another, which then does not know this one.
+            if self.all.find(from.0).is_some() && !trial.has(Mistake::CutStays) {
+                self.all.get_mut(from.0).cuts.forget(id);
+            }
+        }
+        for cut in env.cuts.all() {
+            if cut != id && self.all.find(cut.0).is_some() {
+                self.all.get_mut(cut.0).cut_from.get_mut().unwrap().retain(|from| *from != id);
+            }
+        }
+        env.clauses
+    }
+    pub(crate) fn is_crowded(&self) -> bool {
+        self.all.is_crowded()
+    }
+    pub(crate) fn settle(&mut self, more: usize) {
+        self.all.settle(more);
+    }
+    /// Whether each set knows those that it was cut down to, and they know it.
+    pub(crate) fn check_cuts(&self) -> Result<(), String> {
+        for (id, env) in self.iter() {
+            for cut in env.cuts.all().into_iter().filter(|cut| *cut != id) {
+                let Some(there) = self.find(cut) else {
+                    return Err(format!("{id:?} was cut down to {cut:?}, which is gone"));
+                };
+                if !there.cut_from.lock().unwrap().contains(&id) {
+                    return Err(format!("{cut:?} does not know that {id:?} was cut down to it"));
+                }
+            }
+            for from in env.cut_from.lock().unwrap().iter() {
+                if !self.find(*from).is_some_and(|from| from.cuts.all().contains(&id)) {
+                    return Err(format!("{from:?} was not cut down to {id:?}"));
+                }
+            }
+        }
+        Ok(())
     }
 }

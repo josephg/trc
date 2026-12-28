@@ -56,7 +56,9 @@ fn load_with_files(options: &Options, files: Vec<(String, From)>) -> (World, Vec
         asked.push(world.read_asked(&options.folder, &name, from).expect("a file of questions"));
     }
     // As a compiler would by the size of the sources.
-    world.make_room();
+    if !options.is_crowded {
+        world.make_room();
+    }
     (world, asked)
 }
 

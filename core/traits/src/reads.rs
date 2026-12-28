@@ -11,15 +11,22 @@ use std::{
 
 /// One thing that was read, in eight bytes, as there are several for each answer: what kind of thing, a number of 27
 /// bits and one of 32.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Read(u64);
+
+/// What kind of thing it is stands in the uppermost bits. A hash that multiplies carries bits only upwards, so there
+/// they would be lost for whoever takes the upper half of it.
+impl std::hash::Hash for Read {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.0.rotate_left(5));
+    }
+}
 
 macro_rules! kinds {
     ($($(#[$doc:meta])* $kind:ident)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         pub enum ReadKind { $($(#[$doc])* $kind),* }
-        impl ReadKind {
-            const ALL: &'static [ReadKind] = &[$(ReadKind::$kind),*];
+        impl ReadKind { pub const ALL: &'static [ReadKind] = &[$(ReadKind::$kind),*];
         }
     };
 }
@@ -59,6 +66,8 @@ kinds! {
     Own
     /// All that was read for something that is remembered: see `Rows::group`.
     Group
+    /// It hangs on what is only known while bodies are made, such as what is behind an opaque type.
+    Late
 }
 
 impl Read {
@@ -82,6 +91,9 @@ impl Read {
     pub(crate) const fn own() -> Read {
         Read((ReadKind::Own as u64) << 59)
     }
+    pub(crate) const fn late() -> Read {
+        Read((ReadKind::Late as u64) << 59)
+    }
 
     pub fn kind(self) -> ReadKind {
         ReadKind::ALL[(self.0 >> 59) as usize]
@@ -91,7 +103,11 @@ impl Read {
     }
     /// The answer that was read, and the number of its table.
     pub fn as_answer(self) -> Option<(usize, AnswerId)> {
-        (self.kind() == ReadKind::Answer).then(|| ((self.0 >> 32 & 0xF) as usize, AnswerId(self.number())))
+        (self.kind() == ReadKind::Answer).then(|| self.place_of_answer())
+    }
+    /// For those of an answer or its lifetimes.
+    pub fn place_of_answer(self) -> (usize, AnswerId) {
+        ((self.0 >> 32 & 0xF) as usize, AnswerId(self.number()))
     }
 }
 impl std::fmt::Debug for Read {
@@ -141,6 +157,8 @@ pub(crate) struct Rows<'w, I> {
     /// Where the last one began to note.
     begun: Cell<usize>,
     groups: RefCell<Groups>,
+    /// Late answers that were used in this body.
+    touched: RefCell<FxHashSet<Read>>,
 }
 
 /// What was read for things that a body remembers and may use many times. Naming such a list takes one read; copying it
@@ -187,6 +205,7 @@ impl<'w, I: Items> Rows<'w, I> {
             reads: RefCell::default(),
             begun: Cell::new(0),
             groups: RefCell::default(),
+            touched: RefCell::default(),
         }
     }
     pub fn switch(&mut self, on: bool) {
@@ -296,6 +315,7 @@ impl<'w, I: Items> Rows<'w, I> {
     /// For another body.
     pub fn clear(&self) {
         self.reads.borrow_mut().clear();
+        self.touched.borrow_mut().clear();
         let mut groups = self.groups.borrow_mut();
         groups.all.clear();
         groups.ends.clear();
@@ -365,11 +385,53 @@ impl<'w, I: Items> Rows<'w, I> {
     /// The type behind an opaque type. Whoever finds none may have come too early.
     pub fn hidden(&self, id: OpaqueId) -> Option<Scheme> {
         self.note_one(ReadKind::Hidden, id.0);
+        self.note(Read::late());
         let hidden = self.items.opaque(id).and_then(|o| o.hidden);
         if hidden.is_none() {
             self.note(Read::own());
         }
         hidden
+    }
+    /// Asks again for what is only known while bodies are made, for the sake of an answer that somebody else has made
+    /// of
+    /// it: so that the owner of the items learns that this body hangs on it too.
+    fn touch(&self, read: Read) {
+        match read.kind() {
+            ReadKind::Hidden => drop(self.items.opaque(OpaqueId(read.number()))),
+            ReadKind::Resting => drop(self.items.coroutine(CoroutineId(read.number()))),
+            _ => {}
+        }
+    }
+    /// An answer, or what one says about lifetimes, is used and hangs on such things, itself or through others.
+    pub fn use_late(&self, read: Read) {
+        if !self.is_on {
+            return;
+        }
+        self.note(Read::late());
+        if self.trial.has(Mistake::LateUntouched) {
+            return;
+        }
+        let mut todo = vec![read];
+        while let Some(read) = todo.pop() {
+            if !self.touched.borrow_mut().insert(read) {
+                continue;
+            }
+            let (table, id) = read.place_of_answer();
+            let (rules, mode) = Known::of_index(table);
+            let Some(made) = self.items.known(rules, mode).get(id).made() else {
+                continue;
+            };
+            let reads = match read.kind() {
+                ReadKind::Lifetimes => made.lifetimes.get().filter(|found| found.is_late).map(|found| &found.reads),
+                _ => Some(&made.reads).filter(|_| made.is_late),
+            };
+            for &read in reads.into_iter().flatten() {
+                self.touch(read);
+                if matches!(read.kind(), ReadKind::Answer | ReadKind::Lifetimes) {
+                    todo.push(read);
+                }
+            }
+        }
     }
     pub fn signature(&self, id: FnId) -> Option<&'w FnItem> {
         self.note_one(ReadKind::Function, id.0);
@@ -384,6 +446,7 @@ impl<'w, I: Items> Rows<'w, I> {
     /// The types that a coroutine keeps while it rests.
     pub fn resting(&self, id: CoroutineId) -> Option<&'w [Scheme]> {
         self.note_one(ReadKind::Resting, id.0);
+        self.note(Read::late());
         self.items.coroutine(id).map(|c| &c.hidden[..])
     }
     pub fn impl_(&self, id: ImplId) -> &'w Impl {

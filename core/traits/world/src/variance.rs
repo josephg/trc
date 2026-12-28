@@ -3,12 +3,12 @@
 use crate::{by_item::ByItem, World};
 use derust_traits::{
     ids::{AdtId, Item},
-    items::{ParamKind, Variance},
+    items::{Adt, ParamKind, Variance},
     term::*,
 };
 
 /// What two uses come to.
-fn both(a: Variance, b: Variance) -> Variance {
+pub fn both(a: Variance, b: Variance) -> Variance {
     match (a, b) {
         (Variance::Bivariant, _) => b,
         (_, Variance::Bivariant) => a,
@@ -22,21 +22,7 @@ impl World {
     pub fn work_out_variances(&mut self) {
         let mut found: ByItem<AdtId, Box<[Variance]>> = ByItem::default();
         for (id, adt) in self.adts.iter() {
-            // These are so by decree.
-            let name = self.path(self.number_of(Item::Adt(id)));
-            let start = match name.rsplit("::").next() {
-                _ if adt.is_phantom => Variance::Covariant,
-                Some("UnsafeCell" | "UnsafePinned") if name.starts_with("core::") => Variance::Invariant,
-                // That of a world written as text.
-                _ if name == "UnsafeCell" => Variance::Invariant,
-                _ => Variance::Bivariant,
-            };
-            // A constant is always the very one, also if no field has it.
-            let of_param = |param: &ParamKind| match param {
-                ParamKind::Const => Variance::Invariant,
-                ParamKind::Lifetime | ParamKind::Type => start,
-            };
-            found.insert(id, adt.params.iter().map(of_param).collect());
+            found.insert(id, self.variances_by_decree(id, adt));
         }
         loop {
             let mut has_changed = false;
@@ -56,6 +42,24 @@ impl World {
         for (id, adt) in self.adts.iter_mut() {
             adt.variances = std::mem::take(found.get_or_insert_with(id, Default::default));
         }
+    }
+
+    /// How a type depends on its arguments before anybody looks at its fields.
+    pub fn variances_by_decree(&self, id: AdtId, adt: &Adt) -> Box<[Variance]> {
+        let name = self.path(self.number_of(Item::Adt(id)));
+        let start = match name.rsplit("::").next() {
+            _ if adt.is_phantom => Variance::Covariant,
+            Some("UnsafeCell" | "UnsafePinned") if name.starts_with("core::") => Variance::Invariant,
+            // That of a world written as text.
+            _ if name == "UnsafeCell" => Variance::Invariant,
+            _ => Variance::Bivariant,
+        };
+        // A constant is always the very one, also if no field has it.
+        let of_param = |param: &ParamKind| match param {
+            ParamKind::Const => Variance::Invariant,
+            ParamKind::Lifetime | ParamKind::Type => start,
+        };
+        adt.params.iter().map(of_param).collect()
     }
 
     fn note_uses(&self, term: Term, at: Variance, known: &ByItem<AdtId, Box<[Variance]>>, mine: &mut [Variance]) {
