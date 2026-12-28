@@ -691,7 +691,7 @@ impl<'g> Collect<'g> {
                 k::SEMI => break,
                 k::LP | k::LB | k::LC => self.skip_group(),
                 // Behind that is what others read.
-                k::EOF | k::RC => fail(q, NO_SEMI),
+                k::EOF | k::RC => fail(q, crate::blame::NO_SEMI),
                 _ => self.p += 1,
             }
         }

@@ -356,6 +356,8 @@ class Steps:
         run = f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}"
         self.add("cratetests", run if shut_in else "echo NOT RUN: no bwrap here, and foreign code only runs shut in", limit=False)
         self.add("cargo", f"bash tests/cargo.sh {self.compiler}")
+        # It starts two compilers for each of 18,000 tests, and so needs more than CPU_SECONDS itself.
+        self.add("skipcheck-upstream", f"python3 tools/skipcheck.py {self.compiler} --upstream", limit=False)
         self.add("selfhost", f"python3 tools/selfhost.py {self.compiler} -j {self.jobs}", limit=False)
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
