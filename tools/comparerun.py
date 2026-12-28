@@ -28,7 +28,7 @@ CARGO = f"{HERE}/cargo"
 WORK = f"/dev/shm/derust-speed/{os.getpid()}"  # in memory: a call of 200 ms took 600 while the disk wrote what the one before had made
 PAUSE = 0.03  # s, see "The clock" in docs/EXPERIMENTS.md
 KEYS = {}  # {label: hash of the compiler}
-BORROWCK = {"": "no", " borrowck": "yes"}
+BORROWCK = {"": "no", " borrowck": "yes"}  # the second only if all compilers have one, see `without_borrowck`
 CORES = {1: "2", 8: "0-7"}  # one thread of each core
 IMAGES = 4  # of the library, for the empty program: see tools/creeprun.py
 # Crates of tests/bigtree with much code of one kind each, as cargo compiles them.
@@ -196,7 +196,7 @@ def folder_of(program):
 def programs(samples, compilers, program):
     """`cargo build` from nothing: without -O, the same with the borrow checker, and with -O. Then the program runs."""
     rounds = {"bigtree": 3, "miniserve-0.35.0": 3}.get(program, 5)
-    for variant, options, borrowck in [("", [], "no"), (" borrowck", [], "yes"), (" -O", ["--release"], "no")]:
+    for variant, options, borrowck in [*((more, [], how) for more, how in BORROWCK.items()), (" -O", ["--release"], "no")]:
         name, places = f"{program}{variant}", {label: f"{WORK}/whole-{label}" for label in compilers}
 
         def build():
@@ -439,6 +439,18 @@ def warm(compilers):
                 pass
 
 
+def without_borrowck(compilers):
+    """Those that have no borrow checker: they refuse to be asked for one. Whatever else goes wrong is not taken for that."""
+    without = []
+    for label, compiler in compilers.items():
+        done = subprocess.run([compiler, f"{WORK}/empty.rs", "-o", f"{WORK}/out", "-C", "borrowck=yes"], env=our(label), capture_output=True, text=True, errors="replace")
+        if done.returncode != 0 and not ("borrowck" in done.stderr and "panicked" not in done.stderr):
+            raise Failed(f"{label} fails with the borrow checker: {oneprocess.cause(done.stderr)[:300]}")
+        if done.returncode != 0:
+            without.append(label)
+    return without
+
+
 PROGRAMS = ["ripgrep-16.0.0", "fd-find-10.5.2", "grex-1.4.6", "just-1.60.0", "tokei-15.0.0", "miniserve-0.35.0", "bigtree"]
 JOBS = {
     **{f"files:{size}": lambda *x, chosen=chosen: files(*x, chosen) for size, chosen in FILES.items()},
@@ -466,6 +478,11 @@ def main():
     samples = Samples()
     try:
         warm(compilers)
+        without = without_borrowck(compilers)
+        if without:
+            # There is nothing to compare with. One line says so, not one for each number.
+            del BORROWCK[" borrowck"]
+            samples.missing["with the borrow checker"] = f"{', '.join(without)} has none"
         JOBS[job](samples, compilers)
     except (Failed, oneprocess.NotTried) as why:
         samples.missing[job] = str(why)
