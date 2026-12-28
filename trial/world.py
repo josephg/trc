@@ -43,6 +43,8 @@ class World:
         r = run([*self.rustc, "-Zunpretty=expanded", *self.ext, source], e)
         if r[0]: return None, r[2][-1500:]
         text = gates(r[1], every=FEATURES.split(","))
+        # What `#[global_allocator]` became is known to rustc alone.
+        text = re.sub(r"(static \w+: [^;]*;\n)const _: \(\) =\n    \{\n        #\[rustc_std_internal_symbol\].*?\n    \};\n", r"#[global_allocator]\n\1", text, flags=re.S)
         # The expanded text names unstable parts of std; rustc says which.
         for _ in range(5):
             open(out, "w").write(text); r = run([*self.rustc, "--emit=metadata", "-o", f"{d}/meta", *self.ext, out], e); more = set(re.findall(r"unstable library feature `(\w+)`", r[2])); less = set(re.findall(r"unknown feature `(\w+)`", r[2]))

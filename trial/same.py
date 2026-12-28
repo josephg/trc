@@ -8,7 +8,8 @@ def made(k, d, n):
     """By one compiler with its own dependencies: how it ended, a hash of the library without the number of the build, how many bodies, and why others were refused."""
     real.D = d; os.makedirs(f"{t}/{k}", exist_ok=True); c = real.Crate(f"{t}/{k}", n); why = c.expand()
     if why: return why, "", 0, []
-    out = f"{t}/{k}/new.rlib"; r = real.run([d, *c.words, *c.externs("old"), "--crate-type=lib", "--reproducible", "-j", "1", "-o", out, c.text], {**c.env, "DERUST_CORE": "1", "SLICE": "1"}, 300)
+    c.compile("old")  # for those that need it
+    out = f"{t}/{k}/new.rlib"; r = real.run([d, *c.words, *c.externs("old"), "--crate-type=lib", "--reproducible", "-j", "1", "-o", out, c.text], {**c.env, "DERUST_CORE": "1", "SLICE": "1", "CORE_GROUP": "1"}, 300)
     took, reasons, _ = real.bodies(r[2])
     if r[0]: return " ".join(l for l in r[2].splitlines() if not l.startswith("SLICE"))[:500], "", took, sorted(reasons.items())
     return "", samebytes.lasting(open(out, "rb").read()), took, sorted(reasons.items())
