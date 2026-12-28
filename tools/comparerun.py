@@ -155,12 +155,12 @@ def elsewhere(words):
     return [out if before == "--out-dir" else word for before, word in zip(["", *words], words)]
 
 
-def calls_of_crates(label, compiler):
+def calls_of_crates(label, compiler, chosen=CRATES, **more):
     """{crate: (words of cargo's call, folder, environment)} with all built that they need."""
-    notes, env, _ = noted_calls("bigtree", compiler, label)
+    notes, env, _ = noted_calls("bigtree", compiler, label, **more)
     found = {}
     for call in oneprocess.read_calls(notes, env):
-        if not call.runs and call.library and call.name in CRATES:
+        if not call.runs and call.library and call.name in chosen:
             found.setdefault(call.name, []).append(call)
     # Of two versions the newer, and if that is compiled twice the one with more features: the same for every compiler.
     rank = lambda call: ([int(x) for x in re.findall(r"\d+", call.environment["CARGO_PKG_VERSION"])], [x for x in call.words if x.startswith("feature=")])
@@ -221,8 +221,8 @@ def programs(samples, compilers, program):
 # ---- all in one process ----
 
 
-def noted_calls(program, compiler, label):
-    """Builds it with cargo, and notes each call. What tools/oneprocess.py needs to make a plan."""
+def noted_calls(program, compiler, label, **more):
+    """Builds it with cargo, and notes each call. What tools/oneprocess.py needs to make a plan. `more`: for the environment."""
     old, notes = f"{WORK}/noted-{label}", f"{WORK}/notes-{label}"
     for folder in (old, notes):
         shutil.rmtree(folder, ignore_errors=True)
@@ -231,7 +231,7 @@ def noted_calls(program, compiler, label):
     with open(wrapper, "w") as f:
         f.write(f'#!/bin/bash\ncase " $* " in *" -vV "*) exec "$DERUST" "$@";; esac\n"$DERUST" "$@"\ncode=$?\n{oneprocess.NOTES}exit $code\n')
     os.chmod(wrapper, 0o755)
-    env = our(label, RUSTC=wrapper, DERUST=compiler, DERUST_CALLS=notes)
+    env = our(label, RUSTC=wrapper, DERUST=compiler, DERUST_CALLS=notes, **more)
     done = subprocess.run(["cargo", "build", "--offline", "--locked", "--target-dir", old], cwd=folder_of(program), env=env, capture_output=True, text=True, errors="replace")
     if done.returncode != 0:
         raise Failed(f"{program} does not build: {oneprocess.cause(done.stderr)}")
@@ -399,6 +399,91 @@ def edits_with_cargo(samples, compilers, program, edit):
                 samples.add_run(f"cargo edit {program}: nothing", label, build(label), ("ms",))
 
 
+# ---- rustc beside derust ----
+
+# Each as its user has it. rustc links with lld by itself. `rustc fast`: its parallel front end, which stable has but does not offer, and mold.
+# derust writes only lines for debuggers, where rustc also writes types and variables: `rustc fast, lines` does as much as derust.
+MOLD = f"{HERE}/mold/libexec/mold"
+FAST = f"-Zthreads=8 -Clinker-features=-lld -Clink-arg=-B{MOLD}"
+OURS = {"derust": "no", "derust borrowck": "yes"}  # the borrow checker
+RUSTC_CRATES = ["tokio", "syn", "regex_automata", "serde_core", "clap_builder", "zerocopy"]
+
+
+def beside(compilers):
+    """{side: (compiler, environment)}. Cargo has its own defaults here, incremental builds too."""
+    derust = compilers["derust"]
+    KEYS.update({side: KEYS["derust"] for side in [*OURS, "rustc", "rustc fast", "rustc fast, lines"]})
+    fast = f"{WORK}/rustc-fast"
+    with open(fast, "w") as f:
+        # Not for what build scripts try out: they would find a nightly rustc, and crates would choose other code.
+        f.write(f'#!/bin/bash\n[ -z "$NUM_JOBS" ] || exec rustc "$@"\ncase " $* " in *" -vV "*|*" --print"*) exec rustc "$@";; esac\nRUSTC_BOOTSTRAP=1 exec rustc {FAST} "$@"\n')
+    os.chmod(fast, 0o755)
+    sides = {side: (derust, {"DERUST_BORROWCK": how}) for side, how in OURS.items()}
+    sides.update({"rustc": ("rustc", {}), "rustc fast": (fast, {}), "rustc fast, lines": (fast, {"CARGO_PROFILE_DEV_DEBUG": "line-tables-only"})})
+    if not os.path.exists(f"{MOLD}/ld"):
+        raise Failed(f"{MOLD}/ld is not there: tools/compare.py --rustc puts it there")
+    program = f"{WORK}/linked"
+    subprocess.run([fast, f"{WORK}/empty.rs", "-o", program], check=True)
+    if b"mold" not in subprocess.run(["readelf", "-p", ".comment", program], capture_output=True).stdout:
+        raise Failed("`rustc fast` does not link with mold")
+    return sides
+
+
+def as_project(name):
+    """A generated crate of many files as a project of cargo."""
+    folder = f"{WORK}/{name}"
+    shutil.copytree(os.path.dirname(manyfiles.tree(name)), f"{folder}/src")
+    with open(f"{folder}/Cargo.toml", "w") as f:
+        # What it warns of is not what this measures.
+        f.write(f'[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2021"\n[lints.rust]\nwarnings = "allow"\n[workspace]\n')
+    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=folder, env=our("derust"), check=True, stderr=subprocess.DEVNULL)
+    return folder
+
+
+def rustc_programs(samples, compilers, name, command, rounds, only=None):
+    """`cargo build` or `cargo check` from nothing, and again after an edit of a body in the program."""
+    sides = {side: x for side, x in beside(compilers).items() if not only or side in only}
+    if name in PROGRAMS:
+        folder = f"{WORK}/{name}"
+        shutil.copytree(folder_of(name), folder)
+    else:
+        folder = as_project(name)
+    if command == "check":
+        sides.pop("rustc fast, lines", None)  # there is nothing to link or to write for debuggers
+
+    def cargo(side, what):
+        compiler, more = sides[side]
+        env = our(side, RUSTC=compiler, **more)
+        del env["CARGO_INCREMENTAL"]
+        run = measured(["cargo", command, "--offline", "--locked", *FEATURES.get(name, []), "--target-dir", f"{WORK}/target-{side.replace(' ', '-')}"], folder, env)
+        samples.add_run(f"{command} {name}: {what}", side, run, ("ms", "cpu ms", "MB"))
+
+    for side in in_turns(list(sides), rounds):
+        shutil.rmtree(f"{WORK}/target-{side.replace(' ', '-')}", ignore_errors=True)
+        attempt(samples, f"{command} {name}", side, lambda: cargo(side, "from nothing"))
+    _, _, file, old, new, _ = EDITS[0]
+    for _ in range(rounds):
+        for back in (False, True):
+            change(folder, file, old, new, back)
+            for side in random.sample(list(sides), len(sides)):
+                attempt(samples, f"{command} {name}", side, lambda: cargo(side, "after an edit"))
+
+
+def rustc_crates(samples, compilers, chosen):
+    """One call of the compiler for a crate of others, as cargo makes it, and the same as `cargo check` does."""
+    sides, calls = beside(compilers), {}
+    sides.pop("rustc fast, lines")  # crates of others are only compiled once: the default is what one waits for
+    for side, (compiler, more) in sides.items():
+        # The borrow checker refuses some of bigtree, so what these crates need is built without it.
+        calls[side] = calls_of_crates(side, compiler, chosen, **({"DERUST_BORROWCK": "no"} if more else {}))
+    for name in chosen:
+        for side in in_turns(list(sides), 4):
+            words, folder, env = calls[side][name]
+            for what in ("build", "check"):
+                command = [x.replace(",link", "") if what == "check" and "dep-info" in x else x for x in words]
+                attempt(samples, f"{what} crate {name}", side, lambda: samples.add_run(f"{what} crate {name}", side, measured(command, folder, dict(env, **sides[side][1])), ("ms", "cpu ms", "MB")))
+
+
 # ---- how fast programs run ----
 
 
@@ -448,6 +533,10 @@ JOBS = {
     **{f"engine:{name}": lambda *x, name=name: engine(*x, name) for name in ("ripgrep-16.0.0", "grex-1.4.6", "miniserve-0.35.0", "bigtree")},
     "edits:grex": lambda *x: edits(*x, "grex-1.4.6", GREX_EDITS),
     "edits:bigtree": lambda *x: edits(*x, "bigtree", EDITS),
+    **{f"rustc:{command} {name}": lambda *x, name=name, command=command, rounds=rounds: rustc_programs(*x, name, command, rounds)
+       for name, rounds in (("ripgrep-16.0.0", 3), ("grex-1.4.6", 3), ("just-1.60.0", 2), ("bigtree", 2), ("r100f", 3), ("n100l", 3)) for command in ("build", "check")},
+    "rustc:crates 1": lambda *x: rustc_crates(*x, RUSTC_CRATES[::2]),
+    "rustc:crates 2": lambda *x: rustc_crates(*x, RUSTC_CRATES[1::2]),
     **{f"run{option}:{i + 1}": lambda *x, option=option, names=names: runtime(*x, option.replace("-O", " -O"), names) for option in ("", "-O") for i, names in enumerate(RUNTIME)},
 }
 
@@ -455,7 +544,7 @@ JOBS = {
 def main():
     if sys.argv[1:] == ["--jobs"]:
         return print("\n".join(JOBS))
-    job, compilers = sys.argv[1], dict(x.split("=", 1) for x in sys.argv[2:])
+    job, compilers = sys.argv[1].replace("+", " "), dict(x.split("=", 1) for x in sys.argv[2:])
     for old in glob.glob(f"{os.path.dirname(WORK)}/*"):  # of a job that was killed
         if not os.path.exists(f"/proc/{os.path.basename(old)}"):
             shutil.rmtree(old)
