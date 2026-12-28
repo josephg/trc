@@ -307,6 +307,33 @@ pub mod drops {
         let x = &*&(1, &make(1).0);
         step();
     }
+    // The condition has temporaries of its own, and a branch one that outlives them.
+    pub fn extended_in_branch() {
+        let x = if let Some(y) = Some(&make(1)) {
+            &make(2)
+        } else {
+            &make(3)
+        };
+        step();
+    }
+    pub fn extended_in_else() {
+        let x = if let Option::None = Some(&make(1)) {
+            &make(2)
+        } else {
+            &make(3)
+        };
+        step();
+    }
+    pub fn extended_behind_two() {
+        let x = if let Some(y) = Some(&make(1))
+            && let Option::None = Some(&make(2))
+        {
+            &make(3)
+        } else {
+            &make(4)
+        };
+        step();
+    }
     pub fn field_of_one() {
         let x = &make(1).0;
         step();

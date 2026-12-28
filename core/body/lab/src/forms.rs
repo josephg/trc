@@ -115,7 +115,8 @@ pub fn read(mut world: World, least: usize, paths: &[String]) -> bool {
     let mut worker = Worker::new(&world);
     let mut missing: BTreeMap<Missing, usize> = BTreeMap::new();
     let (mut failed, mut crashed) = (0, 0);
-    std::panic::set_hook(Box::new(|_| {}));
+    static PANIC: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    std::panic::set_hook(Box::new(|p| *PANIC.lock().expect("free") = p.to_string()));
     for (body, path, text) in &bodies {
         let show = |what: &str, at: usize| {
             let from = text.floor_char_boundary(at.saturating_sub(30));
@@ -132,7 +133,8 @@ pub fn read(mut world: World, least: usize, paths: &[String]) -> bool {
             Err(_) => {
                 crashed += 1;
                 worker = Worker::new(&world);
-                show("crash", 0)
+                show("crash", 0);
+                println!("    {}", PANIC.lock().expect("free"))
             }
         }
     }

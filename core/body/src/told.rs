@@ -54,6 +54,17 @@ pub struct Level {
     pub sched: u32,
     pub lives: u32,
 }
+impl Level {
+    /// How much more this is than what there was before. What goes into a scope further out, as a temporary that lives
+    /// longer, comes below both, so only the difference stays right.
+    pub fn since(self, before: Level) -> Level {
+        Level { sched: self.sched - before.sched, lives: self.lives - before.lives }
+    }
+    /// The level that is so much above this one.
+    pub fn plus(self, more: Level) -> Level {
+        Level { sched: self.sched + more.sched, lives: self.lives + more.lives }
+    }
+}
 
 /// What is noted while a function is read.
 #[derive(Default)]
