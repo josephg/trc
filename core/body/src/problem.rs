@@ -64,6 +64,8 @@ pub enum Missing {
     AttributeInBody,
     /// A closure that the door has no number for.
     ClosureOutOfTable,
+    /// A `break` or the like that drops more than 65,535 values.
+    TooManyDrops,
     /// `&C`, where only the value of `C` tells whether it lives for ever: of its type, some values change behind a `&`
     /// or are dropped.
     ConstantByValue,

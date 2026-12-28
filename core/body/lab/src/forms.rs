@@ -3,7 +3,7 @@
 //! `Missing`.
 
 use crate::world::World;
-use derust_body::items::{Body, BodyId, Generics, Owner};
+use derust_body::items::{Body, BodyId, Generics, Owner, ScopeId};
 use derust_body::problem::{Missing, Problem, Wrong};
 use derust_body::token::{closing, lex, Kind};
 use derust_body::types::D;
@@ -45,15 +45,15 @@ fn functions(world: &mut World, text: &str) -> Option<(Vec<String>, usize)> {
     Some((found, in_macros))
 }
 
-/// Puts a body without a name into the world, in the scope of its first one.
-fn add_body(world: &mut World, text: &str) -> Option<BodyId> {
+/// Puts a body without a name into the world.
+pub fn add_body(world: &mut World, text: &str, scope: ScopeId) -> Option<BodyId> {
     let from = world.toks.len();
     lex(text, 0, &mut world.symbols, &mut world.toks).ok()?;
     crate::load::without_attributes(&mut world.toks, from);
     let body = Body {
         d: D(0),
         owner: Owner::Fn,
-        scope: world.bodies[0].scope,
+        scope,
         toks: from as u32..world.toks.len() as u32,
         params: Vec::new(),
         ret: world.w.unit,
@@ -90,6 +90,7 @@ fn form(worker: &mut Worker<'_, World>, body: BodyId) -> Result<Option<Missing>,
 /// Reads the forms of files `.txt`, one in a line, and all functions of files `.rs`. Prints what fails, and the counts.
 /// `least`: so many there have to be.
 pub fn read(mut world: World, least: usize, paths: &[String]) -> bool {
+    let scope = world.bodies[0].scope;
     let mut bodies = Vec::new();
     let (mut uncut, mut in_macros) = (0, 0);
     for path in paths {
@@ -104,7 +105,7 @@ pub fn read(mut world: World, least: usize, paths: &[String]) -> bool {
         let (forms, left_out) = forms.unwrap_or_default();
         in_macros += left_out;
         for form in forms {
-            match add_body(&mut world, &form) {
+            match add_body(&mut world, &form, scope) {
                 Some(body) => bodies.push((body, path, form)),
                 None => uncut += 1,
             }

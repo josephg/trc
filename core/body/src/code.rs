@@ -186,6 +186,9 @@ pub enum Op {
     /// Like `Store`, to the place of join `a`; what `joins` says of this instruction is done to operand `b` before.
     Join,
     /// Drops what is in place `a`. `flags`: a `DropState`; `n` and `b`: length and start of the parts in `parts`.
+    ///  If a `Store` to this very `PlaceId` follows directly, this is the drop of an old value, and the new one waits:
+    /// if the drop panics, the store is done all the same, before the chain of drops (`FnCode::replacement`). Nothing
+    /// may be put between the two, and no other pair looks like this.
     Drop,
     /// Result, a value of type `Arguments`: format string `b` with references to the arguments, `lists[a..a + n]`.
     Format,
@@ -196,9 +199,10 @@ pub enum Op {
     /// Goes to `cases[b..b + n]` by operand `a`, an integer, `bool` or `char`; for more than 65,535 cases, use several.
     /// If none fits, goes on.
     Switch,
-    /// Drops from `a` (0: nothing, else `DropId` + 1) up to where label `b` stands in the chain, and goes there.
+    /// Drops the first `n` values, at least one, of the chain from `a`, as `chain_bits` has it, and goes to label `b`.
     Exit,
-    /// Drops from `b` (as for `Exit`) all of the chain, then returns operand `a`, which was read before the drops.
+    /// Drops all of the chain from `b` (0: nothing, else `DropId` + 1), then returns operand `a`, which was read
+    /// before.
     Return,
     /// Is never reached.
     Unreachable,
@@ -259,7 +263,12 @@ pub struct Part {
     pub state: DropState,
 }
 
-/// One value that a scope drops. Exits and panics follow `next` outwards, and share what they have in common.
+/// One value that is there and that a scope drops. Exits and panics follow `next` outwards, and share what they have in
+/// common. If the drop of one panics, the chain goes on at its `next`, to its end, also past where an `Exit` would
+/// stop.
+///
+/// At the outer end of the chains of a closure that can be called only once stands what is left of its captures, so
+/// whoever calls it by value drops nothing. Other closures leave their captures alone.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DropNode {
     pub next: Option<DropId>,
@@ -273,8 +282,6 @@ pub struct DropNode {
 pub struct Label {
     /// Number of the instruction.
     pub at: u32,
-    /// What is still to be dropped there, so where an `Exit` to it stops.
-    pub chain: Option<DropId>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -376,6 +383,23 @@ pub enum ClosureKind {
     FnOnce,
 }
 
+impl FnCode {
+    /// How many drops only a flag can tell of.
+    pub fn flags(&self) -> usize {
+        let is_flag = |inst: &&Inst| inst.op == Op::Drop && inst.flags == DropState::Flag as u8;
+        let nodes = self.drops.iter().filter(|node| node.state == DropState::Flag).count();
+        nodes + self.insts.iter().filter(is_flag).count()
+    }
+    /// What waits to be stored where this instruction drops the old value: it is stored also if the drop panics.
+    pub fn replacement(&self, drop: InstId) -> Option<Operand> {
+        let [Inst { op: Op::Drop, a: old, .. }, Inst { op: Op::Store, a: new, b, .. }, ..] = self.insts[drop.index()..]
+        else {
+            return None;
+        };
+        (old == new).then_some(Operand::of_bits(b))
+    }
+}
+
 /// The code of the body itself or of one closure.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct FnCode {
@@ -390,12 +414,12 @@ pub struct FnCode {
     pub drops: Vec<DropNode>,
     pub parts: Vec<Part>,
     /// From this instruction on (as they stand), a panic starts to drop here. Sorted; before the first entry, nothing.
+    /// Not for `Exit` and `Return`, which have their own chains.
     pub unwind: Vec<(u32, Option<DropId>)>,
     /// How many of its locals are parameters.
     pub params: u32,
     /// For closures.
     pub kind: Option<ClosureKind>,
-    /// What is left of values captured by `Move` when a closure that is called by value ends, is dropped by the caller.
     pub captures: Vec<Capture>,
     /// The types in the closure's signature: parameters, then the result. Empty for the body itself.
     pub signature: Vec<Ty>,

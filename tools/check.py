@@ -66,7 +66,7 @@ CPU_SECONDS = 20
 # process, and all that is marked `quick` in tests/scripts.txt. The unit tests are run before, by the build.
 LANDING = """run run-O run-asserts run-wasm-O realtests realtests-O split rejects asserts-rejects realcrates realcrates-O latefuzz-g latefuzz-g-O tempfuzz
 tempfuzz-O trees procmac all-errors messages messages-O messages-wasm crates crates-wasm crates_err many-crates projects projects-asserts both-ways
-both-ways-wasm itself same-output core-traits facts""".split()
+both-ways-wasm itself same-output core-traits facts bodies bodies-small bodies-ui""".split()
 
 
 # ---- the tests ----
@@ -331,6 +331,9 @@ class Steps:
         # These ask nothing of the compiler. The small tests of the first were built with the unit tests.
         self.add("core-traits", "CARGO_TARGET_DIR=$PWD/core/target/unit python3 core/traits/check.py", limit=False)
         self.add("core-traits-full", "CARGO_TARGET_DIR=$PWD/core/target/unit python3 core/traits/check.py --full", limit=False)
+        self.add("bodies", f"python3 core/body/lab/judge.py -j {self.jobs}", limit=False)
+        self.add("bodies-small", "cargo test -q --manifest-path core/Cargo.toml -p derust-body-lab --target-dir core/target/body", limit=False)
+        self.add("bodies-ui", "core/body/lab/ui.sh", limit=False)
         # The compiler has to compile itself. What it then is, `selfhost` compares, which takes minutes.
         self.add("itself", "cargo build --locked --manifest-path core/Cargo.toml && target/itself/debug/derust --version", limit=False, RUSTC=self.compiler, CARGO_TARGET_DIR=os.path.abspath("target/itself"))
         if os.environ.get("OLD"):

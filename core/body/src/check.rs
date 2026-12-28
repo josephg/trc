@@ -75,13 +75,12 @@ pub struct LateAssign {
     pub side: Fact,
     pub order: Sides,
 }
-/// Where the code of both sides of an assignment stands, and what is scheduled behind it.
+/// Where the code of both sides of an assignment stands.
 #[derive(Clone, Copy)]
 pub struct Sides {
     pub lhs: Position,
     pub rhs: Position,
     pub end: Position,
-    pub head: Option<DropId>,
 }
 /// A call of a closure whose kind is not known.
 pub struct LateCall {
@@ -369,8 +368,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         // What is scheduled is dropped by the `Return`.
         while let Some(last) = self.s.f.sched.pop() {
             let path = self.s.path[last.local.index()].expect("it is scheduled");
-            let event = Event { what: What::Leave(path, last.node), seq: self.s.f.seq };
-            self.s.f.events.push(event);
+            self.s.f.events.push(What::Leave(path));
         }
         let next = self.s.new_fn(ClosureId(0));
         self.s.done[0] = Some(std::mem::replace(&mut self.s.f, next));

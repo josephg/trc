@@ -134,8 +134,13 @@ impl<W: Door> Check<'_, '_, W> {
             }
             self.pattern_names(pat).into_iter().map(|(_, local)| local).collect()
         };
+        self.end_let(locals);
+    }
+    /// The variables are there while the temporaries of the statement are dropped, below them.
+    fn end_let(&mut self, locals: Vec<LocalId>) {
+        let block = ScopeNo::new(self.scope().index() - 1);
+        self.schedule_all(locals, Some(block));
         self.close_scope();
-        self.schedule_all(locals);
     }
     /// Variables were scheduled in the scope of a statement; they belong to the block.
     fn take_out(&mut self, from: usize) {
@@ -143,10 +148,10 @@ impl<W: Door> Check<'_, '_, W> {
             self.unschedule()
         }
     }
-    pub fn schedule_all(&mut self, locals: Vec<LocalId>) {
+    fn schedule_all(&mut self, locals: Vec<LocalId>, scope: Option<ScopeNo>) {
         for local in locals {
             if self.sol.drops(self.s.out.locals[local.index()].ty) != Tri::No {
-                self.schedule(local, true, None)
+                self.schedule(local, true, scope)
             }
         }
     }
@@ -174,8 +179,7 @@ impl<W: Door> Check<'_, '_, W> {
         let from = self.s.f.sched.len();
         self.bind(l.pat, l.pl, When::All);
         self.take_out(from);
-        self.close_scope();
-        self.schedule_all(l.names.iter().map(|n| n.1).collect());
+        self.end_let(l.names.iter().map(|n| n.1).collect());
         for (tok, local) in l.names {
             self.declare(tok, local)
         }
