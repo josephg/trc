@@ -427,6 +427,10 @@ impl<T: Target> Pass<'_, T> {
                 let place = self.place(node.place)?;
                 let row = *self.s.rows.row(place.row);
                 if let (Spot::At(at, offset), true) = (place.spot, row.drops) {
+                    // A node serves all ways through the body, so its address is worked out before they part.
+                    if at.kind() == ir::Kind::Result && at.n() >= self.entry {
+                        return no(Refused::DropAtOpenAddress);
+                    }
                     self.w.b.nodes.push(Node { ty: row.ty, at, offset, x: x as u32, b, up });
                     up = self.w.b.nodes.len() as u32 - 1;
                 }

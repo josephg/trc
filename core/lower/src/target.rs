@@ -42,6 +42,8 @@ pub enum Refused {
     ReferenceToOpenConstant,
     ReferenceToComputedConstant,
     ReferenceToConstantWithItem,
+    /// A panic has to drop something at an address that is worked out on some ways only.
+    DropAtOpenAddress,
     // The code says what cannot be: a fault of the reader or of this pass.
     NoEnd,
     NoSuchKind,

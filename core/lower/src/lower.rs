@@ -101,6 +101,7 @@ impl Lowerer {
             env: None,
             here: 0,
             inst: 0,
+            entry: 0,
             stop: 0,
             next_loop: 0,
             next_unwind: 0,
@@ -137,6 +138,8 @@ pub(crate) struct Pass<'a, T> {
     /// The place in the order that is being written, and the instruction there.
     pub here: u32,
     pub inst: u32,
+    /// Instructions before this one run on every way through the body.
+    pub entry: u32,
     /// The next place where something happens before the instruction.
     pub stop: u32,
     pub next_loop: usize,
@@ -166,6 +169,7 @@ impl<T: Target> Pass<'_, T> {
         self.ret = Some(ret);
         self.begin_params(ret)?;
         self.find_captures()?;
+        self.entry = self.w.position();
         self.find_flags()?;
         if self.s.order.run.is_empty() {
             // A closure that is made where nobody comes.
