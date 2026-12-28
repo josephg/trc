@@ -503,4 +503,8 @@ pub struct Checked<'a> {
     pub asked: &'a [Question],
     /// What the solver has read for it.
     pub reads: Box<[Read]>,
+    /// Methods and items of types that it uses though the crate lacks this feature, as nothing else has the name: the
+    /// feature and the place in the text. rustc: E0658, which is not told here. Paths like `core::f` are not among
+    /// them.
+    pub unstable: &'a [(Symbol, u32)],
 }

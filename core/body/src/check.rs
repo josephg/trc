@@ -300,6 +300,7 @@ impl<'w, W: Door> Kept<'w, W> {
             verdict: refused.unwrap_or(Verdict::Code(&self.body.out)),
             reads: self.sol.ty.a.take_reads(),
             asked: self.sol.door.list(),
+            unstable: &self.sol.s.unstable,
         }
     }
     pub fn tell(&mut self, on: bool) {

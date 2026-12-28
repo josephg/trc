@@ -9,7 +9,8 @@
     judge.py --accept       also keeps the instructions, and prints their hashes for accepted.txt
     judge.py --keep NAME    keeps the build under this name
 
-The lab is designs/joined-tuned. What it said and wrote lies in /scratch/derust/tuned, its data in /scratch/derust/joined/out.
+The lab is designs/joined-tuned. What it said and wrote lies in /scratch/derust/tuned. What rustc says of the crates comes from `dump.sh`;
+the lab's own data, in /scratch/derust/joined/out, are older and stay as they are.
 """
 import argparse
 import collections
@@ -23,28 +24,31 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(os.path.dirname(HERE))
-DATA = "/scratch/derust/joined/out"
+DATA = "/scratch/derust/core-body/data/crates/out"
 LAB = "/scratch/derust/tuned"
 LAB_BUILD = "s13"
 OUT = "/scratch/derust/core-body"
 CRATES = """bstr@1.12.1 hashbrown@0.17.2 serde_json@1.0.157 itertools@0.15.0 time@0.3.55 rayon@1.12.0 clap_builder@4.6.7 serde_core@1.0.230
 regex_automata@0.4.19 syn@3.0.12 tokio@1.54.1""".split()
 QUICK = ["bstr@1.12.1", "hashbrown@0.17.2", "serde_json@1.0.157"]
+OWN, OWN_BODIES = "all@0.0.0", 6
 # The lab has 21,671 right.
-BODIES, RIGHT = 22_463, 21_729
-# The comparison leaves some facts out on purpose, so a change of one of them is not found.
-SPOILT = 498
+BODIES, RIGHT = 22_463, 21_883
+# The comparison leaves some facts out on purpose, so a change of one of them is not found. 504 of them with the reader of f9563ce37 on the
+# same data (#2216); the 33 bodies of `time` that are right since then bring two more.
+SPOILT = 506
 # rustc takes all bodies of these crates and of core, alloc and std. So many the reader calls wrong, which it must never do: what it can't read is
-# `missing`. This number may only fall. The crates are read from `dump.sh crates` for it, as the lab's data tell two things wrong.
-TAKEN = {f"{OUT}/crates/out": CRATES, f"{OUT}/std/out": ["core@0.0.0", "alloc@0.0.0", "std@0.0.0"]}
+# `missing`. This number may only fall.
+TAKEN = {DATA: CRATES, f"{OUT}/data/std/out": ["core@0.0.0", "alloc@0.0.0", "std@0.0.0"]}
 CALLED_WRONG = 44
 
 
 # Told otherwise than rustc does, where the lab said nothing as it refused the body. Each with its cause.
 KNOWN = {
-    # The method `widen` of i64 in core is unstable, so rustc takes that of a trait. No row says yet what is unstable; 33 more bodies of
-    # `time` are wrong by it, with the lab as well.
-    "time::serde::timestamp::milliseconds_i64::deserialize",
+    # `x[..]` on an array takes the impl of the slice. The lab refused these two for another reason.
+    "bstr@1.12.1": {"bstr::impls::bstring::{impl#18}::from", "bstr::impls::bstring::{impl#19}::from"},
+    # Raw pointers that are compared: rustc does not lend them first.
+    "tokio@1.54.1": {"tokio::io::util::take::{impl#2}::poll_read"},
 }
 
 
@@ -109,7 +113,9 @@ def judge(binary, crate, accept):
     right, total = map(int, re.search(r"^\S+: (\d+) of (\d+) right", said, re.M).groups())
     spoilt = run(binary, crate, "spoil")
     missed, _ = map(int, re.search(r"^\S+: (\d+) of (\d+) right", spoilt, re.M).groups())
-    differ = []
+    said_of = dict(bodies_of(said))
+    expected = KNOWN.get(crate, set())
+    differ = [f"{name} is right, or not there: take it out of KNOWN" for name in expected if name not in said_of]
     theirs = bodies_of(read(f"{LAB}/said/{LAB_BUILD}/{crate}--tree"))
     known, refused = {}, {name for name, text in theirs if is_refused(text)}
     for name, text in theirs:
@@ -118,7 +124,7 @@ def judge(binary, crate, accept):
     for name, text in bodies_of(said):
         before = known.get(name, set())
         # Fewer things wrong than the lab has is no difference to report.
-        if name not in KNOWN and not set(text.splitlines()) <= before and not (text.startswith("    missing") and name in refused):
+        if name not in expected and not set(text.splitlines()) <= before and not (text.startswith("    missing") and name in refused):
             lab = next((x for n, x in theirs if n == name), "right")
             differ.append(f"said of {name}:\n{text}\n  the lab:\n{lab}")
     # It fails if a body is not the same without notes, or by telling what a borrow checker wants, or if that is not whole.
@@ -138,6 +144,17 @@ def judge(binary, crate, accept):
         with open(f"{OUT}/accepted/{digest}", "w") as f:
             f.write(text)
     return crate, total, right, missed, len(code), differ, digest, flags, nodes
+
+
+def own_crate(binary):
+    """`crates/src` and `crates/unstable.rs`: bodies that are all right, and functions that rustc refuses."""
+    said = run(binary, OWN, "check", "--show", "1000000")
+    right, total = map(int, re.search(r"^\S+: (\d+) of (\d+) right", said, re.M).groups())
+    print(f"{right} of {total} bodies of our own crate right, wanted are {OWN_BODIES}")
+    print(run(binary, OWN, "verdicts", f"{HERE}/crates/unstable.rs").strip())
+    if right != total or total != OWN_BODIES:
+        print(said)
+    return right == total == OWN_BODIES
 
 
 def called_wrong(binary, folder, crate):
@@ -199,6 +216,7 @@ def main():
     print(f"{len(errors)} bodies of {len(taken)} crates called wrong that rustc takes: {by_code}")
     if args.accept:
         print("for accepted.txt:\n" + "\n".join(f"{crate} {digest}" for crate, digest in digests.items()))
+    own_is_right = own_crate(binary)
     if args.count:
         for crate in ("serde_json@1.0.157", "regex_automata@0.4.19", "syn@3.0.12", "rayon@1.12.0", "clap_builder@4.6.7"):
             old = count(f"{OUT}/bin/{args.beside}", crate)
@@ -212,7 +230,7 @@ def main():
         print(f"too few: wanted are {RIGHT} right of {BODIES}, and at most {SPOILT} spoilt ones not found")
     if len(errors) > CALLED_WRONG:
         print(f"more bodies called wrong than {CALLED_WRONG}")
-    return 1 if differ or not enough or len(errors) > CALLED_WRONG else 0
+    return 1 if differ or not enough or not own_is_right or len(errors) > CALLED_WRONG else 0
 
 
 if __name__ == "__main__":

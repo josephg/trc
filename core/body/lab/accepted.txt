@@ -1,14 +1,16 @@
 # For judge.py: by crate, the hash of the instructions of all bodies as they were accepted last. They show only that nothing changes unseen. That
 # they are right is shown elsewhere: until the drops (find 1 to 9 of designs/CORE.md) they were the lab's, whose programs ran, but for references to
 # constants; the chains were then cut out of both texts, and 22,461 of 22,463 bodies were the same, the other two but for a field of a `Nop`. With the solver of core/traits all were the same as with the lab's.
-bstr@1.12.1 205b9e35d3e8eee2
-hashbrown@0.17.2 c82b614b7bc3a460
-serde_json@1.0.157 ef09329e159a6a33
-itertools@0.15.0 8d2a4042480f3d0d
-time@0.3.55 82af94c03c3e4398
-rayon@1.12.0 7da74c03eaa1f3a0
-clap_builder@4.6.7 d3b50c22d9c62f1f
-serde_core@1.0.230 1c3e39b56ee1d19f
-regex_automata@0.4.19 7f28c1f527adce0f
-syn@3.0.12 eea195cb5c30caec
-tokio@1.54.1 a88a858adb84c2ce
+# On 29 December the data became those of `dump.sh`, whose items have other numbers. On the same data (two_builds.sh) only 33 bodies of `time`
+# changed, and all of them are right now: they call the trait's method, not the unstable one of core.
+bstr@1.12.1 0f617fe10d208c54
+hashbrown@0.17.2 d448eeee705a97a3
+serde_json@1.0.157 f9c101d7e76ac15c
+itertools@0.15.0 1f5c1e73a2a0aadd
+time@0.3.55 6b8c61238c90bbfc
+rayon@1.12.0 715ae38e545df53b
+clap_builder@4.6.7 1369169fd955987e
+serde_core@1.0.230 94735fa94ddeeb32
+regex_automata@0.4.19 69f44694c949355a
+syn@3.0.12 895803a0f53b70b3
+tokio@1.54.1 f0790539e31bf5da

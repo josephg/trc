@@ -95,6 +95,8 @@ pub struct SolveState {
     not_general: Vec<u32>,
     drops: FxHashMap<Ty, Tri>,
     pub methods: u64,
+    /// See `Checked::unstable`.
+    pub unstable: Vec<(Symbol, u32)>,
     /// Room for a method lookup.
     pub steps: Vec<Step>,
     pub candidates: Vec<Candidate>,
@@ -113,6 +115,7 @@ impl SolveState {
             not_general,
             drops,
             methods,
+            unstable,
             steps: _,
             candidates: _,
         } = self;
@@ -126,6 +129,7 @@ impl SolveState {
         errors.clear();
         not_general.clear();
         drops.clear();
+        unstable.clear();
     }
 }
 

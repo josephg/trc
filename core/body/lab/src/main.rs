@@ -121,7 +121,11 @@ fn run(args: &[String]) {
                 let mut facts = Facts::default();
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     let checked = worker.check(body, Some(&mut facts));
-                    differ(&world, body, &facts, &checked, said)
+                    let mut list = differ(&world, body, &facts, &checked, said);
+                    // E0658, which rustc tells beside its facts.
+                    let lacking = checked.unstable.iter();
+                    list.extend(lacking.map(|(name, at)| format!("unstable {} at {at}", world.symbols.text(*name))));
+                    list
                 }));
                 let list = match result {
                     Ok(list) => list,
