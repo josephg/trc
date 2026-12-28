@@ -148,6 +148,7 @@ impl<'w> Terms<'w> {
     pub fn make(&mut self, kind: Kind, children: &[Term]) -> Term {
         debug_assert!(kind.variable().is_none() && !matches!(kind, Kind::Slot(..)), "made by number");
         if !matches!(kind, Kind::LifetimeVar(_)) && !children.iter().any(|t| t.is_local()) {
+            debug_assert!(!children.iter().any(|&t| self.global.has(t, Flags::OF_BODY)), "a variable is in the table");
             return self.global.make(kind, children);
         }
         let hash = hash_of(kind, children);

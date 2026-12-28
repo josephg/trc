@@ -170,7 +170,7 @@ fn finished_question(a: &mut Asker<World>, question: &Question) -> Option<solve:
     let goal = a.terms.erase(question.goal);
     let is_wanted = question.asker == asked::Asker::Finished
         && matches!(a.terms.kind(goal), Kind::Trait(_))
-        && !a.terms.has(goal, Flags::VAR);
+        && !a.terms.global.has(goal, Flags::VAR);
     solve::Question::new(&a.terms, goal).filter(|_| is_wanted)
 }
 
@@ -226,6 +226,9 @@ fn short_ways(world: &mut World, parts: &[Portion], rules: Rules) -> u64 {
             let env = env_of(world, question);
             let mut a = asker(world, asked, question, rules);
             let goal = a.terms.erase(question.goal);
+            if a.terms.global.has(goal, Flags::VAR) {
+                continue;
+            }
             let Some(short) = a.known(goal, env) else {
                 continue;
             };

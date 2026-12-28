@@ -449,6 +449,11 @@ impl Global {
     pub fn primitive(&self, which: Primitive) -> Term {
         self.common().primitives[which as usize]
     }
+    /// Whether something with these flags is in a term of the table. Unlike `Terms::has` it also finds the variables that
+    /// the tests write into the table, in the questions of a file and in what is compared: an `Asker` gets neither.
+    pub fn has(&self, term: Term, flags: Flags) -> bool {
+        self.node(term).flags.any_of(flags)
+    }
 
     #[inline]
     pub(crate) fn node(&self, term: Term) -> &Node {
@@ -469,11 +474,7 @@ impl Global {
         if let Some(there) = self.ids.find(hash, same) {
             return Term(there);
         }
-        let make = || {
-            let node = Node::new(kind, children, |t| self.node(t));
-            debug_assert!(!node.flags.any_of(Flags::OF_BODY), "{kind:?} belongs to a body");
-            self.nodes.push(node)
-        };
+        let make = || self.nodes.push(Node::new(kind, children, |t| self.node(t)));
         match self.ids.enter(hash, same, make) {
             Entered::New(i) | Entered::There(i) => Term(i),
         }

@@ -131,13 +131,13 @@ pub fn enter(a: &mut Asker<World>, entered: &mut Entered, term: Term) -> Term {
     let mut wanted = vec![];
     a.terms.visit(term, &mut |t| {
         wanted.extend(numbered(a.terms.kind(t)));
-        a.terms.has(t, Flags::VAR)
+        a.terms.global.has(t, Flags::VAR)
     });
     for variable in wanted {
         entered.entry(variable).or_insert_with(|| a.variable(variable.1));
     }
     a.terms.map(term, &mut |terms, t, _| {
-        if !terms.has(t, Flags::VAR) {
+        if !terms.global.has(t, Flags::VAR) {
             return Some(t);
         }
         numbered(terms.kind(t)).map(|variable| entered[&variable])
