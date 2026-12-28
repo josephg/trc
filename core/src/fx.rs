@@ -2,6 +2,7 @@
 //! walk over the tokens. There is no AST; the few constructs whose evaluation order differs from
 //! source order rewind the token cursor instead.
 use crate::other_type::OtherType;
+use crate::verify::Step;
 use crate::{
     crowd::Named,
     glob::*,
@@ -1949,10 +1950,12 @@ impl<'g> Fx<'g> {
         if !self.odds.is_empty() {
             self.settle_odds(0);
         }
+        self.verify(Step::Read);
         if self.dr {
             self.elab();
             self.share_ends();
         }
+        self.verify(Step::Drops);
         if !self.later.is_empty() {
             self.check_later();
         }
@@ -1998,6 +2001,7 @@ impl<'g> Fx<'g> {
         if !self.b.arrs.is_empty() {
             crate::arrays::arrays(self.g, &mut self.b);
         }
+        self.verify(Step::Finished);
     }
     #[cold]
     fn unsolved(&self) {
