@@ -656,8 +656,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     }
     fn arm_body(&mut self, q: u32, end: u32) -> u32 {
         let q = self.attrs(q);
-        if self.at_block(q) {
-            let e = self.block_like(q);
+        if let Some(e) = self.behind_block(q) {
             if self.t(e) != k::DOT && self.t(e) != odd::QUEST {
                 return e + (e < end && self.t(e) == k::COMMA) as u32;
             }
@@ -932,13 +931,24 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                 }
             }
         }
-        if self.at_block(q) {
-            let e = self.block_like(q);
+        if let Some(e) = self.behind_block(q) {
             if self.t(e) != k::DOT && self.t(e) != odd::QUEST {
                 return (e, true);
             }
         }
         (self.expr(q, false), false)
+    }
+    /// Where the block, the `if` or the like at `q` ends, behind which a statement or an arm is over: also one that a
+    /// macro got, `$a` in `{ $a % 7 }`.
+    fn behind_block(&mut self, q: u32) -> Option<u32> {
+        if self.at_block(q) {
+            return Some(self.block_like(q));
+        }
+        if self.t(q).kind() != k::NTO || !matches!(self.nt(q), fr::EXPR | fr::EXPR21 | fr::BLOCK) {
+            return None;
+        }
+        let end = self.group(q);
+        (self.behind_block(q + 1)? + 1 == end).then_some(end)
     }
     fn let_statement(&mut self, q: u32) -> u32 {
         let mut q = self.pat(q, true);

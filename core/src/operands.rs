@@ -288,6 +288,31 @@ impl Fx<'_> {
             name => format!("`{name}`"),
         }
     }
+    /// `-(60) as u8`: as in rustc a literal is of the type `to` of the cast, through brackets and signs, and that has
+    /// no `-`. In `-(60 + 1)` it is not. `from`: what the operand is so far; `at`: the `as`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn negates_literal(&self, at: u32, from: Ty, to: Ty) {
+        if !matches!(self.lk_any(from), Lt::IntVar) {
+            return;
+        }
+        let g = self.g;
+        let (mut q, mut end, mut sign) = (crate::spans::operand_start(g, at - 1), at, None);
+        loop {
+            let t = g.tok(q);
+            match t.kind() {
+                k::MINUS => sign = Some(q),
+                k::BANG => {}
+                k::LP | k::LC | k::NTO if q + t.payload() + 1 == end => end -= 1,
+                k::INT | k::INTBIG if q + 1 == end => break,
+                _ => return,
+            }
+            q += 1;
+        }
+        if let Some(sign) = sign {
+            self.no_unary(to, sign + 1);
+        }
+    }
     /// The operator `-` or `!` before the operand at `operand` does not take type `ty`.
     #[cold]
     pub(super) fn no_unary(&self, ty: Ty, operand: u32) -> ! {

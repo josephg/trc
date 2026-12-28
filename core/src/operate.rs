@@ -438,6 +438,13 @@ impl<'g> Fx<'g> {
                 if self.lnt.is_some() {
                     self.advise_as(at, l.ty(), ty);
                 }
+                if matches!(self.g.tok(at - 1).kind(), k::RP | k::RC)
+                    && is_int(ty)
+                    && !is_signed(ty)
+                    && l.ty().is_local()
+                {
+                    self.negates_literal(at, l.ty(), ty);
+                }
                 if !ty.is_prim() && l.ty().is_local() && self.untold_object(l.ty(), ty) {
                     l = self.late_cast_of(l, ty);
                     continue;
