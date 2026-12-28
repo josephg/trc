@@ -123,6 +123,9 @@ fn profiles() {
     // A variable is nearer than the manifest.
     p.variables.push(("CARGO_PROFILE_DEV_OPT_LEVEL", "s".into()));
     assert!(words(&p.plan("build").unwrap(), "a").contains("-C opt-level=s"));
+    // Only what the compiler can do for the target.
+    p.variables.push(("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", "no-such-split".into()));
+    assert!(!words(&p.plan("build").unwrap(), "a").contains("split-debuginfo"));
     assert!(p.error("build --profile none").contains("`none`"));
 }
 #[test]

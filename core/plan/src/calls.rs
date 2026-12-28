@@ -304,7 +304,8 @@ impl Making<'_> {
         }
         if !p.debug.is_empty() {
             code(w, format!("debuginfo={}", p.debug));
-            if let Some(split) = &p.split_debuginfo {
+            let splits = &self.platform(self.s.graph[id].side).splits;
+            if let Some(split) = p.split_debuginfo.as_ref().filter(|s| splits.contains(s)) {
                 code(w, format!("split-debuginfo={split}"));
             }
         }

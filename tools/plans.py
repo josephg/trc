@@ -210,12 +210,13 @@ class Project:
         profile = "release" if "--release" in MODES[self.mode] else "debug"
         for command in commands if MODES[self.mode][0] == "build" else ():
             said = []
-            for folder in (f"{self.target}/{profile}", f"{self.folder}/ours/derust/{profile}"):
+            # That of cargo twice: what is not the same then says nothing.
+            for folder in (f"{self.target}/{profile}", f"{self.target}/{profile}", f"{self.folder}/ours/derust/{profile}"):
                 env = {**self.environment("rustc"), "PATH": f"{folder}:/usr/bin:/bin", "TERM": "dumb"}
                 ran = subprocess.run(cratetests.sandboxed(["bash", "-c", command], self.folder), cwd=self.sources, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=120)
                 said.append((ran.returncode, ran.stdout))
-            if said[0] != said[1]:
-                wrong.append(f"other output of `{command}`: {said[0][0]} {said[0][1][-150:]!r}, and with the command {said[1][0]} {said[1][1][-150:]!r}")
+            if said[0] == said[1] != said[2]:
+                wrong.append(f"other output of `{command}`: {said[0][0]} {said[0][1][-150:]!r}, and with the command {said[2][0]} {said[2][1][-150:]!r}")
         return wrong
 
 

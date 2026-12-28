@@ -2,7 +2,7 @@
 //! same. The nearest file wins; lists are joined.
 use crate::document::{Document, Item, Table, Value};
 use crate::error::{fail, Result};
-use crate::platform::{Cfg, Condition, Target};
+use crate::platform::{Cfg, Condition};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -160,15 +160,7 @@ impl Config {
         let mut l = std::collections::BTreeSet::new();
         for t in self.tables(&["target"])? {
             for name in t.map.keys().filter(|n| n.starts_with("cfg(")) {
-                let there = Target {
-                    triple: String::new(),
-                    cfg: cfg.to_vec(),
-                    libraries: PathBuf::new(),
-                    flags: vec![],
-                    linker: None,
-                    runner: None,
-                };
-                if Condition::parse(name)?.holds(&there) {
+                if Condition::parse(name)?.holds_by(cfg) {
                     l.insert(name.clone());
                 }
             }

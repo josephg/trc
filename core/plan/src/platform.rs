@@ -25,6 +25,8 @@ pub struct Target {
     pub cfg: Vec<Cfg>,
     /// Where the libraries for it are that come with the compiler.
     pub libraries: PathBuf,
+    /// The values of `-C split-debuginfo` that it can have.
+    pub splits: Vec<String>,
     pub flags: Vec<String>,
     pub linker: Option<String>,
     pub runner: Option<Vec<String>>,
@@ -60,12 +62,14 @@ impl Compiler {
             .map_err(|e| Error::Said(format!("the compiler has version `{release}`: {e}")))?;
         Ok(Compiler { path: path.into(), says, host, version })
     }
-    /// The `cfg`s of `triple` with these flags, and where its libraries are. `None`: of the host.
-    pub fn target(&self, triple: Option<&str>, flags: &[String]) -> Result<(Vec<Cfg>, PathBuf)> {
+    /// What `triple` is with these flags. `None`: the host.
+    pub fn target(&self, triple: Option<&str>, flags: Vec<String>) -> Result<Target> {
         let mut command = Command::new(&self.path);
+        // The name of the crate parts what the last two print.
         command
-            .args(["-", "--crate-name", "___", "--print=sysroot", "--print=cfg"])
-            .args(flags);
+            .args(["-", "--crate-name", "___", "--print=sysroot", "--print=split-debuginfo", "--print=crate-name"])
+            .arg("--print=cfg")
+            .args(&flags);
         command.stdin(std::process::Stdio::null());
         if let Some(t) = triple {
             command.args(["--target", t]);
@@ -73,8 +77,11 @@ impl Compiler {
         let text = asked(&mut command)?;
         let mut lines = text.lines();
         let root = PathBuf::from(lines.next().unwrap_or(""));
+        let splits = lines.by_ref().take_while(|l| *l != "___").map(str::to_string).collect();
         let cfg = lines.map(Cfg::parse).filter(|c| c.name != "proc_macro").collect();
-        Ok((cfg, root.join("lib/rustlib").join(triple.unwrap_or(&self.host)).join("lib")))
+        let triple = triple.unwrap_or(&self.host);
+        let libraries = root.join("lib/rustlib").join(triple).join("lib");
+        Ok(Target { triple: triple.into(), cfg, libraries, splits, flags, linker: None, runner: None })
     }
 }
 
@@ -108,8 +115,12 @@ impl Condition {
     pub fn holds(&self, target: &Target) -> bool {
         match self {
             Condition::Triple(t) => *t == target.triple,
-            Condition::Cfg(e) => e.holds(&target.cfg),
+            Condition::Cfg(_) => self.holds_by(&target.cfg),
         }
+    }
+    /// The same for a target of which only the `cfg`s are known. A name never holds.
+    pub fn holds_by(&self, cfg: &[Cfg]) -> bool {
+        matches!(self, Condition::Cfg(e) if e.holds(cfg))
     }
 }
 impl Expression {

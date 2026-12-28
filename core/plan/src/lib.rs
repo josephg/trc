@@ -139,17 +139,19 @@ pub fn plan(options: &Options, around: &Around) -> Result<Plan> {
 
     let triple = options.target.clone().or(config.target()?);
     let target = |triple: Option<&str>, with_flags: bool| -> Result<platform::Target> {
-        let name = triple.unwrap_or(&around.compiler.host).to_string();
+        let mut t = around.compiler.target(triple, vec![])?;
         // Flags may depend on what the target is, and the other way round.
-        let (cfg, libraries) = around.compiler.target(triple, &[])?;
-        let flags = if with_flags { config.flags(&name, &cfg)? } else { vec![] };
-        let (cfg, libraries) = if flags.is_empty() {
-            (cfg, libraries)
+        let flags = if with_flags {
+            config.flags(&t.triple, &t.cfg)?
         } else {
-            around.compiler.target(triple, &flags)?
+            vec![]
         };
-        let (linker, runner) = (config.linker(&name, &cfg)?, config.runner(&name, &cfg)?);
-        Ok(platform::Target { triple: name, cfg, libraries, flags, linker, runner })
+        if !flags.is_empty() {
+            t = around.compiler.target(triple, flags)?;
+        }
+        t.linker = config.linker(&t.triple, &t.cfg)?;
+        t.runner = config.runner(&t.triple, &t.cfg)?;
+        Ok(t)
     };
     let host = target(None, triple.is_none())?;
     let target = match &triple {
