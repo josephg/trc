@@ -6,6 +6,7 @@ mod order;
 mod random;
 #[allow(dead_code)]
 mod reference;
+mod told;
 mod write;
 use super::{live, log, Rules, Solver};
 use log::*;
