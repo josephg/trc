@@ -23,6 +23,7 @@ mod verdicts;
 mod world;
 
 use compare::differ;
+use derust_body::door::Door;
 use derust_body::code::{Callee, Code, Const, Verdict};
 use derust_body::facts::Facts;
 use derust_body::types::{Tys, TysAt};
