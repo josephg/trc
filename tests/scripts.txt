@@ -37,6 +37,7 @@ full caught-ui python3 tools/caught.py {cc} -j 8 --only ui
 full caught-crashes python3 tools/caught.py {cc} -j 8 --only crashes
 quick crash python3 tests/crash.py {cc}
 quick steps-of-check python3 tools/check.py --list
+quick identity python3 tests/identity.py
 quick format python3 tools/format.py --check
 quick foreign-reach python3 tests/foreign_reach.py {cc}
 quick cpus python3 tests/cpus.py {cc}
