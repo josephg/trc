@@ -79,6 +79,10 @@ impl<'w, W: Door> Worker<'w, W> {
     pub fn new(door: &'w W) -> Self {
         Worker { kept: check::Kept::new(door) }
     }
+    /// See `Kept::take_code`.
+    pub fn take_code(&mut self, spare: code::Code) -> code::Code {
+        self.kept.take_code(spare)
+    }
     /// From here on a body does not say what it relied on.
     pub fn note_nothing(&mut self) {
         self.kept.note_nothing()

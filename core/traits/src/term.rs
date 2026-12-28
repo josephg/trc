@@ -32,6 +32,12 @@ impl Term {
     pub(crate) fn bits(self) -> u32 {
         self.0
     }
+    /// Its place among the terms of the project, for tables beside those. Not of one that belongs to a body.
+    #[inline]
+    pub fn number(self) -> u32 {
+        debug_assert!(!self.is_local());
+        self.0
+    }
     pub(crate) fn from_bits(bits: u32) -> Self {
         Term(bits)
     }
@@ -404,9 +410,14 @@ impl Default for Global {
 
 impl Global {
     pub fn new() -> Self {
+        Self::with_room(1 << 12)
+    }
+    /// With places for so many terms where they are read quickest. Making them writes to each, so it should be about as
+    /// many as there will be.
+    pub fn with_room(count: usize) -> Self {
         let terms = Global {
-            nodes: Arena::new(1 << 12),
-            ids: SharedIds::new(),
+            nodes: Arena::new(count),
+            ids: SharedIds::with_room(count),
             texts: Mutex::default(),
             common: OnceLock::new(),
         };

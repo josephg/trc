@@ -665,7 +665,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let at = self.s.tape.tok(at).at;
         let body = self.sol.door.body(self.body);
-        let item = body.closures.iter().find(|c| c.0 == at).map(|c| c.1);
+        let item = self.sol.door.closure_at(self.body, at);
         let item = item.unwrap_or_else(|| {
             self.error(Missing::ClosureOutOfTable, self.at);
             ClosureItem(0)
@@ -914,7 +914,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// Lifetimes that were left out become bound by the closure.
     fn bind_lives(&mut self, ty: Ty, count: &mut u16) -> Ty {
-        if !self.sol.ty.a.terms.has(ty, Flags::LIFETIME) {
+        if !self.sol.ty.a.terms.has(ty, Flags::LIFETIME) || !self.sol.door.binds_lifetimes() {
             return ty;
         }
         let bound = self.sol.ty.a.terms.map(ty, &mut |ts, t, depth| {

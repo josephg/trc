@@ -1,0 +1,87 @@
+//! Items as the new parts number them: by today's rows. What has no row there gets the number of another row, with a
+//! mark in the upper bits, which no row has.
+use super::*;
+
+const _: () = assert!(crate::shared::ITEMS <= 1 << MARK);
+const MARK: u32 = 30;
+
+/// Which row a fn stands for.
+pub enum FnRow {
+    Fn(FnId),
+    /// The constructor of a tuple struct or a variant.
+    Constructor(AdtId, Option<VariantId>),
+}
+/// Which row an impl stands for. Today's rows don't say which fns and constants share an impl without a trait, so each
+/// of these has one of its own.
+pub enum ImplRow {
+    OfTrait(TImplId),
+    OfFn(FnId),
+    OfConst(ConstId),
+    /// `#[derive(Copy)]` and `#[derive(Clone)]`, which have no impl.
+    Derived(AdtId, TraitId),
+}
+
+fn marked(mark: u32, row: u32) -> u32 {
+    mark << MARK | row
+}
+/// A number taken apart again.
+struct Marked {
+    mark: u32,
+    row: u32,
+}
+impl Marked {
+    fn new(number: u32) -> Marked {
+        Marked { mark: number >> MARK, row: number & (1 << MARK) - 1 }
+    }
+}
+pub fn of_struct(a: AdtId) -> ids::FnId {
+    ids::FnId(marked(1, a.bits()))
+}
+pub fn of_variant(v: VariantId) -> ids::FnId {
+    ids::FnId(marked(2, v.bits()))
+}
+pub fn impl_of_fn(f: FnId) -> ids::ImplId {
+    ids::ImplId(marked(1, f.bits()))
+}
+pub fn impl_of_const(c: ConstId) -> ids::ImplId {
+    ids::ImplId(marked(2, c.bits()))
+}
+pub fn derived_impl(a: AdtId, tr: TraitId) -> ids::ImplId {
+    const _: () = assert!(COPY.bits() < 2 && CLONE.bits() < 2);
+    ids::ImplId(marked(3, 2 * a.bits() + tr.bits()))
+}
+
+impl G {
+    pub fn fn_row(&self, id: ids::FnId) -> FnRow {
+        let Marked { mark, row } = Marked::new(id.0);
+        match mark {
+            0 => FnRow::Fn(FnId::at(row)),
+            1 => FnRow::Constructor(AdtId::at(row), None),
+            _ => {
+                let v = VariantId::at(row);
+                FnRow::Constructor(self.variants[v].adt, Some(v))
+            }
+        }
+    }
+    /// The number of a constructor.
+    pub fn constructor(&self, x: Def) -> ids::FnId {
+        if dk(x) == d::VARIANT {
+            of_variant(VariantId::of(x))
+        } else {
+            of_struct(AdtId::at(di(x) as u32))
+        }
+    }
+}
+pub fn impl_row(id: ids::ImplId) -> ImplRow {
+    let Marked { mark, row } = Marked::new(id.0);
+    match mark {
+        0 => ImplRow::OfTrait(TImplId::at(row)),
+        1 => ImplRow::OfFn(FnId::at(row)),
+        2 => ImplRow::OfConst(ConstId::at(row)),
+        _ => ImplRow::Derived(AdtId::at(row / 2), TraitId::at(row % 2)),
+    }
+}
+/// The library and all other crates count as one: the solver only asks whether something is of this crate.
+pub fn crate_number(is_own: bool) -> ids::CrateId {
+    ids::CrateId(is_own as u32)
+}

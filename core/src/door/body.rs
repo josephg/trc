@@ -1,0 +1,642 @@
+//! What the reader of bodies asks.
+use super::*;
+
+impl G {
+    /// What today's definition `x` is for a body.
+    fn body_def(&self, x: Def, space: Space) -> Option<BodyDef> {
+        Some(match dk(x) {
+            d::MOD => BodyDef::Module(ModuleId(di(x) as u32)),
+            d::TYPE => {
+                let ty = x.ty();
+                match (mods(ty), self.tys[ty.base()]) {
+                    (0, Tk::Struct(a) | Tk::Enum(a) | Tk::App(a, _)) => BodyDef::Adt(ids::AdtId(a.bits())),
+                    _ => BodyDef::Type(same(self.term(ty))),
+                }
+            }
+            d::CTOR => BodyDef::Adt(ids::AdtId(di(x) as u32)),
+            d::VARIANT => {
+                let v = VariantId::of(x);
+                let a = self.variants[v].adt;
+                BodyDef::Variant(ids::AdtId(a.bits()), v.behind(self.adts[a].variants))
+            }
+            d::ALIAS => BodyDef::Alias(ids::AliasId(di(x) as u32)),
+            d::FN => BodyDef::Fn(ids::FnId(di(x) as u32)),
+            d::CONST => BodyDef::Const(ids::ConstId(di(x) as u32)),
+            d::TRAIT if space == Space::Types => BodyDef::Trait(ids::TraitId(di(x) as u32)),
+            _ => return None,
+        })
+    }
+    /// The number of the body of `f` for the reader, or why this door can't show it.
+    pub fn can_enter(&self, f: FnId) -> Result<bi::BodyId, NotShown> {
+        let fun = &self.fns[f];
+        if fun.asyn {
+            return Err(NotShown::AsyncFn);
+        }
+        if fun.opaques.is_some() {
+            return Err(NotShown::OpaqueResult);
+        }
+        if fun.inner && self.blocks_of(fun).iter().any(|b| b.0 != fun.body()) {
+            return Err(NotShown::ItemsInInnerBlock);
+        }
+        match self.param_patterns(fun.sig) {
+            Some(patterns) if patterns.len() == self.list(fun.params).len() => Ok(bi::BodyId(f.bits())),
+            _ => Err(NotShown::ParameterText),
+        }
+    }
+    /// The blocks with items in the body of a fn.
+    fn blocks_of(&self, fun: &Func) -> &[(u32, ModId)] {
+        let all = &self.answers().blocks;
+        let (open, end) = (fun.body(), fun.body() + self.tok(fun.body()).payload());
+        &all[all.partition_point(|b| b.0 < open)..all.partition_point(|b| b.0 <= end)]
+    }
+    fn entered(&self, id: bi::BodyId) -> &Entered {
+        self.answers().bodies.get(id.0, || self.enter(FnId::at(id.0)))
+    }
+    fn enter(&self, f: FnId) -> Entered {
+        let t = self.answers();
+        let fun = &self.fns[f];
+        let named = crate::fx::parameters(self, fun.module, [fun.igt, fun.gt], fun.of_trait().is_some());
+        let mut names = vec![];
+        for (n, (sym, of)) in named.iter().enumerate() {
+            let (space, is) = match of {
+                Some(_) => (Space::Values, BodyDef::ConstParam(n as u32)),
+                None => (Space::Types, BodyDef::Param(n as u32)),
+            };
+            names.push((space, tokens::name(*sym), is));
+        }
+        let me = if fun.of_trait().is_some() {
+            Some(t::PARAM0)
+        } else {
+            self_type(fun.self_ty)
+        };
+        if let Some(me) = me {
+            let (sym, me) = (tokens::name(s::SELFTY), self.term(me));
+            names.push((Space::Types, sym, BodyDef::Type(same(me))));
+            names.push((Space::Values, sym, BodyDef::SelfCtor(me)));
+        }
+        let own_impl = fun.home.as_impl().map(|i| &self.timpls[i]);
+        let row = Door::func(self, ids::FnId(f.bits()));
+        // Bounds in scope, with all that stands above them.
+        let mut said = row.needs.clone();
+        self.sized_params(&row.generics.kinds, self.relaxed_params(f), &mut said);
+        let env = t.envs.add(&t.terms, self.elaborated(said));
+        let types = self.list(fun.params).iter().map(|ty| same(self.term(*ty)));
+        let patterns = self.param_patterns(fun.sig).expect("`can_enter` comes first");
+        let params = patterns
+            .into_iter()
+            .zip(types)
+            .map(|(pattern, ty)| bi::Param { pattern, ty })
+            .collect();
+        let open = fun.body();
+        let end = open + self.tok(open).payload() + 1;
+        let body = bi::Body {
+            owner: bi::Owner::Fn,
+            scope: bi::ScopeId(f.bits()),
+            toks: open..end,
+            params,
+            ret: same(self.term(fun.ret)),
+            env,
+            outlives: vec![],
+            generics: bi::Generics {
+                kinds: row.generics.kinds.clone(),
+                outer: row.generics.outer,
+                unnamed: 0,
+                consts: row.generics.consts.clone(),
+            },
+            own_trait: own_impl.map(|im| (ids::TraitId(im.tr.bits()), self.header_of(im))),
+            own: vec![],
+            closures: vec![],
+        };
+        let blocks = if fun.inner {
+            self.blocks_of(fun).iter().map(|b| b.1).collect()
+        } else {
+            vec![]
+        };
+        Entered {
+            body,
+            module: fun.module,
+            blocks,
+            names,
+            own: own_impl.map(|im| im.tr).or(fun.of_trait()),
+        }
+    }
+    fn constructor_row(&self, a: AdtId, v: Option<VariantId>) -> bi::Func {
+        let own = Door::adt(self, ids::AdtId(a.bits()));
+        let n = v.map_or(0, |v| v.behind(self.adts[a].variants));
+        let kind = Kind::Adt(ids::AdtId(a.bits()));
+        let kinds = own.generics.kinds.clone();
+        bi::Func {
+            name: tokens::name(v.map_or(self.adts[a].name, |v| self.variants[v].name)),
+            params: own.variants[n as usize].fields.iter().map(|f| f.ty.erased).collect(),
+            ret: self.answers().terms.make(kind, &self.identity(self.adts[a].np)),
+            receiver: bi::Receiver::None,
+            container: bi::Container::Constructor(ids::AdtId(a.bits()), n),
+            public: true,
+            variadic: false,
+            is_promotable: false,
+            needs: own.needs.clone(),
+            sized: self.sized_numbers(&kinds, self.relaxed_type(a)),
+            generics: bi::Generics { kinds, outer: 0, unnamed: 0, consts: own.generics.consts.clone() },
+            unstable: None,
+        }
+    }
+    /// The trait of an impl with its arguments.
+    fn header_of(&self, im: &TImpl) -> Term {
+        let kind = Kind::Trait(ids::TraitId(im.tr.bits()));
+        self.answers().terms.make(kind, &self.terms_of(self.trargs(im.tr, &im.args)))
+    }
+}
+
+/// Of a row that has a type of `Self`, or says that it has none.
+fn self_type(of_row: Ty) -> Option<Ty> {
+    (of_row != Ty::NONE).then_some(of_row)
+}
+/// The rows of one of today's lists that lead from one to the next: each number is one more than the row's, and 0 ends
+/// the list.
+fn chain(first: u32, next: impl Fn(u32) -> u32) -> impl Iterator<Item = u32> {
+    let row = |i: u32| (i > 0).then_some(i);
+    std::iter::successors(row(first), move |i| row(next(*i)))
+}
+
+/// Why the reader isn't shown a body.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum NotShown {
+    AsyncFn,
+    /// `impl Trait` in its result: the body says what that is.
+    OpaqueResult,
+    /// Such items are there for one block only, and the reader asks for names without saying where it is.
+    ItemsInInnerBlock,
+    /// The patterns of its parameters can't be told apart.
+    ParameterText,
+}
+/// A body, and where the names in it are looked up.
+pub struct Entered {
+    body: bi::Body,
+    module: ModId,
+    /// Blocks in it that have items, in the order of the text.
+    blocks: Vec<ModId>,
+    /// Parameters and `Self`.
+    names: Vec<(Space, Symbol, BodyDef)>,
+    /// The trait that it is in, or that its impl is of.
+    own: Option<TraitId>,
+}
+/// Who asks for the traits with an item of this name. All bodies of a module do so together, unless one has items in
+/// it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WithName {
+    InModule(ModId, Option<TraitId>, Symbol),
+    InBody(bi::ScopeId, Symbol),
+}
+
+impl G {
+    /// The feature that an attribute `unstable` names.
+    fn feature_of(&self, attribute: Option<(u32, u32)>) -> Option<Symbol> {
+        crate::stability::feature_named(self, attribute?).map(tokens::literal)
+    }
+    fn needs_of(&self, l: &[Bound], kinds: &[ParamKind]) -> Vec<Scheme> {
+        let mut out = vec![];
+        self.clauses(l, kinds, &mut out);
+        out
+    }
+    fn trait_of_scope(&self, of: &Entered, tr: TraitId) -> bool {
+        let seen = |m: ModId| self.scoped(m, SCOPE | tr.bits(), 0).is_some();
+        tr <= CLONE || Some(tr) == of.own || seen(of.module) || of.blocks.iter().any(|m| seen(*m))
+    }
+}
+
+impl G {
+    fn make_default(&self, item: Defaults, param: u32) -> Option<Scheme> {
+        let (gt, module, me) = match item {
+            Defaults::Adt(a) => {
+                let x = &self.adts[AdtId::at(a.0)];
+                (x.gt, x.module, None)
+            }
+            Defaults::Trait(tr) => {
+                let x = &self.traits[TraitId::at(tr.0)];
+                (x.gt, x.module, Some(t::PARAM0))
+            }
+            Defaults::Alias(a) => {
+                let x = &self.aliases[AliasId::at(a.0)];
+                (x.gt, x.module, None)
+            }
+        };
+        if gt & !GC == 0 {
+            return None;
+        }
+        let first = me.is_some() as u32;
+        let has = (gt & !GC..self.skip_angles(gt & !GC)).any(|q| self.tok(q) == k::EQ);
+        if !has {
+            return None;
+        }
+        let mut l: Vec<Ty> = (first..param).map(Ty::param).collect();
+        let n = l.len();
+        crate::fx::with_kept(self, false, |fx| fx.defaults(gt, module, me, &mut l));
+        l.get(n).map(|ty| same(self.term(*ty)))
+    }
+}
+
+impl Door for G {
+    fn binds_lifetimes(&self) -> bool {
+        false
+    }
+    fn name(&self, from: bi::ScopeId, space: Space, name: Symbol) -> Option<BodyDef> {
+        let scope = self.entered(bi::BodyId(from.0));
+        let sym = tokens::old(name)?;
+        let ns = space as usize;
+        // Items of the body hide its parameters.
+        for m in &scope.blocks {
+            let x = self.lookup(*m, sym, ns);
+            if x.is_some() {
+                return self.body_def(x, space);
+            }
+        }
+        if let Some(own) = scope.names.iter().rev().find(|n| n.0 == space && n.1 == name) {
+            return Some(own.2);
+        }
+        self.body_def(self.first(scope.module, sym, ns), space)
+    }
+    fn within(&self, module: ModuleId, space: Space, name: Symbol) -> Option<BodyDef> {
+        let sym = tokens::old(name)?;
+        let m = ModId::at(module.0);
+        let x = match sym {
+            s::SUPER => self.up(m.def()),
+            s::SELF => m.def(),
+            _ => self.lookup(m, sym, space as usize),
+        };
+        self.body_def(x, space)
+    }
+    fn traits_with(&self, from: bi::ScopeId, name: Symbol) -> &[ids::TraitId] {
+        let t = self.answers();
+        let scope = self.entered(bi::BodyId(from.0));
+        let key = if scope.blocks.is_empty() {
+            WithName::InModule(scope.module, scope.own, name)
+        } else {
+            WithName::InBody(from, name)
+        };
+        t.in_scope.get(key, || {
+            let Some(sym) = tokens::old(name) else { return vec![] };
+            let mut l = vec![];
+            for i in chain(self.first_item(sym), |i| self.next_item(i)) {
+                let tr = self.titems[i as usize - 1].tr;
+                let id = ids::TraitId(tr.bits());
+                if !l.contains(&id) && self.trait_of_scope(scope, tr) {
+                    l.push(id);
+                }
+            }
+            l
+        })
+    }
+    fn inherent(&self, head: Head, name: Symbol) -> &[Member] {
+        let t = self.answers();
+        t.inherent.get((head, name), || {
+            let Some(sym) = tokens::old(name) else { return vec![] };
+            let owner = match head {
+                Head::Primitive(p) => Some(type_of(p)),
+                Head::Adt(a) => Some(self.adts[AdtId::at(a.0)].ty),
+                Head::Array => Some(t::UNIT),
+                Head::Slice => Some(t::NEVER),
+                Head::Pointer(Mutability::Not) => Some(t::PARAM0),
+                Head::Pointer(Mutability::Mut) => Some(Ty::param(1)),
+                Head::Dyn(Some(tr)) => {
+                    let shape = self.mkshape(Some(TraitId::at(tr.0)), &[], &[]);
+                    Some(self.dyn_owner(shape))
+                }
+                _ => None,
+            };
+            let Some(owner) = owner else { return vec![] };
+            let mut l = vec![];
+            let mut add = |x: Def| {
+                let sees = |vis: ModId, own: bool| own || vis == ModId::TOP;
+                match dk(x) {
+                    d::FN => {
+                        let f = FnId::of(x);
+                        if sees(self.fns[f].vis.module(), f >= self.base.fns) {
+                            l.push(Member::Fn(ids::FnId(f.bits())));
+                        }
+                    }
+                    d::CONST => {
+                        let c = ConstId::of(x);
+                        if sees(self.consts[c].vis.peek(), c >= self.base.consts) {
+                            l.push(Member::Const(ids::ConstId(c.bits())));
+                        }
+                    }
+                    _ => {}
+                }
+            };
+            let x = self.names.get(Owner::of_type(owner), sym).val;
+            if dk(x) == d::CANDS {
+                let row = |i: u32| self.cands[i as usize - 1];
+                chain(di(x) as u32 + 1, |i| row(i).next).for_each(|i| add(row(i).def));
+            } else {
+                add(x);
+            }
+            l
+        })
+    }
+    fn has_odd_method(&self, name: Symbol) -> bool {
+        tokens::old(name).is_some_and(|s| self.marks_of(s) & ODD != 0)
+    }
+
+    fn func(&self, id: ids::FnId) -> &bi::Func {
+        let t = self.answers();
+        t.body_fns.get(id, || {
+            let f = match self.fn_row(id) {
+                FnRow::Fn(f) => f,
+                FnRow::Constructor(a, v) => return self.constructor_row(a, v),
+            };
+            let x = &self.fns[f];
+            let of_trait = x.of_trait();
+            let mut generics = match x.home.as_impl().filter(|_| x.derived()) {
+                Some(i) => bi::Generics { kinds: self.impl_kinds(i), ..Default::default() },
+                None if x.derived() => bi::Generics::default(),
+                None => self.generics_at(x.module, of_trait.is_some(), [x.igt, x.gt]),
+            };
+            // Those that stand for `impl Trait` come behind the others.
+            generics.unnamed = (x.np as usize).saturating_sub(generics.kinds.len());
+            let unnamed = std::iter::repeat_n(ParamKind::Type, generics.unnamed);
+            generics.kinds = generics.kinds.iter().copied().chain(unnamed).collect();
+            generics.outer = x.nig as usize;
+            let kinds = &generics.kinds;
+            let mut needs = vec![];
+            if let Some(tr) = of_trait {
+                let np = self.trait_ready(tr).np;
+                let me = t.terms.make(Kind::Trait(ids::TraitId(tr.bits())), &self.identity(np));
+                needs.push(same(me));
+            }
+            self.clauses(self.bounds.slice(x.b0, x.nb as usize), kinds, &mut needs);
+            let params: Vec<Term> = self.terms_of(self.list(x.params));
+            let own = if of_trait.is_some() {
+                Some(t::PARAM0)
+            } else {
+                self_type(x.self_ty)
+            };
+            let receiver = match self.list(x.params).first() {
+                Some(p) if x.has_self && own.is_some() => {
+                    if Some(*p) == own {
+                        bi::Receiver::Value
+                    } else if mods(*p) != 0 && self.deref(*p).0 <= MUTREF && Some(self.deref(*p).1) == own {
+                        bi::Receiver::Ref { mutable: self.deref(*p).0 == MUTREF }
+                    } else {
+                        bi::Receiver::Other
+                    }
+                }
+                _ => bi::Receiver::None,
+            };
+            let container = match x.home.get() {
+                Home::Trait(tr) => bi::Container::Trait(ids::TraitId(tr.bits())),
+                Home::Impl(i) => bi::Container::Impl(ids::ImplId(i.bits())),
+                Home::Own if self_type(x.self_ty).is_some() => bi::Container::Impl(numbers::impl_of_fn(f)),
+                Home::Own => bi::Container::None,
+            };
+            let attribute = |name| (f < self.base.fns).then(|| crate::stability::fn_attr(self, f, name)).flatten();
+            bi::Func {
+                name: tokens::name(x.name),
+                sized: self.sized_numbers(kinds, self.relaxed_params(f)),
+                generics,
+                params,
+                // What a call of an `async` fn gives is a coroutine, which has no type here.
+                ret: if x.asyn {
+                    t.terms.make(Kind::Other, &[])
+                } else {
+                    self.term(x.ret)
+                },
+                receiver,
+                container,
+                public: x.vis.module() == ModId::TOP,
+                variadic: x.vari,
+                is_promotable: x.konst && attribute("rustc_promotable").is_some(),
+                needs,
+                unstable: if x.inl & crate::collect::NEWFN != 0 {
+                    self.feature_of(attribute("unstable"))
+                } else {
+                    None
+                },
+            }
+        })
+    }
+    fn adt(&self, id: ids::AdtId) -> &bi::Adt {
+        let t = self.answers();
+        t.body_adts.get(id.0, || {
+            let a = AdtId::at(id.0);
+            let x = &self.adts[a];
+            let own = a >= self.base.adts;
+            let generics = self.generics_at(x.module, false, [x.gt, 0]);
+            let shape = |form: Form| match form {
+                Form::Named | Form::Enum => bi::Shape::Named,
+                Form::Tuple => bi::Shape::Tuple,
+                Form::Unit => bi::Shape::Unit,
+            };
+            let fields = |first: FieldId, n: u32, is_enum: bool, is_tuple: bool| -> Vec<bi::Field> {
+                let l = self.fields.slice(first, n as usize).iter();
+                l.enumerate()
+                    .map(|(n, f)| bi::Field {
+                        // Today's rows have no name for those of a tuple.
+                        name: if is_tuple {
+                            tokens::number(n as u32)
+                        } else {
+                            tokens::name(f.name)
+                        },
+                        ty: same(self.term(f.ty)),
+                        public: is_enum || own || f.vis.module() == ModId::TOP,
+                    })
+                    .collect()
+            };
+            let variants: Vec<bi::Variant> = if x.is_enum() {
+                (0..x.nvariants)
+                    .map(|n| {
+                        let id = x.variants.nth(n);
+                        let v = &self.variants[id];
+                        let shape = shape(v.kind);
+                        bi::Variant {
+                            name: tokens::name(v.name),
+                            shape,
+                            fields: fields(v.fields, v.nfields, true, shape == bi::Shape::Tuple),
+                            constructor: (shape == bi::Shape::Tuple).then(|| numbers::of_variant(id)),
+                        }
+                    })
+                    .collect()
+            } else {
+                let shape = shape(x.kind);
+                vec![bi::Variant {
+                    name: tokens::name(x.name),
+                    shape,
+                    fields: fields(x.fields, x.nfields, false, shape == bi::Shape::Tuple),
+                    constructor: (shape == bi::Shape::Tuple).then(|| numbers::of_struct(a)),
+                }]
+            };
+            // For sure, if one of its variants has only what is so by itself.
+            let sure = |f: &bi::Field| match t.terms.kind(f.ty.erased) {
+                Kind::Primitive(p) => p != Primitive::Never,
+                Kind::Ref(_) | Kind::Pointer(_) | Kind::Slice | Kind::Dyn | Kind::FnPointer(..) => true,
+                _ => f.ty.erased == t.terms.unit(),
+            };
+            let inhabited = variants.iter().any(|v| v.fields.iter().all(sure));
+            let needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &generics.kinds);
+            bi::Adt {
+                name: tokens::name(x.name),
+                generics,
+                is_enum: x.is_enum(),
+                is_union: x.repr & crate::attr::UNION != 0,
+                krate: numbers::crate_number(own),
+                variants,
+                needs,
+                inhabited,
+            }
+        })
+    }
+    fn trait_(&self, id: ids::TraitId) -> &bi::Trait {
+        let t = self.answers();
+        t.body_traits.get(id.0, || {
+            let tr = TraitId::at(id.0);
+            let x = self.trait_ready(tr);
+            let generics = self.generics_at(x.module, true, [x.gt, 0]);
+            let own = t.terms.make(Kind::Trait(id), &self.identity(generics.kinds.len() as u32));
+            let mut supers = vec![];
+            for goal in Asker::new(self, Rules::Old, Mode::Check).supertraits(own) {
+                if let Kind::Trait(of) = t.terms.kind(goal) {
+                    supers.push((of, goal));
+                }
+            }
+            bi::Trait {
+                name: tokens::name(x.name),
+                generics,
+                fns: x
+                    .f0
+                    .run(x.nf)
+                    .map(|f| (tokens::name(self.fns[f].name), ids::FnId(f.bits())))
+                    .collect(),
+                consts: x
+                    .c0
+                    .run(x.nc)
+                    .map(|c| (tokens::name(self.consts[c].name), ids::ConstId(c.bits())))
+                    .collect(),
+                assocs: x
+                    .t0
+                    .run(x.nt)
+                    .map(|i| (tokens::name(self.atys[i].name), ids::AssocId(i.bits())))
+                    .collect(),
+                supers,
+            }
+        })
+    }
+    fn const_(&self, id: ids::ConstId) -> &bi::Const {
+        let t = self.answers();
+        t.consts.get(id.0, || {
+            let c = ConstId::at(id.0);
+            let x = &self.consts[c];
+            let (container, of_trait, list) = match x.home.get() {
+                Home::Trait(tr) => (bi::Container::Trait(ids::TraitId(tr.bits())), true, self.traits[tr].gt),
+                Home::Impl(i) => (bi::Container::Impl(ids::ImplId(i.bits())), false, x.igt),
+                Home::Own if self_type(x.self_ty).is_some() => {
+                    (bi::Container::Impl(numbers::impl_of_const(c)), false, x.igt)
+                }
+                Home::Own => (bi::Container::None, false, 0),
+            };
+            bi::Const {
+                ty: same(self.term(x.ty.peek())),
+                generics: self.generics_at(x.module, of_trait, [list, 0]),
+                is_static: x.kind.is_static(),
+                container,
+                // Not told: a constant's row does not lead to its attributes.
+                unstable: None,
+            }
+        })
+    }
+    fn qualities(&self, id: ids::ConstId) -> Result<bi::Qualities, derust_body::problem::Missing> {
+        let c = ConstId::at(id.0);
+        if self.consts[c].np != 0 {
+            return Err(derust_body::problem::Missing::ConstantByValue);
+        }
+        crate::ceval::need(self, c);
+        let has = self.consts[c].holds.peek();
+        Ok(bi::Qualities { cell: has.has(Holds::CELL), drops: has.has(Holds::DROP) })
+    }
+    fn constant_term(&self, id: ids::ConstId) -> Option<Term> {
+        let c = ConstId::at(id.0);
+        let x = &self.consts[c];
+        if x.np != 0 || x.kind.is_static() || !x.ty.peek().is_prim() {
+            return None;
+        }
+        crate::ceval::need(self, c);
+        Some(self.term(self.val(x.ty.peek(), x.number()?)))
+    }
+    fn alias(&self, id: ids::AliasId) -> &bi::Alias {
+        self.answers().aliases.get(id.0, || {
+            let x = &self.aliases[AliasId::at(id.0)];
+            bi::Alias {
+                ty: same(self.term(x.ty.peek())),
+                generics: self.generics_at(x.module, false, [x.gt, 0]),
+            }
+        })
+    }
+    fn inherent_impl(&self, id: ids::ImplId) -> &bi::Inherent {
+        let t = self.answers();
+        t.inherent_impls.get(id, || {
+            let (igt, module, self_ty, b0, nb, own) = match numbers::impl_row(id) {
+                ImplRow::OfFn(f) => {
+                    let x = &self.fns[f];
+                    (x.igt, x.module, x.self_ty, x.b0, x.nib as usize, f >= self.base.fns)
+                }
+                ImplRow::OfConst(c) => {
+                    let x = &self.consts[c];
+                    (x.igt, x.module, x.self_ty, x.b0, x.nb as usize, c >= self.base.consts)
+                }
+                ImplRow::OfTrait(_) | ImplRow::Derived(..) => {
+                    unreachable!("an impl of a trait is asked of the solver's rows")
+                }
+            };
+            let generics = self.generics_at(module, false, [igt, 0]);
+            let needs = self.needs_of(self.bounds.slice(b0, nb), &generics.kinds);
+            bi::Inherent {
+                self_ty: same(self.term(self_ty)),
+                outlives: vec![],
+                needs,
+                krate: numbers::crate_number(own),
+                generics,
+            }
+        })
+    }
+    fn default_of(&self, item: Defaults, param: u32) -> Option<Scheme> {
+        *self.answers().defaults.get((item, param), || self.make_default(item, param))
+    }
+    fn auto_trait_order(&self, id: ids::TraitId) -> u128 {
+        id.0 as u128
+    }
+
+    fn body(&self, id: bi::BodyId) -> &bi::Body {
+        &self.entered(id).body
+    }
+    fn closure_at(&self, _: bi::BodyId, at: u32) -> Option<derust_body::types::ClosureItem> {
+        Some(derust_body::types::ClosureItem(at))
+    }
+    fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {
+        self.tokens_for_body(of, to)
+    }
+    fn text(&self, of: Symbol) -> &str {
+        self.text_for_body(of)
+    }
+    fn literal(&self, of: Symbol) -> Option<LiteralRead<'_>> {
+        self.literal_for_body(of)
+    }
+    fn symbol(&self, text: &str) -> Option<Symbol> {
+        self.syms.find(text).map(tokens::name)
+    }
+    fn lang(&self) -> &bi::Lang {
+        &self.answers().body_lang
+    }
+    fn krate(&self) -> ids::CrateId {
+        ids::CrateId(1)
+    }
+    fn sees(&self) -> &ids::Crates {
+        &self.answers().sees
+    }
+    fn edition(&self) -> u32 {
+        self.answers().edition
+    }
+    fn has_feature(&self, name: Symbol) -> bool {
+        // The name comes from a text in an attribute.
+        self.syms
+            .find(self.text_for_body(name))
+            .is_some_and(|name| self.answers().features.contains(&name))
+    }
+}

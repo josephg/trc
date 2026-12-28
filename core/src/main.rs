@@ -64,6 +64,7 @@ mod compile;
 mod conversions;
 mod decls;
 mod derives;
+mod door;
 mod drive;
 mod entry;
 mod excerpt;

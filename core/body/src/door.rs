@@ -2,8 +2,8 @@
 
 use crate::items::*;
 use crate::problem::Missing;
-use crate::token::{Literal, Symbol, Symbols, Tok};
-use crate::types::{AssocId, Ty};
+use crate::token::{Literal, LiteralRead, Symbol, Tok};
+use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::env::{Env, Envs};
 use derust_traits::ids::{Crates, Item};
 use derust_traits::items::{FnItem, Items, Scheme};
@@ -18,6 +18,10 @@ use rustc_hash::FxHashSet;
 /// - Each thing is named once: a trait that is in scope in two ways stands in `traits_with` once.
 /// - Numbers are given out by the implementation. A body only compares them.
 pub trait Door: Items {
+    /// Do types say which lifetimes a `for<..>` in them binds? If not, all are erased, and the reader binds none.
+    fn binds_lifetimes(&self) -> bool {
+        true
+    }
     /// What a name means in this scope and those around it, but for variables.
     fn name(&self, from: ScopeId, space: Space, name: Symbol) -> Option<Def>;
     /// What `module::name` means.
@@ -35,6 +39,10 @@ pub trait Door: Items {
     fn const_(&self, id: ConstId) -> &Const;
     /// Asked of a constant whose type does not tell. `Err`: this door can't say it yet.
     fn qualities(&self, id: ConstId) -> Result<Qualities, Missing>;
+    /// A constant as an argument of a type, if its value is known and a number.
+    fn constant_term(&self, _: ConstId) -> Option<Ty> {
+        None
+    }
     fn alias(&self, id: AliasId) -> &Alias;
     fn inherent_impl(&self, id: ImplId) -> &Inherent;
     /// What parameter `param` is if it is left out.
@@ -43,8 +51,19 @@ pub trait Door: Items {
     fn auto_trait_order(&self, id: TraitId) -> u128;
 
     fn body(&self, id: BodyId) -> &Body;
-    fn tokens(&self, of: &std::ops::Range<u32>) -> &[Tok];
-    fn symbols(&self) -> &Symbols;
+    /// Which closure begins at this offset, or whatever `Tok::at` counts. `None`: it was not found before.
+    fn closure_at(&self, body: BodyId, at: u32) -> Option<ClosureItem> {
+        self.body(body).closures.iter().find(|c| c.0 == at).map(|c| c.1)
+    }
+    /// Appends these tokens to `to`, without attributes. They go straight to where the reader keeps them, so whoever
+    /// implements it can make them from tokens of another form.
+    fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>);
+    /// The spelling of a name or number.
+    fn text(&self, of: Symbol) -> &str;
+    /// `None`: this is no spelling of a literal.
+    fn literal(&self, of: Symbol) -> Option<LiteralRead<'_>>;
+    /// `None`: this spelling is nowhere in the program.
+    fn symbol(&self, text: &str) -> Option<Symbol>;
     fn lang(&self) -> &Lang;
     /// Of the crate that the body belongs to.
     fn krate(&self) -> CrateId;
@@ -194,11 +213,13 @@ impl<'w, W: Door> Noted<'w, W> {
         &self.list
     }
 
-    #[inline]
+    #[inline(always)]
     fn note(&mut self, question: Question) {
-        if self.off {
-            return;
+        if !self.off {
+            self.note_on(question)
         }
+    }
+    fn note_on(&mut self, question: Question) {
         let first = match question {
             Question::Fn(id) => self.fns.first(id.0),
             Question::Adt(id) => self.adts.first(id.0),
@@ -295,6 +316,10 @@ impl<'w, W: Door> Noted<'w, W> {
         self.note(Question::Qualities(id));
         self.door.qualities(id)
     }
+    pub fn constant_term(&mut self, id: ConstId) -> Option<Ty> {
+        self.note(Question::Const(id));
+        self.door.constant_term(id)
+    }
     pub fn alias(&mut self, id: AliasId) -> &'w Alias {
         self.note(Question::Alias(id));
         self.door.alias(id)
@@ -360,24 +385,30 @@ impl<'w, W: Door> Noted<'w, W> {
         let envs: &'w Envs = self.door.envs();
         envs.get(env)
     }
+    pub fn binds_lifetimes(&self) -> bool {
+        self.door.binds_lifetimes()
+    }
     pub fn body(&self, id: BodyId) -> &'w Body {
         self.door.body(id)
     }
-    pub fn tokens(&self, of: &std::ops::Range<u32>) -> &'w [Tok] {
-        self.door.tokens(of)
+    pub fn closure_at(&self, body: BodyId, at: u32) -> Option<ClosureItem> {
+        self.door.closure_at(body, at)
+    }
+    pub fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {
+        self.door.tokens(of, to)
     }
     pub fn text(&self, name: Symbol) -> &'w str {
-        self.door.symbols().text(name)
+        self.door.text(name)
     }
-    pub fn literal(&self, of: Symbol) -> Option<&'w Literal> {
-        self.door.symbols().literal_of(of)
+    pub fn literal(&self, of: Symbol) -> Option<LiteralRead<'w>> {
+        self.door.literal(of)
     }
-    /// Of a token that the reader of tokens made a literal.
-    pub fn literal_there(&self, of: Symbol) -> &'w Literal {
-        self.door.symbols().literal(of)
+    /// Of a token that looks like a literal.
+    pub fn literal_there(&self, of: Symbol) -> LiteralRead<'w> {
+        self.door.literal(of).unwrap_or(LiteralRead::Made(Literal::Bad))
     }
     pub fn symbol(&self, text: &str) -> Option<Symbol> {
-        self.door.symbols().find(text)
+        self.door.symbol(text)
     }
     pub fn lang(&self) -> &'w Lang {
         Door::lang(self.door)

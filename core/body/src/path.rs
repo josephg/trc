@@ -289,6 +289,8 @@ impl<W: Door> Check<'_, '_, W> {
         let mut args = self.with_types(|p| p.generic_args(generics, from));
         self.tell_args(own, PathPart::Own, generics, from);
         self.jump(back);
+        // If there are too many, that was told.
+        args.truncate(generics.kinds.len().saturating_sub(from));
         while from + args.len() < generics.kinds.len() {
             args.push(self.sol.ty.var_for(generics.kinds[from + args.len()]))
         }
@@ -482,7 +484,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn path_fn(&mut self, path: &Path0, at: u32) -> Option<(FnId, Tys)> {
         let (id, args) = match path {
             Path0::Def(Def::Fn(id), args) => return Some((*id, self.fn_args(*id, Source::Trait, None, args.own, at))),
-            Path0::Def(Def::Adt(adt), args) => (self.sol.adt(*adt).variants[0].constructor?, args),
+            Path0::Def(Def::Adt(adt), args) => (self.sol.adt(*adt).variants.first()?.constructor?, args),
             Path0::Def(Def::Variant(adt, variant), args) => {
                 (self.sol.adt(*adt).variants[*variant as usize].constructor?, args)
             }

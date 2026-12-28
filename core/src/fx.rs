@@ -1140,6 +1140,18 @@ pub fn with_kept<'g, R>(g: &'g G, body: bool, f: impl FnOnce(&mut Fx<'g>) -> R) 
     put(what, fx);
     r
 }
+/// The parameters of an item of `module`, by the lists at these `<`; `lists` as `Fx::generics` has them. Of each the
+/// name and, if it is a constant, its type.
+pub fn parameters(g: &G, module: ModId, lists: [u32; 2], of_trait: bool) -> Vec<(u32, Option<Ty>)> {
+    with_kept(g, false, |fx| {
+        fx.module = module;
+        fx.generics(lists[0], lists[1], of_trait);
+        fx.psc
+            .drain(..)
+            .map(|(name, _, of)| (name, (of != cgen::NO_CONST).then_some(of)))
+            .collect()
+    })
+}
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
 pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// See `Fx::other_body`.

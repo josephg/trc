@@ -306,6 +306,11 @@ impl<'w, W: Door> Kept<'w, W> {
     pub fn tell(&mut self, on: bool) {
         self.body.tells = on
     }
+    /// The code of the body that was read last, for as long as somebody wants it. The lists of `spare`, which nobody
+    /// reads any more, serve for the next one.
+    pub fn take_code(&mut self, spare: Code) -> Code {
+        std::mem::replace(&mut self.body.out, spare)
+    }
     pub fn note_nothing(&mut self) {
         self.sol.note(false)
     }
@@ -339,7 +344,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let item = sol.door.body(body);
         sol.begin(item.scope, item.env, item.own_trait);
         sol.ty.a.own.extend_from_slice(&item.own);
-        s.tape.load(sol.door.tokens(&item.toks));
+        sol.door.tokens(&item.toks, &mut s.tape.toks);
+        s.tape.index(0);
         s.scopes.push((item.scope, 0));
         let own = s.tape.toks.len() as u32 - 1;
         let mut check = Check {
@@ -355,7 +361,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             owns: false,
             no_struct: false,
         };
-        check.grow_symbols(0);
+        check.grow_symbols();
         check
     }
 
@@ -376,12 +382,13 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         if item.owner == Owner::Fn {
             self.s.f.code.params = item.params.len() as u32;
             self.open_scope();
-            let mut taken = Vec::new();
+            let (mut taken, mut pattern) = (Vec::new(), Vec::new());
             for param in &item.params {
                 let ty = self.sol.normal(param.ty.erased);
-                let toks = self.sol.door.tokens(&param.pattern);
+                pattern.clear();
+                self.sol.door.tokens(&param.pattern, &mut pattern);
                 // `self` in any of its forms, a name, or `mut` and a name.
-                let name = match toks {
+                let name = match &pattern[..] {
                     [.., name] if name.kind == Kind::SelfValue => Some(*name),
                     [name] | [Tok { kind: Kind::Mut, .. }, name]
                         if name.kind == Kind::Ident && !self.names_item(name.sym) =>
@@ -394,16 +401,16 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 if let Some(name) = name {
                     self.fact_bind(name, ty)
                 }
-                taken.push((local, ty, name, toks));
+                taken.push((local, ty, name, &param.pattern));
             }
-            for (local, ty, name, toks) in taken {
+            for (local, ty, name, pattern) in taken {
                 self.begin_life(local, None);
                 if self.sol.drops(ty) != crate::solve::Tri::No {
                     self.schedule(local, true, None)
                 }
                 match name {
                     Some(name) => self.declare(name, local),
-                    None => self.param_pattern(toks, local, ty),
+                    None => self.param_pattern(pattern, local, ty),
                 }
             }
         }
@@ -439,12 +446,12 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
 
     /// A pattern of a parameter, whose tokens are not those of the body.
-    fn param_pattern(&mut self, toks: &[Tok], local: LocalId, ty: Ty) {
+    fn param_pattern(&mut self, toks: &std::ops::Range<u32>, local: LocalId, ty: Ty) {
         let size = self.s.tape.len();
         let from = self.s.tape.toks.len() as u32;
-        self.s.tape.toks.extend_from_slice(toks);
-        self.grow_symbols(from as usize);
+        self.sol.door.tokens(toks, &mut self.s.tape.toks);
         self.s.tape.index(from as usize);
+        self.grow_symbols();
         let back = std::mem::replace(&mut self.at, from);
         let pat = self.read_pattern();
         let val = self.val(ty, Is::Place(Pl::of(local)));
@@ -452,11 +459,17 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.at = back;
         self.s.tape.truncate(size);
     }
-    fn grow_symbols(&mut self, from: usize) {
-        if let Some(most) = self.s.tape.toks[from..].iter().map(|t| t.sym.index()).max()
-            && self.s.latest.len() <= most
-        {
-            self.s.latest.resize(most + 1, 0)
+    /// Makes room in `latest` for the names of all tokens that are indexed.
+    fn grow_symbols(&mut self) {
+        if self.s.latest.len() > self.s.tape.last_name {
+            return;
+        }
+        let more = (self.s.tape.last_name + 1).next_power_of_two();
+        if self.s.names.is_empty() {
+            // All in it is 0. As a new list, only pages with names that occur are touched.
+            self.s.latest = vec![0; more]
+        } else {
+            self.s.latest.resize(more, 0)
         }
     }
 
@@ -478,7 +491,10 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     #[inline]
     pub fn next(&mut self) {
-        self.at += 1;
+        // Nothing is behind the end: a text that breaks off stays there.
+        if self.at as usize + 1 < self.s.tape.toks.len() {
+            self.at += 1
+        }
         if self.at < self.own {
             self.src = self.at
         }
@@ -593,7 +609,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     /// The variable that a name means.
     pub fn local_named(&mut self, tok: Tok) -> Option<LocalId> {
-        let n = self.s.latest[tok.sym.index()];
+        let n = self.s.latest.get(tok.sym.index()).copied().unwrap_or(0);
         (n > 0).then(|| self.s.names[n as usize - 1].local)
     }
     pub fn scope_id(&self) -> ScopeId {
@@ -643,8 +659,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             self.jump(close + 1);
             return self.error_val();
         }
-        let text = match (self.peek(), self.sol.door.literal(self.tok().sym)) {
-            (Kind::Str, Some(Literal::Str(text))) => text.clone(),
+        let text = match self.sol.door.literal(self.tok().sym).as_deref() {
+            Some(Literal::Str(text)) if self.peek() == Kind::Str => text.clone(),
             _ => "".into(),
         };
         let sym = self.tok().sym;
@@ -665,10 +681,11 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             self.need_trait(of, args, None);
         }
         let list = self.unwait_list(vals.len());
+        let lives = self.sol.adt(self.sol.lang.arguments).generics.kinds.len();
         let ty = self
             .sol
             .ty
-            .mk(TermKind::Adt(self.sol.lang.arguments), &[self.sol.ty.plain.erased]);
+            .mk(TermKind::Adt(self.sol.lang.arguments), &vec![self.sol.ty.plain.erased; lives]);
         let inst = self.emit_format(ty, list, vals.len(), sym);
         self.value(ty, inst)
     }

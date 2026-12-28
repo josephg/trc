@@ -90,6 +90,8 @@ pub struct Opts {
     pub test: bool,
     /// See `Crowds::limits`.
     pub crowds: (u32, u32),
+    /// `-Z core=check`.
+    pub core_survey: bool,
     /// `-Z body-order`.
     pub body_order: crate::bodies::Order,
     /// `-Z layout-seed`.
@@ -249,6 +251,7 @@ pub fn parse(args: &[String]) -> Opts {
         asserts,
         test: kinds.test,
         crowds: (crowd_limit(&words, "crowd-items"), crowd_limit(&words, "crowd-impls")),
+        core_survey: core_survey(&words),
         body_order,
         layout,
         cfgs: words
@@ -383,6 +386,14 @@ fn crowd_limit(words: &Words, name: &str) -> u32 {
     words
         .unstable(name)
         .map_or(crate::crowd::CROWD, |v| v.parse().unwrap_or_else(|_| bad(format!("`-Z {name}={v}` needs a number"))))
+}
+/// Beside the reader that makes the program: `check` lets `core/body` read all bodies too, see `door::survey`.
+fn core_survey(words: &Words) -> bool {
+    match words.unstable("core") {
+        None => false,
+        Some("check") => true,
+        Some(v) => bad(format!("`-Z core={v}`: check")),
+    }
 }
 fn body_order(words: &Words) -> crate::bodies::Order {
     use crate::bodies::Order;

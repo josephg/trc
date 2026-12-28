@@ -100,6 +100,23 @@ pub enum Literal {
     Str(Box<str>),
     Char(char),
     Byte(u8),
+    /// The text can't be a literal, as in `0b12` or `1u7`.
+    Bad,
+}
+
+/// A literal as a door gives it: kept there, or worked out from the token just now.
+pub enum LiteralRead<'w> {
+    Kept(&'w Literal),
+    Made(Literal),
+}
+impl std::ops::Deref for LiteralRead<'_> {
+    type Target = Literal;
+    fn deref(&self) -> &Literal {
+        match self {
+            LiteralRead::Kept(literal) => literal,
+            LiteralRead::Made(literal) => literal,
+        }
+    }
 }
 
 /// All spellings of a program.

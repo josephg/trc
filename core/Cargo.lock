@@ -6,7 +6,10 @@ version = 4
 name = "derust"
 version = "0.1.0"
 dependencies = [
+ "derust-body",
  "derust-plan",
+ "derust-traits",
+ "rustc-hash",
  "tinyvec",
 ]
 

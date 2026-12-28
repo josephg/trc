@@ -647,7 +647,8 @@ impl<W: Door> Check<'_, '_, W> {
         let of = if is_slice {
             self.sol.ty.make(TyKind::Slice(u8_ty))
         } else {
-            let Literal::ByteStr(bytes) = self.sol.door.literal_there(sym) else {
+            let literal = self.sol.door.literal_there(sym);
+            let Literal::ByteStr(bytes) = &*literal else {
                 unreachable!("lexed so")
             };
             self.sol.ty.make_array(u8_ty, bytes.len() as u64)
@@ -948,7 +949,9 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn field_part(&mut self, pl: Pl, variant: u32, sub: PatId) -> Pl {
         let PatField::At(field) = self.s.pats[sub].field else {
-            unreachable!("only those with a field are looked at")
+            // There is no such field, which was told: no code comes of this body.
+            assert!(!self.s.errors.is_empty(), "a pattern of a valid body has a part without a field");
+            return pl;
         };
         self.project(pl, Proj::Field { variant, field })
     }
