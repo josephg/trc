@@ -266,6 +266,9 @@ impl<T: Target> Pass<'_, T> {
             Const::Field { of, field } => {
                 let value = self.constant(*of)?;
                 let whole = value.row()?;
+                if self.s.rows.row(whole).form == Form::Enum {
+                    return no(Refused::FieldOfConstantEnum);
+                }
                 let spot = match value.way {
                     Way::Memory(at, offset) => Spot::At(at, offset),
                     Way::Nothing => Spot::Nothing,

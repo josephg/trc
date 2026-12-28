@@ -33,7 +33,10 @@ fn matched<T: Kind>(n: usize, s: &str) -> u8 { match n { 0 => 0, _ if n == T::BY
 fn error(n: i32) -> Result<i32, &'static dyn Debug> { if n > 0 { Ok(n) } else { Err(&"small") } }
 fn calls() -> (&'static usize, &'static std::ops::RangeInclusive<i32>, &'static u8) { (&size_of::<u64>(), &(1..=5), &u8::MAX) }
 fn all<T: Kind>() { println!("{:?} {:?} {:?} {:?}", by_value::<T>(), lent::<T>(), computed::<T>(), nested::<T>()); println!("{} {} {}", matched::<T>(hide(9), "a"), matched::<T>(hide(45), "a"), matched::<T>(hide(60), "name")); }
+enum Held { One(i32), Two(u8, i32), None }
+fn absent() -> (i32, i32, i32) { (match Held::None { Held::One(ref x) => *x, Held::Two(_, ref x) => *x, Held::None => 7 }, match Held::Two(1, 2) { Held::One(ref x) => *x, Held::Two(_, ref x) => *x, Held::None => 7 }, match (Held::One(4), 5) { (Held::One(ref x), ref y) => *x + *y, _ => 0 }) }
 fn main() {
+    println!("{:?}", absent());
     all::<A>(); all::<B>(); all::<C<A>>(); all::<C<C<B>>>();
     println!("{:?} {:?} {}", open::<u8>(), open::<String>(), open::<[u64; 5]>().0.len()); println!("{:?} {:?}", plain(), calls());
     for n in 0..3 { println!("{:?}", uses(hide(n))); } println!("{:?} {}", cells(), loud()); println!("{:?} {:?}", statics(), statics()); println!("{:?} {}", threads(), outer());

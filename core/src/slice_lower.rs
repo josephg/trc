@@ -562,14 +562,13 @@ impl<'g> Fx<'g> {
         body: &items_of::Body,
     ) -> super::slice::Res<()> {
         let (unwinds, params, ret) = (self.unw, &*body.generics.kinds, body.ret.erased);
+        // The second reading, for arguments without a size: a pointer to a parameter, also one in a box, may be two
+        // words there, which `Row` can't say.
+        if self.wide {
+            return no("LOWER SecondReading");
+        }
         // Types of closures are new each time that a body is read.
-        // In the second reading, for arguments without a size, pointers to parameters are of another class.
-        let is_usual = code.fns.len() == 1 && !self.wide;
-        let mut lowerer = if is_usual {
-            LOWERER.with(|l| l.take()).unwrap_or_default()
-        } else {
-            Lowerer::default()
-        };
+        let mut lowerer = LOWERER.with(|l| l.take()).filter(|_| code.fns.len() == 1).unwrap_or_default();
         let overflow = if self.leaves_overflow_open() {
             Overflow::ByInstance
         } else if self.nochk() {
@@ -611,7 +610,7 @@ impl<'g> Fx<'g> {
             }
             Err(why) => return no(format!("LOWER {why:?}")),
         }
-        if is_usual {
+        if code.fns.len() == 1 {
             LOWERER.with(|l| l.set(Some(lowerer)));
         }
         Ok(())

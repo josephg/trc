@@ -15,6 +15,8 @@ pub enum Refused {
     // Not built yet.
     /// `f16` and `f128`: routines do their work.
     SoftFloat,
+    /// A field of a constant that is an enum: of which variant is not said, and it may be one that is not there.
+    FieldOfConstantEnum,
     /// An enum with a discriminant of 128 bits as a number.
     WideDiscriminant,
     /// To `dyn`, or to a struct that ends in something without a size.
