@@ -294,7 +294,7 @@ impl Parse<'_> {
 }
 
 /// The fn `name` in module `m` of a crate that comes with the compiler.
-fn fn_named(g: &G, m: u32, name: &str) -> FnId {
+fn fn_named(g: &G, m: ModId, name: &str) -> FnId {
     let def = g.syms.find(name).map_or(Def::NONE, |n| g.lookup(m, n, 1));
     if dk(def) != d::FN {
         fail(0, format!("internal compiler error: the compiler's own crate for this has no fn `{name}`"));
@@ -1230,11 +1230,11 @@ impl Fx<'_> {
     /// The fn `core::panicking::panic_fmt`.
     fn panic_fn(&self) -> Option<FnId> {
         let g = self.g;
-        let m = g.lookup(g.core.peek().0, g.syms.find("panicking")?, 0);
+        let m = g.lookup(g.core.peek().first, g.syms.find("panicking")?, 0);
         if dk(m) != d::MOD {
             return None;
         }
-        let f = g.lookup(di(m) as u32, g.syms.find("panic_fmt")?, 1);
+        let f = g.lookup(ModId::of(m), g.syms.find("panic_fmt")?, 1);
         (dk(f) == d::FN).then(|| FnId::of(f))
     }
     /// Does the target have an instruction for this one of LLVM's?

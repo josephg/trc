@@ -117,11 +117,11 @@ impl<'g> Fx<'g> {
     /// A block that may have items in it: their names hide variables around it.
     #[cold]
     fn block_items(&mut self, want: Ty, dst: Dst) -> E {
-        let m = self.g.names.get(0, BLOCK | self.p).ty;
+        let m = self.g.names.get(ModId::TOP, BLOCK | self.p).ty;
         if m.is_none() {
             return self.block_(want, dst);
         }
-        let (old, mark) = (std::mem::replace(&mut self.module, di(m) as u32), self.undo.len());
+        let (old, mark) = (std::mem::replace(&mut self.module, ModId::of(m)), self.undo.len());
         for i in 0..mark {
             let sym = self.undo[i].0;
             if self.scope[sym as usize] != 0 && !matches!(dk(self.g.names.get(self.module, sym).val), 0 | d::IMPORT) {

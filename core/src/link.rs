@@ -616,7 +616,7 @@ const LIBC: [&str; 75] = [
 /// Is `name`, declared in `module`, sure to exist? That is what every libc has, what std declares, which is there
 /// wherever it runs, what need not be there (`name@`), and on a Mac the unwinder's, which are in the library that has
 /// all of `LIBC`.
-fn exists(g: &G, module: u32, name: &str) -> bool {
+fn exists(g: &G, module: ModId, name: &str) -> bool {
     g.in_lib(module)
         || LIBC.contains(&name)
         || name.ends_with('@')

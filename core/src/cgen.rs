@@ -20,7 +20,7 @@ pub(super) fn said_const(is_const: bool) -> Ty {
 /// The generic parameters of an item: the `<` before them, with `GC`, and the module in which they are read.
 struct ParamList {
     gt: u32,
-    module: u32,
+    module: ModId,
 }
 
 /// `error` is about generic argument `index`: with a note about the parameter in the list at `gt` that it is for.
@@ -328,7 +328,7 @@ impl Fx<'_> {
         }
     }
     /// Of each parameter in the list at `gt`, in `module`: its type if it is a constant, else 0.
-    pub(super) fn cpars(&mut self, gt: u32, module: u32) -> Vec<Ty> {
+    pub(super) fn cpars(&mut self, gt: u32, module: ModId) -> Vec<Ty> {
         let g = self.g;
         if gt == 0 {
             return vec![];
@@ -833,7 +833,7 @@ impl Fx<'_> {
     /// Checks arguments `l` against the parameters in the list at `gt` of an item of `module`: constants and types each
     /// where they are due.
     #[inline]
-    pub(super) fn fit(&mut self, gt: u32, module: u32, l: &mut [Ty], tk: u32) {
+    pub(super) fn fit(&mut self, gt: u32, module: ModId, l: &mut [Ty], tk: u32) {
         if gt & GC != 0 || self.cargs {
             self.fit1(gt, module, l, tk);
         }
@@ -855,7 +855,7 @@ impl Fx<'_> {
     }
     #[cold]
     #[inline(never)]
-    fn fit1(&mut self, gt: u32, module: u32, l: &mut [Ty], tk: u32) {
+    fn fit1(&mut self, gt: u32, module: ModId, l: &mut [Ty], tk: u32) {
         if self.deferred {
             return;
         }

@@ -1282,7 +1282,7 @@ impl Fx<'_> {
             np,
             b0: BoundId::default(),
             nb: 0,
-            vis: Told::new(0),
+            vis: Told::new(ModId::TOP),
             tls: false,
         });
         self.iconsts.push(IConst { c, ty, tok: tk, body, off, cmut });

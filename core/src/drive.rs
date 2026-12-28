@@ -207,7 +207,7 @@ pub fn changed_by_unnamed(g: &G, o: &opts::Opts) -> bool {
         .iter()
         .filter(|c| c.metadata != "std" && c.id != own.id && !there.contains(&c.id))
         .collect();
-    let is_gone = |module: u32| gone.iter().any(|c| c.root == g.crate_of(module));
+    let is_gone = |module: ModId| gone.iter().any(|c| c.root == g.crate_of(module));
     let module_of = |x: &LinkedBits| match x.get() {
         Linked::Fn(f) => g.fns[f].module,
         Linked::Static(c) => g.consts[c].module,

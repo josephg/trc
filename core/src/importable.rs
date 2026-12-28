@@ -55,7 +55,7 @@ impl Showing {
                     continue;
                 }
                 spots.entry(module).or_insert_with(Vec::new).push(spot);
-                if g.modules[module as usize].globs != 0 {
+                if g.modules[module].globs != 0 {
                     with_globs.push(spot);
                 }
             }
@@ -63,7 +63,7 @@ impl Showing {
             g.names.each(|e| {
                 let (owner, name) = ((e.key >> 32) as u32, e.key as u32 - 1);
                 // One with a `*` is there already.
-                if let Some(spots) = spots.get(&owner).filter(|_| g.modules[owner as usize].globs == 0) {
+                if let Some(spots) = spots.get(&owner).filter(|_| g.modules[owner].globs == 0) {
                     by_name.entry(name).or_default().extend(spots);
                 }
             });
@@ -203,22 +203,22 @@ pub fn module_around(g: &G, tok: u32, block: bool) -> u32 {
 }
 
 /// May `tr` be named in `module`?
-pub fn is_accessible(g: &G, tr: TraitId, module: u32) -> bool {
+pub fn is_accessible(g: &G, tr: TraitId, module: ModId) -> bool {
     let of = &g.traits[tr];
     let (_, seen_in) = g.lookup_vis(of.module, of.name, 0, of.module);
     // A crate with `#![no_std]` may not see all of the library.
     let (unseen, home) = (*g.unseen, g.crate_of(of.module));
-    let is_loaded = |root: u32, by: &AtomicBool| root != home || by.load(Relaxed);
+    let is_loaded = |root: ModId, by: &AtomicBool| root != home || by.load(Relaxed);
     let is_there = !unseen.name || is_loaded(unseen.std, &g.std) && is_loaded(unseen.alloc, &g.allocs);
     let has_path = || g.own(of.tok) || visible_path(g, mkdef(d::TRAIT, tr.bits()), of.name).is_some();
     is_there && g.is_visible(seen_in, module) && has_path()
 }
 
 /// The first token of the module around `tok` behind its inner attributes.
-fn first_item(g: &G, module: u32, tok: u32) -> u32 {
+fn first_item(g: &G, module: ModId, tok: u32) -> u32 {
     let mut open = crate::around::opener(g, tok);
     while !matches!(g.tok(open).kind(), k::EOF) {
-        if g.tok(open).kind() == k::LC && g.tok(open - 2) == kw(s::MOD) && g.modules[module as usize].tok == open - 1 {
+        if g.tok(open).kind() == k::LC && g.tok(open - 2) == kw(s::MOD) && g.modules[module].tok == open - 1 {
             break;
         }
         open = crate::around::opener(g, open);
@@ -231,7 +231,7 @@ fn first_item(g: &G, module: u32, tok: u32) -> u32 {
 }
 
 /// Before which token a `use` is written: the first one that is there, or the first item.
-fn place_of_use(g: &G, module: u32, tok: u32) -> u32 {
+fn place_of_use(g: &G, module: ModId, tok: u32) -> u32 {
     let first = first_item(g, module, tok);
     let mut item = first;
     while !matches!(g.tok(item).kind(), k::EOF | k::RC) {
@@ -307,8 +307,8 @@ pub fn to_import(g: &G, traits: &[TraitId], name: &str, tok: u32) -> Vec<Remark>
         let mut path = g.name(of.name).to_string();
         let mut around = of.module;
         let mut is_named = true;
-        while around != g.root.peek() && around != 0 {
-            let within = &g.modules[around as usize];
+        while around != g.root.peek() && around != ModId::TOP {
+            let within = &g.modules[around];
             is_named &= !within.block;
             path = format!("{}::{path}", g.name(within.name));
             around = within.parent;
@@ -412,7 +412,7 @@ fn sorted(found: &[Candidate], accessible: bool) -> Vec<String> {
     [own, std, core, others].concat()
 }
 
-fn candidates(g: &G, name: u32, ns: usize, from: u32, tok: u32, fits: impl Fn(Def) -> bool) -> Vec<Candidate> {
+fn candidates(g: &G, name: u32, ns: usize, from: ModId, tok: u32, fits: impl Fn(Def) -> bool) -> Vec<Candidate> {
     let mut all = vec![];
     for places in all_places(g) {
         let mut found: Vec<Candidate> = vec![];
@@ -507,7 +507,7 @@ fn all_places(g: &G) -> &[Vec<Place>] {
         // Until 2018 paths begin there by themselves.
         let has_crate = g.edition_of(attr_token(g)) >= "2018";
         let named = |name: &str| {
-            let root = g.syms.find(name).map_or(Def::NONE, |name| g.names.get(0, name).ty);
+            let root = g.syms.find(name).map_or(Def::NONE, |name| g.names.get(ModId::TOP, name).ty);
             (dk(root) == d::MOD).then(|| (di(root) as u32, name.to_string()))
         };
         if !has_crate {
@@ -542,7 +542,7 @@ fn children(g: &G) -> HashMap<u32, Vec<Child>> {
         };
         let is_enum = || dk(e.ty) == d::TYPE && g.adt(e.ty.ty()).is_some_and(|adt| adt.is_enum());
         // Those for a crate itself are written otherwise.
-        if owner != 0 && name < SCOPE && e.ty.is_some() && (dk(e.ty) == d::MOD || is_enum()) {
+        if owner != ModId::TOP && name < SCOPE && e.ty.is_some() && (dk(e.ty) == d::MOD || is_enum()) {
             all.entry(owner).or_default().push((e.ty, name, e.tvis));
         }
     });
@@ -558,9 +558,9 @@ type Root = (u32, String);
 
 /// What can be reached from `roots`, and last from `imported`, in the order in which rustc comes by.
 fn places(g: &G, children: &HashMap<u32, Vec<Child>>, roots: Vec<Root>, imported: Vec<Root>) -> Vec<Place> {
-    let mut seen: HashSet<Def> = roots.iter().chain(&imported).map(|root| mkdef(d::MOD, root.0)).collect();
+    let mut seen: HashSet<Def> = roots.iter().chain(&imported).map(|root| root.0.def()).collect();
     let place = |(root, path): Root| Place {
-        def: mkdef(d::MOD, root),
+        def: root.def(),
         path,
         seen_in: vec![],
         is_hidden: false,
@@ -582,7 +582,7 @@ fn places(g: &G, children: &HashMap<u32, Vec<Child>>, roots: Vec<Root>, imported
         for &(def, name, visible) in within {
             // Since 2018 each is a root of its own.
             let is_crate = dk(def) == d::MOD
-                && g.crates.iter().any(|x| x.root == di(def) as u32)
+                && g.crates.iter().any(|x| x.root == ModId::of(def))
                 && !(is_own && g.edition_of(attr_token(g)) < "2018");
             if !is_own && !g.is_visible(visible, g.root.peek()) || is_crate || !seen.insert(def) {
                 continue;
@@ -624,7 +624,7 @@ pub fn visible_path(g: &G, def: Def, name: u32) -> Option<String> {
 fn shortest_path(g: &G, name: u32, ns: usize, is_it: impl Fn(Def) -> bool) -> Option<String> {
     let mut paths: Vec<String> = vec![];
     for place in Showing::of(g).places(g, name) {
-        let (found, seen_in) = g.lookup_vis(di(place.def) as u32, name, ns, g.root.peek());
+        let (found, seen_in) = g.lookup_vis(ModId::of(place.def), name, ns, g.root.peek());
         if is_it(found) && g.is_visible(seen_in, g.root.peek()) {
             paths.push(joined(&place.path, g.name(name)));
         }

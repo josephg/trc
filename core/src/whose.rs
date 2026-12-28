@@ -89,10 +89,10 @@ impl G {
         self.crates.iter().map(|c| c.limit).fold(self.mac.limit.load(Relaxed), u32::max)
     }
     /// `module_path!()`: a name that is a keyword is written `r#type`.
-    pub fn module_path(&self, m: u32) -> String {
+    pub fn module_path(&self, m: ModId) -> String {
         let m = self.real(m);
-        let x = &self.modules[m as usize];
-        if x.parent != 0 {
+        let x = &self.modules[m];
+        if x.parent != ModId::TOP {
             return format!("{}::{}", self.module_path(x.parent), self.raw(x.name));
         }
         self.crates

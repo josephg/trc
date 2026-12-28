@@ -74,9 +74,9 @@ static CAREFUL: [std::sync::atomic::AtomicBool; crate::shared::CRATES] =
 type Seen = (Def, u32);
 /// What `sym` is in module `m` for module `from`: nothing if it is private there. `strict`: `WAIT` if that may change;
 /// otherwise whatever is found now.
-fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
-    if m == 0 {
-        if let Some(r) = g.root15(from).filter(|r| *r != 0) {
+fn look(g: &G, m: ModId, sym: u32, ns: usize, strict: bool, from: ModId) -> Seen {
+    if m == ModId::TOP {
+        if let Some(r) = g.root15(from).filter(|r| *r != ModId::TOP) {
             let x = look(g, r, sym, ns, strict, from);
             if x.0.is_some() {
                 return x;
@@ -86,7 +86,7 @@ fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
     }
     let e = g.names.get(m, sym);
     let r = if ns == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) };
-    let x = &g.modules[m as usize];
+    let x = &g.modules[m];
     let r = if r.0.is_some() && dk(r.0) != d::IMPORT {
         r
     } else if r.0.is_some() && (strict || CAREFUL[g.win.no as usize].load(std::sync::atomic::Ordering::Relaxed)) {
@@ -113,7 +113,7 @@ fn look(g: &G, m: u32, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
 }
 /// `sym` at the start of a path that a macro of edition 2015 has written into a crate of another, whose root is `r`.
 #[cold]
-fn first15(g: &G, r: u32, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
+fn first15(g: &G, r: ModId, m: ModId, sym: u32, ns: usize, strict: bool) -> Seen {
     match look(g, r, sym, ns, strict, m) {
         (Def::NONE, _) if ns == 0 => (
             match g.outside(m, sym) {
@@ -126,7 +126,7 @@ fn first15(g: &G, r: u32, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
     }
 }
 /// `sym`, not qualified, in namespace `ns`.
-fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
+fn first(g: &G, m: ModId, sym: u32, ns: usize, strict: bool) -> Seen {
     if !matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) {
         if let Some(r) = g.root15(m) {
             return match look(g, r, sym, ns, strict, m) {
@@ -136,18 +136,18 @@ fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
         }
     }
     // Blocks see what is around them.
-    if g.modules[m as usize].block && !matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) {
+    if g.modules[m].block && !matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) {
         let r = look(g, m, sym, ns, strict, m);
         return if r.0.is_some() {
             r
         } else {
-            first(g, g.modules[m as usize].parent, sym, ns, strict)
+            first(g, g.modules[m].parent, sym, ns, strict)
         };
     }
     match sym {
         s::CRATE | s::SELF | s::SUPER => (g.first(m, sym, ns), 0),
         // `::`
-        s::UNDERSCORE => (mkdef(d::MOD, 0), 0),
+        s::UNDERSCORE => (0.def(), 0),
         _ => match look(g, m, sym, ns, strict, m) {
             (Def::NONE, _) => (
                 match if ns == 0 { g.global(m, sym) } else { Def::NONE } {
@@ -160,9 +160,9 @@ fn first(g: &G, m: u32, sym: u32, ns: usize, strict: bool) -> Seen {
         },
     }
 }
-fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
+fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: ModId) -> Seen {
     if dk(x) == d::MOD {
-        let r = look(g, di(x) as u32, sym, ns, strict, from);
+        let r = look(g, ModId::of(x), sym, ns, strict, from);
         return if ns == 1 && matches!(dk(r.0), d::CTOR | d::VARIANT) && g.no_value(r.0, from) {
             (Def::NONE, 0)
         } else {
@@ -177,7 +177,7 @@ fn member(g: &G, x: Def, sym: u32, ns: usize, strict: bool, from: u32) -> Seen {
     }
 }
 /// The module from which the name at `q` in module `m` is seen.
-fn from(g: &G, q: u32, m: u32) -> u32 {
+fn from(g: &G, q: u32, m: ModId) -> ModId {
     if q < crate::load::X0 || !g.mac.decls.peek() {
         m
     } else {
@@ -185,7 +185,7 @@ fn from(g: &G, q: u32, m: u32) -> u32 {
     }
 }
 /// What the path in module `m` that ends with step `i` (+ 1) names, perhaps nothing.
-pub fn path(g: &G, m: u32, i: u32, strict: bool) -> Def {
+pub fn path(g: &G, m: ModId, i: u32, strict: bool) -> Def {
     let st = g.steps[i as usize - 1];
     let old = if st.up == 0 || g.steps[st.up as usize - 1].sym == s::UNDERSCORE {
         g.virt15(m, st.tok)
@@ -249,7 +249,7 @@ fn alias_target(g: &G, a: Def) -> Def {
 fn own_vis(g: &G, x: Def) -> Option<u32> {
     let (m, name) = match dk(x) {
         d::MOD => {
-            let m = &g.modules[di(x)];
+            let m = &g.modules[ModId::of(x)];
             (m.parent, m.name)
         }
         d::TRAIT => {
@@ -268,7 +268,7 @@ fn own_vis(g: &G, x: Def) -> Option<u32> {
 /// Is `m` a crate, and may a `pub use` pass on the name that an `extern crate` gave it? That is a lint,
 /// `pub_use_of_private_extern_crate`.
 #[cold]
-fn lent_crate(g: &G, m: u32) -> bool {
+fn lent_crate(g: &G, m: ModId) -> bool {
     g.crates.iter().any(|c| c.root == m) && crate::opts::lint_named(g, "pub_use_of_private_extern_crate")
 }
 /// What import `im` finds in both namespaces. `last`: the path before the last name, which imports of one `use` share,
@@ -380,7 +380,7 @@ impl Open {
                 v
             };
             // `self` and `super` are names within the crate only, but for its root.
-            let v = if matches!(im.sym, s::SELF | s::SUPER) && dk(x) == d::MOD && di(x) as u32 != g.root.peek() {
+            let v = if matches!(im.sym, s::SELF | s::SUPER) && dk(x) == d::MOD && ModId::of(x) != g.root.peek() {
                 g.root.peek()
             } else {
                 v
@@ -388,7 +388,7 @@ impl Open {
             // Not visible in more places than what it names.
             let v = if im.vis == im.module
                 || g.is_visible(v, im.vis)
-                || ns == 0 && dk(x) == d::MOD && lent_crate(g, di(x) as u32)
+                || ns == 0 && dk(x) == d::MOD && lent_crate(g, ModId::of(x))
                 || by_glob(g, im, x, ns)
             {
                 self.ok = true;
@@ -434,7 +434,7 @@ impl Imports {
             if im.flags & GLOB == 0 {
                 self.more.push(Open { i: i as u32, found: [Def::NONE; 2], ok: false });
             } else {
-                g.modules.at(im.module as usize).open += 1;
+                g.modules.at(im.module).open += 1;
                 self.globs.push(i as u32);
             }
         }
@@ -472,13 +472,13 @@ impl Imports {
                     return true;
                 }
                 let im = &g.imports[*i as usize];
-                if x == mkdef(d::MOD, im.module) {
+                if x == im.module.def() {
                     fail(im.tok, "unresolved import: cannot glob-import a module into itself");
                 }
                 if im.module >= g.root.peek() && crate::collect::older(g, x) {
                     self.fine.path(g, im, x);
                 }
-                let m = g.modules.at(im.module as usize);
+                let m = g.modules.at(im.module);
                 self.several |= m.globs != 0;
                 m.globs = g.globs.push(Glob { target: x, vis: im.vis, next: m.globs }) + 1;
                 m.open -= 1;
@@ -523,7 +523,7 @@ impl Imports {
                 } else {
                     Def::NONE
                 };
-                if dk(y) == d::MOD && g.gated(di(y) as u32, NONE) || dk(x) == d::MOD && g.gated(di(x) as u32, im.sym) {
+                if dk(y) == d::MOD && g.gated(ModId::of(y), NONE) || dk(x) == d::MOD && g.gated(ModId::of(x), im.sym) {
                     if g.own(im.tok) {
                         fail(
                             im.tok,
@@ -532,7 +532,7 @@ impl Imports {
                     }
                 }
                 if dk(x) == d::MOD {
-                    g.by_accident(di(x) as u32, im.sym, im.tok);
+                    g.by_accident(ModId::of(x), im.sym, im.tok);
                 }
             }
         }
@@ -559,7 +559,7 @@ impl Imports {
         if self.loose {
             g.alone(|| self.again(g));
         }
-        if g.e15.0 && g.root.peek() != 0 && !crate::inside() {
+        if g.e15.0 && g.root.peek() != ModId::TOP && !crate::inside() {
             g.alone(|| twice15(g));
         }
         if g.e15.0 {
@@ -572,8 +572,8 @@ impl Imports {
             for i in 0..g.imports.len() {
                 let im = &g.imports[i];
                 if im.module < g.root.peek()
-                    || g.modules[im.module as usize].globs == 0
-                        && !g.modules[im.module as usize].block
+                    || g.modules[im.module].globs == 0
+                        && !g.modules[im.module].block
                         && !by_macro(g, im.module, first_name(g, im))
                     || im.flags & XCRATE != 0
                     || im.up != 0 && (im.up, im.name) == seen
@@ -609,7 +609,7 @@ impl Imports {
                 last = ((im.module, im.up), path(g, im.module, im.up, false));
             }
             let x = last.1;
-            if dk(x) == d::MOD && g.modules[di(x)].globs != 0 && (0..2).any(|ns| g.clash(di(x) as u32, im.sym, ns)) {
+            if dk(x) == d::MOD && g.modules[ModId::of(x)].globs != 0 && (0..2).any(|ns| g.clash(ModId::of(x), im.sym, ns)) {
                 g.fault(CompileError::new(im.tok, format!("`{}` is ambiguous", g.name(im.sym))));
             }
         }
@@ -786,7 +786,7 @@ fn last_self(g: &G, q: u32) -> Option<u32> {
 #[cold]
 fn missing_name(g: &G, sym: u32, parent: Option<u32>, path_text: &str, last: bool) -> String {
     let name = g.name(sym);
-    let is_root = |parent: u32| matches!(parent, s::CRATE | s::SELF | s::SUPER);
+    let is_root = |parent: ModId| matches!(parent, s::CRATE | s::SELF | s::SUPER);
     match parent {
         None if !last => format!("use of unresolved module or unlinked crate `{name}`"),
         None => format!("no `{name}` in the root"),
@@ -910,7 +910,7 @@ pub fn told_together(g: &G, errs: &mut Vec<CompileError>) {
 /// alone.
 #[cold]
 fn cause(g: &G, i: u32, bad: &[u32]) -> u32 {
-    let by_name = |m: u32, sym: u32| {
+    let by_name = |m: ModId, sym: u32| {
         bad.iter().copied().find(|j| {
             let im = &g.imports[*j as usize];
             (im.module, im.name) == (m, sym) && im.flags & GLOB == 0
@@ -925,7 +925,7 @@ fn cause(g: &G, i: u32, bad: &[u32]) -> u32 {
         } else {
             let x = path(g, im.module, im.up, false);
             let there = if dk(x) == d::MOD {
-                by_name(di(x) as u32, im.sym)
+                by_name(ModId::of(x), im.sym)
             } else {
                 None
             };
@@ -984,10 +984,10 @@ fn first_name(g: &G, im: &Import) -> u32 {
     sym
 }
 /// Is `sym` in `m` a module that a macro has made?
-fn by_macro(g: &G, m: u32, sym: u32) -> bool {
+fn by_macro(g: &G, m: ModId, sym: u32) -> bool {
     let x = g.names.get(m, sym).ty;
     dk(x) == d::MOD && {
-        let k = &g.modules[di(x)];
+        let k = &g.modules[ModId::of(x)];
         k.tok >= crate::load::X0 && k.parent == m && k.name == sym && di(x) as u32 > g.root.peek()
     }
 }
@@ -1016,8 +1016,8 @@ fn without(g: &G, im: &Import, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
     let r = g.lookup_globs::<false, true>(m, st.sym, 0, m);
     let mut x = if r.0.is_some() {
         r.0
-    } else if g.modules[m as usize].block {
-        first(g, g.modules[m as usize].parent, st.sym, 0, false).0
+    } else if g.modules[m].block {
+        first(g, g.modules[m].parent, st.sym, 0, false).0
     } else {
         g.global(m, st.sym)
     };
@@ -1040,7 +1040,7 @@ fn without(g: &G, im: &Import, last: &mut ((u32, u32), Def)) -> [Seen; 2] {
 }
 /// Where an item is defined, if in module `m`, or 0.
 #[cold]
-fn item_tok(g: &G, x: Def, m: u32) -> u32 {
+fn item_tok(g: &G, x: Def, m: ModId) -> u32 {
     let i = di(x);
     let (q, of) = match dk(x) {
         d::MOD => (g.modules[i].tok, g.modules[i].parent),
@@ -1070,7 +1070,7 @@ fn twice15(g: &G) {
         .map(|i| &g.imports[i])
         .find(|i| i.module == g.root.peek() && i.name == sym)
         .map(|i| i.tok)
-        .or_else(|| (dk(x) == d::MOD).then(|| g.modules[di(x)].tok));
+        .or_else(|| (dk(x) == d::MOD).then(|| g.modules[ModId::of(x)].tok));
     if let Some(p) = tok.filter(|p| *p != 0) {
         fail(p, format!("the name `{}` is defined multiple times", g.name(sym)));
     }
@@ -1078,11 +1078,11 @@ fn twice15(g: &G) {
 /// Is there anything else that `sym`, not qualified in module `m`, may mean there, if it comes from a glob import?
 /// `own`: the import that asks defines it.
 #[cold]
-fn doubtful(g: &G, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool {
+fn doubtful(g: &G, m: ModId, sym: u32, ns: usize, tok: u32, own: bool) -> bool {
     doubtful_in(g, g.root15(m).or_else(|| g.virt15(m, tok)), m, sym, ns, tok, own)
 }
 /// `r15`: the module where a path of edition 2015 begins, if this is one.
-pub fn doubtful_in(g: &G, r15: Option<u32>, m: u32, sym: u32, ns: usize, tok: u32, own: bool) -> bool {
+pub fn doubtful_in(g: &G, r15: Option<u32>, m: ModId, sym: u32, ns: usize, tok: u32, own: bool) -> bool {
     if matches!(sym, s::CRATE | s::SELF | s::SUPER | s::UNDERSCORE) {
         return false;
     }
@@ -1101,7 +1101,7 @@ pub fn doubtful_in(g: &G, r15: Option<u32>, m: u32, sym: u32, ns: usize, tok: u3
             if e != found {
                 return true;
             }
-        } else if g.modules[cur as usize].globs != 0 {
+        } else if g.modules[cur].globs != 0 {
             let r = g.lookup_globs::<false, true>(cur, sym, ns, m);
             if r.0.is_some() && g.sees(r.1, m) {
                 if found.is_none() {
@@ -1114,10 +1114,10 @@ pub fn doubtful_in(g: &G, r15: Option<u32>, m: u32, sym: u32, ns: usize, tok: u3
                 }
             }
         }
-        if !g.modules[cur as usize].block {
+        if !g.modules[cur].block {
             break;
         }
-        cur = g.modules[cur as usize].parent;
+        cur = g.modules[cur].parent;
     }
     let other = match if ns == 0 && r15.is_none() {
         g.global(m, sym)
@@ -1133,12 +1133,12 @@ pub fn doubtful_in(g: &G, r15: Option<u32>, m: u32, sym: u32, ns: usize, tok: u3
 #[cold]
 fn unnamed_macro(g: &G, im: &Import) -> bool {
     let x = if im.up == 0 {
-        mkdef(d::MOD, im.module)
+        im.module.def()
     } else {
         path(g, im.module, im.up, false)
     };
     dk(x) == d::MOD && {
-        let e = g.names.get(di(x) as u32, MACSYM | im.sym);
+        let e = g.names.get(ModId::of(x), MACSYM | im.sym);
         e.ty.is_some() && g.is_visible(e.tvis, im.module)
     }
 }
@@ -1147,7 +1147,7 @@ fn unnamed_macro(g: &G, im: &Import) -> bool {
 #[cold]
 fn by_glob(g: &G, im: &Import, x: Def, ns: usize) -> bool {
     if im.up != 0
-        || g.modules[im.module as usize].globs == 0
+        || g.modules[im.module].globs == 0
         || !(0..g.imports.len()).any(|i| {
             let x = &g.imports[i];
             x.module == im.module && x.name == im.sym && x.flags & GLOB == 0 && x.tok >= crate::load::X0
@@ -1173,6 +1173,6 @@ fn attribute(g: &G, im: &Import) -> bool {
     }
     let x = path(g, im.module, im.up, false);
     dk(x) == d::MOD
-        && g.in_core(di(x) as u32)
-        && matches!(g.name(g.modules[di(x)].name), "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024")
+        && g.in_core(ModId::of(x))
+        && matches!(g.name(g.modules[ModId::of(x)].name), "v1" | "rust_2015" | "rust_2018" | "rust_2021" | "rust_2024")
 }

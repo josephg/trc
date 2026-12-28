@@ -784,7 +784,7 @@ impl<'g> Fx<'g> {
             return f.has_self
                 && self.g.by(f) == rm
                 && !self.g.odd_self(f)
-                && self.g.sees(f.vis & !LEAK, self.module)
+                && self.g.sees(f.vis.module(), self.module)
                 && !self.unstable(i)
                 && self.reaches(f, x);
         }
@@ -834,10 +834,10 @@ impl<'g> Fx<'g> {
             if r.is_some() {
                 return r == mkdef(d::TRAIT, a.bits());
             }
-            if !self.g.modules[m as usize].block {
+            if !self.g.modules[m].block {
                 return false;
             }
-            m = self.g.modules[m as usize].parent;
+            m = self.g.modules[m].parent;
         }
     }
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
@@ -846,7 +846,7 @@ impl<'g> Fx<'g> {
         !((tr > CLONE || self.g.prel.peek() != 0 && self.g.prel_in(self.module) == NONE)
             && Some(tr) != self.own
             && (self.scoped(self.module, SCOPE | tr.bits(), 0).is_none()
-                || self.g.modules[self.module as usize].globs != 0 && self.hidden(tr))
+                || self.g.modules[self.module].globs != 0 && self.hidden(tr))
             && !self.by_alias(tr)
             && !self.implemented_around(tr))
     }
@@ -930,9 +930,9 @@ impl<'g> Fx<'g> {
         // Whether this item is in an impl or a trait itself.
         let mut within = self.own.or(self.trown).is_some() || self.self_ty != Ty::NONE;
         let mut m = self.module;
-        while !within && m != 0 && m != NONE {
-            if !g.modules[m as usize].block {
-                m = g.modules[m as usize].parent;
+        while !within && m != ModId::TOP && m != NONE {
+            if !g.modules[m].block {
+                m = g.modules[m].parent;
                 continue;
             }
             let Some(f) = g.fn_around_block(m) else { return false };
@@ -955,7 +955,7 @@ impl<'g> Fx<'g> {
             if g.names.get(m, SCOPE | tr.bits()).ty.is_some() {
                 return false;
             }
-            if g.modules[m as usize].globs != 0
+            if g.modules[m].globs != 0
                 && g.lookup_globs::<false, false>(m, SCOPE | tr.bits(), 0, m).0 != Def::NONE
             {
                 let own = g.names.get(m, n).ty;
@@ -972,10 +972,10 @@ impl<'g> Fx<'g> {
                 }
                 hid = true;
             }
-            if !g.modules[m as usize].block {
+            if !g.modules[m].block {
                 return hid;
             }
-            m = g.modules[m as usize].parent;
+            m = g.modules[m].parent;
         }
     }
     /// Is an alias in scope that stands for trait `tr`, among others?

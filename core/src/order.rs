@@ -331,7 +331,7 @@ impl<'g> Walk<'g> {
         (a..e).any(|q| self.led(self.g.tok(q)))
     }
     /// The items in the file of module `m`, if it has one of its own.
-    fn file(&mut self, c: &mut Collect<'g>, m: u32) {
+    fn file(&mut self, c: &mut Collect<'g>, m: ModId) {
         let g = self.g;
         // Once each.
         let Some(i) = self.files.iter().position(|x| x.0 == m) else {

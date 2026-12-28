@@ -565,7 +565,7 @@ impl G {
         t
     }
     /// The type of struct or enum `a`, whose number is `t`.
-    pub fn new_adt(&self, t: Ty, a: AdtId, is_enum: bool, vis: u32) {
+    pub fn new_adt(&self, t: Ty, a: AdtId, is_enum: bool, vis: ModId) {
         let k = if is_enum { Tk::Enum(a) } else { Tk::Struct(a) };
         self.tys.set(t, k);
         self.set_ty(t, k, Nature::HIDDEN.when(!self.open(vis)));

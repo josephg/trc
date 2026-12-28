@@ -1271,8 +1271,8 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(crate) fn const_cmp(&mut self, tr: TraitId, a: Ty, b: Ty) {
         let g = self.g;
-        let std = g.names.get(0, s::STD).ty;
-        if self.past() || !g.own(self.p) || self.of_lib() || dk(std) == d::MOD && di(std) as u32 == g.core.peek().0 {
+        let std = g.names.get(ModId::TOP, s::STD).ty;
+        if self.past() || !g.own(self.p) || self.of_lib() || dk(std) == d::MOD && ModId::of(std) == g.core.peek().first {
             return;
         }
         let args = self.tuple(&[a, b]);

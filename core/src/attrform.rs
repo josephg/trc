@@ -118,7 +118,7 @@ fn twice(g: &G, p: u32, end: u32, n: &str) {
 #[cold]
 #[inline(never)]
 pub fn check(g: &G, p: u32, end: u32, n: &str, variant: bool) {
-    if g.core.peek().1 == u32::MAX {
+    if g.core.peek().is_open() {
         return;
     } // core itself
     let t = g.tok(p + 1);
@@ -796,7 +796,7 @@ fn stability(g: &G, p: u32, end: u32, n: &str) {
 /// another one is implied by?
 #[cold]
 pub fn staged(g: &G) {
-    if g.core.peek().1 == u32::MAX {
+    if g.core.peek().is_open() {
         return;
     }
     // Not with the list locked: an error may be raised here, and who asks for it next would crash.
@@ -861,7 +861,7 @@ pub fn files_of_docs(g: &G) {
 #[cold]
 #[inline(never)]
 pub fn doc(g: &G, p: u32, end: u32) {
-    if g.core.peek().1 == u32::MAX {
+    if g.core.peek().is_open() {
         return;
     }
     if g.tok(p + 1) == k::EQ {
@@ -1158,7 +1158,7 @@ const GROUPS: [(&str, &[&str]); 3] = [
 /// Rejects `allow`, `warn` and `expect` of a lint that a `forbid` around it is about. One of a group only warns.
 #[cold]
 pub fn forbids(g: &G) {
-    if g.core.peek().1 == u32::MAX {
+    if g.core.peek().is_open() {
         return;
     }
     let mut l = std::mem::take(&mut *g.lintat.lock().unwrap());

@@ -55,7 +55,7 @@ fn is_in_bound(g: &G, q: u32) -> bool {
 const TYPE: u32 = 1 << 31;
 struct W<'a> {
     g: &'a G,
-    module: u32,
+    module: ModId,
     me: u32, // name of the self type
     names: Vec<u32>,
     cand: Vec<u32>,
@@ -244,10 +244,10 @@ impl W<'_> {
         }
         let mut x = match self.t(p).payload() {
             s::SELFTY => return None,
-            s::CRATE => mkdef(d::MOD, g.root.peek()),
+            s::CRATE => g.root.peek().def(),
             n if self.t(p - 1) == k::PATH => g.colons(self.module, p, n, 0),
-            s::SELF => mkdef(d::MOD, g.real(self.module)),
-            s::SUPER => mkdef(d::MOD, g.real(g.modules[g.real(self.module) as usize].parent)),
+            s::SELF => g.real(self.module).def(),
+            s::SUPER => g.real(g.modules[g.real(self.module)].parent).def(),
             n => match g.lexical(self.module, n, 0) {
                 Def::NONE => match g.outside(self.module, n) {
                     Def::NONE => g.scoped(self.module, n, 0),
@@ -261,7 +261,7 @@ impl W<'_> {
                 return None;
             }
             p += 2;
-            x = g.lookup(di(x) as u32, self.t(p).payload(), 0);
+            x = g.lookup(ModId::of(x), self.t(p).payload(), 0);
         }
         Some(x)
     }
@@ -1330,7 +1330,7 @@ pub fn of_type(g: &G, x: Def, i: u32) {
     };
     let w = W {
         g,
-        module: 0,
+        module: ModId::TOP,
         me: 0,
         names: vec![],
         cand: vec![],
@@ -1362,7 +1362,7 @@ pub fn given(g: &G, f: &Func, i: u32, method: bool) {
     }
     let w = W {
         g,
-        module: 0,
+        module: ModId::TOP,
         me: 0,
         names: vec![],
         cand: vec![],
@@ -1434,7 +1434,7 @@ fn different_early(g: &G, tf: &Func, f: &Func) {
 pub fn early_differs(g: &G, tf: &Func, f: &Func) -> bool {
     let w = W {
         g,
-        module: 0,
+        module: ModId::TOP,
         me: 0,
         names: vec![],
         cand: vec![],
@@ -1462,7 +1462,7 @@ pub fn check(g: &G) {
     let long = long(g);
     let mut w = W {
         g,
-        module: 0,
+        module: ModId::TOP,
         me: 0,
         names: vec![],
         cand: vec![],
@@ -1604,7 +1604,7 @@ pub fn bodies(g: &G) {
     let long = long(g);
     let mut w = W {
         g,
-        module: 0,
+        module: ModId::TOP,
         me: 0,
         names: vec![],
         cand: vec![],
@@ -1823,7 +1823,7 @@ pub fn hidden(g: &G) -> Vec<u32> {
     let long = long(g);
     let mut w = W {
         g,
-        module: 0,
+        module: ModId::TOP,
         me: 0,
         names: vec![],
         cand: vec![],
@@ -1850,7 +1850,7 @@ pub fn mismatched(g: &G) -> Vec<(u32, String)> {
     let long = long(g);
     let mut w = W {
         g,
-        module: 0,
+        module: ModId::TOP,
         me: 0,
         names: vec![],
         cand: vec![],

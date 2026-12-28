@@ -14,10 +14,10 @@ pub fn derives(g: &G) {
     g.names.get_mut().reserve(n as usize);
     let hasher = g.syms.find("Hasher").map_or(COPY, |s| {
         let h = g.syms.find("hash").unwrap();
-        TraitId::at(di(g.lookup(di(g.lookup(g.core.peek().0, h, 0)) as u32, s, 0)) as u32)
+        TraitId::at(di(g.lookup(ModId::of(g.lookup(g.core.peek().first, h, 0)), s, 0)) as u32)
     });
     // In core most are `derive_const`; programs without the feature are kept from them in `const_call`.
-    let dconst = g.feat(Feature::DeriveConst) || g.core.peek().1 == u32::MAX;
+    let dconst = g.feat(Feature::DeriveConst) || g.core.peek().is_open();
     for i in g.own_adts() {
         let a = *g.adts.at(i);
         if a.np != 0 && (a.der & 127 != 0 || a.derive & 3 != 0) {

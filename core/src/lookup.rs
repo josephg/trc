@@ -2,8 +2,6 @@
 use crate::{glob::*, lex::*, util::*};
 use std::sync::atomic::Ordering::*;
 
-/// In `vis` of a fn, const or field: its type names one that is visible in fewer modules, see `G::hidden`.
-pub const LEAK: u32 = 1 << 31;
 /// In place of a definition: an import that is not resolved yet could change the answer.
 pub const UNSURE: Def = Def::of_bits(NONE);
 pub fn edition_ix(e: &str) -> usize {
@@ -82,35 +80,35 @@ impl G {
     }
     /// The fn `core::m::name`.
     pub fn core_fn_at(&self, m: &str, name: &str) -> Option<FnId> {
-        let m = self.names.get(self.core.peek().0, self.syms.find(m)?).ty;
+        let m = self.names.get(self.core.peek().first, self.syms.find(m)?).ty;
         let f = if dk(m) == d::MOD {
-            self.names.get(di(m) as u32, self.syms.find(name)?).val
+            self.names.get(ModId::of(m), self.syms.find(name)?).val
         } else {
             Def::NONE
         };
         (dk(f) == d::FN).then(|| FnId::of(f))
     }
-    pub fn is_visible(&self, vis: u32, mut from: u32) -> bool {
+    pub fn is_visible(&self, vis: ModId, mut from: ModId) -> bool {
         while from != vis {
-            if from == 0 {
+            if from == ModId::TOP {
                 return false;
             }
-            from = self.modules[from as usize].parent;
+            from = self.modules[from].parent;
         }
         true
     }
     /// The same for a module in the crate, as fast as it gets.
     #[inline]
-    pub fn sees(&self, vis: u32, from: u32) -> bool {
+    pub fn sees(&self, vis: ModId, from: ModId) -> bool {
         self.open(vis) || vis == from || self.is_visible(vis, from)
     }
     /// Is what is visible in `vis` so in the whole crate?
     #[inline]
-    pub fn open(&self, vis: u32) -> bool {
-        vis == 0 || vis == self.root.peek()
+    pub fn open(&self, vis: ModId) -> bool {
+        vis == ModId::TOP || vis == self.root.peek()
     }
     /// The smaller of two areas in which something is visible, of which one is in the other.
-    pub fn narrower(&self, a: u32, b: u32) -> u32 {
+    pub fn narrower(&self, a: ModId, b: ModId) -> ModId {
         if self.is_visible(a, b) {
             b
         } else {
@@ -118,7 +116,7 @@ impl G {
         }
     }
     /// A struct or enum in the (global) type `t` that is not visible in all of the area `from`.
-    pub fn hidden(&self, t: Ty, from: u32) -> Option<&Adt> {
+    pub fn hidden(&self, t: Ty, from: ModId) -> Option<&Adt> {
         if t == Ty::NONE || t.is_local() || !self.nature(t.base()).has_any(Nature::HIDDEN) {
             return None;
         }
@@ -140,7 +138,7 @@ impl G {
         }
     }
     /// `v`, or the smallest area of a struct or enum in `t`.
-    fn area(&self, t: Ty, mut v: u32) -> u32 {
+    fn area(&self, t: Ty, mut v: ModId) -> ModId {
         while let Some(a) = self.hidden(t, v) {
             v = a.vis;
         }
@@ -152,7 +150,7 @@ impl G {
             return None;
         }
         let list = |a: List| self.list(a).iter().find_map(|t| self.not_pub(*t));
-        let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != 0);
+        let adt = |a: AdtId| Some(&self.adts[a]).filter(|x| a >= self.base.adts && x.vis != ModId::TOP);
         match self.kind(t) {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s) => adt(a).or_else(|| list(s)),
@@ -172,7 +170,7 @@ impl G {
             Tk::Proj(i, e) => {
                 let own = self.atys[i].of.peek().as_trait().filter(|tr| *tr >= self.base.traits);
                 let private = own.map(|tr| &self.traits[tr]);
-                let private = private.filter(|t| self.names.get(t.module, t.name).tvis != 0);
+                let private = private.filter(|t| self.names.get(t.module, t.name).tvis != ModId::TOP);
                 if private.is_some() {
                     private
                 } else {
@@ -186,7 +184,7 @@ impl G {
     }
     /// `v`, or the smallest area of a trait that an object in `t` is of.
     #[cold]
-    fn dyn_area(&self, t: Ty, v: u32) -> u32 {
+    fn dyn_area(&self, t: Ty, v: ModId) -> ModId {
         if t == Ty::NONE || t.is_local() || t.base().is_prim() {
             return v;
         }
@@ -205,18 +203,18 @@ impl G {
     pub fn check_area(&self, tr: TraitId, args: Ty, ty: Ty, tk: u32) {
         let t = &self.traits[tr];
         if let Some(a) = self.not_pub(ty) {
-            if self.names.get(t.module, t.name).tvis == 0
+            if self.names.get(t.module, t.name).tvis == ModId::TOP
                 && self
                     .trargs(tr, &args)
                     .iter()
-                    .all(|t| self.not_pub(*t).is_none() && self.dyn_area(*t, 0) == 0)
+                    .all(|t| self.not_pub(*t).is_none() && self.dyn_area(*t, ModId::TOP) == ModId::TOP)
             {
                 fail(tk, format!("private type `{}` in public interface", self.name(a.name)));
             }
         }
         if self.hasj(ty) {
             if let Some(x) = self.private_proj(ty) {
-                if self.names.get(t.module, t.name).tvis == 0
+                if self.names.get(t.module, t.name).tvis == ModId::TOP
                     && self
                         .trargs(tr, &args)
                         .iter()
@@ -231,7 +229,7 @@ impl G {
         }
         let v = self.trargs(tr, &args).iter().fold(
             if tr < NBT {
-                0
+                ModId::TOP
             } else {
                 self.names.get(t.module, t.name).tvis
             },
@@ -246,13 +244,13 @@ impl G {
     }
     /// Looks `sym` up in module `m`. `ns` 0 = types, 1 = values. Explicit names, then globs.
     #[inline]
-    pub fn lookup(&self, m: u32, sym: u32, ns: usize) -> Def {
+    pub fn lookup(&self, m: ModId, sym: u32, ns: usize) -> Def {
         let e = self.names.get(m, sym);
         let r = if ns == 0 { e.ty } else { e.val };
         if r.is_some() && dk(r) != d::IMPORT {
             return r;
         }
-        if self.modules[m as usize].globs != 0 {
+        if self.modules[m].globs != 0 {
             return self.lookup_globs::<false, false>(m, sym, ns, m).0;
         }
         Def::NONE
@@ -260,7 +258,7 @@ impl G {
     /// Do the globs of module `m` give different things for `sym`, which it does not define itself?
     // Not within `ty_unsized`, which each type goes through: few names come from globs.
     #[inline(never)]
-    pub fn clash(&self, m: u32, sym: u32, ns: usize) -> bool {
+    pub fn clash(&self, m: ModId, sym: u32, ns: usize) -> bool {
         let e = self.names.get(m, sym);
         (if ns == 0 { e.ty } else { e.val }).is_none() && self.clash_of(m, sym, ns) && !self.lets_clash(m)
     }
@@ -280,16 +278,16 @@ impl G {
     /// Does a name that is visible within `v` come to `m` through a glob in `cur`? That takes only what `cur` sees
     /// itself.
     #[inline]
-    fn through_glob(&self, v: u32, cur: u32, m: u32) -> bool {
+    fn through_glob(&self, v: ModId, cur: ModId, m: ModId) -> bool {
         self.is_visible(v, m) && (cur == m || self.is_visible(v, cur))
     }
     /// In a module of another crate that is but a lint.
     #[cold]
-    fn lets_clash(&self, m: u32) -> bool {
+    fn lets_clash(&self, m: ModId) -> bool {
         m < self.root.peek() && self.syms.find("ambiguous_glob_imports").is_some_and(|n| self.allows(n))
     }
     /// The same, whatever the module itself has under the name.
-    pub fn clash_of(&self, m: u32, sym: u32, ns: usize) -> bool {
+    pub fn clash_of(&self, m: ModId, sym: u32, ns: usize) -> bool {
         let own = |of: Owner| {
             let e = self.names.get(of, sym);
             if ns == 0 && !of.is_type() {
@@ -299,26 +297,25 @@ impl G {
             }
         };
         // Mostly there is one: `use super::*`.
-        let one = self.globs[self.modules[m as usize].globs as usize - 1];
-        if one.next == 0 && dk(one.target) == d::MOD && own((di(one.target) as u32).into()).0.is_some() {
+        let one = self.globs[self.modules[m].globs as usize - 1];
+        if one.next == 0 && dk(one.target) == d::MOD && own(ModId::of(one.target).into()).0.is_some() {
             return false;
         }
         let (mut seen, mut i, mut found) = (vec![m], 0, Def::NONE);
         while i < seen.len() {
             let cur = seen[i];
             i += 1;
-            let mut gl = self.modules[cur as usize].globs;
+            let mut gl = self.modules[cur].globs;
             while gl != 0 {
                 let gb = self.globs[gl as usize - 1];
                 gl = gb.next;
                 if cur != m && !self.is_visible(gb.vis, m) {
                     continue;
                 }
-                let is_mod = dk(gb.target) == d::MOD;
-                let t = di(gb.target) as u32;
-                let (r, v) = own(if is_mod { t.into() } else { Owner::of_type(Ty::at(t)) });
+                let module = (dk(gb.target) == d::MOD).then(|| ModId::of(gb.target));
+                let (r, v) = own(module.map_or_else(|| Owner::of_type(gb.target.ty()), Owner::from));
                 if r.is_some()
-                    && if is_mod {
+                    && if module.is_some() {
                         self.through_glob(v, cur, m)
                     } else {
                         dk(r) == d::VARIANT
@@ -330,8 +327,10 @@ impl G {
                     found = r;
                 }
                 // A name of its own hides what comes from globs there, seen or not.
-                else if is_mod && r.is_none() && self.modules[t as usize].globs != 0 && !seen.contains(&t) {
-                    seen.push(t);
+                else if let Some(t) = module {
+                    if r.is_none() && self.modules[t].globs != 0 && !seen.contains(&t) {
+                        seen.push(t);
+                    }
                 }
             }
         }
@@ -340,12 +339,12 @@ impl G {
     /// Trait `tr` comes to module `m` through globs. Is it only by its name, which another trait has there because its
     /// glob is the first?
     #[inline(never)]
-    pub fn outrun(&self, m: u32, tr: TraitId) -> bool {
-        let one = self.globs[self.modules[m as usize].globs as usize - 1];
+    pub fn outrun(&self, m: ModId, tr: TraitId) -> bool {
+        let one = self.globs[self.modules[m].globs as usize - 1];
         // Mostly there is one: `use super::*`.
         if one.next == 0
             && dk(one.target) == d::MOD
-            && self.names.get(di(one.target) as u32, SCOPE | tr.bits()).ty.is_some()
+            && self.names.get(ModId::of(one.target), SCOPE | tr.bits()).ty.is_some()
         {
             return false;
         }
@@ -353,8 +352,8 @@ impl G {
         dk(r) == d::TRAIT && r != mkdef(d::TRAIT, tr.bits()) && !self.renamed_glob(m, tr, &mut vec![])
     }
     /// The globs of module `m`, in the order written.
-    pub fn globs_of(&self, m: u32) -> Vec<Def> {
-        let (mut l, mut gl) = (vec![], self.modules[m as usize].globs);
+    pub fn globs_of(&self, m: ModId) -> Vec<Def> {
+        let (mut l, mut gl) = (vec![], self.modules[m].globs);
         while gl != 0 {
             let gb = self.globs[gl as usize - 1];
             gl = gb.next;
@@ -366,16 +365,16 @@ impl G {
     /// The trait `sym` of those that module `m` has only from globs: the first of them counts, if all are defined where
     /// the globs point, or if there is but one. Nothing if that is not known: names that such a module imports itself
     /// arrive before these, in the order of the steps in which rustc resolves imports.
-    fn first_glob(&self, m: u32, sym: u32) -> Def {
+    fn first_glob(&self, m: ModId, sym: u32) -> Def {
         let (mut first, mut late, mut from) = (Def::NONE, true, vec![]);
         for x in self.globs_of(m) {
-            let t = di(x) as u32;
             if dk(x) != d::MOD {
-                if self.names.get(Owner::of_type(Ty::at(t)), sym).val.is_some() {
+                if self.names.get(Owner::of_type(x.ty()), sym).val.is_some() {
                     return Def::NONE;
                 }
                 continue;
             }
+            let t = ModId::of(x);
             let (r, v) = self.lookup_vis(t, sym, 0, m);
             if r.is_none() || !self.is_visible(v, m) {
                 continue;
@@ -387,7 +386,7 @@ impl G {
                 first = r;
             }
             // All names of another crate are known from the start.
-            late &= t < self.root.peek() || self.traits[TraitId::at(di(r) as u32)].module == t;
+            late &= t < self.root.peek() || self.traits[TraitId::of(r)].module == t;
             from.push(t);
         }
         if from.len() > 1 && !late {
@@ -399,80 +398,80 @@ impl G {
         first
     }
     /// Does trait `tr` come through the globs of module `m` under another name than its own?
-    fn renamed_glob(&self, m: u32, tr: TraitId, seen: &mut Vec<u32>) -> bool {
-        if seen.contains(&m) || self.modules[m as usize].globs == 0 {
+    fn renamed_glob(&self, m: ModId, tr: TraitId, seen: &mut Vec<ModId>) -> bool {
+        if seen.contains(&m) || self.modules[m].globs == 0 {
             return false;
         }
         seen.push(m);
         self.globs_of(m).into_iter().any(|x| {
             dk(x) == d::MOD
-                && (self.names.get(di(x) as u32, SCOPE | tr.bits()).val.is_some()
-                    || self.renamed_glob(di(x) as u32, tr, seen))
+                && (self.names.get(ModId::of(x), SCOPE | tr.bits()).val.is_some()
+                    || self.renamed_glob(ModId::of(x), tr, seen))
         })
     }
     /// What `sym` is in module `m`, and where that is visible, seen from module `from`: a name that arrives in several
     /// ways counts as visible if one of them is.
-    pub fn lookup_vis(&self, m: u32, sym: u32, ns: usize, from: u32) -> (Def, u32) {
+    pub fn lookup_vis(&self, m: ModId, sym: u32, ns: usize, from: ModId) -> (Def, ModId) {
         let e = self.names.get(m, sym);
         let r = if ns == 0 { (e.ty, e.tvis) } else { (e.val, e.vvis) };
         if r.0.is_some() && dk(r.0) != d::IMPORT {
             return r;
         }
-        if self.modules[m as usize].globs != 0 {
+        if self.modules[m].globs != 0 {
             return self.lookup_globs::<false, true>(m, sym, ns, from);
         }
-        (Def::NONE, 0)
+        (Def::NONE, ModId::TOP)
     }
     /// `STRICT`: `UNSURE` if an import that is not resolved yet could change the answer.
     /// `VIS`: also says where the name is visible, for `from`.
     #[inline(never)]
     pub fn lookup_globs<const STRICT: bool, const VIS: bool>(
         &self,
-        m: u32,
+        m: ModId,
         sym: u32,
         ns: usize,
-        from: u32,
-    ) -> (Def, u32) {
-        let mut open = self.modules[m as usize].open != 0;
+        from: ModId,
+    ) -> (Def, ModId) {
+        let mut open = self.modules[m].open != 0;
         let (mut seen, mut area) = (Few::new(), Few::new());
         seen.push(m);
         // Per module in `seen`: where names that came through it so far are visible.
-        area.fill((0..VIS as u32).map(|_| 0));
+        area.fill((0..VIS as u32).map(|_| ModId::TOP));
         let mut i = 0;
-        let (mut found, mut fvis) = (Def::NONE, 0);
+        let (mut found, mut fvis) = (Def::NONE, ModId::TOP);
         // Breadth-first over the glob graph; every hop must be visible from the module that globs.
         while i < seen.len() {
             let cur = seen[i];
-            let cv = if VIS { area[i] } else { 0 };
+            let cv = if VIS { area[i] } else { ModId::TOP };
             i += 1;
-            let mut gl = self.modules[cur as usize].globs;
+            let mut gl = self.modules[cur].globs;
             while gl != 0 {
                 let gb = self.globs[gl as usize - 1];
                 gl = gb.next;
                 if cur != m && !self.is_visible(gb.vis, m) {
                     continue;
                 }
-                let gv = if VIS { self.narrower(cv, gb.vis) } else { 0 };
+                let gv = if VIS { self.narrower(cv, gb.vis) } else { ModId::TOP };
                 // `use Trait::*` would bring its fns, with a feature that is missing here.
                 if dk(gb.target) == d::TRAIT {
                     continue;
                 }
                 let (own, tm) = if dk(gb.target) == d::MOD {
-                    ((di(gb.target) as u32).into(), di(gb.target) as u32)
+                    (ModId::of(gb.target).into(), Some(ModId::of(gb.target)))
                 } else {
-                    (Owner::of_type(gb.target.ty()), NONE)
+                    (Owner::of_type(gb.target.ty()), None)
                 };
                 let e = self.names.get(own, sym);
                 // Variants are also types.
-                let (r, v) = if ns == 0 && tm != NONE {
+                let (r, v) = if ns == 0 && tm.is_some() {
                     (e.ty, e.tvis)
                 } else {
                     (e.val, e.vvis)
                 };
                 if r.is_some()
                     && dk(r) != d::IMPORT
-                    && (tm == NONE && dk(r) == d::VARIANT && !(ns == 1 && self.no_value(r, m))
-                        || tm != NONE && self.through_glob(v, cur, m))
+                    && (tm.is_none() && dk(r) == d::VARIANT && !(ns == 1 && self.no_value(r, m))
+                        || tm.is_some() && self.through_glob(v, cur, m))
                 {
                     // The list is the wrong way round, and the first counts where a clash is but a lint.
                     if !VIS {
@@ -481,7 +480,7 @@ impl G {
                     }
                     let v = self.narrower(
                         gv,
-                        if tm == NONE {
+                        if tm.is_none() {
                             self.adt(gb.target.ty()).unwrap().vis
                         } else {
                             v
@@ -494,12 +493,12 @@ impl G {
                     }
                 }
                 // A name of its own hides what comes from globs there, seen or not.
-                else if tm != NONE && (r.is_none() || dk(r) == d::IMPORT) {
+                else if let Some(tm) = tm.filter(|_| r.is_none() || dk(r) == d::IMPORT) {
                     if STRICT {
-                        open |= r.is_some() && dk(r) == d::IMPORT || self.modules[tm as usize].open != 0;
+                        open |= r.is_some() && dk(r) == d::IMPORT || self.modules[tm].open != 0;
                     }
                     // Nothing arrives through a module without globs but its own names.
-                    if self.modules[tm as usize].globs == 0 {
+                    if self.modules[tm].globs == 0 {
                         continue;
                     }
                     if !VIS {
@@ -516,14 +515,14 @@ impl G {
                 return (found, fvis);
             }
             if STRICT && open {
-                return (UNSURE, 0);
+                return (UNSURE, ModId::TOP);
             }
         }
         (found, fvis)
     }
     /// Is struct or variant `x` nothing in the namespace of values, seen from module `from`: with braces, or
     /// `#[non_exhaustive]` in another crate?
-    pub fn no_value(&self, x: Def, from: u32) -> bool {
+    pub fn no_value(&self, x: Def, from: ModId) -> bool {
         let (a, kind, open) = if dk(x) == d::VARIANT {
             let v = &self.variants[VariantId::of(x)];
             (v.adt, v.kind, v.open)
@@ -534,10 +533,10 @@ impl G {
         kind == Form::Named || open && self.crate_of(self.adts[a].module) != self.crate_of(from)
     }
     /// Next path segment inside `d`, for module `from`: nothing if it is not visible there.
-    pub fn member(&self, x: Def, sym: u32, ns: usize, from: u32) -> Def {
+    pub fn member(&self, x: Def, sym: u32, ns: usize, from: ModId) -> Def {
         match dk(x) {
             d::MOD => {
-                let (r, v) = self.lookup_vis(di(x) as u32, sym, ns, from);
+                let (r, v) = self.lookup_vis(ModId::of(x), sym, ns, from);
                 if self.sees(v, from) {
                     r
                 } else {
@@ -550,26 +549,26 @@ impl G {
     }
     /// `lookup` in module `m`, and if that is a block, then in what is around it.
     #[inline]
-    pub fn lexical(&self, mut m: u32, sym: u32, ns: usize) -> Def {
+    pub fn lexical(&self, mut m: ModId, sym: u32, ns: usize) -> Def {
         loop {
             let r = self.lookup(m, sym, ns);
-            if r.is_some() || !self.modules[m as usize].block {
+            if r.is_some() || !self.modules[m].block {
                 return r;
             }
-            m = self.modules[m as usize].parent;
+            m = self.modules[m].parent;
         }
     }
     /// The module that `self` is in `m`: itself, unless it is a block.
     #[inline]
-    pub fn real(&self, mut m: u32) -> u32 {
-        while self.modules[m as usize].block {
-            m = self.modules[m as usize].parent;
+    pub fn real(&self, mut m: ModId) -> ModId {
+        while self.modules[m].block {
+            m = self.modules[m].parent;
         }
         m
     }
     /// `lookup` of a name that is not qualified: the prelude comes last.
     #[inline]
-    pub fn scoped(&self, m: u32, sym: u32, ns: usize) -> Def {
+    pub fn scoped(&self, m: ModId, sym: u32, ns: usize) -> Def {
         let mut r = self.lexical(m, sym, ns);
         if r.is_none() && ns == 0 && self.others.peek() {
             r = self.other_crate(m, sym);
@@ -582,17 +581,17 @@ impl G {
     }
     /// The crate `sym` among those that the crate of `m` was given: such a name hides one of the prelude.
     #[cold]
-    pub fn other_crate(&self, m: u32, sym: u32) -> Def {
+    pub fn other_crate(&self, m: ModId, sym: u32) -> Def {
         self.crate_given(self.crate_of(m), sym)
     }
     /// The crate that the one with this `root` was given as `sym`, and notes that this one is named.
-    fn crate_given(&self, root: u32, sym: u32) -> Def {
+    fn crate_given(&self, root: ModId, sym: u32) -> Def {
         self.is_named(root, self.names.get(root, EXT | sym).ty)
     }
     /// The one with this `root` has found the crate `of` by its name.
-    fn is_named(&self, root: u32, of: Def) -> Def {
+    fn is_named(&self, root: ModId, of: Def) -> Def {
         if dk(of) == d::MOD && root == self.root.peek() {
-            let module = di(of) as u32;
+            let module = ModId::of(of);
             let known = self.named_crates.read().unwrap().contains(&module);
             if !known {
                 self.named_crates.write().unwrap().insert(module);
@@ -608,23 +607,18 @@ impl G {
     }
     /// What the prelude has for module `m` as `sym`.
     #[inline]
-    pub fn in_prel(&self, m: u32, sym: u32, ns: usize) -> Def {
-        if self.prel.peek() == 0 {
+    pub fn in_prel(&self, m: ModId, sym: u32, ns: usize) -> Def {
+        if self.prel.peek().is_none() {
             return Def::NONE;
         }
-        let p = self.prel_in(m);
-        if p == NONE {
-            Def::NONE
-        } else {
-            self.lookup(p, sym, ns)
-        }
+        self.prel_in(m).map_or(Def::NONE, |p| self.lookup(p, sym, ns))
     }
-    /// The prelude of module `m`, or `NONE`.
+    /// The prelude of module `m`, if it has one.
     #[inline]
-    pub fn prel_in(&self, m: u32) -> u32 {
+    pub fn prel_in(&self, m: ModId) -> Option<ModId> {
         if m >= self.root.peek() {
             if self.feat(Feature::NoImplicitPrelude) && self.bare(m) {
-                NONE
+                None
             } else {
                 self.prel.peek()
             }
@@ -635,11 +629,11 @@ impl G {
         }
     }
     #[cold]
-    fn prel_of(&self, m: u32) -> u32 {
+    fn prel_of(&self, m: ModId) -> Option<ModId> {
         let r = self.crate_of(m);
         self.crate_with(r).map_or(self.prel.peek(), |c| {
             if c.feats.has(Feature::NoImplicitPrelude) && self.bare(m) {
-                NONE
+                None
             } else {
                 (if c.feats.has(Feature::NoStd) {
                     &self.prelc
@@ -652,13 +646,13 @@ impl G {
     }
     /// Is module `m` in one with `#![no_implicit_prelude]`?
     #[cold]
-    pub fn bare(&self, mut m: u32) -> bool {
+    pub fn bare(&self, mut m: ModId) -> bool {
         loop {
-            let x = &self.modules[m as usize];
+            let x = &self.modules[m];
             if x.bare {
                 return true;
             }
-            if x.parent == 0 {
+            if x.parent == ModId::TOP {
                 return false;
             }
             m = x.parent;
@@ -698,30 +692,40 @@ impl G {
             .iter()
             .any(|c| self.toks_at(c.base, c.base + c.n).any(|t| t == tok(k::IDENT, n)))
     }
+    /// Do we have a core?
+    #[inline]
+    pub fn has_our_core(&self) -> bool {
+        self.core.peek().first != ModId::TOP
+    }
+    /// Is this crate our core itself?
+    #[inline]
+    pub fn is_core(&self) -> bool {
+        self.core.peek().first == self.root.peek()
+    }
     /// Is module `m` one of our core?
     #[inline]
-    pub fn in_core(&self, m: u32) -> bool {
-        m.wrapping_sub(self.core.peek().0) < self.core.peek().1
+    pub fn in_core(&self, m: ModId) -> bool {
+        self.core.peek().has(m)
     }
     /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the
     /// program is made.
     #[inline]
-    pub fn in_lib(&self, m: u32) -> bool {
+    pub fn in_lib(&self, m: ModId) -> bool {
         m < self.old.modules || self.in_core(m)
     }
     /// May a program not name `sym` of module `m`, or that module itself (`NONE`)? Without its feature
     /// `core::intrinsics` has only what was stable before it.
     #[cold]
-    pub fn gated(&self, m: u32, sym: u32) -> bool {
-        m == self.intrm.peek()
+    pub fn gated(&self, m: ModId, sym: u32) -> bool {
+        Some(m) == self.intrm.peek()
             && (sym == NONE || !matches!(self.name(sym), "transmute" | "copy" | "copy_nonoverlapping" | "write_bytes"))
             && !self.writes("core_intrinsics")
     }
     /// `sym` of module `m`, named at `q`: is it one of those of `core::intrinsics` that were stable before the module
     /// was not? Then a lint says so.
     #[cold]
-    pub fn by_accident(&self, m: u32, sym: u32, q: u32) {
-        if m == self.intrm.peek() && self.own(q) && !self.gated(m, sym) && self.gated(m, NONE) {
+    pub fn by_accident(&self, m: ModId, sym: u32, q: u32) {
+        if Some(m) == self.intrm.peek() && self.own(q) && !self.gated(m, sym) && self.gated(m, NONE) {
             self.lint.note(
                 self,
                 q,
@@ -732,18 +736,18 @@ impl G {
     }
     /// The module around module `x`; 0 for a root.
     pub fn up(&self, x: Def) -> Def {
-        match self.modules[self.real(di(x) as u32) as usize].parent {
-            0 => Def::NONE,
-            p => mkdef(d::MOD, self.real(p)),
+        match self.modules[self.real(ModId::of(x))].parent {
+            ModId::TOP => Def::NONE,
+            p => self.real(p).def(),
         }
     }
     /// First segment of a path (type namespace), handling crate/self/super. What is neither in the module nor primitive
     /// is a crate.
-    pub fn first(&self, m: u32, sym: u32, ns: usize) -> Def {
+    pub fn first(&self, m: ModId, sym: u32, ns: usize) -> Def {
         match sym {
-            s::CRATE => mkdef(d::MOD, self.crate_of(m)),
-            s::SELF => mkdef(d::MOD, self.real(m)),
-            s::SUPER => self.up(mkdef(d::MOD, m)),
+            s::CRATE => self.crate_of(m).def(),
+            s::SELF => self.real(m).def(),
+            s::SUPER => self.up(m.def()),
             _ => {
                 let r = self.scoped(m, sym, ns);
                 if r.is_none() && ns == 0 {
@@ -755,9 +759,9 @@ impl G {
         }
     }
     /// A name that every module of the crate of `m` has: a primitive type or trait, or another crate.
-    pub fn global(&self, m: u32, sym: u32) -> Def {
+    pub fn global(&self, m: ModId, sym: u32) -> Def {
         match prim(sym) {
-            r if r.is_some() && !(dk(r) == d::TRAIT && self.traits[TraitId::at(di(r) as u32)].module != 0) => r,
+            r if r.is_some() && !(dk(r) == d::TRAIT && self.traits[TraitId::of(r)].module != ModId::TOP) => r,
             _ => self.outside(m, sym),
         }
     }
@@ -775,23 +779,23 @@ impl G {
         p.into()
     }
     /// What `extern crate sym` finds in the crate of module `m`.
-    pub fn krate(&self, m: u32, sym: u32) -> Def {
+    pub fn krate(&self, m: ModId, sym: u32) -> Def {
         let root = self.crate_of(m);
         match self.crate_given(root, sym) {
-            Def::NONE => self.no_prelude(root, sym).unwrap_or_else(|| self.names.get(0, sym).ty),
+            Def::NONE => self.no_prelude(root, sym).unwrap_or_else(|| self.names.get(ModId::TOP, sym).ty),
             r => r,
         }
     }
     /// The crate `sym` that was given to the one with this `root` as `--extern noprelude:sym`.
     #[cold]
-    fn no_prelude(&self, root: u32, sym: u32) -> Option<Def> {
+    fn no_prelude(&self, root: ModId, sym: u32) -> Option<Def> {
         let user = self.crate_with(root)?;
         let id = user.externs.iter().find(|x| x.0 == self.name(sym))?.1;
-        Some(self.is_named(root, mkdef(d::MOD, self.crates.iter().find(|c| c.id == id)?.root)))
+        Some(self.is_named(root, self.crates.iter().find(|c| c.id == id)?.root.def()))
     }
     /// The crate that has the name `sym` in the crate of module `m`: what `::sym` is there.
     #[inline(never)]
-    pub fn outside(&self, m: u32, sym: u32) -> Def {
+    pub fn outside(&self, m: ModId, sym: u32) -> Def {
         match self.crate_given(self.crate_of(m), sym) {
             Def::NONE
                 if sym == crate::lex::s::STD
@@ -806,13 +810,13 @@ impl G {
             {
                 Def::NONE
             }
-            Def::NONE => self.names.get(0, sym).ty,
+            Def::NONE => self.names.get(ModId::TOP, sym).ty,
             r => r,
         }
     }
     /// The root of the crate of module `m` if that is of edition 2015.
     #[inline]
-    pub fn root15(&self, m: u32) -> Option<u32> {
+    pub fn root15(&self, m: ModId) -> Option<ModId> {
         if self.e15.1 {
             self.root15_(m)
         } else {
@@ -820,14 +824,14 @@ impl G {
         }
     }
     #[cold]
-    fn root15_(&self, m: u32) -> Option<u32> {
+    fn root15_(&self, m: ModId) -> Option<ModId> {
         let r = self.crate_of(m);
         self.crate_with(r).is_some_and(|c| c.edition == "2015").then_some(r)
     }
     /// The root of the crate of module `m` if the path that begins at `q` there is from a macro of edition 2015, and
     /// the crate is not: names are looked up in the root, and then among the crates.
     #[inline]
-    pub fn virt15(&self, m: u32, q: u32) -> Option<u32> {
+    pub fn virt15(&self, m: ModId, q: u32) -> Option<ModId> {
         if q >= crate::load::X0 && (self.e15.1 || crate::pm::any_edition()) {
             self.virt15_(m, q)
         } else {
@@ -835,14 +839,14 @@ impl G {
         }
     }
     #[cold]
-    fn virt15_(&self, m: u32, q: u32) -> Option<u32> {
+    fn virt15_(&self, m: ModId, q: u32) -> Option<ModId> {
         let t = self.tok(q);
         (t.kind() == k::IDENT && !crate::mac::dollar(t) && self.root15(m).is_none() && self.edition_of(q) == "2015")
             .then(|| self.crate_of(m))
     }
     /// What `::sym` is in module `m`, in namespace `ns`.
     /// The name is written at `q`.
-    pub fn colons(&self, m: u32, q: u32, sym: u32, ns: usize) -> Def {
+    pub fn colons(&self, m: ModId, q: u32, sym: u32, ns: usize) -> Def {
         match self
             .root15(m)
             .or_else(|| self.virt15(m, q))
@@ -863,17 +867,17 @@ impl G {
     }
     /// Is it the `$crate` of this one?
     pub fn is_root(&self, t: u32) -> bool {
-        crate::mac::dollar(t) && self.names.get(0, t.payload()).ty == mkdef(d::MOD, self.root.peek())
+        crate::mac::dollar(t) && self.names.get(ModId::TOP, t.payload()).ty == self.root.peek().def()
     }
     /// The root of the crate that module `m` is in.
     #[inline]
-    pub fn crate_of(&self, mut m: u32) -> u32 {
+    pub fn crate_of(&self, mut m: ModId) -> ModId {
         let r = self.root.peek();
         if m >= r {
             return r;
         }
-        while m != 0 && self.modules[m as usize].parent != 0 {
-            m = self.modules[m as usize].parent;
+        while m != ModId::TOP && self.modules[m].parent != ModId::TOP {
+            m = self.modules[m].parent;
         }
         m
     }
@@ -884,30 +888,30 @@ impl G {
     /// `name` of module `m` of the real std, if the program stands on that.
     #[cold]
     pub fn real_std(&self, m: &str, name: &str, ns: usize) -> Option<Def> {
-        let std = self.names.get(0, crate::lex::s::STD).ty;
-        if dk(std) != d::MOD || di(std) as u32 == self.core.peek().0 {
+        let std = self.names.get(ModId::TOP, crate::lex::s::STD).ty;
+        if dk(std) != d::MOD || ModId::of(std) == self.core.peek().first {
             return None;
         }
-        let m = self.names.get(di(std) as u32, self.syms.find(m)?).ty;
+        let m = self.names.get(ModId::of(std), self.syms.find(m)?).ty;
         if dk(m) != d::MOD {
             return None;
         }
-        let x = self.lookup(di(m) as u32, self.syms.find(name)?, ns as _);
+        let x = self.lookup(ModId::of(m), self.syms.find(name)?, ns as _);
         (x.is_some()).then_some(x)
     }
     /// The real core's trait `GlobalAlloc`, and its fn for the `k`th of those that alloc declares, see `attr::connect`.
     #[cold]
     pub fn galloc_fn(&self, k: u32) -> Option<(TraitId, FnId)> {
-        let m = self.lookup(self.core.peek().0, self.syms.find("alloc")?, 0);
+        let m = self.lookup(self.core.peek().first, self.syms.find("alloc")?, 0);
         let t = if dk(m) == d::MOD {
-            self.lookup(di(m) as u32, self.syms.find("GlobalAlloc")?, 0)
+            self.lookup(ModId::of(m), self.syms.find("GlobalAlloc")?, 0)
         } else {
             Def::NONE
         };
         if dk(t) != d::TRAIT {
             return None;
         }
-        let id = TraitId::at(di(t) as u32);
+        let id = TraitId::of(t);
         let (n, tr) = (self.syms.find(["alloc", "dealloc", "realloc", "alloc_zeroed"][k as usize])?, &self.traits[id]);
         Some((id, (tr.f0.run(tr.nf)).find(|&f| self.fns[f].name == n)?))
     }

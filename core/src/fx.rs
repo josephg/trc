@@ -563,7 +563,7 @@ pub struct Room {
     home: u32,
     #[allow(clippy::box_collection)] // to keep this struct small
     up: Box<Vec<Frame>>,
-    pub module: u32,
+    pub module: ModId,
     /// Headers whose `[const]` bounds are taken for granted, if not those around `cur`, see cond.rs.
     cheads: Vec<(u32, u32)>,
     pub self_ty: Ty,
@@ -1241,7 +1241,7 @@ impl<'g> Fx<'g> {
                 home: NONE,
                 up: Default::default(),
                 hy: Default::default(),
-                module: 0,
+                module: ModId::TOP,
                 self_ty: Ty::NONE,
                 b: Body::default(),
                 ret: t::UNIT,

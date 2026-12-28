@@ -12,7 +12,7 @@ impl G {
     /// The module of the `macro` that wrote the token at `q`, or `m`. What a `macro_rules!` writes counts as written
     /// where it is called.
     #[cold]
-    pub fn site(&self, q: u32, m: u32) -> u32 {
+    pub fn site(&self, q: u32, m: ModId) -> u32 {
         self.scribe(q).map_or(m, |w| self.defined_at(w) - HYGIENIC)
     }
     /// The context of the token at `q` or of the innermost call around it that a `macro` wrote.

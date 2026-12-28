@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 pub struct NameSlot {
     pub key: u64,
     pub ty: Def,
-    pub tvis: u32,
+    pub tvis: ModId,
     pub val: Def,
-    pub vvis: u32,
+    pub vvis: ModId,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -210,8 +210,8 @@ impl Owner {
         self.0 & Self::TYPE != 0
     }
     #[inline(always)]
-    pub fn as_module(self) -> Option<u32> {
-        (self.0 < Self::TRAIT).then_some(self.0)
+    pub fn as_module(self) -> Option<ModId> {
+        (self.0 < Self::TRAIT).then_some(ModId::at(self.0))
     }
     /// With a name the key of an entry, here and in `Fx::cached`. Never 0.
     #[inline(always)]
@@ -219,11 +219,10 @@ impl Owner {
         (self.0 as u64) << 32 | (sym as u64 + 1)
     }
 }
-/// A module: they have no type of key yet.
-impl From<u32> for Owner {
+impl From<ModId> for Owner {
     #[inline(always)]
-    fn from(module: u32) -> Owner {
-        Owner(module)
+    fn from(module: ModId) -> Owner {
+        Owner(module.bits())
     }
 }
 crate::plain! {
@@ -231,7 +230,7 @@ crate::plain! {
     Entry { words }
 }
 impl NameSlot {
-    pub const NONE: NameSlot = NameSlot { key: 0, ty: Def::NONE, tvis: 0, val: Def::NONE, vvis: 0 };
+    pub const NONE: NameSlot = NameSlot { key: 0, ty: Def::NONE, tvis: ModId::TOP, val: Def::NONE, vvis: ModId::TOP };
     #[inline(always)]
     pub fn owner(&self) -> Owner {
         Owner((self.key >> 32) as u32)
@@ -368,8 +367,8 @@ pub const EXT: u32 = 1 << 30;
 #[derive(Clone, Copy)]
 pub struct Unseen {
     pub name: bool,
-    pub alloc: u32,
-    pub std: u32,
+    pub alloc: ModId,
+    pub std: ModId,
 }
 /// `G::head` of a type parameter: impls for every type.
 pub const ANY: u32 = 1 << 25 | 8;
@@ -407,10 +406,10 @@ impl Names {
     }
     /// All entries; one that comes later replaces an earlier one with the same key.
     pub fn each(&self, f: impl FnMut(&NameSlot)) {
-        self.each_above(0, f);
+        self.each_above(ModId::TOP, f);
     }
     /// The same, but without tables that have only what is in modules before `root`.
-    pub fn each_above(&self, root: u32, mut f: impl FnMut(&NameSlot)) {
+    pub fn each_above(&self, root: ModId, mut f: impl FnMut(&NameSlot)) {
         let of_others = self.route.iter().flat_map(|r| &r.tables).copied();
         let of_images = self.old.iter().rev().filter(|o| o.1[0] > root).map(|o| o.0);
         for t in of_others.chain(of_images).chain([self.table]) {
@@ -545,20 +544,20 @@ impl Entry {
     }
     /// Enters a definition; false if there is one already.
     #[inline]
-    pub fn define(&self, ns: usize, x: Def, vis: u32) -> bool {
+    pub fn define(&self, ns: usize, x: Def, vis: ModId) -> bool {
         self.update(ns, |w| {
             if w == 0 || dk(def_of(w)) == d::IMPORT {
-                Some(x.bits() as u64 | (vis as u64) << 32)
+                Some(x.bits() as u64 | (vis.bits() as u64) << 32)
             } else {
                 None
             }
         })
     }
     /// Enters `x`, or makes it visible within `vis` too if it is there.
-    pub fn widen(&self, g: &G, ns: usize, x: Def, vis: u32) {
+    pub fn widen(&self, g: &G, ns: usize, x: Def, vis: ModId) {
         self.update(ns, |w| {
-            if w == 0 || g.is_visible(vis, (w >> 32) as u32) {
-                Some(x.bits() as u64 | (vis as u64) << 32)
+            if w == 0 || g.is_visible(vis, ModId::at((w >> 32) as u32)) {
+                Some(x.bits() as u64 | (vis.bits() as u64) << 32)
             } else {
                 None
             }
@@ -598,7 +597,7 @@ impl Entry {
 fn a_full_table_of_names_ends_the_search() {
     let names = Names::fixed(4);
     let of = |i: u32| Owner::from(i);
-    let enter = |i: u32| guard(|| names.set(of(i), 7, 0, mkdef(d::MOD, i)));
+    let enter = |i: u32| guard(|| names.set(of(i), 7, 0, i.def()));
     assert!((1..5).all(|i| enter(i).is_ok()) && enter(3).is_ok());
     assert!(enter(5).is_err_and(|e| e.msg.contains("too many impls")));
     assert!((1..5).all(|i| names.here(of(i), 7).is_some()) && names.here(of(5), 7).is_none());

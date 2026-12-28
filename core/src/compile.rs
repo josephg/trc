@@ -680,7 +680,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         exports: Default::default(),
         libs: Default::default(),
         others: Told::new(true),
-        staged: Told::new(0),
+        staged: Told::new(ModId::TOP),
         has_static: Told::new(false),
         lasts: Default::default(),
         bigs: Default::default(),
@@ -796,7 +796,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         prel: Told::new(0),
         prelc: Default::default(),
         prels: Default::default(),
-        intrm: Told::new(NONE),
+        intrm: Told::new(None),
         lang: std::array::from_fn(|_| Told::new(0)),
         dfn0: Told::new(FnId::at(u32::MAX)),
         adtb: Told::new(false),
@@ -842,7 +842,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
             if job.prev.is_some() { 1 } else { cap },
         )),
         cfg: Default::default(),
-        root: Told::new(0),
+        root: Told::new(ModId::TOP),
         base: Default::default(),
         direct: Told::new(FCLONE),
         loud: o.loud,
@@ -932,7 +932,7 @@ fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
 
     g.old.get_mut().making = plan.making;
     if plan.making {
-        g.old.get_mut().modules = u32::MAX;
+        g.old.get_mut().modules = ModId::at(u32::MAX);
     }
     // No code of an image fits if the program is made otherwise.
     let bare = job.base.as_ref().is_some_and(|b| b.bare());
@@ -951,18 +951,18 @@ fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
     g.root.put(root);
     // Core is the first crate of all.
     if o.lib && o.name == "core" && job.base.is_none() {
-        g.core.set((root, u32::MAX));
+        g.core.set(ModuleRun::from(root));
         g.names.get_mut().reserve(1);
-        g.names.set(0, lex::s::CORE, 0, mkdef(d::MOD, root));
+        g.names.set(ModId::TOP, lex::s::CORE, 0, root.def());
     }
     if inside() && job.base.is_some() && matches!(&o.name[..], "alloc" | "std") {
         g.names.get_mut().reserve(1);
-        g.names.set(0, g.sym_of(&o.name, false), 0, mkdef(d::MOD, root));
+        g.names.set(ModId::TOP, g.sym_of(&o.name, false), 0, root.def());
     }
     // Macros of the crate say `$crate`; that is a name above all crates.
     let dollar = g.new_text(b"$crate");
     g.names.get_mut().reserve(64 + job.externs.len()); // also for the macros of `core`
-    g.names.set(0, dollar, 0, mkdef(d::MOD, root));
+    g.names.set(ModId::TOP, dollar, 0, root.def());
     if o.lib && g.crates.iter().any(|c| (&c.name, &c.metadata) == (&o.name, &o.metadata)) {
         fail(
             0,
@@ -1062,7 +1062,7 @@ fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
         },
     );
     g.e15.tell((o.edition == "2015", g.crates.iter().any(|c| c.edition == "2015")));
-    if job.base.is_some() && g.core.peek().0 != 0 {
+    if job.base.is_some() && g.has_our_core() {
         prelude_of(g, &o.edition);
     }
     if job.base.is_some() {
@@ -1122,7 +1122,7 @@ fn name_externs(g: &G, job: &Job, foreign: Vec<u32>) {
             continue;
         }
         let m = g.crates.iter().find(|c| c.id == *id).unwrap().root;
-        g.names.set(root, EXT | g.sym_of(n, false), 0, mkdef(d::MOD, m));
+        g.names.set(root, EXT | g.sym_of(n, false), 0, m.def());
     }
     g.names.get_mut().reserve(foreign.len());
     for (p, m) in job.procs.iter().zip(foreign) {
@@ -1135,7 +1135,7 @@ fn name_externs(g: &G, job: &Job, foreign: Vec<u32>) {
             }
             continue;
         }
-        g.names.set(root, EXT | g.sym_of(&p.name, false), 0, mkdef(d::MOD, m));
+        g.names.set(root, EXT | g.sym_of(&p.name, false), 0, m.def());
     }
 }
 
@@ -1171,7 +1171,7 @@ fn declare(g: &G, job: &Job, chunks: Vec<collect::Chunk>) {
     collect::collect(g, chunks);
     #[cfg(debug_assertions)]
     g.check_places();
-    if g.core.peek().0 == g.root.peek() {
+    if g.is_core() {
         lang_items(g);
         subt("lang items");
     } else {
@@ -1222,7 +1222,7 @@ fn library<C: Gen + 'static>(g: &G, job: &Job, threads: usize) -> &'static mut [
     let libs = link::own_libs(g);
     let c = g.crates.get_mut().last_mut().unwrap();
     c.id = crate_id(g, c, &libs, &files);
-    if g.core.peek().0 == g.root.peek() || g.all_of_std() {
+    if g.is_core() || g.all_of_std() {
         names_that_drop(g);
     }
     if g.all_of_std() {
@@ -1617,7 +1617,7 @@ fn builtin(g: &G) {
     let own = Trait {
         lang: LangBits::NONE,
         name: lex::s::COPY,
-        module: 0,
+        module: ModId::TOP,
         gt: 0,
         lt: 0,
         tok: 0,
@@ -1678,7 +1678,7 @@ fn builtin(g: &G) {
         .fns
         .push(Func {
             name: lex::s::FCLONE,
-            module: 0,
+            module: ModId::TOP,
             self_ty: t::PARAM0,
             sig: 0,
             code: FnCodeBits::NONE,

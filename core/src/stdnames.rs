@@ -14,7 +14,7 @@ pub fn lang_items(g: &G) {
         if f.intr != 0 {
             continue;
         }
-        f.intr = match (g.name(g.modules[f.module as usize].name), g.name(f.name)) {
+        f.intr = match (g.name(g.modules[f.module].name), g.name(f.name)) {
             // Of core, whose bodies ask a constant for it.
             ("mem", "size_of") if f.self_ty == Ty::NONE => intr::SIZE,
             ("mem", "align_of") if f.self_ty == Ty::NONE => intr::ALIGN,
@@ -23,7 +23,7 @@ pub fn lang_items(g: &G) {
             ("non_null" | "unique", n) => match n {
                 "as_ptr" | "cast" | "from_ref" | "from_mut" | "from" | "from_non_null" => intr::WORD,
                 // that of `NonNull<[T]>` has two words
-                "as_non_null_ptr" if g.name(g.modules[f.module as usize].name) == "unique" => intr::WORD,
+                "as_non_null_ptr" if g.name(g.modules[f.module].name) == "unique" => intr::WORD,
                 "as_ref" | "as_mut" => intr::WORDAT,
                 "add" | "offset" => intr::WORDADD,
                 "eq" => intr::WORDEQ,
@@ -52,7 +52,7 @@ pub fn lang_items(g: &G) {
     // Fns, by name.
     for i in g.own_fns() {
         let f = &g.fns[i];
-        if matches!(g.name(g.modules[f.module as usize].name), "imp" | "pers_") {
+        if matches!(g.name(g.modules[f.module].name), "imp" | "pers_") {
             if let Some(k) = g
                 .name(f.name)
                 .strip_prefix("__")
@@ -75,14 +75,14 @@ pub fn lang_items(g: &G) {
         }
     }
     // Core has no attribute for these.
-    let at = |m: u32, n: &str, ns| g.syms.find(n).map_or(Def::NONE, |s| g.lookup(m, s, ns));
+    let at = |m: ModId, n: &str, ns| g.syms.find(n).map_or(Def::NONE, |s| g.lookup(m, s, ns));
     for (la, m, n) in BY_PATH {
         if l[la as usize].peek() != 0 {
             continue;
         }
-        let m = at(g.core.peek().0, m, 0);
+        let m = at(g.core.peek().first, m, 0);
         let x = if dk(m) == d::MOD {
-            at(di(m) as u32, n, 0)
+            at(ModId::of(m), n, 0)
         } else {
             Def::NONE
         };
@@ -213,7 +213,7 @@ impl<'g> Drops<'g> {
                 continue;
             }
             let leads = |f: &Field| {
-                if g.open(f.vis & !glob::LEAK) {
+                if g.open(f.vis.module()) {
                     self.within(f.ty)
                 } else {
                     self.keeps(f.ty)
@@ -315,10 +315,10 @@ impl<'g> Drops<'g> {
     /// Marks types, constants and fns, and gives methods and fns `gives`.
     fn mark_names(&self, show: bool) {
         let g = self.g;
-        let in_block = |m: u32| g.modules[m as usize].block;
+        let in_block = |m: ModId| g.modules[m].block;
         for i in 0..g.adts.len() {
             let a = &g.adts[AdtId::new(i)];
-            if self.own[i] && g.open(a.vis & !glob::LEAK) && !in_block(a.module) {
+            if self.own[i] && g.open(a.vis.module()) && !in_block(a.module) {
                 mark_drops(g, a.name, "type", show);
             }
         }
@@ -359,7 +359,7 @@ impl<'g> Drops<'g> {
     /// module. `always`: names that count by themselves.
     fn by_module(&self, mut always: Vec<u32>, show: bool) {
         let g = self.g;
-        let leads = |x: Def, vis: u32| {
+        let leads = |x: Def, vis: ModId| {
             x.is_some()
                 && g.open(vis)
                 && match dk(x) {
@@ -461,7 +461,7 @@ pub fn flat_preludes(g: &G) {
         let mut from = vec![p];
         let mut i = 0;
         while i < from.len() {
-            let mut x = g.modules[from[i] as usize].globs;
+            let mut x = g.modules[from[i]].globs;
             while x != 0 {
                 let y = g.globs[x as usize - 1];
                 if dk(y.target) == d::MOD {
@@ -496,6 +496,6 @@ pub fn flat_preludes(g: &G) {
                 }
             }
         }
-        g.modules.at(p as usize).globs = 0;
+        g.modules.at(p).globs = 0;
     }
 }

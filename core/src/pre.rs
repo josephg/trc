@@ -141,7 +141,7 @@ pub struct Old {
     pub leads: Vec<(u32, u32)>,
     /// The modules up to here are library: those of the images with code and of what is below them. All of them while
     /// an image is made.
-    pub modules: u32,
+    pub modules: ModId,
     packed: Mutex<([Vec<u32>; 4], Vec<u64>, Vec<(u32, u32, u32)>)>,
     /// The instances that this program had to make in place of some of the image, and the way back.
     again: One<Mutex<(HashMap<u32, u32>, HashMap<u32, u32>)>>,

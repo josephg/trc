@@ -217,7 +217,7 @@ fn module_of_path(g: &G, start: u32, tok: u32) -> Option<u32> {
         module = match sym {
             s::CRATE => g.root.peek(),
             s::SELF => module,
-            s::SUPER => g.modules[module as usize].parent,
+            s::SUPER => g.modules[module].parent,
             _ => {
                 let def = if is_first {
                     match g.scoped(module, sym, 0) {
@@ -240,10 +240,10 @@ fn module_of_path(g: &G, start: u32, tok: u32) -> Option<u32> {
 }
 
 /// All names in `module` and those around it, and in the prelude.
-fn names_around(g: &G, mut module: u32) -> Vec<u32> {
+fn names_around(g: &G, mut module: ModId) -> Vec<u32> {
     let mut all = names_of(g, module);
-    while g.modules[module as usize].block {
-        module = g.modules[module as usize].parent;
+    while g.modules[module].block {
+        module = g.modules[module].parent;
         all.extend(names_of(g, module));
     }
     let prelude = if g.prel.peek() == 0 { NONE } else { g.prel_in(module) };
@@ -254,7 +254,7 @@ fn names_around(g: &G, mut module: u32) -> Vec<u32> {
 }
 
 /// The names that a module has, also from globs.
-pub fn names_of(g: &G, module: u32) -> Vec<u32> {
+pub fn names_of(g: &G, module: ModId) -> Vec<u32> {
     let names = g.lenient.names_of_modules.get_or_init(|| {
         let mut all = Names::new();
         g.names.each(|e| {
@@ -277,7 +277,7 @@ pub fn names_of(g: &G, module: u32) -> Vec<u32> {
             continue;
         };
         open.extend(g.globs_of(module).into_iter().filter_map(|target| match dk(target) {
-            d::MOD => Some((di(target) as u32).into()),
+            d::MOD => Some((ModId::of(target)).into()),
             d::TYPE => Some(Owner::of_type(target.ty())),
             _ => None,
         }));

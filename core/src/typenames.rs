@@ -139,8 +139,8 @@ impl G {
         if self.own(tok) {
             let mut path = plain;
             let mut around = module;
-            while around != self.root.peek() && around != 0 {
-                let of = &self.modules[around as usize];
+            while around != self.root.peek() && around != ModId::TOP {
+                let of = &self.modules[around];
                 if !of.block {
                     path = format!("{}::{path}", self.name(of.name));
                 }
@@ -265,8 +265,8 @@ impl G {
         }
         let short = format!("{me}::{name}");
         let Some(adt) = self.adt(f.self_ty).filter(|_| mods(f.self_ty) == 0) else {
-            let module = &self.modules[f.module as usize];
-            let path = crate::importable::visible_path(self, mkdef(d::MOD, f.module), module.name);
+            let module = &self.modules[f.module];
+            let path = crate::importable::visible_path(self, f.module.def(), module.name);
             // One that only core shows is named by all of its path.
             let is_shown = path.is_some_and(|path| !path.starts_with("core::"));
             let module = if is_shown {

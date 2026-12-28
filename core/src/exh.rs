@@ -42,7 +42,7 @@ struct Cx<'a> {
     /// What the bounds in scope say of a type.
     nz: Option<&'a std::cell::RefCell<&'a mut dyn FnMut(Ty) -> Ty>>,
     n: &'a [Pn],
-    module: u32,
+    module: ModId,
     fuel: u32,
     tk: u32,
     /// Only values count that the last row covers, which is no row like the others: see `useful`.
@@ -67,7 +67,7 @@ impl Fx<'_> {
         self.none_from(ty, self.module)
     }
     /// The same as seen from a module, or if that is `NONE` by one who sees all fields.
-    pub(super) fn none_from(&self, ty: Ty, module: u32) -> bool {
+    pub(super) fn none_from(&self, ty: Ty, module: ModId) -> bool {
         Cx { g: self.g, nz: None, n: &[], module, fuel: 0, tk: 0, led: false }.empty(ty, 0)
     }
     /// All patterns of a `match` have been read, those of arms with guards are gone; the nodes of the others start at
@@ -456,7 +456,7 @@ impl Cx<'_> {
                     _ => ty,
                 };
                 col(
-                    if (v.is_none() && !g.sees(x.vis & !LEAK, self.module)
+                    if (v.is_none() && !g.sees(x.vis.module(), self.module)
                         || self.led && a < g.base.adts && !g.only_std())
                         && self.empty(ty, 0)
                     {
@@ -517,7 +517,7 @@ impl Cx<'_> {
         };
         f.run(n).any(|i| {
             let x = &g.fields[i];
-            (v.is_some() || self.module == NONE || g.sees(x.vis & !LEAK, self.module))
+            (v.is_some() || self.module == NONE || g.sees(x.vis.module(), self.module))
                 && self.empty(g.subst(x.ty, args), depth + 1)
         })
     }

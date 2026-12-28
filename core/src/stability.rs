@@ -82,8 +82,8 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
 /// The attribute `unstable` of item `x` of another crate, or else that of the trait or the file it is in.
 #[cold]
 fn mark(g: &G, x: Def) -> Option<(u32, u32)> {
-    if dk(x) == d::MOD && di(x) as u32 >= g.old.modules {
-        if let Some(c) = g.crates.iter().find(|c| c.root == di(x) as u32) {
+    if dk(x) == d::MOD && ModId::of(x) >= g.old.modules {
+        if let Some(c) = g.crates.iter().find(|c| c.root == ModId::of(x)) {
             return inner_attr(g, c.tok, "unstable");
         }
     }
@@ -148,7 +148,7 @@ pub fn unstable_item(g: &G, x: Def, p: u32) -> bool {
 /// Did the text of this crate write the token at `q`, not a macro of a library? Those may use what they like.
 #[cold]
 pub fn by_hand(g: &G, q: u32) -> bool {
-    if crate::inside() || g.core.peek().1 == u32::MAX || !g.own(q) {
+    if crate::inside() || g.core.peek().is_open() || !g.own(q) {
         return false;
     }
     let mut w = q;

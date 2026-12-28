@@ -290,7 +290,7 @@ impl G {
         }
     }
     /// Has the associated type declared before `q` a `where Self: Sized`?
-    fn type_wants_sized(&self, mut q: u32, m: u32) -> bool {
+    fn type_wants_sized(&self, mut q: u32, m: ModId) -> bool {
         let mut wh = false;
         loop {
             let t = self.tok(q);

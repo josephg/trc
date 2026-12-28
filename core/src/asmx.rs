@@ -905,7 +905,7 @@ impl Fx<'_> {
         let real = g
             .syms
             .find("intrinsics_")
-            .map(|n| g.names.get(g.core.peek().0, n).ty)
+            .map(|n| g.names.get(g.core.peek().first, n).ty)
             .filter(|m| dk(*m) == d::MOD)
             .map(|m| di(m) as u32);
         [real, Some(g.intrm.peek())]

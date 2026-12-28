@@ -90,7 +90,7 @@ pub struct Crate {
     pub remap: Vec<(String, String)>,
     // (name, id)
     pub externs: Vec<(String, u64)>,
-    pub root: u32,
+    pub root: ModId,
     // symbol of `$crate`, or 0
     pub dollar: u32,
     pub tok: u32,
@@ -678,7 +678,7 @@ fn close(g: &G) {
     };
     for t in (b.tys..g.tys.len() as u32).map(Ty::at) {
         let list = |a: List| g.list(a).iter().any(|t| hides(*t));
-        let adt = |a: AdtId| g.adts[a].vis != 0;
+        let adt = |a: AdtId| g.adts[a].vis != ModId::TOP;
         let h = match g.tys[t] {
             Tk::Struct(a) | Tk::Enum(a) => adt(a),
             Tk::App(a, s) => adt(a) || list(s),
@@ -699,7 +699,7 @@ fn close(g: &G) {
     for i in b.fns.run((g.fns.len() - b.fns.row()) as u32) {
         let f = g.fns.at(i);
         if !f.home.is_impl() && g.list(f.params).iter().chain([&f.ret]).any(|t| hides(*t)) {
-            f.vis |= LEAK;
+            f.vis = f.vis.leaking(true);
         }
     }
     for a in g.own_adts() {
@@ -707,7 +707,7 @@ fn close(g: &G) {
         for f in a.f0.run(a.nf) {
             let f = g.fields.at(f);
             if hides(f.ty) {
-                f.vis |= LEAK;
+                f.vis = f.vis.leaking(true);
             }
         }
     }
@@ -1108,13 +1108,13 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 &[]
             },
             lang: [
-                g.core.peek().0,
-                if g.core.peek().0 == g.root.peek() {
-                    g.modules.len() as u32 - g.core.peek().0
+                g.core.peek().first.bits(),
+                if g.is_core() {
+                    g.modules.len() as u32 - g.core.peek().first.bits()
                 } else {
-                    g.core.peek().1
+                    g.core.peek().n
                 },
-                g.prel.peek(),
+                Maybe::from(g.prel.peek()).bits(),
             ]
             .into_iter()
             .chain(g.lang.iter().map(|x| x.peek()))
@@ -1258,7 +1258,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64,
         xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        raws: if g.core.peek().0 != g.root.peek() {
+        raws: if !g.is_core() {
             g.syms.raws.load(Relaxed)
         } else {
             0
@@ -1272,7 +1272,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             | (packed as u64) << 6
             | (g.owned.load(Relaxed) as u64) << 7
             | (g.mac.procs.peek() as u64) << 8
-            | ((g.mayd.peek() && g.core.peek().0 != g.root.peek() && !whole) as u64) << 9
+            | ((g.mayd.peek() && !g.is_core() && !whole) as u64) << 9
             | (if g.old.making {
                 g.opt.has(crate::opt::WRAP)
             } else {
@@ -1975,7 +1975,7 @@ impl Image {
                     .stand_on(std::iter::once(m.head.iparts.map(|at| Slots::written(&im[at as usize..]))));
                 g.kmap.stand_on(std::iter::once([Slots::written(list(p[19]))]));
             }
-            (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, m.head.bound[0] as u32);
+            (g.old.get_mut().nsym, g.old.get_mut().modules) = (m.head.nsym as u32, ModId::at(m.head.bound[0] as u32));
             g.report.store(m.head.report as u32, Relaxed);
             for (x, i) in g.unwind_fns.iter().zip(m.head.unwind_fns) {
                 x.store(i as u32, Relaxed);
@@ -2022,8 +2022,8 @@ impl Image {
         g.owned.store(h.flags & 128 != 0, Relaxed);
         g.mac.procs.put(h.flags & 256 != 0);
         let l = &self.info.lang;
-        g.core.set((l[0], l[1]));
-        g.prel.put(l[2]);
+        g.core.set(ModuleRun { first: ModId::at(l[0]), n: l[1] });
+        g.prel.put(Maybe::of_bits(l[2]).get());
         for (to, row) in g.lang.iter().zip(&l[3..]) {
             to.set(*row);
         }
@@ -2139,7 +2139,7 @@ pub fn away() -> u32 {
     AWAY.get()
 }
 /// `f()`, on behalf of the crate with module `m`. It checks a body, for which opaque types stay what they are.
-pub fn within<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
+pub fn within<R>(g: &G, m: ModId, f: impl FnOnce() -> R) -> R {
     struct Back(bool);
     impl Drop for Back {
         fn drop(&mut self) {
@@ -2150,7 +2150,7 @@ pub fn within<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
     in_text_of(g, m, f)
 }
 /// `f()`, which reads text of the crate with module `m`: a `cfg` there asks for the features of that crate.
-pub fn in_text_of<R>(g: &G, m: u32, f: impl FnOnce() -> R) -> R {
+pub fn in_text_of<R>(g: &G, m: ModId, f: impl FnOnce() -> R) -> R {
     struct Back(u32);
     impl Drop for Back {
         fn drop(&mut self) {

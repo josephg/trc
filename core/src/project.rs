@@ -423,10 +423,10 @@ pub fn enter(old: &G, new: &G, base: &Image) {
             roots: below()
                 .map(|l| NameSlot {
                     key: l.krate.dollar as u64 + 1,
-                    ty: mkdef(d::MOD, l.krate.root),
-                    tvis: 0,
+                    ty: l.krate.root.def(),
+                    tvis: ModId::TOP,
                     val: Def::NONE,
-                    vvis: 0,
+                    vvis: ModId::TOP,
                 })
                 .collect(),
             sees: new.sees.clone(),
@@ -484,7 +484,7 @@ pub fn finish(g: &G, id: u64) {
     crate::fx::opaque::ends(g);
     image::leave(g, id);
     let no = g.win.no;
-    let own = |i: u32| shared::crate_of_row(i) == no;
+    let own = |i: ModId| shared::crate_of_row(i) == no;
     let of = |x: LinkedBits| match x.get() {
         Linked::Fn(f) => own(f.bits()),
         Linked::Static(c) => own(c.bits()),

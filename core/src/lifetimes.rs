@@ -798,7 +798,7 @@ impl Fx<'_> {
         .ok()
     }
     /// `read` for an item of the module `m`, perhaps of another crate.
-    pub(super) fn read_in<R>(&mut self, m: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+    pub(super) fn read_in<R>(&mut self, m: ModId, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let g = self.g;
         crate::image::in_text_of(g, m, || self.read(f))
     }

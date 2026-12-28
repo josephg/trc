@@ -435,7 +435,7 @@ pub fn callee(g: &G, b: &Ir, c: u32) -> CFn {
         let c = FnId::at(c);
         let (p, r) = sig_of(g, c, &[]);
         let x = &g.fns[c];
-        if !x.has_body() && (!g.in_core(x.module) || g.name(g.modules[x.module as usize].name) == "libm_") {
+        if !x.has_body() && (!g.in_core(x.module) || g.name(g.modules[x.module].name) == "libm_") {
             no_soft(g, 0, &p, r);
         }
         return (p, r, NONE, x.win);

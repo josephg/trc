@@ -235,7 +235,7 @@ impl Fx<'_> {
         r
     }
     /// The defaults of the parameters in the list at `gt` of an item in module `m`.
-    fn defaults_of(&mut self, gt: u32, m: u32) -> Defaults {
+    fn defaults_of(&mut self, gt: u32, m: ModId) -> Defaults {
         let mut l = vec![];
         if gt & !GC != 0 {
             self.g.generics(gt, |_, _| l.push(None));

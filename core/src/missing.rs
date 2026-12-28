@@ -85,7 +85,7 @@ impl Fx<'_> {
                     self.no_type_in(parent.ty(), q, name);
                 }
                 let place = match dk(parent) {
-                    d::MOD if g.modules[di(parent)].parent == 0 && self.starts_with_crate(start) => {
+                    d::MOD if g.modules[ModId::of(parent)].parent == ModId::TOP && self.starts_with_crate(start) => {
                         "the crate root".to_string()
                     }
                     _ => format!("`{}`", g.name(g.tok(q - 2).payload())),
@@ -188,11 +188,11 @@ impl Fx<'_> {
     }
     fn first_of_path(&self, q: u32) -> Def {
         let g = self.g;
-        let module = |m: u32| mkdef(d::MOD, m);
+        let module = |m: u32| m.def();
         match g.tok(q).payload() {
             s::CRATE => module(g.root.peek()),
             s::SELF => module(self.outer_module(self.module)),
-            s::SUPER => module(g.modules[self.outer_module(self.module) as usize].parent),
+            s::SUPER => module(g.modules[self.outer_module(self.module)].parent),
             s::SELFTY if self.self_ty != Ty::NONE => {
                 self.adt_of(self.self_ty).map_or(Def::NONE, |a| g.adts[a].ty.def())
             }
@@ -249,17 +249,17 @@ impl Fx<'_> {
         .raise()
     }
     /// The module that block `m` is in, or itself.
-    fn outer_module(&self, mut m: u32) -> u32 {
-        while self.g.modules[m as usize].block {
-            m = self.g.modules[m as usize].parent;
+    fn outer_module(&self, mut m: ModId) -> ModId {
+        while self.g.modules[m].block {
+            m = self.g.modules[m].parent;
         }
         m
     }
     fn step_into(&self, parent: Def, name: u32) -> Def {
         let g = self.g;
         match dk(parent) {
-            d::MOD if name == s::SUPER => mkdef(d::MOD, g.modules[di(parent)].parent),
-            d::MOD => g.lookup(di(parent) as u32, name, 0),
+            d::MOD if name == s::SUPER => g.modules[ModId::of(parent)].parent.def(),
+            d::MOD => g.lookup(ModId::of(parent), name, 0),
             _ => Def::NONE,
         }
     }
@@ -339,8 +339,8 @@ impl Fx<'_> {
                 }
                 let path = self.path_text(self.path_begin(q), q - 1);
                 let place = match g.modules[m].parent {
-                    0 if path == "crate" => "the crate root".to_string(),
-                    0 => format!("crate `{path}`"),
+                    ModId::TOP if path == "crate" => "the crate root".to_string(),
+                    ModId::TOP => format!("crate `{path}`"),
                     _ => format!("module `{path}`"),
                 };
                 let of_types = g.lookup(m as u32, g.tok(q).payload(), 0);

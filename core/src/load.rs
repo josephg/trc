@@ -1148,12 +1148,12 @@ impl G {
         }
     }
     /// The same for module `m` that a macro made, with `#[path]`.
-    pub fn note_path(&self, m: u32, path: u32) {
+    pub fn note_path(&self, m: ModId, path: u32) {
         self.files.dirs.lock().unwrap().insert(m, Dir::Path(path));
     }
     /// Reads the file of module `m`, called `name`, that a macro declared at `tok` in module `up`. Returns where its
     /// tokens start and end.
-    pub fn load_late(&self, m: u32, up: u32, name: u32, path: u32, tok: u32) -> (u32, u32) {
+    pub fn load_late(&self, m: ModId, up: u32, name: u32, path: u32, tok: u32) -> (u32, u32) {
         let mut around = vec![];
         let (mut x, mut file) = (up, None);
         // Out of a file that `include!` put there: relative to that.
@@ -1170,14 +1170,14 @@ impl G {
                     break (f.dir.clone(), f.rel);
                 }
                 Some(Dir::Path(p)) => around.push((0, p)),
-                None if self.modules[x as usize].block => {
+                None if self.modules[x].block => {
                     if path == NONE && around.iter().all(|a| a.1 == NONE) {
                         fail(tok, IN_BLOCK)
                     }
                 }
-                None => around.push((self.modules[x as usize].name, NONE)),
+                None => around.push((self.modules[x].name, NONE)),
             }
-            x = self.modules[x as usize].parent;
+            x = self.modules[x].parent;
         };
         for (n, p) in around.into_iter().rev() {
             at = inner_dir(self, at, n, p);

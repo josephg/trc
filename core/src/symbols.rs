@@ -201,7 +201,7 @@ impl<'a> Writer<'a> {
     fn put(&mut self, s: &str) {
         self.out.extend(s.as_bytes());
     }
-    fn module(&mut self, m: u32) {
+    fn module(&mut self, m: ModId) {
         let g = self.g;
         let out = &mut self.out;
         out.extend(
@@ -212,8 +212,8 @@ impl<'a> Writer<'a> {
         );
         out.extend(b"::");
     }
-    fn item(&mut self, module: u32, name: u32) {
-        if self.g.lines && self.g.modules[module as usize].block {
+    fn item(&mut self, module: ModId, name: u32) {
+        if self.g.lines && self.g.modules[module].block {
             self.around(module);
         } else {
             self.module(module);
@@ -222,7 +222,7 @@ impl<'a> Writer<'a> {
     }
     /// What is in the block `m`, which is the body of a fn, or in it.
     #[cold]
-    fn around(&mut self, m: u32) {
+    fn around(&mut self, m: ModId) {
         let g = self.g;
         let Some(f) = g.fn_around_block(m) else {
             return self.module(m);

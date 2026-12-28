@@ -713,7 +713,7 @@ fn drop_impl(g: &G, ty: Ty, id: TImplId, np: u32, im: &Impl) {
     x.drop = Some(id).into();
     g.dr.put(true);
     g.mayd.put(true);
-    if g.core.peek().0 == g.root.peek() {
+    if g.is_core() {
         g.noisy.lock().unwrap().push(a);
     }
 }
@@ -758,7 +758,7 @@ pub fn coercions(g: &G, fx: &mut Fx) {
         }
         let name = if disp { "DispatchFromDyn" } else { "CoerceUnsized" };
         let (from, to) = g.pair(im.args);
-        if mods(from) != 0 && g.core.peek().0 == g.root.peek() {
+        if mods(from) != 0 && g.is_core() {
             continue;
         } // those of pointers are in core
         let of = |t: Ty| adt_no(g, t).filter(|a| !g.adts[*a].is_enum());
@@ -995,7 +995,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     } else {
         0
     };
-    let mut own = g.core.peek().0 == g.root.peek() || g.feat(Feature::RustcAttrs) && allowed(g, im);
+    let mut own = g.is_core() || g.feat(Feature::RustcAttrs) && allowed(g, im);
     let ty = if own || g.feat(Feature::ExternTypes) || g.edition(fx.p) < "2021" || {
         let mut q = fx.p;
         while g.tok(q).kind() == lex::k::NTO {
@@ -1008,7 +1008,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
         fx.ty()
     };
     let object = mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Dyn(..)));
-    if own && g.core.peek().0 != g.root.peek() && mods(ty) == 0 {
+    if own && !g.is_core() && mods(ty) == 0 {
         if let Some((n, q)) = match g.tys[ty] {
             Tk::Dyn(d, _, _) => g.shape(d).0.map(|tr| {
                 let t = &g.traits[tr];
@@ -1107,7 +1107,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
         if (own || object) && g.adt(ty).is_none() {
             g.mark(n, 2);
         }
-        if !g.names.at(Owner::of_type(owner), n).define(1, y, 0) {
+        if !g.names.at(Owner::of_type(owner), n).define(1, y, ModId::TOP) {
             clash.push((owner, n, x));
         }
     }
