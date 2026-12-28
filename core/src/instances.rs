@@ -556,6 +556,9 @@ impl<C: Gen> Worker<'_, C> {
 /// The body that instance `ins` has the code of, and whether it is another than the usual one: arguments that have no
 /// size need one in which pointers to them have two words.
 fn body_for<'g>(g: &'g G, ins: Instance, fx: &mut Option<Fx<'g>>) -> (&'static ir::Kept, bool) {
+    if let Some(f) = g.fn_of(ins.f) {
+        crate::wanted::note(g, f, crate::wanted::Why::Code);
+    }
     let b = match ins.f.get() {
         // A fn pointer to a method of an object: it may have no body.
         Callable::Fn(f) if g.fns[f].of_trait().is_some() && g.fn_virt(f.into(), ins.args) => {

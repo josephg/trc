@@ -351,6 +351,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// Reads fn `f`, which has no parameters, and makes its code.
     fn code(&self, fx: &mut Fx<'a>, inl: &mut Option<Inl<'a>>, code: &mut C, f: FnId, batch: BatchId) -> FnPlace {
         let g = self.g;
+        crate::wanted::note(g, f, crate::wanted::Why::Code);
         fx.func(f);
         // With opaque types it is compiled after all bodies are checked, as an instance.
         if fx.opqs {

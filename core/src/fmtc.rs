@@ -738,10 +738,8 @@ impl Fx<'_> {
             }
         })
     }
-    /// `fmt::Arguments`, or the text if there is nothing else in it.
-    #[inline(never)]
-    fn template(&mut self, out: &[Piece], args: &[(Ty, Ref)], lits: &[Lit]) -> Result<E, Vec<u8>> {
-        let g = self.g;
+    /// The template, the text behind it, and the arguments that it names in order.
+    fn encoded(g: &G, out: &[Piece], lits: &[Lit]) -> (Vec<u8>, Vec<u8>, Vec<(usize, u8)>) {
         // Templates and the arguments that they name in order.
         let (mut code, mut text, mut slots) = (vec![], vec![], vec![]);
         let mut slot = |x: (usize, u8)| {
@@ -816,13 +814,59 @@ impl Fx<'_> {
                 }
             }
         }
+        if !code.is_empty() {
+            flush(&mut code, &mut text);
+            code.push(0);
+        }
+        (code, text, slots)
+    }
+    /// TRIAL 0h: what `fmt::Arguments` consists of: a template with the arguments that it names, or a text.
+    pub(super) fn l_arguments(&mut self, text: &str, count: usize) -> Option<Result<(Vec<u8>, Vec<(usize, u8)>), Vec<u8>>> {
+        let mut all = vec![];
+        let mut p = Parse {
+            g: self.g,
+            tk: self.p,
+            c: text.chars().collect(),
+            i: 0,
+            next: 0,
+            given: count,
+            names: vec![],
+            used: vec![false; count],
+            starts: &vec![self.p; count],
+            out: vec![],
+            all: &mut all,
+        };
+        p.run();
+        let out = p.out;
+        if !all.is_empty() {
+            return None;
+        }
+        let (code, text, slots) = Self::encoded(self.g, &out, &vec![Lit::No; count]);
+        Some(if code.is_empty() { Err(text) } else { Ok((code, slots)) })
+    }
+    /// The fn that shows an argument of type `ty` in this way; none for a width or a precision.
+    pub(super) fn l_shows(&mut self, kind: u8, ty: Ty) -> Option<Ty> {
+        if kind == COUNT {
+            return None;
+        }
+        let f = self.g.traits[self.lang_tr(KINDS[kind as usize])].f0;
+        let l = self.g.intern_tuple(&[ty]);
+        Some(self.g.intern(Tk::FnDef(f, l)))
+    }
+    pub(super) fn l_format_args(&mut self, count: u32) -> Ty {
+        let ty = self.g.adts[self.lang_adt(La::ARGUMENT)].ty;
+        self.g.intern(Tk::Array(ty, Len::of(count)))
+    }
+    /// `fmt::Arguments`, or the text if there is nothing else in it.
+    #[inline(never)]
+    fn template(&mut self, out: &[Piece], args: &[(Ty, Ref)], lits: &[Lit]) -> Result<E, Vec<u8>> {
+        let g = self.g;
+        let (code, text, slots) = Self::encoded(g, out, lits);
         let ty = g.adts[self.lang_adt(La::ARGUMENTS)].ty;
         if code.is_empty() {
             return Err(text);
         }
         let d = self.memlocal(ty);
-        flush(&mut code, &mut text);
-        code.push(0);
         let o = mk(
             OBJ,
             g.obj(Obj {

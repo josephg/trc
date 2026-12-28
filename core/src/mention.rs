@@ -357,6 +357,9 @@ impl Walk<'_> {
         if g.fn_of(f).is_some_and(|f| f < g.base.fns) && !self.own(a) {
             return;
         }
+        if let Some(f) = g.fn_of(f) {
+            crate::wanted::note(g, f, crate::wanted::Why::Mention);
+        }
         let b = match f.get() {
             Callable::Closure(c) => g.clo_ir(c, &mut self.fx),
             Callable::Fn(f) if !g.fns[f].has_body() => return,

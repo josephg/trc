@@ -1,0 +1,21 @@
+//! From checked bodies to instructions: the places of `core/body` become addresses and registers.
+//!
+//! It runs for bodies of which somebody wants the instructions. What it has to know of the compiler it asks through
+//! `Target`, once for each type and each fn; `Rows` keeps the answers. The form of what it writes is `ir`.
+#![forbid(unsafe_code)]
+
+mod calls;
+mod flow;
+pub mod ir;
+mod lower;
+mod order;
+mod owned;
+mod places;
+mod rows;
+mod target;
+mod write;
+
+pub use ir::Body;
+pub use lower::{Lowered, Lowerer, Wanted};
+pub use rows::{Class, Form, Passing, Row, Tells, Variant};
+pub use target::{CallBy, Callee, Constants, Field, FormatArg, Known, Refused, Target};

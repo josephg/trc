@@ -6,6 +6,7 @@ version = 4
 name = "derust"
 version = "0.1.0"
 dependencies = [
+ "derust-lower",
  "derust-plan",
  "derust-run-world",
  "tinyvec",
@@ -41,6 +42,24 @@ name = "derust-facts-trial"
 version = "0.1.0"
 dependencies = [
  "derust-facts",
+]
+
+[[package]]
+name = "derust-lower"
+version = "0.1.0"
+dependencies = [
+ "derust-body",
+ "derust-traits",
+ "rustc-hash",
+]
+
+[[package]]
+name = "derust-lower-bench"
+version = "0.1.0"
+dependencies = [
+ "derust-lower",
+ "derust-run-world",
+ "rustc-hash",
 ]
 
 [[package]]

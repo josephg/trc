@@ -214,6 +214,7 @@ mod waits;
 mod walk;
 mod wasm;
 mod wasmlink;
+mod wanted;
 mod why;
 mod wording;
 mod words;
@@ -274,6 +275,7 @@ fn main() {
                 };
             }
             opts::end_of_report();
+            wanted::tell();
             std::process::exit(internal::tell(c))
         })
         .unwrap()

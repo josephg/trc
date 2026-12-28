@@ -93,6 +93,10 @@ pub enum OnlyIf {
 pub struct Mode(pub u16);
 impl Mode {
     pub const NONE: Mode = Mode(0);
+    /// TRIAL 0h: as `core/lower` has it.
+    pub fn of_bits(bits: u16) -> Mode {
+        Mode(bits)
+    }
     /// For a `COPY` of 16 bytes: in one piece, either a vector or `memmove`.
     pub const WHOLE: Mode = Mode(1);
     /// For a `FILL`: the value is the address of one.

@@ -32,6 +32,12 @@ impl Term {
     pub(crate) fn bits(self) -> u32 {
         self.0
     }
+    /// Its place among the terms of the project, for tables beside those. Not of one that belongs to a body.
+    #[inline]
+    pub fn number(self) -> u32 {
+        debug_assert!(!self.is_local());
+        self.0
+    }
     pub(crate) fn from_bits(bits: u32) -> Self {
         Term(bits)
     }
