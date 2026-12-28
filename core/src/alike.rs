@@ -407,7 +407,11 @@ impl Fx<'_> {
                 g.name(g.fields[(of.fields + i) as usize].name).to_string()
             }
         };
-        Some(open.into_iter().map(|i| (name(i), self.tl_type(ty, of.fields + i))).collect())
+        Some(
+            open.into_iter()
+                .map(|i| (name(i), self.type_of_field(ty, of.fields + i)))
+                .collect(),
+        )
     }
     /// The way from a value of type `ty` to a field `name` within its fields, as `a.b.`.
     fn way_to_field(&mut self, ty: Ty, name: &str, depth: usize) -> Option<String> {

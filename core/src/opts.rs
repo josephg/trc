@@ -107,7 +107,6 @@ pub struct Opts {
     pub opt: crate::opt::Opt,
     /// Are bodies of the library made with the optimisations of `-O`, as they are in its image? Not with `-C opt=`,
     /// which counts for all.
-
     pub libopt: bool,
     /// May code that is in the image be used?
     pub pre: bool,

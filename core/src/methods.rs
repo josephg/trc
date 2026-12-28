@@ -131,9 +131,6 @@ impl<'g> Fx<'g> {
                         };
                         let base = self.args.len();
                         let by = self.g.by(f);
-                        if self.tl_on {
-                            self.tl_recv(by, e0, e);
-                        }
                         if by != 0 {
                             if nt == self.smut {
                                 self.static_lent(nt - 2, by == MUTREF);
@@ -426,17 +423,11 @@ impl<'g> Fx<'g> {
                             fail(nt, "multiple applicable items in scope");
                         }
                         self.plain = true;
-                        if self.tl_on {
-                            self.tl_way(e0.ty(), e.ty());
-                        }
                         return self.method(e, name);
                     }
                 }
                 if odd {
                     if let Some((f, x)) = self.odd_method(c, adj, name, nt, true) {
-                        if self.tl_on {
-                            self.tl_recv(adj, e0, e.typed(c));
-                        }
                         let e = self.receiver(e, c, adj);
                         return self.odd_call(f, x, e, nt);
                     }
@@ -497,9 +488,6 @@ impl<'g> Fx<'g> {
                 }
                 if hit.is_none() && odd {
                     if let Some((f, x)) = self.odd_method(c, adj, name, nt, false) {
-                        if self.tl_on {
-                            self.tl_recv(adj, e0, e.typed(c));
-                        }
                         let e = self.receiver(e, c, adj);
                         return self.odd_call(f, x, e, nt);
                     }
@@ -539,9 +527,6 @@ impl<'g> Fx<'g> {
                     },
                 );
                 let r = self.receiver(e, c, adj);
-                if self.tl_on {
-                    self.tl_recv(adj, e0, e.typed(c));
-                }
                 if nt == self.smut && adj != 0 {
                     self.static_lent(nt - 2, adj == MUTREF);
                 }

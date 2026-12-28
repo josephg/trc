@@ -3,13 +3,12 @@
 use super::*;
 
 /// A part of the value on its way: where its place is written, from `tk` to `end`, its type, and the variable that
-/// holds it. `node`: where it was, in the trail.
+/// holds it.
 struct Leaf {
     tk: u32,
     end: u32,
     ty: Ty,
     v: V,
-    node: u32,
 }
 /// `place`: the value is still elsewhere, and what no part of the pattern takes stays there.
 struct Parts {
@@ -80,9 +79,6 @@ impl Fx<'_> {
         let dr = self.dr;
         if self.g.tok(tk) == kw(s::UNDERSCORE) {
             let e = self.expr(Ty::NONE, ND);
-            if self.tl_on && matches!(e.v(), L(..) | Var(_)) {
-                self.tl.pend = None;
-            }
             // A place is not even read.
             if !matches!(e.v(), L(..) | Var(_)) {
                 self.dropped_at_once(tk, e.ty());
@@ -97,14 +93,8 @@ impl Fx<'_> {
         let m0 = self.due();
         // As the `let` that it stands for keeps what it borrows; all of that ends with the statement.
         let old = if dr { self.begin_let() } else { (0, 0) };
-        let longer = self.tl.longer.len();
         let e = self.expr(Ty::NONE, ND);
-        self.tl.not_longer(longer);
         let e = self.given(e);
-        if self.tl_on {
-            self.tl_val(e);
-            self.tl_scrut(e.ty(), eq + 1, false);
-        }
         let mut out = Parts { l: vec![], place: matches!(e.v(), L(..)) };
         let e = if dr && self.nd(e.ty()) && matches!(e.v(), M(..)) {
             self.let_scrut(e, false)
@@ -126,10 +116,6 @@ impl Fx<'_> {
         for x in out.l {
             self.p = x.tk;
             let pl = self.binary(1, Ty::NONE, ND);
-            if self.tl_on {
-                self.tl.val = x.node;
-                self.tl.take_as(trail::K::Set);
-            }
             if !matches!(pl.v(), Var(_) | L(..) | F(..) | Unit) || self.p != x.end {
                 self.not_assignable(x.tk, eq, 70);
             }
@@ -189,17 +175,7 @@ impl Fx<'_> {
             }
         }
         self.p = tk;
-        self.tl.pend = None;
         false
-    }
-    /// The same for a part of what the pattern around is for.
-    fn take_part(&mut self, el: trail::El, e: E, end: u32, out: &mut Parts) {
-        let pp = self.tl.pp;
-        if self.tl_on {
-            self.tl.part(el);
-        }
-        self.take_apart(e, end, out);
-        self.tl.pp = pp;
     }
     /// Takes `e` apart as the pattern at the cursor says, which is all there is up to `end`.
     fn take_apart(&mut self, e: E, end: u32, out: &mut Parts) {
@@ -368,16 +344,7 @@ impl Fx<'_> {
                         _ => unreachable!(),
                     };
                     self.p = a;
-                    self.take_part(
-                        if t.kind() == k::LP {
-                            trail::El::Field(trail::PART | i)
-                        } else {
-                            trail::El::At(2 * i, 0)
-                        },
-                        x,
-                        b,
-                        out,
-                    );
+                    self.take_apart(x, b, out);
                 }
                 self.p = end + 1;
             }
@@ -476,16 +443,11 @@ impl Fx<'_> {
                     );
                     let (ft, fp, fo) = self.fplace(ty, p, o, fields + i);
                     self.p = a;
-                    self.take_part(trail::El::Field(fields + i), E::new(ft, L(fp, fo)), b, out);
+                    self.take_apart(E::new(ft, L(fp, fo)), b, out);
                 }
                 self.p = end + 1;
             }
             _ => {
-                let mut node = NONE;
-                if self.tl_on {
-                    self.tl_take();
-                    node = self.tl.pp;
-                }
                 let e = if self.incl { self.leaf(e) } else { e };
                 let v = if self.dr && self.nd(e.ty()) {
                     self.bind_value(NONE, e)
@@ -495,7 +457,7 @@ impl Fx<'_> {
                     self.assign(E::new(e.ty(), v), r);
                     v
                 };
-                out.l.push(Leaf { tk, end, ty: e.ty(), v, node });
+                out.l.push(Leaf { tk, end, ty: e.ty(), v });
                 self.p = end;
             }
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Formats the compiler's own code: core/src and core/build.rs, with core/rustfmt.toml.
+"""Formats the compiler's own code: core/src, core/build.rs and solve/src, with core/rustfmt.toml.
 
     tools/format.py            formats all files
     tools/format.py --check    names what is not formatted, and changes nothing
@@ -345,11 +345,11 @@ def formatted(text, name="a file"):
 
 
 def is_ours(path):
-    return re.fullmatch(r"core/(src/.*|build)\.rs", path) and path not in SKIP
+    return re.fullmatch(r"(core/src/.*|core/build|solve/src/.*)\.rs", path) and path not in SKIP
 
 
 def all_files():
-    return sorted(x for x in glob.glob("core/**/*.rs", root_dir=ROOT, recursive=True) if is_ours(x))
+    return sorted(x for folder in ("core", "solve") for x in glob.glob(f"{folder}/**/*.rs", root_dir=ROOT, recursive=True) if is_ours(x))
 
 
 def format_file(path):

@@ -1029,10 +1029,6 @@ pub struct G {
     pub debug: bool,
     /// Is the library made with the optimisations of `-O`?
     pub libopt: bool,
-    /// `-C borrowck`, see `fx::borrowck`
-    pub bck: u8,
-    /// `-C borrowck=nll`
-    pub nll: bool,
     /// `-C debug-assertions`, for `ub_checks()` and `ubchk.rs`.
     pub ub: bool,
     /// The routines of the runtime are made, which may have no objects.

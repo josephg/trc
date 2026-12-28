@@ -8,7 +8,7 @@
 //!  A mark is a list, interned as a tuple, with one entry for each slot that is bound. It has the place, which is the
 //! number of the argument (`RET` for the result) and that of the slot in it, and which of the lifetimes it is, in the
 //! order in which they turn up. Marks are made where the text of a type is read. Types that differ only in marks fit
-//! each other in `Fx::unify`: whether that is right is for the borrow checker to say. Where a type is looked up (impls,
+//! each other in `Fx::unify`: whether that is right is for a borrow checker to say. Where a type is looked up (impls,
 //! `TypeId`, instances) they are different types.
 use super::lifetimes::{Record, Slot};
 use super::*;
@@ -146,7 +146,7 @@ pub struct Open<'g> {
     pub open: bool,
 }
 type Opens<'a, 'g> = &'a dyn Fn(Ty) -> Open<'g>;
-/// The types that one is made of. The borrow checker asks for them all the time, so there is an allocation only where
+/// The types that one is made of. There is an allocation only where
 /// they stand nowhere yet.
 pub enum Parts<'g> {
     One([Ty; 1]),
@@ -525,10 +525,6 @@ impl G {
 impl<'g> Fx<'g> {
     /// `G::life_slots`, also of what is not known yet.
     pub(super) fn life_slots(&self, t: Ty) -> u32 {
-        let t = self.sh(t);
-        if !t.is_local() || t == Ty::NONE {
-            return self.tl_slots(t);
-        }
         count(t, &|t| self.opened(t))
     }
     pub(super) fn opened(&self, t: Ty) -> Open<'g> {

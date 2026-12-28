@@ -134,7 +134,7 @@ class Tests:
                "engine"}  # by hand: it needs the plans and sources of real builds that lie on simbox
         own |= {f"spec_{x}{e}" for x in ("files", "privacy", "cfg") for e in ("", "_err")}
         own |= {f"spec_{x}_err" for x in ("closures", "drop", "macros", "traits")}
-        # tests/lifetimes/bad is not run: what rejects those is being built, see docs/research/borrowck-lifetimes.md.
+        # tests/lifetimes/bad is not run: only a borrow checker rejects those.
         known = {f.split("/")[1] for f in self.all + self.rejects}
         return [d for d in files("tests/*/") if d.split("/")[1] not in own | known and d != "tests/__pycache__/"]
 
@@ -170,7 +170,7 @@ class Setup:
     def build(self):
         """The compiler, the one with assertions and the unit tests, each in a directory of its own, so at the same time."""
         compiler = "tools/pgo.sh" if self.pgo else "cd core && cargo build --release"
-        builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test"),
+        builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test && cd ../solve && CARGO_TARGET_DIR=../core/target/unit cargo test"),
                   ("compiler with assertions", "tests/asserts.sh --build")]
         builds = [b for b in builds if not (b[0] == "compiler" and os.environ.get("DERUST") or b[0] == "compiler with assertions" and os.environ.get("ASSERTS"))]
         # In a new tree each cargo would make this folder and move it over that of the others.

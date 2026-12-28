@@ -41,37 +41,6 @@ impl Fx<'_> {
         self.binds = binds;
         me
     }
-    /// An `impl A + B` at `start` in the result, whose bounds are only read for their trees.
-    fn impl_given(&mut self, start: u32) -> Ty {
-        let (end, half) = lifetimes::impl_end(self.g, start);
-        let g = self.g;
-        let uses = (start..end).find(|q| g.tok(*q) == kw(s::USE)).map(|u| {
-            let list = (u + 1..g.skip_angles(u + 1)).map(|q| g.tok(q));
-            list.filter(|t| t.kind() == k::LIFE)
-                .map(|t| said::Life::called(t.payload()))
-                .collect()
-        });
-        self.p = start + 1;
-        // One within another says something of that one.
-        let within = std::mem::replace(&mut self.trees.hiding, true);
-        let around = if within {
-            None
-        } else {
-            self.trees.demands.replace(vec![])
-        };
-        let impls = std::mem::replace(&mut self.impls, RET | NEST);
-        self.whose_param(if within { lifetimes::WITHIN } else { lifetimes::ITSELF });
-        let binds = std::mem::take(&mut self.binds);
-        self.bound_list(lifetimes::ITSELF, &mut vec![]);
-        (self.binds, self.impls) = (binds, impls);
-        if !within {
-            self.trees.hiding = false;
-            let demands = std::mem::replace(&mut self.trees.demands, around).unwrap_or_default();
-            self.trees.hidden.push(said::Hidden { start, demands, uses });
-        }
-        (self.p, self.half) = (end, half);
-        t::UNIT
-    }
     /// `impl A + B` at `start`.
     #[cold]
     #[inline(never)]
@@ -80,11 +49,7 @@ impl Fx<'_> {
             self.trees.is(said::Of::Hidden);
             if self.trees.alone {
                 if self.trees.demands.is_some() {
-                    return if self.trees.gives {
-                        self.impl_given(start)
-                    } else {
-                        self.impl_asked(start)
-                    };
+                    return self.impl_asked(start);
                 }
                 (self.p, self.half) = lifetimes::impl_end(self.g, start);
                 return t::UNIT;
@@ -1136,7 +1101,7 @@ pub fn defines(g: &G, f: FnId) -> bool {
 }
 /// Fails if fn `f`, which defines the opaque type of the alias with the name `name`, gives it a lifetime that is not
 /// one of its own parameters, or one of these twice. Only what the text shows: what else is the same or `'static` is
-/// for the borrow checker to find.
+/// not known without a borrow checker.
 #[cold]
 fn lifetimes(g: &G, f: &Func, name: u32) {
     let after = |q: u32| q + 1 + g.tok(q).payload();
