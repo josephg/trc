@@ -11,6 +11,7 @@ import fcntl
 import json
 import os
 import re
+import resource
 import signal
 import subprocess
 import sys
@@ -53,6 +54,14 @@ def refuse(why):
     sys.exit(f"dev: {why}. In the line: ~/src/derust/busy CMD")
 
 
+def no_dumps():
+    """A process that aborts would wait for systemd-coredump. A limit of 0 does not prevent that, one of a single byte does; as in tools/turn.py."""
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+    except (OSError, ValueError):
+        pass
+
+
 class Job:
     def __init__(self, name, command):
         self.unit = f"dev-{os.getpid()}-{time.time_ns()}.scope"
@@ -60,7 +69,7 @@ class Job:
         limits = [f"MemoryMax={MEMORY}", "MemorySwapMax=0", f"CPUQuota={100 * CORES}%", "CPUWeight=30", "OOMPolicy=continue"]
         environment = {**os.environ, "CORES": str(CORES), "CARGO_BUILD_JOBS": str(CORES), "MACHINE": os.uname().nodename, "TURN_HELD": f"dev {os.getpid()}"}
         environment.setdefault("DERUST_CACHE", os.path.expanduser("~/src/derust/target/std"))
-        self.process = subprocess.Popen(["systemd-run", "--user", "--scope", "-q", "--collect", f"--unit={self.unit}", *(x for limit in limits for x in ("-p", limit)), "nice", "-n", "5", *command], env=environment)
+        self.process = subprocess.Popen(["systemd-run", "--user", "--scope", "-q", "--collect", f"--unit={self.unit}", *(x for limit in limits for x in ("-p", limit)), "nice", "-n", "5", *command], env=environment, preexec_fn=no_dumps)
 
     def freeze(self, wanted):
         """Stops all its processes where they are, or lets them go on."""
