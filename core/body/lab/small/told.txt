@@ -1,0 +1,83 @@
+# What the reader tells of programs that need scopes, or places that are only looked at. In the form of
+# `solve/src/tests/told.txt`, with the lines that `src/lines.rs` names, and worked out by hand like those. The verdicts
+# are those of rustc 1.101.0.
+
+= scope end no drop: E0597
+0:
+write x
+t1 = lend x
+write r from t1
+end x
+read r
+end r
+
+= temp end no drop: E0716
+0:
+t1 = lend temp1
+use t1
+write r from t1
+end temp1
+read r
+end r
+
+= let wild of place: E0505
+0:
+t1 = lend x
+write r from t1
+move x
+mention r
+end r
+end x
+
+= match wildcard only: E0505
+0:
+t1 = lend x
+write r from t1
+move x
+look r
+end r
+end x
+
+= statement reads place: E0503
+0:
+write x
+t1 = lend mut x
+write r from t1
+read x
+move r
+end r
+end x
+
+= not mut in loop: ok
+0:
+write x
+read x
+end x
+-> 0
+
+= ends beside drops: ok
+0:
+write s
+write x
+t1 = lend x
+t2 = lend s
+write r from t1
+end x
+drop s
+end s
+end r
+
+= left by break: ok
+0:
+write x
+write y
+read c
+-> 1 2
+1:
+end y
+end x
+end c
+2:
+end y
+end x
+-> 0

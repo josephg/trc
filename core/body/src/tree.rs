@@ -382,9 +382,9 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn walk_logic(&mut self, id: NodeId, and: bool, lhs: NodeId, rhs: NodeId) -> Val {
         let bool = Want::Is(self.sol.ty.plain.bool);
-        let sched = self.s.f.sched.len();
+        let level = self.level();
         let lhs = self.walk(lhs, Cx::want(bool));
-        let val = self.logic(lhs, and, sched, |this| {
+        let val = self.logic(lhs, and, level, |this| {
             this.own_scope = Some(rhs);
             this.walk(rhs, Cx::want(bool))
         });

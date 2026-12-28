@@ -73,7 +73,9 @@ impl<W: Door> Check<'_, '_, W> {
         self.close_types();
         for id in 0..self.s.done.len() {
             let mut done = self.s.done[id].take().expect("every function that was begun has ended");
+            let told = crate::told::in_running_order(&done);
             let mut code = std::mem::take(&mut done.code);
+            code.told = told;
             let pieces: Vec<_> = done.moved.iter().map(|m| m.insts).collect();
             code.closure = (id > 0).then(|| self.sol.s.closures[id].item);
             code.order = crate::drops::in_order(code.insts.len() as u32, &pieces);

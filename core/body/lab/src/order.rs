@@ -387,6 +387,8 @@ impl Run<'_> {
                 match (sides, BinOp::of_byte(flags)) {
                     ([Ok(Value::Number(x)), Ok(Value::Number(y))], Some(BinOp::Eq)) => Value::Number((x == y).into()),
                     ([Ok(Value::Number(x)), Ok(Value::Number(y))], Some(BinOp::Ne)) => Value::Number((x != y).into()),
+                    ([Ok(Value::Number(x)), Ok(Value::Number(y))], Some(BinOp::Le)) => Value::Number((x <= y).into()),
+                    ([Ok(Value::Number(x)), Ok(Value::Number(y))], Some(BinOp::Ge)) => Value::Number((x >= y).into()),
                     _ => return mistake("this operator is not known here".into()),
                 }
             }

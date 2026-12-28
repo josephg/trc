@@ -154,6 +154,8 @@ pub struct BodyState {
     /// How many names there were when each closure began.
     pub closure_names: Vec<u32>,
     pub nodes: crate::nodes::Nodes,
+    /// Whether `FnCode::told` is wanted.
+    pub tells: bool,
     /// Emptied before each use.
     pub walk: crate::drops::Walk,
 }
@@ -190,6 +192,7 @@ impl BodyState {
             expected,
             closure_names,
             nodes,
+            tells,
             walk: _,
         } = self;
         for name in names.drain(..) {
@@ -213,6 +216,7 @@ impl BodyState {
         }
         f.clear();
         f.live = true;
+        f.telling.clear(*tells);
         done.push(None);
         ended.clear();
         overs.clear();
@@ -236,6 +240,7 @@ impl BodyState {
         let mut f = self.spare.pop().unwrap_or_default();
         lend_lists(&mut f, &mut self.spare_code);
         (f.id, f.live) = (id, true);
+        f.telling.clear(self.tells);
         f
     }
     pub fn give_back(&mut self, mut f: Box<FnCx>) {
@@ -282,6 +287,9 @@ impl<'w, W: Door> Kept<'w, W> {
             reads: self.sol.ty.a.take_reads(),
             asked: self.sol.door.list(),
         }
+    }
+    pub fn tell(&mut self, on: bool) {
+        self.body.tells = on
     }
     pub fn note_nothing(&mut self) {
         self.sol.note(false)
@@ -374,6 +382,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 taken.push((local, ty, name, toks));
             }
             for (local, ty, name, toks) in taken {
+                self.begin_life(local, None);
                 if self.sol.drops(ty) != crate::solve::Tri::No {
                     self.schedule(local, true, None)
                 }

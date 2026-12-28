@@ -56,6 +56,7 @@ mod paths;
 pub mod problem;
 mod sem;
 mod solve;
+pub mod told;
 pub mod token;
 mod tree;
 pub mod ty_parse;
@@ -81,6 +82,10 @@ impl<'w, W: Door> Worker<'w, W> {
     /// From here on a body does not say what it relied on.
     pub fn note_nothing(&mut self) {
         self.kept.note_nothing()
+    }
+    /// Whether the code of a body comes with `FnCode::told`, for a borrow checker. At first it does not.
+    pub fn tell(&mut self, on: bool) {
+        self.kept.tell(on)
     }
     /// Everything that is wrong with a body or missing for it, with its place in the text, also what only follows from
     /// something else.

@@ -9,6 +9,7 @@ use crate::code::*;
 use crate::door::Door;
 use crate::emit::{FnCx, Moved, Position, What};
 use crate::pat::{Pat, PatId};
+use crate::told::{Tell, TellId};
 use std::ops::Range;
 
 /// Of each `|` that is met on the way, which alternative is tested.
@@ -268,7 +269,7 @@ impl<'a> Copier<'a> {
             }
         }
     }
-    fn event(&self, what: What) -> What {
+    fn event(&mut self, what: What) -> What {
         match what {
             What::Look(inst) => What::Look(self.inst_id(inst)),
             What::Drop { path, inst, stored } => What::Drop { path, inst: self.inst_id(inst), stored },
@@ -283,6 +284,18 @@ impl<'a> Copier<'a> {
             | What::Leave(_)
             | What::Capture(_)
             | What::Call(..) => what,
+            What::Told(id) => {
+                let (inst, tell) = self.f.telling.list[id.index()];
+                let tell = match tell {
+                    Tell::Label(label) => Tell::Label(self.label(label)),
+                    tell => tell,
+                };
+                // One at the end of the guard stands behind its last instruction.
+                let i = self.sources.partition_point(|s| s.insts.end < inst);
+                let inst = self.sources[i].position(inst, self.sources[i].events.start).inst;
+                self.f.telling.list.push((inst, tell));
+                What::Told(TellId::new(self.f.telling.list.len() - 1))
+            }
         }
     }
 }

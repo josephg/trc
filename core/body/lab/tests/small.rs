@@ -103,6 +103,16 @@ fn notes_change_nothing() {
     said("notes", &["notes"]);
 }
 
+/// What a borrow checker reads of some programs, against what was worked out for them by hand, and is known to lead to
+/// rustc's verdicts.
+#[test]
+fn a_borrow_checker_is_told_what_it_needs() {
+    let folder = env!("CARGO_MANIFEST_DIR");
+    let (theirs, ours) =
+        (format!("{folder}/../../../solve/src/tests/told.txt"), format!("{folder}/small/told.txt"));
+    said("lines", &["lines", &format!("{folder}/small/refused.rs"), &theirs, &ours]);
+}
+
 /// Errors stand in the lines where rustc has them, and what it takes is taken.
 #[test]
 fn verdicts_are_those_of_rustc() {

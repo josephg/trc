@@ -1090,6 +1090,9 @@ impl<W: Door> Check<'_, '_, W> {
                 .then(|| self.new_local(self.sol.ty.int(crate::types::IntTy::Usize), None)),
         };
         self.s.pats[n].pat = Pat::Or { subs, which };
+        if let Some(which) = which {
+            self.begin_life(which, None)
+        }
         let all = self.subs(subs);
         if let Some((_, i)) = row.iter().find(|(of, _)| *of == n) {
             self.test(all[*i as usize], pl, fail, variant_of, row);
@@ -1148,6 +1151,9 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn bind(&mut self, n: PatId, pl: Pl, when: When) {
         let mut locals = Vec::new();
         self.bind_in(n, pl, when, when == When::Guards, &mut locals);
+        for local in &locals {
+            self.begin_life(*local, None)
+        }
         if matches!(when, When::Guard | When::Guards) {
             return;
         }
@@ -1177,6 +1183,7 @@ impl<W: Door> Check<'_, '_, W> {
                                 Some(Val { is: Is::Place(pl), .. }) => pl.local,
                                 _ => self.new_local(by_ref.ty, None),
                             };
+                            self.begin_life(temp, None);
                             self.store_new(temp, by_ref);
                             let behind = self.project(Pl::of(temp), Proj::Deref);
                             self.val(ty, Is::Place(behind))
