@@ -358,7 +358,9 @@ impl<'g> Fx<'g> {
         }
         self.openp = if self.wide { self.relaxed_of(f) } else { 0 };
         self.unsz = self.has_feat(Feature::UnsizedFnParams) && !fun.asyn;
-        if fun.np != 0 && !fun.derived() {
+        // TRIAL: worked out when the body was checked.
+        let prepared = self.ahead.prepared(f);
+        if fun.np != 0 && !fun.derived() && prepared.is_none() {
             self.module = fun.module;
             self.generics(fun.igt, fun.gt, fun.of_trait().is_some());
             if fun.anon {
@@ -367,7 +369,7 @@ impl<'g> Fx<'g> {
                 }
             }
         }
-        if !fun.home.is_own() || fun.nb != 0 {
+        if (!fun.home.is_own() || fun.nb != 0) && prepared.is_none() {
             if fun.home.is_impl() {
                 self.check_impl_fn(fun);
             }
@@ -375,7 +377,9 @@ impl<'g> Fx<'g> {
         }
         let mut ptys = g.list(fun.params);
         let mut nptys: Vec<Ty>;
-        if fun.np != 0 {
+        if let Some(before) = prepared {
+            (self.psc, self.env, me, fret) = (before.psc, before.env, before.me, before.ret);
+        } else if fun.np != 0 {
             fret = self.nz(fret);
             if ptys.iter().any(|t| g.hasj(*t)) {
                 nptys = ptys.iter().map(|t| self.nz(*t)).collect();
@@ -444,17 +448,13 @@ impl<'g> Fx<'g> {
         if fun.cabi && !fun.win && !fun.derived() {
             self.c_vectors(ptys, fret, fun.sig - 1, false);
         }
-        let pls = self.params(ptys, fret, fun.cabi);
         if slice::wanted(self, f) {
             if self.ahead.now {
                 return self.s_check(f, ptys);
             }
             let mut at = if *slice::SUM { slice::ticks() } else { 0 };
             match self.s_slice(f, ptys) {
-                Ok(()) => {
-                    self.pls = pls;
-                    return slice::done(self, f);
-                }
+                Ok(()) => return slice::done(self, f),
                 Err(what) => {
                     slice::missing(self, f, what);
                     slice::undo(self);
@@ -470,6 +470,7 @@ impl<'g> Fx<'g> {
                 }
             }
         }
+        let pls = self.params(ptys, fret, fun.cabi);
         let cost = slice::COST.with(|c| *c) && slice::AT.get()[3] != u64::MAX;
         if cost {
             slice::AT.set([slice::ticks(); 4]);

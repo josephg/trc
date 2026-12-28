@@ -601,7 +601,7 @@ fn taken(b: &mut Body, x: &mut li::Body, tok: u32) {
     let ty = |ty: li::Ty| Ty::of_bits(ty.0);
     b.insts.clear();
     b.insts.extend(x.insts.iter().map(|i| Inst {
-        op: Op::ALL[i.op as usize].into(),
+        op: OpByte::from_bits(i.op as u32),
         uses: i.uses,
         x: Mode::of_bits(i.x),
         ty: ty(i.ty),

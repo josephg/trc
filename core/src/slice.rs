@@ -49,10 +49,31 @@ static REFUSED: std::sync::LazyLock<Option<std::sync::Mutex<std::fs::File>>> = s
 #[derive(Default)]
 pub struct Ahead {
     /// In the order in which they will be asked for.
-    ready: std::collections::VecDeque<(FnId, Res<lc::Code>)>,
+    ready: std::collections::VecDeque<Waiting>,
     /// Bodies are only checked now.
     pub now: bool,
     spare: Vec<lc::Code>,
+}
+struct Waiting {
+    f: FnId,
+    read: Res<lc::Code>,
+    before: Option<Prepared>,
+}
+/// What `func1` has found out before the body: the parameters with their names, the bounds in scope, `Self` and the type
+/// of the result.
+pub struct Prepared {
+    pub psc: Vec<(u32, Ty, Ty)>,
+    pub env: Vec<Bound>,
+    pub me: Ty,
+    pub ret: Ty,
+}
+impl Ahead {
+    pub fn prepared(&mut self, f: FnId) -> Option<Prepared> {
+        if self.now {
+            return None;
+        }
+        self.ready.iter_mut().find(|x| x.f == f && x.read.is_ok())?.before.take()
+    }
 }
 /// How many bodies are checked before they are lowered: `CORE_GROUP`.
 pub static GROUP: std::sync::LazyLock<usize> =
@@ -329,7 +350,9 @@ impl<'g> Fx<'g> {
     pub fn s_check(&mut self, f: FnId, ptys: &[Ty]) {
         let mut at = if *SUM { ticks() } else { 0 };
         let read = self.s_checked(f, ptys, &mut at);
-        self.ahead.ready.push_back((f, read));
+        let (psc, env) = (std::mem::take(&mut self.psc), std::mem::take(&mut self.env));
+        let before = Some(Prepared { psc, env, me: self.self_ty, ret: self.ret });
+        self.ahead.ready.push_back(Waiting { f, read, before });
     }
     fn s_checked(&mut self, f: FnId, ptys: &[Ty], at: &mut u64) -> Res<lc::Code> {
         let g = self.g;
@@ -362,9 +385,9 @@ impl<'g> Fx<'g> {
     }
     pub fn s_slice(&mut self, f: FnId, ptys: &[Ty]) -> Res<()> {
         let g = self.g;
-        let ready = self.ahead.ready.iter().position(|x| x.0 == f).and_then(|n| self.ahead.ready.remove(n));
+        let ready = self.ahead.ready.iter().position(|x| x.f == f).and_then(|n| self.ahead.ready.remove(n));
         let read = match ready {
-            Some((_, read)) => read,
+            Some(Waiting { read, .. }) => read,
             None => {
                 let mut at = if *SUM { ticks() } else { 0 };
                 self.s_checked(f, ptys, &mut at)
