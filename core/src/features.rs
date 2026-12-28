@@ -282,7 +282,7 @@ pub fn check(g: &G, p: u32, end: u32) {
         Some(("!", _)) if !crate::inside() => {
             crate::attr::refuse(g, end, q, format!("target feature `{n}` cannot be enabled with `#[target_feature]`"))
         }
-        // Those features change nothing else, so they are not in `mac::FEATS`: who names one somewhere has it.
+        // Those features change nothing else, so they are not in unstable.rs: who names one somewhere has it.
         Some((x, _)) if x != "-" && !crate::inside() && !g.writes(x) => {
             crate::attr::refuse(g, end, q, format!("the target feature `{n}` is currently unstable"))
         }

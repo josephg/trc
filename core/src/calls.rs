@@ -102,12 +102,12 @@ impl G {
             b"Rust" if !un => return (p + 1, false),
             // The arguments behind `self` are one tuple, passed like any other.
             b"rust-call" if !un => {
-                self.needs(p, crate::mac::UNBOXED);
+                self.needs(p, Feature::UnboxedClosures);
                 return (p + 1, false);
             }
             // Of fns with a `link_name` that begins with `llvm.`, see `crate::linknames::llvm`.
-            b"llvm-intrinsic" if !un => self.needs(p, crate::mac::LLVMI),
-            b"unadjusted" if !un => self.needs(p, crate::mac::UNADJ),
+            b"llvm-intrinsic" if !un => self.needs(p, Feature::LinkLlvmIntrinsics),
+            b"unadjusted" if !un => self.needs(p, Feature::AbiUnadjusted),
             _ => self.no_abi(p),
         }
         (p + 1, true)

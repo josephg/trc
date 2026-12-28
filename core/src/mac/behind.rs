@@ -2,90 +2,119 @@
 //! tokens there.
 use super::*;
 
-impl Def_<'_> {
-    /// The steps that may come at `i`. Like rustc, forgets that what a repetition without separator repeats may follow
-    /// itself.
-    fn next(&self, i: u32, l: &mut Vec<u32>) {
-        if l.contains(&i) {
+/// What a step expects next.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    /// A token, or an open bracket, which is only its kind.
+    Token(u32),
+    Fragment(Fragment, VarId),
+}
+
+/// The fragments that this is about: of the others it is always known where they end.
+pub(super) fn is_open_ended(kind: Fragment) -> bool {
+    use Fragment::*;
+    matches!(kind, Expr | Expr2021 | Stmt | Pat | PatParam | Path | Ty | Vis)
+}
+
+/// May `next` come behind a fragment of this kind?
+fn is_allowed(kind: Fragment, next: Next) -> bool {
+    let (token, fragment) = match next {
+        Next::Token(t) => (Some(t), None),
+        Next::Fragment(kind, _) => (None, Some(kind)),
+    };
+    let token_is = |ok: fn(u32) -> bool| token.is_some_and(ok);
+    match kind {
+        Fragment::Expr | Fragment::Expr2021 | Fragment::Stmt => {
+            token_is(|t| matches!(t, k::FATARROW | k::COMMA | k::SEMI))
+        }
+        Fragment::Pat | Fragment::PatParam => {
+            token_is(|t| matches!(t, k::FATARROW | k::COMMA | k::EQ) || t == kw(s::IF) || t == kw(s::IN))
+                || token == Some(k::OR) && kind == Fragment::PatParam
+        }
+        Fragment::Path | Fragment::Ty => {
+            fragment == Some(Fragment::Block)
+                || token_is(|t| {
+                    let signs = [
+                        k::LC,
+                        k::LB,
+                        k::FATARROW,
+                        k::COMMA,
+                        k::GT,
+                        k::SHR,
+                        k::EQ,
+                        k::COLON,
+                        k::SEMI,
+                        k::OR,
+                        kw(s::AS),
+                        kw(s::WHERE),
+                    ];
+                    signs.contains(&t)
+                })
+        }
+        _ => {
+            matches!(fragment, Some(Fragment::Ident | Fragment::Ty | Fragment::Path))
+                || token_is(|t| {
+                    t == k::COMMA || matches!(t.kind(), k::IDENT | k::KW) && t != kw(s::PRIV) || begins_type(t)
+                })
+        }
+    }
+}
+
+/// The same in the words of rustc.
+fn allowed(kind: Fragment) -> &'static str {
+    match kind {
+        Fragment::Expr | Fragment::Expr2021 | Fragment::Stmt => "`=>`, `,` or `;`",
+        Fragment::PatParam => "`=>`, `,`, `=`, `|`, `if`, `if let` or `in`",
+        Fragment::Pat => "`=>`, `,`, `=`, `if`, `if let` or `in`",
+        Fragment::Vis => "`,`, an ident or a type",
+        _ => "`{`, `[`, `=>`, `,`, `>`, `=`, `:`, `;`, `|`, `as` or `where`",
+    }
+}
+
+impl Rule {
+    /// The steps that may come at `step`. Like rustc, forgets that what a repetition without separator repeats may
+    /// follow itself.
+    fn next_steps(&self, step: u32, found: &mut Vec<u32>) {
+        if found.contains(&step) {
             return;
         }
-        l.push(i);
-        match self.arm.ops[i as usize] {
-            Op::Seq { end, opt, .. } => {
-                self.next(i + 1, l);
-                if opt {
-                    self.next(end, l);
+        found.push(step);
+        match self.takes[step as usize] {
+            Take::Repeat { behind, is_optional, .. } => {
+                self.next_steps(step + 1, found);
+                if is_optional {
+                    self.next_steps(behind, found);
                 }
             }
-            Op::Again { .. } => self.next(i + 1, l),
-            Op::Sep(_) => self.next(i + 2, l),
+            Take::Again { .. } => self.next_steps(step + 1, found),
+            Take::Separator(_) => self.next_steps(step + 2, found),
             _ => {}
         }
     }
-    /// Checks what follows each fragment: a later Rust may let it be longer.
-    pub(super) fn check_follow(&self, q: u32) {
+    /// Checks what follows each fragment of the matcher that opens at `open`.
+    pub(super) fn check_behind(&self, g: &G, open: u32) {
         let mut wrong: Vec<CompileError> = vec![];
-        for (i, op) in self.arm.ops.iter().enumerate() {
-            let Op::Frag(kind, v) = *op else { continue };
-            if !matches!(kind, fr::EXPR | fr::EXPR21 | fr::STMT | fr::PAT | fr::PATP | fr::PATH | fr::TY | fr::VIS) {
+        for (i, take) in self.takes.iter().enumerate() {
+            let Take::Fragment(kind, variable) = *take else {
+                continue;
+            };
+            if !is_open_ended(kind) {
                 continue;
             }
-            let mut l = vec![];
-            self.next(i as u32 + 1, &mut l);
-            let is_step = |j: &&u32| {
-                matches!(
-                    self.arm.ops[**j as usize],
-                    Op::Tok(_) | Op::Name(..) | Op::Sep(_) | Op::Open(_) | Op::Frag(..)
-                )
-            };
-            let is_sure = l.iter().filter(is_step).count() == 1;
-            for j in l {
-                let (t, f) = match self.arm.ops[j as usize] {
-                    Op::Tok(t) | Op::Name(t, _) | Op::Sep(t) => (t, NONE),
-                    Op::Open(t) => (t, NONE),
-                    Op::Frag(f, _) => (0, f),
-                    _ => continue,
-                };
-                if closes(t) {
-                    continue;
+            let mut steps = vec![];
+            self.next_steps(i as u32 + 1, &mut steps);
+            let next = |step: &u32| match self.takes[*step as usize] {
+                Take::Token(t) | Take::Name { name: t, .. } | Take::Separator(t) | Take::Open(t) => {
+                    Some(Next::Token(t))
                 }
-                let ok = match kind {
-                    fr::EXPR | fr::EXPR21 | fr::STMT => matches!(t, k::FATARROW | k::COMMA | k::SEMI),
-                    fr::PAT | fr::PATP => {
-                        matches!(t, k::FATARROW | k::COMMA | k::EQ)
-                            || t == kw(s::IF)
-                            || t == kw(s::IN)
-                            || t == k::OR && kind == fr::PATP
-                    }
-                    fr::PATH | fr::TY => {
-                        f == fr::BLOCK
-                            || matches!(
-                                t,
-                                k::LC
-                                    | k::LB
-                                    | k::FATARROW
-                                    | k::COMMA
-                                    | k::GT
-                                    | k::SHR
-                                    | k::EQ
-                                    | k::COLON
-                                    | k::SEMI
-                                    | k::OR
-                            )
-                            || t == kw(s::AS)
-                            || t == kw(s::WHERE)
-                    }
-                    _ => {
-                        matches!(f, fr::IDENT | fr::TY | fr::PATH)
-                            || f == NONE
-                                && (t == k::COMMA
-                                    || matches!(t.kind(), k::IDENT | k::KW) && t != kw(s::PRIV)
-                                    || begins_type(t))
-                    }
-                };
-                if !ok {
-                    let next = if f == NONE { Ok(t) } else { Err((self.next_var(j), f)) };
-                    wrong.push(self.wrong_follow(q, (self.arm.vars[v as usize].sym, kind), next, is_sure));
+                Take::Fragment(kind, variable) => Some(Next::Fragment(kind, variable)),
+                _ => None,
+            };
+            let all: Vec<Next> = steps.iter().filter_map(next).collect();
+            for next in &all {
+                let ends = matches!(next, Next::Token(t) if closes(*t));
+                if !ends && !is_allowed(kind, *next) {
+                    wrong.push(self.wrong_behind(g, open, variable, *next, all.len() == 1));
                 }
             }
         }
@@ -94,40 +123,28 @@ impl Def_<'_> {
             first.raise();
         }
     }
-    /// Fragment `(name, kind)` of the matcher at `open` may not have `next` behind it: a token, or another fragment.
+    /// A variable of the matcher at `open` may not have `next` behind it. `is_sure`: nothing else can come there.
     #[cold]
-    fn wrong_follow(
-        &self,
-        open: u32,
-        (name, kind): (u32, u32),
-        next: Result<u32, (u32, u32)>,
-        is_sure: bool,
-    ) -> CompileError {
-        let g = self.g;
+    fn wrong_behind(&self, g: &G, open: u32, variable: VarId, next: Next, is_sure: bool) -> CompileError {
         let close = open + g.tok(open).payload();
+        let Variable { name, kind, .. } = self[variable];
         let n = g.frag_name(kind);
         let of_name = |name: u32| {
             (open + 1..close)
-                .find(|p| g.tok(*p) == odd::DOLLAR && norm(g.tok(p + 1)) >> 6 == name)
+                .find(|p| g.tok(*p) == odd::DOLLAR && norm(g.tok(p + 1)).payload() == name)
                 .unwrap_or(open)
         };
         let (what, at, extent) = match next {
-            Err((other, f)) => {
+            Next::Fragment(kind, other) => {
+                let other = self[other].name;
                 let at = of_name(other);
-                (format!("`${}:{}`", g.name(other), g.frag_name(f)), at, Extent::UpTo(at + 4))
+                (format!("`${}:{}`", g.name(other), g.frag_name(kind)), at, Extent::UpTo(at + 4))
             }
-            Ok(t) => {
+            Next::Token(t) => {
                 let from = of_name(name) + 4;
                 let at = (from..close).find(|p| g.glued(*p, norm(g.tok(*p))).is == t).unwrap_or(from);
                 (format!("`{}`", g.tok_text(t)), at, Extent::Token)
             }
-        };
-        let allowed = match kind {
-            fr::EXPR | fr::EXPR21 | fr::STMT => "`=>`, `,` or `;`",
-            fr::PATP => "`=>`, `,`, `=`, `|`, `if`, `if let` or `in`",
-            fr::PAT => "`=>`, `,`, `=`, `if`, `if let` or `in`",
-            fr::VIS => "`,`, an ident or a type",
-            _ => "`{`, `[`, `=>`, `,`, `>`, `=`, `:`, `;`, `|`, `as` or `where`",
         };
         let verb = if is_sure { "is" } else { "may be" };
         let msg =
@@ -135,18 +152,13 @@ impl Def_<'_> {
         let mut e = CompileError::new(at, msg)
             .marking(extent)
             .label(format!("not allowed after `{n}` fragments"))
-            .note(format!("allowed there are: {allowed}"));
-        if kind == fr::PAT && next == Ok(k::OR) && g.edition_of(open) != "2018" && g.edition_of(open) != "2015" {
+            .note(format!("allowed there are: {}", allowed(kind)));
+        let has_param = g.edition_of(open) != "2018" && g.edition_of(open) != "2015";
+        if kind == Fragment::Pat && next == Next::Token(k::OR) && has_param {
             let from = of_name(name);
             let how = format!("help: try a `pat_param` fragment specifier instead: `${}:pat_param`", g.name(name));
             e = e.beside(from, Extent::UpTo(from + 4), how);
         }
         e
-    }
-    fn next_var(&self, j: u32) -> u32 {
-        let Op::Frag(_, v) = self.arm.ops[j as usize] else {
-            unreachable!()
-        };
-        self.arm.vars[v as usize].sym
     }
 }

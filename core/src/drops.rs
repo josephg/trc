@@ -1521,7 +1521,7 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn super_let(&mut self, m: usize, ext: bool, under: u32) {
-        self.g.needs(self.p, crate::mac::SUPERLET);
+        self.g.needs(self.p, Feature::SuperLet);
         self.p += 1;
         let (a, labs) = (self.due(), self.b.labels.len() as u32);
         let first = self.b.locals.len() as u32;

@@ -189,8 +189,9 @@ impl<'g> X<'g> {
                     .set((new - X0 + i) as usize, self.g.sources.get((q - X0) as usize));
             }
         }
-        if self.unfit.0 == self.start {
-            self.unfit.0 = new;
+        let start = self.start;
+        if let Some(unfit) = self.unfit.as_mut().filter(|unfit| unfit.first == start) {
+            unfit.first = new;
         }
         debug_assert!(new >= self.end, "a piece of the space for expansions lies in front of the one before");
         self.g.mac.hands_over((self.base, self.end), Some((new, end)), self.g.watched);

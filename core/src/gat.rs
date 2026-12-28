@@ -316,7 +316,7 @@ impl Fx<'_> {
     }
     #[cold]
     fn const_mark1(&mut self) -> bool {
-        self.g.needs(self.p, crate::mac::CONSTT);
+        self.g.needs(self.p, Feature::ConstTraitImpl);
         if self.eat(kw(s::CONST)) {
             return true;
         }

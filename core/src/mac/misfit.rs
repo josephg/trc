@@ -49,7 +49,7 @@ impl Around<'_> {
             .is_some_and(|p| self.is(p, s::LET) || self.is(p, s::MUT) && self.is(p - 1, s::LET))
     }
     /// Must a name follow what is before it?
-    fn wants_name(&self, kind: u32) -> bool {
+    fn wants_name(&self, kind: Fragment) -> bool {
         let (g, q) = (self.g, self.before);
         if [s::STRUCT, s::ENUM, s::TRAIT, s::MOD, s::TYPE, s::STATIC, s::FN]
             .iter()
@@ -64,7 +64,7 @@ impl Around<'_> {
                 || self.is(q - 1, s::IMPL)
                 || self.is(q - 1, s::DYN)
                 || g.tok(q - 1).kind() == k::IDENT;
-            return kind != fr::BLOCK && !other;
+            return kind != Fragment::Block && !other;
         }
         self.is(q, s::CRATE) && self.is(q - 1, s::EXTERN) || g.tok(q) == k::PATH || self.renames()
     }
@@ -137,10 +137,19 @@ impl Around<'_> {
 
 /// What is wrong with a fragment of this kind for the variable whose `$` is at `q`.
 #[cold]
-pub fn why(g: &G, q: u32, kind: u32) -> Option<String> {
+pub fn why(g: &G, q: u32, kind: Fragment) -> Option<String> {
     let x = Around::new(g, q);
-    let written =
-        matches!(kind, fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::PAT | fr::PATP | fr::BLOCK | fr::TY | fr::PATH);
+    let written = matches!(
+        kind,
+        Fragment::Expr
+            | Fragment::Expr2021
+            | Fragment::Literal
+            | Fragment::Pat
+            | Fragment::PatParam
+            | Fragment::Block
+            | Fragment::Ty
+            | Fragment::Path
+    );
     if x.wants_name(kind) || written && x.is_member() {
         return Some("expected identifier, found metavariable".into());
     }
@@ -149,16 +158,18 @@ pub fn why(g: &G, q: u32, kind: u32) -> Option<String> {
         return wrong("one of `#`, `>`, `const`, identifier, or lifetime");
     }
     match kind {
-        fr::EXPR | fr::EXPR21 | fr::LITERAL | fr::BLOCK if x.wants_type() => wrong("type"),
-        fr::PAT | fr::PATP if x.wants_type() => wrong("type"),
-        fr::PAT | fr::PATP if x.wants_value() || x.kind_before() == k::EQ || x.is_operand() => wrong("expression"),
-        fr::TY
+        Fragment::Expr | Fragment::Expr2021 | Fragment::Literal | Fragment::Block if x.wants_type() => wrong("type"),
+        Fragment::Pat | Fragment::PatParam if x.wants_type() => wrong("type"),
+        Fragment::Pat | Fragment::PatParam if x.wants_value() || x.kind_before() == k::EQ || x.is_operand() => {
+            wrong("expression")
+        }
+        Fragment::Ty
             if x.after(s::LET)
                 || x.kind_behind() == k::FATARROW && matches!(x.kind_before(), k::LC | k::RC | k::COMMA | k::OR) =>
         {
             wrong("pattern")
         }
-        fr::TY if x.wants_value() || x.is_statement() => wrong("expression"),
+        Fragment::Ty if x.wants_value() || x.is_statement() => wrong("expression"),
         _ => None,
     }
 }
@@ -179,28 +190,27 @@ fn in_attribute(g: &G, q: u32, open: u32) -> bool {
     false
 }
 
-/// How the fragment at `q`, not in the arguments of a macro, is written: `UNFIT` if it cannot be there, `NAMED` if it
-/// is a pattern.
-pub fn mode(g: &G, q: u32, kind: u32, open: u32) -> u32 {
-    if matches!(kind, fr::IDENT | fr::TT | fr::LIFETIME) {
-        return 0;
+/// What the tokens around the variable at `q`, which is not in the arguments of a macro, tell of its place. `open`: the
+/// bracket that opens what the rule writes.
+pub fn place(g: &G, q: u32, kind: Fragment, open: u32) -> Place {
+    if kind.is_plain() {
+        return Place::default();
     }
     let x = Around::new(g, q);
     // What is around the call is not known, but no type goes on like this.
-    let called = kind == fr::TY && matches!(x.kind_behind(), k::LP | k::LC);
+    let called = kind == Fragment::Ty && matches!(x.kind_behind(), k::LP | k::LC);
     if x.before <= open && !called {
-        return 0;
+        return Place::default();
     }
     if why(g, q, kind).is_some() && !in_attribute(g, q, open) {
-        return UNFIT;
+        return Place { is_unfit: true, ..Place::default() };
     }
-    if kind == fr::TY && x.after(s::AS) && g.tok(x.behind) == k::GT && g.tok(x.behind + 1) == k::PATH {
-        return TRAITPOS;
+    if kind == Fragment::Ty && x.after(s::AS) && g.tok(x.behind) == k::GT && g.tok(x.behind + 1) == k::PATH {
+        return Place { is_trait: true, ..Place::default() };
     }
-    let pattern = x.after(s::LET) || x.kind_behind() == k::FATARROW || x.after(s::FOR) && x.is(x.behind, s::IN);
-    if pattern && matches!(kind, fr::EXPR | fr::EXPR21 | fr::PATH) {
-        NAMED
-    } else {
-        0
+    let in_pattern = x.after(s::LET) || x.kind_behind() == k::FATARROW || x.after(s::FOR) && x.is(x.behind, s::IN);
+    Place {
+        is_pattern: in_pattern && (kind.is_expr() || kind == Fragment::Path),
+        ..Place::default()
     }
 }

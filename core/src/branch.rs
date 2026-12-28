@@ -281,9 +281,9 @@ impl<'g> Fx<'g> {
         self.g.needs(
             self.p - 1,
             if self.t().kind() == k::LC {
-                crate::mac::TRYB
+                Feature::TryBlocks
             } else {
-                crate::mac::TRYH
+                Feature::TryBlocksHeterogeneous
             },
         );
         if self.t().kind() != k::LC {

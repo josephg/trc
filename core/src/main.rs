@@ -226,7 +226,6 @@ use image::Crate;
 use load::X0;
 use par::par;
 use std::collections::HashMap;
-use std::sync::atomic::Ordering::*;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -315,10 +314,10 @@ pub fn prelude_of(g: &G, edition: &str) {
     }
     // It says `no_std` and brings in its own.
     if std == mkdef(d::MOD, g.root.peek()) {
-        g.mac.feats.fetch_and(!mac::NOSTD, Relaxed);
+        g.mac.feats.remove(Feature::NoStd);
     }
     g.prel
-        .put(if g.feat(mac::NOSTD) { &g.prelc } else { &g.prels }[edition_ix(edition)].peek());
+        .put(if g.feat(Feature::NoStd) { &g.prelc } else { &g.prels }[edition_ix(edition)].peek());
     let p = g.prelc[3].peek();
     g.intrm.put(if p == 0 { NONE } else { m(g.core.peek().0, "intrinsics") });
 }

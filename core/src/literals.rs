@@ -376,7 +376,7 @@ impl<'g> Fx<'g> {
                     && !self.starts_stmt()
                     && self.listed != self.unwrapped()
                 {
-                    self.g.needs(self.p, crate::mac::EXPRA);
+                    self.g.needs(self.p, Feature::StmtExprAttributes);
                 }
                 if r.has(crate::attributes::Attribute::TrackCaller) {
                     self.tracked(q);
@@ -900,7 +900,7 @@ impl<'g> Fx<'g> {
                                 found = true;
                             }
                         } else {
-                            self.g.needs(self.p - 1, crate::mac::OFFENUM);
+                            self.g.needs(self.p - 1, Feature::OffsetOfEnum);
                             if let Some(v) =
                                 a.variants.run(a.nvariants).find(|v| !idx && self.g.variants[*v].name == name)
                             {

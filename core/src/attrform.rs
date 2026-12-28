@@ -432,7 +432,7 @@ fn start(g: &G, p: u32, f: FnId) {
 #[cold]
 pub fn coreless(g: &G) -> bool {
     let mut has = false;
-    if g.feat(crate::mac::BARE) {
+    if g.feat(Feature::NoImplicitPrelude) {
         each_top(g, g.mac.top.load(std::sync::atomic::Ordering::Relaxed), u32::MAX, &mut |q, _| {
             has |= word(g, q) == "no_core"
         });
@@ -481,7 +481,7 @@ fn no_core(g: &G) {
 #[cold]
 pub(crate) fn hidden_tool(g: &G, at: u32) {
     let tool = g.tok(at);
-    if g.feat(crate::mac::TOOL)
+    if g.feat(Feature::RegisterTool)
         && !matches!(g.name(tool.payload()), "rustfmt" | "clippy" | "diagnostic" | "miri" | "rust_analyzer")
         && !crate::attr::registered(g, tool, "register_attribute_tool")
     {
@@ -602,7 +602,7 @@ pub fn force_inline(g: &G, p: u32, end: u32) {
     if !right {
         crate::attr::malformed(g, p, end);
     }
-    g.needs(p, crate::mac::RUSTC);
+    g.needs(p, Feature::RustcAttrs);
     crate::attr::placed(g, p, end, crate::attr::FNS);
     let has = |name: &str| beside(g, p, end, |q| word(g, q) == name);
     if has("inline") {
@@ -1393,8 +1393,8 @@ fn handler(g: &G, p: u32, end: u32, f: FnId) {
     if mangled.get() != 0 {
         fail(mangled.get(), "`#[no_mangle]` and `#[export_name]` cannot be used on internal language items");
     }
-    if !g.feat(crate::mac::NOSTD)
-        || g.feat(crate::mac::WITHSTD)
+    if !g.feat(Feature::NoStd)
+        || g.feat(Feature::ExternStd)
         || g.exports.lock().unwrap().iter().any(|e| {
             e.0 != f.into()
                 && e.1 == crate::linknames::HANDLER

@@ -15,7 +15,7 @@ pub struct Stuck {
 pub fn given(g: &G, at: u32) -> String {
     let t = g.tok(at);
     if t.kind() == k::NTO {
-        return format!("`{}` metavariable", g.frag_name(g.tok(at + t.payload()).payload()));
+        return format!("`{}` metavariable", g.frag_name(g.fragment_at(at)));
     }
     crate::wording::token(g, at)
 }

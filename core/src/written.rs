@@ -91,7 +91,7 @@ impl<'g> Fx<'g> {
         self.unscope();
         let old = (self.impls, self.stands, self.alw);
         (self.impls, self.stands) = (
-            if crate::inside() || self.has_feat(crate::mac::TAIT) {
+            if crate::inside() || self.has_feat(Feature::TypeAliasImplTrait) {
                 opaque::RET | opaque::ALI
             } else {
                 0
@@ -1013,7 +1013,7 @@ impl<'g> Fx<'g> {
                         && fun.has_body()
                         && self.t() != k::COLON
                         && self.unsized_(fun.self_ty)
-                        && !self.has_feat(crate::mac::UNSZ)
+                        && !self.has_feat(Feature::UnsizedFnParams)
                         && !self.granted(self.lang_tr(La::TSIZED), fun.self_ty)
                     {
                         self.no_size(fun.self_ty, q);
@@ -1057,7 +1057,7 @@ impl<'g> Fx<'g> {
                 }
             }
             // Without a body nothing is passed.
-            let t = if !fun.has_body() || self.has_feat(crate::mac::UNSZ) && !fun.asyn {
+            let t = if !fun.has_body() || self.has_feat(Feature::UnsizedFnParams) && !fun.asyn {
                 self.ty_unsized()
             } else {
                 self.ty()
@@ -1069,7 +1069,7 @@ impl<'g> Fx<'g> {
             }
         }
         self.impls = 0;
-        if g.feat(crate::mac::UNBOXED)
+        if g.feat(Feature::UnboxedClosures)
             && g.rust_call(fun)
             && !(n == 1 + fun.has_self as u32 && {
                 let t = out[out.len() - 1];
@@ -1083,7 +1083,7 @@ impl<'g> Fx<'g> {
         if !self.apb.is_empty() || self.psc.len() > fun.np as usize {
             (fun.np, fun.anon) = (self.psc.len() as u16, true);
         }
-        if g.feat(crate::mac::SPLAT) {
+        if g.feat(Feature::Splat) {
             let i = g.splat(fun, true);
             if i != NONE
                 && !{

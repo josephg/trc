@@ -219,7 +219,7 @@ impl<'g> Fx<'g> {
             let first = format!("method `{}` has an incompatible type for trait", g.name(f.name));
             CompileError::new(f.sig - 1, first).label(label).raise()
         };
-        if g.feat(crate::mac::UNBOXED) && !f.derived() && g.rust_call(tf) != g.rust_call(f) {
+        if g.feat(Feature::UnboxedClosures) && !f.derived() && g.rust_call(tf) != g.rust_call(f) {
             incompatible("only one of them is `extern \"rust-call\"`");
         }
         if tf.np - tf.nig != f.np - f.nig {
@@ -281,7 +281,7 @@ impl<'g> Fx<'g> {
         if (tf.cabi || f.cabi) && (g.fn_marks(tf) ^ g.fn_marks(f)) & !6 != 0 {
             incompatible("they have different ABIs");
         }
-        if g.feat(crate::mac::SPLAT) && !f.derived() && g.splat(tf, false) != g.splat(f, false) {
+        if g.feat(Feature::Splat) && !f.derived() && g.splat(tf, false) != g.splat(f, false) {
             incompatible("only one of them has `rustc_splat`");
         }
         if tf.params.len() != f.params.len() {
@@ -424,7 +424,7 @@ impl<'g> Fx<'g> {
         if g.ready.peek() >= 3 {
             self.sized_head(im);
         }
-        if !g.feat(crate::mac::SPECIAL) {
+        if !g.feat(Feature::MinSpecialization) {
             for k in 0..t.nf + t.nc + t.nt {
                 if g.iitems[(im.items + k) as usize].is_none()
                     && (k < t.nf && {
@@ -512,7 +512,7 @@ impl<'g> Fx<'g> {
             });
         }
         self.given_item = None;
-        if im.konst && g.feat(crate::mac::CONSTT) {
+        if im.konst && g.feat(Feature::ConstTraitImpl) {
             self.cimpl(id, im);
         }
         // Is there a `where` at a type of this impl?

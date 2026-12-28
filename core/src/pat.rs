@@ -770,7 +770,7 @@ impl Fx<'_> {
                 if match t.kind() {
                     k::PATH => !self.at_mac_path(),
                     k::KW => matches!(t.payload(), s::SELFTY | s::SELF | s::CRATE | s::SUPER | s::NPRE..),
-                    k::NTO => self.nt_kind() == fr::PATH,
+                    k::NTO => self.nt_kind() == Fragment::Path,
                     _ => true,
                 } =>
             {
@@ -1010,7 +1010,7 @@ impl Fx<'_> {
                 self.noted(nd);
                 self.p += 1;
             }
-            k::NTO if matches!(self.nt_kind(), fr::LITERAL | fr::EXPR | fr::EXPR21) => {
+            k::NTO if matches!(self.nt_kind(), Fragment::Literal | Fragment::Expr | Fragment::Expr2021) => {
                 let q = self.p + 1;
                 if matches!(self.g.tok(q + t.payload()), k::DOT2 | k::DOT2EQ)
                     && !matches!(self.g.tok(q).kind(), k::LP | k::LB)
@@ -1018,11 +1018,11 @@ impl Fx<'_> {
                     let (e, _) = self.strip(e, mode);
                     return self.range_or_lit(e, fl);
                 }
-                if self.nt_kind() != fr::LITERAL && self.g.tok(self.call_at(q)).kind() == k::MACID {
+                if self.nt_kind() != Fragment::Literal && self.g.tok(self.call_at(q)).kind() == k::MACID {
                     self.mac_literal(q);
                     return self.inside(|s| s.mac_pat(e, mode, fl));
                 }
-                if matches!(self.g.tok(q).kind(), k::IDENT | k::LP | k::LB) && self.nt_kind() != fr::LITERAL {
+                if matches!(self.g.tok(q).kind(), k::IDENT | k::LP | k::LB) && self.nt_kind() != Fragment::Literal {
                     fail(q, "arbitrary expressions aren't allowed in patterns");
                 }
                 if matches!(self.g.tok(q).kind(), k::STR | k::BSTR) {

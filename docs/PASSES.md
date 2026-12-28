@@ -67,9 +67,10 @@ Cycles, times those of `rustc -O2`; before and with the branch `faster2`. The ge
 Read so far: `split`, `merge`, `chain`, `one_place`, and of `values` the part up to `ver`. Not read: the rest of `values` (what is computed again, memory, loops), `expand`, `constants`, `selects`,
 `unread`, `finish`. No fault was found in what was read; that is no proof.
 
-**The verifier.** `verify::verify` runs once, on the result of `finish`, in builds with debug assertions and with `VERIFY=1`: each value is made before its use and on every way there, locals reach
-their uses and the ends of loops, copies fit their places, results of calls go to locals, uses and jumps are counted right. What it does not see:
-- which pass was at fault: all is told as "after inlining". The order is `expand`, `merge`, `constants`, `chain`, `split`, `values`, `one_place`, `selects`, `lanes_named`, `unread`, `finish`;
+**The checker of instructions.** `core/src/verify.rs` runs in builds with debug assertions and with `VERIFY=1`: behind the reader of bodies, behind drops and coroutines, when a body is finished, between
+the walks of the optimiser, on its result, and on what a generator gets. An error names the step. `Rule` lists what must hold, and is what whoever writes instructions keeps to; `Habit` lists what today's reader
+does otherwise. `VERIFY=survey` tells of each broken rule and goes on, and the name of a rule there also prints the bodies. What it does not see:
+- between the walks: ranges of locals, counts, loops, and what is dead by then. They are only right again behind `finish`;
 - types of operands: only that a float and an integer do not meet in a `SET`, not that `ADD` of 64 bits gets a value of 32, or a `STORE` a float for an integer;
 - whether both halves of a pair are written;
 - what a pass knows of memory: a value that is taken for one read earlier leaves nothing to check.

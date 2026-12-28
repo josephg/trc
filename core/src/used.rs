@@ -572,7 +572,7 @@ impl Scan<'_> {
     fn by_option(&self, name: u32) -> bool {
         let n = self.g.name(name);
         n == "core"
-            || n == "std" && !self.g.feat(crate::mac::NOSTD)
+            || n == "std" && !self.g.feat(Feature::NoStd)
             || self.g.crates.last().is_some_and(|c| c.externs.iter().any(|x| x.0 == n))
     }
     /// `#[macro_use]` of an `extern crate` of whose macros none is named, or those named in it that nothing else names.

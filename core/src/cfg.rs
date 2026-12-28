@@ -138,11 +138,11 @@ impl G {
             v >>= 6;
             *q = at + 1 + inner;
         } else if self.name(t.payload()).starts_with("target_has_reliable_f") {
-            self.needs(at0, crate::mac::RELY);
+            self.needs(at0, Feature::CfgTargetHasReliableF16F128);
         }
         if self.own(at0) {
             let n = self.name(t.payload());
-            if let Some(x) = crate::mac::CFGS.iter().find(|x| x.0 == n) {
+            if let Some(x) = crate::unstable::CFGS.iter().find(|x| x.0 == n) {
                 self.gate(at0, x.1);
             }
             if tell {

@@ -499,7 +499,7 @@ impl<'g> Fx<'g> {
         }
         if off(&r) {
             if g.belongs_to_operand(q, end) {
-                g.needs(self.p, crate::mac::EXPRA);
+                g.needs(self.p, Feature::StmtExprAttributes);
                 self.err("`cfg` is not supported in this position");
             }
             self.p = g.cut_stmt(q, end);
@@ -1087,7 +1087,7 @@ impl<'g> Fx<'g> {
             let x = self.nt_kind();
             self.p += 1;
             x
-        } == fr::PATH
+        } == Fragment::Path
             || t.kind() != k::LP && matches!(self.t().kind(), k::PATH | k::LC | k::LP)
         {
             self.p -= 1;

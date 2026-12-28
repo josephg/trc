@@ -619,7 +619,7 @@ pub fn told<T>(g: &G, r: Result<T, CompileError>) -> Result<T, Stop> {
 /// There is no `main`: is one declared in an `extern` block?
 #[cold]
 pub fn no_main(g: &G) -> &'static str {
-    if !g.feat(mac::NOSTD) || g.feat(mac::WITHSTD) {
+    if !g.feat(Feature::NoStd) || g.feat(Feature::ExternStd) {
         return "undefined symbol: `main`";
     }
     if !g
