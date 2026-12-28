@@ -35,6 +35,9 @@ pub enum Refused {
     ForeignFn,
     /// A type that the compiler can't name yet.
     Type,
+    /// An associated type of an opaque one, or a pointer to an opaque type that may lack a size. What they are, and in
+    /// how many registers they go, is known only when the fn that defines it has been read.
+    KnownLate,
     /// A loop with two ways in.
     Loop,
     FormatName,

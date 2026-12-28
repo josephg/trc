@@ -280,6 +280,9 @@ impl Target for Asked<'_, '_> {
             } else {
                 self.fx.with_items(g.subst(of, &args))
             };
+            if g.is_known_late(of) {
+                return Err(Refused::KnownLate);
+            }
             to.push(Field { ty: out(of), number: id.bits(), offset: offset(id.bits()) });
         }
         Ok(())

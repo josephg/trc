@@ -202,8 +202,7 @@ impl<'g> Fx<'g> {
         }
         Ok(())
     }
-    /// `ty` with what its associated types are. What is known of an opaque type the new reader has said; the rest waits
-    /// until that is known itself.
+    /// `ty` with what its associated types are, but for those of opaque types: see `Refused::KnownLate`.
     fn with_items(&mut self, ty: Ty) -> Ty {
         if self.g.names_opaque_type(ty) {
             ty
@@ -244,10 +243,14 @@ struct Asked<'a, 'g> {
 impl Asked<'_, '_> {
     fn type_of(&mut self, term: Term) -> Asks<Ty> {
         let fx = &mut *self.fx;
-        self.types.of(term, &mut |ty| fx.with_items(ty)).map_err(|why| {
+        let ty = self.types.of(term, &mut |ty| fx.with_items(ty)).map_err(|why| {
             self.detail = format!("{why:?}");
             Refused::Type
-        })
+        })?;
+        if self.fx.g.is_known_late(ty) {
+            return Err(Refused::KnownLate);
+        }
+        Ok(ty)
     }
 }
 fn out(ty: Ty) -> li::Ty {

@@ -58,6 +58,7 @@ ForeignFn words = 1
 ForeignFn write = 1
 ItemHidesVariable = 1
 ItemsInInnerBlock = 50
+KnownLate = 17
 LetInGuard = 5
 Macro = 37
 MacroOfModule = 35
@@ -65,7 +66,7 @@ NameInRange = 8
 NoSuchValue = 6
 NotAScalar = 24
 NotAType = 1
-NotCallable = 24
+NotCallable = 23
 Object = 44
 OpaqueResult = 419
 Packed = 10
@@ -74,9 +75,9 @@ PointerInConstant = 6
 SuperLet = 54
 TryBlock = 13
 Unsize = 19
-Unsized = 4
+Unsized = 2
 WideDiscriminant = 10
-taken = 15710
+taken = 15697
 COMPILE-FAIL tests/run/18_coercion_sites.rs
 COMPILE-FAIL tests/run/dyn_types_told.rs
 COMPILE-FAIL tests/run_bugs/assign_unknown_array.rs
@@ -175,7 +176,6 @@ COMPILE-FAIL tests/run_surface/lifetimes_not_kept.rs
 COMPILE-FAIL tests/run_surface/lifetimes_of_items_and_captures.rs
 COMPILE-FAIL tests/run_surface/mut_ptr_as_const.rs
 COMPILE-FAIL tests/run_surface/one_ask_of_many_types_valid.rs
-COMPILE-FAIL tests/run_surface/parser_functions_valid.rs
 COMPILE-FAIL tests/run_surface/supertrait_of_object_valid.rs
 COMPILE-FAIL tests/run_surface/use_in_block_of_macro_valid.rs
 COMPILE-FAIL tests/run_traits/named_like_methods_of_other_slices.rs
@@ -185,13 +185,11 @@ FAIL tests/run/impls_for_closures.rs
 FAIL tests/run_async/dead.rs
 FAIL tests/run_bugs/alias_binds_lifetime.rs
 FAIL tests/run_bugs/assign_array.rs
-FAIL tests/run_bugs/casts_to_open_pointers.rs
 FAIL tests/run_bugs/closure_unsized_ways.rs
 FAIL tests/run_bugs/constant_forms.rs
 FAIL tests/run_bugs/constant_parts.rs
 FAIL tests/run_bugs/constant_written.rs
 FAIL tests/run_bugs/constructor_in_parentheses.rs
-FAIL tests/run_bugs/hidden_type_and_size.rs
 FAIL tests/run_bugs/index_changes_base.rs
 FAIL tests/run_bugs/literals.rs
 FAIL tests/run_bugs/literals_allowed.rs
@@ -199,7 +197,6 @@ FAIL tests/run_bugs/literals_later.rs
 FAIL tests/run_bugs/literals_wide.rs
 FAIL tests/run_bugs/number_and_unknown.rs
 FAIL tests/run_bugs/object_of_trait_with_opaque.rs
-FAIL tests/run_bugs/opaque_open.rs
 FAIL tests/run_bugs/opaque_without_size_kept.rs
 FAIL tests/run_bugs/places_of_many_callers.rs
 FAIL tests/run_bugs/promoted_under_star.rs
