@@ -132,6 +132,15 @@ pub fn absorb(
     sites.absorb(s, at);
     l
 }
+/// A place in a frame, which is a number with a sign in the instructions and in `Cg::home`. All of a frame lies below
+/// the largest, with room for what is added to it: a frame that large would not fit on any stack.
+pub fn in_frame(at: u64) -> u32 {
+    const LARGEST: u64 = i32::MAX as u64 - (1 << 20);
+    if at > LARGEST {
+        fail(0, "the local variables of a function take more than 2 GB");
+    }
+    at as u32
+}
 /// What the driver and the linkers need of a code generator.
 pub trait Gen: Send + Sync + Sized {
     fn new(cap: usize, sure: usize) -> Self;
@@ -1430,10 +1439,10 @@ where
                     }
                     (sz, al) = (1, 1);
                 }
-                mem = (mem + al - 1) & !(al - 1);
                 self.aligns |= al;
-                self.home[i] = !(mem as i32);
-                mem += sz;
+                let at = (mem as u64).next_multiple_of(al as u64);
+                mem = in_frame(at + sz as u64);
+                self.home[i] = !(at as i32);
                 pair = l.flags & PAIR != 0;
                 continue;
             }
@@ -1561,7 +1570,7 @@ where
         self.spill_base = mem;
         self.nspill = 0;
         self.slots_free.clear();
-        self.frame = (mem + self.spill_cap * 8 + 15) & !15;
+        self.frame = in_frame(mem as u64 + self.spill_cap as u64 * 8 + 15) & !15;
         self.win = b.win;
         if b.win {
             self.frame += crate::cabi::WIN_ROOM;
@@ -2251,9 +2260,11 @@ where
     /// register that is free may hold an operand that the instruction being made has yet to read.
     #[cold]
     pub fn unlazy(&mut self, upto: usize, h: u32) {
-        for t in 0..upto {
+        let mut waiting = std::mem::take(&mut self.live_lazy);
+        // In the order of the instructions, as they came.
+        for t in waiting.iter().map(|t| *t as usize).filter(|t| *t < upto) {
             let l = self.loc[t];
-            if l.k == Lk::Addr && !l.own && l.r as u32 == h && self.live_lazy.contains(&(t as u32)) {
+            if l.k == Lk::Addr && !l.own && l.r as u32 == h {
                 let s = self.slot();
                 self.addi(h, h, l.off as i64);
                 self.mem(true, KPTR, h, Self::SP, s);
@@ -2262,9 +2273,8 @@ where
             }
         }
         // Those that refer to other registers still wait.
-        let mut v = std::mem::take(&mut self.live_lazy);
-        v.retain(|&t| self.loc[t as usize].k == Lk::Addr);
-        self.live_lazy = v;
+        waiting.retain(|&t| self.loc[t as usize].k == Lk::Addr);
+        self.live_lazy = waiting;
         self.lazy &= !(1 << h);
     }
 

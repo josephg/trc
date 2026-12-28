@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import os
+import platform
 
 FACTOR = 4
 LIMIT = 8.0
@@ -225,7 +226,29 @@ def unmet_bound(n):
     return "pub trait Rare {}\n" + lines(n, module), main_of("need::<Mine>();", "struct Mine; fn need<T: library::Rare>() {}")
 
 
-KINDS = {rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
+def addresses_that_wait(n):
+    """An address in what a variable points to waits until it is needed, and the variable changes after each."""
+    return main_of("f(&(1, 2), &(3, 4));", "#[inline(never)] fn g(x: &u32) -> u32 { *x }\n"
+                   f"fn f(mut r: &(u32, u32), q: &(u32, u32)) -> u32 {{ let mut s = 0u32; {lines(n, lambda i: 's = s.wrapping_add(g(&r.1)); r = q;')} s }}")
+
+
+def values_in_far_locals(n):
+    """Each value that waits for a call has a local, whose number is too large for the instruction after some thousands."""
+    return main_of("f(1);", "#[inline(never)] fn g(x: u32) -> u32 { x }\n"
+                   f"fn f(x: u32) -> u32 {{ let mut s = 0u32; {lines(n, lambda i: 's ^= (g(x) ^ 1) & (g(s) ^ 2);')} s }}")
+
+
+def calls_beside_vectors(n):
+    """One vector operation, and many ordinary calls."""
+    if platform.machine() == "x86_64":
+        of, ty, add, made, first = "x86_64", "__m128i", "_mm_add_epi32", "_mm_set1_epi32(x as i32)", "_mm_cvtsi128_si32(v) as u32"
+    else:
+        of, ty, add, made, first = "aarch64", "uint32x4_t", "vaddq_u32", "vdupq_n_u32(x)", "vgetq_lane_u32::<0>(v)"
+    return main_of("f(1);", f"use std::arch::{of}::*; #[inline(never)] fn g(x: u32, y: u32) -> u32 {{ x ^ y }}\n"
+                   f"fn f(x: u32) -> u32 {{ unsafe {{ let v: {ty} = {made}; let v = {add}(v, v); let mut s: u32 = {first}; {lines(n, lambda i: 's = g(s, x);')} s }} }}")
+
+
+KINDS = {addresses_that_wait: 3000, values_in_far_locals: 9000, calls_beside_vectors: 12000, rest_pattern: 10000, rest_moved: 5000, long_pattern: 1000, long_pattern_moved: 500, literals_in_pattern: 1000, fields: 500, fields_from_base: 1000, fields_borrowed: 1000, variables: 750,
          set_later: 600, changed: 2000, arms: 2000, arms_with_guards: 1000, arms_that_move: 500, alternatives: 1000, conditions: 1000, captures: 750, closures: 500, blocks_in_blocks: 800,
          loops: 500, calls: 1500, static_table: 2000, tuple_pattern: 400, questions: 500, moves_in_ways: 1000, refs_in_struct: 1500, macro_made: 750, items_cut_out: 2000, parts_cut_out: 1000, shared_imports: 1000, bounds_that_follow: 200, bounds_that_wait: 250, strings_as_arms: 800, else_ifs: 800, structs_in_vec: 3000, unmet_bound: 1500}
 # `adapters` comes back with what makes it fast: 48 maps in a row take a second.
@@ -276,6 +299,8 @@ class Meter:
     def __init__(self, compiler, options, folder):
         self.compiler, self.options, self.folder = compiler, options, folder
         self.counts = has_perf()
+        # The first run of a compiler may make the library, which would hide what all others take.
+        self.time("empty", "fn main() {}")
         self.empty = self.time("empty", "fn main() {}")
 
     def time(self, name, text, options=()):

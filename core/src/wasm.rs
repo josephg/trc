@@ -1791,12 +1791,12 @@ impl Wasm {
                     g.layout(res(g, b.ltres, l.ty))
                 };
                 let al = lay.align();
-                mem = (mem + al - 1) & !(al - 1);
                 if al > 16 {
                     self.al = self.al.max(al);
                 }
-                self.home[i] = !(mem as i32);
-                mem += lay.size;
+                let at = (mem as u64).next_multiple_of(al as u64);
+                mem = crate::cg::in_frame(at + lay.size as u64);
+                self.home[i] = !(at as i32);
                 framed = 1;
                 pair = l.flags & PAIR != 0;
                 continue;
