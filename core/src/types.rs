@@ -231,6 +231,46 @@ pub enum Tk {
     Dyn(u32, Ty, Ty),
 }
 crate::zeroed_by! { Tk: u32 = Tk::Prim }
+impl Tk {
+    /// Its four words in memory, with 0 for those that this kind of type does not have. A copy of the row has there
+    /// what was in memory before, and an image with that would be another one each time.
+    fn words(self) -> [u32; 4] {
+        match self {
+            Tk::Prim => [0; 4],
+            Tk::Struct(a) => [1, a.bits(), 0, 0],
+            Tk::Enum(a) => [2, a.bits(), 0, 0],
+            Tk::Tuple(l) => [3, l.start, l.n, 0],
+            Tk::Array(t, n) => [4, t.bits(), n.bits(), 0],
+            Tk::Slice(t) => [5, t.bits(), 0, 0],
+            Tk::Ptr(t) => [6, t.bits(), 0, 0],
+            Tk::Param(i) => [7, i, 0, 0],
+            Tk::App(a, l) => [8, a.bits(), l.start, l.n],
+            Tk::Proj(i, t) => [9, i.bits(), t.bits(), 0],
+            Tk::FnDef(f, t) => [10, f.bits(), t.bits(), 0],
+            Tk::FnPtr(t, m) => [11, t.bits(), m.bits(), 0],
+            Tk::Closure(c, t) => [12, c.bits(), t.bits(), 0],
+            Tk::Val(t, lo, hi) => [13, t.bits(), lo, hi],
+            Tk::Dyn(d, t, m) => [14, d, t.bits(), m.bits()],
+        }
+    }
+}
+impl G {
+    /// Writes the types of this crate as `Tk::words` has them, for an image. No other thread may read them now.
+    pub fn clean_types(&self) {
+        const SIZE: usize = std::mem::size_of::<Tk>();
+        const { assert!(SIZE == 16) };
+        let rows = self.tys.memory(self.tys.len());
+        for i in self.base.tys as usize..self.tys.len() {
+            let k = self.tys[Ty::at(i as u32)];
+            let at = crate::util::FRONT + i * SIZE;
+            for (n, w) in k.words().into_iter().enumerate() {
+                rows.put_word(at + 4 * n, w);
+            }
+            // The words above are in the order in which the compiler lays the fields.
+            debug_assert!(self.tys[Ty::at(i as u32)] == k, "a type is laid out in another way");
+        }
+    }
+}
 
 /// What is written before the type below a pointer of each kind.
 pub const POINTERS: [&str; 5] = ["", "&", "&mut ", "*const ", "*mut "];
