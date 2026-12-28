@@ -13,20 +13,14 @@ const LOG: usize = 16;
 /// taking down the machine.
 const TOO_MUCH: usize = 2 << 30;
 const CHUNK: usize = 1 << 20;
-/// The least that is asked for at once.
-const PAGES: usize = 1 << 16;
 struct Heap {
     at: Cell<usize>,
     end: Cell<usize>,
-    /// Up to here the system has been asked for the pages.
-    ready: Cell<usize>,
-    /// How much has been taken in all.
-    taken: Cell<usize>,
     free: [Cell<*mut u8>; LOG + 1],
 }
 thread_local! {
     static HEAP: Heap = const {
-        Heap { at: Cell::new(0), end: Cell::new(0), ready: Cell::new(0), taken: Cell::new(0), free: [const { Cell::new(null_mut()) }; LOG + 1] }
+        Heap { at: Cell::new(0), end: Cell::new(0), free: [const { Cell::new(null_mut()) }; LOG + 1] }
     };
 }
 pub struct Global;
@@ -39,17 +33,6 @@ fn size(l: Layout) -> usize {
     l.size().max(16).next_power_of_two()
 }
 impl Heap {
-    /// Asks the system for pages up to `least` and some behind it, which takes one call where each page would be a fault:
-    /// half as many as there are already, so a thread that needs little gets little.
-    #[cold]
-    fn get_pages(&self, least: usize) {
-        let from = self.ready.get();
-        let more = (self.taken.get() / 2).max(PAGES);
-        let to = (least.max(from + more)).next_multiple_of(crate::memory::PAGE).min(self.end.get());
-        crate::memory::soon_written_at(from, to - from);
-        self.taken.set(self.taken.get() + (to - from));
-        self.ready.set(to);
-    }
     /// A block of `n` bytes, a power of two, and whether it is known to be zero.
     #[inline]
     fn get(&self, n: usize) -> (*mut u8, bool) {
@@ -64,12 +47,8 @@ impl Heap {
         if p + n > self.end.get() {
             p = crate::memory::reserve_kept(CHUNK).start() as usize;
             self.end.set(p + CHUNK);
-            self.ready.set(p);
         }
         self.at.set(p + n);
-        if p + n > self.ready.get() {
-            self.get_pages(p + n);
-        }
         (p as *mut u8, true)
     }
 }

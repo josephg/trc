@@ -121,10 +121,6 @@ impl Stretch {
 pub fn soon_written(l: &[u8]) {
     written_soon(l.as_ptr() as usize, l.len());
 }
-/// The same for `n` bytes at an address of a reservation.
-pub fn soon_written_at(at: usize, n: usize) {
-    written_soon(at, n);
-}
 #[inline]
 fn written_soon(p: usize, n: usize) {
     if cfg!(target_os = "linux") {
