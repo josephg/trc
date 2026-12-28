@@ -2,14 +2,14 @@
 """knowncfgs.py [VERSION] : what rustc itself expects in a `cfg`, for the lint `unexpected_cfgs`.
 
 VERSION is a tag or commit (default: the one that derust follows). Reads what rustc says in its own tests of the lint and
-writes core/src/lib/cfgs.txt: a line for each name, with its values; `-`: also without a value; `""`: the empty one."""
+writes core/src/cfgs.txt: a line for each name, with its values; `-`: also without a value; `""`: the empty one."""
 import pathlib
 import re
 import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TARGET = ROOT / "core/src/lib/cfgs.txt"
+TARGET = ROOT / "core/src/cfgs.txt"
 TESTS = ["well-known-values", "target_feature"]
 
 

@@ -68,13 +68,13 @@ const TYPE_FN: u8 = 0x60;
 /// An `if` that has no value.
 const NO_VALUE: u8 = 0x40;
 
-const RT: &str = include_str!("wasmrt.rs");
+const RT: &str = include_str!("lib/wasmrt.rs");
 
 /// The crate of the library with what wasm lacks: `CRATE`. Its fns are C's, but for those that only it calls.
 pub fn library(t: &crate::target::Target) -> String {
     let l: Vec<&str> = RT.split("//---").collect();
     let parts = if t.name == "wasm32-wasip1" {
-        vec![l[0], l[1], l[2], l[3], include_str!("wasi/libc.rs")]
+        vec![l[0], l[1], l[2], l[3], include_str!("lib/wasi_libc.rs")]
     } else {
         vec![l[0], l[1], l[3]]
     };

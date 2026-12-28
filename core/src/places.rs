@@ -1,6 +1,6 @@
 //! What a panic says, and where. The code of a check that fails only calls the panic routine (`cg::RPANIC`): the
 //! address behind that call finds the message and the place in a table, which is all that both cost. It is made here;
-//! `rt_report` of core/rt/routines.rs reads it. Design: docs/design/panics.md.
+//! `rt_report` of core/src/lib/routines.rs reads it. Design: docs/design/panics.md.
 use crate::plain::Written;
 use crate::{glob::*, ir::*, load::File};
 

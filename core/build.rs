@@ -1,7 +1,7 @@
 //! `DERUST_ID`: a hash of the sources of the compiler and of what compiles it, which decides how its tables lie in
 //! memory. Images are good only for the compiler that made them.
 fn main() {
-    let mut l: Vec<_> = ["src", "src/lib", "src/wasi"]
+    let mut l: Vec<_> = ["src", "src/lib"]
         .iter()
         .flat_map(|d| std::fs::read_dir(d).unwrap())
         .map(|e| e.unwrap().path())

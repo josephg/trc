@@ -17,7 +17,7 @@ use std::{
 
 /// What rustc knows, written by tools/knowncfgs.py: names, each with its values; `-`: without a value; `""`: the empty
 /// one.
-const KNOWN: &str = include_str!("lib/cfgs.txt");
+const KNOWN: &str = include_str!("cfgs.txt");
 
 /// What a name may be: with anything, or with these values, `None` being without one.
 enum Values {
