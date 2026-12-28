@@ -214,15 +214,15 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
         while let Some(b) = self.batches.get(self.next_short.fetch_add(1, Relaxed)) {
             let _done = Done(&self.short_done);
-            for f in b.fns() {
-                let x = &g.fns[f];
-                if !x.has_body() || x.np == 0 && !g.is_short(f) || x.opaques.is_some() {
-                    continue;
-                }
+            let is_short = |f: &FnId| {
+                let x = &g.fns[*f];
+                x.has_body() && (x.np != 0 || g.is_short(*f)) && x.opaques.is_none()
+            };
+            self.in_groups(w, b.fns().filter(is_short).collect(), |w, f| {
                 self.keep(w, f, |_| ());
                 // Whoever refers to it names the instance itself, see `G::dep_fn`: nobody asks for this number.
                 self.places.set(f, FnPlace::instance(0));
-            }
+            });
         }
         let mut tired = 0;
         while self.short_done.load(Acquire) < self.batches.len() {
@@ -246,6 +246,22 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         }
     }
 
+    /// Has `read_short` read it?
+    fn was_short(&self, f: FnId) -> bool {
+        let (g, x) = (self.g, &self.g.fns[f]);
+        !self.only_check && (g.short != 0 && x.np != 0 && x.opaques.is_none() || g.is_short(f))
+    }
+    /// Does this for each fn. TRIAL: the new core checks some of them first, see `Fx::s_ahead`.
+    fn in_groups(&self, w: &mut Worker<'a, C>, all: Vec<FnId>, mut each: impl FnMut(&mut Worker<'a, C>, FnId)) {
+        let ahead = fx::slice::ready() && *fx::slice::GROUP > 1 && self.g.body_order != Order::Alone;
+        for group in all.chunks(if ahead { *fx::slice::GROUP } else { usize::MAX }) {
+            if ahead {
+                w.fx.s_ahead(group);
+            }
+            group.iter().for_each(|f| each(w, *f));
+        }
+    }
+
     /// Batch `i`, by thread `number`.
     fn batch(&self, w: &mut Worker<'a, C>, number: usize, i: usize) {
         let mut b = self.batches[i];
@@ -253,19 +269,13 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         w.code.begin();
         b.worker = (number + self.g.old.parts.len()) as u32;
         b.begin(&w.code);
-        let all: Vec<FnId> = b.fns().filter(|f| self.g.fns[*f].has_body() && !self.definers.contains(f)).collect();
-        let ahead = fx::slice::ready() && *fx::slice::GROUP > 1 && !alone;
-        for group in all.chunks(if ahead { *fx::slice::GROUP } else { usize::MAX }) {
-            if ahead {
-                w.fx.s_ahead(group);
+        let all = b.fns().filter(|f| self.g.fns[*f].has_body() && !self.definers.contains(f) && !self.was_short(*f));
+        self.in_groups(w, all.collect(), |w, f| {
+            if alone {
+                w.fx.anew();
             }
-            for &f in group {
-                if alone {
-                    w.fx.anew();
-                }
-                self.body(w, f, BatchId::at(i as u32));
-            }
-        }
+            self.body(w, f, BatchId::at(i as u32));
+        });
         b.finish(&w.code);
         self.done.set(i, b);
     }
@@ -286,7 +296,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
             return;
         }
         // Those `read_short` has read.
-        if g.short != 0 && generic && !opaque || g.is_short(f) {
+        if self.was_short(f) {
             return;
         }
         let idle = self.idle.get(f.row() - g.base.fns.row()).is_some_and(|x| *x);
