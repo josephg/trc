@@ -1,0 +1,13 @@
+[package]
+name = "derust-body"
+version = "0.1.0"
+edition = "2024"
+description = "Reads the bodies of functions: names, types, calls and drops in one pass, and writes their instructions"
+
+[dependencies]
+rustc-hash = "2"
+# The solver as the lab has it, until core/traits is there.
+traits = { path = "lab/solver" }
+
+[lints.rust]
+unsafe_code = "forbid"

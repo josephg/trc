@@ -1,0 +1,259 @@
+//! Checks the bodies of one crate and compares them with rustc, or measures the time.
+//!
+//!     joined DIR CRATE check [--show N] [--only TEXT]
+//!     joined DIR CRATE spoil              one fact of rustc's changed in each body: all must be found wrong
+//!     joined DIR CRATE code               for each body a number made of all its instructions, with types by what they
+//!     are: the same for two builds that write the same
+//!     joined DIR CRATE count ROUNDS       all bodies so many times, for `perf stat`
+mod compare;
+mod load;
+mod world;
+
+use compare::differ;
+use derust_body::code::{Callee, Code, Const, Verdict};
+use derust_body::door::Door;
+use derust_body::facts::Facts;
+use derust_body::types::Tys;
+use derust_body::Worker;
+use load::load;
+use rustc_hash::FxBuildHasher;
+use std::collections::BTreeMap;
+use std::hash::BuildHasher;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+use traits::term::{Terms, D, K, T};
+use world::World;
+
+static PANIC: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || run(&args))
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+}
+fn run(args: &[String]) {
+    let after = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+    let (world, mut said) = match load(Path::new(&args[0]), &args[1]) {
+        Ok(both) => both,
+        Err(why) => return eprintln!("{}: {why}", args[1]),
+    };
+    let mut facts = 0;
+    for (n, body) in said.iter_mut().enumerate() {
+        facts += body.exprs.len() + body.binds.len() + body.calls.len() + body.closures.len();
+        if args[2] != "spoil" {
+            continue;
+        }
+        // Each kind of fact in turn, wherever there is one.
+        let unit = world.w.g.mk(traits::term::K::Slice, &[world.w.unit]);
+        let at = n / 4;
+        match n % 4 {
+            0 if !body.calls.is_empty() => {
+                let i = at % body.calls.len();
+                body.calls[i].3.push(unit)
+            }
+            1 if !body.binds.is_empty() => {
+                let i = at % body.binds.len();
+                body.binds[i].2 = unit
+            }
+            2 if !body.closures.is_empty() => body.closures[0].4.push("vnothing".into()),
+            3 if !body.exprs.is_empty() => {
+                let i = at % body.exprs.len();
+                body.exprs[i].3 = "NU".into()
+            }
+            _ if !body.exprs.is_empty() => {
+                let i = at % body.exprs.len();
+                body.exprs[i].2 = unit
+            }
+            _ => body.odd.push("no fact".into()),
+        }
+    }
+    match &*args[2] {
+        "check" | "spoil" => {
+            let show: usize = after("--show").and_then(|n| n.parse().ok()).unwrap_or(0);
+            let mut why: BTreeMap<String, usize> = BTreeMap::new();
+            let (mut right, mut wrong, mut odd, mut shown) = (0, 0, 0, 0);
+            std::panic::set_hook(Box::new(|p| {
+                // Where in our own text it was, whatever helper of std or the solver it came through.
+                let trace = std::backtrace::Backtrace::force_capture().to_string();
+                let at = trace
+                    .lines()
+                    .filter(|l| l.contains("check/src/") && !l.contains("bin/joined"))
+                    .take(4)
+                    .map(|l| l.trim().rsplit('/').next().unwrap_or("").to_string())
+                    .collect::<Vec<_>>()
+                    .join(" < ");
+                *PANIC.lock().expect("free") = format!("{} {p}", if at.is_empty() { "?".into() } else { at });
+            }));
+            let mut worker = Worker::new(&world);
+            for body in world.bodies() {
+                let item = world.body(body);
+                let name = world.w.name(item.d);
+                if after("--only").is_some_and(|only| !name.contains(only.as_str())) {
+                    continue;
+                }
+                let said = &said[body.index()];
+                if !said.odd.is_empty() {
+                    odd += 1;
+                    *why.entry(format!("odd: {}", said.odd[0])).or_default() += 1;
+                    continue;
+                }
+                let mut facts = Facts::default();
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    let checked = worker.check(body, Some(&mut facts));
+                    differ(&world, body, &facts, &checked, said)
+                }));
+                let list = match result {
+                    Ok(list) => list,
+                    Err(_) => {
+                        worker = Worker::new(&world);
+                        vec![format!("panic {}", PANIC.lock().expect("free").replace('\n', " "))]
+                    }
+                };
+                if list.is_empty() {
+                    right += 1;
+                    continue;
+                }
+                wrong += 1;
+                let kind = list[0]
+                    .split_whitespace()
+                    .take(if list[0].starts_with("panic") {
+                        4
+                    } else if list[0].starts_with("error") {
+                        2
+                    } else {
+                        1
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                *why.entry(kind).or_default() += 1;
+                if shown < show {
+                    shown += 1;
+                    println!("{name}");
+                    for line in list.iter().take(4) {
+                        println!("    {line}")
+                    }
+                }
+            }
+            let total = right + wrong + odd;
+            println!(
+                "{}: {right} of {total} right ({:.1} %), {wrong} wrong, {odd} left out",
+                args[1],
+                100.0 * f64::from(right) / f64::from(total.max(1))
+            );
+            println!("  {facts} facts of rustc's");
+            let mut why: Vec<_> = why.into_iter().collect();
+            why.sort_by_key(|w| std::cmp::Reverse(w.1));
+            for (kind, n) in why.iter().take(14) {
+                println!("  {n:5} {kind}")
+            }
+        }
+        "code" => {
+            std::panic::set_hook(Box::new(|_| {}));
+            let mut worker = Worker::new(&world);
+            for body in world.bodies() {
+                let text =
+                    catch_unwind(AssertUnwindSafe(|| worker.check(body, None))).map(|checked| match checked.verdict {
+                        Verdict::Code(mut code) => {
+                            with_terms(&world, &mut code);
+                            // As the lab wrote it.
+                            written(&world, &format!("Some({code:?}) []").replace(", tys: []", ""))
+                        }
+                        Verdict::Wrong(_) | Verdict::Missing(..) if said[body.index()].odd.is_empty() => {
+                            "refused".into()
+                        }
+                        // Nothing was compared for it, so the lab's list of refused bodies lacks it.
+                        Verdict::Wrong(_) | Verdict::Missing(..) => "left-out".into(),
+                    });
+                if text.is_err() {
+                    worker = Worker::new(&world)
+                }
+                let text = text.unwrap_or_default();
+                let hash = if matches!(&*text, "refused" | "left-out") {
+                    text.clone()
+                } else {
+                    format!("{:016x}", FxBuildHasher.hash_one(&text))
+                };
+                println!("{hash} {} {}", text.len(), world.w.name(world.body(body).d));
+                if after("--only").is_some_and(|only| world.w.name(world.body(body).d).contains(only.as_str())) {
+                    println!("{text}")
+                }
+            }
+        }
+        "count" => {
+            // All bodies so many times, for `perf stat`; none with 0, which costs what loading costs.
+            let rounds: usize = args[3].parse().expect("a number of rounds");
+            std::panic::set_hook(Box::new(|_| {}));
+            let mut worker = Worker::new(&world);
+            for _ in 0..rounds {
+                for body in world.bodies() {
+                    if catch_unwind(AssertUnwindSafe(|| drop(worker.check(body, None)))).is_err() {
+                        worker = Worker::new(&world);
+                    }
+                }
+            }
+        }
+        _ => eprintln!("check, spoil, code or count"),
+    }
+}
+
+/// With each list of type arguments as one term, as the first builds of this lab wrote them.
+fn with_terms(world: &World, code: &mut Code) {
+    let term = |k: K, tys: Tys| {
+        let list = &code.tys[tys.at as usize..][..tys.len as usize];
+        Tys {
+            at: if list.iter().any(|ty| ty.is_local()) {
+                u32::MAX
+            } else {
+                world.global().mk(k, list).0
+            },
+            len: tys.len,
+            skip: 0,
+        }
+    };
+    for callee in &mut code.callees {
+        match callee {
+            Callee::Fn { id, args, .. } => *args = term(K::FnDef(D(id.0)), *args),
+            Callee::Closure { of, args } => *args = term(K::FnDef(D(of.0)), *args),
+            Callee::Value => {}
+        }
+    }
+    for (_, value) in &mut code.consts {
+        if let Const::Item(_, tys) = value {
+            *tys = term(K::Tuple, *tys)
+        }
+    }
+    code.tys.clear();
+}
+/// Numbers of terms differ from build to build: in their place, what they stand for.
+fn written(world: &World, text: &str) -> String {
+    let ts = Terms::new(world.global());
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((at, mark)) = ["T(", "Tys { at: "]
+        .iter()
+        .filter_map(|mark| rest.find(mark).map(|at| (at, mark)))
+        .min()
+    {
+        let from = at + mark.len();
+        out.push_str(&rest[..at]);
+        rest = &rest[from..];
+        let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        match rest[..end].parse::<u32>() {
+            // An open type is one of the body.
+            Ok(n) if n < 1 << 31 && n < world.global().len() && !rest[end..].starts_with(", len: 0") => {
+                out.push_str(&ts.show(T(n), &|d| world.w.name(d).to_string()))
+            }
+            _ => out.push('?'),
+        }
+        rest = &rest[end..];
+        // An empty list is one wherever it stands.
+        if let Some(skip) = rest.strip_prefix(", len: 0, skip: ") {
+            rest = skip.trim_start_matches(|c: char| c.is_ascii_digit())
+        }
+    }
+    out + rest
+}

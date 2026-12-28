@@ -1,0 +1,749 @@
+//! One body while it is checked.
+
+use crate::code::*;
+use crate::door::Door;
+use crate::emit::*;
+use crate::facts::{Facts, Span};
+use crate::index::Tape;
+use crate::items::*;
+use crate::pat::PatNode;
+use crate::problem::{Missing, Problem, Wrong};
+use crate::solve::Solver;
+use crate::token::{Kind, Literal, Symbol, Tok};
+use crate::ty_parse::TyParser;
+use crate::types::{AssocId, Ty, TyKind, Tys, D};
+use crate::walk::Cx;
+use traits::term::K;
+
+/// What the surroundings know of an expression's type. rustc: `Expectation`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Want {
+    None,
+    Is(Ty),
+    Cast(Ty),
+    Unsized(Ty),
+}
+
+/// What was written with a choice open.
+pub enum Late {
+    /// Instruction `Use` that moves, if the type is not `Copy`.
+    Copy { f: u32, inst: u32, ty: Ty },
+    Cast {
+        f: u32,
+        inst: u32,
+        val: Val,
+        to: Ty,
+        tok: u32,
+    },
+    /// A call that is built in if both are numbers. For a comparison, the two borrows.
+    Bin {
+        f: u32,
+        call: u32,
+        op: BinOp,
+        lhs: Ty,
+        rhs: Ty,
+        borrows: Option<(u32, u32)>,
+        callee: u32,
+        fact: u32,
+        sides: [Fact; 2],
+    },
+    /// The same for `op=`: built in, the right side runs first, and the instruction behind the call stores.
+    Assign {
+        f: u32,
+        borrow: u32,
+        call: u32,
+        op: BinOp,
+        lhs: Ty,
+        rhs: Ty,
+        place: PlaceId,
+        callee: u32,
+        fact: u32,
+        side: Fact,
+        order: Option<((u32, u32), (u32, u32), (u32, u32), Option<DropId>)>,
+    },
+    /// A call of a closure whose kind is not known.
+    Call {
+        f: u32,
+        borrow: u32,
+        callee: u32,
+        ty: Ty,
+        fact: u32,
+        expr: Fact,
+    },
+}
+
+/// One pair of a name and what it stands for.
+struct Name {
+    sym: Symbol,
+    local: LocalId,
+    before: u32,
+}
+
+/// A `match` or pattern whose arms are looked at when its types are known.
+pub struct Exhaust {
+    pub pats: Vec<u32>,
+    pub ty: Ty,
+    pub tok: u32,
+    pub wrong: Wrong,
+}
+
+/// All that is noted of one body. It stays with the worker, which lends it to one body after the other; `clear` empties
+/// it, so that nothing of one can be seen by the next.
+#[derive(Default)]
+pub struct BodyState {
+    pub tape: Tape,
+    /// By symbol: the place of its last name in `names`, plus one.
+    latest: Vec<u32>,
+    names: Vec<Name>,
+    /// Scopes of blocks that have items, with the number of names when each began.
+    pub scopes: Vec<(ScopeId, u32)>,
+    pub out: Code,
+    /// By local: its path, if it is dropped; and whether it is the place of a join.
+    pub path: Vec<u32>,
+    pub loose: Vec<bool>,
+    pub paths: Vec<Path>,
+    pub f: Box<FnCx>,
+    pub outer: Vec<Box<FnCx>>,
+    pub done: Vec<Option<Box<FnCx>>>,
+    /// Emptied, for the next functions: their lists keep their memory.
+    spare: Vec<Box<FnCx>>,
+    /// Closures in the order in which they end.
+    pub ended: Vec<u32>,
+    pub overs: Vec<Over>,
+    pub late: Vec<Late>,
+    /// Values that are repeated and must be `Copy`, with the token.
+    pub repeats: Vec<(Ty, u32)>,
+    pub pats: Vec<PatNode>,
+    pub pat_lists: Vec<u32>,
+    pub exhaust: Vec<Exhaust>,
+    /// During a guard: what a name of the pattern stands for.
+    pub alias: Vec<(LocalId, Val)>,
+    /// With the place in the text.
+    pub errors: Vec<(Problem, u32)>,
+    /// Errors that rustc finds only when integers have fallen back.
+    pub bad_casts: Vec<(Wrong, u32)>,
+    /// Expressions whose type was said to be wrong.
+    pub mismatches: Vec<(u32, u32)>,
+    /// Of closures whose parameters are read: what is expected of them.
+    pub expected: Vec<crate::flow::Expected>,
+    /// How many names there were when each closure began.
+    pub closure_names: Vec<u32>,
+    pub nodes: crate::tree::Nodes,
+    /// By term of the body: what it is in the end.
+    pub closed: Vec<Ty>,
+    /// Emptied before each use.
+    pub walk: crate::drops::Walk,
+}
+
+impl BodyState {
+    pub fn clear(&mut self) {
+        // All fields by name: a new one cannot be forgotten.
+        let BodyState {
+            tape,
+            latest,
+            names,
+            scopes,
+            out,
+            path,
+            loose,
+            paths,
+            f,
+            outer,
+            done,
+            spare,
+            ended,
+            overs,
+            late,
+            repeats,
+            pats,
+            pat_lists,
+            exhaust,
+            alias,
+            errors,
+            bad_casts,
+            mismatches,
+            expected,
+            closure_names,
+            nodes,
+            closed: _,
+            walk: _,
+        } = self;
+        for name in names.drain(..) {
+            latest[name.sym.index()] = 0
+        }
+        tape.clear();
+        scopes.clear();
+        clear_code(out);
+        path.clear();
+        loose.clear();
+        paths.clear();
+        for mut f in outer.drain(..).chain(done.drain(..).flatten()) {
+            f.clear();
+            spare.push(f);
+        }
+        f.clear();
+        f.live = true;
+        done.push(None);
+        ended.clear();
+        overs.clear();
+        late.clear();
+        repeats.clear();
+        pats.clear();
+        pat_lists.clear();
+        exhaust.clear();
+        alias.clear();
+        errors.clear();
+        bad_casts.clear();
+        mismatches.clear();
+        expected.clear();
+        closure_names.clear();
+        nodes.clear();
+    }
+}
+
+impl BodyState {
+    pub fn new_fn(&mut self, id: u32) -> Box<FnCx> {
+        let mut f = self.spare.pop().unwrap_or_default();
+        (f.id, f.live) = (id, true);
+        f
+    }
+    pub fn give_back(&mut self, mut f: Box<FnCx>) {
+        f.clear();
+        self.spare.push(f);
+    }
+}
+
+fn clear_code(code: &mut Code) {
+    let Code { fns, locals, places, projs, consts, callees, joins, lists, cases, tys } = code;
+    fns.clear();
+    locals.clear();
+    places.clear();
+    projs.clear();
+    consts.clear();
+    callees.clear();
+    joins.clear();
+    lists.clear();
+    cases.clear();
+    tys.clear();
+}
+
+/// What a worker keeps.
+pub struct Kept<'w, W> {
+    sol: Solver<'w, W>,
+    body: BodyState,
+}
+impl<'w, W: Door> Kept<'w, W> {
+    pub fn new(door: &'w W) -> Self {
+        Kept { sol: Solver::new(door), body: BodyState::default() }
+    }
+    pub fn note_nothing(&mut self) {
+        self.sol.door.turn_off()
+    }
+}
+
+pub struct Check<'w, 's, W> {
+    pub body: BodyId,
+    pub sol: &'s mut Solver<'w, W>,
+    pub s: &'s mut BodyState,
+    pub facts: Option<&'s mut Facts>,
+    /// The next token.
+    pub at: u32,
+    /// The token of the body that instructions come from now.
+    pub src: u32,
+    /// So many tokens are the body's own.
+    own: u32,
+    /// For the next of `overs`: the fact of what it borrows.
+    pub over_base: Fact,
+    /// The node that is all of its scope.
+    pub own_at: u32,
+    /// What waits next is an operand of such an expression.
+    pub owns: bool,
+    /// No struct literal may begin here, as in the condition of an `if`.
+    pub no_struct: bool,
+}
+
+impl<'w, 's, W: Door> Check<'w, 's, W> {
+    pub fn new(kept: &'s mut Kept<'w, W>, body: BodyId, facts: Option<&'s mut Facts>) -> Self {
+        let Kept { sol, body: s } = kept;
+        s.clear();
+        let item = sol.door.body(body);
+        sol.begin(item.scope, item.env, item.own_trait);
+        sol.ty.a.own.extend_from_slice(&item.own);
+        s.tape.load(sol.door.tokens(&item.toks));
+        s.scopes.push((item.scope, 0));
+        let own = s.tape.toks.len() as u32 - 1;
+        let mut check = Check {
+            body,
+            sol,
+            s,
+            facts,
+            at: 0,
+            src: 0,
+            own,
+            over_base: Fact::None,
+            own_at: NONE,
+            owns: false,
+            no_struct: false,
+        };
+        check.grow_symbols(0);
+        check
+    }
+
+    pub fn run(mut self) -> Checked {
+        self.whole();
+        self.finish()
+    }
+
+    fn whole(&mut self) {
+        let item = self.sol.door.body(self.body);
+        // Types of the item itself speak of its own parameters, but its associated types may be known here.
+        let ret = self.sol.normal(item.ret);
+        let ret = self.sol.open_opaques(ret);
+        if item.owner == Owner::Fn {
+            self.s.f.code.params = item.params.len() as u32;
+            self.open_scope();
+            let mut taken = Vec::new();
+            for param in &item.params {
+                let ty = self.sol.normal(param.ty);
+                let toks = self.sol.door.tokens(&param.pattern);
+                // `self` in any of its forms, a name, or `mut` and a name.
+                let name = match toks {
+                    [.., name] if name.kind == Kind::SelfValue => Some(*name),
+                    [name] | [Tok { kind: Kind::Mut, .. }, name]
+                        if name.kind == Kind::Ident && !self.names_item(name.sym) =>
+                    {
+                        Some(*name)
+                    }
+                    _ => None,
+                };
+                let local = self.new_local(ty, name.map(|t| t.sym));
+                if let Some(name) = name {
+                    self.fact_bind(name, ty)
+                }
+                taken.push((local, ty, name, toks));
+            }
+            for (local, ty, name, toks) in taken {
+                if self.sol.drops(ty) != crate::solve::Tri::No {
+                    self.schedule(local, true, NONE)
+                }
+                match name {
+                    Some(name) => self.declare(name, local),
+                    None => self.param_pattern(toks, local, ty),
+                }
+            }
+        }
+        self.flush();
+        self.s.f.ret = Some(ret);
+        if self.s.f.marks.is_empty() {
+            self.open_scope()
+        }
+        self.at = 0;
+        self.body_value(ret);
+        self.s.f.marks.pop();
+        // What is scheduled is dropped by the `Return`.
+        while let Some(last) = self.s.f.sched.pop() {
+            let event = Event {
+                kind: EventKind::Leave,
+                a: self.s.path[last.local.index()],
+                b: last.node.0,
+                seq: self.s.f.seq,
+            };
+            self.s.f.events.push(event);
+        }
+        let next = self.s.new_fn(0);
+        self.s.done[0] = Some(std::mem::replace(&mut self.s.f, next));
+    }
+
+    /// Reads the whole value of a function, and returns it.
+    pub fn body_value(&mut self, ret: Ty) {
+        self.open_scope();
+        let val = self.read_whole(Want::Is(ret));
+        if !self.at_end_of_value() {
+            self.no_rust(self.at)
+        }
+        let val = self.fit(val, ret, false);
+        let op = self.use_val(val);
+        // The scope of temporaries ends with the function.
+        self.ret(op);
+        self.close_scope();
+    }
+
+    /// A pattern of a parameter, whose tokens are not those of the body.
+    fn param_pattern(&mut self, toks: &[Tok], local: LocalId, ty: Ty) {
+        let size = self.s.tape.len();
+        let from = self.s.tape.toks.len() as u32;
+        self.s.tape.toks.extend_from_slice(toks);
+        self.grow_symbols(from as usize);
+        self.s.tape.index(from as usize);
+        let back = std::mem::replace(&mut self.at, from);
+        let pat = self.read_pattern();
+        let val = self.val(ty, Is::Place(Pl::of(local)));
+        self.bind_sure(pat, val);
+        self.at = back;
+        self.s.tape.truncate(size);
+    }
+    fn grow_symbols(&mut self, from: usize) {
+        if let Some(most) = self.s.tape.toks[from..].iter().map(|t| t.sym.index()).max()
+            && self.s.latest.len() <= most
+        {
+            self.s.latest.resize(most + 1, 0)
+        }
+    }
+
+    // The cursor.
+
+    #[inline]
+    pub fn peek(&self) -> Kind {
+        self.s.tape.toks[self.at as usize].kind
+    }
+    pub fn peek_at(&self, ahead: u32) -> Kind {
+        self.s.tape.kind(self.at + ahead)
+    }
+    pub fn tok(&self) -> Tok {
+        self.s.tape.tok(self.at)
+    }
+    /// The spelling of the next token.
+    pub fn text_here(&self) -> &'w str {
+        self.sol.door.text(self.tok().sym)
+    }
+    #[inline]
+    pub fn next(&mut self) {
+        self.at += 1;
+        if self.at < self.own {
+            self.src = self.at
+        }
+    }
+    pub fn jump(&mut self, to: u32) {
+        self.at = to;
+        if to < self.own {
+            self.src = to
+        }
+    }
+    pub fn eat(&mut self, kind: Kind) -> bool {
+        let is = self.peek() == kind;
+        if is {
+            self.next()
+        }
+        is
+    }
+    pub fn expect(&mut self, kind: Kind) {
+        if !self.eat(kind) {
+            self.no_rust(self.at)
+        }
+    }
+
+    /// The text can't go on with this token: a mistake, or something that the reader does not know.
+    pub fn no_rust(&mut self, tok: u32) {
+        match self.unknown_construct(tok) {
+            Some(missing) => self.error(missing, tok),
+            None => self.error(Wrong::Syntax, tok),
+        }
+    }
+    fn unknown_construct(&self, tok: u32) -> Option<Missing> {
+        let before = self.s.tape.tok(tok.saturating_sub(1));
+        let word = if before.kind == Kind::Ident {
+            self.sol.door.text(before.sym)
+        } else {
+            ""
+        };
+        Some(match (self.s.tape.kind(tok), self.s.tape.kind(tok + 1)) {
+            (Kind::Const, Kind::OpenBrace) => Missing::ConstBlock,
+            (Kind::Const, Kind::Or | Kind::OrOr | Kind::Move) => Missing::ConstClosure,
+            (Kind::Static, Kind::Or | Kind::OrOr | Kind::Move) => Missing::StaticClosure,
+            (Kind::Async, _) => Missing::AsyncBlock,
+            (Kind::Pound, _) => Missing::AttributeInBody,
+            (Kind::Not, _) if before.kind == Kind::Ident => Missing::Macro,
+            (Kind::OpenBrace, _) if word == "try" => Missing::TryBlock,
+            _ if word == "yield" => Missing::Yield,
+            _ if word == "become" => Missing::Become,
+            _ => return None,
+        })
+    }
+
+    /// The error is at the text of this token; within a macro, where its text is.
+    pub fn error(&mut self, problem: impl Into<Problem>, tok: u32) {
+        let at = self.place_of(tok);
+        self.error_at(problem, at);
+    }
+    /// Where a token is in the text; of what a macro wrote itself, where the macro is called.
+    pub fn place_of(&self, tok: u32) -> u32 {
+        let tok = self.s.tape.tok(tok);
+        if tok.mark == crate::token::NO_MARK {
+            tok.at
+        } else {
+            self.s.tape.tok(self.src).at
+        }
+    }
+    pub fn error_at(&mut self, problem: impl Into<Problem>, at: u32) {
+        let problem = problem.into();
+        // After another error, a type that nothing tells is no news.
+        if matches!(problem, Problem::Wrong(Wrong::TypeNotKnown | Wrong::ImplNotKnown))
+            && (!self.s.errors.is_empty() || !self.sol.s.errors.is_empty())
+        {
+            return;
+        }
+        if !self.s.errors.contains(&(problem, at)) {
+            self.s.errors.push((problem, at))
+        }
+    }
+
+    // Names.
+
+    pub fn declare(&mut self, tok: Tok, local: LocalId) {
+        if self.s.latest.len() <= tok.sym.index() {
+            self.s.latest.resize(tok.sym.index() + 1, 0)
+        }
+        let before = std::mem::replace(&mut self.s.latest[tok.sym.index()], self.s.names.len() as u32 + 1);
+        self.s.names.push(Name { sym: tok.sym, local, before });
+    }
+    pub fn names_len(&self) -> u32 {
+        self.s.names.len() as u32
+    }
+    pub fn forget_names(&mut self, len: u32) {
+        while self.s.names.len() as u32 > len {
+            let name = self.s.names.pop().expect("longer");
+            self.s.latest[name.sym.index()] = name.before;
+        }
+    }
+    /// The variable that a name means.
+    pub fn local_named(&mut self, tok: Tok) -> Option<LocalId> {
+        let n = self.s.latest[tok.sym.index()];
+        (n > 0).then(|| self.s.names[n as usize - 1].local)
+    }
+    pub fn scope_id(&self) -> ScopeId {
+        self.s.scopes.last().expect("the body has one").0
+    }
+    pub fn item_named(&mut self, space: Space, sym: Symbol) -> Option<Def> {
+        let scope = self.scope_id();
+        self.sol.door.name(scope, space, sym)
+    }
+    /// In a pattern, does this name mean an item?
+    pub fn names_item(&mut self, sym: Symbol) -> bool {
+        self.item_named(Space::Values, sym).is_some_and(|def| self.is_unit_def(def))
+    }
+
+    /// The same, or a constructor with fields, which no variable may be called.
+    pub fn names_ctor(&mut self, sym: Symbol) -> bool {
+        matches!(self.item_named(Space::Values, sym), Some(Def::Const(_) | Def::Variant(..) | Def::Adt(_)))
+    }
+
+    /// A variable as a value.
+    pub fn local_val(&mut self, local: LocalId) -> Val {
+        if let Some((_, val)) = self.s.alias.iter().find(|(l, _)| *l == local) {
+            let val = *val;
+            return Val { first: self.at, last: self.at, ..val };
+        }
+        if self.s.out.locals[local.index()].owner.0 != self.s.f.id && !self.s.f.mentions.contains(&local) {
+            self.s.f.mentions.push(local)
+        }
+        self.val(self.s.out.locals[local.index()].ty, Is::Place(Pl::of(local)))
+    }
+
+    // Macros.
+
+    /// `format_args!(..)` and `offset_of!(..)`, which are all that is left when macros are expanded. The cursor is at
+    /// the name.
+    pub fn builtin_macro(&mut self, start: u32) -> Val {
+        while self.peek() != Kind::Not && self.peek() != Kind::End {
+            self.next()
+        }
+        let name = self.s.tape.tok(self.at - 1);
+        self.next();
+        let open = self.at;
+        let close = self.s.tape.close(open);
+        self.next();
+        if self.sol.door.text(name.sym) != "format_args" {
+            self.error(Missing::Macro, start);
+            self.jump(close + 1);
+            return self.error_val();
+        }
+        let text = match (self.peek(), self.sol.door.literal(self.tok().sym)) {
+            (Kind::Str, Some(Literal::Str(text))) => text.clone(),
+            _ => "".into(),
+        };
+        let sym = self.tok().sym;
+        self.next();
+        let mut vals = Vec::new();
+        self.inside(|this| {
+            while this.eat(Kind::Comma) && this.at < close {
+                let val = this.tree_expr(Cx::NONE);
+                let by_ref = this.borrow(val, Borrow::Shared, NONE);
+                vals.push(val.ty);
+                this.hold(by_ref);
+            }
+        });
+        self.jump(close + 1);
+        for (n, of) in places(&text, self.sol.lang) {
+            let Some(ty) = vals.get(n) else { continue };
+            let args = self.sol.ty.make_list(&[*ty]);
+            self.need_trait(of, args, None);
+        }
+        let list = self.unwait_list(vals.len());
+        let ty = self
+            .sol
+            .ty
+            .mk(K::Adt(D(self.sol.lang.arguments.0)), &[self.sol.ty.plain.erased]);
+        let inst = self.emit(Op::Format, 0, vals.len() as u16, ty, list, sym.0);
+        self.value(ty, inst)
+    }
+    /// The place of the next token in the text. Obligations and variables keep it, as tokens of macros go.
+    pub fn here(&self) -> u32 {
+        self.place_of(self.at)
+    }
+    /// Registers what came up while a type was made.
+    pub fn flush(&mut self) {
+        let here = self.here();
+        self.sol.flush(here);
+        self.sol.ty.tok = here;
+    }
+
+    // Types.
+
+    /// Reads a type.
+    pub fn read_ty(&mut self) -> Ty {
+        self.with_types(|p| p.ty())
+    }
+    pub fn with_types<T: TyLike>(&mut self, read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Result<T, Problem>) -> T {
+        let start = self.at;
+        let scope = self.scope_id();
+        let mut parser = TyParser::new(self.sol, scope, &self.s.tape, start);
+        let result = read(&mut parser);
+        let at = parser.at as u32;
+        match result {
+            Ok(value) => {
+                self.flush();
+                self.jump(at);
+                value
+            }
+            Err(problem) => {
+                self.sol.s.fresh.clear();
+                let tok = at.min(self.s.tape.toks.len() as u32 - 1).max(start);
+                match self.unknown_construct(tok) {
+                    Some(missing) if matches!(problem, Problem::Wrong(_)) => self.error(missing, tok),
+                    _ => self.error(problem, tok),
+                }
+                let end = self.s.tape.type_end(start);
+                self.jump(end.max(at));
+                T::wrong(self.sol)
+            }
+        }
+    }
+
+    // Facts.
+
+    pub fn span(&self, val: &Val) -> Span {
+        Span { first: self.s.tape.tok(val.first), last: self.s.tape.tok(val.last) }
+    }
+    /// Notes an expression, from token `first` to the one before the cursor.
+    pub fn done(&mut self, val: Val, first: u32) -> Val {
+        self.done_to(val, first, self.at - 1)
+    }
+    pub fn done_to(&mut self, val: Val, first: u32, last: u32) -> Val {
+        let mut val = Val { first, last, fact: NONE, ..val };
+        if val.ty == self.sol.ty.plain.never || self.sol.ty.kind(val.ty) == TyKind::Never {
+            self.s.f.diverges = true
+        }
+        if self.facts.is_some() {
+            let span = self.span(&val);
+            let ty = val.ty;
+            if let Some(facts) = &mut self.facts {
+                facts.exprs.push((span, ty, Vec::new()));
+                val.fact = facts.exprs.len() as u32 - 1;
+            }
+        }
+        val
+    }
+    /// The text of an expression grows by the brackets around it.
+    pub fn wider(&mut self, mut val: Val, first: u32, last: u32) -> Val {
+        let before = self.span(&val);
+        (val.first, val.last) = (first, last);
+        let span = self.span(&val);
+        if let Some(facts) = &mut self.facts
+            && let Some(entry) = facts.exprs.get_mut(val.fact as usize)
+        {
+            entry.0 = span
+        }
+        // The call that it is, too.
+        if let Some(facts) = &mut self.facts
+            && let Some(call) = facts.calls.iter_mut().rev().find(|call| call.0 == before)
+        {
+            call.0 = span
+        }
+        if let Some(facts) = &mut self.facts
+            && let Some(closure) = facts.closures.iter_mut().rev().find(|closure| closure.0 == before)
+        {
+            closure.0 = span
+        }
+        val
+    }
+    pub fn fact_bind(&mut self, tok: Tok, ty: Ty) {
+        if let Some(facts) = &mut self.facts {
+            facts.binds.push((tok, ty))
+        }
+    }
+    /// Notes what a call goes to. The span is filled in when the call is read.
+    pub fn fact_call(&mut self, id: FnId, args: Tys, first: u32, last: u32) -> u32 {
+        if self.facts.is_none() {
+            return NONE;
+        }
+        let span = Span { first: self.s.tape.tok(first), last: self.s.tape.tok(last) };
+        let args = self.sol.ty.list(args).to_vec();
+        let Some(facts) = &mut self.facts else { return NONE };
+        facts.calls.push((span, id, args));
+        facts.calls.len() as u32 - 1
+    }
+}
+
+/// The arguments that a format string uses, and by which trait.
+fn places(text: &str, lang: &Lang) -> Vec<(usize, TraitId)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('{') {
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix('{') {
+            rest = after;
+            continue;
+        }
+        let Some(end) = rest.find('}') else { break };
+        let (number, how) = rest[..end].split_once(':').unwrap_or((&rest[..end], ""));
+        let of = match how.trim_start_matches(|c: char| !c.is_ascii_alphabetic() || c == '$') {
+            "x" => lang.lower_hex,
+            "X" => lang.upper_hex,
+            "o" => lang.octal,
+            "b" => lang.binary,
+            "p" => lang.pointer,
+            "e" => lang.lower_exp,
+            "E" => lang.upper_exp,
+            _ if how.ends_with('?') => lang.debug,
+            _ => lang.display,
+        };
+        out.push((number.parse().unwrap_or(out.len()), of));
+        rest = &rest[end + 1..];
+    }
+    out
+}
+
+/// What there is instead of something that could not be read.
+pub trait TyLike {
+    fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self;
+}
+impl TyLike for Ty {
+    fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Ty {
+        sol.ty.error()
+    }
+}
+impl TyLike for (Ty, Option<(TraitId, Vec<Ty>)>) {
+    fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
+        (sol.ty.error(), None)
+    }
+}
+impl TyLike for Vec<Ty> {
+    fn wrong<W: Door>(_: &mut Solver<'_, W>) -> Vec<Ty> {
+        Vec::new()
+    }
+}
+impl TyLike for (TraitId, Vec<Ty>, Vec<(AssocId, Vec<Ty>, Ty)>) {
+    fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
+        (TraitId(0), vec![sol.ty.error()], Vec::new())
+    }
+}

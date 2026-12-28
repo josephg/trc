@@ -55,3 +55,4 @@ quick edits python3 tools/projectfuzz.py {cc} --only-edits --known -n 12 --edits
 quick facts python3 tools/facts.py --short
 full facts-long python3 tools/facts.py
 full skipcheck python3 tools/skipcheck.py {cc}
+quick bodies python3 core/body/lab/judge.py -j 4

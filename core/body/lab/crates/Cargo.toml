@@ -1,0 +1,38 @@
+[package]
+name = "all"
+version = "0.0.0"
+edition = "2024"
+[lib]
+path = "src/lib.rs"
+[workspace]
+
+[dependencies]
+axum = "0.8.9"
+bevy_ecs = "0.20.1"
+bstr = { version = "=1.12.1" }
+chumsky = "0.14.2"
+clap = { version = "=4.6.7", features = ["derive"] }
+clap_builder = { version = "=4.6.7" }
+diesel = { version = "2.4.1", default-features = false, features = ["postgres_backend","64-column-tables"] }
+frunk = "0.5.0"
+frunk_core = "0.5.0"
+generic-array = "1.4.5"
+hashbrown = { version = "=0.17.2" }
+itertools = { version = "=0.15.0" }
+nalgebra = "0.35.0"
+ndarray = "0.17.2"
+nom = "8.0.0"
+rayon = { version = "=1.12.0" }
+regex = "1.13.2"
+regex-automata = { version = "=0.4.19" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_core = { version = "=1.0.230" }
+serde_json = { version = "=1.0.157" }
+syn = { version = "=3.0.12", features = ["full", "visit", "fold", "visit-mut", "extra-traits"] }
+time = { version = "=0.3.55", features = ["macros", "formatting", "parsing", "serde"] }
+tokio = { version = "=1.54.1", features = ["full"] }
+tower = "0.5.3"
+typenum = "1.20.1"
+
+[profile.dev]
+debug = 0

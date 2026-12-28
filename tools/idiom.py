@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Counts what core/src should have less of: numbers that say nothing of what they are, and state that is reset by hand.
+"""Counts what core/src and the crates in folders of their own in core/ should have less of: numbers that say nothing of what they are, and
+state that is reset by hand.
 
     tools/idiom.py            all kinds, with the files that have the most of each
     tools/idiom.py KIND       each file with that kind
@@ -15,7 +16,8 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, "core", "src")
+# As in tools/format.py: core/src, and `src` of each crate in a folder of its own.
+OURS = re.compile(r"core/(?!target/)([\w-]+/)*src/.*\.rs")
 
 KINDS = {
     "index-cast": (r"\[[^\[\]]*\bas usize\b[^\[\]]*\]", "a table indexed by a number cast on the spot"),
@@ -60,8 +62,8 @@ def new(base, commit=None):
     """The kinds that there are more of than at `base`, each with the new lines that have it."""
     more = collections.Counter()
     lines = collections.defaultdict(list)
-    for name in git("diff", "--name-only", "--no-renames", base, *([commit] if commit else []), "--", "core/src").split():
-        if not name.endswith(".rs"):
+    for name in git("diff", "--name-only", "--no-renames", base, *([commit] if commit else []), "--", "core").split():
+        if not OURS.fullmatch(name):
             continue
         before, now = text_at(base, name), text_at(commit, name)
         old, number = numbers(before), numbers(now)
@@ -87,26 +89,21 @@ LIFTED = re.compile(r"^[^/\n]*\b(?:allow|expect|warn)\([^)]*\bunsafe_code\b[^)]*
 
 def may_be_unsafe(commit):
     """Where `unsafe` is allowed: `core/src/main.rs: heap` for a file, and how often beside that in the text of each file."""
-    names = git("ls-tree", "-r", "--name-only", commit, "--", "core/src") if commit else git("ls-files", "-co", "--exclude-standard", "--", "core/src")
+    names = git("ls-tree", "-r", "--name-only", commit, "--", "core") if commit else git("ls-files", "-co", "--exclude-standard", "--", "core")
     allowed = collections.Counter()
     for name in names.split():
-        if name.endswith(".rs") and "unsafe_code" in (text := text_at(commit, name)):
+        if OURS.fullmatch(name) and "unsafe_code" in (text := text_at(commit, name)):
             allowed.update(f"{name}: {module}" if module else name for module in LIFTED.findall(text))
     return allowed
 
 
 def count():
     found = {kind: collections.Counter() for kind in KINDS}
-    for folder, _, names in os.walk(SRC):
-        for name in sorted(names):
-            if not name.endswith(".rs"):
-                continue
-            path = os.path.join(folder, name)
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-            for kind, n in numbers(text).items():
+    for name in sorted(git("ls-files", "-co", "--exclude-standard", "--", "core").split()):
+        if OURS.fullmatch(name):
+            for kind, n in numbers(text_at(None, name)).items():
                 if n:
-                    found[kind][os.path.relpath(path, SRC)] = n
+                    found[kind][os.path.relpath(name, "core")] = n
     return found
 
 
