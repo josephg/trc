@@ -58,11 +58,47 @@ RANDOM = 40  # projects
 INPUTS = ["k10", "k100", "n100", "n100l", "r30", "r100", "r100c", "r100cd", "r100f", "r100m", "r100n"]  # large generated programs, of bench/inputs
 SECONDS = 120  # for one compilation; and as many of processor time
 LIBRARY, HEAD = b"derust 1", 1016  # how one begins, and how long its head is; its last two numbers are a sum and the time
-# So many programs and errors each part has at least without --every: one that has less does not see what it saw once.
-LEAST = {}
+# So many programs, errors and libraries each part has at least without --every: one that has less does not see what it saw once.
+LEAST = {"files": (58000, 40900, 3400), "projects": (9100, 8300, 0), "crates": (1750, 1770, 4600), "lints": (0, 0, 500), "edits": (1500, 40, 1400), "real": (4000, 0, 8000)}
 
 
 # ---- one side ----
+
+
+def lasting(library):
+    """A hash of a library without what depends on the time, or on the build of the compiler alone: its number, and those that libraries know each other by.
+    See `Head`, `Info` and `Info::pack` in core/src/image.rs."""
+    begin, length = struct.unpack("<QQ", library[48:64])
+    info, at, kept = library[begin:begin + length], 0, []
+
+    def number(keep=True):
+        nonlocal at
+        at += 8
+        kept.append(info[at - 8:at] if keep else b"-")
+        return int.from_bytes(info[at - 8:at], "little")
+
+    def text():
+        nonlocal at
+        n = number()
+        at += n
+        kept.append(info[at - n:at])
+
+    for _ in range(number()):  # the one that it stands on: path and sum
+        text()
+        kept[-1] = re.sub(rb"derust-std-[0-9a-f]{16}", b"-", kept[-1])
+        number(False)
+    number()  # one crate
+    number(False)
+    for _ in ("name", "metadata", "edition", "cfgs"):
+        text()
+    number()
+    for _ in range(number()):  # names of folders that are told as others
+        text()
+        text()
+    for _ in range(number()):  # crates that it uses
+        text()
+        number(False)
+    return hashlib.sha256(b"".join([library[16:40], library[48:HEAD - 16], library[HEAD:begin], *kept, info[at:], library[begin + length:]])).hexdigest()
 
 
 class Side:
@@ -100,7 +136,7 @@ class Side:
         if made.startswith(LIBRARY):
             # Which number a type gets in an engine depends on which thread is first.
             if not self.by_engine:
-                self.libraries[name] = made
+                self.libraries[name] = lasting(made)
         else:
             self.files[name] = hashlib.sha256(made).hexdigest(), len(made)
 
@@ -128,7 +164,8 @@ def own_flags(file):
         text = f.read()
     flags = re.search(r"(?m)^// flags: *(.*)", "\n".join(text.splitlines()[:4]))
     edition = re.search(r"(?m)^// edition: *(\d+)", text)
-    return (shlex.split(flags[1]) if flags else []) + (["--edition", edition[1]] if edition else [])
+    checked = ["-C", "debug-assertions=on"] if "/bench/n100" in file else []  # as rustc, they need fns that are there only then
+    return (shlex.split(flags[1]) if flags else []) + (["--edition", edition[1]] if edition else []) + checked
 
 
 def one_file(side, file, options):
@@ -373,42 +410,6 @@ def real_edits(side, name):
 # ---- both sides ----
 
 
-def lasting(library):
-    """A hash of a library without what depends on the time, or on the build of the compiler alone: its number, and those that libraries know each other by.
-    See `Head`, `Info` and `Info::pack` in core/src/image.rs."""
-    begin, length = struct.unpack("<QQ", library[48:64])
-    info, at, kept = library[begin:begin + length], 0, []
-
-    def number(keep=True):
-        nonlocal at
-        at += 8
-        kept.append(info[at - 8:at] if keep else b"-")
-        return int.from_bytes(info[at - 8:at], "little")
-
-    def text():
-        nonlocal at
-        n = number()
-        at += n
-        kept.append(info[at - n:at])
-
-    for _ in range(number()):  # the one that it stands on: path and sum
-        text()
-        kept[-1] = re.sub(rb"derust-std-[0-9a-f]{16}", b"-", kept[-1])
-        number(False)
-    number()  # one crate
-    number(False)
-    for _ in ("name", "metadata", "edition", "cfgs"):
-        text()
-    number()
-    for _ in range(number()):  # names of folders that are told as others
-        text()
-        text()
-    for _ in range(number()):  # crates that it uses
-        text()
-        number(False)
-    return hashlib.sha256(b"".join([library[16:40], library[48:HEAD - 16], library[HEAD:begin], *kept, info[at:], library[begin + length:]])).hexdigest()
-
-
 def differences(a, b):
     """What is wrong with two sides, a line for each."""
     for side, x in (("OLD", a), ("NEW", b)):
@@ -432,30 +433,36 @@ def differences(a, b):
         yield f"other libraries: {sorted(a.libraries.keys() ^ b.libraries.keys())[:4]}"
 
 
+def side_of(compiler, folder, work, arguments):
+    shutil.rmtree(folder)
+    os.mkdir(folder)
+    side = Side(compiler, folder)
+    work(side, *arguments)
+    side.calls.sort(key=lambda x: x[0])
+    return side
+
+
 def compare(job):
-    """(part, files made, errors told, libraries, libraries that are not the same, [what is wrong])"""
+    """(part, files made, errors told, libraries, [those that are not the same], [what is wrong])"""
     (compilers, base), part, work, arguments = job
     name = " ".join(" ".join(x) if isinstance(x, list) else str(x) for x in (work.__name__, *arguments) if x != [])
     folder = tempfile.mkdtemp(dir=base)
-
-    def side_of(compiler):
-        shutil.rmtree(folder)
-        os.mkdir(folder)
-        side = Side(compiler, folder)
-        work(side, *arguments)
-        side.calls.sort(key=lambda x: x[0])
-        return side
-
     try:
-        sides = [side_of(compiler) for compiler in compilers]
+        sides = [side_of(compiler, folder, work, arguments) for compiler in compilers]
         wrong = list(differences(*sides))
-        # Is it the change, or does OLD not always do the same? That is a fault, too, but another one.
-        unsteady = wrong and part != "real" and any(list(differences(sides[0], side_of(compilers[0]))) for _ in range(5))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-    first, second = ({name: lasting(x) for name, x in side.libraries.items()} for side in sides)
-    others = sum(first[x] != second.get(x) for x in first)
-    return part, len(sides[0].files), sum(code == 1 for _, code, _ in sides[0].calls), len(first), others, [("UNSTEADY, also with OLD alone: " if unsteady else "") + f"{name}: {x}" for x in wrong]
+    first, second = (side.libraries for side in sides)
+    others = [f"{name}: {x}" for x in first if first[x] != second.get(x)]
+    return part, len(sides[0].files), sum(code == 1 for _, code, _ in sides[0].calls), len(first), others, [f"{name}: {x}" for x in wrong]
+
+
+def is_unsteady(job):
+    """Does OLD alone not always do the same? Then a difference says nothing of NEW. It is a fault, too, but another one."""
+    (compilers, base), part, work, arguments = job
+    with tempfile.TemporaryDirectory(dir=base) as folder:
+        first = side_of(compilers[0], folder, work, arguments)
+        return any(any(differences(first, side_of(compilers[0], folder, work, arguments))) for _ in range(3 if part == "real" else 100))
 
 
 def sampled(jobs, every):
@@ -521,9 +528,9 @@ def main():
     check.unpack_inputs(INPUTS)
     started = time.time()
     targets = subprocess.run([args.new, "--print", "target-list"], capture_output=True, text=True, check=True).stdout.split()
-    found = collections.defaultdict(lambda: [0] * 5)
-    wrong = []
-    with tempfile.TemporaryDirectory(prefix="samebytes") as base, concurrent.futures.ProcessPoolExecutor(args.j) as pool:
+    found = collections.defaultdict(lambda: [0] * 6)
+    wrong, tables = [], []  # (job, what is wrong); libraries that are not the same
+    with tempfile.TemporaryDirectory(prefix="samebytes") as base, concurrent.futures.ProcessPoolExecutor(args.j) as pool, concurrent.futures.ProcessPoolExecutor(max(1, args.j // 4)) as few:
         compilers = args.old, args.new
         # Both in one folder, as its name stands in libraries, too; each compiler finds its own.
         os.environ["DERUST_CACHE"] = f"{base}/std"
@@ -532,24 +539,32 @@ def main():
         both = compilers, base
         wanted = [x for x in args.only.split(",") if x]
         jobs = [(both, part, *x) for part, all_jobs in small_jobs(targets).items() if not wanted or part in wanted for x in sampled(all_jobs, args.every)]
-        real = [(both, "real", *x) for x in real_jobs(args.every, args.j)] if not wanted or "real" in wanted else []
+        # Each of these has processes of its own.
+        at_once = max(1, args.j // 4)
+        real = [(both, "real", *x) for x in real_jobs(args.every, max(4, args.j // at_once))] if not wanted or "real" in wanted else []
         print(f"{len(jobs) + len(real)} jobs, begin after {time.time() - started:.0f} s", flush=True)
         clock = collections.Counter()
-        # Those of `real` have processes of their own.
-        for source in (pool.map(compare, jobs, chunksize=8), map(compare, real)):
-            for part, files, errors, libraries, others, bad in source:
+        for some, source in ((jobs, pool.map(compare, jobs, chunksize=8)), (real, few.map(compare, real))):
+            for job, (part, files, errors, libraries, others, bad) in zip(some, source):
                 tell_progress(sum(x[0] for x in found.values()) + 1, len(jobs) + len(real), part)
-                for i, n in enumerate((1, files, errors, libraries, others)):
+                for i, n in enumerate((1, files, errors, libraries, len(others), len(bad))):
                     found[part][i] += n
                 clock[part] = time.time() - started
-                wrong += bad
+                wrong += [(job, x) for x in bad]
+                tables += others
+        suspects = {id(job): job for job, _ in wrong}
+        # If there are many, it is the change.
+        unsteady = {i for i, x in zip(suspects, pool.map(is_unsteady, suspects.values())) if x} if len(suspects) <= 40 else set()
+        wrong = [("UNSTEADY, also with OLD alone: " if id(job) in unsteady else "") + x for job, x in wrong]
     print("\n".join(x.replace("\n", " ") for x in (wrong if args.v else wrong[:40])))
+    for x in tables if args.v else tables[:4]:
+        print(f"not the same library: {x}")
     differ = len(wrong)
-    for part, (count, files, errors, libraries, others) in found.items():
-        print(f"{part}: {files} programs and {errors} errors of {count} jobs compared, done after {clock[part]:.0f} s; {others} of {libraries} libraries are not the same")
-        if args.every == 1 and any(x < y for x, y in zip((files, errors), LEAST.get(part, (1, 0)))):
+    for part, (count, files, errors, libraries, others, bad) in found.items():
+        print(f"{part}: {files} programs and {errors} errors of {count} jobs compared, {bad} differences, done after {clock[part]:.0f} s; {others} of {libraries} libraries are not the same")
+        if args.every == 1 and any(x < y for x, y in zip((files, errors, libraries), LEAST[part])):
             wrong.append(part)
-            print(f"TOO FEW: {part} has had {LEAST.get(part)} programs and errors")
+            print(f"TOO FEW: {part} has had {LEAST[part]} programs, errors and libraries")
     total = [sum(x[i] for x in found.values()) for i in (1, 2)]
     if not total[0]:
         wrong.append("nothing")

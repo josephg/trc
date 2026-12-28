@@ -2,14 +2,17 @@
 """All tests. tools/check.sh calls this.
 
     tools/check.py                       builds the compiler, then runs all steps
-    tools/check.py --leaf                also on the test machine (tools/host.sh), and the hashes of both must agree
+    tools/check.py --landing             only the steps that a branch must pass to land
     tools/check.py --pgo                 with the profile-guided build of tools/pgo.sh
     tools/check.py --only wasm           only the steps with this in their name
     tools/check.py --hashes FILE         writes the hashes of all outputs there, to compare them with another machine's
     tools/check.py --counts              prints how many tests there are, as COUNTS below has them
     tools/check.py --list                prints the steps and their commands
 
-Several steps run at the same time, those that take longest first, each with a share of $JOBS programs at once
+With $DERUST or $ASSERTS, a compiler that is there already and one with assertions, these are not built (`q test --build iter --build ASSERTS=asserts`).
+With $OLD, another compiler, tools/samebytes.py is a step too, whole or in the landing a sample: the output must be the same (`--build OLD=main:iter`).
+
+Several steps run at the same time, those that take longest first, each with a share of $CORES or $JOBS programs at once
 (default 4, for a laptop). No program gets more than 20 s of CPU time.
 The output of a step comes as a whole when it is done, and at the end the seconds of each.
 Expected results are kept in target/oracle of the main checkout. Nothing runs for FreeBSD here, only its hashes are
@@ -23,7 +26,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -38,7 +40,8 @@ WASM = "wasm32-wasip1"
 FREEBSD = "x86_64-unknown-freebsd"
 HOST = MAC if sys.platform == "darwin" else LINUX
 
-# A list of tests that is shorter than it was once is a failure. tools/batch.py writes this line anew.
+# A list of tests that is shorter is a failure: then files are missing, or a pattern does not find them. Nobody has to raise these numbers when there are more tests; who
+# takes some away lowers them, as `--counts` prints them.
 COUNTS = {'rejects': 4673, 'tests': 1880, 'wasm': 1861}
 
 ASSERTS = "-O -C debug-assertions=on"
@@ -59,6 +62,11 @@ IMAGE_OPTIONS = [
 # These take longest, so they begin first: at the end nobody waits for one of them.
 LONG = ["selfhost", "unwind-O", "unwind-asserts", "precompiled-panic-abort", "realtests", "asserts", "split", "std-images", "hashes"]
 CPU_SECONDS = 20
+# What finds most in a few minutes: programs that must run, plain and with -O, wrong ones that must be rejected, programs of several crates, real crates, whole projects in one
+# process, and what is not slower than its length. The unit tests are run before, by the build.
+LANDING = """run run-O run-asserts run-wasm-O realtests realtests-O split rejects asserts-rejects bigtree realcrates realcrates-O growth format latefuzz-g latefuzz-g-O tempfuzz
+tempfuzz-O regfuzz-old regfuzz-old-layers second-go trees warnings procmac all-errors messages messages-O messages-wasm crates crates-wasm crates_err many-crates arms projects
+projects-asserts both-ways both-ways-wasm itself same-output""".split()
 
 
 # ---- the tests ----
@@ -136,16 +144,18 @@ class Tests:
 class Setup:
     """The compilers that are tested, in a directory that goes away, and the environment of the test scripts."""
 
-    def __init__(self, pgo, folder):
-        self.folder = folder
+    def __init__(self, pgo, folder, landing=False):
+        self.folder, self.landing = folder, landing
         self.pgo = pgo
         self.compiler = f"{folder}/derust"
         self.targets = []
-        self.jobs = int(os.environ.get("JOBS", "4"))
+        self.jobs = int(os.environ.get("CORES") or os.environ.get("JOBS") or 4)
         self.at_once = max(2, self.jobs // 3)
         self.environment = dict(os.environ, RUSTUP_AUTO_INSTALL="0", RUSTC_BOOTSTRAP="1", DERUST_CACHE=f"{folder}/std",
                                 ASSERTS_CACHE=f"{folder}/std-asserts", JOBS=str(max(2, self.jobs // 2)))
         self.environment.pop("REMOTE", None)
+        if landing:
+            self.environment["DERUST_BORROWCK"] = "no"  # while it is written anew
         self.environment.setdefault("ORACLE", f"{main_checkout()}/target/oracle")
 
     def shell(self, command, limit=True, **more):
@@ -162,6 +172,7 @@ class Setup:
         compiler = "tools/pgo.sh" if self.pgo else "cd core && cargo build --release"
         builds = [("compiler", compiler), ("unit tests", "cd core && CARGO_TARGET_DIR=target/unit cargo test"),
                   ("compiler with assertions", "tests/asserts.sh --build")]
+        builds = [b for b in builds if not (b[0] == "compiler" and os.environ.get("DERUST") or b[0] == "compiler with assertions" and os.environ.get("ASSERTS"))]
         # In a new tree each cargo would make this folder and move it over that of the others.
         os.makedirs("core/target", exist_ok=True)
         commands = [together.Command(name, ["bash", "-c", text], f"{self.folder}/build-{i}.txt", environment=self.environment)
@@ -178,7 +189,10 @@ class Setup:
 
     def prepare(self):
         """Copies the compiler, so that a build meanwhile does no harm, and has all images of the library made before there is any limit."""
-        shutil.copy("target/pgo/core/derust-pgo" if self.pgo else "core/target/release/derust", self.compiler)
+        shutil.copy(os.environ.get("DERUST") or ("target/pgo/core/derust-pgo" if self.pgo else "core/target/release/derust"), self.compiler)
+        if os.environ.get("ASSERTS"):
+            os.makedirs("core/target/asserts/debug", exist_ok=True)
+            shutil.copy(os.environ["ASSERTS"], "core/target/asserts/debug/derust")
         self.targets = self.shell(f"{self.compiler} --print target-list").stdout.split()
         with_assertions = f"DERUST_CACHE={self.folder}/std-asserts core/target/asserts/debug/derust --make-std {HOST} {WASM}"
         done, seconds = self.timed(f"{self.compiler} --make-std {' '.join(self.targets)} && {with_assertions}")
@@ -307,6 +321,18 @@ class Steps:
         self.add("makers", f"python3 tests/makers.py {self.compiler}")
         # It starts so many processes that it needs more than CPU_SECONDS itself; each of them has a limit of its own.
         self.add("both-ways", f"python3 tests/both_ways.py {self.compiler} --jobs {self.jobs}", limit=False)
+        if shutil.which("wasmtime"):
+            self.add("both-ways-wasm", f"python3 tests/both_ways.py {self.compiler} --jobs {self.jobs} --target {WASM} --every 11", limit=False)
+        # Many crates in one process, as docs/design/engine.md says.
+        asserting = f"DERUST_CACHE={self.setup.folder}/std-asserts python3 tests/projects.py core/target/asserts/debug/derust"
+        plan = lambda name: f"--plan {os.path.expanduser('~/src/derust/target/plans')}/{name}.plan"  # of real projects, made from what cargo calls
+        self.add("projects", f"python3 tests/projects.py {self.compiler} 10 && python3 tests/projects.py {self.compiler} 4 {plan('just')}", limit=False)
+        self.add("projects-asserts", f"{asserting} 3 && {asserting} 2 {plan('ripgrep')}", limit=False)
+        # The compiler has to compile itself. What it then is, `selfhost` compares, which takes minutes.
+        self.add("itself", "cargo build --locked --manifest-path core/Cargo.toml && target/itself/debug/derust --version", limit=False, RUSTC=self.compiler, CARGO_TARGET_DIR=os.path.abspath("target/itself"))
+        if os.environ.get("OLD"):
+            some = "--every 20" if self.setup.landing else ""
+            self.add("same-output", f"python3 tools/samebytes.py {os.environ['OLD']} {self.compiler} -j {self.jobs} {some}", limit=False)
 
     def libraries(self):
         """Programs of several crates, and every test once more as a library with a program on top."""
@@ -448,6 +474,15 @@ def report(results, started):
     return not failed
 
 
+def steps_of(setup, tests, args):
+    steps = Steps(setup, tests).list
+    # A name that is no longer there must not go missing without a word. Some steps are only where what they need is.
+    unknown = set(LANDING) - {s[0] for s in steps} - {"same-output", "both-ways-wasm"}
+    if unknown:
+        sys.exit(f"check.py: LANDING names steps that are not there: {', '.join(sorted(unknown))}")
+    return [s for s in steps if args.only in s[0] and (not args.landing or s[0] in LANDING)]
+
+
 def check(args, folder):
     started = time.time()
     tests = Tests()
@@ -455,14 +490,14 @@ def check(args, folder):
     if faults and not args.list:
         print("the lists of tests are wrong, nothing was run:", *faults, sep="\n    ")
         return False
-    setup = Setup(args.pgo, folder)
+    setup = Setup(args.pgo, folder, args.landing)
     if args.list:
-        for name, command, _ in Steps(setup, tests).list:
+        for name, command, _ in steps_of(setup, tests, args):
             print(f"{name}: {' '.join(command.split())[:200]}")
         sys.exit()
     if not setup.build() or not setup.prepare():
         return False
-    steps = [s for s in Steps(setup, tests).list if args.only in s[0]]
+    steps = steps_of(setup, tests, args)
     print(f"{len(steps)} steps, {setup.at_once} at once, begin after {time.time() - started:.0f} s", flush=True)
     results = run_steps(setup, steps)
     if args.hashes:
@@ -470,60 +505,10 @@ def check(args, folder):
     return report(results, started) and bool(steps)
 
 
-# ---- the same on the test machine ----
-
-# $1: directory there, $2..: options. Prints the hashes last.
-REMOTE = """
-root=$HOME/src/derust; cd "$root/$1" || exit 1; shift
-mkdir -p target "$root/target/tmp"; [ -e target/bench ] || ln -s "$root/target/bench" target/bench
-touch core/src/main.rs
-export RUSTUP_AUTO_INSTALL=0 CARGO_HOME=$root/target/cargo-home TMPDIR=$root/target/tmp JOBS=12 CORES=24 # four steps at once with half of JOBS each
-"$root/busy" timeout 3600 tools/check.sh --hashes target/hashes "$@"
-result=$?
-[ $result != 124 ] || echo "FAIL: the check ran out of time (one hour)"
-cat target/hashes
-exit $result
-"""
-
-
-def start_there(args):
-    """Sends the working tree as it is and starts the check there, without waiting for it."""
-    branch = subprocess.run("git symbolic-ref -q --short HEAD || git rev-parse --short HEAD", shell=True,
-                            capture_output=True, text=True).stdout.strip()
-    place = os.environ.get("LEAF_DIR", "target/check/" + branch.replace("/", "_"))
-    host = subprocess.run(["bash", "-c", ". tools/host.sh; put_locks; echo $host"],
-                          capture_output=True, text=True, check=True).stdout.split()[-1]
-    subprocess.run(["ssh", host, f"mkdir -p ~/src/derust/{place}"], check=True)
-    subprocess.run(["rsync", "-aR", "--delete", "--exclude", "target", ".cargo", "core", "tools", "tests", "bench/runtime",
-                    f"{host}:src/derust/{place}/"], check=True)
-    options = ["--only", shlex.quote(args.only)] if args.only else []
-    there = subprocess.Popen(["ssh", host, "bash", "-s", "--", place, *options, *(["--pgo"] if args.pgo else [])],
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    there.stdin.write(REMOTE)
-    there.stdin.close()
-    there.stdin = None  # so that communicate() does not use it
-    return there
-
-
-def check_both(args, folder):
-    there = start_there(args)
-    args.hashes = args.hashes or f"{folder}/hashes"
-    good = check(args, folder)
-    if "SLOT_PID" in os.environ:  # this machine is done: its place is free for others while we wait for the other one
-        os.kill(int(os.environ["SLOT_PID"]), signal.SIGUSR1)
-    output = there.communicate()[0]
-    print("".join(f"leaf: {x}\n" for x in output.splitlines()), end="")
-    with open(args.hashes) as f:
-        here = f.read().splitlines()
-    same = here == [x for x in output.splitlines() if x.startswith("hash ")]
-    print("same hashes on both hosts" if same else "HASHES DIFFER between the hosts")
-    return good and same and there.returncode == 0
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", default="")
-    parser.add_argument("--leaf", action="store_true")
+    parser.add_argument("--landing", action="store_true")
     parser.add_argument("--pgo", action="store_true")
     parser.add_argument("--hashes")
     parser.add_argument("--counts", action="store_true")
@@ -538,7 +523,7 @@ def main():
         print(*Tests().faults(), sep="\n")
         return 1 if Tests().faults() else 0
     with tempfile.TemporaryDirectory() as folder:
-        good = check_both(args, folder) if args.leaf else check(args, folder)
+        good = check(args, folder)
     print("all checks passed" if good else "CHECK FAILED")
     return 0 if good else 1
 
