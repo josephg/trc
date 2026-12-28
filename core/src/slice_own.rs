@@ -200,6 +200,10 @@ impl<'g> Fx<'g> {
             lc::DropState::Parts => {
                 for n in parts.0..parts.1 {
                     let x = o.fun.parts[n as usize];
+                    let ty = self.type_at(o, x.place)?;
+                    if !self.nd(ty) {
+                        continue;
+                    }
                     let q = self.s_paths(o, x.place)?;
                     if x.state == lc::DropState::Flag {
                         l.extend(q);
@@ -306,6 +310,11 @@ impl<'g> Fx<'g> {
         let mut told = vec![];
         for n in parts.0..parts.1 {
             let x = o.fun.parts[n as usize];
+            // A `u8` that a closure has taken from a value with a `drop` of its own is no part that is gone.
+            let ty = self.type_at(o, x.place)?;
+            if !self.nd(ty) {
+                continue;
+            }
             let is = match x.state {
                 Full => Is::Live,
                 Empty => Is::Dead,
@@ -435,9 +444,8 @@ impl<'g> Fx<'g> {
             V::L(p, off) => self.drop_left(ty, p, off, left),
             _ => return no("drop of what is in no memory"),
         }
-        if left != Left::All {
-            self.tell_flags(o, p, false)?;
-        }
+        // Also if it was known to be there: the chains of the reader come to it again.
+        self.tell_flags(o, p, false)?;
         Ok(())
     }
     /// `Op::Drop` before instruction `next`, which may store a new value there: a panic in the drop puts that in the

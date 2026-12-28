@@ -51,12 +51,31 @@ pub fn done(fx: &mut Fx, f: FnId) {
         eprintln!("SLICE changed {}: an operand was changed before it was used", fx.g.name(fx.g.fns[f].name));
     }
     fx.need_safe = false;
+    if std::env::var_os("SLICE_DUMP").is_some() {
+        dump(fx);
+    }
     STRICT.set(true);
     fx.finish();
     STRICT.set(false);
     fx.need_safe = false;
     fx.d.by_table = false;
     say(fx, f, "took");
+}
+fn dump(fx: &Fx) {
+    let r = |r: Ref| format!("{}{}", ["%", "l", "&l", "#", "big", "obj"].get(rk(r) as usize >> rk(LOC).trailing_zeros()).unwrap_or(&"?"), ri(r));
+    let mut due = fx.b.due.iter().peekable();
+    for (n, i) in fx.b.insts.iter().enumerate() {
+        while let Some(d) = due.next_if(|d| d.0 <= n as u32) {
+            eprintln!("        due {}", d.1 as i32);
+        }
+        let l = i.refs(&fx.b.extra).map(r).collect::<Vec<_>>().join(" ");
+        eprintln!("  %{n} {:?} x{} a{} b{} [{l}] {}", i.op(), i.x.0, i.a as i32, i.b as i32, if i.ty == Ty::NONE { String::new() } else { fx.tn(i.ty) });
+    }
+    for (n, x) in fx.b.nodes.iter().enumerate() {
+        eprintln!("  node {n} {} at {} + {} x{} b{} up {}", fx.tn(x.ty), r(x.p), x.off, x.x, x.b as i32, x.up as i32);
+    }
+    eprintln!("  extra {:?}", fx.b.extra);
+    eprintln!("  paths {:?}", fx.b.paths.iter().map(|p| (p.par as i32, p.fld as i32)).collect::<Vec<_>>());
 }
 pub fn say(fx: &Fx, f: FnId, what: &str) {
     if std::env::var_os("SLICE").is_some() && f >= fx.g.base.fns {
@@ -195,6 +214,17 @@ impl<'g> Fx<'g> {
         let lab = OnePass { tree: true };
         let mut worker = lab.worker(w);
         let checked = lab.check(&mut worker, w, w.func(lf).body.unwrap(), None);
+        if std::env::var_os("SLICE_DUMP").is_some() {
+            if let Some(c) = &checked.code {
+                eprintln!("LAB {}\n  places {:?}\n  projs {:?}", g.name(g.fns[f].name), c.places, c.projs);
+                for (k, f) in c.fns.iter().enumerate() {
+                    eprintln!(" fn {k} order {:?} labels {:?}\n  drops {:?}\n  parts {:?} unwind {:?} captures {:?}", f.order, f.labels, f.drops, f.parts, f.unwind, f.captures);
+                    f.insts.iter().enumerate().for_each(|(n, i)| {
+                        eprintln!("  {n} {:?} f{} n{} a {:?} b {:?}", i.op, i.flags, i.n, lc::Operand::of_bits(i.a), lc::Operand::of_bits(i.b))
+                    });
+                }
+            }
+        }
         LAB.set(checked.code.as_ref().map_or(0, |c| c.fns.iter().map(|f| f.insts.len()).sum()));
         let Some(code) = &checked.code else { return no(format!("errors {:?}", checked.errors)) };
         // What today's reader notes while it reads is not wanted: this has a table of its own.
@@ -243,7 +273,10 @@ impl<'g> Fx<'g> {
             }
             K::Array(of, n) => g.intern(Tk::Array(self.lty(o, of)?, Len::of(n as u32))),
             K::Slice(of) => g.intern(Tk::Slice(self.lty(o, of)?)),
-            K::Ref { mutable, to } => self.lty(o, to)?.with_pointer(if mutable { MUTREF } else { REF }),
+            K::Ref { mutable, to } => {
+                let t = self.lty(o, to)?;
+                self.ptr_to(t, if mutable { MUTREF } else { REF })
+            },
             K::Adt(a, l) => {
                 let l: Vec<Ty> = tys.list(l).iter().map(|t| self.lty(o, *t)).collect::<Res<_>>()?;
                 let id = self.s_adt(o.w, a)?;

@@ -90,7 +90,7 @@ pub enum OnlyIf {
 /// that say which meaning they want.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 #[repr(transparent)]
-pub struct Mode(u16);
+pub struct Mode(pub u16);
 impl Mode {
     pub const NONE: Mode = Mode(0);
     /// For a `COPY` of 16 bytes: in one piece, either a vector or `memmove`.

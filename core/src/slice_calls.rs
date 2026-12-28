@@ -130,13 +130,15 @@ impl<'g> Fx<'g> {
         })
     }
     /// `<args[0] as Trait<args[1..]>>::Name`
-    pub(super) fn s_assoc(&self, w: &lw::World, a: common::types::AssocId, args: &[Ty]) -> Res<Ty> {
+    pub(super) fn s_assoc(&mut self, w: &lw::World, a: common::types::AssocId, args: &[Ty]) -> Res<Ty> {
         let g = self.g;
         let (tr, name) = w.assoc(a);
         let t = self.s_trait(w, tr)?;
         let x = &g.traits[t];
         let item = (0..x.nt).map(|i| x.t0.nth(i)).find(|i| g.name(g.atys[*i].name) == w.text(name)).ok_or("associated type")?;
-        Ok(g.proj(item, if args.len() == 1 { args[0] } else { g.intern_tuple(args) }))
+        let t = g.intern(Tk::Proj(item, if args.len() == 1 { args[0] } else { g.intern_tuple(args) }));
+        let t = self.nz(t);
+        if t.is_local() { no("associated type") } else { Ok(t) }
     }
     /// The fn that the lab calls `id`, with its type arguments.
     pub(super) fn s_fn(&mut self, o: &mut Of, id: lw::FnId, args: Vec<Ty>) -> Res<(FnId, Vec<Ty>)> {
