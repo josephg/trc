@@ -695,6 +695,7 @@ pub struct TImpl {
     pub rlx: u64,            // parameters with `?Sized`
     pub dfl: bool,           // some items are `default`: behind `items` is one more word for each, 1 if it is
     pub par: Maybe<TImplId>, // the impl it specializes most closely
+    pub shown: bool,         // the copy of one for an opaque type, for what is behind that: see `reveal_impls`
 }
 impl TImpl {
     pub fn is_derived(&self) -> bool {
@@ -1309,6 +1310,8 @@ pub struct G {
     pub kdefs: Mutex<Vec<(ConstId, ATyId)>>,
     /// The impls of other crates for opaque types of aliases.
     pub oimpls: Mutex<Vec<TImplId>>,
+    /// Has this crate made copies of impls, see `reveal_impls`?
+    pub reveals: AtomicBool,
     /// The bodies that define opaque types, with the thread that reads each now (`waits::me`), or none once it is read.
     pub reading: crate::shared::One<Mutex<HashMap<FnId, Option<u32>>>>,
     /// Bodies to be read once more when all others are read, see `opaque::AGAIN`.
@@ -1500,7 +1503,7 @@ crate::zeroed! {
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
     AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
-    TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par }
+    TImpl { tr args np b0 nb items head tok neg part konst rlx dfl par shown }
     KInst { c args scalar over holds val obj }
     TItem { def tr name n }
     Cand { def next }

@@ -250,7 +250,12 @@ impl G {
                     own.entry(it.tr).or_default().push((name_of(it), (*n + i) as u32));
                 }
                 let first_new = new.iter().map(|it| it.tr).min();
-                for im in self.timpls.slice(TImplId::new(*impls), seen.1 - *impls) {
+                for im in self
+                    .timpls
+                    .slice(TImplId::new(*impls), seen.1 - *impls)
+                    .iter()
+                    .filter(|im| !im.shown)
+                {
                     let kind = self.crowd_key(self.trargs(im.tr, &im.args)[0]);
                     if first_new.is_none_or(|first| im.tr < first) {
                         // A trait from below: what it has is found under its names.
@@ -308,7 +313,7 @@ impl G {
             }
         }
         own.sort_unstable();
-        for im in self.all(&self.timpls).map(|i| &self.timpls[i]) {
+        for im in self.all(&self.timpls).map(|i| &self.timpls[i]).filter(|im| !im.shown) {
             let from = own.partition_point(|x| x.0 < im.tr);
             for (_, (name, i)) in own[from..].iter().take_while(|x| x.0 == im.tr) {
                 out.push(((*name, self.crowd_key(self.trargs(im.tr, &im.args)[0])), *i));
@@ -371,6 +376,15 @@ impl G {
         let mut l: Vec<TImplId> = of(k).collect();
         if k != ANY {
             l.extend(of(ANY));
+        }
+        // These came later.
+        if self.reveals.load(std::sync::atomic::Ordering::Relaxed) && crate::fail::shown() {
+            l.extend(self.own_timpls().filter(|i| {
+                let im = &self.timpls[*i];
+                im.shown && im.tr == tr && self.head(self.trargs(tr, &im.args)[0]) == h
+            }));
+        }
+        if k != ANY || self.reveals.load(std::sync::atomic::Ordering::Relaxed) {
             l.sort_unstable();
         }
         Impls { next: None, some: Some(l) }
@@ -384,7 +398,7 @@ impl G {
                 .iter()
                 .enumerate()
                 .map(|(i, im)| (i + from, im))
-                .filter(|x| !x.1.part && (!x.1.neg || self.is_auto(x.1.tr)))
+                .filter(|x| !x.1.part && !x.1.shown && (!x.1.neg || self.is_auto(x.1.tr)))
                 .map(|(i, im)| {
                     ((im.tr, self.head(self.trargs(im.tr, &im.args)[0]), self.second(im.tr, im.args)), i as u32)
                 })
