@@ -277,7 +277,7 @@ Each step can be merged alone. Always: arm64 output identical to before (`same`:
 |---|---|---|---|---|
 | 1, done | Target description, `pw`/`pk` in the front end, split into `cg.rs` + `arm64.rs`, `link.rs`; cfgs from the target | branch, as it is | identical output, `check.sh` | 0.0-0.2% instructions |
 | 2, done | x86-64 and ELF | `x64.rs`, `elf.rs`; remove `NOPIE` | `target.sh`, fuzzers on leaf | text +20% with 5 and 6 |
-| 3, done | Tools: `target.sh`, `--ptr32`, `--target`, `pgo.sh --targets`; both hosts in `check.sh` and `leaf.sh` | the tools are there, the two scripts are not changed yet | itself | 0 |
+| 3, done | Tools: `target.sh`, `--ptr32`, `--target`, `pgo.sh --targets` | the tools are there | itself | 0 |
 | 4, done | Aggregates in `extern "C"`: reject, later classify per target | new | `ldiv`, `div`, a C file with structs of 1-40 bytes on leaf | 0 |
 | 5, done | wasm generator and module writer | `wasm.rs`, `wasmlink.rs`, after a second reading | as 2, and `wasm-tools validate` on `m1` | see 2 |
 | 6, done | wasm runtime | `wasmrt.rs` with a better heap | tests that allocate a lot | 0 |
