@@ -5215,7 +5215,11 @@ impl Maker<'_, '_> {
         let p = self.pattern_of(a);
         let mut more = Implied::default();
         self.fx.implied(a.ty, &p.l, &p.tys, &mut more);
-        s.given.extend(more.outlives.into_iter().filter(|x| x.1 & PERHAPS == 0));
+        // Between two lifetimes of the fn it says nothing in the body: who makes the closure has to know that.
+        let of_fn = s.sig.as_ref().map_or(0, |x| x.n);
+        let own = |x: &(u32, u32)| x.0 >= of_fn || x.1 >= of_fn;
+        s.given
+            .extend(more.outlives.into_iter().filter(|x| x.1 & PERHAPS == 0 && own(x)));
         s.given_types.extend(more.types);
     }
     /// In the type `b` of closure `own`: a new lifetime for each that is any and is asked for as one from outside, by
@@ -5617,7 +5621,11 @@ impl Maker<'_, '_> {
             let to: Vec<u32> = self.fx.tl.asked_of(own).iter().map(|x| x.1).collect();
             let l: Vec<_> = to.into_iter().map(|n| self.held(s, n)).collect();
             let ret = self.held(s, x.ret);
-            s.one_call(x.own, l, ret)
+            let now = s.one_call(x.own, l, ret);
+            // Who calls it sees to it that there can be the types that it takes and gives.
+            s.entered
+                .extend(now.0.iter().chain([&now.1]).flatten().map(|a| (a.clone(), tk)));
+            now
         } else if let Some(ask) = self.call_ask(sig, &f) {
             // A parameter: what its bound says, with new lifetimes for those that are any. The types are those of the
             // bound too: an argument may still have to become one of them, as `&mut W<'_>` a `&mut dyn Write`, with as
