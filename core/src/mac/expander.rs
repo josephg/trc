@@ -1,19 +1,39 @@
 //! `X` expands calls: it finds the macro, matches the arguments, and writes the expansion.
 use super::*;
 
-/// `Macro::at` of a macro that is defined outside of fns.
-pub const GLOBAL: u32 = (1 << 26) - 1;
-/// The same for a `macro`, plus its module: names in its body mean what they do there.
-pub const HYGIENIC: u32 = 1 << 25;
+/// What a call became.
+#[derive(Clone, Copy)]
+pub struct Expansion {
+    pub first: u32,
+    /// The token behind the last one.
+    pub end: u32,
+    /// The token behind the call.
+    pub after: u32,
+}
 
-/// A macro defined in a fn: visible while `Fx::scope` of `G::nsym` leads to it. `undo` and `loops`: what was in scope
-/// at its definition.
+impl Expansion {
+    pub fn tokens(&self) -> Range<u32> {
+        self.first..self.end
+    }
+}
+
+/// A macro defined in a fn: visible while `Fx::scope` of `G::nsym` leads to it.
 pub struct LocalMac {
     pub(super) m: Rc<Macro>,
+    /// What `X::live` was before.
     pub(super) prev: u32,
+    /// How many variables and loops were in scope at its definition: lengths of `Fx::undo` and `Fx::cx`.
     pub undo: u32,
     pub loops: u32,
 }
+
+/// The textual scope of a fn, and is it in the source?
+#[derive(Clone, Copy)]
+pub(super) struct BodyScope {
+    pub scope: TextScope,
+    pub is_in_source: bool,
+}
+
 /// Size of `X::known`.
 pub(super) const KNOWN: usize = 256;
 
@@ -34,52 +54,53 @@ pub struct Unfit {
     pub kind: Fragment,
 }
 
+/// An expansion, and which call it is of, see `X::place`.
+struct Noted {
+    from: u32,
+    to: u32,
+    of: u64,
+}
+
 /// All of an `X` that borrows nothing, as `Room` is of an `Fx`.
 #[derive(Default)]
 pub struct XRoom {
-    /// See `X::of_evaluator`.
-    pub(super) of_evaluator: bool,
-    /// The piece, and the next free position in it.
-    pub(super) base: u32,
-    pub(super) end: u32,
-    pub(super) pos: u32,
-    pub(super) start: u32,
-    /// The changes to another piece since `reset`, and how many of them were made since the last `again`.
-    pub(super) jumps: Vec<Jump>,
-    pub(super) jumped: usize,
+    pub(super) space: Space,
     /// The last expansion that is no expression by what it starts with.
     pub unfit: Option<Unfit>,
-    /// What this expansion is of; those in bodies, if there are foreign macros: start, end, and what they are of.
+    /// The call that is being expanded.
     call: u32,
-    notes: Vec<(u32, u32, u64)>,
+    /// The expansions in this body, if there are foreign macros.
+    noted: Vec<Noted>,
     pub(super) matcher: Matcher,
     pub(super) lists: Lists,
     /// Expansions being read, one within the other.
     pub depth: u32,
     /// `G::lines`
     pub(super) lines: bool,
+    /// Beside each token is to be where it is from, and no context: see `expand_marked`.
     pub marks: bool,
+    /// The macros that the body defines.
     pub locals: Vec<LocalMac>,
-    /// Contexts of expansions of these that say `GLOBAL`: position, index in `locals`.
-    home_of: Vec<(Context, u32)>,
-    /// Where names are looked up: the module, the last macro of the fn in scope (+ 1), and while items are being
-    /// collected the textual scope.
+    /// Contexts of expansions of these that say `DefinedIn::Items`, each with its number in `locals`.
+    locals_of: Vec<(Context, u32)>,
+    /// The module or block in which names are looked up.
     pub module: u32,
+    /// The last of `locals` that is in scope, + 1: a slot of `Fx::scope` holds it.
     pub live: u32,
-    pub scope: Option<u32>,
+    /// While items are being collected: the textual scope of the place.
+    pub scope: Option<TextScope>,
     /// While items are collected: exported macros with a higher `Macro::order` come later, so they are not known yet.
     pub until: u32,
-    /// Is this the walk that calls foreign macros (order.rs)? Is an expression due where the call is, although there is
-    /// a `scope`?
-    pub first: bool,
-    pub expr: bool,
-    /// The textual scope of the fn (`NONE`: not looked up yet), and is it in the source?
-    pub(super) home: Cell<(u32, bool)>,
-    /// What the `use`s in bodies name, while the items there are collected: (block, name, macro), (block, `NONE`,
-    /// module) for a glob, or (block, `IS_MOD | name`, module).
-    pub uses: Vec<(u32, u32, Def)>,
-    /// What names mean: (textual scope, name, module).
-    pub(super) known: Box<[Cell<((u32, u32, u32), Option<&'static Macro>)>]>,
+    /// This is the walk that calls foreign macros, see order.rs.
+    pub calls_foreign: bool,
+    /// An expression is due where the call is, although items are being collected.
+    pub wants_expr: bool,
+    /// The textual scope of the body, once it was looked up.
+    pub(super) home: Cell<Option<BodyScope>>,
+    /// What the `use`s in bodies name, while the items there are collected.
+    pub uses: Vec<NotedUse>,
+    /// What names mean.
+    pub(super) known: Box<[Cell<Option<(Question, &'static Macro)>>]>,
 }
 
 impl std::ops::Deref for X<'_> {
@@ -106,116 +127,85 @@ impl<'g> X<'g> {
     /// wherever that is.
     pub fn of_evaluator(g: &'g G) -> Self {
         let mut x = X::new(g);
-        x.of_evaluator = true;
+        x.space.of_evaluator = true;
         x
     }
     /// All of it but the crate. Its piece goes back to that.
     pub fn put_aside(mut self) -> XRoom {
         self.reset();
-        if self.end != 0 {
-            self.note_kept();
-            self.g.mac.hands_over((self.base, self.end), None, self.g.watched);
-            self.g.mac.spare.lock().unwrap().push((self.pos, self.end));
-            (self.base, self.pos, self.start, self.end) = (0, 0, 0, 0);
-        }
+        self.give_back();
         std::mem::take(&mut self.room)
     }
     pub fn new(g: &'g G) -> Self {
-        X {
-            g,
-            room: XRoom {
-                of_evaluator: false,
-                lines: g.lines,
-                base: 0,
-                end: 0,
-                pos: 0,
-                start: 0,
-                jumps: vec![],
-                jumped: 0,
-                unfit: None,
-                call: 0,
-                notes: vec![],
-                depth: 0,
-                marks: false,
-                matcher: Matcher::default(),
-                lists: Lists::default(),
-                locals: vec![],
-                home_of: vec![],
-                module: 0,
-                live: 0,
-                scope: None,
-                until: NONE,
-                first: false,
-                expr: false,
-                home: Cell::new((NONE, false)),
-                uses: vec![],
-                known: vec![Cell::new(((NONE, 0, 0), None)); KNOWN].into(),
-            },
-        }
+        let room = XRoom {
+            lines: g.lines,
+            until: NONE,
+            known: vec![Cell::new(None); KNOWN].into(),
+            ..XRoom::default()
+        };
+        X { g, room }
     }
     /// Forgets all expansions.
     #[inline]
     pub fn reset(&mut self) {
-        if self.g.lint.keeps() && self.pos != self.base {
+        if self.g.lint.keeps() && self.space.is_used() {
             self.keep();
         }
-        // Straight behind `again` the same body is read once more, and is to come to the same pieces.
-        if self.pos != self.base || self.jumped != 0 {
-            self.jumps.clear();
-            self.jumped = 0;
-        }
+        self.space.forget_jumps();
         self.go_back();
         self.unfit = None;
         self.depth = 0;
-        self.home.set((NONE, false));
-        self.notes.clear();
+        self.home.set(None);
+        self.noted.clear();
         if !self.locals.is_empty() {
             self.locals.clear();
-            self.home_of.clear();
+            self.locals_of.clear();
         }
     }
-    /// The macro in `locals` that the context at `c` is of, or `GLOBAL`.
+    /// The number in `locals` of the macro that wrote the tokens of `c`, if it is one of the fn.
     #[inline]
-    pub fn def_of(&self, c: Context) -> u32 {
-        let l = self.g.defined_at(c);
-        if l < HYGIENIC {
-            l
-        } else if self.home_of.is_empty() {
-            GLOBAL
-        } else {
-            self.home_of.iter().rev().find(|x| x.0 == c).map_or(GLOBAL, |x| x.1)
+    pub fn local_of(&self, c: Context) -> Option<u32> {
+        match self.g.defined_in(c) {
+            DefinedIn::Body(number) => Some(number),
+            _ => self
+                .locals_of
+                .iter()
+                .rev()
+                .find(|(context, _)| *context == c)
+                .map(|(_, number)| *number),
         }
     }
     pub fn pos(&self) -> u32 {
-        self.pos
+        self.space.pos
     }
     /// Starts an expansion of the call at `call` with one context per entry of `ctxs`. `body`: where the macro is.
-    pub(super) fn begin(&mut self, call: u32, at: u32, body: BodyOf, ctxs: &[Option<Context>]) {
-        self.start = self.pos;
+    pub(super) fn begin(&mut self, call: u32, defined_in: DefinedIn, body: BodyOf, ctxs: &[Option<Context>]) {
+        self.space.start = self.space.pos;
         self.call = call;
         self.need(2 * ctxs.len() as u32);
         for c in ctxs {
-            self.set(self.pos, call, Side::within(*c));
-            self.set(self.pos + 1, tok(63, at), Side::place(0));
-            self.g.side.set(self.pos as usize + 1, body.pack());
-            self.pos += 2;
+            self.set(self.space.pos, call, Side::within(*c));
+            self.set(self.space.pos + 1, tok(CONTEXT, defined_in.pack()), Side::place(0));
+            self.g.side.set(self.space.pos as usize + 1, body.pack());
+            self.space.pos += 2;
         }
     }
     /// The first token of the expansion, after `n` contexts, and its end.
     pub(super) fn done(&mut self, n: usize) -> (u32, u32) {
         self.own1(k::EOF);
         if self.g.mac.procs.peek() {
-            self.note();
+            self.note_expansion();
         }
-        (self.start + 2 * n as u32, self.pos - 1)
+        (self.space.start + 2 * n as u32, self.space.pos - 1)
     }
     #[cold]
-    fn note(&mut self) {
+    fn note_expansion(&mut self) {
         let of = self.place(self.call);
         if self.scope.is_some() {
-            crate::pm::note(self.start, self.pos, of);
+            crate::pm::note(self.space.start, self.space.pos, of);
         } else {
-            self.room.notes.push((self.room.start, self.room.pos, of));
+            let (from, to) = (self.space.start, self.space.pos);
+            self.noted.push(Noted { from, to, of });
         }
     }
     /// Which token is at `p`, however often and wherever the macros that made it are expanded: a hash.
@@ -223,13 +213,11 @@ impl<'g> X<'g> {
     pub fn place(&self, p: u32) -> u64 {
         let mix = |a, b| crate::util::mix(a ^ 0x243f_6a88_85a3_08d3, b ^ 0x9E37_79B9_7F4A_7C15);
         if p >= X0 {
-            let i = self.notes.partition_point(|x| x.0 <= p);
-            if let Some((s, of)) = if i > 0 && p < self.notes[i - 1].1 {
-                Some((self.notes[i - 1].0, self.notes[i - 1].2))
-            } else {
-                crate::pm::made(p)
-            } {
-                return mix(of, (p - s) as u64);
+            let before = self.noted.partition_point(|made| made.from <= p);
+            let noted = self.noted[..before].last().filter(|made| p < made.to);
+            let made = noted.map(|made| (made.from, made.of)).or_else(|| crate::pm::made(p));
+            if let Some((from, of)) = made {
+                return mix(of, (p - from) as u64);
             }
         }
         mix(1, p as u64)
@@ -245,7 +233,7 @@ impl<'g> X<'g> {
         let Some(sym) = g.new_name(s) else {
             fail(q, "invalid format string")
         };
-        self.begin(q, GLOBAL, BodyOf::NO_TEXT, &[None]);
+        self.begin(q, DefinedIn::Items, BodyOf::NO_TEXT, &[None]);
         // `{in}` is `r#in`.
         self.push(
             tok(
@@ -260,36 +248,37 @@ impl<'g> X<'g> {
         );
         self.done(1)
     }
-    /// Expands the call at `p`: the first token of the expansion, its end, and the position after the call.
-    pub fn call(&mut self, p: u32) -> (u32, u32, u32) {
-        let (m, q, open) = self.find(p);
-        let m = m.unwrap_or_else(|| Found::Shared(self.tucked(p, q)));
-        if self.depth >= self.g.limit() {
-            fail(q, format!("recursion limit reached while expanding `{}!`", self.g.name(self.g.tok(q).payload())));
+    /// Expands the call at `p`.
+    pub fn call(&mut self, p: u32) -> Expansion {
+        let g = self.g;
+        let Call { found, name, open } = self.find(p);
+        let m = found.unwrap_or_else(|| self.tucked(p, name));
+        if self.depth >= g.limit() {
+            fail(name, format!("recursion limit reached while expanding `{}!`", g.name(g.tok(name).payload())));
         }
+        let after = g.behind_tree(open);
         // Those that made items are read as they are.
-        let made = self.g.made_near(p);
+        let made = g.made_near(p);
         if !made.is_empty() {
-            if let Ok(i) = made.binary_search_by_key(&p, |x| x.0) {
-                let x = made[i];
-                // It was made before the fns were read, so its contexts say `GLOBAL`. That is right for the items in
-                // it, whose bodies are read by others.
-                let at = m.at.load(Relaxed);
-                if at < HYGIENIC {
+            if let Ok(i) = made.binary_search_by_key(&p, |made| made.0) {
+                let (_, first, end) = made[i];
+                // It was made before the fns were read, so its contexts say `DefinedIn::Items`. That is right for the
+                // items in it, whose bodies are read by others.
+                if let DefinedIn::Body(number) = m.defined_in() {
                     for i in 1..=m.ctxs.len() as u32 {
-                        self.home_of.push((Context(x.1 - 2 * i), at));
+                        self.locals_of.push((Context(first - 2 * i), number));
                     }
                 }
-                return (x.1, x.2, open + self.g.tok(open).payload() + 1);
+                return Expansion { first, end, after };
             }
         }
-        let (a, b) = self.expand(&m, q, open);
-        (a, b, open + self.g.tok(open).payload() + 1)
+        let (first, end) = self.expand(&m, name, open);
+        Expansion { first, end, after }
     }
     /// Defines the `macro_rules!` at `p` in a fn; returns what `live` becomes, and the position after it.
     pub fn local(&mut self, p: u32, undo: u32, loops: u32) -> (u32, u32) {
         let Definition { name, open, after } = rules(self.g, p);
-        let m = define(self.g, name, open, self.locals.len() as u32, self.depth);
+        let m = define(self.g, name, open, DefinedIn::Body(self.locals.len() as u32), self.depth);
         self.room
             .locals
             .push(LocalMac { m: Rc::new(m), prev: self.room.live, undo, loops });
@@ -317,7 +306,7 @@ impl<'g> X<'g> {
         for rule in &m.rules {
             if self.matcher.fits(g, rule, given.clone(), call) {
                 self.check_unused(rule);
-                self.begin(call, m.at.load(Relaxed), BodyOf { open: m.open, inner: m.inner }, &m.ctxs);
+                self.begin(call, m.defined_in(), BodyOf { open: m.open, inner: m.inner }, &m.ctxs);
                 self.write(m, rule);
                 return self.done(m.ctxs.len());
             }
@@ -352,7 +341,7 @@ impl<'g> X<'g> {
         let g = self.g;
         let rule = m.rules.iter().find(|rule| self.matcher.fits(g, rule, open + 1..end, call))?;
         self.check_unused(rule);
-        self.begin(call, GLOBAL, BodyOf { open: m.open, inner: false }, ctxs);
+        self.begin(call, DefinedIn::Items, BodyOf { open: m.open, inner: false }, ctxs);
         self.write(m, rule);
         Some(self.done(ctxs.len()))
     }

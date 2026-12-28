@@ -1087,7 +1087,7 @@ pub fn close(g: &G, q: u32) -> u32 {
 /// the space for expansions there are others behind the ends of pieces, whichever were given up: these are left out.
 pub fn regions_kept(g: &G) -> Vec<(u32, u32)> {
     let mut all = regions(g, false);
-    all.extend(g.mac.kept());
+    all.extend(g.mac.space.kept());
     all
 }
 /// The tokens of the program: of each file, and with `made` all that macros have made, also what was given up. That
@@ -1240,7 +1240,7 @@ pub fn head(g: &G, mut q: u32) -> u32 {
 /// The levels in the attributes of the program, or in those that macros have made.
 fn levels(g: &G, made: bool) -> Vec<Rule> {
     let mut l = vec![];
-    for (a, b) in if made { g.mac.kept() } else { regions(g, false) } {
+    for (a, b) in if made { g.mac.space.kept() } else { regions(g, false) } {
         // Groups that are open, with their ends.
         let (mut up, mut q) = (vec![(a, b)], a);
         while q < b {
@@ -1442,7 +1442,7 @@ pub fn finish(g: &G) -> Vec<(CompileError, bool)> {
     lint.gather();
     let mut found = std::mem::take(&mut *lint.found.lock().unwrap());
     if g.watched {
-        let kept = g.mac.kept();
+        let kept = g.mac.space.kept();
         let is_kept = |q: u32| kept.iter().any(|x| (x.0..x.1).contains(&q));
         let lost = found.iter().find(|x| x.0 >= X0 && !is_kept(x.0));
         assert!(lost.is_none(), "others may have written over the place of a lint: {:?}", lost);
