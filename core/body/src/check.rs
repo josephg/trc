@@ -695,7 +695,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Result<T, Problem>,
     ) -> Option<T> {
         let scope = self.scope_id();
-        let holes = std::mem::take(&mut self.s.holes_of_type);
+        let holes = self.s.holes_of_type.clone();
         read(&mut TyParser::new(self.sol, scope, &self.s.tape, start).written(holes)).ok()
     }
     /// The same for a borrow checker: if one wants to know.

@@ -166,7 +166,8 @@ impl<W: Door> Check<'_, '_, W> {
     /// The path that was read last leads there.
     pub fn tell_path(&mut self, to: PathTo) {
         if self.tells_here() {
-            for (part, ty) in std::mem::take(&mut self.s.path_types) {
+            let named: Vec<_> = self.s.path_types.drain(..).collect();
+            for (part, ty) in named {
                 self.tell(Tell::Named(to, part, ty))
             }
         }
