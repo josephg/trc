@@ -1,5 +1,5 @@
 //! Who read what.
-use crate::{fact::Table, ids::*, Map, World};
+use crate::{ids::*, Map};
 
 /// An array sorted by what was read, and later entries beside it. Entries are hints: the reader may have been made
 /// again since, without reading this. Whoever comes to it once too often finds that nothing has changed.
@@ -12,38 +12,38 @@ pub(crate) struct Readers {
     later_count: usize,
 }
 impl Readers {
-    pub fn new<W: World>(facts: &Table<W>) -> Readers {
-        let all = || {
-            facts.iter().flat_map(|(id, fact)| {
-                fact.made()
-                    .into_iter()
-                    .flat_map(move |made| made.reads.iter().map(move |r| (*r, id)))
-            })
-        };
-        let count: usize = facts
-            .iter()
-            .filter_map(|(_, fact)| fact.made())
-            .map(|made| made.reads.len())
-            .sum();
-        let bits = (count.max(64) / 2).next_power_of_two().trailing_zeros();
-        let mut starts = vec![0u32; (1 << bits) + 1];
-        for (read, _) in all() {
-            starts[read.place(bits) + 1] += 1;
+    /// Sorts all there are, by counting, so it takes as long as there are entries. `each` names them, in the same order
+    /// each time. The arrays are used again: they are the largest there are, and if each time new ones were made beside
+    /// the old, small blocks would settle in the holes, and the process would grow by an array each time.
+    /// `about`: how many there may be.
+    pub fn sort_anew(&mut self, about: usize, each: impl Fn(&mut dyn FnMut(Read, FactId))) {
+        let bits = (about.max(64) / 2).next_power_of_two().trailing_zeros();
+        let places = 1 << bits;
+        self.later.clear();
+        self.later_count = 0;
+        // Counted two places further on: so each place can be filled from its beginning, and ends as the next begins.
+        self.starts.clear();
+        self.starts.resize(places + 2, 0);
+        each(&mut |read, _| self.starts[read.place(bits) + 2] += 1);
+        for i in 2..self.starts.len() {
+            self.starts[i] += self.starts[i - 1];
         }
-        for i in 1..starts.len() {
-            starts[i] += starts[i - 1];
+        let count = self.starts[places + 1] as usize;
+        if self.entries.capacity() < count || self.entries.capacity() / 2 > count + 1024 {
+            // The old array goes first, and a little room keeps the next ones from needing another.
+            self.entries = Vec::new();
+            self.entries.reserve_exact(count + count / 8);
         }
-        let Some(filler) = facts.numbers().next() else {
-            return Readers::default();
-        };
-        let mut entries = vec![(Read::from(filler), filler); count];
-        let mut next = starts.clone();
-        for (read, reader) in all() {
-            let at = &mut next[read.place(bits)];
-            entries[*at as usize] = (read, reader);
+        self.entries.clear();
+        each(&mut |read, reader| {
+            if self.entries.is_empty() {
+                self.entries.resize(count, (read, reader));
+            }
+            let at = &mut self.starts[read.place(bits) + 1];
+            self.entries[*at as usize] = (read, reader);
             *at += 1;
-        }
-        Readers { starts, entries, later: Map::default(), later_count: 0 }
+        });
+        self.starts.pop();
     }
     pub fn of(&self, read: Read) -> impl Iterator<Item = FactId> + '_ {
         let sorted = if self.starts.is_empty() {
@@ -59,8 +59,47 @@ impl Readers {
         self.later.entry(read).or_default().push(reader);
         self.later_count += 1;
     }
+    pub fn len(&self) -> usize {
+        self.entries.len() + self.later_count
+    }
     /// Are there so many later ones that sorting all anew pays?
     pub fn is_untidy(&self) -> bool {
         self.later_count > self.entries.len() / 4 + 1024
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sorted anew again and again, with a few more or fewer: the answers are right, and the arrays stay where they
+    /// are.
+    #[test]
+    fn arrays_that_stay() {
+        let mut readers = Readers::default();
+        let mut places = vec![];
+        for round in 0..40u32 {
+            let count = 10_000 + round * 7919 % 500;
+            let all = |f: &mut dyn FnMut(Read, FactId)| {
+                (0..count).for_each(|i| f(FactId::new(i % 700).into(), FactId::new(i * 3 + round)))
+            };
+            readers.sort_anew(readers.len(), all);
+            assert_eq!(readers.len(), count as usize);
+            for read in 0..710 {
+                let read = Read::from(FactId::new(read));
+                let mut expected = vec![];
+                all(&mut |r, reader| expected.extend((r == read).then_some(reader)));
+                assert_eq!(readers.of(read).collect::<Vec<_>>(), expected);
+            }
+            for i in 0..100 {
+                readers.add(FactId::new(i).into(), FactId::new(i));
+            }
+            places.push((readers.starts.as_ptr(), readers.entries.as_ptr()));
+        }
+        // The first time nobody knew how many there would be.
+        assert!(places[1..].iter().all(|place| *place == places[1]), "{places:?}");
+        // One that has become far too large goes.
+        readers.sort_anew(1000, |f| (0..1000).for_each(|i| f(FactId::new(i).into(), FactId::new(i))));
+        assert!(readers.entries.capacity() < 2000);
     }
 }
