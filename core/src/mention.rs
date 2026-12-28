@@ -158,7 +158,7 @@ pub fn walk(g: &G, lib: bool) -> Vec<CompileError> {
     if l.is_empty() {
         return vec![];
     }
-    let _shown = Shown(show(true));
+    let _shown = Shown::set(true);
     let r = from(g, l);
     // Does the program need the fn where that is?
     match g.main.peek() {
@@ -169,7 +169,7 @@ pub fn walk(g: &G, lib: bool) -> Vec<CompileError> {
 /// The first error of what `main` and the exported fns of the crate need, whether code for it is left or not.
 #[cold]
 pub fn main(g: &G) -> Option<CompileError> {
-    let _shown = Shown(show(true));
+    let _shown = Shown::set(true);
     let mut l: Vec<Item> = g
         .exports
         .lock()
@@ -191,11 +191,10 @@ fn from(g: &G, todo: Vec<Item>) -> Vec<CompileError> {
         if !w.seen.insert(i) {
             continue;
         }
-        crate::ceval::ran();
         // Only what a constant says is an error here: all else is found where code is made.
         if let Err(mut e) = guard(|| w.visit(i)) {
             w.fx = None;
-            if matches!(i, Item::Const(..)) && crate::ceval::ran() {
+            if matches!(i, Item::Const(..)) && e.is_of_run {
                 g.blame(&mut e);
                 w.errs.push(e);
             }

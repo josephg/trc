@@ -1561,7 +1561,7 @@ impl<'g> Fx<'g> {
             // Numbers come first. If all are, the order does not show.
             let l = g.fields.slice(ad.f0, ad.nf as usize);
             let first = if l.len() > 1 && !l.iter().all(|f| f.ty.is_prim()) {
-                crate::ceval::scalars(g, &ad)
+                crate::fields::numbers(g, &ad)
             } else {
                 vec![]
             };

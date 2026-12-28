@@ -138,6 +138,8 @@ pub mod opaque;
 mod ops;
 #[path = "pat.rs"]
 mod pat;
+#[path = "promotable.rs"]
+mod promotable;
 #[path = "skel.rs"]
 mod skel;
 #[path = "slots.rs"]
@@ -535,6 +537,14 @@ pub struct Fx<'g> {
     pub x: Box<X<'g>>,
     pub room: Room,
 }
+/// Is a place behind a pointer in a constant to be left as its address?
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Behind {
+    No,
+    Asked,
+    /// It was asked, and there is one.
+    Found,
+}
 /// All of an `Fx` that borrows nothing: a thread keeps it from one crate to the next.
 pub struct Room {
     /// See `both_ways`.
@@ -769,7 +779,7 @@ pub struct Room {
     d: drops::Drops,
     pclos: Vec<clo::PClo>,
     iconsts: Vec<iconst::IConst>,
-    early: Vec<(u32, Expansion)>, // macro calls that `prom_primary` has expanded: where, and what `expand` says
+    early: Vec<(u32, Expansion)>, // macro calls that promotable.rs has expanded: where, and what `expand` says
     roots: Vec<(Ref, Ty)>,        // addresses of constants that are not known yet, and their types
     /// What the references lead to that a constant in a pattern is being followed through.
     cpin: Vec<(u32, u32, Ty)>,
@@ -921,9 +931,8 @@ pub struct Room {
     /// `auto_in`.
     held: Vec<(Ty, Vec<Ty>)>,
     unheld: std::cell::RefCell<Vec<Ty>>,
-    /// Of an operand that `apart` reads: 1 a place behind a pointer in a constant is to be left as its address, 2 it
-    /// was one.
-    bhd: u8,
+    /// Of an operand that `apart` reads.
+    bhd: Behind,
     /// What `leans` has found for a trait and a kind of type.
     leaning: std::collections::HashMap<(TraitId, u32), bool>,
     seenp: Vec<Ty>, // opaque associated types whose bounds are in `env`
@@ -1020,8 +1029,6 @@ pub struct Room {
     is_coro: bool,
     /// An `AsyncFn` bound is being looked at, for which closures will do whose futures refer to them.
     lend_ok: bool,
-    /// The type of the operand that `prom_unary` read last.
-    pt: Ty,
     /// Behind `&mut`: what is here must be a new value.
     mutp: u32,
     /// Where the operand of the `&*` being read begins, or `NONE` once that has been promoted.
@@ -1365,7 +1372,7 @@ impl<'g> Fx<'g> {
                 goals: vec![],
                 proofs: vec![],
                 waits: 0,
-                bhd: 0,
+                bhd: Behind::No,
                 loose: (0, vec![]),
                 behind: 0,
                 base_of: (0, E::new(Ty::NONE, Unit)),
@@ -1417,7 +1424,6 @@ impl<'g> Fx<'g> {
                 aout: Ty::NONE,
                 is_coro: false,
                 lend_ok: false,
-                pt: t::UNIT,
                 mutp: 0,
                 lent_star: 0,
                 block_start: 0,
@@ -1601,7 +1607,7 @@ impl<'g> Fx<'g> {
         self.base_of.0 = 0;
         (self.rawp, self.neg, self.eqp) = (NONE, NONE, NONE);
         (self.kpath, self.counted, self.branch) = ((0, 0), (0, 0), (0, 0));
-        (self.none, self.unsure, self.bhd) = (false, false, 0);
+        (self.none, self.unsure, self.bhd) = (false, false, Behind::No);
         (self.pfi, self.chosen, self.smut) = (0, 0, 0);
         self.last_text.0 = NOREF;
         self.others.clear();

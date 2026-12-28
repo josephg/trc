@@ -1,0 +1,150 @@
+//! Constants without a name: lengths of arrays, discriminants and constant arguments.
+use super::{machine::Destination, place::Place, *};
+
+/// A parameter `T`, and the type that stands for it.
+#[derive(Clone, Copy)]
+pub struct TypeParam {
+    pub name: u32,
+    pub ty: Ty,
+}
+/// What a constant without a name may use of the item around it.
+#[derive(Clone, Copy)]
+pub struct Around<'a> {
+    pub self_ty: Ty,
+    /// The trait of the impl, and its arguments.
+    pub own: Option<TraitId>,
+    pub owna: Ty,
+    /// The type parameters in scope. Only the `n` of `[x; n]` may name them.
+    pub params: &'a [TypeParam],
+    /// What holds for these, with all that follows from it.
+    pub bounds: &'a [Bound],
+}
+impl Around<'_> {
+    pub fn of_type(self_ty: Ty) -> Self {
+        Around { self_ty, own: None, owna: Ty::NONE, params: &[], bounds: &[] }
+    }
+}
+
+/// The expression at token `p`, of type `ty`, in the scope of an item.
+#[derive(Clone, Copy)]
+pub struct Unnamed<'a> {
+    pub p: u32,
+    pub module: ModId,
+    pub around: Around<'a>,
+    pub ty: Ty,
+    /// It is a single operand, so what is behind it does not belong to it.
+    pub is_operand: bool,
+}
+impl Unnamed<'_> {
+    /// Its value, of a scalar type, and the position after it.
+    pub fn number(&self, g: &G) -> (i128, u32) {
+        let _apart = apart();
+        let (mut fx, v, behind) = self.read(g);
+        let is_run = fx.b.insts.iter().any(|i| i.op() != op::NOP);
+        // Else it is known without running anything.
+        let v = v.filter(|_| !is_run).map(|v| v as i128).unwrap_or_else(|| {
+            let value = self.run(g, &mut fx);
+            if wide::is_wide(self.ty) {
+                wide_at(value) as i128
+            } else {
+                value.scalar(0, g.layout(self.ty).kind) as i128
+            }
+        });
+        (v, behind)
+    }
+    /// The same of a type that is no number, as a constant argument: see `Fx::adt_const`.
+    #[cold]
+    pub fn argument(&self, g: &G) -> Ty {
+        let _apart = apart();
+        let (mut fx, ..) = self.read(g);
+        argument(self.run(g, &mut fx), self.p, 0)
+    }
+    /// What it takes to run it, the value if that is known already, and the position after it.
+    fn read<'g>(&self, g: &'g G) -> (Evaluator<'g>, Option<i64>, u32) {
+        let mut fx = Evaluator::new(g);
+        let mut behind = self.p;
+        let v = twice(&mut fx, |fx| {
+            fx.reset();
+            if self.module < g.root.peek() {
+                fx.drops_on();
+            }
+            (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (self.p, self.module, true, true, true);
+            fx.enter_around(&self.around);
+            let v = if self.is_operand {
+                fx.const_one(self.ty)
+            } else {
+                fx.const_init(self.ty)
+            };
+            behind = fx.p;
+            v
+        });
+        fx.finish();
+        (fx, v, behind)
+    }
+    fn run<'g>(&self, g: &'g G, fx: &mut Fx) -> Place<'g> {
+        fx.store_init(self.ty);
+        let o = turn::outer(g, || run_read(g, fx, self.p, Destination::Fresh));
+        valid::check(g, self.ty, o, self.p);
+        Place::whole(g, o, self.ty)
+    }
+}
+
+/// As long as this lives, what this thread reads is of no constant or fn that has a name.
+fn apart() -> (crate::pre::Reading, Shown) {
+    (crate::pre::Reading::none(), Shown::set(false))
+}
+
+/// The value of an `i128` or `u128` that is a constant argument.
+pub fn wide_of(g: &G, v: Ty) -> u128 {
+    let Some(Tk::Val(_, a, b)) = g.itself(v) else {
+        unreachable!()
+    };
+    let word = |bits: u32| g.num(Ty::of_bits(bits)) as u64 as u128;
+    word(a) | word(b) << 64
+}
+fn wide_at(value: Place) -> u128 {
+    value.word(0, 8) as u128 | (value.word(8, 8) as u128) << 64
+}
+/// `value` as a constant argument, for the one at `tk`. It is so `deep` in that.
+fn argument(value: Place, tk: u32, deep: u32) -> Ty {
+    if deep > 200 {
+        fail(tk, "constant cannot be used as pattern: it contains itself, or is nested too deeply");
+    }
+    let (g, ty) = (value.g, value.ty);
+    let list = |l: Vec<Ty>| g.intern(Tk::Val(ty, g.intern_tuple(&l).bits(), 0));
+    let elements =
+        |of: Place, n: u32, el: Ty| list((0..n).map(|i| argument(of.element(i, el), tk, deep + 1)).collect());
+    if mods(ty) != 0 {
+        let to = g.deref(ty).1;
+        let behind = match value.address(0) {
+            Some((x, at)) => Place { g, ob: g.ob(x as usize), at, ty: to },
+            None => Place::nowhere(g, to),
+        };
+        let n = || value.word(g.pw, g.pw) as u32;
+        return match g.kind(to) {
+            _ if to == t::STR => elements(behind, n(), t::U8),
+            Tk::Slice(el) if mods(to) == 0 => elements(behind, n(), el),
+            _ => list(vec![argument(behind, tk, deep + 1)]),
+        };
+    }
+    if wide::is_wide(ty) {
+        return g.val128(ty, wide_at(value));
+    }
+    let kind = g.layout(ty).kind;
+    if (t::BOOL..t::STR).contains(&ty) || kind != 0 && g.is_cenum(ty) {
+        return g.val(ty, value.scalar(0, kind));
+    }
+    if let Some(Tk::Array(el, n)) = g.itself(ty) {
+        return elements(value, n.or_many(), el);
+    }
+    let is = g.adt(ty).filter(|a| a.is_enum()).map(|a| {
+        if a.nvariants == 1 {
+            a.variants
+        } else {
+            value.variant().unwrap()
+        }
+    });
+    let fields = g.all_fields(ty).into_iter().filter(|f| f.0 == is);
+    let fields = fields.map(|(_, i, of)| argument(value.part(g.field_off(ty, i) as u32, of), tk, deep + 1));
+    list(is.map(|v| g.val(t::U32, v.bits() as i64)).into_iter().chain(fields).collect())
+}

@@ -8,8 +8,10 @@ impl<'g> Fx<'g> {
         if al.state.peek() == AliasIs::NotWellFormed {
             let at = self.p - 1;
             al.state.set(AliasIs::Unread);
-            let e = guard(|| self.alias_ty(a));
-            fail(at, e.err().map_or("a type that is not well-formed".into(), |e| e.msg));
+            match guard(|| self.alias_ty(a)) {
+                Ok(_) => fail(at, "a type that is not well-formed"),
+                Err(e) => CompileError { is_of_run: e.is_of_run, ..CompileError::new(at, e.msg) }.raise(),
+            }
         }
         if al.state.peek() == AliasIs::Read {
             if al.bad.peek() != t::UNIT {
@@ -274,7 +276,6 @@ impl<'g> Fx<'g> {
             if g.aliases[a].state.peek() == AliasIs::Read {
                 continue;
             }
-            crate::ceval::ran();
             let read = |fx: &mut Self| {
                 fx.reset();
                 (fx.missed, fx.bad) = (1, t::UNIT);
@@ -290,7 +291,7 @@ impl<'g> Fx<'g> {
             let Err(e) = guard(|| read(self)) else { continue };
             if g.old.making
                 || g.aliases[a].state.peek() != AliasIs::Reading
-                || !(crate::ceval::ran()
+                || !(e.is_of_run
                     || e.msg.starts_with("constant evaluation overflows")
                     || e.msg.starts_with("attempt to ")
                     || e.msg.starts_with("the size for values of")

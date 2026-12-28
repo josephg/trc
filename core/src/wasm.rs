@@ -2566,8 +2566,8 @@ impl Wasm {
             }
             op::PICK => {
                 let k = b.insts[ri(x)];
-                let own =
-                    g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b)))].holds != 0;
+                let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b)))].holds
+                    != Holds::NOTHING;
                 self.take2(b, x, y, I32);
                 self.i32(own as i32 ^ 1);
                 self.op(0x1b);

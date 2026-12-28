@@ -556,7 +556,7 @@ impl Placed<'_> {
                     obj: Told::new(0),
                     scalar: Told::new(false),
                     over: Told::new(false),
-                    holds: Told::new(0),
+                    holds: Told::new(Holds::NOTHING),
                     igt,
                     home,
                     np,
