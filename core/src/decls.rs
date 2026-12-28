@@ -41,10 +41,11 @@ pub fn sig_batch(g: &G, fx: &mut Fx, fs: impl Iterator<Item = FnId>, lazy: bool)
             }
         }
         lists.push((f, before.0, out.len() - before.0));
-        // It is read again, from the bounds that it had, and finds out again whether it is `LEAK`.
+        // It is read again, from the bounds that it had, and finds out again whether it leaks.
         if fx.deferred {
             late.push(f);
-            g.fns.at(f).vis &= !glob::LEAK;
+            let vis = &mut g.fns.at(f).vis;
+            *vis = vis.leaking(false);
             if fx.sigf.last().is_some_and(|x| x.0 == f) {
                 fx.sigf.pop();
             }
@@ -239,7 +240,7 @@ pub fn read_trait(g: &G, i: TraitId) {
 }
 
 fn traits(g: &G) {
-    if g.core.peek().0 == g.root.peek() {
+    if g.is_core() {
         for i in 0..NBT.bits() {
             trait_bounds(g, TraitId::at(i));
         }
@@ -690,7 +691,7 @@ pub fn signatures(g: &G, lib: bool) {
     }
     let same_names = impl_headers(g, &mut fx, impls);
     let first_derived = TImplId::new(g.timpls.len());
-    if g.core.peek().0 != 0 {
+    if g.has_our_core() {
         subt(" headers");
         g.alone(|| derives(g));
         subt(" derives");
@@ -1194,7 +1195,7 @@ fn constants(g: &G, fx: &mut Fx, lib: bool, needs_std: bool, traits: bool) {
             }
         }
     }
-    if g.core.peek().0 != 0 {
+    if g.has_our_core() {
         let sync = g.lang_tr(La::SYNC);
         for c in own_consts(g) {
             if c.kind == ConstKind::Static && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty.peek(), 0) {

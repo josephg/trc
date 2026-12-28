@@ -1228,7 +1228,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn const_stable(&self, f: FnId) {
         if self.past()
-            || !self.asked_once(f.bits(), NEWCONST, || crate::collect::const_unstable(self.g, f, self.p))
+            || !self.asked_once(f.def(), NEWCONST, || crate::collect::const_unstable(self.g, f, self.p))
             || !crate::collect::by_hand(self.g, self.p - 1)
         {
             return;
@@ -1271,8 +1271,9 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(crate) fn const_cmp(&mut self, tr: TraitId, a: Ty, b: Ty) {
         let g = self.g;
-        let std = g.names.get(0, s::STD).ty;
-        if self.past() || !g.own(self.p) || self.of_lib() || dk(std) == d::MOD && di(std) as u32 == g.core.peek().0 {
+        let std = g.names.get(ModId::TOP, s::STD).ty;
+        if self.past() || !g.own(self.p) || self.of_lib() || dk(std) == d::MOD && ModId::of(std) == g.core.peek().first
+        {
             return;
         }
         let args = self.tuple(&[a, b]);

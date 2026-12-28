@@ -1186,11 +1186,11 @@ impl Around<'_> {
     }
 }
 /// Evaluates the expression at `p`, of scalar type `ty`, in the scope of an item. Returns the position after it, too.
-pub fn anon(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) -> (i64, u32) {
+pub fn anon(g: &G, p: u32, module: ModId, around: Around, ty: Ty, one: bool) -> (i64, u32) {
     let (v, p) = anon128(g, p, module, around, ty, one);
     (v as i64, p)
 }
-pub fn anon128(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) -> (i128, u32) {
+pub fn anon128(g: &G, p: u32, module: ModId, around: Around, ty: Ty, one: bool) -> (i128, u32) {
     let r = anon_obj(g, p, module, around, ty, one, true);
     let v = r.0.map(|v| v as i128).unwrap_or_else(|| {
         let o = g.ob(r.2 as usize);
@@ -1205,7 +1205,7 @@ pub fn anon128(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) ->
     (v, r.1)
 }
 /// The number if it is known without running anything, or with `num` false always the object; and the token behind.
-fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
+fn anon_obj(g: &G, p: u32, module: ModId, around: Around, ty: Ty, one: bool, num: bool) -> (Option<i64>, u32, u32) {
     let _none = crate::pre::Reading::none();
     let _shown = Shown(crate::glob::show(false));
     let mut fx = evaluator(g);
@@ -1236,7 +1236,7 @@ fn anon_obj(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool, num: 
 }
 /// The constant argument at `p`, of a type that is no number: see `Fx::adt_const`.
 #[cold]
-pub fn anon_tree(g: &G, p: u32, module: u32, around: Around, ty: Ty, one: bool) -> Ty {
+pub fn anon_tree(g: &G, p: u32, module: ModId, around: Around, ty: Ty, one: bool) -> Ty {
     let o = anon_obj(g, p, module, around, ty, one, false).2;
     tree(g, ty, g.ob(o as usize), 0, p, 0)
 }
@@ -1492,7 +1492,7 @@ fn read_fields(g: &G, adt: AdtId) {
             } else if g.tok(p) == kw(s::PUB) {
                 crate::definitions::no_visibility(g, p, crate::definitions::OF_ENUM)
             } else {
-                0
+                ModId::TOP
             };
             let name = if kind == Form::Named {
                 if g.tok(p).kind() != k::IDENT || g.tok(p + 1) != k::COLON {
@@ -1543,7 +1543,7 @@ fn read_fields(g: &G, adt: AdtId) {
                 fail(p - 2, format!("field `{}` is already declared", g.name(name)));
             }
             let leak = g.hidden(ty, if a.is_enum() { a.vis } else { vis }).is_some();
-            l.push(Field { name, ty, off: Told::new(0), vis: vis | if leak { LEAK } else { 0 } });
+            l.push(Field { name, ty, off: Told::new(0), vis: Vis::from(vis).leaking(leak) });
             p = fx.p;
             if p < end {
                 if g.tok(p) != k::COMMA {
@@ -1889,7 +1889,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> KInstId {
         let k2 = &g.consts[c2];
         r.obj.put(k2.obj.peek());
         (r.scalar, r.val, r.holds, r.over) =
-            (k2.scalar.peek(), k2.val.peek(), k2.holds.peek(), k2.name == s::REF && k2.vis.peek() != 0);
+            (k2.scalar.peek(), k2.val.peek(), k2.holds.peek(), k2.name == s::REF && k2.over.peek());
     } else if (c2, a2) != (c, args) {
         let x = g.kinsts[inst(g, c2, a2)].clone();
         (r.scalar, r.val, r.obj, r.holds) = (x.scalar, x.val, x.obj, x.holds);
@@ -2031,7 +2031,7 @@ pub fn settle_value(g: &G, c: ConstId, b: &mut Body, cmut: bool, late: bool) {
     let (obj, over) = run1(g, &ir, &[], k.tok, true, NONE, promoted(g, c));
     later(g);
     if over {
-        k.vis.set(1);
+        k.over.set(true);
     }
     valid(g, k.ty.peek(), obj, k.tok);
     if cmut {

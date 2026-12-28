@@ -4,7 +4,7 @@ use super::*;
 /// `MACSYM | name` in the names table: macros by path. The definition is `d::MACRO` with an index in `Shared::list`.
 pub const MACSYM: u32 = 1 << 27;
 /// Owner of the names of the macros of `core`.
-pub const CORE: u32 = 0;
+pub const CORE: ModId = ModId::TOP;
 
 /// A macro that is called.
 #[derive(Clone)]
@@ -38,7 +38,7 @@ pub struct Call {
 /// What a `use` in a body brings, while the items there are collected.
 pub struct NotedUse {
     /// The block it is in.
-    pub block: u32,
+    pub block: ModId,
     pub brings: Brings,
     /// The macro, or the module.
     pub def: Def,
@@ -65,13 +65,13 @@ pub enum Brings {
 pub(super) struct Question {
     scope: TextScope,
     name: u32,
-    module: u32,
+    module: ModId,
 }
 
 impl<'g> X<'g> {
     /// From now on names are looked up in this module, or block, and textual scope, as they are for macro number
     /// `until` in the order of the source: see `X::until`.
-    pub fn look_from(&mut self, module: u32, scope: TextScope, until: u32) {
+    pub fn look_from(&mut self, module: ModId, scope: TextScope, until: u32) {
         (self.module, self.scope, self.until) = (module, Some(scope), until);
     }
     /// The macros of the fn that are in scope, from the last one on.
@@ -259,8 +259,7 @@ impl<'g> X<'g> {
             found = self.known(g.names.get(g.crate_of(self.module), EXT | MACSYM | sym).ty);
         }
         if found.is_none() {
-            let prelude = g.prel_in(self.module);
-            if prelude != 0 && prelude != NONE {
+            if let Some(prelude) = g.prel_in(self.module) {
                 found = self.known(g.lookup(prelude, MACSYM | sym, 0));
             }
         }
@@ -278,8 +277,8 @@ impl<'g> X<'g> {
         let (word, name) = (g.tok(first), g.tok(first).payload());
         if word.kind() == k::IDENT && matches!(name, s::CORE | s::STD | s::ALLOC) && first + 2 == q {
             // The library, or its crate `core`.
-            let is_core = |x: Def| x == mkdef(d::MOD, g.core.peek().0);
-            let own = g.names.get(0, name).ty;
+            let is_core = |x: Def| x == g.core.peek().first.def();
+            let own = g.names.get(ModId::TOP, name).ty;
             let is_library = is_global && (own.is_none() || is_core(own)) || {
                 let near = g.first(self.module, name, 0);
                 near.is_none() && name != s::ALLOC || is_core(near)
@@ -293,7 +292,7 @@ impl<'g> X<'g> {
             self.check_first(from, first);
         }
         let start = if first == q {
-            g.root15(from).map_or(Def::NONE, |r| mkdef(d::MOD, r))
+            g.root15(from).map_or(Def::NONE, |r| r.def())
         } else if is_global {
             g.colons(from, first, name, 0)
         } else {
@@ -303,8 +302,8 @@ impl<'g> X<'g> {
         if dk(module) != d::MOD {
             return None;
         }
-        let x = g.mac_at(di(module) as u32, sym, from, q).0;
-        if di(module) as u32 == g.root.peek() {
+        let x = g.mac_at(ModId::of(module), sym, from, q).0;
+        if ModId::of(module) == g.root.peek() {
             self.check_made_export(x, q);
         }
         let found = self.known(x)?;
@@ -312,7 +311,7 @@ impl<'g> X<'g> {
         Some(found)
     }
     /// Where the names of a path from the one at `q` up to `end` lead from `x`, for code in module `m`.
-    fn go_on(&self, mut x: Def, mut q: u32, end: u32, m: u32) -> Def {
+    fn go_on(&self, mut x: Def, mut q: u32, end: u32, m: ModId) -> Def {
         while q < end && x.is_some() {
             x = self.step(x, self.g.tok(q), m);
             q += 2;
@@ -320,7 +319,7 @@ impl<'g> X<'g> {
         x
     }
     /// What the name `t` means in `x`.
-    fn step(&self, x: Def, t: u32, m: u32) -> Def {
+    fn step(&self, x: Def, t: u32, m: ModId) -> Def {
         if t == kw(s::SUPER) {
             self.g.up(x)
         } else {
@@ -337,7 +336,7 @@ impl<'g> X<'g> {
                 return noted.def;
             }
             for noted in here().filter(|noted| noted.brings == Brings::All) {
-                let (x, vis) = g.lookup_vis(di(noted.def) as u32, MACSYM | sym, 0, m);
+                let (x, vis) = g.lookup_vis(ModId::of(noted.def), MACSYM | sym, 0, m);
                 if x.is_some() && g.sees(vis, m) {
                     return x;
                 }
@@ -347,7 +346,7 @@ impl<'g> X<'g> {
     }
     /// Notes what the `use` in block `m` names whose tree starts at `q`; returns the token behind that. What cannot be
     /// found yet is left out.
-    pub fn note_use(&mut self, m: u32, mut q: u32) -> u32 {
+    pub fn note_use(&mut self, m: ModId, mut q: u32) -> u32 {
         let g = self.g;
         if g.tok(q) != k::PATH {
             return self.note_tree(m, q, None);
@@ -364,7 +363,7 @@ impl<'g> X<'g> {
         self.note_tree(m, q, Some(from))
     }
     /// The same for a part of the tree, behind a path that means `from`, if there is one.
-    fn note_tree(&mut self, m: u32, mut q: u32, mut from: Option<Def>) -> u32 {
+    fn note_tree(&mut self, m: ModId, mut q: u32, mut from: Option<Def>) -> u32 {
         let g = self.g;
         while matches!(g.tok(q).kind(), k::IDENT | k::KW) && g.tok(q + 1) == k::PATH {
             let t = g.tok(q);
@@ -396,7 +395,7 @@ impl<'g> X<'g> {
         }
     }
     /// The same for the braces at `open`.
-    fn note_group(&mut self, m: u32, open: u32, from: Option<Def>) -> u32 {
+    fn note_group(&mut self, m: ModId, open: u32, from: Option<Def>) -> u32 {
         let g = self.g;
         let close = open + g.tok(open).payload();
         // Nothing is known of what is in something unknown.
@@ -420,12 +419,12 @@ impl<'g> X<'g> {
         close + 1
     }
     /// A `use` in block `m` brings `sym` of `from` as `name`.
-    fn note_name(&mut self, m: u32, sym: u32, name: u32, from: Option<Def>) {
+    fn note_name(&mut self, m: ModId, sym: u32, name: u32, from: Option<Def>) {
         let g = self.g;
         match from {
             Some(x) if dk(x) == d::MOD => {
                 self.note(m, Brings::Module(name), g.member(x, sym, 0, m));
-                let (x, vis) = g.lookup_vis(di(x) as u32, MACSYM | sym, 0, m);
+                let (x, vis) = g.lookup_vis(ModId::of(x), MACSYM | sym, 0, m);
                 if g.sees(vis, m) {
                     self.note(m, Brings::Macro(name), x);
                 }
@@ -441,7 +440,7 @@ impl<'g> X<'g> {
         }
     }
     /// Notes `def` if it can be what is brought.
-    fn note(&mut self, block: u32, brings: Brings, def: Def) {
+    fn note(&mut self, block: ModId, brings: Brings, def: Def) {
         let is_right = match brings {
             Brings::Macro(_) => def.is_some(),
             Brings::Module(_) | Brings::All => dk(def) == d::MOD,
@@ -452,8 +451,8 @@ impl<'g> X<'g> {
     }
     /// What `sym` is at the start of a path in module or block `m`. What a `use` in a block names is not among the
     /// names of that block yet while its items are being found.
-    fn first(&self, m: u32, sym: u32) -> Def {
-        let noted = |m: u32| {
+    fn first(&self, m: ModId, sym: u32) -> Def {
+        let noted = |m: ModId| {
             self.uses
                 .iter()
                 .find(|noted| noted.block == m && noted.brings == Brings::Module(sym))
@@ -584,7 +583,7 @@ impl X<'_> {
             };
             let module = self.go_on(start, first + 2, q, m);
             if dk(module) == d::MOD {
-                g.mac_at(di(module) as u32, sym, m, q).0
+                g.mac_at(ModId::of(module), sym, m, q).0
             } else {
                 Def::NONE
             }
@@ -610,19 +609,14 @@ impl X<'_> {
 
 impl G {
     /// The macro `sym` that module `m` has without a `use`: by `#[macro_use] extern crate`, of the prelude or built in.
-    pub(super) fn global_mac(&self, m: u32, sym: u32) -> Def {
+    pub(super) fn global_mac(&self, m: ModId, sym: u32) -> Def {
         if self.mac.uses.peek() {
             let x = self.names.get(self.root.peek(), EXT | MACSYM | sym).ty;
             if x.is_some() {
                 return x;
             }
         }
-        let p = self.prel_in(m);
-        let x = if p != 0 && p != NONE {
-            self.lookup(p, MACSYM | sym, 0)
-        } else {
-            Def::NONE
-        };
+        let x = self.prel_in(m).map_or(Def::NONE, |p| self.lookup(p, MACSYM | sym, 0));
         if x.is_some() {
             x
         } else {
@@ -630,7 +624,7 @@ impl G {
         }
     }
     /// The macro `sym` of module `x`, named in module `m` at `q`.
-    pub(super) fn mac_at(&self, x: u32, sym: u32, m: u32, q: u32) -> (Def, u32) {
+    pub(super) fn mac_at(&self, x: ModId, sym: u32, m: ModId, q: u32) -> (Def, ModId) {
         let (r, v) = self.lookup_vis(x, MACSYM | sym, 0, m);
         // A `use` may still mean the fn or type of that name.
         if !self.sees(v, m)
@@ -654,7 +648,7 @@ impl G {
     /// unless there is no such name in it but one around the call that a `macro` wrote, too. Items have no other
     /// hygiene.
     #[inline]
-    pub fn near(&self, q: u32, m: u32, sym: u32) -> u32 {
+    pub fn near(&self, q: u32, m: ModId, sym: u32) -> ModId {
         if q < X0 || !self.mac.decls.peek() {
             m
         } else {
@@ -662,11 +656,11 @@ impl G {
         }
     }
     #[cold]
-    fn near1(&self, q: u32, m: u32, sym: u32) -> u32 {
+    fn near1(&self, q: u32, m: ModId, sym: u32) -> ModId {
         if let Some(w) = self.scribe(q) {
-            let h = self.names.get(0, crate::glob::BLOCK | w.0).ty;
+            let h = self.names.get(ModId::TOP, crate::glob::BLOCK | w.0).ty;
             if h.is_some() {
-                let h = di(h) as u32;
+                let h = ModId::of(h);
                 if [(sym, 0), (sym, 1), (MACSYM | sym, 0)]
                     .into_iter()
                     .any(|(sym, ns)| self.lookup(h, sym, ns).is_some())
@@ -688,7 +682,7 @@ impl G {
         if m < self.root.peek() {
             return m;
         }
-        let has_own = |m: u32| self.mac.own.contains(&(m, sym)) || self.mac.own.contains(&(m, 0));
+        let has_own = |m: ModId| self.mac.own.contains(&(m, sym)) || self.mac.own.contains(&(m, 0));
         if self.blocks_around(m).any(has_own) {
             m
         } else {
@@ -696,9 +690,9 @@ impl G {
         }
     }
     /// Module `m`; if that is a block the one around it too, and so on.
-    pub(super) fn blocks_around(&self, m: u32) -> impl Iterator<Item = u32> + '_ {
+    pub(super) fn blocks_around(&self, m: ModId) -> impl Iterator<Item = ModId> + '_ {
         std::iter::successors(Some(m), |m| {
-            let module = &self.modules[*m as usize];
+            let module = &self.modules[*m];
             module.block.then_some(module.parent)
         })
     }

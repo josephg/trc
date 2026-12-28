@@ -65,7 +65,7 @@ impl Fx<'_> {
         }
         let hidden = (0..n)
             .filter(|i| !named(*i))
-            .all(|i| !self.sees_at(g.real(g.fields[fields.nth(i)].vis & !LEAK), start));
+            .all(|i| !self.sees_at(g.real(g.fields[fields.nth(i)].vis.module()), start));
         fail(
             start,
             if hidden {

@@ -77,7 +77,7 @@ fn main_fn(g: &G) -> bool {
             fail(f.sig, format!("`main` has invalid return type `{}`", g.tyname(f.ret)));
         }
     }
-    let needs_std = (!real || !matches!(g.unseen.std, 0 | NONE)) && g.lang[La::VALIST as usize].peek() != 0;
+    let needs_std = (!real || g.unseen.std.is_some()) && g.lang[La::VALIST as usize].peek() != 0;
     if real {
         start(g, Some(f.sig), g.target.os != "wasi");
         g.main.put(g.start.peek());
@@ -153,11 +153,11 @@ fn macro_crate(g: &G, fx: &mut Fx) {
             .adts
             .slice(g.base.adts, g.own_adts().len())
             .iter()
-            .filter(|a| a.module == g.root.peek() && a.vis == 0)
+            .filter(|a| a.module == g.root.peek() && a.vis == ModId::TOP)
             .map(|a| a.tok);
         let uses = (0..g.imports.len())
             .map(|i| &g.imports[i])
-            .filter(|i| i.module == g.root.peek() && i.vis == 0 && i.flags & glob::XCRATE == 0)
+            .filter(|i| i.module == g.root.peek() && i.vis == ModId::TOP && i.flags & glob::XCRATE == 0)
             .map(|i| i.tok);
         if let Some(p) = fns.chain(adts).chain(uses).min() {
             fail(

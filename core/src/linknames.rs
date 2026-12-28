@@ -180,8 +180,8 @@ impl G {
             return vec![];
         }
         // Not what the crates of the library call each other by.
-        let std = self.names.get(0, crate::lex::s::STD).ty;
-        let std = if dk(std) == d::MOD { di(std) as u32 } else { 0 };
+        let std = self.names.get(ModId::TOP, crate::lex::s::STD).ty;
+        let std = if dk(std) == d::MOD { ModId::of(std) } else { ModId::TOP };
         let rt = |f: FnId| {
             f < self.base.fns && (self.in_core(self.fns[f].module) || self.crate_of(self.fns[f].module) <= std)
         };
@@ -465,7 +465,7 @@ impl G {
         let first = crate::inside()
             && (self.target.arch != crate::target::Arch::Wasm32
                 || !self.crates.iter().any(|c| c.name == "panic_unwind" && c.tok < self.base.tok));
-        let others: Vec<u32> = self
+        let others: Vec<ModId> = self
             .crates
             .iter()
             .filter(|c| match c.name.as_str() {
@@ -551,9 +551,8 @@ impl G {
                 }
                 // The std that a `#![no_std]` crate does not have has one too.
                 if lit == HANDLER
-                    && self.unseen.std != NONE
                     && f < self.base.fns
-                    && self.crate_of(x.module) == self.unseen.std
+                    && Some(self.crate_of(x.module)) == self.unseen.std
                     && l.iter().any(|y| y.1 == HANDLER && y.0 != linked)
                 {
                     continue;

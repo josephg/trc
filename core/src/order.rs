@@ -15,7 +15,7 @@ use crate::{
 /// The module, and names of modules in it that are not entered yet.
 #[derive(Clone, Default)]
 struct Place {
-    m: u32,
+    m: ModId,
     new: Vec<u32>,
 }
 /// A call at `p` whose macro is not known yet, or attributes there of the item at `start`. `blocks`: those around it.
@@ -47,7 +47,7 @@ pub struct Walk<'g> {
     cuts: usize,
     found: Vec<(usize, u32, u32)>,
     /// First and last position of the files of modules; see `Shared::log`, sorted.
-    files: Vec<(u32, u32)>,
+    files: Vec<(ModId, u32)>,
     log: Vec<(u32, u32)>,
     place: Place,
     live: u32,
@@ -75,7 +75,7 @@ fn set(l: &mut Vec<bool>, s: u32) -> bool {
 }
 impl<'g> Walk<'g> {
     /// `files`: modules and where their files start.
-    pub fn new(g: &'g G, files: Vec<(u32, u32)>) -> Self {
+    pub fn new(g: &'g G, files: Vec<(ModId, u32)>) -> Self {
         Walk {
             g,
             c: None,
@@ -147,7 +147,7 @@ impl<'g> Walk<'g> {
                 if dk(x) != d::MOD {
                     break;
                 }
-                t.place.m = di(x) as u32;
+                t.place.m = ModId::of(x);
                 t.place.new.remove(0);
             }
             (self.place, self.live, self.blocks) = (t.place, t.live, t.blocks);
@@ -331,7 +331,7 @@ impl<'g> Walk<'g> {
         (a..e).any(|q| self.led(self.g.tok(q)))
     }
     /// The items in the file of module `m`, if it has one of its own.
-    fn file(&mut self, c: &mut Collect<'g>, m: u32) {
+    fn file(&mut self, c: &mut Collect<'g>, m: ModId) {
         let g = self.g;
         // Once each.
         let Some(i) = self.files.iter().position(|x| x.0 == m) else {
@@ -405,7 +405,7 @@ impl<'g> Walk<'g> {
                 let known = if self.place.new.is_empty() {
                     Some(g.names.get(self.place.m, name).ty)
                         .filter(|x| dk(*x) == d::MOD)
-                        .map(|x| di(x) as u32)
+                        .map(ModId::of)
                 } else {
                     None
                 };

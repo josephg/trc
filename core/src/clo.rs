@@ -759,7 +759,7 @@ impl Fx<'_> {
             if f.intr != 0
                 && self.g.in_core(f.module)
                 && !self.g.in_core(self.module)
-                && (f.module == self.g.intrm.peek() || f.intr == intr::TRANSMUTE)
+                && (Some(f.module) == self.g.intrm.peek() || f.intr == intr::TRANSMUTE)
             {
                 self.err(format!("cannot make a fn pointer of the intrinsic `{}`", self.g.name(f.name)));
             }
@@ -1484,14 +1484,14 @@ impl Fx<'_> {
     pub(super) fn fn_methods(&self) -> bool {
         // A body of a library keeps to the features of that.
         self.g.in_core(self.module)
-            || crate::image::away() == 0 && !self.g.own(self.p)
+            || crate::image::away().is_none() && !self.g.own(self.p)
             || self.has_feat(Feature::FnTraits)
     }
     /// Has the crate that is read, which may be another one, this feature?
     pub fn has_feat(&self, f: Feature) -> bool {
         match crate::image::away() {
-            0 => self.g.feat(f),
-            m => self.g.crates.iter().any(|c| c.root == m && c.feats.has(f)),
+            None => self.g.feat(f),
+            Some(m) => self.g.crates.iter().any(|c| c.root == m && c.feats.has(f)),
         }
     }
     /// A method of a `Fn` trait, the arguments of which are at `ltl[gv..]`, is called: they are about a tuple.

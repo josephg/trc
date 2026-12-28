@@ -105,7 +105,7 @@ impl Collect<'_> {
             self.found.inherent += n;
         }
         self.found.impls.push(Impl {
-            module: self.m.bits(),
+            module: self.m.in_row(),
             gt,
             lt,
             ty_tok,
@@ -338,7 +338,7 @@ impl Collect<'_> {
         Trait {
             lang: h.attributes.lang(),
             name,
-            module: self.m.bits(),
+            module: self.m.in_row(),
             gt: generics.list,
             lt,
             tok: self.p,

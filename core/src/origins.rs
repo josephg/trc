@@ -12,11 +12,16 @@ impl G {
     /// The module of the `macro` that wrote the token at `q`, or `m`. What a `macro_rules!` writes counts as written
     /// where it is called.
     #[cold]
-    pub fn site(&self, q: u32, m: u32) -> u32 {
+    pub fn site(&self, q: u32, m: ModId) -> ModId {
         match self.scribe(q).map(|c| self.defined_in(c)) {
             Some(DefinedIn::Module(module)) => module,
             _ => m,
         }
+    }
+    /// Has a `macro` written the token at `q`?
+    #[cold]
+    pub fn is_scribed(&self, q: u32) -> bool {
+        self.scribe(q).is_some()
     }
     /// The context of the token at `q` or of the innermost call around it that a `macro` wrote.
     #[cold]

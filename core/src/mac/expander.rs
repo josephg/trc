@@ -84,7 +84,7 @@ pub struct XRoom {
     /// Contexts of expansions of these that say `DefinedIn::Items`, each with its number in `locals`.
     locals_of: Vec<(Context, u32)>,
     /// The module or block in which names are looked up.
-    pub module: u32,
+    pub module: ModId,
     /// The last of `locals` that is in scope, + 1: a slot of `Fx::scope` holds it.
     pub live: u32,
     /// While items are being collected: the textual scope of the place.

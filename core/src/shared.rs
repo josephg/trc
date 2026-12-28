@@ -176,10 +176,10 @@ pub struct Lists {
 
 impl G {
     /// The crate whose root module is `root`.
-    pub fn crate_with(&self, root: u32) -> Option<&crate::Crate> {
+    pub fn crate_with(&self, root: ModId) -> Option<&crate::Crate> {
         match self.win.no {
             0 => self.crates.iter().find(|c| c.root == root),
-            _ => match crate_of_row(root) {
+            _ => match crate_of_row(root.bits()) {
                 // One of the library: these come first, and are few.
                 0 => {
                     let n = self.crates.len().saturating_sub(self.sees.list.len());

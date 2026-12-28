@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     fx::advice::old_note,
-    glob::{d, di, dk, mkdef, Def},
+    glob::{d, dk, Def},
     load::X0,
 };
 
@@ -32,9 +32,7 @@ const PLAIN: &[&str] = &[
 
 pub fn read(g: &G, items: &mut Items) -> Vec<(u32, String)> {
     let s = &mut items.0;
-    let modules: HashMap<u32, u32> = (g.root.peek()..g.modules.len() as u32)
-        .map(|m| (g.modules[m as usize].tok, m))
-        .collect();
+    let modules: HashMap<u32, ModId> = g.own_modules().map(|m| (g.modules[m].tok, m)).collect();
     let mut found = vec![];
     for (q, module) in std::mem::take(&mut s.paths) {
         let of = if module == 0 {
@@ -131,7 +129,7 @@ fn tell(g: &G, x: Def, q: u32, found: &mut Vec<(u32, String)>) {
 }
 
 /// What the path that ends with the name at `q`, in module `m`, may mean: as a type and as a value.
-fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
+fn named(g: &G, m: ModId, q: u32) -> Vec<Def> {
     let mut a = q;
     while g.tok(a - 1) == k::PATH
         && (g.tok(a - 2).kind() == k::IDENT || [s::CRATE, s::SELF, s::SUPER].iter().any(|w| g.tok(a - 2) == kw(*w)))
@@ -151,11 +149,11 @@ fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
         return (0..2).map(|ns| g.lookup(m, first.payload(), ns)).collect();
     }
     let mut cur = if first == kw(s::CRATE) {
-        mkdef(d::MOD, g.root.peek())
+        g.root.peek().def()
     } else if first == kw(s::SELF) {
-        mkdef(d::MOD, g.real(m))
+        g.real(m).def()
     } else if first == kw(s::SUPER) {
-        g.up(mkdef(d::MOD, m))
+        g.up(m.def())
     } else if outside {
         g.outside(m, first.payload())
     } else {
@@ -169,7 +167,7 @@ fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
         cur = if g.tok(a) == kw(s::SUPER) {
             g.up(cur)
         } else if dk(cur) == d::MOD {
-            g.lookup(di(cur) as u32, g.tok(a).payload(), 0)
+            g.lookup(ModId::of(cur), g.tok(a).payload(), 0)
         } else {
             Def::NONE
         };
@@ -177,7 +175,7 @@ fn named(g: &G, m: u32, q: u32) -> Vec<Def> {
     }
     let name = g.tok(q).payload();
     match dk(cur) {
-        d::MOD if cur.is_some() => (0..2).map(|ns| g.lookup(di(cur) as u32, name, ns)).collect(),
+        d::MOD if cur.is_some() => (0..2).map(|ns| g.lookup(ModId::of(cur), name, ns)).collect(),
         d::TYPE => {
             let e = g.names.get(Owner::of_type(cur.ty()), name);
             vec![if e.val.is_some() { e.val } else { e.ty }]

@@ -312,7 +312,7 @@ impl G {
     #[cold]
     fn uses(&self, found: Use) {
         let q = found.at;
-        if self.core.peek().1 == u32::MAX || crate::inside() || !self.own(q) {
+        if self.core.peek().is_open() || crate::inside() || !self.own(q) {
             return;
         }
         // The macros of a library may use what they like.

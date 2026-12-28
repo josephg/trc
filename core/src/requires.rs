@@ -307,7 +307,7 @@ fn items_named(g: &G, symbol: u32) -> Vec<Item> {
 }
 
 /// How rustc names an item: by its path from the root of the crate if there is another one with its name, and without.
-fn names(g: &G, module: u32, tok: u32, name: u32) -> (String, String) {
+fn names(g: &G, module: ModId, tok: u32, name: u32) -> (String, String) {
     let short: String = g.name(name).into();
     let fns = own_fns(g)
         .filter(|f| f.name == name && f.has_no_type() && f.home.is_own())

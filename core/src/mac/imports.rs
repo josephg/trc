@@ -37,18 +37,18 @@ fn has_macro(g: &G, sym: u32) -> bool {
 }
 
 /// The macro at the end of the path of `import`, and the module that sees it.
-fn found_by_path(g: &G, import: &Import) -> Option<(Def, u32)> {
+fn found_by_path(g: &G, import: &Import) -> Option<(Def, ModId)> {
     let from = crate::imports::path(g, import.module, import.up, false);
     if dk(from) != d::MOD {
         return None;
     }
-    let from = di(from) as u32;
+    let from = ModId::of(from);
     let (x, visible_in) = g.mac_at(from, import.sym, import.module, import.tok);
     if x.is_some() {
         return Some((x, visible_in));
     }
-    let core = g.core.peek().0;
-    if core == 0 || from != core || crate::inside() && core == g.root.peek() {
+    let core = g.core.peek().first;
+    if !g.has_our_core() || from != core || crate::inside() && g.is_core() {
         return None;
     }
     let x = g.names.get(CORE, MACSYM | import.sym).ty;
@@ -56,7 +56,7 @@ fn found_by_path(g: &G, import: &Import) -> Option<(Def, u32)> {
 }
 
 /// The same for `use name as other;`.
-fn found_by_name(g: &G, import: &Import, of_prelude: bool) -> Option<(Def, u32)> {
+fn found_by_name(g: &G, import: &Import, of_prelude: bool) -> Option<(Def, ModId)> {
     let (sym, m, at) = (import.sym, import.module, import.tok);
     let (x, visible_in) = g.lookup_vis(m, MACSYM | sym, 0, m);
     if x.is_some() {
@@ -70,7 +70,11 @@ fn found_by_name(g: &G, import: &Import, of_prelude: bool) -> Option<(Def, u32)>
         .map_or(TextScope::EMPTY, |l| TextScope::of_bits(l.1));
     if let Some(id) = scope.find(g, sym) {
         // Without `#[macro_export]` it is `pub(crate)`.
-        let visible_in = if g.mac_of(id).exported { 0 } else { g.root.peek() };
+        let visible_in = if g.mac_of(id).exported {
+            ModId::TOP
+        } else {
+            g.root.peek()
+        };
         return Some((mkdef(d::MACRO, id as u32), visible_in));
     }
     // One that a block sees, and one that every module has.
@@ -82,16 +86,16 @@ fn found_by_name(g: &G, import: &Import, of_prelude: bool) -> Option<(Def, u32)>
     let near = g.lexical(m, MACSYM | sym, 0);
     let x = if near.is_none() {
         g.global_mac(m, sym)
-    } else if g.modules[m as usize].block {
+    } else if g.modules[m].block {
         near
     } else {
         Def::NONE
     };
-    x.is_some().then_some((x, 0))
+    x.is_some().then_some((x, ModId::TOP))
 }
 
 /// Gives `x`, which is seen in module `visible_in`, the name that `import` has for it. False if it has that already.
-fn enter(g: &G, import: &Import, x: Def, visible_in: u32) -> bool {
+fn enter(g: &G, import: &Import, x: Def, visible_in: ModId) -> bool {
     let (name, m, at) = (import.name, import.module, import.tok);
     let twice = || format!("the name `{}` is defined multiple times", g.name(name));
     let old = g.names.get(m, MACSYM | name).ty;
