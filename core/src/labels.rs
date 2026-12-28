@@ -37,7 +37,11 @@ pub fn derived(g: &G, msg: &str, tok: u32) -> Derived {
     if msg.starts_with("use of undeclared label `") {
         return crate::similar_macros::label(g, tok).unwrap_or_default();
     }
-    if (msg.starts_with("cannot find ") || msg.starts_with("expected trait, found ")) && tok < crate::X0 {
+    if (msg.starts_with("cannot find ")
+        || msg.starts_with("expected trait, found ")
+        || msg.starts_with("expected type, found module "))
+        && tok < crate::X0
+    {
         let mut found = unless_wrong(|| crate::similar::proposals(g, msg, tok)).unwrap_or_default();
         if msg.starts_with("cannot find type `") && g.tok(tok + 1) == k::PATH {
             found.label = msg.split('`').nth(1).map(|name| format!("use of undeclared type `{name}`"));

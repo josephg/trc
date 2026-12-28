@@ -38,7 +38,9 @@ pub fn same_bounds(g: &G, fx: &mut fx::Fx, a: &Adt, im: &TImpl) {
     for b in l {
         let t = g.subst(b.args, &to);
         let t = fx.nz(t);
-        fx.demand(b.tr, t, im.tok);
+        if let Err(e) = guard(|| fx.demand(b.tr, t, im.tok)) {
+            stricter_drop(g, fx, a, im, b.tr, t).unwrap_or(e).raise();
+        }
     }
 }
 
@@ -386,11 +388,35 @@ pub fn finite(g: &G) {
 }
 
 /// The bounds of an impl of `Drop` must follow from those of the type.
+/// The error of an impl of `Drop` that asks for `tr` of `args`, which the type `a` does not.
+#[cold]
+fn stricter_drop(g: &G, fx: &fx::Fx, a: &Adt, im: &TImpl, tr: Asks, args: Ty) -> Option<CompileError> {
+    if im.tr != DROP || !g.mine(im.tok) || im.tok >= crate::X0 {
+        return None;
+    }
+    let (name, asked) = if let Some(item) = tr.as_item() {
+        let (of, given) = g.pair(args);
+        let whole = g.tyname(g.intern(Tk::Proj(item, of)));
+        (g.atys[item].name, format!("{whole} == {}", g.tyname(given)))
+    } else {
+        let tr = tr.as_trait()?;
+        (g.traits[tr].name, fx.bound_text(tr, args))
+    };
+    let start = crate::spans::impl_start(g, im.tok);
+    let end = (start..).find(|q| g.tok(*q).kind() == lex::k::LC)?;
+    // Where it is asked for, not `Drop` itself.
+    let is_bound = |q: &u32| g.tok(*q) == lex::tok(lex::k::IDENT, name) && g.tok(q + 1) != lex::kw(lex::s::FOR);
+    let place = (start..end).find(is_bound)?;
+    Some(crate::outlive::drop_asks_more(g, a, place, &asked))
+}
+
 pub fn drop_bounds(g: &G, fx: &mut fx::Fx) {
     for i in g.own_adts() {
         fx.alone(|fx| {
             let a = &g.adts[i];
-            if a.derive >> COPY.bits() & 1 != 0
+            // A lenient go has told of the fields by now, see `copy_fields`.
+            if !g.lenient.on
+                && a.derive >> COPY.bits() & 1 != 0
                 && g.nd(if a.np == 0 {
                     a.ty
                 } else {

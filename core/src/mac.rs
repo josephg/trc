@@ -368,19 +368,23 @@ pub const FEATS: &[(&str, u64, &str)] = &[
     ("macro_metavar_expr_concat", CONCAT, "the `concat` meta-variable expression is unstable"),
     ("decl_macro", DECL, "`macro` is experimental"),
     ("cfg_eval", CFGEVAL, "`cfg_eval` is an experimental feature"),
-    ("coroutines", COROF, "`yield` syntax is experimental: `#[coroutine]` closures need `coroutines`"),
+    ("coroutines", COROF, "the `coroutine` attribute is an experimental feature"),
     ("gen_blocks", GENB, "gen blocks are experimental"),
-    ("yield_expr", YIELDF, ""),
-    ("thread_local", TLS, "`#[thread_local]` is an experimental feature, and does not currently handle destructors"),
+    ("yield_expr", YIELDF, "yield syntax is experimental"),
+    (
+        "thread_local",
+        TLS,
+        "the `thread_local` attribute is an experimental feature, and does not currently handle destructors",
+    ),
     ("linkage", LINKAGE, "the `linkage` attribute is experimental and not portable across platforms"),
     ("extern_types", EXTTY, "extern types are experimental"),
     ("splat", SPLAT, "the `rustc_splat` attribute is an experimental feature"),
     ("cmp_splat", SPLAT, ""),
-    ("rustc_attrs", RUSTC, "attributes starting with `rustc` are reserved for use by the `rustc` compiler"),
+    ("rustc_attrs", RUSTC, "use of an internal attribute"),
     ("register_tool", TOOL, "cannot find this tool, of which an attribute is used here"),
     ("impl_restriction", IMPLR, "`impl` restrictions are experimental"),
     ("final_associated_functions", FINALF, "`final` on trait functions is experimental"),
-    ("const_trait_impl", CONSTT, "const traits are experimental"),
+    ("const_trait_impl", CONSTT, "const trait impls are experimental"),
     ("derive_const", DERIVEC, "use of unstable library feature `derive_const`"),
     ("staged_api", STAGED, "stability attributes may not be used outside of the standard library"),
     ("allow_internal_unsafe", AIUNSAFE, "the `allow_internal_unsafe` attribute side-steps the `unsafe_code` lint"),
@@ -412,11 +416,7 @@ pub const FEATS: &[(&str, u64, &str)] = &[
     ("const_closures", CONSTCLO, "const closures are experimental"),
     ("offset_of_enum", OFFENUM, "using enums in offset_of is experimental"),
     ("arbitrary_self_types_pointers", SELFPTR, "raw pointers as the type of `self` are experimental"),
-    (
-        "unboxed_closures",
-        UNBOXED,
-        "the precise format of `Fn`-family traits' type parameters is subject to change: write `Fn(A) -> B`",
-    ),
+    ("unboxed_closures", UNBOXED, "the precise format of `Fn`-family traits' type parameters is subject to change"),
     ("fn_traits", FNTR, "use of unstable library feature `fn_traits`"),
     ("trait_alias", ALIAS, "trait aliases are experimental"),
     ("super_let", SUPERLET, "`super let` is experimental"),
@@ -426,8 +426,12 @@ pub const FEATS: &[(&str, u64, &str)] = &[
         NEGCO,
         "to use `strict_coherence` on this trait, the `with_negative_coherence` feature must be enabled",
     ),
-    ("dropck_eyepatch", EYEPATCH, "`may_dangle` has unstable semantics and may be removed in the future"),
-    ("marker_trait_attr", MARKER, "marker traits is an experimental feature"),
+    (
+        "dropck_eyepatch",
+        EYEPATCH,
+        "the `may_dangle` attribute has unstable semantics and may be removed in the future",
+    ),
+    ("marker_trait_attr", MARKER, "the `marker` attribute is an experimental feature"),
     (
         "cfg_target_has_reliable_f16_f128",
         RELY,
@@ -441,11 +445,7 @@ pub const FEATS: &[(&str, u64, &str)] = &[
 /// More of them, which nothing else asks for: `G::gate`.
 const GATES: &[(&str, &str)] = &[
     ("associated_type_defaults", "associated type defaults are unstable"),
-    (
-        "intrinsics",
-        "the `rustc_intrinsic` attribute is used to declare intrinsics as function items: it needs \
-    `#![feature(intrinsics)]`",
-    ),
+    ("intrinsics", "the `rustc_intrinsic` attribute is used to declare intrinsics as function items"),
     ("auto_traits", "auto traits are experimental and possibly buggy"),
     ("negative_impls", "negative impls are experimental"),
     ("internal_syntax", "this syntax is internal"),
@@ -463,12 +463,15 @@ const GATES: &[(&str, &str)] = &[
     ("cfg_target_has_threads", "`cfg(target_has_threads)` is experimental and subject to change"),
     ("cfg_target_object_format", "`cfg(target_object_format)` is experimental and subject to change"),
     ("closure_track_caller", "`#[track_caller]` on closures is currently unstable"),
-    ("doc_cfg", "`#[doc(cfg)]` is experimental"),
-    ("doc_masked", "`#[doc(masked)]` is experimental"),
-    ("doc_notable_trait", "`#[doc(notable_trait)]` is experimental"),
+    ("doc_cfg", "the `doc(cfg)` and `doc(auto_cfg)` attributes are experimental"),
+    ("doc_masked", "the `doc(masked)` attribute is experimental"),
+    ("doc_notable_trait", "the `doc(notable_trait)` attribute is experimental"),
     ("freeze_impls", "explicit impls for the `Freeze` trait are not permitted"),
     ("link_enzyme_intrinsics", "linking to Enzyme intrinsics is experimental"),
-    ("named_fn_trait_parameters", "named parameters in parenthesized generic argument lists are experimental"),
+    (
+        "named_fn_trait_parameters",
+        "parameters in parenthesized generic argument lists with names, attributes, or c-variadics are experimental",
+    ),
     ("used_with_arg", "`#[used(linker)]` and `#[used(compiler)]` are currently unstable"),
 ];
 /// Names in `cfg` with the feature that they need.
@@ -4431,7 +4434,12 @@ impl<'g> X<'g> {
         if feature.is_empty() || self.g.feature(feature) {
             fail(call, format!("unsupported: macro `{name}`"));
         }
-        fail(call, format!("use of unstable library feature `{feature}`: `{name}!` is not stable"))
+        let why = match name {
+            "log_syntax" => ": `log_syntax!` is not stable enough for use and is subject to change",
+            "trace_macros" => ": `trace_macros` is not stable enough for use and is subject to change",
+            _ => "",
+        };
+        fail(call, format!("use of unstable library feature `{feature}`{why}"))
     }
     /// Expands the call of `m` at `call` with the arguments in the brackets at `open`: first token and end.
     fn expand(&mut self, m: &Macro, call: u32, open: u32) -> (u32, u32) {
@@ -6344,6 +6352,11 @@ impl G {
         if e.msg == NO_SEMI {
             *e = CompileError::new(self.no_semi(e.tok), "expected `;`");
         }
+        if e.at.is_none() && e.tok < X0 && e.msg.starts_with("malformed `") {
+            let name = e.tok;
+            *e =
+                crate::fail::guard(|| crate::malformed::explained(self, e.clone(), name)).unwrap_or_else(|_| e.clone());
+        }
         if e.at.is_none() && e.tok != NONE {
             let begins = e.more.as_ref().and_then(|more| more.begins);
             e.tok = begins.unwrap_or_else(|| crate::spans::begin(self, &e.msg, e.tok));
@@ -6361,6 +6374,7 @@ impl G {
             q = at;
             e.tok = self.srcpos(at);
             e.spot = e.tok;
+            crate::mistakes::mark_parentheses(self, e, at);
         }
         // An error that says all itself has no more words for the place either.
         let is_said = e.more.as_ref().is_some_and(|more| more.is_unlabelled);

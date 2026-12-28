@@ -157,6 +157,41 @@ impl<'g> Fx<'g> {
             self.expr1::<false>(want, dst)
         }
     }
+    /// The cursor is at the sign of an assignment to `left`, which begins at `start` and is no place.
+    #[cold]
+    fn no_place(&mut self, left: E, start: u32) -> ! {
+        let sign = self.t();
+        let is_condition = [s::IF, s::WHILE].iter().any(|word| self.g.tok(start - 1) == kw(*word));
+        if sign == k::EQ && is_condition {
+            // `if 1 = x`: rustc tells only that it is no condition.
+            let end = crate::marks::behind(self.g, self.p + 1, crate::marks::Extent::Expr, "");
+            CompileError { tok: start, ..self.unlike(0, t::BOOL, t::UNIT) }
+                .marking(crate::marks::Extent::UpTo(end))
+                .raise();
+        }
+        if sign == k::EQ {
+            self.not_assignable(start, self.p, 70);
+        }
+        if !self.prim(left.ty()) && !self.is_var(left.ty()) {
+            let at = self.p;
+            self.p += 1;
+            let found = guard(|| self.over_assign(sign, left)).err();
+            self.p = at;
+            // Both are told.
+            // Of what refers to a number rustc says only how to reach that.
+            let of = self.sh(left.ty());
+            let refers = mods(of) != 0 || self.implements_any(self.lang_tr(La::DEREF), of);
+            if let Some(mut e) = found {
+                if refers {
+                    e.raise();
+                }
+                let no_place = guard(|| self.not_assignable(start, at, 67)).err();
+                e.more.get_or_insert_default().next.extend(no_place);
+                e.raise();
+            }
+        }
+        self.not_assignable(start, self.p, 67)
+    }
     /// `DR`: the value of `dr`. The way from here to `primary` is the hottest, and the same without it.
     pub(super) fn expr1<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {
         let ev0 = if self.tl_on { self.tl.at() as usize } else { usize::MAX };
@@ -185,7 +220,7 @@ impl<'g> Fx<'g> {
                 && (matches!(self.lk_any(e.ty()), Lt::FnDef(..)) && !self.names_place(p0)
                     || self.g.tok(self.p - 1).kind() == k::RP && !matches!(self.g.tok(p0).kind(), k::LP | k::STAR))
         {
-            self.err("invalid left-hand side of assignment");
+            self.no_place(e, p0);
         }
         let lty = e.ty();
         let clean = self.pos() == n0;

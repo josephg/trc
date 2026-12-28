@@ -41,8 +41,8 @@ impl<'g> Fx<'g> {
                 .raise();
         }
         let kind = crate::wording::kind_of_def(g, def);
-        let path = crate::requires::as_written(g, start, self.p);
-        let path = path.trim().trim_start_matches("::");
+        let path = self.path_text(start, self.p);
+        let path = path.trim_start_matches("::");
         if path == "Self" {
             fail(start, "expected trait, found self type `Self`");
         }

@@ -10,8 +10,23 @@ use crate::wording::token;
 #[cold]
 pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
     let expected = msg.strip_prefix("expected ").and_then(|what| what.split(", found ").next());
+    let is_of_object =
+        msg.starts_with("the size for values of type `dyn ") || msg.starts_with("the size for values of type `(dyn ");
+    if is_of_object && q > 3 && q < crate::X0 && crate::helps::returning(g, q).is_some() {
+        return Some(("return type cannot be a trait object without pointer indirection".into(), q));
+    }
     if q > 3 && q != NONE && msg == "argument must be a string literal" && in_format(g, q) {
         return Some(("format argument must be a string literal".into(), q));
+    }
+    if msg.starts_with("missing generics for ") && q < crate::X0 {
+        let mut end = q;
+        while g.tok(end + 1) == k::PATH {
+            end += 2;
+        }
+        // `Vec(u8)`
+        if g.tok(end).kind() == k::IDENT && g.tok(end + 1).kind() == k::LP {
+            return Some(("parenthesized type parameters may only be used with a `Fn` trait".into(), q));
+        }
     }
     if q < 3 || q == NONE || expected.is_none() && !msg.starts_with("right curly brace") {
         return None;
@@ -343,4 +358,35 @@ pub fn unbound(g: &G, q: u32) -> Option<(String, u32)> {
             Some((format!("variable `{}` is not bound in all patterns", g.name(*name)), without.0))
         })
         .min_by_key(|found| found.1)
+}
+
+/// Of `Vec(u8)` at `at`, which is said to be wrong, all is marked, and `Vec<u8>` proposed.
+#[cold]
+pub fn mark_parentheses(g: &G, e: &mut CompileError, at: u32) {
+    let mut open = at + 1;
+    while g.tok(open) == k::PATH {
+        open += if g.tok(open + 1).kind() == k::LP { 1 } else { 2 };
+    }
+    if g.tok(open).kind() != k::LP || !e.msg.starts_with("missing generics for ") {
+        return;
+    }
+    let close = g.behind_tree(open) - 1;
+    let end = if g.tok(close + 1) == k::ARROW {
+        crate::fail::unless_wrong(|| g.skip_ty(close + 2)).unwrap_or(close + 1)
+    } else {
+        close + 1
+    };
+    let more = e.more.get_or_insert_default();
+    more.extent = Some(crate::marks::Extent::UpTo(end));
+    if close > open + 1 {
+        let bracket =
+            |tok: u32, with: &str| crate::fail::Edit { from: tok, to: tok + 1, is_behind: false, with: with.into() };
+        more.remarks.push(crate::fail::Remark {
+            level: "help",
+            text: "use angle brackets instead".into(),
+            ways: vec![vec![bracket(open, "<"), bracket(close, ">")]],
+            applicability: crate::fail::Applicability::MaybeIncorrect,
+            ..crate::fail::Remark::default()
+        });
+    }
 }

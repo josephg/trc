@@ -97,6 +97,7 @@ impl Errors {
                     .filter(|e| !g.is_consequence(e) && !g.doubts_loans(f, e, &kept)),
             );
         }
+        leave_out_open_results(g, &mut errs);
         one_of_each_declaration(g, &mut errs, &kept);
         if g.lenient.on {
             leave_out_doubted(g, &mut errs, &kept);
@@ -105,7 +106,9 @@ impl Errors {
         // constant it belongs to the declarations.
         let mut known = vec![];
         for old in kept {
-            let is_same = |e: &CompileError| e.tok == old.tok && e.code() == old.code();
+            // Of a field several traits may be asked.
+            let asked = |e: &CompileError| Some(e.more.as_ref()?.unmet.as_ref()?.asked);
+            let is_same = |e: &CompileError| e.tok == old.tok && e.code() == old.code() && asked(e) == asked(&old);
             let better = errs.iter().position(|e| old.code().is_some() && is_same(e));
             match better {
                 None => known.push(old),
@@ -117,6 +120,25 @@ impl Errors {
         }
         tell_all(g, &errs, &known)
     }
+}
+
+/// Where the values of branches differ, nothing is known of the `impl Trait` that the fn gives: what the first of them
+/// lacks is not told.
+#[cold]
+fn leave_out_open_results(g: &G, errs: &mut Vec<CompileError>) {
+    let of_branches = |e: &&CompileError| e.msg.ends_with(" have incompatible types") && e.tok < crate::X0;
+    let wanted = |e: &CompileError| Some((crate::around::fn_id_around(g, e.tok)?, e.more.as_ref()?.wanted.clone()?));
+    let open: Vec<_> = errs.iter().filter(of_branches).filter_map(wanted).collect();
+    errs.retain(|e| {
+        let Some(unmet) = e.more.as_ref().and_then(|more| more.unmet.as_ref()) else {
+            return true;
+        };
+        let is_result = |f: FnId| {
+            let sig = g.fns[f].sig;
+            (sig..g.fns[f].body()).contains(&e.tok) && g.tok(e.tok) == lex::kw(lex::s::IMPL)
+        };
+        !open.iter().any(|(f, first)| *first == unmet.name && is_result(*f))
+    });
 }
 
 /// Leaves out what is said of a type or trait with a wrong declaration or a wrong impl: it may follow from that.
@@ -198,6 +220,10 @@ pub struct Told {
     pub parts: Vec<Part>,
     /// The token of the macro call that made the place, or 0.
     pub call: u32,
+    /// Of a field that something made by a `derive` is asked of: where that `derive` is.
+    derive: Option<usize>,
+    /// It is in a fn that gives `impl Trait`: to know what that is rustc reads the body with the declarations.
+    of_opaque: bool,
     /// What is told behind it.
     pub next: Vec<Told>,
     /// Is its place known? Else it is the start of the crate.
@@ -432,13 +458,20 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
     const NAMES_AT_ONCE: u8 = 2;
     const NAMES_WITH_HELP: u8 = 3;
     const MAIN: u8 = 4;
-    const TYPES: u8 = 5;
+    // What may be written there, and what needs a feature.
+    const WRITTEN: u8 = 5;
+    const LOWERED: u8 = 6;
+    const TYPES: u8 = 7;
     // What a later pass may know better waits for it.
-    const FIRST_OF_PATH: u8 = 6;
-    const CALLED: u8 = 7;
-    const OVERLAPS: u8 = 8;
-    const BODIES: u8 = 9;
-    let types = if e.of_body { BODIES } else { TYPES };
+    const FIRST_OF_PATH: u8 = 8;
+    const CALLED: u8 = 9;
+    const OVERLAPS: u8 = 10;
+    const BODIES: u8 = 11;
+    let types = if e.of_body && !e.of_opaque || e.derive.is_some() {
+        BODIES
+    } else {
+        TYPES
+    };
     let Some(code) = e.code.as_deref() else {
         let of_macro = ["cannot find macro `", "cannot find derive macro `", "cannot find attribute `"];
         return if e.is_of_format() || of_macro.iter().any(|begins| e.msg.starts_with(begins)) {
@@ -455,6 +488,10 @@ fn pass(e: &Told, no_bodies: bool) -> u8 {
         "E0128" | "E0261" | "E0262" | "E0263" | "E0401" | "E0403" | "E0407" | "E0408" | "E0415" | "E0416" | "E0426"
         | "E0434" | "E0435" | "E0437" | "E0438" => NAMES_AT_ONCE,
         "E0601" => MAIN,
+        "E0774" => MACROS,
+        "E0130" | "E0561" | "E0642" => WRITTEN,
+        "E0214" => LOWERED,
+        "E0658" if !e.msg.starts_with("use of unstable library feature") => WRITTEN,
         "E0433" if has_import => NAMES_WITH_HELP,
         "E0433" if e.named == Named::Owner => later(FIRST_OF_PATH),
         "E0433" => NAMES_AT_ONCE,
@@ -543,7 +580,8 @@ fn tell_all(g: &G, errs: &[CompileError], declared: &[CompileError]) -> Result<(
     };
     all.retain(|e| !e.of_body || !is_told(e));
     let no_bodies = all.iter().any(|e| ENDS_TYPES.iter().chain(&ENDS_ALL).any(|code| e.has(code)));
-    let when = |e: &Told| (e.order.0, e.order.1 + e.turn.0, e.turn.1);
+    // What a `derive` makes stands behind the type, one impl behind the other.
+    let when = |e: &Told| (e.order.0, e.derive.unwrap_or(e.order.1 + e.turn.0), e.order.1 + e.turn.0, e.turn.1);
     all.sort_by(|a, b| {
         let by_text =
             |a: &Told, b: &Told| (when(a), &a.msg, &a.place, a.call).cmp(&(when(b), &b.msg, &b.place, b.call));
@@ -794,12 +832,16 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         of_body: false,
         placed: e.tok != 0 || e.at.is_some(),
         of_program: e.tok < crate::X0,
+        of_opaque: gives_opaque(g, e.tok),
+        derive: g
+            .derive_asking(&e)
+            .map(|(_, tok)| g.offset(tok).saturating_sub(g.cut(tok).map_or(0, |c| c.file.s))),
         named: if e.code().is_some() {
             Named::at(g, e.tok)
         } else {
             Named::Else
         },
-        code: e.code(),
+        code: e.code().or_else(|| code_of_lint(&e.msg)),
         msg: msg.to_string(),
         place: format!("\n --> {}:{}:{}", path, line, column),
         parts: parts(g, &e, tok, msg),
@@ -810,6 +852,18 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         },
         next: e.more.iter().flat_map(|more| &more.next).map(|next| told_as(g, next)).collect(),
     }
+}
+
+/// Is token `tok` in the body of a fn whose result is `impl Trait`?
+fn gives_opaque(g: &G, tok: u32) -> bool {
+    let around = (tok < crate::X0).then(|| crate::around::fn_around(g, tok)).flatten();
+    around.is_some_and(|f| !f.asyn && f.opaques.is_some())
+}
+
+/// The only lint of rustc that has a code too.
+fn code_of_lint(msg: &str) -> Option<String> {
+    let is_it = opts::without_lint(msg).1 == Some("bindings_with_variant_name");
+    is_it.then(|| "E0170".into())
 }
 
 /// What is told of `e` below its first line. It begins at token `tok` if `e.at` does not say otherwise.
@@ -894,7 +948,6 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
             .unwrap_or_default();
         beside.extend(of_question.0);
         remarks.splice(0..0, of_question.1);
-        beside.extend(unless_wrong(|| crate::requires::deriving(g, start, tr)).flatten());
         let argument = unmet.and_then(|unmet| unmet.argument).unwrap_or(start);
         let reasons = crate::requires::reasons(g, argument, tr, unmet.map_or("", |unmet| &unmet.name));
         beside.extend(reasons.beside);
@@ -906,6 +959,14 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
         let of_bounds = chain.chain(reasons.remarks).chain(cast.clone());
         remarks.splice(at..at, implementers.into_iter().chain(of_bounds));
         remarks.extend(origin);
+    }
+    let mut made_by = None;
+    if let Some((tr, derive)) = g.derive_asking(e) {
+        let label = "in this derive macro expansion".into();
+        made_by = Some((tr, Labelled { tok: derive, extent: Extent::Token, label }));
+        extent = unless_wrong(|| crate::sizeless::extent_of_field(g, start))
+            .flatten()
+            .unwrap_or(extent);
     }
     if let Some(other) = e.more.as_ref().and_then(|more| more.other_type.as_ref()) {
         let reasons = crate::requires::reasons_of_type(g, start, other.item);
@@ -999,13 +1060,19 @@ fn parts(g: &G, e: &CompileError, tok: u32, msg: &str) -> Vec<Part> {
             .filter_map(|label| Marked::of(g, label, false)),
     );
     let made = if opts::JSON.get().is_some() {
-        crate::expansions::of_error(g, msg, start, &marked[0].place, &beside, &calls)
+        let place = marked[0].place.clone();
+        let of_derive = made_by
+            .as_ref()
+            .and_then(|(tr, label)| crate::expansions::of_derive(g, *tr, label, &place));
+        let others = crate::expansions::of_error(g, msg, start, &place, &beside, &calls);
+        of_derive.into_iter().chain(others).collect()
     } else {
         vec![]
     };
     marked.extend(
         calls
             .iter()
+            .chain(made_by.as_ref().map(|(_, label)| label))
             .filter_map(|label| Marked::of(g, label, false))
             .map(|x| Marked { of_call: true, ..x }),
     );

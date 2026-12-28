@@ -18,6 +18,39 @@ enum M {
     Fail,
 }
 const MISSING: &str = "missing lifetime specifier";
+/// `'_` where a lifetime is declared or has to be named.
+pub const RESERVED: &str = "`'_` cannot be used here";
+
+/// What is said of the lifetime at `q` that has no name, or of the `&` or type that lacks one. In a bound or a `where`,
+/// and in the type of a constant parameter, each has to be named; elsewhere one is missing.
+#[cold]
+fn unnamed(g: &G, q: u32) -> &'static str {
+    let is_named = crate::fail::unless_wrong(|| is_in_bound(g, q)) == Some(true);
+    match g.tok(q) {
+        _ if !is_named => MISSING,
+        t if t.kind() == k::LIFE => RESERVED,
+        t if matches!(t, k::AND | k::ANDAND) => "`&` without an explicit lifetime name cannot be used here",
+        _ => MISSING,
+    }
+}
+
+/// Is `q` between the `<` and `>` of the parameters of an item, or in its `where`?
+fn is_in_bound(g: &G, q: u32) -> bool {
+    let (from, _) = g.declaration(q);
+    let mut p = from + 1;
+    while p < q {
+        if g.tok(p) == kw(s::WHERE) {
+            return true;
+        }
+        let is_list = g.tok(p) == k::LT && (g.tok(p - 1) == kw(s::IMPL) || g.tok(p - 2).kind() == k::KW);
+        let end = if is_list { g.skip_angles(p) } else { g.behind_tree(p) };
+        if is_list && q < end {
+            return true;
+        }
+        p = end;
+    }
+    false
+}
 /// Marks types in `W::names`.
 const TYPE: u32 = 1 << 31;
 struct W<'a> {
@@ -111,7 +144,10 @@ impl W<'_> {
         None
     }
     fn declare(&mut self, sym: u32, q: u32) {
-        if sym == s::STATIC || sym == s::UNDERSCORE {
+        if sym == s::UNDERSCORE {
+            wrong(self.g, q, RESERVED);
+        }
+        if sym == s::STATIC {
             wrong(self.g, q, format!("invalid lifetime parameter name: `'{}`", self.g.name(sym)));
         }
         if self.names.contains(&sym) {
@@ -251,7 +287,7 @@ impl W<'_> {
                     wrong(self.g, q, "implicit elided lifetime not allowed here");
                 }
             }
-            M::Bound => wrong(self.g, q, MISSING),
+            M::Bound => wrong(self.g, q, unnamed(self.g, q)),
             M::Fail => self.left.extend((0..path.max(1)).map(|_| q)),
             M::Count if path != 0 && self.asyn => wrong(self.g, q, "implicit elided lifetime not allowed here"),
             M::Count => {

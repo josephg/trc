@@ -34,15 +34,6 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
     if tr < NBT && !(neg && !g.in_core(g.root.peek())) && !adt(l[0]).is_some_and(|a| a < g.base.adts) {
         return;
     }
-    if g.is_auto(tr) && adt(l[0]).is_none() | (mods(l[0]) != 0) && !matches!(g.kind(l[0]), Tk::Param(_)) {
-        fail(
-            tk,
-            format!(
-                "cross-crate traits with a default impl, like `{}`, can only be implemented for a struct/enum type",
-                g.name(g.traits[tr].name)
-            ),
-        );
-    }
     // Is that parameter a constant?
     let consts = |i: u32| {
         let (mut n, mut r) = (0, false);
@@ -86,6 +77,18 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
     let mut projected = vec![];
     for (n, t) in l.iter().map(|t| inner(*t)).enumerate() {
         if is_local(t) {
+            if n == 0 && g.is_auto(tr) && (mods(l[0]) != 0 || adt(l[0]).is_none()) {
+                fail(
+                    tk,
+                    format!(
+                        "cross-crate traits with a default impl, like `{
+                        }`, can only be implemented for a struct/enum type, \
+                            not `{}`",
+                        g.name(g.traits[tr].name),
+                        g.tyname(l[0])
+                    ),
+                );
+            }
             projected.sort_unstable();
             projected.dedup();
             for i in projected {
