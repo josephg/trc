@@ -46,12 +46,6 @@ impl Tape {
         self.group(open).close
     }
 
-    /// Appends the tokens of the body and an end.
-    pub fn load(&mut self, toks: &[Tok]) {
-        self.toks.extend_from_slice(toks);
-        self.index(0);
-    }
-
     /// Indexes the tokens from `from` on, and puts an end behind them. Brackets are balanced: the tables were filled.
     pub fn index(&mut self, from: usize) {
         self.group.resize(self.toks.len(), 0);

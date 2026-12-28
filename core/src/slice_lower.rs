@@ -268,7 +268,7 @@ impl Target for Asked<'_, '_> {
         self.callee_of(f)
     }
     fn call_by(&mut self, method: items_of::FnId) -> By {
-        match Door::symbols(self.w).text(self.w.func(method).name) {
+        match Door::text(self.w, self.w.func(method).name) {
             "call" => By::Shared,
             "call_mut" => By::Mut,
             _ => By::Once,
@@ -317,17 +317,13 @@ impl Target for Asked<'_, '_> {
         })
     }
     fn float(&mut self, text: Symbol, ty: li::Ty) -> Res<i64> {
-        super::slice::float_bits(back(ty), Door::symbols(self.w).text(text)).map(|n| n as i64).map_err(other)
+        super::slice::float_bits(back(ty), Door::text(self.w, text)).map(|n| n as i64).map_err(other)
     }
     fn text(&mut self, text: Symbol) -> Res<(u32, Option<u32>)> {
-        let (bytes, is_str) = match Door::symbols(self.w).literal(text) {
-            Literal::Str(s) => (s.as_bytes().to_vec(), true),
-            Literal::ByteStr(s) => (s.to_vec(), false),
-            _ => return Err(Refused::Literal),
-        };
-        let n = bytes.len() as u32;
-        let object = self.fx.g.new_obj(Obj { cst: false, ..Obj::constant(bytes, 1) });
-        Ok((object, is_str.then_some(n)))
+        let token = G::text_token(text).ok_or(Refused::Literal)?;
+        // Equal texts share an object, as with today's reader.
+        let (object, n) = self.fx.g.str_obj(token.payload());
+        Ok((object, (token.kind() == k::STR).then_some(n)))
     }
     fn object(&mut self, ty: li::Ty, bytes: Vec<u8>, addresses: Vec<(u32, u32)>) -> u32 {
         let g = self.fx.g;
@@ -345,7 +341,8 @@ impl Target for Asked<'_, '_> {
         out(super::slice_types::tuple(self.fx.g, &list))
     }
     fn format(&mut self, text: Symbol, args: &[li::Ty]) -> Res<(u32, Result<Vec<FormatArg>, u32>)> {
-        let Literal::Str(text) = Door::symbols(self.w).literal(text) else {
+        let text = Door::literal(self.w, text);
+        let Some(Literal::Str(text)) = text.as_deref() else {
             return Err(Refused::Literal);
         };
         let object = |bytes: Vec<u8>| self.fx.g.new_obj(Obj { cst: false, ..Obj::constant(bytes, 1) });

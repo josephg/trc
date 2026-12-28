@@ -12,7 +12,8 @@ use derust_run_world::solver as ns;
 use nb::door::{Defaults, Door};
 use nb::items as bi;
 use nb::items::{Def as BDef, Head, Member, ModuleId, Space};
-use nb::token::{Kind as TokKind, Symbol, Symbols, Tok};
+use crate::today_text as text;
+use nb::token::{LiteralRead, Symbol, Tok};
 use ns::arena::Arena;
 use ns::env::Envs;
 use ns::heads::Bucket;
@@ -26,19 +27,38 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Mutex, OnceLock};
 
-/// Rows by number, each made once.
-struct Rows<T>(Vec<OnceLock<Box<T>>>, u32);
+/// Rows by number, each made once. A crate asks for few of the library's, so they lie in pages that are made when the
+/// first of their rows is.
+struct Rows<T> {
+    pages: Box<[OnceLock<Page<T>>]>,
+    /// Those before it are of the library, which is counted.
+    own: u32,
+}
+type Page<T> = Box<[OnceLock<Box<T>>]>;
 impl<T> Rows<T> {
+    const PAGE: usize = 1 << 6;
     fn new(n: usize) -> Self {
-        Rows((0..n).map(|_| OnceLock::new()).collect(), 0)
+        Self::from(n, 0)
     }
-    /// Those before `first` are of the library, which is counted.
-    fn from(n: usize, first: u32) -> Self {
-        Rows(Self::new(n).0, first)
+    fn from(n: usize, own: u32) -> Self {
+        Rows { pages: (0..n.div_ceil(Self::PAGE)).map(|_| OnceLock::new()).collect(), own }
     }
+    fn there(&self, i: u32) -> Option<&T> {
+        let i = i as usize;
+        self.pages[i / Self::PAGE].get()?[i % Self::PAGE].get().map(|row| &**row)
+    }
+    #[inline]
     fn get(&self, i: u32, make: impl FnOnce() -> T) -> &T {
-        self.0[i as usize].get_or_init(|| {
-            if *crate::fx::slice::SUM && i < self.1 {
+        match self.there(i) {
+            Some(row) => row,
+            None => self.make(i, make),
+        }
+    }
+    #[cold]
+    fn make(&self, i: u32, make: impl FnOnce() -> T) -> &T {
+        let page = self.pages[i as usize / Self::PAGE].get_or_init(|| (0..Self::PAGE).map(|_| OnceLock::new()).collect());
+        page[i as usize % Self::PAGE].get_or_init(|| {
+            if *crate::fx::slice::SUM && i < self.own {
                 crate::fx::slice::part(16, 1);
             }
             Box::new(crate::fx::slice::row(make))
@@ -83,11 +103,7 @@ pub struct Today {
     lang: si::Lang,
     body_lang: bi::Lang,
     sees: ids::Crates,
-    symbols: Symbols,
-    /// By symbol today's number, or `NONE`; and the way back.
-    to_old: Vec<u32>,
-    to_new: HashMap<u32, Symbol, Bh>,
-    toks: Vec<Tok>,
+    numbers: Found<u32, String>,
     edition: u32,
 
     /// How many rows there were when the bodies began.
@@ -96,8 +112,7 @@ pub struct Today {
     nv: u32,
     na: u32,
     ni: u32,
-    /// Trait impls by trait and today's head.
-    heads: HashMap<(u32, u32), Vec<TImplId>, Bh>,
+    /// By trait: some impl of it is for some of the types of another one.
     special: Vec<bool>,
 
     by_type: Mutex<HashMap<Ty, Term, Bh>>,
@@ -144,8 +159,6 @@ const PRIMITIVES: [(Ty, Primitive); 20] = [
     (t::F64, Primitive::F64),
     (t::F128, Primitive::F128),
 ];
-/// Names that the reader looks for by itself.
-const ASKED: &[&str] = &["new", "Self", "self", "crate", "super"];
 /// `#[rustc_promotable]`, by name: today's tables don't keep it.
 const PROMOTABLE: &[&str] = &["align_of", "size_of", "max_value", "min_value", "null", "null_mut", "without_provenance",
     "without_provenance_mut", "dangling", "dangling_mut", "new"];
@@ -157,7 +170,6 @@ fn same(term: Term) -> Scheme {
 impl Today {
     fn new(g: &G) -> Today {
         let terms = Global::new();
-        // The text of the crate, all of it: a body is a part of these tokens.
         let say = |what: &str, at: &mut std::time::Instant| {
             if std::env::var_os("CORE_TIME").is_some() {
                 eprintln!("CORE   {what} {:.2} ms", at.elapsed().as_secs_f64() * 1e3);
@@ -165,39 +177,10 @@ impl Today {
             *at = std::time::Instant::now();
         };
         let mut at = std::time::Instant::now();
-        let (mut symbols, mut toks) = (Symbols::default(), vec![]);
-        for name in ASKED {
-            symbols.intern(name);
-        }
-        for c in g.files.all().into_iter().filter(|c| c.base >= g.base.tok) {
-            let text = std::str::from_utf8(&g.src[c.s..c.e]).unwrap_or("");
-            let from = toks.len();
-            if let Err((at, why)) = nb::token::lex(text, c.s as u32, &mut symbols, &mut toks) {
-                eprintln!("CORE a text that can't be cut: {at}: {why}");
-            }
-            derust_run_world::load::without_attributes(&mut toks, from);
-        }
-        let mut to_new: HashMap<u32, Symbol, Bh> = HashMap::default();
-        let mut to_old = vec![];
-        for n in 0.. {
-            // `text` has no way to ask how many there are.
-            let Some(text) = symbols.nth(n) else { break };
-            let old = g.syms.find(text).unwrap_or(NONE);
-            to_old.push(old);
-            if old != NONE {
-                to_new.insert(old, Symbol(n));
-            }
-        }
-        say("tokens and names, a second time", &mut at);
-        let mut heads: HashMap<(u32, u32), Vec<TImplId>, Bh> = HashMap::default();
         let mut special = vec![false; g.traits.len()];
         for i in g.all_impls() {
             let im = &g.timpls[i];
-            if im.part || im.shown || im.neg && !g.is_auto(im.tr) {
-                continue;
-            }
-            special[im.tr.row()] |= im.par.is_some();
-            heads.entry((im.tr.bits(), im.head & !HEAD)).or_default().push(i);
+            special[im.tr.row()] |= im.par.is_some() && is_listed(g, im);
         }
         let sized = g.lang_trait(La::TSIZED).map(|t| ids::TraitId(t.bits()));
         let lang = si::Lang {
@@ -206,7 +189,7 @@ impl Today {
             future: g.lang_trait(La::FUTURE).map(|t| ids::TraitId(t.bits())),
             dyn_metadata: Some(g.lang[La::DYNMETA as usize].peek()).filter(|n| *n != 0).map(ids::AdtId),
         };
-        say("list of all impls", &mut at);
+        say("impls beside others", &mut at);
         let body_lang = bi::Lang::by_path(|path| find_path(g, path)).unwrap_or_else(|p| {
             eprintln!("CORE no {p}");
             bi::Lang::by_path(|path| Some(find_path(g, path).unwrap_or(0))).unwrap()
@@ -222,17 +205,13 @@ impl Today {
             lang,
             body_lang,
             sees: [ids::CrateId(0), ids::CrateId(1)].into_iter().collect(),
-            symbols,
-            to_old,
-            to_new,
-            toks,
+            numbers: Found::new(),
             edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
             nf,
             nc,
             nv,
             na,
             ni,
-            heads,
             special,
             by_type: Mutex::default(),
             dyns: Mutex::default(),
@@ -258,12 +237,9 @@ impl Today {
         say("empty tables", &mut at);
         made
     }
-    fn sym(&self, old: u32) -> Symbol {
-        // One that the crate doesn't name is nobody's.
-        self.to_new.get(&old).copied().unwrap_or(Symbol(0))
-    }
-    fn old_sym(&self, new: Symbol) -> Option<u32> {
-        self.to_old.get(new.index()).copied().filter(|s| *s != NONE)
+    /// `n` as a text: how a field of a tuple is named.
+    pub fn number_text(&self, n: u32) -> &str {
+        self.numbers.get(n, || n.to_string())
     }
     pub fn dyn_type(&self, term: Term) -> Option<Ty> {
         self.dyns.lock().unwrap().get(&term).copied()
@@ -273,6 +249,10 @@ impl Today {
         let v = id.0.checked_sub(self.nf)?;
         Some(if v < self.nv { mkdef(d::VARIANT, v) } else { g_ctor(g, v - self.nv) })
     }
+}
+/// Whether the solver may find this impl.
+fn is_listed(g: &G, im: &TImpl) -> bool {
+    !(im.part || im.shown || im.neg && !g.is_auto(im.tr))
 }
 fn g_ctor(_: &G, adt: u32) -> Def {
     mkdef(d::CTOR, adt)
@@ -640,56 +620,13 @@ impl G {
     pub fn enter_body(&self, f: FnId, names: &[(u32, u32, Option<Ty>)], env: &[Bound], ptys: &[Ty], ret: Ty, me: Ty) -> Option<bi::BodyId> {
         let t = self.today();
         let id = bi::BodyId(f.bits());
-        if t.bodies.0[f.row()].get().is_some() {
+        if t.bodies.there(f.bits()).is_some() {
             return Some(id);
         }
         let fun = &self.fns[f];
-        let find = |q: u32| {
-            let at = self.offset(q) as u32;
-            t.toks.binary_search_by_key(&at, |t| t.at).ok()
-        };
-        let (sig, open) = (find(fun.sig)?, find(fun.body())?);
-        let close = nb::token::closing(&t.toks, open)?;
-        let end = nb::token::closing(&t.toks, sig)?;
-        let mut params = vec![];
-        let mut p = sig + 1;
-        while p < end {
-            let kind = |p: usize| t.toks[p].kind;
-            // `self` in any of its forms.
-            let mut q = p;
-            while matches!(kind(q), TokKind::And | TokKind::Lifetime | TokKind::Mut) {
-                q += 1;
-            }
-            let is_self = kind(q) == TokKind::SelfValue;
-            let from = p;
-            let to = if is_self {
-                p = q + 1;
-                q..q + 1
-            } else {
-                while kind(p) != TokKind::Colon {
-                    p = if kind(p).is_open() { nb::token::closing(&t.toks, p)? + 1 } else { p + 1 };
-                    if p >= end {
-                        return None;
-                    }
-                }
-                from..p
-            };
-            let mut depth = 0;
-            while p < end && (depth > 0 || kind(p) != TokKind::Comma) {
-                match kind(p) {
-                    TokKind::Lt => depth += 1,
-                    TokKind::Shl => depth += 2,
-                    TokKind::Gt => depth -= 1,
-                    TokKind::Shr => depth -= 2,
-                    x if x.is_open() => p = nb::token::closing(&t.toks, p)?,
-                    _ => {}
-                }
-                p += 1;
-            }
-            p += 1;
-            let ty = self.term(*ptys.get(params.len())?);
-            params.push(bi::Param { pattern: to.start as u32..to.end as u32, ty });
-        }
+        let (open, patterns) = (fun.body(), self.param_patterns(fun.sig)?);
+        let params: Vec<bi::Param> =
+            patterns.into_iter().zip(ptys).map(|(pattern, ty)| bi::Param { pattern, ty: self.term(*ty) }).collect();
         if params.len() != ptys.len() {
             return None;
         }
@@ -697,14 +634,14 @@ impl G {
             names.iter().map(|n| if n.2.is_some() { ParamKind::Const } else { ParamKind::Type }).collect();
         let mut scope = Scope { module: fun.module, blocks: vec![], names: vec![], own: None };
         for (sym, n, is) in names {
-            let sym = t.sym(*sym);
+            let sym = text::name(*sym);
             match is {
                 Some(_) => scope.names.push((Space::Values, sym, BDef::ConstParam(*n))),
                 None => scope.names.push((Space::Types, sym, BDef::Param(*n))),
             }
         }
         if me != Ty::NONE {
-            let sym = t.symbols.find("Self").expect("interned at the beginning");
+            let sym = text::name(s::SELFTY);
             let me = self.term(me);
             scope.names.push((Space::Types, sym, BDef::Type(me)));
             scope.names.push((Space::Values, sym, BDef::SelfCtor(me)));
@@ -733,13 +670,10 @@ impl G {
         if *crate::fx::slice::SUM {
             crate::fx::slice::part(15, start.elapsed().as_nanos() as u64);
         }
-        let first_token = t.toks[open..=close].iter();
-        let may_begin = |k: TokKind| matches!(k, TokKind::Or | TokKind::OrOr | TokKind::Move | TokKind::Static | TokKind::For);
-        let closures = first_token.filter(|x| may_begin(x.kind)).map(|x| (x.at, nb::types::ClosureItem(x.at))).collect();
         let body = bi::Body {
             owner: bi::Owner::Fn,
             scope: bi::ScopeId(f.bits()),
-            toks: open as u32..close as u32 + 1,
+            toks: open..open + self.tok(open).payload() + 1,
             params,
             ret: self.term(ret),
             env,
@@ -747,7 +681,7 @@ impl G {
             own_trait,
             own: vec![],
             const_params: names.iter().filter_map(|n| Some((n.1, self.term(n.2?)))).collect(),
-            closures,
+            closures: vec![],
         };
         t.scopes.get(f.bits(), || scope);
         t.bodies.get(f.bits(), || body);
@@ -1071,8 +1005,16 @@ impl si::Items for G {
             };
             let mut b = Bucket::default();
             let terms = Terms::new(&t.terms);
-            let l = old.and_then(|h| t.heads.get(&(tr.bits(), h & !HEAD)));
-            for i in l.into_iter().flatten() {
+            let mut l = vec![];
+            let mut next = old.and_then(|h| self.first_impl(tr, h & !HEAD));
+            while let Some(i) = next {
+                if is_listed(self, &self.timpls[i]) {
+                    l.push(i);
+                }
+                next = self.next_impl(i);
+            }
+            l.sort_unstable();
+            for i in l {
                 let id = ids::ImplId(i.bits());
                 let head = si::Items::impl_(self, id).head.erased;
                 b.add(&terms, head, id);
@@ -1135,11 +1077,11 @@ impl Door for G {
     }
     fn name(&self, from: bi::ScopeId, space: Space, name: Symbol) -> Option<BDef> {
         let t = self.today();
-        let scope = t.scopes.0[from.index()].get()?;
+        let scope = t.scopes.there(from.0)?;
         if let Some(own) = scope.names.iter().rev().find(|n| n.0 == space && n.1 == name) {
             return Some(own.2);
         }
-        let sym = t.old_sym(name)?;
+        let sym = text::old(name)?;
         let ns = space as usize;
         for m in &scope.blocks {
             let x = self.lookup(*m, sym, ns);
@@ -1150,7 +1092,7 @@ impl Door for G {
         self.body_def(self.first(scope.module, sym, ns), space)
     }
     fn within(&self, module: ModuleId, space: Space, name: Symbol) -> Option<BDef> {
-        let sym = self.today().old_sym(name)?;
+        let sym = text::old(name)?;
         let m = ModId::at(module.0);
         let x = match sym {
             s::SUPER => self.up(m.def()),
@@ -1161,14 +1103,14 @@ impl Door for G {
     }
     fn traits_with(&self, from: bi::ScopeId, name: Symbol) -> &[ids::TraitId] {
         let t = self.today();
-        let Some(scope) = t.scopes.0[from.index()].get() else { return &[] };
+        let Some(scope) = t.scopes.there(from.0) else { return &[] };
         let key = if scope.blocks.is_empty() {
             (scope.module.bits(), scope.own.map_or(0, |t| t.bits() + 1), name)
         } else {
             (NONE, from.0, name)
         };
         t.in_scope.get(key, || {
-            let Some(sym) = t.old_sym(name) else { return vec![] };
+            let Some(sym) = text::old(name) else { return vec![] };
             let (mut l, mut i) = (vec![], self.first_item(sym));
             while i != 0 {
                 let tr = self.titems[i as usize - 1].tr;
@@ -1184,7 +1126,7 @@ impl Door for G {
     fn inherent(&self, head: Head, name: Symbol) -> &[Member] {
         let t = self.today();
         t.inherent.get((head, name), || {
-            let Some(sym) = t.old_sym(name) else { return vec![] };
+            let Some(sym) = text::old(name) else { return vec![] };
             let owner = match head {
                 Head::Primitive(p) => PRIMITIVES.iter().find(|x| x.1 == p).map(|x| x.0),
                 Head::Adt(a) => Some(self.adts[AdtId::at(a.0)].ty),
@@ -1233,7 +1175,7 @@ impl Door for G {
         })
     }
     fn has_odd_method(&self, name: Symbol) -> bool {
-        self.today().old_sym(name).is_some_and(|s| self.marks_of(s) & ODD != 0)
+        text::old(name).is_some_and(|s| self.marks_of(s) & ODD != 0)
     }
 
     fn func(&self, id: ids::FnId) -> &bi::Func {
@@ -1250,7 +1192,7 @@ impl Door for G {
                 let own = Door::adt(self, ids::AdtId(a.bits()));
                 let ty = t.terms.make(Kind::Adt(ids::AdtId(a.bits())), &self.identity(self.adts[a].np));
                 return bi::Func {
-                    name: t.sym(name),
+                    name: text::name(name),
                     generics: bi::Generics { kinds: own.generics.kinds.clone(), outer: 0, unnamed: 0 },
                     params: own.variants[v as usize].fields.iter().map(|f| f.ty).collect(),
                     ret: ty,
@@ -1306,7 +1248,7 @@ impl Door for G {
             };
             let is_promotable = f < self.base.fns && x.konst && PROMOTABLE.contains(&G::name(self, x.name));
             bi::Func {
-                name: t.sym(x.name),
+                name: text::name(x.name),
                 sized: self.sized_numbers(&kinds, self.relaxed_params(f)),
                 generics: bi::Generics { outer: x.nig as usize, unnamed: kinds.len() - named.min(kinds.len()), kinds },
                 params,
@@ -1338,7 +1280,7 @@ impl Door for G {
                 l.enumerate()
                 .map(|(n, f)| bi::Field {
                     // Today's rows have no name for those of a tuple.
-                    name: if is_tuple { t.symbols.find(&n.to_string()).unwrap_or(Symbol(0)) } else { t.sym(f.name) },
+                    name: if is_tuple { text::number(n as u32) } else { text::name(f.name) },
                     ty: self.term(f.ty),
                     public: is_enum || own || f.vis.module() == ModId::TOP,
                 })
@@ -1351,7 +1293,7 @@ impl Door for G {
                         let v = &self.variants[id];
                         let shape = shape(v.kind);
                         bi::Variant {
-                            name: t.sym(v.name),
+                            name: text::name(v.name),
                             shape,
                             fields: fields(v.fields, v.nfields, true, shape == bi::Shape::Tuple),
                             constructor: (shape == bi::Shape::Tuple).then(|| self.ctor_id(id.def())),
@@ -1361,7 +1303,7 @@ impl Door for G {
             } else {
                 let shape = shape(x.kind);
                 vec![bi::Variant {
-                    name: t.sym(x.name),
+                    name: text::name(x.name),
                     shape,
                     fields: fields(x.fields, x.nfields, false, shape == bi::Shape::Tuple),
                     constructor: (shape == bi::Shape::Tuple).then(|| self.ctor_id(mkdef(d::CTOR, id.0))),
@@ -1376,7 +1318,7 @@ impl Door for G {
             let inhabited = variants.iter().any(|v| v.fields.iter().all(sure));
             let needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &kinds);
             bi::Adt {
-                name: t.sym(x.name),
+                name: text::name(x.name),
                 generics: bi::Generics { kinds, outer: 0, unnamed: 0 },
                 is_enum: x.is_enum(),
                 is_union: x.repr & crate::attr::UNION != 0,
@@ -1401,11 +1343,11 @@ impl Door for G {
                 }
             }
             bi::Trait {
-                name: t.sym(x.name),
+                name: text::name(x.name),
                 generics: bi::Generics { kinds, outer: 0, unnamed: 0 },
-                fns: x.f0.run(x.nf).map(|f| (t.sym(self.fns[f].name), ids::FnId(f.bits()))).collect(),
-                consts: x.c0.run(x.nc).map(|c| (t.sym(self.consts[c].name), ids::ConstId(c.bits()))).collect(),
-                assocs: x.t0.run(x.nt).map(|i| (t.sym(self.atys[i].name), ids::AssocId(i.bits()))).collect(),
+                fns: x.f0.run(x.nf).map(|f| (text::name(self.fns[f].name), ids::FnId(f.bits()))).collect(),
+                consts: x.c0.run(x.nc).map(|c| (text::name(self.consts[c].name), ids::ConstId(c.bits()))).collect(),
+                assocs: x.t0.run(x.nt).map(|i| (text::name(self.atys[i].name), ids::AssocId(i.bits()))).collect(),
                 supers,
             }
         })
@@ -1516,13 +1458,22 @@ impl Door for G {
     }
 
     fn body(&self, id: bi::BodyId) -> &bi::Body {
-        self.today().bodies.0[id.index()].get().expect("a body that was entered")
+        self.today().bodies.there(id.0).expect("a body that was entered")
     }
-    fn tokens(&self, of: &std::ops::Range<u32>) -> &[Tok] {
-        &self.today().toks[of.start as usize..of.end as usize]
+    fn closure_at(&self, _: bi::BodyId, at: u32) -> Option<nb::types::ClosureItem> {
+        Some(nb::types::ClosureItem(at))
     }
-    fn symbols(&self) -> &Symbols {
-        &self.today().symbols
+    fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {
+        self.tokens_for_body(of, to)
+    }
+    fn text(&self, of: Symbol) -> &str {
+        self.text_for_body(of)
+    }
+    fn literal(&self, of: Symbol) -> Option<LiteralRead<'_>> {
+        self.literal_for_body(of)
+    }
+    fn symbol(&self, text: &str) -> Option<Symbol> {
+        self.syms.find(text).map(text::name)
     }
     fn lang(&self) -> &bi::Lang {
         &self.today().body_lang

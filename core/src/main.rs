@@ -215,6 +215,7 @@ mod walk;
 mod wasm;
 mod wasmlink;
 mod today;
+mod today_text;
 mod wanted;
 mod why;
 mod wording;

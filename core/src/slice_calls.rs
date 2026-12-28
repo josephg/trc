@@ -165,9 +165,9 @@ impl<'g> Fx<'g> {
         Ok(self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ret, base, ND, 1))
     }
     pub(super) fn s_text(&mut self, w: &G, s: Symbol, ty: Ty) -> Res<E> {
-        let (bytes, is_str) = match Door::symbols(w).literal(s) {
-            Literal::Str(s) => (s.as_bytes().to_vec(), true),
-            Literal::ByteStr(s) => (s.to_vec(), false),
+        let (bytes, is_str) = match Door::literal(w, s).as_deref() {
+            Some(Literal::Str(s)) => (s.as_bytes().to_vec(), true),
+            Some(Literal::ByteStr(s)) => (s.to_vec(), false),
             _ => return no("a text of another kind"),
         };
         let n = self.imm(bytes.len() as i64);
@@ -186,7 +186,7 @@ impl<'g> Fx<'g> {
             }
             lc::Const::Float(s) => {
                 let k = out.len();
-                out.copy_from_slice(&float_bits(ty, Door::symbols(o.w).text(*s))?.to_le_bytes()[..k]);
+                out.copy_from_slice(&float_bits(ty, Door::text(o.w, *s))?.to_le_bytes()[..k]);
             }
             lc::Const::Item(id, args) => {
                 let e = self.s_item_place(o, *id, *args, ty, true)?;
@@ -347,7 +347,8 @@ impl<'g> Fx<'g> {
     /// `Op::Format`: a text with references to its arguments.
     pub(super) fn s_format(&mut self, o: &mut Of<'_, 'g>, x: lc::Inst) -> Res<E> {
         let g = self.g;
-        let Literal::Str(text) = Door::symbols(o.w).literal(Symbol(x.b)) else { return no("a text that is none") };
+        let text = Door::literal(o.w, Symbol(x.b));
+        let Some(Literal::Str(text)) = text.as_deref() else { return no("a text that is none") };
         let mut l = vec![];
         for n in 0..x.n as usize {
             let e = self.s_operand(o, o.code.lists[x.a as usize + n])?;
@@ -379,7 +380,7 @@ impl<'g> Fx<'g> {
             }
             lc::Callee::Value => self.s_call_value(o, l[0], &l[1..], ret, None),
             lc::Callee::Closure { of, .. } => {
-                let by = match Door::symbols(o.w).text(o.w.func(of).name) {
+                let by = match Door::text(o.w, o.w.func(of).name) {
                     "call" => CallBy::Fn,
                     "call_mut" => CallBy::FnMut,
                     _ => CallBy::FnOnce,

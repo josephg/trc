@@ -645,7 +645,8 @@ impl<W: Door> Check<'_, '_, W> {
         let of = if is_slice {
             self.sol.ty.make(TyKind::Slice(u8_ty))
         } else {
-            let Literal::ByteStr(bytes) = self.sol.door.literal_there(sym) else {
+            let literal = self.sol.door.literal_there(sym);
+            let Literal::ByteStr(bytes) = &*literal else {
                 unreachable!("lexed so")
             };
             self.sol.ty.make_array(u8_ty, bytes.len() as u64)

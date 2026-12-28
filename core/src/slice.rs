@@ -25,13 +25,25 @@ pub fn wanted(fx: &Fx, f: FnId) -> bool {
     is_on() && !OFF.get() && f >= fx.g.base.fns && !fx.g.fns[f].derived() && fx.pp_is_plain() && {
         let name = fx.g.name(fx.g.fns[f].name);
         !NOT.with(|n| n.split(',').any(|n| n == name))
-    }
+    } && !SKIPPED.contains(&f.bits())
 }
 /// Switches, asked once.
 macro_rules! switches { ($($name:ident $text:literal)*) => { $(
     pub static $name: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os($text).is_some());
 )* } }
 switches! { SAY "SLICE" DUMP "SLICE_DUMP" BY_0E "SLICE_BY_0E" ASKED "SLICE_ASKED" SUM "CORE_SUM" OLD "SLICE_OLD" WHERE "CORE_WHERE" }
+
+/// `CORE_SKIP=FILE`: fns that go to today's reader at once, as an earlier run was refused them. So no body is read twice,
+/// which a finished compiler never does. `CORE_REFUSED=FILE` writes such a list.
+static SKIPPED: std::sync::LazyLock<std::collections::HashSet<u32>> = std::sync::LazyLock::new(|| {
+    let Some(file) = std::env::var_os("CORE_SKIP") else { return Default::default() };
+    let list = std::fs::read_to_string(&file).expect("the list of refused fns");
+    list.lines().map(|l| l.parse().expect("the number of a fn")).collect()
+});
+static REFUSED: std::sync::LazyLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::LazyLock::new(|| {
+    let file = std::fs::File::create(std::env::var_os("CORE_REFUSED")?);
+    Some(std::sync::Mutex::new(file.expect("a file for the list of refused fns")))
+});
 
 /// The door is made ready, which is told apart in the times.
 pub fn ready() -> bool {
@@ -86,6 +98,10 @@ pub fn lap(at: &mut u64, n: usize) {
     }
 }
 pub fn missing(fx: &Fx, f: FnId, what: String) {
+    if let Some(file) = &*REFUSED {
+        use std::io::Write;
+        writeln!(file.lock().unwrap(), "{}", f.bits()).expect("the list of refused fns");
+    }
     if !*SAY {
         return;
     }
@@ -325,7 +341,7 @@ impl<'g> Fx<'g> {
             }
             lc::Verdict::Wrong(e) => {
                 let at = e.first().map_or(0, |e| e.at);
-                let text = &g.src[at as usize..];
+                let text = &g.src[g.offset(at)..];
                 let text = String::from_utf8_lossy(&text[..text.len().min(70)]).replace('\n', " ");
                 no(format!("ERRORS {:?} at {text}", e.iter().map(|e| e.wrong).collect::<Vec<_>>()))
             }
@@ -680,7 +696,7 @@ impl<'g> Fx<'g> {
             lc::Const::Int(n) if self.wide(ty) => self.wlit(ty, *n),
             lc::Const::Int(n) => E::new(ty, V::S(self.imm(*n as i64))),
             lc::Const::Float(s) => {
-                let v = float_bits(ty, Door::symbols(o.w).text(*s))?;
+                let v = float_bits(ty, Door::text(o.w, *s))?;
                 if self.wide(ty) { self.wlit(ty, v) } else { E::new(ty, V::S(self.imm(v as i64))) }
             }
             lc::Const::Empty => match self.cls(ty) {

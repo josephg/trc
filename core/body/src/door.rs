@@ -2,8 +2,8 @@
 
 use crate::items::*;
 use crate::problem::Missing;
-use crate::token::{Literal, Symbol, Symbols, Tok};
-use crate::types::{AssocId, Ty};
+use crate::token::{LiteralRead, Symbol, Tok};
+use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::env::{Env, Envs};
 use derust_traits::ids::Crates;
 use derust_traits::items::{FnItem, Items};
@@ -51,8 +51,19 @@ pub trait Door: Items {
     fn auto_trait_order(&self, id: TraitId) -> u128;
 
     fn body(&self, id: BodyId) -> &Body;
-    fn tokens(&self, of: &std::ops::Range<u32>) -> &[Tok];
-    fn symbols(&self) -> &Symbols;
+    /// Which closure begins at this offset, or whatever `Tok::at` counts. `None`: it was not found before.
+    fn closure_at(&self, body: BodyId, at: u32) -> Option<ClosureItem> {
+        self.body(body).closures.iter().find(|c| c.0 == at).map(|c| c.1)
+    }
+    /// Appends these tokens to `to`, without attributes. They go straight to where the reader keeps them, so whoever
+    /// implements it can make them from tokens of another form.
+    fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>);
+    /// The spelling of a name or number.
+    fn text(&self, of: Symbol) -> &str;
+    /// `None`: this is no spelling of a literal.
+    fn literal(&self, of: Symbol) -> Option<LiteralRead<'_>>;
+    /// `None`: this spelling is nowhere in the program.
+    fn symbol(&self, text: &str) -> Option<Symbol>;
     fn lang(&self) -> &Lang;
     /// Of the crate that the body belongs to.
     fn krate(&self) -> CrateId;
@@ -358,21 +369,24 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn body(&self, id: BodyId) -> &'w Body {
         self.door.body(id)
     }
-    pub fn tokens(&self, of: &std::ops::Range<u32>) -> &'w [Tok] {
-        self.door.tokens(of)
+    pub fn closure_at(&self, body: BodyId, at: u32) -> Option<ClosureItem> {
+        self.door.closure_at(body, at)
+    }
+    pub fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {
+        self.door.tokens(of, to)
     }
     pub fn text(&self, name: Symbol) -> &'w str {
-        self.door.symbols().text(name)
+        self.door.text(name)
     }
-    pub fn literal(&self, of: Symbol) -> Option<&'w Literal> {
-        self.door.symbols().literal_of(of)
+    pub fn literal(&self, of: Symbol) -> Option<LiteralRead<'w>> {
+        self.door.literal(of)
     }
     /// Of a token that the reader of tokens made a literal.
-    pub fn literal_there(&self, of: Symbol) -> &'w Literal {
-        self.door.symbols().literal(of)
+    pub fn literal_there(&self, of: Symbol) -> LiteralRead<'w> {
+        self.door.literal(of).expect("the token is a literal")
     }
     pub fn symbol(&self, text: &str) -> Option<Symbol> {
-        self.door.symbols().find(text)
+        self.door.symbol(text)
     }
     pub fn lang(&self) -> &'w Lang {
         Door::lang(self.door)

@@ -318,7 +318,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if self.eat(Kind::Extern) {
             abi = "C".into();
             if self.peek() == Kind::Str {
-                if let Literal::Str(name) = self.sol.door.literal_there(self.tape.toks[self.at].sym) {
+                if let Literal::Str(name) = &*self.sol.door.literal_there(self.tape.toks[self.at].sym) {
                     abi = name.replace(' ', "_")
                 }
                 self.at += 1;
@@ -384,7 +384,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         match self.peek() {
             Kind::Int => {
                 self.at += 1;
-                let &Literal::Int(n, _) = self.sol.door.literal_there(tok.sym) else {
+                let Literal::Int(n, _) = *self.sol.door.literal_there(tok.sym) else {
                     return Err(Wrong::Syntax.into());
                 };
                 Ok(self.sol.ty.length(n as u64))

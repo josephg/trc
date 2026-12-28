@@ -316,7 +316,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let item = sol.door.body(body);
         sol.begin(item.scope, item.env, item.own_trait);
         sol.ty.a.own.extend_from_slice(&item.own);
-        s.tape.load(sol.door.tokens(&item.toks));
+        sol.door.tokens(&item.toks, &mut s.tape.toks);
+        s.tape.index(0);
         s.scopes.push((item.scope, 0));
         let own = s.tape.toks.len() as u32 - 1;
         let mut check = Check {
@@ -353,12 +354,13 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         if item.owner == Owner::Fn {
             self.s.f.code.params = item.params.len() as u32;
             self.open_scope();
-            let mut taken = Vec::new();
+            let (mut taken, mut pattern) = (Vec::new(), Vec::new());
             for param in &item.params {
                 let ty = self.sol.normal(param.ty);
-                let toks = self.sol.door.tokens(&param.pattern);
+                pattern.clear();
+                self.sol.door.tokens(&param.pattern, &mut pattern);
                 // `self` in any of its forms, a name, or `mut` and a name.
-                let name = match toks {
+                let name = match &pattern[..] {
                     [.., name] if name.kind == Kind::SelfValue => Some(*name),
                     [name] | [Tok { kind: Kind::Mut, .. }, name]
                         if name.kind == Kind::Ident && !self.names_item(name.sym) =>
@@ -371,15 +373,15 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 if let Some(name) = name {
                     self.fact_bind(name, ty)
                 }
-                taken.push((local, ty, name, toks));
+                taken.push((local, ty, name, &param.pattern));
             }
-            for (local, ty, name, toks) in taken {
+            for (local, ty, name, pattern) in taken {
                 if self.sol.drops(ty) != crate::solve::Tri::No {
                     self.schedule(local, true, None)
                 }
                 match name {
                     Some(name) => self.declare(name, local),
-                    None => self.param_pattern(toks, local, ty),
+                    None => self.param_pattern(pattern, local, ty),
                 }
             }
         }
@@ -415,10 +417,10 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
 
     /// A pattern of a parameter, whose tokens are not those of the body.
-    fn param_pattern(&mut self, toks: &[Tok], local: LocalId, ty: Ty) {
+    fn param_pattern(&mut self, toks: &std::ops::Range<u32>, local: LocalId, ty: Ty) {
         let size = self.s.tape.len();
         let from = self.s.tape.toks.len() as u32;
-        self.s.tape.toks.extend_from_slice(toks);
+        self.sol.door.tokens(toks, &mut self.s.tape.toks);
         self.grow_symbols(from as usize);
         self.s.tape.index(from as usize);
         let back = std::mem::replace(&mut self.at, from);
@@ -428,8 +430,10 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.at = back;
         self.s.tape.truncate(size);
     }
+    /// Only names of variables are looked up in `latest`: numbers of literals may be large.
     fn grow_symbols(&mut self, from: usize) {
-        if let Some(most) = self.s.tape.toks[from..].iter().map(|t| t.sym.index()).max()
+        let names = self.s.tape.toks[from..].iter().filter(|t| matches!(t.kind, Kind::Ident | Kind::SelfValue));
+        if let Some(most) = names.map(|t| t.sym.index()).max()
             && self.s.latest.len() <= most
         {
             self.s.latest.resize(most + 1, 0)
@@ -569,7 +573,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     /// The variable that a name means.
     pub fn local_named(&mut self, tok: Tok) -> Option<LocalId> {
-        let n = self.s.latest[tok.sym.index()];
+        let n = self.s.latest.get(tok.sym.index()).copied().unwrap_or(0);
         (n > 0).then(|| self.s.names[n as usize - 1].local)
     }
     pub fn scope_id(&self) -> ScopeId {
@@ -619,8 +623,8 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             self.jump(close + 1);
             return self.error_val();
         }
-        let text = match (self.peek(), self.sol.door.literal(self.tok().sym)) {
-            (Kind::Str, Some(Literal::Str(text))) => text.clone(),
+        let text = match self.sol.door.literal(self.tok().sym).as_deref() {
+            Some(Literal::Str(text)) if self.peek() == Kind::Str => text.clone(),
             _ => "".into(),
         };
         let sym = self.tok().sym;

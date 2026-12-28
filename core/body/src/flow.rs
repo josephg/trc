@@ -657,7 +657,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let at = self.s.tape.tok(at).at;
         let body = self.sol.door.body(self.body);
-        let item = body.closures.iter().find(|c| c.0 == at).map(|c| c.1);
+        let item = self.sol.door.closure_at(self.body, at);
         let item = item.unwrap_or_else(|| {
             self.error(Missing::ClosureOutOfTable, self.at);
             ClosureItem(0)
