@@ -85,7 +85,7 @@ For a program with a `HashMap` on the real std 182 callees are finished in place
 - A panic keeps its place in the order: checks are never dropped unless both sides are known, and never moved. An operation that may panic is kept without a use.
 - Floats are folded with the same operations as at run time; not if the result is NaN, whose bits differ between machines.
 - Unions, transmutes, packed fields, payloads read at another type: two accesses that overlap without being the same part leave the whole local in memory.
-- `core/src/verify.rs` checks the result in debug builds and with `VERIFY` in the environment (the fuzzers).
+- `core/src/verify.rs` checks the code between the walks, and the result, in debug builds and with `VERIFY` in the environment (the fuzzers). What an instruction reads, gives and does stands in `core/src/op.rs`.
 - Places of panics (`Ir::at`) go with the instructions. Those of a `#[track_caller]` fn that is taken in tell the token of the call, through any number of levels. All records of a `track_caller` fn mean the place of its caller, so it takes in only fns that say nothing or are `track_caller` too. `Location::caller`, `locate` and `attempt` are never taken in: they look at return addresses.
 - Checks for overflow belong to the body (`Body::lib`): what comes from the library has its operators replaced by those that wrap, and amounts of shifts by `n & (bits - 1)`, whose check code generation then leaves out (`Ir::below`).
 - A callee with type arguments that have no size is taken in with its second body (`Fx::wide`).
