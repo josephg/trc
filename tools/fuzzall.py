@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """fuzzall.py --cc COMPILER [-t SECONDS] [-j JOBS] [--dir DIR] [--run NAME] [--report] [--only WORD,..] [--commit C]
-Every fuzzer in every mode for SECONDS, each always with seeds that were not used before (DIR/seeds.json), the mode with the least time spent first, on wasm a tenth of it. All that is found is kept in
-DIR/found. --run NAME: several calls add up to one table, which --report prints. Usually called by tools/fuzzall.sh. A new fuzzer or a new option of one gets a line in MODES;
+Every fuzzer in every mode for SECONDS, each always with seeds that were not used before (DIR/seeds.json; in a new DIR they begin at a number made of the time), the mode with the least time spent first, on wasm a tenth of it. All that is found is kept in
+DIR/found. --run NAME: several calls add up to one table, which --report prints. Ends with 1 if something was found. By the queue, for 20 minutes:
+    q fuzz --for 20m --build iter -- 'python3 tools/fuzzall.py --cc $DERUST --dir ~/src/derust/target/fuzzall -t $Q_SECONDS -j $CORES'
+A new fuzzer or a new option of one gets a line in MODES;
 --native leaves wasm out. A third of the portions, and the first of each mode with --unwind, is compiled with -O, if the compiler knows that: half of them as it is, against
 a rustc without debug assertions and checks for overflow too, half with them. --opt="FLAGS": all of them with these.
 --list compares that with the files that are there."""
@@ -11,6 +13,7 @@ import borrowcheck
 import rustversion  # rustc of the version that we follow
 os.environ['RUSTC_BOOTSTRAP'] = '1'  # for features and `-Z`
 T = os.path.dirname(os.path.abspath(__file__)); W = 'wasm32-wasip1'
+FIRST = int(time.time() * 100)  # seed, where none is written down: a folder that is new each time must not try the same programs each time
 # How to read what they print: each gives (programs, compared, differences, note).
 def counts(good, bad):
     def f(o, n):
@@ -120,6 +123,18 @@ def report(a):
     if weak: print('WEAK, less than half of the programs are valid: ' + '; '.join(weak))
     print(f'{sum(x["good"] for x in d.values())} programs compared, {sum(x["bad"] for x in d.values())} differences, {sum(x["odd"] for x in d.values())} portions broken' + (f': see {a.dir}/found/*{a.run}*' if worse else ''))
     return bool(worse or blind or any('(needs' not in m for m in idle))
+def found_something(a):
+    """After a run: its sum, and whether there is something to look at. Which modes had no turn does not count, a short run has not all."""
+    with Json(a.state) as d: d = dict(d)
+    bad = [m for m, x in d.items() if x['bad'] or x['odd']]
+    print(f'{sum(x["good"] for x in d.values())} programs compared, {sum(x["bad"] for x in d.values())} differences, {sum(x["odd"] for x in d.values())} portions broken' + (f' in {", ".join(bad)}: see {a.dir}/found/*{a.run}*' if bad else ''))
+    if not any(x['good'] for x in d.values()): print('NOTHING WAS COMPARED'); return True
+    return bool(bad)
+def build_helpers(a):
+    """The programs in Rust that some modes need, if they are those of this tree."""
+    for file in (a.gen, a.difftest):
+        folder = os.path.dirname(os.path.dirname(os.path.dirname(file)))
+        if not os.path.exists(file) and os.path.exists(folder + '/Cargo.toml'): subprocess.run(['cargo', 'build', '--release', '--offline', '--quiet'], cwd=folder)
 def with_images(compiler, tmp):
     """A script that is the compiler with `--std real`, which older ones need to be told. The images of the library are made first: the fuzzers limit the size of files."""
     host = 'x86_64-unknown-linux-gnu' if sys.platform == 'linux' else 'aarch64-apple-darwin'
@@ -143,8 +158,9 @@ def main():
     a.cc = os.path.abspath(a.cc); end = time.time() + a.t; lock = threading.Lock(); busy = set(); gone = []; tmp = os.path.join(os.environ.get('TMPDIR', '/tmp'), f'fuzzall-{a.run}-{os.getpid()}'); procs = set()
     binary = a.cc
     a.cc = with_images(binary, tmp)
+    build_helpers(a)
     without = [x for x, file in (('MINIGEN', a.gen), ('DIFFTEST', a.difftest)) if not os.path.exists(file)]
-    if without: print(f'NOT BUILT, and all that needs it does not run: {", ".join(without)}, see tools/fuzzall.sh')
+    if without: print(f'NOT BUILT, and all that needs it does not run: {", ".join(without)}, see what cargo says above')
     todo = [m for m in MODES if not missing(m[0]) and not any(x in m[1] for x in without) and (not a.only or any(w in m[0] for w in a.only.split(',')))]
     hello = tempfile.mkdtemp(); open(hello + '/a.rs', 'w').write('fn main() {}\n'); has_o = subprocess.run([a.cc, '-O', hello + '/a.rs', '-o', hello + '/a'], capture_output=True).returncode == 0; shutil.rmtree(hello)
     if not has_o: print('no -O in this compiler')
@@ -187,7 +203,7 @@ def main():
                     if not todo: return
                     l = [m for m in todo if m[0] not in busy] or todo; m = min(l, key=lambda m: d.get(m[0], {}).get('time', 0) / share(m[0])); busy.add(m[0]); x = d.get(m[0], {})
                 n = x.get('next', m[2])
-                with Json(a.dir + '/seeds.json') as d: s = d.get(m[0], 1000000); s = s if s < 1 << 40 else 1000000; d[m[0]] = s + n; k = d.get('#' + m[0], 0); d['#' + m[0]] = k + 1
+                with Json(a.dir + '/seeds.json') as d: s = d.get(m[0], FIRST); s = s if s < 1 << 40 else 1000000; d[m[0]] = s + n; k = d.get('#' + m[0], 0); d['#' + m[0]] = k + 1
             opt = has_o and m[0] not in NO_O and (a.opt != '' or (k + MODES.index(m)) % 3 == 0 or '--unwind' in m[0] and 'all' not in x)
             if opt: opt = 'or'[(k // (1 if a.opt or '--unwind' in m[0] else 3) + MODES.index(m)) % 2] if 'r' in FL and m[0].split()[0] != 'loopfuzz' else 'o' # its pointers are valid only behind the checks
             try: r, odd, t = one(m, n, s, opt)
@@ -214,5 +230,6 @@ def main():
             try: os.killpg(q.pid, signal.SIGKILL)
             except OSError: pass
         shutil.rmtree(tmp, ignore_errors=True)
+    return found_something(a)
 if __name__ == '__main__':
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1)); sys.exit(main())

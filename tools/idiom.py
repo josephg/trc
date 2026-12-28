@@ -4,7 +4,7 @@
     tools/idiom.py            all kinds, with the files that have the most of each
     tools/idiom.py KIND       each file with that kind
     tools/idiom.py --new [BASE [COMMIT]]  what the work tree, or COMMIT, has more of than BASE (where it left main), with the new
-                              lines, unless it has fewer of all together; ends with 1 if there is something. tools/batch.py refuses such a branch, unless one of its commits
+                              lines, unless it has fewer of all together; ends with 1 if there is something. tools/land.sh refuses such a branch, unless one of its commits
                               says why it has to be: a line `Old forms: REASON`.
 """
 import collections
@@ -107,6 +107,10 @@ def main():
         grown = new(base, commit)
         for kind, (n, lines) in grown.items():
             print(f"{n} more of {kind}: {KINDS[kind][1]}", *lines[:12], *(["..."] if len(lines) > 12 else []), sep="\n    ")
+        why = reason(base, commit) if grown and commit else []
+        if why:
+            print("allowed:", *why)
+            return 0
         if grown:
             print("See `Data in the compiler` in docs/WORKING.md for what to write in place of these.")
         return 1 if grown else 0

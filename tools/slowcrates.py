@@ -166,13 +166,14 @@ def one(args):
 
 
 def start(app, args):
-    """One program in a process of its own, behind other work of the machine."""
+    """One program in a process of its own."""
     if shutil.disk_usage(SLOW).free < apps.FREE:
         return "no room on the disk"
     command = [sys.executable, os.path.abspath(__file__), "one", args.compiler, apps.line_of(app), *(["-O"] if args.O else [])]
-    if os.path.exists(apps.BUSY):
-        command = [apps.BUSY, "timeout", str(PROGRAM_SECONDS), *command]
-    done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, env={"LATER": "1", **os.environ})
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=PROGRAM_SECONDS)
+    except subprocess.TimeoutExpired:
+        return f"no end after {PROGRAM_SECONDS} s"
     return (done.stdout + done.stderr).strip()[-600:]
 
 

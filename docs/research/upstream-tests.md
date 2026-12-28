@@ -1,11 +1,11 @@
 # Upstream tests
 
-What the tests of other Rust compilers say about derust, and what to do next. Runner: `tools/upstream.py` (`--help` explains the statuses), on leaf `tools/upstream_leaf.sh`.
+What the tests of other Rust compilers say about derust, and what to do next. Runner: `tools/upstream.py` (`--help` explains the statuses). On a machine of the queue, with `T=$(tools/rusttests.py)`:
 Everything here was measured on 2026-12-23 with derust 056d5a0 on leaf, target x86_64-unknown-linux-gnu, and tests of rustc 1.103 (df51ae0817a). 23,469 tests of `tests/ui` take 14 s with 16 processes.
 
-    tools/upstream_leaf.sh HEAD              # all of tests/ui, compared with tests/upstream/ui-real.txt
-    tools/upstream_leaf.sh HEAD --update     # new baseline
-    tools/upstream_leaf.sh HEAD --next --show none  # which features unlock most
+    tools/upstream.py --cc $DERUST --rust $T              # all of tests/ui, compared with tests/upstream/ui-real.txt
+    tools/upstream.py --cc $DERUST --rust $T --update     # new baseline
+    tools/upstream.py --cc $DERUST --rust $T --next --show none  # which features unlock most
     tools/upstream.py --cc core/target/release/derust --show wrong macros/    # on the Mac, 4 processes; run tools/memguard.py beside it
     tools/upstream.py --cc .. --bugs                # the 118 small programs of tests/upstream/bugs.txt
 

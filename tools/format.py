@@ -6,7 +6,7 @@
     tools/format.py FILE..     only these
 
 rustfmt leaves some things alone, which this does before and after it: comments and texts that are too long, comments between
-code, and what is within macros. tools/formatmerge.py uses it to merge branches from before the formatting.
+code, and what is within macros.
 """
 import argparse
 import concurrent.futures

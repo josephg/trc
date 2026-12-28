@@ -8,7 +8,7 @@
 #   --crate baseline  build the control compiler instead of core
 #   --skip A,B,..     leave these training programs out. A program that is rejected, crashes or takes over 10 s fails the build; all
 #                     rejected ones are listed, also in OUT/rejects. Builds that are to be compared need the same set, so skip them
-#                     in every one of these builds (tools/leaf.sh does).
+#                     in every one of these builds.
 #   --targets A,B,..  train compiling for each of these targets (default: only for the compiler's own default)
 #   --list            print the training set and exit
 #   --seed N          first minigen seed (default 9000); only for measuring how much the choice of programs matters

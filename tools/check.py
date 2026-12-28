@@ -89,7 +89,7 @@ def without_places(files):
 
 
 def unpack_inputs(names):
-    """The generated programs of bench/inputs, in target/bench: those that are not there yet. Without bench/inputs, as in the copies of quick.py, nothing."""
+    """The generated programs of bench/inputs, in target/bench: those that are not there yet. Without bench/inputs nothing."""
     os.makedirs("target/bench", exist_ok=True)
     for name in names:
         packed, to = f"bench/inputs/{name}.rs.xz", f"target/bench/{name}.rs"
@@ -353,7 +353,7 @@ class Steps:
         self.add("trees-borrowck", f"python3 tools/realcrates.py {self.compiler} --trees --borrowck -j {self.jobs}", limit=False)
         # Their own tests, of a few crates.
         # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
-        # Foreign code only runs shut in, for which Linux needs bwrap; simbox has none. tools/maccheck.py runs them too.
+        # Foreign code only runs shut in, for which Linux needs bwrap.
         shut_in = sys.platform == "darwin" or shutil.which("bwrap")
         run = f"python3 tools/cratetests.py {self.compiler} --quick -j {self.jobs}"
         self.add("cratetests", run if shut_in else "echo NOT RUN: no bwrap here, and foreign code only runs shut in", limit=False)
@@ -362,7 +362,7 @@ class Steps:
         self.add("damage", f"python3 tests/damage.py {self.compiler} 200")
 
     def fuzzers(self):
-        """The short runs that quick.py has as well, with other programs each day."""
+        """Short runs, with other programs each day."""
         seed = int(time.time()) // 86400 * 1000
         for name, options in [("", ""), ("-O", "-O")]:
             more = f"--flags={options} -j {self.jobs} -n 24 -s {seed}"

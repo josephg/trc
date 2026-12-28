@@ -1,4 +1,4 @@
-# Tests that are one command each. tools/check.py runs all of them, tools/quick.py those with `quick`.
+# Tests that are one command each. tools/check.py runs all of them, and when a branch lands those with `quick`.
 # A line: quick or full, the name of the step, the command, with {cc} for the compiler. Order does not matter, and git
 # takes the new lines of both sides (tests/.gitattributes), so that two branches that add a test do not conflict.
 full races tests/races.sh {cc}
