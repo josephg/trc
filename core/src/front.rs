@@ -26,7 +26,7 @@ pub fn run(words: &[String]) -> i32 {
         return match crate::keeper::stop() {
             Ok(n) => {
                 eprintln!(
-                    "{n} processes ended. None stays with `DERUST_KEEP=0`, or `[derust] keep = false` in \
+                    "staying processes ended: {n}. None stays with `DERUST_KEEP=0`, or `[derust] keep = false` in \
                     ~/.cargo/config.toml"
                 );
                 0

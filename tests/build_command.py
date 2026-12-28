@@ -157,7 +157,7 @@ class Test:
             self.write(".cargo/config.toml", keep)
             self.replace("app/src/main.rs", "fn main() {", "fn main() { ")
             _, _, told, _ = self.call(self.compiler, ["build"], TMPDIR=self.folder)
-            counts.append(("Staying in process" in told, self.call(self.compiler, ["stop"], TMPDIR=self.folder)[2].split()[0]))
+            counts.append(("Staying in process" in told, self.call(self.compiler, ["stop"], TMPDIR=self.folder)[2].split(".")[0].split()[-1]))
         os.remove(f"{self.folder}/ws/.cargo/config.toml")
         good = counts == [(True, "1"), (False, "0")]
         print(("ok " if good else f"FAILED {counts} ") + "a process stays, and can be ended")
