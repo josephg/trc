@@ -19,6 +19,7 @@ pub fn begin(g: &G, msg: &str, q: u32) -> u32 {
         "not all trait items implemented",
         "conflicting implementations of trait",
         "only traits defined in the current crate",
+        "cross-crate traits with a default impl",
         "cannot define inherent `impl`",
         "no nominal type found for inherent implementation",
     ];
@@ -983,7 +984,7 @@ pub fn is_free_arm(g: &G, at: u32) -> bool {
     let Some(back) = words.iter().position(|word| *word == kw(s::MATCH)) else {
         return false;
     };
-    others && is_untyped(g, p - 1 - back as u32)
+    others && is_untyped(g, p - 1 - back as u32, at)
 }
 
 /// Is `at` in the last statement of an `else` whose `if` has a type that nothing asks for?
@@ -1017,7 +1018,7 @@ pub fn is_free_else(g: &G, at: u32) -> bool {
         };
         let start = p - 1 - back as u32;
         if g.tok(start - 1) != kw(s::ELSE) {
-            return follows && is_untyped(g, start);
+            return follows && is_untyped(g, start, at);
         }
         p = start;
     }
@@ -1025,13 +1026,18 @@ pub fn is_free_else(g: &G, at: u32) -> bool {
 
 /// Does nothing say which type the expression at `start` must have? It is a statement, or the value of a `let` without
 /// a type.
-fn is_untyped(g: &G, start: u32) -> bool {
+fn is_untyped(g: &G, start: u32, end: u32) -> bool {
     let words = head_words(g, start);
     let is_statement = || {
         let open = start - 1;
-        let mut own = g.own_fns().map(|i| &g.fns[i]);
-        let gives_nothing = own.any(|f| f.body() == open && g.tok(f.sig + g.tok(f.sig).payload() + 1) != k::ARROW);
-        gives_nothing || unless_wrong(|| g.skip_expr(start)).is_some_and(|end| g.tok(end) == k::SEMI)
+        let around = g.own_fns().map(|i| &g.fns[i]).find(|f| f.body() == open);
+        // Of `impl Trait` only the values tell what it is, the first `return` too.
+        let says_no_type = around.is_some_and(|f| {
+            let arrow = f.sig + g.tok(f.sig).payload() + 1;
+            let is_opaque = || g.tok(arrow + 1) == kw(s::IMPL) && !(open..end).any(|q| g.tok(q) == kw(s::RETURN));
+            g.tok(arrow) != k::ARROW || !f.asyn && is_opaque()
+        });
+        says_no_type || unless_wrong(|| g.skip_expr(start)).is_some_and(|end| g.tok(end) == k::SEMI)
     };
     match words.first() {
         None => g.tok(start - 1).kind() != k::LC || is_statement(),

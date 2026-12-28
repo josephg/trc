@@ -180,7 +180,7 @@ impl Fx<'_> {
         g.name_of_adt(adt, &args[..shown].iter().map(|ty| self.tn(*ty)).collect::<Vec<_>>())
     }
     /// `Type: Trait<..>`
-    fn bound_text(&self, tr: TraitId, a: Ty) -> String {
+    pub fn bound_text(&self, tr: TraitId, a: Ty) -> String {
         format!("{}: {}", self.tn(self.trself(tr, a)), self.arguments_text(tr, a))
     }
     /// `Trait<..>`

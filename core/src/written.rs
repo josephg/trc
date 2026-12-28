@@ -946,6 +946,17 @@ impl<'g> Fx<'g> {
             || matches!(self.g.tok(q), t if t == kw(s::UNDERSCORE) || t == kw(s::SELF));
         !(name && self.g.tok(q + 1) == k::COLON)
     }
+    /// A parameter at the cursor of a fn without a body, one of a trait if `tr`, is no name.
+    #[cold]
+    fn pattern_without_body(&self, tr: bool) {
+        if !tr {
+            self.err("patterns aren't allowed in foreign function declarations");
+        }
+        // That is only a lint for `mut x`.
+        if self.t() != kw(s::MUT) {
+            self.err("patterns aren't allowed in functions without bodies");
+        }
+    }
     pub fn signature(&mut self, f: FnId, out: &mut Vec<Ty>) {
         let g = self.g;
         let fun = g.fns.at(f);
@@ -1033,7 +1044,7 @@ impl<'g> Fx<'g> {
             let anon = (!fun.has_body() || tr) && self.peek(1) != k::COLON && self.t().kind() != k::NTO && {
                 let a = tr && self.unnamed();
                 if !a && !fun.has_body() {
-                    self.err("patterns aren't allowed in methods without bodies");
+                    self.pattern_without_body(tr);
                 }
                 a
             };
@@ -1124,7 +1135,7 @@ impl<'g> Fx<'g> {
                 self.no_constraint_of_self();
             }
             if self.t().kind() == k::IDENT && g.name(self.t().payload()).starts_with("contract_") {
-                self.gate("contracts_internals", "contract internal machinery");
+                self.gate("contracts_internals", "contract internal machinery is for internal use only");
             }
             if self.t() == k::COLON {
                 self.err("return types are denoted using `->`");

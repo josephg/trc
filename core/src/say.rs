@@ -10,9 +10,9 @@ impl Fx<'_> {
     /// `yes` if the program may use the feature, which we do not have, else that it is experimental.
     pub(super) fn gate(&self, feature: &str, what: &str) -> ! {
         if self.g.feature(feature) {
-            self.err(format!("unsupported: {what}"))
+            self.err(format!("unsupported: the feature `{feature}`"))
         }
-        self.err(format!("{what} is experimental, see the feature `{feature}`"))
+        self.err(what)
     }
     /// The path `a..b` as rustc says it, with the arguments that are written there.
     pub(super) fn path_text(&self, a: u32, b: u32) -> String {
@@ -44,12 +44,12 @@ impl Fx<'_> {
                 "cannot find a value, unit struct or constant `{}` in this scope",
                 self.g.name(t.payload())
             )),
-            t if t == kw(s::BECOME) => self.gate("explicit_tail_calls", "`become`"),
+            t if t == kw(s::BECOME) => self.gate("explicit_tail_calls", "`become` expression is experimental"),
             t if t == kw(s::DO) && next.kind() == k::IDENT && self.g.name(next.payload()) == "yeet" => {
-                self.gate("yeet_expr", "`do yeet`")
+                self.gate("yeet_expr", "`do yeet` expression is experimental")
             }
             t if t == kw(s::USE) && (bar(next) || next == kw(s::MOVE)) => {
-                self.gate("ergonomic_clones", "a `use` closure")
+                self.gate("ergonomic_clones", "ergonomic clones are experimental")
             }
             t if t == kw(s::STATIC) && (bar(next) || next == kw(s::MOVE)) => self.err("closures cannot be static"),
             _ => self.err("expected expression"),
@@ -105,10 +105,10 @@ impl Fx<'_> {
             && self.g.tok(self.p - 1) == k::EQ
             && matches!(t, k::INT | k::INTBIG | k::CHAR | k::BYTE | k::STR | k::MINUS | k::LC)
         {
-            self.err("a value for an associated constant in a bound is experimental, and the design is incomplete");
+            self.err("associated const equality is incomplete");
         }
         if t == k::HASH {
-            self.gate("where_clause_attrs", "an attribute in a `where` clause");
+            self.gate("where_clause_attrs", "attributes in `where` clause are unstable");
         }
         if self.t() == k::DOT2 && self.peek(1) == k::DOT {
             self.err("C-variadic type `...` may not be nested inside another type");
@@ -152,7 +152,19 @@ impl Fx<'_> {
                     .find(|a| inside(a.fields, a.nfields) && a.nfields != 0 && !a.is_enum())?;
                 Some(format!("{} `{}`", crate::wording::adt_kind(adt), g.name(adt.name)))
             });
-        let owner = owner.unwrap_or("struct".into());
+        // One without any field.
+        let open = crate::around::opener(g, q);
+        let is_named = n == 0 && open > 2 && g.tok(open - 1).kind() == k::IDENT;
+        let owner = if is_named {
+            let name = g.tok_text(g.tok(open - 1));
+            if g.tok(open - 2) == k::PATH && g.tok_text(g.tok(open - 3)).starts_with(char::is_uppercase) {
+                format!("variant `{}::{name}`", g.tok_text(g.tok(open - 3)))
+            } else {
+                format!("struct `{name}`")
+            }
+        } else {
+            owner.unwrap_or("struct".into())
+        };
         let shown = owner.split('`').nth(1).unwrap_or("").to_string();
         let msg = format!("{owner} does not have a field named `{name}`");
         let error = CompileError::new(q, msg).with_code(26);
@@ -572,8 +584,8 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn no_member(&self, ty: Ty) -> ! {
         match self.t() {
-            t if t == kw(s::MATCH) => self.gate("postfix_match", "a postfix `match`"),
-            t if t == kw(s::USE) => self.gate("ergonomic_clones", "`.use`"),
+            t if t == kw(s::MATCH) => self.gate("postfix_match", "postfix match is experimental"),
+            t if t == kw(s::USE) => self.gate("ergonomic_clones", "ergonomic clones are experimental"),
             t if t.kind() == k::INTBIG => self.err(format!("`{}` has no field with this number", self.tn(ty))),
             _ => self.err("expected field or method name"),
         }

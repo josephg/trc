@@ -692,7 +692,15 @@ impl Fx<'_> {
     pub(super) fn yield_(&mut self, e: Option<E>) -> E {
         let tk = if e.is_some() { self.p - 1 } else { self.p };
         if self.coro.out == Ty::NONE || self.coro.kind == CloKind::Async {
-            fail(tk, "`yield` can only be used in `#[coroutine]` closures, or `gen` blocks");
+            if crate::wording::if_any(self.coro.out).is_some() {
+                fail(tk, "`async` coroutines are not yet supported");
+            }
+            let mut e = CompileError::new(tk, "`yield` can only be used in `#[coroutine]` closures, or `gen` blocks");
+            if !self.incl {
+                let outside = CompileError::new(tk, "yield expression outside of coroutine literal");
+                e.more.get_or_insert_default().next.push(outside);
+            }
+            e.raise();
         }
         let yt = self.coro.yt;
         let e = match e {

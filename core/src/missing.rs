@@ -282,6 +282,9 @@ impl Fx<'_> {
             {
                 self.no_constructor_of_self(q)
             }
+            None if what == "type" && q < crate::X0 && pattern_for_type(self.g, q).is_some() => {
+                pattern_for_type(self.g, q).expect("it is one").raise()
+            }
             None => {
                 let msg = format!("cannot find {what} `{name}` in this scope");
                 let of_types = self.first_of_path(q);
@@ -600,4 +603,46 @@ impl Fx<'_> {
         let name = |i: u32| self.g.name(self.g.fields[(fields + i) as usize].name);
         (0..n).filter(|i| !given(*i)).map(|i| format!("`{}`", name(i))).collect()
     }
+}
+
+/// The error if `q`, where no type is found, is in the pattern of a parameter of `fn(..)` or `Fn(..)`, which only have
+/// types.
+#[cold]
+fn pattern_for_type(g: &G, q: u32) -> Option<CompileError> {
+    let mut open = crate::around::opener(g, q);
+    // Of `(a, b): (u8, u8)` it is what is around the first bracket.
+    let is_list =
+        |open: u32| g.tok(open).kind() == k::LP && (g.tok(open - 1) == kw(s::FN) || g.tok(open - 1).kind() == k::IDENT);
+    if !is_list(open) && matches!(g.tok(open).kind(), k::LP | k::LB) {
+        open = crate::around::opener(g, open);
+    }
+    if open < 3 || !is_list(open) {
+        return None;
+    }
+    let close = open + g.tok(open).payload();
+    let mut start = open + 1;
+    let mut colon = None;
+    let mut at = open + 1;
+    while at < close {
+        match g.tok(at) {
+            k::COMMA if at > q => break,
+            k::COMMA => (start, colon) = (at + 1, None),
+            k::COLON => colon = colon.or(Some(at)),
+            _ => {}
+        }
+        at = g.behind_tree(at);
+    }
+    let colon = colon.filter(|colon| q < *colon)?;
+    let of = if g.tok(open - 1) == kw(s::FN) {
+        "function pointer types"
+    } else {
+        "parenthesized argument lists"
+    };
+    // A name with something before it is read as a parameter, anything else as a mistake.
+    let has_name = colon == start + 2 && matches!(g.tok(start), k::AND) || g.tok(start) == kw(s::MUT);
+    let e = CompileError::new(start, format!("patterns aren't allowed in {of}"));
+    Some(
+        e.with_code(if has_name { 561 } else { 642 })
+            .marking(crate::marks::Extent::UpTo(colon)),
+    )
 }

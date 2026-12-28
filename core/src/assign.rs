@@ -168,7 +168,7 @@ impl Fx<'_> {
                 let (ty, _, _, kind) = self.ctor(vd, own);
                 if kind == Form::Unit {
                     if dk(vd) == d::VARIANT && self.g.adts[self.g.variants[di(vd)].adt].nvariants > 1 {
-                        self.err("refutable pattern in an assignment");
+                        self.err("refutable pattern in assignment");
                     }
                     self.must(e.ty(), ty);
                     return true;
@@ -394,7 +394,7 @@ impl Fx<'_> {
                     self.err("invalid left-hand side of assignment");
                 }
                 if dk(x) == d::VARIANT && self.g.adts[self.g.variants[di(x)].adt].nvariants > 1 {
-                    self.err("refutable pattern in an assignment");
+                    self.err("refutable pattern in assignment");
                 }
                 let own = self.pty;
                 let (ty, fields, n, kind) = self.ctor(x, own);

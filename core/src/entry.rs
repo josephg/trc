@@ -61,7 +61,7 @@ fn main_fn(g: &G) -> bool {
         not_allowed(f.sig, "have a `where` clause");
     }
     if f.params.len() != 0 {
-        fail(f.sig, "`main` function must take no arguments");
+        fail(f.sig, "`main` function has wrong type");
     }
     if f.cabi || f.unsaf {
         fail(f.sig, "`main` function has wrong type");

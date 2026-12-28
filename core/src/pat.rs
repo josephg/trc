@@ -642,7 +642,7 @@ impl Fx<'_> {
                     self.p += 1;
                     m = 0;
                     if self.t() == kw(s::REF) {
-                        self.gate("mut_ref", "a mutable by-reference binding");
+                        self.gate("mut_ref", "mutable by-reference bindings are experimental");
                     }
                 }
                 let q = self.p;
@@ -982,7 +982,10 @@ impl Fx<'_> {
                             self.no_such_field(fields, n);
                         }
                         if i < 128 && seen >> i & 1 != 0 {
-                            self.err("field bound multiple times in the pattern");
+                            self.err(format!(
+                                "field `{}` bound multiple times in the pattern",
+                                self.g.tok_text(self.t())
+                            ));
                         }
                         seen |= 1u128.checked_shl(i).unwrap_or(0);
                         self.see_named(&self.g.fields[(fields + i) as usize], self.p);
@@ -1228,10 +1231,10 @@ impl Fx<'_> {
             let less = |a: i128, b: i128, o: u8| self.less(ty, a, b, o);
             if let (Some(l), Some(h)) = (lo, hi) {
                 if t == k::DOT2 && !less(l, h, op::LT) {
-                    fail(start, "lower range bound must be less than upper");
+                    fail(start, "lower bound for range pattern must be less than upper bound");
                 }
                 if t == k::DOT2EQ && !less(l, h, op::LE) {
-                    fail(start, "lower range bound must be less than or equal to upper");
+                    fail(start, "lower bound for range pattern must be less than or equal to upper bound");
                 }
             }
         } else if let Some(h) = hi {
@@ -1249,10 +1252,10 @@ impl Fx<'_> {
                     |l| ord(l) >= ord(h),
                 )
             {
-                fail(start, "lower range bound must be less than upper");
+                fail(start, "lower bound for range pattern must be less than upper bound");
             }
             if t == k::DOT2EQ && lo.is_some_and(|l| ord(l) > ord(h)) {
-                fail(start, "lower range bound must be less than or equal to upper");
+                fail(start, "lower bound for range pattern must be less than or equal to upper bound");
             }
         }
         let nd = self.pnote(if fl_ { pn::STR } else { pn::NUM }, ty, lo.unwrap_or(0), hi.unwrap_or(0));

@@ -537,7 +537,7 @@ fn is_open_type(e: &CompileError) -> bool {
 /// Which pass of rustc finds the error: 1 for types, 2 for patterns and what else needs all types, 3 for borrows and
 /// what is dropped in constants.
 fn stage(e: &CompileError) -> u8 {
-    const PATTERNS: [&str; 5] = ["E0004", "E0005", "E0133", "E0511", "E0512"];
+    const PATTERNS: [&str; 7] = ["E0004", "E0005", "E0030", "E0133", "E0511", "E0512", "E0579"];
     const NOT_STRUCTURAL: &str = "constant of non-structural type";
     const BORROWS: [&str; 21] = [
         "E0373", "E0381", "E0382", "E0384", "E0493", "E0499", "E0501", "E0502", "E0503", "E0505", "E0506", "E0507",

@@ -97,6 +97,7 @@ impl Errors {
                     .filter(|e| !g.is_consequence(e) && !g.doubts_loans(f, e, &kept)),
             );
         }
+        leave_out_open_results(g, &mut errs);
         one_of_each_declaration(g, &mut errs, &kept);
         if g.lenient.on {
             leave_out_doubted(g, &mut errs, &kept);
@@ -119,6 +120,25 @@ impl Errors {
         }
         tell_all(g, &errs, &known)
     }
+}
+
+/// Where the values of branches differ, nothing is known of the `impl Trait` that the fn gives: what the first of them
+/// lacks is not told.
+#[cold]
+fn leave_out_open_results(g: &G, errs: &mut Vec<CompileError>) {
+    let of_branches = |e: &&CompileError| e.msg.ends_with(" have incompatible types") && e.tok < crate::X0;
+    let wanted = |e: &CompileError| Some((crate::around::fn_id_around(g, e.tok)?, e.more.as_ref()?.wanted.clone()?));
+    let open: Vec<_> = errs.iter().filter(of_branches).filter_map(wanted).collect();
+    errs.retain(|e| {
+        let Some(unmet) = e.more.as_ref().and_then(|more| more.unmet.as_ref()) else {
+            return true;
+        };
+        let is_result = |f: FnId| {
+            let sig = g.fns[f].sig;
+            (sig..g.fns[f].body()).contains(&e.tok) && g.tok(e.tok) == lex::kw(lex::s::IMPL)
+        };
+        !open.iter().any(|(f, first)| *first == unmet.name && is_result(*f))
+    });
 }
 
 /// Leaves out what is said of a type or trait with a wrong declaration or a wrong impl: it may follow from that.
@@ -807,7 +827,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         } else {
             Named::Else
         },
-        code: e.code(),
+        code: e.code().or_else(|| code_of_lint(&e.msg)),
         msg: msg.to_string(),
         place: format!("\n --> {}:{}:{}", path, line, column),
         parts: parts(g, &e, tok, msg),
@@ -818,6 +838,12 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
         },
         next: e.more.iter().flat_map(|more| &more.next).map(|next| told_as(g, next)).collect(),
     }
+}
+
+/// The only lint of rustc that has a code too.
+fn code_of_lint(msg: &str) -> Option<String> {
+    let is_it = opts::without_lint(msg).1 == Some("bindings_with_variant_name");
+    is_it.then(|| "E0170".into())
 }
 
 /// What is told of `e` below its first line. It begins at token `tok` if `e.at` does not say otherwise.

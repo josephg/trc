@@ -462,7 +462,7 @@ impl Fx<'_> {
             return self.g.val(ty, v as i64);
         }
         if !(t::BOOL..t::STR).contains(&ty) && (!self.as_tree(ty) || ty == t::UNIT && want != ty) {
-            let wants_type = want == Ty::NONE;
+            let wants_type = crate::wording::if_any(want).is_none();
             if wants_type {
                 self.variant_for_type(p);
             }

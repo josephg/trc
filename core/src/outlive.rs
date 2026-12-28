@@ -410,6 +410,27 @@ fn stricter(g: &G, im: &Impl, mine: Item, theirs: Item, mut types: Vec<(u32, u32
         }
     }
 }
+/// The error of an impl of `Drop` for type `a` that asks for more than that, `asked`, which is at `place`.
+#[cold]
+pub fn drop_asks_more(g: &G, a: &Adt, place: u32, asked: &str) -> CompileError {
+    let kind = crate::wording::adt_kind(a);
+    let text = format!("`Drop` impl requires `{asked}` but the {kind} it is implemented for does not");
+    let head = crate::fail::Labelled {
+        tok: crate::attr::head_of(g, a.tok - 1),
+        extent: crate::marks::Extent::Definition,
+        label: String::new(),
+    };
+    CompileError::new(place, text)
+        .with_code(367)
+        .marking(crate::marks::Extent::Type)
+        .remark(crate::fail::Remark {
+            level: "note",
+            text: "the implementor must specify the same requirement".into(),
+            places: vec![head],
+            ..crate::fail::Remark::default()
+        })
+}
+
 /// An impl of `Drop` for type `a`.
 #[cold]
 pub fn dropped(g: &G, im: &Impl, a: &Adt) {
@@ -468,18 +489,16 @@ pub fn dropped(g: &G, im: &Impl, a: &Adt) {
         known.formed(g, &names, a, b);
     }
     for (who, q) in wants {
-        let (Some(a), Some(b)) = (to(who), to(g.tok(q))) else {
+        let (Some(from), Some(upto)) = (to(who), to(g.tok(q))) else {
             continue;
         };
-        if !known.holds(a, b) {
-            crate::glob::fail(
-                if g.tok(q) == STATIC || who.kind() != k::LIFE {
-                    q
-                } else {
-                    im.ty_tok
-                },
-                "`Drop` impl requires a bound on a lifetime that the type it is implemented for does not have",
-            );
+        if !known.holds(from, upto) {
+            let place = if g.tok(q) == STATIC || who.kind() != k::LIFE {
+                q
+            } else {
+                im.ty_tok
+            };
+            drop_asks_more(g, a, place, &format!("{}: {}", g.tok_text(who), g.tok_text(g.tok(q)))).raise();
         }
     }
 }

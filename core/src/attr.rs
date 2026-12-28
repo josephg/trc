@@ -1226,6 +1226,13 @@ pub fn placed(g: &G, p: u32, end: u32, at: u32) {
     }
     let x = place(g, p, end);
     if x < 32 && at >> x & 1 == 0 {
+        if g.name(g.tok(p).payload()) == "derive" {
+            let start = (1..p).rev().find(|q| g.tok(*q) == k::HASH).unwrap_or(p);
+            if stays(g, end, p) {
+                fail(start, "`derive` may only be applied to `struct`s, `enum`s and `union`s");
+            }
+            return;
+        }
         refuse(
             g,
             end,

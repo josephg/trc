@@ -38,8 +38,10 @@ fn orphan(g: &G, tr: TraitId, args: Ty, im: &Impl) {
         fail(
             tk,
             format!(
-                "cross-crate traits with a default impl, like `{}`, can only be implemented for a struct/enum type",
-                g.name(g.traits[tr].name)
+                "cross-crate traits with a default impl, like `{}`, can only be implemented for a struct/enum type, \
+                    not `{}`",
+                g.name(g.traits[tr].name),
+                g.tyname(l[0])
             ),
         );
     }

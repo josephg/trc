@@ -1296,7 +1296,7 @@ impl<'g> Fx<'g> {
                 self.no_such_field(fields, n);
             }
             if seen.contains(&i) {
-                self.err("field bound multiple times in the pattern");
+                self.err(format!("field `{}` bound multiple times in the pattern", self.g.tok_text(self.t())));
             }
             seen.push(i);
             let f = self.g.fields[(fields + i) as usize];

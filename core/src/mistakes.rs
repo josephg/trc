@@ -18,6 +18,16 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
     if q > 3 && q != NONE && msg == "argument must be a string literal" && in_format(g, q) {
         return Some(("format argument must be a string literal".into(), q));
     }
+    if msg.starts_with("missing generics for ") && q < crate::X0 {
+        let mut end = q;
+        while g.tok(end + 1) == k::PATH {
+            end += 2;
+        }
+        // `Vec(u8)`
+        if g.tok(end).kind() == k::IDENT && g.tok(end + 1).kind() == k::LP {
+            return Some(("parenthesized type parameters may only be used with a `Fn` trait".into(), q));
+        }
+    }
     if q < 3 || q == NONE || expected.is_none() && !msg.starts_with("right curly brace") {
         return None;
     }
