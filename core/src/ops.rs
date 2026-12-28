@@ -6,7 +6,7 @@ use super::*;
 impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn on(&self) -> bool {
-        self.g.core.0 != 0
+        self.g.core.peek().0 != 0
     }
     /// May this text call fns of traits in constants? What a library has was checked there, with its features.
     pub(super) fn ctraits(&self) -> bool {

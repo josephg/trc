@@ -80,7 +80,7 @@ pub fn lang_items(g: &G) {
         if l[la as usize] != 0 {
             continue;
         }
-        let m = at(g.core.0, m, 0);
+        let m = at(g.core.peek().0, m, 0);
         let x = if dk(m) == d::MOD {
             at(di(m) as u32, n, 0)
         } else {
@@ -378,8 +378,8 @@ impl<'g> Drops<'g> {
             }
         }
         for m in g.prels.iter().chain(g.prelc.iter()) {
-            if *m != NONE {
-                open[*m as usize] = true;
+            if m.peek() != NONE {
+                open[m.peek() as usize] = true;
             }
         }
         // The names that lead to such a type, each with a module that has it; and by module how it is called.
@@ -457,7 +457,7 @@ impl<'g> Drops<'g> {
 /// puts all they have into themselves.
 pub fn flat_preludes(g: &G) {
     let n = g.modules.len();
-    for p in *g.prels {
+    for p in g.prels.iter().map(|p| p.peek()) {
         let mut from = vec![p];
         let mut i = 0;
         while i < from.len() {

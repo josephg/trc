@@ -15,6 +15,7 @@ use crate::{
     opts, par, pm,
     shared::{self, Lists, One, Sees, Window},
     util,
+    util::SetOnce,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering::*};
@@ -258,11 +259,17 @@ impl Code {
         let Some(ground) = GROUND.get().filter(|_| g.win.no != 0) else {
             return;
         };
+        // It is put together again.
+        if g.codes.is_told() {
+            return;
+        }
         let code = Code::of(ground, g);
-        (*g.codes.get_mut(), *g.taken.get_mut(), *g.done.get_mut()) = (code.codes, code.taken, code.done);
-        *g.made.get_mut() = code.made.shared();
-        *g.calls.get_mut() = code.calls.shared();
-        *g.pbatch.get_mut() = code.batches.shared();
+        g.codes.tell(code.codes);
+        g.taken.tell(code.taken);
+        g.done.tell(code.done);
+        g.made.tell(code.made.shared());
+        g.calls.tell(code.calls.shared());
+        g.pbatch.tell(code.batches.shared());
     }
     /// That of the way in which `new` makes code. The first is in the tables of `old`, the library.
     fn of(old: &G, new: &G) -> &'static Code {
@@ -355,9 +362,9 @@ pub fn tables(old: &G, new: &mut G) {
     one! { tymap shapemap instmap reading wbodies wclos first_clos kmap cbodies cnums objlock strs vtabs fnobjs lists cells unsure paths recs
     asm_statics located }
     // Until `Code::choose`. No code is made before that.
-    (*new.codes.get_mut(), *new.taken.get_mut(), *new.done.get_mut()) = (*old.codes, *old.taken, *old.done);
-    (*new.made.get_mut(), *new.calls.get_mut()) = (old.made.shared(), old.calls.shared());
-    *new.pbatch.get_mut() = old.pbatch.shared();
+    (new.codes, new.taken, new.done) = (SetOnce::new(*old.codes), SetOnce::new(*old.taken), SetOnce::new(*old.done));
+    (new.made, new.calls) = (SetOnce::new(old.made.shared()), SetOnce::new(old.calls.shared()));
+    new.pbatch = SetOnce::new(old.pbatch.shared());
     // Lists by kinds of types are not kept yet when crates come side by side: long lists are read from end to end.
     new.crowds.limits = (u32::MAX, u32::MAX);
 }
@@ -400,7 +407,7 @@ pub fn enter(old: &G, new: &G, base: &Image) {
             sees: sees.iter().copied().filter(|c| *c != w).collect(),
         },
     );
-    *new.core.get_mut() = *old.core;
+    new.core.set(old.core.peek());
     new.prel.put(old.prel.peek());
     *new.lang.get_mut() = *old.lang;
     let mut f = flags(old);

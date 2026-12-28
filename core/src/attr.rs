@@ -656,7 +656,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut u32) {
             }
         }
         // The one named `prelude`, see `prelude_of`.
-        "prelude_import" if lib || g.core.1 == u32::MAX => {}
+        "prelude_import" if lib || g.core.peek().1 == u32::MAX => {}
         // How a type is written in checks of calls that we do not make.
         "cfi_encoding" if lib => {}
         "register_tool" | "register_attribute_tool" | "register_lint_tool" => g.needs(p, crate::mac::TOOL),

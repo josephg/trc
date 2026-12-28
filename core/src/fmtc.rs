@@ -1286,7 +1286,7 @@ impl Fx<'_> {
     /// The fn `core::panicking::panic_fmt`.
     fn panic_fn(&self) -> Option<FnId> {
         let g = self.g;
-        let m = g.lookup(g.core.0, g.syms.find("panicking")?, 0);
+        let m = g.lookup(g.core.peek().0, g.syms.find("panicking")?, 0);
         if dk(m) != d::MOD {
             return None;
         }

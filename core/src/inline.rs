@@ -6726,7 +6726,7 @@ impl<'g> Inl<'g> {
             let x = g.names.get(m, g.syms.find(n)?).val;
             (dk(x) == d::FN).then_some(di(x) as u32)
         };
-        let m = module(g.core.0, "intrinsics_")?;
+        let m = module(g.core.peek().0, "intrinsics_")?;
         let l = module(m, "loops")?;
         Some((
             FnId::at(func(module(m, "bytes")?, "memset")?),

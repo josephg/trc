@@ -13,7 +13,7 @@ use crate::{
     mac,
     memory::{huge_pages, will_fill, MUCH},
     par::par,
-    util::Phase,
+    util::{Phase, SetOnce},
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -199,7 +199,7 @@ pub struct Files {
     fixed: std::sync::atomic::AtomicBool,
     /// An image is made, which must have all files that bodies ask for.
     pub kept: Told<bool>,
-    pub known: Phase<Vec<String>>,
+    pub known: SetOnce<Vec<String>>,
     /// Once this much text is taken, the crate is a large one.
     large: Told<usize>,
 }
@@ -853,7 +853,7 @@ impl Files {
             dirs: Default::default(),
             fixed: false.into(),
             kept: Told::new(false),
-            known: Phase::new(vec![]),
+            known: SetOnce::new(vec![]),
             large: Told::new(usize::MAX),
         }
     }

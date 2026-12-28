@@ -1104,11 +1104,11 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
                 &[]
             },
             lang: [
-                g.core.0,
-                if g.core.0 == g.root.peek() {
-                    g.modules.len() as u32 - g.core.0
+                g.core.peek().0,
+                if g.core.peek().0 == g.root.peek() {
+                    g.modules.len() as u32 - g.core.peek().0
                 } else {
-                    g.core.1
+                    g.core.peek().1
                 },
                 g.prel.peek(),
             ]
@@ -1253,7 +1253,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64,
         xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        raws: if g.core.0 != g.root.peek() {
+        raws: if g.core.peek().0 != g.root.peek() {
             g.syms.raws.load(Relaxed)
         } else {
             0
@@ -1267,7 +1267,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
             | (packed as u64) << 6
             | (g.owned.load(Relaxed) as u64) << 7
             | (g.mac.procs.peek() as u64) << 8
-            | ((g.mayd.peek() && g.core.0 != g.root.peek() && !whole) as u64) << 9
+            | ((g.mayd.peek() && g.core.peek().0 != g.root.peek() && !whole) as u64) << 9
             | (if g.old.making {
                 g.opt.has(crate::opt::WRAP)
             } else {
@@ -2017,7 +2017,7 @@ impl Image {
         g.owned.store(h.flags & 128 != 0, Relaxed);
         g.mac.procs.put(h.flags & 256 != 0);
         let l = &self.info.lang;
-        *g.core.get_mut() = (l[0], l[1]);
+        g.core.set((l[0], l[1]));
         g.prel.put(l[2]);
         g.lang.get_mut().copy_from_slice(&l[3..]);
         let (mut exports, mut ctors) = (g.exports.lock().unwrap(), g.ctors.lock().unwrap());

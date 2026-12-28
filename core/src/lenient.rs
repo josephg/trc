@@ -20,7 +20,6 @@ use crate::mac::syntax::{broken, ends_reading, is_in_fn, Broken};
 use crate::recover::words;
 use crate::report::{in_other_words, line_of, syntax_instead, told_as, Told};
 use crate::spans::path_start;
-use crate::util::Phase;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -53,7 +52,7 @@ pub struct Lenient {
     /// Is this such a go at all?
     pub on: bool,
     /// The type that stands for wrong ones, which only such a go has: to any other it would hide an error.
-    wrong: Phase<Ty>,
+    wrong: crate::told::Told<Ty>,
     errors: Mutex<Vec<CompileError>>,
     /// The tokens at which these are, before `blame`: of one place the first error is told.
     places: Mutex<HashSet<u32>>,
@@ -302,11 +301,11 @@ impl G {
         let ty = self.new_ty(Tk::Struct(id), Nature::NONE);
         let name = self.new_text(WRONG.as_bytes());
         self.adts.push(Adt { ty, state: FieldsAre::Read, ..Adt::unit(name) });
-        *self.lenient.wrong.get_mut() = ty;
+        self.lenient.wrong.set(ty);
     }
     pub fn wrong_type(&self) -> Ty {
         assert!(self.lenient.on, "a wrong type outside of a lenient go");
-        *self.lenient.wrong
+        self.lenient.wrong.peek()
     }
 
     /// Keeps `e`. If it is of a declaration that is read, can that be read again without the wrong part?

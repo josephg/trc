@@ -255,14 +255,19 @@ pub fn prelude_of(g: &G, edition: &str) {
         0 => None,
         p => Some(["rust_2015", "rust_2018", "rust_2021", "rust_2024"].map(|x| m(p, x))),
     };
-    if let Some(l) = list(g.core.0) {
-        (*g.prelc.get_mut(), *g.prels.get_mut()) = (l, l);
+    if let Some(l) = list(g.core.peek().0) {
+        for (i, m) in l.into_iter().enumerate() {
+            g.prelc[i].set(m);
+            g.prels[i].set(m);
+        }
     }
     // The real std is a crate of its own.
     let std = g.names.get(0, lex::s::STD).ty;
-    if std.is_some() && di(std) as u32 != g.core.0 {
+    if std.is_some() && di(std) as u32 != g.core.peek().0 {
         if let Some(l) = list(di(std) as u32) {
-            *g.prels.get_mut() = l;
+            for (i, m) in l.into_iter().enumerate() {
+                g.prels[i].set(m);
+            }
         }
     }
     // It says `no_std` and brings in its own.
@@ -270,9 +275,9 @@ pub fn prelude_of(g: &G, edition: &str) {
         g.mac.feats.fetch_and(!mac::NOSTD, Relaxed);
     }
     g.prel
-        .put(if g.feat(mac::NOSTD) { &g.prelc } else { &g.prels }[edition_ix(edition)]);
-    let p = g.prelc[3];
-    g.intrm.put(if p == 0 { NONE } else { m(g.core.0, "intrinsics") });
+        .put(if g.feat(mac::NOSTD) { &g.prelc } else { &g.prels }[edition_ix(edition)].peek());
+    let p = g.prelc[3].peek();
+    g.intrm.put(if p == 0 { NONE } else { m(g.core.peek().0, "intrinsics") });
 }
 
 /// `--library`: this crate is a part of the real library (alloc, std, or what they stand on), which may do what others

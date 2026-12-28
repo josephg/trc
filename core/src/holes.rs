@@ -59,7 +59,7 @@ impl<'g> Collect<'g> {
             let depth = self.x.as_ref().map_or(0, |x| x.depth);
             if flags & BUILTIN != 0
                 && !crate::inside()
-                && g.core.0 != g.root.peek()
+                && g.core.peek().0 != g.root.peek()
                 && g.names.get(CORE, MACSYM | name).ty.is_none()
             {
                 let mut q = p;

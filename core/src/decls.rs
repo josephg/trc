@@ -244,7 +244,7 @@ pub fn read_trait(g: &G, i: TraitId) {
 }
 
 fn traits(g: &G) {
-    if g.core.0 == g.root.peek() {
+    if g.core.peek().0 == g.root.peek() {
         for i in 0..NBT.bits() {
             trait_bounds(g, TraitId::at(i));
         }
@@ -693,7 +693,7 @@ pub fn signatures(g: &G, lib: bool) {
     }
     let same_names = impl_headers(g, &mut fx, impls);
     let first_derived = TImplId::new(g.timpls.len());
-    if g.core.0 != 0 {
+    if g.core.peek().0 != 0 {
         subt(" headers");
         g.alone(|| derives(g));
         subt(" derives");
@@ -1198,7 +1198,7 @@ fn constants(g: &G, fx: &mut Fx, lib: bool, needs_std: bool, traits: bool) {
             }
         }
     }
-    if g.core.0 != 0 {
+    if g.core.peek().0 != 0 {
         let sync = g.lang_tr(La::SYNC);
         for c in own_consts(g) {
             if c.kind == ConstKind::Static && !c.tls && has_init(g, c.tok) && !g.holds(sync.into(), c.ty.peek(), 0) {

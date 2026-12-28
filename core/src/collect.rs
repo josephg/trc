@@ -48,13 +48,13 @@ fn old_root(g: &G, root: u32) {
 fn no_std(g: &G) {
     let root = |sym| di(g.names.get(0, sym).ty) as u32;
     let (alloc, std) = (root(s::ALLOC), root(s::STD));
-    if std == 0 || std == g.core.0 || !g.feat(NOSTD) || g.std.load(Relaxed) {
+    if std == 0 || std == g.core.peek().0 || !g.feat(NOSTD) || g.std.load(Relaxed) {
         return;
     }
     let n = g.crates.len() - 1;
     let k = g.crates.iter().position(|c| c.root == std).unwrap();
     let used = g.crates[k + 1..n].iter().any(|c| c.feats & (NOSTD | WITHSTD) != NOSTD);
-    *g.unseen.get_mut() = Unseen {
+    g.unseen.tell(Unseen {
         name: true,
         alloc: if g.allocs.load(Relaxed) || k + 1 < n {
             NONE
@@ -62,7 +62,7 @@ fn no_std(g: &G) {
             alloc
         },
         std: if used { NONE } else { std },
-    };
+    });
 }
 
 /// Enters all items of the crate, given what the walks of its chunks have found.

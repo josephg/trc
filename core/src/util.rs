@@ -389,6 +389,32 @@ pub fn retain_from<T: Copy>(l: &mut Vec<T>, from: u32, mut keep: impl FnMut(&T) 
     l.truncate(to);
 }
 
+/// Something that is told once, by whoever finds it out. Until then it is what it was made with.
+#[derive(Default)]
+pub struct SetOnce<T> {
+    before: T,
+    told: std::sync::OnceLock<T>,
+}
+impl<T> SetOnce<T> {
+    pub const fn new(before: T) -> Self {
+        SetOnce { before, told: std::sync::OnceLock::new() }
+    }
+    /// Stops the compiler if it was told already: somebody may have used the first.
+    #[track_caller]
+    pub fn tell(&self, x: T) {
+        assert!(self.told.set(x).is_ok(), "something is told a second time");
+    }
+    pub fn is_told(&self) -> bool {
+        self.told.get().is_some()
+    }
+}
+impl<T> Deref for SetOnce<T> {
+    type Target = T;
+    #[inline]
+    fn deref(&self) -> &T {
+        self.told.get().unwrap_or(&self.before)
+    }
+}
 /// Something that is written only in serial phases, when no other thread looks at it. Whoever asks to write it within
 /// `par`, `map` or `crowd` stops the compiler, however many threads there are.
 #[derive(Default)]

@@ -706,7 +706,7 @@ fn drop_impl(g: &G, ty: Ty, id: TImplId, np: u32, im: &Impl) {
     x.drop = Some(id).into();
     g.dr.put(true);
     g.mayd.put(true);
-    if g.core.0 == g.root.peek() {
+    if g.core.peek().0 == g.root.peek() {
         g.noisy.lock().unwrap().push(a);
     }
 }
@@ -751,7 +751,7 @@ pub fn coercions(g: &G, fx: &mut Fx) {
         }
         let name = if disp { "DispatchFromDyn" } else { "CoerceUnsized" };
         let (from, to) = g.pair(im.args);
-        if mods(from) != 0 && g.core.0 == g.root.peek() {
+        if mods(from) != 0 && g.core.peek().0 == g.root.peek() {
             continue;
         } // those of pointers are in core
         let of = |t: Ty| adt_no(g, t).filter(|a| !g.adts[*a].is_enum());
@@ -988,7 +988,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     } else {
         0
     };
-    let mut own = g.core.0 == g.root.peek() || g.feat(mac::RUSTC) && allowed(g, im);
+    let mut own = g.core.peek().0 == g.root.peek() || g.feat(mac::RUSTC) && allowed(g, im);
     let ty = if own || g.feat(mac::EXTTY) || g.edition(fx.p) < "2021" || {
         let mut q = fx.p;
         while g.tok(q).kind() == lex::k::NTO {
@@ -1001,7 +1001,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
         fx.ty()
     };
     let object = mods(ty) == 0 && matches!(g.itself(ty), Some(Tk::Dyn(..)));
-    if own && g.core.0 != g.root.peek() && mods(ty) == 0 {
+    if own && g.core.peek().0 != g.root.peek() && mods(ty) == 0 {
         if let Some((n, q)) = match g.tys[ty] {
             Tk::Dyn(d, _, _) => g.shape(d).0.map(|tr| {
                 let t = &g.traits[tr];

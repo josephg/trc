@@ -82,7 +82,7 @@ impl G {
     }
     /// The fn `core::m::name`.
     pub fn core_fn_at(&self, m: &str, name: &str) -> Option<FnId> {
-        let m = self.names.get(self.core.0, self.syms.find(m)?).ty;
+        let m = self.names.get(self.core.peek().0, self.syms.find(m)?).ty;
         let f = if dk(m) == d::MOD {
             self.names.get(di(m) as u32, self.syms.find(name)?).val
         } else {
@@ -629,7 +629,7 @@ impl G {
                 self.prel.peek()
             }
         } else if self.in_core(m) {
-            self.prelc[3]
+            self.prelc[3].peek()
         } else {
             self.prel_of(m)
         }
@@ -646,6 +646,7 @@ impl G {
                 } else {
                     &self.prels
                 })[edition_ix(&c.edition)]
+                .peek()
             }
         })
     }
@@ -700,7 +701,7 @@ impl G {
     /// Is module `m` one of our core?
     #[inline]
     pub fn in_core(&self, m: u32) -> bool {
-        m.wrapping_sub(self.core.0) < self.core.1
+        m.wrapping_sub(self.core.peek().0) < self.core.peek().1
     }
     /// Or of the real alloc or std, or of a crate that they use? Then its code is that of the library, however the
     /// program is made.
@@ -884,7 +885,7 @@ impl G {
     #[cold]
     pub fn real_std(&self, m: &str, name: &str, ns: usize) -> Option<Def> {
         let std = self.names.get(0, crate::lex::s::STD).ty;
-        if dk(std) != d::MOD || di(std) as u32 == self.core.0 {
+        if dk(std) != d::MOD || di(std) as u32 == self.core.peek().0 {
             return None;
         }
         let m = self.names.get(di(std) as u32, self.syms.find(m)?).ty;
@@ -897,7 +898,7 @@ impl G {
     /// The real core's trait `GlobalAlloc`, and its fn for the `k`th of those that alloc declares, see `attr::connect`.
     #[cold]
     pub fn galloc_fn(&self, k: u32) -> Option<(TraitId, FnId)> {
-        let m = self.lookup(self.core.0, self.syms.find("alloc")?, 0);
+        let m = self.lookup(self.core.peek().0, self.syms.find("alloc")?, 0);
         let t = if dk(m) == d::MOD {
             self.lookup(di(m) as u32, self.syms.find("GlobalAlloc")?, 0)
         } else {
