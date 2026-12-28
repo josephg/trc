@@ -1,4 +1,4 @@
-// Niches where later features meet them: `offset_of!`, promotion by value (`ceval::holds`), `if let` guards, `let else`, `#[default]`, labelled blocks.
+// Niches where later features meet them: `offset_of!`, promotion by value (`Holds`), `if let` guards, `let else`, `#[default]`, labelled blocks.
 #![allow(warnings)]
 use std::cell::Cell;
 use std::mem::{align_of, offset_of, size_of};

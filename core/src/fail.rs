@@ -8,6 +8,8 @@ pub struct CompileError {
     pub tok: u32,
     pub msg: String,
     pub at: Option<FilePlace>,
+    /// A constant has failed while it ran: only what needs its value fails, too.
+    pub is_of_run: bool,
     /// `G::blame` has found the place to be told.
     pub placed: bool,
     /// The token there, or 0 if there is none.
@@ -180,7 +182,15 @@ impl CompileError {
         CompileError::new(site.raised_at(), msg)
     }
     pub fn new(tok: u32, msg: impl Into<String>) -> CompileError {
-        CompileError { tok, msg: msg.into(), at: None, placed: false, spot: 0, more: None }
+        CompileError {
+            tok,
+            msg: msg.into(),
+            at: None,
+            is_of_run: false,
+            placed: false,
+            spot: 0,
+            more: None,
+        }
     }
     pub fn at(at: FilePlace, msg: impl Into<String>) -> CompileError {
         CompileError { at: Some(at), ..CompileError::new(0, msg) }

@@ -2443,7 +2443,7 @@ impl<'g> Fx<'g> {
                 let gv = self.app_args(t);
                 let g = self.g;
                 let a = self.adt_of(t).unwrap();
-                crate::ceval::fields(g, a);
+                crate::fields::need(g, a);
                 let a = &g.adts[a];
                 let vs: Vec<_> = if !a.is_enum() {
                     vec![(a.fields, a.nfields)]

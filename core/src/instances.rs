@@ -408,7 +408,7 @@ impl<C: Gen> Worker<'_, C> {
             // It read bodies when it failed.
             self.fx = None;
             // A constant that ran and failed is an error only if the program needs this instance: see `G::unsure`.
-            let unsure = ceval::ran() && !g.old.making && g.main.peek().is_some() && ins.f >= NBF.into();
+            let unsure = e.is_of_run && !g.old.making && g.main.peek().is_some() && ins.f >= NBF.into();
             if unsure && stub(g, ins, &mut self.c, &mut batch) {
                 g.blame(&mut e);
                 g.unsure.lock().unwrap().push((CodeRef::of_instance(i as u32), e));

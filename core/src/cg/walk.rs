@@ -352,7 +352,8 @@ where
     fn pick(&mut self, g: &G, b: &Ir, i: usize) {
         let ins = &b.insts[i];
         let k = b.insts[ri(ins.a)];
-        let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b)))].holds != 0;
+        let own = g.kinsts[crate::ceval::inst(g, ConstId::at(k.a), res(g, b.ltres, Ty::of_bits(k.b)))].holds
+            != Holds::NOTHING;
         let (x, y) = (self.reg(b, ins.a, Self::A), self.reg(b, ins.b, Self::B));
         let d = self.dst(b, i);
         self.mov(d, if own { y } else { x });

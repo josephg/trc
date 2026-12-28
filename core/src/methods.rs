@@ -48,7 +48,7 @@ impl<'g> Fx<'g> {
                     }
                     if dk(x) == d::FN {
                         if !self.g.sigs.peek() {
-                            crate::ceval::early_sig(self.g, FnId::of(x));
+                            crate::decls::early_sig(self.g, FnId::of(x));
                         }
                         if !plain && self.in_traits(name) && self.unstable(FnId::of(x)) {
                             return self.probe(e0, name, nt);
@@ -294,7 +294,7 @@ impl<'g> Fx<'g> {
             self.pick(x, ty, nt)
         } else {
             if !g.sigs.peek() && dk(x) == d::FN {
-                crate::ceval::early_sig(g, FnId::of(x));
+                crate::decls::early_sig(g, FnId::of(x));
             }
             x
         };
@@ -444,7 +444,7 @@ impl<'g> Fx<'g> {
                                 continue;
                             }
                             if !self.g.sigs.peek() {
-                                crate::ceval::early_sig(self.g, FnId::of(m));
+                                crate::decls::early_sig(self.g, FnId::of(m));
                             }
                             let f = &self.g.fns[FnId::of(m)];
                             if !f.has_self
@@ -774,7 +774,7 @@ impl<'g> Fx<'g> {
                 return false;
             }
             if !self.g.sigs.peek() {
-                crate::ceval::early_sig(self.g, FnId::of(f));
+                crate::decls::early_sig(self.g, FnId::of(f));
             }
             let i = FnId::of(f);
             let f = &self.g.fns[i];
@@ -797,7 +797,7 @@ impl<'g> Fx<'g> {
                 }
                 if dk(f) == d::FN {
                     if !self.g.sigs.peek() {
-                        crate::ceval::early_sig(self.g, FnId::of(f));
+                        crate::decls::early_sig(self.g, FnId::of(f));
                     }
                     let i = FnId::of(f);
                     let f = &self.g.fns[i];

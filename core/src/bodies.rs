@@ -375,7 +375,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
                 .and_then(|x| glob::showing(self.seen, || x.top(f.into(), &fx.b.ir())))
         }) {
             // What it calls has a constant without a value: that is for the instance to say.
-            Err(_) if ceval::ran() && g.main.peek().is_some() && !g.old.making => {
+            Err(e) if e.is_of_run && g.main.peek().is_some() && !g.old.making => {
                 *inl = None;
                 None
             }

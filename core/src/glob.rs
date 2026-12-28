@@ -266,7 +266,7 @@ impl DiscIs {
 crate::zeroed_by! {
     DiscIs = DiscIs::Unknown;
 }
-/// How far the value of a `Konst` is, or with parameters its IR. Others may be waiting for it: in ceval.rs it is
+/// How far the value of a `Konst` is, or with parameters its IR. Others may be waiting for it: in ceval/named.rs it is
 /// told to other threads: what the rest of the row says is there with `Known`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -851,7 +851,7 @@ pub struct Konst {
     pub scalar: Told<bool>,
     /// Promoted, but an operator overflows: its place panics.
     pub over: Told<bool>,
-    pub holds: Told<u8>, // see `ceval::holds`
+    pub holds: Told<Holds>,
 
     pub igt: u32,
     pub home: HomeBits,
@@ -865,6 +865,16 @@ pub struct Konst {
     /// `#[thread_local]`: `obj` has the value that the copy of each thread begins with.
     pub tls: bool,
 }
+impl Konst {
+    /// Is it a promoted constant?
+    pub fn is_promoted(&self) -> bool {
+        self.name == crate::lex::s::REF
+    }
+    /// The value, if it is known and a number.
+    pub fn number(&self) -> Option<i64> {
+        self.scalar.peek().then(|| self.val.peek())
+    }
+}
 /// Value of a const with parameters for the arguments `args` (a tuple); `obj` 0 = none yet.
 #[derive(Clone)]
 pub struct KInst {
@@ -872,9 +882,55 @@ pub struct KInst {
     pub args: Ty,
     pub scalar: bool,
     pub over: bool, // promoted, but an operator overflows: its place panics
-    pub holds: u8,
+    pub holds: Holds,
     pub val: i64,
     pub obj: Told<u32>,
+}
+impl KInst {
+    /// The value, if it is a number.
+    pub fn number(&self) -> Option<i64> {
+        self.scalar.then_some(self.val)
+    }
+}
+/// What is in the value of a constant, not what its type allows: `NONE` of an `Option<Cell<_>>` has no cell. If there
+/// is nothing, all uses can share the value: `&NONE` is `'static`. rustc looks at the expressions instead and knows
+/// less, but where it differs nobody can tell.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Holds(u8);
+impl Holds {
+    pub const NOTHING: Holds = Holds(0);
+    /// An `UnsafeCell`.
+    pub const CELL: Holds = Holds(1);
+    /// Something that needs drop.
+    pub const DROP: Holds = Holds(2);
+    /// What is not known yet may hold both.
+    pub const ANYTHING: Holds = Holds(3);
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+    pub fn of_bits(bits: u8) -> Holds {
+        Holds(bits)
+    }
+    pub fn and(self, other: Holds) -> Holds {
+        Holds(self.0 | other.0)
+    }
+    /// This, if `is_there`.
+    pub fn when(self, is_there: bool) -> Holds {
+        if is_there {
+            self
+        } else {
+            Holds::NOTHING
+        }
+    }
+    /// Is all of `other` among this?
+    pub fn has(self, other: Holds) -> bool {
+        other.0 & !self.0 == 0
+    }
+}
+crate::zeroed_by! { Holds = Holds(0); }
+crate::plain_keys! {
+    Holds: u8;
 }
 #[derive(Clone)]
 pub struct Alias {
@@ -969,6 +1025,38 @@ pub struct Obj {
     pub val: bool,                    // the value of a constant, or what one points to: see `link::equal_constants`
 }
 impl Obj {
+    /// These bytes, all set and without addresses: the value of a constant, or what that points to.
+    pub fn constant(bytes: Vec<u8>, align: u32) -> Obj {
+        Obj {
+            bytes,
+            unset: vec![],
+            relocs: vec![],
+            align,
+            cst: true,
+            var: false,
+            own: None,
+            val: true,
+        }
+    }
+    /// The value of static `c`, of these bytes.
+    pub fn of_static(c: ConstId, bytes: Vec<u8>, align: u32) -> Obj {
+        Obj {
+            bytes,
+            unset: vec![],
+            relocs: vec![],
+            align,
+            cst: false,
+            var: true,
+            own: Some(c),
+            val: false,
+        }
+    }
+    /// The `n` (up to 8) bytes at `at`, whatever they are.
+    pub fn word(&self, at: u32, n: u32) -> u64 {
+        let mut word = [0; 8];
+        word[..n as usize].copy_from_slice(&self.bytes[at as usize..(at + n) as usize]);
+        u64::from_le_bytes(word)
+    }
     /// The `n` (up to 8) bytes at `o` as a number, if they are one and stay the same.
     pub fn number(&self, o: u32, n: u32) -> Option<u64> {
         if self.var
@@ -977,9 +1065,7 @@ impl Obj {
         {
             return None;
         }
-        let mut b = [0; 8];
-        b[..n as usize].copy_from_slice(self.bytes.get(o as usize..(o + n) as usize)?);
-        Some(u64::from_le_bytes(b))
+        ((o + n) as usize <= self.bytes.len()).then(|| self.word(o, n))
     }
 }
 /// The bounds in scope with all that follows from them, and which of these only a trait says, as in `Fx::saids`.
@@ -1204,9 +1290,9 @@ pub struct G {
     pub kbodies: VArr<ToldRef<crate::ir::Kept>, ConstId>,
     /// The IR of `const fn`s that constants have called.
     pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(CallableBits, bool), &'static crate::ir::Kept>>>,
-    /// Instances of constants by the numbers that they depend on, see `ceval::depends`.
+    /// Instances of constants by the numbers that they depend on, see `ceval::instances`.
     pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(ConstId, Vec<i64>), KInstId>>>,
-    /// Statics that have an object but no value yet, see `ceval::settle`.
+    /// Statics that have an object but no value yet, see `ceval::turn`.
     pub declared: Mutex<Vec<ConstId>>,
     pub objs: VArr<ToldRef<Obj>>,
     pub objlock: crate::shared::One<Mutex<()>>,

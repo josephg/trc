@@ -270,7 +270,7 @@ impl Types<'_> {
         if ad.repr & attr::FOREIGN != 0 {
             return No;
         }
-        crate::ceval::fields(g, a);
+        crate::fields::need(g, a);
         let ad = &g.adts[a];
         if ad.is_enum() {
             if ad.nvariants == 0 {
@@ -368,7 +368,7 @@ impl Types<'_> {
                 }
                 // The only field that is not empty.
                 ad.repr & attr::TRANSPARENT != 0 && !g.is_lang(a, La::UNSAFE_CELL) && {
-                    crate::ceval::fields(g, a);
+                    crate::fields::need(g, a);
                     let ad = &g.adts[a];
                     g.fields
                         .slice(ad.f0, ad.nf as usize)

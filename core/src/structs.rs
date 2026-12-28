@@ -1,7 +1,7 @@
 //! Whether structs, enums and unions are allowed as they are declared: parameters, fields, discriminants and `Drop`.
 use crate::lex::Token;
 use crate::{
-    attr, ceval, fx,
+    attr, fx,
     glob::{self, *},
     lex,
 };
@@ -368,7 +368,7 @@ pub fn finite(g: &G) {
             *self.state.at(i) = 1;
             self.around.push(d);
             if a.state != FieldsAre::Read {
-                ceval::fields(g, d);
+                crate::fields::need(g, d);
             }
             let m = g.fields.slice(a.f0, a.nf as usize).iter().fold(0, |m, f| m | self.ty(f.ty));
             (*self.held.at(i), *self.state.at(i)) = (m, 2);

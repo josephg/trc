@@ -190,7 +190,7 @@ impl G {
             Tk::App(a, s) => (a, self.list(s)),
             _ => return vec![],
         };
-        crate::ceval::fields(self, a);
+        crate::fields::need(self, a);
         let ad = &self.adts[a];
         let mut l = vec![];
         let mut add = |v: Option<VariantId>, f: FieldId, n: u32| {

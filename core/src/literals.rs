@@ -554,7 +554,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn find_behind(&mut self, a: AdtId) -> u64 {
         let x = self.g.adts[a];
-        crate::ceval::fields(self.g, a);
+        crate::fields::need(self.g, a);
         let fields = self.g.fields.slice(x.f0, x.nf as usize);
         let direct = |i: u32| fields.iter().any(|f| f.ty == Ty::param(i));
         let mut r = 0;
