@@ -664,6 +664,8 @@ pub struct Fx<'g> {
     pub(super) sures: Vec<(u32, u8, Ty, i64, i64)>,
     /// See known.rs.
     pub(super) odds: Vec<crate::known::Odd>,
+    /// The operator that is read has a `&` among its operands: for rustc it is a call, of which it knows nothing.
+    pub(super) by_ref: bool,
     /// For denied.rs: where raw pointers are dereferenced; where casts of `&T` to these end, and `T`; where calls of
     /// `null` end; the method called on a `static mut`.
 
@@ -1283,6 +1285,7 @@ impl<'g> Fx<'g> {
             lnt: None,
             sures: vec![],
             odds: vec![],
+            by_ref: false,
             anylf: false,
             stars: vec![],
             refcasts: vec![],
@@ -1910,6 +1913,7 @@ impl<'g> Fx<'g> {
             self.tl.clear();
         }
         self.sures.clear();
+        self.by_ref = false;
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
         self.cur = None;
         self.head_rlx = 0;
@@ -25271,7 +25275,7 @@ impl<'g> Fx<'g> {
         }
     }
     /// The same for the type `t` of a value.
-    fn check_value(&mut self, t: Ty, tk: u32) {
+    pub(super) fn check_value(&mut self, t: Ty, tk: u32) {
         let e = self.open_end(t);
         let i = e.param_number();
         if (i < 64 && self.relaxed_of(self.cur.unwrap().into()) >> i & 1 != 0 || mods(e) == 0 && self.g.open_proj(e))
