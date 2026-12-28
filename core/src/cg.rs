@@ -132,6 +132,10 @@ pub fn absorb(
     sites.absorb(s, at);
     l
 }
+/// Places in a frame are numbers with a sign, in the instructions and in `Cg::home`. This one is still below what they
+/// can say, with room for what is added to it. A fn that needs more never gets behind its beginning: its program would
+/// have to find so much stack, and wrong places would be worse.
+pub const LARGEST_FRAME: u32 = i32::MAX as u32 - (1 << 20) & !15;
 /// What the driver and the linkers need of a code generator.
 pub trait Gen: Send + Sync + Sized {
     fn new(cap: usize, sure: usize) -> Self;
@@ -513,6 +517,8 @@ pub struct Cg<I> {
     pub lazy: u64, // registers used as the base of a lazy address that does not own them
     pub saved: u64,
     pub overflow: bool,
+    /// Of this fn: see `LARGEST_FRAME`.
+    too_large: bool,
     pub leaf: bool, // calls nothing
     pub start: u32,
     pub tracks: bool,  // where the code of the fn begins; it tells the place of its caller
@@ -606,6 +612,7 @@ where
             lazy: 0,
             saved: 0,
             overflow: false,
+            too_large: false,
             leaf: false,
             start: 0,
             tracks: false,
@@ -1430,10 +1437,16 @@ where
                     }
                     (sz, al) = (1, 1);
                 }
-                mem = (mem + al - 1) & !(al - 1);
                 self.aligns |= al;
-                self.home[i] = !(mem as i32);
-                mem += sz;
+                let at = (mem as u64).next_multiple_of(al as u64);
+                if at + sz as u64 > LARGEST_FRAME as u64 {
+                    // Where it is does not matter then.
+                    self.too_large = true;
+                    self.home[i] = !0;
+                } else {
+                    self.home[i] = !(at as i32);
+                    mem = at as u32 + sz;
+                }
                 pair = l.flags & PAIR != 0;
                 continue;
             }
@@ -1557,11 +1570,15 @@ where
         self.isa_bits = if self.any { 0 } else { g.isa };
         self.uses.clear();
         self.uses.extend(b.insts.iter().map(|i| i.uses));
+        self.too_large = false;
         let mem = self.homes(g, b);
         self.spill_base = mem;
         self.nspill = 0;
         self.slots_free.clear();
         self.frame = (mem + self.spill_cap * 8 + 15) & !15;
+        if self.too_large {
+            self.frame = LARGEST_FRAME;
+        }
         self.win = b.win;
         if b.win {
             self.frame += crate::cabi::WIN_ROOM;
@@ -1626,6 +1643,9 @@ where
             self.c_params(g, b);
         } else {
             self.params(g, b);
+        }
+        if self.too_large {
+            self.halt();
         }
         if b.ndrops != 0 {
             self.flags(b);
@@ -2251,9 +2271,11 @@ where
     /// register that is free may hold an operand that the instruction being made has yet to read.
     #[cold]
     pub fn unlazy(&mut self, upto: usize, h: u32) {
-        for t in 0..upto {
+        let mut waiting = std::mem::take(&mut self.live_lazy);
+        // In the order of the instructions, as they came.
+        for t in waiting.iter().map(|t| *t as usize).filter(|t| *t < upto) {
             let l = self.loc[t];
-            if l.k == Lk::Addr && !l.own && l.r as u32 == h && self.live_lazy.contains(&(t as u32)) {
+            if l.k == Lk::Addr && !l.own && l.r as u32 == h {
                 let s = self.slot();
                 self.addi(h, h, l.off as i64);
                 self.mem(true, KPTR, h, Self::SP, s);
@@ -2262,9 +2284,8 @@ where
             }
         }
         // Those that refer to other registers still wait.
-        let mut v = std::mem::take(&mut self.live_lazy);
-        v.retain(|&t| self.loc[t as usize].k == Lk::Addr);
-        self.live_lazy = v;
+        waiting.retain(|&t| self.loc[t as usize].k == Lk::Addr);
+        self.live_lazy = waiting;
         self.lazy &= !(1 << h);
     }
 

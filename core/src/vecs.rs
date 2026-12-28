@@ -311,21 +311,7 @@ impl Plan<'_> {
             }
             op::NOP => {}
             _ => {
-                let mut leaks = 0;
-                // It gives each reference to be changed; none is.
-                let mut extra = vec![];
-                let mut copy = ins;
-                if matches!(ins.op(), op::CALL | op::CALLG | op::ACAS | op::DROP | op::DSET) {
-                    extra = b.extra.to_vec();
-                }
-                copy.each_ref(&mut extra, |r| leaks |= self.bit(*r));
-                // The address of what is dropped, and where a result of a type that is open goes.
-                leaks |= if matches!(ins.op(), op::DROP | op::RETG | op::ISVAR | op::DISC | op::SETVAR) {
-                    self.bit(ins.a)
-                } else {
-                    0
-                };
-                self.leaks |= leaks;
+                self.leaks |= ins.refs(b.extra).fold(0, |leaks, r| leaks | self.bit(r));
             }
         }
         d
