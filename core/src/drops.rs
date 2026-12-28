@@ -579,7 +579,7 @@ impl Fx<'_> {
     }
     fn ev(&mut self, o: u8, a: u32, b: u32) {
         if !self.dead || self.ghost {
-            self.raw(o, 0, t::UNIT, a, b);
+            self.raw(o, Mode::NONE, t::UNIT, a, b);
             self.d.moved = true;
             if o == op::MOVEP {
                 self.d.moves += 1;
@@ -907,7 +907,7 @@ impl Fx<'_> {
         }
     }
     /// Emits the drop of the value at `p + off`. It counts as a call.
-    pub(super) fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: u16) {
+    pub(super) fn drop_at(&mut self, ty: Ty, p: Ref, off: u32, path: u32, x: Mode) {
         if self.dead && !self.ghost {
             return;
         }
@@ -932,13 +932,13 @@ impl Fx<'_> {
     }
     /// The same at once, for all of it.
     pub(super) fn drop_now(&mut self, ty: Ty, p: Ref) {
-        self.drop_at(ty, p, 0, NONE, 0);
+        self.drop_at(ty, p, 0, NONE, Mode::NONE);
     }
     fn drop_due(&mut self, s: Sch) {
         if self.dead && !self.ghost || s.own != Own::Env && !self.nd(s.ty) {
             return;
         }
-        self.drop_at(s.ty, s.p, s.off, s.path, 0);
+        self.drop_at(s.ty, s.p, s.off, s.path, Mode::NONE);
         if s.own == Own::Env && !self.coro.own.is_empty() {
             self.lent_call(FEND);
         }
@@ -1045,7 +1045,7 @@ impl Fx<'_> {
             let s = self.d.sch[i];
             self.popped(i);
             if room {
-                self.raw(op::NOP, 0, t::UNIT, 0, 0);
+                self.raw(op::NOP, Mode::NONE, t::UNIT, 0, 0);
             }
             self.drop_due(s);
         }
@@ -1444,9 +1444,9 @@ impl Fx<'_> {
             }
         }
         let x = if self.pk && self.unaligned(pl.ty(), p, off) != NONE {
-            DF_PACK
+            Mode::UNALIGNED
         } else {
-            0
+            Mode::NONE
         };
         self.drop_at(pl.ty(), p, off, path, x);
         self.d.more.clear();
@@ -1864,7 +1864,7 @@ impl Fx<'_> {
                 if kind == CallBy::FnOnce {
                     x.ty = clo;
                 } else {
-                    *x = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
+                    *x = Inst::NOP;
                     self.b.ncalls -= 1;
                     self.b.ndrops -= 1;
                 }
@@ -1910,13 +1910,13 @@ impl Fx<'_> {
     }
     pub(super) fn owe_callee(&mut self, ty: Ty, p: Ref) {
         if self.unw && self.nd(ty) {
-            self.d.more = vec![Node { ty, p, off: 0, x: DF_ONCE as u32, b: NONE, up: 0 }];
+            self.d.more = vec![Node::of_callee(ty, p)];
         }
     }
     pub(super) fn drop_callee(&mut self, ty: Ty, p: Ref) {
         self.d.more.clear();
         if self.nd(ty) {
-            self.drop_at(ty, p, 0, NONE, DF_ONCE);
+            self.drop_at(ty, p, 0, NONE, Mode::OF_CALLEE);
         }
     }
 
@@ -2380,7 +2380,7 @@ impl Fx<'_> {
                                 below(path, &mut |q| put(cur, q, false, false));
                             }
                             if l.len() == 1 && l[0].1 != ST_LIVE {
-                                (x.x, x.b) = (DF_FLAG as u32, l[0].1);
+                                x.set_left(Left::IfFlag(l[0].1));
                             } else if l.len() > 1 {
                                 let at = match sets.get(&l) {
                                     Some(s) => *s,
@@ -2394,7 +2394,7 @@ impl Fx<'_> {
                                         at
                                     }
                                 };
-                                (x.x, x.b) = (DF_OPEN as u32, at);
+                                x.set_left(Left::Parts(at));
                             }
                             there = !l.is_empty();
                         }
@@ -2455,7 +2455,7 @@ impl Fx<'_> {
                         ghost = false;
                     }
                     // A branch that is not taken: what would be dropped there, see `mention`.
-                    op::NOP if !live => ghost = x.x == DEADB,
+                    op::NOP if !live => ghost = x.note() == Note::DeadBranch,
                     _ if !live && ghost => match x.op {
                         op::INITP | op::MOVEP => {
                             let on = x.op == op::INITP;
@@ -2533,9 +2533,9 @@ impl Fx<'_> {
                             } else if l.len() > 1 || l[0].1 != ST_LIVE {
                                 let y = &mut b.insts[i as usize];
                                 if l.len() == 1 {
-                                    (y.x, y.b) = (y.x | DF_FLAG, l[0].1);
+                                    y.set_left(Left::IfFlag(l[0].1));
                                 } else {
-                                    (y.x, y.b) = (y.x | DF_OPEN, b.extra.len() as u32);
+                                    y.set_left(Left::Parts(b.extra.len() as u32));
                                     b.extra.push(l.len() as u32);
                                     for x in l {
                                         b.extra.extend([x.0, x.1]);
@@ -2568,7 +2568,7 @@ impl Fx<'_> {
                     }
                 });
             }
-            let on = (x.op == op::INITP) as u16;
+            let on = Mode::flag(x.op == op::INITP);
             let y = &mut b.insts[i as usize];
             match l[..] {
                 [] => (y.op, y.a, y.b) = (op::NOP, 0, 0),
@@ -2601,9 +2601,9 @@ impl Fx<'_> {
             let x = &mut self.b.insts[i as usize];
             let a = x.a;
             *x = if ghosts.contains(&i) {
-                Inst { op: op::NOP, uses: 0, x: DEADD, ty: x.ty, a: 0, b: 0 }
+                Inst { x: Note::DeadDrop.into(), ty: x.ty, ..Inst::NOP }
             } else {
-                Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 }
+                Inst::NOP
             };
             if rk(a) == TMP {
                 let y = &mut self.b.insts[ri(a)];

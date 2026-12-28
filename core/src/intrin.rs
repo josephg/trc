@@ -134,7 +134,12 @@ impl Fx<'_> {
             }
             // 1: no panic, the end at once.
             intr::HALT | intr::NOWHERE => {
-                self.raw(op::TRAP, (fun.intr == intr::NOWHERE) as u16, t::UNIT, 0, 1);
+                let why = if fun.intr == intr::NOWHERE {
+                    Trap::Never
+                } else {
+                    Trap::Stop
+                };
+                self.raw(op::TRAP, why.into(), t::UNIT, 0, 1);
                 (self.dead, self.div) = (true, true);
                 return Some(Self::never());
             }
@@ -147,12 +152,12 @@ impl Fx<'_> {
                 return Some(self.call_end(fun.code.same().expect("a twin is connected"), base, ND, gv, Ty::NONE));
             }
             intr::CONSTS => {
-                let r = self.raw(op::SIZEOF, 0, t::U8, intr::CONSTS as u32, 0);
+                let r = self.raw(op::SIZEOF, Mode::NONE, t::U8, intr::CONSTS as u32, 0);
                 return Some(E::new(ret, S(r)));
             }
             intr::LANES | intr::VARIANTS => {
                 let ty = self.sh(self.ltl[gv as usize]);
-                let r = self.raw(op::SIZEOF, 0, ty, fun.intr as u32, 0);
+                let r = self.raw(op::SIZEOF, Mode::NONE, ty, fun.intr as u32, 0);
                 return Some(E::new(ret, S(r)));
             }
             intr::NUMBER => {
@@ -167,7 +172,7 @@ impl Fx<'_> {
                 let (p, t0) = self.args[base];
                 self.hz(p, t0);
                 self.args.truncate(base);
-                self.raw(op::HIDE, 0, t::UNIT, p, 0);
+                self.raw(op::HIDE, Mode::NONE, t::UNIT, p, 0);
                 self.last_side = self.pos();
                 return Some(Self::unit());
             }
@@ -223,14 +228,14 @@ impl Fx<'_> {
         // has them if it wants to: see `pre::LAX`.
         if fun.intr == intr::UB && (crate::inside() || self.g.in_lib(self.module) && self.g.asking()) {
             self.b.lib |= crate::pre::ASKS;
-            let r = self.raw(op::SIZEOF, 0, t::U8, intr::UB as u32, 0);
+            let r = self.raw(op::SIZEOF, Mode::NONE, t::U8, intr::UB as u32, 0);
             return Some(E::new(ret, S(r)));
         }
         // In a constant they are there also without the option. Programs of a project share the body and may differ in
         // it.
         if fun.intr == intr::OFLOW && !self.cmode && (self.g.opt.has(crate::opt::WRAP) || crate::project::on()) {
             self.b.lib |= crate::pre::DEPENDS;
-            let r = self.raw(op::SIZEOF, 0, t::U8, intr::OFLOW as u32, 0);
+            let r = self.raw(op::SIZEOF, Mode::NONE, t::U8, intr::OFLOW as u32, 0);
             return Some(E::new(ret, S(r)));
         }
         if matches!(fun.intr, intr::OFLOW | intr::UB) {
@@ -297,7 +302,7 @@ impl Fx<'_> {
                     self.b.ncalls += 1;
                     self.b.ndrops += 1;
                     self.u(p);
-                    let r = self.raw(op::DROP, 0, ty, p, NONE);
+                    let r = self.raw(op::DROP, Mode::NONE, ty, p, NONE);
                     self.last_call = r;
                     self.last_side = self.pos();
                 }
@@ -348,7 +353,7 @@ impl Fx<'_> {
                         _ => Ty::NONE,
                     }
                 };
-                let size = self.raw(op::SIZEOF, 0, if el != Ty::NONE { el } else { ty }, what, 0);
+                let size = self.raw(op::SIZEOF, Mode::NONE, if el != Ty::NONE { el } else { ty }, what, 0);
                 match n {
                     Some((n, t1)) if what == intr::SIZE as u32 => {
                         self.hz(n, t1);
@@ -368,8 +373,8 @@ impl Fx<'_> {
             }
             // What it is may not be known yet.
             intr::TYPE_NAME => {
-                let p = self.raw(op::FNADDR, 0, t::USIZE, 2, ty.bits());
-                let n = self.raw(op::SIZEOF, 0, ty, intr::NAME as u32, 0);
+                let p = self.raw(op::FNADDR, Mode::NONE, t::USIZE, 2, ty.bits());
+                let n = self.raw(op::SIZEOF, Mode::NONE, ty, intr::NAME as u32, 0);
                 return Some(E::new(ret, F(p, n)));
             }
             intr::DISCR => {
@@ -387,7 +392,7 @@ impl Fx<'_> {
                 // 16 bytes are the enum's first. That is known in an instance.
                 if !self.conc(ty) {
                     let d = self.memlocal(ret);
-                    let size = self.raw(op::SIZEOF, 0, ret, intr::SIZE as u32, 0);
+                    let size = self.raw(op::SIZEOF, Mode::NONE, ret, intr::SIZE as u32, 0);
                     let (n, few, end) = (self.imm(16), self.label(), self.label());
                     let c = self.bin(op::EQ, t::USIZE, size, n);
                     self.br(false, c, few);
@@ -417,7 +422,7 @@ impl Fx<'_> {
                     let n = self.g.about(what as u32, ty);
                     self.imm(n)
                 } else {
-                    self.raw(op::SIZEOF, 0, ty, what as u32, 0)
+                    self.raw(op::SIZEOF, Mode::NONE, ty, what as u32, 0)
                 }
             }
             intr::FENCE | intr::CFENCE => {
@@ -425,7 +430,7 @@ impl Fx<'_> {
                 let o = self.order(gv);
                 let arch = self.g.target.arch;
                 if fun.intr == intr::FENCE && (arch == Arch::Arm64 || arch == Arch::X64 && o == SEQ_CST) {
-                    self.raw(op::FENCE, 0, t::UNIT, (o == ACQUIRE) as u32, 0);
+                    self.raw(op::FENCE, Mode::NONE, t::UNIT, (o == ACQUIRE) as u32, 0);
                     self.last_side = self.pos();
                 }
                 return Some(Self::unit());
@@ -636,7 +641,7 @@ impl Fx<'_> {
         if what == intr::OFFSET && (self.cmode || self.cread) {
             self.u(a);
             self.u(b);
-            self.raw(op::NOP, WITHIN, inner, a, b);
+            self.raw(op::NOP, Note::Within.into(), inner, a, b);
         }
         if what != intr::READ {
             return Some(E::new(ret, S(self.e2(op::ELEM, inner, a, b))));
@@ -809,7 +814,7 @@ impl Fx<'_> {
                 for r in a {
                     self.u(r);
                 }
-                let r = self.raw(op::ACAS, 0, ty, a[0], x);
+                let r = self.raw(op::ACAS, Mode::NONE, ty, a[0], x);
                 self.last_side = self.pos();
                 let c = self.bin(op::EQ, ty, r, a[1]);
                 return Some(self.with_flag(ty, r, c));

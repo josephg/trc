@@ -7,37 +7,32 @@ use super::*;
 /// How many instructions are computed that may not be needed, and how many locals depend on the outcome.
 const EXTRA: usize = 3;
 const PICKS: usize = 2;
-/// Of a `SET`: it happens if the `WHEN` before it says yes, or no. Those for yes come first.
-pub const IF: u16 = 1;
-pub const UNLESS: u16 = 2;
 
-pub const EMPTY: Inst = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
-
-/// A short list of instructions, each with what goes to its `x`, that needs no memory of its own. What is pushed has to
+/// A short list of instructions, each with when it happens, that needs no memory of its own. What is pushed has to
 /// fit.
 #[derive(Clone, Copy)]
 struct Few<const N: usize> {
     n: usize,
-    l: [(u32, u16); N],
+    l: [(u32, OnlyIf); N],
 }
 impl<const N: usize> Default for Few<N> {
     fn default() -> Self {
-        Few { n: 0, l: [(0, 0); N] }
+        Few { n: 0, l: [(0, OnlyIf::Always); N] }
     }
 }
 impl<const N: usize> std::ops::Deref for Few<N> {
-    type Target = [(u32, u16)];
-    fn deref(&self) -> &[(u32, u16)] {
+    type Target = [(u32, OnlyIf)];
+    fn deref(&self) -> &[(u32, OnlyIf)] {
         &self.l[..self.n]
     }
 }
 impl<const N: usize> Few<N> {
-    fn push(&mut self, j: u32, x: u16) {
+    fn push(&mut self, j: u32, x: OnlyIf) {
         self.l[self.n] = (j, x);
         self.n += 1;
     }
     /// Those of `l` that `f` takes, for `x`.
-    fn add(&mut self, l: &[(u32, u16)], x: u16, f: impl Fn(u32) -> bool) {
+    fn add(&mut self, l: &[(u32, OnlyIf)], x: OnlyIf, f: impl Fn(u32) -> bool) {
         for &(j, _) in l {
             if f(j) {
                 self.push(j, x);
@@ -160,7 +155,7 @@ impl Inl {
         // A branch to where it goes on anyway.
         if self.leads(k + 1, i.b) {
             self.s.uncount(k);
-            self.s.ins[k] = EMPTY;
+            self.s.ins[k] = Inst::NOP;
             self.s.refs[i.b as usize] -= 1;
             return;
         }
@@ -168,7 +163,7 @@ impl Inl {
             return;
         }
         let Some(one) = self.arm(k + 1) else { return };
-        let next = self.s.ins.get(one.end).copied().unwrap_or(EMPTY);
+        let next = self.s.ins.get(one.end).copied().unwrap_or(Inst::NOP);
         // Without an `else`, or with one.
         let two = if self.leads(one.end, i.b) {
             Arm::default()
@@ -190,8 +185,8 @@ impl Inl {
         // What both set gets the value of the second first, and then that of the first if need be.
         let both = |j: u32| one.sets.iter().any(|i| of(i.0) == of(j));
         let mut early = Few::<PICKS>::default();
-        early.add(&two.sets, 0, both);
-        let reads = |j: u32, l: &[(u32, u16)]| {
+        early.add(&two.sets, OnlyIf::Always, both);
+        let reads = |j: u32, l: &[(u32, OnlyIf)]| {
             let mut found = false;
             let mut x = self.s.ins[j as usize];
             each_ref(&mut x, &mut [], |r| found |= rk(*r) == LOC && l.iter().any(|j| of(j.0) == ri(*r) as u32));
@@ -206,7 +201,7 @@ impl Inl {
                 o => o == op::ISVAR,
             };
         // What its own arm sets before, and it reads, would come later than it: `w = 0; x = w`.
-        let hasty = |(n, j): (usize, &(u32, u16))| early.iter().any(|e| e.0 == j.0) && reads(j.0, &two.sets[..n]);
+        let hasty = |(n, j): (usize, &(u32, OnlyIf))| early.iter().any(|e| e.0 == j.0) && reads(j.0, &two.sets[..n]);
         if one.sets.iter().chain(two.sets.iter()).any(|j| reads(j.0, &early))
             || moves && reads(c as u32, &early)
             || two.sets.iter().enumerate().any(hasty)
@@ -214,7 +209,7 @@ impl Inl {
             early.n = 0;
         }
         let mut late = Few::<PICKS>::default();
-        late.add(&two.sets, 0, |j| !early.iter().any(|x| x.0 == j));
+        late.add(&two.sets, OnlyIf::Always, |j| !early.iter().any(|x| x.0 == j));
         if one.sets.len() + late.len() == 0
             || one.sets.len() + late.len() > PICKS
             || one.calc.len() + two.calc.len() > EXTRA
@@ -232,23 +227,23 @@ impl Inl {
         };
         let mut l = Few::<{ EXTRA + 2 * PICKS + 2 }>::default();
         for x in [&one.calc[..], &two.calc, &early] {
-            l.add(x, 0, |_| true);
+            l.add(x, OnlyIf::Always, |_| true);
         }
         if moves {
-            l.push(c as u32, 0);
+            l.push(c as u32, OnlyIf::Always);
         }
-        l.push(k as u32, 0);
-        l.add(yes, IF, |_| true);
-        l.add(no, UNLESS, |_| true);
+        l.push(k as u32, OnlyIf::Always);
+        l.add(yes, OnlyIf::True, |_| true);
+        l.add(no, OnlyIf::False, |_| true);
         let from = if moves { c } else { k };
-        let mut new = [(EMPTY, 0); EXTRA + 2 * PICKS + 2];
+        let mut new = [(Inst::NOP, 0); EXTRA + 2 * PICKS + 2];
         for (new, &(j, x)) in new.iter_mut().zip(l.iter()) {
             let mut n = self.s.ins[j as usize];
             if j == k as u32 {
                 (n.op, n.b) = (op::WHEN, 0);
             }
             if n.op == op::SET {
-                n.x = x;
+                n.x = x.into();
             } else if self.s.wraps {
                 n.op = crate::cg::wraps(n.op);
             }
@@ -275,7 +270,7 @@ impl Inl {
         let i1 = self.s.at.partition_point(|a| (a.i as usize) < end);
         self.s.at.drain(i0..i1);
         for j in from..end {
-            (self.s.ins[j], self.s.to[j]) = new.get(j - from).copied().unwrap_or((EMPTY, 0));
+            (self.s.ins[j], self.s.to[j]) = new.get(j - from).copied().unwrap_or((Inst::NOP, 0));
         }
     }
     /// Behind places that are empty. One with an `a` is a `MARK`: a loop starts or ends.
@@ -330,7 +325,7 @@ impl Inl {
                     {
                         return None;
                     }
-                    a.sets.push(k as u32, 0);
+                    a.sets.push(k as u32, OnlyIf::Always);
                 }
                 o if (cheap(if s.wraps { crate::cg::wraps(o) } else { o }) || self.shifts(&i))
                     && !float(i.ty)
@@ -347,7 +342,7 @@ impl Inl {
                     {
                         return None;
                     }
-                    a.calc.push(k as u32, 0);
+                    a.calc.push(k as u32, OnlyIf::Always);
                 }
                 _ => {
                     a.end = k;
@@ -373,7 +368,7 @@ impl State {
                 continue;
             }
             self.uncount(k);
-            self.ins[k] = EMPTY;
+            self.ins[k] = Inst::NOP;
         }
     }
     /// Instruction `k` uses nothing any more.

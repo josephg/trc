@@ -344,7 +344,7 @@ impl Fx<'_> {
         let (l, r) = (self.in_variables(l), self.in_variables(r));
         let result = [self.newlocal(W, 0), self.newlocal(W, 0)];
         let (without, end) = (self.label(), self.label());
-        let checks = self.raw(op::SIZEOF, 0, t::U8, crate::builtin::intr::OFLOW as u32, 0);
+        let checks = self.raw(op::SIZEOF, Mode::NONE, t::U8, crate::builtin::intr::OFLOW as u32, 0);
         self.br(false, checks, without);
         for way in [Checks::With, Checks::Without] {
             self.one_way = Some(way);

@@ -105,7 +105,7 @@ impl Fx<'_> {
     pub(super) fn len_val(&mut self, n: Len) -> Ref {
         match self.ln(n).get() {
             Length::Number(n) => self.imm(n as i64),
-            Length::Type(t) => self.raw(op::ACONST, 0, t::USIZE, crate::ceval::CPAR.bits(), t.bits()),
+            Length::Type(t) => self.raw(op::ACONST, Mode::NONE, t::USIZE, crate::ceval::CPAR.bits(), t.bits()),
         }
     }
     /// What const parameter `sym` stands for, and its type.

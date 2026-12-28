@@ -808,7 +808,7 @@ impl Fx<'_> {
         if let (true, Lt::FnDef(f, a)) = (self.tl_on, self.lk_any(e.ty())) {
             self.tl_reified(f, a, &types, r, if told { ptr } else { want });
         }
-        E::new(ptr, S(self.raw(op::FNADDR, 0, t::USIZE, 0, self.sh(e.ty()).bits())))
+        E::new(ptr, S(self.raw(op::FNADDR, Mode::NONE, t::USIZE, 0, self.sh(e.ty()).bits())))
     }
     /// The mark of a pointer to a closure, as `sig_mark` for a fn: the lifetimes that are left out in the types it
     /// gives its parameters, as in `|x: &u8|`.
@@ -2782,17 +2782,17 @@ impl Fx<'_> {
                 self.u(d.p);
                 let p = self.b.sret;
                 self.u(p);
-                self.raw(op::RETG, 0, rt, d.p, p);
+                self.raw(op::RETG, Mode::NONE, rt, d.p, p);
             }
             Cls::Agg => {
                 let d = Dst { p: self.b.sret, off: 0 };
                 self.put(d, e);
-                if self.far() && self.to_far(Inst { op: op::RET, uses: 0, x: 0, ty: t::UNIT, a: NOREF, b: NOREF }) {
+                if self.far() && self.to_far(Inst::new(op::RET, t::UNIT, NOREF, NOREF)) {
                     self.ghost = false;
                     return;
                 }
                 self.exit_to(0);
-                self.raw(op::RET, 0, t::UNIT, NOREF, NOREF);
+                self.raw(op::RET, Mode::NONE, t::UNIT, NOREF, NOREF);
             }
             _ => {
                 let e = self.rv(e);
@@ -2808,7 +2808,7 @@ impl Fx<'_> {
                 if b != NOREF {
                     self.u(b);
                 }
-                self.raw(op::RET, 0, t::UNIT, a, b);
+                self.raw(op::RET, Mode::NONE, t::UNIT, a, b);
             }
         }
         (self.dead, self.ghost) = (true, false);
@@ -3427,7 +3427,7 @@ impl Fx<'_> {
                                 .find(|c| (c.0, c.1) == (x[2], x[3]))
                                 .map_or(Ty::NONE, |c| self.sh(c.2))
                         );
-                    } else if ins.x == 1 {
+                    } else if ins.is_from_address() {
                         used!(m, ins.ty, READ);
                     } else {
                         val!(x[2]);

@@ -368,7 +368,7 @@ impl<'g> Fx<'g> {
         };
         let ok = self.label();
         if open {
-            let c = self.raw(op::SIZEOF, 0, of, intr::THIN as u32, 0);
+            let c = self.raw(op::SIZEOF, Mode::NONE, of, intr::THIN as u32, 0);
             self.br(false, c, ok);
         }
         let (gv, base) = (self.ltl.len() as u32, self.args.len());
@@ -537,7 +537,7 @@ impl<'g> Fx<'g> {
     pub(crate) fn never_read(&mut self, ty: Ty) {
         let ty = self.sh(ty);
         if !self.dead && !self.of_lib() && self.conc(ty) && mods(ty) == 0 && self.g.lx(ty).un {
-            self.raw(op::TRAP, 2, t::UNIT, 0, 0);
+            self.raw(op::TRAP, Trap::NoValue.into(), t::UNIT, 0, 0);
         }
     }
     /// Field `fi` of the union of type `ty` at `p + off`. To read it is unsafe, not to assign to it or to a field of

@@ -578,7 +578,7 @@ impl<'g> Fx<'g> {
             return E::new(ty, S(self.imm(if ty == t::F32 { b } else { a })));
         }
         let (a, b) = (self.imm(a), self.imm(b));
-        E::new(ty, S(self.raw(op::FCONST, 0, ty, a, b)))
+        E::new(ty, S(self.raw(op::FCONST, Mode::NONE, ty, a, b)))
     }
     /// The type is written at `q`.
     #[cold]

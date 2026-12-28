@@ -79,7 +79,7 @@ ops! {
   SIZEOF    // size of ty
   ACONST ACADDR // value (a scalar) | address of the value of const a for its arguments b (a tuple type)
   FNADDR    // address of the code of b, a fn item or closure type
-  // x: 1 if nothing gets here; a = data object with the text | a, b = tokens of the condition | 0, 0. Which:
+  // x: a `Trap`; a = data object with the text | a, b = tokens of the condition | 0, 0. Which:
   // `At::kind`. 0, 1: `intrinsics::abort`
   TRAP
   NOP
@@ -102,7 +102,7 @@ ops! {
   DROP      // drops the value of type ty at address a. Before `elab`: b = path or NONE; after: see DF_*
   DSET      // drop flag (a local) a = x, or b flags at extra[a..]
   YIELD     // for `Fx::states` only: an async body stops here, and goes on at label a
-  WHEN      // the `SET`s behind it that have `select::IF` in x happen only if a is true, those with `UNLESS` if not
+  WHEN      // the `SET`s behind it that say `OnlyIf::True` happen only if a is true, those with `OnlyIf::False` if not
   // the address of the copy that this thread has of the `#[thread_local]` static a, an `OBJ`; not for wasm, where there
   // is one thread
   THREAD
@@ -113,29 +113,97 @@ ops! {
 }
 /// `DROP`: unless ty is a closure that is only `FnOnce`, whose call has done it | b is the flag that decides |
 /// extra[b..] says what is left: count, then per path, parents first, (path, `ST_*` or flag local).
-pub const DF_ONCE: u16 = 1;
-pub const DF_FLAG: u16 = 2;
-pub const DF_OPEN: u16 = 4;
+const DF_ONCE: u16 = 1;
+const DF_FLAG: u16 = 2;
+const DF_OPEN: u16 = 4;
 /// It may be at an address that is not aligned.
-pub const DF_PACK: u16 = 8;
+const DF_PACK: u16 = 8;
 pub const ST_DEAD: u32 = u32::MAX;
 pub const ST_LIVE: u32 = u32::MAX - 1;
-pub const DEADD: u16 = 2;
-/// Likewise: in such a branch a value of the type of the `NOP` is dropped.
-// of a NOP: here begins a branch that is not taken, in a generic body. Constants named in it must have a value all the
-// same
-pub const DEADB: u16 = 1;
-// of a NOP that only `ceval` looks at: `a` plus `b` elements of type `ty` must stay in the object
-pub const WITHIN: u16 = 0x57a9;
-// the same: nobody may write through the pointer that `a`, a `TMP`, is from here on
-pub const UNWRITABLE: u16 = 0x57aa;
+/// What a `NOP` tells those that look for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u16)]
+pub enum Note {
+    Nothing,
+    /// Here begins a branch that is not taken, in a generic body. Constants named in it must have a value all the same.
+    DeadBranch,
+    /// In such a branch a value of the type of the `NOP` is dropped.
+    DeadDrop,
+    /// For `ceval`: `a` plus `b` elements of type `ty` must stay in the object.
+    Within,
+    /// For `ceval`: nobody may write through the pointer that `a`, a `TMP`, is from here on.
+    Unwritable,
+}
+/// Why a `TRAP` is there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u16)]
+pub enum Trap {
+    Stop,
+    /// Nothing gets here.
+    Never,
+    /// A value of a type without values would be read.
+    NoValue,
+}
+/// Whether a `SET` behind a `WHEN` happens.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u16)]
+pub enum OnlyIf {
+    /// It is behind none.
+    Always,
+    True,
+    False,
+}
+/// What an instruction has besides its operands. What it means depends on `op`, so it is made and read only by fns
+/// that say which meaning they want.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[repr(transparent)]
+pub struct Mode(u16);
+impl Mode {
+    pub const NONE: Mode = Mode(0);
+    /// For a `COPY` of 16 bytes: in one piece, either a vector or `memmove`.
+    pub const WHOLE: Mode = Mode(1);
+    /// For a `FILL`: the value is the address of one.
+    pub const FROM_ADDRESS: Mode = Mode(1);
+    /// For a `DROP` before `elab`.
+    pub const OF_CALLEE: Mode = Mode(DF_ONCE);
+    pub const UNALIGNED: Mode = Mode(DF_PACK);
+    /// For a `STORE` or `SETVAR` at so many bytes behind its address: whoever makes one adds what is more to that.
+    #[inline(always)]
+    #[track_caller]
+    pub fn at_offset(n: u32) -> Mode {
+        assert!(n <= Inst::FAR, "an offset of {n} does not fit in an instruction");
+        Mode(n as u16)
+    }
+    /// For a `DSET`: what the flags become.
+    pub fn flag(on: bool) -> Mode {
+        Mode(on as u16)
+    }
+}
+impl From<Note> for Mode {
+    fn from(x: Note) -> Mode {
+        Mode(x as u16)
+    }
+}
+impl From<Trap> for Mode {
+    fn from(x: Trap) -> Mode {
+        Mode(x as u16)
+    }
+}
+impl From<OnlyIf> for Mode {
+    fn from(x: OnlyIf) -> Mode {
+        Mode(x as u16)
+    }
+}
+crate::plain_keys! {
+    Mode: u16;
+}
 
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Inst {
     pub op: u8,
     pub uses: u8,
-    pub x: u16,
+    pub x: Mode,
     pub ty: Ty,
     pub a: u32,
     pub b: u32,
@@ -158,6 +226,14 @@ impl Left {
             Left::IfFlag(b)
         } else {
             Left::All
+        }
+    }
+    /// How `x` and `b` say it.
+    fn bits(self) -> (u16, u32) {
+        match self {
+            Left::All => (0, crate::glob::NONE),
+            Left::IfFlag(flag) => (DF_FLAG, flag),
+            Left::Parts(at) => (DF_OPEN, at),
         }
     }
 }
@@ -197,12 +273,71 @@ mod says {
     pub const NEAR: u16 = 16;
 }
 impl Inst {
-    /// `x` of a `STORE` or `SETVAR` at so many bytes behind its address: whoever makes one adds what is more to that.
-    #[inline(always)]
-    #[track_caller]
-    pub fn at_offset(n: u32) -> u16 {
-        assert!(n <= Self::FAR, "an offset of {n} does not fit in an instruction");
-        n as u16
+    /// Nothing.
+    pub const NOP: Inst = Inst { op: op::NOP, uses: 0, x: Mode::NONE, ty: t::UNIT, a: 0, b: 0 };
+    pub const fn new(op: u8, ty: Ty, a: u32, b: u32) -> Inst {
+        Inst { op, uses: 0, x: Mode::NONE, ty, a, b }
+    }
+    /// What this `NOP` says.
+    pub fn note(&self) -> Note {
+        debug_assert!(self.op == op::NOP);
+        match self.x.0 {
+            1 => Note::DeadBranch,
+            2 => Note::DeadDrop,
+            3 => Note::Within,
+            4 => Note::Unwritable,
+            _ => Note::Nothing,
+        }
+    }
+    pub fn trap(&self) -> Trap {
+        debug_assert!(self.op == op::TRAP);
+        match self.x.0 {
+            1 => Trap::Never,
+            2 => Trap::NoValue,
+            _ => Trap::Stop,
+        }
+    }
+    /// Is it a `TRAP` that nothing gets to?
+    pub fn is_never(&self) -> bool {
+        self.op == op::TRAP && self.trap() == Trap::Never
+    }
+    /// When this `SET` happens.
+    pub fn only_if(&self) -> OnlyIf {
+        debug_assert!(self.op == op::SET);
+        match self.x.0 {
+            1 => OnlyIf::True,
+            2 => OnlyIf::False,
+            _ => OnlyIf::Always,
+        }
+    }
+    /// Is it a `SET` that a `WHEN` is about?
+    pub fn is_arm(&self) -> bool {
+        self.op == op::SET && self.only_if() != OnlyIf::Always
+    }
+    /// What this `DSET` makes of its flags.
+    pub fn flag_value(&self) -> bool {
+        debug_assert!(self.op == op::DSET);
+        self.x.0 != 0
+    }
+    /// See `Mode::WHOLE`.
+    pub fn is_whole(&self) -> bool {
+        debug_assert!(self.op == op::COPY);
+        self.x == Mode::WHOLE
+    }
+    /// See `Mode::FROM_ADDRESS`.
+    pub fn is_from_address(&self) -> bool {
+        debug_assert!(self.op == op::FILL);
+        self.x == Mode::FROM_ADDRESS
+    }
+    /// This `DROP` drops this instead.
+    pub fn set_left(&mut self, left: Left) {
+        let kept = self.drop_bits() & !(DF_FLAG | DF_OPEN);
+        let (x, b) = left.bits();
+        (self.x, self.b) = (Mode(kept | x), b);
+    }
+    /// The same `DROP`, but whatever was called: it is known that it has to be dropped.
+    pub fn without_callee(&self) -> Mode {
+        Mode(self.drop_bits() & !DF_ONCE)
     }
     /// The largest offset.
     pub const FAR: u32 = u16::MAX as u32;
@@ -210,11 +345,11 @@ impl Inst {
     #[inline(always)]
     pub fn offset(&self) -> u32 {
         debug_assert!(matches!(self.op, op::STORE | op::SETVAR), "op {} has no offset", self.op);
-        self.x as u32
+        self.x.0 as u32
     }
     fn drop_bits(&self) -> u16 {
         debug_assert!(self.op == op::DROP, "op {} drops nothing", self.op);
-        self.x
+        self.x.0
     }
     /// What this `DROP` drops. Before `elab` always `All`, and then `b` is a path.
     pub fn left(&self) -> Left {
@@ -237,17 +372,17 @@ impl Inst {
     /// Where its value goes. What gives none is `Open`.
     #[inline]
     pub fn goes(&self) -> Goes {
-        if self.x == 0 || self.has_own_x() {
+        if self.x == Mode::NONE || self.has_own_x() {
             return Goes::Open;
         }
-        let n = self.x & says::MOST;
-        if self.x & says::LOCAL != 0 {
+        let n = self.x.0 & says::MOST;
+        if self.x.0 & says::LOCAL != 0 {
             if n == says::MOST {
                 Goes::FarLocal
             } else {
                 Goes::Local(n as u32)
             }
-        } else if self.x == says::BRANCH {
+        } else if self.x.0 == says::BRANCH {
             Goes::Branch
         } else if n < says::NEAR {
             Goes::Arg((n - says::ARG) as u32)
@@ -257,14 +392,14 @@ impl Inst {
     }
     pub fn set_goes(&mut self, to: Goes) {
         debug_assert!(!self.has_own_x(), "op {} gives no value", self.op);
-        self.x = match to {
+        self.x = Mode(match to {
             Goes::Open => 0,
             Goes::Branch => says::BRANCH,
             Goes::Arg(n) => says::ARG + n as u16,
             Goes::Near(l) => says::NEAR + l as u16,
             Goes::Local(l) if l < says::MOST as u32 => says::LOCAL | l as u16,
             Goes::Local(_) | Goes::FarLocal => says::LOCAL | says::MOST,
-        };
+        });
     }
     /// Can `Goes::Near` name local `l`?
     #[inline]
@@ -274,7 +409,7 @@ impl Inst {
     /// Does its value live in a local?
     #[inline(always)]
     pub fn crosses(&self) -> bool {
-        self.x & says::LOCAL != 0 && !self.has_own_x()
+        self.x.0 & says::LOCAL != 0 && !self.has_own_x()
     }
     /// That local. It is instruction `i`, `far`: see `Goes::FarLocal`.
     #[inline]
@@ -355,8 +490,6 @@ pub const CHOICE: u32 = 1 << 24;
 pub const NARGS: u32 = CHOICE - 1;
 /// There too: an intrinsic for which `Emit::simd` may have code.
 pub const SIMDC: u32 = 1 << 29;
-/// `x` of a `COPY` of 16 bytes: in one piece, either a vector or `memmove`.
-pub const WHOLE: u16 = 1;
 /// `b` of a `COPY` or `FILL`: a pointer of the program leads past the end of a local. `transmute_copy` and the like
 /// have such branches for values of other sizes, which are never taken. Only the verifier looks at it: what the
 /// compiler copies by itself has to fit.
@@ -466,6 +599,26 @@ pub struct Node {
     pub up: u32,
 }
 impl Node {
+    /// It drops this.
+    pub fn set_left(&mut self, left: Left) {
+        let (x, b) = left.bits();
+        (self.x, self.b) = (x as u32, b);
+    }
+    /// A drop of what was called, see `Inst::is_of_callee`.
+    pub fn of_callee(ty: Ty, p: Ref) -> Node {
+        Node { ty, p, off: 0, x: DF_ONCE as u32, b: crate::glob::NONE, up: 0 }
+    }
+    pub fn is_of_callee(&self) -> bool {
+        self.x == DF_ONCE as u32
+    }
+    /// `x` without what says that.
+    pub fn other_bits(&self) -> u32 {
+        self.x & !(DF_ONCE as u32 | N_AT)
+    }
+    /// The same drop as an instruction, of the value at `p`.
+    pub fn as_drop(&self, p: Ref) -> Inst {
+        Inst { x: Mode(self.x as u16 & 255), ..Inst::new(op::DROP, self.ty, p, self.b) }
+    }
     /// What is dropped of the value, if this is a drop.
     pub fn left(&self) -> Left {
         Left::of(self.x, self.b)
@@ -500,7 +653,7 @@ pub struct Body {
     pub def: u32,
     /// See `pre::NOCHK`.
     pub lib: u8,
-    /// There is a `DEADB`.
+    /// There is a `Note::DeadBranch`.
     pub deadb: bool,
     pub max_args: u32,
     /// See `inline.rs`.
@@ -1445,8 +1598,8 @@ impl<'a> Ir<'a> {
                 }
                 _ => format!(" {:x} {:x}", x.a, x.b),
             };
-            if x.x != 0 && x.op != op::STORE {
-                s += &format!("   x{:x}", x.x);
+            if x.x != Mode::NONE && x.op != op::STORE {
+                s += &format!("   x{:x}", x.x.0);
             }
             s += "\n";
         }
@@ -1463,7 +1616,7 @@ impl<'a> Ir<'a> {
             i.op == op::AND && self.cval(i.b).is_some_and(|v| (0..n as i64).contains(&v))
         }
     }
-    /// Evaluates what follows a `DEADB`: that may fail.
+    /// Evaluates what follows a `Note::DeadBranch`: that may fail.
     #[cold]
     #[inline(never)]
     pub fn required(&self, g: &crate::glob::G) {
@@ -1473,7 +1626,7 @@ impl<'a> Ir<'a> {
         let mut on = false;
         for i in self.insts {
             match i.op {
-                op::NOP if i.x == DEADB => on = true,
+                op::NOP if i.note() == Note::DeadBranch => on = true,
                 op::LABEL | op::JMP | op::RET | op::RETG | op::TRAP => on = false,
                 op::ACONST | op::ACADDR if on => {
                     crate::ceval::inst(

@@ -766,7 +766,7 @@ impl<'g> Fx<'g> {
                 (ds.p, ds.off)
             };
             self.u(p);
-            self.raw(op::SETVAR, Inst::at_offset(o), t, p, v);
+            self.raw(op::SETVAR, Mode::at_offset(o), t, p, v);
             self.last_side = self.pos();
             return;
         }
@@ -1671,8 +1671,8 @@ impl<'g> Fx<'g> {
                     self.u(val);
                     let x = self.b.extra.len() as u32;
                     self.b.extra.extend([d.p, d.off, val, cnt.bits()]);
-                    let byref = !matches!(e.v(), S(_)) as u16;
-                    self.raw(op::FILL, byref, el, x, 0);
+                    let byref = !matches!(e.v(), S(_));
+                    self.raw(op::FILL, if byref { Mode::FROM_ADDRESS } else { Mode::NONE }, el, x, 0);
                 }
                 if self.dr && cnt.is_zero() && !anew && !self.cast_const(e0, shut) {
                     self.drop_unused(e.typed(el));

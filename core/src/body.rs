@@ -458,7 +458,7 @@ impl<'g> Fx<'g> {
             }
             self.b.ret = t::UNIT;
             self.p = fun.body();
-            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
             self.dead = true;
             return self.finish();
         }

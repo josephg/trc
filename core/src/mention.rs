@@ -47,8 +47,8 @@ pub fn items(g: &G, b: &Ir, dead: bool, out: &mut Vec<Item>) {
     for i in b.insts {
         match i.op {
             op::LABEL => on = !dead,
-            op::NOP if i.x == DEADB => on = true,
-            op::NOP if i.x == DEADD && on => out.push(Item::Drop(ty(i.ty))),
+            op::NOP if i.note() == Note::DeadBranch => on = true,
+            op::NOP if i.note() == Note::DeadDrop && on => out.push(Item::Drop(ty(i.ty))),
             op::JMP | op::RET | op::RETG | op::TRAP => on = false,
             _ if !on => {}
             op::ACONST | op::ACADDR => out.push(Item::Const(ConstId::at(i.a), ty(Ty::of_bits(i.b)))),
@@ -107,7 +107,7 @@ pub fn endless(g: &G, raw: &Kept, b: &Ir, f: CallableBits) {
         let mut on = false;
         for i in b.insts {
             match i.op {
-                op::NOP if i.x == DEADB => on = true,
+                op::NOP if i.note() == Note::DeadBranch => on = true,
                 op::LABEL | op::JMP | op::RET | op::RETG | op::TRAP => on = false,
                 op::CALL | op::CALLG if on && i.a & GENF != 0 => {
                     let c = b.gcalls[(i.a & !GENF) as usize];

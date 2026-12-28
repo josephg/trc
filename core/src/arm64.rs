@@ -1774,8 +1774,8 @@ impl Emit for Cg<Arm64> {
             return;
         }
         // One of the size of a number that is in memory is loaded.
-        let mem = ins.x != 0 && matches!(l.size, 1 | 2 | 4 | 8);
-        if mem || l.kind != 0 && ins.x == 0 {
+        let mem = ins.is_from_address() && matches!(l.size, 1 | 2 | 4 | 8);
+        if mem || l.kind != 0 && !ins.is_from_address() {
             let lg = l.size.trailing_zeros();
             let bytes = cnt as u64 * l.size as u64;
             // Splat into q0, then store in the widest units; the tail uses a single overlapping store.

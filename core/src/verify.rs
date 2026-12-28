@@ -3,10 +3,7 @@
 //! and types are known; and all that the passes and codegen take for granted: a pass that breaks such a rule makes
 //! wrong code without a word, and mostly somewhere else. Who writes one that relies on a new rule adds it here. Locals
 //! that are read and never set are no fault: the payload of a value that is always `None` is one.
-use crate::inline::{
-    each_ref, kept_from_registers,
-    select::{IF, UNLESS},
-};
+use crate::inline::{each_ref, kept_from_registers};
 use crate::{glob::*, ir::*};
 
 pub static ON: std::sync::LazyLock<bool> =
@@ -72,13 +69,13 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
             _ => {}
         }
         // A choice is made of jumps again where the body is taken in: first all for yes, then all for no.
-        if i.op == op::SET && i.x != 0 {
+        if i.is_arm() {
             let before = if p == 0 { op::NOP } else { b.insts[p - 1].op };
             let is_first = before == op::WHEN;
-            if !is_first && (before != op::SET || b.insts[p - 1].x == 0) {
+            if !is_first && !b.insts[p - 1].is_arm() {
                 wrong.push(format!("%{p}: depends on a test that is not before it"));
             }
-            if !is_first && i.x == IF && b.insts[p - 1].x == UNLESS {
+            if !is_first && i.only_if() == OnlyIf::True && b.insts[p - 1].only_if() == OnlyIf::False {
                 wrong.push(format!("%{p}: is for yes, behind one for no"));
             }
         }
@@ -307,7 +304,7 @@ fn taken_for_granted(g: &G, b: &Ir, sized: bool, wrong: &mut Vec<String>) {
                 within(wrong, e[0], e[1], n);
                 within(wrong, e[2], e[3], n);
                 // It goes in any order, but for one that is read before anything is written.
-                if i.x & WHOLE == 0 && e[0] == e[2] && e[1] != e[3] && (e[1].abs_diff(e[3]) as u64) < n {
+                if !i.is_whole() && e[0] == e[2] && e[1] != e[3] && (e[1].abs_diff(e[3]) as u64) < n {
                     wrong.push(format!("%{p}: copies a part over itself"));
                 }
             }

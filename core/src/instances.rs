@@ -614,7 +614,7 @@ fn stub<C: Gen>(g: &'static G, ins: Instance, c: &mut C, r: &mut link::Batch) ->
             },
             &mut own,
         );
-        let trap = [ir::Inst { op: ir::op::TRAP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 }];
+        let trap = [ir::Inst::new(ir::op::TRAP, t::UNIT, 0, 0)];
         c.func(
             g,
             &ir::Ir {

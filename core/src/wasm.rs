@@ -709,7 +709,7 @@ impl Gen for Wasm {
                     for &l in l {
                         let h = self.home[l as usize];
                         if h != i32::MAX {
-                            self.i32(ins.x as i32);
+                            self.i32(ins.flag_value() as i32);
                             self.set(h as u32);
                         }
                     }
@@ -2463,7 +2463,7 @@ impl Wasm {
             self.drop1(b, val);
             return;
         }
-        let scalar = l.kind != 0 && ins.x == 0;
+        let scalar = l.kind != 0 && !ins.is_from_address();
         let v = b.cval(val);
         if scalar && (l.size == 1 || v == Some(0)) {
             let (v, dying) = if v.is_none() {

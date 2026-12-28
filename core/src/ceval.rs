@@ -3121,7 +3121,7 @@ impl Vm<'_> {
                     if i.op == op::COPY {
                         src.v += x[3] as i64;
                         self.copy(d, src, ty, 1);
-                    } else if l.kind != 0 && i.x == 0 {
+                    } else if l.kind != 0 && !i.is_from_address() {
                         let n = g.flen(b.ltres, Len::of_bits(x[3]), l.size);
                         if src.v != 0 || src.is_pointer() || src.un != 0 {
                             for _ in 0..n {
@@ -3163,11 +3163,11 @@ impl Vm<'_> {
                         self.bad("evaluation panicked");
                     }
                 }
-                op::NOP if i.x == WITHIN => {
+                op::NOP if i.note() == Note::Within => {
                     let (p, n) = (num!(i.a), num!(i.b).v);
                     self.within(p, if g.pw == 4 { n as i32 as i64 } else { n }, g.layout(ty).size as i64);
                 }
-                op::NOP if i.x == UNWRITABLE => tmp[ri(i.a)].fixed = true,
+                op::NOP if i.note() == Note::Unwritable => tmp[ri(i.a)].fixed = true,
                 op::LABEL | op::NOP | op::HIDE | op::INITP | op::MOVEP | op::VARP => {}
                 op::DSET => {
                     let l = if i.b == 0 {
@@ -3176,7 +3176,7 @@ impl Vm<'_> {
                         &b.extra[i.a as usize..(i.a + i.b) as usize]
                     };
                     for &l in l {
-                        loc[l as usize].v = i.x as i64;
+                        loc[l as usize].v = i.flag_value() as i64;
                     }
                 }
                 op::DROP => {
@@ -3522,7 +3522,7 @@ impl Vm<'_> {
                     (tmp[pc], second) = (r[0], r[1]);
                 }
                 op::RET2 => tmp[pc] = second,
-                op::TRAP if i.x == 2 => {
+                op::TRAP if i.trap() == Trap::NoValue => {
                     self.bad("constructing invalid value: encountered a value of an uninhabited type")
                 }
                 op::TRAP => {

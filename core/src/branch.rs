@@ -38,23 +38,23 @@ impl<'g> Fx<'g> {
         if self.gret != NOREF {
             let (d, p) = (self.rdst, self.gret);
             self.put(d, e);
-            if self.far() && self.to_far(Inst { op: op::RETG, uses: 0, x: 0, ty: rt, a: d.p, b: p }) {
+            if self.far() && self.to_far(Inst::new(op::RETG, rt, d.p, p)) {
                 self.ghost = false;
                 return;
             }
             self.exit_to(0);
             self.u(d.p);
             self.u(p);
-            self.raw(op::RETG, 0, rt, d.p, p);
+            self.raw(op::RETG, Mode::NONE, rt, d.p, p);
         } else if self.rdst.p != NOREF {
             let d = self.rdst;
             self.put(d, e);
-            if self.far() && self.to_far(Inst { op: op::RET, uses: 0, x: 0, ty: t::UNIT, a: NOREF, b: NOREF }) {
+            if self.far() && self.to_far(Inst::new(op::RET, t::UNIT, NOREF, NOREF)) {
                 self.ghost = false;
                 return;
             }
             self.exit_to(0);
-            self.raw(op::RET, 0, t::UNIT, NOREF, NOREF);
+            self.raw(op::RET, Mode::NONE, t::UNIT, NOREF, NOREF);
         } else {
             let e = self.rv(e);
             let (mut a, mut b) = match e.v() {
@@ -64,7 +64,7 @@ impl<'g> Fx<'g> {
             };
             if self.far() {
                 (a, b) = self.far_gives(rt, matches!(e.v(), F(..)), a, b);
-                if self.to_far(Inst { op: op::RET, uses: 0, x: 0, ty: t::UNIT, a, b }) {
+                if self.to_far(Inst { op: op::RET, uses: 0, x: Mode::NONE, ty: t::UNIT, a, b }) {
                     self.ghost = false;
                     return;
                 }
@@ -79,7 +79,7 @@ impl<'g> Fx<'g> {
             if b != NOREF {
                 self.u(b);
             }
-            self.raw(op::RET, 0, t::UNIT, a, b);
+            self.raw(op::RET, Mode::NONE, t::UNIT, a, b);
         }
         (self.dead, self.ghost) = (true, false);
     }
@@ -1338,7 +1338,7 @@ impl<'g> Fx<'g> {
             if valid {
                 self.b.labels[last as usize].refs |= NOWAY;
             }
-            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
             self.dead = true;
         }
         self.d.tail = tail;

@@ -399,7 +399,7 @@ impl<'g> Fx<'g> {
         self.tell_place(At { i, tok, kind: pn::MAY | crate::places::HERE });
     }
     #[inline]
-    pub(super) fn raw(&mut self, op: u8, x: u16, ty: Ty, a: u32, b: u32) -> Ref {
+    pub(super) fn raw(&mut self, op: u8, x: Mode, ty: Ty, a: u32, b: u32) -> Ref {
         self.b.insts.push(Inst { op, uses: 0, x, ty, a, b });
         if self.unw {
             self.may_unwind(op);
@@ -409,13 +409,13 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn e1(&mut self, op: u8, ty: Ty, a: Ref, b: u32) -> Ref {
         self.u(a);
-        self.raw(op, 0, ty, a, b)
+        self.raw(op, Mode::NONE, ty, a, b)
     }
     #[inline]
     pub(super) fn e2(&mut self, op: u8, ty: Ty, a: Ref, b: Ref) -> Ref {
         self.u(a);
         self.u(b);
-        self.raw(op, 0, ty, a, b)
+        self.raw(op, Mode::NONE, ty, a, b)
     }
     pub(super) fn set(&mut self, l: u32, v: Ref) {
         if rk(v) == TMP && ri(v) as u32 + 1 == self.pos() && self.b.insts[ri(v)].uses == 0 && Inst::can_go_near(l) {
@@ -426,7 +426,7 @@ impl<'g> Fx<'g> {
         }
         self.u(v);
         self.use_local(l as usize);
-        self.raw(op::SET, 0, t::UNIT, l, v);
+        self.raw(op::SET, Mode::NONE, t::UNIT, l, v);
         self.b.locals[l as usize].last_mod = self.pos();
     }
     /// An operand that was read at position `t0` is about to be consumed: was the variable behind it
@@ -463,7 +463,7 @@ impl<'g> Fx<'g> {
         };
         self.u(p);
         self.u(v);
-        self.raw(op::STORE, Inst::at_offset(off), ty, p, v);
+        self.raw(op::STORE, Mode::at_offset(off), ty, p, v);
         self.last_side = self.pos();
     }
     pub(super) fn copy(&mut self, ty: Ty, dp: Ref, doff: u32, sp: Ref, soff: u32) {
@@ -474,7 +474,7 @@ impl<'g> Fx<'g> {
         self.u(sp);
         let x = self.b.extra.len() as u32;
         self.b.extra.extend([dp, doff, sp, soff]);
-        self.raw(op::COPY, 0, ty, x, 0);
+        self.raw(op::COPY, Mode::NONE, ty, x, 0);
         self.last_side = self.pos();
     }
     /// The address of a place. Of what a variable points to at offset 0, it is the variable, which may change before
@@ -498,7 +498,7 @@ impl<'g> Fx<'g> {
     pub(super) fn bind(&mut self, l: u32) {
         if self.b.labels[l as usize].refs > 0 {
             (self.dead, self.ghost) = (false, false);
-            self.raw(op::LABEL, 0, t::UNIT, l, 0);
+            self.raw(op::LABEL, Mode::NONE, t::UNIT, l, 0);
             self.block_start = self.pos();
         } else if self.dead && l == self.never {
             self.dead_branch();
@@ -510,14 +510,14 @@ impl<'g> Fx<'g> {
         // A body of the library is the same for all programs: its code may be there already.
         let strict = self.g.strict.peek() && !self.g.in_lib(self.module);
         if self.gener || strict {
-            self.raw(op::NOP, DEADB, t::UNIT, 0, 0);
+            self.raw(op::NOP, Note::DeadBranch.into(), t::UNIT, 0, 0);
             self.b.deadb = true;
             self.ghost = strict;
         }
     }
     pub(super) fn jmp(&mut self, l: u32) {
         self.lref(l);
-        self.raw(op::JMP, 0, t::UNIT, l, 0);
+        self.raw(op::JMP, Mode::NONE, t::UNIT, l, 0);
         self.dead = true;
     }
     pub(super) fn br(&mut self, sense: bool, c: Ref, l: u32) {
@@ -544,7 +544,7 @@ impl<'g> Fx<'g> {
             }
         }
         self.u(c);
-        self.raw(if sense { op::BRT } else { op::BRF }, 0, t::UNIT, c, l);
+        self.raw(if sense { op::BRT } else { op::BRF }, Mode::NONE, t::UNIT, c, l);
     }
     /// Branch away when the condition is false (resp. true); returns the label to bind there.
     pub(super) fn unless(&mut self, e: E) -> u32 {

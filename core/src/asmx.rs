@@ -620,7 +620,7 @@ impl Fx<'_> {
         }
         self.asm_call(tk, &lists, &later, made.align, &made.code, block);
         if has(NORETURN) && blocks.is_empty() {
-            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
             (self.dead, self.div) = (true, true);
             return Self::never();
         }
@@ -682,7 +682,7 @@ impl Fx<'_> {
             self.bind(next);
         }
         if never {
-            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
             self.dead = true;
             if self.tl_on {
                 self.tl_ends(t::NEVER);
@@ -810,7 +810,7 @@ impl Fx<'_> {
         let first = self.s(first);
         let block = self.memlocal(g.intern(Tk::Array(t::U128, Len::of(1))));
         self.asm_call(tk, &Default::default(), &[first], 1, crate::asm::far_entry(at).as_bytes(), block);
-        self.raw(op::TRAP, 0, t::UNIT, 0, 0);
+        self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
         (self.dead, self.div) = (true, true);
         Some(Self::never())
     }

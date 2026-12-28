@@ -1145,8 +1145,13 @@ impl<'g> Fx<'g> {
                 }
                 // A place that is lent is not read.
                 if self.cmode && self.g.tok(self.p - 2) == k::DOT {
-                    if let Some(i) = self.b.insts.last_mut().filter(|i| i.op == op::TRAP && i.x == 2) {
-                        *i = Inst { op: op::NOP, uses: 0, x: 0, ty: t::UNIT, a: 0, b: 0 };
+                    if let Some(i) = self
+                        .b
+                        .insts
+                        .last_mut()
+                        .filter(|i| i.op == op::TRAP && i.trap() == Trap::NoValue)
+                    {
+                        *i = Inst::NOP;
                     }
                 }
                 if self.cmode

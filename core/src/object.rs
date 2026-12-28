@@ -1368,13 +1368,13 @@ impl Fx<'_> {
             let F(p, m) = self.unpack(e).v() else { unreachable!() };
             // Equal supertraits are found only once the types are known.
             let ty = self.tuple(&[f, o]);
-            let k = self.raw(op::SIZEOF, 0, ty, intr::UPCAST as u32, 0);
+            let k = self.raw(op::SIZEOF, Mode::NONE, ty, intr::UPCAST as u32, 0);
             let (r, end) = (self.newlocal(t::USIZE, 0), self.label());
             self.set(r, m);
             let z = self.imm(0);
             let c = self.bin(op::NE, t::USIZE, k, z);
             self.br(false, c, end);
-            let k = self.raw(op::SIZEOF, 0, ty, intr::UPCAST as u32, 0);
+            let k = self.raw(op::SIZEOF, Mode::NONE, ty, intr::UPCAST as u32, 0);
             let at = self.e2(op::WADD, t::USIZE, m, k);
             let v = self.load(t::USIZE, at, 0);
             self.set(r, v);
@@ -1404,7 +1404,7 @@ impl Fx<'_> {
         }
         let p = self.s(e);
         let l = self.tuple(&[f, o]);
-        let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l.bits());
+        let v = self.raw(op::FNADDR, Mode::NONE, t::USIZE, 1, l.bits());
         Some(E::new(w, F(p, v)))
     }
     /// What `a: Unsize` says of its types where not all are known: an array becomes a slice of the same elements, and
@@ -1458,13 +1458,13 @@ impl Fx<'_> {
         }
         let p = self.s(e);
         let l = self.tuple(&[f, o]);
-        let k = self.raw(op::SIZEOF, 0, l, intr::ULEN as u32, 0);
+        let k = self.raw(op::SIZEOF, Mode::NONE, l, intr::ULEN as u32, 0);
         let (r, end) = (self.newlocal(t::USIZE, 0), self.label());
         self.set(r, k);
         let z = self.imm(-1);
         let c = self.bin(op::EQ, t::USIZE, k, z);
         self.br(false, c, end);
-        let v = self.raw(op::FNADDR, 0, t::USIZE, 1, l.bits());
+        let v = self.raw(op::FNADDR, Mode::NONE, t::USIZE, 1, l.bits());
         self.set(r, v);
         self.bind(end);
         Some(self.pack(E::new(w, F(p, mk(LOC, r)))))
@@ -1995,7 +1995,7 @@ impl Fx<'_> {
         let mut l = g.list(s).to_vec();
         l[0] = i;
         let b = g.intern_app(g.lang_adt(La::BOX), &l);
-        self.drop_at(b, me, 0, NONE, 0);
+        self.drop_at(b, me, 0, NONE, Mode::NONE);
     }
     /// A value of tuple type `ty` from its elements.
     fn tuple_from(&mut self, ty: Ty, l: &[E]) -> E {
@@ -2149,7 +2149,7 @@ impl Fx<'_> {
             Some(true) => one(self),
             Some(false) => other(self),
             None => {
-                let c = self.raw(op::SIZEOF, 0, ty, intr::ISDYN as u32, 0);
+                let c = self.raw(op::SIZEOF, Mode::NONE, ty, intr::ISDYN as u32, 0);
                 let (r, no, end) = (self.newlocal(t::USIZE, 0), self.label(), self.label());
                 self.br(false, c, no);
                 let v = one(self);
@@ -2178,7 +2178,8 @@ impl Fx<'_> {
                 }
             },
             |s| {
-                let [u, x, al] = [intr::PER, intr::FIXED, intr::ALIGN].map(|w| s.raw(op::SIZEOF, 0, ty, w as u32, 0));
+                let [u, x, al] =
+                    [intr::PER, intr::FIXED, intr::ALIGN].map(|w| s.raw(op::SIZEOF, Mode::NONE, ty, w as u32, 0));
                 let v = s.e2(op::WMUL, t::USIZE, m, u);
                 let v = s.e2(op::WADD, t::USIZE, v, x);
                 s.round(v, al)
@@ -2199,7 +2200,7 @@ impl Fx<'_> {
                     s.s(e)
                 }
             },
-            |s| s.raw(op::SIZEOF, 0, ty, intr::ALIGN as u32, 0),
+            |s| s.raw(op::SIZEOF, Mode::NONE, ty, intr::ALIGN as u32, 0),
         )
     }
     /// Where a last field of type `ty` with metadata `m` is that would be at `p` if it were aligned to no more than is
@@ -2316,7 +2317,7 @@ impl Fx<'_> {
                 s.b.ncalls += 1;
                 s.b.ndrops += 1;
                 s.u(p);
-                let r = s.raw(op::DROP, 0, t, p, NONE);
+                let r = s.raw(op::DROP, Mode::NONE, t, p, NONE);
                 s.last_call = r;
                 s.last_side = s.pos();
             }
@@ -2352,7 +2353,7 @@ impl Fx<'_> {
             let top = self.enter_loop(NONE, t::UNIT, ND, true);
             self.u(p);
             self.u(mk(LOC, i));
-            let q = self.raw(op::ELEM, 0, e, p, mk(LOC, i));
+            let q = self.raw(op::ELEM, Mode::NONE, e, p, mk(LOC, i));
             // One that panics does not keep the others.
             if self.unw && self.nd(e) {
                 let n = self.e2(op::WSUB, t::USIZE, m, mk(LOC, i));

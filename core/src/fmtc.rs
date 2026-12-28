@@ -432,7 +432,7 @@ impl Fx<'_> {
             let loud = self.g.loud;
             self.raw(
                 op::TRAP,
-                0,
+                Mode::NONE,
                 t::UNIT,
                 if loud { a } else { 0 },
                 if loud && self.cmode {
@@ -946,7 +946,7 @@ impl Fx<'_> {
             let l = self.tuple(&[self.ltl[gv as usize]]);
             let f = self.mkfndef(f, l);
             self.store(t::USIZE, d.p, off, r);
-            let f = self.raw(op::FNADDR, 0, t::USIZE, 0, f.bits());
+            let f = self.raw(op::FNADDR, Mode::NONE, t::USIZE, 0, f.bits());
             self.store(t::USIZE, d.p, off + g.pw, f);
         }
         d.p
@@ -1045,7 +1045,7 @@ impl Fx<'_> {
             };
             for (i, &(r, t)) in vals.iter().enumerate() {
                 let l = self.tuple(&[t, dynt]);
-                let m = self.raw(op::FNADDR, 0, t::USIZE, 1, l.bits());
+                let m = self.raw(op::FNADDR, Mode::NONE, t::USIZE, 1, l.bits());
                 if nf > 5 {
                     let off = arr.off + i as u32 * 2 * g.pw;
                     self.store(t::USIZE, arr.p, off, r);
@@ -1072,7 +1072,7 @@ impl Fx<'_> {
         }
         // An enum without variants.
         if !self.dead {
-            self.raw(op::TRAP, 0, t::UNIT, 0, 0);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
             self.dead = true;
         }
     }
@@ -1332,7 +1332,7 @@ impl Fx<'_> {
                 var: false,
                 val: false,
             });
-            self.raw(op::TRAP, 0, t::UNIT, a, 0);
+            self.raw(op::TRAP, Mode::NONE, t::UNIT, a, 0);
             self.tell(pn::TEXT);
             self.dead = true;
         }
