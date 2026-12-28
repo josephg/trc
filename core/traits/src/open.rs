@@ -56,12 +56,23 @@ struct Link {
     before: Option<u32>,
 }
 
-/// How things stood when a try began.
-struct Before {
+/// A try that has begun, and how things stood then. It ends by `Open::keep` or `Open::undo`, the last one first: one
+/// that is forgotten would leave bindings that may not hold, so it panics when it is dropped.
+#[must_use]
+pub struct Try {
+    /// How many are around it.
+    depth: u32,
+    has_ended: bool,
+    asker: Mark,
     questions: usize,
     links: usize,
     too_deep: Option<QuestionId>,
-    is_trying: bool,
+}
+
+impl Drop for Try {
+    fn drop(&mut self) {
+        assert!(self.has_ended || std::thread::panicking(), "a try was neither kept nor undone");
+    }
 }
 
 #[derive(Default)]
@@ -78,7 +89,8 @@ pub struct Open {
     too_deep: Option<QuestionId>,
     /// How often a question was tried.
     pub tries: u64,
-    is_trying: bool,
+    /// How many tries are within each other now.
+    depth: u32,
     variables: Vec<u32>,
 }
 
@@ -104,6 +116,7 @@ impl Open {
         self.ready.clear();
         self.seen = 0;
         self.too_deep = None;
+        self.depth = 0;
     }
 
     /// Asks. A question without variables is answered at once, any other waits for the next `run`.
@@ -143,7 +156,7 @@ impl Open {
     pub fn relate<I: Items>(&mut self, a: &mut Asker<I>, sub: Term, sup: Term, env: EnvId) -> Related {
         let (mut sub, mut sup) = (a.resolve(sub), a.resolve(sup));
         // What waits may know one of them by now, as rustc finds out before it looks at a type that is open.
-        if (a.terms.has(sub, Flags::VAR) || a.terms.has(sup, Flags::VAR)) && !self.is_trying && self.has_news(a) {
+        if (a.terms.has(sub, Flags::VAR) || a.terms.has(sup, Flags::VAR)) && self.depth == 0 && self.has_news(a) {
             self.run(a);
             (sub, sup) = (a.resolve(sub), a.resolve(sup));
         }
@@ -174,39 +187,57 @@ impl Open {
     /// Does this and then takes back everything that it bound, and all questions that it asked. Questions that wait
     /// must not be looked at meanwhile, so `run` refuses: it comes before the try, if a type is still open.
     pub fn trying<I: Items, X>(&mut self, a: &mut Asker<I>, f: impl FnOnce(&mut Self, &mut Asker<I>) -> X) -> X {
-        let before = self.begin_try();
-        let result = a.trying(|a| f(self, a));
-        self.end_try(before, false);
+        let begun = self.begin(a);
+        let result = f(self, a);
+        self.undo(a, begun);
         result
     }
     /// Does this, and takes back everything that it bound and asked if it says no.
     pub fn trying_to<I: Items>(&mut self, a: &mut Asker<I>, f: impl FnOnce(&mut Self, &mut Asker<I>) -> bool) -> bool {
-        let before = self.begin_try();
-        let holds = a.trying_to(|a| f(self, a));
-        self.end_try(before, holds);
+        let begun = self.begin(a);
+        let holds = f(self, a);
+        if holds {
+            self.keep(begun);
+        } else {
+            self.undo(a, begun);
+        }
         holds
     }
-    fn begin_try(&mut self) -> Before {
-        let before = Before {
+    /// The same in two halves, for who has more to take back than the solver knows of, and so a closure of his own.
+    pub fn begin<I: Items>(&mut self, a: &Asker<I>) -> Try {
+        let begun = Try {
+            asker: a.mark(),
             questions: self.all.len(),
             links: self.links.len(),
             too_deep: self.too_deep,
-            is_trying: self.is_trying,
+            depth: self.depth,
+            has_ended: false,
         };
-        self.is_trying = true;
-        before
+        self.depth += 1;
+        begun
     }
-    fn end_try(&mut self, before: Before, holds: bool) {
-        self.is_trying = before.is_trying;
-        if holds || self.all.len() == before.questions {
-            return;
+    /// What was bound and asked since stays.
+    pub fn keep(&mut self, begun: Try) {
+        self.end(begun);
+    }
+    fn end(&mut self, mut begun: Try) {
+        assert_eq!(begun.depth + 1, self.depth, "tries end in the wrong order");
+        self.depth = begun.depth;
+        begun.has_ended = true;
+    }
+    /// Takes back what was bound and asked since. What was read stays noted, as a "no" rests on it.
+    pub fn undo<I: Items>(&mut self, a: &mut Asker<I>, begun: Try) {
+        a.undo(begun.asker);
+        if self.all.len() == begun.questions {
+            return self.end(begun);
         }
-        for link in self.links.drain(before.links..).rev() {
+        for link in self.links.drain(begun.links..).rev() {
             self.under[link.variable as usize] = link.before;
         }
-        self.all.truncate(before.questions);
-        self.ready.retain(|Reverse(id)| id.place() < before.questions);
-        self.too_deep = before.too_deep;
+        self.all.truncate(begun.questions);
+        self.ready.retain(|Reverse(id)| id.place() < begun.questions);
+        self.too_deep = begun.too_deep;
+        self.end(begun);
     }
 
     /// Whether anything was asked or bound since the last `run`.
@@ -216,7 +247,7 @@ impl Open {
     }
     /// Goes on with every question that something happened to, oldest first, until nothing moves.
     pub fn run<I: Items>(&mut self, a: &mut Asker<I>) {
-        assert!(!self.is_trying, "what is bound within a try may be taken back, so no question may rest on it");
+        assert!(self.depth == 0, "what is bound within a try may be taken back, so no question may rest on it");
         while self.too_deep.is_none() {
             while let Some(&variable) = a.bound().get(self.seen) {
                 self.seen += 1;

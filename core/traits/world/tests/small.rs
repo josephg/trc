@@ -582,6 +582,24 @@ fn what_is_related_in_a_try_is_taken_back() {
     assert_eq!(body.show("?y"), "String");
 }
 
+#[test]
+#[should_panic(expected = "a try was neither kept nor undone")]
+fn a_try_that_is_forgotten() {
+    let world = world("");
+    let body = world.body("");
+    let _begun = Open::default().begin(&body.asker);
+}
+
+#[test]
+#[should_panic(expected = "tries end in the wrong order")]
+fn tries_that_end_in_the_wrong_order() {
+    let world = world("");
+    let body = world.body("");
+    let mut open = Open::default();
+    let (outer, _inner) = (open.begin(&body.asker), open.begin(&body.asker));
+    open.keep(outer);
+}
+
 /// What does not vary is the same variable: `Cell<T>` depends on `T` in both directions.
 #[test]
 fn what_may_not_vary_stays_one() {

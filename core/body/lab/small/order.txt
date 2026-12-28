@@ -105,6 +105,20 @@ reborrowed 0: 1
 reborrowed 1: !
 reborrowed 2: ! 1
 reborrowed 3: 1 !
+reborrowed_some 0: 1
+reborrowed_some 1: !
+reborrowed_some 2: 1 !
+reborrowed_some 3: 1 !
+reborrowed_pair 0: 2 1
+reborrowed_pair 1: !
+reborrowed_pair 2: ! 1
+reborrowed_pair 3: 2 ! 1
+reborrowed_pair 4: 2 ! 1
+reborrowed_pair 5: 2 1 !
+reborrowed_field 0: 1
+reborrowed_field 1: !
+reborrowed_field 2: 1 !
+reborrowed_field 3: 1 !
 field_of_one 0: 1
 field_of_one 1: !
 field_of_one 2: ! 1

@@ -14,9 +14,9 @@ use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::ty_parse::TyParser;
-use crate::types::{AssocId, Ty, TyKind, Tys, D};
+use crate::types::{AssocId, Ty, TyKind, Tys};
 use crate::walk::Cx;
-use traits::term::K;
+use derust_traits::term::Kind as TermKind;
 
 /// What the surroundings know of an expression's type. rustc: `Expectation`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -131,6 +131,8 @@ pub struct BodyState {
     pub done: Vec<Option<Box<FnCx>>>,
     /// Emptied, for the next functions: their lists keep their memory.
     spare: Vec<Box<FnCx>>,
+    /// The same for the code of functions that has gone out.
+    spare_code: Vec<FnCode>,
     /// Closures in the order in which they end.
     pub ended: Vec<ClosureId>,
     pub overs: Vec<Over>,
@@ -152,8 +154,6 @@ pub struct BodyState {
     /// How many names there were when each closure began.
     pub closure_names: Vec<u32>,
     pub nodes: crate::nodes::Nodes,
-    /// By term of the body: what it is in the end.
-    pub closed: Vec<Ty>,
     /// Emptied before each use.
     pub walk: crate::drops::Walk,
 }
@@ -176,6 +176,7 @@ impl BodyState {
             outer,
             done,
             spare,
+            spare_code,
             ended,
             overs,
             late,
@@ -189,7 +190,6 @@ impl BodyState {
             expected,
             closure_names,
             nodes,
-            closed: _,
             walk: _,
         } = self;
         for name in names.drain(..) {
@@ -197,6 +197,10 @@ impl BodyState {
         }
         tape.clear();
         scopes.clear();
+        spare_code.extend(out.fns.drain(..).map(|mut code| {
+            code.clear();
+            code
+        }));
         clear_code(out);
         path.clear();
         loose.clear();
@@ -223,12 +227,14 @@ impl BodyState {
         expected.clear();
         closure_names.clear();
         nodes.clear();
+        lend_lists(f, spare_code);
     }
 }
 
 impl BodyState {
     pub fn new_fn(&mut self, id: ClosureId) -> Box<FnCx> {
         let mut f = self.spare.pop().unwrap_or_default();
+        lend_lists(&mut f, &mut self.spare_code);
         (f.id, f.live) = (id, true);
         f
     }
@@ -238,6 +244,14 @@ impl BodyState {
     }
 }
 
+/// The lists of a function whose code went out are with that, and are given to the next one.
+fn lend_lists(f: &mut FnCx, spare: &mut Vec<FnCode>) {
+    if f.code.insts.capacity() == 0
+        && let Some(code) = spare.pop()
+    {
+        f.code = code
+    }
+}
 fn clear_code(code: &mut Code) {
     let Code { fns, locals, places, projs, consts, callees, joins, lists, cases, tys } = code;
     fns.clear();
@@ -261,8 +275,16 @@ impl<'w, W: Door> Kept<'w, W> {
     pub fn new(door: &'w W) -> Self {
         Kept { sol: Solver::new(door), body: BodyState::default() }
     }
+    /// What a body came to and what it has relied on. `refused`: see `Check::finish`.
+    pub fn checked(&mut self, refused: Option<Verdict<'static>>) -> Checked<'_> {
+        Checked {
+            verdict: refused.unwrap_or(Verdict::Code(&self.body.out)),
+            reads: self.sol.ty.a.take_reads(),
+            asked: self.sol.door.list(),
+        }
+    }
     pub fn note_nothing(&mut self) {
-        self.sol.door.turn_off()
+        self.sol.note(false)
     }
 }
 
@@ -318,7 +340,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.whole();
         self.s.errors.clone()
     }
-    pub fn run(mut self) -> Checked {
+    pub fn run(mut self) -> Option<Verdict<'static>> {
         self.whole();
         self.finish()
     }
@@ -622,7 +644,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let ty = self
             .sol
             .ty
-            .mk(K::Adt(D(self.sol.lang.arguments.0)), &[self.sol.ty.plain.erased]);
+            .mk(TermKind::Adt(self.sol.lang.arguments), &[self.sol.ty.plain.erased]);
         let inst = self.emit_format(ty, list, vals.len(), sym);
         self.value(ty, inst)
     }
