@@ -440,6 +440,26 @@ impl<'g> Fx<'g> {
             self.c_vectors(ptys, fret, fun.sig - 1, false);
         }
         let pls = self.params(ptys, fret, fun.cabi);
+        if slice::wanted(self, f) {
+            match self.s_slice(f, ptys, &pls) {
+                Ok(()) => {
+                    self.pls = pls;
+                    return slice::done(self, f);
+                }
+                Err(what) => {
+                    slice::missing(self, f, what);
+                    slice::undo(self);
+                    slice::OFF.set(true);
+                    self.func1(f);
+                    slice::OFF.set(false);
+                    return;
+                }
+            }
+        }
+        let cost = slice::COST.with(|c| *c) && slice::AT.get()[3] != u64::MAX;
+        if cost {
+            slice::AT.set([slice::ticks(); 4]);
+        }
         if self.thunk {
             return self.pass_on(f, ptys, pls);
         }
@@ -520,7 +540,21 @@ impl<'g> Fx<'g> {
         } else if e.ty() != rt {
             self.coerce(e, rt);
         }
+        if cost {
+            let a = slice::AT.get();
+            let t = slice::ticks();
+            slice::AT.set([a[0], a[0], t, 0]);
+        }
         self.finish();
+        if cost {
+            slice::cost(self, f, "old");
+        }
+        if std::env::var_os("SLICE_OLD").is_some() {
+            if std::env::var_os("SLICE_DUMP").is_some() && f >= self.g.base.fns {
+                slice::dump(self);
+            }
+            slice::say(self, f, "old");
+        }
         if !self.others.is_empty() {
             self.others.remove(0).raise();
         }

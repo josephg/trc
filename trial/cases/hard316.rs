@@ -1,0 +1,1 @@
+use lab::*; fn u() {} fn main() { let a = (); let b = { }; let c = u(); show!(a == b, c == ()); let _d = [(), ()]; let e = if true { u() }; show!(e); let f = || {}; f(); let t = ((), 1); show!(t.0, t.1); match () { () => show!("m") } }

@@ -1,0 +1,2 @@
+use lab::*; trait Shape { fn area(&self) -> u32; fn big(&self) -> bool { self.area() > 10 } } struct Sq(u32); struct Pair<A, B> { a: A, b: B } impl Shape for Sq { fn area(&self) -> u32 { self.0.pow(2) } } impl<A: Shape, B: Shape> Shape for Pair<A, B> { fn area(&self) -> u32 { self.a.area() + self.b.area() } }
+fn main() { let p = Pair { a: Sq(2), b: Pair { a: Sq(1), b: Sq(3) } }; show!(p.area(), p.big(), p.b.big()); let d: &dyn Shape = &p; show!(d.area(), d.big()); }

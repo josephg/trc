@@ -1,0 +1,7 @@
+[package]
+name = "onepass"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+common = { path = "../common" }
+rustc-hash = "2"

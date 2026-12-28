@@ -5,11 +5,12 @@ edition = "2021"
 
 [workspace]
 # Not used by the compiler yet; the others it depends on, so they need no line here.
-members = ["body", "body/lab", "body/lab/solver", "traits", "traits/world"]
+members = ["body", "body/lab", "body/lab/solver", "traits", "traits/world", "run-world"]
 
 [dependencies]
 # What `derust build` has to do, from Cargo.toml: a part of its own.
 derust-plan = { path = "plan" }
+derust-run-world = { path = "run-world" }
 # Short lists without an allocation, and without a line of `unsafe`: `util::Few`.
 tinyvec = { version = "=1.13.3", default-features = false, features = ["alloc"] }
 

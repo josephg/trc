@@ -1,0 +1,1 @@
+use lab::*; fn main() { let a = 5; let b = a as u8 + 1; let c = [0; 3]; let i = 1; show!(c[i] + b, a); let x = if b > 5 { 1 } else { 2 }; let y: i64 = x; show!(y); let z = (1 << 3) as u8; show!(z); let s = 3; let w = 1u64 << s; show!(w); let mut t = 0; t += b; show!(t); let q = -(3 - 5); show!(q); }

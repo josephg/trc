@@ -13,6 +13,7 @@ name = "derust"
 version = "0.1.0"
 dependencies = [
  "derust-plan",
+ "derust-run-world",
  "tinyvec",
 ]
 
@@ -40,6 +41,15 @@ dependencies = [
  "glob",
  "semver",
  "toml",
+]
+
+[[package]]
+name = "derust-run-world"
+version = "0.1.0"
+dependencies = [
+ "derust-body",
+ "rustc-hash",
+ "traits",
 ]
 
 [[package]]

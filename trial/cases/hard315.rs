@@ -1,0 +1,1 @@
+use lab::*; fn main() { let mut v = vec![3, 1, 2]; let mut swapped = true; while swapped { swapped = false; let mut i = 1; while i < v.len() { if v[i - 1] > v[i] { v.swap(i - 1, i); swapped = true } i += 1 } } show!(v); let v = v.len(); { let v = v + 1; show!(v) } show!(v); }

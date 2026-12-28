@@ -1,0 +1,2 @@
+use lab::*; #[derive(Clone, Copy, PartialEq)] enum Dir { N, E, S, W } impl Dir { fn turn(self) -> Self { match self { Self::N => Self::E, Self::E => Self::S, Self::S => Self::W, Self::W => Self::N } } fn all() -> [Self; 4] { [Self::N, Self::E, Dir::S, Dir::W] } }
+fn main() { let mut d = Dir::N; let mut n = 0; while d.turn() != Dir::N { d = d.turn(); n += 1 } show!(n, d == Dir::W, Dir::all()[1] == Dir::E, d as u8 + Dir::S as u8); }

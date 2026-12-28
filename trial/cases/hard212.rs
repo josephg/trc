@@ -1,0 +1,1 @@
+use lab::*; fn main() { let mut last = None; let mut n = 0; loop { match last { Some(x) if x > 2 => break, Some(x) => last = Some(x + 1), None => last = Some(0) } n += 1; } show!(n); let _: Option<u8> = last; }

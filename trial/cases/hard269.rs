@@ -1,0 +1,1 @@
+use lab::*; fn main() { let r = 'a: loop { let mut n = 0; loop { n += 1; if n == 5 { break 'a n * 2 } if n > 9 { break } } }; show!(r); let mut k = 0; 'o: while k < 5 { k += 1; for i in 0..k { if i == 2 { continue 'o } show!(k, i); } } }

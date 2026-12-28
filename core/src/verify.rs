@@ -228,6 +228,7 @@ impl Fault {
     /// Is it none behind `step`, as today's reader of bodies does so?
     fn is_known_behind(&self, step: Step) -> bool {
         match (self.habit, step) {
+            _ if crate::fx::slice::STRICT.get() => false,
             (None, _) => false,
             // Its first walks still have that.
             (Some(Habit::LastTest), Step::Walk(_)) => true,
@@ -793,6 +794,11 @@ impl Check<'_> {
             };
             let is_outside = |l: u32| !(b.loops[l as usize].start..b.loops[l as usize].end).contains(&(p as u32));
             let enters = |l: u32| is_outside(l) && !self.is_start(l, to);
+            // One falls into a loop: the optimiser takes each jump to its start for one from within.
+            let jumps_to_start = |l: u32| is_outside(l) && self.is_start(l, to);
+            if self.flow.of[p].is_some() && self.nest.around(to as usize).any(jumps_to_start) {
+                wrong.push((Rule::Loops, format!("%{p}: jumps to the start of a loop from outside")));
+            }
             if self.flow.of[p].is_some() && self.nest.around(to as usize).any(enters) {
                 wrong.push_unless(Habit::GoesOnInLoops, b.stops, (Rule::Loops, format!("%{p}: jumps into a loop")));
             }

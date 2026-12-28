@@ -1,0 +1,1 @@
+use lab::*; fn main() { let a = String::from("a"); let b = a.clone() + "b" + &a; show!(b); let mut c = b; c += "d"; c += &a; show!(c, c == "abada", "x" == c, &c[1..3]); let s: String = vec!['x', 'y'].into_iter().collect(); show!(s, s.as_str().to_string().len()); let t = "q".to_owned(); show!(t); }

@@ -1,0 +1,2 @@
+use lab::*; struct C { n: u8 } impl Iterator for C { type Item = (u8, char); fn next(&mut self) -> Option<(u8, char)> { if self.n == 3 { return None } self.n += 1; Some((self.n, 'z')) } }
+fn main() { let mut c = C { n: 0 }; let first = c.next(); show!(first.unwrap().0); for (n, ch) in c { show!(n, ch) } let v: Vec<u8> = C { n: 0 }.filter(|&(n, _)| n != 2).map(|(n, _)| n * 10).collect(); show!(v, C { n: 1 }.any(|p| p.0 == 3), C { n: 1 }.count()); }
