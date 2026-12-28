@@ -6,7 +6,7 @@
 //!    asked again. Whoever read one that came out differently is told.
 //! 3. The bodies that are due are made, in a second round.
 use crate::{lab::*, template::*};
-use derust_facts::{self as facts, Counts, FactId, Facts, Keeping, Options, Stopped};
+use derust_facts::{self as facts, Counts, FactId, Facts, Holds, Keeping, Options, Stopped};
 use derust_traits::{
     env::Envs,
     heads::{Bucket, Head},
@@ -112,6 +112,21 @@ pub enum Value {
         reads: Box<[Read]>,
         is_shaky: bool,
     },
+}
+/// What the tables count: their entries, and that somebody has read something.
+pub enum Shared {
+    Entry(Held),
+    Read(Read),
+}
+facts::holds! { impl Holds<Shared> for enum Key { Row(place), Body(number), Hidden(item), Pair(number) } }
+facts::holds_nothing!(Place);
+/// Still by hand: the terms of rows and rules do not say themselves that they are held.
+impl Holds<facts::Held<Shared>> for Value {
+    fn each_held(&self, found: &mut dyn FnMut(facts::Held<Shared>)) {
+        let (held, reads) = held_by(self);
+        reads.iter().for_each(|&read| found(Shared::Read(read).into()));
+        held.into_iter().for_each(|what| found(Shared::Entry(what).into()));
+    }
 }
 /// What may change and is no row.
 #[derive(Hash)]
@@ -346,6 +361,7 @@ fn plain<I: Items>(a: &mut Asker<I>, term: Term) -> Term {
 impl facts::World for World {
     type Key = Key;
     type Value = Value;
+    type Shared = Shared;
     type Notes = ();
 
     fn make<'b>(&'b self, key: &'b Key, ask: &mut facts::Asker<'_, 'b, World>) -> Result<Value, Stopped> {
@@ -413,20 +429,17 @@ impl facts::World for World {
     fn keeping(_: &Key) -> Keeping {
         Keeping::Owner
     }
-    fn leads_to(_: &Value) -> &[FactId] {
-        &[]
+    fn hold(&mut self, shared: Shared) {
+        match shared {
+            Shared::Entry(what) => self.lab.tables.hold(what),
+            Shared::Read(read) => self.lab.tables.hold_read(read),
+        }
     }
-    fn hold_key(&mut self, _: &Key) {}
-    fn release_key(&mut self, _: &Key) {}
-    fn hold_value(&mut self, value: &Value) {
-        let (held, reads) = held_by(value);
-        held.into_iter().for_each(|what| self.lab.tables.hold(what));
-        reads.iter().for_each(|&read| self.lab.tables.hold_read(read));
-    }
-    fn release_value(&mut self, value: &Value) {
-        let (held, reads) = held_by(value);
-        reads.iter().for_each(|&read| self.lab.tables.release_read(read));
-        held.into_iter().for_each(|what| self.lab.tables.release(what));
+    fn release(&mut self, shared: Shared) {
+        match shared {
+            Shared::Entry(what) => self.lab.tables.release(what),
+            Shared::Read(read) => self.lab.tables.release_read(read),
+        }
     }
     fn count_new(&mut self, (): &()) {
         self.lab.tables.absorb();
@@ -692,7 +705,7 @@ impl Project {
             }
             did.bodies = build.round(world, due).len();
         }
-        let Counts { is_complete, may_reuse_numbers, same, .. } = build.finish(world);
+        let Counts { is_complete, may_reuse_numbers, same, .. } = build.finish(world).or_panic();
         did.is_complete = is_complete;
         did.bodies_same = same;
         let start = Instant::now();

@@ -2,8 +2,8 @@
 """facts.py [--short] [--data FOLDER] [--seconds N]: the checks of core/facts, which it builds from this tree (core/facts/trial).
 
 A pretended language uses the facts, and a second implementation gives the right answer for the same text from nothing:
-    cases      hand-written projects, each also cancelled at every point
-    random     made projects with rows of edits, some cancelled, with one and with many threads
+    cases      hand-written projects, each also cancelled at every point, and with a panic there
+    random     made projects with rows of edits, some cancelled or ended by a panic, with one and with many threads
     mistakes   each of the planted mistakes has to be found
     long       10,000 edits of the compiler's own sources, there and back, on 1 thread and on 4, with the compiler's allocator: as much of
                everything as before, and hardly more memory
@@ -26,7 +26,7 @@ FACTS = CORE / "facts"
 def sources():
     """What build.rs of the trial works out, from the files as they are now."""
     value = 0xCBF29CE484222325
-    names = [Path(folder) / file for top in ("../src", "src") for folder, _, files in os.walk(FACTS / "trial" / top) for file in files]
+    names = [Path(folder) / file for top in ("../../holding/src", "../src", "src") for folder, _, files in os.walk(FACTS / "trial" / top) for file in files]
     inside = lambda p: Path(os.path.relpath(p, FACTS / "trial"))
     for file in sorted(names, key=lambda p: inside(p).parts):
         for byte in file.read_bytes():
@@ -75,7 +75,9 @@ def main():
     args = parser.parse_args()
     cores = int(os.environ.get("CORES", 4))
     seconds = args.seconds or (10 if args.short else 300)
-    # What a build does between its rounds: three small tests with facts made by hand.
+    # That a field which nobody counts does not compile, and that numbers used too long are found.
+    subprocess.run(["cargo", "test", "-q", "--locked", "-p", "derust-holding"], cwd=CORE, check=True)
+    # What a build does between its rounds, and when the making of a fact panics: small tests with facts made by hand.
     subprocess.run(["cargo", "test", "-q", "--locked", "-p", "derust-facts", "--features", "trial"], cwd=CORE, check=True)
     trial = Trial(built())
     trial.run("cases", least=40_000)

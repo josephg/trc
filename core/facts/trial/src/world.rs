@@ -1,7 +1,8 @@
 //! What the facts of the pretended language are, and how they are made: all that a round of a build may look at.
 use crate::language::units::{Ask, Out, Sig, Val};
 use crate::language::{front::*, model::*, solve::*, syntax::*, types::*, units};
-use derust_facts::{Asker, FactId, Keeping, Stopped, World};
+use derust_facts::{holds, Asker, FactId, Keeping, Stopped, World};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum FactKey {
@@ -16,6 +17,10 @@ pub enum FactKey {
     Textual(ItemId, Option<u32>, Sym),
     Instance(ItemId, Box<[Ty]>),
 }
+holds! { impl Holds<Ty> for enum FactKey {
+    Item(item, which), Stands(item), Name(key), Traits(module), Methods(module, name), Textual(item, token, name),
+    Instance(item, args),
+} }
 /// Mistakes to plant in this user of the facts. `derust_facts::Mistake` has those of the engine itself.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Slip {
@@ -69,7 +74,11 @@ pub struct Lab {
     pub rings: Set<Def>,
     /// As the last edit left it.
     pub disk: Disk,
+    /// The making of a fact panics after so many others.
+    pub panic_after: Option<AtomicUsize>,
 }
+/// What such a panic says.
+pub struct Planned;
 impl Lab {
     pub fn new(names: NameWay, slip: Option<Slip>) -> Self {
         Lab {
@@ -82,6 +91,7 @@ impl Lab {
             open: Map::default(),
             rings: Set::default(),
             disk: Disk::default(),
+            panic_after: None,
         }
     }
     pub fn view(&self) -> View<'_> {
@@ -92,9 +102,16 @@ impl Lab {
 impl World for Lab {
     type Key = FactKey;
     type Value = Out;
+    type Shared = Ty;
     type Notes = Vec<Ty>;
 
     fn make<'b>(&'b self, key: &'b FactKey, ask: &mut Asker<'_, 'b, Lab>) -> Result<Out, Stopped> {
+        if let Some(left) = &self.panic_after
+            && left.fetch_sub(1, Relaxed) == 0
+        {
+            // Without the message that `panic!` prints.
+            std::panic::resume_unwind(Box::new(Planned));
+        }
         let mut a = LabAsk { ask, was_stopped: false };
         let v = self.view();
         let out = match key {
@@ -145,28 +162,12 @@ impl World for Lab {
             _ => Keeping::Readers,
         }
     }
-    fn leads_to(value: &Out) -> &[FactId] {
-        match &value.val {
-            Val::Inst { callees, .. } => callees,
-            _ => &[],
-        }
-    }
 
-    fn hold_key(&mut self, key: &FactKey) {
-        if let FactKey::Instance(_, args) = key {
-            args.iter().for_each(|t| self.types.hold(*t));
-        }
+    fn hold(&mut self, ty: Ty) {
+        self.types.hold(ty);
     }
-    fn release_key(&mut self, key: &FactKey) {
-        if let FactKey::Instance(_, args) = key {
-            args.iter().for_each(|t| self.types.release(*t));
-        }
-    }
-    fn hold_value(&mut self, value: &Out) {
-        types_of(&value.val, &mut |t| self.types.hold(t));
-    }
-    fn release_value(&mut self, value: &Out) {
-        types_of(&value.val, &mut |t| self.types.release(t));
+    fn release(&mut self, ty: Ty) {
+        self.types.release(ty);
     }
     fn count_new(&mut self, notes: &Vec<Ty>) {
         notes.iter().for_each(|t| self.types.born(*t));
@@ -175,28 +176,6 @@ impl World for Lab {
         notes.iter().for_each(|t| self.types.sweep(*t));
     }
 }
-pub fn types_of(value: &Val, f: &mut dyn FnMut(Ty)) {
-    match value {
-        Val::Stands(t) => t.iter().for_each(|t| f(*t)),
-        Val::Sig(s) | Val::Header(s, ..) => s.inputs.iter().chain(&s.output).for_each(|t| f(*t)),
-        Val::Fields(fields, _) => fields.iter().for_each(|x| f(x.1)),
-        Val::Body { entries, calls, .. } => {
-            for entry in entries {
-                if let units::Entry::Assoc(t, ..) = entry {
-                    f(*t)
-                }
-            }
-            for call in calls {
-                match call {
-                    units::Call::Item(_, args) => args.iter().for_each(|t| f(*t)),
-                    units::Call::Trait(t, ..) => f(*t),
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
 /// The questions of the language, turned into those that the facts know.
 struct LabAsk<'x, 'r, 'b> {
     ask: &'x mut Asker<'r, 'b, Lab>,

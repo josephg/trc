@@ -5,11 +5,12 @@ use crate::{
     ids::*,
     readers::Readers,
     reasons::Life,
-    round::Finished,
+    round::{Finished, Panicked},
     state::Stage,
     trial::{Mistake, Trial},
     Keeping, Map, Set, World,
 };
+use derust_holding::Holds;
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -30,8 +31,9 @@ impl Default for Options {
 pub struct Facts<W: World> {
     pub(crate) options: Options,
     pub(crate) table: Table<W>,
-    /// What has to be brought up to date even if nobody asks for it, and some that are clean again or gone.
-    pub(crate) due: Vec<FactId>,
+    /// What has to be brought up to date even if nobody asks for it, and some that are clean again. Some are gone, and
+    /// others may have their numbers by now: these cost a look.
+    pub(crate) due: Vec<FactHint>,
     pub(crate) with_errors: Set<FactId>,
     /// Forgotten facts, whose numbers wait until no old result is left.
     pub(crate) forgotten: Vec<FactId>,
@@ -103,6 +105,21 @@ impl<W: World> Facts<W> {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// All that the facts hold of what the world counts, as often as they do: for a world that counts anew, to see
+    /// whether its counts are right.
+    pub fn each_held(&self, found: &mut dyn FnMut(W::Shared)) {
+        for (_, fact) in self.table.iter() {
+            if W::keeping(&fact.key) == Keeping::Roots {
+                fact.key.each_held(found);
+            }
+            if let Some(made) = fact.made() {
+                made.value.each_held(&mut |held| match held {
+                    Held::Shared(shared) => found(shared),
+                    Held::Fact(_) => {}
+                });
+            }
+        }
+    }
     /// How many reads are written down.
     pub fn read_count(&self) -> usize {
         self.table
@@ -124,7 +141,7 @@ impl<W: World> Facts<W> {
     }
     /// These have to be made in the next build, whether somebody asks for them or not. It goes by their order.
     pub fn make(&mut self, facts: impl IntoIterator<Item = FactId>) {
-        self.due.extend(facts);
+        self.due.extend(facts.into_iter().map(FactId::hint));
     }
     /// The text of this one changed.
     pub fn make_again(&mut self, id: FactId) -> usize {
@@ -160,7 +177,10 @@ impl<W: World> Facts<W> {
     /// Something else must work again: whoever read this.
     pub(crate) fn tell_readers(&mut self, read: Read, when: When) -> usize {
         let readers: Vec<FactId> = match &self.edits {
-            Some(edits) => edits.readers.of(read).collect(),
+            Some(edits) => {
+                let readers = edits.readers.of(read.hint());
+                readers.filter_map(|reader| self.table.hinted(reader)).collect()
+            }
             None => return 0,
         };
         let mut marked = 0;
@@ -199,9 +219,10 @@ impl<W: World> Facts<W> {
             // result of that round may have read this one, and the readers don't show it yet.
             let is_between = when == When::BetweenRounds && !self.options.trial.has(Mistake::MarksWait);
             if is_between || W::keeping(&fact.key) != Keeping::Readers {
-                self.due.push(id);
+                self.due.push(id.hint());
             }
-            todo.extend(edits.readers.of(id.into()));
+            let readers = edits.readers.of(Read::from(id).hint());
+            todo.extend(readers.filter_map(|reader| self.table.hinted(reader)));
         }
         marked
     }
@@ -213,6 +234,7 @@ impl<W: World> Facts<W> {
             facts: self,
             finished: vec![],
             counts: Counts::default(),
+            panics: vec![],
         }
     }
 }
@@ -230,6 +252,7 @@ pub struct Build<'f, W: World> {
     pub(crate) left: Option<AtomicI64>,
     pub(crate) finished: Vec<Finished<W>>,
     pub(crate) counts: Counts,
+    pub(crate) panics: Vec<Panicked>,
 }
 impl<W: World> Build<'_, W> {
     pub fn facts(&self) -> &Facts<W> {
@@ -237,9 +260,10 @@ impl<W: World> Build<'_, W> {
     }
     /// What has to be brought up to date, whoever asks.
     pub fn due(&self) -> impl Iterator<Item = (FactId, &W::Key)> {
-        let due = |id: &FactId| {
-            let fact: &Fact<W> = self.facts.table.get(*id)?;
-            fact.state.load().is_due().then_some((*id, &fact.key))
+        let due = |hint: &FactHint| {
+            let id = self.facts.table.hinted(*hint)?;
+            let fact: &Fact<W> = self.facts.table.get(id)?;
+            fact.state.load().is_due().then_some((id, &fact.key))
         };
         self.facts.due.iter().filter_map(due)
     }
@@ -252,12 +276,19 @@ impl<W: World> Build<'_, W> {
     }
     /// Brings these facts up to date, and all that they ask for. Gives those that were made. Whoever could read in it
     /// what a later round changes must wait for that round.
+    ///
+    /// If the making of a fact panics, the round ends, and so does the build, as if it had been cancelled: see
+    /// `Ended::panics`.
     pub fn round(&mut self, world: &W, list: Vec<FactId>) -> Vec<FactId> {
         if list.is_empty() || self.is_cancelled() {
             return vec![];
         }
         let round = self.finished.last().map_or(0, |last| last.round + 1);
-        let mut finished = self.facts.round(world, list, self.left.as_ref());
+        let (mut finished, panics) = self.facts.round(world, list, self.left.as_ref());
+        if !panics.is_empty() {
+            self.panics.extend(panics);
+            self.cancel();
+        }
         finished.iter_mut().for_each(|thread| thread.round = round);
         let made = finished.iter().flat_map(|f| f.made.iter().copied()).collect();
         self.finished.extend(finished);
@@ -266,7 +297,7 @@ impl<W: World> Build<'_, W> {
     /// Between two rounds: a new fact of an owner, which is due from now on. What was made shows that it is needed.
     pub fn add(&mut self, key: W::Key) -> FactId {
         let id = self.facts.add(key);
-        self.facts.due.push(id);
+        self.facts.due.push(id.hint());
         id
     }
     /// Between two rounds: the owner of this fact does not need it any more. It cannot be one of this build.

@@ -4,7 +4,7 @@ use crate::{
     print,
     project::{Options, Project, Report, Sizes},
     random::Rng,
-    steps::{self, Change},
+    steps::{self, Change, Stop},
     typed::{edit, sources, KINDS},
 };
 use std::{path::Path, sync::Arc, time::Instant};
@@ -124,8 +124,15 @@ pub fn long(folder: &Path, count: usize, threads: usize) -> Measured {
         let Some(file) = typist.types(&mut disk, number, number + 4 > count) else {
             continue;
         };
-        let limit = (typist.chance.n(4) == 0).then(|| typist.chance.n(20));
-        let report = project.update(&disk, &[file], limit);
+        let stop = (typist.chance.n(4) == 0).then(|| {
+            let after = typist.chance.n(20);
+            if after % 4 == 0 {
+                Stop::Panic(after)
+            } else {
+                Stop::Cancel(after)
+            }
+        });
+        let report = project.update(&disk, &[file], stop);
         if !project.broken().is_empty() {
             broken += 1;
         } else if !report.facts.is_complete {
