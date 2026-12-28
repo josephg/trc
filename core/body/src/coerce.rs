@@ -62,6 +62,28 @@ pub struct Candidate {
     inherent: bool,
 }
 
+/// rustc looks for a method, or for an item of a type, in two rounds: first only among what the crate may use, and if
+/// nothing there fits, among the unstable items as well. So a new method of core changes no program. rustc also asks
+/// whether the place of the name may use the feature, as in a macro with `allow_internal_unstable`. The door can't tell
+/// that yet.
+#[derive(Clone, Copy)]
+pub enum Round {
+    First {
+        /// Something unstable would have fitted.
+        passed: bool,
+    },
+    Second,
+}
+impl Round {
+    pub const START: Round = Round::First { passed: false };
+    /// Goes on to the second round, if there is any use in it.
+    pub fn next(&mut self) -> bool {
+        let again = matches!(self, Round::First { passed: true });
+        *self = Round::Second;
+        again
+    }
+}
+
 /// The types that a receiver becomes by dereferences, and an array at the end by becoming a slice.
 struct Way {
     steps: Vec<Step>,
@@ -369,6 +391,20 @@ impl<W: Door> Solver<'_, W> {
 
     // Methods.
 
+    /// Whether this round leaves out an item that fits.
+    pub fn passes_over(&mut self, item: Member, round: &mut Round) -> bool {
+        let Round::First { passed } = round else { return false };
+        let passes = self.door.feature_lacking(item).is_some();
+        *passed |= passes;
+        passes
+    }
+    /// An item was found by its name, at this place in the text.
+    pub fn takes_item(&mut self, item: Member, at: u32) {
+        if let Some(feature) = self.door.feature_lacking(item) {
+            self.s.unstable.push((feature, at))
+        }
+    }
+
     fn fn_named(&mut self, of: TraitId, name: Symbol) -> Option<FnId> {
         self.trait_(of).fns.iter().find(|f| f.0 == name).map(|f| f.1)
     }
@@ -385,8 +421,11 @@ impl<W: Door> Solver<'_, W> {
         way.steps.clear();
         way.steps.push(Step { ty: recv, derefs: 0, unsize: false });
         let mut candidates = std::mem::take(&mut self.s.candidates);
-        candidates.clear();
-        let found = self.method_on(&mut way, name, scope, &mut candidates);
+        let mut round = Round::START;
+        let mut found = self.method_on(&mut way, name, scope, &mut candidates, &mut round);
+        if matches!(found, Err(NoMethod::None | NoMethod::OpenInt)) && round.next() {
+            found = self.method_on(&mut way, name, scope, &mut candidates, &mut round)
+        }
         (self.s.steps, self.s.candidates) = (way.steps, candidates);
         found
     }
@@ -396,7 +435,9 @@ impl<W: Door> Solver<'_, W> {
         name: Symbol,
         scope: ScopeId,
         candidates: &mut Vec<Candidate>,
+        round: &mut Round,
     ) -> Result<Method, NoMethod> {
+        candidates.clear();
         if self.ty.is_open(way.steps[0].ty) {
             return Err(NoMethod::Open);
         }
@@ -427,7 +468,7 @@ impl<W: Door> Solver<'_, W> {
                 self.inherent(way.steps[gathered].ty, name, candidates);
                 gathered += 1;
             }
-            if !unsize && let Some(found) = self.pick(ty, None, candidates)? {
+            if !unsize && let Some(found) = self.pick(ty, None, candidates, round)? {
                 // By value, a reference is borrowed anew.
                 return Ok(Method {
                     derefs: derefs + u32::from(reference.is_some()),
@@ -437,7 +478,7 @@ impl<W: Door> Solver<'_, W> {
                 });
             }
             for mutable in [false, true] {
-                if let Some(found) = self.pick(ty, Some(mutable), candidates)? {
+                if let Some(found) = self.pick(ty, Some(mutable), candidates, round)? {
                     return Ok(Method { derefs, auto: Some(mutable), unsize, ..found });
                 }
             }
@@ -539,7 +580,13 @@ impl<W: Door> Solver<'_, W> {
     }
 
     /// The candidate that takes a receiver of exactly this type, or of a reference to it.
-    fn pick(&mut self, ty: Ty, auto: Option<bool>, candidates: &[Candidate]) -> Result<Option<Method>, NoMethod> {
+    fn pick(
+        &mut self,
+        ty: Ty,
+        auto: Option<bool>,
+        candidates: &[Candidate],
+        round: &mut Round,
+    ) -> Result<Option<Method>, NoMethod> {
         for inherent in [true, false] {
             let mut found: Option<Method> = None;
             for c in candidates.iter().filter(|c| c.inherent == inherent) {
@@ -549,6 +596,9 @@ impl<W: Door> Solver<'_, W> {
                 let Some((of, exact)) = self.takes(c, ty, auto) else {
                     continue;
                 };
+                if self.passes_over(Member::Fn(c.id), round) {
+                    continue;
+                }
                 if found.is_some() {
                     return Err(NoMethod::Two);
                 }

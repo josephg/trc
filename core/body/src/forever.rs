@@ -52,8 +52,9 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         }
         Some(at)
     }
-    /// The same for a field of a temporary: `&(1, 2).0`.
-    pub fn constant_field(&mut self, pl: Pl, tok: u32) -> Option<ConstIx> {
+    /// The same for a field of a temporary: `&(1, 2).0`. The constant ends where an enum begins, as only the way
+    /// through a `match` tells which variant is there: so many steps from the end of `pl` are left for the program.
+    pub fn constant_field(&mut self, pl: Pl, tok: u32) -> Option<(ConstIx, u32)> {
         let held = self.s.holds[pl.local.index()];
         if held == Operand::NOTHING || pl.len == 0 {
             return None;
@@ -62,10 +63,10 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         let found = self
             .constant_of(held, &mut Vec::new())
             .and_then(|at| self.field_within(at, pl))
-            .and_then(|at| self.may_stay(at));
+            .and_then(|(at, left)| self.may_stay(at).map(|at| (at, left)));
         self.or_none(found, first, tok)
     }
-    fn or_none(&mut self, found: Result<ConstIx, Not>, first: usize, tok: u32) -> Option<ConstIx> {
+    fn or_none<X>(&mut self, found: Result<X, Not>, first: usize, tok: u32) -> Option<X> {
         match found {
             Ok(at) => return Some(at),
             Err(Not::Constant) => {}
@@ -75,19 +76,24 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         None
     }
 
-    fn field_within(&mut self, mut at: ConstIx, pl: Pl) -> Result<ConstIx, Not> {
-        for i in pl.from..pl.from + pl.len {
+    fn field_within(&mut self, mut at: ConstIx, pl: Pl) -> Result<(ConstIx, u32), Not> {
+        let end = pl.from + pl.len;
+        for i in pl.from..end {
             let proj = self.s.out.projs[i as usize];
+            let ty = self.s.out.consts[at.index()].0;
+            if self.is_enum(ty) {
+                let follows = self.s.out.projs[i as usize..end as usize].contains(&Proj::Deref);
+                return if follows { Err(Not::Constant) } else { Ok((at, end - i)) };
+            }
             let field = match proj {
-                Proj::Field { variant: 0, field } => field,
+                Proj::Field { field, .. } => field,
                 Proj::Index(index) if matches!(index.view(), View::Const(_)) => self.element_number(at, index)?,
                 _ => return Err(Not::Constant),
             };
-            let ty = self.s.out.consts[at.index()].0;
             let ty = self.proj_ty(ty, proj);
             at = self.new_const(ty, Const::Field { of: at, field });
         }
-        Ok(at)
+        Ok((at, 0))
     }
 
     /// The number of an element. One that is not there panics, and is no constant.

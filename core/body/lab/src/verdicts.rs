@@ -40,8 +40,9 @@ pub fn compare(mut world: World, text: &str) -> bool {
     for (body, text) in bodies.iter().zip(&texts) {
         let wanted = marked(text);
         let line_of = |at: u32| text[..at as usize].matches('\n').count();
-        let found = match worker.check(*body, None).verdict {
-            Verdict::Code(_) => Ok(Vec::new()),
+        let checked = worker.check(*body, None);
+        let found = match checked.verdict {
+            Verdict::Code(_) => Ok(checked.unstable.iter().map(|(_, at)| (line_of(*at), 658)).collect()),
             Verdict::Wrong(errors) => {
                 let mut all: Vec<_> = errors.iter().map(|e| (line_of(e.at), e.wrong.code().unwrap_or(0))).collect();
                 all.sort();

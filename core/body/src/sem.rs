@@ -276,7 +276,7 @@ impl<W: Door> Check<'_, '_, W> {
         let inst = self.emit_make(ty, variant, list, count);
         self.value(ty, inst)
     }
-    fn is_enum(&mut self, ty: Ty) -> bool {
+    pub fn is_enum(&mut self, ty: Ty) -> bool {
         matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_enum)
     }
 
@@ -1264,6 +1264,8 @@ impl<W: Door> Check<'_, '_, W> {
             }
         };
         self.sol.s.fresh.clear();
+        let place = self.place_of(at);
+        self.sol.takes_item(Member::Fn(found.id), place);
         let mut to = ty;
         let mut last_step = None;
         if found.unsize {
