@@ -45,6 +45,12 @@ pub enum Passing {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Form {
     Other,
+    /// An integer of 128 bits.
+    Wide {
+        signed: bool,
+    },
+    /// `f16` or `f128`: routines compute with them.
+    SoftFloat,
     Pointer,
     /// `offset`: where the pointer is in it.
     Box {
@@ -87,6 +93,8 @@ pub struct Row {
 pub enum Tells {
     Always,
     Never,
+    /// More than one scalar tells it: an instruction asks, and another one writes.
+    Asked,
     In { value: i64, count: u32 },
     NotIn { value: i64, count: u32 },
 }

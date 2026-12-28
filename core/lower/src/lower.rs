@@ -6,7 +6,7 @@ use crate::order::Order;
 use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId, Rows};
-use crate::target::{Constants, Known, Refused, Target, no};
+use crate::target::{Constants, Known, Overflow, Refused, Target, no};
 use crate::write::{Room, Writer};
 use derust_body::code::{
     BinOp, By, ClosureId, Code, Coercion, Const, ConstIx, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
@@ -64,6 +64,7 @@ pub struct Wanted<'a> {
     pub params: &'a [ParamKind],
     pub ret: Term,
     pub unwinds: bool,
+    pub overflow: Overflow,
 }
 
 impl Lowerer {
@@ -111,6 +112,7 @@ impl Lowerer {
             changed: Changed::No,
             chain: None,
             pinned: false,
+            overflow: wanted.overflow,
             t: target,
             s: &mut self.s,
             k: known,
@@ -153,6 +155,7 @@ pub(crate) struct Pass<'a, T> {
     pub chain: Option<Option<derust_body::code::DropId>>,
     /// `Writer::due` stands for something else for now.
     pub pinned: bool,
+    pub overflow: Overflow,
     pub t: &'a mut T,
     pub s: &'a mut State,
     pub w: Writer<'a>,
@@ -342,7 +345,17 @@ impl<'a, T: Target> Pass<'a, T> {
             Op::Bin => self.binary(x, a, b)?,
             Op::Un => {
                 let value = self.operand(a)?;
-                let (row, r) = (value.row()?, self.one(value)?);
+                let row = value.row()?;
+                match self.s.rows.row(row).form {
+                    Form::Wide { signed } => {
+                        let way = self.unary_wide(x, value, signed)?;
+                        self.gives(way, row);
+                        return Ok(());
+                    }
+                    Form::SoftFloat => return no(Refused::SoftFloat),
+                    _ => {}
+                }
+                let r = self.one(value)?;
                 let ty = self.s.rows.row(row).ty;
                 let r = if x.flags == Inst::NOT {
                     if ty == self.k.bool_ {
@@ -638,11 +651,13 @@ impl<'a, T: Target> Pass<'a, T> {
         let row = *self.s.rows.row(id);
         let way = match what {
             Const::Int(n) => {
-                if row.class != Class::One {
-                    return no(Refused::WideNumber);
+                match row.form {
+                    Form::Wide { .. } => self.wide_number(*n),
+                    _ if row.class == Class::One => Way::One(self.w.number(*n as i64)),
+                    _ => return no(Refused::DoesNotFit),
                 }
-                Way::One(self.w.number(*n as i64))
             }
+            Const::Float(_) if row.form == Form::SoftFloat => return no(Refused::SoftFloat),
             Const::Float(text) => {
                 let bits = self.t.float(*text, row.ty)?;
                 Way::One(self.w.number(bits))
@@ -658,6 +673,7 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             Const::Item(item, args) => match self.item(*item, *args, row.ty)? {
                 Constants::Number(n) => Way::One(self.w.number(n)),
+                Constants::Wide(n) => self.wide_number(n),
                 Constants::Object(object, offset) => {
                     self.read(Place { spot: Spot::At(Ref::object(object), offset), row: id }).way
                 }
@@ -672,6 +688,12 @@ impl<'a, T: Target> Pass<'a, T> {
             },
             Const::Param(term) => {
                 let param = self.row_of(*term)?;
+                if let Form::Wide { .. } = row.form {
+                    let (param, word) = (self.s.rows.row(param).ty, self.k.ints[3]);
+                    let [low, high] =
+                        self.k.const_param_words.map(|which| self.w.raw(Out::ACONST, 0, word, which, param.0));
+                    return Ok(Value { way: Way::Two(low, high), row: Some(id) });
+                }
                 if row.class != Class::One {
                     return no(Refused::ConstantParameter);
                 }
@@ -780,6 +802,7 @@ impl<'a, T: Target> Pass<'a, T> {
             Const::Empty => {}
             Const::Int(n) if size > 8 => all[offset as usize..][..size].copy_from_slice(&n.to_le_bytes()[..size]),
             Const::Int(n) => put(offset, *n as i64, size),
+            Const::Float(_) if row.form == Form::SoftFloat => return no(Refused::SoftFloat),
             Const::Float(text) => put(offset, self.t.float(*text, row.ty)?, size),
             Const::Str(text) => {
                 let (object, length) = self.t.text(*text)?;
@@ -814,6 +837,7 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             Const::Item(item, args) => match self.item(*item, *args, row.ty)? {
                 Constants::Number(n) if size <= 8 => put(offset, n, size),
+                Constants::Wide(n) => all[offset as usize..][..size].copy_from_slice(&n.to_le_bytes()[..size]),
                 _ => return no(Refused::ReferenceToConstantWithItem),
             },
             _ => return no(Refused::ReferenceToConstantWithItem),
@@ -838,16 +862,27 @@ impl<'a, T: Target> Pass<'a, T> {
         }
         let row = *self.s.rows.row(left.row()?);
         let right = self.operand(b)?;
-        if row.class == Class::Memory || self.s.rows.row(right.row()?).class == Class::Memory {
-            return no(Refused::WideNumber);
+        match (row.form, self.s.rows.row(right.row()?).form) {
+            (Form::Wide { .. }, _) | (_, Form::Wide { .. }) => {
+                let way = self.binary_wide(op, left, right)?;
+                self.gives(way, id);
+                return Ok(());
+            }
+            (Form::SoftFloat, _) => return no(Refused::SoftFloat),
+            _ => {}
         }
         if row.class == Class::Unit {
             let r = self.w.number(matches!(op, Out::EQ | Out::LE | Out::GE) as i64);
             self.gives(Way::One(r), id);
             return Ok(());
         }
+        let of = left.row()?;
         let (left, right) = (self.one(left)?, self.one(right)?);
-        let r = self.operator(op, row.ty, row.scalar, left, right)?;
+        let r = if op == Out::REM && row.scalar & FLOAT != 0 {
+            self.float_remainder(row, of, left, right)?
+        } else {
+            self.operator(op, row.ty, row.scalar, left, right)?
+        };
         self.gives(Way::One(r), id);
         Ok(())
     }
@@ -856,9 +891,6 @@ impl<'a, T: Target> Pass<'a, T> {
             && let Some(n) = folded(op, a, b, scalar)
         {
             return Ok(self.w.number(n));
-        }
-        if op == Out::REM && scalar & FLOAT != 0 {
-            return no(Refused::FloatRemainder);
         }
         if !op.is_checked() {
             return Ok(self.w.two(op, ty, left, right));
@@ -880,6 +912,7 @@ impl<'a, T: Target> Pass<'a, T> {
     }
 
     fn cast(&mut self, value: Value, to: RowId) -> Res<Way> {
+        let (id, value) = (to, self.discriminant(value)?);
         let (from, to) = (*self.s.rows.row(value.row()?), *self.s.rows.row(to));
         if from.ty == to.ty {
             return Ok(value.way);
@@ -894,17 +927,20 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             (Form::Pointer, Form::Pointer, _) if to.class == Class::Two => return no(Refused::Cast),
             (Form::FnName | Form::Closure, ..) => {
-                let r = self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, from.ty.0);
-                return Ok(Way::One(r));
+                let way = Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, from.ty.0));
+                if to.form != Form::Other && !matches!(to.form, Form::Wide { .. }) {
+                    return Ok(way);
+                }
+                // To an integer it goes as the address that it is.
+                let word = self.s.rows.of_ty(self.t, self.k.usize_)?;
+                return self.cast(Value { way, row: Some(word) }, id);
             }
+            (Form::SoftFloat, ..) | (_, Form::SoftFloat, _) => return no(Refused::SoftFloat),
+            (Form::Wide { .. }, ..) | (_, Form::Wide { .. }, _) => return self.cast_wide(value, id),
             _ => {}
         }
         if from.class != Class::One || to.class != Class::One {
-            return no(if from.class == Class::Memory || to.class == Class::Memory {
-                Refused::WideNumber
-            } else {
-                Refused::Cast
-            });
+            return no(Refused::Cast);
         }
         let r = self.one(value)?;
         let floats = (from.scalar | to.scalar) & FLOAT != 0;
@@ -918,6 +954,22 @@ impl<'a, T: Target> Pass<'a, T> {
         } else {
             self.w.one(Out::CAST, to.ty, r, from.ty.0)
         }))
+    }
+    /// The number that an enum without fields is as an integer.
+    fn discriminant(&mut self, value: Value) -> Res<Value> {
+        let Way::Variant(r) = value.way else {
+            return Ok(value);
+        };
+        let id = value.row()?;
+        let way = match self.s.rows.row(id).class {
+            Class::One => Way::One(r),
+            Class::Unit => {
+                let only = self.s.rows.variant(self.t, id, 0)?.writes.ok_or(Refused::NoSuchPart)?;
+                Way::One(self.w.number(only))
+            }
+            _ => return no(Refused::WideDiscriminant),
+        };
+        Ok(Value { way, ..value })
     }
     /// `&[T; n]` as `&[T]`, `&T` as `&dyn Trait`, and the same in a `Box`.
     fn unsize(&mut self, value: Value, to: RowId) -> Res<Way> {
@@ -1012,7 +1064,7 @@ fn wrapping(op: Out, a: i64, b: i64, scalar: u8) -> Option<i64> {
     }
 }
 /// What an operator gives for two numbers, if that is no panic.
-fn folded(op: Out, a: i64, b: i64, scalar: u8) -> Option<i64> {
+pub(crate) fn folded(op: Out, a: i64, b: i64, scalar: u8) -> Option<i64> {
     if scalar & FLOAT != 0 || scalar == 0 {
         return None;
     }

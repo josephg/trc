@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """All programs of the trial through core/body, with rustc as the judge. On leaf, with $DERUST a compiler of this tree:
-    all.py [SET..]      the sets are due, lab, std, drop, box, temp, unwind; without a name all
+    all.py [SET..]      the sets are due, lab, std, mixed, drop, box, temp, unwind; without a name all
 judge.sh calls it through the queue, for any commit of core/body. For each set: how many programs are valid, how many are wrong, how many
 bodies came from core/body, the least number of them, and why today's reader had to take the others.
 It fails if a program is wrong without a reason that has a name (KNOWN in cases.py), or if fewer bodies than LEAST were new: a check that
@@ -10,7 +10,8 @@ H = os.path.dirname(os.path.abspath(__file__))
 SETS = {  # least number of new bodies, script, arguments, environment, what it is
     "due": (240, "cases.py", ["due/*.rs"], {"STEP": "1"}, "small programs about drops, with a panic at every place in turn"),
     "lab": (9880, "cases.py", [], {}, "the 725 programs of the body lab"),
-    "std": (36, "std/run.py", [], {}, "std, println!, floats, 128 bits, raw pointers, constants"),
+    "std": (78, "std/run.py", [], {}, "std, println!, floats, 128 bits, raw pointers, constants"),
+    "mixed": (92, "mixed.py", [], {}, "128 bits where a crate has other checks for overflow than the program"),
     "drop": (7050, "fuzz.py", ["drop", "150"], {}, "dropfuzz.py"),
     "box": (3450, "fuzz.py", ["box", "64"], {}, "dropfuzz.py with boxes, Vec and dyn"),
     "temp": (3140, "fuzz.py", ["temp", "100"], {}, "tempfuzz.py"),

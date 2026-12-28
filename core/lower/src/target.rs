@@ -13,10 +13,10 @@ use derust_traits::items::ParamKind;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Refused {
     // Not built yet.
-    /// Integers of 128 bits, `f16` and `f128`: routines do their work.
-    WideNumber,
-    /// The rest of a division of floats: a routine.
-    FloatRemainder,
+    /// `f16` and `f128`: routines do their work.
+    SoftFloat,
+    /// An enum with a discriminant of 128 bits as a number.
+    WideDiscriminant,
     /// To `dyn`, or to a struct that ends in something without a size.
     Unsize,
     /// A call by the table of an object.
@@ -83,10 +83,51 @@ pub struct Known {
     pub call_value: u32,
     pub call_pointer: u32,
     pub clone: u32,
-    /// What the body has for a constant parameter.
+    /// What the body has for a constant parameter; and for the low and the high word of a wide one.
     pub const_param: u32,
+    pub const_param_words: [u32; 2],
+    /// A type of 16 bytes for the arguments of routines.
+    pub wide: Ty,
+    /// By `Routine`.
+    pub routines: [u32; Routine::COUNT],
+    /// What a `SIZEOF` asks to know whether an instance has checks for overflow.
+    pub asks_overflow: u32,
     /// By `CallBy`: what stands for it among type arguments.
     pub call_by: [Ty; 3],
+}
+
+/// What the runtime does with integers of 128 bits and floats.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Routine {
+    FloatRemainder,
+    /// These six panic if the result does not fit or the divisor is 0.
+    Multiply,
+    MultiplySigned,
+    Divide,
+    DivideSigned,
+    Remainder,
+    RemainderSigned,
+    ShiftLeft,
+    ShiftRight,
+    ShiftRightSigned,
+    ToDouble,
+    SignedToDouble,
+    ToSingle,
+    SignedToSingle,
+    DoubleTo,
+    DoubleToSigned,
+}
+impl Routine {
+    pub const COUNT: usize = Routine::DoubleToSigned as usize + 1;
+}
+
+/// Does an operator panic if its result does not fit?
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Overflow {
+    Checked,
+    Wraps,
+    /// Whoever makes the code of an instance says it.
+    ByInstance,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -120,6 +161,8 @@ pub struct Field {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Constants {
     Number(i64),
+    /// Of 128 bits.
+    Wide(u128),
     /// Its value lies there.
     Object(u32, u32),
     /// It is known only in an instance: which, and for which arguments.

@@ -10,7 +10,7 @@ use derust_body::types::Tys;
 
 /// Whether the argument types go along, as an instance decides how they travel.
 #[derive(Clone, Copy, PartialEq)]
-enum Types {
+pub(crate) enum Types {
     IfNeeded,
     Always,
 }
@@ -63,7 +63,7 @@ impl<T: Target> Pass<'_, T> {
         Ok(())
     }
     /// The number of a callee with the type arguments from `at` on.
-    fn generic(&mut self, number: u32, at: u32) -> u32 {
+    pub fn generic(&mut self, number: u32, at: u32) -> u32 {
         let b = &mut self.w.b;
         b.gcalls.push((number, at, b.gargs.len() as u32 - at));
         ir::GENERIC | (b.gcalls.len() as u32 - 1)
@@ -84,6 +84,13 @@ impl<T: Target> Pass<'_, T> {
         match value.way {
             Way::Nothing => {}
             Way::One(r) => self.s.args.push((r, Ty::NONE)),
+            // The two words of a wide number, which goes by address.
+            Way::Two(..) if self.s.rows.row(id).class == Class::Memory => {
+                let row = *self.s.rows.row(id);
+                let at = self.w.new_memory(row.ty);
+                self.write(Place { spot: Spot::At(at, 0), row: id }, value)?;
+                self.s.args.push((at, Ty::NONE));
+            }
             Way::Two(a, b) => self.s.args.extend([(a, Ty::NONE), (b, Ty::NONE)]),
             Way::Memory(at, offset) => {
                 let row = *self.s.rows.row(id);
@@ -107,13 +114,25 @@ impl<T: Target> Pass<'_, T> {
     }
     /// Writes the call with these arguments, and what it gives. Returns its instruction.
     fn emit(&mut self, target: u32, ret: RowId, types: Types) -> Res<u32> {
+        let (inst, way) = self.emit_to(target, ret, types, None)?;
+        self.s.values[self.inst as usize] = Value { way, row: Some(ret) };
+        Ok(inst)
+    }
+    /// The same, but only returns what it gives. `room`: where a result in memory goes, if not where the instruction
+    /// wants it.
+    pub fn emit_to(
+        &mut self, target: u32, ret: RowId, types: Types, room: Option<(Ref, u32)>,
+    ) -> Res<(u32, Way)> {
         let row = *self.s.rows.row(ret);
         let mut args = std::mem::take(&mut self.s.args);
         let in_registers = row.class == Class::Memory && row.passing != Passing::ByAddress;
         let typed = types == Types::Always || in_registers || args.iter().any(|(_, ty)| *ty != Ty::NONE);
         let (mut to, mut way) = (Ref::NONE, Way::Nothing);
         if row.class == Class::Memory {
-            let (at, offset) = self.room(ret)?;
+            let (at, offset) = match room {
+                Some(room) => room,
+                None => self.room(ret)?,
+            };
             to = self.w.address(at, offset);
             way = Way::Memory(at, offset);
         }
@@ -146,7 +165,7 @@ impl<T: Target> Pass<'_, T> {
             // Nothing comes back, so what follows is no panic, only a trap.
             self.w.raw(Out::TRAP, 0, self.k.unit, 0, 1);
             self.w.dead = true;
-            return Ok(r.n());
+            return Ok((r.n(), Way::Nothing));
         }
         let way = match row.class {
             Class::Unit => Way::Nothing,
@@ -154,8 +173,7 @@ impl<T: Target> Pass<'_, T> {
             Class::Two => Way::Two(r, self.w.raw(Out::RET2, goes::OPEN, self.k.usize_, r.0, 0)),
             Class::Memory => way,
         };
-        self.s.values[self.inst as usize] = Value { way, row: Some(ret) };
-        Ok(r.n())
+        Ok((r.n(), way))
     }
     /// `Clone::clone` with its argument: of what is a scalar for sure, a load.
     fn clone_of(&mut self, ret: RowId) -> Res<()> {

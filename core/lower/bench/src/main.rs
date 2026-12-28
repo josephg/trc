@@ -10,7 +10,7 @@ mod layouts;
 #[path = "../../trial/timed.rs"]
 mod timed;
 
-use derust_lower::{Body, Lowerer, Wanted};
+use derust_lower::{Body, Lowerer, Overflow, Wanted};
 use derust_run_world::body::Worker;
 use derust_run_world::body::code::{Code, Verdict};
 use derust_run_world::body::items::BodyId;
@@ -49,7 +49,7 @@ fn read_all(world: &World) -> Vec<Read> {
 }
 fn wanted<'a>(world: &'a World, read: &'a Read) -> Wanted<'a> {
     let body = &world.bodies[read.body.index()];
-    Wanted { code: &read.code, params: &body.generics.kinds, ret: body.ret, unwinds: true }
+    Wanted { code: &read.code, params: &body.generics.kinds, ret: body.ret, unwinds: true, overflow: Overflow::Checked }
 }
 /// How many were not refused.
 fn lower_all(world: &World, all: &[Read], lowerer: &mut Lowerer, layouts: &mut Layouts) -> usize {
@@ -223,7 +223,7 @@ fn turn(name: &str, world: &World, same: &Path) {
             let params = &world.bodies[body.index()].generics.kinds;
             let ret = world.bodies[body.index()].ret;
             let start = Instant::now();
-            let is_done = lowerer.lower(&mut layouts, Wanted { code, params, ret, unwinds: true }).is_ok();
+            let is_done = lowerer.lower(&mut layouts, Wanted { code, params, ret, unwinds: true, overflow: Overflow::Checked }).is_ok();
             let took = start.elapsed().as_nanos() as u64;
             if is_done {
                 ns[class] += took.saturating_sub(clock);

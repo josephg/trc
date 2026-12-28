@@ -59,6 +59,10 @@ impl<'w> Layouts<'w> {
             call_pointer: NUMBERS + 1,
             clone: NUMBERS + 2,
             const_param: NUMBERS + 3,
+            const_param_words: [NUMBERS + 4, NUMBERS + 5],
+            wide: int(P::U128),
+            routines: std::array::from_fn(|n| NUMBERS + 6 + n as u32),
+            asks_overflow: 1,
             call_by: [P::U8, P::U16, P::U32].map(int),
         };
         Layouts {
@@ -284,7 +288,12 @@ impl Target for Layouts<'_> {
                     P::F32 => set(Class::One, 16 | 8 | 2),
                     P::F64 => set(Class::One, 16 | 8 | 3),
                 }
-                if p == P::Str { Form::Unsized } else { Form::Other }
+                match p {
+                    P::Str => Form::Unsized,
+                    P::I128 | P::U128 => Form::Wide { signed: p == P::I128 },
+                    P::F16 | P::F128 => Form::SoftFloat,
+                    _ => Form::Other,
+                }
             }
             K::Ref(_) | K::Pointer(_) => {
                 let wide = laid.is_some_and(|laid| laid.size == 16);

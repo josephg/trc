@@ -8,8 +8,8 @@ use crate::layouts::Is;
 use crate::places::pn;
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Known, Lowerer, Passing, Refused, Row, Target, Tells,
-    Variant, Wanted,
+    CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Known, Lowerer, Overflow, Passing, Refused, Routine,
+    Row, Target, Tells, Variant, Wanted,
 };
 use derust_run_world::body::code as lc;
 use derust_run_world::body::items::{self as items_of, Container};
@@ -49,6 +49,35 @@ fn out(ty: Ty) -> li::Ty {
 fn back(ty: li::Ty) -> Ty {
     Ty::of_bits(ty.0)
 }
+/// In the order of `Routine`.
+const ROUTINES: [(Routine, u32); Routine::COUNT] = {
+    use crate::routines::*;
+    [
+        (Routine::FloatRemainder, FMOD),
+        (Routine::Multiply, MULU),
+        (Routine::MultiplySigned, MULI),
+        (Routine::Divide, DIVU),
+        (Routine::DivideSigned, DIVI),
+        (Routine::Remainder, REMU),
+        (Routine::RemainderSigned, REMI),
+        (Routine::ShiftLeft, SHL),
+        (Routine::ShiftRight, SHR),
+        (Routine::ShiftRightSigned, SAR),
+        (Routine::ToDouble, U2D),
+        (Routine::SignedToDouble, I2D),
+        (Routine::ToSingle, U2S),
+        (Routine::SignedToSingle, I2S),
+        (Routine::DoubleTo, D2U),
+        (Routine::DoubleToSigned, D2I),
+    ]
+};
+const _: () = {
+    let mut n = 0;
+    while n < ROUTINES.len() {
+        assert!(ROUTINES[n].0 as usize == n);
+        n += 1;
+    }
+};
 /// Kinds of scalars that take more than one load.
 const ODD: u8 = crate::layouts::BOTHW | crate::layouts::MIXW;
 
@@ -72,6 +101,15 @@ impl<'g> Asked<'_, 'g> {
         };
         Ok(Callee { number: f.bits(), generic: fun.np != 0, is_clone: f == g.traits[CLONE].f0, told })
     }
+    /// The value of a constant that lies in an object: that of a wide number may help the operators.
+    fn object_or_wide(&self, object: u32, offset: u32, ty: li::Ty) -> Constants {
+        let is_wide = matches!(back(ty), t::I128 | t::U128);
+        let of = self.fx.g.ob(object as usize);
+        match (of.number(offset, 8), of.number(offset + 8, 8)) {
+            (Some(low), Some(high)) if is_wide && of.cst => Constants::Wide(low as u128 | (high as u128) << 64),
+            _ => Constants::Object(object, offset),
+        }
+    }
     fn closure_of(&self, ty: Ty) -> Option<&Clos> {
         self.clos.iter().skip(1).find(|c| c.ty == ty)
     }
@@ -91,6 +129,10 @@ impl Target for Asked<'_, '_> {
             call_pointer: FPTR.bits(),
             clone: FCLONE.bits(),
             const_param: crate::ceval::CPAR.bits(),
+            const_param_words: [crate::ceval::CPAR_LO.bits(), crate::ceval::CPAR_HI.bits()],
+            wide: out(t::U128),
+            routines: std::array::from_fn(|n| FRT.nth(ROUTINES[n].1).bits()),
+            asks_overflow: crate::builtin::intr::OFLOW as u32,
             call_by: [CallBy::FnOnce, CallBy::FnMut, CallBy::Fn].map(|by| out(by.tag())),
         }
     }
@@ -133,6 +175,8 @@ impl Target for Asked<'_, '_> {
                     Form::Closure
                 }
                 _ if fx.is_param(ty) => Form::Param,
+                _ if matches!(ty, t::I128 | t::U128) => Form::Wide { signed: ty == t::I128 },
+                _ if matches!(ty, t::F16 | t::F128) => Form::SoftFloat,
                 _ if g.no_size(ty) => Form::Unsized,
                 _ => match g.adt(ty) {
                     Some(a) => {
@@ -224,9 +268,16 @@ impl Target for Asked<'_, '_> {
         let (g, ty) = (self.fx.g, back(ty));
         let a = *g.adt(ty).ok_or(Refused::NoSuchPart)?;
         let (class, laid) = (self.fx.cls(ty), self.fx.conc(ty));
+        let is_odd = laid && class == Cls::Agg && {
+            let how = g.enc(ty);
+            how.wide || how.kind & ODD != 0
+        };
         let one = |n: u32| {
             let v = a.variants.nth(n);
             let open = Variant { number: v.bits(), tells: Tells::Never, at: 0, kind: 0, writes: None };
+            if is_odd {
+                return Ok(Variant { tells: Tells::Asked, ..open });
+            }
             if class == Cls::Scalar || class == Cls::Unit {
                 let value = g.disc(v);
                 let tells = if class == Cls::Unit { Tells::Always } else { Tells::In { value, count: 1 } };
@@ -242,13 +293,9 @@ impl Target for Asked<'_, '_> {
                 Is::Out(at, kind, value, count) => (Tells::NotIn { value, count }, at, kind),
             };
             let writes = match g.says(ty, v) {
-                Some((.., Some(_))) => return Err(Refused::WideNumber),
-                Some((to, how, value, None)) => Some((to, how, value)),
+                Some((to, how, value, _)) => Some((to, how, value)),
                 None => None,
             };
-            if kind & ODD != 0 {
-                return Err(Refused::WideNumber);
-            }
             let (at, kind) = writes.map_or((at, kind), |(to, how, _)| (to, how));
             Ok(Variant { number: v.bits(), tells, at, kind, writes: writes.map(|w| w.2) })
         };
@@ -294,7 +341,7 @@ impl Target for Asked<'_, '_> {
             let x = &g.kinsts[crate::ceval::inst(g, c, args)];
             return Ok(match x.number() {
                 Some(n) => Constants::Number(n),
-                None => Constants::Object(x.obj.get(), 0),
+                None => self.object_or_wide(x.obj.get(), 0, ty),
             });
         }
         let before = self.fx.b.insts.len();
@@ -305,7 +352,6 @@ impl Target for Asked<'_, '_> {
         if self.fx.b.insts.len() != before {
             return Err(Refused::ConstantElsewhere);
         }
-        let _ = ty;
         Ok(match e.v() {
             V::S(r) if !is_static => match self.fx.b.cval(r) {
                 Some(n) => Constants::Number(n),
@@ -313,7 +359,7 @@ impl Target for Asked<'_, '_> {
                 None => return Err(Refused::ConstantElsewhere),
             },
             V::L(p, 0) | V::M(p, 0) if rk(p) == OBJ && is_static => Constants::Static(ri(p) as u32),
-            V::L(p, off) | V::M(p, off) if rk(p) == OBJ && !is_static => Constants::Object(ri(p) as u32, off),
+            V::L(p, off) | V::M(p, off) if rk(p) == OBJ && !is_static => self.object_or_wide(ri(p) as u32, off, ty),
             V::Unit if !is_static => Constants::Number(0),
             _ => return Err(Refused::ConstantElsewhere),
         })
@@ -387,8 +433,15 @@ impl<'g> Fx<'g> {
         let (unwinds, params, ret) = (self.unw, &*body.generics.kinds, body.ret);
         // Types of closures are new each time that a body is read.
         let mut lowerer = LOWERER.with(|l| l.take()).filter(|_| code.fns.len() == 1).unwrap_or_default();
+        let overflow = if self.leaves_overflow_open() {
+            Overflow::ByInstance
+        } else if self.nochk() {
+            Overflow::Wraps
+        } else {
+            Overflow::Checked
+        };
         let mut asked = Asked { fx: self, w, body, clos: vec![], by_item: HashMap::new() };
-        let wanted = Wanted { code, params, ret, unwinds };
+        let wanted = Wanted { code, params, ret, unwinds, overflow };
         let done = if std::env::var_os("SLICE_ASKED").is_some() {
             let mut tally = Default::default();
             let done = lowerer.lower(&mut timed::Timed { target: asked, tally: &mut tally }, wanted);
