@@ -25,6 +25,7 @@ mod timed;
 thread_local! {
     /// What `Refused::Type` stands for.
     static WHY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static LAYOUTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     static LOWERER: Cell<Option<Lowerer>> = const { Cell::new(None) };
 }
 
@@ -98,6 +99,12 @@ impl Target for Asked<'_, '_> {
     fn row(&mut self, ty: li::Ty) -> Res<Row> {
         let (g, ty) = (self.fx.g, back(ty));
         let fx = &*self.fx;
+        // Its layout by itself, for a comparison with the stand-in of the bench.
+        if fx.conc(ty) && !g.no_size(ty) {
+            let start = std::time::Instant::now();
+            g.layout(ty);
+            LAYOUTS.set((LAYOUTS.get().0 + 1, LAYOUTS.get().1 + (start.elapsed().as_nanos() as u64).saturating_sub(20)));
+        }
         let class = match fx.cls(ty) {
             Cls::Unit => Class::Unit,
             Cls::Scalar => Class::One,
@@ -192,10 +199,22 @@ impl Target for Asked<'_, '_> {
             return Ok(());
         }
         let a = g.adt(ty).ok_or(Refused::NoSuchPart)?;
-        let of = a.is_enum().then(|| a.variants.nth(variant));
-        let mut list: Vec<_> = g.all_fields(ty).into_iter().filter(|f| f.0 == of).collect();
-        list.sort_by_key(|f| f.1);
-        to.extend(list.into_iter().map(|f| Field { ty: out(self.fx.nz(f.2)), number: f.1, offset: offset(f.1) }));
+        let (first, count) = if a.is_enum() {
+            let v = &g.variants[a.variants.nth(variant)];
+            (v.fields, v.nfields)
+        } else {
+            (a.fields, a.nfields)
+        };
+        let args: Vec<Ty> = match g.itself(ty) {
+            Some(Tk::App(_, args)) => g.list(args).to_vec(),
+            _ => vec![],
+        };
+        for n in 0..count {
+            let id = first.nth(n);
+            let of = g.fields[id].ty;
+            let of = if args.is_empty() { of } else { self.fx.nz(g.subst(of, &args)) };
+            to.push(Field { ty: out(of), number: id.bits(), offset: offset(id.bits()) });
+        }
         Ok(())
     }
     fn variants(&mut self, ty: li::Ty) -> Res<Vec<Variant>> {
@@ -367,7 +386,8 @@ impl<'g> Fx<'g> {
         let done = if std::env::var_os("SLICE_ASKED").is_some() {
             let mut tally = Default::default();
             let done = lowerer.lower(&mut timed::Timed { target: asked, tally: &mut tally }, wanted);
-            eprintln!("ASKED {}", tally.map(|(n, ns)| format!("{n} {ns}")).join(" "));
+            let layouts = LAYOUTS.take();
+            eprintln!("ASKED {} {} {}", tally.map(|(n, ns)| format!("{n} {ns}")).join(" "), layouts.0, layouts.1);
             done
         } else {
             lowerer.lower(&mut asked, wanted)

@@ -188,6 +188,9 @@ fn turn(name: &str, world: &World, same: &Path) {
         let [_, _, tokens, right, _] = same[body.index()][..] else { panic!("five numbers") };
         (right == 1).then(|| LONGEST.iter().position(|most| tokens <= *most).expect("the last is endless"))
     };
+    // Only so many of a hundred bodies are wanted, as in a project of many crates: any, but always the same.
+    let share: u64 = std::env::var("SHARE").map_or(100, |n| n.parse().expect("a number"));
+    let class = |body: BodyId| class(body).filter(|_| (body.0 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32 < (share << 32) / 100);
     let clock = (0..1000).map(|_| Instant::now().elapsed().as_nanos() as u64).min().expect("some");
     let (mut lowerer, mut layouts) = (Lowerer::default(), Layouts::new(world));
     let start = Instant::now();
