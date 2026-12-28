@@ -69,8 +69,8 @@ impl<'g> Fx<'g> {
                     return;
                 }
             }
-            if rk(a) == TMP && self.b.insts[ri(a)].uses == 0 && self.b.insts[ri(a)].x == 0 {
-                self.b.insts[ri(a)].x = HARG;
+            if rk(a) == TMP && self.b.insts[ri(a)].uses == 0 && self.b.insts[ri(a)].goes() == Goes::Open {
+                self.b.insts[ri(a)].set_goes(Goes::Arg(0));
             }
             self.exit_to(0);
             if a != NOREF {

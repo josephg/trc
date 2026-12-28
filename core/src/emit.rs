@@ -212,7 +212,7 @@ impl<'g> Fx<'g> {
                 let i = ri(r) as u32;
                 let e = &mut self.b.insts[i as usize];
                 e.uses = e.uses.saturating_add(1);
-                if e.x & CROSS != 0 {
+                if e.crosses() {
                     let l = self.cross_local(i);
                     self.use_local(l as usize);
                 } else if i < self.block_start || i < self.last_call {
@@ -229,12 +229,8 @@ impl<'g> Fx<'g> {
         }
     }
     fn cross_local(&self, i: u32) -> u32 {
-        let h = self.b.insts[i as usize].x & HINT;
-        if h != HINT {
-            h as u32
-        } else {
-            self.b.bigcross.iter().find(|c| c.0 == i).unwrap().1
-        }
+        let l = self.b.insts[i as usize].crossing_local(i as usize, &self.b.bigcross);
+        l.expect("a value that lives in a local")
     }
     /// What is at `p` or behind it has to be found from here if a panic comes up: in the frame or in a register that
     /// calls keep.
@@ -250,7 +246,7 @@ impl<'g> Fx<'g> {
             LOC => ri(p) as u32,
             TMP => {
                 let i = ri(p);
-                if self.b.insts[i].x & CROSS == 0 {
+                if !self.b.insts[i].crosses() {
                     self.make_cross(i as u32);
                 }
                 self.b.insts[i].uses = 255;
@@ -293,10 +289,8 @@ impl<'g> Fx<'g> {
         x.depth = depth as u8;
         x.weight = 1 << (3 * depth.min(5));
         self.b.unsorted = true;
-        if l >= HINT as u32 {
-            self.b.bigcross.push((i, l));
-        }
-        self.b.insts[i as usize].x = CROSS | l.min(HINT as u32) as u16;
+        let b = &mut self.room.b;
+        b.insts[i as usize].cross(i, l, &mut b.bigcross);
         self.use_local(l as usize);
     }
     /// `st` in the source. Tokens of macros are only there while the body is read, but instances are made later.
@@ -425,10 +419,10 @@ impl<'g> Fx<'g> {
         self.raw(op, 0, ty, a, b)
     }
     pub(super) fn set(&mut self, l: u32, v: Ref) {
-        if rk(v) == TMP && ri(v) as u32 + 1 == self.pos() && self.b.insts[ri(v)].uses == 0 && l < (HINT - HLOC) as u32 {
+        if rk(v) == TMP && ri(v) as u32 + 1 == self.pos() && self.b.insts[ri(v)].uses == 0 && Inst::can_go_near(l) {
             let i = &mut self.b.insts[ri(v)];
-            if i.x & (CROSS | FUSED) == 0 && i.op != op::RET2 {
-                i.x = HLOC + l as u16;
+            if matches!(i.goes(), Goes::Open | Goes::Arg(_) | Goes::Near(_)) && i.op != op::RET2 {
+                i.set_goes(Goes::Near(l));
             }
         }
         self.u(v);
@@ -463,14 +457,14 @@ impl<'g> Fx<'g> {
         self.e1(op::LOAD, ty, p, off)
     }
     pub(super) fn store(&mut self, ty: Ty, p: Ref, off: u32, v: Ref) {
-        let (p, off) = if off > 65535 {
+        let (p, off) = if off > Inst::FAR {
             (self.e1(op::PADD, t::UNIT, p, off), 0)
         } else {
             (p, off)
         };
         self.u(p);
         self.u(v);
-        self.raw(op::STORE, off as u16, ty, p, v);
+        self.raw(op::STORE, Inst::at_offset(off), ty, p, v);
         self.last_side = self.pos();
     }
     pub(super) fn copy(&mut self, ty: Ty, dp: Ref, doff: u32, sp: Ref, soff: u32) {
@@ -547,7 +541,7 @@ impl<'g> Fx<'g> {
         if rk(c) == TMP && ri(c) as u32 + 1 == self.pos() {
             let i = &mut self.b.insts[ri(c)];
             if ((op::EQ..=op::GE).contains(&i.op) || i.op == op::ISVAR) && i.uses == 0 {
-                i.x = FUSED;
+                i.set_goes(Goes::Branch);
             }
         }
         self.u(c);

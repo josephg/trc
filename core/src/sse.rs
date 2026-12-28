@@ -757,7 +757,7 @@ impl Cg<X64> {
             // It was written to memory just before, for the call.
             let same_kind = |x: &Inst| g.layout(g.inner(res(g, b.ltres, x.ty))).kind & 3 == lane.kind & 3;
             writer_before(&b.insts[..i], b.extra, arg.0)
-                .filter(|x| x.op == op::STORE && x.x == 0 && same_kind(x))
+                .filter(|x| x.op == op::STORE && x.offset() == 0 && same_kind(x))
                 .and_then(|x| b.cval(x.b))
         } else {
             None

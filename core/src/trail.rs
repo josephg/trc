@@ -191,6 +191,8 @@ pub struct Called {
     /// The `<` of its `::<..>`, or of the type before its name, if that names lifetimes, or that type if it is a `Self`
     /// with lifetimes, else 0.
     pub said: u32,
+    /// It is only named, as a value: nothing goes in or out, but what the fn asks for has to hold.
+    pub named: bool,
 }
 /// What the patterns are for that are read: a place, and where it is written.
 #[derive(Clone, Copy, Default)]
@@ -1490,8 +1492,14 @@ impl Fx<'_> {
         } else {
             let (is, t) = (self.sh(self.tl.nodes[n as usize].ty), self.sh(to));
             array = is != t && matches!(self.lk_any(is), Lt::Array(..)) && matches!(self.lk_any(t), Lt::Slice(_));
+            let (mut n, mut is) = (n, is);
             if is != t && !array {
-                return;
+                // It was cast since, to a type without lifetimes: `(Box::new([1]) as Box<[_]>).into_iter()`.
+                let tk = self.tl.val_tk;
+                let cast = self.tl.root(El::Temp, t);
+                self.tl.put(Give, 1, tk, cast, n);
+                self.tl.made(cast, tk);
+                (n, is) = (cast, t);
             }
             let ty = self.ptr_to(is, by);
             self.room.tl.point(n, self.room.tl.val_tk, ty);
@@ -1668,10 +1676,43 @@ impl Fx<'_> {
         tl.args.extend_from_slice(&tl.given[from..]);
         tl.given.truncate(from);
         let args = (at, tl.args.len() as u32);
-        self.tl.calls.push(Called { f, gv, args, to, said });
+        self.tl.calls.push(Called { f, gv, args, to, said, named: false });
         let i = self.tl.calls.len() as u32 - 1;
         self.tl.put(Call, 0, tk, i, 0);
         self.tl.made(to, tk);
+    }
+    /// What `Called::said` is for the path that was read last.
+    pub(super) fn tl_said_before(&self) -> u32 {
+        let (g, p) = (self.g, self.p);
+        let gt = |t: u32| matches!(t, k::GT | k::SHR);
+        let some = self.tl_on
+            && (gt(g.tok(p - 1)) || g.tok(p - 2) == k::PATH && (gt(g.tok(p - 3)) || g.tok(p - 3) == kw(s::SELFTY)));
+        if some {
+            self.tl_said()
+        } else {
+            0
+        }
+    }
+    /// The fn `f`, whose types are at `gv`, is a value here: `g::<&'a u8>`.
+    pub(super) fn tl_fn_named(&mut self, f: FnId, gv: u32) {
+        let types = (gv..gv + self.g.fns[f].np as u32).map(|i| self.ltl[i as usize]);
+        let some = types.into_iter().any(|t| self.is_var(t) || self.life_slots(t) != 0);
+        if !self.tl_on || !some {
+            return;
+        }
+        let said = self.tl_said_before();
+        self.tl.flush();
+        if said != 0 && self.tl.block != 0 {
+            let end = self.g.skip_angles(said);
+            self.tl.writes(said, end);
+        }
+        let (at, tk) = (self.tl.args.len() as u32, self.p - 1);
+        let to = self.tl.root(El::Temp, t::UNIT);
+        self.tl
+            .calls
+            .push(Called { f: Some(f), gv, args: (at, at), to, said, named: true });
+        self.room.tl.put(Call, 0, tk, self.room.tl.calls.len() as u32 - 1, 0);
+        self.tl.val = NONE;
     }
     /// The fn item `f`, given the types `a`, becomes a pointer of type `ptr`: as if it was called with values of its
     /// parameters, of types `params`, and gave one of type `ret`.
@@ -1695,7 +1736,7 @@ impl Fx<'_> {
         }
         let to = self.tl.root(El::Temp, ret);
         let args = (at, self.tl.args.len() as u32);
-        self.tl.calls.push(Called { f: Some(f), gv, args, to, said: 0 });
+        self.tl.calls.push(Called { f: Some(f), gv, args, to, said: 0, named: false });
         self.room.tl.put(Call, 0, tk, self.room.tl.calls.len() as u32 - 1, 0);
         let n = self.tl.root(El::Temp, ptr);
         self.tl.put(Item, REIFIED, tk, n, to);
@@ -1847,16 +1888,19 @@ impl Fx<'_> {
     pub(super) fn tl_cast(&mut self, ty: Ty, q: u32, lent: bool) {
         self.tl.flush();
         let (from, tk) = (self.tl.val, self.tl.val_tk);
-        if from == NONE {
-            return;
-        }
         if ty.is_prim() {
             // The number is a new value, not the one that was cast.
             self.tl.val = NONE;
             return;
         }
+        // Also of a constant: `0 as *const &'a u8` names a type.
+        if from == NONE && q == 0 {
+            return;
+        }
         let n = self.tl.root(El::Temp, ty);
-        self.tl.put(Give, 1 + lent as u8, tk, n, from);
+        if from != NONE {
+            self.tl.put(Give, 1 + lent as u8, tk, n, from);
+        }
         self.tl.told(n, q);
         self.tl.made(n, tk);
     }

@@ -140,13 +140,8 @@ pub fn verify(g: &G, b: &Ir, sized: bool, what: &str) {
                     if meet(&idom, &deep, made[t], cur) != made[t] {
                         wrong.push(format!("%{p}: uses %{t}, which is not made on every way"));
                     }
-                    if y.x & CROSS != 0 && y.op != op::STORE {
-                        let h = y.x & HINT;
-                        let l = if h != HINT {
-                            Some(h as usize)
-                        } else {
-                            b.bigcross.iter().find(|c| c.0 as usize == t).map(|c| c.1 as usize)
-                        };
+                    if y.crosses() {
+                        let l = y.crossing_local(t, b.bigcross).map(|l| l as usize);
                         if !l.is_some_and(|l| has(l, p) && has(l, t)) {
                             wrong.push(format!("%{p}: uses %{t}, whose local does not reach here"));
                         } else {
@@ -351,7 +346,7 @@ fn taken_for_granted(g: &G, b: &Ir, sized: bool, wrong: &mut Vec<String>) {
         }
         // The flags that it sets have to get to the branch.
         let is_test = (op::EQ..=op::GE).contains(&i.op) || i.op == op::ISVAR;
-        if is_test && i.x == FUSED {
+        if is_test && i.goes() == Goes::Branch {
             let next = b.insts.get(p + 1);
             let is_read =
                 next.is_some_and(|n| matches!(n.op, op::BRT | op::BRF | op::WHEN) && n.a == mk(TMP, p as u32));

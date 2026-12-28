@@ -764,7 +764,7 @@ where
     /// more.
     fn c_floats(&mut self, b: &Ir, mut l: Vec<(Ref, i32, u8, u32)>) {
         let from = |s: &Self, x: &(Ref, i32, u8, u32)| {
-            if x.2 == 0 && rk(x.0) == TMP && b.insts[ri(x.0)].x & CROSS == 0 && s.loc[ri(x.0)].k == Lk::Reg {
+            if x.2 == 0 && rk(x.0) == TMP && !b.insts[ri(x.0)].crosses() && s.loc[ri(x.0)].k == Lk::Reg {
                 s.loc[ri(x.0)].r as u32
             } else {
                 0

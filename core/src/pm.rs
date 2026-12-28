@@ -7,7 +7,7 @@ use crate::load::X0;
 use crate::{
     glob::*,
     lex::*,
-    mac::{Macro, Native, CTX},
+    mac::{Macro, Native, CTX, RAW},
     memory::map_shared,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -711,17 +711,9 @@ fn code(g: &G, k: &mut Kid, l: &[u32], first: u32) -> Coded {
         |i| g.lit_str(l[i]),
         |i| g.spaced(l[i]),
         |i| g.was_before_sign(l[i]),
-        |i| raw(g, l[i]),
+        |i| g.is_raw(l[i]),
         g,
     )
-}
-/// Is there an `r#` before the name at `q`, which is no keyword?
-fn raw(g: &G, q: u32) -> bool {
-    let r = if q < X0 { q } else { g.sidew(q) };
-    r < X0
-        && g.tok(r).payload() == g.tok(q).payload()
-        && matches!(g.tok(r).kind(), k::IDENT | k::MACID)
-        && g.src[g.offset(r)..].starts_with(b"r#")
 }
 /// The same for `n` tokens: `at` gives them with their spans, `text` those of literals, `apart` says whether something
 /// is between token and the next, `before_sign` whether there was a sign directly behind the last one where that is
@@ -900,7 +892,11 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
         };
         match w & 7 {
             W_IDENT | W_RAW => {
-                let t = ident(g, k, x, w & 7 == W_RAW)?;
+                let raw = w & 7 == W_RAW;
+                let t = ident(g, k, x, raw)?;
+                if raw {
+                    g.syms.raws.fetch_or(raw_bit(t.payload()), Relaxed);
+                }
                 // The text does not say whose `$crate` it is, but the place does.
                 let t = if is_crate(g, t) && s >= SITES {
                     let i = (s - SITES) as usize;
@@ -914,14 +910,16 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                     t
                 };
                 // `quote!` means its own crate.
-                put(if s == 2 && t == kw(s::CRATE) {
+                let t = if s == 2 && t == kw(s::CRATE) {
                     g.crates
                         .iter()
                         .find(|c| c.name == "proc_macro" && c.metadata == "std")
                         .map_or(t, |c| kw(c.dollar))
                 } else {
                     t
-                })
+                };
+                o.t.push(t);
+                o.s.push(if raw { s | RAW } else { s });
             }
             W_LIT => {
                 let Some(t) = k.texts.get_mut(x as usize) else {
@@ -1339,15 +1337,18 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
     }
 }
 /// The side word of each token of an answer, for `X::foreign`: from where it is in the call, or what `site` says.
+/// With `RAW` that is said of the token, too.
 pub fn side(g: &G, call: u32, own: u32, a: &[u32], b: &[u32], s: u32) -> u32 {
     let at = |q: u32| if q < X0 { q } else { g.sidew(q) };
-    match s {
+    let (raw, s) = (s & RAW, s & !RAW);
+    let side = match s {
         0 => at(call),
         1 | 2 => CTX | own,
         _ => {
             let i = (s - SITES) as usize;
             at(if i < a.len() { a[i] } else { b[i - a.len()] })
         }
-    }
+    };
+    side | raw
 }
 use std::sync::atomic::Ordering::Relaxed;

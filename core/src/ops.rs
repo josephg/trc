@@ -287,6 +287,11 @@ impl<'g> Fx<'g> {
     pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
         let given = self.tl.given.len();
         if self.tl_on {
+            if self.tl.pend.is_none() && self.tl.val != NONE {
+                // A part of a value without a name: `{ a }.0 += b`.
+                let (n, at, ty) = (self.tl.val, self.tl.val_tk, self.ptr_to(pl.ty(), MUTREF));
+                self.tl.point(n, at, ty);
+            }
             self.tl_relent(true, Ty::NONE);
             self.tl.arg();
         }

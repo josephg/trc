@@ -9,7 +9,7 @@ while i < len(l) and l[i]:
     arch, n = map(int, l[i].split()); rows = [x.split(" ") for x in l[i + 1:i + 1 + n]]; i += 1 + n
     names = names or [r[0] for r in rows]; assert names == [r[0] for r in rows] and arch == len(code)
     code.append(rows)
-print("//! Made by tools/routines.sh from core/rt/routines.rs: the runtime that programs get if they need it. By `target::Arch` and number: code, signature on\n//! wasm, relocations (`NONE`: the panic routine).\n#![cfg_attr(rustfmt, rustfmt_skip)]\nuse crate::glob::NONE;")
+print("//! Made by tools/routines.sh from core/rt/routines.rs: the runtime that programs get if they need it. By `target::Arch` and number: code, signature on\n//! wasm, relocations (`NONE`: the panic routine).\n#![cfg_attr(rustfmt, rustfmt_skip)]\n#![allow(dead_code)] // some are only called by others\nuse crate::glob::NONE;")
 for i, n in enumerate(names): print(f"pub const {n[3:].upper()}: u32 = {i};")
 print(f"pub const N: u32 = {len(names)};")
 print("pub const NAMES: [&str; N as usize] = [" + ", ".join(f"\"{n[3:]}\"" for n in names) + "];")

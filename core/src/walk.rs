@@ -2310,6 +2310,7 @@ impl<'g> Collect<'g> {
     }
     /// What follows in a `use` after the path that ends with step `up`.
     fn use_tree(&mut self, mut up: u32, vis: u32) {
+        let from = self.p;
         loop {
             let tk = self.p;
             let t = self.t();
@@ -2373,8 +2374,9 @@ impl<'g> Collect<'g> {
                     });
                     return self.import(up, name, vis, if only || name == s::UNDERSCORE { TYPE_ONLY } else { 0 });
                 }
-                k::NTO if up == 0 => {
-                    up = self.use_fragment();
+                // Where a tree begins, also one in the braces of another, but not behind a `::`.
+                k::NTO if tk == from => {
+                    up = self.use_fragment(up);
                     if self.eat(k::PATH) {
                         continue;
                     }
@@ -2386,13 +2388,12 @@ impl<'g> Collect<'g> {
             }
         }
     }
-    /// A `$p:path` in a `use`: its last step.
+    /// A `$p:path` in a `use`, behind the step `up`: its last step.
     #[cold]
-    fn use_fragment(&mut self) -> u32 {
+    fn use_fragment(&mut self, mut up: u32) -> u32 {
         let end = self.p + self.t().payload();
-        let mut up = 0;
         self.p += 1;
-        if self.t() == k::PATH {
+        if self.t() == k::PATH && up == 0 {
             up = self.step(up, s::UNDERSCORE, self.p);
             self.p += 1;
         }

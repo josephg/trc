@@ -96,11 +96,7 @@ impl Maker<'_, '_> {
         let own: Vec<u32> = (1..sig.n).map(|_| s.fresh()).collect();
         let of: Vec<Full> = args.iter().map(|t| self.new_lives(s, *t)).collect();
         let parts: Vec<&[u32]> = of.iter().map(|p| &*p.l).collect();
-        for a in &of {
-            if a.l.len() > 1 && self.has_bounds(a.ty) {
-                self.formed(s, a, tk);
-            }
-        }
+        s.entered.extend(of.iter().map(|a| (a.clone(), tk)));
         let me = if k.home.as_trait().is_some() {
             self.of_trait(s, here, &u, &sig, &own, &of, tk);
             of.first().cloned()
@@ -112,9 +108,7 @@ impl Maker<'_, '_> {
                 let a = s.written(a);
                 self.relate(s, &a, &me, INV, tk, Why::Told);
             }
-            if me.l.len() > 1 && self.has_bounds(me.ty) {
-                self.formed(s, &me, tk);
-            }
+            s.entered.push((me, tk));
         }
         let at = |x: u32| {
             if x == STATIC || x >= BOUND {
@@ -197,6 +191,7 @@ impl Maker<'_, '_> {
         if let Some(b) = b {
             let b = s.written(b);
             self.relate(s, &a, &b, INV, e.tk, Why::Told);
+            s.entered.push((b, e.tk));
         }
     }
     /// The type before the name of the fn `f` that is called at `tk`: `A::<'a>::new(..)`, `<A<'a>>::new(..)`.
@@ -289,9 +284,10 @@ impl Maker<'_, '_> {
                 });
                 q += 1;
             } else {
-                let p = self.fx.known_at(q, here, false)?;
+                let first = q == list + 1;
+                let p = self.fx.known_in_list(if first { list } else { q }, here)?;
                 types.extend_from_slice(&self.said(&p, *o.parts.get(i)?)?.l);
-                (q, i) = (g.skip_ty(q), i + 1);
+                (q, i) = (if first { skip_first(g, list) } else { g.skip_ty(q) }, i + 1);
             }
             if g.tok(q) == k::COMMA {
                 q += 1;
