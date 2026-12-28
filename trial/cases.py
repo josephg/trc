@@ -14,7 +14,7 @@ def lab(o):
     if r[0] or not l: sys.exit("lab.rs: " + r[2])
     return l[0]
 # Wrong for a reason that has a name, and is not the translation's: told apart, never hidden.
-KNOWN = {"hard193": "core/body: an item in a block is hidden by a variable around it (items in bodies, step 6c)", "hard196": "world: one name with two meanings in one body (items in blocks)",
+KNOWN = {"hard196": "world: one name with two meanings in one body (items in blocks)",
     "hard198": "world: rustc's expanded text has lost the hygiene of macros"}
 W = world.World(T, f"{H}/cases/lab.rs")
 LIB = {(): lab([]), ("-O",): lab(["-O"])}

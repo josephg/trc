@@ -6,7 +6,7 @@ use crate::places::pn;
 use derust_run_world::body::code::{self as lc, Op as LOp, View};
 use derust_run_world::body::items::Body as Text;
 use derust_run_world::body::Worker;
-use derust_run_world::solver::term::{D, K, T};
+use derust_run_world::solver::term::{D, T};
 use derust_run_world::world::World;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -142,19 +142,7 @@ impl<'a> Of<'a> {
         let n = fun.insts.len() as u32;
         let ex: Vec<u32> =
             if fun.order.is_empty() { (0..n).collect() } else { fun.order.iter().flat_map(|r| r.0..r.1).collect() };
-        let mut text = body.closures.clone();
-        text.sort_by_key(|c| c.0);
-        let text: Vec<D> = text.into_iter().map(|c| c.1).collect();
-        let clos_ty = code.fns.iter().flat_map(|f| &f.insts).filter(|i| i.op == LOp::Closure).filter_map(|i| {
-            let K::Closure(d) = w.global().node(i.ty).k else { return None };
-            Some((d, clos[i.a as usize].ty))
-        });
-        let mut clos_ty: HashMap<D, Ty> = clos_ty.collect();
-        // One that is made where nobody comes has no instruction, but its type is there. They have their numbers in the
-        // order of the text.
-        if clos_ty.len() + 1 < clos.len() && text.len() + 1 == clos.len() {
-            clos_ty.extend(text.iter().zip(&clos[1..]).map(|(d, c)| (*d, c.ty)));
-        }
+        let clos_ty = code.fns.iter().zip(&clos).filter_map(|(f, c)| Some((f.closure?, c.ty))).collect();
         let first = code.locals.iter().position(|l| l.owner.0 == id).unwrap_or(0) as u32;
         Of {
             w,

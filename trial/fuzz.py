@@ -17,7 +17,7 @@ def drop(seed):
     return F.unwinding(p, seed & 1) if KIND == "unwind" else p
 def temp(seed): return P.text_of(P.valid_lines(P.program(seed), ["--edition", "2024"], f"{T}/t{seed}.rs", f"{T}/t{seed}"))
 # Faults of core/body that have a name (CORE.md, 6, and my report): what a fn has in it that one of them makes wrong.
-KNOWN = [(r"format_args!|fa!", "arguments of format_args!"), (r"<Option<_>>::Some|<m::E<_>>::A|AE::A", "constructor named by a type"), (r"&(mut )?\*&", "reborrow"), (r"'a: \{", "labelled block")]
+KNOWN = []
 FNS = collections.Counter()
 def one(seed):
     p = (temp if KIND == "temp" else drop)(seed); f = f"{T}/{seed}"
@@ -27,7 +27,8 @@ def one(seed):
         if r[0]: return seed, "rustc refuses", r[2][:200], []
         if not o:
             seen, why = W.of(f + ".rs", f"p{seed}")
-            if not seen: return seed, "no world", why, []
+            # What rustc prints of its own expanded text is not always Rust.
+            if not seen: return seed, "rustc cannot read its own text" if "struct literals are not allowed here" in why else "no world", why, []
         c = run([D, "-j1", *o, "--edition", "2024", f + ".rs", "-o", f + ".n"], {"SLICE": seen, "VERIFY": "1"}, 100)
         if not o: log = [l for l in c[2].splitlines() if l.startswith("SLICE")]
         if c[0]: bad = bad or ("build", str(o) + c[2][-500:]); continue
@@ -62,7 +63,7 @@ with ThreadPoolExecutor(int(os.environ.get("CORES", 4))) as pool:
                 SEEN[l.split(": ", 1)[1]] += 1; i = W.last.get(seed, "").find(f"fn {l.split()[2][:-1]}"); print("  ", seed, l, "\n", W.last.get(seed, "")[i:i + 900].split("\n}")[0])
             if "missing" in l: M[re.sub(r"\d+", "N", l.split(": ", 1)[1])[:90]] += 1
             elif " lost " in l or " two bodies " in l or "changed" in l: M[l[:140]] += 1
-        if what not in ("same", "known", "rustc refuses"): print("  ", seed, what, say)
+        if what not in ("same", "known", "rustc refuses", "rustc cannot read its own text"): print("  ", seed, what, say)
 if FNS: print("fns that differ, by cause:", dict(FNS))
 print(dict(C)); print(M.most_common(25))
 print("most memory in MB, output in MB, by whom:", world.MOST)

@@ -252,7 +252,8 @@ impl<'g> Fx<'g> {
                 let whole = self.lty(o, o.code.consts[of.index()].0)?;
                 let (mut b, mut inner) = (vec![0; g.layout(whole).size as usize], vec![]);
                 self.s_bytes(o, *of, &mut b, 0, &mut inner)?;
-                let at = g.field_off(whole, self.s_field(whole, 0, *field)?.0) as usize;
+                let field = if let Some(Tk::Array(..)) = g.itself(whole) { *field } else { self.s_field(whole, 0, *field)?.0 };
+                let at = g.field_off(whole, field) as usize;
                 out.copy_from_slice(&b[at..at + out.len()]);
                 let within = |r: &&(u32, u32, u32)| (at..at + out.len()).contains(&(r.0 as usize));
                 rel.extend(inner.iter().filter(within).map(|r| (r.0 - at as u32 + base, r.1, r.2)));
