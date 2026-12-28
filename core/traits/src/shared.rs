@@ -146,3 +146,61 @@ impl SharedIds {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::AtomicUsize, Barrier};
+
+    fn hash(value: u32) -> u64 {
+        // Few parts and many equal tags, so that threads meet.
+        u64::from(value % 4) << 58 | u64::from(value / 2) << 26
+    }
+
+    /// Threads enter the same values in different orders while the tables grow: each gets one number, and who has seen
+    /// it once finds it from then on.
+    #[test]
+    fn threads_that_enter_and_find() {
+        const VALUES: u32 = 20_000;
+        const THREADS: u32 = 8;
+        let ids = SharedIds::new();
+        let values = Mutex::new(vec![]);
+        let start = Barrier::new(THREADS as usize);
+        let made = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let (ids, values, start, made) = (&ids, &values, &start, &made);
+                scope.spawn(move || {
+                    start.wait();
+                    for i in 0..VALUES {
+                        let value = (i * 7 + thread * 1111) % VALUES;
+                        let is_same = |number: u32| values.lock().unwrap()[number as usize] == value;
+                        let make = || {
+                            made.fetch_add(1, Relaxed);
+                            let mut values = values.lock().unwrap();
+                            values.push(value);
+                            values.len() as u32 - 1
+                        };
+                        let (Entered::New(number) | Entered::There(number)) = ids.enter(hash(value), is_same, make);
+                        assert_eq!(ids.find(hash(value), is_same), Some(number));
+                    }
+                });
+            }
+        });
+        assert_eq!(made.load(Relaxed), VALUES as usize);
+        assert_eq!(ids.len(), VALUES as usize);
+        let mut seen = vec![false; VALUES as usize];
+        ids.each(|number| assert!(!std::mem::replace(&mut seen[number as usize], true)));
+        assert!(seen.into_iter().all(|x| x));
+    }
+
+    #[test]
+    fn replaced_numbers() {
+        let ids = SharedIds::new();
+        ids.enter(hash(5), |_| false, || 1);
+        ids.replace(hash(5), 1, 2);
+        assert_eq!(ids.find(hash(5), |number| number == 1), None);
+        assert_eq!(ids.find(hash(5), |number| number == 2), Some(2));
+        assert_eq!(ids.len(), 1);
+    }
+}

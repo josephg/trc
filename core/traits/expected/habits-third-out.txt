@@ -1,0 +1,37 @@
+-- rules of the old solver
+ok    other order, 1 threads, same answer: 0 of 142316 
+      height differs for 0
+ok    other order, 8 threads, same answer: 0 of 142316 
+      height differs for 0
+ok    other order, 8 threads, same answer: 0 of 142316 
+      height differs for 0
+ok    asked alone, no table: 0 of 1468 
+ok    few bounds as good as all: 0 of 52359 
+ok    same from every crate that asks: 0 of 148709 
+-- rules of the new solver
+ok    other order, 1 threads, same answer: 0 of 143388 
+      height differs for 0
+ok    other order, 8 threads, same answer: 0 of 143388 
+      height differs for 0
+ok    other order, 8 threads, same answer: 0 of 143388 
+      height differs for 0
+ok    asked alone, no table: 0 of 1479 
+ok    few bounds as good as all: 0 of 52359 
+ok    same from every crate that asks: 0 of 149790 
+-- once
+ok    overlap, 28676 pairs from 21 crates
+          3676 other pairs,               same: apart
+           306 other pairs,               same: overlap
+         24694 with an impl of the crate, same: apart
+      181315 answers read 481215 things; 0 read an answer with a number not below their own
+ok    edits: 0 answers changed that were not called dead 
+      on average, for one impl taken away: 38 dead by list, 34 dead if goal and header are compared, 20 changed
+ok    lifetimes, old solver: 32315 questions, 27790 without any relation, differ: {}
+WRONG lifetimes, new solver: 32315 questions, 27790 without any relation, differ: {"more than rustc": 2}
+      more than rustc: crypto_bigint@0.7.12.world 117 <<Uint<P1> as _<>>::MontyForm as _<'?0>>::Multiplier: AmmMultiplier<'?1>
+        lab [Rule(At(0), At(1)), Rule(At(1), At(0)), Rule(Type(Term(43)), At(0)), Rule(Type(Term(43)), At(1)), Rule(Type(Term(43)), Static)]
+        rustc [Rule(At(0), At(1)), Rule(At(1), At(0))]
+      more than rustc: crypto_bigint@0.7.12.world 382 <<Uint<P0> as _<>>::MontyForm as _<'?0>>::Multiplier: AmmMultiplier<'?1>
+        lab [Rule(At(0), At(1)), Rule(At(1), At(0)), Rule(Type(Term(22)), At(0)), Rule(Type(Term(22)), At(1)), Rule(Type(Term(22)), Static)]
+        rustc [Rule(At(0), At(1)), Rule(At(1), At(0))]
+2 do not hold

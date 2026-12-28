@@ -1,0 +1,447 @@
+//! Goals without inference variables: each has one answer for the project, unless it hangs on what the asking body
+//! defines.
+use super::{assoc::Projected, empty, select::Selected, Asker, Choice, Lifetimes, Lowest, Own, Pending, Relation};
+use crate::{env::Envs, ids::*, items::*, known::*, term::*, terms::Terms};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+/// A question that `Asker::ask` can answer: about a trait, also under `for<..>`, about what an associated type stands
+/// for, or whether a type makes sense; without inference variables.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Question(Term);
+
+impl Question {
+    /// `None`: `goal` is something else, or has variables. An associated type is itself the question for its value;
+    /// `A == B` is none.
+    pub fn new(terms: &Terms, goal: Term) -> Option<Question> {
+        use Kind::*;
+        let is_one = matches!(terms.kind(goal), Trait(_) | NotTrait(_) | ForAll(_) | Assoc(_) | WellFormed);
+        (is_one && !goal.is_local()).then_some(Question(goal))
+    }
+    pub fn goal(self) -> Term {
+        self.0
+    }
+}
+
+/// A goal under these bounds.
+type Asked = (Term, EnvId);
+
+/// What is being worked out.
+pub(super) struct Search {
+    stack: Vec<Asked>,
+    /// Answers that rest on a goal which is still on the stack.
+    provisional: FxHashMap<Asked, Provisional>,
+    /// For the goal that is worked on.
+    lowest: Lowest,
+    /// Levels of nested questions below the one that is worked on.
+    height: u16,
+    reads: Vec<Read>,
+    /// Answers that hang on what the body itself defines, or that hold for this asker alone, and the levels that were
+    /// allowed.
+    own: FxHashMap<Asked, (Found, u16)>,
+}
+
+#[derive(Clone, Copy)]
+struct Provisional {
+    found: Found,
+    lowest: Lowest,
+    /// No choice was made on the way.
+    is_plain: bool,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Search {
+            stack: vec![],
+            provisional: FxHashMap::default(),
+            lowest: Lowest::default(),
+            height: 0,
+            reads: vec![],
+            own: FxHashMap::default(),
+        }
+    }
+}
+
+impl Search {
+    pub fn clear(&mut self) {
+        empty(&mut self.own);
+        empty(&mut self.provisional);
+        self.reads.clear();
+    }
+    pub fn depth(&self) -> usize {
+        self.stack.len()
+    }
+}
+
+/// What a search leaves aside while it works on a goal that has nothing to do with it.
+struct Aside {
+    lowest: Lowest,
+    height: u16,
+    reads: Vec<Read>,
+    relations: Vec<Relation>,
+    lifetimes: Lifetimes,
+    placeholders: u32,
+    first: Choice,
+    verdict_only: bool,
+    ran_deep: bool,
+}
+
+impl<'w, I: Items> Asker<'w, I> {
+    pub(crate) fn table(&self) -> &'w Known {
+        self.items.known(self.rules, self.mode)
+    }
+    pub(super) fn note(&mut self, read: Read) {
+        if self.settings.note_reads {
+            self.search.reads.push(read);
+        }
+    }
+    /// Only those bounds that a goal can come to.
+    pub fn cut_env(&self, goal: Term, env: EnvId) -> EnvId {
+        if env == Envs::EMPTY || !self.settings.cut_bounds {
+            return env;
+        }
+        self.items.envs().cut_to(self.items.terms(), env, self.terms.node(goal).params)
+    }
+    /// Whether the goal names something that the body itself defines.
+    fn is_about_own(&self, goal: Term) -> bool {
+        if self.own.is_empty() {
+            return false;
+        }
+        let mut found = false;
+        self.terms.visit(goal, &mut |t| {
+            found |= match self.terms.kind(t) {
+                Kind::Opaque(id) => self.own.contains(&Own::Opaque(id)),
+                Kind::Coroutine(id) | Kind::Witness(id) => self.own.contains(&Own::Coroutine(id)),
+                _ => false,
+            };
+            !found
+        });
+        found
+    }
+
+    /// The number of the answer to a goal about a trait if it is a plain yes, for who does not want to know by what.
+    #[inline]
+    pub fn known_yes(&self, goal: Term, env: EnvId) -> Option<AnswerId> {
+        const ODD: Flags = Flags::ASSOC.or(Flags::OPAQUE).or(Flags::PLACEHOLDER);
+        let settings = &self.settings;
+        let is_odd = self.relates_lifetimes() || !self.own.is_empty() || self.mode == Mode::Overlap;
+        if goal.is_local() || is_odd || settings.note_reads || !settings.use_known || settings.limit < Known::LOW {
+            return None;
+        }
+        let node = self.terms.node(goal);
+        if node.flags.any_of(ODD) || !matches!(node.kind, Kind::Trait(_)) {
+            return None;
+        }
+        self.table().yes(node, self.cut_env(goal, env))
+    }
+
+    /// The one answer to a question.
+    pub fn ask(&mut self, question: Question, env: EnvId) -> Found {
+        self.answer(question.0, env, 0)
+    }
+    /// The same within a search. `goal` is one of those that `Question` allows.
+    pub(crate) fn answer(&mut self, goal: Term, env: EnvId, depth: u16) -> Found {
+        debug_assert!(Question::new(&self.terms, goal).is_some());
+        let env = self.cut_env(goal, env);
+        if !self.terms.has(goal, Flags::PLACEHOLDER) {
+            return self.answer_plain(goal, env, depth);
+        }
+        // Placeholders are numbered by first use, so that equal questions are equal.
+        let mut old = vec![];
+        self.terms.visit(goal, &mut |t| {
+            if matches!(self.terms.kind(t), Kind::Placeholder(_)) && !old.contains(&t) {
+                old.push(t);
+            }
+            self.terms.has(t, Flags::PLACEHOLDER)
+        });
+        let new: Vec<Term> = (0..old.len() as u32)
+            .map(|i| self.terms.make(Kind::Placeholder(i), &[]))
+            .collect();
+        let goal = swap_placeholders(&mut self.terms, goal, &old, &new);
+        let mut found = self.answer_plain(goal, env, depth);
+        found.value = found.value.map(|value| swap_placeholders(&mut self.terms, value, &new, &old));
+        found
+    }
+
+    fn answer_plain(&mut self, goal: Term, env: EnvId, depth: u16) -> Found {
+        let key = (goal, env);
+        // What holds only for this asker does not go into the table of the project. So answers in `Mode::Overlap`,
+        // which counts impls that nobody has written, never get there.
+        let is_own = self.mode == Mode::Overlap || self.is_about_own(goal);
+        let left = self.settings.limit.saturating_sub(depth);
+        if let Some(found) = self.look_up(key, is_own, left) {
+            return found;
+        }
+        let without_reason = |verdict| Found { verdict, by: None, value: None, height: 0 };
+        if let Some(&Provisional { found, lowest, .. }) = self.search.provisional.get(&key) {
+            self.search.lowest.include(lowest);
+            self.search.height = self.search.height.max(found.height);
+            return found;
+        }
+        if let Some(i) = self.search.stack.iter().rposition(|asked| *asked == key) {
+            self.search.lowest.include(Lowest(Some(i)));
+            let all_hold = self.search.stack[i..].iter().all(|&(goal, _)| self.is_coinductive(goal));
+            let holds = all_hold && matches!(self.terms.kind(goal), Kind::Trait(_) | Kind::ForAll(_));
+            return without_reason(if holds { Verdict::Yes } else { Verdict::TooDeep });
+        }
+        if depth > self.settings.limit {
+            return without_reason(Verdict::TooDeep);
+        }
+        self.work_out(key, is_own, depth, left)
+    }
+
+    /// What is known already.
+    fn look_up(&mut self, (goal, env): Asked, is_own: bool, left: u16) -> Option<Found> {
+        if !self.settings.use_known {
+            return None;
+        }
+        let (found, allowed, answer) = if is_own {
+            let &(found, allowed) = self.search.own.get(&(goal, env))?;
+            (found, allowed, None)
+        } else {
+            let table = self.table();
+            let id = table.find(self.terms.node(goal), goal, env)?;
+            let answer = table.get(id);
+            (answer.found, answer.allowed, Some(id))
+        };
+        // One that was too deep serves for everybody who may go no deeper, any other if it lies no deeper than allowed.
+        let serves = if found.verdict == Verdict::TooDeep {
+            left <= allowed
+        } else {
+            found.height <= left
+        };
+        if !serves {
+            return None;
+        }
+        self.counts.hits += 1;
+        self.search.height = self.search.height.max(found.height + 1);
+        if let Some(id) = answer {
+            self.note(Read::Answer(id));
+        }
+        Some(found)
+    }
+
+    fn work_out(&mut self, key: Asked, is_own: bool, depth: u16, left: u16) -> Found {
+        let (goal, env) = key;
+        self.counts.worked += 1;
+        let trials = self.counts.trials;
+        let at = self.search.stack.len();
+        self.search.stack.push(key);
+        let mark = self.mark();
+        let aside = self.put_aside();
+
+        let with_lifetimes = self.begin_with_placeholders(goal);
+        let under = self.for_lifetimes.placeholders;
+        let p = Pending { goal: with_lifetimes, env, depth, is_raw: false, above: None, floor: None, under };
+        let (worked_out, by, value) = self.work(with_lifetimes, &p);
+        let finished = value.and_then(|value| self.finished_value(value));
+        let is_open = value.is_some() && finished.is_none();
+        let verdict = if is_open && worked_out == Verdict::Yes {
+            Verdict::Maybe
+        } else {
+            worked_out
+        };
+
+        self.undo(mark.without_relations());
+        self.search.stack.pop();
+        let (lowest, mut height) = (self.search.lowest, self.search.height);
+        let mut reads = self.take_back(aside, worked_out);
+        let rests_on_open = lowest.is_below(at) && verdict != Verdict::No;
+        self.search.lowest.include(lowest);
+        self.search.height = self.search.height.max(if rests_on_open { height } else { height + 1 });
+        // All members of a cycle have one height, the highest they lead to outside of it and their number: so it does
+        // not matter where one came in.
+        if lowest == Lowest(Some(at)) {
+            let members = self.search.provisional.values().filter(|x| !x.lowest.is_below(at)).count() as u16;
+            height = height.saturating_add(members);
+            if members > 0 {
+                self.search.height = self.search.height.max(height.saturating_add(1));
+            }
+        }
+        let found = Found { verdict, by, value: finished, height };
+        if self.settings.note_reads {
+            let mut seen = FxHashSet::default();
+            reads.retain(|read| seen.insert(*read));
+        }
+        self.trace(|a| {
+            let value = found.value.map_or(String::new(), |v| a.show(v));
+            format!("{}= {verdict:?} {by:?} {} {value}", " ".repeat(at), a.show(goal))
+        });
+
+        // An answer that rests on a question still open is good only while that is open; a no would be one in any case.
+        if rests_on_open {
+            for other in self.search.provisional.values_mut().filter(|x| !x.lowest.is_below(at)) {
+                other.lowest = lowest;
+                other.is_plain &= verdict == Verdict::Yes;
+            }
+            let is_plain = self.counts.trials == trials;
+            self.search.provisional.insert(key, Provisional { found, lowest, is_plain });
+            return found;
+        }
+        self.end_cycle(at, found, is_own, left);
+        if !self.settings.use_known {
+            return found;
+        }
+        if is_own {
+            let is_better = |old: &(Found, u16)| old.0.verdict == Verdict::TooDeep && left > old.1;
+            if self.search.own.get(&key).is_none_or(is_better) {
+                self.search.own.insert(key, (found, left));
+            }
+        } else {
+            let answer = Answer::new(goal, env, found, left, reads.into());
+            let id = self.table().put(self.terms.node(goal), answer);
+            self.note(Read::Answer(id));
+        }
+        found
+    }
+    /// The cycle that begins with this answer ends here. If it holds, so does everybody on it, for each needs all the
+    /// others.
+    fn end_cycle(&mut self, at: usize, found: Found, is_own: bool, left: u16) {
+        if self.search.provisional.is_empty() {
+            return;
+        }
+        let mut members = vec![];
+        self.search.provisional.retain(|&key, x| {
+            let is_member = !x.lowest.is_below(at);
+            if is_member {
+                members.push((key, *x));
+            }
+            !is_member
+        });
+        let is_shared = !is_own && self.settings.use_known && !self.settings.note_reads;
+        if found.verdict != Verdict::Yes || !is_shared {
+            return;
+        }
+        for ((goal, env), member) in members {
+            if member.is_plain && member.found.verdict == Verdict::Yes && !self.is_about_own(goal) {
+                let found = Found { height: found.height, ..member.found };
+                self.table()
+                    .put(self.terms.node(goal), Answer::new(goal, env, found, left, Box::new([])));
+            }
+        }
+    }
+
+    fn put_aside(&mut self) -> Aside {
+        Aside {
+            lowest: std::mem::take(&mut self.search.lowest),
+            height: std::mem::take(&mut self.search.height),
+            reads: std::mem::take(&mut self.search.reads),
+            relations: std::mem::take(&mut self.for_lifetimes.relations),
+            lifetimes: std::mem::replace(&mut self.lifetimes, Lifetimes::Erased),
+            placeholders: std::mem::take(&mut self.for_lifetimes.placeholders),
+            first: std::mem::take(&mut self.first),
+            verdict_only: std::mem::replace(&mut self.verdict_only, true),
+            ran_deep: std::mem::take(&mut self.ran_deep),
+        }
+    }
+    /// Gives back what the goal has read.
+    fn take_back(&mut self, aside: Aside, verdict: Verdict) -> Vec<Read> {
+        self.search.lowest = aside.lowest;
+        self.search.height = aside.height;
+        self.for_lifetimes.relations = aside.relations;
+        self.for_lifetimes.placeholders = aside.placeholders;
+        self.lifetimes = aside.lifetimes;
+        self.first = aside.first;
+        self.verdict_only = aside.verdict_only;
+        self.ran_deep |= aside.ran_deep || verdict == Verdict::TooDeep;
+        std::mem::replace(&mut self.search.reads, aside.reads)
+    }
+    /// The placeholders of a goal count as made before all else, and each lifetime that was left out gets a variable
+    /// that can name none of them.
+    fn begin_with_placeholders(&mut self, goal: Term) -> Term {
+        let mut placeholders = 0;
+        if self.terms.has(goal, Flags::PLACEHOLDER) {
+            self.terms.visit(goal, &mut |t| {
+                if let Kind::Placeholder(i) = self.terms.kind(t) {
+                    placeholders = placeholders.max(i + 1);
+                }
+                true
+            });
+        }
+        if placeholders > 0 || matches!(self.terms.kind(goal), Kind::ForAll(_)) {
+            self.begin_to_relate();
+        }
+        self.for_lifetimes.placeholders = placeholders;
+        if placeholders > 0 {
+            self.with_lifetime_variables_at(goal, 0)
+        } else {
+            goal
+        }
+    }
+    /// The value of an associated type as others may use it; `None`: something in it is still open.
+    fn finished_value(&mut self, value: Term) -> Option<Term> {
+        let value = self.resolve(value);
+        let value = self.zonk(value);
+        if self.terms.has(value, Flags::VAR) {
+            None
+        } else if self.terms.has(value, Flags::LIFETIME_VAR) {
+            Some(self.terms.erase(value))
+        } else {
+            Some(value)
+        }
+    }
+
+    /// Works on a goal of one of the kinds that `Question` allows: the verdict, what it holds by, and the value of an
+    /// associated type.
+    pub(crate) fn work(&mut self, goal: Term, p: &Pending) -> (Verdict, Option<Source>, Option<Term>) {
+        match self.terms.kind(goal) {
+            Kind::Trait(_) | Kind::NotTrait(_) => {
+                let (candidate, saved) = match self.select(goal, p) {
+                    Selected::One(candidate, saved) => (candidate, saved),
+                    Selected::Ambiguous => return (Verdict::Maybe, None, None),
+                    Selected::None => return (Verdict::No, None, None),
+                    Selected::TooDeep => return (Verdict::TooDeep, None, None),
+                };
+                let verdict = if let Some(saved) = saved {
+                    match self.redo(*saved) {
+                        (Verdict::Maybe, rest) => self.work_on(rest).0,
+                        (verdict, _) => verdict,
+                    }
+                } else {
+                    let mut goals = vec![];
+                    if self.confirm(&candidate, goal, p, &mut goals) {
+                        self.work_on(goals).0
+                    } else {
+                        Verdict::No
+                    }
+                };
+                (verdict, Some(candidate.source), None)
+            }
+            Kind::Assoc(_) => match self.project(goal, p) {
+                Projected::Is(value, mut goals) => {
+                    let value = self.normalize(value, &p.deeper(), &mut goals);
+                    (self.work_on(goals).0, None, Some(value))
+                }
+                Projected::Rigid => (Verdict::Yes, None, Some(goal)),
+                Projected::Ambiguous => (Verdict::Maybe, None, None),
+                Projected::No => (Verdict::No, None, None),
+                Projected::TooDeep => (Verdict::TooDeep, None, None),
+            },
+            Kind::WellFormed => {
+                let mut goals = vec![];
+                self.well_formed(self.terms.child(goal, 0), p, &mut goals);
+                (self.work_on(goals).0, None, None)
+            }
+            Kind::ForAll(_) => {
+                self.in_for = true;
+                self.wants_first = true;
+                let verdict = self.work_on_one(p.with(goal)).0;
+                self.in_for = false;
+                let by = match std::mem::take(&mut self.first) {
+                    Choice::Is(source) => Some(source),
+                    Choice::Undecided | Choice::Nothing => None,
+                };
+                (verdict, by, None)
+            }
+            kind => unreachable!("`Question` does not allow {kind:?}"),
+        }
+    }
+}
+
+fn swap_placeholders(terms: &mut Terms, term: Term, from: &[Term], to: &[Term]) -> Term {
+    terms.map(term, &mut |terms, t, _| {
+        if !terms.has(t, Flags::PLACEHOLDER) {
+            return Some(t);
+        }
+        from.iter().position(|&f| f == t).map(|i| to[i])
+    })
+}
