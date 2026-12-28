@@ -349,8 +349,6 @@ class Steps:
         self.add("realcrates-O", f"python3 tools/realcrates.py {self.compiler} -O -j {self.jobs}")
         # And with all that they need, as cargo builds them.
         self.add("trees", f"python3 tools/realcrates.py {self.compiler} --trees -j {self.jobs}", limit=False)
-        # The same with the borrow checker.
-        self.add("trees-borrowck", f"python3 tools/realcrates.py {self.compiler} --trees --borrowck -j {self.jobs}", limit=False)
         # Their own tests, of a few crates.
         # They set limits of their own: a crate may take longer than a test, and so may the library made by a debug compiler.
         # Foreign code only runs shut in, for which Linux needs bwrap.

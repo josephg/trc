@@ -16,6 +16,8 @@ import re
 import subprocess
 import tempfile
 
+import borrowcheck
+
 PRELUDE = """#![allow(warnings)]
 use std::{future::Future, rc::Rc, cell::RefCell, collections::HashMap, borrow::Cow};
 fn any<T>() -> T { loop {} }
@@ -236,6 +238,7 @@ def main():
     parser.add_argument("--nll", action="store_true")
     parser.add_argument("--tmp")
     args = parser.parse_args()
+    borrowcheck.or_not_run()
     directory = args.tmp or tempfile.mkdtemp(prefix="loanfuzz")
     os.makedirs(directory, exist_ok=True)
     counts = collections.Counter()

@@ -80,8 +80,7 @@ def tried(compiler, file, library, target):
         with tempfile.TemporaryDirectory() as folder:
             name = re.sub(r"\W", "_", os.path.basename(file).removesuffix(".rs"))
             own = options(file)
-            # Programs that the borrow checker refuses do anything.
-            words = [*own, "-C", "borrowck=yes", *target, file, "--out-dir", folder, *(() if "--crate-name" in own else ("--crate-name", name))]
+            words = [*own, *target, file, "--out-dir", folder, *(() if "--crate-name" in own else ("--crate-name", name))]
             if library:
                 words += ["--crate-type", "lib", "--emit=metadata,link"]
             calls = [("L" if library else "P", words)]

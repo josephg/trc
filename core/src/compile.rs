@@ -640,8 +640,8 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         named_crates: Default::default(),
         old: Phase::new(pre::Old::default()),
         libopt: o.libopt,
-        bck: if plan.making { 0 } else { o.bck },
-        nll: o.nll,
+        bck: 0,
+        nll: false,
         ub: if plan.making { !o.bare } else { o.asserts && !o.routines },
         opt: if plan.making {
             opt::Opt { on: o.opt.on & !opt::WRAP | if o.bare { opt::WRAP } else { 0 }, ..o.opt }

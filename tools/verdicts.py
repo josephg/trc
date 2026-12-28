@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 
+import borrowcheck
 import mutfuzz
 import rustversion
 
@@ -162,6 +163,7 @@ def main():
     parser.add_argument("--keep", help="a folder for the programs about which we disagree")
     parser.add_argument("--answers", default=f"{ROOT}/target/verdicts/{rustversion.VERSION}.json", help="where the answers of rustc are kept")
     args = parser.parse_args()
+    borrowcheck.or_not_run()
     compiler, judge = os.path.abspath(args.compiler), Judge(args.answers)
     sources = {"invariants": invariants, "loans": loans, "ui": ui, "ui-rest": lambda: ui(True), "must_hold": lambda: invariants("must_hold")}
 

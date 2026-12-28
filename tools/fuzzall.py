@@ -95,7 +95,7 @@ APART = {'imagefuzz', 'rulefuzz'}  # makes an image of the library for each case
 NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
 NO_O = 'projectfuzz', 'opaquefuzz -- -O', 'opaquefuzz --split -- -O', 'loanfuzz --nll', 'regfuzz --passes', 'mutfuzz', 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'borrowfuzz', *(f'cratefuzz{x}' for x in ('', ' (wasm)', f' {OF}', f' {OF} (wasm)')) # these four choose their options themselves
 OF_LOANS = 'borrowfuzz', 'lendfuzz', 'loanfuzz --nll'  # with these there is nothing but what the borrow checker tells
-def missing(m): return ['the borrow checker: DERUST_BORROWCK=yes'] if m in OF_LOANS and not borrowcheck.ON else [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
+def missing(m): return ['a borrow checker, which derust has not for now'] if m in OF_LOANS and not borrowcheck.ON else [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
 class Json:
     """A file that several processes change."""
     def __init__(s, f): s.f = f

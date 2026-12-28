@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""tools/manyfiles.py [-n RUNS] [--large] [--borrowck] COMPILER..: how long crates of many files take.
+"""tools/manyfiles.py [-n RUNS] [--large] COMPILER..: how long crates of many files take.
 
 Nobody writes files of 100,000 lines: what counts is a crate of hundreds or thousands of files with about 1000 lines each. These are
 generated programs of bench/inputs, cut into files by tools/cutfile.py: SMALL has some 200 files in two crates, for each landing; LARGE
 two crates of some 1000 files. A few modules cannot be cut and stay longer. Each comes from `r..`, traits and generics at the rates of
 real Rust, and `n..`, which uses the library a lot.
 
-For each compiler: wall time with 8 threads, the compilers by turns and in random order, and instructions with one thread. The borrow
-checker is off unless --borrowck is given. The layout of the code alone moves times by up to 5 %, instructions by next to nothing.
+For each compiler: wall time with 8 threads, the compilers by turns and in random order, and instructions with one thread. The layout of the code alone moves times by up to 5 %, instructions by next to nothing.
 Runs in the folder with target/; the programs are made there once, in target/bench/files. Other tools import `tree`, SMALL and LARGE."""
 import argparse
 import os
@@ -78,11 +77,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-n", type=int, default=15, help="runs of each compiler")
     parser.add_argument("--large", action="store_true", help="the crates of a thousand files as well")
-    parser.add_argument("--borrowck", action="store_true", help="with the borrow checker")
     parser.add_argument("compilers", nargs="+")
     args = parser.parse_args()
     compilers = [os.path.abspath(x) for x in args.compilers]
-    options = ["-C", f"borrowck={'yes' if args.borrowck else 'no'}"]
+    options = ["-C", "borrowck=no"]  # older ones may have one
     with tempfile.TemporaryDirectory(dir="target") as folder:
         out = f"{folder}/out"
         for name in SMALL + (LARGE if args.large else []):
