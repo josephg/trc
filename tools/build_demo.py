@@ -13,7 +13,7 @@ begins without one. An edit changes a number in a body that runs or could run, e
 least of the rounds in seconds, then the memory of the process that stays. After each edit the program must still run and say the same as that of cargo.
 
 The projects are clones in $DEMO (/scratch/derust/build-demo), fetched before; `bigtree` is tests/bigtree, whose libraries are all of the registry, so that
-it has no edit in a library; ratatui is a workspace of libraries, without a program."""
+it has no edit in a library; the programs of ratatui want a terminal and are not run."""
 import argparse
 import collections
 import glob
