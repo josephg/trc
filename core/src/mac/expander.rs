@@ -259,7 +259,7 @@ impl<'g> X<'g> {
     pub fn call(&mut self, p: u32) -> Expansion {
         let g = self.g;
         let Call { found, name, open } = self.find(p);
-        let m = found.unwrap_or_else(|| Found::Shared(self.tucked(p, name)));
+        let m = found.unwrap_or_else(|| self.tucked(p, name));
         if self.depth >= g.limit() {
             fail(name, format!("recursion limit reached while expanding `{}!`", g.name(g.tok(name).payload())));
         }

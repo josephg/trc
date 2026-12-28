@@ -11,7 +11,7 @@ pub const CORE: u32 = 0;
 pub enum Found {
     /// Of a crate: these stay.
     Shared(&'static Macro),
-    /// One in `X::locals`, which may go while it is expanded.
+    /// One of a body, as those in `X::locals`: it may go while it is expanded.
     Local(Rc<Macro>),
 }
 
@@ -498,7 +498,7 @@ impl<'g> X<'g> {
     /// bodies are compiled here, too.
     #[cold]
     #[inline(never)]
-    pub(super) fn tucked(&self, p: u32, q: u32) -> &'static Macro {
+    pub(super) fn tucked(&self, p: u32, q: u32) -> Found {
         let g = self.g;
         let sym = g.tok(q).payload();
         let ours = p == q || p + 2 == q && g.tok(p) == kw(s::CRATE);
@@ -512,7 +512,7 @@ impl<'g> X<'g> {
             .flat_map(|c| c.base..c.base + c.n)
             .filter(|i| is(*i) && crate::collect::item_attr(g, *i, "macro_export").is_some());
         let Some(i) = at.next() else { self.missing(q) };
-        Box::leak(Box::new(define(g, sym, rules(g, i).open, DefinedIn::Items, 0)))
+        Found::Local(Rc::new(define(g, sym, rules(g, i).open, DefinedIn::Items, 0)))
     }
     pub fn missing(&self, q: u32) -> ! {
         let n = self.g.name(self.g.tok(q).payload());
