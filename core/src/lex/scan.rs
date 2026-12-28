@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering::*};
 
 /// Punctuation that needs no look at anything else, by its first byte.
 #[derive(Clone, Copy)]
+#[repr(align(4))] // so its place in the table is found by a shift
 struct Punct {
     /// The kind of the token, or 0.
     alone: u8,
@@ -164,11 +165,11 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
                 b'}' => self.close(state, &mut cur, st, k::RC, k::LC)?,
                 b'[' => self.open(state, &mut cur, st, k::LB),
                 b']' => self.close(state, &mut cur, st, k::RB, k::LB)?,
-                b'/' if next == b'/' => cur = self.line_comment(state, cur, st)?,
+                b'/' if next == b'/' => self.line_comment(state, &mut cur, st)?,
                 b'/' if next == b'*' => cur = self.block_comment(state, cur, st)?,
                 b'/' if next == b'=' => self.push_two(state, &mut cur, k::DIVEQ, st),
                 b'/' => self.push(state, &mut cur, k::SLASH, st),
-                b'"' => cur = self.string(state, cur, st)?,
+                b'"' => self.string(state, &mut cur, st)?,
                 b'\'' => cur = self.quote(state, cur, st, next)?,
                 128.. => cur = self.wide(state, cur, st)?,
                 b'!' => self.bang(state, &mut cur, st, next),
@@ -327,37 +328,45 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
     /// A bracket that must close one of the kind `opening`, which gets the distance to it.
     #[inline(always)]
     fn close(&self, state: &mut State, cur: &mut Cursor, st: usize, closing: u32, opening: u32) -> Result<(), LexErr> {
-        let partner = state.open.pop();
-        if partner.is_none_or(|o| self.token(o as usize) != opening) {
-            self.no_partner(state, partner, st, closing)?;
+        let Some(o) = state.open.pop() else {
+            *cur = self.close_loose(state, *cur, st, closing)?;
+            return Ok(());
+        };
+        if self.token(o as usize) != opening {
+            return Err(self.wrong_partner(state, o, st));
         }
         if state.doc.next == cur.n {
             return Err(LexErr(state.doc.at, NOTHING));
         }
-        match partner {
-            Some(o) => self.out[o as usize].store(tok(opening, cur.n as u32 - o), Relaxed),
-            None => state.loose.iter_mut().for_each(|l| l.close.push(cur.n as u32)),
-        }
+        self.out[o as usize].store(tok(opening, cur.n as u32 - o), Relaxed);
         self.push(state, cur, closing, st);
         Ok(())
     }
-    /// A `}` may close what another chunk opens. Else the bracket at `st` is an error, as `partner` is of another kind
-    /// or none.
+    /// Nothing is open here: a `}` may close what another chunk opens.
     #[cold]
     #[inline(never)]
-    fn no_partner(&self, state: &State, partner: Option<u32>, st: usize, closing: u32) -> Result<(), LexErr> {
-        match partner {
-            None if closing == k::RC && state.loose.is_some() => Ok(()),
-            None => Err(LexErr(st, UNMATCHED)),
-            Some(_) => {
-                let open = state.open.iter().chain(&partner);
-                let kinds = open.map(|o| self.token(*o as usize).kind()).collect();
-                Err(wrong_bracket(self.src, st, self.end, kinds))
-            }
+    fn close_loose(&self, state: &mut State, mut cur: Cursor, st: usize, closing: u32) -> Result<Cursor, LexErr> {
+        let Some(loose) = state.loose.as_mut().filter(|_| closing == k::RC) else {
+            return Err(LexErr(st, UNMATCHED));
+        };
+        if state.doc.next == cur.n {
+            return Err(LexErr(state.doc.at, NOTHING));
         }
+        loose.close.push(cur.n as u32);
+        self.push(state, &mut cur, closing, st);
+        Ok(cur)
+    }
+    /// The bracket at `st` cannot close the innermost one, which is token `last`.
+    #[cold]
+    #[inline(never)]
+    fn wrong_partner(&self, state: &State, last: u32, st: usize) -> LexErr {
+        let open = state.open.iter().chain([&last]);
+        let kinds = open.map(|o| self.token(*o as usize).kind()).collect();
+        wrong_bracket(self.src, st, self.end, kinds)
     }
 
-    fn line_comment(&self, state: &mut State, mut cur: Cursor, st: usize) -> Result<Cursor, LexErr> {
+    #[inline(always)]
+    fn line_comment(&self, state: &mut State, cur: &mut Cursor, st: usize) -> Result<(), LexErr> {
         let src = self.src;
         let is_doc = src[st + 2] == b'/' && src[st + 3] != b'/' || src[st + 2] == b'!';
         // To the next newline.
@@ -366,30 +375,28 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
             cur.tail = cur.base + newlines.trailing_zeros() as usize;
             cur.starts &= !0 << newlines.trailing_zeros();
         } else {
-            cur = self.behind_line(cur);
+            self.behind_line(cur);
         }
         if is_doc {
             let before_newline = src[cur.tail] == b'\n' && src[cur.tail - 1] == b'\r';
-            cur = self.documentation(state, cur, st, cur.tail - before_newline as usize)?;
-            self.note_block(&cur, cur.tail, 0);
+            cur.n += self.documentation(state, cur.n, st, cur.tail - before_newline as usize)?;
+            self.note_block(cur, cur.tail, 0);
         }
-        Ok(cur)
+        Ok(())
     }
     /// Goes to the first newline behind this block.
     #[inline(always)]
-    fn behind_line(&self, mut cur: Cursor) -> Cursor {
+    fn behind_line(&self, cur: &mut Cursor) {
         loop {
             cur.base += 64;
             if cur.base >= self.end {
                 (cur.tail, cur.starts) = (self.end, 0);
-                return cur;
+                return;
             }
             let (_, _, newlines) = classify(block(self.src, cur.base));
             if newlines != 0 {
                 cur.tail = cur.base + newlines.trailing_zeros() as usize;
-                let tail = cur.tail;
-                self.load(&mut cur, tail, 0);
-                return cur;
+                return self.load(cur, cur.tail, 0);
             }
         }
     }
@@ -414,14 +421,15 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
             }
         }
         if src[st + 2] == b'!' || src[st + 2] == b'*' && !matches!(src[st + 3], b'*' | b'/') {
-            cur = self.documentation(state, cur, st, p - 2)?;
+            cur.n += self.documentation(state, cur.n, st, p - 2)?;
         }
         self.go_on(&mut cur, p);
         Ok(cur)
     }
-    /// The documentation comment at `st`, whose text ends at `e`. For macros it is an attribute.
-    fn documentation(&self, state: &mut State, mut cur: Cursor, st: usize, e: usize) -> Result<Cursor, LexErr> {
-        let n = cur.n;
+    /// The documentation comment at `st`, whose text ends at `e`, behind `n` tokens. For macros it is an attribute:
+    /// returns how many tokens that has.
+    #[inline(always)]
+    fn documentation(&self, state: &mut State, n: usize, st: usize, e: usize) -> Result<usize, LexErr> {
         let all = state.loose.as_ref().is_some_and(|l| l.docs);
         // Never if this comes right behind another one that is about something.
         let inside = all || state.in_macro();
@@ -447,7 +455,7 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
         let Some(made) = made else {
             self.check_last_doc(state, n)?;
             state.doc = LastDoc { next: n, at: st };
-            return Ok(cur);
+            return Ok(0);
         };
         if POS {
             if let Some(v) = &mut state.pos {
@@ -459,10 +467,10 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
                 .iter()
                 .for_each(|place| place.store(st as u32, Relaxed));
         }
-        cur.n += made;
-        Ok(cur)
+        Ok(made)
     }
     /// A `;` alone is nothing that a comment can be about. Looked at late, as there are many of them.
+    #[inline(always)]
     fn check_last_doc(&self, state: &State, n: usize) -> Result<(), LexErr> {
         if state.doc.next >= n {
             return Ok(());
@@ -487,16 +495,16 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
     }
     /// Goes on behind a literal that ends at `e`, which may have a suffix.
     #[inline(always)]
-    fn behind_literal(&self, state: &mut State, mut cur: Cursor, mut e: usize) -> Result<Cursor, LexErr> {
+    fn behind_literal(&self, state: &mut State, cur: &mut Cursor, mut e: usize) -> Result<(), LexErr> {
         if starts_name(self.src[e]) || self.src[e] > 127 {
             let end = suffix(self.src, e)?;
             if end > e {
-                self.push(state, &mut cur, odd::SUFFIX, e);
+                self.push(state, cur, odd::SUFFIX, e);
             }
             e = end;
         }
-        self.go_on(&mut cur, e);
-        Ok(cur)
+        self.go_on(cur, e);
+        Ok(())
     }
     /// The symbol for the text `s..e` of a string literal.
     fn intern_string(&self, s: usize, e: usize) -> u32 {
@@ -512,10 +520,12 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
             (tok(k::BYTE, v), e)
         };
         self.push(state, &mut cur, t, st);
-        self.behind_literal(state, cur, e)
+        self.behind_literal(state, &mut cur, e)?;
+        Ok(cur)
     }
     /// A string whose quote is at `st`. What tells its kind stands before it, and was taken for a name.
-    fn string(&self, state: &mut State, mut cur: Cursor, st: usize) -> Result<Cursor, LexErr> {
+    #[inline(always)]
+    fn string(&self, state: &mut State, cur: &mut Cursor, st: usize) -> Result<(), LexErr> {
         let src = self.src;
         let (mut s, mut raw) = (st, false);
         if let Some(name) = self.name_before(cur.n, st) {
@@ -537,10 +547,10 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
             skip_str(src, s, st, self.end)?
         };
         if s != st {
-            self.pop(state, &mut cur);
+            self.pop(state, cur);
         }
         let kind = if s == st || src[s] == b'r' { k::STR } else { k::BSTR };
-        self.push(state, &mut cur, tok(kind, self.intern_string(s, e)), s);
+        self.push(state, cur, tok(kind, self.intern_string(s, e)), s);
         self.behind_literal(state, cur, e)
     }
     /// The character or the lifetime at `st`; `next`: the byte behind the quote.
@@ -565,7 +575,8 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
         } else {
             let (v, e) = quoted(src, st, st)?;
             self.push(state, &mut cur, tok(k::CHAR, v), st);
-            return self.behind_literal(state, cur, e);
+            self.behind_literal(state, &mut cur, e)?;
+            return Ok(cur);
         };
         self.push(state, &mut cur, tok(k::LIFE, sym), st);
         self.go_on(&mut cur, e);
@@ -669,7 +680,8 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
                 self.pop(state, &mut cur);
                 let kind = if kind == b"r" { k::STR } else { k::BSTR };
                 self.push(state, &mut cur, tok(kind, self.intern_string(s, e)), s);
-                return self.behind_literal(state, cur, e);
+                self.behind_literal(state, &mut cur, e)?;
+                return Ok(cur);
             }
             b"k" if self.strict && named(src, st + 1) => {
                 let (t, e) = forced(src, st + 1, self.syms)?;

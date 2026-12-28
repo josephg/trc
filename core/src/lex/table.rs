@@ -421,12 +421,17 @@ fn rd8(b: &[u8], p: usize) -> u64 {
     u64::from_le_bytes(*b[p..].first_chunk().expect("behind a text are zeros"))
 }
 
-#[inline]
+/// What the table knows the text of `n` bytes at `p` by. Most names are short: then it is the text itself.
+#[inline(always)]
 pub fn key_of(b: &[u8], p: usize, n: usize) -> u64 {
     debug_assert!(n != 0, "an empty text has no key");
     if n <= 8 {
-        return rd8(b, p) & (u64::MAX >> (64 - 8 * n as u32));
+        rd8(b, p) & (u64::MAX >> (64 - 8 * n as u32))
+    } else {
+        long_key(b, p, n)
     }
+}
+fn long_key(b: &[u8], p: usize, n: usize) -> u64 {
     // The length goes into the last factor: next to the text it could make up for another letter.
     let mut h = K1;
     let mut q = p;
