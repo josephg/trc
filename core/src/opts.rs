@@ -114,6 +114,8 @@ pub struct Opts {
     pub bare: bool,
     /// `--out-dir`, which is made if it is not there.
     pub dir: String,
+    /// Where libraries are looked for (`-L`), for `image::DIRS`.
+    pub dirs: Vec<String>,
     /// The program or library that a file for make is about.
     pub about: String,
 }
@@ -995,6 +997,10 @@ pub fn parse(args: &[String]) -> Opts {
         rmeta: String::new(),
         dep: last("--dep-info").unwrap_or("").into(),
         dir: String::new(),
+        dirs: all("-L")
+            .iter()
+            .map(|d| d.split_once('=').map_or(*d, |d| d.1).to_string())
+            .collect(),
         ll: String::new(),
         about: String::new(),
         name,
@@ -1002,12 +1008,7 @@ pub fn parse(args: &[String]) -> Opts {
     if !matches!(o.edition.as_str(), "2015" | "2018" | "2021" | "2024") {
         bad(format!("unknown edition `{}`", o.edition));
     }
-    *crate::image::DIRS.lock().unwrap() = all("-L")
-        .iter()
-        .map(|d| d.split_once('=').map_or(*d, |d| d.1).to_string())
-        .collect();
-    let mut silent = vec![];
-    let mut in_prelude = vec![];
+    let (mut silent, mut in_prelude, mut of_std) = (vec![], vec![], Vec::<&'static str>::new());
     for e in all("--extern") {
         // `[priv,noprelude,..:]name[=file]`
         let (n, f) = e.split_once('=').unwrap_or((e, ""));
@@ -1023,12 +1024,9 @@ pub fn parse(args: &[String]) -> Opts {
         } else {
             in_prelude.push(n);
         }
-        // Of the library, for the loop in `drive`.
+        // Of the library.
         if f.is_empty() && !alone && crate::realstd::NAMED.contains(&n) {
-            crate::realstd::WANTED
-                .lock()
-                .unwrap()
-                .push(crate::realstd::NAMED.iter().find(|x| **x == n).unwrap());
+            of_std.extend(crate::realstd::NAMED.iter().filter(|x| **x == n));
             continue;
         }
         let f = if !f.is_empty() {
@@ -1130,7 +1128,7 @@ pub fn parse(args: &[String]) -> Opts {
             orders.link = crate::linkargs::of(&given);
             let a = &orders.link;
             o.libs.extend(a.libs.iter().cloned());
-            crate::image::DIRS.lock().unwrap().extend(a.dirs.iter().cloned());
+            o.dirs.extend(a.dirs.iter().cloned());
         }
     }
     o.given = std::sync::Arc::new(orders);
@@ -1144,12 +1142,11 @@ pub fn parse(args: &[String]) -> Opts {
             crate::realstd::image(target, last("--rust-src"), o.opt.has(crate::opt::WRAP) && !o.asserts)
                 .unwrap_or_else(|e| failed(e)),
         );
-        let named = std::mem::take(&mut *crate::realstd::WANTED.lock().unwrap());
         for (n, c) in [("<test>", "derust_tests")]
             .into_iter()
             .filter(|_| test)
             .chain([("<macros>", "derust_macros")].into_iter().filter(|_| procmac && !test))
-            .chain(named.into_iter().map(|n| (n, n)))
+            .chain(of_std.into_iter().map(|n| (n, n)))
         {
             o.externs
                 .push((n.into(), crate::realstd::more(c).unwrap_or_else(|e| failed(e))));
@@ -1157,6 +1154,9 @@ pub fn parse(args: &[String]) -> Opts {
                 o.base = Some(b.unwrap_or_else(|e| failed(e)));
             }
         }
+    } else {
+        // For the loop in `drive`.
+        crate::realstd::WANTED.lock().unwrap().extend(of_std);
     }
     o.about = [&o.bin, &o.rlib, &o.rmeta]
         .into_iter()

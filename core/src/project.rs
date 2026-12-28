@@ -1,10 +1,11 @@
 //! Compiles a whole project in one process: libraries, macros, build scripts and programs, from a plan of all calls.
-//! docs/design/engine.md; how the crates share the tables is in shared.rs.
-//!
-//! `DERUST_TREE` names a file with one call a line, its arguments parted by 0x1f, each crate after those it needs; an
-//! argument that begins with 0x1e is a variable of the environment, one with 0x1d the directory. All are libraries;
-//! the program is the call itself. `DERUST_WORLD` names a file with a whole build: each line begins with `L` for a
-//! library, `P` for a program or `R` for one to run (a build script), and which lines have to be done before it.
+//! docs/design/engine.md; how the crates share the tables is in shared.rs. `DERUST_TREE` names a file with one call a
+//! line, its arguments parted by 0x1f, each crate after those it needs; an argument that begins with 0x1e is a variable
+//! of the environment, with 0x1b for each 0x1f in its value, one with 0x1d the directory. All are libraries; the
+//! program is the call itself. `DERUST_WORLD` names a file with a whole build: each line begins with `L` for a library,
+//! `P` for a program, `R` for one to run (a build script) or `O` for such a one whose output is still there, and which
+//! lines have to be done before it. An argument that begins with 0x1c says which build script's output counts for the
+//! call too, see `script.rs` in `plan/`: that is not known when the plan is made.
 use crate::util::VArr;
 use crate::{
     bodies::Order,
@@ -18,6 +19,7 @@ use crate::{
     util,
     util::SetOnce,
 };
+use derust_plan::script::{heard, Hears, Told};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -534,6 +536,14 @@ enum Kind {
     Program,
     /// A program to run, for what it writes.
     Run,
+    /// The same, that has run before and need not again.
+    Old,
+}
+impl Kind {
+    /// Is it no crate, but the run of a build script?
+    fn is_script(self) -> bool {
+        matches!(self, Kind::Run | Kind::Old)
+    }
 }
 struct Call {
     o: opts::Opts,
@@ -543,28 +553,25 @@ struct Call {
     needs: Vec<usize>,
     /// Does it want debug information?
     debug: bool,
-    /// Of `Run`: the program and its arguments.
+    /// Of `Run`: the program and its arguments. Else those of the compiler.
     words: Vec<String>,
+    /// What it gets from build scripts besides.
+    hears: Vec<Hears>,
+}
+/// What a crate is compiled with, once the build scripts that it hears from have run.
+struct Known {
+    o: opts::Opts,
+    env: &'static Env,
+    /// The words and variables that came from these.
+    more: (Vec<String>, Vec<(String, String)>),
 }
 
 fn calls(path: &str, world: bool) -> Result<Vec<Call>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("couldn't read the plan `{path}`: {e}"))?;
     let _ = PLAN.set(text.clone());
+    let l: Vec<Call> = text.lines().map(|l| call(l.split('\x1f'), world)).collect();
     // What one call says of directories holds for all: the paths in them are unlike anyway.
-    let mut dirs = std::mem::take(&mut *image::DIRS.lock().unwrap());
-    let l = text
-        .lines()
-        .map(|l| {
-            let c = call(l.split('\x1f'), world);
-            for d in std::mem::take(&mut *image::DIRS.lock().unwrap()) {
-                if !dirs.contains(&d) {
-                    dirs.push(d);
-                }
-            }
-            c
-        })
-        .collect();
-    *image::DIRS.lock().unwrap() = dirs;
+    l.iter().for_each(|c| image::look_in(&c.o.dirs));
     Ok(l)
 }
 fn call<'a>(mut parts: impl Iterator<Item = &'a str>, world: bool) -> Call {
@@ -573,25 +580,29 @@ fn call<'a>(mut parts: impl Iterator<Item = &'a str>, world: bool) -> Call {
         kind = match parts.next() {
             Some("L") => Kind::Lib,
             Some("R") => Kind::Run,
+            Some("O") => Kind::Old,
             _ => Kind::Program,
         };
         needs = parts.next().unwrap_or("").split(' ').filter_map(|n| n.parse().ok()).collect();
     }
-    let (mut env, mut words) = (Env::default(), vec![]);
+    let (mut env, mut words, mut hears) = (Env::default(), vec![], vec![]);
     for a in parts {
         match a.chars().next() {
-            Some('\x1e') => env.vars.extend(a[1..].split_once('=').map(|x| (x.0.into(), x.1.into()))),
+            Some('\x1c') => hears.extend(Hears::parse(&a[1..])),
+            Some('\x1e') => env
+                .vars
+                .extend(a[1..].split_once('=').map(|x| (x.0.into(), x.1.replace('\x1b', "\x1f")))),
             Some('\x1d') => env.dir = a[1..].into(),
             _ => words.push(a.to_string()),
         }
     }
-    let args = if kind == Kind::Run {
+    let args = if kind.is_script() {
         vec!["x.rs".to_string()]
     } else {
         words.clone()
     };
     let o = opts::parse(args.leak());
-    Call { debug: o.lines, o, env: Box::leak(Box::new(env)), kind, needs, words }
+    Call { debug: o.lines, o, env: Box::leak(Box::new(env)), kind, needs, words, hears }
 }
 
 /// The same for what call `c` may read: the package, without what has programs of its own.
@@ -650,7 +661,7 @@ const FIRST_BUILD: usize = shared::ITEMS / 4 * 3;
 /// About how much text each call reads.
 fn sizes(all: &[Call]) -> Vec<usize> {
     let size = |c: &Call| {
-        if c.kind == Kind::Run {
+        if c.kind.is_script() {
             0
         } else {
             text_of(c) + (64 << 10)
@@ -716,6 +727,10 @@ const AGAIN: i32 = 75;
 struct Project {
     /// See `G::ground`.
     ground: Arc<G>,
+    /// What the build script of each call has said, when it ran last.
+    told: Vec<Mutex<Option<Arc<Told>>>>,
+    /// See `Project::know`.
+    known: Vec<Mutex<Option<Arc<Known>>>>,
     /// What is known of each call's crate, once it was read. Nobody else but the crates above holds it: one that is
     /// replaced goes when they are.
     crates: Vec<Mutex<Option<Arc<G>>>>,
@@ -757,6 +772,45 @@ struct Project {
     times: [AtomicUsize; 4],
 }
 impl Project {
+    /// The words and variables that call `i` gets from build scripts, which have run.
+    fn told_to(&self, i: usize) -> (Vec<String>, Vec<(String, String)>) {
+        let hears = &self.all[i].hears;
+        let told: HashMap<usize, Arc<Told>> = hears
+            .iter()
+            .filter_map(|h| Some((h.run(), self.told[h.run()].lock().unwrap().clone()?)))
+            .collect();
+        let nothing = Told::default();
+        heard(hears, |run| told.get(&run).map_or(&nothing, |t| t))
+    }
+    /// What crate `i` is compiled with, by what build scripts have said last.
+    fn know(&self, i: usize) -> Result<Arc<Known>, Stop> {
+        let c = &self.all[i];
+        let more = self.told_to(i);
+        let mut known = self.known[i].lock().unwrap();
+        if let Some(k) = known.as_ref().filter(|k| k.more == more) {
+            return Ok(k.clone());
+        }
+        let k = if more.0.is_empty() && more.1.is_empty() {
+            Known { o: c.o.clone(), env: c.env, more }
+        } else {
+            let words: Vec<String> = c.words.iter().chain(&more.0).cloned().collect();
+            let mut o = opts::parse(&words);
+            image::look_in(&o.dirs);
+            // What the project has made of the options holds for these as well.
+            (o.externs, o.base) = (c.o.externs.clone(), c.o.base.clone());
+            (o.lines, o.symbols) = (c.o.lines, c.o.symbols);
+            let mut env = Env { vars: c.env.vars.clone(), dir: c.env.dir.clone() };
+            env.vars.extend(more.1.iter().cloned());
+            Known { o, env: Box::leak(Box::new(env)), more }
+        };
+        let k = Arc::new(k);
+        *known = Some(k.clone());
+        Ok(k)
+    }
+    /// The same, for a crate that has been read.
+    fn known(&self, i: usize) -> Arc<Known> {
+        self.known[i].lock().unwrap().clone().expect("a crate that was read is known")
+    }
     /// The libraries that call `i` names: name and call; and its crates of macros.
     fn externs(&self, i: usize) -> Result<(Vec<(String, usize)>, Vec<pm::Lib>), String> {
         let (mut libs, mut procs) = (vec![], vec![]);
@@ -772,7 +826,7 @@ impl Project {
     }
     /// Compiles crate `i`: a library up to its signatures, and its bodies are checked if `checks`; or a program.
     fn compile(&self, i: usize, lib: bool) -> Result<(), Stop> {
-        let c = &self.all[i];
+        let c = self.know(i)?;
         // Libraries come side by side, each on one thread; the program has all.
         let mut own = opts::Opts {
             threads: if lib { 1 } else { self.threads },
@@ -824,7 +878,7 @@ impl Project {
                     below,
                     sees,
                     env: Some(c.env),
-                    debug: Some(c.debug),
+                    debug: Some(self.all[i].debug),
                     only_lib: lib,
                 })
             });
@@ -921,6 +975,7 @@ pub fn run(path: &str, o: &opts::Opts, world: bool) -> i32 {
         kind: if o.lib { Kind::Lib } else { Kind::Program },
         needs: vec![],
         words: vec![],
+        hears: vec![],
         env: Box::leak(Box::new(Env {
             vars: std::env::vars()
                 .filter(|x| x.0.starts_with("CARGO_") || x.0 == "OUT_DIR")
@@ -1188,7 +1243,7 @@ impl Project {
             // What did not come to its end has to be done in any case.
             let was = self.due.lock().unwrap()[i];
             due[i] = due[i].max(if ended { Need::Nothing } else { was });
-            if self.all[i].kind == Kind::Run {
+            if self.all[i].kind.is_script() {
                 continue;
             }
             // One that was never read has no files, and is due.
@@ -1268,7 +1323,8 @@ impl Project {
     fn serve(&'static self, mut last: i32) -> i32 {
         pm::stay();
         self.stays.store(true, Relaxed);
-        println!("built {last} 0");
+        opts::end_of_report();
+        println!("built {} 0", crate::internal::tell(last));
         for l in std::io::stdin().lines() {
             match l.as_deref() {
                 Ok("build") => {
@@ -1281,7 +1337,8 @@ impl Project {
                     crate::codes::forget();
                     last = self.again(last);
                     opts::end_of_report();
-                    println!("built {last} {:.2}", start.elapsed().as_secs_f64() * 1e3);
+                    let code = crate::internal::tell(last);
+                    println!("built {code} {:.2}", start.elapsed().as_secs_f64() * 1e3);
                     if last == AGAIN {
                         pm::end();
                         return last;
@@ -1349,6 +1406,7 @@ impl Project {
             Kind::Lib => ("front", self.compile(i, true)),
             Kind::Program => ("program", self.compile(i, false)),
             Kind::Run => ("run", self.execute(i)),
+            Kind::Old => ("old", self.hear_again(i)),
         };
         self.say(what, i, began);
         if let Err(e) = r {
@@ -1376,35 +1434,51 @@ impl Project {
             self.ask(k);
         }
     }
+    /// Notes what the script of call `i` said when it ran.
+    fn hear(&self, i: usize, said: &str) -> Result<(), Stop> {
+        let c = &self.all[i];
+        let out = c.env.vars.get("OUT_DIR").map_or("", |d| d);
+        let told = Told::parse(said, std::path::Path::new(out), &c.words[0]).map_err(|e| {
+            opts::error(&e.to_string(), "");
+            Stop::Failed
+        })?;
+        *self.told[i].lock().unwrap() = Some(Arc::new(told));
+        Ok(())
+    }
+    fn hear_again(&self, i: usize) -> Result<(), Stop> {
+        let out = self.all[i].env.vars.get("OUT_DIR").map_or("", |d| d);
+        let said = std::fs::read(format!("{out}/../output")).unwrap_or_default();
+        self.hear(i, &String::from_utf8_lossy(&said))
+    }
     /// Runs the program of call `i`. What it prints goes where cargo puts it.
     fn execute(&self, i: usize) -> Result<(), Stop> {
         let c = &self.all[i];
         let mut p = std::process::Command::new(&c.words[0]);
-        p.args(&c.words[1..]).envs(&c.env.vars).current_dir(&c.env.dir);
+        let told = self.told_to(i);
+        p.args(&c.words[1..]).envs(&c.env.vars).envs(told.1).current_dir(&c.env.dir);
         for (name, _) in c.env.vars.iter().filter(|x| x.1.contains("--jobserver-")) {
             match crate::jobs::flags(self.threads) {
                 Some(flags) => p.env(name, flags),
                 None => p.env_remove(name),
             };
         }
-        if let Some(dir) = c.env.vars.get("OUT_DIR") {
-            let _ = std::fs::create_dir_all(dir);
-            if let Ok(f) = std::fs::File::create(format!("{dir}/../output")) {
-                p.stdout(f);
-            }
-        }
+        let out = c.env.vars.get("OUT_DIR").cloned().unwrap_or_default();
+        let _ = std::fs::create_dir_all(&out);
         let fails = |e: String| {
             opts::error(&format!("cannot run `{}`: {e}", c.words[0]), "");
             Stop::Failed
         };
-        p.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        p.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
         let r = util::start(&mut p)
             .and_then(|c| c.wait_with_output())
             .map_err(|e| fails(e.to_string()))?;
         if !r.status.success() {
             return Err(fails(format!("{}\n{}", r.status, String::from_utf8_lossy(&r.stderr))));
         }
-        Ok(())
+        let _ = std::fs::write(format!("{out}/../output"), &r.stdout);
+        self.hear(i, &String::from_utf8_lossy(&r.stdout))
     }
     fn table(&self, i: usize) -> Arc<G> {
         self.crates[i]
@@ -1419,16 +1493,29 @@ impl Project {
         crate::compile::check_some(&self.table(i), &l)?;
         // Else they are checked again the next time, whatever has changed then.
         self.fns[i].lock().unwrap().clear();
-        Ok(())
+        // They may ask for other files now.
+        Self::note_read(&self.table(i), &self.known(i).o)
     }
     fn link_again(&self, i: usize) -> Result<(), Stop> {
-        drive::link_again(&self.table(i), &self.all[i].o, self.threads)
+        drive::link_again(&self.table(i), &self.known(i).o, self.threads)
+    }
+    /// Writes down which files a library was read from, if somebody asks. That is known when its bodies are, too.
+    fn note_read(g: &G, o: &opts::Opts) -> Result<(), Stop> {
+        if o.dep.is_empty() {
+            return Ok(());
+        }
+        std::fs::write(&o.dep, load::dep_info(g, &o.about)).map_err(|e| {
+            opts::error(&format!("error writing dependencies to `{}`: {e}", o.dep), "");
+            Stop::Failed
+        })
     }
     /// Checks the bodies of crate `i`.
     fn check(&'static self, i: usize) {
         let g = self.table(i);
         let began = self.now();
-        match caught(g.win.no, || drive::check(&g, &self.all[i].o, self.threads)) {
+        let known = self.known(i);
+        match caught(g.win.no, || drive::check(&g, &known.o, self.threads).and_then(|()| Self::note_read(&g, &known.o)))
+        {
             Ok(()) => self.ended[i].store(true, Relaxed),
             Err(e) => self.fail(i, e),
         }
@@ -1447,7 +1534,7 @@ impl Project {
     fn say(&self, what: &str, i: usize, began: f64) {
         if Self::says() {
             let c = &self.all[i];
-            let name = if c.kind == Kind::Run { &c.words[0] } else { &c.o.name };
+            let name = if c.kind.is_script() { &c.words[0] } else { &c.o.name };
             eprintln!("log {began:9.2} {:9.2} {what:8} {name}", self.now());
         }
     }
@@ -1583,7 +1670,7 @@ pub fn mixed_checks() -> bool {
 }
 /// Reads the library and divides the tables.
 fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
-    if let Some(c) = all.iter().find(|c| c.kind != Kind::Run && c.o.target.name != o.target.name) {
+    if let Some(c) = all.iter().find(|c| !c.kind.is_script() && c.o.target.name != o.target.name) {
         return Err(format!(
             "`{}` is for {}, and other crates of the project are for {}: that needs a library for each, which one \
              process does not have yet",
@@ -1620,7 +1707,7 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
         });
     }
     // Code is made once for all programs, with what any of them wants to know of it.
-    let of_code = |c: &&Call| c.kind != Kind::Run;
+    let of_code = |c: &&Call| !c.kind.is_script();
     let (lines, symbols) = (all.iter().any(|c| c.o.lines), all.iter().filter(of_code).any(|c| c.o.symbols));
     for c in &mut all {
         (c.o.lines, c.o.symbols) = (lines, symbols);
@@ -1633,10 +1720,10 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     OTHER_CHECKS.store(all.iter().any(other), Relaxed);
     let mut wraps = all
         .iter()
-        .filter(|c| c.kind != Kind::Run)
+        .filter(|c| !c.kind.is_script())
         .map(|c| c.o.opt.has(crate::opt::WRAP));
     let first = wraps.next();
-    let mut levels = all.iter().filter(|c| c.kind != Kind::Run).map(|c| c.o.opt);
+    let mut levels = all.iter().filter(|c| !c.kind.is_script()).map(|c| c.o.opt);
     let first_level = levels.next();
     MIXED_LEVELS.store(levels.any(|l| Some(l) != first_level), Relaxed);
     MIXED_CHECKS.store(wraps.any(|w| Some(w) != first), Relaxed);
@@ -1684,6 +1771,8 @@ fn project(mut all: Vec<Call>, o: &opts::Opts) -> Result<Project, String> {
     Ok(Project {
         crates: all.iter().map(|_| Default::default()).collect(),
         ground,
+        told: all.iter().map(|_| Default::default()).collect(),
+        known: all.iter().map(|_| Default::default()).collect(),
         ranks: ranks(&all),
         order: o.body_order,
         time: o.time,
