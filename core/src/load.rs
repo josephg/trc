@@ -1385,6 +1385,10 @@ impl G {
                 while a < b {
                     let (x, c) = self.plain_str(a, b)?;
                     o += &x;
+                    // Else the macro itself tells what is wrong.
+                    if c < b && self.tok(c) != k::COMMA {
+                        return None;
+                    }
                     a = c + 1;
                 }
             }

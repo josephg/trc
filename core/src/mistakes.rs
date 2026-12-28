@@ -47,7 +47,9 @@ pub fn known_mistake(g: &G, msg: &str, q: u32) -> Option<(String, u32)> {
             ("`mut` must be followed by a named binding", q - 1)
         }
         "item" => return no_item(g, q),
-        "one of `,` or `}`" if word == k::DOT && before == k::DOT2 => ("expected field pattern, found `...`", q - 1),
+        "one of `,` or `}`" if word == crate::lex::half::DOT && before == k::DOT2 => {
+            ("expected field pattern, found `...`", q - 1)
+        }
         _ if ends_operand(before) && in_body(g, q) => match word {
             k::ARROW => ("`->` is not valid syntax for field accesses and method calls", q),
             _ if word == kw(s::MOVE) && is_word(g, q - 1, "async") => {
