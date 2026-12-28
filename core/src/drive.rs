@@ -276,6 +276,8 @@ pub enum Stop {
     Lenient,
     /// In a project: it has more rows than it was given. The next go has more.
     Room,
+    /// In a project: a table that all crates share is full, `limits.rs`.
+    Full,
     /// It needs crates of the library that are not there, `realstd::WANTED`, or is to go without some, `SPARE`.
     More,
 }

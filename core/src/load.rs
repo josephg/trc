@@ -232,7 +232,7 @@ impl Room {
         let at = |s: usize| if n == BIG { s.next_multiple_of(n) } else { s };
         let s = at(a.try_update(Relaxed, Relaxed, |s| Some(at(s) + n)).unwrap());
         if s + n > end {
-            fail(0, "too much source text");
+            crate::limits::is_full("too much source text");
         }
         s
     }
@@ -713,6 +713,7 @@ impl Work<'_> {
     /// Works on the queue until all is done, or `stop` says so.
     fn run(&self, stop: impl Fn(&Vec<Task>) -> bool) {
         let (mut room, mut got, mut cuts) = (Room::default(), vec![], vec![]);
+        let mut tired = 0;
         loop {
             let t = {
                 let mut q = self.queue.lock().unwrap();
@@ -722,12 +723,15 @@ impl Work<'_> {
                 q.pop()
             };
             match t {
-                Some(t) => self.one(&t, &mut room, &mut got, &mut cuts),
+                Some(t) => {
+                    self.one(&t, &mut room, &mut got, &mut cuts);
+                    tired = 0;
+                }
                 None => {
                     if self.left.load(SeqCst) == 0 {
                         break;
                     }
-                    std::thread::yield_now();
+                    crate::par::wait(&mut tired);
                 }
             }
         }

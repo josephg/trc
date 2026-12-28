@@ -10,6 +10,7 @@
 //! handed out in pieces, each of one crate.
 //!
 //! A compilation alone is number 0, which owns all, and pays a comparison here and there.
+use crate::limits::{self, end, Shared};
 use crate::memory::{kept_rows, reserve, Stretch};
 use crate::{glob::*, util::*};
 use std::ops::Deref;
@@ -163,6 +164,9 @@ impl Sees {
     }
 }
 
+/// How many lists of impls there may be in a project, one for each trait and kind of type of each reading of a crate:
+/// with a third more places, to look for them does not take long.
+pub const IMPLS: usize = 3 << 17;
 /// The lists of impls by trait and kind of type, and of trait items by name, in which all crates enter theirs. Those
 /// of an image stay where they are until a crate adds to one of them.
 pub struct Lists {
@@ -305,8 +309,8 @@ pub fn space() -> [One<AtomicUsize>; 2] {
 pub fn take_tokens(no: u16, n: usize) -> usize {
     let n = n.next_multiple_of(1 << PIECE);
     let at = space()[1].fetch_add(n, Relaxed);
-    if at + n > crate::load::TOKS {
-        fail(0, "too much source text");
+    if at + n > end(Shared::Tokens) {
+        limits::is_full("too much source text");
     }
     note_pieces(no, at, n);
     at
@@ -315,8 +319,8 @@ pub fn take_tokens(no: u16, n: usize) -> usize {
 pub fn take_text(n: usize) -> usize {
     let n = n.next_multiple_of(4096);
     let at = space()[0].fetch_add(n, Relaxed);
-    if at + n > crate::load::MADE {
-        fail(0, "too much source text");
+    if at + n > end(Shared::Text) {
+        limits::is_full("too much source text");
     }
     at
 }
@@ -368,7 +372,7 @@ pub struct Codes {
     /// Is the code of the image there, which is the first?
     begun: std::sync::Once,
 }
-const BUFFERS: usize = 1 << 16;
+pub const BUFFERS: usize = 1 << 16;
 impl Default for Codes {
     fn default() -> Self {
         Codes {
@@ -398,8 +402,10 @@ impl Codes {
     /// The place of a buffer that is begun now.
     pub fn place(&self) -> usize {
         let i = self.n.fetch_add(1, AcqRel);
-        if i >= BUFFERS {
-            fail(0, "the project is too big: too many pieces of machine code");
+        if i >= end(Shared::Buffers) {
+            // `all` has none that is not there.
+            self.n.store(i.min(BUFFERS), Release);
+            limits::is_full("the project is too big: too many pieces of machine code");
         }
         i
     }
@@ -416,6 +422,21 @@ impl Codes {
     pub fn all<C>(&self) -> &'static [C] {
         // SAFETY: there is room for so many. As the caller says, one that is not sealed is not looked at.
         unsafe { std::slice::from_raw_parts(self.list::<C>(), self.n.load(Acquire)) }
+    }
+}
+/// The code of instance `.1` is for this thread to make. If it does not, or unwinds, it is as if nobody had begun:
+/// others wait for that code, and the next build needs it.
+pub struct Making<'a>(&'a Stages, u32);
+impl Making<'_> {
+    /// `calls`: where `G::calls` has what the code refers to.
+    pub fn end(self, calls: std::ops::Range<usize>) {
+        self.0.end(self.1, calls);
+        std::mem::forget(self);
+    }
+}
+impl Drop for Making<'_> {
+    fn drop(&mut self) {
+        self.0.forget(self.1);
     }
 }
 /// How far the code of an instance is.
@@ -458,13 +479,14 @@ impl Stages {
     pub fn of(&self, i: u32) -> Stage {
         Self::read(self.at(i).load(SeqCst))
     }
-    /// The stage that it had. If that is `Nobody` the caller makes it now.
-    pub fn begin(&self, i: u32) -> Stage {
-        let was = self.at(i).compare_exchange(0, Self::MAKING, SeqCst, SeqCst);
-        Self::read(was.unwrap_or_else(|word| word))
+    /// The stage that it has, `Making` or `Made`; or it is for the caller to make now.
+    pub fn begin(&self, i: u32) -> Result<Making<'_>, Stage> {
+        match self.at(i).compare_exchange(0, Self::MAKING, SeqCst, SeqCst) {
+            Ok(_) => Ok(Making(self, i)),
+            Err(word) => Err(Self::read(word)),
+        }
     }
-    /// `calls`: where `G::calls` has what the code refers to.
-    pub fn end(&self, i: u32, calls: std::ops::Range<usize>) {
+    fn end(&self, i: u32, calls: std::ops::Range<usize>) {
         assert!(calls.end <= 1 << 30);
         let word = (calls.start as u64) << 34 | (calls.len() as u64) << 2 | Self::MADE;
         self.at(i).store(word, SeqCst);
@@ -477,11 +499,15 @@ impl Stages {
 #[test]
 fn a_stage_is_told_as_a_whole() {
     let l = Stages::over(VArr::new(8));
-    assert!(matches!(l.of(3), Stage::Nobody) && matches!(l.begin(3), Stage::Nobody));
-    assert!(matches!(l.begin(3), Stage::Making) && matches!(l.of(4), Stage::Nobody));
+    assert!(matches!(l.of(3), Stage::Nobody));
+    let making = l.begin(3).ok().unwrap();
+    assert!(matches!(l.begin(3), Err(Stage::Making)) && matches!(l.of(4), Stage::Nobody));
+    drop(making);
+    assert!(matches!(l.of(3), Stage::Nobody));
+    l.begin(3).ok().unwrap().end(2..3);
     for r in [0..0, 7..7, 5..9, (1 << 30) - 1..1 << 30, 0..1 << 30] {
         l.shared().end(3, r.clone());
-        assert!(matches!(l.of(3), Stage::Made(x) if x == r) && matches!(l.begin(3), Stage::Made(x) if x == r));
+        assert!(matches!(l.of(3), Stage::Made(x) if x == r) && matches!(l.begin(3), Err(Stage::Made(x)) if x == r));
     }
     l.forget(3);
     assert!(matches!(l.of(3), Stage::Nobody) && matches!(l.another().of(3), Stage::Nobody));
@@ -520,15 +546,16 @@ impl Taken {
     }
 }
 
+/// How many bytes of machine code there may be.
+pub const CODE: usize = 4 << 30;
 /// Keeps a piece of machine code as long as the process lives.
 pub fn keep_code(b: &[u8]) -> Stretch {
     static AT: std::sync::OnceLock<(Stretch, AtomicUsize)> = std::sync::OnceLock::new();
-    const ROOM: usize = 4 << 30;
-    let (all, at) = AT.get_or_init(|| (reserve(ROOM), AtomicUsize::new(0)));
+    let (all, at) = AT.get_or_init(|| (reserve(CODE), AtomicUsize::new(0)));
     let n = b.len().next_multiple_of(64);
     let i = at.fetch_add(n, Relaxed);
-    if i + n > ROOM {
-        fail(0, "the project is too big: too much machine code");
+    if i + n > end(Shared::Code) {
+        limits::is_full("the project is too big: too much machine code");
     }
     all.put(i, b);
     all.cut(i, b.len())

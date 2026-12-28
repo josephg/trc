@@ -1,5 +1,5 @@
 //! Types as numbers: what is in a `Ty`, how one is made of others (`intern`), and questions about what occurs in one.
-use crate::{fx::wide::is_wide, glob::*, layout::*, util::*};
+use crate::{fx::wide::is_wide, glob::*, layout::*, limits, util::*};
 use std::hash::BuildHasher;
 
 /// Types that lie side by side in `G::tylist`: the arguments of a type, the parameters of a fn. Only `G::add_list`
@@ -558,8 +558,8 @@ impl G {
     /// Several threads may be here: elements of `tys`, `lay` and `natures` are claimed first and published by `tymap`.
     pub fn new_ty(&self, k: Tk, nature: Nature) -> Ty {
         let t = self.tys.extend(&[k]);
-        if t.0 >= LOCAL - 1 {
-            fail(0, "too many types");
+        if t.0 as usize >= limits::end(limits::Shared::Types) {
+            limits::is_full("too many types");
         }
         self.set_ty(t, k, nature);
         t

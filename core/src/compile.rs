@@ -399,6 +399,7 @@ fn put_together<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize, mut clo
     );
     drop(exports);
     let first = roots.clone();
+    let mut asked = std::collections::HashSet::new();
     let order = loop {
         crate::instances::reach::<C>(g, &roots, threads, &errs);
         errs.tell(g)?;
@@ -422,6 +423,12 @@ fn put_together<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize, mut clo
         clock.mark("order");
         if missing.is_empty() {
             break order;
+        }
+        // `reach` makes all that it is asked for, or there is an error. Several may refer to the same one.
+        missing.sort_unstable();
+        missing.dedup();
+        if let Some(i) = missing.iter().find(|i| !asked.insert(**i)) {
+            panic!("instance {i} has no code although it was asked for");
         }
         roots = missing.into_iter().map(CodeRef::of_instance).collect();
     };
@@ -1424,6 +1431,11 @@ fn remove(path: &str, n: usize) {
 /// Writes all files that were asked for. `lib`: the image of a library, `bin`: the program.
 fn outputs(g: &G, o: &opts::Opts, lib: &mut [u8], bin: &[u8]) -> Result<(), Stop> {
     assert!(!g.lenient.on, "a program with errors is written");
+    // Somebody may have asked whether something holds, and taken that for a no.
+    if crate::limits::full().is_some() {
+        crate::limits::tell();
+        return Err(Stop::Failed);
+    }
     use std::os::unix::fs::OpenOptionsExt;
     let one = |f: &str, what: &str, r: std::io::Result<()>| match r {
         Ok(()) => {
