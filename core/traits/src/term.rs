@@ -245,6 +245,13 @@ impl Flags {
     pub const fn any_of(self, others: Flags) -> bool {
         self.0 & others.0 != 0
     }
+    /// Only terms of a body can have one of these: what has a variable or slot in it is entered there, never in the
+    /// project's table. So of any other term nobody need look for them.
+    pub(crate) const OF_BODY: Flags = Flags::VAR.or(Flags::SLOT).or(Flags::LIFETIME_VAR);
+    #[inline]
+    pub(crate) const fn without(self, others: Flags) -> Flags {
+        Flags(self.0 & !others.0)
+    }
 
     fn of(kind: Kind) -> Flags {
         match kind {
@@ -460,7 +467,11 @@ impl Global {
         if let Some(there) = self.ids.find(hash, same) {
             return Term(there);
         }
-        let make = || self.nodes.push(Node::new(kind, children, |t| self.node(t)));
+        let make = || {
+            let node = Node::new(kind, children, |t| self.node(t));
+            debug_assert!(!node.flags.any_of(Flags::OF_BODY), "{kind:?} belongs to a body");
+            self.nodes.push(node)
+        };
         match self.ids.enter(hash, same, make) {
             Entered::New(i) | Entered::There(i) => Term(i),
         }

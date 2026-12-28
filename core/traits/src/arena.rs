@@ -107,7 +107,7 @@ impl<X> Arena<X> {
         Some(number)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, i: u32) -> &X {
         match self.row.get(i as usize) {
             Some(place) => place.get(),
@@ -159,6 +159,7 @@ impl<X> Arena<X> {
     pub fn iter(&self) -> impl Iterator<Item = (u32, &X)> {
         (0..self.len()).filter_map(|i| Some((i, self.find(i)?)))
     }
+    #[inline(never)]
     fn get_behind(&self, i: usize) -> Option<&X> {
         let Place { chunk, at } = self.place(i);
         let chunk = match self.chunks.get(chunk) {

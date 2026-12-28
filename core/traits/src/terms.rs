@@ -84,9 +84,10 @@ impl<'w> Terms<'w> {
     pub fn child(&self, term: Term, i: usize) -> Term {
         self.node(term).children[i]
     }
-    #[inline]
+    #[inline(always)]
     pub fn has(&self, term: Term, flags: Flags) -> bool {
-        self.node(term).flags.any_of(flags)
+        let flags = if term.is_local() { flags } else { flags.without(Flags::OF_BODY) };
+        flags != Flags::NONE && self.node(term).flags.any_of(flags)
     }
     /// Whether it names a lifetime of a binder that stands outside of it.
     pub fn is_open(&self, term: Term) -> bool {
@@ -232,17 +233,19 @@ impl<'w> Terms<'w> {
         let node = self.node(term);
         let (kind, len) = (node.kind, node.children.len());
         let (mut few, mut many) = ([term; FEW], vec![]);
-        let new = if len > FEW {
-            many.resize(len, term);
-            &mut many[..]
+        // First the old ones, as `f` may add terms.
+        let new = if let Some(few) = few.get_mut(..len) {
+            few.copy_from_slice(&node.children);
+            few
         } else {
-            &mut few[..len]
+            many.extend_from_slice(&node.children);
+            &mut many[..]
         };
         let mut same = true;
-        for (i, new) in new.iter_mut().enumerate() {
-            let child = self.child(term, i);
-            *new = f(self, child);
-            same &= *new == child;
+        for place in new.iter_mut() {
+            let child = std::mem::replace(place, term);
+            *place = f(self, child);
+            same &= *place == child;
         }
         if same {
             term

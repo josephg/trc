@@ -103,11 +103,10 @@ impl Variables {
     fn put_in(&self, terms: &mut Terms, term: Term, done: &mut (u32, FxHashMap<u32, Term>)) -> Term {
         const FEW: u32 = 32;
         terms.map(term, &mut |terms, t, _| {
-            let node = terms.node(t);
-            if !node.flags.any_of(Flags::VAR) {
+            if !terms.has(t, Flags::VAR) {
                 return Some(t);
             }
-            let i = node.kind.variable()?;
+            let i = terms.kind(t).variable()?;
             let Value::Is(to) = self.values[i as usize] else {
                 return Some(t);
             };
