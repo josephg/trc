@@ -253,6 +253,7 @@ fn shape(name: &str, world: &World) {
         }
     }
     println!("SHAPE {name} bodies {} lowered {done} refused {refused:?}", all.len());
+    println!("  asked for types, lists of fields, enums, terms, fns: {:?}", lowerer.asked());
     let show = |all: &BTreeMap<&str, usize>, by: usize| {
         let list: Vec<String> = all.iter().map(|(what, n)| format!("{what} {:.2}", *n as f64 / by as f64)).collect();
         list.join(", ")

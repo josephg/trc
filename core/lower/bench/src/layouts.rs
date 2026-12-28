@@ -19,6 +19,7 @@ pub struct Layouts<'w> {
     terms: Terms<'w>,
     known: Known,
     sizes: FxHashMap<T, Laid>,
+    dropped: FxHashMap<T, bool>,
     closures: Vec<T>,
     /// Texts and other objects, as the compiler would keep them.
     bytes: Vec<u8>,
@@ -66,6 +67,7 @@ impl<'w> Layouts<'w> {
             terms: Terms::new(w.global()),
             known,
             sizes: FxHashMap::default(),
+            dropped: FxHashMap::default(),
             closures: Vec::new(),
             bytes: Vec::new(),
             objects: 0,
@@ -215,6 +217,14 @@ impl<'w> Layouts<'w> {
         self.w.w.index.by.contains_key(&(D(self.w.lang.drop.0), K::Adt(d)))
     }
     fn drops(&mut self, t: T, depth: u32) -> bool {
+        if let Some(drops) = self.dropped.get(&t) {
+            return *drops;
+        }
+        let drops = self.find_drops(t, depth);
+        self.dropped.insert(t, drops);
+        drops
+    }
+    fn find_drops(&mut self, t: T, depth: u32) -> bool {
         match self.k(t) {
             K::Prim(_) | K::Ref(_) | K::Ptr(_) | K::FnPtr(..) | K::FnDef(_) => false,
             K::Array | K::Slice => {

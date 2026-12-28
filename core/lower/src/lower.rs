@@ -63,6 +63,10 @@ pub struct Wanted<'a> {
 }
 
 impl Lowerer {
+    /// See `Rows::asked`.
+    pub fn asked(&self) -> [usize; 5] {
+        self.s.rows.asked()
+    }
     pub fn lower<'a>(&'a mut self, target: &mut impl Target, wanted: Wanted) -> Res<Lowered<'a>> {
         self.s.rows.begin(wanted.params);
         let count = wanted.code.fns.len();

@@ -123,12 +123,34 @@ pub struct Part {
     pub offset: u32,
 }
 
+/// By term, its row. The numbers of terms go over the whole project, and a crate names few of them, mostly neighbours:
+/// so in pages that are made when they are needed.
+#[derive(Default)]
+struct Terms {
+    pages: Vec<Option<Box<[Option<RowId>; Terms::PAGE]>>>,
+}
+impl Terms {
+    const PAGE: usize = 1 << 8;
+    #[inline]
+    fn get(&self, term: Term) -> Option<RowId> {
+        let at = term.0 as usize;
+        self.pages.get(at / Self::PAGE)?.as_ref()?[at % Self::PAGE]
+    }
+    fn set(&mut self, term: Term, row: RowId) {
+        let at = term.0 as usize;
+        if self.pages.len() <= at / Self::PAGE {
+            self.pages.resize_with(at / Self::PAGE + 1, || None);
+        }
+        self.pages[at / Self::PAGE].get_or_insert_with(|| Box::new([None; Self::PAGE]))[at % Self::PAGE] = Some(row);
+    }
+}
+
 /// One for a thread, for as long as the numbers of types and items stay the same.
 #[derive(Default)]
 pub struct Rows {
     /// By the parameters of the item, as the same term means another type in another item; by term.
     of_items: FxHashMap<Box<[u8]>, usize>,
-    by_term: Vec<Vec<Option<RowId>>>,
+    by_term: Vec<Terms>,
     params: Vec<u8>,
     /// Which of `by_term` is that of the body.
     now: usize,
@@ -150,11 +172,18 @@ impl Rows {
         self.now = match self.of_items.get(key) {
             Some(now) => *now,
             None => {
-                self.by_term.push(Vec::new());
+                self.by_term.push(Terms::default());
                 self.of_items.insert(key.into(), self.by_term.len() - 1);
                 self.by_term.len() - 1
             }
         };
+    }
+    /// How many types, lists of fields, enums, terms and fns it has asked for.
+    pub fn asked(&self) -> [usize; 5] {
+        let lists = self.rows.iter().map(|kept| kept.fields.iter().filter(|first| **first != u32::MAX).count()).sum();
+        let enums = self.rows.iter().filter(|kept| !kept.variants.is_empty()).count();
+        let terms = self.by_term.iter().flat_map(|t| t.pages.iter().flatten()).flat_map(|page| page.iter()).flatten().count();
+        [self.rows.len(), lists, enums, terms, self.callees.iter().flatten().count()]
     }
     #[inline]
     pub fn row(&self, id: RowId) -> &Row {
@@ -163,17 +192,17 @@ impl Rows {
     /// The row of a term that is a type.
     #[inline]
     pub fn of(&mut self, target: &mut impl Target, term: Term) -> Result<RowId, Refused> {
-        match self.by_term[self.now].get(term.0 as usize) {
-            Some(Some(row)) if *row != RowId::LIFETIME => Ok(*row),
+        match self.by_term[self.now].get(term) {
+            Some(row) if row != RowId::LIFETIME => Ok(row),
             _ => self.find(target, term)?.ok_or(Refused::NotAType),
         }
     }
     /// `None`: it is a lifetime.
     #[inline]
     pub fn of_argument(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Refused> {
-        match self.by_term[self.now].get(term.0 as usize) {
-            Some(Some(row)) if *row != RowId::LIFETIME => Ok(Some(*row)),
-            _ => self.find(target, term),
+        match self.by_term[self.now].get(term) {
+            Some(row) => Ok(Some(row).filter(|row| *row != RowId::LIFETIME)),
+            None => self.find(target, term),
         }
     }
     #[cold]
@@ -181,20 +210,12 @@ impl Rows {
         if term.is_local() {
             return no(Refused::NotAType);
         }
-        let at = term.0 as usize;
-        let table = &mut self.by_term[self.now];
-        if table.len() <= at {
-            table.resize((at + 1).next_multiple_of(1 << 10), None);
-        }
-        if table[at] == Some(RowId::LIFETIME) {
-            return Ok(None);
-        }
         let ty = target.ty(term, &self.params)?;
         let row = match ty {
             Some(ty) => self.of_ty(target, ty)?,
             None => RowId::LIFETIME,
         };
-        self.by_term[self.now][at] = Some(row);
+        self.by_term[self.now].set(term, row);
         Ok(ty.map(|_| row))
     }
     pub fn of_ty(&mut self, target: &mut impl Target, ty: Ty) -> Result<RowId, Refused> {
