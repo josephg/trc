@@ -36,8 +36,8 @@ E0506: trait U{type C<'a,'b:'a>:'a where Self:'a; fn c<'a,'b>(&'a self,_:&'b u8)
 E0506: trait U{type C<'a,'b>:'a where Self:'a,'b:'a; fn c<'a,'b>(&'a self,_:&'b u8)->Self::C<'a,'b>; fn r(&self){ let mut x=0u8; let c=self.c(&x); x=1; let _=c; }} fn f(){}
 E0506: trait U{type C<'a,'b> where Self:'a; fn c<'a,'b>(&'a self,_:&'b u8)->Self::C<'a,'b>; fn r(&self){ let mut x=0u8; let c=self.c(&x); x=1; let _=c; }} fn f(){}
 ok: trait U{type C<'a>:'static where Self:'a; fn c<'a>(&'a mut self)->Self::C<'a>;} fn f<T:U>(mut t:T){ let a=t.c(); let b=t.c(); }
-ok BUT E0499: trait U{type C<'a>:'static where Self:'a; fn c<'a>(&'a mut self)->Self::C<'a>;} fn f<T:U>(mut t:T){ let a=t.c(); let b=t.c(); drop(a); }
-ok BUT E0506: trait U{type C<'a,'b>:'a where Self:'a; fn c<'a,'b>(&'a self,_:&'b u8)->Self::C<'a,'b>; fn r(&self){ let mut x=0u8; let c=self.c(&x); x=1; drop(c); }} fn f(){}
+ok: trait U{type C<'a>:'static where Self:'a; fn c<'a>(&'a mut self)->Self::C<'a>;} fn f<T:U>(mut t:T){ let a=t.c(); let b=t.c(); drop(a); }
+ok: trait U{type C<'a,'b>:'a where Self:'a; fn c<'a,'b>(&'a self,_:&'b u8)->Self::C<'a,'b>; fn r(&self){ let mut x=0u8; let c=self.c(&x); x=1; drop(c); }} fn f(){}
 E0499: trait U{type C<'a>:'a+Clone where Self:'a; fn c<'a>(&'a mut self)->Self::C<'a>;} fn f<T:U>(mut t:T){ let a=t.c(); let b=t.c(); }
 ok: use std::ops::{BitAnd, BitOr, Not}; pub trait Io { type Value: Copy + PartialEq + BitAnd<Output = Self::Value> + BitOr<Output = Self::Value> + Not<Output = Self::Value>; fn read(&self) -> Self::Value; fn write(&mut self, value: Self::Value); fn readf(&self, flags: Self::Value) -> bool { (self.read() & flags) as Self::Value == flags } fn writef(&mut self, flags: Self::Value, value: bool) { let tmp: Self::Value = match value { true => self.read() | flags, false => self.read() & !flags, }; self.write(tmp); } }
 ok: pub trait Has<'a> { fn get(&self) -> &'a u8; } pub trait Tr<'p, 'q> { type V: Has<'p> + Iterator<Item: Has<'q>>; fn v(&self) -> Self::V; } pub fn f<'p, 'q, T: Tr<'p, 'q>>(t: T) -> (&'p u8, Option<&'q u8>) { let mut v = t.v(); let a = v.get(); (a, v.next().map(|x| x.get())) }
