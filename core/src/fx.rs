@@ -1215,7 +1215,7 @@ impl<'g> Fx<'g> {
         Fx {
             g,
             readers: vec![],
-            x: Box::new(X::new(g)),
+            x: Box::new(X::of_evaluator(g)),
             room: Room {
                 one_way: None,
                 names: g.nsym.peek(),
