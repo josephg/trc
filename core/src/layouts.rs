@@ -285,13 +285,13 @@ impl G {
         std::iter::once(name.to_string())
             .chain(others)
             .find_map(|n| {
-                let at = self.call_by_name(self.syms.find(&n)?);
-                (at != 0).then_some((n, at))
+                let at = self.call_by_name(self.syms.find(&n)?)?;
+                Some((n, at))
             })
             .unwrap_or((name.to_string(), 0))
     }
-    /// Where the program first calls a fn of the library that is called `name`; 0 if it doesn't by this name.
-    fn call_by_name(&self, name: u32) -> u32 {
+    /// Where the program first calls a fn of the library that is called `name`, if it does by this name.
+    fn call_by_name(&self, name: u32) -> Option<u32> {
         let own = |f: FnId| !self.in_lib(self.fns[f].module) && self.fns[f].has_body();
         let calls = |q: &u32| {
             self.tok(*q) == crate::lex::tok(k::IDENT, name)
@@ -304,7 +304,6 @@ impl G {
                 let open = self.fns[f].body();
                 (open..open + self.tok(open).payload()).find(calls)
             })
-            .unwrap_or(0)
     }
     /// The value of `op::SIZEOF`: `what` it asks about `t`, as in `intr`.
     pub fn about(&self, what: u32, t: Ty) -> i64 {
