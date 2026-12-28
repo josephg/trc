@@ -1,6 +1,11 @@
-//! The syntax of a whole program, looked at once more after an error that is not about syntax: `rustc` parses all files
-//! before it looks at names and types, so an error of syntax anywhere comes first. Programs without errors never come
-//! here. Built upon `Skim`, which then also looks into brackets.
+//! The syntax of what nobody else reads. `rustc` parses all files before it looks at names and types, so this looks:
+//!
+//! - at the whole program, once more, after an error that is not about syntax: one of syntax comes first, wherever it
+//!   is;
+//! - at what a `cfg` cuts out, and at arguments that a macro does not use, in every program: they must be Rust.
+//!
+//! Built upon `Skim`, which then also looks into brackets. It does not know all syntax that needs a feature. There it
+//! gives up, and says nothing of what is behind.
 use super::*;
 use crate::definitions;
 use crate::fail::{Edit, More, Remark};
@@ -140,17 +145,37 @@ impl G {
     /// Skips the statement at `q` that a `cfg` cuts out, and looks at its syntax.
     #[cold]
     pub fn cut_stmt(&self, q: u32, end: u32) -> u32 {
-        if self.reads_cut(q) && self.tok(q) != k::SEMI && !self.features() {
-            known(|| cut(self).statement(q, end));
+        if self.reads_cut(q) && self.tok(q) != k::SEMI {
+            known(self, || cut(self).statement(q, end));
         }
         self.skip_stmt(q, end)
+    }
+    /// Do the attributes before the statement at `q` belong to its first operand, as in `#[cfg(..)] a = b;`? Only
+    /// before a statement that is a single operand they are about all of it.
+    #[cold]
+    pub fn belongs_to_operand(&self, q: u32, end: u32) -> bool {
+        if !self.reads_cut(q) {
+            return false;
+        }
+        // What is no Rust is told by `cut_stmt`.
+        let operand = guard(|| {
+            let mut x = cut(self);
+            let (e, whole) = x.statement(q, end);
+            let is_let = x.is(q, s::LET) || x.is(q + 1, s::LET);
+            !whole && !is_let && {
+                let signs = x.signs(q);
+                let operand = x.operand(signs, false);
+                x.behind_operand(operand) != e
+            }
+        });
+        operand.unwrap_or(false)
     }
     /// Skips the match arm at `q` that a `cfg` cuts out, and looks at its syntax.
     #[cold]
     pub fn cut_arm(&self, q: u32, end: u32) -> u32 {
         let behind = self.skip_arm(q, end);
-        if self.reads_cut(q) && !self.features() {
-            known(|| cut(self).arms(q, behind));
+        if self.reads_cut(q) {
+            known(self, || cut(self).arms(q, behind));
         }
         behind
     }
@@ -158,7 +183,7 @@ impl G {
     /// pattern or a type.
     #[cold]
     pub fn cut_elem(&self, q: u32, end: u32) {
-        if !self.reads_cut(q) || self.features() {
+        if !self.reads_cut(q) {
             return;
         }
         let fields = |x: &mut Skim<true>| x.fields(q, end);
@@ -171,7 +196,7 @@ impl G {
             return;
         }
         let is_field = self.tok(q + 1) == k::COLON;
-        known(|| {
+        known(self, || {
             if is_field {
                 fields(&mut cut(self))
             } else {
@@ -182,7 +207,7 @@ impl G {
     /// The group at `q`, which is not taken by a `cfg_select`. That may stand for code, a type or a pattern.
     #[cold]
     pub fn cut_group(&self, q: u32) {
-        if !self.reads_cut(q) || self.features() {
+        if !self.reads_cut(q) {
             return;
         }
         let end = q + self.tok(q).payload();
@@ -190,15 +215,12 @@ impl G {
         if whole(guard(|| cut(self).ty(q + 1, true))) || whole(guard(|| cut(self).pat(q + 1, true))) {
             return;
         }
-        known(|| cut(self).inside(q, In::Block));
+        known(self, || cut(self).inside(q, In::Block));
     }
     /// The fragment of `kind` at `q`, which a macro takes and does not use.
     #[cold]
     pub fn unused(&self, q: u32, kind: u32) {
-        if self.features() {
-            return;
-        }
-        known(|| {
+        known(self, || {
             let mut x = cut(self);
             let q = x.attrs(q);
             match kind {
@@ -212,26 +234,19 @@ impl G {
             }
         });
     }
-    /// Is the text at `q` that of a file of this crate, and not of the library? Who asks for features may use syntax
-    /// that is not known here.
+    /// Is the text at `q` that of a file of this crate, and not of the library?
     pub fn reads_cut(&self, q: u32) -> bool {
         q < X0 && !crate::inside() && self.own(q)
-    }
-    fn features(&self) -> bool {
-        !self.mac.named.lock().unwrap().is_empty()
     }
     /// The items that a `cfg` cuts out: a program has none of them, but they have to be Rust.
     pub fn cut_items(&self) -> Vec<(u32, Around)> {
         let mut l = std::mem::take(&mut *self.mac.cut.lock().unwrap());
-        if self.features() {
-            l.clear();
-        }
         l.sort_unstable_by_key(|x| x.0);
         l.dedup_by_key(|x| x.0);
         l
     }
     pub fn check_cut(&self, (q, around): (u32, Around)) {
-        known(|| cut(self).one_item(q, around));
+        known(self, || cut(self).one_item(q, around));
     }
 }
 /// The list of parameters at `<` does not end: fails where it should, if that is in the head of an item.
@@ -255,21 +270,41 @@ fn cut(g: &G) -> Skim<'_, true> {
         broken: None,
     }
 }
+/// Features with syntax that this parser takes for wrong. Of all others it knows the syntax, or where to give up.
+const UNREAD: [&str; 13] = [
+    "const_block_items",
+    "contracts",
+    "contracts_internals",
+    "default_field_values",
+    "ergonomic_clones",
+    "fn_delegation",
+    "function_arg_const_generics",
+    "gca_min_const_items",
+    "generic_const_items",
+    "guard_patterns",
+    "pin_ergonomics",
+    "try_blocks_heterogeneous",
+    "unnamed_enum_variants",
+];
 /// Without the errors that say that something is not known here.
-fn known<T>(f: impl FnOnce() -> T) {
+fn known<T>(g: &G, f: impl FnOnce() -> T) {
     if let Err(e) = guard(f) {
-        if e.tok != 0 && !e.msg.starts_with("internal") {
+        if e.tok != 0 && !e.msg.starts_with("internal") && !UNREAD.iter().any(|name| g.feature(name)) {
             std::panic::resume_unwind(Box::new(e));
         }
     }
 }
 
 impl<const DEEP: bool> Skim<'_, DEEP> {
-    /// Syntax that needs a feature. In what is cut out nobody else tells of it.
-    fn unstable(&self, q: u32, what: &str) -> ! {
-        if self.cut {
+    /// Fails at syntax that needs `feature` and has not got it, in what is cut out: nobody else tells of it there.
+    fn needs(&self, q: u32, what: &str, feature: &str) {
+        if self.cut && !self.g.feature(feature) {
             fail(q, format!("{what} may only be used with a feature that is not stable"));
         }
+    }
+    /// The same if this parser does not know what may follow.
+    fn unknown(&self, q: u32, what: &str, feature: &str) -> ! {
+        self.needs(q, what, feature);
         give_up()
     }
     pub fn life(&self, q: u32) {
@@ -700,13 +735,13 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     pub fn strange_operand(&self, q: u32) {
         let (t, u) = (self.t(q), self.t(q + 1));
         if t == kw(s::BECOME) {
-            self.unstable(q, "`become` expression");
+            self.unknown(q, "`become` expression", "explicit_tail_calls");
         }
         if t == kw(s::STATIC) {
-            self.unstable(q, "coroutine syntax");
+            self.unknown(q, "coroutine syntax", "coroutines");
         }
         if t == kw(s::DO) {
-            self.unstable(q, "`do yeet` expression");
+            self.unknown(q, "`do yeet` expression", "yeet_expr");
         }
         if t == kw(s::FOR) && u == k::LT
             || t == kw(s::MOVE) && u.kind() == k::LP
@@ -731,12 +766,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     pub fn strange_type(&self, q: u32) {
         let (t, u) = (self.t(q), self.t(q + 1));
         if t == k::DOT2 {
-            self.unstable(q, "return type notation");
+            self.unknown(q, "return type notation", "return_type_notation");
         }
         if t == kw(s::UNSAFE) && u == k::LT {
-            self.unstable(q, "unsafe binder type");
+            self.unknown(q, "unsafe binder type", "unsafe_binders");
         }
-        if t == kw(s::TYPEOF) || t.kind() == k::LP && u == k::DOT2 {
+        // `safe fn()` is no type, but rustc tells so only of what is there.
+        let is_safe_fn = t.kind() == k::IDENT && self.g.name(t.payload()) == "safe" && u.kind() == k::KW;
+        if t == kw(s::TYPEOF) || t.kind() == k::LP && u == k::DOT2 || is_safe_fn {
             give_up();
         }
     }
@@ -747,7 +784,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             return self.const_arg_or_type(e + 1);
         }
         if self.t(e) == k::COLON {
-            self.bounds(e + 1)
+            self.bounds_or_none(e + 1)
         } else {
             e
         }
@@ -994,12 +1031,12 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             s::STATIC => !matches!(u, k::OR | k::OROR) && u != kw(s::MOVE),
             s::MACRO => u.kind() == k::IDENT,
             s::UNSAFE => u.kind() != k::LC,
-            s::ASYNC => u == kw(s::FN) || u == kw(s::UNSAFE) || u == GENI && self.g.gen_fn(q + 1),
+            s::ASYNC => u == kw(s::FN) || u == kw(s::UNSAFE) || u == kw(s::EXTERN) || u == GENI && self.g.gen_fn(q + 1),
             s::CONST => {
                 u.kind() != k::LC
                     && !matches!(u, k::OR | k::OROR)
                     && u != kw(s::MOVE)
-                    && !(u == kw(s::ASYNC) && self.t(q + 2) != kw(s::FN) && self.t(q + 2) != kw(s::UNSAFE))
+                    && !(u == kw(s::ASYNC) && !self.g.item_at(q + 1))
             }
             _ => false,
         }
@@ -1088,6 +1125,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             }
             if t == kw(s::CONST)
                 && (u == GENI && self.g.gen_fn(q + 1)
+                    || u == tok(k::IDENT, s::AUTO) && self.is(q + 2, s::TRAIT)
                     || u.kind() == k::KW
                         && matches!(u.payload(), s::FN | s::UNSAFE | s::ASYNC | s::EXTERN | s::TRAIT | s::IMPL))
             {
@@ -1200,7 +1238,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     fn no_item(&self, q: u32) -> ! {
         let (t, u) = (self.t(q), self.t(q + 1));
         if t == kw(s::FINAL) {
-            self.unstable(q, "`final` on trait functions");
+            self.unknown(q, "`final` on trait functions", "final_associated_functions");
         }
         if t.kind() == k::IDENT && matches!(u.kind(), k::IDENT | k::KW | k::PATH) {
             self.macro_rules_without_bang(q);
@@ -1432,12 +1470,14 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
     pub fn const_arg_or_type(&mut self, q: u32) -> u32 {
         let t = self.t(q);
         if t.kind() == k::LIFE {
+            // `'static + Trait` begins a type, though not a right one.
+            if self.cut {
+                return self.bounds(q);
+            }
             fail(q, "lifetimes are not permitted in this context");
         }
         if literal(t) || matches!(t.kind(), k::LC | k::MINUS) {
-            if self.cut {
-                self.unstable(q, "the value of an associated constant as a bound");
-            }
+            self.needs(q, "the value of an associated constant as a bound", "gca_min_const_items");
             self.const_arg(q)
         } else {
             self.ty(q, true)
@@ -1489,9 +1529,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
             q += 1;
         }
         if self.is(q, s::ASYNC) {
-            if self.cut {
-                self.unstable(q, "an `async` bound");
-            }
+            self.needs(q, "an `async` bound", "async_trait_bounds");
             q += 1;
         }
         if matches!(self.t(q), odd::QUEST | k::BANG) {
@@ -1530,7 +1568,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
                     q += 1;
                 }
             } else if t == k::HASH {
-                self.unstable(q, "attributes in `where` clauses");
+                self.unknown(q, "attributes in `where` clauses", "where_clause_attrs");
             } else if begins_type(t) {
                 if tuple && t.kind() == k::LP && self.t(self.group(q)) == k::SEMI {
                     fail(start, "where clauses are not allowed before tuple struct bodies");
@@ -1681,7 +1719,7 @@ impl<const DEEP: bool> Skim<'_, DEEP> {
         let q = self.vis(start);
         self.no_nested_item(kind, start, q);
         if self.is(q, s::UNSAFE) {
-            self.unstable(q, "an `unsafe` field");
+            self.unknown(q, "an `unsafe` field", "unsafe_fields");
         }
         if self.is(q, s::MUT) {
             give_up();
