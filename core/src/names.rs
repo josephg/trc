@@ -231,7 +231,7 @@ impl G {
         })
     }
     /// Path of an item of module `m` with a token at `tok`.
-    pub fn item_path(&self, m: u32, tok: u32, name: u32) -> String {
+    pub fn item_path(&self, m: ModId, tok: u32, name: u32) -> String {
         let (r, n) = (self.real(m), self.name(name));
         let mut p = self.path_of(r);
         if m != r {
@@ -245,11 +245,11 @@ impl G {
         format!("{p}::{n}")
     }
     /// Path of a module that is no block, with the fns that it is in, unlike `module_path`.
-    pub fn path_of(&self, m: u32) -> String {
-        let x = &self.modules[m as usize];
-        if x.parent == 0 {
+    pub fn path_of(&self, m: ModId) -> String {
+        let x = &self.modules[m];
+        if x.parent == ModId::TOP {
             self.module_path(m)
-        } else if self.modules[x.parent as usize].block {
+        } else if self.modules[x.parent].block {
             self.item_path(x.parent, x.tok, x.name)
         } else {
             format!("{}::{}", self.path_of(x.parent), self.name(x.name))
@@ -257,13 +257,13 @@ impl G {
     }
     /// The fns that have the token, of an item in block `m`, in their bodies, from the outside in, and `NONE` for
     /// closures and async blocks.
-    fn around_item(&self, mut m: u32, tok: u32) -> Vec<Option<FnId>> {
+    fn around_item(&self, mut m: ModId, tok: u32) -> Vec<Option<FnId>> {
         let r = self.real(m);
         // Where the item is, or the blocks around it, and what made them: a macro writes its tokens elsewhere.
         let mut at = vec![tok];
         while m != r {
-            at.push(self.modules[m as usize].tok);
-            m = self.modules[m as usize].parent;
+            at.push(self.modules[m].tok);
+            m = self.modules[m].parent;
         }
         at.push(self.srcpos(tok));
         at.reverse();

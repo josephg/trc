@@ -550,7 +550,7 @@ impl<'g> Fx<'g> {
     /// Adds the default values of the type parameters in the list at `gt` that `l` leaves out.
     #[cold]
     #[inline(never)]
-    pub(crate) fn defaults(&mut self, gt: u32, module: u32, me: Option<Ty>, l: &mut Vec<Ty>) {
+    pub(crate) fn defaults(&mut self, gt: u32, module: ModId, me: Option<Ty>, l: &mut Vec<Ty>) {
         if me != Some(t::NEVER) {
             return self.defaults1(gt, module, me, l);
         }
@@ -571,7 +571,7 @@ impl<'g> Fx<'g> {
         });
         fail(at, format!("the type parameter `{}` must be explicitly specified", self.g.name(name)))
     }
-    fn defaults1(&mut self, gt: u32, module: u32, me: Option<Ty>, l: &mut Vec<Ty>) {
+    fn defaults1(&mut self, gt: u32, module: ModId, me: Option<Ty>, l: &mut Vec<Ty>) {
         let g = self.g;
         let (all, gt) = (gt, gt & !GC);
         let (mut names, mut vals) = (vec![], vec![]);
@@ -801,17 +801,17 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn at_site<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let old = (self.module, self.home);
-        let m = if self.home == NONE { self.module } else { self.home };
+        let m = self.home.unwrap_or(self.module);
         let s = self.g.near(self.p, m, self.t().payload());
-        (self.module, self.home) = (s, if s == m { NONE } else { m });
+        (self.module, self.home) = (s, (s != m).then_some(m));
         let r = f(self);
         (self.module, self.home) = old;
         r
     }
     /// Can what is visible in `vis` be seen from the token at `tk`?
     #[cold]
-    pub(super) fn sees_at(&self, vis: u32, tk: u32) -> bool {
-        let m = if self.home == NONE { self.module } else { self.home };
+    pub(super) fn sees_at(&self, vis: ModId, tk: u32) -> bool {
+        let m = self.home.unwrap_or(self.module);
         self.g.sees(vis, if tk >= self.sited { self.g.site(tk, m) } else { m })
     }
     fn path1(&mut self) -> P {
@@ -831,7 +831,7 @@ impl<'g> Fx<'g> {
                     return P::Par(t, c);
                 }
                 let v = self.scoped(self.module, sym, 1);
-                if self.g.modules[self.module as usize].globs != 0 {
+                if self.g.modules[self.module].globs != 0 {
                     self.using(v, start);
                 }
                 if v.is_none() && self.t().kind() == k::LC && self.psc.iter().any(|x| x.0 == sym) {
@@ -1078,7 +1078,7 @@ impl<'g> Fx<'g> {
             }
             sup = false;
             if self.t() == k::PATH && self.at_lt(1) {
-                if dk(cur) == d::MOD && self.p == start + 3 && self.of_prim(di(cur) as u32, sym, t.payload()) {
+                if dk(cur) == d::MOD && self.p == start + 3 && self.of_prim(ModId::of(cur), sym, t.payload()) {
                     self.p = start + 1;
                     return self.segments(start, sym, prim(sym));
                 }
@@ -1177,7 +1177,7 @@ impl<'g> Fx<'g> {
                     }
                     return P::Def(Def::NONE, r);
                 }
-                if dk(cur) == d::MOD && self.p == start + 3 && self.of_prim(di(cur) as u32, sym, t.payload()) {
+                if dk(cur) == d::MOD && self.p == start + 3 && self.of_prim(ModId::of(cur), sym, t.payload()) {
                     self.p = start + 1;
                     return self.segments(start, sym, prim(sym));
                 }
@@ -1195,7 +1195,7 @@ impl<'g> Fx<'g> {
     }
     /// `use std::f64;`: what the module `m` of the name `sym` of a primitive type does not have the type may have.
     #[cold]
-    fn of_prim(&self, m: u32, sym: u32, name: u32) -> bool {
+    fn of_prim(&self, m: ModId, sym: u32, name: u32) -> bool {
         prim(sym).is_some() && (0..2).all(|ns| self.g.lookup(m, name, ns).is_none())
     }
     /// Was `Self` all of the type at `q`, perhaps as a macro fragment?
@@ -1704,7 +1704,7 @@ impl<'g> Fx<'g> {
                 }
                 let b = self.args.len();
                 let f = &self.g.fns[FnId::of(vd)];
-                if !self.g.open(f.vis) && f.vis != self.module {
+                if !self.g.sees_all(f.vis, self.module) {
                     self.see_sig(FnId::of(vd), tk);
                 }
                 if self.ltat != 0 {

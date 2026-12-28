@@ -170,7 +170,63 @@ keys! {
     KInstId
     /// A batch of code of one program, see `link::Batch`: an index into `link::Order::batches`.
     BatchId
+    /// A row of `G::modules`: a module, or a block with items in it. As a visibility it is the module in which
+    /// something can be seen.
+    ModId = MOD
+    /// An impl as written, of this crate or one below it, as `G::impl_at` counts: those of the crates below come first.
+    WrittenId
 }
+impl ModId {
+    /// What stands above all crates: what is visible there is visible everywhere.
+    pub const TOP: ModId = ModId(0);
+}
+/// Modules that lie side by side: that of a crate, and those in it.
+#[derive(Clone, Copy, Default)]
+pub struct ModuleRun {
+    pub first: ModId,
+    pub n: u32,
+}
+impl ModuleRun {
+    /// This module and all that come behind it, while its crate is being compiled.
+    pub fn from(first: ModId) -> ModuleRun {
+        ModuleRun { first, n: u32::MAX }
+    }
+    /// Is its end not known yet?
+    pub fn is_open(self) -> bool {
+        self.n == u32::MAX
+    }
+    #[inline(always)]
+    pub fn has(self, m: ModId) -> bool {
+        m.0.wrapping_sub(self.first.0) < self.n
+    }
+}
+/// Where a field or a fn of an impl can be seen, and whether it leaks: whether its type names one that can be seen in
+/// fewer modules, see `G::hidden`.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Vis(u32);
+impl Vis {
+    pub const EVERYWHERE: Vis = Vis(0);
+    const LEAKS: u32 = 1 << 31;
+    #[inline(always)]
+    pub fn module(self) -> ModId {
+        ModId(self.0 & !Self::LEAKS)
+    }
+    #[inline(always)]
+    pub fn leaks(self) -> bool {
+        self.0 & Self::LEAKS != 0
+    }
+    pub fn leaking(self, leaks: bool) -> Vis {
+        Vis(self.module().0 | if leaks { Self::LEAKS } else { 0 })
+    }
+}
+impl From<ModId> for Vis {
+    #[inline(always)]
+    fn from(module: ModId) -> Vis {
+        Vis(module.0)
+    }
+}
+crate::zeroed_by! { Vis = Vis(0); }
 /// A key in a row that may have none, in 4 bytes: 0, or the number of the row + 1. Whoever wants to know asks `get`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -1046,4 +1102,6 @@ crate::plain_keys! {
     crate::insts::CodeRef: u32;
     Ty: u32;
     CallableBits: u32;
+    ModId: u32;
+    Vis: u32;
 }

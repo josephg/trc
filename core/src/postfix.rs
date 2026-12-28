@@ -449,7 +449,7 @@ impl<'g> Fx<'g> {
                     if i < a.nfields {
                         let f = &self.g.fields[a.fields.nth(i)];
                         // One that is private does not hide those behind `Deref`.
-                        if !self.g.open(f.vis) && f.vis != self.module && !self.g.sees(f.vis & !LEAK, self.module) {
+                        if !self.g.sees(f.vis.module(), self.module) {
                             if let Some(x) = self.over_deref(e) {
                                 self.behind = self.p;
                                 if self.base_of.0 != self.p {

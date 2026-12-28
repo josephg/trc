@@ -172,7 +172,7 @@ impl Fx<'_> {
             self.in_later_prelude(fun, from, gv);
             return self.deprecated(f, fun, from);
         }
-        let module = g.name(g.modules[fun.module as usize].name);
+        let module = g.name(g.modules[fun.module].name);
         match g.name(fun.name) {
             name @ ("drop" | "forget") if module == "mem" && fun.home.is_own() && !fun.has_self => {
                 let q = callee(g, from);

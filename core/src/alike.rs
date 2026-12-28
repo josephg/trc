@@ -393,7 +393,7 @@ impl Fx<'_> {
             return Some((0..s.len()).map(|i| (i.to_string(), self.telem(s, i))).collect());
         }
         let of = self.adt_of(ty).map(|a| &g.adts[a]).filter(|of| !of.is_enum())?;
-        let is_open = |i: &u32| g.sees(g.fields[of.fields.nth(*i)].vis & !LEAK, self.module);
+        let is_open = |i: &u32| g.sees(g.fields[of.fields.nth(*i)].vis.module(), self.module);
         let open: Vec<u32> = (0..of.nfields).filter(is_open).collect();
         if open.is_empty() && of.nfields != 0 || of.nfields == 0 && of.kind != Form::Named {
             return None;
@@ -543,7 +543,7 @@ impl Fx<'_> {
             .into_iter()
             .map(|q| g.tok(q))
             .collect();
-        let is_free = |field: &&Field| !given.contains(&tok_of(field.name)) && g.sees(field.vis & !LEAK, self.module);
+        let is_free = |field: &&Field| !given.contains(&tok_of(field.name)) && g.sees(field.vis.module(), self.module);
         let names: Vec<&str> = g
             .fields
             .slice(fields.0, fields.1 as usize)

@@ -574,13 +574,13 @@ impl<T: Copy + Default> Pages<T> {
 
 /// Starts `c`, a program that this process may just have written. Another thread that starts one at the same moment has
 /// a copy of the file still open for writing in the new process, until that becomes its program: then the system says
-/// that the file is busy.
+/// that the file is busy. On a machine with much to do that can take long, but not for ever.
 pub fn start(c: &mut std::process::Command) -> std::io::Result<std::process::Child> {
     const BUSY: i32 = 26;
     let mut n = 0;
     loop {
         match c.spawn() {
-            Err(e) if e.raw_os_error() == Some(BUSY) && n < 200 => {
+            Err(e) if e.raw_os_error() == Some(BUSY) && n < 10_000 => {
                 n += 1;
                 std::thread::sleep(std::time::Duration::from_micros(500));
             }

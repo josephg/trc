@@ -645,11 +645,7 @@ impl Fx<'_> {
                     || !matches!(
                         dk(self.scoped(
                             if self.p >= self.sited {
-                                self.g.near(
-                                    self.p,
-                                    if self.home == NONE { self.module } else { self.home },
-                                    t.payload(),
-                                )
+                                self.g.near(self.p, self.home.unwrap_or(self.module), t.payload())
                             } else {
                                 self.module
                             },

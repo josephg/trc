@@ -591,7 +591,7 @@ pub fn plain(g: &G, p: u32, end: u32, n: &str, r: &mut Attributes) {
             }
         }
         // The one named `prelude`, see `prelude_of`.
-        "prelude_import" if lib || g.core.peek().1 == u32::MAX => {}
+        "prelude_import" if lib || g.core.peek().is_open() => {}
         // How a type is written in checks of calls that we do not make.
         "cfi_encoding" if lib => {}
         "register_tool" | "register_attribute_tool" | "register_lint_tool" => g.needs(p, Feature::RegisterTool),
@@ -1979,7 +1979,8 @@ impl G {
                 a.repr & C == 0
                     && (self.plain(t) || a.repr & ALIGNED == 0 && (!a.is_enum() || a.nvariants < 2))
                     && self.fields.slice(a.f0, a.nf as usize).iter().all(|f| {
-                        !(i < self.base.adts && f.vis != 0 && !self.as_inside(a)) && self.empty(self.subst(f.ty, l))
+                        !(i < self.base.adts && f.vis != Vis::EVERYWHERE && !self.as_inside(a))
+                            && self.empty(self.subst(f.ty, l))
                     })
             }
             _ => self.plain(t),

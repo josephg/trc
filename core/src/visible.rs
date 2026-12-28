@@ -2,13 +2,13 @@
 use crate::{attr, glob::*, lex::*};
 
 /// The module that the path of a `pub(in ..)` or `pub(super)` at `q` in module `m` names: one of those around it.
-pub fn within(g: &G, m: u32, mut q: u32) -> u32 {
+pub fn within(g: &G, m: ModId, mut q: u32) -> ModId {
     if g.tok(q) == kw(s::SUPER) && g.tok(q + 1) != k::PATH && g.real(m) != g.root.peek() {
-        return g.real(g.modules[g.real(m) as usize].parent);
+        return g.real(g.modules[g.real(m)].parent);
     }
     let mut up = vec![g.real(m)];
     while *up.last().unwrap() != g.root.peek() {
-        up.push(g.real(g.modules[*up.last().unwrap() as usize].parent));
+        up.push(g.real(g.modules[*up.last().unwrap()].parent));
     }
     // `pub(in ::a)`: until 2018 that begins at the root, too.
     if g.e15.0 && g.tok(q) == k::PATH {
@@ -42,7 +42,7 @@ pub fn within(g: &G, m: u32, mut q: u32) -> u32 {
         }
         // The name may be an import. Those are not resolved yet, so the first module inwards of this name is taken, and
         // looked at again in `within_check`.
-        let Some(j) = up[..i].iter().rposition(|m| g.modules[*m as usize].name == sym) else {
+        let Some(j) = up[..i].iter().rposition(|m| g.modules[*m].name == sym) else {
             fail(q, NOTAROUND)
         };
         if j + 1 != i {
@@ -61,7 +61,7 @@ pub fn within_check(g: &G) {
     let mut l = std::mem::take(&mut *g.vispaths.lock().unwrap());
     l.sort_by_key(|x| g.order(x.0));
     for (q, m, r) in l {
-        if g.lookup(m, g.tok(q).payload(), 0) != mkdef(d::MOD, r) {
+        if g.lookup(m, g.tok(q).payload(), 0) != r.def() {
             fail(q, NOTAROUND);
         }
     }
@@ -74,7 +74,7 @@ pub fn within_check(g: &G) {
 }
 
 /// May module `m` implement trait `t` of this crate? `impl(in a::b) trait`.
-pub fn may_impl(g: &G, t: &Trait, m: u32) -> bool {
+pub fn may_impl(g: &G, t: &Trait, m: ModId) -> bool {
     let mut q = t.tok;
     while g.tok(q) != kw(s::TRAIT) {
         q -= 1;
@@ -128,10 +128,10 @@ pub fn past_vis(g: &G, q: &mut u32) {
     }
 }
 /// The visibility at `*q` of something in module `m`, and moves past it.
-pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
+pub fn vis_at(g: &G, m: ModId, q: &mut u32) -> ModId {
     // What a `macro` makes in a block is seen there only: outside its tokens are elsewhere.
     if g.tok(*q) != kw(s::PUB) {
-        return if g.modules[m as usize].block && g.site(*q, m) != m {
+        return if g.modules[m].block && g.site(*q, m) != m {
             m
         } else {
             g.real(m)
@@ -140,7 +140,7 @@ pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
     *q += 1;
     let t = g.tok(*q);
     if t.kind() != k::LP {
-        return 0;
+        return ModId::TOP;
     }
     // `pub (T)` in a tuple struct is not a restriction.
     let (a, one) = (*q + 1, t.payload() == 2);
@@ -149,13 +149,13 @@ pub fn vis_at(g: &G, m: u32, q: &mut u32) -> u32 {
         x if x == kw(s::SELF) && one => g.real(m),
         x if x == kw(s::SUPER) && one => within(g, m, a),
         x if x == kw(s::IN) => within(g, m, a + 1),
-        _ => return 0,
+        _ => return ModId::TOP,
     };
     *q += g.tok(*q).payload() + 1;
     r
 }
 /// Where the constructor of a tuple or unit struct is visible: where the struct and all of its fields are.
-pub fn ctor_vis(g: &G, a: &Adt) -> u32 {
+pub fn ctor_vis(g: &G, a: &Adt) -> ModId {
     let mut v = if a.der & attr::OPEN != 0 {
         g.narrower(a.vis, g.root.peek())
     } else {

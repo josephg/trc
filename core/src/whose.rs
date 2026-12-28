@@ -57,7 +57,7 @@ impl G {
     }
     /// Is token `q` of this crate, not of a library?
     pub fn own(&self, q: u32) -> bool {
-        self.mine(q) && crate::image::away() == 0
+        self.mine(q) && crate::image::away().is_none()
     }
     /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?
     pub fn mine(&self, q: u32) -> bool {
@@ -71,8 +71,8 @@ impl G {
     pub fn limit(&self) -> u32 {
         let own = self.mac.limit.load(Relaxed);
         match crate::image::away() {
-            0 => own,
-            m => self.crates.iter().find(|c| c.root == m).map_or(own, |c| c.limit),
+            None => own,
+            Some(m) => self.crates.iter().find(|c| c.root == m).map_or(own, |c| c.limit),
         }
     }
     /// How deep requirements and constants may be nested.
@@ -89,10 +89,10 @@ impl G {
         self.crates.iter().map(|c| c.limit).fold(self.mac.limit.load(Relaxed), u32::max)
     }
     /// `module_path!()`: a name that is a keyword is written `r#type`.
-    pub fn module_path(&self, m: u32) -> String {
+    pub fn module_path(&self, m: ModId) -> String {
         let m = self.real(m);
-        let x = &self.modules[m as usize];
-        if x.parent != 0 {
+        let x = &self.modules[m];
+        if x.parent != ModId::TOP {
             return format!("{}::{}", self.module_path(x.parent), self.raw(x.name));
         }
         self.crates

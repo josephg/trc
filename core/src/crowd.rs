@@ -153,7 +153,7 @@ impl G {
     /// The items of traits of crates that std has for itself, as gimli, go to the end of these lists, with an `n` of 0:
     /// a program can name none of these traits, so its own code does not look at them.
     pub fn inner_last(&self) {
-        let open: Vec<u32> = self
+        let open: Vec<ModId> = self
             .crates
             .iter()
             .filter(|c| matches!(c.name.as_str(), "core" | "alloc" | "std"))

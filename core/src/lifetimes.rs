@@ -156,7 +156,7 @@ pub struct Record {
     /// As in `Pat`, see `with_types`.
     tys: Vec<Ty>,
     /// The impl that it is in.
-    pub(super) item: Option<usize>,
+    pub(super) item: Option<WrittenId>,
     /// Associated types of the impl itself, which stay as they are in signatures with type parameters, and what they
     /// are.
     pub(super) items: Vec<(Ty, Ty)>,
@@ -173,8 +173,8 @@ pub struct Known {
     pub(super) aliases: HashMap<AliasId, Option<Rc<(Pat, Vec<(u32, u32)>)>>>,
     pub(super) alias_trees: HashMap<AliasId, Option<Rc<lay::AliasTree>>>,
     pub(super) laid: HashMap<TImplId, Option<Rc<Needs>>>,
-    pub(super) laid_headers: HashMap<usize, Option<Rc<lay::HeaderLaid>>>,
-    pub(super) header_trees: HashMap<usize, Option<Rc<lay::HeaderTrees>>>,
+    pub(super) laid_headers: HashMap<WrittenId, Option<Rc<lay::HeaderLaid>>>,
+    pub(super) header_trees: HashMap<WrittenId, Option<Rc<lay::HeaderTrees>>>,
     /// The same of a trait.
     pub(super) defaults_of_traits: HashMap<(TraitId, u32), Option<Rc<Pat>>>,
     traits: HashMap<TraitId, u8>,
@@ -775,7 +775,7 @@ impl Fx<'_> {
 
     // ------------------------------------------------------------ items
     /// Begins to read lifetimes: those in the lists at `lists` are the item's.
-    pub(super) fn start_record(&mut self, lists: &[u32], item: Option<usize>) {
+    pub(super) fn start_record(&mut self, lists: &[u32], item: Option<WrittenId>) {
         self.slo = Default::default();
         self.marking = false;
         self.binder(false);
@@ -798,7 +798,7 @@ impl Fx<'_> {
         .ok()
     }
     /// `read` for an item of the module `m`, perhaps of another crate.
-    pub(super) fn read_in<R>(&mut self, m: u32, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+    pub(super) fn read_in<R>(&mut self, m: ModId, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let g = self.g;
         crate::image::in_text_of(g, m, || self.read(f))
     }
@@ -839,7 +839,7 @@ impl Fx<'_> {
         self.type_in_alias(a, q)
     }
     /// The impl number `im` of `G::timpls`, as `G::impl_at` counts: by a fn in it, if there is one.
-    pub(super) fn impl_of_trait(&self, im: TImplId) -> Option<usize> {
+    pub(super) fn impl_of_trait(&self, im: TImplId) -> Option<WrittenId> {
         let g = self.g;
         let x = &g.timpls[im];
         if let Some(f) = g
@@ -848,24 +848,24 @@ impl Fx<'_> {
             .iter()
             .find(|f| f.is_some())
         {
-            return (g.fns[FnId::of(f.def())].imp as usize).checked_sub(1);
+            return g.fns[FnId::of(f.def())].imp.get();
         }
         if im < g.base.timpls {
             return (g.all(&g.lib_impls))
                 .find(|i| g.lib_impls[*i].for_tok != 0 && g.lib_impls[*i].id == im)
-                .map(|i| i.row());
+                .map(|i| WrittenId::at(i.bits()));
         }
         g.impls
             .all()
             .iter()
             .position(|x| x.for_tok != 0 && x.id == im)
-            .map(|i| i + g.base.impls as usize)
+            .map(|i| g.base.impls.nth(i as u32))
     }
     /// Behind the name of the type `name` in impl `im`.
-    pub(super) fn item_type(&self, im: usize, name: u32) -> Option<u32> {
+    pub(super) fn item_type(&self, im: WrittenId, name: u32) -> Option<u32> {
         let g = self.g;
         let x = g.impl_at(im);
-        if im >= g.base.impls as usize {
+        if im >= g.base.impls {
             return g
                 .items(x)
                 .iter()

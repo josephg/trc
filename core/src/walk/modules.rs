@@ -34,7 +34,7 @@ impl Collect<'_> {
         self.p = start;
         let path = h.attributes.path().or(inside.path());
         let bare = h.attributes.has(Attribute::NoPrelude) || inside.has(Attribute::NoPrelude);
-        let (id, ty) = self.new_module(Module { name, parent: self.m.bits(), bare, tok: h.at, ..Default::default() });
+        let (id, ty) = self.new_module(Module { name, parent: self.m.in_row(), bare, tok: h.at, ..Default::default() });
         self.define(name, ty, Def::NONE, h.vis, h.at);
         self.m = id;
         if let Some(path) = path {
@@ -52,9 +52,9 @@ impl Collect<'_> {
                 walk.mods.push(module);
                 walk.mods.len() as u32 - 1
             }
-            Walks::Hole(_) => self.g.modules.extend(&[module]),
+            Walks::Hole(_) => self.g.modules.extend(&[module]).bits(),
         };
-        (ModuleRef::own(number), mkdef(d::MOD, number))
+        (ModuleRef::own(number), ModId::at(number).def())
     }
     /// The textual scope of macros at the start of a module or block.
     pub fn enter_module(&mut self, macro_use: bool) {
@@ -80,14 +80,15 @@ impl Collect<'_> {
     pub fn outer(&self, m: ModuleRef) -> ModuleRef {
         match (m.get(), &self.what) {
             (Near::Out(levels), _) => ModuleRef::out(levels + 1),
-            (Near::Own(number), Walks::Chunk(walk)) => ModuleRef::of_bits(walk.mods[number as usize].parent),
-            (Near::Own(number) | Near::Final(number), _) => ModuleRef::own(self.g.modules[number as usize].parent),
+            (Near::Own(number), Walks::Chunk(walk)) => ModuleRef::of_row(walk.mods[number as usize].parent),
+            (Near::Own(_), Walks::Hole(_)) => ModuleRef::of(self.g.modules[m.settled()].parent),
+            (Near::Final(module), _) => ModuleRef::of(self.g.modules[module].parent),
         }
     }
     /// The module around the cursor that is not a block.
     pub(super) fn module_around(&self) -> ModuleRef {
         let Walks::Chunk(walk) = &self.what else {
-            return ModuleRef::own(self.g.real(self.m.settled()));
+            return ModuleRef::of(self.g.real(self.m.settled()));
         };
         let (m, _) = walk.out_of_blocks(self.m);
         match m.get() {
@@ -102,7 +103,7 @@ impl Collect<'_> {
         self.want(k::SEMI, "`;` or `{`");
         let kid = Kid { tok: h.at, name, path: h.attributes.path() };
         let bare = h.attributes.has(Attribute::NoPrelude);
-        let new = Module { name, parent: self.m.bits(), bare, tok: h.at, ..Default::default() };
+        let new = Module { name, parent: self.m.in_row(), bare, tok: h.at, ..Default::default() };
         let macro_use = h.attributes.uses_macros();
         if !self.in_chunk() {
             return self.late_file(kid, new, h.vis, macro_use);
@@ -137,14 +138,14 @@ impl Collect<'_> {
             return;
         }
         if inside.has(Attribute::NoPrelude) {
-            g.modules.at(id as usize).bare = true;
+            g.modules.at(id).bare = true;
         }
-        self.define(kid.name, mkdef(d::MOD, id), Def::NONE, vis, kid.tok);
+        self.define(kid.name, id.def(), Def::NONE, vis, kid.tok);
         self.enter_module(macro_use || inside.uses_macros());
         self.log_scope(start);
         // A file is no expansion.
         let depth = std::mem::take(&mut self.hole().x.depth);
-        (self.m, self.p) = (ModuleRef::own(id), first);
+        (self.m, self.p) = (ModuleRef::of(id), first);
         self.within(end, |c| c.items(end));
         self.hole().x.depth = depth;
         (self.m, self.p) = (up, after);
@@ -152,7 +153,7 @@ impl Collect<'_> {
         self.log_scope(after);
     }
     /// Enters module `new`, and reads its file: the number of the module, and where the tokens of the file are.
-    fn load(&mut self, kid: Kid, new: Module) -> (u32, u32, u32) {
+    fn load(&mut self, kid: Kid, new: Module) -> (ModId, u32, u32) {
         let g = self.g;
         // The expansion is made again if a call in it must wait. Its file is not: answers of macros belong to places in
         // it.
@@ -226,7 +227,7 @@ impl ChunkWalk {
             if !module.block {
                 break;
             }
-            m = ModuleRef::of_bits(module.parent);
+            m = ModuleRef::of_row(module.parent);
             blocks += 1;
         }
         (m, blocks)

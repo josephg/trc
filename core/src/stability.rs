@@ -27,7 +27,7 @@ pub fn older(g: &G, x: Def) -> bool {
     let (i, b) = (di(x) as u32, &g.base);
     match dk(x) {
         d::FN => i < b.fns.bits(),
-        d::MOD => i < g.staged.peek(),
+        d::MOD => ModId::of(x) < g.staged.peek(),
         d::TYPE => i >= t::NPRIM && i < b.tys,
         d::CONST => i < b.consts.bits(),
         d::TRAIT => i < b.traits.bits(),
@@ -74,7 +74,7 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
                 s::STATIC
             },
         ),
-        d::MOD => back(g.modules[i].tok, s::MOD),
+        d::MOD => back(g.modules[ModId::of(x)].tok, s::MOD),
         _ => return None,
     };
     (q != 0).then_some(q)
@@ -82,8 +82,8 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
 /// The attribute `unstable` of item `x` of another crate, or else that of the trait or the file it is in.
 #[cold]
 fn mark(g: &G, x: Def) -> Option<(u32, u32)> {
-    if dk(x) == d::MOD && di(x) as u32 >= g.old.modules {
-        if let Some(c) = g.crates.iter().find(|c| c.root == di(x) as u32) {
+    if dk(x) == d::MOD && ModId::of(x) >= g.old.modules {
+        if let Some(c) = g.crates.iter().find(|c| c.root == ModId::of(x)) {
             return inner_attr(g, c.tok, "unstable");
         }
     }
@@ -148,7 +148,7 @@ pub fn unstable_item(g: &G, x: Def, p: u32) -> bool {
 /// Did the text of this crate write the token at `q`, not a macro of a library? Those may use what they like.
 #[cold]
 pub fn by_hand(g: &G, q: u32) -> bool {
-    if crate::inside() || g.core.peek().1 == u32::MAX || !g.own(q) {
+    if crate::inside() || g.core.peek().is_open() || !g.own(q) {
         return false;
     }
     let mut w = q;
@@ -178,7 +178,7 @@ fn feature_at(g: &G, at: (u32, u32)) -> String {
 #[inline(never)]
 pub fn stable(g: &G, x: Def, q: u32) {
     // `core::intrinsics` has rules of its own, see `G::gated`.
-    if x == mkdef(d::MOD, g.intrm.peek()) || !by_hand(g, q) {
+    if g.intrm.peek().is_some_and(|m| x == m.def()) || !by_hand(g, q) {
         return;
     }
     refuse_at(g, mark(g, x), q);
@@ -241,7 +241,7 @@ pub fn exposes(g: &G, caller: FnId, callee: FnId) -> Option<String> {
 fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     let (own, a) = (g.own(p), crate::image::away());
     // What a macro makes has numbers of this run.
-    let c = if a != 0 {
+    let c = if let Some(a) = a {
         g.crates.iter().find(|c| c.root == a).unwrap_or_else(|| g.crate_at(p))
     } else {
         g.crate_at(p)

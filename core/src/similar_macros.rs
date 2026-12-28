@@ -71,12 +71,8 @@ pub fn proposals(g: &G, msg: &str, tok: u32) -> Vec<Remark> {
 /// The macros that every module has.
 fn known(g: &G) -> BTreeMap<&str, u32> {
     let mut all = BTreeMap::new();
-    let prelude = if g.prel.peek() == 0 {
-        NONE
-    } else {
-        g.prel_in(g.root.peek())
-    };
-    let owners = [CORE, g.root.peek(), if prelude == NONE { CORE } else { prelude }];
+    let prelude = g.prel.peek().and_then(|_| g.prel_in(g.root.peek()));
+    let owners = [CORE, g.root.peek(), prelude.unwrap_or(CORE)];
     let mut owned = owners.map(|owner| crate::similar::names_of(g, owner)).concat();
     owned.sort_unstable();
     owned.dedup();

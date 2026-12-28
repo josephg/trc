@@ -257,7 +257,7 @@ impl Known {
             })
         {
             let f = &g.fns[i];
-            let (name, module) = (g.name(f.name), g.name(g.modules[f.module as usize].name));
+            let (name, module) = (g.name(f.name), g.name(g.modules[f.module].name));
             if let Some(j) = METHODS.iter().position(|m| *m == name) {
                 let tr = FN_TRAITS[j];
                 if f.home.as_trait() == Some(tr) {
@@ -567,16 +567,16 @@ impl G {
     /// The fns from number `from` on that `Known` looks at: few programs have more of them than an image names.
     #[cold]
     pub fn asked(&self, from: FnId) -> Vec<FnId> {
-        let kind = |m: u32| match self.name(self.modules[m as usize].name) {
+        let kind = |m: ModId| match self.name(self.modules[m].name) {
             "impls" | "boxed" | "function" => 1,
             "ptr" | "panicking" | "panic_const" if self.in_core(m) => 2,
             _ => 0,
         };
         // Those of a module lie together.
-        let last = std::cell::Cell::new((NONE, 0u8));
+        let last = std::cell::Cell::new((None, 0u8));
         let is = |f: &Func| match {
-            if last.get().0 != f.module {
-                last.set((f.module, kind(f.module)));
+            if last.get().0 != Some(f.module) {
+                last.set((Some(f.module), kind(f.module)));
             }
             last.get().1
         } {
@@ -619,8 +619,8 @@ impl G {
     }
     /// The fn in whose body the block `m` is, or which has it as its body.
     #[cold]
-    pub fn fn_around_block(&self, m: u32) -> Option<FnId> {
-        let block = &self.modules[m as usize];
+    pub fn fn_around_block(&self, m: ModId) -> Option<FnId> {
+        let block = &self.modules[m];
         let mut at = if block.veiled { self.tok(block.tok) } else { block.tok };
         loop {
             let f = self.fn_with(at);
