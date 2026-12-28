@@ -6,6 +6,7 @@
 
     files      each program of tests/ and bench/inputs, right or wrong, with the options and the edition it asks for: for all targets, plain, with -O and with -g,
                and in the other WAYS; those in folders for wrong ones only plain, and for this machine in some of the ways
+    suite      each file of rustc's tests/ui, for this machine: most of the messages that there are. What needs other crates is an error on both sides
     projects   the same programs, each as a program and as a library, by the engine: one process for a whole build
     crates     the cases of tests/crates and tests/crates_err: for all targets with a process for each crate, and by the engine
     lints      real crates of the registry (tests/realcrates.txt): what is said of them with all warnings
@@ -45,21 +46,23 @@ import crates  # noqa: E402
 import projectfuzz  # noqa: E402
 import projects  # noqa: E402
 import realcrates  # noqa: E402
+import rustversion  # noqa: E402
 
 HOST = "aarch64-apple-darwin" if sys.platform == "darwin" else "x86_64-unknown-linux-gnu"
 OPTIONS = [[], ["-O"], ["-g"]]
 # For this machine only.
 WAYS = [["-O", "-C", "debug-assertions=on"], ["-C", "opt=-all"], ["-O", "-C", "target-cpu=x86-64"], ["-C", "panic=abort"], ["-C", "overflow-checks=off"], ["--no-panic-messages"], ["--test"], ["--warnings"],
-        ["--crate-type", "lib", "--reproducible"]]
+        ["--crate-type", "lib"]]
 # Builds of real programs, as cargo called the compiler (tools/oneprocess.py writes such files). They are on the machines for tests, with the sources that they name.
 PLANS = os.path.expanduser("~/src/derust/target/plans")
 SMALL_PLAN, EDITED_PLAN = "ripgrep", "just"
+SUITE = os.path.expanduser(f"~/src/derust/target/rustc-tests/{rustversion.VERSION}/tests/ui")  # see tools/rusttests.py
 RANDOM = 40  # projects
 INPUTS = ["k10", "k100", "n100", "n100l", "r30", "r100", "r100c", "r100cd", "r100f", "r100m", "r100n"]  # large generated programs, of bench/inputs
 SECONDS = 120  # for one compilation; and as many of processor time
 LIBRARY, HEAD = b"derust 1", 1016  # how one begins, and how long its head is; its last two numbers are a sum and the time
 # So many programs, errors and libraries each part has at least without --every: one that has less does not see what it saw once.
-LEAST = {"files": (58000, 40900, 3400), "projects": (9100, 8300, 0), "crates": (1750, 1770, 4600), "lints": (0, 0, 500), "edits": (1500, 40, 1400), "real": (4000, 0, 8000)}
+LEAST = {"files": (58000, 40900, 3400), "suite": (8100, 13000, 450), "projects": (9100, 8300, 0), "crates": (1750, 1770, 4600), "lints": (0, 0, 500), "edits": (1500, 40, 1400), "real": (4000, 0, 8000)}
 
 
 # ---- one side ----
@@ -164,12 +167,15 @@ def own_flags(file):
         text = f.read()
     flags = re.search(r"(?m)^// flags: *(.*)", "\n".join(text.splitlines()[:4]))
     edition = re.search(r"(?m)^// edition: *(\d+)", text)
+    if file.startswith(SUITE):
+        edition = re.search(r"(?m)^//@ *edition: *(\d+)", text)
+        return [*(w for words in re.findall(r"(?m)^//@ *compile-flags: *(.*)", text) for w in words.split()), "--edition", edition[1] if edition else "2015"]
     checked = ["-C", "debug-assertions=on"] if "/bench/n100" in file else []  # as rustc, they need fns that are there only then
     return (shlex.split(flags[1]) if flags else []) + (["--edition", edition[1]] if edition else []) + checked
 
 
 def one_file(side, file, options):
-    side.call("", [*own_flags(file), *options, "-j2", file, "-o", f"{side.folder}/program"], cwd=ROOT)
+    side.call("", [*own_flags(file), *options, "--reproducible", "-j2", file, "-o", f"{side.folder}/program"], cwd=ROOT)
     side.take("", f"{side.folder}/program")
 
 
@@ -479,12 +485,14 @@ def small_jobs(targets):
     ways = [["--target", target, *options] for target in targets for options in OPTIONS] + WAYS
     # What is wrong is so for every target, and seldom depends on an option.
     wrong, ways_of_wrong = re.compile("/reject|_err/|/all_errors/"), [["--target", target] for target in targets] + [["--target", HOST, *options] for options in OPTIONS] + WAYS[-2:]
+    # Neither is n100 for wasm: it has fns for `unix` alone.
     cases = sorted(glob.glob("tests/crates/*.rs") + glob.glob("tests/crates_err/*.rs"))
     with open("tests/realcrates.txt") as f:
         real = ["-".join(line.split()[:2]) for line in f if line.strip() and line[0] != "#"]
     real = [crate for crate in real if realcrates.where(crate) and realcrates.setup(realcrates.where(crate))]
     return {
-        "files": [(one_file, (file, way)) for way in ways for file in files if not wrong.search(file) or way in ways_of_wrong],
+        "files": [(one_file, (file, way)) for way in ways for file in files if (not wrong.search(file) or way in ways_of_wrong) and not ("/n100" in file and any("wasm" in x for x in way))],
+        "suite": [(one_file, (file, [])) for file in sorted(glob.glob(f"{SUITE}/**/*.rs", recursive=True))],
         "projects": [(one_project, (file, library)) for library in (False, True) for file in files],
         "crates": [(case_of_crates, (case, ["--target", target, *options], False)) for target in targets for options in OPTIONS for case in cases]
         + [(case_of_crates, (case, options, True)) for options in OPTIONS for case in cases],
