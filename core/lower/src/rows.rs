@@ -1,7 +1,7 @@
 //! What is known of types, a row for each. Terms of the solver lead there by their number, without hashing.
 
 use crate::ir::Ty;
-use crate::target::{Callee, Refused, Target, no};
+use crate::target::{Callee, Field, Refused, Target, no};
 use derust_body::items::FnId;
 use derust_body::types::Ty as Term;
 use rustc_hash::FxHashMap;
@@ -104,9 +104,13 @@ pub struct Variant {
 struct Kept {
     row: Row,
     inner: Option<RowId>,
-    /// By variant, where its fields begin; 0 for others. Empty: not asked yet.
-    fields: Vec<u32>,
-    variants: Vec<Variant>,
+    /// Where its fields begin in `Rows::fields`; of an enum, where its variants do in `Rows::variants`.
+    parts: Option<u32>,
+}
+#[derive(Clone, Copy)]
+struct KeptVariant {
+    variant: Variant,
+    fields: Option<u32>,
 }
 #[derive(Clone, Copy)]
 struct KeptField {
@@ -157,6 +161,9 @@ pub struct Rows {
     by_ty: FxHashMap<Ty, RowId>,
     rows: Vec<Kept>,
     fields: Vec<KeptField>,
+    variants: Vec<KeptVariant>,
+    /// For what `Target` tells of a type.
+    told: Vec<Field>,
     callees: Vec<Option<Callee>>,
 }
 
@@ -181,8 +188,9 @@ impl Rows {
     }
     /// How many types, lists of fields, enums, terms and fns it has asked for.
     pub fn asked(&self) -> [usize; 5] {
-        let lists = self.rows.iter().map(|kept| kept.fields.iter().filter(|first| **first != u32::MAX).count()).sum();
-        let enums = self.rows.iter().filter(|kept| !kept.variants.is_empty()).count();
+        let enums = self.rows.iter().filter(|kept| kept.row.form == Form::Enum && kept.parts.is_some()).count();
+        let structs = self.rows.iter().filter(|kept| kept.row.form != Form::Enum && kept.parts.is_some()).count();
+        let lists = structs + self.variants.iter().filter(|kept| kept.fields.is_some()).count();
         let terms = self.by_term.iter().flat_map(|t| t.pages.iter().flatten()).flat_map(|page| page.iter()).flatten().count();
         [self.rows.len(), lists, enums, terms, self.callees.iter().flatten().count()]
     }
@@ -225,7 +233,7 @@ impl Rows {
         }
         let row = target.row(ty)?;
         let id = RowId::new(self.rows.len());
-        self.rows.push(Kept { row, inner: None, fields: Vec::new(), variants: Vec::new() });
+        self.rows.push(Kept { row, inner: None, parts: None });
         self.by_ty.insert(ty, id);
         Ok(id)
     }
@@ -244,13 +252,25 @@ impl Rows {
     #[inline]
     pub fn field(&mut self, target: &mut impl Target, id: RowId, variant: u32, n: u32) -> Result<Part, Refused> {
         let kept = &self.rows[id.index()];
-        let first = match kept.fields.get(variant as usize) {
-            Some(first) if *first != u32::MAX => *first,
-            _ => self.find_fields(target, id, variant)?,
+        let first = if kept.row.form == Form::Enum {
+            let at = self.find_variant(target, id, variant)?;
+            match self.variants[at].fields {
+                Some(first) => first,
+                None => {
+                    let first = self.find_fields(target, id, variant)?;
+                    self.variants[at].fields = Some(first);
+                    first
+                }
+            }
+        } else if let Some(first) = kept.parts {
+            first
+        } else {
+            let first = self.find_fields(target, id, 0)?;
+            self.rows[id.index()].parts = Some(first);
+            first
         };
         let at = (first + n) as usize;
-        let KeptField { ty, row, number, offset } =
-            *self.fields.get(at).ok_or(Refused::NoSuchPart)?;
+        let KeptField { ty, row, number, offset } = *self.fields.get(at).ok_or(Refused::NoSuchPart)?;
         if let Some(row) = row {
             return Ok(Part { row, number, offset });
         }
@@ -260,28 +280,36 @@ impl Rows {
     }
     #[cold]
     fn find_fields(&mut self, target: &mut impl Target, id: RowId, variant: u32) -> Result<u32, Refused> {
-        let list = target.fields(self.row(id).ty, variant)?;
+        self.told.clear();
+        target.fields(self.row(id).ty, variant, &mut self.told)?;
         let first = self.fields.len() as u32;
-        self.fields.extend(list.into_iter().map(|field| KeptField {
-            ty: field.ty,
-            row: None,
-            number: field.number,
-            offset: field.offset,
-        }));
-        let fields = &mut self.rows[id.index()].fields;
-        if fields.len() <= variant as usize {
-            fields.resize(variant as usize + 1, u32::MAX);
-        }
-        fields[variant as usize] = first;
+        let kept = |field: &Field| KeptField { ty: field.ty, row: None, number: field.number, offset: field.offset };
+        self.fields.extend(self.told.iter().map(kept));
         Ok(first)
     }
     #[inline]
     pub fn variant(&mut self, target: &mut impl Target, id: RowId, n: u32) -> Result<Variant, Refused> {
-        let kept = &mut self.rows[id.index()];
-        if kept.variants.is_empty() {
-            kept.variants = target.variants(kept.row.ty)?;
+        let at = self.find_variant(target, id, n)?;
+        Ok(self.variants[at].variant)
+    }
+    /// Where variant `n` stands in `variants`.
+    #[inline]
+    fn find_variant(&mut self, target: &mut impl Target, id: RowId, n: u32) -> Result<usize, Refused> {
+        let kept = &self.rows[id.index()];
+        if n >= kept.row.count {
+            return Err(Refused::NoSuchPart);
         }
-        kept.variants.get(n as usize).copied().ok_or(Refused::NoSuchPart)
+        let first = match kept.parts {
+            Some(first) => first,
+            None => {
+                let list = target.variants(kept.row.ty)?;
+                let first = self.variants.len() as u32;
+                self.variants.extend(list.into_iter().map(|variant| KeptVariant { variant, fields: None }));
+                self.rows[id.index()].parts = Some(first);
+                first
+            }
+        };
+        Ok((first + n) as usize)
     }
     #[inline]
     pub fn callee(&mut self, target: &mut impl Target, id: FnId) -> Result<Callee, Refused> {

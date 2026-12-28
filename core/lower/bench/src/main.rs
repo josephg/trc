@@ -7,6 +7,8 @@
 //!                                                       length of the body; FILE says which bodies the lab has right
 //!     derust-lower-bench DIR CRATE shape                what came out, how much memory the code takes, who was refused
 mod layouts;
+#[path = "../../trial/timed.rs"]
+mod timed;
 
 use derust_lower::{Body, Lowerer, Wanted};
 use derust_run_world::body::Worker;
@@ -120,6 +122,18 @@ fn run(args: &[String]) {
             println!("ONE {} of {insts:?} instructions", args[3]);
         }
         "turn" => turn(&args[1], &world, Path::new(&args[3])),
+        "asked" => {
+            // How long the stand-in for the compiler's tables takes for its answers, each kind of question.
+            let all = read_all(&world);
+            let mut tally = Default::default();
+            let mut target = timed::Timed { target: Layouts::new(&world), tally: &mut tally };
+            let mut lowerer = Lowerer::default();
+            for read in &all {
+                let _ = lowerer.lower(&mut target, wanted(&world, read));
+            }
+            let each = tally.map(|(n, ns)| format!("{n} of {} ns", ns / n.max(1)));
+            println!("ASKED {} terms {}, types {}, fields and variants {}, fns {}, others {}", args[1], each[0], each[1], each[2], each[3], each[4]);
+        }
         "each" => {
             // The dearest bodies: ns, the reader's instructions, ns for each of them.
             let all = read_all(&world);

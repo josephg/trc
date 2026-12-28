@@ -19,6 +19,9 @@ use derust_run_world::world::World;
 use std::cell::Cell;
 use std::collections::HashMap;
 
+#[path = "../lower/trial/timed.rs"]
+mod timed;
+
 thread_local! {
     /// What `Refused::Type` stands for.
     static WHY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -171,11 +174,12 @@ impl Target for Asked<'_, '_> {
     fn is_mut(&mut self, pointer: li::Ty) -> bool {
         self.fx.g.deref(back(pointer)).0 == MUTREF
     }
-    fn fields(&mut self, ty: li::Ty, variant: u32) -> Res<Vec<Field>> {
+    fn fields(&mut self, ty: li::Ty, variant: u32, to: &mut Vec<Field>) -> Res<()> {
         let (g, ty) = (self.fx.g, back(ty));
         if let Some(c) = self.closure_of(ty) {
             let list = c.caps.iter().enumerate();
-            return Ok(list.map(|(n, ty)| Field { ty: out(*ty), number: n as u32, offset: 0 }).collect());
+            to.extend(list.map(|(n, ty)| Field { ty: out(*ty), number: n as u32, offset: 0 }));
+            return Ok(());
         }
         let laid = self.fx.conc(ty);
         if laid {
@@ -184,13 +188,15 @@ impl Target for Asked<'_, '_> {
         let offset = |n: u32| if laid { g.field_off(ty, n) as u32 } else { 0 };
         if let Some(Tk::Tuple(..)) = g.itself(ty) {
             let list = g.tuple_of(ty).iter().enumerate();
-            return Ok(list.map(|(n, ty)| Field { ty: out(*ty), number: n as u32, offset: offset(n as u32) }).collect());
+            to.extend(list.map(|(n, ty)| Field { ty: out(*ty), number: n as u32, offset: offset(n as u32) }));
+            return Ok(());
         }
         let a = g.adt(ty).ok_or(Refused::NoSuchPart)?;
         let of = a.is_enum().then(|| a.variants.nth(variant));
         let mut list: Vec<_> = g.all_fields(ty).into_iter().filter(|f| f.0 == of).collect();
         list.sort_by_key(|f| f.1);
-        Ok(list.into_iter().map(|f| Field { ty: out(self.fx.nz(f.2)), number: f.1, offset: offset(f.1) }).collect())
+        to.extend(list.into_iter().map(|f| Field { ty: out(self.fx.nz(f.2)), number: f.1, offset: offset(f.1) }));
+        Ok(())
     }
     fn variants(&mut self, ty: li::Ty) -> Res<Vec<Variant>> {
         let (g, ty) = (self.fx.g, back(ty));
@@ -357,7 +363,15 @@ impl<'g> Fx<'g> {
         // Types of closures are new each time that a body is read.
         let mut lowerer = LOWERER.with(|l| l.take()).filter(|_| code.fns.len() == 1).unwrap_or_default();
         let mut asked = Asked { fx: self, w, clos: vec![], by_item: HashMap::new() };
-        let done = lowerer.lower(&mut asked, Wanted { code, params, ret, unwinds });
+        let wanted = Wanted { code, params, ret, unwinds };
+        let done = if std::env::var_os("SLICE_ASKED").is_some() {
+            let mut tally = Default::default();
+            let done = lowerer.lower(&mut timed::Timed { target: asked, tally: &mut tally }, wanted);
+            eprintln!("ASKED {}", tally.map(|(n, ns)| format!("{n} {ns}")).join(" "));
+            done
+        } else {
+            lowerer.lower(&mut asked, wanted)
+        };
         super::slice::AT.set({
             let a = super::slice::AT.get();
             [a[0], a[1], super::slice::ticks(), a[3]]

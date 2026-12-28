@@ -143,7 +143,7 @@ pub trait Target {
     /// What a pointer, box, array or slice leads to.
     fn inner(&mut self, ty: Ty) -> Asked<Ty>;
     /// The fields of a struct, tuple or closure, or of that variant.
-    fn fields(&mut self, ty: Ty, variant: u32) -> Asked<Vec<Field>>;
+    fn fields(&mut self, ty: Ty, variant: u32, out: &mut Vec<Field>) -> Asked<()>;
     fn variants(&mut self, ty: Ty) -> Asked<Vec<Variant>>;
     fn callee(&mut self, id: FnId) -> Asked<Callee>;
     /// Which `Fn` trait this method is of.

@@ -368,11 +368,12 @@ impl Target for Layouts<'_> {
     fn is_mut(&mut self, pointer: Ty) -> bool {
         matches!(self.k(term(pointer)), K::Ref(true) | K::Ptr(true))
     }
-    fn fields(&mut self, of: Ty, variant: u32) -> Res<Vec<Field>> {
+    fn fields(&mut self, of: Ty, variant: u32, out: &mut Vec<Field>) -> Res<()> {
         let parts = self.parts(term(of), variant);
         let offsets = self.in_order(&parts).map_or(vec![0; parts.len()], |(_, offsets)| offsets);
         let list = parts.into_iter().zip(offsets).enumerate();
-        Ok(list.map(|(n, (part, offset))| Field { ty: ty(part), number: n as u32, offset }).collect())
+        out.extend(list.map(|(n, (part, offset))| Field { ty: ty(part), number: n as u32, offset }));
+        Ok(())
     }
     fn variants(&mut self, of: Ty) -> Res<Vec<Variant>> {
         let t = term(of);
