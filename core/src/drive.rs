@@ -105,6 +105,7 @@ fn run(mut j: Job) -> Result<(), Stop> {
     loop {
         let r = once(j.clone());
         let l = load::WANTED.with_borrow_mut(std::mem::take);
+        crate::fx::slice::GOES.fetch_add(1, std::sync::atomic::Ordering::Relaxed); // TRIAL
         // Each go knows more, so there is an end.
         match r {
             Err(Stop::Again) => {}

@@ -1,5 +1,6 @@
 //! TRIAL: which of today's rows the items of the new reader's world are. Both sides know the path of an item, and
 //! those in an impl by what the impl is for. A door over today's tables (step 2) has no use for this.
+use super::slice::GOES;
 use super::slice_types::{Items, Params, Types};
 use super::*;
 use derust_run_world::body::items::{self as li, BodyId, Container, Owner as Of};
@@ -32,6 +33,8 @@ pub fn world() -> Option<&'static World> {
 
 #[derive(Default)]
 struct Names {
+    /// Of which go of the compiler, see `GOES`.
+    go: u32,
     fns: HashMap<String, Vec<FnId>>,
     traits: HashMap<String, Vec<TraitId>>,
     adts: HashMap<String, Vec<AdtId>>,
@@ -70,7 +73,14 @@ impl Names {
     }
 }
 fn with<T>(g: &G, f: impl FnOnce(&mut Names) -> T) -> T {
-    NAMES.with(|n| f(n.borrow_mut().get_or_insert_with(|| Names::of(g))))
+    let go = GOES.load(std::sync::atomic::Ordering::Relaxed);
+    NAMES.with(|n| {
+        let mut n = n.borrow_mut();
+        if n.as_ref().is_none_or(|n| n.go != go) {
+            *n = Some(Names { go, ..Names::of(g) });
+        }
+        f(n.as_mut().expect("it was just made"))
+    })
 }
 
 /// The path of an item without its own name and without the impl or trait that it is in; and its name.

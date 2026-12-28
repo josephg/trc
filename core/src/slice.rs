@@ -19,6 +19,8 @@ thread_local! {
     pub static MOVED: Cell<bool> = const { Cell::new(false) };
     pub static STRICT: Cell<bool> = const { Cell::new(false) };
 }
+/// How often the compiler has begun: its tables are new ones each time.
+pub static GOES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn wanted(fx: &Fx, f: FnId) -> bool {
     !OFF.get() && std::env::var_os("SLICE_OLD").is_none() && f >= fx.g.base.fns && !fx.g.fns[f].derived() && world().is_some() && {
         let name = fx.g.name(fx.g.fns[f].name);
@@ -70,6 +72,8 @@ pub fn dump(fx: &Fx) {
         eprintln!("  node {n} {} at {} + {} x{} b{} up {}", fx.tn(x.ty), r(x.p), x.off, x.x, x.b as i32, x.up as i32);
     }
     eprintln!("  extra {:?}", fx.b.extra);
+    let calls = fx.b.gcalls.iter().map(|c| (c.0.bits(), fx.b.gargs[c.1 as usize..][..c.2 as usize].iter().map(|t| fx.tn(*t)).collect::<Vec<_>>()));
+    eprintln!("  generic calls {:?}", calls.collect::<Vec<_>>());
     eprintln!("  paths {:?}", fx.b.paths.iter().map(|p| (p.par as i32, p.fld as i32)).collect::<Vec<_>>());
 }
 pub fn say(fx: &Fx, f: FnId, what: &str) {
