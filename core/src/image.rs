@@ -349,24 +349,11 @@ impl Info {
         o.raw(self.files.files);
         o.raw(self.files.cuts);
         o.l(&self.lang, |o, x| o.n(*x as u64));
-        for l in [
-            self.log,
-            self.made,
-            self.exports,
-            self.early,
-        ] {
+        for l in [self.log, self.made, self.exports, self.early] {
             o.raw(l);
         }
         o.raw(self.renamed);
-        for l in [
-            self.ctors,
-            self.decls,
-            self.named,
-            self.leads,
-            self.kdefs,
-            self.oimpls,
-            self.binders,
-        ] {
+        for l in [self.ctors, self.decls, self.named, self.leads, self.kdefs, self.oimpls, self.binders] {
             o.raw(l);
         }
         o.0
@@ -1261,11 +1248,7 @@ pub fn save(g: &G, base: Option<&Arc<Image>>, threads: usize, exact: bool, passi
         toks: ends(1) as u64, // Those of the next one begin at a page, so that only tables share pages.
         mactext: (mactext + 1).next_multiple_of(ALIGN) as u64,
         xnext: ((xnext * 4 + 256).next_multiple_of(ALIGN) / 4) as u64,
-        raws: if !g.is_core() {
-            g.syms.raws.load(Relaxed)
-        } else {
-            0
-        },
+        raws: if !g.is_core() { g.syms.raws.load(Relaxed) } else { 0 },
         flags: g.dr.peek() as u64
             | (g.hc.peek() as u64) << 1
             | (g.adtb.peek() as u64) << 2

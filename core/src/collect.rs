@@ -36,7 +36,9 @@ fn old_root(g: &G, root: ModId) {
 fn no_std(g: &G) {
     let root = |sym| Some(g.names.get(ModId::TOP, sym).ty).filter(|x| x.is_some()).map(ModId::of);
     let (alloc, std) = (root(s::ALLOC), root(s::STD));
-    let Some(std) = std.filter(|std| *std != g.core.peek().first) else { return };
+    let Some(std) = std.filter(|std| *std != g.core.peek().first) else {
+        return;
+    };
     if !g.feat(Feature::NoStd) || g.std.load(Relaxed) {
         return;
     }
@@ -384,7 +386,11 @@ pub fn export(g: &G, m: ExportedMacro) {
     let ExportedMacro { name, id, at } = m;
     g.names.get_mut().reserve(1);
     g.mac.paths.row(name as usize).set(1);
-    if !g.names.at(g.root.peek(), MACSYM | name).define(0, mkdef(d::MACRO, id), ModId::TOP) {
+    if !g
+        .names
+        .at(g.root.peek(), MACSYM | name)
+        .define(0, mkdef(d::MACRO, id), ModId::TOP)
+    {
         let open = g.mac_of(id as usize).open;
         fail(if open == 0 { at } else { open - 1 }, format!("the name `{}` is defined multiple times", g.name(name)));
     }

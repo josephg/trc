@@ -476,10 +476,7 @@ pub fn flat_preludes(g: &G) {
         }
         let mut l = vec![];
         g.names.each(|e| {
-            if e.owner()
-                .as_module()
-                .is_some_and(|m| m.row() < n && from[1..].contains(&m))
-            {
+            if e.owner().as_module().is_some_and(|m| m.row() < n && from[1..].contains(&m)) {
                 l.push(e.sym());
             }
         });

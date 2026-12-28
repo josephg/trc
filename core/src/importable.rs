@@ -431,7 +431,11 @@ fn candidates(g: &G, name: u32, ns: usize, from: ModId, tok: u32, fits: impl Fn(
                 None => (variant_of(g, place.def, name), from),
             };
             let is_accessible = is_reachable && g.is_visible(seen_in, from);
-            if def.is_none() || dk(def) == d::IMPORT || !fits(def) || !is_accessible && di(place.def) < g.root.peek().row() {
+            if def.is_none()
+                || dk(def) == d::IMPORT
+                || !fits(def)
+                || !is_accessible && di(place.def) < g.root.peek().row()
+            {
                 continue;
             }
             let is_own = of_module(g, def).is_none_or(|of| of >= g.root.peek());
@@ -449,8 +453,7 @@ fn candidates(g: &G, name: u32, ns: usize, from: ModId, tok: u32, fits: impl Fn(
                 is_accessible,
                 is_hidden: place.is_hidden || !is_own && is_hidden(g, def),
                 is_stable,
-                is_reexport: module
-                    .is_some_and(|m| m >= g.root.peek() && of_module(g, def).is_some_and(|of| of != m)),
+                is_reexport: module.is_some_and(|m| m >= g.root.peek() && of_module(g, def).is_some_and(|of| of != m)),
             });
         }
         // The tests of rustc run as with a nightly one, which has all features.
@@ -564,13 +567,8 @@ type Root = (ModId, String);
 /// What can be reached from `roots`, and last from `imported`, in the order in which rustc comes by.
 fn places(g: &G, children: &HashMap<ModId, Vec<Child>>, roots: Vec<Root>, imported: Vec<Root>) -> Vec<Place> {
     let mut seen: HashSet<Def> = roots.iter().chain(&imported).map(|root| root.0.def()).collect();
-    let place = |(root, path): Root| Place {
-        def: root.def(),
-        path,
-        seen_in: vec![],
-        is_hidden: false,
-        is_stable: true,
-    };
+    let place =
+        |(root, path): Root| Place { def: root.def(), path, seen_in: vec![], is_hidden: false, is_stable: true };
     let mut open: Vec<Place> = roots.into_iter().map(place).collect();
     let mut imported: Vec<Place> = imported.into_iter().map(place).collect();
     let mut done = vec![];

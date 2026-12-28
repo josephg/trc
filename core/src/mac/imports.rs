@@ -70,7 +70,11 @@ fn found_by_name(g: &G, import: &Import, of_prelude: bool) -> Option<(Def, ModId
         .map_or(TextScope::EMPTY, |l| TextScope::of_bits(l.1));
     if let Some(id) = scope.find(g, sym) {
         // Without `#[macro_export]` it is `pub(crate)`.
-        let visible_in = if g.mac_of(id).exported { ModId::TOP } else { g.root.peek() };
+        let visible_in = if g.mac_of(id).exported {
+            ModId::TOP
+        } else {
+            g.root.peek()
+        };
         return Some((mkdef(d::MACRO, id as u32), visible_in));
     }
     // One that a block sees, and one that every module has.

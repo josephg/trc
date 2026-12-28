@@ -168,8 +168,8 @@ keys! {
     ImplId
     /// A row of `G::kinsts`: a constant for certain arguments.
     KInstId
-    /// A row of `G::modules`: a module, or a block with items in it. As a visibility it is the module in which something
-    /// can be seen.
+    /// A row of `G::modules`: a module, or a block with items in it. As a visibility it is the module in which
+    /// something can be seen.
     ModId = MOD
     /// An impl as written, of this crate or one below it, as `G::impl_at` counts: those of the crates below come first.
     WrittenId

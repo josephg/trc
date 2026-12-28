@@ -857,7 +857,7 @@ pub struct Konst {
     pub home: HomeBits,
     pub np: u32,
     pub b0: BoundId,
-    pub nb: u32,        // as in `Func`; with parameters, only instances have a value
+    pub nb: u32,          // as in `Func`; with parameters, only instances have a value
     pub vis: Told<ModId>, // likewise
 
     pub import: ExternalBits, // `val` 1: see `G::weaks`

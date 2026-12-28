@@ -70,8 +70,8 @@ impl Fine {
 /// as path; pub use fill::*;` with a glob in `fill` that needs `path`.
 static CAREFUL: [std::sync::atomic::AtomicBool; crate::shared::CRATES] =
     [const { std::sync::atomic::AtomicBool::new(false) }; crate::shared::CRATES];
-/// The last path that was looked up, by the module it is in and its last step, and what it leads to: those of one `use` lie
-/// together.
+/// The last path that was looked up, by the module it is in and its last step, and what it leads to: those of one `use`
+/// lie together.
 type LastPath = ((ModId, u32), Def);
 const NO_PATH: LastPath = ((ModId::TOP, NONE), Def::NONE);
 /// A definition, and where it is visible under the name that was looked up.
@@ -613,7 +613,10 @@ impl Imports {
                 last = ((im.module, im.up), path(g, im.module, im.up, false));
             }
             let x = last.1;
-            if dk(x) == d::MOD && g.modules[ModId::of(x)].globs != 0 && (0..2).any(|ns| g.clash(ModId::of(x), im.sym, ns)) {
+            if dk(x) == d::MOD
+                && g.modules[ModId::of(x)].globs != 0
+                && (0..2).any(|ns| g.clash(ModId::of(x), im.sym, ns))
+            {
                 g.fault(CompileError::new(im.tok, format!("`{}` is ambiguous", g.name(im.sym))));
             }
         }

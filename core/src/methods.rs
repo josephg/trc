@@ -955,9 +955,7 @@ impl<'g> Fx<'g> {
             if g.names.get(m, SCOPE | tr.bits()).ty.is_some() {
                 return false;
             }
-            if g.modules[m].globs != 0
-                && g.lookup_globs::<false, false>(m, SCOPE | tr.bits(), 0, m).0 != Def::NONE
-            {
+            if g.modules[m].globs != 0 && g.lookup_globs::<false, false>(m, SCOPE | tr.bits(), 0, m).0 != Def::NONE {
                 let own = g.names.get(m, n).ty;
                 // It may come under another name, or as `_`.
                 if own.is_none() {
