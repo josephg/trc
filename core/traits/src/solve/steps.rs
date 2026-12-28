@@ -488,7 +488,7 @@ impl<I: Items> Asker<'_, I> {
         const OF_COROUTINE: usize = 4;
         let node = self.terms.node(term);
         let children = &node.children;
-        let counts = match node.kind {
+        let counts: &[Term] = match node.kind {
             Kind::Bound(..) => &[],
             Kind::Param(_) if !self.is_replaying() => &[],
             kind if kind.is_lifetime() || matches!(kind, Kind::Param(_)) => {
