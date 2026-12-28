@@ -83,7 +83,8 @@ impl Writes for Log {
         self.nest();
     }
 
-    /// A compiler knows where a variable is declared. Here it is the first place that gives it a value, if indeed no loop around that carries it on.
+    /// A compiler knows where a variable is declared. Here it is the first place that gives it a value, if indeed no
+    /// loop around that carries it on.
     fn declared(&mut self) {
         let mut live = super::live::Live::default();
         live.begin(self);

@@ -1,5 +1,6 @@
-//! What a solver gets: the log of one body, in the order in which a compiler meets things, and what rustc said about it.
-//! Nothing is indexed: whoever wants the uses of a variable or the relations of a region makes the index, and that is counted.
+//! What a solver gets: the log of one body, in the order in which a compiler meets things, and what rustc said about
+//! it. Nothing is indexed: whoever wants the uses of a variable or the relations of a region makes the index, and that
+//! is counted.
 
 pub const USE: u32 = 0; // variable
 pub const DEF: u32 = 1; // variable: its value before is gone
@@ -7,7 +8,8 @@ pub const REL: u32 = 2; // region a flows into region b here
 pub const LOAN: u32 = 3; // loan, region
 pub const CONFLICT: u32 = 4; // loan: this place would be an error if the loan were alive
 pub const KILL: u32 = 5; // loan: what it was made through is assigned to
-/// As REL, but only by the rules of Polonius: where a check `T: 'a` held, the lifetimes in T that outlive 'a flow into it. NLL has no use for it.
+/// As REL, but only by the rules of Polonius: where a check `T: 'a` held, the lifetimes in T that outlive 'a flow into
+/// it. NLL has no use for it.
 pub const TEST: u32 = 6;
 
 /// Events of one point stand in the order CONFLICT, USE, LOAN, REL, KILL, DEF.

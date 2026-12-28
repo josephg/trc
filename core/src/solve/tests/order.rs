@@ -1,6 +1,6 @@
-//! Puts the blocks of a body in the order that a compiler gives them which writes its log while it goes through the source: ahead, except for the
-//! edges back to the start of a loop, and each loop in one piece. rustc numbers its blocks in another way.
-//! It is the "weak topological order" of Bourdoncle (1993).
+//! Puts the blocks of a body in the order that a compiler gives them which writes its log while it goes through the
+//! source: ahead, except for the edges back to the start of a loop, and each loop in one piece. rustc numbers its
+//! blocks in another way. It is the "weak topological order" of Bourdoncle (1993).
 use super::body::*;
 
 struct Search<'a> {
