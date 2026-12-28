@@ -166,6 +166,8 @@ pub struct Const {
     pub ty: Scheme,
     pub generics: Generics,
     pub is_static: bool,
+    /// `static mut`
+    pub is_mut: bool,
     pub container: Container,
     /// As with a function.
     pub unstable: Option<Symbol>,

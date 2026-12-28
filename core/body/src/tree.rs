@@ -381,16 +381,33 @@ impl<W: Door> Check<'_, '_, W> {
         let val = self.binary_done(b, rhs);
         self.node_done(id, val)
     }
+    /// `a && b && c` is one chain: once `a` does not hold, nothing asks for `c`. rustc sees that, too, and tells what
+    /// has a value then.
     fn walk_logic(&mut self, id: NodeId, and: bool, lhs: NodeId, rhs: NodeId) -> Val {
         let bool = Want::Is(self.sol.ty.plain.bool);
+        let mut links = vec![(id, rhs)];
+        let mut first = lhs;
+        while let Node::Logic { and: other, lhs, rhs } = self.node(first)
+            && other == and
+        {
+            links.push((first, rhs));
+            first = lhs
+        }
+        links.reverse();
         let level = self.level();
-        let lhs = self.walk(lhs, Cx::want(bool));
-        let val = self.logic(lhs, and, level, |this| {
-            this.own_scope = Some(rhs);
-            this.walk(rhs, Cx::want(bool))
-        });
-        self.go(id);
-        self.node_done(id, val)
+        let mut val = self.walk(first, Cx::want(bool));
+        let mut chain = None;
+        for (n, (id, rhs)) in links.iter().enumerate() {
+            let is_last = n + 1 == links.len();
+            let link = |this: &mut Self| {
+                this.own_scope = Some(*rhs);
+                this.walk(*rhs, Cx::want(bool))
+            };
+            val = self.logic(val, and, level, &mut chain, is_last, link);
+            self.go(*id);
+            val = self.node_done(*id, val)
+        }
+        val
     }
     fn walk_range(&mut self, id: NodeId, from: Option<NodeId>, to: Option<NodeId>, closed: bool, cx: Cx) -> Val {
         let of = match self.wanted(cx.want).map(|ty| self.sol.ty.kind(ty)) {
@@ -575,7 +592,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn walk_closure(&mut self, closure: ClosureId, id: NodeId, node: ClosureNode, want: Want) -> Val {
         let first = self.first(id);
         self.jump(first);
-        self.begin_closure(closure, node.is_move, want);
+        self.begin_closure(closure, first, node.is_move, want);
         let (pats, tys): (Vec<PatId>, Vec<Option<Ty>>) = self.s.nodes.params(node.params).iter().copied().unzip();
         let want = self.closure_params(closure, &pats, &tys, node.ret);
         let written = self.s.written.remove(&Written::Result(first));

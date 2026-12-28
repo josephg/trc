@@ -606,7 +606,7 @@ impl<W: Door> Check<'_, '_, W> {
             // Its address is a constant; it is a place like any other.
             let by_ref = self.sol.ty.make_ref(false, ty);
             let op = self.constant(by_ref, Const::Item(id, args));
-            return Val { place: true, ..self.val(ty, Is::Behind(op)) };
+            return Val { place: true, ..self.val(ty, Is::Behind(op, by_ref)) };
         }
         let op = self.constant(ty, Const::Item(id, args));
         self.tell_path(PathTo::Value(op));

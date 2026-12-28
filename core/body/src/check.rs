@@ -163,7 +163,7 @@ pub struct BodyState {
     /// The same of the path that is read, by where each stands in it.
     pub path_types: Vec<(PathPart, Ty)>,
     /// Whether `FnCode::told` is wanted.
-    pub tells: bool,
+    pub tells: crate::told::Tells,
     /// Emptied before each use.
     pub walk: crate::drops::Walk,
 }
@@ -272,7 +272,21 @@ fn lend_lists(f: &mut FnCx, spare: &mut Vec<FnCode>) {
     }
 }
 fn clear_code(code: &mut Code) {
-    let Code { fns, locals, places, projs, consts, callees, joins, lists, cases, tys } = code;
+    let Code {
+        fns,
+        locals,
+        places,
+        projs,
+        consts,
+        callees,
+        joins,
+        lists,
+        cases,
+        tys,
+        ways,
+        steps,
+        spots,
+    } = code;
     fns.clear();
     locals.clear();
     places.clear();
@@ -283,6 +297,9 @@ fn clear_code(code: &mut Code) {
     lists.clear();
     cases.clear();
     tys.clear();
+    ways.clear();
+    steps.clear();
+    spots.clear();
 }
 
 /// What a worker keeps.
@@ -303,8 +320,8 @@ impl<'w, W: Door> Kept<'w, W> {
             unstable: &self.sol.s.unstable,
         }
     }
-    pub fn tell(&mut self, on: bool) {
-        self.body.tells = on
+    pub fn tell(&mut self, tells: crate::told::Tells) {
+        self.body.tells = tells
     }
     /// The code of the body that was read last, for as long as somebody wants it. The lists of `spare`, which nobody
     /// reads any more, serve for the next one.
@@ -398,6 +415,10 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                     _ => None,
                 };
                 let local = self.new_local(ty, name.map(|t| t.sym));
+                if let Some(name) = name {
+                    let of = &mut self.s.out.locals[local.index()];
+                    (of.mutable, of.at) = (pattern[0].kind == Kind::Mut, name.at)
+                }
                 if let Some(name) = name {
                     self.fact_bind(name, ty)
                 }
