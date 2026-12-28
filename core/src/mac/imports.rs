@@ -7,110 +7,115 @@ pub fn macro_imports(g: &G) -> bool {
     imports_of(g, false) || imports_of(g, true)
 }
 
-fn imports_of(g: &G, prel: bool) -> bool {
+/// `of_prelude`: only what every module sees is asked for.
+fn imports_of(g: &G, of_prelude: bool) -> bool {
     let mut any = false;
-    let macs = &g.mac;
     for i in 0..g.imports.len() {
-        let im = &g.imports[i];
-        let (sym, tk) = (im.sym, im.tok);
-        if im.flags & GLOB != 0
-            || im.name == s::UNDERSCORE
-            || im.up != 0 && macs.paths.row(sym as usize).get() == 0
-            || prel && im.up != 0
+        let import = &g.imports[i];
+        let is_path = import.up != 0;
+        if import.flags & GLOB != 0
+            || import.name == s::UNDERSCORE
+            || is_path && (of_prelude || !has_macro(g, import.sym))
         {
             continue;
         }
-        let (mut v, mut new) = (0, false);
-        let x = if im.up == 0 {
-            let mut x;
-            (x, v) = g.lookup_vis(im.module, MACSYM | sym, 0, im.module);
-            new = x.is_some();
-            if x.is_none() {
-                let mut h = macs
-                    .log
-                    .iter()
-                    .filter(|l| l.0 <= tk && (l.0 >= X0) == (tk >= X0) && g.mine(l.0))
-                    .max_by_key(|l| l.0)
-                    .map_or(0, |l| l.1);
-                while h != 0 {
-                    let y = macs.scopes[h as usize - 1];
-                    if y.0 == sym {
-                        x = mkdef(d::MACRO, y.1);
-                        break;
-                    }
-                    h = y.2;
-                }
-            }
-            // One that a block sees, and one that every module has.
-            if x.is_none()
-                && prel
-                && g.root15(im.module).is_none()
-                && (macs.uses.peek() || macs.paths.row(sym as usize).get() != 0)
-                && !g.in_core(im.module)
-                && !g.bare(im.module)
-            {
-                x = g.lexical(im.module, MACSYM | sym, 0);
-                if x.is_none() {
-                    x = g.global_mac(im.module, sym);
-                } else if !g.modules[im.module as usize].block {
-                    x = Def::NONE;
-                }
-                if x.is_some() {
-                    (v, new) = (0, true);
-                }
-            }
-            x
+        let found = if is_path {
+            found_by_path(g, import)
         } else {
-            let cur = crate::imports::path(g, im.module, im.up, false);
-            if dk(cur) == d::MOD {
-                let mut x;
-                (x, v) = g.mac_at(di(cur) as u32, sym, im.module, tk);
-                if x.is_none()
-                    && g.core.peek().0 != 0
-                    && di(cur) as u32 == g.core.peek().0
-                    && !(crate::inside() && g.core.peek().0 == g.root.peek())
-                {
-                    x = g.names.get(CORE, MACSYM | sym).ty;
-                }
-                x
-            } else {
-                Def::NONE
-            }
+            found_by_name(g, import, of_prelude)
         };
-        if x.is_none() {
-            continue;
+        if let Some((x, visible_in)) = found {
+            any |= enter(g, import, x, visible_in);
         }
-        let old = g.names.get(im.module, MACSYM | im.name).ty;
-        // At the root an exported macro has its name already.
-        if old == x {
-            if im.name == sym && im.module == g.root.peek() && im.up != 0 {
-                let m = g.mac_of(di(x));
-                if m.exported && m.name == sym && m.at.load(Relaxed) == GLOBAL && g.own(m.open) {
-                    fail(tk.max(m.open), format!("the name `{}` is defined multiple times", g.name(im.name)));
-                }
-            }
-            continue;
-        }
-        if old.is_some() {
-            let q = g.mac_of(di(old)).open;
-            fail(
-                if g.own(q) { tk.max(q) } else { tk },
-                format!("the name `{}` is defined multiple times", g.name(im.name)),
-            );
-        }
-        // `macro_rules!` without `#[macro_export]` is `pub(crate)`.
-        let own = if im.up != 0 || new {
-            v
-        } else if g.mac_of(di(x)).exported {
-            0
-        } else {
-            g.root.peek()
-        };
-        let vis = if g.is_visible(own, im.vis) { im.vis } else { own };
-        g.names.get_mut().reserve(1);
-        g.names.at(im.module, MACSYM | im.name).define(0, x, vis);
-        macs.paths.row(im.name as usize).set(1);
-        any = true;
     }
     any
+}
+
+/// Is some macro imported or exported under this name?
+fn has_macro(g: &G, sym: u32) -> bool {
+    g.mac.paths.row(sym as usize).get() != 0
+}
+
+/// The macro at the end of the path of `import`, and the module that sees it.
+fn found_by_path(g: &G, import: &Import) -> Option<(Def, u32)> {
+    let from = crate::imports::path(g, import.module, import.up, false);
+    if dk(from) != d::MOD {
+        return None;
+    }
+    let from = di(from) as u32;
+    let (x, visible_in) = g.mac_at(from, import.sym, import.module, import.tok);
+    if x.is_some() {
+        return Some((x, visible_in));
+    }
+    let core = g.core.peek().0;
+    if core == 0 || from != core || crate::inside() && core == g.root.peek() {
+        return None;
+    }
+    let x = g.names.get(CORE, MACSYM | import.sym).ty;
+    x.is_some().then_some((x, visible_in))
+}
+
+/// The same for `use name as other;`.
+fn found_by_name(g: &G, import: &Import, of_prelude: bool) -> Option<(Def, u32)> {
+    let (sym, m, at) = (import.sym, import.module, import.tok);
+    let (x, visible_in) = g.lookup_vis(m, MACSYM | sym, 0, m);
+    if x.is_some() {
+        return Some((x, visible_in));
+    }
+    // A `macro_rules!` before it. The log is not sorted yet.
+    let before = g.mac.log.iter();
+    let scope = before
+        .filter(|l| l.0 <= at && (l.0 >= X0) == (at >= X0) && g.mine(l.0))
+        .max_by_key(|l| l.0)
+        .map_or(TextScope::EMPTY, |l| TextScope::of_bits(l.1));
+    if let Some(id) = scope.find(g, sym) {
+        // Without `#[macro_export]` it is `pub(crate)`.
+        let visible_in = if g.mac_of(id).exported { 0 } else { g.root.peek() };
+        return Some((mkdef(d::MACRO, id as u32), visible_in));
+    }
+    // One that a block sees, and one that every module has.
+    let may_see =
+        of_prelude && g.root15(m).is_none() && (g.mac.uses.peek() || has_macro(g, sym)) && !g.in_core(m) && !g.bare(m);
+    if !may_see {
+        return None;
+    }
+    let near = g.lexical(m, MACSYM | sym, 0);
+    let x = if near.is_none() {
+        g.global_mac(m, sym)
+    } else if g.modules[m as usize].block {
+        near
+    } else {
+        Def::NONE
+    };
+    x.is_some().then_some((x, 0))
+}
+
+/// Gives `x`, which is seen in module `visible_in`, the name that `import` has for it. False if it has that already.
+fn enter(g: &G, import: &Import, x: Def, visible_in: u32) -> bool {
+    let (name, m, at) = (import.name, import.module, import.tok);
+    let twice = || format!("the name `{}` is defined multiple times", g.name(name));
+    let old = g.names.get(m, MACSYM | name).ty;
+    // At the root an exported macro has its name already.
+    if old == x {
+        if name == import.sym && m == g.root.peek() && import.up != 0 {
+            let of = g.mac_of(di(x));
+            if of.exported && of.name == name && of.defined_in() == DefinedIn::Items && g.own(of.open) {
+                fail(at.max(of.open), twice());
+            }
+        }
+        return false;
+    }
+    if old.is_some() {
+        let open = g.mac_of(di(old)).open;
+        fail(if g.own(open) { at.max(open) } else { at }, twice());
+    }
+    let vis = if g.is_visible(visible_in, import.vis) {
+        import.vis
+    } else {
+        visible_in
+    };
+    g.names.get_mut().reserve(1);
+    g.names.at(m, MACSYM | name).define(0, x, vis);
+    g.mac.paths.row(name as usize).set(1);
+    true
 }

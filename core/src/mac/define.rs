@@ -46,13 +46,13 @@ pub fn decl(g: &G, p: u32) -> Definition {
 }
 
 /// Does a visible bracket open here?
-pub(super) fn is_bracket(t: u32) -> bool {
+pub fn is_bracket(t: u32) -> bool {
     matches!(t.kind(), k::LP | k::LB | k::LC)
 }
 
-/// The macro `name`, whose rules are between `open` and its partner. `at`, `depth`: see `Macro`.
-pub fn define(g: &G, name: u32, open: u32, at: u32, depth: u32) -> Macro {
-    let mut m = Macro::new(name, Native::No, depth, at);
+/// The macro `name`, whose rules are between `open` and its partner. `depth`: see `Macro`.
+pub fn define(g: &G, name: u32, open: u32, defined_in: DefinedIn, depth: u32) -> Macro {
+    let mut m = Macro::new(name, Native::No, depth, defined_in);
     m.open = open;
     m.dollar = if in_prelude(open) {
         g.crates[0].dollar

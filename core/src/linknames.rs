@@ -15,8 +15,6 @@ pub const BOUND: u32 = 1 << 29;
 pub const AT_BOUND: i64 = 2;
 /// The same of `#[panic_handler]`.
 pub const HANDLER: u32 = u32::MAX - 2;
-/// In the lists of a chunk that walk.rs reads: a static, not a fn. As in `LinkedBits`.
-pub const OWN: u32 = 1 << 31;
 /// Is a static in section `v` a list of fns that the loader calls before `main`? Which come first: `.init_array.100` is
 /// before `.init_array.200` and that before `.init_array`.
 pub fn early(g: &G, v: &[u8]) -> Option<u32> {

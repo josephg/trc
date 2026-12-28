@@ -200,7 +200,7 @@ impl Fx<'_> {
                     self.g.tok(q).kind() == k::MACID && close(self, q + 2) + 1 == end
                 } =>
             {
-                let (a, b, _) = self.expand();
+                let Expansion { first: a, end: b, .. } = self.expand();
                 self.x.depth += 1;
                 self.p = a;
                 self.take_apart(e, b, out);

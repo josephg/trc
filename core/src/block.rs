@@ -360,10 +360,10 @@ impl<'g> Fx<'g> {
             // A call, or a path to one: core has macros, so there always are some.
             if self.macs && (t.kind() == k::MACID || t == k::PATH || self.peek(1) == k::PATH) {
                 match self.mac_stmt(end, up, want, dst) {
-                    0 => {}
-                    1 => continue,
-                    e => {
-                        end = e;
+                    fxmac::MacroStatement::None => {}
+                    fxmac::MacroStatement::Definition => continue,
+                    fxmac::MacroStatement::Call { end: inner } => {
+                        end = inner;
                         up += 1;
                         if !self.up.last().unwrap().last {
                             (want, dst) = (Ty::NONE, ND);

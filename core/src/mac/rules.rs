@@ -48,7 +48,7 @@ fn definitions(g: &G, names: &[u32]) -> Vec<(u32, u32)> {
     list
 }
 fn defined(g: &G, name: u32, open: u32) -> Option<Defined> {
-    let macro_ = guard(|| define(g, name, open, GLOBAL, 0)).ok()?;
+    let macro_ = guard(|| define(g, name, open, DefinedIn::Items, 0)).ok()?;
     let mut rules = vec![];
     let mut q = open + 1;
     for _ in &macro_.rules {
