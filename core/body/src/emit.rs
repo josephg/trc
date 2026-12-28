@@ -1541,7 +1541,11 @@ impl<'w, W: Door> Check<'w, '_, W> {
     #[inline]
     pub fn settle_if_open(&mut self, ty: Ty) -> Ty {
         // Only a type of the body can be open.
-        if ty.is_local() { self.settle_open(ty) } else { ty }
+        if ty.is_local() {
+            self.settle_open(ty)
+        } else {
+            ty
+        }
     }
     fn settle_open(&mut self, ty: Ty) -> Ty {
         if self.sol.has_news() && self.sol.ty.has_open(ty) {

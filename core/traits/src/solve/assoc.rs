@@ -275,7 +275,7 @@ impl<I: Items> Asker<'_, I> {
     }
 
     /// Replaces the associated types in a goal, but not the one that is itself the question.
-    pub(super) fn normalize_goal(&mut self, goal: Term, p: &Pending, out: &mut Vec<Pending>) -> Term {
+    pub fn normalize_goal(&mut self, goal: Term, p: &Pending, out: &mut Vec<Pending>) -> Term {
         const ANY: Flags = Flags::ASSOC.or(Flags::OPAQUE);
         if !self.terms.has(goal, ANY) {
             return goal;

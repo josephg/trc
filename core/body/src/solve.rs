@@ -138,6 +138,8 @@ pub struct SolveState {
     /// did, as rustc's does, and leaves the refusal to the borrow checker.
     not_general: Vec<u32>,
     drops: FxHashMap<Ty, Tri>,
+    /// The same for which are `Copy`.
+    copies: FxHashMap<Ty, Tri>,
     /// It has to do with a type that has itself in it: see `Within`.
     pub endless: bool,
     pub methods: u64,
@@ -160,6 +162,7 @@ impl SolveState {
             errors,
             not_general,
             drops,
+            copies,
             endless,
             methods,
             unstable,
@@ -168,6 +171,7 @@ impl SolveState {
         } = self;
         *methods = 0;
         *endless = false;
+        copies.clear();
         toks.clear();
         callees.clear();
         impls.clear();
@@ -491,6 +495,7 @@ impl<'w, W: Door> Solver<'w, W> {
         if callee.is_none() && self.ty.a.known_yes(goal, self.env).is_some() {
             return;
         }
+        let goal = self.with_types_replaced(goal, tok);
         let known = self.ty.a.known(goal, self.env);
         // Most have no variables and hold. Nothing of them is needed later.
         if let Some(Outcome { verdict: Verdict::Yes, choice }) = known {
@@ -506,6 +511,20 @@ impl<'w, W: Door> Solver<'w, W> {
         if let Some(callee) = callee {
             self.s.callees.push((q, callee))
         }
+    }
+    /// A question with variables is tried several times, so its associated types are replaced before the first, as in
+    /// rustc. What comes up with that is asked too. Not under a `for<..>`, which the solver has to enter for it.
+    fn with_types_replaced(&mut self, goal: Ty, tok: u32) -> Ty {
+        let is_plain = matches!(self.ty.a.terms.kind(goal), TermKind::Trait(_) | TermKind::Equal);
+        if !is_plain || !goal.is_local() || !self.ty.a.terms.has(goal, Flags::ASSOC) {
+            return goal;
+        }
+        let mut out = Vec::new();
+        let goal = self.ty.a.normalize_goal(goal, &Pending::new(goal, self.env), &mut out);
+        for more in out {
+            self.put(more.goal, tok, None)
+        }
+        goal
     }
     /// Asks what came up since.
     #[inline]
@@ -665,7 +684,15 @@ impl<'w, W: Door> Solver<'w, W> {
                 if let Some(known) = self.marked(ty, Mark::Copy) {
                     return known;
                 }
+                // One that hangs on the bounds in scope is kept with the body, but not one that the body itself defines.
+                let is_kept = !ty.is_local() && !self.ty.a.terms.has(ty, Flags::OPAQUE);
+                if is_kept && let Some(known) = self.s.copies.get(&ty) {
+                    return *known;
+                }
                 let is = self.has(ty, self.lang.copy);
+                if is_kept && !self.may_be_marked(ty) {
+                    self.s.copies.insert(ty, is);
+                }
                 self.mark(ty, Mark::Copy, is)
             }
         }

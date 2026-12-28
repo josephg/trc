@@ -2,7 +2,7 @@
 //! them. Nothing here can write code or names, so a trial leaves no trace.
 
 use crate::items::ParamKind;
-use crate::types::{IntTy, Ty, TyKind, Tys, TysAt, kind, length, length_of, mutability};
+use crate::types::{kind, length, length_of, mutability, IntTy, Ty, TyKind, Tys, TysAt};
 use derust_traits::ids::Crates;
 use derust_traits::items::Items;
 use derust_traits::known::{Mode, Rules};

@@ -467,7 +467,7 @@ impl<W: Door> Check<'_, '_, W> {
                 if subs.is_none()
                     && let Some((id, args)) = self.member_const(self_ty, of, name) =>
             {
-                return self.pat_node(Pat::Const(id, args), start);
+                return self.pat_node(Pat::Const(id, args), start)
             }
             Path0::Def(Def::Fn(_), _) => {
                 self.error(Wrong::NoPattern, start);
