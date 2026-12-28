@@ -664,8 +664,8 @@ fn a_cycle_has_read_what_its_members_read() {
         is_read("B") && is_read("C")
     });
 }
-/// A goal that is asked a second time in a body, now for the sake of an answer, is remembered by its form. What was read
-/// for it the first time counts for the answer too.
+/// A goal that is asked a second time in a body, now for the sake of an answer, is remembered by its form. What was
+/// read for it the first time counts for the answer too.
 #[test]
 fn a_remembered_goal_has_read_what_it_read_the_first_time() {
     let world = "trait Find<A>; trait Has<A>; struct Pair<A, B>(A, B); struct Key(u8);

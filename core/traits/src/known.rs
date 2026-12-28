@@ -89,6 +89,8 @@ pub struct Answer {
 #[derive(Debug)]
 pub(crate) struct OfLifetimes {
     pub rules: Box<[Rule]>,
+    /// For the edits, which come next.
+    #[allow(dead_code)]
     pub reads: Box<[Read]>,
 }
 

@@ -1,8 +1,9 @@
 //! Mistakes that can be planted, to see that the tests find them. Without the feature `trial` nothing of it is there.
 use crate::reads::ReadKind;
 
-/// A compiler that is handed out must refuse to be built with this: `const _: () = assert!(!derust_traits::trial::IS_ON)`.
-/// The feature is on for all crates of one call of cargo if a test among them wants it.
+/// A compiler that is handed out must refuse to be built with this: `const _: () =
+/// assert!(!derust_traits::trial::IS_ON)`. The feature is on for all crates of one call of cargo if a test among them
+/// wants it.
 pub const IS_ON: bool = cfg!(feature = "trial");
 
 #[cfg_attr(not(feature = "trial"), allow(dead_code))]
