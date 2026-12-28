@@ -48,6 +48,7 @@ REG = rx(r'(\d+) programs compared, (\d+) rejected by rustc, (\d+) differences',
 STD = rx(r'(\d+) programs, (\d+) rejected by rustc, (\d+) bad', lambda n, a, r, b: (a, a - r, b))
 LOOP = rx(r'(\d+) runs of \d+ programs compared, (\d+) of them panic, (\d+) differences', lambda n, r, p, b: (n, n, b, {'panics': p})); PROM = rx(r'(\d+) forms, (\d+) valid in rustc: (\d+) rejected, (\d+) wrong', lambda n, t, v, r, w: (t, v, r + w)); LEX = rx(r'(\d+) accepted, (\d+) rejected by both, (\d+) differ', lambda n, a, r, d: (a + r + d, a + r + d, d, {'accepted': a}))
 DIFFT = rx(r'(\d+) passed, (\d+) failed, (\d+) invalid', lambda n, p, f, i: (p + f + i, p + f, f))
+OF = '--of dropfuzz,asyncfuzz,macrofuzz,regfuzz,stdfuzz'  # programs of those that write one file only
 # name, command (P: python3 tools/), programs in the first portion, how to read it
 MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 60, DROP) for m in ('', '--let-else', '--core', '--labels', '--box', '--half', '--half --edition 2024', '--macros', '--half --macros', '--unwind', '--unwind --box --rc', '--unwind --half')] \
   + [('operandfuzz', 'P/operandfuzz.py --cc CC -j 1 -n N -s S', 30, DROP)] \
@@ -62,9 +63,9 @@ MODES = [(f'dropfuzz {m}'.strip(), f'P/dropfuzz.py --cc CC -j 1 -n N -s S --tmp 
      ('largefuzz', 'P/largefuzz.py --cc CC -j 1 -n N -s S', 30, counts(['ok'], ['FAIL'])), ('placefuzz', 'P/placefuzz.py --cc CC -j 1 -n N -s S', 10, counts(['ok'], ['FAIL'])), ('ptrfuzz', 'P/ptrfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 60, counts(['ok', 'stopped'], ['DIFF', 'REJECTED']))] \
   + [(f'layfuzz {m}'.strip(), f'P/layfuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 10, lay) for m in ('', '--sizes', '--words', '--simd')] \
   + [(f'latefuzz {m}'.strip(), f'P/latefuzz.py CC -j 1 -n N -s S {m}', 30, LATE) for m in ('', '-g', '-d')] \
-  + [(f'filefuzz {m}'.strip(), f'P/filefuzz.py --cc CC -j 1 -n N -s S -t 200 --tmp TMP {m}', 60, FILE) for m in ('', '--flat', '--vis', '--gen MINIGEN')] \
+  + [(f'filefuzz {m}'.strip(), f'P/filefuzz.py --cc CC -j 1 -n N -s S -t 200 --tmp TMP {m}', 60, FILE) for m in ('', '--flat', '--vis', '--gen MINIGEN', OF)] \
   + [(f'difftest --fuzz {m}'.strip(), f'DIFFTEST --cc CC -j 1 --fuzz N --seed S --tmp TMP --cache TMP/cache {m}', 24, DIFFT) for m in ('', '--panics', '--numbers', '--lines 900')] \
-  + [('cratefuzz', 'P/cratefuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 20, counts(['ok', 'ok changed'], ['FAIL']))] \
+  + [(f'cratefuzz {m}'.strip(), f'P/cratefuzz.py --cc CC -j 1 -n N -s S --tmp TMP {m}', 20, counts(['ok', 'ok changed'], ['FAIL'])) for m in ('', OF)] \
   + [('borrowfuzz', 'P/borrowfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 12, counts(['valid', 'wrong'], ['FALSE', 'MISSED']))] \
   + [('capfuzz', 'P/capfuzz.py --cc CC -j 1 -n N -s S --tmp TMP', 6, counts(['ok'], ['DIFF', 'COMPILE']))] \
   + [('lendfuzz', 'P/lendfuzz.py CC -j 1 -n N -s S --tmp TMP', 400, counts(['valid', 'wrong', 'MISSED'], ['FALSE']))] \
@@ -89,7 +90,7 @@ OFF = '-C debug-assertions=off -C overflow-checks=off'
 share = lambda m: .1 if m.endswith('(wasm)') else 1
 APART = {'imagefuzz', 'rulefuzz'}  # makes an image of the library for each case, twenty minutes for one find: started by hand; rulefuzz.py needs rustc for each program, and its agent runs it
 NEEDS = {'abifuzz (wasm)': ['clang', 'wasm-merge', 'wasm-tools', 'wasmtime']}
-NO_O = 'projectfuzz', 'opaquefuzz -- -O', 'opaquefuzz --split -- -O', 'loanfuzz --nll', 'regfuzz --passes', 'mutfuzz', 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'borrowfuzz', 'cratefuzz', 'cratefuzz (wasm)' # these four choose their options themselves
+NO_O = 'projectfuzz', 'opaquefuzz -- -O', 'opaquefuzz --split -- -O', 'loanfuzz --nll', 'regfuzz --passes', 'mutfuzz', 'laterfuzz', 'lexfuzz', 'pmfuzz', 'damage', 'checkfuzz', 'lockfuzz', 'ptrfuzz', 'borrowfuzz', *(f'cratefuzz{x}' for x in ('', ' (wasm)', f' {OF}', f' {OF} (wasm)')) # these four choose their options themselves
 OF_LOANS = 'borrowfuzz', 'lendfuzz', 'loanfuzz --nll'  # with these there is nothing but what the borrow checker tells
 def missing(m): return ['the borrow checker: DERUST_BORROWCK=yes'] if m in OF_LOANS and not borrowcheck.ON else [x for x in NEEDS.get(m, ['wasmtime'] if '(wasm)' in m else []) if not shutil.which(x)]
 class Json:
