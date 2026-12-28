@@ -131,7 +131,7 @@ def main():
             print("allowed:", *why)
             return 0
         if grown:
-            print("See `Data in the compiler` in docs/WORKING.md for what to write in place of these.")
+            print("See instructions/RUST.md (beside code/) for what to write in place of these.")
         return 1 if grown else 0
     found = count()
     if len(sys.argv) > 1:
