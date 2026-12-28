@@ -116,7 +116,7 @@ def fault_of_both(file, options, result):
 def part_of_commit():
     """Which part this commit has: from the text of the compiler, as where the tests run there may be no git."""
     seed = 0
-    for path in sorted(glob.glob("core/src/*.rs")):
+    for path in sorted(glob.glob("core/src/**/*.rs", recursive=True)):
         with open(path, "rb") as f:
             seed = zlib.crc32(f.read(), seed)
     return seed % PARTS
