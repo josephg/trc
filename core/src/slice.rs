@@ -35,10 +35,10 @@ pub fn undo(fx: &mut Fx) {
     fx.need_safe = false;
 }
 pub fn done(fx: &mut Fx, f: FnId) {
-    AT.set({
+    if std::env::var_os("SLICE_BY_0E").is_some() {
         let a = AT.get();
-        [a[0], a[1], ticks(), a[3]]
-    });
+        AT.set([a[0], a[1], ticks(), a[3]]);
+    }
     if fx.need_safe {
         eprintln!("SLICE changed {}: an operand was changed before it was used", fx.g.name(fx.g.fns[f].name));
     }
@@ -256,6 +256,9 @@ impl<'g> Fx<'g> {
         (self.d.by_table, self.d.table_top) = (self.unw, NONE);
         self.d.table_keep.clear();
         self.pclos.clear();
+        if std::env::var_os("SLICE_BY_0E").is_none() {
+            return self.s_lower(w, code, &w.bodies[body.index()].generics.kinds, w.bodies[body.index()].ret);
+        }
         let clos = self.s_closures(w, code, &params)?;
         for n in 1..code.fns.len() {
             self.s_closure(w, code, &params, n, &clos)?;

@@ -34,6 +34,8 @@ pub mod slice;
 mod slice_calls;
 #[path = "slice_order.rs"]
 mod slice_order;
+#[path = "slice_lower.rs"]
+mod slice_lower;
 #[path = "slice_names.rs"]
 mod slice_names;
 #[path = "slice_own.rs"]

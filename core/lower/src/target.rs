@@ -1,0 +1,141 @@
+//! What the pass asks of the compiler. All of it is cold: `Rows` keeps the answers.
+
+use crate::ir::Ty;
+use crate::rows::{Row, Variant};
+use derust_body::code::{Code, ClosureId};
+use derust_body::items::{ConstId, FnId};
+use derust_body::token::Symbol;
+use derust_body::types::Ty as Term;
+
+/// Why a body gets no instructions here. Each has a name, so that the list can only get shorter.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Refused {
+    /// Integers of 128 bits, `f16` and `f128`: routines do their work.
+    WideNumber,
+    /// The rest of a division of floats: a routine.
+    FloatRemainder,
+    /// To `dyn`, or to a struct that ends in something without a size.
+    Unsize,
+    /// A cast that is none between numbers, thin pointers and arrays.
+    Cast,
+    /// A struct with `repr(packed)`.
+    Packed,
+    /// A parameter or local whose type has no size.
+    Unsized,
+    /// An intrinsic without a body, or a fn that is not Rust's.
+    Callee(&'static str),
+    /// A type that the compiler can't name yet, and why.
+    Type(String),
+    /// A constant of a kind that is not known here.
+    Constant(&'static str),
+    /// A loop with two ways in.
+    Loop,
+    /// The code names something that is not there.
+    Broken(&'static str),
+}
+
+/// Types that instructions name by themselves.
+#[derive(Clone, Copy, Debug)]
+pub struct Known {
+    pub unit: Ty,
+    pub never: Ty,
+    pub bool_: Ty,
+    pub usize_: Ty,
+    pub floats: [Ty; 2],
+    /// Of 1 to 8 bytes, without a sign and with one.
+    pub ints: [Ty; 8],
+    /// Fns that stand for something: a call of a value, of a fn pointer, a copy or `Clone`.
+    pub call_value: u32,
+    pub call_pointer: u32,
+    pub clone: u32,
+    /// What the body has for a constant parameter.
+    pub const_param: u32,
+    /// By `CallBy`: what stands for it among type arguments.
+    pub call_by: [Ty; 3],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CallBy {
+    Once,
+    Mut,
+    Shared,
+}
+
+/// A fn as calls name it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Callee {
+    pub number: u32,
+    /// It has parameters, so calls name it with its arguments.
+    pub generic: bool,
+    /// `Clone::clone`: copies where that is all it does.
+    pub is_clone: bool,
+    /// A panic in it tells the place of the call: surely, or if the fn that is found for a trait says so.
+    pub told: Option<u32>,
+}
+
+pub struct Field {
+    pub ty: Ty,
+    /// As `FIELD` names it.
+    pub number: u32,
+    /// If the layout is known.
+    pub offset: u32,
+}
+
+/// What a constant is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Constants {
+    Number(i64),
+    /// Its value lies there.
+    Object(u32, u32),
+    /// It is known only in an instance: which, and for which arguments.
+    Late(u32, u32),
+    /// A static: its address.
+    Static(u32),
+}
+
+/// One word pair that `fmt::Arguments` gets: which argument, and the fn that shows it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FormatArg {
+    Show { arg: u32, by: Ty },
+    /// It is a width or a precision: made by this fn.
+    Count { arg: u32, by: u32 },
+}
+
+pub trait Target {
+    fn known(&self) -> Known;
+    /// The compiler's type for a term within an item with these parameters (`r`, `t` or `c` for each). `None`: it is a
+    /// lifetime.
+    fn ty(&mut self, term: Term, params: &[u8]) -> Result<Option<Ty>, Refused>;
+    /// What there is to know of a type.
+    fn row(&mut self, ty: Ty) -> Result<Row, Refused>;
+    /// What a pointer, box, array or slice leads to.
+    fn inner(&mut self, ty: Ty) -> Result<Ty, Refused>;
+    /// The fields of a struct, tuple or closure, or of that variant.
+    fn fields(&mut self, ty: Ty, variant: u32) -> Result<Vec<Field>, Refused>;
+    fn variants(&mut self, ty: Ty) -> Result<Vec<Variant>, Refused>;
+    fn callee(&mut self, id: FnId) -> Result<Callee, Refused>;
+    /// Which `Fn` trait this method is of.
+    fn call_by(&mut self, method: FnId) -> CallBy;
+    fn is_mut(&mut self, pointer: Ty) -> bool;
+    /// The fn whose name has this type, and its arguments.
+    fn fn_named(&mut self, ty: Ty) -> Result<(Callee, Vec<Ty>), Refused>;
+    fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty) -> Result<Constants, Refused>;
+    fn float(&mut self, text: Symbol, ty: Ty) -> Result<i64, Refused>;
+    /// An object with the bytes of this literal, and how many. `None`: a reference to an array, which says its length
+    /// itself.
+    fn text(&mut self, text: Symbol) -> Result<(u32, Option<u32>), Refused>;
+    /// An object of this type with these bytes, and the objects whose addresses stand in it.
+    fn object(&mut self, ty: Ty, bytes: Vec<u8>, addresses: Vec<(u32, u32)>) -> u32;
+    /// Size of a type whose layout is known.
+    fn size(&mut self, ty: Ty) -> u32;
+    fn array(&mut self, of: Ty, count: u32) -> Ty;
+    fn tuple(&mut self, of: &[Ty]) -> Ty;
+    /// What `fmt::Arguments` consists of for this text: an object, and the arguments; without any, the object is the
+    /// text itself, of so many bytes.
+    fn format(&mut self, text: Symbol, args: &[Ty]) -> Result<(u32, Result<Vec<FormatArg>, u32>), Refused>;
+    /// An array of so many `fmt::Argument`.
+    fn format_args(&mut self, count: u32) -> Ty;
+    /// Before the closures of a body are written: gives each its type.
+    fn closures(&mut self, code: &Code, params: &[u8]) -> Result<(), Refused>;
+    fn closure(&mut self, id: ClosureId) -> Ty;
+}

@@ -1,0 +1,434 @@
+//! TRIAL 0h: `core/lower` in the place of the translation of 0e: what it asks, answered from today's tables, and its
+//! instructions in today's lists. A door over today's tables will answer most of this (step 2).
+use super::slice::{no, Clos, Of};
+use super::slice_names::Here;
+use super::slice_types::{Items, Params, Types};
+use super::*;
+use crate::layouts::Is;
+use crate::places::pn;
+use derust_lower::ir as li;
+use derust_lower::{
+    CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Known, Lowerer, Passing, Refused, Row, Target, Tells,
+    Variant, Wanted,
+};
+use derust_run_world::body::code as lc;
+use derust_run_world::body::items::{self as items_of, Container};
+use derust_run_world::body::token::{Literal, Symbol};
+use derust_run_world::solver::term::{D, T};
+use derust_run_world::world::World;
+use std::cell::Cell;
+use std::collections::HashMap;
+
+thread_local! {
+    static LOWERER: Cell<Option<Lowerer>> = const { Cell::new(None) };
+}
+
+struct Asked<'a, 'g> {
+    fx: &'a mut Fx<'g>,
+    w: &'static World,
+    clos: Vec<Clos>,
+    by_item: HashMap<D, Ty>,
+}
+type Res<X> = Result<X, Refused>;
+fn other(why: String) -> Refused {
+    Refused::Type(why)
+}
+fn out(ty: Ty) -> li::Ty {
+    li::Ty(ty.bits())
+}
+fn back(ty: li::Ty) -> Ty {
+    Ty::of_bits(ty.0)
+}
+/// Kinds of scalars that take more than one load.
+const ODD: u8 = crate::layouts::BOTHW | crate::layouts::MIXW;
+
+impl<'g> Asked<'_, 'g> {
+    fn here(&mut self) -> Here<'_, 'g> {
+        Here { fx: self.fx, w: self.w, clos: &self.by_item }
+    }
+    fn callee_of(&self, f: FnId) -> Res<Callee> {
+        let g = self.fx.g;
+        let fun = &g.fns[f];
+        if fun.cabi || fun.vari {
+            return Err(Refused::Callee("a C fn"));
+        }
+        if fun.intr != 0 && !fun.has_body() {
+            return Err(Refused::Callee("an intrinsic"));
+        }
+        let told = if !g.loud || !fun.track && fun.home.as_trait().is_none() {
+            None
+        } else {
+            Some(if fun.track { li::told::CALL } else { li::told::MAYBE_CALL })
+        };
+        Ok(Callee { number: f.bits(), generic: fun.np != 0, is_clone: f == g.traits[CLONE].f0, told })
+    }
+    fn closure_of(&self, ty: Ty) -> Option<&Clos> {
+        self.clos.iter().skip(1).find(|c| c.ty == ty)
+    }
+}
+impl Target for Asked<'_, '_> {
+    fn known(&self) -> Known {
+        let ints = [0, 1, 2, 3].map(|n| out(t::U8.nth(n)));
+        let signed = [0, 1, 2, 3].map(|n| out(t::I8.nth(n)));
+        Known {
+            unit: out(t::UNIT),
+            never: out(t::NEVER),
+            bool_: out(t::BOOL),
+            usize_: out(t::USIZE),
+            floats: [out(t::F32), out(t::F64)],
+            ints: [ints[0], ints[1], ints[2], ints[3], signed[0], signed[1], signed[2], signed[3]],
+            call_value: FCALL.bits(),
+            call_pointer: FPTR.bits(),
+            clone: FCLONE.bits(),
+            const_param: crate::ceval::CPAR.bits(),
+            call_by: [CallBy::FnOnce, CallBy::FnMut, CallBy::Fn].map(|by| out(by.tag())),
+        }
+    }
+    fn ty(&mut self, term: T, params: &[u8]) -> Res<Option<li::Ty>> {
+        let mut types = Types::new(self.w.global(), Params::of(params));
+        let list = types.args(&mut self.here(), &[term]).map_err(other)?;
+        Ok(list.first().map(|ty| out(*ty)))
+    }
+    fn row(&mut self, ty: li::Ty) -> Res<Row> {
+        let (g, ty) = (self.fx.g, back(ty));
+        let fx = &*self.fx;
+        let class = match fx.cls(ty) {
+            Cls::Unit => Class::Unit,
+            Cls::Scalar => Class::One,
+            Cls::Fat => Class::Two,
+            Cls::Agg => Class::Memory,
+        };
+        let (mut laid, mut count) = (fx.conc(ty), 0);
+        let mut packed = false;
+        let form = if mods(ty) != 0 {
+            Form::Pointer
+        } else {
+            match g.itself(ty) {
+                Some(Tk::Array(_, n)) => {
+                    count = n.bits();
+                    if n.number().is_some() { Form::Array } else { Form::OpenArray }
+                }
+                Some(Tk::Slice(_)) => Form::Slice,
+                Some(Tk::Tuple(..)) => Form::Fields,
+                Some(Tk::FnDef(..)) => Form::FnName,
+                Some(Tk::FnPtr(..)) => Form::FnPointer,
+                Some(Tk::Closure(..)) => {
+                    laid = false;
+                    Form::Closure
+                }
+                _ if fx.is_param(ty) => Form::Param,
+                _ if g.no_size(ty) => Form::Unsized,
+                _ => match g.adt(ty) {
+                    Some(a) => {
+                        packed = a.repr & crate::attr::PACKED != 0;
+                        if matches!(g.itself(ty), Some(Tk::App(d, _)) if g.is_lang(d, La::BOX)) {
+                            if !laid {
+                                // The pointer comes first, whatever the allocator is.
+                                Form::Box { offset: 0, wide: g.no_size(g.boxed(ty)) }
+                            } else {
+                                g.layout(ty);
+                                let offset = g.field_off(ty, a.fields.bits()) as u32;
+                                Form::Box { offset, wide: g.no_size(g.boxed(ty)) }
+                            }
+                        } else if a.is_enum() {
+                            count = a.nvariants;
+                            Form::Enum
+                        } else {
+                            Form::Fields
+                        }
+                    }
+                    None => Form::Other,
+                },
+            }
+        };
+        let passing = match class {
+            Class::Memory => match fx.moves(ty) {
+                Ty::NONE => Passing::ByInstance,
+                as_ if as_ == ty => Passing::ByAddress,
+                as_ if g.is_fat(as_) => Passing::TwoRegisters,
+                as_ if g.is_unit(as_) => Passing::Nothing,
+                _ => Passing::OneRegister,
+            },
+            _ => Passing::ByAddress,
+        };
+        let scalar = if class == Class::One { fx.kind(ty) } else { 0 };
+        let row = Row { ty: out(ty), form, class, scalar, passing, laid, packed, drops: fx.nd(ty), count };
+        Ok(row)
+    }
+    fn inner(&mut self, ty: li::Ty) -> Res<li::Ty> {
+        let (g, ty) = (self.fx.g, back(ty));
+        if mods(ty) != 0 {
+            return Ok(out(g.deref(ty).1));
+        }
+        Ok(out(match g.itself(ty) {
+            Some(Tk::Array(of, _) | Tk::Slice(of)) => of,
+            _ => g.boxed(ty),
+        }))
+    }
+    fn is_mut(&mut self, pointer: li::Ty) -> bool {
+        self.fx.g.deref(back(pointer)).0 == MUTREF
+    }
+    fn fields(&mut self, ty: li::Ty, variant: u32) -> Res<Vec<Field>> {
+        let (g, ty) = (self.fx.g, back(ty));
+        if let Some(c) = self.closure_of(ty) {
+            let list = c.caps.iter().enumerate();
+            return Ok(list.map(|(n, ty)| Field { ty: out(*ty), number: n as u32, offset: 0 }).collect());
+        }
+        let laid = self.fx.conc(ty);
+        if laid {
+            g.layout(ty);
+        }
+        let offset = |n: u32| if laid { g.field_off(ty, n) as u32 } else { 0 };
+        if let Some(Tk::Tuple(..)) = g.itself(ty) {
+            let list = g.tuple_of(ty).iter().enumerate();
+            return Ok(list.map(|(n, ty)| Field { ty: out(*ty), number: n as u32, offset: offset(n as u32) }).collect());
+        }
+        let a = g.adt(ty).ok_or(Refused::Broken("fields of what has none"))?;
+        let of = a.is_enum().then(|| a.variants.nth(variant));
+        let mut list: Vec<_> = g.all_fields(ty).into_iter().filter(|f| f.0 == of).collect();
+        list.sort_by_key(|f| f.1);
+        Ok(list.into_iter().map(|f| Field { ty: out(self.fx.nz(f.2)), number: f.1, offset: offset(f.1) }).collect())
+    }
+    fn variants(&mut self, ty: li::Ty) -> Res<Vec<Variant>> {
+        let (g, ty) = (self.fx.g, back(ty));
+        let a = *g.adt(ty).ok_or(Refused::Broken("variants of what has none"))?;
+        let (class, laid) = (self.fx.cls(ty), self.fx.conc(ty));
+        let one = |n: u32| {
+            let v = a.variants.nth(n);
+            let open = Variant { number: v.bits(), tells: Tells::Never, at: 0, kind: 0, writes: None };
+            if class == Cls::Scalar || class == Cls::Unit {
+                let value = g.disc(v);
+                let tells = if class == Cls::Unit { Tells::Always } else { Tells::In { value, count: 1 } };
+                return Ok(Variant { tells, kind: self.fx.kind(ty), writes: Some(value), ..open });
+            }
+            if !laid {
+                return Ok(open);
+            }
+            let (tells, at, kind) = match g.is_variant(ty, v) {
+                Is::Always => (Tells::Always, 0, 0),
+                Is::Never => (Tells::Never, 0, 0),
+                Is::In(at, kind, value, count) => (Tells::In { value, count }, at, kind),
+                Is::Out(at, kind, value, count) => (Tells::NotIn { value, count }, at, kind),
+            };
+            let writes = match g.says(ty, v) {
+                Some((.., Some(_))) => return Err(Refused::WideNumber),
+                Some((to, how, value, None)) => Some((to, how, value)),
+                None => None,
+            };
+            if kind & ODD != 0 {
+                return Err(Refused::WideNumber);
+            }
+            let (at, kind) = writes.map_or((at, kind), |(to, how, _)| (to, how));
+            Ok(Variant { number: v.bits(), tells, at, kind, writes: writes.map(|w| w.2) })
+        };
+        let mut list = (0..a.nvariants).map(one).collect::<Res<Vec<_>>>()?;
+        // Of one that is not said how it is told, too: all look at the same scalar.
+        if let Some(known) = list.iter().find(|v| v.kind != 0).copied() {
+            list.iter_mut().filter(|v| v.kind == 0).for_each(|v| (v.at, v.kind) = (known.at, known.kind));
+        }
+        Ok(list)
+    }
+    fn callee(&mut self, id: items_of::FnId) -> Res<Callee> {
+        if let Some(items_of::Func { container: Container::Constructor(a, v), .. }) = self.w.fns.get(&D(id.0)) {
+            let a = self.here().adt(D(a.0)).map_err(other)?;
+            let ad = &self.fx.g.adts[a];
+            let def = if ad.is_enum() { mkdef(d::VARIANT, ad.variants.nth(*v).bits()) } else { mkdef(d::CTOR, a.bits()) };
+            return self.callee_of(self.fx.g.ctor_fn(def));
+        }
+        let f = self.here().fn_row(D(id.0)).map_err(other)?;
+        self.callee_of(f)
+    }
+    fn call_by(&mut self, method: items_of::FnId) -> By {
+        match self.w.symbols.text(self.w.fns[&D(method.0)].name) {
+            "call" => By::Shared,
+            "call_mut" => By::Mut,
+            _ => By::Once,
+        }
+    }
+    fn fn_named(&mut self, ty: li::Ty) -> Res<(Callee, Vec<li::Ty>)> {
+        let g = self.fx.g;
+        let Some(Tk::FnDef(f, a)) = g.itself(back(ty)) else { return Err(Refused::Broken("a fn's name")) };
+        Ok((self.callee_of(f)?, g.tuple_of(a).iter().map(|ty| out(*ty)).collect()))
+    }
+    fn constant(&mut self, id: items_of::ConstId, args: &[li::Ty], ty: li::Ty) -> Res<Constants> {
+        let g = self.fx.g;
+        let is_static = self.w.consts[&D(id.0)].is_static;
+        let c = self.here().const_row(D(id.0)).map_err(other)?;
+        if !args.is_empty() {
+            let args = g.intern_tuple(&args.iter().map(|ty| back(*ty)).collect::<Vec<_>>());
+            crate::ceval::need(g, c);
+            if !self.fx.conc(args) {
+                return Ok(Constants::Late(c.bits(), args.bits()));
+            }
+            let x = &g.kinsts[crate::ceval::inst(g, c, args)];
+            return Ok(match x.number() {
+                Some(n) => Constants::Number(n),
+                None => Constants::Object(x.obj.get(), 0),
+            });
+        }
+        let before = self.fx.b.insts.len();
+        let e = self.fx.const_place(c);
+        if self.fx.b.insts.len() != before {
+            return Err(Refused::Constant("one that needs instructions"));
+        }
+        let _ = ty;
+        Ok(match e.v() {
+            V::S(r) if !is_static => match self.fx.b.cval(r) {
+                Some(n) => Constants::Number(n),
+                None if rk(r) == OBJ => Constants::Static(ri(r) as u32),
+                None => return Err(Refused::Constant("a scalar that is no number")),
+            },
+            V::L(p, 0) | V::M(p, 0) if rk(p) == OBJ && is_static => Constants::Static(ri(p) as u32),
+            V::L(p, off) | V::M(p, off) if rk(p) == OBJ && !is_static => Constants::Object(ri(p) as u32, off),
+            V::Unit if !is_static => Constants::Number(0),
+            _ => return Err(Refused::Constant("one in another place")),
+        })
+    }
+    fn float(&mut self, text: Symbol, ty: li::Ty) -> Res<i64> {
+        super::slice::float_bits(back(ty), self.w.symbols.text(text)).map(|n| n as i64).map_err(other)
+    }
+    fn text(&mut self, text: Symbol) -> Res<(u32, Option<u32>)> {
+        let (bytes, is_str) = match self.w.symbols.literal(text) {
+            Literal::Str(s) => (s.as_bytes().to_vec(), true),
+            Literal::ByteStr(s) => (s.to_vec(), false),
+            _ => return Err(Refused::Constant("a text of another kind")),
+        };
+        let n = bytes.len() as u32;
+        let object = self.fx.g.new_obj(Obj { cst: false, ..Obj::constant(bytes, 1) });
+        Ok((object, is_str.then_some(n)))
+    }
+    fn object(&mut self, ty: li::Ty, bytes: Vec<u8>, addresses: Vec<(u32, u32)>) -> u32 {
+        let g = self.fx.g;
+        let relocs = addresses.into_iter().map(|(at, object)| (at, object, 0)).collect();
+        g.new_obj(Obj { cst: false, relocs, ..Obj::constant(bytes, 1 << g.layout(back(ty)).lg) })
+    }
+    fn size(&mut self, ty: li::Ty) -> u32 {
+        self.fx.g.layout(back(ty)).size
+    }
+    fn array(&mut self, of: li::Ty, count: u32) -> li::Ty {
+        out(self.fx.g.intern(Tk::Array(back(of), Len::of(count))))
+    }
+    fn tuple(&mut self, of: &[li::Ty]) -> li::Ty {
+        let list: Vec<Ty> = of.iter().map(|ty| back(*ty)).collect();
+        out(super::slice_types::tuple(self.fx.g, &list))
+    }
+    fn format(&mut self, text: Symbol, args: &[li::Ty]) -> Res<(u32, Result<Vec<FormatArg>, u32>)> {
+        let Literal::Str(text) = self.w.symbols.literal(text) else {
+            return Err(Refused::Constant("a format that is no text"));
+        };
+        let object = |bytes: Vec<u8>| self.fx.g.new_obj(Obj { cst: false, ..Obj::constant(bytes, 1) });
+        match self.fx.l_arguments(text, args.len()).ok_or(Refused::Constant("a name in a format"))? {
+            Err(bytes) => {
+                let n = bytes.len() as u32;
+                Ok((object(bytes), Err(n)))
+            }
+            Ok((bytes, slots)) => {
+                let object = object(bytes);
+                let show = |(arg, kind): (usize, u8)| {
+                    let by = self.fx.l_shows(kind, back(args[arg])).ok_or(Refused::Callee("a width in a format"))?;
+                    Ok(FormatArg::Show { arg: arg as u32, by: out(by) })
+                };
+                Ok((object, Ok(slots.into_iter().map(show).collect::<Res<_>>()?)))
+            }
+        }
+    }
+    fn format_args(&mut self, count: u32) -> li::Ty {
+        out(self.fx.l_format_args(count))
+    }
+    fn closures(&mut self, code: &lc::Code, params: &[u8]) -> Res<()> {
+        self.fx.pclos.clear();
+        let params = Params::of(params);
+        self.clos = self.fx.s_closures(self.w, code, &params).map_err(other)?;
+        self.by_item = Of::new(self.w, code, &params, 0, self.clos.clone()).closures().clone();
+        Ok(())
+    }
+    fn closure(&mut self, id: lc::ClosureId) -> li::Ty {
+        out(self.clos[id.0 as usize].ty)
+    }
+}
+
+impl<'g> Fx<'g> {
+    /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
+    pub(super) fn s_lower(&mut self, w: &'static World, code: &lc::Code, params: &[u8], ret: T) -> super::slice::Res<()> {
+        let unwinds = self.unw;
+        // Types of closures are new each time that a body is read.
+        let mut lowerer = LOWERER.with(|l| l.take()).filter(|_| code.fns.len() == 1).unwrap_or_default();
+        let mut asked = Asked { fx: self, w, clos: vec![], by_item: HashMap::new() };
+        let done = lowerer.lower(&mut asked, Wanted { code, params, ret, unwinds });
+        super::slice::AT.set({
+            let a = super::slice::AT.get();
+            [a[0], a[1], super::slice::ticks(), a[3]]
+        });
+        match done {
+            Ok(done) => {
+                for n in 1..code.fns.len() {
+                    let mut b = Body::default();
+                    b.clear();
+                    b.lib = self.b.lib;
+                    taken(&mut b, &mut done.bodies[n], self.p);
+                    self.pclos[n - 1].body = b;
+                }
+                let tok = self.p;
+                taken(&mut self.b, &mut done.bodies[0], tok);
+                self.dead = true;
+            }
+            Err(why) => return no(format!("LOWER {why:?}")),
+        }
+        if code.fns.len() == 1 {
+            LOWERER.with(|l| l.set(Some(lowerer)));
+        }
+        Ok(())
+    }
+}
+
+/// Today's lists for what `core/lower` has written.
+fn taken(b: &mut Body, x: &mut li::Body, tok: u32) {
+    let ty = |ty: li::Ty| Ty::of_bits(ty.0);
+    b.insts.clear();
+    b.insts.extend(x.insts.iter().map(|i| Inst {
+        op: Op::ALL[i.op as usize].into(),
+        uses: i.uses,
+        x: Mode::of_bits(i.x),
+        ty: ty(i.ty),
+        a: i.a,
+        b: i.b,
+    }));
+    b.extra.clone_from(&x.extra);
+    b.locals.clear();
+    b.locals.extend(x.locals.iter().map(|l| Local {
+        ty: ty(l.ty),
+        start: l.start,
+        end: l.end,
+        weight: l.weight,
+        call_s: l.call_s,
+        call_e: l.call_e,
+        last_mod: l.last_mod,
+        loopid: l.loopid,
+        depth: l.depth,
+        flags: l.flags,
+        starts: [Starts::UNASKED, Starts::OFF, Starts::ON][l.starts as usize],
+        gap: [0],
+    }));
+    b.labels.clear();
+    b.labels.extend(x.labels.iter().map(|refs| Lab { refs: *refs, alias: 0 }));
+    b.loops.clear();
+    b.loops.extend(x.loops.iter().map(|l| LoopRange { start: l.start, end: l.end, calls: l.calls }));
+    b.bigs.clone_from(&x.bigs);
+    b.params.clone_from(&x.params);
+    b.bigcross.clone_from(&x.far);
+    b.gcalls = x.gcalls.iter().map(|c| (CallableBits::of_bits(c.0), c.1, c.2)).collect();
+    b.gargs = x.gargs.iter().map(|t| ty(*t)).collect();
+    // Of a call of a parameter today's tables want another place, see `tell_method`.
+    let is_value = |i: u32| {
+        let i = &x.insts[i as usize];
+        i.a & GENF != 0 && x.gcalls[(i.a & !GENF) as usize].0 == FCALL.bits()
+    };
+    let told = x.told.iter().filter(|at| at.kind != pn::MAY || !is_value(at.inst));
+    b.at = told.map(|at| At { i: at.inst, tok, kind: at.kind }).collect();
+    b.due.clone_from(&x.due);
+    b.nodes = x.nodes.iter().map(|n| Node { ty: ty(n.ty), p: n.at.0, off: n.offset, x: n.x, b: n.b, up: n.up }).collect();
+    b.paths = x.paths.iter().map(|p| Path { par: p.parent, fld: p.field, ty: ty(p.ty) }).collect();
+    b.sret = x.result_at.map_or(NOREF, |r| r.0);
+    b.ret = ty(x.ret);
+    (b.ncalls, b.ndrops, b.max_args, b.unsorted) = (x.calls, x.drops, x.most_args, x.unsorted);
+}

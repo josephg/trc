@@ -1,0 +1,464 @@
+//! Where the value of a place is: in registers, or at an address and an offset.
+
+use crate::ir::{self, Op as Out, Ref};
+use crate::lower::{Changed, FLOAT, Pass, Res};
+use crate::rows::{Class, Form, RowId, Tells};
+use crate::target::{Refused, Target};
+use derust_body::code::{Operand, Place as Named, PlaceId, Proj, View};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Spot {
+    /// It has no content.
+    Nothing,
+    /// In this local, or in it and the next.
+    Registers(u32),
+    At(Ref, u32),
+    /// Without a size: an address, and a length or table.
+    Long(Ref, Ref),
+}
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Place {
+    pub spot: Spot,
+    pub row: RowId,
+}
+/// A value that was read or made.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Way {
+    Nothing,
+    One(Ref),
+    Two(Ref, Ref),
+    Memory(Ref, u32),
+    /// Which variant an enum is of: the scalar that tells it, or where layouts are open the enum's address. The row is
+    /// that of the enum.
+    Variant(Ref),
+}
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Value {
+    pub way: Way,
+    pub row: Option<RowId>,
+}
+impl Value {
+    pub const NONE: Value = Value { way: Way::Nothing, row: None };
+    pub fn row(self) -> Res<RowId> {
+        self.row.ok_or(Refused::Broken("a value that is not there"))
+    }
+}
+/// A local of the reader, and where it is, once it has begun.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Home {
+    pub spot: Option<Spot>,
+    pub row: Option<RowId>,
+    /// Something wants its address.
+    pub in_memory: bool,
+}
+
+impl<T: Target> Pass<'_, T> {
+    pub fn is_own(&self, local: usize) -> bool {
+        self.code.locals[local].owner == self.id
+    }
+    pub fn way_of(&self, place: Named) -> &[Proj] {
+        &self.code.projs[place.from as usize..][..place.len as usize]
+    }
+    /// Which capture a variable of the fn around this closure is in, and how many steps of the way that has done.
+    pub fn captured(&self, place: Named) -> Res<(usize, u32)> {
+        let is_in = |capture: &derust_body::code::Capture| {
+            let whole = self.code.places[capture.place.index()];
+            whole.local == place.local && self.way_of(place).starts_with(self.way_of(whole))
+        };
+        let n = self.fun.captures.iter().position(is_in);
+        let n = n.ok_or(Refused::Broken("a variable of the fn around that is not captured"))?;
+        Ok((n, self.code.places[self.fun.captures[n].place.index()].len))
+    }
+
+    /// Gives a local its place, if it has none.
+    pub fn begin_local(&mut self, n: usize) -> Res<Place> {
+        let Home { spot, row, in_memory } = self.s.homes[n];
+        let id = match row {
+            Some(row) => row,
+            None => self.row_of(self.code.locals[n].ty)?,
+        };
+        if let Some(spot) = spot {
+            return Ok(Place { spot, row: id });
+        }
+        let row = *self.s.rows.row(id);
+        let spot = match row.class {
+            _ if matches!(row.form, Form::Slice | Form::Unsized) => return Err(Refused::Unsized),
+            Class::Memory => Spot::At(self.s.w.new_memory(row.ty), 0),
+            Class::One | Class::Two if in_memory => Spot::At(self.s.w.new_memory(row.ty), 0),
+            Class::One => Spot::Registers(self.s.w.new_local(row.ty, 0)),
+            Class::Two => {
+                let first = self.s.w.new_local(self.k.usize_, 0);
+                self.s.w.new_local(self.k.usize_, 0);
+                Spot::Registers(first)
+            }
+            // A reference to it needs no place, but a drop does.
+            Class::Unit if in_memory && row.drops => Spot::At(self.s.w.new_memory(row.ty), 0),
+            Class::Unit => Spot::Nothing,
+        };
+        self.s.homes[n] = Home { spot: Some(spot), row: Some(id), in_memory };
+        Ok(Place { spot, row: id })
+    }
+    pub fn place(&mut self, id: PlaceId) -> Res<Place> {
+        let named = self.code.places[id.index()];
+        let n = named.local.index();
+        let mut done = 0;
+        let mut place = if self.is_own(n) {
+            self.begin_local(n)?
+        } else {
+            let capture;
+            (capture, done) = self.captured(named)?;
+            self.capture(capture)?
+        };
+        for at in named.from + done..named.from + named.len {
+            place = self.go(place, self.code.projs[at as usize])?;
+        }
+        Ok(place)
+    }
+    /// What capture `n` of this closure stands for.
+    pub fn capture(&mut self, n: usize) -> Res<Place> {
+        let (at, closure) = self.env.ok_or(Refused::Broken("a closure without captures"))?;
+        let part = self.s.rows.field(self.t, closure, 0, n as u32)?;
+        let spot = if self.s.rows.row(part.row).class == Class::Unit {
+            Spot::Nothing
+        } else {
+            let ty = self.s.rows.row(closure).ty;
+            Spot::At(self.s.w.one(Out::FIELD, ty, at, part.number), 0)
+        };
+        let place = Place { spot, row: part.row };
+        match self.fun.captures[n].by {
+            derust_body::code::By::Move => Ok(place),
+            _ => self.behind(place),
+        }
+    }
+    fn go(&mut self, place: Place, step: Proj) -> Res<Place> {
+        match step {
+            Proj::Deref => self.behind(place),
+            Proj::Field { variant, field } => self.field(place, variant, field),
+            Proj::Index(index) => {
+                let index = self.operand(index)?;
+                let index = self.one(index)?;
+                self.element(place, index)
+            }
+            Proj::At { index, from_end } => {
+                let mut n = self.s.w.number(index as i64);
+                if from_end {
+                    let length = self.length(place)?;
+                    n = self.minus(length, n);
+                }
+                self.element(place, n)
+            }
+            Proj::Sub { from, to } => {
+                let length = self.length(place)?;
+                let first = self.s.w.number(from as i64);
+                let element = self.element(place, first)?;
+                let Spot::At(at, offset) = element.spot else {
+                    return Ok(Place { spot: Spot::Nothing, row: place.row });
+                };
+                let whole = *self.s.rows.row(place.row);
+                if whole.form == Form::Array {
+                    let ty = self.t.array(self.s.rows.row(element.row).ty, whole.count - from - to);
+                    return Ok(Place { spot: Spot::At(at, offset), row: self.s.rows.of_ty(self.t, ty)? });
+                }
+                let at = self.s.w.address(at, offset);
+                let less = self.s.w.number((from + to) as i64);
+                Ok(Place { spot: Spot::Long(at, self.minus(length, less)), row: place.row })
+            }
+        }
+    }
+    fn minus(&mut self, a: Ref, b: Ref) -> Ref {
+        match (self.s.w.known(a), self.s.w.known(b)) {
+            (Some(a), Some(b)) => self.s.w.number(a - b),
+            _ => self.s.w.two(Out::WSUB, self.k.usize_, a, b),
+        }
+    }
+    /// What a pointer or box leads to.
+    fn behind(&mut self, place: Place) -> Res<Place> {
+        let row = self.s.rows.inner(self.t, place.row)?;
+        let way = match (self.s.rows.row(place.row).form, place.spot) {
+            (Form::Box { offset, wide }, Spot::At(at, before)) => {
+                let first = self.s.w.load(self.k.usize_, at, before + offset);
+                if wide {
+                    Way::Two(first, self.s.w.load(self.k.usize_, at, before + offset + 8))
+                } else {
+                    Way::One(first)
+                }
+            }
+            (Form::Pointer, _) => self.read(place).way,
+            _ => return Err(Refused::Broken("a way behind what is no pointer")),
+        };
+        let spot = match way {
+            Way::One(at) => Spot::At(at, 0),
+            Way::Two(at, length) => Spot::Long(at, length),
+            _ => return Err(Refused::Broken("a pointer without a value")),
+        };
+        Ok(Place { spot, row })
+    }
+    pub fn field(&mut self, place: Place, variant: u32, n: u32) -> Res<Place> {
+        let of = *self.s.rows.row(place.row);
+        if of.packed {
+            return Err(Refused::Packed);
+        }
+        let part = self.s.rows.field(self.t, place.row, variant, n)?;
+        let (class, form) = {
+            let row = self.s.rows.row(part.row);
+            (row.class, row.form)
+        };
+        let spot = match place.spot {
+            _ if class == Class::Unit && !self.s.rows.row(part.row).drops => Spot::Nothing,
+            Spot::At(at, offset) if of.laid => Spot::At(at, offset + part.offset),
+            Spot::At(at, offset) => {
+                let at = self.s.w.address(at, offset);
+                Spot::At(self.s.w.one(Out::FIELD, of.ty, at, part.number), 0)
+            }
+            Spot::Long(at, length) if of.laid => {
+                if matches!(form, Form::Slice | Form::Unsized) {
+                    Spot::Long(self.s.w.address(at, part.offset), length)
+                } else {
+                    Spot::At(at, part.offset)
+                }
+            }
+            Spot::Long(..) => return Err(Refused::Unsized),
+            Spot::Nothing => Spot::Nothing,
+            Spot::Registers(_) => return Err(Refused::Broken("a field of what is in a register")),
+        };
+        Ok(Place { spot, row: part.row })
+    }
+    pub fn element(&mut self, place: Place, index: Ref) -> Res<Place> {
+        let row = self.s.rows.inner(self.t, place.row)?;
+        let (at, offset) = match place.spot {
+            Spot::At(at, offset) => (at, offset),
+            Spot::Long(at, _) => (at, 0),
+            Spot::Nothing => return Ok(Place { spot: Spot::Nothing, row }),
+            Spot::Registers(_) => return Err(Refused::Broken("an element of what is in a register")),
+        };
+        let of = self.s.rows.row(row).ty;
+        let at = self.s.w.two(Out::ELEM, of, at, index);
+        Ok(Place { spot: Spot::At(at, offset), row })
+    }
+    pub fn length(&mut self, place: Place) -> Res<Ref> {
+        match place.spot {
+            Spot::Long(_, length) => Ok(length),
+            _ => match self.s.rows.row(place.row).form {
+                Form::Array | Form::OpenArray => Ok(self.length_of(place.row)),
+                _ => Err(Refused::Broken("the length of what has none")),
+            },
+        }
+    }
+    /// Of an array.
+    pub fn length_of(&mut self, array: RowId) -> Ref {
+        let row = *self.s.rows.row(array);
+        if row.form == Form::Array {
+            self.s.w.number(row.count as i64)
+        } else {
+            self.s.w.raw(Out::ACONST, 0, self.k.usize_, self.k.const_param, row.count & !(1 << 31))
+        }
+    }
+
+    pub fn in_registers(&self, class: Class, first: u32) -> Way {
+        if class == Class::Two {
+            Way::Two(Ref::local(first), Ref::local(first + 1))
+        } else {
+            Way::One(Ref::local(first))
+        }
+    }
+    pub fn read(&mut self, place: Place) -> Value {
+        let (class, ty) = {
+            let row = self.s.rows.row(place.row);
+            (row.class, row.ty)
+        };
+        let way = match place.spot {
+            Spot::Nothing => Way::Nothing,
+            Spot::Registers(first) => self.in_registers(class, first),
+            Spot::At(at, offset) => match class {
+                Class::Unit => Way::Nothing,
+                Class::One => Way::One(self.s.w.load(ty, at, offset)),
+                Class::Two => {
+                    let first = self.s.w.load(self.k.usize_, at, offset);
+                    Way::Two(first, self.s.w.load(self.k.usize_, at, offset + 8))
+                }
+                Class::Memory => Way::Memory(at, offset),
+            },
+            Spot::Long(at, length) => Way::Two(at, length),
+        };
+        Value { way, row: Some(place.row) }
+    }
+    /// Reads it now, or as late as the instruction that uses it: the reader promises that nothing is between.
+    pub fn operand(&mut self, operand: Operand) -> Res<Value> {
+        match operand.view() {
+            View::Value(inst) => {
+                let value = self.s.values.get(inst.index()).copied();
+                let value = value.ok_or(Refused::Broken("a value that is not there"))?;
+                if !matches!(value.way, Way::Variant(_)) {
+                    value.way.locals().for_each(|n| self.s.w.release(n));
+                }
+                Ok(value)
+            }
+            View::Copy(place) => {
+                let place = self.place(place)?;
+                Ok(self.read(place))
+            }
+            View::Move(id) => {
+                let place = self.place(id)?;
+                let value = self.read(place);
+                self.is_moved(id)?;
+                Ok(value)
+            }
+            View::Const(at) => self.constant(at),
+        }
+    }
+    /// The value of a scalar.
+    pub fn one(&mut self, value: Value) -> Res<Ref> {
+        match value.way {
+            Way::One(r) => Ok(r),
+            Way::Nothing => Ok(self.s.w.number(0)),
+            Way::Variant(_) => Err(Refused::Broken("the number of a variant as a value")),
+            Way::Two(..) => Err(Refused::Broken("a pointer of two words as a number")),
+            Way::Memory(..) => Err(Refused::WideNumber),
+        }
+    }
+    /// The same value, but one that stays as it is if the variable changes that it was read from. `always`: also where
+    /// that happens hardly ever.
+    pub fn held(&mut self, way: Way, row: RowId, always: bool) -> Way {
+        if !always && !self.careful {
+            way.locals().for_each(|n| self.s.w.hold(n));
+            return way;
+        }
+        let (ty, scalar) = {
+            let row = self.s.rows.row(row);
+            (row.ty, row.scalar)
+        };
+        let word = self.k.usize_;
+        match way {
+            Way::One(r) if r.kind() == ir::Kind::Local => Way::One(if scalar & FLOAT != 0 {
+                self.s.w.one(Out::CAST, ty, r, ty.0)
+            } else {
+                let zero = self.s.w.number(0);
+                self.s.w.two(Out::OR, ty, r, zero)
+            }),
+            Way::Two(a, b) if [a, b].iter().any(|r| r.kind() == ir::Kind::Local) => {
+                let zero = self.s.w.number(0);
+                let a = self.s.w.two(Out::WADD, word, a, zero);
+                Way::Two(a, self.s.w.two(Out::WADD, word, b, zero))
+            }
+            way => way,
+        }
+    }
+    pub fn write(&mut self, place: Place, value: Value) -> Res<()> {
+        let (class, ty) = {
+            let row = self.s.rows.row(place.row);
+            (row.class, row.ty)
+        };
+        let word = self.k.usize_;
+        match (place.spot, value.way) {
+            (Spot::Nothing, _) | (_, Way::Nothing) => {}
+            (Spot::At(at, offset), Way::One(r)) => self.s.w.store(ty, at, offset, r),
+            (Spot::At(at, offset), Way::Two(a, b)) => {
+                self.s.w.store(word, at, offset, a);
+                self.s.w.store(word, at, offset + 8, b);
+            }
+            (Spot::At(at, offset), Way::Memory(from, before)) => {
+                if class != Class::Memory {
+                    return Err(Refused::Broken("a scalar in memory"));
+                }
+                self.s.w.copy(ty, at, offset, from, before);
+            }
+            (Spot::Registers(n), Way::One(r)) => self.set(n, r),
+            (Spot::Registers(n), Way::Two(a, b)) => {
+                self.set(n, a);
+                self.set(n + 1, b);
+            }
+            _ => return Err(Refused::Broken("a value that does not fit its place")),
+        }
+        Ok(())
+    }
+    fn set(&mut self, n: u32, r: Ref) {
+        if self.s.w.set(n, r) && !self.careful {
+            self.changed = Changed::Yes;
+        }
+    }
+    pub fn store(&mut self, id: PlaceId, value: Value) -> Res<()> {
+        let place = self.place(id)?;
+        self.write(place, value)?;
+        self.is_there(id)
+    }
+
+    // Variants.
+
+    /// `Op::Variant`: looks at what tells the variant, once for all that ask.
+    pub fn variant(&mut self, x: derust_body::code::Inst) -> Res<()> {
+        let place = self.place(PlaceId(x.a))?;
+        let row = *self.s.rows.row(place.row);
+        if row.form != Form::Enum {
+            return Err(Refused::Broken("a variant of what is no enum"));
+        }
+        let r = match (place.spot, row.class) {
+            (Spot::Nothing, _) | (_, Class::Unit) => self.s.w.number(0),
+            (_, Class::One) => {
+                let value = self.read(place);
+                self.one(value)?
+            }
+            (Spot::At(at, offset), _) if row.laid => {
+                let first = self.s.rows.variant(self.t, place.row, 0)?;
+                // With one variant nothing tells it.
+                if matches!(first.tells, Tells::Always) {
+                    self.s.w.number(0)
+                } else {
+                    let (at, offset) = (at, offset + first.at);
+                    self.s.w.load(self.k.ints[(first.kind & 7) as usize], at, offset)
+                }
+            }
+            (Spot::At(at, offset), _) => self.s.w.address(at, offset),
+            _ => return Err(Refused::Broken("a variant of what is in no memory")),
+        };
+        self.s.values[self.inst as usize] = Value { way: Way::Variant(r), row: Some(place.row) };
+        Ok(())
+    }
+    /// Is the enum, of which `Way::Variant` has `r`, of this variant?
+    pub fn is_variant(&mut self, id: RowId, r: Ref, n: u32) -> Res<Ref> {
+        let row = *self.s.rows.row(id);
+        let variant = self.s.rows.variant(self.t, id, n)?;
+        if !row.laid && row.class == Class::Memory {
+            return Ok(self.s.w.one(Out::ISVAR, row.ty, r, variant.number));
+        }
+        let ty = if row.class == Class::One { row.ty } else { self.k.ints[(variant.kind & 7) as usize] };
+        let (yes, value, count) = match variant.tells {
+            Tells::Always => return Ok(self.s.w.number(1)),
+            Tells::Never => return Ok(self.s.w.number(0)),
+            Tells::In { value, count } => (true, value, count),
+            Tells::NotIn { value, count } => (false, value, count),
+        };
+        let first = self.s.w.number(value);
+        if count == 1 {
+            return self.operator(if yes { Out::EQ } else { Out::NE }, ty, variant.kind, r, first);
+        }
+        let from_first = self.operator(Out::WSUB, ty, variant.kind, r, first)?;
+        let count = self.s.w.number(count as i64);
+        self.operator(if yes { Out::LT } else { Out::GE }, ty, variant.kind, from_first, count)
+    }
+    /// Makes what is at an address variant `n`, whose fields are written.
+    pub fn set_variant(&mut self, id: RowId, n: u32, at: Ref, offset: u32) -> Res<()> {
+        let row = *self.s.rows.row(id);
+        let variant = self.s.rows.variant(self.t, id, n)?;
+        if !row.laid {
+            let (at, offset) = if offset > ir::FAR { (self.s.w.address(at, offset), 0) } else { (at, offset) };
+            self.s.w.uses(at);
+            self.s.w.raw(Out::SETVAR, offset as u16, row.ty, at.0, variant.number);
+        } else if let Some(value) = variant.writes {
+            let value = self.s.w.number(value);
+            self.s.w.store(self.k.ints[(variant.kind & 7) as usize], at, offset + variant.at, value);
+        }
+        Ok(())
+    }
+}
+
+impl Way {
+    /// The locals in registers that it is read from.
+    fn locals(self) -> impl Iterator<Item = u32> {
+        let (first, second) = match self {
+            Way::One(r) | Way::Memory(r, _) => (Some(r), None),
+            Way::Two(a, b) => (Some(a), Some(b)),
+            Way::Nothing | Way::Variant(_) => (None, None),
+        };
+        [first, second].into_iter().flatten().filter(|r| r.kind() == ir::Kind::Local).map(Ref::n)
+    }
+}
