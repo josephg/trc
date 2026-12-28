@@ -413,6 +413,9 @@ impl<'g> Fx<'g> {
             None => {
                 if *SAY {
                     eprintln!("SLICE alone {} {}", g.name(g.fns[f].name), f.bits());
+                    if *WHERE {
+                        eprintln!("{}", std::backtrace::Backtrace::force_capture());
+                    }
                 }
                 let mut at = if *SUM { ticks() } else { 0 };
                 self.s_checked(f, ptys, &mut at)
