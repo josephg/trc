@@ -900,7 +900,12 @@ class Row:
         for name, made in programs.items():
             (folder / f"{name}-{name}").write_bytes(made)
             (folder / f"{name}-{name}").chmod(0o755)
-        said = self.project.outputs("says")
+        for _ in range(5):
+            said = self.project.outputs("says")
+            if "OSError" not in said.values():
+                break
+            # "Text file busy": another thread has begun a process while the file was still open for writing here.
+            time.sleep(0.2)
         shutil.rmtree(folder)
         return said
 
