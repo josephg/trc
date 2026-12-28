@@ -94,7 +94,7 @@ impl Fx<'_> {
         if !is_index && self.lang_trait(La::DEREF_MUT) != Some(tr) {
             return;
         }
-        // The borrow checker comes when all types are known.
+        // By then rustc knows all types.
         let name = self.tn(me).replace("{integer}", "i32").replace("{float}", "f64");
         let of = name.split('<').next();
         let what = match of {

@@ -107,11 +107,6 @@ pub struct Opts {
     pub opt: crate::opt::Opt,
     /// Are bodies of the library made with the optimisations of `-O`, as they are in its image? Not with `-C opt=`,
     /// which counts for all.
-
-    /// `-C borrowck`: 0 for no, else one of `fx::borrowck`
-    pub bck: u8,
-    /// With the verdicts of rustc 1.100 without `-Zpolonius`.
-    pub nll: bool,
     pub libopt: bool,
     /// May code that is in the image be used?
     pub pre: bool,
@@ -701,11 +696,14 @@ pub fn parse(args: &[String]) -> Opts {
             .find_map(|x| x.split_once('=').filter(|x| x.0 == n).map(|x| x.1.to_string()))
             .unwrap_or_default()
     };
-    // Off while the borrow checker is written anew. DERUST_BORROWCK says it where the call does not.
+    // DERUST_BORROWCK says it where the call does not. Who asks for a check must not think that there was one.
     let borrowck = Some(codegen("borrowck"))
         .filter(|x| !x.is_empty())
         .or_else(|| std::env::var("DERUST_BORROWCK").ok())
         .unwrap_or_default();
+    if !matches!(&*borrowck, "" | "no" | "off") {
+        bad(format!("`-C borrowck={borrowck}`: derust has no borrow checker for now"));
+    }
     let wish: Vec<&str> = all("-C").iter().filter_map(|x| x.strip_prefix("target-feature=")).collect();
     let mut cpu = codegen("target-cpu");
     // The library and the routines are made in advance for all programs, those for the oldest processors too.
@@ -933,18 +931,6 @@ pub fn parse(args: &[String]) -> Opts {
     let mut o = Opts {
         given: Default::default(),
         features,
-        nll: borrowck == "nll",
-        bck: if has("--library") {
-            0
-        } else {
-            match borrowck.as_str() {
-                "yes" | "on" | "nll" => crate::fx::borrowck::CHECK,
-                "" | "no" | "off" => 0,
-                "show" => crate::fx::borrowck::SHOW,
-                "trail" => crate::fx::borrowck::TRAIL,
-                v => bad(format!("`-C borrowck={v}`: yes, no, nll, show or trail")),
-            }
-        },
         pre: !has("--no-precompiled")
             && (libopt
                 || (opt.on | crate::opt::LIB) & !(crate::opt::WRAP | crate::opt::SMALL)

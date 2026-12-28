@@ -133,6 +133,21 @@ fn is_condensed(needs: &[&Need]) -> bool {
 }
 
 impl Fx<'_> {
+    /// The type of the field `f` of a value of type `ty`.
+    #[cold]
+    pub(super) fn type_of_field(&mut self, ty: Ty, f: u32) -> Ty {
+        let (ty, t) = (self.sh(ty), self.g.fields[f as usize].ty);
+        if !ty.is_local() {
+            if !matches!(self.g.itself(ty), Some(Tk::App(..))) {
+                return self.plain_ty(t);
+            }
+            if self.g.canon(ty) && !self.g.plain(ty) {
+                return self.nz(t);
+            }
+        }
+        let gv = self.app_args(ty);
+        self.inst(t, gv)
+    }
     /// `e` has no method `name`, which is called at `tk`.
     #[cold]
     pub(super) fn no_method(&mut self, e: E, name: u32, tk: u32) -> ! {
@@ -958,7 +973,7 @@ impl Fx<'_> {
             return (true, error.label("private field, not a method"));
         }
         let error = error.label("field, not a method");
-        let of_field = self.tl_type(ty, field);
+        let of_field = self.type_of_field(ty, field);
         let what = self.kind_of_callable(of_field);
         if missing.tok >= X0 {
             return (true, error);
@@ -1170,7 +1185,7 @@ impl Fx<'_> {
                 if variant.nfields != 1 {
                     continue;
                 }
-                let ty = self.tl_type(missing.ty, variant.fields);
+                let ty = self.type_of_field(missing.ty, variant.fields);
                 let types = self.types_behind(ty);
                 having.extend(self.method_of(&types, missing.name, Scope::Here).map(|found| (ty, found)));
             }

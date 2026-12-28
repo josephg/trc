@@ -16,8 +16,7 @@ use crate::{
 use std::{cell::RefCell, sync::atomic::Ordering::*};
 
 /// Keeps one that is no longer needed: to make another takes as long as compiling a fn.
-pub fn done(mut fx: Box<Fx>) {
-    fx.tl_on = false;
+pub fn done(fx: Box<Fx>) {
     keeps::put(keeps::For::Constants, *fx);
 }
 /// An evaluator.
@@ -382,9 +381,6 @@ fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
         } else {
             kc.ty.peek()
         };
-        if g.bck != 0 {
-            fx.tl_const(c);
-        }
         fx.const_init(ty)
     });
     HEADS.with(|h| h.borrow_mut().retain(|x| *x != c));
@@ -502,9 +498,6 @@ pub fn eval(g: &G, c: ConstId) {
         fail(fx.p, "expected `;`");
     }
     fx.finish();
-    if fx.tl_on {
-        fx.check_trail(fx.g.consts[c].name);
-    }
     fx.const_drops(kc.tok);
     fx.publish();
     if kc.import.is_some() {
@@ -1481,7 +1474,7 @@ fn read_fields(g: &G, adt: AdtId) {
     if a.gt != 0 {
         fx.enter_adt(&a);
     }
-    (fx.lf, fx.forever) = (0, false);
+    fx.lf = 0;
     let mut list = |mut p: u32, kind: Form| -> (u32, u32) {
         let first = l.len();
         if kind == Form::Unit {
@@ -1589,7 +1582,6 @@ fn read_fields(g: &G, adt: AdtId) {
     if fx.lf != 0 || a.lt != 0 {
         g.note_life(LifeIn::Adt, adt.row());
     }
-    x.forever = fx.forever;
     let f0 = g.fields.extend(&l);
     (x.f0, x.nf) = (f0, l.len() as u32);
     x.fields += f0;
@@ -1745,9 +1737,6 @@ pub fn build(g: &G, c: ConstId) {
         if has {
             fx.p += 1;
             (fx.cmode, fx.kctx) = (true, true);
-            if g.bck != 0 {
-                fx.tl_const(c);
-            }
             fx.const_init(kc.ty.peek());
         }
     });
@@ -1756,9 +1745,6 @@ pub fn build(g: &G, c: ConstId) {
             fail(fx.p, "expected `;`");
         }
         fx.finish();
-        if fx.tl_on {
-            fx.check_trail(fx.g.consts[c].name);
-        }
         fx.const_drops(kc.tok);
         fx.store_init(kc.ty.peek());
         g.kbodies.row(c).set(fx.b.keep(g));

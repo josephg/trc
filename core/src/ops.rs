@@ -51,10 +51,6 @@ impl<'g> Fx<'g> {
     /// Calls fn `k` of trait `tr` with the arguments queued from `base` on; `tys`: `Self` and the first parameters of
     /// the trait.
     pub(super) fn call_tr(&mut self, tr: TraitId, k: u32, tys: &[Ty], base: usize, dst: Dst, want: Ty) -> E {
-        if self.tl_on {
-            self.tl.flush();
-            self.tl.val = NONE;
-        }
         let f = self.g.traits[tr].f0.nth(k);
         let gv = self.ltl.len() as u32;
         self.ltl.extend(tys);
@@ -133,23 +129,17 @@ impl<'g> Fx<'g> {
     }
     #[cold]
     #[inline(never)]
-    pub(super) fn over_bin(&mut self, (tk, at): (u32, u32), l: E, r: E, t0: u32, given: usize) -> E {
+    pub(super) fn over_bin(&mut self, (tk, at): (u32, u32), l: E, r: E, t0: u32) -> E {
         let tr = self.trait_of_operator(tk);
         if self.kctx {
             self.gated_op(at, tr, l.ty(), r.ty());
         }
         if let Some((l, r)) = self.lit_refs(tk, l, r) {
-            if self.tl_on {
-                self.tl_arith(given, at);
-            }
             let e = self.arith(tk, l, r, t0);
             self.by_ref = false;
             return e;
         }
         self.hzv(l.v(), t0);
-        if self.tl_on && self.tl.given.len() == given {
-            self.tl.given.push(NONE);
-        }
         let r = if self.sh(r.ty()) == t::NEVER {
             let t = self.newvar(false);
             self.coerce(r, t).typed(t)
@@ -158,17 +148,10 @@ impl<'g> Fx<'g> {
         };
         let base = self.args.len();
         let r = self.operand(tr, self.sh(l.ty()), r);
-        if self.tl_on {
-            self.tl.arg();
-        }
         self.push_val(l);
         self.push_val(r);
         let (a, b) = (self.sh(l.ty()), self.sh(r.ty()));
-        let gv = self.ltl.len() as u32;
         let e = self.call_op(at, tr, &[a, b], base);
-        if self.tl_on {
-            self.tl_operator(tr, gv, given, at, e.ty());
-        }
         // `x << 1` with impls for several integers: the literal will be an `i32`. What is done with the result needs
         // its type now.
         if self.is_var(e.ty())
@@ -206,9 +189,6 @@ impl<'g> Fx<'g> {
         let a = self.tuple(&[l, b]);
         self.fuel = FUEL;
         if self.may(tr.into(), a, 0) {
-            if self.tl_on && self.tl.pend.is_some() {
-                self.lend_operand(tr, l, b);
-            }
             return r;
         }
         let v = self.newvar(false);
@@ -223,26 +203,7 @@ impl<'g> Fx<'g> {
         };
         let w = self.pair(args).1;
         // A `&mut T` where only a `&T` will do is lent, not moved.
-        if self.tl_on {
-            let w = self.sh(w);
-            self.tl_coerce(w);
-        }
         self.coerce(r, w)
-    }
-    /// The operand, a pointer of type `b`, is what the operator takes. If it could take nothing else on `l`, that is
-    /// known before the operand is read, and so this is lent on, not given away or captured.
-    #[cold]
-    #[inline(never)]
-    fn lend_operand(&mut self, tr: TraitId, l: Ty, b: Ty) {
-        if mods(b) == 0 || self.tl.own == 0 && self.der(b).0 != MUTREF {
-            return;
-        }
-        let v = self.newvar(false);
-        let a = self.tuple(&[l, v]);
-        self.fuel = FUEL;
-        if matches!(self.select(tr, a, 0), Pick::Impl(..) | Pick::Env(_)) {
-            self.tl_coerce(b);
-        }
     }
     /// What the bounds of impl `i` say of its open parameters: with `K: Borrow<Q>` and a `K` that is borrowed only as
     /// itself, `Q` is that.
@@ -285,16 +246,6 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_assign(&mut self, tk: u32, pl: E) -> E {
-        let given = self.tl.given.len();
-        if self.tl_on {
-            if self.tl.pend.is_none() && self.tl.val != NONE {
-                // A part of a value without a name: `{ a }.0 += b`.
-                let (n, at, ty) = (self.tl.val, self.tl.val_tk, self.ptr_to(pl.ty(), MUTREF));
-                self.tl.point(n, at, ty);
-            }
-            self.tl_relent(true, Ty::NONE);
-            self.tl.arg();
-        }
         self.gated("cannot call non-const operator");
         let at = self.p - 1;
         let o = [
@@ -325,7 +276,6 @@ impl<'g> Fx<'g> {
                 || mods(self.sh(r.ty())) != 0 && self.sh(self.der(self.sh(r.ty())).1).is_local()
             {
                 if let Some((l, r)) = self.lit_refs(tb, at, r) {
-                    self.tl.given.truncate(given);
                     let x = self.arith(tb, l, r, u32::MAX);
                     self.by_ref = false;
                     self.assign(at, x);
@@ -339,31 +289,16 @@ impl<'g> Fx<'g> {
         let ty = self.ptr_to(a, REF);
         self.push_arg(E::new(ty, v));
         self.push_val(r);
-        if self.tl_on {
-            self.tl.arg();
-        }
-        let gv = self.ltl.len() as u32;
-        let e = self.call_op(at, tr, &[a, b], base);
-        if self.tl_on {
-            // What is wrong with the call is told of all of `a += &a`.
-            self.tl_operator(tr, gv, given, crate::spans::operand_start(self.g, at), e.ty());
-        }
+        self.call_op(at, tr, &[a, b], base);
         Self::unit()
     }
     #[cold]
     #[inline(never)]
     pub(super) fn over_un(&mut self, l: La, e: E) -> E {
-        let (base, given, at) = (self.args.len(), self.tl.given.len(), self.st);
-        if self.tl_on {
-            self.tl.arg();
-        }
+        let base = self.args.len();
         self.push_val(e);
-        let (t, gv) = (self.sh(e.ty()), self.ltl.len() as u32);
-        let e = self.call_tr(self.lang_tr(l), 0, &[t], base, ND, Ty::NONE);
-        if self.tl_on {
-            self.tl_operator(self.lang_tr(l), gv, given, at, e.ty());
-        }
-        e
+        let t = self.sh(e.ty());
+        self.call_tr(self.lang_tr(l), 0, &[t], base, ND, Ty::NONE)
     }
     /// Enums without fields that derive the comparison: registers are compared.
     fn cmp_tag(&self, o: u8, t: Ty) -> bool {
@@ -471,11 +406,6 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_cmp(&mut self, tk: u32, l: E) -> E {
-        let left = if self.tl_on {
-            self.tl_left(true)
-        } else {
-            Default::default()
-        };
         self.gated("cannot call non-const operator");
         let (st, at) = (self.st, self.p - 1);
         let o = (tk - k::EQEQ) as u8 + op::EQ;
@@ -498,11 +428,6 @@ impl<'g> Fx<'g> {
             self.other(tr, lt)
         };
         let r = self.binary(4, w, ND);
-        if self.tl_on {
-            let tr = self.lang_tr(if o <= op::NE { La::EQ } else { La::PARTIAL_ORD });
-            self.tl_compared(tr, &left, at);
-            self.tl_operands(left, at);
-        }
         self.st = st;
         let r = if w != Ty::NONE && self.sh(r.ty()) == t::NEVER {
             self.coerce(r, w)
@@ -747,37 +672,6 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn over_deref(&mut self, e: E) -> Option<E> {
-        if !self.tl_on {
-            return self.over_deref0(e);
-        }
-        let (p, val, ext) = (self.tl.pend.take(), (self.tl.val, self.tl.val_tk), self.d.extm);
-        self.tl.quiet += 1;
-        let r = self.over_deref0(e);
-        self.tl.pend = None;
-        self.tl.quiet -= 1;
-        let Some(r) = r else {
-            self.tl.pend = p;
-            return None;
-        };
-        let t = self.sh(e.ty());
-        let bx = self.adt_of(t).is_some_and(|a| self.g.is_lang(a, La::BOX));
-        self.tl.pend = p;
-        if p.is_none() {
-            (self.tl.val, self.tl.val_tk) = val;
-            let from = self.tl.nodes.len();
-            self.tl_held(t);
-            // What was promoted is there for ever.
-            if self.lent_star == NONE {
-                self.room.tl.lasting(self.room.tl.longer.len(), from);
-            }
-        }
-        if !bx {
-            self.tl_guard_ends(ext);
-        }
-        self.tl.go(if bx { trail::El::Deref } else { trail::El::Over }, r.ty());
-        Some(r)
-    }
-    fn over_deref0(&mut self, e: E) -> Option<E> {
         if !self.on() {
             return None;
         }
@@ -914,23 +808,13 @@ impl<'g> Fx<'g> {
         let (w, f) = (self.sh(m.ty), self.sh(e.ty()));
         // As rustc: from the second arm on a `&mut` is lent on, not moved.
         if w == f {
-            if self.tl_on {
-                self.tl_coerce(w);
-            }
             return e;
-        }
-        if self.tl_on {
-            self.tl_coerce(w);
-            self.tl.flush();
         }
         let e = self.rv(e);
         // As rustc: once an arm has been converted, those before stay as they are. An `if` in an `else` is a merge of
         // its own there.
         let back = std::mem::replace(&mut m.back, false);
         let r = self.coerce_refs(e, w, f);
-        if self.tl_on {
-            self.tl.pend = None;
-        }
         if let Some(e) = r {
             return e;
         }
@@ -977,10 +861,7 @@ impl<'g> Fx<'g> {
                 S(mk(LOC, m.slot))
             },
         );
-        // The value read last is that of this arm: what the ones before become stands in the type of the merge.
-        let on = std::mem::take(&mut self.tl_on);
         let x = self.coerce_refs(old, f, w);
-        self.tl_on = on;
         let Some(x) = x else {
             self.must(w, f);
             return e;
@@ -992,14 +873,6 @@ impl<'g> Fx<'g> {
         }
         self.bind(over);
         (m.out, m.ty) = (out, f);
-        if self.tl_on && m.node != NONE {
-            self.tl.nodes[m.node as usize].ty = f;
-        }
-        for i in m.taken.drain(..) {
-            if let Some(e) = self.tl.l.get_mut(i as usize).filter(|e| e.k == trail::K::Use) {
-                e.k = trail::K::Look;
-            }
-        }
         E::new(f, v)
     }
     /// `&[T]` for a `&[T; N]`.
@@ -1064,7 +937,6 @@ impl<'g> Fx<'g> {
         self.push_ref(e);
         self.push_val(i);
         let it = self.sh(i.ty());
-        self.tl.by = it;
         let r = self.call_op(self.st, self.lang_tr(La::INDEX), &[t, it], base);
         let e = self.deref(r);
         e
@@ -1099,10 +971,6 @@ impl<'g> Fx<'g> {
                 self.oblige(b.into(), args, Written::at(if self.st != 0 { self.st } else { self.p - 1 }));
             } else if !self.may_implement(b, args) {
                 return NOREF;
-            }
-            if behind && self.tl_on {
-                let of = self.trself(b, args);
-                self.tl_changed_behind(of);
             }
             self.b.gcalls[(x.a & !GENF) as usize].0 = self.g.traits[b].f0.into();
             let r = self.b.extra[x.b as usize + 2];
@@ -1139,7 +1007,7 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn range_val(&mut self, lo: Option<E>, want: Ty) -> E {
-        let (incl, tk) = (self.t() == k::DOT2EQ, self.p);
+        let incl = self.t() == k::DOT2EQ;
         self.p += 1;
         let mut ty = match lo {
             Some(l) => self.sh(l.ty()),
@@ -1173,22 +1041,9 @@ impl<'g> Fx<'g> {
         let (rt, a) = self.applied_lang(kind, &[ty]);
         let d = self.memlocal(rt);
         // Most are of numbers, in which no loan can be.
-        let whole = if self.tl_on && !self.holds_none(ty, false) {
-            self.tl.flush();
-            let first = (self.tl.val, self.tl.val_tk);
-            let whole = self.tl_whole(tk, rt);
-            self.tl.made(first.0, first.1);
-            whole
-        } else {
-            NONE
-        };
         let mut i = 0;
         let mut one = |s: &mut Self, e: E| {
             let e = s.coerce(e, ty);
-            s.tl_part(whole, super::trail::El::Field(a.fields + i));
-            if s.tl_on {
-                s.tl.flush();
-            }
             let (_, p, o) = s.fplace(rt, d.p, 0, a.fields + i);
             s.put(Dst { p, off: o }, e);
             i += 1;
@@ -1204,12 +1059,6 @@ impl<'g> Fx<'g> {
             let z = self.imm(0);
             let (_, p, o) = self.fplace(rt, d.p, 0, a.fields + 2);
             self.put(Dst { p, off: o }, E::new(t::BOOL, S(z)));
-        }
-        self.tl_done(whole, tk, rt);
-        if whole == NONE && self.tl_on {
-            // Else the end of the range would be taken for the range.
-            self.tl.flush();
-            self.tl.val = NONE;
         }
         E::new(rt, M(d.p, 0))
     }
@@ -1239,10 +1088,6 @@ impl<'g> Fx<'g> {
         let base = self.args.len();
         self.push_val(a);
         let t = self.sh(a.ty());
-        if self.tl_on {
-            self.tl.flush();
-        }
-        let (from, from_tk) = (self.tl.val, self.tl.val_tk);
         let it = self.call_op(tk, self.lang_tr(La::INTO_ITER), &[t], base);
         let ty = self.sh(it.ty());
         if !self.learn(ty) && self.is_var(ty) {
@@ -1269,7 +1114,6 @@ impl<'g> Fx<'g> {
         let cont = self.cx.last().unwrap().cont;
         self.alias(cont, head);
         let m = self.due();
-        let brief = self.tl.brief.len() as u32;
         let base = self.args.len();
         let v = S(it);
         self.push_arg(E::new(self.ptr_to(ty, MUTREF), v));
@@ -1286,17 +1130,7 @@ impl<'g> Fx<'g> {
         }
         let (ity, p, off) = self.fplace(o.ty(), p, off, self.g.variants[opt.variants as usize + 1].fields);
         self.learn(ity);
-        if self.tl_on {
-            self.tl.val = NONE;
-            if from != NONE {
-                let n = self.tl.root(trail::El::Temp, ity);
-                self.tl.put(trail::K::Item, 0, from_tk, n, from);
-                self.tl.made(n, from_tk);
-            }
-            self.tl_scrut(ity, tk, false);
-            self.tl_scrut_ends(ity);
-        }
-        self.for_body(E::new(ity, L(p, off)), pat, (mark, brief), (m0, m), (head, brk), div)
+        self.for_body(E::new(ity, L(p, off)), pat, mark, (m0, m), (head, brk), div)
     }
     /// `for` over a value of the type `t`, of which nothing is known so far. The body is read once more with what the
     /// rest of it tells, see `late_cast`.
@@ -1316,26 +1150,19 @@ impl<'g> Fx<'g> {
         };
         self.alias(cont, head);
         let m = self.due();
-        let brief = self.tl.brief.len() as u32;
         let more = self.newlocal(t::BOOL, 0);
         self.br(false, mk(LOC, more), brk);
         let item = self.item_ty(Bound { tr: self.lang_tr(La::INTO_ITER).into(), args: t }, s::ITEM, tk);
         let x = self.poison(item);
-        if self.tl_on {
-            self.tl.val = NONE;
-            self.tl_scrut(item, tk, false);
-            self.tl_scrut_ends(item);
-        }
-        self.for_body(E::new(item, x), pat, (mark, brief), (m0, m), (head, brk), div)
+        self.for_body(E::new(item, x), pat, mark, (m0, m), (head, brk), div)
     }
     /// The body of a `for` with `item` for the pattern at `pat`. What is to be dropped begins at `dues`, around the
-    /// loop and in it. `mark`: what is bound in it begins there. `brief`: its temporaries; the item is one, if the
-    /// pattern leaves it where it is, as `_` does.
+    /// loop and in it. `mark`: what is bound in it begins there.
     fn for_body(
         &mut self,
         item: E,
         pat: u32,
-        (mark, brief): (usize, u32),
+        mark: usize,
         dues: (usize, usize),
         (head, brk): (u32, u32),
         div: bool,
@@ -1352,9 +1179,6 @@ impl<'g> Fx<'g> {
         self.p = end;
         let e = self.body(t::UNIT, ND);
         self.coerce(e, t::UNIT);
-        if self.tl_on {
-            self.tl_past(brief, false);
-        }
         self.leave(dues.1);
         self.pop_scope(mark);
         if !self.dead {
@@ -1371,39 +1195,6 @@ impl<'g> Fx<'g> {
     #[cold]
     #[inline(never)]
     pub(super) fn question(&mut self, e: E) -> E {
-        if !self.tl_on {
-            return self.question0(e);
-        }
-        let value = self.tl.pend.is_none();
-        self.tl.flush();
-        let (n, tk, ty) = (self.tl.val, self.tl.val_tk, self.sh(e.ty()));
-        // A value is read here, even if nothing takes what is in it.
-        if value && !self.tl.just_made() && self.tl_holds(n) {
-            self.tl.put(trail::K::Look, 0, tk, n, NONE);
-        }
-        self.tl.quiet += 1;
-        let r = self.question0(e);
-        self.tl.pend = None;
-        self.tl.quiet -= 1;
-        self.tl.val = NONE;
-        // What is in `Some` or `Ok`.
-        if let (Some(a), true) = (self.adt_of(ty), n != NONE) {
-            let opt = self.g.is_lang(a, La::OPTION);
-            if opt || self.g.is_lang(a, La::RESULT) {
-                if !opt {
-                    self.tl_error_out(n, tk, ty);
-                }
-                let v = &self.g.variants[(self.g.adts[a].variants + opt as u32) as usize];
-                let part = self.tl.step(n, trail::El::Field(v.fields), r.ty());
-                self.tl_taken_out(part, tk, r.ty());
-            }
-        }
-        if let Some(i) = self.cx.iter().rposition(|c| c.label >= TRYBIKE) {
-            self.room.tl.put(trail::K::May, 0, self.room.p, i as u32, 0);
-        }
-        r
-    }
-    fn question0(&mut self, e: E) -> E {
         let tk = self.p - 1;
         if self.in_constant() && self.cx.iter().all(|c| c.label < TRYBIKE) {
             let e = CompileError::new(tk, "return statement outside of function body");
@@ -1468,9 +1259,8 @@ impl<'g> Fx<'g> {
         let vi = a.variants + 1 - good;
         self.tag(mkdef(d::VARIANT, vi), d, rt);
         if let Some(i) = to {
-            self.break_with(i, E::new(rt, v), false);
+            self.break_with(i, E::new(rt, v));
         } else {
-            self.tl.rest = NONE;
             self.ret_(E::new(rt, v));
         }
         self.div = div;
@@ -1567,9 +1357,8 @@ impl<'g> Fx<'g> {
         let dst = if to.is_some() { ND } else { self.return_dst() };
         let r = self.call_tr(from, 0, &[rt, rty], base, dst, Ty::NONE);
         if let Some(i) = to {
-            self.break_with(i, r, false);
+            self.break_with(i, r);
         } else {
-            self.tl.rest = NONE;
             self.ret_(r);
         }
         self.div = div;

@@ -92,21 +92,15 @@ impl<'g> Fx<'g> {
             .label(g.mismatch_label(want, k.ty.peek()))
             .raise();
         }
-        self.check_const_fits(c, ConstId::of(g.names.get(Owner::of_trait(im.tr), k.name).val));
     }
     /// Compiles a body to IR in `self.b`.
     pub fn func(&mut self, f: FnId) {
         self.read_body(f);
-        if self.tl_on {
-            // It makes no code: what it asks in vain does not matter.
-            let _asked = opaque::Asked::none();
-            self.check_trail(self.g.fns[f].name);
-        }
         if self.g.fns[f].np != 0 {
             crate::glob::GENERIC.set(false);
         }
     }
-    /// The same without the borrow checker.
+    /// The same, but what is read next still counts as in a generic body, if this was one.
     pub fn read_body(&mut self, f: FnId) {
         let _reading = if f < self.g.base.fns {
             Some(crate::pre::Reading::body(
@@ -266,11 +260,6 @@ impl<'g> Fx<'g> {
                     };
                 }
                 self.push_var(n, ty, v);
-                if self.tl_on {
-                    let q = self.bound_at;
-                    self.tl_let(q, ty, trail::K::Param);
-                    self.room.tl.params.push((0, self.room.tl.nodes.len() as u32 - 1));
-                }
                 if self.dr {
                     self.declare(ty, v, true);
                 }
@@ -292,17 +281,9 @@ impl<'g> Fx<'g> {
                 self.bound_at = q;
                 self.push_var(n, ty, v);
                 self.p = q;
-                if self.tl_on {
-                    self.tl_let(q, ty, trail::K::Param);
-                    self.room.tl.params.push((i, self.room.tl.nodes.len() as u32 - 1));
-                }
             } else {
                 self.bind_base = self.undo.len();
                 let q = self.p;
-                if self.tl_on {
-                    self.tl_scrut(ty, q, true);
-                    self.room.tl.params.push((i, self.room.tl.sc.node));
-                }
                 let (b0, k0) = (self.pends(), self.pn.len());
                 self.pat1(E::new(ty, v), 0, 0);
                 self.irrefutable(ty, k0, q, exh::PARAM);
@@ -352,10 +333,6 @@ impl<'g> Fx<'g> {
         if self.g.lines {
             self.first_line(f);
         }
-        if self.g.bck != 0 {
-            self.tl_on = self.to_check(f);
-            self.tl.clear();
-        }
         self.fast = crate::load::X0;
         let g = self.g;
         if g.lint.on || self.watching || g.fns[f].unsaf && g.lint.wants(crate::lint::l::unsafe_op_in_unsafe_fn) {
@@ -389,10 +366,6 @@ impl<'g> Fx<'g> {
                 self.check_impl_fn(fun);
             }
             self.assume_fn(fun);
-            if fun.home.is_impl() && self.tl_on {
-                let tf = g.names.get(Owner::of_trait(g.timpls[fun.home.expect_impl()].tr), fun.name).val;
-                self.check_fits(f, FnId::of(tf));
-            }
         }
         let mut ptys = g.list(fun.params);
         let mut nptys: Vec<Ty>;

@@ -105,36 +105,20 @@ use soft::is_soft;
 use wide::{is_odd, is_wide};
 #[path = "advice.rs"]
 pub mod advice;
-#[path = "blame.rs"]
-pub mod blame;
-#[path = "borrowck.rs"]
-pub mod borrowck;
-#[path = "calm.rs"]
-pub mod calm;
 #[path = "cgen.rs"]
 mod cgen;
 #[path = "cond.rs"]
 pub mod cond;
-#[path = "constlife.rs"]
-pub mod constlife;
 #[path = "denied.rs"]
 pub mod denied;
-#[path = "dropck.rs"]
-mod dropck;
 #[path = "exh.rs"]
 pub(crate) mod exh;
 #[path = "fallen.rs"]
 pub mod fallen;
 #[path = "forall.rs"]
 mod forall;
-#[path = "formed.rs"]
-pub mod formed;
 #[path = "gat.rs"]
 pub mod gat;
-#[path = "general.rs"]
-pub mod general;
-#[path = "graph.rs"]
-mod graph;
 #[path = "habits.rs"]
 mod habits;
 #[path = "iconst.rs"]
@@ -143,10 +127,6 @@ mod iconst;
 pub mod intrin;
 #[path = "lifetimes.rs"]
 pub mod lifetimes;
-#[path = "loans.rs"]
-pub mod loans;
-#[path = "matching.rs"]
-pub mod matching;
 #[path = "migrate.rs"]
 mod migrate;
 #[path = "nearby.rs"]
@@ -157,18 +137,12 @@ pub mod opaque;
 mod ops;
 #[path = "pat.rs"]
 mod pat;
-#[path = "regions.rs"]
-pub mod regions;
 #[path = "skel.rs"]
 mod skel;
 #[path = "slots.rs"]
 pub mod slots;
-#[path = "solve/mod.rs"]
-pub mod solve;
 #[path = "tails.rs"]
 mod tails;
-#[path = "trail.rs"]
-pub mod trail;
 #[path = "ubchk.rs"]
 mod ubchk;
 #[path = "unchangeable.rs"]
@@ -381,8 +355,6 @@ struct Frame {
     semi: bool,
 }
 struct LoopCx {
-    // as in `Merge`
-    node: u32,
     due: usize,
     broken: bool, // there is a `break`, not counting those whose value diverges
     label: u32,
@@ -404,9 +376,7 @@ const TRYBIKE: u32 = u32::MAX - 1;
 impl LoopCx {
     fn sofar(&self) -> Merge {
         Merge {
-            taken: vec![],
             out: self.brk,
-            node: self.node,
             back: false,
             code: false,
             ty: self.res.ty(),
@@ -431,7 +401,6 @@ struct Mark {
     due: usize,
     recs: usize,
     drops: u32,
-    trail: usize,
 }
 /// `want` is what arms coerce to; `hint` is only passed down to them. `mem`: an arm of open type (see `is_open`) went
 /// to memory, so the others do too. An arm of a `match` whose guard has a `let`, with alternatives of which a value may
@@ -445,12 +414,8 @@ struct Again {
     names: Option<Vec<(u32, Ty)>>,
 }
 struct Merge {
-    /// Where the trail takes `&mut`s as the values of arms so far: a later arm that is a `&` makes them borrows.
-    taken: Vec<u32>,
     // where the arms so far go
     out: u32,
-    // what has their values, in the trail
-    node: u32,
     // whether earlier arms may still be converted
     back: bool,
     // all arms are fn items or closures
@@ -563,7 +528,7 @@ struct NamedValue {
 
 pub struct Fx<'g> {
     pub g: &'g G,
-    /// For what the borrow checker reads elsewhere: see `Fx::read`.
+    /// For what is read elsewhere: see `Fx::read`.
     pub readers: Vec<Box<Fx<'g>>>,
     /// Expander of macros, and the symbols of variables bound by the body of one: (name, context) -> index in `scope`.
     pub x: Box<X<'g>>,
@@ -615,8 +580,6 @@ pub struct Room {
     cut: (u32, Ref),
     ltl: Vec<Ty>,
     vars: Vec<E>,
-    /// Is the trail for the borrow checker written? See `trail.rs`.
-    pub tl_on: bool,
     /// Is this within a type that binds lifetimes, and what is known of these. `nominal_ty`: the path that was read
     /// last is that of a type, not of an alias or associated type. `exact`: marks count.
     marking: bool,
@@ -626,7 +589,10 @@ pub struct Room {
     /// What the types that are read say of lifetimes.
     pub trees: said::Writer,
     moving: Vec<(Ty, Ty, Ty)>, // see `marks_later`: the type, then the mark and the content of what it was made of
-    pub tl: Box<trail::Trail>,
+    /// The fn that is called, if it has bounds, and where its types are: for the argument that is read next.
+    callee: Option<(FnId, u32)>,
+    /// What has been laid out so far, see lay.rs.
+    known_lives: Box<lifetimes::Known>,
     /// Where the variable stands that is bound next.
     pub bound_at: u32,
     scope: Scope,          // symbol -> var index + 1
@@ -679,9 +645,7 @@ pub struct Room {
     pub kclo: bool,
     /// In a constant or a `const fn`.
     pub kctx: bool,
-    /// One that the borrow checker may tell better, see `Fx::tell_later`.
-    wrong_move: std::cell::RefCell<Option<Box<CompileError>>>,
-    /// What else the borrow checker has found in the body, beside the error that is raised.
+    /// What else is wrong in the body, beside the error that is raised.
     pub others: Vec<CompileError>,
     /// In a lenient go: which parts of the declaration are checked, see `Fx::piece`.
     pub parts: Option<Box<crate::lenient::Parts>>,
@@ -996,8 +960,6 @@ pub struct Room {
     /// What the types read since it was reset have: 1 lifetimes that are named, or types that have some; 2 references
     /// without. See life.rs.
     pub lf: u8,
-    /// `'static` was read, or an alias of a type with lifetimes.
-    pub forever: bool,
     // the first place that needs `unsafe` and has none, and what to say of it: told if all else is right
     risk: (std::cell::Cell<u32>, std::cell::Cell<String>),
     // what a closure or an `async` block returns, where only a `?` has said it, and where that is
@@ -1254,14 +1216,14 @@ impl<'g> Fx<'g> {
                 opat: Written::NOWHERE,
                 huge: false,
                 own_adt: None,
-                tl_on: false,
                 marking: false,
                 nominal_ty: false,
                 exact: false,
                 slo: Default::default(),
                 trees: Default::default(),
                 moving: vec![],
-                tl: Default::default(),
+                callee: None,
+                known_lives: Default::default(),
                 bound_at: 0,
                 lents: vec![],
                 named: vec![],
@@ -1440,7 +1402,6 @@ impl<'g> Fx<'g> {
                 rlx_impl: (0, 0),
                 szd: 0,
                 lf: 0,
-                forever: false,
                 gener: false,
                 ghost: false,
                 used: false,
@@ -1491,7 +1452,6 @@ impl<'g> Fx<'g> {
                 kclo: false,
                 inner: false,
                 kctx: false,
-                wrong_move: Default::default(),
                 others: vec![],
                 parts: None,
                 puts_off: PutsOff::Nothing,
@@ -1645,7 +1605,6 @@ impl<'g> Fx<'g> {
         (self.none, self.unsure, self.bhd) = (false, false, 0);
         (self.pfi, self.chosen, self.smut) = (0, 0, 0);
         self.last_text.0 = NOREF;
-        self.wrong_move.take();
         self.others.clear();
     }
     fn unscope(&mut self) {
@@ -1671,9 +1630,6 @@ impl<'g> Fx<'g> {
         self.temps.clear();
         self.calls_told.clear();
         self.named_values.clear();
-        if self.tl_on {
-            self.tl.clear();
-        }
         self.sures.clear();
         self.by_ref = false;
         self.st = 0; // what a fn that the compiler makes says must not depend on the one read before
@@ -1862,7 +1818,6 @@ impl<'g> Fx<'g> {
             due: self.due(),
             recs: if self.dr { self.recs() } else { 0 },
             drops: self.b.ndrops,
-            trail: self.tl.l.len(),
         }
     }
     /// Back to `m`: what was made since is dropped, to be made again another way.
@@ -1889,9 +1844,6 @@ impl<'g> Fx<'g> {
         }
         if self.incl {
             self.trim(m.n);
-        }
-        if self.tl_on {
-            self.tl.cut(m.trail as u32);
         }
         // What this text asks for it will ask for again, of new variables: nothing would tell the old ones any more.
         let again = m.p..self.p;

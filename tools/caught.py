@@ -19,7 +19,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WAYS = (["--warnings"], ["-g"], ["-O"], ["-C", "borrowck=trail"])
+WAYS = (["--warnings"], ["-g"], ["-O"])
 PARTS = ["ours", "crates", "ui", "crashes", "trees", "big", "linked"]
 SECONDS = 30
 WRAPPER = """#!/bin/bash
