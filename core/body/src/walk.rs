@@ -560,9 +560,9 @@ impl<W: Door> Check<'_, '_, W> {
         };
         if !self.eat(Kind::Eq) {
             self.let_nothing(pat, declared);
-            // Without a value there is a name, or several, whose types follow from it.
-            if let Pat::Bind { local, .. } = self.s.pats[pat].pat {
-                self.tell_type(local, written)
+            match self.s.pats[pat].pat {
+                Pat::Bind { local, .. } => self.tell_type(local, written),
+                _ => self.tell_stated(written),
             }
             return;
         }
@@ -579,6 +579,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.sol.ty.try_unify(ty, val.ty);
                 val
             }
+            None if hold.is_none() => Val { ty: self.sol.supertype(val.ty), ..val },
             None => val,
         };
         self.tell_value(&val, written);

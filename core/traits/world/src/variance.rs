@@ -3,7 +3,7 @@
 use crate::{by_item::ByItem, World};
 use derust_traits::{
     ids::{AdtId, Item},
-    items::Variance,
+    items::{ParamKind, Variance},
     term::*,
 };
 
@@ -31,7 +31,12 @@ impl World {
                 _ if name == "UnsafeCell" => Variance::Invariant,
                 _ => Variance::Bivariant,
             };
-            found.insert(id, vec![start; adt.params.len()].into());
+            // A constant is always the very one, also if no field has it.
+            let of_param = |param: &ParamKind| match param {
+                ParamKind::Const => Variance::Invariant,
+                ParamKind::Lifetime | ParamKind::Type => start,
+            };
+            found.insert(id, adt.params.iter().map(of_param).collect());
         }
         loop {
             let mut has_changed = false;

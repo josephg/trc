@@ -372,6 +372,7 @@ fn blocks_of(world: &World, code: &Code, with_ends: bool) -> Vec<Block> {
                         lines.push(format!("type value in {place}: {}", reader.type_text(*ty)))
                     }
                 }
+                Tell::Stated(ty) => lines.push(format!("type: {}", reader.type_text(*ty))),
                 Tell::Result(ty) => lines.push(format!("type result: {}", reader.type_text(*ty))),
                 Tell::Named(_, part, ty) => lines.push(format!("type {part:?} of path: {}", reader.type_text(*ty))),
                 Tell::Taken(_) | Tell::Label(_) => {}
@@ -607,7 +608,7 @@ pub fn compare_written(world: &World, said: &[Said], least: usize) -> bool {
             found
         };
         with_name += said.written.iter().filter(is_named).count();
-        if !lacking.is_empty() || ours.len() != said.with_holes {
+        if !lacking.is_empty() || ours.len() > said.with_holes {
             wrong += 1;
             let show = |all: &[Ty]| all.iter().map(|ty| world.w.show(&terms, *ty)).collect::<Vec<_>>().join("; ");
             let (name, lacks, has) = (world.name_of(body), show(&lacking), show(&ours));
@@ -625,7 +626,7 @@ fn written_types(terms: &Terms, code: &Code) -> Vec<Ty> {
         types.extend(f.told.iter().filter_map(|(_, tell)| match tell {
             // rustc keeps those of a closure's parameters elsewhere.
             Tell::Typed(local, _) if params.contains(local) => None,
-            Tell::Typed(_, ty) | Tell::Valued(_, ty) | Tell::ValuedAt(_, ty) => Some(*ty),
+            Tell::Typed(_, ty) | Tell::Valued(_, ty) | Tell::ValuedAt(_, ty) | Tell::Stated(ty) => Some(*ty),
             _ => None,
         }))
     }

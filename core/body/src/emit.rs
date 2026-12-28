@@ -1442,8 +1442,13 @@ impl<'w, W: Door> Check<'w, '_, W> {
         if let Some((val, adj)) = self.coerce_to(val, before, false) {
             return Some(Widen::New(val, adj));
         }
-        // Earlier values that were changed already cannot change again.
-        if !plain {
+        // Earlier values that were changed already cannot change again; and rustc does not try it with function
+        // pointers of one kind, of which only the earlier ones are general enough.
+        let headers = [before, ty].map(|ty| match self.sol.ty.a.terms.kind(ty) {
+            TermKind::FnPointer(header, _) => Some(header),
+            _ => None,
+        });
+        if !plain || headers[0].is_some() && headers[0] == headers[1] {
             return None;
         }
         let adj = self.sol.coerce(before, ty)?;

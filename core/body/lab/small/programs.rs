@@ -37,6 +37,15 @@ pub fn mixed() -> Mixed {
 pub struct Three(i32, i32, i32);
 pub mod plain {
     use super::*;
+    pub union Either32 {
+        a: i32,
+        b: u32,
+    }
+    pub fn one_field_of_a_union(n: i32) -> u32 {
+        let one = Either32 { a: n };
+        eat(Either32 { b: 1 });
+        unsafe { one.b }
+    }
     pub fn apart() -> i32 {
         let (mut x, mut y, mut z) = (0, 0, 0);
         Three(x, .., z) = Three(7, 8, 9);

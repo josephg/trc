@@ -8,13 +8,14 @@ use crate::door::{Door, Noted, Question};
 use crate::infer::{Infer, Told};
 use crate::items::*;
 use crate::problem::Wrong;
+use crate::token::Symbol;
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
 use derust_traits::env::Envs;
 use derust_traits::items::Scheme;
 use derust_traits::known::{Source, Verdict};
-use derust_traits::open::{Open, QuestionId, Try};
+use derust_traits::open::{Open, QuestionId, Related, Try};
 use derust_traits::solve::{Choice, Declared, Outcome, Own, Pending};
-use derust_traits::term::{Flags, Kind as TermKind};
+use derust_traits::term::{Flags, Kind as TermKind, Primitive};
 use derust_traits::terms::Noted as Mark;
 use rustc_hash::FxHashMap;
 
@@ -58,6 +59,7 @@ pub struct ClosureSig {
 struct Trial {
     begun: Try,
     types: Told,
+    not_general: usize,
     fresh: usize,
 }
 
@@ -88,6 +90,9 @@ pub struct SolveState {
     sized: Vec<Ty>,
     pub closures: Vec<ClosureSig>,
     pub errors: Vec<(Wrong, u32)>,
+    /// Tokens of values whose type fits but for a `for<..>` that is not general enough. Inference has gone on as if it
+    /// did, as rustc's does, and leaves the refusal to the borrow checker.
+    not_general: Vec<u32>,
     drops: FxHashMap<Ty, Tri>,
     pub methods: u64,
     /// Room for a method lookup.
@@ -105,6 +110,7 @@ impl SolveState {
             sized,
             closures,
             errors,
+            not_general,
             drops,
             methods,
             steps: _,
@@ -118,6 +124,7 @@ impl SolveState {
         sized.clear();
         closures.clear();
         errors.clear();
+        not_general.clear();
         drops.clear();
     }
 }
@@ -222,14 +229,50 @@ impl<'w, W: Door> Solver<'w, W> {
         Trial {
             begun: self.open.begin(&self.ty.a),
             types: self.ty.told(),
+            not_general: self.s.not_general.len(),
             fresh: self.s.fresh.len(),
         }
     }
     fn undo(&mut self, trial: Trial) {
         self.trials -= 1;
         self.s.fresh.truncate(trial.fresh);
+        self.s.not_general.truncate(trial.not_general);
         self.open.undo(&mut self.ty.a, trial.begun);
         self.ty.forget_since(trial.types);
+    }
+
+    /// Makes the first a subtype of the second, as far as they are known; what is open waits. `false`: it can't be one,
+    /// and nothing is bound.
+    ///  Two types differ from their subtypes in lifetimes alone, so without a `for<..>` in them this makes them equal.
+    /// But a type that is open may yet become one with a `for<..>`, so two open ones stay two.
+    pub fn relate(&mut self, sub: Ty, sup: Ty) -> bool {
+        let (sub, sup) = (self.ty.shallow(sub), self.ty.shallow(sup));
+        if sub == sup {
+            return true;
+        }
+        let related = self.open.relate(&mut self.ty.a, sub, sup, self.env);
+        // What waits has a token like other questions.
+        self.s.toks.resize(self.open.all().len(), self.ty.tok);
+        match related {
+            Related::Holds => true,
+            // Of a function pointer itself it is a no, and another way may be tried.
+            Related::NotGeneral if matches!(self.ty.raw(sub), TyKind::FnPtr(_)) => false,
+            Related::NotGeneral => {
+                self.s.not_general.push(self.ty.tok);
+                true
+            }
+            Related::No => false,
+        }
+    }
+    /// The type of a variable that gets a value of this type and has none of its own: the value's may become a subtype
+    /// of it.
+    pub fn supertype(&mut self, ty: Ty) -> Ty {
+        if !self.ty.has_open(ty) {
+            return ty;
+        }
+        let new = self.ty.var();
+        self.relate(ty, new);
+        new
     }
 
     // Types of declarations, with arguments for their parameters.
@@ -283,6 +326,20 @@ impl<'w, W: Door> Solver<'w, W> {
         let ty = self.ty.a.normalize(ty, &Pending::new(ty, self.env), &mut out);
         self.s.fresh.extend(out.into_iter().map(|p| p.goal));
         ty
+    }
+    /// A module may have the name of a plain type, as `core::char` has. The name means the type if it stands alone, or
+    /// if what is behind it is not in the module: `char::from`.
+    pub fn plain_type(&mut self, module: ModuleId, name: Symbol, behind: Option<Symbol>) -> Option<Scheme> {
+        let text = self.door.text(name);
+        let plain = Primitive::ALL
+            .into_iter()
+            .find(|p| p.name() == text && *p != Primitive::Never)?;
+        let mut has = |space, name| self.door.within(module, space, name).is_some();
+        if behind.is_some_and(|name| has(Space::Types, name) || has(Space::Values, name)) {
+            return None;
+        }
+        let ty = self.door.global().primitive(plain);
+        Some(Scheme { erased: ty, written: ty })
     }
     /// An opaque type that this body gives its hidden type is a variable, with what its declaration demands.
     pub fn open_opaques(&mut self, ty: Ty) -> Ty {
@@ -390,6 +447,8 @@ impl<'w, W: Door> Solver<'w, W> {
             }
             return;
         }
+        // A trial that was taken back may have left some.
+        self.s.toks.truncate(self.open.all().len());
         self.s.toks.push(tok);
         let q = self.open.add_known(goal, self.env, known);
         if let Some(callee) = callee {
@@ -482,11 +541,18 @@ impl<'w, W: Door> Solver<'w, W> {
     /// The end: what was asked and does not hold, or was never decided.
     pub fn close(&mut self) {
         let is_whole = self.open.too_deep().is_none();
-        let verdicts = self.open.all().iter().map(|question| question.verdict);
-        let wrong: Vec<(Wrong, u32)> = verdicts
+        let terms = &self.ty.a.terms;
+        let questions = self
+            .open
+            .all()
+            .iter()
+            .map(|question| (question.verdict, terms.kind(question.goal)));
+        let wrong: Vec<(Wrong, u32)> = questions
             .zip(&self.s.toks)
-            .filter_map(|(verdict, tok)| match verdict {
+            .filter_map(|((verdict, goal), tok)| match verdict {
                 Verdict::Yes => None,
+                Verdict::No if goal == TermKind::Subtype => Some((Wrong::Mismatch, *tok)),
+                Verdict::Maybe if goal == TermKind::Subtype => is_whole.then_some((Wrong::TypeNotKnown, *tok)),
                 Verdict::No => Some((Wrong::TraitNotThere, *tok)),
                 Verdict::TooDeep => Some((Wrong::Endless, *tok)),
                 Verdict::Maybe => is_whole.then_some((Wrong::ImplNotKnown, *tok)),
@@ -494,6 +560,10 @@ impl<'w, W: Door> Solver<'w, W> {
             .collect();
         for (wrong, tok) in wrong {
             self.error(wrong, tok)
+        }
+        let not_general: Vec<u32> = self.s.not_general.drain(..).collect();
+        for tok in not_general {
+            self.error(Wrong::Mismatch, tok)
         }
         let mut sized = std::mem::take(&mut self.s.sized);
         for ty in sized.drain(..) {

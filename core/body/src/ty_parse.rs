@@ -477,11 +477,21 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
     }
 
+    /// The name behind the `::` that is next, if there is one.
+    fn name_behind(&self) -> Option<Symbol> {
+        let is_there = self.peek() == Kind::PathSep && self.peek_at(1) == Kind::Ident;
+        is_there.then(|| self.tape.toks[self.at + 1].sym)
+    }
     fn path(&mut self) -> Res<Ty> {
         self.eat(Kind::PathSep);
         let first = self.tape.toks[self.at];
         self.at += 1;
         let mut def = self.ask(Space::Types, first.sym);
+        if let Some(Def::Module(module)) = def
+            && let Some(plain) = self.sol.plain_type(module, first.sym, self.name_behind())
+        {
+            def = Some(Def::Type(plain));
+        }
         while let Some(Def::Module(module)) = def {
             self.expect(Kind::PathSep)?;
             let name = self.tape.toks[self.at].sym;

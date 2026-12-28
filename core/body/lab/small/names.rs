@@ -48,6 +48,30 @@ impl Deref for X<S> {
         loop {}
     }
 }
+/// Can be used twice, whatever `T` is.
+pub struct Held<T>(pub *const T);
+impl<T> crate::marker::Copy for Held<T> {}
+impl<T> Clone for Held<T> {
+    fn clone(&self) -> Held<T> {
+        *self
+    }
+}
+pub union Two32 {
+    pub a: i32,
+    pub b: u32,
+}
+pub const NAME: &str = "a";
+pub const FIVE: i32 = 5;
+pub trait Made {
+    fn made() -> Self;
+}
+impl Made for u32 {
+    fn made() -> u32 {
+        1
+    }
+}
+pub fn takes(w: W<S>) {}
+pub fn takes_any(w: W<G>) {}
 pub trait A {
     fn m(self) -> u8;
 }
@@ -78,4 +102,12 @@ pub fn all() {
     w.m();
     let r: u32 = W(any::<S>()).m();
     let b: bool = true;
+    let held: Held<u8> = any();
+    let name = NAME;
+    let five = FIVE;
+    let made = <u32 as Made>::made();
+    let made = u32::made();
+    let two: Two32 = Two32 { a: 1 };
+    takes(any());
+    takes_any(any());
 }

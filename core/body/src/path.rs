@@ -96,6 +96,15 @@ impl<W: Door> Check<'_, '_, W> {
             if last {
                 return self.last_of_path(def, start);
             }
+            if module.is_none()
+                && let Some(Def::Module(within)) = def
+            {
+                let behind = (self.peek_at(1) == Kind::Ident).then(|| self.s.tape.tok(self.at + 1).sym);
+                def = self
+                    .sol
+                    .plain_type(within, tok.sym, behind)
+                    .map_or(def, |plain| Some(Def::Type(plain)));
+            }
             let Some(Def::Module(within)) = def else {
                 return self.path_within(def, start);
             };
@@ -310,9 +319,9 @@ impl<W: Door> Check<'_, '_, W> {
         if self.sol.ty.kind(ty) == TyKind::Error {
             return None;
         }
+        // `<_>::default()`: only a trait in scope can have it.
         if self.sol.ty.is_open(ty) {
-            self.error(Wrong::TypeNotKnown, at);
-            return None;
+            return self.member_of_scope(ty, name, at);
         }
         if let Some(found) = self.inherent_member(ty, name) {
             return Some((found, Source::Impl, Some(ty)));
