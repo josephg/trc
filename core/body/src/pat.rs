@@ -710,6 +710,9 @@ impl<W: Door> Check<'_, '_, W> {
                     if std::mem::replace(&mut seen[i], true) {
                         self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub].tok)
                     }
+                    if !self.sol.door.is_visible(fields[i].within) {
+                        self.error_at(Wrong::PrivateField, self.s.pats[sub].tok)
+                    }
                     self.s.pats[sub].field = PatField::At(i as u32);
                     self.sol.inst(fields[i].ty.erased, args)
                 }

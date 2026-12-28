@@ -186,6 +186,9 @@ impl Door for World {
     fn lang(&self) -> &Lang {
         &self.lang
     }
+    fn reaches(&self, _: ScopeId, module: ModuleId) -> bool {
+        module.0 == self.krate.0
+    }
     fn krate(&self) -> CrateId {
         self.krate
     }

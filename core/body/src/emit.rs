@@ -1061,6 +1061,14 @@ impl<'w, W: Door> Check<'w, '_, W> {
             self.s.f.passed_on.push((self.scope(), to));
         }
     }
+    /// Reads what has temporaries that end with it, though no scope begins: they are not passed on.
+    pub fn keeping_temps<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let scope = self.scope();
+        self.s.f.passed_on.push((scope, scope));
+        let read = read(self);
+        self.s.f.passed_on.pop();
+        read
+    }
     /// Is what begins at this token written in an older edition?
     pub fn is_before_2024(&self, mut tok: u32) -> bool {
         while self.s.tape.kind(tok) == crate::token::Kind::OpenNone {
@@ -1074,6 +1082,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         all.take_while(|(from, _)| *from >= scope)
             .find(|(from, _)| *from == scope)
             .map(|(_, to)| *to)
+            .filter(|to| *to != scope)
     }
     /// The last one scheduled is an operand that waits.
     fn mark_operand(&mut self, own: bool) {

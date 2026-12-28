@@ -3,14 +3,14 @@
 # constants; the chains were then cut out of both texts, and 22,461 of 22,463 bodies were the same, the other two but for a field of a `Nop`. With the solver of core/traits all were the same as with the lab's.
 # On 29 December the data became those of `dump.sh`, whose items have other numbers. On the same data (two_builds.sh) only 33 bodies of `time`
 # changed, and all of them are right now: they call the trait's method, not the unstable one of core.
-bstr@1.12.1 0f617fe10d208c54
-hashbrown@0.17.2 d448eeee705a97a3
-serde_json@1.0.157 7bf93e354660c214
-itertools@0.15.0 957e77e078f9ac87
-time@0.3.55 84540e40b9d7a359
-rayon@1.12.0 715ae38e545df53b
-clap_builder@4.6.7 dcf715f05f4515c8
-serde_core@1.0.230 94735fa94ddeeb32
-regex_automata@0.4.19 69f44694c949355a
-syn@3.0.12 895803a0f53b70b3
-tokio@1.54.1 d83b0a0bfeea59ae
+bstr@1.12.1 bd92c2cbd7a3db7a
+hashbrown@0.17.2 8cfadcd488e7735b
+serde_json@1.0.157 6ad27b840fb3042b
+itertools@0.15.0 caae52a3b5b8a320
+time@0.3.55 de8ba9ff31a26bcd
+rayon@1.12.0 3742d2139afcbf88
+clap_builder@4.6.7 5a3cd7717f5b67dc
+serde_core@1.0.230 da71459c54659d8c
+regex_automata@0.4.19 c221ca0fe9320068
+syn@3.0.12 0aa33d901d592a5c
+tokio@1.54.1 b7427bbcc8fa78e9

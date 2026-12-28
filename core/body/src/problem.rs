@@ -146,6 +146,8 @@ wrongs! {
     FnAsPattern 164,
     NoSuchAssocType 220,
     OutsideLoop 268,
+    /// A field in a pattern or value that is not visible here.
+    PrivateField 451,
     /// A question about traits that leads to itself.
     Endless 275,
     TraitNotThere 277,

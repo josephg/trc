@@ -6,7 +6,7 @@ BindingModeUnderReference = 1
 CStringLiteral = 4
 Cast = 19
 ConstBlock = 73
-ConstFn = 194
+ConstFn = 191
 ConstantByValue = 4
 ConstantOfType = 32
 DebugInfo = 3
@@ -42,7 +42,7 @@ ForeignFn out = 2
 ForeignFn plain = 1
 ForeignFn printf = 1
 ForeignFn pthread_create = 1
-ForeignFn putchar = 686
+ForeignFn putchar = 687
 ForeignFn puts = 3
 ForeignFn q = 2
 ForeignFn realloc = 1
@@ -60,7 +60,7 @@ ItemHidesVariable = 1
 ItemsInInnerBlock = 50
 LetInGuard = 5
 Macro = 37
-MacroOfModule = 28
+MacroOfModule = 35
 NameInRange = 8
 NoSuchValue = 6
 NotAScalar = 24
@@ -76,7 +76,7 @@ TryBlock = 13
 Unsize = 19
 Unsized = 4
 WideDiscriminant = 10
-taken = 15672
+taken = 15710
 COMPILE-FAIL tests/run/18_coercion_sites.rs
 COMPILE-FAIL tests/run/dyn_types_told.rs
 COMPILE-FAIL tests/run_bugs/assign_unknown_array.rs
@@ -217,8 +217,6 @@ FAIL tests/run_generics/long_chains.rs
 FAIL tests/run_generics/opaque_aliases.rs
 FAIL tests/run_generics/open_compared.rs
 FAIL tests/run_macros/q1.rs
-FAIL tests/run_macros/q4.rs
-FAIL tests/run_privacy/private_method_then_trait.rs
 FAIL tests/run_surface/04_patterns.rs
 FAIL tests/run_surface/05_exhaustive.rs
 FAIL tests/run_surface/06_array_parts.rs
@@ -238,5 +236,3 @@ FAIL tests/run_surface/tracked_through_a_value.rs
 FAIL tests/run_surface/where_self_sized.rs
 FAIL tests/spec_drop/15_temporaries_statement.rs
 FAIL tests/spec_macros/40_assert_temporaries.rs
-FAIL tests/spec_privacy/10_private_method_skipped.rs
-FAIL tests/spec_privacy/12_traits.rs

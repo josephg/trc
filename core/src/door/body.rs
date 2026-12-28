@@ -1,5 +1,6 @@
 //! What the reader of bodies asks.
 use super::*;
+use crate::side::DefinedIn;
 
 impl G {
     /// What today's definition `x` is for a body.
@@ -34,6 +35,10 @@ impl G {
         }
         if fun.opaques.is_some() {
             return Err(NotShown::OpaqueResult);
+        }
+        let by_macro = self.ctx(fun.body()).map(|context| self.defined_in(context));
+        if matches!(by_macro, Some(DefinedIn::Module(_))) {
+            return Err(NotShown::MacroOfModule);
         }
         if fun.inner && self.blocks_of(fun).iter().any(|b| b.0 != fun.body()) {
             return Err(NotShown::ItemsInInnerBlock);
@@ -136,7 +141,7 @@ impl G {
             ret: self.answers().terms.make(kind, &self.identity(self.adts[a].np)),
             receiver: bi::Receiver::None,
             container: bi::Container::Constructor(ids::AdtId(a.bits()), n),
-            public: true,
+            within: None,
             variadic: false,
             is_promotable: false,
             is_async: false,
@@ -170,6 +175,8 @@ pub enum NotShown {
     AsyncFn,
     /// `impl Trait` in its result: the body says what that is.
     OpaqueResult,
+    /// A `macro` wrote the fn, which sees names that its module doesn't.
+    MacroOfModule,
     /// Such items are there for one block only, and the reader asks for names without saying where it is.
     ItemsInInnerBlock,
     /// The patterns of its parameters can't be told apart.
@@ -311,23 +318,14 @@ impl Door for G {
             };
             let Some(owner) = owner else { return vec![] };
             let mut l = vec![];
-            let mut add = |x: Def| {
-                let sees = |vis: ModId, own: bool| own || vis == ModId::TOP;
-                match dk(x) {
-                    d::FN => {
-                        let f = FnId::of(x);
-                        if sees(self.fns[f].vis.module(), f >= self.base.fns) {
-                            l.push(Member::Fn(ids::FnId(f.bits())));
-                        }
-                    }
-                    d::CONST => {
-                        let c = ConstId::of(x);
-                        if sees(self.consts[c].vis.peek(), c >= self.base.consts) {
-                            l.push(Member::Const(ids::ConstId(c.bits())));
-                        }
-                    }
-                    _ => {}
+            let mut add = |x: Def| match dk(x) {
+                d::FN => {
+                    l.push(Member::Fn(ids::FnId(FnId::of(x).bits())));
                 }
+                d::CONST => {
+                    l.push(Member::Const(ids::ConstId(ConstId::of(x).bits())));
+                }
+                _ => {}
             };
             let x = self.names.get(Owner::of_type(owner), sym).val;
             if dk(x) == d::CANDS {
@@ -408,7 +406,7 @@ impl Door for G {
                 },
                 receiver,
                 container,
-                public: x.vis.module() == ModId::TOP,
+                within: within(x.vis.module()),
                 variadic: x.vari,
                 is_async: x.asyn,
                 is_promotable: x.konst && attribute("rustc_promotable").is_some(),
@@ -444,7 +442,7 @@ impl Door for G {
                             tokens::name(f.name)
                         },
                         ty: same(self.term(f.ty)),
-                        public: is_enum || own || f.vis.module() == ModId::TOP,
+                        within: within(f.vis.module()).filter(|_| !is_enum),
                     })
                     .collect()
             };
@@ -544,6 +542,7 @@ impl Door for G {
                 generics: self.generics_at(x.module, of_trait, [list, 0]),
                 is_static: x.kind.is_static(),
                 container,
+                within: within(x.vis.peek()),
                 // Not told: a constant's row does not lead to its attributes.
                 unstable: None,
             }
@@ -613,8 +612,10 @@ impl Door for G {
     fn body(&self, id: bi::BodyId) -> &bi::Body {
         &self.entered(id).body
     }
-    fn closure_at(&self, _: bi::BodyId, at: u32) -> Option<derust_body::types::ClosureItem> {
-        Some(derust_body::types::ClosureItem(at))
+    fn closure_at(&self, _: bi::BodyId, _: u32) -> Option<derust_body::types::ClosureItem> {
+        // Each reading gives it another one: tokens that macros make take the place of others, and a body may be read
+        // twice.
+        Some(derust_body::types::ClosureItem(self.answers().closures.fetch_add(1, Relaxed)))
     }
     fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {
         self.tokens_for_body(of, to)
@@ -630,6 +631,11 @@ impl Door for G {
     }
     fn lang(&self) -> &bi::Lang {
         &self.answers().body_lang
+    }
+    fn reaches(&self, from: bi::ScopeId, module: ModuleId) -> bool {
+        let scope = self.entered(bi::BodyId(from.0));
+        let vis = ModId::at(module.0);
+        self.sees(vis, scope.module) || scope.blocks.iter().any(|block| self.sees(vis, *block))
     }
     fn krate(&self) -> ids::CrateId {
         ids::CrateId(1)
@@ -649,4 +655,8 @@ impl Door for G {
             .find(self.text_for_body(name))
             .is_some_and(|name| self.answers().features.contains(&name))
     }
+}
+/// Of an item with this visibility: nothing, if all see it.
+fn within(vis: ModId) -> Option<ModuleId> {
+    (vis != ModId::TOP).then(|| ModuleId(vis.bits()))
 }

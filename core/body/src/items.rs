@@ -104,7 +104,8 @@ pub struct Func {
     pub ret: Ty,
     pub receiver: Receiver,
     pub container: Container,
-    pub public: bool,
+    /// The module within which it is visible; none: wherever the trait or type is that it belongs to.
+    pub within: Option<ModuleId>,
     pub variadic: bool,
     /// `#[rustc_promotable]`: a call with constants is a constant behind a `&`.
     pub is_promotable: bool,
@@ -127,7 +128,8 @@ pub enum Shape {
 pub struct Field {
     pub name: Symbol,
     pub ty: Scheme,
-    pub public: bool,
+    /// As with a function.
+    pub within: Option<ModuleId>,
 }
 pub struct Variant {
     pub name: Symbol,
@@ -169,6 +171,7 @@ pub struct Const {
     pub generics: Generics,
     pub is_static: bool,
     pub container: Container,
+    pub within: Option<ModuleId>,
     /// As with a function.
     pub unstable: Option<Symbol>,
 }

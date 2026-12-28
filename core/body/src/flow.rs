@@ -1148,6 +1148,9 @@ impl<W: Door> Check<'_, '_, W> {
             s.wrong = true;
             return None;
         };
+        if !self.sol.door.is_visible(fields[n].within) {
+            self.error(Wrong::PrivateField, at)
+        }
         let ty = self.sol.inst(fields[n].ty.erased, s.args);
         self.flush();
         if s.fields.contains(&(n as u32)) {

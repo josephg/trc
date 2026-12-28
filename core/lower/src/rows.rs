@@ -248,6 +248,9 @@ impl Rows {
     /// The row of a term that is a type.
     #[inline]
     pub fn of(&mut self, target: &mut impl Target, term: Term) -> Result<RowId, Refused> {
+        if term.is_local() {
+            return no(Refused::NotAType);
+        }
         match self.by_term[self.now].get(term.number()) {
             Some(row) if row != RowId::LIFETIME => Ok(row),
             _ => self.find(target, term)?.ok_or(Refused::NotAType),
@@ -256,6 +259,9 @@ impl Rows {
     /// `None`: it is a lifetime.
     #[inline]
     pub fn of_argument(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Refused> {
+        if term.is_local() {
+            return no(Refused::NotAType);
+        }
         match self.by_term[self.now].get(term.number()) {
             Some(row) => Ok(Some(row).filter(|row| *row != RowId::LIFETIME)),
             None => self.find(target, term),
@@ -263,9 +269,6 @@ impl Rows {
     }
     #[cold]
     fn find(&mut self, target: &mut impl Target, term: Term) -> Result<Option<RowId>, Refused> {
-        if term.is_local() {
-            return no(Refused::NotAType);
-        }
         let ty = target.ty(term, &self.params)?;
         let row = match ty {
             Some(ty) => self.of_ty(target, ty)?,

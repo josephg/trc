@@ -562,7 +562,9 @@ impl<W: Door> Solver<'_, W> {
     fn inherent(&mut self, ty: Ty, name: Symbol, out: &mut Vec<Candidate>) {
         if let Some(head) = Head::of(&self.ty.a.terms, ty) {
             for &member in self.door.inherent(head, name) {
-                if let Member::Fn(id) = member {
+                let Member::Fn(id) = member else { continue };
+                let within = self.func(id).within;
+                if self.door.is_visible(within) {
                     self.candidate(id, Source::Impl, true, out)
                 }
             }

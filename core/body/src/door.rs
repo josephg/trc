@@ -26,6 +26,8 @@ pub trait Door: Items {
     fn name(&self, from: ScopeId, space: Space, name: Symbol) -> Option<Def>;
     /// What `module::name` means.
     fn within(&self, module: ModuleId, space: Space, name: Symbol) -> Option<Def>;
+    /// Is what only `module` and those in it may see visible in this scope?
+    fn reaches(&self, from: ScopeId, module: ModuleId) -> bool;
     /// The traits in scope that have an item of this name.
     fn traits_with(&self, from: ScopeId, name: Symbol) -> &[TraitId];
     /// The items of this name in impls without a trait, for types with this head.
@@ -185,6 +187,11 @@ impl<'w, W: Door> Noted<'w, W> {
             odd_methods: Seen::default(),
             others: FxHashSet::default(),
         }
+    }
+    /// Is an item visible in the scope of the body? `within`: as its row has it. That a module lies in another one is
+    /// not noted: whoever moves a module gives it another number.
+    pub fn is_visible(&self, within: Option<ModuleId>) -> bool {
+        within.is_none_or(|module| self.scope.is_none_or(|scope| self.door.reaches(scope, module)))
     }
     /// Ready for a body in this scope.
     pub fn begin(&mut self, from: ScopeId) {

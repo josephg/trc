@@ -367,11 +367,14 @@ impl<W: Door> Check<'_, '_, W> {
     fn inherent_member(&mut self, ty: Ty, name: Tok, round: &mut Round) -> Option<Member> {
         if let Some(head) = Head::of(&self.sol.ty.a.terms, ty) {
             for &found in self.sol.door.inherent(head, name.sym) {
-                let container = match found {
-                    Member::Fn(id) => self.sol.func(id).container,
-                    Member::Const(id) => self.sol.const_(id).container,
+                let (container, within) = match found {
+                    Member::Fn(id) => (self.sol.func(id).container, self.sol.func(id).within),
+                    Member::Const(id) => (self.sol.const_(id).container, self.sol.const_(id).within),
                 };
                 let Container::Impl(imp) = container else { continue };
+                if !self.sol.door.is_visible(within) {
+                    continue;
+                }
                 let item = self.sol.door.inherent_impl(imp);
                 if !self.sol.ty.fits(item.self_ty.erased, ty) {
                     continue;

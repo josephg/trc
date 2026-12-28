@@ -18,6 +18,7 @@ use derust_traits::term::{FnHeader, Global, Kind, Mutability, Primitive, Term};
 use derust_traits::terms::Terms;
 use numbers::{FnRow, ImplRow};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use table::{Found, Table};
 
 #[path = "door/body.rs"]
@@ -84,6 +85,8 @@ pub struct Answers {
     defaults: Found<(Defaults, u32), Option<Scheme>>,
     in_scope: Found<body::WithName, Vec<ids::TraitId>>,
     bodies: Table<body::Entered>,
+    /// The number of the next closure; 0 is none. Nothing that is written hangs on which one gets which.
+    closures: AtomicU32,
 }
 
 const PRIMITIVES: [(Ty, Primitive); 20] = [
@@ -184,6 +187,7 @@ impl Answers {
             defaults: Found::new(),
             in_scope: Found::new(),
             bodies: Table::new(),
+            closures: AtomicU32::new(1),
         })
     }
 }
