@@ -15,7 +15,7 @@ use crate::sem::Call;
 use crate::solve::Tri;
 use crate::token::{Kind, Tok};
 use crate::told::{Level, Tell};
-use crate::types::{Ty, TyKind};
+use crate::types::{IntTy, Ty, TyKind};
 use derust_traits::term::Kind as TermKind;
 use std::ops::Range;
 
@@ -288,7 +288,8 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// The length in `[x; 3]`, at the cursor.
     pub fn array_len(&mut self) -> Ty {
-        self.with_types(|p| p.constant())
+        let usize_ty = self.sol.ty.int(IntTy::Usize);
+        self.with_types(|p| p.constant(Some(usize_ty)))
     }
 
     /// The struct or variant that a literal is of.
@@ -317,7 +318,11 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn field_by_name(&mut self, name: Tok, at: u32) -> Val {
         let val = match self.local_named(name) {
             Some(local) => self.local_val(local),
-            None => self.path_val(Path0::Missing, at),
+            None => {
+                let def = self.item_named(Space::Values, name.sym);
+                let path = self.last_of_path(def, at);
+                self.path_val(path, at)
+            }
         };
         self.done(val, at)
     }

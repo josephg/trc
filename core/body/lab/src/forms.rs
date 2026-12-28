@@ -64,7 +64,6 @@ pub fn add_body(world: &mut World, text: &str, scope: ScopeId) -> Option<BodyId>
         generics: Generics::default(),
         own_trait: None,
         own: Vec::new(),
-        const_params: Vec::new(),
         closures: Vec::new(),
     };
     world.bodies.push(body);

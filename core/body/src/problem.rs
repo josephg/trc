@@ -77,6 +77,8 @@ pub enum Missing {
     DivisorByName,
     /// `&C[N]`, a constant only if there is such an element.
     ElementOfConstant,
+    /// `E::A as _`, a number whose type only what follows tells.
+    CastOfEnumToldLate,
     /// `if let` and `&& let` in the guard of an arm.
     LetInGuard,
     /// `A..=B` in a pattern, where an end is a constant with a name.

@@ -812,6 +812,13 @@ impl<W: Door> Check<'_, '_, W> {
                 (self.sol.ty.error(), None)
             }
         };
+        if let Some(len) = len
+            && !rest
+            && matches!(self.sol.ty.kind(len), TyKind::Var(_))
+        {
+            let is = self.sol.ty.length(count);
+            self.sol.ty.unify(len, is);
+        }
         let len = len.map(|len| self.sol.ty.len_of(len).unwrap_or(count));
         if let Some(len) = len
             && (count > len || !rest && count < len)

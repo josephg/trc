@@ -130,17 +130,17 @@ impl<W: Door> Check<'_, '_, W> {
             // Their size is not to be relied on: one more at the ends, which only an open range has.
             TyKind::Int(IntTy::Usize) => (0, 1 << 64),
             TyKind::Int(IntTy::Isize) => (-(1 << 63) - 1, 1 << 63),
-            TyKind::Int(IntTy::I128) => (i128::MIN, i128::MAX),
-            TyKind::Int(IntTy::U128) => (0, i128::MAX),
+            TyKind::Int(IntTy::I128 | IntTy::U128) => (i128::MIN, i128::MAX),
             TyKind::Int(int) if int.signed() => (-(1i128 << (int.bits() - 1)), (1i128 << (int.bits() - 1)) - 1),
             TyKind::Int(int) => (0, (1i128 << int.bits()) - 1),
             _ => (0, 0),
         }
     }
+    /// In the order of the type's values. Those of `u128` are moved down by half, as not all of them are an `i128`.
     fn number(&self, lit: Lit, ty: Ty) -> i128 {
         match self.sol.ty.kind(ty) {
-            TyKind::Int(int) if int.signed() => lit.value as i128,
-            _ => lit.value as i128,
+            TyKind::Int(IntTy::U128) => (lit.value ^ (1 << 127)).cast_signed(),
+            _ => lit.value.cast_signed(),
         }
     }
 
@@ -156,10 +156,12 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Pat::Range { from, to, closed } => {
                 let (low, high) = self.ends(ty);
-                P::Range(
-                    from.map_or(low, |l| self.number(l, ty)),
-                    to.map_or(high, |l| self.number(l, ty) - i128::from(!closed)),
-                )
+                let last = match to.map(|l| self.number(l, ty)) {
+                    Some(to) if !closed => to.checked_sub(1),
+                    to => Some(to.unwrap_or(high)),
+                };
+                // Nothing is below the least number.
+                last.map_or(P::Other, |last| P::Range(from.map_or(low, |l| self.number(l, ty)), last))
             }
             Pat::Str(_) | Pat::Const(..) | Pat::Bytes(_) | Pat::Float(..) => P::Other,
             Pat::Ref { sub, .. } => P::One(vec![self.lower(sub)]),
@@ -332,15 +334,25 @@ impl<W: Door> Check<'_, '_, W> {
                 if a > next {
                     return false;
                 }
+                if b >= high {
+                    return true;
+                }
                 next = next.max(b + 1);
             }
-            return next > high;
+            return false;
         }
-        let mut cuts: Vec<i128> = spans.iter().flat_map(|(a, b)| [*a, *b + 1]).chain([low, high + 1]).collect();
+        // Where something begins or has ended; the last part goes on to the end.
+        let ended = |b: i128| b.checked_add(1).filter(|next| *next <= high);
+        let mut cuts: Vec<i128> = spans
+            .iter()
+            .flat_map(|(a, b)| [Some(*a), ended(*b)])
+            .flatten()
+            .chain([low])
+            .collect();
         cuts.sort();
         cuts.dedup();
-        for pair in cuts.windows(2) {
-            let (a, b) = (pair[0], pair[1] - 1);
+        for (i, &a) in cuts.iter().enumerate() {
+            let b = cuts.get(i + 1).map_or(high, |next| next - 1);
             if surrogates && a >= 0xD800 && b <= 0xDFFF {
                 continue;
             }

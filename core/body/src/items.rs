@@ -5,6 +5,7 @@ use crate::token::Symbol;
 use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::items::Scheme;
 use derust_traits::solve::Own;
+use derust_traits::term::{Global, Kind as TermKind};
 use std::ops::Range;
 
 pub use derust_traits::heads::Head;
@@ -48,6 +49,29 @@ pub struct Generics {
     pub outer: usize,
     /// How many at the end stand for `impl Trait` in a parameter.
     pub unnamed: usize,
+    pub consts: Box<[ConstParam]>,
+}
+impl Generics {
+    pub fn const_type(&self, param: usize) -> Option<Ty> {
+        self.consts.iter().find(|c| c.number as usize == param).map(|c| c.ty)
+    }
+}
+/// The type of a parameter that is a constant, by the number that it has among all.
+#[derive(Clone, Copy, Debug)]
+pub struct ConstParam {
+    pub number: u32,
+    pub ty: Ty,
+}
+/// Out of the bounds of an item: each constant parameter has one that says its type.
+pub fn const_params(terms: &Global, bounds: &[Scheme]) -> Box<[ConstParam]> {
+    let type_of = |bound: &Scheme| match (terms.kind(bound.erased), terms.children(bound.erased)) {
+        (TermKind::ConstHasType, [param, ty]) => match terms.kind(*param) {
+            TermKind::Param(number) => Some(ConstParam { number, ty: *ty }),
+            _ => None,
+        },
+        _ => None,
+    };
+    bounds.iter().filter_map(type_of).collect()
 }
 
 /// How a method takes its receiver, compared with `Self`: a property of its declaration, which no lookup need try out.
@@ -185,8 +209,6 @@ pub struct Body {
     pub own_trait: Option<(TraitId, Ty)>,
     /// The opaque types whose hidden type it tells, and its coroutines.
     pub own: Vec<Own>,
-    /// The types of constant parameters.
-    pub const_params: Vec<(u32, Ty)>,
     /// By where their text begins.
     pub closures: Vec<(u32, ClosureItem)>,
 }

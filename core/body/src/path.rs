@@ -148,7 +148,7 @@ impl<W: Door> Check<'_, '_, W> {
         return Path0::Member { self_ty: ty, of: Some((of, args)), name, own };
     }
     /// What the last name of a path means, which begins at `start`.
-    fn last_of_path(&mut self, def: Option<Def>, start: u32) -> Path0 {
+    pub fn last_of_path(&mut self, def: Option<Def>, start: u32) -> Path0 {
         match def {
             Some(Def::Type(ty)) => {
                 let ty = self.sol.normal(ty.erased);
@@ -514,14 +514,8 @@ impl<W: Door> Check<'_, '_, W> {
             Path0::Local(local) => return Val { place: true, ..self.local_val(*local) },
             Path0::Def(Def::Const(id), _) => return self.const_val(*id, Tys::NONE),
             Path0::Def(Def::ConstParam(n), _) => {
-                let ty = self
-                    .sol
-                    .door
-                    .body(self.body)
-                    .const_params
-                    .iter()
-                    .find(|c| c.0 == *n)
-                    .map_or(self.sol.ty.plain.error, |c| c.1);
+                let generics = &self.sol.door.body(self.body).generics;
+                let ty = generics.const_type(*n as usize).unwrap_or(self.sol.ty.plain.error);
                 let param = self.sol.ty.mk(TermKind::Param(*n), &[]);
                 let op = self.constant(ty, Const::Param(param));
                 return self.val(ty, Is::Op(op));

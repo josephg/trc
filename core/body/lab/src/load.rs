@@ -49,7 +49,7 @@ struct RawBody {
     used: Vec<(Space, Box<str>, String, Vec<ItemNumber>, Option<Ty>)>,
     traits: Vec<(Box<str>, Vec<ItemNumber>)>,
     said: Said,
-    const_params: Vec<(u32, Ty)>,
+    const_params: Vec<ConstParam>,
     own: Vec<ItemNumber>,
 }
 
@@ -61,6 +61,8 @@ struct Raw {
     inherents: Vec<(ItemNumber, Vec<String>, Ty, Vec<Ty>, Vec<(Box<str>, char, ItemNumber, bool)>)>,
     consts: Vec<(ItemNumber, char, Ty, ItemNumber, Generics)>,
     aliases: Vec<(ItemNumber, Ty, Generics)>,
+    /// Parameters of aliases that are constants, with their types.
+    alias_consts: Vec<(ItemNumber, ConstParam)>,
     within: Vec<(ItemNumber, Space, Box<str>, String, Vec<ItemNumber>, Option<Ty>)>,
     bodies: Vec<RawBody>,
     edition: u32,
@@ -86,6 +88,7 @@ fn generics(outer: &str, kinds: &str, unnamed: usize) -> Generics {
         kinds: kinds.trim_end_matches('.').chars().map(param_kind).collect(),
         outer: outer.parse().unwrap_or(0),
         unnamed,
+        consts: Box::default(),
     }
 }
 
@@ -179,6 +182,9 @@ impl Raw {
                     self.aliases.push((d, term(w(2)), generics(w(3), w(4), 0)))
                 }
             }
+            "tyac" => self
+                .alias_consts
+                .push((item(w(1)), ConstParam { number: num(2), ty: term(w(3)) })),
             "edition" => self.edition = num(1),
             "body" => {
                 let this = (w(5) != "0").then(|| term(w(5)));
@@ -200,7 +206,7 @@ impl Raw {
                 match what {
                     "param" => body.params.push((num(1), num(2), both(3, 5))),
                     "own" => body.own = (0..num(1) as usize).map(|i| item(w(2 + i))).collect(),
-                    "cpt" => body.const_params.push((num(1), term(w(2)))),
+                    "cpt" => body.const_params.push(ConstParam { number: num(1), ty: term(w(2)) }),
                     "ret" => body.ret = Some(both(1, 2)),
                     "n" | "m" => {
                         let i = if what == "n" { 1 } else { 2 };
@@ -426,12 +432,14 @@ fn fill(
             variants.push(Variant { name, shape, fields, constructor });
         }
         let g: Vec<&str> = words[4].split(',').collect();
-        let needs = needs(&w, w.adt(AdtId(d.0)).map_or(&[], |a| &a.clauses)).0;
+        let clauses: &[Scheme] = w.adt(AdtId(d.0)).map_or(&[], |a| &a.clauses);
+        let needs = needs(&w, clauses).0;
+        let consts = const_params(w.terms(), clauses);
         adts.insert(
             AdtId(d.0),
             Adt {
                 name: symbols.intern(&words[2]),
-                generics: generics(g[0], g[1], 0),
+                generics: Generics { consts, ..generics(g[0], g[1], 0) },
                 is_enum: words[3] == "e",
                 is_union: words[3] == "u",
                 krate: w.krate_of(d),
@@ -450,11 +458,12 @@ fn fill(
                 container: Container,
                 has_self: bool,
                 public: bool,
-                generics: Generics| {
+                mut generics: Generics| {
         let item = w.signature(id)?;
         let TermKind::FnPointer(header, _) = w.terms().kind(item.signature.written) else {
             return None;
         };
+        generics.consts = const_params(w.terms(), &item.clauses);
         let mut tys: Vec<Ty> = w
             .terms()
             .children(item.signature.written)
@@ -494,7 +503,7 @@ fn fill(
     }
     for (id, (adt, variant)) in &constructors {
         let item = &adts[adt];
-        let g = Generics { kinds: item.generics.kinds.clone(), outer: 0, unnamed: 0 };
+        let g = Generics { kinds: item.generics.kinds.clone(), ..Generics::default() };
         if let Some(f) =
             func(&w, *id, item.variants[*variant as usize].name, Container::Constructor(*adt, *variant), false, true, g)
         {
@@ -508,7 +517,12 @@ fn fill(
         let g: Vec<&str> = words[3].split(',').collect();
         let mut item = Trait {
             name: symbols.intern(&words[2]),
-            generics: generics(g[0], g[1], 0),
+            generics: Generics {
+                consts: w
+                    .trait_(TraitId(d.0))
+                    .map_or(Box::default(), |t| const_params(w.terms(), &t.clauses)),
+                ..generics(g[0], g[1], 0)
+            },
             fns: Vec::new(),
             consts: Vec::new(),
             assocs: Vec::new(),
@@ -564,7 +578,9 @@ fn fill(
         );
     }
     let mut aliases = FxHashMap::<AliasId, Alias>::default();
-    for (d, ty, generics) in raw.aliases {
+    for (d, ty, mut generics) in raw.aliases {
+        let own = raw.alias_consts.iter().filter(|(alias, ..)| *alias == d);
+        generics.consts = own.map(|(_, param)| *param).collect();
         aliases.insert(AliasId(d.0), Alias { ty: scheme(&w, ty), generics });
     }
 
@@ -591,7 +607,7 @@ fn fill(
         inherents.insert(
             w.number_impl(d),
             Inherent {
-                generics: generics("0", &words[2], 0),
+                generics: Generics { consts: const_params(w.terms(), &clauses), ..generics("0", &words[2], 0) },
                 self_ty: ty,
                 needs: needs(&w, &clauses).0,
                 outlives: clauses
@@ -705,11 +721,37 @@ fn fill(
         });
         let mut own = Scope { parent: Some(outer), ..Scope::default() };
         let mut unknown = false;
+        // A name that means two things in one body, each in a block of its own: a scope here has no blocks. So the name
+        // of a variable behind the block of an item would be that item.
+        let (mut meant, mut twice) = (FxHashMap::default(), false);
         for (space, name, kind, ds, ty) in &body.used {
             let Some(is) = def(&w, kind, ds, *ty) else {
                 unknown = true;
                 continue;
             };
+            let key = (*space, symbols.intern(name));
+            if let (Def::Fn(_) | Def::Const(_), Some(before)) = (is, meant.insert(key, is)) {
+                twice |= before != is
+            }
+        }
+        for (lo, hi, _) in &body.said.binds {
+            let item = match symbols
+                .find(&text[*lo as usize..*hi as usize])
+                .map(|name| meant.get(&(Space::Values, name)))
+            {
+                Some(Some(Def::Fn(id))) => ItemNumber(id.0),
+                Some(Some(Def::Const(id))) => ItemNumber(id.0),
+                _ => continue,
+            };
+            let within = w.path(item).strip_prefix(w.path(body.d));
+            let is_own = within.is_some_and(|rest| rest.starts_with("::"));
+            let declared = |word| {
+                text[body.lo as usize..*lo as usize].contains(&format!("{word} {}", &text[*lo as usize..*hi as usize]))
+            };
+            twice |= is_own && ["fn", "const", "static"].into_iter().any(declared)
+        }
+        for (space, name, kind, ds, ty) in &body.used {
+            let Some(is) = def(&w, kind, ds, *ty) else { continue };
             let key = (*space, symbols.intern(name));
             if matches!(is, Def::Param(_) | Def::ConstParam(_) | Def::SelfCtor(_)) || &**name == "Self" {
                 own.names.insert(key, is);
@@ -768,6 +810,9 @@ fn fill(
         if unknown {
             told.odd.push("name".into())
         }
+        if twice {
+            told.odd.push("a name with two meanings".into())
+        }
         // Which closure is which, by where its text begins.
         // rustc counts brackets around an expression as part of it, the reader does not.
         let begins = |at: u32| {
@@ -813,10 +858,16 @@ fn fill(
             ret: Scheme { erased: open(&w, ret.erased), ..ret },
             env,
             outlives: w.outlives_of(body.d).to_vec(),
-            generics: body.generics,
+            generics: Generics {
+                consts: body
+                    .const_params
+                    .iter()
+                    .map(|c| ConstParam { ty: erase(&w, c.ty), ..*c })
+                    .collect(),
+                ..body.generics
+            },
             own_trait,
             own: own.collect(),
-            const_params: body.const_params.iter().map(|c| (c.0, erase(&w, c.1))).collect(),
             closures,
         });
         items_of_bodies.push(body.d);
