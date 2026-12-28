@@ -10,7 +10,7 @@ Then a process that stays builds the project, and again after each of a row of e
 Exit code, programs, errors with their places and warnings have to be equal. `--only-edits` does nothing else and needs no rustc: `--only-edits -n 4 --edits 500` is a run for a night, which
 also tells how the memory grows. Faults of the engine that are in `KNOWN` are counted and do not fail; with `--known` it fails, too, when one of them is gone.
 `--items` adds edits of types, signatures, impls, macros and modules, right and wrong ones (`ITEM_EDITS`), and tells how many of each sort changed a program or the errors; too few are a fault.
-It is for a run by night, not for landings: today's engine will be replaced (designs/CORE.md, 10a). `--planted` shows for each sort that an engine that misses such an edit is found out.
+Landings make a few such rows, and a run by night 300 projects with 25 edits each. `--planted` shows for each sort that an engine that misses such an edit is found out.
 What the edits can't show: a changed plan or environment, and what a build script prints; files that
 a macro reads by itself; `-g`, other targets and real projects. Of messages only the first line and the places are compared; warnings only of the crates just edited, if the build succeeds;
 if several crates have errors, only those that both builds tell something of.
@@ -870,6 +870,7 @@ ITEM_EDITS = {
     "module taken in": ("module", of_module(module_taken_in)),
     "module below": ("module", of_module(module_below)),
 }
+LEAST_IN_ALL = 0.4  # So large a part of all these edits; 0.6 do.
 LEAST_SHARE = 10  # Of each sort so many edits must make a difference: a tenth of those that were made of a sort on average.
 # What makes errors in other crates than the one with the edit.
 FAR = re.compile("_moved|base::late|base::endless")
@@ -1345,11 +1346,19 @@ def row(seed, args, deaf_to=None):
 def told_of_items(rows):
     """Prints how many edits of each sort in `ITEM_EDITS` were made and made a difference. True if one did so too seldom."""
     made, changed = sum((r.made for r in rows), Counter()), sum((r.changed for r in rows), Counter())
-    least = max(1, sum(made.values()) // len(ITEM_EDITS) // LEAST_SHARE)
+    least = sum(made.values()) // len(ITEM_EDITS) // LEAST_SHARE
     few = [sort for sort in ITEM_EDITS if changed[sort] < least]
     for sort, (kind, _) in ITEM_EDITS.items():
         print(f"{kind}, {sort}: {changed[sort]} of {made[sort]} edits changed a program or the errors{f', and it has to be {least}' if sort in few else ''}")
-    return bool(few)
+    by_kind = Counter()
+    for sort, (kind, _) in ITEM_EDITS.items():
+        by_kind[kind] += changed[sort]
+    print(f"{sum(changed.values())} of {sum(made.values())} edits of items changed a program or the errors: {', '.join(f'{n} {kind}' for kind, n in by_kind.items())}")
+    # A short run, as in landings, does not come to every sort, but to each kind, and as large a part of all has to make a difference.
+    few_in_all = sum(changed.values()) < sum(made.values()) * LEAST_IN_ALL or not all(by_kind.values())
+    if few_in_all:
+        print(f"Too few: a part of {LEAST_IN_ALL} has to, and some of each kind")
+    return bool(few) or few_in_all
 
 
 def planted(args):
