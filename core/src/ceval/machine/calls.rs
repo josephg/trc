@@ -77,16 +77,16 @@ impl Machine<'_> {
             at.map_or_else(|| self.tok(), |a| a.tok)
         };
         if is(intr::CALLER) {
-            return Next::Gives(Value::object(crate::places::caller(g, caller)));
+            return f.give(Value::object(crate::places::caller(g, caller)));
         }
         if is(intr::OTHER) {
             if let Some(v) = self.call_builtin(callee.f.expect_fn(), &args) {
-                return Next::Gives(v);
+                return f.give(v);
             }
         }
         if fun.is_some_and(|x| x.cabi && !x.has_body()) {
             if let Some(v) = self.call_soft(callee.f.expect_fn(), &args) {
-                return self.wide_result(into, into.is_of_pointer(), v);
+                return self.wide_result(f, into, into.is_of_pointer(), v);
             }
         }
         let caller = std::mem::replace(&mut self.caller, caller);
@@ -96,7 +96,7 @@ impl Machine<'_> {
             self.store_result(into, ty, result);
         }
         f.second = result[1];
-        Next::Gives(result[0])
+        f.give(result[0])
     }
     /// Runs fn `f`; `most`: how many may be running.
     pub fn run_fn(&mut self, f: CallableBits, targs: Ty, args: &[Value], into: Value, most: u32) -> [Value; 2] {
@@ -246,7 +246,7 @@ impl Machine<'_> {
     }
 
     /// A routine of the runtime.
-    fn call_routine(&mut self, f: &Frame, site: &Site, routine: u32) -> Next {
+    fn call_routine(&mut self, f: &mut Frame, site: &Site, routine: u32) -> Next {
         // Which arguments are wide, as bits, and is the result?
         let (wide, is_wide) = shape(routine);
         let arg = |(j, r): (usize, &Ref)| {
@@ -264,12 +264,12 @@ impl Machine<'_> {
         } else {
             Value::default()
         };
-        self.wide_result(into, is_wide, v)
+        self.wide_result(f, into, is_wide, v)
     }
     /// `v` is the result: at `into` if it `is_wide`, else in a register.
-    fn wide_result(&mut self, into: Value, is_wide: bool, v: u128) -> Next {
+    fn wide_result(&mut self, f: &mut Frame, into: Value, is_wide: bool, v: u128) -> Next {
         if !is_wide {
-            return Next::Gives(Value::number(v as i64));
+            return f.give(Value::number(v as i64));
         }
         self.store_wide(into, v);
         Next::On

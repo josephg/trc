@@ -14,6 +14,8 @@ pub struct Frame<'c> {
     pub pc: usize,
     /// The second register of the last call.
     pub second: Value,
+    /// The result of the body in registers, unless it is where the caller wants it.
+    returned: [Value; 2],
     /// Operators of integers do not check for overflow.
     pub wraps: bool,
 }
@@ -21,11 +23,9 @@ pub struct Frame<'c> {
 pub enum Next {
     /// With the next one.
     On,
-    /// The same, and this is its value.
-    Gives(Value),
     Jump(usize),
-    /// In registers, or where the caller wants it.
-    Returns([Value; 2]),
+    /// The body ends, with what is in `Frame::returned`.
+    Return,
 }
 impl<'c> Frame<'c> {
     /// `t`, if that is a type which was inferred, or depends on parameters.
@@ -39,6 +39,12 @@ impl<'c> Frame<'c> {
     }
     pub fn ty_of(&self, g: &G, bits: u32) -> Ty {
         self.ty(g, Ty::of_bits(bits))
+    }
+    /// The running instruction has the value `v`.
+    #[inline(always)]
+    pub fn give(&mut self, v: Value) -> Next {
+        self.results[self.pc] = v;
+        Next::On
     }
     /// The address of a local in memory.
     pub fn address(&self, local: usize) -> Value {
@@ -60,9 +66,9 @@ impl Machine<'_> {
     /// are returned.
     pub fn exec(&mut self, code: &Code, args: &[Value], into: Value) -> [Value; 2] {
         let mut f = self.enter(code, args, into);
-        let result = loop {
+        loop {
             let Some(&(mut i)) = f.b.insts.get(f.pc) else {
-                break [Value::default(); 2];
+                break;
             };
             if self.depth == 0 {
                 self.at = f.pc as u32;
@@ -73,16 +79,12 @@ impl Machine<'_> {
             }
             match self.run_inst(&mut f, &i, ty) {
                 Next::On => f.pc += 1,
-                Next::Gives(v) => {
-                    f.results[f.pc] = v;
-                    f.pc += 1;
-                }
                 Next::Jump(to) => f.pc = to,
-                Next::Returns(values) => break values,
+                Next::Return => break,
             }
-        };
+        }
         self.leave(f.base);
-        result
+        f.returned
     }
     fn enter<'c>(&mut self, code: &'c Code, args: &[Value], into: Value) -> Frame<'c> {
         let g = self.g;
@@ -95,6 +97,7 @@ impl Machine<'_> {
             results: vec![Value::default(); b.insts.len()],
             pc: 0,
             second: Value::default(),
+            returned: [Value::default(); 2],
             wraps: self.wraps(&b),
         };
         for l in b.locals {
@@ -312,9 +315,13 @@ impl Machine<'_> {
             op::BRT | op::BRF => return Next::On,
             op::RET => {
                 let given = |r: Ref| if r != NOREF { self.get(f, r) } else { Value::default() };
-                return Next::Returns([given(i.a), given(i.b)]);
+                f.returned = [given(i.a), given(i.b)];
+                return Next::Return;
             }
-            op::RETG => return Next::Returns(self.return_from(f, i, ty)),
+            op::RETG => {
+                f.returned = self.return_from(f, i, ty);
+                return Next::Return;
+            }
             op::CALL | op::CALLG => return self.call(f, i, ty),
             op::RET2 => f.second,
             op::TRAP if i.trap() == Trap::NoValue => {
@@ -323,7 +330,7 @@ impl Machine<'_> {
             op::TRAP => self.panicked(f.at().and_then(|at| self.message_of(i, at))),
             _ => self.bad("unsupported operation in constant"),
         };
-        Next::Gives(v)
+        f.give(v)
     }
 
     fn jump(&mut self, f: &Frame, label: u32) -> Next {
