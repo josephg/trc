@@ -1452,6 +1452,13 @@ impl Maker<'_, '_> {
             }
         }
     }
+    /// The type of `a` as an operator or a method takes it that was not called by name: its lifetimes may be shorter
+    /// there, as the value is only lent or goes to a parameter.
+    fn shorter(&mut self, s: &mut Lives, a: &Full, tk: u32) -> Full {
+        let b = self.new_lives(s, a.ty);
+        self.relate(s, a, &b, CO, tk, Why::Boring);
+        b
+    }
     /// What must hold so that there can be the types of this body. Each comes in with a place: a variable, a value
     /// without a name, one that is cast or built. So nobody else asks for what a type demands.
     fn all_hold(&mut self, s: &mut Lives, here: &Sig) {
@@ -1463,9 +1470,21 @@ impl Maker<'_, '_> {
             if mods(a.ty) != 0 && mods(b.ty) == 0 && self.g.deref(a.ty).0 == REF {
                 a = Full { ty: self.g.deref(a.ty).1, l: a.l[1..].into() };
             }
-            self.required(s, tr, &[], &[a, b], tk);
+            // In a closure these are lifetimes of its body.
+            let was = std::mem::replace(&mut s.cur, self.nodes[left as usize].own);
+            let of = [self.shorter(s, &a, tk), self.shorter(s, &b, tk)];
+            self.required(s, tr, &[], &of, tk);
+            s.cur = was;
         }
         let mut asked = std::collections::HashSet::new();
+        // A variable that nobody uses has a type, too.
+        for n in 0..self.nodes.len() as u32 {
+            let x = self.nodes[n as usize];
+            if let (NONE, El::Var(tk)) = (x.par, x.el) {
+                s.here = tk;
+                self.held(s, n);
+            }
+        }
         for (a, tk) in std::mem::take(&mut s.entered) {
             // `St<T>` has no lifetime, but asks how long `T` lives.
             let some = !a.l.is_empty() || self.g.hasp(a.ty);
@@ -1478,6 +1497,40 @@ impl Maker<'_, '_> {
     /// Is it a struct or enum, or a tuple or array with one, whose impl of `Copy` may ask something?
     fn has_adt(&self, t: Ty) -> bool {
         self.kind_of(t).is_some() || mods(t) == 0 && self.g.opened(t).parts.iter().any(|t| self.has_adt(*t))
+    }
+    /// `where T::Item: 'static` of an item that has these lifetimes and types: what `T::Item` is has to live so long.
+    /// Of one with lifetimes `Sig::lasting` says it.
+    #[allow(clippy::too_many_arguments)]
+    fn items_live(
+        &mut self,
+        s: &mut Lives,
+        sig: &Rc<Sig>,
+        types: &[(Ty, u32)],
+        own: &[u32],
+        parts: &[&[u32]],
+        args: &[Ty],
+        tk: u32,
+    ) {
+        let of_item =
+            |t: Ty| t != Ty::NONE && matches!(self.g.itself(t), Some(Tk::Proj(..))) && self.g.life_slots(t) == 0;
+        let items: Vec<(Ty, u32)> = types.iter().filter(|x| x.1 & PERHAPS == 0 && of_item(x.0)).copied().collect();
+        for (t, b) in items {
+            let to = if b == STATIC {
+                Some(STATIC)
+            } else {
+                own.get((b as usize).wrapping_sub(1)).copied()
+            };
+            let Some(to) = to.filter(|x| *x < BOUND) else { continue };
+            let mut p = Pat::default();
+            self.fx.unknown(t, &mut p.l, &mut p.tys);
+            let around = self.given.replace(sig.clone());
+            let is = self.asked(s, &p, t, own, parts, args);
+            self.given = around;
+            match is {
+                Some(a) => self.all_outlive(s, a.ty, &a.l, to, tk, Why::Predicate),
+                None => s.lose([t, Ty::NONE]),
+            }
+        }
     }
     /// The traits that the structs and enums in `a` ask for.
     fn bounds_hold(&mut self, s: &mut Lives, here: &Sig, a: &Full, tk: u32) {
@@ -1493,6 +1546,7 @@ impl Maker<'_, '_> {
                 let Some(fields) = self.fx.known_fields(id) else {
                     return s.lose([a.ty, Ty::NONE]);
                 };
+                self.items_live(s, &fields.sig, &fields.said_types, own, &parts, &args, tk);
                 for b in self.g.bounds.slice(x.b0 as usize, x.nb as usize) {
                     self.bound_asks(s, here, b, &fields.sig, own, &parts, &args, tk);
                 }
@@ -1616,7 +1670,12 @@ impl Maker<'_, '_> {
             if x.el == El::Over {
                 self.over_asks(s, n);
             }
-            Some(Full { ty, l: [].into() })
+            let a = Full { ty, l: [].into() };
+            // `St<T>` asks how long `T` lives.
+            if x.par == NONE && self.g.hasp(ty) && !s.assumed.contains(&n) {
+                s.entered.push((a.clone(), s.here));
+            }
+            Some(a)
         } else if x.par == NONE || self.ty(x.par) == t::NEVER {
             // Of what there never is, as `a` in `let (a, b) = return;`, all is new, too.
             let was = std::mem::replace(&mut s.cur, x.own);
@@ -2968,7 +3027,9 @@ impl Maker<'_, '_> {
             None => vec![up],
         };
         let tr = self.fx.lang_tr(if by.is_some() { La::INDEX } else { La::DEREF });
-        self.required(s, tr, &[], &of, s.here);
+        let tk = s.here;
+        let of: Vec<Full> = of.iter().map(|a| self.shorter(s, a, tk)).collect();
+        self.required(s, tr, &[], &of, tk);
     }
     fn over(&mut self, s: &mut Lives, n: u32, ty: Ty) -> Full {
         self.over_asks(s, n);
@@ -3051,7 +3112,8 @@ impl Maker<'_, '_> {
         // An `impl Iterator` says itself that it is one.
         if !self.is_opaque(a.ty) {
             let tr = self.fx.lang_tr(into);
-            self.required(s, tr, &[], std::slice::from_ref(&a), e.tk);
+            let of = self.shorter(s, &a, e.tk);
+            self.required(s, tr, &[], &[of], e.tk);
         }
         let first = self.g.traits[self.fx.lang_tr(gives)].t0;
         let name = self.g.atys[first].name;
@@ -4025,10 +4087,12 @@ impl Maker<'_, '_> {
         }
         // That it may outlive any asks for nothing.
         for (i, b) in sig.types.iter().filter(|x| x.1 & PERHAPS == 0 && !granted.types.contains(x)) {
-            let i = i.param_number();
+            let Some(i) = i.param_row() else { continue };
             let Some(l) = parts.get(i as usize) else { continue };
             self.all_outlive(s, args[i as usize], l, at(*b), tk, Why::Predicate);
         }
+        let of_items: Vec<(Ty, u32)> = sig.types.iter().filter(|x| !granted.types.contains(x)).copied().collect();
+        self.items_live(s, &sig, &of_items, &own, &parts, &args, tk);
         let types = self.g.list(fun.params);
         let around = self.given.replace(sig.clone());
         for (i, n) in given.iter().enumerate() {
@@ -4276,6 +4340,7 @@ impl Maker<'_, '_> {
             ..Default::default()
         }
         .into();
+        self.items_live(s, &sig, &needs.types, own, &parts, params, tk);
         let here = s.sig.clone().unwrap_or_default();
         for b in g.bounds.slice(x.b0 as usize, x.nb as usize) {
             if is_fn_trait(b.tr) {
