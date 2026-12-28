@@ -178,7 +178,13 @@ impl<'g> Fx<'g> {
             let found = guard(|| self.over_assign(sign, left)).err();
             self.p = at;
             // Both are told.
+            // Of what refers to a number rustc says only how to reach that.
+            let of = self.sh(left.ty());
+            let refers = mods(of) != 0 || self.implements_any(self.lang_tr(La::DEREF), of);
             if let Some(mut e) = found {
+                if refers {
+                    e.raise();
+                }
                 let no_place = guard(|| self.not_assignable(start, at, 67)).err();
                 e.more.get_or_insert_default().next.extend(no_place);
                 e.raise();

@@ -857,10 +857,7 @@ pub fn told_as(g: &G, e: &CompileError) -> Told {
 /// Is token `tok` in the body of a fn whose result is `impl Trait`?
 fn gives_opaque(g: &G, tok: u32) -> bool {
     let around = (tok < crate::X0).then(|| crate::around::fn_around(g, tok)).flatten();
-    around.is_some_and(|f| {
-        let arrow = f.sig + g.tok(f.sig).payload() + 1;
-        !f.asyn && g.tok(arrow) == lex::k::ARROW && g.tok(arrow + 1) == lex::kw(lex::s::IMPL)
-    })
+    around.is_some_and(|f| !f.asyn && f.opaques.is_some())
 }
 
 /// The only lint of rustc that has a code too.
