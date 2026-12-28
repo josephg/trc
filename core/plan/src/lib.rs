@@ -86,6 +86,8 @@ pub struct Plan {
     pub folder: PathBuf,
     /// Of `run`: the program to run, and what is to run it.
     pub runner: Option<Vec<String>>,
+    /// May a process stay behind for the next build?
+    pub keep: bool,
     pub warnings: Vec<String>,
 }
 
@@ -216,7 +218,15 @@ pub fn plan(options: &Options, around: &Around) -> Result<Plan> {
     files.push(lock);
     files.sort();
     files.dedup();
-    Ok(Plan { calls, programs, files, folder, runner: target.runner.clone(), warnings })
+    Ok(Plan {
+        calls,
+        programs,
+        files,
+        folder,
+        runner: target.runner.clone(),
+        keep: config.keep()?,
+        warnings,
+    })
 }
 
 /// The members that the command is about.

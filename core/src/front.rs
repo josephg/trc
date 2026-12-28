@@ -18,10 +18,25 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Are these words of a command line for a project, and not for a single file?
 pub fn is_for_project(words: &[String]) -> bool {
-    matches!(words.first().map(String::as_str), Some("build" | "check" | "run"))
+    matches!(words.first().map(String::as_str), Some("build" | "check" | "run")) || words == ["stop"]
 }
 /// Does it; the exit code.
 pub fn run(words: &[String]) -> i32 {
+    if words == ["stop"] {
+        return match crate::keeper::stop() {
+            Ok(n) => {
+                eprintln!(
+                    "{n} processes ended. None stays with `DERUST_KEEP=0`, or `[derust] keep = false` in \
+                    ~/.cargo/config.toml"
+                );
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        };
+    }
     match Build::new(words).and_then(|b| b.run()) {
         Ok(code) => code,
         Err(e) => {
@@ -364,7 +379,7 @@ impl Build {
         let of_shell = ["PWD", "OLDPWD", "SHLVL", "_"];
         let mut variables: Vec<(String, String)> = self.around.environment.clone().into_iter().collect();
         variables.retain(|v| !of_shell.contains(&v.0.as_str()));
-        if self.may_keep() {
+        if self.plan.keep {
             let whole = self.plan.text();
             let threads = self.options.jobs.unwrap_or(self.around.cores);
             let mut h = DefaultHasher::new();
@@ -385,19 +400,19 @@ impl Build {
                 variables: &variables,
             });
             match r {
-                Ok((code, told)) => {
-                    show(&told);
-                    return Ok((code, told));
+                Ok(done) => {
+                    show(&done.told);
+                    if let Some((process, size)) = done.begun {
+                        let how =
+                            format!("in process {process} with {size} MB for the next build; `derust stop` ends it");
+                        self.tell("Staying", &how);
+                    }
+                    return Ok((done.code, done.told));
                 }
                 Err(e) => eprintln!("warning: no process stays for the next build: {e}"),
             }
         }
         self.engine_once(plan)
-    }
-    /// Does a process stay behind? Not on a machine that builds each thing once, or if the user does not want it.
-    fn may_keep(&self) -> bool {
-        let is_set = |n: &str| self.around.environment.contains_key(n);
-        !is_set("CI") && self.around.environment.get("DERUST_KEEP").is_none_or(|v| v != "0")
     }
     fn engine_once(&self, text: &str) -> Result<(i32, String)> {
         let plan = self.plan.folder.join("plan");

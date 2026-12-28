@@ -150,6 +150,19 @@ class Test:
         lines = told.splitlines()
         return {(line, place) for line, place in zip(lines, lines[1:]) if line.startswith(("error", "warning")) and place.strip().startswith("-->") and "Cargo.toml" not in place}
 
+    def stops(self):
+        """A process stays, `derust stop` ends it, and none stays if the configuration says so."""
+        counts = []
+        for keep in ("", "[derust]\nkeep = false\n"):
+            self.write(".cargo/config.toml", keep)
+            self.replace("app/src/main.rs", "fn main() {", "fn main() { ")
+            _, _, told, _ = self.call(self.compiler, ["build"], TMPDIR=self.folder)
+            counts.append(("Staying in process" in told, self.call(self.compiler, ["stop"], TMPDIR=self.folder)[2].split()[0]))
+        os.remove(f"{self.folder}/ws/.cargo/config.toml")
+        good = counts == [(True, "1"), (False, "0")]
+        print(("ok " if good else f"FAILED {counts} ") + "a process stays, and can be ended")
+        self.failed += not good
+
     def step(self, what, words, ran, has=None, **more):
         """`ran`: the build scripts that have to run now, or None for any. `has`: what the output must have, or for errors what is told."""
         if words[0] == "run":
@@ -181,6 +194,7 @@ def main():
         t.step("a clean build", ["build"], ["app", "libone", "libone"], "Asking cargo")
         t.step("run", ["run", "--", "a", "b c"], [])
         t.step("nothing to do", ["build"], [], "Finished")
+        t.stops()
         t.replace("app/src/main.rs", "println!(\"{} {} {} {}\"", "println!(\"now {} {} {} {}\"")
         t.step("an edit in the program", ["run"], [])
         t.replace("libone/src/lib.rs", '"one"', '"uno"')

@@ -258,6 +258,19 @@ impl Config {
         }
         Ok(found.into_iter().map(|(n, v)| (n.into(), v)).collect())
     }
+    /// May a process stay behind for the next build? `DERUST_KEEP=0` or `[derust] keep = false` say no, and so does a
+    /// machine that builds each thing once.
+    pub fn keep(&self) -> Result<bool> {
+        if let Some(v) = self.environment.get("DERUST_KEEP") {
+            return Ok(v != "0");
+        }
+        for t in self.tables(&["derust"])? {
+            if let Some(v) = t.truth("keep")? {
+                return Ok(v);
+            }
+        }
+        Ok(!self.environment.contains_key("CI"))
+    }
     /// What a variable `CARGO_PROFILE_DEV_OPT_LEVEL` says.
     pub fn of_profile(&self, profile: &str, key: &str) -> Option<&str> {
         self.variable(&["profile", profile, key])

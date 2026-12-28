@@ -34,7 +34,8 @@ pub struct Wanted<'a> {
     pub plan: &'a str,
     pub variables: &'a [(String, String)],
 }
-fn socket(folder: &Path, compiler: &Path) -> std::io::Result<PathBuf> {
+/// The folder with the sockets of this user.
+fn place() -> std::io::Result<PathBuf> {
     // The path of a socket has to be short.
     let place = std::env::temp_dir().join(format!("derust-{}", crate::system::user()));
     match std::fs::DirBuilder::new().mode(0o700).create(&place) {
@@ -46,14 +47,24 @@ fn socket(folder: &Path, compiler: &Path) -> std::io::Result<PathBuf> {
     if !m.is_dir() || m.uid() != crate::system::user() || m.mode() & 0o77 != 0 {
         return Err(std::io::Error::other(format!("`{}` belongs to somebody else", place.display())));
     }
+    Ok(place)
+}
+fn socket(folder: &Path, compiler: &Path) -> std::io::Result<PathBuf> {
     let mut h = DefaultHasher::new();
     (folder, compiler, crate::image::ID).hash(&mut h);
-    Ok(place.join(format!("{:016x}", h.finish())))
+    Ok(place()?.join(format!("{:016x}", h.finish())))
 }
 
-/// Has the process that stays do a build, and starts one if there is none: the exit code of the engine, and what it
-/// told.
-pub fn build(w: &Wanted) -> std::io::Result<(i32, String)> {
+/// What came of a build.
+pub struct Done {
+    /// The exit code of the engine.
+    pub code: i32,
+    pub told: String,
+    /// If an engine has begun for this build and stays: the process that has it, and how many MB it holds.
+    pub begun: Option<(i64, i64)>,
+}
+/// Has the process that stays do a build, and starts one if there is none.
+pub fn build(w: &Wanted) -> std::io::Result<Done> {
     let path = socket(w.folder, w.compiler)?;
     let mut stream = match UnixStream::connect(&path) {
         Ok(s) => s,
@@ -69,12 +80,32 @@ pub fn build(w: &Wanted) -> std::io::Result<(i32, String)> {
     let mut answer = String::new();
     stream.read_to_string(&mut answer)?;
     let mut numbers = answer.split(' ').map(|n| n.parse::<i64>());
-    let (Some(Ok(code)), Some(Ok(start))) = (numbers.next(), numbers.next()) else {
+    let mut next = || numbers.next().and_then(|n| n.ok());
+    let (Some(code), Some(start)) = (next(), next()) else {
         return Err(std::io::Error::other(format!("the process that stays says `{answer}`")));
     };
     let told = std::fs::read(w.folder.join("told"))?;
-    Ok((code as i32, String::from_utf8_lossy(told.get(start as usize..).unwrap_or_default()).into_owned()))
+    let told = String::from_utf8_lossy(told.get(start as usize..).unwrap_or_default()).into_owned();
+    Ok(Done { code: code as i32, told, begun: next().zip(next()) })
 }
+/// Ends all processes of this user that stay. How many there were.
+pub fn stop() -> std::io::Result<usize> {
+    let mut n = 0;
+    for e in std::fs::read_dir(place()?)?.flatten() {
+        match UnixStream::connect(e.path()) {
+            // It ends when the build is done that it may be at.
+            Ok(mut s) => {
+                s.write_all(STOP.as_bytes())?;
+                s.shutdown(Shutdown::Write)?;
+                let _ = s.read_to_string(&mut String::new());
+                n += 1;
+            }
+            Err(_) => std::fs::remove_file(e.path())?,
+        }
+    }
+    Ok(n)
+}
+const STOP: &str = "stop";
 fn begin(w: &Wanted, path: &Path) -> std::io::Result<UnixStream> {
     let log = std::fs::File::create(w.folder.join("keeper.log"))?;
     let mut c = Command::new(w.compiler);
@@ -88,6 +119,15 @@ fn begin(w: &Wanted, path: &Path) -> std::io::Result<UnixStream> {
             Ok(s) => return Ok(s),
         }
     }
+}
+/// How many MB a process holds.
+fn memory(process: u32) -> Option<u64> {
+    let out = Command::new("ps")
+        .args(["-o", "rss=", "-p", &process.to_string()])
+        .output()
+        .ok()?;
+    let kb: u64 = String::from_utf8(out.stdout).ok()?.trim().parse().ok()?;
+    Some(kb / 1024)
 }
 
 // ---- the process itself ----
@@ -198,6 +238,13 @@ pub fn serve() {
 fn answer(engine: &mut Option<Engine>, stream: &mut UnixStream) -> std::io::Result<String> {
     let mut text = String::new();
     stream.read_to_string(&mut text)?;
+    if text == STOP {
+        *engine = None;
+        if let Some(path) = stream.local_addr()?.as_pathname() {
+            let _ = std::fs::remove_file(path);
+        }
+        std::process::exit(0);
+    }
     let mut words = text.split_terminator('\0');
     let mut next = || words.next().unwrap_or("");
     let (key, may_stay, threads) = (next().parse().unwrap_or(0), next() == "1", next());
@@ -215,6 +262,10 @@ fn answer(engine: &mut Option<Engine>, stream: &mut UnixStream) -> std::io::Resu
     // The memory of the old one is free before the new one begins.
     *engine = None;
     let (e, code) = Engine::new(key, threads, &variables)?;
-    *engine = Some(e).filter(|_| code != CRASH);
-    Ok(format!("{code} 0"))
+    if code == CRASH || code == AGAIN {
+        return Ok(format!("{code} 0"));
+    }
+    let size = memory(e.child.id()).unwrap_or(0);
+    *engine = Some(e);
+    Ok(format!("{code} 0 {} {size}", std::process::id()))
 }
