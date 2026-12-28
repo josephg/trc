@@ -328,7 +328,6 @@ fn program<C: Gen + 'static>(
 
 /// Some bodies of libraries have changed: puts program `g` together again, which has been compiled before.
 pub fn link_again<C: Gen + 'static>(g: &G, o: &opts::Opts, threads: usize) -> Result<(), Stop> {
-    g.numbers.get_mut().clear();
     put_together::<C>(g, o, threads, Clock::new())
 }
 
@@ -606,7 +605,6 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         made: Phase::new(shared::Stages::over(fresh(job, if project::on() { 1 << 26 } else { 1 }))),
         calls: Phase::new(fresh(job, if project::on() { 1 << 30 } else { 1 })),
         objcode: fresh(job, if project::on() { 1 << 24 } else { 1 }),
-        numbers: Default::default(),
         connected: Default::default(),
         changed_objs: Default::default(),
         taken: Default::default(),

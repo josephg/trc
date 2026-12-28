@@ -474,12 +474,13 @@ impl G {
             &self.own_cells
         }
     }
-    /// Declared fn `f` is import `n` of this program.
-    fn set_number(&self, f: FnId, n: u32) {
-        self.numbers.get_mut().insert(f, n);
-    }
-    pub fn number_of(&self, f: FnId) -> usize {
-        self.numbers.get(&f).copied().unwrap_or(0) as usize
+}
+/// By declared fn: the number of its import in this program.
+#[derive(Default)]
+pub struct Numbers(crate::HashMap<FnId, u32, Bh>);
+impl Numbers {
+    pub fn of(&self, f: FnId) -> usize {
+        self.0.get(&f).copied().unwrap_or(0) as usize
     }
 }
 
@@ -500,8 +501,9 @@ pub fn image_is_written() {
     }
 }
 
-/// The names of the imported fns, and the number of `exit`. `number_of` gives the number of the name then.
-pub fn imports<'g>(g: &'g G, externs: &[FnId]) -> (Vec<&'g str>, usize) {
+/// The names of the imported fns, the number of `exit`, and which name each fn has.
+pub fn imports<'g>(g: &'g G, externs: &[FnId]) -> (Vec<&'g str>, usize, Numbers) {
+    let mut numbers = Numbers::default();
     let mut names = vec![];
     for &f in externs {
         let name = g.link_name(&g.fns[f]);
@@ -509,10 +511,10 @@ pub fn imports<'g>(g: &'g G, externs: &[FnId]) -> (Vec<&'g str>, usize) {
             fail(g.fns[main].sig - 1, "entry symbol `main` declared multiple times");
         }
         let n = number_in(&mut names, name) as u32;
-        g.set_number(f, n);
+        numbers.0.insert(f, n);
     }
     let exit = number_in(&mut names, "exit");
-    (names, exit)
+    (names, exit, numbers)
 }
 
 /// The import that ends the program when nobody catches a panic; it gets 101.
@@ -680,13 +682,7 @@ pub fn drop_dead_imports<C: Gen>(
     });
 
     // Code that never runs calls whatever comes first.
-    externs.retain(|&f| {
-        let dead = left.contains(&to_extern(f));
-        if dead {
-            g.set_number(f, 0);
-        }
-        !dead
-    });
+    externs.retain(|&f| !left.contains(&to_extern(f)));
     g.cells_here().lock().unwrap().retain(|c| !left.contains(&to_cell(c.0)));
 }
 
@@ -1590,7 +1586,9 @@ pub fn each_batch(threads: usize, bases: &[usize], f: impl Fn(usize) + Sync) {
 // ---- Where everything is ----
 
 /// What a format needs.
-pub struct Shape {
+pub struct Shape<'a> {
+    /// Of the imports, for their stubs.
+    pub numbers: &'a Numbers,
     /// Room for its header, in front of the code.
     pub header: usize,
     /// Size of the stub of an imported fn. The stubs begin the `extra` bytes that the format has behind the code.
@@ -1686,7 +1684,8 @@ pub struct CodeAddresses<'a> {
     pub bases: &'a [usize],
     pub batch_of: &'a [u32],
     pub fnpos: &'a VArr<FnPlace, FnId>,
-    /// Where the stubs of the imports are, and the size of one.
+    /// Of the imports, and where their stubs are, and the size of one.
+    pub numbers: &'a Numbers,
     pub stubs: usize,
     pub stub: usize,
 }
@@ -1704,7 +1703,7 @@ impl CodeAddresses<'_> {
             return self.of(CodeRef::of_fn(own));
         }
         if !f.has_body() {
-            return self.stubs + self.g.number_of(number) * self.stub;
+            return self.stubs + self.numbers.of(number) * self.stub;
         }
         match self.fnpos[number].get() {
             Where::Batch { batch, at } => {
@@ -1891,6 +1890,7 @@ pub fn place(g: &G, o: Order, code_objects: &[(u32, CodeRef)], fnpos: &VArr<FnPl
         bases: &bases,
         batch_of: &batch_of,
         fnpos,
+        numbers: shape.numbers,
         stubs: extra,
         stub: shape.stub,
     };

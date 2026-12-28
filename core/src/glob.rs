@@ -1053,13 +1053,11 @@ pub struct G {
     pub located: crate::shared::One<Mutex<Vec<(u32, u32)>>>,
     /// The imports among the statics of this program, see `G::cells`.
     pub own_cells: Mutex<Vec<(u32, ConstId)>>,
-    /// By declared fn: the number of its import in this program.
-    pub numbers: Phase<HashMap<FnId, u32, Bh>>,
     /// By declared fn, or static `| attr::OWN`, of any crate below: what `Func::code` would say if only this program
     /// had the row. Of a project: see `G::connect`.
     pub connected: Phase<HashMap<LinkedBits, External, Bh>>,
     /// Objects of others that are something else in this program, see `G::change_object`.
-    pub changed_objs: Phase<HashMap<u32, Box<Obj>, Bh>>,
+    pub changed_objs: Changed,
     /// See `Job::drops`: found too late.
     pub late_drops: AtomicBool,
     pub files: crate::load::Files,
@@ -1417,6 +1415,26 @@ pub struct G {
     pub ready_lines: std::sync::OnceLock<Vec<crate::lines::Ready>>,
 }
 
+/// Objects by number that are something else in one program. Hardly any has some.
+#[derive(Default)]
+pub struct Changed {
+    any: AtomicBool,
+    objs: std::sync::RwLock<HashMap<u32, &'static Obj, Bh>>,
+}
+impl Changed {
+    /// From now on `i` is `x`. What somebody has got of it before stays as it was.
+    pub fn insert(&self, i: u32, x: Obj) {
+        self.objs.write().unwrap().insert(i, Box::leak(Box::new(x)));
+        self.any.store(true, std::sync::atomic::Ordering::Release);
+    }
+    #[inline]
+    pub fn get(&self, i: u32) -> Option<&'static Obj> {
+        if !self.any.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        self.objs.read().unwrap().get(&i).copied()
+    }
+}
 impl G {
     /// It is never given back while someone uses it, so it can be used for as long as the process runs.
     #[inline]

@@ -500,7 +500,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
 
     let mut externs = externs(g, &o, false);
     drop_dead_imports(g, cgs, &o, fnpos, &code_objects, &mut externs);
-    let (mut names, exit) = imports(g, &externs);
+    let (mut names, exit, import_numbers) = imports(g, &externs);
     let end_program = end_import(g, &mut names, exit);
     let strong = names.len();
     let statics = extern_statics(g, cgs, &o, &mut names);
@@ -525,7 +525,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     let imports = names.len();
 
     // Only the loader could tell of a name whether it is there, so few are asked for.
-    let unsure_fns = externs.iter().filter(|f| !fn_exists(g, **f)).map(|f| g.number_of(*f));
+    let unsure_fns = externs.iter().filter(|f| !fn_exists(g, **f)).map(|f| import_numbers.of(*f));
     let unsure_statics = {
         let cells = g.cells_here().lock().unwrap();
         let is_unsure = |object: usize| cells.iter().any(|x| x.0 as usize == object && !static_exists(g, x.1));
@@ -614,6 +614,7 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
         &code_objects,
         fnpos,
         Shape {
+            numbers: &import_numbers,
             header: header_room,
             stub: STUB,
             extra: routines_size + room_for_c,
@@ -652,7 +653,16 @@ pub fn link<C: Gen>(g: &G, cgs: &[C], fnpos: &VArr<FnPlace, FnId>, mut o: Order,
     }
 
     let (batches, bases, batch_of) = (&batches[..], &bases[..], &batch_of[..]);
-    let addresses = CodeAddresses { g, batches, bases, batch_of, fnpos, stubs: routines.stubs, stub: STUB };
+    let addresses = CodeAddresses {
+        g,
+        batches,
+        bases,
+        batch_of,
+        fnpos,
+        numbers: &import_numbers,
+        stubs: routines.stubs,
+        stub: STUB,
+    };
     let code = |t: CodeRef| addresses.of(t);
     let unwinding = |i: usize| code(CodeRef::of_instance(g.unwind_fns[i].load(Relaxed)));
 
