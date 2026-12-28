@@ -992,7 +992,7 @@ impl<'g> Fx<'g> {
     fn s_bin(&mut self, o: Op, ty: Ty, l: E, r: E) -> E {
         let of = l.ty();
         if self.wide(of) {
-            return self.warith(o, l, r);
+            return if o.is_comparison() { E::new(ty, V::S(self.wcmp(o, l, r))) } else { self.warith(o, l, r) };
         }
         if of == t::F16 {
             let (l, r) = (self.s(l), self.s(r));

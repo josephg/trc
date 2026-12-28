@@ -18,6 +18,11 @@ impl<'g> Fx<'g> {
     }
     /// A `const` or `static`: its value, or its address.
     pub(super) fn s_item(&mut self, o: &mut Of, id: li::ConstId, args: Tys, ty: Ty) -> Res<E> {
+        let e = self.s_item_place(o, id, args, ty, false)?;
+        Ok(self.pre0::<false>(e))
+    }
+    /// The same; `lent`: for a reference, so a `const` where it lies, if it lies somewhere.
+    fn s_item_place(&mut self, o: &mut Of, id: li::ConstId, args: Tys, ty: Ty, lent: bool) -> Res<E> {
         let args = self.largs(o, &o.code.tys[args.at as usize..][..args.len as usize])?;
         let is_static = o.w.consts[&D(id.0)].is_static;
         let c = Here { fx: self, w: o.w, clos: o.closures() }.const_row(D(id.0))?;
@@ -29,14 +34,20 @@ impl<'g> Fx<'g> {
             let v = self.addr_of0(e);
             return Ok(E::new(ty, v));
         }
-        let e = if args.is_empty() {
+        if lent && args.is_empty() {
+            crate::ceval::need(self.g, c);
+            let k = &self.g.consts[c];
+            if k.number().is_none() {
+                return Ok(E::new(ty, V::L(mk(OBJ, k.obj.peek()), 0)));
+            }
+        }
+        Ok(if args.is_empty() {
             self.const_place(c)
         } else {
             let args = self.g.intern_tuple(&args);
             crate::ceval::need(self.g, c);
             self.const_for(c, args, ty)
-        };
-        Ok(self.pre0::<false>(e))
+        })
     }
     pub(super) fn s_call(&mut self, f: FnId, targs: &[Ty], l: &[E], ret: Ty) -> Res<E> {
         let g = self.g;
@@ -171,7 +182,7 @@ impl<'g> Fx<'g> {
                 out.copy_from_slice(&float_bits(ty, o.w.symbols.text(*s))?.to_le_bytes()[..k]);
             }
             lc::Const::Item(id, args) => {
-                let e = self.s_item(o, *id, *args, ty)?;
+                let e = self.s_item_place(o, *id, *args, ty, true)?;
                 match e.v() {
                     V::Unit => {}
                     V::S(r) if self.b.cval(r).is_some() => {
@@ -183,6 +194,11 @@ impl<'g> Fx<'g> {
                         let end = off + out.len() as u32;
                         out.copy_from_slice(&x.bytes[off as usize..end as usize]);
                         rel.extend(x.relocs.iter().filter(|r| (off..end).contains(&r.0)).map(|r| (r.0 - off + base, r.1, r.2)));
+                    }
+                    V::S(p) if rk(p) == OBJ => rel.push((base, ri(p) as u32, 0)),
+                    V::F(p, n) if rk(p) == OBJ && self.b.cval(n).is_some() => {
+                        rel.push((base, ri(p) as u32, 0));
+                        out[8..].copy_from_slice(&self.b.cval(n).unwrap().to_le_bytes());
                     }
                     _ => return no("reference to a const that is not known yet"),
                 }
@@ -303,7 +319,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         if let lc::Const::Item(id, args) = o.code.consts[c.index()].1 {
             let of = self.lty(o, o.code.consts[c.index()].0)?;
-            let e = self.s_item(o, id, args, of)?;
+            let e = self.s_item_place(o, id, args, of, true)?;
             if let V::M(p, off) | V::L(p, off) = e.v() {
                 return Ok(E::new(ty, V::S(self.addr(p, off))));
             }
