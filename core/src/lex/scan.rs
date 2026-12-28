@@ -114,7 +114,7 @@ struct Cursor {
     /// Where tokens begin that are still to be read: a run of `words`, or any other byte that is no white space.
     starts: u64,
     newlines: u64,
-    /// The end of the last token or comment.
+    /// The end of the last token or comment that may be longer than a byte.
     tail: usize,
 }
 
@@ -156,7 +156,6 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
                 self.word(state, &mut cur, st, c)?;
                 continue;
             }
-            cur.tail = st + 1;
             let next = src[st + 1];
             match c {
                 b'(' => self.open(state, &mut cur, st, k::LP),
@@ -486,6 +485,7 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
     }
 
     /// The name right before the quote or `#` at `st`, if it is not the suffix of another literal.
+    #[inline(always)]
     fn name_before(&self, n: usize, st: usize) -> Option<usize> {
         if st == self.begin || !word(self.src[st - 1]) || n > 0 && self.token(n - 1) == odd::SUFFIX {
             return None;
@@ -507,6 +507,7 @@ impl<const POS: bool, const AT: bool> Lexer<'_, POS, AT> {
         Ok(())
     }
     /// The symbol for the text `s..e` of a string literal.
+    #[inline(always)]
     fn intern_string(&self, s: usize, e: usize) -> u32 {
         self.syms.intern(key_of(self.src, s, e - s) | 1 << 63, s as u32)
     }
