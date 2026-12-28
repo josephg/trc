@@ -17,7 +17,7 @@ def main():
         for n in names:
             crate = real.Crate(t, n); bad = crate.expand()
             if bad: print(n, bad); continue
-            open(f"{t}/refused", "w").close(); first = crate.compile("core", core={"CORE_REFUSED": f"{t}/refused"}); took, why, _ = real.bodies(first[2])
+            open(f"{t}/refused", "w").close(); crate.compile("old"); first = crate.compile("core", core={"CORE_REFUSED": f"{t}/refused"}); took, why, _ = real.bodies(first[2])
             if first[0] or not took: print(f"{n} does not compile: {first[2][-3000:]}"); continue
             crate.compile("old"); print(f"== {n}: {took} bodies new, {sum(why.values())} refused, which today's reader takes at once")
             for j in THREADS:

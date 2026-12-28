@@ -19,10 +19,10 @@ def main():
         for n in sys.argv[1:]:
             c = real.Crate(t, n); bad = c.expand()
             if bad: print(n, bad); continue
-            open(f"{t}/refused", "w").close(); c.compile("core", core={"CORE_REFUSED": f"{t}/refused"}); c.compile("old")
+            open(f"{t}/refused", "w").close(); c.compile("old"); c.compile("core", core={"CORE_REFUSED": f"{t}/refused"}); c.compile("old")
             for k, new in enumerate(({}, {"DERUST_CORE": "1", "CORE_SKIP": f"{t}/refused"})):
                 w = [real.D, *c.words, *c.externs("old"), "--crate-type=lib", "-C", "borrowck=no", "-o", f"{t}/none.rlib", c.text, "-j", "1"]; e = {**os.environ, **c.env, **new}
-                s = subprocess.run(["perf", "stat", "-x,", "-e", "instructions:u,cycles:u,instructions:k,cycles:k,page-faults,cache-misses:u", *w], env=e, capture_output=True, text=True).stderr
+                s = subprocess.run(["perf", "stat", "-x,", "-e", "instructions:u,cycles:u,instructions:k,cycles:k,page-faults" + ("" if EVENT in "instructions:u cycles:u page-faults" else "," + EVENT), *w], env=e, capture_output=True, text=True).stderr
                 counted = {x[2]: int(x[1]) for x in re.finditer(r"^(\d+),,([\w:-]+)", s, re.M)}
                 for x, v in counted.items(): stat[x][k] += v
                 m = counted[EVENT] / (1 if "fault" in EVENT else 1e6); all_[k] += m
