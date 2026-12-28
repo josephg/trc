@@ -198,3 +198,21 @@ fn what_scripts_say() {
         .to_string()
         .contains("no"));
 }
+#[test]
+fn what_is_not_turned_on_need_not_be_there() {
+    // `gone` is in the lock file, but nowhere on the disk.
+    let p = alone(
+        "[dependencies]\ngone = { version = \"1\", optional = true \
+        }\n[target.'cfg(windows)'.dependencies]\ngone = \"1\"\n",
+    );
+    let gone = "[[package]]\nname = \"gone\"\nversion = \"1.0.0\"\nsource \
+        = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+    p.write("Cargo.lock", &format!("{LOCK}dependencies = [\"gone\"]\n{gone}"));
+    assert_eq!(p.plan("build").unwrap().calls.len(), 1);
+    assert!(p.error("build --features gone").contains("gone v1.0.0 is not downloaded"));
+    // Tests alone are a package too.
+    std::fs::remove_file(p.folder.join("src/main.rs")).unwrap();
+    assert!(p.error("build").contains("neither"));
+    p.write("tests/x.rs", "");
+    assert!(p.plan("build").unwrap().calls.is_empty());
+}

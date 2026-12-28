@@ -645,7 +645,7 @@ impl<'a> Manifest<'a> {
         l.extend(self.programs(package, TargetKind::Bin, found, edition, has_library)?);
         let found = self.found_in("examples");
         l.extend(self.programs(package, TargetKind::Example, found, edition, has_library)?);
-        if l.is_empty() {
+        if l.is_empty() && !self.has_tests()? {
             fail!("it has neither a library nor a program");
         }
         let script = match package.either("build").map(|i| &i.value) {
@@ -671,6 +671,12 @@ impl<'a> Manifest<'a> {
             fail!("it has `links`, but no build script");
         }
         Ok(l)
+    }
+    /// Are there tests or benchmarks? They are not built here, but a package may have nothing else.
+    fn has_tests(&self) -> Result<bool> {
+        let is_there =
+            |key: &str, folder: &str| Ok(!self.root.tables(key)?.is_empty() || !self.found_in(folder).is_empty());
+        Ok(is_there("test", "tests")? || is_there("bench", "benches")?)
     }
     fn library(&self, package: &Table<'a>, name: &str, edition: Edition) -> Result<Option<Target>> {
         let there = self.folder.join("src/lib.rs").exists() && package.truth("autolib")? != Some(false);

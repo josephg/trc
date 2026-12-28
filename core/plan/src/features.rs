@@ -100,9 +100,10 @@ impl Solver<'_> {
             return Ok(());
         }
         let package = self.packages.get(id)?;
-        for (to, i, whom) in self.dependencies(&package, id, whom)? {
+        for (to, i) in self.dependencies(&package, id, whom)? {
             let d = &package.dependencies[i];
             if !d.is_optional {
+                let whom = self.whom(to, d, whom)?;
                 let values = self.wanted(to, d)?;
                 self.package(to, whom, &values)?;
             }
@@ -151,11 +152,12 @@ impl Solver<'_> {
             .insert(name.clone());
         let waiting = self.weak.remove(&(id, whom, name.clone())).unwrap_or_default();
         let package = self.packages.get(id)?;
-        for (to, i, whom) in self.dependencies(&package, id, whom)? {
+        for (to, i) in self.dependencies(&package, id, whom)? {
             let d = &package.dependencies[i];
             if d.name != *name {
                 continue;
             }
+            let whom = self.whom(to, d, whom)?;
             for f in &waiting {
                 self.value(to, whom, &FeatureValue::parse(f))?;
             }
@@ -173,7 +175,7 @@ impl Solver<'_> {
         is_weak: bool,
     ) -> Result<()> {
         let package = self.packages.get(id)?;
-        for (to, i, their) in self.dependencies(&package, id, whom)? {
+        for (to, i) in self.dependencies(&package, id, whom)? {
             let d = &package.dependencies[i];
             if d.name != *name {
                 continue;
@@ -189,34 +191,33 @@ impl Solver<'_> {
                     self.feature(id, whom, name)?;
                 }
             }
+            let their = self.whom(to, d, whom)?;
             self.value(to, their, &FeatureValue::parse(feature))?;
         }
         Ok(())
     }
-    /// The dependencies that count: to which package, the place in the list, and for whom.
-    fn dependencies(&self, package: &Package, id: PackageId, whom: For) -> Result<Vec<(PackageId, usize, For)>> {
+    /// For whom a dependency of a package that is for `whom` gets its features. It is asked only of what is turned on:
+    /// other packages may not even be downloaded.
+    fn whom(&self, to: PackageId, d: &Dependency, whom: For) -> Result<For> {
+        let is_apart = !self.found.is_joined && whom == For::Program;
+        let for_build = is_apart && (d.kind == DependencyKind::Build || is_macro(&*self.packages.get(to)?));
+        Ok(if for_build { For::Build } else { whom })
+    }
+    /// The dependencies that count, turned on or not: to which package, and the place in the list.
+    fn dependencies(&self, package: &Package, id: PackageId, whom: For) -> Result<Vec<(PackageId, usize)>> {
         let mut l = vec![];
         for edge in self.packages.edges(id)?.iter() {
             for i in &edge.dependencies {
                 let d = &package.dependencies[*i];
-                if self.found.is_joined {
-                    l.push((edge.to, *i, whom));
-                    continue;
-                }
-                let is_build = d.kind == DependencyKind::Build;
-                let runs_on = if is_build || whom == For::Build {
-                    self.host
-                } else {
-                    self.target
+                let runs_on = match d.kind == DependencyKind::Build || whom == For::Build {
+                    true => self.host,
+                    false => self.target,
                 };
-                if d.condition.as_ref().is_some_and(|c| !c.holds(runs_on)) {
-                    continue;
+                let is_there = d.condition.as_ref().is_none_or(|c| c.holds(runs_on));
+                let is_wanted = d.kind != DependencyKind::Dev || self.with_dev;
+                if self.found.is_joined || is_there && is_wanted {
+                    l.push((edge.to, *i));
                 }
-                if d.kind == DependencyKind::Dev && !self.with_dev {
-                    continue;
-                }
-                let for_build = whom == For::Build || is_build || is_macro(&*self.packages.get(edge.to)?);
-                l.push((edge.to, *i, if for_build { For::Build } else { For::Program }));
             }
         }
         Ok(l)
