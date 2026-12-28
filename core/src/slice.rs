@@ -23,9 +23,8 @@ thread_local! {
 pub static GOES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn wanted(fx: &Fx, f: FnId) -> bool {
     is_on() && !OFF.get() && f >= fx.g.base.fns && !fx.g.fns[f].derived() && fx.pp_is_plain() && {
-        let name = fx.g.name(fx.g.fns[f].name);
-        !NOT.with(|n| n.split(',').any(|n| n == name))
-    } && !SKIPPED.contains(&f.bits())
+        NOT.with(|n| n.is_empty() || !n.split(',').any(|n| n == fx.g.name(fx.g.fns[f].name)))
+    } && (SKIPPED.is_empty() || !SKIPPED.contains(&f.bits()))
 }
 /// Switches, asked once.
 macro_rules! switches { ($($name:ident $text:literal)*) => { $(
