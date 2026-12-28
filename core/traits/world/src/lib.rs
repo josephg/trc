@@ -5,6 +5,7 @@
 pub mod asked;
 mod by_item;
 mod read;
+pub mod text;
 mod variance;
 
 use by_item::ByItem;

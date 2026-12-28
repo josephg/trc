@@ -539,7 +539,7 @@ impl World {
     }
 }
 
-fn lang_trait(name: &str) -> Option<LangTrait> {
+pub(crate) fn lang_trait(name: &str) -> Option<LangTrait> {
     Some(match name {
         "Sized" => LangTrait::Sized,
         "MetaSized" => LangTrait::MetaSized,

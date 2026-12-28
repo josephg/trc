@@ -1,7 +1,6 @@
-//! Compares the solver with both of rustc's, on questions that rustc asked in real projects. `core/traits/full.py` runs
-//! all of it; `designs/traits/lab-tuned/NOTES.md` says what the questions are.
-//!  The tables are written as the lab wrote them, so that they can be compared line by line: where they say "lab", they
-//! mean `core/traits`.
+//! Compares the solver with both of rustc's, on questions that rustc asked in real projects. `core/traits/check.py`
+//! runs all of it; `designs/traits/lab-tuned/NOTES.md` says what the questions are. The tables are written as the lab
+//! wrote them, so that they can be compared line by line: where they say "lab", they mean `core/traits`.
 mod judge;
 
 use derust_traits::{known::Rules, solve::STACK};

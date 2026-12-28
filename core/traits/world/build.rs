@@ -1,5 +1,5 @@
 //! `TRAITS_HASH`: a hash of the sources of the solver and of this crate, so that a comparison can say what it tested.
-//! `core/traits/full.py` works out the same from the files.
+//! `core/traits/check.py` works out the same from the files.
 use std::{fs, path::Path};
 
 fn add(folder: &Path, files: &mut Vec<String>) {

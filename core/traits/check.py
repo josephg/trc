@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""The whole comparison of the solver with both of rustc's, about ten minutes on leaf:
+"""Tests the solver for questions about traits.
 
-    q test -- core/traits/full.py /scratch/derust/traits/ext
+    core/traits/check.py                 its small tests, which need no data: a step of tools/check.py
+    core/traits/check.py DATA            the whole comparison with both solvers of rustc, about ten minutes: builds from this
+                                         folder, asks everything, compares each table with expected/
+    core/traits/check.py DATA --only X   only the runs whose name has X in it
+    core/traits/check.py DATA --write    writes what comes out into expected/: only when a difference is understood
 
-    core/traits/full.py DATA            builds from this folder, asks everything, compares each table with expected/
-    core/traits/full.py DATA --write    writes what comes out into expected/: only when a difference is understood
-    core/traits/full.py DATA --only X   only the runs whose name has X in it
+On leaf: q test --cores 6 -- core/traits/check.py /scratch/derust/traits/ext
 
 DATA is `ext` of the traits lab: what its driver has written about real crates, small programs and rustc's own tests, with
 rustc's answers (designs/traits/lab-tuned, `run.sh` makes it). expected/ holds the tables as the lab had them, the few known
@@ -25,7 +27,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(HERE)
 TARGET = os.environ.get("CARGO_TARGET_DIR", f"{CORE}/target")
 PROJECTS, PROGRAMS = ["out", "more-out", "third-out"], ["probes", "grown-out", "ui-out"]
-# What must have been compared at least: questions with both solvers, and pairs of impls. Together, and of no part less.
+SMALL_TESTS = 20  # so many at least
+# What must have been compared at least: questions with both solvers, and pairs of impls.
 LEAST = {"questions": 4_000_000, "pairs": 200_000}
 
 
@@ -62,19 +65,34 @@ def compared(output):
     return {"questions": questions, "pairs": pairs}
 
 
+def small_tests():
+    command = ["cargo", "test", "-p", "derust-traits", "-p", "derust-traits-world"]
+    done = subprocess.run(command, cwd=CORE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    passed = sum(int(x) for x in re.findall(r"^test result: ok\. (\d+) passed", done.stdout, re.M))
+    print(f"{passed} small tests of the solver passed")
+    if done.returncode != 0:
+        print(done.stdout[-5000:])
+        return "check.py: small tests fail"
+    if passed < SMALL_TESTS:
+        return f"check.py: only {passed} small tests, there were {SMALL_TESTS}"
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("data")
+    parser.add_argument("data", nargs="?")
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--only", default="")
     args = parser.parse_args()
+    if not args.data:
+        return small_tests()
     subprocess.run(["cargo", "build", "--release", "-q", "-p", "derust-traits-world"], cwd=CORE, check=True)
     program = f"{TARGET}/release/derust-traits-world"
     built = subprocess.run([program, "hash"], capture_output=True, text=True, check=True).stdout.strip()
     sources = hash_of_sources()
     print(f"sources {sources}, program built from {built}")
     if built != sources:
-        return "full.py: the program was built from other sources than those beside this file"
+        return "check.py: the program was built from other sources than those beside this file"
 
     os.makedirs(f"{HERE}/expected", exist_ok=True)
     total, different = {what: 0 for what in LEAST}, []
@@ -99,9 +117,9 @@ def main():
             print(done.stderr[-2000:])
     print(f"compared: {total['questions']:,} questions with both solvers of rustc, {total['pairs']:,} pairs of impls")
     if different:
-        return f"full.py: other than expected: {', '.join(different)}"
+        return f"check.py: other than expected: {', '.join(different)}"
     if not args.only and (few := [what for what, least in LEAST.items() if total[what] < least]):
-        return f"full.py: too few {' and '.join(few)} were compared; at least {LEAST}"
+        return f"check.py: too few {' and '.join(few)} were compared; at least {LEAST}"
     return None
 
 

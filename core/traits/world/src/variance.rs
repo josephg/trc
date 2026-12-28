@@ -27,6 +27,8 @@ impl World {
             let start = match name.rsplit("::").next() {
                 _ if adt.is_phantom => Variance::Covariant,
                 Some("UnsafeCell" | "UnsafePinned") if name.starts_with("core::") => Variance::Invariant,
+                // That of a world written as text.
+                _ if name == "UnsafeCell" => Variance::Invariant,
                 _ => Variance::Bivariant,
             };
             found.insert(id, vec![start; adt.params.len()].into());
