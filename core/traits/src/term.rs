@@ -1,0 +1,481 @@
+//! Types, lifetimes, constants and goals are all terms: a kind and children. Equal terms have equal numbers.
+//!  Terms without inference variables are global and shared by all threads (`Global`). A term with a variable belongs
+//! to the body that owns the variable: its number has the top bit set and means something only in the `Terms` of that
+//! body.
+use crate::{arena::Arena, ids::*, shared::Entered, shared::SharedIds};
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use std::{
+    hash::BuildHasher,
+    sync::{
+        atomic::{AtomicU64, AtomicU8, Ordering::Relaxed},
+        Mutex, OnceLock,
+    },
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct Term(u32);
+
+impl Term {
+    const LOCAL: u32 = 1 << 31;
+
+    /// Whether it has inference variables and so belongs to one body.
+    #[inline]
+    pub fn is_local(self) -> bool {
+        self.0 & Self::LOCAL != 0
+    }
+    pub(crate) fn local(place: usize) -> Self {
+        Term(place as u32 | Self::LOCAL)
+    }
+    pub(crate) fn place(self) -> usize {
+        (self.0 & !Self::LOCAL) as usize
+    }
+    pub(crate) fn bits(self) -> u32 {
+        self.0
+    }
+    pub(crate) fn from_bits(bits: u32) -> Self {
+        Term(bits)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Kind {
+    // ---- lifetimes
+    /// "Some lifetime": in an erased term, every free one.
+    Erased,
+    Static,
+    /// A lifetime parameter of the item, numbered with its other parameters, or any other lifetime with a name.
+    Named(u32),
+    LifetimeVar(u32),
+    /// Bound by the binder that is so many outwards, and which one of its lifetimes.
+    Bound(u16, u16),
+    /// A lifetime that `for<..>` has made a constant.
+    Placeholder(u32),
+
+    // ---- types. `Param` and the variables may be constants as well
+    Primitive(Primitive),
+    Adt(AdtId),
+    Foreign(ForeignId),
+    /// Of a type and a length.
+    Array,
+    Slice,
+    /// Of a lifetime and a type.
+    Ref(Mutability),
+    Pointer(Mutability),
+    Tuple,
+    /// Of what it takes and, last, what it gives back; with the number of lifetimes that it binds.
+    FnPointer(FnHeader, u16),
+    /// The type of one function, of its arguments.
+    Function(FnId),
+    /// Of the arguments of what it stands in, then its kind, signature and captures.
+    Closure(ClosureId),
+    /// Like `Closure`, with one more at the end.
+    AsyncClosure(AsyncClosureId),
+    /// Of the arguments of what it stands in, then its kind, what `resume` takes, what it yields and returns, captures.
+    Coroutine(CoroutineId),
+    /// What a coroutine keeps while it rests.
+    Witness(CoroutineId),
+    /// Of a lifetime, then `DynTrait`, `DynAssoc` and `DynAuto`.
+    Dyn,
+    /// The main trait of a `dyn` type without `Self`, and how many lifetimes its `for` binds.
+    DynTrait(TraitId, u16),
+    /// The value of an associated type, last, after its arguments without `Self`.
+    DynAssoc(AssocId, u16),
+    DynAuto(TraitId),
+    /// `<A as Trait<..>>::Name`, of the arguments of the trait, then its own.
+    Assoc(AssocId),
+    Opaque(OpaqueId),
+    Alias(AliasId),
+    Param(u32),
+    /// A type with a pattern that restricts it, by the text of the pattern.
+    Pattern(TextId),
+    UnsafeBinder(u16),
+    /// The type of something that is wrong already. It equals everything.
+    Error,
+
+    // ---- inference variables
+    TypeVar(u32),
+    IntVar(u32),
+    FloatVar(u32),
+    ConstVar(u32),
+    /// Stands for the n-th variable of a goal that is remembered within one body.
+    Slot(VarKind, u32),
+
+    // ---- constants
+    /// By its text; the child is its type.
+    Value(TextId),
+    Unevaluated(ConstId),
+
+    // ---- goals
+    /// Of `Self` and the other arguments.
+    Trait(TraitId),
+    NotTrait(TraitId),
+    /// `Assoc` first, then its value.
+    Equal,
+    /// Of two lifetimes, of which the first lives at least as long as the second.
+    Outlives,
+    TypeOutlives,
+    ConstHasType,
+    WellFormed,
+    DynCompatible(TraitId),
+    /// The first is a subtype of the second.
+    Subtype,
+    Coerce,
+    ConstEqual,
+    /// Can never be decided.
+    Ambiguous,
+    /// `for<..>` with so many lifetimes, of a goal.
+    ForAll(u16),
+    /// A goal that the solver does not handle.
+    Other,
+}
+
+impl Kind {
+    /// Whether the children stand inside a binder of this node.
+    pub fn binds(self) -> bool {
+        use Kind::*;
+        matches!(
+            self,
+            FnPointer(..) | Function(_) | DynTrait(..) | DynAssoc(..) | DynAuto(_) | UnsafeBinder(_) | ForAll(_)
+        )
+    }
+    pub fn is_lifetime(self) -> bool {
+        use Kind::*;
+        matches!(self, Erased | Static | Named(_) | LifetimeVar(_) | Bound(..) | Placeholder(_))
+    }
+    /// The number of an inference variable, which all kinds of variables share. Lifetimes are not among them.
+    pub fn variable(self) -> Option<u32> {
+        use Kind::*;
+        match self {
+            TypeVar(i) | IntVar(i) | FloatVar(i) | ConstVar(i) => Some(i),
+            _ => None,
+        }
+    }
+    /// Whether it is bound by the outermost binder that the walk has not passed.
+    pub(crate) fn bound_at(self, depth: u16) -> Option<u16> {
+        match self {
+            Kind::Bound(outwards, i) if outwards == depth => Some(i),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Mutability {
+    Not,
+    Mut,
+}
+
+/// What stands before the arguments of a function pointer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct FnHeader {
+    pub abi: TextId,
+    pub safe: bool,
+    pub variadic: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum VarKind {
+    Type,
+    Integer,
+    Float,
+    Const,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[rustfmt::skip]
+pub enum Primitive {
+    Bool, Char, Str, Never,
+    I8, I16, I32, I64, I128, Isize, U8, U16, U32, U64, U128, Usize,
+    F16, F32, F64, F128,
+}
+
+impl Primitive {
+    #[rustfmt::skip]
+    pub const ALL: [Primitive; 20] = {
+        use Primitive::*;
+        [Bool, Char, Str, Never, I8, I16, I32, I64, I128, Isize, U8, U16, U32, U64, U128, Usize, F16, F32, F64, F128]
+    };
+    const NAMES: [&'static str; 20] = [
+        "bool", "char", "str", "!", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128",
+        "usize", "f16", "f32", "f64", "f128",
+    ];
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self as usize]
+    }
+    pub fn is_integer(self) -> bool {
+        (Primitive::I8..=Primitive::Usize).contains(&self)
+    }
+    pub fn is_float(self) -> bool {
+        self >= Primitive::F16
+    }
+}
+
+/// What occurs anywhere in a term.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Flags(u16);
+
+impl Flags {
+    pub const NONE: Flags = Flags(0);
+    /// An inference variable, but not one for a lifetime.
+    pub const VAR: Flags = Flags(1);
+    pub const PARAM: Flags = Flags(1 << 1);
+    /// An associated type.
+    pub const ASSOC: Flags = Flags(1 << 2);
+    pub const OPAQUE: Flags = Flags(1 << 3);
+    pub const PLACEHOLDER: Flags = Flags(1 << 4);
+    /// A lifetime that is neither bound nor a placeholder.
+    pub const LIFETIME: Flags = Flags(1 << 5);
+    pub const NAMED: Flags = Flags(1 << 6);
+    pub const ERROR: Flags = Flags(1 << 7);
+    pub const LIFETIME_VAR: Flags = Flags(1 << 8);
+    pub const SLOT: Flags = Flags(1 << 9);
+
+    pub const fn or(self, other: Flags) -> Flags {
+        Flags(self.0 | other.0)
+    }
+    #[inline]
+    pub const fn any_of(self, others: Flags) -> bool {
+        self.0 & others.0 != 0
+    }
+
+    fn of(kind: Kind) -> Flags {
+        match kind {
+            Kind::TypeVar(_) | Kind::IntVar(_) | Kind::FloatVar(_) | Kind::ConstVar(_) => Flags::VAR,
+            Kind::Param(_) => Flags::PARAM,
+            Kind::Assoc(_) => Flags::ASSOC,
+            Kind::Opaque(_) => Flags::OPAQUE,
+            Kind::Placeholder(_) => Flags::PLACEHOLDER,
+            Kind::Named(_) => Flags::NAMED.or(Flags::LIFETIME),
+            Kind::Erased | Kind::Static => Flags::LIFETIME,
+            Kind::LifetimeVar(_) => Flags::LIFETIME_VAR.or(Flags::LIFETIME),
+            Kind::Error => Flags::ERROR,
+            Kind::Slot(..) => Flags::SLOT,
+            _ => Flags::NONE,
+        }
+    }
+}
+
+/// The parameters that something mentions, one bit for each; all from the 64th on share one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Params(u64);
+
+impl Params {
+    pub fn one(i: u32) -> Self {
+        Params(1 << i.min(63))
+    }
+    pub fn and(self, other: Self) -> Self {
+        Params(self.0 | other.0)
+    }
+    pub fn meets(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+    pub fn within(self, other: Self) -> bool {
+        self.0 & !other.0 == 0
+    }
+    /// With the `i`-th, unless it shares its bit with others.
+    pub fn with_single(self, i: u32) -> Self {
+        if i < 63 {
+            self.and(Self::one(i))
+        } else {
+            self
+        }
+    }
+}
+
+/// The children of a term. Up to five stand in the term itself, so that it fits a cache line together with the lock of
+/// its place in the table.
+#[derive(Clone, Debug)]
+pub(crate) enum Children {
+    Few(u8, [Term; Children::FEW]),
+    Many(Box<[Term]>),
+}
+
+impl Children {
+    const FEW: usize = 5;
+}
+
+impl From<&[Term]> for Children {
+    fn from(all: &[Term]) -> Self {
+        if all.len() > Self::FEW {
+            return Children::Many(all.into());
+        }
+        let mut few = [Term(0); Self::FEW];
+        few[..all.len()].copy_from_slice(all);
+        Children::Few(all.len() as u8, few)
+    }
+}
+
+impl std::ops::Deref for Children {
+    type Target = [Term];
+    #[inline]
+    fn deref(&self) -> &[Term] {
+        match self {
+            Children::Few(n, few) => &few[..*n as usize],
+            Children::Many(all) => all,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Node {
+    pub kind: Kind,
+    pub children: Children,
+    pub params: Params,
+    pub flags: Flags,
+    /// How many binders outside of it it refers to.
+    pub outer: u8,
+    /// See `marks.rs`.
+    pub marks: AtomicU8,
+    /// For a goal and an associated type: where its answer is, see `Known`. For any other type of the project: the
+    /// references to it, see `Terms::reference`. For a term of a body: what it came to be, see `Terms::resolved`.
+    pub note: AtomicU64,
+}
+
+// With the lock around it a node takes one cache line.
+const _: () = assert!(size_of::<OnceLock<Node>>() == 64);
+
+impl Node {
+    pub fn new<'a>(kind: Kind, children: &[Term], node_of: impl Fn(Term) -> &'a Node) -> Node {
+        let (mut flags, mut outer, mut params) = (Flags::of(kind), 0, Params::default());
+        for &child in children {
+            let child = node_of(child);
+            flags = flags.or(child.flags);
+            outer = outer.max(child.outer);
+            params = params.and(child.params);
+        }
+        match kind {
+            Kind::Param(i) => params = Params::one(i),
+            Kind::Bound(depth, _) => outer = depth as u8 + 1,
+            _ if kind.binds() => outer = outer.saturating_sub(1),
+            _ => {}
+        }
+        Node {
+            kind,
+            children: children.into(),
+            params,
+            flags,
+            outer,
+            marks: AtomicU8::new(0),
+            note: AtomicU64::new(0),
+        }
+    }
+    pub fn is(&self, kind: Kind, children: &[Term]) -> bool {
+        self.kind == kind && *self.children == *children
+    }
+}
+
+pub(crate) fn hash_of(kind: Kind, children: &[Term]) -> u64 {
+    FxBuildHasher.hash_one((kind, children))
+}
+
+/// The terms of the project.
+pub struct Global {
+    nodes: Arena<Node>,
+    ids: SharedIds,
+    texts: Mutex<Texts>,
+    common: OnceLock<Common>,
+}
+
+#[derive(Default)]
+struct Texts {
+    numbers: FxHashMap<Box<str>, TextId>,
+    all: Vec<Box<str>>,
+}
+
+/// Terms that are asked for everywhere.
+struct Common {
+    erased: Term,
+    unit: Term,
+    primitives: [Term; Primitive::ALL.len()],
+}
+
+impl Default for Global {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Global {
+    pub fn new() -> Self {
+        let terms = Global {
+            nodes: Arena::new(),
+            ids: SharedIds::new(),
+            texts: Mutex::default(),
+            common: OnceLock::new(),
+        };
+        let erased = terms.make(Kind::Erased, &[]);
+        let unit = terms.make(Kind::Tuple, &[]);
+        let primitives = Primitive::ALL.map(|p| terms.make(Kind::Primitive(p), &[]));
+        let _ = terms.common.set(Common { erased, unit, primitives });
+        terms
+    }
+    fn common(&self) -> &Common {
+        self.common.get().expect("made by `new`")
+    }
+    pub fn erased(&self) -> Term {
+        self.common().erased
+    }
+    /// `()`.
+    pub fn unit(&self) -> Term {
+        self.common().unit
+    }
+    pub fn primitive(&self, which: Primitive) -> Term {
+        self.common().primitives[which as usize]
+    }
+
+    #[inline]
+    pub(crate) fn node(&self, term: Term) -> &Node {
+        self.nodes.get(term.0)
+    }
+    #[inline]
+    pub fn kind(&self, term: Term) -> Kind {
+        self.node(term).kind
+    }
+    #[inline]
+    pub fn children(&self, term: Term) -> &[Term] {
+        &self.node(term).children
+    }
+    /// The term of this kind with these children, none of which belongs to a body.
+    pub fn make(&self, kind: Kind, children: &[Term]) -> Term {
+        let hash = hash_of(kind, children);
+        let same = |i| self.nodes.get(i).is(kind, children);
+        if let Some(there) = self.ids.find(hash, same) {
+            return Term(there);
+        }
+        let make = || self.nodes.push(Node::new(kind, children, |t| self.node(t)));
+        match self.ids.enter(hash, same, make) {
+            Entered::New(i) | Entered::There(i) => Term(i),
+        }
+    }
+    /// How many terms there are.
+    pub fn len(&self) -> u32 {
+        self.nodes.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn text(&self, text: &str) -> TextId {
+        let mut texts = self.texts.lock().unwrap();
+        if let Some(&there) = texts.numbers.get(text) {
+            return there;
+        }
+        let new = TextId(texts.all.len() as u32);
+        texts.all.push(text.into());
+        texts.numbers.insert(text.into(), new);
+        new
+    }
+    pub(crate) fn text_of(&self, id: TextId) -> String {
+        self.texts.lock().unwrap().all[id.0 as usize].to_string()
+    }
+
+    /// Takes away all that was noted in terms because of answers and declarations. Goes together with new tables of
+    /// `Known`.
+    pub fn forget_notes(&mut self) {
+        for i in 0..self.nodes.len() {
+            let node = self.nodes.get(i);
+            node.marks.store(0, Relaxed);
+            node.note.store(0, Relaxed);
+        }
+    }
+}
