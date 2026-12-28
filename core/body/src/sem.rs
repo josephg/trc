@@ -8,7 +8,7 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::items::*;
 use crate::problem::{Missing, Problem, Wrong};
-use crate::solve::Tri;
+use crate::solve::{Tri, Within};
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::told::PathTo;
 use crate::types::{IntTy, Ty, TyKind, Tys};
@@ -182,6 +182,12 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// Whether it has no size that is known, or is a struct with such a type at its end. rustc: `struct_tail`.
     fn ends_unsized(&mut self, ty: Ty) -> bool {
+        let mut within = Within::default();
+        let is = self.ends_unsized_within(ty, &mut within);
+        self.sol.s.endless |= within.endless;
+        is
+    }
+    fn ends_unsized_within(&mut self, ty: Ty, within: &mut Within<bool>) -> bool {
         match self.sol.ty.kind(ty) {
             TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(..) => true,
             // Only an argument can bring one in.
@@ -199,7 +205,7 @@ impl<W: Door> Check<'_, '_, W> {
                     return false;
                 };
                 let last = self.sol.inst_only(last.ty.erased, args);
-                self.ends_unsized(last)
+                within.answer(ty, false, |within| self.ends_unsized_within(last, within))
             }
             _ => false,
         }

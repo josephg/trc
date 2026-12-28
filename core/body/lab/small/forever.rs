@@ -48,6 +48,34 @@ pub mod yes {
             Num::None => &0,
         }
     }
+    pub fn part_by_name() -> &'static i32 {
+        &[1, 2][AT]
+    }
+    pub fn part_by_number(at: usize) -> &'static i32 {
+        &[1, 2][at]
+    }
+    pub fn part_of_part(at: usize) -> &'static u8 {
+        &[(1, 2u8), (3, 4)][at].1
+    }
+    pub fn part_by_pattern() -> &'static i32 {
+        let [_, ref last] = [1, 2];
+        last
+    }
+    pub fn of_part() -> &'static i32 {
+        &((1, 2).0 + 1)
+    }
+    pub fn of_element() -> &'static i32 {
+        &([1, 2][1usize] * 3)
+    }
+    pub fn copied_part() -> &'static i32 {
+        &{ (1, 2).1 }
+    }
+    pub fn variant_of_part() -> &'static u8 {
+        &((Kind::Two, 1).0 as u8)
+    }
+    pub fn low_by_minus_one() -> &'static i32 {
+        &(-200 / -1)
+    }
     pub fn number() -> &'static i32 {
         &1
     }
@@ -168,6 +196,9 @@ pub mod no {
     pub fn of_a_trait<T: Has>() {
         let x: &Option<Cell<i32>> = &T::IT;
     }
+    pub fn beside_a_cell() {
+        let x: &i32 = &(CELL, 2).1;
+    }
     pub fn dropped() {
         let x: &R = &make(1);
     }
@@ -193,7 +224,16 @@ pub mod by_value {
     pub fn divisor() -> &'static i32 {
         &(6 / N)
     }
-    pub fn element_by_name() -> &'static i32 {
-        &[1, 2][AT]
+    pub fn divided_name() -> &'static i32 {
+        &(N / -1)
+    }
+    pub fn reference_to_element() -> &'static &'static i32 {
+        &&[1, 2][AT]
+    }
+    pub fn sum_with_element() -> &'static i32 {
+        &([1, 2][AT] + 1)
+    }
+    pub fn pointer_cast() -> &'static *const u8 {
+        &(8usize as *const i32 as *const u8)
     }
 }
