@@ -17,7 +17,7 @@ const PAYLOAD: u32 = 26;
 pub fn name(sym: u32) -> Symbol {
     Symbol(sym)
 }
-fn literal(token: u32) -> Symbol {
+pub fn literal(token: u32) -> Symbol {
     Symbol(LITERAL | (token.kind() - k::INT) << PAYLOAD | token.payload())
 }
 /// Field `n` of a tuple.

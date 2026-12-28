@@ -267,6 +267,13 @@ fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
         .peekable();
     l.peek().is_some() && !l.any(on)
 }
+/// The text token that names the feature in the attribute `unstable` at `at`.
+pub fn feature_named(g: &G, (q, end): (u32, u32)) -> Option<u32> {
+    let is_feature = |x: &u32| {
+        g.tok(*x).kind() == k::IDENT && g.name(g.tok(*x).payload()) == "feature" && g.tok(*x + 2).kind() == k::STR
+    };
+    (q + 2..end).find(is_feature).map(|x| g.tok(x + 2))
+}
 /// Where attribute `name` of fn `f` is, and its end.
 #[cold]
 pub fn fn_attr(g: &G, f: FnId, name: &str) -> Option<(u32, u32)> {

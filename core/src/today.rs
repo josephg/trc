@@ -105,6 +105,8 @@ pub struct Today {
     sees: ids::Crates,
     numbers: Found<u32, String>,
     defaults: Found<(Defaults, u32), Option<Scheme>>,
+    /// Those that the crate has turned on.
+    features: OnceLock<std::collections::HashSet<String>>,
     edition: u32,
 
     /// How many rows there were when the bodies began.
@@ -208,6 +210,7 @@ impl Today {
             sees: [ids::CrateId(0), ids::CrateId(1)].into_iter().collect(),
             numbers: Found::new(),
             defaults: Found::new(),
+            features: OnceLock::new(),
             edition: g.crates.last().and_then(|c| c.edition.parse().ok()).unwrap_or(2021),
             nf,
             nc,
@@ -1077,6 +1080,10 @@ impl si::Items for G {
 }
 
 impl G {
+    /// The feature that an attribute `unstable` names.
+    fn feature(&self, attribute: Option<(u32, u32)>) -> Option<Symbol> {
+        crate::stability::feature_named(self, attribute?).map(text::literal)
+    }
     fn needs_of(&self, l: &[Bound], kinds: &[ParamKind]) -> Vec<Scheme> {
         let mut out = vec![];
         self.clauses(l, kinds, &mut out);
@@ -1251,6 +1258,7 @@ impl Door for G {
                     is_promotable: false,
                     needs: own.needs.clone(),
                     sized: self.sized_numbers(&own.generics.kinds, self.relaxed_type(a)),
+                    unstable: None,
                 };
             }
             let f = FnId::at(id.0);
@@ -1308,6 +1316,7 @@ impl Door for G {
                 variadic: x.vari,
                 is_promotable,
                 needs,
+                unstable: (f < self.base.fns).then(|| crate::stability::fn_attr(self, f, "unstable")).and_then(|a| self.feature(a)),
             }
         })
     }
@@ -1423,6 +1432,8 @@ impl Door for G {
                 generics: bi::Generics { kinds: Self::only_kinds(&kinds), outer: 0, unnamed: 0 },
                 is_static: x.kind.is_static(),
                 container,
+                // Not told: a constant's row does not lead to its attributes.
+                unstable: None,
             }
         })
     }
@@ -1510,5 +1521,11 @@ impl Door for G {
     }
     fn edition(&self) -> u32 {
         self.today().edition
+    }
+    fn has_feature(&self, name: Symbol) -> bool {
+        let on = self.today().features.get_or_init(|| {
+            self.mac.named.lock().unwrap().iter().map(|f| G::name(self, *f).to_string()).collect()
+        });
+        matches!(Door::literal(self, name).as_deref(), Some(nb::token::Literal::Str(name)) if on.contains(&**name))
     }
 }
