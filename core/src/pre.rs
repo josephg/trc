@@ -365,6 +365,7 @@ impl G {
     }
     /// Object with a key of its own.
     pub fn new_obj(&self, o: Obj) -> u32 {
+        self.objs.has_room();
         let _g = self.objlock.lock().unwrap();
         self.objs.push(ToldRef::new(Some(Box::leak(Box::new(o)))))
     }
@@ -869,7 +870,7 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
     let first = from[1].max(NBF.bits());
     g.pbatch.set_len(i0);
     // What every program reaches, first and with all that it uses: so the pages with it are few.
-    let hot: HashMap<&str, Vec<&str>> = include_str!("lib/hot.txt")
+    let hot: HashMap<&str, Vec<&str>> = include_str!("hot.txt")
         .lines()
         .map(|l| {
             let mut l = l.split(' ');

@@ -12,7 +12,7 @@
 //! - `__LINKEDIT`, for the loader: which pointers it has to fill in, the names of imports; the table of symbols; the
 //!   signature.
 use crate::memory::Stretch;
-use crate::{cg::*, glob::*, link::*, objs::*, par::par, undefined, unwind::*, util::*};
+use crate::{cg::*, glob::*, link::*, objs::*, par::par, sha::sha256, undefined, unwind::*, util::*};
 use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 const PAGE: usize = 0x4000;
@@ -457,10 +457,6 @@ fn sign(img: Stretch, at: usize, text_size: usize, uuid: usize, threads: usize) 
     let put = |at: usize, b: &[u8]| img.put(at, b);
     put(at, &bytes);
 
-    // SAFETY: every arm64 Mac has the instructions for this, and on other CPUs it looks first.
-    fn sha256<const N: usize>(pages: [&[u8]; N]) -> [[u8; 32]; N] {
-        unsafe { crate::sha::sha256_lanes(pages) }
-    }
     // Two pages at a time where that is possible: a CPU can work on both together. Says whether it did two.
     let page = |i: usize| img.part(i * PAGE, PAGE.min(at - i * PAGE));
     let hash = |i: usize| {

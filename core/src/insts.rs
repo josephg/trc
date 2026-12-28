@@ -257,6 +257,7 @@ impl G {
                 return o;
             }
         }
+        self.objs.has_room();
         let mut l = self.fnobjs.lock().unwrap();
         let (l, m) = &mut *l;
         // Those from an image are not in the map yet.
@@ -497,6 +498,7 @@ impl G {
         }
     }
     pub fn str_obj(&self, sym: u32) -> (u32, u32) {
+        self.objs.has_room();
         let mut m = self.strs.lock().unwrap();
         let o = *m.entry((sym, true)).or_insert_with(|| {
             if let Some(o) = self.made([crate::pre::STR, sym, 1, 0]) {
