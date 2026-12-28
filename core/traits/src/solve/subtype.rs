@@ -8,8 +8,7 @@
 //! - Two known types are compared part by part. Whether each `for<..>` is general enough is an answer of its own, as
 //!   rustc looks at it in some places only: see `Related::NotGeneral`.
 use super::{steps::Step, Asker, Pending};
-use crate::{items::*, term::*};
-use rustc_hash::FxHashSet;
+use crate::{few::FewMap, items::*, term::*};
 
 /// What comes up while two types are compared.
 #[derive(Default)]
@@ -17,7 +16,7 @@ struct Relating {
     /// Pairs of unbound variables that are still to be related.
     goals: Vec<Term>,
     /// Each pair of parts is compared once.
-    seen: FxHashSet<(Term, Term, u8)>,
+    seen: FewMap<(Term, Term, u8), (), 4>,
     /// Which lifetimes must live at least as long as which others, where one of them is bound by a `for<..>`.
     outlives: Vec<Outlives>,
 }
@@ -66,9 +65,11 @@ impl<'w, I: Items> Asker<'w, I> {
     /// `at`: how the two stand to each other. `Covariant`: `a` is the subtype.
     fn relate_in(&mut self, a: Term, b: Term, at: Variance, relating: &mut Relating) -> bool {
         let (a, b) = (self.shallow(a), self.shallow(b));
-        if a == b || at == Variance::Bivariant || !relating.seen.insert((a, b, at as u8)) {
+        let pair = (a, b, at as u8);
+        if a == b || at == Variance::Bivariant || relating.seen.get(pair).is_some() {
             return true;
         }
+        relating.seen.insert(pair, ());
         let kinds = (self.terms.kind(a), self.terms.kind(b));
         if kinds.0.is_lifetime() && kinds.1.is_lifetime() {
             // The longer one is the subtype.

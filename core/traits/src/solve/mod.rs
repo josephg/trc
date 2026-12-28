@@ -438,32 +438,5 @@ fn empty<A, B>(table: &mut FxHashMap<A, B>) {
     }
 }
 
-/// What parts of a type were replaced by. Mostly few, for which no memory is asked.
-#[derive(Default)]
-struct Replaced {
-    few: [Option<(Term, Term)>; Replaced::FEW],
-    many: FxHashMap<Term, Term>,
-}
-
-impl Replaced {
-    const FEW: usize = 6;
-
-    fn get(&self, term: Term) -> Option<Term> {
-        for place in &self.few {
-            match place {
-                Some((from, to)) if *from == term => return Some(*to),
-                Some(_) => {}
-                None => return None,
-            }
-        }
-        self.many.get(&term).copied()
-    }
-    fn insert(&mut self, from: Term, to: Term) {
-        match self.few.iter_mut().find(|place| place.is_none()) {
-            Some(place) => *place = Some((from, to)),
-            None => {
-                self.many.insert(from, to);
-            }
-        }
-    }
-}
+/// What parts of a type were replaced by.
+type Replaced = crate::few::FewMap<Term, Term, 6>;

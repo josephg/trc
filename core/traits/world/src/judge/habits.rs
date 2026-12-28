@@ -98,6 +98,9 @@ pub fn all(options: &Options) -> bool {
         if wants("few-bounds") {
             wrong += few_bounds(&mut world, &parts, rules);
         }
+        if wants("short-ways") {
+            wrong += short_ways(&mut world, &parts, rules);
+        }
         if wants("crates") {
             wrong += from_each_crate(&mut world, &asked, &parts, rules);
         }
@@ -209,6 +212,38 @@ fn few_bounds(world: &mut World, parts: &[Portion], rules: Rules) -> u64 {
     let mut all = Result::default();
     results.into_iter().for_each(|result| all.join(result));
     all.print("few bounds as good as all")
+}
+
+/// What is said at once of a question without variables is what working on it comes to, also if it is said again.
+fn short_ways(world: &mut World, parts: &[Portion], rules: Rules) -> u64 {
+    const FUEL: u64 = 100_000;
+    world.forget();
+    settle(world, parts, 4, rules);
+    let world = &*world;
+    let results = on_threads(4, parts, |(asked, questions)| {
+        let mut result = Result::default();
+        for question in questions.iter() {
+            let env = env_of(world, question);
+            let mut a = asker(world, asked, question, rules);
+            let goal = a.terms.erase(question.goal);
+            let Some(short) = a.known(goal, env) else {
+                continue;
+            };
+            let again = a.known(goal, env);
+            let mut b = asker(world, asked, question, rules);
+            b.settings = Settings { use_known: false, fuel: FUEL, ..Settings::default() };
+            let long = b.try_all(vec![solve::Pending::new(goal, env)]);
+            if b.counts.steps >= FUEL {
+                continue;
+            }
+            let same = again == Some(short) && short.verdict == long.verdict;
+            result.compare(same, || format!("{} {short:?} {again:?} long {long:?}", show(world, goal)));
+        }
+        result
+    });
+    let mut all = Result::default();
+    results.into_iter().for_each(|result| all.join(result));
+    all.print("short ways as good as the rules")
 }
 
 /// One answer for all crates: each crate alone, with only the impls that it sees.

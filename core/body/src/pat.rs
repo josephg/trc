@@ -278,7 +278,7 @@ impl<W: Door> Check<'_, '_, W> {
                         return match from {
                             Some(lit) => self.pat_node(Pat::Lit(lit), start),
                             None => self.pat_node(Pat::Error, start),
-                        }
+                        };
                     }
                 };
                 self.next();
@@ -467,7 +467,7 @@ impl<W: Door> Check<'_, '_, W> {
                 if subs.is_none()
                     && let Some((id, args)) = self.member_const(self_ty, of, name) =>
             {
-                return self.pat_node(Pat::Const(id, args), start)
+                return self.pat_node(Pat::Const(id, args), start);
             }
             Path0::Def(Def::Fn(_), _) => {
                 self.error(Wrong::NoPattern, start);
@@ -916,24 +916,31 @@ impl<W: Door> Check<'_, '_, W> {
             // All alternatives have the same.
             Pat::Or { subs, .. } => self.names_of(self.s.pats.list(subs)[0], out),
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } => {
-                for sub in self.subs(subs) {
-                    self.names_of(sub, out)
+                for sub in self.s.pats.list(subs) {
+                    self.names_of(*sub, out)
                 }
             }
             _ => {}
         }
     }
     pub fn binds(&self, n: PatId) -> bool {
-        let mut names = Vec::new();
-        self.names_of(n, &mut names);
-        !names.is_empty()
+        match self.s.pats[n].pat {
+            Pat::Bind { .. } => true,
+            Pat::Ref { sub, .. } => self.binds(sub),
+            // All alternatives have the same.
+            Pat::Or { subs, .. } => self.binds(self.s.pats.list(subs)[0]),
+            Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } => {
+                self.s.pats.list(subs).iter().any(|sub| self.binds(*sub))
+            }
+            _ => false,
+        }
     }
     /// It has a `ref` that is written, so a temporary that it is matched with lives as long as the variable.
     pub fn binds_by_ref(&self, n: PatId) -> bool {
         match self.s.pats[n].pat {
             Pat::Bind { by_ref, sub, .. } => by_ref.is_some() || sub.is_some_and(|sub| self.binds_by_ref(sub)),
             Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } | Pat::Or { subs, .. } => {
-                self.subs(subs).into_iter().any(|s| self.binds_by_ref(s))
+                self.s.pats.list(subs).iter().any(|s| self.binds_by_ref(*s))
             }
             _ => false,
         }

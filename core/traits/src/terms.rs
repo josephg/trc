@@ -86,7 +86,11 @@ impl<'w> Terms<'w> {
     }
     #[inline(always)]
     pub fn has(&self, term: Term, flags: Flags) -> bool {
-        let flags = if term.is_local() { flags } else { flags.without(Flags::OF_BODY) };
+        let flags = if term.is_local() {
+            flags
+        } else {
+            flags.without(Flags::OF_BODY)
+        };
         flags != Flags::NONE && self.node(term).flags.any_of(flags)
     }
     /// Whether it names a lifetime of a binder that stands outside of it.

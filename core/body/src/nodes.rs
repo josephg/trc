@@ -192,7 +192,12 @@ pub struct Nodes {
     all: Vec<NodeAt>,
     lists: Vec<NodeId>,
     params: Vec<ClosureParam>,
+    /// The lists that are being read, each behind the one that it lies in.
+    begun: Vec<NodeId>,
 }
+
+/// A list that is being read: where it begins in `begun`.
+pub struct BegunList(usize);
 
 /// How many nodes there were.
 pub struct NodeMark {
@@ -210,6 +215,7 @@ impl std::ops::Index<NodeId> for Nodes {
 
 impl Nodes {
     pub fn clear(&mut self) {
+        self.begun.clear();
         self.truncate(NodeMark { all: 0, lists: 0, params: 0 })
     }
     pub fn mark(&self) -> NodeMark {
@@ -225,9 +231,18 @@ impl Nodes {
         self.all.push(NodeAt { node, first, last });
         NodeId::new(self.all.len() - 1)
     }
-    pub fn add_list(&mut self, list: &[NodeId]) -> NodeList {
-        self.lists.extend_from_slice(list);
-        NodeList { from: (self.lists.len() - list.len()) as u32, len: list.len() as u32 }
+    /// Begins a list, whose nodes come one by one: lists that lie within it begin and end meanwhile. Behind the last
+    /// one `end_list`.
+    pub fn begin_list(&self) -> BegunList {
+        BegunList(self.begun.len())
+    }
+    pub fn put_in_list(&mut self, node: NodeId) {
+        self.begun.push(node);
+    }
+    pub fn end_list(&mut self, BegunList(from): BegunList) -> NodeList {
+        let list = NodeList { from: self.lists.len() as u32, len: (self.begun.len() - from) as u32 };
+        self.lists.extend(self.begun.drain(from..));
+        list
     }
     pub fn add_params(&mut self, params: &[ClosureParam]) -> ParamList {
         self.params.extend_from_slice(params);
