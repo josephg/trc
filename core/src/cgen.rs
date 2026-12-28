@@ -213,7 +213,8 @@ impl Fx<'_> {
     }
     /// May a constant argument be of this type, which is no number? One of an enum without fields is the number of the
     /// variant, others are `Tk::Val(type, tuple, 0)`, where the tuple has a constant for each field, after the variant
-    /// of an enum. See `ceval::Unnamed::argument`. (That it derives `ConstParamTy` is not checked, but it must derive `PartialEq`.)
+    /// of an enum. See `ceval::Unnamed::argument`. (That it derives `ConstParamTy` is not checked, but it must derive
+    /// `PartialEq`.)
     #[cold]
     fn adt_const(&self, ty: Ty) -> bool {
         let g = self.g;
