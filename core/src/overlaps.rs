@@ -412,7 +412,7 @@ pub fn cands(g: &G, fx: &mut Fx, clash: &[(Ty, u32, Def)]) -> Vec<(Def, Def, u32
     bad.sort_unstable();
     // Two expansions of a `macro m() {}` do not mean the same by a name.
     let is_other = |at: u32, other: u32| {
-        let is_modern = |q: u32| g.ctx(q) != 0 && of_modern_macro(g, q);
+        let is_modern = |q: u32| g.ctx(q).is_some() && of_modern_macro(g, q);
         g.feat(mac::DECL) && g.ctx(at) != g.ctx(other) && (is_modern(at) || is_modern(other))
     };
     for (_, name, at, other) in bad.into_iter().filter(|x| !is_other(x.2, x.3)) {

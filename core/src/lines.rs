@@ -11,10 +11,11 @@ use crate::{
     lex::{k, odd},
     link::Batch,
     load::X0,
-    mac::{CTX, PTOKS},
+    mac::PTOKS,
     memory::Stretch,
     par,
     places::pn,
+    side::Origin,
     symbols::{Symbol, Symbols},
     HashMap,
 };
@@ -627,8 +628,10 @@ impl G {
                 return f;
             }
             // What a macro wrote is where it was called.
-            let w = self.sidew(at);
-            at = if w & CTX == 0 { w } else { self.tok(w & !CTX) };
+            at = match self.origin(at) {
+                Origin::Place(from) => from,
+                Origin::Body(c) => self.call_of(c),
+            };
         }
     }
     #[cold]

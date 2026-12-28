@@ -1073,7 +1073,7 @@ pub struct Room {
     /// Bounds of the signatures read so far, and whose they are: (fn, start, count).
     pub sigb: Vec<Bound>,
     pub sigf: Vec<(FnId, u32, u32)>,
-    hy: Box<std::collections::HashMap<(u32, u32), u32, Bh>>,
+    hy: Box<std::collections::HashMap<(u32, crate::side::Context), u32, Bh>>,
 }
 
 const NCB: u32 = 11;

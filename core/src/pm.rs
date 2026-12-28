@@ -7,8 +7,9 @@ use crate::load::X0;
 use crate::{
     glob::*,
     lex::*,
-    mac::{Macro, Native, CTX, RAW},
+    mac::{Macro, Native},
     memory::map_shared,
+    side::{Context, Origin, Side},
 };
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
@@ -312,7 +313,14 @@ static KIDS: Mutex<Vec<(String, Slot)>> = Mutex::new(vec![]);
 /// Tokens as they go into an expansion, with their spans.
 pub struct Made {
     pub t: Vec<u32>,
-    pub s: Vec<u32>,
+    pub s: Vec<Site>,
+}
+/// The span of a token that a macro sent: the call for 0, the macro for 1 and 2, or from `SITES` on a token that it
+/// got. And is it a name with an `r#`?
+#[derive(Clone, Copy)]
+pub struct Site {
+    pub at: u32,
+    pub is_raw: bool,
 }
 /// What the macros made, by the call (see `X::place`) and the macro: each is called once, by the walk in order.rs, and
 /// what they made is read as often as it takes.
@@ -331,9 +339,9 @@ pub fn made(p: u32) -> Option<(u32, u64)> {
         .filter(|x| p < x.1 .0)
         .map(|(s, x)| (*s, x.1))
 }
-/// What macros of crates of another edition made: where it starts and ends, their edition, and the word that `side`
-/// gives for `call_site`.
-static EDITIONS: RwLock<BTreeMap<u32, (u32, &'static str, u32)>> = RwLock::new(BTreeMap::new());
+/// What macros of crates of another edition made: where it starts and ends, their edition, and where a token of
+/// `call_site` is from.
+static EDITIONS: RwLock<BTreeMap<u32, (u32, &'static str, Origin)>> = RwLock::new(BTreeMap::new());
 static ANY_EDITION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Notes the expansion of `m` at `s..e` for the call at `call`.
 pub fn note_edition(g: &G, m: &Macro, s: u32, e: u32, call: u32) {
@@ -353,7 +361,7 @@ pub fn note_edition(g: &G, m: &Macro, s: u32, e: u32, call: u32) {
     if let Some((_, x)) = l.range_mut(..s).next_back() {
         x.0 = x.0.min(s);
     }
-    l.insert(s, (e, y, side(g, call, 0, &[], &[], 0)));
+    l.insert(s, (e, y, g.origin(call)));
     ANY_EDITION.store(true, Relaxed);
 }
 #[inline]
@@ -378,9 +386,9 @@ pub fn edition(g: &G, mut q: u32) -> Option<&'static str> {
     }
     let l = EDITIONS.read().unwrap_or_else(|e| e.into_inner());
     while q >= X0 {
-        let w = g.sidew(q);
+        let from = g.origin(q);
         if let Some((_, x)) = l.range(..=q).next_back() {
-            if q < x.0 && (w == x.2 || w & CTX != 0) {
+            if q < x.0 && (from == x.2 || from.context().is_some()) {
                 return Some(x.1);
             }
         }
@@ -886,9 +894,10 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
         let (w, s) = (f.t[i], Some(f.s[i] & !CLOSE).filter(|s| *s < SITES + n as u32).unwrap_or(0));
         let x = w >> 3;
         i += 1;
+        let site = Site { at: s, is_raw: false };
         let mut put = |t: u32| {
             o.t.push(t);
-            o.s.push(s);
+            o.s.push(site);
         };
         match w & 7 {
             W_IDENT | W_RAW => {
@@ -919,7 +928,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                     t
                 };
                 o.t.push(t);
-                o.s.push(if raw { s | RAW } else { s });
+                o.s.push(Site { at: s, is_raw: raw });
             }
             W_LIT => {
                 let Some(t) = k.texts.get_mut(x as usize) else {
@@ -936,7 +945,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                     if !suffixed(g, a, b, s, &t.t) {
                         return bad("a literal with a suffix of its own");
                     }
-                    *o.s.last_mut().unwrap() += 1;
+                    o.s.last_mut().unwrap().at += 1;
                 }
             }
             W_OPEN => {
@@ -951,7 +960,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                 open.push((o.t.len(), d));
                 if d != 3 {
                     o.t.push(*[k::LP, k::LC, k::LB].get(d as usize).unwrap_or(&k::NTO));
-                    o.s.push(s);
+                    o.s.push(site);
                 }
             }
             W_CLOSE => {
@@ -1005,7 +1014,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                 if let Some(second) = second {
                     i += 1;
                     o.t.extend([t, second]);
-                    o.s.extend([s, s]);
+                    o.s.extend([site, site]);
                     continue;
                 }
                 // What the lexer calls an identifier before a `!`.
@@ -1017,7 +1026,7 @@ fn decode(g: &G, k: &mut Kid, f: &Frame, a: &[u32], b: &[u32]) -> Result<Made, S
                     }
                 }
                 o.t.push(t);
-                o.s.push(s);
+                o.s.push(site);
             }
             _ => return bad("an unknown kind of token"),
         }
@@ -1336,19 +1345,16 @@ fn ask(g: &G, k: &mut Kid, m: &Macro, call: u32, kind: u32, a: &[u32], b: &[u32]
         }
     }
 }
-/// The side word of each token of an answer, for `X::foreign`: from where it is in the call, or what `site` says.
-/// With `RAW` that is said of the token, too.
-pub fn side(g: &G, call: u32, own: u32, a: &[u32], b: &[u32], s: u32) -> u32 {
-    let at = |q: u32| if q < X0 { q } else { g.sidew(q) };
-    let (raw, s) = (s & RAW, s & !RAW);
-    let side = match s {
-        0 => at(call),
-        1 | 2 => CTX | own,
+/// What is beside a token of an answer, for `X::foreign`: `own` is the context of the expansion.
+pub fn side(g: &G, call: u32, own: Context, a: &[u32], b: &[u32], s: Site) -> Side {
+    let origin = match s.at {
+        0 => g.origin(call),
+        1 | 2 => Origin::Body(own),
         _ => {
-            let i = (s - SITES) as usize;
-            at(if i < a.len() { a[i] } else { b[i - a.len()] })
+            let i = (s.at - SITES) as usize;
+            g.origin(if i < a.len() { a[i] } else { b[i - a.len()] })
         }
     };
-    side | raw
+    Side { origin, is_raw: s.is_raw }
 }
 use std::sync::atomic::Ordering::Relaxed;

@@ -8,7 +8,6 @@ use crate::ir::{fold, op, ri, rk, Ref, ADDR, BIG, IMM, LOC, MEM, NOREF, TMP};
 use crate::lex::Token;
 use crate::lex::{k, kw, s};
 use crate::load::X0;
-use crate::mac::CTX;
 
 /// Such an operation: instruction `at`, written at token `q`, of `a` and `b`, which hold `x` and `y`; `a` is `NOREF` if
 /// it does not matter.
@@ -322,12 +321,8 @@ fn declared(g: &G, from: u32, n: u32) -> Option<u32> {
         let t = g.tok(q);
         if t == kw(s::FN) || matches!(t.kind(), k::EOF) {
             // An argument of a macro, as of `println!`, is a copy in its expansion: the `let` is where it is written.
-            let written = if from < X0 { CTX } else { g.sidew(from) };
-            return if written & CTX == 0 {
-                declared(g, written, n)
-            } else {
-                None
-            };
+            let written = Some(from).filter(|from| *from >= X0).and_then(|from| g.origin(from).place());
+            return written.and_then(|written| declared(g, written, n));
         }
         if t == n && (g.tok(q - 1) == kw(s::LET) || g.tok(q - 1) == kw(s::MUT) && g.tok(q - 2) == kw(s::LET)) {
             return Some(q + 1);
