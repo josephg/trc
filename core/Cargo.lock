@@ -28,6 +28,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "derust-traits-world"
+version = "0.1.0"
+dependencies = [
+ "derust-traits",
+ "rustc-hash",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

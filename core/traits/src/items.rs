@@ -169,8 +169,8 @@ pub struct Adt {
     pub is_phantom: bool,
     pub is_manually_drop: bool,
     pub has_unsafe_fields: bool,
-    /// How many of its arguments count for the question whose type it is: some if it is `#[fundamental]`.
-    pub fundamental: usize,
+    /// `#[fundamental]`, like `Box`: for the question whose type it is, its first type argument counts as well.
+    pub is_fundamental: bool,
     pub params: Box<[ParamKind]>,
     /// By argument.
     pub variances: Box<[Variance]>,
