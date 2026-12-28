@@ -1,12 +1,17 @@
-//! Checks the bodies of one crate and compares them with rustc, or measures the time.
+//! Checks the bodies of one crate and compares them with rustc.
 //!
-//!     joined DIR CRATE check [--show N] [--only TEXT]
-//!     joined DIR CRATE spoil              one fact of rustc's changed in each body: all must be found wrong
-//!     joined DIR CRATE code               for each body a number made of all its instructions, with types by what they
+//!     derust-body-lab DIR CRATE check [--show N] [--only TEXT]
+//!     derust-body-lab DIR CRATE spoil              one fact of rustc's changed in each body: all must be found wrong
+//!     derust-body-lab DIR CRATE code               for each body a number made of all its instructions, with types by
+//!     what they
 //!     are: the same for two builds that write the same
-//!     joined DIR CRATE count ROUNDS       all bodies so many times, for `perf stat`
+//!     derust-body-lab DIR CRATE count ROUNDS       all bodies so many times, for `perf stat`
+//!     derust-body-lab DIR CRATE read LEAST FILE..       reads forms of Rust, for their syntax alone: see `forms.rs`
 mod compare;
+mod forms;
+mod growth;
 mod load;
+mod order;
 mod world;
 
 use compare::differ;
@@ -41,6 +46,10 @@ fn run(args: &[String]) {
         Ok(both) => both,
         Err(why) => return eprintln!("{}: {why}", args[1]),
     };
+    if args[2] == "read" {
+        let least = args[3].parse().expect("the least number of forms");
+        std::process::exit(i32::from(!forms::read(world, least, &args[4..])));
+    }
     let mut facts = 0;
     for (n, body) in said.iter_mut().enumerate() {
         facts += body.exprs.len() + body.binds.len() + body.calls.len() + body.closures.len();
@@ -154,10 +163,13 @@ fn run(args: &[String]) {
         "code" => {
             std::panic::set_hook(Box::new(|_| {}));
             let mut worker = Worker::new(&world);
+            let (mut flags, mut nodes) = (0, 0);
             for body in world.bodies() {
                 let text =
                     catch_unwind(AssertUnwindSafe(|| worker.check(body, None))).map(|checked| match checked.verdict {
                         Verdict::Code(mut code) => {
+                            flags += code.fns.iter().map(|f| f.flags()).sum::<usize>();
+                            nodes += code.fns.iter().map(|f| f.drops.len()).sum::<usize>();
                             with_terms(&world, &mut code);
                             // As the lab wrote it.
                             written(&world, &format!("Some({code:?}) []").replace(", tys: []", ""))
@@ -182,7 +194,14 @@ fn run(args: &[String]) {
                     println!("{text}")
                 }
             }
+            println!("in all {flags} flags and {nodes} nodes for drops")
         }
+        "order" => {
+            let wanted = std::fs::read_to_string(&args[3]).expect("the order of rustc's programs");
+            let mut worker = Worker::new(&world);
+            std::process::exit(i32::from(!order::compare(&world, &wanted, |body| worker.check(body, None))));
+        }
+        "grow" => std::process::exit(i32::from(!growth::grow(world))),
         "count" => {
             // All bodies so many times, for `perf stat`; none with 0, which costs what loading costs.
             let rounds: usize = args[3].parse().expect("a number of rounds");

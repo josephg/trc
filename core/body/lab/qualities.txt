@@ -1,0 +1,229 @@
+# Written by qualities.py. `qualities`: has the value a cell in it, something to drop?
+promotable core::mem::align_of
+promotable core::mem::size_of
+promotable core::num::{impl#0}::max_value
+promotable core::num::{impl#0}::min_value
+promotable core::num::{impl#10}::max_value
+promotable core::num::{impl#10}::min_value
+promotable core::num::{impl#11}::max_value
+promotable core::num::{impl#11}::min_value
+promotable core::num::{impl#1}::max_value
+promotable core::num::{impl#1}::min_value
+promotable core::num::{impl#2}::max_value
+promotable core::num::{impl#2}::min_value
+promotable core::num::{impl#3}::max_value
+promotable core::num::{impl#3}::min_value
+promotable core::num::{impl#4}::max_value
+promotable core::num::{impl#4}::min_value
+promotable core::num::{impl#5}::max_value
+promotable core::num::{impl#5}::min_value
+promotable core::num::{impl#6}::max_value
+promotable core::num::{impl#6}::min_value
+promotable core::num::{impl#7}::max_value
+promotable core::num::{impl#7}::min_value
+promotable core::num::{impl#8}::max_value
+promotable core::num::{impl#8}::min_value
+promotable core::num::{impl#9}::max_value
+promotable core::num::{impl#9}::min_value
+promotable core::ops::range::{impl#37}::new
+promotable core::ops::range::{impl#7}::new
+promotable core::ptr::null
+promotable core::ptr::null_mut
+promotable core::task::wake::{impl#0}::new
+promotable core::task::wake::{impl#10}::new
+promotable core::task::wake::{impl#1}::new
+promotable core::task::wake::{impl#3}::new
+qualities arrayvec::utils::{impl#0}::ARRAY 1 0
+qualities arrayvec::utils::{impl#0}::VALUE 1 0
+qualities axum::response::sse::{impl#5}::DEFAULT_KEEP_ALIVE 1 1
+qualities axum::routing::route::set_content_length::ZERO 1 1
+qualities bevy_ecs::error::bevy_error::SKIP_NORMAL_BACKTRACE::__RUST_STD_INTERNAL_INIT 1 0
+qualities bevy_ecs::label::_ 0 0
+qualities bevy_ecs::label::_#1 0 0
+qualities bevy_ecs::system::system_param::{impl#75}::EMPTY 0 0
+qualities bevy_tasks::single_threaded_task_pool::LOCAL_EXECUTOR::__RUST_STD_INTERNAL_INIT 1 1
+qualities concurrent_queue::unbounded::{impl#0}::UNINIT 1 0
+qualities core::async_iter::async_iter::{impl#2}::FINISHED 0 0
+qualities core::async_iter::async_iter::{impl#2}::PENDING 0 0
+qualities core::core_arch::simd::{impl#13}::ZERO 1 0
+qualities core::core_arch::simd::{impl#14}::ZERO 1 0
+qualities core::io::error::{impl#1}::INVALID_UTF8 0 1
+qualities core::io::error::{impl#1}::NO_ADDRESSES 0 1
+qualities core::io::error::{impl#1}::READ_EXACT_EOF 0 1
+qualities core::io::error::{impl#1}::UNKNOWN_THREAD_COUNT 0 1
+qualities core::io::error::{impl#1}::UNSUPPORTED_PLATFORM 0 1
+qualities core::io::error::{impl#1}::WRITE_ALL_EOF 0 1
+qualities core::io::error::{impl#1}::ZERO_TIMEOUT 0 1
+qualities core::sync::atomic::ATOMIC_BOOL_INIT 1 0
+qualities core::sync::atomic::ATOMIC_ISIZE_INIT 1 0
+qualities core::sync::atomic::ATOMIC_USIZE_INIT 1 0
+qualities crossbeam_utils::atomic::atomic_cell::lock::L 1 0
+qualities foldhash::seed::gen_per_hasher_seed::PER_HASHER_NONDETERMINISM::__RUST_STD_INTERNAL_INIT 1 0
+qualities http::header::name::ACCEPT 0 0
+qualities http::header::name::ACCEPT_CHARSET 0 0
+qualities http::header::name::ACCEPT_ENCODING 0 0
+qualities http::header::name::ACCEPT_LANGUAGE 0 0
+qualities http::header::name::ACCEPT_RANGES 0 0
+qualities http::header::name::ACCESS_CONTROL_ALLOW_CREDENTIALS 0 0
+qualities http::header::name::ACCESS_CONTROL_ALLOW_HEADERS 0 0
+qualities http::header::name::ACCESS_CONTROL_ALLOW_METHODS 0 0
+qualities http::header::name::ACCESS_CONTROL_ALLOW_ORIGIN 0 0
+qualities http::header::name::ACCESS_CONTROL_EXPOSE_HEADERS 0 0
+qualities http::header::name::ACCESS_CONTROL_MAX_AGE 0 0
+qualities http::header::name::ACCESS_CONTROL_REQUEST_HEADERS 0 0
+qualities http::header::name::ACCESS_CONTROL_REQUEST_METHOD 0 0
+qualities http::header::name::AGE 0 0
+qualities http::header::name::ALLOW 0 0
+qualities http::header::name::ALT_SVC 0 0
+qualities http::header::name::AUTHORIZATION 0 0
+qualities http::header::name::CACHE_CONTROL 0 0
+qualities http::header::name::CACHE_STATUS 0 0
+qualities http::header::name::CDN_CACHE_CONTROL 0 0
+qualities http::header::name::CONNECTION 0 0
+qualities http::header::name::CONTENT_DISPOSITION 0 0
+qualities http::header::name::CONTENT_ENCODING 0 0
+qualities http::header::name::CONTENT_LANGUAGE 0 0
+qualities http::header::name::CONTENT_LENGTH 0 0
+qualities http::header::name::CONTENT_LOCATION 0 0
+qualities http::header::name::CONTENT_RANGE 0 0
+qualities http::header::name::CONTENT_SECURITY_POLICY 0 0
+qualities http::header::name::CONTENT_SECURITY_POLICY_REPORT_ONLY 0 0
+qualities http::header::name::CONTENT_TYPE 0 0
+qualities http::header::name::COOKIE 0 0
+qualities http::header::name::DATE 0 0
+qualities http::header::name::DNT 0 0
+qualities http::header::name::ETAG 0 0
+qualities http::header::name::EXPECT 0 0
+qualities http::header::name::EXPIRES 0 0
+qualities http::header::name::FORWARDED 0 0
+qualities http::header::name::FROM 0 0
+qualities http::header::name::HOST 0 0
+qualities http::header::name::IF_MATCH 0 0
+qualities http::header::name::IF_MODIFIED_SINCE 0 0
+qualities http::header::name::IF_NONE_MATCH 0 0
+qualities http::header::name::IF_RANGE 0 0
+qualities http::header::name::IF_UNMODIFIED_SINCE 0 0
+qualities http::header::name::LAST_MODIFIED 0 0
+qualities http::header::name::LINK 0 0
+qualities http::header::name::LOCATION 0 0
+qualities http::header::name::MAX_FORWARDS 0 0
+qualities http::header::name::ORIGIN 0 0
+qualities http::header::name::PRAGMA 0 0
+qualities http::header::name::PROXY_AUTHENTICATE 0 0
+qualities http::header::name::PROXY_AUTHORIZATION 0 0
+qualities http::header::name::PUBLIC_KEY_PINS 0 0
+qualities http::header::name::PUBLIC_KEY_PINS_REPORT_ONLY 0 0
+qualities http::header::name::RANGE 0 0
+qualities http::header::name::REFERER 0 0
+qualities http::header::name::REFERRER_POLICY 0 0
+qualities http::header::name::REFRESH 0 0
+qualities http::header::name::RETRY_AFTER 0 0
+qualities http::header::name::SEC_WEBSOCKET_ACCEPT 0 0
+qualities http::header::name::SEC_WEBSOCKET_EXTENSIONS 0 0
+qualities http::header::name::SEC_WEBSOCKET_KEY 0 0
+qualities http::header::name::SEC_WEBSOCKET_PROTOCOL 0 0
+qualities http::header::name::SEC_WEBSOCKET_VERSION 0 0
+qualities http::header::name::SERVER 0 0
+qualities http::header::name::SET_COOKIE 0 0
+qualities http::header::name::STRICT_TRANSPORT_SECURITY 0 0
+qualities http::header::name::TE 0 0
+qualities http::header::name::TRAILER 0 0
+qualities http::header::name::TRANSFER_ENCODING 0 0
+qualities http::header::name::UPGRADE 0 0
+qualities http::header::name::UPGRADE_INSECURE_REQUESTS 0 0
+qualities http::header::name::USER_AGENT 0 0
+qualities http::header::name::VARY 0 0
+qualities http::header::name::VIA 0 0
+qualities http::header::name::WARNING 0 0
+qualities http::header::name::WWW_AUTHENTICATE 0 0
+qualities http::header::name::X_CONTENT_TYPE_OPTIONS 0 0
+qualities http::header::name::X_DNS_PREFETCH_CONTROL 0 0
+qualities http::header::name::X_FRAME_OPTIONS 0 0
+qualities http::header::name::X_XSS_PROTECTION 0 0
+qualities http::method::{impl#0}::CONNECT 0 0
+qualities http::method::{impl#0}::DELETE 0 0
+qualities http::method::{impl#0}::GET 0 0
+qualities http::method::{impl#0}::HEAD 0 0
+qualities http::method::{impl#0}::OPTIONS 0 0
+qualities http::method::{impl#0}::PATCH 0 0
+qualities http::method::{impl#0}::POST 0 0
+qualities http::method::{impl#0}::PUT 0 0
+qualities http::method::{impl#0}::QUERY 0 0
+qualities http::method::{impl#0}::TRACE 0 0
+qualities http::uri::scheme::{impl#0}::HTTP 0 0
+qualities http::uri::scheme::{impl#0}::HTTPS 0 0
+qualities lock_api::remutex::{impl#2}::INIT 1 1
+qualities mime::APPLICATION_JAVASCRIPT 0 0
+qualities mime::APPLICATION_JAVASCRIPT_UTF_8 0 0
+qualities mime::APPLICATION_JSON 0 0
+qualities mime::APPLICATION_MSGPACK 0 0
+qualities mime::APPLICATION_OCTET_STREAM 0 0
+qualities mime::APPLICATION_PDF 0 0
+qualities mime::APPLICATION_WWW_FORM_URLENCODED 0 0
+qualities mime::FONT_WOFF 0 0
+qualities mime::FONT_WOFF2 0 0
+qualities mime::IMAGE_BMP 0 0
+qualities mime::IMAGE_GIF 0 0
+qualities mime::IMAGE_JPEG 0 0
+qualities mime::IMAGE_PNG 0 0
+qualities mime::IMAGE_STAR 0 0
+qualities mime::IMAGE_SVG 0 0
+qualities mime::MULTIPART_FORM_DATA 0 0
+qualities mime::STAR_STAR 0 0
+qualities mime::TEXT_CSS 0 0
+qualities mime::TEXT_CSS_UTF_8 0 0
+qualities mime::TEXT_CSV 0 0
+qualities mime::TEXT_CSV_UTF_8 0 0
+qualities mime::TEXT_EVENT_STREAM 0 0
+qualities mime::TEXT_HTML 0 0
+qualities mime::TEXT_HTML_UTF_8 0 0
+qualities mime::TEXT_JAVASCRIPT 0 0
+qualities mime::TEXT_JAVSCRIPT 0 0
+qualities mime::TEXT_PLAIN 0 0
+qualities mime::TEXT_PLAIN_UTF_8 0 0
+qualities mime::TEXT_STAR 0 0
+qualities mime::TEXT_TAB_SEPARATED_VALUES 0 0
+qualities mime::TEXT_TAB_SEPARATED_VALUES_UTF_8 0 0
+qualities mime::TEXT_VCARD 0 0
+qualities mime::TEXT_XML 0 0
+qualities num_complex::{impl#26}::ZERO 1 1
+qualities num_complex::{impl#27}::ZERO 1 1
+qualities num_complex::{impl#29}::I 1 1
+qualities num_complex::{impl#29}::ONE 1 1
+qualities num_complex::{impl#30}::ONE 1 1
+qualities num_rational::{impl#20}::ZERO 1 1
+qualities num_rational::{impl#21}::ZERO 1 1
+qualities num_rational::{impl#23}::ONE 1 1
+qualities num_rational::{impl#24}::ONE 1 1
+qualities num_traits::identities::{impl#1}::ZERO 1 1
+qualities num_traits::identities::{impl#3}::ONE 1 1
+qualities parking_lot::raw_fair_mutex::{impl#0}::INIT 1 0
+qualities parking_lot::raw_mutex::{impl#0}::INIT 1 0
+qualities parking_lot::raw_rwlock::{impl#0}::INIT 1 0
+qualities proc_macro::bridge::client::state::BRIDGE_STATE::__RUST_STD_INTERNAL_INIT 1 0
+qualities proc_macro::bridge::server::ALREADY_RUNNING_SAME_THREAD::__RUST_STD_INTERNAL_INIT 1 0
+qualities rayon_core::registry::WORKER_THREAD_STATE::__RUST_STD_INTERNAL_INIT 1 0
+qualities rayon_core::registry::{impl#6}::in_worker_cold::LOCK_LATCH::__RUST_STD_INTERNAL_INIT 1 0
+qualities serde_json::value::{impl#4}::default::DEFAULT 0 0
+qualities serde_json::value::{impl#9}::default::DEFAULT 0 0
+qualities spin::once::{impl#5}::INIT 1 1
+qualities std::io::stdio::OUTPUT_CAPTURE::__RUST_STD_INTERNAL_INIT 1 1
+qualities std::panicking::panic_count::LOCAL_PANIC_COUNT::__RUST_STD_INTERNAL_INIT 1 0
+qualities std::sync::once::ONCE_INIT 1 0
+qualities std::sys::fs::common::NOT_FILE_ERROR 0 1
+qualities std::sys::helpers::small_c_string::NUL_ERR 0 1
+qualities std::thread::spawnhook::SPAWN_HOOKS::__RUST_STD_INTERNAL_INIT 1 1
+qualities syn::expr::{impl#2}::PLACEHOLDER 0 1
+qualities syn::expr::{impl#3}::PLACEHOLDER 0 1
+qualities thread_local::thread_id::THREAD::__RUST_STD_INTERNAL_INIT 1 0
+qualities thread_local::thread_id::THREAD_GUARD::__RUST_STD_INTERNAL_INIT 1 1
+qualities thread_local::{impl#5}::NULL_BUCKET 1 0
+qualities time::serde::DATE_FORMAT 0 1
+qualities time::serde::OFFSET_DATE_TIME_FORMAT 0 1
+qualities time::serde::PLAIN_DATE_TIME_FORMAT 0 1
+qualities time::serde::TIME_FORMAT 0 1
+qualities time::serde::UTC_DATE_TIME_FORMAT 0 1
+qualities time::serde::UTC_OFFSET_FORMAT 0 1
+qualities tokio::runtime::context::CONTEXT::__RUST_STD_INTERNAL_INIT 1 1
+qualities tokio::task::local::CURRENT::__RUST_STD_INTERNAL_INIT 1 1
+qualities tracing_core::dispatcher::CURRENT_STATE::__RUST_STD_INTERNAL_INIT 1 1

@@ -225,9 +225,79 @@ impl<'g> Fx<'g> {
                 let V::S(p) = self.s_lent_constant(o, ty, *c)?.v() else { return no("reference to a constant") };
                 rel.push((base, ri(p) as u32, 0));
             }
+            lc::Const::Repeat(c) => {
+                let Some(Tk::Array(of, _)) = g.itself(ty) else { return no("repeat") };
+                let size = g.layout(of).size as usize;
+                for at in (0..out.len()).step_by(size.max(1)) {
+                    self.s_bytes(o, *c, &mut out[at..at + size], base + at as u32, rel)?;
+                }
+            }
+            lc::Const::Field { of, field } => {
+                let whole = self.lty(o, o.code.consts[of.index()].0)?;
+                let (mut b, mut inner) = (vec![0; g.layout(whole).size as usize], vec![]);
+                self.s_bytes(o, *of, &mut b, 0, &mut inner)?;
+                let at = g.field_off(whole, self.s_field(whole, 0, *field)?.0) as usize;
+                out.copy_from_slice(&b[at..at + out.len()]);
+                let within = |r: &&(u32, u32, u32)| (at..at + out.len()).contains(&(r.0 as usize));
+                rel.extend(inner.iter().filter(within).map(|r| (r.0 - at as u32 + base, r.1, r.2)));
+            }
+            lc::Const::Un { not, of } => {
+                let (of, v) = self.s_number(o, *of)?;
+                let top = 1u128 << (8 * out.len() - 1);
+                let v = match (*not, is_float(of)) {
+                    (true, _) if of == t::BOOL => v ^ 1,
+                    (true, _) => !v,
+                    (_, true) => v ^ top,
+                    _ => v.wrapping_neg(),
+                };
+                let k = out.len();
+                out.copy_from_slice(&v.to_le_bytes()[..k]);
+            }
+            lc::Const::Bin { op, sides } => {
+                let ((of, a), (_, b)) = (self.s_number(o, sides[0])?, self.s_number(o, sides[1])?);
+                let op = operator(*op).wraps();
+                let v = if is_float(of) {
+                    if !matches!(of, t::F32 | t::F64) {
+                        return no("a computed constant of f16 or f128");
+                    }
+                    fold(op, a as i64, b as i64, g.layout(of).kind).map(|v| v as u128)
+                } else if matches!(op, op::SHL | op::SHR) {
+                    wide::fold128(op, a, b & (8 * g.layout(of).size as u128 - 1), is_signed(of))
+                } else {
+                    wide::fold128(op, a, b, is_signed(of))
+                };
+                let k = out.len();
+                out.copy_from_slice(&v.ok_or("a computed constant that panics")?.to_le_bytes()[..k]);
+            }
+            lc::Const::Cast(of) => {
+                let (of, v) = self.s_number(o, *of)?;
+                let v = if !is_float(of) && !is_float(ty) {
+                    v
+                } else if wide::is_wide(of) || wide::is_wide(ty) || is_soft(of) || is_soft(ty) {
+                    return no("a computed cast of an odd type");
+                } else {
+                    fcast(v as i64, g.layout(of).kind, g.layout(ty).kind) as u128
+                };
+                let k = out.len();
+                out.copy_from_slice(&v.to_le_bytes()[..k]);
+            }
+            lc::Const::Coerce { .. } => return no("a constant that is coerced"),
+            lc::Const::Call { .. } => return no("a constant that a fn gives"),
             lc::Const::Param(_) | lc::Const::Format => return no("reference to a constant that an instance tells"),
         }
         Ok(())
+    }
+    /// The type of a constant that is a number, and its bits, continued to 128 as the type says.
+    fn s_number(&mut self, o: &mut Of, c: lc::ConstIx) -> Res<(Ty, u128)> {
+        let ty = self.lty(o, o.code.consts[c.index()].0)?;
+        if self.cls(ty) != Cls::Scalar && !self.wide(ty) || mods(ty) != 0 {
+            return no("a computed constant that is no number");
+        }
+        let mut b = vec![0; self.g.layout(ty).size as usize];
+        self.s_bytes(o, c, &mut b, 0, &mut vec![])?;
+        let less = is_signed(ty) && b.last().is_some_and(|b| *b > 127);
+        b.resize(16, if less { 255 } else { 0 });
+        Ok((ty, u128::from_le_bytes(b.try_into().expect("16 bytes"))))
     }
     pub(super) fn s_lent_constant(&mut self, o: &mut Of, ty: Ty, c: lc::ConstIx) -> Res<E> {
         let g = self.g;

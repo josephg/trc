@@ -195,10 +195,6 @@ impl<'a> Of<'a> {
     fn projs(&self, p: lc::Place) -> &'a [lc::Proj] {
         &self.code.projs[p.from as usize..][..p.len as usize]
     }
-    pub fn same_place(&self, a: lc::PlaceId, b: lc::PlaceId) -> bool {
-        let (a, b) = (self.code.places[a.index()], self.code.places[b.index()]);
-        a.local == b.local && self.projs(a) == self.projs(b)
-    }
     /// Which capture a variable of a fn around this closure is in, and how many steps of the way are done by that.
     pub fn captured(&self, p: lc::Place) -> Res<(usize, usize)> {
         for (k, c) in self.fun.captures.iter().enumerate() {
@@ -406,7 +402,6 @@ impl<'g> Fx<'g> {
                 self.due_before(o, i)?;
             }
             self.s_inst(o, i, p)?;
-            self.note_fresh(o, i);
             if let Some(to) = go.get(&p) {
                 if !self.dead {
                     self.jmp(o.to_inst(*to));
@@ -634,6 +629,8 @@ impl<'g> Fx<'g> {
             }
             lc::Const::Format => return no("a constant format"),
             lc::Const::Ref(c) => return self.s_lent_constant(o, ty, *c),
+            // Those that are computed stand behind a reference, see `s_bytes`.
+            _ => return no("a computed constant that nothing refers to"),
         })
     }
     fn s_made(&mut self, ty: Ty, variant: u32, l: &[E]) -> Res<E> {
@@ -755,25 +752,7 @@ impl<'g> Fx<'g> {
             }
             LOp::Bin => {
                 let (l, r) = (self.s_operand(o, a)?, self.s_operand(o, b)?);
-                use lc::BinOp::*;
-                let k = match lc::BinOp::of_byte(x.flags).unwrap() {
-                    Add => op::ADD,
-                    Sub => op::SUB,
-                    Mul => op::MUL,
-                    Div => op::DIV,
-                    Rem => op::REM,
-                    BitAnd => op::AND,
-                    BitOr => op::OR,
-                    BitXor => op::XOR,
-                    Shl => op::SHL,
-                    Shr => op::SHR,
-                    Eq => op::EQ,
-                    Ne => op::NE,
-                    Lt => op::LT,
-                    Le => op::LE,
-                    Gt => op::GT,
-                    Ge => op::GE,
-                };
+                let k = operator(lc::BinOp::of_byte(x.flags).unwrap());
                 let ty = self.lty(o, x.ty)?;
                 self.s_bin(k, ty, l, r)
             }
@@ -904,16 +883,14 @@ impl<'g> Fx<'g> {
                 return self.write(o, j.place, e);
             }
             LOp::Drop => {
-                let next = o.ex.get(p + 1).map(|n| o.fun.insts[*n as usize]);
-                return self.drop_before(o, x, next);
+                return self.drop_before(o, i);
             }
             LOp::Jump => {
                 self.jmp(o.to(x.a));
                 return Ok(());
             }
             LOp::Exit => {
-                let to = o.fun.labels[x.b as usize];
-                self.s_chain(o, x.a, to.chain.map_or(0, |c| c.0 + 1))?;
+                self.s_chain(o, x.a, Some(x.n))?;
                 self.jmp(o.to(x.b));
                 return Ok(());
             }
@@ -979,8 +956,7 @@ impl<'g> Fx<'g> {
                     self.put(d, e);
                     e = E::new(e.ty(), V::M(d.p, 0));
                 }
-                self.s_chain(o, x.b, 0)?;
-                self.drop_env(o)?;
+                self.s_chain(o, x.b, None)?;
                 self.ret_(e);
                 return Ok(());
             }
@@ -1047,6 +1023,27 @@ impl<'g> Fx<'g> {
     }
 }
 
+pub fn operator(o: lc::BinOp) -> Op {
+    use lc::BinOp::*;
+    match o {
+        Add => op::ADD,
+        Sub => op::SUB,
+        Mul => op::MUL,
+        Div => op::DIV,
+        Rem => op::REM,
+        BitAnd => op::AND,
+        BitOr => op::OR,
+        BitXor => op::XOR,
+        Shl => op::SHL,
+        Shr => op::SHR,
+        Eq => op::EQ,
+        Ne => op::NE,
+        Lt => op::LT,
+        Le => op::LE,
+        Gt => op::GT,
+        Ge => op::GE,
+    }
+}
 /// The bits of a literal.
 pub fn float_bits(ty: Ty, text: &str) -> Res<u128> {
     let text = text.replace('_', "");
