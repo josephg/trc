@@ -49,10 +49,24 @@ struct End {
 
 /// `watched`: after each run all waiting questions are tried, to see whether one moves without having been woken.
 fn play(world: &World, asked: &Asked, body: &Body, rules: Rules, watched: bool) -> (Vec<End>, Cost) {
+    play_with(&mut one_asker(world, rules), world, asked, body, watched)
+}
+/// For one body after the other.
+fn one_asker(world: &World, rules: Rules) -> Asker<'_, World> {
     const FUEL: u64 = 3_000_000;
     let mut a = Asker::new(world, rules, Mode::Check);
     a.settings.fuel = FUEL;
     a.note_reads(world.note_reads);
+    a
+}
+fn play_with<'w>(
+    a: &mut Asker<'w, World>,
+    world: &'w World,
+    asked: &Asked,
+    body: &Body,
+    watched: bool,
+) -> (Vec<End>, Cost) {
+    a.next_body();
     a.sees = world.seen_from(&asked.name);
     a.own = own(&body.own);
     let env = world.env_of(body.item);
@@ -79,7 +93,7 @@ fn play(world: &World, asked: &Asked, body: &Body, rules: Rules, watched: bool) 
         match *event {
             Event::Bind(x, y) => {
                 cost.bindings += 1;
-                let (x, y) = (take_in(&mut a, x), take_in(&mut a, y));
+                let (x, y) = (take_in(a, x), take_in(a, y));
                 let (x, y) = (a.resolve(x), a.resolve(y));
                 if !a.settle(x, y) && !a.is_stuck() {
                     cost.clashes += 1;
@@ -87,23 +101,23 @@ fn play(world: &World, asked: &Asked, body: &Body, rules: Rules, watched: bool) 
             }
             Event::Ask { is_trial: true, .. } => {}
             Event::Ask { goal, said: now, .. } => {
-                run(&mut open, &mut a, &mut cost);
-                let goal = take_in(&mut a, goal);
+                run(&mut open, a, &mut cost);
+                let goal = take_in(a, goal);
                 let known = asked_before.get(&goal).copied();
-                let i = known.or_else(|| same_open(&open, &mut a, &ids, goal)).unwrap_or_else(|| {
+                let i = known.or_else(|| same_open(&open, a, &ids, goal)).unwrap_or_else(|| {
                     let start = Instant::now();
-                    ids.push(open.add(&mut a, goal, env));
+                    ids.push(open.add(a, goal, env));
                     cost.time += start.elapsed();
                     said.push(None);
                     ids.len() - 1
                 });
                 asked_before.insert(goal, i);
                 said[i] = Some(now);
-                run(&mut open, &mut a, &mut cost);
+                run(&mut open, a, &mut cost);
             }
         }
     }
-    run(&mut open, &mut a, &mut cost);
+    run(&mut open, a, &mut cost);
     cost.questions = ids.len() as u64;
     cost.tries = open.tries;
     cost.waiting = open.count_open() as u64;
@@ -123,7 +137,7 @@ fn play(world: &World, asked: &Asked, body: &Body, rules: Rules, watched: bool) 
         End {
             verdict: question.verdict,
             choice: question.choice,
-            goal: plain(&mut a, question.goal),
+            goal: plain(a, question.goal),
             said,
         }
     });
@@ -158,9 +172,10 @@ pub fn once(options: &Options) {
     }
     for rules in crate::BOTH_RULES {
         let (mut sum, mut too_deep) = (Cost::default(), 0);
+        let mut a = one_asker(&world, rules);
         for asked in &asked {
             for body in &asked.bodies {
-                let (ends, cost) = play(&world, asked, body, rules, false);
+                let (ends, cost) = play_with(&mut a, &world, asked, body, false);
                 too_deep += u64::from(ends.iter().any(|end| end.verdict == Verdict::TooDeep));
                 sum += cost;
             }
