@@ -74,7 +74,12 @@ def cut_tests(folder, filter):
         # What decides about the whole crate, or is no matter of syntax, must not get in the way.
         attributes=[a for a in re.findall(r'#!\[(?:feature|register_\w*tool)\([^()]*\)\]',text[:head])]
         edition=re.search(r'//@ *edition: *(\d+)',text)
-        yield name,edition[1] if edition else '2015','\n'.join(attributes)+'\n#[cfg(any())] mod cut {\n'+text[head:]+'\n}\nfn main() {}\n'
+        year=edition[1] if edition else '2015'; body='\n#[cfg(any())] mod cut {\n'+text[head:]+'\n}\nfn main() {}\n'
+        yield name,year,'\n'.join(attributes)+body
+        # A revision that asks for a feature by `cfg_attr` is a test of its own.
+        asked={}
+        for revision,feature in re.findall(r'#!\[cfg_attr\((\w+), *(feature\([^()]*\))\)\]',text[:head]): asked.setdefault(revision,[]).append(f'#![{feature}]')
+        for revision,more in asked.items(): yield f'{name}#{revision}',year,'\n'.join(attributes+more)+body
 def cut_verdicts(job):
     k,(name,edition,text)=job
     f=f'{d}/u{k}.rs'; open(f,'w',encoding='utf-8',errors='surrogateescape').write(text)
