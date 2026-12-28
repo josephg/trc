@@ -32,7 +32,8 @@ const PLAIN: &[&str] = &[
 
 pub fn read(g: &G, items: &mut Items) -> Vec<(u32, String)> {
     let s = &mut items.0;
-    let modules: HashMap<u32, u32> = (g.root.peek()..g.modules.len() as u32)
+    let modules: HashMap<u32, ModId> = g
+        .own_modules()
         .map(|m| (g.modules[m].tok, m))
         .collect();
     let mut found = vec![];

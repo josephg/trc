@@ -18,10 +18,10 @@ impl Fx<'_> {
     #[inline(never)]
     pub(super) fn checks(&mut self, fun: &Func) -> u8 {
         let g = self.g;
-        if self.theirs.0 != fun.module {
+        if self.theirs.0 != Some(fun.module) {
             let r = g.crate_of(fun.module);
             let has = |n: &str| g.crates.iter().any(|c| c.root == r && c.has(n));
-            self.theirs = (fun.module, has("overflow_checks"), has("ub_checks"));
+            self.theirs = (Some(fun.module), has("overflow_checks"), has("ub_checks"));
         }
         self.ub = self.theirs.2;
         if !self.theirs.1 {

@@ -102,6 +102,11 @@ impl G {
     pub fn sees(&self, vis: ModId, from: ModId) -> bool {
         self.open(vis) || vis == from || self.is_visible(vis, from)
     }
+    /// Can module `from` see what has `vis`, without a look at more than that, and is its type no secret either?
+    #[inline]
+    pub fn sees_all(&self, vis: Vis, from: ModId) -> bool {
+        !vis.leaks() && (self.open(vis.module()) || vis.module() == from)
+    }
     /// Is what is visible in `vis` so in the whole crate?
     #[inline]
     pub fn open(&self, vis: ModId) -> bool {
@@ -691,6 +696,11 @@ impl G {
             .own()
             .iter()
             .any(|c| self.toks_at(c.base, c.base + c.n).any(|t| t == tok(k::IDENT, n)))
+    }
+    /// The modules of this crate, the root first.
+    pub fn own_modules(&self) -> impl Iterator<Item = ModId> + Clone {
+        let root = self.root.peek();
+        root.run(self.modules.len() as u32 - root.bits())
     }
     /// Do we have a core?
     #[inline]

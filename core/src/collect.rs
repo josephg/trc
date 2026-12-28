@@ -21,7 +21,7 @@ use crate::{glob::*, imports, lex::*, mac::*};
 use std::sync::atomic::Ordering::*;
 /// In edition 2015 the root has an `extern crate std;`, or `core`, unless it is another's name there.
 #[cold]
-fn old_root(g: &G, root: u32) {
+fn old_root(g: &G, root: ModId) {
     let sym = if g.feat(Feature::NoStd) { s::CORE } else { s::STD };
     let x = g.outside(root, sym);
     if x.is_none() || dk(x) != d::MOD || g.names.get(root, sym).ty.is_some() {
@@ -34,9 +34,10 @@ fn old_root(g: &G, root: u32) {
 /// crate that this one uses has them.
 #[cold]
 fn no_std(g: &G) {
-    let root = |sym| di(g.names.get(0, sym).ty) as u32;
+    let root = |sym| Some(g.names.get(ModId::TOP, sym).ty).filter(|x| x.is_some()).map(ModId::of);
     let (alloc, std) = (root(s::ALLOC), root(s::STD));
-    if std == 0 || std == g.core.peek().0 || !g.feat(Feature::NoStd) || g.std.load(Relaxed) {
+    let Some(std) = std.filter(|std| *std != g.core.peek().first) else { return };
+    if !g.feat(Feature::NoStd) || g.std.load(Relaxed) {
         return;
     }
     let n = g.crates.len() - 1;
@@ -47,11 +48,11 @@ fn no_std(g: &G) {
     g.unseen.tell(Unseen {
         name: true,
         alloc: if g.allocs.load(Relaxed) || k + 1 < n {
-            NONE
+            None
         } else {
             alloc
         },
-        std: if used { NONE } else { std },
+        std: (!used).then_some(std),
     });
 }
 
@@ -134,29 +135,29 @@ fn number_modules(g: &G, chunks: &[Chunk]) -> Vec<Mods> {
     let mut mods = vec![];
     for c in chunks {
         if c.is_bare {
-            g.modules.at(cur as usize).bare = true;
+            g.modules.at(cur).bare = true;
         }
         let mut m = Mods { base: g.modules.len() as u32, up: vec![cur] };
         while cur != root {
-            cur = g.modules[cur as usize].parent;
+            cur = g.modules[cur].parent;
             m.up.push(cur);
         }
         for x in &c.mods {
-            let parent = m.module(ModuleRef::of_bits(x.parent));
-            assert!(parent < g.modules.len() as u32, "module inside itself");
+            let parent = m.module(ModuleRef::of_row(x.parent));
+            assert!(parent.row() < g.modules.len(), "module inside itself");
             g.modules.push(Module { parent, ..*x });
         }
         g.note_dirs(c, &m);
         cur = m.module(c.end);
         mods.push(m);
         if let Some(k) = &c.kid {
-            assert!(g.modules[cur as usize].name == k.name, "file for another module");
+            assert!(g.modules[cur].name == k.name, "file for another module");
         }
     }
     mods
 }
 /// The files of modules, for order.rs: the module, and where its items begin.
-fn files_of(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<(u32, u32)> {
+fn files_of(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<(ModId, u32)> {
     let mut files = vec![];
     for (c, m) in chunks.iter().zip(mods) {
         for x in &c.marks {
@@ -173,7 +174,7 @@ fn files_of(g: &G, chunks: &[Chunk], mods: &[Mods]) -> Vec<(u32, u32)> {
     files
 }
 /// Resolves imports, and what waits for macros by path (`late`), which in turn may make items and imports.
-fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(u32, u32)>) {
+fn rounds(g: &G, mut late: Vec<Hole>, mods: &[Mods], files: Vec<(ModId, u32)>) {
     let mut im = imports::Imports::default();
     let mut walked = 0;
     let mut walk = (g.mac.procs.peek()).then(|| crate::order::Walk::new(g, files));
@@ -278,7 +279,7 @@ fn not_found(g: &G, h: &Hole) {
 fn find_main(g: &G) {
     let root = g.root.peek();
     let mut f = g.names.get(root, s::MAIN).val;
-    if f.is_none() && g.modules[root as usize].globs != 0 {
+    if f.is_none() && g.modules[root].globs != 0 {
         f = g.lookup(root, s::MAIN, 1);
         if f.is_some() && g.clash(root, s::MAIN, 1) {
             f = Def::NONE;
@@ -329,16 +330,16 @@ fn find_main(g: &G) {
     }
 }
 /// The macros that the crate with this root offers: `MACSYM` | name, what it is, and how far from the root.
-pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
+pub fn macros_of(g: &G, root: ModId) -> Vec<(u32, Def, usize)> {
     // Its root, and what that hands on by `pub use m::*`: a name nearer to the root counts.
     let mut mods = vec![root];
     let mut i = 0;
     while i < mods.len() {
-        let mut n = g.modules[mods[i] as usize].globs;
+        let mut n = g.modules[mods[i]].globs;
         while n != 0 {
             let b = g.globs[n as usize - 1];
-            if b.vis == 0 && dk(b.target) == d::MOD && !mods.contains(&(di(b.target) as u32)) {
-                mods.push(di(b.target) as u32);
+            if b.vis == ModId::TOP && dk(b.target) == d::MOD && !mods.contains(&ModId::of(b.target)) {
+                mods.push(ModId::of(b.target));
             }
             n = b.next;
         }
@@ -347,7 +348,7 @@ pub fn macros_of(g: &G, root: u32) -> Vec<(u32, Def, usize)> {
     let mut l = vec![];
     g.names.each(|e| {
         let sym = e.sym();
-        if sym & (EXT | SCOPE | MACSYM) != MACSYM || e.tvis != 0 {
+        if sym & (EXT | SCOPE | MACSYM) != MACSYM || e.tvis != ModId::TOP {
             return;
         }
         if let Some(i) = mods.iter().position(|m| Owner::from(*m) == e.owner()) {
@@ -364,7 +365,7 @@ pub fn macro_uses(g: &G, uses: &MacroUses) {
     if x.is_none() {
         return;
     }
-    let mut l = macros_of(g, di(x) as u32);
+    let mut l = macros_of(g, ModId::of(x));
     // `#[macro_use(a, b)]` takes these only.
     if let Some(only) = &uses.only {
         if let Some(q) = only.iter().find(|q| !l.iter().any(|x| x.0 == MACSYM | g.tok(**q).payload())) {
@@ -383,7 +384,7 @@ pub fn export(g: &G, m: ExportedMacro) {
     let ExportedMacro { name, id, at } = m;
     g.names.get_mut().reserve(1);
     g.mac.paths.row(name as usize).set(1);
-    if !g.names.at(g.root.peek(), MACSYM | name).define(0, mkdef(d::MACRO, id), 0) {
+    if !g.names.at(g.root.peek(), MACSYM | name).define(0, mkdef(d::MACRO, id), ModId::TOP) {
         let open = g.mac_of(id as usize).open;
         fail(if open == 0 { at } else { open - 1 }, format!("the name `{}` is defined multiple times", g.name(name)));
     }

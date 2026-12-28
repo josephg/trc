@@ -318,12 +318,12 @@ impl<'g> Drops<'g> {
         let in_block = |m: ModId| g.modules[m].block;
         for i in 0..g.adts.len() {
             let a = &g.adts[AdtId::new(i)];
-            if self.own[i] && g.open(a.vis.module()) && !in_block(a.module) {
+            if self.own[i] && g.open(a.vis) && !in_block(a.module) {
                 mark_drops(g, a.name, "type", show);
             }
         }
         // Nobody gets at one that core keeps to itself; and those have plain names, as `T` or `text`.
-        let hidden = |m: u32, n: u32| {
+        let hidden = |m: ModId, n: u32| {
             let e = g.names.get(m, n);
             e.val.is_some() && !g.open(e.vvis)
         };
@@ -374,13 +374,11 @@ impl<'g> Drops<'g> {
         let mut open = vec![false; g.modules.len()];
         for c in g.crates.iter() {
             if matches!(c.name.as_str(), "core" | "alloc" | "std") {
-                open[c.root as usize] = true;
+                open[c.root.row()] = true;
             }
         }
-        for m in g.prels.iter().chain(g.prelc.iter()) {
-            if m.peek() != NONE {
-                open[m.peek() as usize] = true;
-            }
+        for m in g.prels.iter().chain(g.prelc.iter()).filter_map(|m| m.peek()) {
+            open[m.row()] = true;
         }
         // The names that lead to such a type, each with a module that has it; and by module how it is called.
         let (mut found, mut called) = (vec![], vec![vec![]; g.modules.len()]);
@@ -389,10 +387,10 @@ impl<'g> Drops<'g> {
             let (Some(m), s) = (e.owner().as_module(), e.sym()) else {
                 return;
             };
-            if s >= n || m as usize >= g.modules.len() {
+            if s >= n || m.row() >= g.modules.len() {
                 return;
             }
-            if dk(e.ty) == d::MOD && g.open(e.tvis) && !g.crates.iter().any(|c| c.root as usize == di(e.ty)) {
+            if dk(e.ty) == d::MOD && g.open(e.tvis) && !g.crates.iter().any(|c| c.root == ModId::of(e.ty)) {
                 called[di(e.ty)].push(s);
             }
             if leads(e.ty, e.tvis) || leads(e.val, e.vvis) {
@@ -402,7 +400,7 @@ impl<'g> Drops<'g> {
         // By module: those that have all that it has, by `use it::*`.
         let mut ups = vec![vec![]; g.modules.len()];
         for m in 0..g.modules.len() {
-            let mut x = g.modules[m].globs;
+            let mut x = g.modules[ModId::new(m)].globs;
             while x != 0 {
                 let y = g.globs[x as usize - 1];
                 if dk(y.target) == d::MOD {
@@ -415,7 +413,7 @@ impl<'g> Drops<'g> {
         let mut out: Vec<(u32, u32)> = vec![];
         for (s, m) in found {
             // All modules that have it.
-            let mut all = vec![m as usize];
+            let mut all = vec![m.row()];
             let mut i = 0;
             while i < all.len() {
                 for u in &ups[all[i]] {
@@ -457,7 +455,7 @@ impl<'g> Drops<'g> {
 /// puts all they have into themselves.
 pub fn flat_preludes(g: &G) {
     let n = g.modules.len();
-    for p in g.prels.iter().map(|p| p.peek()) {
+    for p in g.prels.iter().filter_map(|p| p.peek()) {
         let mut from = vec![p];
         let mut i = 0;
         while i < from.len() {
@@ -465,7 +463,7 @@ pub fn flat_preludes(g: &G) {
             while x != 0 {
                 let y = g.globs[x as usize - 1];
                 if dk(y.target) == d::MOD {
-                    let m = di(y.target) as u32;
+                    let m = ModId::of(y.target);
                     if !from.contains(&m) {
                         from.push(m);
                     }
@@ -480,7 +478,7 @@ pub fn flat_preludes(g: &G) {
         g.names.each(|e| {
             if e.owner()
                 .as_module()
-                .is_some_and(|m| (m as usize) < n && from[1..].contains(&m))
+                .is_some_and(|m| m.row() < n && from[1..].contains(&m))
             {
                 l.push(e.sym());
             }

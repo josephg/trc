@@ -147,12 +147,12 @@ impl Collect<'_> {
     fn import(&mut self, up: Last, name: u32, vis: VisRef, flags: u8) {
         let last = self.step_at(up);
         self.found.imports.push(Import {
-            module: self.m.bits(),
+            module: self.m.in_row(),
             up: last.up,
             sym: last.sym,
             tok: last.tok,
             name,
-            vis: vis.bits(),
+            vis: vis.in_row(),
             flags,
         });
     }
@@ -196,12 +196,12 @@ impl Collect<'_> {
         }
         let up = if is_own { 0 } else { self.step(0, s::UNDERSCORE, tok) };
         self.found.imports.push(Import {
-            module: self.m.bits(),
+            module: self.m.in_row(),
             up,
             sym,
             tok,
             name,
-            vis: h.vis.bits(),
+            vis: h.vis.in_row(),
             flags: TYPE_ONLY | XCRATE,
         });
         self.found.xcrates += 1;
@@ -210,7 +210,7 @@ impl Collect<'_> {
     fn macros_of_crate(&mut self, h: &Head, krate: u32) {
         let g = self.g;
         let is_at_root = match self.m.get() {
-            Near::Own(number) => !self.in_chunk() && number == g.root.peek(),
+            Near::Own(number) => !self.in_chunk() && ModId::at(number) == g.root.peek(),
             _ => true,
         };
         if !is_at_root {
@@ -238,7 +238,7 @@ impl Collect<'_> {
         };
         // Until its module is known: is it to have the hygiene of a `macro`?
         if m.native == Native::No && !h.attributes.has(Attribute::SemiOpaque) {
-            m.set_defined_in(DefinedIn::Module(0));
+            m.set_defined_in(DefinedIn::Module(ModId::TOP));
         }
         self.found
             .macros

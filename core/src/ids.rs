@@ -194,6 +194,7 @@ pub struct Owner(u32);
 impl Owner {
     const TYPE: u32 = 1 << 31;
     const TRAIT: u32 = 1 << 30;
+    const FAR: u32 = 1 << 29;
     /// Associated items and variants of a struct, an enum, a primitive type or a `dyn Trait`: a global type without
     /// pointers.
     #[inline(always)]
@@ -204,6 +205,16 @@ impl Owner {
     #[inline(always)]
     pub const fn of_trait(tr: TraitId) -> Owner {
         Owner(Self::TRAIT | tr.bits())
+    }
+    /// For `Fx::cached` alone: what every module can see of this one.
+    #[inline(always)]
+    pub const fn from_afar(module: ModId) -> Owner {
+        Owner(Self::FAR | module.bits())
+    }
+    /// For `Fx::cached` alone, with a `sym` that no name has: any item.
+    #[inline(always)]
+    pub const fn of_item(x: Def) -> Owner {
+        Owner(x.bits())
     }
     #[inline(always)]
     pub const fn is_type(self) -> bool {
@@ -367,8 +378,8 @@ pub const EXT: u32 = 1 << 30;
 #[derive(Clone, Copy)]
 pub struct Unseen {
     pub name: bool,
-    pub alloc: ModId,
-    pub std: ModId,
+    pub alloc: Option<ModId>,
+    pub std: Option<ModId>,
 }
 /// `G::head` of a type parameter: impls for every type.
 pub const ANY: u32 = 1 << 25 | 8;
@@ -411,7 +422,7 @@ impl Names {
     /// The same, but without tables that have only what is in modules before `root`.
     pub fn each_above(&self, root: ModId, mut f: impl FnMut(&NameSlot)) {
         let of_others = self.route.iter().flat_map(|r| &r.tables).copied();
-        let of_images = self.old.iter().rev().filter(|o| o.1[0] > root).map(|o| o.0);
+        let of_images = self.old.iter().rev().filter(|o| o.1[0] > root.bits()).map(|o| o.0);
         for t in of_others.chain(of_images).chain([self.table]) {
             t.all().for_each(|e| f(&e));
         }
@@ -512,15 +523,15 @@ impl Entry {
         NameSlot {
             key: self.words[0].load(Relaxed),
             ty: def_of(ty),
-            tvis: (ty >> 32) as u32,
+            tvis: ModId::at((ty >> 32) as u32),
             val: def_of(val),
-            vvis: (val >> 32) as u32,
+            vvis: ModId::at((val >> 32) as u32),
         }
     }
     fn write(&self, e: NameSlot) {
         self.words[0].store(e.key, Relaxed);
-        self.words[1].store(e.ty.bits() as u64 | (e.tvis as u64) << 32, Relaxed);
-        self.words[2].store(e.val.bits() as u64 | (e.vvis as u64) << 32, Relaxed);
+        self.words[1].store(e.ty.bits() as u64 | (e.tvis.bits() as u64) << 32, Relaxed);
+        self.words[2].store(e.val.bits() as u64 | (e.vvis.bits() as u64) << 32, Relaxed);
     }
     #[inline]
     pub fn get(&self, ns: usize) -> Def {

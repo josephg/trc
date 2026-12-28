@@ -1979,7 +1979,7 @@ impl G {
                 a.repr & C == 0
                     && (self.plain(t) || a.repr & ALIGNED == 0 && (!a.is_enum() || a.nvariants < 2))
                     && self.fields.slice(a.f0, a.nf as usize).iter().all(|f| {
-                        !(i < self.base.adts && f.vis != 0 && !self.as_inside(a)) && self.empty(self.subst(f.ty, l))
+                        !(i < self.base.adts && f.vis != Vis::EVERYWHERE && !self.as_inside(a)) && self.empty(self.subst(f.ty, l))
                     })
             }
             _ => self.plain(t),

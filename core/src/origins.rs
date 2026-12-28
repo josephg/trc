@@ -18,6 +18,11 @@ impl G {
             _ => m,
         }
     }
+    /// Has a `macro` written the token at `q`?
+    #[cold]
+    pub fn is_scribed(&self, q: u32) -> bool {
+        self.scribe(q).is_some()
+    }
     /// The context of the token at `q` or of the innermost call around it that a `macro` wrote.
     #[cold]
     pub fn scribe(&self, mut q: u32) -> Option<Context> {

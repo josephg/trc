@@ -169,7 +169,7 @@ pub struct Writer<'a> {
     g: &'a G,
     pub out: Vec<u8>,
     /// The paths of modules that were asked for.
-    paths: HashMap<u32, String, Bh>,
+    paths: HashMap<ModId, String, Bh>,
     /// Where in `out` a type stands that has been written whole.
     types: HashMap<Ty, (u32, u32), Bh>,
     /// Where the name that is written has to end.

@@ -54,7 +54,7 @@ impl<'g> Fx<'g> {
                             return self.probe(e0, name, nt);
                         }
                         let f = &self.g.fns[FnId::of(x)];
-                        if !self.g.open(f.vis) && f.vis != self.module {
+                        if !self.g.sees_all(f.vis, self.module) {
                             if !self.usable(x) {
                                 if !plain && self.in_traits(name) {
                                     return self.probe(e0, name, nt);
@@ -509,7 +509,7 @@ impl<'g> Fx<'g> {
                 if fun.inl & crate::collect::NEWFN != 0 {
                     self.using(f.def(), nt);
                 }
-                if fun.vis != 0 {
+                if fun.vis != Vis::EVERYWHERE {
                     self.see_sig(f, nt);
                 }
                 if self.ltat != 0 {
@@ -659,8 +659,8 @@ impl<'g> Fx<'g> {
                 d::CONST => g.consts[ConstId::of(x)].module,
                 _ => return false,
             });
-            r == u.alloc && !g.allocs.load(std::sync::atomic::Ordering::Relaxed)
-                || r == u.std && !g.std.load(std::sync::atomic::Ordering::Relaxed)
+            Some(r) == u.alloc && !g.allocs.load(std::sync::atomic::Ordering::Relaxed)
+                || Some(r) == u.std && !g.std.load(std::sync::atomic::Ordering::Relaxed)
         };
         let x = self.assoc(o, name);
         if !g.own(self.p) {
@@ -741,7 +741,7 @@ impl<'g> Fx<'g> {
         if !self.g.own(self.p) {
             return ask();
         }
-        !self.g.in_lib(self.module) && self.asked_once(f.bits(), UNSTABLE, ask)
+        !self.g.in_lib(self.module) && self.asked_once(f.def(), UNSTABLE, ask)
     }
     /// An unstable fn or constant `x` of the library, where a trait may have an item of that name: that one goes first.
     #[inline]
@@ -756,7 +756,7 @@ impl<'g> Fx<'g> {
         di(x) < self.g.base.consts.row()
             && self.in_traits(name)
             && !self.g.in_lib(self.module)
-            && self.asked_once(x.bits(), NEWITEM, || crate::collect::unstable_item(self.g, x, self.p))
+            && self.asked_once(x, NEWITEM, || crate::collect::unstable_item(self.g, x, self.p))
     }
     /// Does type `x` itself have method `name`, taking `self` as `rm` says (0 by value, else kind of reference)?
     pub(super) fn has_inherent(&mut self, x: Ty, name: u32, rm: u32) -> bool {
@@ -843,7 +843,7 @@ impl<'g> Fx<'g> {
     /// May `x` implement trait `tr`, by a bound on it (`env`) or else by an impl of a trait in scope?
     /// Is trait `tr` in scope here, so that its methods can be called?
     pub(crate) fn is_in_scope(&mut self, tr: TraitId) -> bool {
-        !((tr > CLONE || self.g.prel.peek() != 0 && self.g.prel_in(self.module) == NONE)
+        !((tr > CLONE || self.g.prel.peek().is_some() && self.g.prel_in(self.module).is_none())
             && Some(tr) != self.own
             && (self.scoped(self.module, SCOPE | tr.bits(), 0).is_none()
                 || self.g.modules[self.module].globs != 0 && self.hidden(tr))
@@ -930,7 +930,7 @@ impl<'g> Fx<'g> {
         // Whether this item is in an impl or a trait itself.
         let mut within = self.own.or(self.trown).is_some() || self.self_ty != Ty::NONE;
         let mut m = self.module;
-        while !within && m != ModId::TOP && m != NONE {
+        while !within && m != ModId::TOP {
             if !g.modules[m].block {
                 m = g.modules[m].parent;
                 continue;

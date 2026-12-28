@@ -26,21 +26,21 @@ struct Base {
 #[derive(Default)]
 pub struct Mods {
     pub base: u32,
-    pub up: Vec<u32>,
+    pub up: Vec<ModId>,
 }
 impl Mods {
     /// The number of module `m`.
     #[inline]
-    pub fn module(&self, m: ModuleRef) -> u32 {
+    pub fn module(&self, m: ModuleRef) -> ModId {
         match m.get() {
-            Near::Own(number) => self.base + number,
+            Near::Own(number) => ModId::at(self.base + number),
             Near::Out(levels) => *self.up.get(levels as usize).unwrap_or_else(|| fail(0, "expected item")),
             Near::Final(number) => number,
         }
     }
     /// The number of the module in which an item in module `of` is visible.
     #[inline]
-    pub fn vis(&self, g: &G, vis: VisRef, of: u32) -> u32 {
+    pub fn vis(&self, g: &G, vis: VisRef, of: ModId) -> ModId {
         match vis.get() {
             Seen::In(m) => self.module(m),
             Seen::Path(p) => within(g, of, p),
@@ -74,9 +74,9 @@ fn intrinsics(g: &G) {
         return;
     }
     // Also those that alloc and std declare for themselves.
-    let own = module_of(g, g.core.peek().0, "intrinsics_");
+    let own = module_of(g, g.core.peek().first, "intrinsics_");
     // The fn with a body that has this name in module `m`.
-    let with_body = |m: u32, name: u32| {
+    let with_body = |m: ModId, name: u32| {
         let t = g.names.get(m, name).val;
         (dk(t) == d::FN && g.fns[FnId::of(t)].has_body()).then_some(t)
     };
@@ -84,8 +84,8 @@ fn intrinsics(g: &G) {
         let x = g.fns.at(f);
         let core = g.in_core(x.module);
         // A program may give a body, for a compiler that does not know the intrinsic. Ours does.
-        if x.has_body() && !core && !crate::inside() && g.intrm.peek() != NONE {
-            if let Some(t) = with_body(g.intrm.peek(), x.name).filter(|_| is_known(g, x)) {
+        if x.has_body() && !core && !crate::inside() && g.intrm.peek().is_some() {
+            if let Some(t) = g.intrm.peek().and_then(|m| with_body(m, x.name)).filter(|_| is_known(g, x)) {
                 g.names.at(x.module, x.name).mean(1, t);
             }
             continue;
@@ -95,7 +95,7 @@ fn intrinsics(g: &G) {
                 x.intr = intr::CHOOSE;
             }
             // One of the real core with a body has another here only where that is for run time alone, as `type_id_eq`.
-            if core && own != NONE && x.module != own {
+            if let Some(own) = own.filter(|own| core && x.module != *own) {
                 if let Some(t) = with_body(own, x.name) {
                     g.names.at(x.module, x.name).mean(1, t);
                 }
@@ -118,14 +118,11 @@ fn intrinsics(g: &G) {
             };
         }
         let m = if !core && !crate::inside() { g.intrm.peek() } else { own };
-        if m == NONE {
-            continue;
-        }
+        let Some(m) = m else { continue };
         let mut t = with_body(m, x.name);
         // The other module of ours, lib/simd.rs.
         if g.names.get(m, x.name).val.is_none() && g.name(x.name).starts_with("simd_") {
-            let m = module_of(g, g.root.peek(), "simd_");
-            if m != NONE {
+            if let Some(m) = module_of(g, g.root.peek(), "simd_") {
                 t = with_body(m, x.name);
             }
         }
@@ -139,13 +136,13 @@ fn intrinsics(g: &G) {
         }
     }
 }
-/// Module `name` in module `m`, or `NONE`.
-fn module_of(g: &G, m: u32, name: &str) -> u32 {
+/// Module `name` in module `m`.
+fn module_of(g: &G, m: ModId, name: &str) -> Option<ModId> {
     g.syms
         .find(name)
         .map(|s| g.names.get(m, s).ty)
         .filter(|d| dk(*d) == d::MOD)
-        .map_or(NONE, |d| di(d) as u32)
+        .map(ModId::of)
 }
 /// What `intrinsics.txt` says of fn `x`, if it is like that: is it unsafe, and how many types, constants, parameters
 /// and results has it?
@@ -290,7 +287,7 @@ pub fn enter(g: &G, list: &[(usize, Piece)], mods: &[Mods]) -> Vec<Hole> {
     if !bad.is_empty() {
         twice(g, list, &bases, mods, &bad);
     }
-    if g.core.peek().0 == g.root.peek() {
+    if g.is_core() {
         adopt(g, i0, t0);
     }
     intrinsics(g);
@@ -308,10 +305,10 @@ fn note_own(g: &G, p: &Piece, mods: &Mods) {
     let imports = p
         .imports
         .iter()
-        .map(|x| (ModuleRef::of_bits(x.module), if x.flags & GLOB != 0 { 0 } else { x.name }, x.tok));
+        .map(|x| (ModuleRef::of_row(x.module), if x.flags & GLOB != 0 { 0 } else { x.name }, x.tok));
     let macros = p.macros.iter().map(|x| (x.module, x.is.name, x.tok));
     for (m, sym, tok) in names.chain(imports).chain(macros) {
-        if tok != NONE && g.site(tok, NONE) != NONE {
+        if tok != NONE && g.is_scribed(tok) {
             g.mac.own.get_mut().insert((mods.module(m), sym));
         }
     }
@@ -396,11 +393,11 @@ fn put(g: &G, p: &Piece, b: &Base, mods: &Mods) -> Vec<(Owner, u32)> {
 }
 /// A name in a piece, as it goes into `Names`: with the final numbers.
 struct Entered {
-    module: u32,
+    module: ModId,
     sym: u32,
     ty: Def,
     val: Def,
-    vis: u32,
+    vis: ModId,
     tok: u32,
 }
 /// A piece whose lists have got their places.
@@ -414,8 +411,8 @@ struct Placed<'a> {
 }
 impl Placed<'_> {
     #[inline]
-    fn module(&self, bits: u32) -> u32 {
-        self.mods.module(ModuleRef::of_bits(bits))
+    fn module(&self, m: ModId) -> ModId {
+        self.mods.module(ModuleRef::of_row(m))
     }
     /// What an item of trait `tr` of the piece has from that: the trait, the type `Self`, the list of parameters and
     /// their number. Items of a trait have its parameters, `Self` first.
@@ -489,7 +486,7 @@ impl Placed<'_> {
                     nig: 0,
                     nib: 0,
                     np: 0,
-                    vis: 0,
+                    vis: Vis::EVERYWHERE,
                 },
             );
         }
@@ -558,13 +555,14 @@ impl Placed<'_> {
                     val: Told::new(is_weak as i64),
                     obj: Told::new(0),
                     scalar: Told::new(false),
+                    over: Told::new(false),
                     holds: Told::new(0),
                     igt,
                     home,
                     np,
                     b0: BoundId::default(),
                     nb: 0,
-                    vis: Told::new(0),
+                    vis: Told::new(ModId::TOP),
                     tls,
                 },
             );
@@ -575,7 +573,7 @@ impl Placed<'_> {
         for (i, x) in p.adts.iter().enumerate() {
             let (id, ty) = (AdtId::at(b.adts + i as u32), Ty::at(b.ty + i as u32));
             let m = self.module(x.module);
-            let vis = mods.vis(g, VisRef::of_bits(x.vis), m);
+            let vis = mods.vis(g, VisRef::of_row(x.vis), m);
             g.adts
                 .set(id, Adt { module: m, ty, variants: x.variants.nth(b.variants), vis, ..*x });
             g.new_adt(ty, id, x.is_enum(), vis);
@@ -594,7 +592,7 @@ impl Placed<'_> {
             if !g.names.at(Owner::of_type(Ty::at(b.ty + x.adt.bits())), x.name).define(
                 1,
                 VariantId::at(b.variants + i as u32).def(),
-                0,
+                ModId::TOP,
             ) {
                 self.bad.push((Owner::of_type(Ty::at(b.ty + x.adt.bits())), x.name));
             }
@@ -629,7 +627,7 @@ impl Placed<'_> {
             if !g
                 .names
                 .at(Owner::of_trait(tr), x.name)
-                .define((dk(def) != d::ATYPE) as usize, def, 0)
+                .define((dk(def) != d::ATYPE) as usize, def, ModId::TOP)
             {
                 self.bad.push((Owner::of_trait(tr), x.name));
             }
@@ -650,7 +648,7 @@ impl Placed<'_> {
             );
             for j in x.items as usize..(x.items + x.n) as usize {
                 let FoundAssoc { name, item, vis } = p.assoc[j];
-                let is_near = vis == VisRef::within(ModuleRef::of_bits(x.module));
+                let is_near = vis == VisRef::within(ModuleRef::of_row(x.module));
                 g.assoc.set(
                     b.assoc as usize + j,
                     (name, b.item(item), if is_near { module } else { mods.vis(g, vis, module) }),
@@ -692,7 +690,7 @@ impl Placed<'_> {
                 Import {
                     module: m,
                     up: if x.up != 0 { x.up + b.steps } else { 0 },
-                    vis: mods.vis(g, VisRef::of_bits(x.vis), m),
+                    vis: mods.vis(g, VisRef::of_row(x.vis), m),
                     ..*x
                 },
             );
@@ -701,7 +699,7 @@ impl Placed<'_> {
                 if x.tok >= crate::load::X0 {
                     shadows(g, x);
                 }
-                let t = if x.up == 0 { mkdef(d::MOD, m) } else { g.krate(m, x.sym) };
+                let t = if x.up == 0 { m.def() } else { g.krate(m, x.sym) };
                 if t.is_some() {
                     g.names.set(m, EXT | x.name, 0, t);
                 }

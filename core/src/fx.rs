@@ -560,7 +560,7 @@ pub struct Room {
     /// Tokens from here on may be of a `macro`: `X0`, or `NONE` if there is none. While a path is read as one there:
     /// the module that the code is in, else `NONE`.
     sited: u32,
-    home: u32,
+    home: Option<ModId>,
     #[allow(clippy::box_collection)] // to keep this struct small
     up: Box<Vec<Frame>>,
     pub module: ModId,
@@ -701,7 +701,7 @@ pub struct Room {
     /// Does the code have these checks?
     pub ub: bool,
     /// A module of another crate, and whether that has the checks for overflow and for raw pointers.
-    pub theirs: (u32, bool, bool),
+    pub theirs: (Option<ModId>, bool, bool),
     /// The macro whose argument is being borrowed, or 0.
     pub fmt: u32,
     /// The one whose arguments are being read.
@@ -1047,8 +1047,6 @@ const UNSTABLE: u32 = NONE - 1;
 const NEWITEM: u32 = NONE - 2;
 /// Is it `const` only with a feature?
 const NEWCONST: u32 = NONE - 3;
-/// In a key of `ncache`: seen from outside the module.
-const FAR: u32 = 1 << 29;
 const UREAD: &str = "access to union field";
 /// In the second word of a queued argument: the first is the address of a value of this (open) type.
 const ARGT: u32 = 1 << 31;
@@ -1238,7 +1236,7 @@ impl<'g> Fx<'g> {
                 last_text: (NOREF, 0),
                 macs: !g.side.is_empty(),
                 sited: if g.mac.decls.peek() { crate::load::X0 } else { NONE },
-                home: NONE,
+                home: None,
                 up: Default::default(),
                 hy: Default::default(),
                 module: ModId::TOP,
@@ -1334,7 +1332,7 @@ impl<'g> Fx<'g> {
                 smut: 0,
                 raws: vec![],
                 ub: g.ub,
-                theirs: (NONE, false, false),
+                theirs: (None, false, false),
                 fmt: 0,
                 fmtm: 0,
                 good: vec![],

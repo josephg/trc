@@ -57,7 +57,7 @@ impl G {
     }
     /// Is token `q` of this crate, not of a library?
     pub fn own(&self, q: u32) -> bool {
-        self.mine(q) && crate::image::away() == 0
+        self.mine(q) && crate::image::away().is_none()
     }
     /// Is it in the text of this crate, or made while this one is compiled, if only for a body of a library?
     pub fn mine(&self, q: u32) -> bool {
@@ -71,8 +71,8 @@ impl G {
     pub fn limit(&self) -> u32 {
         let own = self.mac.limit.load(Relaxed);
         match crate::image::away() {
-            0 => own,
-            m => self.crates.iter().find(|c| c.root == m).map_or(own, |c| c.limit),
+            None => own,
+            Some(m) => self.crates.iter().find(|c| c.root == m).map_or(own, |c| c.limit),
         }
     }
     /// How deep requirements and constants may be nested.

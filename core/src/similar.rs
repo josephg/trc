@@ -208,7 +208,7 @@ fn item<'a>(g: &'a G, what: &str, sym: u32, def: Def) -> Option<(&'a str, Found)
 }
 
 /// The module that the path from `start` leads to before `tok`.
-fn module_of_path(g: &G, start: u32, tok: u32) -> Option<u32> {
+fn module_of_path(g: &G, start: u32, tok: u32) -> Option<ModId> {
     let mut module = importable::module_around(g, tok, false);
     let mut q = start + (g.original(start) == k::PATH) as u32;
     let mut is_first = true;
@@ -230,7 +230,7 @@ fn module_of_path(g: &G, start: u32, tok: u32) -> Option<u32> {
                 if dk(def) != d::MOD || def.is_none() {
                     return None;
                 }
-                di(def) as u32
+                ModId::of(def)
             }
         };
         is_first = false;
@@ -246,8 +246,7 @@ fn names_around(g: &G, mut module: ModId) -> Vec<u32> {
         module = g.modules[module].parent;
         all.extend(names_of(g, module));
     }
-    let prelude = if g.prel.peek() == 0 { NONE } else { g.prel_in(module) };
-    if prelude != NONE {
+    if let Some(prelude) = g.prel.peek().and_then(|_| g.prel_in(module)) {
         all.extend(names_of(g, prelude));
     }
     all

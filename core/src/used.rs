@@ -100,14 +100,14 @@ fn nothing(g: &G) -> Vec<(u32, String)> {
         })
     };
     // Where the `*` is told of, the module with the `use`, and the one that it names.
-    let mut l: Vec<(u32, u32, u32)> = vec![];
+    let mut l: Vec<(u32, ModId, ModId)> = vec![];
     for im in (0..g.imports.len())
         .map(|i| &g.imports[i])
         .filter(|im| im.flags & GLOB != 0 && g.mine(im.tok))
     {
         let target = modules(im.module)
             .find(|x| dk(*x) == d::MOD && g.modules[ModId::of(*x)].name == im.sym)
-            .map(|x| di(x) as u32);
+            .map(ModId::of);
         if let Some(m) = target.filter(|m| g.own(g.modules[*m].tok) && g.modules[*m].globs == 0) {
             l.push((im.tok, im.module, m));
         }

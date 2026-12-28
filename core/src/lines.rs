@@ -573,10 +573,10 @@ impl G {
             _ => 0,
         };
         // Those of a module lie together.
-        let last = std::cell::Cell::new((NONE, 0u8));
+        let last = std::cell::Cell::new((None, 0u8));
         let is = |f: &Func| match {
-            if last.get().0 != f.module {
-                last.set((f.module, kind(f.module)));
+            if last.get().0 != Some(f.module) {
+                last.set((Some(f.module), kind(f.module)));
             }
             last.get().1
         } {

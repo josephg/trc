@@ -119,7 +119,7 @@ impl<'g> Collect<'g> {
         let depth = self.depth();
         if attributes.has(Attribute::BuiltinMacro { is_named: false })
             && !crate::inside()
-            && g.core.peek().0 != g.root.peek()
+            && !g.is_core()
             && g.names.get(CORE, MACSYM | name).ty.is_none()
         {
             fail(p, format!("cannot find a built-in macro with name `{}`", g.name(name)));

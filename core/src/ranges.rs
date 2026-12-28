@@ -131,7 +131,7 @@ impl Fx<'_> {
         let cols = [Col { ty: self.norm(m.ty, true), valid: m.valid, top: true }];
         let fuel = 1_000_000;
         guard(|| {
-            Cx { g: self.g, nz: None, n: &n, module: self.module, fuel, tk: m.l[0].tk, led: false }.find(&cols, rows)
+            Cx { g: self.g, nz: None, n: &n, module: Some(self.module), fuel, tk: m.l[0].tk, led: false }.find(&cols, rows)
         })
         .is_ok_and(|w| w.is_none())
     }

@@ -27,7 +27,7 @@ pub fn older(g: &G, x: Def) -> bool {
     let (i, b) = (di(x) as u32, &g.base);
     match dk(x) {
         d::FN => i < b.fns.bits(),
-        d::MOD => i < g.staged.peek(),
+        d::MOD => ModId::of(x) < g.staged.peek(),
         d::TYPE => i >= t::NPRIM && i < b.tys,
         d::CONST => i < b.consts.bits(),
         d::TRAIT => i < b.traits.bits(),
@@ -74,7 +74,7 @@ pub fn def_at(g: &G, x: Def) -> Option<u32> {
                 s::STATIC
             },
         ),
-        d::MOD => back(g.modules[i].tok, s::MOD),
+        d::MOD => back(g.modules[ModId::of(x)].tok, s::MOD),
         _ => return None,
     };
     (q != 0).then_some(q)
@@ -178,7 +178,7 @@ fn feature_at(g: &G, at: (u32, u32)) -> String {
 #[inline(never)]
 pub fn stable(g: &G, x: Def, q: u32) {
     // `core::intrinsics` has rules of its own, see `G::gated`.
-    if x == mkdef(d::MOD, g.intrm.peek()) || !by_hand(g, q) {
+    if g.intrm.peek().is_some_and(|m| x == m.def()) || !by_hand(g, q) {
         return;
     }
     refuse_at(g, mark(g, x), q);
@@ -241,7 +241,7 @@ pub fn exposes(g: &G, caller: FnId, callee: FnId) -> Option<String> {
 fn lacks(g: &G, p: u32, at: Option<(u32, u32)>) -> bool {
     let (own, a) = (g.own(p), crate::image::away());
     // What a macro makes has numbers of this run.
-    let c = if a != 0 {
+    let c = if let Some(a) = a {
         g.crates.iter().find(|c| c.root == a).unwrap_or_else(|| g.crate_at(p))
     } else {
         g.crate_at(p)

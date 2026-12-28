@@ -1363,7 +1363,7 @@ impl G {
             &self.impls[ImplId::at((i - n) as u32)]
         }
     }
-    pub fn items(&self, im: &Impl) -> &[(u32, Def, u32)] {
+    pub fn items(&self, im: &Impl) -> &[(u32, Def, ModId)] {
         self.assoc.slice(im.items as usize, im.n as usize)
     }
 }

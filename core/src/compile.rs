@@ -688,7 +688,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         own_allocs: Default::default(),
         customs: Default::default(),
         std: Default::default(),
-        unseen: SetOnce::new(Unseen { name: false, alloc: NONE, std: NONE }),
+        unseen: SetOnce::new(Unseen { name: false, alloc: None, std: None }),
         definers: Default::default(),
         aliased: Default::default(),
         kdefs: Default::default(),
@@ -793,7 +793,7 @@ fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, at: image::
         ready: Told::new(0),
         sigs: Told::new(false),
         core: Default::default(),
-        prel: Told::new(0),
+        prel: Default::default(),
         prelc: Default::default(),
         prels: Default::default(),
         intrm: Told::new(None),
@@ -1115,7 +1115,7 @@ fn first_own(g: &G, job: &Job, at: image::Free) -> image::Base {
 }
 
 /// Names the crates of `--extern` in the root module. `foreign`: the modules with the macros of `job.procs`.
-fn name_externs(g: &G, job: &Job, foreign: Vec<u32>) {
+fn name_externs(g: &G, job: &Job, foreign: Vec<ModId>) {
     let root = g.root.peek();
     for (n, id) in &g.crates.last().unwrap().externs {
         if job.o.no_prelude.contains(n) {
@@ -1710,7 +1710,7 @@ fn builtin(g: &G) {
             abi: 0,
             intr: 0,
             inl: 0,
-            vis: 0,
+            vis: Vis::EVERYWHERE,
         })
         .def();
     g.names.set(Owner::of_trait(CLONE), lex::s::FCLONE, 1, x);

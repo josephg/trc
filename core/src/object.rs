@@ -1677,7 +1677,7 @@ impl Fx<'_> {
     #[cold]
     pub(super) fn odd_call(&mut self, f: FnId, x: Ty, e: E, nt: u32) -> E {
         let fun = &self.g.fns[f];
-        if fun.vis != 0 {
+        if fun.vis != Vis::EVERYWHERE {
             self.see_sig(f, nt);
         }
         let gv = if fun.of_trait().is_some() {

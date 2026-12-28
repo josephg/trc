@@ -157,7 +157,7 @@ pub struct Left {
     binders: Vec<(Bound, u32)>,
     pub log: (ToldRef<&'static [(u32, u32)]>, &'static [(u32, u32)]),
     pub made: Vec<(u32, u32, u32)>,
-    renamed: Vec<(u32, u32)>,
+    renamed: Vec<(u32, ModId)>,
     pub files: Option<One<Libs>>,
     pub by_trait: Vec<(TraitId, TImplId)>,
     /// Names that this crate gives to macros that are programs.
@@ -484,7 +484,7 @@ pub fn finish(g: &G, id: u64) {
     crate::fx::opaque::ends(g);
     image::leave(g, id);
     let no = g.win.no;
-    let own = |i: ModId| shared::crate_of_row(i) == no;
+    let own = |i: u32| shared::crate_of_row(i) == no;
     let of = |x: LinkedBits| match x.get() {
         Linked::Fn(f) => own(f.bits()),
         Linked::Static(c) => own(c.bits()),

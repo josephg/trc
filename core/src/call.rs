@@ -1228,7 +1228,7 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     fn const_stable(&self, f: FnId) {
         if self.past()
-            || !self.asked_once(f.bits(), NEWCONST, || crate::collect::const_unstable(self.g, f, self.p))
+            || !self.asked_once(f.def(), NEWCONST, || crate::collect::const_unstable(self.g, f, self.p))
             || !crate::collect::by_hand(self.g, self.p - 1)
         {
             return;

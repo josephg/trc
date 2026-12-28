@@ -715,7 +715,7 @@ impl<'g> Fx<'g> {
                     }
                     if sym != s::SELFTY && !self.at_lt(0) {
                         let m = if start >= self.sited {
-                            self.g.near(start, if self.home == NONE { self.module } else { self.home }, sym)
+                            self.g.near(start, self.home.unwrap_or(self.module), sym)
                         } else {
                             self.module
                         };

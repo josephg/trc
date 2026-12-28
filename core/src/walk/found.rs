@@ -353,7 +353,7 @@ impl Chunk {
                 name: (!module.block).then_some(module.name),
                 path: self.paths.iter().find(|p| p.module == number).map(|p| p.path),
             });
-            m = ModuleRef::of_bits(module.parent);
+            m = ModuleRef::of_row(module.parent);
         };
         folders.truncate(folders.len().saturating_sub(levels as usize));
         folders.extend(new.into_iter().rev());

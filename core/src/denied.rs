@@ -406,7 +406,7 @@ impl Fx<'_> {
                 if g.name(a.name) == "DropGuard"
                     && whole
                     && g.in_core(a.module)
-                    && g.name(g.modules[g.modules[a.module as usize].parent].name) == "mem"
+                    && g.name(g.modules[g.modules[a.module].parent].name) == "mem"
                 {
                     says(l::let_underscore_drop_guard, "non-binding let on a `DropGuard`");
                 }

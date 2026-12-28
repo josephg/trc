@@ -40,20 +40,20 @@ pub fn read(g: &G, items: &mut Items) -> Vec<(u32, u8, String)> {
 struct Reach {
     given: HashSet<Def>,
     /// The modules by the token of their name.
-    modules: HashMap<u32, u32>,
+    modules: HashMap<u32, ModId>,
     root: ModId,
 }
 impl Reach {
     fn new(s: &Scan) -> Reach {
         let g = s.g;
         let root = g.root.peek();
-        let mut names: HashMap<u32, Vec<u32>> = HashMap::default();
+        let mut names: HashMap<ModId, Vec<u32>> = HashMap::default();
         for e in g.names.new_ones() {
             if let Some(m) = e.owner().as_module() {
                 names.entry(m).or_default().push(e.sym());
             }
         }
-        let modules = (root..g.modules.len() as u32).map(|m| (g.modules[m].tok, m)).collect();
+        let modules = g.own_modules().map(|m| (g.modules[m].tok, m)).collect();
         let mut reach = Reach { given: HashSet::default(), modules, root };
         let mut open = vec![root];
         let mut seen = HashSet::from_iter([root]);
@@ -74,8 +74,8 @@ impl Reach {
         }
         reach
     }
-    fn module(&self, s: &Scan, x: &Item) -> Option<u32> {
-        if x.module == ModId::TOP || x.module == NONE {
+    fn module(&self, s: &Scan, x: &Item) -> Option<ModId> {
+        if x.module == 0 || x.module == NONE {
             Some(self.root)
         } else {
             self.modules.get(&s.items[x.module as usize].tok).copied()
@@ -96,7 +96,7 @@ impl Reach {
     }
 }
 /// The names in module `m` and in those of this crate that it takes all from.
-fn given_names(g: &G, m: ModId, names: &HashMap<u32, Vec<u32>>) -> HashSet<u32> {
+fn given_names(g: &G, m: ModId, names: &HashMap<ModId, Vec<u32>>) -> HashSet<u32> {
     let (mut from, mut i) = (vec![m], 0);
     while i < from.len() {
         let mut next = g.modules[from[i]].globs;
@@ -104,7 +104,7 @@ fn given_names(g: &G, m: ModId, names: &HashMap<u32, Vec<u32>>) -> HashSet<u32> 
         while next != 0 {
             let glob = g.globs[next as usize - 1];
             next = glob.next;
-            let of = di(glob.target) as u32;
+            let of = ModId::at(di(glob.target) as u32);
             if dk(glob.target) == d::MOD && of >= g.root.peek() && !from.contains(&of) {
                 from.push(of);
             }

@@ -1492,7 +1492,7 @@ fn read_fields(g: &G, adt: AdtId) {
             } else if g.tok(p) == kw(s::PUB) {
                 crate::definitions::no_visibility(g, p, crate::definitions::OF_ENUM)
             } else {
-                0
+                ModId::TOP
             };
             let name = if kind == Form::Named {
                 if g.tok(p).kind() != k::IDENT || g.tok(p + 1) != k::COLON {
@@ -1889,7 +1889,7 @@ fn inst1(g: &G, c: ConstId, args: Ty, h: u64, depth: usize) -> KInstId {
         let k2 = &g.consts[c2];
         r.obj.put(k2.obj.peek());
         (r.scalar, r.val, r.holds, r.over) =
-            (k2.scalar.peek(), k2.val.peek(), k2.holds.peek(), k2.name == s::REF && k2.vis.peek() != ModId::TOP);
+            (k2.scalar.peek(), k2.val.peek(), k2.holds.peek(), k2.name == s::REF && k2.over.peek());
     } else if (c2, a2) != (c, args) {
         let x = g.kinsts[inst(g, c2, a2)].clone();
         (r.scalar, r.val, r.obj, r.holds) = (x.scalar, x.val, x.obj, x.holds);
@@ -2031,7 +2031,7 @@ pub fn settle_value(g: &G, c: ConstId, b: &mut Body, cmut: bool, late: bool) {
     let (obj, over) = run1(g, &ir, &[], k.tok, true, NONE, promoted(g, c));
     later(g);
     if over {
-        k.vis.set(1);
+        k.over.set(true);
     }
     valid(g, k.ty.peek(), obj, k.tok);
     if cmut {

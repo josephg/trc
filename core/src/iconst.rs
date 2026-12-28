@@ -1279,6 +1279,7 @@ impl Fx<'_> {
             val: Told::new(0),
             obj: Told::new(0),
             scalar: Told::new(false),
+            over: Told::new(false),
             holds: Told::new(0),
             import: ExternalBits::NONE,
             igt: 0,

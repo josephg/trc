@@ -647,7 +647,7 @@ impl Fx<'_> {
                             if self.p >= self.sited {
                                 self.g.near(
                                     self.p,
-                                    if self.home == NONE { self.module } else { self.home },
+                                    self.home.unwrap_or(self.module),
                                     t.payload(),
                                 )
                             } else {

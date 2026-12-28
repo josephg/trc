@@ -907,11 +907,10 @@ impl Fx<'_> {
             .find("intrinsics_")
             .map(|n| g.names.get(g.core.peek().first, n).ty)
             .filter(|m| dk(*m) == d::MOD)
-            .map(|m| di(m) as u32);
-        [real, Some(g.intrm.peek())]
+            .map(ModId::of);
+        [real, g.intrm.peek()]
             .into_iter()
             .flatten()
-            .filter(|m| *m != NONE)
             .find_map(|m| {
                 let f = g.names.get(m, s).val;
                 (dk(f) == d::FN).then_some(di(f) as u32)

@@ -1400,7 +1400,7 @@ fn handler(g: &G, p: u32, end: u32, f: FnId) {
                 && e.1 == crate::linknames::HANDLER
                 && e.0
                     .as_fn()
-                    .is_some_and(|f| g.unseen.std == NONE || g.crate_of(g.fns[f].module) != g.unseen.std)
+                    .is_some_and(|f| g.unseen.std != Some(g.crate_of(g.fns[f].module)))
         })
     {
         fail(p, "found duplicate lang item `panic_impl`");

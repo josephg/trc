@@ -196,7 +196,7 @@ struct Info {
     exports: &'static [(u32, u32)],
     early: &'static [(u32, u32)],
     // `Shared::renamed`
-    renamed: &'static [(u32, u32)],
+    renamed: &'static [(u32, ModId)],
     // our core and how many modules it has, its prelude, `G::lang`
     lang: Vec<u32>,
     ctors: &'static [(u32, u32)],
@@ -328,7 +328,7 @@ impl Info {
                 o.s(&x.0);
                 o.n(x.1);
             });
-            for x in [c.root, c.dollar, c.tok, c.xtok] {
+            for x in [c.root.bits(), c.dollar, c.tok, c.xtok] {
                 o.n(x as u64);
             }
             o.l(&c.libs, |o, x| {
@@ -354,7 +354,11 @@ impl Info {
             self.made,
             self.exports,
             self.early,
-            self.renamed,
+        ] {
+            o.raw(l);
+        }
+        o.raw(self.renamed);
+        for l in [
             self.ctors,
             self.decls,
             self.named,
@@ -381,7 +385,7 @@ impl Info {
                     outer: i.n()? != 0,
                     remap: i.l(|i| Some((i.s()?, i.s()?)))?,
                     externs: i.l(|i| Some((i.s()?, i.n()?)))?,
-                    root: i.n()? as u32,
+                    root: ModId::at(i.n()? as u32),
                     dollar: i.n()? as u32,
                     tok: i.n()? as u32,
                     xtok: i.n()? as u32,
@@ -400,23 +404,22 @@ impl Info {
         }
         let files = crate::load::Lib { paths: i.raw()?, files: i.raw()?, cuts: i.raw()? };
         let lang = i.l(|i| i.n().map(|x| x as u32)).filter(|l| l.len() == 3 + LANGS.len())?;
-        let mut pairs = || i.raw();
         Some(Info {
             below,
             krate,
             files,
-            log: pairs()?,
-            made: pairs()?,
-            exports: pairs()?,
-            early: pairs()?,
-            renamed: pairs()?,
-            ctors: pairs()?,
-            decls: pairs()?,
-            named: pairs()?,
-            leads: pairs()?,
-            kdefs: pairs()?,
-            oimpls: pairs()?,
-            binders: pairs()?,
+            log: i.raw()?,
+            made: i.raw()?,
+            exports: i.raw()?,
+            early: i.raw()?,
+            renamed: i.raw()?,
+            ctors: i.raw()?,
+            decls: i.raw()?,
+            named: i.raw()?,
+            leads: i.raw()?,
+            kdefs: i.raw()?,
+            oimpls: i.raw()?,
+            binders: i.raw()?,
             lang,
         })
     }
@@ -815,7 +818,7 @@ fn no_holes(g: &G) {
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
         Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
-        Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
+        Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
         AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }
@@ -2108,7 +2111,7 @@ impl G {
         }
         l.iter()
             .rfind(|c| {
-                (self.win.no == 0 || crate::shared::crate_of_row(c.root) == 0)
+                (self.win.no == 0 || crate::shared::crate_of_row(c.root.bits()) == 0)
                     && if q >= X0 { c.xtok <= q } else { c.tok <= q }
             })
             .unwrap_or(&l[0])
@@ -2117,25 +2120,25 @@ impl G {
 thread_local! {
     /// The root of the crate whose code this thread compiles, if that is not the one being compiled: `cfg` in its
     /// bodies asks for this.
-    static AWAY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static AWAY: std::cell::Cell<Option<ModId>> = const { std::cell::Cell::new(None) };
 }
 /// `f()`, for a crate that reads something of its own, whatever this thread was doing.
 pub fn at_home<R>(f: impl FnOnce() -> R) -> R {
-    struct Back(u32, bool);
+    struct Back(Option<ModId>, bool);
     impl Drop for Back {
         fn drop(&mut self) {
             AWAY.set(self.0);
             crate::glob::show(self.1);
         }
     }
-    let _back = Back(AWAY.replace(0), crate::glob::show(false));
+    let _back = Back(AWAY.replace(None), crate::glob::show(false));
     f()
 }
 /// The next work of this thread is for the crate that is compiled.
 pub fn come_back() {
-    AWAY.set(0);
+    AWAY.set(None);
 }
-pub fn away() -> u32 {
+pub fn away() -> Option<ModId> {
     AWAY.get()
 }
 /// `f()`, on behalf of the crate with module `m`. It checks a body, for which opaque types stay what they are.
@@ -2151,13 +2154,13 @@ pub fn within<R>(g: &G, m: ModId, f: impl FnOnce() -> R) -> R {
 }
 /// `f()`, which reads text of the crate with module `m`: a `cfg` there asks for the features of that crate.
 pub fn in_text_of<R>(g: &G, m: ModId, f: impl FnOnce() -> R) -> R {
-    struct Back(u32);
+    struct Back(Option<ModId>);
     impl Drop for Back {
         fn drop(&mut self) {
             AWAY.set(self.0);
         }
     }
     let r = g.crate_of(m);
-    let _back = Back(AWAY.replace(if r == g.root.peek() { 0 } else { r }));
+    let _back = Back(AWAY.replace((r != g.root.peek()).then_some(r)));
     f()
 }

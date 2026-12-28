@@ -30,7 +30,7 @@ impl<'g> X<'g> {
         }
     }
     /// The start of a path must not come from a glob import if a crate or another module has the name too.
-    pub(super) fn check_first(&self, m: u32, a: u32) {
+    pub(super) fn check_first(&self, m: ModId, a: u32) {
         if crate::imports::doubtful_in(self.g, None, m, self.g.tok(a).payload(), 0, a, false) {
             self.ambiguous(a);
         }
@@ -92,7 +92,7 @@ impl<'g> X<'g> {
         let sym = g.tok(q).payload();
         for at in g.blocks_around(self.module) {
             let mut x = g.names.get(at, MACSYM | sym).ty;
-            if x.is_none() && g.modules[at as usize].globs != 0 {
+            if x.is_none() && g.modules[at].globs != 0 {
                 x = g.lookup_globs::<false, false>(at, MACSYM | sym, 0, at).0;
             }
             if dk(x) != d::MACRO || m.open >= X0 {
@@ -111,8 +111,7 @@ impl<'g> X<'g> {
         let g = self.g;
         let mut x = g.names.get(g.root.peek(), EXT | MACSYM | sym).ty;
         if x.is_none() {
-            let p = g.prel_in(self.module);
-            if p != 0 && p != NONE {
+            if let Some(p) = g.prel_in(self.module) {
                 x = g.lookup(p, MACSYM | sym, 0);
             }
         }
@@ -149,7 +148,7 @@ impl<'g> X<'g> {
         let mut found = Def::NONE;
         for m in g.blocks_around(self.module) {
             let own = g.names.get(m, MACSYM | sym).ty;
-            let has_globs = g.modules[m as usize].globs != 0;
+            let has_globs = g.modules[m].globs != 0;
             if own.is_some() && found.is_none() {
                 if q >= X0 || self.is_written(m, sym, own) {
                     return;
@@ -194,7 +193,7 @@ impl<'g> X<'g> {
     }
     /// Has module `m` got `own`, its macro `sym`, by what is written in the source? One that a macro has made, by an
     /// import or as it is, counts as little as one from a glob.
-    fn is_written(&self, m: u32, sym: u32, own: Def) -> bool {
+    fn is_written(&self, m: ModId, sym: u32, own: Def) -> bool {
         let g = self.g;
         if dk(own) != d::MACRO {
             return true;

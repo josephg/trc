@@ -122,7 +122,7 @@ pub struct Old {
     pub mask: AtomicU32,
     /// The crates, by their roots, whose checks are not those of the program, and what differs: none in nearly all
     /// programs.
-    pub odd: Vec<(u32, Other)>,
+    pub odd: Vec<(ModId, Other)>,
     /// With such crates, of an instance the one for their code: from the first to the second, and what the second ones
     /// are for.
     second: One<Mutex<(HashMap<(u32, Other), u32>, HashMap<u32, Other>)>>,
@@ -442,6 +442,7 @@ impl G {
             x.obj.set(c.obj.peek());
             x.scalar.set(c.scalar.peek());
             x.holds.set(c.holds.peek());
+            x.over.set(c.over.peek());
             x.vis.set(c.vis.peek());
             x.state.set(c.state.peek());
             return i;
@@ -877,7 +878,7 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
             (l.next().unwrap(), l.collect())
         })
         .collect();
-    let mut paths: HashMap<u32, String> = HashMap::default();
+    let mut paths: HashMap<ModId, String> = HashMap::default();
     for f in (first as usize..g.fns.len()).map(|f| FnId::at(f as u32)) {
         let x = &g.fns[f];
         if x.np == 0

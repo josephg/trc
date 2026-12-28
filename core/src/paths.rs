@@ -801,9 +801,9 @@ impl<'g> Fx<'g> {
     #[cold]
     pub(super) fn at_site<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let old = (self.module, self.home);
-        let m = if self.home == NONE { self.module } else { self.home };
+        let m = self.home.unwrap_or(self.module);
         let s = self.g.near(self.p, m, self.t().payload());
-        (self.module, self.home) = (s, if s == m { NONE } else { m });
+        (self.module, self.home) = (s, (s != m).then_some(m));
         let r = f(self);
         (self.module, self.home) = old;
         r
@@ -811,7 +811,7 @@ impl<'g> Fx<'g> {
     /// Can what is visible in `vis` be seen from the token at `tk`?
     #[cold]
     pub(super) fn sees_at(&self, vis: ModId, tk: u32) -> bool {
-        let m = if self.home == NONE { self.module } else { self.home };
+        let m = self.home.unwrap_or(self.module);
         self.g.sees(vis, if tk >= self.sited { self.g.site(tk, m) } else { m })
     }
     fn path1(&mut self) -> P {
@@ -1704,7 +1704,7 @@ impl<'g> Fx<'g> {
                 }
                 let b = self.args.len();
                 let f = &self.g.fns[FnId::of(vd)];
-                if !self.g.open(f.vis) && f.vis != self.module {
+                if !self.g.sees_all(f.vis, self.module) {
                     self.see_sig(FnId::of(vd), tk);
                 }
                 if self.ltat != 0 {

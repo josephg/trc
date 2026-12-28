@@ -54,16 +54,12 @@ impl<'g> Fx<'g> {
                 return r;
             }
         }
-        if self.g.prel.peek() == 0 {
+        if self.g.prel.peek().is_none() {
             return Def::NONE;
         }
         // The one of std is globs of globs.
-        let p = self.g.prel_in(m);
-        if p == NONE {
-            Def::NONE
-        } else {
-            self.cached(p, sym, ns, || self.g.lookup(p, sym, ns))
-        }
+        let Some(p) = self.g.prel_in(m) else { return Def::NONE };
+        self.cached(p, sym, ns, || self.g.lookup(p, sym, ns))
     }
     /// `r` is what `sym` was found to be in module `m`: fails if globs also give something else.
     pub(super) fn one(&self, m: ModId, sym: u32, ns: usize, r: Def) {
@@ -95,7 +91,7 @@ impl<'g> Fx<'g> {
     #[inline]
     pub(super) fn of_older(&self, x: Def) -> bool {
         match dk(x) {
-            d::MOD => (di(x) as u32) < self.g.staged.peek(),
+            d::MOD => ModId::of(x) < self.g.staged.peek(),
             d::TYPE => self.g.older_type(x.ty()),
             // A trait, for example: `using` asks whether the item itself is.
             _ => true,
@@ -115,8 +111,8 @@ impl<'g> Fx<'g> {
     /// The answer to `ask` about the item `x`, which is asked for once: `cached` with 1 for no and 2 for yes. `what`
     /// is `NEWITEM`, `NEWCONST` or `UNSTABLE`.
     #[inline]
-    pub(super) fn asked_once(&self, x: u32, what: u32, ask: impl FnOnce() -> bool) -> bool {
-        self.cached(x, what, 0, || Def::of_bits(1 + ask() as u32)) == Def::of_bits(2)
+    pub(super) fn asked_once(&self, x: Def, what: u32, ask: impl FnOnce() -> bool) -> bool {
+        self.cached(Owner::of_item(x), what, 0, || Def::of_bits(1 + ask() as u32)) == Def::of_bits(2)
     }
     #[inline]
     pub(super) fn newfn(&self, f: FnId) -> bool {
@@ -124,7 +120,7 @@ impl<'g> Fx<'g> {
     }
     #[inline(never)]
     fn using1(&self, x: Def, tk: u32) {
-        if self.asked_once(x.bits(), NEWITEM, || crate::collect::unstable_item(self.g, x, self.p)) {
+        if self.asked_once(x, NEWITEM, || crate::collect::unstable_item(self.g, x, self.p)) {
             crate::collect::stable(self.g, x, tk);
         }
     }
@@ -136,10 +132,10 @@ impl<'g> Fx<'g> {
             return Ok(self.lookup(m, sym, ns));
         }
         // Not in what is cached: core's own fns may be read here before.
-        if m == self.g.intrm.peek() && !self.of_lib() {
+        if Some(m) == self.g.intrm.peek() && !self.of_lib() {
             self.g.by_accident(m, sym, self.p.max(1) - 1);
         }
-        if m == self.g.intrm.peek()
+        if Some(m) == self.g.intrm.peek()
             && !self.of_lib()
             && self.g.gated(m, sym)
             && self.g.lookup_vis(m, sym, ns, self.module).0.is_some()
@@ -150,8 +146,8 @@ impl<'g> Fx<'g> {
             );
         }
         // Under a key of its own is what every module can see.
-        let mut v = 0;
-        let r = self.cached(m | FAR, sym, ns, || {
+        let mut v = ModId::TOP;
+        let r = self.cached(Owner::from_afar(m), sym, ns, || {
             let r;
             (r, v) = self.g.lookup_vis(m, sym, ns, self.module);
             self.one(m, sym, ns, r);
@@ -232,7 +228,7 @@ impl<'g> Fx<'g> {
     /// Use of field `f`: is it private, or its type?
     #[inline]
     pub(super) fn see_field(&self, f: &Field, tk: u32) {
-        if !self.g.open(f.vis) && f.vis != self.module {
+        if !self.g.sees_all(f.vis, self.module) {
             self.see_field1(f, tk);
         }
     }
@@ -255,7 +251,7 @@ impl<'g> Fx<'g> {
     /// The same for a field that a struct expression or pattern names: `rustc` looks at that after all bodies.
     #[inline]
     pub(super) fn see_named(&self, f: &Field, tk: u32) {
-        if !self.g.open(f.vis) && f.vis != self.module {
+        if !self.g.sees_all(f.vis, self.module) {
             if let Err(e) = guard(|| self.see_field1(f, tk)) {
                 self.g.lasts.lock().unwrap().push(e);
             }

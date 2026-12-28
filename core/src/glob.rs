@@ -849,6 +849,8 @@ pub struct Konst {
     pub val: Told<i64>,
     pub obj: Told<u32>,
     pub scalar: Told<bool>,
+    /// Promoted, but an operator overflows: its place panics.
+    pub over: Told<bool>,
     pub holds: Told<u8>, // see `ceval::holds`
 
     pub igt: u32,
@@ -1112,7 +1114,7 @@ pub struct G {
     /// Those of the crates below, whose `items` are not there any more.
     pub lib_impls: VArr<Impl, ImplId>,
     /// Items of impls: name and definition, of a type the token of its value; and where it is visible.
-    pub assoc: VArr<(u32, Def, u32)>,
+    pub assoc: VArr<(u32, Def, ModId)>,
     pub timpls: VArr<TImpl, TImplId>,
     /// By impl of a trait the next one in its list, + 1. A column of its own: in a project other crates enter theirs
     /// while a row is read. Only `G::list_impl` writes it, and `G::next_impl` reads it.
@@ -1328,7 +1330,7 @@ pub struct G {
     /// What `note_life` was told, per `LifeIn`.
     pub lifeq: Mutex<[Vec<u32>; LifeIn::Const as usize + 1]>,
     /// Names in `pub(in ..)` that are imports: token, module it is looked up in, module that it should be.
-    pub vispaths: std::sync::Mutex<Vec<(u32, u32, u32)>>,
+    pub vispaths: std::sync::Mutex<Vec<(u32, ModId, ModId)>>,
     /// Where the `default` items of this crate are: of fns `sig`, of consts `tok`, of types the token behind the name.
     pub dflts: Mutex<Vec<u32>>,
     /// Bounds on the parameters of associated types in impls: impl, item; and which of these may have no size.
@@ -1501,7 +1503,7 @@ crate::zeroed! {
         unsaf asyn inner konst track anon opaques intr inl imp gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
     Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
-    Konst { name module self_ty tok ty state kind unsaf val obj scalar holds igt home np b0 nb vis import tls }
+    Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }
     AType { name of tok b0 nb hid defines end gt np w0 nw rlx sized has_size stands alias }

@@ -1087,7 +1087,7 @@ pub fn inherent_impl(g: &G, fx: &mut Fx, im: &Impl, clash: &mut Vec<(Ty, u32, De
     for &(n, x, vis) in g.items(im) {
         if dk(x) == d::FN {
             let f = g.fns.at(FnId::of(x));
-            f.vis = vis;
+            f.vis = vis.into();
             f.self_ty = ty;
             f.igt = im.gt;
             (f.b0, f.nb, f.nib) = (b0, nb, nb);

@@ -188,7 +188,7 @@ impl Fx<'_> {
     }
     fn first_of_path(&self, q: u32) -> Def {
         let g = self.g;
-        let module = |m: u32| m.def();
+        let module = |m: ModId| m.def();
         match g.tok(q).payload() {
             s::CRATE => module(g.root.peek()),
             s::SELF => module(self.outer_module(self.module)),
@@ -329,13 +329,13 @@ impl Fx<'_> {
         let g = self.g;
         let owner = match dk(parent) {
             d::MOD => {
-                let m = di(parent);
+                let m = ModId::of(parent);
                 let hidden = (0..2)
-                    .map(|ns| g.lookup_vis(m as u32, g.tok(q).payload(), ns, self.module))
+                    .map(|ns| g.lookup_vis(m, g.tok(q).payload(), ns, self.module))
                     .find(|x| x.0.is_some() && !g.is_visible(x.1, self.module))
                     .map(|x| x.0);
                 if let Some(hidden) = hidden {
-                    crate::wording::private(g, m as u32, g.tok(q).payload(), hidden, q).raise();
+                    crate::wording::private(g, m, g.tok(q).payload(), hidden, q).raise();
                 }
                 let path = self.path_text(self.path_begin(q), q - 1);
                 let place = match g.modules[m].parent {
@@ -343,7 +343,7 @@ impl Fx<'_> {
                     ModId::TOP => format!("crate `{path}`"),
                     _ => format!("module `{path}`"),
                 };
-                let of_types = g.lookup(m as u32, g.tok(q).payload(), 0);
+                let of_types = g.lookup(m, g.tok(q).payload(), 0);
                 let code = code_of(what, of_types.is_some());
                 let e = CompileError::new(q, format!("cannot find {what} `{name}` in {place}")).with_code(code);
                 if code == 423 {
@@ -584,7 +584,10 @@ impl Fx<'_> {
     /// Fails: the struct or variant `ty` is made at `start` without some of its `n` fields from `fields` on.
     #[cold]
     pub(super) fn not_filled(&self, start: u32, ty: Ty, fields: FieldId, n: u32, given: &dyn Fn(u32) -> bool) -> ! {
-        let hidden = |i: u32| !given(i) && !self.g.sees(self.g.fields[fields.nth(i)].vis, self.module);
+        let hidden = |i: u32| {
+            let vis = self.g.fields[fields.nth(i)].vis;
+            !given(i) && (vis.leaks() || !self.g.sees(vis.module(), self.module))
+        };
         if (0..n).any(hidden) {
             let msg = format!("cannot construct `{}` with struct literal syntax due to private fields", self.tn(ty));
             fail(start, msg);

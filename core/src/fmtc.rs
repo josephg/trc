@@ -1106,7 +1106,7 @@ impl Fx<'_> {
             .crates
             .iter()
             .find(|c| c.name == "derust_tests" && c.metadata == "std")
-            .map_or(0, |c| c.root);
+            .map_or(ModId::TOP, |c| c.root);
         let of = |n: &str| fn_named(g, m, n);
         for t in &l {
             let f = &g.fns[t.f];
@@ -1152,7 +1152,7 @@ impl Fx<'_> {
             .crates
             .iter()
             .find(|c| c.name == "derust_macros" && c.metadata == "std")
-            .map_or(0, |c| c.root);
+            .map_or(ModId::TOP, |c| c.root);
         let of = |n: &str| fn_named(g, m, n);
         let l = g.mac_fns();
         let mut t = format!("derust proc-macro 1\nedition {}\n", g.crates.last().unwrap().edition);

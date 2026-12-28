@@ -56,7 +56,7 @@ struct Item {
     tok: u32,
     /// The item it is a part of or lies in, and the module.
     up: u32,
-    module: ModId,
+    module: u32,
     public: bool,
     root: bool,
     /// The names that occur in it. For a trait, also those of its parts are its names.
@@ -88,7 +88,7 @@ struct Group {
     end: u32,
     what: In,
     owner: u32,
-    module: ModId,
+    module: u32,
 }
 
 struct Scan<'a> {
@@ -292,7 +292,7 @@ fn together(dead: Vec<Dead>) -> Vec<(u32, String)> {
 }
 
 impl Scan<'_> {
-    fn add(&mut self, kind: Kind, name: u32, at: u32, up: u32, module: ModId) -> u32 {
+    fn add(&mut self, kind: Kind, name: u32, at: u32, up: u32, module: u32) -> u32 {
         self.items.push(Item {
             kind,
             name,
@@ -323,7 +323,7 @@ impl Scan<'_> {
     fn group(&self) -> &Group {
         self.groups.last().unwrap()
     }
-    fn push(&mut self, end: u32, what: In, owner: u32, module: ModId) {
+    fn push(&mut self, end: u32, what: In, owner: u32, module: u32) {
         self.groups.push(Group { end, what, owner, module });
     }
 
@@ -372,7 +372,7 @@ impl Scan<'_> {
                     && g.tok(q + 2).kind() == k::IDENT
                     && collect::item_attr(g, q, "macro_export").is_some()
                 {
-                    let i = self.add(Kind::Macro, g.tok(q + 2).payload(), q + 2, 0, ModId::TOP);
+                    let i = self.add(Kind::Macro, g.tok(q + 2).payload(), q + 2, 0, 0);
                     (self.items[i as usize].root, self.items[i as usize].public) = (true, true);
                 }
                 // What a macro writes may be used anywhere.
@@ -942,7 +942,7 @@ impl Scan<'_> {
         let e = self.until(q, |_| false);
         let public = self.visible(q);
         let mut renamed = vec![];
-        let root = self.group().what == In::Mod && self.group().module == ModId::TOP;
+        let root = self.group().what == In::Mod && self.group().module == 0;
         for p in q + 1..e {
             let (t, n) = (g.tok(p), g.tok(p + 1));
             // The `main` of a program may come from elsewhere.
@@ -1230,8 +1230,8 @@ impl Scan<'_> {
         }
     }
     /// Can other crates name what is in module `m`?
-    fn outside(&self, mut m: ModId) -> bool {
-        while m != ModId::TOP && m != NONE {
+    fn outside(&self, mut m: u32) -> bool {
+        while m != 0 && m != NONE {
             let y = &self.items[m as usize];
             // Everything in it is given on.
             if self.items[0].parts.contains(&y.name) || self.given.contains(&y.name) {
@@ -1255,7 +1255,7 @@ impl Scan<'_> {
             } else {
                 g.name(x.name)
             };
-            let main = x.kind == Kind::Fn && x.module == ModId::TOP && n == "main" && x.up == 0;
+            let main = x.kind == Kind::Fn && x.module == 0 && n == "main" && x.up == 0;
             // What is in a fn that is `_` is quiet with it.
             let inside = x.up != 0
                 && self.items[x.up as usize].kind == Kind::Fn
