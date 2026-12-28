@@ -8,6 +8,7 @@ use crate::coerce::{Adj, NoMethod};
 use crate::door::Door;
 use crate::emit::*;
 use crate::items::*;
+use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Tri;
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::types::{IntTy, Ty, TyKind, Tys, D};
@@ -30,7 +31,7 @@ pub struct Call {
     /// It is all of its scope.
     pub own: bool,
     /// Errors of single arguments, which count for nothing if there are too many or too few.
-    wrong: Vec<(u16, u32)>,
+    wrong: Vec<(Problem, u32)>,
 }
 #[derive(Clone, Copy)]
 pub enum To {
@@ -190,7 +191,7 @@ impl<W: Door> Check<'_, '_, W> {
                     (self.sol.ty.make_ref(false, array), Const::Str(tok.sym))
                 }
                 Literal::CStr => {
-                    self.error(0, self.at);
+                    self.error(Missing::CStringLiteral, self.at);
                     (self.sol.ty.error(), Const::Empty)
                 }
                 Literal::Str(_) => (plain.str_ref, Const::Str(tok.sym)),
@@ -253,7 +254,7 @@ impl<W: Door> Check<'_, '_, W> {
             if !not {
                 match self.sol.ty.kind(ty) {
                     TyKind::Int(int) if !int.signed() => {
-                        self.error(600, at);
+                        self.error(Wrong::NoSuchOperator, at);
                         return self.error_val();
                     }
                     TyKind::Int(_) | TyKind::Float(_) => {}
@@ -284,7 +285,7 @@ impl<W: Door> Check<'_, '_, W> {
             TyKind::Error => return self.error_val(),
             TyKind::Never => return val,
             _ if self.sol.ty.is_open(ty) => {
-                self.error(282, val.first);
+                self.error(Wrong::TypeNotKnown, val.first);
                 return self.error_val();
             }
             _ => {}
@@ -292,7 +293,7 @@ impl<W: Door> Check<'_, '_, W> {
         let of = if not { self.sol.lang.not } else { self.sol.lang.neg };
         let args = self.sol.ty.make_list(&[ty]);
         if self.sol.holds(of, args) == Tri::No {
-            self.error(600, at);
+            self.error(Wrong::NoSuchOperator, at);
             return self.error_val();
         }
         let id = self.sol.trait_fn(of, 0);
@@ -320,7 +321,7 @@ impl<W: Door> Check<'_, '_, W> {
             return wrong;
         }
         if self.sol.ty.is_open(ty) {
-            self.error(282, val.first);
+            self.error(Wrong::TypeNotKnown, val.first);
             return wrong;
         }
         let over = !self.is_built_in_deref(ty);
@@ -337,7 +338,7 @@ impl<W: Door> Check<'_, '_, W> {
                 if let (Some(facts), Fact::Call(n)) = (&mut self.facts, fact) {
                     facts.calls.truncate(n as usize)
                 }
-                self.error(614, first);
+                self.error(Wrong::NoDeref, first);
                 wrong
             }
         }
@@ -433,7 +434,7 @@ impl<W: Door> Check<'_, '_, W> {
         if b.wrong || self.sol.ty.has_error(rhs_ty) {
             self.unwait();
             if b.none && !self.sol.ty.has_error(rhs_ty) {
-                self.error(369, b.at)
+                self.error(Wrong::NoBinaryOp, b.at)
             }
             let ty = if compares(b.op) {
                 self.sol.ty.plain.bool
@@ -453,7 +454,7 @@ impl<W: Door> Check<'_, '_, W> {
                 if !shifts && !self.sol.ty.try_unify(rhs.ty, lhs) {
                     self.mismatch(rhs);
                     if !compares(b.op) {
-                        self.error(277, b.at)
+                        self.error(Wrong::TraitNotThere, b.at)
                     }
                 }
                 self.hold(rhs);
@@ -472,7 +473,7 @@ impl<W: Door> Check<'_, '_, W> {
                 if b.by_val.is_none() {
                     self.unwait();
                 }
-                self.error(369, b.at);
+                self.error(Wrong::NoBinaryOp, b.at);
                 return self.error_val();
             }
             if let Some(val) = b.by_val {
@@ -553,14 +554,21 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn assign(&mut self, lhs: Val, op: Option<BinOp>, at: (u32, u32), sign: u32) -> (Assigned, Want) {
         let ty = self.settle_if_open(lhs.ty);
         if !self.is_place(&lhs) {
-            self.error(if op.is_some() { 67 } else { 70 }, if op.is_some() { lhs.first } else { sign });
+            self.error(
+                if op.is_some() {
+                    Wrong::AssignOpToNoPlace
+                } else {
+                    Wrong::AssignToNoPlace
+                },
+                if op.is_some() { lhs.first } else { sign },
+            );
             if let Some(op) = op
                 && !self.sol.ty.has_error(ty)
             {
                 let rhs = self.sol.ty.var();
                 let args = self.sol.ty.make_list(&[ty, rhs]);
                 if self.sol.holds(op_trait(&self.sol.lang, op, true), args) == Tri::No {
-                    self.error(368, lhs.first)
+                    self.error(Wrong::NoAssignOp, lhs.first)
                 }
             }
             return (Assigned::Wrong, if op.is_none() { self.hint(ty) } else { Want::None });
@@ -590,7 +598,7 @@ impl<W: Door> Check<'_, '_, W> {
             let rhs = self.sol.ty.var();
             let args = self.sol.ty.make_list(&[ty, rhs]);
             if self.sol.holds(of, args) == Tri::No {
-                self.error(368, lhs.first);
+                self.error(Wrong::NoAssignOp, lhs.first);
                 return (Assigned::Wrong, Want::None);
             }
             info.side = self.fact_adjust(lhs.fact, crate::facts::Adjust::RefTwoPhase);
@@ -667,7 +675,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let shifts = matches!(info.op, BinOp::Shl | BinOp::Shr);
                 if !shifts && !self.sol.ty.try_unify(rhs.ty, ty) {
                     self.mismatch(rhs);
-                    self.error(277, info.at);
+                    self.error(Wrong::TraitNotThere, info.at);
                 }
                 let mut op = self.use_val(rhs);
                 if wrote {
@@ -685,7 +693,7 @@ impl<W: Door> Check<'_, '_, W> {
             let of = op_trait(&self.sol.lang, info.op, true);
             let args = self.sol.ty.make_list(&[ty, rhs.ty]);
             if self.sol.holds(of, args) == Tri::No {
-                self.error(277, info.at);
+                self.error(Wrong::TraitNotThere, info.at);
                 return;
             }
             let callee = self.assign_callee(info.op, args);
@@ -794,7 +802,7 @@ impl<W: Door> Check<'_, '_, W> {
                 }
                 TyKind::Tuple(tys) => index.filter(|n| *n < tys.len).map(|n| (n, self.sol.ty.item(tys, n))),
                 _ if self.sol.ty.is_open(now.ty) => {
-                    self.error(282, val.first);
+                    self.error(Wrong::TypeNotKnown, val.first);
                     return self.error_val();
                 }
                 _ => None,
@@ -813,9 +821,9 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = self.sol.ty.shallow(val.ty);
         let scope = self.scope_id();
         let code = match self.sol.ty.kind(ty) {
-            _ if index.is_none() && self.sol.method(ty, name.sym, scope).is_ok() => 615,
-            TyKind::Int(_) | TyKind::Var(_) | TyKind::Bool | TyKind::Char => 610,
-            _ => 609,
+            _ if index.is_none() && self.sol.method(ty, name.sym, scope).is_ok() => Wrong::MethodAsField,
+            TyKind::Int(_) | TyKind::Var(_) | TyKind::Bool | TyKind::Char => Wrong::NoFieldOfNumber,
+            _ => Wrong::NoFieldOfType,
         };
         self.error(code, at);
         self.error_val()
@@ -860,7 +868,7 @@ impl<W: Door> Check<'_, '_, W> {
                     return Some(Indexed { val: Val { is: Is::Place(pl), ..now }, borrow: None, first });
                 }
                 _ if self.sol.ty.is_open(now.ty) => {
-                    self.error(282, first);
+                    self.error(Wrong::TypeNotKnown, first);
                     return None;
                 }
                 _ => {}
@@ -889,7 +897,7 @@ impl<W: Door> Check<'_, '_, W> {
                 None => break,
             }
         }
-        self.error(608, first);
+        self.error(Wrong::NoIndex, first);
         None
     }
 
@@ -1113,7 +1121,7 @@ impl<W: Door> Check<'_, '_, W> {
                 }
                 TyKind::Ref { .. } if step == 0 => {}
                 _ if self.sol.ty.is_open(now.ty) => {
-                    self.error(282, first);
+                    self.error(Wrong::TypeNotKnown, first);
                     return wrong;
                 }
                 _ => {
@@ -1163,7 +1171,7 @@ impl<W: Door> Check<'_, '_, W> {
                 None => break,
             }
         }
-        self.error(618, first);
+        self.error(Wrong::NotCallable, first);
         wrong
     }
     /// Writes how the closure itself is given: by `&`, `&mut` or value, by its kind.
@@ -1249,10 +1257,10 @@ impl<W: Door> Check<'_, '_, W> {
             Err(why) => {
                 self.sol.s.fresh.clear();
                 let (code, at) = match why {
-                    NoMethod::None => (599, at),
-                    NoMethod::Open => (282, first),
-                    NoMethod::OpenInt => (689, at),
-                    NoMethod::Two => (34, at),
+                    NoMethod::None => (Wrong::NoSuchMember, at),
+                    NoMethod::Open => (Wrong::TypeNotKnown, first),
+                    NoMethod::OpenInt => (Wrong::MethodOfOpenNumber, at),
+                    NoMethod::Two => (Wrong::Ambiguous, at),
                 };
                 self.error(code, at);
                 return None;
@@ -1341,7 +1349,14 @@ impl<W: Door> Check<'_, '_, W> {
                 && matches!(call.to, To::Callee(n)
                     if matches!(self.s.out.callees[n as usize], Callee::Closure { .. } | Callee::Value))
                 || matches!(call.to, To::Callee(n) if matches!(self.s.out.callees[n as usize], Callee::Value));
-            self.error(if is_closure { 57 } else { 61 }, call.first);
+            self.error(
+                if is_closure {
+                    Wrong::ClosureArgCount
+                } else {
+                    Wrong::ArgCount
+                },
+                call.first,
+            );
             self.unwait_many(count);
             return Val { ty: call.ret, ..self.error_val() };
         }
@@ -1486,8 +1501,8 @@ impl<W: Door> Check<'_, '_, W> {
             if let Some((val, _)) = self.coerce_to(val, to, false) {
                 return Val { ty: to, ..val };
             }
-            if let Some(code) = self.bad_cast(from, to) {
-                self.s.bad_casts.push((code, self.place_of(val.first)));
+            if let Some(wrong) = self.bad_cast(from, to) {
+                self.s.bad_casts.push((wrong, self.place_of(val.first)));
                 return Val { ty: to, ..self.error_val() };
             }
             let op = self.use_val(val);
@@ -1505,8 +1520,8 @@ impl<W: Door> Check<'_, '_, W> {
         self.value(to, inst)
     }
     fn cast_scalar(&mut self, val: Val, to: Ty, _at: u32) -> Val {
-        if let Some(code) = self.bad_cast(val.ty, to) {
-            self.s.bad_casts.push((code, self.place_of(val.first)));
+        if let Some(wrong) = self.bad_cast(val.ty, to) {
+            self.s.bad_casts.push((wrong, self.place_of(val.first)));
             return Val { ty: to, ..self.error_val() };
         }
         let same = self.sol.ty.shallow(val.ty) == self.sol.ty.shallow(to);
@@ -1514,11 +1529,11 @@ impl<W: Door> Check<'_, '_, W> {
         let inst = self.emit(if same { Op::Use } else { Op::Cast }, 0, 0, to, op.bits(), 0);
         self.value(to, inst)
     }
-    /// The code of the error, if there is no such cast between a number, `bool` or `char` and another type.
-    pub fn bad_cast(&self, from: Ty, to: Ty) -> Option<u16> {
+    /// What is wrong, if there is no such cast between a number, `bool` or `char` and another type.
+    pub fn bad_cast(&self, from: Ty, to: Ty) -> Option<Wrong> {
         match (self.sol.ty.kind(from), self.sol.ty.kind(to)) {
             _ if self.sol.ty.shallow(from) == self.sol.ty.shallow(to) => None,
-            (TyKind::Bool | TyKind::Char, TyKind::Float(_) | TyKind::Ptr { .. }) => Some(606),
+            (TyKind::Bool | TyKind::Char, TyKind::Float(_) | TyKind::Ptr { .. }) => Some(Wrong::CastNeedsStep),
             (TyKind::Float(_) | TyKind::Int(_), TyKind::Float(_))
             | (
                 TyKind::Bool
@@ -1533,10 +1548,10 @@ impl<W: Door> Check<'_, '_, W> {
             (TyKind::Int(_) | TyKind::Ptr { .. } | TyKind::FnPtr(_) | TyKind::FnDef(..), TyKind::Ptr { .. }) => None,
             // `&mut [T; N] as *const T` and the like.
             (TyKind::Ref { .. }, TyKind::Ptr { .. }) => None,
-            (_, TyKind::Bool) => Some(54),
+            (_, TyKind::Bool) => Some(Wrong::NoSuchCastToBool),
             (TyKind::Int(IntTy::U8), TyKind::Char) => None,
-            (_, TyKind::Char) => Some(604),
-            _ => Some(605),
+            (_, TyKind::Char) => Some(Wrong::CastToChar),
+            _ => Some(Wrong::NoSuchCast),
         }
     }
 

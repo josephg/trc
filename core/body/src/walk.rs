@@ -9,6 +9,7 @@ use crate::emit::*;
 use crate::flow::Struct;
 use crate::items::*;
 use crate::path::Path0;
+use crate::problem::{Missing, Wrong};
 use crate::sem::Call;
 use crate::solve::Tri;
 use crate::token::{Kind, Tok};
@@ -98,7 +99,7 @@ impl<W: Door> Check<'_, '_, W> {
         };
         let (whole, tys) = self.struct_type(adt, args.of_type, Want::None);
         if !self.sol.ty.try_unify(whole, ty) {
-            self.error(308, start);
+            self.error(Wrong::Mismatch, start);
             return None;
         }
         let fields = &self.sol.adt(adt).variants[variant as usize].fields;
@@ -115,7 +116,7 @@ impl<W: Door> Check<'_, '_, W> {
             .iter()
             .position(|f| f.name == name.sym);
         if n.is_none() {
-            self.error(26, self.at)
+            self.error(Wrong::NoSuchFieldInPattern, self.at)
         }
         if self.peek_at(1) == Kind::Colon {
             self.next();
@@ -158,7 +159,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// A place on the left gets its part.
     pub fn give_place(&mut self, lhs: Val, val: Val, start: u32) {
         if !self.is_place(&lhs) {
-            return self.error(70, start);
+            return self.error(Wrong::AssignToNoPlace, start);
         }
         let to = self.place(lhs, NONE);
         self.for_writing(to.over);
@@ -257,7 +258,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     pub fn close(&mut self, close: u32) {
         if self.at != close {
-            self.error(0, self.at)
+            self.no_rust(self.at)
         }
         self.jump(close + 1);
     }
@@ -322,11 +323,11 @@ impl<W: Door> Check<'_, '_, W> {
             Path0::Error => None,
             Path0::Missing => {
                 let known = self.is_value(start);
-                self.error(if known { 574 } else { 422 }, start);
+                self.error(if known { Wrong::NotAStruct } else { Wrong::NoSuchStruct }, start);
                 None
             }
             _ => {
-                self.error(574, start);
+                self.error(Wrong::NotAStruct, start);
                 None
             }
         };
@@ -359,7 +360,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.open_scope();
         self.next();
         let mark = self.s.f.sched.len();
-        let tail = self.inside(|this| this.statements(close, this.s.tape.group(open).last_semi, true, want, extend));
+        let tail = self.inside(|this| this.statements(close, want, extend));
         let val = self.block_value(tail, want, mark, open);
         self.close_scope();
         self.close(close);
@@ -396,21 +397,24 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    /// Statements up to `close`. `last_semi`: the last `;` among them. `tail`: the last may be the value.
-    fn statements(&mut self, close: u32, _last_semi: u32, tail: bool, want: Want, extend: u32) -> Option<Val> {
+    /// Statements up to `close`. `extend`: where temporaries of its value live.
+    fn statements(&mut self, close: u32, want: Want, extend: u32) -> Option<Val> {
         while self.at < close {
             if self.eat(Kind::Semi) {
                 continue;
             }
-            let _start = self.at;
             if self.skip_item(close) {
                 continue;
+            }
+            if self.peek() == Kind::Super && self.peek_at(1) == Kind::Let {
+                self.error(Missing::SuperLet, self.at);
+                self.next();
             }
             if self.peek() == Kind::Let {
                 self.let_();
                 continue;
             }
-            if let Some(val) = self.tree_statement(close, tail, want, extend) {
+            if let Some(val) = self.tree_statement(close, want, extend) {
                 return Some(val);
             }
         }
@@ -418,7 +422,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// It does not end where it should: goes on behind the next `;`, or at the end.
     pub fn skip_statement(&mut self, close: u32) {
-        self.error(0, self.at);
+        self.no_rust(self.at);
         while self.at < close && self.peek() != Kind::Semi {
             let to = if self.peek().is_open() {
                 self.s.tape.close(self.at) + 1
@@ -615,7 +619,7 @@ impl<W: Door> Check<'_, '_, W> {
             TyKind::Adt(adt, args) if adt == lang.option => (true, args),
             TyKind::Adt(adt, args) if adt == lang.result => (false, args),
             _ if self.sol.ty.is_open(ty) => {
-                self.error(282, val.first);
+                self.error(Wrong::TypeNotKnown, val.first);
                 return self.error_val();
             }
             _ => return self.question_by_trait(Val { ty, ..val }),

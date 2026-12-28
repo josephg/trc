@@ -5,6 +5,7 @@
 
 use crate::door::Question;
 use crate::items::{ConstId, FnId, ImplId};
+use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
 use crate::types::{Ty, Tys};
 
@@ -355,20 +356,27 @@ pub struct Code {
     pub tys: Vec<Ty>,
 }
 
-/// An error, as data. The code is rustc's; 0 if it has none.
+/// An error, as data.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Error {
-    pub code: u16,
+    pub wrong: Wrong,
     /// The token that the message points at, by its place in the text.
     pub at: u32,
 }
 
+#[derive(Clone, PartialEq, Debug)]
+pub enum Verdict {
+    Code(Code),
+    /// There is at least one.
+    Wrong(Vec<Error>),
+    /// The first thing in it that the reader does not know yet, and its place in the text.
+    Missing(Missing, u32),
+}
+
 /// The whole answer for one body.
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Checked {
-    /// `None` if and only if there are errors.
-    pub code: Option<Code>,
-    pub errors: Vec<Error>,
-    /// Everything that was asked and counted, in any order, without doubles.
-    pub deps: Vec<Question>,
+    pub verdict: Verdict,
+    /// Everything that was asked, in any order, without doubles.
+    pub asked: Vec<Question>,
 }

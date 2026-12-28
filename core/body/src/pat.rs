@@ -8,6 +8,7 @@ use crate::door::Door;
 use crate::emit::*;
 use crate::items::*;
 use crate::path::Path0;
+use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Tri;
 use crate::token::{Kind, Literal, Tok};
 use crate::types::{Ty, TyKind, Tys};
@@ -143,7 +144,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         if self.at != close {
-            self.error(0, self.at)
+            self.no_rust(self.at)
         }
         self.jump(close + 1);
         self.pat_list(&all)
@@ -252,7 +253,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.pat_path()
             }
             _ => {
-                self.error(0, start);
+                self.no_rust(start);
                 self.next();
                 self.pat_node(Pat::Error, start)
             }
@@ -280,6 +281,15 @@ impl<W: Door> Check<'_, '_, W> {
         )
     }
 
+    /// `ref`, `mut` or `&` below a reference that was not written: allowed before edition 2024, but not known here.
+    fn mode_problem(&self) -> Problem {
+        if self.sol.door.edition() < 2024 {
+            Missing::BindingModeUnderReference.into()
+        } else {
+            Wrong::Syntax.into()
+        }
+    }
+
     fn pat_lit(&mut self) -> Option<Lit> {
         let minus = self.eat(Kind::Minus);
         let tok = self.tok();
@@ -300,7 +310,7 @@ impl<W: Door> Check<'_, '_, W> {
                 _ => return None,
             },
             _ => {
-                self.error(0, self.at - 1);
+                self.no_rust(self.at - 1);
                 return None;
             }
         })
@@ -359,23 +369,23 @@ impl<W: Door> Check<'_, '_, W> {
                 return self.pat_node(Pat::Const(id, args), start)
             }
             Path0::Def(Def::Fn(_), _) => {
-                self.error(532, start);
+                self.error(Wrong::NoPattern, start);
                 None
             }
             Path0::Error => None,
             Path0::Member { self_ty, name, .. } => {
                 // A function is no pattern, whatever it gives.
                 let is_fn = subs.is_some() && self.has_member(self_ty, name);
-                self.error(if is_fn { 164 } else { 599 }, start);
+                self.error(if is_fn { Wrong::FnAsPattern } else { Wrong::NoSuchMember }, start);
                 None
             }
             path => {
                 let known = matches!(path, Path0::Missing) && self.is_value(start) || !matches!(path, Path0::Missing);
                 let code = match (subs, known) {
-                    (Some((true, ..)), false) => 422,
-                    (Some((true, ..)), true) => 574,
-                    (_, true) => 532,
-                    _ => 531,
+                    (Some((true, ..)), false) => Wrong::NoSuchStruct,
+                    (Some((true, ..)), true) => Wrong::NotAStruct,
+                    (_, true) => Wrong::NoPattern,
+                    _ => Wrong::NoSuchPattern,
                 };
                 self.error(code, start);
                 None
@@ -396,20 +406,20 @@ impl<W: Door> Check<'_, '_, W> {
         let shape = self.sol.adt(adt).variants[variant as usize].shape;
         let alone = !named && subs.1 == 0 && self.s.tape.kind(self.at - 1) != Kind::CloseParen;
         let wrong = match shape {
-            Shape::Tuple if alone && single => 530,
-            Shape::Tuple if alone => 532,
-            Shape::Named if alone => 533,
-            Shape::Unit if !named && !alone => 532,
-            Shape::Named if !named => 769,
-            _ => 0,
+            Shape::Tuple if alone && single => Some(Wrong::BindsLikeStatic),
+            Shape::Tuple if alone => Some(Wrong::NoPattern),
+            Shape::Named if alone => Some(Wrong::NoTupleStruct),
+            Shape::Unit if !named && !alone => Some(Wrong::NoPattern),
+            Shape::Named if !named => Some(Wrong::TupleForNamed),
+            _ => None,
         };
-        if wrong == 530 {
+        if wrong == Some(Wrong::BindsLikeStatic) {
             // It binds all the same.
-            self.error(wrong, start);
+            self.error(Wrong::BindsLikeStatic, start);
             self.jump(start);
             return self.pat_bind();
         }
-        if wrong > 0 {
+        if let Some(wrong) = wrong {
             self.error(wrong, start);
             let all = self.subs(subs);
             let node = self.pat_node(Pat::Tuple { subs }, start);
@@ -480,7 +490,7 @@ impl<W: Door> Check<'_, '_, W> {
             Pat::Wild | Pat::Rest | Pat::Error => {}
             Pat::Bind { tok: name, by_ref, mutable, sub, .. } => {
                 if mode.is_some() && (by_ref.is_some() || mutable) {
-                    self.error_at(0, tok)
+                    self.error_at(self.mode_problem(), tok)
                 }
                 let how = by_ref.or(mode);
                 let local_ty = match how {
@@ -492,11 +502,11 @@ impl<W: Door> Check<'_, '_, W> {
                     Some(known) => {
                         let local = known.local;
                         if std::mem::replace(&mut known.here, true) {
-                            self.error_at(416, tok)
+                            self.error_at(Wrong::NameTwiceInPattern, tok)
                         }
                         let first = self.s.out.locals[local.index()].ty;
                         if !self.sol.ty.try_unify(first, local_ty) {
-                            self.error_at(308, tok)
+                            self.error_at(Wrong::Mismatch, tok)
                         }
                         local
                     }
@@ -539,7 +549,7 @@ impl<W: Door> Check<'_, '_, W> {
                     {
                         self.same(lit.ty, ty, tok)
                     } else {
-                        self.error_at(29, tok)
+                        self.error_at(Wrong::RangeOfOthers, tok)
                     }
                 }
             }
@@ -566,13 +576,13 @@ impl<W: Door> Check<'_, '_, W> {
                         let field_ty = match at {
                             Some(i) => {
                                 if std::mem::replace(&mut seen[i], true) {
-                                    self.error_at(25, self.s.pats[sub as usize].tok)
+                                    self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub as usize].tok)
                                 }
                                 self.s.pats[sub as usize].field = i as u32;
                                 self.sol.inst(fields[i].ty, args)
                             }
                             None => {
-                                self.error_at(26, self.s.pats[sub as usize].tok);
+                                self.error_at(Wrong::NoSuchFieldInPattern, self.s.pats[sub as usize].tok);
                                 self.sol.ty.error()
                             }
                         };
@@ -581,7 +591,7 @@ impl<W: Door> Check<'_, '_, W> {
                     // A field that is not there hides that others are missing.
                     let unknown = all.iter().any(|sub| self.s.pats[*sub as usize].field as usize >= fields.len());
                     if !rest && !unknown && seen.contains(&false) {
-                        self.error_at(27, tok)
+                        self.error_at(Wrong::PatternLeavesOutField, tok)
                     }
                 } else {
                     let places = self.spread(&all, fields.len());
@@ -590,7 +600,7 @@ impl<W: Door> Check<'_, '_, W> {
                         .filter(|s| !matches!(self.s.pats[**s as usize].pat, Pat::Rest))
                         .count();
                     if places.is_none() && (count > 0 || !fields.is_empty()) {
-                        self.error_at(23, tok)
+                        self.error_at(Wrong::PatternCount, tok)
                     }
                     for (i, &sub) in all.iter().enumerate() {
                         let at = places.as_ref().map_or(NONE, |p| p[i]);
@@ -631,7 +641,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Pat::Ref { mutable, sub } => {
                 if mode.is_some() {
-                    self.error_at(0, tok)
+                    self.error_at(self.mode_problem(), tok)
                 }
                 if self.sol.ty.is_open(ty) {
                     let to = self.sol.ty.var();
@@ -656,7 +666,14 @@ impl<W: Door> Check<'_, '_, W> {
                     TyKind::Slice(of) => (of, None),
                     TyKind::Error => (self.sol.ty.error(), None),
                     _ => {
-                        self.error_at(if self.sol.ty.is_open(ty) { 282 } else { 529 }, tok);
+                        self.error_at(
+                            if self.sol.ty.is_open(ty) {
+                                Wrong::TypeNotKnown
+                            } else {
+                                Wrong::SliceOfOthers
+                            },
+                            tok,
+                        );
                         (self.sol.ty.error(), None)
                     }
                 };
@@ -664,7 +681,7 @@ impl<W: Door> Check<'_, '_, W> {
                 if let Some(len) = len
                     && (count > len || !rest && count < len)
                 {
-                    self.error_at(if rest { 528 } else { 527 }, tok)
+                    self.error_at(if rest { Wrong::SliceTooShort } else { Wrong::SliceCount }, tok)
                 }
                 for sub in all {
                     let part = if self.is_rest(sub) {
@@ -703,7 +720,7 @@ impl<W: Door> Check<'_, '_, W> {
                                 )
                                 .collect();
                             for at in missing {
-                                self.error_at(408, at)
+                                self.error_at(Wrong::NotInAllAlternatives, at)
                             }
                         }
                     }
@@ -728,12 +745,12 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn same(&mut self, is: Ty, ty: Ty, tok: u32) {
         if !self.sol.ty.try_unify(is, ty) {
-            self.error_at(308, tok)
+            self.error_at(Wrong::Mismatch, tok)
         }
     }
     fn wrong_type(&mut self, ty: Ty, tok: u32) {
         if !self.sol.ty.has_error(ty) {
-            self.error_at(308, tok)
+            self.error_at(Wrong::Mismatch, tok)
         }
     }
     pub fn names_of(&self, n: u32, out: &mut Vec<(Tok, LocalId)>) {
@@ -1131,7 +1148,7 @@ impl<W: Door> Check<'_, '_, W> {
         let ty = val.ty;
         self.s
             .exhaust
-            .push(Exhaust { pats: vec![pat], ty, tok: self.s.pats[pat as usize].tok, code: 5 });
+            .push(Exhaust { pats: vec![pat], ty, tok: self.s.pats[pat as usize].tok, wrong: Wrong::CanFail });
         if let Is::Place(pl) = val.is {
             self.bind_or(pat, pl);
         }

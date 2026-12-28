@@ -9,6 +9,7 @@ use crate::flow::Cond;
 use crate::index::assign_op;
 use crate::items::*;
 use crate::path::Path0;
+use crate::problem::{Missing, Wrong};
 use crate::sem::{Call, To};
 use crate::token::Kind;
 use crate::types::{Ty, TyKind};
@@ -172,8 +173,8 @@ impl<W: Door> Check<'_, '_, W> {
         val
     }
 
-    /// Statements up to `close`, as in `walk.rs`, but whether one is the value of the block is seen behind it.
-    pub fn tree_statement(&mut self, close: u32, tail: bool, want: Want, extend: u32) -> Option<Val> {
+    /// Reads a statement of the block that ends at `close`, and walks it. `Some`: it was the value of the block.
+    pub fn tree_statement(&mut self, close: u32, want: Want, extend: u32) -> Option<Val> {
         let size = (self.s.nodes.all.len(), self.s.nodes.kids.len());
         let start = self.at;
         let block_like = matches!(
@@ -188,7 +189,7 @@ impl<W: Door> Check<'_, '_, W> {
             ends = false;
         }
         let end = self.at;
-        let is_tail = tail && end == close;
+        let is_tail = end == close;
         let semi = self.peek() == Kind::Semi;
         self.open_scope();
         let unit = self.sol.ty.plain.unit;
@@ -355,6 +356,9 @@ impl<W: Door> Check<'_, '_, W> {
                 }
                 Kind::Dot => {
                     let name = self.at + 1;
+                    if self.s.tape.kind(name) == Kind::Await {
+                        self.error(Missing::Await, name)
+                    }
                     self.next();
                     self.next();
                     if self.s.tape.kind(name) != Kind::Ident || !matches!(self.peek(), Kind::OpenParen | Kind::PathSep)
@@ -415,7 +419,7 @@ impl<W: Door> Check<'_, '_, W> {
         if self.peek() == Kind::OpenBrace {
             self.jump(self.s.tape.close(open) + 1)
         } else {
-            self.error(0, open)
+            self.no_rust(open)
         }
         open
     }
@@ -558,7 +562,7 @@ impl<W: Door> Check<'_, '_, W> {
                         }
                         list.push(this.add(Node::Arm { pat, guard, body }, first));
                         if !this.eat(Kind::Comma) && (!block_like || more) && this.at < close {
-                            this.error(0, this.at);
+                            this.no_rust(this.at);
                             break;
                         }
                     }
@@ -616,6 +620,12 @@ impl<W: Door> Check<'_, '_, W> {
                 let params = self.kids(&params);
                 Node::Closure { is_move, params, ret, body }
             }
+            Kind::Ident if self.peek_at(1) == Kind::OpenBrace && !self.no_struct && self.text_here() == "try" => {
+                self.error(Missing::TryBlock, first);
+                self.next();
+                self.p_block();
+                Node::Error
+            }
             Kind::Ident | Kind::PathSep | Kind::Crate if self.at_macro() => {
                 while self.peek() != Kind::Not {
                     self.next()
@@ -647,7 +657,7 @@ impl<W: Door> Check<'_, '_, W> {
                 Node::Path
             }
             _ => {
-                self.error(0, first);
+                self.no_rust(first);
                 if !kind.is_close() && kind != Kind::End {
                     self.next()
                 }
@@ -749,7 +759,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let tok = self.tok();
                 self.next();
                 let Some(local) = self.local_named(tok) else {
-                    self.error(424, first);
+                    self.error(Wrong::NoSelf, first);
                     return self.error_val();
                 };
                 let val = Val { place: true, ..self.local_val(local) };
@@ -763,7 +773,7 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Path => {
                 self.jump(first);
                 if self.peek() == Kind::Underscore {
-                    self.error(0, first);
+                    self.no_rust(first);
                     self.next();
                     return self.error_val();
                 }
@@ -1003,7 +1013,7 @@ impl<W: Door> Check<'_, '_, W> {
                         let wrong = self.s.errors.len();
                         let Some((id, ty_args)) = self.path_fn(&path, end) else {
                             if self.s.errors.len() == wrong && !matches!(path, Path0::Member { .. }) {
-                                self.error(618, first)
+                                self.error(Wrong::NotCallable, first)
                             }
                             return self.t_nothing(args);
                         };
@@ -1388,7 +1398,7 @@ impl<W: Door> Check<'_, '_, W> {
                 };
                 let rest = (0..list.1).find(|i| is_rest(self, *i));
                 if !named && (list.1 as usize != parts.len()) && (rest.is_none() || list.1 as usize > parts.len() + 1) {
-                    return self.error(23, first);
+                    return self.error(Wrong::PatternCount, first);
                 }
                 for i in 0..list.1 {
                     if rest == Some(i) {

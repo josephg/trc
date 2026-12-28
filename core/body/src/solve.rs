@@ -7,6 +7,7 @@ use crate::coerce::{Candidate, Step};
 use crate::door::{Door, Noted};
 use crate::infer::{Infer, Snapshot};
 use crate::items::*;
+use crate::problem::Wrong;
 use crate::types::{AssocId, Ty, TyKind, Tys, D};
 use rustc_hash::FxHashMap;
 use std::sync::atomic::Ordering::Relaxed;
@@ -86,7 +87,7 @@ pub struct SolveState {
     /// Arguments that must be `Sized`. Looked at when the body ends.
     sized: Vec<Ty>,
     pub closures: Vec<ClosureSig>,
-    pub errors: Vec<(u16, u32)>,
+    pub errors: Vec<(Wrong, u32)>,
     drops: FxHashMap<Ty, Tri>,
     pub methods: u64,
     /// Room for a method lookup.
@@ -178,9 +179,9 @@ impl<'w, W: Door> Solver<'w, W> {
         self.trait_(of).assocs[n].1
     }
 
-    pub fn error(&mut self, code: u16, tok: u32) {
-        if !self.s.errors.contains(&(code, tok)) {
-            self.s.errors.push((code, tok))
+    pub fn error(&mut self, wrong: Wrong, tok: u32) {
+        if !self.s.errors.contains(&(wrong, tok)) {
+            self.s.errors.push((wrong, tok))
         }
     }
 
@@ -473,11 +474,11 @@ impl<'w, W: Door> Solver<'w, W> {
             let (v, root) = (self.open.all[q].v, self.open.all[q].root);
             match v {
                 V::Yes => {}
-                V::No => self.error(277, self.s.toks[q]),
-                V::Deep => self.error(275, self.s.toks[q]),
+                V::No => self.error(Wrong::TraitNotThere, self.s.toks[q]),
+                V::Deep => self.error(Wrong::Endless, self.s.toks[q]),
                 V::Maybe => {
                     if self.open.over.is_none() {
-                        self.error(283, self.s.toks[q])
+                        self.error(Wrong::ImplNotKnown, self.s.toks[q])
                     }
                 }
             }
@@ -494,7 +495,7 @@ impl<'w, W: Door> Solver<'w, W> {
                 continue;
             }
             if self.has(ty, self.lang.sized) == Tri::No {
-                self.error(277, 0)
+                self.error(Wrong::TraitNotThere, 0)
             }
         }
         self.s.sized = sized;

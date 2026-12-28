@@ -8,6 +8,7 @@ use crate::emit::*;
 use crate::facts::Span;
 use crate::items::*;
 use crate::pat::{Retry, When};
+use crate::problem::{Missing, Wrong};
 use crate::solve::{ClosureSig, Tri};
 use crate::token::{Kind, Symbol, Tok};
 use crate::types::{Ty, TyKind, Tys, D};
@@ -232,7 +233,7 @@ impl<W: Door> Check<'_, '_, W> {
             Some(ty) if self.sol.ty.has_error(ty) => {}
             Some(ty) => {
                 if !self.sol.ty.try_unify(ty, unit) {
-                    self.error(317, first);
+                    self.error(Wrong::IfWithoutElse, first);
                     m.now = Some(self.sol.ty.error());
                 }
             }
@@ -251,7 +252,9 @@ impl<W: Door> Check<'_, '_, W> {
         if empty {
             let place = self.place_id(pl);
             self.note_use(pl, place, How::Read);
-            self.s.exhaust.push(Exhaust { pats: Vec::new(), ty, tok, code: 4 });
+            self.s
+                .exhaust
+                .push(Exhaust { pats: Vec::new(), ty, tok, wrong: Wrong::NotAllArms });
             self.emit(Op::Unreachable, 0, 0, self.sol.ty.plain.never, 0, 0);
             self.s.f.live = false;
             self.s.f.diverges = true;
@@ -345,7 +348,9 @@ impl<W: Door> Check<'_, '_, W> {
             self.emit(Op::Unreachable, 0, 0, self.sol.ty.plain.never, 0, 0);
             self.s.f.live = false;
         }
-        self.s.exhaust.push(Exhaust { pats: m.pats, ty: m.ty, tok: m.tok, code: 4 });
+        self.s
+            .exhaust
+            .push(Exhaust { pats: m.pats, ty: m.ty, tok: m.tok, wrong: Wrong::NotAllArms });
         let val = self.merge_done(m.merge);
         self.s.f.diverges = m.outer || m.all_diverge;
         val
@@ -474,7 +479,14 @@ impl<W: Door> Check<'_, '_, W> {
             None => self.s.f.breaks.iter().rposition(|b| b.is_loop),
         };
         if found.is_none() {
-            self.error(if name.is_some() { 426 } else { 268 }, at)
+            self.error(
+                if name.is_some() {
+                    Wrong::NoSuchLabel
+                } else {
+                    Wrong::OutsideLoop
+                },
+                at,
+            )
         }
         found
     }
@@ -512,7 +524,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.goto(end);
         } else {
             if let Some(val) = val {
-                self.error(571, at);
+                self.error(Wrong::BreakWithValue, at);
                 self.use_val(val);
             }
             let end = self.s.f.breaks[n].end;
@@ -523,7 +535,7 @@ impl<W: Door> Check<'_, '_, W> {
         if let Some(n) = self.break_target(name, at) {
             match self.s.f.breaks[n].next {
                 Some(next) => self.goto(next),
-                None => self.error(696, at),
+                None => self.error(Wrong::ContinueOfBlock, at),
             }
         }
         self.s.f.live = false;
@@ -539,7 +551,7 @@ impl<W: Door> Check<'_, '_, W> {
             None => {
                 let unit = self.unit_val();
                 if self.s.f.ret_merge.is_none() && !self.sol.ty.try_unify(unit.ty, ret) {
-                    self.error(69, at);
+                    self.error(Wrong::ReturnWithoutValue, at);
                     self.s.f.live = false;
                     return;
                 }
@@ -592,7 +604,7 @@ impl<W: Door> Check<'_, '_, W> {
         let body = self.sol.door.body(self.body);
         let d = body.closures.iter().find(|c| c.0 == at).map(|c| c.1);
         let d = d.unwrap_or_else(|| {
-            self.error(1, self.at);
+            self.error(Missing::ClosureOutOfTable, self.at);
             D(0)
         });
         let (kind_var, sig_var, holds_var) = (self.sol.ty.var(), self.sol.ty.var(), self.sol.ty.var());
@@ -758,7 +770,7 @@ impl<W: Door> Check<'_, '_, W> {
         let mut count = expected.count;
         let erased = vec![self.sol.ty.plain.erased; 64];
         if expected.params.as_ref().is_some_and(|tys| tys.len() != pats.len()) {
-            self.error_at(593, self.sol.s.closures[id as usize].tok)
+            self.error_at(Wrong::ClosureParamCount, self.sol.s.closures[id as usize].tok)
         }
         let params = expected.params.filter(|tys| tys.len() == pats.len());
         // With the lifetimes that its own `for` binds, for the signature; and without, for the code.
@@ -771,7 +783,7 @@ impl<W: Door> Check<'_, '_, W> {
                 (Some(ty), Some((wanted, open))) => {
                     if !self.sol.ty.try_unify(*ty, open) {
                         let tok = self.s.pats[pats[i] as usize].tok;
-                        self.error_at(631, tok);
+                        self.error_at(Wrong::ClosureParamTypes, tok);
                     }
                     (wanted, *ty)
                 }
@@ -1042,14 +1054,21 @@ impl<W: Door> Check<'_, '_, W> {
         let item = self.sol.adt(s.adt);
         let fields = &item.variants[s.variant as usize].fields;
         let Some(n) = fields.iter().position(|f| f.name == name.sym) else {
-            self.error(if item.is_enum { 559 } else { 560 }, at);
+            self.error(
+                if item.is_enum {
+                    Wrong::NoSuchFieldOfVariant
+                } else {
+                    Wrong::NoSuchFieldOfStruct
+                },
+                at,
+            );
             s.wrong = true;
             return None;
         };
         let ty = self.sol.inst(fields[n].ty, s.args);
         self.flush();
         if s.fields.contains(&(n as u32)) {
-            self.error(62, at);
+            self.error(Wrong::FieldTwice, at);
             s.wrong = true;
         }
         s.fields.push(n as u32);
@@ -1058,7 +1077,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn struct_end(&mut self, s: Struct, base: Option<Val>, first: u32) -> Val {
         let count = self.sol.adt(s.adt).variants[s.variant as usize].fields.len();
         if base.is_none() && !s.wrong && s.fields.len() < count {
-            self.error(63, first)
+            self.error(Wrong::FieldLeftOut, first)
         }
         if s.wrong || base.is_none() && s.fields.len() != count {
             self.unwait_many(s.fields.len());

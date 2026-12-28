@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """causes.py FILE..: what `check --show 100000` said of some crates: how many bodies are right, and the causes of the others with counts.
-The cause is guessed from the first difference of a body, so another may be behind it. --rest lists what has no name here."""
+What the reader says to be missing is taken as it is; other causes are guessed from the first difference of a body, so another may be
+behind it. --rest lists what has no name here."""
 import collections
 import os
 import re
@@ -15,13 +16,6 @@ CAUSES = [
     ("wrong: `x[..n]` takes the impl of the slice, not of the array", r"^call .*ops::index::Index"),
     ("wrong: two-phase borrow told as `&mut`, or the reverse", r"^expr .*\[(\w*)2(\w*)\], found.*\[\1M\2\]|^expr .*\[(\w*)M(\w*)\], found.*\[\3(2)\4\]"),
     ("missing: intrinsic, declared without a body", r"E0000 .*`(pub )?(const )?(unsafe )?(fn|const|unsafe) "),
-    ("missing: constant worked out for a type, `{ .. }` as an argument", r"E0000 .*`\{ (\w+(::|\.))+\w+(\(\))? \}|E0000 .*`\{ {4}"),
-    ("missing: constant worked out for a type, a name as an argument", r"E0000 .*`[\w:]+>\("),
-    ("missing: constant worked out for a type, a length", r"E0000 .*\]|E0000 .*(MAX|BITS|LEN|SIZE|size_of|align_of|ilog)"),
-    ("missing: `try {}`", r"(E0422|E0425) .*`try \{"),
-    ("missing: type with a pattern", r"E0425 .*!\(|Pat\("),
-    ("missing: `const` closure", r"E0277|E0000 .*const (move )?\|"),
-    ("missing: `super let`", r"super let"),
     ("missing: union built with one of its fields", r"E0063"),
     ("told differently: `!` where `!` is wanted", r"is ! \[N\], found ! \[\]"),
     ("told differently: raw pointers that are compared are lent first", r"^expr .*is \*(mut|const) .*\[-\], found .*\[R\]"),
@@ -32,7 +26,10 @@ CAUSES = [
 
 
 def cause_of(line):
-    line = re.sub(r"^error (E\d+)", r"\1", line)
+    line = re.sub(r"^error (E\d+) \w+", r"\1", line)
+    missing = re.match(r"missing (\w+)", line)
+    if missing:
+        return f"missing: {missing[1]}"
     return next((name for name, pattern in CAUSES if re.search(pattern, line)), "others")
 
 

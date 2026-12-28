@@ -6,6 +6,7 @@ use crate::coerce::Adj;
 use crate::door::Door;
 use crate::facts::Adjust;
 use crate::items::{Def, TraitId};
+use crate::problem::Wrong;
 use crate::solve::Tri;
 use crate::types::{Ty, TyKind, Tys, D};
 use traits::term::K;
@@ -1614,7 +1615,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             return;
         }
         self.s.mismatches.push(span);
-        self.s.errors.push((308, span.0));
+        self.s.errors.push((Wrong::Mismatch.into(), span.0));
     }
 
     /// If something of a type is open, lets waiting obligations tell what they can.

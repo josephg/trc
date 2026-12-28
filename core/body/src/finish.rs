@@ -7,6 +7,7 @@ use crate::coerce::Adj;
 use crate::door::Door;
 use crate::emit::*;
 use crate::facts::Adjust;
+use crate::problem::{Problem, Wrong};
 use crate::sem::compares;
 use crate::solve::Tri;
 use crate::token::Mark;
@@ -31,25 +32,21 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.ty.fall_back(self.sol.door.edition() < 2024);
         self.sol.settle();
         self.sol.close();
-        for (code, at) in std::mem::take(&mut self.sol.s.errors) {
-            self.error_at(code, at)
+        for (wrong, at) in std::mem::take(&mut self.sol.s.errors) {
+            self.error_at(wrong, at)
         }
         if self.s.errors.is_empty() {
             let mut exhaust = std::mem::take(&mut self.s.exhaust);
-            for Exhaust { pats, ty, tok, code } in exhaust.drain(..) {
+            for Exhaust { pats, ty, tok, wrong } in exhaust.drain(..) {
                 // BACK: whether patterns cover all is asked at the end, as rustc is silent about it after any error.
                 if !self.is_covered(&pats, ty) {
-                    self.error_at(code, tok)
+                    self.error_at(wrong, tok)
                 }
             }
             self.s.exhaust = exhaust;
         }
         if !self.s.errors.is_empty() {
-            let errors = std::mem::take(&mut self.s.errors)
-                .into_iter()
-                .map(|(code, at)| Error { code, at })
-                .collect();
-            return Checked { code: None, errors, deps: self.sol.door.list() };
+            return Checked { verdict: self.refusal(), asked: self.sol.door.list() };
         }
         self.settle_late();
         // BACK: the impl that a call goes to was found later than the call was written.
@@ -71,12 +68,24 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.give_back(done);
         }
         let code = Code { fns, ..self.s.out.clone() };
-        Checked { code: Some(code), errors: Vec::new(), deps: self.sol.door.list() }
+        Checked { verdict: Verdict::Code(code), asked: self.sol.door.list() }
+    }
+
+    /// What is not known yet goes before errors: they may only follow from it.
+    fn refusal(&mut self) -> Verdict {
+        let mut errors = Vec::new();
+        for (problem, at) in std::mem::take(&mut self.s.errors) {
+            match problem {
+                Problem::Missing(what) => return Verdict::Missing(what, at),
+                Problem::Wrong(wrong) => errors.push(Error { wrong, at }),
+            }
+        }
+        Verdict::Wrong(errors)
     }
 
     fn check_casts(&mut self) {
-        for (code, at) in std::mem::take(&mut self.s.bad_casts) {
-            self.error_at(code, at)
+        for (wrong, at) in std::mem::take(&mut self.s.bad_casts) {
+            self.error_at(wrong, at)
         }
         let mut late = std::mem::take(&mut self.s.late);
         for item in &mut late {
@@ -98,7 +107,7 @@ impl<W: Door> Check<'_, '_, W> {
                     let _ = auto;
                 }
                 None => match self.bad_cast(from, to) {
-                    Some(code) => self.error_at(code, *tok),
+                    Some(wrong) => self.error_at(wrong, *tok),
                     None => {
                         if *inst != DEAD {
                             self.inst(*f, *inst).op = Op::Cast
@@ -299,7 +308,7 @@ impl<W: Door> Check<'_, '_, W> {
         // `false`: a closure that would hold itself has no type.
         let tuple = self.sol.ty.make_tuple(&holds);
         if !self.sol.ty.unify(self.sol.s.closures[id as usize].holds_var, tuple) {
-            self.error_at(308, self.sol.s.closures[id as usize].tok)
+            self.error_at(Wrong::Mismatch, self.sol.s.closures[id as usize].tok)
         }
         done.code.captures = captures;
         self.s.done[id as usize] = Some(done);

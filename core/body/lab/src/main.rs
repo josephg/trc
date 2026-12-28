@@ -10,7 +10,7 @@ mod load;
 mod world;
 
 use compare::differ;
-use derust_body::code::{Callee, Code, Const};
+use derust_body::code::{Callee, Code, Const, Verdict};
 use derust_body::door::Door;
 use derust_body::facts::Facts;
 use derust_body::types::Tys;
@@ -155,17 +155,29 @@ fn run(args: &[String]) {
             std::panic::set_hook(Box::new(|_| {}));
             let mut worker = Worker::new(&world);
             for body in world.bodies() {
-                let text = catch_unwind(AssertUnwindSafe(|| worker.check(body, None))).map(|mut checked| {
-                    if let Some(code) = &mut checked.code {
-                        with_terms(&world, code)
-                    }
-                    written(&world, &format!("{:?} {:?}", checked.code, checked.errors).replace(", tys: []", ""))
-                });
+                let text =
+                    catch_unwind(AssertUnwindSafe(|| worker.check(body, None))).map(|checked| match checked.verdict {
+                        Verdict::Code(mut code) => {
+                            with_terms(&world, &mut code);
+                            // As the lab wrote it.
+                            written(&world, &format!("Some({code:?}) []").replace(", tys: []", ""))
+                        }
+                        Verdict::Wrong(_) | Verdict::Missing(..) if said[body.index()].odd.is_empty() => {
+                            "refused".into()
+                        }
+                        // Nothing was compared for it, so the lab's list of refused bodies lacks it.
+                        Verdict::Wrong(_) | Verdict::Missing(..) => "left-out".into(),
+                    });
                 if text.is_err() {
                     worker = Worker::new(&world)
                 }
                 let text = text.unwrap_or_default();
-                println!("{:016x} {} {}", FxBuildHasher.hash_one(&text), text.len(), world.w.name(world.body(body).d));
+                let hash = if matches!(&*text, "refused" | "left-out") {
+                    text.clone()
+                } else {
+                    format!("{:016x}", FxBuildHasher.hash_one(&text))
+                };
+                println!("{hash} {} {}", text.len(), world.w.name(world.body(body).d));
                 if after("--only").is_some_and(|only| world.w.name(world.body(body).d).contains(only.as_str())) {
                     println!("{text}")
                 }

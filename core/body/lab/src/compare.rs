@@ -2,7 +2,7 @@
 
 use crate::load::Said;
 use crate::world::World;
-use derust_body::code::{By, Checked, ClosureKind, Proj};
+use derust_body::code::{By, Checked, ClosureKind, Proj, Verdict};
 use derust_body::facts::{Adjust, Facts, Span};
 use derust_body::items::{BodyId, Container, FnId};
 use derust_body::token::{end_of, Kind, Mark, NO_MARK};
@@ -68,12 +68,21 @@ pub fn differ(world: &World, body: BodyId, facts: &Facts, checked: &Checked, sai
         let piece: String = world.text[lo as usize..hi as usize].chars().take(70).collect();
         format!("{line}: `{}`", piece.replace('\n', " "))
     };
-    if !checked.errors.is_empty() {
-        for e in checked.errors.iter().take(3) {
-            out.push(format!("error E{:04} at {}", e.code, text(e.at, e.at + 30.min(world.text.len() as u32 - e.at))))
+    let end = world.text.len() as u32;
+    let code = match &checked.verdict {
+        Verdict::Code(code) => code,
+        Verdict::Wrong(errors) => {
+            for e in errors.iter().take(3) {
+                let code = e.wrong.code().unwrap_or(0);
+                out.push(format!("error E{code:04} {:?} at {}", e.wrong, text(e.at, e.at + 30.min(end - e.at))))
+            }
+            return out;
         }
-        return out;
-    }
+        Verdict::Missing(what, at) => {
+            out.push(format!("missing {what:?} at {}", text(*at, at + 30.min(end - at))));
+            return out;
+        }
+    };
     let mut exprs: FxHashMap<(u32, u32), Vec<(Ty, String)>> = FxHashMap::default();
     for (span, ty, adjusts) in &facts.exprs {
         if !own(span.first.mark) || !own(span.last.mark) {
@@ -152,7 +161,6 @@ pub fn differ(world: &World, body: BodyId, facts: &Facts, checked: &Checked, sai
         });
         out.push(format!("call {} is {}, found {what}", text(*lo, *hi), name(d.0, &args)));
     }
-    let Some(code) = &checked.code else { return out };
     for (lo, hi, d, how, captures) in &said.closures {
         let Some((_, id, _)) = facts.closures.iter().find(|c| c.2 == *d) else {
             out.push(format!("closure {} is not there", text(*lo, *hi)));

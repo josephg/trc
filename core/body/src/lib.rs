@@ -33,6 +33,7 @@ mod infer;
 pub mod items;
 mod pat;
 mod path;
+pub mod problem;
 mod sem;
 mod solve;
 pub mod token;

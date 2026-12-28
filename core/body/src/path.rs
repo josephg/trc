@@ -7,6 +7,7 @@ use crate::coerce::Source;
 use crate::door::{Defaults, Door};
 use crate::emit::*;
 use crate::items::*;
+use crate::problem::Wrong;
 use crate::solve::Tri;
 use crate::token::{Kind, Symbol, Tok};
 use crate::types::{Ty, TyKind, Tys, D};
@@ -180,7 +181,7 @@ impl<W: Door> Check<'_, '_, W> {
                     return self.path_after(ty);
                 }
                 _ => {
-                    self.error(433, start);
+                    self.error(Wrong::NoSuchPath, start);
                     while self.eat(Kind::PathSep) {
                         if matches!(self.peek(), Kind::Lt | Kind::Shl) {
                             self.jump(self.s.tape.angle_end(self.at))
@@ -222,7 +223,7 @@ impl<W: Door> Check<'_, '_, W> {
                 }
             }
             if self.peek() == Kind::PathSep && self.peek_at(1) == Kind::Ident {
-                let is = self.with_types(|p| p.assoc_of(ty, name.sym).ok_or("no such associated type".into()));
+                let is = self.with_types(|p| p.assoc_of(ty, name.sym).ok_or(Wrong::NoSuchAssocType.into()));
                 self.next();
                 ty = is;
                 continue;
@@ -268,7 +269,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let args = self.sol.ty.kids(goal);
                 return Some((found, Source::Known(args), None));
             }
-            self.error(576, at);
+            self.error(Wrong::NotInTrait, at);
             return None;
         }
         let ty = self.settle_if_open(self_ty);
@@ -276,7 +277,7 @@ impl<W: Door> Check<'_, '_, W> {
             return None;
         }
         if self.sol.ty.is_open(ty) {
-            self.error(282, at);
+            self.error(Wrong::TypeNotKnown, at);
             return None;
         }
         if let Some(head) = head(&self.sol.ty.a.ts, ty) {
@@ -329,13 +330,13 @@ impl<W: Door> Check<'_, '_, W> {
                 continue;
             }
             if found.is_some() {
-                self.error(34, at);
+                self.error(Wrong::Ambiguous, at);
                 return None;
             }
             found = Some((is, Source::Known(args), None));
         }
         if found.is_none() {
-            self.error(599, at)
+            self.error(Wrong::NoSuchMember, at)
         }
         found
     }
@@ -435,7 +436,7 @@ impl<W: Door> Check<'_, '_, W> {
         match &path {
             Path0::Error => return self.error_val(),
             Path0::Missing => {
-                self.error(425, at);
+                self.error(Wrong::NoSuchName, at);
                 return Val { place: true, ..self.error_val() };
             }
             Path0::Local(local) => return Val { place: true, ..self.local_val(*local) },
@@ -483,7 +484,14 @@ impl<W: Door> Check<'_, '_, W> {
                     return self.val(ty, Is::Op(op));
                 }
                 if shape != Shape::Tuple {
-                    self.error(if matches!(def, Def::Variant(..)) { 533 } else { 423 }, at);
+                    self.error(
+                        if matches!(def, Def::Variant(..)) {
+                            Wrong::NoTupleStruct
+                        } else {
+                            Wrong::NotAValue
+                        },
+                        at,
+                    );
                     return self.error_val();
                 }
             }
@@ -504,7 +512,7 @@ impl<W: Door> Check<'_, '_, W> {
                 };
             }
             Path0::Def(..) => {
-                self.error(423, at);
+                self.error(Wrong::NotAValue, at);
                 return self.error_val();
             }
         }

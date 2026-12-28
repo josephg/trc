@@ -3,6 +3,7 @@
 use crate::door::{Defaults, Door};
 use crate::index::Tape;
 use crate::items::{Def, Generics, ScopeId, Space, TraitId};
+use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol};
 use crate::types::{AssocId, Ty, TyKind, D};
@@ -23,7 +24,7 @@ pub struct TyParser<'a, 'w, W> {
     binders: Vec<Vec<Symbol>>,
 }
 
-type Res<T> = Result<T, String>;
+type Res<T> = Result<T, Problem>;
 
 impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     pub fn new(sol: &'a mut Solver<'w, W>, scope: ScopeId, tape: &'a Tape, at: u32) -> Self {
@@ -53,7 +54,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if self.eat(kind) {
             Ok(())
         } else {
-            Err(format!("{kind:?} expected, found {:?}", self.peek()))
+            Err(Wrong::Syntax.into())
         }
     }
     pub fn ident(&mut self) -> Res<Symbol> {
@@ -81,7 +82,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.half = false;
                 self.at += 1;
             }
-            other => return Err(format!("`>` expected, found {other:?}")),
+            _ => return Err(Wrong::Syntax.into()),
         }
         Ok(())
     }
@@ -190,7 +191,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             Kind::For => {
                 let names = self.for_lifetimes()?;
                 if !matches!(self.peek(), Kind::Fn | Kind::Unsafe | Kind::Extern) {
-                    return Err("`for` before a trait".into());
+                    return Err(Wrong::Syntax.into());
                 }
                 self.fn_ptr(names)
             }
@@ -254,7 +255,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.assoc_after(ty)
             }
             Kind::SelfType | Kind::Ident | Kind::Crate | Kind::Super | Kind::SelfValue | Kind::PathSep => self.path(),
-            other => Err(format!("no type starts with {other:?}")),
+            _ => Err(Wrong::Syntax.into()),
         }
     }
     /// `<T>` or `<T as Trait<..>>`, with the brackets.
@@ -355,7 +356,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             Kind::Int => {
                 self.at += 1;
                 let &Literal::Int(n, _) = self.sol.door.literal_there(tok.sym) else {
-                    return Err("no number".into());
+                    return Err(Wrong::Syntax.into());
                 };
                 Ok(self.sol.ty.length(n as u64))
             }
@@ -375,7 +376,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     self.at += 1;
                     Ok(self.sol.ty.mk(K::Param(n), &[]))
                 }
-                _ => Err("a constant that must be worked out".into()),
+                _ => Err(Missing::ConstantOfType.into()),
             },
             Kind::OpenBrace if self.peek_at(2) == Kind::CloseBrace => {
                 self.at += 1;
@@ -383,7 +384,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.expect(Kind::CloseBrace)?;
                 Ok(ty)
             }
-            _ => Err("a constant that must be worked out".into()),
+            _ => Err(Missing::ConstantOfType.into()),
         }
     }
 
@@ -391,11 +392,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.eat(Kind::PathSep);
         let first = self.tape.toks[self.at];
         self.at += 1;
-        let mut name = first.sym;
         let mut def = self.ask(Space::Types, first.sym);
         while let Some(Def::Module(module)) = def {
             self.expect(Kind::PathSep)?;
-            name = self.tape.toks[self.at].sym;
+            let name = self.tape.toks[self.at].sym;
             self.at += 1;
             def = self.sol.door.within(module, Space::Types, name);
         }
@@ -423,8 +423,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let ty = self.sol.inst(alias.ty, args);
                 self.assoc_after(ty)
             }
-            Some(_) => Err(format!("`{}` is not a type", self.sol.door.text(name))),
-            None => Err(format!("no type `{}`", self.sol.door.text(name))),
+            Some(_) => Err(Wrong::NotAType.into()),
+            None => Err(Wrong::NoSuchName.into()),
         }
     }
 
@@ -461,7 +461,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
 
     fn assoc(&mut self, of: TraitId, args: &[Ty], name: Symbol) -> Res<Ty> {
-        let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or("no such associated type")?;
+        let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or(Wrong::NoSuchAssocType)?;
         let args = self.sol.ty.make_list(args);
         let goal = self.sol.plain_inst(pattern, args);
         // Its own parameters: lifetimes, and what is written.
@@ -518,7 +518,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     pub fn fill_up(&mut self, of: Defaults, generics: &Generics, mut args: Vec<Ty>, from: usize) -> Res<Vec<Ty>> {
         let kinds = &generics.kinds[from..generics.kinds.len() - generics.unnamed];
         if args.len() > kinds.len() {
-            return Err("too many type arguments".into());
+            return Err(Wrong::GenericArgCount.into());
         }
         let written = !args.is_empty();
         while args.len() < kinds.len() {
@@ -553,7 +553,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             def = self.sol.door.within(module, Space::Types, name);
         }
         let Some(Def::Trait(of)) = def else {
-            return Err(format!("no trait `{}`", self.sol.door.text(name)));
+            return Err(Wrong::NoSuchTrait.into());
         };
         let placeholder = self_ty.unwrap_or(self.sol.ty.plain.erased);
         let generics = &self.sol.trait_(of).generics;
@@ -601,7 +601,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             self.close_angle()?;
             args = self.fill_up(Defaults::Trait(of), generics, args, 0)?;
             for (name, ty) in named {
-                let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or("no such associated type")?;
+                let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or(Wrong::NoSuchAssocType)?;
                 let list = self.sol.ty.make_list(&args);
                 let goal = self.sol.plain_inst(pattern, list);
                 assocs.push((assoc, self.sol.ty.a.ts.kids(goal).to_vec(), ty));

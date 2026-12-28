@@ -7,6 +7,7 @@ use crate::facts::{Facts, Span};
 use crate::index::Tape;
 use crate::items::*;
 use crate::pat::PatNode;
+use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
 use crate::token::{Kind, Literal, Symbol, Tok};
 use crate::ty_parse::TyParser;
@@ -83,7 +84,7 @@ pub struct Exhaust {
     pub pats: Vec<u32>,
     pub ty: Ty,
     pub tok: u32,
-    pub code: u16,
+    pub wrong: Wrong,
 }
 
 /// All that is noted of one body. It stays with the worker, which lends it to one body after the other; `clear` empties
@@ -117,10 +118,10 @@ pub struct BodyState {
     pub exhaust: Vec<Exhaust>,
     /// During a guard: what a name of the pattern stands for.
     pub alias: Vec<(LocalId, Val)>,
-    /// Code, and the place in the text.
-    pub errors: Vec<(u16, u32)>,
+    /// With the place in the text.
+    pub errors: Vec<(Problem, u32)>,
     /// Errors that rustc finds only when integers have fallen back.
-    pub bad_casts: Vec<(u16, u32)>,
+    pub bad_casts: Vec<(Wrong, u32)>,
     /// Expressions whose type was said to be wrong.
     pub mismatches: Vec<(u32, u32)>,
     /// Of closures whose parameters are read: what is expected of them.
@@ -358,7 +359,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         self.open_scope();
         let val = self.read_whole(Want::Is(ret));
         if !self.at_end_of_value() {
-            self.error(0, self.at)
+            self.no_rust(self.at)
         }
         let val = self.fit(val, ret, false);
         let op = self.use_val(val);
@@ -401,6 +402,10 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     pub fn tok(&self) -> Tok {
         self.s.tape.tok(self.at)
     }
+    /// The spelling of the next token.
+    pub fn text_here(&self) -> &'w str {
+        self.sol.door.text(self.tok().sym)
+    }
     #[inline]
     pub fn next(&mut self) {
         self.at += 1;
@@ -423,14 +428,42 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     pub fn expect(&mut self, kind: Kind) {
         if !self.eat(kind) {
-            self.error(0, self.at)
+            self.no_rust(self.at)
         }
     }
 
+    /// The text can't go on with this token: a mistake, or something that the reader does not know.
+    pub fn no_rust(&mut self, tok: u32) {
+        match self.unknown_construct(tok) {
+            Some(missing) => self.error(missing, tok),
+            None => self.error(Wrong::Syntax, tok),
+        }
+    }
+    fn unknown_construct(&self, tok: u32) -> Option<Missing> {
+        let before = self.s.tape.tok(tok.saturating_sub(1));
+        let word = if before.kind == Kind::Ident {
+            self.sol.door.text(before.sym)
+        } else {
+            ""
+        };
+        Some(match (self.s.tape.kind(tok), self.s.tape.kind(tok + 1)) {
+            (Kind::Const, Kind::OpenBrace) => Missing::ConstBlock,
+            (Kind::Const, Kind::Or | Kind::OrOr | Kind::Move) => Missing::ConstClosure,
+            (Kind::Static, Kind::Or | Kind::OrOr | Kind::Move) => Missing::StaticClosure,
+            (Kind::Async, _) => Missing::AsyncBlock,
+            (Kind::Pound, _) => Missing::AttributeInBody,
+            (Kind::Not, _) if before.kind == Kind::Ident => Missing::Macro,
+            (Kind::OpenBrace, _) if word == "try" => Missing::TryBlock,
+            _ if word == "yield" => Missing::Yield,
+            _ if word == "become" => Missing::Become,
+            _ => return None,
+        })
+    }
+
     /// The error is at the text of this token; within a macro, where its text is.
-    pub fn error(&mut self, code: u16, tok: u32) {
+    pub fn error(&mut self, problem: impl Into<Problem>, tok: u32) {
         let at = self.place_of(tok);
-        self.error_at(code, at);
+        self.error_at(problem, at);
     }
     /// Where a token is in the text; of what a macro wrote itself, where the macro is called.
     pub fn place_of(&self, tok: u32) -> u32 {
@@ -441,13 +474,16 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             self.s.tape.tok(self.src).at
         }
     }
-    pub fn error_at(&mut self, code: u16, at: u32) {
+    pub fn error_at(&mut self, problem: impl Into<Problem>, at: u32) {
+        let problem = problem.into();
         // After another error, a type that nothing tells is no news.
-        if matches!(code, 282 | 283 | 284 | 790) && (!self.s.errors.is_empty() || !self.sol.s.errors.is_empty()) {
+        if matches!(problem, Problem::Wrong(Wrong::TypeNotKnown | Wrong::ImplNotKnown))
+            && (!self.s.errors.is_empty() || !self.sol.s.errors.is_empty())
+        {
             return;
         }
-        if !self.s.errors.contains(&(code, at)) {
-            self.s.errors.push((code, at))
+        if !self.s.errors.contains(&(problem, at)) {
+            self.s.errors.push((problem, at))
         }
     }
 
@@ -517,7 +553,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let close = self.s.tape.close(open);
         self.next();
         if self.sol.door.text(name.sym) != "format_args" {
-            self.error(2, start);
+            self.error(Missing::Macro, start);
             self.jump(close + 1);
             return self.error_val();
         }
@@ -567,7 +603,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     pub fn read_ty(&mut self) -> Ty {
         self.with_types(|p| p.ty())
     }
-    pub fn with_types<T: TyLike>(&mut self, read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Result<T, String>) -> T {
+    pub fn with_types<T: TyLike>(&mut self, read: impl FnOnce(&mut TyParser<'_, 'w, W>) -> Result<T, Problem>) -> T {
         let start = self.at;
         let scope = self.scope_id();
         let mut parser = TyParser::new(self.sol, scope, &self.s.tape, start);
@@ -579,18 +615,13 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 self.jump(at);
                 value
             }
-            Err(what) => {
+            Err(problem) => {
                 self.sol.s.fresh.clear();
-                let code = if what.starts_with("no type") {
-                    425
-                } else if what.starts_with("no trait") {
-                    405
-                } else if what.starts_with("too many") {
-                    107
-                } else {
-                    0
-                };
-                self.error(code, at.min(self.s.tape.toks.len() as u32 - 1).max(start));
+                let tok = at.min(self.s.tape.toks.len() as u32 - 1).max(start);
+                match self.unknown_construct(tok) {
+                    Some(missing) if matches!(problem, Problem::Wrong(_)) => self.error(missing, tok),
+                    _ => self.error(problem, tok),
+                }
                 let end = self.s.tape.type_end(start);
                 self.jump(end.max(at));
                 T::wrong(self.sol)

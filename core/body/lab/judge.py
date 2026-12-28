@@ -66,23 +66,38 @@ def read(path):
 
 
 def bodies_of(said):
-    """By body, what the reader said of it, without places in the reader's own code."""
+    """What was said of bodies that are not right, as pairs of the body's name and the text."""
     text = re.split(r"^\S+: \d+ of ", said, maxsplit=1, flags=re.M)[0]
-    return [re.sub(r"^    panic .*", "    panic", x, flags=re.M) for x in re.split(r"\n(?!    )", text)]
+    # Not compared: places in the reader's own code, and the names that errors have here.
+    text = re.sub(r"^    panic .*", "    panic", text, flags=re.M)
+    text = re.sub(r"^(    error E\d+) \w+ at", r"\1 at", text, flags=re.M)
+    return [tuple(x.split("\n", 1)) for x in re.split(r"\n(?!    )", text) if "\n" in x]
+
+
+def is_refused(text):
+    return text.startswith(("    error", "    missing", "    panic"))
 
 
 def judge(binary, crate):
-    """Bodies, those that are right, faults that `spoil` found of those it made, and what differs from the lab."""
+    """Bodies, those that are right, spoilt facts that were not found, bodies whose instructions were compared, and what differs from the lab."""
     said = run(binary, crate, "check", "--show", "1000000")
     right, total = map(int, re.search(r"^\S+: (\d+) of (\d+) right", said, re.M).groups())
     spoilt = run(binary, crate, "spoil")
     missed, _ = map(int, re.search(r"^\S+: (\d+) of (\d+) right", spoilt, re.M).groups())
     differ = []
-    theirs = set(bodies_of(read(f"{LAB}/said/{LAB_BUILD}/{crate}--tree")))
-    differ += [f"said: {x}" for x in bodies_of(said) if x not in theirs]
+    theirs = bodies_of(read(f"{LAB}/said/{LAB_BUILD}/{crate}--tree"))
+    known, refused = set(theirs), {name for name, text in theirs if is_refused(text)}
+    # The lab had no name for what it could not read, and called it an error.
+    for name, text in bodies_of(said):
+        if (name, text) not in known and not (text.startswith("    missing") and name in refused):
+            lab = next((x for n, x in theirs if n == name), "right")
+            differ.append(f"said of {name}:\n{text}\n  the lab:\n{lab}")
     code = run(binary, crate, "code").splitlines()
     old = read(f"{LAB}/code/{LAB_BUILD}/{crate}").splitlines()
-    differ += [f"code: {a}\n   lab {b}" for a, b in zip(code, old) if a != b]
+    for ours, lab in zip(code, old):
+        name = ours.split(" ", 2)[2]
+        if ours != lab and not ours.startswith("left-out ") and not (ours.startswith("refused ") and name in refused):
+            differ.append(f"code: {ours}\n   lab {lab}")
     if len(code) != len(old):
         differ.append(f"code of {len(code)} bodies, of the lab {len(old)}")
     return crate, total, right, missed, len(code), differ
