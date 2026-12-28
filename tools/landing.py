@@ -29,7 +29,7 @@ import ready
 import together
 from batch import Failed, git, note
 
-PENDING_ROWS = os.path.join(batch.STATE_DIR, "creep-rows.txt")
+PENDING_ROWS = os.path.join(batch.STATE_DIR, "compile-speed-rows.txt")
 
 
 # ---- merge ----
@@ -183,10 +183,10 @@ def compile_time(landed, before):
     command = ["python3", "tools/creep.py", "--note", f"batch {landed.number}", landed.commit, before]
     passed, lines = logged(landed, "creep", command, landed.tree)
     # The new line of the account goes into the next batch: this one is history.
-    added = [x[1:] for x in git("diff", "-U0", "docs/CREEP.md", cwd=landed.tree).splitlines() if x.startswith("+|")]
+    added = [x[1:] for x in git("diff", "-U0", creep.ACCOUNT, cwd=landed.tree).splitlines() if x.startswith("+") and not x.startswith("+++")]
     with open(PENDING_ROWS, "a") as f:
         f.writelines(x + "\n" for x in added)
-    git("checkout", "--", "docs/CREEP.md", cwd=landed.tree)
+    git("checkout", "--", creep.ACCOUNT, cwd=landed.tree)
     if not passed:
         return passed, lines
     crates_passed, crates = crates_of_others(landed)
@@ -212,7 +212,7 @@ def commit_pending_rows(target):
         return
     target.need_clean()
     creep.add_rows(os.path.join(target.tree, creep.ACCOUNT), ready.read(PENDING_ROWS).splitlines())
-    git("commit", "-m", batch.with_trailer("CREEP.md: what the last landing cost"), "docs/CREEP.md", cwd=target.tree)
+    git("commit", "-m", batch.with_trailer("compile_speed.tsv: what the last landing cost"), creep.ACCOUNT, cwd=target.tree)
     os.remove(PENDING_ROWS)
 
 

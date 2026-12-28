@@ -5,7 +5,7 @@ The programs in target/bench are one file each and use no crates; these have mac
 dependencies. tools/creep.py copies tests/bigtree to target/realcost/bigtree and its crates to target/cargo-home. Cargo compiles
 a crate with what it needs, and its call of the compiler is then made again, alone.
 
-    tools/realcost.py COMPILER      for tools/quick.py: fails if a crate needs far more than in the last rows of docs/CREEP.md.
+    tools/realcost.py COMPILER      for tools/quick.py: fails if a crate needs far more than in the last rows of tests/compile_speed.tsv.
                                     COMPILER may be a plain build, those of the account are PGO builds.
 """
 import os
@@ -20,7 +20,7 @@ LOCAL = "syn@3.0.10"  # measured once more as cargo compiles a crate of the work
 FORCED = "--force-warn=unused_crate_dependencies"  # cargo asks for that since 1.101
 HERE = os.path.abspath("target/realcost")
 CARGO_HOME = os.path.abspath("target/cargo-home")
-ACCOUNT = "docs/CREEP.md"
+ACCOUNT = "tests/compile_speed.tsv"
 MOST = 1.6  # times the least of them; that of quick.py, without LTO, needs 1.3 times what a PGO build does. tools/creep.py finds the small steps
 LATE = 5  # rows of the account that have the number
 RUNS = 3
@@ -90,10 +90,9 @@ def compare(base, new):
 def least_of_late(path):
     """The least of the last rows of the account, by the name of the column: the very last may be of a landing that made it worse."""
     with open(path) as f:
-        rows = [[x.strip() for x in line.strip("|\n ").split("|")] for line in f if line.startswith("|")]
-    end = next((i for i, row in enumerate(rows) if i > 0 and row[0] == "Date"), len(rows))
+        head, *rows = [line.rstrip("\n").split("\t") for line in f]
     # Not every row has these numbers: a landing without them has a `-`.
-    measured = {name: [float(row[i]) for row in rows[2:end] if len(row) > i and row[i] != "-"][-LATE:] for i, name in enumerate(rows[0]) if name.endswith(" M")}
+    measured = {name: [float(row[i]) for row in rows if row[i] != "-"][-LATE:] for i, name in enumerate(head) if name.endswith(" M")}
     return {name: min(numbers) for name, numbers in measured.items() if numbers}
 
 
@@ -106,7 +105,7 @@ def main():
     shutil.copytree("tests/bigtree", f"{HERE}/bigtree", dirs_exist_ok=True)
     known = least_of_late(ACCOUNT)
     if not any(f"{crate} M" in known for crate in CRATES):
-        print(f"NOT RUN: realcost: the first table of {ACCOUNT} has no numbers of {', '.join(CRATES)} to compare with")
+        print(f"NOT RUN: realcost: {ACCOUNT} has no numbers of {', '.join(CRATES)} to compare with")
         return 0
     bad = 0
     for crate, call in zip(CRATES, calls(compiler, "alone")):

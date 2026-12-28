@@ -1,0 +1,1 @@
+Date	Commit	Machine	Landed	empty -j1 ms	empty -j8 ms	empty M	r100f -j1 ms	r100f -j8 ms	r100f M	n100l -j1 ms	n100l -j8 ms	n100l M	r1m -j1 ms	r1m -j8 ms	r1m M	n1ml -j1 ms	n1ml -j8 ms	n1ml M	tokio M	serde_core M	syn@3.0.10 M	syn@3.0.10 local M	ripgrep ms	ripgrep M	just ms	just M

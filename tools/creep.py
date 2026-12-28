@@ -11,7 +11,7 @@ BASE is what main was before. On the machine for timings, alone; about a minute 
 of `empty` to 1 %: they depend on the image of the library too, so four are made for each compiler and the least counts. Times are the least of all runs, but
 each commit is built once, and the layout of its code alone moves them: a change below 5 % has a `~`, and says nothing.
 
---note adds the numbers of COMMIT as a row to docs/CREEP.md.
+--note adds the numbers of COMMIT as a row to tests/compile_speed.tsv.
 """
 import argparse
 import datetime
@@ -26,7 +26,7 @@ import bigtree
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOST = os.environ.get("ON") or os.environ.get("DERUST_HOST", "leaf")  # a series keeps its machine: the old rows are from leaf
-ACCOUNT = "docs/CREEP.md"
+ACCOUNT = "tests/compile_speed.tsv"
 LOCKS = "tests/creep"  # the crates of the whole programs
 SOURCE_HOST = "leaf"  # tools/apps.py has fetched the crates there
 SECONDS = 600
@@ -95,26 +95,16 @@ def cell(number):
 
 
 def add_rows(path, rows):
-    """Puts rows below the last one of the first table of the account: what is below that is history."""
-    with open(path) as f:
-        lines = f.read().split("\n")
-    first = next(i for i, x in enumerate(lines) if x.startswith("|---"))
-    end = next(i for i in range(first, len(lines)) if not lines[i].startswith("|"))
-    lines[end:end] = rows
-    with open(path, "w") as f:
-        f.write("\n".join(lines))
-
-
-def columns(path):
-    with open(path) as f:
-        head = next(x for x in f if x.startswith("| Date |"))
-    return [x.strip() for x in head.strip("|\n ").split("|")][3:]
+    with open(path, "a") as f:
+        f.writelines(x + "\n" for x in rows)
 
 
 def row(path, commit, note, numbers):
-    """Date, commit and what has landed, then what the columns ask for."""
-    first = [datetime.date.today().isoformat(), f"{commit[:8]} ({HOST})", note]
-    return "| " + " | ".join(first + [cell(numbers[x]) if x in numbers else "-" for x in columns(path)]) + " |"
+    """Date, commit, machine and what has landed, then what the columns ask for."""
+    with open(path) as f:
+        columns = f.readline().rstrip("\n").split("\t")[4:]
+    first = [datetime.date.today().isoformat(), commit[:8], HOST, " ".join(note.split())]
+    return "\t".join(first + [cell(numbers[x]) if x in numbers else "-" for x in columns])
 
 
 def main():
