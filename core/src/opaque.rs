@@ -631,22 +631,6 @@ impl Fx<'_> {
         (self.defs, self.hides, self.bare) = (defs, true, true);
         self.nz(t)
     }
-    /// `a` and `b` are not the same type: does that need another look, with own opaque types uncovered?
-    #[cold]
-    pub(super) fn uncover_for(&mut self, a: Ty, b: Ty) {
-        if !self.hides || self.bare {
-            return;
-        }
-        for t in [a, b] {
-            let t = self.norm(t, false);
-            for i in 0..self.hid.len() + self.defs.len() {
-                let it = self.hid.get(i).map_or_else(|| self.defs[i - self.hid.len()], |h| h.0);
-                if self.names_opaque(t, it) {
-                    fail(self.p.saturating_sub(1), OWN);
-                }
-            }
-        }
-    }
     /// The associated type `it` of the trait whose fn this is, with arguments `a`: what `it` is in this body, if that
     /// is its `impl` in a result.
     #[cold]

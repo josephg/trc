@@ -53,49 +53,4 @@ impl<'g> Fx<'g> {
             self.store(t::I64, ds.p, ds.off + o + 8, c);
         }
     }
-    /// Where the first one is, or `end`.
-    pub(crate) fn comma(&self, mut q: u32, end: u32) -> u32 {
-        while q < end {
-            let t = self.g.tok(q);
-            match t.kind() {
-                k::COMMA => return q,
-                k::LP | k::LB | k::LC | k::NTO => q += t.payload(),
-                k::PATH if matches!(self.g.tok(q + 1), k::LT | k::SHL) => {
-                    q = self.g.skip_angles(q + 1);
-                    continue;
-                }
-                // `<T as Trait<A, B>>::f`, where an operand is due.
-                k::LT
-                    if {
-                        let u = self.g.tok(q - 1);
-                        !matches!(u.kind(), k::IDENT..=k::BSTR | k::RP | k::RB | k::RC | k::NTC)
-                            || u.kind() == k::KW
-                                && !matches!(u.payload(), s::SELF | s::SELFTY | s::AWAIT | s::TRUE | s::FALSE)
-                    } =>
-                {
-                    q = self.g.skip_angles(q);
-                    continue;
-                }
-                k::KW if t == kw(s::AS) => {
-                    q += 1;
-                    while matches!(self.g.tok(q).kind(), k::STAR | k::AND | k::ANDAND | k::LIFE)
-                        || matches!(self.g.tok(q), x if x == kw(s::CONST) || x == kw(s::MUT))
-                    {
-                        q += 1;
-                    }
-                    while self.g.tok(q + 1) == k::PATH && self.g.tok(q + 2) != k::LT {
-                        q += 2;
-                    }
-                    if self.g.tok(q + 1) == k::LT {
-                        q = self.g.skip_angles(q + 1);
-                        continue;
-                    }
-                    continue;
-                }
-                _ => {}
-            }
-            q += 1;
-        }
-        end
-    }
 }

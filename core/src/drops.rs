@@ -270,12 +270,8 @@ pub struct Drops {
     /// How to get from the variable to the path of each captured value.
     pub chains: Vec<Vec<(u32, Ty)>>,
 }
-/// `Drops::tail` in the last expression of a labelled block before edition 2024.
-pub const LABT: u32 = 1 << 30;
 const LIVE_IN: u32 = 1; // `Path::fld` of a root: there from the start
 const COND: u32 = 2; // may never come to be
-/// `Path::fld` of what is in a box, whose path is the parent.
-pub const CONTENT: u32 = NONE - 1;
 
 impl Fx<'_> {
     #[inline]
@@ -448,16 +444,6 @@ impl Fx<'_> {
         l.insert(fld, paths.len() as u32);
         self.new_path(par, fld, ty, at)
     }
-    /// Makes the value in local `p` (its address, or a pointer to it) one whose moves are tracked.
-    fn root(&mut self, p: Ref, ty: Ty, fld: u32) -> u32 {
-        let q = self.new_path(NONE, fld, ty, (p, 0));
-        let l = ri(p);
-        if self.b.lroot.len() <= l {
-            self.b.lroot.resize(l + 1, 0);
-        }
-        self.b.lroot[l] = q + 1;
-        q
-    }
     /// The path of a place, if its moves are tracked.
     fn path_of(&self, p: Ref, off: u32, ty: Ty) -> u32 {
         let is_it = |i: usize| {
@@ -475,21 +461,6 @@ impl Fx<'_> {
             }
         }
         NONE
-    }
-    #[inline]
-    pub(super) fn path_at(&self, e: E) -> u32 {
-        if self.b.paths.is_empty() {
-            NONE
-        } else {
-            self.path_at1(e)
-        }
-    }
-    fn path_at1(&self, e: E) -> u32 {
-        match e.v() {
-            L(p, o) => self.path_of(p, o, e.ty()),
-            Var(l) => self.path_of(mk(ADDR, l), 0, e.ty()),
-            _ => NONE,
-        }
     }
     /// `n` is the place of field `fld`, of type `fty`, of the value of type `ty` at `o`.
     #[inline]
@@ -1056,58 +1027,6 @@ impl Fx<'_> {
             && self.d.sch[m.min(self.due())..]
                 .iter()
                 .any(|s| s.own == Own::Part && (s.p == d.p || base(s.p) == base(d.p)))
-    }
-    /// Makes an rvalue a temporary: a place, whose value is dropped at the end of the statement, or with the variables
-    /// of the block. `track`: it may be moved out of.
-    #[inline(never)]
-    pub(super) fn own_temp(&mut self, e: E, track: bool) -> E {
-        let ext = std::mem::take(&mut self.d.extm);
-        let p = match e.v() {
-            M(p, 0) if rk(p) == ADDR && self.b.lroot.get(ri(p)).is_none_or(|q| *q == 0) => p,
-            _ => {
-                let d = self.memlocal(e.ty());
-                self.put(d, e);
-                if let M(q, 0) = e.v() {
-                    if !self.cmode && rk(q) == TMP && self.b.insts[ri(q)].op() == op::ACADDR {
-                        self.b.shared.push((ri(d.p) as u32, q));
-                    }
-                }
-                d.p
-            }
-        };
-        // A `break` may go around what the last expression of a labelled block makes.
-        let lab = self.d.tail == LABT;
-        let cond = if ext {
-            self.b.labels.len() as u32 != self.d.labs
-        } else {
-            lab
-        };
-        let path = if track || cond {
-            self.root(p, e.ty(), if cond { COND } else { 0 })
-        } else {
-            NONE
-        };
-        if path != NONE {
-            self.ev(op::INITP, path, 0);
-        }
-        if cond {
-            self.d.moves += 1;
-        }
-        if self.kctx {
-            self.name_temp(p);
-        }
-        self.room.d.sch.push(Sch {
-            ty: e.ty(),
-            p,
-            off: 0,
-            path,
-            lim: if ext { self.room.d.lim } else { u32::MAX },
-            tail: if lab { self.room.d.out.1 } else { self.room.d.tail },
-            own: Own::Value,
-            cond,
-            out: if lab && !ext { self.room.d.out.0 } else { 0 },
-        });
-        E::new(e.ty(), L(p, 0))
     }
 
     /// `return e`, where building the result would overwrite something an exit has to drop first.

@@ -59,7 +59,6 @@ impl Fx<'_> {
     pub(super) fn ready(&mut self, how: u8, e: Option<E>) {
         let (kind, yt, out) = (self.coro.kind, self.coro.yt, self.coro.out);
         let pt = self.flow_ret(kind, yt, out);
-        let e = e.map(|e| self.coerce(e, if how == GIVE { yt } else { out }));
         // Not over what the end of the body has yet to drop.
         let room = self.return_room(pt);
         let dst = if self.dr && self.clash(room, 0) { ND } else { room };

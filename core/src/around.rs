@@ -480,19 +480,6 @@ pub struct Callee {
 }
 
 impl Callee {
-    /// What the call at `open` is of, if its name tells that and it is defined in this program.
-    pub fn of_call(g: &G, open: u32) -> Option<Callee> {
-        if let Some(known) = Callee::known(g, open) {
-            return Some(known);
-        }
-        let mut name = open - 1;
-        if matches!(g.tok(name), k::GT | k::SHR) {
-            name = spans::open_angle(g, name) - 2;
-        }
-        let is_name = g.tok(name).kind() == k::IDENT;
-        let callee = is_name.then(|| Callee::named(g, name, g.tok(name - 1) == k::DOT)).flatten();
-        callee.filter(|callee| callee.name != 0)
-    }
     /// The same for what is said of one argument.
     fn argument_defined_here(&self, g: &G, position: usize) -> Remark {
         let first = if g.tok(self.name) == kw(s::MOVE) {

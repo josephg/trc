@@ -2,13 +2,6 @@
 //! crate which names it does not have.
 use crate::{attr, glob::*, lex::*, mac::*};
 
-/// Is fn `f` of the library one that the crate of token `p` needs a feature for which it does not have? In the library
-/// itself, all may be called.
-#[cold]
-#[inline(never)]
-pub fn is_unstable(g: &G, f: FnId, p: u32) -> bool {
-    lacks(g, p, fn_attr(g, f, "unstable"))
-}
 /// Is `x` an item of another crate?
 #[inline]
 pub fn older(g: &G, x: Def) -> bool {

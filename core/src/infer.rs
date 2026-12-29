@@ -478,90 +478,6 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    /// The pointer `e` of open class, from its two words. An instance in which it is thin takes the first.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn pack(&mut self, e: E) -> E {
-        let F(a, b) = e.v() else { return e };
-        let ty = self.tuple(&[t::USIZE, t::USIZE]);
-        let d = self.memlocal(ty);
-        self.store(t::USIZE, d.p, 0, a);
-        self.store(t::USIZE, d.p, self.g.pw, b);
-        let x = self.memlocal(e.ty());
-        self.copy(e.ty(), x.p, 0, d.p, 0);
-        E::new(e.ty(), M(x.p, 0))
-    }
-    /// Its two words. The second is 0 if it is thin.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn unpack(&mut self, e: E) -> E {
-        if let F(..) = e.v() {
-            return e;
-        }
-        let (p, o) = self.place(e);
-        let ty = self.tuple(&[t::USIZE, t::USIZE]);
-        let d = self.memlocal(ty);
-        let z = self.imm(0);
-        self.store(t::USIZE, d.p, self.g.pw, z);
-        self.copy(e.ty(), d.p, 0, p, o);
-        let (a, b) = (self.load(t::USIZE, d.p, 0), self.load(t::USIZE, d.p, self.g.pw));
-        E::new(e.ty(), F(a, b))
-    }
-    /// Was the answer of `late_var` or `late_move` wrong for some variable? Then the body, whose variables get the same
-    /// numbers again, has to be read once more.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn late_fat(&mut self) -> bool {
-        let mut again = false;
-        for late in std::mem::take(&mut self.late_types) {
-            let to = self.norm(late.ty, false);
-            if to.is_local() {
-                fail(late.at.token(), "type annotations needed");
-            }
-            self.found_types.push((late.at, to));
-            again = true;
-        }
-        for (v, moves) in std::mem::take(self.asked.get_mut()) {
-            if v as usize >= self.lt.len() {
-                continue;
-            }
-            let mut t = self.sh(Ty::local(v));
-            // The arguments of an opaque type are known now, and with them whether it has a size.
-            if matches!(self.lk_any(t), Lt::Opq(..)) {
-                t = self.norm(t, false);
-            }
-            if moves {
-                let is = self.builtin(COPY, t) == Answer::No;
-                if is != self.movev.contains(&v) {
-                    again = true;
-                    if is {
-                        self.movev.push(v);
-                    } else {
-                        self.movev.retain(|x| *x != v);
-                    }
-                }
-                continue;
-            }
-            let known = mods(t) == 0 && !self.is_var(t);
-            if known && !t.is_local() && self.g.hasj(t) {
-                self.note_open(t.with_pointer(REF));
-            }
-            for (is, k) in [
-                (known && self.is_fat(t.with_pointer(REF)), false),
-                (known && self.is_open_ptr(t.with_pointer(REF)), true),
-            ] {
-                if is != self.fatv.contains(&(v, k)) {
-                    again = true;
-                    if is {
-                        self.fatv.push((v, k));
-                    } else {
-                        self.fatv.retain(|x| *x != (v, k));
-                    }
-                }
-            }
-        }
-        again
-    }
     pub(crate) fn unfat(&mut self) {
         self.fatv.clear();
         self.movev.clear();
@@ -570,28 +486,6 @@ impl<'g> Fx<'g> {
             self.rems.0.clear();
         }
         self.rems.1 = false;
-    }
-    /// Reads a body again, by `f`, until all pointers in it were taken for what they are.
-    #[inline]
-    pub(crate) fn settle_fat<R>(&mut self, mut r: R, mut f: impl FnMut(&mut Self) -> R) -> R {
-        let mut n = 0;
-        while std::mem::take(&mut self.rems.1)
-            | ((!self.asked.get_mut().is_empty() || !self.late_types.is_empty()) && self.late_fat())
-        {
-            n += 1;
-            if n > 8 {
-                fail(self.p.saturating_sub(1), "type annotations needed");
-            }
-            self.x.again();
-            r = f(self);
-            if self.need_safe && !self.safe {
-                self.safe = true;
-                self.x.again();
-                r = f(self);
-            }
-        }
-        self.unfat();
-        r
     }
     pub(super) fn newlt(&mut self, l: Lt) -> Ty {
         self.lt.push(l)
@@ -1088,48 +982,6 @@ impl<'g> Fx<'g> {
             .map(|i| self.same(self.telem(s, i), self.telem(u, i)))
             .min()
             .unwrap_or(Answer::Yes)
-    }
-    /// Is there what the type names that method `f` of an inherent impl returns, for `x`? If not, rustc does not see
-    /// the method, and looks on in what `x` derefs to.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn returns(&mut self, f: &Func, x: Ty) -> bool {
-        let g = self.g;
-        let (gv, lv, known) = (self.ltl.len(), self.lt.len(), (self.env.len(), self.seenp.len()));
-        self.ltl.resize(gv + t::params() as usize, Ty::NONE);
-        let old = self.mrlx.replace(u64::MAX);
-        self.mat(f.self_ty, x, gv as u32);
-        self.mrlx = old;
-        for i in gv..gv + f.np as usize {
-            if self.ltl[i] == Ty::NONE {
-                let v = self.newvar(false);
-                self.ltl[i] = v;
-            }
-        }
-        let old = std::mem::replace(&mut self.spec, true);
-        self.fuel = FUEL;
-        let (mut l, mut ok) = (vec![f.ret], true);
-        while let Some(t) = l.pop() {
-            if !self.asks(t) {
-                continue;
-            }
-            // Of one in another only the inner one is asked for: the outer one has no type to be of without it.
-            if let Tk::Proj(it, a) = g.kind(t) {
-                if !self.asks(a) {
-                    let (own, tr) = (self.own_split(it, a).0, g.trait_of(it));
-                    let a = self.inst(own, gv as u32);
-                    ok = ok && self.may(tr.into(), a, 0);
-                    continue;
-                }
-            }
-            l.extend(g.parts_of(t.base()));
-        }
-        self.spec = old;
-        self.ltl.truncate(gv);
-        self.cut_lt(lv);
-        self.cut_env(known.0);
-        self.seenp.truncate(known.1);
-        ok
     }
     pub(super) fn fresh_more(&mut self, n: u32) {
         for _ in 0..n {

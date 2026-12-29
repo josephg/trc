@@ -49,30 +49,3 @@ pub fn behind_parameters(g: &G, from: u32, to: u32) -> u32 {
         _ => from,
     }
 }
-
-/// Where the parts begin that commas between `from` and `to` separate.
-pub fn list(g: &G, from: u32, to: u32) -> Vec<u32> {
-    std::iter::successors(Some(from), |p| Some(part_end(g, *p, to) + 1))
-        .take_while(|p| *p < to)
-        .collect()
-}
-
-/// The comma that ends the expression at `from`, or `close`. Those between the parameters of a closure do not count.
-pub fn part_end(g: &G, from: u32, close: u32) -> u32 {
-    let start = behind_parameters(g, from, close);
-    of_expression(g, start, close).find(|q| g.tok(*q) == k::COMMA).unwrap_or(close)
-}
-
-/// As `flat`, and without what is between the `<` and `>` of generic arguments, as `f::<A, B>` and `<T as Trait>::f`.
-fn of_expression(g: &G, from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
-    let mut behind = from;
-    flat(g, from, to).filter(move |q| {
-        if *q < behind {
-            return false;
-        }
-        if g.tok(*q) == k::LT && (*q == from || !crate::spans::ends_operand(g.tok(*q - 1))) {
-            behind = guard(|| g.skip_angles(*q)).unwrap_or(*q);
-        }
-        true
-    })
-}

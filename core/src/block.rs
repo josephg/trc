@@ -11,15 +11,6 @@ impl<'g> Fx<'g> {
             self.scope[s as usize] = o;
         }
     }
-    /// The place `p` is a temporary for the value of the expression that ends before the cursor.
-    #[cold]
-    pub(crate) fn name_temp(&mut self, p: Ref) {
-        if matches!(rk(p), LOC | ADDR) && self.p < crate::X0 {
-            let start = crate::attr::start_of(self.g, self.p);
-            let is_base = self.g.tok(start) == k::DOT2;
-            self.temps.push((ri(p) as u32, start + is_base as u32));
-        }
-    }
     /// Where the local that is at `r` got its name, or else `or`.
     #[cold]
     pub(super) fn named_at(&self, r: Ref, or: u32) -> u32 {

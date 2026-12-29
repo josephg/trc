@@ -986,8 +986,6 @@ pub struct Room {
 }
 
 const NCB: u32 = 11;
-/// In place of a name in `cached`, for a fn: 2 if it is unstable, else 1.
-const UNSTABLE: u32 = NONE - 1;
 /// Of any item.
 const NEWITEM: u32 = NONE - 2;
 /// In the second word of a queued argument: the first is the address of a value of this (open) type.
@@ -1008,18 +1006,6 @@ pub(crate) enum LateAt {
     Arms(u32),
     /// What this `for` goes over.
     For(u32),
-}
-impl LateAt {
-    fn token(self) -> u32 {
-        match self {
-            LateAt::Cast(at)
-            | LateAt::CastFrom(at)
-            | LateAt::Left(at)
-            | LateAt::Right(at)
-            | LateAt::Arms(at)
-            | LateAt::For(at) => at,
-        }
-    }
 }
 /// A type that comes late.
 #[derive(Clone, Copy)]

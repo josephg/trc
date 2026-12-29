@@ -1191,32 +1191,6 @@ impl Fx<'_> {
             }
         })
     }
-    /// The arguments of all supertraits `tr` of `b`, and its own.
-    fn all_sup(&mut self, b: Bound, tr: Asks, out: &mut Vec<Ty>) {
-        let g = self.g;
-        if b.tr == tr {
-            if !out.iter().any(|x| self.same(*x, b.args) == Answer::Yes) {
-                out.push(b.args);
-            }
-            return;
-        }
-        if !b.tr.is_trait() {
-            return;
-        }
-        if g.traits[b.tr.expect_trait()].state == BoundsAre::Unread {
-            crate::decls::trait_bounds(g, b.tr.expect_trait());
-        }
-        let x = g.traits[b.tr.expect_trait()];
-        let l = if x.np == 1 { vec![b.args] } else { self.elems(b.args) };
-        let gv = self.ltl.len() as u32;
-        self.ltl.extend(l);
-        for s in g.bounds.slice(x.b0, x.ns as usize) {
-            if s.tr.is_trait() {
-                let args = self.inst(s.args, gv);
-                self.all_sup(Bound { tr: s.tr, args }, tr, out);
-            }
-        }
-    }
     /// What the trait asks of the associated types of an object, for which `args: tr` holds.
     #[cold]
     pub(super) fn dyn_types(&mut self, tr: TraitId, args: Ty, tk: u32) {
@@ -1280,112 +1254,6 @@ impl Fx<'_> {
             mods(t) == 0 && matches!(self.lk(t), Lt::Dyn(..))
         }
     }
-    /// Asks for `b`, so that the value before the cursor, a `from`, can become a `to`. If it does not hold the whole
-    /// value is marked, and what it was to become is said.
-    #[cold]
-    fn oblige_for_cast(&mut self, b: Bound, from: Ty, to: Ty) {
-        let last = self.p.saturating_sub(1);
-        let Err(mut error) = guard(|| self.oblige(b.tr, b.args, Written::at(last))) else {
-            return;
-        };
-        if !error.has_code("E0277") && !error.has_code("E0271") {
-            // That a closure is of another kind is told of the closure.
-            error.raise();
-        }
-        let more = error.more.get_or_insert_default();
-        more.begins = Some(crate::spans::value_before(self.g, self.p));
-        more.cast = Some(crate::typenames::telling(|| (self.tn(from), self.tn(to))));
-        error.raise()
-    }
-    /// The pointer `e` to `f` as one of type `w`, to `dyn` type `o`.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn to_dyn(&mut self, e: E, w: Ty, o: Ty, f: Ty) -> Option<E> {
-        let g = self.g;
-        let tk = self.p.saturating_sub(1);
-        if let Lt::Dyn(d2, l2, _) = if mods(f) == 0 { self.lk(f) } else { Lt::Var } {
-            let Lt::Dyn(d1, l1, _) = self.lk(o) else { unreachable!() };
-            if d1 == d2 {
-                return self.unify(l1, l2).then(|| e.typed(w));
-            }
-            let ((t1, ..), (_, _, a2)) = (g.shape(d1), g.shape(d2));
-            self.know_dyn(f);
-            let parts = self.dyn_parts(o, f);
-            let me = self.dyn_parts(f, f)[0];
-            let up = if let Some(t1) = t1 {
-                let mut l = vec![];
-                if me.tr.is_trait() {
-                    self.all_sup(me, t1.into(), &mut l);
-                }
-                let mine = parts[0].args;
-                let i = if l.len() == 1 {
-                    0
-                } else {
-                    let n: Vec<usize> = (0..l.len()).filter(|i| self.same(l[*i], mine) != Answer::No).collect();
-                    let [i] = n[..] else { return None };
-                    i
-                };
-                if !self.unify(l[i], mine) {
-                    return None;
-                }
-                me.tr != t1 || self.same(me.args, mine) != Answer::Yes
-            } else {
-                false
-            };
-            for b in &parts {
-                if g.is_auto(b.tr)
-                    && !b.tr.as_trait().is_some_and(|tr| a2.contains(&tr))
-                    && self.sup_args(me, b.tr).is_none()
-                {
-                    return None;
-                }
-                self.oblige(b.tr, b.args, Written::at(tk));
-            }
-            if !up {
-                return Some(e.typed(w));
-            }
-            let F(p, m) = self.unpack(e).v() else { unreachable!() };
-            // Equal supertraits are found only once the types are known.
-            let ty = self.tuple(&[f, o]);
-            let k = self.raw(op::SIZEOF, Mode::NONE, ty, intr::UPCAST as u32, 0);
-            let (r, end) = (self.newlocal(t::USIZE, 0), self.label());
-            self.set(r, m);
-            let z = self.imm(0);
-            let c = self.bin(op::NE, t::USIZE, k, z);
-            self.br(false, c, end);
-            let k = self.raw(op::SIZEOF, Mode::NONE, ty, intr::UPCAST as u32, 0);
-            let at = self.e2(op::WADD, t::USIZE, m, k);
-            let v = self.load(t::USIZE, at, 0);
-            self.set(r, v);
-            self.bind(end);
-            return Some(E::new(w, F(p, mk(LOC, r))));
-        }
-        if self.unsized_(f) {
-            // Nothing else can be made of a `str` or a slice.
-            if mods(f) == 0 && (f == t::STR || matches!(self.lk(f), Lt::Slice(_))) {
-                let at = crate::attr::start_of(g, self.p);
-                for b in self.dyn_parts(o, f) {
-                    self.oblige(b.tr, b.args, Written::at(at));
-                }
-                self.no_size(f, at);
-            }
-            return None;
-        }
-        if self.may_open(f) && !self.env_asks_size(f) || !self.opaque_sized(f) {
-            self.no_size(f, crate::attr::start_of(g, self.p));
-        }
-        for b in self.dyn_parts(o, f) {
-            if self.telling {
-                self.oblige_for_cast(b, e.ty(), w);
-            } else {
-                self.oblige(b.tr, b.args, Written::at(tk));
-            }
-        }
-        let p = self.s(e);
-        let l = self.tuple(&[f, o]);
-        let v = self.raw(op::FNADDR, Mode::NONE, t::USIZE, 1, l.bits());
-        Some(E::new(w, F(p, v)))
-    }
     /// What `a: Unsize` says of its types where not all are known: an array becomes a slice of the same elements, and
     /// only the end of a struct changes. Is it settled?
     #[cold]
@@ -1418,36 +1286,6 @@ impl Fx<'_> {
             _ => false,
         }
     }
-    /// Is there a bound `f: Unsize<o>`?
-    #[inline]
-    pub(super) fn by_unsize(&self, f: Ty, o: Ty) -> bool {
-        let tr = self.g.lang_tr(La::UNSIZE);
-        self.env.iter().any(|b| b.tr == tr && self.g.tuple_of(b.args) == [f, o])
-    }
-    /// The pointer `e` to `f` as one of type `w`, to `o`: by a bound, so that only an instance knows the metadata.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn to_param(&mut self, e: E, w: Ty, o: Ty, f: Ty) -> Option<E> {
-        if self.may_open(f) && !self.env_asks_size(f) {
-            self.err("unsupported: a coercion by a bound from a type that may have no size");
-        }
-        // Such instances have a second body.
-        if !self.is_open_ptr(w) {
-            return Some(e.typed(w));
-        }
-        let p = self.s(e);
-        let l = self.tuple(&[f, o]);
-        let k = self.raw(op::SIZEOF, Mode::NONE, l, intr::ULEN as u32, 0);
-        let (r, end) = (self.newlocal(t::USIZE, 0), self.label());
-        self.set(r, k);
-        let z = self.imm(-1);
-        let c = self.bin(op::EQ, t::USIZE, k, z);
-        self.br(false, c, end);
-        let v = self.raw(op::FNADDR, Mode::NONE, t::USIZE, 1, l.bits());
-        self.set(r, v);
-        self.bind(end);
-        Some(self.pack(E::new(w, F(p, mk(LOC, r)))))
-    }
     /// What a value of type `t` ends in: of a struct, the last field of the last field and so on.
     pub(super) fn end_ty(&mut self, t: Ty) -> Ty {
         let mut t = self.sh(t);
@@ -1473,96 +1311,6 @@ impl Fx<'_> {
         }
         let x = self.inst(x, gv);
         Some(self.sh(x))
-    }
-    /// Are both the same struct, one with an impl of `CoerceUnsized`, and does `f` have to change to become `w`?
-    #[inline]
-    pub(super) fn coerces(&mut self, w: Ty, f: Ty) -> bool {
-        let (Lt::App(d, ..), Lt::App(x, ..)) = (self.lk(w), self.lk(f)) else {
-            return false;
-        };
-        d == x && self.g.adts[d].repr & crate::attr::COERCE != 0 && self.differs(w, f)
-    }
-    /// Is there a pointer in `f` that gets other metadata where it is to become `w`?
-    #[cold]
-    #[inline(never)]
-    pub(super) fn differs(&mut self, w: Ty, f: Ty) -> bool {
-        let (w, f) = (self.sh(w), self.sh(f));
-        if mods(w) != 0 && mods(f) != 0 {
-            let (w, f) = (self.der(w).1, self.der(f).1);
-            let (w, f) = (self.sh(w), self.sh(f));
-            if self.by_unsize(f, w) {
-                return true;
-            }
-            if self.dynamic(w) && self.is_var(f) && !self.diverges(f) {
-                self.guess_dyn(f);
-                return false;
-            }
-            if self.dynamic(w) {
-                return self.diverges(f)
-                    || w != f
-                        && !self.is_var(f)
-                        && !matches!((self.lk_any(w), self.lk_any(f)), (Lt::Dyn(x, _, _), Lt::Dyn(y, _, _)) if x == y);
-            }
-            return mods(w) == 0
-                && mods(f) == 0
-                && (matches!((self.lk(w), self.lk(f)), (Lt::Slice(_), Lt::Array(..)))
-                    || matches!((self.lk(w), self.lk(f)), (Lt::App(x, ..), Lt::App(y, ..)) if x == y
-                        && self.g.adts[x].tail != t::UNIT)
-                        && self.shrinks(w, f));
-        }
-        if mods(w) | mods(f) != 0 {
-            return false;
-        }
-        let (Lt::App(d, ..), Lt::App(x, ..)) = (self.lk(w), self.lk(f)) else {
-            return false;
-        };
-        if d != x || self.g.adts[d].repr & crate::attr::COERCE == 0 {
-            return false;
-        }
-        self.pairs(d, w, f).iter().any(|&(_, w, f)| self.differs(w, f))
-    }
-    /// The fields of struct `d` with their types in `w` and in `f`.
-    fn pairs(&mut self, d: AdtId, w: Ty, f: Ty) -> Vec<(FieldId, Ty, Ty)> {
-        let g = self.g;
-        let a = &g.adts[d];
-        let (gw, gf) = (self.app_args(w), self.app_args(f));
-        a.fields
-            .run(a.nfields)
-            .map(|i| {
-                let t = g.fields[i].ty;
-                let w = self.inst(t, gw);
-                (i, w, self.inst(t, gf))
-            })
-            .collect()
-    }
-    /// The struct `e` as one of type `w`: its fields, of which one is coerced. See `coerces`.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn coerce_struct(&mut self, e: E, w: Ty, f: Ty) -> E {
-        let Lt::App(d, ..) = self.lk(f) else { unreachable!() };
-        // Moved as a whole; what the copy holds is dropped by the new owner.
-        let (from, to) = (self.memlocal(f), self.memlocal(w));
-        self.put(from, e);
-        let mut one = false;
-        for (i, tw, tf) in self.pairs(d, w, f) {
-            let (_, p, o) = self.fplace1(f, from.p, from.off, i);
-            let x = E::new(tf, L(p, o));
-            let x = if self.differs(tw, tf) {
-                if one {
-                    self.unlike(self.p, w, f).raise();
-                }
-                one = true;
-                self.coerce(x, tw)
-            } else if self.adt_of(tf).is_some_and(|a| self.g.is_lang(a, La::PHANTOM)) {
-                continue;
-            } else {
-                self.must(tw, tf);
-                x
-            };
-            let (_, p, o) = self.fplace1(w, to.p, to.off, i);
-            self.put(Dst { p, off: o }, x);
-        }
-        E::new(w, M(to.p, to.off))
     }
 
     // ---- values with metadata

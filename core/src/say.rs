@@ -49,44 +49,6 @@ impl Fx<'_> {
         }
         self.err("expected type")
     }
-    /// The type of an argument is wrong, at `q`. If the call has another number of arguments than the fn has
-    /// parameters, that is told, as rustc does.
-    #[cold]
-    pub(super) fn miscounted(&mut self, q: u32) {
-        let (g, (open, wanted)) = (self.g, self.counted);
-        if g.tok(open).kind() != k::LP {
-            return;
-        }
-        let end = open + g.tok(open).payload();
-        if q <= open || q >= end {
-            return;
-        }
-        let (mut p, mut n) = (open + 1, 0);
-        while p < end {
-            let t = g.tok(p);
-            match t.kind() {
-                // The error is within a block or another call, or commas may stand between angles or the bars of a
-                // closure.
-                k::LP | k::LB | k::LC | k::NTO => {
-                    let close = p + t.payload();
-                    if p < q && q < close {
-                        return;
-                    }
-                    p = close;
-                }
-                k::OR | k::OROR | k::PATH if t != k::PATH || matches!(g.tok(p + 1), k::LT | k::SHL) => return,
-                k::COMMA => n += 1,
-                _ => {}
-            }
-            p += 1;
-        }
-        if end > open + 1 && g.tok(end - 1) != k::COMMA {
-            n += 1;
-        }
-        if wanted >> 31 == 0 && n != wanted {
-            self.miscalled(open, wanted);
-        }
-    }
     /// Where the variable that is at `q`, not a field or a path, is declared by a `let` or as the parameter of a
     /// closure.
     pub(super) fn declared(&self, q: u32) -> Option<u32> {
@@ -139,11 +101,6 @@ impl Fx<'_> {
                 _ => {}
             }
         }
-    }
-    /// The token before the one at `q`, without the marks around what a macro was given.
-    #[cold]
-    pub(super) fn before(&self, q: u32) -> u32 {
-        (1..q).rev().find(|q| self.g.tok(*q).kind() != k::NTC).unwrap_or(q)
     }
 }
 

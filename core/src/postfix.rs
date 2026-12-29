@@ -2,69 +2,6 @@
 use super::*;
 
 impl<'g> Fx<'g> {
-    pub(super) fn deref(&mut self, e: E) -> E {
-        let (_, inner) = self.deref_ty(e.ty());
-        let e = match e.v() {
-            F(..) => e,
-            L(p, _) => self.pointer_in(e, p),
-            _ => self.rv(e),
-        };
-        match e.v() {
-            // As another type than it has: that goes on being a pointer, see `ir::PAST`.
-            S(p) if rk(p) == ADDR && self.b.locals[ri(p)].ty != inner && self.der(self.sh(e.ty())).0 > MUTREF => {
-                E::new(inner, L(self.e1(op::PADD, t::UNIT, p, 0), 0))
-            }
-            S(p) => E::new(inner, L(p, 0)),
-            F(a, b) => E::new(inner, F(a, b)),
-            _ if self.is_open_ptr(e.ty()) => {
-                let v = self.unpack(e).v();
-                E::new(inner, v)
-            }
-            _ => E::new(inner, L(self.imm(8), 0)),
-        }
-    }
-    /// Reads the pointer in the place `e` at `p`, to go on to what it leads to.
-    #[inline]
-    pub(crate) fn pointer_in(&mut self, e: E, p: Ref) -> E {
-        if rk(p) == TMP && !self.b.gcalls.is_empty() {
-            self.step_through(e, p)
-        } else {
-            self.rv(e)
-        }
-    }
-    /// The same if there were calls. If the place was found by `Deref` or
-    /// `Index`, a change there calls the other fn of these, too.
-    #[cold]
-    #[inline(never)]
-    fn step_through(&mut self, e: E, mut p: Ref) -> E {
-        let r = self.rv(e);
-        while rk(p) == TMP {
-            let i = &self.b.insts[ri(p)];
-            match i.op() {
-                op::ELEM | op::PADD | op::FIELD => p = i.a,
-                op::CALL | op::CALLG => break,
-                _ if self.d.through.contains(&p) => break,
-                _ => return r,
-            }
-        }
-        if let (TMP, S(q) | F(q, _)) = (rk(p), r.v()) {
-            self.d.through.push(q);
-        }
-        r
-    }
-    pub(super) fn place(&mut self, e: E) -> (Ref, u32) {
-        match e.v() {
-            M(..) if self.dr && self.nd(e.ty()) => {
-                let e = self.own_temp(e, true);
-                self.place(e)
-            }
-            L(p, o) | M(p, o) => (p, o),
-            _ => match self.addr_of(e) {
-                S(p) => (p, 0),
-                _ => self.err("not a sized place"),
-            },
-        }
-    }
     pub(super) fn chk(&mut self, o: Op, a: Ref, b: Ref, kind: u32) {
         if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) {
             if (x as u64) < y as u64 || o == op::CHKLE && x == y {

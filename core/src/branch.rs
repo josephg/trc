@@ -6,8 +6,6 @@ impl<'g> Fx<'g> {
         if self.coro.out != Ty::NONE {
             return self.ready(coro::DONE, Some(e));
         }
-        let rt = self.ret;
-        let e = self.coerce(e, rt);
         if self.dr && self.clash(self.rdst, 0) {
             return self.ret_first(e);
         }

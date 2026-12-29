@@ -83,7 +83,6 @@ fn twice<R>(fx: &mut Fx, mut f: impl FnMut(&mut Fx) -> R) -> R {
             fx.safe = true;
             r = f(fx);
         }
-        r = fx.settle_fat(r, &mut f);
         fx.safe = false;
         r
     })

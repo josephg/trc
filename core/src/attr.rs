@@ -2283,89 +2283,6 @@ impl G {
     }
 }
 
-/// Where the expression starts that ends before `p`, or is at `p`, for messages: read backwards. Of a block that ends
-/// in a value it is that one, unless `unit` says that there is none; of the block of a fn with a return type then that
-/// type.
-#[cold]
-pub fn expr_start(g: &G, p: u32, unit: bool) -> u32 {
-    // An `if` or a loop at the end is a value, an item is none.
-    let empty = |q: u32| {
-        matches!(g.tok(q).kind(), k::SEMI | k::LC)
-            || g.tok(q).kind() == k::RC
-                && (g.tok(start_of(g, p)).kind() != k::LC
-                    || !matches!(g.tok(start_of(g, q + 1)), t if t.kind() == k::LIFE
-                        || [s::IF, s::WHILE, s::FOR].iter().any(|w| t == kw(*w))))
-    };
-    if g.tok(p - 1).kind() == k::RC && (!unit || !empty(p - 2) && !cut_off(g, with_attributes(g, start_of(g, p)))) {
-        // The bracket that it belongs to.
-        let (mut q, mut depth) = (p, 0);
-        loop {
-            q -= 1;
-            match g.tok(q).kind() {
-                k::RC | k::RP | k::RB | k::NTC => depth += 1,
-                k::EOF => return p - 1,
-                t if t == k::LC || crate::mac::opens(g.tok(q)) => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                break;
-            }
-        }
-        let mut head = q;
-        // Not a struct's: `if x {`, `match x {` and `fn f() {` have their word before that.
-        let named = matches!(g.tok(q - 1).kind(), k::IDENT | k::GT | k::SHR) || g.tok(q - 1) == kw(s::SELFTY);
-        // How many `<` are still to come.
-        let mut angles = 0;
-        while named
-            && !(matches!(g.tok(head - 1).kind(), k::SEMI | k::LC | k::RC | k::FATARROW | k::EOF)
-                || angles <= 0 && matches!(g.tok(head - 1).kind(), k::EQ | k::LP | k::COMMA | k::ARROW))
-            && ![s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| g.tok(head) == kw(*w))
-        {
-            head -= 1;
-            angles += match g.tok(head).kind() {
-                k::GT => 1,
-                k::SHR => 2,
-                k::LT => -1,
-                k::SHL => -2,
-                _ => 0,
-            };
-        }
-        let block = !named
-            || g.tok(head - 1) == k::ARROW
-            || [s::IF, s::WHILE, s::MATCH, s::FOR].iter().any(|w| g.tok(head) == kw(*w));
-        let last = p - 1 - (g.tok(p - 2).kind() == k::COMMA) as u32;
-        if block && !matches!(g.tok(last - 1).kind(), k::SEMI | k::LC) {
-            return expr_start(g, last, unit);
-        }
-    }
-    // At the end of a block without a value it is the block. What `cfg` took away is none.
-    let mut last = p;
-    if g.tok(p).kind() == k::RC {
-        while !matches!(g.tok(last - 1).kind(), k::SEMI | k::LC) {
-            let q = with_attributes(g, start_of(g, last));
-            if q >= last || !cut_off(g, q) {
-                break;
-            }
-            last = q;
-        }
-    }
-    let none = g.tok(p).kind() == k::RC && matches!(g.tok(last - 1).kind(), k::SEMI | k::LC);
-    start_of(g, if none { p + 1 } else { last })
-}
-/// Has what starts at `q` a `cfg` that does not hold?
-fn cut_off(g: &G, mut q: u32) -> bool {
-    while g.tok(q) == k::HASH && g.tok(q + 1).kind() == k::LB {
-        let mut a = q + 3;
-        if g.tok(q + 2).payload() == s::CFG && g.tok(a).kind() == k::LP {
-            a += 1;
-            if !g.cfg_ahead(&mut a) {
-                return true;
-            }
-        }
-        q += 2 + g.tok(q + 1).payload();
-    }
-    false
-}
 /// Where the item, field or variant with a word of its head at `q` begins, behind its attributes.
 #[cold]
 pub fn head_of(g: &G, mut q: u32) -> u32 {
@@ -2386,12 +2303,6 @@ pub fn head_of(g: &G, mut q: u32) -> u32 {
             _ => return q,
         }
     }
-}
-/// Where the attributes begin of what begins at `q`.
-fn with_attributes(g: &G, q: u32) -> u32 {
-    let mut before = g.back(q);
-    while before.attribute().is_some() {}
-    before.at()
 }
 /// The bracket that the one at `q` closes.
 pub fn open_of(g: &G, q: u32) -> u32 {

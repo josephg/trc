@@ -157,12 +157,6 @@ impl Fx<'_> {
         let (a, b) = (self.imm(v as i64), self.imm((v >> 64) as i64));
         self.wjoin(ty, a, b)
     }
-    pub(super) fn wmem(&mut self, e: E) -> E {
-        match e.v() {
-            F(a, b) => self.wjoin(e.ty(), a, b),
-            _ => e,
-        }
-    }
     /// Without checks for overflow. The body of a constant always has them, unless it is promoted: that is code of the
     /// fn.
     pub(super) fn nochk(&self) -> bool {
@@ -233,16 +227,6 @@ impl Fx<'_> {
         self.rewide = true;
         self.err("type annotations needed: this is known only later on");
     }
-    /// `t` is what a pointer leads to where one to an object is expected: if nothing is known of it, it is taken for
-    /// the object.
-    #[cold]
-    pub(super) fn guess_dyn(&mut self, t: Ty) {
-        let t = self.sh(t);
-        if self.is_var(t) {
-            let i = self.first_of(t);
-            self.dyns.push((t.local_number(), i));
-        }
-    }
     /// The second type in `args` should be `b`. Starts again if it was taken for an object: `Box::new(e)` where only
     /// later is known what `e` is.
     #[cold]
@@ -250,25 +234,6 @@ impl Fx<'_> {
         let (t, b) = (self.pair(args).1, self.norm(b, false));
         if !b.is_local() {
             if let Some(first) = self.for_object(t) {
-                self.again_with(first, b);
-            }
-        }
-    }
-    /// The same if `a` and `b` are no one type, but may be pointers to such.
-    #[cold]
-    pub(super) fn no_object(&mut self, a: Ty, b: Ty) {
-        if mods(a) != mods(b) {
-            return;
-        }
-        for (t, b) in [(a.base(), b.base()), (b.base(), a.base())] {
-            let b = self.norm(b, false);
-            if b.is_local() || self.dynamic(b) {
-                continue;
-            }
-            // Where a name is used its type may be resolved already.
-            let mut same = self.dyns.iter().filter(|x| self.sh(Ty::local(x.0)) == self.sh(t));
-            let only = same.next().map(|x| x.1).filter(|_| same.next().is_none());
-            if let Some(first) = self.for_object(t).or(only) {
                 self.again_with(first, b);
             }
         }

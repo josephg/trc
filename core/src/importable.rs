@@ -9,7 +9,6 @@ use crate::marks::Extent;
 use crate::typenames::Kind;
 use crate::{attr, stability, wording};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 
 /// A module or an enum that can be named from outside, with its path.
@@ -208,18 +207,6 @@ pub fn module_around(g: &G, tok: u32, block: bool) -> ModId {
     found.or_else(of_file).unwrap_or(g.root.peek())
 }
 
-/// May `tr` be named in `module`?
-pub fn is_accessible(g: &G, tr: TraitId, module: ModId) -> bool {
-    let of = &g.traits[tr];
-    let (_, seen_in) = g.lookup_vis(of.module, of.name, 0, of.module);
-    // A crate with `#![no_std]` may not see all of the library.
-    let (unseen, home) = (*g.unseen, g.crate_of(of.module));
-    let is_loaded = |root: Option<ModId>, by: &AtomicBool| root != Some(home) || by.load(Relaxed);
-    let is_there = !unseen.name || is_loaded(unseen.std, &g.std) && is_loaded(unseen.alloc, &g.allocs);
-    let has_path = || g.own(of.tok) || visible_path(g, mkdef(d::TRAIT, tr.bits()), of.name).is_some();
-    is_there && g.is_visible(seen_in, module) && has_path()
-}
-
 /// The first token of the module around `tok` behind its inner attributes.
 fn first_item(g: &G, module: ModId, tok: u32) -> u32 {
     let mut open = crate::around::opener(g, tok);
@@ -287,84 +274,6 @@ pub fn place_of(g: &G, def: Def, label: String) -> Option<Labelled> {
         Extent::Head
     };
     Some(Labelled { tok: head, extent, label })
-}
-
-/// How `traits`, which have a method `name` that is called at `tok`, get into scope there.
-pub fn to_import(g: &G, traits: &[TraitId], name: &str, tok: u32) -> Vec<Remark> {
-    let module = module_around(g, tok, false);
-    let (mut open, mut closed) = (vec![], vec![]);
-    for tr in traits {
-        let of = &g.traits[*tr];
-        let def = mkdef(d::TRAIT, tr.bits());
-        if !g.own(of.tok) {
-            // Until 2018 a crate that `extern crate` names is in this one.
-            let is_old = g.edition_of(attr_token(g)) < "2018";
-            let is_library = |path: &str| ["std::", "core::", "alloc::"].iter().any(|start| path.starts_with(start));
-            let path = visible_path(g, def, of.name).map(|path| {
-                if is_old && !is_library(&path) {
-                    format!("crate::{path}")
-                } else {
-                    path
-                }
-            });
-            open.extend(path.map(|path| (g.name(of.name), path)));
-            continue;
-        }
-        let mut path = g.name(of.name).to_string();
-        let mut around = of.module;
-        let mut is_named = true;
-        while around != g.root.peek() && around != ModId::TOP {
-            let within = &g.modules[around];
-            is_named &= !within.block;
-            path = format!("{}::{path}", g.name(within.name));
-            around = within.parent;
-        }
-        let (_, seen_in) = g.lookup_vis(of.module, of.name, 0, of.module);
-        let is_open = is_named && g.is_visible(seen_in, module);
-        let paths = if is_open { &mut open } else { &mut closed };
-        paths.push((g.name(of.name), format!("crate::{path}")));
-    }
-    let mut remarks = vec![];
-    if !closed.is_empty() {
-        closed.sort();
-        let mut text = if let [only] = &closed[..] {
-            format!("trait `{}` which provides `{name}` is implemented but not reachable", only.1)
-        } else {
-            format!("the following traits which provide `{name}` are implemented but not reachable:")
-        };
-        for (_, path) in closed.iter().filter(|_| closed.len() > 1) {
-            text += &format!("\n{path}");
-        }
-        remarks.push(Remark { level: "help", text, ..Remark::default() });
-    }
-    if open.is_empty() || tok >= crate::X0 {
-        return remarks;
-    }
-    let text = if let [only] = &open[..] {
-        let of = only.0;
-        format!("trait `{of}` which provides `{name}` is implemented but not in scope; perhaps you want to import it")
-    } else {
-        format!(
-            "the following traits which provide `{name}` are implemented but not in scope; perhaps you want to import \
-             one of them"
-        )
-    };
-    let place = first_item(g, module, tok);
-    let has_late = open.iter().find(|x| x.0 == "TryInto").map(|x| x.1.clone());
-    let mut uses: Vec<String> = open.into_iter().map(|x| format!("use {};\n", x.1)).collect();
-    uses.sort();
-    remarks.push(Remark {
-        level: "help",
-        text,
-        ways: uses.into_iter().map(|with| vec![Edit::before(place, with)]).collect(),
-        applicability: Applicability::MaybeIncorrect,
-        ..Remark::default()
-    });
-    if let Some(path) = has_late {
-        let text = format!("'{path}' is included in the prelude starting in Edition 2021");
-        remarks.push(Remark { level: "note", text, ..Remark::default() });
-    }
-    remarks
 }
 
 /// Notes about what there is but cannot be used.
