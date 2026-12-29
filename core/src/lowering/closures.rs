@@ -90,7 +90,13 @@ impl Asked<'_, '_> {
         self.fx.hidt.clear();
         for (id, term) in &code.hidden {
             let ty = self.type_of(*term)?;
-            self.fx.hidt.push((ATyId::at(id.0), ty));
+            let it = ATyId::at(id.0);
+            // Its parameters are those of the alias, and what was found names those of the fn.
+            if self.fx.g.atys[it].stands != StandsBits::RESULT && self.fx.g.hasp(ty) {
+                self.detail = "an alias with parameters".into();
+                return Err(Refused::Type);
+            }
+            self.fx.hidt.push((it, ty));
         }
         self.fx.g.tell_hidden(&code.hidden);
         self.fx.publish();

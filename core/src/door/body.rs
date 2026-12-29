@@ -216,7 +216,13 @@ impl G {
     /// The opaque types in the result of a fn, whose body says what is behind them.
     fn own_opaques(&self, fun: &Func) -> Vec<ATyId> {
         let all = std::iter::successors(fun.opaques.get(), |it| self.atys[*it].before());
-        all.filter(|it| self.atys[*it].stands == StandsBits::RESULT).collect()
+        let is_own = |it: ATyId| match self.atys[it].stands.get() {
+            Stands::Result => Some(it),
+            // That of an alias, or of an associated type of the impl.
+            Stands::Defines(of) => Some(of),
+            Stands::Alias | Stands::Impl(_) | Stands::DefinesNone => None,
+        };
+        all.filter_map(is_own).collect()
     }
     /// The result of a fn as its body sees it. In a trait an `impl Trait` there is an associated type, which an impl
     /// may give another value; for the body that stands in the trait it is an opaque type.

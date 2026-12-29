@@ -38,6 +38,10 @@ struct Asked {
 }
 
 fn required(g: &G, at: u32, asked: Asked, name: &str) -> Reasons {
+    // Nothing that is written asks for it.
+    if at == NONE {
+        return Reasons::default();
+    }
     let tr = asked.tr;
     for user in users(g, at) {
         let mut items = items_named(g, g.original(user.name).payload());
