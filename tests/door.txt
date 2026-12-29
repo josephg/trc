@@ -1,4 +1,4 @@
-bodies = 12392
+bodies = 12391
 lacks AsyncBlock = 483
 lacks AsyncCall = 15
 lacks AsyncFn = 302
@@ -36,6 +36,7 @@ run_closures/15_forms.rs: type: () came back as Ok("()")
 run_gaps/field_said_by_bound.rs: wrong: line 13, fn it: Mismatch
 run_gaps/field_said_by_bound.rs: wrong: line 16, fn it: Mismatch
 run_gaps/field_said_by_bound.rs: wrong: line 17, fn early: Mismatch
+run_gaps/macros.rs: wrong: line 46, fn g: NameTwiceInPattern
 run_surface/17_array_methods.rs: type: [(); 3] came back as Ok("[(); 3]")
 run_surface/60_raw_self.rs: wrong: line 6, fn both: NoSuchMember
 run_surface/64_trait_alias.rs: wrong: line 35, fn f: NoSuchMember

@@ -51,6 +51,11 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.fall_back();
         self.sol.settle();
         self.sol.close();
+        for (of, tok) in std::mem::take(&mut self.s.destroyed) {
+            if !matches!(self.sol.ty.kind(of), TyKind::Param(_)) {
+                self.error_at(Wrong::ExplicitDrop, tok)
+            }
+        }
         for (wrong, at) in std::mem::take(&mut self.sol.s.errors) {
             self.error_at(wrong, at)
         }

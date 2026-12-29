@@ -173,6 +173,8 @@ pub struct BodyState {
     pub overs: Vec<Over>,
     pub late: Vec<Late>,
     pub repeats: Vec<Repeated>,
+    /// Types whose `Drop::drop` is called by name, with the token. Nobody may, but for the trait's own functions.
+    pub destroyed: Vec<(Ty, u32)>,
     pub pats: Pats,
     pub exhaust: Vec<Exhaust>,
     /// During a guard: what a name of the pattern stands for.
@@ -224,6 +226,7 @@ impl BodyState {
             overs,
             late,
             repeats,
+            destroyed,
             pats,
             exhaust,
             alias,
@@ -267,6 +270,7 @@ impl BodyState {
         overs.clear();
         late.clear();
         repeats.clear();
+        destroyed.clear();
         pats.clear();
         exhaust.clear();
         alias.clear();
@@ -631,7 +635,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
     fn unknown_construct(&self, tok: u32) -> Option<Missing> {
         let word_at = |at: u32| match self.s.tape.tok(at) {
-            Tok { kind: Kind::Ident, sym, .. } => self.sol.door.text(sym),
+            Tok { kind: Kind::Ident | Kind::Reserved, sym, .. } => self.sol.door.text(sym),
             _ => "",
         };
         let before = self.s.tape.kind(tok.saturating_sub(1));

@@ -13,7 +13,7 @@ use crate::path::Path0;
 use crate::problem::{Missing, Wrong};
 use crate::sem::Call;
 use crate::solve::Tri;
-use crate::token::{Kind, Tok};
+use crate::token::{Kind, Tok, NO_MARK};
 use crate::told::{Level, Tell};
 use crate::types::{IntTy, Ty, TyKind};
 use derust_traits::term::Kind as TermKind;
@@ -389,7 +389,12 @@ impl<W: Door> Check<'_, '_, W> {
                 self.next();
             }
             if self.peek() == Kind::Let {
+                let is_written = self.tok().mark == NO_MARK;
                 self.let_();
+                // Of a macro the `;` behind its call may be what ends this.
+                if self.at == close && is_written {
+                    self.no_rust(close)
+                }
                 continue;
             }
             if let Some(val) = self.tree_statement(close, want, extend) {
@@ -485,7 +490,7 @@ impl<W: Door> Check<'_, '_, W> {
             Kind::Const | Kind::Unsafe => !matches!(next, Kind::OpenBrace | Kind::Or | Kind::OrOr | Kind::Move),
             Kind::Extern => true,
             Kind::Async => next == Kind::Fn,
-            Kind::Ident => {
+            Kind::Ident | Kind::Reserved => {
                 let word = self.text_here();
                 next == Kind::Ident && matches!(word, "union" | "macro")
                     || next == Kind::Trait && word == "auto"

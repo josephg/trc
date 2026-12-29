@@ -1095,11 +1095,9 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     fn call_allowed(&mut self, func: &Func, args: Tys, at: u32) {
-        // The trait's own functions may call each other.
-        if func.container == Container::Trait(self.sol.lang.drop)
-            && !matches!(self.sol.ty.kind(self.sol.ty.item(args, 0)), TyKind::Param(_))
-        {
-            self.error(Wrong::ExplicitDrop, at)
+        if func.container == Container::Trait(self.sol.lang.drop) {
+            let of = self.sol.ty.item(args, 0);
+            self.s.destroyed.push((of, self.s.tape.tok(at).at))
         }
         if func.is_unsafe {
             self.need_unsafe(at)

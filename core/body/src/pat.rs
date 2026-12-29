@@ -533,6 +533,9 @@ impl<W: Door> Check<'_, '_, W> {
                         break;
                     }
                 }
+                if self.at != close {
+                    self.no_rust(self.at)
+                }
                 self.jump(close + 1);
                 Some((true, self.s.pats.add_list(&all), rest))
             }
