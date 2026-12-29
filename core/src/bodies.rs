@@ -87,7 +87,7 @@ struct Worker<'g, C> {
 impl<'a, C: Gen + 'static> Bodies<'a, C> {
     /// Reads and compiles all bodies. `free`: there may be more threads than `threads`.
     pub fn compile(g: &'a G, o: &opts::Opts, size: &Size, threads: usize, free: bool, errs: &'a Errors) -> Self {
-        let only_check = o.bin.is_empty() || g.lenient.on;
+        let only_check = o.bin.is_empty();
         let fns = g.fns.len().min(g.dfn0.peek().row());
         let batches = cut(g, fns);
         let places: VArr<FnPlace, FnId> = VArr::new(fns + 1);
@@ -435,11 +435,10 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         if g.main.peek().is_some() || needs_none {
             return;
         }
-        if errs.none() && !g.lenient.on {
+        if errs.none() {
             errs.list().push(main_missing(g));
-        } else if !g.feat(Feature::NoMain) && (g.lenient.on || mac::syntax::first(g).is_none()) {
-            // Behind an error of syntax rustc does not come to look for it. There is none if this go is lenient, but
-            // what was put in the place of wrong types would look like one.
+        } else if !g.feat(Feature::NoMain) && mac::syntax::first(g).is_none() {
+            // Behind an error of syntax rustc does not come to look for it.
             errs.list().push(without_main(g));
         }
     }

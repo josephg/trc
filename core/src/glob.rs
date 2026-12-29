@@ -1138,7 +1138,7 @@ pub struct G {
     pub rt: bool,
 
     /// The second go over a crate with an error in a declaration.
-    pub lenient: crate::lenient::Lenient,
+    pub explaining: crate::explaining::Explaining,
 
     // ---- The text: tokens, symbols, macros.
     /// Not that of any other `G` of this process, unlike the address of `toks`: for what a thread keeps from one call

@@ -44,7 +44,7 @@ fn required(g: &G, at: u32, asked: Asked, name: &str) -> Reasons {
     }
     let tr = asked.tr;
     for user in users(g, at) {
-        let mut items = items_named(g, g.original(user.name).payload());
+        let mut items = items_named(g, g.tok(user.name).payload());
         items.extend(user.item);
         let is_known = !items.is_empty();
         let mut found = items.iter().filter_map(|item| Some((item, item.bound(g, asked, &user.which)?)));
@@ -163,7 +163,7 @@ fn users(g: &G, at: u32) -> Vec<User> {
     }
     users.extend(around_generic(g, at));
     // A wrong type in a declaration is replaced once it is known.
-    if g.original(at).kind() == k::IDENT {
+    if g.tok(at).kind() == k::IDENT {
         let mut name = at;
         while g.tok(name + 1) == k::PATH && g.tok(name + 2).kind() == k::IDENT {
             name += 2;
@@ -328,7 +328,7 @@ fn names(g: &G, module: ModId, tok: u32, name: u32) -> (String, String) {
 impl Item {
     /// The fn of the library that is called at `open`.
     fn called_at(g: &G, open: u32) -> Option<Item> {
-        let crate::around::Called::Item(def) = *g.lenient.called.lock().unwrap().get(&open)? else {
+        let crate::around::Called::Item(def) = *g.explaining.called.lock().unwrap().get(&open)? else {
             return None;
         };
         let f = (dk(def) == d::FN).then(|| &g.fns[FnId::of(def)])?;

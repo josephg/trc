@@ -78,28 +78,6 @@ pub fn is_of_syntax(msg: &str) -> bool {
     begins && !msg.starts_with("expected lifetime parameter in ")
 }
 
-/// All that is not Rust in the blocks of this crate. None if there is such a thing outside of them: rustc reads no
-/// further than that.
-#[cold]
-pub fn broken(g: &G) -> Option<Vec<Broken>> {
-    let mut all: Vec<Broken> = vec![];
-    for cut in cuts_of_program(g) {
-        let (found, last) = look_through(g, cut, Some(vec![]));
-        if last.is_some_and(|e| ends_reading(&e)) {
-            return None;
-        }
-        all.extend(found);
-    }
-    Some(all)
-}
-
-/// Is it in the body of a fn, and not in a constant?
-pub fn is_in_fn(g: &G, broken: &Broken) -> bool {
-    let bodies = crate::around::own_fns(g).map(|f| f.body());
-    let mut bodies = bodies.filter(|open| g.own(*open) && *open < X0 && g.tok(*open).kind() == k::LC);
-    bodies.any(|open| open < broken.from && broken.to <= open + g.tok(open).payload())
-}
-
 fn cuts_of_program(g: &G) -> Vec<&crate::load::Cut> {
     let mut cuts: Vec<_> = g
         .files

@@ -607,7 +607,7 @@ impl<'g> Fx<'g> {
     /// Fn `f` of core is used. If it gives values that need drop, and nothing in this crate looked like that before,
     /// all begins again, see `names_that_drop`.
     pub(super) fn leads(&self, f: FnId) {
-        if !self.bdr && self.g.fns[f].gives && !self.g.lenient.on {
+        if !self.bdr && self.g.fns[f].gives {
             self.g.late_drops.store(true, std::sync::atomic::Ordering::Relaxed);
             fail(self.p, "drops");
         }

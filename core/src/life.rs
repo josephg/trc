@@ -275,7 +275,7 @@ impl W<'_> {
         if let Some(c) = self.takes(q) {
             if c != n {
                 let of = self.meant(q).map_or("item", |x| crate::wording::kind_of_def(self.g, x));
-                self.g.fault(wrong_count(q, of, "", "lifetime", (c, c), n));
+                wrong_count(q, of, "", "lifetime", (c, c), n).raise();
             }
         }
     }
@@ -1271,7 +1271,7 @@ fn undeclared(g: &G, q: u32) {
 /// An error at `q` that says nothing about the lifetimes behind it.
 #[cold]
 fn wrong(g: &G, q: u32, msg: impl Into<String>) {
-    g.fault(CompileError::new(q, msg.into()))
+    CompileError::new(q, msg.into()).raise()
 }
 
 /// The names of all types, aliases and traits that have lifetimes; `own`: of this crate alone. In a project only those

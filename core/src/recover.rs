@@ -76,12 +76,3 @@ fn of_expression(g: &G, from: u32, to: u32) -> impl Iterator<Item = u32> + '_ {
         true
     })
 }
-
-/// The names in the quoted parts of a message.
-pub fn words(text: &str) -> Vec<&str> {
-    let quoted = text.split('`').skip(1).step_by(2);
-    quoted
-        .flat_map(|part| part.split(|c: char| !c.is_alphanumeric() && c != '_'))
-        .filter(|word| !word.is_empty())
-        .collect()
-}

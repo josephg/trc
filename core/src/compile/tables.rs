@@ -4,10 +4,9 @@ use crate::{
     column::{ByType, Column},
     crowd,
     drive::Job,
+    explaining::Explaining,
     glob::*,
-    image,
-    lenient::Lenient,
-    lex, lint,
+    image, lex, lint,
     load::{self, X0},
     mac, madetext, memory, opt, pre, project, shared,
     util::*,
@@ -298,7 +297,7 @@ pub(super) fn globals(job: &Job, plan: &Plan, src: memory::Stretch, len: usize, 
         has_externs: Told::new(false),
         e15: SetOnce::new((false, false)),
         given: job.given.clone(),
-        lenient: Lenient::new(job.lenient),
+        explaining: Explaining::default(),
     };
     if let Some(old) = job.prev.as_deref() {
         project::tables(old, &mut g);

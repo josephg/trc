@@ -99,7 +99,7 @@ fn without_object(g: &G, ty: u32) -> Option<Vec<Remark>> {
         applicability: Applicability::MaybeIncorrect,
         ..Remark::default()
     };
-    if g.original(ty) != kw(s::DYN) {
+    if g.tok(ty) != kw(s::DYN) {
         return None;
     }
     let word = Edit { from: ty, to: ty + 1, is_behind: false, with: "impl".into() };

@@ -1,7 +1,7 @@
 //! What rustc says of a method that a type does not have: whose method it is instead, which bounds keep it away, which
 //! trait has one of that name, or what else may have been meant. The choice, the order and the words are those of
 //! `rustc_hir_typeck::method::suggest` (MIT or Apache-2.0). Only made when an error is certain and the body is read
-//! once more for it; see recover.rs and lenient.rs.
+//! once more for it; see recover.rs.
 use super::*;
 use crate::fail::{unless_wrong, Applicability, Edit, Labelled, Remark};
 use crate::marks::Extent;

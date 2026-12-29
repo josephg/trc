@@ -48,7 +48,7 @@ pub struct Showing {
 
 impl Showing {
     fn of(g: &G) -> &Showing {
-        g.lenient.showing.get_or_init(|| {
+        g.explaining.showing.get_or_init(|| {
             let (mut spots, mut with_globs) = (HashMap::new(), vec![]);
             let of_root = |(root, places): (usize, &'_ Vec<Place>)| {
                 (0..places.len()).map(move |index| Spot { root, index }).collect::<Vec<_>>()
@@ -499,7 +499,7 @@ fn is_hidden(g: &G, def: Def) -> bool {
 /// Of this crate and of each that it knows by name all modules and enums that can be reached. They are
 /// found once for all errors.
 fn all_places(g: &G) -> &[Vec<Place>] {
-    g.lenient.importable.get_or_init(|| {
+    g.explaining.importable.get_or_init(|| {
         let children = children(g);
         // Until 2018 paths begin there by themselves.
         let has_crate = g.edition_of(attr_token(g)) >= "2018";

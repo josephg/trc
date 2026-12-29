@@ -602,8 +602,6 @@ pub struct Room {
     pub kctx: bool,
     /// What else is wrong in the body, beside the error that is raised.
     pub others: Vec<CompileError>,
-    /// In a lenient go: which parts of the declaration are checked, see `Fx::piece`.
-    pub parts: Option<Box<crate::lenient::Parts>>,
     /// What a `&mut` in a `const fn` is made to.
     lents: Vec<Ref>,
     /// The locals with names in constants and `const fn`s, and where those are.
@@ -1417,7 +1415,6 @@ impl<'g> Fx<'g> {
                 inner: false,
                 kctx: false,
                 others: vec![],
-                parts: None,
                 puts_off: PutsOff::Nothing,
                 deferred: false,
                 tycache: vec![std::cell::Cell::new((Tk::Prim, t::UNIT)); 768],

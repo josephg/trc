@@ -154,13 +154,8 @@ impl<'g> Fx<'g> {
         if self.t() != k::SEMI {
             fail(self.p, "expected `;`");
         }
-        // Each parameter must occur, unless the type is not known.
-        let used = if self.g.lenient.on && ty == self.g.wrong_type() {
-            al.np
-        } else {
-            0
-        };
-        for i in used..al.np {
+        // Each parameter must occur.
+        for i in 0..al.np {
             let l: Vec<Ty> = (0..al.np).map(|j| Ty::param(if j == i { al.np } else { j })).collect();
             if self.psc[i as usize].2 == cgen::NO_CONST && self.g.subst(ty, &l) == ty {
                 let mut at = al.gt & !GC;
@@ -843,10 +838,6 @@ impl<'g> Fx<'g> {
                     _ if t == kw(s::IMPL) => self.impl_ty(start),
                     _ => self.not_found(start, "type"),
                 }
-            }
-            k::ODD if odd::wrongs(t) != 0 => {
-                self.p += odd::wrongs(t);
-                self.g.wrong_type()
             }
             _ => self.mac_ty_said(),
         }

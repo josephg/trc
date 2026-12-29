@@ -271,7 +271,7 @@ impl crate::fx::Fx<'_> {
     #[inline]
     pub fn verify(&self, step: Step) {
         // One that is only read to find more errors has parts left out, and never becomes code.
-        if *ON && !self.telling && !self.g.lenient.on {
+        if *ON && !self.telling {
             verify(self.g, &self.b.ir(), step, false);
         }
     }

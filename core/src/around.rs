@@ -345,7 +345,7 @@ fn of_two_parameters() -> Vec<Remark> {
 /// The argument `value` of the call at `open`, which begins at `start`, decides on the type of what that gives.
 /// `label`: "expected `A`, found `B`" of the argument.
 fn result_by_argument(g: &G, start: u32, open: u32, value: &Value, label: &str) -> Option<Remark> {
-    let Called::Item(def) = *g.lenient.called.lock().unwrap().get(&open)? else {
+    let Called::Item(def) = *g.explaining.called.lock().unwrap().get(&open)? else {
         return None;
     };
     let position = spans::list(g, open + 1, value.to).len() - 1;
@@ -462,7 +462,7 @@ pub enum Called {
 
 /// The fn that is called at `open`, if the body was read again.
 pub fn called_fn(g: &G, open: u32) -> Option<&Func> {
-    match *g.lenient.called.lock().unwrap().get(&open)? {
+    match *g.explaining.called.lock().unwrap().get(&open)? {
         Called::Item(def) if dk(def) == d::FN => Some(&g.fns[FnId::of(def)]),
         _ => None,
     }
@@ -538,7 +538,7 @@ impl Callee {
     }
     /// What was called at `open` when the body was read.
     fn known(g: &G, open: u32) -> Option<Callee> {
-        let def = match *g.lenient.called.lock().unwrap().get(&open)? {
+        let def = match *g.explaining.called.lock().unwrap().get(&open)? {
             Called::Item(def) => def,
             Called::Closure { start } => {
                 return Some(Callee { kind: "function", kind_defined: "closure", name: start, params: None });

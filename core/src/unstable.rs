@@ -332,7 +332,7 @@ impl G {
             Needed::Gate((name, error)) => (self.feature(name), *error),
         };
         if !has {
-            self.fault(CompileError::new(found.at, error));
+            CompileError::new(found.at, error).raise();
         }
     }
     /// Does the crate have this feature?

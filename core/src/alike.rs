@@ -1,6 +1,6 @@
 //! What was meant by a method, field or variant that a type does not have: rustc proposes one with a similar name, or
 //! says which ones there are. The words are only made when an error is certain and the body is read once
-//! more for it; see recover.rs and lenient.rs.
+//! more for it; see recover.rs.
 use super::*;
 use crate::distance::{best_match, best_match_with_parts, distance_with_parts};
 use crate::fail::{unless_wrong, Applicability, Edit, Labelled, Remark};
@@ -22,7 +22,7 @@ pub struct Member {
 const MOST_STEPS: usize = 8;
 
 pub(super) fn members(g: &G) -> &Members {
-    g.lenient.members.get_or_init(|| {
+    g.explaining.members.get_or_init(|| {
         let of_type = |self_ty: Ty, home: HomeBits| match home.get() {
             Home::Own => self_ty != Ty::NONE,
             Home::Trait(_) => true,
@@ -48,7 +48,7 @@ pub struct Other {
 pub type OtherNames = HashMap<String, Vec<Other>>;
 
 pub(super) fn other_names(g: &G) -> &OtherNames {
-    g.lenient.other_names.get_or_init(|| {
+    g.explaining.other_names.get_or_init(|| {
         let mut all = OtherNames::new();
         for def in members(g).iter().map(|x| x.def).filter(|def| dk(*def) == d::FN) {
             let Some(word) = g.fn_word(&g.fns[FnId::of(def)]) else {
@@ -84,7 +84,7 @@ pub(super) fn arguments(g: &G, tok: u32) -> Option<usize> {
 impl Fx<'_> {
     /// Is an error certain, so that this go is only for what is said of it?
     pub(super) fn explains(&self) -> bool {
-        self.telling || self.g.lenient.on
+        self.telling
     }
     /// The type of `e` and those that it leads to with `*`.
     pub(super) fn steps(&mut self, mut e: E) -> Vec<Ty> {

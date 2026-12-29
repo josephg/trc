@@ -499,7 +499,7 @@ impl<'g> Fx<'g> {
                     im.tok
                 }
             };
-            {
+            crate::fail::moved(im.tok, place, || {
                 match of {
                     Tk::Proj(it, _) if g.atys[it].of.peek().is_trait(im.tr) => {
                         self.prove_item(b.tr, a, im, it);
@@ -509,7 +509,7 @@ impl<'g> Fx<'g> {
                     }
                 }
                 self.demand_supers(b.tr, a, im.tok);
-            }
+            });
         }
         self.given_item = None;
         if im.konst && g.feat(Feature::ConstTraitImpl) {

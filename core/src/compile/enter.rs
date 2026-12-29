@@ -24,10 +24,6 @@ pub(super) fn enter(g: &G, job: &Job, plan: &Plan, at: image::Free) {
     if g.mac.procs.peek() {
         g.note_foreign();
     }
-    if job.lenient {
-        g.make_wrong_type();
-        crate::internal::try_out("lenient");
-    }
     *g.base.get_mut() = first_own(g, job, at);
     if g.objs.len() == 0 {
         g.objs.push(ToldRef::new(Some(Box::leak(Box::new(Obj {

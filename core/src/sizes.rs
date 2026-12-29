@@ -117,38 +117,34 @@ impl Fx<'_> {
         let g = self.g;
         for (i, b) in l.iter().enumerate().skip(own) {
             if let Some(ty) = self.of_bound(b) {
-                {
-                    let wrong = crate::glob::guard(|| self.sized_args(ty, l, tk, false)).err();
-                    if let Some(mut e) = wrong.filter(|_| !self.has_bound_lifetime(b, ty)) {
-                        // `Item = S<T>` is one thing to rustc.
-                        if b.tr.is_trait() {
-                            e.tok = self.clause(&l[..i], b, tk).unwrap_or(e.tok);
-                        } else if g.tok(e.tok - 1) == k::EQ {
-                            e.tok -= 2;
-                        }
-                        e.raise();
+                let wrong = crate::glob::guard(|| self.sized_args(ty, l, tk, false)).err();
+                if let Some(mut e) = wrong.filter(|_| !self.has_bound_lifetime(b, ty)) {
+                    // `Item = S<T>` is one thing to rustc.
+                    if b.tr.is_trait() {
+                        e.tok = self.clause(&l[..i], b, tk).unwrap_or(e.tok);
+                    } else if g.tok(e.tok - 1) == k::EQ {
+                        e.tok -= 2;
                     }
+                    e.raise();
                 }
             }
             if !self.has_args(b) {
                 continue;
             }
             for (k, arg) in g.trargs(b.tr.expect_trait(), &b.args).iter().enumerate().skip(1) {
-                {
-                    let told = crate::glob::guard(|| {
-                        let lacks = mods(*arg) == 0 && *arg >= t::STR && self.has_no_size(*arg, l);
-                        if lacks && !self.takes_any(b.tr.expect_trait(), k) {
-                            self.reject_unsized(last_of(g, *arg), l, tk);
-                        }
-                        self.sized_args(*arg, l, tk, false);
-                    });
-                    if let Err(mut e) = told {
-                        if self.has_bound_lifetime(b, *arg) {
-                            continue;
-                        }
-                        e.tok = self.clause(&l[..i], b, tk).unwrap_or(tk);
-                        e.raise();
+                let told = crate::glob::guard(|| {
+                    let lacks = mods(*arg) == 0 && *arg >= t::STR && self.has_no_size(*arg, l);
+                    if lacks && !self.takes_any(b.tr.expect_trait(), k) {
+                        self.reject_unsized(last_of(g, *arg), l, tk);
                     }
+                    self.sized_args(*arg, l, tk, false);
+                });
+                if let Err(mut e) = told {
+                    if self.has_bound_lifetime(b, *arg) {
+                        continue;
+                    }
+                    e.tok = self.clause(&l[..i], b, tk).unwrap_or(tk);
+                    e.raise();
                 }
             }
         }

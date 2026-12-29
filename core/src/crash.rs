@@ -4,7 +4,6 @@
 //! tests, `addr2line` or `atos` is asked at once, because the build is often gone afterwards.
 //!  In the handler only calls that are allowed there: no memory is taken, and no lock but that of the loader, by
 //! `dladdr`; `alarm` is for that one.
-use crate::told::ToldRef;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::OnceLock;
@@ -109,20 +108,6 @@ static NOTES: OnceLock<CString> = OnceLock::new();
 /// The handler of Rust's library, which knows whether a stack is full.
 static LIBRARY: OnceLock<Handler> = OnceLock::new();
 
-/// What is written instead if there is a crash: the crate has an error that is known already.
-static KNOWN: ToldRef<String> = ToldRef::NOTHING;
-
-/// From here on a crash ends the compiler as if it had told `text`, the error that is known, and one line more says
-/// that it crashed. For a lenient go, in which much is not as it should be.
-#[cold]
-pub fn tell_instead(text: String) {
-    KNOWN.set(Box::leak(Box::new(text)));
-}
-
-/// Another build begins, of which no error is known.
-pub fn forget() {
-    KNOWN.forget();
-}
 /// From here on a crash is explained. Costs two calls of the system.
 pub fn explain(args: &'static [String]) {
     let _ = ARGS.set(args);
@@ -218,20 +203,12 @@ extern "C" fn handler(signal: i32, info: *const u8, context: *const u8) {
     unsafe { alarm(20) };
     let start = start_of(ip);
     let place = (start != 0 && start == start_of(handler as *const () as usize)).then(|| ip - start);
-    let is_known = tell_known();
-    if !is_known {
-        say(&Out(2), "\nerror: internal compiler error: ", address, place);
-    } else {
-        say(&Out(2), "error: the compiler crashed while it looked for other errors: ", address, place);
-    }
+    say(&Out(2), "\nerror: internal compiler error: ", address, place);
     if let Some(f) = notes() {
         say(&f, "CRASH ", address, place);
         name(f.0, place);
     }
     name(2, place);
-    if is_known {
-        leave(1)
-    }
     // The same happens again when this returns, and ends the program as if nobody had listened.
 }
 /// Ends the compiler without a word to anybody: other threads may still be at work, and hold what the usual way asks
@@ -239,14 +216,6 @@ extern "C" fn handler(signal: i32, info: *const u8, context: *const u8) {
 pub fn leave(code: i32) -> ! {
     // SAFETY: the process ends, and nothing of it runs any more.
     unsafe { _exit(code) }
-}
-/// Writes the error that is known. Was there one?
-pub fn tell_known() -> bool {
-    let known = KNOWN.get();
-    if let Some(text) = known {
-        Out(2).text(text);
-    }
-    known.is_some()
 }
 /// The file for crashes, if one is named.
 fn notes() -> Option<Out> {
@@ -260,20 +229,13 @@ fn notes() -> Option<Out> {
     let f = unsafe { open(file.as_ptr().cast(), APPEND, 0o644) };
     (f >= 0).then_some(Out(f))
 }
-/// The library tells of a full stack and ends the program. Beside an error that is known that error is told, and this
-/// is one line more.
+/// The library tells of a full stack and ends the program.
 fn full_stack() {
     const FULL: &str = concat!("the stack is full, build ", env!("DERUST_ID"), "\n   ");
     if let Some(f) = notes() {
         f.text("CRASH ");
         f.text(FULL);
         command(&f);
-    }
-    if tell_known() {
-        Out(2).text("error: the compiler crashed while it looked for other errors: ");
-        Out(2).text(FULL);
-        command(&Out(2));
-        leave(1)
     }
 }
 /// The arguments of the compiler, up to the end of the line.
