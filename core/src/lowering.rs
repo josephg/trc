@@ -86,7 +86,8 @@ impl NotTaken {
         }
     }
 }
-/// Unstable features whose rules are only in today's reader.
+/// Unstable features whose rules are only in today's reader. std has them on for a few of its bodies, and all the
+/// others must be read.
 const UNKNOWN_FEATURES: [&str; 10] = [
     "arbitrary_self_types_pointers",
     "extern_types",
@@ -229,7 +230,9 @@ impl<'g> Fx<'g> {
         if g.pw != 8 {
             return Err(NotTaken::SmallAddresses);
         }
-        match UNKNOWN_FEATURES.into_iter().find(|name| g.feature(name)) {
+        // What std turns on, its bodies may use: what is missing there is named one by one.
+        let is_unknown = |name: &&'static str| !g.old.making && g.feature(name);
+        match UNKNOWN_FEATURES.into_iter().find(is_unknown) {
             Some(feature) => Err(NotTaken::Feature(feature)),
             None => Ok(()),
         }
@@ -271,7 +274,9 @@ impl<'g> Fx<'g> {
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
             return Err(NotTaken::Borrows(told.collect()));
         }
-        if self.kctx && !g.calls_only_const(&core.code) {
+        // That std's may do what they do has been checked by rustc.
+        let checks_const = self.kctx && !g.in_lib(self.module);
+        if checks_const && !g.calls_only_const(&core.code) {
             return Err(NotTaken::MoreThanConst);
         }
         // Today's reader turns this on when it comes upon such a value.
@@ -294,7 +299,7 @@ impl<'g> Fx<'g> {
             .and_then(|()| self.ask_later(&later))
             .map_err(|(why, detail)| NotTaken::Refused(why, detail));
         let done = done.and_then(|()| {
-            let drops = self.kctx && self.b.insts.iter().any(|inst| inst.op() == op::DROP);
+            let drops = checks_const && self.b.insts.iter().any(|inst| inst.op() == op::DROP);
             if drops { Err(NotTaken::MoreThanConst) } else { Ok(()) }
         });
         if done.is_err() {
