@@ -188,7 +188,8 @@ impl Asked<'_, '_> {
             intr::TRANSMUTE => Intrinsic::Transmute,
             intr::DISCR => Intrinsic::Discriminant,
             intr::READ => Intrinsic::Read,
-            intr::OFFSET => Intrinsic::Offset,
+            // `offset` and `arith_offset`.
+            intr::OFFSET..intr::READ => Intrinsic::Offset,
             intr::WADD..=intr::UMUL => {
                 Intrinsic::Wraps([li::Op::WADD, li::Op::WSUB, li::Op::WMUL][(number - intr::WADD) as usize % 3])
             }
