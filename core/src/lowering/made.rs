@@ -158,6 +158,17 @@ impl Fx<'_> {
         let args = names[1..].join(", ");
         let by = by.unwrap_or(CallBy::FnOnce);
         let text = match by {
+            // A call would come back here.
+            _ if of.len() == 3 => {
+                let star = callable.star();
+                let (method, me) = match by {
+                    CallBy::Fn => ("Fn::call", format!("&*{star}a0")),
+                    CallBy::FnMut => ("FnMut::call_mut", format!("&mut *{star}a0")),
+                    CallBy::FnOnce => ("FnOnce::call_once", format!("{star}{CORE}::ptr::read(a0)")),
+                };
+                let comma = if params.len() > 1 { "," } else { "" };
+                format!("{{ unsafe {{ {CORE}::ops::{method}({me}, ({args}{comma})) }} }}")
+            }
             CallBy::FnOnce => {
                 format!("{{ let mut f = unsafe {{ {CORE}::ptr::read(a0) }}; ({}f)({args}) }}", callable.star())
             }

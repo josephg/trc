@@ -277,6 +277,8 @@ impl<'g> Fx<'g> {
         let g = self.g;
         self.reset();
         (self.inbody, self.gener, self.ret, self.b.ret) = (true, false, ret, ret);
+        // It is in no module, so it may name what is private.
+        self.p = 0;
         (self.b.cabi, self.b.lib) = (false, g.libopt as u8 * crate::pre::OPT);
         if let Err(why) = self.can_be_read() {
             self.refuse(0, why)
