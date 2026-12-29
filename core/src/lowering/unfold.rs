@@ -348,7 +348,16 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             what @ (0 | 1) => {
                 // Until 2018 a message alone is no format string, and may be any value.
                 if g.edition_of(args.start) < "2021" && mac::arguments(g, args.start, args.end).len() == 1 {
-                    self.old_panic(q, args, what == 1, ENTERED)?;
+                    self.old_panic(q, args, what == 1)?;
+                    return Ok(after);
+                }
+                // As rustc has it for constants, which can't format anything else.
+                if let (0, Some(shown)) = (what, self.shown_alone(args.clone())) {
+                    self.path_in_core(q, &["panicking", "panic_display"]);
+                    self.sign(Kind::OpenParen, q);
+                    self.sign(Kind::And, q);
+                    self.tokens(shown, Around::Other)?;
+                    self.sign(Kind::CloseParen, q);
                     return Ok(after);
                 }
                 self.path_in_core(q, &["panicking", "panic_fmt"]);
@@ -377,20 +386,20 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         Ok(after)
     }
     /// `panic!(message)` or `unreachable!(message)` until edition 2018.
-    fn old_panic(&mut self, q: u32, arg: Range<u32>, is_entered: bool, front: &str) -> Result<(), NotTaken> {
+    fn old_panic(&mut self, q: u32, arg: Range<u32>, is_entered: bool) -> Result<(), NotTaken> {
         let g = self.g;
-        if self.is_text(arg.start) {
+        if !is_entered && self.is_text(arg.start) {
             let mut text = vec![];
             self.x.piece(arg.start, false, &mut text);
-            let text = String::from_utf8_lossy(&text);
-            self.panic(q, &if is_entered { format!("{front}: {text}") } else { text.into_owned() });
+            self.panic(q, &String::from_utf8_lossy(&text));
             return Ok(());
         }
-        let std = g.crates.iter().find(|c| c.name == "std" && c.metadata == "std");
+        let has_std = !g.feat(Feature::NoStd) && g.real_std("rt", "begin_panic", 1).is_some();
         if is_entered {
             self.path_in_core(q, &["panicking", "unreachable_display"]);
-        } else if let Some(std) = std.filter(|_| !self.whose.is_const && !g.feat(Feature::NoStd)) {
-            self.path_in(std.dollar, q, &["rt", "begin_panic"]);
+        } else if has_std && !self.whose.is_const {
+            self.sign(Kind::PathSep, q);
+            self.path_in(s::STD, q, &["rt", "begin_panic"]);
         } else {
             self.path_in_core(q, &["panicking", "panic_str_2015"]);
         }
@@ -401,6 +410,20 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         self.tokens(arg, Around::Other)?;
         self.sign(Kind::CloseParen, q);
         Ok(())
+    }
+    /// The `x` of `"{}", x`.
+    fn shown_alone(&self, args: Range<u32>) -> Option<Range<u32>> {
+        let g = self.g;
+        let token = g.tok(args.start);
+        let is_it = token.kind() == k::STR && crate::lex::str_bytes(g.lit(token.payload()), 0) == b"{}";
+        if !is_it || g.tok(args.start + 1) != k::COMMA {
+            return None;
+        }
+        match &mac::arguments(g, args.start + 2, args.end)[..] {
+            // `name = x` is no expression alone.
+            [one] if g.tok(one.start + 1) != k::EQ => Some(one.clone()),
+            _ => None,
+        }
     }
     /// Is what starts at `q` a string literal, or a macro that gives one?
     fn is_text(&self, mut q: u32) -> bool {
