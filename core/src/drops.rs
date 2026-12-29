@@ -513,15 +513,6 @@ impl Fx<'_> {
         self.d.recs.push((p, off, ty, path));
         self.d.rec_at.push((p, off));
     }
-    /// The same place, by another access.
-    pub(super) fn note_same(&mut self, a: E, b: E) {
-        let q = self.path_at(a);
-        if let L(p, o) = b.v() {
-            if q != NONE {
-                self.push_rec(p, o, b.ty(), q);
-            }
-        }
-    }
     fn ev(&mut self, o: Op, a: u32, b: u32) {
         if !self.dead || self.ghost {
             self.raw(o, Mode::NONE, t::UNIT, a, b);
@@ -1136,26 +1127,6 @@ impl Fx<'_> {
     // ------------------------------------------------------------ patterns
 
     // ------------------------------------------------------------ closures
-    /// The place `e` is all of variable `i` of an enclosing body.
-    pub(super) fn note_captured(&mut self, i: u32, e: E) {
-        let L(p, o) = e.v() else { return };
-        if !self.nd(e.ty()) {
-            return;
-        }
-        let q = match self.d.roots.iter().find(|r| r.0 == i) {
-            Some(r) => {
-                let q = r.1;
-                self.seen_at(q, (p, o));
-                q
-            }
-            None => {
-                let q = self.new_path(NONE, LIVE_IN, e.ty(), (p, o));
-                self.d.roots.push((i, q));
-                q
-            }
-        };
-        self.push_rec(p, o, e.ty(), q);
-    }
     /// The value of type `ty` in local `p` is there up to the end of the scope.
     pub(super) fn owe(&mut self, ty: Ty, p: Ref) {
         if self.nd(ty) {

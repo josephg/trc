@@ -107,38 +107,6 @@ impl<'g> Fx<'g> {
     pub(crate) fn wide_disc(&self, ty: Ty) -> Option<Ty> {
         self.g.adts[self.adt_of(ty)?].int_type().filter(|t| wide::is_wide(*t))
     }
-    /// Is the enum of type `ty` at `p` + `o` of variant `x`?
-    pub(crate) fn has(&mut self, ty: Ty, p: Ref, o: u32, x: VariantId) -> Ref {
-        let t = self.norm(ty, false);
-        let c = self.tagc;
-        let c = if (c.0, c.1, c.4) == (p, o, t) {
-            Some((c.2, c.3))
-        } else {
-            None
-        };
-        if let Some((r, true)) = c {
-            let v = self.imm(self.g.disc(x));
-            return self.bin(op::EQ, self.discty(x), r, v);
-        }
-        // For the captures of closures it is a use of the whole.
-        if self.incl || !self.conc(t) {
-            let q = self.addr(p, o);
-            return self.e1(op::ISVAR, t, q, x.bits());
-        }
-        let is = self.g.is_variant(t, x);
-        let (Is::In(at, k, v, n) | Is::Out(at, k, v, n)) = is else {
-            return self.imm((is == Is::Always) as i64);
-        };
-        let tt = Self::kty(k);
-        let r = c.map_or_else(|| self.tag_at(k, p, o + at), |c| c.0);
-        let (yes, v) = (matches!(is, Is::In(..)), self.imm(v));
-        if n == 1 {
-            return self.bin(if yes { op::EQ } else { op::NE }, tt, r, v);
-        }
-        let r = self.bin(op::WSUB, tt, r, v);
-        let n = self.imm(n as i64);
-        self.bin(if yes { op::LT } else { op::GE }, tt, r, n)
-    }
     /// As what discriminants are compared once they have 64 bits, for the enum of variant `x`.
     fn discty(&self, x: VariantId) -> Ty {
         let r = self.g.adts[self.g.variants[x].adt].int_type();

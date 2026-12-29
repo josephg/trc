@@ -311,75 +311,6 @@ impl Fx<'_> {
             }
         }
     }
-    /// The body of one: its parameters are the fields.
-    pub(super) fn ctor_body(&mut self, x: Def, ty: Ty, ptys: &[Ty], pls: &[V]) {
-        let fields = if dk(x) == d::VARIANT {
-            self.g.variants[VariantId::of(x)].fields
-        } else {
-            self.g.adts[AdtId::of(x)].fields
-        };
-        let (ds, r) = self.aggdst(ty, self.rdst);
-        self.tag(x, ds, ty);
-        for (i, &t) in ptys.iter().enumerate() {
-            let (_, p, off) = self.fplace(ty, ds.p, ds.off, fields.nth(i as u32));
-            self.put(Dst { p, off }, E::new(t, pls[i]));
-        }
-        self.ret_(E::new(ty, r));
-    }
-    /// The body of one of the fns that alloc declares: `__rust_alloc`, `.._dealloc`, `.._realloc` or `.._alloc_zeroed`,
-    /// which take the alignment as an `Alignment` and the memory as a `NonNull<u8>`.
-    pub(super) fn galloc_body(&mut self, k: u32, ptys: &[Ty], pls: &[V]) {
-        let g = self.g;
-        let own = g.galloc.load(std::sync::atomic::Ordering::Relaxed);
-        if own == 0 {
-            let f = g
-                .symbol_fn(["__rdl_alloc", "__rdl_dealloc", "__rdl_realloc", "__rdl_alloc_zeroed"][k as usize])
-                .unwrap();
-            let (base, x) = (self.args.len(), g.fns[f]);
-            for (i, (_, v)) in ptys.iter().zip(pls).enumerate() {
-                let ty = g.list(x.params)[i];
-                let v = self.rv(E::new(ty, *v));
-                self.push_val(v);
-            }
-            self.uns = true;
-            let e = self.call_end(f, base, ND, self.ltl.len() as u32, Ty::NONE);
-            return self.ret_(e);
-        }
-        let e = self.const_place(ConstId::at(own));
-        let Some((_, f)) = g.galloc_fn(k) else {
-            self.err("the library has no `GlobalAlloc`")
-        };
-        self.uns = true;
-        let l: Vec<E> = ptys.iter().zip(pls).map(|(t, v)| E::new(*t, *v)).collect();
-        let (ptr, l) = if k == 0 || k == 3 {
-            (None, &l[..])
-        } else {
-            (Some(l[0]), &l[1..])
-        };
-        // A `NonNull<u8>` is the pointer in it.
-        let ptr = ptr.map(|p| {
-            let ty = self.ptr_to(t::U8, MPTR);
-            self.rv(E::new(ty, p.v()))
-        });
-        let layout = g.list(g.fns[f].params)[if ptr.is_some() { 2 } else { 1 }];
-        let base = self.args.len();
-        self.push_val(l[0]);
-        self.push_val(l[1]);
-        let layout = self.core_fn(layout, "from_size_alignment_unchecked", base, ND);
-        let (base, gv) = (self.args.len(), self.ltl.len() as u32);
-        self.ltl.push(e.ty());
-        let (v, ty) = (self.addr_of(e), self.ptr_to(e.ty(), REF));
-        self.push_arg(E::new(ty, v));
-        if let Some(p) = ptr {
-            self.push_val(p);
-        }
-        self.push_val(layout);
-        if k == 2 {
-            self.push_val(l[2]);
-        }
-        let e = self.call_end(f, base, ND, gv, Ty::NONE);
-        self.ret_(e);
-    }
     /// Is a value of this type a fn item, or a closure that captures nothing?
     pub(super) fn is_code(&self, t: Ty) -> bool {
         let t = self.sh(t);
@@ -554,59 +485,6 @@ impl Fx<'_> {
                 && self.g.type_by_impl(b.tr.expect_item(), a, &[], 0) == Some(f)
         })
     }
-    /// An operator whose left operand has a type not known yet. As in rustc nothing follows until it is, not even that
-    /// both operands have the same type.
-    #[cold]
-    pub(super) fn open_op(&mut self, o: Op, l: E, r: E) -> E {
-        let cmp = o.is_comparison();
-        self.narrow_(l.ty());
-        let shift = o == op::SHL || o == op::SHR;
-        let ty = if cmp {
-            t::BOOL
-        } else {
-            let v = self.newvar(false);
-            self.narrow_(v);
-            v
-        };
-        let args = self.tuple(&[l.ty(), r.ty(), ty]);
-        let (a, b) = (
-            self.s(l),
-            if shift && self.wide(r.ty()) {
-                self.wamount(
-                    r,
-                    if o == op::SHL {
-                        crate::places::pn::SHL
-                    } else {
-                        crate::places::pn::SHR
-                    },
-                )
-            } else if self.wide(r.ty()) {
-                // Once the left one is known, the body is read again in any case: then with two halves, or with an
-                // impl.
-                self.imm(0)
-            } else {
-                self.s(r)
-            },
-        );
-        if self.on() {
-            self.room.binops.push((self.room.p - 1, self.room.binat));
-        }
-        self.oblige(Asked::Operator(o).into(), args, Written::before(self.p));
-        if o == op::REM {
-            if let Some(x) = self.rems.0.iter().find(|x| x.0 == self.p - 1) {
-                return E::new(ty, S(self.frem(x.1, a, b)));
-            }
-        }
-        if self.wide(ty) {
-            let v = self.poison(ty);
-            return E::new(ty, v);
-        }
-        // Of any number it is known that this fails: which one it is, is asked at the end.
-        if shift || o == op::DIV || o == op::REM {
-            self.may_fail(o, l.ty(), a, b);
-        }
-        E::new(ty, S(self.e2(o, l.ty(), a, b)))
-    }
     /// The left operand of an operator turns out to be of a type that has it by an impl, `&i32` say: then the body is
     /// read once more, as for `late_cast`.
     #[cold]
@@ -654,22 +532,6 @@ impl Fx<'_> {
         let r = self.item_ty(Bound { tr: tr.into(), args }, s::OUTPUT, tk);
         self.late_types.push(LateType { ty: y, at: LateAt::Right(at), from: None });
         self.unify(r, out)
-    }
-    /// An operand of an operator, if an earlier reading of the body has found its type.
-    #[cold]
-    pub(super) fn told_op(&mut self, at: LateAt, t: Ty) {
-        if self.is_var(t) {
-            if let Some(to) = self.found_type(at) {
-                self.unify(t, to);
-            }
-        }
-    }
-    /// Has the comparison `o` of an `l` with an `r` to wait? A number may be compared with other types than its own if
-    /// there are impls for that: then it says nothing of an `r` that is not known yet.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn compares_late(&mut self, o: Op, l: Ty, r: Ty) -> bool {
-        self.on() && self.is_var(r) && self.is_number(l) && self.others_compare(o, l) && !self.learn(r)
     }
     /// Is it the type of a parameter of a closure, `|x|`, that nothing has told so far? A number may be added to a `T`
     /// or a `&T`: as in rustc it says nothing of that then.
@@ -935,44 +797,6 @@ impl Fx<'_> {
         }
         (self.dead, self.ghost) = (true, false);
     }
-    /// Variable `i`, if it is one of an enclosing body or its type was not known when it was declared.
-    #[cold]
-    pub(super) fn slow_var(&mut self, i: u32) -> E {
-        if self.lnt.is_some() {
-            if let Some(l) = &mut self.room.lnt {
-                l.used(self.g, i as usize, self.room.p - 1);
-            }
-        }
-        let mut x = self.vars[i as usize];
-        if i < self.vbase {
-            if x.v() == Unit {
-                return E::new(x.ty(), Unit);
-            }
-            // Two instructions, whose meaning `captures` decides.
-            let r = self.e1(op::FIELD, t::UNIT, mk(LOC, 0), 0);
-            let r = self.load(t::USIZE, r, 0);
-            self.notes.roots.push((ri(r) as u32, i));
-            self.room.notes.at.push(self.room.p - 1);
-            let e = E::new(x.ty(), L(r, 0));
-            if self.dr {
-                self.notes.order.push((ri(r) as u32, i));
-                self.note_captured(i, e);
-            }
-            return e;
-        }
-        if let Var(l) = x.v() {
-            let t = self.norm(x.ty(), false);
-            if !t.is_local() && self.cls(t) == Cls::Agg {
-                let y = &mut self.b.locals[l as usize];
-                y.ty = t;
-                y.flags |= MEM;
-                x.set_v(L(mk(ADDR, l), 0));
-            } else if t.is_local() && self.b.locals[l as usize].flags & (MEM | PAIR) == MEM {
-                x.set_v(L(mk(ADDR, l), 0)); // `[(D, {integer}); 2]`
-            }
-        }
-        x
-    }
     /// The address `r` of a place of type `ty` was taken, by a reference of kind `m`.
     #[cold]
     pub(super) fn note_ref(&mut self, v: V, m: u32, ty: Ty) {
@@ -1061,74 +885,6 @@ impl Fx<'_> {
             }
             _ => {}
         }
-    }
-    /// All of the place at `r + off` counts as read although only a part is: an array that is indexed, an enum whose
-    /// variant is tested.
-    #[cold]
-    pub(super) fn note_all(&mut self, r: Ref, off: u32, ty: Ty) {
-        self.notes.uses.push((r, off, READ, ty));
-    }
-    /// The same place by an access of its own, so that parts of a pattern can be captured one by one.
-    #[cold]
-    pub(super) fn leaf(&mut self, e: E) -> E {
-        let L(mut r, o) = e.v() else { return e };
-        let mut l = vec![];
-        let var = loop {
-            match rk(r) {
-                TMP => {
-                    let i = ri(r) as u32;
-                    if let Some(x) = self.notes.roots.iter().rev().find(|x| x.0 == i) {
-                        break x.1;
-                    }
-                    let x = self.b.insts[i as usize];
-                    if !matches!(x.op(), op::PADD | op::FIELD | op::ELEM) && (x.op() != op::LOAD || mods(x.ty) == 0) {
-                        return e;
-                    }
-                    let t = if x.op() == op::LOAD { self.box_at(i) } else { Ty::NONE };
-                    l.push((x, t, self.dr && self.d.boxes.contains(&r)));
-                    r = x.a;
-                }
-                LOC => {
-                    // A variable of the closure may get another value, maybe by an assignment further down in a loop.
-                    // Only what a match keeps has one for good.
-                    if self.vars[self.vbase as usize..]
-                        .iter()
-                        .any(|v| matches!(v.v(), Var(l) if l == ri(r) as u32))
-                    {
-                        return e;
-                    }
-                    let mut sets = self.b.insts.iter().filter(|x| x.op() == op::SET && x.a == ri(r) as u32);
-                    match (sets.next(), sets.next()) {
-                        (Some(x), None) => r = x.b,
-                        _ => return e,
-                    }
-                }
-                _ => return e,
-            }
-        };
-        let L(mut r, _) = self.slow_var(var).v() else { return e };
-        for (x, t, own) in l.iter().rev() {
-            r = if x.op() == op::ELEM {
-                self.e2(x.op(), x.ty, r, x.b)
-            } else {
-                self.e1(x.op(), x.ty, r, x.b)
-            };
-            if *t != Ty::NONE {
-                self.note_box(r, *t);
-            }
-            if *own {
-                self.d.boxes.push(r);
-            }
-        }
-        let n = E::new(e.ty(), L(r, o));
-        if self.dr {
-            self.note_same(e, n);
-        }
-        n
-    }
-    /// The type of the box whose pointer instruction `i` loads.
-    fn box_at(&self, i: u32) -> Ty {
-        self.notes.boxes.iter().rev().find(|x| x.0 == i).map_or(Ty::NONE, |x| x.1)
     }
     /// Instruction `r`, or the last one, reads without moving.
     #[cold]

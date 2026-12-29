@@ -535,44 +535,6 @@ impl Fx<'_> {
         let c = self.bin(op::AND, t::BOOL, eq, lo);
         self.bin(op::OR, t::BOOL, hi, c)
     }
-    /// A comparison: a `bool`.
-    pub(super) fn wcmp(&mut self, o: Op, l: E, r: E) -> Ref {
-        let sg = self.sh(l.ty()) == t::I128;
-        let [l, r] = [l, r].map(|e| {
-            if matches!(e.v(), M(..) | L(..) | F(..)) {
-                e
-            } else {
-                self.rv(e)
-            }
-        });
-        let (a, b) = (self.halves(l), self.halves(r));
-        if self.sh(l.ty()) == t::F128 {
-            return self.quad_cmp(o, a, b);
-        }
-        if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) {
-            return self.imm(fold128(o, x, y, sg).unwrap() as i64);
-        }
-        match o {
-            op::EQ | op::NE => {
-                let x = self.wbin(op::XOR, a.0, b.0);
-                let y = self.wbin(op::XOR, a.1, b.1);
-                let x = self.wbin(op::OR, x, y);
-                let z = self.imm(0);
-                self.bin(o, W, x, z)
-            }
-            op::LT => self.wless(a, b, sg),
-            op::GT => self.wless(b, a, sg),
-            _ => {
-                let c = if o == op::LE {
-                    self.wless(b, a, sg)
-                } else {
-                    self.wless(a, b, sg)
-                };
-                let one = self.imm(1);
-                self.bin(op::XOR, t::BOOL, c, one)
-            }
-        }
-    }
     /// The amount of a shift, of any type, as a `u64` that is too large if it is negative or too large.
     pub(super) fn wamount(&mut self, r: E, what: u32) -> Ref {
         if self.wide(r.ty()) {

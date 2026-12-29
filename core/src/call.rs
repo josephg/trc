@@ -591,21 +591,6 @@ impl<'g> Fx<'g> {
         self.seenp.truncate(n.3);
         matches!(p, Pick::Impl(i, _) if !self.g.timpls[i].konst)
     }
-    /// The comparison of an `a` with a `b` in a constant of a crate with const traits: do the impls allow that?
-    #[cold]
-    pub(crate) fn const_cmp(&mut self, tr: TraitId, a: Ty, b: Ty) {
-        let g = self.g;
-        let std = g.names.get(ModId::TOP, s::STD).ty;
-        if self.past() || !g.own(self.p) || self.of_lib() || dk(std) == d::MOD && ModId::of(std) == g.core.peek().first
-        {
-            return;
-        }
-        let args = self.tuple(&[a, b]);
-        if !self.cholds(self.cur.is_none(), tr.into(), args, 0) {
-            let (t, n) = (self.tn(a), g.name(g.traits[tr].name));
-            fail(self.sign_at(tr, self.p - 1), format!("the trait bound `{t}: const {n}` is not satisfied"));
-        }
-    }
     #[cold]
     fn non_const(&self, f: &Func) -> ! {
         let g = self.g;

@@ -314,21 +314,6 @@ impl Fx<'_> {
             }
         }
     }
-    /// `a o b` for two `f16`.
-    #[cold]
-    pub(super) fn half_op(&mut self, o: Op, a: Ref, b: Ref) -> Ref {
-        if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) {
-            return self.imm(fold(o, x, y, KF16).unwrap());
-        }
-        let x = self.half_up(a);
-        let y = if a == b { x } else { self.half_up(b) };
-        let r = self.bin(o, t::F32, x, y);
-        if o.is_comparison() {
-            r
-        } else {
-            self.half_down(r)
-        }
-    }
     /// One of `un`: by way of `f32`, which is exact enough also for the root.
     #[cold]
     pub(super) fn half_un(&mut self, w: u32, a: Ref) -> Ref {
@@ -360,26 +345,6 @@ impl Fx<'_> {
             &l,
             t::F128,
         )
-    }
-    #[cold]
-    pub(super) fn quad_cmp(&mut self, o: Op, a: (Ref, Ref), b: (Ref, Ref)) -> Ref {
-        if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) {
-            return self.imm(quads(o, x, y) as i64);
-        }
-        let l = [a, b].map(|x| E::new(t::F128, F(x.0, x.1)));
-        let e = self.soft(
-            match o {
-                op::EQ => "qeq",
-                op::NE => "qne",
-                op::LT => "qlt",
-                op::GT => "qgt",
-                op::LE => "qle",
-                _ => "qge",
-            },
-            &l,
-            t::BOOL,
-        );
-        self.s(e)
     }
     /// A cast from or to one of them.
     #[cold]
