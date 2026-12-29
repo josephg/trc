@@ -163,9 +163,8 @@ impl si::Items for G {
         }))
     }
     fn adt(&self, id: ids::AdtId) -> Option<&si::Adt> {
-        Some(self.answers().adts.get(id.0, || {
-            let a = AdtId::at(id.0);
-            let x = self.with_fields(a);
+        let (t, a) = (self.answers(), AdtId::at(id.0));
+        Some(self.row_of_type(a, &t.adts, &t.unfinished.0, |x| {
             let kinds = Self::only_kinds(self.adt_kinds(a));
             let mut fields: Vec<Scheme> = vec![];
             for f in self.fields.slice(x.f0, x.nf as usize) {
