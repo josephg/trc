@@ -95,8 +95,10 @@ impl Fx<'_> {
         let local = &code.locals[place.local.index()];
         let ty = types.of(local.ty, &mut |ty| self.with_items(ty)).ok()?;
         let is_put = |inst: &&lc::Inst| {
-            let to = code.places[inst.a as usize];
-            inst.op == lc::Op::Store && to.local == place.local && to.len == 0
+            inst.op == lc::Op::Store && {
+                let to = code.places[inst.a as usize];
+                to.local == place.local && to.len == 0
+            }
         };
         let mut puts = f.insts.iter().filter(is_put).peekable();
         // A parameter, or what comes together at a join, may be anything.
