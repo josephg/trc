@@ -11,18 +11,6 @@ impl<'g> Fx<'g> {
         };
         self.wrong_try(at, a, b, false)
     }
-    /// `&{ e }` or `&e.await` for a `&want`: the value of the block has to be a `want`, unless that is not sized.
-    #[cold]
-    pub(super) fn block_tail(&mut self, want: Ty, e: E) -> E {
-        if self.g.tok(self.p - 1).kind() != k::RC && self.g.tok(self.p - 1) != kw(s::AWAIT) {
-            return e;
-        }
-        let (a, b) = (self.sh(want), self.sh(e.ty()));
-        if a == b || b == t::NEVER || self.is_var(a) || self.is_var(b) || self.unsized_(a) || self.may_open(a) {
-            return e;
-        }
-        self.coerce(e, a)
-    }
     pub(super) fn must(&mut self, a: Ty, b: Ty) {
         if !self.unify(a, b) {
             self.untried(a, b);
@@ -76,13 +64,6 @@ impl<'g> Fx<'g> {
             CompileError { tok: at, msg: self.mismatch_at(at).into(), ..types }.raise();
         }
     }
-    /// The right operand of `sign`, which ends at the cursor, must have the type of the left one.
-    #[inline]
-    pub(super) fn must_as_left(&mut self, left: Ty, right: Ty, sign: u32) {
-        if !self.unify(left, right) {
-            self.unlike_left(left, right, sign);
-        }
-    }
     /// What is said at `at` of a value of another type than wanted.
     #[cold]
     fn mismatch_at(&self, at: u32) -> &'static str {
@@ -134,13 +115,6 @@ impl<'g> Fx<'g> {
             return Some(at);
         }
         (unit && self.g.tok(close - 1) == k::SEMI).then(|| crate::attr::start_of(self.g, close - 1))
-    }
-    /// The branch at the cursor follows others, whose type it must have.
-    #[inline]
-    pub(super) fn next_branch(&mut self, m: &Merge, at: u32) {
-        if (m.any && m.want == Ty::NONE || m.want == t::UNIT) && self.t().kind() == k::LC {
-            self.branch = (self.p + self.t().payload(), if m.want == Ty::NONE { at } else { 0 });
-        }
     }
     #[inline]
     pub(super) fn coerce(&mut self, e: E, want: Ty) -> E {
@@ -316,15 +290,6 @@ impl<'g> Fx<'g> {
             _ => None,
         }
     }
-    /// A value that something of any type is made of: `!` becomes a type of which nothing is known yet.
-    #[inline]
-    pub(super) fn given(&mut self, e: E) -> E {
-        if self.sh(e.ty()) == t::NEVER {
-            let v = self.newvar(false);
-            return self.coerce(e, v);
-        }
-        e
-    }
     /// In a closure, where the value `e` goes is no type known yet: then a `&mut` is given away, as by `let y = x`, and
     /// not lent on.
     #[inline]
@@ -351,66 +316,6 @@ impl<'g> Fx<'g> {
     }
     pub(super) fn never() -> E {
         E::new(t::NEVER, Unit)
-    }
-    /// The operand of a `-` or `!` that ends here is of type `t`: if nothing says which, a `?` (a `match`, for rustc)
-    /// is of the type that is wanted.
-    pub(super) fn as_wanted(&mut self, t: Ty, want: Ty) {
-        if t.is_local()
-            && want != Ty::NONE
-            && self.is_var(t)
-            && self.g.tok(self.p - 1) == odd::QUEST
-            && !self.is_var(want)
-        {
-            self.unify(t, want);
-        }
-    }
-    /// The loop with the pattern at `pat` goes over a range of values of type `ty`, which cannot be counted: `e` says
-    /// that in other words.
-    #[cold]
-    pub(super) fn no_steps(&mut self, ty: Ty, pat: u32, e: CompileError) -> ! {
-        let g = self.g;
-        let is_step = |t: &&TraitId| g.name(g.traits[**t].name) == "Step" && g.in_lib(g.traits[**t].module);
-        let Some(step) = g.all(&g.traits).collect::<Vec<_>>().iter().find(is_step).copied() else {
-            e.raise()
-        };
-        let mut e = guard(|| self.unproved(step, ty, Written::at(pat))).err().unwrap_or(e);
-        let end = guard(|| g.skip_alts(pat)).unwrap_or(pat);
-        let is_closed = (end..self.p + 64)
-            .find(|q| matches!(g.tok(*q).kind(), k::LC | k::EOF) || matches!(g.tok(*q), k::DOT2 | k::DOT2EQ))
-            .is_some_and(|q| g.tok(q) == k::DOT2EQ);
-        let range = if is_closed { "RangeInclusive" } else { "Range" };
-        for of in ["Iterator", "IntoIterator"] {
-            let me = self.tn(ty);
-            e = e.note(format!("required for `std::ops::{range}<{me}>` to implement `{of}`"));
-        }
-        e.raise()
-    }
-    /// Does the operator `o` take no value of type `ty`, as a `char`?
-    #[inline]
-    pub(super) fn operand_is_no_number(&self, ty: Ty, o: Op) -> bool {
-        let ty = self.sh(ty);
-        ty == t::CHAR || mods(ty) != 0 || ty == t::BOOL && !matches!(o, op::AND | op::OR | op::XOR)
-    }
-    /// `fl`: a float will do too. Is it `f16`?
-    pub(super) fn need_num(&mut self, t: Ty, fl: bool) -> bool {
-        let t = self.sh(t);
-        if is_int(t) || t.is_local() && mods(t) == 0 && matches!(self.lt.at(t.local_number() as usize), Lt::IntVar) {
-            return false;
-        }
-        if fl && self.is_flo(t) {
-            return t == t::F16;
-        }
-        let before = self.g.tok(self.p.max(2) - 2);
-        let is_binary = crate::spans::ends_operand(self.g.tok(self.p.max(3) - 3));
-        if matches!(before.kind(), k::BANG | k::MINUS) && !is_binary {
-            self.no_unary(t, self.p - 1);
-        }
-        let m = format!(
-            "this operator takes {}, and has no implementation for `{}`",
-            if fl { "numbers" } else { "integers" },
-            self.tn(t)
-        );
-        self.err(m)
     }
     pub(super) fn is_flo(&self, t: Ty) -> bool {
         let t = self.sh(t);
@@ -453,63 +358,6 @@ impl<'g> Fx<'g> {
             }
         }
         E::new(to, S(self.e1(op::CAST, to, r, from.bits())))
-    }
-    /// The literal at `tk` is infinite as a `ty`.
-    #[cold]
-    fn no_float(&self, ty: Ty, tk: u32) {
-        let ty = if ty.is_local() { t::F64 } else { ty };
-        if self.judged(tk) {
-            denied::found(
-                self.g,
-                tk,
-                crate::lint::l::overflowing_literals,
-                format!("literal out of range for `{}`", self.g.tyname(ty)),
-            );
-        }
-    }
-    pub(super) fn float(&mut self, want: Ty, tk: u32, sym: u32) -> E {
-        let Some((s, suf)) = float_lit(self.g.lit(sym), 0) else {
-            fail(tk, "invalid suffix for float literal")
-        };
-        if suf.wrapping_sub(s::F16) < 2 {
-            self.g.needs(tk, if suf == s::F16 { Feature::F16 } else { Feature::F128 });
-        }
-        let ty = if suf != 0 {
-            t::F32.nth(suf - s::F32)
-        } else if want != Ty::NONE && self.is_flo(want) {
-            self.sh(want)
-        } else if let Some(to) = if matches!(self.t().kind(), k::RP | k::NTC | k::RC) || self.t() == kw(s::AS) {
-            self.cast_around(tk).filter(|t| is_float(*t))
-        } else {
-            None
-        } {
-            to
-        } else if self.lt.len() as u32 == self.wnext {
-            self.forced()
-        } else {
-            self.newlt(Lt::FloatVar)
-        };
-        if is_soft(ty) {
-            let v = soft::parse(&s, if ty == t::F16 { soft::HALF } else { soft::QUAD });
-            if v == if ty == t::F16 { 0x7c00 } else { 0x7fff << 112 } {
-                self.no_float(ty, tk);
-            }
-            return if ty == t::F16 {
-                let v = self.imm(v as i64);
-                E::new(ty, S(v))
-            } else {
-                self.wlit(ty, v)
-            };
-        }
-        let (a, b) = (s.parse::<f64>().unwrap().to_bits() as i64, s.parse::<f32>().unwrap().to_bits() as i64);
-        if b == f32::INFINITY.to_bits() as i64 && (ty == t::F32 || a == f64::INFINITY.to_bits() as i64) {
-            self.no_float(ty, tk);
-        }
-        if !ty.is_local() {
-            return E::new(ty, S(self.imm(if ty == t::F32 { b } else { a })));
-        }
-        let (a, b) = (self.imm(a), self.imm(b));
-        E::new(ty, S(self.raw(op::FCONST, Mode::NONE, ty, a, b)))
     }
     pub(super) fn cast(&mut self, e: E, to: Ty) -> E {
         let e = self.rv(e);
@@ -718,70 +566,6 @@ impl<'g> Fx<'g> {
                 || mods(self.sh(inner)) != 0
                 || !(self.may_open(inner) && self.lacks_size(inner)) && self.opaque_sized(inner))
     }
-    /// Is `ty` a `&_` of which nothing is known, not even that it is a number? As the left operand of an operator the
-    /// right one may tell more.
-    pub(super) fn refers_to_open(&mut self, ty: Ty) -> bool {
-        let ty = self.sh(ty);
-        if mods(ty) == 0 || !self.on() {
-            return false;
-        }
-        let (kind, of) = self.der(ty);
-        let of = self.sh(of);
-        kind <= MUTREF && self.is_var(of) && !self.learn(of)
-    }
-    /// `&a.into() - &b`: the left operand `l`, a `&_`, of the operator `tk`. If a single impl or bound is for the type
-    /// of the right one, that tells what it is.
-    #[cold]
-    pub(super) fn told_by_right(&mut self, tk: u32, l: E, right: Ty) -> E {
-        let sides = self.tuple(&[l.ty(), right]);
-        let tr = self.trait_of_operator(tk);
-        self.fuel = FUEL;
-        let only = match self.select(tr, sides, 0) {
-            Pick::Impl(i, gv) => Some(self.inst(self.g.timpls[i].args, gv)),
-            Pick::Env(i) => Some(self.env[i].args),
-            _ => None,
-        };
-        if let Some(only) = only {
-            self.unify(sides, only);
-        }
-        self.known_ref(l)
-    }
-    /// The left operand of an operator is `&_`, of which the rest of the body tells more. Only of numbers can that be
-    /// used, so it is taken for one here.
-    #[cold]
-    pub(super) fn known_ref(&mut self, e: E) -> E {
-        let (kd, i) = self.der(self.sh(e.ty()));
-        if kd > MUTREF || !self.on() || !self.is_var(i) || self.learn(i) {
-            return e;
-        }
-        let e = self.rv(e);
-        let e = self.deref(e);
-        self.rv(e)
-    }
-    /// `cast` of what has numbers of an open type in it, `Box::new(300) as Box<dyn A>` or `&x as &dyn A`: rustc looks
-    /// at casts when all else is known and these are `i32` and `f64` if nothing said more. So the cast gets variables
-    /// of its own for them, which must turn out to be the same.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn cast_open(&mut self, e: E, to: Ty) -> E {
-        let mut l = vec![];
-        if !matches!(self.lk_any(e.ty()), Lt::Array(..)) {
-            self.numbers_in(e.ty(), &mut l);
-        }
-        let at = |v: Ty| v.local_number() as usize;
-        let old: Vec<Lt> = l.iter().map(|v| self.lt.at(at(*v))).collect();
-        for (v, o) in l.iter().zip(&old) {
-            let n = self.newvar(true);
-            self.lt.set(at(n), *o);
-            self.lt.set(at(*v), Lt::Link(n));
-            self.room.numeq.push((*v, n, self.room.p - 1, (e.ty(), to)));
-        }
-        let r = self.cast(e, to);
-        for (v, o) in l.iter().zip(&old) {
-            self.lt.set(at(*v), *o);
-        }
-        r
-    }
     /// What `cast_open` has set apart: if `end`, all that is known without the casts is known.
     #[cold]
     pub(super) fn settle_numeq(&mut self, end: bool) {
@@ -794,37 +578,6 @@ impl<'g> Fx<'g> {
             } else {
                 self.numeq.push((v, n, tk, cast));
             }
-        }
-    }
-    /// The variables for numbers in the type `t`.
-    fn numbers_in(&self, t: Ty, l: &mut Vec<Ty>) {
-        let t = self.sh(t);
-        let t = if mods(t) != 0 { self.sh(t.base()) } else { t };
-        if t == Ty::NONE || !t.is_local() {
-            return;
-        }
-        if mods(t) != 0 {
-            return self.numbers_in(t, l);
-        }
-        match self.lk(t) {
-            Lt::IntVar | Lt::FloatVar => {
-                if !l.contains(&t) {
-                    l.push(t)
-                }
-            }
-            Lt::Array(e, _)
-            | Lt::Slice(e)
-            | Lt::FnDef(_, e)
-            | Lt::FnPtr(e, _)
-            | Lt::Ptr(e)
-            | Lt::Opq(_, e)
-            | Lt::Dyn(_, e, _) => self.numbers_in(e, l),
-            Lt::Tuple(s) | Lt::App(_, s) => {
-                for i in 0..s.len() {
-                    self.numbers_in(self.telem(s, i), l);
-                }
-            }
-            _ => {}
         }
     }
     /// Is `pointee` the `_` of a cast to `*const _`, for which `settle_anys` or another reading finds a type?
@@ -949,192 +702,6 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    /// `e as T` where `T` has a `_`: what is around it says more, if the cast is all there is, or else `e` does.
-    #[cold]
-    pub(super) fn open_cast(&mut self, e: E, ty: Ty, want: Ty, min: u8) -> E {
-        let alone = self.t() != kw(s::AS) && (self.t() >= 64 || PREC[self.t() as usize] < min.max(1));
-        if !self.is_var(ty) {
-            // `*const _`
-            if mods(ty) != 0 {
-                let (k, i) = self.der(ty);
-                if self.is_var(i) {
-                    // `p as *mut _` that has turned out to be a `*mut dyn Trait`: `settle_anys`.
-                    if let Some(to) = self.found_type(LateAt::Cast(self.p - 1)) {
-                        self.unify(ty, to);
-                        return self.cast(e, ty);
-                    }
-                    let w = if want == Ty::NONE { want } else { self.sh(want) };
-                    if w != Ty::NONE
-                        && mods(w) != 0
-                        && self.der(w).0 == k
-                        && !self.is_var(self.der(w).1)
-                        && !self.is_open_ptr(w)
-                        && alone
-                    {
-                        self.hinted += 1;
-                        self.unify(ty, w);
-                    }
-                    // `null() as *const _`: perhaps nothing else tells what the first pointer is to, and it does not
-                    // matter.
-                    let f = self.sh(e.ty());
-                    if mods(f) != 0 {
-                        let (j, f1) = self.der(f);
-                        if j >= CPTR && self.is_var(f1) && !self.is_told_by_cast(f1) {
-                            self.divs.push(f1);
-                        }
-                        // A `*mut [u8]` may become a `*mut [MaybeUninit<u8>]`.
-                        if k >= CPTR && j >= CPTR && self.is_var(i) && !self.is_open_ptr(f) && self.cls(f) == Cls::Fat {
-                            return self.late_cast(e, ty);
-                        }
-                        // `r as &_`: perhaps a `&dyn Trait`, as rustc looks at casts last.
-                        if k < CPTR && j == k && self.is_var(i) && !self.is_var(f1) {
-                            return self.late_cast(e, ty);
-                        }
-                    }
-                }
-            }
-            // `Box::new(f) as Box<_>`: perhaps a `Box<dyn Trait>`.
-            let from = self.sh(e.ty());
-            if mods(ty) == 0 && mods(from) == 0 && self.open_box(ty, from) {
-                let w = if want == Ty::NONE || !alone {
-                    Ty::NONE
-                } else {
-                    self.sh(want)
-                };
-                if w != Ty::NONE && !self.open_box(w, from) && self.same_adt(w, from) {
-                    self.hinted += 1;
-                    self.unify(ty, w);
-                    return self.cast(e, ty);
-                }
-                return self.late_cast(e, ty);
-            }
-            return self.cast(e, ty);
-        }
-        let want = if want != Ty::NONE && self.is_var(want) {
-            match self.hint(want, 0) {
-                Ty::NONE => want,
-                w => w,
-            }
-        } else {
-            want
-        };
-        // A number, of a type that is still open.
-        let num = want != Ty::NONE && alone && {
-            let w = self.sh(want);
-            mods(w) == 0 && matches!(self.lk_any(w), Lt::IntVar)
-        };
-        if num {
-            self.unify(ty, want);
-            if self.sh(e.ty()) == t::CHAR {
-                self.room.later.push((ty, self.room.p - 1, 2));
-                let r = self.s(e);
-                return E::new(ty, S(self.e1(op::CAST, ty, r, t::CHAR.bits())));
-            }
-        }
-        let want = if num { Ty::NONE } else { want };
-        let mut from = self.sh(e.ty());
-        // A literal: nothing else can tell its type.
-        if let (S(r), true) = (e.v(), from.is_local() && matches!(self.lk_any(from), Lt::IntVar)) {
-            if self.lit(r).is_some_and(|v| v as i32 as i64 == v) {
-                self.unify(from, t::I32);
-                from = t::I32;
-            }
-        }
-        if want != Ty::NONE && !self.is_var(want) && alone {
-            self.hinted += 1;
-            self.unify(ty, want);
-            // `*mut T` for a `*mut [u8]`: which of the pointers with a length it is comes later.
-            let to = self.sh(want);
-            let open = mods(to) != 0
-                && self.is_var(self.der(to).1)
-                && mods(from) != 0
-                && self.der(from).0 >= CPTR
-                && self.cls(from) == Cls::Fat;
-            return if open { self.late_cast(e, ty) } else { self.cast(e, ty) };
-        }
-        // A thin raw pointer may become another one, or a number.
-        let raw =
-            mods(from) != 0 && self.der(from).0 >= CPTR && !self.is_open_ptr(from) && self.cls(from) == Cls::Scalar;
-        let fat = mods(from) != 0 && self.der(from).0 >= CPTR && self.cls(from) == Cls::Fat;
-        // `|v| v as _`: neither is known yet.
-        if self.is_var(from) {
-            return if matches!(self.lk_any(from), Lt::IntVar | Lt::FloatVar) {
-                self.cast(e, ty)
-            } else {
-                self.late_cast(e, ty)
-            };
-        }
-        // `&x as _` may be a `&dyn Trait`.
-        if mods(from) != 0 && !raw && !fat {
-            return self.late_cast(e, ty);
-        }
-        // What is done with it later on tells the number that it is.
-        if !(raw || is_int(from) && !is_wide(from) || is_float(from) && !is_soft(from) || from == t::BOOL) {
-            return self.late_cast(e, ty);
-        }
-        self.narrow_(ty);
-        if raw {
-            self.room.anys.push((from, ty, self.room.p - 1));
-        } else {
-            self.room.later.push((ty, self.room.p - 1, 2 + (from != t::BOOL) as u8));
-        }
-        let r = self.s(e);
-        E::new(ty, S(self.e1(op::CAST, ty, r, from.bits())))
-    }
-    fn same_adt(&self, a: Ty, b: Ty) -> bool {
-        mods(a) == 0
-            && mods(b) == 0
-            && matches!((self.lk_any(a), self.lk_any(b)), (Lt::App(a, ..), Lt::App(b, ..)) if a == b)
-    }
-    /// Is `t` a `Box<_>`, or the like, or `Rc<RefCell<_>>`, and `from` another one?
-    #[cold]
-    fn open_box(&self, t: Ty, from: Ty) -> bool {
-        self.same_adt(t, from)
-            && matches!(self.lk_any(t), Lt::App(_, l)
-                if !l.is_empty()
-                    && { let x = self.telem(l, 0); self.is_var(x) || x.is_local() && self.is_var(self.end_var(x)) })
-    }
-    /// `e as _`, where only what comes later says what is wanted: a fn pointer, or a `Box<dyn Trait>`. The first
-    /// reading of the body finds that out, see `late_fat`.
-    #[cold]
-    pub(super) fn late_cast(&mut self, e: E, ty: Ty) -> E {
-        let (at, from) = (self.p - 1, self.sh(e.ty()));
-        if let Some(to) = self.found_type(LateAt::Cast(at)) {
-            self.unify(ty, to);
-            return self.cast(e, ty);
-        }
-        let to = self.sh(ty);
-        self.late_types
-            .push(LateType { ty: to, at: LateAt::Cast(at), from: Some(from) });
-        let x = self.poison(ty);
-        E::new(ty, x)
-    }
-    /// Is `r as &dyn Trait` a cast of a reference to something of which nothing is known yet? It says nothing of that.
-    #[cold]
-    pub(super) fn untold_object(&mut self, from: Ty, to: Ty) -> bool {
-        let (f, t) = (self.sh(from), self.sh(to));
-        if mods(f) == 0 || mods(t) == 0 || self.der(f).0 > MUTREF {
-            return false;
-        }
-        let (i, d) = (self.sh(self.der(f).1), self.sh(self.der(t).1));
-        mods(d) == 0
-            && matches!(self.lk_any(d), Lt::Dyn(..))
-            && self.is_var(i)
-            && !self.learn(i)
-            && matches!(self.lk_any(i), Lt::Var)
-    }
-    /// Such a cast: the body is read once more with what the rest of it tells, as for `late_cast`.
-    #[cold]
-    pub(super) fn late_cast_of(&mut self, e: E, ty: Ty) -> E {
-        let (at, i) = (self.p - 1, self.sh(self.der(self.sh(e.ty())).1));
-        if let Some(is) = self.found_type(LateAt::CastFrom(at)) {
-            self.unify(i, is);
-            return self.cast(e, ty);
-        }
-        self.late_types.push(LateType { ty: i, at: LateAt::CastFrom(at), from: None });
-        let x = self.poison(ty);
-        E::new(ty, x)
-    }
     /// What an earlier reading of the body has found this type to be.
     pub(super) fn found_type(&self, at: LateAt) -> Option<Ty> {
         self.found_types.iter().find(|x| x.0 == at).map(|x| x.1)
@@ -1158,40 +725,6 @@ impl<'g> Fx<'g> {
             self.p = p;
         }
         self.poll(true);
-    }
-    /// Is the expression at `q`, which never ends, one with blocks whose value is that of an expression in them? Its
-    /// type is open then, not `!`.
-    #[cold]
-    pub(super) fn yields(&self, mut q: u32) -> bool {
-        while self.g.tok(q).kind() == k::LP {
-            q += 1;
-        }
-        let t = self.g.tok(q);
-        if t.kind() == k::LIFE {
-            return true;
-        }
-        if matches!(t, x if x == kw(s::IF) || x == kw(s::MATCH)) {
-            return true;
-        }
-        // `panic!()` was a block before 2021.
-        if t.kind() == k::MACID
-            && !self.g.syms.strict
-            && self.g.name(t.payload()) == "panic"
-            && self.g.tok(q + 2).payload() == 1
-        {
-            return true;
-        }
-        let lp = t == kw(s::LOOP);
-        if lp || t == kw(s::UNSAFE) {
-            q += 1;
-        }
-        let end = q + self.g.tok(q).payload();
-        self.g.tok(q).kind() == k::LC
-            && if lp {
-                (q..end).any(|q| self.g.tok(q) == kw(s::BREAK))
-            } else {
-                self.g.tok(end - 1) != k::SEMI && end - 1 != q
-            }
     }
     fn array_ptr(&mut self, f: Ty, t: Ty) -> bool {
         let f = self.sh(f);
@@ -1225,43 +758,6 @@ impl<'g> Fx<'g> {
             Some(q) if g.tok(q) == kw(s::AS) => self.cast_operand(crate::attr::start_of(g, q), q),
             _ => self.p - 1,
         }
-    }
-    /// Destination and expected type for the next arm of a merge.
-    pub(super) fn mw(&self, m: &Merge) -> (Ty, Dst) {
-        // Values that go to locals get no place: an arm whose own type is still open would write there, and nobody
-        // would read it.
-        let t = if m.want != Ty::NONE { m.want } else { m.ty };
-        let dst = if m.mem || !m.any && m.want == Ty::NONE || self.cls(t) == Cls::Agg {
-            m.dst
-        } else {
-            ND
-        };
-        if !m.any || m.want != Ty::NONE {
-            return (m.hint, dst);
-        }
-        if m.code && self.other_code() {
-            return (Ty::NONE, dst);
-        }
-        // Only if there is nothing in the type of the one before that would be converted: rustc does not tell it.
-        let t = self.sh(m.ty);
-        if mods(t) == 0 && (t.is_prim() || self.is_var(t)) {
-            return (m.ty, dst);
-        }
-        // What still has to be converted is not made in the place of the result.
-        (m.hint, if mods(t) == 0 && self.of_unsized(t) { ND } else { dst })
-    }
-    /// Is there a type without a size among the arguments of the struct `t`, as in `Pin<Box<dyn Tr>>`?
-    fn of_unsized(&self, t: Ty) -> bool {
-        let t = self.sh(t);
-        if mods(t) != 0 {
-            return false;
-        }
-        self.unsized_(t)
-            || if let Lt::App(_, s) = self.lk(t) {
-                (0..s.len()).any(|i| self.of_unsized(self.telem(s, i)))
-            } else {
-                false
-            }
     }
     /// `G::lacking`, also of types that are not global.
     pub(crate) fn lacking(&self, t: Ty) -> bool {

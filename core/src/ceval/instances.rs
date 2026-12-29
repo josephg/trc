@@ -218,42 +218,6 @@ fn with_instance(g: &G, c: ConstId, args: Ty, error: CompileError) -> CompileErr
 fn is_open(t: Ty) -> bool {
     t != Ty::NONE && t.is_local()
 }
-/// The instance of const `c` for `args`, which have type parameters in them, if its value has nothing to do with these.
-#[cold]
-pub fn for_all(g: &G, c: ConstId, args: Ty) -> Option<KInstId> {
-    let k = &g.consts[c];
-    let c = match k.home.as_trait() {
-        None => c,
-        // The only impl of the trait is for all types.
-        Some(tr) => {
-            let mut all = g.impls_of(tr).into_iter();
-            let (Some(i), None) = (all.next(), all.next()) else {
-                return None;
-            };
-            let im = &g.timpls[i];
-            if im.args != t::PARAM0 || im.np != 1 || k.np != 1 {
-                return None;
-            }
-            match g.iitems[(im.items + g.iitem(c.def(), tr)) as usize] {
-                ImplItem::NONE => return None,
-                m => ConstId::of(m.def()),
-            }
-        }
-    };
-    need(g, c);
-    let k = &g.consts[c];
-    if k.np == 0 {
-        return Some(inst(g, c, args));
-    }
-    if k.state.get() != ValueIs::Known || g.hasp(k.ty.peek()) {
-        return None;
-    }
-    let mut own = Own::default();
-    let b = g.kbodies.row(c).get()?.instance(g, args, &mut own);
-    let asks = |i: &Inst| matches!(i.op(), op::SIZEOF | op::ACONST) && is_open(Ty::of_bits(i.b));
-    let is_same = !b.insts.iter().any(|i| is_open(i.ty) || asks(i)) && depends(g, &b).is_some();
-    is_same.then(|| inst(g, c, args))
-}
 /// The numbers that this instance of a constant's body depends on, if its parameters reach it in no other way: sizes
 /// and the like of types, other constants. The library has a `Layout` for each type: it is evaluated once for each size
 /// and alignment.

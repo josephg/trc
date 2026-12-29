@@ -654,24 +654,6 @@ impl Fx<'_> {
             ty,
         )
     }
-    /// `-e`; `lit`: of a literal, which may be one more than there is without the sign.
-    pub(super) fn wneg(&mut self, e: E, lit: bool) -> E {
-        if self.sh(e.ty()) == t::F128 {
-            let (a, b) = self.halves(e);
-            let m = self.imm(i64::MIN);
-            let b = self.bin(op::XOR, W, b, m);
-            return self.wjoin(t::F128, a, b);
-        }
-        let (r, z) = (self.wread(e), self.imm(0));
-        let z = E::new(e.ty(), F(z, z));
-        self.warith(if lit { op::WSUB } else { op::NEG }, z, r)
-    }
-    pub(super) fn wnot(&mut self, e: E) -> E {
-        let (a, b) = self.halves(e);
-        let m = self.imm(-1);
-        let (a, b) = (self.bin(op::XOR, W, a, m), self.bin(op::XOR, W, b, m));
-        self.wjoin(e.ty(), a, b)
-    }
     /// A cast from or to a wide type.
     #[cold]
     pub(super) fn wcast(&mut self, e: E, from: Ty, to: Ty) -> E {
@@ -770,34 +752,6 @@ impl Fx<'_> {
             self.bin(op::WSUB, W, z, c)
         };
         self.wjoin(to, lo, hi)
-    }
-    #[cold]
-    pub(super) fn wide_method(&mut self, ty: Ty, name: u32, a: E) -> E {
-        if name == s::WNEG {
-            self.p += 1;
-            return self.wneg(a, true);
-        }
-        let b = self.arg1(ty);
-        let b = self.rv(b);
-        self.warith(
-            match name {
-                s::WADD => op::WADD,
-                s::WSUB => op::WSUB,
-                _ => op::WMUL,
-            },
-            a,
-            b,
-        )
-    }
-    /// For a loop over a wide range: compares local `i` with what is at `end`; adds 1.
-    pub(super) fn wide_end(&mut self, o: Op, ty: Ty, i: u32, end: Ref) -> Ref {
-        self.wcmp(o, E::new(ty, M(mk(ADDR, i), 0)), E::new(ty, M(end, 0)))
-    }
-    pub(super) fn wide_step(&mut self, ty: Ty, i: u32) {
-        let a = self.wread(E::new(ty, M(mk(ADDR, i), 0)));
-        let one = self.wlit(ty, 1);
-        let r = self.warith(op::WADD, a, one);
-        self.put(Dst { p: mk(ADDR, i), off: 0 }, r);
     }
     /// Something was done with a value of type `t`, which is not known, that is right only if it is not wide.
     #[cold]

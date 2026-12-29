@@ -30,26 +30,6 @@ impl<'g> Fx<'g> {
             .find(|u| (u.0, u.1) == (p, o) && self.sh(u.2) == ty)
             .map_or(NONE, |u| u.3)
     }
-    /// A reference to `e` is to be made.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn aligned(&mut self, e: E) {
-        let (L(p, o), ty) = (e.v(), self.sh(e.ty())) else {
-            return;
-        };
-        let al = self.unaligned(ty, p, o);
-        if al == NONE {
-            return;
-        }
-        let n = self.norm(ty, false);
-        if if self.conc(n) {
-            self.g.layout(n).lg as u32 > al
-        } else {
-            n.is_local() || self.g.needs_lg(n, 0).is_none_or(|l| l > al)
-        } {
-            self.err("reference to field of packed struct is unaligned");
-        }
-    }
     /// Type and place of field `fi` (global index) of nominal type `ty` at `p + off`.
     pub(super) fn fplace(&mut self, ty: Ty, p: Ref, off: u32, fi: FieldId) -> (Ty, Ref, u32) {
         let f = &self.g.fields[fi];
@@ -445,16 +425,6 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    pub(super) fn hzv(&mut self, v: V, t0: u32) {
-        match v {
-            S(a) | M(a, _) | L(a, _) | J(a, ..) => self.hz(a, t0),
-            F(a, b) => {
-                self.hz(a, t0);
-                self.hz(b, t0)
-            }
-            _ => {}
-        }
-    }
     pub(super) fn load(&mut self, ty: Ty, p: Ref, off: u32) -> Ref {
         self.e1(op::LOAD, ty, p, off)
     }
@@ -548,83 +518,6 @@ impl<'g> Fx<'g> {
         }
         self.u(c);
         self.raw(if sense { op::BRT } else { op::BRF }, Mode::NONE, t::UNIT, c, l);
-    }
-    /// Branch away when the condition is false (resp. true); returns the label to bind there.
-    pub(super) fn unless(&mut self, e: E) -> u32 {
-        match self.boolv(e) {
-            J(c, l) => {
-                let (t, f) = self.jl[l as usize];
-                let f = if f == 0 { self.label() } else { f };
-                self.br(false, c, f);
-                if t != 0 {
-                    self.bind(t);
-                }
-                f
-            }
-            _ => unreachable!(),
-        }
-    }
-    /// A pending bool.
-    pub(super) fn pend(&mut self, c: Ref, t: u32, f: u32) -> V {
-        if t | f == 0 {
-            return J(c, 0);
-        }
-        self.jl.push((t, f));
-        J(c, self.jl.len() as u32 - 1)
-    }
-    pub(super) fn when(&mut self, e: E) -> u32 {
-        match self.boolv(e) {
-            J(c, l) => {
-                let (t, f) = self.jl[l as usize];
-                let t = if t == 0 { self.label() } else { t };
-                self.br(true, c, t);
-                if f != 0 {
-                    self.bind(f);
-                }
-                t
-            }
-            _ => unreachable!(),
-        }
-    }
-    /// An operand of `&&` or `||` in a constant.
-    pub(super) fn truth(&mut self, e: E) -> E {
-        if self.sh(e.ty()) != t::NEVER {
-            self.must(t::BOOL, e.ty());
-        }
-        self.rv(e)
-    }
-    pub(super) fn boolv(&mut self, e: E) -> V {
-        if self.sh(e.ty()) != t::NEVER {
-            self.must(t::BOOL, e.ty());
-        }
-        match self.pre(e).v() {
-            S(c) => J(c, 0),
-            v @ J(..) => v,
-            _ => J(self.imm(0), 0),
-        }
-    }
-    pub(super) fn alias(&mut self, from: u32, to: u32) {
-        let r = self.b.labels[from as usize].refs;
-        self.b.labels[from as usize].alias = to;
-        self.b.labels[to as usize].refs += r;
-    }
-    pub(super) fn not(&mut self, c: Ref) -> Ref {
-        if let Some(v) = self.b.cval(c) {
-            return self.imm(1 - v);
-        }
-        if rk(c) == TMP && ri(c) as u32 + 1 == self.pos() {
-            let i = self.b.insts[ri(c)];
-            let nan = matches!(i.op(), op::LT | op::GT | op::LE | op::GE) && (self.is_flo(i.ty) || self.is_var(i.ty));
-            let i = &mut self.b.insts[ri(c)];
-            if i.uses == 0 && !nan {
-                if i.op().is_comparison() {
-                    i.op = i.op().negated().into();
-                    return c;
-                }
-            }
-        }
-        let one = self.imm(1);
-        self.e2(op::XOR, t::BOOL, c, one)
     }
 
     // ------------------------------------------------------------ values

@@ -378,49 +378,6 @@ struct LoopCx {
     never: bool,
     cond: bool, // at the condition of a `while`
 }
-/// `LoopCx::label` of a `try` block, and of one with a type.
-const TRY: u32 = u32::MAX;
-const TRYBIKE: u32 = u32::MAX - 1;
-impl LoopCx {
-    fn sofar(&self) -> Merge {
-        Merge {
-            out: self.brk,
-            back: false,
-            code: false,
-            ty: self.res.ty(),
-            want: self.want,
-            hint: self.hint,
-            dst: self.dst,
-            slot: self.slot,
-            any: self.res.v() != Unit,
-            mem: self.mem,
-            never: self.never,
-            at: None,
-        }
-    }
-}
-/// A place to go back to (`rewind`).
-struct Mark {
-    p: u32,
-    n: u32,
-    x: usize,
-    bs: u32,
-    dead: bool,
-    due: usize,
-    recs: usize,
-    drops: u32,
-}
-/// `want` is what arms coerce to; `hint` is only passed down to them. `mem`: an arm of open type (see `is_open`) went
-/// to memory, so the others do too. An arm of a `match` whose guard has a `let`, with alternatives of which a value may
-/// match several: `A | B if let P = x => y` is read as `A if let P = x => y, B if let P = x => y`. `at`: the next
-/// alternative; `choice`: the one within it, see `Fx::pick_alt`; `names`: what the first one binds.
-struct Again {
-    guard: u32,
-    nested: bool,
-    at: u32,
-    choice: Vec<(u32, u32)>,
-    names: Option<Vec<(u32, Ty)>>,
-}
 struct Merge {
     // where the arms so far go
     out: u32,
@@ -439,18 +396,6 @@ struct Merge {
 
     /// Its place, see `Fx::widen`; `None`: that is not for this one.
     at: Option<u32>,
-}
-/// `Mac`: the path names a macro; the cursor is back at its start.
-enum P {
-    Mac,
-    Var(u32),
-    Def(Def, Def),
-    SizeOf(Ty),
-    MinMax(Ty, bool),
-    /// A const parameter and its type.
-    Par(Ty, Ty),
-    /// A method of a type that has no definition.
-    Method(Ty, u32),
 }
 
 /// See `Fx::coro`.
@@ -480,14 +425,6 @@ struct Coro {
     /// The state needs two bytes.
     wide: bool,
 }
-/// `Clo::kind`, what it yields and what it is given.
-#[derive(Clone, Copy)]
-struct Flow {
-    kind: CloKind,
-    yt: Ty,
-    rt: Ty,
-}
-const WAITS: Flow = Flow { kind: CloKind::Async, yt: Ty::NONE, rt: Ty::NONE };
 const NO_CORO: Coro = Coro {
     tk: 0,
     out: Ty::NONE,
@@ -1062,7 +999,6 @@ const UNSTABLE: u32 = NONE - 1;
 const NEWITEM: u32 = NONE - 2;
 /// Is it `const` only with a feature?
 const NEWCONST: u32 = NONE - 3;
-const UREAD: &str = "access to union field";
 /// In the second word of a queued argument: the first is the address of a value of this (open) type.
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
@@ -1159,8 +1095,6 @@ pub fn parameters(g: &G, module: ModId, lists: [u32; 2], of_trait: bool) -> Vec<
 }
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
 pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-/// See `Fx::other_body`.
-type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
 /// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
 /// occur are touched.
 struct Scope {
@@ -1814,10 +1748,6 @@ impl<'g> Fx<'g> {
         }
         fail(self.p, m)
     }
-    #[cold]
-    fn mismatched(&self, label: impl Into<String>) -> ! {
-        mismatched(self.p, label)
-    }
     /// Where body `f` was being read, else its name.
     #[cold]
     fn no_ident(&self) -> ! {
@@ -1835,65 +1765,6 @@ impl<'g> Fx<'g> {
         t.payload()
     }
     // ------------------------------------------------------------ expressions
-    fn mark(&self) -> Mark {
-        Mark {
-            p: self.p,
-            n: self.pos(),
-            x: self.b.extra.len(),
-            bs: self.block_start,
-            dead: self.dead,
-            due: self.due(),
-            recs: if self.dr { self.recs() } else { 0 },
-            drops: self.b.ndrops,
-        }
-    }
-    /// Back to `m`: what was made since is dropped, to be made again another way.
-    #[cold]
-    fn rewind(&mut self, m: &Mark) {
-        if self.dr {
-            self.forget(m.due);
-            self.trim_recs(m.recs);
-            self.trim_paths(m.n);
-            let n = self.b.ndrops - m.drops;
-            self.b.ndrops -= n;
-            self.b.ncalls -= n;
-        }
-        self.d.el.0 = NOREF;
-        self.again_due();
-        self.b.cut(m.n);
-        self.b.extra.truncate(m.x);
-        self.block_start = m.bs;
-        self.dead = m.dead;
-        self.last_call = self.last_call.min(m.n);
-        self.last_side = self.last_side.min(m.n);
-        while self.b.loops.last().is_some_and(|l| l.start >= m.n && l.end != 0) {
-            self.b.loops.pop();
-        }
-        if self.incl {
-            self.trim(m.n);
-        }
-        // What this text asks for it will ask for again, of new variables: nothing would tell the old ones any more.
-        let again = m.p..self.p;
-        self.pending.retain(|o| !o.tk.token().is_some_and(|tok| again.contains(&tok)));
-        self.p = m.p;
-    }
-    /// Do the tokens from `p0` to the cursor name a variable or a field, and not a fn?
-    #[cold]
-    fn names_place(&self, p0: u32) -> bool {
-        let sym = self.g.tok(self.p - 1).payload() as usize;
-        if p0 + 1 == self.p {
-            self.scope[sym] != 0
-        } else {
-            self.g.tok(self.p - 2) == k::DOT
-        }
-    }
-    /// The start of a range was made in the place of the range: once more, on its own.
-    #[cold]
-    #[inline(never)]
-    fn start_again(&mut self, m: &Mark) -> E {
-        self.rewind(m);
-        self.binary(1, Ty::NONE, ND)
-    }
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
         self.far_ends();
@@ -2083,10 +1954,6 @@ impl<'g> Fx<'g> {
 pub fn relaxed(g: &G, a: AdtId, i: u32) -> bool {
     let x = &g.adts[a];
     relaxed_in(g, x.gt, x.wh, i)
-}
-/// Is it an operator for two values that a trait stands for, but for the comparisons?
-fn is_operator(t: u32) -> bool {
-    matches!(t.kind(), k::STAR | k::SLASH | k::PCT | k::PLUS | k::MINUS | k::SHL | k::SHR | k::AND | k::XOR | k::OR)
 }
 /// The last word of the path behind the `?` at `q`.
 fn unasked(g: &G, q: u32) -> u32 {

@@ -491,19 +491,6 @@ pub fn restricting(g: &G, tok: u32, name: &str, bound: &str, of: &str) -> Option
     Some(help(format!("consider {further}restricting type parameter `{name}` with trait `{of}`"), edit))
 }
 
-/// `bounds` behind the `where` of the fn whose name is at `item`, or with one.
-pub fn with_where(g: &G, item: u32, bounds: &str) -> Edit {
-    let end = end_of_head(g, item);
-    let has_where = (item..end).any(|q| g.tok(q) == kw(s::WHERE));
-    if !has_where {
-        Edit::behind(end - 1, format!(" where {bounds}"))
-    } else if g.tok(end - 1) == k::COMMA {
-        Edit::behind(end - 1, format!(" {bounds}"))
-    } else {
-        Edit::behind(end - 1, format!(", {bounds}"))
-    }
-}
-
 /// How the type parameter `name`, or the trait around if it is `Self`, gets one of `bounds`: what is done then, and the
 /// changes for each of them.
 pub fn ways_to_bound(g: &G, tok: u32, name: &str, bounds: &[String]) -> Option<(String, Vec<Vec<Edit>>)> {

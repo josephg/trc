@@ -39,103 +39,6 @@ pub fn round(m: u128, e: i32, more: bool, (p, x): (u32, u32)) -> u128 {
     };
     r.min(((1 << x) - 1) << (p - 1))
 }
-/// Digits `1.5e-3`, without a sign, as the nearest float.
-pub fn parse(s: &str, f: (u32, u32)) -> u128 {
-    let (a, e) = s.split_once(['e', 'E']).unwrap_or((s, "0"));
-    let e: i64 = {
-        let v = e
-            .trim_start_matches(['+', '-'])
-            .bytes()
-            .fold(0i64, |v, c| (v * 10 + (c - b'0') as i64).min(1 << 40));
-        if e.starts_with('-') {
-            -v
-        } else {
-            v
-        }
-    };
-    let (mut n, mut e, mut point) = (vec![0u32], e, false);
-    let mul = |n: &mut Vec<u32>, by: u32, plus: u32| {
-        let mut c = plus as u64;
-        for x in n.iter_mut() {
-            c += *x as u64 * by as u64;
-            *x = c as u32;
-            c >>= 32;
-        }
-        if c != 0 {
-            n.push(c as u32);
-        }
-    };
-    for c in a.bytes() {
-        if c == b'.' {
-            point = true;
-        } else {
-            mul(&mut n, 10, (c - b'0') as u32);
-            e -= point as i64;
-        }
-    }
-    let bits = |n: &[u32]| {
-        n.len() as i64 * 32
-            - n.iter().rev().take_while(|x| **x == 0).count() as i64 * 32
-            - n.iter().rev().find(|x| **x != 0).map_or(0, |x| x.leading_zeros()) as i64
-    };
-    let size = bits(&n);
-    if size == 0 {
-        return 0;
-    }
-    // Out of reach whatever the digits are.
-    if e + size / 3 > 6000 {
-        return ((1 << f.1) - 1) << (f.0 - 1);
-    }
-    if e + size / 3 < -6000 {
-        return 0;
-    }
-    let mut d = vec![1u32];
-    let l = if e < 0 { &mut d } else { &mut n };
-    for _ in 0..e.unsigned_abs() {
-        mul(l, 10, 0);
-    }
-    // `n / d` with `p + 3` digits or so, one after the other.
-    let shift = |n: &mut Vec<u32>, by: i64| {
-        let z = n.len();
-        for _ in 0..by % 32 {
-            let mut c = 0;
-            for x in n.iter_mut() {
-                (*x, c) = (*x << 1 | c, *x >> 31);
-            }
-            if c != 0 {
-                n.push(c);
-            }
-        }
-        debug_assert!(n.len() <= z + 1);
-        n.splice(0..0, vec![0; (by / 32) as usize]);
-    };
-    let k = f.0 as i64 + 3 - bits(&n) + bits(&d);
-    shift(if k >= 0 { &mut n } else { &mut d }, k.abs());
-    let digits = f.0 as i64 + 4;
-    shift(&mut d, digits);
-    let z = n.len().max(d.len());
-    n.resize(z, 0);
-    d.resize(z, 0);
-    let mut q = 0u128;
-    for _ in 0..digits {
-        let mut c = 0;
-        for x in d.iter_mut().rev() {
-            (*x, c) = (*x >> 1 | c << 31, *x & 1);
-        }
-        let less = n.iter().rev().cmp(d.iter().rev()).is_lt();
-        q = q << 1 | !less as u128;
-        if !less {
-            let mut c = false;
-            for (x, y) in n.iter_mut().zip(&d) {
-                let (v, a) = x.overflowing_sub(*y);
-                let (v, b) = v.overflowing_sub(c as u32);
-                *x = v;
-                c = a | b;
-            }
-        }
-    }
-    round(q, -k as i32, n.iter().any(|x| *x != 0), f)
-}
 /// An `f64` as the bits of an `f16`.
 pub fn half_of(v: f64) -> i64 {
     convert(v.to_bits() as u128, (53, 11), HALF) as i64
@@ -436,11 +339,6 @@ impl Fx<'_> {
         let x = self.half_up(a);
         let r = self.funary(w as u8, t::F32, x);
         self.half_down(r)
-    }
-    #[cold]
-    pub(super) fn half_neg(&mut self, a: Ref) -> Ref {
-        let m = self.imm(0x8000);
-        self.bin(op::XOR, t::U16, a, m)
     }
     #[cold]
     pub(super) fn quad_op(&mut self, o: Op, l: E, r: E) -> E {

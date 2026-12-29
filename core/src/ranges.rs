@@ -79,16 +79,6 @@ struct Span {
 }
 
 impl Fx<'_> {
-    /// The `let` with the pattern at `pat` is all of a condition, or has an `else`. `all`: its pattern has no parts, so
-    /// it matches everything.
-    #[cold]
-    #[inline(never)]
-    pub(in super::super) fn lone_let(&mut self, pat: u32, all: bool) {
-        let Some(l) = &mut self.lnt else { return };
-        if !l.lets.contains(&(pat, all)) {
-            l.lets.push((pat, all));
-        }
-    }
     /// Looks for all of these lints in the patterns that were noted.
     #[cold]
     pub(in super::super) fn pattern_habits(&mut self) {

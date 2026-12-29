@@ -29,51 +29,6 @@ impl<'g> Fx<'g> {
         }
         fit
     }
-    /// The parameter types `ps` of fn `f`, for a closure that is an argument. In `for<'a> fn(..) -> <U as Tr<'a>>::X`
-    /// the last is known early if the result that is expected of the call, in `hints` from `h` on, tells `U`: rustc
-    /// keeps such a type as it is written until then. Without a `for` it is a variable by then.
-    #[cold]
-    pub(super) fn told_by_result(&mut self, f: FnId, ps: &mut [Ty], h: usize) {
-        let fun = self.g.fns[f];
-        if !self.g.names_any_fn(fun.sig, fun.body()) {
-            return;
-        }
-        for t in ps {
-            let Lt::FnPtr(l, marks) = self.lk_any(*t) else { continue };
-            if mods(*t) != 0 {
-                continue;
-            }
-            let open = self.elems(l);
-            let told: Vec<Ty> = open.iter().map(|t| self.told_item(*t, h).unwrap_or(*t)).collect();
-            if told != open {
-                let l = self.tuple(&told);
-                *t = self.mkfnptr(l, marks);
-            }
-        }
-    }
-    /// The associated type that variable `t` stands for, if that has lifetimes and `hints` tell whose it is.
-    fn told_item(&mut self, t: Ty, h: usize) -> Option<Ty> {
-        if t == Ty::NONE || !self.is_var(t) {
-            return None;
-        }
-        let t = self.sh(t);
-        let (it, a) = self.pending.iter().filter(|o| o.tr.as_item().is_some()).find_map(|o| {
-            let (a, r) = self.pair(o.args);
-            (self.sh(r) == t).then_some((o.tr.expect_item(), a))
-        })?;
-        if !self.g.with_lifetimes(it) {
-            return None;
-        }
-        let a = self.hint(a, h);
-        if a == Ty::NONE || self.unsized_(a) {
-            return None;
-        }
-        if self.conc(a) {
-            self.g.try_proj(it, a)
-        } else {
-            self.try_proj(it, a, NONE)
-        }
-    }
     /// Is only one impl left for a bound with `for<..>`, `raw: tr`, here for `args`? Then its types are those of the
     /// impl.
     #[cold]
@@ -641,18 +596,6 @@ impl G {
             q -= 1;
         }
         false
-    }
-    /// Is a `for<'a> fn(..)` written from `q` on, before `end`?
-    fn names_any_fn(&self, q: u32, end: u32) -> bool {
-        (q..end)
-            .filter(|q| self.tok(*q) == kw(s::FOR) && self.tok(q + 1) == k::LT)
-            .any(|q| {
-                let mut q = self.skip_angles(q + 1);
-                while self.tok(q) == kw(s::UNSAFE) || self.tok(q) == kw(s::EXTERN) || self.tok(q).kind() == k::STR {
-                    q += 1;
-                }
-                self.tok(q) == kw(s::FN)
-            })
     }
     /// Has associated type `it` or its trait parameters for lifetimes?
     fn with_lifetimes(&self, it: ATyId) -> bool {

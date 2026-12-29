@@ -1218,53 +1218,6 @@ impl<'g> Fx<'g> {
             self.err("unsupported: C-variadic functions without the core of Rust");
         }
     }
-    /// Gives what `...` stands for in a body its name: the parameter is at the cursor.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn rest_param(&mut self) {
-        let g = self.g;
-        while self.t() == k::HASH {
-            self.param_attrs(u32::MAX);
-        }
-        let ty = g.adts[self.lang_adt(La::VALIST)].ty;
-        let ty = self.apply(self.p, ty, &[]);
-        let d = self.memlocal(ty);
-        // What the prologue leaves there, see `cabi::c_params`.
-        if g.target.arch == crate::target::Arch::X64 {
-            let a = self.mkarr(t::I64, Len::of(24));
-            let a = self.memlocal(a);
-            self.b.params.push(ri(a.p) as u32 | REST);
-            for (to, from) in [(8, 0), (0, 8)] {
-                let v = self.load(t::I64, a.p, from);
-                self.store(t::I64, d.p, to, v);
-            }
-            let v = self.addr(a.p, 16);
-            self.store(t::USIZE, d.p, 16, v);
-        } else {
-            let l = self.newlocal(t::USIZE, 0);
-            self.b.params.push(l | REST);
-            self.store(t::USIZE, d.p, 0, mk(LOC, l));
-        }
-        let v = L(d.p, 0);
-        self.declare(ty, v, true);
-        let q = if self.t() == kw(s::MUT) { self.p + 1 } else { self.p };
-        let nt = g.tok(q);
-        if nt.kind() == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt.payload()) {
-            if q == self.p {
-                self.bound_alone(q, nt.payload(), ty);
-            }
-            let n = self.bsym(q, nt.payload());
-            self.bound_at = q;
-            self.push_var(n, ty, v);
-        } else {
-            self.bind_base = self.undo.len();
-            let q = self.p;
-            let (b0, k0) = (self.pends(), self.pn.len());
-            self.pat1(E::new(ty, v), 0, 0);
-            self.irrefutable(ty, k0, q, exh::PARAM);
-            self.matched(b0);
-        }
-    }
     /// The type after `self:`.
     #[cold]
     pub(super) fn self_type(&mut self, fun: &Func) -> Ty {

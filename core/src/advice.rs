@@ -42,71 +42,6 @@ fn deprecated_items(g: &G) -> Vec<(u32, u32, u32)> {
     items.sort_unstable();
     items
 }
-/// Does the expression that ends at `z` give a new value? Not a variable, a field, an element or a literal.
-fn is_temporary(g: &G, z: u32) -> bool {
-    let a = match g.tok(z).kind() {
-        k::RP | k::RB | k::RC => open(g, z),
-        _ => return false,
-    };
-    match g.tok(z).kind() {
-        k::RP => {
-            let called = matches!(g.tok(a - 1).kind(), k::IDENT | k::GT | k::SHR | k::BANG);
-            if called {
-                return true;
-            }
-            // In parentheses: an operator with two operands, or what is the last thing in it.
-            let first = g.tok(a + 1);
-            if matches!(first.kind(), k::AND | k::ANDAND | k::STAR | k::BANG | k::MINUS) {
-                return false;
-            }
-            let mut q = a + 1;
-            while q < z {
-                if g.tok(q) == k::PLUS {
-                    return true;
-                }
-                q = if matches!(g.tok(q).kind(), k::LP | k::LB | k::LC) {
-                    close(g, q)
-                } else {
-                    q
-                } + 1;
-            }
-            is_temporary(g, z - 1)
-        }
-        // `vec![..]`, but no array and no element.
-        k::RB => g.tok(a - 1) == k::BANG && g.name(g.tok(a - 2).payload()) == "vec",
-        _ => g.tok(a - 1) != kw(s::CONST),
-    }
-}
-/// Is what is at `q` in the argument of a call, so that values without a name live as long as the call takes?
-fn in_argument(g: &G, mut q: u32) -> bool {
-    loop {
-        q -= 1;
-        match g.tok(q).kind() {
-            k::RP | k::RB | k::RC => q = open(g, q),
-            k::LP if matches!(g.tok(q - 1).kind(), k::IDENT | k::GT | k::SHR | k::RP) => return true,
-            // Only the last expression of a block belongs to what is around it.
-            k::LC => {
-                let e = close(g, q);
-                let mut p = q + 1;
-                while p < e {
-                    if g.tok(p) == k::SEMI {
-                        return false;
-                    }
-                    p = if matches!(g.tok(p).kind(), k::LP | k::LB | k::LC) {
-                        close(g, p)
-                    } else {
-                        p
-                    } + 1;
-                }
-            }
-            k::EOF => return false,
-            _ => {}
-        }
-        if q == 0 {
-            return false;
-        }
-    }
-}
 impl G {
     /// The identifier at `q`.
     pub fn name_at(&self, q: u32) -> Option<&str> {
@@ -300,19 +235,6 @@ impl Fx<'_> {
         };
         denied::found(g, from - 1, l::deprecated, format!("use of deprecated {what} `{}`{note}", g.name(fun.name)));
     }
-    /// The method whose name is at `q` was called for a value of type `ty`; the cursor is behind the call.
-    #[cold]
-    pub(super) fn advise_pointer(&mut self, q: u32, ty: Ty) {
-        let g = self.g;
-        if !matches!(g.name_at(q), Some("as_ptr" | "as_mut_ptr" | "as_non_null" | "get" | "as_bytes_ptr"))
-            || !self.listens(q)
-        {
-            return;
-        }
-        if is_temporary(g, q - 2) && !in_argument(g, q) {
-            self.sures.push((q, Doubt::Pointed, ty, 0, 0));
-        }
-    }
     /// Does a value of type `ty` own the memory that its pointers go to?
     fn owns(&self, ty: Ty) -> bool {
         let g = self.g;
@@ -337,14 +259,6 @@ impl Fx<'_> {
                 "String" | "Vec" | "CString" | "MaybeUninit" | "Cell" | "UnsafeCell" | "SyncUnsafeCell"
             )
     }
-    /// The `for` loop at `keyword` has something of type `ty` to iterate on, at `q`. What a macro of another crate
-    /// loops over is its own affair.
-    #[cold]
-    pub(super) fn advise_for(&mut self, keyword: u32, q: u32, ty: Ty) {
-        if self.listens(q) && self.g.mine(self.g.written(keyword)) {
-            self.sures.push((q, Doubt::Iterated, ty, 0, 0));
-        }
-    }
     /// A fn item was cast to an integer; the cursor is behind the type.
     #[cold]
     pub(super) fn advise_cast(&self) {
@@ -356,15 +270,6 @@ impl Fx<'_> {
                 "direct cast of function item into an integer",
             );
         }
-    }
-    /// The `as` at `at` casts from one type to the other. `from` is only known later.
-    #[cold]
-    pub(super) fn advise_as(&mut self, at: u32, from: Ty, to: Ty) {
-        let g = self.g;
-        if !(g.lint.wants(l::trivial_casts) || g.lint.wants(l::trivial_numeric_casts)) || g.old.making || !g.mine(at) {
-            return;
-        }
-        self.sures.push((at, Doubt::Cast, from, to.bits() as i64, 0));
     }
     /// Would the value at `at` become a `to` by itself, also without the cast?
     fn settle_cast(&mut self, at: u32, from: Ty, to: Ty) {
@@ -405,32 +310,6 @@ impl Fx<'_> {
             (l::trivial_casts, "trivial cast")
         };
         denied::found(g, begins(g, at - 1), lint, format!("{what}: `{}` as `{}`", self.tn(from), self.tn(to)));
-    }
-    /// The field name at the cursor is that of a pattern with `:`, which may be a variable of the same name.
-    #[cold]
-    pub(super) fn advise_field(&mut self) {
-        let (g, q) = (self.g, self.p);
-        let mut p = q + 2;
-        while g.tok(p) == kw(s::REF) || g.tok(p) == kw(s::MUT) {
-            p += 1;
-        }
-        let same =
-            g.tok(p) == g.tok(q) && g.tok(q).kind() == k::IDENT && matches!(g.tok(p + 1).kind(), k::COMMA | k::RC);
-        // Without `ref` or `mut` it may be a constant.
-        let binds = || {
-            let n = g.tok(q).payload();
-            p > q + 2
-                || g.marks_of(n) & 1 == 0
-                || !matches!(dk(self.scoped(self.module, n, 1)), d::CONST | d::CTOR | d::VARIANT)
-        };
-        if same && q < X0 && binds() && self.listens(q) {
-            denied::found(
-                g,
-                q,
-                l::non_shorthand_field_patterns,
-                format!("the `{}:` in this pattern is redundant", g.name(g.tok(q).payload())),
-            );
-        }
     }
     /// The types are known now.
     #[cold]

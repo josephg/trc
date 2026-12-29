@@ -3,31 +3,11 @@
 //! themselves.
 use super::*;
 use crate::{
-    lint::{head, l, open, Doubt},
+    lint::{head, l, open},
     X0,
 };
 
 impl Fx<'_> {
-    /// The name of a field, just read, is one of the struct or union whose `Adt::tok` is `adt`; `NONE`: of a tuple.
-    #[cold]
-    pub(super) fn saw_field(&mut self, adt: u32) {
-        let Some(q) = self.g.given(self.p - 1) else { return };
-        if let Some(l) = &mut self.lnt {
-            l.fields.push((q, adt));
-        }
-    }
-    /// A union of type `ty` with `n` fields is made by the field `i`.
-    #[cold]
-    pub(super) fn note_filled(&mut self, ty: Ty, n: u32, i: u32) {
-        let Some(a) = self.adt_of(self.sh(ty)).filter(|_| n > 1) else {
-            return;
-        };
-        let a = &self.g.adts[a];
-        let name = self.g.fields[a.fields.nth(i)].name;
-        if let Some(l) = &mut self.lnt {
-            l.filled.push((name, a.tok));
-        }
-    }
     /// A `transmute` from `a` to `b`, whose call ends at `end`.
     #[cold]
     pub(super) fn vain_transmute(&self, a: Ty, b: Ty, end: u32) {
@@ -54,24 +34,6 @@ impl Fx<'_> {
             end
         };
         g.lint.note(g, q, l::unnecessary_transmutes, "unnecessary transmute".into());
-    }
-    /// The method whose name is at `q` was called for a value of type `ty`, and gave a `ret`; the cursor is behind the
-    /// call.
-    #[cold]
-    pub(super) fn advise_double(&mut self, q: u32, ty: Ty, ret: Ty) {
-        let g = self.g;
-        if q >= X0
-            || !matches!(g.name_at(q), Some("clone" | "deref"))
-            || !self.listens(q)
-            || !g.lint.wants(l::suspicious_double_ref_op)
-        {
-            return;
-        }
-        self.sures.push((q, Doubt::Doubled, ty, ret.bits() as i64, 0));
-        let (from, to) = (self.norm(ty, true), self.norm(ret, true));
-        if from == to && mods(from) != 0 && self.der(from).0 == REF {
-            self.lnt.as_mut().unwrap().same = (self.p - 1, q);
-        }
     }
     /// A method of `self_ty` is called whose name is at `q`, and takes a reference to that. If the value is a reference
     /// that `clone` has only copied, as in `file.clone().write(..)`, rustc sees a reference to a reference there.

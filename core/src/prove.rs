@@ -2181,15 +2181,6 @@ impl<'g> Fx<'g> {
             }
         }
     }
-    /// The items of traits called `name`: all, or if they are very many those that type `x` may have.
-    #[inline]
-    pub(super) fn named(&self, name: u32, x: Ty) -> Named {
-        if self.g.crowded(name) {
-            self.named_for(name, x)
-        } else {
-            self.named_here(name)
-        }
-    }
     /// Those that this code can name, and maybe others.
     #[inline]
     pub(super) fn named_here(&self, name: u32) -> Named {
@@ -2198,28 +2189,6 @@ impl<'g> Fx<'g> {
         } else {
             self.g.named_outside(name)
         }
-    }
-    #[cold]
-    #[inline(never)]
-    pub(super) fn named_for(&self, name: u32, x: Ty) -> Named {
-        let g = self.g;
-        let x = self.sh(x);
-        let l = if g.is_dyn(x) && g.plain(x) {
-            g.dyn_bounds(x)
-        } else {
-            &[]
-        };
-        // Variables and opaque types may have more than is known here, and before all impls are read one might be
-        // missed.
-        if g.ready.peek() < 3
-            || self.coh
-            || mods(x) == 0
-                && matches!(self.lk(x), Lt::Var | Lt::IntVar | Lt::FloatVar | Lt::Opq(..) | Lt::Dyn(..))
-                && l.is_empty()
-        {
-            return g.named(name);
-        }
-        g.named_for(name, self.head(x), self.env.iter().chain(l))
     }
     /// `G::second`, if that is known.
     #[cold]
@@ -2948,18 +2917,6 @@ impl<'g> Fx<'g> {
         }
         first.raise()
     }
-    /// The same for inherent constant `c`, whose name is before the cursor.
-    #[inline(never)]
-    pub(super) fn oblige_const(&mut self, c: ConstId, gv: u32) {
-        let k = self.g.consts[c].clone();
-        self.asker = Some((c.bits() | unsatisfied::IN_CONST, gv));
-        let site = Written::before(self.p);
-        for b in self.g.bounds.slice(k.b0, k.nb as usize) {
-            let args = self.inst(b.args, gv);
-            self.oblige(b.tr, args, site);
-        }
-        self.asker = None;
-    }
     /// The waiting bounds are to be tried again, whatever they wait for.
     #[cold]
     pub(super) fn rewatch(&mut self) {
@@ -3384,31 +3341,6 @@ impl<'g> Fx<'g> {
             self.reached[at] = key;
         }
         ok
-    }
-    /// Has the inherent impl of `r`, a fn or constant, parameters, so that it may have bounds?
-    pub(super) fn asks_more(&self, r: Def) -> bool {
-        match dk(r) {
-            d::FN => {
-                let f = &self.g.fns[FnId::of(r)];
-                f.home.is_own() && f.nig != 0
-            }
-            d::CONST => {
-                let c = &self.g.consts[ConstId::of(r)];
-                c.home.is_own() && c.np != 0
-            }
-            _ => false,
-        }
-    }
-    /// `reaches` for `r`, a fn or constant.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn item_reaches(&mut self, r: Def, x: Ty) -> bool {
-        if dk(r) == d::FN {
-            let f = self.g.fns[FnId::of(r)];
-            return self.reaches(&f, x);
-        }
-        let c = &self.g.consts[ConstId::of(r)];
-        self.reaches1((c.self_ty, c.np, c.igt), (c.b0, c.nb), x)
     }
     /// The parameters at `igt` that are `?Sized`.
     #[cold]

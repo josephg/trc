@@ -320,21 +320,6 @@ pub fn if_any(ty: Ty) -> Option<Ty> {
     (ty != Ty::NONE).then_some(ty)
 }
 
-/// The error where the item `x` of a type, called `sym`, is named from where it cannot be seen.
-#[cold]
-pub fn private_item(g: &G, x: Def, sym: u32, tok: u32) -> CompileError {
-    let kind = kind_of_def(g, x);
-    let error = CompileError::new(tok, format!("{kind} `{}` is private", g.name(sym)));
-    if matches!(dk(x), d::CTOR | d::VARIANT) {
-        return error.with_code(603);
-    }
-    let error = error.with_code(624).label(format!("private {kind}"));
-    match crate::importable::place_without_value(g, x) {
-        Some(place) => error.beside(place.tok, place.extent, format!("private {kind} defined here")),
-        None => error,
-    }
-}
-
 /// The error where `sym` of module `m`, which is `x`, is named from where it cannot be seen.
 #[cold]
 pub fn private(g: &G, m: ModId, sym: u32, x: Def, tok: u32) -> CompileError {

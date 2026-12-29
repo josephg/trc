@@ -27,7 +27,6 @@ pub struct Chk {
 pub const MATCH: u8 = 0;
 pub const LET: u8 = 1;
 pub const PARAM: u8 = 2;
-pub const FOR: u8 = 3;
 pub const CLOSURE: u8 = 4;
 /// A place. `ty`: NONE if nothing may be known about it. `top`: the scrutinee itself.
 #[derive(Clone, Copy)]
@@ -70,69 +69,6 @@ impl Fx<'_> {
     /// The same as seen from a module, or if there is none by one who sees all fields.
     pub(super) fn none_from(&self, ty: Ty, module: Option<ModId>) -> bool {
         Cx { g: self.g, nz: None, n: &[], module, fuel: 0, tk: 0, led: false }.empty(ty, 0)
-    }
-    /// All patterns of a `match` have been read, those of arms with guards are gone; the nodes of the others start at
-    /// `k0`.
-    pub(super) fn covered(&mut self, e: E, k0: usize, tk: u32, valid: bool) {
-        if !self.sure(k0) {
-            let nodes = self.pn[k0..].to_vec();
-            self.chk.push(Chk { ty: e.ty(), valid, tk, what: MATCH, nodes });
-        }
-        if self.lnt.is_some() {
-            self.note_arms(tk, e.ty(), valid);
-        }
-        self.pn.truncate(k0);
-    }
-    /// Is something that matches everything among the rows, or each variant without conditions on its fields?
-    fn sure(&self, k0: usize) -> bool {
-        let (mut i, mut mask, mut all) = (k0, 0u128, 0u128);
-        while i < self.pn.len() {
-            let x = self.pn[i];
-            match x.k {
-                pn::WILD => return true,
-                pn::REC if x.len == 1 => return true,
-                pn::OR => {
-                    i += 1;
-                    continue;
-                }
-                pn::VAR => {
-                    let a = &self.g.adts[self.g.variants[VariantId::at(x.a as u32)].adt];
-                    if a.nvariants > 128 {
-                        return false;
-                    }
-                    all = u128::MAX >> (128 - a.nvariants);
-                    if x.len == 1 {
-                        mask |= 1 << (x.a as u32 - a.variants.bits());
-                    }
-                }
-                pn::NUM if x.x == 0 && x.a == x.b && x.ty == t::BOOL => {
-                    all = 3;
-                    mask |= 1 << x.a;
-                }
-                _ => {}
-            }
-            i += x.len as usize;
-        }
-        all != 0 && mask == all
-    }
-    /// The pattern of something other than a `match` must match everything.
-    #[inline]
-    pub(super) fn irrefutable(&mut self, ty: Ty, k0: usize, tk: u32, what: u8) {
-        if self.pn.len() > k0 {
-            self.irref(ty, k0, tk, what);
-        }
-    }
-    #[inline(never)]
-    fn irref(&mut self, ty: Ty, k0: usize, tk: u32, what: u8) {
-        if self.lnt.is_some() {
-            self.note_arm(tk, tk, k0, false);
-            self.note_arms(tk, ty, true);
-        }
-        if self.pn[k0..].iter().any(|x| x.k != pn::REC) {
-            let nodes = self.pn[k0..].to_vec();
-            self.chk.push(Chk { ty, valid: true, tk, what, nodes });
-        }
-        self.pn.truncate(k0);
     }
     #[inline(never)]
     pub(super) fn check_matches(&mut self) {
@@ -828,22 +764,6 @@ pub struct Arms {
     l: Vec<Arm>,
 }
 impl Fx<'_> {
-    /// The nodes from `k0` on are the pattern at `tk` of `on`.
-    #[cold]
-    pub(super) fn note_arm(&mut self, on: u32, tk: u32, k0: usize, guard: bool) {
-        let nodes = self.pn[k0..].to_vec();
-        let Some(l) = &mut self.lnt else { return };
-        let at = l.at[k0..k0 + nodes.len()].to_vec();
-        l.arms.push(Arm { on, tk, nodes, at, guard });
-    }
-    /// That was all of `on`.
-    #[cold]
-    pub(super) fn note_arms(&mut self, on: u32, ty: Ty, valid: bool) {
-        let Some(l) = &mut self.lnt else { return };
-        let n = l.arms.iter().rposition(|a| a.on != on).map_or(0, |i| i + 1);
-        let arms = l.arms.split_off(n);
-        l.matches.push(Arms { ty, valid, l: arms });
-    }
     /// Reports patterns that match nothing that is left for them.
     #[cold]
     pub(super) fn unreached_patterns(&mut self) {

@@ -28,10 +28,10 @@ mod turn;
 mod unnamed;
 mod valid;
 
-pub use instances::{for_all, inst, obj, CPAR, CPAR_HI, CPAR_LO};
+pub use instances::{inst, obj, CPAR, CPAR_HI, CPAR_LO};
 pub use machine::{busy, LIMIT, TINY};
 pub use named::{all, build, closure, declare, eval, need, settle_value, type_of};
-pub use turn::{active, later, within};
+pub use turn::{later, within};
 pub use unnamed::{wide_of, Around, TypeParam, Unnamed};
 pub use valid::NO_OFFSET;
 

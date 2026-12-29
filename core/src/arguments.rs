@@ -1,7 +1,7 @@
 //! A call with too few or too many arguments: which are missing, which are too many, and what to change. As
 //! `report_arg_errors` of rustc (MIT or Apache-2.0), for calls where the others fit in their order. Only for errors.
 use super::*;
-use crate::around::{Called, Callee};
+use crate::around::{Callee};
 use crate::fail::{unless_wrong, Applicability, Edit, Remark};
 use crate::marks::Extent;
 
@@ -66,50 +66,6 @@ fn listed(names: &[String]) -> String {
 }
 
 impl Fx<'_> {
-    /// Notes what fn `f` takes, called with the variables from `gv` on, at the cursor.
-    #[cold]
-    pub(super) fn note_taken(&mut self, f: FnId, skip: u32, gv: u32) {
-        let g = self.g;
-        g.lenient.called.lock().unwrap().insert(self.p, Called::Item(f.def()));
-        let fun = &g.fns[f];
-        let of_params = g.list(fun.params);
-        // If its signature is wrong none are known, not even `self`.
-        let params = of_params
-            .iter()
-            .skip(skip as usize)
-            .map(|ty| if fun.np != 0 { self.inst(*ty, gv) } else { *ty })
-            .collect();
-        self.taken = Some(Taken { open: self.p, params });
-    }
-    /// The same for a value of type `ty`, which is a closure that takes `params`.
-    #[cold]
-    pub(super) fn note_taken_closure(&mut self, ty: Ty, params: Ty) {
-        let g = self.g;
-        if ty.is_local() || mods(ty) != 0 {
-            return;
-        }
-        let Some(Tk::Closure(closure, _)) = g.itself(ty) else {
-            return;
-        };
-        let start = g.clos[closure].tok;
-        g.lenient.called.lock().unwrap().insert(self.p, Called::Closure { start });
-        self.taken = Some(Taken { open: self.p, params: self.elems(params) });
-    }
-    /// The same for `def`, a struct or variant of type `ty`, with `n` fields from `fields` on.
-    #[cold]
-    pub(super) fn note_taken_fields(&mut self, def: Def, ty: Ty, fields: FieldId, n: usize) {
-        let g = self.g;
-        g.lenient.called.lock().unwrap().insert(self.p, Called::Item(def));
-        // A type of the body is not in the table of `g`.
-        let is_generic = self.sh(ty).is_local() || g.adt(self.sh(ty).base()).is_some_and(|a| a.np != 0);
-        let gv = if is_generic { self.app_args(self.sh(ty)) } else { 0 };
-        let fields = g.fields.slice(fields, n);
-        let params = fields
-            .iter()
-            .map(|field| if is_generic { self.inst(field.ty, gv) } else { field.ty })
-            .collect();
-        self.taken = Some(Taken { open: self.p, params });
-    }
 
     /// `e` says that the call at `open` has another number of arguments than it should.
     #[cold]
