@@ -2,6 +2,7 @@
 //! It is asked in `Fx::func1`, for bodies as they are checked. What it can't do yet has a name, and goes to today's
 //! reader.
 use super::*;
+use crate::door::FnRow;
 use derust_body::code as lc;
 use derust_body::door::Door;
 use derust_body::problem::Missing;
@@ -33,8 +34,9 @@ pub enum NotTaken {
     NotShown(crate::door::NotShown),
     /// It calls into C, or C calls it.
     ForeignFn,
-    /// What a `const fn` may do is not checked yet.
-    ConstFn,
+    /// A `const fn` that does more than call others and inherent methods that are `const`: drops something, calls a
+    /// value or a trait's fn, formats. Whether it may, only today's reader knows.
+    MoreThanConst,
     /// Nobody tells yet which instruction belongs to which line.
     DebugInfo,
     /// For wasm: the instructions come out with numbers of the wrong size.
@@ -133,9 +135,6 @@ impl<'g> Fx<'g> {
         if fun.cabi || fun.vari {
             return Err(NotTaken::ForeignFn);
         }
-        if self.kctx {
-            return Err(NotTaken::ConstFn);
-        }
         if g.pw != 8 {
             return Err(NotTaken::SmallAddresses);
         }
@@ -172,6 +171,9 @@ impl<'g> Fx<'g> {
             if !derust_borrows::check_at(g, &core.code, |n| core.reader.place(n)).is_empty() {
                 return Err(NotTaken::Borrows);
             }
+            if self.kctx && !g.calls_only_const(&core.code) {
+                return Err(NotTaken::MoreThanConst);
+            }
             // Today's reader turns this on when it comes upon such a value.
             self.drops_on();
             let before = (self.opqs, self.gener);
@@ -188,13 +190,18 @@ impl<'g> Fx<'g> {
             }
             let done = self
                 .lower(lowerer, &core.code, Door::body(g, body))
-                .and_then(|()| self.ask_later(&later));
+                .and_then(|()| self.ask_later(&later))
+                .map_err(|(why, detail)| NotTaken::Refused(why, detail));
+            let done = done.and_then(|()| {
+                let drops = self.kctx && self.b.insts.iter().any(|inst| inst.op() == op::DROP);
+                if drops { Err(NotTaken::MoreThanConst) } else { Ok(()) }
+            });
             if done.is_err() {
                 (self.opqs, self.gener) = before;
                 self.pclos.clear();
                 self.iconsts.clear();
             }
-            done.map_err(|(why, detail)| NotTaken::Refused(why, detail))
+            done
         });
         self.core = Some(core);
         done
@@ -294,6 +301,28 @@ impl<'g> Fx<'g> {
         if let ReadBy::Instead(NotTaken::Wrong(error)) = &self.read_by {
             fail(error.at, format!("this is no valid Rust: {:?}", error.wrong))
         }
+    }
+}
+
+impl G {
+    /// Are all fns that a body calls `const`, whatever types it is made for?
+    fn calls_only_const(&self, code: &lc::Code) -> bool {
+        let is_const = |callee: &lc::Callee| match *callee {
+            lc::Callee::Fn { id, .. } => match self.fn_row(id) {
+                FnRow::Constructor(..) => true,
+                FnRow::Fn(f) => {
+                    let fun = &self.fns[f];
+                    let is_new = f < self.base.fns && fun.inl & crate::collect::NEWFN != 0;
+                    fun.konst && fun.home.is_own() && !is_new
+                }
+            },
+            lc::Callee::Value | lc::Callee::Closure { .. } => false,
+        };
+        let formats = |inst: &lc::Inst| inst.op == lc::Op::Format && inst.n > 0;
+        let may_be_exposed = self.feat(Feature::ConstTraitImpl) || self.feat(Feature::StagedApi);
+        !may_be_exposed
+            && code.callees.iter().all(is_const)
+            && !code.fns.iter().flat_map(|f| &f.insts).any(formats)
     }
 }
 
