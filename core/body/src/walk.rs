@@ -263,7 +263,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// The length in `[x; 3]`, at the cursor.
     pub fn array_len(&mut self) -> Ty {
         let usize_ty = self.sol.ty.int(IntTy::Usize);
-        self.with_types(|p| p.constant(Some(usize_ty), true))
+        self.with_types(|p| p.constant(Some(usize_ty), Unnamed::Repeat))
     }
 
     /// The struct or variant that a literal is of.

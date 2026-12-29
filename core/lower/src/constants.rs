@@ -117,7 +117,19 @@ impl<T: Target> Pass<'_, T> {
             | Const::Coerce { .. }
             | Const::Repeat(_)
             | Const::Call { .. }
-            | Const::Field { .. } => self.computed(id, what)?,
+            | Const::Field { .. }
+                if self.is_constant =>
+            {
+                self.computed(id, what)?
+            }
+            _ if row.class == Class::Unit => Way::Nothing,
+            // Only whoever evaluates constants knows it.
+            _ => {
+                let Way::One(at) = self.evaluated(at, id)? else {
+                    return no(Refused::ComputedConstant);
+                };
+                self.read(Place { spot: Spot::At(at, 0), row: id }).way
+            }
         };
         Ok(Value { way, row: Some(id) })
     }
@@ -255,9 +267,6 @@ impl<T: Target> Pass<'_, T> {
     }
     /// A constant that is made of others by an instruction.
     fn computed(&mut self, id: RowId, what: &Const) -> Res<Way> {
-        if !self.is_constant {
-            return no(Refused::ComputedConstant);
-        }
         let row = *self.s.rows.row(id);
         Ok(match what {
             Const::Un { not, of } => {

@@ -896,12 +896,18 @@ impl<'a, T: Target> Pass<'a, T> {
         let id = value.row()?;
         let row = *self.s.rows.row(id);
         let way = match (value.way, row.class) {
-            (_, Class::Unit) if row.form == Form::Enum => {
-                let only = self.s.rows.variant(self.t, id, 0)?.writes.ok_or(Refused::NoSuchPart)?;
-                Way::One(self.w.number(only))
-            }
             (Way::Variant(r), Class::One) => Way::One(r),
-            (Way::Variant(_), _) => return no(Refused::WideDiscriminant),
+            // With one variant nothing need be read.
+            (_, Class::Unit | Class::Memory) if row.form == Form::Enum && row.count == 1 => {
+                let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
+                let n = self.t.only_discriminant(row.ty)?;
+                return Ok(Value { way: self.wide_number(n), row: Some(wide) });
+            }
+            // It has 128 bits, and lies there.
+            (Way::Variant(at), _) => {
+                let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
+                return Ok(self.read(Place { spot: Spot::At(at, 0), row: wide }));
+            }
             _ => return Ok(value),
         };
         Ok(Value { way, ..value })

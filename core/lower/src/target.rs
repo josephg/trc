@@ -16,8 +16,6 @@ pub enum Refused {
     // Not built yet.
     /// A field of a constant that is an enum: of which variant is not said, and it may be one that is not there.
     FieldOfConstantEnum,
-    /// An enum with a discriminant of 128 bits as a number.
-    WideDiscriminant,
     /// To `dyn`, or to a struct that ends in something without a size.
     Unsize,
     /// A call by the table of an object.
@@ -412,6 +410,8 @@ pub trait Target {
     fn inner(&mut self, ty: Ty) -> Asked<Ty>;
     /// The fields of a struct, tuple or closure, or of that variant.
     fn fields(&mut self, ty: Ty, variant: u32, out: &mut Vec<Field>) -> Asked<()>;
+    /// The number of the variant of an enum that has but one.
+    fn only_discriminant(&mut self, ty: Ty) -> Asked<u128>;
     fn variants(&mut self, ty: Ty) -> Asked<Vec<Variant>>;
     fn callee(&mut self, id: FnId) -> Asked<Callee>;
     /// What the operators of the body, or of this closure in it, do. Once `closures` has been asked.

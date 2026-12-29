@@ -196,6 +196,16 @@ pub struct Const {
     /// As with a function.
     pub unstable: Option<Symbol>,
 }
+/// Where in a body a constant without a name stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unnamed {
+    /// The length of an array type.
+    Length,
+    /// That in `[x; n]`. It may name type parameters, if its value does not depend on them.
+    Repeat,
+    /// An argument of a type or fn: in braces, a literal or a name.
+    Argument,
+}
 /// What a constant is worth, as far as a pattern with its name can tell. rustc: `ValTree`.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Value {

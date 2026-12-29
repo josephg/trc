@@ -203,7 +203,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    fn value_of(&self, id: ConstId, args: Tys) -> Option<Value> {
+    pub fn value_of(&self, id: ConstId, args: Tys) -> Option<Value> {
         let args: Vec<Ty> = self.sol.ty.list(args).iter().map(|ty| self.sol.ty.shallow(*ty)).collect();
         self.sol.door.value(id, &args)
     }
