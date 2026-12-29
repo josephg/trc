@@ -22,12 +22,41 @@ const ROUTINES: [(Routine, u32); Routine::COUNT] = {
         (Routine::SignedToSingle, I2S),
         (Routine::DoubleTo, D2U),
         (Routine::DoubleToSigned, D2I),
+        (Routine::Floor, FLOOR),
+        (Routine::Ceil, CEIL),
+        (Routine::Trunc, TRUNC),
+        (Routine::RoundTiesEven, RINT),
+        (Routine::Round, ROUND),
     ]
 };
 const _: () = {
     let mut n = 0;
     while n < ROUTINES.len() {
         assert!(ROUTINES[n].0 as usize == n);
+        n += 1;
+    }
+};
+/// `Unary` counts as the instructions do.
+const _: () = {
+    use crate::ir::un;
+    use Unary::*;
+    let named = [
+        (CountOnes, un::CTPOP),
+        (LeadingZeros, un::CLZ),
+        (TrailingZeros, un::CTZ),
+        (SwapBytes, un::BSWAP),
+        (ReverseBits, un::BITREV),
+        (Sqrt, un::SQRT),
+        (Abs, un::ABS),
+        (Floor, un::FLOOR),
+        (Ceil, un::CEIL),
+        (Trunc, un::TRUNC),
+        (RoundTiesEven, un::RINT),
+        (Round, un::ROUND),
+    ];
+    let mut n = 0;
+    while n < named.len() {
+        assert!(named[n].0 as u32 == named[n].1 && Unary::ALL[n] as usize == n);
         n += 1;
     }
 };
@@ -48,8 +77,12 @@ impl Asked<'_, '_> {
             let body = body.filter(|b| g.fns[*b].has_body() && g.fns[*b].np == fun.np);
             let intrinsic = self.intrinsic_of(fun.intr);
             let Some(body) = body else {
-                self.detail = g.name(fun.name).into();
-                intrinsic.ok_or(Refused::Intrinsic)?;
+                let is_instruction = intrinsic.is_none() && self.fx.has_simd(fun);
+                if intrinsic.is_none() && !is_instruction {
+                    self.detail = g.llvm_name(fun).unwrap_or(g.name(fun.name)).into();
+                    return Err(Refused::Intrinsic);
+                }
+                let how = if is_instruction { crate::ir::SIMDC | self.fx.level() } else { 0 };
                 let (number, generic) = (f.bits(), fun.np != 0);
                 let is_clone = false;
                 return Ok(Callee {
@@ -58,9 +91,10 @@ impl Asked<'_, '_> {
                     is_clone,
                     told: None,
                     intrinsic,
-                    has_body: false,
+                    has_body: is_instruction,
                     takes_result: false,
                     foreign: None,
+                    how,
                 });
             };
             return self.callee_of(body);
@@ -87,17 +121,77 @@ impl Asked<'_, '_> {
                 by_signature: self.fx.c_open(fun),
                 is_method: fun.has_self && fun.of_trait().is_some(),
             }),
+            how: 0,
         })
     }
     /// Those of which `core/lower` knows the instructions.
     fn intrinsic_of(&self, number: u8) -> Option<Intrinsic> {
         use crate::builtin::intr;
+        use crate::target::Arch;
+        let arch = self.fx.g.target.arch;
         Some(match number {
-            intr::SIZE | intr::ALIGN | intr::NEEDS_DROP => Intrinsic::Asks(number as u32),
+            intr::SIZE
+            | intr::ALIGN
+            | intr::NEEDS_DROP
+            | intr::VARIANTS
+            | intr::LANES
+            | intr::UNFIT
+            | intr::AVX => Intrinsic::Asks(number as u32),
+            intr::CONSTS => Intrinsic::AsksProgram(number as u32),
+            intr::OFLOW => Intrinsic::HasChecks(Check::Overflow),
+            intr::UB => Intrinsic::HasChecks(Check::Undefined),
+            intr::DROP => Intrinsic::Drops,
+            intr::SIZE_VAL => Intrinsic::SizeOfValue,
+            intr::ALIGN_VAL => Intrinsic::AlignOfValue,
+            intr::ADD => Intrinsic::Overflowing(Sum::Add),
+            intr::SUB => Intrinsic::Overflowing(Sum::Sub),
+            intr::MUL => Intrinsic::Overflowing(Sum::Mul),
+            intr::ROL | intr::ROR => Intrinsic::Rotates { left: number == intr::ROL },
+            intr::CTPOP..intr::ALOAD => {
+                let what = Unary::ALL[(number - intr::CTPOP) as usize];
+                let routine = match what {
+                    Unary::Floor => Routine::Floor,
+                    Unary::Ceil => Routine::Ceil,
+                    Unary::Trunc => Routine::Trunc,
+                    Unary::RoundTiesEven => Routine::RoundTiesEven,
+                    Unary::Round => Routine::Round,
+                    Unary::CountOnes
+                    | Unary::LeadingZeros
+                    | Unary::TrailingZeros
+                    | Unary::SwapBytes
+                    | Unary::ReverseBits
+                    | Unary::Sqrt
+                    | Unary::Abs => return Some(Intrinsic::Unary(what)),
+                };
+                // SSE2 does not round, wasm not away from zero.
+                match arch {
+                    Arch::Arm64 => Intrinsic::Unary(what),
+                    Arch::Wasm32 if what != Unary::Round => Intrinsic::Unary(what),
+                    _ => Intrinsic::Rounds(routine),
+                }
+            }
+            // wasm has no threads: there core says what they do, as also where a loop is needed.
+            intr::ALOAD..=intr::ACASW if arch == Arch::Wasm32 => return None,
+            intr::AAND..=intr::AUMIN if arch == Arch::X64 => return None,
+            intr::ALOAD => Intrinsic::AtomicLoad,
+            intr::ASTORE => Intrinsic::AtomicStore,
+            intr::ACAS | intr::ACASW => Intrinsic::ComparesAndSwaps,
+            intr::AXCHG..=intr::AUMIN => {
+                use li::Op::*;
+                // Whether a number has a sign says its type.
+                const BY: [li::Op; 9] = [AXCHG, AADD, AAND, AOR, AXOR, AMAX, AMIN, AMAX, AMIN];
+                Intrinsic::Exchanges(BY[(number - intr::AXCHG) as usize])
+            }
+            intr::FENCE | intr::CFENCE => Intrinsic::Fence { only_compiler: number == intr::CFENCE },
+            intr::TYPE_NAME => Intrinsic::TypeName,
+            intr::NUMBER => Intrinsic::Number,
+            intr::HIDE => Intrinsic::Hides,
+            intr::CALLER => Intrinsic::Caller,
             intr::TRANSMUTE => Intrinsic::Transmute,
             intr::DISCR => Intrinsic::Discriminant,
             intr::READ => Intrinsic::Read,
-            intr::OFFSET => Intrinsic::Offset,
+            // `offset` and `arith_offset`.
+            intr::OFFSET..intr::READ => Intrinsic::Offset,
             intr::WADD..=intr::UMUL => {
                 Intrinsic::Wraps([li::Op::WADD, li::Op::WSUB, li::Op::WMUL][(number - intr::WADD) as usize % 3])
             }
@@ -142,7 +236,10 @@ impl Target for Asked<'_, '_> {
             asks_step: crate::builtin::intr::UPCAST as u32,
             word: out(if self.fx.g.pw == 8 { t::U64 } else { t::U32 }),
             pointer_bits: self.fx.g.pw * 8,
-            counts_zeros: crate::ir::un::CTZ,
+            size_of_tail: FSIZE.bits(),
+            align_of_tail: FALIGN.bits(),
+            drop_with_tail: FDROPM.bits(),
+            asks_name: crate::builtin::intr::NAME as u32,
             call_by: [CallBy::FnOnce, CallBy::FnMut, CallBy::Fn].map(|by| out(by.tag())),
         }
     }
@@ -377,6 +474,55 @@ impl Target for Asked<'_, '_> {
     fn callee(&mut self, id: ids::FnId) -> Asks<Callee> {
         self.callee_of(self.fx.g.fn_of_number(id))
     }
+    fn has_checks(&mut self, which: Check) -> Setting {
+        use crate::builtin::intr;
+        use crate::pre::{ASKS, DEPENDS};
+        let fx = &mut *self.fx;
+        let g = fx.g;
+        let wraps = g.opt.has(crate::opt::WRAP);
+        let (flag, setting) = match which {
+            // What the program is made with, also in the library. The own code of a real crate is without these
+            // checks, as that of rustc's std is, but what a program calls of its generic fns has them if it wants to:
+            // see `pre::LAX`.
+            Check::Undefined if crate::inside() || g.in_lib(fx.module) && g.asking() => {
+                (ASKS, Setting::ByInstance(intr::UB as u32))
+            }
+            Check::Undefined => (DEPENDS, Setting::Is(g.ub)),
+            // Programs of a project share the body and may differ in it.
+            Check::Overflow if wraps || crate::project::on() || g.mixes_overflow() => {
+                (DEPENDS, Setting::ByInstance(intr::OFLOW as u32))
+            }
+            Check::Overflow => (DEPENDS, Setting::Is(true)),
+        };
+        fx.b.lib |= flag;
+        setting
+    }
+    /// It is a value of `core::intrinsics::AtomicOrdering`, which stands in this order.
+    fn ordering(&mut self, ty: li::Ty) -> Option<Ordering> {
+        use Ordering::*;
+        match self.fx.g.itself(back(ty)) {
+            Some(Tk::Val(_, n, _)) => [Relaxed, Release, Acquire, AcqRel, SeqCst].get(n as usize).copied(),
+            _ => None,
+        }
+    }
+    /// We do not reorder anything. x86-64 only moves loads before earlier stores.
+    fn needs_fence(&mut self, how: Ordering) -> bool {
+        match self.fx.g.target.arch {
+            crate::target::Arch::Arm64 => true,
+            crate::target::Arch::X64 => how == Ordering::SeqCst,
+            crate::target::Arch::Wasm32 => false,
+        }
+    }
+    fn needs_atomic_load(&mut self, how: Ordering) -> bool {
+        self.fx.g.target.arch != crate::target::Arch::X64 && how != Ordering::Relaxed
+    }
+    fn needs_atomic_store(&mut self, how: Ordering) -> bool {
+        how == Ordering::SeqCst || self.fx.g.target.arch != crate::target::Arch::X64 && how != Ordering::Relaxed
+    }
+    fn location(&mut self, token: u32, in_closure: bool) -> Option<u32> {
+        let g = self.fx.g;
+        (!g.loud || in_closure || !self.fx.b.track).then(|| crate::places::caller(g, g.callpos(token)))
+    }
     fn call_by(&mut self, method: ids::FnId) -> By {
         match Door::text(self.fx.g, Door::func(self.fx.g, method).name) {
             "call" => By::Shared,
@@ -454,7 +600,7 @@ impl Target for Asked<'_, '_> {
         })
     }
     fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body<InToday>) -> Asks<(u32, u32)> {
-        let np = self.fx.cur.map_or(0, |f| self.fx.g.fns[f].np as u32);
+        let np = self.np;
         let g = self.fx.g;
         let (c, args) = self.fx.const_of_lowered(np, back(ty), |b| form::taken(g, b, body));
         Ok((c.bits(), args.bits()))
@@ -480,7 +626,8 @@ impl Target for Asked<'_, '_> {
         1 << self.fx.g.layout(back(ty)).lg
     }
     fn may_transmute(&mut self, from: li::Ty, to: li::Ty) -> Asks<()> {
-        if self.fx.same_skel(back(from), back(to)) {
+        // In std it stands for `transmute_unchecked`, too.
+        if self.fx.g.in_lib(self.fx.module) || self.fx.same_skel(back(from), back(to)) {
             Ok(())
         } else {
             Err(Refused::DifferentSizes)

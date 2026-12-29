@@ -103,7 +103,7 @@ impl<W: Door> Solver<'_, W> {
         let ty = self.ty.shallow(ty);
         match self.ty.raw(ty) {
             TyKind::Ref { to, .. } | TyKind::Ptr { to, .. } => Some((to, false)),
-            TyKind::Adt(adt, tys) if adt == self.lang.box_ => Some((self.ty.item(tys, 0), false)),
+            TyKind::Adt(adt, tys) if Some(adt) == self.lang.box_ => Some((self.ty.item(tys, 0), false)),
             TyKind::Adt(..) | TyKind::Param(_) | TyKind::Assoc(..) | TyKind::Opaque(..) | TyKind::Dyn(..) => {
                 let of = self.lang.deref;
                 if let TyKind::Adt(adt, _) = self.ty.raw(ty) {
@@ -136,7 +136,7 @@ impl<W: Door> Solver<'_, W> {
                     let same = Adj { derefs: 1, auto: Some(mutable), ..Adj::default() };
                     (!self.may_unsize_to_itself(to)).then_some(same)
                 }
-                TyKind::Adt(adt, _) if adt == self.lang.box_ => None,
+                TyKind::Adt(adt, _) if Some(adt) == self.lang.box_ => None,
                 _ => Some(Adj::default()),
             };
             if let Some(quick) = quick {
@@ -274,7 +274,7 @@ impl<W: Door> Solver<'_, W> {
                 ((from || !to) && self.unsizes(x, y)).then_some(Adj { last, ..Adj::default() })
             }
             (TyKind::Adt(p, x), TyKind::Adt(q, y)) if p == q && x.len > 0 && self.unsizes_some(x, y) => {
-                if p == self.lang.box_ {
+                if Some(p) == self.lang.box_ {
                     // Both have the same allocator.
                     let is = self.unsizes(self.ty.item(x, 0), self.ty.item(y, 0))
                         && self.ty.unify(self.ty.item(x, 1), self.ty.item(y, 1));
@@ -559,7 +559,7 @@ impl<W: Door> Solver<'_, W> {
     fn skips_into_iter(&self, ty: Ty, edition: u32) -> bool {
         match self.ty.raw(ty) {
             TyKind::Array(..) => edition < 2021,
-            TyKind::Adt(adt, args) if edition < 2024 && adt == self.lang.box_ => {
+            TyKind::Adt(adt, args) if edition < 2024 && Some(adt) == self.lang.box_ => {
                 matches!(self.ty.kind(self.ty.item(args, 0)), TyKind::Slice(_))
             }
             _ => false,

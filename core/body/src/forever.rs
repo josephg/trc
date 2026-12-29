@@ -45,8 +45,8 @@
 //!
 //! `validate_call`
 //! - functions with `#[rustc_promotable]`: the same [`range`]
-//! - in constants and statics every `const fn` that surely runs: NOT DONE. It is a temporary here, which is wrong if
-//!   the value of the constant refers to it.
+//! - in constants and statics every `const fn` that surely runs. Here its result is a temporary of the constant, and
+//!   those stay as long as the value: see `FnCx::forever`, and `publish.rs` of the evaluator
 
 use crate::{
     check::Check,
@@ -110,6 +110,8 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         match found {
             Ok(at) => return Some(at),
             Err(Not::Constant) => {}
+            // The temporaries of a constant are there as long as its value, whoever refers to them.
+            Err(Not::Told(_)) if self.s.f.forever.is_some() => {}
             Err(Not::Told(missing)) => self.error(missing, tok),
         }
         self.s.out.consts.truncate(first);
@@ -355,6 +357,9 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                     Has::Drop => has.drops,
                 }),
             },
+            // Its value is known when it is evaluated.
+            Const::Block(_) if self.always_has(ty, what) => Ok(true),
+            Const::Block(_) => Err(Missing::ConstantByValue),
             Const::Param(_) | Const::Call { .. } => Ok(true),
             Const::Int(_) | Const::Float(_) | Const::Str(_) | Const::Empty | Const::Format | Const::Ref(_) => Ok(false),
         }

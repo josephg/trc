@@ -2,7 +2,7 @@
 
 use crate::items::*;
 use crate::problem::Missing;
-use crate::token::{Literal, LiteralRead, Symbol, Tok};
+use crate::token::{Literal, LiteralRead, Symbol, Text, Tok};
 use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::env::{Env, Envs};
 use derust_traits::ids::{Crates, Item};
@@ -49,6 +49,12 @@ pub trait Door: Items {
     /// A constant as an argument of a type, if its value is known and a number.
     fn constant_term(&self, _: ConstId) -> Option<Ty> {
         None
+    }
+    /// What a constant is worth that stands in a type of a body, as an argument of a type: the `N * 2` of `[u8; N * 2]`.
+    /// It is a body of its own, which sees the items of the scope but no parameters. What is wrong with it is told by
+    /// whoever implements this. `Err`: this door can't say it yet.
+    fn value_in(&self, _from: ScopeId, _text: &mut Text, _ty: Ty) -> Result<Ty, Missing> {
+        Err(Missing::ConstantOfType)
     }
     fn alias(&self, id: AliasId) -> &Alias;
     fn inherent_impl(&self, id: ImplId) -> &Inherent;
@@ -342,6 +348,10 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn constant_term(&mut self, id: ConstId) -> Option<Ty> {
         self.note(Question::Const(id));
         self.door.constant_term(id)
+    }
+    /// What it asks is noted for the constant, which is a body itself.
+    pub fn value_in(&self, from: ScopeId, text: &mut Text, ty: Ty) -> Result<Ty, Missing> {
+        self.door.value_in(from, text, ty)
     }
     pub fn alias(&mut self, id: AliasId) -> &'w Alias {
         self.note(Question::Alias(id));

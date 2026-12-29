@@ -272,6 +272,8 @@ pub struct FnCx {
     pub uses: Vec<Use>,
     /// Where `borrow_for_call` has lent a constant for ever, and the temporary that it lies in as well.
     pub of_constants: Vec<(InstId, PlaceId)>,
+    /// Of a constant or static: the scope whose temporaries are never dropped, as its value may refer to them.
+    pub forever: Option<ScopeNo>,
     pub mentions: Vec<LocalId>,
     pub outer_paths: Vec<(LocalId, PathId)>,
     pub is_move: bool,
@@ -305,6 +307,7 @@ impl FnCx {
             moved,
             uses,
             of_constants,
+            forever,
             mentions,
             outer_paths,
             is_move,
@@ -322,6 +325,7 @@ impl FnCx {
         moved.clear();
         uses.clear();
         of_constants.clear();
+        *forever = None;
         mentions.clear();
         outer_paths.clear();
         (*id, *parent, *live, *diverges, *moving, *is_move) = (ClosureId(0), ClosureId(0), false, false, false, false);
@@ -1021,7 +1025,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         matches!(self.sol.ty.kind(ty), TyKind::Ref { .. } | TyKind::Ptr { .. }) || self.is_box(ty)
     }
     pub fn is_box(&self, ty: Ty) -> bool {
-        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if adt == self.sol.lang.box_)
+        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if Some(adt) == self.sol.lang.box_)
     }
     /// The facts of an adjustment whose code is written in another way.
     fn fact_adjusts(&mut self, fact: Option<ExprFact>, adj: Adj, from: Ty) {
@@ -1086,7 +1090,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
 
     /// From here on, the local is dropped at the end of scope `scope`, or of the innermost one.
     pub fn schedule(&mut self, local: LocalId, full: bool, scope: Option<ScopeNo>) {
-        if !self.s.f.live {
+        if !self.s.f.live || scope.is_some() && scope == self.s.f.forever {
             return;
         }
         let known = self.s.path[local.index()];
@@ -1640,7 +1644,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         match self.sol.ty.a.terms.kind(ty) {
             TermKind::Primitive(p) => !matches!(p, Primitive::Str | Primitive::Never),
             TermKind::Param(_) => true,
-            TermKind::Adt(adt) => adt != self.sol.lang.box_,
+            TermKind::Adt(adt) => Some(adt) != self.sol.lang.box_,
             // Not told yet: then it is the same whatever it will be. One that was told may be a reference by now.
             TermKind::TypeVar(_) | TermKind::IntVar(_) => self.sol.ty.open_var(ty).is_some(),
             _ => false,

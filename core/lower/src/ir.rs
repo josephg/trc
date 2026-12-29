@@ -323,6 +323,8 @@ pub struct Body<S: Shape> {
     pub gcalls: Vec<(u32, u32, u32)>,
     pub gargs: Vec<Ty>,
     pub told: Vec<Told>,
+    /// From which instruction on the code comes from which token, if `Wanted::notes_lines`.
+    pub lines: Vec<(u32, u32)>,
     pub due: Vec<(u32, u32)>,
     pub nodes: Vec<Node>,
     pub paths: Vec<Path>,
@@ -349,6 +351,7 @@ impl<S: Shape> Default for Body<S> {
             gcalls: Vec::new(),
             gargs: Vec::new(),
             told: Vec::new(),
+            lines: Vec::new(),
             due: Vec::new(),
             nodes: Vec::new(),
             paths: Vec::new(),
@@ -398,6 +401,7 @@ impl<S: Shape> Body<S> {
             gcalls,
             gargs,
             told,
+            lines,
             due,
             nodes,
             paths,
@@ -419,6 +423,7 @@ impl<S: Shape> Body<S> {
         gcalls.clear();
         gargs.clear();
         told.clear();
+        lines.clear();
         due.clear();
         nodes.clear();
         paths.clear();

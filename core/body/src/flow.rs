@@ -671,25 +671,69 @@ impl<W: Door> Check<'_, '_, W> {
 
     // Closures.
 
-    /// The instruction that makes a closure, before its text is read. The cursor is at it, or at brackets around it.
-    pub fn reserve_closure(&mut self) -> (ClosureId, Val) {
+    fn next_closure(&mut self) -> ClosureId {
         if self.sol.s.closures.is_empty() {
             // The body itself has number 0.
-            let unit = self.sol.ty.plain.unit;
-            self.sol.s.closures.push(ClosureSig {
-                item: ClosureItem(0),
-                ty: unit,
-                kind_var: unit,
-                sig_var: unit,
-                holds_var: unit,
-                params: unit,
-                ret: unit,
-                kind: None,
-                mentions: false,
-                tok: 0,
-            });
+            self.add_no_closure(self.sol.ty.plain.unit, 0);
         }
-        let id = ClosureId::new(self.sol.s.closures.len());
+        ClosureId::new(self.sol.s.closures.len())
+    }
+    /// A row for what has instructions of its own and is no closure. `ret`: the type of its value.
+    fn add_no_closure(&mut self, ret: Ty, tok: u32) {
+        let unit = self.sol.ty.plain.unit;
+        self.sol.s.closures.push(ClosureSig {
+            item: ClosureItem(0),
+            ty: unit,
+            kind_var: unit,
+            sig_var: unit,
+            holds_var: unit,
+            params: unit,
+            ret,
+            kind: None,
+            mentions: false,
+            tok,
+        });
+    }
+
+    /// `const { .. }`: its types are found with those of the body around it, but its instructions are a constant's.
+    pub fn begin_const_block(&mut self, first: u32) -> ClosureId {
+        let id = self.next_closure();
+        let ret = self.sol.ty.var();
+        self.add_no_closure(ret, self.here());
+        self.s.done.push(None);
+        let mut f = self.s.new_fn(id);
+        (f.live, f.code.is_constant) = (self.s.f.live, true);
+        f.code.begins = self.place_of(first);
+        self.s.outer.push(std::mem::replace(&mut self.s.f, f));
+        self.s.closure_names.push(self.names_len());
+        self.open_scope();
+        self.s.f.ret = Some(ret);
+        let var = self.sol.ty.var();
+        self.s.f.ret_merge = Some(self.merge(var));
+        self.open_scope();
+        self.s.f.forever = Some(self.scope());
+        id
+    }
+    pub fn end_const_block(&mut self, id: ClosureId, val: Val) -> Val {
+        let first = val.first;
+        self.end_closure(id, val);
+        if self.sol.s.closures[id.index()].mentions {
+            self.error_at(Wrong::VariableInConstant, self.sol.s.closures[id.index()].tok);
+            return self.error_val();
+        }
+        let ty = self.sol.s.closures[id.index()].ret;
+        let op = self.constant(ty, Const::Block(id));
+        if self.s.f.live
+            && let View::Const(at) = op.view()
+        {
+            self.s.f.code.required.push(at)
+        }
+        Val { first, ..self.val(ty, Is::Op(op)) }
+    }
+
+    /// The instruction that makes a closure, before its text is read. The cursor is at it, or at brackets around it.
+    pub fn reserve_closure(&mut self) -> (ClosureId, Val) {
+        let id = self.next_closure();
         let mut at = self.at;
         while matches!(self.s.tape.kind(at), Kind::OpenNone | Kind::OpenParen) {
             at += 1

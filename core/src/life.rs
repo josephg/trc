@@ -1354,60 +1354,6 @@ pub fn of_type(g: &G, x: Def, i: u32) {
         wrong_count(i, crate::wording::kind_of_def(g, x), "", "lifetime", (c, c), n).raise();
     }
 }
-/// Does fn `f` take the lifetimes in the list at `i`, of which there are some? In a path none can be given if some are
-/// known only from the arguments.
-pub fn given(g: &G, f: &Func, i: u32, method: bool) {
-    if !f.is_written() || g.tok(f.sig).kind() != k::LP {
-        return;
-    }
-    let w = W {
-        g,
-        module: ModId::TOP,
-        me: 0,
-        names: vec![],
-        cand: vec![],
-        fresh: 0,
-        lax: true,
-        long: &[],
-        ranks: vec![],
-        all: false,
-        asyn: false,
-        left: vec![],
-    };
-    let life = |q: u32| w.t(q).kind() == k::LIFE;
-    let pe = f.sig + w.t(f.sig).payload();
-    let (early, all) = w.early(f);
-    let (mut some, mut plain, mut q) = (early != all, true, f.sig + 1);
-    while q < pe {
-        let t = w.t(q);
-        if w.t(q + 1).kind() == k::LP && (t.kind() == k::IDENT || t == kw(s::FN)) {
-            q += 2 + w.t(q + 1).payload();
-            continue;
-        }
-        some |= matches!(t, k::AND | k::ANDAND) && !life(q + 1) || t.kind() == k::LIFE && t.payload() == s::UNDERSCORE;
-        plain &= t.kind() != k::IDENT && t.kind() != k::NTO;
-        q += 1;
-    }
-    let mut n = 0;
-    w.heads(i, |p, _| n += life(p) as usize);
-    // For a method rustc only warns. A path in its parameters may have lifetimes that are left out.
-    if method && some && g.mine(i) {
-        g.lint.note(
-            g,
-            i + 1,
-            crate::lint::l::late_bound_lifetime_arguments,
-            "cannot specify lifetime arguments explicitly if late bound lifetime parameters are present".into(),
-        );
-    }
-    if n == early || method && (some || !plain) {
-        return;
-    }
-    if some {
-        fail(i + 1, "cannot specify lifetime arguments explicitly if late bound lifetime parameters are present");
-    }
-    let takes = (early as u32, early as u32);
-    wrong_count(i, crate::wording::kind_of_fn(f), "", "lifetime", takes, n as u32).raise();
-}
 /// Has fn `f` of an impl as many lifetimes that are known early as `tf` of the trait? One is if a bound names it, or a
 /// result without a parameter.
 pub fn same_early(g: &G, tf: &Func, f: &Func) {

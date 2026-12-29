@@ -74,45 +74,6 @@ impl Fx<'_> {
             }
         }
     }
-    /// `e` is `*p`, with `p` a raw pointer: only what is done with that place says whether, and what, there is to
-    /// check.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn note_raw(&mut self, e: E, mut tk: u32) -> E {
-        let V::L(mut p, 0) = e.v() else { return e };
-        if self.cmode || self.unsized_(e.ty()) {
-            return e;
-        }
-        // Where the whole place begins: `(*p).x`.
-        while self.g.tok(tk - 1).kind() == k::LP
-            && !matches!(self.g.tok(tk - 2).kind(), k::IDENT | k::RP | k::RB | k::GT)
-        {
-            tk -= 1;
-        }
-        let old = self.raws.iter().rposition(|x| x.0 == p);
-        // What is not only in raw pointers, as the address of a variable or a reference, and what is one of another
-        // type too, gets a name for this place alone.
-        let own = match rk(p) {
-            TMP | IMM | BIG => false,
-            LOC => {
-                let t = self.sh(self.b.locals[ri(p)].ty);
-                mods(t) == 0 || self.der(t).0 <= MUTREF
-            }
-            _ => true,
-        };
-        if own || old.is_some_and(|i| self.raws[i].1 != e.ty()) {
-            p = self.e1(op::PADD, t::UNIT, p, 0);
-        } else if let Some(i) = old {
-            self.raws[i].2 = tk;
-            return e;
-        }
-        // Places are used soon.
-        if self.raws.len() == 64 {
-            self.raws.drain(..32);
-        }
-        self.raws.push((p, e.ty(), tk));
-        E::new(e.ty(), V::L(p, 0))
-    }
     /// The place at `p`, of type `ty`, is borrowed, or read or written: is it behind a raw pointer, and that a good
     /// one?
     #[cold]

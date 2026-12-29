@@ -26,7 +26,7 @@ use table::{Found, Table};
 
 #[path = "door/body.rs"]
 mod body;
-pub use body::NotShown;
+pub use body::{Around, Constant, NotShown};
 #[path = "door/numbers.rs"]
 mod numbers;
 #[path = "door/opaque.rs"]
@@ -94,6 +94,8 @@ pub struct Answers {
     defaults: Found<(Defaults, u32), Option<Scheme>>,
     in_scope: Found<body::WithName, Vec<ids::TraitId>>,
     bodies: Table<body::Entered>,
+    /// The expressions of constants, in the order in which they came.
+    constants: table::Row<body::Entered>,
     /// By the module of the block.
     blocks_in_bodies: Table<body::Scope>,
     /// What is behind opaque types of this crate, from the bodies that say it.
@@ -204,6 +206,7 @@ impl Answers {
             defaults: Found::new(),
             in_scope: Found::new(),
             bodies: Table::new(),
+            constants: table::Row::new(),
             blocks_in_bodies: Table::new(),
             hidden: Table::new(),
             later: Mutex::default(),
@@ -232,21 +235,43 @@ fn item_at(g: &G, path: &str) -> Option<u32> {
     }
     let (home, name) = path.rsplit_once("::")?;
     let name = g.syms.find(name)?;
-    let is_home = |m: ModId| g.in_lib(m) && g.path_of(g.real(m)) == home;
-    let mut traits = TraitId::at(0).run(g.base.traits.bits());
-    let mut adts = AdtId::at(0).run(g.base.adts.bits());
+    let is_home = |m: ModId| (g.in_lib(m) || g.old.making) && g.path_of(g.real(m)) == home;
+    let mut traits = TraitId::at(0).run(g.traits.len() as u32);
+    let mut adts = AdtId::at(0).run(g.adts.len() as u32);
     let of_trait = traits.find(|t| g.traits[*t].name == name && is_home(g.traits[*t].module));
     let mut of_adt = || adts.find(|a| g.adts[*a].name == name && is_home(g.adts[*a].module));
     of_trait.map(|t| t.bits()).or_else(|| of_adt().map(|a| a.bits()))
 }
 
+/// The answers at each stage of the declarations: what is told while they are read, for a constant that one of them
+/// needs, is not all that there is. The last ones are for the bodies.
+#[derive(Default)]
+pub struct Doors([std::sync::OnceLock<Option<Box<Answers>>>; 5]);
+
 impl G {
-    /// Can the new parts work for this crate at all? Once all its declarations are read.
+    fn door_now(&self) -> &std::sync::OnceLock<Option<Box<Answers>>> {
+        &self.doors.0[self.ready.peek() as usize + self.sigs.peek() as usize]
+    }
+    /// Can the new parts work for this crate at all?
     pub fn has_door(&self) -> bool {
-        self.door.get_or_init(|| Answers::new(self).map(Box::new)).is_some()
+        self.door_now().get_or_init(|| Answers::new(self).map(Box::new)).is_some()
     }
     #[inline]
     fn answers(&self) -> &Answers {
-        self.door.get().and_then(|d| d.as_deref()).expect("`has_door` comes first")
+        self.door_now().get().and_then(|d| d.as_deref()).expect("`has_door` comes first")
+    }
+    /// The fields of `a` are there, unless they are just being read.
+    fn with_fields(&self, a: AdtId) -> &Adt {
+        if self.adts[a].state == FieldsAre::Unread {
+            crate::fields::need(self, a);
+        }
+        &self.adts[a]
+    }
+    /// The signature of `f` is there.
+    fn with_signature(&self, f: FnId) -> &Func {
+        if !self.sigs.peek() {
+            crate::decls::early_sig(self, f);
+        }
+        &self.fns[f]
     }
 }

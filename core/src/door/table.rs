@@ -2,6 +2,7 @@
 use derust_traits::arena::Arena;
 use derust_traits::shared::{Entered, SharedIds};
 use std::hash::{BuildHasher, BuildHasherDefault, Hash};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::OnceLock;
 
 /// By number. In a project the crates have their numbers far apart, and each asks for few of those of the others, so
@@ -50,6 +51,23 @@ impl<T> Table<T> {
     fn place(i: u32) -> Place {
         let page = i as usize / Self::PAGE;
         Place { part: page / Self::PART, page: page % Self::PART, row: i as usize % Self::PAGE }
+    }
+}
+
+/// In the order in which they come.
+pub struct Row<T>(Table<T>, AtomicU32);
+impl<T> Row<T> {
+    pub fn new() -> Self {
+        Row(Table::new(), AtomicU32::new(0))
+    }
+    /// `make` gets the number, which is given back.
+    pub fn add(&self, make: impl FnOnce(u32) -> T) -> u32 {
+        let n = self.1.fetch_add(1, Relaxed);
+        self.0.get(n, || make(n));
+        n
+    }
+    pub fn get(&self, n: u32) -> &T {
+        self.0.there(n).expect("`add` gave this number")
     }
 }
 

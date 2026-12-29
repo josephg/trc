@@ -47,6 +47,8 @@ pub(crate) struct State {
     pub parts: Vec<Value>,
     pub args: Vec<(Ref, Ty)>,
     pub arg_types: Vec<Ty>,
+    /// By fn: which constant a `const { .. }` is, and its arguments, see `Target::evaluate`.
+    pub blocks: Vec<Option<(u32, u32)>>,
 }
 
 /// What has been made of a body.
@@ -70,6 +72,10 @@ pub struct Wanted<'a> {
     pub checks_pointers: bool,
     /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
     pub names_constants: bool,
+    /// It is no fn but computes the value of a constant or static, which its first local holds at the end.
+    pub is_initializer: bool,
+    /// `Body::lines` is wanted.
+    pub notes_lines: bool,
 }
 
 impl<S: Shape> Default for Lowerer<S> {
@@ -96,12 +102,22 @@ impl<S: Shape> Lowerer<S> {
             self.bodies.resize_with(count, Body::default);
         }
         target.begin(wanted.code, wanted.params)?;
-        for n in 0..count {
+        self.s.blocks.clear();
+        self.s.blocks.resize(count, None);
+        // What `const { .. }` is comes before the fns that name it, which stand before it.
+        let is_block = |n: &usize| wanted.code.fns[*n].is_constant;
+        for n in (0..count).rev().filter(is_block).chain((0..count).filter(|n| !is_block(n))) {
             // Hardly ever a variable changes between the place where its value is taken and the one where it is used.
             // Then the fn is written once more, with a copy of each such value.
             if self.function(target, wanted, n, false)? == Changed::Yes {
                 self.twice += 1;
                 self.function(target, wanted, n, true)?;
+            }
+            if is_block(&n) {
+                let ty = *wanted.code.fns[n].signature.last().ok_or(Refused::NotAType)?;
+                let row = self.s.rows.of(target, ty)?;
+                let ty = self.s.rows.row(row).ty;
+                self.s.blocks[n] = Some(target.evaluate(ty, &mut self.bodies[n])?);
             }
         }
         Ok(Lowered { bodies: &mut self.bodies[..count] })
@@ -137,12 +153,14 @@ impl<S: Shape> Lowerer<S> {
             overflow: wanted.overflow,
             checks_pointers: wanted.checks_pointers,
             names_constants: wanted.names_constants,
+            notes_lines: wanted.notes_lines,
             is_constant: false,
             t: target,
             s: &mut self.s,
             k: known,
         };
-        pass.run(fun.signature.last().copied().unwrap_or(wanted.ret))?;
+        let ret = fun.signature.last().copied().unwrap_or(wanted.ret);
+        pass.run(ret, if n == 0 { wanted.is_initializer } else { fun.is_constant })?;
         let changed = pass.changed;
         self.moved += self.s.order.moved as usize;
         Ok(changed)
@@ -188,13 +206,14 @@ pub(crate) struct Pass<'a, T: Target> {
     pub is_constant: bool,
     pub t: &'a mut T,
     pub names_constants: bool,
+    pub notes_lines: bool,
     pub s: &'a mut State,
     pub w: Writer<'a, T::Shape>,
     pub k: &'a Known,
 }
 
 impl<'a, T: Target> Pass<'a, T> {
-    fn run(&mut self, ret: Term) -> Res<()> {
+    fn run(&mut self, ret: Term, is_initializer: bool) -> Res<()> {
         self.survey()?;
         // A body that was refused may have left some.
         self.s.args.clear();
@@ -203,7 +222,12 @@ impl<'a, T: Target> Pass<'a, T> {
         self.s.values.resize(self.fun.insts.len(), Value::NONE);
         let ret = self.row_of(ret)?;
         self.ret = Some(ret);
-        self.begin_params(ret)?;
+        if is_initializer {
+            self.w.b.ret = self.k.unit;
+            self.ret_at = Some(self.w.new_memory(self.s.rows.row(ret).ty));
+        } else {
+            self.begin_params(ret)?;
+        }
         self.find_captures()?;
         self.entry = self.w.position();
         self.find_flags()?;
@@ -224,6 +248,9 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             if self.w.dead {
                 continue;
+            }
+            if self.notes_lines {
+                self.note_line();
             }
             self.step(self.fun.insts[inst as usize])?;
             self.go_on();
@@ -532,9 +559,23 @@ impl<'a, T: Target> Pass<'a, T> {
         Ok(())
     }
 
+    /// Where the instruction that is written stands in the text, 0 for one that nobody wrote.
+    pub fn token(&self) -> u32 {
+        self.fun.at.get(self.inst as usize).copied().unwrap_or(0)
+    }
     pub fn tell(&mut self, kind: u32) {
-        let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
+        let token = self.token();
         self.w.tell(token, kind);
+    }
+    fn note_line(&mut self) {
+        let (token, position) = (self.token(), self.w.position());
+        let lines = &mut self.w.b.lines;
+        if token == 0 || lines.last().is_some_and(|last| last.1 == token) {
+            return;
+        }
+        // Nothing came of the instruction before.
+        lines.pop_if(|last| last.0 == position);
+        lines.push((position, token));
     }
 
     fn return_(&mut self, x: Inst, a: Operand) -> Res<()> {
@@ -738,6 +779,10 @@ impl<'a, T: Target> Pass<'a, T> {
         }
         if row.class == Class::Unit {
             return Ok(Way::One(self.w.number(matches!(op, Out::EQ | Out::LE | Out::GE) as i64)));
+        }
+        // By address, then by what comes with it.
+        if let (Way::Two(at, tail), Way::Two(other, other_tail)) = (left.way, right.way) {
+            return Ok(Way::One(self.compare(op, (tail, at), (other_tail, other), false)));
         }
         let (left, right) = (self.one(left)?, self.one(right)?);
         Ok(Way::One(if op == Out::REM && row.scalar & FLOAT != 0 {

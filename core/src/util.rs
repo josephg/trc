@@ -391,44 +391,9 @@ impl<const N: usize> Default for Settled<N> {
     }
 }
 impl<const N: usize> Settled<N> {
-    /// From where on to look for notes about instruction `n` and later.
-    pub fn before(&mut self, n: u32) -> [u32; N] {
-        while self.marks.last().is_some_and(|m| m.0 > n) {
-            self.marks.pop();
-        }
-        self.marks.last().map_or([0; N], |m| m.1)
-    }
-    /// All notes in the lists, which are so long, are about instructions below `n`: the last that `before` was asked
-    /// for.
-    pub fn set(&mut self, n: u32, lens: [usize; N]) {
-        let lens = lens.map(|x| x as u32);
-        match self.marks.last_mut() {
-            Some(m) if m.0 == n => m.1 = lens,
-            _ => self.marks.push((n, lens)),
-        }
-    }
-    /// List `k` has a new note at `i`, not at its end.
-    pub fn inserted(&mut self, k: usize, i: usize) {
-        for m in &mut self.marks {
-            m.1[k] = m.1[k].min(i as u32);
-        }
-    }
     pub fn clear(&mut self) {
         self.marks.clear();
     }
-}
-/// Keeps of the entries from number `from` on those that `keep` holds for.
-pub fn retain_from<T: Copy>(l: &mut Vec<T>, from: u32, mut keep: impl FnMut(&T) -> bool) {
-    let mut to = from as usize;
-    // Only so often, or it would be as slow as looking at all of them.
-    debug_assert!(l.len() > 1000 || l[..to].iter().all(&mut keep));
-    for i in to..l.len() {
-        if keep(&l[i]) {
-            l[to] = l[i];
-            to += 1;
-        }
-    }
-    l.truncate(to);
 }
 
 /// Something that is told once, by whoever finds it out. Until then it is what it was made with.

@@ -20,8 +20,6 @@ pub mod pn {
     pub const ZERO: u32 = 2;
     pub const EXPLICIT: u32 = 11;
     pub const INDEX: u32 = 12;
-    pub const END: u32 = 13;
-    pub const START: u32 = 14;
     pub const ORDER: u32 = 15;
     /// The text stands there: all of it | what `assert!` was given.
     pub const TEXT: u32 = 18;

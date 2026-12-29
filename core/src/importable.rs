@@ -367,17 +367,6 @@ pub fn to_import(g: &G, traits: &[TraitId], name: &str, tok: u32) -> Vec<Remark>
     remarks
 }
 
-/// The same, but of a constant without its value.
-pub fn place_without_value(g: &G, def: Def) -> Option<Labelled> {
-    let place = place_of(g, def, String::new())?;
-    let extent = if dk(def) == d::CONST {
-        Extent::Definition
-    } else {
-        place.extent
-    };
-    Some(Labelled { extent, ..place })
-}
-
 /// Notes about what there is but cannot be used.
 fn inaccessible(g: &G, found: &[Candidate]) -> Vec<Remark> {
     let place = |x: &Candidate, label: String| place_of(g, x.def, label);

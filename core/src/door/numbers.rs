@@ -21,6 +21,24 @@ pub enum ImplRow {
     Derived(AdtId, TraitId),
 }
 
+/// What has a body: its number is that of the scope in which names in it are looked up, too.
+pub enum BodyRow {
+    Fn(FnId),
+    /// The expression of a constant, static, length and the like, by its place in `Answers::constants`.
+    Constant(u32),
+}
+pub fn body_row(id: bi::BodyId) -> BodyRow {
+    let Marked { mark, row } = Marked::new(id.0);
+    match mark {
+        0 => BodyRow::Fn(FnId::at(row)),
+        1 => BodyRow::Constant(row),
+        _ => unreachable!("a body has no such number"),
+    }
+}
+pub fn of_constant(row: u32) -> bi::BodyId {
+    bi::BodyId(marked(1, row))
+}
+
 fn marked(mark: u32, row: u32) -> u32 {
     mark << MARK | row
 }

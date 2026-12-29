@@ -12,7 +12,7 @@ use crate::types::{ClosureItem, OpaqueId, Ty, Tys};
 use derust_traits::reads::Read;
 
 id!(
-    /// A closure of this body, by its place in `Code::fns`; 0 is the body itself and no closure.
+    /// A closure or `const { .. }` of this body, by its place in `Code::fns`; 0 is the body itself.
     ClosureId,
     LocalId,
     PlaceId,
@@ -338,6 +338,8 @@ pub enum Const {
     /// Of a type without content: `()`, the name of a function, a struct without fields, a closure without captures.
     Empty,
     Item(ConstId, Tys),
+    /// `const { .. }`: `Code::fns` has what computes it.
+    Block(ClosureId),
     /// A constant parameter.
     Param(Ty),
     /// What `format_args!` makes, without operands.
@@ -448,6 +450,7 @@ impl FnCode {
             signature,
             told,
             required,
+            is_constant,
         } = self;
         insts.clear();
         at.clear();
@@ -460,7 +463,7 @@ impl FnCode {
         signature.clear();
         told.clear();
         required.clear();
-        (*params, *kind, *closure, *begins) = (0, None, None, 0);
+        (*params, *kind, *closure, *begins, *is_constant) = (0, None, None, 0, false);
     }
     /// How many drops only a flag can tell of.
     pub fn flags(&self) -> usize {
@@ -478,7 +481,7 @@ impl FnCode {
     }
 }
 
-/// The code of the body itself or of one closure.
+/// The code of the body itself, of one closure or of one `const { .. }`.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct FnCode {
     pub insts: Vec<Inst>,
@@ -512,11 +515,13 @@ pub struct FnCode {
     /// The constants with arguments that it names where something gets to, whether or not an instruction needs them.
     /// For whatever types it is made, they must have a value. rustc: `required_consts`.
     pub required: Vec<ConstIx>,
+    /// It is no closure but the value of `const { .. }`, for which `Const::Block` stands. `signature` has its type.
+    pub is_constant: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Code {
-    /// The body, then its closures.
+    /// The body, then its closures and `const { .. }`, each behind the one that it stands in.
     pub fns: Vec<FnCode>,
     pub locals: Vec<Local>,
     pub places: Vec<Place>,

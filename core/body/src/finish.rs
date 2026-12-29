@@ -116,7 +116,7 @@ impl<W: Door> Check<'_, '_, W> {
             let mut code = std::mem::take(&mut done.code);
             code.told = told;
             let pieces: Vec<_> = done.moved.iter().map(|m| m.insts).collect();
-            code.closure = (id > 0).then(|| self.sol.s.closures[id].item);
+            code.closure = (id > 0 && !code.is_constant).then(|| self.sol.s.closures[id].item);
             code.order = crate::drops::in_order(code.insts.len() as u32, &pieces);
             debug_assert_eq!(crate::guards::leads_back(&done, &code, &self.s.out.cases), None, "a jump leads back");
             self.s.out.fns.push(code);
@@ -193,6 +193,12 @@ impl<W: Door> Check<'_, '_, W> {
     fn settle_closures(&mut self) {
         for id in std::mem::take(&mut self.s.ended) {
             // BACK: what a closure takes hangs on copy or move, so on all types.
+            if let Some(done) = &mut self.s.done[id.index()]
+                && done.code.is_constant
+            {
+                done.code.signature = vec![self.sol.s.closures[id.index()].ret];
+                continue;
+            }
             let kind = self.captures(id);
             let kind = match self.sol.s.closures[id.index()].kind {
                 Some(kind) => kind,
@@ -473,7 +479,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn settle_operator(&mut self, late: LateBin) {
         let LateBin { f, call, op, lhs, rhs, callee, fact, sides } = late;
-        if !self.is_scalar(lhs) || !self.is_scalar(rhs) {
+        if !self.built_in(op, lhs, rhs) {
             return;
         }
         let list = self.inst(f, call).a as usize;

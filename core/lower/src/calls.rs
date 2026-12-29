@@ -59,6 +59,10 @@ impl<T: Target> Pass<'_, T> {
                     return self.clone_of(ret);
                 }
                 let inst = self.emit(target, ret, CallAs::PLAIN)?;
+                if callee.how != 0 {
+                    let at = self.w.b.inst(inst).b;
+                    self.w.b.extra[at as usize] |= callee.how;
+                }
                 self.tell_call(inst, callee.told);
                 Ok(())
             }
@@ -76,7 +80,7 @@ impl<T: Target> Pass<'_, T> {
     /// Instruction `inst` is a call whose place the called fn may tell.
     fn tell_call(&mut self, inst: u32, kind: Option<u32>) {
         if let Some(kind) = kind {
-            let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
+            let token = self.token();
             self.w.tell_at(inst, token, kind);
         }
     }

@@ -142,15 +142,6 @@ impl Fx<'_> {
         })
         .raise()
     }
-    /// Fails: `found`, which the path from `start` leads to, has generic arguments and a name behind them, but is no
-    /// type.
-    #[cold]
-    pub(super) fn no_type_for_arguments(&mut self, start: u32, found: Def) -> ! {
-        if found.is_none() {
-            self.not_found(start, "type");
-        }
-        fail(start, "generic arguments on something that is not a type")
-    }
     /// Fails: `name` at `q` leads nowhere from the type `ty`, and which trait is meant is not said.
     fn no_type_in(&self, ty: Ty, q: u32, name: &str) -> ! {
         let g = self.g;
@@ -211,12 +202,6 @@ impl Fx<'_> {
         let name = self.g.tok(q).payload();
         let param = self.psc.iter().rev().find(|param| param.0 == name)?;
         Some(param.1).filter(|ty| self.is_type_param(*ty))
-    }
-    /// What the path `start..end` names among the types and modules, or `Def::NONE`.
-    pub(super) fn path_as_type(&self, start: u32, end: u32) -> Def {
-        let first = start + (self.g.tok(start) == k::PATH) as u32;
-        let rest = (first + 2..end).step_by(2);
-        rest.fold(self.first_of_path(first), |found, q| self.step_into(found, self.g.tok(q).payload()))
     }
     /// Fails: `Self` at `q` is used as a value or as a pattern with parentheses, and has braces or variants.
     #[cold]
@@ -534,82 +519,6 @@ impl Fx<'_> {
             }
         }
         fail(crate::spans::untyped_let(g, q).unwrap_or(q), "type annotations needed")
-    }
-    /// Fails: the label at `q` belongs to no loop or block around it, or to one outside of the closure it is in.
-    #[cold]
-    pub(super) fn no_label(&self, q: u32) -> ! {
-        let g = self.g;
-        let name = g.name(g.tok(q).payload());
-        let mut p = if q < crate::X0 { q } else { 0 }; // A macro does not see the labels around it.
-        while !matches!(g.tok(p).kind(), k::EOF) && g.tok(p) != kw(s::FN) && p > 2 {
-            p -= 1;
-            if g.tok(p) == g.tok(q) && g.tok(p + 1) == k::COLON {
-                CompileError::new(q, format!("use of unreachable label `'{name}`"))
-                    .with_code(767)
-                    .raise();
-            }
-            if matches!(g.tok(p).kind(), k::RP | k::RB | k::RC | k::NTC) {
-                p = crate::attr::open_of(g, p);
-            }
-        }
-        fail(q, format!("use of undeclared label `'{name}`"))
-    }
-    /// Fails: `given` has no field `name`, which is at the cursor, nor has the type `ty` that it leads to.
-    #[cold]
-    pub(super) fn no_such_part(&mut self, given: E, ty: Ty, name: u32, is_number: bool) -> ! {
-        let g = self.g;
-        let shown = self.tn(self.sh(given.ty()));
-        if !is_number {
-            self.no_plain_field(ty);
-            self.no_method_as_field(given, &shown);
-        }
-        let name = if is_number {
-            name.to_string()
-        } else {
-            g.name(name).to_string()
-        };
-        let error = CompileError::new(self.p, format!("no field `{name}` on type `{shown}`"));
-        self.with_similar_field(given, self.p, &name, error).raise()
-    }
-    /// Fails if type `ty`, which has no such field, never has fields.
-    #[cold]
-    pub(super) fn no_plain_field(&self, ty: Ty) {
-        let ty = self.sh(ty);
-        let at = self.p;
-        if (is_int(ty) || self.is_flo(ty) || matches!(ty, t::BOOL | t::CHAR)) || matches!(self.lk_any(ty), Lt::IntVar) {
-            let msg = format!("`{}` is a primitive type and therefore doesn't have fields", self.tn(ty));
-            CompileError::new(at, msg).with_code(610).raise();
-        }
-    }
-    /// Fails: the struct or variant `ty` is made at `start` without some of its `n` fields from `fields` on.
-    #[cold]
-    pub(super) fn not_filled(&self, start: u32, ty: Ty, fields: FieldId, n: u32, given: &dyn Fn(u32) -> bool) -> ! {
-        let hidden = |i: u32| {
-            let vis = self.g.fields[fields.nth(i)].vis;
-            !given(i) && (vis.leaks() || !self.g.sees(vis.module(), self.module))
-        };
-        if (0..n).any(hidden) {
-            let msg = format!("cannot construct `{}` with struct literal syntax due to private fields", self.tn(ty));
-            fail(start, msg);
-        }
-        let missing: Vec<String> = self.names_of(fields, n, given);
-        let list = match &missing[..] {
-            [one] => format!("field {one}"),
-            [first, second] => format!("fields {first} and {second}"),
-            [first, second, third] => format!("fields {first}, {second} and {third}"),
-            [first, second, third, more @ ..] => {
-                let plural = if more.len() == 1 { "" } else { "s" };
-                format!("fields {first}, {second}, {third} and {} other field{plural}", more.len())
-            }
-            [] => "fields".into(),
-        };
-        let msg = format!("missing {list} in initializer of `{}`", self.tn(ty));
-        CompileError::new(start, msg).with_code(63).raise()
-    }
-    /// The names of those of the `n` fields from `fields` on that are not `given`.
-    pub(super) fn names_of(&self, fields: FieldId, n: u32, given: &dyn Fn(u32) -> bool) -> Vec<String> {
-        let name = |i: u32| self.g.name(self.g.fields[fields.nth(i)].name);
-        (0..n).filter(|i| !given(*i)).map(|i| format!("`{}`", name(i))).collect()
     }
 }
 

@@ -39,6 +39,9 @@ pub(super) fn library<C: Gen + 'static>(g: &G, job: &Job, threads: usize) -> &'s
             }
         }
     }
+    if g.core_tells == crate::opts::CoreTells::Counts {
+        eprint!("{}", g.core_tally.told());
+    }
     fx::opaque::ends(g);
     let base = job.base.as_ref();
     let mut lib = image::save(g, base, threads, job.trusted() || job.o.repro, job.trusted());

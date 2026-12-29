@@ -113,14 +113,6 @@ pub fn item_attrs(g: &G, p: u32) -> (u32, Attributes) {
     }
     attrs1(g, p, 1, Attributes::default())
 }
-/// The same before a statement.
-pub fn stmt_attrs(g: &G, p: u32) -> (u32, Attributes) {
-    let r = item_attrs(g, p);
-    if r.1.foreign() && !g.item_at(r.0) {
-        unknown(g, p, false);
-    }
-    r
-}
 /// The same before a variant, where there may be `#[default]`.
 pub fn variant_attrs(g: &G, p: u32) -> (u32, Attributes) {
     if g.tok(p + 1) == k::BANG {
