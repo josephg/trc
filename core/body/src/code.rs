@@ -185,6 +185,19 @@ impl Inst {
     /// `const fn` may use.
     pub const OF_PATTERN: u8 = 1;
 
+    /// May it panic, or does it leave its scope? Arithmetic counts that rustc checks: too large, or divided by zero.
+    pub fn can_leave(&self) -> bool {
+        match self.op {
+            // What there is to drop has to be known where it rests, too.
+            Op::Call | Op::Exit | Op::Return | Op::Yield | Op::Bounds => true,
+            Op::Bin => matches!(
+                BinOp::of_byte(self.flags),
+                Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr)
+            ),
+            Op::Un => self.flags == Inst::NEGATE,
+            _ => false,
+        }
+    }
     /// With all but the kind and the type left empty.
     pub fn of(op: Op, ty: Ty) -> Inst {
         Inst { op, flags: 0, n: 0, ty, a: 0, b: 0 }

@@ -415,7 +415,8 @@ impl Finder<'_> {
         // What a panic drops, and a way out.
         let unwind = &self.fun.unwind;
         let due = unwind.partition_point(|(from, _)| *from <= inst).checked_sub(1);
-        let may_panic = !matches!(x.op, Op::Exit | Op::Return | Op::Yield | Op::Jump | Op::Nop);
+        let has_own = matches!(x.op, Op::Exit | Op::Return | Op::Yield);
+        let may_panic = !has_own && (x.can_leave() || x.op == Op::Drop);
         if let Some(due) = due.filter(|_| may_panic) {
             self.chain(unwind[due].1, usize::MAX, &mut name)
         }
