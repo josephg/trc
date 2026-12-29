@@ -77,7 +77,6 @@ impl Fx<'_> {
             std::mem::swap(&mut self.b, &mut c.body);
             self.b.ltres = std::mem::take(&mut c.body.ltres);
             self.p = c.tok;
-            self.unsolved();
             self.settle_calls();
             let k = &g.consts[c.c];
             k.ty.set(ty);

@@ -25,10 +25,6 @@ impl<'g> Fx<'g> {
     pub(super) fn kty(k: u8) -> Ty {
         if k & 4 != 0 { t::I8 } else { t::U8 }.nth((k & 3) as u32)
     }
-    /// The type of the discriminant of an enum, if that has 128 bits: it is at the beginning.
-    pub(crate) fn wide_disc(&self, ty: Ty) -> Option<Ty> {
-        self.g.adts[self.adt_of(ty)?].int_type().filter(|t| wide::is_wide(*t))
-    }
     /// Makes what is at `ds`, of type `ty`, the variant `x`, if it is one. The fields may be written before or after
     /// that.
     pub(super) fn tag(&mut self, x: Def, ds: Dst, ty: Ty) {

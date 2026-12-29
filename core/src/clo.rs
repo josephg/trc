@@ -707,30 +707,6 @@ impl Fx<'_> {
             self.note(r, 0, if m == MUTREF { WRITE } else { READ }, ty, r);
         }
     }
-    fn is_raw(&self, t: Ty) -> bool {
-        let t = self.sh(t);
-        mods(t) != 0 && self.der(t).0 > MUTREF
-    }
-    /// `e` is a raw pointer that is followed, or a reference that `transmute` makes another of: what it points to,
-    /// maybe as another type, is no place in a variable that is captured. That is only what its address was taken of.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn raw_value(&mut self, e: E) -> E {
-        let S(p) = e.v() else { return e };
-        let own = match rk(p) {
-            TMP => {
-                let i = &self.b.insts[ri(p)];
-                matches!(i.op(), op::CALL | op::CALLG) || i.op() == op::LOAD && self.is_raw(i.ty)
-            }
-            LOC => self.is_raw(self.b.locals[ri(p)].ty),
-            _ => true,
-        };
-        if own {
-            return e;
-        }
-        let z = self.imm(0);
-        E::new(e.ty(), S(self.e2(op::OR, t::USIZE, p, z)))
-    }
     /// The place at `r + off` is used, by means of the reference `by`.
     fn note(&mut self, r: Ref, off: u32, mode: u8, ty: Ty, by: Ref) {
         if self.incl {
@@ -789,15 +765,6 @@ impl Fx<'_> {
             _ => {}
         }
     }
-    /// Instruction `r`, or the last one, reads without moving.
-    #[cold]
-    pub(super) fn peek_at(&mut self, r: Option<Ref>) {
-        let i = match r {
-            Some(r) if rk(r) == TMP => ri(r) as u32,
-            _ => self.pos().wrapping_sub(1),
-        };
-        self.notes.peeks.push(i);
-    }
     /// Instruction `r` gives the address of a field whose place depends on the object that it is.
     #[cold]
     pub(super) fn note_end(&mut self, r: Ref) {
@@ -847,28 +814,6 @@ impl Fx<'_> {
     // ------------------------------------------------------------ captures
 
     // ------------------------------------------------------------ end of the enclosing fn
-    /// Notes a call of `simd_*` for `check_simds`. The cursor is behind it.
-    #[cold]
-    pub(super) fn note_simd(&mut self, fun: &Func, gv: u32) {
-        let g = self.g;
-        // rustc looks at them when it makes code, and for a constant it makes none.
-        if self.cur.is_none() || !g.name(fun.name).starts_with("simd_") {
-            return;
-        }
-        // Back to the parentheses, and in front of these to the name.
-        let end = self.p - 1;
-        let mut q = end - 1;
-        while g.tok(q).kind() != k::LP || q + g.tok(q).payload() != end {
-            q -= 1;
-        }
-        let name = (q.saturating_sub(64)..q)
-            .rev()
-            .find(|q| g.tok(*q) == tok(k::IDENT, fun.name))
-            .unwrap_or(q);
-        self.room
-            .simds
-            .push((fun.name, self.room.ltl[gv as usize..][..fun.np as usize].to_vec(), name));
-    }
     /// Publishes the closures of the fn, now that all types are known.
     #[inline(never)]
     pub(super) fn finish_closures(&mut self) {
@@ -936,7 +881,6 @@ impl Fx<'_> {
             std::mem::swap(&mut self.b, &mut c.body);
             self.b.ltres = std::mem::take(&mut c.body.ltres);
             self.p = c.tok;
-            self.unsolved();
             self.settle_calls();
             self.b.settle(g);
             if !self.b.arrs.is_empty() {

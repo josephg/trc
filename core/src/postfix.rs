@@ -65,14 +65,6 @@ impl<'g> Fx<'g> {
             },
         }
     }
-    /// In a constant: a value of type `ty` is made of something else. If there are none, that is an error as it runs.
-    #[cold]
-    pub(crate) fn never_read(&mut self, ty: Ty) {
-        let ty = self.sh(ty);
-        if !self.dead && !self.of_lib() && self.conc(ty) && mods(ty) == 0 && self.g.lx(ty).un {
-            self.raw(op::TRAP, Trap::NoValue.into(), t::UNIT, 0, 0);
-        }
-    }
     pub(super) fn chk(&mut self, o: Op, a: Ref, b: Ref, kind: u32) {
         if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) {
             if (x as u64) < y as u64 || o == op::CHKLE && x == y {

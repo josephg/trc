@@ -2,7 +2,7 @@
 //! without it does not pay. What is not certain is no
 //! finding: a false alarm is worse than none. The levels come from lint.rs.
 use super::*;
-use crate::lint::{close, l, open, Doubt};
+use crate::lint::{l, Doubt};
 
 /// Notes a finding.
 #[cold]
@@ -17,135 +17,6 @@ fn before_operand(t: u32) -> bool {
 }
 
 impl Fx<'_> {
-    pub(super) fn listens(&self, q: u32) -> bool {
-        !self.dead && !self.cmode && !self.g.old.making && self.g.mine(q)
-    }
-    /// Fn `fun` of the library is called, one that a lint is about; its arguments are queued from `base` on.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn looked(&mut self, fun: &Func, base: usize, gv: u32) {
-        let (g, end) = (self.g, self.p - 1);
-        if g.tok(end).kind() != k::RP || !self.listens(end) {
-            return;
-        }
-        let from = open(g, end);
-        let ty = if fun.np == 0 { Ty::NONE } else { self.ltl[gv as usize] };
-        // The number of pointers that may not be null.
-        let ptrs = match g.name(fun.name) {
-            "drop" | "drop_in_place" => {
-                self.sures.push((from - 1, Doubt::Undropped, ty, 0, 0));
-                0
-            }
-            "discriminant" => {
-                self.sures.push((from - 1, Doubt::NoEnum, ty, 0, 0));
-                0
-            }
-            "variant_count" => {
-                self.sures.push((end, Doubt::Counted, ty, 0, 0));
-                0
-            }
-            "null" | "null_mut" => {
-                self.nulls.push(end);
-                0
-            }
-            "read" | "read_unaligned" | "replace" | "write" | "write_bytes" | "write_unaligned" | "from_raw_parts"
-            | "from_raw_parts_mut" => 1,
-            "copy" | "copy_nonoverlapping" | "swap" | "swap_nonoverlapping" => 2,
-            "as_chunks"
-            | "as_chunks_mut"
-            | "as_rchunks"
-            | "as_rchunks_mut"
-            | "as_chunks_unchecked"
-            | "as_chunks_unchecked_mut"
-            | "array_chunks"
-            | "map_windows" => {
-                for i in 0..fun.np as u32 {
-                    let t = self.ltl[(gv + i) as usize];
-                    self.sures.push((end, Doubt::Zero, t, 0, 0));
-                }
-                0
-            }
-            _ => {
-                if fun.has_self && !self.of_array(fun, base) {
-                    self.autoref(from);
-                }
-                0
-            }
-        };
-        let mut a = from + 1;
-        for _ in 0..ptrs {
-            let mut z = a;
-            while z < end && g.tok(z) != k::COMMA {
-                z = if matches!(g.tok(z).kind(), k::LP | k::LB | k::LC | k::NTO) {
-                    close(g, z)
-                } else {
-                    z
-                } + 1;
-            }
-            if self.is_null(a, z) {
-                self.sures
-                    .push((from - 1, Doubt::ToNull, ty, g.name(fun.name).starts_with("from_raw") as i64, 0));
-                break;
-            }
-            a = z + 1;
-        }
-    }
-    /// Is the argument `a..z` a null pointer: `null()`, or `0`, with casts?
-    fn is_null(&self, a: u32, z: u32) -> bool {
-        let g = self.g;
-        let mut q = a;
-        if g.tok(q) == tok(k::INT, 0) {
-            q += 1;
-        } else {
-            while q < z && matches!(g.tok(q).kind(), k::IDENT | k::PATH | k::KW) {
-                q += 1;
-            }
-            if q == a || g.tok(q).kind() != k::LP || !self.nulls.contains(&(q + 1)) {
-                return false;
-            }
-            q += 2;
-        }
-        q == z
-            || g.tok(q) == kw(s::AS) && (q..z).all(|q| matches!(g.tok(q).kind(), k::IDENT | k::KW | k::PATH | k::STAR))
-    }
-    /// Is the slice that method `fun` is called for an array? Then its length is a constant, and rustc sees more than a
-    /// reference being made.
-    fn of_array(&self, fun: &Func, base: usize) -> bool {
-        let p = self.g.first_param(fun);
-        mods(p) != 0
-            && matches!(self.g.kind(p), Tk::Slice(_))
-            && self.args.get(base + 1).is_none_or(|n| {
-                self.b.cval(n.0).is_some() || rk(n.0) == TMP && self.b.insts[ri(n.0)].op() == op::ACONST
-            })
-    }
-    /// The method whose arguments begin at `from` takes a reference to its receiver, where the program should say so:
-    /// `(*p).len()`.
-    fn autoref(&self, from: u32) {
-        let g = self.g;
-        if g.tok(from - 1).kind() != k::IDENT || g.tok(from - 2) != k::DOT {
-            return;
-        }
-        let mut q = from - 3;
-        while matches!(g.tok(q).kind(), k::IDENT | k::INT) && g.tok(q - 1) == k::DOT {
-            q -= 2;
-        }
-        if g.tok(q).kind() != k::RP {
-            return;
-        }
-        let a = open(g, q);
-        if !before_operand(g.tok(a - 1))
-            || !self.stars.contains(&(a + 1))
-            || !(a + 2..q).all(|q| matches!(g.tok(q).kind(), k::IDENT | k::INT | k::DOT) || g.tok(q) == kw(s::SELF))
-        {
-            return;
-        }
-        found(
-            g,
-            a,
-            l::dangerous_implicit_autorefs,
-            "implicit autoref creates a reference to the dereference of a raw pointer",
-        );
-    }
     /// The `static mut` whose path ends before the cursor is used: is a reference made to it, or to a field?
     #[cold]
     #[inline(never)]

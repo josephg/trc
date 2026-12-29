@@ -2,7 +2,6 @@
 //! names for, or by way of `f32`. An `f16` is moved like a `u16`, an `f128` like a `u128`: what comes behind the IR
 //! knows neither. Here are the calls, and what is done with constants of these types.
 use super::*;
-use crate::ir::fcast;
 
 pub const fn is_soft(t: Ty) -> bool {
     matches!(t, t::F16 | t::F128)
@@ -352,77 +351,6 @@ impl Fx<'_> {
             self.g.needs(p, if sym == s::F16 { Feature::F16 } else { Feature::F128 });
         }
         r
-    }
-    /// A call of `core::intrinsics_::name`.
-    #[cold]
-    fn soft(&mut self, name: &str, args: &[E], ret: Ty) -> E {
-        let Some(f) = self.g.core_fn_at("intrinsics_", name) else {
-            self.err("computing with `f16` and `f128` does not go without the core of Rust")
-        };
-        let base = self.args.len();
-        let l: Vec<E> = args
-            .iter()
-            .map(|a| if self.wide(a.ty()) { self.wmem(*a) } else { *a })
-            .collect();
-        for a in l {
-            if let M(p, o) | L(p, o) = a.v() {
-                let p = self.addr(p, o);
-                self.push_mem(p, a.ty());
-            } else {
-                self.push_arg(a);
-            }
-        }
-        self.call_end(f, base, ND, 0, ret)
-    }
-    fn half_up(&mut self, a: Ref) -> Ref {
-        match self.b.cval(a) {
-            Some(v) => self.imm(fcast(v, KF16, KF32)),
-            _ => {
-                let e = self.soft("h2s", &[E::new(t::F16, S(a))], t::F32);
-                self.s(e)
-            }
-        }
-    }
-    fn half_down(&mut self, a: Ref) -> Ref {
-        match self.b.cval(a) {
-            Some(v) => self.imm(fcast(v, KF32, KF16)),
-            _ => {
-                let e = self.soft("s2h", &[E::new(t::F32, S(a))], t::F16);
-                self.s(e)
-            }
-        }
-    }
-    /// One of `un`: by way of `f32`, which is exact enough also for the root.
-    #[cold]
-    pub(super) fn half_un(&mut self, w: u32, a: Ref) -> Ref {
-        if w == un::ABS {
-            let m = self.imm(0x7fff);
-            return self.bin(op::AND, t::U16, a, m);
-        }
-        let x = self.half_up(a);
-        let r = self.funary(w as u8, t::F32, x);
-        self.half_down(r)
-    }
-    #[cold]
-    pub(super) fn quad_op(&mut self, o: Op, l: E, r: E) -> E {
-        let (a, b) = (self.halves(l), self.halves(r));
-        if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) {
-            if let Some(v) = quad(o, x, y) {
-                return self.wlit(t::F128, v);
-            }
-        }
-        let l = [a, b].map(|x| E::new(t::F128, F(x.0, x.1)));
-        self.soft(
-            match o {
-                op::MUL => "qmul",
-                op::DIV => "qdiv",
-                op::REM => "qrem",
-                op::ADD => "qadd",
-                _ => "qsub",
-            },
-            &l,
-            t::F128,
-        )
     }
 }
 #[test]

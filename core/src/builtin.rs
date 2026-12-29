@@ -280,7 +280,6 @@ pub mod intr {
     pub const ASTORE: u8 = 30;
     pub const AXCHG: u8 = 31;
     pub const AAND: u8 = 33;
-    pub const AUMAX: u8 = 38;
     pub const AUMIN: u8 = 39;
     pub const ACAS: u8 = 40;
     pub const ACASW: u8 = 41;

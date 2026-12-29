@@ -8,10 +8,6 @@ impl<'g> Fx<'g> {
     pub(super) fn on(&self) -> bool {
         self.g.has_our_core()
     }
-    /// May this text call fns of traits in constants? What a library has was checked there, with its features.
-    pub(super) fn ctraits(&self) -> bool {
-        !self.g.own(self.p) || self.g.feat(Feature::ConstTraitImpl)
-    }
     pub(super) fn lang(&self, l: La) -> u32 {
         self.g.lang[l as usize].peek()
     }
@@ -49,10 +45,10 @@ impl<'g> Fx<'g> {
         self.fresh_more(self.g.fns[f].np as u32 - tys.len() as u32);
         if tys.len() == 1 && self.g.traits[tr].np == 1 && tr != self.lang_tr(La::DEREF) {
             if let Some(f) = self.direct(f, tys[0]) {
-                return self.call_end(f, base, dst, 0, want);
+                return self.call_end(f, base, dst, 0);
             }
         }
-        self.call_end(f, base, dst, gv, want)
+        self.call_end(f, base, dst, gv)
     }
     /// Queues a value.
     pub(super) fn push_val(&mut self, e: E) {

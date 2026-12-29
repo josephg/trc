@@ -54,21 +54,6 @@ impl<'g> Fx<'g> {
         let e = CompileError::new(name, msg).with_code(if of_value { 57 } else { 61 });
         self.with_arguments(e, open).raise()
     }
-    /// The last name of what is called before the cursor, and where its path begins.
-    #[cold]
-    pub(crate) fn called(&self) -> (u32, u32) {
-        let g = self.g;
-        let close = (self.p - 1..self.p + 2).find(|q| g.tok(*q).kind() == k::RP).unwrap_or(self.p);
-        let end = self.before(crate::attr::open_of(g, close));
-        let start = self.callee_from(end);
-        let mut last = end;
-        while last > start && g.tok(last).kind() != k::IDENT
-            || g.tok(last + 1) != k::PATH && last != end && last > start
-        {
-            last -= 1;
-        }
-        (g.tok(last).payload(), start)
-    }
     /// Is the name at `q` that of a variable?
     #[cold]
     pub(super) fn is_local(&self, q: u32) -> bool {
@@ -170,8 +155,8 @@ impl<'g> Fx<'g> {
             _ => {}
         }
     }
-    /// Calls `f` with the arguments queued from `base` on.
-    pub(super) fn call_end(&mut self, f: FnId, base: usize, dst: Dst, gv: u32, want: Ty) -> E {
+    /// Calls `f`, with the type arguments at `gv` and the arguments queued from `base` on.
+    pub(super) fn call_end(&mut self, f: FnId, base: usize, dst: Dst, gv: u32) -> E {
         let g = self.g;
         let fun = &g.fns[f];
         let ret = if fun.np != 0 || fun.opaques.is_some() {
@@ -179,106 +164,6 @@ impl<'g> Fx<'g> {
         } else {
             fun.ret
         };
-        self.call_fin(f, fun, ret, false, base, dst, gv, want)
-    }
-    #[inline(always)]
-    fn call_fin(
-        &mut self,
-        f: FnId,
-        fun: &Func,
-        mut ret: Ty,
-        obliged: bool,
-        base: usize,
-        dst: Dst,
-        gv: u32,
-        want: Ty,
-    ) -> E {
-        if self.kctx && (!fun.konst || !fun.home.is_own() || self.g.feat(Feature::ConstTraitImpl)) && !self.of_lib() {
-            self.const_call(fun, gv);
-        }
-        if self.kctx
-            && fun.konst
-            && fun.home.is_own()
-            && fun.inl & crate::collect::NEWFN != 0
-            && f < self.g.base.fns
-            && !self.of_lib()
-        {
-            self.const_stable(f);
-        }
-        if self.kctx && fun.konst && f >= self.g.base.fns && self.g.feat(Feature::StagedApi) && !self.of_lib() {
-            self.const_exposed(f);
-        }
-        // The expected type is only a hint, so it comes last, for results nothing else determines.
-        if fun.np != 0 {
-            let mut obliged = obliged;
-            // No fn returns the `dyn D` that a `&dyn D` around the call asks for.
-            if want != Ty::NONE && self.is_var(ret) && !self.is_var(want) && !self.unsized_(want) {
-                // The bounds come before it: `T: A<u8>` of the fn around, though an impl of `A<u16>` for every type
-                // would fit.
-                if self.tells(fun) {
-                    if !obliged {
-                        self.oblige_call(f, gv);
-                        obliged = true;
-                    }
-                    self.rewatch();
-                    self.poll(false);
-                }
-                if self.is_var(ret) {
-                    self.hinted += 1;
-                    self.unify(ret, want);
-                }
-            }
-            if !fun.home.is_own() || fun.nb != 0 {
-                if !obliged {
-                    self.oblige_call(f, gv);
-                }
-                if !self.pending.is_empty() {
-                    self.poll(false);
-                    self.learn(ret);
-                }
-            } else if ret.is_local() && !self.pending.is_empty() {
-                self.learn(ret);
-            }
-            ret = self.sh(ret);
-        } else if fun.nb != 0 {
-            self.oblige_call(f, gv);
-        }
-        if fun.unsaf && !self.uns {
-            self.unsafe_call(f, fun, gv);
-        }
-        if let Some(l) = &mut self.room.lnt {
-            l.call(self.g, f, self.room.p - 1);
-            self.advise_call(f.into(), fun, gv);
-        }
-        if fun.inl & crate::inline::LOOK != 0 {
-            self.looked(fun, base, gv);
-        }
-        if (f) < NBF.into()
-            || fun.home.as_trait() == Some(DROP)
-                && !(if self.g.in_core(self.module) {
-                    self.trown == Some(DROP)
-                } else {
-                    self.of_lib()
-                })
-            || fun.home.as_trait() == Some(CLONE) && self.g.traits[CLONE].f0 == f
-        {
-            if fun.home.as_trait() == Some(DROP) {
-                self.explicit_drop();
-            }
-            return self.clone_(base, ret, dst);
-        }
-        if fun.intr != 0 {
-            if let Some(e) = self.intrinsic(fun, ret, base, gv) {
-                return if fun.intr == intr::TRANSMUTE && (self.ub || self.cmode) {
-                    self.enum_ok(e, ND, gv)
-                } else {
-                    e
-                };
-            }
-            if !fun.has_body() && !self.has_simd(fun) {
-                return self.no_body(fun, ret, base);
-            }
-        }
         let target = if fun.np == 0 {
             f.bits()
         } else {
@@ -293,8 +178,6 @@ impl<'g> Fx<'g> {
         let how = if fun.cabi {
             self.g.no_custom(fun, self.p - 1);
             CCALL | self.c_open(fun) as u32 | self.c_fats(fun, base, ret, gv)
-        } else if fun.intr == intr::OTHER && self.g.in_vectors(fun) {
-            SIMDC | self.level()
         } else {
             0
         };
@@ -304,10 +187,6 @@ impl<'g> Fx<'g> {
         if track {
             let i = self.last_call;
             self.tell_at(i, if fun.track { pn::CALL } else { pn::MAY });
-        }
-        // A program can declare one without its two types.
-        if fun.intr == intr::TRANSMUTE && fun.np > 1 && (self.ub || self.cmode) {
-            return self.enum_ok(e, dst, gv);
         }
         e
     }
@@ -476,142 +355,10 @@ impl<'g> Fx<'g> {
         };
         E::new(ret, v)
     }
-    #[cold]
-    pub(super) fn flat(&self, t: Ty) -> bool {
-        let t = self.norm(t, false);
-        !t.is_local() && !self.g.hasp(t) && !self.g.hasc(t) && self.g.flat(t)
-    }
-    /// Calls `clone`, or copies the bits where that is all it does.
-    #[inline(never)]
-    pub(super) fn clone_(&mut self, base: usize, ty: Ty, dst: Dst) -> E {
-        if self.g.hc.peek() && !self.flat(ty) {
-            self.room.b.gcalls.push((FCLONE.into(), self.room.b.gargs.len() as u32, 1));
-            self.b.gargs.push(ty);
-            return self.emit_call(GENF | (self.b.gcalls.len() as u32 - 1), ty, base, dst, 0);
-        }
-        let (p, t0) = self.args[base];
-        self.args.truncate(base);
-        self.hz(p, t0);
-        let e = self.pre0::<false>(E::new(ty, L(p, 0)));
-        if let M(..) = e.v() {
-            let d = self.memlocal(ty);
-            self.put(d, e);
-            if self.incl {
-                self.peek_at(None);
-            }
-            return E::new(ty, M(d.p, 0));
-        }
-        if self.incl {
-            self.peek_at(None);
-        }
-        e
-    }
-    /// Is this behind something that never ends, so that rustc does not look either? What is in `if false` it does look
-    /// at.
-    pub(crate) fn past(&self) -> bool {
-        self.dead && self.div
-    }
     /// Is this body one of the library, or of another crate, which has been checked? Where the library does in
     /// constants what others may not, it says `rustc_do_not_const_check`.
     pub(super) fn of_lib(&self) -> bool {
         self.module < self.g.root.peek() || self.g.in_core(self.module) || crate::inside()
-    }
-    /// May a constant call `fun`? One of a trait if the impl is `const`, which may show only when it runs. It may call
-    /// anything behind a `return`.
-    #[cold]
-    pub(super) fn const_call(&mut self, fun: &Func, gv: u32) {
-        let g = self.g;
-        if self.past() {
-            return;
-        }
-        if matches!(fun.intr, intr::TYPE_NAME | intr::VARIANTS) {
-            return;
-        } // `rustc_comptime`
-        if !fun.konst {
-            if fun.home.is_impl() && g.in_core(fun.module) && self.ctraits() {
-                return;
-            }
-            self.non_const(fun);
-        }
-        if g.feat(Feature::ConstTraitImpl) {
-            self.ccall(fun, gv);
-        }
-        let Some(tr) = fun.of_trait() else { return };
-        if !self.ctraits() && g.in_core(fun.module) {
-            self.non_const(fun);
-        }
-        let np = g.traits[tr].np;
-        let l = self.ltl[gv as usize..(gv + np) as usize].to_vec();
-        let args = if np == 1 { l[0] } else { self.tuple(&l) };
-        if self.plain_impl(tr, args) {
-            self.non_const(fun);
-        }
-    }
-    /// Rejects a call in a constant of the library's fn `f` if that is `const` only with a feature.
-    #[cold]
-    #[inline(never)]
-    fn const_stable(&self, f: FnId) {
-        if self.past()
-            || !self.asked_once(f.def(), NEWCONST, || crate::collect::const_unstable(self.g, f, self.p))
-            || !crate::collect::by_hand(self.g, self.p - 1)
-        {
-            return;
-        }
-        fail(self.p - 1, format!("`{}` is not yet stable as a const fn", self.g.name(self.g.fns[f].name)));
-    }
-    /// In a crate that has `staged_api`: rejects a call of fn `f`, which is `const` only with a feature, in one that
-    /// says of itself that it is so without. That this crate has the feature does not help those who call that one.
-    #[cold]
-    #[inline(never)]
-    fn const_exposed(&self, f: FnId) {
-        let Some(caller) = self.cur.filter(|_| !self.past()) else {
-            return;
-        };
-        if let Some(feature) = crate::collect::exposes(self.g, caller, f) {
-            fail(
-                self.p - 1,
-                format!(
-                    "const function that might be (indirectly) exposed to stable cannot use `#[feature({feature})]`"
-                ),
-            );
-        }
-    }
-    /// Is the impl of `tr` for `args` not `const`?
-    fn plain_impl(&mut self, tr: TraitId, args: Ty) -> bool {
-        let (old, n) = (
-            std::mem::replace(&mut self.spec, true),
-            (self.ltl.len(), self.lt.len(), self.env.len(), self.seenp.len()),
-        );
-        self.fuel = FUEL;
-        let p = self.select(tr, args, 0);
-        self.spec = old;
-        self.ltl.truncate(n.0);
-        self.cut_lt(n.1);
-        self.cut_env(n.2);
-        self.seenp.truncate(n.3);
-        matches!(p, Pick::Impl(i, _) if !self.g.timpls[i].konst)
-    }
-    #[cold]
-    fn non_const(&self, f: &Func) -> ! {
-        let g = self.g;
-        let (kind, of) = match f.of_trait() {
-            _ if f.home.is_impl() => ("method", format!("<{} as {}>::", self.tn(f.self_ty), self.trait_of(f))),
-            Some(t) => ("associated function", format!("{}::", g.name(g.traits[t].name))),
-            None if f.self_ty == Ty::NONE => ("function", String::new()),
-            None => (if f.has_self { "method" } else { "associated function" }, format!("{}::", self.tn(f.self_ty))),
-        };
-        let place = self.const_context();
-        let start = crate::attr::start_of(g, self.p);
-        fail(start, format!("cannot call non-const {kind} `{of}{}` in {place}", g.name(f.name)))
-    }
-    #[cold]
-    pub(super) fn trait_of(&self, f: &Func) -> &str {
-        self.g.name(self.g.traits[self.g.timpls[f.home.expect_impl()].tr].name)
-    }
-    /// "constants", "statics" or "constant functions"
-    #[cold]
-    pub(crate) fn const_context(&self) -> &'static str {
-        crate::wording::const_context(self.g, self.p - 1, self.cur.is_some())
     }
     #[cold]
     pub(super) fn risky(&self, what: &str, tk: u32) {
@@ -631,44 +378,5 @@ impl<'g> Fx<'g> {
         self.risk
             .1
             .set(format!("{what} is unsafe and requires unsafe function or block"));
-    }
-    /// Is what has just been called a variable?
-    fn calls_variable(&self) -> bool {
-        let callee = self.g.tok(crate::attr::start_of(self.g, self.p));
-        callee.kind() == k::IDENT && self.scope[callee.payload() as usize] != 0
-    }
-    #[cold]
-    fn unsafe_call(&mut self, f: FnId, fun: &Func, gv: u32) {
-        if self.lnt.is_some() && self.calls_variable() {
-            // Its arguments are a matter of where it was named.
-            let ret = self.inst(fun.ret, gv);
-            self.note_risk(self.p - 1, fallen::Kind::Call, ret);
-        } else if self.lnt.is_some() {
-            for i in gv..gv + fun.np as u32 {
-                self.note_risk(self.p - 1, fallen::Kind::Call, self.ltl[i as usize]);
-            }
-        }
-        // `std::env::set_var` became unsafe with an edition.
-        if !fun.feat
-            && f < self.g.base.fns
-            && self.g.edition_of(self.p - 1) < "2024"
-            && crate::collect::fn_attr(self.g, f, "rustc_deprecated_safe_2024").is_some()
-        {
-            if let Some(l) = &self.lnt {
-                if !l.need() {
-                    self.safe_before(fun);
-                }
-            }
-            return;
-        }
-        if !fun.feat {
-            self.risky(&format!("call to unsafe function `{}`", self.g.name(fun.name)), self.p - 1);
-        } else if !self.g.has_features(f, self.cur) {
-            self.risky(&format!("call to function `{}` with `#[target_feature]`", self.g.name(fun.name)), self.p - 1);
-        }
-    }
-    #[cold]
-    fn explicit_drop(&self) -> ! {
-        fail(self.p - 1, "explicit use of destructor method")
     }
 }

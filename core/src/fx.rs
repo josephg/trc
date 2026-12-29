@@ -60,10 +60,6 @@ pub mod alike;
 pub mod annotations;
 #[path = "arguments.rs"]
 pub mod arguments;
-#[path = "assign.rs"]
-mod assign;
-#[path = "casts.rs"]
-mod casts;
 #[path = "clo.rs"]
 mod clo;
 #[path = "coro.rs"]
@@ -74,8 +70,6 @@ pub mod drops;
 pub mod fmtc;
 #[path = "fxmac.rs"]
 mod fxmac;
-#[path = "miscounted.rs"]
-mod miscounted;
 #[path = "missing.rs"]
 pub mod missing;
 #[path = "names.rs"]
@@ -132,8 +126,6 @@ mod iconst;
 pub mod intrin;
 #[path = "lifetimes.rs"]
 pub mod lifetimes;
-#[path = "migrate.rs"]
-mod migrate;
 #[path = "nearby.rs"]
 mod nearby;
 #[path = "opaque.rs"]
@@ -998,8 +990,6 @@ const NCB: u32 = 11;
 const UNSTABLE: u32 = NONE - 1;
 /// Of any item.
 const NEWITEM: u32 = NONE - 2;
-/// Is it `const` only with a feature?
-const NEWCONST: u32 = NONE - 3;
 /// In the second word of a queued argument: the first is the address of a value of this (open) type.
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
@@ -1799,22 +1789,6 @@ impl<'g> Fx<'g> {
             crate::arrays::arrays(self.g, &mut self.b);
         }
         self.verify(Step::Finished);
-    }
-    #[cold]
-    fn unsolved(&self) {
-        // Unresolved, but does it matter?
-        let bad = |t: Ty| t != Ty::NONE && t.is_local() && self.b.ltres[t.local_number() as usize].is_local();
-
-        if self.b.locals.iter().any(|l| bad(l.ty))
-            || self
-                .b
-                .insts
-                .iter()
-                .any(|i| bad(i.ty) || i.op().has_type_in_b() && bad(Ty::of_bits(i.b)))
-        {
-            let known = self.opent.get() != 0;
-            self.nothing_tells(if known { self.opent.get() } else { self.p }.saturating_sub(1));
-        }
     }
     #[inline(always)]
     fn settle_calls(&mut self) {

@@ -497,29 +497,6 @@ impl Fx<'_> {
         }
         false
     }
-    /// Fails: nothing tells a type that is open at `q`. rustc names the variable that has it, or the trait whose fn is
-    /// called without one.
-    #[cold]
-    pub(super) fn nothing_tells(&self, q: u32) -> ! {
-        let g = self.g;
-        if g.tok(q).kind() == k::RP && g.tok(crate::attr::open_of(g, q) - 1).kind() == k::IDENT {
-            let name = crate::attr::open_of(g, q) - 1;
-            let start = crate::spans::path_start(g, name);
-            let mut owner = if start < name {
-                self.first_of_path(start)
-            } else {
-                Def::NONE
-            };
-            for p in (start + 2..name).step_by(2) {
-                owner = self.step_into(owner, g.tok(p).payload());
-            }
-            if dk(owner) == d::TRAIT {
-                let msg = "cannot call associated function on trait without specifying the corresponding `impl` type";
-                CompileError::new(start, msg).with_code(790).raise();
-            }
-        }
-        fail(crate::spans::untyped_let(g, q).unwrap_or(q), "type annotations needed")
-    }
 }
 
 /// The error if `q`, where no type is found, is in the pattern of a parameter of `fn(..)` or `Fn(..)`, which only have

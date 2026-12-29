@@ -516,7 +516,7 @@ impl<'g> Fx<'g> {
         for late in std::mem::take(&mut self.late_types) {
             let to = self.norm(late.ty, false);
             if to.is_local() {
-                self.nothing_tells(late.at.token());
+                fail(late.at.token(), "type annotations needed");
             }
             self.found_types.push((late.at, to));
             again = true;

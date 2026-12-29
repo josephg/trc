@@ -5,16 +5,6 @@ use super::*;
 use crate::lint::l;
 
 impl Fx<'_> {
-    /// A method of `self_ty` is called whose name is at `q`, and takes a reference to that. If the value is a reference
-    /// that `clone` has only copied, as in `file.clone().write(..)`, rustc sees a reference to a reference there.
-    #[cold]
-    pub(super) fn advise_copied(&self, q: u32, self_ty: Ty) {
-        let (end, name) = self.lnt.as_ref().unwrap().same;
-        if end + 2 != q || mods(self.sh(self_ty)) == 0 {
-            return;
-        }
-        self.found_double(name, self.norm(self_ty, true));
-    }
     /// The types are known now. What is called for a `&&T` is the method of `&T`: so for one of `T` a `&T` would have
     /// come out, or a `T`.
     pub(super) fn settle_double(&self, q: u32, ty: Ty, ret: Ty) {

@@ -311,9 +311,6 @@ impl<'g> Fx<'g> {
             Cls::Agg => M(z, 0),
         }
     }
-    pub(super) fn unit() -> E {
-        E::new(t::UNIT, Unit)
-    }
     pub(super) fn never() -> E {
         E::new(t::NEVER, Unit)
     }

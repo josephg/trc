@@ -2853,45 +2853,6 @@ impl<'g> Fx<'g> {
             _ => NONE,
         }
     }
-    /// Can what a call of `f` requires tell more than one type?
-    pub(super) fn tells(&self, f: &Func) -> bool {
-        let two = |tr: Asks| !tr.is_trait() || self.g.traits[tr.expect_trait()].np > 1;
-        f.of_trait().is_some_and(|tr| two(tr.into()))
-            || self.g.bounds.slice(f.b0, f.nb as usize).iter().any(|b| two(b.tr))
-    }
-    /// What a call of `f` requires of its type arguments at `ltl[gv..]`.
-    #[inline(never)]
-    pub(super) fn oblige_call(&mut self, id: FnId, gv: u32) {
-        let (g, site) = (self.g, self.opat.or(Written::before(self.p)));
-        let f = &g.fns[id];
-        if let Some(tr) = f.of_trait() {
-            let a = self.trref(tr, gv);
-            self.oblige(tr.into(), a, site);
-        }
-        // Those of an inherent impl are of the type that the fn is called on.
-        self.asker = (f.home.is_own() && f.nib != 0).then_some((id.bits(), gv));
-        let mut unmet = vec![];
-        for (k, b) in g.bounds.slice(f.b0, f.nb as usize).iter().enumerate() {
-            if k == f.nib as usize {
-                self.asker = None;
-            }
-            let i = b.args.param_number();
-            let a = if i < t::NPARAM {
-                self.ltl[(gv + i) as usize]
-            } else {
-                self.inst(b.args, gv)
-            };
-            if self.telling {
-                unmet.extend(guard(|| self.oblige(b.tr, a, site)).err().map(|e| (b.tr, e)));
-            } else {
-                self.oblige(b.tr, a, site);
-            }
-        }
-        if !unmet.is_empty() {
-            self.tell_all_unmet(unmet);
-        }
-        self.asker = None;
-    }
     /// Raises the first of the errors `unmet` of one call, and keeps the others that do not follow from one.
     #[cold]
     fn tell_all_unmet(&mut self, unmet: Vec<(Asks, CompileError)>) -> ! {
@@ -2916,13 +2877,6 @@ impl<'g> Fx<'g> {
             self.others.extend(errors.filter(is_plain));
         }
         first.raise()
-    }
-    /// The waiting bounds are to be tried again, whatever they wait for.
-    #[cold]
-    pub(super) fn rewatch(&mut self) {
-        for o in &mut self.pending {
-            o.watch = NONE;
-        }
     }
     /// Retries the waiting bounds whose variable was solved, or `all`, until nothing changes.
     pub(super) fn poll(&mut self, all: bool) {
