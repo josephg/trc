@@ -23,7 +23,12 @@ impl Asked<'_, '_> {
             }
             let flags = self.flags_of_closure(tok(n));
             self.flags.push(flags);
-            let id = g.new_clo(Clo::unread(g.srcpos(tok(n)), false));
+            let row = Clo::unread(g.srcpos(tok(n)), false);
+            if closure.coroutine.is_some() {
+                // That it is no closure is asked while the body is written.
+                row.kind.set(CloKind::Async)
+            }
+            let id = g.new_clo(row);
             let ty = g.intern(Tk::Closure(id, params));
             self.by_number.push(ty);
             rows.push(Some(id));
@@ -124,6 +129,10 @@ impl Asked<'_, '_> {
     /// on such types of other bodies, and those on ours.
     pub(super) fn tell_hidden(&mut self, code: &lc::Code) -> Asks<()> {
         self.fx.hidt.clear();
+        // Who reads it once more, for certain arguments, has closures of his own: the types are those of the first.
+        if self.fx.made_for.is_some() {
+            return Ok(());
+        }
         for (id, term) in &code.hidden {
             let ty = self.type_of(*term)?;
             let it = ATyId::at(id.0);
