@@ -385,6 +385,8 @@ impl<'g> Fx<'g> {
             (self.opqs, self.gener) = before;
             self.pclos.clear();
             self.iconsts.clear();
+            // The numbers of its closures will be those of others, and it has noted what they are.
+            core.lowerer = Lowerer::default();
         }
         done
     }
@@ -433,9 +435,12 @@ impl<'g> Fx<'g> {
         let asks = self.b.lib & (crate::pre::DEPENDS | crate::pre::ASKS);
         let of_closures = done.bodies.iter_mut().zip(&code.fns).zip(&flags).skip(1);
         let of_closures = of_closures.filter(|((_, f), _)| !f.is_constant);
+        let open = self.b.open.get_mut().clone();
         for (closure, ((written, _), flags)) in self.pclos.iter_mut().zip(of_closures) {
             closure.body.clear();
             closure.body.lib = flags | asks;
+            // What was noted is for the whole.
+            closure.body.open.get_mut().clone_from(&open);
             form::taken(g, &mut closure.body, written);
         }
         form::taken(g, &mut self.b, &mut done.bodies[0]);
