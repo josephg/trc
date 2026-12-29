@@ -899,16 +899,17 @@ impl<W: Door> Check<'_, '_, W> {
     fn type_or(&mut self, subs: PatList, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
         let mut first: Option<Vec<(Tok, LocalId)>> = None;
         // What stands before this pattern, or in another alternative of one around it, is known to all alternatives.
-        let outer: Vec<bool> = bound.iter().map(|b| b.here).collect();
-        let mut found = outer.clone();
+        // Each binds the same names, so those that one has made are found by the next.
+        let before: Vec<bool> = bound.iter().map(|name| name.here).collect();
+        let mut found = before.clone();
         for sub in self.subs(subs) {
-            // Each alternative binds the same names; those of the first are found by the others.
-            let mut own = bound.clone();
-            for (i, name) in own.iter_mut().enumerate() {
-                name.here = outer.get(i).is_some_and(|here| *here)
+            for (i, name) in bound.iter_mut().enumerate() {
+                name.here = before.get(i).is_some_and(|here| *here)
             }
-            let had = own.len();
-            self.type_pat(sub, ty, mode, &mut own);
+            self.type_pat(sub, ty, mode, bound);
+            for (found, name) in found.iter_mut().zip(&*bound) {
+                *found |= name.here
+            }
             let mut names = Vec::new();
             self.names_of(sub, &mut names);
             match &first {
@@ -930,15 +931,9 @@ impl<W: Door> Check<'_, '_, W> {
                     }
                 }
             }
-            found.resize(bound.len(), false);
-            for (found, name) in found.iter_mut().zip(&own) {
-                *found |= name.here
-            }
-            bound.extend_from_slice(&own[had..]);
-            found.resize(bound.len(), true);
         }
-        for (name, here) in bound.iter_mut().zip(found) {
-            name.here = here
+        for (i, name) in bound.iter_mut().enumerate() {
+            name.here = found.get(i).is_none_or(|here| *here)
         }
     }
 

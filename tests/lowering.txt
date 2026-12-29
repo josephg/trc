@@ -5,10 +5,11 @@ AttributeInBody = 9
 BindingModeUnderReference = 1
 CStringLiteral = 4
 Cast = 19
+ComputedConstant = 9
 ConstBlock = 73
 ConstFn = 191
 ConstantByValue = 4
-ConstantOfType = 32
+ConstantOfType = 36
 DebugInfo = 3
 DivisorByName = 17
 DoesNotFit = 1
@@ -63,46 +64,38 @@ LetInGuard = 5
 Macro = 37
 MacroOfModule = 35
 NameInRange = 8
-NoSuchValue = 6
-NotAScalar = 24
+NoSuchValue = 13
+NotAScalar = 8
 NotAType = 1
 NotCallable = 23
 Object = 44
 OpaqueResult = 419
-Packed = 10
+Packed = 11
 ParameterText = 5
 PointerInConstant = 6
 SuperLet = 54
 TryBlock = 13
 Unsize = 19
-Unsized = 2
+Unsized = 4
 WideDiscriminant = 10
-taken = 15697
+taken = 15752
 COMPILE-FAIL tests/run/18_coercion_sites.rs
 COMPILE-FAIL tests/run/dyn_types_told.rs
-COMPILE-FAIL tests/run_bugs/assign_unknown_array.rs
-COMPILE-FAIL tests/run_bugs/assoc_literal.rs
 COMPILE-FAIL tests/run_bugs/bounds_nobody_meets.rs
-COMPILE-FAIL tests/run_bugs/capture_dead.rs
 COMPILE-FAIL tests/run_bugs/closure_behind_ref.rs
-COMPILE-FAIL tests/run_bugs/cond_literal.rs
 COMPILE-FAIL tests/run_bugs/converted_on_return.rs
 COMPILE-FAIL tests/run_bugs/deref_kept_behind_pointer.rs
-COMPILE-FAIL tests/run_bugs/far_associated_types.rs
 COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 COMPILE-FAIL tests/run_bugs/for_output.rs
 COMPILE-FAIL tests/run_bugs/glued_equals_of_items.rs
 COMPILE-FAIL tests/run_bugs/inherent_sized.rs
 COMPILE-FAIL tests/run_bugs/items_of_lent_macro.rs
 COMPILE-FAIL tests/run_bugs/lazy_items.rs
-COMPILE-FAIL tests/run_bugs/literal_by_associated_type.rs
 COMPILE-FAIL tests/run_bugs/macro_by_module_imported_in_block.rs
-COMPILE-FAIL tests/run_bugs/near_errors2.rs
 COMPILE-FAIL tests/run_bugs/number_and_dot.rs
 COMPILE-FAIL tests/run_bugs/number_refs.rs
 COMPILE-FAIL tests/run_bugs/object_names_unbound_item.rs
 COMPILE-FAIL tests/run_bugs/own_bound_super.rs
-COMPILE-FAIL tests/run_bugs/own_constants_after_lent_item.rs
 COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
 COMPILE-FAIL tests/run_bugs/programs_traits.rs
 COMPILE-FAIL tests/run_bugs/programs_types.rs
@@ -110,41 +103,26 @@ COMPILE-FAIL tests/run_bugs/small_gaps3.rs
 COMPILE-FAIL tests/run_bugs/tail_projection.rs
 COMPILE-FAIL tests/run_bugs/trait_of_impl_around.rs
 COMPILE-FAIL tests/run_bugs/two_fn_bounds.rs
-COMPILE-FAIL tests/run_bugs/types_that_wait.rs
-COMPILE-FAIL tests/run_bugs/unit_assign.rs
-COMPILE-FAIL tests/run_bugs/unit_assigned.rs
 COMPILE-FAIL tests/run_bugs/unit_variant_called.rs
 COMPILE-FAIL tests/run_bugs/vain_bounds.rs
 COMPILE-FAIL tests/run_bugs/vain_fields.rs
 COMPILE-FAIL tests/run_cfg/off_forms.rs
 COMPILE-FAIL tests/run_closures/13_more_infer.rs
 COMPILE-FAIL tests/run_closures/auto_traits_by_what_closures_return.rs
-COMPILE-FAIL tests/run_gaps/array_pattern_later.rs
-COMPILE-FAIL tests/run_gaps/assign.rs
-COMPILE-FAIL tests/run_gaps/diverge.rs
 COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
-COMPILE-FAIL tests/run_gaps/let_else.rs
-COMPILE-FAIL tests/run_gaps/macros.rs
 COMPILE-FAIL tests/run_gaps/match_type_from_later_arm.rs
 COMPILE-FAIL tests/run_generics/04_paren_comma.rs
-COMPILE-FAIL tests/run_generics/block_conversions.rs
-COMPILE-FAIL tests/run_generics/bound_types.rs
 COMPILE-FAIL tests/run_generics/deref_past_return.rs
 COMPILE-FAIL tests/run_generics/opaque_scope.rs
 COMPILE-FAIL tests/run_generics/probe_bounds.rs
-COMPILE-FAIL tests/run_generics/small_rejections.rs
 COMPILE-FAIL tests/run_libc/variadic_ptr.rs
 COMPILE-FAIL tests/run_linux/detected.rs
 COMPILE-FAIL tests/run_linux/win64.rs
 COMPILE-FAIL tests/run_opt/div_const.rs
 COMPILE-FAIL tests/run_opt/ranges.rs
 COMPILE-FAIL tests/run_opt/times.rs
-COMPILE-FAIL tests/run_surface/18_const_infer.rs
 COMPILE-FAIL tests/run_surface/24_opaque_auto.rs
-COMPILE-FAIL tests/run_surface/25_gats.rs
-COMPILE-FAIL tests/run_surface/28_gats_paths.rs
 COMPILE-FAIL tests/run_surface/30_impl_in_traits.rs
-COMPILE-FAIL tests/run_surface/31_unions.rs
 COMPILE-FAIL tests/run_surface/53_fn_traits.rs
 COMPILE-FAIL tests/run_surface/55_try_any.rs
 COMPILE-FAIL tests/run_surface/60_raw_self.rs
@@ -153,6 +131,7 @@ COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 COMPILE-FAIL tests/run_surface/68_opaque_of_item.rs
 COMPILE-FAIL tests/run_surface/72_no_implicit_prelude.rs
 COMPILE-FAIL tests/run_surface/84_block_place.rs
+COMPILE-FAIL tests/run_surface/94_method_of_never.rs
 COMPILE-FAIL tests/run_surface/arguments_before_an_equals_sign.rs
 COMPILE-FAIL tests/run_surface/assoc_bounds.rs
 COMPILE-FAIL tests/run_surface/block_inner_attr.rs
@@ -164,72 +143,21 @@ COMPILE-FAIL tests/run_surface/box_never.rs
 COMPILE-FAIL tests/run_surface/call_by_supertrait_valid.rs
 COMPILE-FAIL tests/run_surface/call_of_changing_object_valid.rs
 COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
-COMPILE-FAIL tests/run_surface/closure_with_hole_valid.rs
-COMPILE-FAIL tests/run_surface/closure_with_projection_valid.rs
 COMPILE-FAIL tests/run_surface/closures_given.rs
 COMPILE-FAIL tests/run_surface/coerced_elements.rs
 COMPILE-FAIL tests/run_surface/fns_become_pointers_valid.rs
 COMPILE-FAIL tests/run_surface/hole_in_type_valid.rs
 COMPILE-FAIL tests/run_surface/item_by_supertrait_of_impl_valid.rs
-COMPILE-FAIL tests/run_surface/items_of_references_valid.rs
 COMPILE-FAIL tests/run_surface/lifetimes_not_kept.rs
-COMPILE-FAIL tests/run_surface/lifetimes_of_items_and_captures.rs
 COMPILE-FAIL tests/run_surface/mut_ptr_as_const.rs
 COMPILE-FAIL tests/run_surface/one_ask_of_many_types_valid.rs
 COMPILE-FAIL tests/run_surface/supertrait_of_object_valid.rs
 COMPILE-FAIL tests/run_surface/use_in_block_of_macro_valid.rs
 COMPILE-FAIL tests/run_traits/named_like_methods_of_other_slices.rs
-COMPILE-FAIL tests/spec_privacy/04_tuple_structs.rs
-COMPILE-FAIL tests/spec_privacy/05_patterns_with_rest.rs
 FAIL tests/run/impls_for_closures.rs
-FAIL tests/run_async/dead.rs
 FAIL tests/run_bugs/alias_binds_lifetime.rs
-FAIL tests/run_bugs/assign_array.rs
-FAIL tests/run_bugs/closure_unsized_ways.rs
-FAIL tests/run_bugs/constant_forms.rs
-FAIL tests/run_bugs/constant_parts.rs
-FAIL tests/run_bugs/constant_written.rs
-FAIL tests/run_bugs/constructor_in_parentheses.rs
-FAIL tests/run_bugs/index_changes_base.rs
-FAIL tests/run_bugs/literals.rs
-FAIL tests/run_bugs/literals_allowed.rs
-FAIL tests/run_bugs/literals_later.rs
-FAIL tests/run_bugs/literals_wide.rs
-FAIL tests/run_bugs/number_and_unknown.rs
-FAIL tests/run_bugs/object_of_trait_with_opaque.rs
-FAIL tests/run_bugs/opaque_without_size_kept.rs
-FAIL tests/run_bugs/places_of_many_callers.rs
-FAIL tests/run_bugs/promoted_under_star.rs
-FAIL tests/run_bugs/transmute_captures.rs
-FAIL tests/run_bugs/unsized_tuple.rs
-FAIL tests/run_closures/10_many.rs
-FAIL tests/run_closures/field_that_is_an_object.rs
-FAIL tests/run_drop/solid.rs
-FAIL tests/run_gaps/alternatives.rs
 FAIL tests/run_gaps/clone.rs
-FAIL tests/run_gaps/gat_own_bounds.rs
-FAIL tests/run_gaps/names.rs
-FAIL tests/run_gaps/relaxed_constructors.rs
-FAIL tests/run_generics/long_chains.rs
-FAIL tests/run_generics/opaque_aliases.rs
-FAIL tests/run_generics/open_compared.rs
 FAIL tests/run_macros/q1.rs
-FAIL tests/run_surface/04_patterns.rs
-FAIL tests/run_surface/05_exhaustive.rs
-FAIL tests/run_surface/06_array_parts.rs
-FAIL tests/run_surface/20_impl_results.rs
-FAIL tests/run_surface/22_impl_values.rs
-FAIL tests/run_surface/44_item_where.rs
-FAIL tests/run_surface/48_min_special.rs
-FAIL tests/run_surface/59_late_casts.rs
-FAIL tests/run_surface/67_own_opaque.rs
-FAIL tests/run_surface/77_unsized_heads.rs
 FAIL tests/run_surface/bound_lifetimes_ids.rs
 FAIL tests/run_surface/bound_lifetimes_infer.rs
 FAIL tests/run_surface/bound_lifetimes_names.rs
-FAIL tests/run_surface/filter_count.rs
-FAIL tests/run_surface/tracked_as_closure.rs
-FAIL tests/run_surface/tracked_through_a_value.rs
-FAIL tests/run_surface/where_self_sized.rs
-FAIL tests/spec_drop/15_temporaries_statement.rs
-FAIL tests/spec_macros/40_assert_temporaries.rs

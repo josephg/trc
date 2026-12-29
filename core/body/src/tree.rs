@@ -25,6 +25,13 @@ struct LateArg {
     closure: ClosureId,
 }
 
+/// What gets a part of the value in `(a, b) = ..`.
+enum Taker {
+    Place(NodeId),
+    /// The variable `name` of `S { name } = ..`, by its token.
+    Field(u32),
+}
+
 impl<W: Door> Check<'_, '_, W> {
     /// Reads an expression, and walks it.
     pub fn tree_expr(&mut self, cx: Cx) -> Val {
@@ -854,12 +861,12 @@ impl<W: Door> Check<'_, '_, W> {
         for (place, (_, local)) in places.into_iter().zip(locals) {
             self.open_scope();
             let (lhs, start) = match place {
-                Ok(node) => {
+                Taker::Place(node) => {
                     let lhs = self.walk(node, Cx::NONE);
                     self.go(node);
                     (lhs, self.first(node))
                 }
-                Err(name) => (self.field_by_name(self.s.tape.tok(name), name), name),
+                Taker::Field(name) => (self.field_by_name(self.s.tape.tok(name), name), name),
             };
             let val = self.local_val(local);
             self.give_place(lhs, val, start);
@@ -870,9 +877,8 @@ impl<W: Door> Check<'_, '_, W> {
         let val = self.unit_val();
         self.node_done(id, val)
     }
-    /// The pattern that the left side is. `places`: what stands where the pattern has names, in order; `Err`: `name` in
-    /// `S { name } = ..`.
-    fn pattern_of(&mut self, id: NodeId, places: &mut Vec<Result<NodeId, u32>>) -> PatId {
+    /// The pattern that the left side is. `places`: what stands where the pattern has names, in order.
+    fn pattern_of(&mut self, id: NodeId, places: &mut Vec<Taker>) -> PatId {
         let NodeAt { node, first, last } = self.s.nodes[id];
         match node {
             Node::Range { from: None, to: None, closed: false } => self.pattern_word(true, first),
@@ -908,7 +914,7 @@ impl<W: Door> Check<'_, '_, W> {
                     let item = match of {
                         Some(of) => self.pattern_of(of, places),
                         None => {
-                            places.push(Err(name));
+                            places.push(Taker::Field(name));
                             self.pattern_place(places.len(), name)
                         }
                     };
@@ -920,12 +926,12 @@ impl<W: Door> Check<'_, '_, W> {
                 self.pattern_struct(path, &items, rest, first)
             }
             _ => {
-                places.push(Ok(id));
+                places.push(Taker::Place(id));
                 self.pattern_place(places.len(), first)
             }
         }
     }
-    fn patterns_of(&mut self, list: NodeList, places: &mut Vec<Result<NodeId, u32>>) -> Vec<PatId> {
+    fn patterns_of(&mut self, list: NodeList, places: &mut Vec<Taker>) -> Vec<PatId> {
         (0..list.len()).map(|i| self.pattern_of(self.s.nodes.nth(list, i), places)).collect()
     }
 }
