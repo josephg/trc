@@ -711,8 +711,13 @@ impl Door for G {
     }
     fn const_(&self, id: ids::ConstId) -> &bi::Const {
         let t = self.answers();
+        if let Some(row) = t.consts.there(id.0) {
+            return row;
+        }
+        let c = ConstId::at(id.0);
+        // Before the row is begun: this may wait for the thread that evaluates constants, and that for the row.
+        let ty = crate::ceval::type_of(self, c);
         t.consts.get(id.0, || {
-            let c = ConstId::at(id.0);
             let x = &self.consts[c];
             let (container, of_trait, list) = match x.home.get() {
                 Home::Trait(tr) => (bi::Container::Trait(ids::TraitId(tr.bits())), true, self.traits[tr].gt),
@@ -723,7 +728,7 @@ impl Door for G {
                 Home::Own => (bi::Container::None, false, 0),
             };
             bi::Const {
-                ty: same(self.term(crate::ceval::type_of(self, c))),
+                ty: same(self.term(ty)),
                 generics: self.generics_at(x.module, of_trait, [list, 0]),
                 is_static: x.kind.is_static(),
                 is_mut: x.kind == ConstKind::StaticMut,
