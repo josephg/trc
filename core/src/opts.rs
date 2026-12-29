@@ -90,8 +90,8 @@ pub struct Opts {
     pub test: bool,
     /// See `Crowds::limits`.
     pub crowds: (u32, u32),
-    /// `-Z core=check`.
-    pub core_survey: bool,
+    /// `-Z core`.
+    pub core: Core,
     /// `-Z body-order`.
     pub body_order: crate::bodies::Order,
     /// `-Z layout-seed`.
@@ -251,7 +251,7 @@ pub fn parse(args: &[String]) -> Opts {
         asserts,
         test: kinds.test,
         crowds: (crowd_limit(&words, "crowd-items"), crowd_limit(&words, "crowd-impls")),
-        core_survey: core_survey(&words),
+        core: core_way(&words),
         body_order,
         layout,
         cfgs: words
@@ -387,12 +387,30 @@ fn crowd_limit(words: &Words, name: &str) -> u32 {
         .unstable(name)
         .map_or(crate::crowd::CROWD, |v| v.parse().unwrap_or_else(|_| bad(format!("`-Z {name}={v}` needs a number"))))
 }
-/// Beside the reader that makes the program: `check` lets `core/body` read all bodies too, see `door::survey`.
-fn core_survey(words: &Words) -> bool {
+/// What the new core (`core/body`, `core/lower`) does with the bodies of the program.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Core {
+    #[default]
+    Off,
+    /// It reads all of them beside the reader that makes the program, see `door::survey`.
+    Check,
+    /// It makes the program where it can, see `fx::lowering`.
+    On,
+    /// And says how many it took, and why not the others.
+    Tell,
+}
+impl Core {
+    pub fn is_on(self) -> bool {
+        matches!(self, Core::On | Core::Tell)
+    }
+}
+fn core_way(words: &Words) -> Core {
     match words.unstable("core") {
-        None => false,
-        Some("check") => true,
-        Some(v) => bad(format!("`-Z core={v}`: check")),
+        None | Some("off") => Core::Off,
+        Some("check") => Core::Check,
+        Some("on") => Core::On,
+        Some("tell") => Core::Tell,
+        Some(v) => bad(format!("`-Z core={v}`: off, check, on or tell")),
     }
 }
 fn body_order(words: &Words) -> crate::bodies::Order {

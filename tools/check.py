@@ -4,7 +4,7 @@
     tools/check.py                       builds the compiler, then runs all steps
     tools/check.py --landing             only the steps that a branch must pass to land
     tools/check.py --pgo                 with the profile-guided build of tools/pgo.sh
-    tools/check.py --only wasm           only the steps with this in their name
+    tools/check.py --only wasm           only the steps with this in their name, or one of several: a,b
     tools/check.py --hashes FILE         writes the hashes of all outputs there, to compare them with another machine's
     tools/check.py --counts              prints how many tests there are, as COUNTS below has them
     tools/check.py --list                prints the steps and their commands
@@ -492,7 +492,7 @@ def steps_of(setup, tests, args):
     if unknown:
         sys.exit(f"check.py: LANDING names steps that are not there: {', '.join(sorted(unknown))}")
     landing = {*LANDING, *(name for when, name, _ in scripts(setup.compiler) if when == "quick")}
-    return [s for s in steps if args.only in s[0] and (not args.landing or s[0] in landing)]
+    return [s for s in steps if any(part in s[0] for part in args.only.split(",")) and (not args.landing or s[0] in landing)]
 
 
 def check(args, folder):

@@ -1,0 +1,392 @@
+//! The text of a body for the new reader: its tokens with all macros expanded and without what a `cfg` cuts out.
+//!
+//! Each call stands for what it makes: for statements where it is one, else within invisible brackets, so that
+//! `m!() * 2` multiplies all of it. What a macro wrote itself has a mark, by which the reader keeps its variables apart
+//! from others of the same name. `panic!` and the like, which today's reader knows itself, become the calls of core
+//! that rustc makes of them.
+use super::*;
+use crate::door::tokens::{literal, name};
+use crate::itemattrs;
+use crate::mac::{self, Expansion, X};
+use crate::side::{Context, DefinedIn};
+use derust_body::token::{Expansion as Marked, Kind, Mark, Text, Tok, NO_MARK};
+use std::ops::Range;
+
+/// What stands between two brackets, or what a macro made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Around {
+    /// `{ .. }`, a block, or the like of it.
+    Braces,
+    /// What a call that is a statement has made, up to its end.
+    Statements,
+    /// The arms of a `match`.
+    Arms,
+    Other,
+}
+
+pub(super) struct Unfolder<'a, 'g> {
+    g: &'g G,
+    x: &'a mut X<'g>,
+    text: &'a mut Text,
+    marks: HashMap<Context, Mark>,
+    /// How often a `cfg` has cut something out.
+    cuts: u32,
+    /// A `macro` of the program has written something. The names there are those of its module, and the reader looks
+    /// in the one of the body.
+    other_names: bool,
+}
+
+impl<'a, 'g> Unfolder<'a, 'g> {
+    /// Fills `text` with the tokens in `of`, those of a body in `module`, and those of the patterns of its parameters.
+    pub(super) fn unfold(
+        g: &'g G,
+        x: &'a mut X<'g>,
+        module: ModId,
+        of: Range<u32>,
+        params: impl Iterator<Item = Range<u32>>,
+        text: &'a mut Text,
+    ) -> Result<(), NotTaken> {
+        text.params.clear();
+        text.toks.clear();
+        text.expansions.clear();
+        text.toks.reserve(of.len());
+        (x.module, x.live) = (module, 0);
+        let mut unfolder = Unfolder { g, x, text, marks: HashMap::new(), cuts: 0, other_names: false };
+        for param in params {
+            unfolder.tokens(param, Around::Other)?;
+            unfolder.sign(Kind::End, 0);
+        }
+        std::mem::swap(&mut unfolder.text.toks, &mut unfolder.text.params);
+        unfolder.tokens(of, Around::Other)?;
+        if unfolder.other_names {
+            return Err(NotTaken::MacroOfModule);
+        }
+        Ok(())
+    }
+
+    fn mark_of(&mut self, context: Option<Context>) -> Mark {
+        let Some(context) = context else { return NO_MARK };
+        if let Some(mark) = self.marks.get(&context) {
+            return *mark;
+        }
+        let outer = self.mark_of(self.g.ctx(context.0));
+        self.other_names |= matches!(self.g.defined_in(context), DefinedIn::Module(m) if !self.g.in_lib(m));
+        let defined = self.x.local_of(context).and_then(|number| self.x.locals.get(number as usize));
+        let defined_at = defined.map(|local| local.undo);
+        self.text.expansions.push(Marked { outer, defined_at });
+        let mark = Mark(self.text.expansions.len() as u32);
+        self.marks.insert(context, mark);
+        mark
+    }
+    fn push(&mut self, kind: Kind, sym: Symbol, at: u32) {
+        self.text.toks.push(Tok { kind, mark: NO_MARK, at, sym });
+    }
+    fn sign(&mut self, kind: Kind, at: u32) {
+        self.push(kind, Symbol(0), at);
+    }
+    fn last(&self) -> Option<Kind> {
+        self.text.toks.last().map(|tok| tok.kind)
+    }
+
+    fn tokens(&mut self, of: Range<u32>, around: Around) -> Result<(), NotTaken> {
+        let g = self.g;
+        let from = self.text.toks.len();
+        // How long the text was when a `;` was put behind a call that has none. It goes again if nothing follows.
+        let mut added = None;
+        // Where the arms of the last `match` begin.
+        let mut arms = None;
+        let mut q = of.start;
+        while q < of.end {
+            let token = g.tok(q);
+            let is_start = self.is_statement(from, around);
+            if is_start && matches!(token.kind(), k::KW | k::IDENT) && g.item_at(q) {
+                // Whoever reads the item expands what is in it.
+                let end = g.skip_stmt(q, of.end);
+                g.tokens_for_body(&(q..end), &mut self.text.toks);
+                q = end;
+                continue;
+            }
+            q = match token.kind() {
+                k::HASH => self.attribute(q, of.end, around),
+                k::NTO => {
+                    let is_start = self.is_statement(from, around);
+                    self.fragment(q, is_start)?
+                }
+                _ if token == tok(k::MACID, s::MACRO_RULES) => {
+                    let (live, after) = self.x.local(q, self.text.toks.len() as u32, 0);
+                    self.x.live = live;
+                    after
+                }
+                k::MACID if mac::is_bracket(g.tok(q + 2)) => {
+                    let start = mac::call_start(g, q).max(of.start);
+                    self.text.toks.truncate(self.text.toks.len() - (q - start) as usize);
+                    let is_start = self.is_statement(from, around);
+                    self.call(start, &of, around, is_start, &mut added)?
+                }
+                k::LC => {
+                    let end = q + token.payload();
+                    let before = (self.x.module, self.x.live);
+                    if let Some(module) = g.block_at(q) {
+                        self.x.module = module;
+                    }
+                    self.sign(Kind::OpenBrace, q);
+                    let inner = if arms == Some(q) { Around::Arms } else { Around::Braces };
+                    self.tokens(q + 1..end, inner)?;
+                    self.sign(Kind::CloseBrace, end);
+                    (self.x.module, self.x.live) = before;
+                    end + 1
+                }
+                k::LP | k::LB => {
+                    let end = q + token.payload();
+                    let before = self.x.live;
+                    g.token_for_body(q, of.end, &mut self.text.toks);
+                    self.tokens(q + 1..end, Around::Other)?;
+                    g.token_for_body(end, of.end, &mut self.text.toks);
+                    self.x.live = before;
+                    end + 1
+                }
+                _ if token == kw(s::MATCH) => {
+                    arms = Some(g.skip_scrutinee(q + 1));
+                    g.token_for_body(q, of.end, &mut self.text.toks)
+                }
+                _ if token == odd::TRAP => self.known(q)?,
+                _ if token == tok(k::IDENT, s::BUILTIN) && g.tok(q + 1) == k::HASH => {
+                    // `builtin # offset_of(..)`: the reader names it as a macro that it lacks.
+                    self.push(Kind::Ident, name(s::BUILTIN), q);
+                    self.sign(Kind::Not, q);
+                    self.sign(Kind::OpenParen, q);
+                    self.sign(Kind::CloseParen, q);
+                    g.behind_tree(q + 3)
+                }
+                _ => {
+                    let first = self.text.toks.len();
+                    let next = g.token_for_body(q, of.end, &mut self.text.toks);
+                    if q >= crate::load::X0 {
+                        let mark = self.mark_of(g.ctx(q));
+                        self.text.toks[first..].iter_mut().for_each(|tok| tok.mark = mark);
+                    }
+                    next
+                }
+            };
+        }
+        if added == Some(self.text.toks.len()) {
+            self.text.toks.pop();
+        }
+        Ok(())
+    }
+    /// Does a statement begin here, `from` being where what is `around` began?
+    fn is_statement(&self, from: usize, around: Around) -> bool {
+        !matches!(around, Around::Other | Around::Arms)
+            && (self.text.toks.len() == from || matches!(self.last(), Some(Kind::Semi | Kind::CloseBrace)))
+    }
+    /// The attribute at `q`: where to go on. One that may mean more than what lints say stays, as something that the
+    /// reader lacks.
+    fn attribute(&mut self, q: u32, end: u32, around: Around) -> u32 {
+        let g = self.g;
+        let cut = match around {
+            Around::Arms => itemattrs::cut_from(g, q).map(|arm| g.skip_arm(arm, end)),
+            _ => itemattrs::cut_out(g, q, end),
+        };
+        if let Some(behind) = cut {
+            self.cuts += 1;
+            return behind;
+        }
+        let Some(behind) = g.behind_attribute(q) else {
+            self.sign(Kind::Pound, q);
+            return q + 1;
+        };
+        let mut item = behind;
+        while let Some(next) = g.behind_attribute(item) {
+            item = next;
+        }
+        // Those of an item are the business of who reads that.
+        if g.item_at(item) || g.is_for_lints(q) || g.is_cfg(q) {
+            return behind;
+        }
+        self.sign(Kind::Pound, q);
+        behind
+    }
+    /// What a macro got as `$x:expr` or the like, in the invisible brackets at `q`.
+    fn fragment(&mut self, q: u32, is_start: bool) -> Result<u32, NotTaken> {
+        let g = self.g;
+        let end = q + g.tok(q).payload();
+        let inner = q + 1..end;
+        let is_literal = inner.len() == 1 && mac::literal(g.tok(q + 1));
+        match g.fragment_at(q) {
+            // `$body` alone is a statement like the block that it is.
+            kind if is_start && kind.is_expr() && g.is_block(inner.start, inner.end) => {
+                self.tokens(inner, Around::Other)?
+            }
+            mac::Fragment::Ty if g.tok(end + 1) == k::PATH => {
+                self.sign(Kind::Lt, q);
+                self.tokens(inner, Around::Other)?;
+                self.sign(Kind::Gt, end);
+            }
+            kind if !is_literal && (kind.is_expr() || kind.is_pat() || kind == mac::Fragment::Ty) => {
+                self.sign(Kind::OpenNone, q);
+                self.tokens(inner, Around::Other)?;
+                self.sign(Kind::CloseNone, end);
+            }
+            mac::Fragment::Stmt if is_start => self.tokens(inner, Around::Statements)?,
+            _ => self.tokens(inner, Around::Other)?,
+        }
+        Ok(end + 1)
+    }
+    /// The call at `q`: where to go on.
+    fn call(
+        &mut self,
+        q: u32,
+        of: &Range<u32>,
+        around: Around,
+        is_start: bool,
+        added: &mut Option<usize>,
+    ) -> Result<u32, NotTaken> {
+        let g = self.g;
+        let Expansion { first, end, after } = self.x.call(q);
+        let next = if after < of.end { g.tok(after) } else { k::EOF };
+        let has_braces = g.tok(after - 1).kind() == k::RC;
+        let is_statement = is_start
+            && (next == k::SEMI
+                || after == of.end && (has_braces || around == Around::Statements)
+                || has_braces && next != k::DOT && next != odd::QUEST && next != k::FATARROW && next != k::OR);
+        self.x.depth += 1;
+        if !is_statement {
+            let cuts = self.cuts;
+            self.sign(Kind::OpenNone, q);
+            let from = self.text.toks.len();
+            self.tokens(first..end, Around::Other)?;
+            if self.text.toks.len() == from && self.cuts > cuts {
+                // An element that a `cfg` in the macro has cut out.
+                self.text.toks.pop();
+                self.x.depth -= 1;
+                return Ok(after + (next == k::COMMA) as u32);
+            }
+            // `m!()` may be a value although the macro has a `;` behind it.
+            if self.text.toks.len() > from && self.last() == Some(Kind::Semi) {
+                self.text.toks.pop();
+            }
+            self.sign(Kind::CloseNone, q);
+        } else {
+            let from = self.text.toks.len();
+            self.tokens(first..end, Around::Statements)?;
+            let made = self.text.toks.len() > from;
+            if made && after < of.end && next != k::SEMI && self.last() != Some(Kind::Semi) {
+                self.sign(Kind::Semi, q);
+                *added = Some(self.text.toks.len());
+            }
+        }
+        self.x.depth -= 1;
+        Ok(after)
+    }
+
+    /// `~0 (..)` and the like at `q`, what `PRELUDE` has for macros that the compiler knows itself: where to go on.
+    fn known(&mut self, q: u32) -> Result<u32, NotTaken> {
+        let g = self.g;
+        let open = if g.tok(q + 1).kind() == k::LB { q + 1 } else { q + 2 };
+        let after = g.behind_tree(open);
+        let args = open + 1..after - 1;
+        if open == q + 1 {
+            let line = g.tok(args.start) == odd::TRAP;
+            self.format_args(q, args.start + line as u32..args.end, "", line)?;
+            return Ok(after);
+        }
+        const ENTERED: &str = "internal error: entered unreachable code";
+        match g.tok(q + 1).payload() {
+            0 if args.is_empty() => self.panic(q, "explicit panic"),
+            1 if args.is_empty() => self.panic(q, ENTERED),
+            what @ (0 | 1) => {
+                // Until 2018 a message alone is no format string, and may be any value.
+                if g.edition_of(args.start) < "2021" {
+                    return Err(NotTaken::OldPanic);
+                }
+                self.path_in_core(q, &["panicking", "panic_fmt"]);
+                self.sign(Kind::OpenParen, q);
+                let front = if what == 1 {
+                    format!("{ENTERED}: ")
+                } else {
+                    String::new()
+                };
+                self.format_args(q, args, &front, false)?;
+                self.sign(Kind::CloseParen, q);
+            }
+            4 => {
+                let mut text = "assertion failed: ".to_string();
+                let args = g.within_fragments(args);
+                g.write_text(args.start, args.end, &mut text);
+                self.panic(q, &text);
+            }
+            _ => {
+                self.push(Kind::Ident, name(s::BUILTIN), q);
+                self.sign(Kind::Not, q);
+                self.sign(Kind::OpenParen, q);
+                self.sign(Kind::CloseParen, q);
+            }
+        }
+        Ok(after)
+    }
+    fn panic(&mut self, q: u32, text: &str) {
+        self.path_in_core(q, &["panicking", "panic"]);
+        self.sign(Kind::OpenParen, q);
+        self.string(q, text);
+        self.sign(Kind::CloseParen, q);
+    }
+    fn string(&mut self, q: u32, text: &str) {
+        self.push(Kind::Str, literal(tok(k::STR, self.g.new_str(text.as_bytes()))), q);
+    }
+    fn path_in_core(&mut self, q: u32, path: &[&str]) {
+        let g = self.g;
+        self.push(Kind::Ident, name(g.crates[0].dollar), q);
+        for part in path {
+            let sym = g.syms.find(part).expect("core has this name");
+            self.sign(Kind::PathSep, q);
+            self.push(Kind::Ident, name(sym), q);
+        }
+    }
+    /// `format_args!` with these arguments and `front` before its text; `line`: a line feed behind it. The reader gets
+    /// it with a text that names arguments only by their numbers.
+    fn format_args(&mut self, q: u32, args: Range<u32>, front: &str, line: bool) -> Result<(), NotTaken> {
+        let g = self.g;
+        let mut text = front.as_bytes().to_vec();
+        let mut at = args.start;
+        if !args.is_empty() {
+            at = self.x.piece(at, false, &mut text);
+        }
+        let mut given = vec![];
+        let mut names = vec![];
+        if at < args.end {
+            if g.tok(at) != k::COMMA {
+                fail(at, "expected `,`");
+            }
+            given = mac::arguments(g, at + 1, args.end);
+        }
+        let starts: Vec<u32> = given.iter().map(|arg| arg.start).collect();
+        for (n, arg) in given.iter_mut().enumerate() {
+            let is_name = matches!(g.tok(arg.start).kind(), k::IDENT | k::KW) && g.tok(arg.start + 1) == k::EQ;
+            if is_name {
+                names.push((g.name(g.tok(arg.start).payload()).to_string(), n));
+                arg.start += 2;
+            } else if !names.is_empty() {
+                fail(arg.start, "positional arguments cannot follow named arguments");
+            }
+        }
+        if line {
+            text.push(b'\n');
+        }
+        let numbered = fmtc::numbered(g, args.start, &text, names, &starts);
+        self.push(Kind::Ident, name(g.syms.find("format_args").expect("core has this name")), q);
+        self.sign(Kind::Not, q);
+        self.sign(Kind::OpenParen, q);
+        self.string(q, &numbered.text);
+        for arg in given {
+            self.sign(Kind::Comma, q);
+            self.tokens(arg, Around::Other)?;
+        }
+        for captured in &numbered.captured {
+            let (first, end) = self.x.word(args.start, captured);
+            self.sign(Kind::Comma, q);
+            self.tokens(first..end, Around::Other)?;
+        }
+        self.sign(Kind::CloseParen, q);
+        Ok(())
+    }
+}

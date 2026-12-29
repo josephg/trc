@@ -201,9 +201,17 @@ pub struct LabelInfo {
     pub used: bool,
 }
 
+/// `'a` before a loop or block, or behind `break`.
+#[derive(Clone, Copy)]
+pub struct LoopName {
+    pub sym: crate::token::Symbol,
+    pub mark: crate::token::Mark,
+    /// Its token.
+    pub at: u32,
+}
 /// Where `break` and `continue` go.
 pub struct Breakable {
-    pub name: Option<crate::token::Symbol>,
+    pub name: Option<LoopName>,
     pub end: LabelId,
     pub next: Option<LabelId>,
     pub merge: Option<Merge>,
@@ -248,6 +256,8 @@ pub struct FnCx {
     pub moving: bool,
     pub sched: Vec<Sched>,
     pub marks: Vec<Level>,
+    /// Scopes whose temporaries live as long as those of another one.
+    pub passed_on: Vec<(ScopeNo, ScopeNo)>,
     pub telling: Telling,
     pub labels: Vec<LabelInfo>,
     /// The number of instructions when the last label was put.
@@ -282,6 +292,7 @@ impl FnCx {
             moving,
             sched,
             marks,
+            passed_on,
             telling,
             labels,
             last_label,
@@ -301,6 +312,7 @@ impl FnCx {
         moves.clear();
         sched.clear();
         marks.clear();
+        passed_on.clear();
         telling.clear(crate::told::Tells::Nothing);
         labels.clear();
         breaks.clear();
@@ -612,6 +624,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
 
     /// Makes a place of a value. A temporary lives in scope `hold`, or in the innermost one.
     pub fn place(&mut self, val: Val, hold: Option<ScopeNo>) -> Pl {
+        let hold = hold.or_else(|| self.temps_of(self.scope()));
         match val.is {
             Is::Place(pl) => pl,
             Is::Op(op) => {
@@ -698,7 +711,6 @@ impl<'w, W: Door> Check<'w, '_, W> {
         };
         Val { ty, is, ..val }
     }
-
     /// Whether what this pointer leads to may be changed. If not, that is an error of the borrow checker.
     fn leads_to_mut(&mut self, op: Operand, ty: Ty) -> bool {
         match (op.view(), self.sol.ty.kind(ty)) {
@@ -778,15 +790,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
     /// ever, but the `&mut` is of the temporary `pl` that the constant was put in: see `for_writing`.
     pub fn borrow_for_call(&mut self, val: Val, pl: Pl, hold: Option<ScopeNo>) -> (InstId, Val) {
         self.flush_waits();
-        // A temporary that holds a constant: what is lent is the constant.
-        let is_temp = pl.len == 0 && self.s.out.locals[pl.local.index()].name.is_none();
-        let by_ref = if is_temp && let Some((at, _)) = self.constant_held(pl, val.first) {
-            let ty = self.sol.ty.make_ref(false, val.ty);
-            let op = self.constant(ty, Const::Ref(at));
-            Val { ty, is: Is::Op(op), ..val }
-        } else {
-            self.borrow(val, Borrow::Shared, hold)
-        };
+        let by_ref = self.borrow(val, Borrow::Shared, hold);
         let Is::Op(op) = by_ref.is else {
             unreachable!("a borrow is a value")
         };
@@ -845,7 +849,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         let list = self.list(&ops);
         let call = self.emit_call(ty, callee, list, ops.len() as u32);
         let temp = self.new_local(ty, None);
-        self.begin_life(temp, hold);
+        self.begin_life(temp, hold.or_else(|| self.temps_of(self.scope())));
         let place = self.place_id(Pl::of(temp));
         self.emit_store(ty, place, Operand::result(call));
         self.s.overs.push(Over {
@@ -1084,6 +1088,41 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
         self.event(What::Enter { path, depth: inner as u32 - 1 })
     }
+    /// Before edition 2024, temporaries of a block's value, and of what a `let` in a condition looks at, live as long
+    /// as those of the expression around it. The innermost scope is that of such an expression, and `within` so many
+    /// scopes out is that around it. `tok`: where the expression begins.
+    pub fn pass_temps_on(&mut self, within: usize, tok: u32) {
+        if self.is_before_2024(tok)
+            && let Some(outer) = self.scope().index().checked_sub(within)
+        {
+            let outer = ScopeNo::new(outer);
+            let to = self.temps_of(outer).unwrap_or(outer);
+            self.s.f.passed_on.push((self.scope(), to));
+        }
+    }
+    /// Reads what has temporaries that end with it, though no scope begins: they are not passed on.
+    pub fn keeping_temps<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let scope = self.scope();
+        self.s.f.passed_on.push((scope, scope));
+        let read = read(self);
+        self.s.f.passed_on.pop();
+        read
+    }
+    /// Is what begins at this token written in an older edition?
+    pub fn is_before_2024(&self, mut tok: u32) -> bool {
+        while self.s.tape.kind(tok) == crate::token::Kind::OpenNone {
+            tok += 1
+        }
+        self.sol.door.edition_at(self.place_of(tok)) < 2024
+    }
+    /// Where the temporaries of this scope go, if not there.
+    fn temps_of(&self, scope: ScopeNo) -> Option<ScopeNo> {
+        let all = self.s.f.passed_on.iter().rev();
+        all.take_while(|(from, _)| *from >= scope)
+            .find(|(from, _)| *from == scope)
+            .map(|(_, to)| *to)
+            .filter(|to| *to != scope)
+    }
     /// The last one scheduled is an operand that waits.
     fn mark_operand(&mut self, own: bool) {
         if self.s.f.live
@@ -1195,6 +1234,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
     }
     pub fn close_scope(&mut self) {
+        self.s.f.passed_on.pop_if(|(from, _)| from.index() + 1 == self.s.f.marks.len());
         let level = self.s.f.marks.pop().expect("a scope is open");
         self.drop_to(level, false);
         self.tell_close(level);

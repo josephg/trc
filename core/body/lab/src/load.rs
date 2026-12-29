@@ -420,7 +420,8 @@ fn fill(
             for _ in 0..count {
                 fields.push(Field {
                     name: symbols.intern(&words[i]),
-                    public: words[i + 1] == "1",
+                    // What is private is so in all of its crate here.
+                    within: (words[i + 1] != "1").then(|| ModuleId(w.krate_of(d).0)),
                     ty: scheme(&w, ty.next().expect("one for each field")),
                 });
                 i += 3;
@@ -457,7 +458,7 @@ fn fill(
                 name: Symbol,
                 container: Container,
                 has_self: bool,
-                public: bool,
+                is_public: bool,
                 mut generics: Generics| {
         let item = w.signature(id)?;
         let TermKind::FnPointer(header, _) = w.terms().kind(item.signature.written) else {
@@ -481,8 +482,9 @@ fn fill(
             ret,
             receiver,
             container,
-            public,
+            within: (!is_public).then(|| ModuleId(w.krate_of(ItemNumber(id.0)).0)),
             variadic: header.variadic,
+            is_async: false,
             is_promotable: raw.promotable.contains(&ItemNumber(id.0)),
             unstable: None,
             needs,
@@ -580,6 +582,7 @@ fn fill(
                 is_static: kind != 'c', // The data don't say which are `mut`.
                 is_mut: kind != 'c',
                 container,
+                within: None,
                 unstable: None,
             },
         );

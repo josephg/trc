@@ -1,10 +1,11 @@
-bodies = 12227
+bodies = 12228
 lacks AsyncBlock = 483
+lacks AsyncCall = 15
 lacks AsyncFn = 302
 lacks AttributeInBody = 67
 lacks BindingModeUnderReference = 1
 lacks CStringLiteral = 1
-lacks ConstBlock = 72
+lacks ConstBlock = 71
 lacks ConstClosure = 1
 lacks ConstantByValue = 4
 lacks ConstantOfType = 23
@@ -15,17 +16,15 @@ lacks FloatInRange = 3
 lacks ItemHidesVariable = 1
 lacks ItemsInInnerBlock = 50
 lacks LetInGuard = 5
-lacks Macro = 2892
+lacks Macro = 2900
+lacks MacroOfModule = 26
 lacks NameInRange = 7
 lacks OpaqueResult = 471
 lacks ParameterText = 5
+lacks PointerInConstant = 2
 lacks TryBlock = 11
-types = 61866491
+types = 61994077
 run/18_coercion_sites.rs: wrong: line 65, fn main: Mismatch
-run_async/drops.rs: wrong: line 77, fn main: TraitNotThere
-run_async/macros.rs: wrong: line 7, fn bx: Mismatch
-run_async/pin_later.rs: wrong: line 23, fn main: TraitNotThere
-run_async/traits.rs: wrong: line 53, fn main: TraitNotThere
 run_bugs/assign_unknown_array.rs: wrong: line 5, fn two: Mismatch
 run_bugs/assoc_literal.rs: wrong: line 5, fn n: NotAStruct
 run_bugs/assoc_literal.rs: wrong: line 6, fn n: NoSuchMember
@@ -50,13 +49,9 @@ run_bugs/number_refs.rs: wrong: line 3, fn f32s: TraitNotThere
 run_bugs/object_names_unbound_item.rs: wrong: line 20, fn all: TraitNotThere
 run_bugs/own_bound_super.rs: wrong: line 1, fn foo: TraitNotThere
 run_bugs/programs_traits.rs: wrong: line 105, fn drive: TraitNotThere
-run_bugs/programs_traits.rs: wrong: line 893, fn one: TraitNotThere
 run_bugs/programs_traits.rs: wrong: line 94, fn drive: TraitNotThere
 run_bugs/programs_types.rs: wrong: line 10, fn f: Mismatch
 run_bugs/real_conflict_where.rs: type: U<T, ()> came back as Ok("U<T, ()>")
-run_bugs/real_macro_items.rs: wrong: line 0, fn f: NoSuchName
-run_bugs/real_macro_items.rs: wrong: line 0, fn h: NoSuchName
-run_bugs/real_macro_items.rs: wrong: line 0, fn inner: NoSuchName
 run_bugs/tail_projection.rs: wrong: line 14, fn coerce: Mismatch
 run_bugs/tail_projection.rs: wrong: line 20, fn both: Mismatch
 run_bugs/trait_of_impl_around.rs: wrong: line 25, fn inner: NoSuchMember

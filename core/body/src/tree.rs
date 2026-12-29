@@ -13,7 +13,7 @@ use crate::pat::PatId;
 use crate::path::{Path0, PathArgs};
 use crate::problem::Wrong;
 use crate::sem::{Call, To};
-use crate::token::{Kind, Symbol};
+use crate::token::Kind;
 use crate::told::Written;
 use crate::types::{Ty, TyKind};
 use crate::walk::Cx;
@@ -49,6 +49,10 @@ impl<W: Door> Check<'_, '_, W> {
         // Without a `;` its value is `()`.
         let is_whole = ends && !semi;
         self.open_scope();
+        if is_value {
+            // Between the two is the scope of the block.
+            self.pass_temps_on(2, start)
+        }
         let unit = self.sol.ty.plain.unit;
         self.own_scope = is_value.then_some(node);
         let cx = if is_value {
@@ -90,8 +94,8 @@ impl<W: Door> Check<'_, '_, W> {
     fn node_done(&mut self, id: NodeId, val: Val) -> Val {
         self.done(val, self.first(id))
     }
-    fn name_at(&self, tok: Option<u32>) -> Option<Symbol> {
-        tok.map(|at| self.s.tape.tok(at).sym)
+    fn name_at(&self, tok: Option<u32>) -> Option<LoopName> {
+        tok.map(|at| LoopName { sym: self.s.tape.tok(at).sym, mark: self.s.tape.tok(at).mark, at })
     }
 
     /// Walks an expression where pieces of code may be put in another order.
@@ -134,7 +138,7 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Logic { and, lhs, rhs } => self.walk_logic(id, and, lhs, rhs),
             Node::Range { from, to, closed } => self.walk_range(id, from, to, closed, cx),
             Node::Assign { op, sign, lhs, rhs } => self.walk_assign(id, op, sign, lhs, rhs),
-            Node::Cast { of, to, sign } => self.walk_cast(id, of, to, sign),
+            Node::Cast { of, to, sign } => self.walk_cast(id, of, to, sign, cx),
             Node::Question(of) => self.walk_question(id, of),
             Node::Index { of, index } => self.walk_index(id, of, index, cx),
             Node::Field { of, name } => self.walk_field(id, of, name, cx),
@@ -395,7 +399,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         links.reverse();
         let level = self.level();
-        let mut val = self.walk(first, Cx::want(bool));
+        let mut val = self.keeping_temps(|this| this.walk(first, Cx::want(bool)));
         let mut chain = None;
         for (n, (id, rhs)) in links.iter().enumerate() {
             let is_last = n + 1 == links.len();
@@ -434,8 +438,8 @@ impl<W: Door> Check<'_, '_, W> {
         let val = self.unit_val();
         self.node_done(id, val)
     }
-    fn walk_cast(&mut self, id: NodeId, of: NodeId, to: Ty, sign: u32) -> Val {
-        let val = self.walk(of, Cx::want(Want::Cast(to)));
+    fn walk_cast(&mut self, id: NodeId, of: NodeId, to: Ty, sign: u32, cx: Cx) -> Val {
+        let val = self.walk(of, Cx { extend: cx.extend, ..Cx::want(Want::Cast(to)) });
         self.go(id);
         let val = self.cast(val, to, sign);
         let written = self.s.written.remove(&Written::Cast(sign));
@@ -707,27 +711,40 @@ impl<W: Door> Check<'_, '_, W> {
         // By branch: whether its condition and its block never end.
         let mut diverges = Vec::new();
         let outer = self.s.f.diverges;
+        let mut end = merge.end;
+        let mut ends = Vec::new();
         for i in 0..branches.len() {
             let NodeAt { node, first: open, .. } = self.s.nodes[self.s.nodes.nth(branches, i)];
             let Node::Branch { conds, block } = node else {
                 self.jump(open);
-                let val = self.block(want, cx.extend);
+                let val = self.block_apart(want, cx.extend);
                 self.merge_value(&mut merge, val);
                 break;
             };
+            // What stands behind `else` has temporaries of its own, which end on both ways.
+            if i > 0 && self.is_before_2024(first) {
+                self.open_scope();
+                end = self.label();
+                ends.push(end);
+            }
             let mut cond = self.open_cond();
+            self.pass_temps_on(1, first);
             self.s.f.diverges = false;
             self.walk_conds(&mut cond, conds);
             let cond_diverges = std::mem::replace(&mut self.s.f.diverges, false);
             self.jump(block);
-            let val = self.block(want, cx.extend);
+            let val = self.block_apart(want, cx.extend);
             self.merge_value(&mut merge, val);
             diverges.push((cond_diverges, self.s.f.diverges));
-            self.close_cond(cond, merge.end);
+            self.close_cond(cond, end);
             self.s.f.diverges = false;
             if i + 1 == branches.len() {
                 self.no_else(&mut merge, first)
             }
+        }
+        for end in ends.into_iter().rev() {
+            self.put(end);
+            self.close_scope();
         }
         let last = self.s.f.diverges;
         let all = diverges.iter().rev().fold(last, |rest, (cond, then)| *cond || *then && rest);

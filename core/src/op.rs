@@ -428,6 +428,10 @@ impl OpByte {
         OpByte(bits as u8)
     }
     #[inline(always)]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+    #[inline(always)]
     pub fn get(self) -> Op {
         // One that is no kind can only be in a broken image: the program stops there.
         static KINDS: [Op; 256] = {
@@ -501,5 +505,25 @@ impl Inst {
 fn there_and_back() {
     for &o in Op::ALL {
         assert_eq!(OpByte::of(o).get(), o);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use derust_lower::ir::Op as Other;
+
+    #[test]
+    fn core_lower_has_the_same_kinds() {
+        let ours: Vec<_> = Op::ALL
+            .iter()
+            .map(|op| (format!("{op:?}"), format!("{:?}", op.row().does)))
+            .collect();
+        let theirs: Vec<_> = Other::ALL
+            .iter()
+            .zip(Other::DOES)
+            .map(|(op, does)| (format!("{op:?}"), does.to_string()))
+            .collect();
+        assert_eq!(ours, theirs);
     }
 }

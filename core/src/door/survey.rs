@@ -13,7 +13,9 @@ use std::fmt::Write;
 struct Called<'a>(&'a G);
 impl derust_borrows::words::Names for Called<'_> {
     fn ty(&self, ty: derust_body::types::Ty) -> String {
-        types::Types::new(self.0).of(ty).map_or("?".into(), |ty| self.0.tyname(ty))
+        types::Types::new(self.0)
+            .of(ty, &mut |ty| ty)
+            .map_or("?".into(), |ty| self.0.tyname(ty))
     }
     fn static_(&self, id: derust_body::items::ConstId) -> String {
         G::name(self.0, self.0.consts[crate::door::ConstId::at(id.0)].name).to_string()
@@ -118,7 +120,7 @@ fn types(g: &G) -> String {
             continue;
         }
         count += 1;
-        let again = back.of(g.term(ty));
+        let again = back.of(g.term(ty), &mut |ty| ty);
         if !again.is_ok_and(|again| g.but_marks(again, ty)) {
             let again = again.map(|ty| g.tyname(ty));
             _ = writeln!(out, "core type: {} came back as {again:?}", g.tyname(ty));

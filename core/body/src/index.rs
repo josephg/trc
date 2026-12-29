@@ -1,6 +1,6 @@
 //! The tokens of a body and of what macros gave, with an index of the brackets.
 
-use crate::token::{Kind, Mark, Symbol, Tok};
+use crate::token::{Expansion, Kind, Mark, Symbol, Tok, NO_MARK};
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Group {
@@ -21,6 +21,7 @@ pub struct Tape {
     outer: Vec<Group>,
     /// Of what was indexed last: what stands in no bracket.
     pub top: Group,
+    pub expansions: Vec<Expansion>,
     /// The highest number of a name that may be a variable, among all that was indexed.
     pub last_name: usize,
 }
@@ -32,7 +33,16 @@ impl Tape {
         self.toks.clear();
         self.group.clear();
         self.groups.clear();
+        self.expansions.clear();
         self.last_name = 0;
+    }
+    /// Which names a name with this mark may mean: those with the same mark, then, if the macro is one of this body,
+    /// those with the mark of its definition that stand before that, and so on.
+    pub fn seen_from(&self, mark: Mark) -> impl Iterator<Item = (Mark, u32)> + '_ {
+        std::iter::successors(Some((mark, u32::MAX)), |(mark, before)| {
+            let expansion = self.expansions[(*mark != NO_MARK).then(|| mark.index() - 1)?];
+            Some((expansion.outer, expansion.defined_at?.min(*before)))
+        })
     }
 
     pub fn kind(&self, at: u32) -> Kind {

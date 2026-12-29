@@ -26,6 +26,8 @@ pub trait Door: Items {
     fn name(&self, from: ScopeId, space: Space, name: Symbol) -> Option<Def>;
     /// What `module::name` means.
     fn within(&self, module: ModuleId, space: Space, name: Symbol) -> Option<Def>;
+    /// Is what only `module` and those in it may see visible in this scope?
+    fn reaches(&self, from: ScopeId, module: ModuleId) -> bool;
     /// The traits in scope that have an item of this name.
     fn traits_with(&self, from: ScopeId, name: Symbol) -> &[TraitId];
     /// The items of this name in impls without a trait, for types with this head.
@@ -70,6 +72,11 @@ pub trait Door: Items {
     /// The crates that it sees.
     fn sees(&self) -> &Crates;
     fn edition(&self) -> u32;
+    /// That of the crate in which a token is written: a macro may be of another one. `at`: its `Tok::at`.
+    fn edition_at(&self, at: u32) -> u32 {
+        let _ = at;
+        self.edition()
+    }
     /// Whether the crate has `#![feature(..)]` for it, or may use it for another reason: `rustc_private` with
     /// `-Zforce-unstable-if-unmarked`, and one that belongs to a feature it has (`implied_by`).
     fn has_feature(&self, name: Symbol) -> bool;
@@ -180,6 +187,11 @@ impl<'w, W: Door> Noted<'w, W> {
             odd_methods: Seen::default(),
             others: FxHashSet::default(),
         }
+    }
+    /// Is an item visible in the scope of the body? `within`: as its row has it. That a module lies in another one is
+    /// not noted: whoever moves a module gives it another number.
+    pub fn is_visible(&self, within: Option<ModuleId>) -> bool {
+        within.is_none_or(|module| self.scope.is_none_or(|scope| self.door.reaches(scope, module)))
     }
     /// Ready for a body in this scope.
     pub fn begin(&mut self, from: ScopeId) {
@@ -415,6 +427,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn krate(&self) -> CrateId {
         self.door.krate()
+    }
+    pub fn edition_at(&self, at: u32) -> u32 {
+        self.door.edition_at(at)
     }
     pub fn edition(&self) -> u32 {
         self.door.edition()

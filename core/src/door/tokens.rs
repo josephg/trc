@@ -172,7 +172,7 @@ impl G {
     }
     /// Does the attribute at `q` say nothing but which lints count, or something for other tools? All others, `cfg`
     /// above all, may change what the body does or be wrong at this place.
-    fn is_for_lints(&self, q: u32) -> bool {
+    pub fn is_for_lints(&self, q: u32) -> bool {
         let open = if self.tok(q + 1).kind() == k::BANG {
             q + 2
         } else {
@@ -185,49 +185,50 @@ impl G {
                 "allow" | "warn" | "deny" | "expect" | "forbid" | "rustfmt" | "clippy"
             )
     }
+    /// Is the attribute at `q` a `cfg`?
+    pub fn is_cfg(&self, q: u32) -> bool {
+        self.tok(q + 2) == lex::tok(k::IDENT, s::CFG)
+    }
+    /// All tokens in `of`, as they are.
     pub fn tokens_for_body(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {
         to.reserve(of.len());
         let mut q = of.start;
         while q < of.end {
-            let token = self.tok(q);
-            let kind = match token.kind() {
-                k::HASH => {
-                    if let Some(behind) = self.behind_attribute(q).filter(|_| self.is_for_lints(q)) {
-                        q = behind;
-                        continue;
-                    }
-                    // The reader names it as something that it lacks.
-                    Kind::Pound
-                }
-                k::DOT2 if q + 1 < of.end && self.tok(q + 1) == half::DOT => {
-                    to.push(Tok { kind: Kind::DotDotDot, mark: NO_MARK, at: q, sym: Symbol(0) });
-                    q += 2;
-                    continue;
-                }
-                // `t.0.1`: two fields for the reader.
-                k::FLOAT if to.last().is_some_and(|t| t.kind == Kind::Dot) => {
-                    let text = self.tok_text(token);
-                    for (n, part) in text.split('.').enumerate() {
-                        if n > 0 {
-                            to.push(Tok { kind: Kind::Dot, mark: NO_MARK, at: q, sym: Symbol(0) });
-                        }
-                        if let Ok(n) = part.parse() {
-                            to.push(Tok { kind: Kind::Int, mark: NO_MARK, at: q, sym: number(n) });
-                        }
-                    }
-                    q += 1;
-                    continue;
-                }
-                _ => kind_of(token),
+            q = match self.behind_attribute(q).filter(|_| self.is_for_lints(q)) {
+                Some(behind) => behind,
+                None => self.token_for_body(q, of.end, to),
             };
-            let sym = match token.kind() {
-                k::IDENT | k::MACID | k::KW => name(token.payload()),
-                k::INT..=k::LIFE => literal(token),
-                _ => Symbol(0),
-            };
-            to.push(Tok { kind, mark: NO_MARK, at: q, sym });
-            q += 1;
         }
+    }
+    /// The token at `q`: where the next one is. The text goes up to `end`.
+    pub fn token_for_body(&self, q: u32, end: u32, to: &mut Vec<Tok>) -> u32 {
+        let token = self.tok(q);
+        let of = |kind, sym| Tok { kind, mark: NO_MARK, at: q, sym };
+        let one = match token.kind() {
+            k::DOT2 if q + 1 < end && self.tok(q + 1) == half::DOT => {
+                to.push(of(Kind::DotDotDot, Symbol(0)));
+                return q + 2;
+            }
+            // `t.0.1`: two fields for the reader.
+            k::FLOAT if to.last().is_some_and(|t| t.kind == Kind::Dot) => {
+                for (n, part) in self.tok_text(token).split('.').enumerate() {
+                    if n > 0 {
+                        to.push(of(Kind::Dot, Symbol(0)));
+                    }
+                    if let Ok(n) = part.parse() {
+                        to.push(of(Kind::Int, number(n)));
+                    }
+                }
+                return q + 1;
+            }
+            k::IDENT | k::MACID | k::KW => of(kind_of(token), name(token.payload())),
+            k::INT..=k::LIFE => of(kind_of(token), literal(token)),
+            // Of an attribute, which the reader names as something that it lacks.
+            k::HASH => of(Kind::Pound, Symbol(0)),
+            _ => of(kind_of(token), Symbol(0)),
+        };
+        to.push(one);
+        q + 1
     }
     /// The token behind the brackets that open at `q`, or behind `q`.
     fn behind(&self, q: u32) -> u32 {

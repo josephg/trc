@@ -864,9 +864,9 @@ impl<W: Door> Check<'_, '_, W> {
                 // A `Box` has fields, too, for the crate that declares it.
                 TyKind::Adt(adt, args) if !self.sol.adt(adt).is_enum => {
                     let fields = &self.sol.adt(adt).variants[0].fields;
-                    // What is private in another crate is passed over.
-                    let own = self.sol.adt(adt).krate == self.sol.door.krate();
-                    fields.iter().position(|f| f.name == name.sym && (own || f.public)).map(|n| {
+                    // What is not visible here is passed over.
+                    let is_it = |f: &Field| f.name == name.sym && self.sol.door.is_visible(f.within);
+                    fields.iter().position(is_it).map(|n| {
                         let ty = self.sol.inst(fields[n].ty.erased, args);
                         (n as u32, ty)
                     })

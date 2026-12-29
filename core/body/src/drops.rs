@@ -115,8 +115,7 @@ struct LabelState {
     reached: bool,
     /// What the ways that came there have changed since.
     diff: Vec<Change>,
-    /// Of its scope: what was scheduled there last, and how deep it is.
-    top: Option<PathId>,
+    /// How many scopes are around its own.
     depth: u32,
 }
 
@@ -219,16 +218,11 @@ impl Walk {
         self.again = false;
         self.round += 1;
     }
-    /// How many of the stack are still there at the label.
+    /// How many of the stack are still there at the label: also what a scope further in has scheduled since for the
+    /// scope of the label. What that scope has scheduled itself was dropped on the way there, so it says nothing new.
     fn staying(&self, label: LabelId) -> usize {
-        let LabelState { top, depth, .. } = self.labels[label.index()];
-        let outer = self.stack.partition_point(|entry| entry.depth < depth);
-        let Some(top) = top else { return outer };
-        let stands = |entry: &Entry| entry.path == top;
-        match self.stands[top.index()].map(|at| at as usize) {
-            Some(at) if self.stack.get(at).is_some_and(stands) => at + 1,
-            _ => self.stack.iter().rposition(stands).map_or(outer, |at| at + 1),
-        }
+        let depth = self.labels[label.index()].depth;
+        self.stack.partition_point(|entry| entry.depth <= depth)
     }
     /// What stands from `at` on has moved.
     fn stand(&mut self, at: usize) {
@@ -509,10 +503,7 @@ impl Run<'_> {
     }
     /// The state that counts for a label begins.
     fn open(&mut self, label: LabelId, depth: u32) {
-        let below = self.walk.stack.partition_point(|entry| entry.depth <= depth);
-        let top = below.checked_sub(1).map(|i| self.walk.stack[i]);
-        let top = top.filter(|entry| entry.depth == depth).map(|entry| entry.path);
-        self.walk.labels[label.index()] = LabelState { log: self.walk.log.len(), top, depth, ..LabelState::default() };
+        self.walk.labels[label.index()] = LabelState { log: self.walk.log.len(), depth, ..LabelState::default() };
     }
     fn open_loop(&mut self, label: LabelId, depth: u32) {
         let unknown = if self.walk.round > ROUNDS {
@@ -563,8 +554,8 @@ impl Run<'_> {
             }
             What::Open { label, depth } => self.open(label, depth),
             What::Like { label, like } => {
-                let LabelState { log, top, depth, .. } = self.walk.labels[like.index()];
-                self.walk.labels[label.index()] = LabelState { log, top, depth, ..LabelState::default() }
+                let LabelState { log, depth, .. } = self.walk.labels[like.index()];
+                self.walk.labels[label.index()] = LabelState { log, depth, ..LabelState::default() }
             }
             What::Loop { label, depth } => self.open_loop(label, depth),
             What::Edge(label) => self.edge(label),

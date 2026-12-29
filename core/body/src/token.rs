@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 id!(
     /// A spelling. Equal spellings have equal numbers.
     Symbol,
-    /// The expansion of a macro that wrote a token; 0 is the source itself.
+    /// The expansion of a macro that wrote a token, by its place in `Text::expansions`, plus one; 0 is the source.
     Mark,
 );
 
@@ -21,6 +21,24 @@ pub struct Tok {
     pub at: u32,
     /// Spelling of names, lifetimes and literals. For a literal, `Symbols::literal` gives the value.
     pub sym: Symbol,
+}
+
+/// The expansion of a macro. What it wrote itself, and did not get, names no variables and labels of others.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Expansion {
+    /// Who wrote the macro's definition.
+    pub outer: Mark,
+    /// Of a macro that the body defines: how many tokens of the body stand before that. It sees the variables and
+    /// labels that are there.
+    pub defined_at: Option<u32>,
+}
+/// The tokens of a body whose macros are expanded.
+#[derive(Clone, Default, Debug)]
+pub struct Text {
+    pub toks: Vec<Tok>,
+    /// The patterns of its parameters, each with a `Kind::End` behind it.
+    pub params: Vec<Tok>,
+    pub expansions: Vec<Expansion>,
 }
 
 macro_rules! kinds {

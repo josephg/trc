@@ -55,3 +55,4 @@ quick edits python3 tools/projectfuzz.py {cc} --only-edits --known -n 12 --edits
 quick edits-items python3 tools/projectfuzz.py {cc} --only-edits --items -n 8 --edits 25 -j 4
 full skipcheck python3 tools/skipcheck.py {cc}
 quick door python3 tests/door.py {cc}
+quick lowering python3 tests/lowering.py {cc}

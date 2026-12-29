@@ -764,6 +764,28 @@ pub struct Clo {
     pub lent: Told<Option<CloId>>,
 }
 impl Clo {
+    /// A closure at `tok` of the source, of which nothing else is known yet.
+    pub fn unread(tok: u32, konst: bool) -> Clo {
+        Clo {
+            tok,
+            konst,
+            st: Told::new(0),
+            inner: Told::new(List::EMPTY),
+            at: Told::new(0),
+            caps: Told::new(List::EMPTY),
+            real: Told::new(List::EMPTY),
+            kind: Told::new(CloKind::Unread),
+            params: Told::new(t::UNIT),
+            ret: Told::new(t::UNIT),
+            kept: ToldRef::new(None),
+            within: Told::new(CloInBits::OTHER),
+            up: Told::new(None),
+            asy: false,
+            sibling: Told::new(0),
+            lends: Told::new(false),
+            lent: Told::new(None),
+        }
+    }
     /// Is it one of the two that are bound to each other, an `async` closure or its future?
     pub fn is_lending(&self) -> bool {
         self.lends.peek() || self.lent.peek().is_some()
@@ -1144,6 +1166,7 @@ pub struct G {
     pub all_declared: std::sync::OnceLock<[Vec<u32>; 2]>,
     /// What `core/body` and `core/traits` have been told, or that they can't work here: see `G::has_door`.
     pub door: std::sync::OnceLock<Option<Box<crate::door::Answers>>>,
+    pub core_tally: crate::fx::lowering::Tally,
     pub lists: Option<crate::shared::One<crate::shared::Lists>>,
     pub env: Option<&'static crate::project::Env>,
     pub orders: std::sync::Arc<crate::opts::Given>,
@@ -1221,6 +1244,7 @@ pub struct G {
     /// See `Fx::at_rest`; `Order`, in bodies.rs.
     pub watched: bool,
     pub body_order: crate::bodies::Order,
+    pub core_way: crate::opts::Core,
     /// Per symbol: 1 = names a const/unit struct/unit variant (or any import) somewhere, so patterns must look it up; 2
     /// = an inherent impl of core on a type that is not a struct or enum has it.
     pub patsym: VArr<Told<u8>>,

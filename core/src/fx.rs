@@ -28,6 +28,9 @@ mod call;
 mod convert;
 #[path = "emit.rs"]
 mod emit;
+#[path = "lowering.rs"]
+pub mod lowering;
+use lowering::{NotTaken, ReadBy};
 #[path = "reading.rs"]
 mod reading;
 pub use reading::BodyForm;
@@ -536,6 +539,8 @@ pub struct Fx<'g> {
     pub g: &'g G,
     /// For what is read elsewhere: see `Fx::read`.
     pub readers: Vec<Box<Fx<'g>>>,
+    /// The new way of a body, once one has been read so.
+    pub core: Option<Box<lowering::Core<'g>>>,
     /// Expander of macros, and the symbols of variables bound by the body of one: (name, context) -> index in `scope`.
     pub x: Box<X<'g>>,
     pub room: Room,
@@ -552,6 +557,9 @@ enum Behind {
 pub struct Room {
     /// See `both_ways`.
     one_way: Option<wide::Checks>,
+    /// The new way is asked first for the body that is being read, see `lowering`.
+    asks_core: bool,
+    read_by: ReadBy,
     /// `G::nsym` when this was made.
     names: usize,
     /// The crate it was made for: it knows no names of later ones.
@@ -1230,9 +1238,12 @@ impl<'g> Fx<'g> {
         Fx {
             g,
             readers: vec![],
+            core: None,
             x: Box::new(X::of_evaluator(g)),
             room: Room {
                 one_way: None,
+                asks_core: false,
+                read_by: ReadBy::Today,
                 names: g.nsym.peek(),
                 opat: Written::NOWHERE,
                 huge: false,
@@ -1966,7 +1977,10 @@ impl<'g> Fx<'g> {
         if !self.odds.is_empty() {
             self.settle_odds(0);
         }
-        self.verify(Step::Read);
+        // The new way decides about drops as it writes them.
+        if self.read_by != ReadBy::Core {
+            self.verify(Step::Read);
+        }
         if self.dr {
             self.elab();
             self.share_ends();

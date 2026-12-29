@@ -1,0 +1,383 @@
+//! Constants: as operands, and those that a reference leads to and that live for ever.
+
+use crate::calls::Types;
+use crate::ir::{self, Body, Op as Out, Ref, Ty};
+use crate::lower::{operator_of, wrapped, wrapping, Changed, Pass, Res, FLOAT};
+use crate::places::{Place, Spot, Value, Way};
+use crate::rows::{Class, Form, RowId};
+use crate::target::{no, Constants, Overflow, Refused, Target};
+use crate::write::{Room, Writer};
+use derust_body::code::{Const, ConstIx};
+use derust_body::items::ConstId;
+use derust_body::types::Tys;
+
+/// Are the bytes of a constant known here, or does it take the compiler to evaluate them?
+#[derive(Clone, Copy, PartialEq)]
+enum Bytes {
+    Known,
+    ToEvaluate,
+}
+
+impl<T: Target> Pass<'_, T> {
+    pub fn constant(&mut self, at: ConstIx) -> Res<Value> {
+        let (ty, what) = &self.code.consts[at.index()];
+        let id = self.row_of(*ty)?;
+        let row = *self.s.rows.row(id);
+        let way = match what {
+            Const::Int(n) => match row.form {
+                Form::Wide { .. } => self.wide_number(*n),
+                _ if row.class == Class::One => Way::One(self.w.number(*n as i64)),
+                _ => return no(Refused::DoesNotFit),
+            },
+            Const::Float(_) if row.form == Form::SoftFloat => return no(Refused::SoftFloat),
+            Const::Float(text) => {
+                let bits = self.t.float(*text, row.ty)?;
+                Way::One(self.w.number(bits))
+            }
+            Const::Empty if row.class == Class::Memory => Way::Memory(self.w.new_memory(row.ty), 0),
+            Const::Empty => Way::Nothing,
+            Const::Str(text) => {
+                let (object, length) = self.t.text(*text)?;
+                match length {
+                    Some(length) => Way::Two(Ref::object(object), self.w.number(length as i64)),
+                    None => Way::One(Ref::object(object)),
+                }
+            }
+            Const::Item(item, args) => match self.item(*item, *args, row.ty)? {
+                Constants::Number(n) => Way::One(self.w.number(n)),
+                Constants::Wide(n) => self.wide_number(n),
+                Constants::Object(object, offset) => {
+                    self.read(Place { spot: Spot::At(Ref::object(object), offset), row: id }).way
+                }
+                Constants::Static(object) => Way::One(Ref::object(object)),
+                Constants::OfThread(object) => {
+                    Way::One(self.w.raw(Out::THREAD, 0, self.k.usize_, Ref::object(object).0, Ref::NONE.0))
+                }
+                Constants::Slot(object) => Way::One(self.w.load(self.k.usize_, Ref::object(object), 0)),
+                Constants::Late(which, args) if row.class == Class::One && row.form == Form::Other => {
+                    Way::One(self.w.raw(Out::ACONST, 0, row.ty, which, args))
+                }
+                Constants::Late(which, args) => {
+                    let at = self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args);
+                    self.read(Place { spot: Spot::At(at, 0), row: id }).way
+                }
+            },
+            Const::Param(term) => {
+                let param = self.row_of(*term)?;
+                if let Form::Wide { .. } = row.form {
+                    let (param, word) = (self.s.rows.row(param).ty, self.k.ints[3]);
+                    let [low, high] = self
+                        .k
+                        .const_param_words
+                        .map(|which| self.w.raw(Out::ACONST, 0, word, which, param.0));
+                    return Ok(Value { way: Way::Two(low, high), row: Some(id) });
+                }
+                if row.class != Class::One {
+                    return no(Refused::ConstantParameter);
+                }
+                let param = self.s.rows.row(param).ty;
+                Way::One(self.w.raw(Out::ACONST, 0, row.ty, self.k.const_param, param.0))
+            }
+            Const::Format => return no(Refused::Literal),
+            Const::Ref(inner) => self.lent_constant(*inner)?,
+            Const::Tree { variant, parts } => return self.constant_tree(id, *variant, parts),
+            Const::Un { .. }
+            | Const::Bin { .. }
+            | Const::Cast(_)
+            | Const::Coerce { .. }
+            | Const::Repeat(_)
+            | Const::Call { .. }
+            | Const::Field { .. } => self.computed(id, what)?,
+        };
+        Ok(Value { way, row: Some(id) })
+    }
+    fn item(&mut self, id: ConstId, args: Tys, ty: Ty) -> Res<Constants> {
+        self.s.arg_types.clear();
+        for term in self.types_of(args) {
+            if let Some(row) = self.s.rows.of_argument(self.t, *term)? {
+                self.s.arg_types.push(self.s.rows.row(row).ty);
+            }
+        }
+        self.t.constant(id, &self.s.arg_types, ty)
+    }
+    #[inline(never)]
+    fn constant_tree(&mut self, id: RowId, variant: u32, parts: &[ConstIx]) -> Res<Value> {
+        let row = *self.s.rows.row(id);
+        let way = match row.class {
+            Class::Unit => Way::Nothing,
+            Class::Memory => {
+                let at = self.w.new_memory(row.ty);
+                for (n, part) in parts.iter().enumerate() {
+                    let value = self.constant(*part)?;
+                    self.put_part(id, variant, n as u32, (at, 0), value)?;
+                }
+                if row.form == Form::Enum {
+                    self.set_variant(id, variant, at, 0)?;
+                }
+                Way::Memory(at, 0)
+            }
+            _ => {
+                let variant = self.s.rows.variant(self.t, id, variant)?;
+                Way::One(self.w.number(variant.writes.ok_or(Refused::DoesNotFit)?))
+            }
+        };
+        Ok(Value { way, row: Some(id) })
+    }
+    /// The address of a constant that lives for ever.
+    #[inline(never)]
+    fn lent_constant(&mut self, at: ConstIx) -> Res<Way> {
+        let (ty, what) = &self.code.consts[at.index()];
+        let id = self.row_of(*ty)?;
+        let row = *self.s.rows.row(id);
+        if let Const::Item(item, args) = what {
+            match self.item(*item, *args, row.ty)? {
+                Constants::Object(object, offset) => return Ok(Way::One(self.w.address(Ref::object(object), offset))),
+                Constants::Late(which, args) => {
+                    return Ok(Way::One(self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args)));
+                }
+                _ => {}
+            }
+        }
+        if row.laid {
+            let mut bytes = vec![0; self.t.size(row.ty) as usize];
+            let mut addresses = Vec::new();
+            if self.bytes_of(at, &mut bytes, 0, &mut addresses)? == Bytes::Known {
+                addresses.sort_unstable();
+                return Ok(Way::One(Ref::object(self.t.object(row.ty, bytes, addresses))));
+            }
+        }
+        self.evaluated(at, id)
+    }
+    /// The same for one whose bytes are not known here: its value gets instructions of its own, and the compiler runs
+    /// them, for each instance if they depend on parameters.
+    #[inline(never)]
+    fn evaluated(&mut self, at: ConstIx, id: RowId) -> Res<Way> {
+        let ty = self.s.rows.row(id).ty;
+        // The arguments of a call may be in there, of which this is one.
+        let args = std::mem::take(&mut self.s.args);
+        let (mut body, mut room) = (Body::default(), Room::default());
+        let mut w = Writer::new(&mut body, &mut room, self.k.unit, self.k.floats, false);
+        w.b.ret = self.k.unit;
+        // It is what the first local holds at the end.
+        let result = w.new_memory(ty);
+        let mut pass = Pass {
+            w,
+            code: self.code,
+            fun: self.fun,
+            id: self.id,
+            ret: None,
+            ret_at: None,
+            env: None,
+            here: self.here,
+            inst: self.inst,
+            entry: 0,
+            stop: u32::MAX,
+            next_loop: 0,
+            next_unwind: 0,
+            careful: false,
+            changed: Changed::No,
+            chain: None,
+            pinned: false,
+            overflow: Overflow::Wraps,
+            is_constant: true,
+            t: &mut *self.t,
+            s: &mut *self.s,
+            k: self.k,
+        };
+        let value = pass.constant(at)?;
+        pass.write(Place { spot: Spot::At(result, 0), row: id }, value)?;
+        pass.w.raw(Out::RET, 0, self.k.unit, Ref::NONE.0, Ref::NONE.0);
+        self.s.args = args;
+        let (which, args) = self.t.evaluate(ty, &mut body)?;
+        Ok(Way::One(self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args)))
+    }
+    /// A constant that is made of others by an instruction.
+    fn computed(&mut self, id: RowId, what: &Const) -> Res<Way> {
+        if !self.is_constant {
+            return no(Refused::ComputedConstant);
+        }
+        let row = *self.s.rows.row(id);
+        Ok(match what {
+            Const::Un { not, of } => {
+                let value = self.constant(*of)?;
+                match row.form {
+                    Form::Wide { signed } => return self.unary_wide(*not, value, signed),
+                    Form::SoftFloat => return no(Refused::SoftFloat),
+                    _ => {}
+                }
+                let r = self.one(value)?;
+                Way::One(match *not {
+                    true if row.ty == self.k.bool_ => self.not(r),
+                    true => self.w.one(Out::NOT, row.ty, r, 0),
+                    false if row.scalar & FLOAT != 0 => self.w.one(Out::NEG, row.ty, r, 0),
+                    false => self.w.one(Out::WNEG, row.ty, r, 0),
+                })
+            }
+            Const::Bin { op, sides } => {
+                let (left, mut right) = (self.constant(sides[0])?, self.constant(sides[1])?);
+                let of = *self.s.rows.row(left.row()?);
+                let mut op = operator_of(*op);
+                if of.scalar & FLOAT == 0 && of.class == Class::One {
+                    op = match op {
+                        Out::ADD => Out::WADD,
+                        Out::SUB => Out::WSUB,
+                        Out::MUL => Out::WMUL,
+                        op => op,
+                    };
+                    if matches!(op, Out::SHL | Out::SHR) {
+                        let amount = self.amount(right, op)?;
+                        let mask = self.w.number((8 << (of.scalar & 3)) - 1);
+                        let word = self.s.rows.of_ty(self.t, self.k.ints[3])?;
+                        let amount = self.operator(Out::AND, self.k.ints[3], 8 | 3, amount, mask)?;
+                        right = Value { way: Way::One(amount), row: Some(word) };
+                    }
+                }
+                self.operate(op, left, right)?
+            }
+            Const::Cast(of) => {
+                let value = self.constant(*of)?;
+                self.cast(value, id)?
+            }
+            Const::Coerce { coercion, of } => {
+                let value = self.constant(*of)?;
+                self.coerced(*coercion, value, id)?
+            }
+            Const::Repeat(of) => {
+                let value = self.constant(*of)?;
+                if row.class == Class::Unit {
+                    Way::Nothing
+                } else {
+                    self.repeated(id, value)?
+                }
+            }
+            Const::Call { of, args, parts } => {
+                let values = parts.iter().map(|part| self.constant(*part)).collect::<Res<Vec<_>>>()?;
+                let callee = self.s.rows.callee(self.t, *of)?;
+                for value in values {
+                    self.argument(value, true)?;
+                }
+                let target = self.named(callee, *args, id)?;
+                let to = (row.class == Class::Memory).then(|| (self.w.new_memory(row.ty), 0));
+                self.emit_to(target, id, Types::IfNeeded, to)?.1
+            }
+            Const::Field { of, field } => {
+                let value = self.constant(*of)?;
+                let whole = value.row()?;
+                if self.s.rows.row(whole).form == Form::Enum {
+                    return no(Refused::FieldOfConstantEnum);
+                }
+                let spot = match value.way {
+                    Way::Memory(at, offset) => Spot::At(at, offset),
+                    Way::Nothing => Spot::Nothing,
+                    _ => return no(Refused::NotInMemory),
+                };
+                let place = Place { spot, row: whole };
+                let place = if matches!(self.s.rows.row(whole).form, Form::Array | Form::OpenArray) {
+                    let n = self.w.number(*field as i64);
+                    self.element(place, n)?
+                } else {
+                    self.field(place, 0, *field)?
+                };
+                self.read(place).way
+            }
+            _ => return no(Refused::ComputedConstant),
+        })
+    }
+    /// The value of a scalar that is computed of constants.
+    fn number_of(&mut self, at: ConstIx) -> Res<Option<i64>> {
+        let (ty, what) = &self.code.consts[at.index()];
+        let id = self.row_of(*ty)?;
+        let scalar = self.s.rows.row(id).scalar;
+        if self.s.rows.row(id).class != Class::One || scalar & FLOAT != 0 {
+            return Ok(None);
+        }
+        // `None`: more than this has to work it out.
+        let n = match what {
+            Const::Int(n) => *n as i64,
+            Const::Un { not, of } => {
+                let is_bool = self.s.rows.row(id).ty == self.k.bool_;
+                match self.number_of(*of)? {
+                    Some(n) if !not => n.wrapping_neg(),
+                    Some(n) if is_bool => 1 - n,
+                    Some(n) => !n,
+                    None => return Ok(None),
+                }
+            }
+            Const::Cast(of) => match self.number_of(*of)? {
+                Some(n) => n,
+                None => return Ok(None),
+            },
+            Const::Bin { op, sides } => {
+                let of = self.row_of(self.code.consts[sides[0].index()].0)?;
+                let scalar = self.s.rows.row(of).scalar;
+                let (Some(a), Some(b)) = (self.number_of(sides[0])?, self.number_of(sides[1])?) else {
+                    return Ok(None);
+                };
+                match wrapping(operator_of(*op), a, b, scalar) {
+                    Some(n) => n,
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(wrapped(n, scalar)))
+    }
+    fn bytes_of(&mut self, at: ConstIx, all: &mut [u8], offset: u32, addresses: &mut Vec<(u32, u32)>) -> Res<Bytes> {
+        let (ty, what) = &self.code.consts[at.index()];
+        let id = self.row_of(*ty)?;
+        let row = *self.s.rows.row(id);
+        let size = self.t.size(row.ty) as usize;
+        let mut put = |at: u32, n: i64, size: usize| {
+            all[at as usize..][..size].copy_from_slice(&n.to_le_bytes()[..size]);
+        };
+        match what {
+            Const::Empty => {}
+            Const::Int(n) if size > 8 => all[offset as usize..][..size].copy_from_slice(&n.to_le_bytes()[..size]),
+            Const::Int(n) => put(offset, *n as i64, size),
+            Const::Float(_) if row.form == Form::SoftFloat => return no(Refused::SoftFloat),
+            Const::Float(text) => put(offset, self.t.float(*text, row.ty)?, size),
+            Const::Str(text) => {
+                let (object, length) = self.t.text(*text)?;
+                addresses.push((offset, object));
+                if let Some(length) = length {
+                    put(offset + 8, length as i64, 8);
+                }
+            }
+            Const::Ref(inner) => {
+                let Way::One(r) = self.lent_constant(*inner)? else {
+                    return no(Refused::NotAScalar);
+                };
+                if r.kind() != ir::Kind::Object {
+                    return Ok(Bytes::ToEvaluate);
+                }
+                addresses.push((offset, r.n()));
+            }
+            Const::Tree { variant, parts } if row.form != Form::Enum => {
+                for (n, part) in parts.iter().enumerate() {
+                    let at = if row.form == Form::Array {
+                        let inner = self.s.rows.inner(self.t, id)?;
+                        n as u32 * self.t.size(self.s.rows.row(inner).ty)
+                    } else {
+                        self.s.rows.field(self.t, id, *variant, n as u32)?.offset
+                    };
+                    if self.bytes_of(*part, all, offset + at, addresses)? == Bytes::ToEvaluate {
+                        return Ok(Bytes::ToEvaluate);
+                    }
+                }
+            }
+            Const::Un { .. } | Const::Bin { .. } | Const::Cast(_) => {
+                let Some(n) = self.number_of(at)? else {
+                    return Ok(Bytes::ToEvaluate);
+                };
+                put(offset, n, size);
+            }
+            Const::Item(item, args) => match self.item(*item, *args, row.ty)? {
+                Constants::Number(n) if size <= 8 => put(offset, n, size),
+                Constants::Wide(n) => all[offset as usize..][..size].copy_from_slice(&n.to_le_bytes()[..size]),
+                _ => return Ok(Bytes::ToEvaluate),
+            },
+            _ => return Ok(Bytes::ToEvaluate),
+        }
+        Ok(Bytes::Known)
+    }
+}

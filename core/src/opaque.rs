@@ -1480,6 +1480,34 @@ impl G {
             self.opaques_in(x, depth + 1, yes, out);
         }
     }
+    /// Does `t` name something whose form is known only when the opaque type in it is: an associated type of that, or a
+    /// pointer to one that may lack a size?
+    pub(super) fn is_known_late(&self, t: Ty) -> bool {
+        if !self.names_opaque_type(t) {
+            return false;
+        }
+        let any = |all: List| self.list(all).iter().any(|part| self.is_known_late(*part));
+        if mods(t) != 0 {
+            let to = self.deref(t).1;
+            let lacks_size =
+                matches!(self.itself(to), Some(Tk::Proj(it, _)) if self.opaque(it) && self.may_lack_opaque(it));
+            return lacks_size || self.is_known_late(to);
+        }
+        match self.kind(t) {
+            Tk::Proj(it, args) => !self.opaque(it) || self.is_known_late(args),
+            Tk::Tuple(all) | Tk::App(_, all) => any(all),
+            Tk::Array(of, _) | Tk::Slice(of) | Tk::FnPtr(of, _) | Tk::FnDef(_, of) | Tk::Dyn(_, of, _) => {
+                self.is_known_late(of)
+            }
+            _ => false,
+        }
+    }
+    /// Is an opaque type a part of the name of `t`?
+    pub(super) fn names_opaque_type(&self, t: Ty) -> bool {
+        let mut first = vec![];
+        self.opaques_in(t, 0, &mut |_| true, &mut first);
+        !first.is_empty()
+    }
     /// The closures in `t`, each with the arguments of the fn that it is in.
     pub fn closures_in(&self, t: Ty, out: &mut Vec<(CloId, Ty)>) {
         if t == Ty::NONE || !self.hasc(t) {

@@ -382,10 +382,10 @@ impl Fx<'_> {
             self.pool.push(body);
             return E::new(ty, S(self.imm(v)));
         }
-        self.const_of_body(IConst { c: self.new_unnamed(tok, one), ty, tok, body, off, cmut })
+        self.const_of_body(IConst { c: self.new_unnamed(tok, one, self.psc.len() as u32), ty, tok, body, off, cmut })
     }
     /// A constant without a name, at `tok`. It gets its value in `finish_consts`.
-    fn new_unnamed(&self, tok: u32, is_promoted: bool) -> ConstId {
+    fn new_unnamed(&self, tok: u32, is_promoted: bool, np: u32) -> ConstId {
         self.g.new_const(Konst {
             name: if is_promoted { s::REF } else { s::UNDERSCORE },
             module: self.module,
@@ -403,12 +403,26 @@ impl Fx<'_> {
             import: ExternalBits::NONE,
             igt: 0,
             home: HomeBits::OWN,
-            np: self.psc.len() as u32,
+            np,
             b0: BoundId::default(),
             nb: 0,
             vis: Told::new(ModId::TOP),
             tls: false,
         })
+    }
+    /// A promoted constant of type `ty` with the instructions that `write` makes, within an item with `np` parameters;
+    /// and the arguments that it has here. As those that are read here it gets its value in `finish_consts`: if the
+    /// body is given to the other reader after all, nothing that the value names must have been asked for.
+    pub(super) fn const_of_lowered(&mut self, np: u32, ty: Ty, write: impl FnOnce(&mut Body)) -> (ConstId, Ty) {
+        let tok = self.p;
+        let c = self.new_unnamed(tok, true, np);
+        let mut body = self.pool.pop().unwrap_or_default();
+        body.clear();
+        body.lib = self.b.lib;
+        write(&mut body);
+        self.iconsts.push(IConst { c, ty, tok, body, off: false, cmut: false });
+        let args: Vec<Ty> = (0..np).map(Ty::param).collect();
+        (c, self.intern_tuple(&args))
     }
     /// The place of a constant that was just read, for all parameters that are in scope.
     fn const_of_body(&mut self, new: IConst) -> E {

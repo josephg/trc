@@ -104,10 +104,13 @@ pub struct Func {
     pub ret: Ty,
     pub receiver: Receiver,
     pub container: Container,
-    pub public: bool,
+    /// The module within which it is visible; none: wherever the trait or type is that it belongs to.
+    pub within: Option<ModuleId>,
     pub variadic: bool,
     /// `#[rustc_promotable]`: a call with constants is a constant behind a `&`.
     pub is_promotable: bool,
+    /// `async fn`: a call gives a future, whose type the door can't name yet. `ret` is nothing then.
+    pub is_async: bool,
     /// The feature that a crate must name to use it from outside, also if the attribute stands on its impl or trait.
     pub unstable: Option<Symbol>,
     /// What its use demands, without `T: Sized` and lifetimes; and whose parameters must be `Sized`.
@@ -125,7 +128,8 @@ pub enum Shape {
 pub struct Field {
     pub name: Symbol,
     pub ty: Scheme,
-    pub public: bool,
+    /// As with a function.
+    pub within: Option<ModuleId>,
 }
 pub struct Variant {
     pub name: Symbol,
@@ -169,6 +173,7 @@ pub struct Const {
     /// `static mut`
     pub is_mut: bool,
     pub container: Container,
+    pub within: Option<ModuleId>,
     /// As with a function.
     pub unstable: Option<Symbol>,
 }

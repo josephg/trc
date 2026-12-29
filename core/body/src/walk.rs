@@ -368,6 +368,19 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.diverges |= diverges;
         val
     }
+    /// The same for one that is a branch or the body of a loop: its temporaries end with it.
+    pub fn block_apart(&mut self, want: Want, extend: Option<ScopeNo>) -> Val {
+        if self.sol.door.edition() >= 2024 && !self.is_before_2024(self.at) {
+            return self.block(want, extend);
+        }
+        let start = self.at;
+        self.open_scope();
+        let level = self.level();
+        let val = self.block(want, extend);
+        let val = self.block_value(Some(val), Want::None, level, start);
+        self.close_scope();
+        val
+    }
     /// The value of a block, taken out of what is dropped when it ends.
     pub fn block_value(&mut self, tail: Option<Val>, want: Want, level: Level, open: u32) -> Val {
         match tail {
@@ -617,7 +630,7 @@ impl<W: Door> Check<'_, '_, W> {
         let diverges = std::mem::replace(&mut self.s.f.diverges, false);
         let start = self.at;
         let never = self.sol.ty.plain.never;
-        let val = self.block(Want::Is(never), None);
+        let val = self.block_apart(Want::Is(never), None);
         self.s.f.diverges = diverges;
         if !self.sol.ty.try_unify(val.ty, self.sol.ty.plain.never) {
             self.mismatch(Val { first: start, ..val })
@@ -652,7 +665,7 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn loop_body(&mut self, block: u32) {
         self.jump(block);
         let unit = self.sol.ty.plain.unit;
-        let val = self.block(Want::Is(unit), None);
+        let val = self.block_apart(Want::Is(unit), None);
         self.fit(val, unit, false);
     }
 

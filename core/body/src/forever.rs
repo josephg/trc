@@ -90,17 +90,11 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         }
         Some(at)
     }
-    /// The same for a part of a temporary: `&(1, 2).0`. As in rustc, all of the temporary lives for ever, whichever
-    /// part is meant. The constant ends where only the running program knows the part: at a field of an enum, which is
-    /// there if the `match` has found the variant, and at `[i]`. So many steps from the end of `pl` are left for it.
+    /// The same for a temporary or a part of it: `&(1, 2).0`, and what `ref` binds in `let ref x = 1`. As in rustc, all
+    /// of the temporary lives for ever, whichever part is meant. The constant ends where only the running program knows
+    /// the part: at a field of an enum, which is there if the `match` has found the variant, and at `[i]`. So many
+    /// steps from the end of `pl` are left for it. The temporary keeps its value, as somebody may still write to it.
     pub fn constant_field(&mut self, pl: Pl, tok: u32) -> Option<(ConstIx, u32)> {
-        if pl.len == 0 {
-            return None;
-        }
-        self.constant_held(pl, tok)
-    }
-    /// The same, also for all of the temporary. It keeps its value, as somebody may still write to it.
-    pub fn constant_held(&mut self, pl: Pl, tok: u32) -> Option<(ConstIx, u32)> {
         let held = self.s.holds[pl.local.index()];
         if held == Operand::NOTHING {
             return None;

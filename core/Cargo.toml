@@ -14,6 +14,8 @@ derust-plan = { path = "plan" }
 derust-body = { path = "body" }
 derust-borrows = { path = "borrows" }
 derust-traits = { path = "traits" }
+# Its instructions, see src/lowering.rs.
+derust-lower = { path = "lower" }
 rustc-hash = "2"
 # Short lists without an allocation, and without a line of `unsafe`: `util::Few`.
 tinyvec = { version = "=1.13.3", default-features = false, features = ["alloc"] }
