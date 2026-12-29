@@ -7,7 +7,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/../.." && pwd)
 rounds=$1
 shift
-data=${DATA:-/scratch/derust/traits/ext}
+data=${DATA:?it needs q bench --data traits}/traits
 declare -A program flags
 names=()
 for one in "$@"; do

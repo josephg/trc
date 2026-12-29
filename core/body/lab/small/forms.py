@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""On leaf: forms.py : writes forms.txt, the forms of Rust that `derust-body-lab .. read` must not call wrong, one in a line, as they stand in a
+"""forms.py : writes forms.txt, the forms of Rust that `derust-body-lab .. read` must not call wrong, one in a line, as they stand in a
 function. rustc is the judge: a form counts if it takes it behind a `cfg` that cuts it out, where names and types mean nothing."""
 import concurrent.futures
 import os
@@ -61,7 +61,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder, concurrent.futures.ThreadPoolExecutor(int(os.environ.get("CORES", 4))) as pool:
         valid = list(pool.map(lambda x: is_rust(x[1], folder, x[0]), enumerate(forms)))
     good = [x for x, ok in zip(forms, valid) if ok]
-    out = os.environ.get("OUT", "/scratch/derust/core-body/small") + "/forms.txt"
+    out = "forms.txt"
     with open(out, "w") as f:
         f.write("// Forms that rustc takes: written by forms.py.\n" + "".join(re.sub(r"\s+", " ", x) + "\n" for x in good))
     print(f"{len(good)} of {len(forms)} forms are Rust: {out}")
