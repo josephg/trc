@@ -6,10 +6,6 @@
 pub enum Missing {
     /// A constant that a type needs, as a length or an argument, and that must be worked out.
     ConstantOfType,
-    /// Whether a bound holds hangs on the type behind an `impl Trait`.
-    TypeBehindOpaque,
-    /// A call of a pointer to a C function that takes any number of arguments.
-    VariadicPointer,
     /// A call of a fn that wants features of the processor, where they may be lacking.
     FeaturesOfFn,
     /// `[x; _]` of what has to be dropped, when it shows later that there is none.
@@ -215,11 +211,15 @@ wrongs! {
     NoFieldOfNumber 610 "this is a primitive type and therefore does not have fields",
     NoDeref 614 "this type cannot be dereferenced",
     MethodAsField 615 "attempted to take value of a method",
+    /// An argument of a type that C functions with `...` do not take.
+    VariadicNeedsCast 617 "cannot pass this type to a variadic function",
     NotCallable 618 "expected function, found a value of another type",
     ClosureParamTypes 631 "type mismatch in closure arguments",
     MethodOfOpenNumber 689 "cannot call a method on an ambiguous numeric type",
     ContinueOfBlock 696 "`continue` pointing to a labeled block",
     TupleForNamed 769 "a tuple variant or struct is written as one with names, or the other way round",
+    /// The type behind an `impl Trait` is that itself, or has it in it.
+    OpaqueOfItself 720 "cannot resolve opaque type",
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

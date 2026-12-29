@@ -38,10 +38,6 @@ impl Asked<'_, '_> {
     pub(super) fn callee_of(&mut self, f: FnId) -> Asks<Callee> {
         let g = self.fx.g;
         let fun = &g.fns[f];
-        if fun.cabi || fun.vari {
-            self.detail = g.name(fun.name).into();
-            return Err(Refused::ForeignFn);
-        }
         if fun.intr != 0 && !fun.has_body() {
             if let Some(same) = fun.code.same().filter(|_| fun.intr == crate::builtin::intr::TWIN) {
                 return Ok(Callee { takes_result: true, ..self.callee_of(same)? });
@@ -64,6 +60,7 @@ impl Asked<'_, '_> {
                     intrinsic,
                     has_body: false,
                     takes_result: false,
+                    foreign: None,
                 });
             };
             return self.callee_of(body);
@@ -85,6 +82,11 @@ impl Asked<'_, '_> {
             intrinsic: self.intrinsic_of(fun.intr),
             has_body: true,
             takes_result: false,
+            foreign: fun.cabi.then(|| ForeignAbi {
+                fixed: fun.vari.then_some(fun.params.len()),
+                by_signature: self.fx.c_open(fun),
+                is_method: fun.has_self && fun.of_trait().is_some(),
+            }),
         })
     }
     /// Those of which `core/lower` knows the instructions.
@@ -320,10 +322,7 @@ impl Target for Asked<'_, '_> {
             } else {
                 self.fx.with_items(g.subst(of, &args))
             };
-            if g.is_known_late(of) {
-                return Err(Refused::KnownLate);
-            }
-            to.push(Field { ty: out(of), number: id.bits(), offset: offset(id.bits()) });
+            to.push(Field { ty: out(g.told_in_time(of)), number: id.bits(), offset: offset(id.bits()) });
         }
         Ok(())
     }
@@ -391,6 +390,13 @@ impl Target for Asked<'_, '_> {
             return Err(Refused::NoSuchKind);
         };
         Ok((self.callee_of(f)?, g.tuple_of(a).iter().map(|ty| out(*ty)).collect()))
+    }
+    fn foreign_pointer(&mut self, ty: li::Ty) -> Option<ForeignAbi> {
+        let g = self.fx.g;
+        let Some(Tk::FnPtr(signature, _)) = g.itself(back(ty)) else { return None };
+        let (params, _, marks) = g.ptr_sig(signature);
+        let fixed = (marks & crate::door::VARIADIC != 0).then_some(params.len() as u32);
+        (marks & crate::door::FOREIGN != 0).then_some(ForeignAbi { fixed, by_signature: true, is_method: false })
     }
     fn constant(&mut self, id: ids::ConstId, args: &[li::Ty], ty: li::Ty) -> Asks<Constants> {
         let g = self.fx.g;
@@ -520,7 +526,8 @@ impl Target for Asked<'_, '_> {
     }
     fn closures(&mut self, code: &lc::Code, _: &[ParamKind]) -> Asks<()> {
         self.fx.pclos.clear();
-        self.add_closures(code)
+        self.add_closures(code)?;
+        self.tell_hidden(code)
     }
     fn closure(&mut self, id: lc::ClosureId) -> li::Ty {
         out(self.by_number[id.0 as usize])

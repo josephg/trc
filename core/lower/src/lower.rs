@@ -7,7 +7,7 @@ use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::pointers::Access;
 use crate::rows::{Class, Form, Passing, RowId, Rows, Tail};
-use crate::target::{no, Known, Overflow, Refused, Target};
+use crate::target::{Convention, no, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
     BinOp, Borrow, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
@@ -62,6 +62,8 @@ pub struct Wanted<'a> {
     /// The parameters of its item.
     pub params: &'a [ParamKind],
     pub ret: Term,
+    /// Of the body itself; closures are always called as Rust does.
+    pub convention: Convention,
     pub unwinds: bool,
     pub overflow: Overflow,
     /// See `pointers.rs`.
@@ -124,6 +126,7 @@ impl<S: Shape> Lowerer<S> {
             code: wanted.code,
             fun,
             id: ClosureId::new(n),
+            convention: if n == 0 { wanted.convention } else { Convention::Rust },
             ret: None,
             ret_at: None,
             env: None,
@@ -164,6 +167,7 @@ pub(crate) struct Pass<'a, T: Target> {
     pub code: &'a Code,
     pub fun: &'a FnCode,
     pub id: ClosureId,
+    pub convention: Convention,
     pub ret: Option<RowId>,
     /// Where the result goes, if that is an address.
     pub ret_at: Option<Ref>,
@@ -263,10 +267,11 @@ impl<'a, T: Target> Pass<'a, T> {
             }
         }
         let row = *self.s.rows.row(ret);
-        if row.class == Class::Memory {
+        let is_foreign = self.convention != Convention::Rust;
+        if row.class == Class::Memory || is_foreign && row.class == Class::Two {
             let at = Ref::local(self.w.new_local(self.k.usize_, 0));
             self.w.b.result_at = Some(at);
-            self.ret_at = Some(if row.passing == Passing::ByAddress {
+            self.ret_at = Some(if row.passing == Passing::ByAddress && !is_foreign {
                 at
             } else {
                 self.w.new_memory(row.ty)
@@ -296,9 +301,21 @@ impl<'a, T: Target> Pass<'a, T> {
         let id = self.row_of(self.code.locals[n].ty)?;
         let row = *self.s.rows.row(id);
         let w = &mut self.w;
+        let is_foreign = self.convention != Convention::Rust;
         let spot = match row.class {
             _ if row.tail != Tail::Sized => return no(Refused::Unsized),
-            Class::Unit => Spot::Nothing,
+            Class::Unit => {
+                if self.convention == Convention::Windows {
+                    let local = w.new_local(row.ty, 0);
+                    w.b.params.push(local);
+                }
+                Spot::Nothing
+            }
+            Class::Two | Class::Memory if is_foreign => {
+                let at = w.new_memory(row.ty);
+                w.b.params.push(at.n());
+                Spot::At(at, 0)
+            }
             Class::One | Class::Two => {
                 let local = w.new_local(if row.class == Class::Two { self.k.usize_ } else { row.ty }, 0);
                 w.b.params.push(local);

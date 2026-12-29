@@ -1444,7 +1444,7 @@ impl G {
     }
     /// Does `t` name something whose form is known only when the opaque type in it is: an associated type of that, or a
     /// pointer to one that may lack a size?
-    pub(super) fn is_known_late(&self, t: Ty) -> bool {
+    pub fn is_known_late(&self, t: Ty) -> bool {
         if !self.names_opaque_type(t) {
             return false;
         }

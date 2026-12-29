@@ -316,13 +316,6 @@ impl<'g> Fx<'g> {
                     && crate::collect::fn_attr(self.g, f, "rustc_do_not_const_check").is_some()),
         );
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, me, fret);
-        if fun.opaques.is_some() {
-            self.ret = self.hide(f);
-            if !self.defs.is_empty() && ptys.iter().any(|t| g.hasj(*t)) {
-                nptys = ptys.iter().map(|t| self.nz(*t)).collect();
-                ptys = &nptys;
-            }
-        }
         self.b.ret = fret;
         (self.b.cabi, self.b.win) = (fun.cabi, fun.win);
         self.b.track = fun.track;

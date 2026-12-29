@@ -63,6 +63,18 @@ impl Asked<'_, '_> {
         }
         Ok(())
     }
+    /// Tells all what is behind the opaque types of this body. Before its instructions are written, as these may hang on
+    /// such types of other bodies, and those on ours.
+    pub(super) fn tell_hidden(&mut self, code: &lc::Code) -> Asks<()> {
+        self.fx.hidt.clear();
+        for (id, term) in &code.hidden {
+            let ty = self.type_of(*term)?;
+            self.fx.hidt.push((ATyId::at(id.0), ty));
+        }
+        self.fx.g.tell_hidden(&code.hidden);
+        self.fx.publish();
+        Ok(())
+    }
     fn listed(&self, types: Vec<Ty>) -> Ty {
         if types.is_empty() {
             t::UNIT

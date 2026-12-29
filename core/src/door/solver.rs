@@ -226,6 +226,9 @@ impl si::Items for G {
             si::Opaque { hidden: None, bounds, inner_bounds, clauses: vec![] }
         }))
     }
+    fn hidden(&self, id: ids::OpaqueId) -> Option<Scheme> {
+        self.hidden_behind(id)
+    }
     fn signature(&self, id: ids::FnId) -> Option<&si::FnItem> {
         Some(self.answers().fns.get(id, || {
             let f = Door::func(self, id);

@@ -463,6 +463,7 @@ impl<'a, C: Gen + 'static> Bodies<'a, C> {
         show(true);
         if errs.none() {
             errs.check(g, || g.leaked());
+            errs.check(g, || g.answer_later());
         }
     }
 

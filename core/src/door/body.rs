@@ -33,9 +33,6 @@ impl G {
         if fun.asyn {
             return Err(NotShown::AsyncFn);
         }
-        if fun.opaques.is_some() {
-            return Err(NotShown::OpaqueResult);
-        }
         if self.made_body(f).is_some() {
             return Ok(bi::BodyId(f.bits()));
         }
@@ -141,6 +138,24 @@ impl G {
         };
         numbers::of_constant(t.constants.add(|n| row(bi::ScopeId(numbers::of_constant(n).0))))
     }
+    /// The opaque types in the result of a fn, whose body says what is behind them.
+    fn own_opaques(&self, fun: &Func) -> Vec<ATyId> {
+        let all = std::iter::successors(fun.opaques.get(), |it| self.atys[*it].before());
+        all.filter(|it| self.atys[*it].stands == StandsBits::RESULT).collect()
+    }
+    /// The result of a fn as its body sees it. In a trait an `impl Trait` there is an associated type, which an impl
+    /// may give another value; for the body that stands in the trait it is an opaque type.
+    fn result_in_body(&self, fun: &Func, own: &[ATyId]) -> Term {
+        let ret = self.term(fun.ret);
+        if own.is_empty() || fun.of_trait().is_none() {
+            return ret;
+        }
+        Terms::new(&self.answers().terms).map(ret, &mut |terms, part, _| {
+            let Kind::Assoc(id) = terms.kind(part) else { return None };
+            let of_body = self.atys[ATyId::at(id.0)].defines.get().filter(|it| own.contains(it))?;
+            Some(terms.make_with_children_of(Kind::Opaque(ids::OpaqueId(of_body.bits())), part))
+        })
+    }
     fn enter(&self, f: FnId) -> Entered {
         let t = self.answers();
         let fun = &self.fns[f];
@@ -189,13 +204,14 @@ impl G {
             .collect();
         let open = fun.body();
         let end = if made.is_some() { open } else { self.behind_tree(open) };
+        let opaques = self.own_opaques(fun);
         let body = bi::Body {
             owner: bi::Owner::Fn,
             is_unsafe: fun.unsaf,
             scope: bi::ScopeId(f.bits()),
             toks: open..end,
             params,
-            ret: same(self.term(fun.ret)),
+            ret: same(self.result_in_body(fun, &opaques)),
             env,
             outlives: vec![],
             generics: bi::Generics {
@@ -205,7 +221,7 @@ impl G {
                 consts: row.generics.consts.clone(),
             },
             own_trait: own_impl.map(|im| (ids::TraitId(im.tr.bits()), self.header_of(im))),
-            own: vec![],
+            own: opaques.iter().map(|it| Own::Opaque(ids::OpaqueId(it.bits()))).collect(),
             closures: vec![],
         };
         // Those within it have scopes of their own.
@@ -262,8 +278,6 @@ fn chain(first: u32, next: impl Fn(u32) -> u32) -> impl Iterator<Item = u32> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum NotShown {
     AsyncFn,
-    /// `impl Trait` in its result: the body says what that is.
-    OpaqueResult,
     /// A `macro` wrote the fn, which sees names that its module doesn't.
     MacroOfModule,
     /// Such items are there for one block only, and the reader asks for names without saying where it is.
