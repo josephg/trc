@@ -79,6 +79,8 @@ impl Machine<'_> {
                     .then_some(Value::Pointer(Pointer { at: p.at & n, ..p }))
             }
             op::WADD => Some(Value::Pointer(Pointer { at: p.at.wrapping_add(n), ..p })),
+            // So a register is copied.
+            op::OR if n == 0 => Some(Value::Pointer(p)),
             _ => None,
         }
     }

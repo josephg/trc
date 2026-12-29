@@ -41,7 +41,7 @@
 //! - `*`, only of a static in a static: never
 //!
 //! `validate_operand`
-//! - constants: the same; but no static, outside of statics: `&&STATIC` lives for ever here, so more is accepted
+//! - constants: the same, and of a static only within constants
 //!
 //! `validate_call`
 //! - functions with `#[rustc_promotable]`: the same [`range`]
@@ -88,7 +88,9 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             if matches!(inst.op, Op::Make | Op::Repeat | Op::Coerce | Op::Call) && !needed.contains(&n) {
                 self.s.f.code.insts[n] = nop
             } else {
-                self.s.out.each_operand(&inst, |operand| needed.extend(operand.inst().map(|inst| inst.index())));
+                self.s
+                    .out
+                    .each_operand(&inst, |operand| needed.extend(operand.inst().map(|inst| inst.index())));
             }
         }
         Some(at)
@@ -169,6 +171,8 @@ impl<'w, W: Door> Check<'_, 'w, W> {
     /// The constant that has this value. `spent`: the instructions that computed it.
     fn constant_of(&mut self, op: Operand, spent: &mut Vec<usize>) -> Result<ConstIx, Not> {
         match op.view() {
+            // The address of a static is none, outside of constants.
+            View::Const(at) if self.s.f.forever.is_none() && self.static_at(at).is_some() => return Err(Not::Constant),
             View::Const(at) => return Ok(at),
             View::Copy(place) | View::Move(place) => return self.constant_in(place),
             View::Value(_) => {}
@@ -252,7 +256,11 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         let at = self.constant_of(held, &mut Vec::new())?;
         let (at, left) = self.field_within(at, Pl { local, from, len: len - 1, over: None })?;
         let is_ref = matches!(self.sol.ty.kind(self.s.out.consts[at.index()].0), TyKind::Ref { .. });
-        if left == 0 && is_ref { Ok((at, is_raw)) } else { Err(Not::Constant) }
+        if left == 0 && is_ref {
+            Ok((at, is_raw))
+        } else {
+            Err(Not::Constant)
+        }
     }
     fn constants_of(&mut self, from: u32, count: u32, spent: &mut Vec<usize>) -> Result<Vec<ConstIx>, Not> {
         let mut parts = Vec::with_capacity(count as usize);
@@ -306,7 +314,11 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             },
             Some(_) => true,
         };
-        if is_fine { Ok(()) } else { Err(Not::Constant) }
+        if is_fine {
+            Ok(())
+        } else {
+            Err(Not::Constant)
+        }
     }
     /// An address has no number before the program runs.
     fn is_address(&self, ty: Ty) -> bool {

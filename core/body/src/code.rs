@@ -4,11 +4,11 @@
 //! refuses what a code generator would get wrong: a value used twice, a drop of what was moved, a value that is lost.
 
 use crate::door::Question;
-use crate::items::{Qualities, ConstId, EnvId, FnId, ImplId};
+use crate::items::{ConstId, EnvId, FnId, ImplId, Qualities};
 use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
 use crate::told::Tell;
-use crate::types::{ClosureItem, OpaqueId, Ty, Tys};
+use crate::types::{ClosureItem, OpaqueId, Ty, Tys, TysAt};
 use derust_traits::items::CoroutineKind;
 use derust_traits::reads::Read;
 
@@ -181,6 +181,9 @@ impl Inst {
     /// `flags` of `Op::Un`.
     pub const NEGATE: u8 = 0;
     pub const NOT: u8 = 1;
+    /// `flags` of `Op::Call`: a pattern compares with a constant so. rustc has other instructions for that, which a
+    /// `const fn` may use.
+    pub const OF_PATTERN: u8 = 1;
 
     /// With all but the kind and the type left empty.
     pub fn of(op: Op, ty: Ty) -> Inst {
@@ -550,8 +553,8 @@ pub struct FnCode {
     pub signature: Vec<Ty>,
     /// Scopes and places for a borrow checker, if `Worker::tell` asked for them. See `told.rs`.
     pub told: Vec<(u32, Tell)>,
-    /// The constants with arguments that it names where something gets to, whether or not an instruction needs them.
-    /// For whatever types it is made, they must have a value. rustc: `required_consts`.
+    /// The constants of impls, traits and blocks that it names where something gets to, whether or not an instruction
+    /// needs them. For whatever types it is made, they must have a value. rustc: `required_consts`.
     pub required: Vec<ConstIx>,
     /// It is no closure but the value of `const { .. }`, for which `Const::Block` stands. `signature` has its type.
     pub is_constant: bool,
@@ -598,6 +601,14 @@ pub struct Code {
     pub hidden: Vec<(OpaqueId, Ty)>,
 }
 impl Code {
+    /// Type arguments of a callee or constant.
+    pub fn types(&self, list: Tys) -> &[Ty] {
+        match list.at {
+            TysAt::List(at) => &self.tys[at as usize..][..list.len as usize],
+            // Finished code has them all in its own list.
+            TysAt::Term(_) => &[],
+        }
+    }
     /// All operands of an instruction, in the order in which they are read.
     pub fn each_operand(&self, inst: &Inst, mut f: impl FnMut(Operand)) {
         let Inst { op, n, a, b, .. } = *inst;

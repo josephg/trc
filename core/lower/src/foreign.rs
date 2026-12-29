@@ -28,7 +28,10 @@ impl<T: Target> Pass<'_, T> {
             };
             match value.way {
                 Way::Nothing => {}
-                Way::One(r) => self.s.args.push((r, Ty::NONE)),
+                Way::One(r) => {
+                    let r = self.typed(r, row.ty);
+                    self.s.args.push((r, Ty::NONE))
+                }
                 Way::Two(a, b) if is_object => self.s.args.extend([(a, Ty::NONE), (b, Ty::NONE)]),
                 _ => {
                     // The callee may change it, so it gets one of its own.
@@ -39,6 +42,11 @@ impl<T: Target> Pass<'_, T> {
                     self.s.args.push((at, if is_open { row.ty } else { Ty::NONE }));
                 }
             }
+        }
+        if abi.fixed.is_some() && self.k.is_wasm {
+            let room = self.t.array(self.k.ints[3], rest.len().max(1) as u32);
+            let room = self.w.new_memory(room);
+            self.s.args.push((room, Ty::NONE));
         }
         Ok(rest)
     }

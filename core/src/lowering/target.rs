@@ -240,6 +240,7 @@ impl Target for Asked<'_, '_> {
             asks_step: crate::builtin::intr::UPCAST as u32,
             word: out(if self.fx.g.pw == 8 { t::U64 } else { t::U32 }),
             pointer_bits: self.fx.g.pw * 8,
+            is_wasm: self.fx.g.target.arch == crate::target::Arch::Wasm32,
             size_of_tail: FSIZE.bits(),
             align_of_tail: FALIGN.bits(),
             drop_with_tail: FDROPM.bits(),
@@ -441,7 +442,11 @@ impl Target for Asked<'_, '_> {
         let of = g.adt(back(ty)).ok_or(Refused::NoSuchPart)?.variants.nth(variant);
         // The number itself comes last: it may have to be evaluated.
         g.disc(of);
-        Ok(g.disc128(of).cast_unsigned())
+        let n = g.disc128(of).cast_unsigned();
+        // One of an unsigned type may stand there as if it had a sign.
+        let of_type = g.adt(back(ty)).and_then(|a| a.int_type()).unwrap_or(t::ISIZE);
+        let unused = 128 - 8 * g.layout(of_type).size;
+        Ok(if is_signed(of_type) { n } else { n << unused >> unused })
     }
     fn variants(&mut self, ty: li::Ty) -> Asks<Vec<Variant>> {
         let (g, ty) = (self.fx.g, back(ty));
@@ -633,16 +638,20 @@ impl Target for Asked<'_, '_> {
         }
         if k.import.is_some() {
             crate::ceval::need(g, c);
-            // No constant can read it. Who writes the program makes an address in a constant that of the static, not of the
-            // slot that has it.
+            // No constant can read it. Who writes the program makes an address in a constant that of the static, not of
+            // the slot that has it.
             if self.fx.cmode {
                 return Ok(Constants::Static(k.obj.peek()));
             }
             if g.meant_static(c).is_none() && !k.tls && k.val.peek() == 0 {
                 return Ok(Constants::Slot(k.obj.peek()));
             }
-        } else if k.tls && g.target.arch != crate::target::Arch::Wasm32 {
+        } else if k.tls {
             crate::ceval::need(g, c);
+            // There is one thread.
+            if g.target.arch == crate::target::Arch::Wasm32 {
+                return Ok(Constants::Static(k.obj.peek()));
+            }
             if g.layout(k.ty.peek()).size != 0 {
                 return Ok(Constants::OfThread(k.obj.peek()));
             }

@@ -103,6 +103,9 @@ pub struct Known {
     /// An unsigned number as large as an address, and how many bits that has.
     pub word: Ty,
     pub pointer_bits: u32,
+    /// WebAssembly: a number on its stack has a type, which one that is written out does not tell; nothing swaps
+    /// bytes; what a C fn takes behind its parameters lies in memory, and its address is the last argument.
+    pub is_wasm: bool,
     /// Fns that measure or drop a value without a size, by what comes with a pointer to it.
     pub size_of_tail: u32,
     pub align_of_tail: u32,
@@ -416,8 +419,8 @@ pub trait Target {
     fn callee(&mut self, id: FnId) -> Asked<Callee>;
     /// What the operators of the body, or of this closure in it, do. Once `closures` has been asked.
     fn overflow(&mut self, of: ClosureId) -> Overflow;
-    /// The `asm!` that a type argument stands for, with the types of its values. `is_symbol`: which are addresses of fns
-    /// and statics.
+    /// The `asm!` that a type argument stands for, with the types of its values. `is_symbol`: which are addresses of
+    /// fns and statics.
     fn assembly(&mut self, number: Ty, inputs: &[Ty], is_symbol: &[bool], outputs: &[Ty]) -> Asked<Assembly>;
     /// The fn that is called for one, and how: see `Callee::how`.
     fn runs_assembly(&mut self) -> Asked<(u32, u32)>;

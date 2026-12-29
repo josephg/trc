@@ -2821,17 +2821,6 @@ impl<'g> Inl<'g> {
         if k.sret != NOREF && sret.0 != NOREF {
             self.give(k, s0, ri(k.sret), sret);
         }
-        if a0 + k.params.len() > self.s.args.len() {
-            eprintln!(
-                "DEBUGINL {:?} {} for {} params {:?} args {}",
-                f.as_fn().map(|f| g.fn_path(f, &[])),
-                g.tyname(t),
-                self.s.args.len() - a0,
-                k.params,
-                a0
-            );
-            k.dump(g, "CALLEE");
-        }
         for (j, &p) in k.params.iter().enumerate() {
             let pl = (p & 0x3fff_ffff) as usize;
             let v = self.val(self.s.args[a0 + j]);
@@ -5805,6 +5794,10 @@ impl<'g> Inl<'g> {
     /// Call `i` at `k`: is it a `memcmp` of a few bytes, and only asked if they are the same? Then they are read here.
     fn same_bytes(&mut self, k: usize, i: Inst) -> bool {
         let g = self.g;
+        // `memcmp` has no type arguments.
+        if i.a & GENF != 0 {
+            return false;
+        }
         let e = i.b as usize + 2;
         let (a, b, n) = (self.s.extra[e], self.s.extra[e + 1], self.peek(self.s.extra[e + 2]));
         let Some(n @ 1..=16) = self.cval(n) else { return false };

@@ -23,6 +23,8 @@ mod assembly;
 mod closures;
 #[path = "lowering/constness.rs"]
 mod constness;
+#[path = "lowering/destructors.rs"]
+mod destructors;
 #[path = "lowering/form.rs"]
 mod form;
 #[path = "lowering/made.rs"]
@@ -46,16 +48,12 @@ pub enum NotTaken {
     VariadicFn,
     /// A constant or `const fn` does what only the running program can. With the place of each.
     NotConst(Vec<(u32, Option<u16>, String)>),
-    /// For wasm: the instructions come out with numbers of the wrong size.
-    SmallAddresses,
     /// The program turns on an unstable feature that the new reader knows nothing of.
     Feature(&'static str),
     /// With its place.
     Lacks(Missing, u32),
     /// `core/lower` can't write it; if it has one, the name of the fn that it is about.
     Refused(Refused, String),
-    /// `panic!` with a single value, as until 2018.
-    OldPanic,
     /// It names something with this error.
     Names(String),
     /// It has errors.
@@ -209,7 +207,7 @@ impl<'g> Fx<'g> {
         }
         let mut core = self.core();
         let open = fun.body();
-        let whose = Of { body, module: fun.module, open: Some(open) };
+        let whose = Of { body, module: fun.module, open: Some(open), is_const: fun.konst };
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
         let made = match says {
             Some(says) => Some(made::Made::panics(params.len(), says)),
@@ -256,7 +254,7 @@ impl<'g> Fx<'g> {
             own: crate::door::Around { of_trait: self.trown, of_impl: self.own.map(|tr| (tr, self.owna)) },
         });
         let mut core = self.core();
-        let whose = Of { body, module: self.module, open: None };
+        let whose = Of { body, module: self.module, open: None, is_const: true };
         Unfolder::unfold(g, &mut self.x, whose, of, std::iter::empty(), &mut core.text, &mut core.assemblies)?;
         self.b.clear();
         self.written(core, body)
@@ -288,22 +286,24 @@ impl<'g> Fx<'g> {
         self.made_for = Some(g.intern_tuple(of.0)).filter(|_| !of.0.is_empty());
         self.ret = self.nz(self.as_made_for(ret));
         self.b.ret = self.ret;
-        let mut core = self.core();
-        // It stands nowhere. That is for looking at what is around a token.
-        const AT: u32 = 8;
-        made.tokens(g, AT, &mut core.text);
-        if let Err(why) = self.written(core, body) {
-            fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
-        }
-        self.finish()
+        let done = guard(|| {
+            let mut core = self.core();
+            // It stands nowhere. That is for looking at what is around a token.
+            const AT: u32 = 8;
+            made.tokens(g, AT, &mut core.text);
+            if let Err(why) = self.written(core, body) {
+                fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
+            }
+            self.finish()
+        });
+        // The next body is not for these arguments.
+        self.made_for = None;
+        done.unwrap_or_else(|error| error.raise())
     }
     fn can_be_read(&self) -> Result<(), NotTaken> {
         let g = self.g;
         if !g.has_door() {
             return Err(NotTaken::NoCore);
-        }
-        if g.pw != 8 {
-            return Err(NotTaken::SmallAddresses);
         }
         // What std turns on, its bodies may use: what is missing there is named one by one.
         let is_unknown = |name: &&'static str| !crate::inside() && g.feature(name);
@@ -351,6 +351,8 @@ impl<'g> Fx<'g> {
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
             return Err(NotTaken::Borrows(told.collect()));
         }
+        // Whether its value lends what may be changed shows in that.
+        self.cmut = self.cmode && !self.of_lib() && self.lends_changeable(&core.code);
         // Today's reader turns this on when it comes upon such a value.
         self.drops_on();
         let before = (self.opqs, self.gener);
@@ -385,8 +387,23 @@ impl<'g> Fx<'g> {
             (self.opqs, self.gener) = before;
             self.pclos.clear();
             self.iconsts.clear();
+            // The numbers of its closures will be those of others, and it has noted what they are.
+            core.lowerer = Lowerer::default();
         }
         done
+    }
+    /// Does the body make a `&mut`, or a `&` to something with a cell in it?
+    fn lends_changeable(&mut self, code: &lc::Code) -> bool {
+        let mut types = crate::door::types::Types::new(self.g);
+        let borrows = code.fns.iter().flat_map(|f| &f.insts).filter(|inst| inst.op == lc::Op::Borrow);
+        let kinds = borrows.map(|inst| (lc::Borrow::of_byte(inst.flags), inst.ty));
+        kinds.into_iter().any(|(kind, ty)| {
+            let is_shared = matches!(kind, Some(lc::Borrow::Shared | lc::Borrow::RawConst));
+            !is_shared
+                || types
+                    .of(ty, &mut |ty| self.with_items(ty))
+                    .is_ok_and(|ty| mods(ty) != 0 && self.g.cells(self.g.deref(ty).1))
+        })
     }
     /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
     fn lower(
@@ -410,7 +427,9 @@ impl<'g> Fx<'g> {
             },
             unwinds: self.unw,
             checks_pointers: self.ub,
-            names_constants: self.g.strict.peek(),
+            // Those of std have been looked at by who made it.
+            names_constants: self.g.strict.peek() || !self.of_lib(),
+            keeps_dead_branches: self.g.strict.peek(),
             is_initializer: body.owner == derust_body::items::Owner::Const,
             notes_lines: self.g.lines,
         };
@@ -438,9 +457,12 @@ impl<'g> Fx<'g> {
         let asks = self.b.lib & (crate::pre::DEPENDS | crate::pre::ASKS);
         let of_closures = done.bodies.iter_mut().zip(&code.fns).zip(&flags).skip(1);
         let of_closures = of_closures.filter(|((_, f), _)| !f.is_constant);
+        let open = self.b.open.get_mut().clone();
         for (closure, ((written, _), flags)) in self.pclos.iter_mut().zip(of_closures) {
             closure.body.clear();
             closure.body.lib = flags | asks;
+            // What was noted is for the whole.
+            closure.body.open.get_mut().clone_from(&open);
             form::taken(g, &mut closure.body, written);
         }
         form::taken(g, &mut self.b, &mut done.bodies[0]);
@@ -510,7 +532,11 @@ impl Asked<'_, '_> {
             self.detail = format!("{why:?}");
             Refused::Type
         })?;
-        let ty = if is_made_for { fx.with_items(fx.as_made_for(ty)) } else { ty };
+        let ty = if is_made_for {
+            fx.with_items(fx.as_made_for(ty))
+        } else {
+            ty
+        };
         Ok(self.fx.g.told_in_time(ty))
     }
 }

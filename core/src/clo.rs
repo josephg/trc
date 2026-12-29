@@ -107,7 +107,9 @@ impl Fx<'_> {
     // ------------------------------------------------------------ callable types
     /// What this body knows of the closure `t`, if it is one of its own.
     pub(super) fn own_closure(&self, t: Ty) -> Option<&PClo> {
-        let Some(Tk::Closure(c, _)) = self.g.itself(t) else { return None };
+        let Some(Tk::Closure(c, _)) = self.g.itself(t) else {
+            return None;
+        };
         self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| &self.pclos[i])
     }
     pub(super) fn clo_of(&self, t: Ty) -> &PClo {
@@ -303,11 +305,7 @@ impl Fx<'_> {
         let t = self.sh(t);
         match self.lk_any(t) {
             Lt::FnDef(..) => true,
-            Lt::Link(_) => {
-                !t.is_local()
-                    && mods(t) == 0
-                    && self.own_closure(t).is_some_and(|c| c.caps.is_empty())
-            }
+            Lt::Link(_) => !t.is_local() && mods(t) == 0 && self.own_closure(t).is_some_and(|c| c.caps.is_empty()),
             _ => false,
         }
     }

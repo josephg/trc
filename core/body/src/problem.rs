@@ -77,8 +77,6 @@ pub enum Missing {
     LetInGuard,
     /// `match x { C => .., .. }`, where only the parts of the constant's value could tell whether all is covered.
     ConstantInMatch,
-    /// `f(a, 4)` for `f::<4>(a)`, as some fns for vectors allow.
-    ConstantAsArgument,
 }
 
 macro_rules! wrongs {
@@ -135,6 +133,8 @@ wrongs! {
     FieldLeftOut 63 "missing fields in initializer",
     UnionFieldCount 784 "union expressions should have exactly one field",
     AssignOpToNoPlace 67 "invalid left-hand side of assignment",
+    /// In a constant.
+    ReturnOutsideFn 572 "return statement outside of function body",
     ReturnWithoutValue 69 "`return;` in a function whose return type is not `()`",
     AssignToNoPlace 70 "invalid left-hand side of assignment",
     GenericArgCount 107 "wrong number of generic arguments",

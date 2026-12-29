@@ -17,8 +17,8 @@ use derust_traits::known::{Known, Mode, Rules};
 use derust_traits::solve::{Asker, Own};
 use derust_traits::term::{FnHeader, Global, Kind, Mutability, Primitive, Term};
 use derust_traits::terms::Terms;
-pub use numbers::{body_row, BodyRow, FnRow};
 use numbers::ImplRow;
+pub use numbers::{body_row, BodyRow, FnRow};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -84,6 +84,8 @@ pub struct Answers {
     // For bodies.
     body_fns: Found<ids::FnId, bi::Func>,
     body_adts: Table<bi::Adt>,
+    /// Of those whose fields are just being read, for a length in one of them that names the type itself.
+    unfinished: (Table<si::Adt>, Table<bi::Adt>),
     body_traits: Table<bi::Trait>,
     consts: Table<bi::Const>,
     aliases: Table<bi::Alias>,
@@ -197,6 +199,7 @@ impl Answers {
             buckets: Found::new(),
             body_fns: Found::new(),
             body_adts: Table::new(),
+            unfinished: (Table::new(), Table::new()),
             body_traits: Table::new(),
             consts: Table::new(),
             aliases: Table::new(),
@@ -264,6 +267,22 @@ impl G {
             .get()
             .and_then(|d| d.as_deref())
             .expect("`has_door` comes first")
+    }
+    /// The row of `a` in `table`, or in `unfinished` while its fields are just being read.
+    fn row_of_type<'a, T>(
+        &'a self,
+        a: AdtId,
+        table: &'a Table<T>,
+        unfinished: &'a Table<T>,
+        make: impl FnOnce(&Adt) -> T,
+    ) -> &'a T {
+        if let Some(row) = table.there(a.bits()) {
+            return row;
+        }
+        // Before the row is begun: a length among them may need it, too.
+        let of = self.with_fields(a);
+        let table = if of.state == FieldsAre::Read { table } else { unfinished };
+        table.get(a.bits(), || make(of))
     }
     /// The fields of `a` are there, unless they are just being read.
     fn with_fields(&self, a: AdtId) -> &Adt {

@@ -573,7 +573,11 @@ impl<W: Door> Check<'_, '_, W> {
     fn parse_arm(&mut self) -> (NodeId, bool) {
         let first = self.at;
         let pat = self.read_pattern();
-        let guard = if self.eat(Kind::If) { self.parse_guard() } else { Guard::None };
+        let guard = if self.eat(Kind::If) {
+            self.parse_guard()
+        } else {
+            Guard::None
+        };
         self.expect(Kind::FatArrow);
         let (body, ends) = self.parse_statement();
         (self.add(Node::Arm { pat, guard, body }, first), ends)

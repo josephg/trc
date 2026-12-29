@@ -27,8 +27,10 @@ impl Fx<'_> {
         };
         self.thunk = matches!(form, BodyForm::Thunk(_));
         self.cread = matches!(form, BodyForm::Constant(_));
-        self.func(f);
+        let done = guard(|| self.func(f));
+        // Also after an error: the next body is not for these arguments.
         (self.made_for, self.thunk, self.cread) = (None, false, false);
+        done.unwrap_or_else(|error| error.raise());
         if form == BodyForm::Checked {
             self.publish();
         }

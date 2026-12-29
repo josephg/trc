@@ -24,11 +24,7 @@ pub struct Lit {
 #[derive(Clone, Copy, Debug)]
 pub enum End {
     Lit(Lit),
-    Float {
-        text: Symbol,
-        is_negative: bool,
-        ty: Ty,
-    },
+    Float { text: Symbol, is_negative: bool, ty: Ty },
     Const(ConstId, Tys),
 }
 
@@ -121,7 +117,8 @@ pub enum PatField {
     /// It has none: a `..`, or there are too many patterns.
     None,
     /// `S { name: .. }`, until the type is known, and later if there is no such field.
-    Named(Symbol),
+    /// The token is the name.
+    Named(Tok),
     At(u32),
 }
 
@@ -437,8 +434,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// `ref`, `mut` or `&` below a reference that was not written: allowed before edition 2024, but not known here.
-    /// `ref`, `mut` or `&` at `tok`, where a pattern around it has gone behind a reference by itself. Since edition 2024
-    /// that is an error, before the mode began anew there.
+    /// `ref`, `mut` or `&` at `tok`, where a pattern around it has gone behind a reference by itself. Since edition
+    /// 2024 that is an error, before the mode began anew there.
     fn begins_anew(&mut self, mode: Option<bool>, tok: u32) {
         if mode.is_some() && self.sol.door.edition_at(tok) >= 2024 {
             self.error_at(Wrong::BindingMode, tok)
@@ -473,7 +470,7 @@ impl<W: Door> Check<'_, '_, W> {
         let subs = subs.map(|all| (false, self.s.pats.add_list(all), false));
         self.pat_of_path(path, subs, at, false)
     }
-    pub fn pattern_struct(&mut self, path: Path0, fields: &[(Symbol, PatId)], rest: bool, at: u32) -> PatId {
+    pub fn pattern_struct(&mut self, path: Path0, fields: &[(Tok, PatId)], rest: bool, at: u32) -> PatId {
         for (name, sub) in fields {
             self.s.pats[*sub].field = PatField::Named(*name)
         }
@@ -547,13 +544,13 @@ impl<W: Door> Check<'_, '_, W> {
                         let field = self.tok();
                         self.next();
                         self.next();
-                        (field.sym, self.read_pattern())
+                        (field, self.read_pattern())
                     } else {
                         let sub = self.pat_bind();
                         let Pat::Bind { tok, .. } = self.s.pats[sub].pat else {
                             unreachable!("made so")
                         };
-                        (tok.sym, sub)
+                        (tok, sub)
                     };
                     self.s.pats[sub].field = PatField::Named(name);
                     all.push(sub);
@@ -876,13 +873,19 @@ impl<W: Door> Check<'_, '_, W> {
         let mut seen = vec![false; fields.len()];
         for &sub in all {
             let name = self.s.pats[sub].field;
-            let at = fields.iter().position(|f| name == PatField::Named(f.name));
+            let at = fields
+                .iter()
+                .position(|f| matches!(name, PatField::Named(name) if name.sym == f.name));
             let field_ty = match at {
                 Some(i) => {
                     if std::mem::replace(&mut seen[i], true) {
                         self.error_at(Wrong::FieldTwiceInPattern, self.s.pats[sub].tok)
                     }
-                    if !self.sol.door.is_visible(fields[i].within) {
+                    let from = match name {
+                        PatField::Named(name) => self.s.tape.scope_of(name.mark),
+                        PatField::None | PatField::At(_) => None,
+                    };
+                    if !self.sol.door.is_visible_from(from, fields[i].within) {
                         self.error_at(Wrong::PrivateField, self.s.pats[sub].tok)
                     }
                     self.s.pats[sub].field = PatField::At(i as u32);
@@ -1232,7 +1235,11 @@ impl<W: Door> Check<'_, '_, W> {
             End::Lit(lit) => self.constant(ty, Const::Int(lit.value)),
             End::Float { text, is_negative, .. } => {
                 let value = self.constant(ty, Const::Float(text));
-                if is_negative { self.emit_un(false, ty, value) } else { value }
+                if is_negative {
+                    self.emit_un(false, ty, value)
+                } else {
+                    value
+                }
             }
             End::Const(id, args) => self.constant_item(ty, id, args),
         }
@@ -1311,6 +1318,9 @@ impl<W: Door> Check<'_, '_, W> {
         self.need_trait(of, args, Some(callee));
         let list = self.list(&sides);
         let call = self.emit_call(self.sol.ty.plain.bool, callee, list, 2);
+        if let Some(call) = call {
+            self.s.f.code.insts[call.index()].flags = Inst::OF_PATTERN
+        }
         self.unless(Operand::result(call), fail);
     }
 

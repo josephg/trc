@@ -396,11 +396,21 @@ impl<'w, W: Door> Check<'w, '_, W> {
     pub fn flush_drops(&mut self) {
         while self.s.f.flushed_drops < self.s.f.waits.len() {
             let i = self.s.f.flushed_drops;
-            if !matches!(self.s.f.waits[i].op.view(), View::Copy(_) | View::Const(_)) {
+            let Wait { op, ty, .. } = self.s.f.waits[i];
+            let may_drop = match op.view() {
+                View::Copy(_) => false,
+                View::Const(_) => self.constant_drops(op, ty),
+                View::Value(_) | View::Move(_) => true,
+            };
+            if may_drop {
                 self.write_out(i)
             }
             self.s.f.flushed_drops += 1;
         }
+    }
+    /// Has a constant something to drop? `None` has not, whatever its type is.
+    fn constant_drops(&mut self, op: Operand, ty: Ty) -> bool {
+        self.sol.drops(ty) != Tri::No && self.value_has(op).drops
     }
     fn write_out(&mut self, i: usize) {
         let Wait { op, ty, done, own } = self.s.f.waits[i];
@@ -408,7 +418,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             return;
         }
         let new = match op.view() {
-            View::Const(_) => op,
+            View::Const(_) if !self.constant_drops(op, ty) => op,
             View::Copy(_) => Operand::result(Some(self.write(Inst { a: op.bits(), ..Inst::of(Op::Use, ty) }))),
             View::Value(_) if self.sol.drops(ty) == Tri::No => op,
             view => {
@@ -1002,7 +1012,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
             let mutable = adj.auto == Some(true);
             self.fact_adjust(fact, Adjust::RawPointer);
             let by_ref = self.borrow(now, if mutable { Borrow::RawMut } else { Borrow::RawConst }, hold);
-            now = Val { ty: to, ..by_ref };
+            // What it leads to may still lose its size.
+            now = if adj.last.is_none() {
+                Val { ty: to, ..by_ref }
+            } else {
+                by_ref
+            };
         } else if let Some(mutable) = adj.auto {
             let kind = match (mutable, two_phase && adj.last.is_none()) {
                 (false, _) => Borrow::Shared,
@@ -1364,6 +1379,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
             return;
         }
         let ty = self.sol.ty.plain.never;
+        // Operands that wait are dropped on the way, too.
+        self.flush_waits();
         if self.s.f.sched.is_empty() {
             self.emit(Inst { a: label.0, ..Inst::of(Op::Jump, ty) });
         } else {

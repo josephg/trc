@@ -139,6 +139,10 @@ impl Asked<'_, '_> {
     /// Tells all what is behind the opaque types of this body. Before its instructions are written, as these may hang
     /// on such types of other bodies, and those on ours.
     pub(super) fn tell_hidden(&mut self, code: &lc::Code) -> Asks<()> {
+        // In a body for certain arguments it is what the generic one has said, for these.
+        if self.fx.made_for.is_some() {
+            return Ok(());
+        }
         self.fx.hidt.clear();
         // Who reads it once more, for certain arguments, has closures of his own: the types are those of the first.
         if self.fx.made_for.is_some() {

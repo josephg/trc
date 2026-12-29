@@ -1,8 +1,8 @@
 //! What the reader of bodies asks.
+use super::numbers::ScopeRow;
 use super::*;
 use crate::lex::Token as _;
 use crate::side::{Context, DefinedIn};
-use super::numbers::ScopeRow;
 
 impl G {
     /// What today's definition `x` is for a body.
@@ -83,9 +83,13 @@ impl G {
                 let own = own.is_some().then(|| ModId::of(own));
                 let blocks = own.into_iter().collect();
                 let key = own.unwrap_or(module);
-                self.answers()
-                    .modules
-                    .get(key.bits(), || Scope { module, blocks, names: vec![], own: None, env: None });
+                self.answers().modules.get(key.bits(), || Scope {
+                    module,
+                    blocks,
+                    names: vec![],
+                    own: None,
+                    env: None,
+                });
                 Some(numbers::scope_of_module(key))
             }
             DefinedIn::Items | DefinedIn::Body(_) => None,
@@ -335,7 +339,7 @@ impl G {
             within: None,
             variadic: false,
             is_promotable: false,
-            takes_consts_as_args: false,
+            consts_as_args: Box::default(),
             is_unsafe: false,
             has_features: false,
             was_safe: false,
@@ -661,7 +665,10 @@ impl Door for G {
                 is_unsafe: x.unsaf,
                 has_features: x.feat,
                 was_safe: x.unsaf && attribute("rustc_deprecated_safe_2024").is_some(),
-                takes_consts_as_args: attribute("rustc_legacy_const_generics").is_some(),
+                consts_as_args: attribute("rustc_legacy_const_generics").map_or(Box::default(), |(from, end)| {
+                    let numbers = (from..end).map(|q| self.tok(q)).filter(|token| token.kind() == k::INT);
+                    numbers.map(|token| token.payload()).collect()
+                }),
                 needs,
                 unstable: if x.inl & crate::collect::NEWFN != 0 {
                     self.feature_of(attribute("unstable"))
@@ -673,9 +680,8 @@ impl Door for G {
     }
     fn adt(&self, id: ids::AdtId) -> &bi::Adt {
         let t = self.answers();
-        t.body_adts.get(id.0, || {
-            let a = AdtId::at(id.0);
-            let x = self.with_fields(a);
+        let a = AdtId::at(id.0);
+        self.row_of_type(a, &t.body_adts, &t.unfinished.1, |x| {
             let own = a >= self.base.adts;
             let mut generics = self.generics_at(x.module, false, [x.gt, 0]);
             let mut needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &generics.kinds);
@@ -866,7 +872,11 @@ impl Door for G {
         };
         let module = scope.innermost();
         let t = self.answers();
-        let last = scope.names.iter().filter_map(|n| if let BodyDef::Param(n) = n.2 { Some(n + 1) } else { None }).max();
+        let last = scope
+            .names
+            .iter()
+            .filter_map(|n| if let BodyDef::Param(n) = n.2 { Some(n + 1) } else { None })
+            .max();
         let kinds: Box<[_]> = vec![ParamKind::Type; last.unwrap_or(0) as usize].into();
         let env = scope.env.unwrap_or_else(|| t.envs.add(&t.terms, vec![]));
         let generics = bi::Generics { kinds, ..Default::default() };
@@ -979,7 +989,7 @@ impl Door for G {
             return self.syms.find(name).is_some_and(|name| self.answers().features.contains(&name));
         }
         let of_crate = self.crates.iter().find(|krate| krate.root == root);
-        of_crate.is_some_and(|krate| krate.named.split_terminator('\0').any(|known| known == name))
+        of_crate.is_some_and(|krate| krate.named.lines().any(|known| known == name))
     }
     fn is_of_this_crate(&self, of: bi::ScopeId) -> bool {
         self.crate_of(self.scope(of).module) == self.root.peek()

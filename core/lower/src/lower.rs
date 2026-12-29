@@ -7,14 +7,15 @@ use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::pointers::Access;
 use crate::resting::Resting;
-use crate::rows::{Class, Form, Passing, RowId, Rows, Tail};
+use crate::rows::{Class, Form, Passing, RowId, Rows, Tail, Tells};
 use crate::states::States;
 use crate::target::{no, Convention, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
-    chain_of, BinOp, Borrow, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
+    chain_of, BinOp, Borrow, By, ClosureId, Code, Coercion, Const, DropState, FnCode, Inst, InstId, Op, Operand,
+    PlaceId, View,
 };
-use derust_body::types::{Ty as Term, Tys, TysAt};
+use derust_body::types::{Ty as Term, Tys};
 use derust_traits::items::ParamKind;
 
 pub type Res<T> = Result<T, Refused>;
@@ -79,6 +80,8 @@ pub struct Wanted<'a> {
     pub checks_pointers: bool,
     /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
     pub names_constants: bool,
+    /// So do branches that are never taken: they may name some, or call fns that do.
+    pub keeps_dead_branches: bool,
     /// It is no fn but computes the value of a constant or static, which its first local holds at the end.
     pub is_initializer: bool,
     /// `Body::lines` is wanted.
@@ -119,7 +122,17 @@ impl<S: Shape> Lowerer<S> {
         self.s.blocks.resize(count, None);
         // What `const { .. }` is comes before the fns that name it, which stand before it.
         let is_block = |n: &usize| wanted.code.fns[*n].is_constant;
-        for n in (0..count).rev().filter(is_block).chain((0..count).filter(|n| !is_block(n))) {
+        // One that stands where nothing gets to has no value: it may well panic.
+        let is_reached = |n: usize| {
+            let named = wanted.code.fns.iter().flat_map(|f| &f.required);
+            let mut named = named.map(|at| &wanted.code.consts[at.index()].1);
+            named.any(|value| *value == Const::Block(ClosureId::new(n)))
+        };
+        for n in (0..count)
+            .rev()
+            .filter(|n| is_block(n) && is_reached(*n))
+            .chain((0..count).filter(|n| !is_block(n)))
+        {
             // Hardly ever a variable changes between the place where its value is taken and the one where it is used.
             // Then the fn is written once more, with a copy of each such value.
             if self.function(target, wanted, n, false)? == Changed::Yes {
@@ -167,6 +180,7 @@ impl<S: Shape> Lowerer<S> {
             overflow: target.overflow(ClosureId::new(n)),
             checks_pointers: wanted.checks_pointers,
             names_constants: wanted.names_constants,
+            keeps_dead_branches: wanted.keeps_dead_branches,
             notes_lines: wanted.notes_lines,
             is_constant: false,
             resting: &self.resting[n].0,
@@ -226,6 +240,7 @@ pub(crate) struct Pass<'a, T: Target> {
     pub resting: &'a Resting,
     pub t: &'a mut T,
     pub names_constants: bool,
+    pub keeps_dead_branches: bool,
     pub notes_lines: bool,
     pub s: &'a mut State,
     pub w: Writer<'a, T::Shape>,
@@ -391,11 +406,7 @@ impl<'a, T: Target> Pass<'a, T> {
 
     /// Type arguments of a callee or constant.
     pub fn types_of(&self, list: Tys) -> &'a [Term] {
-        match list.at {
-            TysAt::List(at) => &self.code.tys[at as usize..][..list.len as usize],
-            // Finished code has them all in its own list.
-            TysAt::Term(_) => &[],
-        }
+        self.code.types(list)
     }
     pub fn row_of(&mut self, term: Term) -> Res<RowId> {
         self.s.rows.of(self.t, term)
@@ -580,7 +591,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 let condition = self.operand(a)?;
                 let mut condition = self.one(condition)?;
                 // What stands in a branch that is never taken names constants, too, and calls fns that do.
-                if self.names_constants && self.w.known(condition).is_some() {
+                if self.keeps_dead_branches && self.w.known(condition).is_some() {
                     let at = self.w.new_memory(self.k.bool_);
                     self.w.store(self.k.bool_, at, 0, condition);
                     self.w.uses(at);
@@ -929,6 +940,16 @@ impl<'a, T: Target> Pass<'a, T> {
                 let n = self.t.discriminant(row.ty, 0)?;
                 return Ok(Value { way: self.wide_number(n), row: Some(wide) });
             }
+            // `variant` has read it, unless only an instance knows where it is.
+            (Way::Variant(at), _) if !row.laid => {
+                let number = self.s.rows.of_ty(self.t, self.k.ints[7])?;
+                return Ok(Value { way: Way::One(self.w.one(Out::DISC, row.ty, at, 0)), row: Some(number) });
+            }
+            (Way::Variant(r), _) if self.s.rows.variant(self.t, id, 0)?.tells != Tells::Asked => {
+                let kind = self.s.rows.variant(self.t, id, 0)?.kind;
+                let number = self.s.rows.of_ty(self.t, self.k.ints[(kind & 7) as usize])?;
+                return Ok(Value { way: Way::One(r), row: Some(number) });
+            }
             // It has 128 bits, and lies there.
             (Way::Variant(at), _) => {
                 let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
@@ -990,7 +1011,9 @@ impl<'a, T: Target> Pass<'a, T> {
     }
     /// A struct of which one field loses its size. The others go over as they are.
     fn unsize_field(&mut self, value: Value, to: RowId, room: Option<(Ref, u32)>) -> Res<Way> {
-        let Way::Memory(at, offset) = value.way else { return no(Refused::NotInMemory) };
+        let Way::Memory(at, offset) = value.way else {
+            return no(Refused::NotInMemory);
+        };
         let from = Place { spot: Spot::At(at, offset), row: value.row()? };
         let (room, before) = room.map_or_else(|| self.room(to), Ok)?;
         let whole = Place { spot: Spot::At(room, before), row: to };

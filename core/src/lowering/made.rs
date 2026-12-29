@@ -362,7 +362,7 @@ impl G {
             table.push('\n');
         }
         // Who looks into the file finds its end by the zero.
-        _ = write!(text, "__table({CORE}::str::trim_end_matches({:?}, '\\0')); ", format!("{table}\0"));
+        _ = write!(text, "__table({:?}.trim_end_matches(\"\\0\")); ", format!("{table}\0"));
         for (n, x) in all.iter().enumerate() {
             names.push((format!("__m{n}"), bi::Def::Fn(ids::FnId(x.f.bits()))));
             _ = write!(text, "__{}(__m{n}, {:?}); ", kinds[x.kind as usize], x.name);
