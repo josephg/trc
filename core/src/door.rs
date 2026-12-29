@@ -1,9 +1,8 @@
 //! The door of the new parts (`core/body`, `core/traits`) over the tables of the compiler: `derust_body::door::Door`
 //! and `derust_traits::items::Items` for `G`. Each row is made from today's rows when it is first asked for, and stays.
-//!
-//! Of lifetimes it tells those that a fn pointer or an object binds, from today's marks (`slots.rs`), and which a struct
-//! or enum has. What it doesn't tell yet: all others, which are erased, and the lifetime parameters of traits, impls
-//! and fns, which are not counted, as in today's rows. The bounds of declarations have no `for<..>`.
+//!  Of lifetimes it tells those that a fn pointer or an object binds, from today's marks (`slots.rs`), and which a
+//! struct or enum has. What it doesn't tell yet: all others, which are erased, and the lifetime parameters of traits,
+//! impls and fns, which are not counted, as in today's rows. The bounds of declarations have no `for<..>`.
 use crate::glob::*;
 use crate::lex::{k, kw, s};
 use derust_body::code::AskLater;
@@ -21,8 +20,8 @@ use derust_traits::terms::Terms;
 pub use numbers::FnRow;
 use numbers::ImplRow;
 use std::collections::HashSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
 use table::{Found, Table};
 
 #[path = "door/body.rs"]
@@ -255,7 +254,10 @@ impl G {
     }
     #[inline]
     fn answers(&self) -> &Answers {
-        self.door_now().get().and_then(|d| d.as_deref()).expect("`has_door` comes first")
+        self.door_now()
+            .get()
+            .and_then(|d| d.as_deref())
+            .expect("`has_door` comes first")
     }
     /// The fields of `a` are there, unless they are just being read.
     fn with_fields(&self, a: AdtId) -> &Adt {

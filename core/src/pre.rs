@@ -398,12 +398,6 @@ impl G {
         }
         i
     }
-    /// For the image: see `WCLO`.
-    pub fn note_wide(&self, f: Option<FnId>, n: u32, c: CloId) {
-        if self.old.making {
-            self.old.made.lock().unwrap().insert([WCLO, f.unwrap().bits(), n, 0], c.bits());
-        }
-    }
     pub fn new_clo(&self, c: Clo) -> CloId {
         if READ.get().0 == 0 {
             return self.clos.add(c);
@@ -745,14 +739,14 @@ impl G {
         crate::ir::Shelf::new(self.arena.room(std::mem::size_of_val(&k).div_ceil(8))).one(k)
     }
     /// What `Inl::flat` finds for fn or closure `f`: `None`: the image does not know that for this program.
-    pub fn old_flat(&self, f: CallableBits, wide: bool) -> Option<Option<&'static crate::ir::Kept>> {
+    pub fn old_flat(&self, f: CallableBits) -> Option<Option<&'static crate::ir::Kept>> {
         let o = &*self.old;
         let (kind, i) = match f.get() {
             Callable::Closure(c) => (CLOIR, c.bits()),
             Callable::Fn(f) => (FNIR, f.bits()),
         };
         let p = o.parts.iter().rfind(|p| p.from[1 + kind] <= i)?;
-        let at = *p.irs[if wide { WIDEIR } else { kind }].get((i - p.from[1 + kind]) as usize)? as usize;
+        let at = *p.irs[kind].get((i - p.from[1 + kind]) as usize)? as usize;
         let mask = o.mask.load(Relaxed);
         if at == 0 || mask & ALL != 0 {
             return None;
@@ -1007,12 +1001,6 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
         .into_iter()
         .flatten(),
     );
-    // And for arguments without a size. What cannot be made is left to the program, if it asks.
-    each(&l, &|f, fx| {
-        if g.fns[f].np != 0 && fx.relaxed_of(f) != 0 {
-            crate::instances::wide_ir(g, f.into(), false, fx);
-        }
-    });
     crate::subt("generic bodies");
     let (mut c, more) = run(c, i1);
     crate::subt("instances");
@@ -1079,7 +1067,8 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
         ir.push(0);
         // Those with their small callees in them, by fn, by closure, and by fn for arguments without a size.
         let (nf, nc) = (g.fns.len() - from[1] as usize, g.clos.len() - from[2] as usize);
-        let second = |i: usize| g.wbodies.lock().unwrap().get(&(from[1] + i as u32)).and_then(|k| k.now());
+        // Those are written for certain arguments by whoever needs them.
+        let second = |_: usize| None::<&'static crate::ir::Kept>;
         let kept = |i: usize| {
             if i < nf {
                 g.body(FnId::at(from[1] + i as u32))
@@ -1114,7 +1103,7 @@ pub fn make<'g, C: crate::cg::Gen + 'static>(
                     } else {
                         CallableBits::closure(CloId::at(from[2]).nth((i - nf) as u32))
                     };
-                    guard(|| inl.flat(f, body, wide)).unwrap_or(None)
+                    guard(|| inl.flat(f, body)).unwrap_or(None)
                 },
             );
             for ((i, _), p) in l.into_iter().zip(r) {

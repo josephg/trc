@@ -245,7 +245,11 @@ impl si::Items for G {
             let (header, is_callable) = match self.fn_row(id) {
                 FnRow::Fn(f) => {
                     let fun = &self.fns[f];
-                    let mark = if fun.asyn { t::UNMARKED } else { crate::fx::with_kept(self, false, |fx| fx.sig_mark(f)) };
+                    let mark = if fun.asyn {
+                        t::UNMARKED
+                    } else {
+                        crate::fx::with_kept(self, false, |fx| fx.sig_mark(f))
+                    };
                     if mark != t::UNMARKED {
                         let mut signature = self.list(fun.params).to_vec();
                         signature.push(fun.ret);
@@ -262,7 +266,11 @@ impl si::Items for G {
             for n in &f.sized {
                 clauses.extend(self.is_sized(w.make(Kind::Param(*n), &[])));
             }
-            si::FnItem { is_callable, signature: same(w.make(Kind::FnPointer(header, lifetimes), &l)), clauses }
+            si::FnItem {
+                is_callable,
+                signature: same(w.make(Kind::FnPointer(header, lifetimes), &l)),
+                clauses,
+            }
         }))
     }
     fn coroutine(&self, _: ids::CoroutineId) -> Option<&si::Coroutine> {

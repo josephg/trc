@@ -39,7 +39,7 @@ impl Plan {
 /// Was fn `f` ever run for a constant? What came out may be in types and values anywhere.
 fn was_run(g: &G, f: FnId) -> bool {
     let l = g.cbodies.lock().unwrap();
-    l.contains_key(&(f.into(), false)) || l.contains_key(&(f.into(), true))
+    l.keys().any(|(of, _)| *of == CallableBits::from(f))
 }
 /// May the body of fn `n` be replaced? Not if others know more of it than its signature.
 fn is_plain(g: &G, n: FnId) -> bool {
@@ -292,9 +292,7 @@ pub fn forget(g: &G, edit: &Edit) {
     for f in &edit.fns {
         crate::instances::body_slot(g, *f).clear();
         let mut l = g.wbodies.lock().unwrap();
-        for k in 0..4 {
-            l.remove(&(f.bits() | k << 30));
-        }
+        l.retain(|(of, _), _| of & !(3 << 30) != f.bits());
     }
     // The closures in them have code of their own.
     let of: HashSet<FnId> = edit.fns.iter().chain(&edit.moved).copied().collect();

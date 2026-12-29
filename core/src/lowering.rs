@@ -231,8 +231,8 @@ impl<'g> Fx<'g> {
         }
         self.written(core, body)
     }
-    /// Writes the instructions of the constant expression with the text `of` into `Fx::b`, whose local 0 gets the value,
-    /// of type `ty`. It belongs to the item that this has entered. The value, if it is a known number.
+    /// Writes the instructions of the constant expression with the text `of` into `Fx::b`, whose local 0 gets the
+    /// value, of type `ty`. It belongs to the item that this has entered. The value, if it is a known number.
     pub(super) fn text_of_const(&mut self, of: std::ops::Range<u32>, ty: Ty) -> Option<i64> {
         let at = of.start;
         if let Err(why) = self.constant_by_core(of, ty) {
@@ -475,6 +475,11 @@ impl Asked<'_, '_> {
             self.detail = format!("{why:?}");
             Refused::Type
         })?;
+        // One for certain arguments is written with these from the beginning.
+        let ty = match fx.made_for {
+            Some(_) => fx.with_items(fx.as_made_for(ty)),
+            None => ty,
+        };
         Ok(self.fx.g.told_in_time(ty))
     }
 }

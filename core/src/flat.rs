@@ -396,14 +396,12 @@ impl Flat {
         }
         let (l, rlx) = (g.tuple_of(t), self.rlx);
         let may = |t: Ty| g.no_size(t) || open_base(g, rlx, t);
-        let mut k = inl.first(c)?;
+        let k = inl.first(c)?;
         // As `Inl::callee1` does it. The body for arguments without a size is right for others, too.
         let wide = l.iter().any(|t| may(*t)) || k.open.iter().any(|t| may(g.subst(*t, l)));
+        // Written for arguments that are known, which these are not.
         if wide {
-            k = inl.with(|g, fx| crate::instances::wide_ir(g, c.expect_fn(), false, fx))?;
-            if !k.open.is_empty() {
-                return None;
-            }
+            return None;
         }
         // Who looks at it depends on what it depends on.
         self.lib |= k.lib & (crate::pre::DEPENDS | crate::pre::ASKS);
@@ -665,9 +663,8 @@ impl Flat {
     }
 }
 impl Inl<'_> {
-    /// Body `k` of fn or closure `f` with its small callees in it, if there are any. `wide`: it is the one for
-    /// arguments without a size.
-    pub fn flat(&mut self, f: CallableBits, k: &'static Kept, wide: bool) -> Option<&'static Kept> {
+    /// Body `k` of fn or closure `f` with its small callees in it, if there are any.
+    pub fn flat(&mut self, f: CallableBits, k: &'static Kept) -> Option<&'static Kept> {
         let g = self.g;
         if !self.flats {
             return None;
@@ -675,10 +672,10 @@ impl Inl<'_> {
         if !g.fn_of(f.into()).is_some_and(|f| g.in_lib(g.fns[f].module)) {
             return None;
         }
-        let slot = g.done[0].slot(f.into(), if wide { FLAT_WIDE } else { Ty::NONE });
+        let slot = g.done[0].slot(f.into(), Ty::NONE);
         match slot.now() {
             Finished::NotYet => {
-                let p = g.old_flat(f.into(), wide).unwrap_or_else(|| self.flatten(f.into(), k, wide));
+                let p = g.old_flat(f.into()).unwrap_or_else(|| self.flatten(f.into(), k));
                 slot.put(p.map_or(Finished::Never, Finished::There));
                 p
             }
@@ -687,7 +684,7 @@ impl Inl<'_> {
         }
     }
     #[inline(never)]
-    fn flatten(&mut self, f: CallableBits, k: &'static Kept, wide: bool) -> Option<&'static Kept> {
+    fn flatten(&mut self, f: CallableBits, k: &'static Kept) -> Option<&'static Kept> {
         let g = self.g;
         if k.stops
             || k.stop != 0
@@ -704,7 +701,7 @@ impl Inl<'_> {
         s.stack.clear();
         s.stack.push(f);
         (s.took, s.track, s.lib, s.own) = (0, k.track, k.lib, k.lib);
-        s.rlx = wide.then(|| self.relaxed(f.expect_fn()));
+        s.rlx = None;
         s.b.locals.extend(
             k.locals
                 .iter()

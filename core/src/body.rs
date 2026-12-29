@@ -108,7 +108,7 @@ impl<'g> Fx<'g> {
                 if self.thunk {
                     4
                 } else {
-                    self.wide as u32 | (self.cread as u32) << 1
+                    self.made_for.is_some() as u32 | (self.cread as u32) << 1
                 },
             ))
         } else {
@@ -277,7 +277,6 @@ impl<'g> Fx<'g> {
         if f < g.base.fns || fun.konst && fun.np != 0 {
             self.drops_on();
         }
-        self.openp = if self.wide { self.relaxed_of(f) } else { 0 };
         self.unsz = self.has_feat(Feature::UnsizedFnParams) && !fun.asyn;
         if fun.np != 0 && !fun.derived() {
             self.module = fun.module;
@@ -359,8 +358,11 @@ impl<'g> Fx<'g> {
             self.c_vectors(ptys, fret, fun.sig - 1, false);
         }
         if self.thunk {
-            let pls = self.params(ptys, fret, fun.cabi);
-            return self.pass_on(f, ptys, pls);
+            let ptys: Vec<Ty> = ptys.iter().map(|ty| self.nz(self.as_made_for(*ty))).collect();
+            self.b.ret = self.nz(self.as_made_for(fret));
+            self.ret = self.b.ret;
+            let pls = self.params(&ptys, self.b.ret, fun.cabi);
+            return self.pass_on(f, &ptys, pls);
         }
         self.text_of_body(f);
         self.finish()
@@ -507,7 +509,11 @@ impl<'g> Fx<'g> {
         }
         q += 1;
         while g.tok(q) == k::PATH {
-            q = if g.tok(q + 1) == k::LT { g.skip_angles(q + 1) } else { q + 2 };
+            q = if g.tok(q + 1) == k::LT {
+                g.skip_angles(q + 1)
+            } else {
+                q + 2
+            };
         }
         q
     }

@@ -669,4 +669,3 @@ impl Fx<'_> {
         error.remark(Remark { all_primary: true, ..note(text, places) })
     }
 }
-

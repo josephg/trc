@@ -364,6 +364,13 @@ impl<'g> Fx<'g> {
     pub(super) fn regs(&self, t: Ty) -> bool {
         self.moves(t) != self.sh(t)
     }
+    /// `t` with the arguments that the body is written for.
+    pub(super) fn as_made_for(&self, t: Ty) -> Ty {
+        match self.made_for {
+            Some(args) if self.g.hasp(t) => self.g.subst(t, self.g.tuple_of(args)),
+            _ => t,
+        }
+    }
     pub(super) fn is_fat(&self, t: Ty) -> bool {
         if !t.is_local() {
             return self.g.is_fat(t);
@@ -404,7 +411,8 @@ impl<'g> Fx<'g> {
     /// Is it a pointer that is thin or fat by instance?
     #[inline]
     pub(crate) fn is_open_ptr(&self, t: Ty) -> bool {
-        self.wide && self.open_ptr(t)
+        _ = t;
+        false
     }
     #[inline(never)]
     fn open_ptr(&self, t: Ty) -> bool {
@@ -496,7 +504,10 @@ impl<'g> Fx<'g> {
     #[inline(never)]
     pub(super) fn note_open(&self, t: Ty) {
         let b = self.g.deref(t).1;
-        if !self.wide && mods(b) == 0 && (self.g.open_proj(b) || !b.is_prim() && self.g.tail(b) == OPEN_TAIL) {
+        if self.made_for.is_none()
+            && mods(b) == 0
+            && (self.g.open_proj(b) || !b.is_prim() && self.g.tail(b) == OPEN_TAIL)
+        {
             let mut l = self.b.open.borrow_mut();
             if !l.contains(&b) {
                 l.push(b);

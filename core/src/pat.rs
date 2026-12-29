@@ -15,8 +15,7 @@ pub struct Pn {
 }
 /// Alternatives | anything | variant `a` | the `a` fields of a struct or tuple | `a..=b`: the bits, extended as the
 /// type is | `a` elements, then if `x` any number, then `b` | text | text with hash `a`, length `b`
-pub mod pn {
-}
+pub mod pn {}
 
 impl Fx<'_> {
     // ---- what the pattern is made of

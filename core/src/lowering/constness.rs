@@ -20,7 +20,11 @@ impl Fx<'_> {
         wrong
     }
     fn not_const_here(&self, code: &lc::Code, inst: &lc::Inst, at: u32) -> Option<Wrong> {
-        let place = if self.cur.is_some() { "constant functions" } else { "constants" };
+        let place = if self.cur.is_some() {
+            "constant functions"
+        } else {
+            "constants"
+        };
         let no = |what: &str| Some((at, Some(15), format!("cannot call {what} in {place}")));
         match inst.op {
             lc::Op::Format if inst.n > 0 => no("non-const formatting macro"),

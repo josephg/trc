@@ -7,7 +7,7 @@ use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::pointers::Access;
 use crate::rows::{Class, Form, Passing, RowId, Rows, Tail};
-use crate::target::{Convention, no, Known, Overflow, Refused, Target};
+use crate::target::{no, Convention, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
     BinOp, Borrow, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
@@ -479,7 +479,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 let row = self.row_of(x.ty)?;
                 let way = match place.spot {
                     Spot::At(at, offset) => Way::One(self.w.address(at, offset)),
-                    Spot::Long(at, length) => self.from_words(at, length, row),
+                    Spot::Long(at, length) => Way::Two(at, length),
                     // An address that is aligned to everything small, as today.
                     Spot::Nothing => {
                         let is_unit = self.s.rows.row(place.row).ty == self.k.unit;
@@ -737,7 +737,7 @@ impl<'a, T: Target> Pass<'a, T> {
             } else {
                 let way = match place.spot {
                     Spot::At(at, offset) => Way::One(self.w.address(at, offset)),
-                    Spot::Long(at, length) => self.from_words(at, length, part.row),
+                    Spot::Long(at, length) => Way::Two(at, length),
                     Spot::Nothing => Way::One(self.w.number(8)),
                     Spot::Registers(_) => return no(Refused::NotInMemory),
                 };
@@ -784,7 +784,7 @@ impl<'a, T: Target> Pass<'a, T> {
             return Ok(Way::One(self.w.number(matches!(op, Out::EQ | Out::LE | Out::GE) as i64)));
         }
         let (left, right) = if row.form == Form::Pointer && row.class == Class::Memory {
-            let (one, other) = (self.as_words(left)?, self.as_words(right)?);
+            let (one, other) = (left.way, right.way);
             (Value { way: one, ..left }, Value { way: other, ..right })
         } else {
             (left, right)
@@ -835,7 +835,7 @@ impl<'a, T: Target> Pass<'a, T> {
             // What comes with it stays the same.
             (Form::Pointer, Form::Pointer, Way::Memory(..)) if to.class == Class::Memory => return Ok(value.way),
             (Form::Pointer, _, Way::Memory(..)) => {
-                let Way::Two(at, tail) = self.as_words(value)? else {
+                let Way::Two(at, tail) = value.way else {
                     return no(Refused::Cast);
                 };
                 if to.class == Class::Two {
@@ -848,7 +848,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 return Ok(if to.class == Class::One {
                     Way::One(at)
                 } else {
-                    self.from_words(at, length, id)
+                    Way::Two(at, length)
                 });
             }
             (Form::Pointer, Form::Pointer, _) if to.class == Class::Two => return no(Refused::Cast),

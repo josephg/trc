@@ -47,7 +47,11 @@ impl<T: Target> Pass<'_, T> {
                 let is_wrong = match (is_signed, sum) {
                     // Its sign differs from that of both, or that of `a` from that of `b` and of the result.
                     (true, _) => {
-                        let (x, y) = if sum == Sum::Add { ((a, r), (b, r)) } else { ((a, b), (a, r)) };
+                        let (x, y) = if sum == Sum::Add {
+                            ((a, r), (b, r))
+                        } else {
+                            ((a, b), (a, r))
+                        };
                         let x = self.quiet(Out::XOR, int, x.0, x.1)?;
                         let y = self.quiet(Out::XOR, int, y.0, y.1)?;
                         let both = self.quiet(Out::AND, int, x, y)?;
@@ -109,7 +113,11 @@ impl<T: Target> Pass<'_, T> {
         let wide;
         (a, own, wide) = self.widened(a, of);
         let zero = self.w.number(0);
-        let by = if left { self.quiet(Out::WSUB, count, zero, by)? } else { by };
+        let by = if left {
+            self.quiet(Out::WSUB, count, zero, by)?
+        } else {
+            by
+        };
         let by = self.recast(by, count, wide);
         // Repeated until it fills 32 bits.
         a = match own.1 {
@@ -167,7 +175,11 @@ impl<T: Target> Pass<'_, T> {
         };
         match what {
             Unary::SwapBytes | Unary::ReverseBits => {
-                let r = if above != 0 { self.with(Out::SHR, wide, r, above)? } else { r };
+                let r = if above != 0 {
+                    self.with(Out::SHR, wide, r, above)?
+                } else {
+                    r
+                };
                 let r = self.recast(r, wide, own);
                 Ok(self.recast(r, own, (of.ty, of.scalar)))
             }
@@ -194,11 +206,19 @@ impl<T: Target> Pass<'_, T> {
     pub fn rounded(&mut self, by: Routine, of: Row, a: Ref) -> Res<Ref> {
         let double = self.k.floats[1];
         let is_double = of.ty == double;
-        let a = if is_double { a } else { self.w.one(Out::CAST, double, a, of.ty.0) };
+        let a = if is_double {
+            a
+        } else {
+            self.w.one(Out::CAST, double, a, of.ty.0)
+        };
         let row = self.s.rows.of_ty(self.t, double)?;
         let way = self.routine(by, row, &[Way::One(a)], None, None)?;
         let r = self.one(Value { way, row: Some(row) })?;
-        Ok(if is_double { r } else { self.w.one(Out::CAST, of.ty, r, double.0) })
+        Ok(if is_double {
+            r
+        } else {
+            self.w.one(Out::CAST, of.ty, r, double.0)
+        })
     }
 }
 
@@ -213,12 +233,8 @@ fn counted(what: Unary, n: i64, is_long: bool) -> i64 {
         Unary::TrailingZeros => count(short.trailing_zeros(), long.trailing_zeros()),
         Unary::SwapBytes => bits(short.swap_bytes(), long.swap_bytes()),
         Unary::ReverseBits => bits(short.reverse_bits(), long.reverse_bits()),
-        Unary::Sqrt
-        | Unary::Abs
-        | Unary::Floor
-        | Unary::Ceil
-        | Unary::Trunc
-        | Unary::RoundTiesEven
-        | Unary::Round => unreachable!("floats do not come here"),
+        Unary::Sqrt | Unary::Abs | Unary::Floor | Unary::Ceil | Unary::Trunc | Unary::RoundTiesEven | Unary::Round => {
+            unreachable!("floats do not come here")
+        }
     }
 }

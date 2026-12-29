@@ -46,7 +46,8 @@ impl G {
     /// Has a block within the body of `f` items of its own? Only a text for the reader says which is which.
     pub fn has_items_in_inner_block(&self, f: FnId) -> bool {
         let (fun, open) = (&self.fns[f], self.fns[f].body());
-        fun.inner && (open + 1..self.behind_tree(open)).any(|q| self.tok(q).kind() == k::LC && self.block_at(q).is_some())
+        fun.inner
+            && (open + 1..self.behind_tree(open)).any(|q| self.tok(q).kind() == k::LC && self.block_at(q).is_some())
     }
     /// The scope of a block in this body that has items, which are in `block`.
     pub fn scope_of_block(&self, body: bi::BodyId, block: ModId) -> bi::ScopeId {

@@ -237,7 +237,11 @@ pub fn cut_out(g: &G, first: u32, end: u32) -> Option<u32> {
             k::SEMI => break,
             k::LP | k::LB | k::LC | k::NTO => a += g.tok(a).payload(),
             // The parameters of a closure.
-            k::OR if a == q || matches!(g.tok(a - 1).kind(), k::COLON | k::COMMA | k::EQ) || g.tok(a - 1) == kw(s::MOVE) => {
+            k::OR
+                if a == q
+                    || matches!(g.tok(a - 1).kind(), k::COLON | k::COMMA | k::EQ)
+                    || g.tok(a - 1) == kw(s::MOVE) =>
+            {
                 a += 1;
                 while a < end && g.tok(a) != k::OR {
                     a = g.behind_tree(a);

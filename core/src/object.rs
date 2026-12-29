@@ -1572,7 +1572,8 @@ impl Fx<'_> {
         let base = self.args.len();
         self.pass_args(ptys, &pls);
         let gv = self.ltl.len() as u32;
-        self.room.ltl.extend((0..self.g.fns[f].np as u32).map(|i| Ty::param(i)));
+        let args = self.made_for.expect("a thunk is made for certain arguments");
+        self.room.ltl.extend(self.g.tuple_of(args));
         let d = self.rdst;
         let e = self.call_end(f, base, d, gv, Ty::NONE);
         if !self.dead {

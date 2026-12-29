@@ -153,8 +153,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// Two of these are compared without a call, as rustc has it.
     fn compares_directly(&self, ty: Ty) -> bool {
-        self.is_scalar(ty)
-            || matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. } | TyKind::FnPtr(..) | TyKind::FnDef(..))
+        self.is_scalar(ty) || matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. } | TyKind::FnPtr(..) | TyKind::FnDef(..))
     }
     fn may_be_built_in(&self, op: BinOp, ty: Ty) -> bool {
         self.sol.ty.is_int(ty) || self.is_scalar(ty) && self.built_in(op, ty, ty)
@@ -612,8 +611,7 @@ impl<W: Door> Check<'_, '_, W> {
             let is_open = self.sol.ty.open_var(ty).is_some();
             is_open || self.is_scalar(ty) || compares(b.op) && self.compares_directly(ty)
         };
-        if may_be(lhs) && may_be(rhs)
-        {
+        if may_be(lhs) && may_be(rhs) {
             // BACK: a call or built in, of types not yet known.
             if let Some(call) = call {
                 self.s

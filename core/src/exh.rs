@@ -2,10 +2,7 @@
 //! of the rows and the places they look at is taken apart column by column, until no row is left (a value nobody
 //! covers) or no column. `match_` settles the common cases while it reads; the rest waits here until the types of the
 //! body are known.
-use super::{
-    pat::{Pn},
-    *,
-};
+use super::{pat::Pn, *};
 
 #[path = "ranges.rs"]
 mod ranges;
@@ -23,7 +20,7 @@ pub struct Chk {
     what: u8,
     nodes: Vec<Pn>,
 }
- // per column a node, or NONE
+// per column a node, or NONE
 
 /// For the lint `unreachable_patterns`. An arm: the `match` it is of, its place, its nodes with their places, and
 /// whether it has a guard. If it was read as several, all nodes at the top are rows.

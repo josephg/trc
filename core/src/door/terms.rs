@@ -105,12 +105,18 @@ impl Slots<'_> {
         let w = &self.g.answers().terms;
         let here = self.next;
         self.next += 1;
-        let Some((_, of, which)) = self.bound.iter().find(|bound| bound.0 == here) else { return w.erased() };
+        let Some((_, of, which)) = self.bound.iter().find(|bound| bound.0 == here) else {
+            return w.erased();
+        };
         let outwards = self.around.iter().rev().position(|around| around == of);
         outwards.map_or(w.erased(), |outwards| w.make(Kind::Bound(outwards as u16, *which as u16), &[]))
     }
     fn part(&mut self, ty: Ty) -> Term {
-        if self.bound.is_empty() { self.g.term(ty) } else { self.term(ty) }
+        if self.bound.is_empty() {
+            self.g.term(ty)
+        } else {
+            self.term(ty)
+        }
     }
     fn parts(&mut self, l: &[Ty]) -> Vec<Term> {
         l.iter().map(|ty| self.part(*ty)).collect()
@@ -119,7 +125,11 @@ impl Slots<'_> {
     fn begin(&mut self) -> (u16, u32) {
         let number = self.types;
         self.types += 1;
-        let which = self.bound.iter().filter(|bound| bound.1 == number).map(|bound| bound.2 as u16 + 1);
+        let which = self
+            .bound
+            .iter()
+            .filter(|bound| bound.1 == number)
+            .map(|bound| bound.2 as u16 + 1);
         (which.max().unwrap_or(0), number)
     }
     fn term(&mut self, ty: Ty) -> Term {
@@ -193,7 +203,9 @@ impl Slots<'_> {
                 let (id, lifetimes) = match g.fns[f].constructs() {
                     Some(x) => {
                         let id = g.constructor(x);
-                        let FnRow::Constructor(a, _) = g.fn_row(id) else { unreachable!("it constructs") };
+                        let FnRow::Constructor(a, _) = g.fn_row(id) else {
+                            unreachable!("it constructs")
+                        };
                         (id, g.adt_lifes(a))
                     }
                     None => (ids::FnId(f.bits()), 0),
@@ -252,7 +264,11 @@ impl Slots<'_> {
                 let of = g.trait_of(*it);
                 let me = g.dyn_bounds(ty).iter().find(|b| b.tr == of).map(|b| b.args);
                 let above = me.map_or(vec![], |a| g.trargs(of, &a)[1..].to_vec());
-                let mut l = if above == args { of_trait.clone() } else { g.terms_of(&above) };
+                let mut l = if above == args {
+                    of_trait.clone()
+                } else {
+                    g.terms_of(&above)
+                };
                 l.push(self.part(*value));
                 parts.push(w.make(Kind::DynAssoc(ids::AssocId(it.bits()), count), &l));
             }
