@@ -48,8 +48,6 @@ pub enum NotTaken {
     VariadicFn,
     /// A constant or `const fn` does what only the running program can. With the place of each.
     NotConst(Vec<(u32, Option<u16>, String)>),
-    /// For wasm: the instructions come out with numbers of the wrong size.
-    SmallAddresses,
     /// The program turns on an unstable feature that the new reader knows nothing of.
     Feature(&'static str),
     /// With its place.
@@ -306,9 +304,6 @@ impl<'g> Fx<'g> {
         let g = self.g;
         if !g.has_door() {
             return Err(NotTaken::NoCore);
-        }
-        if g.pw != 8 {
-            return Err(NotTaken::SmallAddresses);
         }
         // What std turns on, its bodies may use: what is missing there is named one by one.
         let is_unknown = |name: &&'static str| !crate::inside() && g.feature(name);

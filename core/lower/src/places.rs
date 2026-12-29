@@ -403,11 +403,11 @@ impl<T: Target> Pass<'_, T> {
             way.locals().for_each(|n| self.w.hold(n));
             return way;
         }
-        let (ty, scalar) = {
+        let (class, ty, scalar) = {
             let row = self.s.rows.row(row);
-            (row.ty, row.scalar)
+            (row.class, row.ty, row.scalar)
         };
-        let word = self.k.usize_;
+        let (word, _) = self.word_of(class);
         match way {
             Way::One(r) if r.kind() == ir::Kind::Local => Way::One(if scalar & FLOAT != 0 {
                 self.w.one(Out::CAST, ty, r, ty.0)
@@ -423,18 +423,26 @@ impl<T: Target> Pass<'_, T> {
             way => way,
         }
     }
+    /// The type and the size of the two words of a value of this class: a number of 128 bits, which is in memory, has two
+    /// of 64 bits everywhere.
+    fn word_of(&self, class: Class) -> (crate::ir::Ty, u32) {
+        match class {
+            Class::Memory => (self.k.ints[3], 8),
+            _ => (self.k.usize_, self.k.word_size()),
+        }
+    }
     pub fn write(&mut self, place: Place, value: Value) -> Res<()> {
         let (class, ty) = {
             let row = self.s.rows.row(place.row);
             (row.class, row.ty)
         };
-        let word = self.k.usize_;
+        let (word, size) = self.word_of(class);
         match (place.spot, value.way) {
             (Spot::Nothing, _) | (_, Way::Nothing) => {}
             (Spot::At(at, offset), Way::One(r)) => self.w.store(ty, at, offset, r),
             (Spot::At(at, offset), Way::Two(a, b)) => {
                 self.w.store(word, at, offset, a);
-                self.w.store(word, at, offset + self.k.word_size(), b);
+                self.w.store(word, at, offset + size, b);
             }
             (Spot::At(at, offset), Way::Memory(from, before)) => {
                 if class != Class::Memory {

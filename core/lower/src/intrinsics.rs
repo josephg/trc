@@ -19,6 +19,15 @@ fn nth(list: &[Operand], n: usize) -> Res<Operand> {
 }
 
 impl<T: Target> Pass<'_, T> {
+    /// The number of the variant that the enum at `at` has, as a `to`.
+    fn variant_as(&mut self, of: Ty, at: Ref, to: Ty) -> Ref {
+        let n = self.w.one(Out::DISC, of, at, 0);
+        if self.k.is_wasm {
+            self.w.one(Out::CAST, to, n, self.k.ints[7].0)
+        } else {
+            n
+        }
+    }
     /// The value of a call, or `None` if its body has to be called.
     pub fn intrinsic(&mut self, what: Intrinsic, args: Tys, list: &[Operand], ret: RowId) -> Res<Option<Way>> {
         // By its first type argument it is decided before anything is read.
@@ -65,7 +74,7 @@ impl<T: Target> Pass<'_, T> {
                 let value = self.operand(nth(list, 0)?)?;
                 let at = self.one(value)?;
                 if is_known {
-                    return Ok(Some(Way::One(self.w.one(Out::DISC, ty.ty, at, 0))));
+                    return Ok(Some(Way::One(self.variant_as(ty.ty, at, given.ty))));
                 }
                 // 16 bytes are the enum's first. Whether it has so many is known in an instance.
                 let (to, before) = self.room(ret)?;
@@ -81,7 +90,7 @@ impl<T: Target> Pass<'_, T> {
                 self.w.copy(given.ty, to, before, at, 0);
                 self.w.jump(end);
                 self.w.bind(few);
-                let n = self.w.one(Out::DISC, ty.ty, at, 0);
+                let n = self.variant_as(ty.ty, at, given.ty);
                 self.w.store(given.ty, to, before, n);
                 self.w.bind(end);
                 Way::Memory(to, before)
@@ -89,7 +98,7 @@ impl<T: Target> Pass<'_, T> {
             Intrinsic::Number => {
                 let ty = self.s.rows.row(of.ok_or(Refused::NotAType)?).ty;
                 let at = self.nth_one(list, 0)?;
-                Way::One(self.w.one(Out::DISC, ty, at, 0))
+                Way::One(self.variant_as(ty, at, given.ty))
             }
             Intrinsic::Read => {
                 if matches!(given.form, Form::Slice | Form::Unsized) {
