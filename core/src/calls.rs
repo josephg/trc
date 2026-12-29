@@ -312,6 +312,7 @@ impl G {
                 Tk::Closure(c, _) => self.clos[c].kind.peek() == CloKind::FnOnce,
                 Tk::App(..) if self.is_box(t) => self.callable(t).is_none_or(|x| x.0 == CallBy::FnOnce),
                 Tk::App(..) | Tk::Struct(_) | Tk::Enum(_) => true,
+                Tk::Dyn(..) => self.callable(t).is_some_and(|x| x.0 == CallBy::FnOnce),
                 _ => false,
             }
     }

@@ -2,10 +2,7 @@
 //! so `Fx::lnt` is there. What depends on types is noted in `Fx::sures` and told by `settle_advice` once these are
 //! known.
 use super::*;
-use crate::{
-    lint::{assigns, begins, close, extent, l, open, regions, Doubt},
-    X0,
-};
+use crate::lint::{assigns, begins, close, extent, l, open, regions, Doubt};
 
 /// Where the path of the call begins whose arguments begin at `from`.
 fn callee(g: &G, from: u32) -> u32 {
