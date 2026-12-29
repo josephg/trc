@@ -62,13 +62,15 @@ pub fn all(g: &G) {
             continue;
         }
         let read = g.reading(|| {
-            if g.consts[c].np != 0 {
-                build(g, c);
-            } else if g.consts[c].self_ty == Ty::NONE {
-                eval(g, c);
-            } else {
-                eval_of_impl(g, c);
-            }
+            unless_not_yet(g, || {
+                if g.consts[c].np != 0 {
+                    build(g, c);
+                } else if g.consts[c].self_ty == Ty::NONE {
+                    eval(g, c);
+                } else {
+                    eval_of_impl(g, c);
+                }
+            })
         });
         if read.is_none() {
             g.lose_const(c);
@@ -82,6 +84,19 @@ fn eval_of_impl(g: &G, c: ConstId) {
         if !e.downcast_ref::<CompileError>().is_some_and(|e| e.is_of_run) {
             std::panic::resume_unwind(e);
         }
+    }
+}
+/// Does `read` for a constant of std, while an image of that is made. One that can't be compiled yet stays without a
+/// value, and is told: who uses it gets the error.
+fn unless_not_yet(g: &G, read: impl FnOnce()) {
+    let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)) else { return };
+    match e.downcast_ref::<CompileError>() {
+        Some(error) if g.old.making && error.is_not_yet => {
+            if g.core_tells == crate::opts::CoreTells::Counts {
+                eprintln!("core: std constant {}", error.msg);
+            }
+        }
+        _ => std::panic::resume_unwind(e),
     }
 }
 
