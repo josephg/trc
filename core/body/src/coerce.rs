@@ -8,7 +8,7 @@ use crate::solve::{Solver, Tri};
 use crate::token::Symbol;
 use crate::types::{Ty, TyKind, Tys};
 use derust_traits::solve::Fit;
-use derust_traits::term::{FnHeader, Primitive, Kind as TermKind};
+use derust_traits::term::{Flags, FnHeader, Kind as TermKind, Primitive};
 
 /// What is done to a value: so many dereferences, then a borrow, then a coercion.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -111,9 +111,7 @@ impl<W: Door> Solver<'_, W> {
                     if !self.door.has_impls(of, adt) {
                         return None;
                     }
-                } else if !matches!(self.ty.raw(ty), TyKind::Dyn(..))
-                    && self.bounds_on(ty).iter().all(|b| b.0 != of)
-                {
+                } else if !matches!(self.ty.raw(ty), TyKind::Dyn(..)) && self.bounds_on(ty).iter().all(|b| b.0 != of) {
                     return None;
                 }
                 if self.has(ty, of) == Tri::No {
@@ -398,10 +396,16 @@ impl<W: Door> Solver<'_, W> {
             }
         }
         a.len() == b.len()
-            && self.ty.a.terms.children(y).iter().all(|part| match self.ty.a.terms.kind(*part) {
-                TermKind::DynAuto(id) => autos.contains(&id),
-                _ => true,
-            })
+            && self
+                .ty
+                .a
+                .terms
+                .children(y)
+                .iter()
+                .all(|part| match self.ty.a.terms.kind(*part) {
+                    TermKind::DynAuto(id) => autos.contains(&id),
+                    _ => true,
+                })
             && a.iter().zip(&b).all(|(a, b)| self.ty.try_unify(*a, *b))
     }
 
@@ -683,6 +687,9 @@ impl<W: Door> Solver<'_, W> {
                 let Some((of, exact)) = self.takes(c, ty, auto) else {
                     continue;
                 };
+                if inherent && !self.result_is_there(c.id, of) {
+                    continue;
+                }
                 if self.passes_over(Member::Fn(c.id), round) {
                     continue;
                 }
@@ -775,6 +782,36 @@ impl<W: Door> Solver<'_, W> {
             }
             _ => None,
         }
+    }
+    /// `false` if the result of an inherent impl's method names an associated type that is not there: such a method is
+    /// not seen, as in rustc, which normalizes the result for its candidates.
+    fn result_is_there(&mut self, id: FnId, of: Source) -> bool {
+        let func = self.func(id);
+        if !matches!(func.container, Container::Impl(_)) || !self.ty.a.terms.has(func.ret, Flags::ASSOC) {
+            return true;
+        }
+        self.trying(|sol| {
+            let args = sol.method_args(id, of);
+            let ret = sol.plain_inst(func.ret, args);
+            sol.has_what_it_names(ret)
+        })
+    }
+    fn has_what_it_names(&mut self, ty: Ty) -> bool {
+        if !self.ty.a.terms.has(ty, Flags::ASSOC) {
+            return true;
+        }
+        let parts = self.ty.a.terms.children(ty).to_vec();
+        if !parts.iter().all(|part| self.has_what_it_names(*part)) {
+            return false;
+        }
+        let TermKind::Assoc(id) = self.ty.a.terms.kind(ty) else {
+            return true;
+        };
+        let Some(of) = self.door.trait_of(id) else { return true };
+        let count = self.door.trait_(of).generics.kinds.len();
+        let args: Vec<Ty> = parts[..count].iter().map(|part| self.normal(*part)).collect();
+        let args = self.ty.make_list(&args);
+        self.holds(of, args) != Tri::No
     }
     /// `false` if a parameter that must be `Sized` would be a slice, `str` or object. The first arguments of a function
     /// may be given alone, those of its impl.

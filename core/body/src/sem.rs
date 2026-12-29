@@ -1184,6 +1184,11 @@ impl<W: Door> Check<'_, '_, W> {
         None
     }
     fn call_pointer(&mut self, val: Val, tys: Tys, first: u32) -> Call {
+        let of = self.sol.ty.shallow(val.ty);
+        let variadic = matches!(self.sol.ty.a.terms.kind(of), TermKind::FnPointer(header, _) if header.variadic);
+        if variadic {
+            self.error(Missing::VariadicPointer, first)
+        }
         let erased = vec![self.sol.ty.plain.erased; 64];
         let mut params: Vec<Ty> = self
             .sol
@@ -1197,7 +1202,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.hold(val);
         let params = self.sol.ty.make_list(&params);
         let callee = self.new_callee(Callee::Value);
-        return Call { lead: 1, ..Call::new(To::Callee(callee), params, ret, first) };
+        return Call { lead: 1, variadic, ..Call::new(To::Callee(callee), params, ret, first) };
     }
 
     /// Writes how the closure itself is given: by `&`, `&mut` or value, by its kind.
@@ -1524,7 +1529,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
         if let (TyKind::Adt(adt, _), TyKind::Int(_)) = (self.sol.ty.kind(from), self.sol.ty.kind(to))
             && self.sol.adt(adt).is_enum
-            && self.sol.adt(adt).variants.iter().all(|v| v.shape == Shape::Unit)
+            && self.sol.adt(adt).variants.iter().all(|v| v.fields.is_empty())
         {
             // The number of the variant. The enum itself is used up, if it is not `Copy`.
             let val = if self.sol.is_copy(from) == Tri::Yes {

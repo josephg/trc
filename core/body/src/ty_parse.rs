@@ -396,11 +396,16 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.expect(Kind::Fn)?;
         self.expect(Kind::OpenParen)?;
         self.binders.push(names);
+        let mut variadic = false;
         let mut read = || -> Res<Vec<Ty>> {
             let mut tys = Vec::new();
             while self.peek() != Kind::CloseParen {
                 if matches!(self.peek(), Kind::Ident | Kind::Underscore) && self.peek_at(1) == Kind::Colon {
                     self.at += 2
+                }
+                if self.eat(Kind::DotDotDot) {
+                    variadic = true;
+                    break;
                 }
                 tys.push(self.ty()?);
                 if !self.eat(Kind::Comma) {
@@ -413,7 +418,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         };
         let tys = read();
         let count = self.end_binder();
-        let header = FnHeader { abi: self.sol.door.global().text(&abi), safe, variadic: false };
+        let header = FnHeader { abi: self.sol.door.global().text(&abi), safe, variadic };
         Ok(self.sol.ty.mk(TermKind::FnPointer(header, count), &tys?))
     }
 

@@ -41,14 +41,14 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.sol.settle();
         // Before edition 2024, what only a `!` came to is `()`.
-        self.sol.ty.fall_back();
+        self.sol.fall_back();
         self.sol.settle();
         self.check_casts();
         self.sol.settle();
         self.settle_closures();
         self.sol.settle();
         // Before edition 2024, what only a `!` came to is `()`.
-        self.sol.ty.fall_back();
+        self.sol.fall_back();
         self.sol.settle();
         self.sol.close();
         for (wrong, at) in std::mem::take(&mut self.sol.s.errors) {

@@ -926,24 +926,9 @@ impl<'g> Fx<'g> {
     /// unless another impl is in between.
     #[cold]
     fn implemented_around(&self, tr: TraitId) -> bool {
-        let g = self.g;
         // Whether this item is in an impl or a trait itself.
-        let mut within = self.own.or(self.trown).is_some() || self.self_ty != Ty::NONE;
-        let mut m = self.module;
-        while !within && m != ModId::TOP {
-            if !g.modules[m].block {
-                m = g.modules[m].parent;
-                continue;
-            }
-            let Some(f) = g.fn_around_block(m) else { return false };
-            let around = &g.fns[f];
-            if around.home.is_impl() {
-                return g.timpls[around.home.expect_impl()].tr == tr;
-            }
-            within = !around.home.is_own() || around.self_ty != Ty::NONE;
-            m = around.module;
-        }
-        false
+        let within = self.own.or(self.trown).is_some() || self.self_ty != Ty::NONE;
+        !within && self.g.trait_of_impl_around(self.module) == Some(tr)
     }
     /// Trait `tr` is in scope. Does it only come from globs, to a module that has something else of this name, itself
     /// or by an earlier glob?
@@ -985,5 +970,28 @@ impl<'g> Fx<'g> {
                 .stands
                 .iter()
                 .any(|x| x.0 == tr && self.scoped(self.module, SCOPE | x.1.bits(), 0).is_some())
+    }
+}
+
+impl G {
+    /// The trait of the impl in whose fn `module` is, or a block with its items.
+    #[cold]
+    pub fn trait_of_impl_around(&self, module: ModId) -> Option<TraitId> {
+        let mut m = module;
+        while m != ModId::TOP {
+            if !self.modules[m].block {
+                m = self.modules[m].parent;
+                continue;
+            }
+            let around = &self.fns[self.fn_around_block(m)?];
+            if around.home.is_impl() {
+                return Some(self.timpls[around.home.expect_impl()].tr);
+            }
+            if !around.home.is_own() || around.self_ty != Ty::NONE {
+                return None;
+            }
+            m = around.module;
+        }
+        None
     }
 }

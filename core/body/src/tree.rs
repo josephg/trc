@@ -380,11 +380,12 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn walk_borrow(&mut self, id: NodeId, of: NodeId, mutable: bool, double: bool, cx: Cx) -> Val {
         let mut want = Want::None;
-        if !double
-            && let Some(ty) = self.wanted(cx.want)
-            && let TyKind::Ref { to, .. } = self.sol.ty.kind(ty)
-        {
-            let to = self.sol.ty.shallow(to);
+        let behind = |this: &Self, ty: Ty| match this.sol.ty.kind(ty) {
+            TyKind::Ref { to, .. } => Some(this.sol.ty.shallow(to)),
+            _ => None,
+        };
+        let to = self.wanted(cx.want).and_then(|ty| behind(self, ty));
+        if let Some(to) = if double { to.and_then(|to| behind(self, to)) } else { to } {
             let is_place = matches!(
                 self.node(of),
                 Node::Path | Node::SelfValue | Node::Deref(_) | Node::Field { .. } | Node::Index { .. }

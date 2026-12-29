@@ -109,7 +109,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 continue;
             }
             q = match token.kind() {
-                k::HASH => self.attribute(q, of.end, around),
+                k::HASH => {
+                    let is_start = self.is_statement(from, around);
+                    self.attribute(q, of.end, around, is_start)
+                }
                 k::NTO => {
                     let is_start = self.is_statement(from, around);
                     self.fragment(q, is_start)?
@@ -189,10 +192,12 @@ impl<'a, 'g> Unfolder<'a, 'g> {
     }
     /// The attribute at `q`: where to go on. One that may mean more than what lints say stays, as something that the
     /// reader lacks.
-    fn attribute(&mut self, q: u32, end: u32, around: Around) -> u32 {
+    fn attribute(&mut self, q: u32, end: u32, around: Around, is_start: bool) -> u32 {
         let g = self.g;
         let cut = match around {
             Around::Arms => itemattrs::cut_from(g, q).map(|arm| g.skip_arm(arm, end)),
+            // Commas don't end a statement: `#[cfg(..)] |a, b| a;`.
+            _ if is_start => itemattrs::cut_from(g, q).map(|statement| g.skip_stmt(statement, end)),
             _ => itemattrs::cut_out(g, q, end),
         };
         if let Some(behind) = cut {

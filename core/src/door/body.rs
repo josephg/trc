@@ -139,7 +139,9 @@ impl G {
         };
         // Those within it have scopes of their own.
         let blocks = self.block_at(open).into_iter().collect();
-        let own = own_impl.map(|im| im.tr).or(fun.of_trait());
+        let is_alone = me.is_none();
+        let around = || is_alone.then(|| self.trait_of_impl_around(fun.module)).flatten();
+        let own = own_impl.map(|im| im.tr).or(fun.of_trait()).or_else(around);
         Entered { body, scope: Scope { module: fun.module, blocks, names, own } }
     }
     fn constructor_row(&self, a: AdtId, v: Option<VariantId>) -> bi::Func {
@@ -233,7 +235,11 @@ impl G {
     }
     fn trait_of_scope(&self, of: &Scope, tr: TraitId) -> bool {
         let seen = |m: ModId| self.scoped(m, SCOPE | tr.bits(), 0).is_some();
-        tr <= CLONE || Some(tr) == of.own || seen(of.module) || of.blocks.iter().any(|m| seen(*m))
+        // `Copy` and `Clone` stand at the front, and all modules see them by the prelude.
+        tr <= CLONE && !self.bare(of.module)
+            || Some(tr) == of.own
+            || seen(of.module)
+            || of.blocks.iter().any(|m| seen(*m))
     }
 }
 
@@ -257,7 +263,10 @@ impl G {
             return None;
         }
         let first = me.is_some() as u32;
-        let has = (gt & !GC..self.skip_angles(gt & !GC)).any(|q| self.tok(q) == k::EQ);
+        let first_token = gt & !GC;
+        // Behind the arguments of a bound the sign is one with their end: `T: From<u8>=Vec<u8>`.
+        let has_sign = |q| matches!(self.tok(q), t if t == k::EQ || t == k::GE || t == k::SHREQ);
+        let has = (first_token..self.skip_angles(first_token)).any(has_sign);
         if !has {
             return None;
         }

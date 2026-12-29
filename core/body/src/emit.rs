@@ -1596,12 +1596,20 @@ impl<'w, W: Door> Check<'w, '_, W> {
     fn common_pointer(&mut self, a: Ty, b: Ty) -> Option<Ty> {
         let (a, b) = (self.sig_pointer(a)?, self.sig_pointer(b)?);
         let is_unsafe = |ty| matches!(self.sol.ty.a.terms.kind(ty), TermKind::FnPointer(header, _) if !header.safe);
-        Some(if is_unsafe(b) && !is_unsafe(a) { self.as_unsafe(a) } else { a })
+        Some(if is_unsafe(b) && !is_unsafe(a) {
+            self.as_unsafe(a)
+        } else {
+            a
+        })
     }
     fn as_unsafe(&mut self, pointer: Ty) -> Ty {
-        let TermKind::FnPointer(header, count) = self.sol.ty.a.terms.kind(pointer) else { return pointer };
+        let TermKind::FnPointer(header, count) = self.sol.ty.a.terms.kind(pointer) else {
+            return pointer;
+        };
         let parts = self.sol.ty.a.terms.children(pointer).to_vec();
-        self.sol.ty.mk(TermKind::FnPointer(FnHeader { safe: false, ..header }, count), &parts)
+        self.sol
+            .ty
+            .mk(TermKind::FnPointer(FnHeader { safe: false, ..header }, count), &parts)
     }
     /// The function pointer that a function or closure can become.
     fn sig_pointer(&mut self, ty: Ty) -> Option<Ty> {

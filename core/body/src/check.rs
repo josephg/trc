@@ -339,6 +339,7 @@ impl<'w, W: Door> Kept<'w, W> {
             reads: self.sol.ty.a.take_reads(),
             asked: self.sol.door.list(),
             unstable: &self.sol.s.unstable,
+            later: &self.sol.s.later,
         }
     }
     pub fn tell(&mut self, tells: crate::told::Tells) {

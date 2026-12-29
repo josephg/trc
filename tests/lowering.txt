@@ -5,18 +5,23 @@ AttributeInBody = 9
 BindingModeUnderReference = 1
 Borrows = 9
 CStringLiteral = 4
-Cast = 21
+Cast = 23
 ComputedConstant = 9
 ConstBlock = 74
 ConstFn = 191
 ConstantByValue = 4
 ConstantInMatch = 2
-ConstantOfType = 38
+ConstantOfType = 37
 DebugInfo = 3
 DivisorByName = 17
 DoesNotFit = 1
 ElementOfConstant = 5
 EqBehindAngle = 9
+Feature("arbitrary_self_types_pointers") = 6
+Feature("specialization") = 189
+Feature("trait_alias") = 22
+Feature("trivial_clone") = 7
+Feature("type_alias_impl_trait") = 18
 FloatInRange = 2
 ForeignFn = 160
 ForeignFn a = 1
@@ -45,7 +50,7 @@ ForeignFn out = 2
 ForeignFn plain = 1
 ForeignFn printf = 1
 ForeignFn pthread_create = 1
-ForeignFn putchar = 686
+ForeignFn putchar = 684
 ForeignFn puts = 3
 ForeignFn q = 2
 ForeignFn realloc = 1
@@ -67,74 +72,32 @@ MacroOfModule = 37
 NameInRange = 8
 NoSuchValue = 6
 NotAType = 1
-NotCallable = 25
+NotCallable = 28
 Object = 44
 OpaqueResult = 421
 Packed = 11
 ParameterText = 5
-PointerInConstant = 8
+PointerInConstant = 7
 SuperLet = 54
-TryBlock = 13
+TryBlock = 11
+TypeBehindOpaque = 1
 Unsize = 19
 Unsized = 5
+VariadicPointer = 5
 WideDiscriminant = 11
-taken = 15933
-COMPILE-FAIL tests/run/18_coercion_sites.rs
-COMPILE-FAIL tests/run/dyn_types_told.rs
-COMPILE-FAIL tests/run_bugs/closure_behind_ref.rs
-COMPILE-FAIL tests/run_bugs/converted_on_return.rs
+taken = 15747
 COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 COMPILE-FAIL tests/run_bugs/for_output.rs
-COMPILE-FAIL tests/run_bugs/glued_equals_of_items.rs
-COMPILE-FAIL tests/run_bugs/inherent_sized.rs
-COMPILE-FAIL tests/run_bugs/lazy_items.rs
-COMPILE-FAIL tests/run_bugs/number_and_dot.rs
-COMPILE-FAIL tests/run_bugs/object_names_unbound_item.rs
 COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
-COMPILE-FAIL tests/run_bugs/programs_types.rs
-COMPILE-FAIL tests/run_bugs/small_gaps3.rs
 COMPILE-FAIL tests/run_bugs/tail_projection.rs
-COMPILE-FAIL tests/run_bugs/trait_of_impl_around.rs
-COMPILE-FAIL tests/run_bugs/two_fn_bounds.rs
-COMPILE-FAIL tests/run_cfg/off_forms.rs
-COMPILE-FAIL tests/run_closures/13_more_infer.rs
-COMPILE-FAIL tests/run_closures/auto_traits_by_what_closures_return.rs
 COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
-COMPILE-FAIL tests/run_generics/04_paren_comma.rs
-COMPILE-FAIL tests/run_generics/deref_past_return.rs
-COMPILE-FAIL tests/run_generics/opaque_scope.rs
-COMPILE-FAIL tests/run_generics/probe_bounds.rs
-COMPILE-FAIL tests/run_libc/variadic_ptr.rs
-COMPILE-FAIL tests/run_linux/win64.rs
-COMPILE-FAIL tests/run_surface/24_opaque_auto.rs
-COMPILE-FAIL tests/run_surface/30_impl_in_traits.rs
-COMPILE-FAIL tests/run_surface/55_try_any.rs
-COMPILE-FAIL tests/run_surface/60_raw_self.rs
-COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 COMPILE-FAIL tests/run_surface/68_opaque_of_item.rs
-COMPILE-FAIL tests/run_surface/72_no_implicit_prelude.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_impls.rs
-COMPILE-FAIL tests/run_surface/bound_lifetimes_inferred.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
-COMPILE-FAIL tests/run_surface/box_never.rs
-COMPILE-FAIL tests/run_surface/call_by_supertrait_valid.rs
-COMPILE-FAIL tests/run_surface/call_of_changing_object_valid.rs
-COMPILE-FAIL tests/run_surface/clones_that_are_copies.rs
-COMPILE-FAIL tests/run_surface/closures_given.rs
-COMPILE-FAIL tests/run_surface/coerced_elements.rs
-COMPILE-FAIL tests/run_surface/fns_become_pointers_valid.rs
-COMPILE-FAIL tests/run_surface/hole_in_type_valid.rs
-COMPILE-FAIL tests/run_surface/item_by_supertrait_of_impl_valid.rs
 COMPILE-FAIL tests/run_surface/lifetimes_not_kept.rs
-COMPILE-FAIL tests/run_surface/mut_ptr_as_const.rs
-COMPILE-FAIL tests/run_surface/one_ask_of_many_types_valid.rs
-COMPILE-FAIL tests/run_surface/supertrait_of_object_valid.rs
-COMPILE-FAIL tests/run_surface/use_in_block_of_macro_valid.rs
-COMPILE-FAIL tests/run_traits/named_like_methods_of_other_slices.rs
 FAIL tests/run/impls_for_closures.rs
 FAIL tests/run_bugs/alias_binds_lifetime.rs
-FAIL tests/run_gaps/clone.rs
-FAIL tests/run_macros/q1.rs
 FAIL tests/run_surface/bound_lifetimes_ids.rs
 FAIL tests/run_surface/bound_lifetimes_infer.rs
+FAIL tests/run_surface/bound_lifetimes_inferred.rs
 FAIL tests/run_surface/bound_lifetimes_names.rs

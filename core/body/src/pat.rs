@@ -245,7 +245,8 @@ impl<W: Door> Check<'_, '_, W> {
                 self.pat_node(Pat::Ref { mutable: false, sub: one }, start)
             }
             Kind::OpenParen => {
-                let comma = self.s.tape.group(start).last_comma > 0;
+                // `(x,)`; there may be commas within `P::<A, B>` too.
+                let comma = self.s.tape.kind(self.s.tape.close(start) - 1) == Kind::Comma;
                 let subs = self.read_list(start);
                 let only = self.s.pats.list(subs).first().copied();
                 match only {

@@ -4,7 +4,7 @@
 //! refuses what a code generator would get wrong: a value used twice, a drop of what was moved, a value that is lost.
 
 use crate::door::Question;
-use crate::items::{ConstId, FnId, ImplId};
+use crate::items::{ConstId, FnId, ImplId, TraitId};
 use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
 use crate::told::Tell;
@@ -601,4 +601,15 @@ pub struct Checked<'a> {
     /// feature and the place in the text. rustc: E0658, which is not told here. Paths like `core::f` are not among
     /// them.
     pub unstable: &'a [(Symbol, u32)],
+    /// What hangs on types that other bodies tell. Whoever reads the bodies asks it when all are read.
+    pub later: &'a [AskLater],
+}
+/// Whether an auto trait holds for a type with an `impl Trait` in it: that shows by the type behind it, which is known
+/// when the function that gives it has been read.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct AskLater {
+    pub of: TraitId,
+    pub ty: Ty,
+    /// Where it was asked, as `FnCode::at`.
+    pub at: u32,
 }

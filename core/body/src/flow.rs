@@ -83,13 +83,19 @@ pub struct Expected {
     /// how many lifetimes are bound in the types
     count: u16,
     params: Option<Vec<Ty>>,
+    /// The parameters are types that only something else will tell.
+    is_open: bool,
     ret: Option<Ty>,
 }
 impl Expected {
-    fn tell(&mut self, kind: ClosureKind, count: u16, params: Option<Vec<Ty>>) {
+    fn tell_kind(&mut self, kind: ClosureKind) {
         self.kind = Some(self.kind.filter(|k| (*k as u8) < kind as u8).unwrap_or(kind));
-        if self.params.is_none() && params.is_some() {
-            (self.count, self.params) = (count, params)
+    }
+    /// The first bound tells the parameters, or the first that knows them.
+    fn tell(&mut self, kind: ClosureKind, count: u16, params: Option<Vec<Ty>>, is_open: bool) {
+        self.tell_kind(kind);
+        if params.is_some() && (self.params.is_none() || self.is_open && !is_open) {
+            (self.count, self.params, self.is_open) = (count, params, is_open)
         }
     }
 }
@@ -775,7 +781,7 @@ impl<W: Door> Check<'_, '_, W> {
                         TermKind::Trait(d) if ts.children(inner)[1..].iter().any(|arg| names_itself(*arg)) => {
                             let kind = self.fn_kind(d);
                             if let Some(kind) = kind {
-                                found.tell(kind, count, None)
+                                found.tell_kind(kind)
                             }
                         }
                         TermKind::Trait(d) => {
@@ -809,7 +815,8 @@ impl<W: Door> Check<'_, '_, W> {
     /// it.
     fn tell_expected(&mut self, found: &mut Expected, of: TraitId, args: Tys, count: u16) {
         if let Some(kind) = self.fn_kind(of) {
-            return found.tell(kind, count, self.tuple_parts(self.sol.ty.item(args, 1)));
+            let params = self.sol.ty.item(args, 1);
+            return found.tell(kind, count, self.tuple_parts(params), self.is_open_tuple(params));
         }
         for (above, pattern) in &self.sol.trait_(of).supers {
             if let Some(kind) = self.fn_kind(*above) {
@@ -817,7 +824,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let goal = self.sol.normal(goal);
                 self.flush();
                 let params = self.sol.ty.a.terms.child(goal, 1);
-                found.tell(kind, count, self.tuple_parts(params));
+                found.tell(kind, count, self.tuple_parts(params), self.is_open_tuple(params));
             }
         }
     }
@@ -835,6 +842,11 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn is_fn_output(&self, of: AssocId) -> bool {
         self.sol.door.trait_of(of) == Some(self.sol.lang.fn_once)
+    }
+    /// Is one of these types not known at all?
+    fn is_open_tuple(&self, ty: Ty) -> bool {
+        self.tuple_parts(ty)
+            .is_some_and(|parts| parts.iter().any(|part| self.sol.ty.is_open(*part)))
     }
     fn tuple_parts(&self, ty: Ty) -> Option<Vec<Ty>> {
         match self.sol.ty.kind(ty) {
@@ -1155,7 +1167,9 @@ impl<W: Door> Check<'_, '_, W> {
         let count = self.sol.ty.len_of(len).unwrap_or(u32::MAX.into());
         // BACK: whether it is `Copy` is asked at the end.
         if count > 1 && !item && self.sol.is_copy(val.ty) != Tri::Yes {
-            self.s.repeats.push(Repeated { ty: val.ty, len, tok: self.s.tape.tok(val.first).at })
+            self.s
+                .repeats
+                .push(Repeated { ty: val.ty, len, tok: self.s.tape.tok(val.first).at })
         }
         if count == 0 && !item && self.sol.drops(val.ty) != Tri::No {
             // It is made all the same, and dropped at once.

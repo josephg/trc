@@ -6,6 +6,10 @@
 pub enum Missing {
     /// A constant that a type needs, as a length or an argument, and that must be worked out.
     ConstantOfType,
+    /// Whether a bound holds hangs on the type behind an `impl Trait`.
+    TypeBehindOpaque,
+    /// A call of a pointer to a C function that takes any number of arguments.
+    VariadicPointer,
     /// `[x; _]` of what has to be dropped, when it shows later that there is none.
     RepeatedNone,
     /// A macro other than `format_args!`, which must be expanded.

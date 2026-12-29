@@ -748,6 +748,8 @@ impl<W: Door> Check<'_, '_, W> {
         let back = self.call_lang(lang.from_residual, 0, &[ret, rest], 1, ret);
         self.return_question(back);
         self.put(on);
+        // The other arm leaves, so its `!` came to this type: that tells it if nothing else does.
+        self.sol.ty.mark_never(of);
         let part = self.project(pl, Proj::Field { variant: 0, field: 0 });
         self.val(of, Is::Place(part))
     }

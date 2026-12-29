@@ -2,12 +2,12 @@
 //! What must hold waits in the solver's `Open`; here is only what the checker knows of it: the token, and which callee
 //! wants to know the impl.
 
-use crate::code::{CalleeId, ClosureId, ClosureKind};
+use crate::code::{AskLater, CalleeId, ClosureId, ClosureKind};
 use crate::coerce::{Candidate, Step};
 use crate::door::{Door, Noted, Question};
 use crate::infer::{Infer, Told};
 use crate::items::*;
-use crate::problem::Wrong;
+use crate::problem::{Missing, Problem, Wrong};
 use crate::token::Symbol;
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
 use derust_traits::env::Envs;
@@ -133,7 +133,7 @@ pub struct SolveState {
     /// Arguments that must be `Sized`. Looked at when the body ends.
     sized: Vec<Ty>,
     pub closures: Vec<ClosureSig>,
-    pub errors: Vec<(Wrong, u32)>,
+    pub errors: Vec<(Problem, u32)>,
     /// Tokens of values whose type fits but for a `for<..>` that is not general enough. Inference has gone on as if it
     /// did, as rustc's does, and leaves the refusal to the borrow checker.
     not_general: Vec<u32>,
@@ -145,6 +145,8 @@ pub struct SolveState {
     pub methods: u64,
     /// See `Checked::unstable`.
     pub unstable: Vec<(Symbol, u32)>,
+    /// See `Checked::later`.
+    pub later: Vec<AskLater>,
     /// Room for a method lookup.
     pub steps: Vec<Step>,
     pub candidates: Vec<Candidate>,
@@ -166,6 +168,7 @@ impl SolveState {
             endless,
             methods,
             unstable,
+            later,
             steps: _,
             candidates: _,
         } = self;
@@ -182,6 +185,7 @@ impl SolveState {
         not_general.clear();
         drops.clear();
         unstable.clear();
+        later.clear();
     }
 }
 
@@ -253,9 +257,10 @@ impl<'w, W: Door> Solver<'w, W> {
         self.trait_(of).assocs[n].1
     }
 
-    pub fn error(&mut self, wrong: Wrong, tok: u32) {
-        if !self.s.errors.contains(&(wrong, tok)) {
-            self.s.errors.push((wrong, tok))
+    pub fn error(&mut self, what: impl Into<Problem>, tok: u32) {
+        let problem = (what.into(), tok);
+        if !self.s.errors.contains(&problem) {
+            self.s.errors.push(problem)
         }
     }
 
@@ -639,27 +644,63 @@ impl<'w, W: Door> Solver<'w, W> {
         }
     }
 
+    /// What nothing told is a number of the usual size, or `!`. `f32::from(1.5)` has an `f32`, though `From` could
+    /// mean others: rustc's `calculate_fallback_to_f32`.
+    pub fn fall_back(&mut self) {
+        let single = self.door.global().primitive(Primitive::F32);
+        let from = TermKind::Trait(self.lang.from);
+        let mut floats = Vec::new();
+        for question in self.open.all() {
+            if question.verdict == Verdict::Maybe && self.ty.a.terms.kind(question.goal) == from {
+                let (to, of) = (self.ty.a.terms.child(question.goal, 0), self.ty.a.terms.child(question.goal, 1));
+                let of = self.ty.shallow(of);
+                if self.ty.shallow(to) == single && matches!(self.ty.a.terms.kind(of), TermKind::FloatVar(_)) {
+                    floats.push(of)
+                }
+            }
+        }
+        for float in floats {
+            self.ty.unify(float, single);
+        }
+        self.ty.fall_back()
+    }
     /// The end: what was asked and does not hold, or was never decided.
     pub fn close(&mut self) {
         let is_whole = self.open.too_deep().is_none();
-        let terms = &self.ty.a.terms;
-        let questions = self
+        let questions: Vec<(Verdict, Ty, u32)> = self
             .open
             .all()
             .iter()
-            .map(|question| (question.verdict, terms.kind(question.goal)));
-        let wrong: Vec<(Wrong, u32)> = questions
             .zip(&self.s.toks)
-            .filter_map(|((verdict, goal), tok)| match verdict {
-                Verdict::Yes => None,
-                Verdict::No if goal == TermKind::Subtype => Some((Wrong::Mismatch, *tok)),
-                Verdict::Maybe if goal == TermKind::Subtype => is_whole.then_some((Wrong::TypeNotKnown, *tok)),
-                Verdict::No => Some((Wrong::TraitNotThere, *tok)),
-                Verdict::TooDeep => Some((Wrong::Endless, *tok)),
-                Verdict::Maybe => is_whole.then_some((Wrong::ImplNotKnown, *tok)),
-            })
+            .filter(|(question, _)| question.verdict != Verdict::Yes)
+            .map(|(question, tok)| (question.verdict, question.goal, *tok))
             .collect();
-        for (wrong, tok) in wrong {
+        for (verdict, goal, tok) in questions {
+            let kind = self.ty.a.terms.kind(goal);
+            let wrong = match verdict {
+                Verdict::Yes => continue,
+                Verdict::No if kind == TermKind::Subtype => Wrong::Mismatch,
+                Verdict::No => Wrong::TraitNotThere,
+                Verdict::TooDeep => Wrong::Endless,
+                Verdict::Maybe if !is_whole => continue,
+                Verdict::Maybe if kind == TermKind::Subtype => Wrong::TypeNotKnown,
+                Verdict::Maybe => {
+                    let goal = self.ty.resolve(goal);
+                    let is_told = !self.ty.a.terms.has(goal, Flags::VAR);
+                    if is_told && self.ty.a.terms.has(goal, Flags::OPAQUE) {
+                        match kind {
+                            TermKind::Trait(of) if self.door.is_auto(of) => {
+                                let ty = self.ty.a.terms.child(goal, 0);
+                                self.s.later.push(AskLater { of, ty, at: tok })
+                            }
+                            // An impl asks for an auto trait.
+                            _ => self.error(Missing::TypeBehindOpaque, tok),
+                        }
+                        continue;
+                    }
+                    Wrong::ImplNotKnown
+                }
+            };
             self.error(wrong, tok)
         }
         let not_general: Vec<u32> = self.s.not_general.drain(..).collect();

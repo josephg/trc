@@ -386,7 +386,9 @@ impl<W: Door> Check<'_, '_, W> {
         // By one bound or object. Of several, `T: A<u8> + A<char>`, only the use tells which is meant.
         let mut by_bound: Option<(Member, Tys)> = None;
         for (of, goal) in self.sol.bounds_on(ty) {
-            let Some(found) = item_named(self.sol.door.trait_(of), name.sym) else { continue };
+            let Some(found) = item_named(self.sol.door.trait_(of), name.sym) else {
+                continue;
+            };
             if self.sol.passes_over(found, round) {
                 continue;
             }
