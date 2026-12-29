@@ -70,7 +70,6 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             assemblies,
             marks: Marks::default(),
             cuts: 0,
-            other_names: false,
         };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
