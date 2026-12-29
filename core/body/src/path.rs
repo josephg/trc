@@ -82,12 +82,15 @@ impl<W: Door> Check<'_, '_, W> {
     }
     fn lookup(&mut self, within: Within, space: Space, name: Tok) -> Option<Def> {
         match within {
-            Within::Scope => self.item_named(space, name.sym),
+            Within::Scope => self.item_named(space, name),
             Within::Crates => {
                 let scope = self.scope_id();
                 self.sol.door.name_of_crate(scope, name.at, space, name.sym)
             }
-            Within::Module(module) => self.sol.door.within(module, space, name.sym),
+            Within::Module(module) => {
+                let from = self.s.tape.scope_of(name.mark);
+                self.sol.door.within(from, module, space, name.sym)
+            }
         }
     }
 

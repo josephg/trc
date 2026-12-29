@@ -397,7 +397,7 @@ impl<'w, W: Door> Solver<'w, W> {
         let plain = Primitive::ALL
             .into_iter()
             .find(|p| p.name() == text && *p != Primitive::Never)?;
-        let mut has = |space, name| self.door.within(module, space, name).is_some();
+        let mut has = |space, name| self.door.within(None, module, space, name).is_some();
         if behind.is_some_and(|name| has(Space::Types, name) || has(Space::Values, name)) {
             return None;
         }

@@ -43,6 +43,10 @@ impl Tape {
         let n = self.scopes.binary_search_by_key(&open, |scope| scope.0).ok()?;
         Some(self.scopes[n].1)
     }
+    /// Where a name with this mark is looked up before it is in the scope that it stands in.
+    pub fn scope_of(&self, mark: Mark) -> Option<ScopeId> {
+        self.expansions[(mark != NO_MARK).then(|| mark.index() - 1)?].scope
+    }
     /// Which names a name with this mark may mean: those with the same mark, then, if the macro is one of this body,
     /// those with the mark of its definition that stand before that, and so on.
     pub fn seen_from(&self, mark: Mark) -> impl Iterator<Item = (Mark, u32)> + '_ {

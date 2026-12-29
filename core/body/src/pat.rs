@@ -335,7 +335,7 @@ impl<W: Door> Check<'_, '_, W> {
                         | Kind::DotDot
                         | Kind::DotDotEq
                         | Kind::DotDotDot
-                ) && !self.names_ctor(tok.sym) =>
+                ) && !self.names_ctor(tok) =>
             {
                 self.pat_bind()
             }

@@ -97,6 +97,7 @@ pub struct Answers {
     constants: table::Row<body::Entered>,
     /// By the module of the block.
     blocks_in_bodies: Table<body::Scope>,
+    modules: Table<body::Scope>,
     /// What is behind opaque types of this crate, from the bodies that say it.
     hidden: Table<Scheme>,
     /// What bodies have asked that hangs on such types.
@@ -203,6 +204,7 @@ impl Answers {
             bodies: Table::new(),
             constants: table::Row::new(),
             blocks_in_bodies: Table::new(),
+            modules: Table::new(),
             hidden: Table::new(),
             later: Mutex::default(),
             closures: AtomicU32::new(1),

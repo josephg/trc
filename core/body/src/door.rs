@@ -298,9 +298,11 @@ impl<'w, W: Door> Noted<'w, W> {
         self.note(Question::NameOfCrate(from, space, name));
         Door::name_of_crate(self.door, from, at, space, name)
     }
-    pub fn within(&mut self, module: ModuleId, space: Space, name: Symbol) -> Option<Def> {
-        self.note(Question::Within(self.scope, module, space, name));
-        self.door.within(self.scope, module, space, name)
+    /// `from`: who asks, if not the body.
+    pub fn within(&mut self, from: Option<ScopeId>, module: ModuleId, space: Space, name: Symbol) -> Option<Def> {
+        let from = from.or(self.scope);
+        self.note(Question::Within(from, module, space, name));
+        self.door.within(from, module, space, name)
     }
     pub fn traits_with(&mut self, from: ScopeId, name: Symbol) -> &'w [TraitId] {
         self.note(Question::TraitsWith(from, name));

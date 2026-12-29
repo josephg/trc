@@ -56,8 +56,6 @@ pub enum NotTaken {
     Refused(Refused, String),
     /// `panic!` with a single value, as until 2018.
     OldPanic,
-    /// It calls a `macro`, which sees names that the body doesn't.
-    MacroOfModule,
     /// It names something with this error.
     Names(String),
     /// It has errors.

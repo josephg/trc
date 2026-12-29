@@ -5,6 +5,29 @@ use super::*;
 const _: () = assert!(crate::shared::ITEMS <= 1 << MARK);
 const MARK: u32 = 30;
 
+/// Where names are looked up.
+pub enum ScopeRow {
+    Body(bi::BodyId),
+    /// A block with items, by the module of these.
+    Block(ModId),
+    /// A module alone, for what a `macro` of it has written.
+    Module(ModId),
+}
+pub fn scope_row(id: bi::ScopeId) -> ScopeRow {
+    let Marked { mark, row } = Marked::new(id.0);
+    match mark {
+        2 => ScopeRow::Block(ModId::at(row)),
+        3 => ScopeRow::Module(ModId::at(row)),
+        _ => ScopeRow::Body(bi::BodyId(id.0)),
+    }
+}
+pub fn scope_of_block(block: ModId) -> bi::ScopeId {
+    bi::ScopeId(marked(2, block.bits()))
+}
+pub fn scope_of_module(module: ModId) -> bi::ScopeId {
+    bi::ScopeId(marked(3, module.bits()))
+}
+
 /// Which row a fn stands for.
 pub enum FnRow {
     Fn(FnId),

@@ -179,7 +179,7 @@ impl Marks {
             return *mark;
         }
         let outer = self.of(g, g.ctx(context.0), expansions, defined_at);
-        expansions.push(Expansion { outer, defined_at: defined_at(context) });
+        expansions.push(Expansion { outer, defined_at: defined_at(context), scope: g.scope_of_macro(context) });
         let mark = Mark(expansions.len() as u32);
         self.0.insert(context, mark);
         mark
