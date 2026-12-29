@@ -62,7 +62,7 @@ pub fn all(g: &G) {
             continue;
         }
         let read = g.reading(|| {
-            unless_not_yet(g, || {
+            unless_of_std(g, || {
                 if g.consts[c].np != 0 {
                     build(g, c);
                 } else if g.consts[c].self_ty == Ty::NONE {
@@ -86,14 +86,15 @@ fn eval_of_impl(g: &G, c: ConstId) {
         }
     }
 }
-/// Does `read` for a constant of std, while an image of that is made. One that can't be compiled yet stays without a
-/// value, and is told: who uses it gets the error.
-fn unless_not_yet(g: &G, read: impl FnOnce()) {
+/// Does `read` for a constant of std, while an image of that is made. All of them are right, so an error is one of
+/// derust: the constant stays without a value, and who uses it gets the error.
+fn unless_of_std(g: &G, read: impl FnOnce()) {
     let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)) else { return };
     match e.downcast_ref::<CompileError>() {
-        Some(error) if g.old.making && error.is_not_yet => {
+        Some(error) if g.old.making && !error.is_internal() => {
             if g.core_tells == crate::opts::CoreTells::Counts {
-                eprintln!("core: std constant {}", error.msg);
+                let (line, _) = g.place(error.tok);
+                eprintln!("core: std constant in line {line}: {}", error.msg.lines().next().unwrap_or_default());
             }
         }
         _ => std::panic::resume_unwind(e),
