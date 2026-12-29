@@ -236,17 +236,6 @@ impl Fx<'_> {
         let r = self.e1(op::FIELD, t, p, n);
         Some((r, c, self.e1(op::PADD, t::USIZE, r, o)))
     }
-    /// The closure of type `c` at `me` was called by value, and its future of type `t` is at `to`.
-    #[cold]
-    pub(super) fn keep(&mut self, me: Ref, c: Ty, to: Dst, t: Ty) {
-        if self.dead {
-            return;
-        }
-        let q = self.addr(to.p, to.off);
-        let (r, _, to) = self.lent_room(t, q).unwrap();
-        self.store(t::USIZE, r, 0, me);
-        self.copy(c, to, 0, me, 0);
-    }
     /// Drops the closure in the future of type `t` at `p`, if there is one.
     fn lent_end(&mut self, t: Ty, p: Ref) {
         let Some((r, c, q)) = self.lent_room(t, p) else { return };

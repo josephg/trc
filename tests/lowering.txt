@@ -4,7 +4,6 @@ AsyncFn = 300
 AttributeInBody = 9
 BindingModeUnderReference = 1
 Borrows = 9
-CStringLiteral = 4
 Cast = 20
 ComputedConstant = 9
 ConstBlock = 74
