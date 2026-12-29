@@ -173,6 +173,13 @@ impl<T: Target> Pass<'_, T> {
                 Some(room) => room,
                 None => self.room(ret)?,
             };
+            // What an instance brings in registers can only be put into a local.
+            let is_local = at.kind() == ir::Kind::Address && offset == 0;
+            let (at, offset) = if in_registers && !is_local {
+                (self.w.new_memory(row.ty), 0)
+            } else {
+                (at, offset)
+            };
             to = self.w.address(at, offset);
             way = Way::Memory(at, offset);
         }

@@ -274,8 +274,9 @@ impl Finder<'_> {
         let mut open = Set::new(self.all.len());
         // Of what no scope has, nothing is known.
         (0..self.all.len()).for_each(|n| open.put(n));
-        let mut scopes = vec![];
         let mut of_scopes: Vec<(usize, _)> = vec![];
+        // Values of blocks, and where they are read.
+        let mut taken: Vec<(LocalId, usize)> = vec![];
         for (_, tell) in &self.fun.told {
             if let Tell::Begin(local, _) = tell
                 && let Some(n) = self.numbers.get(&What::Local(*local))
@@ -289,16 +290,12 @@ impl Finder<'_> {
             for place in from..to {
                 while let Some((_, tell)) = told.next_if(|(at, _)| *at as usize <= place) {
                     match *tell {
-                        Tell::Open(scope) => scopes.push(scope),
-                        Tell::Close(scope) => {
-                            scopes.pop();
-                            of_scopes.retain(|(n, of)| {
-                                if *of == scope {
-                                    open.take(*n)
-                                }
-                                *of != scope
-                            })
-                        }
+                        Tell::Close(scope) => of_scopes.retain(|(n, of)| {
+                            if *of == scope {
+                                open.take(*n)
+                            }
+                            *of != scope
+                        }),
                         Tell::Begin(local, scope) => {
                             if let Some(n) = self.numbers.get(&What::Local(local)) {
                                 of_scopes.retain(|(other, _)| other != n);
@@ -306,9 +303,16 @@ impl Finder<'_> {
                                 open.put(*n)
                             }
                         }
+                        // The value of a block is read where it is used, behind the end of the block.
+                        Tell::Taken(id) => {
+                            let reads = |at: &usize| self.reads(*at, id);
+                            let read = (place..self.run.len()).find(reads).map_or(place, |at| at + 1);
+                            taken.push((self.code.places[id.index()].local, read))
+                        }
                         Tell::End(local) => {
                             if let Some(n) = self.numbers.get(&What::Local(local)) {
-                                self.ended.push((place, *n))
+                                let later = taken.iter().rfind(|(is, read)| *is == local && *read > place);
+                                self.ended.push((later.map_or(place, |(_, read)| *read), *n))
                             }
                         }
                         _ => {}
@@ -319,6 +323,15 @@ impl Finder<'_> {
                 }
             }
         }
+        self.ended.sort_unstable();
+    }
+    /// Is this place, by its number, an operand of the instruction?
+    fn reads(&self, at: usize, id: PlaceId) -> bool {
+        let mut found = false;
+        self.code.each_operand(&self.fun.insts[self.run[at] as usize], |op| {
+            found |= op != Operand::NOTHING && matches!(op.view(), View::Copy(of) | View::Move(of) if of == id)
+        });
+        found
     }
 
     // What an instruction does.

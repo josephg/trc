@@ -106,6 +106,9 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// Gives `op`, rests, and goes on at `to`.
     fn rest(&mut self, op: Operand, to: LabelId, takes: Option<LocalId>) {
+        if !self.s.f.live {
+            return;
+        }
         let takes = takes.map(|local| self.place_id(Pl::of(local)));
         let unit = self.sol.ty.plain.unit;
         let rests = &mut self.s.f.code.rests;
