@@ -5,7 +5,7 @@ AttributeInBody = 9
 BindingModeUnderReference = 1
 Borrows = 9
 CStringLiteral = 4
-Cast = 20
+Cast = 21
 ComputedConstant = 9
 ConstBlock = 74
 ConstFn = 191
@@ -78,7 +78,7 @@ TryBlock = 13
 Unsize = 19
 Unsized = 5
 WideDiscriminant = 11
-taken = 15932
+taken = 15933
 COMPILE-FAIL tests/run/18_coercion_sites.rs
 COMPILE-FAIL tests/run/dyn_types_told.rs
 COMPILE-FAIL tests/run_bugs/closure_behind_ref.rs

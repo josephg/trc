@@ -1,4 +1,4 @@
-bodies = 12348
+bodies = 12349
 lacks AsyncBlock = 483
 lacks AsyncCall = 15
 lacks AsyncFn = 302
@@ -16,14 +16,14 @@ lacks FloatInRange = 3
 lacks ItemHidesVariable = 1
 lacks ItemsInInnerBlock = 54
 lacks LetInGuard = 5
-lacks Macro = 2945
+lacks Macro = 2946
 lacks MacroOfModule = 26
 lacks NameInRange = 7
 lacks OpaqueResult = 472
 lacks ParameterText = 5
 lacks PointerInConstant = 2
 lacks TryBlock = 11
-types = 62759873
+types = 62802453
 run/18_coercion_sites.rs: wrong: line 65, fn main: Mismatch
 run_bugs/closure_behind_ref.rs: wrong: line 5, fn main: TypeNotKnown
 run_bugs/constant_parts.rs: type: G<i32, ()> came back as Ok("G<i32, ()>")
