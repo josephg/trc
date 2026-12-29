@@ -970,7 +970,7 @@ impl Door for G {
             return self.syms.find(name).is_some_and(|name| self.answers().features.contains(&name));
         }
         let of_crate = self.crates.iter().find(|krate| krate.root == root);
-        of_crate.is_some_and(|krate| krate.named.split_terminator('\0').any(|known| known == name))
+        of_crate.is_some_and(|krate| krate.named.lines().any(|known| known == name))
     }
     fn is_of_this_crate(&self, of: bi::ScopeId) -> bool {
         self.crate_of(self.scope(of).module) == self.root.peek()
