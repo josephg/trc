@@ -137,6 +137,7 @@ impl Target for Asked<'_, '_> {
             asks_overflow: crate::builtin::intr::OFLOW as u32,
             asks_size: crate::builtin::intr::SIZE as u32,
             asks_align: crate::builtin::intr::ALIGN as u32,
+            asks_step: crate::builtin::intr::UPCAST as u32,
             word: out(if self.fx.g.pw == 8 { t::U64 } else { t::U32 }),
             pointer_bits: self.fx.g.pw * 8,
             counts_zeros: crate::ir::un::CTZ,

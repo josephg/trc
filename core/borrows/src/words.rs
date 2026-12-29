@@ -283,15 +283,16 @@ impl<W: Door> Speaker<'_, W> {
         }
         let (f, op) = self.stored(place.local)?;
         let inst = f.insts[op.inst()?.index()];
+        if inst.op != Op::Call {
+            return None;
+        }
         let Callee::Fn { id, args: Tys { at: TysAt::List(at), .. }, .. } = self.code.callees[inst.b as usize] else {
             return None;
         };
         let lang = Door::lang(self.door);
         let is_of = |of| Door::trait_(self.door, of).fns.iter().any(|(_, f)| *f == id);
         let ty = self.code.tys[at as usize];
-        if inst.op != Op::Call {
-            None
-        } else if is_of(lang.deref) || is_of(lang.deref_mut) {
+        if is_of(lang.deref) || is_of(lang.deref_mut) {
             Some(Source::Deref(ty))
         } else if is_of(lang.index) || is_of(lang.index_mut) {
             Some(Source::Index(ty))

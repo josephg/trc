@@ -810,19 +810,25 @@ impl<'a, T: Target> Pass<'a, T> {
         };
         Ok(Value { way, ..value })
     }
-    /// `&[T; n]` as `&[T]`, `&T` as `&dyn Trait`, and the same in a `Box`.
+    /// `&[T; n]` as `&[T]`, `&T` as `&dyn Trait`, `&dyn Trait` as one of a trait above it, and the same in a `Box`.
     fn unsize(&mut self, value: Value, to: RowId) -> Res<Way> {
         let from = value.row()?;
         let forms = (self.s.rows.row(from).form, self.s.rows.row(to).form);
         let in_box = match forms {
             (Form::Pointer, Form::Pointer) => None,
-            (Form::Box { offset, wide: false }, Form::Box { offset: to, wide: true }) => Some((offset, to)),
+            (Form::Box { offset, wide }, Form::Box { offset: to, wide: true }) => Some((offset, to, wide)),
             _ => return no(Refused::Unsize),
         };
         let (sized, unsized_) = (self.s.rows.inner(self.t, from)?, self.s.rows.inner(self.t, to)?);
-        let at = match (in_box, value.way) {
-            (None, _) => self.one(value)?,
-            (Some((before, _)), Way::Memory(at, offset)) => self.w.load(self.k.usize_, at, offset + before),
+        // The address, and what comes with it already.
+        let (at, had) = match (in_box, value.way) {
+            (None, Way::Two(at, more)) => (at, Some(more)),
+            (None, _) => (self.one(value)?, None),
+            (Some((before, _, is_wide)), Way::Memory(at, offset)) => {
+                let first = self.w.load(self.k.usize_, at, offset + before);
+                let more = is_wide.then(|| self.w.load(self.k.usize_, at, offset + before + 8));
+                (first, more)
+            }
             _ => return no(Refused::NotInMemory),
         };
         // A struct loses the size of what it ends in.
@@ -830,7 +836,12 @@ impl<'a, T: Target> Pass<'a, T> {
         let (sized, unsized_) = (self.s.rows.of_ty(self.t, ends.0)?, self.s.rows.of_ty(self.t, ends.1)?);
         let more = match (self.s.rows.row(sized).form, self.s.rows.row(unsized_).form) {
             (Form::Array | Form::OpenArray, Form::Slice) => self.length_of(sized),
-            // To another trait it is a step in the table.
+            _ if let Some(table) = had => {
+                if !self.t.is_object(ends.0) || !self.t.is_object(ends.1) {
+                    return no(Refused::Unsize);
+                }
+                self.step_in_table(table, ends)
+            }
             (Form::Unsized | Form::Slice, _) | (_, Form::Slice) => return no(Refused::Unsize),
             (_, Form::Unsized) if self.t.is_object(ends.1) => {
                 let both = self.t.tuple(&[self.s.rows.row(sized).ty, self.s.rows.row(unsized_).ty]);
@@ -838,13 +849,31 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             _ => return no(Refused::Unsize),
         };
-        let Some((_, offset)) = in_box else {
+        let Some((_, offset, _)) = in_box else {
             return Ok(Way::Two(at, more));
         };
         let (room, before) = self.room(to)?;
         self.w.store(self.k.usize_, room, before + offset, at);
         self.w.store(self.k.usize_, room, before + offset + 8, more);
         Ok(Way::Memory(room, before))
+    }
+    /// The table of an object of the first type, as that of the second, whose trait stands above that of the first.
+    fn step_in_table(&mut self, table: Ref, objects: (Ty, Ty)) -> Ref {
+        let both = self.t.tuple(&[objects.0, objects.1]);
+        let word = self.k.usize_;
+        let new = self.w.new_local(word, 0);
+        self.w.set(new, table);
+        let step = self.w.raw(Out::SIZEOF, 0, both, self.k.asks_step, 0);
+        let zero = self.w.number(0);
+        let differs = self.w.two(Out::NE, word, step, zero);
+        let end = self.w.new_label();
+        self.w.branch(false, differs, end);
+        let step = self.w.raw(Out::SIZEOF, 0, both, self.k.asks_step, 0);
+        let at = self.w.two(Out::WADD, word, table, step);
+        let there = self.w.load(word, at, 0);
+        self.w.set(new, there);
+        self.w.bind(end);
+        Ref::local(new)
     }
 }
 

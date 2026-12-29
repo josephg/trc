@@ -98,6 +98,9 @@ pub struct Known {
     pub asks_size: u32,
     /// And for its alignment.
     pub asks_align: u32,
+    /// Of a tuple of two objects: how far into the table of the first the address of that of the second stands, or 0 if
+    /// it is the same.
+    pub asks_step: u32,
     /// An unsigned number as large as an address, and how many bits that has.
     pub word: Ty,
     pub pointer_bits: u32,
