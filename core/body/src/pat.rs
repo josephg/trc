@@ -1165,8 +1165,15 @@ impl<W: Door> Check<'_, '_, W> {
         let value = self.constant(self.sol.ty.plain.str_ref, Const::Str(sym));
         self.call_eq(self.sol.ty.plain.str, [Operand::copy(place), value], fail);
     }
-    /// By `PartialEq`: a constant in a pattern has a type that derives it.
+    /// By `PartialEq`: a constant in a pattern has a type that derives it. A reference is looked behind, as in rustc.
     fn test_equal(&mut self, ty: Ty, pl: Pl, value: Operand, fail: LabelId) {
+        if let TyKind::Ref { to, .. } = self.sol.ty.kind(ty)
+            && !matches!(self.sol.ty.kind(to), TyKind::Ref { .. })
+        {
+            let place = self.place_id(pl);
+            self.note_use(pl, place, How::Read);
+            return self.call_eq(to, [Operand::copy(place), value], fail);
+        }
         let View::Const(value) = value.view() else {
             unreachable!("a constant is one")
         };

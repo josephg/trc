@@ -64,21 +64,21 @@ LetInGuard = 5
 Macro = 37
 MacroOfModule = 35
 NameInRange = 8
-NoSuchValue = 13
+NoSuchValue = 6
 NotAScalar = 8
 NotAType = 1
 NotCallable = 23
 Object = 44
-OpaqueResult = 419
+OpaqueResult = 421
 Packed = 11
 ParameterText = 5
 PointerInConstant = 6
 SuperLet = 54
 TryBlock = 13
 Unsize = 19
-Unsized = 4
+Unsized = 5
 WideDiscriminant = 10
-taken = 15752
+taken = 15803
 COMPILE-FAIL tests/run/18_coercion_sites.rs
 COMPILE-FAIL tests/run/dyn_types_told.rs
 COMPILE-FAIL tests/run_bugs/bounds_nobody_meets.rs

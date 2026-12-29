@@ -10,14 +10,14 @@
 # temporaries end by the rules of the edition. As many are right as before, and tests/lowering.py runs programs with them.
 # Then the places that panics name (`FnCode::at`), what a closure takes under raw pointers, texts and constants in patterns, and `(a, b) = ..`, which is a
 # pattern now, as in rustc. As many are right as before.
-bstr@1.12.1 3dca82a868a1c23c
-hashbrown@0.17.2 6b0bbe6a5d162f79
-serde_json@1.0.157 5c868b05cb4576c7
-itertools@0.15.0 9996284eaa790f7c
-time@0.3.55 59883c23432f0710
-rayon@1.12.0 611937ac500f5b8b
-clap_builder@4.6.7 f6d93be048150b26
-serde_core@1.0.230 bf99db0a54aeba24
-regex_automata@0.4.19 c41411b492aeaa4e
-syn@3.0.12 a53d1241f94475da
-tokio@1.54.1 f9b5f6d16b3a3ca0
+bstr@1.12.1 29f598496957c489
+hashbrown@0.17.2 ce28c85df716253a
+serde_json@1.0.157 f84080c0715669ca
+itertools@0.15.0 2b5c610cc567e695
+time@0.3.55 a8f16d4f5a5eb641
+rayon@1.12.0 7373b1c89255ceb0
+clap_builder@4.6.7 31e6ea662c59b048
+serde_core@1.0.230 cd5655ad554666c4
+regex_automata@0.4.19 d3482937f9b37f93
+syn@3.0.12 ba3654bdb75083fb
+tokio@1.54.1 433a15e20cecabb1
