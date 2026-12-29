@@ -244,8 +244,16 @@ impl<T: Target> Pass<'_, T> {
             _ => Place { spot: Spot::Nothing, row: id },
         };
         let (mut way, mut through) = (value.way, None);
+        let me = match by.and_then(|(_, args)| self.types_of(args).first()) {
+            Some(term) => Some(self.row_of(*term)?),
+            None => None,
+        };
+        let mut has_it = None;
         // Behind references is what is called.
         while self.s.rows.row(id).form == Form::Pointer {
+            if Some(id) == me {
+                has_it = Some((place, way, through));
+            }
             let is_mut = self.t.is_mut(self.s.rows.row(id).ty);
             through = Some(if is_mut && through != Some(CallBy::Shared) {
                 CallBy::Mut
@@ -261,6 +269,21 @@ impl<T: Target> Pass<'_, T> {
             place = Place { spot, row: id };
             if self.s.rows.row(id).form == Form::Pointer {
                 way = self.read(place).way;
+            }
+        }
+        // Or it is a reference to something that can't be called, as in `impl FnMut<(u8,)> for &mut Mine`.
+        if let Some((seat, held, by_now)) = has_it {
+            let is_called = match self.s.rows.row(id).form {
+                Form::FnName | Form::FnPointer | Form::Param => true,
+                _ => self.t.has_own_call(self.s.rows.row(id).ty),
+            };
+            if !is_called {
+                (place, way, through, id) = (seat, held, by_now, seat.row);
+                if let (Spot::Nothing, Way::One(_) | Way::Two(..)) = (place.spot, way) {
+                    let at = self.w.new_memory(self.s.rows.row(id).ty);
+                    place.spot = Spot::At(at, 0);
+                    self.write(place, Value { way, row: Some(id) })?;
+                }
             }
         }
         if let (CallBy::Once, Some(through)) = (kind, through) {
