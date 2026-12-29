@@ -30,6 +30,8 @@ pub(super) struct Of {
     pub module: ModId,
     /// The block that is all of a fn's body: its items are known by the scope of the body itself.
     pub open: Option<u32>,
+    /// A constant or a `const fn`.
+    pub is_const: bool,
 }
 
 pub(super) struct Unfolder<'a, 'g> {
@@ -345,8 +347,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             1 if args.is_empty() => self.panic(q, ENTERED),
             what @ (0 | 1) => {
                 // Until 2018 a message alone is no format string, and may be any value.
-                if g.edition_of(args.start) < "2021" {
-                    return Err(NotTaken::OldPanic);
+                if g.edition_of(args.start) < "2021" && mac::arguments(g, args.start, args.end).len() == 1 {
+                    self.old_panic(q, args, what == 1, ENTERED)?;
+                    return Ok(after);
                 }
                 self.path_in_core(q, &["panicking", "panic_fmt"]);
                 self.sign(Kind::OpenParen, q);
@@ -373,6 +376,48 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         }
         Ok(after)
     }
+    /// `panic!(message)` or `unreachable!(message)` until edition 2018.
+    fn old_panic(&mut self, q: u32, arg: Range<u32>, is_entered: bool, front: &str) -> Result<(), NotTaken> {
+        let g = self.g;
+        if self.is_text(arg.start) {
+            let mut text = vec![];
+            self.x.piece(arg.start, false, &mut text);
+            let text = String::from_utf8_lossy(&text);
+            self.panic(q, &if is_entered { format!("{front}: {text}") } else { text.into_owned() });
+            return Ok(());
+        }
+        let std = g.crates.iter().find(|c| c.name == "std" && c.metadata == "std");
+        if is_entered {
+            self.path_in_core(q, &["panicking", "unreachable_display"]);
+        } else if let Some(std) = std.filter(|_| !self.whose.is_const && !g.feat(Feature::NoStd)) {
+            self.path_in(std.dollar, q, &["rt", "begin_panic"]);
+        } else {
+            self.path_in_core(q, &["panicking", "panic_str_2015"]);
+        }
+        self.sign(Kind::OpenParen, q);
+        if is_entered {
+            self.sign(Kind::And, q);
+        }
+        self.tokens(arg, Around::Other)?;
+        self.sign(Kind::CloseParen, q);
+        Ok(())
+    }
+    /// Is what starts at `q` a string literal, or a macro that gives one?
+    fn is_text(&self, mut q: u32) -> bool {
+        let g = self.g;
+        while g.tok(q).kind() == k::NTO {
+            q += 1;
+        }
+        let token = g.tok(q);
+        match token.kind() {
+            k::STR => !matches!(g.tok(q + 1).kind(), k::DOT | k::LB),
+            k::MACID => {
+                let of_text = ["concat", "stringify", "include_str", "env", "file", "module_path"];
+                of_text.contains(&g.name(token.payload()))
+            }
+            _ => false,
+        }
+    }
     fn panic(&mut self, q: u32, text: &str) {
         self.path_in_core(q, &["panicking", "panic"]);
         self.sign(Kind::OpenParen, q);
@@ -383,10 +428,13 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         self.push(Kind::Str, literal(tok(k::STR, self.g.new_str(text.as_bytes()))), q);
     }
     fn path_in_core(&mut self, q: u32, path: &[&str]) {
+        self.path_in(self.g.crates[0].dollar, q, path)
+    }
+    fn path_in(&mut self, root: u32, q: u32, path: &[&str]) {
         let g = self.g;
-        self.push(Kind::Ident, name(g.crates[0].dollar), q);
+        self.push(Kind::Ident, name(root), q);
         for part in path {
-            let sym = g.syms.find(part).expect("core has this name");
+            let sym = g.syms.find(part).expect("the library has this name");
             self.sign(Kind::PathSep, q);
             self.push(Kind::Ident, name(sym), q);
         }

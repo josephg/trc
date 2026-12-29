@@ -6,7 +6,7 @@ use crate::order::Order;
 use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::pointers::Access;
-use crate::rows::{Class, Form, Passing, RowId, Rows, Tail};
+use crate::rows::{Class, Form, Passing, RowId, Rows, Tail, Tells};
 use crate::target::{no, Convention, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
@@ -881,6 +881,16 @@ impl<'a, T: Target> Pass<'a, T> {
                 let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
                 let n = self.t.discriminant(row.ty, 0)?;
                 return Ok(Value { way: self.wide_number(n), row: Some(wide) });
+            }
+            // `variant` has read it, unless only an instance knows where it is.
+            (Way::Variant(at), _) if !row.laid => {
+                let number = self.s.rows.of_ty(self.t, self.k.ints[7])?;
+                return Ok(Value { way: Way::One(self.w.one(Out::DISC, row.ty, at, 0)), row: Some(number) });
+            }
+            (Way::Variant(r), _) if self.s.rows.variant(self.t, id, 0)?.tells != Tells::Asked => {
+                let kind = self.s.rows.variant(self.t, id, 0)?.kind;
+                let number = self.s.rows.of_ty(self.t, self.k.ints[(kind & 7) as usize])?;
+                return Ok(Value { way: Way::One(r), row: Some(number) });
             }
             // It has 128 bits, and lies there.
             (Way::Variant(at), _) => {

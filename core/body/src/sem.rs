@@ -1523,12 +1523,7 @@ impl<W: Door> Check<'_, '_, W> {
                 && matches!(call.to, To::Callee(n)
                     if matches!(self.s.out.callees[n.index()], Callee::Closure { .. } | Callee::Value))
                 || matches!(call.to, To::Callee(n) if matches!(self.s.out.callees[n.index()], Callee::Value));
-            let takes_consts = matches!(call.to, To::Callee(n)
-                if matches!(self.s.out.callees[n.index()], Callee::Fn { id, .. }
-                    if self.sol.func(id).takes_consts_as_args));
-            if takes_consts {
-                self.error(Missing::ConstantAsArgument, call.first)
-            } else if is_closure {
+            if is_closure {
                 self.error(Wrong::ClosureArgCount, call.first)
             } else {
                 self.error(Wrong::ArgCount, call.first)

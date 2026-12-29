@@ -54,8 +54,6 @@ pub enum NotTaken {
     Lacks(Missing, u32),
     /// `core/lower` can't write it; if it has one, the name of the fn that it is about.
     Refused(Refused, String),
-    /// `panic!` with a single value, as until 2018.
-    OldPanic,
     /// It names something with this error.
     Names(String),
     /// It has errors.
@@ -209,7 +207,7 @@ impl<'g> Fx<'g> {
         }
         let mut core = self.core();
         let open = fun.body();
-        let whose = Of { body, module: fun.module, open: Some(open) };
+        let whose = Of { body, module: fun.module, open: Some(open), is_const: fun.konst };
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
         let made = match says {
             Some(says) => Some(made::Made::panics(params.len(), says)),
@@ -256,7 +254,7 @@ impl<'g> Fx<'g> {
             own: crate::door::Around { of_trait: self.trown, of_impl: self.own.map(|tr| (tr, self.owna)) },
         });
         let mut core = self.core();
-        let whose = Of { body, module: self.module, open: None };
+        let whose = Of { body, module: self.module, open: None, is_const: true };
         Unfolder::unfold(g, &mut self.x, whose, of, std::iter::empty(), &mut core.text, &mut core.assemblies)?;
         self.b.clear();
         self.written(core, body)
