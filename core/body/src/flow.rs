@@ -105,15 +105,15 @@ impl<W: Door> Check<'_, '_, W> {
     // `let`.
 
     /// `let x;`
-    pub fn let_nothing(&mut self, pat: PatId, declared: Option<Ty>) {
+    pub fn let_nothing(&mut self, pat: PatId, declared: Option<Ty>, home: ScopeNo) {
         let ty = declared.unwrap_or_else(|| self.sol.ty.var());
         self.type_pattern(pat, ty, PatOf::Let);
         for (_, local) in self.pattern_names(pat) {
-            self.begin_life(local, None);
+            self.begin_life(local, Some(home));
             let written = self.s.written.remove(&Written::Param(pat));
             self.tell_type(local, written);
             if self.sol.drops(ty) != Tri::No {
-                self.schedule(local, false, None)
+                self.schedule(local, false, Some(home))
             }
         }
     }
@@ -124,7 +124,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// `let pat = val;` The scope of its temporaries is open, and is closed here.
-    pub fn let_value(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>, of: PatOf) {
+    /// `home`: where the variables live.
+    pub fn let_value(&mut self, pat: PatId, val: Val, hold: Option<ScopeNo>, of: PatOf, home: ScopeNo) {
         let locals = if let Pat::Bind { by_ref: None, sub: None, .. } = self.s.pats[pat].pat {
             // A name, as nearly always: no tree is looked at again.
             self.type_pattern(pat, val.ty, of);
@@ -160,7 +161,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             self.pattern_names(pat).into_iter().map(|(_, local)| local).collect()
         };
-        self.end_let(locals);
+        self.end_let(locals, home);
     }
     /// `let _ = x;` does nothing with it: a closure does not take `x` for that, nor does it count for the order of what
     /// it takes.
@@ -176,9 +177,8 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
     /// The variables are there while the temporaries of the statement are dropped, below them.
-    fn end_let(&mut self, locals: Vec<LocalId>) {
-        let block = ScopeNo::new(self.scope().index() - 1);
-        self.schedule_all(locals, Some(block));
+    fn end_let(&mut self, locals: Vec<LocalId>, home: ScopeNo) {
+        self.schedule_all(locals, Some(home));
         self.close_scope();
     }
     /// Variables were scheduled in the scope of a statement; they belong to the block.
@@ -214,14 +214,14 @@ impl<W: Door> Check<'_, '_, W> {
         self.drop_to(before, true);
         LetElse { pat, pl, on, names: bound }
     }
-    pub fn let_bind(&mut self, l: LetElse) {
+    pub fn let_bind(&mut self, l: LetElse, home: ScopeNo) {
         // Whatever the `else` leaves is not there on the way on.
         self.s.f.live = false;
         self.put(l.on);
         let from = self.s.f.sched.len();
         self.bind(l.pat, l.pl, When::All);
         self.take_out(from);
-        self.end_let(l.names.iter().map(|n| n.1).collect());
+        self.end_let(l.names.iter().map(|n| n.1).collect(), home);
         for (tok, local) in l.names {
             self.declare(tok, local)
         }
@@ -370,6 +370,27 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.diverges = false;
         let guard = self.guard_start();
         Arm { pat, guarded, fail, next, rows, guard }
+    }
+    /// The same for a guard with a `let`: an arm `pat if let .. => body` is `pat => if let .. { body } else { the next
+    /// arm }`.
+    pub fn conds_begin(&mut self, a: &Arm) -> Cond {
+        if a.rows.len() > 1 {
+            self.error(Missing::LetInGuard, self.at)
+        }
+        self.flush_waits();
+        self.open_cond()
+    }
+    pub fn conds_hold(&mut self) {
+        self.s.alias.clear();
+        self.s.f.diverges = false;
+    }
+    pub fn guarded_arm_end(&mut self, m: &mut Match, a: Arm, c: Cond, val: Val) {
+        self.merge_value(&mut m.merge, val);
+        m.all_diverge &= self.s.f.diverges;
+        self.s.f.diverges = false;
+        self.close_cond(c, m.merge.end);
+        self.close_scope();
+        self.goto(a.next)
     }
     /// The scope of the guard's temporaries.
     pub fn guard_begin(&mut self, a: &mut Arm) {

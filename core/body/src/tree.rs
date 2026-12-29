@@ -916,7 +916,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.done(val, first)
     }
 
-    fn arm_node(&self, arms: NodeList, i: u32) -> (PatId, Option<NodeId>, NodeId) {
+    fn arm_node(&self, arms: NodeList, i: u32) -> (PatId, Guard, NodeId) {
         match self.node(self.s.nodes.nth(arms, i)) {
             Node::Arm { pat, guard, body } => (pat, guard, body),
             _ => unreachable!("a match has only arms"),
@@ -950,8 +950,18 @@ impl<W: Door> Check<'_, '_, W> {
             } else {
                 self.arm_pattern(&mut m, pat)
             }
-            let mut arm = self.arm_begin(&mut m, pat, guard.is_some());
-            if let Some(guard) = guard {
+            let mut arm = self.arm_begin(&mut m, pat, !matches!(guard, Guard::None));
+            if let Guard::Conds(conds) = guard {
+                let mut cond = self.conds_begin(&arm);
+                self.walk_conds(&mut cond, conds);
+                self.conds_hold();
+                self.arm_body(&m, &mut arm);
+                let val = self.ready(body, Cx { want: m.want, extend: cx.extend, ..Cx::NONE });
+                self.guarded_arm_end(&mut m, arm, cond, val);
+                self.forget_names(names);
+                continue;
+            }
+            if let Guard::Value(guard) = guard {
                 self.guard_begin(&mut arm);
                 self.own_scope = Some(guard);
                 let val = self.walk(guard, Cx::want(Want::Is(self.sol.ty.plain.bool)));
@@ -998,7 +1008,8 @@ impl<W: Door> Check<'_, '_, W> {
         self.open_scope();
         let rhs = self.walk(rhs, Cx { extend: Some(block), ..Cx::NONE });
         let rhs = self.init_of_any(rhs);
-        self.let_value(pat, rhs, None, PatOf::Assign);
+        let home = ScopeNo::new(self.scope().index() - 1);
+        self.let_value(pat, rhs, None, PatOf::Assign, home);
         self.forget_names(names);
         let locals = self.pattern_names(pat);
         for (place, (_, local)) in places.into_iter().zip(locals) {

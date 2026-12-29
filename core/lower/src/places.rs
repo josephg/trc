@@ -289,11 +289,12 @@ impl<T: Target> Pass<'_, T> {
     }
     pub fn field(&mut self, place: Place, variant: u32, n: u32) -> Res<Place> {
         let of = *self.s.rows.row(place.row);
-        if of.packed {
-            return no(Refused::Packed);
-        }
         let part = self.s.rows.field(self.t, place.row, variant, n)?;
         let row = *self.s.rows.row(part.row);
+        // Where such a field begins hangs on how much the struct is packed.
+        if of.packed && row.tail != Tail::Sized {
+            return no(Refused::Packed);
+        }
         let spot = match place.spot {
             Spot::Long(at, length) if row.tail != Tail::Sized => {
                 let at = if of.laid {
