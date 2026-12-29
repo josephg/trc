@@ -160,6 +160,9 @@ pub mod try_trait {
         #[lang = "from_residual"]
         fn from_residual(residual: R) -> Self;
     }
+    pub trait Residual<O>: Sized {
+        type TryType: Try<Output = O, Residual = Self>;
+    }
     pub enum Never {}
     impl<T> Try for Option<T> {
         type Output = T;
@@ -179,6 +182,9 @@ pub mod try_trait {
             Option::None
         }
     }
+    impl<T> Residual<T> for Option<Never> {
+        type TryType = Option<T>;
+    }
     impl<T, E> Try for Result<T, E> {
         type Output = T;
         type Residual = Result<Never, E>;
@@ -191,6 +197,9 @@ pub mod try_trait {
                 Result::Err(e) => ControlFlow::Break(Result::Err(e)),
             }
         }
+    }
+    impl<T, E> Residual<T> for Result<Never, E> {
+        type TryType = Result<T, E>;
     }
     impl<T, E, F: From<E>> FromResidual<Result<Never, E>> for Result<T, F> {
         fn from_residual(residual: Result<Never, E>) -> Self {

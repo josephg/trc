@@ -100,6 +100,10 @@ pub trait Door: Items {
     /// `-Zforce-unstable-if-unmarked`, and one that belongs to a feature it has (`implied_by`).
     /// `of`: the scope whose crate it is, as the body of a fn of another one may be read with this crate.
     fn has_feature(&self, of: ScopeId, name: Symbol) -> bool;
+    /// Is a body with this scope of the crate that is compiled, and not one of the library that is read again for it?
+    fn is_of_this_crate(&self, _of: ScopeId) -> bool {
+        true
+    }
     /// Is this item one of the crate that the scope is in?
     fn is_own(&self, _of: ScopeId, item: Item) -> bool {
         self.crate_of(item) == self.krate()
@@ -477,6 +481,10 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn krate(&self) -> CrateId {
         self.door.krate()
+    }
+    /// Is what is marked so closed to this body? The marks are as the crate that is compiled sees them.
+    pub fn is_open(&self, mark: bool) -> bool {
+        mark && self.scope.is_none_or(|scope| self.door.is_of_this_crate(scope))
     }
     pub fn edition_at(&self, at: u32) -> u32 {
         self.door.edition_at(at)
