@@ -5,7 +5,7 @@ use crate::index::Tape;
 use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
-use crate::token::{Kind, Literal, Symbol};
+use crate::token::{Text, Kind, Literal, Symbol};
 use crate::types::{mutability, AssocId, IntTy, Ty, TyKind, Tys};
 use derust_traits::items::Scheme;
 use derust_traits::term::{FnHeader, Kind as TermKind};
@@ -220,7 +220,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let of = self.ty()?;
                 let ty = if self.eat(Kind::Semi) {
                     let usize_ty = self.sol.ty.int(IntTy::Usize);
-                    let len = self.constant(Some(usize_ty))?;
+                    let len = self.constant(Some(usize_ty), true)?;
                     self.sol.ty.mk(TermKind::Array, &[of, len])
                 } else {
                     self.sol.ty.mk(TermKind::Slice, &[of])
@@ -464,13 +464,43 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
     }
     /// The length of an array, or a constant as an argument. `of`: its type, if the door has told it.
-    pub fn constant(&mut self, of: Option<Ty>) -> Res<Ty> {
-        let is = self.simple_constant(of)?;
-        match self.peek() {
-            Kind::Comma | Kind::CloseBracket | Kind::CloseBrace => Ok(is),
-            Kind::Gt | Kind::Shr | Kind::Ge | Kind::ShrEq => Ok(is),
+    pub fn constant(&mut self, of: Option<Ty>, is_length: bool) -> Res<Ty> {
+        let from = self.at;
+        match (self.simple_constant(of), self.peek()) {
+            (Ok(is), Kind::Comma | Kind::CloseBracket | Kind::CloseBrace) => return Ok(is),
+            (Ok(is), Kind::Gt | Kind::Shr | Kind::Ge | Kind::ShrEq) if !is_length => return Ok(is),
             // `[T; 16 / N]`
-            _ => Err(Missing::ConstantOfType.into()),
+            (Ok(_) | Err(Problem::Missing(Missing::ConstantOfType)), _) => {}
+            (wrong, _) => return wrong,
+        }
+        self.at = from;
+        let ty = of.ok_or(Missing::ConstantOfType)?;
+        let end = self.end_of_constant(is_length);
+        let Tape { toks, expansions, scopes, .. } = self.tape;
+        let within = scopes.iter().filter(|(at, _)| (from..end).contains(&(*at as usize)));
+        let mut text = Text {
+            toks: toks[from..end].to_vec(),
+            params: Vec::new(),
+            expansions: expansions.clone(),
+            scopes: within.map(|(at, scope)| (at - from as u32, *scope)).collect(),
+        };
+        self.at = end;
+        Ok(self.sol.door.value_in(self.scope, &mut text, ty)?)
+    }
+    /// Behind the constant that is next. As an argument it is in braces, a literal or a name.
+    fn end_of_constant(&self, is_length: bool) -> usize {
+        let mut at = self.at;
+        loop {
+            at = match self.tape.kind(at as u32) {
+                Kind::End | Kind::CloseBracket | Kind::CloseBrace | Kind::CloseParen => return at,
+                kind if kind.is_open() => self.tape.close(at as u32) as usize + 1,
+                _ => at + 1,
+            };
+            let goes_on = self.tape.kind(at as u32) == Kind::PathSep
+                || matches!(self.tape.kind(at as u32 - 1), Kind::PathSep | Kind::Minus);
+            if !is_length && !goes_on {
+                return at;
+            }
         }
     }
     fn simple_constant(&mut self, of: Option<Ty>) -> Res<Ty> {
@@ -519,7 +549,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             },
             Kind::OpenBrace if self.peek_at(2) == Kind::CloseBrace => {
                 self.at += 1;
-                let ty = self.constant(of)?;
+                let ty = self.constant(of, false)?;
                 self.expect(Kind::CloseBrace)?;
                 Ok(ty)
             }
@@ -685,7 +715,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     args.push(self.sol.ty.plain.erased)
                 }
                 let arg = if kinds.get(args.len()) == Some(&ParamKind::Const) {
-                    self.constant(generics.const_type(from + args.len()))?
+                    self.constant(generics.const_type(from + args.len()), false)?
                 } else {
                     self.ty()?
                 };
@@ -768,7 +798,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                         args.push(self.sol.ty.plain.erased)
                     }
                     args.push(if generics.kinds.get(args.len()) == Some(&ParamKind::Const) {
-                        self.constant(generics.const_type(args.len()))?
+                        self.constant(generics.const_type(args.len()), false)?
                     } else {
                         self.ty()?
                     });

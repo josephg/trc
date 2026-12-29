@@ -18,6 +18,8 @@ use std::collections::HashMap;
 
 #[path = "lowering/closures.rs"]
 mod closures;
+#[path = "lowering/constness.rs"]
+mod constness;
 #[path = "lowering/form.rs"]
 mod form;
 #[path = "lowering/target.rs"]
@@ -37,9 +39,8 @@ pub enum NotTaken {
     NoCore,
     /// It calls into C, or C calls it.
     ForeignFn,
-    /// A `const fn` that does more than call others and inherent methods that are `const`: drops something, calls a
-    /// value or a trait's fn, formats. Whether it may, only today's reader knows.
-    MoreThanConst,
+    /// A constant or `const fn` does what only the running program can. With the place of each.
+    NotConst(Vec<(u32, Option<u16>, String)>),
     /// For wasm: the instructions come out with numbers of the wrong size.
     SmallAddresses,
     /// The program turns on an unstable feature that the new reader knows nothing of.
@@ -154,6 +155,7 @@ impl<'g> Fx<'g> {
             NotTaken::Wrong(errors) => {
                 errors.iter().map(|error| said(error.at, error.wrong.words(), error.wrong.code())).collect()
             }
+            NotTaken::NotConst(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
             NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, Some(*code))).collect(),
             _ => {
                 let at = if let NotTaken::Lacks(_, at) = why { at } else { at };
@@ -215,6 +217,14 @@ impl<'g> Fx<'g> {
         self.b.clear();
         self.written(core, body)
     }
+    /// The same for the text of a constant that stands in a body, which has been expanded with that.
+    pub fn expanded_const(&mut self, at: u32, body: derust_body::items::BodyId, text: &mut derust_body::token::Text) {
+        let mut core = self.core();
+        std::mem::swap(&mut core.text, text);
+        if let Err(why) = self.written(core, body) {
+            self.refuse(at, why)
+        }
+    }
     fn can_be_read(&self) -> Result<(), NotTaken> {
         let g = self.g;
         if !g.has_door() {
@@ -223,7 +233,7 @@ impl<'g> Fx<'g> {
         if g.pw != 8 {
             return Err(NotTaken::SmallAddresses);
         }
-        match UNKNOWN_FEATURES.into_iter().find(|name| g.feature(name)) {
+        match UNKNOWN_FEATURES.into_iter().find(|name| !g.old.making && g.feature(name)) {
             Some(feature) => Err(NotTaken::Feature(feature)),
             None => Ok(()),
         }
@@ -265,9 +275,6 @@ impl<'g> Fx<'g> {
             let told = faults.iter().map(|fault| (fault.at, fault.what.code(), words(fault)));
             return Err(NotTaken::Borrows(told.collect()));
         }
-        if self.kctx && !g.calls_only_const(&core.code) {
-            return Err(NotTaken::MoreThanConst);
-        }
         // Today's reader turns this on when it comes upon such a value.
         self.drops_on();
         let before = (self.opqs, self.gener);
@@ -283,14 +290,16 @@ impl<'g> Fx<'g> {
         for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
             *at = reader.place(*at);
         }
+        if self.kctx && !self.of_lib() {
+            let errors = self.not_const(&core.code);
+            if !errors.is_empty() {
+                return Err(NotTaken::NotConst(errors));
+            }
+        }
         let done = self
             .lower(lowerer, &core.code, row)
             .and_then(|()| self.ask_later(&later))
             .map_err(|(why, detail)| NotTaken::Refused(why, detail));
-        let done = done.and_then(|()| {
-            let drops = self.kctx && self.b.insts.iter().any(|inst| inst.op() == op::DROP);
-            if drops { Err(NotTaken::MoreThanConst) } else { Ok(()) }
-        });
         if done.is_err() {
             (self.opqs, self.gener) = before;
             self.pclos.clear();
@@ -357,7 +366,8 @@ impl<'g> Fx<'g> {
             .lower(&mut asked, wanted)
             .map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
         let (g, lib) = (self.g, self.b.lib);
-        for (closure, written) in self.pclos.iter_mut().zip(&mut done.bodies[1..]) {
+        let of_closures = done.bodies.iter_mut().zip(&code.fns).skip(1).filter(|(_, f)| !f.is_constant);
+        for (closure, (written, _)) in self.pclos.iter_mut().zip(of_closures) {
             closure.body.clear();
             closure.body.lib = lib;
             form::taken(g, &mut closure.body, written);
@@ -398,28 +408,6 @@ fn said(at: u32, words: &str, code: Option<u16>) -> CompileError {
     match code {
         Some(code) => error.with_code(code),
         None => error,
-    }
-}
-
-impl G {
-    /// Are all fns that a body calls `const`, whatever types it is made for?
-    fn calls_only_const(&self, code: &lc::Code) -> bool {
-        let is_const = |callee: &lc::Callee| match *callee {
-            lc::Callee::Fn { id, .. } => match self.fn_row(id) {
-                FnRow::Constructor(..) => true,
-                FnRow::Fn(f) => {
-                    let fun = &self.fns[f];
-                    let is_new = f < self.base.fns && fun.inl & crate::collect::NEWFN != 0;
-                    fun.konst && fun.home.is_own() && !is_new
-                }
-            },
-            lc::Callee::Value | lc::Callee::Closure { .. } => false,
-        };
-        let formats = |inst: &lc::Inst| inst.op == lc::Op::Format && inst.n > 0;
-        let may_be_exposed = self.feat(Feature::ConstTraitImpl) || self.feat(Feature::StagedApi);
-        !may_be_exposed
-            && code.callees.iter().all(is_const)
-            && !code.fns.iter().flat_map(|f| &f.insts).any(formats)
     }
 }
 

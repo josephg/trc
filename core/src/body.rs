@@ -664,6 +664,21 @@ impl<'g> Fx<'g> {
             t = told;
         }
     }
+    /// Behind a literal, with its sign, or a path.
+    fn end_of_operand(&self) -> u32 {
+        let g = self.g;
+        let mut q = self.p + (self.t().kind() == k::MINUS) as u32;
+        if g.tok(q) == k::PATH {
+            q += 1;
+        } else if g.tok(q) == k::LT {
+            q = g.skip_angles(q) - 1;
+        }
+        q += 1;
+        while g.tok(q) == k::PATH {
+            q = if g.tok(q + 1) == k::LT { g.skip_angles(q + 1) } else { q + 2 };
+        }
+        q
+    }
     /// Compiles the constant at the cursor, or if `is_operand` only the operand there, so that its value, of type `ty`,
     /// lands in local 0. The cursor is behind it then. The value, if that is a known number.
     pub fn const_init(&mut self, ty: Ty, is_operand: bool) -> Option<i64> {
@@ -671,8 +686,7 @@ impl<'g> Fx<'g> {
         let end = match g.tok(self.p).kind() {
             _ if !is_operand || std::mem::take(&mut self.whole) => g.skip_expr(self.p),
             k::LC | k::NTO => g.behind_tree(self.p),
-            k::MINUS => self.p + 2,
-            _ => self.p + 1,
+            _ => self.end_of_operand(),
         };
         self.newlocal(ty, MEM);
         let value = self.text_of_const(self.p..end, ty);

@@ -232,13 +232,35 @@ fn item_at(g: &G, path: &str) -> Option<u32> {
     of_trait.map(|t| t.bits()).or_else(|| of_adt().map(|a| a.bits()))
 }
 
+/// The answers at each stage of the declarations: what is told while they are read, for a constant that one of them
+/// needs, is not all that there is. The last ones are for the bodies.
+#[derive(Default)]
+pub struct Doors([std::sync::OnceLock<Option<Box<Answers>>>; 5]);
+
 impl G {
-    /// Can the new parts work for this crate at all? Once all its declarations are read.
+    fn door_now(&self) -> &std::sync::OnceLock<Option<Box<Answers>>> {
+        &self.doors.0[self.ready.peek() as usize + self.sigs.peek() as usize]
+    }
+    /// Can the new parts work for this crate at all?
     pub fn has_door(&self) -> bool {
-        self.door.get_or_init(|| Answers::new(self).map(Box::new)).is_some()
+        self.door_now().get_or_init(|| Answers::new(self).map(Box::new)).is_some()
     }
     #[inline]
     fn answers(&self) -> &Answers {
-        self.door.get().and_then(|d| d.as_deref()).expect("`has_door` comes first")
+        self.door_now().get().and_then(|d| d.as_deref()).expect("`has_door` comes first")
+    }
+    /// The fields of `a` are there, unless they are just being read.
+    fn with_fields(&self, a: AdtId) -> &Adt {
+        if self.adts[a].state == FieldsAre::Unread {
+            crate::fields::need(self, a);
+        }
+        &self.adts[a]
+    }
+    /// The signature of `f` is there.
+    fn with_signature(&self, f: FnId) -> &Func {
+        if !self.sigs.peek() {
+            crate::decls::early_sig(self, f);
+        }
+        &self.fns[f]
     }
 }

@@ -166,6 +166,8 @@ pub enum Node {
         name: Option<u32>,
     },
     Closure(ClosureNode),
+    /// `const { .. }`, with the block.
+    ConstBlock(NodeId),
     /// `base`: `..base`.
     Struct {
         fields: NodeList,

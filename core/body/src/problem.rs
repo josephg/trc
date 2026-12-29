@@ -16,8 +16,6 @@ pub enum Missing {
     RepeatedNone,
     /// A macro other than `format_args!`, which must be expanded.
     Macro,
-    /// `const { .. }`
-    ConstBlock,
     /// `async { .. }`, `async || ..`
     AsyncBlock,
     /// The use of an `async fn`.
@@ -218,6 +216,8 @@ wrongs! {
     NotCallable 618 "expected function, found a value of another type",
     ClosureParamTypes 631 "type mismatch in closure arguments",
     MethodOfOpenNumber 689 "cannot call a method on an ambiguous numeric type",
+    /// A constant names a variable of the body around it.
+    VariableInConstant 435 "attempt to use a non-constant value in a constant",
     ContinueOfBlock 696 "`continue` pointing to a labeled block",
     TupleForNamed 769 "a tuple variant or struct is written as one with names, or the other way round",
 }

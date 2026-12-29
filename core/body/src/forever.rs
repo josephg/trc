@@ -357,6 +357,9 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                     Has::Drop => has.drops,
                 }),
             },
+            // Its value is known when it is evaluated.
+            Const::Block(_) if self.always_has(ty, what) => Ok(true),
+            Const::Block(_) => Err(Missing::ConstantByValue),
             Const::Param(_) | Const::Call { .. } => Ok(true),
             Const::Int(_) | Const::Float(_) | Const::Str(_) | Const::Empty | Const::Format | Const::Ref(_) => Ok(false),
         }

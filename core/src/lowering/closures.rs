@@ -14,18 +14,25 @@ impl Asked<'_, '_> {
         let tok = |n: usize| code.fns[n].at.first().copied().unwrap_or(after);
         let mut rows = vec![];
         for (n, closure) in code.fns.iter().enumerate().skip(1) {
+            if closure.is_constant {
+                self.by_number.push(t::UNIT);
+                rows.push(None);
+                continue;
+            }
             let id = g.new_clo(Clo::unread(g.srcpos(tok(n)), false));
             let ty = g.intern(Tk::Closure(id, params));
             self.by_number.push(ty);
-            rows.push(id);
+            rows.push(Some(id));
             self.types.closures.insert(closure.closure.ok_or(Refused::NoSuchValue)?, ty);
         }
         for (n, outer) in code.fns.iter().enumerate().skip(1) {
             for inner in outer.insts.iter().filter(|i| i.op == lc::Op::Closure) {
-                g.clos[rows[inner.a as usize - 1]].up.set(Some(rows[n - 1]));
+                let inner = rows[inner.a as usize - 1].ok_or(Refused::NoSuchValue)?;
+                g.clos[inner].up.set(rows[n - 1]);
             }
         }
         for (n, closure) in code.fns.iter().enumerate().skip(1) {
+            let Some(id) = rows[n - 1] else { continue };
             let mut real = vec![];
             for capture in &closure.captures {
                 let ty = self.type_at(code, capture.place)?;
@@ -43,7 +50,7 @@ impl Asked<'_, '_> {
             let params = self.listed(signature);
             self.captures.insert(self.by_number[n], real.clone());
             self.fx.pclos.push(clo::PClo {
-                id: rows[n - 1],
+                id,
                 kind: match closure.kind {
                     Some(lc::ClosureKind::Fn) => CloKind::Fn,
                     Some(lc::ClosureKind::FnMut) => CloKind::FnMut,

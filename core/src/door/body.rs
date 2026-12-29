@@ -119,28 +119,41 @@ impl G {
         };
         let around = || self.trait_of_impl_around(module);
         let own_scope = own.of_impl.map(|x| x.0).or(own.of_trait).or_else(around);
-        let row = |scope| Entered {
+        let generics = bi::Generics { kinds: kinds.into(), outer: 0, unnamed: 0, consts: consts.into() };
+        let scope = Scope { module, blocks: vec![], names: known, own: own_scope };
+        self.add_constant(toks, ty, generics, env, own.of_impl.map(header), scope)
+    }
+    fn add_constant(
+        &self,
+        toks: std::ops::Range<u32>,
+        ty: Ty,
+        generics: bi::Generics,
+        env: ids::EnvId,
+        own_trait: Option<(ids::TraitId, Term)>,
+        scope: Scope,
+    ) -> bi::BodyId {
+        let row = |number| Entered {
             body: bi::Body {
                 owner: bi::Owner::Const,
                 is_unsafe: false,
-                scope,
+                scope: bi::ScopeId(number),
                 toks,
                 params: vec![],
                 ret: same(self.term(ty)),
                 env,
                 outlives: vec![],
-                generics: bi::Generics { kinds: kinds.into(), outer: 0, unnamed: 0, consts: consts.into() },
-                own_trait: own.of_impl.map(header),
+                generics,
+                own_trait,
                 own: vec![],
                 closures: vec![],
             },
-            scope: Scope { module, blocks: vec![], names: known, own: own_scope },
+            scope,
         };
-        numbers::of_constant(t.constants.add(|n| row(bi::ScopeId(numbers::of_constant(n).0))))
+        numbers::of_constant(self.answers().constants.add(|n| row(numbers::of_constant(n).0)))
     }
     fn enter(&self, f: FnId) -> Entered {
         let t = self.answers();
-        let fun = &self.fns[f];
+        let fun = self.with_signature(f);
         let named = crate::fx::parameters(self, fun.module, [fun.igt, fun.gt], fun.of_trait().is_some());
         let mut names = vec![];
         for (n, (sym, of)) in named.iter().enumerate() {
@@ -484,7 +497,7 @@ impl Door for G {
                 FnRow::Fn(f) => f,
                 FnRow::Constructor(a, v) => return self.constructor_row(a, v),
             };
-            let x = &self.fns[f];
+            let x = self.with_signature(f);
             let of_trait = x.of_trait();
             let mut generics = match x.home.as_impl().filter(|_| x.derived()) {
                 Some(i) => bi::Generics { kinds: self.impl_kinds(i), ..Default::default() },
@@ -563,7 +576,7 @@ impl Door for G {
         let t = self.answers();
         t.body_adts.get(id.0, || {
             let a = AdtId::at(id.0);
-            let x = &self.adts[a];
+            let x = self.with_fields(a);
             let own = a >= self.base.adts;
             let generics = self.generics_at(x.module, false, [x.gt, 0]);
             let shape = |form: Form| match form {
@@ -715,6 +728,29 @@ impl Door for G {
         }
         crate::ceval::need(self, c);
         Some(self.term(self.val(x.ty.peek(), x.number()?)))
+    }
+    fn value_in(
+        &self,
+        from: bi::ScopeId,
+        text: &mut derust_body::token::Text,
+        ty: Term,
+    ) -> Result<Term, derust_body::problem::Missing> {
+        let ty = types::Types::new(self).of(ty, &mut |ty| ty);
+        let ty = ty.map_err(|_| derust_body::problem::Missing::ConstantOfType)?;
+        let scope = self.scope(from);
+        // Parameters are not to be used in it.
+        let is_plain = |n: &&(Space, Symbol, BodyDef)| !matches!(n.2, BodyDef::Param(_) | BodyDef::ConstParam(_));
+        let scope = Scope {
+            module: scope.module,
+            blocks: scope.blocks.clone(),
+            names: scope.names.iter().filter(is_plain).copied().collect(),
+            own: scope.own,
+        };
+        let module = scope.innermost();
+        let t = self.answers();
+        let env = t.envs.add(&t.terms, vec![]);
+        let body = self.add_constant(0..0, ty, bi::Generics::default(), env, None, scope);
+        Ok(self.term(crate::ceval::value_of_text(self, module, body, text, ty)))
     }
     fn alias(&self, id: ids::AliasId) -> &bi::Alias {
         self.answers().aliases.get(id.0, || {

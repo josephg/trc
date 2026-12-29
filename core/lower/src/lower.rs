@@ -47,6 +47,8 @@ pub(crate) struct State {
     pub parts: Vec<Value>,
     pub args: Vec<(Ref, Ty)>,
     pub arg_types: Vec<Ty>,
+    /// By fn: which constant a `const { .. }` is, and its arguments, see `Target::evaluate`.
+    pub blocks: Vec<Option<(u32, u32)>>,
 }
 
 /// What has been made of a body.
@@ -100,12 +102,22 @@ impl<S: Shape> Lowerer<S> {
         if count > 1 {
             target.closures(wanted.code, wanted.params)?;
         }
-        for n in 0..count {
+        self.s.blocks.clear();
+        self.s.blocks.resize(count, None);
+        // What `const { .. }` is comes before the fns that name it, which stand before it.
+        let is_block = |n: &usize| wanted.code.fns[*n].is_constant;
+        for n in (0..count).rev().filter(is_block).chain((0..count).filter(|n| !is_block(n))) {
             // Hardly ever a variable changes between the place where its value is taken and the one where it is used.
             // Then the fn is written once more, with a copy of each such value.
             if self.function(target, wanted, n, false)? == Changed::Yes {
                 self.twice += 1;
                 self.function(target, wanted, n, true)?;
+            }
+            if is_block(&n) {
+                let ty = *wanted.code.fns[n].signature.last().ok_or(Refused::NotAType)?;
+                let row = self.s.rows.of(target, ty)?;
+                let ty = self.s.rows.row(row).ty;
+                self.s.blocks[n] = Some(target.evaluate(ty, &mut self.bodies[n])?);
             }
         }
         Ok(Lowered { bodies: &mut self.bodies[..count] })
@@ -147,7 +159,7 @@ impl<S: Shape> Lowerer<S> {
             k: known,
         };
         let ret = fun.signature.last().copied().unwrap_or(wanted.ret);
-        pass.run(ret, wanted.is_initializer && n == 0)?;
+        pass.run(ret, if n == 0 { wanted.is_initializer } else { fun.is_constant })?;
         let changed = pass.changed;
         self.moved += self.s.order.moved as usize;
         Ok(changed)

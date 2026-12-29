@@ -646,7 +646,6 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let after = self.s.tape.kind(tok + 1);
         let closure = matches!(after, Kind::Or | Kind::OrOr | Kind::Move);
         Some(match self.s.tape.kind(tok) {
-            Kind::Const if after == Kind::OpenBrace => Missing::ConstBlock,
             Kind::Const => Missing::ConstClosure,
             Kind::Static if closure => Missing::StaticClosure,
             Kind::Use if closure => Missing::UseClosure,

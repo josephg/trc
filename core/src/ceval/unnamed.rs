@@ -84,6 +84,26 @@ impl Unnamed<'_> {
     }
 }
 
+/// The constant argument of type `ty` that an expression in a body of `module` is, which the door has as `body`.
+pub fn value_of_text(
+    g: &G,
+    module: ModId,
+    body: derust_body::items::BodyId,
+    text: &mut derust_body::token::Text,
+    ty: Ty,
+) -> Ty {
+    let _apart = apart();
+    let at = text.toks.first().map_or(0, |tok| tok.at);
+    let mut fx = Evaluator::new(g);
+    fx.reset();
+    (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (at, module, true, true, true);
+    fx.expanded_const(at, body, text);
+    fx.finish();
+    let o = turn::outer(g, || run_read(g, &mut fx, at, Destination::Fresh));
+    valid::check(g, ty, o, at);
+    argument(Place::whole(g, o, ty), at, 0)
+}
+
 /// As long as this lives, what this thread reads is of no constant or fn that has a name.
 fn apart() -> (crate::pre::Reading, Shown) {
     (crate::pre::Reading::none(), Shown::set(false))
