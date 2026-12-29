@@ -324,6 +324,7 @@ impl Target for Asked<'_, '_> {
                             count = a.nvariants;
                             Form::Enum
                         } else {
+                            count = a.nfields;
                             Form::Fields
                         }
                     }
@@ -431,6 +432,13 @@ impl Target for Asked<'_, '_> {
             to.push(Field { ty: out(g.told_in_time(of)), number: id.bits(), offset: offset(id.bits()) });
         }
         Ok(())
+    }
+    fn only_discriminant(&mut self, ty: li::Ty) -> Asks<u128> {
+        let g = self.fx.g;
+        let of = g.adt(back(ty)).ok_or(Refused::NoSuchPart)?.variants;
+        // The number itself comes last: it may have to be evaluated.
+        g.disc(of);
+        Ok(g.disc128(of).cast_unsigned())
     }
     fn variants(&mut self, ty: li::Ty) -> Asks<Vec<Variant>> {
         let (g, ty) = (self.fx.g, back(ty));

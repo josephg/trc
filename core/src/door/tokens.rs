@@ -296,8 +296,11 @@ impl G {
         let (mut q, end) = (sig + 1, sig + self.tok(sig).payload());
         let mut list = vec![];
         while q < end {
-            if let Some(behind) = self.behind_attribute(q) {
-                q = behind;
+            if self.tok(q) == k::HASH {
+                q = match crate::itemattrs::cut_out(self, q, end) {
+                    Some(behind) => behind,
+                    None => self.behind_attribute(q)?,
+                };
                 continue;
             }
             let mut at_self = q;

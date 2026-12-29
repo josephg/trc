@@ -10,7 +10,7 @@ pub enum ScopeRow {
     Body(bi::BodyId),
     /// A block with items, by the module of these.
     Block(ModId),
-    /// A module alone, for what a `macro` of it has written.
+    /// What a `macro` has written, by its module or that of the items which it has named itself.
     Module(ModId),
 }
 pub fn scope_row(id: bi::ScopeId) -> ScopeRow {

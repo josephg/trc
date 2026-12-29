@@ -54,8 +54,6 @@ pub enum Missing {
     GuardPattern,
     /// `dyn` as a name, in edition 2015.
     DynAsName,
-    /// `let a: S<T>= b`, where `>=` or `>>=` ends a type.
-    EqBehindAngle,
     /// `let x: impl T`
     ImplInBody,
     /// `unsafe<'a> T`
@@ -72,25 +70,19 @@ pub enum Missing {
     TooManyAlternatives,
     /// A `break` or the like that drops more than 65,535 values.
     TooManyDrops,
+    /// `&b as &_` where only what follows tells that it is a `&T` of a `Box<T>`.
+    LateDeref,
     /// `&C`, where only the value of `C` tells whether it lives for ever: of its type, some values change behind a `&`
     /// or are dropped.
     ConstantByValue,
-    /// `&(&1 as *const i32)`, a constant that has an address in it which was made a raw pointer, or a cast of one.
-    PointerInConstant,
     /// `&U { a: 1 }` of a union, a constant.
     UnionInConstant,
-    /// `& &C[N]` and `&(2 * C[N])`, constants only if there is such an element.
-    ElementOfConstant,
-    /// `&(1 / C)`, a constant only if `C` is not 0.
-    DivisorByName,
     /// `A(x, _) | A(_, x) if let ..`: of a value that fits both, the guard may refuse only one.
     LetInGuard,
     /// `match x { C => .., .. }`, where only the parts of the constant's value could tell whether all is covered.
     ConstantInMatch,
     /// `f(a, 4)` for `f::<4>(a)`, as some fns for vectors allow.
     ConstantAsArgument,
-    /// `-1.0`, `1.0..=2.0` in a pattern.
-    FloatInRange,
 }
 
 macro_rules! wrongs {

@@ -66,9 +66,10 @@ impl G {
                 let made = self.answers().blocks_in_bodies.there(block.bits());
                 made.expect("`scope_of_block` gave this number")
             }
-            ScopeRow::Module(module) => self.answers().modules.get(module.bits(), || {
-                Scope { module, blocks: vec![], names: vec![], own: None }
-            }),
+            ScopeRow::Module(module) => {
+                let made = self.answers().modules.there(module.bits());
+                made.expect("`scope_of_macro` gave this number")
+            }
         }
     }
     /// Where the names of items are looked up that the macro of this expansion has written, if that is a `macro`; one
@@ -76,7 +77,17 @@ impl G {
     pub fn scope_of_macro(&self, context: Context) -> Option<bi::ScopeId> {
         let around = |context: &Context| self.ctx(self.call_of(*context));
         std::iter::successors(Some(context), around).find_map(|context| match self.defined_in(context) {
-            DefinedIn::Module(module) => Some(numbers::scope_of_module(module)),
+            DefinedIn::Module(module) => {
+                // The items that it has named itself in a block are in a module of their own.
+                let own = self.names.get(ModId::TOP, crate::glob::BLOCK | context.0).ty;
+                let own = own.is_some().then(|| ModId::of(own));
+                let blocks = own.into_iter().collect();
+                let key = own.unwrap_or(module);
+                self.answers()
+                    .modules
+                    .get(key.bits(), || Scope { module, blocks, names: vec![], own: None });
+                Some(numbers::scope_of_module(key))
+            }
             DefinedIn::Items | DefinedIn::Body(_) => None,
         })
     }
@@ -815,6 +826,7 @@ impl Door for G {
     fn value_in(
         &self,
         from: bi::ScopeId,
+        is: bi::Unnamed,
         text: &mut derust_body::token::Text,
         ty: Term,
     ) -> Result<Term, derust_body::problem::Missing> {
@@ -822,7 +834,11 @@ impl Door for G {
         let ty = ty.map_err(|_| derust_body::problem::Missing::ConstantOfType)?;
         let scope = self.scope(from);
         // Parameters are not to be used in it.
-        let is_plain = |n: &&(Space, Symbol, BodyDef)| !matches!(n.2, BodyDef::Param(_) | BodyDef::ConstParam(_));
+        let is_plain = |n: &&(Space, Symbol, BodyDef)| match n.2 {
+            BodyDef::Param(_) => is == bi::Unnamed::Repeat,
+            BodyDef::ConstParam(_) => false,
+            _ => true,
+        };
         let scope = Scope {
             module: scope.module,
             blocks: scope.blocks.clone(),
@@ -831,8 +847,13 @@ impl Door for G {
         };
         let module = scope.innermost();
         let t = self.answers();
-        let env = t.envs.add(&t.terms, vec![]);
-        let body = self.add_constant(0..0, ty, bi::Generics::default(), env, None, scope);
+        let last = scope.names.iter().filter_map(|n| if let BodyDef::Param(n) = n.2 { Some(n + 1) } else { None }).max();
+        let kinds: Box<[_]> = vec![ParamKind::Type; last.unwrap_or(0) as usize].into();
+        let mut said = vec![];
+        self.sized_params(&kinds, 0, &mut said);
+        let env = t.envs.add(&t.terms, said);
+        let generics = bi::Generics { kinds, ..Default::default() };
+        let body = self.add_constant(0..0, ty, generics, env, None, scope);
         Ok(self.term(crate::ceval::value_of_text(self, module, body, text, ty)))
     }
     fn alias(&self, id: ids::AliasId) -> &bi::Alias {
@@ -885,6 +906,9 @@ impl Door for G {
         id.0 as u128
     }
 
+    fn may_call_drop(&self, body: bi::BodyId) -> bool {
+        self.in_lib(self.scope(Door::body(self, body).scope).module)
+    }
     fn body(&self, id: bi::BodyId) -> &bi::Body {
         &self.entered(id).body
     }
@@ -925,11 +949,26 @@ impl Door for G {
     fn edition_at(&self, at: u32) -> u32 {
         self.edition_of(at).parse().unwrap_or(2021)
     }
-    fn has_feature(&self, name: Symbol) -> bool {
+    fn has_feature(&self, of: bi::ScopeId, name: Symbol) -> bool {
         // The name comes from a text in an attribute.
-        let name = self.syms.find(self.text_for_body(name));
-        // Those that std has on are rustc's business.
-        crate::inside() || name.is_some_and(|name| self.answers().features.contains(&name))
+        let name = self.text_for_body(name);
+        let root = self.crate_of(self.scope(of).module);
+        if root == self.root.peek() {
+            return self.syms.find(name).is_some_and(|name| self.answers().features.contains(&name));
+        }
+        let of_crate = self.crates.iter().find(|krate| krate.root == root);
+        of_crate.is_some_and(|krate| krate.named.split_terminator('\0').any(|known| known == name))
+    }
+    fn is_own(&self, of: bi::ScopeId, item: ids::Item) -> bool {
+        let module = match item {
+            ids::Item::Function(id) => match self.fn_row(id) {
+                FnRow::Fn(f) => self.fns[f].module,
+                FnRow::Constructor(a, _) => self.adts[a].module,
+            },
+            ids::Item::Const(id) => self.consts[ConstId::at(id.0)].module,
+            _ => return self.crate_of(self.scope(of).module) == self.root.peek(),
+        };
+        self.crate_of(module) == self.crate_of(self.scope(of).module)
     }
 }
 /// Of an item with this visibility: nothing, if all see it.

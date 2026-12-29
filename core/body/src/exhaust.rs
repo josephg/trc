@@ -203,13 +203,14 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    fn value_of(&self, id: ConstId, args: Tys) -> Option<Value> {
+    pub fn value_of(&self, id: ConstId, args: Tys) -> Option<Value> {
         let args: Vec<Ty> = self.sol.ty.list(args).iter().map(|ty| self.sol.ty.shallow(*ty)).collect();
         self.sol.door.value(id, &args)
     }
     fn number_of_end(&self, end: End, ty: Ty) -> Option<i128> {
         match end {
             End::Lit(lit) => Some(self.number(lit, ty)),
+            End::Float { .. } => None,
             End::Const(id, args) => match self.value_of(id, args) {
                 Some(Value::Number(n)) => Some(n),
                 _ => None,

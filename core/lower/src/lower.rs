@@ -641,9 +641,6 @@ impl<'a, T: Target> Pass<'a, T> {
                 return Ok(());
             }
         }
-        if row.packed {
-            return no(Refused::Packed);
-        }
         // The operands are read before the place is written, as it may be the one they come from.
         let mut parts = std::mem::take(&mut self.s.parts);
         let first = parts.len();
@@ -865,7 +862,7 @@ impl<'a, T: Target> Pass<'a, T> {
     }
     pub fn coerced(&mut self, coercion: Coercion, value: Value, to: RowId) -> Res<Way> {
         Ok(match coercion {
-            Coercion::Unsize => self.unsize(value, to)?,
+            Coercion::Unsize => self.unsize(value, to, None)?,
             Coercion::FnPointer | Coercion::ClosurePointer => {
                 let of = self.s.rows.row(value.row()?).ty;
                 Way::One(self.w.raw(Out::FNADDR, 0, self.k.usize_, 0, of.0))
@@ -878,23 +875,32 @@ impl<'a, T: Target> Pass<'a, T> {
         let id = value.row()?;
         let row = *self.s.rows.row(id);
         let way = match (value.way, row.class) {
-            (_, Class::Unit) if row.form == Form::Enum => {
-                let only = self.s.rows.variant(self.t, id, 0)?.writes.ok_or(Refused::NoSuchPart)?;
-                Way::One(self.w.number(only))
-            }
             (Way::Variant(r), Class::One) => Way::One(r),
-            (Way::Variant(_), _) => return no(Refused::WideDiscriminant),
+            // With one variant nothing need be read.
+            (_, Class::Unit | Class::Memory) if row.form == Form::Enum && row.count == 1 => {
+                let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
+                let n = self.t.only_discriminant(row.ty)?;
+                return Ok(Value { way: self.wide_number(n), row: Some(wide) });
+            }
+            // It has 128 bits, and lies there.
+            (Way::Variant(at), _) => {
+                let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
+                return Ok(self.read(Place { spot: Spot::At(at, 0), row: wide }));
+            }
             _ => return Ok(value),
         };
         Ok(Value { way, ..value })
     }
     /// `&[T; n]` as `&[T]`, `&T` as `&dyn Trait`, `&dyn Trait` as one of a trait above it, and the same in a `Box`.
-    fn unsize(&mut self, value: Value, to: RowId) -> Res<Way> {
+    /// `Rc<T>` as `Rc<dyn Trait>` is that of a pointer in it. `room`: where a value in memory goes, if not where the
+    /// instruction wants it.
+    fn unsize(&mut self, value: Value, to: RowId, room: Option<(Ref, u32)>) -> Res<Way> {
         let from = value.row()?;
         let forms = (self.s.rows.row(from).form, self.s.rows.row(to).form);
         let in_box = match forms {
             (Form::Pointer, Form::Pointer) => None,
             (Form::Box { offset, wide }, Form::Box { offset: to, wide: true }) => Some((offset, to, wide)),
+            (Form::Fields, Form::Fields) => return self.unsize_field(value, to, room),
             _ => return no(Refused::Unsize),
         };
         let (sized, unsized_) = (self.s.rows.inner(self.t, from)?, self.s.rows.inner(self.t, to)?);
@@ -930,9 +936,31 @@ impl<'a, T: Target> Pass<'a, T> {
         let Some((_, offset, _)) = in_box else {
             return Ok(Way::Two(at, more));
         };
-        let (room, before) = self.room(to)?;
+        let (room, before) = room.map_or_else(|| self.room(to), Ok)?;
         self.w.store(self.k.usize_, room, before + offset, at);
         self.w.store(self.k.usize_, room, before + offset + self.k.word_size(), more);
+        Ok(Way::Memory(room, before))
+    }
+    /// A struct of which one field loses its size. The others go over as they are.
+    fn unsize_field(&mut self, value: Value, to: RowId, room: Option<(Ref, u32)>) -> Res<Way> {
+        let Way::Memory(at, offset) = value.way else { return no(Refused::NotInMemory) };
+        let from = Place { spot: Spot::At(at, offset), row: value.row()? };
+        let (room, before) = room.map_or_else(|| self.room(to), Ok)?;
+        let whole = Place { spot: Spot::At(room, before), row: to };
+        for n in 0..self.s.rows.row(to).count {
+            let (old, new) = (self.field(from, 0, n)?, self.field(whole, 0, n)?);
+            let Spot::At(at, offset) = new.spot else { continue };
+            let value = self.read(old);
+            if old.row == new.row {
+                self.write(new, value)?;
+                continue;
+            }
+            let way = self.unsize(value, new.row, Some((at, offset)))?;
+            // One in memory is there already.
+            if !matches!(way, Way::Memory(..)) {
+                self.write(new, Value { way, row: Some(new.row) })?;
+            }
+        }
         Ok(Way::Memory(room, before))
     }
     /// The table of an object of the first type, as that of the second, whose trait stands above that of the first.

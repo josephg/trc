@@ -57,7 +57,7 @@ pub trait Door: Items {
     /// What a constant is worth that stands in a type of a body, as an argument of a type: the `N * 2` of `[u8; N * 2]`.
     /// It is a body of its own, which sees the items of the scope but no parameters. What is wrong with it is told by
     /// whoever implements this. `Err`: this door can't say it yet.
-    fn value_in(&self, _from: ScopeId, _text: &mut Text, _ty: Ty) -> Result<Ty, Missing> {
+    fn value_in(&self, _from: ScopeId, _is: Unnamed, _text: &mut Text, _ty: Ty) -> Result<Ty, Missing> {
         Err(Missing::ConstantOfType)
     }
     fn alias(&self, id: AliasId) -> &Alias;
@@ -68,6 +68,10 @@ pub trait Door: Items {
     fn auto_trait_order(&self, id: TraitId) -> u128;
 
     fn body(&self, id: BodyId) -> &Body;
+    /// Does the body belong to the library, where our own text may call `Drop::drop` by name?
+    fn may_call_drop(&self, _: BodyId) -> bool {
+        false
+    }
     /// Which closure begins at this offset, or whatever `Tok::at` counts. `None`: it was not found before.
     fn closure_at(&self, body: BodyId, at: u32) -> Option<ClosureItem> {
         self.body(body).closures.iter().find(|c| c.0 == at).map(|c| c.1)
@@ -94,7 +98,12 @@ pub trait Door: Items {
     }
     /// Whether the crate has `#![feature(..)]` for it, or may use it for another reason: `rustc_private` with
     /// `-Zforce-unstable-if-unmarked`, and one that belongs to a feature it has (`implied_by`).
-    fn has_feature(&self, name: Symbol) -> bool;
+    /// `of`: the scope whose crate it is, as the body of a fn of another one may be read with this crate.
+    fn has_feature(&self, of: ScopeId, name: Symbol) -> bool;
+    /// Is this item one of the crate that the scope is in?
+    fn is_own(&self, _of: ScopeId, item: Item) -> bool {
+        self.crate_of(item) == self.krate()
+    }
 }
 
 /// An item whose parameters may have defaults.
@@ -322,9 +331,10 @@ impl<'w, W: Door> Noted<'w, W> {
             Member::Fn(id) => (self.func(id).unstable, Item::Function(id)),
             Member::Const(id) => (self.const_(id).unstable, Item::Const(id)),
         };
-        let feature = unstable.filter(|_| self.door.crate_of(item) != self.door.krate())?;
+        let scope = self.scope?;
+        let feature = unstable.filter(|_| !self.door.is_own(scope, item))?;
         self.note(Question::Feature(feature));
-        (!self.door.has_feature(feature)).then_some(feature)
+        (!self.door.has_feature(scope, feature)).then_some(feature)
     }
     pub fn func(&mut self, id: FnId) -> &'w Func {
         self.note(Question::Fn(id));
@@ -360,8 +370,8 @@ impl<'w, W: Door> Noted<'w, W> {
         self.door.value(id, args)
     }
     /// What it asks is noted for the constant, which is a body itself.
-    pub fn value_in(&self, from: ScopeId, text: &mut Text, ty: Ty) -> Result<Ty, Missing> {
-        self.door.value_in(from, text, ty)
+    pub fn value_in(&self, from: ScopeId, is: Unnamed, text: &mut Text, ty: Ty) -> Result<Ty, Missing> {
+        self.door.value_in(from, is, text, ty)
     }
     pub fn alias(&mut self, id: AliasId) -> &'w Alias {
         self.note(Question::Alias(id));
@@ -430,6 +440,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn binds_lifetimes(&self) -> bool {
         self.door.binds_lifetimes()
+    }
+    pub fn may_call_drop(&self, body: BodyId) -> bool {
+        self.door.may_call_drop(body)
     }
     pub fn body(&self, id: BodyId) -> &'w Body {
         self.door.body(id)

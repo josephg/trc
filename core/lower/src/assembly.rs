@@ -25,6 +25,13 @@ impl<T: Target> Pass<'_, T> {
         }
         let mut is_symbol = vec![];
         for (row, known) in &mut inputs {
+            // The address of a static may have been put into a variable first.
+            if let Way::One(r) = known.way
+                && r.kind() == Kind::Local
+                && let Some(set) = self.w.only_value_of(r.n())
+            {
+                known.way = Way::One(set);
+            }
             is_symbol.push(match (self.symbol(*row)?, known.way) {
                 (Some(address), _) => {
                     known.way = Way::One(address);
