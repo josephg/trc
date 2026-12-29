@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What `derust build` gains over cargo, on the machine for benchmarks:
 
-    q bench --build release -- 'tools/build_demo.py $DERUST [NAME..] [--rounds N]'
+    q bench --build release --data build-demo -- 'tools/build_demo.py $DERUST [NAME..] [--rounds N]'
 
 Four ways to build a project, all with 16 threads, in turns, each in a target folder of its own in memory:
     cargo + rustc         as it comes: dev profile, incremental
@@ -12,7 +12,7 @@ and four things to do: a clean build, nothing, an edit in the program, an edit i
 begins without one. An edit changes a number in a body that runs or could run, each time another one, so that no cache has it. Prints the median and the
 least of the rounds in seconds, then the memory of the process that stays. After each edit the program must still run and say the same as that of cargo.
 
-The projects are clones in $DEMO (/scratch/derust/build-demo), fetched before; `bigtree` is tests/bigtree, whose libraries are all of the registry, so that
+The projects, with the crates that they need, are the data `build-demo` of the queue; `bigtree` is tests/bigtree, whose libraries are all of the registry, so that
 it has no edit in a library; the programs of ratatui want a terminal and are not run."""
 import argparse
 import collections
@@ -29,7 +29,7 @@ import time
 import rustversion  # noqa: F401  rustc and cargo of the version that we follow
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEMO = os.environ.get("DEMO", "/scratch/derust/build-demo")
+DEMO = os.environ.get("DATA", "/no-data") + "/build-demo"
 WORK = f"/dev/shm/derust-demo-{os.getpid()}"
 THREADS = "16"
 # name: (program, how it is called, edits: {what: (file, text, text with @ for the number)})
@@ -48,9 +48,10 @@ class Way:
         self.way, self.name = way, name
         self.sources, self.target = f"{WORK}/{name}/{WAYS.index(way)}/source", f"{WORK}/{name}/{WAYS.index(way)}/target"
         shutil.copytree(f"{ROOT}/tests/bigtree" if name == "bigtree" else f"{DEMO}/{name}", self.sources, symlinks=True, ignore=shutil.ignore_patterns("target", ".git"))
+        subprocess.run(["chmod", "-R", "u+w", self.sources], check=True)  # data can't be written
         self.env = {**os.environ, "CARGO_NET_OFFLINE": "true", "CARGO_TERM_COLOR": "never", "CARGO_TARGET_DIR": self.target, "RUSTFLAGS": ""}
         if name != "bigtree":
-            self.env["CARGO_HOME"] = f"{DEMO}/cargo-home"
+            self.env["CARGO_HOME"] = f"{WORK}/cargo-home"
         if way == "cargo + derust":
             self.env["RUSTC"] = compiler
         if way == "derust, no process":
@@ -159,6 +160,8 @@ def main():
     compiler = os.path.abspath(args.compiler)
     failed = False
     try:
+        shutil.copytree(f"{DEMO}/cargo-home", f"{WORK}/cargo-home")
+        subprocess.run(["chmod", "-R", "u+w", WORK], check=True)  # cargo unpacks the crates there
         for name in args.names or PROJECTS:
             try:
                 demo(name, compiler, args.rounds)

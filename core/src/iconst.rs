@@ -411,27 +411,16 @@ impl Fx<'_> {
         })
     }
     /// A promoted constant of type `ty` with the instructions that `write` makes, within an item with `np` parameters;
-    /// and the arguments that it has here. Without parameters it has its value.
+    /// and the arguments that it has here. As those that are read here it gets its value in `finish_consts`: if the
+    /// body is given to the other reader after all, nothing that the value names must have been asked for.
     pub(super) fn const_of_lowered(&mut self, np: u32, ty: Ty, write: impl FnOnce(&mut Body)) -> (ConstId, Ty) {
-        let g = self.g;
-        let c = self.new_unnamed(self.p, true, np);
-        let mut b = Body::default();
-        b.clear();
-        b.lib = self.b.lib;
-        write(&mut b);
-        let k = &g.consts[c];
-        k.ty.set(ty);
-        // Its calls get the types of their arguments in the form that whoever runs it reads.
-        std::mem::swap(&mut self.b, &mut b);
-        self.settle_calls();
-        std::mem::swap(&mut self.b, &mut b);
-        if np == 0 {
-            crate::ceval::settle_value(g, c, &mut b, false, false);
-        } else {
-            b.settle(g);
-            g.kbodies.row(c).set(b.keep(g));
-        }
-        k.state.set(ValueIs::Known);
+        let tok = self.p;
+        let c = self.new_unnamed(tok, true, np);
+        let mut body = self.pool.pop().unwrap_or_default();
+        body.clear();
+        body.lib = self.b.lib;
+        write(&mut body);
+        self.iconsts.push(IConst { c, ty, tok, body, off: false, cmut: false });
         let args: Vec<Ty> = (0..np).map(Ty::param).collect();
         (c, self.intern_tuple(&args))
     }

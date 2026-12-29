@@ -189,11 +189,8 @@ impl<T: Target> Pass<'_, T> {
         pass.write(Place { spot: Spot::At(result, 0), row: id }, value)?;
         pass.w.raw(Out::RET, 0, self.k.unit, Ref::NONE.0, Ref::NONE.0);
         self.s.args = args;
-        Ok(Way::One(match self.t.evaluate(ty, &mut body)? {
-            Constants::Object(object, offset) => self.w.address(Ref::object(object), offset),
-            Constants::Late(which, args) => self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args),
-            _ => return no(Refused::ConstantElsewhere),
-        }))
+        let (which, args) = self.t.evaluate(ty, &mut body)?;
+        Ok(Way::One(self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args)))
     }
     /// A constant that is made of others by an instruction.
     fn computed(&mut self, id: RowId, what: &Const) -> Res<Way> {

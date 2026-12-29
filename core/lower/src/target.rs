@@ -243,9 +243,9 @@ pub trait Target {
     /// The fn whose name has this type, and its arguments.
     fn fn_named(&mut self, ty: Ty) -> Asked<(Callee, Vec<Ty>)>;
     fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty) -> Asked<Constants>;
-    /// The value, of this type, that these instructions leave in their first local: an `Object`, or `Late` if it hangs
-    /// on the parameters of the body.
-    fn evaluate(&mut self, ty: Ty, body: &mut Body<Self::Shape>) -> Asked<Constants>;
+    /// A constant of this type whose value is what these instructions leave in their first local, and the arguments
+    /// that it has here. It is evaluated once the whole body has been written.
+    fn evaluate(&mut self, ty: Ty, body: &mut Body<Self::Shape>) -> Asked<(u32, u32)>;
     fn float(&mut self, text: Symbol, ty: Ty) -> Asked<i64>;
     /// An object with the bytes of this literal, and how many. `None`: a reference to an array, which says its length
     /// itself.
