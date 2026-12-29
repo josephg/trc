@@ -379,7 +379,7 @@ impl<'w, W: Items> Infer<'w, W> {
 
     /// Numbers of which nothing was told are `i32` and `f64`; then what only a `!` came to is `!`, or `()` by the
     /// edition.
-    pub fn fall_back(&mut self, old_never: bool) {
+    pub fn fall_back(&mut self) {
         let mut numbers = std::mem::take(&mut self.numbers);
         for var in numbers.drain(..) {
             let ty = self.shallow(var);
@@ -397,7 +397,7 @@ impl<'w, W: Items> Infer<'w, W> {
         let mut nevers = std::mem::take(&mut self.nevers);
         for ty in nevers.drain(..) {
             if self.is_open(ty) {
-                self.a.unify(ty, if old_never { self.plain.unit } else { self.plain.never });
+                self.a.unify(ty, self.plain.never);
             }
         }
         self.nevers = nevers;

@@ -356,6 +356,9 @@ pub(super) fn numbered(g: &G, tk: u32, text: &[u8], names: Vec<(String, usize)>,
     for (at, n) in &p.named {
         text.extend(&p.c[done..at.start]);
         text += &n.to_string();
+        if p.c[at.start..at.end] == ['*'] {
+            text.push('$')
+        }
         done = at.end;
     }
     text.extend(&p.c[done..]);

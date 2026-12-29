@@ -734,10 +734,18 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             }
         });
         self.jump(close + 1);
-        for (n, of) in places(&text, self.sol.lang) {
-            let Some(ty) = vals.get(n) else { continue };
-            let args = self.sol.ty.make_list(&[*ty]);
-            self.need_trait(of, args, None);
+        let size = self.sol.ty.int(crate::types::IntTy::Usize);
+        for shows in shows(&text, self.sol.lang) {
+            let (Shows::By(n, _) | Shows::Count(n)) = shows;
+            let Some(&ty) = vals.get(n) else { continue };
+            match shows {
+                Shows::By(_, of) => {
+                    let args = self.sol.ty.make_list(&[ty]);
+                    self.need_trait(of, args, None);
+                }
+                Shows::Count(_) if self.sol.ty.unify(ty, size) => {}
+                Shows::Count(_) => self.error_at(Wrong::Mismatch, start),
+            }
         }
         let list = self.unwait_list(vals.len());
         let lives = self.sol.adt(self.sol.lang.arguments).generics.kinds.len();
@@ -879,9 +887,15 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     }
 }
 
-/// The arguments that a format string uses, and by which trait.
-fn places(text: &str, lang: &Lang) -> Vec<(usize, TraitId)> {
+/// What a format string does with its arguments, in order: shows one by a trait, or takes one as a width or precision.
+enum Shows {
+    By(usize, TraitId),
+    Count(usize),
+}
+/// All arguments stand in `text` as numbers.
+fn shows(text: &str, lang: &Lang) -> Vec<Shows> {
     let mut out = Vec::new();
+    let mut places = 0;
     let mut rest = text;
     while let Some(at) = rest.find('{') {
         rest = &rest[at + 1..];
@@ -889,9 +903,27 @@ fn places(text: &str, lang: &Lang) -> Vec<(usize, TraitId)> {
             rest = after;
             continue;
         }
-        let Some(end) = rest.find('}') else { break };
-        let (number, how) = rest[..end].split_once(':').unwrap_or((&rest[..end], ""));
-        let of = match how.trim_start_matches(|c: char| !c.is_ascii_alphabetic() || c == '$') {
+        // A `}` may be what a place is filled up with.
+        let first = rest.find([':', '}']).unwrap_or(rest.len());
+        let (number, how) = rest.split_at(first);
+        let how = how.strip_prefix(':').unwrap_or(how);
+        let is_align = |c: Option<char>| matches!(c, Some('<' | '^' | '>'));
+        let mut chars = how.chars();
+        let fill = chars.next().map_or(0, char::len_utf8);
+        let how = if is_align(chars.next()) {
+            &how[fill + 1..]
+        } else {
+            how
+        };
+        let Some(end) = how.find('}') else { break };
+        rest = &how[end + 1..];
+        let mut how = &how[..end];
+        for part in how.split_inclusive('$').filter_map(|part| part.strip_suffix('$')) {
+            let digits = part.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            out.extend(part[digits..].parse().ok().map(Shows::Count));
+        }
+        how = how.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+        let of = match how {
             "x" => lang.lower_hex,
             "X" => lang.upper_hex,
             "o" => lang.octal,
@@ -899,11 +931,11 @@ fn places(text: &str, lang: &Lang) -> Vec<(usize, TraitId)> {
             "p" => lang.pointer,
             "e" => lang.lower_exp,
             "E" => lang.upper_exp,
-            _ if how.ends_with('?') => lang.debug,
+            _ if text[..text.len() - rest.len()].ends_with("?}") => lang.debug,
             _ => lang.display,
         };
-        out.push((number.parse().unwrap_or(out.len()), of));
-        rest = &rest[end + 1..];
+        out.push(Shows::By(number.parse().unwrap_or(places), of));
+        places += 1;
     }
     out
 }
