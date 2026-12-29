@@ -380,9 +380,16 @@ impl<W: Door> Check<'_, '_, W> {
         self.flush_waits();
         self.open_cond()
     }
-    pub fn conds_hold(&mut self) {
+    /// The variables of the pattern get their values. They live longer than those of the guard.
+    pub fn conds_hold(&mut self, m: &Match, a: &mut Arm) {
         self.s.alias.clear();
         self.s.f.diverges = false;
+        let of_arm = ScopeNo::new(self.scope().index() - 1);
+        let from = self.s.f.sched.len();
+        self.arm_body(m, a);
+        self.take_out(from);
+        let locals = self.pattern_names(a.pat).into_iter().map(|(_, local)| local).collect();
+        self.schedule_all(locals, Some(of_arm));
     }
     pub fn guarded_arm_end(&mut self, m: &mut Match, a: Arm, c: Cond, val: Val) {
         self.merge_value(&mut m.merge, val);
@@ -1309,7 +1316,7 @@ impl<W: Door> Check<'_, '_, W> {
             s.wrong = true;
             return None;
         };
-        if !self.sol.door.is_visible(fields[n].within) {
+        if !self.is_visible_at(at, fields[n].within) {
             self.error(Wrong::PrivateField, at)
         }
         let ty = self.sol.inst(fields[n].ty.erased, s.args);
@@ -1360,7 +1367,7 @@ impl<W: Door> Check<'_, '_, W> {
         // `..base` names the others, too.
         let others = self.sol.adt(s.adt).variants[s.variant as usize].fields.iter().enumerate();
         let mut others = others.filter(|(n, _)| !s.fields.contains(&(*n as u32)));
-        if base.is_some() && others.any(|(_, field)| !self.sol.door.is_visible(field.within)) {
+        if base.is_some() && others.any(|(_, field)| !self.is_visible_at(first, field.within)) {
             self.error(Wrong::PrivateField, first)
         }
         self.struct_done(s.ty, s.variant, &s.fields, count, base)

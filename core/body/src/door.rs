@@ -216,7 +216,13 @@ impl<'w, W: Door> Noted<'w, W> {
     /// Is an item visible in the scope of the body? `within`: as its row has it. That a module lies in another one is
     /// not noted: whoever moves a module gives it another number.
     pub fn is_visible(&self, within: Option<ModuleId>) -> bool {
-        within.is_none_or(|module| self.scope.is_none_or(|scope| self.door.reaches(scope, module)))
+        self.is_visible_from(None, within)
+    }
+    /// The same for a name that a `macro` wrote, which stands in the scope `from`, too: see `Tape::scope_of`.
+    pub fn is_visible_from(&self, from: Option<ScopeId>, within: Option<ModuleId>) -> bool {
+        let Some(module) = within else { return true };
+        let reaches = |scope| self.door.reaches(scope, module);
+        self.scope.is_none_or(reaches) || from.is_some_and(reaches)
     }
     /// Ready for a body in this scope.
     pub fn begin(&mut self, from: ScopeId) {

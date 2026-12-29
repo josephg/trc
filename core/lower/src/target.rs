@@ -410,8 +410,8 @@ pub trait Target {
     fn inner(&mut self, ty: Ty) -> Asked<Ty>;
     /// The fields of a struct, tuple or closure, or of that variant.
     fn fields(&mut self, ty: Ty, variant: u32, out: &mut Vec<Field>) -> Asked<()>;
-    /// The number of the variant of an enum that has but one.
-    fn only_discriminant(&mut self, ty: Ty) -> Asked<u128>;
+    /// The number of a variant of an enum, of which nothing else is asked: another variant may be told by it.
+    fn discriminant(&mut self, ty: Ty, variant: u32) -> Asked<u128>;
     fn variants(&mut self, ty: Ty) -> Asked<Vec<Variant>>;
     fn callee(&mut self, id: FnId) -> Asked<Callee>;
     /// What the operators of the body, or of this closure in it, do. Once `closures` has been asked.
@@ -439,6 +439,7 @@ pub trait Target {
     /// Where two types that are the same struct, but for what it ends in, differ: the ends themselves. Of others,
     /// these.
     fn ends(&mut self, sized: Ty, unsized_: Ty) -> (Ty, Ty);
+    fn is_enum(&mut self, ty: Ty) -> bool;
     /// `dyn Trait` itself, not what ends in it.
     fn is_object(&mut self, ty: Ty) -> bool;
     /// The fn whose name has this type, and its arguments.

@@ -954,8 +954,7 @@ impl<W: Door> Check<'_, '_, W> {
             if let Guard::Conds(conds) = guard {
                 let mut cond = self.conds_begin(&arm);
                 self.walk_conds(&mut cond, conds);
-                self.conds_hold();
-                self.arm_body(&m, &mut arm);
+                self.conds_hold(&m, &mut arm);
                 let val = self.ready(body, Cx { want: m.want, extend: cx.extend, ..Cx::NONE });
                 self.guarded_arm_end(&mut m, arm, cond, val);
                 self.forget_names(names);
