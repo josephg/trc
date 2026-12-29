@@ -22,7 +22,7 @@ rustc=
 if [[ " ${*:3}" != *" OLD="* ]] && ! git diff --quiet "$main" "$merge" -- core; then
   q "$1" --name "landing, rustc's tests" --build "THEIRS=$main:iter" --cores 8 --limit 20m --tail 60 -- tools/against.py & rustc=$!
 fi
-q "$1" --name landing --build ASSERTS=asserts --cores 12 --limit 40m "${@:3}" -- python3 tools/check.py --landing || { echo "land.sh: check.py has failed"; [ -z "$rustc" ] || wait "$rustc" || true; exit 1; }
+q "$1" --name landing --build ASSERTS=asserts --cores 12 --limit 40m "${@:3}" --data bodies,traits -- python3 tools/check.py --landing || { echo "land.sh: check.py has failed"; [ -z "$rustc" ] || wait "$rustc" || true; exit 1; }
 if [ -n "$rustc" ]; then
   code=0; wait "$rustc" || code=$?
   why=$(git log --format=%B "$main..$branch" | grep '^Worse tests: ' || true)
