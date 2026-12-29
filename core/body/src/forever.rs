@@ -41,7 +41,7 @@
 //! - `*`, only of a static in a static: never
 //!
 //! `validate_operand`
-//! - constants: the same; but no static, outside of statics: `&&STATIC` lives for ever here, so more is accepted
+//! - constants: the same, and of a static only within constants
 //!
 //! `validate_call`
 //! - functions with `#[rustc_promotable]`: the same [`range`]
@@ -169,6 +169,8 @@ impl<'w, W: Door> Check<'_, 'w, W> {
     /// The constant that has this value. `spent`: the instructions that computed it.
     fn constant_of(&mut self, op: Operand, spent: &mut Vec<usize>) -> Result<ConstIx, Not> {
         match op.view() {
+            // The address of a static is none, outside of constants.
+            View::Const(at) if self.s.f.forever.is_none() && self.static_at(at).is_some() => return Err(Not::Constant),
             View::Const(at) => return Ok(at),
             View::Copy(place) | View::Move(place) => return self.constant_in(place),
             View::Value(_) => {}
