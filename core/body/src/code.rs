@@ -8,7 +8,7 @@ use crate::items::{Qualities, ConstId, EnvId, FnId, ImplId};
 use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
 use crate::told::Tell;
-use crate::types::{ClosureItem, OpaqueId, Ty, Tys};
+use crate::types::{ClosureItem, OpaqueId, Ty, Tys, TysAt};
 use derust_traits::reads::Read;
 
 id!(
@@ -180,6 +180,9 @@ impl Inst {
     /// `flags` of `Op::Un`.
     pub const NEGATE: u8 = 0;
     pub const NOT: u8 = 1;
+    /// `flags` of `Op::Call`: a pattern compares with a constant so. rustc has other instructions for that, which a
+    /// `const fn` may use.
+    pub const OF_PATTERN: u8 = 1;
 
     /// With all but the kind and the type left empty.
     pub fn of(op: Op, ty: Ty) -> Inst {
@@ -553,6 +556,14 @@ pub struct Code {
     pub hidden: Vec<(OpaqueId, Ty)>,
 }
 impl Code {
+    /// Type arguments of a callee or constant.
+    pub fn types(&self, list: Tys) -> &[Ty] {
+        match list.at {
+            TysAt::List(at) => &self.tys[at as usize..][..list.len as usize],
+            // Finished code has them all in its own list.
+            TysAt::Term(_) => &[],
+        }
+    }
     /// All operands of an instruction, in the order in which they are read.
     pub fn each_operand(&self, inst: &Inst, mut f: impl FnMut(Operand)) {
         let Inst { op, n, a, b, .. } = *inst;

@@ -1316,6 +1316,9 @@ impl<W: Door> Check<'_, '_, W> {
         self.need_trait(of, args, Some(callee));
         let list = self.list(&sides);
         let call = self.emit_call(self.sol.ty.plain.bool, callee, list, 2);
+        if let Some(call) = call {
+            self.s.f.code.insts[call.index()].flags = Inst::OF_PATTERN
+        }
         self.unless(Operand::result(call), fail);
     }
 

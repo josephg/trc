@@ -12,7 +12,7 @@ use crate::write::{Room, Writer};
 use derust_body::code::{
     chain_of, BinOp, Borrow, By, ClosureId, Code, Coercion, Const, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
 };
-use derust_body::types::{Ty as Term, Tys, TysAt};
+use derust_body::types::{Ty as Term, Tys};
 use derust_traits::items::ParamKind;
 
 pub type Res<T> = Result<T, Refused>;
@@ -367,11 +367,7 @@ impl<'a, T: Target> Pass<'a, T> {
 
     /// Type arguments of a callee or constant.
     pub fn types_of(&self, list: Tys) -> &'a [Term] {
-        match list.at {
-            TysAt::List(at) => &self.code.tys[at as usize..][..list.len as usize],
-            // Finished code has them all in its own list.
-            TysAt::Term(_) => &[],
-        }
+        self.code.types(list)
     }
     pub fn row_of(&mut self, term: Term) -> Res<RowId> {
         self.s.rows.of(self.t, term)
