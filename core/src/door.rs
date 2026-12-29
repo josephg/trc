@@ -155,6 +155,7 @@ impl Answers {
             sized: g.lang_trait(La::TSIZED).map(trait_id),
             copy: Some(trait_id(COPY)),
             future: g.lang_trait(La::FUTURE).map(trait_id),
+            future_output: g.lang_trait(La::FUTURE).map(|tr| ids::AssocId(g.traits[tr].t0.bits())),
             dyn_metadata: Some(g.lang[La::DYNMETA as usize].peek()).filter(|n| *n != 0).map(ids::AdtId),
         };
         let special = g

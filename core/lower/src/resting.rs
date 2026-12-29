@@ -108,7 +108,8 @@ struct There {
 struct Finder<'a> {
     code: &'a Code,
     fun: &'a FnCode,
-    id: ClosureId,
+    /// Whose locals it has.
+    owner: ClosureId,
     run: Vec<u32>,
     numbers: FxHashMap<What, usize>,
     all: Vec<What>,
@@ -125,7 +126,7 @@ impl Resting {
         let mut finder = Finder {
             code,
             fun,
-            id,
+            owner: fun.like.unwrap_or(id),
             run: order.iter().flat_map(|(from, to)| *from..*to).collect(),
             numbers: FxHashMap::default(),
             all: Vec::new(),
@@ -150,7 +151,7 @@ impl Finder<'_> {
         }
         for (n, local) in self.code.locals.iter().enumerate() {
             let local_id = LocalId::new(n);
-            if local.owner == self.id && !in_captures.iter().any(|(is, ..)| *is == local_id) {
+            if local.owner == self.owner && !in_captures.iter().any(|(is, ..)| *is == local_id) {
                 self.number(What::Local(local_id));
             }
         }
@@ -178,7 +179,7 @@ impl Finder<'_> {
             }
             let (View::Move(from) | View::Copy(from)) = Operand::of_bits(x.b).view() else { continue };
             let to = code.places[x.a as usize];
-            if to.len != 0 || code.locals[to.local.index()].owner != self.id {
+            if to.len != 0 || code.locals[to.local.index()].owner != self.owner {
                 continue;
             }
             let from = code.places[from.index()];

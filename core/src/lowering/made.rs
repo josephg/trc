@@ -126,6 +126,16 @@ impl Callee {
             g.intern_tuple(&self.takes)
         }
     }
+    /// The same for one that is called by a trait `AsyncFn`: what it gives is one more parameter.
+    fn gives(&mut self, g: &G, by: CallBy) -> Ty {
+        let (_, _, gives) = g.async_callable(self.of[0], by).or_else(|| g.callable(self.of[0])).expect("it is called");
+        let args = g.intern_tuple(&[Ty::param(0), self.tuple(g)]);
+        let ty = Ty::param(self.of.len() as u32);
+        self.of.push(gives);
+        self.bounds.push(Bound { tr: by.trait_id().into(), args });
+        self.bounds.push(Bound { tr: crate::keys::Asks::item(OUTPUT), args: g.intern_tuple(&[args, ty]) });
+        ty
+    }
     /// It is called by this method of the `Fn` traits. What it gives then. One that can be called again is, also where
     /// it is called by value, and is dropped like all else.
     fn meets(&mut self, g: &G, by: CallBy) -> Ty {
@@ -151,6 +161,7 @@ impl Fx<'_> {
                 None => fail(0, format!("`{}` cannot be called", g.tyname(t))),
             },
         };
+        let t = if by.is_none() || by == Some(CallBy::FnOnce) { g.whole_closure(t) } else { t };
         let mut callable = Callee::new(g, t, takes);
         let mut params = vec![g.ptr_to(callable.is, MPTR)];
         params.extend(&callable.takes);
@@ -181,8 +192,9 @@ impl Fx<'_> {
     /// The body of `FSPREAD`: a method of `Fn` and its kind for a callable value, whose arguments come in a tuple.
     pub fn spread(&mut self, of: &[Ty]) {
         let g = self.g;
-        let [t, takes, by] = *of else { unreachable!("it has a type, what that takes, and a trait") };
-        let by = CallBy::of_tag(by).unwrap_or(CallBy::FnOnce);
+        let (t, takes, by) = (of[0], of[1], CallBy::of_tag(of[2]).unwrap_or(CallBy::FnOnce));
+        let by_async = of.len() > 3;
+        let t = if by_async && by != CallBy::FnOnce { t } else { g.whole_closure(t) };
         let mut callable = Callee::new(g, t, takes);
         let me = match by {
             CallBy::Fn => g.ptr_to(callable.is, REF),
@@ -190,7 +202,7 @@ impl Fx<'_> {
             CallBy::FnOnce => callable.is,
         };
         let args: Vec<String> = (0..callable.takes.len()).map(|n| format!("a1.{n}")).collect();
-        let gives = callable.meets(g, by);
+        let gives = if by_async { callable.gives(g, by) } else { callable.meets(g, by) };
         let through = if by == CallBy::FnOnce { "" } else { "*" };
         let made = Made {
             params: vec!["mut a0".into(), "a1".into()],

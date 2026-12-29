@@ -94,7 +94,9 @@ impl<'g> Types<'g> {
                 l.extend(std::iter::repeat_n(t::CABI, marks as usize));
                 g.intern(Tk::FnPtr(g.intern_tuple(&l), mark))
             }
-            Kind::Closure(id) => *self.closures.get(&id).ok_or(NoType::Closure)?,
+            Kind::Closure(ids::ClosureId(id)) | Kind::AsyncClosure(ids::AsyncClosureId(id)) => {
+                *self.closures.get(&ids::ClosureId(id)).ok_or(NoType::Closure)?
+            }
             Kind::Coroutine(id) => match numbers::row_of_coroutine(id) {
                 Some(row) => {
                     let args = self.all(&kids[..kids.len() - 5], settle)?;

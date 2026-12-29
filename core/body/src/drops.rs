@@ -599,7 +599,7 @@ impl<W: Door> Check<'_, '_, W> {
             return Captures { own: Vec::new(), given: Vec::new() };
         }
         // Paths are looked up as from within the function.
-        let mut f = self.s.new_fn(ClosureId::new(id));
+        let mut f = self.s.new_fn(done.code.like.unwrap_or(ClosureId::new(id)));
         f.outer_paths = std::mem::take(&mut done.outer_paths);
         let before = std::mem::replace(&mut self.s.f, f);
         self.s.give_back(before);

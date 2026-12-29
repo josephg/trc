@@ -172,6 +172,7 @@ pub struct BodyState {
     spare_code: Vec<FnCode>,
     /// Closures in the order in which they end.
     pub ended: Vec<ClosureId>,
+    pub wholes: Vec<crate::coroutine::WholeForm>,
     pub overs: Vec<Over>,
     pub late: Vec<Late>,
     pub repeats: Vec<Repeated>,
@@ -228,6 +229,7 @@ impl BodyState {
             spare,
             spare_code,
             ended,
+            wholes,
             overs,
             late,
             repeats,
@@ -274,6 +276,7 @@ impl BodyState {
         f.telling.clear(*tells);
         done.push(None);
         ended.clear();
+        wholes.clear();
         overs.clear();
         late.clear();
         repeats.clear();

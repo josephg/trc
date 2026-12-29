@@ -87,7 +87,7 @@ impl<T: Target> Pass<'_, T> {
             None => {
                 let (row, there) = match root {
                     Root::Local(n) => {
-                        let first = self.code.locals.iter().position(|local| local.owner == self.id).unwrap_or(0);
+                        let first = self.code.locals.iter().position(|local| local.owner == self.owner).unwrap_or(0);
                         (self.row_of(self.code.locals[n].ty)?, n < first + self.fun.params as usize)
                     }
                     Root::Capture(n) => {

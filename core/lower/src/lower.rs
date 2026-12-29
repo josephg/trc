@@ -149,6 +149,7 @@ impl<S: Shape> Lowerer<S> {
             code: wanted.code,
             fun,
             id: ClosureId::new(n),
+            owner: fun.like.unwrap_or(ClosureId::new(n)),
             convention: if n == 0 { wanted.convention } else { Convention::Rust },
             ret: None,
             ret_at: None,
@@ -192,6 +193,8 @@ pub(crate) struct Pass<'a, T: Target> {
     pub code: &'a Code,
     pub fun: &'a FnCode,
     pub id: ClosureId,
+    /// The fn whose locals it has: mostly itself.
+    pub owner: ClosureId,
     pub convention: Convention,
     pub ret: Option<RowId>,
     /// Where the result goes, if that is an address.
@@ -317,7 +320,7 @@ impl<'a, T: Target> Pass<'a, T> {
                 self.w.new_memory(row.ty)
             });
         }
-        let first = match self.id {
+        let first = match self.owner {
             ClosureId(0) => 0,
             id => self.code.locals.iter().position(|local| local.owner == id).unwrap_or(0),
         };

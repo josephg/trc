@@ -975,8 +975,6 @@ pub struct Room {
     aout: Ty,
     /// The closure that comes next is one.
     is_coro: bool,
-    /// An `AsyncFn` bound is being looked at, for which closures will do whose futures refer to them.
-    lend_ok: bool,
     /// Behind `&mut`: what is here must be a new value.
     mutp: u32,
     /// Where the operand of the `&*` being read begins, or `NONE` once that has been promoted.
@@ -1382,7 +1380,6 @@ impl<'g> Fx<'g> {
                 coro: NO_CORO,
                 aout: Ty::NONE,
                 is_coro: false,
-                lend_ok: false,
                 mutp: 0,
                 lent_star: 0,
                 block_start: 0,

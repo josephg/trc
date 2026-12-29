@@ -222,7 +222,7 @@ impl<T: Target> Pass<'_, T> {
 
     /// What this call has brought goes where the `Yield` wants it.
     fn take_argument(&mut self, to: PlaceId) -> Res<()> {
-        let first = self.code.locals.iter().position(|local| local.owner == self.id);
+        let first = self.code.locals.iter().position(|local| local.owner == self.owner);
         let first = first.ok_or(Refused::NoSuchPart)?;
         let place = self.code.places[to.index()];
         // Most have one variable for all of them.

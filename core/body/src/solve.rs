@@ -38,6 +38,7 @@ impl Tri {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct ClosureSig {
     pub item: ClosureItem,
     /// The type itself: its arguments end with the kind, the signature and what it holds, all variables at first.
@@ -56,6 +57,29 @@ pub struct ClosureSig {
     pub tok: u32,
     /// Of `const { .. }`: what its value has in it.
     pub has: Qualities,
+    /// If it is an `async` one.
+    pub of_async: Option<OfAsync>,
+}
+/// What an `async` closure is besides a closure that gives a coroutine. If that refers to what the closure holds, it
+/// can't have the traits `Fn`, as the closure must stay where it is. For these, and for a call by value, there is a
+/// second closure in its place, with a coroutine that takes along what the closure holds.
+#[derive(Clone, Copy)]
+pub struct OfAsync {
+    /// Of the value.
+    pub returns: Ty,
+    /// The coroutine that it gives, once its text is read.
+    pub gives: Option<ClosureId>,
+    pub whole: Whole,
+}
+/// The second closure, and its coroutine.
+#[derive(Clone, Copy)]
+pub struct Whole {
+    pub item: ClosureItem,
+    /// A variable, as `ClosureSig::kind_var`.
+    pub kind: Ty,
+    pub gives: ClosureItem,
+    pub gives_type: Ty,
+    pub holds: Ty,
 }
 
 struct Trial {
@@ -890,8 +914,8 @@ impl<'w, W: Door> Solver<'w, W> {
             TyKind::Array(of, _) | TyKind::Slice(of) => self.drops_within(of, within),
             // What it keeps while it rests is told later.
             TyKind::Coroutine(..) => Tri::Yes,
-            TyKind::Closure(d, tys) => {
-                let holds = self.ty.shallow(self.ty.item(tys, tys.len - 1));
+            TyKind::Closure(d, _) => {
+                let holds = self.ty.shallow(self.closure_holds(ty));
                 if self.ty.is_open(holds) {
                     return if self.closure(d).is_some_and(|c| !c.mentions) {
                         Tri::No
@@ -1006,9 +1030,17 @@ impl<'w, W: Door> Solver<'w, W> {
     pub fn closure(&self, item: ClosureItem) -> Option<&ClosureSig> {
         self.s.closures.iter().find(|c| c.item == item)
     }
+    /// The tuple of what a closure of this type holds.
+    fn closure_holds(&self, ty: Ty) -> Ty {
+        let behind = usize::from(matches!(self.ty.a.terms.kind(ty), TermKind::AsyncClosure(_)));
+        let parts = self.ty.a.terms.children(ty);
+        parts[parts.len() - 1 - behind]
+    }
     pub fn closure_id(&self, ty: Ty) -> Option<ClosureId> {
-        let TermKind::Closure(item) = self.ty.a.terms.kind(self.ty.shallow(ty)) else {
-            return None;
+        let item = match self.ty.a.terms.kind(self.ty.shallow(ty)) {
+            TermKind::Closure(item) => item,
+            TermKind::AsyncClosure(item) => ClosureItem(item.0),
+            _ => return None,
         };
         self.s.closures.iter().position(|c| c.item == item).map(ClosureId::new)
     }

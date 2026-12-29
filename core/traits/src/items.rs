@@ -67,6 +67,8 @@ pub struct Lang {
     pub sized: Option<TraitId>,
     pub copy: Option<TraitId>,
     pub future: Option<TraitId>,
+    /// `Future::Output`
+    pub future_output: Option<AssocId>,
     /// `core::ptr::DynMetadata`.
     pub dyn_metadata: Option<AdtId>,
 }
@@ -124,7 +126,10 @@ pub enum LangAssoc {
     CoroutineReturn,
     Metadata,
     Discriminant,
-    /// One of the traits for `async` closures.
+    AsyncFnOutput,
+    CallOnceFuture,
+    CallRefFuture,
+    /// `AsyncFnKindHelper::Upvars`, which only rustc itself names.
     OfAsyncFn,
 }
 

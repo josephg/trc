@@ -804,7 +804,7 @@ fn no_holes(g: &G) {
         sized cabi win vari unsaf asyn inner konst track anon opaques intr inl imp gives
         abi vis feat }
         Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-        Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
+        Clo { tok st caps inner at real kind params ret kept konst up asy within sibling whole lends lent }
         Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls }
         Alias { module tok ty state gt lt np bad dy }
         Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }

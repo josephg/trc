@@ -639,7 +639,8 @@ impl<W: Door> Check<'_, '_, W> {
             let is_closure = self.closure_in(arg).is_some();
             if is_closure && last_other.is_some_and(|last| last > n) {
                 self.jump(self.first(arg));
-                let (closure, val) = self.reserve_closure();
+                let is_async = self.closure_in(arg).is_some_and(|(_, node)| node.is_async);
+                let (closure, val) = self.reserve_closure(is_async);
                 self.hold(val);
                 call.given += 1;
                 later.push(LateArg { n, arg, closure });
@@ -683,7 +684,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn walk_new_closure(&mut self, id: NodeId, node: ClosureNode, cx: Cx) -> Val {
         self.jump(self.first(id));
-        let (closure, made) = self.reserve_closure();
+        let (closure, made) = self.reserve_closure(node.is_async);
         let val = self.walk_closure(closure, id, node, cx.want);
         self.node_done(id, Val { ty: val.ty, ..made })
     }
@@ -697,8 +698,9 @@ impl<W: Door> Check<'_, '_, W> {
         let ret = if node.is_async { None } else { node.ret };
         let mut want = self.closure_params(closure, &pats, &tys, ret, !node.is_async);
         let block = node.is_async.then(|| {
-            let returns = node.ret.unwrap_or_else(|| self.sol.ty.var());
+            let returns = self.returns_of_async(closure, node.ret);
             let block = self.reserve_async(first, returns);
+            self.gives_async(closure, block.0);
             let takes = if node.is_move { Takes::ByValueIfAny } else { Takes::AsUsed };
             want = self.begin_async(block.0, first, takes, returns);
             self.take_closure_params(outer, &pats);

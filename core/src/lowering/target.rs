@@ -582,8 +582,8 @@ impl Target for Asked<'_, '_> {
     }
     fn call_by(&mut self, method: ids::FnId) -> By {
         match Door::text(self.fx.g, Door::func(self.fx.g, method).name) {
-            "call" => By::Shared,
-            "call_mut" => By::Mut,
+            "call" | "async_call" => By::Shared,
+            "call_mut" | "async_call_mut" => By::Mut,
             _ => By::Once,
         }
     }

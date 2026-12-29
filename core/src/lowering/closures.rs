@@ -41,6 +41,11 @@ impl Asked<'_, '_> {
             }
         }
         for (n, closure) in code.fns.iter().enumerate().skip(1) {
+            if let (Some(whole), Some(id)) = (closure.whole, rows[n - 1]) {
+                g.clos[id].whole.set(rows[whole.closure.index() - 1])
+            }
+        }
+        for (n, closure) in code.fns.iter().enumerate().skip(1) {
             let Some(id) = rows[n - 1] else { continue };
             let mut real = vec![];
             for capture in &closure.captures {
@@ -85,7 +90,11 @@ impl Asked<'_, '_> {
                 real,
                 tok: tok(n),
                 at: vec![],
-                lends: clo::Lends::No,
+                lends: if closure.whole.is_some_and(|whole| whole.lends) {
+                    clo::Lends::Kept
+                } else {
+                    clo::Lends::No
+                },
                 body: Body::default(),
                 why: [(NONE, 0); 2],
                 once: false,

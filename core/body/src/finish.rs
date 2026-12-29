@@ -95,6 +95,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         }
         self.copy_guards();
+        self.add_wholes();
         self.settle_drops();
         if self.is_refused() {
             return Some(self.refusal());
@@ -219,6 +220,7 @@ impl<W: Door> Check<'_, '_, W> {
                 signature.push(ret);
                 done.code.signature = signature;
             }
+            self.settle_whole(id);
             // What waits for it can go on, also what closures around this one ask.
             self.sol.settle();
         }
@@ -319,13 +321,11 @@ impl<W: Door> Check<'_, '_, W> {
                 let place = Place { local, from, len: way.len() as u32 };
                 self.s.out.places.push(place);
                 let ty = *self.place_types(place).last().expect("one at least");
-                holds.push(match by {
-                    By::Move => ty,
-                    by => self.sol.ty.make_ref(by == By::Mut, ty),
-                });
                 let place = PlaceId::new(self.s.out.places.len() - 1);
                 let copies = by == By::Move && self.sol.is_copy(ty) == Tri::Yes;
-                captures.push(Capture { place, by, copies });
+                let capture = Capture { place, by, copies };
+                holds.push(self.capture_type(&capture));
+                captures.push(capture);
                 // For the function around, the closure's making is a use.
                 if self.s.out.locals[local.index()].owner != done.parent
                     && let Some(parent) = &mut self.s.done[done.parent.index()]
@@ -342,6 +342,15 @@ impl<W: Door> Check<'_, '_, W> {
         done.code.captures = captures;
         self.s.done[id.index()] = Some(done);
         kind
+    }
+    /// The type of the field that a closure has for it.
+    pub fn capture_type(&mut self, capture: &Capture) -> Ty {
+        let place = self.s.out.places[capture.place.index()];
+        let ty = *self.place_types(place).last().expect("one at least");
+        match capture.by {
+            By::Move => ty,
+            by => self.sol.ty.make_ref(by == By::Mut, ty),
+        }
     }
     fn is_raw(&self, ty: Ty) -> bool {
         matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. })

@@ -750,6 +750,8 @@ pub struct Clo {
     // how many of those before it are in the same closure, or in none like it: a part of its name
     pub sibling: Told<u32>,
 
+    /// Of an `async` closure: the one that stands for it if it is called by value, or by the traits `Fn`.
+    pub whole: Told<Option<CloId>>,
     /// Of an `async` closure: does its future refer to what it holds?
     pub lends: Told<bool>,
     /// Of such a future: that closure, for which there is room behind the fields (`G::room`).
@@ -774,6 +776,7 @@ impl Clo {
             up: Told::new(None),
             asy: false,
             sibling: Told::new(0),
+            whole: Told::new(None),
             lends: Told::new(false),
             lent: Told::new(None),
         }
@@ -1607,7 +1610,7 @@ crate::zeroed! {
     Func { name module self_ty sig code params ret igt gt home b0 nb nig nib np has_self sized cabi win vari
         unsaf asyn inner konst track anon opaques intr inl imp gives abi vis feat }
     Impl { module gt lt ty_tok for_tok items n id neg part uns konst }
-    Clo { tok st caps inner at real kind params ret kept konst up asy within sibling lends lent }
+    Clo { tok st caps inner at real kind params ret kept konst up asy within sibling whole lends lent }
     Konst { name module self_ty tok ty state kind unsaf val obj scalar over holds igt home np b0 nb vis import tls }
     Alias { module tok ty state gt lt np bad dy }
     Trait { lang name module gt lt tok np f0 nf c0 nc t0 nt b0 ns na nb state sized auto uns konst spec }

@@ -56,7 +56,7 @@ impl Fx<'_> {
                 implying: false, nest: 0, said: false, never: NONE, ghost: false, gener: false, used: false,
                 stop: 0, behind: 0, whole: false, unsure: false, prom: false, repeats: false, over: false,
                     is_coro: false,
-                lend_ok: false, mutp: 0, lent_star: 0, half_or: 0, halfo: false, plain: false,
+                mutp: 0, lent_star: 0, half_or: 0, halfo: false, plain: false,
             }
             empty {
                 cheads kept ltl vars undo loopstack cx args hints opens asms again choice ends lents named temps reps anys

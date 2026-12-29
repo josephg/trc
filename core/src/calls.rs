@@ -271,6 +271,9 @@ impl G {
                 Some((CallBy::Fn, self.plist(&l), self.subst(f.ret, a)))
             }
             Tk::Closure(c, _) if self.clos[c].kind.peek().is_block() => None,
+            Tk::Closure(c, a) if let Some(whole) = self.clos[c].whole.get() => {
+                self.callable(self.intern(Tk::Closure(whole, a)))
+            }
             Tk::Closure(c, a) => {
                 let c = &self.clos[c];
                 let a = self.tuple_of(a);
@@ -279,6 +282,55 @@ impl G {
             Tk::Dyn(..) => self.dyn_call(t),
             Tk::App(..) if self.is_box(t) => self.callable(self.boxed(t)),
             _ => None,
+        }
+    }
+    /// Is it `AsyncFnOnce`, `AsyncFnMut` or `AsyncFn`?
+    pub fn async_rank(&self, tr: TraitId) -> Option<CallBy> {
+        match self.traits[tr].lang.get()? {
+            La::ASYNC_ONCE => Some(CallBy::FnOnce),
+            La::ASYNC_MUT => Some(CallBy::FnMut),
+            La::ASYNC_FN => Some(CallBy::Fn),
+            _ => None,
+        }
+    }
+    /// How a value of type `t` has the traits `AsyncFn` without an impl, as fns and closures do whose result is a
+    /// future: by which of them, what it takes, and what it gives if it is called by a trait of this rank.
+    pub fn async_callable(&self, t: Ty, by: CallBy) -> Option<(CallBy, Ty, Ty)> {
+        if mods(t) != 0 {
+            return None;
+        }
+        match self.tys[t] {
+            Tk::Closure(c, a) if self.clos[c].whole.get().is_some() && by != CallBy::FnOnce => {
+                let (c, a) = (&self.clos[c], self.tuple_of(a));
+                Some((c.kind.peek().call()?, self.subst(c.params.peek(), a), self.subst(c.ret.peek(), a)))
+            }
+            Tk::Closure(c, _) if self.clos[c].whole.get().is_some() => {
+                let (_, takes, gives) = self.callable(t)?;
+                Some((self.clos[c].kind.peek().call()?, takes, gives))
+            }
+            Tk::Closure(..) | Tk::FnDef(..) | Tk::FnPtr(..) => {
+                let (is, takes, gives) = self.callable(t)?;
+                self.holds(self.lang_trait(La::FUTURE)?.into(), gives, 0).then_some((is, takes, gives))
+            }
+            _ => None,
+        }
+    }
+    /// What a call by trait `tr` gives, one of the `AsyncFn` traits, if `args`, a type and what it takes, have that
+    /// without an impl.
+    pub fn called_async(&self, tr: TraitId, args: Ty) -> Option<Ty> {
+        let by = self.async_rank(tr)?;
+        let (t, takes) = self.pair(args);
+        let (is, own, gives) = self.async_callable(t, by)?;
+        (is >= by && own == takes).then_some(gives)
+    }
+    /// The type that a value of type `t` is taken for if it is called by value or by a trait `Fn`: see `Clo::whole`.
+    pub fn whole_closure(&self, t: Ty) -> Ty {
+        match self.itself(t) {
+            Some(Tk::Closure(c, a)) if mods(t) == 0 => match self.clos[c].whole.get() {
+                Some(whole) => self.intern(Tk::Closure(whole, a)),
+                None => t,
+            },
+            _ => t,
         }
     }
     /// The method that stands between the call of a value of type `t`, by the trait `by`, and the fn that this value is

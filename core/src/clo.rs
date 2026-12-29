@@ -287,7 +287,7 @@ impl Fx<'_> {
         } {
             return Pick::No;
         }
-        if tr != FNONCE && (!self.lend_ok && self.lending(x) || self.is_once(x)) {
+        if tr != FNONCE && (self.lending(x) || self.is_once(x)) {
             return Pick::No;
         }
         let want = self.pair(args).1;

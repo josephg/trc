@@ -59,7 +59,7 @@ pub(crate) struct Home {
 
 impl<T: Target> Pass<'_, T> {
     pub fn is_own(&self, local: usize) -> bool {
-        self.code.locals[local].owner == self.id
+        self.code.locals[local].owner == self.owner
     }
     pub fn way_of(&self, place: Named) -> &[Proj] {
         &self.code.projs[place.from as usize..][..place.len as usize]

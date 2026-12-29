@@ -485,6 +485,8 @@ impl FnCode {
             is_constant,
             coroutine,
             rests,
+            like,
+            whole,
         } = self;
         insts.clear();
         at.clear();
@@ -499,6 +501,7 @@ impl FnCode {
         required.clear();
         rests.clear();
         (*params, *kind, *closure, *begins, *is_constant, *coroutine) = (0, None, None, 0, false, None);
+        (*like, *whole) = (None, None);
     }
     /// How many drops only a flag can tell of.
     pub fn flags(&self) -> usize {
@@ -556,6 +559,19 @@ pub struct FnCode {
     /// it takes each time it is called is its only parameter, if it has one, and what it gives then is its result.
     pub coroutine: Option<Coroutine>,
     pub rests: Vec<Rest>,
+    /// It has the instructions and the locals of this one, but takes something else.
+    pub like: Option<ClosureId>,
+    /// Of an `async` closure.
+    pub whole: Option<WholeOf>,
+}
+
+/// The closure that stands for an `async` one if that is called by value or by the traits `Fn`: its coroutine takes
+/// along what the closure holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct WholeOf {
+    pub closure: ClosureId,
+    /// The coroutine of the first one refers to what the closure holds, which has to stay where it is as long.
+    pub lends: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]

@@ -536,7 +536,8 @@ impl<I: Items> Asker<'_, I> {
             }
             _ if !node.flags.any_of(ANY) => &[],
             Kind::Assoc(_) | Kind::Opaque(_) if !self.is_replaying() => &[],
-            Kind::Closure(_) | Kind::AsyncClosure(_) => &children[children.len() - 1..],
+            Kind::Closure(_) => &children[children.len() - 1..],
+            Kind::AsyncClosure(_) => &children[children.len() - 2..children.len() - 1],
             Kind::Coroutine(_) => &children[children.len() - OF_COROUTINE..],
             _ => &children[..],
         };

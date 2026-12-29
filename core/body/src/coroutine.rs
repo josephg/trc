@@ -8,7 +8,7 @@ use crate::emit::*;
 use crate::items::Qualities;
 use crate::pat::{PatId, PatOf};
 use crate::problem::Wrong;
-use crate::solve::{ClosureSig, Tri};
+use crate::solve::{ClosureSig, OfAsync, Tri, Whole};
 use crate::types::{ClosureItem, IntTy, Ty};
 
 use derust_traits::items::CoroutineKind;
@@ -25,6 +25,47 @@ pub struct Resting {
     brought: Option<LocalId>,
 }
 
+/// How the second form of an `async` closure differs from the first.
+pub struct WholeForm {
+    closure: ClosureId,
+    block: ClosureId,
+    /// What the coroutine takes.
+    takes: Vec<Capture>,
+    lends: bool,
+}
+impl FnCx {
+    /// The same instructions once more.
+    fn twin(&self) -> Box<FnCx> {
+        Box::new(FnCx {
+            id: self.id,
+            parent: self.parent,
+            code: self.code.clone(),
+            labels: self.labels.clone(),
+            events: self.events.clone(),
+            moved: self.moved.clone(),
+            outer_paths: self.outer_paths.clone(),
+            telling: self.telling.twin(),
+            ..FnCx::default()
+        })
+    }
+    /// It makes another coroutine now, of this type.
+    fn gives(&mut self, old: ClosureId, new: ClosureId, ty: Ty) {
+        for inst in &mut self.code.insts {
+            if inst.op == Op::Closure && inst.a == old.0 {
+                (inst.a, inst.ty) = (new.0, ty)
+            }
+        }
+        for event in &mut self.events {
+            if let What::Capture(of) = event
+                && *of == old
+            {
+                *of = new
+            }
+        }
+        *self.code.signature.last_mut().expect("its result") = ty
+    }
+}
+
 /// `Poll::Ready` and `Poll::Pending`.
 const READY: u32 = 0;
 const PENDING: u32 = 1;
@@ -34,24 +75,16 @@ impl<W: Door> Check<'_, '_, W> {
     /// its value.
     pub fn reserve_async(&mut self, at: u32, returns: Ty) -> (ClosureId, Val) {
         let id = self.next_closure();
-        let (kind, unit) = (CoroutineKind::Async, self.sol.ty.plain.unit);
-        let item = self.sol.door.new_coroutine(derust_traits::items::Coroutine {
-            kind,
-            is_movable: false,
-            hidden: Vec::new(),
-        });
-        self.sol.ty.a.own.push(Own::Coroutine(item));
+        let unit = self.sol.ty.plain.unit;
+        let holds_var = self.sol.ty.var();
+        let (item, ty) = self.new_async(returns, holds_var);
         let lang = self.sol.lang;
         let context = self.lang_type(lang.context, &[]);
         let context = self.sol.ty.make_ref(true, context);
         let gives = self.lang_type(lang.poll, &[returns]);
-        let holds_var = self.sol.ty.var();
-        let mut args = self.args_around();
-        args.extend([unit, unit, unit, returns, holds_var]);
-        let ty = self.sol.ty.mk(TermKind::Coroutine(item), &args);
         let params = self.sol.ty.make_tuple(&[context]);
         self.sol.s.closures.push(ClosureSig {
-            item: ClosureItem(item.0),
+            item,
             ty,
             kind_var: unit,
             sig_var: unit,
@@ -63,12 +96,110 @@ impl<W: Door> Check<'_, '_, W> {
             mentions: true,
             tok: self.place_of(at),
             has: Qualities::default(),
+            of_async: None,
         });
         self.s.done.push(None);
         let inst = self.emit_closure(ty, id);
         self.event(What::Capture(id));
         (id, self.value(ty, inst))
     }
+    /// The type of a coroutine that is not there yet.
+    fn new_async(&mut self, returns: Ty, holds: Ty) -> (ClosureItem, Ty) {
+        let item = self.sol.door.new_coroutine(derust_traits::items::Coroutine {
+            kind: CoroutineKind::Async,
+            is_movable: false,
+            hidden: Vec::new(),
+        });
+        self.sol.ty.a.own.push(Own::Coroutine(item));
+        let unit = self.sol.ty.plain.unit;
+        let mut args = self.args_around();
+        args.extend([unit, unit, unit, returns, holds]);
+        (ClosureItem(item.0), self.sol.ty.mk(TermKind::Coroutine(item), &args))
+    }
+    /// What an `async` closure is, before its text is read.
+    pub fn of_async(&mut self) -> OfAsync {
+        let (returns, kind, holds) = (self.sol.ty.var(), self.sol.ty.var(), self.sol.ty.var());
+        let (gives, gives_type) = self.new_async(returns, holds);
+        let item = self.sol.door.closure_at(self.body, self.here()).unwrap_or(ClosureItem(0));
+        OfAsync { returns, gives: None, whole: Whole { item, kind, gives, gives_type, holds } }
+    }
+    /// The type of the value of an `async` closure, for which `written` stands behind its `->`.
+    pub fn returns_of_async(&mut self, id: ClosureId, written: Option<Ty>) -> Ty {
+        let returns = self.sol.s.closures[id.index()].of_async.expect("it is one").returns;
+        if let Some(written) = written
+            && !self.sol.ty.try_unify(returns, written)
+        {
+            self.error_at(Wrong::Mismatch, self.sol.s.closures[id.index()].tok)
+        }
+        returns
+    }
+    pub fn gives_async(&mut self, id: ClosureId, block: ClosureId) {
+        self.sol.s.closures[id.index()].of_async.as_mut().expect("it is one").gives = Some(block)
+    }
+
+    /// What an `async` closure and its coroutine take is known: what the second ones do. See `OfAsync`.
+    pub fn settle_whole(&mut self, id: ClosureId) {
+        let sig = self.sol.s.closures[id.index()];
+        let Some(OfAsync { gives: Some(block), whole, .. }) = sig.of_async else { return };
+        let captures = |this: &Self, id: ClosureId| {
+            let done = this.s.done[id.index()].as_ref().expect("it has ended");
+            (done.code.captures.clone(), done.params.clone())
+        };
+        let (own, _) = captures(self, id);
+        let (taken, params) = captures(self, block);
+        // Does the coroutine refer to something that is in the closure itself, or that only one may lend at a time?
+        let is_in = |refers: &Capture| {
+            own.iter().any(|holds| holds.by != By::Ref && self.is_part(refers.place, holds.place))
+        };
+        let lends = taken.iter().any(|capture| capture.by != By::Move && is_in(capture));
+        let takes = if lends {
+            let is_param = |capture: &&Capture| params.contains(&self.s.out.places[capture.place.index()].local);
+            taken.iter().filter(is_param).chain(&own).copied().collect()
+        } else {
+            taken
+        };
+        let kind = sig.kind.expect("it was just told");
+        self.write_kind(whole.kind, if lends { ClosureKind::FnOnce } else { kind });
+        let mut holds = Vec::new();
+        for capture in &takes {
+            holds.push(self.capture_type(capture))
+        }
+        let tuple = self.sol.ty.make_tuple(&holds);
+        self.sol.ty.unify(whole.holds, tuple);
+        self.s.wholes.push(WholeForm { closure: id, block, takes, lends })
+    }
+    fn is_part(&self, part: PlaceId, of: PlaceId) -> bool {
+        let [part, of] = [part, of].map(|place| self.s.out.places[place.index()]);
+        let way = |place: Place| &self.s.out.projs[place.from as usize..][..place.len as usize];
+        part.local == of.local && way(part).starts_with(way(of))
+    }
+    /// The second closures have the instructions of the first; only what the coroutine takes is another, and so what
+    /// is dropped.
+    pub fn add_wholes(&mut self) {
+        for WholeForm { closure, block, takes, lends } in std::mem::take(&mut self.s.wholes) {
+            let sig = self.sol.s.closures[closure.index()];
+            let whole = sig.of_async.expect("it is one").whole;
+            let [new_block, new] = [0, 1].map(|n| ClosureId::new(self.s.done.len() + n));
+            for (id, item) in [(block, whole.gives), (closure, whole.item)] {
+                let mut done = self.s.done[id.index()].as_ref().expect("it has ended").twin();
+                done.code.like = Some(id);
+                let mut sig = ClosureSig { item, of_async: None, ..self.sol.s.closures[id.index()] };
+                if id == block {
+                    done.code.captures.clone_from(&takes)
+                } else {
+                    done.gives(block, new_block, whole.gives_type);
+                    if lends {
+                        (sig.kind, done.code.kind) = (Some(ClosureKind::FnOnce), Some(ClosureKind::FnOnce))
+                    }
+                }
+                self.sol.s.closures.push(sig);
+                self.s.done.push(Some(done))
+            }
+            let done = self.s.done[closure.index()].as_mut().expect("it has ended");
+            done.code.whole = Some(WholeOf { closure: new, lends })
+        }
+    }
+
     /// A type of core with these arguments behind its lifetimes.
     fn lang_type(&mut self, adt: crate::items::AdtId, types: &[Ty]) -> Ty {
         let lives = self.sol.adt(adt).generics.kinds.len() - types.len();
