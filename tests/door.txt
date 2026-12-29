@@ -1,4 +1,4 @@
-bodies = 12295
+bodies = 12323
 lacks AsyncBlock = 483
 lacks AsyncCall = 15
 lacks AsyncFn = 302
@@ -11,19 +11,19 @@ lacks ConstantByValue = 4
 lacks ConstantOfType = 26
 lacks DivisorByName = 15
 lacks ElementOfConstant = 5
-lacks EqBehindAngle = 4
+lacks EqBehindAngle = 6
 lacks FloatInRange = 3
 lacks ItemHidesVariable = 1
-lacks ItemsInInnerBlock = 50
+lacks ItemsInInnerBlock = 54
 lacks LetInGuard = 5
-lacks Macro = 2926
+lacks Macro = 2940
 lacks MacroOfModule = 26
 lacks NameInRange = 7
-lacks OpaqueResult = 473
+lacks OpaqueResult = 472
 lacks ParameterText = 5
 lacks PointerInConstant = 2
 lacks TryBlock = 11
-types = 62376910
+types = 62632203
 run/18_coercion_sites.rs: wrong: line 65, fn main: Mismatch
 run_bugs/bounds_nobody_meets.rs: wrong: line 36, fn release: NoSuchMember
 run_bugs/closure_behind_ref.rs: wrong: line 5, fn main: TypeNotKnown
@@ -62,7 +62,6 @@ run_surface/30_impl_in_traits.rs: wrong: line 29, fn all: NoSuchMember
 run_surface/55_try_any.rs: wrong: line 25, fn e: ImplNotKnown
 run_surface/60_raw_self.rs: wrong: line 6, fn both: NoSuchMember
 run_surface/64_trait_alias.rs: wrong: line 35, fn f: NoSuchMember
-run_surface/arguments_before_an_equals_sign.rs: wrong: line 16, fn otherwise: Syntax
 run_surface/bound_with_projection_valid.rs: wrong: line 2, fn go: TraitNotThere
 run_surface/call_by_supertrait_valid.rs: wrong: line 5, fn a: Mismatch
 run_surface/call_by_supertrait_valid.rs: wrong: line 6, fn b: NoSuchMember

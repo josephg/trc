@@ -132,7 +132,9 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                         self.x.module = module;
                         // Those of the body itself are known by its own scope.
                         if q != g.fns[self.f].body() {
-                            self.text.scopes.push((self.text.toks.len() as u32, g.scope_of_block(self.f, module)))
+                            self.text
+                                .scopes
+                                .push((self.text.toks.len() as u32, g.scope_of_block(self.f, module)))
                         }
                     }
                     self.sign(Kind::OpenBrace, q);
