@@ -210,6 +210,20 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn level(&self) -> Level {
         Level { sched: self.s.f.sched.len() as u32, lives: self.s.f.telling.lives.len() as u32 }
     }
+    /// How much of it belongs to the innermost scope.
+    pub fn level_within(&self) -> Level {
+        self.level().since(self.scope_level())
+    }
+    /// What the code between two levels has scheduled ends before what came since: it ran after that.
+    pub fn end_later(&mut self, levels: [Level; 2]) {
+        let base = self.scope_level();
+        let [from, to] = levels.map(|level| base.plus(level));
+        let turn = |from: u32, to: u32| (from as usize, (to - from) as usize);
+        let (at, count) = turn(from.sched, to.sched);
+        self.s.f.sched[at..].rotate_left(count);
+        let (at, count) = turn(from.lives, to.lives);
+        self.s.f.telling.lives[at..].rotate_left(count);
+    }
     /// How much there was when the innermost scope began.
     pub fn scope_level(&self) -> Level {
         self.s.f.marks.last().copied().unwrap_or_default()

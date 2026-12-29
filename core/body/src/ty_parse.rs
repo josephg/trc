@@ -572,13 +572,20 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         // `T::name(..)` and `T::NAME` are no types: the path goes on for whoever asked.
         let name = self.tape.toks[self.at + 1].sym;
-        let Some(is) = self.assoc_of(ty, name) else {
+        let Some((assoc, args)) = self.assoc_named(ty, name) else {
             return Ok(ty);
         };
         self.at += 2;
+        let is = self.assoc_with(assoc, args)?;
         self.assoc_after(is)
     }
-    pub fn assoc_of(&mut self, ty: Ty, name: Symbol) -> Option<Ty> {
+    /// `ty::name`, an associated type; the cursor is behind the name.
+    pub fn assoc_of(&mut self, ty: Ty, name: Symbol) -> Res<Option<Ty>> {
+        let found = self.assoc_named(ty, name);
+        found.map(|(assoc, args)| self.assoc_with(assoc, args)).transpose()
+    }
+    /// The associated type of this name, and the arguments of its trait.
+    fn assoc_named(&mut self, ty: Ty, name: Symbol) -> Option<(AssocId, Tys)> {
         let ty = if self.is_written.is_some() {
             self.sol.ty.a.terms.erase(ty)
         } else {
@@ -586,8 +593,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         };
         for (of, goal) in self.sol.bounds_on(ty) {
             if let Some((assoc, _)) = self.sol.door.trait_(of).assocs.iter().find(|a| a.0 == name).map(|a| (a.1, ())) {
-                let args = self.sol.ty.kids(goal);
-                return Some(self.associated(assoc, args));
+                return Some((assoc, self.sol.ty.kids(goal)));
             }
         }
         // `Self::Name` in an impl: the trait is known by the scope.
@@ -598,16 +604,18 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         let args = self.sol.ty.kids(trait_ref.1);
         let goal = self.sol.plain_inst(pattern, args);
-        let args = self.sol.ty.kids(goal);
-        Some(self.associated(assoc, args))
+        Some((assoc, self.sol.ty.kids(goal)))
     }
 
     fn assoc(&mut self, of: TraitId, args: &[Ty], name: Symbol) -> Res<Ty> {
         let (assoc, pattern) = self.sol.door.assoc_named(of, name).ok_or(Wrong::NoSuchAssocType)?;
         let args = self.sol.ty.make_list(args);
         let goal = self.sol.plain_inst(pattern, args);
-        // Its own parameters: lifetimes, and what is written.
-        let mut all = self.sol.ty.a.terms.children(goal).to_vec();
+        self.assoc_with(assoc, self.sol.ty.kids(goal))
+    }
+    /// The type itself. `args`: those of the trait. Its own parameters follow: lifetimes, and what is written.
+    pub fn assoc_with(&mut self, assoc: AssocId, args: Tys) -> Res<Ty> {
+        let mut all = self.sol.ty.list(args).to_vec();
         let own = self.sol.door.assoc_generics(assoc, all.len());
         let written = self.generic_args(&own, all.len())?;
         all.extend(written);

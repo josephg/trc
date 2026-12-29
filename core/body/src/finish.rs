@@ -269,6 +269,12 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.done[id.index()] = Some(done);
         kind
     }
+    fn is_raw(&self, ty: Ty) -> bool {
+        matches!(self.sol.ty.kind(ty), TyKind::Ptr { .. })
+    }
+    fn is_union(&mut self, ty: Ty) -> bool {
+        matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_union)
+    }
     /// What a use of a variable around a closure makes it take.
     fn taken(&mut self, place: PlaceId, how: How, is_move: bool) -> Taken {
         let place = self.s.out.places[place.index()];
@@ -303,9 +309,18 @@ impl<W: Door> Check<'_, '_, W> {
                 _ => By::Ref,
             },
         };
+        // To write through a raw pointer, it is only read.
+        if by == By::Mut && (0..way.len()).any(|i| way[i] == Proj::Deref && self.is_raw(types[i])) {
+            by = By::Ref
+        }
         // Until edition 2021 a closure takes whole variables.
         if self.sol.door.edition() < 2021 {
             way.clear()
+        }
+        // Neither what a raw pointer leads to is taken, nor a field of a union, as only `unsafe` code may name them.
+        // rustc: `restrict_precision_for_unsafe`.
+        if let Some(at) = (0..way.len()).find(|i| self.is_raw(types[*i]) || self.is_union(types[*i])) {
+            way.truncate(at)
         }
         // An element is not taken alone: all of the array is.
         if let Some(at) = way
@@ -384,25 +399,37 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     fn settle_operator(&mut self, late: LateBin) {
-        let LateBin { f, call, op, lhs, rhs, borrows, callee, fact, sides } = late;
+        let LateBin { f, call, op, lhs, rhs, callee, fact, sides } = late;
         if !self.is_scalar(lhs) || !self.is_scalar(rhs) {
             return;
         }
         let list = self.inst(f, call).a as usize;
-        let (a, b) = (self.s.out.lists[list], self.s.out.lists[list + 1]);
-        if let Some((x, y)) = borrows
-            && compares(op)
-        {
-            for (inst, ty) in [(x, lhs), (y, rhs)] {
-                let inst = self.inst(f, inst);
-                *inst = Inst { op: Op::Use, flags: 0, ty, a: Operand::copy(PlaceId(inst.a)).bits(), ..*inst };
-            }
+        let mut ops = [self.s.out.lists[list], self.s.out.lists[list + 1]];
+        if compares(op) {
+            ops = [(ops[0], lhs), (ops[1], rhs)].map(|(op, ty)| self.not_borrowed(f, op, ty))
         }
+        let [a, b] = ops;
         let inst = self.inst(f, call);
         *inst = Inst { op: Op::Bin, flags: op as u8, n: 0, a: a.bits(), b: b.bits(), ..*inst };
         self.forget_call(callee, fact);
         for side in sides {
             self.forget_adjust(side)
+        }
+    }
+
+    /// The value itself, of type `ty`, where a comparison has borrowed it.
+    fn not_borrowed(&mut self, f: ClosureId, by_ref: Operand, ty: Ty) -> Operand {
+        match by_ref.view() {
+            View::Const(at) => match self.s.out.consts[at.index()].1 {
+                Const::Ref(of) => Operand::constant(of),
+                _ => unreachable!("a reference to a constant is written so"),
+            },
+            View::Value(borrow) if by_ref != Operand::NOTHING => {
+                let inst = self.inst(f, borrow);
+                *inst = Inst { op: Op::Use, flags: 0, ty, a: Operand::copy(PlaceId(inst.a)).bits(), ..*inst };
+                by_ref
+            }
+            _ => by_ref,
         }
     }
 

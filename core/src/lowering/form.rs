@@ -73,7 +73,7 @@ impl From<Local> for li::Local {
     }
 }
 /// What `core/lower` has written goes into today's body. Lists change hands; those of `b` serve for the next one.
-pub(super) fn taken(b: &mut Body, x: &mut li::Body<InToday>) {
+pub(super) fn taken(g: &G, b: &mut Body, x: &mut li::Body<InToday>) {
     use std::mem::swap;
     let ty = back;
     swap(&mut b.insts, &mut x.insts);
@@ -90,14 +90,24 @@ pub(super) fn taken(b: &mut Body, x: &mut li::Body<InToday>) {
     swap(&mut b.bigcross, &mut x.far);
     b.gcalls = x.gcalls.iter().map(|c| (CallableBits::of_bits(c.0), c.1, c.2)).collect();
     b.gargs = x.gargs.iter().map(|t| ty(*t)).collect();
-    // Of a call of a parameter today's tables want another place, see `tell_method`.
-    let insts = &b.insts;
-    let is_value = |i: u32| {
+    // A fn with `#[track_caller]` that is called as a parameter sees the method of the trait, see `tell_method`.
+    let (insts, gcalls, gargs) = (&b.insts, &b.gcalls, &b.gargs);
+    let as_method = |i: u32| {
         let i = &insts[i as usize];
-        i.a & GENF != 0 && x.gcalls[(i.a & !GENF) as usize].0 == FCALL.bits()
+        let (what, first, count) = gcalls[(i.a & GENF != 0).then_some((i.a & !GENF) as usize)?];
+        let args = &gargs[first as usize..][..count as usize];
+        (what == FCALL).then_some(())?;
+        Some(g.place_of_method(*args.first()?, CallBy::of_tag(*args.get(2)?)?))
     };
-    let told = x.told.iter().filter(|at| at.kind != pn::MAY || !is_value(at.inst));
-    b.at = told.map(|at| At { i: at.inst, tok: at.token, kind: at.kind }).collect();
+    // Only of a call does the first operand say what is called.
+    let told = x
+        .told
+        .iter()
+        .map(|at| match (at.kind == pn::MAY).then(|| as_method(at.inst)).flatten() {
+            Some(tok) => At { i: at.inst, tok, kind: pn::MAY | crate::places::HERE },
+            None => At { i: at.inst, tok: at.token, kind: at.kind },
+        });
+    b.at = told.collect();
     swap(&mut b.due, &mut x.due);
     b.nodes = x
         .nodes

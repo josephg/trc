@@ -215,8 +215,11 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         if held == Operand::NOTHING {
             return Err(Not::Constant);
         }
-        // Only `union_end` says of such a place what it holds: the one field that was written.
-        if self.s.loose[local.index()] {
+        // `union_end` says what it holds: the one field that was written.
+        let ty = self.s.out.locals[local.index()].ty;
+        if self.s.loose[local.index()]
+            && matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_union)
+        {
             self.constant_of(held, &mut Vec::new())?;
             return Err(Not::Told(Missing::UnionInConstant));
         }

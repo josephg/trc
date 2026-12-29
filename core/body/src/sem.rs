@@ -10,7 +10,7 @@ use crate::items::*;
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::{Tri, Within};
 use crate::token::{Kind, Literal, Symbol, Tok};
-use crate::told::PathTo;
+use crate::told::{Level, PathTo};
 use crate::types::{IntTy, Ty, TyKind, Tys};
 use derust_traits::term::{Kind as TermKind, Primitive};
 
@@ -69,7 +69,6 @@ pub struct Binary {
     pub want: Want,
     out: Option<Ty>,
     rhs: Option<Ty>,
-    borrow: Option<InstId>,
     callee: Option<CalleeId>,
     first: u32,
     at: u32,
@@ -82,8 +81,10 @@ pub struct Binary {
 
 pub struct Indexed {
     val: Val,
-    borrow: Option<(InstId, Fact)>,
+    borrow: Option<(Option<InstId>, Fact)>,
     first: u32,
+    /// Where the index begins.
+    at: Position,
 }
 
 pub enum Assigned {
@@ -100,6 +101,8 @@ pub struct Target {
     /// Where its code begins and ends.
     at: Position,
     from: Position,
+    /// How much there was then, above what the innermost scope began with.
+    levels: [Level; 2],
 }
 pub struct OpAssign {
     side: Fact,
@@ -335,8 +338,7 @@ impl<W: Door> Check<'_, '_, W> {
                 && let Is::Op(op) = val.is
                 && let View::Const(c) = op.view()
                 && let (_, Const::Int(n)) = self.s.out.consts[c.index()]
-                && self.s.tape.kind(val.first) == Kind::Int
-                && val.first == val.last
+                && self.is_written_number(val.first, val.last)
             {
                 let op = self.constant(ty, Const::Int(n.wrapping_neg()));
                 return self.val(ty, Is::Op(op));
@@ -366,6 +368,12 @@ impl<W: Door> Check<'_, '_, W> {
         self.flush();
         self.hold(Val { ty, ..val });
         self.call_known(id, args, 1, ret, at)
+    }
+
+    /// Whether these tokens are a number, in parentheses or not.
+    fn is_written_number(&self, first: u32, last: u32) -> bool {
+        let around = (first..last).take_while(|at| self.s.tape.kind(*at) == Kind::OpenParen).count() as u32;
+        self.s.tape.kind(first + around) == Kind::Int && first + 2 * around == last
     }
 
     /// The function that a callee is, which was made as one.
@@ -427,7 +435,6 @@ impl<W: Door> Check<'_, '_, W> {
             want: Want::None,
             out: None,
             rhs: None,
-            borrow: None,
             callee: None,
             first: lhs.first,
             at,
@@ -447,7 +454,6 @@ impl<W: Door> Check<'_, '_, W> {
             let pl = self.place(lhs, None);
             let by_ref = self.borrow(Val { is: Is::Place(pl), ..lhs }, Borrow::Shared, None);
             if let Is::Op(op) = by_ref.is {
-                b.borrow = op.inst();
                 self.wait(op, by_ref.ty);
             }
         } else {
@@ -550,24 +556,17 @@ impl<W: Door> Check<'_, '_, W> {
                 b.side = self.fact_adjust(b.lhs_fact, crate::facts::Adjust::Ref);
                 let pl = self.place(val, None);
                 let by_ref = self.borrow(Val { is: Is::Place(pl), ..val }, Borrow::Shared, None);
-                if let Is::Op(op) = by_ref.is {
-                    b.borrow = op.inst()
-                }
                 self.hold(by_ref);
             }
         }
         let (want, out) = (b.rhs.expect("made with the callee"), b.out.expect("made with the callee"));
         let rhs = self.fit(rhs, want, false);
         let want = self.sol.ty.shallow(want);
-        let mut borrows = None;
         let mut sides = [b.side, Fact::None];
         if compares(b.op) {
             sides[1] = self.fact_adjust(rhs.fact, crate::facts::Adjust::Ref);
             let pl = self.place(Val { ty: want, ..rhs }, None);
             let by_ref = self.borrow(Val { ty: want, is: Is::Place(pl), ..rhs }, Borrow::Shared, None);
-            if let Is::Op(op) = by_ref.is {
-                borrows = b.borrow.zip(op.inst())
-            }
             self.hold(by_ref);
         } else {
             self.hold(rhs)
@@ -594,17 +593,9 @@ impl<W: Door> Check<'_, '_, W> {
         {
             // BACK: a call or built in, of types not yet known.
             if let Some(call) = call {
-                self.s.late.push(Late::Bin(LateBin {
-                    f: self.s.f.id,
-                    call,
-                    op: b.op,
-                    lhs,
-                    rhs,
-                    borrows,
-                    callee,
-                    fact,
-                    sides,
-                }))
+                self.s
+                    .late
+                    .push(Late::Bin(LateBin { f: self.s.f.id, call, op: b.op, lhs, rhs, callee, fact, sides }))
             }
         }
         self.value(out, Operand::result(call))
@@ -615,8 +606,10 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn is_place(&self, val: &Val) -> bool {
         val.place
     }
-    /// The left side is read; `at` is where its code began, `sign` the token of `=` or `op=`.
-    pub fn assign(&mut self, lhs: Val, op: Option<BinOp>, at: Position, sign: u32) -> (Assigned, Want) {
+    /// The left side is read; `begin` is where its code began, and how much there was then, `sign` the token of `=` or
+    /// `op=`.
+    pub fn assign(&mut self, lhs: Val, op: Option<BinOp>, begin: (Position, Level), sign: u32) -> (Assigned, Want) {
+        let (at, before) = begin;
         let ty = self.settle_if_open(lhs.ty);
         if !self.is_place(&lhs) {
             self.error(
@@ -646,7 +639,8 @@ impl<W: Door> Check<'_, '_, W> {
         let Some(op) = op else {
             self.end_label();
             let from = self.position();
-            return (Assigned::To { to: Target { pl, first, ty, at, from }, op: None }, self.hint(ty));
+            let levels = [before, self.level_within()];
+            return (Assigned::To { to: Target { pl, first, ty, at, from, levels }, op: None }, self.hint(ty));
         };
         let mut info = OpAssign {
             side: Fact::None,
@@ -678,7 +672,8 @@ impl<W: Door> Check<'_, '_, W> {
         }
         self.end_label();
         let from = self.position();
-        (Assigned::To { to: Target { pl, first, ty, at, from }, op: Some(info) }, want)
+        let levels = [before, self.level_within()];
+        (Assigned::To { to: Target { pl, first, ty, at, from, levels }, op: Some(info) }, want)
     }
     fn assign_callee(&mut self, op: BinOp, args: Tys) -> CalleeId {
         let of = op_trait(&self.sol.lang, op, true);
@@ -706,7 +701,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// `lhs = rhs`
     fn assign_plain(&mut self, to: Target, place: PlaceId, rhs: Val) {
-        let Target { pl, ty, at, from, .. } = to;
+        let Target { pl, ty, at, from, levels, .. } = to;
         let wrote = from.inst > at.inst;
 
         let rhs = self.fit(rhs, ty, false);
@@ -723,6 +718,7 @@ impl<W: Door> Check<'_, '_, W> {
                 op = self.emit_use(ty, op);
             }
             self.move_code(at, from);
+            self.end_later(levels);
         } else if drops && matches!(op.view(), View::Move(_)) {
             // `x = f(x)` in one: what is moved is out of the way before the old value is dropped.
             op = self.emit_use(ty, op);
@@ -926,7 +922,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// `val[`: goes to the type that has an index.
-    pub fn index(&mut self, val: Val, hold: Option<ScopeNo>) -> Option<Indexed> {
+    /// `is_plain`: the index is a name or a number, so nothing runs for it.
+    pub fn index(&mut self, val: Val, hold: Option<ScopeNo>, is_plain: bool) -> Option<Indexed> {
         let fact = val.fact;
         let first = val.first;
         let mut now = val;
@@ -936,7 +933,13 @@ impl<W: Door> Check<'_, '_, W> {
                 TyKind::Error => return None,
                 TyKind::Array(..) | TyKind::Slice(_) => {
                     let pl = self.place(now, hold);
-                    return Some(Indexed { val: Val { is: Is::Place(pl), ..now }, borrow: None, first });
+                    if !is_plain {
+                        // If it is a range, the array is borrowed here.
+                        self.flush_waits();
+                        self.end_label();
+                    }
+                    let at = self.position();
+                    return Some(Indexed { val: Val { is: Is::Place(pl), ..now }, borrow: None, first, at });
                 }
                 _ if self.sol.ty.is_open(now.ty) => {
                     self.error(Wrong::TypeNotKnown, first);
@@ -952,8 +955,9 @@ impl<W: Door> Check<'_, '_, W> {
                 let now = Val { is: Is::Place(pl), ..now };
                 let borrowed = self.fact_adjust(fact, crate::facts::Adjust::Ref);
                 let (inst, by_ref) = self.borrow_for_call(now, pl, hold);
-                self.wait(Operand::result(Some(inst)), by_ref.ty);
-                return Some(Indexed { val: now, borrow: Some((inst, borrowed)), first });
+                self.wait(Operand::result(inst), by_ref.ty);
+                let at = self.position();
+                return Some(Indexed { val: now, borrow: Some((inst, borrowed)), first, at });
             }
             match self.auto_deref(now, fact, hold) {
                 Some(next) => now = next,
@@ -964,11 +968,12 @@ impl<W: Door> Check<'_, '_, W> {
         None
     }
 
-    pub fn index_done(&mut self, base: Option<Indexed>, index: Val, hold: Option<ScopeNo>) -> Val {
-        Val { place: true, ..self.index_of(base, index, hold) }
+    /// `bracket`: the token `[`. A panic in a call of `index` tells its place.
+    pub fn index_done(&mut self, base: Option<Indexed>, index: Val, bracket: u32, hold: Option<ScopeNo>) -> Val {
+        Val { place: true, ..self.index_of(base, index, bracket, hold) }
     }
-    fn index_of(&mut self, base: Option<Indexed>, index: Val, hold: Option<ScopeNo>) -> Val {
-        let Some(Indexed { val, borrow, first }) = base else {
+    fn index_of(&mut self, base: Option<Indexed>, index: Val, bracket: u32, hold: Option<ScopeNo>) -> Val {
+        let Some(Indexed { val, mut borrow, first, at }) = base else {
             return self.error_val();
         };
         let ty = self.settle_if_open(index.ty);
@@ -998,7 +1003,15 @@ impl<W: Door> Check<'_, '_, W> {
                 return Val { ty: of, is: Is::Place(pl), ..val };
             }
             let fact = self.fact_adjust(val.fact, crate::facts::Adjust::Ref);
-            self.over_base = fact;
+            self.end_label();
+            let from = self.position();
+            let Is::Place(pl) = val.is else {
+                unreachable!("`index` made it one")
+            };
+            let (inst, by_ref) = self.borrow_for_call(val, pl, hold);
+            self.wait(Operand::result(inst), by_ref.ty);
+            borrow = Some((inst, fact));
+            self.move_late(at, from);
         }
         let of = self.sol.lang.index;
         let want = self.sol.ty.var();
@@ -1016,7 +1029,8 @@ impl<W: Door> Check<'_, '_, W> {
             Is::Place(pl) => pl.over,
             _ => None,
         };
-        self.over_call(val, Some(want), borrow.map(|(inst, fact)| (Some(inst), before, fact)), to, fact, hold)
+        self.told_at = bracket;
+        self.over_call(val, Some(want), borrow.map(|(inst, fact)| (inst, before, fact)), to, fact, hold)
     }
 
     // Calls.
@@ -1242,9 +1256,14 @@ impl<W: Door> Check<'_, '_, W> {
         last: u32,
         whole: bool,
     ) -> Option<Call> {
-        let ty = self.settle_if_open(recv.ty);
+        let mut ty = self.settle_if_open(recv.ty);
         if self.sol.ty.has_error(ty) {
             return None;
+        }
+        // rustc: `METHOD_CALL_ON_DIVERGING_INFER_VAR`.
+        if self.sol.ty.is_open(ty) && self.sol.comes_of_never(ty) {
+            self.sol.ty.unify(ty, self.sol.ty.plain.never);
+            ty = self.sol.ty.plain.never
         }
         let first = recv.first;
         let scope = self.scope_id();
@@ -1468,6 +1487,7 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// The first bound, whose type the second one has to have.
     pub fn range_from(&mut self, val: Val) -> Val {
+        let val = self.of_any(val);
         self.hold(val);
         val
     }

@@ -8,7 +8,7 @@ use crate::guards::GuardCopy;
 use crate::index::{Tape, END};
 use crate::items::*;
 use crate::nodes::NodeId;
-use crate::pat::{PatId, Pats};
+use crate::pat::{PatId, PatOf, Pats};
 use crate::paths::{PathId, Paths};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
@@ -58,8 +58,6 @@ pub struct LateBin {
     pub op: BinOp,
     pub lhs: Ty,
     pub rhs: Ty,
-    /// Of a comparison.
-    pub borrows: Option<(InstId, InstId)>,
     pub callee: CalleeId,
     pub fact: Option<CallFact>,
     pub sides: [Fact; 2],
@@ -352,6 +350,9 @@ pub struct Check<'w, 's, W> {
     pub at: u32,
     /// The token of the body that instructions come from now.
     pub src: u32,
+    /// Where the expression begins that instructions are written for; of a method call, the name of the method, and of
+    /// a call of `index`, the `[`. A panic in them tells this place.
+    pub told_at: u32,
     /// So many tokens are the body's own.
     own: u32,
     /// For the next of `overs`: the fact of what it borrows.
@@ -362,6 +363,8 @@ pub struct Check<'w, 's, W> {
     pub owns: bool,
     /// No struct literal may begin here, as in the condition of an `if`.
     pub no_struct: bool,
+    /// Whose pattern gets its types.
+    pub pat_of: PatOf,
 }
 
 impl<'w, 's, W: Door> Check<'w, 's, W> {
@@ -395,11 +398,13 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             facts,
             at: 0,
             src: 0,
+            told_at: 0,
             own,
             over_base: Fact::None,
             own_scope: None,
             owns: false,
             no_struct: false,
+            pat_of: PatOf::Other,
         };
         check.grow_symbols();
         check
@@ -501,7 +506,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let back = std::mem::replace(&mut self.at, from);
         let pat = self.read_pattern();
         let val = self.val(ty, Is::Place(Pl::of(local)));
-        self.bind_sure(pat, val);
+        self.bind_sure(pat, val, PatOf::Other);
         self.at = back;
         self.s.tape.truncate(size);
     }
@@ -907,6 +912,11 @@ pub trait TyLike {
 impl TyLike for Ty {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Ty {
         sol.ty.error()
+    }
+}
+impl TyLike for Option<Ty> {
+    fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
+        Some(sol.ty.error())
     }
 }
 impl TyLike for (Ty, Option<(TraitId, Vec<Ty>)>) {

@@ -9,6 +9,11 @@ use crate::target::{no, Intrinsic, Refused, Target};
 use derust_body::code::Operand;
 use derust_body::types::Tys;
 
+/// An argument, if the program has declared the fn as it is.
+fn nth(list: &[Operand], n: usize) -> Res<Operand> {
+    list.get(n).copied().ok_or(Refused::Intrinsic)
+}
+
 impl<T: Target> Pass<'_, T> {
     /// The value of a call, or `None` if its body has to be called.
     pub fn intrinsic(&mut self, what: Intrinsic, args: Tys, list: &[Operand], ret: RowId) -> Res<Option<Way>> {
@@ -31,7 +36,7 @@ impl<T: Target> Pass<'_, T> {
                 Way::One(self.w.raw(Out::SIZEOF, 0, ty, what, 0))
             }
             Intrinsic::Transmute => {
-                let value = self.operand(list[0])?;
+                let value = self.operand(nth(list, 0)?)?;
                 self.transmuted(value, ret)?
             }
             Intrinsic::Discriminant => {
@@ -41,7 +46,7 @@ impl<T: Target> Pass<'_, T> {
                 if !is_known && !is_wide && given.class != Class::Memory {
                     return Ok(None);
                 }
-                let value = self.operand(list[0])?;
+                let value = self.operand(nth(list, 0)?)?;
                 let at = self.one(value)?;
                 if is_known {
                     return Ok(Some(Way::One(self.w.one(Out::DISC, ty.ty, at, 0))));
@@ -69,7 +74,7 @@ impl<T: Target> Pass<'_, T> {
                 if matches!(given.form, Form::Slice | Form::Unsized) {
                     return no(Refused::Unsized);
                 }
-                let value = self.operand(list[0])?;
+                let value = self.operand(nth(list, 0)?)?;
                 let at = self.one(value)?;
                 match self.read(Place { spot: Spot::At(at, 0), row: ret }).way {
                     Way::Memory(at, offset) => {
@@ -84,7 +89,7 @@ impl<T: Target> Pass<'_, T> {
                 if given.class != Class::One || given.form != Form::Pointer {
                     return Ok(None);
                 }
-                let (pointer, by) = (self.operand(list[0])?, self.operand(list[1])?);
+                let (pointer, by) = (self.operand(nth(list, 0)?)?, self.operand(nth(list, 1)?)?);
                 let count = self.s.rows.row(by.row()?).ty;
                 if count != word && count != self.k.isize_ {
                     return no(Refused::DoesNotFit);
@@ -99,7 +104,7 @@ impl<T: Target> Pass<'_, T> {
                 if !is_number && !matches!(given.form, Form::Wide { .. }) {
                     return Ok(None);
                 }
-                let (left, right) = (self.operand(list[0])?, self.operand(list[1])?);
+                let (left, right) = (self.operand(nth(list, 0)?)?, self.operand(nth(list, 1)?)?);
                 self.operate(op, left, right)?
             }
         }))

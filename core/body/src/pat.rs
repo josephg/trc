@@ -10,7 +10,7 @@ use crate::items::*;
 use crate::path::Path0;
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Tri;
-use crate::token::{Kind, Literal, Symbol, Tok};
+use crate::token::{Kind, Literal, Mark, Symbol, Tok};
 use crate::types::{Ty, TyKind, Tys};
 use std::cmp::Ordering;
 
@@ -89,6 +89,16 @@ id_or_none!(PatId);
 pub struct PatList {
     from: u32,
     len: u32,
+}
+
+/// What a pattern belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PatOf {
+    /// A `let` without `else`: it tells how long an array is that is not known yet.
+    Let,
+    /// `(a, b) = ..`: the same, and it does not look behind references.
+    Assign,
+    Other,
 }
 
 /// Which field of the pattern around it a pattern is for.
@@ -387,6 +397,43 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
+    // What a value is taken apart by on the left of `=`.
+
+    /// `_` or `..`
+    pub fn pattern_word(&mut self, rest: bool, at: u32) -> PatId {
+        self.pat_node(if rest { Pat::Rest } else { Pat::Wild }, at)
+    }
+    /// A name for a place. `number`: how many places there are before it.
+    pub fn pattern_place(&mut self, number: usize, at: u32) -> PatId {
+        // The mark alone tells it from others: at `at` there may be something without a spelling.
+        let tok = Tok { sym: Symbol(0), mark: Mark::of_place(number), ..self.s.tape.tok(at) };
+        self.pat_node(Pat::Bind { tok, by_ref: None, mutable: false, sub: None, local: LocalId(0), how: None }, at)
+    }
+    pub fn pattern_items(&mut self, is_tuple: bool, all: &[PatId], at: u32) -> PatId {
+        let subs = self.s.pats.add_list(all);
+        self.pat_node(
+            if is_tuple {
+                Pat::Tuple { subs }
+            } else {
+                Pat::Slice { subs }
+            },
+            at,
+        )
+    }
+    /// A path, with what stands behind it in parentheses.
+    pub fn pattern_ctor(&mut self, path: Path0, subs: Option<&[PatId]>, at: u32) -> PatId {
+        let subs = subs.map(|all| (false, self.s.pats.add_list(all), false));
+        self.pat_of_path(path, subs, at, false)
+    }
+    pub fn pattern_struct(&mut self, path: Path0, fields: &[(Symbol, PatId)], rest: bool, at: u32) -> PatId {
+        for (name, sub) in fields {
+            self.s.pats[*sub].field = PatField::Named(*name)
+        }
+        let all: Vec<_> = fields.iter().map(|field| field.1).collect();
+        let subs = self.s.pats.add_list(&all);
+        self.pat_of_path(path, Some((true, subs, rest)), at, false)
+    }
+
     fn pat_lit(&mut self) -> Option<Lit> {
         let minus = self.eat(Kind::Minus);
         let tok = self.tok();
@@ -423,7 +470,7 @@ impl<W: Door> Check<'_, '_, W> {
         let path = self.read_path();
         self.no_struct = before;
         let single = self.at == start + 1;
-        let subs = match self.peek() {
+        let written = match self.peek() {
             Kind::OpenParen => Some((false, self.read_list(self.at), false)),
             Kind::OpenBrace => {
                 let close = self.s.tape.close(self.at);
@@ -435,18 +482,18 @@ impl<W: Door> Check<'_, '_, W> {
                         rest = true;
                         break;
                     }
-                    let field = self.tok();
-                    let sub = if matches!(self.peek_at(1), Kind::Colon) {
-                        self.next();
-                        self.next();
-                        self.read_pattern()
-                    } else {
-                        self.pat_bind()
-                    };
                     // Until the type is known, the field is its name.
-                    let name = match self.s.pats[sub].pat {
-                        Pat::Bind { tok, .. } if field.kind != Kind::Ident => tok.sym,
-                        _ => field.sym,
+                    let (name, sub) = if matches!(self.peek_at(1), Kind::Colon) {
+                        let field = self.tok();
+                        self.next();
+                        self.next();
+                        (field.sym, self.read_pattern())
+                    } else {
+                        let sub = self.pat_bind();
+                        let Pat::Bind { tok, .. } = self.s.pats[sub].pat else {
+                            unreachable!("made so")
+                        };
+                        (tok.sym, sub)
                     };
                     self.s.pats[sub].field = PatField::Named(name);
                     all.push(sub);
@@ -459,6 +506,11 @@ impl<W: Door> Check<'_, '_, W> {
             }
             _ => None,
         };
+        self.pat_of_path(path, written, start, single)
+    }
+
+    /// `subs`: what stands behind the path, `(named, subs, rest)`.
+    fn pat_of_path(&mut self, path: Path0, subs: Option<(bool, PatList, bool)>, start: u32, single: bool) -> PatId {
         let pat = match path {
             Path0::Def(Def::Variant(adt, variant), _) => Some((adt, variant)),
             Path0::Def(Def::Adt(adt), _) if !self.sol.adt(adt).is_enum => Some((adt, 0)),
@@ -499,9 +551,9 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.pats[node].broken = true;
             return node;
         };
+        let alone = subs.is_none();
         let (named, subs, rest) = subs.unwrap_or((false, PatList::default(), false));
         let shape = self.sol.adt(adt).variants[variant as usize].shape;
-        let alone = !named && subs.len == 0 && self.s.tape.kind(self.at - 1) != Kind::CloseParen;
         let wrong = match shape {
             Shape::Tuple if alone && single => Some(Wrong::BindsLikeStatic),
             Shape::Tuple if alone => Some(Wrong::NoPattern),
@@ -532,8 +584,9 @@ impl<W: Door> Check<'_, '_, W> {
     // Types.
 
     /// Gives a pattern its types, makes its variables, and declares their names.
-    pub fn type_pattern(&mut self, pat: PatId, ty: Ty) {
+    pub fn type_pattern(&mut self, pat: PatId, ty: Ty, of: PatOf) {
         let mut bound = Vec::new();
+        self.pat_of = of;
         self.type_pat(pat, ty, None, &mut bound);
         for Bound { tok, local, .. } in bound {
             self.declare(tok, local)
@@ -571,7 +624,7 @@ impl<W: Door> Check<'_, '_, W> {
                 // Its own type may be a reference.
                 | Pat::Const(..)
         );
-        if peels {
+        if peels && self.pat_of != PatOf::Assign {
             while let TyKind::Ref { mutable, to } = self.sol.ty.kind(ty) {
                 ty = self.settle_if_open(to);
                 derefs += 1;
@@ -613,7 +666,9 @@ impl<W: Door> Check<'_, '_, W> {
             Some(mutable) => self.sol.ty.make_ref(mutable, ty),
             None => ty,
         };
-        self.fact_bind(name, local_ty);
+        if self.s.tape.has_mark(name.mark) {
+            self.fact_bind(name, local_ty)
+        }
         let local = match bound.iter_mut().find(|b| (b.tok.sym, b.tok.mark) == (name.sym, name.mark)) {
             // Another alternative of `|` has made it, or else it is there twice.
             Some(known) => {
@@ -686,7 +741,13 @@ impl<W: Door> Check<'_, '_, W> {
             let seen = self.type_named(&all, fields, args, mode, bound);
             // A field that is not there hides that others are missing.
             let unknown = all.iter().any(|sub| !matches!(self.s.pats[*sub].field, PatField::At(_)));
-            if !rest && !unknown && seen.contains(&false) {
+            // Of a union one field is read, which is as much as there is.
+            let is_whole = if item.is_union {
+                all.len() == 1
+            } else {
+                rest || !seen.contains(&false)
+            };
+            if !is_whole && !unknown {
                 self.error_at(Wrong::PatternLeavesOutField, tok)
             }
         } else {
@@ -802,6 +863,11 @@ impl<W: Door> Check<'_, '_, W> {
         let all = self.subs(subs);
         let rest = all.iter().any(|s| self.is_rest(*s));
         let count = all.len() as u64 - u64::from(rest);
+        if self.pat_of != PatOf::Other && !rest && self.sol.ty.is_open(ty) {
+            let of = self.sol.ty.var();
+            let array = self.sol.ty.make_array(of, count);
+            self.sol.ty.unify(ty, array);
+        }
         let (of, len) = match self.sol.ty.kind(ty) {
             TyKind::Array(of, len) => (of, Some(len)),
             TyKind::Slice(of) => (of, None),
@@ -846,12 +912,18 @@ impl<W: Door> Check<'_, '_, W> {
 
     fn type_or(&mut self, subs: PatList, tok: u32, ty: Ty, mode: Option<bool>, bound: &mut Vec<Bound>) {
         let mut first: Option<Vec<(Tok, LocalId)>> = None;
-        let from = bound.len();
+        // What stands before this pattern, or in another alternative of one around it, is known to all alternatives.
+        // Each binds the same names, so those that one has made are found by the next.
+        let before: Vec<bool> = bound.iter().map(|name| name.here).collect();
+        let mut found = before.clone();
         for sub in self.subs(subs) {
-            // Each alternative binds the same names; those of the first are found by the others.
-            let mut own: Vec<Bound> = bound[from..].iter().map(|b| Bound { here: false, ..*b }).collect();
-            let had = own.len();
-            self.type_pat(sub, ty, mode, &mut own);
+            for (i, name) in bound.iter_mut().enumerate() {
+                name.here = before.get(i).is_some_and(|here| *here)
+            }
+            self.type_pat(sub, ty, mode, bound);
+            for (found, name) in found.iter_mut().zip(&*bound) {
+                *found |= name.here
+            }
             let mut names = Vec::new();
             self.names_of(sub, &mut names);
             match &first {
@@ -873,7 +945,9 @@ impl<W: Door> Check<'_, '_, W> {
                     }
                 }
             }
-            bound.extend_from_slice(&own[had..]);
+        }
+        for (i, name) in bound.iter_mut().enumerate() {
+            name.here = found.get(i).is_none_or(|here| *here)
         }
     }
 
@@ -1024,9 +1098,15 @@ impl<W: Door> Check<'_, '_, W> {
             }
             Pat::Const(id, args) => {
                 let value = self.constant(ty, Const::Item(id, args));
-                self.compare(BinOp::Eq, pl, value, ty, fail);
+                match self.sol.ty.kind(ty) {
+                    TyKind::Ptr { .. } | TyKind::FnPtr(_) => self.compare(BinOp::Eq, pl, value, ty, fail),
+                    _ if self.is_scalar(ty) => self.compare(BinOp::Eq, pl, value, ty, fail),
+                    _ => self.test_equal(ty, pl, value, fail),
+                }
             }
-            Pat::Bytes(sym) | Pat::Str(sym) => self.test_text(sym, pl, fail),
+            Pat::Bytes(sym) if let Some(of) = self.array_behind(ty) => self.test_bytes(sym, of, pl, fail),
+            Pat::Bytes(sym) => self.test_slice_of_bytes(sym, ty, pl, fail),
+            Pat::Str(sym) => self.test_text(sym, pl, fail),
             Pat::Ctor { adt, variant, subs, .. } => {
                 self.test_variant(adt, variant, pl, fail, variant_of);
                 self.test_parts(n, subs, pl, fail, row)
@@ -1040,17 +1120,79 @@ impl<W: Door> Check<'_, '_, W> {
             Pat::Or { subs, .. } => self.test_or(n, subs, pl, fail, variant_of, row),
         }
     }
+    /// The type of the elements, if this is a reference to an array.
+    fn array_behind(&self, ty: Ty) -> Option<Ty> {
+        let TyKind::Ref { to, .. } = self.sol.ty.kind(ty) else {
+            return None;
+        };
+        match self.sol.ty.kind(to) {
+            TyKind::Array(of, _) => Some(of),
+            _ => None,
+        }
+    }
+    /// `b"ab"` for a reference to an array is `&[b'a', b'b']`.
+    fn test_bytes(&mut self, sym: Symbol, of: Ty, pl: Pl, fail: LabelId) {
+        let literal = self.sol.door.literal_there(sym);
+        let Literal::ByteStr(bytes) = &*literal else {
+            unreachable!("lexed so")
+        };
+        let array = self.project(pl, Proj::Deref);
+        for (i, byte) in bytes.iter().enumerate() {
+            let part = self.project(array, Proj::At { index: i as u32, from_end: false });
+            let value = self.constant(of, Const::Int((*byte).into()));
+            self.compare(BinOp::Eq, part, value, of, fail);
+        }
+    }
+    fn test_slice_of_bytes(&mut self, sym: Symbol, slice_ref: Ty, pl: Pl, fail: LabelId) {
+        let place = self.place_id(pl);
+        self.note_use(pl, place, How::Read);
+        let literal = self.sol.door.literal_there(sym);
+        let Literal::ByteStr(bytes) = &*literal else {
+            unreachable!("lexed so")
+        };
+        let u8_ty = self.sol.ty.int(crate::types::IntTy::U8);
+        let array = self.sol.ty.make_array(u8_ty, bytes.len() as u64);
+        let array = self.sol.ty.make_ref(false, array);
+        let View::Const(of) = self.constant(array, Const::Str(sym)).view() else {
+            unreachable!("a constant is one")
+        };
+        let value = self.constant(slice_ref, Const::Coerce { coercion: Coercion::Unsize, of });
+        let slice = self.sol.ty.make(TyKind::Slice(u8_ty));
+        self.call_eq(slice, [Operand::copy(place), value], fail);
+    }
     fn test_text(&mut self, sym: Symbol, pl: Pl, fail: LabelId) {
-        let str = self.sol.ty.plain.str;
-        let args = self.sol.ty.make_list(&[str, str]);
+        let place = self.place_id(pl);
+        self.note_use(pl, place, How::Read);
+        let value = self.constant(self.sol.ty.plain.str_ref, Const::Str(sym));
+        self.call_eq(self.sol.ty.plain.str, [Operand::copy(place), value], fail);
+    }
+    /// By `PartialEq`: a constant in a pattern has a type that derives it. A reference is looked behind, as in rustc.
+    fn test_equal(&mut self, ty: Ty, pl: Pl, value: Operand, fail: LabelId) {
+        if let TyKind::Ref { to, .. } = self.sol.ty.kind(ty)
+            && !matches!(self.sol.ty.kind(to), TyKind::Ref { .. })
+        {
+            let place = self.place_id(pl);
+            self.note_use(pl, place, How::Read);
+            return self.call_eq(to, [Operand::copy(place), value], fail);
+        }
+        let View::Const(value) = value.view() else {
+            unreachable!("a constant is one")
+        };
+        let to = self.sol.ty.make_ref(false, ty);
+        let place = self.place_id(pl);
+        self.note_use(pl, place, How::Read);
+        let left = Operand::result(self.emit_borrow(Borrow::Shared, to, place));
+        let right = self.constant(to, Const::Ref(value));
+        self.call_eq(ty, [left, right], fail);
+    }
+    /// `sides`: references to two values of this type.
+    fn call_eq(&mut self, ty: Ty, sides: [Operand; 2], fail: LabelId) {
+        let args = self.sol.ty.make_list(&[ty, ty]);
         let of = self.sol.lang.eq;
         let id = self.sol.trait_fn(of, 0);
         let callee = self.new_callee(Callee::Fn { id, args, by: None });
         self.need_trait(of, args, Some(callee));
-        let place = self.place_id(pl);
-        self.note_use(pl, place, How::Read);
-        let value = self.constant(self.sol.ty.plain.str_ref, Const::Str(sym));
-        let list = self.list(&[Operand::copy(place), value]);
+        let list = self.list(&sides);
         let call = self.emit_call(self.sol.ty.plain.bool, callee, list, 2);
         self.unless(Operand::result(call), fail);
     }
@@ -1319,8 +1461,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// A pattern that has to fit: of `let`, a parameter, or `for`.
-    pub fn bind_sure(&mut self, pat: PatId, val: Val) {
-        self.type_pattern(pat, val.ty);
+    pub fn bind_sure(&mut self, pat: PatId, val: Val, of: PatOf) {
+        self.type_pattern(pat, val.ty, of);
         let ty = val.ty;
         self.s
             .exhaust
@@ -1332,11 +1474,12 @@ impl<W: Door> Check<'_, '_, W> {
     /// Binds; an alternative with bindings has to be found out first, though one is sure to fit.
     pub fn bind_or(&mut self, pat: PatId, pl: Pl) {
         if self.has_or(pat) {
+            // Made before anything is moved, so that what comes behind it knows what was.
+            let on = self.label();
             let fail = self.label();
             self.test(pat, pl, fail, &mut None, &[]);
             self.bind(pat, pl, When::All);
             if self.s.f.live {
-                let on = self.label();
                 self.goto(on);
                 self.put(fail);
                 self.emit_unreachable();

@@ -45,6 +45,11 @@ impl Tape {
         })
     }
 
+    /// Did the text or a macro write this, and not `Mark::of_place`?
+    pub fn has_mark(&self, mark: Mark) -> bool {
+        mark.index() <= self.expansions.len()
+    }
+
     pub fn kind(&self, at: u32) -> Kind {
         self.toks.get(at as usize).map_or(Kind::End, |t| t.kind)
     }

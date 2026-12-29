@@ -367,6 +367,11 @@ impl<'w, W: Items> Infer<'w, W> {
         }
     }
 
+    /// Did a `!` come to this open type?
+    pub fn is_marked_never(&self, ty: Ty) -> bool {
+        self.nevers.iter().any(|never| self.shallow(*never) == ty)
+    }
+
     /// Can a type of a declaration, with parameters, be this one? Quick, and `true` in doubt.
     pub fn fits(&self, pattern: Ty, ty: Ty) -> bool {
         self.a.may_fit(pattern, ty)

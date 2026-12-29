@@ -2,9 +2,12 @@
 
 use crate::ir::{self, Op as Out, Ref};
 use crate::lower::{Changed, Pass, Res, FLOAT};
-use crate::rows::{Class, Form, RowId, Tells};
+use crate::rows::{Class, Form, RowId, Tail, Tells};
 use crate::target::{no, Refused, Target};
 use derust_body::code::{Operand, Place as Named, PlaceId, Proj, View};
+
+/// Where the table of an object has its alignment.
+const ALIGN_IN_TABLE: u32 = 16;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Spot {
@@ -82,7 +85,7 @@ impl<T: Target> Pass<'_, T> {
         }
         let row = *self.s.rows.row(id);
         let spot = match row.class {
-            _ if matches!(row.form, Form::Slice | Form::Unsized) => return no(Refused::Unsized),
+            _ if row.tail != Tail::Sized => return no(Refused::Unsized),
             Class::Memory => Spot::At(self.w.new_memory(row.ty), 0),
             Class::One | Class::Two if in_memory => Spot::At(self.w.new_memory(row.ty), 0),
             Class::One => Spot::Registers(self.w.new_local(row.ty, 0)),
@@ -200,6 +203,14 @@ impl<T: Target> Pass<'_, T> {
             _ => self.w.two(Out::WSUB, self.k.usize_, a, b),
         }
     }
+    /// `at`, up to a multiple of `align`.
+    fn round_up(&mut self, at: Ref, align: Ref) -> Ref {
+        let one = self.w.number(1);
+        let less = self.minus(align, one);
+        let above = self.w.two(Out::WADD, self.k.usize_, at, less);
+        let mask = self.w.one(Out::NOT, self.k.usize_, less, 0);
+        self.w.two(Out::AND, self.k.usize_, above, mask)
+    }
     /// What a pointer or box leads to.
     fn behind(&mut self, place: Place) -> Res<Place> {
         let row = self.s.rows.inner(self.t, place.row)?;
@@ -228,24 +239,31 @@ impl<T: Target> Pass<'_, T> {
             return no(Refused::Packed);
         }
         let part = self.s.rows.field(self.t, place.row, variant, n)?;
-        let (class, form) = {
-            let row = self.s.rows.row(part.row);
-            (row.class, row.form)
-        };
+        let row = *self.s.rows.row(part.row);
         let spot = match place.spot {
-            _ if class == Class::Unit && !self.s.rows.row(part.row).drops => Spot::Nothing,
+            Spot::Long(at, length) if row.tail != Tail::Sized => {
+                if !of.laid {
+                    return no(Refused::Unsized);
+                }
+                let at = self.w.address(at, part.offset);
+                let at = match (row.tail, row.form) {
+                    (Tail::Slice, _) => at,
+                    // The offset is for what is known: the object may have to stand further on.
+                    (_, Form::Unsized) if self.t.is_object(row.ty) => {
+                        let align = self.w.load(self.k.usize_, length, ALIGN_IN_TABLE);
+                        self.round_up(at, align)
+                    }
+                    _ => return no(Refused::Unsized),
+                };
+                Spot::Long(at, length)
+            }
+            _ if row.class == Class::Unit && !row.drops => Spot::Nothing,
             Spot::At(at, offset) if of.laid => Spot::At(at, offset + part.offset),
             Spot::At(at, offset) => {
                 let at = self.w.address(at, offset);
                 Spot::At(self.w.one(Out::FIELD, of.ty, at, part.number), 0)
             }
-            Spot::Long(at, length) if of.laid => {
-                if matches!(form, Form::Slice | Form::Unsized) {
-                    Spot::Long(self.w.address(at, part.offset), length)
-                } else {
-                    Spot::At(at, part.offset)
-                }
-            }
+            Spot::Long(at, _) if of.laid => Spot::At(at, part.offset),
             Spot::Long(..) => return no(Refused::Unsized),
             Spot::Nothing => Spot::Nothing,
             Spot::Registers(_) => return no(Refused::NotInMemory),

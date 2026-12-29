@@ -154,6 +154,7 @@ impl Target for Asked<'_, '_> {
                 ty: out(ty),
                 form: Form::Other,
                 class: Class::Unit,
+                tail: Tail::Sized,
                 scalar: 0,
                 passing: Passing::Nothing,
                 laid: false,
@@ -218,6 +219,8 @@ impl Target for Asked<'_, '_> {
             }
         };
         let passing = match class {
+            // Also what an opaque type is, in a body that has no parameters of its own.
+            Class::Memory if fx.is_param(ty) => Passing::ByInstance,
             Class::Memory => match fx.moves(ty) {
                 Ty::NONE => Passing::ByInstance,
                 as_ if as_ == ty => Passing::ByAddress,
@@ -228,7 +231,25 @@ impl Target for Asked<'_, '_> {
             _ => Passing::ByAddress,
         };
         let scalar = if class == Class::One { fx.kind(ty) } else { 0 };
-        let row = Row { ty: out(ty), form, class, scalar, passing, laid, packed, drops: fx.nd(ty), count };
+        let tail = if !g.no_size(ty) {
+            Tail::Sized
+        } else if g.tail(ty) == crate::layouts::DYN_TAIL {
+            Tail::Object
+        } else {
+            Tail::Slice
+        };
+        let row = Row {
+            ty: out(ty),
+            form,
+            class,
+            tail,
+            scalar,
+            passing,
+            laid,
+            packed,
+            drops: fx.nd(ty),
+            count,
+        };
         Ok(row)
     }
     fn inner(&mut self, ty: li::Ty) -> Asks<li::Ty> {
@@ -240,6 +261,13 @@ impl Target for Asked<'_, '_> {
             Some(Tk::Array(of, _) | Tk::Slice(of)) => of,
             _ => g.boxed(ty),
         }))
+    }
+    fn ends(&mut self, sized: li::Ty, unsized_: li::Ty) -> (li::Ty, li::Ty) {
+        let (sized, unsized_) = self.fx.g.unsized_end(back(sized), back(unsized_));
+        (out(sized), out(unsized_))
+    }
+    fn is_object(&mut self, ty: li::Ty) -> bool {
+        self.fx.dynamic(back(ty))
     }
     fn is_mut(&mut self, pointer: li::Ty) -> bool {
         self.fx.g.deref(back(pointer)).0 == MUTREF
@@ -409,7 +437,8 @@ impl Target for Asked<'_, '_> {
     }
     fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body<InToday>) -> Asks<(u32, u32)> {
         let np = self.fx.cur.map_or(0, |f| self.fx.g.fns[f].np as u32);
-        let (c, args) = self.fx.const_of_lowered(np, back(ty), |b| form::taken(b, body));
+        let g = self.fx.g;
+        let (c, args) = self.fx.const_of_lowered(np, back(ty), |b| form::taken(g, b, body));
         Ok((c.bits(), args.bits()))
     }
     fn float(&mut self, text: Symbol, ty: li::Ty) -> Asks<i64> {

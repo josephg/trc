@@ -9,7 +9,7 @@ use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
     CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
-    Refused, Routine, Row, Target, Tells, Variant, Wanted,
+    Refused, Routine, Row, Tail, Target, Tells, Variant, Wanted,
 };
 use derust_traits::items::ParamKind;
 use derust_traits::{ids, term::Term};
@@ -188,13 +188,13 @@ impl<'g> Fx<'g> {
         let done = lowerer
             .lower(&mut asked, wanted)
             .map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
-        let lib = self.b.lib;
+        let (g, lib) = (self.g, self.b.lib);
         for (closure, written) in self.pclos.iter_mut().zip(&mut done.bodies[1..]) {
             closure.body.clear();
             closure.body.lib = lib;
-            form::taken(&mut closure.body, written);
+            form::taken(g, &mut closure.body, written);
         }
-        form::taken(&mut self.b, &mut done.bodies[0]);
+        form::taken(g, &mut self.b, &mut done.bodies[0]);
         // Its drops are decided.
         (self.dr, self.dead) = (false, true);
         if self.names_opaque_types() {

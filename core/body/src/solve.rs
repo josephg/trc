@@ -546,6 +546,20 @@ impl<'w, W: Door> Solver<'w, W> {
         self.open.waiting_for(&mut self.ty.a, var)
     }
 
+    /// Did a `!` come to this open type, or to one that is a subtype or supertype of it?
+    pub fn comes_of_never(&mut self, ty: Ty) -> bool {
+        // What waits for `ty` are also the questions of types so related to it.
+        self.ty.is_marked_never(self.ty.shallow(ty))
+            || self.waiting(ty).into_iter().any(|goal| {
+                let terms = &self.ty.a.terms;
+                terms.kind(goal) == TermKind::Subtype
+                    && terms
+                        .children(goal)
+                        .iter()
+                        .any(|side| self.ty.is_marked_never(self.ty.shallow(*side)))
+            })
+    }
+
     /// Was something bound or asked for since the last `settle`? If not, no type can be known better than then.
     #[inline]
     pub fn has_news(&self) -> bool {

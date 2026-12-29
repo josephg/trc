@@ -5,7 +5,7 @@ use crate::ir::{self, told, Body, Op as Out, Ref, Shape, Ty};
 use crate::order::Order;
 use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
-use crate::rows::{Class, Form, Passing, RowId, Rows};
+use crate::rows::{Class, Form, Passing, RowId, Rows, Tail};
 use crate::target::{no, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
@@ -269,7 +269,7 @@ impl<'a, T: Target> Pass<'a, T> {
         let row = *self.s.rows.row(id);
         let w = &mut self.w;
         let spot = match row.class {
-            _ if matches!(row.form, Form::Slice | Form::Unsized) => return no(Refused::Unsized),
+            _ if row.tail != Tail::Sized => return no(Refused::Unsized),
             Class::Unit => Spot::Nothing,
             Class::One | Class::Two => {
                 let local = w.new_local(if row.class == Class::Two { self.k.usize_ } else { row.ty }, 0);
@@ -810,11 +810,14 @@ impl<'a, T: Target> Pass<'a, T> {
             (Some((before, _)), Way::Memory(at, offset)) => self.w.load(self.k.usize_, at, offset + before),
             _ => return no(Refused::NotInMemory),
         };
+        // A struct loses the size of what it ends in.
+        let ends = self.t.ends(self.s.rows.row(sized).ty, self.s.rows.row(unsized_).ty);
+        let (sized, unsized_) = (self.s.rows.of_ty(self.t, ends.0)?, self.s.rows.of_ty(self.t, ends.1)?);
         let more = match (self.s.rows.row(sized).form, self.s.rows.row(unsized_).form) {
             (Form::Array | Form::OpenArray, Form::Slice) => self.length_of(sized),
-            // To another trait it is a step in the table, and a struct may end in what loses its size.
+            // To another trait it is a step in the table.
             (Form::Unsized | Form::Slice, _) | (_, Form::Slice) => return no(Refused::Unsize),
-            (_, Form::Unsized) => {
+            (_, Form::Unsized) if self.t.is_object(ends.1) => {
                 let both = self.t.tuple(&[self.s.rows.row(sized).ty, self.s.rows.row(unsized_).ty]);
                 self.w.raw(Out::FNADDR, 0, self.k.usize_, ir::TABLE, both.0)
             }

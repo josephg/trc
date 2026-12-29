@@ -26,7 +26,8 @@ impl<T: Target> Pass<'_, T> {
         let way = match what {
             Const::Int(n) => match row.form {
                 Form::Wide { .. } => self.wide_number(*n),
-                _ if row.class == Class::One => Way::One(self.w.number(*n as i64)),
+                // A literal may be too large for its type, where the lint is allowed.
+                _ if row.class == Class::One => Way::One(self.w.number(wrapped(*n as i64, row.scalar))),
                 _ => return no(Refused::DoesNotFit),
             },
             Const::Float(_) if row.form == Form::SoftFloat => return no(Refused::SoftFloat),

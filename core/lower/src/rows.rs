@@ -70,11 +70,22 @@ pub enum Form {
     Closure,
     Param,
 }
+/// Why a type has no size: by what it ends in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tail {
+    /// It has one.
+    Sized,
+    /// A slice or `str`: a pointer to it comes with a length.
+    Slice,
+    /// An object, and where the fields begin that end in it hangs on its table.
+    Object,
+}
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Row {
     pub ty: Ty,
     pub form: Form,
     pub class: Class,
+    pub tail: Tail,
     /// Of a scalar: log2(size) | signed << 2 | 8, and 16 of a float.
     pub scalar: u8,
     pub passing: Passing,

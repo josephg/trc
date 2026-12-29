@@ -230,6 +230,8 @@ pub struct Merge {
     pub plain: bool,
     pub join: Option<JoinId>,
     pub local: LocalId,
+    /// The value, while only one goes to the join. What comes of a single arm is a constant if that value is.
+    only: Option<Operand>,
     pub end: LabelId,
     /// Earlier values that a later one made into something that `Join::changes` cannot say.
     pub levels: Vec<(LabelId, LocalId, Ty, Adj)>,
@@ -787,8 +789,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
 
     /// `&val` for a call of `deref` or `index`, which may turn out to be `&mut val`. Of a constant the `&` lives for
-    /// ever, but the `&mut` is of the temporary `pl` that the constant was put in: see `for_writing`.
-    pub fn borrow_for_call(&mut self, val: Val, pl: Pl, hold: Option<ScopeNo>) -> (InstId, Val) {
+    /// ever, but the `&mut` is of the temporary `pl` that the constant was put in: see `for_writing`. In code that is
+    /// never reached there is no instruction.
+    pub fn borrow_for_call(&mut self, val: Val, pl: Pl, hold: Option<ScopeNo>) -> (Option<InstId>, Val) {
         self.flush_waits();
         let by_ref = self.borrow(val, Borrow::Shared, hold);
         let Is::Op(op) = by_ref.is else {
@@ -798,18 +801,20 @@ impl<'w, W: Door> Check<'w, '_, W> {
             let place = this.s.out.places[this.s.f.code.insts[inst.index()].a as usize];
             place.local == pl.local
         };
-        match op.view() {
-            // In code that is never reached there is none.
-            View::Value(inst) if op == Operand::NOTHING || own(self, inst) => (inst, by_ref),
-            _ => {
-                let op = self.emit_use(by_ref.ty, op);
-                let inst = op.inst().expect("it is reached, or there was no operand");
-                let place = self.place_id(pl);
-                self.tell_spot(place, val.first);
-                self.s.f.of_constants.push((inst, place));
-                (inst, Val { is: Is::Op(op), ..by_ref })
-            }
+        if !self.s.f.live {
+            return (None, by_ref);
         }
+        if let Some(inst) = op.inst()
+            && own(self, inst)
+        {
+            return (Some(inst), by_ref);
+        }
+        let op = self.emit_use(by_ref.ty, op);
+        let inst = op.inst().expect("this is reached");
+        let place = self.place_id(pl);
+        self.tell_spot(place, val.first);
+        self.s.f.of_constants.push((inst, place));
+        (Some(inst), Val { is: Is::Op(op), ..by_ref })
     }
     /// `*Deref::deref(&val)` or `*Index::index(&val, index)`; the operands of the index wait already.
     /// `borrowed`: what `&val` is, if it was written before.
@@ -829,7 +834,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             None => {
                 let pl = self.place(val, hold);
                 let (inst, _) = self.borrow_for_call(Val { is: Is::Place(pl), ..val }, pl, hold);
-                (Some(inst), pl.over, std::mem::replace(&mut self.over_base, Fact::None))
+                (inst, pl.over, std::mem::replace(&mut self.over_base, Fact::None))
             }
         };
         let mut ops = vec![Operand::result(borrow)];
@@ -1090,7 +1095,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
     /// Before edition 2024, temporaries of a block's value, and of what a `let` in a condition looks at, live as long
     /// as those of the expression around it. The innermost scope is that of such an expression, and `within` so many
-    /// scopes out is that around it. `tok`: where the expression begins.
+    /// scopes out is that around it. `tok`: one that says of which edition it is: where the
+    /// expression begins, or the end of the block.
     pub fn pass_temps_on(&mut self, within: usize, tok: u32) {
         if self.is_before_2024(tok)
             && let Some(outer) = self.scope().index().checked_sub(within)
@@ -1390,6 +1396,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             plain: true,
             join: None,
             local: LocalId(0),
+            only: None,
             end,
             levels: Vec::new(),
             failed: false,
@@ -1458,13 +1465,16 @@ impl<'w, W: Door> Check<'w, '_, W> {
         m.pushed += 1;
         m.facts.extend(val.fact);
         let ty = m.now.expect("set above");
+        // Noted also where it is never reached: a closure takes it all the same.
+        let op = self.use_val(val);
         if !self.s.f.live {
             return;
         }
-        let op = self.use_val(val);
         if self.sol.ty.shallow(ty) == self.sol.ty.plain.unit {
             return;
         }
+        let is_first = m.join.is_none() && m.levels.is_empty();
+        m.only = is_first.then_some(op);
         let join = match m.join {
             Some(join) => join,
             None => {
@@ -1517,6 +1527,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
         // It is read once, so it can be moved also if it could be copied.
         self.begin_life(m.local, None);
+        if let Some(op) = m.only {
+            self.s.holds[m.local.index()] = op
+        }
         let place = self.place_id(Pl::of(m.local));
         self.val(ty, Is::Op(Operand::moved(place)))
     }
