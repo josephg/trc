@@ -27,6 +27,7 @@ enum Around {
 pub(super) struct Unfolder<'a, 'g> {
     g: &'g G,
     x: &'a mut X<'g>,
+    f: FnId,
     text: &'a mut Text,
     marks: HashMap<Context, Mark>,
     /// How often a `cfg` has cut something out.
@@ -37,11 +38,11 @@ pub(super) struct Unfolder<'a, 'g> {
 }
 
 impl<'a, 'g> Unfolder<'a, 'g> {
-    /// Fills `text` with the tokens in `of`, those of a body in `module`, and those of the patterns of its parameters.
+    /// Fills `text` with the tokens in `of`, those of the body of `f`, and those of the patterns of its parameters.
     pub(super) fn unfold(
         g: &'g G,
         x: &'a mut X<'g>,
-        module: ModId,
+        f: FnId,
         of: Range<u32>,
         params: impl Iterator<Item = Range<u32>>,
         text: &'a mut Text,
@@ -49,9 +50,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         text.params.clear();
         text.toks.clear();
         text.expansions.clear();
+        text.scopes.clear();
         text.toks.reserve(of.len());
-        (x.module, x.live) = (module, 0);
-        let mut unfolder = Unfolder { g, x, text, marks: HashMap::new(), cuts: 0, other_names: false };
+        (x.module, x.live) = (g.fns[f].module, 0);
+        let mut unfolder = Unfolder { g, x, f, text, marks: HashMap::new(), cuts: 0, other_names: false };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
             unfolder.sign(Kind::End, 0);
@@ -128,6 +130,12 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                     let before = (self.x.module, self.x.live);
                     if let Some(module) = g.block_at(q) {
                         self.x.module = module;
+                        // Those of the body itself are known by its own scope.
+                        if q != g.fns[self.f].body() {
+                            self.text
+                                .scopes
+                                .push((self.text.toks.len() as u32, g.scope_of_block(self.f, module)))
+                        }
                     }
                     self.sign(Kind::OpenBrace, q);
                     let inner = if arms == Some(q) { Around::Arms } else { Around::Braces };

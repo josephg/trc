@@ -1,22 +1,24 @@
 AsyncBlock = 534
-AsyncCall = 59
+AsyncCall = 60
 AsyncFn = 300
 AttributeInBody = 9
 BindingModeUnderReference = 1
+Borrows = 9
 CStringLiteral = 4
-Cast = 19
+Cast = 20
 ComputedConstant = 9
-ConstBlock = 73
+ConstBlock = 74
 ConstFn = 191
 ConstantByValue = 4
-ConstantOfType = 36
+ConstantInMatch = 2
+ConstantOfType = 38
 DebugInfo = 3
 DivisorByName = 17
 DoesNotFit = 1
 ElementOfConstant = 5
-EqBehindAngle = 7
+EqBehindAngle = 9
 FloatInRange = 2
-ForeignFn = 159
+ForeignFn = 160
 ForeignFn a = 1
 ForeignFn abs = 6
 ForeignFn add = 2
@@ -24,8 +26,8 @@ ForeignFn answer = 1
 ForeignFn atexit = 1
 ForeignFn c = 1
 ForeignFn c2 = 1
-ForeignFn exit = 10
-ForeignFn f = 2
+ForeignFn exit = 11
+ForeignFn f = 3
 ForeignFn first = 1
 ForeignFn first_of = 1
 ForeignFn fputc = 1
@@ -43,7 +45,7 @@ ForeignFn out = 2
 ForeignFn plain = 1
 ForeignFn printf = 1
 ForeignFn pthread_create = 1
-ForeignFn putchar = 687
+ForeignFn putchar = 686
 ForeignFn puts = 3
 ForeignFn q = 2
 ForeignFn realloc = 1
@@ -58,85 +60,62 @@ ForeignFn wide = 2
 ForeignFn words = 1
 ForeignFn write = 1
 ItemHidesVariable = 1
-ItemsInInnerBlock = 50
-KnownLate = 17
+KnownLate = 18
 LetInGuard = 5
-Macro = 37
-MacroOfModule = 35
+Macro = 40
+MacroOfModule = 37
 NameInRange = 8
 NoSuchValue = 6
-NotAScalar = 8
 NotAType = 1
-NotCallable = 23
+NotCallable = 25
 Object = 44
 OpaqueResult = 421
 Packed = 11
 ParameterText = 5
-PointerInConstant = 6
+PointerInConstant = 8
 SuperLet = 54
 TryBlock = 13
 Unsize = 19
 Unsized = 5
-WideDiscriminant = 10
-taken = 15812
+WideDiscriminant = 11
+taken = 15932
 COMPILE-FAIL tests/run/18_coercion_sites.rs
 COMPILE-FAIL tests/run/dyn_types_told.rs
-COMPILE-FAIL tests/run_bugs/bounds_nobody_meets.rs
 COMPILE-FAIL tests/run_bugs/closure_behind_ref.rs
 COMPILE-FAIL tests/run_bugs/converted_on_return.rs
 COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 COMPILE-FAIL tests/run_bugs/for_output.rs
 COMPILE-FAIL tests/run_bugs/glued_equals_of_items.rs
 COMPILE-FAIL tests/run_bugs/inherent_sized.rs
-COMPILE-FAIL tests/run_bugs/items_of_lent_macro.rs
 COMPILE-FAIL tests/run_bugs/lazy_items.rs
-COMPILE-FAIL tests/run_bugs/macro_by_module_imported_in_block.rs
 COMPILE-FAIL tests/run_bugs/number_and_dot.rs
-COMPILE-FAIL tests/run_bugs/number_refs.rs
 COMPILE-FAIL tests/run_bugs/object_names_unbound_item.rs
-COMPILE-FAIL tests/run_bugs/own_bound_super.rs
 COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
-COMPILE-FAIL tests/run_bugs/programs_traits.rs
 COMPILE-FAIL tests/run_bugs/programs_types.rs
 COMPILE-FAIL tests/run_bugs/small_gaps3.rs
 COMPILE-FAIL tests/run_bugs/tail_projection.rs
 COMPILE-FAIL tests/run_bugs/trait_of_impl_around.rs
 COMPILE-FAIL tests/run_bugs/two_fn_bounds.rs
-COMPILE-FAIL tests/run_bugs/unit_variant_called.rs
-COMPILE-FAIL tests/run_bugs/vain_bounds.rs
-COMPILE-FAIL tests/run_bugs/vain_fields.rs
 COMPILE-FAIL tests/run_cfg/off_forms.rs
 COMPILE-FAIL tests/run_closures/13_more_infer.rs
 COMPILE-FAIL tests/run_closures/auto_traits_by_what_closures_return.rs
 COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
-COMPILE-FAIL tests/run_gaps/match_type_from_later_arm.rs
 COMPILE-FAIL tests/run_generics/04_paren_comma.rs
 COMPILE-FAIL tests/run_generics/deref_past_return.rs
 COMPILE-FAIL tests/run_generics/opaque_scope.rs
 COMPILE-FAIL tests/run_generics/probe_bounds.rs
 COMPILE-FAIL tests/run_libc/variadic_ptr.rs
-COMPILE-FAIL tests/run_linux/detected.rs
 COMPILE-FAIL tests/run_linux/win64.rs
-COMPILE-FAIL tests/run_opt/div_const.rs
-COMPILE-FAIL tests/run_opt/ranges.rs
-COMPILE-FAIL tests/run_opt/times.rs
 COMPILE-FAIL tests/run_surface/24_opaque_auto.rs
 COMPILE-FAIL tests/run_surface/30_impl_in_traits.rs
-COMPILE-FAIL tests/run_surface/53_fn_traits.rs
 COMPILE-FAIL tests/run_surface/55_try_any.rs
 COMPILE-FAIL tests/run_surface/60_raw_self.rs
-COMPILE-FAIL tests/run_surface/61_macro_expansion_items.rs
 COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 COMPILE-FAIL tests/run_surface/68_opaque_of_item.rs
 COMPILE-FAIL tests/run_surface/72_no_implicit_prelude.rs
-COMPILE-FAIL tests/run_surface/84_block_place.rs
-COMPILE-FAIL tests/run_surface/arguments_before_an_equals_sign.rs
-COMPILE-FAIL tests/run_surface/assoc_bounds.rs
-COMPILE-FAIL tests/run_surface/block_inner_attr.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_impls.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_inferred.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
-COMPILE-FAIL tests/run_surface/bound_with_projection_valid.rs
 COMPILE-FAIL tests/run_surface/box_never.rs
 COMPILE-FAIL tests/run_surface/call_by_supertrait_valid.rs
 COMPILE-FAIL tests/run_surface/call_of_changing_object_valid.rs

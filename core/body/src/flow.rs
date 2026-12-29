@@ -745,11 +745,10 @@ impl<W: Door> Check<'_, '_, W> {
                     let part = self.sol.ty.a.terms.child(ty, i);
                     match self.sol.ty.a.terms.kind(part) {
                         TermKind::DynTrait(d, count) => {
-                            let Some(kind) = self.fn_kind(d) else {
-                                continue;
-                            };
-                            let args = self.sol.ty.a.terms.child(part, 0);
-                            found.tell(kind, count, self.tuple_parts(args));
+                            let mut kids = vec![ty];
+                            kids.extend_from_slice(self.sol.ty.a.terms.children(part));
+                            let args = self.sol.ty.make_list(&kids);
+                            self.tell_expected(&mut found, d, args, count)
                         }
                         TermKind::DynAssoc(d, _) if self.is_fn_output(d) => {
                             found.ret = self.sol.ty.a.terms.children(part).last().copied()
@@ -772,10 +771,8 @@ impl<W: Door> Check<'_, '_, W> {
                     };
                     match ts.kind(inner) {
                         TermKind::Trait(d) => {
-                            if let Some(kind) = self.fn_kind(d) {
-                                let args = self.sol.ty.a.terms.child(inner, 1);
-                                found.tell(kind, count, self.tuple_parts(args));
-                            }
+                            let args = self.sol.ty.kids(inner);
+                            self.tell_expected(&mut found, d, args, count)
                         }
                         TermKind::Equal => {
                             let (alias, value) = (ts.child(inner, 0), ts.child(inner, 1));
@@ -796,6 +793,22 @@ impl<W: Door> Check<'_, '_, W> {
             _ => {}
         }
         found
+    }
+    /// What the bound `of`, with these arguments, says of a closure: it is a trait of fns, or one of those stands above
+    /// it.
+    fn tell_expected(&mut self, found: &mut Expected, of: TraitId, args: Tys, count: u16) {
+        if let Some(kind) = self.fn_kind(of) {
+            return found.tell(kind, count, self.tuple_parts(self.sol.ty.item(args, 1)));
+        }
+        for (above, pattern) in &self.sol.trait_(of).supers {
+            if let Some(kind) = self.fn_kind(*above) {
+                let goal = self.sol.plain_inst(*pattern, args);
+                let goal = self.sol.normal(goal);
+                self.flush();
+                let params = self.sol.ty.a.terms.child(goal, 1);
+                found.tell(kind, count, self.tuple_parts(params));
+            }
+        }
     }
     fn fn_kind(&self, of: TraitId) -> Option<ClosureKind> {
         let lang = self.sol.lang;

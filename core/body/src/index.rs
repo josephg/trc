@@ -1,5 +1,6 @@
 //! The tokens of a body and of what macros gave, with an index of the brackets.
 
+use crate::items::ScopeId;
 use crate::token::{Expansion, Kind, Mark, Symbol, Tok, NO_MARK};
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -22,6 +23,8 @@ pub struct Tape {
     /// Of what was indexed last: what stands in no bracket.
     pub top: Group,
     pub expansions: Vec<Expansion>,
+    /// See `Text::scopes`.
+    pub scopes: Vec<(u32, ScopeId)>,
     /// The highest number of a name that may be a variable, among all that was indexed.
     pub last_name: usize,
 }
@@ -34,7 +37,13 @@ impl Tape {
         self.group.clear();
         self.groups.clear();
         self.expansions.clear();
+        self.scopes.clear();
         self.last_name = 0;
+    }
+    /// Where names are looked up in the block that opens there, if it has items of its own.
+    pub fn scope_at(&self, open: u32) -> Option<ScopeId> {
+        let n = self.scopes.binary_search_by_key(&open, |scope| scope.0).ok()?;
+        Some(self.scopes[n].1)
     }
     /// Which names a name with this mark may mean: those with the same mark, then, if the macro is one of this body,
     /// those with the mark of its definition that stand before that, and so on.

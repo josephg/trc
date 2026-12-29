@@ -9,7 +9,7 @@ use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
     CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
-    Refused, Routine, Row, Tail, Target, Tells, Variant, Wanted,
+    Refused, Routine, Row, Tags, Tail, Target, Tells, Variant, Wanted,
 };
 use derust_traits::items::ParamKind;
 use derust_traits::{ids, term::Term};
@@ -37,6 +37,8 @@ pub enum NotTaken {
     ConstFn,
     /// Nobody tells yet which instruction belongs to which line.
     DebugInfo,
+    /// The program turns on an unstable feature that the new reader knows nothing of.
+    Feature(&'static str),
     Lacks(Missing),
     /// `core/lower` can't write it; if it has one, the name of the fn that it is about.
     Refused(Refused, String),
@@ -46,7 +48,13 @@ pub enum NotTaken {
     MacroOfModule,
     /// It has an error. Today's reader finds the words for it.
     Wrong(lc::Error),
+    /// The borrow checker refuses it. It still calls valid programs wrong now and then, so today's reader decides, and
+    /// has the words.
+    Borrows,
 }
+/// Unstable features whose rules are only in today's reader.
+const UNKNOWN_FEATURES: [&str; 4] = ["sized_hierarchy", "splat", "transmutability", "try_as_dyn"];
+
 /// Who has read the body that is in `Fx::b`.
 #[derive(Clone, PartialEq, Debug)]
 pub enum ReadBy {
@@ -117,10 +125,14 @@ impl<'g> Fx<'g> {
         if g.lines {
             return Err(NotTaken::DebugInfo);
         }
+        if let Some(feature) = UNKNOWN_FEATURES.into_iter().find(|name| g.feature(name)) {
+            return Err(NotTaken::Feature(feature));
+        }
         // An error in a declaration that the body names leaves by a panic. Then this one is not used again.
         let mut core = self.core.take().unwrap_or_else(|| {
             let mut reader = derust_body::Worker::new(g);
             reader.note_nothing();
+            reader.tell(derust_body::told::Tells::Scopes);
             Box::new(Core {
                 reader,
                 lowerer: Lowerer::default(),
@@ -130,7 +142,7 @@ impl<'g> Fx<'g> {
         });
         let open = fun.body();
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
-        unfold::Unfolder::unfold(g, &mut self.x, fun.module, open..g.behind_tree(open), params, &mut core.text)?;
+        unfold::Unfolder::unfold(g, &mut self.x, f, open..g.behind_tree(open), params, &mut core.text)?;
         let read = match core.reader.check_text(body, &mut core.text).verdict {
             lc::Verdict::Code(_) => Ok(()),
             lc::Verdict::Missing(what, _) => Err(NotTaken::Lacks(what)),
@@ -138,6 +150,11 @@ impl<'g> Fx<'g> {
         };
         let done = read.and_then(|()| {
             core.code = core.reader.take_code(std::mem::take(&mut core.code));
+            if !derust_borrows::check_at(g, &core.code, |n| core.reader.place(n)).is_empty() {
+                return Err(NotTaken::Borrows);
+            }
+            // Today's reader turns this on when it comes upon such a value.
+            self.drops_on();
             let before = (self.opqs, self.gener);
             let mut own;
             let lowerer = if fun.np == 0 {
@@ -176,7 +193,7 @@ impl<'g> Fx<'g> {
             Overflow::Checked
         };
         let (params, ret) = (&*body.generics.kinds, body.ret.erased);
-        let wanted = Wanted { code, params, ret, unwinds: self.unw, overflow };
+        let wanted = Wanted { code, params, ret, unwinds: self.unw, overflow, checks_pointers: self.ub };
         let types = crate::door::types::Types::new(self.g);
         let mut asked = Asked {
             fx: self,
@@ -224,9 +241,10 @@ impl<'g> Fx<'g> {
         in_body(&self.b) || self.pclos.iter().any(|closure| in_body(&closure.body))
     }
     /// An error that only the new reader has found: it stands, in plain words.
-    #[cold]
-    pub(super) fn only_core_refuses(&self, error: lc::Error) -> ! {
-        fail(error.at, format!("this is no valid Rust: {:?}", error.wrong))
+    pub(super) fn only_core_refuses(&self) {
+        if let ReadBy::Instead(NotTaken::Wrong(error)) = &self.read_by {
+            fail(error.at, format!("this is no valid Rust: {:?}", error.wrong))
+        }
     }
 }
 

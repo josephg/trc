@@ -117,6 +117,19 @@ impl What {
 
 /// All that is wrong, in the order of the text.
 pub fn check(door: &impl Door, body: BodyId, code: &Code) -> Vec<Fault> {
+    let toks = std::cell::OnceCell::new();
+    check_at(door, code, |n| {
+        let toks = toks.get_or_init(|| {
+            let mut toks = vec![];
+            door.tokens(&door.body(body).toks, &mut toks);
+            toks
+        });
+        toks.get(n as usize).or(toks.last()).map_or(0, |tok| tok.at)
+    })
+}
+/// The same for a body whose text is not the door's own, as its macros have been expanded. `place`: where the token of
+/// this number stands.
+pub fn check_at(door: &impl Door, code: &Code, place: impl Fn(u32) -> u32) -> Vec<Fault> {
     let mut faults = found(door.terms(), &[], code);
     if !faults.is_empty() {
         let endless = Types::new(door).endless_calls(code);
@@ -127,13 +140,11 @@ pub fn check(door: &impl Door, body: BodyId, code: &Code) -> Vec<Fault> {
     if faults.is_empty() {
         return vec![];
     }
-    let mut toks = vec![];
-    door.tokens(&door.body(body).toks, &mut toks);
     let in_text = |spot| match spot {
         Spot::Text(at) => at,
-        Spot::Token(n) | Spot::Place(_, n) => toks.get(n as usize).or(toks.last()).map_or(0, |tok| tok.at),
+        Spot::Token(n) | Spot::Place(_, n) => place(n),
     };
-    let told = |Found { what, place, by_pattern, at, moved }| Fault {
+    let told = |Found { what, place, by_pattern, at, moved }: Found| Fault {
         what,
         place,
         by_pattern,

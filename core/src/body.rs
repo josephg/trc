@@ -543,9 +543,7 @@ impl<'g> Fx<'g> {
         if self.g.growing.peek() && !self.of_lib() {
             self.endless_drops(fun.body());
         }
-        if let ReadBy::Instead(NotTaken::Wrong(error)) = self.read_by {
-            self.only_core_refuses(error);
-        }
+        self.only_core_refuses();
     }
     /// May what the `let` at `at` declares, an array of very many elements, be as big as it is?
     #[cold]

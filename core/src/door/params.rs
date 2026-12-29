@@ -1,5 +1,6 @@
 //! The parameters of items and what is asked of them.
 use super::*;
+use derust_traits::{solve::Pending, term::Flags};
 
 impl G {
     /// Of the lists at these `<`, names and kinds. `me`: the first is the `Self` of a trait.
@@ -157,6 +158,49 @@ impl G {
             }
         }
         all
+    }
+    /// The bounds in scope of a body, with what their associated types are, as in rustc: in an impl with `type Item =
+    /// u8` the bound `F: Fn(Self::Item)` is one on `Fn(u8)`. What can't be told, or hangs on a lifetime of a `for`,
+    /// stays.
+    pub(super) fn with_types_resolved(&self, mut clauses: Vec<Scheme>) -> Vec<Scheme> {
+        let t = self.answers();
+        let has_types = |c: &Scheme| t.terms.has(c.erased, Flags::ASSOC);
+        if !clauses.iter().any(has_types) {
+            return clauses;
+        }
+        let env = t.envs.add(&t.terms, clauses.clone());
+        let mut asker = Asker::new(self, Rules::Old, Mode::Check);
+        for clause in clauses.iter_mut().filter(|c| has_types(c)) {
+            // What `<T as Trait>::Item == u8` is about stays as it is.
+            let whole = clause.erased;
+            let about = match t.terms.kind(whole) {
+                Kind::Equal => Some(t.terms.children(whole)[0]),
+                _ => None,
+            };
+            let mut found = vec![];
+            asker.terms.visit(whole, &mut |part| {
+                let is_type = matches!(t.terms.kind(part), Kind::Assoc(_)) && Some(part) != about;
+                if is_type && !t.terms.has(part, Flags::SLOT) && !found.contains(&part) {
+                    found.push(part)
+                }
+                !is_type
+            });
+            let known: Vec<(Term, Term)> = found
+                .into_iter()
+                .filter_map(|part| {
+                    let mut open = vec![];
+                    let is = asker.normalize(part, &Pending::new(part, env), &mut open);
+                    (open.is_empty() && !is.is_local()).then_some((part, is))
+                })
+                .collect();
+            let new = asker
+                .terms
+                .map(whole, &mut |_, part, _| known.iter().find(|(old, _)| *old == part).map(|(_, new)| *new));
+            if !new.is_local() {
+                *clause = same(new)
+            }
+        }
+        clauses
     }
     pub(super) fn is_sized(&self, ty: Term) -> Option<Scheme> {
         let t = self.answers();

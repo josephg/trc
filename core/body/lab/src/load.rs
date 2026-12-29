@@ -486,6 +486,7 @@ fn fill(
             variadic: header.variadic,
             is_async: false,
             is_promotable: raw.promotable.contains(&ItemNumber(id.0)),
+            takes_consts_as_args: false,
             unstable: None,
             needs,
             sized,

@@ -1,5 +1,6 @@
 //! Tokens. They are plain: nothing here says where a bracket ends or what a name means.
 
+use crate::items::ScopeId;
 use derust_traits::term::Primitive;
 use rustc_hash::FxHashMap;
 
@@ -47,6 +48,8 @@ pub struct Text {
     /// The patterns of its parameters, each with a `Kind::End` behind it.
     pub params: Vec<Tok>,
     pub expansions: Vec<Expansion>,
+    /// The blocks that have items, by the token `{`, in order: where names in them are looked up.
+    pub scopes: Vec<(u32, ScopeId)>,
 }
 
 macro_rules! kinds {

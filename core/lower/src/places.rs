@@ -2,12 +2,10 @@
 
 use crate::ir::{self, Op as Out, Ref};
 use crate::lower::{Changed, Pass, Res, FLOAT};
+use crate::pointers::Access;
 use crate::rows::{Class, Form, RowId, Tail, Tells};
 use crate::target::{no, Refused, Target};
 use derust_body::code::{Operand, Place as Named, PlaceId, Proj, View};
-
-/// Where the table of an object has its alignment.
-const ALIGN_IN_TABLE: u32 = 16;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Spot {
@@ -101,7 +99,11 @@ impl<T: Target> Pass<'_, T> {
         self.s.homes[n] = Home { spot: Some(spot), row: Some(id), in_memory };
         Ok(Place { spot, row: id })
     }
+    /// Where a place is, for one who does not touch it.
     pub fn place(&mut self, id: PlaceId) -> Res<Place> {
+        self.place_for(id, Access::Named)
+    }
+    pub fn place_for(&mut self, id: PlaceId, access: Access) -> Res<Place> {
         let named = self.code.places[id.index()];
         let n = named.local.index();
         // Most places are a variable that has begun.
@@ -118,8 +120,25 @@ impl<T: Target> Pass<'_, T> {
             (capture, done) = self.captured(named)?;
             self.capture(capture)?
         };
-        for at in named.from + done..named.from + named.len {
-            place = self.go(place, self.code.projs[at as usize])?;
+        let code = self.code;
+        let steps = &code.projs[(named.from + done) as usize..(named.from + named.len) as usize];
+        // The raw pointer that led there, if only what is borrowed says whether it is a good one.
+        let mut lent_by = None;
+        for (n, step) in steps.iter().enumerate() {
+            let is_raw = self.checks_pointers && *step == Proj::Deref && self.t.is_raw(self.s.rows.row(place.row).ty);
+            place = self.go(place, *step)?;
+            if is_raw && let Spot::At(pointer, 0) = place.spot {
+                if steps[n + 1..].contains(&Proj::Deref) {
+                    self.check_pointer(pointer, place, Access::Value)
+                } else if access == Access::Lent {
+                    lent_by = Some(pointer)
+                } else {
+                    self.check_pointer(pointer, place, access)
+                }
+            }
+        }
+        if let Some(pointer) = lent_by {
+            self.check_pointer(pointer, place, Access::Lent)
         }
         Ok(place)
     }
@@ -218,7 +237,7 @@ impl<T: Target> Pass<'_, T> {
             (Form::Box { offset, wide }, Spot::At(at, before)) => {
                 let first = self.w.load(self.k.usize_, at, before + offset);
                 if wide {
-                    Way::Two(first, self.w.load(self.k.usize_, at, before + offset + 8))
+                    Way::Two(first, self.w.load(self.k.usize_, at, before + offset + self.k.word_size()))
                 } else {
                     Way::One(first)
                 }
@@ -250,7 +269,8 @@ impl<T: Target> Pass<'_, T> {
                     (Tail::Slice, _) => at,
                     // The offset is for what is known: the object may have to stand further on.
                     (_, Form::Unsized) if self.t.is_object(row.ty) => {
-                        let align = self.w.load(self.k.usize_, length, ALIGN_IN_TABLE);
+                        // It stands behind the drop and the size.
+                        let align = self.w.load(self.k.usize_, length, 2 * self.k.word_size());
                         self.round_up(at, align)
                     }
                     _ => return no(Refused::Unsized),
@@ -322,7 +342,7 @@ impl<T: Target> Pass<'_, T> {
                 Class::One => Way::One(self.w.load(ty, at, offset)),
                 Class::Two => {
                     let first = self.w.load(self.k.usize_, at, offset);
-                    Way::Two(first, self.w.load(self.k.usize_, at, offset + 8))
+                    Way::Two(first, self.w.load(self.k.usize_, at, offset + self.k.word_size()))
                 }
                 Class::Memory => Way::Memory(at, offset),
             },
@@ -342,11 +362,11 @@ impl<T: Target> Pass<'_, T> {
                 Ok(value)
             }
             View::Copy(place) => {
-                let place = self.place(place)?;
+                let place = self.place_for(place, Access::Value)?;
                 Ok(self.read(place))
             }
             View::Move(id) => {
-                let place = self.place(id)?;
+                let place = self.place_for(id, Access::Value)?;
                 let value = self.read(place);
                 self.is_moved(id)?;
                 Ok(value)
@@ -410,7 +430,7 @@ impl<T: Target> Pass<'_, T> {
             (Spot::At(at, offset), Way::One(r)) => self.w.store(ty, at, offset, r),
             (Spot::At(at, offset), Way::Two(a, b)) => {
                 self.w.store(word, at, offset, a);
-                self.w.store(word, at, offset + 8, b);
+                self.w.store(word, at, offset + self.k.word_size(), b);
             }
             (Spot::At(at, offset), Way::Memory(from, before)) => {
                 if class != Class::Memory {
@@ -433,7 +453,7 @@ impl<T: Target> Pass<'_, T> {
         }
     }
     pub fn store(&mut self, id: PlaceId, value: Value) -> Res<()> {
-        let place = self.place(id)?;
+        let place = self.place_for(id, Access::Value)?;
         self.write(place, value)?;
         self.is_there(id)
     }
@@ -442,7 +462,7 @@ impl<T: Target> Pass<'_, T> {
 
     /// `Op::Variant`: looks at what tells the variant, once for all that ask.
     pub fn variant(&mut self, x: derust_body::code::Inst) -> Res<()> {
-        let place = self.place(PlaceId(x.a))?;
+        let place = self.place_for(PlaceId(x.a), Access::Value)?;
         let row = *self.s.rows.row(place.row);
         if row.form != Form::Enum {
             return no(Refused::NoSuchPart);

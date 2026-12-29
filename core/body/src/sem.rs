@@ -350,10 +350,6 @@ impl<W: Door> Check<'_, '_, W> {
         match self.sol.ty.kind(ty) {
             TyKind::Error => return self.error_val(),
             TyKind::Never => return val,
-            _ if self.sol.ty.is_open(ty) => {
-                self.error(Wrong::TypeNotKnown, val.first);
-                return self.error_val();
-            }
             _ => {}
         }
         let of = if not { self.sol.lang.not } else { self.sol.lang.neg };
@@ -367,7 +363,21 @@ impl<W: Door> Check<'_, '_, W> {
         let ret = self.sol.norm(out, args);
         self.flush();
         self.hold(Val { ty, ..val });
-        self.call_known(id, args, 1, ret, at)
+        if !self.sol.ty.is_open(ty) {
+            return self.call_known(id, args, 1, ret, at);
+        }
+        let callee = self.new_callee(Callee::Fn { id, args, by: None });
+        self.need_trait(of, args, Some(callee));
+        let fact = self.fact_call(id, args, at, self.at - 1);
+        let list = self.unwait_list(1);
+        let call = self.emit_call(ret, callee, list, 1);
+        // BACK: a call or built in, of a type not yet known.
+        if let Some(call) = call {
+            self.s
+                .late
+                .push(Late::Un(LateUn { f: self.s.f.id, call, not, ty, callee, fact }))
+        }
+        self.value(ret, Operand::result(call))
     }
 
     /// Whether these tokens are a number, in parentheses or not.
@@ -578,14 +588,19 @@ impl<W: Door> Check<'_, '_, W> {
         let call = self.emit_call(out, callee, list, 2);
         let lhs = self.settle_if_open(b.lhs);
         let rhs = self.settle_if_open(want);
-        if self.built_in(b.op, lhs, rhs) {
-            // rustc: `enforce_builtin_binop_types`.
+        let number = |this: &Self, ty: Ty| match this.sol.ty.kind(ty) {
+            TyKind::Ref { mutable: false, to } => this.sol.ty.shallow(to),
+            _ => ty,
+        };
+        let (left, right) = (number(self, lhs), number(self, rhs));
+        if self.built_in(b.op, left, right) {
+            // rustc: `enforce_builtin_binop_types`, also behind references.
             let shifts = matches!(b.op, BinOp::Shl | BinOp::Shr);
             if !shifts {
-                self.sol.ty.try_unify(rhs, lhs);
+                self.sol.ty.try_unify(right, left);
             }
             if !compares(b.op) {
-                self.sol.ty.try_unify(out, lhs);
+                self.sol.ty.try_unify(out, left);
             }
         }
         if (self.sol.ty.open_var(lhs).is_some() || self.is_scalar(lhs))
@@ -887,8 +902,9 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let ty = self.sol.ty.shallow(val.ty);
         let scope = self.scope_id();
+        let edition = self.sol.door.edition_at(name.at);
         let code = match self.sol.ty.kind(ty) {
-            _ if index.is_none() && self.sol.method(ty, name.sym, scope).is_ok() => Wrong::MethodAsField,
+            _ if index.is_none() && self.sol.method(ty, name.sym, scope, edition).is_ok() => Wrong::MethodAsField,
             TyKind::Int(_) | TyKind::Var(_) | TyKind::Bool | TyKind::Char => Wrong::NoFieldOfNumber,
             _ => Wrong::NoFieldOfType,
         };
@@ -1267,7 +1283,8 @@ impl<W: Door> Check<'_, '_, W> {
         }
         let first = recv.first;
         let scope = self.scope_id();
-        let found = match self.sol.method(ty, name.sym, scope) {
+        let edition = self.sol.door.edition_at(name.at);
+        let found = match self.sol.method(ty, name.sym, scope, edition) {
             Ok(found) => found,
             Err(why) => {
                 self.sol.s.fresh.clear();
@@ -1367,14 +1384,16 @@ impl<W: Door> Check<'_, '_, W> {
                 && matches!(call.to, To::Callee(n)
                     if matches!(self.s.out.callees[n.index()], Callee::Closure { .. } | Callee::Value))
                 || matches!(call.to, To::Callee(n) if matches!(self.s.out.callees[n.index()], Callee::Value));
-            self.error(
-                if is_closure {
-                    Wrong::ClosureArgCount
-                } else {
-                    Wrong::ArgCount
-                },
-                call.first,
-            );
+            let takes_consts = matches!(call.to, To::Callee(n)
+                if matches!(self.s.out.callees[n.index()], Callee::Fn { id, .. }
+                    if self.sol.func(id).takes_consts_as_args));
+            if takes_consts {
+                self.error(Missing::ConstantAsArgument, call.first)
+            } else if is_closure {
+                self.error(Wrong::ClosureArgCount, call.first)
+            } else {
+                self.error(Wrong::ArgCount, call.first)
+            }
             self.unwait_many(count);
             return Val { ty: call.ret, ..self.error_val() };
         }

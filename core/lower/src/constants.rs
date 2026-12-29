@@ -181,6 +181,7 @@ impl<T: Target> Pass<'_, T> {
             pinned: false,
             overflow: Overflow::Wraps,
             is_constant: true,
+            checks_pointers: false,
             t: &mut *self.t,
             s: &mut *self.s,
             k: self.k,
@@ -341,7 +342,8 @@ impl<T: Target> Pass<'_, T> {
                 let (object, length) = self.t.text(*text)?;
                 addresses.push((offset, object));
                 if let Some(length) = length {
-                    put(offset + 8, length as i64, 8);
+                    let word = self.k.word_size();
+                    put(offset + word, length as i64, word as usize);
                 }
             }
             Const::Ref(inner) => {

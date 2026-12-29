@@ -85,6 +85,8 @@ pub struct Answers {
     defaults: Found<(Defaults, u32), Option<Scheme>>,
     in_scope: Found<body::WithName, Vec<ids::TraitId>>,
     bodies: Table<body::Entered>,
+    /// By the module of the block.
+    blocks_in_bodies: Table<body::Scope>,
     /// The number of the next closure; 0 is none. Nothing that is written hangs on which one gets which.
     closures: AtomicU32,
 }
@@ -187,6 +189,7 @@ impl Answers {
             defaults: Found::new(),
             in_scope: Found::new(),
             bodies: Table::new(),
+            blocks_in_bodies: Table::new(),
             closures: AtomicU32::new(1),
         })
     }

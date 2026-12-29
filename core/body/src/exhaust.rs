@@ -92,6 +92,18 @@ impl<W: Door> Check<'_, '_, W> {
         self.lower(n).is_apart()
     }
 
+    /// Does it name a constant? One of a number only fits this number, but it is not looked up here either.
+    pub fn has_named_value(&self, n: PatId) -> bool {
+        match self.s.pats[n].pat {
+            Pat::Const(..) => true,
+            Pat::Bind { sub, .. } => sub.is_some_and(|sub| self.has_named_value(sub)),
+            Pat::Ref { sub, .. } => self.has_named_value(sub),
+            Pat::Ctor { subs, .. } | Pat::Tuple { subs } | Pat::Slice { subs } | Pat::Or { subs, .. } => {
+                self.s.pats.list(subs).iter().any(|sub| self.has_named_value(*sub))
+            }
+            _ => false,
+        }
+    }
     /// It fits whatever comes.
     fn takes_all(&self, n: PatId) -> bool {
         match self.s.pats[n].pat {

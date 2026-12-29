@@ -266,6 +266,10 @@ pub mod told {
     pub const DIVIDE_BY_ZERO: u32 = 9;
     pub const REMAINDER_BY_ZERO: u32 = 10;
     pub const INDEX: u32 = 12;
+    pub const NULL: u32 = 20;
+    pub const NULL_LENT: u32 = 21;
+    pub const MISALIGNED: u32 = 22;
+    pub const NO_VARIANT: u32 = 23;
     /// No panic: a fn with `#[track_caller]` is called; or it may be one.
     pub const CALL: u32 = 24;
     pub const MAYBE_CALL: u32 = 25;

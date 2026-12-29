@@ -674,7 +674,14 @@ impl<'w, W: Door> Check<'w, '_, W> {
             self.sol.ty.make_ref(mutable, val.ty)
         };
         let is = match val.is {
-            Is::Behind(op, ty) if !raw && (!mutable || self.leads_to_mut(op, ty)) => Is::Op(op),
+            // `&*p` of a raw pointer stays a borrow: whether the pointer is a good one may be checked there.
+            Is::Behind(op, from)
+                if !raw
+                    && !matches!(self.sol.ty.kind(from), TyKind::Ptr { .. })
+                    && (!mutable || self.leads_to_mut(op, from)) =>
+            {
+                Is::Op(op)
+            }
             // Of `&mut`, only the empty array lives for ever.
             Is::Op(op)
                 if (!mutable
@@ -967,7 +974,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
             now = self.borrow(now, kind, hold);
         }
         if let Some(coercion) = adj.last {
-            let same = coercion == Coercion::Unsize && self.is_dyn_behind(now.ty);
+            let same = coercion == Coercion::Unsize
+                && self.object_behind(now.ty).is_some_and(|of| self.object_behind(to) == Some(of));
             self.fact_adjust(
                 fact,
                 match coercion {
@@ -978,7 +986,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
                     Coercion::UnsafePointer => Adjust::UnsafePointer,
                 },
             );
-            // From `dyn T` to `dyn T`, nothing changes.
+            // From `dyn T + Send` to `dyn T`, nothing changes.
             now = if same {
                 Val { ty: to, ..now }
             } else {
@@ -987,11 +995,16 @@ impl<'w, W: Door> Check<'w, '_, W> {
         }
         now
     }
-    fn is_dyn_behind(&self, ty: Ty) -> bool {
-        match self.sol.ty.kind(ty) {
-            TyKind::Ref { to, .. } => matches!(self.sol.ty.kind(to), TyKind::Dyn(..)),
-            TyKind::Adt(_, tys) if tys.len > 0 => matches!(self.sol.ty.kind(self.sol.ty.item(tys, 0)), TyKind::Dyn(..)),
-            _ => false,
+    /// The trait of the object that this pointer or box leads to. `Some(None)`: an object with none but auto traits.
+    fn object_behind(&self, ty: Ty) -> Option<Option<TraitId>> {
+        let behind = match self.sol.ty.kind(ty) {
+            TyKind::Ref { to, .. } | TyKind::Ptr { to, .. } => to,
+            TyKind::Adt(_, tys) if tys.len > 0 => self.sol.ty.item(tys, 0),
+            _ => return None,
+        };
+        match self.sol.ty.kind(behind) {
+            TyKind::Dyn(of, _) => Some(of),
+            _ => None,
         }
     }
     /// It is of a variable of a function around this one: how it is used tells what is captured.

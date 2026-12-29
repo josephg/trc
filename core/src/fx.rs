@@ -30,7 +30,7 @@ mod convert;
 mod emit;
 #[path = "lowering.rs"]
 pub mod lowering;
-use lowering::{NotTaken, ReadBy};
+use lowering::ReadBy;
 #[path = "reading.rs"]
 mod reading;
 pub use reading::BodyForm;

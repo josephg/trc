@@ -9,6 +9,7 @@ use crate::{
     places::pn,
     pre::{CHECKED, NOCHK},
 };
+use derust_lower::Tags;
 
 impl Fx<'_> {
     /// The checks of a fn of another crate, as in rustc: those for raw pointers are where that crate has them, and
@@ -245,37 +246,21 @@ impl Fx<'_> {
             }
         }
     }
-    /// `e`, or if that says nothing what is at `d`, comes from a `transmute` with the type arguments `gv`: if it is an
-    /// enum, is it of one of its variants?
-    #[cold]
-    #[inline(never)]
-    pub(super) fn enum_ok(&mut self, e: E, d: Dst, gv: u32) -> E {
+    /// What tells the variants of the enum `to`, if it can be told here, when a value of type `from` becomes one.
+    pub(super) fn valid_tags(&self, from: Ty, to: Ty) -> Tags {
         let g = self.g;
-        let (from, to) = (self.sh(self.ltl[gv as usize]), self.sh(self.ltl[gv as usize + 1]));
-        if self.cmode {
-            self.never_read(to);
-        }
-        if !self.ub
-            || self.cmode
-            || self.kctx
-            || self.dead
-            || !self.conc(to)
-            || mods(to) != 0
-            || self.adt_of(to).is_none_or(|a| !g.adts[a].is_enum())
-        {
-            return e;
+        if !self.conc(to) || mods(to) != 0 || self.adt_of(to).is_none_or(|a| !g.adts[a].is_enum()) {
+            return Tags::Any;
         }
         let lx = g.lx(to);
-        let z = self.imm(0);
         if lx.un {
-            if !self.conc(from) || !g.lx(from).un {
-                self.chk(op::CHKIDX, z, z, pn::ENUM);
-            }
-            return e;
+            // Another check tells of a value that nobody can have.
+            let is_told = self.conc(from) && g.lx(from).un;
+            return if is_told { Tags::Any } else { Tags::None };
         }
         let enc = lx.enc;
         if enc.one != NONE || enc.kind & MIXW != 0 || g.layout(to).size == 0 {
-            return e;
+            return Tags::Any;
         }
         let lg = enc.kind & 3;
         // The runs of values that it may have.
@@ -298,27 +283,51 @@ impl Fx<'_> {
         } else {
             match lx.niche {
                 Some(n) if n.off == enc.off && n.lg == lg as u32 => vec![(n.lo, n.hi)],
-                _ => return e,
+                _ => return Tags::Any,
             }
         };
         if runs.iter().any(|r| r.1.wrapping_sub(r.0) & all == all) {
+            return Tags::Any;
+        }
+        Tags::Runs { at: enc.off, kind: lg, runs }
+    }
+    /// `e`, or if that says nothing what is at `d`, comes from a `transmute` with the type arguments `gv`: if it is an
+    /// enum, is it of one of its variants?
+    #[cold]
+    #[inline(never)]
+    pub(super) fn enum_ok(&mut self, e: E, d: Dst, gv: u32) -> E {
+        let g = self.g;
+        let (from, to) = (self.sh(self.ltl[gv as usize]), self.sh(self.ltl[gv as usize + 1]));
+        if self.cmode {
+            self.never_read(to);
+        }
+        if !self.ub || self.cmode || self.kctx || self.dead {
             return e;
         }
+        let (at, lg, runs) = match self.valid_tags(from, to) {
+            Tags::Any => return e,
+            Tags::None => {
+                let z = self.imm(0);
+                self.chk(op::CHKIDX, z, z, pn::ENUM);
+                return e;
+            }
+            Tags::Runs { at, kind, runs } => (at, kind, runs),
+        };
         let u = t::U8.nth(lg as u32);
         let (e, x) = match e.v() {
             V::S(v) if g.layout(to).size == 1 << lg => (e, self.retype(v, to, u)),
             V::S(_) => {
                 let e = self.temp(e);
                 let V::L(p, o) = e.v() else { return e };
-                (e, self.load(u, p, o + enc.off))
+                (e, self.load(u, p, o + at))
             }
-            V::L(p, o) | V::M(p, o) => (e, self.load(u, p, o + enc.off)),
-            V::Done if d.p != NOREF => (e, self.load(u, d.p, d.off + enc.off)),
+            V::L(p, o) | V::M(p, o) => (e, self.load(u, p, o + at)),
+            V::Done if d.p != NOREF => (e, self.load(u, d.p, d.off + at)),
             _ => return e,
         };
         let mut c = NOREF;
         for (lo, hi) in runs {
-            let (l, n) = (self.imm(wrap(lo as i64, lg)), self.imm(wrap((hi.wrapping_sub(lo) & all) as i64, lg)));
+            let (l, n) = (self.imm(wrap(lo as i64, lg)), self.imm(wrap(hi.wrapping_sub(lo) as i64, lg)));
             let y = if lo == 0 { x } else { self.bin(op::WSUB, u, x, l) };
             let is = self.bin(op::LE, u, y, n);
             c = if c == NOREF {

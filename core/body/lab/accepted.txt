@@ -10,14 +10,16 @@
 # temporaries end by the rules of the edition. As many are right as before, and tests/lowering.py runs programs with them.
 # Then the places that panics name (`FnCode::at`), what a closure takes under raw pointers, texts and constants in patterns, and `(a, b) = ..`, which is a
 # pattern now, as in rustc. As many are right as before. Where code is never reached, what `deref` and `index` lend is no instruction.
-bstr@1.12.1 29f598496957c489
-hashbrown@0.17.2 ce28c85df716253a
-serde_json@1.0.157 f84080c0715669ca
-itertools@0.15.0 2b5c610cc567e695
-time@0.3.55 a8f16d4f5a5eb641
-rayon@1.12.0 7373b1c89255ceb0
-clap_builder@4.6.7 31e6ea662c59b048
-serde_core@1.0.230 cd5655ad554666c4
-regex_automata@0.4.19 d3482937f9b37f93
-syn@3.0.12 ba3654bdb75083fb
-tokio@1.54.1 568b5847209b9878
+# Then the borrow stays in `&*p` of a raw pointer, for the check that it is a good one; and an open type to which only a `!` came is `!` in every
+# edition.
+bstr@1.12.1 289d4afcf902687d
+hashbrown@0.17.2 6c2a7170ab3781d0
+serde_json@1.0.157 c73ab05566fcaedd
+itertools@0.15.0 8ad16d59a9a1ba80
+time@0.3.55 5487606cf6a4a21c
+rayon@1.12.0 8f81c8726d5055ea
+clap_builder@4.6.7 241cbb19eebfe93a
+serde_core@1.0.230 9d92a764129df6d4
+regex_automata@0.4.19 19ceb1089dcf8631
+syn@3.0.12 08ae33c7781e543e
+tokio@1.54.1 05cb1f010ccf4ff2

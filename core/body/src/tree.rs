@@ -127,6 +127,9 @@ impl<W: Door> Check<'_, '_, W> {
         let around = std::mem::replace(&mut self.told_at, at);
         let val = self.walk_node(id, cx);
         self.told_at = around;
+        if !matches!(self.node(id), Node::Block { .. } | Node::Group(_)) {
+            self.value_at = at
+        }
         val
     }
     fn walk_node(&mut self, id: NodeId, cx: Cx) -> Val {
@@ -551,13 +554,25 @@ impl<W: Door> Check<'_, '_, W> {
         }
         id
     }
+    /// A unit struct or variant. It is no function, but its value may be called by its impl of `Fn`.
+    fn is_whole_value(&mut self, path: &Path0) -> bool {
+        let (adt, variant) = match path {
+            Path0::Def(Def::Adt(adt), _) => (*adt, 0),
+            Path0::Def(Def::Variant(adt, variant), _) => (*adt, *variant),
+            _ => return false,
+        };
+        let item = self.sol.adt(adt);
+        item.variants
+            .get(variant as usize)
+            .is_some_and(|variant| variant.shape == Shape::Unit)
+    }
     /// A path that is called, and is no value that can be.
-    fn names_function(&self, path: &Path0) -> bool {
+    fn names_function(&mut self, path: &Path0) -> bool {
         let is_value = matches!(
             path,
             Path0::Local(_) | Path0::Missing | Path0::Error | Path0::Def(Def::Const(_) | Def::ConstParam(_), _)
         );
-        !is_value && !self.is_const_member(path)
+        !is_value && !self.is_const_member(path) && !self.is_whole_value(path)
     }
 
     /// The closure that an argument is, in brackets or not.

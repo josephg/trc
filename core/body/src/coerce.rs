@@ -88,6 +88,7 @@ impl Round {
 struct Way {
     steps: Vec<Step>,
     ended: bool,
+    edition: u32,
 }
 #[derive(Clone, Copy)]
 pub struct Step {
@@ -447,10 +448,11 @@ impl<W: Door> Solver<'_, W> {
     /// type further on, which takes that type itself or a reference to it, fits no earlier step than the reference to
     /// it. So the way is gone only as far as needed; unless some method of that name takes `self: Rc<Self>` or the
     /// like, or the end of the way may be an open type, which is an error wherever the method is found.
-    pub fn method(&mut self, recv: Ty, name: Symbol, scope: ScopeId) -> Result<Method, NoMethod> {
+    /// `edition`: that in which the name is written.
+    pub fn method(&mut self, recv: Ty, name: Symbol, scope: ScopeId, edition: u32) -> Result<Method, NoMethod> {
         self.s.methods += 1;
         let recv = self.ty.shallow(recv);
-        let mut way = Way { steps: std::mem::take(&mut self.s.steps), ended: false };
+        let mut way = Way { steps: std::mem::take(&mut self.s.steps), ended: false, edition };
         way.steps.clear();
         way.steps.push(Step { ty: recv, derefs: 0, unsize: false });
         let mut candidates = std::mem::take(&mut self.s.candidates);
@@ -501,7 +503,8 @@ impl<W: Door> Solver<'_, W> {
                 self.inherent(way.steps[gathered].ty, name, candidates);
                 gathered += 1;
             }
-            if !unsize && let Some(found) = self.pick(ty, None, candidates, round)? {
+            let skips = self.skips_into_iter(ty, way.edition);
+            if !unsize && let Some(found) = self.pick(ty, None, candidates, skips, round)? {
                 // By value, a reference is borrowed anew.
                 return Ok(Method {
                     derefs: derefs + u32::from(reference.is_some()),
@@ -511,7 +514,7 @@ impl<W: Door> Solver<'_, W> {
                 });
             }
             for mutable in [false, true] {
-                if let Some(found) = self.pick(ty, Some(mutable), candidates, round)? {
+                if let Some(found) = self.pick(ty, Some(mutable), candidates, false, round)? {
                     return Ok(Method { derefs, auto: Some(mutable), unsize, ..found });
                 }
             }
@@ -525,6 +528,17 @@ impl<W: Door> Solver<'_, W> {
         } else {
             NoMethod::None
         })
+    }
+    /// Until edition 2021 the method `into_iter` of arrays was not seen, and until 2024 not that of boxed slices: such
+    /// a call went to a reference. rustc: `skip_array_during_method_dispatch`.
+    fn skips_into_iter(&self, ty: Ty, edition: u32) -> bool {
+        match self.ty.raw(ty) {
+            TyKind::Array(..) => edition < 2021,
+            TyKind::Adt(adt, args) if edition < 2024 && adt == self.lang.box_ => {
+                matches!(self.ty.kind(self.ty.item(args, 0)), TyKind::Slice(_))
+            }
+            _ => false,
+        }
     }
     /// Goes one step further; `false` if the way has ended.
     fn step_on(&mut self, way: &mut Way) -> Result<bool, NoMethod> {
@@ -620,11 +634,18 @@ impl<W: Door> Solver<'_, W> {
         ty: Ty,
         auto: Option<bool>,
         candidates: &[Candidate],
+        skips_into_iter: bool,
         round: &mut Round,
     ) -> Result<Option<Method>, NoMethod> {
         for inherent in [true, false] {
             let mut found: Option<Method> = None;
             for c in candidates.iter().filter(|c| c.inherent == inherent) {
+                if skips_into_iter
+                    && !inherent
+                    && self.door.func(c.id).container == Container::Trait(self.lang.into_iterator)
+                {
+                    continue;
+                }
                 if let Some(before) = &mut found
                     && before.id == c.id
                 {
