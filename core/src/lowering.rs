@@ -141,7 +141,13 @@ impl<'g> Fx<'g> {
         if g.in_lib(g.fns[f].module) {
             let path = format!("{}::{}", g.path_of(g.fns[f].module), g.name(g.fns[f].name));
             if g.core_tells == crate::opts::CoreTells::Counts {
-                eprintln!("core: std {} {path}", why.words());
+                let at = match &why {
+                    NotTaken::Lacks(_, at) => *at,
+                    NotTaken::Wrong(errors) => errors.first().map_or(at, |error| error.at),
+                    _ => at,
+                };
+                let line = g.spot(at).map_or(0, |spot| spot.line());
+                eprintln!("core: std {} {path}:{line}", why.words());
             }
             let says = format!("derust can't compile this yet: {}, in {path}", why.words());
             if self.by_core(f, Some(&says)).is_err() {
@@ -326,13 +332,6 @@ impl<'g> Fx<'g> {
         code: &lc::Code,
         body: &derust_body::items::Body,
     ) -> Result<(), (Refused, String)> {
-        let overflow = if self.leaves_overflow_open() {
-            Overflow::ByInstance
-        } else if self.nochk() {
-            Overflow::Wraps
-        } else {
-            Overflow::Checked
-        };
         let (params, ret) = (&*body.generics.kinds, body.ret.erased);
         let wanted = Wanted {
             code,
@@ -346,7 +345,6 @@ impl<'g> Fx<'g> {
                 Convention::Rust
             },
             unwinds: self.unw,
-            overflow,
             checks_pointers: self.ub,
             names_constants: self.g.strict.peek(),
             is_initializer: body.owner == derust_body::items::Owner::Const,
@@ -358,18 +356,21 @@ impl<'g> Fx<'g> {
             fx: self,
             types,
             by_number: vec![],
+            flags: vec![],
             captures: HashMap::new(),
             detail: String::new(),
         };
         let done = lowerer
             .lower(&mut asked, wanted)
             .map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
+        let (g, flags) = (asked.fx.g, std::mem::take(&mut asked.flags));
         // Of its closures, too, if something in it hangs on flags of the program.
-        let (g, lib) = (self.g, self.b.lib);
-        let of_closures = done.bodies.iter_mut().zip(&code.fns).skip(1).filter(|(_, f)| !f.is_constant);
-        for (closure, (written, _)) in self.pclos.iter_mut().zip(of_closures) {
+        let asks = self.b.lib & (crate::pre::DEPENDS | crate::pre::ASKS);
+        let of_closures = done.bodies.iter_mut().zip(&code.fns).zip(&flags).skip(1);
+        let of_closures = of_closures.filter(|((_, f), _)| !f.is_constant);
+        for (closure, ((written, _), flags)) in self.pclos.iter_mut().zip(of_closures) {
             closure.body.clear();
-            closure.body.lib = lib;
+            closure.body.lib = flags | asks;
             form::taken(g, &mut closure.body, written);
         }
         form::taken(g, &mut self.b, &mut done.bodies[0]);
@@ -419,6 +420,8 @@ struct Asked<'a, 'g> {
     types: crate::door::types::Types<'g>,
     /// The types of the closures; first `()`, for the body itself.
     by_number: Vec<Ty>,
+    /// `Body::lib` of the body and its closures, by number.
+    flags: Vec<u8>,
     /// By closure, those of what it holds.
     captures: HashMap<Ty, Vec<Ty>>,
     /// Which fn or type `Refused` is about.

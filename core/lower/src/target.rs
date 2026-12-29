@@ -389,6 +389,8 @@ pub trait Target {
     fn fields(&mut self, ty: Ty, variant: u32, out: &mut Vec<Field>) -> Asked<()>;
     fn variants(&mut self, ty: Ty) -> Asked<Vec<Variant>>;
     fn callee(&mut self, id: FnId) -> Asked<Callee>;
+    /// What the operators of the body, or of this closure in it, do. Once `closures` has been asked.
+    fn overflow(&mut self, of: ClosureId) -> Overflow;
     fn has_checks(&mut self, which: Check) -> Setting;
     /// Which ordering a type argument stands for. `None`: it is none, or not known yet.
     fn ordering(&mut self, ty: Ty) -> Option<Ordering>;

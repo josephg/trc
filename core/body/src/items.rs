@@ -311,6 +311,7 @@ lang! {
         shr_assign: "core::ops::bit::ShrAssign",
         try_: "core::ops::try_trait::Try",
         from_residual: "core::ops::try_trait::FromResidual",
+        residual: "core::ops::try_trait::Residual",
         sized: "core::marker::Sized",
         unsize: "core::marker::Unsize",
         coerce_unsized: "core::ops::unsize::CoerceUnsized",

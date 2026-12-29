@@ -37,7 +37,8 @@ impl G {
             return Ok(bi::BodyId(f.bits()));
         }
         let by_macro = self.ctx(fun.body()).map(|context| self.defined_in(context));
-        if matches!(by_macro, Some(DefinedIn::Module(_))) {
+        // Those of the library name nothing that the place of the call doesn't know.
+        if matches!(by_macro, Some(DefinedIn::Module(m)) if !self.in_lib(m)) {
             return Err(NotShown::MacroOfModule);
         }
         match self.param_patterns(fun.sig) {
