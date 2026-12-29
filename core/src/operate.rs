@@ -76,9 +76,6 @@ impl<'g> Fx<'g> {
     pub(super) fn deep(&self) -> ! {
         self.err("nested too deeply")
     }
-    pub(super) fn unary<const DR: bool>(&mut self, want: Ty, dst: Dst) -> E {
-        unreachable!()
-    }
     /// Where the operand at `q` begins if it is in parentheses or an argument of a macro as a whole.
     #[cold]
     #[inline(never)]

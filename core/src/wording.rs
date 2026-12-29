@@ -19,13 +19,6 @@ pub fn with_names(g: &G, text: &str, at: u32) -> String {
     replace_params(text, |i| names.get(i).cloned().unwrap_or_else(|| format!("T{i}")))
 }
 
-/// Is there a `_` for a type that is not known in the name of a type?
-#[cold]
-pub fn names_unknown(text: &str) -> bool {
-    let is_word = |c: char| c == '_' || c.is_alphanumeric();
-    text.split(|c| !is_word(c)).any(|word| word == "_")
-}
-
 /// `text` with `_` for each parameter: of impls, which rustc compares with their parameters open.
 #[cold]
 pub fn with_open_params(text: &str) -> String {

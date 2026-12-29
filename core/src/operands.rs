@@ -509,28 +509,6 @@ fn signs(g: &G, from: u32, to: u32) -> Vec<u32> {
     found
 }
 
-/// `e` says that an operand of `a == b` or `a && b` is of a wrong type, and is at the first token of the whole: puts it
-/// at that operand. The body was read up to `cursor`.
-#[cold]
-pub fn at_operand(g: &G, e: CompileError, cursor: u32) -> CompileError {
-    let of_whole = |more: &crate::fail::More| more.wanted.is_none() || more.label.ends_with("found `bool`");
-    // In what a macro has made the cursor says nothing of the text.
-    let is_text = (e.tok + 1..crate::X0).contains(&cursor);
-    if !e.has_code("E0308") || e.at.is_some() || !is_text || e.more.as_deref().is_none_or(of_whole) {
-        return e;
-    }
-    let is_logic = |q: u32| matches!(g.tok(q), k::ANDAND | k::OROR);
-    if is_logic(cursor - 1) && crate::spans::ends_operand(g.tok(cursor - 2)) {
-        return e.marking(Extent::UpTo(cursor - 1));
-    }
-    let is_sign = |q: &u32| matches!(g.tok(*q), k::EQEQ..=k::GE) || is_logic(*q);
-    let sign = signs(g, e.tok, cursor).into_iter().rfind(is_sign);
-    match sign {
-        Some(sign) => CompileError { tok: sign + 1, spot: sign + 1, ..e }.marking(Extent::UpTo(cursor)),
-        None => e,
-    }
-}
-
 /// When something is told of an operation, among what is told of its operands.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Turn {
