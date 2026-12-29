@@ -69,7 +69,7 @@ pub trait Door: Items {
 
     fn body(&self, id: BodyId) -> &Body;
     /// Does the body belong to the library, where our own text may call `Drop::drop` by name?
-    fn may_call_drop(&self) -> bool {
+    fn may_call_drop(&self, _: BodyId) -> bool {
         false
     }
     /// Which closure begins at this offset, or whatever `Tok::at` counts. `None`: it was not found before.
@@ -98,7 +98,12 @@ pub trait Door: Items {
     }
     /// Whether the crate has `#![feature(..)]` for it, or may use it for another reason: `rustc_private` with
     /// `-Zforce-unstable-if-unmarked`, and one that belongs to a feature it has (`implied_by`).
-    fn has_feature(&self, name: Symbol) -> bool;
+    /// `of`: the scope whose crate it is, as the body of a fn of another one may be read with this crate.
+    fn has_feature(&self, of: ScopeId, name: Symbol) -> bool;
+    /// Is this item one of the crate that the scope is in?
+    fn is_own(&self, _of: ScopeId, item: Item) -> bool {
+        self.crate_of(item) == self.krate()
+    }
 }
 
 /// An item whose parameters may have defaults.
@@ -326,9 +331,10 @@ impl<'w, W: Door> Noted<'w, W> {
             Member::Fn(id) => (self.func(id).unstable, Item::Function(id)),
             Member::Const(id) => (self.const_(id).unstable, Item::Const(id)),
         };
-        let feature = unstable.filter(|_| self.door.crate_of(item) != self.door.krate())?;
+        let scope = self.scope?;
+        let feature = unstable.filter(|_| !self.door.is_own(scope, item))?;
         self.note(Question::Feature(feature));
-        (!self.door.has_feature(feature)).then_some(feature)
+        (!self.door.has_feature(scope, feature)).then_some(feature)
     }
     pub fn func(&mut self, id: FnId) -> &'w Func {
         self.note(Question::Fn(id));
@@ -435,8 +441,8 @@ impl<'w, W: Door> Noted<'w, W> {
     pub fn binds_lifetimes(&self) -> bool {
         self.door.binds_lifetimes()
     }
-    pub fn may_call_drop(&self) -> bool {
-        self.door.may_call_drop()
+    pub fn may_call_drop(&self, body: BodyId) -> bool {
+        self.door.may_call_drop(body)
     }
     pub fn body(&self, id: BodyId) -> &'w Body {
         self.door.body(id)

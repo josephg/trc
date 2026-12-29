@@ -54,7 +54,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.close();
         self.check_locals_have_size();
         for (of, tok) in std::mem::take(&mut self.s.destroyed) {
-            if !matches!(self.sol.ty.kind(of), TyKind::Param(_)) && !self.sol.door.may_call_drop() {
+            if !matches!(self.sol.ty.kind(of), TyKind::Param(_)) && !self.sol.door.may_call_drop(self.body) {
                 self.error_at(Wrong::ExplicitDrop, tok)
             }
         }

@@ -841,8 +841,8 @@ impl Door for G {
         id.0 as u128
     }
 
-    fn may_call_drop(&self) -> bool {
-        crate::inside()
+    fn may_call_drop(&self, body: bi::BodyId) -> bool {
+        self.in_lib(self.scope(Door::body(self, body).scope).module)
     }
     fn body(&self, id: bi::BodyId) -> &bi::Body {
         &self.entered(id).body
@@ -884,10 +884,26 @@ impl Door for G {
     fn edition_at(&self, at: u32) -> u32 {
         self.edition_of(at).parse().unwrap_or(2021)
     }
-    fn has_feature(&self, name: Symbol) -> bool {
+    fn has_feature(&self, of: bi::ScopeId, name: Symbol) -> bool {
         // The name comes from a text in an attribute.
-        let name = self.syms.find(self.text_for_body(name));
-        name.is_some_and(|name| self.answers().features.contains(&name))
+        let name = self.text_for_body(name);
+        let root = self.crate_of(self.scope(of).module);
+        if root == self.root.peek() {
+            return self.syms.find(name).is_some_and(|name| self.answers().features.contains(&name));
+        }
+        let of_crate = self.crates.iter().find(|krate| krate.root == root);
+        of_crate.is_some_and(|krate| krate.named.split_terminator('\0').any(|known| known == name))
+    }
+    fn is_own(&self, of: bi::ScopeId, item: ids::Item) -> bool {
+        let module = match item {
+            ids::Item::Function(id) => match self.fn_row(id) {
+                FnRow::Fn(f) => self.fns[f].module,
+                FnRow::Constructor(a, _) => self.adts[a].module,
+            },
+            ids::Item::Const(id) => self.consts[ConstId::at(id.0)].module,
+            _ => return self.crate_of(self.scope(of).module) == self.root.peek(),
+        };
+        self.crate_of(module) == self.crate_of(self.scope(of).module)
     }
 }
 /// Of an item with this visibility: nothing, if all see it.
