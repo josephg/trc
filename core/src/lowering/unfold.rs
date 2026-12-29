@@ -95,6 +95,8 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         let from = self.text.toks.len();
         // How long the text was when a `;` was put behind a call that has none. It goes again if nothing follows.
         let mut added = None;
+        // Between the `:` and the `=` of a `let`, and before that.
+        let (mut in_type, mut in_let) = (false, false);
         // Where the arms of the last `match` begin.
         let mut arms = None;
         let mut q = of.start;
@@ -107,6 +109,20 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 g.tokens_for_body(&(q..end), &mut self.text.toks);
                 q = end;
                 continue;
+            }
+            match token.kind() {
+                k::KW if token == kw(s::LET) => (in_let, in_type) = (true, false),
+                k::COLON => in_type = in_let,
+                k::EQ | k::SEMI => (in_let, in_type) = (false, false),
+                // `let a: S<T>= b`: here the sign is two.
+                k::GE | k::SHREQ if in_type => {
+                    self.sign(if token.kind() == k::GE { Kind::Gt } else { Kind::Shr }, q);
+                    self.sign(Kind::Eq, q);
+                    (in_let, in_type) = (false, false);
+                    q += 1;
+                    continue;
+                }
+                _ => {}
             }
             q = match token.kind() {
                 k::HASH => {

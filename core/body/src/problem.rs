@@ -54,8 +54,6 @@ pub enum Missing {
     GuardPattern,
     /// `dyn` as a name, in edition 2015.
     DynAsName,
-    /// `let a: S<T>= b`, where `>=` or `>>=` ends a type.
-    EqBehindAngle,
     /// `let x: impl T`
     ImplInBody,
     /// `unsafe<'a> T`
@@ -89,8 +87,6 @@ pub enum Missing {
     ConstantInMatch,
     /// `f(a, 4)` for `f::<4>(a)`, as some fns for vectors allow.
     ConstantAsArgument,
-    /// `-1.0`, `1.0..=2.0` in a pattern.
-    FloatInRange,
 }
 
 macro_rules! wrongs {

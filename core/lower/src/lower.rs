@@ -641,9 +641,6 @@ impl<'a, T: Target> Pass<'a, T> {
                 return Ok(());
             }
         }
-        if row.packed {
-            return no(Refused::Packed);
-        }
         // The operands are read before the place is written, as it may be the one they come from.
         let mut parts = std::mem::take(&mut self.s.parts);
         let first = parts.len();

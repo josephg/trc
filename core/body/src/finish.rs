@@ -54,7 +54,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.close();
         self.check_locals_have_size();
         for (of, tok) in std::mem::take(&mut self.s.destroyed) {
-            if !matches!(self.sol.ty.kind(of), TyKind::Param(_)) {
+            if !matches!(self.sol.ty.kind(of), TyKind::Param(_)) && !self.sol.door.may_call_drop() {
                 self.error_at(Wrong::ExplicitDrop, tok)
             }
         }
@@ -169,8 +169,8 @@ impl<W: Door> Check<'_, '_, W> {
                     let _ = auto;
                 }
                 None => match self.bad_cast(from, to) {
-                    Some(wrong) => self.error_at(wrong, *tok),
-                    None => {
+                    Some(wrong) if !(self.is_enum(from) && self.sol.ty.is_int(to)) => self.error_at(wrong, *tok),
+                    _ => {
                         if let Some(inst) = *inst {
                             self.inst(*f, inst).op = Op::Cast
                         }

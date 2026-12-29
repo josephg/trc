@@ -841,6 +841,9 @@ impl Door for G {
         id.0 as u128
     }
 
+    fn may_call_drop(&self) -> bool {
+        crate::inside()
+    }
     fn body(&self, id: bi::BodyId) -> &bi::Body {
         &self.entered(id).body
     }
@@ -884,8 +887,7 @@ impl Door for G {
     fn has_feature(&self, name: Symbol) -> bool {
         // The name comes from a text in an attribute.
         let name = self.syms.find(self.text_for_body(name));
-        // Those that std has on are rustc's business.
-        crate::inside() || name.is_some_and(|name| self.answers().features.contains(&name))
+        name.is_some_and(|name| self.answers().features.contains(&name))
     }
 }
 /// Of an item with this visibility: nothing, if all see it.

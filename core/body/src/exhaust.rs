@@ -210,6 +210,7 @@ impl<W: Door> Check<'_, '_, W> {
     fn number_of_end(&self, end: End, ty: Ty) -> Option<i128> {
         match end {
             End::Lit(lit) => Some(self.number(lit, ty)),
+            End::Float { .. } => None,
             End::Const(id, args) => match self.value_of(id, args) {
                 Some(Value::Number(n)) => Some(n),
                 _ => None,
