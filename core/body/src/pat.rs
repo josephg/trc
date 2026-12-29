@@ -826,9 +826,10 @@ impl<W: Door> Check<'_, '_, W> {
         let fields = &item.variants[variant as usize].fields;
         let all = self.subs(subs);
         let of = &item.variants[variant as usize];
-        if named && of.is_open && !rest || !named && !self.may_construct(of, self.at) {
+        let is_open = self.sol.door.is_open(of.is_open);
+        if named && is_open && !rest || !named && !self.may_construct(of, self.at) {
             self.error_at(
-                if of.is_open {
+                if is_open {
                     Wrong::MayGetMore
                 } else {
                     Wrong::PrivateField

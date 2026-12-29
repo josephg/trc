@@ -710,7 +710,7 @@ impl Door for G {
                             name: tokens::name(v.name),
                             shape,
                             is_numbered: v.tok != 0,
-                            is_open: is_foreign && !crate::inside() && v.open,
+                            is_open: is_foreign && v.open,
                             fields: fields(v.fields, v.nfields, true, shape == bi::Shape::Tuple),
                             constructor: (shape == bi::Shape::Tuple).then(|| numbers::of_variant(id)),
                         }
@@ -722,7 +722,7 @@ impl Door for G {
                     name: tokens::name(x.name),
                     shape,
                     is_numbered: false,
-                    is_open: is_foreign && !crate::inside() && has_more,
+                    is_open: is_foreign && has_more,
                     fields: fields(x.fields, x.nfields, false, shape == bi::Shape::Tuple),
                     constructor: (shape == bi::Shape::Tuple).then(|| numbers::of_struct(a)),
                 }]
@@ -738,7 +738,7 @@ impl Door for G {
                 name: tokens::name(x.name),
                 generics,
                 is_enum: x.is_enum(),
-                is_open: is_foreign && !crate::inside() && has_more && x.is_enum(),
+                is_open: is_foreign && has_more && x.is_enum(),
                 is_non_exhaustive: has_more && x.is_enum(),
                 is_union: x.repr & crate::attr::UNION != 0,
                 krate: numbers::crate_number(own),
@@ -969,6 +969,9 @@ impl Door for G {
         }
         let of_crate = self.crates.iter().find(|krate| krate.root == root);
         of_crate.is_some_and(|krate| krate.named.split_terminator('\0').any(|known| known == name))
+    }
+    fn is_of_this_crate(&self, of: bi::ScopeId) -> bool {
+        self.crate_of(self.scope(of).module) == self.root.peek()
     }
     fn is_own(&self, of: bi::ScopeId, item: ids::Item) -> bool {
         let module = match item {

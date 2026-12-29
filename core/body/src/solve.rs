@@ -245,6 +245,11 @@ impl<'w, W: Door> Solver<'w, W> {
     pub fn adt(&mut self, id: AdtId) -> &'w Adt {
         self.door.adt(id)
     }
+    /// May this enum get more variants, as far as the body has to care?
+    pub fn is_open_adt(&mut self, id: AdtId) -> bool {
+        let mark = self.adt(id).is_open;
+        self.door.is_open(mark)
+    }
     pub fn trait_(&mut self, id: TraitId) -> &'w Trait {
         self.door.trait_(id)
     }
