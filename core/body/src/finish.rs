@@ -226,7 +226,7 @@ impl<W: Door> Check<'_, '_, W> {
         }
     }
 
-    fn place_types(&mut self, place: Place) -> Vec<Ty> {
+    pub fn place_types(&mut self, place: Place) -> Vec<Ty> {
         let mut ty = self.s.out.locals[place.local.index()].ty;
         let mut all = vec![ty];
         for i in place.from..place.from + place.len {

@@ -9,7 +9,7 @@ use crate::items::Qualities;
 use crate::pat::{PatId, PatOf};
 use crate::problem::Wrong;
 use crate::solve::{ClosureSig, OfAsync, Tri, Whole};
-use crate::types::{ClosureItem, IntTy, Ty};
+use crate::types::{ClosureItem, IntTy, Ty, TyKind};
 
 use derust_traits::items::CoroutineKind;
 use derust_traits::solve::Own;
@@ -147,11 +147,19 @@ impl<W: Door> Check<'_, '_, W> {
         };
         let (own, _) = captures(self, id);
         let (taken, params) = captures(self, block);
-        // Does the coroutine refer to something that is in the closure itself, or that only one may lend at a time?
-        let is_in = |refers: &Capture| {
-            own.iter().any(|holds| holds.by != By::Ref && self.is_part(refers.place, holds.place))
-        };
-        let lends = taken.iter().any(|capture| capture.by != By::Move && is_in(capture));
+        // rustc: `should_reborrow_from_env_of_parent_coroutine_closure`.
+        let mut lends = false;
+        for refers in &taken {
+            lends |= match refers.by {
+                By::Move => false,
+                // Only one future at a time may have it.
+                By::Mut => own.iter().any(|holds| self.is_part(refers.place, holds.place)),
+                By::Ref => {
+                    let is_in = |holds: &Capture| holds.by == By::Move && self.is_part(refers.place, holds.place);
+                    own.iter().any(is_in) && !self.is_behind_shared(refers.place)
+                }
+            }
+        }
         let takes = if lends {
             let is_param = |capture: &&Capture| params.contains(&self.s.out.places[capture.place.index()].local);
             taken.iter().filter(is_param).chain(&own).copied().collect()
@@ -167,6 +175,15 @@ impl<W: Door> Check<'_, '_, W> {
         let tuple = self.sol.ty.make_tuple(&holds);
         self.sol.ty.unify(whole.holds, tuple);
         self.s.wholes.push(WholeForm { closure: id, block, takes, lends })
+    }
+    /// Does the way to this place go through a `&`?
+    fn is_behind_shared(&mut self, place: PlaceId) -> bool {
+        let place = self.s.out.places[place.index()];
+        let types = self.place_types(place);
+        let steps = place.from as usize..(place.from + place.len) as usize;
+        steps.zip(types).any(|(step, ty)| {
+            self.s.out.projs[step] == Proj::Deref && matches!(self.sol.ty.kind(ty), TyKind::Ref { mutable: false, .. })
+        })
     }
     fn is_part(&self, part: PlaceId, of: PlaceId) -> bool {
         let [part, of] = [part, of].map(|place| self.s.out.places[place.index()]);
@@ -215,7 +232,7 @@ impl<W: Door> Check<'_, '_, W> {
         let kind = CoroutineKind::Async;
         self.begin_own(id, first, takes);
         let context = match self.sol.ty.kind(params) {
-            crate::types::TyKind::Tuple(tys) => self.sol.ty.item(tys, 0),
+            TyKind::Tuple(tys) => self.sol.ty.item(tys, 0),
             _ => unreachable!("made with it"),
         };
         let brought = self.new_local(context, None);
