@@ -26,7 +26,7 @@ mod constness;
 #[path = "lowering/form.rs"]
 mod form;
 #[path = "lowering/made.rs"]
-mod made;
+pub(super) mod made;
 #[path = "lowering/target.rs"]
 mod target;
 #[path = "lowering/unfold.rs"]
@@ -270,6 +270,23 @@ impl<'g> Fx<'g> {
         if let Err(why) = self.written(core, body) {
             self.refuse(at, why)
         }
+    }
+    /// The body with the text `made` that takes and gives these types, which are known, and belongs to no item.
+    pub(super) fn text_of_made(&mut self, params: &[Ty], ret: Ty, made: &made::Made) {
+        let g = self.g;
+        self.reset();
+        (self.inbody, self.gener, self.ret, self.b.ret) = (true, false, ret, ret);
+        (self.b.cabi, self.b.lib) = (false, g.libopt as u8 * crate::pre::OPT);
+        if let Err(why) = self.can_be_read() {
+            self.refuse(0, why)
+        }
+        let body = g.enter_made(params, ret, &made.names);
+        let mut core = self.core();
+        made.tokens(g, 0, &mut core.text);
+        if let Err(why) = self.written(core, body) {
+            fail(0, format!("internal: a body that derust has made itself, `{}`: {}", made.text, why.words()))
+        }
+        self.finish()
     }
     fn can_be_read(&self) -> Result<(), NotTaken> {
         let g = self.g;

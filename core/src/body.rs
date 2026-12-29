@@ -359,10 +359,8 @@ impl<'g> Fx<'g> {
         }
         if self.thunk {
             let ptys: Vec<Ty> = ptys.iter().map(|ty| self.nz(self.as_made_for(*ty))).collect();
-            self.b.ret = self.nz(self.as_made_for(fret));
-            self.ret = self.b.ret;
-            let pls = self.params(&ptys, self.b.ret, fun.cabi);
-            return self.pass_on(f, &ptys, pls);
+            let ret = self.nz(self.as_made_for(fret));
+            return self.thunk(f, &ptys, ret);
         }
         self.text_of_body(f);
         self.finish()

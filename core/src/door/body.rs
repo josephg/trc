@@ -129,6 +129,24 @@ impl G {
         let scope = Scope { module, blocks: vec![], names: known, own: own_scope };
         self.add_constant(toks, ty, generics, env, own.of_impl.map(header), scope)
     }
+    /// For a body that nobody has written, and that belongs to no item: what it takes and gives, and what its names
+    /// mean. All of these types are known.
+    pub fn enter_made(&self, params: &[Ty], ret: Ty, names: &[(String, BodyDef)]) -> bi::BodyId {
+        let known = |(name, is): &(String, BodyDef)| {
+            let sym = self.syms.find(name).or_else(|| self.new_name(name)).expect("it is a name");
+            (Space::Values, tokens::name(sym), *is)
+        };
+        let scope = Scope {
+            module: self.core.peek().first,
+            blocks: vec![],
+            names: names.iter().map(known).collect(),
+            own: None,
+        };
+        let t = self.answers();
+        let env = t.envs.add(&t.terms, vec![]);
+        let params = params.iter().map(|ty| bi::Param { pattern: 0..0, ty: same(self.term(*ty)) });
+        self.add_body(bi::Owner::Fn, params.collect(), 0..0, ret, bi::Generics::default(), env, None, scope)
+    }
     fn add_constant(
         &self,
         toks: std::ops::Range<u32>,
@@ -138,13 +156,27 @@ impl G {
         own_trait: Option<(ids::TraitId, Term)>,
         scope: Scope,
     ) -> bi::BodyId {
+        self.add_body(bi::Owner::Const, vec![], toks, ty, generics, env, own_trait, scope)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn add_body(
+        &self,
+        owner: bi::Owner,
+        params: Vec<bi::Param>,
+        toks: std::ops::Range<u32>,
+        ty: Ty,
+        generics: bi::Generics,
+        env: ids::EnvId,
+        own_trait: Option<(ids::TraitId, Term)>,
+        scope: Scope,
+    ) -> bi::BodyId {
         let row = |number| Entered {
             body: bi::Body {
-                owner: bi::Owner::Const,
+                owner,
                 is_unsafe: false,
                 scope: bi::ScopeId(number),
                 toks,
-                params: vec![],
+                params,
                 ret: same(self.term(ty)),
                 env,
                 outlives: vec![],
