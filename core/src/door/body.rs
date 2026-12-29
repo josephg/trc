@@ -417,7 +417,11 @@ pub enum WithName {
 impl G {
     /// The feature that an attribute `unstable` names.
     fn feature_of(&self, attribute: Option<(u32, u32)>) -> Option<Symbol> {
-        crate::stability::feature_named(self, attribute?).map(tokens::literal)
+        // There it is a text.
+        let token = crate::stability::feature_named(self, attribute?)?;
+        let text = crate::lex::str_bytes(self.lit(token.payload()), 0);
+        let name = std::str::from_utf8(&text).ok()?;
+        self.syms.find(name).or_else(|| self.new_name(name)).map(tokens::name)
     }
     fn needs_of(&self, l: &[Bound], kinds: &[ParamKind]) -> Vec<Scheme> {
         let mut out = vec![];
@@ -958,8 +962,7 @@ impl Door for G {
         self.edition_of(at).parse().unwrap_or(2021)
     }
     fn has_feature(&self, of: bi::ScopeId, name: Symbol) -> bool {
-        // The name comes from a text in an attribute, with its quotes.
-        let name = self.text_for_body(name).trim_matches('"');
+        let name = self.text_for_body(name);
         let root = self.crate_of(self.scope(of).module);
         if root == self.root.peek() {
             return self.syms.find(name).is_some_and(|name| self.answers().features.contains(&name));
