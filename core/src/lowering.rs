@@ -166,6 +166,11 @@ impl<'g> Fx<'g> {
         self.others = errors;
         first.raise()
     }
+    /// Writes the instructions of the constant expression with the text `at` into `Fx::b`, whose local 0 gets the value,
+    /// of type `ty`. The value, if it is a known number.
+    pub(super) fn text_of_const(&mut self, at: std::ops::Range<u32>, ty: Ty) -> Option<i64> {
+        fail(at.start, format!("derust can't compile this yet: constant of type `{}`", self.g.tyname(ty)))
+    }
     /// `says`: not its text, but one that only panics with this.
     fn by_core(&mut self, f: FnId, says: Option<&str>) -> Result<(), NotTaken> {
         let g = self.g;

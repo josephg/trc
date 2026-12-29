@@ -333,56 +333,8 @@ impl Fx<'_> {
     #[cold]
     #[inline(never)]
     pub(super) fn apart(&mut self, want: Ty, one: bool) -> E {
-        use std::mem::{replace, take};
-        let tok = self.p;
-        let want = if want == Ty::NONE && !one {
-            self.newvar(false)
-        } else {
-            want
-        };
-        // In a branch that is not taken it must have one.
-        let behind = |cold: u32| &self.b.insts[(cold as usize).min(self.b.insts.len())..];
-        let off = self.dead && (self.cold == NONE || behind(self.cold).iter().any(|i| i.op().ends()));
-        let outer = self.leave_body(one);
-        let hidden = self.hide_variables();
-        let (prom, over) = (replace(&mut self.prom, one), take(&mut self.over));
-        let odds = self.odds.len();
-        let (found, known) = self.const_expr(want, one, !one);
-        if self.odds.len() > odds {
-            self.settle_odds(odds);
-        }
-        let overflows = replace(&mut self.over, over);
-        self.prom = prom;
-        let ty = if one { found } else { want };
-        for (name, variable) in hidden {
-            self.scope[name as usize] = variable;
-        }
-        let plain = known.filter(|_| !self.gener && self.b.insts.iter().all(|i| i.op() == op::NOP));
-        if plain.is_none() {
-            self.store_init(ty);
-            if self.bdr {
-                self.elab();
-            }
-        }
-        let cmut = self.cmut;
-        let body = self.back_to(outer);
-        if overflows && !self.dead {
-            self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);
-            self.tell(pn::EXPLICIT);
-            self.dead = true;
-        }
-        // A part of a constant keeps its place in it, and with that the alignment of the whole.
-        if let Some((p, o)) = self.within.take() {
-            if body.insts.iter().all(|i| !matches!(i.op(), op::CALL | op::TRAP)) && !overflows {
-                self.pool.push(body);
-                return E::new(ty, L(p, o));
-            }
-        }
-        if let Some(v) = plain {
-            self.pool.push(body);
-            return E::new(ty, S(self.imm(v)));
-        }
-        self.const_of_body(IConst { c: self.new_unnamed(tok, one, self.psc.len() as u32), ty, tok, body, off, cmut })
+        _ = (want, one);
+        unreachable!()
     }
     /// A constant without a name, at `tok`. It gets its value in `finish_consts`.
     fn new_unnamed(&self, tok: u32, is_promoted: bool, np: u32) -> ConstId {

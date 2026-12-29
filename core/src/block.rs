@@ -101,18 +101,7 @@ impl<'g> Fx<'g> {
     // ---- blocks and statements
     #[inline]
     pub(crate) fn block(&mut self, want: Ty, dst: Dst) -> E {
-        let want =
-            if !want.is_prim() && want != Ty::NONE && self.unsized_(want) && !matches!(self.lk_any(want), Lt::Slice(_))
-            {
-                Ty::NONE
-            } else {
-                want
-            };
-        if self.inner {
-            self.block_items(want, dst)
-        } else {
-            self.block_(want, dst)
-        }
+        unreachable!()
     }
     /// A block that may have items in it: their names hide variables around it.
     #[cold]
