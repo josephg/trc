@@ -407,14 +407,10 @@ impl Target for Asked<'_, '_> {
             _ => return Err(Refused::ConstantElsewhere),
         })
     }
-    fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body<InToday>) -> Asks<Constants> {
+    fn evaluate(&mut self, ty: li::Ty, body: &mut li::Body<InToday>) -> Asks<(u32, u32)> {
         let np = self.fx.cur.map_or(0, |f| self.fx.g.fns[f].np as u32);
         let (c, args) = self.fx.const_of_lowered(np, back(ty), |b| form::taken(b, body));
-        Ok(if np == 0 {
-            Constants::Object(self.fx.g.consts[c].obj.peek(), 0)
-        } else {
-            Constants::Late(c.bits(), args.bits())
-        })
+        Ok((c.bits(), args.bits()))
     }
     fn float(&mut self, text: Symbol, ty: li::Ty) -> Asks<i64> {
         float_bits(back(ty), Door::text(self.fx.g, text)).ok_or(Refused::Literal)

@@ -154,6 +154,7 @@ impl<'g> Fx<'g> {
             if done.is_err() {
                 (self.opqs, self.gener) = before;
                 self.pclos.clear();
+                self.iconsts.clear();
             }
             done.map_err(|(why, detail)| NotTaken::Refused(why, detail))
         });
