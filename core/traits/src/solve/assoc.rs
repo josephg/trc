@@ -496,6 +496,11 @@ impl<I: Items> Asker<'_, I> {
     ) -> Projected {
         let an_impl = self.items.impl_(by);
         let Some(item) = an_impl.values.get(&id) else {
+            // One that specializes others has what it leaves out from the nearest of them that says it.
+            let has_it = |wide: &&ImplId| self.items.impl_(**wide).values.get(&id).is_some();
+            if let Some(&wide) = an_impl.wider.iter().find(has_it) {
+                return self.value_by_impl(id, assoc, wide, assoc_type, goal, p);
+            }
             self.gap(Gap::ImplWithoutItem);
             return Projected::Rigid;
         };

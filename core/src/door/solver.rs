@@ -177,6 +177,12 @@ impl si::Items for G {
             let mut clauses = vec![];
             self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut clauses);
             self.sized_params(&kinds, self.relaxed_type(a), &mut clauses);
+            let lifetimes = self.adt_lifes(a);
+            let behind = |x: Scheme| same(self.behind_lifetimes(x.erased, lifetimes));
+            self.all_behind(&mut fields, lifetimes);
+            self.all_behind(&mut clauses, lifetimes);
+            let kinds = self.with_lifetimes(a, &kinds);
+            let sized = sized.map(behind);
             si::Adt {
                 is_struct: !x.is_enum(),
                 is_phantom: x.is(La::PHANTOM),
@@ -197,7 +203,7 @@ impl si::Items for G {
                 sized,
                 meta_sized: sized,
                 discriminant: x.is_enum().then(|| self.term(x.int_type().unwrap_or(t::ISIZE))),
-                last,
+                last: last.map(behind),
                 fields,
                 clauses,
             }
@@ -235,9 +241,19 @@ impl si::Items for G {
             let w = &self.answers().terms;
             let mut l = f.params.clone();
             l.push(f.ret);
+            let mut lifetimes = 0;
             let (header, is_callable) = match self.fn_row(id) {
                 FnRow::Fn(f) => {
                     let fun = &self.fns[f];
+                    let mark = if fun.asyn { t::UNMARKED } else { crate::fx::with_kept(self, false, |fx| fx.sig_mark(f)) };
+                    if mark != t::UNMARKED {
+                        let mut signature = self.list(fun.params).to_vec();
+                        signature.push(fun.ret);
+                        let pointer = self.term(self.intern(Tk::FnPtr(self.intern_tuple(&signature), mark)));
+                        if let Kind::FnPointer(_, count) = w.kind(pointer) {
+                            (lifetimes, l) = (count, w.children(pointer).to_vec());
+                        }
+                    }
                     (terms::header_of(w, fun), !fun.unsaf && !fun.feat)
                 }
                 FnRow::Constructor(..) => (FnHeader { abi: w.text("Rust"), safe: true, variadic: false }, true),
@@ -246,7 +262,7 @@ impl si::Items for G {
             for n in &f.sized {
                 clauses.extend(self.is_sized(w.make(Kind::Param(*n), &[])));
             }
-            si::FnItem { is_callable, signature: same(w.make(Kind::FnPointer(header, 0), &l)), clauses }
+            si::FnItem { is_callable, signature: same(w.make(Kind::FnPointer(header, lifetimes), &l)), clauses }
         }))
     }
     fn coroutine(&self, _: ids::CoroutineId) -> Option<&si::Coroutine> {
@@ -261,7 +277,9 @@ impl si::Items for G {
                 let kinds = Self::only_kinds(self.adt_kinds(a));
                 let of = ids::TraitId(tr.bits());
                 let own = self.identity(x.np);
-                let me = w.make(Kind::Adt(ids::AdtId(a.bits())), &own);
+                let mut args = vec![w.erased(); self.adt_lifes(a) as usize];
+                args.extend(&own);
+                let me = w.make(Kind::Adt(ids::AdtId(a.bits())), &args);
                 let mut clauses = vec![];
                 self.clauses(self.bounds.slice(x.b0, x.nb as usize), &kinds, &mut clauses);
                 self.sized_params(&kinds, self.relaxed_type(a), &mut clauses);
