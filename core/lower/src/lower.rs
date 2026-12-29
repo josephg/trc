@@ -879,7 +879,7 @@ impl<'a, T: Target> Pass<'a, T> {
             // With one variant nothing need be read.
             (_, Class::Unit | Class::Memory) if row.form == Form::Enum && row.count == 1 => {
                 let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
-                let n = self.t.only_discriminant(row.ty)?;
+                let n = self.t.discriminant(row.ty, 0)?;
                 return Ok(Value { way: self.wide_number(n), row: Some(wide) });
             }
             // It has 128 bits, and lies there.

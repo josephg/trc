@@ -22,6 +22,11 @@ impl<T: Target> Pass<'_, T> {
     pub fn constant(&mut self, at: ConstIx) -> Res<Value> {
         let (ty, what) = &self.code.consts[at.index()];
         let id = self.row_of(*ty)?;
+        if let Const::Cast(of) = what
+            && let Some(number) = self.variant_number(*of)?
+        {
+            return Ok(Value { way: self.cast(number, id)?, row: Some(id) });
+        }
         let row = *self.s.rows.row(id);
         let way = match what {
             Const::Int(n) => match row.form {
@@ -102,10 +107,15 @@ impl<T: Target> Pass<'_, T> {
                         .map(|which| self.w.raw(Out::ACONST, 0, word, which, param.0));
                     return Ok(Value { way: Way::Two(low, high), row: Some(id) });
                 }
-                if row.class != Class::One {
-                    return no(Refused::ConstantParameter);
-                }
                 let param = self.s.rows.row(param).ty;
+                if row.class == Class::Unit {
+                    return Ok(Value { way: Way::Nothing, row: Some(id) });
+                }
+                if row.class != Class::One || row.form != Form::Other {
+                    // A struct, a text and the like lies in an object.
+                    let at = self.w.raw(Out::ACADDR, 0, self.k.usize_, self.k.const_param, param.0);
+                    return Ok(self.read(Place { spot: Spot::At(at, 0), row: id }));
+                }
                 Way::One(self.w.raw(Out::ACONST, 0, row.ty, self.k.const_param, param.0))
             }
             Const::Format => return no(Refused::Literal),
@@ -132,6 +142,19 @@ impl<T: Target> Pass<'_, T> {
             }
         };
         Ok(Value { way, row: Some(id) })
+    }
+    /// The number of a variant without fields. The layout of its enum is not asked for, as that may hang on this number.
+    fn variant_number(&mut self, at: ConstIx) -> Res<Option<Value>> {
+        let (ty, Const::Tree { variant, parts }) = &self.code.consts[at.index()] else {
+            return Ok(None);
+        };
+        if !parts.is_empty() || !matches!(self.t.ty(*ty, &[])?, Some(ty) if self.t.is_enum(ty)) {
+            return Ok(None);
+        }
+        let ty = self.t.ty(*ty, &[])?.ok_or(Refused::NotAType)?;
+        let n = self.t.discriminant(ty, *variant)?;
+        let wide = self.s.rows.of_ty(self.t, self.k.wide)?;
+        Ok(Some(Value { way: self.wide_number(n), row: Some(wide) }))
     }
     /// The address of what a `const { .. }` gives.
     fn block(&mut self, id: ClosureId) -> Res<Ref> {
@@ -206,6 +229,21 @@ impl<T: Target> Pass<'_, T> {
                     return Ok(Way::One(self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args)));
                 }
                 _ => {}
+            }
+        }
+        // All of the constant lives for ever, whichever part is meant.
+        if let Const::Field { of, field } = what
+            && let Way::One(whole) = self.lent_constant(*of)?
+        {
+            let whole = Place { spot: Spot::At(whole, 0), row: self.row_of(self.code.consts[of.index()].0)? };
+            let part = if matches!(self.s.rows.row(whole.row).form, Form::Array | Form::OpenArray) {
+                let n = self.w.number(*field as i64);
+                self.element(whole, n)?
+            } else {
+                self.field(whole, 0, *field)?
+            };
+            if let Spot::At(at, offset) = part.spot {
+                return Ok(Way::One(self.w.address(at, offset)));
             }
         }
         if row.laid {

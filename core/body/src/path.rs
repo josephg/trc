@@ -577,13 +577,18 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// Whether all fields of a tuple struct or variant are visible here, so that its name stands for a function and a
     /// pattern.
-    pub fn may_construct(&self, of: &Variant) -> bool {
-        !of.is_open && of.fields.iter().all(|field| self.sol.door.is_visible(field.within))
+    pub fn may_construct(&self, of: &Variant, at: u32) -> bool {
+        !of.is_open && of.fields.iter().all(|field| self.is_visible_at(at, field.within))
+    }
+    /// Is an item visible for the one who has written this token: the body, or a `macro` that it calls?
+    pub fn is_visible_at(&self, at: u32, within: Option<ModuleId>) -> bool {
+        let from = self.s.tape.scope_of(self.s.tape.tok(at).mark);
+        self.sol.door.is_visible_from(from, within)
     }
     fn constructor_of(&mut self, adt: AdtId, variant: u32, at: u32) -> Option<FnId> {
         let variant = self.sol.adt(adt).variants.get(variant as usize)?;
         let id = variant.constructor?;
-        if !self.may_construct(variant) {
+        if !self.may_construct(variant, at) {
             self.error(Wrong::PrivateField, at)
         }
         Some(id)

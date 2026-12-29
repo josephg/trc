@@ -882,7 +882,8 @@ impl<W: Door> Check<'_, '_, W> {
                 TyKind::Adt(adt, args) if !self.sol.adt(adt).is_enum => {
                     let fields = &self.sol.adt(adt).variants[0].fields;
                     // What is not visible here is passed over.
-                    let is_it = |f: &Field| f.name == name.sym && self.sol.door.is_visible(f.within);
+                    let from = self.s.tape.scope_of(name.mark);
+                    let is_it = |f: &Field| f.name == name.sym && self.sol.door.is_visible_from(from, f.within);
                     fields.iter().position(is_it).map(|n| {
                         let ty = self.sol.inst(fields[n].ty.erased, args);
                         (n as u32, ty)
@@ -1670,6 +1671,14 @@ impl<W: Door> Check<'_, '_, W> {
                 .iter()
                 .any(|v| v.is_numbered && v.shape != Shape::Unit)
         {
+            // Of a variant with a name the number is a constant, whatever that enum is.
+            if let Is::Op(op) = val.is
+                && let View::Const(of) = op.view()
+                && matches!(&self.s.out.consts[of.index()].1, Const::Tree { parts, .. } if parts.is_empty())
+            {
+                let op = self.constant(to, Const::Cast(of));
+                return Val { ty: to, is: Is::Op(op), ..val };
+            }
             // The number of the variant. The enum itself is used up, if it is not `Copy`.
             let val = if self.sol.is_copy(from) == Tri::Yes {
                 val
