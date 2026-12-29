@@ -162,6 +162,7 @@ impl G {
             takes_consts_as_args: false,
             is_unsafe: false,
             has_features: false,
+            was_safe: false,
             is_async: false,
             needs: own.needs.clone(),
             sized: self.sized_numbers(&kinds, self.relaxed_type(a)),
@@ -471,6 +472,7 @@ impl Door for G {
                 is_promotable: x.konst && attribute("rustc_promotable").is_some(),
                 is_unsafe: x.unsaf,
                 has_features: x.feat,
+                was_safe: x.unsaf && attribute("rustc_deprecated_safe_2024").is_some(),
                 takes_consts_as_args: attribute("rustc_legacy_const_generics").is_some(),
                 needs,
                 unstable: if x.inl & crate::collect::NEWFN != 0 {

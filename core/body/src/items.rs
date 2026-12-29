@@ -115,6 +115,8 @@ pub struct Func {
     /// caller has them.
     pub is_unsafe: bool,
     pub has_features: bool,
+    /// `#[rustc_deprecated_safe_2024]`: until that edition a call without `unsafe` is only advised against.
+    pub was_safe: bool,
     /// `async fn`: a call gives a future, whose type the door can't name yet. `ret` is nothing then.
     pub is_async: bool,
     /// The feature that a crate must name to use it from outside, also if the attribute stands on its impl or trait.

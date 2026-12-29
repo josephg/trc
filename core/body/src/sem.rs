@@ -1099,7 +1099,7 @@ impl<W: Door> Check<'_, '_, W> {
             let of = self.sol.ty.item(args, 0);
             self.s.destroyed.push((of, self.s.tape.tok(at).at))
         }
-        if func.is_unsafe {
+        if func.is_unsafe && !(func.was_safe && self.is_before_2024(at)) {
             self.need_unsafe(at)
         } else if func.has_features && !self.in_unsafe {
             self.error(Missing::FeaturesOfFn, at)

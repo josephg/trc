@@ -491,6 +491,7 @@ fn fill(
             takes_consts_as_args: false,
             is_unsafe: false,
             has_features: false,
+            was_safe: false,
             unstable: None,
             needs,
             sized,
