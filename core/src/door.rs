@@ -5,6 +5,7 @@
 //! lifetimes. So types come erased and those parameters are not counted, as in today's rows.
 use crate::glob::*;
 use crate::lex::{k, kw, s, Token as _};
+use derust_body::code::AskLater;
 use derust_body::door::{Defaults, Door};
 use derust_body::items::{self as bi, Def as BodyDef, Head, Member, ModuleId, Space};
 use derust_body::token::{LiteralRead, Symbol, Tok};
@@ -13,12 +14,13 @@ use derust_traits::heads::Bucket;
 use derust_traits::ids;
 use derust_traits::items::{self as si, LangAssoc, LangTrait, ParamKind, Scheme, Variance};
 use derust_traits::known::{Known, Mode, Rules};
-use derust_traits::solve::Asker;
+use derust_traits::solve::{Asker, Own};
 use derust_traits::term::{FnHeader, Global, Kind, Mutability, Primitive, Term};
 use derust_traits::terms::Terms;
 pub use numbers::FnRow;
 use numbers::ImplRow;
 use std::collections::HashSet;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use table::{Found, Table};
 
@@ -27,6 +29,8 @@ mod body;
 pub use body::NotShown;
 #[path = "door/numbers.rs"]
 mod numbers;
+#[path = "door/opaque.rs"]
+mod opaque;
 #[path = "door/params.rs"]
 mod params;
 #[path = "door/solver.rs"]
@@ -91,6 +95,10 @@ pub struct Answers {
     bodies: Table<body::Entered>,
     /// By the module of the block.
     blocks_in_bodies: Table<body::Scope>,
+    /// What is behind opaque types of this crate, from the bodies that say it.
+    hidden: Table<Scheme>,
+    /// What bodies have asked that hangs on such types.
+    later: Mutex<Vec<AskLater>>,
     /// The number of the next closure; 0 is none. Nothing that is written hangs on which one gets which.
     closures: AtomicU32,
 }
@@ -196,6 +204,8 @@ impl Answers {
             in_scope: Found::new(),
             bodies: Table::new(),
             blocks_in_bodies: Table::new(),
+            hidden: Table::new(),
+            later: Mutex::default(),
             closures: AtomicU32::new(1),
         })
     }

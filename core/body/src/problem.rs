@@ -6,8 +6,6 @@
 pub enum Missing {
     /// A constant that a type needs, as a length or an argument, and that must be worked out.
     ConstantOfType,
-    /// Whether a bound holds hangs on the type behind an `impl Trait`.
-    TypeBehindOpaque,
     /// A call of a pointer to a C function that takes any number of arguments.
     VariadicPointer,
     /// A call of a fn that wants features of the processor, where they may be lacking.
@@ -212,6 +210,8 @@ wrongs! {
     MethodOfOpenNumber 689,
     ContinueOfBlock 696,
     TupleForNamed 769,
+    /// The type behind an `impl Trait` is that itself, or has it in it.
+    OpaqueOfItself 720,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

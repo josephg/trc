@@ -160,7 +160,7 @@ impl<'g> Fx<'g> {
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
         unfold::Unfolder::unfold(g, &mut self.x, f, open..g.behind_tree(open), params, &mut core.text)?;
         let checked = core.reader.check_text(body, &mut core.text);
-        let later = checked.later.to_vec();
+        let mut later = checked.later.to_vec();
         let read = match checked.verdict {
             lc::Verdict::Code(_) => Ok(()),
             lc::Verdict::Missing(what, _) => Err(NotTaken::Lacks(what)),
@@ -185,18 +185,21 @@ impl<'g> Fx<'g> {
                 &mut own
             };
             let reader = &core.reader;
+            later.iter_mut().for_each(|question| question.at = reader.place(question.at));
             for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
                 *at = reader.place(*at);
             }
             let done = self
                 .lower(lowerer, &core.code, Door::body(g, body))
-                .and_then(|()| self.ask_later(&later))
                 .map_err(|(why, detail)| NotTaken::Refused(why, detail));
             let done = done.and_then(|()| {
                 let drops = self.kctx && self.b.insts.iter().any(|inst| inst.op() == op::DROP);
                 if drops { Err(NotTaken::MoreThanConst) } else { Ok(()) }
             });
-            if done.is_err() {
+            if done.is_ok() {
+                g.tell_hidden(&core.code.hidden);
+                g.ask_later(&later);
+            } else {
                 (self.opqs, self.gener) = before;
                 self.pclos.clear();
                 self.iconsts.clear();
@@ -205,26 +208,6 @@ impl<'g> Fx<'g> {
         });
         self.core = Some(core);
         done
-    }
-    /// Notes for `G::leaked` what shows when all opaque types are known.
-    fn ask_later(&mut self, questions: &[lc::AskLater]) -> Result<(), (Refused, String)> {
-        if questions.is_empty() {
-            return Ok(());
-        }
-        let g = self.g;
-        let mut types = crate::door::types::Types::new(g);
-        let mut leaks = vec![];
-        for question in questions {
-            let of = TraitId::at(question.of.0);
-            let ty = types
-                .of(question.ty, &mut |ty| self.with_items(ty))
-                .map_err(|why| (Refused::Type, format!("{why:?}")))?;
-            let bounds = self.env.iter().map(|b| Bound { tr: b.tr, args: self.norm(b.args, false) });
-            let bounds = bounds.filter(|b| !b.args.is_local()).collect();
-            leaks.push((question.at, of.into(), ty, bounds));
-        }
-        g.leaks.lock().unwrap().extend(leaks);
-        Ok(())
     }
     /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
     fn lower(
@@ -261,6 +244,12 @@ impl<'g> Fx<'g> {
         let done = lowerer
             .lower(&mut asked, wanted)
             .map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
+        let mut hidden = vec![];
+        for (id, ty) in &code.hidden {
+            let ty = asked.type_of(*ty).map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
+            hidden.push((ATyId::at(id.0), ty));
+        }
+        self.hidt = hidden;
         let (g, lib) = (self.g, self.b.lib);
         for (closure, written) in self.pclos.iter_mut().zip(&mut done.bodies[1..]) {
             closure.body.clear();

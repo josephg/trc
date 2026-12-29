@@ -7,7 +7,7 @@ use crate::coerce::{Candidate, Step};
 use crate::door::{Door, Noted, Question};
 use crate::infer::{Infer, Told};
 use crate::items::*;
-use crate::problem::{Missing, Problem, Wrong};
+use crate::problem::{Problem, Wrong};
 use crate::token::Symbol;
 use crate::types::{AssocId, ClosureItem, Ty, TyKind, Tys};
 use derust_traits::env::Envs;
@@ -147,6 +147,9 @@ pub struct SolveState {
     pub unstable: Vec<(Symbol, u32)>,
     /// See `Checked::later`.
     pub later: Vec<AskLater>,
+    /// The opaque types to which this body gives their hidden types, as calls of its own function name them, each with
+    /// the variable for what is behind it.
+    opened: Vec<(Ty, Ty)>,
     /// Room for a method lookup.
     pub steps: Vec<Step>,
     pub candidates: Vec<Candidate>,
@@ -169,6 +172,7 @@ impl SolveState {
             methods,
             unstable,
             later,
+            opened,
             steps: _,
             candidates: _,
         } = self;
@@ -186,6 +190,7 @@ impl SolveState {
         drops.clear();
         unstable.clear();
         later.clear();
+        opened.clear();
     }
 }
 
@@ -311,7 +316,20 @@ impl<'w, W: Door> Solver<'w, W> {
         if sub == sup {
             return true;
         }
-        let related = self.open.relate(&mut self.ty.a, sub, sup, self.env);
+        // What a call of this very function gives is what stands behind its result, whatever that will be.
+        if self.s.opened.iter().any(|&(opaque, var)| {
+            let var = self.ty.shallow(var);
+            (opaque, var) == (sub, sup) || (opaque, var) == (sup, sub)
+        }) {
+            return true;
+        }
+        let mut related = self.open.relate(&mut self.ty.a, sub, sup, self.env);
+        if related == Related::No && !self.s.opened.is_empty() {
+            let (own_sub, own_sup) = (self.with_opened(sub, false), self.with_opened(sup, false));
+            if (own_sub, own_sup) != (sub, sup) {
+                related = self.open.relate(&mut self.ty.a, own_sub, own_sup, self.env)
+            }
+        }
         // What waits has a token like other questions.
         self.s.toks.resize(self.open.all().len(), self.ty.tok);
         match related {
@@ -402,35 +420,65 @@ impl<'w, W: Door> Solver<'w, W> {
         let ty = self.door.global().primitive(plain);
         Some(Scheme { erased: ty, written: ty })
     }
-    /// An opaque type that this body gives its hidden type is a variable, with what its declaration demands.
+    /// The result of the body: an opaque type to which it gives the hidden type is a variable, with what its
+    /// declaration demands.
     pub fn open_opaques(&mut self, ty: Ty) -> Ty {
-        if self.ty.a.own.is_empty() || !self.ty.a.terms.has(ty, Flags::OPAQUE) {
+        if self.ty.a.own.is_empty() {
             return ty;
         }
-        let mut parts = Vec::new();
-        self.ty.a.terms.visit(ty, &mut |t| {
-            if let TermKind::Opaque(d) = self.ty.a.terms.kind(t)
-                && self.ty.a.own.contains(&Own::Opaque(d))
-                && !parts.contains(&t)
-            {
-                parts.push(t)
-            }
-            true
-        });
-        let vars: Vec<Ty> = parts.iter().map(|_| self.ty.var()).collect();
-        let put = |this: &mut Self, ty: Ty| {
-            this.ty
-                .a
-                .terms
-                .map(ty, &mut |_, t, _| parts.iter().position(|p| *p == t).map(|i| vars[i]))
-        };
-        for part in &parts {
-            for Declared { fact, .. } in self.ty.a.declared_facts(*part) {
-                let goal = put(self, fact);
+        let mut next = self.s.opened.len();
+        let open = self.with_opened(ty, true);
+        // What is demanded of one may name others: `impl Iterator<Item = impl Display>`.
+        while let Some(&(opaque, _)) = self.s.opened.get(next) {
+            next += 1;
+            for Declared { fact, .. } in self.ty.a.declared_facts(opaque) {
+                let goal = self.with_opened(fact, true);
                 self.s.fresh.push(goal);
             }
         }
-        put(self, ty)
+        open
+    }
+    /// The type with the variables of opaque types that this body defines. `new`: for those that have none, too.
+    fn with_opened(&mut self, ty: Ty, new: bool) -> Ty {
+        if !self.ty.a.terms.has(ty, Flags::OPAQUE) {
+            return ty;
+        }
+        if new {
+            let mut found = Vec::new();
+            self.ty.a.terms.visit(ty, &mut |part| {
+                let is_own = matches!(self.ty.a.terms.kind(part), TermKind::Opaque(id)
+                    if self.ty.a.own.contains(&Own::Opaque(id)));
+                if is_own && !found.contains(&part) && self.s.opened.iter().all(|(opaque, _)| *opaque != part) {
+                    found.push(part)
+                }
+                true
+            });
+            for opaque in found {
+                let var = self.ty.var();
+                self.s.opened.push((opaque, var));
+            }
+        }
+        let opened = &self.s.opened;
+        self.ty.a.terms.map(ty, &mut |_, part, _| {
+            opened.iter().find(|(opaque, _)| *opaque == part).map(|(_, var)| *var)
+        })
+    }
+    /// The hidden types that the body has given, once all types are told, each beside its opaque one.
+    pub fn hidden_types(&mut self) -> Result<Vec<(Ty, Ty)>, Wrong> {
+        let mut found: Vec<(Ty, Ty)> = Vec::new();
+        for (opaque, var) in self.s.opened.clone() {
+            let ty = self.ty.resolve(var);
+            found.push((opaque, ty));
+        }
+        // One may name another that stands before or behind it.
+        for _ in 0..found.len() {
+            for n in 0..found.len() {
+                let ty = self.ty.with_hidden(found[n].1, &found);
+                found[n].1 = ty;
+            }
+        }
+        let is_endless = found.iter().any(|(_, ty)| self.ty.a.is_about_own(*ty));
+        if is_endless { Err(Wrong::OpaqueOfItself) } else { Ok(found) }
     }
     /// `<args[0] as Trait<..>>::Name`, or a variable for it that waits.
     pub fn norm(&mut self, assoc: AssocId, args: Tys) -> Ty {
@@ -713,14 +761,7 @@ impl<'w, W: Door> Solver<'w, W> {
                     let goal = self.ty.resolve(goal);
                     let is_told = !self.ty.a.terms.has(goal, Flags::VAR);
                     if is_told && self.ty.a.terms.has(goal, Flags::OPAQUE) {
-                        match kind {
-                            TermKind::Trait(of) if self.door.is_auto(of) => {
-                                let ty = self.ty.a.terms.child(goal, 0);
-                                self.s.later.push(AskLater { of, ty, at: tok })
-                            }
-                            // An impl asks for an auto trait.
-                            _ => self.error(Missing::TypeBehindOpaque, tok),
-                        }
+                        self.s.later.push(AskLater { goal, env: self.env, at: tok });
                         continue;
                     }
                     Wrong::ImplNotKnown

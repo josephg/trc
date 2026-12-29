@@ -324,6 +324,7 @@ fn clear_code(code: &mut Code) {
         ways,
         steps,
         spots,
+        hidden,
     } = code;
     fns.clear();
     locals.clear();
@@ -338,6 +339,7 @@ fn clear_code(code: &mut Code) {
     ways.clear();
     steps.clear();
     spots.clear();
+    hidden.clear();
 }
 
 /// What a worker keeps.
@@ -536,7 +538,9 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             self.s.f.events.push(What::Leave(path));
         }
         let next = self.s.new_fn(ClosureId(0));
-        self.s.done[0] = Some(std::mem::replace(&mut self.s.f, next));
+        let mut body = std::mem::replace(&mut self.s.f, next);
+        body.code.signature.push(ret);
+        self.s.done[0] = Some(body);
     }
 
     /// Reads the whole value of a function, and returns it.

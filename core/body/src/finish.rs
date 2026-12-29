@@ -94,7 +94,14 @@ impl<W: Door> Check<'_, '_, W> {
         if self.s.tells != Tells::Nothing {
             self.tell_ways()
         }
-        self.close_types();
+        let hidden = match self.sol.hidden_types() {
+            Ok(hidden) => hidden,
+            Err(wrong) => {
+                self.error_at(wrong, 0);
+                return Some(self.refusal());
+            }
+        };
+        self.close_types(&hidden);
         for id in 0..self.s.done.len() {
             let mut done = self.s.done[id].take().expect("every function that was begun has ended");
             let told = crate::told::in_running_order(&done);
@@ -591,7 +598,8 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// Each type with a variable is replaced by the one it came to be, which all bodies share. Of nearly all
     /// instructions only the number is looked at.
-    fn close_types(&mut self) {
+    /// `hidden`: what is behind the opaque types that the body defines. Within it their values are of that type.
+    fn close_types(&mut self, hidden: &[(Ty, Ty)]) {
         // BACK: one look at each instruction, as an open type stands in it by its own number. The solver keeps with a
         // type what it came to be.
         let ty = &mut self.sol.ty;
@@ -599,6 +607,7 @@ impl<W: Door> Check<'_, '_, W> {
             if of.is_local() {
                 *of = ty.resolve(*of)
             }
+            *of = ty.with_hidden(*of, hidden)
         };
         for done in self.s.done.iter_mut().flatten() {
             for inst in &mut done.code.insts {
@@ -640,18 +649,23 @@ impl<W: Door> Check<'_, '_, W> {
                 }
             }
         }
+        for (opaque, ty) in hidden {
+            if let TyKind::Opaque(id, _) = self.sol.ty.raw(*opaque) {
+                self.s.out.hidden.push((id, *ty))
+            }
+        }
         // Type arguments go with the body, in one list.
         for n in 0..self.s.out.callees.len() {
             self.s.out.callees[n] = match self.s.out.callees[n] {
-                Callee::Fn { id, args, by } => Callee::Fn { id, args: self.close_args(args), by },
-                Callee::Closure { of, args } => Callee::Closure { of, args: self.close_args(args) },
+                Callee::Fn { id, args, by } => Callee::Fn { id, args: self.close_args(args, hidden), by },
+                Callee::Closure { of, args } => Callee::Closure { of, args: self.close_args(args, hidden) },
                 Callee::Value => Callee::Value,
             };
         }
         for n in 0..self.s.out.consts.len() {
             use crate::code::Const::{Call, Item};
             if let Item(_, tys) | Call { args: tys, .. } = self.s.out.consts[n].1 {
-                let closed = self.close_args(tys);
+                let closed = self.close_args(tys, hidden);
                 if let Item(_, tys) | Call { args: tys, .. } = &mut self.s.out.consts[n].1 {
                     *tys = closed
                 }
@@ -731,11 +745,12 @@ impl<W: Door> Check<'_, '_, W> {
         let item = self.sol.const_(id);
         item.is_static.then_some(item.is_mut)
     }
-    fn close_args(&mut self, args: Tys) -> Tys {
+    fn close_args(&mut self, args: Tys, hidden: &[(Ty, Ty)]) -> Tys {
         let at = self.s.out.tys.len() as u32;
         for i in 0..args.len {
             let ty = self.sol.ty.item(args, i);
             let ty = self.sol.ty.resolve(ty);
+            let ty = self.sol.ty.with_hidden(ty, hidden);
             self.s.out.tys.push(ty);
         }
         Tys { at: TysAt::List(at), len: args.len }

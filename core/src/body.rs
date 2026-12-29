@@ -389,7 +389,7 @@ impl<'g> Fx<'g> {
                     && crate::collect::fn_attr(self.g, f, "rustc_do_not_const_check").is_some()),
         );
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, me, fret);
-        if fun.opaques.is_some() {
+        if fun.opaques.is_some() && !self.asks_core {
             self.ret = self.hide(f);
             if !self.defs.is_empty() && ptys.iter().any(|t| g.hasj(*t)) {
                 nptys = ptys.iter().map(|t| self.nz(*t)).collect();
@@ -443,6 +443,9 @@ impl<'g> Fx<'g> {
                 Ok(()) => {
                     self.read_by = ReadBy::Core;
                     return self.finish();
+                }
+                Err(why) if fun.opaques.is_some() => {
+                    fail(fun.body(), format!("derust can't compile this yet: {why:?}"))
                 }
                 Err(why) => self.read_by = ReadBy::Instead(why),
             }
