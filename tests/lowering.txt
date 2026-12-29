@@ -10,6 +10,7 @@ ComputedConstant = 9
 ConstBlock = 74
 ConstFn = 191
 ConstantByValue = 4
+ConstantInMatch = 2
 ConstantOfType = 38
 DebugInfo = 3
 DivisorByName = 17
@@ -66,7 +67,7 @@ MacroOfModule = 37
 NameInRange = 8
 NoSuchValue = 6
 NotAType = 1
-NotCallable = 23
+NotCallable = 25
 Object = 44
 OpaqueResult = 421
 Packed = 11
@@ -77,7 +78,7 @@ TryBlock = 13
 Unsize = 19
 Unsized = 5
 WideDiscriminant = 11
-taken = 15900
+taken = 15910
 COMPILE-FAIL tests/run/18_coercion_sites.rs
 COMPILE-FAIL tests/run/dyn_types_told.rs
 COMPILE-FAIL tests/run_bugs/bounds_nobody_meets.rs
@@ -89,7 +90,6 @@ COMPILE-FAIL tests/run_bugs/glued_equals_of_items.rs
 COMPILE-FAIL tests/run_bugs/inherent_sized.rs
 COMPILE-FAIL tests/run_bugs/lazy_items.rs
 COMPILE-FAIL tests/run_bugs/number_and_dot.rs
-COMPILE-FAIL tests/run_bugs/number_refs.rs
 COMPILE-FAIL tests/run_bugs/object_names_unbound_item.rs
 COMPILE-FAIL tests/run_bugs/own_bound_super.rs
 COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
@@ -99,7 +99,6 @@ COMPILE-FAIL tests/run_bugs/small_gaps3.rs
 COMPILE-FAIL tests/run_bugs/tail_projection.rs
 COMPILE-FAIL tests/run_bugs/trait_of_impl_around.rs
 COMPILE-FAIL tests/run_bugs/two_fn_bounds.rs
-COMPILE-FAIL tests/run_bugs/unit_variant_called.rs
 COMPILE-FAIL tests/run_bugs/vain_bounds.rs
 COMPILE-FAIL tests/run_bugs/vain_fields.rs
 COMPILE-FAIL tests/run_cfg/off_forms.rs
@@ -111,17 +110,14 @@ COMPILE-FAIL tests/run_generics/deref_past_return.rs
 COMPILE-FAIL tests/run_generics/opaque_scope.rs
 COMPILE-FAIL tests/run_generics/probe_bounds.rs
 COMPILE-FAIL tests/run_libc/variadic_ptr.rs
-COMPILE-FAIL tests/run_linux/detected.rs
 COMPILE-FAIL tests/run_linux/win64.rs
 COMPILE-FAIL tests/run_surface/24_opaque_auto.rs
 COMPILE-FAIL tests/run_surface/30_impl_in_traits.rs
-COMPILE-FAIL tests/run_surface/53_fn_traits.rs
 COMPILE-FAIL tests/run_surface/55_try_any.rs
 COMPILE-FAIL tests/run_surface/60_raw_self.rs
 COMPILE-FAIL tests/run_surface/64_trait_alias.rs
 COMPILE-FAIL tests/run_surface/68_opaque_of_item.rs
 COMPILE-FAIL tests/run_surface/72_no_implicit_prelude.rs
-COMPILE-FAIL tests/run_surface/84_block_place.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_impls.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_inferred.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
