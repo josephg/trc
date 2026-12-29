@@ -74,11 +74,15 @@ impl G {
     }
     /// Of a type in the declaration of something with so many lifetimes: `Param(0)` is the number of the first of them.
     pub(super) fn behind_lifetimes(&self, term: Term, count: u32) -> Term {
+        self.moved_params(term, 0, count)
+    }
+    /// The parameters from `first` on get a number that is higher by `count`.
+    pub(super) fn moved_params(&self, term: Term, first: u32, count: u32) -> Term {
         if count == 0 {
             return term;
         }
         Terms::new(&self.answers().terms).map(term, &mut |terms, part, _| match terms.kind(part) {
-            Kind::Param(n) => Some(terms.make(Kind::Param(n + count), &[])),
+            Kind::Param(n) if n >= first => Some(terms.make(Kind::Param(n + count), &[])),
             _ => None,
         })
     }

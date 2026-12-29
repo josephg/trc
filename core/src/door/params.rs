@@ -37,7 +37,7 @@ impl G {
             .get(a.bits(), || self.listed_params(false, &[self.adts[a].gt]))
     }
     /// All parameters of a type as the new parts number them: its lifetimes, then those in today's rows.
-    pub(super) fn with_lifetimes(&self, a: AdtId, kinds: &[ParamKind]) -> Box<[ParamKind]> {
+    pub(super) fn kinds_with_lifetimes(&self, a: AdtId, kinds: &[ParamKind]) -> Box<[ParamKind]> {
         let lifetimes = std::iter::repeat_n(ParamKind::Lifetime, self.adt_lifes(a) as usize);
         lifetimes.chain(kinds.iter().copied()).collect()
     }
@@ -152,6 +152,34 @@ impl G {
             }
         }
     }
+    /// Something that is known. Today's rows do not say which lifetimes in it a `for<..>` binds, and which are those of
+    /// something outside, so it is taken to hold for all: that is too much for some, which only a borrow checker sees,
+    /// and never too little. A demand stays as it is.
+    pub(super) fn as_fact(&self, fact: Scheme) -> Scheme {
+        let mut count = 0;
+        let general = Terms::new(&self.answers().terms).map(fact.written, &mut |terms, part, depth| {
+            (terms.kind(part) == Kind::Erased).then(|| {
+                count += 1;
+                terms.make(Kind::Bound(depth, count - 1), &[])
+            })
+        });
+        if count == 0 {
+            return fact;
+        }
+        Scheme { written: self.answers().terms.make(Kind::ForAll(count), &[general]), ..fact }
+    }
+    /// The head of an impl, where each lifetime is a parameter of its own, numbered from `first` on; and how many
+    /// there are.
+    pub(super) fn with_own_lifetimes(&self, head: Term, first: u32) -> (Scheme, u32) {
+        let mut next = first;
+        let written = Terms::new(&self.answers().terms).map(head, &mut |terms, part, _| {
+            (terms.kind(part) == Kind::Erased).then(|| {
+                next += 1;
+                terms.make(Kind::Named(next - 1), &[])
+            })
+        });
+        (Scheme { erased: head, written }, next - first)
+    }
     /// The type that a clause is about: `A` in `A: B` and in `<A as B>::C == D`.
     pub(super) fn subject(&self, clause: Scheme) -> Term {
         let w = &self.answers().terms;
@@ -195,7 +223,7 @@ impl G {
         let t = self.answers();
         let has_types = |c: &Scheme| t.terms.has(c.erased, Flags::ASSOC);
         if !clauses.iter().any(has_types) {
-            return clauses;
+            return clauses.into_iter().map(|clause| self.as_fact(clause)).collect();
         }
         let env = t.envs.add(&t.terms, clauses.clone());
         let mut asker = Asker::new(self, Rules::Old, Mode::Check);
@@ -229,7 +257,7 @@ impl G {
                 *clause = same(new)
             }
         }
-        clauses
+        clauses.into_iter().map(|clause| self.as_fact(clause)).collect()
     }
     pub(super) fn is_sized(&self, ty: Term) -> Option<Scheme> {
         let t = self.answers();

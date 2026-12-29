@@ -601,7 +601,7 @@ impl Door for G {
             let mut generics = self.generics_at(x.module, false, [x.gt, 0]);
             let mut needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &generics.kinds);
             let lifetimes = self.adt_lifes(a);
-            generics.kinds = self.with_lifetimes(a, &generics.kinds);
+            generics.kinds = self.kinds_with_lifetimes(a, &generics.kinds);
             generics.consts.iter_mut().for_each(|param| param.number += lifetimes);
             self.all_behind(&mut needs, lifetimes);
             let shape = |form: Form| match form {

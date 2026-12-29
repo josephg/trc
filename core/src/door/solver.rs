@@ -125,7 +125,10 @@ impl si::Items for G {
             }
             let all = self.elaborated(all);
             // About the type itself, or about one within it.
-            let (bounds, inner_bounds) = all.into_iter().partition(|c| self.subject(*c) == me);
+            let (bounds, inner_bounds): (Vec<Scheme>, Vec<Scheme>) =
+                all.into_iter().partition(|c| self.subject(*c) == me);
+            let facts = |l: Vec<Scheme>| l.into_iter().map(|fact| self.as_fact(fact)).collect();
+            let (bounds, inner_bounds) = (facts(bounds), facts(inner_bounds));
             let mut clauses = vec![];
             self.clauses(self.bounds.slice(x.w0, x.nw as usize), &kinds, &mut clauses);
             let lang = if it == OUTPUT {
@@ -181,7 +184,7 @@ impl si::Items for G {
             let behind = |x: Scheme| same(self.behind_lifetimes(x.erased, lifetimes));
             self.all_behind(&mut fields, lifetimes);
             self.all_behind(&mut clauses, lifetimes);
-            let kinds = self.with_lifetimes(a, &kinds);
+            let kinds = self.kinds_with_lifetimes(a, &kinds);
             let sized = sized.map(behind);
             si::Adt {
                 is_struct: !x.is_enum(),
@@ -227,8 +230,10 @@ impl si::Items for G {
             if let Some(me) = me.filter(|_| x.has_size) {
                 bounds.extend(self.is_sized(me));
             }
-            let (bounds, inner_bounds) =
+            let (bounds, inner_bounds): (Vec<Scheme>, Vec<Scheme>) =
                 self.elaborated(bounds).into_iter().partition(|c| Some(self.subject(*c)) == me);
+            let facts = |l: Vec<Scheme>| l.into_iter().map(|fact| self.as_fact(fact)).collect();
+            let (bounds, inner_bounds) = (facts(bounds), facts(inner_bounds));
             si::Opaque { hidden: None, bounds, inner_bounds, clauses: vec![] }
         }))
     }
@@ -342,6 +347,14 @@ impl si::Items for G {
             }
             let of = ids::TraitId(im.tr.bits());
             let head = self.terms_of(self.trargs(im.tr, &im.args));
+            let head = w.make(if im.neg { Kind::NotTrait(of) } else { Kind::Trait(of) }, &head);
+            let (head, lifetimes) = self.with_own_lifetimes(head, kinds.len() as u32);
+            // The own parameters of an associated type come behind all those of the impl.
+            for (_, si::AssocValue { value, .. }) in &mut l {
+                *value = value.map(|value| same(self.moved_params(value.erased, kinds.len() as u32, lifetimes)));
+            }
+            let lifetimes = std::iter::repeat_n(ParamKind::Lifetime, lifetimes as usize);
+            let kinds = kinds.iter().copied().chain(lifetimes).collect();
             si::Impl {
                 krate: numbers::crate_number(i >= self.base.timpls),
                 of,
@@ -349,7 +362,7 @@ impl si::Items for G {
                 is_default: false,
                 is_for_unsized: false,
                 params: kinds,
-                head: same(w.make(if im.neg { Kind::NotTrait(of) } else { Kind::Trait(of) }, &head)),
+                head,
                 clauses,
                 wider,
                 values: l.into_iter().collect(),
