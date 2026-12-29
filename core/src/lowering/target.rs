@@ -646,8 +646,12 @@ impl Target for Asked<'_, '_> {
             if g.meant_static(c).is_none() && !k.tls && k.val.peek() == 0 {
                 return Ok(Constants::Slot(k.obj.peek()));
             }
-        } else if k.tls && g.target.arch != crate::target::Arch::Wasm32 {
+        } else if k.tls {
             crate::ceval::need(g, c);
+            // There is one thread.
+            if g.target.arch == crate::target::Arch::Wasm32 {
+                return Ok(Constants::Static(k.obj.peek()));
+            }
             if g.layout(k.ty.peek()).size != 0 {
                 return Ok(Constants::OfThread(k.obj.peek()));
             }
