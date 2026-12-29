@@ -810,7 +810,7 @@ fn one(
         .arg(to)
         .env("STD_ENV_ARCH", target.name.split('-').next().unwrap());
     if std::env::var_os("PRE").is_some() {
-        c.arg("--time");
+        c.args(["--time", "-Z", "core=tell"]);
     }
     // Programs must not differ with it: see tools/precompiled.py.
     if let Some(n) = std::env::var_os("STD_THREADS") {

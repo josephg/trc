@@ -40,8 +40,6 @@ pub enum NotTaken {
     /// A `const fn` that does more than call others and inherent methods that are `const`: drops something, calls a
     /// value or a trait's fn, formats. Whether it may, only today's reader knows.
     MoreThanConst,
-    /// Nobody tells yet which instruction belongs to which line.
-    DebugInfo,
     /// For wasm: the instructions come out with numbers of the wrong size.
     SmallAddresses,
     /// The program turns on an unstable feature that the new reader knows nothing of.
@@ -225,9 +223,6 @@ impl<'g> Fx<'g> {
         if g.pw != 8 {
             return Err(NotTaken::SmallAddresses);
         }
-        if g.lines {
-            return Err(NotTaken::DebugInfo);
-        }
         match UNKNOWN_FEATURES.into_iter().find(|name| g.feature(name)) {
             Some(feature) => Err(NotTaken::Feature(feature)),
             None => Ok(()),
@@ -347,6 +342,7 @@ impl<'g> Fx<'g> {
             checks_pointers: self.ub,
             names_constants: self.g.strict.peek(),
             is_initializer: body.owner == derust_body::items::Owner::Const,
+            notes_lines: self.g.lines,
         };
         let types = crate::door::types::Types::new(self.g);
         let mut asked = Asked {

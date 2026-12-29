@@ -33,6 +33,7 @@ pub(super) fn library<C: Gen + 'static>(g: &G, job: &Job, threads: usize) -> &'s
     if g.old.making {
         let errs = pre::make(g, threads, C::new(1 << 28, 1 << 20), |c, from| code_of_library(g, c, from, threads));
         if std::env::var_os("PRE").is_some() {
+            eprint!("{}", g.core_tally.told());
             eprintln!("{} instances, {} not made:", g.insts.len(), errs.len());
             for e in &errs {
                 report(g, e);
