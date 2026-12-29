@@ -52,10 +52,10 @@ impl G {
     /// The scope of a block in this body that has items, which are in `block`.
     pub fn scope_of_block(&self, body: bi::BodyId, block: ModId) -> bi::ScopeId {
         self.answers().blocks_in_bodies.get(block.bits(), || {
-            let Scope { module, names, own, .. } = &self.entered(body).scope;
+            let Scope { module, names, own, env, .. } = &self.entered(body).scope;
             let outer = |m: &ModId| Some(self.modules[*m].parent).filter(|m| self.modules[*m].block);
             let blocks = std::iter::successors(Some(block), outer).collect();
-            Scope { module: *module, blocks, names: names.clone(), own: *own }
+            Scope { module: *module, blocks, names: names.clone(), own: *own, env: *env }
         });
         numbers::scope_of_block(block)
     }
@@ -85,7 +85,7 @@ impl G {
                 let key = own.unwrap_or(module);
                 self.answers()
                     .modules
-                    .get(key.bits(), || Scope { module, blocks, names: vec![], own: None });
+                    .get(key.bits(), || Scope { module, blocks, names: vec![], own: None, env: None });
                 Some(numbers::scope_of_module(key))
             }
             DefinedIn::Items | DefinedIn::Body(_) => None,
@@ -137,7 +137,7 @@ impl G {
         let around = || self.trait_of_impl_around(module);
         let own_scope = own.of_impl.map(|x| x.0).or(own.of_trait).or_else(around);
         let generics = bi::Generics { kinds: kinds.into(), outer: 0, unnamed: 0, consts: consts.into() };
-        let scope = Scope { module, blocks: vec![], names: known, own: own_scope };
+        let scope = Scope { module, blocks: vec![], names: known, own: own_scope, env: Some(env) };
         self.add_constant(toks, ty, generics, env, own.of_impl.map(header), scope)
     }
     /// For a body that nobody has written, and that belongs to no item: what it takes and gives, and what its names
@@ -159,6 +159,7 @@ impl G {
             blocks: vec![],
             names: names.iter().map(known).collect(),
             own: None,
+            env: None,
         };
         let t = self.answers();
         let kinds = vec![ParamKind::Type; count as usize];
@@ -309,7 +310,7 @@ impl G {
         let is_alone = me.is_none();
         let around = || is_alone.then(|| self.trait_of_impl_around(fun.module)).flatten();
         let own = own_impl.map(|im| im.tr).or(fun.of_trait()).or_else(around);
-        Entered { body, scope: Scope { module: fun.module, blocks, names, own } }
+        Entered { body, scope: Scope { module: fun.module, blocks, names, own, env: Some(env) } }
     }
     fn constructor_row(&self, a: AdtId, v: Option<VariantId>) -> bi::Func {
         let own = Door::adt(self, ids::AdtId(a.bits()));
@@ -397,6 +398,8 @@ pub struct Scope {
     names: Vec<(Space, Symbol, BodyDef)>,
     /// The trait that it is in, or that its impl is of.
     own: Option<TraitId>,
+    /// What holds for the parameters.
+    env: Option<ids::EnvId>,
 }
 impl Scope {
     fn innermost(&self) -> ModId {
@@ -850,14 +853,13 @@ impl Door for G {
             blocks: scope.blocks.clone(),
             names: scope.names.iter().filter(is_plain).copied().collect(),
             own: scope.own,
+            env: scope.env.filter(|_| is == bi::Unnamed::Repeat),
         };
         let module = scope.innermost();
         let t = self.answers();
         let last = scope.names.iter().filter_map(|n| if let BodyDef::Param(n) = n.2 { Some(n + 1) } else { None }).max();
         let kinds: Box<[_]> = vec![ParamKind::Type; last.unwrap_or(0) as usize].into();
-        let mut said = vec![];
-        self.sized_params(&kinds, 0, &mut said);
-        let env = t.envs.add(&t.terms, said);
+        let env = scope.env.unwrap_or_else(|| t.envs.add(&t.terms, vec![]));
         let generics = bi::Generics { kinds, ..Default::default() };
         let body = self.add_constant(0..0, ty, generics, env, None, scope);
         Ok(self.term(crate::ceval::value_of_text(self, module, body, text, ty)))

@@ -380,6 +380,9 @@ impl Target for Asked<'_, '_> {
         let (sized, unsized_) = self.fx.g.unsized_end(back(sized), back(unsized_));
         (out(sized), out(unsized_))
     }
+    fn is_enum(&mut self, ty: li::Ty) -> bool {
+        self.fx.g.adt(back(ty)).is_some_and(|a| a.is_enum())
+    }
     fn is_object(&mut self, ty: li::Ty) -> bool {
         self.fx.dynamic(back(ty))
     }
@@ -433,9 +436,9 @@ impl Target for Asked<'_, '_> {
         }
         Ok(())
     }
-    fn only_discriminant(&mut self, ty: li::Ty) -> Asks<u128> {
+    fn discriminant(&mut self, ty: li::Ty, variant: u32) -> Asks<u128> {
         let g = self.fx.g;
-        let of = g.adt(back(ty)).ok_or(Refused::NoSuchPart)?.variants;
+        let of = g.adt(back(ty)).ok_or(Refused::NoSuchPart)?.variants.nth(variant);
         // The number itself comes last: it may have to be evaluated.
         g.disc(of);
         Ok(g.disc128(of).cast_unsigned())

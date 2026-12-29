@@ -1309,7 +1309,7 @@ impl<W: Door> Check<'_, '_, W> {
             s.wrong = true;
             return None;
         };
-        if !self.sol.door.is_visible(fields[n].within) {
+        if !self.is_visible_at(at, fields[n].within) {
             self.error(Wrong::PrivateField, at)
         }
         let ty = self.sol.inst(fields[n].ty.erased, s.args);
@@ -1360,7 +1360,7 @@ impl<W: Door> Check<'_, '_, W> {
         // `..base` names the others, too.
         let others = self.sol.adt(s.adt).variants[s.variant as usize].fields.iter().enumerate();
         let mut others = others.filter(|(n, _)| !s.fields.contains(&(*n as u32)));
-        if base.is_some() && others.any(|(_, field)| !self.sol.door.is_visible(field.within)) {
+        if base.is_some() && others.any(|(_, field)| !self.is_visible_at(first, field.within)) {
             self.error(Wrong::PrivateField, first)
         }
         self.struct_done(s.ty, s.variant, &s.fields, count, base)
