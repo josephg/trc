@@ -225,6 +225,7 @@ impl Target for Asked<'_, '_> {
             floats: [out(t::F32), out(t::F64)],
             ints: [ints[0], ints[1], ints[2], ints[3], signed[0], signed[1], signed[2], signed[3]],
             call_value: FCALL.bits(),
+            call_unsized: FCALLM.bits(),
             call_pointer: FPTR.bits(),
             clone: FCLONE.bits(),
             const_param: crate::ceval::CPAR.bits(),
