@@ -380,12 +380,16 @@ impl<W: Door> Check<'_, '_, W> {
                 continue;
             }
             if self.peek() == Kind::Super && self.peek_at(1) == Kind::Let {
-                self.error(Missing::SuperLet, self.at);
                 self.next();
+                // Its variables live as long as temporaries of the block's value do.
+                let around = ScopeNo::new(self.scope().index().saturating_sub(1));
+                self.let_(extend.unwrap_or(around));
+                continue;
             }
             if self.peek() == Kind::Let {
                 let is_written = self.tok().mark == NO_MARK;
-                self.let_();
+                let block = self.scope();
+                self.let_(block);
                 // Of a macro the `;` behind its call may be what ends this.
                 if self.at == close && is_written {
                     self.no_rust(close)
@@ -547,7 +551,8 @@ impl<W: Door> Check<'_, '_, W> {
         (at + 1..to).find(|at| kind(*at) == Kind::Ident).is_some_and(hides)
     }
 
-    fn let_(&mut self) {
+    /// `home`: where its variables live.
+    fn let_(&mut self, home: ScopeNo) {
         self.next();
         let pat = self.read_pattern();
         let mut written = None;
@@ -560,19 +565,18 @@ impl<W: Door> Check<'_, '_, W> {
             None
         };
         if !self.eat(Kind::Eq) {
-            self.let_nothing(pat, declared);
+            self.let_nothing(pat, declared, home);
             match self.s.pats[pat].pat {
                 Pat::Bind { local, .. } => self.tell_type(local, written),
                 _ => self.tell_stated(written),
             }
             return;
         }
-        let block = self.scope();
         let before = self.level();
         self.open_scope();
-        let hold = if self.binds_by_ref(pat) { Some(block) } else { None };
+        let hold = if self.binds_by_ref(pat) { Some(home) } else { None };
         let want = declared.map_or(Want::None, |ty| self.hint(ty));
-        let cx = Cx { want, extend: Some(block), hold };
+        let cx = Cx { want, extend: Some(home), hold };
         let val = self.tree_expr(cx);
         // What is written now is for this value.
         self.told_at = self.value_at;
@@ -588,7 +592,7 @@ impl<W: Door> Check<'_, '_, W> {
         };
         self.tell_value(&val, written);
         if !has_else {
-            self.let_value(pat, val, hold, PatOf::Let);
+            self.let_value(pat, val, hold, PatOf::Let, home);
             return;
         }
         let l = self.let_test(pat, val, hold, before);
@@ -601,7 +605,7 @@ impl<W: Door> Check<'_, '_, W> {
         if !self.sol.ty.try_unify(val.ty, self.sol.ty.plain.never) {
             self.mismatch(Val { first: start, ..val })
         }
-        self.let_bind(l);
+        self.let_bind(l, home);
     }
 
     /// The value of a `let` without a type.

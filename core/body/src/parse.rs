@@ -272,6 +272,11 @@ impl<W: Door> Check<'_, '_, W> {
     /// `a && let P = b && c`
     fn parse_conds(&mut self) -> NodeList {
         let before = std::mem::replace(&mut self.no_struct, true);
+        let list = self.parse_conds_here();
+        self.no_struct = before;
+        list
+    }
+    fn parse_conds_here(&mut self) -> NodeList {
         let list = self.s.nodes.begin_list();
         loop {
             let first = self.at;
@@ -288,7 +293,6 @@ impl<W: Door> Check<'_, '_, W> {
                 break;
             }
         }
-        self.no_struct = before;
         self.s.nodes.end_list(list)
     }
     /// Passes over a block. Gives its first token.
@@ -567,24 +571,18 @@ impl<W: Door> Check<'_, '_, W> {
     fn parse_arm(&mut self) -> (NodeId, bool) {
         let first = self.at;
         let pat = self.read_pattern();
-        let guard = self.eat(Kind::If).then(|| self.parse_guard());
+        let guard = if self.eat(Kind::If) { self.parse_guard() } else { Guard::None };
         self.expect(Kind::FatArrow);
         let (body, ends) = self.parse_statement();
         (self.add(Node::Arm { pat, guard, body }, first), ends)
     }
-    fn parse_guard(&mut self) -> NodeId {
-        loop {
-            let guard = if self.eat(Kind::Let) {
-                self.error(Missing::LetInGuard, self.at - 1);
-                self.read_pattern();
-                self.expect(Kind::Eq);
-                self.parse_expr(Tight::And.above())
-            } else {
-                self.parse_expr(Tight::ANY)
-            };
-            if !self.eat(Kind::AndAnd) {
-                return guard;
-            }
+    fn parse_guard(&mut self) -> Guard {
+        let conds = self.parse_conds_here();
+        let first = self.s.nodes.nth(conds, 0);
+        match self.s.nodes[first].node {
+            Node::Let { .. } => Guard::Conds(conds),
+            _ if conds.len() > 1 => Guard::Conds(conds),
+            _ => Guard::Value(first),
         }
     }
     /// An expression that is a statement or an arm: one that ends with its block goes on only by `.` or `?`. Gives

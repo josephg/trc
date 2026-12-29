@@ -356,6 +356,7 @@ lang! {
         manually_drop: "core::mem::manually_drop::ManuallyDrop",
         phantom: "core::marker::PhantomData",
         unsafe_cell: "core::cell::UnsafeCell",
+        c_str: "core::ffi::c_str::CStr",
         control_flow: "core::ops::control_flow::ControlFlow",
     }
     of_alloc {
