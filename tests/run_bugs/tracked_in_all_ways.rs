@@ -7,5 +7,8 @@ fn show(l: L) { println!("{}:{}", l.line(), l.column()); }
 fn main() {
     show(own()); show((own)()); let f = own; show(f()); show((f)()); show(S.m()); show(S::n()); show(S::m(&S)); show(S .m ()); show(<S>::n()); show(<S as T>::t(&S)); show(S.t());
     let _ = S[3]; let _ = S + S; let _ = 3 + S [4]; show(  own
-       ()); show([own][0]()); let x: Option<u8> = None; let r = std::panic::catch_unwind(|| x.unwrap()); let _ = std::panic::catch_unwind(|| x .expect("b")); let v = vec![1]; let _ = std::panic::catch_unwind(|| v[3]); drop(r);
+       ()); show([own][0]());
+    // There a panic ends the program.
+    if cfg!(target_family = "wasm") { return; }
+    let x: Option<u8> = None; let r = std::panic::catch_unwind(|| x.unwrap()); let _ = std::panic::catch_unwind(|| x .expect("b")); let v = vec![1]; let _ = std::panic::catch_unwind(|| v[3]); drop(r);
 }
