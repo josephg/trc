@@ -37,7 +37,7 @@ impl G {
             .get(a.bits(), || self.listed_params(false, &[self.adts[a].gt]))
     }
     /// All parameters of a type as the new parts number them: its lifetimes, then those in today's rows.
-    pub(super) fn with_lifetimes(&self, a: AdtId, kinds: &[ParamKind]) -> Box<[ParamKind]> {
+    pub(super) fn kinds_with_lifetimes(&self, a: AdtId, kinds: &[ParamKind]) -> Box<[ParamKind]> {
         let lifetimes = std::iter::repeat_n(ParamKind::Lifetime, self.adt_lifes(a) as usize);
         lifetimes.chain(kinds.iter().copied()).collect()
     }

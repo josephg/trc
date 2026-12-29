@@ -181,7 +181,7 @@ impl si::Items for G {
             let behind = |x: Scheme| same(self.behind_lifetimes(x.erased, lifetimes));
             self.all_behind(&mut fields, lifetimes);
             self.all_behind(&mut clauses, lifetimes);
-            let kinds = self.with_lifetimes(a, &kinds);
+            let kinds = self.kinds_with_lifetimes(a, &kinds);
             let sized = sized.map(behind);
             si::Adt {
                 is_struct: !x.is_enum(),
