@@ -1,4 +1,4 @@
-bodies = 12329
+bodies = 12331
 lacks AsyncBlock = 483
 lacks AsyncCall = 15
 lacks AsyncFn = 302
@@ -16,14 +16,14 @@ lacks FloatInRange = 3
 lacks ItemHidesVariable = 1
 lacks ItemsInInnerBlock = 54
 lacks LetInGuard = 5
-lacks Macro = 2942
+lacks Macro = 2944
 lacks MacroOfModule = 26
 lacks NameInRange = 7
 lacks OpaqueResult = 472
 lacks ParameterText = 5
 lacks PointerInConstant = 2
 lacks TryBlock = 11
-types = 62674771
+types = 62717306
 run/18_coercion_sites.rs: wrong: line 65, fn main: Mismatch
 run_bugs/bounds_nobody_meets.rs: wrong: line 36, fn release: NoSuchMember
 run_bugs/closure_behind_ref.rs: wrong: line 5, fn main: TypeNotKnown

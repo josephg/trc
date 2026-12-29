@@ -78,7 +78,7 @@ TryBlock = 13
 Unsize = 19
 Unsized = 5
 WideDiscriminant = 11
-taken = 15910
+taken = 15914
 COMPILE-FAIL tests/run/18_coercion_sites.rs
 COMPILE-FAIL tests/run/dyn_types_told.rs
 COMPILE-FAIL tests/run_bugs/bounds_nobody_meets.rs

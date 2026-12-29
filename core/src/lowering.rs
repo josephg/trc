@@ -53,7 +53,7 @@ pub enum NotTaken {
     Borrows,
 }
 /// Unstable features whose rules are only in today's reader.
-const UNKNOWN_FEATURES: [&str; 3] = ["splat", "transmutability", "try_as_dyn"];
+const UNKNOWN_FEATURES: [&str; 4] = ["sized_hierarchy", "splat", "transmutability", "try_as_dyn"];
 
 /// Who has read the body that is in `Fx::b`.
 #[derive(Clone, PartialEq, Debug)]
