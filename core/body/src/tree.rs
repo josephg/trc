@@ -169,6 +169,13 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Method { receiver, name, args } => self.walk_method(id, receiver, name, args, cx, own),
             Node::Call { callee, args } => self.walk_call(id, callee, args, cx, own),
             Node::Closure(closure) => self.walk_new_closure(id, closure, cx),
+            Node::Async { is_move, block } => self.walk_async(id, is_move, block),
+            Node::Await { of, name } => {
+                let val = self.walk(of, Cx::NONE);
+                self.go(id);
+                let val = self.await_(val, name);
+                self.node_done(id, val)
+            }
             Node::ConstBlock(block) => self.walk_const_block(id, block, cx.want),
             Node::Struct { fields, base } => self.walk_struct(id, fields, base, cx, own),
             Node::Return(of) => self.walk_return(id, of),
@@ -695,6 +702,19 @@ impl<W: Door> Check<'_, '_, W> {
         let val = self.end_closure(closure, val);
         self.closure_fact(closure, first);
         val
+    }
+
+    fn walk_async(&mut self, id: NodeId, is_move: bool, block: u32) -> Val {
+        let first = self.first(id);
+        self.jump(first);
+        let returns = self.sol.ty.var();
+        let (closure, made) = self.reserve_async(first, returns);
+        let want = self.begin_async(closure, first, is_move, returns);
+        self.jump(block);
+        let val = self.block(want, None);
+        self.go(id);
+        self.end_closure(closure, val);
+        self.node_done(id, made)
     }
 
     fn walk_const_block(&mut self, id: NodeId, block: NodeId, want: Want) -> Val {

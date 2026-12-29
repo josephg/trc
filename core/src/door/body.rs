@@ -32,8 +32,8 @@ impl G {
     /// The number of the body of `f` for the reader, or why this door can't show it.
     pub fn can_enter(&self, f: FnId) -> Result<bi::BodyId, NotShown> {
         let fun = &self.fns[f];
-        if fun.asyn {
-            return Err(NotShown::AsyncFn);
+        if fun.asyn && self.flow_of(fun) != CloKind::Async {
+            return Err(NotShown::GenFn);
         }
         if self.made_body(f).is_some() {
             return Ok(bi::BodyId(f.bits()));
@@ -202,6 +202,7 @@ impl G {
                 toks,
                 params,
                 ret: same(self.term(ty)),
+                returns: None,
                 env,
                 outlives: vec![],
                 generics,
@@ -236,6 +237,14 @@ impl G {
             let of_body = self.atys[ATyId::at(id.0)].defines.get().filter(|it| own.contains(it))?;
             Some(terms.make_with_children_of(Kind::Opaque(ids::OpaqueId(of_body.bits())), part))
         })
+    }
+    /// The type of the value of an `async` fn, by its result, which is the first of its opaque types: `impl
+    /// Future<Output = T>`.
+    fn value_of_async(&self, own: &[ATyId]) -> Term {
+        let future = &self.atys[*own.first().expect("its result is one")];
+        let bounds = self.bounds.slice(future.b0, future.nb as usize);
+        let output = bounds.last().expect("it says what the output is");
+        self.term(self.pair(output.args).1)
     }
     fn enter(&self, f: FnId) -> Entered {
         let t = self.answers();
@@ -293,6 +302,7 @@ impl G {
             toks: open..end,
             params,
             ret: same(self.result_in_body(fun, &opaques)),
+            returns: fun.asyn.then(|| same(self.value_of_async(&opaques))),
             env,
             outlives: vec![],
             generics: bi::Generics {
@@ -329,7 +339,6 @@ impl G {
             is_unsafe: false,
             has_features: false,
             was_safe: false,
-            is_async: false,
             needs: own.needs.clone(),
             sized: self.sized_numbers(&kinds, self.relaxed_type(a) << self.adt_lifes(a)),
             generics: bi::Generics { kinds, outer: 0, unnamed: 0, consts: own.generics.consts.clone() },
@@ -357,7 +366,8 @@ fn chain(first: u32, next: impl Fn(u32) -> u32) -> impl Iterator<Item = u32> {
 /// Why the reader isn't shown a body.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum NotShown {
-    AsyncFn,
+    /// `gen fn`, `async gen fn`
+    GenFn,
     /// Such items are there for one block only, and the reader asks for names without saying where it is.
     ItemsInInnerBlock,
     /// The patterns of its parameters can't be told apart.
@@ -641,17 +651,12 @@ impl Door for G {
                 sized: self.sized_numbers(kinds, self.relaxed_params(f)),
                 generics,
                 params,
-                // What a call of an `async` fn gives is a coroutine, which has no type here.
-                ret: if x.asyn {
-                    t.terms.make(Kind::Other, &[])
-                } else {
-                    self.term(x.ret)
-                },
+                ret: self.term(x.ret),
                 receiver,
                 container,
                 within: within(x.vis.module()),
                 variadic: x.vari,
-                is_async: x.asyn,
+
                 is_promotable: x.konst && attribute("rustc_promotable").is_some(),
                 is_unsafe: x.unsaf,
                 has_features: x.feat,
@@ -928,6 +933,12 @@ impl Door for G {
         // Each reading gives it another one: tokens that macros make take the place of others, and a body may be read
         // twice.
         Some(derust_body::types::ClosureItem(self.answers().closures.fetch_add(1, Relaxed)))
+    }
+    fn new_coroutine(&self, of: derust_traits::items::Coroutine) -> ids::CoroutineId {
+        let answers = self.answers();
+        let id = ids::CoroutineId(answers.closures.fetch_add(1, Relaxed));
+        answers.coroutines.get(id.0, || of);
+        id
     }
     fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {
         self.tokens_for_body(of, to)

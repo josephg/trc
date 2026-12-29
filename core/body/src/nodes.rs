@@ -180,6 +180,16 @@ pub enum Node {
         name: Option<u32>,
     },
     Closure(ClosureNode),
+    /// `async move { .. }`
+    Async {
+        is_move: bool,
+        block: u32,
+    },
+    /// `of.await`
+    Await {
+        of: NodeId,
+        name: u32,
+    },
     /// `const { .. }`, with the block.
     ConstBlock(NodeId),
     /// `base`: `..base`.

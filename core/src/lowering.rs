@@ -13,7 +13,7 @@ use derust_lower::{
     Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags, Tail, Target, Tells, Unary,
     Variant, Wanted,
 };
-use derust_traits::items::ParamKind;
+use derust_traits::items::{CoroutineKind, ParamKind};
 use derust_traits::{ids, term::Term};
 use std::collections::HashMap;
 
@@ -428,6 +428,11 @@ impl<'g> Fx<'g> {
         let done = lowerer
             .lower(&mut asked, wanted)
             .map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
+        if code.fns.iter().any(|f| f.coroutine.is_some()) {
+            asked
+                .add_kept(code, done.resting)
+                .map_err(|why| (why, std::mem::take(&mut asked.detail)))?
+        }
         let (g, flags) = (asked.fx.g, std::mem::take(&mut asked.flags));
         // Of its closures, too, if something in it hangs on flags of the program.
         let asks = self.b.lib & (crate::pre::DEPENDS | crate::pre::ASKS);

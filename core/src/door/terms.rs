@@ -240,6 +240,16 @@ impl Slots<'_> {
                 w.make(Kind::Value(w.text(&format!("{bits:x}/{size}"))), &[g.term(of)])
             }
             Tk::Dyn(d, l, _) => self.object(ty, d, l),
+            Tk::Closure(c, args) if g.clos[c].kind.peek().is_block() => {
+                let x = &g.clos[c];
+                let args = g.tuple_of(args);
+                let captured = g.list(x.real.peek()).iter().take(x.st.peek() as usize);
+                let captured = captured.map(|ty| self.part(g.subst(*ty, args))).collect::<Vec<_>>();
+                let returns = self.part(g.subst(x.ret.peek(), args));
+                let mut l = self.parts(args);
+                l.extend([w.unit(), w.unit(), w.unit(), returns, w.make(Kind::Tuple, &captured)]);
+                w.make(Kind::Coroutine(numbers::of_row_of_coroutine(c)), &l)
+            }
             Tk::Closure(..) => w.make(Kind::Other, &[]),
         }
     }

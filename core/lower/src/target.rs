@@ -7,7 +7,7 @@ use derust_body::code::{ClosureId, Code};
 use derust_body::items::{ConstId, FnId};
 use derust_body::token::Symbol;
 use derust_body::types::Ty as Term;
-use derust_traits::items::ParamKind;
+use derust_traits::items::{CoroutineKind, ParamKind};
 
 /// Why a body gets no instructions here. Each kind has a name, so that the list can only get shorter. It says no more,
 /// as every step gives one of these or what it made, and that has to fit into two registers.
@@ -454,6 +454,8 @@ pub trait Target {
     fn float(&mut self, text: Symbol, ty: Ty) -> Asked<u128>;
     /// The number of the fn that does this.
     fn soft(&mut self, what: Soft) -> Asked<u32>;
+    /// The number of the fn that says that a coroutine is called although it has ended, or a panic went through it.
+    fn resumed(&mut self, kind: CoroutineKind, has_panicked: bool) -> Asked<u32>;
     /// An object with the bytes of this literal, and how many. `None`: a reference to an array, which says its length
     /// itself.
     fn text(&mut self, text: Symbol) -> Asked<(u32, Option<u32>)>;

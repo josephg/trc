@@ -10,6 +10,10 @@ impl G {
             self.answers().hidden.get(id.0, || same(*ty));
         }
     }
+    /// The same of a coroutine: what it keeps while it rests.
+    pub fn tell_resting(&self, id: ids::ClosureId, types: &[Term]) {
+        self.answers().resting.get(id.0, || types.iter().map(|ty| same(*ty)).collect());
+    }
     pub(super) fn hidden_behind(&self, id: ids::OpaqueId) -> Option<Scheme> {
         if let Some(told) = self.answers().hidden.there(id.0) {
             return Some(*told);

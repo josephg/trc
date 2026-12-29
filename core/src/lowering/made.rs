@@ -200,6 +200,27 @@ impl Fx<'_> {
         let takes = callable.tuple(g);
         self.text_of_made(&[me, takes], gives, &made, (&callable.of, &callable.bounds))
     }
+    /// The body of `FCORO`: drops the coroutine of type `t` behind a pointer. It is called once more, and its number
+    /// says why: see `states.rs` of `core/lower`.
+    pub fn drop_coroutine(&mut self, t: Ty) {
+        let g = self.g;
+        let (row, _) = g.coro(t).expect("it is one");
+        let row = &g.clos[row];
+        let field = row.st.peek();
+        let bytes = g.layout(g.list(row.caps.peek())[field as usize]).size;
+        let (offset, bits) = (g.field_off(t, field), 8 * bytes);
+        let highest = 1u64 << (bits - 1);
+        let tr = self.lang_tr(G::flow_tr(row.kind.peek()));
+        let text = format!(
+            "{{ unsafe {{ let number = (a0 as *mut u8).add({offset}) as *mut u{bits}; *number |= {highest}; \
+             {CORE}::mem::forget({CORE}::future::Future::poll({CORE}::pin::Pin::new_unchecked(&mut *a0), \
+             &mut *{CORE}::ptr::dangling_mut::<{CORE}::task::Context<'_>>())); }} }}"
+        );
+        let me = Ty::param(0);
+        let made = Made { params: vec!["a0".into()], text, names: vec![] };
+        let bounds = [Bound { tr: tr.into(), args: me }];
+        self.text_of_made(&[g.ptr_to(me, MPTR)], t::UNIT, &made, (&[t], &bounds))
+    }
     /// The body of trait's fn `f` for whoever has the address of one that is called through a table.
     pub fn thunk(&mut self, f: FnId, params: &[Ty], ret: Ty) {
         let names: Vec<String> = (0..params.len()).map(|n| format!("a{n}")).collect();

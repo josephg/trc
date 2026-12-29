@@ -14,7 +14,8 @@ pub struct ListAt(pub u32);
 /// Arithmetic that rustc checks: too large, or divided by zero.
 fn can_panic(inst: &Inst) -> bool {
     match inst.op {
-        Op::Call | Op::Exit | Op::Return | Op::Bounds => true,
+        // What there is to drop has to be known where it rests, too.
+        Op::Call | Op::Exit | Op::Return | Op::Yield | Op::Bounds => true,
         Op::Bin => match BinOp::of_byte(inst.flags) {
             Some(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr) => true,
             Some(_) | None => false,
@@ -47,6 +48,7 @@ impl<W: Door> Check<'_, '_, W> {
                 Op::Call
                 | Op::Exit
                 | Op::Return
+                | Op::Yield
                 | Op::Store
                 | Op::Join
                 | Op::Drop

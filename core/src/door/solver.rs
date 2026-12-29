@@ -286,8 +286,31 @@ impl si::Items for G {
             }
         }))
     }
-    fn coroutine(&self, _: ids::CoroutineId) -> Option<&si::Coroutine> {
-        None
+    fn coroutine(&self, id: ids::CoroutineId) -> Option<&si::Coroutine> {
+        let coroutines = &self.answers().coroutines;
+        let Some(row) = numbers::row_of_coroutine(id) else {
+            return coroutines.there(id.0);
+        };
+        Some(coroutines.get(id.0, || {
+            let x = &self.clos[row];
+            let kind = match x.kind.peek() {
+                CloKind::Gen => si::CoroutineKind::Gen,
+                CloKind::AsyncGen => si::CoroutineKind::AsyncGen,
+                CloKind::Coroutine | CloKind::StaticCoroutine => si::CoroutineKind::Coroutine,
+                _ => si::CoroutineKind::Async,
+            };
+            si::Coroutine {
+                kind,
+                is_movable: matches!(x.kind.peek(), CloKind::Gen | CloKind::Coroutine),
+                hidden: self.list(x.inner.peek()).iter().map(|ty| same(self.term(*ty))).collect(),
+            }
+        }))
+    }
+    fn resting(&self, id: ids::CoroutineId) -> Option<&[Scheme]> {
+        match numbers::row_of_coroutine(id) {
+            Some(_) => si::Items::coroutine(self, id).map(|coroutine| &coroutine.hidden[..]),
+            None => self.answers().resting.there(id.0).map(|types| &types[..]),
+        }
     }
     fn impl_(&self, id: ids::ImplId) -> &si::Impl {
         let t = self.answers();

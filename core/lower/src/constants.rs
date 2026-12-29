@@ -288,6 +288,7 @@ impl<T: Target> Pass<'_, T> {
             chain: None,
             pinned: false,
             overflow: Overflow::Wraps,
+            resting: self.resting,
             is_constant: true,
             checks_pointers: false,
             notes_lines: false,

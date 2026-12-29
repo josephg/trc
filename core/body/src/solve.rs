@@ -469,7 +469,15 @@ impl<'w, W: Door> Solver<'w, W> {
                 found[n].1 = ty;
             }
         }
-        let is_endless = found.iter().any(|(_, ty)| self.ty.a.is_about_own(*ty));
+        let is_endless = found.iter().any(|(_, ty)| {
+            let mut is = false;
+            self.ty.a.terms.visit(*ty, &mut |part| {
+                let own = |id| self.ty.a.own.contains(&Own::Opaque(id));
+                is |= matches!(self.ty.a.terms.kind(part), TermKind::Opaque(id) if own(id));
+                !is
+            });
+            is
+        });
         if is_endless {
             Err(Wrong::OpaqueOfItself)
         } else {
@@ -756,7 +764,8 @@ impl<'w, W: Door> Solver<'w, W> {
                 Verdict::Maybe => {
                     let goal = self.ty.resolve(goal);
                     let is_told = !self.ty.a.terms.has(goal, Flags::VAR);
-                    if is_told && self.ty.a.terms.has(goal, Flags::OPAQUE) {
+                    let hangs = self.ty.a.terms.has(goal, Flags::OPAQUE) || self.ty.a.is_about_own(goal);
+                    if is_told && hangs {
                         self.s.later.push(AskLater { goal, env: self.env, at: tok });
                         continue;
                     }
@@ -879,6 +888,8 @@ impl<'w, W: Door> Solver<'w, W> {
                 self.any_drops((0..tys.len).map(|i| self.ty.item(tys, i)).collect(), within)
             }),
             TyKind::Array(of, _) | TyKind::Slice(of) => self.drops_within(of, within),
+            // What it keeps while it rests is told later.
+            TyKind::Coroutine(..) => Tri::Yes,
             TyKind::Closure(d, tys) => {
                 let holds = self.ty.shallow(self.ty.item(tys, tys.len - 1));
                 if self.ty.is_open(holds) {
@@ -956,6 +967,7 @@ impl<'w, W: Door> Solver<'w, W> {
                 .answer(ty, false, |within| (0..tys.len).all(|i| self.frozen_within(self.ty.item(tys, i), within))),
             TyKind::Array(of, _) | TyKind::Slice(of) => self.frozen_within(of, within),
             TyKind::Closure(d, _) => self.closure(d).is_some_and(|c| !c.mentions),
+            TyKind::Coroutine(..) => false,
             TyKind::Adt(adt, _) if adt == self.lang.phantom => true,
             TyKind::Adt(adt, _) if adt == self.lang.unsafe_cell => false,
             TyKind::Adt(adt, tys) => {

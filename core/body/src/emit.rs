@@ -3,6 +3,7 @@
 use crate::check::{Check, Late, LateCopy, Sides};
 use crate::code::*;
 use crate::coerce::Adj;
+use crate::coroutine::Resting;
 use crate::door::Door;
 use crate::drops::Piece;
 use crate::facts::Adjust;
@@ -288,6 +289,8 @@ pub struct FnCx {
     pub mentions: Vec<LocalId>,
     pub outer_paths: Vec<(LocalId, PathId)>,
     pub is_move: bool,
+    /// If it is a coroutine.
+    pub resting: Option<Resting>,
 }
 
 impl FnCx {
@@ -323,6 +326,7 @@ impl FnCx {
             mentions,
             outer_paths,
             is_move,
+            resting,
         } = self;
         code.clear();
         waits.clear();
@@ -342,7 +346,7 @@ impl FnCx {
         outer_paths.clear();
         (*id, *parent, *live, *diverges, *moving, *is_move) = (ClosureId(0), ClosureId(0), false, false, false, false);
         (*flushed, *flushed_drops, *last_label) = (0, 0, 0);
-        (*ret, *ret_merge) = (None, None);
+        (*ret, *ret_merge, *resting) = (None, None, None);
     }
 }
 
@@ -1326,6 +1330,12 @@ impl<'w, W: Door> Check<'w, '_, W> {
         self.s.f.labels[label.index()].used = true;
         self.event(What::Edge(label))
     }
+    /// The instruction that was just written goes to a label that is in the same scope.
+    pub fn goes_to(&mut self, label: LabelId) {
+        if self.s.f.live {
+            self.edge(label)
+        }
+    }
     /// Goes there from the same scope, or out of scopes, whose values are dropped on the way.
     pub fn goto(&mut self, label: LabelId) {
         if !self.s.f.live {
@@ -1418,6 +1428,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             let has = self.value_has(op);
             self.s.f.has = self.s.f.has.and(has);
         }
+        let op = self.completed(op);
         let inst = Inst { a: op.bits(), b: 0, ..Inst::of(Op::Return, self.sol.ty.plain.never) };
         self.emit(inst);
         self.s.f.live = false;

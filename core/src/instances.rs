@@ -438,7 +438,8 @@ impl<C: Gen> Worker<'_, C> {
                 let l = g.tuple_of(ins.args);
                 let t = l[0];
                 match f {
-                    f if f >= FCORO => fail(0, "derust can't compile this yet: async"),
+                    FCORO => fx.drop_coroutine(t),
+                    f if f >= FBEGIN => fail(0, "derust can't compile this yet: an async closure that is called by value"),
                     FSPREAD => fx.spread(l),
                     f if f >= FSHIM => fx.shim(f == FONCE, l),
                     f => fx.with_meta(f.into(), t),

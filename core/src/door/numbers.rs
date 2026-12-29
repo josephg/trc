@@ -81,6 +81,14 @@ pub fn of_struct(a: AdtId) -> ids::FnId {
 pub fn of_variant(v: VariantId) -> ids::FnId {
     ids::FnId(marked(2, v.bits()))
 }
+/// A coroutine of which only the row is there, as it is one of another crate. Others are counted when they are read.
+pub fn of_row_of_coroutine(c: CloId) -> ids::CoroutineId {
+    ids::CoroutineId(marked(1, c.bits()))
+}
+pub fn row_of_coroutine(id: ids::CoroutineId) -> Option<CloId> {
+    let Marked { mark, row } = Marked::new(id.0);
+    (mark == 1).then(|| CloId::at(row))
+}
 pub fn impl_of_fn(f: FnId) -> ids::ImplId {
     ids::ImplId(marked(1, f.bits()))
 }

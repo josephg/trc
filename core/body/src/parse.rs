@@ -221,16 +221,9 @@ impl<W: Door> Check<'_, '_, W> {
         self.next();
         match self.s.tape.kind(name) {
             Kind::Ident if matches!(self.peek(), Kind::OpenParen | Kind::PathSep) => {}
-            Kind::Await | Kind::Match => {
-                let is_await = self.s.tape.kind(name) == Kind::Await;
-                self.error(
-                    if is_await {
-                        Missing::Await
-                    } else {
-                        Missing::PostfixMatch
-                    },
-                    name,
-                );
+            Kind::Await => return Node::Await { of, name },
+            Kind::Match => {
+                self.error(Missing::PostfixMatch, name);
                 return Node::Field { of, name };
             }
             _ => return Node::Field { of, name },
@@ -385,6 +378,11 @@ impl<W: Door> Check<'_, '_, W> {
             Kind::Continue => {
                 self.next();
                 Node::Continue { name: self.parse_label() }
+            }
+            Kind::Async if self.begins_async() => {
+                self.next();
+                let is_move = self.eat(Kind::Move);
+                Node::Async { is_move, block: self.parse_block() }
             }
             Kind::Or | Kind::OrOr | Kind::Move => self.parse_closure(),
             // Whether it may be called in a constant is asked where that is done.
@@ -619,6 +617,11 @@ impl<W: Door> Check<'_, '_, W> {
         {
             self.s.written.insert(whose, ty);
         }
+    }
+    /// `async {`, `async move {`
+    fn begins_async(&self) -> bool {
+        let ahead = 1 + u32::from(self.peek_at(1) == Kind::Move);
+        self.peek_at(ahead) == Kind::OpenBrace
     }
     /// `move |a, b: T| -> U ..`
     fn parse_closure(&mut self) -> Node {

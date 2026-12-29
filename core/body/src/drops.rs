@@ -420,6 +420,7 @@ impl Run<'_> {
         let slot = &mut self.code.insts[inst.index()];
         match slot.op {
             Op::Return => slot.b = chain_bits(head),
+            Op::Yield => self.code.rests[slot.b as usize].drops = head,
             Op::Exit => {
                 let staying = self.walk.staying(LabelId(slot.b));
                 let count = self.below(self.walk.stack.len()).1 - self.below(staying).1;

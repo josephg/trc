@@ -4,7 +4,7 @@ use crate::items::{AdtId, FnId, TraitId};
 use derust_traits::term::{Global, Kind as TermKind, Mutability, Primitive};
 use derust_traits::terms::Terms;
 
-pub use derust_traits::ids::{AssocId, ClosureId as ClosureItem, OpaqueId};
+pub use derust_traits::ids::{AssocId, ClosureId as ClosureItem, CoroutineId, OpaqueId};
 pub use derust_traits::term::Term as Ty;
 
 /// Several types.
@@ -89,6 +89,8 @@ pub enum TyKind {
     FnPtr(Tys),
     /// By its item; its parts are at the end of its arguments: kind, signature, captures.
     Closure(ClosureItem, Tys),
+    /// Its parts are at the end of its arguments: kind, what a call takes, what it yields and returns, captures.
+    Coroutine(CoroutineId, Tys),
     /// The trait that has methods, if there is one, and its arguments without `Self`.
     Dyn(Option<TraitId>, Tys),
     /// `<T as Trait<..>>::Name` that cannot be resolved.
@@ -133,6 +135,7 @@ pub fn kind(terms: &Terms, ty: Ty) -> TyKind {
         TermKind::Function(id) => TyKind::FnDef(id, all()),
         TermKind::FnPointer(..) => TyKind::FnPtr(all()),
         TermKind::Closure(id) => TyKind::Closure(id, all()),
+        TermKind::Coroutine(id) => TyKind::Coroutine(id, all()),
         TermKind::Dyn => dyn_kind(terms, children),
         TermKind::Assoc(id) => TyKind::Assoc(id, all()),
         TermKind::Opaque(id) => TyKind::Opaque(id, all()),

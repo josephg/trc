@@ -32,6 +32,10 @@ pub trait Items: Sync {
     }
     fn signature(&self, id: FnId) -> Option<&FnItem>;
     fn coroutine(&self, id: CoroutineId) -> Option<&Coroutine>;
+    /// The types that it keeps while it rests, if they are known by now: they may come while bodies are read.
+    fn resting(&self, id: CoroutineId) -> Option<&[Scheme]> {
+        self.coroutine(id).map(|coroutine| &coroutine.hidden[..])
+    }
     fn impl_(&self, id: ImplId) -> &Impl;
     /// The impls of a trait whose `Self` begins with this head; `None`: those for any type.
     fn impls(&self, of: TraitId, head: Option<Head>) -> &Bucket;

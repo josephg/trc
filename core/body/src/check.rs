@@ -482,11 +482,15 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         // Types of the item itself speak of its own parameters, but its associated types may be known here.
         let ret = self.sol.normal(item.ret.erased);
         let ret = self.sol.open_opaques(ret);
+        self.s.f.ret = Some(ret);
+        let mut whole = None;
         if item.owner == Owner::Fn {
             self.s.f.code.params = item.params.len() as u32;
             self.open_scope();
             let first_name = self.names_len() as usize;
             let mut taken = Vec::new();
+            // The names of an `async` fn's parameters belong to the block that is all of it.
+            let of_block = item.returns.is_some();
             let params = std::mem::take(&mut self.s.params);
             let mut patterns = params.split(|tok| tok.kind == Kind::End);
             for param in &item.params {
@@ -512,15 +516,45 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 }
                 taken.push((local, ty, name, pattern));
             }
-            for (local, ty, name, pattern) in taken {
+            for &(local, ty, name, pattern) in &taken {
                 self.begin_life(local, None);
                 if self.sol.drops(ty) != crate::solve::Tri::No {
                     self.schedule(local, true, None)
                 }
                 match name {
+                    _ if of_block => {}
                     Some(name) => self.declare(name, local),
                     None => self.param_pattern(pattern, local, ty),
                 }
+            }
+            if let Some(returns) = item.returns {
+                let returns = self.sol.normal(returns.erased);
+                let returns = self.sol.open_opaques(returns);
+                self.flush();
+                let all = self.reserve_async(0, returns);
+                self.begin_async(all.0, 0, true, returns);
+                for (outer, ty, name, pattern) in taken {
+                    let (mutable, at) = {
+                        let outer = &self.s.out.locals[outer.index()];
+                        (outer.mutable, outer.at)
+                    };
+                    let val = self.local_val(outer);
+                    let op = self.use_val(val);
+                    let local = self.new_local(ty, name.map(|name| name.sym));
+                    let own = &mut self.s.out.locals[local.index()];
+                    (own.mutable, own.at) = (mutable, at);
+                    self.begin_life(local, None);
+                    let place = self.place_id(Pl::of(local));
+                    self.emit_store(ty, place, op);
+                    if self.sol.drops(ty) != crate::solve::Tri::No {
+                        self.schedule(local, true, None)
+                    }
+                    match name {
+                        Some(name) => self.declare(name, local),
+                        None => self.param_pattern(pattern, local, ty),
+                    }
+                }
+                whole = Some(all);
             }
             let names = &self.s.names[first_name..];
             let twice = names.iter().enumerate().find(|(n, name)| {
@@ -534,12 +568,14 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             self.s.params = params;
         }
         self.flush();
-        self.s.f.ret = Some(ret);
         if self.s.f.marks.is_empty() {
             self.open_scope()
         }
         self.at = 0;
-        self.body_value(ret);
+        match whole {
+            Some((all, made)) => self.async_value(all, made, ret),
+            None => self.body_value(ret),
+        }
         self.s.f.marks.pop();
         // What is scheduled is dropped by the `Return`.
         while let Some(last) = self.s.f.sched.pop() {
@@ -551,6 +587,20 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let mut body = std::mem::replace(&mut self.s.f, next);
         body.code.signature.push(ret);
         self.s.done[0] = Some(body);
+    }
+
+    /// The same for an `async` fn, which only makes a future of it: `all`, whose parameters are read.
+    fn async_value(&mut self, all: ClosureId, made: Val, ret: Ty) {
+        let returns = self.s.f.ret.expect("it was begun");
+        let want = self.hint(returns);
+        let val = self.tree_expr(Cx::want(want));
+        if !self.at_end_of_value() {
+            self.no_rust(self.at)
+        }
+        self.end_closure(all, val);
+        let val = self.fit(made, ret, false);
+        let op = self.use_val(val);
+        self.ret(op);
     }
 
     /// Reads the whole value of a function, and returns it.
@@ -664,7 +714,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             Kind::Static if closure => Missing::StaticClosure,
             Kind::Use if closure => Missing::UseClosure,
             Kind::For if after == Kind::Lt => Missing::ClosureBinder,
-            Kind::Async => Missing::AsyncBlock,
+            Kind::Async => Missing::AsyncClosure,
             Kind::Await if before == Kind::For => Missing::ForAwait,
             Kind::Match if before == Kind::Dot => Missing::PostfixMatch,
             Kind::OpenParen if before == Kind::Move => Missing::MoveExpression,

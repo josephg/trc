@@ -171,7 +171,6 @@ impl<I: Items> Asker<'_, I> {
             Kind::Tuple | Kind::Pattern(_) => return self.if_all_have(id, children),
             Kind::Closure(_) => closure_parts(children).captures,
             Kind::AsyncClosure(_) => async_closure_captures(children),
-            Kind::Coroutine(_) if self.is_own_coroutine(me) => return BuiltIn::Unknown,
             _ => return nothing(),
         };
         let captures = self.shallow(captures);

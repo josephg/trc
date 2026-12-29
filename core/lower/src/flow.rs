@@ -42,7 +42,7 @@ impl<T: Target> Pass<'_, T> {
                     let captures = &code.fns[x.a as usize].captures;
                     captures.iter().filter(|c| c.by != By::Move).for_each(|c| lend(c.place.0));
                 }
-                Op::Jump | Op::Exit | Op::Unless | Op::Switch => order.jump(code, fun, place as u32, x),
+                Op::Jump | Op::Exit | Op::Unless | Op::Switch | Op::Yield => order.jump(code, fun, place as u32, x),
                 _ => {}
             }
         }
@@ -85,7 +85,7 @@ impl<T: Target> Pass<'_, T> {
             });
         }
         for (local, (first, last)) in spans.into_iter().enumerate() {
-            if first == u32::MAX || !self.is_own(local) {
+            if first == u32::MAX || !self.is_own(local) || self.s.homes[local].field.is_some() {
                 continue;
             }
             let around = self
@@ -131,6 +131,7 @@ impl<T: Target> Pass<'_, T> {
                     .for_each(|capture| place(code, capture.place.0, each));
             }
             Op::Exit | Op::Return => {
+                // What there is where a coroutine rests is kept, so it has its place from the start.
                 let mut chain = derust_body::code::chain_of(if x.op == Op::Exit { x.a } else { x.b });
                 while let Some(id) = chain {
                     let node = self.fun.drops[id.index()];
@@ -144,7 +145,15 @@ impl<T: Target> Pass<'_, T> {
     pub fn each_operand(&self, x: Inst, each: &mut impl FnMut(Operand)) {
         let (a, b) = (Operand::of_bits(x.a), Operand::of_bits(x.b));
         match x.op {
-            Op::Use | Op::Un | Op::Cast | Op::Coerce | Op::Repeat | Op::Unless | Op::Switch | Op::Return => each(a),
+            Op::Use
+            | Op::Un
+            | Op::Cast
+            | Op::Coerce
+            | Op::Repeat
+            | Op::Unless
+            | Op::Switch
+            | Op::Return
+            | Op::Yield => each(a),
             Op::Bin => {
                 each(a);
                 each(b);
@@ -168,6 +177,7 @@ impl<T: Target> Pass<'_, T> {
         if label != NO_LABEL {
             self.w.bind(label);
         }
+        let mut outermost = None;
         // The outer ones first, each with a label of its own behind the one that others jump to.
         while let Some(span) = self
             .s
@@ -182,7 +192,13 @@ impl<T: Target> Pass<'_, T> {
                 let inner = self.w.new_label();
                 self.w.begin_loop(inner);
                 self.s.open.push((span.to, span.head, inner));
+                outermost = outermost.or(Some(span));
             }
+        }
+        if !self.fun.rests.is_empty()
+            && let Some(span) = outermost
+        {
+            self.at_loop(span)?
         }
         let mut next = self.s.order.run[place as usize + 1..].iter();
         let is_label = |inst: &u32| self.s.label_at[*inst as usize] != NO_LABEL;

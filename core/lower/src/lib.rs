@@ -18,8 +18,10 @@ mod order;
 mod owned;
 mod places;
 mod pointers;
+pub mod resting;
 mod rows;
 mod soft;
+mod states;
 mod target;
 mod wide;
 mod write;
@@ -28,6 +30,7 @@ pub use ir::Body;
 pub use lower::{Lowered, Lowerer, Wanted};
 pub use rows::{Class, Form, Passing, Row, Tail, Tells, Variant};
 pub use soft::Soft;
+pub use states::number_kind;
 pub use target::{
     Assembly, CallBy, Callee, Check, Constants, Convention, Field, ForeignAbi, FormatArg, Input, Intrinsic, Known,
     Ordering, Overflow, Refused, Routine, Setting, Sum, Tags, Target, Unary,

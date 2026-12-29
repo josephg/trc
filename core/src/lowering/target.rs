@@ -696,6 +696,20 @@ impl Target for Asked<'_, '_> {
             Refused::Intrinsic
         })
     }
+    fn resumed(&mut self, kind: CoroutineKind, has_panicked: bool) -> Asks<u32> {
+        let what = match kind {
+            CoroutineKind::Async => "async_fn_resumed",
+            CoroutineKind::AsyncGen => "async_gen_fn_resumed",
+            CoroutineKind::Coroutine => "coroutine_resumed",
+            CoroutineKind::Gen => "gen_fn_none",
+        };
+        let name = format!("panic_const_{what}{}", if has_panicked { "_panic" } else { "" });
+        let found = self.fx.g.core_item(&["panicking", "panic_const"], &name);
+        found.map(|f| f.bits()).ok_or_else(|| {
+            self.detail = name;
+            Refused::Intrinsic
+        })
+    }
     fn float(&mut self, text: Symbol, ty: li::Ty) -> Asks<u128> {
         float_bits(back(ty), Door::text(self.fx.g, text)).ok_or(Refused::Literal)
     }

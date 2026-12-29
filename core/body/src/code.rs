@@ -9,6 +9,7 @@ use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
 use crate::told::Tell;
 use crate::types::{ClosureItem, OpaqueId, Ty, Tys};
+use derust_traits::items::CoroutineKind;
 use derust_traits::reads::Read;
 
 id!(
@@ -252,6 +253,8 @@ pub enum Op {
     /// Drops all of the chain from `b` (0: nothing, else `DropId` + 1), then returns operand `a`, which was read
     /// before.
     Return,
+    /// Of a coroutine: gives operand `a` to whoever has called it, and rests. `FnCode::rests[b]` says what is next.
+    Yield,
     /// Is never reached.
     Unreachable,
 }
@@ -432,6 +435,25 @@ pub struct Capture {
     pub copies: bool,
 }
 
+/// How a coroutine goes on after a `Yield`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rest {
+    /// Here, when it is called again.
+    pub to: LabelId,
+    /// The argument of that call goes there first.
+    pub takes: Option<PlaceId>,
+    /// What there is to drop if nobody calls it again.
+    pub drops: Option<DropId>,
+}
+
+/// What a fn is that can rest.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Coroutine {
+    pub kind: CoroutineKind,
+    /// It keeps no borrow of itself, so it may be moved while it rests.
+    pub is_movable: bool,
+}
+
 /// How often and how a closure may be called, the most freely first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum ClosureKind {
@@ -461,6 +483,8 @@ impl FnCode {
             told,
             required,
             is_constant,
+            coroutine,
+            rests,
         } = self;
         insts.clear();
         at.clear();
@@ -473,7 +497,8 @@ impl FnCode {
         signature.clear();
         told.clear();
         required.clear();
-        (*params, *kind, *closure, *begins, *is_constant) = (0, None, None, 0, false);
+        rests.clear();
+        (*params, *kind, *closure, *begins, *is_constant, *coroutine) = (0, None, None, 0, false, None);
     }
     /// How many drops only a flag can tell of.
     pub fn flags(&self) -> usize {
@@ -527,6 +552,10 @@ pub struct FnCode {
     pub required: Vec<ConstIx>,
     /// It is no closure but the value of `const { .. }`, for which `Const::Block` stands. `signature` has its type.
     pub is_constant: bool,
+    /// It is no closure but a coroutine: `Op::Closure` makes one that has not begun, and has what it captures. What
+    /// it takes each time it is called is its only parameter, if it has one, and what it gives then is its result.
+    pub coroutine: Option<Coroutine>,
+    pub rests: Vec<Rest>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -561,9 +590,15 @@ impl Code {
         match op {
             Op::Make => list(a, b),
             Op::Call | Op::Format => list(a, n.into()),
-            Op::Use | Op::Un | Op::Cast | Op::Coerce | Op::Repeat | Op::Return | Op::Unless | Op::Switch => {
-                f(Operand::of_bits(a))
-            }
+            Op::Use
+            | Op::Un
+            | Op::Cast
+            | Op::Coerce
+            | Op::Repeat
+            | Op::Return
+            | Op::Yield
+            | Op::Unless
+            | Op::Switch => f(Operand::of_bits(a)),
             Op::Bin => {
                 f(Operand::of_bits(a));
                 f(Operand::of_bits(b))

@@ -570,9 +570,6 @@ impl<W: Door> Check<'_, '_, W> {
         let func = self.sol.func(id);
         let here = self.here();
         self.sol.need_fn(func, args, here, callee);
-        if func.is_async {
-            self.error(crate::problem::Missing::AsyncCall, self.at)
-        }
     }
 
     /// Whether all fields of a tuple struct or variant are visible here, so that its name stands for a function and a

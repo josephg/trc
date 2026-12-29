@@ -50,14 +50,26 @@ impl Asked<'_, '_> {
             for term in &closure.signature {
                 signature.push(self.type_of(*term)?);
             }
-            let ret = signature.pop().ok_or(Refused::NoSuchValue)?;
-            let params = self.listed(signature);
+            let mut ret = signature.pop().ok_or(Refused::NoSuchValue)?;
+            let mut params = self.listed(signature);
             self.captures.insert(self.by_number[n], real.clone());
+            if closure.coroutine.is_some() {
+                // `Clo::ret` is what it comes to, not what each call gives.
+                let args = g.itself(ret);
+                ret = match args {
+                    Some(Tk::App(_, args)) => g.list(args)[0],
+                    _ => return Err(Refused::Type),
+                };
+                params = t::UNIT;
+                g.clos[id].st.set(real.len() as u32);
+                real.push(t::U8.nth(derust_lower::number_kind(closure.rests.len()).into()));
+            }
             self.fx.pclos.push(clo::PClo {
                 id,
-                kind: match closure.kind {
-                    Some(lc::ClosureKind::Fn) => CloKind::Fn,
-                    Some(lc::ClosureKind::FnMut) => CloKind::FnMut,
+                kind: match (closure.coroutine, closure.kind) {
+                    (Some(_), _) => CloKind::Async,
+                    (None, Some(lc::ClosureKind::Fn)) => CloKind::Fn,
+                    (None, Some(lc::ClosureKind::FnMut)) => CloKind::FnMut,
                     _ => CloKind::FnOnce,
                 },
                 params,
@@ -71,6 +83,30 @@ impl Asked<'_, '_> {
                 why: [(NONE, 0); 2],
                 once: false,
             });
+        }
+        Ok(())
+    }
+    /// What the coroutines of `code` keep, now that this is known: `flags` more bytes each.
+    pub(super) fn add_kept(&mut self, code: &lc::Code, resting: &[(derust_lower::resting::Resting, u32)]) -> Asks<()> {
+        let g = self.fx.g;
+        let own = code.fns.iter().zip(resting).enumerate().skip(1).filter(|(_, (f, _))| !f.is_constant);
+        for (at, (_, (closure, (resting, flags)))) in own.enumerate() {
+            if closure.coroutine.is_none() {
+                continue;
+            }
+            let (mut types, mut only_in, mut terms) = (vec![], vec![], vec![]);
+            for kept in &resting.kept {
+                types.push(self.type_of(kept.ty)?);
+                only_in.push(kept.only_in.unwrap_or(NONE));
+                terms.push(kept.ty);
+            }
+            types.resize(types.len() + *flags as usize, t::BOOL);
+            only_in.resize(types.len(), NONE);
+            let row = &mut self.fx.pclos[at];
+            row.caps.extend(&types);
+            row.real.extend(&types);
+            row.at = only_in;
+            g.tell_resting(closure.closure.ok_or(Refused::NoSuchValue)?, &terms);
         }
         Ok(())
     }

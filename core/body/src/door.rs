@@ -5,8 +5,8 @@ use crate::problem::Missing;
 use crate::token::{Literal, LiteralRead, Symbol, Text, Tok};
 use crate::types::{AssocId, ClosureItem, Ty};
 use derust_traits::env::{Env, Envs};
-use derust_traits::ids::{Crates, Item};
-use derust_traits::items::{FnItem, Items, Scheme};
+use derust_traits::ids::{CoroutineId, Crates, Item};
+use derust_traits::items::{Coroutine, FnItem, Items, Scheme};
 use derust_traits::term::Global;
 use rustc_hash::FxHashSet;
 
@@ -76,6 +76,8 @@ pub trait Door: Items {
     fn closure_at(&self, body: BodyId, at: u32) -> Option<ClosureItem> {
         self.body(body).closures.iter().find(|c| c.0 == at).map(|c| c.1)
     }
+    /// A coroutine that a body has in it, as often as the body is read. Its number is that of no closure either.
+    fn new_coroutine(&self, of: Coroutine) -> CoroutineId;
     /// Appends these tokens to `to`, without attributes. They go straight to where the reader keeps them, so whoever
     /// implements it can make them from tokens of another form.
     fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>);
@@ -459,6 +461,9 @@ impl<'w, W: Door> Noted<'w, W> {
     }
     pub fn closure_at(&self, body: BodyId, at: u32) -> Option<ClosureItem> {
         self.door.closure_at(body, at)
+    }
+    pub fn new_coroutine(&self, of: Coroutine) -> CoroutineId {
+        self.door.new_coroutine(of)
     }
     pub fn tokens(&self, of: &std::ops::Range<u32>, to: &mut Vec<Tok>) {
         self.door.tokens(of, to)

@@ -720,7 +720,7 @@ impl<W: Door> Check<'_, '_, W> {
 
     // Closures.
 
-    fn next_closure(&mut self) -> ClosureId {
+    pub fn next_closure(&mut self) -> ClosureId {
         if self.sol.s.closures.is_empty() {
             // The body itself has number 0.
             self.add_no_closure(self.sol.ty.plain.unit, 0);
@@ -789,7 +789,6 @@ impl<W: Door> Check<'_, '_, W> {
             at += 1
         }
         let at = self.s.tape.tok(at).at;
-        let body = self.sol.door.body(self.body);
         let item = self.sol.door.closure_at(self.body, at);
         let item = item.unwrap_or_else(|| {
             self.error(Missing::ClosureOutOfTable, self.at);
@@ -797,19 +796,7 @@ impl<W: Door> Check<'_, '_, W> {
         });
         let (kind_var, sig_var, holds_var) = (self.sol.ty.var(), self.sol.ty.var(), self.sol.ty.var());
         let (params, ret) = (self.sol.ty.var(), self.sol.ty.var());
-        let mut args: Vec<Ty> = body
-            .generics
-            .kinds
-            .iter()
-            .enumerate()
-            .map(|(n, k)| {
-                if *k == ParamKind::Lifetime {
-                    self.sol.ty.plain.erased
-                } else {
-                    self.sol.ty.mk(TermKind::Param(n as u32), &[])
-                }
-            })
-            .collect();
+        let mut args = self.args_around();
         args.extend([kind_var, sig_var, holds_var]);
         let ty = self.sol.ty.mk(TermKind::Closure(item), &args);
         self.sol.s.closures.push(ClosureSig {
@@ -829,6 +816,16 @@ impl<W: Door> Check<'_, '_, W> {
         let inst = self.emit_closure(ty, id);
         self.event(What::Capture(id));
         (id, self.value(ty, inst))
+    }
+
+    /// The parameters of the item, as they stand first in the type of each closure.
+    pub fn args_around(&mut self) -> Vec<Ty> {
+        let kinds = &self.sol.door.body(self.body).generics.kinds;
+        let param = |(n, kind): (usize, &ParamKind)| match kind {
+            ParamKind::Lifetime => self.sol.ty.plain.erased,
+            _ => self.sol.ty.mk(TermKind::Param(n as u32), &[]),
+        };
+        kinds.iter().enumerate().map(param).collect()
     }
 
     /// What is asked of a closure before it is read. rustc: `deduce_closure_signature`. Lifetimes that a `for` around
@@ -963,6 +960,10 @@ impl<W: Door> Check<'_, '_, W> {
             self.closure_kind(id, kind)
         }
         self.s.expected.push(expected);
+        self.begin_own(id, first, is_move);
+    }
+    /// From here on instructions are those of this closure.
+    pub fn begin_own(&mut self, id: ClosureId, first: u32, is_move: bool) {
         let live = self.s.f.live;
         let mut f = self.s.new_fn(id);
         (f.live, f.is_move) = (live, is_move);
@@ -1065,6 +1066,10 @@ impl<W: Door> Check<'_, '_, W> {
                 self.bind_sure(pat, val, PatOf::Other);
             }
         }
+        self.begin_value(ret)
+    }
+    /// The value of a closure, of type `ret`, is read next. Gives what is wanted of it.
+    pub fn begin_value(&mut self, ret: Ty) -> Want {
         self.flush();
         self.s.f.ret = Some(ret);
         let ret = self.settle_if_open(ret);

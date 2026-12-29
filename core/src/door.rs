@@ -101,8 +101,11 @@ pub struct Answers {
     hidden: Table<Scheme>,
     /// What bodies have asked that hangs on such types.
     later: Mutex<Vec<AskLater>>,
-    /// The number of the next closure; 0 is none. Nothing that is written hangs on which one gets which.
+    /// The number of the next closure or coroutine; 0 is none. Nothing that is written hangs on which one gets which.
     closures: AtomicU32,
+    /// Those of bodies that are read here, and what they keep while they rest, told when their body has been read.
+    coroutines: Table<si::Coroutine>,
+    resting: Table<Vec<Scheme>>,
 }
 
 const PRIMITIVES: [(Ty, Primitive); 20] = [
@@ -207,6 +210,8 @@ impl Answers {
             hidden: Table::new(),
             later: Mutex::default(),
             closures: AtomicU32::new(1),
+            coroutines: Table::new(),
+            resting: Table::new(),
         })
     }
 }

@@ -24,7 +24,7 @@ pub enum NoType {
 /// The types of one body. It keeps what terms came to.
 pub struct Types<'g> {
     g: &'g G,
-    /// Those of its closures.
+    /// Those of its closures and coroutines.
     pub closures: HashMap<ids::ClosureId, Ty>,
     known: HashMap<Term, Ty>,
 }
@@ -95,6 +95,15 @@ impl<'g> Types<'g> {
                 g.intern(Tk::FnPtr(g.intern_tuple(&l), mark))
             }
             Kind::Closure(id) => *self.closures.get(&id).ok_or(NoType::Closure)?,
+            Kind::Coroutine(id) => match numbers::row_of_coroutine(id) {
+                Some(row) => {
+                    let args = self.all(&kids[..kids.len() - 5], settle)?;
+                    let args = if args.is_empty() { t::UNIT } else { g.intern_tuple(&args) };
+                    g.intern(Tk::Closure(row, args))
+                }
+                // It has a number as closures have one.
+                None => *self.closures.get(&ids::ClosureId(id.0)).ok_or(NoType::Closure)?,
+            },
             Kind::Assoc(id) => {
                 let args = self.all(kids, settle)?;
                 let ty = settle(self.assoc(ATyId::at(id.0), &args));

@@ -184,10 +184,22 @@ impl<T: Target> Pass<'_, T> {
                 local.starts = if there { ir::local::ON } else { ir::local::OFF };
             });
             self.s.owned.flags[path as usize] = flag;
+            if !self.fun.rests.is_empty() && self.is_kept(root) {
+                self.keeps_flag(flag, there)
+            }
             // A flag that only a panic reads, and no instruction names, gets no place in the frame.
             self.w.raw(Out::DSET, there as u16, self.k.unit, flag, 0);
         }
         Ok(())
+    }
+    /// Is the value that this path begins with there while a coroutine rests?
+    fn is_kept(&self, root: u32) -> bool {
+        let of = self.s.owned.roots.iter().find(|(_, path)| *path == root);
+        match of {
+            Some((Root::Local(n), _)) => self.s.homes[*n].field.is_some(),
+            Some((Root::Capture(_), _)) => true,
+            None => false,
+        }
     }
     fn asked(&mut self, place: PlaceId, state: DropState, parts: (u32, u32), asked: &mut Vec<u32>) -> Res<()> {
         match state {
@@ -230,6 +242,13 @@ impl<T: Target> Pass<'_, T> {
         while let Some(path) = paths.pop() {
             paths.extend(&self.s.owned.parts[path as usize]);
             flags.extend(Some(self.s.owned.flags[path as usize]).filter(|flag| *flag != NONE));
+        }
+        if !self.s.states.flags.is_empty() {
+            for flag in &flags {
+                if let Some((_, field, _)) = self.s.states.flags.iter().find(|(kept, ..)| kept == flag).copied() {
+                    self.keep_flag(field, there)?
+                }
+            }
         }
         let (a, b) = match flags[..] {
             [] => return Ok(()),
@@ -391,7 +410,7 @@ impl<T: Target> Pass<'_, T> {
     }
     /// A chain says itself what is due in each of its drops.
     fn is_leaving(&self) -> bool {
-        matches!(self.fun.insts[self.inst as usize].op, Op::Exit | Op::Return)
+        matches!(self.fun.insts[self.inst as usize].op, Op::Exit | Op::Return | Op::Yield)
     }
     fn due_from(&mut self, chain: Option<DropId>) -> Res<()> {
         if self.chain != Some(chain) {
