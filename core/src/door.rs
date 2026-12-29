@@ -66,8 +66,11 @@ pub struct Answers {
     /// How a field of a tuple is named.
     numbers: Found<u32, String>,
     type_params: Table<Vec<(u32, ParamKind)>>,
+    trait_params: Table<Vec<(u32, ParamKind)>>,
     // For the solver.
     traits: Table<si::Trait>,
+    /// Whether they allow objects, which takes the signatures of all their fns.
+    objects: Table<bool>,
     assocs: Table<si::Assoc>,
     adts: Table<si::Adt>,
     opaques: Table<si::Opaque>,
@@ -172,7 +175,9 @@ impl Answers {
             by_type: Found::new(),
             numbers: Found::new(),
             type_params: Table::new(),
+            trait_params: Table::new(),
             traits: Table::new(),
+            objects: Table::new(),
             assocs: Table::new(),
             adts: Table::new(),
             opaques: Table::new(),

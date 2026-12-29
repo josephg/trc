@@ -38,6 +38,7 @@ impl<T: Target> Pass<'_, T> {
             Intrinsic::Transmute => {
                 let value = self.operand(nth(list, 0)?)?;
                 let from = value.row()?;
+                self.t.may_transmute(self.s.rows.row(from).ty, given.ty)?;
                 let way = self.transmuted(value, ret)?;
                 if self.checks_pointers && self.s.rows.row(ret).form == Form::Enum {
                     self.check_variant(from, Value { way, row: Some(ret) })?.way

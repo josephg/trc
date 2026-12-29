@@ -13,6 +13,7 @@ use crate::solve::Tri;
 use crate::token::Mark;
 use crate::told::{Tell, Tells};
 use crate::types::{Ty, TyKind, Tys, TysAt};
+use derust_traits::term::Flags;
 
 /// What a closure takes for one use of a variable.
 struct Taken {
@@ -51,6 +52,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.sol.fall_back();
         self.sol.settle();
         self.sol.close();
+        self.check_locals_have_size();
         for (of, tok) in std::mem::take(&mut self.s.destroyed) {
             if !matches!(self.sol.ty.kind(of), TyKind::Param(_)) {
                 self.error_at(Wrong::ExplicitDrop, tok)
@@ -211,6 +213,23 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// What a closure takes, and how, from the uses in its body. rustc: `upvar.rs`. Gives the kind that follows.
+    /// rustc: `ObligationCauseCode::VariableType`.
+    fn check_locals_have_size(&mut self) {
+        for n in 0..self.s.out.locals.len() {
+            let Local { ty, name: Some(_), at, .. } = self.s.out.locals[n] else {
+                continue;
+            };
+            let ty = self.sol.ty.resolve(ty);
+            if self.sol.ty.a.terms.has(ty, Flags::VAR.or(Flags::ERROR))
+                || self.sol.ty.a.is_plainly_sized(ty, self.sol.env)
+            {
+                continue;
+            }
+            if self.sol.has(ty, self.sol.lang.sized) == Tri::No {
+                self.error_at(Wrong::TraitNotThere, at)
+            }
+        }
+    }
     fn captures(&mut self, id: ClosureId) -> ClosureKind {
         let Some(mut done) = self.s.done[id.index()].take() else {
             return ClosureKind::Fn;
@@ -219,8 +238,10 @@ impl<W: Door> Check<'_, '_, W> {
         // By variable, in the order in which they are named; within one, places of which none is part of another.
         let mut found: Vec<(LocalId, Vec<(Vec<Proj>, By)>)> =
             done.mentions.iter().map(|local| (*local, Vec::new())).collect();
+        // Until edition 2021 a closure takes whole variables.
+        let takes_all = self.sol.door.edition_at(done.code.begins) < 2021;
         for Use { place, how } in &done.uses {
-            let Taken { local, way, by, kind: least } = self.taken(*place, *how, done.is_move);
+            let Taken { local, way, by, kind: least } = self.taken(*place, *how, done.is_move, takes_all);
             kind = kind.max(least);
             let slot = match found.iter().position(|(other, _)| *other == local) {
                 Some(at) => at,
@@ -294,7 +315,7 @@ impl<W: Door> Check<'_, '_, W> {
         matches!(self.sol.ty.kind(ty), TyKind::Adt(adt, _) if self.sol.adt(adt).is_union)
     }
     /// What a use of a variable around a closure makes it take.
-    fn taken(&mut self, place: PlaceId, how: How, is_move: bool) -> Taken {
+    fn taken(&mut self, place: PlaceId, how: How, is_move: bool, takes_all: bool) -> Taken {
         let place = self.s.out.places[place.index()];
         let types = self.place_types(place);
         let mut way = self.s.out.projs[place.from as usize..][..place.len as usize].to_vec();
@@ -331,8 +352,7 @@ impl<W: Door> Check<'_, '_, W> {
         if by == By::Mut && (0..way.len()).any(|i| way[i] == Proj::Deref && self.is_raw(types[i])) {
             by = By::Ref
         }
-        // Until edition 2021 a closure takes whole variables.
-        if self.sol.door.edition() < 2021 {
+        if takes_all {
             way.clear()
         }
         // Neither what a raw pointer leads to is taken, nor a field of a union, as only `unsafe` code may name them.

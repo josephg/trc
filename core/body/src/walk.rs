@@ -287,8 +287,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
         };
         found.map(|(adt, variant, args)| {
-            let generics = &self.sol.adt(adt).generics;
-            let of_type = args.of_type.or_else(|| args.own.map(|own| self.args_at(own, generics, 0)));
+            let of_type = args.of_type.or_else(|| args.own.map(|own| self.args_of_adt(own, adt)));
             self.struct_begin(adt, variant, of_type, want)
         })
     }
@@ -719,6 +718,8 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.f.live = false
         }
         self.put(on);
+        // The other arm leaves, so its `!` came to this type: that tells it if nothing else does.
+        self.sol.ty.mark_never(of);
         let part = self.project(pl, Proj::Field { variant: good, field: 0 });
         self.val(of, Is::Place(part))
     }

@@ -11,11 +11,26 @@ impl si::Items for G {
     fn known(&self, rules: Rules, mode: Mode) -> &Known {
         &self.answers().known[Known::index(rules, mode)]
     }
+    fn allows_objects(&self, id: ids::TraitId) -> bool {
+        *self.answers().objects.get(id.0, || {
+            let tr = TraitId::at(id.0);
+            self.trait_ready(tr);
+            let count = self.traits[tr].np;
+            let args = if count == 1 {
+                t::PARAM0
+            } else {
+                self.intern_tuple(&(0..count).map(|n| Ty::param(n)).collect::<Vec<_>>())
+            };
+            let mut all = vec![Bound { tr: tr.into(), args }];
+            self.supers(&mut all);
+            all.iter().filter(|b| b.tr.is_trait()).all(|b| self.no_dyn(b.tr).is_none())
+        })
+    }
     fn trait_(&self, id: ids::TraitId) -> Option<&si::Trait> {
         Some(self.answers().traits.get(id.0, || {
             let tr = TraitId::at(id.0);
             let x = self.trait_ready(tr);
-            let kinds = Self::only_kinds(&self.listed_params(true, &[x.gt]));
+            let kinds = Self::only_kinds(self.trait_params(tr));
             let la = x.lang.get();
             let lang = match tr {
                 COPY => Some(LangTrait::Copy),
@@ -74,6 +89,7 @@ impl si::Items for G {
                         )
                     ),
                 is_fundamental: is_sized || matches!(lang, Some(LangTrait::Fn(_))),
+                // See `allows_objects`.
                 is_dyn_compatible: true,
                 is_alias: x.is_alias(),
                 lang,
@@ -93,7 +109,7 @@ impl si::Items for G {
             let of = self.trait_of(it);
             let tr = self.trait_ready(of);
             let x = &self.atys[it];
-            let mut kinds = self.listed_params(true, &[tr.gt]);
+            let mut kinds = self.trait_params(of).to_vec();
             let of_trait = kinds.len();
             kinds.extend(self.listed_params(false, &[x.gt]));
             // An `impl Trait` in the result of a trait's fn has the parameters of that fn, and no list of its own.
@@ -343,18 +359,26 @@ impl si::Items for G {
             let mut b = Bucket::default();
             let terms = Terms::new(&t.terms);
             let mut l = vec![];
-            let mut next = old.and_then(|h| self.first_impl(tr, h & !HEAD));
-            while let Some(i) = next {
-                if is_listed(self, &self.timpls[i]) {
-                    l.push(i);
+            // Today's rows list those for `*const T is !null` under the type that stands for patterns, here they are
+            // among those for `*const T`.
+            let patterns = Some(self.lang_adt(La::PATTERN)).filter(|a| a.row() != 0);
+            let patterns = patterns.map(|a| self.adts[a].ty.bits()).filter(|_| head.is_some());
+            for list in old.into_iter().chain(patterns) {
+                let mut next = self.first_impl(tr, list & !HEAD);
+                while let Some(i) = next {
+                    if is_listed(self, &self.timpls[i]) {
+                        l.push(i);
+                    }
+                    next = self.next_impl(i);
                 }
-                next = self.next_impl(i);
             }
             l.sort_unstable();
             for i in l {
                 let id = ids::ImplId(i.bits());
-                let head = si::Items::impl_(self, id).head.erased;
-                b.add(&terms, head, id);
+                let goal = si::Items::impl_(self, id).head.erased;
+                if head.is_none() || Head::of(&terms, terms.child(goal, 0)) == head {
+                    b.add(&terms, goal, id);
+                }
             }
             if let (COPY | CLONE, Some(Head::Adt(a))) = (tr, head) {
                 let a = AdtId::at(a.0);

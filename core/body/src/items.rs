@@ -156,6 +156,9 @@ pub struct Adt {
     pub is_union: bool,
     /// An enum with `#[non_exhaustive]` in another crate: more variants may come.
     pub is_open: bool,
+    /// An enum with `#[non_exhaustive]`, also of this crate. For what a closure takes, it counts as one of several
+    /// variants.
+    pub is_non_exhaustive: bool,
     pub krate: CrateId,
     pub variants: Vec<Variant>,
     pub needs: Vec<Scheme>,

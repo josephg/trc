@@ -859,6 +859,11 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             Ok(value) => {
                 self.s.holes_of_type = parser.holes;
                 self.flush();
+                let mut written = Vec::new();
+                value.each(&mut |ty| written.push(ty));
+                for ty in written {
+                    self.sol.must_make_sense(ty, self.s.tape.tok(start).at)
+                }
                 self.jump(at);
                 value
             }
@@ -993,29 +998,47 @@ fn shows(text: &str, lang: &Lang) -> Vec<Shows> {
 /// What there is instead of something that could not be read.
 pub trait TyLike {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self;
+    /// The types that are written there.
+    fn each(&self, f: &mut dyn FnMut(Ty));
 }
 impl TyLike for Ty {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Ty {
         sol.ty.error()
+    }
+    fn each(&self, f: &mut dyn FnMut(Ty)) {
+        f(*self)
     }
 }
 impl TyLike for Option<Ty> {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
         Some(sol.ty.error())
     }
+    fn each(&self, f: &mut dyn FnMut(Ty)) {
+        self.iter().for_each(|ty| f(*ty))
+    }
 }
 impl TyLike for (Ty, Option<(TraitId, Vec<Ty>)>) {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
         (sol.ty.error(), None)
+    }
+    fn each(&self, f: &mut dyn FnMut(Ty)) {
+        f(self.0);
+        self.1.iter().flat_map(|(_, args)| args).for_each(|ty| f(*ty))
     }
 }
 impl TyLike for Vec<Ty> {
     fn wrong<W: Door>(_: &mut Solver<'_, W>) -> Vec<Ty> {
         Vec::new()
     }
+    fn each(&self, f: &mut dyn FnMut(Ty)) {
+        self.iter().for_each(|ty| f(*ty))
+    }
 }
 impl TyLike for (TraitId, Vec<Ty>, Vec<(AssocId, Vec<Ty>, Ty)>) {
     fn wrong<W: Door>(sol: &mut Solver<'_, W>) -> Self {
         (TraitId(0), vec![sol.ty.error()], Vec::new())
+    }
+    fn each(&self, f: &mut dyn FnMut(Ty)) {
+        self.1.iter().for_each(|ty| f(*ty))
     }
 }

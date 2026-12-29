@@ -60,6 +60,14 @@ impl G {
                 None => w.make(Kind::Other, &[]),
             },
             Tk::Struct(a) | Tk::Enum(a) => w.make(Kind::Adt(ids::AdtId(a.bits())), &[]),
+            // A pattern type, which today's rows have as `Is<type, from, to>`.
+            Tk::App(a, l)
+                if self.is_lang(a, La::PATTERN)
+                    && let [of, from, to] = *self.list(l)
+                    && let (Some(from), Some(to)) = (self.wide_value(from), self.wide_value(to)) =>
+            {
+                w.make(Kind::Pattern(w.text(&format!("{from:x}-{to:x}"))), &[self.term(of)])
+            }
             Tk::App(a, l) => w.make(Kind::Adt(ids::AdtId(a.bits())), &self.terms_of(self.list(l))),
             Tk::Tuple(l) => w.make(Kind::Tuple, &self.terms_of(self.list(l))),
             Tk::Array(of, n) => {
@@ -102,11 +110,8 @@ impl G {
                     t::I128 | t::U128 => 16,
                     _ => 8,
                 };
-                let bits = if size == 16 {
-                    self.num(Ty::of_bits(lo)) as u64 as u128 | (self.num(Ty::of_bits(hi)) as u64 as u128) << 64
-                } else {
-                    (lo as u128 | (hi as u128) << 32) & (!0 >> (128 - 8 * size))
-                };
+                let narrow = (lo as u128 | (hi as u128) << 32) & (!0 >> (128 - 8 * size));
+                let bits = self.wide_value(ty).unwrap_or(narrow);
                 w.make(Kind::Value(w.text(&format!("{bits:x}/{size}"))), &[self.term(of)])
             }
             Tk::Dyn(d, l, _) => {
@@ -132,6 +137,13 @@ impl G {
             }
             Tk::Closure(..) => w.make(Kind::Other, &[]),
         }
+    }
+    /// What a constant argument with 128 bits is worth, whose row has two others for its halves.
+    fn wide_value(&self, ty: Ty) -> Option<u128> {
+        let Some(Tk::Val(t::I128 | t::U128, low, high)) = self.itself(ty) else {
+            return None;
+        };
+        Some(self.num(Ty::of_bits(low)) as u64 as u128 | (self.num(Ty::of_bits(high)) as u64 as u128) << 64)
     }
     /// The arguments of the trait, then its own.
     pub(super) fn proj_args(&self, it: ATyId, args: Ty) -> Vec<Term> {

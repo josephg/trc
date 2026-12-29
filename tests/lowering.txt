@@ -5,7 +5,7 @@ AttributeInBody = 9
 BindingModeUnderReference = 1
 Borrows = 9
 CStringLiteral = 4
-Cast = 23
+Cast = 20
 ComputedConstant = 9
 ConstBlock = 74
 ConstFn = 191
@@ -13,6 +13,7 @@ ConstantByValue = 4
 ConstantInMatch = 2
 ConstantOfType = 37
 DebugInfo = 3
+DifferentSizes = 4
 DivisorByName = 17
 DoesNotFit = 1
 ElementOfConstant = 5
@@ -50,7 +51,7 @@ ForeignFn out = 2
 ForeignFn plain = 1
 ForeignFn printf = 1
 ForeignFn pthread_create = 1
-ForeignFn putchar = 684
+ForeignFn putchar = 683
 ForeignFn puts = 3
 ForeignFn q = 2
 ForeignFn realloc = 1
@@ -72,32 +73,25 @@ MacroOfModule = 37
 NameInRange = 8
 NoSuchValue = 6
 NotAType = 1
-NotCallable = 28
-Object = 44
+NotCallable = 19
+Object = 21
 OpaqueResult = 421
 Packed = 11
 ParameterText = 5
 PointerInConstant = 7
 SuperLet = 54
 TryBlock = 11
+Type Binder = 332
 TypeBehindOpaque = 1
-Unsize = 19
+Unsize = 14
 Unsized = 5
 VariadicPointer = 5
 WideDiscriminant = 11
-taken = 15772
+taken = 15499
 COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
 COMPILE-FAIL tests/run_bugs/for_output.rs
-COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
 COMPILE-FAIL tests/run_bugs/tail_projection.rs
 COMPILE-FAIL tests/run_gaps/field_said_by_bound.rs
 COMPILE-FAIL tests/run_surface/68_opaque_of_item.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_impls.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
-COMPILE-FAIL tests/run_surface/lifetimes_not_kept.rs
-FAIL tests/run/impls_for_closures.rs
-FAIL tests/run_bugs/alias_binds_lifetime.rs
-FAIL tests/run_surface/bound_lifetimes_ids.rs
-FAIL tests/run_surface/bound_lifetimes_infer.rs
-FAIL tests/run_surface/bound_lifetimes_inferred.rs
-FAIL tests/run_surface/bound_lifetimes_names.rs

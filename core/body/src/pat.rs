@@ -622,8 +622,7 @@ impl<W: Door> Check<'_, '_, W> {
             self.s.pats[node].broken = true;
             return node;
         }
-        let generics = &self.sol.adt(adt).generics;
-        let args = args.of_type.or_else(|| args.own.map(|own| self.args_at(own, generics, 0)));
+        let args = args.of_type.or_else(|| args.own.map(|own| self.args_of_adt(own, adt)));
         self.pat_node(Pat::Ctor { adt, variant, args, subs, named, rest }, start)
     }
 
@@ -1167,7 +1166,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.compare(BinOp::Eq, pl, value, ty, fail);
             }
             Pat::Const(id, args) => {
-                let value = self.constant(ty, Const::Item(id, args));
+                let value = self.constant_item(ty, id, args);
                 match self.sol.ty.kind(ty) {
                     TyKind::Ptr { .. } | TyKind::FnPtr(_) => self.compare(BinOp::Eq, pl, value, ty, fail),
                     _ if self.is_scalar(ty) => self.compare(BinOp::Eq, pl, value, ty, fail),
@@ -1269,7 +1268,12 @@ impl<W: Door> Check<'_, '_, W> {
 
     /// Tests which variant it is, if there are several.
     fn test_variant(&mut self, adt: AdtId, variant: u32, pl: Pl, fail: LabelId, variant_of: &mut Option<Operand>) {
-        if self.sol.adt(adt).variants.len() < 2 {
+        let of = self.sol.adt(adt);
+        if of.variants.len() < 2 {
+            if of.is_non_exhaustive {
+                let place = self.place_id(pl);
+                self.note_use(pl, place, How::Read);
+            }
             return;
         }
         let u32_ty = self.sol.ty.int(crate::types::IntTy::U32);

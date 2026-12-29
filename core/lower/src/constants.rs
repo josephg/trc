@@ -101,6 +101,19 @@ impl<T: Target> Pass<'_, T> {
         }
         self.t.constant(id, &self.s.arg_types, ty)
     }
+    /// Names the constants that must have a value, for whoever evaluates those of a finished body.
+    pub fn required(&mut self) -> Res<()> {
+        for at in &self.fun.required {
+            let (ty, what) = &self.code.consts[at.index()];
+            let Const::Item(item, args) = what else { continue };
+            let ty = self.row_of(*ty)?;
+            let ty = self.s.rows.row(ty).ty;
+            if let Constants::Late(which, args) = self.item(*item, *args, ty)? {
+                self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args);
+            }
+        }
+        Ok(())
+    }
     #[inline(never)]
     fn constant_tree(&mut self, id: RowId, variant: u32, parts: &[ConstIx]) -> Res<Value> {
         let row = *self.s.rows.row(id);
@@ -182,6 +195,7 @@ impl<T: Target> Pass<'_, T> {
             overflow: Overflow::Wraps,
             is_constant: true,
             checks_pointers: false,
+            names_constants: false,
             t: &mut *self.t,
             s: &mut *self.s,
             k: self.k,

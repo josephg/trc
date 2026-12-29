@@ -46,6 +46,8 @@ pub enum Refused {
     ConstantElsewhere,
     /// A panic has to drop something at an address that is worked out on some ways only.
     DropAtOpenAddress,
+    /// A `transmute` between types that differ in size, or may do so: an error, which today's reader words.
+    DifferentSizes,
     // The code says what cannot be: a fault of the reader or of this pass.
     NoEnd,
     NoSuchKind,
@@ -285,6 +287,8 @@ pub trait Target {
     /// Size of a type whose layout is known.
     fn size(&mut self, ty: Ty) -> u32;
     fn align(&mut self, ty: Ty) -> u32;
+    /// Refuses `DifferentSizes` unless both types have one size, whatever their parameters are.
+    fn may_transmute(&mut self, from: Ty, to: Ty) -> Asked<()>;
     /// What says of which variant an enum is that a `transmute` makes of a value of type `from`.
     fn valid_tags(&mut self, from: Ty, to: Ty) -> Tags;
     fn array(&mut self, of: Ty, count: u32) -> Ty;

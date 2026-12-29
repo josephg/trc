@@ -1117,7 +1117,17 @@ impl<W: Door> Check<'_, '_, W> {
                 let first = self.sol.s.fresh.len();
                 let wants = self.sol.inst_all(&func.params[skip..], told);
                 self.sol.s.fresh.truncate(first);
-                wants
+                // rustc forgets what makes no sense, as `(dyn Send, ())` for the argument of
+                // `fn f<T>(_: (T, ())) -> Box<T>`.
+                let makes_no_sense = |n| {
+                    let (want, param) = (self.sol.ty.item(wants, n), self.sol.ty.item(params, n));
+                    want != param && self.sol.is_ill_formed(want)
+                };
+                if (0..wants.len).any(makes_no_sense) {
+                    params
+                } else {
+                    wants
+                }
             }
             None => params,
         };
@@ -1308,10 +1318,14 @@ impl<W: Door> Check<'_, '_, W> {
         if self.sol.ty.has_error(ty) {
             return None;
         }
-        // rustc: `METHOD_CALL_ON_DIVERGING_INFER_VAR`.
-        if self.sol.ty.is_open(ty) && self.sol.comes_of_never(ty) {
-            self.sol.ty.unify(ty, self.sol.ty.plain.never);
-            ty = self.sol.ty.plain.never
+        // rustc: `METHOD_CALL_ON_DIVERGING_INFER_VAR`, for the type where the search for the method would end.
+        let mut end = ty;
+        while let TyKind::Ref { to, .. } = self.sol.ty.kind(end) {
+            end = to
+        }
+        if self.sol.ty.is_open(end) && self.sol.comes_of_never(end) {
+            self.sol.ty.unify(end, self.sol.ty.plain.never);
+            ty = self.sol.ty.resolve(ty)
         }
         let first = recv.first;
         let scope = self.scope_id();

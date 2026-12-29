@@ -62,10 +62,22 @@ impl G {
             Tk::FnPtr(l, _) | Tk::Dyn(_, l, _) => self.used_as(l, i),
             Tk::Proj(it, args) if !self.opaque(it) => {
                 let (of, _) = self.own_split(it, args);
-                any(self.trargs(self.trait_of(it), &of))
+                self.used_by_trait(self.trait_of(it), &of, i)
             }
             _ => None,
         }
+    }
+    /// The same for what a trait gets, `Self` included.
+    fn used_by_trait(&self, tr: TraitId, args: &Ty, i: u32) -> Option<ParamKind> {
+        let args = self.trargs(tr, args);
+        let own = args.iter().position(|t| *t == Ty::param(i));
+        own.map(|n| self.trait_params(tr).get(n).map_or(ParamKind::Type, |x| x.1))
+            .or_else(|| args.iter().find_map(|t| self.used_as(*t, i)))
+    }
+    /// `Self` and the parameters of a trait.
+    pub(super) fn trait_params(&self, tr: TraitId) -> &[(u32, ParamKind)] {
+        let read = || self.listed_params(true, &[self.traits[tr].gt]);
+        self.answers().trait_params.get(tr.bits(), read)
     }
     pub(super) fn impl_kinds(&self, i: TImplId) -> Box<[ParamKind]> {
         let im = &self.timpls[i];
@@ -80,8 +92,7 @@ impl G {
                 if !marked(n) {
                     return ParamKind::Type;
                 }
-                let used = self.trargs(im.tr, &im.args).iter().find_map(|t| self.used_as(*t, n));
-                used.unwrap_or(ParamKind::Const)
+                self.used_by_trait(im.tr, &im.args, n).unwrap_or(ParamKind::Const)
             })
             .collect()
     }

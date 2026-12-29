@@ -447,6 +447,7 @@ impl FnCode {
             begins,
             signature,
             told,
+            required,
         } = self;
         insts.clear();
         at.clear();
@@ -458,6 +459,7 @@ impl FnCode {
         captures.clear();
         signature.clear();
         told.clear();
+        required.clear();
         (*params, *kind, *closure, *begins) = (0, None, None, 0);
     }
     /// How many drops only a flag can tell of.
@@ -506,6 +508,9 @@ pub struct FnCode {
     pub signature: Vec<Ty>,
     /// Scopes and places for a borrow checker, if `Worker::tell` asked for them. See `told.rs`.
     pub told: Vec<(u32, Tell)>,
+    /// The constants with arguments that it names where something gets to, whether or not an instruction needs them.
+    /// For whatever types it is made, they must have a value. rustc: `required_consts`.
+    pub required: Vec<ConstIx>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]

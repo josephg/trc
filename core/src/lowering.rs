@@ -55,8 +55,9 @@ pub enum NotTaken {
     Borrows,
 }
 /// Unstable features whose rules are only in today's reader.
-const UNKNOWN_FEATURES: [&str; 9] = [
+const UNKNOWN_FEATURES: [&str; 10] = [
     "arbitrary_self_types_pointers",
+    "extern_types",
     "sized_hierarchy",
     "specialization",
     "splat",
@@ -232,7 +233,15 @@ impl<'g> Fx<'g> {
             Overflow::Checked
         };
         let (params, ret) = (&*body.generics.kinds, body.ret.erased);
-        let wanted = Wanted { code, params, ret, unwinds: self.unw, overflow, checks_pointers: self.ub };
+        let wanted = Wanted {
+            code,
+            params,
+            ret,
+            unwinds: self.unw,
+            overflow,
+            checks_pointers: self.ub,
+            names_constants: self.g.strict.peek(),
+        };
         let types = crate::door::types::Types::new(self.g);
         let mut asked = Asked {
             fx: self,

@@ -66,6 +66,8 @@ pub struct Wanted<'a> {
     pub overflow: Overflow,
     /// See `pointers.rs`.
     pub checks_pointers: bool,
+    /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
+    pub names_constants: bool,
 }
 
 impl<S: Shape> Default for Lowerer<S> {
@@ -133,6 +135,7 @@ impl<S: Shape> Lowerer<S> {
             pinned: false,
             overflow: wanted.overflow,
             checks_pointers: wanted.checks_pointers,
+            names_constants: wanted.names_constants,
             is_constant: false,
             t: target,
             s: &mut self.s,
@@ -182,6 +185,7 @@ pub(crate) struct Pass<'a, T: Target> {
     /// What is written is the value of a constant: numbers that do not fit are cut off.
     pub is_constant: bool,
     pub t: &'a mut T,
+    pub names_constants: bool,
     pub s: &'a mut State,
     pub w: Writer<'a, T::Shape>,
     pub k: &'a Known,
@@ -205,6 +209,9 @@ impl<'a, T: Target> Pass<'a, T> {
             // A closure that is made where nobody comes.
             self.w.trap_never();
             return Ok(());
+        }
+        if self.names_constants {
+            self.required()?
         }
         self.place_labels()?;
         for place in 0..self.s.order.run.len() as u32 {
@@ -491,7 +498,15 @@ impl<'a, T: Target> Pass<'a, T> {
             }
             Op::Unless => {
                 let condition = self.operand(a)?;
-                let condition = self.one(condition)?;
+                let mut condition = self.one(condition)?;
+                // What stands in a branch that is never taken names constants, too, and calls fns that do.
+                if self.names_constants && self.w.known(condition).is_some() {
+                    let at = self.w.new_memory(self.k.bool_);
+                    self.w.store(self.k.bool_, at, 0, condition);
+                    self.w.uses(at);
+                    self.w.raw(Out::HIDE, 0, self.k.unit, at.0, 0);
+                    condition = self.w.load(self.k.bool_, at, 0)
+                }
                 let label = self.label_of(x.b);
                 self.w.branch(false, condition, label);
             }

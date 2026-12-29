@@ -552,6 +552,7 @@ impl Door for G {
                 generics,
                 is_enum: x.is_enum(),
                 is_open: is_foreign && has_more && x.is_enum(),
+                is_non_exhaustive: has_more && x.is_enum(),
                 is_union: x.repr & crate::attr::UNION != 0,
                 krate: numbers::crate_number(own),
                 variants,

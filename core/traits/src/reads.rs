@@ -381,6 +381,10 @@ impl<'w, I: Items> Rows<'w, I> {
         self.note_one(ReadKind::Trait, id.0);
         self.items.trait_(id)
     }
+    /// See `Items::allows_objects`. The answer belongs to the trait's row.
+    pub fn allows_objects(&self, id: TraitId) -> bool {
+        self.trait_(id).is_some() && self.items.allows_objects(id)
+    }
     pub fn assoc(&self, id: AssocId) -> Option<&'w Assoc> {
         self.note_one(ReadKind::Assoc, id.0);
         self.items.assoc(id)

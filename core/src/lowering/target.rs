@@ -473,6 +473,13 @@ impl Target for Asked<'_, '_> {
     fn align(&mut self, ty: li::Ty) -> u32 {
         1 << self.fx.g.layout(back(ty)).lg
     }
+    fn may_transmute(&mut self, from: li::Ty, to: li::Ty) -> Asks<()> {
+        if self.fx.same_skel(back(from), back(to)) {
+            Ok(())
+        } else {
+            Err(Refused::DifferentSizes)
+        }
+    }
     fn valid_tags(&mut self, from: li::Ty, to: li::Ty) -> Tags {
         self.fx.valid_tags(back(from), back(to))
     }

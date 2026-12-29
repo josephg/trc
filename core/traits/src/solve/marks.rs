@@ -155,7 +155,7 @@ impl<'w, I: Items> Asker<'w, I> {
             _ => {}
         }
         let is_incompatible = |&part: &Term| match self.terms.kind(part) {
-            Kind::DynTrait(id, _) => self.items.trait_(id).is_some_and(|t| !t.is_dyn_compatible),
+            Kind::DynTrait(id, _) => !self.items.allows_objects(id),
             _ => false,
         };
         let is_right = match kind {

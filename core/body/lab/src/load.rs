@@ -441,6 +441,7 @@ fn fill(
             AdtId(d.0),
             Adt {
                 is_open: false,
+                is_non_exhaustive: false,
                 name: symbols.intern(&words[2]),
                 generics: Generics { consts, ..generics(g[0], g[1], 0) },
                 is_enum: words[3] == "e",

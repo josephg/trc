@@ -453,6 +453,14 @@ impl<'w, W: Door> Solver<'w, W> {
     pub fn register(&mut self, goal: Ty, tok: u32, callee: Option<CalleeId>) {
         self.owed.push(Owed { what: What::Goal(goal), tok, callee })
     }
+    /// A type that somebody has written: what it demands of its arguments must hold. rustc: `register_wf_obligation`.
+    pub fn must_make_sense(&mut self, ty: Ty, tok: u32) {
+        let has_parts = !self.ty.a.terms.children(self.ty.shallow(ty)).is_empty();
+        if has_parts && !self.ty.has_error(ty) {
+            let goal = self.ty.mk(TermKind::WellFormed, &[ty]);
+            self.register(goal, tok, None)
+        }
+    }
     /// All that the use of a function demands. The callee wants to know the impl of the first that is about the
     /// function's own trait.
     pub fn need_fn(&mut self, func: &'w Func, args: Tys, tok: u32, callee: Option<CalleeId>) {
@@ -560,6 +568,11 @@ impl<'w, W: Door> Solver<'w, W> {
         self.ask_owed();
         self.open.waiting_for(&mut self.ty.a, var)
     }
+    /// The same with what the impls demand by which alone they can hold.
+    pub fn demands_on(&mut self, var: Ty) -> Vec<Ty> {
+        self.ask_owed();
+        self.open.demands_on(&mut self.ty.a, var)
+    }
 
     /// Did a `!` come to this open type, or to one that is a subtype or supertype of it?
     pub fn comes_of_never(&mut self, ty: Ty) -> bool {
@@ -599,6 +612,11 @@ impl<'w, W: Door> Solver<'w, W> {
     pub fn has(&mut self, ty: Ty, of: TraitId) -> Tri {
         let goal = self.ty.mk(TermKind::Trait(of), &[ty]);
         self.may(goal)
+    }
+    /// Can this never be a type, whatever its open parts are?
+    pub fn is_ill_formed(&mut self, ty: Ty) -> bool {
+        let goal = self.ty.mk(TermKind::WellFormed, &[ty]);
+        self.may(goal) == Tri::No
     }
     pub fn may(&mut self, goal: Ty) -> Tri {
         let goal = self.ty.resolve(goal);
@@ -650,9 +668,16 @@ impl<'w, W: Door> Solver<'w, W> {
         let single = self.door.global().primitive(Primitive::F32);
         let from = TermKind::Trait(self.lang.from);
         let mut floats = Vec::new();
-        for question in self.open.all() {
-            if question.verdict == Verdict::Maybe && self.ty.a.terms.kind(question.goal) == from {
-                let (to, of) = (self.ty.a.terms.child(question.goal, 0), self.ty.a.terms.child(question.goal, 1));
+        for id in self.open.still_open() {
+            // Without a number with a point in it, what an impl demands need not be looked for.
+            if !self.ty.a.terms.has(self.open.get(id).goal, Flags::VAR) {
+                continue;
+            }
+            for goal in self.open.demands_of(&mut self.ty.a, id) {
+                if self.ty.a.terms.kind(goal) != from {
+                    continue;
+                }
+                let (to, of) = (self.ty.a.terms.child(goal, 0), self.ty.a.terms.child(goal, 1));
                 let of = self.ty.shallow(of);
                 if self.ty.shallow(to) == single && matches!(self.ty.a.terms.kind(of), TermKind::FloatVar(_)) {
                     floats.push(of)

@@ -772,7 +772,7 @@ impl<W: Door> Check<'_, '_, W> {
             }
             TyKind::Var(_) | TyKind::Opaque(..) => {
                 let goals = if self.sol.ty.is_open(ty) {
-                    self.sol.waiting(ty)
+                    self.sol.demands_on(ty)
                 } else {
                     self.sol.ty.a.declared_facts(ty).into_iter().map(|f| f.fact).collect()
                 };

@@ -13,6 +13,9 @@ pub enum NoType {
     Kind,
     /// A constant argument that is no plain number.
     Constant,
+    /// A pointer to a fn or an object with a place for a lifetime. The terms don't say whether it binds that one, and
+    /// `for<'a> fn(&'a T)` and `fn(&'static T)` are two types: see slots.rs.
+    Binder,
 }
 
 /// The types of one body. It keeps what terms came to.
@@ -35,6 +38,15 @@ impl<'g> Types<'g> {
             return Ok(*ty);
         }
         let ty = self.make(term, settle)?;
+        // An object has one place for its own lifetime, which only what stands around it can bind.
+        let own = match self.g.itself(ty) {
+            Some(Tk::FnPtr(..)) => Some(0),
+            Some(Tk::Dyn(..)) => Some(1),
+            _ => None,
+        };
+        if own.is_some_and(|own| self.g.life_slots(ty) > own) {
+            return Err(NoType::Binder);
+        }
         self.known.insert(term, ty);
         Ok(ty)
     }
@@ -101,6 +113,14 @@ impl<'g> Types<'g> {
             Kind::Value(text) => {
                 let of = self.of(kids[0], settle)?;
                 self.constant(of, &w.text_of(text)).ok_or(NoType::Constant)?
+            }
+            Kind::Pattern(text) => {
+                let of = self.of(kids[0], settle)?;
+                let text = w.text_of(text);
+                let ends = text.split_once('-').ok_or(NoType::Constant)?;
+                let end = |text| u128::from_str_radix(text, 16).map_err(|_| NoType::Constant);
+                let args = [of, g.val128(t::U128, end(ends.0)?), g.val128(t::U128, end(ends.1)?)];
+                g.intern_app(g.lang_adt(La::PATTERN), &args)
             }
             Kind::Dyn => self.dyn_type(kids, settle)?,
             _ => return Err(NoType::Kind),

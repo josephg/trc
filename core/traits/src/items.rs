@@ -19,6 +19,10 @@ pub trait Items: Sync {
     fn known(&self, rules: Rules, mode: Mode) -> &Known;
 
     fn trait_(&self, id: TraitId) -> Option<&Trait>;
+    /// Whether there are objects of this trait. rustc: `is_dyn_compatible`.
+    fn allows_objects(&self, id: TraitId) -> bool {
+        self.trait_(id).is_some_and(|t| t.is_dyn_compatible)
+    }
     fn assoc(&self, id: AssocId) -> Option<&Assoc>;
     fn adt(&self, id: AdtId) -> Option<&Adt>;
     fn opaque(&self, id: OpaqueId) -> Option<&Opaque>;

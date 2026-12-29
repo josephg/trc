@@ -290,6 +290,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         Ok(self.sol.ty.make_tuple(&tys))
     }
 
+    fn may_begin_bound(&self) -> bool {
+        use Kind::*;
+        matches!(self.peek(), Ident | Lifetime | PathSep | Crate | Super | SelfValue | SelfType | OpenParen | For)
+    }
     /// `dyn Trait<..> + Send + 'a`; until edition 2021 the `dyn` may be missing.
     fn dyn_ty(&mut self) -> Res<Ty> {
         self.eat(Kind::Dyn);
@@ -325,7 +329,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             if paren {
                 self.expect(Kind::CloseParen)?
             }
-            if !self.eat(Kind::Plus) {
+            // A `+` may stand at the end.
+            if !self.eat(Kind::Plus) || !self.may_begin_bound() {
                 break;
             }
         }
@@ -559,6 +564,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.assoc_after(ty)
             }
             Some(Def::Type(ty)) => {
+                // `i32<>`
+                if self.peek() == Kind::Lt && self.peek_at(1) == Kind::Gt {
+                    self.at += 2
+                }
                 let ty = self.declared_self(ty);
                 self.assoc_after(ty)
             }
@@ -649,6 +658,13 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
 
     /// `<A, B>` or `::<A, B>`, if it is there, for the parameters from `from` on: with a place for each lifetime.
     pub fn generic_args(&mut self, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
+        // `size_of::<A>()`: within the brackets stand types, for which defaults count.
+        let in_expr = std::mem::take(&mut self.in_expr);
+        let args = self.args_in_brackets(generics, from);
+        self.in_expr = in_expr;
+        args
+    }
+    fn args_in_brackets(&mut self, generics: &Generics, from: usize) -> Res<Vec<Ty>> {
         let kinds = &generics.kinds[from.min(generics.kinds.len())..generics.kinds.len() - generics.unnamed];
         let mut args = Vec::new();
         if self.peek() == Kind::PathSep && matches!(self.peek_at(1), Kind::Lt | Kind::Shl) {
