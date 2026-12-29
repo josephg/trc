@@ -86,6 +86,27 @@ impl Shape<'_> {
     }
 }
 
+/// Something that is called, as the first type parameter, and what it takes as those behind.
+struct Callee {
+    of: Vec<Ty>,
+    takes: Vec<Ty>,
+    bounds: Vec<Bound>,
+}
+impl Callee {
+    fn new(g: &G, t: Ty, takes: Ty) -> Callee {
+        let mut of = vec![t];
+        of.extend(g.tuple_of(takes));
+        let takes = (1..of.len() as u32).map(Ty::param).collect();
+        Callee { of, takes, bounds: vec![] }
+    }
+    /// It has this one of the `Fn` traits. What it gives then.
+    fn meets(&mut self, g: &G, by: CallBy) -> Ty {
+        let args = g.intern_tuple(&[Ty::param(0), g.intern_tuple(&self.takes)]);
+        self.bounds.push(Bound { tr: by.trait_id().into(), args });
+        g.proj(OUTPUT, args)
+    }
+}
+
 impl Fx<'_> {
     /// The body of `FSHIM` or, if `once`, of `FONCE`, by which a callable value is called whose address is known: for
     /// pointers to fns and tables of objects. `of`: its type; for one that has `Fn` by an impl of the program also
@@ -93,53 +114,54 @@ impl Fx<'_> {
     pub fn shim(&mut self, once: bool, of: &[Ty]) {
         let g = self.g;
         let t = of[0];
-        let (by, takes, gives) = match of {
-            [_, takes, by] => (CallBy::of_tag(*by), *takes, g.proj(OUTPUT, g.intern_tuple(&[t, *takes]))),
+        let (by, takes) = match of {
+            [_, takes, by] => (CallBy::of_tag(*by), *takes),
             _ => match g.callable(t) {
-                Some((by, takes, gives)) => (Some(by).filter(|_| !once), takes, gives),
+                Some((by, takes, _)) => (Some(by).filter(|_| !once), takes),
                 None => fail(0, format!("`{}` cannot be called", g.tyname(t))),
             },
         };
-        let mut params = vec![g.ptr_to(t, MPTR)];
-        params.extend(g.tuple_of(takes));
+        let mut callable = Callee::new(g, t, takes);
+        let mut params = vec![g.ptr_to(Ty::param(0), MPTR)];
+        params.extend(&callable.takes);
         let names: Vec<String> = (0..params.len()).map(|n| format!("a{n}")).collect();
-        let args: String = names[1..].iter().map(|name| format!("{name}, ")).collect();
-        let of_trait = format!("{CORE}::ops");
-        let text = match by.unwrap_or(CallBy::FnOnce) {
-            CallBy::Fn => format!("{{ unsafe {{ {of_trait}::Fn::call(&*a0, ({args})) }} }}"),
-            CallBy::FnMut => format!("{{ unsafe {{ {of_trait}::FnMut::call_mut(&mut *a0, ({args})) }} }}"),
-            CallBy::FnOnce => {
-                format!("{{ unsafe {{ {of_trait}::FnOnce::call_once({CORE}::ptr::read(a0), ({args})) }} }}")
-            }
+        let args = names[1..].join(", ");
+        let by = by.unwrap_or(CallBy::FnOnce);
+        let text = match by {
+            CallBy::FnOnce => format!("{{ unsafe {{ {CORE}::ptr::read(a0)({args}) }} }}"),
+            _ => format!("{{ unsafe {{ (*a0)({args}) }} }}"),
         };
-        self.text_of_made(&params, gives, &Made { params: names, text, names: vec![] })
+        let gives = callable.meets(g, by);
+        let made = Made { params: names, text, names: vec![] };
+        self.text_of_made(&params, gives, &made, (&callable.of, &callable.bounds))
     }
     /// The body of `FSPREAD`: a method of `Fn` and its kind for a callable value, whose arguments come in a tuple.
     pub fn spread(&mut self, of: &[Ty]) {
         let g = self.g;
         let [t, takes, by] = *of else { unreachable!("it has a type, what that takes, and a trait") };
-        let Some((_, _, gives)) = g.callable(t) else {
-            fail(0, format!("`{}` cannot be called", g.tyname(t)))
+        let by = CallBy::of_tag(by).unwrap_or(CallBy::FnOnce);
+        let mut callable = Callee::new(g, t, takes);
+        let me = match by {
+            CallBy::Fn => g.ptr_to(Ty::param(0), REF),
+            CallBy::FnMut => g.ptr_to(Ty::param(0), MUTREF),
+            CallBy::FnOnce => Ty::param(0),
         };
-        let me = match CallBy::of_tag(by) {
-            Some(CallBy::Fn) => g.ptr_to(t, REF),
-            Some(CallBy::FnMut) => g.ptr_to(t, MUTREF),
-            _ => t,
-        };
-        let args: String = (0..g.tuple_of(takes).len()).map(|n| format!("a1.{n}, ")).collect();
+        let args: Vec<String> = (0..callable.takes.len()).map(|n| format!("a1.{n}")).collect();
+        let gives = callable.meets(g, by);
         let made = Made {
-            params: vec!["a0".into(), "a1".into()],
-            text: format!("{{ a0({args}) }}"),
+            params: vec!["mut a0".into(), "a1".into()],
+            text: format!("{{ a0({}) }}", args.join(", ")),
             names: vec![],
         };
-        self.text_of_made(&[me, takes], gives, &made)
+        let takes = g.intern_tuple(&callable.takes);
+        self.text_of_made(&[me, takes], gives, &made, (&callable.of, &callable.bounds))
     }
     /// The body of trait's fn `f` for whoever has the address of one that is called through a table.
     pub fn thunk(&mut self, f: FnId, params: &[Ty], ret: Ty) {
         let names: Vec<String> = (0..params.len()).map(|n| format!("a{n}")).collect();
         let text = format!("{{ unsafe {{ __f({}) }} }}", names.join(", "));
         let of = vec![("__f".into(), bi::Def::Fn(ids::FnId(f.bits())))];
-        self.text_of_made(params, ret, &Made { params: names, text, names: of })
+        self.text_of_made(params, ret, &Made { params: names, text, names: of }, (&[], &[]))
     }
 }
 

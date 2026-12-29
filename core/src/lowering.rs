@@ -271,8 +271,10 @@ impl<'g> Fx<'g> {
             self.refuse(at, why)
         }
     }
-    /// The body with the text `made` that takes and gives these types, which are known, and belongs to no item.
-    pub(super) fn text_of_made(&mut self, params: &[Ty], ret: Ty, made: &made::Made) {
+    /// The body with the text `made` that takes and gives these types, and belongs to no item. If there are parameters
+    /// in the types, `of` has what stands for them, and which bounds they meet: a type of another body is known to the
+    /// reader only so.
+    pub(super) fn text_of_made(&mut self, params: &[Ty], ret: Ty, made: &made::Made, of: (&[Ty], &[Bound])) {
         let g = self.g;
         self.reset();
         (self.inbody, self.gener, self.ret, self.b.ret) = (true, false, ret, ret);
@@ -280,7 +282,12 @@ impl<'g> Fx<'g> {
         if let Err(why) = self.can_be_read() {
             self.refuse(0, why)
         }
-        let body = g.enter_made(params, ret, &made.names);
+        let unsized_ = of.0.iter().take(64).enumerate().filter(|(_, ty)| g.no_size(**ty));
+        let unsized_ = unsized_.fold(0, |all, (n, _)| all | 1 << n);
+        let body = g.enter_made(params, ret, &made.names, (of.0.len() as u32, unsized_, of.1));
+        self.made_for = Some(g.intern_tuple(of.0)).filter(|_| !of.0.is_empty());
+        self.ret = self.as_made_for(ret);
+        self.b.ret = self.ret;
         let mut core = self.core();
         made.tokens(g, 0, &mut core.text);
         if let Err(why) = self.written(core, body) {

@@ -130,8 +130,15 @@ impl G {
         self.add_constant(toks, ty, generics, env, own.of_impl.map(header), scope)
     }
     /// For a body that nobody has written, and that belongs to no item: what it takes and gives, and what its names
-    /// mean. All of these types are known.
-    pub fn enter_made(&self, params: &[Ty], ret: Ty, names: &[(String, BodyDef)]) -> bi::BodyId {
+    /// mean. In its types there may be `count` parameters with these bounds, of which those in `unsized_` may lack a
+    /// size.
+    pub fn enter_made(
+        &self,
+        params: &[Ty],
+        ret: Ty,
+        names: &[(String, BodyDef)],
+        (count, unsized_, bounds): (u32, u64, &[Bound]),
+    ) -> bi::BodyId {
         let known = |(name, is): &(String, BodyDef)| {
             let sym = self.syms.find(name).or_else(|| self.new_name(name)).expect("it is a name");
             (Space::Values, tokens::name(sym), *is)
@@ -143,9 +150,14 @@ impl G {
             own: None,
         };
         let t = self.answers();
-        let env = t.envs.add(&t.terms, vec![]);
+        let kinds = vec![ParamKind::Type; count as usize];
+        let mut said = vec![];
+        self.clauses(bounds, &kinds, &mut said);
+        self.sized_params(&kinds, unsized_, &mut said);
+        let env = t.envs.add(&t.terms, self.with_types_resolved(self.elaborated(said)));
+        let generics = bi::Generics { kinds: kinds.into(), ..Default::default() };
         let params = params.iter().map(|ty| bi::Param { pattern: 0..0, ty: same(self.term(*ty)) });
-        self.add_body(bi::Owner::Fn, params.collect(), 0..0, ret, bi::Generics::default(), env, None, scope)
+        self.add_body(bi::Owner::Fn, params.collect(), 0..0, ret, generics, env, None, scope)
     }
     fn add_constant(
         &self,
