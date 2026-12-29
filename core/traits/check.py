@@ -8,7 +8,7 @@
     core/traits/check.py --write    with one of these: writes what comes out into expected/, once a difference is understood
 
 It builds from this folder, asks what rustc asked, and compares each table with expected/. The questions and rustc's answers
-are in --data, which is on leaf: `ext` of the traits lab, what its driver wrote about real crates, small programs and rustc's
+are in --data, the data `traits` of the queue (q test --data traits): `ext` of the traits lab, what its driver wrote about real crates, small programs and rustc's
 own tests (designs/traits/lab-tuned, `run.sh` makes it). expected/ holds the tables as the lab had them, the few known
 differences from rustc among them, which its NOTES.md explains.
 
@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(HERE)
 TARGET = os.environ.get("CARGO_TARGET_DIR", f"{CORE}/target")
 PROJECTS, PROGRAMS = ["out", "more-out", "third-out"], ["probes", "grown-out"]
-DATA = "/scratch/derust/traits/ext"
+DATA = os.environ.get("DATA", "/no-data") + "/traits"
 SMALL_TESTS = 34  # so many at least
 # What must have been compared at least, in a landing and in all: questions with both solvers, and pairs of impls.
 LEAST = {"questions": 3_900_000, "pairs": 0}
@@ -102,7 +102,7 @@ def main():
         return wrong
     lacking = [x for _, (_, x, *_) in runs(args.full) if not os.path.isdir(f"{args.data}/{x}")]
     if lacking:
-        print(f"NOT RUN: the comparison with rustc: {args.data} has no {', '.join(lacking)}; it is on leaf")
+        print(f"NOT RUN: the comparison with rustc: {args.data} has no {', '.join(lacking)}; it needs q test --data traits")
         return None
     return comparison(args)
 
