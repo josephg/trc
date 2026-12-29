@@ -198,7 +198,7 @@ impl Door for World {
     fn edition(&self) -> u32 {
         self.edition
     }
-    fn has_feature(&self, name: Symbol) -> bool {
+    fn has_feature(&self, _: ScopeId, name: Symbol) -> bool {
         self.features.contains(&name)
     }
 }

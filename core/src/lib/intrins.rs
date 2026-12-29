@@ -1,7 +1,7 @@
 // The bodies of the intrinsics that the real core only declares; `collect::intrinsics` takes them. The compiler adds
 // this module when it compiles that core. Where a call becomes instructions, in intrin.rs, its body is for types that
 // are not known there, and says the same for each type.
-mod intrinsics_ {
+pub mod intrinsics_ {
     #![allow(warnings)]
     use crate::{
         any::TypeId,

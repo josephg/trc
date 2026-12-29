@@ -66,12 +66,28 @@ impl Operand {
     }
 }
 
+/// Where the assembly stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Whose {
+    Body,
+    /// It is all of the fn.
+    Naked,
+    /// The same, and only what a name for the linker leads to does something. Directives that make a name are not there.
+    Global,
+}
 /// One `asm!` of the body that is read.
+#[derive(Clone)]
 pub(super) struct Assembly {
     at: u32,
     operands: Vec<Operand>,
     text: String,
     is_naked: bool,
+    /// Its text waits for the types of the operands.
+    is_global: bool,
+    options: u32,
+    labels: usize,
+    /// Of a `global_asm!`: the name whose label is where the code begins.
+    stands_for: Option<String>,
     /// Nothing comes back from it, and it has no labels.
     never_ends: bool,
     /// How many bytes each operand has in the block.
@@ -122,6 +138,8 @@ struct Parts {
 }
 enum Part {
     Text(Range<u32>),
+    /// It has to be known before the program runs.
+    Constant(Range<u32>),
     /// Of a static or fn, the address.
     Symbol(Range<u32>),
     /// What `Parts::lent` has here.
@@ -133,19 +151,25 @@ impl Unfolder<'_, '_> {
     pub(super) fn assembly(&mut self, q: u32) -> Result<u32, NotTaken> {
         let g = self.g;
         let after = g.behind_tree(q + 1);
-        let is_naked = g.name(g.tok(q).payload()) == "naked_asm";
+        let kind = match g.name(g.tok(q).payload()) {
+            "naked_asm" => Whose::Naked,
+            "global_asm" => Whose::Global,
+            _ => Whose::Body,
+        };
         if !matches!(g.target.arch, Arch::Arm64 | Arch::X64) {
             fail(q, "unsupported: `asm!` for this target");
         }
-        let (assembly, parts) = self.read_assembly(q, q + 2..after - 1, is_naked);
-        let never_ends = assembly.never_ends;
+        let (assembly, options, parts) = self.read_assembly(q, q + 2..after - 1, kind);
+        let ends = (assembly.never_ends, options & NORETURN != 0);
         self.assemblies.push(assembly);
-        self.write_assembly(q, self.assemblies.len() - 1, never_ends, parts)?;
+        self.write_assembly(q, self.assemblies.len() - 1, kind, ends, parts)?;
         Ok(after)
     }
 
-    fn read_assembly(&mut self, at: u32, of: Range<u32>, is_naked: bool) -> (Assembly, Parts) {
+    fn read_assembly(&mut self, at: u32, of: Range<u32>, whose: Whose) -> (Assembly, u32, Parts) {
         let g = self.g;
+        let is_naked = whose != Whose::Body;
+        let me = if whose == Whose::Global { "global_asm" } else { "naked_asm" };
         let (text, rest) = self.assembly_text(of.clone());
         let mut operands: Vec<Operand> = vec![];
         let mut parts = Parts::default();
@@ -167,7 +191,7 @@ impl Unfolder<'_, '_> {
             let first = if is_named { at + 2 } else { at };
             let what = word(first);
             if is_naked && !matches!(what, "const" | "sym" | "options") {
-                fail(at, format!("the `{what}` operand cannot be used with `naked_asm!`"));
+                fail(at, format!("the `{what}` operand cannot be used with `{me}!`"));
             }
             let value = first + 1..arg.end;
             match what {
@@ -190,7 +214,7 @@ impl Unfolder<'_, '_> {
                     parts.inputs.push(if what == "sym" {
                         Part::Symbol(value)
                     } else {
-                        Part::Text(value)
+                        Part::Constant(value)
                     });
                     operands.push(operand);
                 }
@@ -222,13 +246,21 @@ impl Unfolder<'_, '_> {
         let mut assembly = Assembly {
             at,
             is_naked,
+            is_global: whose == Whose::Global,
+            options,
+            labels: parts.labels.len(),
+            stands_for: (whose == Whose::Global).then(|| self.global_name()).flatten(),
             never_ends: options & NORETURN != 0 && parts.labels.is_empty(),
             slot: crate::asm::slot(g.target, operands.iter().any(|operand| operand.class == Class::Zmm)),
             operands,
             text,
         };
         assembly.choose_registers(g);
-        assembly.write_text(g, options, parts.labels.len());
+        // The names of fns in it are needed first: see `lowered`.
+        if whose == Whose::Global {
+            return (assembly, options, parts);
+        }
+        assembly.write_text(g);
         if let Some(operand) = assembly.operands.iter().find(|operand| !operand.is_used && !operand.is_named) {
             let is_named = operand.name.is_some();
             fail(
@@ -240,7 +272,14 @@ impl Unfolder<'_, '_> {
                 },
             );
         }
-        (assembly, parts)
+        (assembly, options, parts)
+    }
+    /// The name for the linker that a `global_asm!` gives to the fn that stands for it, if it does.
+    fn global_name(&self) -> Option<String> {
+        let g = self.g;
+        let crate::door::BodyRow::Fn(f) = crate::door::body_row(self.whose.body) else { return None };
+        let is_exported = g.exports.lock().unwrap().iter().any(|export| export.0.as_fn() == Some(f));
+        is_exported.then(|| g.export_name(f).to_string())
     }
     /// The texts, one below the other, and where what is behind them begins.
     fn assembly_text(&mut self, of: Range<u32>) -> (String, u32) {
@@ -379,11 +418,19 @@ impl Unfolder<'_, '_> {
         }
     }
 
-    fn write_assembly(&mut self, at: u32, number: usize, never_ends: bool, parts: Parts) -> Result<(), NotTaken> {
+    /// `ends`: it never does, and only by its labels.
+    fn write_assembly(
+        &mut self,
+        at: u32,
+        number: usize,
+        whose: Whose,
+        (never_ends, only_by_labels): (bool, bool),
+        parts: Parts,
+    ) -> Result<(), NotTaken> {
         let g = self.g;
         let has_labels = !parts.labels.is_empty();
         let has_outputs = !parts.outputs.is_empty() || has_labels;
-        cut(g, at, "{", &mut self.text.toks);
+        cut(g, at, if whose == Whose::Body { "{" } else { "unsafe {" }, &mut self.text.toks);
         for (n, place) in parts.lent.into_iter().enumerate() {
             cut(g, at, &format!("let io{n} = &raw mut ("), &mut self.text.toks);
             self.tokens(place, Around::Other)?;
@@ -416,7 +463,8 @@ impl Unfolder<'_, '_> {
             cut(g, at, "else", &mut self.text.toks);
         }
         if has_labels {
-            cut(g, at, "{ }", &mut self.text.toks);
+            let rest = format!("{{ {CORE}::hint::unreachable_unchecked() }}");
+            cut(g, at, if only_by_labels { &rest } else { "{ }" }, &mut self.text.toks);
         }
         cut(g, at, "}", &mut self.text.toks);
         Ok(())
@@ -426,6 +474,11 @@ impl Unfolder<'_, '_> {
         let g = self.g;
         match part {
             Part::Text(of) => self.tokens(of, Around::Other)?,
+            Part::Constant(of) => {
+                cut(g, at, "const {", &mut self.text.toks);
+                self.tokens(of, Around::Other)?;
+                cut(g, at, "}", &mut self.text.toks)
+            }
             Part::Symbol(of) => {
                 cut(g, at, "&raw const", &mut self.text.toks);
                 self.tokens(of, Around::Other)?
@@ -529,7 +582,8 @@ impl Assembly {
         }
     }
     /// Puts the operands into the text, and the ways to `labels` blocks behind it.
-    fn write_text(&mut self, g: &G, options: u32, labels: usize) {
+    fn write_text(&mut self, g: &G) {
+        let Assembly { options, labels, .. } = *self;
         let is_att = options & ATT != 0 && g.target.arch == Arch::X64;
         if options & RAW == 0 {
             self.text = self.with_operands(g, is_att);
@@ -665,9 +719,55 @@ impl Assembly {
         self.text += &format!("\n{}:\nnop\n", way(labels));
     }
 
+    /// The text of a `global_asm!`: `{0}:` where `.globl {0}` is and `sym` names a declaration becomes a label with that
+    /// name. The code begins with what this fn stands for.
+    fn as_global(&self, g: &G, inputs: &[Ty]) -> Assembly {
+        let mut made = self.clone();
+        let mark = if g.target.os == "macos" { "_" } else { "" };
+        for label in crate::asm::globals(&self.text) {
+            let Some(name) = label.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) else {
+                continue;
+            };
+            let is_it = |operand: &Operand| operand.name.is_some_and(|sym| g.name(sym) == name);
+            let found = match name.parse::<usize>() {
+                Ok(n) => Some(n),
+                Err(_) if name.is_empty() => Some(0),
+                Err(_) => self.operands.iter().position(is_it),
+            };
+            let Some(operand) = found.and_then(|n| made.operands.get_mut(n)) else {
+                continue;
+            };
+            let Some(ty) = operand.input.and_then(|n| inputs.get(n)) else {
+                continue;
+            };
+            let Some(Tk::FnDef(f, _)) = g.itself(g.deref(*ty).1) else {
+                continue;
+            };
+            let name = format!("{mark}{}", g.link_name(&g.fns[f]));
+            operand.is_used = true;
+            let renamed = |line: &str| {
+                if line.trim_start().starts_with(".glob") {
+                    line.replace(&label, &name)
+                } else {
+                    line.replace(&format!("{label}:"), &format!("{name}:"))
+                }
+            };
+            made.text = made.text.lines().map(renamed).collect::<Vec<_>>().join("\n");
+        }
+        if let Some(name) = &self.stands_for {
+            made.text = crate::asm::entered(g.target, &made.text, &format!("{mark}{name}"));
+        }
+        made.write_text(g);
+        made
+    }
+
     /// For `core/lower`, once the types of its values are known. `is_symbol`: which inputs are addresses of fns and
     /// statics.
     pub(super) fn lowered(&self, g: &G, inputs: &[Ty], is_symbol: &[bool], outputs: &[Ty]) -> derust_lower::Assembly {
+        if self.is_global {
+            let made = Assembly { is_global: false, ..self.as_global(g, inputs) };
+            return made.lowered(g, inputs, is_symbol, outputs);
+        }
         let place = |n: usize| n as u32 * self.slot;
         let in_register = || {
             let all = self.operands.iter().enumerate();

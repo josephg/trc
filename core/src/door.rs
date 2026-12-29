@@ -17,7 +17,7 @@ use derust_traits::known::{Known, Mode, Rules};
 use derust_traits::solve::{Asker, Own};
 use derust_traits::term::{FnHeader, Global, Kind, Mutability, Primitive, Term};
 use derust_traits::terms::Terms;
-pub use numbers::FnRow;
+pub use numbers::{body_row, BodyRow, FnRow};
 use numbers::ImplRow;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
