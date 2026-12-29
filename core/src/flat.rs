@@ -396,14 +396,12 @@ impl Flat {
         }
         let (l, rlx) = (g.tuple_of(t), self.rlx);
         let may = |t: Ty| g.no_size(t) || open_base(g, rlx, t);
-        let mut k = inl.first(c)?;
+        let k = inl.first(c)?;
         // As `Inl::callee1` does it. The body for arguments without a size is right for others, too.
         let wide = l.iter().any(|t| may(*t)) || k.open.iter().any(|t| may(g.subst(*t, l)));
+        // Written for arguments that are known, which these are not.
         if wide {
-            k = inl.with(|g, fx| crate::instances::wide_ir(g, c.expect_fn(), t, false, fx))?;
-            if !k.open.is_empty() {
-                return None;
-            }
+            return None;
         }
         // Who looks at it depends on what it depends on.
         self.lib |= k.lib & (crate::pre::DEPENDS | crate::pre::ASKS);
