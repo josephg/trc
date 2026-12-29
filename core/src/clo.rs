@@ -105,18 +105,13 @@ pub struct Scratch {
 
 impl Fx<'_> {
     // ------------------------------------------------------------ callable types
-    pub(super) fn clo_of(&self, t: Ty) -> &PClo {
-        let Some(Tk::Closure(c, _)) = self.g.itself(t) else {
-            unreachable!()
-        };
-        let i = self.pclos.partition_point(|x| x.id < c);
-        &self.pclos[i]
-    }
-    /// The closure that this is the type of, if it is one of the body that is read. Others come with the arguments that a
-    /// body is made for.
+    /// What this body knows of the closure `t`, if it is one of its own.
     pub(super) fn own_closure(&self, t: Ty) -> Option<&PClo> {
         let Some(Tk::Closure(c, _)) = self.g.itself(t) else { return None };
-        self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|at| &self.pclos[at])
+        self.pclos.binary_search_by_key(&c, |x| x.id).ok().map(|i| &self.pclos[i])
+    }
+    pub(super) fn clo_of(&self, t: Ty) -> &PClo {
+        self.own_closure(t).expect("a closure of this body")
     }
     pub(super) fn elems(&self, t: Ty) -> Vec<Ty> {
         let t = self.sh(t);
@@ -202,10 +197,9 @@ impl Fx<'_> {
                 self.callable(i)
             }
             Lt::Link(_) if !t.is_local() && matches!(self.g.itself(t), Some(Tk::Closure(..))) => {
-                if self.pclos.is_empty() {
+                let Some(c) = self.own_closure(t) else {
                     return self.g.callable(t);
-                }
-                let c = self.clo_of(t);
+                };
                 Some((c.kind.call()?, c.params, c.ret))
             }
             _ => None,
@@ -224,10 +218,10 @@ impl Fx<'_> {
             }
             t = self.sh(inner);
         }
-        if t.is_local() || self.pclos.is_empty() || !matches!(self.g.itself(t), Some(Tk::Closure(..))) {
+        if t.is_local() {
             return;
         }
-        let c = self.clo_of(t);
+        let Some(c) = self.own_closure(t) else { return };
         let asked = fn_rank(tr);
         let Some(is) = c.kind.call().filter(|is| *is < asked) else {
             return;
@@ -271,11 +265,7 @@ impl Fx<'_> {
     /// Is it an `async` closure of this body whose future refers to it? That is no `FnMut`.
     pub(super) fn lending(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        !self.pclos.is_empty()
-            && !t.is_local()
-            && mods(t) == 0
-            && matches!(self.g.itself(t), Some(Tk::Closure(..)))
-            && self.clo_of(t).lends != Lends::No
+        !t.is_local() && self.own_closure(t).is_some_and(|c| c.lends != Lends::No)
     }
     #[inline(never)]
     pub(super) fn fn_sel(&mut self, tr: TraitId, me: Ty, args: Ty) -> Pick {
@@ -316,8 +306,7 @@ impl Fx<'_> {
             Lt::Link(_) => {
                 !t.is_local()
                     && mods(t) == 0
-                    && matches!(self.g.itself(t), Some(Tk::Closure(..)))
-                    && self.clo_of(t).caps.is_empty()
+                    && self.own_closure(t).is_some_and(|c| c.caps.is_empty())
             }
             _ => false,
         }
@@ -661,11 +650,7 @@ impl Fx<'_> {
     // ------------------------------------------------------------ closures
     fn is_once(&self, t: Ty) -> bool {
         let t = self.sh(t);
-        !self.pclos.is_empty()
-            && !t.is_local()
-            && mods(t) == 0
-            && matches!(self.g.itself(t), Some(Tk::Closure(..)))
-            && self.clo_of(t).once
+        !t.is_local() && self.own_closure(t).is_some_and(|c| c.once)
     }
     /// `return` in a closure: how the value travels depends on its type, which may have become known only now, or not
     /// yet.
