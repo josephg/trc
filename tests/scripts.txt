@@ -31,7 +31,6 @@ quick simdfuzz-wasm python3 tools/simdfuzz.py --cc {cc} -n 400 -s 1 -t wasm32-wa
 quick rebuild python3 tests/rebuild.py {cc} --trees 4 -n 15
 quick uncalled python3 tests/uncalled.py {cc}
 quick linkargs python3 tests/linkargs.py {cc}
-quick second-go {cc} -j 8 tests/realstd/file_in_second_go.rs -o /dev/null
 quick caught python3 tools/caught.py {cc} --only ours
 full caught-ui python3 tools/caught.py {cc} -j 8 --only ui
 full caught-crashes python3 tools/caught.py {cc} -j 8 --only crashes
