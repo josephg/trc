@@ -792,15 +792,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
     /// ever, but the `&mut` is of the temporary `pl` that the constant was put in: see `for_writing`.
     pub fn borrow_for_call(&mut self, val: Val, pl: Pl, hold: Option<ScopeNo>) -> (InstId, Val) {
         self.flush_waits();
-        // A temporary that holds a constant: what is lent is the constant.
-        let is_temp = pl.len == 0 && self.s.out.locals[pl.local.index()].name.is_none();
-        let by_ref = if is_temp && let Some((at, _)) = self.constant_held(pl, val.first) {
-            let ty = self.sol.ty.make_ref(false, val.ty);
-            let op = self.constant(ty, Const::Ref(at));
-            Val { ty, is: Is::Op(op), ..val }
-        } else {
-            self.borrow(val, Borrow::Shared, hold)
-        };
+        let by_ref = self.borrow(val, Borrow::Shared, hold);
         let Is::Op(op) = by_ref.is else {
             unreachable!("a borrow is a value")
         };
