@@ -17,6 +17,7 @@ mod owned;
 mod places;
 mod pointers;
 mod rows;
+mod soft;
 mod target;
 mod wide;
 mod write;
@@ -24,6 +25,7 @@ mod write;
 pub use ir::Body;
 pub use lower::{Lowered, Lowerer, Wanted};
 pub use rows::{Class, Form, Passing, Row, Tail, Tells, Variant};
+pub use soft::Soft;
 pub use target::{
     CallBy, Callee, Check, Constants, Field, FormatArg, Intrinsic, Known, Ordering, Overflow, Refused, Routine, Setting,
     Sum, Tags, Target, Unary,

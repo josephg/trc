@@ -725,9 +725,9 @@ impl Door for G {
     }
     fn has_feature(&self, name: Symbol) -> bool {
         // The name comes from a text in an attribute.
-        self.syms
-            .find(self.text_for_body(name))
-            .is_some_and(|name| self.answers().features.contains(&name))
+        let name = self.syms.find(self.text_for_body(name));
+        // Those that std has on are rustc's business.
+        crate::inside() || name.is_some_and(|name| self.answers().features.contains(&name))
     }
 }
 /// Of an item with this visibility: nothing, if all see it.
