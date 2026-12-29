@@ -976,7 +976,8 @@ impl<'w, W: Door> Check<'w, '_, W> {
             let mutable = adj.auto == Some(true);
             self.fact_adjust(fact, Adjust::RawPointer);
             let by_ref = self.borrow(now, if mutable { Borrow::RawMut } else { Borrow::RawConst }, hold);
-            now = Val { ty: to, ..by_ref };
+            // What it leads to may still lose its size.
+            now = if adj.last.is_none() { Val { ty: to, ..by_ref } } else { by_ref };
         } else if let Some(mutable) = adj.auto {
             let kind = match (mutable, two_phase && adj.last.is_none()) {
                 (false, _) => Borrow::Shared,

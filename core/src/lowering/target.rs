@@ -441,7 +441,11 @@ impl Target for Asked<'_, '_> {
         let of = g.adt(back(ty)).ok_or(Refused::NoSuchPart)?.variants.nth(variant);
         // The number itself comes last: it may have to be evaluated.
         g.disc(of);
-        Ok(g.disc128(of).cast_unsigned())
+        let n = g.disc128(of).cast_unsigned();
+        // One of an unsigned type may stand there as if it had a sign.
+        let of_type = g.adt(back(ty)).and_then(|a| a.int_type()).unwrap_or(t::ISIZE);
+        let unused = 128 - 8 * g.layout(of_type).size;
+        Ok(if is_signed(of_type) { n } else { n << unused >> unused })
     }
     fn variants(&mut self, ty: li::Ty) -> Asks<Vec<Variant>> {
         let (g, ty) = (self.fx.g, back(ty));
