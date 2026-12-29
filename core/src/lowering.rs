@@ -10,13 +10,15 @@ use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
     CallBy as By, Callee, Check, Class, Constants, Convention, Field, ForeignAbi, Form, FormatArg, Intrinsic, Known,
-    Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags, Tail, Target, Tells, Unary, Variant,
-    Wanted,
+    Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Soft, Sum, Tags, Tail, Target, Tells, Unary,
+    Variant, Wanted,
 };
 use derust_traits::items::ParamKind;
 use derust_traits::{ids, term::Term};
 use std::collections::HashMap;
 
+#[path = "lowering/assembly.rs"]
+mod assembly;
 #[path = "lowering/closures.rs"]
 mod closures;
 #[path = "lowering/constness.rs"]
@@ -83,10 +85,12 @@ impl NotTaken {
             NotTaken::Refused(what, detail) => format!("{} ({detail})", of(format!("{what:?}"))),
             NotTaken::Names(error) => format!("something it names: {error}"),
             NotTaken::Feature(name) => format!("the unstable feature `{name}`"),
-            NotTaken::Wrong(errors) => {
-                errors.first().map_or(String::new(), |error| format!("called wrong: {}", error.wrong.words()))
-            }
-            NotTaken::Borrows(faults) => faults.first().map_or(String::new(), |fault| format!("called wrong: {}", fault.2)),
+            NotTaken::Wrong(errors) => errors
+                .first()
+                .map_or(String::new(), |error| format!("called wrong: {}", error.wrong.words())),
+            NotTaken::Borrows(faults) => faults
+                .first()
+                .map_or(String::new(), |fault| format!("called wrong: {}", fault.2)),
             other => of(format!("{other:?}")),
         }
     }
@@ -114,6 +118,8 @@ pub struct Core<'g> {
     lowerer: Lowerer<form::InToday>,
     code: lc::Code,
     text: derust_body::token::Text,
+    /// The `asm!`s in it.
+    assemblies: Vec<assembly::Assembly>,
 }
 /// By reason, how many bodies are not compiled, and how many are: for `-Z core=tell`.
 #[derive(Default)]
@@ -178,9 +184,10 @@ impl<'g> Fx<'g> {
     /// The body at `at` can't be compiled.
     fn refuse(&mut self, at: u32, why: NotTaken) -> ! {
         let mut errors = match &why {
-            NotTaken::Wrong(errors) => {
-                errors.iter().map(|error| said(error.at, error.wrong.words(), error.wrong.code())).collect()
-            }
+            NotTaken::Wrong(errors) => errors
+                .iter()
+                .map(|error| said(error.at, error.wrong.words(), error.wrong.code()))
+                .collect(),
             NotTaken::NotConst(faults) => faults.iter().map(|(at, code, words)| said(*at, words, *code)).collect(),
             NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, Some(*code))).collect(),
             _ => {
@@ -211,7 +218,15 @@ impl<'g> Fx<'g> {
         };
         match made {
             Some(made) => made.tokens(g, open, &mut core.text),
-            None => Unfolder::unfold(g, &mut self.x, whose, open..g.behind_tree(open), params, &mut core.text)?,
+            None => Unfolder::unfold(
+                g,
+                &mut self.x,
+                whose,
+                open..g.behind_tree(open),
+                params,
+                &mut core.text,
+                &mut core.assemblies,
+            )?,
         }
         self.written(core, body)
     }
@@ -243,7 +258,7 @@ impl<'g> Fx<'g> {
         });
         let mut core = self.core();
         let whose = Of { body, module: self.module, open: None };
-        Unfolder::unfold(g, &mut self.x, whose, of, std::iter::empty(), &mut core.text)?;
+        Unfolder::unfold(g, &mut self.x, whose, of, std::iter::empty(), &mut core.text, &mut core.assemblies)?;
         self.b.clear();
         self.written(core, body)
     }
@@ -282,6 +297,7 @@ impl<'g> Fx<'g> {
                 lowerer: Lowerer::default(),
                 code: Default::default(),
                 text: Default::default(),
+                assemblies: vec![],
             })
         })
     }
@@ -329,7 +345,7 @@ impl<'g> Fx<'g> {
             }
         }
         let done = self
-            .lower(lowerer, &core.code, row)
+            .lower(lowerer, &core.code, row, &core.assemblies)
             .map_err(|(why, detail)| NotTaken::Refused(why, detail));
         if done.is_ok() {
             g.ask_later(&later);
@@ -346,6 +362,7 @@ impl<'g> Fx<'g> {
         lowerer: &mut Lowerer<form::InToday>,
         code: &lc::Code,
         body: &derust_body::items::Body,
+        assemblies: &[assembly::Assembly],
     ) -> Result<(), (Refused, String)> {
         let (params, ret) = (&*body.generics.kinds, body.ret.erased);
         let wanted = Wanted {
@@ -369,6 +386,7 @@ impl<'g> Fx<'g> {
         let mut asked = Asked {
             np: params.len() as u32,
             fx: self,
+            assemblies,
             types,
             by_number: vec![],
             flags: vec![],
@@ -432,6 +450,8 @@ struct Asked<'a, 'g> {
     fx: &'a mut Fx<'g>,
     /// How many parameters its item has.
     np: u32,
+    /// The `asm!`s of the body.
+    assemblies: &'a [assembly::Assembly],
     types: crate::door::types::Types<'g>,
     /// The types of the closures; first `()`, for the body itself.
     by_number: Vec<Ty>,

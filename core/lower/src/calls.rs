@@ -1,10 +1,10 @@
 //! Calls, and what `format_args!` makes.
 
-use crate::ir::{self, goes, told, Op as Out, Ref, Ty};
+use crate::ir::{self, Op as Out, Ref, Ty, goes, told};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId};
-use crate::target::{no, CallBy, ForeignAbi, FormatArg, Refused, Target};
+use crate::target::{CallBy, ForeignAbi, FormatArg, Refused, Target, no};
 use derust_body::code::{Callee, Inst, Operand, View};
 use derust_body::types::Tys;
 
@@ -12,11 +12,11 @@ use derust_body::types::Tys;
 #[derive(Clone, Copy)]
 pub(crate) struct CallAs {
     /// The argument types go along whatever they are, as an instance decides how they travel.
-    typed: bool,
+    pub typed: bool,
     /// A result of two registers comes in memory, as from a C fn.
-    pairs_in_memory: bool,
+    pub pairs_in_memory: bool,
     /// For the first word of the call.
-    flag: u32,
+    pub flag: u32,
 }
 impl CallAs {
     pub const PLAIN: CallAs = CallAs { typed: false, pairs_in_memory: false, flag: 0 };

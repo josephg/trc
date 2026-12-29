@@ -1,7 +1,7 @@
 //! What is known of types, a row for each. Terms of the solver lead there by their number, without hashing.
 
 use crate::ir::Ty;
-use crate::target::{no, Callee, Field, Refused, Target};
+use crate::target::{Callee, Field, Refused, Target, no};
 use derust_body::items::FnId;
 use derust_body::types::Ty as Term;
 use derust_traits::items::ParamKind;
@@ -97,7 +97,7 @@ pub struct Row {
     pub packed: bool,
     /// It may have to be dropped.
     pub drops: bool,
-    /// Elements of an array, variants of an enum.
+    /// Elements of an array, variants of an enum, parts of a tuple.
     pub count: u32,
 }
 

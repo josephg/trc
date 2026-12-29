@@ -244,6 +244,8 @@ pub enum Intrinsic {
     TypeName,
     /// `Location::caller`.
     Caller,
+    /// What `asm!` stands for: values in, values out.
+    Assembly,
     /// Whatever is behind the pointer may be read or changed here.
     Hides,
     AtomicLoad,
@@ -315,6 +317,24 @@ pub enum Setting {
     Is(bool),
     /// Whoever makes the code of an instance says it: what a `SIZEOF` asks.
     ByInstance(u32),
+}
+/// What is known of an `asm!` once its operands have types.
+pub struct Assembly {
+    /// The memory through which the values go in and out.
+    pub block: Ty,
+    pub inputs: Vec<Input>,
+    /// Where each result lies in the block.
+    pub outputs: Vec<u32>,
+    /// The object with the code.
+    pub code: u32,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Input {
+    Unused,
+    /// It goes into a register from here in the block.
+    At(u32),
+    /// A constant or an address for the text: which.
+    Late(usize),
 }
 /// How an atomic access goes with others. What is not known here is `SeqCst`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -393,6 +413,11 @@ pub trait Target {
     fn callee(&mut self, id: FnId) -> Asked<Callee>;
     /// What the operators of the body, or of this closure in it, do. Once `closures` has been asked.
     fn overflow(&mut self, of: ClosureId) -> Overflow;
+    /// The `asm!` that a type argument stands for, with the types of its values. `is_symbol`: which are addresses of fns
+    /// and statics.
+    fn assembly(&mut self, number: Ty, inputs: &[Ty], is_symbol: &[bool], outputs: &[Ty]) -> Asked<Assembly>;
+    /// The fn that is called for one, and how: see `Callee::how`.
+    fn runs_assembly(&mut self) -> Asked<(u32, u32)>;
     fn has_checks(&mut self, which: Check) -> Setting;
     /// Which ordering a type argument stands for. `None`: it is none, or not known yet.
     fn ordering(&mut self, ty: Ty) -> Option<Ordering>;

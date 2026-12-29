@@ -82,7 +82,11 @@ impl Asked<'_, '_> {
                     self.detail = g.llvm_name(fun).unwrap_or(g.name(fun.name)).into();
                     return Err(Refused::Intrinsic);
                 }
-                let how = if is_instruction { crate::ir::SIMDC | self.fx.level() } else { 0 };
+                let how = if is_instruction {
+                    crate::ir::SIMDC | self.fx.level()
+                } else {
+                    0
+                };
                 let (number, generic) = (f.bits(), fun.np != 0);
                 let is_clone = false;
                 return Ok(Callee {
@@ -130,13 +134,9 @@ impl Asked<'_, '_> {
         use crate::target::Arch;
         let arch = self.fx.g.target.arch;
         Some(match number {
-            intr::SIZE
-            | intr::ALIGN
-            | intr::NEEDS_DROP
-            | intr::VARIANTS
-            | intr::LANES
-            | intr::UNFIT
-            | intr::AVX => Intrinsic::Asks(number as u32),
+            intr::SIZE | intr::ALIGN | intr::NEEDS_DROP | intr::VARIANTS | intr::LANES | intr::UNFIT | intr::AVX => {
+                Intrinsic::Asks(number as u32)
+            }
             intr::CONSTS => Intrinsic::AsksProgram(number as u32),
             intr::OFLOW => Intrinsic::HasChecks(Check::Overflow),
             intr::UB => Intrinsic::HasChecks(Check::Undefined),
@@ -186,6 +186,7 @@ impl Asked<'_, '_> {
             intr::TYPE_NAME => Intrinsic::TypeName,
             intr::NUMBER => Intrinsic::Number,
             intr::HIDE => Intrinsic::Hides,
+            intr::ASM => Intrinsic::Assembly,
             intr::CALLER => Intrinsic::Caller,
             intr::TRANSMUTE => Intrinsic::Transmute,
             intr::DISCR => Intrinsic::Discriminant,
@@ -290,7 +291,10 @@ impl Target for Asked<'_, '_> {
                     }
                 }
                 Some(Tk::Slice(_)) => Form::Slice,
-                Some(Tk::Tuple(..)) => Form::Fields,
+                Some(Tk::Tuple(..)) => {
+                    count = g.tuple_of(ty).len() as u32;
+                    Form::Fields
+                }
                 Some(Tk::FnDef(..)) => Form::FnName,
                 Some(Tk::FnPtr(..)) => Form::FnPointer,
                 Some(Tk::Closure(..)) => {
@@ -493,6 +497,28 @@ impl Target for Asked<'_, '_> {
         fx.b.lib = of_body;
         does
     }
+    fn assembly(
+        &mut self,
+        number: li::Ty,
+        inputs: &[li::Ty],
+        is_symbol: &[bool],
+        outputs: &[li::Ty],
+    ) -> Asks<derust_lower::Assembly> {
+        let g = self.fx.g;
+        let Some(Tk::Val(_, n, _)) = g.itself(back(number)) else {
+            return Err(Refused::NoSuchValue);
+        };
+        let assembly = self.assemblies.get(n as usize).ok_or(Refused::NoSuchValue)?;
+        if assembly.is_naked() {
+            self.fx.b.lib |= crate::pre::NAKED;
+        }
+        let types = |list: &[li::Ty]| list.iter().map(|ty| back(*ty)).collect::<Vec<_>>();
+        Ok(assembly.lowered(g, &types(inputs), is_symbol, &types(outputs)))
+    }
+    fn runs_assembly(&mut self) -> Asks<(u32, u32)> {
+        let found = self.fx.g.core_fn_at("intrinsics_", "asm_");
+        found.map(|f| (f.bits(), crate::ir::SIMDC)).ok_or(Refused::Intrinsic)
+    }
     fn has_checks(&mut self, which: Check) -> Setting {
         use crate::builtin::intr;
         use crate::pre::{ASKS, DEPENDS};
@@ -558,7 +584,9 @@ impl Target for Asked<'_, '_> {
     }
     fn foreign_pointer(&mut self, ty: li::Ty) -> Option<ForeignAbi> {
         let g = self.fx.g;
-        let Some(Tk::FnPtr(signature, _)) = g.itself(back(ty)) else { return None };
+        let Some(Tk::FnPtr(signature, _)) = g.itself(back(ty)) else {
+            return None;
+        };
         let (params, _, marks) = g.ptr_sig(signature);
         let fixed = (marks & crate::door::VARIADIC != 0).then_some(params.len() as u32);
         (marks & crate::door::FOREIGN != 0).then_some(ForeignAbi { fixed, by_signature: true, is_method: false })
@@ -725,7 +753,10 @@ impl Target for Asked<'_, '_> {
 /// The bits of a literal.
 fn float_bits(ty: Ty, text: &str) -> Option<u128> {
     let text = text.replace('_', "");
-    let text = ["f16", "f32", "f64", "f128"].iter().find_map(|s| text.strip_suffix(s)).unwrap_or(&text);
+    let text = ["f16", "f32", "f64", "f128"]
+        .iter()
+        .find_map(|s| text.strip_suffix(s))
+        .unwrap_or(&text);
     match ty {
         t::F32 => text.parse::<f32>().ok().map(|x| x.to_bits().into()),
         t::F64 => text.parse::<f64>().ok().map(|x| x.to_bits().into()),

@@ -197,6 +197,13 @@ impl G {
         let is_one = self.tok(q).kind() == k::HASH && self.tok(open).kind() == k::LB;
         is_one.then(|| open + self.tok(open).payload() + 1)
     }
+    /// Behind all attributes that stand at `q`.
+    pub fn behind_attributes(&self, mut q: u32) -> u32 {
+        while let Some(behind) = self.behind_attribute(q) {
+            q = behind;
+        }
+        q
+    }
     /// Does the attribute at `q` say nothing but which lints count, or something for other tools? All others, `cfg`
     /// above all, may change what the body does or be wrong at this place.
     pub fn is_for_lints(&self, q: u32) -> bool {

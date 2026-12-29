@@ -14,7 +14,7 @@ use std::ops::Range;
 
 /// What stands between two brackets, or what a macro made.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Around {
+pub(super) enum Around {
     /// `{ .. }`, a block, or the like of it.
     Braces,
     /// What a call that is a statement has made, up to its end.
@@ -34,10 +34,12 @@ pub(super) struct Of {
 }
 
 pub(super) struct Unfolder<'a, 'g> {
-    g: &'g G,
-    x: &'a mut X<'g>,
+    pub(super) g: &'g G,
+    pub(super) x: &'a mut X<'g>,
     whose: Of,
-    text: &'a mut Text,
+    pub(super) text: &'a mut Text,
+    /// By the number that the text has for them.
+    pub(super) assemblies: &'a mut Vec<assembly::Assembly>,
     marks: Marks,
     /// How often a `cfg` has cut something out.
     cuts: u32,
@@ -55,14 +57,25 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         of: Range<u32>,
         params: impl Iterator<Item = Range<u32>>,
         text: &'a mut Text,
+        assemblies: &'a mut Vec<assembly::Assembly>,
     ) -> Result<(), NotTaken> {
+        assemblies.clear();
         text.params.clear();
         text.toks.clear();
         text.expansions.clear();
         text.scopes.clear();
         text.toks.reserve(of.len());
         (x.module, x.live) = (whose.module, 0);
-        let mut unfolder = Unfolder { g, x, whose, text, marks: Marks::default(), cuts: 0, other_names: false };
+        let mut unfolder = Unfolder {
+            g,
+            x,
+            whose,
+            text,
+            assemblies,
+            marks: Marks::default(),
+            cuts: 0,
+            other_names: false,
+        };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
             unfolder.sign(Kind::End, 0);
@@ -85,7 +98,7 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         self.text.toks.last().map(|tok| tok.kind)
     }
 
-    fn tokens(&mut self, of: Range<u32>, around: Around) -> Result<(), NotTaken> {
+    pub(super) fn tokens(&mut self, of: Range<u32>, around: Around) -> Result<(), NotTaken> {
         let g = self.g;
         let from = self.text.toks.len();
         // How long the text was when a `;` was put behind a call that has none. It goes again if nothing follows.
@@ -157,6 +170,10 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                 }
                 _ if token == odd::TRAP => self.known(q)?,
                 _ if token == tok(k::IDENT, s::BUILTIN) && g.tok(q + 1) == k::HASH => {
+                    if matches!(g.name(g.tok(q + 2).payload()), "asm" | "naked_asm") {
+                        q = self.assembly(q + 2)?;
+                        continue;
+                    }
                     // `builtin # offset_of(..)` is a macro for the reader. It names those that it lacks.
                     self.push(Kind::Ident, name(g.tok(q + 2).payload()), q);
                     self.sign(Kind::Not, q);
