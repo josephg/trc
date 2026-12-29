@@ -2,6 +2,7 @@
 
 use crate::ir::{Body, Op, Shape, Ty};
 use crate::rows::{Row, Variant};
+use crate::soft::Soft;
 use derust_body::code::{ClosureId, Code};
 use derust_body::items::{ConstId, FnId};
 use derust_body::token::Symbol;
@@ -13,8 +14,6 @@ use derust_traits::items::ParamKind;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Refused {
     // Not built yet.
-    /// `f16` and `f128`: routines do their work.
-    SoftFloat,
     /// A field of a constant that is an enum: of which variant is not said, and it may be one that is not there.
     FieldOfConstantEnum,
     /// An enum with a discriminant of 128 bits as a number.
@@ -87,6 +86,7 @@ pub struct Known {
     pub const_param_words: [u32; 2],
     /// A type of 16 bytes for the arguments of routines.
     pub wide: Ty,
+    pub signed_wide: Ty,
     /// By `Routine`.
     pub routines: [u32; Routine::COUNT],
     /// What a `SIZEOF` asks to know whether an instance has checks for overflow.
@@ -417,7 +417,10 @@ pub trait Target {
     /// A constant of this type whose value is what these instructions leave in their first local, and the arguments
     /// that it has here. It is evaluated once the whole body has been written.
     fn evaluate(&mut self, ty: Ty, body: &mut Body<Self::Shape>) -> Asked<(u32, u32)>;
-    fn float(&mut self, text: Symbol, ty: Ty) -> Asked<i64>;
+    /// The bits of a float of this type.
+    fn float(&mut self, text: Symbol, ty: Ty) -> Asked<u128>;
+    /// The number of the fn that does this.
+    fn soft(&mut self, what: Soft) -> Asked<u32>;
     /// An object with the bytes of this literal, and how many. `None`: a reference to an array, which says its length
     /// itself.
     fn text(&mut self, text: Symbol) -> Asked<(u32, Option<u32>)>;

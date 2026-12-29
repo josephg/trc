@@ -1,5 +1,6 @@
 //! What the reader of bodies asks.
 use super::*;
+use crate::lex::Token as _;
 use crate::side::DefinedIn;
 
 impl G {
@@ -47,8 +48,8 @@ impl G {
     }
     /// Has a block within the body of `f` items of its own? Only a text for the reader says which is which.
     pub fn has_items_in_inner_block(&self, f: FnId) -> bool {
-        let fun = &self.fns[f];
-        fun.inner && self.blocks_of(fun).iter().any(|b| b.0 != fun.body())
+        let (fun, open) = (&self.fns[f], self.fns[f].body());
+        fun.inner && (open + 1..self.behind_tree(open)).any(|q| self.tok(q).kind() == k::LC && self.block_at(q).is_some())
     }
     /// The scope of a block in this body that has items, which are in `block`.
     pub fn scope_of_block(&self, body: bi::BodyId, block: ModId) -> bi::ScopeId {
@@ -70,14 +71,8 @@ impl G {
     }
     /// The module of the items in the block that opens at `q`, if it has any.
     pub fn block_at(&self, q: u32) -> Option<ModId> {
-        let all = &self.answers().blocks;
-        all.binary_search_by_key(&q, |block| block.0).ok().map(|n| all[n].1)
-    }
-    /// The blocks with items in the body of a fn.
-    fn blocks_of(&self, fun: &Func) -> &[(u32, ModId)] {
-        let all = &self.answers().blocks;
-        let (open, end) = (fun.body(), fun.body() + self.tok(fun.body()).payload());
-        &all[all.partition_point(|b| b.0 < open)..all.partition_point(|b| b.0 <= end)]
+        let named = self.names.get(ModId::TOP, crate::glob::BLOCK | q).ty;
+        named.is_some().then(|| ModId::of(named))
     }
     fn entered(&self, id: bi::BodyId) -> &Entered {
         match numbers::body_row(id) {
@@ -865,9 +860,9 @@ impl Door for G {
     }
     fn has_feature(&self, name: Symbol) -> bool {
         // The name comes from a text in an attribute.
-        self.syms
-            .find(self.text_for_body(name))
-            .is_some_and(|name| self.answers().features.contains(&name))
+        let name = self.syms.find(self.text_for_body(name));
+        // Those that std has on are rustc's business.
+        crate::inside() || name.is_some_and(|name| self.answers().features.contains(&name))
     }
 }
 /// Of an item with this visibility: nothing, if all see it.
