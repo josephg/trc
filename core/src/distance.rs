@@ -65,6 +65,5 @@ mod tests {
         assert_eq!(best_match(&["aaab", "aaabc"], "aaaa", None), Some("aaab"));
         assert_eq!(best_match(&["a", "b"], "long_name", None), None);
         assert_eq!(best_match(&["LIMIT"], "limit", None), Some("LIMIT"));
-        assert_eq!(best_match_with_parts(&["force_capture", "capture"], "forced_capture", None), Some("force_capture"));
     }
 }

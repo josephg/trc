@@ -85,7 +85,7 @@ impl Errors {
             };
             bodies.push((f, e.clone()));
         }
-        for (f, first) in bodies {
+        for (_, first) in bodies {
             errs.retain(|e| (e.tok, &e.msg) != (first.tok, &first.msg));
             errs.push(first);
         }
