@@ -674,7 +674,14 @@ impl<'w, W: Door> Check<'w, '_, W> {
             self.sol.ty.make_ref(mutable, val.ty)
         };
         let is = match val.is {
-            Is::Behind(op, ty) if !raw && (!mutable || self.leads_to_mut(op, ty)) => Is::Op(op),
+            // `&*p` of a raw pointer stays a borrow: whether the pointer is a good one may be checked there.
+            Is::Behind(op, from)
+                if !raw
+                    && !matches!(self.sol.ty.kind(from), TyKind::Ptr { .. })
+                    && (!mutable || self.leads_to_mut(op, from)) =>
+            {
+                Is::Op(op)
+            }
             // Of `&mut`, only the empty array lives for ever.
             Is::Op(op)
                 if (!mutable

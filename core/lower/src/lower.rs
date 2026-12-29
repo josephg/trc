@@ -5,11 +5,12 @@ use crate::ir::{self, told, Body, Op as Out, Ref, Shape, Ty};
 use crate::order::Order;
 use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
+use crate::pointers::Access;
 use crate::rows::{Class, Form, Passing, RowId, Rows, Tail};
 use crate::target::{no, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
-    BinOp, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
+    BinOp, Borrow, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
 };
 use derust_body::types::{Ty as Term, Tys, TysAt};
 use derust_traits::items::ParamKind;
@@ -63,6 +64,8 @@ pub struct Wanted<'a> {
     pub ret: Term,
     pub unwinds: bool,
     pub overflow: Overflow,
+    /// See `pointers.rs`.
+    pub checks_pointers: bool,
 }
 
 impl<S: Shape> Default for Lowerer<S> {
@@ -129,6 +132,7 @@ impl<S: Shape> Lowerer<S> {
             chain: None,
             pinned: false,
             overflow: wanted.overflow,
+            checks_pointers: wanted.checks_pointers,
             is_constant: false,
             t: target,
             s: &mut self.s,
@@ -173,6 +177,8 @@ pub(crate) struct Pass<'a, T: Target> {
     /// `Writer::due` stands for something else for now.
     pub pinned: bool,
     pub overflow: Overflow,
+    /// See `pointers.rs`.
+    pub checks_pointers: bool,
     /// What is written is the value of a constant: numbers that do not fit are cut off.
     pub is_constant: bool,
     pub t: &'a mut T,
@@ -413,7 +419,11 @@ impl<'a, T: Target> Pass<'a, T> {
                 self.gives(way, to);
             }
             Op::Borrow => {
-                let place = self.place(PlaceId(x.a))?;
+                let access = match Borrow::of_byte(x.flags).ok_or(Refused::NoSuchKind)? {
+                    Borrow::Shared | Borrow::Mut | Borrow::TwoPhase => Access::Lent,
+                    Borrow::RawConst | Borrow::RawMut => Access::Named,
+                };
+                let place = self.place_for(PlaceId(x.a), access)?;
                 let row = self.row_of(x.ty)?;
                 let way = match place.spot {
                     Spot::At(at, offset) => Way::One(self.w.address(at, offset)),
@@ -637,7 +647,12 @@ impl<'a, T: Target> Pass<'a, T> {
         let row = self.s.rows.of_ty(self.t, ty)?;
         let (at, offset) = self.room(row)?;
         for (n, capture) in self.code.fns[id.index()].captures.iter().enumerate() {
-            let place = self.place(capture.place)?;
+            let access = if capture.by == By::Move {
+                Access::Value
+            } else {
+                Access::Lent
+            };
+            let place = self.place_for(capture.place, access)?;
             // Where it lies in the closure is known once all closures are.
             let base = self.w.address(at, offset);
             let part = self.s.rows.field(self.t, row, 0, n as u32)?;

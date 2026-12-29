@@ -9,7 +9,7 @@ use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
     CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
-    Refused, Routine, Row, Tail, Target, Tells, Variant, Wanted,
+    Refused, Routine, Row, Tags, Tail, Target, Tells, Variant, Wanted,
 };
 use derust_traits::items::ParamKind;
 use derust_traits::{ids, term::Term};
@@ -183,7 +183,7 @@ impl<'g> Fx<'g> {
             Overflow::Checked
         };
         let (params, ret) = (&*body.generics.kinds, body.ret.erased);
-        let wanted = Wanted { code, params, ret, unwinds: self.unw, overflow };
+        let wanted = Wanted { code, params, ret, unwinds: self.unw, overflow, checks_pointers: self.ub };
         let types = crate::door::types::Types::new(self.g);
         let mut asked = Asked {
             fx: self,

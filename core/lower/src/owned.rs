@@ -6,6 +6,7 @@
 use crate::ir::{self, left, Node, Op as Out, Path, Ref, NONE};
 use crate::lower::{moved, state_of, Pass, Res};
 use crate::places::{Spot, Way};
+use crate::pointers::Access;
 use crate::rows::{Form, RowId};
 use crate::target::{no, Refused, Target};
 use derust_body::code::{By, DropId, DropState, Inst, InstId, Op, Operand, PlaceId, Proj};
@@ -305,7 +306,7 @@ impl<T: Target> Pass<'_, T> {
         let Some((x, b)) = self.left_of(id, state, parts)? else {
             return Ok(());
         };
-        let place = self.place(id)?;
+        let place = self.place_for(id, Access::Value)?;
         let row = *self.s.rows.row(place.row);
         if !row.drops {
             return Ok(());

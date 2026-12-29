@@ -37,7 +37,13 @@ impl<T: Target> Pass<'_, T> {
             }
             Intrinsic::Transmute => {
                 let value = self.operand(nth(list, 0)?)?;
-                self.transmuted(value, ret)?
+                let from = value.row()?;
+                let way = self.transmuted(value, ret)?;
+                if self.checks_pointers && self.s.rows.row(ret).form == Form::Enum {
+                    self.check_variant(from, Value { way, row: Some(ret) })?.way
+                } else {
+                    way
+                }
             }
             Intrinsic::Discriminant => {
                 let ty = *self.s.rows.row(of.ok_or(Refused::NotAType)?);

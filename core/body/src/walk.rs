@@ -571,6 +571,8 @@ impl<W: Door> Check<'_, '_, W> {
         let want = declared.map_or(Want::None, |ty| self.hint(ty));
         let cx = Cx { want, extend: Some(block), hold };
         let val = self.tree_expr(cx);
+        // What is written now is for this value.
+        self.told_at = self.value_at;
         let has_else = self.peek() == Kind::Else;
         let val = match declared {
             Some(ty) if hold.is_none() => self.fit(val, ty, false),

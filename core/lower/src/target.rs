@@ -96,6 +96,13 @@ pub struct Known {
     pub asks_overflow: u32,
     /// The same for the size of a type.
     pub asks_size: u32,
+    /// And for its alignment.
+    pub asks_align: u32,
+    /// An unsigned number as large as an address, and how many bits that has.
+    pub word: Ty,
+    pub pointer_bits: u32,
+    /// What a `UN` does to count the zeros at the end of a number.
+    pub counts_zeros: u32,
     /// By `CallBy`: what stands for it among type arguments.
     pub call_by: [Ty; 3],
 }
@@ -186,6 +193,16 @@ pub struct Field {
     pub offset: u32,
 }
 
+/// The numbers that say of which variant an enum is.
+#[derive(Clone, Debug)]
+pub enum Tags {
+    /// Any will do, or it can't be told.
+    Any,
+    /// The enum has no value.
+    None,
+    /// From the first to the last of each run, in the integer of `1 << kind` bytes at `at`.
+    Runs { at: u32, kind: u8, runs: Vec<(u64, u64)> },
+}
 /// What a constant is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Constants {
@@ -236,6 +253,8 @@ pub trait Target {
     /// Which `Fn` trait this method is of.
     fn call_by(&mut self, method: FnId) -> CallBy;
     fn is_mut(&mut self, pointer: Ty) -> bool;
+    /// `*const T` or `*mut T`.
+    fn is_raw(&mut self, ty: Ty) -> bool;
     /// Where two types that are the same struct, but for what it ends in, differ: the ends themselves. Of others,
     /// these.
     fn ends(&mut self, sized: Ty, unsized_: Ty) -> (Ty, Ty);
@@ -255,6 +274,9 @@ pub trait Target {
     fn object(&mut self, ty: Ty, bytes: Vec<u8>, addresses: Vec<(u32, u32)>) -> u32;
     /// Size of a type whose layout is known.
     fn size(&mut self, ty: Ty) -> u32;
+    fn align(&mut self, ty: Ty) -> u32;
+    /// What says of which variant an enum is that a `transmute` makes of a value of type `from`.
+    fn valid_tags(&mut self, from: Ty, to: Ty) -> Tags;
     fn array(&mut self, of: Ty, count: u32) -> Ty;
     fn tuple(&mut self, of: &[Ty]) -> Ty;
     /// What `fmt::Arguments` consists of for this text: an object, and the arguments; without any, the object is the

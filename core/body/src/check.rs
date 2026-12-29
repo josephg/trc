@@ -353,6 +353,8 @@ pub struct Check<'w, 's, W> {
     /// Where the expression begins that instructions are written for; of a method call, the name of the method, and of
     /// a call of `index`, the `[`. A panic in them tells this place.
     pub told_at: u32,
+    /// The same of the expression that gave the last value, within the blocks and brackets around it.
+    pub value_at: u32,
     /// So many tokens are the body's own.
     own: u32,
     /// For the next of `overs`: the fact of what it borrows.
@@ -399,6 +401,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             at: 0,
             src: 0,
             told_at: 0,
+            value_at: 0,
             own,
             over_base: Fact::None,
             own_scope: None,

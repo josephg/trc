@@ -127,6 +127,9 @@ impl<W: Door> Check<'_, '_, W> {
         let around = std::mem::replace(&mut self.told_at, at);
         let val = self.walk_node(id, cx);
         self.told_at = around;
+        if !matches!(self.node(id), Node::Block { .. } | Node::Group(_)) {
+            self.value_at = at
+        }
         val
     }
     fn walk_node(&mut self, id: NodeId, cx: Cx) -> Val {

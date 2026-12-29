@@ -136,6 +136,10 @@ impl Target for Asked<'_, '_> {
             routines: std::array::from_fn(|n| FRT.nth(ROUTINES[n].1).bits()),
             asks_overflow: crate::builtin::intr::OFLOW as u32,
             asks_size: crate::builtin::intr::SIZE as u32,
+            asks_align: crate::builtin::intr::ALIGN as u32,
+            word: out(if self.fx.g.pw == 8 { t::U64 } else { t::U32 }),
+            pointer_bits: self.fx.g.pw * 8,
+            counts_zeros: crate::ir::un::CTZ,
             call_by: [CallBy::FnOnce, CallBy::FnMut, CallBy::Fn].map(|by| out(by.tag())),
         }
     }
@@ -268,6 +272,9 @@ impl Target for Asked<'_, '_> {
     }
     fn is_object(&mut self, ty: li::Ty) -> bool {
         self.fx.dynamic(back(ty))
+    }
+    fn is_raw(&mut self, ty: li::Ty) -> bool {
+        self.fx.g.deref(back(ty)).0 > MUTREF
     }
     fn is_mut(&mut self, pointer: li::Ty) -> bool {
         self.fx.g.deref(back(pointer)).0 == MUTREF
@@ -457,6 +464,12 @@ impl Target for Asked<'_, '_> {
     }
     fn size(&mut self, ty: li::Ty) -> u32 {
         self.fx.g.layout(back(ty)).size
+    }
+    fn align(&mut self, ty: li::Ty) -> u32 {
+        1 << self.fx.g.layout(back(ty)).lg
+    }
+    fn valid_tags(&mut self, from: li::Ty, to: li::Ty) -> Tags {
+        self.fx.valid_tags(back(from), back(to))
     }
     fn array(&mut self, of: li::Ty, count: u32) -> li::Ty {
         out(self.fx.g.intern(Tk::Array(back(of), Len::of(count))))
