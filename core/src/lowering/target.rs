@@ -324,6 +324,7 @@ impl Target for Asked<'_, '_> {
                             count = a.nvariants;
                             Form::Enum
                         } else {
+                            count = a.nfields;
                             Form::Fields
                         }
                     }
