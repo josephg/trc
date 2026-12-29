@@ -53,7 +53,7 @@ use crate::{
     code::{BinOp, Borrow, Callee, Coercion, Const, ConstIx, Inst, Op, Operand, Place, PlaceId, Proj, View},
     door::Door,
     emit::Pl,
-    items::Container,
+    items::{Container, Qualities},
     problem::Missing,
     solve::{Tri, Within},
     types::{Ty, TyKind},
@@ -318,6 +318,63 @@ impl<'w, W: Door> Check<'_, 'w, W> {
             .is_some_and(|id| !self.sol.s.closures[id.index()].mentions)
     }
 
+    /// What a value has in it that a constant gives. Where it comes from a call or a join, its type tells. rustc:
+    /// `qualifs::in_operand`, but for what is moved out of a variable before.
+    pub fn value_has(&mut self, op: Operand) -> Qualities {
+        let first = self.s.out.consts.len();
+        let has = match self.constant_of(op, &mut Vec::new()) {
+            // One that only the door could tell counts as if it had.
+            Ok(at) => [Has::Cell, Has::Drop].map(|what| self.has(at, what).unwrap_or(true)),
+            Err(_) => [Has::Cell, Has::Drop].map(|what| self.made_has(op, what)),
+        };
+        self.s.out.consts.truncate(first);
+        let [cell, drops] = has;
+        Qualities { cell, drops }
+    }
+    fn made_has(&mut self, op: Operand, what: Has) -> bool {
+        let op = match op.view() {
+            // A temporary or variable that is written once.
+            View::Copy(place) | View::Move(place) if self.s.out.places[place.index()].len == 0 => {
+                match self.s.holds[self.s.out.places[place.index()].local.index()] {
+                    Operand::NOTHING => op,
+                    held => held,
+                }
+            }
+            _ => op,
+        };
+        match op.view() {
+            View::Const(at) => self.has(at, what).unwrap_or(true),
+            View::Copy(place) | View::Move(place) => {
+                let mut ty = self.s.out.locals[self.s.out.places[place.index()].local.index()].ty;
+                let Place { from, len, .. } = self.s.out.places[place.index()];
+                for i in from..from + len {
+                    ty = self.proj_ty(ty, self.s.out.projs[i as usize]);
+                }
+                self.type_may_have(ty, what)
+            }
+            View::Value(_) => {
+                let Some(inst) = op.inst() else { return false };
+                let inst = self.s.f.code.insts[inst.index()];
+                if !self.type_may_have(inst.ty, what) {
+                    return false;
+                }
+                match inst.op {
+                    Op::Make if !self.has_itself(inst.ty, what) => {
+                        (inst.a..inst.a + inst.b).any(|i| self.made_has(self.s.out.lists[i as usize], what))
+                    }
+                    Op::Use | Op::Coerce | Op::Repeat => self.made_has(Operand::of_bits(inst.a), what),
+                    _ => true,
+                }
+            }
+        }
+    }
+    fn type_may_have(&mut self, ty: Ty, what: Has) -> bool {
+        match what {
+            Has::Cell => !self.sol.is_frozen(ty),
+            Has::Drop => self.sol.drops(ty) != Tri::No,
+        }
+    }
+
     fn may_stay(&mut self, at: ConstIx) -> Result<ConstIx, Not> {
         match (self.has(at, Has::Cell), self.has(at, Has::Drop)) {
             (Ok(false), Ok(false)) => Ok(at),
@@ -332,11 +389,7 @@ impl<'w, W: Door> Check<'_, 'w, W> {
         if let Const::Field { of, .. } = &value {
             return self.has(*of, what);
         }
-        let by_type = match what {
-            Has::Cell => !self.sol.is_frozen(ty),
-            Has::Drop => self.sol.drops(ty) != Tri::No,
-        };
-        if !by_type {
+        if !self.type_may_have(ty, what) {
             return Ok(false);
         }
         match value {
@@ -357,9 +410,13 @@ impl<'w, W: Door> Check<'_, 'w, W> {
                     Has::Drop => has.drops,
                 }),
             },
-            // Its value is known when it is evaluated.
-            Const::Block(_) if self.always_has(ty, what) => Ok(true),
-            Const::Block(_) => Err(Missing::ConstantByValue),
+            Const::Block(id) => {
+                let has = self.sol.s.closures[id.index()].has;
+                Ok(match what {
+                    Has::Cell => has.cell,
+                    Has::Drop => has.drops,
+                })
+            }
             Const::Param(_) | Const::Offset { .. } | Const::Call { .. } => Ok(true),
             Const::Int(_) | Const::Float(_) | Const::Str(_) | Const::Empty | Const::Format | Const::Ref(_) => Ok(false),
         }

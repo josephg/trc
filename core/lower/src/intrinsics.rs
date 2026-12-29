@@ -2,11 +2,11 @@
 //! has one for each of them.
 
 use crate::calls::CallAs;
-use crate::ir::{Op as Out, Ref, Ty, NEVER, NONE};
+use crate::ir::{NEVER, NONE, Op as Out, Ref, Ty};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, RowId, Tail};
-use crate::target::{no, Intrinsic, Ordering, Refused, Setting, Target, Unary};
+use crate::target::{Intrinsic, Ordering, Refused, Setting, Target, Unary, no};
 use derust_body::code::{ClosureId, Operand};
 use derust_body::types::Tys;
 
@@ -194,6 +194,10 @@ impl<T: Target> Pass<'_, T> {
                     None => return Ok(None),
                 }
             }
+            Intrinsic::Assembly => {
+                let number = self.s.rows.row(of.ok_or(Refused::NotAType)?).ty;
+                self.assembly(number, nth(list, 0)?, ret)?
+            }
             Intrinsic::Hides => {
                 let at = self.nth_one(list, 0)?;
                 self.w.uses(at);
@@ -207,10 +211,7 @@ impl<T: Target> Pass<'_, T> {
                 }
                 Way::Nothing
             }
-            Intrinsic::AtomicLoad
-            | Intrinsic::AtomicStore
-            | Intrinsic::Exchanges(_)
-            | Intrinsic::ComparesAndSwaps => {
+            Intrinsic::AtomicLoad | Intrinsic::AtomicStore | Intrinsic::Exchanges(_) | Intrinsic::ComparesAndSwaps => {
                 let row = *self.s.rows.row(of.ok_or(Refused::NotAType)?);
                 if !row.is_atomic() {
                     return Ok(None);
@@ -292,7 +293,11 @@ impl<T: Target> Pass<'_, T> {
             });
         }
         let word = self.s.rows.of_ty(self.t, self.k.usize_)?;
-        let by = if size { self.k.size_of_tail } else { self.k.align_of_tail };
+        let by = if size {
+            self.k.size_of_tail
+        } else {
+            self.k.align_of_tail
+        };
         let way = self.by_tail(by, row.ty, &[tail], word)?;
         self.one(Value { way, row: Some(word) })
     }

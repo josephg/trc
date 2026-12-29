@@ -1,5 +1,6 @@
 //! Constants without a name: lengths of arrays, discriminants and constant arguments.
 use super::{machine::Destination, place::Place, *};
+use derust_body::items::Value;
 
 /// A parameter `T`, and the type that stands for it.
 #[derive(Clone, Copy)]
@@ -116,6 +117,54 @@ pub fn wide_of(g: &G, v: Ty) -> u128 {
     };
     let word = |bits: u32| g.num(Ty::of_bits(bits)) as u64 as u128;
     word(a) | word(b) << 64
+}
+/// The value of const `c` for these arguments, for who compares patterns.
+pub fn as_pattern(g: &G, c: ConstId, args: Ty) -> Value {
+    let ty = g.subst(type_of(g, c), g.tuple_of(args));
+    tree(Place::whole(g, obj(g, inst(g, c, args)), ty), 0)
+}
+fn tree(value: Place, deep: u32) -> Value {
+    let (g, ty) = (value.g, value.ty);
+    let elements = |of: Place, n: u32, el: Ty| Value::Elements((0..n).map(|i| tree(of.element(i, el), deep + 1)).collect());
+    // A constant may lead to itself, by a static.
+    if deep > 200 {
+        return Value::Other;
+    }
+    if mods(ty) != 0 {
+        let (kind, to) = g.deref(ty);
+        let Some((x, at)) = value.address(0).filter(|_| kind == REF) else { return Value::Other };
+        let behind = Place { g, ob: g.ob(x as usize), at, ty: to };
+        return Value::One(vec![match g.kind(to) {
+            _ if to == t::STR => return Value::Other,
+            Tk::Slice(el) if mods(to) == 0 => elements(behind, value.word(g.pw, g.pw) as u32, el),
+            _ if g.no_size(to) => return Value::Other,
+            _ => tree(behind, deep + 1),
+        }]);
+    }
+    if wide::is_wide(ty) {
+        let bits = wide_at(value);
+        return Value::Number(if ty == t::U128 { bits ^ 1 << 127 } else { bits }.cast_signed());
+    }
+    if ty == t::BOOL || ty == t::CHAR || is_int(ty) {
+        let bits = value.scalar(0, g.layout(ty).kind);
+        return Value::Number(if is_signed(ty) { bits.into() } else { bits.cast_unsigned().into() });
+    }
+    match g.itself(ty) {
+        Some(Tk::Array(el, n)) => return elements(value, n.or_many(), el),
+        Some(Tk::Tuple(..)) => {}
+        _ if g.adt(ty).is_some_and(|a| a.repr & crate::attr::UNION == 0) => {}
+        _ => return Value::Other,
+    }
+    let is = g.adt(ty).filter(|a| a.is_enum()).map(|a| {
+        let only = (a.nvariants == 1).then_some(a.variants);
+        (only.or_else(|| value.variant()).expect("the value of a constant is one of its type"), a.variants)
+    });
+    let fields = g.all_fields(ty).into_iter().filter(|f| f.0 == is.map(|is| is.0));
+    let parts = fields.map(|(_, i, of)| tree(value.part(g.field_off(ty, i) as u32, of), deep + 1)).collect();
+    match is {
+        Some((variant, first)) => Value::Variant(variant.behind(first), parts),
+        None => Value::One(parts),
+    }
 }
 fn wide_at(value: Place) -> u128 {
     value.word(0, 8) as u128 | (value.word(8, 8) as u128) << 64

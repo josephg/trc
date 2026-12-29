@@ -32,7 +32,7 @@ pub use instances::{inst, obj, CPAR, CPAR_HI, CPAR_LO};
 pub use machine::{busy, LIMIT, TINY};
 pub use named::{all, build, closure, declare, eval, need, settle_value, type_of};
 pub use turn::{later, within};
-pub use unnamed::{value_of_text, wide_of, Around, TypeParam, Unnamed};
+pub use unnamed::{as_pattern, value_of_text, wide_of, Around, TypeParam, Unnamed};
 
 /// Reads what belongs to constants. The thread keeps it for the next one, as to make another takes as long as compiling
 /// a fn; but not after an error, which may have left anything in it.

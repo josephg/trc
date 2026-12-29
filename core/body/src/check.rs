@@ -153,6 +153,8 @@ pub struct BodyState {
     names: Vec<Name>,
     /// Scopes of blocks that have items, with the number of names when each began.
     pub scopes: Vec<(ScopeId, u32)>,
+    /// See `Checked::has`.
+    pub has: Qualities,
     pub out: Code,
     /// By local: its path, if it is dropped; and whether it is the place of a join.
     pub path: Vec<Option<PathId>>,
@@ -213,6 +215,7 @@ impl BodyState {
             latest,
             names,
             scopes,
+            has,
             out,
             path,
             loose,
@@ -251,6 +254,7 @@ impl BodyState {
         tape.clear();
         params.clear();
         scopes.clear();
+        *has = Qualities::default();
         spare_code.extend(out.fns.drain(..).map(|mut code| {
             code.clear();
             code
@@ -363,6 +367,7 @@ impl<'w, W: Door> Kept<'w, W> {
             asked: self.sol.door.list(),
             unstable: &self.sol.s.unstable,
             later: &self.sol.s.later,
+            has: self.body.has,
         }
     }
     pub fn tell(&mut self, tells: crate::told::Tells) {
@@ -541,6 +546,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             let path = self.s.path[last.local.index()].expect("it is scheduled");
             self.s.f.events.push(What::Leave(path));
         }
+        self.s.has = self.s.f.has;
         let next = self.s.new_fn(ClosureId(0));
         let mut body = std::mem::replace(&mut self.s.f, next);
         body.code.signature.push(ret);

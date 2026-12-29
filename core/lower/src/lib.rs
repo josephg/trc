@@ -4,6 +4,7 @@
 //! `Target`, once for each type and each fn; `Rows` keeps the answers. The form of what it writes is `ir`.
 #![forbid(unsafe_code)]
 
+mod assembly;
 mod atomics;
 mod bits;
 mod calls;
@@ -28,6 +29,6 @@ pub use lower::{Lowered, Lowerer, Wanted};
 pub use rows::{Class, Form, Passing, Row, Tail, Tells, Variant};
 pub use soft::Soft;
 pub use target::{
-    CallBy, Callee, Check, Constants, Convention, Field, ForeignAbi, FormatArg, Intrinsic, Known, Ordering, Overflow,
-    Refused, Routine, Setting, Sum, Tags, Target, Unary,
+    Assembly, CallBy, Callee, Check, Constants, Convention, Field, ForeignAbi, FormatArg, Input, Intrinsic, Known,
+    Ordering, Overflow, Refused, Routine, Setting, Sum, Tags, Target, Unary,
 };

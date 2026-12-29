@@ -196,12 +196,30 @@ pub struct Const {
     /// As with a function.
     pub unstable: Option<Symbol>,
 }
+/// What a constant is worth, as far as a pattern with its name can tell. rustc: `ValTree`.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Value {
+    /// Of an integer, `bool` or `char`, in the order of the type's values: those of `u128` are moved down by half, as
+    /// not all of them are an `i128`.
+    Number(i128),
+    /// A tuple or struct with its fields, or a reference with what it leads to.
+    One(Vec<Value>),
+    Variant(u32, Vec<Value>),
+    Elements(Vec<Value>),
+    /// A text, a float, a pointer: something that patterns can't list.
+    Other,
+}
 /// What the value of a constant has in it. rustc: `mir_const_qualif`, by the constant's own body.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Qualities {
     /// Something that can be changed behind a `&`.
     pub cell: bool,
     pub drops: bool,
+}
+impl Qualities {
+    pub fn and(self, other: Qualities) -> Qualities {
+        Qualities { cell: self.cell || other.cell, drops: self.drops || other.drops }
+    }
 }
 pub struct Alias {
     pub ty: Scheme,

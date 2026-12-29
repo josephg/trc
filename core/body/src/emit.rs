@@ -6,7 +6,7 @@ use crate::coerce::Adj;
 use crate::door::Door;
 use crate::drops::Piece;
 use crate::facts::Adjust;
-use crate::items::{Def, TraitId};
+use crate::items::{Def, Qualities, TraitId};
 use crate::paths::PathId;
 use crate::problem::Wrong;
 use crate::solve::Tri;
@@ -283,6 +283,8 @@ pub struct FnCx {
     pub of_constants: Vec<(InstId, PlaceId)>,
     /// Of a constant or static: the scope whose temporaries are never dropped, as its value may refer to them.
     pub forever: Option<ScopeNo>,
+    /// What the values have that it gives. Only of a constant.
+    pub has: Qualities,
     pub mentions: Vec<LocalId>,
     pub outer_paths: Vec<(LocalId, PathId)>,
     pub is_move: bool,
@@ -317,6 +319,7 @@ impl FnCx {
             uses,
             of_constants,
             forever,
+            has,
             mentions,
             outer_paths,
             is_move,
@@ -334,7 +337,7 @@ impl FnCx {
         moved.clear();
         uses.clear();
         of_constants.clear();
-        *forever = None;
+        (*forever, *has) = (None, Qualities::default());
         mentions.clear();
         outer_paths.clear();
         (*id, *parent, *live, *diverges, *moving, *is_move) = (ClosureId(0), ClosureId(0), false, false, false, false);
@@ -1410,6 +1413,10 @@ impl<'w, W: Door> Check<'w, '_, W> {
     pub fn ret(&mut self, op: Operand) {
         if !self.s.f.live {
             return;
+        }
+        if self.s.f.forever.is_some() {
+            let has = self.value_has(op);
+            self.s.f.has = self.s.f.has.and(has);
         }
         let inst = Inst { a: op.bits(), b: 0, ..Inst::of(Op::Return, self.sol.ty.plain.never) };
         self.emit(inst);

@@ -76,7 +76,7 @@ impl<W: Door> Check<'_, '_, W> {
                 if self.is_covered(&pats, ty, is_there) {
                     continue;
                 }
-                if pats.iter().any(|pat| self.has_named_value(*pat)) {
+                if pats.iter().any(|pat| self.has_unknown_value(*pat)) {
                     self.error_at(Missing::ConstantInMatch, tok)
                 } else {
                     self.error_at(wrong, tok)
