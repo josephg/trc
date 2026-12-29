@@ -285,6 +285,26 @@ impl<'w> Terms<'w> {
             is_free.then(|| terms.global.erased())
         })
     }
+    /// Renumbers the lifetimes that the binder right around these terms binds, in the order in which they turn up. How
+    /// many there are.
+    pub fn in_order(&mut self, all: &mut [Term]) -> u16 {
+        let mut order: Vec<u16> = vec![];
+        for term in all {
+            *term = self.map(*term, &mut |terms, t, depth| {
+                let node = terms.node(t);
+                if u16::from(node.outer) <= depth {
+                    return Some(t);
+                }
+                let which = node.kind.bound_at(depth)?;
+                let place = order.iter().position(|other| *other == which).unwrap_or_else(|| {
+                    order.push(which);
+                    order.len() - 1
+                });
+                Some(terms.global.make(Kind::Bound(depth, place as u16), &[]))
+            });
+        }
+        order.len() as u16
+    }
     /// Puts these in the place of the lifetimes that the binder around `body` binds.
     pub fn open(&mut self, body: Term, with: &[Term]) -> Term {
         self.map(body, &mut |terms, t, depth| {
