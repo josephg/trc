@@ -2,7 +2,7 @@
 //! the library does as well, a `clone` that only copies a reference, and fns that cannot return without calling
 //! themselves.
 use super::*;
-use crate::{lint::l, X0};
+use crate::{lint::l};
 
 impl Fx<'_> {
     /// A method of `self_ty` is called whose name is at `q`, and takes a reference to that. If the value is a reference

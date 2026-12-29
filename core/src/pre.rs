@@ -62,8 +62,6 @@ pub const CON: u32 = 8;
 pub const TWIN: u32 = 9;
 /// Of one with `STRICT`, the one without, if that came later.
 pub const PLAIN: u32 = 10;
-/// The n-th closure of a fn as its body for arguments without a size has it, see `G::wclos`.
-pub const WCLO: u32 = 11;
 /// Of an instance with `NAMES`, what does nothing.
 pub const MUTE: u32 = 12;
 type Key = [u32; 4];

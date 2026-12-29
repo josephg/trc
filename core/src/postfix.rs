@@ -52,15 +52,6 @@ impl<'g> Fx<'g> {
         }
         r
     }
-    /// Where `e` is, and the metadata of a place without a size, or `NOREF`.
-    #[inline]
-    pub(super) fn base(&mut self, e: E) -> ((Ref, u32), Ref) {
-        if let F(a, m) = e.v() {
-            ((a, 0), m)
-        } else {
-            (self.place(e), NOREF)
-        }
-    }
     pub(super) fn place(&mut self, e: E) -> (Ref, u32) {
         match e.v() {
             M(..) if self.dr && self.nd(e.ty()) => {

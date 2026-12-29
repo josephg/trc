@@ -27,8 +27,6 @@ enum Class {
     Mem,
     Open,
 }
-/// In place of a type, for the slot of a fn that is made flat with pointers that may be wide.
-const FLAT_WIDE: Ty = Ty::of_bits(NONE - 1);
 /// May `t` have no size, where the parameters in `rlx` may have none?
 fn open_base(g: &G, rlx: Option<u64>, t: Ty) -> bool {
     let Some(mask) = rlx.filter(|_| mods(t) == 0) else {

@@ -414,42 +414,6 @@ impl<'g> Fx<'g> {
         _ = t;
         false
     }
-    #[inline(never)]
-    fn open_ptr(&self, t: Ty) -> bool {
-        let t = self.sh(t);
-        if mods(t) == 0 || mods(t) >> 3 != 0 {
-            return false;
-        }
-        let b = self.sh(t.base());
-        if mods(b) != 0 {
-            return false;
-        }
-        self.open_base(b)
-    }
-    /// May the pointee `b` have no size in an instance of this second body?
-    pub(super) fn open_base(&self, b: Ty) -> bool {
-        if mods(b) != 0 {
-            return false;
-        }
-        if b.is_local() {
-            return match self.lt.at(b.local_number() as usize) {
-                Lt::Var => self.late_var(b.local_number(), true),
-                Lt::Opq(it, _) if self.g.may_lack_opaque(it) => self.late_var(b.local_number(), true),
-                Lt::App(..) => {
-                    let e = self.end_var(b);
-                    e != t::UNIT && mods(e) == 0 && self.open_base(e)
-                }
-                _ => false,
-            };
-        }
-        if b.is_param() {
-            return b.param_number() < 64 && self.openp >> b.param_number() & 1 != 0;
-        }
-        if !b.is_prim() && self.g.tail(b) == OPEN_TAIL {
-            return self.open_base(self.g.tail_type(b));
-        }
-        self.g.open_proj(b)
-    }
     /// Does `t`, if it is known, end in one of the parameters in `rlx`?
     #[cold]
     pub(super) fn open_in(&self, mut t: Ty, rlx: u64) -> bool {
@@ -526,18 +490,6 @@ impl<'g> Fx<'g> {
         let x = self.memlocal(e.ty());
         self.copy(e.ty(), x.p, 0, d.p, 0);
         E::new(e.ty(), M(x.p, 0))
-    }
-    /// A pointer to the place `e`, whose address and metadata are known.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn pack_ref(&mut self, e: E) -> V {
-        let t = self.sh(e.ty());
-        if self.open_base(t) {
-            let t = self.ptr_to(t, REF);
-            self.pack(E::new(t, e.v())).v()
-        } else {
-            e.v()
-        }
     }
     /// Its two words. The second is 0 if it is thin.
     #[cold]

@@ -1564,42 +1564,6 @@ impl Fx<'_> {
         }
         E::new(w, M(to.p, to.off))
     }
-    fn pass_args(&mut self, ptys: &[Ty], pls: &[V]) {
-        for (t, v) in ptys.iter().zip(pls) {
-            if self.cls(*t) == Cls::Agg {
-                let L(p, _) = *v else { unreachable!() };
-                self.push_mem(p, *t);
-            } else {
-                let e = self.rv(E::new(*t, *v));
-                self.push_arg(e);
-            }
-        }
-    }
-    /// Frees the memory of the box at `me`, of type `t`, whose content of type `u` is gone. No `DF_ONCE`: what is left
-    /// was not consumed.
-    fn drop_eaten(&mut self, t: Ty, u: Ty, me: Ref) {
-        let g = self.g;
-        let i = g.intern_app(g.lang_adt(La::MANUALLY), &[u]);
-        let Some(Tk::App(_, s)) = g.itself(t) else {
-            unreachable!()
-        };
-        let mut l = g.list(s).to_vec();
-        l[0] = i;
-        let b = g.intern_app(g.lang_adt(La::BOX), &l);
-        self.drop_at(b, me, 0, NONE, Mode::NONE);
-    }
-    /// A value of tuple type `ty` from its elements.
-    fn tuple_from(&mut self, ty: Ty, l: &[E]) -> E {
-        if self.cls(ty) == Cls::Unit {
-            return E::new(ty, V::Unit);
-        }
-        let d = self.memlocal(ty);
-        for (i, e) in l.iter().enumerate() {
-            let off = d.off + self.g.field_off(ty, i as u32) as u32;
-            self.put(Dst { p: d.p, off }, *e);
-        }
-        E::new(ty, L(d.p, d.off))
-    }
 
     // ---- values with metadata
     /// Calls `FSIZE`, `FALIGN` or `FDROPM` for type `ty`.
