@@ -282,12 +282,6 @@ impl<'g> Fx<'g> {
                 (fx.p, fx.module) = (g.aliases[a].tok, g.aliases[a].module);
                 fx.alias_ty(a)
             };
-            if g.lenient.on {
-                if self.reading(read).is_none() {
-                    g.lose_alias(a);
-                }
-                continue;
-            }
             let Err(e) = guard(|| read(self)) else { continue };
             if g.old.making
                 || g.aliases[a].state.peek() != AliasIs::Reading

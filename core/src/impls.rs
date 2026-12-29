@@ -247,7 +247,7 @@ pub fn trait_impl(g: &G, fx: &mut Fx, im: &Impl) {
     // In a crate with specialization `inherit` asks what is missing.
     let special = g.feat(Feature::MinSpecialization);
     if !im.neg && !special {
-        g.alone(|| nothing_missing(g, im, tr, &t, &items));
+        nothing_missing(g, im, tr, &t, &items);
     }
     if !im.neg && !im.part && tr < g.base.traits && g.staged.peek() > g.old.modules {
         if let Some(l) = collect::one_of(g, tr) {
@@ -414,7 +414,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
     let &Header { im, tr, ty, np, b0, nb } = own;
     let mut items = vec![Def::NONE; (t.nf + t.nc + t.nt) as usize];
     for &(name, x, _) in g.items(im) {
-        g.alone(|| {
+        {
             let e = g.names.get(Owner::of_trait(tr), name);
             let of_trait = if dk(x) == d::ATYPE { e.ty } else { e.val };
             let at = || item_at(g, x);
@@ -468,7 +468,7 @@ fn match_items(g: &G, own: &Header, t: &Trait) -> Vec<Def> {
                 fail(second, if of_trait.is_some() { twice + ":" } else { twice });
             }
             *slot = x;
-        });
+        }
     }
     items
 }

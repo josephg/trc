@@ -561,14 +561,14 @@ impl Imports {
             }
         }
         if self.loose {
-            g.alone(|| self.again(g));
+            self.again(g);
         }
         if g.e15.0 && g.root.peek() != ModId::TOP && !crate::inside() {
-            g.alone(|| twice15(g));
+            twice15(g);
         }
         if g.e15.0 {
             for i in 0..g.imports.len() {
-                g.alone(|| bare15(g, &g.imports[i]));
+                bare15(g, &g.imports[i]);
             }
         }
         if g.globs.len() != 0 || g.mac.space.taken.load(std::sync::atomic::Ordering::Relaxed) != 0 {
@@ -869,7 +869,7 @@ impl G {
     fn all_unresolved(&self, bad: &[u32]) {
         for &i in bad {
             if cause(self, i, bad) == i {
-                self.alone(|| unresolved(self, &self.imports[i as usize]));
+                unresolved(self, &self.imports[i as usize]);
             }
         }
         for &i in bad {

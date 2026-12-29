@@ -187,7 +187,7 @@ pub fn asks(g: &G) {
         if a.np == 0 || a.derive & 3 == 0 {
             continue;
         }
-        g.alone(|| {
+        {
             let mut l: Vec<Ty> = vec![];
             for (k, f) in g.fields.slice(a.f0, a.nf as usize).iter().enumerate() {
                 let mut told = None;
@@ -201,7 +201,7 @@ pub fn asks(g: &G) {
                 let x = g.adts.at(i);
                 x.asks = g.add_list(&l);
             }
-        });
+        }
     }
 }
 thread_local!(static DEEP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
@@ -282,7 +282,7 @@ pub fn derived_bounds(g: &G, from: TImplId) {
 /// is checked here.
 pub fn copies(g: &G, fx: &mut fx::Fx) {
     for i in g.own_adts() {
-        fx.alone(|fx| {
+        {
             let a = &g.adts[i];
             if a.derive & 3 == 1 << CLONE.bits() && a.repr & attr::PACKED != 0 {
                 fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
@@ -297,22 +297,22 @@ pub fn copies(g: &G, fx: &mut fx::Fx) {
                 });
             }
             if a.derive & 3 != 1 << COPY.bits() {
-                return;
+                continue;
             }
             let l = params(a.np);
             fx.enter_wf(a.b0, a.nb, None, a.tok - 1);
             fx.assume_all(&l.iter().map(|t| Bound { tr: COPY.into(), args: *t }).collect::<Vec<_>>());
             fx.demand(CLONE.into(), if a.np == 0 { a.ty } else { g.intern_app(i, &l) }, a.tok - 1);
-        });
+        }
     }
     for i in g.own_timpls() {
-        fx.alone(|fx| {
+        {
             let im = g.timpls[i];
             if im.tr != COPY || im.neg {
-                return;
+                continue;
             }
             let Some(a) = (if mods(im.args) == 0 { g.adt(im.args) } else { None }) else {
-                return;
+                continue;
             };
             if a.drop.is_some() {
                 fail(im.tok, "the trait `Copy` cannot be implemented for this type; the type has a destructor");
@@ -333,7 +333,7 @@ pub fn copies(g: &G, fx: &mut fx::Fx) {
             if !lacking.is_empty() {
                 fields_not_copy(g, a, im.tok, &lacking).raise();
             }
-        });
+        }
     }
 }
 
@@ -350,14 +350,14 @@ pub fn copy_fields(g: &G, fx: &mut fx::Fx) {
         }
     };
     for a in g.adts.slice(g.base.adts, g.own_adts().len()) {
-        fx.alone(|fx| {
+        {
             let d = a.derive & 3;
             if d == 0 {
-                return;
+                continue;
             }
             let fs = g.fields.slice(a.f0, a.nf as usize);
             if fs.iter().all(|f| easy(f.ty, d)) {
-                return;
+                continue;
             }
             for tr in [CLONE, COPY] {
                 // What a union does is said in `unions`.
@@ -385,11 +385,10 @@ pub fn copy_fields(g: &G, fx: &mut fx::Fx) {
                     }
                     let t = fx.nz(f.ty);
                     if tr == CLONE {
-                        return fx.piece(|fx| {
-                            if fx.builtin(CLONE, t) != Answer::Yes {
-                                g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, t).raise();
-                            }
-                        });
+                        if fx.builtin(CLONE, t) != Answer::Yes {
+                            g.unmet(crate::fail::Written::at(a.tok - 1), CLONE, t).raise();
+                        }
+                        return;
                     }
                     if fx.builtin(tr, t) != Answer::Yes {
                         lacking.push(number - 1);
@@ -400,7 +399,7 @@ pub fn copy_fields(g: &G, fx: &mut fx::Fx) {
                     fields_not_copy(g, a, a.tok - 1, &lacking).raise();
                 }
             }
-        });
+        }
     }
 }
 

@@ -80,10 +80,10 @@ pub fn unions(g: &G, fx: &mut fx::Fx) {
         }
     }
     for i in g.own_adts() {
-        fx.alone(|fx| {
+        {
             let a = &g.adts[i];
             if a.repr & attr::UNION == 0 {
-                return;
+                continue;
             }
             if a.nf == 0 {
                 fail(a.tok - 1, "unions cannot have zero fields");
@@ -108,7 +108,7 @@ pub fn unions(g: &G, fx: &mut fx::Fx) {
                     attr::derive_at(g, attr::name_at(g, a), lex::s::CLONE),
                 );
             }
-        });
+        }
     }
 }
 
@@ -116,9 +116,9 @@ pub fn unions(g: &G, fx: &mut fx::Fx) {
 pub fn occur_lifetimes(g: &G) {
     use lex::k;
     for a in g.adts.slice(g.base.adts, g.own_adts().len()) {
-        g.alone(|| {
+        {
             if a.lt == 0 || !g.mine(a.tok) {
-                return;
+                continue;
             }
             let head = a.lt..g.skip_angles(a.lt);
             let mut open = head.end;
@@ -165,7 +165,7 @@ pub fn occur_lifetimes(g: &G) {
                 }
                 first = t == k::COMMA || t.kind() == k::RB;
             }
-        });
+        }
     }
 }
 /// How many tokens the `where` at `from` has, up to the `{` of a body or the `;`.
@@ -408,7 +408,7 @@ fn stricter_drop(g: &G, fx: &fx::Fx, a: &Adt, im: &TImpl, tr: Asks, args: Ty) ->
 
 pub fn drop_bounds(g: &G, fx: &mut fx::Fx) {
     for i in g.own_adts() {
-        fx.alone(|fx| {
+        {
             let a = &g.adts[i];
             // A lenient go has told of the fields by now, see `copy_fields`.
             if !g.lenient.on
@@ -426,7 +426,7 @@ pub fn drop_bounds(g: &G, fx: &mut fx::Fx) {
                 same_bounds(g, fx, a, im);
                 same_sizes(g, i, im);
             }
-        });
+        }
     }
 }
 

@@ -73,14 +73,14 @@ pub fn overlaps(g: &G, fx: &mut Fx) {
         .nth(g.crowds.limits.1 as usize)
         .is_some();
     for i in g.own_timpls() {
-        fx.alone(|fx| {
+        {
             let a = g.timpls[i];
             if a.part {
-                return;
+                continue;
             }
             if a.neg && !g.is_auto(a.tr) {
                 negative(g, fx, i);
-                return;
+                continue;
             }
             if a.neg {
                 if let (0, Tk::Struct(d) | Tk::Enum(d) | Tk::App(d, ..)) = (mods(a.args), g.kind(a.args)) {
@@ -131,7 +131,7 @@ pub fn overlaps(g: &G, fx: &mut Fx) {
                     next = g.next_impl(c);
                 }
             }
-        });
+        }
     }
     if special {
         // `default impl`s are in no list.

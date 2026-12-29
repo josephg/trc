@@ -103,7 +103,7 @@ impl<'g> Fx<'g> {
         let Err(mut e) = crate::glob::guard(|| {
             for i in b0.run(nb) {
                 at = i;
-                self.piece(|fx| fx.wf_bound(i, tk));
+                self.wf_bound(i, tk);
             }
         }) else {
             return;
@@ -463,9 +463,9 @@ impl<'g> Fx<'g> {
         {
             if v.is_some() && g.atys[t.t0.nth(i as u32)].np == 0 {
                 self.given_item = Some(t.t0.nth(i as u32));
-                self.piece(|fx| {
-                    fx.nz(v.ty());
-                });
+                {
+                    self.nz(v.ty());
+                }
             }
         }
         self.given_item = None;
@@ -499,17 +499,17 @@ impl<'g> Fx<'g> {
                     im.tok
                 }
             };
-            self.piece_at(im.tok, place, |fx| {
+            {
                 match of {
                     Tk::Proj(it, _) if g.atys[it].of.peek().is_trait(im.tr) => {
-                        fx.prove_item(b.tr, a, im, it);
+                        self.prove_item(b.tr, a, im, it);
                     }
                     _ => {
-                        fx.prove(b.tr, a, Written::at(im.tok));
+                        self.prove(b.tr, a, Written::at(im.tok));
                     }
                 }
-                fx.demand_supers(b.tr, a, im.tok);
-            });
+                self.demand_supers(b.tr, a, im.tok);
+            }
         }
         self.given_item = None;
         if im.konst && g.feat(Feature::ConstTraitImpl) {
@@ -542,10 +542,10 @@ impl<'g> Fx<'g> {
             };
             for b in g.bounds.slice(x.b0, x.nb as usize) {
                 let args = g.subst(b.args, &l);
-                self.piece(|fx| {
-                    fx.prove_item(b.tr, args, im, it);
-                    fx.demand_supers(b.tr, args, im.tok);
-                });
+                {
+                    self.prove_item(b.tr, args, im, it);
+                    self.demand_supers(b.tr, args, im.tok);
+                }
             }
             // None: the impl does not give it, or it is wrong there, which is told.
             let given = g.iitems[(im.items + t.nf + t.nc + it.behind(t.t0)) as usize];
