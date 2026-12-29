@@ -274,7 +274,7 @@ impl<T: Target> Pass<'_, T> {
         }
     }
     /// The size, or the alignment, of what this pointer leads to.
-    fn measured(&mut self, of: RowId, pointer: Way, size: bool) -> Res<Ref> {
+    pub fn measured(&mut self, of: RowId, pointer: Way, size: bool) -> Res<Ref> {
         let row = *self.s.rows.row(of);
         let asks = if size { self.k.asks_size } else { self.k.asks_align };
         let Way::Two(_, tail) = pointer else {

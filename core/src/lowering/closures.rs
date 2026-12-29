@@ -5,6 +5,7 @@ impl Asked<'_, '_> {
     /// Gives each closure of `code` its row and its type.
     pub(super) fn add_closures(&mut self, code: &lc::Code) -> Asks<()> {
         self.by_number = vec![t::UNIT];
+        self.flags = vec![self.fx.b.lib];
         if code.fns.len() == 1 {
             return Ok(());
         }
@@ -16,9 +17,12 @@ impl Asked<'_, '_> {
         for (n, closure) in code.fns.iter().enumerate().skip(1) {
             if closure.is_constant {
                 self.by_number.push(t::UNIT);
+                self.flags.push(self.fx.b.lib);
                 rows.push(None);
                 continue;
             }
+            let flags = self.flags_of_closure(tok(n));
+            self.flags.push(flags);
             let id = g.new_clo(Clo::unread(g.srcpos(tok(n)), false));
             let ty = g.intern(Tk::Closure(id, params));
             self.by_number.push(ty);
@@ -69,6 +73,16 @@ impl Asked<'_, '_> {
             });
         }
         Ok(())
+    }
+    /// Those that `Body::lib` has of a closure that begins at `at`. In the library its operators do as the program's
+    /// do only if it has an attribute for that itself.
+    fn flags_of_closure(&self, at: u32) -> u8 {
+        use crate::pre::{DEPENDS, NOCHK};
+        let fx = &*self.fx;
+        if !fx.g.in_lib(fx.module) || fx.b.lib & (NOCHK | DEPENDS) == 0 {
+            return fx.b.lib;
+        }
+        fx.b.lib & !(NOCHK | DEPENDS) | if fx.unmarked(at) { NOCHK } else { DEPENDS }
     }
     /// Tells all what is behind the opaque types of this body. Before its instructions are written, as these may hang on
     /// such types of other bodies, and those on ours.

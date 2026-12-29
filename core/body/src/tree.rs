@@ -179,6 +179,7 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Loop { name, block } => self.walk_loop(id, name, block, cx),
             Node::While { name, conds, block } => self.walk_while(id, name, conds, block),
             Node::For { name, pat, of, block } => self.walk_for(id, name, pat, of, block),
+            Node::Try { block } => self.walk_try(id, block, cx),
             Node::Labeled { name, block } => self.walk_labeled(id, name, block, cx),
             Node::Branch { .. } | Node::Let { .. } | Node::Arm { .. } | Node::Init { .. } => {
                 unreachable!("walked with what is around them")
@@ -771,6 +772,27 @@ impl<W: Door> Check<'_, '_, W> {
         self.jump(block);
         self.begin_labeled(self.name_at(Some(name)), cx.want);
         let val = self.block(cx.want, cx.extend);
+        let val = self.end_labeled(val, outer);
+        self.loop_done(id, val)
+    }
+    /// `{ let v = { .. }; Try::from_output(v) }`, which a `?` within leaves.
+    fn walk_try(&mut self, id: NodeId, block: u32, cx: Cx) -> Val {
+        let outer = self.s.f.diverges;
+        self.jump(block);
+        let ty = match self.any_wanted(cx.want) {
+            Some(ty) => ty,
+            None => self.sol.ty.var(),
+        };
+        let of = self.sol.lang.try_;
+        let output = self.sol.trait_assoc(of, 0);
+        let args = self.sol.ty.make_list(&[ty]);
+        let output = self.sol.norm(output, args);
+        self.flush();
+        self.begin_try(ty);
+        let val = self.block(Want::Is(output), cx.extend);
+        let val = self.fit(val, output, false);
+        self.hold(val);
+        let val = self.call_lang(of, 0, &[ty], 1, ty);
         let val = self.end_labeled(val, outer);
         self.loop_done(id, val)
     }

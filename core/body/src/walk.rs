@@ -667,8 +667,10 @@ impl<W: Door> Check<'_, '_, W> {
         };
         let of = self.sol.ty.item(args, 0);
         // What is returned is made from the error, whatever is wanted of the function's result.
-        let ret = self.s.f.ret.map(|ty| self.settle_if_open(ty));
-        let Some(ret) = ret else { return self.error_val() };
+        let block = self.question_leaves();
+        let Some(ret) = self.question_gives(block) else {
+            return self.error_val();
+        };
         let to = match self.sol.ty.kind(ret) {
             TyKind::Adt(adt, args) if adt == (if is_option { lang.option } else { lang.result }) => Some(args),
             TyKind::Error => None,
@@ -680,6 +682,11 @@ impl<W: Door> Check<'_, '_, W> {
                     .ty
                     .make(TyKind::Adt(if is_option { lang.option } else { lang.result }, vars));
                 self.sol.ty.unify(ret, is);
+                // A `try` block has the error of its `?`, if nothing says that it is another one.
+                if block.is_some() && !is_option {
+                    let (error, from) = (self.sol.ty.item(vars, 1), self.sol.ty.item(args, 1));
+                    self.sol.ty.unify(error, from);
+                }
                 Some(vars)
             }
             _ => return self.question_by_trait(Val { ty, ..val }),
@@ -709,7 +716,7 @@ impl<W: Door> Check<'_, '_, W> {
                 self.hold(converted);
                 self.make(ret, 1, 1)
             };
-            self.return_question(error);
+            self.leave_by_question(block, error);
         } else {
             self.s.f.live = false
         }
@@ -728,10 +735,18 @@ impl<W: Door> Check<'_, '_, W> {
         let of = self.sol.norm(output, args);
         let rest = self.sol.norm(residual, args);
         self.flush();
-        let Some(ret) = self.s.f.ret else {
+        let block = self.question_leaves();
+        let Some(ret) = self.question_gives(block) else {
             return self.error_val();
         };
-        let ret = self.settle_if_open(ret);
+        if block.is_some() && self.sol.ty.is_open(ret) {
+            // rustc: `residual_into_try_type`.
+            let output = self.sol.ty.var();
+            let args = self.sol.ty.make_list(&[rest, output]);
+            let same = self.sol.trait_assoc(lang.residual, 0);
+            let same = self.sol.norm(same, args);
+            self.sol.ty.unify(ret, same);
+        }
         self.hold(val);
         let flow = self.sol.lang.control_flow;
         let flow = self.sol.ty.mk(TermKind::Adt(flow), &[rest, of]);
@@ -748,7 +763,7 @@ impl<W: Door> Check<'_, '_, W> {
         let part = self.val(rest, Is::Place(part));
         self.hold(part);
         let back = self.call_lang(lang.from_residual, 0, &[ret, rest], 1, ret);
-        self.return_question(back);
+        self.leave_by_question(block, back);
         self.put(on);
         // The other arm leaves, so its `!` came to this type: that tells it if nothing else does.
         self.sol.ty.mark_never(of);

@@ -466,7 +466,7 @@ impl<W: Door> Check<'_, '_, W> {
             end,
             next,
             merge,
-            is_loop: next.is_some(),
+            what: if next.is_some() { Leaves::Loop } else { Leaves::Block },
             broken: false,
             way_out: None,
         });
@@ -562,6 +562,24 @@ impl<W: Door> Check<'_, '_, W> {
         self.merge_done(m)
     }
 
+    /// `try { .. }`, whose value is of type `ty`.
+    pub fn begin_try(&mut self, ty: Ty) {
+        self.begin_labeled(None, Want::Is(ty));
+        self.s.f.breaks.last_mut().expect("it was begun").what = Leaves::Try;
+    }
+    /// What a `?` leaves here: a `try` block or, if there is none, the fn.
+    pub fn question_leaves(&mut self) -> Option<usize> {
+        self.s.f.breaks.iter().rposition(|b| b.what == Leaves::Try)
+    }
+    /// The type of what a `?` gives that leaves `block` or the fn.
+    pub fn question_gives(&mut self, block: Option<usize>) -> Option<Ty> {
+        let ty = match block {
+            Some(n) => self.s.f.breaks[n].merge.as_ref().map(|merge| merge.want),
+            None => self.s.f.ret,
+        };
+        ty.map(|ty| self.settle_if_open(ty))
+    }
+
     /// The loop or block that `break` leaves, by its place.
     pub fn break_target(&mut self, name: Option<LoopName>, at: u32) -> Option<usize> {
         let found = match name {
@@ -569,7 +587,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let is = |label: LoopName| label.sym == name.sym && label.mark == mark && label.at < before;
                 self.s.f.breaks.iter().rposition(|b| b.name.is_some_and(is))
             }),
-            None => self.s.f.breaks.iter().rposition(|b| b.is_loop),
+            None => self.s.f.breaks.iter().rposition(|b| b.what == Leaves::Loop),
         };
         if found.is_none() {
             self.error(
@@ -665,8 +683,11 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.live = false;
     }
     /// `return`, by a `?`: the type fits.
-    pub fn return_question(&mut self, val: Val) {
-        self.return_(Some(val), 0)
+    pub fn leave_by_question(&mut self, block: Option<usize>, val: Val) {
+        match block {
+            Some(_) => self.break_to(block, Some(val), 0),
+            None => self.return_(Some(val), 0),
+        }
     }
 
     // Closures.
@@ -1212,8 +1233,9 @@ impl<W: Door> Check<'_, '_, W> {
     pub fn repeat(&mut self, val: Val, len: Ty) -> Val {
         let ty = self.sol.ty.make(TyKind::Array(val.ty, len));
         let op = self.use_val(val);
-        // A path to a constant may be repeated; any other value has to be `Copy`.
-        let item = matches!(op.view(), View::Const(at) if matches!(self.s.out.consts[at.index()].1, Const::Item(..)));
+        // A path to a constant and `const { .. }` may be repeated; any other value has to be `Copy`.
+        let is_constant = |of: &Const| matches!(of, Const::Item(..) | Const::Block(_));
+        let item = matches!(op.view(), View::Const(at) if is_constant(&self.s.out.consts[at.index()].1));
         // One that is not told yet, or a parameter, may be more than one.
         let count = self.sol.ty.len_of(len).unwrap_or(u32::MAX.into());
         // BACK: whether it is `Copy` is asked at the end.

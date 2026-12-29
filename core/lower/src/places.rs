@@ -261,10 +261,11 @@ impl<T: Target> Pass<'_, T> {
         let row = *self.s.rows.row(part.row);
         let spot = match place.spot {
             Spot::Long(at, length) if row.tail != Tail::Sized => {
-                if !of.laid {
-                    return no(Refused::Unsized);
-                }
-                let at = self.w.address(at, part.offset);
+                let at = if of.laid {
+                    self.w.address(at, part.offset)
+                } else {
+                    self.w.one(Out::FIELD, of.ty, at, part.number)
+                };
                 let at = match (row.tail, row.form) {
                     (Tail::Slice, _) => at,
                     // The offset is for what is known: the object may have to stand further on.
@@ -273,7 +274,10 @@ impl<T: Target> Pass<'_, T> {
                         let align = self.w.load(self.k.usize_, length, 2 * self.k.word_size());
                         self.round_up(at, align)
                     }
-                    _ => return no(Refused::Unsized),
+                    _ => {
+                        let align = self.measured(part.row, Way::Two(at, length), false)?;
+                        self.round_up(at, align)
+                    }
                 };
                 Spot::Long(at, length)
             }
@@ -284,7 +288,7 @@ impl<T: Target> Pass<'_, T> {
                 Spot::At(self.w.one(Out::FIELD, of.ty, at, part.number), 0)
             }
             Spot::Long(at, _) if of.laid => Spot::At(at, part.offset),
-            Spot::Long(..) => return no(Refused::Unsized),
+            Spot::Long(at, _) => Spot::At(self.w.one(Out::FIELD, of.ty, at, part.number), 0),
             Spot::Nothing => Spot::Nothing,
             Spot::Registers(_) => return no(Refused::NotInMemory),
         };
