@@ -405,7 +405,8 @@ impl<W: Door> Check<'_, '_, W> {
     }
     /// A name for a place. `number`: how many places there are before it.
     pub fn pattern_place(&mut self, number: usize, at: u32) -> PatId {
-        let tok = Tok { mark: Mark::of_place(number), ..self.s.tape.tok(at) };
+        // The mark alone tells it from others: at `at` there may be something without a spelling.
+        let tok = Tok { sym: Symbol(0), mark: Mark::of_place(number), ..self.s.tape.tok(at) };
         self.pat_node(Pat::Bind { tok, by_ref: None, mutable: false, sub: None, local: LocalId(0), how: None }, at)
     }
     pub fn pattern_items(&mut self, is_tuple: bool, all: &[PatId], at: u32) -> PatId {

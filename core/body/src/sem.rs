@@ -81,7 +81,7 @@ pub struct Binary {
 
 pub struct Indexed {
     val: Val,
-    borrow: Option<(InstId, Fact)>,
+    borrow: Option<(Option<InstId>, Fact)>,
     first: u32,
     /// Where the index begins.
     at: Position,
@@ -955,7 +955,7 @@ impl<W: Door> Check<'_, '_, W> {
                 let now = Val { is: Is::Place(pl), ..now };
                 let borrowed = self.fact_adjust(fact, crate::facts::Adjust::Ref);
                 let (inst, by_ref) = self.borrow_for_call(now, pl, hold);
-                self.wait(Operand::result(Some(inst)), by_ref.ty);
+                self.wait(Operand::result(inst), by_ref.ty);
                 let at = self.position();
                 return Some(Indexed { val: now, borrow: Some((inst, borrowed)), first, at });
             }
@@ -1009,7 +1009,7 @@ impl<W: Door> Check<'_, '_, W> {
                 unreachable!("`index` made it one")
             };
             let (inst, by_ref) = self.borrow_for_call(val, pl, hold);
-            self.wait(Operand::result(Some(inst)), by_ref.ty);
+            self.wait(Operand::result(inst), by_ref.ty);
             borrow = Some((inst, fact));
             self.move_late(at, from);
         }
@@ -1030,7 +1030,7 @@ impl<W: Door> Check<'_, '_, W> {
             _ => None,
         };
         self.told_at = bracket;
-        self.over_call(val, Some(want), borrow.map(|(inst, fact)| (Some(inst), before, fact)), to, fact, hold)
+        self.over_call(val, Some(want), borrow.map(|(inst, fact)| (inst, before, fact)), to, fact, hold)
     }
 
     // Calls.
@@ -1256,9 +1256,14 @@ impl<W: Door> Check<'_, '_, W> {
         last: u32,
         whole: bool,
     ) -> Option<Call> {
-        let ty = self.settle_if_open(recv.ty);
+        let mut ty = self.settle_if_open(recv.ty);
         if self.sol.ty.has_error(ty) {
             return None;
+        }
+        // rustc: `METHOD_CALL_ON_DIVERGING_INFER_VAR`.
+        if self.sol.ty.is_open(ty) && self.sol.comes_of_never(ty) {
+            self.sol.ty.unify(ty, self.sol.ty.plain.never);
+            ty = self.sol.ty.plain.never
         }
         let first = recv.first;
         let scope = self.scope_id();

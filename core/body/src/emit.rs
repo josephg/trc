@@ -789,8 +789,9 @@ impl<'w, W: Door> Check<'w, '_, W> {
     }
 
     /// `&val` for a call of `deref` or `index`, which may turn out to be `&mut val`. Of a constant the `&` lives for
-    /// ever, but the `&mut` is of the temporary `pl` that the constant was put in: see `for_writing`.
-    pub fn borrow_for_call(&mut self, val: Val, pl: Pl, hold: Option<ScopeNo>) -> (InstId, Val) {
+    /// ever, but the `&mut` is of the temporary `pl` that the constant was put in: see `for_writing`. In code that is
+    /// never reached there is no instruction.
+    pub fn borrow_for_call(&mut self, val: Val, pl: Pl, hold: Option<ScopeNo>) -> (Option<InstId>, Val) {
         self.flush_waits();
         let by_ref = self.borrow(val, Borrow::Shared, hold);
         let Is::Op(op) = by_ref.is else {
@@ -800,18 +801,20 @@ impl<'w, W: Door> Check<'w, '_, W> {
             let place = this.s.out.places[this.s.f.code.insts[inst.index()].a as usize];
             place.local == pl.local
         };
-        match op.view() {
-            // In code that is never reached there is none.
-            View::Value(inst) if op == Operand::NOTHING || own(self, inst) => (inst, by_ref),
-            _ => {
-                let op = self.emit_use(by_ref.ty, op);
-                let inst = op.inst().expect("it is reached, or there was no operand");
-                let place = self.place_id(pl);
-                self.tell_spot(place, val.first);
-                self.s.f.of_constants.push((inst, place));
-                (inst, Val { is: Is::Op(op), ..by_ref })
-            }
+        if !self.s.f.live {
+            return (None, by_ref);
         }
+        if let Some(inst) = op.inst()
+            && own(self, inst)
+        {
+            return (Some(inst), by_ref);
+        }
+        let op = self.emit_use(by_ref.ty, op);
+        let inst = op.inst().expect("this is reached");
+        let place = self.place_id(pl);
+        self.tell_spot(place, val.first);
+        self.s.f.of_constants.push((inst, place));
+        (Some(inst), Val { is: Is::Op(op), ..by_ref })
     }
     /// `*Deref::deref(&val)` or `*Index::index(&val, index)`; the operands of the index wait already.
     /// `borrowed`: what `&val` is, if it was written before.
@@ -831,7 +834,7 @@ impl<'w, W: Door> Check<'w, '_, W> {
             None => {
                 let pl = self.place(val, hold);
                 let (inst, _) = self.borrow_for_call(Val { is: Is::Place(pl), ..val }, pl, hold);
-                (Some(inst), pl.over, std::mem::replace(&mut self.over_base, Fact::None))
+                (inst, pl.over, std::mem::replace(&mut self.over_base, Fact::None))
             }
         };
         let mut ops = vec![Operand::result(borrow)];
