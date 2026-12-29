@@ -495,16 +495,15 @@ struct Asked<'a, 'g> {
 impl Asked<'_, '_> {
     fn type_of(&mut self, term: Term) -> Asks<Ty> {
         let fx = &mut *self.fx;
-        let mut settle = |ty| fx.with_items(fx.as_made_for(ty));
+        // One for certain arguments is written with these from the beginning. They are put in once, as they may have
+        // parameters of somebody else in them.
+        let is_made_for = fx.made_for.is_some();
+        let mut settle = |ty| if is_made_for { ty } else { fx.with_items(ty) };
         let ty = self.types.of(term, &mut settle).map_err(|why| {
             self.detail = format!("{why:?}");
             Refused::Type
         })?;
-        // One for certain arguments is written with these from the beginning.
-        let ty = match fx.made_for {
-            Some(_) => fx.with_items(fx.as_made_for(ty)),
-            None => ty,
-        };
+        let ty = if is_made_for { fx.with_items(fx.as_made_for(ty)) } else { ty };
         Ok(self.fx.g.told_in_time(ty))
     }
 }
