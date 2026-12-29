@@ -54,6 +54,8 @@ pub enum NotTaken {
     OldPanic,
     /// It calls a `macro`, which sees names that the body doesn't.
     MacroOfModule,
+    /// It names something with this error.
+    Names(String),
     /// It has errors.
     Wrong(Vec<lc::Error>),
     /// What the borrow checker says, each with its token.
@@ -77,6 +79,7 @@ impl NotTaken {
             NotTaken::Lacks(what, _) => of(format!("{what:?}")),
             NotTaken::Refused(what, detail) if detail.is_empty() => of(format!("{what:?}")),
             NotTaken::Refused(what, detail) => format!("{} ({detail})", of(format!("{what:?}"))),
+            NotTaken::Names(error) => format!("something it names: {error}"),
             NotTaken::Feature(name) => format!("the unstable feature `{name}`"),
             NotTaken::Wrong(errors) => {
                 errors.first().map_or(String::new(), |error| format!("called wrong: {}", error.wrong.words()))
@@ -130,13 +133,26 @@ impl<'g> Fx<'g> {
     /// `Fx::b` knows its result and its checks.
     pub(super) fn text_of_body(&mut self, f: FnId) {
         let g = self.g;
-        let done = self.by_core(f, None);
+        let is_of_std = g.in_lib(g.fns[f].module);
+        let done = if is_of_std {
+            // What it names may be what can't be compiled, as a constant in one of its types.
+            let done = guard(|| self.by_core(f, None));
+            done.unwrap_or_else(|error| {
+                if error.is_internal() {
+                    error.raise()
+                }
+                self.b.clear();
+                Err(NotTaken::Names(error.msg))
+            })
+        } else {
+            self.by_core(f, None)
+        };
         if g.core_tells == crate::opts::CoreTells::Counts {
             g.core_tally.add(&done);
         }
         let Err(why) = done else { return };
         let at = g.fns[f].body();
-        if g.in_lib(g.fns[f].module) {
+        if is_of_std {
             let path = format!("{}::{}", g.path_of(g.fns[f].module), g.name(g.fns[f].name));
             if g.core_tells == crate::opts::CoreTells::Counts {
                 eprintln!("core: std {} {path}", why.words());

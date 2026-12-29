@@ -626,7 +626,8 @@ impl Target for Asked<'_, '_> {
         1 << self.fx.g.layout(back(ty)).lg
     }
     fn may_transmute(&mut self, from: li::Ty, to: li::Ty) -> Asks<()> {
-        if self.fx.same_skel(back(from), back(to)) {
+        // In std it stands for `transmute_unchecked`, too.
+        if self.fx.g.in_lib(self.fx.module) || self.fx.same_skel(back(from), back(to)) {
             Ok(())
         } else {
             Err(Refused::DifferentSizes)
