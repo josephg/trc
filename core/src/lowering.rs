@@ -323,14 +323,18 @@ impl<'g> Fx<'g> {
             &mut own
         };
         let reader = &core.reader;
-        for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
-            *at = reader.place(*at);
-        }
         if self.kctx && !self.of_lib() {
-            let errors = self.not_const(&core.code);
+            let errors = self.not_const(&core.code, |at| reader.place(at));
             if !errors.is_empty() {
                 return Err(NotTaken::NotConst(errors));
             }
+        }
+        for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
+            // What macros wrote is only there while the body is read, but instances are made later.
+            *at = match reader.place(*at) {
+                place if place < crate::load::X0 => place,
+                place => g.callpos(place),
+            };
         }
         let done = self
             .lower(lowerer, &core.code, row)

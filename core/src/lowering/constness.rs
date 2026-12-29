@@ -6,15 +6,15 @@ use super::*;
 type Wrong = (u32, Option<u16>, String);
 
 impl Fx<'_> {
-    /// All that `code` calls and may not. Its closures are not `const` themselves, but nobody can call them here.
-    pub(super) fn not_const(&self, code: &lc::Code) -> Vec<Wrong> {
+    /// All that `code` calls and may not. `place`: that of a token of the body. Its closures are not `const` themselves, but nobody can call them here.
+    pub(super) fn not_const(&self, code: &lc::Code, place: impl Fn(u32) -> u32) -> Vec<Wrong> {
         // Whether these are right hangs on `[const]` bounds, which nobody reads yet.
         if self.g.feat(Feature::ConstTraitImpl) {
             return vec![];
         }
         let bodies = code.fns.iter().filter(|f| f.closure.is_none());
         let calls = bodies.flat_map(|f| f.insts.iter().zip(&f.at));
-        let mut wrong: Vec<Wrong> = calls.filter_map(|(inst, at)| self.not_const_here(code, inst, *at)).collect();
+        let mut wrong: Vec<Wrong> = calls.filter_map(|(inst, at)| self.not_const_here(code, inst, place(*at))).collect();
         wrong.sort();
         wrong.dedup();
         wrong
