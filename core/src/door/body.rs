@@ -1,7 +1,8 @@
 //! What the reader of bodies asks.
 use super::*;
 use crate::lex::Token as _;
-use crate::side::DefinedIn;
+use crate::side::{Context, DefinedIn};
+use super::numbers::ScopeRow;
 
 impl G {
     /// What today's definition `x` is for a body.
@@ -37,11 +38,6 @@ impl G {
         if self.made_body(f).is_some() {
             return Ok(bi::BodyId(f.bits()));
         }
-        let by_macro = self.ctx(fun.body()).map(|context| self.defined_in(context));
-        // Those of the library name nothing that the place of the call doesn't know.
-        if matches!(by_macro, Some(DefinedIn::Module(m)) if !self.in_lib(m)) {
-            return Err(NotShown::MacroOfModule);
-        }
         match self.param_patterns(fun.sig) {
             Some(patterns) if patterns.len() == self.list(fun.params).len() => Ok(bi::BodyId(f.bits())),
             _ => Err(NotShown::ParameterText),
@@ -50,7 +46,8 @@ impl G {
     /// Has a block within the body of `f` items of its own? Only a text for the reader says which is which.
     pub fn has_items_in_inner_block(&self, f: FnId) -> bool {
         let (fun, open) = (&self.fns[f], self.fns[f].body());
-        fun.inner && (open + 1..self.behind_tree(open)).any(|q| self.tok(q).kind() == k::LC && self.block_at(q).is_some())
+        fun.inner
+            && (open + 1..self.behind_tree(open)).any(|q| self.tok(q).kind() == k::LC && self.block_at(q).is_some())
     }
     /// The scope of a block in this body that has items, which are in `block`.
     pub fn scope_of_block(&self, body: bi::BodyId, block: ModId) -> bi::ScopeId {
@@ -60,15 +57,28 @@ impl G {
             let blocks = std::iter::successors(Some(block), outer).collect();
             Scope { module: *module, blocks, names: names.clone(), own: *own }
         });
-        bi::ScopeId(block.bits() | BLOCK)
+        numbers::scope_of_block(block)
     }
     fn scope(&self, id: bi::ScopeId) -> &Scope {
-        if id.0 & BLOCK == 0 {
-            &self.entered(bi::BodyId(id.0)).scope
-        } else {
-            let made = self.answers().blocks_in_bodies.there(id.0 & !BLOCK);
-            made.expect("`scope_of_block` gave this number")
+        match numbers::scope_row(id) {
+            ScopeRow::Body(body) => &self.entered(body).scope,
+            ScopeRow::Block(block) => {
+                let made = self.answers().blocks_in_bodies.there(block.bits());
+                made.expect("`scope_of_block` gave this number")
+            }
+            ScopeRow::Module(module) => self.answers().modules.get(module.bits(), || {
+                Scope { module, blocks: vec![], names: vec![], own: None }
+            }),
         }
+    }
+    /// Where the names of items are looked up that the macro of this expansion has written, if that is a `macro`; one
+    /// of `macro_rules!` leaves them to where it is called.
+    pub fn scope_of_macro(&self, context: Context) -> Option<bi::ScopeId> {
+        let around = |context: &Context| self.ctx(self.call_of(*context));
+        std::iter::successors(Some(context), around).find_map(|context| match self.defined_in(context) {
+            DefinedIn::Module(module) => Some(numbers::scope_of_module(module)),
+            DefinedIn::Items | DefinedIn::Body(_) => None,
+        })
     }
     /// The module of the items in the block that opens at `q`, if it has any.
     pub fn block_at(&self, q: u32) -> Option<ModId> {
@@ -286,15 +296,11 @@ fn chain(first: u32, next: impl Fn(u32) -> u32) -> impl Iterator<Item = u32> {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum NotShown {
     AsyncFn,
-    /// A `macro` wrote the fn, which sees names that its module doesn't.
-    MacroOfModule,
     /// Such items are there for one block only, and the reader asks for names without saying where it is.
     ItemsInInnerBlock,
     /// The patterns of its parameters can't be told apart.
     ParameterText,
 }
-/// In a `ScopeId`: that of a block, by its module, and not of a whole body.
-const BLOCK: u32 = 1 << 31;
 
 /// The expression that gives a constant, a length or the like its value, and what it sees of the item around it.
 pub struct Constant<'a> {

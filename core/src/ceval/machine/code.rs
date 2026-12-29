@@ -145,9 +145,9 @@ impl Machine<'_> {
             self.bad(format!("cannot call non-const function `{}` in constants", g.name(fun.name)));
         }
         // One where pointers to parameters may be fat, see `Fx::wide`.
-        let mut kept = body_of(g, f, false);
+        let mut kept = body_of(g, f, None);
         if fun.np != 0 && (g.tuple_of(args).iter().any(|t| g.no_size(*t)) || crate::instances::is_open(g, kept, args)) {
-            kept = body_of(g, f, true);
+            kept = body_of(g, f, Some(args));
         }
         let _shown = Shown::set(true);
         let code = if fun.np != 0 {
@@ -171,7 +171,7 @@ fn is_len(g: &G, fun: &Func) -> bool {
         && (me == t::STR || is_slice())
 }
 /// The IR of fn `f` for constants that call it; `wide`: see `Fx::wide`.
-fn body_of(g: &G, f: FnId, wide: bool) -> &'static Kept {
+fn body_of(g: &G, f: FnId, wide: Option<Ty>) -> &'static Kept {
     let known = || g.cbodies.lock().unwrap().get(&(f.into(), wide)).copied();
     known().unwrap_or_else(|| {
         let _turn = turn::take();
@@ -188,9 +188,9 @@ fn body_of(g: &G, f: FnId, wide: bool) -> &'static Kept {
     })
 }
 /// In its turn.
-fn read(g: &G, f: FnId, wide: bool) -> &'static Kept {
+fn read(g: &G, f: FnId, wide: Option<Ty>) -> &'static Kept {
     let mut fx = Evaluator::new(g);
-    crate::image::within(g, g.fns[f].module, || fx.read_fn(f, BodyForm::Constant { wide }));
+    crate::image::within(g, g.fns[f].module, || fx.read_fn(f, BodyForm::Constant(wide)));
     // What it is comes from the body as others see it: its closures have other numbers there, but look the same.
     let mut last = g.fns[f].opaques.get().filter(|_| fx.opqs);
     while let Some(it) = last {

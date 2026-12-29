@@ -496,7 +496,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 let name = match pattern {
                     [.., name] if name.kind == Kind::SelfValue => Some(*name),
                     [name] | [Tok { kind: Kind::Mut, .. }, name]
-                        if name.kind == Kind::Ident && !self.names_item(name.sym) =>
+                        if name.kind == Kind::Ident && !self.names_item(*name) =>
                     {
                         Some(*name)
                     }
@@ -744,18 +744,20 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
     pub fn scope_id(&self) -> ScopeId {
         self.s.scopes.last().expect("the body has one").0
     }
-    pub fn item_named(&mut self, space: Space, sym: Symbol) -> Option<Def> {
-        let scope = self.scope_id();
-        self.sol.door.name(scope, space, sym)
+    pub fn item_named(&mut self, space: Space, name: Tok) -> Option<Def> {
+        let of_macro = self.s.tape.scope_of(name.mark);
+        of_macro
+            .and_then(|scope| self.sol.door.name(scope, space, name.sym))
+            .or_else(|| self.sol.door.name(self.scope_id(), space, name.sym))
     }
     /// In a pattern, does this name mean an item?
-    pub fn names_item(&mut self, sym: Symbol) -> bool {
-        self.item_named(Space::Values, sym).is_some_and(|def| self.is_unit_def(def))
+    pub fn names_item(&mut self, name: Tok) -> bool {
+        self.item_named(Space::Values, name).is_some_and(|def| self.is_unit_def(def))
     }
 
     /// The same, or a constructor with fields, which no variable may be called.
-    pub fn names_ctor(&mut self, sym: Symbol) -> bool {
-        matches!(self.item_named(Space::Values, sym), Some(Def::Const(_) | Def::Variant(..) | Def::Adt(_)))
+    pub fn names_ctor(&mut self, name: Tok) -> bool {
+        matches!(self.item_named(Space::Values, name), Some(Def::Const(_) | Def::Variant(..) | Def::Adt(_)))
     }
 
     /// A variable as a value.

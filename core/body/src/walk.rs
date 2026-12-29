@@ -46,7 +46,7 @@ impl<W: Door> Check<'_, '_, W> {
         let path = if from + 1 == to {
             match self.local_named(first) {
                 Some(_) => return false,
-                None => self.item_named(Space::Values, first.sym),
+                None => self.item_named(Space::Values, first),
             }
         } else {
             self.path_def(from)
@@ -78,7 +78,7 @@ impl<W: Door> Check<'_, '_, W> {
         if self.local_named(first).is_some() {
             return false;
         }
-        match (self.item_named(Space::Types, first.sym), self.item_named(Space::Values, first.sym)) {
+        match (self.item_named(Space::Types, first), self.item_named(Space::Values, first)) {
             (Some(Def::Adt(_) | Def::Alias(_) | Def::Type(_)), _) | (_, Some(Def::Variant(..) | Def::Adt(_))) => true,
             // A name that means nothing is the error, not what it stands in.
             (None, None) => true,
@@ -243,7 +243,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// Is there a value of this name, where something else is looked for?
     pub fn is_value(&mut self, at: u32) -> bool {
         let tok = self.s.tape.tok(at);
-        self.local_named(tok).is_some() || self.item_named(Space::Values, tok.sym).is_some()
+        self.local_named(tok).is_some() || self.item_named(Space::Values, tok).is_some()
     }
     pub fn never(&mut self, start: u32) -> Val {
         let ty = self.sol.ty.plain.never;
@@ -292,7 +292,7 @@ impl<W: Door> Check<'_, '_, W> {
         let val = match self.local_named(name) {
             Some(local) => Val { place: true, ..self.local_val(local) },
             None => {
-                let def = self.item_named(Space::Values, name.sym);
+                let def = self.item_named(Space::Values, name);
                 let path = self.last_of_path(def, at);
                 self.path_val(path, at)
             }

@@ -4,9 +4,7 @@
 //! and after it the places take what came out. So for all passes in between it is a call that knows the address of the
 //! block.
 use super::*;
-use crate::{
-    target::Arch,
-};
+use crate::target::Arch;
 
 /// A `global_asm!` with several names: the first of the fns that stand for it, which has the code, and where in that
 /// the labels are.
@@ -15,4 +13,3 @@ pub struct Entries {
     first: FnId,
     at: std::sync::Arc<std::collections::HashMap<String, u32>>,
 }
-

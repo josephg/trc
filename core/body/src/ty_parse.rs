@@ -5,7 +5,7 @@ use crate::index::Tape;
 use crate::items::{Def, Generics, ParamKind, ScopeId, Space, TraitId};
 use crate::problem::{Missing, Problem, Wrong};
 use crate::solve::Solver;
-use crate::token::{Text, Kind, Literal, Symbol};
+use crate::token::{Kind, Literal, Symbol, Text, Tok};
 use crate::types::{mutability, AssocId, IntTy, Ty, TyKind, Tys};
 use derust_traits::items::Scheme;
 use derust_traits::term::{FnHeader, Kind as TermKind};
@@ -188,7 +188,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             return erased;
         }
         let left_out = name.is_none_or(|n| self.sol.door.text(n) == "'_");
-        let found = if left_out { self.elided() } else { name.and_then(|name| self.bound(name)) };
+        let found = if left_out {
+            self.elided()
+        } else {
+            name.and_then(|name| self.bound(name))
+        };
         match found {
             None if self.is_written.is_some()
                 && !left_out
@@ -197,7 +201,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 if self.sol.door.text(name) == "'static" {
                     return self.sol.ty.mk(TermKind::Static, &[]);
                 }
-                match self.ask(Space::Lifetimes, name) {
+                match self.sol.door.name(self.scope, Space::Lifetimes, name) {
                     Some(Def::Lifetime(lifetime)) => lifetime,
                     _ => erased,
                 }
@@ -209,8 +213,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     /// The binder that says what a lifetime is that is left out here, how far outwards it is, and which of its
     /// lifetimes that is.
     fn elided(&mut self) -> Option<(u16, u16)> {
-        let (depth, binder) =
-            (0..).zip(self.binders.iter_mut().rev()).find(|(_, binder)| !matches!(binder.elides, Elides::Around))?;
+        let (depth, binder) = (0..)
+            .zip(self.binders.iter_mut().rev())
+            .find(|(_, binder)| !matches!(binder.elides, Elides::Around))?;
         let which = match binder.elides {
             Elides::Input(only) => only?,
             Elides::New | Elides::Around => {
@@ -375,7 +380,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 let mut all = all.into_iter();
                 args.iter_mut().zip(&mut all).for_each(|(to, ty)| *to = ty);
                 assocs.iter_mut().zip(&mut all).for_each(|(assoc, ty)| assoc.2 = ty);
-                assocs.iter_mut().flat_map(|assoc| &mut assoc.1).zip(all).for_each(|(to, ty)| *to = ty);
+                assocs
+                    .iter_mut()
+                    .flat_map(|assoc| &mut assoc.1)
+                    .zip(all)
+                    .for_each(|(to, ty)| *to = ty);
                 if self.sol.door.is_auto(of) {
                     autos.push(self.sol.ty.mk(TermKind::DynAuto(of), &[]))
                 } else {
@@ -510,8 +519,11 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         Ok(names)
     }
 
-    fn ask(&mut self, space: Space, name: Symbol) -> Option<Def> {
-        self.sol.door.name(self.scope, space, name)
+    fn ask(&mut self, space: Space, name: Tok) -> Option<Def> {
+        let of_macro = self.tape.scope_of(name.mark);
+        of_macro
+            .and_then(|scope| self.sol.door.name(scope, space, name.sym))
+            .or_else(|| self.sol.door.name(self.scope, space, name.sym))
     }
 
     /// `Self`, or a plain type.
@@ -592,7 +604,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 self.at += 1;
                 Ok(self.hole(ParamKind::Const))
             }
-            Kind::Ident if !matches!(self.peek_at(1), Kind::PathSep) => match self.ask(Space::Values, tok.sym) {
+            Kind::Ident if !matches!(self.peek_at(1), Kind::PathSep) => match self.ask(Space::Values, tok) {
                 Some(Def::ConstParam(n)) => {
                     self.at += 1;
                     Ok(self.sol.ty.mk(TermKind::Param(n), &[]))
@@ -629,7 +641,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if is_of_crate {
             self.sol.door.name_of_crate(self.scope, name.at, Space::Types, name.sym)
         } else {
-            self.ask(Space::Types, name.sym)
+            self.ask(Space::Types, name)
         }
     }
     fn path(&mut self) -> Res<Ty> {
@@ -643,9 +655,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         while let Some(Def::Module(module)) = def {
             self.expect(Kind::PathSep)?;
-            let name = self.tape.toks[self.at].sym;
+            let name = self.tape.toks[self.at];
             self.at += 1;
-            def = self.sol.door.within(module, Space::Types, name);
+            def = self.sol.door.within(self.tape.scope_of(name.mark), module, Space::Types, name.sym);
         }
         match def {
             Some(Def::Param(n)) => {
@@ -816,9 +828,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let mut def = self.first_of_path();
         while let Some(Def::Module(module)) = def {
             self.expect(Kind::PathSep)?;
-            let name = self.tape.toks[self.at].sym;
+            let name = self.tape.toks[self.at];
             self.at += 1;
-            def = self.sol.door.within(module, Space::Types, name);
+            def = self.sol.door.within(self.tape.scope_of(name.mark), module, Space::Types, name.sym);
         }
         let Some(Def::Trait(of)) = def else {
             return Err(Wrong::NoSuchTrait.into());

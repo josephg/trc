@@ -224,4 +224,3 @@ fn cyclic(g: &G, a: &Adt) -> ! {
     }
     fail(a.tok, format!("cycle detected when computing the fields of `{}`", g.name(a.name)))
 }
-

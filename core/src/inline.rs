@@ -934,7 +934,7 @@ impl<'g> Inl<'g> {
             match if f.is_closure() {
                 None
             } else {
-                self.with(|_, fx| crate::instances::wide_body(g, f.expect_fn(), Some(t), fx))
+                self.with(|_, fx| crate::instances::wide_body(g, f.expect_fn(), t, fx))
             } {
                 Some(w)
                     if w.open.iter().all(|x| g.no_size(g.subst(*x, g.tuple_of(t))))
@@ -959,7 +959,9 @@ impl<'g> Inl<'g> {
                 k
             } else {
                 let wide = raw.is_some_and(|r| !std::ptr::eq(r, k));
-                self.flat(f, k, wide)
+                (!wide)
+                    .then(|| self.flat(f, k))
+                    .flatten()
                     .filter(|k| wide || !crate::instances::is_open(g, k, t))
                     .unwrap_or(k)
             };
@@ -2823,6 +2825,17 @@ impl<'g> Inl<'g> {
             .resize(s0 + k.locals.len(), Sub { r: NOREF, off: 0, ty: Ty::NONE, mem: false });
         if k.sret != NOREF && sret.0 != NOREF {
             self.give(k, s0, ri(k.sret), sret);
+        }
+        if a0 + k.params.len() > self.s.args.len() {
+            eprintln!(
+                "DEBUGINL {:?} {} for {} params {:?} args {}",
+                f.as_fn().map(|f| g.fn_path(f, &[])),
+                g.tyname(t),
+                self.s.args.len() - a0,
+                k.params,
+                a0
+            );
+            k.dump(g, "CALLEE");
         }
         for (j, &p) in k.params.iter().enumerate() {
             let pl = (p & 0x3fff_ffff) as usize;

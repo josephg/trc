@@ -872,13 +872,7 @@ impl<'g> Fx<'g> {
                 }
                 S(mk(ADDR, l))
             }
-            F(a, b) if mods(self.sh(e.ty())) == 0 => {
-                if self.wide {
-                    self.pack_ref(e)
-                } else {
-                    F(a, b)
-                }
-            }
+            F(a, b) if mods(self.sh(e.ty())) == 0 => F(a, b),
             Unit | Done
                 if self.cmode
                     && self.g.tok(self.p - 1).kind() == k::IDENT

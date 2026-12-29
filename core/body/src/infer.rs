@@ -142,7 +142,9 @@ impl<'w, W: Items> Infer<'w, W> {
         if hidden.is_empty() || !self.a.terms.has(ty, Flags::OPAQUE) {
             return ty;
         }
-        self.a.terms.map(ty, &mut |_, part, _| hidden.iter().find(|(opaque, _)| *opaque == part).map(|(_, ty)| *ty))
+        self.a
+            .terms
+            .map(ty, &mut |_, part, _| hidden.iter().find(|(opaque, _)| *opaque == part).map(|(_, ty)| *ty))
     }
 
     pub fn list(&self, tys: Tys) -> &[Ty] {

@@ -1285,9 +1285,9 @@ pub struct G {
     /// IR of generic fns, indexed by fn.
     pub gbodies: VArr<crate::waits::Slot<crate::ir::Kept>, FnId>,
     /// The second bodies of generic fns, see `Fx::wide`, made by whoever needs one first.
-    pub wbodies: crate::shared::One<Mutex<HashMap<u32, std::sync::Arc<crate::waits::Slot<crate::ir::Kept>>>>>,
+    pub wbodies: crate::shared::One<Mutex<HashMap<(u32, Ty), std::sync::Arc<crate::waits::Slot<crate::ir::Kept>>>>>,
     /// The closures of second bodies: (fn, number there).
-    pub wclos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
+    pub wclos: crate::shared::One<Mutex<HashMap<(FnId, u32, Ty), CloId>>>,
     /// The closures of first bodies, of those fns that may have a second one. For those of the image see `nth_closure`.
     pub first_clos: crate::shared::One<Mutex<HashMap<(FnId, u32), CloId>>>,
     pub done: SetOnce<crate::shared::One<[crate::inline::Done; crate::inline::SORTS]>>,
@@ -1307,7 +1307,8 @@ pub struct G {
     pub kmap: crate::shared::One<Ids>,
     pub kbodies: VArr<ToldRef<crate::ir::Kept>, ConstId>,
     /// The IR of `const fn`s that constants have called.
-    pub cbodies: crate::shared::One<Mutex<std::collections::HashMap<(CallableBits, bool), &'static crate::ir::Kept>>>,
+    pub cbodies:
+        crate::shared::One<Mutex<std::collections::HashMap<(CallableBits, Option<Ty>), &'static crate::ir::Kept>>>,
     /// Instances of constants by the numbers that they depend on, see `ceval::instances`.
     pub cnums: crate::shared::One<Mutex<std::collections::HashMap<(ConstId, Vec<i64>), KInstId>>>,
     /// Statics that have an object but no value yet, see `ceval::turn`.

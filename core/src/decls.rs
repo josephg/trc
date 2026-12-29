@@ -1126,8 +1126,7 @@ fn check_impls(g: &G, fx: &mut Fx, first_derived: TImplId, traits: bool) {
         g.alone(|| attrform::staged(g));
     }
     subt("check impls");
-    if first_derived.row() != g.timpls.len() {
-    }
+    if first_derived.row() != g.timpls.len() {}
     subt("derived fields");
 }
 

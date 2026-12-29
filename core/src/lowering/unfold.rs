@@ -8,7 +8,6 @@ use super::*;
 use crate::door::tokens::{literal, name, Marks};
 use crate::itemattrs;
 use crate::mac::{self, Expansion, X};
-use crate::side::DefinedIn;
 use derust_body::token::{Kind, Text, Tok, NO_MARK};
 use std::ops::Range;
 
@@ -43,9 +42,6 @@ pub(super) struct Unfolder<'a, 'g> {
     marks: Marks,
     /// How often a `cfg` has cut something out.
     cuts: u32,
-    /// A `macro` of the program has written something. The names there are those of its module, and the reader looks
-    /// in the one of the body.
-    other_names: bool,
 }
 
 impl<'a, 'g> Unfolder<'a, 'g> {
@@ -74,7 +70,6 @@ impl<'a, 'g> Unfolder<'a, 'g> {
             assemblies,
             marks: Marks::default(),
             cuts: 0,
-            other_names: false,
         };
         for param in params {
             unfolder.tokens(param, Around::Other)?;
@@ -82,9 +77,6 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         }
         std::mem::swap(&mut unfolder.text.toks, &mut unfolder.text.params);
         unfolder.tokens(of, Around::Other)?;
-        if unfolder.other_names {
-            return Err(NotTaken::MacroOfModule);
-        }
         Ok(())
     }
 
@@ -185,9 +177,8 @@ impl<'a, 'g> Unfolder<'a, 'g> {
                     let first = self.text.toks.len();
                     let next = g.token_for_body(q, of.end, &mut self.text.toks);
                     if q >= crate::load::X0 {
-                        let Unfolder { x, marks, text, other_names, .. } = self;
+                        let Unfolder { x, marks, text, .. } = self;
                         let mark = marks.of(g, g.ctx(q), &mut text.expansions, &mut |context| {
-                            *other_names |= matches!(g.defined_in(context), DefinedIn::Module(m) if !g.in_lib(m));
                             let defined = x.local_of(context).and_then(|number| x.locals.get(number as usize));
                             defined.map(|local| local.undo)
                         });

@@ -15,8 +15,9 @@ pub enum NoType {
     Kind,
     /// A constant argument that is no plain number.
     Constant,
-    /// A pointer to a fn or an object with a lifetime parameter of a trait in it, or that of something opaque. The terms
-    /// don't say whether it binds that one, and `for<'a> fn(&'a T)` and `fn(&'static T)` are two types: see slots.rs.
+    /// A pointer to a fn or an object with a lifetime parameter of a trait in it, or that of something opaque. The
+    /// terms don't say whether it binds that one, and `for<'a> fn(&'a T)` and `fn(&'static T)` are two types: see
+    /// slots.rs.
     Binder,
 }
 
