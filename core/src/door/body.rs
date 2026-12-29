@@ -958,8 +958,8 @@ impl Door for G {
         self.edition_of(at).parse().unwrap_or(2021)
     }
     fn has_feature(&self, of: bi::ScopeId, name: Symbol) -> bool {
-        // The name comes from a text in an attribute.
-        let name = self.text_for_body(name);
+        // The name comes from a text in an attribute, with its quotes.
+        let name = self.text_for_body(name).trim_matches('"');
         let root = self.crate_of(self.scope(of).module);
         if root == self.root.peek() {
             return self.syms.find(name).is_some_and(|name| self.answers().features.contains(&name));
