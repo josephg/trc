@@ -298,6 +298,7 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let checked = core.reader.check_text(body, &mut core.text);
         let later = checked.later.to_vec();
+        self.has = Holds::CELL.when(checked.has.cell).and(Holds::DROP.when(checked.has.drops));
         match checked.verdict {
             lc::Verdict::Code(_) => {}
             lc::Verdict::Missing(what, at) => return Err(NotTaken::Lacks(what, at)),

@@ -333,6 +333,7 @@ pub fn build(g: &G, c: ConstId) {
         }
         fx.finish();
         fx.const_drops(k.tok);
+        k.holds.set(fx.has);
         g.kbodies.row(c).set(fx.b.keep(g));
     } else if k.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {
         fail(fx.p, "expected `=`");

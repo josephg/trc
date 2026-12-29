@@ -210,11 +210,16 @@ pub enum Value {
     Other,
 }
 /// What the value of a constant has in it. rustc: `mir_const_qualif`, by the constant's own body.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Qualities {
     /// Something that can be changed behind a `&`.
     pub cell: bool,
     pub drops: bool,
+}
+impl Qualities {
+    pub fn and(self, other: Qualities) -> Qualities {
+        Qualities { cell: self.cell || other.cell, drops: self.drops || other.drops }
+    }
 }
 pub struct Alias {
     pub ty: Scheme,

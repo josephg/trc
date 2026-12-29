@@ -54,6 +54,8 @@ pub struct ClosureSig {
     pub mentions: bool,
     /// Its place in the text.
     pub tok: u32,
+    /// Of `const { .. }`: what its value has in it.
+    pub has: Qualities,
 }
 
 struct Trial {

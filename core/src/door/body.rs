@@ -737,9 +737,6 @@ impl Door for G {
     }
     fn qualities(&self, id: ids::ConstId) -> Result<bi::Qualities, derust_body::problem::Missing> {
         let c = ConstId::at(id.0);
-        if self.consts[c].np != 0 {
-            return Err(derust_body::problem::Missing::ConstantByValue);
-        }
         crate::ceval::need(self, c);
         let has = self.consts[c].holds.peek();
         Ok(bi::Qualities { cell: has.has(Holds::CELL), drops: has.has(Holds::DROP) })
