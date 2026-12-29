@@ -243,12 +243,11 @@ impl G {
     fn constructor_row(&self, a: AdtId, v: Option<VariantId>) -> bi::Func {
         let own = Door::adt(self, ids::AdtId(a.bits()));
         let n = v.map_or(0, |v| v.behind(self.adts[a].variants));
-        let kind = Kind::Adt(ids::AdtId(a.bits()));
         let kinds = own.generics.kinds.clone();
         bi::Func {
             name: tokens::name(v.map_or(self.adts[a].name, |v| self.variants[v].name)),
             params: own.variants[n as usize].fields.iter().map(|f| f.ty.erased).collect(),
-            ret: self.answers().terms.make(kind, &self.identity(self.adts[a].np)),
+            ret: self.declared_type(a),
             receiver: bi::Receiver::None,
             container: bi::Container::Constructor(ids::AdtId(a.bits()), n),
             within: None,
@@ -260,7 +259,7 @@ impl G {
             was_safe: false,
             is_async: false,
             needs: own.needs.clone(),
-            sized: self.sized_numbers(&kinds, self.relaxed_type(a)),
+            sized: self.sized_numbers(&kinds, self.relaxed_type(a) << self.adt_lifes(a)),
             generics: bi::Generics { kinds, outer: 0, unnamed: 0, consts: own.generics.consts.clone() },
             unstable: None,
         }
@@ -404,9 +403,6 @@ impl G {
 }
 
 impl Door for G {
-    fn binds_lifetimes(&self) -> bool {
-        false
-    }
     fn name(&self, from: bi::ScopeId, space: Space, name: Symbol) -> Option<BodyDef> {
         let scope = self.scope(from);
         let sym = tokens::old(name)?;
@@ -602,7 +598,12 @@ impl Door for G {
             let a = AdtId::at(id.0);
             let x = self.with_fields(a);
             let own = a >= self.base.adts;
-            let generics = self.generics_at(x.module, false, [x.gt, 0]);
+            let mut generics = self.generics_at(x.module, false, [x.gt, 0]);
+            let mut needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &generics.kinds);
+            let lifetimes = self.adt_lifes(a);
+            generics.kinds = self.with_lifetimes(a, &generics.kinds);
+            generics.consts.iter_mut().for_each(|param| param.number += lifetimes);
+            self.all_behind(&mut needs, lifetimes);
             let shape = |form: Form| match form {
                 Form::Named | Form::Enum => bi::Shape::Named,
                 Form::Tuple => bi::Shape::Tuple,
@@ -618,7 +619,7 @@ impl Door for G {
                         } else {
                             tokens::name(f.name)
                         },
-                        ty: same(self.term(f.ty)),
+                        ty: same(self.behind_lifetimes(self.term(f.ty), lifetimes)),
                         within: within(f.vis.module()).filter(|_| !is_enum),
                     })
                     .collect()
@@ -659,7 +660,6 @@ impl Door for G {
                 _ => f.ty.erased == t.terms.unit(),
             };
             let inhabited = variants.iter().any(|v| v.fields.iter().all(sure));
-            let needs = self.needs_of(self.bounds.slice(x.b0, x.nb as usize), &generics.kinds);
             bi::Adt {
                 name: tokens::name(x.name),
                 generics,
@@ -813,7 +813,14 @@ impl Door for G {
         })
     }
     fn default_of(&self, item: Defaults, param: u32) -> Option<Scheme> {
-        *self.answers().defaults.get((item, param), || self.make_default(item, param))
+        *self.answers().defaults.get((item, param), || {
+            let lifetimes = match item {
+                Defaults::Adt(a) => self.adt_lifes(AdtId::at(a.0)),
+                Defaults::Trait(_) | Defaults::Alias(_) => 0,
+            };
+            let default = self.make_default(item, param.checked_sub(lifetimes)?)?;
+            Some(same(self.behind_lifetimes(default.erased, lifetimes)))
+        })
     }
     fn auto_trait_order(&self, id: ids::TraitId) -> u128 {
         id.0 as u128

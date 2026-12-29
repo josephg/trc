@@ -22,7 +22,9 @@ pub struct TyParser<'a, 'w, W> {
     pub in_expr: bool,
     /// Lifetimes that a `for<..>` or a `fn` type around this has named, innermost last; and those left out in a `fn`
     /// type.
-    binders: Vec<Vec<Symbol>>,
+    binders: Vec<Binder>,
+    /// The lifetime of the reference that was just read, for the object behind it.
+    near: Option<(usize, Ty)>,
     /// A variable for each thing that was left out, in order.
     pub holes: Vec<Ty>,
     /// The type is read as it is written: how many of the holes it has met. See `written`.
@@ -30,6 +32,36 @@ pub struct TyParser<'a, 'w, W> {
 }
 
 type Res<T> = Result<T, Problem>;
+
+/// A `for<..>`, or something that binds lifetimes without one.
+struct Binder {
+    /// Those with a name, and for each one left out a name that is none.
+    names: Vec<Symbol>,
+    elides: Elides,
+    /// Those that its parameters name, each once.
+    inputs: Vec<u16>,
+}
+/// What a lifetime means that is left out.
+#[derive(Clone, Copy)]
+enum Elides {
+    /// What is around this says it.
+    Around,
+    /// In the parameters of a fn pointer or of `Fn(..)`: one more that is bound.
+    New,
+    /// In the result: the only one in the parameters.
+    Input(Option<u16>),
+}
+impl Binder {
+    fn new(names: Vec<Symbol>) -> Self {
+        Binder { names, elides: Elides::Around, inputs: Vec::new() }
+    }
+    fn end_of_params(&mut self) {
+        self.elides = Elides::Input(match self.inputs[..] {
+            [only] => Some(only),
+            _ => None,
+        });
+    }
+}
 
 impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     pub fn new(sol: &'a mut Solver<'w, W>, scope: ScopeId, tape: &'a Tape, at: u32) -> Self {
@@ -41,6 +73,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             half: false,
             in_expr: false,
             binders: Vec::new(),
+            near: None,
             holes: Vec::new(),
             is_written: None,
         }
@@ -155,21 +188,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             return erased;
         }
         let left_out = name.is_none_or(|n| self.sol.door.text(n) == "'_");
-        let mut found = None;
-        if left_out {
-            // In a `fn` type each one that is left out is bound by it.
-            if let Some(binder) = self.binders.last_mut() {
-                binder.push(Symbol(u32::MAX));
-                found = Some((0, binder.len() - 1));
-            }
-        } else {
-            for (depth, binder) in self.binders.iter().rev().enumerate() {
-                if let Some(i) = binder.iter().position(|n| Some(*n) == name) {
-                    found = Some((depth, i));
-                    break;
-                }
-            }
-        }
+        let found = if left_out { self.elided() } else { name.and_then(|name| self.bound(name)) };
         match found {
             None if self.is_written.is_some()
                 && !left_out
@@ -183,9 +202,35 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     _ => erased,
                 }
             }
-            Some((depth, i)) => self.sol.ty.mk(TermKind::Bound(depth as u16, i as u16), &[]),
+            Some((depth, i)) => self.sol.ty.mk(TermKind::Bound(depth, i), &[]),
             None => erased,
         }
+    }
+    /// The binder that says what a lifetime is that is left out here, how far outwards it is, and which of its
+    /// lifetimes that is.
+    fn elided(&mut self) -> Option<(u16, u16)> {
+        let (depth, binder) =
+            (0..).zip(self.binders.iter_mut().rev()).find(|(_, binder)| !matches!(binder.elides, Elides::Around))?;
+        let which = match binder.elides {
+            Elides::Input(only) => only?,
+            Elides::New | Elides::Around => {
+                binder.names.push(Symbol(u32::MAX));
+                let new = binder.names.len() as u16 - 1;
+                binder.inputs.push(new);
+                new
+            }
+        };
+        Some((depth, which))
+    }
+    fn bound(&mut self, name: Symbol) -> Option<(u16, u16)> {
+        let (depth, binder, which) = (0..).zip(self.binders.iter_mut().rev()).find_map(|(depth, binder)| {
+            let which = binder.names.iter().rposition(|other| *other == name)?;
+            Some((depth, binder, which as u16))
+        })?;
+        if matches!(binder.elides, Elides::New) && !binder.inputs.contains(&which) {
+            binder.inputs.push(which)
+        }
+        Some((depth, which))
     }
 
     pub fn ty(&mut self) -> Res<Ty> {
@@ -263,6 +308,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let outer = if double { Some(self.lifetime_left_out()) } else { None };
         let life = self.lifetime();
         let mutable = self.eat(Kind::Mut);
+        // `&'a (dyn Trait)` lives for `'a`, too.
+        let brackets = (self.at..).take_while(|at| self.tape.toks[*at].kind == Kind::OpenParen).count();
+        self.near = Some((self.at + brackets, life));
         let to = self.ty()?;
         let ty = self.sol.ty.mk(TermKind::Ref(mutability(mutable)), &[life, to]);
         Ok(match outer {
@@ -296,25 +344,38 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
     }
     /// `dyn Trait<..> + Send + 'a`; until edition 2021 the `dyn` may be missing.
     fn dyn_ty(&mut self) -> Res<Ty> {
+        let near = self.near.filter(|(at, _)| *at == self.at).map(|(_, lifetime)| lifetime);
         self.eat(Kind::Dyn);
         let mut parts = Vec::new();
         let mut autos = Vec::new();
-        let mut lifetime = self.sol.ty.plain.erased;
+        let mut lifetime = near.unwrap_or(self.sol.ty.plain.erased);
         loop {
             let paren = self.eat(Kind::OpenParen);
             if self.peek() == Kind::Lifetime {
                 let is_named = self.sol.door.text(self.tape.toks[self.at].sym) != "'_";
-                if self.is_written.is_some() && is_named {
+                lifetime = self.sol.ty.plain.erased;
+                if is_named {
                     lifetime = self.lifetime()
                 } else {
                     self.at += 1
                 }
             } else {
                 let names = self.for_lifetimes()?;
-                self.binders.push(names);
+                self.binders.push(Binder::new(names));
                 let read = self.trait_ref(None);
-                let count = self.end_binder();
-                let (of, args, assocs) = read?;
+                // All parts have the same lifetimes, counted from the arguments of the trait on.
+                let mut all = Vec::new();
+                if let Ok((_, args, assocs)) = &read {
+                    all.extend_from_slice(args);
+                    all.extend(assocs.iter().map(|assoc| assoc.2));
+                    all.extend(assocs.iter().flat_map(|assoc| &assoc.1));
+                }
+                let count = self.end_binder(&mut all);
+                let (of, mut args, mut assocs) = read?;
+                let mut all = all.into_iter();
+                args.iter_mut().zip(&mut all).for_each(|(to, ty)| *to = ty);
+                assocs.iter_mut().zip(&mut all).for_each(|(assoc, ty)| assoc.2 = ty);
+                assocs.iter_mut().flat_map(|assoc| &mut assoc.1).zip(all).for_each(|(to, ty)| *to = ty);
                 if self.sol.door.is_auto(of) {
                     autos.push(self.sol.ty.mk(TermKind::DynAuto(of), &[]))
                 } else {
@@ -363,11 +424,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         self.close_angle()?;
         Ok((ty, of))
     }
-    /// How many lifetimes the `for` binds that ends here.
-    fn end_binder(&mut self) -> u16 {
-        let binder = self.binders.pop().expect("pushed");
+    /// A `for` ends, around these types: they come back with its lifetimes in the order in which they stand in them, so
+    /// that two that differ in names are one. How many there are.
+    fn end_binder(&mut self, tys: &mut [Ty]) -> u16 {
+        self.binders.pop().expect("pushed");
         if self.sol.door.binds_lifetimes() {
-            binder.len() as u16
+            self.sol.ty.a.terms.in_order(tys)
         } else {
             0
         }
@@ -376,12 +438,8 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         if !self.sol.door.binds_lifetimes() {
             return self.sol.ty.plain.erased;
         }
-        match self.binders.last_mut() {
-            Some(binder) => {
-                binder.push(Symbol(u32::MAX));
-                let i = binder.len() as u16 - 1;
-                self.sol.ty.mk(TermKind::Bound(0, i), &[])
-            }
+        match self.elided() {
+            Some((depth, which)) => self.sol.ty.mk(TermKind::Bound(depth, which), &[]),
             None => self.sol.ty.plain.erased,
         }
     }
@@ -400,7 +458,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         }
         self.expect(Kind::Fn)?;
         self.expect(Kind::OpenParen)?;
-        self.binders.push(names);
+        self.binders.push(Binder { elides: Elides::New, ..Binder::new(names) });
         let mut variadic = false;
         let mut read = || -> Res<Vec<Ty>> {
             let mut tys = Vec::new();
@@ -418,11 +476,12 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 }
             }
             self.expect(Kind::CloseParen)?;
+            self.binders.last_mut().expect("pushed").end_of_params();
             tys.push(self.result()?);
             Ok(tys)
         };
-        let tys = read();
-        let count = self.end_binder();
+        let mut tys = read();
+        let count = self.end_binder(tys.as_deref_mut().unwrap_or_default());
         let header = FnHeader { abi: self.sol.door.global().text(&abi), safe, variadic };
         Ok(self.sol.ty.mk(TermKind::FnPointer(header, count), &tys?))
     }
@@ -712,7 +771,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                 }
             } else {
                 while kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
-                    args.push(self.sol.ty.plain.erased)
+                    args.push(self.lifetime_left_out())
                 }
                 let arg = if kinds.get(args.len()) == Some(&ParamKind::Const) {
                     self.constant(generics.const_type(from + args.len()), false)?
@@ -770,6 +829,10 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
         let mut assocs = Vec::new();
         if self.eat(Kind::OpenParen) {
             let mut params = Vec::new();
+            // Of `F: Fn(&u8)` nobody has begun a binder: there all is erased.
+            if let Some(binder) = self.binders.last_mut() {
+                binder.elides = Elides::New
+            }
             while self.peek() != Kind::CloseParen {
                 params.push(self.ty()?);
                 if !self.eat(Kind::Comma) {
@@ -778,6 +841,9 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
             }
             self.expect(Kind::CloseParen)?;
             args.push(self.sol.ty.make_tuple(&params));
+            if let Some(binder) = self.binders.last_mut() {
+                binder.end_of_params()
+            }
             let ret = self.result()?;
             let output = self.sol.trait_assoc(self.sol.lang.fn_once, 0);
             assocs.push((output, args.clone(), ret));
@@ -795,7 +861,7 @@ impl<'a, 'w, W: Door> TyParser<'a, 'w, W> {
                     }
                 } else {
                     while generics.kinds.get(args.len()) == Some(&ParamKind::Lifetime) {
-                        args.push(self.sol.ty.plain.erased)
+                        args.push(self.lifetime_left_out())
                     }
                     args.push(if generics.kinds.get(args.len()) == Some(&ParamKind::Const) {
                         self.constant(generics.const_type(args.len()), false)?

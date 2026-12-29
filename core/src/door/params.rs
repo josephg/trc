@@ -36,6 +36,24 @@ impl G {
             .type_params
             .get(a.bits(), || self.listed_params(false, &[self.adts[a].gt]))
     }
+    /// All parameters of a type as the new parts number them: its lifetimes, then those in today's rows.
+    pub(super) fn with_lifetimes(&self, a: AdtId, kinds: &[ParamKind]) -> Box<[ParamKind]> {
+        let lifetimes = std::iter::repeat_n(ParamKind::Lifetime, self.adt_lifes(a) as usize);
+        lifetimes.chain(kinds.iter().copied()).collect()
+    }
+    /// `Self` as the declaration of a type says it.
+    pub(super) fn declared_type(&self, a: AdtId) -> Term {
+        let w = &self.answers().terms;
+        let lifetimes = self.adt_lifes(a);
+        let mut l = vec![w.erased(); lifetimes as usize];
+        l.extend((lifetimes..lifetimes + self.adts[a].np).map(|n| w.make(Kind::Param(n), &[])));
+        w.make(Kind::Adt(ids::AdtId(a.bits())), &l)
+    }
+    pub(super) fn all_behind(&self, l: &mut [Scheme], lifetimes: u32) {
+        if lifetimes != 0 {
+            l.iter_mut().for_each(|x| *x = same(self.behind_lifetimes(x.erased, lifetimes)))
+        }
+    }
     pub(super) fn only_kinds(l: &[(u32, ParamKind)]) -> Box<[ParamKind]> {
         l.iter().map(|x| x.1).collect()
     }
