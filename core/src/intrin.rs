@@ -537,20 +537,6 @@ impl Fx<'_> {
             e
         })
     }
-    /// The pointer in a `NonNull<T>`, if that is one word.
-    pub(super) fn word_of(&self, t: Ty) -> Option<Ty> {
-        let t = self.sh(t);
-        if mods(t) != 0 {
-            return None;
-        }
-        let Lt::App(a, l) = self.lk(t) else { return None };
-        if !self.g.is_lang(a, La::NON_NULL) {
-            return None;
-        }
-        let x = self.sh(self.telem(l, 0));
-        let ptr = self.ptr_to(x, CPTR);
-        (!self.is_var(x) && self.cls(ptr) == Cls::Scalar).then_some(ptr)
-    }
     /// Fns of `NonNull<T>` and `Unique<T>` for a `T` with a size: they would be calls that put a word into memory and
     /// take it out again, and a step of a slice's iterator has ten. Where the type is not known yet, or has no size,
     /// they are called.

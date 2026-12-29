@@ -1,7 +1,7 @@
 //! Integers of 128 bits. They lie in memory like other aggregates; operators take them apart into two words and give
 //! two words back, `Way::Two`, low one first. What takes more than a few steps is a routine of the runtime.
 
-use crate::calls::Types;
+use crate::calls::CallAs;
 use crate::ir::{told, Op as Out, Ref};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
@@ -484,7 +484,7 @@ impl<T: Target> Pass<'_, T> {
         let first = self.w.b.gargs.len() as u32;
         self.w.b.gargs.push(self.k.unit);
         let target = self.generic(self.k.routines[routine as usize], first);
-        let (inst, way) = self.emit_to(target, ret, Types::IfNeeded, to)?;
+        let (inst, way) = self.emit_to(target, ret, CallAs::PLAIN, to)?;
         if let Some(kind) = kind {
             let token = self.fun.at.get(self.inst as usize).copied().unwrap_or(0);
             self.w.tell_at(inst, token, kind);

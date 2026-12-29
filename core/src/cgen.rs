@@ -56,30 +56,6 @@ impl Fx<'_> {
             self.g.len_of(t)
         }
     }
-    /// The length `n` of an array that a pattern takes apart, which has `k` elements, or as many with `exact`.
-    pub(super) fn known_len(&mut self, n: Len, k: u32, exact: bool, tk: u32) -> u32 {
-        let t = match n.get() {
-            Length::Number(n) => return n,
-            Length::Type(t) => t,
-        };
-        if exact && Self::ln_open(self.ln(n)) {
-            let v = self.g.val(t::USIZE, k as i64);
-            self.unify(t, v);
-        }
-        match self.ln(n).get() {
-            Length::Number(n) => n,
-            Length::Type(t) => fail(
-                tk,
-                if t.is_local() {
-                    "type annotations needed"
-                } else if matches!(self.g.itself(t), Some(Tk::Val(..))) {
-                    "unsupported: a pattern for an array of 2^31 or more elements"
-                } else {
-                    "cannot pattern-match on an array without a fixed length"
-                },
-            ),
-        }
-    }
     #[inline]
     pub(super) fn ln_open(n: Len) -> bool {
         n.ty().is_some_and(|t| t.is_local())
@@ -444,18 +420,6 @@ impl Fx<'_> {
         }
         let w = want(self);
         self.carg1(w, true)
-    }
-    /// The same for an expression, as an argument of a call.
-    pub(super) fn carg_expr(&mut self, of: Def, i: usize) -> Ty {
-        self.cargs = true;
-        if let Some((ty, _, end)) = self.bare(self.p) {
-            if matches!(self.g.tok(end).kind(), k::COMMA | k::RP) {
-                self.p = end;
-                return ty;
-            }
-        }
-        let w = self.carg_ty(of, i);
-        self.carg1(w, false)
     }
     fn carg1(&mut self, want: Ty, one: bool) -> Ty {
         let p = self.p;

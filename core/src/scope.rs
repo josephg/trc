@@ -166,10 +166,6 @@ impl<'g> Fx<'g> {
             Err(())
         }
     }
-    #[cold]
-    pub(super) fn private(&self, x: Def, sym: u32, tk: u32) -> ! {
-        crate::wording::private_item(self.g, x, sym, tk).raise()
-    }
     /// The same for what `sym` is in module `m`.
     #[cold]
     fn private_in(&self, m: ModId, sym: u32, ns: usize, tk: u32) -> ! {
@@ -216,87 +212,12 @@ impl<'g> Fx<'g> {
             .and_then(|i| self.b.at.iter().find(|a| a.i == i as u32));
         self.hidden_ty(a, at.map_or(self.p.saturating_sub(1), |a| a.tok))
     }
-    /// The same for the signature of fn `f`, which has types that are visible in fewer places than itself.
-    #[cold]
-    pub(super) fn see_sig(&self, f: FnId, tk: u32) {
-        let f = &self.g.fns[f];
-        for t in self.g.list(f.params) {
-            self.see_ty(*t, tk);
-        }
-        self.see_ty(f.ret, tk);
-    }
-    /// Use of field `f`: is it private, or its type?
-    #[inline]
-    pub(super) fn see_field(&self, f: &Field, tk: u32) {
-        if !self.g.sees_all(f.vis, self.module) {
-            self.see_field1(f, tk);
-        }
-    }
-    #[cold]
-    fn see_field1(&self, f: &Field, tk: u32) {
-        if !self.sees_at(self.g.real(f.vis.module()), tk) {
-            let g = self.g;
-            let name = if f.name < NKW {
-                f.name.to_string()
-            } else {
-                g.name(f.name).to_string()
-            };
-            let mut adts = g.all(&g.adts).map(|i| &g.adts[i]);
-            let of = adts.find(|a| g.fields.slice(a.f0, a.nf as usize).iter().any(|x| std::ptr::eq(x, f)));
-            let of = of.map_or("type `_`".into(), |a| format!("{} `{}`", crate::wording::adt_kind(a), g.name(a.name)));
-            fail(tk, format!("field `{name}` of {of} is private"));
-        }
-        self.see_ty(f.ty, tk);
-    }
-    /// The same for a field that a struct expression or pattern names: `rustc` looks at that after all bodies.
-    #[inline]
-    pub(super) fn see_named(&self, f: &Field, tk: u32) {
-        if !self.g.sees_all(f.vis, self.module) {
-            if let Err(e) = guard(|| self.see_field1(f, tk)) {
-                self.g.lasts.lock().unwrap().push(e);
-            }
-        }
-    }
     /// The module around `x`, for `super`.
     pub(super) fn up(&self, x: Def) -> Def {
         match self.g.up(x) {
             Def::NONE => fail(self.p - 1, "there are too many leading `super` keywords"),
             r => r,
         }
-    }
-    /// The last segment of a path in both namespaces. Of a value, the type of that name matters only before a `{`; most
-    /// have none, which takes a search of all globs to find out.
-    #[inline]
-    pub(super) fn both(&self, x: Def, sym: u32) -> P {
-        // A private constructor does not matter before a `{`.
-        let v = if dk(x) == d::MOD {
-            match self.inside_of(ModId::of(x), sym, 1) {
-                Ok(r) => {
-                    if self.of_older(x) {
-                        self.using(r, self.p - 1);
-                    }
-                    r
-                }
-                Err(_) => {
-                    if self.t().kind() == k::LC {
-                        Def::NONE
-                    } else {
-                        self.private_in(ModId::of(x), sym, 1, self.p - 1)
-                    }
-                }
-            }
-        } else {
-            self.member(x, sym, 1)
-        };
-        let ty = match self.t().kind() {
-            // `if name == names::A {`, with a type of that name that cannot be seen from here: the brace is that of the
-            // block.
-            k::LC if v.is_some() && dk(x) == d::MOD => self.inside_of(ModId::of(x), sym, 0).unwrap_or(Def::NONE),
-            k::LC => self.member(x, sym, 0),
-            _ if v.is_none() => self.member(x, sym, 0),
-            _ => Def::NONE,
-        };
-        P::Def(ty, v)
     }
     /// Like `G::first`. Primitive names get their own keys: they would otherwise miss everywhere, every time.
     #[inline]

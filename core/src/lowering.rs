@@ -9,7 +9,7 @@ use derust_body::problem::Missing;
 use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
+    CallBy as By, Callee, Class, Constants, Convention, Field, ForeignAbi, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
     Refused, Routine, Row, Tags, Tail, Target, Tells, Variant, Wanted,
 };
 use derust_traits::items::ParamKind;
@@ -22,6 +22,8 @@ mod closures;
 mod constness;
 #[path = "lowering/form.rs"]
 mod form;
+#[path = "lowering/made.rs"]
+mod made;
 #[path = "lowering/target.rs"]
 mod target;
 #[path = "lowering/unfold.rs"]
@@ -37,8 +39,8 @@ pub enum NotTaken {
     NotShown(crate::door::NotShown),
     /// The crate has no `core` with the items that the reader knows by their paths.
     NoCore,
-    /// It calls into C, or C calls it.
-    ForeignFn,
+    /// `extern "C" fn f(..)` with `...`, which reads its arguments one by one.
+    VariadicFn,
     /// A constant or `const fn` does what only the running program can. With the place of each.
     NotConst(Vec<(u32, Option<u16>, String)>),
     /// For wasm: the instructions come out with numbers of the wrong size.
@@ -85,7 +87,8 @@ impl NotTaken {
         }
     }
 }
-/// Unstable features whose rules are only in today's reader.
+/// Unstable features whose rules are only in today's reader. std has them on for a few of its bodies, and all the
+/// others must be read.
 const UNKNOWN_FEATURES: [&str; 10] = [
     "arbitrary_self_types_pointers",
     "extern_types",
@@ -172,15 +175,19 @@ impl<'g> Fx<'g> {
         let fun = &g.fns[f];
         self.can_be_read()?;
         let body = g.can_enter(f).map_err(NotTaken::NotShown)?;
-        if fun.cabi || fun.vari {
-            return Err(NotTaken::ForeignFn);
+        if fun.vari {
+            return Err(NotTaken::VariadicFn);
         }
         let mut core = self.core();
         let open = fun.body();
         let whose = Of { body, module: fun.module, open: Some(open) };
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
-        match says {
-            Some(says) => Unfolder::stub(g, &mut self.x, whose, open, params.len(), says, &mut core.text),
+        let made = match says {
+            Some(says) => Some(made::Made::panics(params.len(), says)),
+            None => g.made_body(f),
+        };
+        match made {
+            Some(made) => made.tokens(g, open, &mut core.text),
             None => Unfolder::unfold(g, &mut self.x, whose, open..g.behind_tree(open), params, &mut core.text)?,
         }
         self.written(core, body)
@@ -233,7 +240,9 @@ impl<'g> Fx<'g> {
         if g.pw != 8 {
             return Err(NotTaken::SmallAddresses);
         }
-        match UNKNOWN_FEATURES.into_iter().find(|name| !g.old.making && g.feature(name)) {
+        // What std turns on, its bodies may use: what is missing there is named one by one.
+        let is_unknown = |name: &&'static str| !g.old.making && g.feature(name);
+        match UNKNOWN_FEATURES.into_iter().find(is_unknown) {
             Some(feature) => Err(NotTaken::Feature(feature)),
             None => Ok(()),
         }
@@ -262,7 +271,7 @@ impl<'g> Fx<'g> {
     fn checked(&mut self, core: &mut Core<'g>, body: derust_body::items::BodyId) -> Result<(), NotTaken> {
         let g = self.g;
         let checked = core.reader.check_text(body, &mut core.text);
-        let later = checked.later.to_vec();
+        let mut later = checked.later.to_vec();
         match checked.verdict {
             lc::Verdict::Code(_) => {}
             lc::Verdict::Missing(what, at) => return Err(NotTaken::Lacks(what, at)),
@@ -287,6 +296,7 @@ impl<'g> Fx<'g> {
             &mut own
         };
         let reader = &core.reader;
+        later.iter_mut().for_each(|question| question.at = reader.place(question.at));
         for at in core.code.fns.iter_mut().flat_map(|f| &mut f.at) {
             *at = reader.place(*at);
         }
@@ -298,34 +308,15 @@ impl<'g> Fx<'g> {
         }
         let done = self
             .lower(lowerer, &core.code, row)
-            .and_then(|()| self.ask_later(&later))
             .map_err(|(why, detail)| NotTaken::Refused(why, detail));
-        if done.is_err() {
+        if done.is_ok() {
+            g.ask_later(&later);
+        } else {
             (self.opqs, self.gener) = before;
             self.pclos.clear();
             self.iconsts.clear();
         }
         done
-    }
-    /// Notes for `G::leaked` what shows when all opaque types are known.
-    fn ask_later(&mut self, questions: &[lc::AskLater]) -> Result<(), (Refused, String)> {
-        if questions.is_empty() {
-            return Ok(());
-        }
-        let g = self.g;
-        let mut types = crate::door::types::Types::new(g);
-        let mut leaks = vec![];
-        for question in questions {
-            let of = TraitId::at(question.of.0);
-            let ty = types
-                .of(question.ty, &mut |ty| self.with_items(ty))
-                .map_err(|why| (Refused::Type, format!("{why:?}")))?;
-            let bounds = self.env.iter().map(|b| Bound { tr: b.tr, args: self.norm(b.args, false) });
-            let bounds = bounds.filter(|b| !b.args.is_local()).collect();
-            leaks.push((question.at, of.into(), ty, bounds));
-        }
-        g.leaks.lock().unwrap().extend(leaks);
-        Ok(())
     }
     /// Writes the instructions of `code` into `b`, and those of its closures into theirs.
     fn lower(
@@ -346,6 +337,13 @@ impl<'g> Fx<'g> {
             code,
             params,
             ret,
+            convention: if self.b.win {
+                Convention::Windows
+            } else if self.b.cabi {
+                Convention::C
+            } else {
+                Convention::Rust
+            },
             unwinds: self.unw,
             overflow,
             checks_pointers: self.ub,
@@ -381,7 +379,7 @@ impl<'g> Fx<'g> {
         }
         Ok(())
     }
-    /// `ty` with what its associated types are, but for those of opaque types: see `Refused::KnownLate`.
+    /// `ty` with what its associated types are, but for those of opaque types: see `G::told_in_time`.
     fn with_items(&mut self, ty: Ty) -> Ty {
         if self.g.names_opaque_type(ty) {
             ty
@@ -431,10 +429,7 @@ impl Asked<'_, '_> {
             self.detail = format!("{why:?}");
             Refused::Type
         })?;
-        if self.fx.g.is_known_late(ty) {
-            return Err(Refused::KnownLate);
-        }
-        Ok(ty)
+        Ok(self.fx.g.told_in_time(ty))
     }
 }
 fn out(ty: Ty) -> li::Ty {

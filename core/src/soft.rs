@@ -39,103 +39,6 @@ pub fn round(m: u128, e: i32, more: bool, (p, x): (u32, u32)) -> u128 {
     };
     r.min(((1 << x) - 1) << (p - 1))
 }
-/// Digits `1.5e-3`, without a sign, as the nearest float.
-pub fn parse(s: &str, f: (u32, u32)) -> u128 {
-    let (a, e) = s.split_once(['e', 'E']).unwrap_or((s, "0"));
-    let e: i64 = {
-        let v = e
-            .trim_start_matches(['+', '-'])
-            .bytes()
-            .fold(0i64, |v, c| (v * 10 + (c - b'0') as i64).min(1 << 40));
-        if e.starts_with('-') {
-            -v
-        } else {
-            v
-        }
-    };
-    let (mut n, mut e, mut point) = (vec![0u32], e, false);
-    let mul = |n: &mut Vec<u32>, by: u32, plus: u32| {
-        let mut c = plus as u64;
-        for x in n.iter_mut() {
-            c += *x as u64 * by as u64;
-            *x = c as u32;
-            c >>= 32;
-        }
-        if c != 0 {
-            n.push(c as u32);
-        }
-    };
-    for c in a.bytes() {
-        if c == b'.' {
-            point = true;
-        } else {
-            mul(&mut n, 10, (c - b'0') as u32);
-            e -= point as i64;
-        }
-    }
-    let bits = |n: &[u32]| {
-        n.len() as i64 * 32
-            - n.iter().rev().take_while(|x| **x == 0).count() as i64 * 32
-            - n.iter().rev().find(|x| **x != 0).map_or(0, |x| x.leading_zeros()) as i64
-    };
-    let size = bits(&n);
-    if size == 0 {
-        return 0;
-    }
-    // Out of reach whatever the digits are.
-    if e + size / 3 > 6000 {
-        return ((1 << f.1) - 1) << (f.0 - 1);
-    }
-    if e + size / 3 < -6000 {
-        return 0;
-    }
-    let mut d = vec![1u32];
-    let l = if e < 0 { &mut d } else { &mut n };
-    for _ in 0..e.unsigned_abs() {
-        mul(l, 10, 0);
-    }
-    // `n / d` with `p + 3` digits or so, one after the other.
-    let shift = |n: &mut Vec<u32>, by: i64| {
-        let z = n.len();
-        for _ in 0..by % 32 {
-            let mut c = 0;
-            for x in n.iter_mut() {
-                (*x, c) = (*x << 1 | c, *x >> 31);
-            }
-            if c != 0 {
-                n.push(c);
-            }
-        }
-        debug_assert!(n.len() <= z + 1);
-        n.splice(0..0, vec![0; (by / 32) as usize]);
-    };
-    let k = f.0 as i64 + 3 - bits(&n) + bits(&d);
-    shift(if k >= 0 { &mut n } else { &mut d }, k.abs());
-    let digits = f.0 as i64 + 4;
-    shift(&mut d, digits);
-    let z = n.len().max(d.len());
-    n.resize(z, 0);
-    d.resize(z, 0);
-    let mut q = 0u128;
-    for _ in 0..digits {
-        let mut c = 0;
-        for x in d.iter_mut().rev() {
-            (*x, c) = (*x >> 1 | c << 31, *x & 1);
-        }
-        let less = n.iter().rev().cmp(d.iter().rev()).is_lt();
-        q = q << 1 | !less as u128;
-        if !less {
-            let mut c = false;
-            for (x, y) in n.iter_mut().zip(&d) {
-                let (v, a) = x.overflowing_sub(*y);
-                let (v, b) = v.overflowing_sub(c as u32);
-                *x = v;
-                c = a | b;
-            }
-        }
-    }
-    round(q, -k as i32, n.iter().any(|x| *x != 0), f)
-}
 /// An `f64` as the bits of an `f16`.
 pub fn half_of(v: f64) -> i64 {
     convert(v.to_bits() as u128, (53, 11), HALF) as i64
@@ -339,25 +242,6 @@ pub fn quads(o: Op, a: u128, b: u128) -> bool {
 }
 
 impl Fx<'_> {
-    /// A literal of which `f32: From<_>` is asked is an `f32`, as it was before `f16` could be meant, too.
-    #[cold]
-    pub(super) fn single(&mut self) {
-        for i in 0..self.pending.len() {
-            let o = self.pending[i];
-            if !o.tr.is_trait() {
-                continue;
-            }
-            let x = &self.g.traits[o.tr.expect_trait()];
-            if x.np != 1 && x.np != 2 || !self.g.in_core(x.module) || !matches!(self.g.name(x.name), "From" | "Into") {
-                continue;
-            }
-            let (a, b) = self.pair(o.args);
-            let (to, from) = if self.g.name(x.name) == "From" { (a, b) } else { (b, a) };
-            if self.sh(to) == t::F32 && matches!(self.lk_any(self.sh(from)), Lt::FloatVar) {
-                self.unify(from, t::F32);
-            }
-        }
-    }
     /// The name `f16` or `f128` before here as a type.
     #[cold]
     pub(super) fn odd_float(&self, m: ModId, sym: u32) -> Def {
@@ -411,21 +295,6 @@ impl Fx<'_> {
             }
         }
     }
-    /// `a o b` for two `f16`.
-    #[cold]
-    pub(super) fn half_op(&mut self, o: Op, a: Ref, b: Ref) -> Ref {
-        if let (Some(x), Some(y)) = (self.b.cval(a), self.b.cval(b)) {
-            return self.imm(fold(o, x, y, KF16).unwrap());
-        }
-        let x = self.half_up(a);
-        let y = if a == b { x } else { self.half_up(b) };
-        let r = self.bin(o, t::F32, x, y);
-        if o.is_comparison() {
-            r
-        } else {
-            self.half_down(r)
-        }
-    }
     /// One of `un`: by way of `f32`, which is exact enough also for the root.
     #[cold]
     pub(super) fn half_un(&mut self, w: u32, a: Ref) -> Ref {
@@ -436,11 +305,6 @@ impl Fx<'_> {
         let x = self.half_up(a);
         let r = self.funary(w as u8, t::F32, x);
         self.half_down(r)
-    }
-    #[cold]
-    pub(super) fn half_neg(&mut self, a: Ref) -> Ref {
-        let m = self.imm(0x8000);
-        self.bin(op::XOR, t::U16, a, m)
     }
     #[cold]
     pub(super) fn quad_op(&mut self, o: Op, l: E, r: E) -> E {
@@ -463,89 +327,6 @@ impl Fx<'_> {
             t::F128,
         )
     }
-    #[cold]
-    pub(super) fn quad_cmp(&mut self, o: Op, a: (Ref, Ref), b: (Ref, Ref)) -> Ref {
-        if let (Some(x), Some(y)) = (self.wval(a), self.wval(b)) {
-            return self.imm(quads(o, x, y) as i64);
-        }
-        let l = [a, b].map(|x| E::new(t::F128, F(x.0, x.1)));
-        let e = self.soft(
-            match o {
-                op::EQ => "qeq",
-                op::NE => "qne",
-                op::LT => "qlt",
-                op::GT => "qgt",
-                op::LE => "qle",
-                _ => "qge",
-            },
-            &l,
-            t::BOOL,
-        );
-        self.s(e)
-    }
-    /// A cast from or to one of them.
-    #[cold]
-    pub(super) fn soft_cast(&mut self, e: E, from: Ty, to: Ty) -> E {
-        let from = if from.is_local() && matches!(self.lk_any(from), Lt::FloatVar) {
-            self.must(if from_lit(self, e) { to } else { t::F64 }, from);
-            self.sh(from)
-        } else {
-            from
-        };
-        if from == to {
-            return e;
-        }
-        if self.is_var(from) && !matches!(self.lk_any(from), Lt::IntVar) {
-            self.err("type annotations needed");
-        }
-        let int = is_int(from) || from.is_local();
-        if !(int || is_float(from)) || !(is_int(to) || is_float(to)) {
-            return self.bad_cast(from, to);
-        }
-        let one = |s: &mut Self, n: &str, e: E, t: Ty| s.soft(n, &[e], t);
-        match (from, to) {
-            (t::F16, t::F128) => one(self, "h2q", e, to),
-            (t::F16, _) => {
-                let a = self.s(e);
-                let a = self.half_up(a);
-                self.cast(E::new(t::F32, S(a)), to)
-            }
-            (t::F128, t::F16) => one(self, "q2h", e, to),
-            (t::F128, t::F32) => one(self, "q2s", e, to),
-            (t::F128, t::F64) => one(self, "q2d", e, to),
-            (t::F128, _) => {
-                let n = format!("q2{}", self.g.tyname(to));
-                one(self, &n, e, to)
-            }
-            (t::F64, t::F16) => {
-                let a = self.s(e);
-                if let Some(v) = self.b.cval(a) {
-                    return E::new(to, S(self.imm(fcast(v, KF64, KF16))));
-                }
-                one(self, "d2h", e, to)
-            }
-            (_, t::F16) => {
-                let e = self.cast(e, t::F32);
-                let a = self.s(e);
-                E::new(to, S(self.half_down(a)))
-            }
-            (t::F32, _) => one(self, "s2q", e, to),
-            (t::F64, _) => one(self, "d2q", e, to),
-            _ => {
-                let sg = !is_int(from) || is_signed(from);
-                let e = self.cast(e, if sg { t::I128 } else { t::U128 });
-                one(self, if sg { "i2q" } else { "u2q" }, e, to)
-            }
-        }
-    }
-}
-/// A literal takes the type it is cast to.
-fn from_lit(s: &Fx, e: E) -> bool {
-    let S(mut l) = e.v() else { return false };
-    while rk(l) == TMP && s.b.insts[ri(l)].op() == op::NEG {
-        l = s.b.insts[ri(l)].a;
-    }
-    rk(l) == TMP && s.b.insts[ri(l)].op() == op::FCONST
 }
 #[test]
 fn numbers() {

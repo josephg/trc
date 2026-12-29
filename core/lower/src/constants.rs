@@ -1,6 +1,6 @@
 //! Constants: as operands, and those that a reference leads to and that live for ever.
 
-use crate::calls::Types;
+use crate::calls::CallAs;
 use crate::ir::{self, Body, Op as Out, Ref, Ty};
 use crate::lower::{operator_of, wrapped, wrapping, Changed, Pass, Res, FLOAT};
 use crate::places::{Place, Spot, Value, Way};
@@ -199,6 +199,7 @@ impl<T: Target> Pass<'_, T> {
             code: self.code,
             fun: self.fun,
             id: self.id,
+            convention: crate::Convention::Rust,
             ret: None,
             ret_at: None,
             env: None,
@@ -295,7 +296,7 @@ impl<T: Target> Pass<'_, T> {
                 }
                 let target = self.named(callee, *args, id)?;
                 let to = (row.class == Class::Memory).then(|| (self.w.new_memory(row.ty), 0));
-                self.emit_to(target, id, Types::IfNeeded, to)?.1
+                self.emit_to(target, id, CallAs::PLAIN, to)?.1
             }
             Const::Field { of, field } => {
                 let value = self.constant(*of)?;

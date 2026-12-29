@@ -236,79 +236,6 @@ impl<'g> Fx<'g> {
             self.b.params.push(l | PM_LO << 30);
         }
     }
-    /// Reads the parameters of the fn at the cursor, and gives them their names.
-    #[inline(always)]
-    fn bind_params(&mut self, fun: &Func, ptys: &[Ty], pls: &[V]) {
-        let g = self.g;
-        for i in 0..fun.params.len() {
-            while self.t() == k::HASH {
-                self.param_attrs(u32::MAX);
-            }
-            let ty = ptys[i as usize];
-            let v = pls[i as usize];
-            if i == 0 && fun.has_self {
-                while self.t() != kw(s::SELF) {
-                    self.p += 1;
-                }
-                let n = self.bsym(self.p, s::SELF);
-                self.bound_at = self.p;
-                while self.t() != k::COMMA && self.t() != k::RP {
-                    self.p = match self.t().kind() {
-                        k::LT | k::SHL => g.skip_angles(self.p),
-                        k::LP | k::LB | k::NTO => self.p + self.t().payload() + 1,
-                        _ => self.p + 1,
-                    };
-                }
-                self.push_var(n, ty, v);
-                if self.dr {
-                    self.declare(ty, v, true);
-                }
-                self.eat(k::COMMA);
-                continue;
-            }
-            let q = if self.t() == kw(s::MUT) { self.p + 1 } else { self.p };
-            if self.dr {
-                self.declare(ty, v, true);
-            }
-            let nt = g.tok(q);
-            let anon = g.tok(q + 1) != k::COLON && fun.of_trait().is_some() && self.unnamed();
-            if anon {
-            } else if nt.kind() == k::IDENT && g.tok(q + 1) == k::COLON && self.binds(nt.payload()) {
-                if q == self.p {
-                    self.bound_alone(q, nt.payload(), ty);
-                }
-                let n = self.bsym(q, nt.payload());
-                self.bound_at = q;
-                self.push_var(n, ty, v);
-                self.p = q;
-            } else {
-                self.bind_base = self.undo.len();
-                let q = self.p;
-                let (b0, k0) = (self.pends(), self.pn.len());
-                self.pat1(E::new(ty, v), 0, 0);
-                self.irrefutable(ty, k0, q, exh::PARAM);
-                self.matched(b0);
-                if self.t() != k::COLON {
-                    self.err("expected `:`");
-                }
-                self.p = q;
-            }
-            if !anon {
-                self.skip_to(k::COLON);
-            }
-            while self.p < fun.sig + g.tok(fun.sig).payload() && self.t() != k::COMMA {
-                if matches!(self.t().kind(), k::LP | k::LB) {
-                    self.p += self.t().payload();
-                }
-                if self.at_lt(0) {
-                    self.p = self.g.skip_angles(self.p);
-                } else {
-                    self.p += 1;
-                }
-            }
-            self.p += 1;
-        }
-    }
     /// The library is made without checks for overflow, as that which comes with rustc, whatever the program is made
     /// with. Those of its fns and closures that have `#[rustc_inherit_overflow_checks]`, such as `pow` and `+` as a
     /// method, do as the program does. Is it missing before the item whose name is before `q`?
@@ -389,13 +316,6 @@ impl<'g> Fx<'g> {
                     && crate::collect::fn_attr(self.g, f, "rustc_do_not_const_check").is_some()),
         );
         (self.p, self.module, self.self_ty, self.ret) = (fun.sig + 1, fun.module, me, fret);
-        if fun.opaques.is_some() {
-            self.ret = self.hide(f);
-            if !self.defs.is_empty() && ptys.iter().any(|t| g.hasj(*t)) {
-                nptys = ptys.iter().map(|t| self.nz(*t)).collect();
-                ptys = &nptys;
-            }
-        }
         self.b.ret = fret;
         (self.b.cabi, self.b.win) = (fun.cabi, fun.win);
         self.b.track = fun.track;
@@ -438,47 +358,12 @@ impl<'g> Fx<'g> {
         if fun.cabi && !fun.win && !fun.derived() {
             self.c_vectors(ptys, fret, fun.sig - 1, false);
         }
-        if !self.thunk && !fun.derived() {
-            self.text_of_body(f);
-            return self.finish();
-        }
-        let pls = self.params(ptys, fret, fun.cabi);
         if self.thunk {
+            let pls = self.params(ptys, fret, fun.cabi);
             return self.pass_on(f, ptys, pls);
         }
-        if fun.derived() {
-            let l: Vec<Ty> = ptys.to_vec();
-            match fun.code.get() {
-                FnCode::Constructor(x) => self.ctor_body(x, fret, &l, &pls),
-                FnCode::Start(_) => {
-                    let l: Vec<E> = l.iter().zip(&pls).map(|(t, v)| E::new(*t, *v)).collect();
-                    if g.testing.peek() {
-                        self.tests(&l);
-                    } else if g.procmac.peek() {
-                        self.macros(&l);
-                    } else {
-                        self.start(&l);
-                    }
-                }
-                FnCode::NoAlloc => self.ret_(Self::unit()),
-                FnCode::Alloc(which) => self.galloc_body(which, &l, &pls),
-                _ => self.derived(f, &l, &pls),
-            }
-            self.pls = pls;
-            return self.finish();
-        }
-        unreachable!("a body with a text was read")
-    }
-    /// May what the `let` at `at` declares, an array of very many elements, be as big as it is?
-    #[cold]
-    pub(super) fn too_big(&mut self, at: u32) {
-        self.huge = false;
-        let Some(ty) = self.vars.last().map(|v| self.norm(v.ty(), true)) else {
-            return;
-        };
-        if self.conc(ty) {
-            crate::glob::moved(0, || at + 1, || self.g.layout(ty));
-        }
+        self.text_of_body(f);
+        self.finish()
     }
     /// Has `t` nothing to drop but what is bounded by `Destruct`? Whether that is `[const]` is not looked at.
     fn const_drop(&self, t: Ty) -> bool {
@@ -582,59 +467,6 @@ impl<'g> Fx<'g> {
         if let Some(first) = errors.next() {
             self.others = errors.collect();
             first.raise();
-        }
-    }
-    /// Rejects a provided body that has a value of type `Self`, or passes `Self` as a type argument, though it may not
-    /// be `Sized`.
-    #[inline(never)]
-    pub(super) fn check_unsized(&self, tk: u32) {
-        let g = self.g;
-        let holds = |t: Ty| {
-            let t = self.norm(t, true);
-            g.holds_self(t, true)
-        };
-        // `Self` itself may go where the callee takes it.
-        let calls = self.b.gcalls.iter().any(|&(f, a, n)| {
-            let f = f.expect_fn();
-            let own = (g.fns[f].of_trait().is_some() && !g.fns[f].sized) as u32;
-            (own..n).any(|i| {
-                let t = self.b.gargs[(a + i) as usize];
-                holds(t) && !(self.norm(t, true) == t::PARAM0 && i < 64 && self.relaxed_of(f) >> i & 1 != 0)
-            })
-        });
-        if calls || self.b.locals.iter().any(|l| holds(l.ty)) {
-            fail(tk, "the size for values of type `Self` cannot be known at compilation time");
-        }
-    }
-    /// Rejects a body that has a value whose type is a parameter that may have no size.
-    #[inline(never)]
-    fn check_values(&mut self, tk: u32) {
-        // Each variable is told where it is named.
-        let named: Vec<NamedValue> = self.named_values.drain(..).collect();
-        for NamedValue { tok, ty } in named {
-            let ty = self.norm(ty, true);
-            let told = if mods(ty) == 0 {
-                guard(|| self.check_value(ty, tok)).err()
-            } else {
-                None
-            };
-            self.others.extend(told);
-        }
-        if !self.others.is_empty() {
-            self.others.remove(0).raise();
-        }
-        for i in 0..self.b.locals.len() {
-            if self.unsz && self.b.params.iter().any(|p| (p & 0x3fff_ffff) as usize == i) {
-                continue;
-            }
-            let mut t = self.b.locals[i].ty;
-            if t < t::PARAM0 || t == Ty::NONE || mods(t) != 0 {
-                continue;
-            }
-            if t.is_local() {
-                t = self.norm(t, true);
-            }
-            self.check_value(t, tk);
         }
     }
     /// The same for the type `t` of a value.

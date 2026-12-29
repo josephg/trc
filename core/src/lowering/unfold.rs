@@ -75,20 +75,6 @@ impl<'a, 'g> Unfolder<'a, 'g> {
         Ok(())
     }
 
-    /// In place of a body with so many parameters: `{ panic("..") }`, all at token `q`.
-    pub(super) fn stub(g: &'g G, x: &'a mut X<'g>, whose: Of, q: u32, params: usize, says: &str, text: &'a mut Text) {
-        *text = Text::default();
-        let mut unfolder =
-            Unfolder { g, x, whose, text, marks: Marks::default(), cuts: 0, other_names: false };
-        for _ in 0..params {
-            unfolder.sign(Kind::Underscore, q);
-            unfolder.sign(Kind::End, q);
-        }
-        std::mem::swap(&mut unfolder.text.toks, &mut unfolder.text.params);
-        unfolder.sign(Kind::OpenBrace, q);
-        unfolder.panic(q, says);
-        unfolder.sign(Kind::CloseBrace, q);
-    }
     fn push(&mut self, kind: Kind, sym: Symbol, at: u32) {
         self.text.toks.push(Tok { kind, mark: NO_MARK, at, sym });
     }

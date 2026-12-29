@@ -2,9 +2,9 @@
 use super::*;
 use crate::calls::ABIS;
 
-const FOREIGN: u8 = 1;
+pub const FOREIGN: u8 = 1;
 const UNSAFE: u8 = 2;
-const VARIADIC: u8 = 4;
+pub const VARIADIC: u8 = 4;
 /// What today's marks of a fn pointer say: the three above, and in the bits behind them the ABI by its number.
 fn header(w: &Global, marks: u8) -> FnHeader {
     let abi = if marks & FOREIGN == 0 {

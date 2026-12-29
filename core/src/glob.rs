@@ -149,14 +149,6 @@ pub const fn mkdef(k: u32, i: u32) -> Def {
 pub const fn dk(x: Def) -> u32 {
     x.kind()
 }
-/// What `Name {` means where `Name` is type `td` and value `vd`: types count, and variants are both.
-pub fn braced(td: Def, vd: Def) -> Def {
-    if dk(td) == d::VARIANT || dk(vd) == d::VARIANT && td.is_some() {
-        td
-    } else {
-        vd
-    }
-}
 #[inline(always)]
 pub const fn di(x: Def) -> usize {
     x.number() as usize

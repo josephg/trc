@@ -145,12 +145,6 @@ impl<'g> Fx<'g> {
             crate::wording::wrong_count(tk, "trait", "", "lifetime", (takes, takes), 0).raise();
         }
     }
-    /// Is the lifetime at the cursor written `'r#name`? The lexer does not say.
-    #[cold]
-    pub(super) fn raw_life(&self) -> bool {
-        let q = self.g.srcpos(self.p);
-        self.g.src[self.g.offset(q)..].starts_with(b"'r#")
-    }
     /// Skips `for<'a>`: lifetimes are not checked.
     /// Reads a lifetime.
     #[inline(never)]

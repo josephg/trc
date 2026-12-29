@@ -19,16 +19,6 @@ pub(super) const ASSIGNS: [La; 10] = [
     La::BITOR_A,
 ];
 
-/// What a value of a builtin type is, as an operand.
-#[derive(Clone, Copy, PartialEq)]
-enum Operand {
-    Number,
-    /// A literal whose type is still open.
-    Literal,
-    /// `char`, `bool` or a raw pointer.
-    Other,
-}
-
 /// A type with this many references around it.
 struct Lent {
     times: usize,
@@ -50,31 +40,6 @@ enum Operator {
 }
 
 impl Fx<'_> {
-    /// The trait of the operator `sign`.
-    fn trait_of_sign(&self, sign: u32) -> Option<TraitId> {
-        let at = |from: u32, list: &[La]| list.get(sign.checked_sub(from)? as usize).map(|la| self.lang_tr(*la));
-        match sign {
-            k::EQEQ | k::NE => Some(self.lang_tr(La::EQ)),
-            k::LT | k::GT | k::LE | k::GE => Some(self.lang_tr(La::PARTIAL_ORD)),
-            _ if (k::MULEQ..=k::OREQ).contains(&sign) => at(k::MULEQ, &ASSIGNS),
-            _ => at(k::STAR, &SIGNS),
-        }
-    }
-    fn operand_of(&self, ty: Ty) -> Option<Operand> {
-        let ty = self.sh(ty);
-        if self.der(ty).0 > MUTREF {
-            return Some(Operand::Other);
-        }
-        if ty.is_local() {
-            let is_literal = mods(ty) == 0 && matches!(self.lk(ty), Lt::IntVar | Lt::FloatVar);
-            return is_literal.then_some(Operand::Literal);
-        }
-        if is_int(ty) || is_float(ty) {
-            Some(Operand::Number)
-        } else {
-            (ty == t::CHAR || ty == t::BOOL).then_some(Operand::Other)
-        }
-    }
     /// An operator of the language takes two numbers of one kind.
     fn kind_of_number(&self, ty: Ty) -> Option<Operator> {
         let ty = self.sh(ty);
@@ -83,96 +48,6 @@ impl Fx<'_> {
             Some(Operator::OfIntegers)
         } else {
             (is_float(ty) || is_open(Lt::FloatVar)).then_some(Operator::OfFloats)
-        }
-    }
-    /// `left` and `right` are the operands of the operator at `sign`, whose right side ends at the cursor, but are not
-    /// of one type.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn unlike_left(&mut self, left: Ty, right: Ty, sign: u32) {
-        let g = self.g;
-        let place = crate::spans::right_operand(g, self.p, sign);
-        let Err(mut e) = guard(|| self.must(left, right)) else {
-            return;
-        };
-        if e.msg != "mismatched types" {
-            e.raise();
-        }
-        e.tok = place;
-        e = e.marking(Extent::UpTo(self.p.max(place + 1)));
-        let at = place - 1;
-        let sign = g.tok(at);
-        let is_comparison = matches!(sign, k::EQEQ | k::NE | k::LT | k::GT | k::LE | k::GE);
-        let kinds = (self.operand_of(left), self.operand_of(right));
-        let (Some(of_left), Some(of_right), Some(tr)) = (kinds.0, kinds.1, self.trait_of_sign(sign)) else {
-            e.raise()
-        };
-        if is_comparison && of_left != Operand::Literal {
-            match Asserted::at(g, place) {
-                Some(Asserted::Argument(tok)) => CompileError { tok, ..e }.marking(Extent::Expr).raise(),
-                Some(Asserted::Call(call)) => {
-                    let label = format!("expected because this is `{}`", self.tn(left));
-                    e.beside(call, Extent::Expr, label).raise()
-                }
-                None => e.raise(),
-            }
-        }
-        let (me, other) = (self.tn(left), self.tn(right));
-        if of_left == Operand::Other && !is_comparison {
-            let sign = g.tok_text(sign);
-            crate::wording::no_operator(g, at, tr, &sign, &me, &[other]).raise();
-        }
-        let mut no_impl = g.unmet_error(Written::at(at), tr, &me, &[other.clone()]);
-        let known = self.norm(left, false);
-        if !known.is_local() {
-            no_impl = no_impl.about(known);
-        }
-        if is_float(self.sh(left)) && of_right == Operand::Literal && g.tok(place).kind() == k::INT {
-            no_impl = no_impl.remark(Remark {
-                level: "help",
-                text: "consider using a floating-point literal by writing it with `.0`".into(),
-                ways: vec![vec![Edit::behind(place, ".0")]],
-                applicability: Applicability::MaybeIncorrect,
-                ..Remark::default()
-            });
-        }
-        if sign == k::PLUS {
-            match (&me[..], &other[..]) {
-                ("{integer}", "{float}") => no_impl.msg = "cannot add a float to an integer".into(),
-                ("{float}", "{integer}") => no_impl.msg = "cannot add an integer to a float".into(),
-                _ => {}
-            }
-        }
-        // rustc takes such an operator for that of the language, and only then looks for an impl.
-        let mut plain = e.clone();
-        if let Some(more) = &mut plain.more {
-            more.wanted = None;
-        }
-        if is_comparison {
-            self.others.push(plain);
-        } else if self.kind_of_number(left) == self.kind_of_number(right) {
-            // A literal has its type only from what is wanted here.
-            let start = crate::spans::left_operand(g, at);
-            if start + 1 == at && g.tok(start).kind() == k::INT && self.has_no_suffix(start) {
-                e.tok = start;
-                e.raise();
-            }
-            self.others.push(no_impl);
-            self.right_operand = Some(Misfit { at: place, wanted: left });
-            plain.raise();
-        }
-        no_impl.raise()
-    }
-    /// The operator before the right side that ends at the cursor has two operands of type `ty`, which it does not
-    /// take.
-    #[cold]
-    pub(super) fn no_operator_for(&mut self, ty: Ty, sign: u32) -> ! {
-        let g = self.g;
-        let at = crate::spans::right_operand(g, self.p, sign) - 1;
-        let me = self.tn(ty);
-        match self.trait_of_sign(g.tok(at)) {
-            Some(tr) => crate::wording::no_operator(g, at, tr, &g.tok_text(g.tok(at)), &me, &[me.clone()]).raise(),
-            None => self.err(format!("this operator takes numbers, and has no implementation for `{me}`")),
         }
     }
     /// `e`, about a bound of the impls that were looked at, with what these impls are needed for.
@@ -326,13 +201,6 @@ impl Fx<'_> {
         }
         e.raise()
     }
-    /// Is the number at `at` written without its type?
-    fn has_no_suffix(&self, at: u32) -> bool {
-        let g = self.g;
-        let start = g.offset(g.srcpos(at));
-        let text = &g.src[start..start + g.text_len(at)];
-        text.iter().all(|c| c.is_ascii_digit() || *c == b'_')
-    }
     /// A string that is written there lives as long as the program, and rustc says so.
     pub(super) fn name_with_static(&self, ty: Ty, at: u32) -> String {
         let name = self.tn(ty);
@@ -432,103 +300,6 @@ impl Fx<'_> {
             e = e.remark(implementers);
         }
         e.note(format!("required for `{indexed}` to implement `Index<{name}>`")).raise()
-    }
-    /// `a[-1]`: the number at `at` is the index of a value of type `container`.
-    #[cold]
-    pub(super) fn negative_index(&self, container: Ty, at: u32) -> ! {
-        let g = self.g;
-        let name = match self.lk_any(container) {
-            Lt::Array(el, _) => format!("[{}]", self.tn(el)),
-            _ => self.tn(container),
-        };
-        let start = crate::attr::start_of(g, at - 2);
-        let value: String = {
-            let mut text = String::new();
-            g.write_text(start, at - 2, &mut text);
-            text
-        };
-        CompileError::new(at - 1, format!("negative integers cannot be used to index on a `{name}`"))
-            .marking(Extent::UpTo(at + 1))
-            .label(format!("cannot use a negative integer for indexing on `{name}`"))
-            .remark(Remark {
-                level: "help",
-                text: format!("to access an element starting from the end of the `{name}`, compute the index"),
-                ways: vec![vec![Edit { from: at - 1, to: at - 1, is_behind: false, with: format!("{value}.len() ") }]],
-                applicability: Applicability::MachineApplicable,
-                ..Remark::default()
-            })
-            .raise()
-    }
-    /// `msg`: the closure at or around `tk` has `given` parameters where `wanted` are.
-    #[cold]
-    pub(super) fn wrong_number_of_parameters(&self, tk: u32, wanted: usize, given: usize, msg: String) -> ! {
-        let g = self.g;
-        let count = |n: usize| format!("{n} argument{}", if n == 1 { "" } else { "s" });
-        let is_start = |q: &u32| matches!(g.tok(*q), k::OR | k::OROR);
-        let e = CompileError::new(tk, msg);
-        let Some(start) = (tk.saturating_sub(64).max(1)..=tk + 1).rev().find(is_start) else {
-            e.raise()
-        };
-        // The first `|` of the two.
-        let first = (start.saturating_sub(64).max(1)..start).rev().find(is_start);
-        let start = match first {
-            Some(first) if g.tok(start) == k::OR && matches!(g.tok(first - 1), k::LP | k::COMMA | k::EQ) => first,
-            _ => start,
-        };
-        if start >= crate::X0 {
-            e.raise();
-        }
-        let behind = if g.tok(start) == k::OROR {
-            start + 1
-        } else {
-            (start + 1..).find(|q| g.tok(*q) == k::OR).unwrap() + 1
-        };
-        let takes = format!("takes {}", count(given));
-        // rustc marks the call of a method, but the closure that is given to a fn.
-        let open = g.tok(start - 1).kind() == k::LP && g.tok(start - 2).kind() == k::IDENT;
-        let is_method = open && g.tok(start - 3) == k::DOT;
-        let label = format!("expected closure that takes {}", count(wanted));
-        let at = match (is_method, open) {
-            (true, _) => start - 2,
-            (_, true) => crate::spans::path_start(g, start - 2),
-            _ => start,
-        };
-        let mut e = CompileError { tok: at, ..e }
-            .label(label)
-            .beside(start, Extent::UpTo(behind), takes);
-        e = e.marking(match (is_method, open) {
-            (true, _) => Extent::Token,
-            (_, true) => Extent::UpTo(g.behind_tree(start - 1)),
-            _ => Extent::Expr,
-        });
-        if given == 0 && wanted != 0 {
-            let names = vec!["_"; wanted].join(", ");
-            let plural = if wanted == 1 { "" } else { "s" };
-            e = e.remark(Remark {
-                level: "help",
-                text: format!("consider changing the closure to take and ignore the expected argument{plural}"),
-                ways: vec![vec![Edit { from: start, to: start + 1, is_behind: false, with: format!("|{names}|") }]],
-                applicability: Applicability::MachineApplicable,
-                ..Remark::default()
-            });
-        }
-        e.raise()
-    }
-    /// The value of type `ty`, whose expression begins at `start`, is called at `tk`, but is no fn.
-    #[cold]
-    pub(super) fn not_callable(&self, ty: Ty, start: u32, tk: u32) -> ! {
-        let g = self.g;
-        let name = self.name_with_static(ty, start);
-        let close = tk + g.tok(tk).payload();
-        self.unit_called(ty, start, tk);
-        let mut e = CompileError::new(start, format!("expected function, found `{name}`"));
-        if start + 1 == tk && g.tok(start).kind() == k::IDENT && start < crate::X0 {
-            let variable = g.name(g.tok(start).payload());
-            if let Some(at) = unless_wrong(|| crate::helps::variable(g, start, variable)).flatten() {
-                e = e.beside(at, Extent::Token, format!("`{variable}` has type `{name}`"));
-            }
-        }
-        e.beside(start, Extent::UpTo(close + 1), "").raise()
     }
 }
 
@@ -710,54 +481,6 @@ fn signs(g: &G, from: u32, to: u32) -> Vec<u32> {
         q = g.behind_tree(q);
     }
     found
-}
-
-/// `e` says that an operand of `a == b` or `a && b` is of a wrong type, and is at the first token of the whole: puts it
-/// at that operand. The body was read up to `cursor`.
-#[cold]
-pub fn at_operand(g: &G, e: CompileError, cursor: u32) -> CompileError {
-    let of_whole = |more: &crate::fail::More| more.wanted.is_none() || more.label.ends_with("found `bool`");
-    // In what a macro has made the cursor says nothing of the text.
-    let is_text = (e.tok + 1..crate::X0).contains(&cursor);
-    if !e.has_code("E0308") || e.at.is_some() || !is_text || e.more.as_deref().is_none_or(of_whole) {
-        return e;
-    }
-    let is_logic = |q: u32| matches!(g.tok(q), k::ANDAND | k::OROR);
-    if is_logic(cursor - 1) && crate::spans::ends_operand(g.tok(cursor - 2)) {
-        return e.marking(Extent::UpTo(cursor - 1));
-    }
-    let is_sign = |q: &u32| matches!(g.tok(*q), k::EQEQ..=k::GE) || is_logic(*q);
-    let sign = signs(g, e.tok, cursor).into_iter().rfind(is_sign);
-    match sign {
-        Some(sign) => CompileError { tok: sign + 1, spot: sign + 1, ..e }.marking(Extent::UpTo(cursor)),
-        None => e,
-    }
-}
-
-/// Where rustc tells that the two values are unlike that `assert_eq!` or a macro like it compares.
-enum Asserted {
-    /// At the second one.
-    Argument(u32),
-    /// At the call of the macro.
-    Call(u32),
-}
-
-impl Asserted {
-    /// If `place` is the second value in what such a macro has made.
-    fn at(g: &G, place: u32) -> Option<Asserted> {
-        let is_right = place >= crate::X0
-            && g.tok(place) == k::STAR
-            && g.tok(place + 1).kind() == k::IDENT
-            && g.name(g.tok(place + 1).payload()) == "right_val";
-        let call = Some(g.srcpos(place)).filter(|call| is_right && *call < crate::X0)?;
-        let name = crate::invocation::name_of_call(g, call)?;
-        if !matches!(&name[..], "assert_eq" | "debug_assert_eq") {
-            return Some(Asserted::Call(call));
-        }
-        let open = (call..).find(|q| g.tok(*q) == k::BANG)? + 1;
-        let arguments = crate::spans::list(g, open + 1, open + g.tok(open).payload());
-        arguments.get(1).copied().map(Asserted::Argument)
-    }
 }
 
 /// When something is told of an operation, among what is told of its operands.

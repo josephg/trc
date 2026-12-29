@@ -292,34 +292,6 @@ pub fn of_field(g: &G, tk: u32, open: usize, starts: &[u32]) {
     }
 }
 
-/// Fails if what stands at `tk`, where the text of a macro like `println` should be, is no text and no macro that may
-/// give one. The arguments end at `end`.
-#[cold]
-pub fn no_text(g: &G, tk: u32, end: u32) {
-    let is_call = (tk..end)
-        .take_while(|q| matches!(g.tok(*q).kind(), k::IDENT | k::PATH | k::KW | k::MACID))
-        .last()
-        .is_some_and(|last| g.tok(last).kind() == k::MACID);
-    if is_call {
-        return;
-    }
-    let source = g.srcpos(tk);
-    let count = crate::spans::list(g, tk, end).len();
-    let text = vec!["{}"; count].join(" ");
-    let way = vec![Edit { from: source, to: source, is_behind: false, with: format!("\"{text}\", ") }];
-    CompileError::new(tk, "format argument must be a string literal")
-        .marking(Extent::Expr)
-        .unlabelled()
-        .remark(Remark {
-            level: "help",
-            text: "you might be missing a string literal to format with".into(),
-            ways: vec![way],
-            applicability: Applicability::MaybeIncorrect,
-            ..Remark::default()
-        })
-        .raise();
-}
-
 /// Where `name` stands as a placeholder of the text at `token`.
 #[cold]
 pub fn name_in_text(g: &G, token: u32, name: &str) -> Option<InText> {

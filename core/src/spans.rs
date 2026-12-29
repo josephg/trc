@@ -450,21 +450,6 @@ pub fn sign_before(g: &G, last: u32) -> Option<u32> {
     matches!(g.tok(start).kind(), k::BANG | k::MINUS).then_some(start + 1)
 }
 
-/// Where the right operand of an operator like `sign` begins that ends before `end`.
-#[cold]
-pub fn right_operand(g: &G, end: u32, sign: u32) -> u32 {
-    let level = crate::fx::prec(sign.kind());
-    let mut start = operand_start(g, end);
-    loop {
-        let before = g.tok(start - 1);
-        let binds_more = before.kind() == before && crate::fx::prec(before) > level;
-        if !binds_more || !ends_operand(g.tok(start - 2)) {
-            return start;
-        }
-        start = operand_start(g, start - 1);
-    }
-}
-
 /// The value that the block at `q` ends with, and so on within that. `q` if there is no block, or it has no value.
 #[cold]
 pub fn innermost_tail(g: &G, q: u32) -> u32 {
@@ -1122,22 +1107,6 @@ fn value_start(g: &G, q: u32) -> u32 {
     } else {
         q
     }
-}
-
-/// The first token of the item whose `{` is at `open`, behind its attributes.
-#[cold]
-pub fn head_of_block(g: &G, open: u32) -> Option<u32> {
-    if g.tok(open).kind() != k::LC {
-        return None;
-    }
-    let words = [kw(s::IMPL), kw(s::TRAIT)];
-    let ends = |q: &u32| matches!(g.tok(*q).kind(), k::SEMI | k::RC | k::LC | k::EOF);
-    let word = (1..open)
-        .rev()
-        .take_while(|q| !ends(q))
-        .filter(|q| words.contains(&g.tok(*q)))
-        .last()?;
-    Some(crate::attr::head_of(g, word))
 }
 
 /// Where the path begins that ends with the name at `q`, with the types that it names: `A::<u8>::B`, `<T as U>::B`.

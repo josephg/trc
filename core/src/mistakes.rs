@@ -312,54 +312,6 @@ fn in_impl(g: &G, q: u32) -> bool {
     head.iter().any(|word| *word == kw(s::IMPL) || *word == kw(s::TRAIT))
 }
 
-/// A variable that is in one alternative of the pattern around `q` and not in another, and where that is.
-#[cold]
-pub fn unbound(g: &G, q: u32) -> Option<(String, u32)> {
-    let mut start = q;
-    loop {
-        let word = g.tok(start - 1);
-        match word.kind() {
-            k::COMMA | k::SEMI | k::LC | k::LP | k::LB | k::FATARROW | k::EOF => break,
-            k::COLON => break,
-            k::RC if g.tok(crate::attr::open_of(g, start - 1) - 1) == k::FATARROW => break,
-            k::RP | k::RB | k::RC | k::NTC => start = crate::attr::open_of(g, start - 1),
-            _ if [s::LET, s::FOR].iter().any(|x| word == kw(*x)) => break,
-            _ => start -= 1,
-        }
-    }
-    let mut alternatives: Vec<(u32, Vec<u32>)> = vec![(start, vec![])];
-    let (mut p, mut depth) = (start, 0);
-    loop {
-        let word = g.tok(p);
-        match word.kind() {
-            k::LP | k::LB | k::LC => depth += 1,
-            k::RP | k::RB | k::RC if depth == 0 => break,
-            k::RP | k::RB | k::RC => depth -= 1,
-            k::OR if depth == 0 => alternatives.push((p + 1, vec![])),
-            k::FATARROW | k::EQ | k::SEMI | k::EOF => break,
-            k::COMMA if depth == 0 => break,
-            k::KW if word == kw(s::IF) || word == kw(s::IN) => break,
-            k::IDENT if g.name(word.payload()).starts_with(|c: char| c.is_lowercase() || c == '_') => {
-                let field = matches!(g.tok(p + 1).kind(), k::COLON | k::LP | k::LC | k::BANG);
-                if !field && g.tok(p + 1) != k::PATH && g.tok(p - 1) != k::PATH {
-                    alternatives.last_mut()?.1.push(word.payload());
-                }
-            }
-            _ => {}
-        }
-        p += 1;
-    }
-    let mut names: Vec<u32> = alternatives.iter().flat_map(|x| x.1.clone()).collect();
-    names.sort_by_key(|name| g.name(*name));
-    names
-        .iter()
-        .filter_map(|name| {
-            let without = alternatives.iter().find(|x| !x.1.contains(name))?;
-            Some((format!("variable `{}` is not bound in all patterns", g.name(*name)), without.0))
-        })
-        .min_by_key(|found| found.1)
-}
-
 /// Of `Vec(u8)` at `at`, which is said to be wrong, all is marked, and `Vec<u8>` proposed.
 #[cold]
 pub fn mark_parentheses(g: &G, e: &mut CompileError, at: u32) {

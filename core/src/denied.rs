@@ -10,42 +10,6 @@ pub fn found(g: &G, q: u32, lint: u8, m: impl Into<String>) {
     g.lint.note(g, q, lint, m.into());
 }
 
-/// The first cast of the operand in `a..e`, `x as T as U`: where its type ends.
-fn first_cast(g: &G, mut a: u32, mut e: u32) -> Option<u32> {
-    while g.tok(a).kind() == k::LP && close(g, a) + 1 == e {
-        (a, e) = (a + 1, e - 1);
-    }
-    let (mut q, mut first, mut end) = (a, 0, 0);
-    while q < e {
-        let t = g.tok(q);
-        match t.kind() {
-            _ if t == kw(s::AS) => {
-                if first == 0 {
-                    first = q;
-                } else if end == 0 {
-                    end = q;
-                }
-            }
-            k::LP | k::LB | k::NTO => q = close(g, q),
-            k::STAR if first != 0 && !matches!(g.tok(q + 1), t if t == kw(s::CONST) || t == kw(s::MUT)) => return None,
-            k::STAR | k::AND if first == 0 && q != a => return None,
-            k::IDENT | k::KW | k::PATH | k::INT | k::STAR | k::AND => {}
-            k::DOT if first == 0 => {}
-            k::LT | k::GT if first != 0 => {}
-            _ => return None,
-        }
-        q += 1;
-    }
-    if first == 0 {
-        return None;
-    }
-    if g.tok(a).kind() == k::LP && close(g, a) + 1 == first {
-        if let Some(r) = first_cast(g, a, first) {
-            return Some(r);
-        }
-    }
-    Some(if end == 0 { e } else { end })
-}
 /// Can an operand begin behind `t`, so that a `&` there is no operator with two?
 fn before_operand(t: u32) -> bool {
     matches!(t.kind(), k::LP | k::LB | k::LC | k::COMMA | k::EQ | k::SEMI | k::FATARROW | k::COLON)
@@ -182,43 +146,6 @@ impl Fx<'_> {
             "implicit autoref creates a reference to the dereference of a raw pointer",
         );
     }
-    /// A raw pointer of type `ty` is dereferenced by the `*` at `q`, with an operand up to the cursor.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn starred(&mut self, q: u32, ty: Ty) {
-        let g = self.g;
-        if !self.listens(q) {
-            return;
-        }
-        self.stars.push(q);
-        if self.refcasts.is_empty() || self.der(ty).0 != CPTR + 1 {
-            return;
-        }
-        let lent = g.tok(q - 1) == kw(s::MUT) && matches!(g.tok(q - 2), k::AND | k::ANDAND);
-        if !lent && !(matches!(self.t().kind(), k::EQ..=k::OREQ) && before_operand(g.tok(q - 1))) {
-            return;
-        }
-        let Some(c) = first_cast(g, q + 1, self.p) else { return };
-        if let Some(x) = self.room.refcasts.iter().rev().find(|x| x.0 == c) {
-            self.room.sures.push((q, Doubt::ToMut, x.1, lent as i64, 0));
-        }
-    }
-    /// A reference to `ty` becomes a raw pointer; the cursor is behind the cast.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn ref_cast(&mut self, ty: Ty) {
-        if self.listens(self.p - 1) && self.refcasts.last() != Some(&(self.p, ty)) {
-            self.room.refcasts.push((self.room.p, ty));
-        }
-    }
-    /// `let _ = x`, with `x` of type `ty`.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn dropped_at_once(&mut self, q: u32, ty: Ty) {
-        if self.listens(q) {
-            self.sures.push((q, Doubt::Lock, ty, 0, 0));
-        }
-    }
     /// The `static mut` whose path ends before the cursor is used: is a reference made to it, or to a field?
     #[cold]
     #[inline(never)]
@@ -263,31 +190,6 @@ impl Fx<'_> {
         if lent || named {
             self.static_lent(a, m);
         }
-    }
-    /// The operands of the comparison `t` at `at`, which began at `st`, were read: one of them may be just a number.
-    /// The other may always be more, or less.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn limits(&mut self, t: u32, st: u32, at: u32, ty: Ty) {
-        let g = self.g;
-        let int = |q: u32| g.tok(q).kind() == k::INT;
-        let (v, t) = if self.p == at + 2 && int(at + 1) {
-            (g.tok(at + 1), t)
-        } else if st + 1 == at && int(st) {
-            (
-                g.tok(st),
-                match t {
-                    k::LT => k::GT,
-                    k::LE => k::GE,
-                    k::GT => k::LT,
-                    k::GE => k::LE,
-                    t => t,
-                },
-            )
-        } else {
-            return;
-        };
-        self.sures.push((at, Doubt::Useless, ty, v.payload() as i64, t as i64));
     }
     #[cold]
     pub(super) fn static_lent(&self, q: u32, m: bool) {

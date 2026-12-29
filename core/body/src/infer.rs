@@ -137,6 +137,14 @@ impl<'w, W: Items> Infer<'w, W> {
         self.a.resolve(ty)
     }
 
+    /// With these types in the place of the opaque ones that they are behind.
+    pub fn with_hidden(&mut self, ty: Ty, hidden: &[(Ty, Ty)]) -> Ty {
+        if hidden.is_empty() || !self.a.terms.has(ty, Flags::OPAQUE) {
+            return ty;
+        }
+        self.a.terms.map(ty, &mut |_, part, _| hidden.iter().find(|(opaque, _)| *opaque == part).map(|(_, ty)| *ty))
+    }
+
     pub fn list(&self, tys: Tys) -> &[Ty] {
         match tys.at {
             TysAt::List(at) => &self.lists[at as usize..][..tys.len as usize],

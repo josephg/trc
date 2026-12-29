@@ -392,17 +392,6 @@ impl Fx<'_> {
         let constrained = crate::other_type::Constrained { item, param: &param, name: &name, to: &to };
         unless_wrong(|| constrained.help(self.g, self.p)).flatten()
     }
-    /// The error of a pattern at `at` for a value of type `want`. It is of a type like `(_, _)`, which rustc calls a
-    /// `kind`.
-    #[cold]
-    pub(super) fn unlike_pattern(&self, at: u32, want: Ty, kind: &str, name: &str) -> CompileError {
-        let want = self.norm(want, false);
-        let wanted = self.tn(want);
-        CompileError::new(at, "mismatched types")
-            .label(format!("expected {}, found `{name}`", self.kind_of_type(want)))
-            .note(both_types((self.prefix(want), &wanted), (kind, name)))
-            .wanting(wanted)
-    }
     /// Does the label say all of it?
     fn is_simple(&self, ty: Ty) -> bool {
         match self.outline(ty) {

@@ -1,6 +1,5 @@
 //! Methods and other items of a type that are there, but not for its arguments, as these do not have what the impl asks
 //! for.
-use super::nomethod::Way;
 use super::*;
 use crate::marks::Extent;
 use crate::spans;
@@ -45,14 +44,6 @@ pub(super) enum AskedBy {
     Impl(u32),
     /// What `#[derive(..)]` made for the word at `call`.
     Derived { call: u32, tr: TraitId },
-}
-impl AskedBy {
-    pub fn place(self) -> u32 {
-        match self {
-            AskedBy::Impl(head) => head,
-            AskedBy::Derived { call, .. } => call,
-        }
-    }
 }
 
 /// An impl that is tried for a type.
@@ -198,95 +189,6 @@ impl Fx<'_> {
             .map(|ty| self.tn(*ty))
             .collect();
         format!("{}{}", g.trimmed_path(mkdef(d::TRAIT, tr.bits())), crate::wording::listed(&others))
-    }
-    /// Why no method `name` of one of these types is there: bounds of impls that do not hold.
-    #[cold]
-    pub(super) fn lacks(&mut self, types: &[Ty], name: u32) -> Vec<Lack> {
-        let g = self.g;
-        let mut lacks = vec![];
-        for ty in types {
-            for by in [0, REF, MUTREF] {
-                let ways = self.ways(*ty, by).1;
-                for &Way { me, by } in &ways {
-                    for def in self.inherent_all(me, name) {
-                        let f = &g.fns[FnId::of(def)];
-                        if self.is_ordinary_method(def, by) && self.usable(def) && self.may_be(f.self_ty, me) {
-                            self.lacks_of_type(f, me, &mut lacks);
-                        }
-                    }
-                }
-                for &Way { me, by } in &ways {
-                    let mut named = self.named_here(name);
-                    while let Some((tr, def)) = named.next(g) {
-                        if self.is_ordinary_method(def, by)
-                            && self.is_in_scope(tr)
-                            && !self.applies(tr, me, false)
-                            && !self.applies(tr, me, true)
-                        {
-                            self.lacks_of_trait(tr, me, &mut lacks);
-                        }
-                    }
-                }
-            }
-        }
-        lacks.retain(|lack| !lack.is_quiet);
-        lacks
-    }
-    /// What the impl of `f` asks for and does not hold for the type `me`.
-    fn lacks_of_type(&mut self, f: &Func, me: Ty, lacks: &mut Vec<Lack>) {
-        let g = self.g;
-        let list = f.igt & !GC;
-        let head = Some(list.saturating_sub(1)).filter(|head| list != 0 && g.own(*head));
-        let first = self.ltl.len();
-        self.tried(|fx| {
-            let gv = fx.arguments_for(f, me);
-            let relaxed = fx.relaxed_by(f.igt);
-            let of = Tried { gv, wanted: None, head, list };
-            fx.lacks_size_among(f.nig as usize, relaxed, &of, lacks);
-            let bounds = g.bounds.slice(f.b0, f.nib as usize);
-            fx.lacks_among(bounds, &of, lacks);
-            true
-        });
-        self.ltl.truncate(first);
-        if !self.returns(f, me) {
-            self.lacks_of_result(f, me, lacks);
-        }
-    }
-    /// Where in `ltl` the arguments of `f` begin if it is called on a `me`. What is not known of them is open.
-    fn arguments_for(&mut self, f: &Func, me: Ty) -> u32 {
-        let gv = self.fresh(f.np as u32);
-        let of = self.inst(f.self_ty, gv);
-        self.unify(of, me);
-        gv
-    }
-    /// The type that `f` returns needs a trait that does not hold.
-    fn lacks_of_result(&mut self, f: &Func, me: Ty, lacks: &mut Vec<Lack>) {
-        let g = self.g;
-        let first = self.ltl.len();
-        self.tried(|fx| {
-            let gv = fx.arguments_for(f, me);
-            let mut parts = vec![f.ret];
-            while let Some(part) = parts.pop().filter(|_| lacks.is_empty()) {
-                if let Tk::Proj(item, args) = g.kind(part) {
-                    let (tr, args) = (g.trait_of(item), fx.own_split(item, args).0);
-                    let args = fx.inst(args, gv);
-                    if !fx.may(tr.into(), args, 0) {
-                        let need = fx.need_of(tr.into(), args);
-                        lacks.push(Lack {
-                            need,
-                            wanted: None,
-                            asker: None,
-                            bound: None,
-                            unsized_param: None,
-                            is_quiet: false,
-                        });
-                    }
-                }
-                parts.extend(g.parts_of(part.base()));
-            }
-            true
-        });
-        self.ltl.truncate(first);
     }
     /// Does no bound keep the only impl of `tr` that could be for `me` from being one?
     pub(super) fn keeps_bounds(&mut self, tr: TraitId, me: Ty) -> bool {

@@ -424,7 +424,7 @@ impl<'w, I: Items> Rows<'w, I> {
     pub fn hidden(&self, id: OpaqueId) -> Option<Scheme> {
         self.note_one(ReadKind::Hidden, id.0);
         self.note(Read::late());
-        let hidden = self.items.opaque(id).and_then(|o| o.hidden);
+        let hidden = self.items.hidden(id);
         if hidden.is_none() {
             self.note(Read::own());
         }
