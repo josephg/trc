@@ -1327,7 +1327,17 @@ impl<W: Door> Check<'_, '_, W> {
         let first = recv.first;
         let scope = self.scope_id();
         let edition = self.sol.door.edition_at(name.at);
-        let found = match self.sol.method(ty, name.sym, scope, edition) {
+        let mut found = self.sol.method(ty, name.sym, scope, edition);
+        // In the body that says what is behind an opaque type an impl may tell it.
+        if matches!(found, Err(NoMethod::None)) && !self.sol.s.opened.is_empty() {
+            let open = self.sol.with_opened(ty, false);
+            if open != ty && !self.sol.ty.is_open(open) {
+                self.sol.s.fresh.clear();
+                ty = open;
+                found = self.sol.method(ty, name.sym, scope, edition);
+            }
+        }
+        let found = match found {
             Ok(found) => found,
             Err(why) => {
                 self.sol.s.fresh.clear();

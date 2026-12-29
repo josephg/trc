@@ -315,7 +315,7 @@ pub trait Target {
     fn format(&mut self, text: Symbol, args: &[Ty]) -> Asked<(u32, Result<Vec<FormatArg>, u32>)>;
     /// An array of so many `fmt::Argument`.
     fn format_args(&mut self, count: u32) -> Ty;
-    /// Before the closures of a body are written: gives each its type.
-    fn closures(&mut self, code: &Code, params: &[ParamKind]) -> Asked<()>;
+    /// Before anything is written: gives each closure its type, and learns what the body has told.
+    fn begin(&mut self, code: &Code, params: &[ParamKind]) -> Asked<()>;
     fn closure(&mut self, id: ClosureId) -> Ty;
 }

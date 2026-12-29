@@ -524,7 +524,7 @@ impl Target for Asked<'_, '_> {
     fn format_args(&mut self, count: u32) -> li::Ty {
         out(self.fx.array_of_arguments(count))
     }
-    fn closures(&mut self, code: &lc::Code, _: &[ParamKind]) -> Asks<()> {
+    fn begin(&mut self, code: &lc::Code, _: &[ParamKind]) -> Asks<()> {
         self.fx.pclos.clear();
         self.add_closures(code)?;
         self.tell_hidden(code)

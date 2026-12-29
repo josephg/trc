@@ -95,9 +95,7 @@ impl<S: Shape> Lowerer<S> {
         if self.bodies.len() < count {
             self.bodies.resize_with(count, Body::default);
         }
-        if count > 1 {
-            target.closures(wanted.code, wanted.params)?;
-        }
+        target.begin(wanted.code, wanted.params)?;
         for n in 0..count {
             // Hardly ever a variable changes between the place where its value is taken and the one where it is used.
             // Then the fn is written once more, with a copy of each such value.
