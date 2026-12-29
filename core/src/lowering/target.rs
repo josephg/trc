@@ -714,6 +714,9 @@ impl Target for Asked<'_, '_> {
     fn align(&mut self, ty: li::Ty) -> u32 {
         1 << self.fx.g.layout(back(ty)).lg
     }
+    fn has_own_call(&mut self, ty: li::Ty) -> bool {
+        matches!(self.fx.g.itself(back(ty)), Some(Tk::Closure(..) | Tk::Dyn(..)))
+    }
     fn may_transmute(&mut self, from: li::Ty, to: li::Ty) -> Asks<()> {
         // Those of std are rustc's to judge.
         if self.fx.of_lib() || self.fx.same_skel(back(from), back(to)) {

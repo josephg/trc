@@ -319,7 +319,7 @@ impl<T: Target> Pass<'_, T> {
                 self.arguments(list)?;
                 let first = self.w.b.gargs.len() as u32;
                 self.w.b.gargs.push(row.ty);
-                let is_known = row.form == Form::Closure || row.form == Form::Unsized;
+                let is_known = self.t.has_own_call(row.ty);
                 if !is_known {
                     let (_, args) = by.ok_or(Refused::NotCallable)?;
                     let tuple = self.types_of(args).last();
