@@ -32,6 +32,7 @@ pub type ClosureParam = (PatId, Option<Ty>);
 
 #[derive(Clone, Copy)]
 pub struct ClosureNode {
+    pub is_async: bool,
     pub is_move: bool,
     pub params: ParamList,
     pub ret: Option<Ty>,

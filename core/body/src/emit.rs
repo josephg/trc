@@ -250,6 +250,23 @@ pub struct Merge {
     pub facts: Vec<ExprFact>,
 }
 
+/// How a closure takes the variables around it that it names.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Takes {
+    #[default]
+    AsUsed,
+    /// `move`
+    ByValue,
+    /// Of the block that is all of an `async move` closure: by value if it uses up one of them. Else it refers to what
+    /// the closure holds.
+    ByValueIfAny,
+}
+impl Takes {
+    pub fn of(is_move: bool) -> Takes {
+        if is_move { Takes::ByValue } else { Takes::AsUsed }
+    }
+}
+
 /// The function or closure that is written now.
 #[derive(Default)]
 pub struct FnCx {
@@ -288,7 +305,9 @@ pub struct FnCx {
     pub has: Qualities,
     pub mentions: Vec<LocalId>,
     pub outer_paths: Vec<(LocalId, PathId)>,
-    pub is_move: bool,
+    pub takes: Takes,
+    /// What it takes by value whatever is done with it: the parameters of an `async` fn or closure.
+    pub params: Vec<LocalId>,
     /// If it is a coroutine.
     pub resting: Option<Resting>,
 }
@@ -325,7 +344,8 @@ impl FnCx {
             has,
             mentions,
             outer_paths,
-            is_move,
+            takes,
+            params,
             resting,
         } = self;
         code.clear();
@@ -344,7 +364,9 @@ impl FnCx {
         (*forever, *has) = (None, Qualities::default());
         mentions.clear();
         outer_paths.clear();
-        (*id, *parent, *live, *diverges, *moving, *is_move) = (ClosureId(0), ClosureId(0), false, false, false, false);
+        params.clear();
+        (*id, *parent, *live, *diverges, *moving) = (ClosureId(0), ClosureId(0), false, false, false);
+        *takes = Takes::AsUsed;
         (*flushed, *flushed_drops, *last_label) = (0, 0, 0);
         (*ret, *ret_merge, *resting) = (None, None, None);
     }

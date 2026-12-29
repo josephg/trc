@@ -532,23 +532,16 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 let returns = self.sol.open_opaques(returns);
                 self.flush();
                 let all = self.reserve_async(0, returns);
-                self.begin_async(all.0, 0, true, returns);
+                self.begin_async(all.0, 0, Takes::AsUsed, returns);
                 for (outer, ty, name, pattern) in taken {
                     let (mutable, at) = {
                         let outer = &self.s.out.locals[outer.index()];
                         (outer.mutable, outer.at)
                     };
-                    let val = self.local_val(outer);
-                    let op = self.use_val(val);
                     let local = self.new_local(ty, name.map(|name| name.sym));
                     let own = &mut self.s.out.locals[local.index()];
                     (own.mutable, own.at) = (mutable, at);
-                    self.begin_life(local, None);
-                    let place = self.place_id(Pl::of(local));
-                    self.emit_store(ty, place, op);
-                    if self.sol.drops(ty) != crate::solve::Tri::No {
-                        self.schedule(local, true, None)
-                    }
+                    self.take_param(outer, local);
                     match name {
                         Some(name) => self.declare(name, local),
                         None => self.param_pattern(pattern, local, ty),

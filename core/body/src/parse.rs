@@ -384,11 +384,15 @@ impl<W: Door> Check<'_, '_, W> {
                 let is_move = self.eat(Kind::Move);
                 Node::Async { is_move, block: self.parse_block() }
             }
-            Kind::Or | Kind::OrOr | Kind::Move => self.parse_closure(),
+            Kind::Async if self.closure_follows() => {
+                self.next();
+                self.parse_closure(true)
+            }
+            Kind::Or | Kind::OrOr | Kind::Move => self.parse_closure(false),
             // Whether it may be called in a constant is asked where that is done.
             Kind::Const if matches!(self.peek_at(1), Kind::Or | Kind::OrOr | Kind::Move) => {
                 self.next();
-                self.parse_closure()
+                self.parse_closure(false)
             }
             _ => self.parse_named(),
         };
@@ -623,8 +627,13 @@ impl<W: Door> Check<'_, '_, W> {
         let ahead = 1 + u32::from(self.peek_at(1) == Kind::Move);
         self.peek_at(ahead) == Kind::OpenBrace
     }
+    /// `async |`, `async move |`
+    fn closure_follows(&self) -> bool {
+        let ahead = 1 + u32::from(self.peek_at(1) == Kind::Move);
+        matches!(self.peek_at(ahead), Kind::Or | Kind::OrOr)
+    }
     /// `move |a, b: T| -> U ..`
-    fn parse_closure(&mut self) -> Node {
+    fn parse_closure(&mut self, is_async: bool) -> Node {
         let start = self.at;
         let is_move = self.eat(Kind::Move);
         if self.peek() == Kind::OpenParen {
@@ -663,6 +672,6 @@ impl<W: Door> Check<'_, '_, W> {
         });
         let body = self.parse_expr(Tight::ANY);
         let params = self.s.nodes.add_params(&params);
-        Node::Closure(ClosureNode { is_move, params, ret, body })
+        Node::Closure(ClosureNode { is_async, is_move, params, ret, body })
     }
 }

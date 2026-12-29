@@ -6,8 +6,9 @@ use crate::code::*;
 use crate::door::Door;
 use crate::emit::*;
 use crate::items::Qualities;
+use crate::pat::{PatId, PatOf};
 use crate::problem::Wrong;
-use crate::solve::ClosureSig;
+use crate::solve::{ClosureSig, Tri};
 use crate::types::{ClosureItem, IntTy, Ty};
 
 use derust_traits::items::CoroutineKind;
@@ -77,11 +78,11 @@ impl<W: Door> Check<'_, '_, W> {
     }
 
     /// Its text begins. Gives what is wanted of its value.
-    pub fn begin_async(&mut self, id: ClosureId, first: u32, is_move: bool, returns: Ty) -> Want {
+    pub fn begin_async(&mut self, id: ClosureId, first: u32, takes: Takes, returns: Ty) -> Want {
         let sig = &self.sol.s.closures[id.index()];
         let (params, gives) = (sig.params, sig.ret);
         let kind = CoroutineKind::Async;
-        self.begin_own(id, first, is_move);
+        self.begin_own(id, first, takes);
         let context = match self.sol.ty.kind(params) {
             crate::types::TyKind::Tuple(tys) => self.sol.ty.item(tys, 0),
             _ => unreachable!("made with it"),
@@ -92,6 +93,35 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.code.coroutine = Some(Coroutine { kind, is_movable: false });
         self.s.f.resting = Some(Resting { kind, gives, brought: Some(brought) });
         self.begin_value(returns)
+    }
+
+    /// Moves a parameter of the fn or closure around into the coroutine that is all of it, to `local`.
+    pub fn take_param(&mut self, outer: LocalId, local: LocalId) {
+        self.s.f.params.push(outer);
+        let ty = self.s.out.locals[outer.index()].ty;
+        let val = self.local_val(outer);
+        let op = self.use_val(val);
+        self.begin_life(local, None);
+        let place = self.place_id(Pl::of(local));
+        self.emit_store(ty, place, op);
+        if self.sol.drops(ty) != Tri::No {
+            self.schedule(local, true, None)
+        }
+    }
+    /// The same for the parameters of an `async` closure, the first of which is `outer`, with their patterns.
+    pub fn take_closure_params(&mut self, outer: LocalId, pats: &[PatId]) {
+        for (n, &pat) in pats.iter().enumerate() {
+            let outer = LocalId::new(outer.index() + n);
+            let ty = self.s.out.locals[outer.index()].ty;
+            if let Some(local) = self.plain_param(pat, ty) {
+                self.take_param(outer, local);
+                continue;
+            }
+            let local = self.new_local(ty, None);
+            self.take_param(outer, local);
+            let val = self.val(ty, Is::Place(Pl::of(local)));
+            self.bind_sure(pat, val, PatOf::Other);
+        }
     }
 
     /// What the last call gives, of the value of the whole.

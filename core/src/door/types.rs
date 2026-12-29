@@ -287,8 +287,12 @@ impl<'g> Types<'g> {
             }
             // The terms do not say yet which lifetimes these have.
             Kind::Assoc(_) | Kind::Opaque(_) => {
-                if self.known.get(&term).is_none_or(|ty| g.life_slots(*ty) > 0) {
-                    return Err(NoType::Binder);
+                let slots = self.known.get(&term).map(|ty| g.life_slots(*ty));
+                match slots {
+                    Some(0) => {}
+                    // None of them is bound outside of it.
+                    Some(slots) if !w.is_open(term) => out.extend(std::iter::repeat_n(None, slots as usize)),
+                    _ => return Err(NoType::Binder),
                 }
             }
             _ => {}

@@ -263,8 +263,20 @@ impl<W: Door> Check<'_, '_, W> {
             done.mentions.iter().map(|local| (*local, Vec::new())).collect();
         // Until edition 2021 a closure takes whole variables.
         let takes_all = self.sol.door.edition_at(done.code.begins) < 2021;
+        let is_move = match done.takes {
+            Takes::AsUsed => false,
+            Takes::ByValue => true,
+            Takes::ByValueIfAny => {
+                let uses_up = |this: &mut Self, of: &Use| {
+                    !done.params.contains(&this.s.out.places[of.place.index()].local)
+                        && this.taken(of.place, of.how, false, takes_all).kind == ClosureKind::FnOnce
+                };
+                done.uses.iter().any(|of| uses_up(self, of))
+            }
+        };
         for Use { place, how } in &done.uses {
-            let Taken { local, way, by, kind: least } = self.taken(*place, *how, done.is_move, takes_all);
+            let is_param = done.params.contains(&self.s.out.places[place.index()].local);
+            let Taken { local, way, by, kind: least } = self.taken(*place, *how, is_move || is_param, takes_all);
             kind = kind.max(least);
             let slot = match found.iter().position(|(other, _)| *other == local) {
                 Some(at) => at,

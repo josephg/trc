@@ -693,12 +693,26 @@ impl<W: Door> Check<'_, '_, W> {
         self.begin_closure(closure, first, node.is_move, want);
         let (pats, tys): (Vec<PatId>, Vec<Option<Ty>>) = self.s.nodes.params(node.params).iter().copied().unzip();
         self.names_differ(&pats);
-        let want = self.closure_params(closure, &pats, &tys, node.ret);
+        let outer = LocalId::new(self.s.out.locals.len());
+        let ret = if node.is_async { None } else { node.ret };
+        let mut want = self.closure_params(closure, &pats, &tys, ret, !node.is_async);
+        let block = node.is_async.then(|| {
+            let returns = node.ret.unwrap_or_else(|| self.sol.ty.var());
+            let block = self.reserve_async(first, returns);
+            let takes = if node.is_move { Takes::ByValueIfAny } else { Takes::AsUsed };
+            want = self.begin_async(block.0, first, takes, returns);
+            self.take_closure_params(outer, &pats);
+            block
+        });
         let written = self.s.written.remove(&Written::Result(first));
         self.tell_result(written);
         self.own_scope = Some(node.body);
-        let val = self.ready(node.body, Cx::want(want));
+        let mut val = self.ready(node.body, Cx::want(want));
         self.go(id);
+        if let Some((block, made)) = block {
+            self.end_closure(block, val);
+            val = made
+        }
         let val = self.end_closure(closure, val);
         self.closure_fact(closure, first);
         val
@@ -709,7 +723,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.jump(first);
         let returns = self.sol.ty.var();
         let (closure, made) = self.reserve_async(first, returns);
-        let want = self.begin_async(closure, first, is_move, returns);
+        let want = self.begin_async(closure, first, Takes::of(is_move), returns);
         self.jump(block);
         let val = self.block(want, None);
         self.go(id);

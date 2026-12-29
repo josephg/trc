@@ -960,20 +960,28 @@ impl<W: Door> Check<'_, '_, W> {
             self.closure_kind(id, kind)
         }
         self.s.expected.push(expected);
-        self.begin_own(id, first, is_move);
+        self.begin_own(id, first, Takes::of(is_move));
     }
     /// From here on instructions are those of this closure.
-    pub fn begin_own(&mut self, id: ClosureId, first: u32, is_move: bool) {
+    pub fn begin_own(&mut self, id: ClosureId, first: u32, takes: Takes) {
         let live = self.s.f.live;
         let mut f = self.s.new_fn(id);
-        (f.live, f.is_move) = (live, is_move);
+        (f.live, f.takes) = (live, takes);
         f.code.begins = self.place_of(first);
         self.s.outer.push(std::mem::replace(&mut self.s.f, f));
         self.s.closure_names.push(self.names_len());
         self.open_scope();
     }
-    /// The parameters are read. Gives what is wanted of the body.
-    pub fn closure_params(&mut self, id: ClosureId, pats: &[PatId], tys: &[Option<Ty>], ret: Option<Ty>) -> Want {
+    /// The parameters are read. Gives what is wanted of the body. `binds`: whether the patterns belong to the closure
+    /// itself, and not to an `async` block in it.
+    pub fn closure_params(
+        &mut self,
+        id: ClosureId,
+        pats: &[PatId],
+        tys: &[Option<Ty>],
+        ret: Option<Ty>,
+        binds: bool,
+    ) -> Want {
         let expected = self.s.expected.pop().expect("it was begun");
         // An associated type that it names may be known here.
         let expected = Expected {
@@ -1043,11 +1051,7 @@ impl<W: Door> Check<'_, '_, W> {
         self.s.f.code.params = all.len() as u32;
         let mut plain = Vec::new();
         for (&pat, &ty) in pats.iter().zip(&all) {
-            if let Pat::Bind { by_ref: None, sub: None, .. } = self.s.pats[pat].pat {
-                self.type_pattern(pat, ty, PatOf::Other);
-                let Pat::Bind { local, .. } = self.s.pats[pat].pat else {
-                    unreachable!("it was one")
-                };
+            if binds && let Some(local) = self.plain_param(pat, ty) {
                 plain.push((pat, local, ty, true));
             } else {
                 let local = self.new_local(ty, None);
@@ -1061,12 +1065,23 @@ impl<W: Door> Check<'_, '_, W> {
             if self.sol.drops(ty) != Tri::No {
                 self.schedule(local, true, None)
             }
-            if !is_plain {
+            if !is_plain && binds {
                 let val = self.val(ty, Is::Place(Pl::of(local)));
                 self.bind_sure(pat, val, PatOf::Other);
             }
         }
         self.begin_value(ret)
+    }
+    /// The variable of a pattern that is no more than a name.
+    pub fn plain_param(&mut self, pat: PatId, ty: Ty) -> Option<LocalId> {
+        let Pat::Bind { by_ref: None, sub: None, .. } = self.s.pats[pat].pat else {
+            return None;
+        };
+        self.type_pattern(pat, ty, PatOf::Other);
+        let Pat::Bind { local, .. } = self.s.pats[pat].pat else {
+            unreachable!("it was one")
+        };
+        Some(local)
     }
     /// The value of a closure, of type `ret`, is read next. Gives what is wanted of it.
     pub fn begin_value(&mut self, ret: Ty) -> Want {

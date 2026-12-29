@@ -504,6 +504,10 @@ impl Global {
     }
 
     #[inline]
+    /// Whether it names a lifetime of a binder that stands outside of it.
+    pub fn is_open(&self, term: Term) -> bool {
+        self.node(term).outer > 0
+    }
     pub(crate) fn node(&self, term: Term) -> &Node {
         self.nodes.get_of(term.bits, term.generation)
     }
