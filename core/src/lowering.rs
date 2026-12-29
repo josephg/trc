@@ -9,7 +9,7 @@ use derust_body::problem::Missing;
 use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Class, Constants, Field, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
+    CallBy as By, Callee, Class, Constants, Convention, Field, ForeignAbi, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
     Refused, Routine, Row, Tags, Tail, Target, Tells, Variant, Wanted,
 };
 use derust_traits::items::ParamKind;
@@ -32,8 +32,8 @@ type Asks<X> = Result<X, Refused>;
 pub enum NotTaken {
     /// The door can't show it.
     NotShown(crate::door::NotShown),
-    /// It calls into C, or C calls it.
-    ForeignFn,
+    /// `extern "C" fn f(..)` with `...`, which reads its arguments one by one.
+    VariadicFn,
     /// A `const fn` that does more than call others and inherent methods that are `const`: drops something, calls a
     /// value or a trait's fn, formats. Whether it may, only today's reader knows.
     MoreThanConst,
@@ -132,8 +132,8 @@ impl<'g> Fx<'g> {
         let g = self.g;
         let fun = &g.fns[f];
         let body = g.can_enter(f).map_err(NotTaken::NotShown)?;
-        if fun.cabi || fun.vari {
-            return Err(NotTaken::ForeignFn);
+        if fun.vari {
+            return Err(NotTaken::VariadicFn);
         }
         if g.pw != 8 {
             return Err(NotTaken::SmallAddresses);
@@ -197,7 +197,6 @@ impl<'g> Fx<'g> {
                 if drops { Err(NotTaken::MoreThanConst) } else { Ok(()) }
             });
             if done.is_ok() {
-                g.tell_hidden(&core.code.hidden);
                 g.ask_later(&later);
             } else {
                 (self.opqs, self.gener) = before;
@@ -228,6 +227,13 @@ impl<'g> Fx<'g> {
             code,
             params,
             ret,
+            convention: if self.b.win {
+                Convention::Windows
+            } else if self.b.cabi {
+                Convention::C
+            } else {
+                Convention::Rust
+            },
             unwinds: self.unw,
             overflow,
             checks_pointers: self.ub,
@@ -244,12 +250,6 @@ impl<'g> Fx<'g> {
         let done = lowerer
             .lower(&mut asked, wanted)
             .map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
-        let mut hidden = vec![];
-        for (id, ty) in &code.hidden {
-            let ty = asked.type_of(*ty).map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
-            hidden.push((ATyId::at(id.0), ty));
-        }
-        self.hidt = hidden;
         let (g, lib) = (self.g, self.b.lib);
         for (closure, written) in self.pclos.iter_mut().zip(&mut done.bodies[1..]) {
             closure.body.clear();
@@ -265,7 +265,7 @@ impl<'g> Fx<'g> {
         }
         Ok(())
     }
-    /// `ty` with what its associated types are, but for those of opaque types: see `Refused::KnownLate`.
+    /// `ty` with what its associated types are, but for those of opaque types: see `G::told_in_time`.
     fn with_items(&mut self, ty: Ty) -> Ty {
         if self.g.names_opaque_type(ty) {
             ty
@@ -333,10 +333,7 @@ impl Asked<'_, '_> {
             self.detail = format!("{why:?}");
             Refused::Type
         })?;
-        if self.fx.g.is_known_late(ty) {
-            return Err(Refused::KnownLate);
-        }
-        Ok(ty)
+        Ok(self.fx.g.told_in_time(ty))
     }
 }
 fn out(ty: Ty) -> li::Ty {

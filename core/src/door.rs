@@ -41,6 +41,7 @@ pub mod survey;
 mod table;
 #[path = "door/terms.rs"]
 mod terms;
+pub use terms::{FOREIGN, VARIADIC};
 #[path = "door/tokens.rs"]
 pub mod tokens;
 #[path = "door/types.rs"]

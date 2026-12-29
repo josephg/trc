@@ -6,8 +6,6 @@
 pub enum Missing {
     /// A constant that a type needs, as a length or an argument, and that must be worked out.
     ConstantOfType,
-    /// A call of a pointer to a C function that takes any number of arguments.
-    VariadicPointer,
     /// A call of a fn that wants features of the processor, where they may be lacking.
     FeaturesOfFn,
     /// `[x; _]` of what has to be dropped, when it shows later that there is none.
@@ -205,6 +203,8 @@ wrongs! {
     NoFieldOfNumber 610,
     NoDeref 614,
     MethodAsField 615,
+    /// An argument of a type that C functions with `...` do not take.
+    VariadicNeedsCast 617,
     NotCallable 618,
     ClosureParamTypes 631,
     MethodOfOpenNumber 689,

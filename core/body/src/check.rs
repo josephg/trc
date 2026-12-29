@@ -175,6 +175,8 @@ pub struct BodyState {
     pub repeats: Vec<Repeated>,
     /// Types whose `Drop::drop` is called by name, with the token. Nobody may, but for the trait's own functions.
     pub destroyed: Vec<(Ty, u32)>,
+    /// Arguments that a C function takes behind its parameters, with the token.
+    pub variadic: Vec<(Ty, u32)>,
     pub pats: Pats,
     pub exhaust: Vec<Exhaust>,
     /// During a guard: what a name of the pattern stands for.
@@ -227,6 +229,7 @@ impl BodyState {
             late,
             repeats,
             destroyed,
+            variadic,
             pats,
             exhaust,
             alias,
@@ -271,6 +274,7 @@ impl BodyState {
         late.clear();
         repeats.clear();
         destroyed.clear();
+        variadic.clear();
         pats.clear();
         exhaust.clear();
         alias.clear();

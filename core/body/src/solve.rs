@@ -149,7 +149,7 @@ pub struct SolveState {
     pub later: Vec<AskLater>,
     /// The opaque types to which this body gives their hidden types, as calls of its own function name them, each with
     /// the variable for what is behind it.
-    opened: Vec<(Ty, Ty)>,
+    pub opened: Vec<(Ty, Ty)>,
     /// Room for a method lookup.
     pub steps: Vec<Step>,
     pub candidates: Vec<Candidate>,
@@ -439,7 +439,7 @@ impl<'w, W: Door> Solver<'w, W> {
         open
     }
     /// The type with the variables of opaque types that this body defines. `new`: for those that have none, too.
-    fn with_opened(&mut self, ty: Ty, new: bool) -> Ty {
+    pub fn with_opened(&mut self, ty: Ty, new: bool) -> Ty {
         if !self.ty.a.terms.has(ty, Flags::OPAQUE) {
             return ty;
         }

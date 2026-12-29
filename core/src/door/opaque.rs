@@ -25,6 +25,14 @@ impl G {
         }
         x.hid.get().map(|ty| same(self.term(ty)))
     }
+    /// An associated type of an opaque one, or a pointer to an opaque type that may lack a size: nobody can say in how
+    /// many registers they go before it is known what they are. So the fn that says it is read at once.
+    pub fn told_in_time(&self, ty: Ty) -> Ty {
+        if !self.is_known_late(ty) {
+            return ty;
+        }
+        showing(true, || self.known(ty))
+    }
     /// For when all bodies are read.
     pub fn ask_later(&self, questions: &[AskLater]) {
         if !questions.is_empty() {

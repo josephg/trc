@@ -13,7 +13,7 @@ use crate::solve::Tri;
 use crate::token::Mark;
 use crate::told::{Tell, Tells};
 use crate::types::{Ty, TyKind, Tys, TysAt};
-use derust_traits::term::Flags;
+use derust_traits::term::{Flags, Kind as TermKind};
 
 /// What a closure takes for one use of a variable.
 struct Taken {
@@ -56,6 +56,14 @@ impl<W: Door> Check<'_, '_, W> {
         for (of, tok) in std::mem::take(&mut self.s.destroyed) {
             if !matches!(self.sol.ty.kind(of), TyKind::Param(_)) {
                 self.error_at(Wrong::ExplicitDrop, tok)
+            }
+        }
+        for (of, tok) in std::mem::take(&mut self.s.variadic) {
+            use derust_traits::term::Primitive::{Bool, F32, I16, I8, U16, U8};
+            // C makes them larger, so there is no such argument.
+            let is_small = matches!(self.sol.ty.head(of), TermKind::Primitive(Bool | F32 | I16 | I8 | U16 | U8));
+            if is_small || matches!(self.sol.ty.kind(of), TyKind::FnDef(..)) {
+                self.error_at(Wrong::VariadicNeedsCast, tok)
             }
         }
         for (wrong, at) in std::mem::take(&mut self.sol.s.errors) {
