@@ -381,6 +381,7 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
                 std::mem::swap(&mut s.tape.toks, &mut text.toks);
                 std::mem::swap(&mut s.params, &mut text.params);
                 std::mem::swap(&mut s.tape.expansions, &mut text.expansions);
+                std::mem::swap(&mut s.tape.scopes, &mut text.scopes);
             }
             None => {
                 sol.door.tokens(&item.toks, &mut s.tape.toks);

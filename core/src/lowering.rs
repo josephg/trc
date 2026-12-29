@@ -133,7 +133,7 @@ impl<'g> Fx<'g> {
         });
         let open = fun.body();
         let params = Door::body(g, body).params.iter().map(|param| param.pattern.clone());
-        unfold::Unfolder::unfold(g, &mut self.x, fun.module, open..g.behind_tree(open), params, &mut core.text)?;
+        unfold::Unfolder::unfold(g, &mut self.x, f, open..g.behind_tree(open), params, &mut core.text)?;
         let read = match core.reader.check_text(body, &mut core.text).verdict {
             lc::Verdict::Code(_) => Ok(()),
             lc::Verdict::Missing(what, _) => Err(NotTaken::Lacks(what)),

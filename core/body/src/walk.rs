@@ -313,6 +313,9 @@ impl<W: Door> Check<'_, '_, W> {
         let close = self.s.tape.close(open);
         let names = self.names_len();
         let scopes = self.s.scopes.len();
+        if let Some(scope) = self.s.tape.scope_at(open) {
+            self.s.scopes.push((scope, names))
+        }
         let diverges = std::mem::replace(&mut self.s.f.diverges, false);
         self.open_scope();
         self.next();

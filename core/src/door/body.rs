@@ -40,12 +40,32 @@ impl G {
         if matches!(by_macro, Some(DefinedIn::Module(_))) {
             return Err(NotShown::MacroOfModule);
         }
-        if fun.inner && self.blocks_of(fun).iter().any(|b| b.0 != fun.body()) {
-            return Err(NotShown::ItemsInInnerBlock);
-        }
         match self.param_patterns(fun.sig) {
             Some(patterns) if patterns.len() == self.list(fun.params).len() => Ok(bi::BodyId(f.bits())),
             _ => Err(NotShown::ParameterText),
+        }
+    }
+    /// Has a block within the body of `f` items of its own? Only a text for the reader says which is which.
+    pub fn has_items_in_inner_block(&self, f: FnId) -> bool {
+        let fun = &self.fns[f];
+        fun.inner && self.blocks_of(fun).iter().any(|b| b.0 != fun.body())
+    }
+    /// The scope of a block in the body of `f` that has items, which are in `block`.
+    pub fn scope_of_block(&self, f: FnId, block: ModId) -> bi::ScopeId {
+        self.answers().blocks_in_bodies.get(block.bits(), || {
+            let Scope { module, names, own, .. } = &self.entered(bi::BodyId(f.bits())).scope;
+            let outer = |m: &ModId| Some(self.modules[*m].parent).filter(|m| self.modules[*m].block);
+            let blocks = std::iter::successors(Some(block), outer).collect();
+            Scope { module: *module, blocks, names: names.clone(), own: *own }
+        });
+        bi::ScopeId(block.bits() | BLOCK)
+    }
+    fn scope(&self, id: bi::ScopeId) -> &Scope {
+        if id.0 & BLOCK == 0 {
+            &self.entered(bi::BodyId(id.0)).scope
+        } else {
+            let made = self.answers().blocks_in_bodies.there(id.0 & !BLOCK);
+            made.expect("`scope_of_block` gave this number")
         }
     }
     /// The module of the items in the block that opens at `q`, if it has any.
@@ -122,13 +142,8 @@ impl G {
         } else {
             vec![]
         };
-        Entered {
-            body,
-            module: fun.module,
-            blocks,
-            names,
-            own: own_impl.map(|im| im.tr).or(fun.of_trait()),
-        }
+        let own = own_impl.map(|im| im.tr).or(fun.of_trait());
+        Entered { body, scope: Scope { module: fun.module, blocks, names, own } }
     }
     fn constructor_row(&self, a: AdtId, v: Option<VariantId>) -> bi::Func {
         let own = Door::adt(self, ids::AdtId(a.bits()));
@@ -182,11 +197,18 @@ pub enum NotShown {
     /// The patterns of its parameters can't be told apart.
     ParameterText,
 }
+/// In a `ScopeId`: that of a block, by its module, and not of a whole body.
+const BLOCK: u32 = 1 << 31;
+
 /// A body, and where the names in it are looked up.
 pub struct Entered {
     body: bi::Body,
+    scope: Scope,
+}
+/// Where names are looked up in a body, or in a block of it.
+pub struct Scope {
     module: ModId,
-    /// Blocks in it that have items, in the order of the text.
+    /// The blocks around it that have items, from the inside.
     blocks: Vec<ModId>,
     /// Parameters and `Self`.
     names: Vec<(Space, Symbol, BodyDef)>,
@@ -211,7 +233,7 @@ impl G {
         self.clauses(l, kinds, &mut out);
         out
     }
-    fn trait_of_scope(&self, of: &Entered, tr: TraitId) -> bool {
+    fn trait_of_scope(&self, of: &Scope, tr: TraitId) -> bool {
         let seen = |m: ModId| self.scoped(m, SCOPE | tr.bits(), 0).is_some();
         tr <= CLONE || Some(tr) == of.own || seen(of.module) || of.blocks.iter().any(|m| seen(*m))
     }
@@ -253,7 +275,7 @@ impl Door for G {
         false
     }
     fn name(&self, from: bi::ScopeId, space: Space, name: Symbol) -> Option<BodyDef> {
-        let scope = self.entered(bi::BodyId(from.0));
+        let scope = self.scope(from);
         let sym = tokens::old(name)?;
         let ns = space as usize;
         // Items of the body hide its parameters.
@@ -269,7 +291,7 @@ impl Door for G {
         self.body_def(self.first(scope.module, sym, ns), space)
     }
     fn name_of_crate(&self, from: bi::ScopeId, at: u32, space: Space, name: Symbol) -> Option<BodyDef> {
-        let module = self.entered(bi::BodyId(from.0)).module;
+        let module = self.scope(from).module;
         self.body_def(self.colons(module, at, tokens::old(name)?, space as usize), space)
     }
     fn within(&self, module: ModuleId, space: Space, name: Symbol) -> Option<BodyDef> {
@@ -284,7 +306,7 @@ impl Door for G {
     }
     fn traits_with(&self, from: bi::ScopeId, name: Symbol) -> &[ids::TraitId] {
         let t = self.answers();
-        let scope = self.entered(bi::BodyId(from.0));
+        let scope = self.scope(from);
         let key = if scope.blocks.is_empty() {
             WithName::InModule(scope.module, scope.own, name)
         } else {
@@ -638,7 +660,7 @@ impl Door for G {
         &self.answers().body_lang
     }
     fn reaches(&self, from: bi::ScopeId, module: ModuleId) -> bool {
-        let scope = self.entered(bi::BodyId(from.0));
+        let scope = self.scope(from);
         let vis = ModId::at(module.0);
         self.sees(vis, scope.module) || scope.blocks.iter().any(|block| self.sees(vis, *block))
     }

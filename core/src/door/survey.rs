@@ -47,6 +47,10 @@ pub fn report(g: &G, is_valid: bool) -> String {
             continue;
         }
         let mut lacks = |what: String| *lacking.entry(what).or_default() += 1;
+        if g.has_items_in_inner_block(f) {
+            lacks(format!("{:?}", NotShown::ItemsInInnerBlock));
+            continue;
+        }
         let body = match g.can_enter(f) {
             Ok(body) => body,
             Err(why) => {
