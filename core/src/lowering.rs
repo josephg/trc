@@ -166,9 +166,9 @@ impl<'g> Fx<'g> {
                 eprintln!("core: std {} {path}:{line}", why.words());
             }
             let says = format!("derust can't compile this yet: {}, in {path}", why.words());
-            if let Err(again) = self.by_core(f, Some(&says)) {
+            if let Err(why) = self.by_core(f, Some(&says)) {
                 if g.core_tells == crate::opts::CoreTells::Counts {
-                    eprintln!("core: std not even a panic: {} {path}", again.words());
+                    eprintln!("core: std stub {} {path}", why.words());
                 }
                 // Not even its parameters or its result can be told.
                 self.raw(op::TRAP, Mode::NONE, t::UNIT, 0, 0);

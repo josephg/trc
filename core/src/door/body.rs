@@ -753,6 +753,13 @@ impl Door for G {
         crate::ceval::need(self, c);
         Some(self.term(self.val(x.ty.peek(), x.number()?)))
     }
+    fn value(&self, id: ids::ConstId, args: &[Term]) -> Option<bi::Value> {
+        let args = types::Types::new(self).all(args, &mut |ty| ty).ok()?;
+        if args.iter().any(|ty| self.hasp(*ty)) {
+            return None;
+        }
+        Some(crate::ceval::as_pattern(self, ConstId::at(id.0), self.intern_tuple(&args)))
+    }
     fn value_in(
         &self,
         from: bi::ScopeId,
