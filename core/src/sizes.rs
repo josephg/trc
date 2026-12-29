@@ -68,21 +68,6 @@ pub fn is_application(g: &G, q: u32, adt: AdtId, name: &str) -> bool {
     crate::spans::list(g, q + 2, end).iter().any(is_arg)
 }
 
-/// The first argument of the call of `f` that ends with the `)` at `close` whose type has the parameter `param`.
-#[cold]
-pub fn argument_with(g: &G, f: FnId, param: u32, close: u32) -> Option<u32> {
-    if g.tok(close).kind() != k::RP || f.row() >= g.fns.len() {
-        return None;
-    }
-    let fun = &g.fns[f];
-    let params = g.list(fun.params);
-    let index = params.iter().position(|ty| g.occurs(*ty, param))?;
-    let open = crate::attr::open_of(g, close);
-    let is_method = fun.has_self && g.tok(open - 2) == k::DOT;
-    let given = crate::recover::list(g, open + 1, close);
-    given.get(index.checked_sub(is_method as usize)?).copied()
-}
-
 /// Of which struct in `ty` is `Self` an argument that needs a size?
 #[cold]
 pub fn needs_self(g: &G, ty: Ty) -> Option<AdtId> {

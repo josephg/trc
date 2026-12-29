@@ -175,6 +175,8 @@ pub struct BodyState {
     pub repeats: Vec<Repeated>,
     /// Types whose `Drop::drop` is called by name, with the token. Nobody may, but for the trait's own functions.
     pub destroyed: Vec<(Ty, u32)>,
+    /// Arguments that a C function takes behind its parameters, with the token.
+    pub variadic: Vec<(Ty, u32)>,
     pub pats: Pats,
     pub exhaust: Vec<Exhaust>,
     /// During a guard: what a name of the pattern stands for.
@@ -227,6 +229,7 @@ impl BodyState {
             late,
             repeats,
             destroyed,
+            variadic,
             pats,
             exhaust,
             alias,
@@ -271,6 +274,7 @@ impl BodyState {
         late.clear();
         repeats.clear();
         destroyed.clear();
+        variadic.clear();
         pats.clear();
         exhaust.clear();
         alias.clear();
@@ -324,6 +328,7 @@ fn clear_code(code: &mut Code) {
         ways,
         steps,
         spots,
+        hidden,
     } = code;
     fns.clear();
     locals.clear();
@@ -338,6 +343,7 @@ fn clear_code(code: &mut Code) {
     ways.clear();
     steps.clear();
     spots.clear();
+    hidden.clear();
 }
 
 /// What a worker keeps.
@@ -536,13 +542,18 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
             self.s.f.events.push(What::Leave(path));
         }
         let next = self.s.new_fn(ClosureId(0));
-        self.s.done[0] = Some(std::mem::replace(&mut self.s.f, next));
+        let mut body = std::mem::replace(&mut self.s.f, next);
+        body.code.signature.push(ret);
+        self.s.done[0] = Some(body);
     }
 
     /// Reads the whole value of a function, and returns it.
     pub fn body_value(&mut self, ret: Ty) {
         self.open_scope();
-        let val = self.read_whole(Want::Is(ret));
+        // What `&` in the value of a constant or static refers to lives as long as that, for ever.
+        let is_constant = self.s.f.id == ClosureId(0) && self.sol.door.body(self.body).owner == Owner::Const;
+        self.s.f.forever = is_constant.then(|| self.scope());
+        let val = self.tree_expr(Cx { extend: self.s.f.forever, ..Cx::want(Want::Is(ret)) });
         if !self.at_end_of_value() {
             self.no_rust(self.at)
         }
@@ -643,7 +654,6 @@ impl<'w, 's, W: Door> Check<'w, 's, W> {
         let after = self.s.tape.kind(tok + 1);
         let closure = matches!(after, Kind::Or | Kind::OrOr | Kind::Move);
         Some(match self.s.tape.kind(tok) {
-            Kind::Const if after == Kind::OpenBrace => Missing::ConstBlock,
             Kind::Const => Missing::ConstClosure,
             Kind::Static if closure => Missing::StaticClosure,
             Kind::Use if closure => Missing::UseClosure,

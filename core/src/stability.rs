@@ -9,18 +9,6 @@ use crate::{attr, glob::*, lex::*, mac::*};
 pub fn is_unstable(g: &G, f: FnId, p: u32) -> bool {
     lacks(g, p, fn_attr(g, f, "unstable"))
 }
-/// The same for constant `c` of a trait.
-#[cold]
-pub fn unstable_const(g: &G, c: ConstId, p: u32) -> bool {
-    let mut q = g.consts[c].tok;
-    if c >= g.base.consts || q == 0 {
-        return false;
-    }
-    while g.tok(q) != kw(s::CONST) {
-        q -= 1;
-    }
-    lacks(g, p, item_attr(g, q, "unstable"))
-}
 /// Is `x` an item of another crate?
 #[inline]
 pub fn older(g: &G, x: Def) -> bool {

@@ -23,9 +23,7 @@ impl Fx<'_> {
         self.wide = matches!(form, BodyForm::Wide | BodyForm::Thunk | BodyForm::Constant { wide: true });
         self.thunk = form == BodyForm::Thunk;
         self.cread = matches!(form, BodyForm::Constant { .. });
-        self.begin_core(f, form);
         self.func(f);
-        self.end_core(f);
         (self.wide, self.thunk, self.cread) = (false, false, false);
         if form == BodyForm::Checked {
             self.publish();

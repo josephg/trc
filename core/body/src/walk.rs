@@ -36,10 +36,6 @@ impl Cx {
 }
 
 impl<W: Door> Check<'_, '_, W> {
-    /// The whole value of a function, a constant or a closure, from the cursor on.
-    pub fn read_whole(&mut self, want: Want) -> Val {
-        self.tree_expr(Cx::want(want))
-    }
     pub fn at_end_of_value(&self) -> bool {
         self.s.f.id != ClosureId(0) || self.peek() == Kind::End
     }
@@ -267,7 +263,7 @@ impl<W: Door> Check<'_, '_, W> {
     /// The length in `[x; 3]`, at the cursor.
     pub fn array_len(&mut self) -> Ty {
         let usize_ty = self.sol.ty.int(IntTy::Usize);
-        self.with_types(|p| p.constant(Some(usize_ty)))
+        self.with_types(|p| p.constant(Some(usize_ty), true))
     }
 
     /// The struct or variant that a literal is of.

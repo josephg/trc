@@ -169,6 +169,7 @@ impl<W: Door> Check<'_, '_, W> {
             Node::Method { receiver, name, args } => self.walk_method(id, receiver, name, args, cx, own),
             Node::Call { callee, args } => self.walk_call(id, callee, args, cx, own),
             Node::Closure(closure) => self.walk_new_closure(id, closure, cx),
+            Node::ConstBlock(block) => self.walk_const_block(id, block, cx.want),
             Node::Struct { fields, base } => self.walk_struct(id, fields, base, cx, own),
             Node::Return(of) => self.walk_return(id, of),
             Node::Break { name, of } => self.walk_break(id, name, of),
@@ -693,6 +694,17 @@ impl<W: Door> Check<'_, '_, W> {
         let val = self.end_closure(closure, val);
         self.closure_fact(closure, first);
         val
+    }
+
+    fn walk_const_block(&mut self, id: NodeId, block: NodeId, want: Want) -> Val {
+        let first = self.first(id);
+        self.jump(first);
+        let constant = self.begin_const_block(first);
+        self.go(block);
+        let val = self.ready(block, Cx { extend: self.s.f.forever, ..Cx::want(want) });
+        self.go(id);
+        let val = self.end_const_block(constant, val);
+        self.node_done(id, val)
     }
 
     // Ways out.

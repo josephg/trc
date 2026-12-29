@@ -1019,21 +1019,6 @@ impl Fx<'_> {
         self.nominal_ty = true;
         r
     }
-    /// `Any::downcast_ref` before 2021, where the trait `tr` at `start` has no item `t`: that is one of `dyn Any`.
-    #[cold]
-    pub(super) fn bare_owner(&mut self, tr: TraitId, t: u32, start: u32) -> Option<Ty> {
-        let g = self.g;
-        if t.kind() != k::IDENT
-            || g.traits[tr].np as usize != self.tq.len() + 1
-            || g.names.get(Owner::of_trait(tr), t.payload()).val.is_some()
-            || g.edition_of(start) >= "2021"
-        {
-            return None;
-        }
-        let l = std::mem::take(&mut self.tq);
-        let l = self.tuple(&l);
-        Some(self.mkdyn(g.mkshape(Some(tr), &[], &[]), l, t::UNMARKED))
-    }
     /// `dyn A + B`. `near`: right behind `&` or `*`, where rustc does not take a `+`.
     #[cold]
     #[inline(never)]
@@ -1259,24 +1244,6 @@ impl Fx<'_> {
         }
         self.proofs.pop();
     }
-    /// Does the trait of `dyn` type `x` have a method `name` that takes `self` this way?
-    #[cold]
-    pub(super) fn of_object(&mut self, x: Ty, name: u32, rm: u32) -> bool {
-        let g = self.g;
-        let Lt::Dyn(d, _, _) = self.lk(x) else { unreachable!() };
-        let Some(tr) = g.shape(d).0 else { return false };
-        let mut l = vec![Bound { tr: tr.into(), args: self.identity(tr) }];
-        g.supers(&mut l);
-        l.iter().any(|b| {
-            b.tr.is_trait() && {
-                let t = g.traits[b.tr.expect_trait()];
-                (t.f0.run(t.nf)).any(|f| {
-                    let y = &g.fns[f];
-                    y.name == name && y.has_self && g.by(y) == rm && !g.odd_self(y)
-                })
-            }
-        })
-    }
     /// Is `tr` the trait of `dyn` type `x` or one above it? What is known of the type by other bounds or impls has no
     /// precedence.
     #[cold]
@@ -1481,72 +1448,6 @@ impl Fx<'_> {
         self.bind(end);
         Some(self.pack(E::new(w, F(p, mk(LOC, r)))))
     }
-    /// The raw pointer `e` as another one, neither of which is thin: coerced if possible, else both must have the same
-    /// metadata. `check_ptr_ptr_cast` in rustc.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn cast_wide(&mut self, e: E, from: Ty, to: Ty) -> E {
-        if let Some(r) = self.coerce_refs(e, to, from) {
-            return r;
-        }
-        let (a, b) = (self.der(from).1, self.der(to).1);
-        // Where only the target is an object, rustc settles for making one, whether that can be done or not. But
-        // `*const` is not coerced to `*mut`.
-        let (mut x, mut y) = (self.sh(a), self.sh(b));
-        while self.der(from).0 == MPTR || self.der(to).0 == CPTR {
-            if self.dynamic(y) && !self.dynamic(x) && !self.is_var(x) {
-                fail(
-                    self.p - 1,
-                    format!(
-                        "the trait bound `{}: {}` is not satisfied",
-                        self.tn(x),
-                        self.tn(y).trim_start_matches("dyn ")
-                    ),
-                );
-            }
-            if self.adt_of(x).is_none() || self.adt_of(x) != self.adt_of(y) {
-                break;
-            }
-            let (Some(p), Some(q)) = (self.last_ty(x), self.last_ty(y)) else {
-                break;
-            };
-            (x, y) = (p, q);
-        }
-        // By a bound that never holds it may count as thin.
-        if self.same_metadata(a, b) || {
-            let end = self.end_ty(b);
-            let end = self.norm(end, false);
-            self.env_asks_size(end)
-        } {
-            e.typed(to)
-        } else {
-            self.bad_cast(from, to)
-        }
-    }
-    /// Do pointers to `a` and to `b`, which are not thin, have the same metadata as far as is known here?
-    pub(super) fn same_metadata(&mut self, a: Ty, b: Ty) -> bool {
-        let g = self.g;
-        let (a, b) = (self.end_ty(a), self.end_ty(b));
-        if self.is_var(a) || self.is_var(b) {
-            return true;
-        }
-        let len = |s: &Self, t: Ty| t == t::STR || mods(t) == 0 && matches!(s.lk(t), Lt::Slice(_));
-        if self.dynamic(a) && self.dynamic(b) {
-            let (Lt::Dyn(d1, l1, _), Lt::Dyn(d2, l2, _)) = (self.lk(a), self.lk(b)) else {
-                unreachable!()
-            };
-            let ((t1, i1, a1), (t2, i2, a2)) = (g.shape(d1), g.shape(d2));
-            t1 == t2
-                && (t1.is_none()
-                    || i1 == i2 && self.unify(l1, l2) && {
-                        let me = self.dyn_parts(a, a)[0];
-                        a2.iter().all(|x| a1.contains(x) || self.sup_args(me, (*x).into()).is_some())
-                    })
-        } else {
-            len(self, a) && len(self, b)
-                || !self.dynamic(a) && !self.dynamic(b) && !len(self, a) && !len(self, b) && self.unify(a, b)
-        }
-    }
     /// What a value of type `t` ends in: of a struct, the last field of the last field and so on.
     pub(super) fn end_ty(&mut self, t: Ty) -> Ty {
         let mut t = self.sh(t);
@@ -1572,146 +1473,6 @@ impl Fx<'_> {
         }
         let x = self.inst(x, gv);
         Some(self.sh(x))
-    }
-    /// A method called `name`, inherent if `own` and else of a trait, whose `self` is a value of type `c`, or a
-    /// reference to one, and is written as something else than `Self`, `&Self` or `&mut Self`; and its `Self`.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn odd_method(&mut self, c: Ty, adj: u32, name: u32, nt: u32, own: bool) -> Option<(FnId, Ty)> {
-        let g = self.g;
-        let want = if adj == 0 { c } else { self.ptr_to(c, adj) };
-        // What `Self` may be: whatever `c` is around.
-        let mut l = vec![c];
-        while let Some(t) = self.within_ptr(*l.last().unwrap()) {
-            l.push(t);
-        }
-        for &x in &l {
-            if self.is_var(x) {
-                continue;
-            }
-            if self.dynamic(x) {
-                self.know_dyn(x);
-            }
-            let mut hit = None;
-            if own {
-                let o = if mods(x) != 0 {
-                    Ty::NONE
-                } else if let Some(a) = self.adt_of(x) {
-                    g.adts[a].ty
-                } else if self.on() {
-                    self.own_prim(x, name)
-                } else {
-                    Ty::NONE
-                };
-                if o == Ty::NONE {
-                    continue;
-                }
-                let mut f = self.assoc(o, name);
-                if dk(f) == d::CANDS {
-                    f = self.pick(f, x, nt);
-                }
-                if dk(f) == d::FN && self.usable(f) {
-                    hit = Some(FnId::of(f));
-                }
-            } else {
-                for env in [true, false] {
-                    let mut l = self.named(name, x);
-                    while let (None, Some((tr, m))) = (hit, l.next(g)) {
-                        if dk(m) != d::FN {
-                            continue;
-                        }
-                        let f = &g.fns[FnId::of(m)];
-                        if f.has_self
-                            && g.odd_self(f)
-                            && self.takes(f, want, x)
-                            && self.applies(tr, x, env)
-                            && !self.passed_over(FnId::of(m), name, x)
-                        {
-                            hit = Some(FnId::of(m));
-                        }
-                    }
-                }
-            }
-            if let Some(f) = hit {
-                let y = &g.fns[f];
-                if y.has_self && g.odd_self(y) && (!own || self.takes(y, want, x)) {
-                    return Some((f, x));
-                }
-            }
-        }
-        None
-    }
-    /// What a pointer, or a struct around one, points to.
-    fn within_ptr(&self, t: Ty) -> Option<Ty> {
-        let t = self.sh(t);
-        if mods(t) != 0 {
-            return Some(self.sh(self.der(t).1));
-        }
-        match self.lk(t) {
-            Lt::App(_, s) if s.len() != 0 => Some(self.sh(self.telem(s, 0))),
-            _ => None,
-        }
-    }
-    /// Is `want` the type of `self` of method `f`, if `Self` is `x`?
-    fn takes(&mut self, f: &Func, want: Ty, x: Ty) -> bool {
-        let (mut p, mut w) = (self.g.first_param(f), want);
-        loop {
-            w = self.sh(w);
-            if p == f.self_ty {
-                return self.same(w, x) == Answer::Yes;
-            }
-            if mods(p) != 0 {
-                if mods(w) == 0 || self.g.deref(p).0 != self.der(w).0 {
-                    return false;
-                }
-                (p, w) = (self.g.deref(p).1, self.der(w).1);
-                continue;
-            }
-            match (self.g.tys[p], if mods(w) == 0 { self.lk(w) } else { Lt::Var }) {
-                (Tk::App(d, s), Lt::App(e, ..)) if d == e => (p, w) = (self.g.list(s)[0], self.within_ptr(w).unwrap()),
-                _ => return false,
-            }
-        }
-    }
-    /// The call of method `f` of type `x`, found by `odd_method`, with `e` as `self`.
-    #[cold]
-    pub(super) fn odd_call(&mut self, f: FnId, x: Ty, e: E, nt: u32) -> E {
-        let fun = &self.g.fns[f];
-        if fun.vis != Vis::EVERYWHERE {
-            self.see_sig(f, nt);
-        }
-        let gv = if fun.of_trait().is_some() {
-            self.fresh_on(x, fun.np as u32)
-        } else if fun.np != 0 {
-            self.callee_args(fun, x).0
-        } else {
-            self.no_targs(nt);
-            0
-        };
-        if fun.np != 0 {
-            self.bind_targs(nt, fun, gv);
-        }
-        let pt = self.g.first_param(fun);
-        let pt = if fun.np != 0 { self.inst(pt, gv) } else { pt };
-        let e = self.coerce(e, pt);
-        let base = self.args.len();
-        if self.cls(pt) == Cls::Agg {
-            let d = self.memlocal(pt);
-            self.put(d, e);
-            self.push_mem(d.p, pt);
-        } else {
-            let e = self.rv(e);
-            self.push_arg(e);
-        }
-        self.call(f, base, 1, ND, gv, Ty::NONE)
-    }
-    /// Is `t` a struct with an impl of `CoerceUnsized`?
-    #[inline]
-    pub(super) fn convertible(&self, t: Ty) -> bool {
-        let t = self.sh(t);
-        mods(t) == 0
-            && !t.is_prim()
-            && matches!(self.lk(t), Lt::App(d, ..) if self.g.adts[d].repr & crate::attr::COERCE != 0)
     }
     /// Are both the same struct, one with an impl of `CoerceUnsized`, and does `f` have to change to become `w`?
     #[inline]

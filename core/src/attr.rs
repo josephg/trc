@@ -842,16 +842,6 @@ fn starts_closure(g: &G, mut q: u32) -> bool {
     }
     matches!(g.tok(q), k::OR | k::OROR)
 }
-/// Has the closure at `q` a `#[rustc_capture_analysis]`?
-#[cold]
-pub fn shows_captures(g: &G, q: u32) -> bool {
-    let mut before = g.back(q);
-    while before.step_if(|t| [s::MOVE, s::STATIC, s::ASYNC, s::CONST].iter().any(|w| t == kw(*w))) {}
-    std::iter::from_fn(|| before.attribute()).any(|(open, _)| {
-        let name = g.tok(open + 1);
-        name.kind() == k::IDENT && g.name(name.payload()) == "rustc_capture_analysis"
-    })
-}
 /// Notes the attribute at `p`, for `attrform::later`.
 pub fn mark(g: &G, what: Late, p: u32, end: u32) {
     g.marks.lock().unwrap().push((what, AttrText { at: p, end }));
@@ -2687,25 +2677,6 @@ pub fn each_field(g: &G, a: &crate::glob::Adt, ty: bool, mut f: impl FnMut(&crat
         e.tok = if ty { x.1 } else { x.0 };
     }
     std::panic::resume_unwind(Box::new(e))
-}
-
-/// What has to be derived for trait `tr`: that and what it stands on. Nothing if it is none that can be.
-pub fn derived_with(g: &G, tr: TraitId) -> Vec<&'static str> {
-    if !g.in_lib(g.traits[tr].module) {
-        return vec![];
-    }
-    match g.name(g.traits[tr].name) {
-        "Clone" => vec!["Clone"],
-        "Copy" => vec!["Clone", "Copy"],
-        "Debug" => vec!["Debug"],
-        "Default" => vec!["Default"],
-        "Hash" => vec!["Hash"],
-        "PartialEq" => vec!["PartialEq"],
-        "Eq" => vec!["Eq", "PartialEq"],
-        "PartialOrd" => vec!["PartialEq", "PartialOrd"],
-        "Ord" => vec!["Eq", "Ord", "PartialEq", "PartialOrd"],
-        _ => vec![],
-    }
 }
 
 /// Where a `derive` of the type whose name is at `q` names trait `name`: rustc says that calls in what it wrote are

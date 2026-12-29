@@ -1228,9 +1228,6 @@ impl<W: Door> Check<'_, '_, W> {
     fn call_pointer(&mut self, val: Val, tys: Tys, first: u32) -> Call {
         let of = self.sol.ty.shallow(val.ty);
         let variadic = matches!(self.sol.ty.a.terms.kind(of), TermKind::FnPointer(header, _) if header.variadic);
-        if variadic {
-            self.error(Missing::VariadicPointer, first)
-        }
         if matches!(self.sol.ty.a.terms.kind(of), TermKind::FnPointer(header, _) if !header.safe) {
             self.need_unsafe(first)
         }
@@ -1410,6 +1407,9 @@ impl<W: Door> Check<'_, '_, W> {
     }
     pub fn arg_fit(&mut self, call: &mut Call, n: u32, val: Val) -> Val {
         if n >= call.params.len {
+            if call.variadic {
+                self.s.variadic.push((val.ty, self.s.tape.tok(val.first).at))
+            }
             return val;
         }
         let before = self.s.errors.len();

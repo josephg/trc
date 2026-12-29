@@ -2,7 +2,7 @@
 //! register like a `u16` and is computed with as an `f32`, which is exact enough; an `f128` lies in memory or is two
 //! words, like a `u128`.
 
-use crate::calls::Types;
+use crate::calls::CallAs;
 use crate::ir::{Op as Out, Ref, Ty};
 use crate::lower::{Pass, Res};
 use crate::places::{Value, Way};
@@ -32,7 +32,7 @@ impl<T: Target> Pass<'_, T> {
         for arg in args {
             self.argument(*arg, false)?;
         }
-        let (_, way) = self.emit_to(number, ret, Types::IfNeeded, None)?;
+        let (_, way) = self.emit_to(number, ret, CallAs::PLAIN, None)?;
         Ok(way)
     }
     fn cast_soft(&mut self, value: Value, to: RowId) -> Res<Way> {

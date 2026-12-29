@@ -4,15 +4,15 @@
 //! refuses what a code generator would get wrong: a value used twice, a drop of what was moved, a value that is lost.
 
 use crate::door::Question;
-use crate::items::{ConstId, FnId, ImplId, TraitId};
+use crate::items::{ConstId, EnvId, FnId, ImplId};
 use crate::problem::{Missing, Wrong};
 use crate::token::Symbol;
 use crate::told::Tell;
-use crate::types::{ClosureItem, Ty, Tys};
+use crate::types::{ClosureItem, OpaqueId, Ty, Tys};
 use derust_traits::reads::Read;
 
 id!(
-    /// A closure of this body, by its place in `Code::fns`; 0 is the body itself and no closure.
+    /// A closure or `const { .. }` of this body, by its place in `Code::fns`; 0 is the body itself.
     ClosureId,
     LocalId,
     PlaceId,
@@ -338,6 +338,8 @@ pub enum Const {
     /// Of a type without content: `()`, the name of a function, a struct without fields, a closure without captures.
     Empty,
     Item(ConstId, Tys),
+    /// `const { .. }`: `Code::fns` has what computes it.
+    Block(ClosureId),
     /// A constant parameter.
     Param(Ty),
     /// What `format_args!` makes, without operands.
@@ -448,6 +450,7 @@ impl FnCode {
             signature,
             told,
             required,
+            is_constant,
         } = self;
         insts.clear();
         at.clear();
@@ -460,7 +463,7 @@ impl FnCode {
         signature.clear();
         told.clear();
         required.clear();
-        (*params, *kind, *closure, *begins) = (0, None, None, 0);
+        (*params, *kind, *closure, *begins, *is_constant) = (0, None, None, 0, false);
     }
     /// How many drops only a flag can tell of.
     pub fn flags(&self) -> usize {
@@ -478,7 +481,7 @@ impl FnCode {
     }
 }
 
-/// The code of the body itself or of one closure.
+/// The code of the body itself, of one closure or of one `const { .. }`.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct FnCode {
     pub insts: Vec<Inst>,
@@ -504,18 +507,21 @@ pub struct FnCode {
     pub captures: Vec<Capture>,
     /// The place in the text at which the closure begins.
     pub begins: u32,
-    /// The types in the closure's signature: parameters, then the result. Empty for the body itself.
+    /// The types in the closure's signature: parameters, then the result. For the body itself only the result, with
+    /// what is behind an `impl Trait` in it.
     pub signature: Vec<Ty>,
     /// Scopes and places for a borrow checker, if `Worker::tell` asked for them. See `told.rs`.
     pub told: Vec<(u32, Tell)>,
     /// The constants with arguments that it names where something gets to, whether or not an instruction needs them.
     /// For whatever types it is made, they must have a value. rustc: `required_consts`.
     pub required: Vec<ConstIx>,
+    /// It is no closure but the value of `const { .. }`, for which `Const::Block` stands. `signature` has its type.
+    pub is_constant: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Code {
-    /// The body, then its closures.
+    /// The body, then its closures and `const { .. }`, each behind the one that it stands in.
     pub fns: Vec<FnCode>,
     pub locals: Vec<Local>,
     pub places: Vec<Place>,
@@ -533,6 +539,8 @@ pub struct Code {
     /// to there. Only if `Worker::tell` asked for it.
     pub spots: Vec<(PlaceId, u32)>,
     pub steps: Vec<Step>,
+    /// The type behind each `impl Trait` to which this body gives one.
+    pub hidden: Vec<(OpaqueId, Ty)>,
 }
 impl Code {
     /// All operands of an instruction, in the order in which they are read.
@@ -609,12 +617,13 @@ pub struct Checked<'a> {
     /// What hangs on types that other bodies tell. Whoever reads the bodies asks it when all are read.
     pub later: &'a [AskLater],
 }
-/// Whether an auto trait holds for a type with an `impl Trait` in it: that shows by the type behind it, which is known
-/// when the function that gives it has been read.
+/// A demand on a type with an `impl Trait` in it that hangs on an auto trait of the type behind it. That is known when
+/// the function that gives it has been read.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct AskLater {
-    pub of: TraitId,
-    pub ty: Ty,
+    pub goal: Ty,
+    /// The bounds in scope there.
+    pub env: EnvId,
     /// Where it was asked, as `FnCode::at`.
     pub at: u32,
 }

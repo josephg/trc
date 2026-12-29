@@ -149,14 +149,6 @@ pub const fn mkdef(k: u32, i: u32) -> Def {
 pub const fn dk(x: Def) -> u32 {
     x.kind()
 }
-/// What `Name {` means where `Name` is type `td` and value `vd`: types count, and variants are both.
-pub fn braced(td: Def, vd: Def) -> Def {
-    if dk(td) == d::VARIANT || dk(vd) == d::VARIANT && td.is_some() {
-        td
-    } else {
-        vd
-    }
-}
 #[inline(always)]
 pub const fn di(x: Def) -> usize {
     x.number() as usize
@@ -1164,8 +1156,8 @@ pub struct G {
     pub left: std::sync::OnceLock<crate::project::Left>,
     /// Of the ground: see `G::ground_declared`.
     pub all_declared: std::sync::OnceLock<[Vec<u32>; 2]>,
-    /// What `core/body` and `core/traits` have been told, or that they can't work here: see `G::has_door`.
-    pub door: std::sync::OnceLock<Option<Box<crate::door::Answers>>>,
+    /// What `core/body` and `core/traits` have been told: see `G::answers`.
+    pub doors: crate::door::Doors,
     pub core_tally: crate::fx::lowering::Tally,
     pub lists: Option<crate::shared::One<crate::shared::Lists>>,
     pub env: Option<&'static crate::project::Env>,

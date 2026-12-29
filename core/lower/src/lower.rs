@@ -7,7 +7,7 @@ use crate::owned::Owned;
 use crate::places::{Home, Place, Spot, Value, Way};
 use crate::pointers::Access;
 use crate::rows::{Class, Form, Passing, RowId, Rows, Tail};
-use crate::target::{no, Known, Overflow, Refused, Target};
+use crate::target::{Convention, no, Known, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
 use derust_body::code::{
     BinOp, Borrow, By, ClosureId, Code, Coercion, DropState, FnCode, Inst, InstId, Op, Operand, PlaceId, View,
@@ -47,6 +47,8 @@ pub(crate) struct State {
     pub parts: Vec<Value>,
     pub args: Vec<(Ref, Ty)>,
     pub arg_types: Vec<Ty>,
+    /// By fn: which constant a `const { .. }` is, and its arguments, see `Target::evaluate`.
+    pub blocks: Vec<Option<(u32, u32)>>,
 }
 
 /// What has been made of a body.
@@ -62,12 +64,16 @@ pub struct Wanted<'a> {
     /// The parameters of its item.
     pub params: &'a [ParamKind],
     pub ret: Term,
+    /// Of the body itself; closures are always called as Rust does.
+    pub convention: Convention,
     pub unwinds: bool,
     pub overflow: Overflow,
     /// See `pointers.rs`.
     pub checks_pointers: bool,
     /// Constants stand in the body also if no instruction needs them, see `FnCode::required`.
     pub names_constants: bool,
+    /// It is no fn but computes the value of a constant or static, which its first local holds at the end.
+    pub is_initializer: bool,
     /// `Body::lines` is wanted.
     pub notes_lines: bool,
 }
@@ -98,12 +104,22 @@ impl<S: Shape> Lowerer<S> {
         if count > 1 {
             target.closures(wanted.code, wanted.params)?;
         }
-        for n in 0..count {
+        self.s.blocks.clear();
+        self.s.blocks.resize(count, None);
+        // What `const { .. }` is comes before the fns that name it, which stand before it.
+        let is_block = |n: &usize| wanted.code.fns[*n].is_constant;
+        for n in (0..count).rev().filter(is_block).chain((0..count).filter(|n| !is_block(n))) {
             // Hardly ever a variable changes between the place where its value is taken and the one where it is used.
             // Then the fn is written once more, with a copy of each such value.
             if self.function(target, wanted, n, false)? == Changed::Yes {
                 self.twice += 1;
                 self.function(target, wanted, n, true)?;
+            }
+            if is_block(&n) {
+                let ty = *wanted.code.fns[n].signature.last().ok_or(Refused::NotAType)?;
+                let row = self.s.rows.of(target, ty)?;
+                let ty = self.s.rows.row(row).ty;
+                self.s.blocks[n] = Some(target.evaluate(ty, &mut self.bodies[n])?);
             }
         }
         Ok(Lowered { bodies: &mut self.bodies[..count] })
@@ -122,6 +138,7 @@ impl<S: Shape> Lowerer<S> {
             code: wanted.code,
             fun,
             id: ClosureId::new(n),
+            convention: if n == 0 { wanted.convention } else { Convention::Rust },
             ret: None,
             ret_at: None,
             env: None,
@@ -144,7 +161,8 @@ impl<S: Shape> Lowerer<S> {
             s: &mut self.s,
             k: known,
         };
-        pass.run(fun.signature.last().copied().unwrap_or(wanted.ret))?;
+        let ret = fun.signature.last().copied().unwrap_or(wanted.ret);
+        pass.run(ret, if n == 0 { wanted.is_initializer } else { fun.is_constant })?;
         let changed = pass.changed;
         self.moved += self.s.order.moved as usize;
         Ok(changed)
@@ -161,6 +179,7 @@ pub(crate) struct Pass<'a, T: Target> {
     pub code: &'a Code,
     pub fun: &'a FnCode,
     pub id: ClosureId,
+    pub convention: Convention,
     pub ret: Option<RowId>,
     /// Where the result goes, if that is an address.
     pub ret_at: Option<Ref>,
@@ -196,7 +215,7 @@ pub(crate) struct Pass<'a, T: Target> {
 }
 
 impl<'a, T: Target> Pass<'a, T> {
-    fn run(&mut self, ret: Term) -> Res<()> {
+    fn run(&mut self, ret: Term, is_initializer: bool) -> Res<()> {
         self.survey()?;
         // A body that was refused may have left some.
         self.s.args.clear();
@@ -205,7 +224,12 @@ impl<'a, T: Target> Pass<'a, T> {
         self.s.values.resize(self.fun.insts.len(), Value::NONE);
         let ret = self.row_of(ret)?;
         self.ret = Some(ret);
-        self.begin_params(ret)?;
+        if is_initializer {
+            self.w.b.ret = self.k.unit;
+            self.ret_at = Some(self.w.new_memory(self.s.rows.row(ret).ty));
+        } else {
+            self.begin_params(ret)?;
+        }
         self.find_captures()?;
         self.entry = self.w.position();
         self.find_flags()?;
@@ -255,10 +279,11 @@ impl<'a, T: Target> Pass<'a, T> {
             }
         }
         let row = *self.s.rows.row(ret);
-        if row.class == Class::Memory {
+        let is_foreign = self.convention != Convention::Rust;
+        if row.class == Class::Memory || is_foreign && row.class == Class::Two {
             let at = Ref::local(self.w.new_local(self.k.usize_, 0));
             self.w.b.result_at = Some(at);
-            self.ret_at = Some(if row.passing == Passing::ByAddress {
+            self.ret_at = Some(if row.passing == Passing::ByAddress && !is_foreign {
                 at
             } else {
                 self.w.new_memory(row.ty)
@@ -288,9 +313,21 @@ impl<'a, T: Target> Pass<'a, T> {
         let id = self.row_of(self.code.locals[n].ty)?;
         let row = *self.s.rows.row(id);
         let w = &mut self.w;
+        let is_foreign = self.convention != Convention::Rust;
         let spot = match row.class {
             _ if row.tail != Tail::Sized => return no(Refused::Unsized),
-            Class::Unit => Spot::Nothing,
+            Class::Unit => {
+                if self.convention == Convention::Windows {
+                    let local = w.new_local(row.ty, 0);
+                    w.b.params.push(local);
+                }
+                Spot::Nothing
+            }
+            Class::Two | Class::Memory if is_foreign => {
+                let at = w.new_memory(row.ty);
+                w.b.params.push(at.n());
+                Spot::At(at, 0)
+            }
             Class::One | Class::Two => {
                 let local = w.new_local(if row.class == Class::Two { self.k.usize_ } else { row.ty }, 0);
                 w.b.params.push(local);

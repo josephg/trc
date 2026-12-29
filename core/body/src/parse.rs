@@ -331,6 +331,13 @@ impl<W: Door> Check<'_, '_, W> {
                 self.parse_block();
                 Node::Block
             }
+            Kind::Const if self.peek_at(1) == Kind::OpenBrace => {
+                self.next();
+                let first = self.at;
+                self.parse_block();
+                let block = self.add(Node::Block, first);
+                Node::ConstBlock(block)
+            }
             Kind::OpenBrace => {
                 let block = self.parse_block();
                 name.map_or(Node::Block, |name| Node::Labeled { name, block })

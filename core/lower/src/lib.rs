@@ -9,6 +9,7 @@ mod bits;
 mod calls;
 mod constants;
 mod flow;
+mod foreign;
 mod intrinsics;
 pub mod ir;
 mod lower;
@@ -27,6 +28,6 @@ pub use lower::{Lowered, Lowerer, Wanted};
 pub use rows::{Class, Form, Passing, Row, Tail, Tells, Variant};
 pub use soft::Soft;
 pub use target::{
-    CallBy, Callee, Check, Constants, Field, FormatArg, Intrinsic, Known, Ordering, Overflow, Refused, Routine, Setting,
-    Sum, Tags, Target, Unary,
+    CallBy, Callee, Check, Constants, Convention, Field, ForeignAbi, FormatArg, Intrinsic, Known, Ordering, Overflow,
+    Refused, Routine, Setting, Sum, Tags, Target, Unary,
 };

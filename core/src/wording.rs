@@ -19,13 +19,6 @@ pub fn with_names(g: &G, text: &str, at: u32) -> String {
     replace_params(text, |i| names.get(i).cloned().unwrap_or_else(|| format!("T{i}")))
 }
 
-/// Is there a `_` for a type that is not known in the name of a type?
-#[cold]
-pub fn names_unknown(text: &str) -> bool {
-    let is_word = |c: char| c == '_' || c.is_alphanumeric();
-    text.split(|c| !is_word(c)).any(|word| word == "_")
-}
-
 /// `text` with `_` for each parameter: of impls, which rustc compares with their parameters open.
 #[cold]
 pub fn with_open_params(text: &str) -> String {
@@ -318,21 +311,6 @@ pub fn kind_of_fn(f: &Func) -> &'static str {
 /// The type, if it is one: a field of a table or of `Fx` may say that there is none.
 pub fn if_any(ty: Ty) -> Option<Ty> {
     (ty != Ty::NONE).then_some(ty)
-}
-
-/// The error where the item `x` of a type, called `sym`, is named from where it cannot be seen.
-#[cold]
-pub fn private_item(g: &G, x: Def, sym: u32, tok: u32) -> CompileError {
-    let kind = kind_of_def(g, x);
-    let error = CompileError::new(tok, format!("{kind} `{}` is private", g.name(sym)));
-    if matches!(dk(x), d::CTOR | d::VARIANT) {
-        return error.with_code(603);
-    }
-    let error = error.with_code(624).label(format!("private {kind}"));
-    match crate::importable::place_without_value(g, x) {
-        Some(place) => error.beside(place.tok, place.extent, format!("private {kind} defined here")),
-        None => error,
-    }
 }
 
 /// The error where `sym` of module `m`, which is `x`, is named from where it cannot be seen.

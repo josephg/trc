@@ -123,7 +123,7 @@ impl<'w, I: Items> Asker<'w, I> {
         self.items.envs().cut_to(self.items.terms(), env, self.terms.node(goal).params)
     }
     /// Whether the goal names something that the body itself defines.
-    fn is_about_own(&self, goal: Term) -> bool {
+    pub fn is_about_own(&self, goal: Term) -> bool {
         if self.own.is_empty() {
             return false;
         }

@@ -4,15 +4,29 @@ use crate::ir::{self, goes, told, Op as Out, Ref, Ty};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, Passing, RowId};
-use crate::target::{no, CallBy, FormatArg, Refused, Target};
+use crate::target::{no, CallBy, ForeignAbi, FormatArg, Refused, Target};
 use derust_body::code::{Callee, Inst, Operand, View};
 use derust_body::types::Tys;
 
-/// Whether the argument types go along, as an instance decides how they travel.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Types {
-    IfNeeded,
-    Always,
+/// How a call is written, beside its callee and arguments.
+#[derive(Clone, Copy)]
+pub(crate) struct CallAs {
+    /// The argument types go along whatever they are, as an instance decides how they travel.
+    typed: bool,
+    /// A result of two registers comes in memory, as from a C fn.
+    pairs_in_memory: bool,
+    /// For the first word of the call.
+    flag: u32,
+}
+impl CallAs {
+    pub const PLAIN: CallAs = CallAs { typed: false, pairs_in_memory: false, flag: 0 };
+    pub const TYPED: CallAs = CallAs { typed: true, ..CallAs::PLAIN };
+    /// A pointer to a C fn: its type says that it is one.
+    pub const FOREIGN_POINTER: CallAs = CallAs { pairs_in_memory: true, ..CallAs::TYPED };
+    pub fn foreign(abi: ForeignAbi) -> CallAs {
+        let typed = abi.by_signature || abi.fixed.is_some();
+        CallAs { typed, pairs_in_memory: true, flag: ir::FOREIGN }
+    }
 }
 
 impl<T: Target> Pass<'_, T> {
@@ -33,16 +47,18 @@ impl<T: Target> Pass<'_, T> {
                 if !callee.has_body {
                     return no(Refused::Intrinsic);
                 }
+                if let Some(abi) = callee.foreign {
+                    let rest = self.foreign_arguments(abi, list)?;
+                    let first = self.w.b.gargs.len() as u32;
+                    self.type_arguments(args)?;
+                    return self.call_foreign(callee, abi, first, rest, ret);
+                }
                 self.arguments(list)?;
                 let target = self.named(callee, args, ret)?;
                 if callee.is_clone {
                     return self.clone_of(ret);
                 }
-                let inst = self.emit(target, ret, Types::IfNeeded)?;
-                if callee.how != 0 {
-                    let at = self.w.b.inst(inst).b;
-                    self.w.b.extra[at as usize] |= callee.how;
-                }
+                let inst = self.emit(target, ret, CallAs { flag: callee.how, ..CallAs::PLAIN })?;
                 self.tell_call(inst, callee.told);
                 Ok(())
             }
@@ -136,20 +152,23 @@ impl<T: Target> Pass<'_, T> {
         Ok(())
     }
     /// Writes the call with these arguments, and what it gives. Returns its instruction.
-    fn emit(&mut self, target: u32, ret: RowId, types: Types) -> Res<u32> {
-        let (inst, way) = self.emit_to(target, ret, types, None)?;
+    pub fn emit(&mut self, target: u32, ret: RowId, how: CallAs) -> Res<u32> {
+        let (inst, way) = self.emit_to(target, ret, how, None)?;
         self.s.values[self.inst as usize] = Value { way, row: Some(ret) };
         Ok(inst)
     }
     /// The same, but only returns what it gives. `room`: where a result in memory goes, if not where the instruction
     /// wants it.
-    pub fn emit_to(&mut self, target: u32, ret: RowId, types: Types, room: Option<(Ref, u32)>) -> Res<(u32, Way)> {
+    pub fn emit_to(&mut self, target: u32, ret: RowId, how: CallAs, room: Option<(Ref, u32)>) -> Res<(u32, Way)> {
         let row = *self.s.rows.row(ret);
         let mut args = std::mem::take(&mut self.s.args);
         let in_registers = row.class == Class::Memory && row.passing != Passing::ByAddress;
-        let typed = types == Types::Always || in_registers || args.iter().any(|(_, ty)| *ty != Ty::NONE);
+        let typed = how.typed || in_registers || args.iter().any(|(_, ty)| *ty != Ty::NONE);
         let (mut to, mut way) = (Ref::NONE, Way::Nothing);
-        if row.class == Class::Memory {
+        let is_pair = how.pairs_in_memory && row.class == Class::Two;
+        if is_pair {
+            to = self.w.new_memory(row.ty);
+        } else if row.class == Class::Memory {
             let (at, offset) = match room {
                 Some(room) => room,
                 None => self.room(ret)?,
@@ -165,7 +184,7 @@ impl<T: Target> Pass<'_, T> {
         let at = w.b.extra.len() as u32;
         let count = args.len() as u32;
         w.b.extra
-            .extend([count | if in_registers { ir::RESULT_AT_ADDRESS } else { 0 }, to.0]);
+            .extend([count | how.flag | if in_registers { ir::RESULT_AT_ADDRESS } else { 0 }, to.0]);
         for (n, (r, _)) in args.iter().enumerate() {
             if n < 8 && !typed {
                 w.goes_to_argument(*r, n as u16);
@@ -190,6 +209,7 @@ impl<T: Target> Pass<'_, T> {
         }
         let way = match row.class {
             Class::Unit => Way::Nothing,
+            Class::Two if is_pair => self.read(Place { spot: Spot::At(to, 0), row: ret }).way,
             Class::One => Way::One(r),
             Class::Two => Way::Two(r, self.w.raw(Out::RET2, goes::OPEN, self.k.usize_, r.0, 0)),
             Class::Memory => way,
@@ -210,7 +230,7 @@ impl<T: Target> Pass<'_, T> {
         let at = self.w.b.gargs.len() as u32 - 1;
         self.w.b.gcalls.pop();
         let target = self.generic(self.k.clone, at);
-        self.emit(target, ret, Types::IfNeeded)?;
+        self.emit(target, ret, CallAs::PLAIN)?;
         Ok(())
     }
 
@@ -250,6 +270,12 @@ impl<T: Target> Pass<'_, T> {
             Form::FnName => {
                 let first = self.w.b.gargs.len() as u32;
                 let (callee, args) = self.t.fn_named(row.ty)?;
+                if let Some(abi) = callee.foreign {
+                    let rest = self.foreign_arguments(abi, list)?;
+                    let first = self.w.b.gargs.len() as u32;
+                    self.w.b.gargs.extend(args);
+                    return self.call_foreign(callee, abi, first, rest, ret);
+                }
                 self.arguments(list)?;
                 let target = if callee.generic {
                     self.w.b.gargs.extend(args);
@@ -257,7 +283,7 @@ impl<T: Target> Pass<'_, T> {
                 } else {
                     callee.number
                 };
-                let inst = self.emit(target, ret, Types::IfNeeded)?;
+                let inst = self.emit(target, ret, CallAs::PLAIN)?;
                 self.tell_call(inst, callee.told);
                 Ok(())
             }
@@ -265,11 +291,18 @@ impl<T: Target> Pass<'_, T> {
                 let pointer = if through.is_some() { self.read(place) } else { value };
                 let pointer = self.one(pointer)?;
                 self.s.args.push((pointer, Ty::NONE));
-                self.arguments(list)?;
+                let (rest, how) = match self.t.foreign_pointer(row.ty) {
+                    Some(abi) => (self.foreign_arguments(abi, list)?, CallAs::FOREIGN_POINTER),
+                    None => {
+                        self.arguments(list)?;
+                        (vec![], CallAs::TYPED)
+                    }
+                };
                 let first = self.w.b.gargs.len() as u32;
                 self.w.b.gargs.push(row.ty);
+                self.w.b.gargs.extend(rest);
                 let target = self.generic(self.k.call_pointer, first);
-                self.emit(target, ret, Types::Always)?;
+                self.emit(target, ret, how)?;
                 Ok(())
             }
             Form::Closure | Form::Param => {
@@ -295,7 +328,7 @@ impl<T: Target> Pass<'_, T> {
                     self.owe_callee(id, at)?;
                 }
                 let target = self.generic(self.k.call_value, first);
-                let inst = self.emit(target, ret, Types::Always)?;
+                let inst = self.emit(target, ret, CallAs::TYPED)?;
                 if row.form == Form::Param {
                     self.tell_call(inst, Some(told::MAYBE_CALL));
                 }
@@ -349,7 +382,7 @@ impl<T: Target> Pass<'_, T> {
                             self.s.args.push((value, Ty::NONE));
                             let whole = self.s.rows.of_ty(self.t, ty)?;
                             let one = self.s.rows.inner(self.t, whole)?;
-                            self.emit_to(by, one, Types::IfNeeded, Some((array, offset)))?;
+                            self.emit_to(by, one, CallAs::PLAIN, Some((array, offset)))?;
                             continue;
                         }
                     };

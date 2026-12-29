@@ -480,6 +480,13 @@ impl<W: Door> Solver<'_, W> {
             found = self.method_on(&mut way, name, scope, &mut candidates, &mut round)
         }
         (self.s.steps, self.s.candidates) = (way.steps, candidates);
+        // In the body that says what is behind an opaque type an impl may tell it.
+        if matches!(found, Err(NoMethod::None)) && !self.s.opened.is_empty() {
+            let open = self.with_opened(recv, false);
+            if open != recv && !self.ty.is_open(open) {
+                return self.method(open, name, scope, edition);
+            }
+        }
         found
     }
     fn method_on(

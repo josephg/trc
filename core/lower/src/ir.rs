@@ -225,6 +225,8 @@ pub struct Local {
 
 /// In the first word of a call: the result is expected at an address whatever its class.
 pub const RESULT_AT_ADDRESS: u32 = 1 << 31;
+/// In the same word: the callee is a C fn.
+pub const FOREIGN: u32 = 1 << 30;
 /// `CALL`: the callee is one of `Body::gcalls`.
 pub const GENERIC: u32 = 1 << 29;
 /// How a parameter reaches its local, in the top bits of `Body::params`.

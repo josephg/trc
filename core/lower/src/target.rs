@@ -30,13 +30,8 @@ pub enum Refused {
     Unsized,
     /// An intrinsic for which core has no body.
     Intrinsic,
-    /// A fn that is not Rust's.
-    ForeignFn,
     /// A type that the compiler can't name yet.
     Type,
-    /// An associated type of an opaque one, or a pointer to an opaque type that may lack a size. What they are, and in
-    /// how many registers they go, is known only when the fn that defines it has been read.
-    KnownLate,
     /// A loop with two ways in.
     Loop,
     FormatName,
@@ -186,9 +181,29 @@ pub struct Callee {
     pub has_body: bool,
     /// The type of its result comes before its type arguments.
     pub takes_result: bool,
+    /// It is a C fn.
+    pub foreign: Option<ForeignAbi>,
     /// How it is called, if it is an instruction of the processor: what its first word in `Body::extra` says of that. Else
     /// 0.
     pub how: u32,
+}
+/// What a call has to know of a C fn or a pointer to one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ForeignAbi {
+    /// It takes any number of arguments behind so many parameters.
+    pub fixed: Option<u32>,
+    /// Where its arguments and its result go hangs on more than on their places in the list.
+    pub by_signature: bool,
+    /// Of a trait, with a `self`.
+    pub is_method: bool,
+}
+/// Who calls a fn, and how.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Convention {
+    Rust,
+    C,
+    /// Like that of C, but what has no size takes the place of a parameter.
+    Windows,
 }
 /// What a fn of core does, if it is a few instructions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -396,6 +411,8 @@ pub trait Target {
     fn is_object(&mut self, ty: Ty) -> bool;
     /// The fn whose name has this type, and its arguments.
     fn fn_named(&mut self, ty: Ty) -> Asked<(Callee, Vec<Ty>)>;
+    /// Is a fn pointer one to a C fn?
+    fn foreign_pointer(&mut self, ty: Ty) -> Option<ForeignAbi>;
     fn constant(&mut self, id: ConstId, args: &[Ty], ty: Ty) -> Asked<Constants>;
     /// A constant of this type whose value is what these instructions leave in their first local, and the arguments
     /// that it has here. It is evaluated once the whole body has been written.

@@ -154,7 +154,7 @@ impl si::Items for G {
     fn adt(&self, id: ids::AdtId) -> Option<&si::Adt> {
         Some(self.answers().adts.get(id.0, || {
             let a = AdtId::at(id.0);
-            let x = &self.adts[a];
+            let x = self.with_fields(a);
             let kinds = Self::only_kinds(self.adt_kinds(a));
             let mut fields: Vec<Scheme> = vec![];
             for f in self.fields.slice(x.f0, x.nf as usize) {
@@ -225,6 +225,9 @@ impl si::Items for G {
                 self.elaborated(bounds).into_iter().partition(|c| Some(self.subject(*c)) == me);
             si::Opaque { hidden: None, bounds, inner_bounds, clauses: vec![] }
         }))
+    }
+    fn hidden(&self, id: ids::OpaqueId) -> Option<Scheme> {
+        self.hidden_behind(id)
     }
     fn signature(&self, id: ids::FnId) -> Option<&si::FnItem> {
         Some(self.answers().fns.get(id, || {

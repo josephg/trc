@@ -78,8 +78,6 @@ impl Fx<'_> {
                 coro aout given_item unheld last_text whalf asked assigned_value
                 // Of the declaration that a lenient go checks, which may begin anew for each part.
                 parts
-                // See `lowering`: from before `Fx::func` until behind it.
-                asks_core read_by
             }
         )
     }

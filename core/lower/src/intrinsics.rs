@@ -1,7 +1,7 @@
 //! Fns of core that are one or a few instructions. Where this pass does not know better, their body is called: core
 //! has one for each of them.
 
-use crate::calls::Types;
+use crate::calls::CallAs;
 use crate::ir::{Op as Out, Ref, Ty, NEVER, NONE};
 use crate::lower::{Pass, Res};
 use crate::places::{Place, Spot, Value, Way};
@@ -300,7 +300,7 @@ impl<T: Target> Pass<'_, T> {
         let first = self.w.b.gargs.len() as u32;
         self.w.b.gargs.push(ty);
         let target = self.generic(number, first);
-        let (_, way) = self.emit_to(target, ret, Types::IfNeeded, None)?;
+        let (_, way) = self.emit_to(target, ret, CallAs::PLAIN, None)?;
         Ok(way)
     }
     /// The bytes of a value as one of another type.

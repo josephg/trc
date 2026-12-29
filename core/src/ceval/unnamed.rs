@@ -54,10 +54,10 @@ impl Unnamed<'_> {
     }
     /// The same of a type that is no number, as a constant argument: see `Fx::adt_const`.
     #[cold]
-    pub fn argument(&self, g: &G) -> Ty {
+    pub fn argument(&self, g: &G) -> (Ty, u32) {
         let _apart = apart();
-        let (mut fx, ..) = self.read(g);
-        argument(self.run(g, &mut fx), self.p, 0)
+        let (mut fx, _, behind) = self.read(g);
+        (argument(self.run(g, &mut fx), self.p, 0), behind)
     }
     /// What it takes to run it, the value if that is known already, and the position after it.
     fn read<'g>(&self, g: &'g G) -> (Evaluator<'g>, Option<i64>, u32) {
@@ -70,11 +70,7 @@ impl Unnamed<'_> {
             }
             (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (self.p, self.module, true, true, true);
             fx.enter_around(&self.around);
-            let v = if self.is_operand {
-                fx.const_one(self.ty)
-            } else {
-                fx.const_init(self.ty)
-            };
+            let v = fx.const_init(self.ty, self.is_operand);
             behind = fx.p;
             v
         });
@@ -82,11 +78,30 @@ impl Unnamed<'_> {
         (fx, v, behind)
     }
     fn run<'g>(&self, g: &'g G, fx: &mut Fx) -> Place<'g> {
-        fx.store_init(self.ty);
         let o = turn::outer(g, || run_read(g, fx, self.p, Destination::Fresh));
         valid::check(g, self.ty, o, self.p);
         Place::whole(g, o, self.ty)
     }
+}
+
+/// The constant argument of type `ty` that an expression in a body of `module` is, which the door has as `body`.
+pub fn value_of_text(
+    g: &G,
+    module: ModId,
+    body: derust_body::items::BodyId,
+    text: &mut derust_body::token::Text,
+    ty: Ty,
+) -> Ty {
+    let _apart = apart();
+    let at = text.toks.first().map_or(0, |tok| tok.at);
+    let mut fx = Evaluator::new(g);
+    fx.reset();
+    (fx.p, fx.module, fx.cmode, fx.kctx, fx.inner) = (at, module, true, true, true);
+    fx.expanded_const(at, body, text);
+    fx.finish();
+    let o = turn::outer(g, || run_read(g, &mut fx, at, Destination::Fresh));
+    valid::check(g, ty, o, at);
+    argument(Place::whole(g, o, ty), at, 0)
 }
 
 /// As long as this lives, what this thread reads is of no constant or fn that has a name.

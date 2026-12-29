@@ -487,54 +487,6 @@ impl Fx<'_> {
             self.assume(Bound { tr: s.tr, args });
         }
     }
-    /// The type of what the body of `f` returns: its result with variables for the opaque types, which must meet their
-    /// bounds.
-    #[cold]
-    pub(super) fn hide(&mut self, f: FnId) -> Ty {
-        let g = self.g;
-        let f = &g.fns[f];
-        let mut last = f.opaques.get();
-        while let Some(it) = last {
-            let x = &g.atys[it];
-            match x.stands.get() {
-                Stands::DefinesNone => {}
-                Stands::Defines(it) => self.defs.push(it),
-                _ => {
-                    let v = match self.known.iter().find(|k| k.0 == it && k.1 == Ty::NONE) {
-                        Some(k) => k.2,
-                        None => self.newvar(false),
-                    };
-                    self.hid.push((it, v, Ty::NONE));
-                }
-            }
-            last = x.before();
-        }
-        self.hides = true;
-        self.hid.reverse();
-        let gv = self.ltl.len() as u32;
-        self.ltl.extend((0..f.np as u32).map(|i| Ty::param(i)));
-        self.hiding = true;
-        let r = self.inst(f.ret, gv);
-        let mut l = vec![];
-        for i in 0..self.hid.len() {
-            if self.hid[i].2 != Ty::NONE {
-                continue;
-            }
-            let x = &g.atys[self.hid[i].0];
-            for b in g.bounds.slice(x.b0, x.nb as usize) {
-                l.push((b.tr, self.inst(b.args, gv), x.tok));
-            }
-        }
-        self.hiding = false;
-        // What its future gives is said last, unless its signature is wrong.
-        if let Some(gives) = l.last().filter(|_| f.asyn) {
-            self.aout = self.pair(gives.1).1;
-        }
-        for (tr, a, tk) in l {
-            self.oblige(tr, a, Written::at(tk));
-        }
-        r
-    }
     /// Reads the body of `f`, which has opaque types. What a call of `f` gives in there is a value of an opaque type,
     /// of which only the bounds are known. If it is taken for one of the type behind that, the body is read again, with
     /// that type for all of them: its values have another form.
@@ -637,17 +589,6 @@ impl Fx<'_> {
             self.oblige(tr, a, Written::before(self.p));
         }
         v
-    }
-    /// `t`, the type of an impl, with variables for the opaque types that this body defines.
-    #[cold]
-    pub(super) fn with_vars(&mut self, t: Ty) -> Ty {
-        if t.is_local() || self.defs.is_empty() || self.g.hasp(t) {
-            return t;
-        }
-        let old = std::mem::replace(&mut self.hiding, true);
-        let r = self.inst(t, self.ltl.len() as u32);
-        self.hiding = old;
-        r
     }
     /// Two impls overlap also if an opaque type of an alias may be what the other one is for.
     #[cold]
@@ -830,33 +771,6 @@ impl Fx<'_> {
             (self.sh(self.hid[i].1) == x).then_some(true)
         } else {
             fail(self.p.saturating_sub(1), OWN)
-        }
-    }
-    /// What nothing in the body tells: that is `()` if the body never returns, or only what it gets from itself.
-    #[cold]
-    pub(super) fn settle_hid(&mut self) {
-        for i in 0..self.hid.len() {
-            let v = self.hid[i].1;
-            if self.hid[i].2 != Ty::NONE {
-                continue;
-            }
-            if self.is_var(v) && self.is_told_by_cast(v) {
-                continue;
-            }
-            if self.is_var(v) {
-                // A part of another type that nothing tells, unless it is that of what never returns.
-                let me = self.sh(v);
-                if !self.divs.iter().any(|d| self.sh(*d) == me)
-                    && (me != v || self.lt.iter().any(|x| matches!(x, Lt::Link(t) if t == me)) || {
-                        let r = self.g.fns[self.cur.unwrap()].ret;
-                        mods(r) != 0
-                            || !matches!(self.g.itself(r), Some(Tk::Proj(it, _)) if self.g.defined(it) == self.hid[i].0)
-                    })
-                {
-                    fail(self.g.atys[self.hid[i].0].tok, "type annotations needed");
-                }
-                self.unify(v, t::UNIT);
-            }
         }
     }
     /// `t`, which is what own opaque type `it` is.
@@ -1482,7 +1396,7 @@ impl G {
     }
     /// Does `t` name something whose form is known only when the opaque type in it is: an associated type of that, or a
     /// pointer to one that may lack a size?
-    pub(super) fn is_known_late(&self, t: Ty) -> bool {
+    pub fn is_known_late(&self, t: Ty) -> bool {
         if !self.names_opaque_type(t) {
             return false;
         }

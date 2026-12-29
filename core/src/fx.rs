@@ -30,7 +30,6 @@ mod convert;
 mod emit;
 #[path = "lowering.rs"]
 pub mod lowering;
-use lowering::ReadBy;
 #[path = "reading.rs"]
 mod reading;
 pub use reading::BodyForm;
@@ -108,7 +107,6 @@ pub mod soft;
 mod unsatisfied;
 #[path = "wide.rs"]
 pub mod wide;
-use soft::is_soft;
 use wide::{is_odd, is_wide};
 #[path = "advice.rs"]
 pub mod advice;
@@ -379,49 +377,6 @@ struct LoopCx {
     never: bool,
     cond: bool, // at the condition of a `while`
 }
-/// `LoopCx::label` of a `try` block, and of one with a type.
-const TRY: u32 = u32::MAX;
-const TRYBIKE: u32 = u32::MAX - 1;
-impl LoopCx {
-    fn sofar(&self) -> Merge {
-        Merge {
-            out: self.brk,
-            back: false,
-            code: false,
-            ty: self.res.ty(),
-            want: self.want,
-            hint: self.hint,
-            dst: self.dst,
-            slot: self.slot,
-            any: self.res.v() != Unit,
-            mem: self.mem,
-            never: self.never,
-            at: None,
-        }
-    }
-}
-/// A place to go back to (`rewind`).
-struct Mark {
-    p: u32,
-    n: u32,
-    x: usize,
-    bs: u32,
-    dead: bool,
-    due: usize,
-    recs: usize,
-    drops: u32,
-}
-/// `want` is what arms coerce to; `hint` is only passed down to them. `mem`: an arm of open type (see `is_open`) went
-/// to memory, so the others do too. An arm of a `match` whose guard has a `let`, with alternatives of which a value may
-/// match several: `A | B if let P = x => y` is read as `A if let P = x => y, B if let P = x => y`. `at`: the next
-/// alternative; `choice`: the one within it, see `Fx::pick_alt`; `names`: what the first one binds.
-struct Again {
-    guard: u32,
-    nested: bool,
-    at: u32,
-    choice: Vec<(u32, u32)>,
-    names: Option<Vec<(u32, Ty)>>,
-}
 struct Merge {
     // where the arms so far go
     out: u32,
@@ -440,18 +395,6 @@ struct Merge {
 
     /// Its place, see `Fx::widen`; `None`: that is not for this one.
     at: Option<u32>,
-}
-/// `Mac`: the path names a macro; the cursor is back at its start.
-enum P {
-    Mac,
-    Var(u32),
-    Def(Def, Def),
-    SizeOf(Ty),
-    MinMax(Ty, bool),
-    /// A const parameter and its type.
-    Par(Ty, Ty),
-    /// A method of a type that has no definition.
-    Method(Ty, u32),
 }
 
 /// See `Fx::coro`.
@@ -481,14 +424,6 @@ struct Coro {
     /// The state needs two bytes.
     wide: bool,
 }
-/// `Clo::kind`, what it yields and what it is given.
-#[derive(Clone, Copy)]
-struct Flow {
-    kind: CloKind,
-    yt: Ty,
-    rt: Ty,
-}
-const WAITS: Flow = Flow { kind: CloKind::Async, yt: Ty::NONE, rt: Ty::NONE };
 const NO_CORO: Coro = Coro {
     tk: 0,
     out: Ty::NONE,
@@ -558,8 +493,6 @@ pub struct Room {
     /// See `both_ways`.
     one_way: Option<wide::Checks>,
     /// The new way is asked first for the body that is being read, see `lowering`.
-    asks_core: bool,
-    read_by: ReadBy,
     /// `G::nsym` when this was made.
     names: usize,
     /// The crate it was made for: it knows no names of later ones.
@@ -1065,7 +998,6 @@ const UNSTABLE: u32 = NONE - 1;
 const NEWITEM: u32 = NONE - 2;
 /// Is it `const` only with a feature?
 const NEWCONST: u32 = NONE - 3;
-const UREAD: &str = "access to union field";
 /// In the second word of a queued argument: the first is the address of a value of this (open) type.
 const ARGT: u32 = 1 << 31;
 /// Impl headers `select` may accept for one question.
@@ -1162,8 +1094,6 @@ pub fn parameters(g: &G, module: ModId, lists: [u32; 2], of_trait: bool) -> Vec<
 }
 /// How many there were: `SUBT=1` shows it, for tests/threads.py.
 pub static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-/// See `Fx::other_body`.
-type About = (Vec<(Ref, Ty, u32)>, Vec<(Ref, u32, u32)>, Vec<(Ref, u32, Ty, u32)>, Vec<(u32, Ref)>, Vec<(Ref, Ty)>);
 /// A number for each symbol, with room for more. Memory of the system is 0 already, and only the pages with names that
 /// occur are touched.
 struct Scope {
@@ -1242,8 +1172,6 @@ impl<'g> Fx<'g> {
             x: Box::new(X::of_evaluator(g)),
             room: Room {
                 one_way: None,
-                asks_core: false,
-                read_by: ReadBy::Today,
                 names: g.nsym.peek(),
                 opat: Written::NOWHERE,
                 huge: false,
@@ -1819,10 +1747,6 @@ impl<'g> Fx<'g> {
         }
         fail(self.p, m)
     }
-    #[cold]
-    fn mismatched(&self, label: impl Into<String>) -> ! {
-        mismatched(self.p, label)
-    }
     /// Where body `f` was being read, else its name.
     #[cold]
     fn no_ident(&self) -> ! {
@@ -1840,170 +1764,27 @@ impl<'g> Fx<'g> {
         t.payload()
     }
     // ------------------------------------------------------------ expressions
-    fn mark(&self) -> Mark {
-        Mark {
-            p: self.p,
-            n: self.pos(),
-            x: self.b.extra.len(),
-            bs: self.block_start,
-            dead: self.dead,
-            due: self.due(),
-            recs: if self.dr { self.recs() } else { 0 },
-            drops: self.b.ndrops,
-        }
-    }
-    /// Back to `m`: what was made since is dropped, to be made again another way.
-    #[cold]
-    fn rewind(&mut self, m: &Mark) {
-        if self.dr {
-            self.forget(m.due);
-            self.trim_recs(m.recs);
-            self.trim_paths(m.n);
-            let n = self.b.ndrops - m.drops;
-            self.b.ndrops -= n;
-            self.b.ncalls -= n;
-        }
-        self.d.el.0 = NOREF;
-        self.again_due();
-        self.b.cut(m.n);
-        self.b.extra.truncate(m.x);
-        self.block_start = m.bs;
-        self.dead = m.dead;
-        self.last_call = self.last_call.min(m.n);
-        self.last_side = self.last_side.min(m.n);
-        while self.b.loops.last().is_some_and(|l| l.start >= m.n && l.end != 0) {
-            self.b.loops.pop();
-        }
-        if self.incl {
-            self.trim(m.n);
-        }
-        // What this text asks for it will ask for again, of new variables: nothing would tell the old ones any more.
-        let again = m.p..self.p;
-        self.pending.retain(|o| !o.tk.token().is_some_and(|tok| again.contains(&tok)));
-        self.p = m.p;
-    }
-    /// Do the tokens from `p0` to the cursor name a variable or a field, and not a fn?
-    #[cold]
-    fn names_place(&self, p0: u32) -> bool {
-        let sym = self.g.tok(self.p - 1).payload() as usize;
-        if p0 + 1 == self.p {
-            self.scope[sym] != 0
-        } else {
-            self.g.tok(self.p - 2) == k::DOT
-        }
-    }
-    /// The start of a range was made in the place of the range: once more, on its own.
-    #[cold]
-    #[inline(never)]
-    fn start_again(&mut self, m: &Mark) -> E {
-        self.rewind(m);
-        self.binary(1, Ty::NONE, ND)
-    }
     /// Resolves inference results for codegen.
     pub fn finish(&mut self) {
         self.far_ends();
         self.b.ltres.clear();
-        if !self.pending.is_empty()
-            || !self.divs.is_empty()
-            || !self.opens.is_empty()
-            || self.hides
-            || !self.reps.is_empty()
-            || !self.anys.is_empty()
-            || !self.numeq.is_empty()
-            || !self.late_types.is_empty()
-        {
-            self.drain();
-        }
-        if self.lt.len() != 0 {
-            let mut un = false;
-            for i in 0..self.lt.len() {
-                let r = self.norm(Ty::local(i as u32), true);
-                un |= r.is_local();
-                self.b.ltres.push(r);
-                if !r.is_local() {
-                    self.lt.set(i, Lt::Link(r));
-                }
-            }
-            // It is read again, see `late_cast`.
-            if !self.late_types.is_empty() {
-                self.pclos.clear();
-                self.unlike.clear();
-                self.later.clear();
-                self.trans.clear();
-                self.unsized_values.clear();
-                self.simds.clear();
-                return;
-            }
-            if un {
-                self.unsolved();
-            }
-            if !self.asms.is_empty() {
-                self.asm_settle();
-            }
-            for &(v, _) in &self.late {
-                if self.norm(self.vars[v as usize].ty(), true).is_local() {
-                    fail(self.p - 1, "type annotations needed");
-                }
+        for i in 0..self.lt.len() {
+            let ty = self.norm(Ty::local(i as u32), true);
+            self.b.ltres.push(ty);
+            if !ty.is_local() {
+                self.lt.set(i, Lt::Link(ty));
             }
         }
         if !self.b.gcalls.is_empty() {
             self.settle_calls();
-        }
-        if !self.need_size.is_empty() {
-            self.check_need_size();
-        }
-        for &(ty, tk) in &self.negs {
-            let t = self.norm(ty, true);
-            if !is_signed(t) && !is_float(t) && t != t::NEVER {
-                let of_index = self.results.iter().find(|x| x.0 + 2 == tk && self.g.tok(x.0).kind() == k::LB);
-                if let Some(&(_, container)) = of_index {
-                    self.negative_index(container, tk);
-                }
-                self.no_unary(t, tk);
-            }
-        }
-        if !self.ptr_casts.is_empty() {
-            self.settle_casts();
-        }
-        for &(ty, v, tk) in &self.lits {
-            let t = self.norm(ty, true);
-            if is_int(t) {
-                self.fits(t, v, tk);
-            }
-        }
-        if !self.chk.is_empty() {
-            self.check_matches();
-        }
-        if !self.odds.is_empty() {
-            self.settle_odds(0);
-        }
-        // The new way decides about drops as it writes them.
-        if self.read_by != ReadBy::Core {
-            self.verify(Step::Read);
         }
         if self.dr {
             self.elab();
             self.share_ends();
         }
         self.verify(Step::Drops);
-        if !self.later.is_empty() {
-            self.check_later();
-        }
-        if !self.unsized_values.is_empty() {
-            self.check_unsized_values();
-        }
-        if self.risk.0.get() != NONE {
-            fail(self.risk.0.get(), self.risk.1.take());
-        }
-        if !self.simds.is_empty() {
-            self.check_simds();
-        }
         if !self.pclos.is_empty() {
             self.finish_closures();
-        }
-        // What closures take along is known only now.
-        if !self.trans.is_empty() {
-            self.check_trans();
         }
         if !self.iconsts.is_empty() {
             self.finish_consts();
@@ -2012,22 +1793,6 @@ impl<'g> Fx<'g> {
             self.settled_hid();
         }
         self.b.late = self.opqs;
-        if !self.sures.is_empty() {
-            self.doubts();
-        }
-        if !self.stars.is_empty() || !self.refcasts.is_empty() {
-            self.stars.clear();
-            self.refcasts.clear();
-            self.nulls.clear();
-        }
-        if self.lnt.is_some() {
-            self.pattern_habits();
-            self.endless_calls();
-            if self.g.lint.wants(crate::lint::l::unreachable_patterns) {
-                self.unreached_patterns();
-            }
-            self.end_facts();
-        }
         if !self.b.arrs.is_empty() {
             crate::arrays::arrays(self.g, &mut self.b);
         }
@@ -2052,37 +1817,13 @@ impl<'g> Fx<'g> {
     #[inline(always)]
     fn settle_calls(&mut self) {
         for i in 0..self.b.gargs.len() {
-            let r = self.norm(self.b.gargs[i], true);
-            if r.is_local() {
-                self.nothing_tells(self.p.saturating_sub(1));
-            }
-            self.b.gargs[i] = r;
+            self.b.gargs[i] = self.norm(self.b.gargs[i], true);
         }
-        let mut own = None;
         for c in &self.b.gcalls {
             for t in &self.b.gargs[c.1 as usize..(c.1 + c.2) as usize] {
                 if self.g.nature(t.base()).has_any(Nature::HIDDEN) {
                     self.see_arg(*t, c);
                 }
-            }
-            // `Self` of a trait may have no size, unless the fn says so; bounds of the trait are looked at elsewhere.
-            let callee = c.0.expect_fn();
-            let f = &self.g.fns[callee];
-            let skip = (f.of_trait().is_some() && !f.sized) as u32;
-            if skip != 0
-                && callee >= NBF
-                && f.has_self
-                && self.g.has_dyn()
-                && self.g.first_param(f) == t::PARAM0
-                && self.g.no_size(self.b.gargs[c.1 as usize])
-            {
-                fail(
-                    self.p.saturating_sub(1),
-                    format!("cannot move a value of type `{}`", self.g.tyname(self.b.gargs[c.1 as usize])),
-                );
-            }
-            for i in c.1 + skip..c.1 + c.2 {
-                self.sized_arg(callee, i - c.1, self.b.gargs[i as usize], &mut own);
             }
         }
     }
@@ -2092,10 +1833,6 @@ impl<'g> Fx<'g> {
 pub fn relaxed(g: &G, a: AdtId, i: u32) -> bool {
     let x = &g.adts[a];
     relaxed_in(g, x.gt, x.wh, i)
-}
-/// Is it an operator for two values that a trait stands for, but for the comparisons?
-fn is_operator(t: u32) -> bool {
-    matches!(t.kind(), k::STAR | k::SLASH | k::PCT | k::PLUS | k::MINUS | k::SHL | k::SHR | k::AND | k::XOR | k::OR)
 }
 /// The last word of the path behind the `?` at `q`.
 fn unasked(g: &G, q: u32) -> u32 {

@@ -5,6 +5,7 @@
 //! lifetimes. So types come erased and those parameters are not counted, as in today's rows.
 use crate::glob::*;
 use crate::lex::{k, kw, s, Token as _};
+use derust_body::code::AskLater;
 use derust_body::door::{Defaults, Door};
 use derust_body::items::{self as bi, Def as BodyDef, Head, Member, ModuleId, Space};
 use derust_body::token::{LiteralRead, Symbol, Tok};
@@ -13,20 +14,23 @@ use derust_traits::heads::Bucket;
 use derust_traits::ids;
 use derust_traits::items::{self as si, LangAssoc, LangTrait, ParamKind, Scheme, Variance};
 use derust_traits::known::{Known, Mode, Rules};
-use derust_traits::solve::Asker;
+use derust_traits::solve::{Asker, Own};
 use derust_traits::term::{FnHeader, Global, Kind, Mutability, Primitive, Term};
 use derust_traits::terms::Terms;
 pub use numbers::FnRow;
 use numbers::ImplRow;
 use std::collections::HashSet;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use table::{Found, Table};
 
 #[path = "door/body.rs"]
 mod body;
-pub use body::NotShown;
+pub use body::{Around, Constant, NotShown};
 #[path = "door/numbers.rs"]
 mod numbers;
+#[path = "door/opaque.rs"]
+mod opaque;
 #[path = "door/params.rs"]
 mod params;
 #[path = "door/solver.rs"]
@@ -37,6 +41,7 @@ pub mod survey;
 mod table;
 #[path = "door/terms.rs"]
 mod terms;
+pub use terms::{FOREIGN, VARIADIC};
 #[path = "door/tokens.rs"]
 pub mod tokens;
 #[path = "door/types.rs"]
@@ -89,8 +94,14 @@ pub struct Answers {
     defaults: Found<(Defaults, u32), Option<Scheme>>,
     in_scope: Found<body::WithName, Vec<ids::TraitId>>,
     bodies: Table<body::Entered>,
+    /// The expressions of constants, in the order in which they came.
+    constants: table::Row<body::Entered>,
     /// By the module of the block.
     blocks_in_bodies: Table<body::Scope>,
+    /// What is behind opaque types of this crate, from the bodies that say it.
+    hidden: Table<Scheme>,
+    /// What bodies have asked that hangs on such types.
+    later: Mutex<Vec<AskLater>>,
     /// The number of the next closure; 0 is none. Nothing that is written hangs on which one gets which.
     closures: AtomicU32,
 }
@@ -195,7 +206,10 @@ impl Answers {
             defaults: Found::new(),
             in_scope: Found::new(),
             bodies: Table::new(),
+            constants: table::Row::new(),
             blocks_in_bodies: Table::new(),
+            hidden: Table::new(),
+            later: Mutex::default(),
             closures: AtomicU32::new(1),
         })
     }
@@ -229,13 +243,35 @@ fn item_at(g: &G, path: &str) -> Option<u32> {
     of_trait.map(|t| t.bits()).or_else(|| of_adt().map(|a| a.bits()))
 }
 
+/// The answers at each stage of the declarations: what is told while they are read, for a constant that one of them
+/// needs, is not all that there is. The last ones are for the bodies.
+#[derive(Default)]
+pub struct Doors([std::sync::OnceLock<Option<Box<Answers>>>; 5]);
+
 impl G {
-    /// Can the new parts work for this crate at all? Once all its declarations are read.
+    fn door_now(&self) -> &std::sync::OnceLock<Option<Box<Answers>>> {
+        &self.doors.0[self.ready.peek() as usize + self.sigs.peek() as usize]
+    }
+    /// Can the new parts work for this crate at all?
     pub fn has_door(&self) -> bool {
-        self.door.get_or_init(|| Answers::new(self).map(Box::new)).is_some()
+        self.door_now().get_or_init(|| Answers::new(self).map(Box::new)).is_some()
     }
     #[inline]
     fn answers(&self) -> &Answers {
-        self.door.get().and_then(|d| d.as_deref()).expect("`has_door` comes first")
+        self.door_now().get().and_then(|d| d.as_deref()).expect("`has_door` comes first")
+    }
+    /// The fields of `a` are there, unless they are just being read.
+    fn with_fields(&self, a: AdtId) -> &Adt {
+        if self.adts[a].state == FieldsAre::Unread {
+            crate::fields::need(self, a);
+        }
+        &self.adts[a]
+    }
+    /// The signature of `f` is there.
+    fn with_signature(&self, f: FnId) -> &Func {
+        if !self.sigs.peek() {
+            crate::decls::early_sig(self, f);
+        }
+        &self.fns[f]
     }
 }

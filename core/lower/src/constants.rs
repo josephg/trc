@@ -1,13 +1,13 @@
 //! Constants: as operands, and those that a reference leads to and that live for ever.
 
-use crate::calls::Types;
+use crate::calls::CallAs;
 use crate::ir::{self, Body, Op as Out, Ref, Ty};
 use crate::lower::{operator_of, wrapped, wrapping, Changed, Pass, Res, FLOAT};
 use crate::places::{Place, Spot, Value, Way};
 use crate::rows::{Class, Form, RowId};
 use crate::target::{no, Constants, Overflow, Refused, Target};
 use crate::write::{Room, Writer};
-use derust_body::code::{Const, ConstIx};
+use derust_body::code::{ClosureId, Const, ConstIx};
 use derust_body::items::ConstId;
 use derust_body::types::Tys;
 
@@ -46,6 +46,11 @@ impl<T: Target> Pass<'_, T> {
                     Some(length) => Way::Two(Ref::object(object), self.w.number(length as i64)),
                     None => Way::One(Ref::object(object)),
                 }
+            }
+            Const::Block(_) if row.class == Class::Unit => Way::Nothing,
+            Const::Block(block) => {
+                let at = self.block(*block)?;
+                self.read(Place { spot: Spot::At(at, 0), row: id }).way
             }
             Const::Item(item, args) => match self.item(*item, *args, row.ty)? {
                 Constants::Number(n) => Way::One(self.w.number(n)),
@@ -95,6 +100,11 @@ impl<T: Target> Pass<'_, T> {
         };
         Ok(Value { way, row: Some(id) })
     }
+    /// The address of what a `const { .. }` gives.
+    fn block(&mut self, id: ClosureId) -> Res<Ref> {
+        let (which, args) = self.s.blocks[id.index()].ok_or(Refused::NoSuchValue)?;
+        Ok(self.w.raw(Out::ACADDR, 0, self.k.usize_, which, args))
+    }
     fn item(&mut self, id: ConstId, args: Tys, ty: Ty) -> Res<Constants> {
         self.s.arg_types.clear();
         for term in self.types_of(args) {
@@ -108,7 +118,14 @@ impl<T: Target> Pass<'_, T> {
     pub fn required(&mut self) -> Res<()> {
         for at in &self.fun.required {
             let (ty, what) = &self.code.consts[at.index()];
-            let Const::Item(item, args) = what else { continue };
+            let (item, args) = match what {
+                Const::Item(item, args) => (item, args),
+                Const::Block(block) => {
+                    self.block(*block)?;
+                    continue;
+                }
+                _ => continue,
+            };
             let ty = self.row_of(*ty)?;
             let ty = self.s.rows.row(ty).ty;
             if let Constants::Late(which, args) = self.item(*item, *args, ty)? {
@@ -146,6 +163,9 @@ impl<T: Target> Pass<'_, T> {
         let (ty, what) = &self.code.consts[at.index()];
         let id = self.row_of(*ty)?;
         let row = *self.s.rows.row(id);
+        if let Const::Block(block) = what {
+            return Ok(Way::One(self.block(*block)?));
+        }
         if let Const::Item(item, args) = what {
             match self.item(*item, *args, row.ty)? {
                 Constants::Object(object, offset) => return Ok(Way::One(self.w.address(Ref::object(object), offset))),
@@ -182,6 +202,7 @@ impl<T: Target> Pass<'_, T> {
             code: self.code,
             fun: self.fun,
             id: self.id,
+            convention: crate::Convention::Rust,
             ret: None,
             ret_at: None,
             env: None,
@@ -278,7 +299,7 @@ impl<T: Target> Pass<'_, T> {
                 }
                 let target = self.named(callee, *args, id)?;
                 let to = (row.class == Class::Memory).then(|| (self.w.new_memory(row.ty), 0));
-                self.emit_to(target, id, Types::IfNeeded, to)?.1
+                self.emit_to(target, id, CallAs::PLAIN, to)?.1
             }
             Const::Field { of, field } => {
                 let value = self.constant(*of)?;

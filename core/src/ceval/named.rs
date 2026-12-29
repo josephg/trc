@@ -159,7 +159,7 @@ fn initial(g: &G, c: ConstId, fx: &mut Fx) -> Option<i64> {
         } else {
             fx.hide_const(hidden, ty)
         };
-        fx.const_init(ty)
+        fx.const_init(ty, false)
     })
 }
 /// Enters the scope of a const and reads its type.
@@ -213,7 +213,6 @@ fn give_value(g: &G, c: ConstId, fx: &mut Fx, v: Option<i64>) {
         lent::check_text(g, k);
     }
     let run = |fx: &mut Fx, fresh: Destination| {
-        fx.store_init(ty);
         let o = run_read(
             g,
             fx,
@@ -309,7 +308,7 @@ pub fn build(g: &G, c: ConstId) {
         if has_value {
             fx.p += 1;
             (fx.cmode, fx.kctx) = (true, true);
-            fx.const_init(k.ty.peek());
+            fx.const_init(k.ty.peek(), false);
         }
     });
     if has_value {
@@ -318,7 +317,6 @@ pub fn build(g: &G, c: ConstId) {
         }
         fx.finish();
         fx.const_drops(k.tok);
-        fx.store_init(k.ty.peek());
         g.kbodies.row(c).set(fx.b.keep(g));
     } else if k.home.as_trait().is_none() || g.tok(fx.p) != k::SEMI {
         fail(fx.p, "expected `=`");
