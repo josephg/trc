@@ -78,10 +78,9 @@ TryBlock = 13
 Unsize = 19
 Unsized = 5
 WideDiscriminant = 11
-taken = 15914
+taken = 15932
 COMPILE-FAIL tests/run/18_coercion_sites.rs
 COMPILE-FAIL tests/run/dyn_types_told.rs
-COMPILE-FAIL tests/run_bugs/bounds_nobody_meets.rs
 COMPILE-FAIL tests/run_bugs/closure_behind_ref.rs
 COMPILE-FAIL tests/run_bugs/converted_on_return.rs
 COMPILE-FAIL tests/run_bugs/fn_of_own_type.rs
@@ -91,16 +90,12 @@ COMPILE-FAIL tests/run_bugs/inherent_sized.rs
 COMPILE-FAIL tests/run_bugs/lazy_items.rs
 COMPILE-FAIL tests/run_bugs/number_and_dot.rs
 COMPILE-FAIL tests/run_bugs/object_names_unbound_item.rs
-COMPILE-FAIL tests/run_bugs/own_bound_super.rs
 COMPILE-FAIL tests/run_bugs/pointer_with_type_not_known_yet.rs
-COMPILE-FAIL tests/run_bugs/programs_traits.rs
 COMPILE-FAIL tests/run_bugs/programs_types.rs
 COMPILE-FAIL tests/run_bugs/small_gaps3.rs
 COMPILE-FAIL tests/run_bugs/tail_projection.rs
 COMPILE-FAIL tests/run_bugs/trait_of_impl_around.rs
 COMPILE-FAIL tests/run_bugs/two_fn_bounds.rs
-COMPILE-FAIL tests/run_bugs/vain_bounds.rs
-COMPILE-FAIL tests/run_bugs/vain_fields.rs
 COMPILE-FAIL tests/run_cfg/off_forms.rs
 COMPILE-FAIL tests/run_closures/13_more_infer.rs
 COMPILE-FAIL tests/run_closures/auto_traits_by_what_closures_return.rs
@@ -121,7 +116,6 @@ COMPILE-FAIL tests/run_surface/72_no_implicit_prelude.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_impls.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_inferred.rs
 COMPILE-FAIL tests/run_surface/bound_lifetimes_items.rs
-COMPILE-FAIL tests/run_surface/bound_with_projection_valid.rs
 COMPILE-FAIL tests/run_surface/box_never.rs
 COMPILE-FAIL tests/run_surface/call_by_supertrait_valid.rs
 COMPILE-FAIL tests/run_surface/call_of_changing_object_valid.rs
