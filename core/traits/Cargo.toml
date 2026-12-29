@@ -5,12 +5,13 @@ edition = "2021"
 description = "Answers questions about traits and associated types, by the rules of rustc's solvers"
 
 [dependencies]
+derust-holding = { path = "../holding" }
 rustc-hash = "2"
 hashbrown = { version = "0.17", default-features = false }
 
 [features]
 # Mistakes that tests plant.
-trial = []
+trial = ["derust-holding/generations"]
 
 [lints.rust]
 unsafe_code = "forbid"

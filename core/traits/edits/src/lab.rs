@@ -1,6 +1,7 @@
 //! A world made of a template by recipes, with tables that give up what nobody needs. Its items have numbers of their
 //! own, which mean something new once they are free.
 use crate::template::*;
+use derust_holding::Holds;
 use derust_traits::{
     env::Envs,
     heads::{Bucket, Head},
@@ -514,14 +515,10 @@ impl Lab {
         if !self.tables.has_edits() {
             return;
         }
-        let mut terms = vec![];
-        row.each_term(&mut |term| terms.push(term));
-        for term in terms {
-            if is_held {
-                self.tables.hold(Held::Term(term));
-            } else {
-                self.tables.release(Held::Term(term));
-            }
+        if is_held {
+            self.tables.hold_all(row);
+        } else {
+            self.tables.release_all(row);
         }
     }
     /// All that the rows in force hold, for the check.
@@ -529,8 +526,8 @@ impl Lab {
         let mut held = vec![];
         self.rows
             .values()
-            .for_each(|(_, row)| row.each_term(&mut |term| held.push(Held::Term(term))));
-        held.extend(self.envs.values().map(|&env| Held::Env(env)));
+            .for_each(|(_, row)| row.each_held(&mut |what| held.push(what)));
+        self.envs.values().for_each(|env| env.each_held(&mut |what| held.push(what)));
         held
     }
     pub fn begin_edits(&mut self) {
@@ -538,7 +535,7 @@ impl Lab {
         let rows: Vec<Arc<Row>> = self.rows.values().map(|(_, row)| row.clone()).collect();
         rows.iter().for_each(|row| self.hold_row(row, true));
         let envs: Vec<EnvId> = self.envs.values().copied().collect();
-        envs.into_iter().for_each(|env| self.tables.hold(Held::Env(env)));
+        self.tables.hold_all(&envs);
     }
 
     /// Puts rows in force that may differ from those that are, and tells the solver's tables.
@@ -691,8 +688,8 @@ impl Lab {
                 self.tables.absorb();
                 let old = self.envs.remove(&item);
                 if self.tables.has_edits() {
-                    env.into_iter().for_each(|env| self.tables.hold(Held::Env(env)));
-                    old.into_iter().for_each(|env| self.tables.release(Held::Env(env)));
+                    self.tables.hold_all(&env);
+                    self.tables.release_all(&old);
                 }
                 if env != old {
                     effects.bounds.push(item);

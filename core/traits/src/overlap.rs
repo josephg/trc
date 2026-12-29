@@ -10,6 +10,7 @@ pub enum Overlap {
     /// Not shown apart within the depth allowed, which counts as `May`.
     TooDeep,
 }
+derust_holding::holds_nothing!(Overlap);
 
 /// Who asks whether impls overlap.
 #[derive(Clone, Copy)]

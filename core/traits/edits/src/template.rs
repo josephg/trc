@@ -1,7 +1,8 @@
 //! What a project consists of, as it was read, and what an edit makes of its rows. The template itself never changes:
 //! worlds are made of it, by saying for each row how it differs. So two worlds with the same recipes say the same,
 //! though their terms and items have other numbers.
-use derust_traits::{ids::*, items::*, term::*};
+use derust_holding::{holds, Holds};
+use derust_traits::{ids::*, items::*, tables::Held, term::*};
 use derust_traits_world::{ItemNumber, World};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
@@ -112,51 +113,9 @@ pub fn with_item(kind: Kind, i: u32) -> Kind {
     }
 }
 
-impl Row {
-    /// Every term in it.
-    pub fn each_term(&self, f: &mut impl FnMut(Term)) {
-        let mut schemes = |all: &[Scheme]| {
-            for s in all {
-                f(s.erased);
-                f(s.written);
-            }
-        };
-        match self {
-            Row::Trait(x) => {
-                schemes(&x.supers);
-                schemes(&x.clauses);
-            }
-            Row::Assoc(x) => {
-                schemes(&x.bounds);
-                schemes(&x.inner_bounds);
-                schemes(&x.clauses);
-            }
-            Row::Adt(x) => {
-                schemes(&x.fields);
-                schemes(&x.clauses);
-                [x.sized, x.meta_sized, x.last].iter().flatten().for_each(|s| schemes(&[*s]));
-                x.discriminant.into_iter().for_each(f);
-            }
-            Row::Opaque(x) => {
-                x.hidden.iter().for_each(|s| schemes(&[*s]));
-                schemes(&x.bounds);
-                schemes(&x.inner_bounds);
-                schemes(&x.clauses);
-            }
-            Row::Function(x) => {
-                schemes(&[x.signature]);
-                schemes(&x.clauses);
-            }
-            Row::Coroutine(x) => schemes(&x.hidden),
-            Row::Impl(x) => {
-                schemes(&[x.head]);
-                schemes(&x.clauses);
-                x.values.values().filter_map(|v| v.value).for_each(|s| schemes(&[s]));
-            }
-            Row::Bounds(x) => schemes(x),
-        }
-    }
-}
+holds! { impl<T: From<Held>> Holds<T> for enum Row {
+    Trait(row), Assoc(row), Adt(row), Opaque(row), Function(row), Coroutine(row), Impl(row), Bounds(all),
+} }
 
 /// Takes out the `n`-th of several lists that follow each other.
 fn take_nth(mut n: usize, lists: &mut [&mut Vec<Scheme>]) {
@@ -231,7 +190,10 @@ impl Template {
     /// All items that the terms of a row name.
     fn items_in(&self, row: &Row) -> FxHashSet<u32> {
         let mut found = FxHashSet::default();
-        row.each_term(&mut |term| self.items_in_term(term, &mut found));
+        row.each_held(&mut |held| match held {
+            Held::Term(term) => self.items_in_term(term, &mut found),
+            _ => unreachable!("rows hold terms only"),
+        });
         found
     }
     pub fn items_in_term(&self, term: Term, found: &mut FxHashSet<u32>) {

@@ -133,7 +133,7 @@ pub struct Inst {
     pub b: u32,
 }
 
-const _: () = assert!(size_of::<Inst>() == 16);
+const _: () = assert!(derust_traits::Generation::ARE_CHECKED || size_of::<Inst>() == 16);
 
 impl Inst {
     /// `flags` of `Op::Un`.
