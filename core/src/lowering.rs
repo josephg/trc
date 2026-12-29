@@ -9,8 +9,7 @@ use derust_body::problem::Missing;
 use derust_body::token::{Literal, Symbol};
 use derust_lower::ir as li;
 use derust_lower::{
-    CallBy as By, Callee, Class, Constants, Convention, Field, ForeignAbi, Form, FormatArg, Intrinsic, Known, Lowerer, Overflow, Passing,
-    Refused, Routine, Row, Tags, Tail, Target, Tells, Variant, Wanted,
+    CallBy as By, Callee, Check, Class, Constants, Convention, Field, ForeignAbi, Form, FormatArg, Intrinsic, Known, Lowerer, Ordering, Overflow, Passing, Refused, Routine, Row, Setting, Sum, Tags, Tail, Target, Tells, Unary, Variant, Wanted,
 };
 use derust_traits::items::ParamKind;
 use derust_traits::{ids, term::Term};
@@ -162,7 +161,7 @@ impl<'g> Fx<'g> {
             NotTaken::Borrows(faults) => faults.iter().map(|(at, code, words)| said(*at, words, Some(*code))).collect(),
             _ => {
                 let at = if let NotTaken::Lacks(_, at) = why { at } else { at };
-                vec![CompileError::new(at, format!("derust can't compile this yet: {}", why.words()))]
+                vec![CompileError::not_yet(at, &why.words())]
             }
         };
         let first = errors.remove(0);
@@ -363,6 +362,7 @@ impl<'g> Fx<'g> {
         let done = lowerer
             .lower(&mut asked, wanted)
             .map_err(|why| (why, std::mem::take(&mut asked.detail)))?;
+        // Of its closures, too, if something in it hangs on flags of the program.
         let (g, lib) = (self.g, self.b.lib);
         let of_closures = done.bodies.iter_mut().zip(&code.fns).skip(1).filter(|(_, f)| !f.is_constant);
         for (closure, (written, _)) in self.pclos.iter_mut().zip(of_closures) {

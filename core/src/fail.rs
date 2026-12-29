@@ -10,6 +10,8 @@ pub struct CompileError {
     pub at: Option<FilePlace>,
     /// A constant has failed while it ran: only what needs its value fails, too.
     pub is_of_run: bool,
+    /// Nothing is wrong: it stands for something that derust can't compile yet.
+    pub is_not_yet: bool,
     /// `G::blame` has found the place to be told.
     pub placed: bool,
     /// The token there, or 0 if there is none.
@@ -187,6 +189,7 @@ impl CompileError {
             msg: msg.into(),
             at: None,
             is_of_run: false,
+            is_not_yet: false,
             placed: false,
             spot: 0,
             more: None,
@@ -196,6 +199,10 @@ impl CompileError {
         CompileError { at: Some(at), ..CompileError::new(0, msg) }
     }
     #[cold]
+    /// `what` is right, as far as we know, but derust can't compile it yet.
+    pub fn not_yet(tok: u32, what: &str) -> CompileError {
+        CompileError { is_not_yet: true, ..CompileError::new(tok, format!("derust can't compile this yet: {what}")) }
+    }
     pub fn with_code(mut self, code: u16) -> CompileError {
         self.more.get_or_insert_default().code = code;
         self
